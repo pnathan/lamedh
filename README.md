@@ -339,6 +339,13 @@ The generated reference docs come from `lib/99-help-data.lisp`:
 ./scripts/generate-docs.sh
 ```
 
+## Releases and Contributing
+
+- `main` (trunk) carries patch versions only.
+- Major/minor work lives on a version branch (e.g. `0.5.0`); PRs for that work target the branch.
+- A ready PR gets a review and then auto-merges into the version branch. The branch's readiness and reliability are evaluated (see `scripts/gauntlet.sh`) before it merges to trunk.
+- User-visible changes need a `CHANGELOG.md` entry in the same PR.
+
 ## Documentation
 
 - [Reference Manual](lamedh-manual.md)

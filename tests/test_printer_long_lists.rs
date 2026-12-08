@@ -210,17 +210,43 @@ fn long_dotted_list_prints_its_tail() {
 fn long_list_spine_does_not_consume_rust_stack() {
     // A 64 KiB thread stack cannot hold one Rust frame per cons of a
     // 100k-element spine; the loop-based printer needs only constant stack
-    // for the spine. `forget` avoids the recursive `Rc` drop on this thread.
+    // for the spine. The list is dropped on this thread too, which the
+    // iterative cons drop makes constant-stack (#619).
     let out = std::thread::Builder::new()
         .stack_size(64 * 1024)
         .spawn(|| {
             let val = long_list(100_000, LispVal::Nil);
             let out = print(&val);
-            std::mem::forget(val);
+            drop(val);
             out.len()
         })
         .expect("spawn")
         .join()
         .expect("printing a long list overflowed a small stack");
     assert_eq!(out, expected_long(100_000, "").len());
+}
+
+#[test]
+fn deeply_nested_list_does_not_consume_rust_stack() {
+    // `((((...))))`, nested through the car: the printer keeps pending tails
+    // on an explicit stack, so depth costs no Rust frames (#619).
+    const DEPTH: usize = 100_000;
+    let out = std::thread::Builder::new()
+        .stack_size(64 * 1024)
+        .spawn(|| {
+            let mut val = LispVal::Nil;
+            for _ in 0..DEPTH {
+                val = LispVal::Cons {
+                    car: lamedh::Shared::new(val),
+                    cdr: lamedh::Shared::new(LispVal::Nil),
+                };
+            }
+            let out = print(&val);
+            drop(val);
+            out
+        })
+        .expect("spawn")
+        .join()
+        .expect("printing a deeply nested list overflowed a small stack");
+    assert_eq!(out, format!("{}(){}", "(".repeat(DEPTH), ")".repeat(DEPTH)));
 }

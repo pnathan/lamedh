@@ -137,6 +137,15 @@ Prefer the Lisp layer; keep the Rust kernel small. If an optimization can be exp
 
 Kernel/Rust changes are appropriate for hot-path evaluation mechanics that have no Lisp-layer expression, such as argument collection, environment-frame allocation, value representation, stack behavior, or native-code backend integration.
 
+## Release Process
+
+- **Trunk (`main`) carries patch versions only.** Patch releases (`x.y.Z`) are cut from trunk.
+- **Major/minor work happens on a version branch** named for the version (e.g. `0.5.0`). PRs for that work target the version branch, never trunk.
+- **PR flow:** when a PR is ready it gets an Opus review, then auto-merges into the version branch.
+- **Branch readiness:** before the version branch merges to trunk, evaluate its readiness and reliability (`scripts/gauntlet.sh` green: `DEFAULT`/`NDF`/`FUZZ`/`CLIPPY`-GREEN, plus a `CHANGELOG.md` entry check for every commit since the previous tag).
+- Always push branches. Every PR body starts with the project attribution header.
+- Long runs (gauntlet, full test suite, benchmarks) go to the cloud, not a local machine.
+
 ## Changelog Requirement
 
 Every change that alters observable behavior goes in `CHANGELOG.md`, in the same PR that makes the change. This covers Lisp semantics, printer or reader output, builtins and stdlib forms, CLI flags, the Rust embedding API, feature flags, and performance characteristics that users can measure. Add the entry under the topmost (unreleased) version heading, name the issue or PR number, and flag anything breaking for Lisp programs or Rust embedders as **Breaking**. Pure refactors, test-only changes, and CI changes may skip it. A release is cut from the diff against the previous tag: before tagging, check every commit since that tag has an entry or a stated reason to skip.
