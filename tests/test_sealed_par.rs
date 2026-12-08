@@ -329,3 +329,46 @@ fn folded_float_constants_agree_with_the_interpreter() {
         }
     }
 }
+
+extern "C" fn host_twice(x: f64) -> f64 {
+    2.0 * x
+}
+
+/// A typed host intrinsic (#430) seals only when the host marked it
+/// thread-safe: a sealed kernel's code runs on worker threads.
+#[test]
+fn host_calls_seal_only_when_send_marked() {
+    let e = env_with_stdlib();
+    e.register_typed_host_fn("host-twice", host_twice as extern "C" fn(f64) -> f64);
+    // SAFETY: `host_twice_send` is pure.
+    unsafe {
+        e.register_typed_host_fn_send("host-twice-send", host_twice as extern "C" fn(f64) -> f64)
+    };
+    eval_line(
+        "(defun* via-host ((i int64)) float64 (host-twice (float i)))",
+        &e,
+    );
+    eval_line(
+        "(defun* via-host-send ((i int64)) float64 (host-twice-send (float i)))",
+        &e,
+    );
+    assert_eq!(eval_line("(sealed-p 'via-host)", &e), "()");
+    if cfg!(feature = "jit") {
+        assert!(
+            eval_line("(why-not-sealed 'via-host)", &e).contains("not registered as thread-safe"),
+            "{}",
+            eval_line("(why-not-sealed 'via-host)", &e)
+        );
+        assert_eq!(eval_line("(sealed-p 'via-host-send)", &e), "T");
+    }
+    // Both still fill correctly (the unsealed one sequentially).
+    let n = 5_000;
+    let want = reference_fill(&e, "via-host-send", "float64", n);
+    for k in ["via-host", "via-host-send"] {
+        let got = eval_line(
+            &format!("(let ((r (typed-array {n} 'float64))) (par-fill! '{k} r 64))"),
+            &e,
+        );
+        assert_eq!(got, want, "{k}");
+    }
+}

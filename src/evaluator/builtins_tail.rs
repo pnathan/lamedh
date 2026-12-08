@@ -48,8 +48,8 @@ pub(super) fn apply_string_symbol_ops(
             let mut result = String::new();
             for ch in chars {
                 match ch {
-                    LispVal::Symbol(s) => result.push_str(&s.borrow().name),
-                    LispVal::String(s) => result.push_str(&s),
+                    LispVal::Symbol(ref s) => result.push_str(&s.borrow().name),
+                    LispVal::String(ref s) => result.push_str(s),
                     other => {
                         return Err(LispError::Generic(format!(
                             "IMPLODE: expected a list of symbols or strings, got {}",
@@ -71,8 +71,8 @@ pub(super) fn apply_string_symbol_ops(
             let mut result = String::new();
             for ch in chars {
                 match ch {
-                    LispVal::Symbol(s) => result.push_str(&s.borrow().name),
-                    LispVal::String(s) => result.push_str(&s),
+                    LispVal::Symbol(ref s) => result.push_str(&s.borrow().name),
+                    LispVal::String(ref s) => result.push_str(s),
                     other => {
                         return Err(LispError::Generic(format!(
                             "MAKNAM: expected a list of symbols or strings, got {}",

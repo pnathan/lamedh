@@ -1043,7 +1043,7 @@ impl<'a> Linter<'a> {
             Some(LispVal::Macro(_)) | Some(LispVal::Vau(_)) | Some(LispVal::Fexpr(_)) => {
                 OpClass::Opaque
             }
-            Some(LispVal::Lambda(bx)) => {
+            Some(LispVal::Lambda(ref bx)) => {
                 let arity = FnArity {
                     min: bx.params.len(),
                     max: if bx.rest_param.is_some() {

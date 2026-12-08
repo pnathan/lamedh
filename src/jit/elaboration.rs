@@ -15,6 +15,8 @@ pub(super) type LambdaSource<'a> = &'a dyn Fn(&str) -> Option<(Vec<String>, Vec<
 pub(super) struct Cx<'a> {
     pub(super) funcs: &'a [Rc<TypedFn>],
     pub(super) by_name: &'a HashMap<String, usize>,
+    /// Typed host intrinsics (#430): known typed callees with no registry id.
+    pub(super) hosts: &'a HashMap<String, Rc<super::host::HostFn>>,
     pub(super) structs: &'a HashMap<String, Rc<StructDef>>,
     /// Parametric nominals (0.3 HM generics), for construction rules.
     pub(super) generics: &'a HashMap<String, Rc<GenericDef>>,
@@ -1503,6 +1505,12 @@ impl Cx<'_> {
     ) -> Result<(Core, Ty), String> {
         let id = match self.by_name.get(name) {
             Some(id) => *id,
+            // A typed host intrinsic (#430): a known callee with a native
+            // signature. Lisp-defined typed functions of the same name win
+            // (they are the later, in-image definition).
+            None if self.hosts.contains_key(name) => {
+                return self.elab_host_call(&self.hosts[name].clone(), args, scope, max);
+            }
             // A typed PROTOCOL (0.3): several instance schemes, selected by
             // the first argument's inferred shape. A resolved argument with
             // no matching instance is the census's promised misuse error;
@@ -1608,6 +1616,39 @@ impl Cx<'_> {
             arg_cores.push(ac);
         }
         Ok((Core::Call(id, arg_cores), ret))
+    }
+
+    /// A call to a typed host intrinsic (#430): arguments are elaborated and
+    /// unified against the host signature (left to right, so inner type
+    /// errors surface in source order); the node pins the [`HostFn`].
+    fn elab_host_call(
+        &self,
+        h: &Rc<super::host::HostFn>,
+        args: &[LispVal],
+        scope: &mut Scope,
+        max: &mut usize,
+    ) -> Result<(Core, Ty), String> {
+        let name = h.name();
+        if args.len() != h.params().len() {
+            return Err(format!(
+                "`{name}` expects {} args, got {}",
+                h.params().len(),
+                args.len()
+            ));
+        }
+        let mut cores = Vec::with_capacity(args.len());
+        for (i, (a, pt)) in args.iter().zip(h.params()).enumerate() {
+            let (ac, at) = self.elab(a, scope, max)?;
+            if self.unify(&at, pt).is_err() {
+                return Err(format!(
+                    "`{name}` arg {i} expects {}, got {}",
+                    ty_name(pt),
+                    ty_name(&self.walk(&at))
+                ));
+            }
+            cores.push(ac);
+        }
+        Ok((Core::HostCall(h.clone(), cores), h.ret().clone()))
     }
 
     /// `(char-code c)` : char -> int64. Widening: the char word already holds
@@ -2595,7 +2636,7 @@ impl Cx<'_> {
                 let mut vars = Vec::new();
                 for v in list_to_vec(&parts[1]) {
                     match v {
-                        LispVal::Symbol(n) => vars.push(n.borrow().name.clone()),
+                        LispVal::Symbol(ref n) => vars.push(n.borrow().name.clone()),
                         other => {
                             return Err(format!(
                                 "`variant-case`: clause for {ctor} binds a non-symbol {other:?}"

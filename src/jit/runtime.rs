@@ -114,7 +114,8 @@ pub const FUEL_EXHAUSTED: &str = "fuel exhausted (kernel step budget)";
 /// closure frame, about 100 MiB at the limit; derivation below). A `wasm32`
 /// host runs on a stack it does not own (V8's, roughly 1 MiB), where 50,000
 /// frames overflow it long before the cap can fire and the instance traps, so
-/// the default there is far smaller.
+/// the default there is 200: a Chromium Worker's stack, the smallest measured,
+/// trapped at about 460 typed calls (`docs/wasm.md`, #619).
 ///
 /// Arithmetic: the evaluator thread runs under [`crate::with_large_stack`],
 /// a 512 MiB stack (`INTERPRETER_STACK_SIZE`). The interpreter/closure
@@ -137,7 +138,7 @@ pub const FUEL_EXHAUSTED: &str = "fuel exhausted (kernel step budget)";
 pub const DEFAULT_TYPED_CALL_DEPTH_LIMIT: usize = 50_000;
 /// See the non-wasm32 constant of the same name.
 #[cfg(target_arch = "wasm32")]
-pub const DEFAULT_TYPED_CALL_DEPTH_LIMIT: usize = 400;
+pub const DEFAULT_TYPED_CALL_DEPTH_LIMIT: usize = 200;
 
 thread_local! {
     static TYPED_CALL_DEPTH_LIMIT: Cell<usize> =
@@ -219,6 +220,9 @@ impl Ctx<'_> {
                 "recursion limit exceeded ({} non-tail typed calls); rewrite as a tail call or iteratively",
                 self.max_depth
             ));
+            false
+        } else if crate::stack::exhausted() {
+            self.set_pending_error(crate::stack::EXHAUSTED_MESSAGE.to_string());
             false
         } else {
             self.depth.set(d + 1);
@@ -1570,6 +1574,13 @@ fn eval_core_nontail(core: &Core, env: &mut [u64], ctx: &Ctx) -> u64 {
             }
             0
         }
+        Core::HostCall(h, args) => {
+            let vals: Vec<u64> = args
+                .iter()
+                .map(|a| eval_core_nontail(a, env, ctx))
+                .collect();
+            h.call_words(&vals)
+        }
         Core::BoxedOp(op, args) => {
             let vals: Vec<u64> = args
                 .iter()
@@ -1896,6 +1907,13 @@ pub(super) fn eval_core_traced(
             }
             step!("for", 0, *slot, NO_CALLEE)
         }
+        Core::HostCall(h, args) => {
+            let vals: Vec<u64> = args
+                .iter()
+                .map(|a| eval_core_traced(a, env, ctx, depth + 1, log))
+                .collect();
+            step!("hostcall", h.call_words(&vals), NO_SLOT, NO_CALLEE)
+        }
         Core::BoxedOp(op, args) => {
             let vals: Vec<u64> = args
                 .iter()
@@ -1963,7 +1981,7 @@ pub fn core_node_count(core: &Core) -> usize {
                 + core_node_count(i)
                 + fields.iter().map(core_node_count).sum::<usize>()
         }
-        Core::BoxedOp(_, args) | Core::ArrayOp(_, _, args) => {
+        Core::BoxedOp(_, args) | Core::HostCall(_, args) | Core::ArrayOp(_, _, args) => {
             args.iter().map(core_node_count).sum()
         }
     }
@@ -2102,7 +2120,7 @@ pub fn verify_core(core: &Core, n_slots: usize, n_funcs: usize) -> Result<(), St
             }
             Ok(())
         }
-        Core::BoxedOp(_, args) | Core::ArrayOp(_, _, args) => {
+        Core::BoxedOp(_, args) | Core::HostCall(_, args) | Core::ArrayOp(_, _, args) => {
             for a in args {
                 verify_core(a, n_slots, n_funcs)?;
             }
@@ -2413,6 +2431,14 @@ pub fn compile(core: &Core) -> Compiled {
                     }
                 }
                 0
+            })
+        }
+        Core::HostCall(h, args) => {
+            let h = h.clone();
+            let cargs: Vec<Compiled> = args.iter().map(compile).collect();
+            Rc::new(move |e, c| {
+                let vals: Vec<u64> = cargs.iter().map(|ca| ca(e, c)).collect();
+                h.call_words(&vals)
             })
         }
         Core::BoxedOp(op, args) => {

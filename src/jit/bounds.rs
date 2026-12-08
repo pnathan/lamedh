@@ -1,0 +1,434 @@
+//! Bounds-check hoisting for typed-array loops (issue #436).
+//!
+//! Every `aref`/`aset` the native backend emits carries a compare + branch
+//! and an out-of-bounds reporter arm. For the canonical counted loop
+//!
+//! ```lisp
+//! (while (< i n)
+//!   ... (aref a i) ... (aset b i v) ...
+//!   (setq i (+ i 1)))
+//! ```
+//!
+//! or `(for (i start end) ... (aref a i) ...)`, every access `a[i]` is in
+//! bounds for the whole loop exactly when it is in bounds at the extremes, and
+//! the extremes are known on loop entry. This module is the pure, conservative
+//! recognizer: it proves *which* accesses qualify and *what* must be checked
+//! once on entry. `native.rs` then **versions** the loop — a fast copy with
+//! those accesses unchecked, entered only when the one-time guard holds, and
+//! the original fully-checked copy otherwise. Semantics never change: when
+//! the guard fails (or when the recognizer declines), every access keeps its
+//! per-access check and an out-of-range index reports exactly as before.
+//!
+//! The argument, for `while`: let `i0` be the counter at loop entry and
+//! `c >= 1` the literal increment. Nothing in the body assigns `i` except the
+//! final `(setq i (+ i c))`, so in every statement *before* that increment `i`
+//! holds the value the test just saw, i.e. `i0 <= i < n`. With the entry guard
+//! `i0 >= 0 && n <= (length a)` (and `n` loop-invariant, `a` never reassigned
+//! in the loop — buffer lengths are immutable for a buffer's life),
+//! `0 <= i < (length a)` for every such access. For `for` the counter runs
+//! over `[start, end]` inclusive with a positive literal step, so the guard is
+//! `start >= 0 && end < (length a)` over the once-evaluated START/END.
+
+use super::{BinOp, CmpOp, Core, NumKind};
+
+/// Largest literal increment the recognizer accepts. Keeps `i + c` far from
+/// `i64::MAX` given `i < len <= 2^61` (a buffer of `len` 8-byte words), so the
+/// fast copy's increment provably never overflows and can be a plain `iadd`.
+const MAX_STEP: i64 = 1 << 32;
+
+/// Body-size ceiling (in [`Core`] nodes) for versioning: the fast copy
+/// duplicates the loop, so a very large body is left alone.
+pub(super) const MAX_VERSIONED_NODES: usize = 4096;
+
+/// The upper bound the `while` test compares the counter against.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Bound {
+    /// A local slot not assigned anywhere in the loop.
+    Var(usize),
+    /// An integer literal.
+    Lit(i64),
+    /// `(array-length* a)` of a local array slot not assigned in the loop.
+    Len(usize),
+}
+
+/// A provable `while` loop: counter `idx` in `[i0, bound)`, stepping by the
+/// literal `step`, with every access `arrays[k][idx]` in the body's leading
+/// statements (all but the final increment) hoistable.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct WhilePlan {
+    pub idx: usize,
+    pub bound: Bound,
+    pub step: i64,
+    pub arrays: Vec<usize>,
+}
+
+/// A provable `for` loop: counter `slot` from START to END inclusive by a
+/// positive literal step, every access `arrays[k][slot]` in the body
+/// hoistable.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct ForPlan {
+    pub arrays: Vec<usize>,
+}
+
+/// The direct sub-nodes of `core`, in evaluation order. Exhaustive on
+/// purpose: a new [`Core`] variant must say what it contains here, or the
+/// assignment analysis below would silently miss a write.
+fn children(core: &Core) -> Vec<&Core> {
+    match core {
+        Core::LitI(_) | Core::LitF(_) | Core::Var(_) => vec![],
+        Core::Bin(_, _, a, b)
+        | Core::Cmp(_, _, a, b)
+        | Core::And(a, b)
+        | Core::Or(a, b)
+        | Core::Let(_, a, b)
+        | Core::ArrayGet(a, b)
+        | Core::FBinary(_, a, b)
+        | Core::ArrayDot(_, a, b)
+        | Core::While(a, b)
+        | Core::FieldSet(a, _, b) => vec![a, b],
+        Core::Not(a)
+        | Core::ToChar(a)
+        | Core::ArrayNew(a)
+        | Core::ArrayLen(a)
+        | Core::FieldGet(a, _)
+        | Core::Assign(_, a)
+        | Core::FUnary(_, a)
+        | Core::IntToFloat(a)
+        | Core::ArraySum(_, a)
+        | Core::ArrayNewStride(a, _) => vec![a],
+        Core::If(a, b, c)
+        | Core::ArraySet(a, b, c)
+        | Core::ArrayMap2(_, _, a, b, c)
+        | Core::InlineFieldSet(a, b, _, _, c) => vec![a, b, c],
+        Core::InlineFieldGet(a, b, _, _) => vec![a, b],
+        Core::Call(_, xs)
+        | Core::StructNew(xs)
+        | Core::Seq(xs)
+        | Core::ArrayOp(_, _, xs)
+        | Core::BoxedOp(_, xs)
+        | Core::HostCall(_, xs) => xs.iter().collect(),
+        Core::ArraySetStride(a, i, _, fs) => {
+            let mut v = vec![a.as_ref(), i.as_ref()];
+            v.extend(fs.iter());
+            v
+        }
+        Core::For {
+            start,
+            end,
+            step,
+            body,
+            ..
+        } => vec![start, end, step, body],
+    }
+}
+
+/// Whether anything in `core` (re)defines local `slot`: an `Assign`, a `Let`
+/// binding it, or a `For` using it as its counter.
+pub(super) fn writes_slot(core: &Core, slot: usize) -> bool {
+    let here = match core {
+        Core::Assign(s, _) | Core::Let(s, _, _) => *s == slot,
+        Core::For { slot: s, .. } => *s == slot,
+        _ => false,
+    };
+    here || children(core).into_iter().any(|c| writes_slot(c, slot))
+}
+
+/// Number of nodes in `core` (for the versioning size ceiling).
+pub(super) fn size(core: &Core) -> usize {
+    1 + children(core).into_iter().map(size).sum::<usize>()
+}
+
+/// Collect every local array slot `a` accessed as `a[idx]` (by `fetch`,
+/// `store`, or the inline array-of-structs field accessors) anywhere in
+/// `core`. Duplicates are removed by the caller.
+fn indexed_arrays(core: &Core, idx: usize, out: &mut Vec<usize>) {
+    let access = match core {
+        Core::ArrayGet(a, i)
+        | Core::ArraySet(a, i, _)
+        | Core::InlineFieldGet(a, i, _, _)
+        | Core::InlineFieldSet(a, i, _, _, _)
+        | Core::ArraySetStride(a, i, _, _) => Some((a.as_ref(), i.as_ref())),
+        _ => None,
+    };
+    if let Some((Core::Var(a), Core::Var(i))) = access
+        && *i == idx
+        && *a != idx
+    {
+        out.push(*a);
+    }
+    for c in children(core) {
+        indexed_arrays(c, idx, out);
+    }
+}
+
+/// Arrays indexed by `idx` in `stmts` whose slot nothing in `whole` writes.
+fn hoistable_arrays(stmts: &[&Core], whole: &[&Core], idx: usize) -> Vec<usize> {
+    let mut arrays = Vec::new();
+    for s in stmts {
+        indexed_arrays(s, idx, &mut arrays);
+    }
+    arrays.sort_unstable();
+    arrays.dedup();
+    arrays.retain(|a| !whole.iter().any(|w| writes_slot(w, *a)));
+    arrays
+}
+
+/// `(setq idx (+ idx c))` (either operand order) with `1 <= c <= MAX_STEP`.
+fn counter_increment(core: &Core, idx: usize) -> Option<i64> {
+    let Core::Assign(s, v) = core else {
+        return None;
+    };
+    if *s != idx {
+        return None;
+    }
+    let Core::Bin(NumKind::I, BinOp::Add, x, y) = v.as_ref() else {
+        return None;
+    };
+    let c = match (x.as_ref(), y.as_ref()) {
+        (Core::Var(v), Core::LitI(c)) | (Core::LitI(c), Core::Var(v)) if *v == idx => *c,
+        _ => return None,
+    };
+    (1..=MAX_STEP).contains(&c).then_some(c)
+}
+
+/// Recognize a hoistable `while` loop. `None` means "emit as today".
+pub(super) fn plan_while(test: &Core, body: &Core) -> Option<WhilePlan> {
+    let (idx, bound) = match test {
+        Core::Cmp(NumKind::I, CmpOp::Lt, i, b) => (i.as_ref(), b.as_ref()),
+        Core::Cmp(NumKind::I, CmpOp::Gt, b, i) => (i.as_ref(), b.as_ref()),
+        _ => return None,
+    };
+    let Core::Var(idx) = *idx else {
+        return None;
+    };
+    let bound = match *bound {
+        Core::Var(n) if n != idx => Bound::Var(n),
+        Core::LitI(k) => Bound::Lit(k),
+        Core::ArrayLen(ref a) => match **a {
+            Core::Var(a) if a != idx => Bound::Len(a),
+            _ => return None,
+        },
+        _ => return None,
+    };
+    let Core::Seq(stmts) = body else {
+        return None;
+    };
+    let (last, init) = stmts.split_last()?;
+    let step = counter_increment(last, idx)?;
+    if init.iter().any(|s| writes_slot(s, idx)) {
+        return None;
+    }
+    if let Bound::Var(n) | Bound::Len(n) = bound
+        && writes_slot(body, n)
+    {
+        return None;
+    }
+    if size(body) > MAX_VERSIONED_NODES {
+        return None;
+    }
+    let init: Vec<&Core> = init.iter().collect();
+    let arrays = hoistable_arrays(&init, &[body], idx);
+    (!arrays.is_empty()).then_some(WhilePlan {
+        idx,
+        bound,
+        step,
+        arrays,
+    })
+}
+
+/// Recognize a hoistable `for` loop. `None` means "emit as today".
+pub(super) fn plan_for(
+    slot: usize,
+    start: &Core,
+    end: &Core,
+    step: &Core,
+    body: &Core,
+) -> Option<ForPlan> {
+    let Core::LitI(c) = step else {
+        return None;
+    };
+    if !(1..=MAX_STEP).contains(c) || writes_slot(body, slot) {
+        return None;
+    }
+    if size(body) > MAX_VERSIONED_NODES {
+        return None;
+    }
+    // The guard reads each array slot after START/END are evaluated, so a
+    // write in either (however unlikely) disqualifies it too.
+    let arrays = hoistable_arrays(&[body], &[start, end, body], slot);
+    (!arrays.is_empty()).then_some(ForPlan { arrays })
+}
+
+/// Which local slots hold `float64` words, inferred from Core for the native
+/// backend's Variable types (a loop-carried float accumulator then stays in
+/// an FP register). A slot counts as float if any definition of it (`let`,
+/// `setq`) is a float-producing node, or any read of it is a direct operand
+/// of a float arithmetic or comparison node. Representation only: the
+/// emitter converts every access with a bit-exact bitcast, so a wrong guess
+/// costs speed, never correctness. `for` counters are always integers.
+pub(super) fn float_slots(core: &Core, n_slots: usize) -> Vec<bool> {
+    fn float_valued(c: &Core) -> bool {
+        matches!(
+            c,
+            Core::LitF(_)
+                | Core::Bin(NumKind::F, _, _, _)
+                | Core::IntToFloat(_)
+                | Core::FBinary(_, _, _)
+        )
+    }
+    fn walk(c: &Core, out: &mut [bool]) {
+        let mut mark = |s: usize| {
+            if let Some(f) = out.get_mut(s) {
+                *f = true;
+            }
+        };
+        match c {
+            Core::Let(s, init, _) | Core::Assign(s, init) if float_valued(init) => mark(*s),
+            Core::Bin(NumKind::F, _, a, b) | Core::Cmp(NumKind::F, _, a, b) => {
+                for x in [a, b] {
+                    if let Core::Var(s) = x.as_ref() {
+                        mark(*s);
+                    }
+                }
+            }
+            _ => {}
+        }
+        for ch in children(c) {
+            walk(ch, out);
+        }
+    }
+    let mut out = vec![false; n_slots];
+    walk(core, &mut out);
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn b(c: Core) -> Box<Core> {
+        Box::new(c)
+    }
+    fn var(s: usize) -> Core {
+        Core::Var(s)
+    }
+    fn get(a: usize, i: usize) -> Core {
+        Core::ArrayGet(b(var(a)), b(var(i)))
+    }
+    fn inc(i: usize, c: i64) -> Core {
+        Core::Assign(
+            i,
+            b(Core::Bin(
+                NumKind::I,
+                BinOp::Add,
+                b(var(i)),
+                b(Core::LitI(c)),
+            )),
+        )
+    }
+    fn lt(i: usize, n: Core) -> Core {
+        Core::Cmp(NumKind::I, CmpOp::Lt, b(var(i)), b(n))
+    }
+
+    // slots: 0 = a, 1 = b, 2 = n, 3 = i, 4 = acc
+    fn dot_body() -> Core {
+        Core::Seq(vec![
+            Core::Assign(
+                4,
+                b(Core::Bin(
+                    NumKind::F,
+                    BinOp::Add,
+                    b(var(4)),
+                    b(Core::Bin(
+                        NumKind::F,
+                        BinOp::Mul,
+                        b(get(0, 3)),
+                        b(get(1, 3)),
+                    )),
+                )),
+            ),
+            inc(3, 1),
+        ])
+    }
+
+    #[test]
+    fn dot_loop_is_hoisted() {
+        let p = plan_while(&lt(3, var(2)), &dot_body()).unwrap();
+        assert_eq!(
+            p,
+            WhilePlan {
+                idx: 3,
+                bound: Bound::Var(2),
+                step: 1,
+                arrays: vec![0, 1]
+            }
+        );
+    }
+
+    #[test]
+    fn length_bound_and_literal_bound() {
+        let len = Core::ArrayLen(b(var(0)));
+        assert_eq!(
+            plan_while(&lt(3, len), &dot_body()).unwrap().bound,
+            Bound::Len(0)
+        );
+        assert_eq!(
+            plan_while(&lt(3, Core::LitI(10)), &dot_body())
+                .unwrap()
+                .bound,
+            Bound::Lit(10)
+        );
+    }
+
+    #[test]
+    fn declines_when_counter_written_elsewhere() {
+        let body = Core::Seq(vec![inc(3, 1), Core::Seq(vec![get(0, 3)]), inc(3, 1)]);
+        assert!(plan_while(&lt(3, var(2)), &body).is_none());
+    }
+
+    #[test]
+    fn declines_when_access_follows_increment() {
+        // (setq i (+ i 1)) then (aref a i): i can equal n there.
+        let body = Core::Seq(vec![inc(3, 1), get(0, 3)]);
+        assert!(plan_while(&lt(3, var(2)), &body).is_none());
+    }
+
+    #[test]
+    fn declines_when_bound_or_array_written() {
+        let mut stmts = vec![Core::Assign(2, b(Core::LitI(5))), get(0, 3), inc(3, 1)];
+        assert!(plan_while(&lt(3, var(2)), &Core::Seq(stmts.clone())).is_none());
+        stmts[0] = Core::Assign(0, b(var(1)));
+        assert!(plan_while(&lt(3, var(2)), &Core::Seq(stmts.clone())).is_none());
+        // Writing only `a` still lets `b` hoist.
+        stmts.insert(1, get(1, 3));
+        let p = plan_while(&lt(3, var(2)), &Core::Seq(stmts)).unwrap();
+        assert_eq!(p.arrays, vec![1]);
+    }
+
+    #[test]
+    fn declines_bad_steps_and_tests() {
+        for c in [0, -1, MAX_STEP + 1] {
+            let body = Core::Seq(vec![get(0, 3), inc(3, c)]);
+            assert!(plan_while(&lt(3, var(2)), &body).is_none());
+        }
+        let le = Core::Cmp(NumKind::I, CmpOp::Le, b(var(3)), b(var(2)));
+        assert!(plan_while(&le, &dot_body()).is_none());
+    }
+
+    #[test]
+    fn float_slot_inference() {
+        // acc (4) is float via its float update; i (3) stays int.
+        let f = float_slots(&dot_body(), 5);
+        assert_eq!(f, vec![false, false, false, false, true]);
+    }
+
+    #[test]
+    fn for_plan() {
+        let body = Core::Seq(vec![get(0, 3), get(0, 2)]);
+        let p = plan_for(3, &Core::LitI(0), &var(2), &Core::LitI(1), &body).unwrap();
+        assert_eq!(p.arrays, vec![0]);
+        assert!(plan_for(3, &Core::LitI(0), &var(2), &Core::LitI(-1), &body).is_none());
+        let writes = Core::Seq(vec![get(0, 3), Core::Assign(3, b(Core::LitI(0)))]);
+        assert!(plan_for(3, &Core::LitI(0), &var(2), &Core::LitI(1), &writes).is_none());
+    }
+}

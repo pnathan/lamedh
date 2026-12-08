@@ -233,6 +233,7 @@
 //! last resort (see [`environment::Environment::add_module_search_path`]).
 
 pub mod check;
+pub mod convert;
 pub mod environment;
 pub mod evaluator;
 // Named `formatter`, not `fmt`, to avoid colliding with the bare `fmt`
@@ -244,6 +245,7 @@ pub mod jit;
 pub mod optimizer;
 pub mod printer;
 pub mod reader;
+pub mod stack;
 pub mod teaching_errors;
 pub mod test_runner;
 
@@ -2875,6 +2877,79 @@ impl Clone for LispVal {
     }
 }
 
+/// A cons child the drop loop must unlink: a cons whose last reference is this
+/// one. Dropping it in place would recurse into its own children.
+#[inline]
+fn drop_unlinks(child: &Shared<LispVal>) -> bool {
+    matches!(**child, LispVal::Cons { .. }) && Shared::strong_count(child) == 1
+}
+
+/// Take the two children out of a cons, leaving `Nil` in its place.
+#[inline]
+fn take_cons_children(cell: &mut LispVal) -> Option<(Shared<LispVal>, Shared<LispVal>)> {
+    let old = std::mem::ManuallyDrop::new(std::mem::replace(cell, LispVal::Nil));
+    match &*old {
+        // SAFETY: `old` is never dropped, so each child is read out exactly
+        // once and ownership moves to the returned pair.
+        LispVal::Cons { car, cdr } => unsafe { Some((std::ptr::read(car), std::ptr::read(cdr))) },
+        _ => {
+            // Not a cons: put it back untouched.
+            *cell = std::mem::ManuallyDrop::into_inner(old);
+            None
+        }
+    }
+}
+
+/// Dropping a cons cell takes constant native stack, whatever the shape of the
+/// structure it heads (#619). The derived drop recursed once per cell through
+/// both `car` and `cdr`, so freeing a long list or a deeply nested one used
+/// stack in proportion to its length or depth: under `wasm32`, where the host
+/// owns a stack of about 1 MiB, freeing a 10,000-element list trapped the
+/// instance, and on an 8 MiB native thread a 1,000,000-element list aborted
+/// the process. Here, cells whose last reference is being dropped are moved to
+/// a worklist and freed one at a time; the worklist holds one entry per
+/// pending branch, so a list needs no heap allocation. Other values, and cells
+/// still shared elsewhere, cost one discriminant test and one or two
+/// reference-count reads.
+impl Drop for LispVal {
+    #[inline]
+    fn drop(&mut self) {
+        if let LispVal::Cons { car, cdr } = self
+            && (drop_unlinks(cdr) || drop_unlinks(car))
+        {
+            drop_cons_iteratively(self);
+        }
+    }
+}
+
+/// The slow path of `Drop for LispVal`: `cell` is a cons with at least one
+/// child that is a cons it holds the last reference to.
+#[cold]
+#[inline(never)]
+fn drop_cons_iteratively(cell: &mut LispVal) {
+    let mut pending: smallvec::SmallVec<[Shared<LispVal>; 8]> = smallvec::SmallVec::new();
+    let mut children = take_cons_children(cell);
+    loop {
+        if let Some((car, cdr)) = children.take() {
+            for child in [cdr, car] {
+                if drop_unlinks(&child) {
+                    pending.push(child);
+                }
+                // Otherwise `child` is released here: shared, or not a cons.
+            }
+        }
+        let Some(next) = pending.pop() else {
+            return;
+        };
+        // `drop_unlinks` held when it was queued and nothing else can have
+        // taken a reference since, so this is the last owner.
+        if let Some(mut next) = Shared::into_inner(next) {
+            children = take_cons_children(&mut next);
+            // `next` is now `Nil`; dropping it does nothing.
+        }
+    }
+}
+
 fn lisp_float_eq(a: f64, b: f64) -> bool {
     a == b || (a.is_nan() && b.is_nan())
 }
@@ -3149,7 +3224,7 @@ impl TryFrom<LispVal> for String {
     type Error = LispError;
     fn try_from(val: LispVal) -> Result<Self, Self::Error> {
         match val {
-            LispVal::String(s) => Ok(s),
+            LispVal::String(ref s) => Ok(s.clone()),
             other => Err(LispError::Generic(format!(
                 "expected string, got {}",
                 err_val_display(&other)
@@ -3724,7 +3799,7 @@ pub fn loaded_modules(env: &Shared<Environment>) -> Vec<String> {
             .unwrap_or_default()
             .into_iter()
             .filter_map(|v| match v {
-                LispVal::Symbol(s) => Some(s.borrow().name.clone()),
+                LispVal::Symbol(ref s) => Some(s.borrow().name.clone()),
                 _ => None,
             })
             .collect(),

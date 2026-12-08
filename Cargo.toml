@@ -112,4 +112,5 @@ exclude = [
     "benchmarks/levenshtein/rust",
     "benchmarks/realistic/rust",
     "benchmarks/embedder/rust",
+    "wasm",
 ]

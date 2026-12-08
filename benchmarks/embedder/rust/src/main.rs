@@ -11,9 +11,12 @@
 //! B. **Scalar kernel** — a sphere SDF evaluated 1M times: interpreted
 //!    Lisp loop, per-sample `jit_call` into a NATIVE `defun*`, one
 //!    `jit_call` running the whole loop natively, pure Rust.
+//! D. **Host intrinsic** — a host accessor called once per loop iteration:
+//!    interpreted loop + untyped host builtin (the only option before #430) vs
+//!    a NATIVE `defun*` calling a typed host intrinsic vs pure Rust.
 //! C. **Array batch** — dot product over 100k f64: interpreted list code is
 //!    omitted (minutes); typed-array `defun*` NATIVE vs Rust iterator.
-//! D. **Sealed bulk op** (#437) — the sphere SDF filled over a 1M-element
+//! E. **Sealed bulk op** (#437) — the sphere SDF filled over a 1M-element
 //!    f64 typed array: the best a script could do before (`dotimes` + `aset`
 //!    in a NATIVE `defun*`, one thread) vs `par-fill!` over a sealed kernel
 //!    (native code on the rayon pool), against a sequential Rust loop.
@@ -44,14 +47,37 @@ fn time<F: FnMut()>(label: &str, iters: u64, mut f: F) -> f64 {
     ns
 }
 
+/// Two-sphere union SDF: the Rust twin of `SD-TWO-T`, a leaf kernel too big
+/// for the Core inliner (rung B3.5).
+#[inline(never)]
+fn rust_sd_two(x: f64, y: f64, z: f64) -> f64 {
+    let a = (x * x + y * y + z * z).sqrt() - 1.0;
+    let (dx, dy, dz) = (x - 0.5, y - 0.25, z - 0.125);
+    let b = (dx * dx + dy * dy + dz * dz).sqrt() - 0.75;
+    if a < b { a } else { b }
+}
+
 #[inline(never)]
 fn rust_sd_sphere(x: f64, y: f64, z: f64) -> f64 {
     (x * x + y * y + z * z).sqrt() - 1.0
 }
 
+/// The host accessor of the D rung: what a game tick calls per actor.
+#[inline(never)]
+extern "C" fn actor_x(id: i64) -> f64 {
+    (id & 1023) as f64 * 0.25
+}
+
 fn main() {
     lamedh::with_large_stack(|| {
         let env = Environment::with_stdlib_fresh();
+        // D rung (#430): the same accessor as a typed host intrinsic, and as
+        // a plain untyped host builtin (the only option before #430).
+        env.register_typed_host_fn("ACTOR-X", actor_x as extern "C" fn(i64) -> f64);
+        env.register_fn("ACTOR-X-UNTYPED", |args, _env| match args {
+            [LispVal::Number(id)] => Ok(LispVal::Float((id & 1023) as f64 * 0.25)),
+            _ => Err(lamedh::LispError::Generic("ACTOR-X-UNTYPED: bad args".into())),
+        });
 
         // --- definitions -----------------------------------------------------
         eval_all(
@@ -81,10 +107,39 @@ fn main() {
                   (setq i (+ i 1)))
                 acc))
 
+            (defun* sd-two-t (x float64) (y float64) (z float64) float64
+              (let ((a (- (sqrt (+ (* x x) (* y y) (* z z))) 1.0))
+                    (b (- (sqrt (+ (* (- x 0.5) (- x 0.5))
+                                   (* (- y 0.25) (- y 0.25))
+                                   (* (- z 0.125) (- z 0.125))))
+                          0.75)))
+                (if (< a b) a b)))
+
+            (defun* kernel-loop-two-t (n int64) float64
+              (let ((acc 0.0) (i 0))
+                (while (< i n)
+                  (setq acc (+ acc (sd-two-t (* 0.001 (float i)) 0.5 0.25)))
+                  (setq i (+ i 1)))
+                acc))
+
             (defun* dot-t (a (array float64)) (b (array float64)) (n int64) float64
               (let ((acc 0.0) (i 0))
                 (while (< i n)
                   (setq acc (+ acc (* (aref a i) (aref b i))))
+                  (setq i (+ i 1)))
+                acc))
+
+            (defun* actors-t (n int64) float64
+              (let ((acc 0.0) (i 0))
+                (while (< i n)
+                  (setq acc (+ acc (actor-x i)))
+                  (setq i (+ i 1)))
+                acc))
+
+            (defun actors-interp (n)
+              (let ((acc 0.0) (i 0))
+                (while (< i n)
+                  (setq acc (+ acc (actor-x-untyped i)))
                   (setq i (+ i 1)))
                 acc))
 
@@ -114,6 +169,9 @@ fn main() {
             "TICK-T",
             "SD-SPHERE-T",
             "KERNEL-LOOP-T",
+            "SD-TWO-T",
+            "KERNEL-LOOP-TWO-T",
+            "ACTORS-T",
             "DOT-T",
             "FILL-T",
             "SDF-AT",
@@ -260,6 +318,32 @@ fn main() {
             "B3 whole loop NATIVE (one jit_call)                {b3:>12.1} ns/eval   ({v3:?})"
         );
 
+        // B3.5 (issue #438): the whole loop native, but the kernel is a leaf
+        // too big to inline, so every sample is a real native->native call —
+        // the call site the leaf-callee guard elision targets.
+        assert!(
+            native_entry("KERNEL-LOOP-TWO-T", &env).is_err(),
+            "SD-TWO-T must stay a real call (not inlined) for B3.5 to measure anything"
+        );
+        let t0 = Instant::now();
+        let v35 = env
+            .jit_call("KERNEL-LOOP-TWO-T", &[Value::Int(n as i64)])
+            .unwrap()
+            .unwrap();
+        let b3_5 = t0.elapsed().as_secs_f64() * 1e9 / n as f64;
+        println!(
+            "B3.5 whole loop NATIVE, non-inlined leaf call (#438) {b3_5:>10.1} ns/eval   ({v35:?})"
+        );
+        let t0 = Instant::now();
+        let mut s45 = 0.0;
+        for i in 0..n {
+            s45 += rust_sd_two(black_box(0.001 * i as f64), 0.5, 0.25);
+        }
+        let b4_5 = t0.elapsed().as_secs_f64() * 1e9 / n as f64;
+        println!(
+            "B4.5 pure Rust loop, two-sphere kernel             {b4_5:>12.1} ns/eval   (sum {s45:.1})"
+        );
+
         let t0 = Instant::now();
         let mut s4 = 0.0;
         for i in 0..n {
@@ -270,11 +354,44 @@ fn main() {
             "B4 pure Rust loop                                  {b4:>12.1} ns/eval   (sum {s4:.1})"
         );
         println!(
-            "   ratios vs Rust: interp {:.0}x, per-sample-call {:.0}x, raw-entry {:.1}x, native-loop {:.1}x\n",
+            "   ratios vs Rust: interp {:.0}x, per-sample-call {:.0}x, raw-entry {:.1}x, native-loop {:.1}x, native-loop-leaf-call {:.1}x\n",
             b1 / b4,
             b2 / b4,
             b2_5 / b4,
-            b3 / b4
+            b3 / b4,
+            b3_5 / b4_5
+        );
+
+        // --- D: host intrinsics (#430) -----------------------------------------
+        println!("D. host accessor called per iteration, 1,000,000 iterations");
+        let t0 = Instant::now();
+        let d1v = eval_str("(actors-interp 1000000)", &env).unwrap();
+        let d1 = t0.elapsed().as_secs_f64() * 1e9 / n as f64;
+        println!(
+            "D1 interpreted loop + untyped host builtin         {d1:>12.1} ns/iter   ({d1v:?})"
+        );
+        let t0 = Instant::now();
+        let d2v = env
+            .jit_call("ACTORS-T", &[Value::Int(n as i64)])
+            .unwrap()
+            .unwrap();
+        let d2 = t0.elapsed().as_secs_f64() * 1e9 / n as f64;
+        println!(
+            "D2 whole loop NATIVE + typed host intrinsic (#430) {d2:>12.1} ns/iter   ({d2v:?})"
+        );
+        let t0 = Instant::now();
+        let mut d3v = 0.0;
+        for i in 0..n {
+            d3v += actor_x(black_box(i as i64));
+        }
+        let d3 = t0.elapsed().as_secs_f64() * 1e9 / n as f64;
+        println!(
+            "D3 pure Rust loop                                  {d3:>12.1} ns/iter   ({d3v:.1})"
+        );
+        println!(
+            "   ratios vs Rust: interp+untyped {:.0}x, native+intrinsic {:.1}x\n",
+            d1 / d3,
+            d2 / d3
         );
 
         // --- C: array batch ---------------------------------------------------
@@ -287,28 +404,66 @@ fn main() {
             &env,
         )
         .expect("typed-array setup failed");
-        let t0 = Instant::now();
-        let vd = eval_str("(dot-t *a* *b* 100000)", &env).unwrap();
-        let c1 = t0.elapsed().as_secs_f64() * 1e9 / m as f64;
+        // Best of REPS: a single 100k pass is ~0.1-0.3 ms, short enough for
+        // scheduler noise to dominate one sample.
+        const REPS: usize = 30;
+        let best = |f: &mut dyn FnMut()| {
+            (0..REPS)
+                .map(|_| {
+                    let t0 = Instant::now();
+                    f();
+                    t0.elapsed().as_secs_f64() * 1e9 / m as f64
+                })
+                .fold(f64::INFINITY, f64::min)
+        };
+        let dot_form = reader::read("(dot-t *a* *b* 100000)", &env).unwrap();
+        let fill_form = reader::read("(fill-t *a* *b* 100000)", &env).unwrap();
+        let mut vd = LispVal::Nil;
+        let c1 = best(&mut || vd = evaluator::eval(&dot_form, &env).unwrap());
         println!(
-            "C1 defun* NATIVE dot over typed arrays             {c1:>12.1} ns/elem   ({})",
+            "C1 defun* NATIVE dot over typed arrays             {c1:>12.2} ns/elem   ({})",
             lamedh::printer::print(&vd)
         );
+        let c1f = best(&mut || {
+            black_box(evaluator::eval(&fill_form, &env).unwrap());
+        });
+        println!("C1f defun* NATIVE fill of two typed arrays        {c1f:>12.2} ns/elem");
 
         let a: Vec<f64> = (0..m).map(|i| 0.5 * i as f64).collect();
         let b: Vec<f64> = vec![2.0; m];
-        let t0 = Instant::now();
-        let dot: f64 = a.iter().zip(&b).map(|(x, y)| x * y).sum();
-        let c2 = t0.elapsed().as_secs_f64() * 1e9 / m as f64;
+        let mut dot = 0.0;
+        let c2 = best(&mut || {
+            dot = black_box(&a)
+                .iter()
+                .zip(black_box(&b))
+                .map(|(x, y)| x * y)
+                .sum::<f64>();
+        });
         println!(
-            "C2 pure Rust iterator dot                          {c2:>12.1} ns/elem   ({dot:.1})"
+            "C2 pure Rust iterator dot                          {c2:>12.2} ns/elem   ({dot:.1})"
         );
+        let mut ra = vec![0.0f64; m];
+        let mut rb = vec![0.0f64; m];
+        let c2f = best(&mut || {
+            let (ra, rb) = (black_box(&mut ra), black_box(&mut rb));
+            for i in 0..m {
+                ra[i] = 0.5 * i as f64;
+                rb[i] = 2.0;
+            }
+        });
+        println!("C2f pure Rust fill of two arrays                   {c2f:>12.2} ns/elem");
+        println!(
+            "   ratios vs Rust: dot {:.1}x, fill {:.1}x",
+            c1 / c2,
+            c1f / c2f
+        );
+
         println!("   ratio vs Rust: {:.1}x\n", c1 / c2);
 
-        // --- D: sealed bulk op ------------------------------------------------
+        // --- E: sealed bulk op ------------------------------------------------
         let threads = lamedh::jit::bulk_threads();
         println!(
-            "D. sphere-SDF fill, 1,000,000 f64 (sealed bulk op, #437; {threads} pool thread(s))"
+            "E. sphere-SDF fill, 1,000,000 f64 (sealed bulk op, #437; {threads} pool thread(s))"
         );
         assert_eq!(
             lamedh::printer::print(&eval_str("(sealed-p 'sdf-at)", &env).unwrap()),
@@ -331,17 +486,17 @@ fn main() {
         let d1 = per_elem(&fill_loop);
         let s1 = eval_str("(aref *d* 765432)", &env).unwrap();
         println!(
-            "D1 NATIVE defun* fill loop, one thread (before)    {d1:>12.2} ns/elem   ({})",
+            "E1 NATIVE defun* fill loop, one thread (before)    {d1:>12.2} ns/elem   ({})",
             lamedh::printer::print(&s1)
         );
         let d2 = per_elem(&par_fill);
         let s2 = eval_str("(aref *d* 765432)", &env).unwrap();
         println!(
-            "D2 par-fill! over sealed SDF-AT (after)            {d2:>12.2} ns/elem   ({})",
+            "E2 par-fill! over sealed SDF-AT (after)            {d2:>12.2} ns/elem   ({})",
             lamedh::printer::print(&s2)
         );
         assert_eq!(s1, s2, "par-fill! must agree with the loop");
-        // D2.5: the same sealed kernel driven from the host through the
+        // E2.5: the same sealed kernel driven from the host through the
         // embedding API into a reused buffer — no snapshot, no commit.
         let mut words = vec![0u64; nd];
         let mut d25 = 0.0;
@@ -355,7 +510,7 @@ fn main() {
         })
         .expect("SDF-AT is sealed");
         println!(
-            "D2.5 host run_bulk into a reused buffer             {d25:>12.2} ns/elem   ({})",
+            "E2.5 host run_bulk into a reused buffer             {d25:>12.2} ns/elem   ({})",
             f64::from_bits(words[765432])
         );
         let mut out = vec![0.0f64; nd];
@@ -368,7 +523,7 @@ fn main() {
         }
         let d3 = t0.elapsed().as_secs_f64() * 1e9 / (nd as f64 * reps as f64);
         println!(
-            "D3 pure Rust fill loop, one thread                 {d3:>12.2} ns/elem   ({})",
+            "E3 pure Rust fill loop, one thread                 {d3:>12.2} ns/elem   ({})",
             out[765432]
         );
         let t0 = Instant::now();
@@ -386,7 +541,7 @@ fn main() {
         }
         let d4 = t0.elapsed().as_secs_f64() * 1e9 / (nd as f64 * reps as f64);
         println!(
-            "D4 pure Rust rayon fill, {threads} thread(s)                   {d4:>12.2} ns/elem   ({})",
+            "E4 pure Rust rayon fill, {threads} thread(s)                   {d4:>12.2} ns/elem   ({})",
             out[765432]
         );
         println!(

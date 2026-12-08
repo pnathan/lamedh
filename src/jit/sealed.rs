@@ -63,6 +63,10 @@ pub(crate) struct NativeFacts {
     pub(crate) arity_mismatch: Vec<usize>,
     /// The body uses a boxed (`LispVal`) operation.
     pub(crate) boxed: bool,
+    /// Typed host intrinsics (#430) the body calls that were not registered
+    /// as thread-safe (`register_typed_host_fn_send`): a worker thread must
+    /// not call them.
+    pub(crate) unsend_host: Vec<String>,
 }
 
 impl NativeFacts {
@@ -134,6 +138,14 @@ fn walk(
         }
         Core::BoxedOp(_, args) => {
             f.boxed = true;
+            for a in args {
+                v(a, false, f, seen);
+            }
+        }
+        Core::HostCall(h, args) => {
+            if !h.is_send() && !f.unsend_host.iter().any(|n| n == h.name()) {
+                f.unsend_host.push(h.name().to_string());
+            }
             for a in args {
                 v(a, false, f, seen);
             }
@@ -380,6 +392,12 @@ fn seal_one(
     if facts.boxed {
         why.push(format!(
             "`{}` uses boxed (interpreter) values, which only the calling thread may touch",
+            f.name
+        ));
+    }
+    for host in &facts.unsend_host {
+        why.push(format!(
+            "`{}` calls host function `{host}`, which is not registered as thread-safe",
             f.name
         ));
     }

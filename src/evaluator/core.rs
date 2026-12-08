@@ -8,16 +8,20 @@ use smallvec::SmallVec;
 /// (~512 MiB). Hosts that run the interpreter on a smaller stack should lower it
 /// via [`set_eval_depth_limit`]. See issues #61 (this guard) and #62 (TCO).
 ///
-/// On `wasm32` the host owns the stack (V8's, roughly 1 MiB) and a `with_large_stack`
-/// thread cannot exist, so the default there is 2,000: measured under node, an
-/// untyped self-recursion overflowed that stack at about 2,150 calls, each of which
-/// is several `eval` frames. Raise it with [`set_eval_depth_limit`] on a host with
-/// a bigger stack. Typed code has its own cap, [`crate::set_typed_call_depth_limit`].
+/// On `wasm32` the host owns the stack and a `with_large_stack` thread cannot
+/// exist, so the default there is 500. Two stacks are in play (#619): the
+/// shadow stack in linear memory, which [`crate::stack`] guards directly, and
+/// the engine's own stack, which holds the WebAssembly frames and cannot be
+/// read from inside the module. The second is the tighter one in a Chromium
+/// Worker, where an `eval` recursion trapped at about 1,170 frames; 500 leaves
+/// more than 2x headroom there. Measurements: `docs/wasm.md`. Raise it with
+/// [`set_eval_depth_limit`] only on a host you have measured. Typed code has
+/// its own cap, [`crate::set_typed_call_depth_limit`].
 #[cfg(not(target_arch = "wasm32"))]
 pub const DEFAULT_EVAL_DEPTH_LIMIT: usize = 10_000;
 /// See the non-wasm32 constant of the same name.
 #[cfg(target_arch = "wasm32")]
-pub const DEFAULT_EVAL_DEPTH_LIMIT: usize = 2_000;
+pub const DEFAULT_EVAL_DEPTH_LIMIT: usize = 500;
 
 thread_local! {
     static EVAL_DEPTH: Cell<usize> = const { Cell::new(0) };
@@ -381,6 +385,11 @@ pub(super) struct DepthGuard;
 
 impl DepthGuard {
     pub(super) fn enter() -> Result<DepthGuard, LispError> {
+        if crate::stack::exhausted() {
+            return Err(LispError::Generic(
+                crate::stack::EXHAUSTED_MESSAGE.to_string(),
+            ));
+        }
         EVAL_DEPTH.with(|depth| {
             let next = depth.get() + 1;
             let limit = EVAL_DEPTH_LIMIT.with(|l| l.get());
