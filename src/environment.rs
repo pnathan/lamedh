@@ -2362,6 +2362,44 @@ impl Environment {
         });
     }
 
+    /// The host vocabulary of this environment as a `declare-host` manifest
+    /// (#426): one `(declare-host NAME [ARITY])` line per native function
+    /// bound here that a pristine [`Environment::with_stdlib`] world does not
+    /// bind, sorted by name. Typed host intrinsics
+    /// ([`Environment::register_typed_host_fn`]) carry their exact arity;
+    /// plain natives ([`Environment::register_fn`]) carry none, so the
+    /// checker treats them as bound with unchecked arity.
+    ///
+    /// Write the result next to the host's Lisp (e.g. `host.lisp`) and pass
+    /// it to `lamedh --check` with the scripts: `lamedh --check host.lisp
+    /// ai.lisp`. The form is inert at run time.
+    pub fn host_manifest(&self) -> String {
+        let baseline: std::collections::HashSet<String> = Environment::with_stdlib()
+            .bound_symbol_names()
+            .into_iter()
+            .collect();
+        let mut names: Vec<String> = self
+            .bound_symbol_names()
+            .into_iter()
+            .filter(|n| !baseline.contains(n))
+            .filter(|n| matches!(self.get(n), Some(LispVal::Native(_))))
+            .collect();
+        names.sort();
+        let mut out = String::new();
+        for name in names {
+            let typed = self.shared.jit.borrow().host_fn(&name);
+            match typed {
+                Some(h) => out.push_str(&format!(
+                    "(declare-host {} {})\n",
+                    name.to_lowercase(),
+                    h.params().len()
+                )),
+                None => out.push_str(&format!("(declare-host {})\n", name.to_lowercase())),
+            }
+        }
+        out
+    }
+
     /// The typed host intrinsics reachable from typed function `name` through
     /// its static call graph (#430). Empty means the function is free of host
     /// effects; for #437, a kernel is sealable only if all are Send-marked

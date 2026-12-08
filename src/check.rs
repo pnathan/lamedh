@@ -449,6 +449,32 @@ fn is_record_section(part: &LispVal) -> bool {
     false
 }
 
+/// The arity spelled by a `declare-host` second operand: `N`, or `(MIN MAX)`
+/// where `MAX` is an integer or `nil` (unbounded). Anything else is ignored
+/// (the name is still declared bound; calls are just not arity-checked).
+fn host_arity(v: &LispVal) -> Option<FnArity> {
+    match v {
+        LispVal::Number(n) if *n >= 0 => Some(FnArity {
+            min: *n as usize,
+            max: Some(*n as usize),
+        }),
+        LispVal::Cons { .. } => {
+            let parts = as_vec(v)?;
+            let min = match parts.first()? {
+                LispVal::Number(n) if *n >= 0 => *n as usize,
+                _ => return None,
+            };
+            let max = match parts.get(1) {
+                Some(LispVal::Number(m)) if *m >= min as i64 => Some(*m as usize),
+                Some(LispVal::Nil) | None => None,
+                _ => return None,
+            };
+            Some(FnArity { min, max })
+        }
+        _ => None,
+    }
+}
+
 /// Collect the names one top-level `form` introduces into `defs`.
 fn collect_defs(form: &LispVal, defs: &mut Definitions) {
     let Some(items) = as_vec(form) else { return };
@@ -489,6 +515,20 @@ fn collect_defs(form: &LispVal, defs: &mut Definitions) {
                 defs.names.insert(name.clone());
                 if let Some((pnames, _)) = defun_star_shape(&items) {
                     defs.functions.insert(name, star_arity(&pnames));
+                }
+            }
+        }
+        // `(declare-host NAME [ARITY])` (#426): a host-registered native the
+        // checker cannot see. Bound and callable; with an ARITY (an integer
+        // N, or `(MIN MAX)` with `nil` for no upper bound) calls are
+        // arity-checked like a file-defined function.
+        "DECLARE-HOST" => {
+            if items.len() >= 2
+                && let Some(name) = head_name(&items[1])
+            {
+                defs.names.insert(name.clone());
+                if let Some(arity) = items.get(2).and_then(host_arity) {
+                    defs.functions.insert(name, arity);
                 }
             }
         }
