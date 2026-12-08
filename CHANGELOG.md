@@ -32,9 +32,20 @@
   `run_bulk`, `BulkFault` on any recorded condition), and
   `lamedh::jit::bulk_threads`.
 - **Performance** (`benchmarks/embedder`, new section D): a 1M-element
-  sphere-SDF fill takes 1.96 ns/element with `par-fill!` over a sealed kernel,
-  against 4.0 ns/element for the single-threaded NATIVE `defun*` loop: 2.0 to
-  2.4x faster on a 4-vCPU VM, and about 2x the parallel Rust floor.
+  sphere-SDF fill takes 1.23 ns/element with `par-fill!` over a sealed
+  kernel, against 4.0 ns/element for the single-threaded NATIVE `defun*`
+  loop before this release, on a 4-vCPU VM. Driven from the host through
+  `run_bulk`, it takes 0.82 ns/element, level with Rust using rayon.
+
+## Faster native float code (#437)
+
+- Native codegen no longer moves every float value from an `xmm` register to
+  a general register and back between operations, and float arithmetic on
+  constants is now folded at compile time. Results are bit-identical. The
+  whole-loop sphere SDF (embedder bench B3) goes from 4.8 to 2.4 ns per
+  evaluation, and the single-threaded fill loop (D1) from 4.0 to 2.1 ns per
+  element.
+
 - The CLI's `rustyline` dependency moves from 17 to 19 (#657). No change in
   behaviour is expected.
 

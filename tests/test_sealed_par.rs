@@ -301,3 +301,31 @@ fn run_bulk_directly_matches_and_faults_on_conditions() {
     assert!(why[0].contains("not a typed function"), "{why:?}");
     assert!(lamedh::jit::bulk_threads() >= 1);
 }
+
+/// Native float codegen folds constant operands and unwraps word/f64
+/// bit-casts between operations: the compiled kernel must still agree bit
+/// for bit with the interpreter on signed zeros, infinities and NaN.
+#[test]
+fn folded_float_constants_agree_with_the_interpreter() {
+    let e = run("");
+    let bodies = [
+        "(+ x (* -0.0 1.0))",
+        "(- (* x 0.0) (* 1e308 10.0))",
+        "(* (- 1e308 (* 1e308 10.0)) x)",
+        "(+ x (- (* 1e308 10.0) (* 1e308 10.0)))",
+        "(- (sqrt (+ (* x x) (* 0.5 0.5) (* 0.25 0.25))) 1.0)",
+        "(/ (* x 3.0) (- 2.0 2.0))",
+    ];
+    for (k, body) in bodies.iter().enumerate() {
+        eval_line(&format!("(defun* tf{k} ((x float64)) float64 {body})"), &e);
+        eval_line(&format!("(defun uf{k} (x) {body})"), &e);
+        if cfg!(feature = "jit") {
+            assert_eq!(eval_line(&format!("(compiled-p 'tf{k})"), &e), "NATIVE");
+        }
+        for x in ["0.0", "-0.0", "1.5", "-2.25", "1e300"] {
+            let t = eval_line(&format!("(tf{k} {x})"), &e);
+            let u = eval_line(&format!("(uf{k} {x})"), &e);
+            assert_eq!(t, u, "{body} at {x}");
+        }
+    }
+}

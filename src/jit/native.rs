@@ -1497,11 +1497,61 @@ impl Emitter<'_, '_, '_> {
     // (notrap|aligned) fails verification, which silently killed the native
     // edition of every function whose Core touches an i64<->f64 word cast
     // (all-float signatures ran CLOSURE forever while ints went NATIVE).
+    /// The value `v` was bit-cast from, when `v` is the result of a
+    /// `bitcast` whose operand has type `from` (so the cast can be undone
+    /// without any instruction).
+    fn bitcast_source(&self, v: Value, from: types::Type) -> Option<Value> {
+        use cranelift_codegen::ir::{InstructionData, Opcode, ValueDef};
+        let dfg = &self.b.func.dfg;
+        let ValueDef::Result(inst, 0) = dfg.value_def(v) else {
+            return None;
+        };
+        match dfg.insts[inst] {
+            InstructionData::LoadNoOffset {
+                opcode: Opcode::Bitcast,
+                arg,
+                ..
+            } if dfg.value_type(arg) == from => Some(arg),
+            _ => None,
+        }
+    }
+
+    /// The constant `v` holds, when it is an `iconst`.
+    fn iconst_value(&self, v: Value) -> Option<i64> {
+        use cranelift_codegen::ir::{InstructionData, Opcode, ValueDef};
+        let dfg = &self.b.func.dfg;
+        let ValueDef::Result(inst, 0) = dfg.value_def(v) else {
+            return None;
+        };
+        match dfg.insts[inst] {
+            InstructionData::UnaryImm {
+                opcode: Opcode::Iconst,
+                imm,
+            } => Some(imm.bits()),
+            _ => None,
+        }
+    }
+
+    /// Reinterpret a word as an `f64`. Every slot is an `i64` word, so each
+    /// float operation reads its operands through here and writes its
+    /// result back through [`Self::as_i`]; a word that was itself just cast
+    /// from an `f64` is unwrapped to that `f64` (no `xmm`→`gpr`→`xmm` round
+    /// trip on the dependency chain), and a constant word becomes an `f64`
+    /// constant the mid-end can fold.
     fn as_f(&mut self, w: Value) -> Value {
+        if let Some(f) = self.bitcast_source(w, types::F64) {
+            return f;
+        }
+        if let Some(bits) = self.iconst_value(w) {
+            return self.b.ins().f64const(f64::from_bits(bits as u64));
+        }
         let little = MemFlagsData::new().with_endianness(cranelift_codegen::ir::Endianness::Little);
         self.b.ins().bitcast(types::F64, little, w)
     }
     fn as_i(&mut self, f: Value) -> Value {
+        if let Some(w) = self.bitcast_source(f, types::I64) {
+            return w;
+        }
         let little = MemFlagsData::new().with_endianness(cranelift_codegen::ir::Endianness::Little);
         self.b.ins().bitcast(types::I64, little, f)
     }

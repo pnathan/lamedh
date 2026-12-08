@@ -88,24 +88,37 @@ own codegen vs LTO'd Rust.
 `par-fill!` over a sealed kernel (`sdf-at`, which calls the native
 `sd-sphere-t`) against the best a script could do before: a NATIVE `defun*`
 `while`/`aset` loop on one thread. Cloud VM, 4 vCPUs (Xeon @ 2.10GHz),
-2026-12-08, `RAYON_NUM_THREADS=4`, median of three runs:
+2026-12-08, `RAYON_NUM_THREADS=4`, median of three runs. "Codegen fix" is
+the float peephole below.
 
-| rung | mechanism | ns/elem | vs before |
+| rung | mechanism | ns/elem, before codegen fix | after |
 |---|---|---|---|
-| D1 | NATIVE `defun*` fill loop, one thread (before) | 4.0 | 1x |
-| D2 | `par-fill! 'sdf-at` (after) | 1.96 | 2.0–2.4x faster |
-| D2.5 | host `run_bulk` into a reused buffer (embedding API) | 1.75 | 2.3x faster |
-| D3 | pure Rust loop, one thread | 2.7 | — |
-| D4 | pure Rust rayon fill, 4 threads | 0.89 | — |
+| D1 | NATIVE `defun*` fill loop, one thread | 4.0 | 2.1 |
+| D2 | `par-fill! 'sdf-at` | 1.96 | 1.23 |
+| D2.5 | host `run_bulk` into a reused buffer (embedding API) | 1.75 | 0.82 |
+| D3 | pure Rust loop, one thread | 2.7 | 2.4 |
+| D4 | pure Rust rayon fill, 4 threads | 0.89 | 0.76 |
 
-`par-fill!` sits at about 2x the parallel Rust floor (D2 vs D4), the same
-ratio the Cranelift kernel has to Rust on one thread (D1 vs D3, and rung B3):
-the parallel machinery itself costs little, so the remaining gap is per-
-element codegen quality (#435, #438). D2 over D2.5 is the result buffer the
-Lisp op allocates so an error can leave the array untouched; it is not
-zeroed. With one pool thread the op runs on the calling thread at loop speed.
-The VM is noisy (D1 ranged 3.9–5.3 ns across runs); re-run on the release
-reference machine.
+The host-driven sealed kernel (D2.5) now runs at the parallel Rust floor
+(D4). D2 over D2.5 is the result buffer the Lisp op allocates so an error
+can leave the array untouched (not zeroed, but freshly mapped pages still
+cost their first touch). With one pool thread the op runs on the calling
+thread at loop speed. The VM is noisy; re-run on the release reference
+machine.
+
+**Float codegen peephole (same PR).** Every native slot is an `i64` word,
+so each float operation used to bit-cast its operands `i64 → f64` and its
+result back, and Cranelift kept those as `vmovq` round trips between the
+`xmm` and general registers on the dependency chain. It also could not
+fold float arithmetic on constants hidden behind a bit-cast of an integer
+constant. Native codegen now unwraps a cast of a value that was itself
+just cast, and turns a constant word into an `f64` constant. On the sphere
+SDF that removes eight register round trips and folds `0.5 * 0.5` and
+`0.25 * 0.25` (constants after inlining): B3 went from 4.8 to 2.4 ns/eval,
+level with the Rust rung B4 (2.5 ns), which is `#[inline(never)]` and so
+cannot fold those constants itself. Loop-carried float accumulators (the
+dot product, C1) still cross registers once per iteration, and their loop
+spills come from bounds checks (#436).
 
 Results are bit-identical to Rust in every scenario (the sums agree to the
 last digit). Historical note: this benchmark is what exposed #428 — before
