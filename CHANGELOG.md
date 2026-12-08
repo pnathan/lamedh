@@ -1,5 +1,28 @@
 # v0.5.0 — unreleased
 
+## Native code speed: hoisted bounds checks, float locals in FP registers (#436)
+
+Observable as speed only; results are unchanged, bit for bit. Measured on the
+embedder benchmark (`benchmarks/embedder`, best of 30 passes over 100k
+elements):
+
+- **Bounds-check hoisting (#436).** A counted loop over typed arrays —
+  `(while (< i n) ... (aref a i) ... (setq i (+ i c)))` or
+  `(for (i start end) ... (aref a i) ...)` — is compiled twice. A one-time
+  guard on entry (`i >= 0` and `n <= (length a)` for each array) picks a copy
+  whose `aref`/`aset` on those arrays have no per-access bounds check, or the
+  original checked copy when the guard fails. An out-of-range index reports
+  exactly as before. Typed-array fill: 2.40 to 1.22 ns/element (1.1x Rust).
+- **Float locals stay in FP registers.** Native locals that hold `float64`
+  values are `F64` Cranelift variables, and a float bitcast round trip folds
+  away, so a float accumulator no longer moves between integer and FP
+  registers on every iteration. Typed-array dot: 2.42 to 0.71 ns/element
+  (3.5x to 1.0x Rust). Whole-loop SDF kernel: 1.9x to about 1.0x Rust.
+
+## Dependencies
+
+- The CLI's line editor is rustyline 19 (was 17) (#657).
+
 # v0.4.1 — 2026-12-08
 
 ## **Breaking:** `min`/`max` follow IEEE 754-2019 for floats; int literals are not coerced (#530, #616)
