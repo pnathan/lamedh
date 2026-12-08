@@ -132,3 +132,58 @@ fn independent_worlds_share_a_registration_not_a_registry() {
         assert_eq!(eval_str("(f 2)", &b).unwrap(), LispVal::Float(2.0));
     });
 }
+
+extern "C" fn pure_sq(x: f64) -> f64 {
+    x * x
+}
+
+#[test]
+fn reachable_host_calls_and_send_safety() {
+    lamedh::with_large_stack(|| {
+        let env = env(); // ACTOR-X, ACTOR-ALIVE? : not Send-marked
+        // SAFETY: `pure_sq` is a pure function, safe from any thread.
+        unsafe {
+            env.register_typed_host_fn_send("sq", pure_sq as extern "C" fn(f64) -> f64);
+        }
+        eval_all(
+            "(defun-typed (leaf float64) ((x float64)) (sq x))
+             (defun-typed (mid float64) ((n int64)) (+ (leaf 2.0) (actor-x n)))
+             (defun-typed (top float64) ((n int64)) (mid n))
+             (defun-typed (plain int64) ((n int64)) (+ n 1))",
+            &env,
+        )
+        .unwrap();
+        let names = |f: &str| -> Vec<String> {
+            env.jit_host_calls(f)
+                .unwrap()
+                .iter()
+                .map(|h| h.name().to_string())
+                .collect()
+        };
+        assert_eq!(names("leaf"), ["SQ"]);
+        assert_eq!(names("top"), ["ACTOR-X", "SQ"]); // transitive, sorted
+        assert!(names("plain").is_empty());
+        assert_eq!(env.typed_fn_is_send_safe("leaf"), Ok(true));
+        assert_eq!(env.typed_fn_is_send_safe("top"), Ok(false));
+        assert_eq!(env.typed_fn_is_send_safe("plain"), Ok(true));
+        assert!(env.typed_fn_is_send_safe("nope").is_err());
+    });
+}
+
+#[test]
+fn signature_and_portable_checker_know_host_names() {
+    lamedh::with_large_stack(|| {
+        let env = env();
+        let sig = |s: &str| lamedh::printer::print(&eval_str(s, &env).unwrap());
+        assert_eq!(sig("(signature 'actor-x)"), "(INT64 -> FLOAT64)");
+        // The portable checker (lib/46-hm-check.lisp) types a call to a host
+        // intrinsic instead of treating it as an unknown (`any`) callee.
+        let good = sig("(hm-verdict '(lambda (n) (+ 1.0 (actor-x n))))");
+        let bad = sig("(hm-verdict '(lambda (s) (actor-x 1.5)))");
+        assert_eq!(good, "(CHECKED (-> (INT64) FLOAT64))");
+        assert!(
+            bad.starts_with("(TYPE-ERROR") && bad.contains("ACTOR-X"),
+            "{bad}"
+        );
+    });
+}

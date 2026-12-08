@@ -22,6 +22,12 @@ function stayed interpreted.
   exactly once, and no pass reorders, duplicates or drops the call.
   Scalar-only signatures cannot reach an array buffer, so the may-mutate
   write-back analysis is unaffected.
+- `(signature 'host-fn)` reports the registered signature, which is how the
+  portable HM checker (`46-hm-check.lisp`) types calls to host intrinsics
+  instead of treating them as unknown.
+- `Environment::jit_host_calls(name)` lists the host intrinsics reachable from
+  a typed function; `typed_fn_is_send_safe(name)` is true when all are
+  Send-marked (the sealed-kernel query for #437).
 - Re-registering a name affects only typed functions elaborated afterwards.
   No capability change: registration is host-side.
 

@@ -2337,6 +2337,24 @@ impl Environment {
         });
     }
 
+    /// The typed host intrinsics reachable from typed function `name` through
+    /// its static call graph (#430). Empty means the function is free of host
+    /// effects; for #437, a kernel is sealable only if all are Send-marked
+    /// (see [`Environment::typed_fn_is_send_safe`]).
+    pub fn jit_host_calls(
+        &self,
+        name: &str,
+    ) -> Result<Vec<std::rc::Rc<crate::jit::HostFn>>, String> {
+        self.shared.jit.borrow().host_calls(name)
+    }
+
+    /// `Ok(true)` when every host intrinsic reachable from typed function
+    /// `name` is Send-marked (vacuously true with none). `Err` if `name` is
+    /// not a typed function.
+    pub fn typed_fn_is_send_safe(&self, name: &str) -> Result<bool, String> {
+        Ok(self.jit_host_calls(name)?.iter().all(|h| h.is_send()))
+    }
+
     /// The typed host intrinsic registered under `name` (#430), if any.
     pub fn typed_host_fn(&self, name: &str) -> Option<std::rc::Rc<crate::jit::HostFn>> {
         self.shared.jit.borrow().host_fn(name)

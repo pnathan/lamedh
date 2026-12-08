@@ -1894,3 +1894,55 @@ pub(super) fn stride_walk(core: &Core, sc: &StrideCtx, discard: bool) -> Result<
         }
     }
 }
+
+/// The direct sub-expressions of `core`, in evaluation order. Exhaustive on
+/// purpose: a new [`Core`] variant must say where its children are, so
+/// whole-tree queries (e.g. host-call collection, #430) cannot silently miss it.
+pub(super) fn core_children(core: &Core) -> Vec<&Core> {
+    match core {
+        Core::LitI(_) | Core::LitF(_) | Core::Var(_) => vec![],
+        Core::Not(a)
+        | Core::ToChar(a)
+        | Core::FUnary(_, a)
+        | Core::IntToFloat(a)
+        | Core::ArrayNew(a)
+        | Core::ArrayLen(a)
+        | Core::FieldGet(a, _)
+        | Core::ArraySum(_, a)
+        | Core::Assign(_, a)
+        | Core::ArrayNewStride(a, _) => vec![a],
+        Core::Bin(_, _, a, b)
+        | Core::FBinary(_, a, b)
+        | Core::Cmp(_, _, a, b)
+        | Core::And(a, b)
+        | Core::Or(a, b)
+        | Core::Let(_, a, b)
+        | Core::ArrayGet(a, b)
+        | Core::FieldSet(a, _, b)
+        | Core::ArrayDot(_, a, b)
+        | Core::While(a, b)
+        | Core::InlineFieldGet(a, b, _, _) => vec![a, b],
+        Core::If(a, b, c)
+        | Core::ArraySet(a, b, c)
+        | Core::ArrayMap2(_, _, a, b, c)
+        | Core::InlineFieldSet(a, b, _, _, c) => vec![a, b, c],
+        Core::Call(_, xs)
+        | Core::StructNew(xs)
+        | Core::Seq(xs)
+        | Core::BoxedOp(_, xs)
+        | Core::HostCall(_, xs)
+        | Core::ArrayOp(_, _, xs) => xs.iter().collect(),
+        Core::For {
+            start,
+            end,
+            step,
+            body,
+            ..
+        } => vec![start, end, step, body],
+        Core::ArraySetStride(a, i, _, fields) => {
+            let mut v: Vec<&Core> = vec![a, i];
+            v.extend(fields.iter());
+            v
+        }
+    }
+}

@@ -572,6 +572,44 @@ impl Jit {
         h
     }
 
+    /// Every typed host intrinsic reachable from typed function `name`
+    /// through its static call graph (the function's own body plus all typed
+    /// callees, transitively), deduplicated by name and sorted. Host calls are
+    /// opaque effects, so a parallel runner (#437) must treat a kernel as
+    /// sealed only if every entry here is [`HostFn::is_send`].
+    pub fn host_calls(&self, name: &str) -> Result<Vec<Rc<super::host::HostFn>>, String> {
+        let root = *self
+            .by_name
+            .get(&name.to_uppercase())
+            .ok_or_else(|| format!("unknown function `{name}`"))?;
+        let mut seen = HashSet::new();
+        let mut found: HashMap<String, Rc<super::host::HostFn>> = HashMap::new();
+        let mut stack = vec![root];
+        while let Some(id) = stack.pop() {
+            if !seen.insert(id) {
+                continue;
+            }
+            let core = self.funcs[id].core.borrow();
+            let Some(core) = core.as_ref() else { continue };
+            let mut work = vec![core];
+            while let Some(c) = work.pop() {
+                match c {
+                    Core::Call(callee, _) => stack.push(*callee),
+                    Core::HostCall(h, _) => {
+                        found
+                            .entry(h.name().to_string())
+                            .or_insert_with(|| h.clone());
+                    }
+                    _ => {}
+                }
+                work.extend(super::types::core_children(c));
+            }
+        }
+        let mut out: Vec<_> = found.into_values().collect();
+        out.sort_by(|a, b| a.name().cmp(b.name()));
+        Ok(out)
+    }
+
     /// The typed host intrinsic registered as `name`, if any.
     pub fn host_fn(&self, name: &str) -> Option<Rc<super::host::HostFn>> {
         self.hosts.get(&name.to_uppercase()).cloned()
