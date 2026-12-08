@@ -134,3 +134,44 @@ jobs:
       run: node wasm/measure/builtin-sweep.mjs
     - name: Deep recursion errors, never traps
       run: node wasm/measure/depth.mjs --check
+
+  wasm-game:
+    name: web-game example (native + wasm under node)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: examples/wasm-game
+    steps:
+    - uses: actions/checkout@v4
+    - uses: dtolnay/rust-toolchain@stable
+      with:
+        targets: wasm32-unknown-unknown
+        components: clippy
+    - uses: Swatinem/rust-cache@v2
+      with:
+        key: wasm-game
+        workspaces: examples/wasm-game -> target
+    # The CLI must match the crate's pinned wasm-bindgen version.
+    - uses: taiki-e/install-action@v2
+      with:
+        tool: wasm-bindgen@0.2.130
+    - uses: actions/setup-node@v4
+      with:
+        node-version: 22
+    # The guide's example (#620, docs/web-game.md): it must build, lint and
+    # run on both targets.
+    - name: Lint (native and wasm32)
+      run: |
+        cargo clippy --release --all-targets -- -D warnings
+        cargo clippy --release --features jit --all-targets -- -D warnings
+        cargo clippy --release --target wasm32-unknown-unknown --lib -- -D warnings
+    - name: Run natively (no JIT, then JIT)
+      run: |
+        cargo run --release --bin native
+        cargo run --release --bin native --features jit
+    - name: Build for the web
+      run: |
+        cargo build --release --target wasm32-unknown-unknown --lib
+        wasm-bindgen --target nodejs --out-dir pkg-node target/wasm32-unknown-unknown/release/wasm_game.wasm
+    - name: Run the web build under node
+      run: node js/node.mjs
