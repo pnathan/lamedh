@@ -1,5 +1,20 @@
 # v0.5.0 — unreleased
 
+## Host-vocabulary manifests for `--check`: `declare-host` (#426)
+
+- **`(declare-host NAME [ARITY])`** declares a native the embedding host
+  registers, so `lamedh --check` treats `NAME` as bound and arity-checks
+  calls when `ARITY` (`N`, or `(MIN MAX)` with `nil` for unbounded) is given.
+  Inert at run time (a stdlib macro that expands to `nil`). Pass the manifest
+  file with the scripts: `lamedh --check host.lisp ai.lisp`.
+- **`Environment::host_manifest()`** (Rust) dumps the live environment's host
+  natives as `declare-host` lines; typed host intrinsics carry their arity.
+- `examples/game/host.lisp` is the manifest for the game demo, and
+  `examples/game/ai.lisp` is now part of the `--check` corpus test.
+- `declare-host` is a new stdlib name: a program that defined its own
+  `declare-host` keeps working (a later definition wins), but a checker run
+  now sees it as a declaration.
+
 ## Fixed: redefining a typed function reaches its compiled callers (#427)
 
 - Redefining a function with `defun*`, or with a `defun` that HM compiles,
