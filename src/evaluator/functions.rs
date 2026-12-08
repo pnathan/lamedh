@@ -668,6 +668,7 @@ pub(super) fn optimize_function(name: &str, env: &Shared<Environment>) -> String
     };
     // `&REST` functions are outside the monomorphic typed core.
     if lam.rest_param.is_some() {
+        env.jit_retire(name);
         return format!("{name} is not optimizable (variadic &rest)");
     }
     // A multi-form body is a `(PROGN f1 f2 ...)`; unwrap it to the form list.
@@ -678,6 +679,7 @@ pub(super) fn optimize_function(name: &str, env: &Shared<Environment>) -> String
         other => vec![other.clone()],
     };
     if body_forms.is_empty() {
+        env.jit_retire(name);
         return format!("{name} has an empty body");
     }
     // One pass: check (reports type errors even when nothing compiles), then
@@ -713,10 +715,16 @@ pub(super) fn optimize_function(name: &str, env: &Shared<Environment>) -> String
             );
             format!("{name} : {scheme}  [native]")
         }
+        // The name is now a plain function: a typed edition left over from
+        // an earlier definition must stop answering for it (#427 audit).
         crate::jit::Analysis::Checked(scheme) => {
+            env.jit_retire(name);
             format!("{name} : {scheme}  [checked, dynamic]")
         }
-        crate::jit::Analysis::TypeError(e) => format!("type error in {name}: {e}"),
+        crate::jit::Analysis::TypeError(e) => {
+            env.jit_retire(name);
+            format!("type error in {name}: {e}")
+        }
     }
 }
 

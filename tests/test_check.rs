@@ -51,18 +51,18 @@ fn program_groups() -> Vec<(String, Vec<String>)> {
     // Each immediate child of examples/ is a self-contained program: a single
     // top-level script file, or a directory of files loaded together.
     //
-    // `game/` is excluded: examples/game/ai.lisp is deliberately NOT
-    // self-contained — it is driven by examples/game_demo.rs, which registers
-    // `entity-x`, `move-entity!`, `game-log`, … as host natives from Rust. A
-    // static checker cannot see host bindings, so those references are
-    // (correctly) unbound to it. This is a documented limitation, not a bug.
+    // `game/` is checked with its host manifest (`host.lisp`, #426): ai.lisp
+    // calls natives that examples/game_demo.rs registers from Rust, which a
+    // static checker cannot see, so the manifest declares them.
+    // `wasm-game/` is excluded: its lisp/game.lisp calls `host-noise`, which
+    // examples/wasm-game/src/game.rs registers (#620); it has no manifest yet.
     let examples = format!("{base}/examples");
     if let Ok(entries) = std::fs::read_dir(&examples) {
         let mut children: Vec<_> = entries.flatten().map(|e| e.path()).collect();
         children.sort();
         for path in children {
             let name = path.file_name().unwrap().to_string_lossy().into_owned();
-            if name == "game" {
+            if name == "wasm-game" {
                 continue;
             }
             if path.is_dir() {
@@ -424,4 +424,108 @@ fn defun_star_flat_body_typo_still_caught() {
         assert_eq!(f.len(), 1, "{f:?}");
         assert!(f[0].to_human().contains("REVRSE"), "{}", f[0].to_human());
     });
+}
+
+// ---------------------------------------------------------------------------
+// declare-host manifests (#426)
+// ---------------------------------------------------------------------------
+
+const HOST_SCRIPT: &str = "(defun go (id) (list (host-x id) (host-add 1 2) (host-log 1 2 3)))\n";
+
+fn unbound_names(findings: &[check::Finding]) -> Vec<String> {
+    findings
+        .iter()
+        .filter(|f| f.kind == FindingKind::UnboundFunction)
+        .filter_map(|f| f.symbol.clone())
+        .collect()
+}
+
+#[test]
+fn declare_host_binds_and_arity_checks_host_names() {
+    lamedh::with_large_stack(|| {
+        let script = ("s.lisp".to_string(), HOST_SCRIPT.to_string());
+        // Without a manifest the host names are unbound.
+        let bare = check::check_sources(std::slice::from_ref(&script));
+        assert_eq!(unbound_names(&bare).len(), 3, "{bare:?}");
+        // With one they are bound, and an explicit arity is enforced.
+        let manifest = (
+            "host.lisp".to_string(),
+            "(declare-host host-x 1)\n(declare-host host-add (2 2))\n(declare-host host-log)\n"
+                .to_string(),
+        );
+        let ok = check::check_sources(&[manifest.clone(), script.clone()]);
+        assert!(ok.is_empty(), "{ok:?}");
+        let bad = (
+            "b.lisp".to_string(),
+            "(defun f () (host-x 1 2))\n".to_string(),
+        );
+        let f = check::check_sources(&[manifest, bad]);
+        assert!(
+            f.iter().any(|f| f.kind == FindingKind::ArityMismatch),
+            "{f:?}"
+        );
+    });
+}
+
+#[test]
+fn declare_host_is_inert_at_runtime() {
+    lamedh::with_large_stack(|| {
+        let env = Environment::with_stdlib();
+        env.register_fn("host-x", |_a, _e| Ok(lamedh::LispVal::Number(7)));
+        lamedh::eval_str("(declare-host host-x 1)", &env).unwrap();
+        let v = lamedh::eval_str("(host-x 1)", &env).unwrap();
+        assert_eq!(v, lamedh::LispVal::Number(7));
+    });
+}
+
+#[test]
+fn host_manifest_closes_the_loop() {
+    lamedh::with_large_stack(|| {
+        let env = Environment::with_stdlib();
+        env.register_fn("host-x", |_a, _e| Ok(lamedh::LispVal::Number(1)));
+        env.register_fn("host-log", |_a, _e| Ok(lamedh::LispVal::Nil));
+        #[cfg(feature = "jit")]
+        {
+            extern "C" fn add(a: i64, b: i64) -> i64 {
+                a + b
+            }
+            env.register_typed_host_fn("host-add", add as extern "C" fn(i64, i64) -> i64);
+        }
+        let manifest = env.host_manifest();
+        assert!(manifest.contains("(declare-host host-x)\n"), "{manifest}");
+        assert!(manifest.contains("(declare-host host-log)\n"), "{manifest}");
+        assert!(
+            !manifest.contains("car"),
+            "stdlib names must not leak: {manifest}"
+        );
+        #[cfg(feature = "jit")]
+        assert!(
+            manifest.contains("(declare-host host-add 2)\n"),
+            "{manifest}"
+        );
+        #[cfg(not(feature = "jit"))]
+        let manifest = format!("{manifest}(declare-host host-add 2)\n");
+        let script = ("s.lisp".to_string(), HOST_SCRIPT.to_string());
+        let f = check::check_sources(&[("host.lisp".to_string(), manifest), script]);
+        assert!(f.is_empty(), "{f:?}");
+    });
+}
+
+#[test]
+fn game_manifest_matches_game_demo_registrations() {
+    let src = std::fs::read_to_string(format!("{}/examples/game_demo.rs", root())).unwrap();
+    let mut registered: Vec<String> = src
+        .lines()
+        .filter_map(|l| l.trim().strip_prefix("env.register_fn(\""))
+        .filter_map(|l| l.split('"').next().map(str::to_string))
+        .collect();
+    let manifest = std::fs::read_to_string(format!("{}/examples/game/host.lisp", root())).unwrap();
+    let mut declared: Vec<String> = manifest
+        .lines()
+        .filter_map(|l| l.strip_prefix("(declare-host "))
+        .map(|l| l.split([' ', ')']).next().unwrap().to_string())
+        .collect();
+    registered.sort();
+    declared.sort();
+    assert_eq!(registered, declared);
 }

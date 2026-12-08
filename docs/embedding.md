@@ -120,6 +120,83 @@ Two consequences for embedders:
 The default build's object graph is `Rc`/`RefCell`-based, so prototypes are
 per-thread, never shared across threads.
 
+### Parallel worlds: one world per worker thread
+
+An `Environment` is a single-thread value in the default build (`Rc`/`RefCell`,
+not `Send`), so an embedder that wants more than one core has two options:
+
+1. **One `lisp-master` thread** that owns the only world, with every host
+   call a mutex/channel round trip. Simple, but all Lisp is serialized: N
+   client threads get the throughput of one.
+2. **A world per worker thread** — each worker owns its `Environment`, shares
+   nothing with the others, and exchanges only plain data (numbers, strings,
+   `Vec<f64>`, typed-array contents) with the host. This is the pattern to
+   use; nothing in the library needs to change for it.
+
+```rust
+use std::thread;
+use lamedh::{environment::Environment, eval_all};
+
+let workers: Vec<_> = (0..n_workers)
+    .map(|_| {
+        thread::Builder::new()
+            .stack_size(512 << 20) // same reason as `lamedh::with_large_stack`
+            .spawn(move || {
+                // Built ON the worker thread; never crosses a thread boundary.
+                let env = Environment::with_stdlib();
+                eval_all(MY_GAME_LISP, &env).unwrap();
+                while let Ok(job) = rx.recv() {
+                    /* run job against `env`, reply with plain data */
+                }
+            })
+            .unwrap()
+    })
+    .collect();
+```
+
+Rules of thumb:
+
+- **Build each world on the thread that will use it, once, and keep that
+  thread alive.** The prototype cache is per-thread (above), so the *first*
+  `with_stdlib()` on a new thread pays the full stdlib load. Measured on a
+  4-vCPU cloud VM: about 300-420 ms for the first call on a fresh thread, about
+  30 ms for each fork after it. Short-lived threads that each build a world
+  throw that cost away every time; use a fixed pool of long-lived workers.
+- **Worlds are isolated by construction.** A `def`, a capability grant, a
+  `defun*` redefinition or a dynamic binding in one worker is invisible in the
+  others. Redefine-everywhere is the embedder's job (send the same source to
+  every worker).
+- **Data in and out is by value.** Pass jobs and results as Rust values, not
+  `LispVal`s (`LispVal` is not `Send`). For bulk numeric data, copy into/out of
+  a typed array on the worker.
+- **Native kernels need no per-thread world at all.** A `NativeFnHandle`
+  (`lamedh::native_entry`, #424) is `Send + Sync`: extract it once from any
+  world, clone it into every worker, and call it concurrently on disjoint
+  inputs. Each call builds its own leaf context on the calling thread's stack;
+  `last_error()` is per-thread. This is the right shape for a data-parallel
+  per-sample kernel such as marching cubes over a Lisp SDF. Raw entries are
+  unmetered and do not raise conditions (see `jit::entry`), so use them for
+  kernels you trust. For whole-array work inside one world, `par-map!` /
+  `par-fill!` over a sealed kernel (#437) already use the rayon pool.
+
+Measured (section F of `benchmarks/embedder`, 4-vCPU cloud VM, 256^3 samples
+of a two-sphere SDF, one z-slab per work item, median of 3):
+
+| mechanism | ns/sample | vs one thread |
+|---|---|---|
+| one thread, one world, Lisp slab function | 9.4 | 1x |
+| `lisp-master`: 4 clients -> 1 world over mpsc | 9.6 | 1.0x |
+| world per worker thread, Lisp slab function | 2.5 | 3.7x |
+| one shared `NativeFnHandle`, per-sample `call_f3`, 4 threads | 4.0 | 2.3x |
+| pure Rust, 4 threads | 1.7 | 5.5x |
+
+The `lisp-master` row is the ceiling of the serialized design regardless of
+client count. The per-sample handle row is slower than the per-slab Lisp row
+because each `call_f3` rebuilds a leaf context; move the loop into the
+kernel (one `defun*` per slab) when the sample is cheap. Asynchronous host
+functions (latency hiding rather than call cost) are out of scope for 0.5 and
+are tracked for 0.6.
+
 ## Evaluating Lisp
 
 ```rust
