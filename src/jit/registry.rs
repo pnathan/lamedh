@@ -2143,9 +2143,12 @@ impl Jit {
                 ));
             }
             let all_scalar = args.len() <= Self::FAST_ARGS
-                && params
-                    .iter()
-                    .all(|(_, t)| matches!(t, Ty::Int64 | Ty::Float64 | Ty::Bool | Ty::Char));
+                && params.iter().all(|(_, t)| {
+                    matches!(
+                        t,
+                        Ty::Int64 | Ty::Float64 | Ty::Float32 | Ty::Bool | Ty::Char
+                    )
+                });
             if all_scalar {
                 let ctx = self.ctx();
                 let mut words = [0u64; Self::FAST_ARGS];

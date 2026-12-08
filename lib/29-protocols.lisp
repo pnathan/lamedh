@@ -158,7 +158,7 @@ the instance's FORALL variables."
       (append (cdr (car tys)) (cdr tys)) acc))
     ((and (symbolp (car tys))
           (not (member (car tys)
-                       '(int64 float64 bool char string symbol any hash
+                       '(int64 float64 float32 bool char string symbol any hash
                          list array pair record ->)))
           (null (condense-get (car tys) "condense.kind"))
           (not (member (car tys) acc)))
