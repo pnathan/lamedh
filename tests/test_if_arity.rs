@@ -80,9 +80,9 @@ fn stdlib_sources_use_only_three_operand_if() {
         }
         let mut items = vec![(**car).clone()];
         let mut rest = (**cdr).clone();
-        while let LispVal::Cons { car, cdr } = rest {
-            items.push((*car).clone());
-            rest = (*cdr).clone();
+        while let LispVal::Cons { car, cdr } = &rest {
+            items.push((**car).clone());
+            rest = (**cdr).clone();
         }
         if head == "IF" && items.len() != 4 {
             bad.push(format!("{file}: {}", lamedh::printer::print(v)));

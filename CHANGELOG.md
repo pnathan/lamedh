@@ -1,3 +1,31 @@
+# v0.5.0 — unreleased
+
+## Freeing a long list no longer overflows the stack; a `wasm32` benchmark (#PR)
+
+Freeing a list recursed once per cell, so the stack a list needed to die grew
+with its length. Under node, a `wasm32` build trapped with `RangeError: Maximum
+call stack size exceeded` freeing a list of 10,000 elements, which kills the
+instance; a native host on a small thread stack hit the same wall later.
+`LispVal` now has a `Drop` that unlinks the cons spine one cell at a time, so
+freeing a list of any length takes constant stack. A tail still shared with
+another list is left alone. Timing is unchanged natively and on `wasm32`
+(interleaved runs, within noise), and the stack depth either tier reaches under
+node is unchanged.
+
+- **Breaking (Rust embedders):** because `LispVal` implements `Drop`, a pattern
+  can no longer move a field out of a `LispVal` (error E0509). Match on a
+  reference (`match &v`, `if let LispVal::Cons { car, cdr } = &v`) or bind with
+  `ref`, and clone what you keep; to take a `String` out, bind `ref mut s` and
+  use `std::mem::take(s)`. Lisp programs are unaffected.
+- `benchmarks/wasm/` times startup and five workloads on `wasm32-wasip1` under
+  node and natively, and probes how much recursion the host stack holds. CI
+  now runs it once as wasm, so a stack trap fails the build instead of only a
+  compile check passing.
+- `docs/embedding.md` gives measured release settings for `wasm32`: LTO with
+  one codegen unit and `wasm-opt -O3` were 7 to 25% faster than a default
+  release build and 21% smaller; `opt-level` `s`/`z`, `simd128` and a
+  replacement allocator were slower or no better.
+
 # v0.4.1 — 2026-12-08
 
 ## **Breaking:** `min`/`max` follow IEEE 754-2019 for floats; int literals are not coerced (#530, #616)

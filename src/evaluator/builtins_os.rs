@@ -110,8 +110,8 @@ fn expect_string_list(args: &[LispVal], i: usize, who: &str) -> Result<Vec<Strin
     let items = list_to_vec_ctx(&list, &who.to_uppercase())?;
     items
         .into_iter()
-        .map(|v| match v {
-            LispVal::String(s) => Ok(s),
+        .map(|mut v| match v {
+            LispVal::String(ref mut s) => Ok(std::mem::take(s)),
             other => Err(LispError::Generic(format!(
                 "{}: expected a list of strings, got {}",
                 who.to_uppercase(),
@@ -132,19 +132,19 @@ fn expect_string_alist(
     let items = list_to_vec_ctx(&list, &who.to_uppercase())?;
     items
         .into_iter()
-        .map(|v| match v {
+        .map(|v| match &v {
             LispVal::Cons { car, cdr } => match (car.as_ref(), cdr.as_ref()) {
-                (LispVal::String(k), LispVal::String(v)) => Ok((k.clone(), v.clone())),
+                (LispVal::String(k), LispVal::String(s)) => Ok((k.clone(), s.clone())),
                 _ => Err(LispError::Generic(format!(
                     "{}: expected an alist of (string . string), got {}",
                     who.to_uppercase(),
-                    err_val(&LispVal::Cons { car, cdr })
+                    err_val(&v)
                 ))),
             },
             other => Err(LispError::Generic(format!(
                 "{}: expected an alist of (string . string), got {}",
                 who.to_uppercase(),
-                err_val(&other)
+                err_val(other)
             ))),
         })
         .collect()

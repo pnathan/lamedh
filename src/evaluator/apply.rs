@@ -264,14 +264,14 @@ pub(super) fn apply(
                 };
                 let mut cur = clauses.clone();
                 loop {
-                    match cur {
+                    match &cur {
                         LispVal::Nil => return Ok(LispVal::Nil),
                         LispVal::Cons { car, cdr } => {
-                            let clause = list_to_vec(&car)?;
+                            let clause = list_to_vec(car)?;
                             if clause.len() != 2 {
                                 return Err(LispError::Generic(format!(
                                     "EVCON: each clause must be (test value), got {}",
-                                    err_val(&car)
+                                    err_val(car)
                                 )));
                             }
                             let test = eval(&clause[0], &eval_env)?;
@@ -283,7 +283,7 @@ pub(super) fn apply(
                         other => {
                             return Err(LispError::Generic(format!(
                                 "EVCON: clauses must be a proper list, got tail {}",
-                                err_val(&other)
+                                err_val(other)
                             )));
                         }
                     }
@@ -2556,7 +2556,7 @@ fn apply_record_type_op(
                 })?;
                 let ctors = list_to_vec(&args[1])?
                     .into_iter()
-                    .map(|c| match c {
+                    .map(|c| match &c {
                         LispVal::Symbol(s) => Ok(s.borrow().name.clone()),
                         _ => Err(LispError::Generic(
                             "VARIANT-DECLARE: ctors must be symbols".to_string(),
@@ -2575,7 +2575,7 @@ fn apply_record_type_op(
             let mut ctors = Vec::new();
             let mut cur = args[1].clone();
             loop {
-                match cur {
+                match &cur {
                     LispVal::Nil => break,
                     LispVal::Cons { car, cdr } => {
                         let LispVal::Symbol(c) = car.as_ref() else {

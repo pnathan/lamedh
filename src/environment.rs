@@ -2414,7 +2414,7 @@ impl Environment {
     /// lambda — the checker's lambda source for on-demand call-site checking
     /// (#308). Variadic lambdas and non-lambdas yield `None`.
     fn checker_lambda_source(&self, name: &str) -> Option<(Vec<String>, Vec<LispVal>)> {
-        let LispVal::Lambda(lam) = self.get(name)? else {
+        let LispVal::Lambda(ref lam) = self.get(name)? else {
             return None;
         };
         if lam.rest_param.is_some() {

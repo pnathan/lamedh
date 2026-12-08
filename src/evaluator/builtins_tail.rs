@@ -47,13 +47,13 @@ pub(super) fn apply_string_symbol_ops(
             let chars = list_to_vec(&args[0])?;
             let mut result = String::new();
             for ch in chars {
-                match ch {
+                match &ch {
                     LispVal::Symbol(s) => result.push_str(&s.borrow().name),
-                    LispVal::String(s) => result.push_str(&s),
+                    LispVal::String(s) => result.push_str(s),
                     other => {
                         return Err(LispError::Generic(format!(
                             "IMPLODE: expected a list of symbols or strings, got {}",
-                            err_val(&other)
+                            err_val(other)
                         )));
                     }
                 }
@@ -70,13 +70,13 @@ pub(super) fn apply_string_symbol_ops(
             let chars = list_to_vec(&args[0])?;
             let mut result = String::new();
             for ch in chars {
-                match ch {
+                match &ch {
                     LispVal::Symbol(s) => result.push_str(&s.borrow().name),
-                    LispVal::String(s) => result.push_str(&s),
+                    LispVal::String(s) => result.push_str(s),
                     other => {
                         return Err(LispError::Generic(format!(
                             "MAKNAM: expected a list of symbols or strings, got {}",
-                            err_val(&other)
+                            err_val(other)
                         )));
                     }
                 }

@@ -95,7 +95,7 @@ jobs:
     - uses: actions/checkout@v4
     - uses: dtolnay/rust-toolchain@stable
       with:
-        targets: wasm32-unknown-unknown
+        targets: wasm32-unknown-unknown, wasm32-wasip1
     - uses: Swatinem/rust-cache@v2
       with:
         key: wasm
@@ -103,3 +103,14 @@ jobs:
     # interpreter without default features (#618).
     - name: Check lamedh for wasm32
       run: cargo check -p lamedh --target wasm32-unknown-unknown --no-default-features
+    # Run the interpreter as wasm, not just compile it: a stack trap (the engine
+    # owns a ~1 MiB stack) only shows at run time. One pass of
+    # benchmarks/wasm under node's WASI; see its README for the node flag.
+    - uses: actions/setup-node@v4
+      with:
+        node-version: 22
+    - name: Run the wasm benchmark once under node
+      working-directory: benchmarks/wasm/rust
+      run: |
+        cargo build --release --target wasm32-wasip1
+        node --no-turbo-fast-api-calls ../run-wasi.mjs target/wasm32-wasip1/release/wasm-bench.wasm 1

@@ -2788,7 +2788,7 @@ fn parse_scheme_form(
         [LispVal::Symbol(s), vars_form, body] if s.borrow().name == "FORALL" => {
             let mut names = Vec::new();
             for v in list_to_vec(vars_form) {
-                match v {
+                match &v {
                     LispVal::Symbol(sym) => names.push(sym.borrow().name.clone()),
                     other => {
                         return Err(format!("declare-type!: bad type variable {other:?}"));

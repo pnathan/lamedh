@@ -1444,9 +1444,9 @@ fn strings_differential_and_metamorphic() {
             let prog = format!("(let ({bindings}) {body})");
 
             // Differential: interpreter result == oracle string.
-            match eval_str(&prog, &env).unwrap() {
+            match &eval_str(&prog, &env).unwrap() {
                 lamedh::LispVal::String(got) => assert_eq!(
-                    got, want,
+                    *got, want,
                     "STRING DIFFERENTIAL mismatch for `{prog}`: got {got:?} want {want:?}"
                 ),
                 other => panic!("expected a string from `{prog}`, got {other:?}"),
@@ -1456,9 +1456,9 @@ fn strings_differential_and_metamorphic() {
             let id_r = format!("(let ({bindings}) (concat {body} \"\"))");
             let id_l = format!("(let ({bindings}) (concat \"\" {body}))");
             for p in [&id_r, &id_l] {
-                match eval_str(p, &env).unwrap() {
+                match &eval_str(p, &env).unwrap() {
                     lamedh::LispVal::String(got) => {
-                        assert_eq!(got, want, "STRING IDENTITY law broke for `{p}`")
+                        assert_eq!(*got, want, "STRING IDENTITY law broke for `{p}`")
                     }
                     other => panic!("expected string, got {other:?}"),
                 }
@@ -1478,9 +1478,9 @@ fn strings_differential_and_metamorphic() {
             if !chars.is_empty() {
                 let i = rng.below(chars.len());
                 let q = format!("(let ({bindings}) (index {body} {i}))");
-                match eval_str(&q, &env).unwrap() {
+                match &eval_str(&q, &env).unwrap() {
                     lamedh::LispVal::String(got) => assert_eq!(
-                        got,
+                        *got,
                         chars[i].to_string(),
                         "STRING INDEX mismatch at {i} for `{q}`"
                     ),

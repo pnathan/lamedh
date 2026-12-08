@@ -201,10 +201,10 @@ mod real {
         let mut out = Vec::new();
         let mut cur = v.clone();
         loop {
-            match cur {
+            match &cur {
                 LispVal::Nil => return Ok(out),
                 LispVal::Cons { car, cdr } => {
-                    match &*car {
+                    match &**car {
                         LispVal::String(s) => out.push(s.clone().into_bytes()),
                         other => {
                             return Err(LispError::Generic(format!(
@@ -214,7 +214,7 @@ mod real {
                             )));
                         }
                     }
-                    cur = (*cdr).clone();
+                    cur = (**cdr).clone();
                 }
                 other => {
                     return Err(LispError::Generic(format!(
@@ -238,7 +238,7 @@ mod real {
         let mut out = Vec::new();
         let mut cur = v.clone();
         loop {
-            match cur {
+            match &cur {
                 LispVal::Nil => return Ok(out),
                 LispVal::Cons { car, cdr } => {
                     let bytes = source_bytes(env, &car, who)?;
@@ -253,7 +253,7 @@ mod real {
                             )
                         })?;
                     out.extend(certs);
-                    cur = (*cdr).clone();
+                    cur = (**cdr).clone();
                 }
                 other => {
                     return Err(LispError::Generic(format!(

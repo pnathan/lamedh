@@ -20,7 +20,7 @@ fn test_overflow_flag_on_addition() {
     let result = eval_str(input);
     assert!(result.is_ok());
     // Should return T because overflow occurred
-    match result.unwrap() {
+    match &result.unwrap() {
         LispVal::Symbol(s) => assert_eq!(s.borrow().name, "T"),
         _ => panic!("Expected T (overflow flag set)"),
     }
@@ -36,7 +36,7 @@ fn test_overflow_flag_on_multiplication() {
     "#;
     let result = eval_str(input);
     assert!(result.is_ok());
-    match result.unwrap() {
+    match &result.unwrap() {
         LispVal::Symbol(s) => assert_eq!(s.borrow().name, "T"),
         _ => panic!("Expected T (overflow flag set)"),
     }
@@ -52,7 +52,7 @@ fn test_overflow_flag_on_subtraction() {
     "#;
     let result = eval_str(input);
     assert!(result.is_ok());
-    match result.unwrap() {
+    match &result.unwrap() {
         LispVal::Symbol(s) => assert_eq!(s.borrow().name, "T"),
         _ => panic!("Expected T (overflow flag set)"),
     }
@@ -68,7 +68,7 @@ fn test_overflow_flag_on_division_min_neg_one() {
     "#;
     let result = eval_str(input);
     assert!(result.is_ok());
-    match result.unwrap() {
+    match &result.unwrap() {
         LispVal::Symbol(s) => assert_eq!(s.borrow().name, "T"),
         _ => panic!("Expected T (overflow flag set)"),
     }
@@ -84,7 +84,7 @@ fn test_overflow_flag_on_remainder() {
     "#;
     let result = eval_str(input);
     assert!(result.is_ok());
-    match result.unwrap() {
+    match &result.unwrap() {
         LispVal::Symbol(s) => assert_eq!(s.borrow().name, "T"),
         _ => panic!("Expected T (overflow flag set)"),
     }
@@ -100,7 +100,7 @@ fn test_overflow_flag_on_leftshift() {
     "#;
     let result = eval_str(input);
     assert!(result.is_ok());
-    match result.unwrap() {
+    match &result.unwrap() {
         LispVal::Symbol(s) => assert_eq!(s.borrow().name, "T"),
         _ => panic!("Expected T (overflow flag set)"),
     }
@@ -143,7 +143,7 @@ fn test_multiple_flags() {
     "#;
     let result = eval_str(input);
     assert!(result.is_ok());
-    match result.unwrap() {
+    match &result.unwrap() {
         LispVal::Symbol(s) => assert_eq!(s.borrow().name, "T"),
         _ => panic!("Expected T (both flags set)"),
     }
@@ -161,7 +161,7 @@ fn test_overflow_flag_persists_across_operations() {
     let result = eval_str(input);
     assert!(result.is_ok());
     // Flag should still be set even after normal operation
-    match result.unwrap() {
+    match &result.unwrap() {
         LispVal::Symbol(s) => assert_eq!(s.borrow().name, "T"),
         _ => panic!("Expected T (overflow flag persists)"),
     }
@@ -180,7 +180,7 @@ fn test_interactive_overflow_handling() {
     "#;
     let result = eval_str(input);
     assert!(result.is_ok());
-    match result.unwrap() {
+    match &result.unwrap() {
         LispVal::String(s) => assert_eq!(s, "Overflow detected!"),
         _ => panic!("Expected overflow message"),
     }
@@ -195,7 +195,7 @@ fn test_flag_with_string_name() {
     "#;
     let result = eval_str(input);
     assert!(result.is_ok());
-    match result.unwrap() {
+    match &result.unwrap() {
         LispVal::Symbol(s) => assert_eq!(s.borrow().name, "T"),
         _ => panic!("Expected T (string flag names work)"),
     }
@@ -214,7 +214,7 @@ fn test_computation_continues_after_overflow() {
     let result = eval_str(input);
     assert!(result.is_ok());
     // Should return T (overflow flag still set)
-    match result.unwrap() {
+    match &result.unwrap() {
         LispVal::Symbol(s) => assert_eq!(s.borrow().name, "T"),
         _ => panic!("Expected T after continued computation"),
     }
@@ -341,7 +341,7 @@ fn test_lcm_large_coprime_inputs_sets_overflow() {
     "#;
     let result = eval_str(input);
     assert!(result.is_ok(), "must not panic/abort: {result:?}");
-    match result.unwrap() {
+    match &result.unwrap() {
         LispVal::Symbol(s) => assert_eq!(s.borrow().name, "T"),
         _ => panic!("Expected T (overflow flag set)"),
     }
@@ -358,7 +358,7 @@ fn test_lcm_min_operand_sets_overflow() {
     "#;
     let result = eval_str(input);
     assert!(result.is_ok(), "must not panic/abort: {result:?}");
-    match result.unwrap() {
+    match &result.unwrap() {
         LispVal::Symbol(s) => assert_eq!(s.borrow().name, "T"),
         _ => panic!("Expected T (overflow flag set)"),
     }
@@ -368,14 +368,14 @@ fn lisp_list_to_vec(val: &LispVal) -> Vec<LispVal> {
     let mut out = Vec::new();
     let mut cur = val.clone();
     loop {
-        match cur {
+        match &cur {
             LispVal::Cons { car, cdr } => {
-                out.push((*car).clone());
-                cur = (*cdr).clone();
+                out.push((**car).clone());
+                cur = (**cdr).clone();
             }
             LispVal::Nil => break,
             other => {
-                out.push(other);
+                out.push(other.clone());
                 break;
             }
         }

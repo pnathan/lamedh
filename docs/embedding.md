@@ -68,6 +68,13 @@ self-recursive calls, and were set to about a third of those. Set both limits
 after you create the environment, and raise them only after measuring on every
 host you ship to.
 
+For speed, build the module with `lto = true` and `codegen-units = 1` in your
+release profile, keep `opt-level = 3`, and run `wasm-opt -O3` (binaryen) on the
+result. Under node that was 7 to 25% faster than a default release build and
+21% smaller. `opt-level = "s"` cost about 15% and `"z"` about 70%; `simd128`
+and a replacement allocator gained nothing. `benchmarks/wasm/` has the harness
+and the numbers.
+
 ## Creating an environment
 
 ```rust

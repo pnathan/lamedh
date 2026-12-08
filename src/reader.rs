@@ -315,7 +315,7 @@ fn feature_expr_list_to_vec(list: &LispVal) -> Result<Vec<LispVal>, String> {
     let mut items = Vec::new();
     let mut cur = list.clone();
     loop {
-        match cur {
+        match &cur {
             LispVal::Nil => return Ok(items),
             LispVal::Cons { car, cdr } => {
                 items.push(car.as_ref().clone());
@@ -894,12 +894,13 @@ fn parse_struct_literal(
         let (rest, body) = parse_list(env.clone(), remaining - 1)(rest)?;
         let err = || nom::Err::Failure(nom::error::Error::new(input, nom::error::ErrorKind::Tag));
         let LispVal::Cons {
-            car: head,
-            cdr: mut cur,
+            car: ref head,
+            cdr: ref tail,
         } = body
         else {
             return Err(err());
         };
+        let mut cur = tail.clone();
         let LispVal::Symbol(brand) = head.as_ref() else {
             return Err(err());
         };
