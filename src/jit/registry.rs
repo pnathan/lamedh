@@ -62,6 +62,17 @@ pub struct TypedFn {
     /// `native.rs`.
     #[cfg(feature = "jit")]
     pub(super) native: RefCell<Option<Arc<native::NativeEdition>>>,
+    /// In-flight calls running the edition in `native` (issue #427). A call
+    /// pins by bumping this plain counter instead of cloning the `Arc`
+    /// (an atomic RMW pair per call); [`TypedFn::set_native`] parks a
+    /// replaced edition in `retired` while any pin is live, so the code
+    /// stays mapped until the in-flight callers return.
+    #[cfg(feature = "jit")]
+    pub(super) native_pins: Cell<u32>,
+    /// Editions replaced while pinned; dropped by the next `set_native`
+    /// that finds no live pin.
+    #[cfg(feature = "jit")]
+    pub(super) native_retired: RefCell<Vec<Arc<native::NativeEdition>>>,
     /// Stable heap word holding this function's current native entry pointer (or
     /// `0`). Other compiled functions bake this cell's *address* and load it to
     /// make direct calls; it is updated on (re)compile and cleared on deopt. A
@@ -109,6 +120,10 @@ impl TypedFn {
             compiled: RefCell::new(None),
             #[cfg(feature = "jit")]
             native: RefCell::new(None),
+            #[cfg(feature = "jit")]
+            native_pins: Cell::new(0),
+            #[cfg(feature = "jit")]
+            native_retired: RefCell::new(Vec::new()),
             #[cfg(feature = "jit")]
             entry: Box::new(Cell::new(0)),
             #[cfg(feature = "jit")]
@@ -331,7 +346,7 @@ impl TypedFn {
             ) {
                 Ok(ed) => {
                     self.entry.set(ed.entry_addr());
-                    *self.native.borrow_mut() = Some(Arc::new(ed));
+                    self.set_native(Some(Arc::new(ed)));
                     *self.native_facts.borrow_mut() = Some(super::sealed::NativeFacts::of(
                         &core,
                         self.id,
@@ -353,7 +368,7 @@ impl TypedFn {
                         self.name
                     );
                     self.entry.set(0);
-                    *self.native.borrow_mut() = None;
+                    self.set_native(None);
                     *self.native_facts.borrow_mut() = None;
                     self.leaf_assumed.borrow_mut().clear();
                 }
@@ -380,12 +395,25 @@ impl TypedFn {
         }
     }
 
+    /// Swap the native edition. A replaced edition is kept alive (in
+    /// `native_retired`) while any in-flight call has it pinned; otherwise
+    /// it is dropped here, along with anything retired earlier.
+    #[cfg(feature = "jit")]
+    pub(super) fn set_native(&self, ed: Option<Arc<native::NativeEdition>>) {
+        let old = std::mem::replace(&mut *self.native.borrow_mut(), ed);
+        if self.native_pins.get() == 0 {
+            self.native_retired.borrow_mut().clear();
+        } else if let Some(old) = old {
+            self.native_retired.borrow_mut().push(old);
+        }
+    }
+
     pub(super) fn deoptimize(&self) {
         *self.compiled.borrow_mut() = None;
         self.leaf.set(false);
         #[cfg(feature = "jit")]
         {
-            *self.native.borrow_mut() = None;
+            self.set_native(None);
             *self.native_facts.borrow_mut() = None;
             self.entry.set(0);
             self.leaf_assumed.borrow_mut().clear();
@@ -464,17 +492,32 @@ impl TypedFn {
         // the native function builds its own local frame.
         #[cfg(feature = "jit")]
         {
-            let native = self.native.borrow().clone();
+            // Pin without an `Arc` clone: a plain counter, released by a
+            // guard (so a panic unwinding through native code still
+            // unpins). `set_native` parks any edition replaced while
+            // pinned, so `ed` stays valid for the whole call.
+            let ed: Option<*const native::NativeEdition> =
+                self.native.borrow().as_ref().map(Arc::as_ptr);
             if !ctx.metered
-                && let Some(ed) = native
+                && let Some(ed) = ed
             {
                 // The native prologue reads exactly `n_params` words from the
                 // args pointer.  A stale caller compiled against an old signature
                 // may pass the wrong count; skip native (fall through to the
                 // interpreter edition) instead of reading out-of-bounds.
                 if args.len() == self.params.borrow().len() {
+                    struct Unpin<'a>(&'a Cell<u32>);
+                    impl Drop for Unpin<'_> {
+                        fn drop(&mut self) {
+                            self.0.set(self.0.get() - 1);
+                        }
+                    }
+                    self.native_pins.set(self.native_pins.get() + 1);
+                    let _unpin = Unpin(&self.native_pins);
                     let ctx_ptr = ctx as *const Ctx as *const core::ffi::c_void;
-                    return unsafe { ed.call(args, ctx_ptr) };
+                    // SAFETY: `ed` came from the live `Arc` in `native`; the
+                    // pin keeps that edition mapped until `_unpin` drops.
+                    return unsafe { (*ed).call(args, ctx_ptr) };
                 }
             }
         }
@@ -626,6 +669,10 @@ impl Jit {
                     compiled: RefCell::new(f.compiled.borrow().clone()),
                     #[cfg(feature = "jit")]
                     native: RefCell::new(None),
+                    #[cfg(feature = "jit")]
+                    native_pins: Cell::new(0),
+                    #[cfg(feature = "jit")]
+                    native_retired: RefCell::new(Vec::new()),
                     #[cfg(feature = "jit")]
                     entry: Box::new(Cell::new(0)),
                     #[cfg(feature = "jit")]
@@ -2168,6 +2215,59 @@ impl Jit {
         // Compound signature: the full membrane (write-back and all).
         let name = f.name.clone();
         Ok(self.call_inner(&name, args)?.0)
+    }
+
+    /// Value-free sibling of [`Jit::call_by_id`] (issue #427): arguments and
+    /// result are raw machine words (an `int64` as its own word, a `float64`
+    /// via `f64::to_bits`, a `float32` as `f32::to_bits() as u64`, a `bool`
+    /// as `0`/`1`), so no `Value` is built or matched on either side. Only
+    /// all-scalar signatures (at most [`Self::FAST_ARGS`] parameters) are
+    /// accepted; anything else is an `Err` (use [`Jit::call_by_id`]).
+    /// Arity, definedness and the live signature are checked on every call;
+    /// integer overflow and division by zero are reported as `Err`, as the
+    /// raw native entry's `last_error` does.
+    pub fn call_by_id_words(&self, id: usize, args: &[u64]) -> Result<u64, String> {
+        let f = self
+            .funcs
+            .get(id)
+            .ok_or_else(|| format!("unknown typed function id {id}"))?;
+        if !f.is_defined() {
+            return Err(f.undefined_message());
+        }
+        {
+            let params = f.params.borrow();
+            let raw = |t: &Ty| matches!(t, Ty::Int64 | Ty::Float64 | Ty::Float32 | Ty::Bool);
+            if args.len() != params.len() {
+                return Err(format!(
+                    "{}: expected {} args, got {}",
+                    f.name,
+                    params.len(),
+                    args.len()
+                ));
+            }
+            if args.len() > Self::FAST_ARGS
+                || !params.iter().all(|(_, t)| raw(t))
+                || !raw(&f.ret.borrow())
+            {
+                return Err(format!(
+                    "{}: not an all-scalar signature; use the boxed call",
+                    f.name
+                ));
+            }
+        }
+        let ctx = self.ctx();
+        let w = f.invoke(args, &ctx);
+        publish_arena_peak(ctx.arena_peak.get());
+        if let Some(msg) = ctx.pending_error.borrow_mut().take() {
+            return Err(msg);
+        }
+        if ctx.div_by_zero.get() {
+            return Err("division by zero".to_string());
+        }
+        if ctx.overflow.get() {
+            return Err("integer overflow".to_string());
+        }
+        Ok(w)
     }
 
     /// Scalar fast-path argument cap for [`Jit::call_by_id`]'s stack buffer.

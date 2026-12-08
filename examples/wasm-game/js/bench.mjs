@@ -21,6 +21,8 @@ export function bench(WebGame, tier, log) {
   perFrame('think_500_npcs', () => g.think());
   perFrame('skeleton_64_bones', () => g.pose_skeleton(1));
   perFrame('particles_10k', () => g.step_particles(dt));
+  perFrame('skeleton_64_bones_untyped', () => g.pose_skeleton_untyped(1));
+  perFrame('particles_10k_untyped', () => g.step_particles_untyped(dt));
 
   const perCall = (label, k, f) => {
     const t = now();

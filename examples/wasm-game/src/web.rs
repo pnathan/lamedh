@@ -84,6 +84,14 @@ impl WebGame {
         self.0.step_particles(dt).map(drop).map_err(js_err)
     }
 
+    pub fn pose_skeleton_untyped(&self, t: f32) -> Result<(), JsError> {
+        self.0.pose_skeleton_untyped(t).map(drop).map_err(js_err)
+    }
+
+    pub fn step_particles_untyped(&self, dt: f32) -> Result<(), JsError> {
+        self.0.step_particles_untyped(dt).map(drop).map_err(js_err)
+    }
+
     pub fn checksum(&self) -> f64 {
         self.0.checksum()
     }

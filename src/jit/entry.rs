@@ -27,13 +27,16 @@ use super::native::NativeEdition;
 use super::runtime::Ctx;
 use super::types::Ty;
 use core::ffi::c_void;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::sync::Arc;
 
 thread_local! {
     /// The error (if any) recorded by the most recent raw-entry call *on this
     /// thread*. Set after every call; read by [`NativeFnHandle::last_error`].
     static LAST_ERROR: RefCell<Option<String>> = const { RefCell::new(None) };
+    /// Whether `LAST_ERROR` currently holds `Some`: lets a clean call after
+    /// a clean call (the hot case) skip the `RefCell` write entirely.
+    static LAST_ERROR_SET: Cell<bool> = const { Cell::new(false) };
 }
 
 /// The raw machine-word type of a native-entry parameter or return value — the
@@ -185,7 +188,10 @@ impl NativeFnHandle {
         // `args` has exactly the parameter count the native prologue reads.
         let raw = unsafe { self.edition.call(args, ctx_ptr) };
         let err = ctx.native_error();
-        LAST_ERROR.with(|c| *c.borrow_mut() = err);
+        if err.is_some() || LAST_ERROR_SET.with(Cell::get) {
+            LAST_ERROR_SET.with(|f| f.set(err.is_some()));
+            LAST_ERROR.with(|c| *c.borrow_mut() = err);
+        }
         raw
     }
 
