@@ -366,3 +366,21 @@ fn f32_for_store_in_and_out_of_bounds() {
         "error fetch: index 4 out of bounds (length 4)",
     );
 }
+
+// Slots are reused across sibling `let`s: a slot that holds a float32 in one
+// `let` and an int64 wider than 32 bits in the next must not be narrowed to an
+// `F32` Variable, which keeps only the low 32 bits of the word.
+const REUSE32: &str = "(defun-typed (reuse32 int64) ((x float32) (k int64))
+  (let ((y (* x x))) y)
+  (let ((z (* k 4294967296))) z))";
+
+#[test]
+fn f32_slot_reused_for_wide_int_keeps_all_bits() {
+    let j = jit_with(&[REUSE32]);
+    assert_tiers32(
+        &j,
+        "reuse32",
+        &[Value::Float32(2.0), Value::Int(3)],
+        &key(&Ok(Value::Int(3 << 32))),
+    );
+}

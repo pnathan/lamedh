@@ -340,9 +340,48 @@ pub(super) fn f32_slots(core: &Core, n_slots: usize) -> Vec<bool> {
             walk(ch, out);
         }
     }
+    // Slots are reused: the elaborator frees a `let`'s slot when its scope
+    // closes, so one slot can hold a `float32` in one `let` and an `int64`
+    // (or a pointer, or a float64) in a later sibling. An `F32` Variable
+    // keeps only the low 32 bits of a word, so a candidate stays `F32` only
+    // when every write to it is f32-safe: an f32-valued expression, a
+    // literal whose upper 32 bits are zero (an f32 literal's bits, or a small
+    // non-negative int, either way the word round-trips exactly), or a copy
+    // of another slot that stays `F32`. A `for` counter is never f32.
+    // Greatest fixpoint: drop candidates with an unsafe write until stable.
+    fn writes<'a>(c: &'a Core, out: &mut Vec<(usize, Option<&'a Core>)>) {
+        match c {
+            Core::Let(s, init, _) | Core::Assign(s, init) => out.push((*s, Some(init))),
+            Core::For { slot, .. } => out.push((*slot, None)),
+            _ => {}
+        }
+        for ch in children(c) {
+            writes(ch, out);
+        }
+    }
+    fn safe(init: &Core, marks: &[bool]) -> bool {
+        match init {
+            Core::LitI(v) => (0..=i64::from(u32::MAX)).contains(v),
+            Core::Var(t) => marks.get(*t).copied().unwrap_or(false),
+            c => f32_valued(c),
+        }
+    }
     let mut out = vec![false; n_slots];
     walk(core, &mut out);
-    out
+    let mut ws = Vec::new();
+    writes(core, &mut ws);
+    loop {
+        let mut changed = false;
+        for &(s, init) in &ws {
+            if out.get(s).copied().unwrap_or(false) && !init.is_some_and(|i| safe(i, &out)) {
+                out[s] = false;
+                changed = true;
+            }
+        }
+        if !changed {
+            return out;
+        }
+    }
 }
 
 #[cfg(test)]
@@ -497,5 +536,29 @@ mod tests {
         assert!(plan_for(3, &Core::LitI(0), &var(2), &Core::LitI(-1), &body).is_none());
         let writes = Core::Seq(vec![get(0, 3), Core::Assign(3, b(Core::LitI(0)))]);
         assert!(plan_for(3, &Core::LitI(0), &var(2), &Core::LitI(1), &writes).is_none());
+    }
+
+    #[test]
+    fn f32_slots_drop_a_slot_reused_for_a_wide_word() {
+        let f32_acc = Core::Let(
+            0,
+            b(Core::LitI(0)),
+            b(Core::Assign(
+                0,
+                b(Core::Bin(NumKind::F32, BinOp::Add, b(var(0)), b(var(0)))),
+            )),
+        );
+        assert_eq!(f32_slots(&f32_acc, 1), vec![true]);
+        let wide = Core::Let(
+            0,
+            b(Core::Bin(
+                NumKind::I,
+                BinOp::Mul,
+                b(Core::LitI(3)),
+                b(Core::LitI(1 << 32)),
+            )),
+            b(var(0)),
+        );
+        assert_eq!(f32_slots(&Core::Seq(vec![f32_acc, wide]), 1), vec![false]);
     }
 }
