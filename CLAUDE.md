@@ -36,6 +36,15 @@ This repository is a Cargo workspace with two primary crates:
 
 Run `cargo fmt --all` and `cargo clippy --workspace --all-targets --features fuzz -- -D warnings` before every commit; clippy warnings are errors — CI and the gauntlet both enforce `-D warnings`.
 
+## CI (GitHub Actions)
+
+CI runs on PRs into `main` and into version branches (`[0-9]+.[0-9]+.[0-9]+`, e.g. `0.5.0`), and on pushes to both.
+
+- **Fast set, every PR** (`rust.yml`): `LINT` (fmt + clippy), `wasm32`, and `DEFAULT` (release test suite). `sbcl.yml` and `lamedh-asm.yml` run only when their paths (or `lib/`, `conformance/`) change.
+- **On demand, PRs only** (`rust.yml`): `NDF` (`--no-default-features`) and `FUZZ` (the `brutal_correctness` battery). Trigger by adding the **`full-ci`** label to the PR, or by running the CI workflow manually (Actions tab → CI → Run workflow, or `gh workflow run CI --ref <branch>`), which runs every job.
+- **Always full:** pushes to `main` / version branches and release tags (`release.yml` gates on the whole workflow).
+- Run the full gauntlet (`full-ci`) on a PR before a version branch merges to trunk.
+
 ## Architecture
 
 ### Core Rust Modules (`src/`)

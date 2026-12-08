@@ -11,6 +11,9 @@ on:
     branches: ["main", "[0-9]+.[0-9]+.[0-9]+"]
   pull_request:
     branches: ["main", "[0-9]+.[0-9]+.[0-9]+"]
+    types: [opened, synchronize, reopened, labeled]
+  # On demand: Actions tab -> CI -> Run workflow (runs every job on that ref).
+  workflow_dispatch:
   # On a tag push, release.yml calls this workflow as the gate in front of
   # `cargo publish`: a tag is published only if every job passes.
   workflow_call:
@@ -18,6 +21,9 @@ on:
 permissions:
   contents: read
 
+# Fast set on every PR: LINT, wasm, DEFAULT. The heavy jobs (NDF, FUZZ) run
+# on a PR only when it carries the `full-ci` label (or via workflow_dispatch),
+# and always on pushes to main / version branches and on release tags.
 # A new push to a PR supersedes the run in flight; main and version-branch
 # (e.g. 0.5.0) runs always finish. Version branches carry major/minor work
 # before it merges to main, so PRs into them are gated the same way.
@@ -45,6 +51,7 @@ jobs:
       run: cargo test --release --workspace --doc
 
   ndf:
+    if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci')
     name: Gauntlet NDF (release, no default features)
     runs-on: ubuntu-latest
     steps:
@@ -60,6 +67,7 @@ jobs:
       run: cargo test --release --no-default-features --doc
 
   fuzz:
+    if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci')
     name: Gauntlet FUZZ (release)
     runs-on: ubuntu-latest
     steps:
