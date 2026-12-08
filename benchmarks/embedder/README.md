@@ -83,6 +83,30 @@ own codegen vs LTO'd Rust.
 | C1 | `defun*` NATIVE loop over typed arrays | 4.1 | 3.9x |
 | C2 | Rust iterator dot | 1.1 | 1x |
 
+### D. Sealed bulk op — sphere-SDF fill over 1M f64 (#437)
+
+`par-fill!` over a sealed kernel (`sdf-at`, which calls the native
+`sd-sphere-t`) against the best a script could do before: a NATIVE `defun*`
+`while`/`aset` loop on one thread. Cloud VM, 4 vCPUs (Xeon @ 2.10GHz),
+2026-12-08, `RAYON_NUM_THREADS=4`, median of three runs:
+
+| rung | mechanism | ns/elem | vs before |
+|---|---|---|---|
+| D1 | NATIVE `defun*` fill loop, one thread (before) | 4.0 | 1x |
+| D2 | `par-fill! 'sdf-at` (after) | 1.96 | 2.0–2.4x faster |
+| D2.5 | host `run_bulk` into a reused buffer (embedding API) | 1.75 | 2.3x faster |
+| D3 | pure Rust loop, one thread | 2.7 | — |
+| D4 | pure Rust rayon fill, 4 threads | 0.89 | — |
+
+`par-fill!` sits at about 2x the parallel Rust floor (D2 vs D4), the same
+ratio the Cranelift kernel has to Rust on one thread (D1 vs D3, and rung B3):
+the parallel machinery itself costs little, so the remaining gap is per-
+element codegen quality (#435, #438). D2 over D2.5 is the result buffer the
+Lisp op allocates so an error can leave the array untouched; it is not
+zeroed. With one pool thread the op runs on the calling thread at loop speed.
+The VM is noisy (D1 ranged 3.9–5.3 ns across runs); re-run on the release
+reference machine.
+
 Results are bit-identical to Rust in every scenario (the sums agree to the
 last digit). Historical note: this benchmark is what exposed #428 — before
 the fix, no float64-signature function had a native edition at all, and

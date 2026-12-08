@@ -55,6 +55,11 @@ pub struct TypedFn {
     /// heap `Box` so the address is stable across registry `Vec` growth.
     #[cfg(feature = "jit")]
     pub(super) entry: Box<Cell<usize>>,
+    /// What the current native edition's code does that decides sealing
+    /// (issue #437), recorded from the exact inlined core it was compiled
+    /// from; `None` whenever `native` is.
+    #[cfg(feature = "jit")]
+    pub(super) native_facts: RefCell<Option<super::sealed::NativeFacts>>,
     pub(super) generation: Cell<u64>,
 }
 
@@ -90,6 +95,8 @@ impl TypedFn {
             native: RefCell::new(None),
             #[cfg(feature = "jit")]
             entry: Box::new(Cell::new(0)),
+            #[cfg(feature = "jit")]
+            native_facts: RefCell::new(None),
             generation: Cell::new(0),
         }
     }
@@ -296,6 +303,11 @@ impl TypedFn {
                 Ok(ed) => {
                     self.entry.set(ed.entry_addr());
                     *self.native.borrow_mut() = Some(Arc::new(ed));
+                    *self.native_facts.borrow_mut() = Some(super::sealed::NativeFacts::of(
+                        &core,
+                        self.id,
+                        &param_counts,
+                    ));
                 }
                 Err(e) => {
                     // Never silent: a typed-checked function that fails
@@ -308,6 +320,7 @@ impl TypedFn {
                     );
                     self.entry.set(0);
                     *self.native.borrow_mut() = None;
+                    *self.native_facts.borrow_mut() = None;
                 }
             }
         }
@@ -319,6 +332,7 @@ impl TypedFn {
         #[cfg(feature = "jit")]
         {
             *self.native.borrow_mut() = None;
+            *self.native_facts.borrow_mut() = None;
             self.entry.set(0);
         }
     }
@@ -541,6 +555,8 @@ impl Jit {
                     native: RefCell::new(None),
                     #[cfg(feature = "jit")]
                     entry: Box::new(Cell::new(0)),
+                    #[cfg(feature = "jit")]
+                    native_facts: RefCell::new(None),
                     generation: Cell::new(f.generation.get()),
                 })
             })
@@ -1892,6 +1908,8 @@ impl Jit {
             boxed: RefCell::new(Vec::new()),
             metered: crate::evaluator::core::kernel_fuel_remaining().is_some(),
             fuel_out: Cell::new(false),
+            #[cfg(feature = "jit")]
+            sealed: None,
         }
     }
 

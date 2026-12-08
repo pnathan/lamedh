@@ -187,7 +187,14 @@ unsafe extern "C" fn jit_resolve_pending_tail(ctx: *const c_void, raw: u64) -> u
         None => raw,
         // `invoke` drives the trampoline until no pending call remains, so
         // arbitrarily long deferred chains resolve here in O(1) stack.
-        Some((id, tail_args)) => ctx.funcs[id].invoke(&tail_args, ctx),
+        Some((id, tail_args)) => match ctx.funcs.get(id) {
+            Some(f) => f.invoke(&tail_args, ctx),
+            // A table-less context: a sealed bulk worker (issue #437)
+            // resolves the chain through its pinned hop table; a raw-entry
+            // leaf context has none, so the call is re-parked and reads as
+            // a fault rather than indexing out of bounds.
+            None => super::sealed::resolve_tail(ctx, id, tail_args, raw),
+        },
     }
 }
 

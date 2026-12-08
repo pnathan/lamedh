@@ -1,3 +1,43 @@
+# v0.5.0 — unreleased
+
+## Sealed kernels and parallel bulk ops: `sealed-p`, `par-map!`, `par-fill!` (#437)
+
+- **`(sealed-p 'f)`** is `T` when the typed function `f` and every function
+  its native code can reach run as native code that needs no interpreter: no
+  closure-tier callee, no boxed (interpreter) values, no stale call site.
+  Self tail calls, ordinary calls and cross-function tail calls (including
+  mutual recursion) are all allowed. **`(why-not-sealed 'f)`** lists the
+  reasons it is not, naming the function each concerns. Both are recomputed
+  on every call, so a redefinition anywhere in the graph shows at once.
+- **`(par-map! kernel arr [chunk-size])`** sets each element `x` of a typed
+  array to `(kernel x)`; **`(par-fill! kernel arr [chunk-size])`** sets
+  element `i` to `(kernel i)`. Both return the array. The result is exactly
+  the sequential loop's: computed from a snapshot, committed all at once, so
+  an error leaves the array untouched. When `kernel` is a symbol naming a
+  sealed kernel whose signature fits the array (`(T) -> T` for a map,
+  `(int64) -> T` for a fill) and no fuel budget is armed, its native code
+  runs on a worker pool, `chunk-size` elements per task. If any element
+  records a condition (overflow, division by zero, an index error), the
+  parallel result is discarded and the op is replayed on the calling thread,
+  so the error or flag surfaces exactly as the loop would raise it. Any other
+  kernel runs sequentially. Lisp code never runs on a worker thread.
+- **New cargo feature `parallel`** (on by default; implies `jit`) adds the
+  `rayon` dependency for the worker pool. It has one thread per logical CPU
+  (`RAYON_NUM_THREADS` overrides) with the interpreter's 512 MiB stack, so a
+  recursive kernel has the same depth limit as on the calling thread.
+  Without the feature the ops run the sealed native code on the calling
+  thread.
+- **Embedding API:** `Environment::jit_sealed_blockers` and
+  `Environment::jit_with_sealed` (a `lamedh::jit::SealedKernel` with
+  `run_bulk`, `BulkFault` on any recorded condition), and
+  `lamedh::jit::bulk_threads`.
+- **Performance** (`benchmarks/embedder`, new section D): a 1M-element
+  sphere-SDF fill takes 1.96 ns/element with `par-fill!` over a sealed kernel,
+  against 4.0 ns/element for the single-threaded NATIVE `defun*` loop: 2.0 to
+  2.4x faster on a 4-vCPU VM, and about 2x the parallel Rust floor.
+- The CLI's `rustyline` dependency moves from 17 to 19 (#657). No change in
+  behaviour is expected.
+
 # v0.4.1 — 2026-12-08
 
 ## **Breaking:** `min`/`max` follow IEEE 754-2019 for floats; int literals are not coerced (#530, #616)

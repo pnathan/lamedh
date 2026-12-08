@@ -60,6 +60,11 @@ mod native;
 #[cfg(feature = "jit")]
 pub mod entry;
 
+#[cfg(feature = "jit")]
+mod sealed;
+#[cfg(feature = "jit")]
+pub use self::sealed::{BulkFault, SealedKernel, bulk_threads};
+
 mod elaboration;
 mod infer;
 mod parse;
