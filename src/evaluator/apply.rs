@@ -265,14 +265,14 @@ pub(super) fn apply(
                 };
                 let mut cur = clauses.clone();
                 loop {
-                    match cur {
+                    match &cur {
                         LispVal::Nil => return Ok(LispVal::Nil),
                         LispVal::Cons { car, cdr } => {
-                            let clause = list_to_vec(&car)?;
+                            let clause = list_to_vec(car)?;
                             if clause.len() != 2 {
                                 return Err(LispError::Generic(format!(
                                     "EVCON: each clause must be (test value), got {}",
-                                    err_val(&car)
+                                    err_val(car)
                                 )));
                             }
                             let test = eval(&clause[0], &eval_env)?;
@@ -284,7 +284,7 @@ pub(super) fn apply(
                         other => {
                             return Err(LispError::Generic(format!(
                                 "EVCON: clauses must be a proper list, got tail {}",
-                                err_val(&other)
+                                err_val(other)
                             )));
                         }
                     }
@@ -403,6 +403,8 @@ pub(super) fn apply(
                         ));
                     }
                 };
+                // `process::exit` traps a wasm32-unknown-unknown instance.
+                super::builtins_os::require_host("EXIT")?;
                 use std::io::Write;
                 let _ = std::io::stdout().flush();
                 std::process::exit(code);
@@ -647,6 +649,7 @@ pub(super) fn apply(
                         "monotonic-micros takes no arguments".to_string(),
                     ));
                 }
+                super::builtins_os::require_host("MONOTONIC-MICROS")?;
                 static EPOCH: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
                 let epoch = EPOCH.get_or_init(std::time::Instant::now);
                 Ok(LispVal::Number(epoch.elapsed().as_micros() as i64))
@@ -702,6 +705,12 @@ pub(super) fn apply(
             | BuiltinFunc::Signature
             | BuiltinFunc::CompiledP
             | BuiltinFunc::WhyNotTyped => apply_introspection(builtin, args, env),
+
+            // Sealed kernels + sealed bulk ops (issue #437)
+            BuiltinFunc::SealedP
+            | BuiltinFunc::WhyNotSealed
+            | BuiltinFunc::ParMap
+            | BuiltinFunc::ParFill => apply_parallel(builtin, args, env),
 
             // String/Symbol operations
             BuiltinFunc::Explode
@@ -1416,6 +1425,7 @@ pub(super) fn apply(
             // ── Temp filesystem ─────────────────────────────────────────────
             BuiltinFunc::MakeTempFile => {
                 require_temp_fs(env)?;
+                super::builtins_os::require_host("MAKE-TEMP-FILE")?;
                 let prefix = match args.first() {
                     Some(LispVal::String(s)) => s.clone(),
                     None => String::new(),
@@ -1444,6 +1454,7 @@ pub(super) fn apply(
 
             BuiltinFunc::MakeTempDirectory => {
                 require_temp_fs(env)?;
+                super::builtins_os::require_host("MAKE-TEMP-DIRECTORY")?;
                 let prefix = match args.first() {
                     Some(LispVal::String(s)) => s.clone(),
                     None => String::new(),
@@ -2613,7 +2624,7 @@ fn apply_record_type_op(
                 let ctors = list_to_vec(&args[1])?
                     .into_iter()
                     .map(|c| match c {
-                        LispVal::Symbol(s) => Ok(s.borrow().name.clone()),
+                        LispVal::Symbol(ref s) => Ok(s.borrow().name.clone()),
                         _ => Err(LispError::Generic(
                             "VARIANT-DECLARE: ctors must be symbols".to_string(),
                         )),
@@ -2631,7 +2642,7 @@ fn apply_record_type_op(
             let mut ctors = Vec::new();
             let mut cur = args[1].clone();
             loop {
-                match cur {
+                match &cur {
                     LispVal::Nil => break,
                     LispVal::Cons { car, cdr } => {
                         let LispVal::Symbol(c) = car.as_ref() else {

@@ -9,6 +9,8 @@ edition = "2024"
 
 [dependencies]
 lamedh = { path = "../../.." }
+# Section D's parallel Rust floor (same pool library `par-fill!` uses).
+rayon = "1.12"
 
 [profile.release]
 lto = true

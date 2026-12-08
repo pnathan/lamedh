@@ -2713,7 +2713,7 @@ impl Cx<'_> {
                 let mut vars = Vec::new();
                 for v in list_to_vec(&parts[1]) {
                     match v {
-                        LispVal::Symbol(n) => vars.push(n.borrow().name.clone()),
+                        LispVal::Symbol(ref n) => vars.push(n.borrow().name.clone()),
                         other => {
                             return Err(format!(
                                 "`variant-case`: clause for {ctor} binds a non-symbol {other:?}"

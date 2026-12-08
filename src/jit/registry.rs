@@ -31,6 +31,19 @@ pub struct TypedFn {
     /// stale copy of its old body and must be recompiled — see
     /// `Jit::recompile_inline_dependents`.
     pub(super) inlined_from: RefCell<HashSet<usize>>,
+    /// Issue #438: this function's current compiled editions (native and
+    /// closure, both built from the inlined body) contain no `Core::Call` —
+    /// a *leaf*. A call to it can neither recurse nor park a pending
+    /// cross-function tail call, so native callers drop the depth guard and
+    /// pending-tail resolve around it, and [`TypedFn::invoke`] skips its
+    /// pending-tail drain. Set by `compile_now`, cleared by `deoptimize`.
+    pub(super) leaf: Cell<bool>,
+    /// Issue #438: the callee ids this function's native edition was
+    /// compiled *assuming* they are leaves (guards elided at those call
+    /// sites). When one of them is recompiled into a non-leaf,
+    /// `compile_now` rebuilds this function so the guards come back.
+    #[cfg(feature = "jit")]
+    pub(super) leaf_assumed: RefCell<HashSet<usize>>,
     pub(super) slots: Cell<usize>,
     /// Why this function's body was dropped, when it was invalidated because
     /// a callee it was compiled against changed signature (see
@@ -55,6 +68,11 @@ pub struct TypedFn {
     /// heap `Box` so the address is stable across registry `Vec` growth.
     #[cfg(feature = "jit")]
     pub(super) entry: Box<Cell<usize>>,
+    /// What the current native edition's code does that decides sealing
+    /// (issue #437), recorded from the exact inlined core it was compiled
+    /// from; `None` whenever `native` is.
+    #[cfg(feature = "jit")]
+    pub(super) native_facts: RefCell<Option<super::sealed::NativeFacts>>,
     pub(super) generation: Cell<u64>,
 }
 
@@ -83,6 +101,9 @@ impl TypedFn {
             core: RefCell::new(None),
             may_mutate: RefCell::new(Vec::new()),
             inlined_from: RefCell::new(HashSet::new()),
+            leaf: Cell::new(false),
+            #[cfg(feature = "jit")]
+            leaf_assumed: RefCell::new(HashSet::new()),
             slots: Cell::new(slots),
             stale: RefCell::new(None),
             compiled: RefCell::new(None),
@@ -90,6 +111,8 @@ impl TypedFn {
             native: RefCell::new(None),
             #[cfg(feature = "jit")]
             entry: Box::new(Cell::new(0)),
+            #[cfg(feature = "jit")]
+            native_facts: RefCell::new(None),
             generation: Cell::new(0),
         }
     }
@@ -270,6 +293,14 @@ impl TypedFn {
         *self.inlined_from.borrow_mut() = inline_ids;
         self.slots.set(n_slots);
 
+        // Issue #438: the residual calls of the body both editions are built
+        // from. None means this function is a leaf. Published before the
+        // native compile below, so the leaf table it reads is current.
+        let mut residual = HashSet::new();
+        inline_call_ids(&core, &mut residual);
+        let leaf = residual.is_empty();
+        self.leaf.set(leaf);
+
         // Issue #212: a self tail loop in an all-scalar function reclaims its
         // per-iteration arena buffers. Only worth the bookkeeping when the
         // body actually calls itself.
@@ -284,6 +315,10 @@ impl TypedFn {
             let n_params = self.params.borrow().len();
             let cell_addrs: Vec<usize> = funcs.iter().map(|f| f.entry_cell_addr()).collect();
             let param_counts: Vec<usize> = funcs.iter().map(|f| f.params.borrow().len()).collect();
+            let leaf_callees: Vec<bool> = funcs
+                .iter()
+                .map(|f| f.id != self.id && f.leaf.get())
+                .collect();
             match native::compile_native(
                 &core,
                 self.id,
@@ -291,11 +326,22 @@ impl TypedFn {
                 self.slots.get(),
                 &cell_addrs,
                 &param_counts,
+                &leaf_callees,
                 reclaim,
             ) {
                 Ok(ed) => {
                     self.entry.set(ed.entry_addr());
                     *self.native.borrow_mut() = Some(Arc::new(ed));
+                    *self.native_facts.borrow_mut() = Some(super::sealed::NativeFacts::of(
+                        &core,
+                        self.id,
+                        &param_counts,
+                    ));
+                    *self.leaf_assumed.borrow_mut() = residual
+                        .iter()
+                        .copied()
+                        .filter(|&c| leaf_callees.get(c).copied().unwrap_or(false))
+                        .collect();
                 }
                 Err(e) => {
                     // Never silent: a typed-checked function that fails
@@ -308,18 +354,41 @@ impl TypedFn {
                     );
                     self.entry.set(0);
                     *self.native.borrow_mut() = None;
+                    *self.native_facts.borrow_mut() = None;
+                    self.leaf_assumed.borrow_mut().clear();
                 }
             }
         }
         self.generation.set(self.generation.get() + 1);
+
+        // Issue #438: a non-leaf now sits behind this function's entry cell,
+        // so every native caller that elided its guards on the assumption
+        // that this function is a leaf must be rebuilt with them. One level
+        // suffices: such a caller calls this function, so it is itself a
+        // non-leaf and no one has assumed otherwise of it. (A caller that
+        // assumed nothing keeps its guards and stays correct; becoming a
+        // leaf only forgoes the elision until the caller next recompiles.)
+        #[cfg(feature = "jit")]
+        if !leaf {
+            for f in funcs {
+                let assumed = f.id != self.id && f.leaf_assumed.borrow().contains(&self.id);
+                if assumed && f.core.borrow().is_some() {
+                    f.deoptimize();
+                    f.compile_now(funcs);
+                }
+            }
+        }
     }
 
     pub(super) fn deoptimize(&self) {
         *self.compiled.borrow_mut() = None;
+        self.leaf.set(false);
         #[cfg(feature = "jit")]
         {
             *self.native.borrow_mut() = None;
+            *self.native_facts.borrow_mut() = None;
             self.entry.set(0);
+            self.leaf_assumed.borrow_mut().clear();
         }
     }
 
@@ -333,6 +402,14 @@ impl TypedFn {
     /// `Ctx`-level state persists between iterations except the one pending
     /// call being handed off).
     pub(super) fn invoke(&self, args: &[u64], ctx: &Ctx) -> u64 {
+        // Issue #438: a leaf's native/closure edition contains no call, so
+        // it cannot leave a tail call pending — skip the drain loop and its
+        // arena bookkeeping. Not under metering: a metered call runs the
+        // reference interpreter over the un-inlined body, which may still
+        // call (and tail-call) the helpers the editions inlined.
+        if self.leaf.get() && !ctx.metered {
+            return self.invoke_once(args, ctx);
+        }
         // Issue #212: between hops, free the arena buffers the finished hop
         // rooted — but only when both ends of the hop are all-scalar (see
         // `reclaim_sig`), so the hop's argument words and the chain's final
@@ -538,6 +615,12 @@ impl Jit {
                     core: RefCell::new(f.core.borrow().clone()),
                     may_mutate: RefCell::new(f.may_mutate.borrow().clone()),
                     inlined_from: RefCell::new(f.inlined_from.borrow().clone()),
+                    // The shared closure edition is call-free exactly when
+                    // the prototype's was; the fork has no native edition,
+                    // so it has assumed nothing about any callee yet.
+                    leaf: Cell::new(f.leaf.get()),
+                    #[cfg(feature = "jit")]
+                    leaf_assumed: RefCell::new(HashSet::new()),
                     slots: Cell::new(f.slots.get()),
                     stale: RefCell::new(f.stale.borrow().clone()),
                     compiled: RefCell::new(f.compiled.borrow().clone()),
@@ -545,6 +628,8 @@ impl Jit {
                     native: RefCell::new(None),
                     #[cfg(feature = "jit")]
                     entry: Box::new(Cell::new(0)),
+                    #[cfg(feature = "jit")]
+                    native_facts: RefCell::new(None),
                     generation: Cell::new(f.generation.get()),
                 })
             })
@@ -1960,6 +2045,8 @@ impl Jit {
             boxed: RefCell::new(Vec::new()),
             metered: crate::evaluator::core::kernel_fuel_remaining().is_some(),
             fuel_out: Cell::new(false),
+            #[cfg(feature = "jit")]
+            sealed: None,
         }
     }
 
@@ -2903,7 +2990,7 @@ fn parse_scheme_form(
             let mut names = Vec::new();
             for v in list_to_vec(vars_form) {
                 match v {
-                    LispVal::Symbol(sym) => names.push(sym.borrow().name.clone()),
+                    LispVal::Symbol(ref sym) => names.push(sym.borrow().name.clone()),
                     other => {
                         return Err(format!("declare-type!: bad type variable {other:?}"));
                     }

@@ -1,0 +1,2 @@
+# Cases the wasm32 build (wasm/, run by run-wasm.mjs) fails. One ID per line,
+# with a # comment above each group giving the reason. Only shrinks.

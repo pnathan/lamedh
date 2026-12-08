@@ -227,7 +227,7 @@ fn float32_typed_array_is_packed_and_zero_copy() {
         .unwrap()
         .pop()
         .unwrap();
-        let LispVal::TypedArray(arr) = v else {
+        let LispVal::TypedArray(arr) = &v else {
             panic!("expected a typed array")
         };
         assert_eq!(arr.elem, ElemTy::Float32);
@@ -241,7 +241,7 @@ fn float32_typed_array_is_packed_and_zero_copy() {
         assert!(matches!(eval_str("(aref v 0)", &env).unwrap(), LispVal::Float32(x) if x == 1.0));
         // A float64 array is not an f32 slice.
         let w = eval_str("(typed-array 3 'float64)", &env).unwrap();
-        let LispVal::TypedArray(w) = w else { panic!() };
+        let LispVal::TypedArray(w) = &w else { panic!() };
         assert!(w.with_f32_slice(|_| ()).is_none());
     });
 }

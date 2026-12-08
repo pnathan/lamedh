@@ -11,12 +11,7 @@ pub(super) fn rng_next() -> u64 {
     RNG_STATE.with(|cell| {
         let mut s = cell.get();
         if s == 0 {
-            use std::time::{SystemTime, UNIX_EPOCH};
-            s = SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .unwrap_or_default()
-                .as_nanos() as u64
-                | 1;
+            s = clock_seed();
         }
         s = s.wrapping_add(0x9E3779B97F4A7C15);
         cell.set(s);
@@ -25,6 +20,26 @@ pub(super) fn rng_next() -> u64 {
         z = (z ^ (z >> 27)).wrapping_mul(0x94D049BB133111EB);
         z ^ (z >> 31)
     })
+}
+
+/// The seed RANDOM starts from when RANDOM-SEED! was never called.
+#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+fn clock_seed() -> u64 {
+    use std::time::{SystemTime, UNIX_EPOCH};
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos() as u64
+        | 1
+}
+
+/// `wasm32-unknown-unknown` has no clock (`SystemTime::now` panics, which
+/// traps the instance), so RANDOM starts from a fixed seed there and the
+/// sequence repeats per instance. A host that wants a varying sequence calls
+/// `(random-seed! n)` with entropy of its own (#618).
+#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+fn clock_seed() -> u64 {
+    0x2545_F491_4F6C_DD1D
 }
 
 pub(super) fn rng_seed(seed: u64) {
@@ -657,7 +672,7 @@ pub(super) fn apply_new_list_ops(
             };
             let mut current = args[1].clone();
             for _ in 0..n {
-                if let LispVal::Cons { car: _, cdr } = current {
+                if let LispVal::Cons { car: _, cdr } = &current {
                     current = cdr.as_ref().clone();
                 } else {
                     return Ok(LispVal::Nil);
@@ -942,10 +957,10 @@ pub(super) fn apply_function_ops(
             let form = &args[0];
             if let LispVal::Cons { car, cdr } = form
                 && let LispVal::Symbol(s) = &**car
-                && let Some(LispVal::Macro(m)) = env.get(&s.borrow().name)
+                && let Some(LispVal::Macro(ref m)) = env.get(&s.borrow().name)
             {
                 let macro_args = list_to_vec_ctx(cdr, "MACROEXPAND")?;
-                return expand_macro(&m, &macro_args, env);
+                return expand_macro(m, &macro_args, env);
             }
             // Not a macro call, return as-is
             Ok(form.clone())

@@ -169,26 +169,42 @@ fn write_val(out: &mut String, val: &LispVal) {
         #[cfg(feature = "concurrency")]
         LispVal::Channel(_) => out.push_str("<channel>"),
         LispVal::Nil => out.push_str("()"),
-        LispVal::Cons { car, cdr } => {
+        LispVal::Cons { .. } => write_list(out, val),
+    }
+}
+
+// Appends the list `list`. Pending tails live on an explicit stack, so neither
+// a long list (#509) nor a deeply nested one (#619) recurses on the native
+// stack: under `wasm32` that stack is about 1 MiB and overflowing it traps the
+// instance. Only non-cons values go back through `write_val`.
+fn write_list<'a>(out: &mut String, list: &'a LispVal) {
+    let mut tails: smallvec::SmallVec<[&'a LispVal; 16]> = smallvec::SmallVec::new();
+    let mut cur = list;
+    loop {
+        while let LispVal::Cons { car, cdr } = cur {
             out.push('(');
-            write_val(out, car);
-            let mut rest: &LispVal = cdr;
-            loop {
-                match rest {
-                    LispVal::Cons { car, cdr } => {
-                        out.push(' ');
-                        write_val(out, car);
-                        rest = cdr;
-                    }
-                    LispVal::Nil => break,
-                    tail => {
-                        out.push_str(" . ");
-                        write_val(out, tail);
-                        break;
-                    }
+            tails.push(cdr.as_ref());
+            cur = car.as_ref();
+        }
+        write_val(out, cur);
+        loop {
+            let Some(rest) = tails.pop() else {
+                return;
+            };
+            match rest {
+                LispVal::Cons { car, cdr } => {
+                    out.push(' ');
+                    tails.push(cdr.as_ref());
+                    cur = car.as_ref();
+                    break;
+                }
+                LispVal::Nil => out.push(')'),
+                tail => {
+                    out.push_str(" . ");
+                    write_val(out, tail);
+                    out.push(')');
                 }
             }
-            out.push(')');
         }
     }
 }

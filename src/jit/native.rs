@@ -27,12 +27,12 @@
 //! single block parameter on the merge block.
 
 use super::types::Ty;
-use super::{ArrOp, BinOp, CmpOp, ConvOp, Core, Ctx, NumKind, allocation_escapes};
+use super::{ArrOp, BinOp, CmpOp, ConvOp, Core, Ctx, NumKind, allocation_escapes, bounds};
 use core::ffi::c_void;
 use cranelift_codegen::ir::condcodes::{FloatCC, IntCC};
 use cranelift_codegen::ir::{
-    AbiParam, BlockArg, InstBuilder, MemFlagsData, SigRef, Signature, StackSlotData, StackSlotKind,
-    Value, types,
+    AbiParam, BlockArg, InstBuilder, MemFlagsData, Opcode, SigRef, Signature, StackSlotData,
+    StackSlotKind, Value, ValueDef, types,
 };
 use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext, Variable};
 use cranelift_jit::{JITBuilder, JITModule};
@@ -188,7 +188,14 @@ unsafe extern "C" fn jit_resolve_pending_tail(ctx: *const c_void, raw: u64) -> u
         None => raw,
         // `invoke` drives the trampoline until no pending call remains, so
         // arbitrarily long deferred chains resolve here in O(1) stack.
-        Some((id, tail_args)) => ctx.funcs[id].invoke(&tail_args, ctx),
+        Some((id, tail_args)) => match ctx.funcs.get(id) {
+            Some(f) => f.invoke(&tail_args, ctx),
+            // A table-less context: a sealed bulk worker (issue #437)
+            // resolves the chain through its pinned hop table; a raw-entry
+            // leaf context has none, so the call is re-parked and reads as
+            // a fault rather than indexing out of bounds.
+            None => super::sealed::resolve_tail(ctx, id, tail_args, raw),
+        },
     }
 }
 
@@ -201,6 +208,14 @@ unsafe extern "C" fn jit_resolve_pending_tail(ctx: *const c_void, raw: u64) -> u
 /// code **directly**; otherwise it falls back to the host trampoline. The cell
 /// is a heap `Box`, so its address is stable across registry growth (Vec
 /// reallocation) and across redefinition (the word is updated in place).
+///
+/// `leaf_callees[id]` (issue #438) is `true` when function `id`'s current
+/// editions are call-free: a call to it can neither recurse nor park a
+/// pending cross-function tail call, so [`Emitter::emit_call`] drops the
+/// depth guard and the pending-tail resolve around it. The caller records
+/// which leaf facts it relied on so a redefinition that makes a callee
+/// non-leaf recompiles it (`TypedFn::compile_now`).
+#[allow(clippy::too_many_arguments)]
 pub fn compile_native(
     core: &Core,
     self_id: usize,
@@ -208,6 +223,7 @@ pub fn compile_native(
     n_slots: usize,
     cell_addrs: &[usize],
     param_counts: &[usize],
+    leaf_callees: &[bool],
     reclaim: bool,
 ) -> Result<NativeEdition, String> {
     // opt_level defaults to "none" — turn on Cranelift's egraph optimizer
@@ -439,14 +455,27 @@ pub fn compile_native(
         // slots never read before being written (let/for temporaries) simply
         // never materialize. The incoming argument words are `def_var`ed here
         // in the entry block, the first predecessor of the loop header.
-        let vars: Vec<Variable> = (0..n_slots).map(|_| b.declare_var(types::I64)).collect();
+        //
+        // Slots that hold floats (by [`bounds::float_slots`]'s inference) are
+        // declared `F64` instead, so a loop-carried float accumulator lives
+        // in an XMM register rather than round-tripping GPR<->XMM through a
+        // bitcast on every iteration. The choice is representation only —
+        // every def/use converts through a bit-exact `bitcast` — so it is
+        // sound for any assignment of slot types; it only affects speed.
+        let float_slot = bounds::float_slots(core, n_slots);
+        let vars: Vec<Variable> = float_slot
+            .iter()
+            .map(|&f| b.declare_var(if f { types::F64 } else { types::I64 }))
+            .collect();
         for (i, var) in vars.iter().enumerate().take(n_params) {
-            let v = b.ins().load(
-                types::I64,
-                MemFlagsData::trusted(),
-                args_ptr,
-                (i * 8) as i32,
-            );
+            let ty = if float_slot[i] {
+                types::F64
+            } else {
+                types::I64
+            };
+            let v = b
+                .ins()
+                .load(ty, MemFlagsData::trusted(), args_ptr, (i * 8) as i32);
             b.def_var(*var, v);
         }
 
@@ -477,6 +506,7 @@ pub fn compile_native(
             b: &mut b,
             ptr,
             vars,
+            float_slot,
             ctx_ptr,
             tramp_ref,
             pending_tail_ref,
@@ -494,10 +524,13 @@ pub fn compile_native(
             callee_sig,
             cell_addrs,
             param_counts,
+            leaf_callees,
             self_id,
             header,
             arena_mark,
             arena_reclaim_ref,
+            unchecked: Vec::new(),
+            version_depth: 0,
         };
         match e.emit(core, true) {
             Emitted::Value(result) => {
@@ -542,6 +575,10 @@ struct Emitter<'a, 'b, 'c> {
     /// as bit-cast words. Reads are `use_var`, writes `def_var` — no stack
     /// round-trip, so loop-carried state stays in registers.
     vars: Vec<Variable>,
+    /// Which slots' Variables are `F64` (see `compile_native`); accessed
+    /// only through [`Emitter::get_var`]/[`Emitter::set_var`], which convert
+    /// to and from the emitter's uniform `I64` word representation.
+    float_slot: Vec<bool>,
     ctx_ptr: Value,
     tramp_ref: cranelift_codegen::ir::FuncRef,
     /// Imported [`jit_resolve_pending_tail`]: drains a pending cross-function
@@ -588,6 +625,9 @@ struct Emitter<'a, 'b, 'c> {
     /// native-compile time (arising from redefinitions that changed arity after
     /// callers were elaborated but before they were recompiled).
     param_counts: &'c [usize],
+    /// Per-callee leaf verdict, parallel to `cell_addrs` (issue #438): see
+    /// [`Emitter::is_leaf_call`].
+    leaf_callees: &'c [bool],
     /// This function's own registry id — a `Call(id, ..)` reached in tail
     /// position with `id == self_id` is a self tail call (issue #133 Tier 1).
     self_id: usize,
@@ -601,7 +641,20 @@ struct Emitter<'a, 'b, 'c> {
     /// back to it via [`jit_arena_reclaim`](super::jit_arena_reclaim).
     arena_mark: Option<Value>,
     arena_reclaim_ref: cranelift_codegen::ir::FuncRef,
+    /// Issue #436: `(array slot, index slot)` pairs whose every access is
+    /// proven in bounds in the code currently being emitted — the fast copy
+    /// of a versioned loop (see [`super::bounds`]). An access `a[i]` with
+    /// `(a, i)` here is emitted with no compare, branch, or OOB arm.
+    unchecked: Vec<(usize, usize)>,
+    /// How many versioned (fast) loop copies enclose the current emission
+    /// point. Versioning duplicates a loop, so nesting is capped at
+    /// [`MAX_VERSION_DEPTH`] to keep code growth bounded.
+    version_depth: usize,
 }
+
+/// Nesting cap for loop versioning (issue #436): each level doubles the
+/// loops inside it.
+const MAX_VERSION_DEPTH: usize = 2;
 
 /// Outcome of emitting one [`Core`] node. Mirrors [`crate::jit::runtime::TailStep`]
 /// for the native backend: a self tail call terminates its current block
@@ -644,7 +697,7 @@ impl Emitter<'_, '_, '_> {
         match core {
             Core::LitI(n) => Emitted::Value(self.iconst(*n)),
             Core::LitF(f) => Emitted::Value(self.iconst(f.to_bits() as i64)),
-            Core::Var(i) => Emitted::Value(self.b.use_var(self.vars[*i])),
+            Core::Var(i) => Emitted::Value(self.get_var(*i)),
             Core::Bin(k, op, a, b) => {
                 let (x, y) = (self.emit_value(a), self.emit_value(b));
                 Emitted::Value(match k {
@@ -706,10 +759,17 @@ impl Emitter<'_, '_, '_> {
                     Some(v) => v,
                     None => self.emit_value(init),
                 };
-                self.b.def_var(self.vars[*slot], v);
+                self.set_var(*slot, v);
                 self.emit(body, tail)
             }
             Core::Call(id, args) if tail && *id == self.self_id => self.emit_self_tail_call(args),
+            // A tail call to a leaf (issue #438) is a plain direct call: the
+            // callee cannot call onward, so the chain is one frame deep and
+            // the pending-tail hand-off (an argument `Vec` plus a host
+            // dispatch) buys nothing.
+            Core::Call(id, args) if tail && self.is_leaf_call(*id, args.len()) => {
+                Emitted::Value(self.emit_call(*id, args))
+            }
             Core::Call(id, args) if tail => Emitted::Value(self.emit_cross_tail_call(*id, args)),
             Core::Call(id, args) => Emitted::Value(self.emit_call(*id, args)),
             Core::ToChar(a) => {
@@ -873,8 +933,18 @@ impl Emitter<'_, '_, '_> {
                 Emitted::Value(self.alloc(n))
             }
             Core::ArrayGet(a, i) => {
+                let proven = self.proven(a, i);
                 let base = self.emit_value(a);
                 let idx = self.emit_value(i);
+                if proven {
+                    let addr = self.elem_addr(base, idx);
+                    return Emitted::Value(self.b.ins().load(
+                        types::I64,
+                        MemFlagsData::trusted(),
+                        addr,
+                        0,
+                    ));
+                }
                 let in_range = self.in_bounds(base, idx);
                 Emitted::Value(self.branch_to_slot(
                     in_range,
@@ -891,9 +961,15 @@ impl Emitter<'_, '_, '_> {
                 ))
             }
             Core::ArraySet(a, i, v) => {
+                let proven = self.proven(a, i);
                 let base = self.emit_value(a);
                 let idx = self.emit_value(i);
                 let val = self.emit_value(v);
+                if proven {
+                    let addr = self.elem_addr(base, idx);
+                    self.b.ins().store(MemFlagsData::trusted(), val, addr, 0);
+                    return Emitted::Value(val);
+                }
                 let in_range = self.in_bounds(base, idx);
                 Emitted::Value(self.branch_to_slot(
                     in_range,
@@ -944,8 +1020,18 @@ impl Emitter<'_, '_, '_> {
                 Emitted::Value(self.alloc_stride(n, *stride))
             }
             Core::InlineFieldGet(a, i, field, stride) => {
+                let proven = self.proven(a, i);
                 let base = self.emit_value(a);
                 let idx = self.emit_value(i);
+                if proven {
+                    let addr = self.inline_field_addr(base, idx, *stride, *field);
+                    return Emitted::Value(self.b.ins().load(
+                        types::I64,
+                        MemFlagsData::trusted(),
+                        addr,
+                        0,
+                    ));
+                }
                 let in_range = self.in_bounds(base, idx);
                 Emitted::Value(self.branch_to_slot(
                     in_range,
@@ -962,9 +1048,15 @@ impl Emitter<'_, '_, '_> {
                 ))
             }
             Core::InlineFieldSet(a, i, field, stride, v) => {
+                let proven = self.proven(a, i);
                 let base = self.emit_value(a);
                 let idx = self.emit_value(i);
                 let val = self.emit_value(v);
+                if proven {
+                    let addr = self.inline_field_addr(base, idx, *stride, *field);
+                    self.b.ins().store(MemFlagsData::trusted(), val, addr, 0);
+                    return Emitted::Value(val);
+                }
                 let in_range = self.in_bounds(base, idx);
                 Emitted::Value(self.branch_to_slot(
                     in_range,
@@ -982,9 +1074,17 @@ impl Emitter<'_, '_, '_> {
                 ))
             }
             Core::ArraySetStride(a, i, stride, fields) => {
+                let proven = self.proven(a, i);
                 let base = self.emit_value(a);
                 let idx = self.emit_value(i);
                 let vals: Vec<Value> = fields.iter().map(|f| self.emit_value(f)).collect();
+                if proven {
+                    for (k, v) in vals.iter().enumerate() {
+                        let addr = self.inline_field_addr(base, idx, *stride, k);
+                        self.b.ins().store(MemFlagsData::trusted(), *v, addr, 0);
+                    }
+                    return Emitted::Value(self.iconst(0));
+                }
                 let in_range = self.in_bounds(base, idx);
                 Emitted::Value(self.branch_to_slot(
                     in_range,
@@ -1042,7 +1142,7 @@ impl Emitter<'_, '_, '_> {
             },
             Core::Assign(slot, val) => {
                 let v = self.emit_value(val);
-                self.b.def_var(self.vars[*slot], v);
+                self.set_var(*slot, v);
                 Emitted::Value(v)
             }
             Core::While(test, body) => Emitted::Value(self.emit_while(test, body)),
@@ -1126,12 +1226,96 @@ impl Emitter<'_, '_, '_> {
     }
 
     /// Lower [`Core::While`]: a header/body/exit block triple, re-testing
-    /// TEST at the top of every iteration. `header` has two predecessors (the
-    /// initial fall-through and the body's back edge) so it is sealed only
-    /// once both are known, exactly mirroring the discipline `compile_native`
-    /// uses for the self-tail-call loop header. Always yields `0` — `false`,
-    /// i.e. NIL, at the elaborated type `bool` (#524).
+    /// TEST at the top of every iteration. Always yields `0` — `false`, i.e.
+    /// NIL, at the elaborated type `bool` (#524).
+    ///
+    /// Issue #436: when [`bounds::plan_while`] proves the loop is a counted
+    /// loop over arrays, it is **versioned** — a one-time entry guard picks
+    /// a fast copy whose proven accesses carry no bounds check, or the
+    /// original fully-checked copy when the guard fails.
     fn emit_while(&mut self, test: &Core, body: &Core) -> Value {
+        if self.version_depth < MAX_VERSION_DEPTH
+            && let Some(plan) = bounds::plan_while(test, body)
+        {
+            // Guard: i0 >= 0 && n <= len(a) for every hoisted array a.
+            let i0 = self.get_var(plan.idx);
+            let zero = self.iconst(0);
+            let mut ok = self.b.ins().icmp(IntCC::SignedGreaterThanOrEqual, i0, zero);
+            let n = match plan.bound {
+                bounds::Bound::Var(n) => self.get_var(n),
+                bounds::Bound::Lit(k) => self.iconst(k),
+                bounds::Bound::Len(a) => {
+                    let base = self.get_var(a);
+                    self.b
+                        .ins()
+                        .load(types::I64, MemFlagsData::trusted(), base, 0)
+                }
+            };
+            for &a in &plan.arrays {
+                let base = self.get_var(a);
+                let len = self
+                    .b
+                    .ins()
+                    .load(types::I64, MemFlagsData::trusted(), base, 0);
+                let fits = self.b.ins().icmp(IntCC::SignedLessThanOrEqual, n, len);
+                ok = self.b.ins().band(ok, fits);
+            }
+            let pairs: Vec<(usize, usize)> = plan.arrays.iter().map(|&a| (a, plan.idx)).collect();
+            self.versioned(ok, &pairs, |s, fast| {
+                s.emit_while_loop(test, body, fast.then_some((plan.idx, plan.step)))
+            });
+        } else {
+            self.emit_while_loop(test, body, None);
+        }
+        self.iconst(0)
+    }
+
+    /// Branch on `ok` to a fast copy (emitted with `pairs` proven in bounds)
+    /// or a slow copy of the same code, both produced by `emit(self, fast)`,
+    /// and continue after both. Issue #436's loop versioning.
+    fn versioned(
+        &mut self,
+        ok: Value,
+        pairs: &[(usize, usize)],
+        mut emit: impl FnMut(&mut Self, bool),
+    ) {
+        let fast_b = self.b.create_block();
+        let slow_b = self.b.create_block();
+        let join_b = self.b.create_block();
+        self.b.ins().brif(ok, fast_b, &[], slow_b, &[]);
+
+        self.b.switch_to_block(fast_b);
+        self.b.seal_block(fast_b); // single predecessor: the guard brif
+        // Both copies count toward the nesting cap, so a loop nest of depth
+        // d emits at most 2^MAX_VERSION_DEPTH copies of its innermost loop.
+        self.version_depth += 1;
+        let mark = self.unchecked.len();
+        self.unchecked.extend_from_slice(pairs);
+        emit(self, true);
+        self.unchecked.truncate(mark);
+        self.b.ins().jump(join_b, &[]);
+
+        self.b.switch_to_block(slow_b);
+        self.b.seal_block(slow_b); // single predecessor: the guard brif
+        emit(self, false);
+        self.version_depth -= 1;
+        self.b.ins().jump(join_b, &[]);
+
+        self.b.switch_to_block(join_b);
+        self.b.seal_block(join_b); // both copies known now
+    }
+
+    /// The `while` loop proper. `header` has two predecessors (the initial
+    /// fall-through and the body's back edge) so it is sealed only once both
+    /// are known, exactly mirroring the discipline `compile_native` uses for
+    /// the self-tail-call loop header.
+    ///
+    /// `fast_step = Some((i, c))` is the fast copy of a versioned loop: BODY
+    /// is then a `Seq` ending in `(setq i (+ i c))` (guaranteed by
+    /// [`bounds::plan_while`]), and that increment is emitted as a plain
+    /// `iadd` — `i < n <= len <= 2^61` and `c <= 2^32`, so it can never
+    /// overflow and the overflow-flag check is provably dead.
+    fn emit_while_loop(&mut self, test: &Core, body: &Core, fast_step: Option<(usize, i64)>) {
         let header = self.b.create_block();
         let body_b = self.b.create_block();
         let exit_b = self.b.create_block();
@@ -1147,13 +1331,25 @@ impl Emitter<'_, '_, '_> {
 
         self.b.switch_to_block(body_b);
         self.b.seal_block(body_b); // single predecessor: header's brif
-        self.emit_value(body);
+        match (fast_step, body) {
+            (Some((i, c)), Core::Seq(stmts)) => {
+                let (_, init) = stmts.split_last().expect("plan_while saw a Seq");
+                for st in init {
+                    self.emit_value(st);
+                }
+                let v = self.get_var(i);
+                let next = self.b.ins().iadd_imm_s(v, c);
+                self.set_var(i, next);
+            }
+            _ => {
+                self.emit_value(body);
+            }
+        }
         self.b.ins().jump(header, &[]);
         self.b.seal_block(header); // both predecessors known now
 
         self.b.switch_to_block(exit_b);
         self.b.seal_block(exit_b); // single predecessor: header's brif
-        self.iconst(0)
     }
 
     /// Lower [`Core::For`]: evaluate START/END/STEP once, check STEP != 0
@@ -1166,6 +1362,10 @@ impl Emitter<'_, '_, '_> {
     /// unlike ordinary `+`, an overflow here silently breaks the loop instead
     /// of setting the `OVERFLOW` flag — matching the tree-walker's
     /// `checked_add` guard (`special_forms.rs::eval_for`). Always yields `0`.
+    ///
+    /// Issue #436: with a positive literal STEP and array accesses indexed by
+    /// the counter ([`bounds::plan_for`]), the loop is versioned on the entry
+    /// guard `START >= 0 && END < len(a)` for every hoisted array `a`.
     fn emit_for(
         &mut self,
         slot: usize,
@@ -1192,7 +1392,42 @@ impl Emitter<'_, '_, '_> {
 
         self.b.switch_to_block(ok_b);
         self.b.seal_block(ok_b); // single predecessor: the is_zero brif
-        self.b.def_var(self.vars[slot], s);
+        let plan = if self.version_depth < MAX_VERSION_DEPTH {
+            bounds::plan_for(slot, start, end, step, body)
+        } else {
+            None
+        };
+        if let Some(plan) = plan {
+            let mut ok = self.b.ins().icmp(IntCC::SignedGreaterThanOrEqual, s, zero);
+            for &a in &plan.arrays {
+                let base = self.get_var(a);
+                let len = self
+                    .b
+                    .ins()
+                    .load(types::I64, MemFlagsData::trusted(), base, 0);
+                let fits = self.b.ins().icmp(IntCC::SignedLessThan, e, len);
+                ok = self.b.ins().band(ok, fits);
+            }
+            let pairs: Vec<(usize, usize)> = plan.arrays.iter().map(|&a| (a, slot)).collect();
+            self.versioned(ok, &pairs, |this, _| {
+                this.emit_for_loop(slot, s, e, st, body);
+            });
+        } else {
+            self.emit_for_loop(slot, s, e, st, body);
+        }
+        self.b.ins().jump(done_b, &[]);
+
+        self.b.switch_to_block(done_b);
+        // Two predecessors — skip_b and the loop's exit — both known now.
+        self.b.seal_block(done_b);
+        self.iconst(0)
+    }
+
+    /// The counted loop proper of [`Self::emit_for`], from the counter's
+    /// initialization to the loop exit; falls through (unterminated) on exit.
+    fn emit_for_loop(&mut self, slot: usize, s: Value, e: Value, st: Value, body: &Core) {
+        let zero = self.iconst(0);
+        self.set_var(slot, s);
 
         let header = self.b.create_block();
         let body_b = self.b.create_block();
@@ -1202,7 +1437,7 @@ impl Emitter<'_, '_, '_> {
         self.b.switch_to_block(header);
         // Not sealed yet: `body_b`'s no-overflow back edge is the second
         // predecessor and hasn't been emitted yet.
-        let i_val = self.b.use_var(self.vars[slot]);
+        let i_val = self.get_var(slot);
         // Inclusive bound; direction depends on the sign of step.
         let cmp_asc = self.b.ins().icmp(IntCC::SignedLessThanOrEqual, i_val, e);
         let cmp_desc = self.b.ins().icmp(IntCC::SignedGreaterThanOrEqual, i_val, e);
@@ -1213,7 +1448,7 @@ impl Emitter<'_, '_, '_> {
         self.b.switch_to_block(body_b);
         self.b.seal_block(body_b); // single predecessor: header's brif
         self.emit_value(body);
-        let i_val2 = self.b.use_var(self.vars[slot]);
+        let i_val2 = self.get_var(slot);
         let (next, overflow) = self.b.ins().sadd_overflow(i_val2, st);
         // Guard against overflow so a runaway step can't panic or silently
         // wrap into an infinite loop — no OVERFLOW flag (unlike ordinary `+`).
@@ -1222,7 +1457,7 @@ impl Emitter<'_, '_, '_> {
 
         self.b.switch_to_block(no_of_b);
         self.b.seal_block(no_of_b); // single predecessor: body_b's brif
-        self.b.def_var(self.vars[slot], next);
+        self.set_var(slot, next);
         self.b.ins().jump(header, &[]);
         self.b.seal_block(header); // both predecessors known now
 
@@ -1230,12 +1465,13 @@ impl Emitter<'_, '_, '_> {
         // Two predecessors — header's in-range-false arm and body_b's
         // overflow arm — both known now.
         self.b.seal_block(after_b);
-        self.b.ins().jump(done_b, &[]);
+    }
 
-        self.b.switch_to_block(done_b);
-        // Two predecessors — skip_b and after_b — both known now.
-        self.b.seal_block(done_b);
-        self.iconst(0)
+    /// Whether the access `a[i]` is proven in bounds in the code being
+    /// emitted (issue #436): both are local slots and the pair was hoisted
+    /// by an enclosing versioned loop's entry guard.
+    fn proven(&self, a: &Core, i: &Core) -> bool {
+        matches!((a, i), (Core::Var(a), Core::Var(i)) if self.unchecked.contains(&(*a, *i)))
     }
 
     /// Evaluate `core` and normalize to the boolean word `(value != 0)`,
@@ -1271,7 +1507,7 @@ impl Emitter<'_, '_, '_> {
                 .call(self.arena_reclaim_ref, &[self.ctx_ptr, mark]);
         }
         for (i, v) in vals.iter().enumerate() {
-            self.b.def_var(self.vars[i], *v);
+            self.set_var(i, *v);
         }
         self.b.ins().jump(self.header, &[]);
         Emitted::TailLooped
@@ -1631,11 +1867,42 @@ impl Emitter<'_, '_, '_> {
     // (notrap|aligned) fails verification, which silently killed the native
     // edition of every function whose Core touches an i64<->f64 word cast
     // (all-float signatures ran CLOSURE forever while ints went NATIVE).
+    /// The constant `v` holds, when it is an `iconst`.
+    fn iconst_value(&self, v: Value) -> Option<i64> {
+        use cranelift_codegen::ir::{InstructionData, Opcode, ValueDef};
+        let dfg = &self.b.func.dfg;
+        let ValueDef::Result(inst, 0) = dfg.value_def(v) else {
+            return None;
+        };
+        match dfg.insts[inst] {
+            InstructionData::UnaryImm {
+                opcode: Opcode::Iconst,
+                imm,
+            } => Some(imm.bits()),
+            _ => None,
+        }
+    }
+
+    /// Reinterpret a word as an `f64`. Every slot is an `i64` word, so each
+    /// float operation reads its operands through here and writes its
+    /// result back through [`Self::as_i`]; a word that was itself just cast
+    /// from an `f64` is unwrapped to that `f64` (no `xmm`→`gpr`→`xmm` round
+    /// trip on the dependency chain), and a constant word becomes an `f64`
+    /// constant the mid-end can fold.
     fn as_f(&mut self, w: Value) -> Value {
+        if let Some(f) = self.unbitcast(w, types::F64) {
+            return f;
+        }
+        if let Some(bits) = self.iconst_value(w) {
+            return self.b.ins().f64const(f64::from_bits(bits as u64));
+        }
         let little = MemFlagsData::new().with_endianness(cranelift_codegen::ir::Endianness::Little);
         self.b.ins().bitcast(types::F64, little, w)
     }
     fn as_i(&mut self, f: Value) -> Value {
+        if let Some(w) = self.unbitcast(f, types::I64) {
+            return w;
+        }
         let little = MemFlagsData::new().with_endianness(cranelift_codegen::ir::Endianness::Little);
         self.b.ins().bitcast(types::I64, little, f)
     }
@@ -1666,6 +1933,42 @@ impl Emitter<'_, '_, '_> {
             }
         };
         self.f32_to_word(rf)
+    }
+
+    /// If `v` is itself `bitcast(x)` with `x: want`, return `x`: a
+    /// bit-exact round trip folds to its source. Cranelift's mid-end has no
+    /// such rule, and without it every float temporary between two float ops
+    /// (and every float Variable access) pays a GPR<->XMM move pair.
+    fn unbitcast(&self, v: Value, want: types::Type) -> Option<Value> {
+        let dfg = &self.b.func.dfg;
+        let ValueDef::Result(inst, 0) = dfg.value_def(v) else {
+            return None;
+        };
+        if dfg.insts[inst].opcode() != Opcode::Bitcast {
+            return None;
+        }
+        let src = dfg.inst_args(inst)[0];
+        (dfg.value_type(src) == want).then_some(src)
+    }
+
+    /// Read local `slot` as an `I64` word.
+    fn get_var(&mut self, slot: usize) -> Value {
+        let v = self.b.use_var(self.vars[slot]);
+        if self.float_slot[slot] {
+            self.as_i(v)
+        } else {
+            v
+        }
+    }
+
+    /// Write the `I64` word `w` to local `slot`.
+    fn set_var(&mut self, slot: usize, w: Value) {
+        let v = if self.float_slot[slot] {
+            self.as_f(w)
+        } else {
+            w
+        };
+        self.b.def_var(self.vars[slot], v);
     }
 
     fn float_bin(&mut self, op: BinOp, x: Value, y: Value) -> Value {
@@ -2186,6 +2489,9 @@ impl Emitter<'_, '_, '_> {
     /// `Ctx::call` at all — is covered too, not just the trampoline-routed
     /// cases (which would also be caught by `Ctx::call`'s own guard, one
     /// frame further in).
+    ///
+    /// A call to a leaf callee (issue #438, [`Self::is_leaf_call`]) skips all
+    /// three host hooks and is just the dispatch.
     fn emit_call(&mut self, id: usize, args: &[Core]) -> Value {
         let vals: Vec<Value> = args.iter().map(|a| self.emit_value(a)).collect();
         let argc = vals.len();
@@ -2198,6 +2504,10 @@ impl Emitter<'_, '_, '_> {
             self.b.ins().stack_store(self.ptr, *v, buf, (i * 8) as i32);
         }
         let buf_addr = self.b.ins().stack_addr(self.ptr, buf, 0);
+
+        if self.is_leaf_call(id, argc) {
+            return self.emit_call_unguarded(id, argc, buf_addr);
+        }
 
         let ok = {
             let ec = self.b.ins().call(self.enter_call_ref, &[self.ctx_ptr]);
@@ -2246,6 +2556,27 @@ impl Emitter<'_, '_, '_> {
         self.b.switch_to_block(outer_merge_b);
         self.b.seal_block(outer_merge_b);
         self.b.ins().stack_load(self.ptr, types::I64, outer_res, 0)
+    }
+
+    /// Is a call to `id` with `argc` arguments a call to a *leaf* (issue
+    /// #438) — one whose callee's current editions contain no `Core::Call`
+    /// at all? Such a call adds exactly one bounded frame and can never
+    /// leave a cross-function tail call pending, so the depth guard
+    /// (`jit_enter_call`/`jit_exit_call`) and `jit_resolve_pending_tail`
+    /// around it are statically dead. This is the same contract the Core
+    /// inliner already relies on when it splices a small leaf's body in
+    /// with no guard at all; eliding the hooks extends it to leaves too big
+    /// to inline.
+    ///
+    /// The direct path is the only one this affects: if the callee has no
+    /// native edition, the trampoline routes through `Ctx::call`, which
+    /// guards and drains on its own. A self call is never a leaf call (a
+    /// self-calling body is not call-free), and an arity-mismatched site
+    /// keeps the full guard on its trampoline route.
+    fn is_leaf_call(&self, id: usize, argc: usize) -> bool {
+        id != self.self_id
+            && self.leaf_callees.get(id).copied().unwrap_or(false)
+            && self.param_counts.get(id) == Some(&argc)
     }
 
     /// The actual call dispatch `emit_call` wraps with the depth guard:

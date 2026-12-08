@@ -650,7 +650,7 @@ pub(super) fn make_auto_typed_native(name: String, fallback: LispVal) -> LispVal
 /// any reason it cannot be typed (variadic, untyped body, ambiguous types) just
 /// leaves the dynamic definition in place.
 pub(super) fn optimize_function(name: &str, env: &Shared<Environment>) -> String {
-    let Some(LispVal::Lambda(lam)) = env.get(name) else {
+    let Some(LispVal::Lambda(ref lam)) = env.get(name) else {
         // One-door defun may already have compiled the name: report the
         // live typed signature instead of a useless "not a lambda".
         if let Some((params, ret)) = env.jit_named_signature(name) {
@@ -709,7 +709,7 @@ pub(super) fn optimize_function(name: &str, env: &Shared<Environment>) -> String
                 .insert("source-form".to_string(), source_form);
             env.global_set(
                 name,
-                make_auto_typed_native(name.to_string(), LispVal::Lambda(lam)),
+                make_auto_typed_native(name.to_string(), LispVal::Lambda(lam.clone())),
             );
             format!("{name} : {scheme}  [native]")
         }
@@ -726,7 +726,7 @@ pub(super) fn lambda_params_body(
     name: &str,
     env: &Shared<Environment>,
 ) -> Option<(Vec<String>, Vec<LispVal>)> {
-    let LispVal::Lambda(lam) = env.get(name)? else {
+    let LispVal::Lambda(ref lam) = env.get(name)? else {
         return None;
     };
     if lam.rest_param.is_some() {
