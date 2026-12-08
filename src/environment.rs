@@ -2680,6 +2680,23 @@ impl Environment {
         jit.call_by_id(handle.id.get(), args)
     }
 
+    /// Value-free [`Environment::jit_call_handle`] (issue #427): raw word
+    /// arguments and result (encoding as `NativeFnHandle::call_words`), for
+    /// all-scalar signatures. Skips the boxed `Value` round trip; follows
+    /// redefinition like [`Environment::jit_call_handle`].
+    pub fn jit_call_handle_words(&self, handle: &JitFnHandle, args: &[u64]) -> Result<u64, String> {
+        let jit = self.shared.jit.borrow();
+        let generation = jit.defs_generation();
+        if handle.seen_generation.get() != generation {
+            let id = jit
+                .id(&handle.name)
+                .ok_or_else(|| format!("unknown function `{}`", handle.name))?;
+            handle.id.set(id);
+            handle.seen_generation.set(generation);
+        }
+        jit.call_by_id_words(handle.id.get(), args)
+    }
+
     /// Extract a raw native entry point for a NATIVE leaf `defun*` kernel
     /// (issue #424) — see [`crate::native_entry`] and
     /// [`crate::jit::Jit::native_entry`]. The returned handle is an `Arc`

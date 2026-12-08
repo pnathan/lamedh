@@ -96,3 +96,52 @@ fn compound_signature_falls_back_to_full_membrane() {
         assert_eq!(got, Value::Float(10.0));
     });
 }
+
+#[test]
+fn word_call_matches_boxed_call_and_follows_redefinition() {
+    lamedh::with_large_stack(|| {
+        let env = Environment::with_stdlib();
+        eval_all(
+            "(defun* wmix (a int64) (x float64) float64 (+ (float a) (* x 2.0)))",
+            &env,
+        )
+        .unwrap();
+        let h = env.jit_fn_handle("wmix").expect("handle");
+        for (a, x) in [(1i64, 0.5f64), (-7, 3.25)] {
+            let w = env
+                .jit_call_handle_words(&h, &[a as u64, x.to_bits()])
+                .unwrap();
+            let boxed = env
+                .jit_call_handle(&h, &[Value::Int(a), Value::Float(x)])
+                .unwrap();
+            assert_eq!(Value::Float(f64::from_bits(w)), boxed);
+        }
+        eval_all(
+            "(defun* wmix (a int64) (x float64) float64 (* x 10.0))",
+            &env,
+        )
+        .unwrap();
+        let w = env
+            .jit_call_handle_words(&h, &[1, 2.0f64.to_bits()])
+            .unwrap();
+        assert_eq!(f64::from_bits(w), 20.0);
+        let err = env.jit_call_handle_words(&h, &[1]).unwrap_err();
+        assert!(err.contains("expected 2 args"), "{err}");
+    });
+}
+
+#[test]
+fn word_call_reports_div_by_zero_and_rejects_compound() {
+    lamedh::with_large_stack(|| {
+        let env = Environment::with_stdlib();
+        eval_all("(defun* wdiv (a int64) (b int64) int64 (/ a b))", &env).unwrap();
+        let h = env.jit_fn_handle("wdiv").unwrap();
+        assert_eq!(env.jit_call_handle_words(&h, &[7, 2]).unwrap(), 3);
+        let err = env.jit_call_handle_words(&h, &[7, 0]).unwrap_err();
+        assert!(err.contains("division by zero"), "{err}");
+        eval_all("(defun* wsum (a (array float64)) float64 (aref a 0))", &env).unwrap();
+        let h = env.jit_fn_handle("wsum").unwrap();
+        let err = env.jit_call_handle_words(&h, &[0]).unwrap_err();
+        assert!(err.contains("all-scalar"), "{err}");
+    });
+}
