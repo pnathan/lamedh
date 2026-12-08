@@ -126,12 +126,18 @@ the float peephole below.
 | E4 | pure Rust rayon fill, 4 threads | 0.89 | 0.76 |
 
 The host-driven sealed kernel (E2.5) now runs at the parallel Rust floor
+<<<<<<< HEAD
 (E4). E2 over E2.5 is the result buffer the Lisp op needs so an error can
 leave the array untouched. It is not zeroed, and since a follow-up it reuses
 the buffer the previous bulk op on the thread replaced (up to 64 MiB kept),
 so a per-frame op no longer first-touches fresh pages: E2 went from 1.23 to
 about 1.1 ns/elem (median of five noisy runs; E2.5 about 1.0, E4 about 0.9
 on the same runs). With one pool thread the op runs on the calling
+=======
+(E4). E2 over E2.5 is the result buffer the Lisp op allocates so an error
+can leave the array untouched (not zeroed, but freshly mapped pages still
+cost their first touch). With one pool thread the op runs on the calling
+>>>>>>> origin/0.5.0
 thread at loop speed. The VM is noisy; re-run on the release reference
 machine.
 

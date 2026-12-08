@@ -238,11 +238,16 @@ fn try_sealed(
         let n = arr.len();
         // The result buffer is left uninitialized (no zeroing pass over a
         // possibly large array): the kernel writes every element on success,
+<<<<<<< HEAD
         // and on a fault the buffer is dropped unread. It reuses the buffer
         // the previous bulk op on this thread replaced, when that is big
         // enough, so a per-frame op does not map and first-touch fresh pages
         // every time.
         let mut out = take_spare(n + 1);
+=======
+        // and on a fault the buffer is dropped unread.
+        let mut out: Vec<u64> = Vec::with_capacity(n + 1);
+>>>>>>> origin/0.5.0
         out.push(n as u64);
         let ran = {
             let data = arr.data.borrow();
@@ -257,13 +262,18 @@ fn try_sealed(
             // SAFETY: `run_bulk_uninit` returned `Ok`, so all `n` words after
             // the header are initialized, within the reserved capacity.
             unsafe { out.set_len(n + 1) };
+<<<<<<< HEAD
             let old = std::mem::replace(&mut *arr.data.borrow_mut(), out);
             keep_spare(old);
+=======
+            *arr.data.borrow_mut() = out;
+>>>>>>> origin/0.5.0
         }
         ran
     })
     .unwrap_or(false)
 }
+<<<<<<< HEAD
 
 /// Largest buffer (in words) kept between bulk ops: 8M words = 64 MiB.
 #[cfg(feature = "jit")]
@@ -301,3 +311,5 @@ fn keep_spare(old: Vec<u64>) {
         SPARE.with(|s| *s.borrow_mut() = old);
     }
 }
+=======
+>>>>>>> origin/0.5.0
