@@ -26,6 +26,14 @@ cranelift-module = { version = "0.134", optional = true }
 cranelift-codegen = { version = "0.134", optional = true }
 cranelift-frontend = { version = "0.134", optional = true }
 
+# Data parallelism for sealed native kernels (issue #437): `par-map!` and
+# `par-fill!` split a typed array across a rayon pool whose workers run ONLY
+# sealed native code -- rayon never meets the interpreter. Optional; on by
+# default with `jit` (the `parallel` feature implies `jit`, since only a
+# native edition can be sealed). Without it the bulk ops still exist and run
+# the same sealed native kernel on the calling thread.
+rayon = { version = "1.12", optional = true }
+
 # TLS port wrapping (issue #365, epic #253). Off by default -- an owner
 # dependency ruling (see #364/#365) picked rustls specifically so the
 # default, dependency-light build stays exactly as it was: none of these
@@ -51,13 +59,16 @@ rustls-pemfile = { version = "2", optional = true }
 rcgen = "0.14"
 
 [features]
-default = ["jit", "concurrency"]
+default = ["jit", "parallel", "concurrency"]
 jit = [
     "dep:cranelift-jit",
     "dep:cranelift-module",
     "dep:cranelift-codegen",
     "dep:cranelift-frontend",
 ]
+# Sealed-kernel data parallelism (issue #437): rayon under `par-map!` /
+# `par-fill!`. Implies `jit`.
+parallel = ["jit", "dep:rayon"]
 # TLS port wrapping (issue #365, epic #253): rustls-backed tls: module
 # (lib/43-tls.lisp) plus https:// support in the http: module. OFF BY
 # DEFAULT per the owner's dependency ruling -- the default build's behavior
@@ -101,5 +112,6 @@ exclude = [
     "benchmarks/levenshtein/rust",
     "benchmarks/realistic/rust",
     "benchmarks/embedder/rust",
+    "wasm",
     "benchmarks/wasm/rust",
 ]

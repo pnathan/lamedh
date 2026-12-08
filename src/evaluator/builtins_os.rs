@@ -111,7 +111,7 @@ fn expect_string_list(args: &[LispVal], i: usize, who: &str) -> Result<Vec<Strin
     items
         .into_iter()
         .map(|v| match v {
-            LispVal::String(s) => Ok(s),
+            LispVal::String(ref s) => Ok(s.clone()),
             other => Err(LispError::Generic(format!(
                 "{}: expected a list of strings, got {}",
                 who.to_uppercase(),
@@ -132,19 +132,19 @@ fn expect_string_alist(
     let items = list_to_vec_ctx(&list, &who.to_uppercase())?;
     items
         .into_iter()
-        .map(|v| match v {
+        .map(|v| match &v {
             LispVal::Cons { car, cdr } => match (car.as_ref(), cdr.as_ref()) {
                 (LispVal::String(k), LispVal::String(v)) => Ok((k.clone(), v.clone())),
                 _ => Err(LispError::Generic(format!(
                     "{}: expected an alist of (string . string), got {}",
                     who.to_uppercase(),
-                    err_val(&LispVal::Cons { car, cdr })
+                    err_val(&v)
                 ))),
             },
             other => Err(LispError::Generic(format!(
                 "{}: expected an alist of (string . string), got {}",
                 who.to_uppercase(),
-                err_val(&other)
+                err_val(other)
             ))),
         })
         .collect()
@@ -421,6 +421,7 @@ pub(super) fn apply_os_op(
         }
         BuiltinFunc::OsEnvList => {
             require_os_env(env)?;
+            require_host("OS-ENV-LIST*")?;
             let mut out = LispVal::Nil;
             let mut vars: Vec<(String, String)> = std::env::vars().collect();
             vars.sort_by(|a, b| a.0.cmp(&b.0));
@@ -431,6 +432,7 @@ pub(super) fn apply_os_op(
         }
         BuiltinFunc::OsPid => {
             require_os_env(env)?;
+            require_host("OS-PID*")?;
             Ok(LispVal::Number(std::process::id() as i64))
         }
         BuiltinFunc::OsPpid => {
@@ -491,6 +493,7 @@ pub(super) fn apply_os_op(
             let name = expect_string(args, 0, "os-env-set*")?;
             let value = expect_string(args, 1, "os-env-set*")?;
             check_env_name(env, "env-set", &name)?;
+            require_host("OS-ENV-SET*")?;
             if value.contains('\0') {
                 return Err(os_error(
                     env,
@@ -523,6 +526,7 @@ pub(super) fn apply_os_op(
             }
             let name = expect_string(args, 0, "os-env-unset*")?;
             check_env_name(env, "env-unset", &name)?;
+            require_host("OS-ENV-UNSET*")?;
             // SAFETY: see OS-ENV-SET* above.
             unsafe {
                 std::env::remove_var(&name);
@@ -532,6 +536,7 @@ pub(super) fn apply_os_op(
 
         // ── Time ─────────────────────────────────────────────────────────
         BuiltinFunc::OsNow => {
+            require_host("OS-NOW*")?;
             let now = SystemTime::now()
                 .duration_since(UNIX_EPOCH)
                 .unwrap_or_default();
@@ -540,7 +545,10 @@ pub(super) fn apply_os_op(
                 LispVal::Number(now.subsec_nanos() as i64),
             ))
         }
-        BuiltinFunc::OsMonotonicNanos => Ok(LispVal::Number(monotonic_nanos())),
+        BuiltinFunc::OsMonotonicNanos => {
+            require_host("OS-MONOTONIC-NANOS*")?;
+            Ok(LispVal::Number(monotonic_nanos()))
+        }
         BuiltinFunc::OsSleep => {
             if args.len() != 1 {
                 return Err(LispError::Generic(
@@ -548,6 +556,7 @@ pub(super) fn apply_os_op(
                 ));
             }
             let ms = expect_nonneg(args, 0, "os-sleep*")?;
+            require_host("OS-SLEEP*")?;
             std::thread::sleep(Duration::from_millis(ms as u64));
             Ok(t())
         }
@@ -822,6 +831,25 @@ pub(super) fn apply_os_op(
         }
 
         _ => Err(LispError::Generic("Not an OS operation".to_string())),
+    }
+}
+
+/// `Err` naming `what` on `wasm32-unknown-unknown`, which has no clock, no
+/// process, no environment variables, no sleep and no temp directory: the std
+/// calls behind those builtins
+/// panic there, and a panic traps the instance (#618). `Ok` on every other
+/// target. Call it before touching the host.
+pub(crate) fn require_host(what: &str) -> Result<(), LispError> {
+    #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+    {
+        Err(LispError::Generic(format!(
+            "{what}: not available on wasm32-unknown-unknown (no clock, process, environment or temp directory)"
+        )))
+    }
+    #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+    {
+        let _ = what;
+        Ok(())
     }
 }
 

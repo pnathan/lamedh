@@ -1,5 +1,155 @@
 # v0.5.0 — unreleased
 
+## Sealed kernels and parallel bulk ops: `sealed-p`, `par-map!`, `par-fill!` (#437)
+
+- **`(sealed-p 'f)`** is `T` when the typed function `f` and every function
+  its native code can reach run as native code that needs no interpreter: no
+  closure-tier callee, no boxed (interpreter) values, no stale call site.
+  Self tail calls, ordinary calls and cross-function tail calls (including
+  mutual recursion) are all allowed. **`(why-not-sealed 'f)`** lists the
+  reasons it is not, naming the function each concerns. Both are recomputed
+  on every call, so a redefinition anywhere in the graph shows at once.
+- **`(par-map! kernel arr [chunk-size])`** sets each element `x` of a typed
+  array to `(kernel x)`; **`(par-fill! kernel arr [chunk-size])`** sets
+  element `i` to `(kernel i)`. Both return the array. The result is exactly
+  the sequential loop's: computed from a snapshot, committed all at once, so
+  an error leaves the array untouched. When `kernel` is a symbol naming a
+  sealed kernel whose signature fits the array (`(T) -> T` for a map,
+  `(int64) -> T` for a fill) and no fuel budget is armed, its native code
+  runs on a worker pool, `chunk-size` elements per task. If any element
+  records a condition (overflow, division by zero, an index error), the
+  parallel result is discarded and the op is replayed on the calling thread,
+  so the error or flag surfaces exactly as the loop would raise it. Any other
+  kernel runs sequentially. Lisp code never runs on a worker thread.
+- **New cargo feature `parallel`** (on by default; implies `jit`) adds the
+  `rayon` dependency for the worker pool. It has one thread per logical CPU
+  (`RAYON_NUM_THREADS` overrides) with the interpreter's 512 MiB stack, so a
+  recursive kernel has the same depth limit as on the calling thread.
+  Without the feature the ops run the sealed native code on the calling
+  thread.
+- **Embedding API:** `Environment::jit_sealed_blockers` and
+  `Environment::jit_with_sealed` (a `lamedh::jit::SealedKernel` with
+  `run_bulk`, `BulkFault` on any recorded condition), and
+  `lamedh::jit::bulk_threads`.
+- A kernel that calls a typed host intrinsic (#430) seals only if every such
+  host function was registered with `register_typed_host_fn_send`; otherwise
+  `why-not-sealed` names it and the bulk op runs on the calling thread.
+- **Performance** (`benchmarks/embedder`, new section E): a 1M-element
+  sphere-SDF fill takes 1.23 ns/element with `par-fill!` over a sealed
+  kernel, against 4.0 ns/element for the single-threaded NATIVE `defun*`
+  loop before this release, on a 4-vCPU VM. Driven from the host through
+  `run_bulk`, it takes 0.82 ns/element, level with Rust using rayon.
+
+## Float constants fold in native code (#437)
+
+- A float operation on a constant word (an integer-typed constant reinterpreted
+  as `f64`, common after inlining) now uses an `f64` constant, so Cranelift
+  folds float arithmetic on constants at compile time. Results are
+  bit-identical. Together with #436's bit-cast unwrapping, the whole-loop
+  sphere SDF (embedder bench B3) goes from 4.8 to 2.4 ns per evaluation, and
+  the single-threaded fill loop (E1) from 4.0 to 2.1 ns per element.
+
+## **Breaking:** freeing a list takes constant stack; `LispVal` implements `Drop` (#619, #652)
+
+Freeing a cons structure recursed once per cell, through both `car` and `cdr`.
+On an 8 MiB native thread, dropping a 1,000,000-element list aborted the process
+with a stack overflow; under `wasm32`, a 10,000-element list trapped the
+instance. `LispVal` now has a `Drop` impl that frees cells whose last reference
+is being dropped from a worklist, so freeing takes constant native stack
+whatever the length or nesting depth. A list needs no heap allocation to free.
+
+- **Breaking for Rust embedders:** a type with `Drop` cannot be destructured
+  by move, so `match v { LispVal::String(s) => s, .. }` on an owned `LispVal`
+  no longer compiles (E0509). Match on a reference (`match &v`) or bind with
+  `ref`, and clone what you keep. Lisp programs are unaffected.
+- Performance: instruction counts (cachegrind) for stdlib load, `fib`, and an
+  `eval`/`read-from-string` loop are unchanged (within 0.1%). A cons-heavy
+  workload (build, map and free 10,000-element lists) runs about 13% faster by
+  wall clock, with 1.8% more instructions; the embedder benchmark is unchanged
+  within noise.
+
+## Lists print iteratively at any nesting depth (#619)
+
+The printer walked a list's spine in a loop (#509) but recursed into each
+`car`, so printing a deeply nested list used stack per level. Pending tails now
+live on an explicit stack: `((((...))))` 100,000 levels deep prints on a 64 KiB
+thread. Output is unchanged.
+
+## WebAssembly is a supported, tested embedding target (#652, #618, #619, #653)
+
+`wasm32-unknown-unknown` with `--no-default-features` (interpreter and closure
+tier, no Cranelift) is supported. See `docs/wasm.md`.
+
+- **No builtin traps the instance.** A sweep of all 330 kernel builtins found
+  eleven that panicked on `wasm32-unknown-unknown` (no clock, process,
+  environment or temp directory), and a panic there kills the instance. They now
+  signal an ordinary Lisp error: `exit`, `monotonic-micros` (so `time`),
+  `os-now*`, `os-monotonic-nanos*`, `os-sleep*`, `make-temp-file`,
+  `make-temp-directory`, `os-pid*`, `os-env-list*`, `os-env-set*`,
+  `os-env-unset*`. `random` there starts from a fixed seed instead of the clock;
+  seed it with `(random-seed! n)`. Native behavior is unchanged.
+- **Deep recursion errors instead of trapping.** On `wasm32` each `eval` frame,
+  typed call and reader nesting level checks the shadow-stack pointer
+  (`lamedh::stack`) and signals `stack exhausted` with 128 KiB left. On other
+  targets the check compiles away.
+- **Lower `wasm32` defaults, sized for a Chromium Worker** (the smallest engine
+  stack measured, where `eval` recursion trapped at about 1,170 frames and typed
+  calls at about 460): `DEFAULT_EVAL_DEPTH_LIMIT` 2,000 → 500,
+  `DEFAULT_TYPED_CALL_DEPTH_LIMIT` 400 → 200, and the reader nesting limit of
+  stdlib and prelude worlds 50,000 → 512 (`reader::STDLIB_READER_DEPTH`).
+  **Breaking for `wasm32` embedders** whose programs recursed deeper than the
+  new defaults; raise them with `set_eval_depth_limit` /
+  `set_typed_call_depth_limit` after measuring your engines. Native defaults
+  are unchanged.
+- `wasm/`: a standalone harness crate exposing Lamedh to any WebAssembly host
+  through a C ABI with no imports, with a node/browser loader that
+  re-instantiates after a trap. `conformance/ports/run-wasm.mjs` runs the
+  conformance corpus against it (144/144 pass); `wasm/measure/` holds the
+  builtin sweep and the depth measurements for node and Chromium. CI's `wasm`
+  job runs all three under node.
+
+## Native code speed: hoisted bounds checks, float locals in FP registers (#436)
+
+Observable as speed only; results are unchanged, bit for bit. Measured on the
+embedder benchmark (`benchmarks/embedder`, best of 30 passes over 100k
+elements):
+
+- **Bounds-check hoisting (#436).** A counted loop over typed arrays —
+  `(while (< i n) ... (aref a i) ... (setq i (+ i c)))` or
+  `(for (i start end) ... (aref a i) ...)` — is compiled twice. A one-time
+  guard on entry (`i >= 0` and `n <= (length a)` for each array) picks a copy
+  whose `aref`/`aset` on those arrays have no per-access bounds check, or the
+  original checked copy when the guard fails. An out-of-range index reports
+  exactly as before. Typed-array fill: 2.40 to 1.22 ns/element (1.1x Rust).
+- **Float locals stay in FP registers.** Native locals that hold `float64`
+  values are `F64` Cranelift variables, and a float bitcast round trip folds
+  away, so a float accumulator no longer moves between integer and FP
+  registers on every iteration. Typed-array dot: 2.42 to 0.71 ns/element
+  (3.5x to 1.0x Rust). Whole-loop SDF kernel: 1.9x to about 1.0x Rust.
+
+## Native calls to leaf callees skip the boundary guards (#438)
+
+- A native call to a *leaf* typed function (one whose compiled body makes no
+  further typed call) no longer calls the host's depth guard
+  (`jit_enter_call`/`jit_exit_call`) or the pending-tail resolver around it,
+  and a tail call to a leaf is an ordinary direct call instead of a
+  pending-tail hand-off to the host. A host call (`jit_call`,
+  `JitFnHandle`) into a leaf also skips the pending-tail drain. This is the
+  guarantee the Core inliner already relies on for small leaves, extended to
+  leaves too big to inline.
+- Redefining a leaf into a function that calls (for example one that ends in a
+  cross-function tail call) recompiles the native callers that elided their
+  guards, so the pending call can never leak into a caller's result.
+- Measured on the embedder bench, new rung B3.5 (a native loop calling a
+  non-inlined leaf SDF kernel, 1M samples, 5 interleaved runs each): median
+  10.3 → 9.6 ns/eval. B2 (per-sample `jit_call`) is unchanged within noise:
+  its cost is the membrane, not the guards.
+- Observable edge, the same as for an inlined leaf: a leaf call made at the
+  recursion limit no longer raises the recursion-limit error itself (the leaf
+  cannot recurse, so the next recursive call raises it), and a leaf call made
+  after an error is already pending runs instead of being refused (its result
+  is discarded with the rest when the error is raised).
+
 ## Typed host intrinsics (#430)
 
 Host functions can now be registered **with a native signature** and called

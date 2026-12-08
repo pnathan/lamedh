@@ -2883,6 +2883,60 @@ The classic Lisp 1.5 spelling.")
                        ((typed-array-p (array 3)) nil)))
     (cons 'SEE-ALSO '(typed-array arrayp))))
 
+;;; Sealed kernels + sealed bulk ops (issue #437)
+
+(register-doc 'par-map!
+  (list
+    (cons 'NAME 'par-map!)
+    (cons 'TYPE 'function)
+    (cons 'SYNTAX "(par-map! kernel typed-array [chunk-size])")
+    (cons 'CATEGORY 'arrays)
+    (cons 'DESCRIPTION "Replaces every element x of a typed array with (kernel x), and returns the array. The result is exactly that of the sequential loop: elements are computed from a snapshot of the array and committed all at once, so an error leaves the array untouched. When kernel is a symbol naming a sealed typed function (see SEALED-P) whose signature is (T) -> T for the array's element type T, and no fuel budget is armed, the kernel's native code runs across a worker pool (the parallel feature), chunk-size elements per task; any condition it records (overflow, division by zero, an index error) is replayed sequentially so it surfaces exactly as the plain loop would raise it. Any other kernel - an untyped function, a lambda, a mismatched signature - runs sequentially on the calling thread.")
+    (cons 'ARGS '((kernel "A function, or a symbol naming one; a sealed typed function runs in parallel")
+                   (typed-array "A typed array (see TYPED-ARRAY), mutated in place")
+                   (chunk-size "Optional positive integer: elements per parallel task")))
+    (cons 'RETURNS "The typed array")
+    (cons 'EXAMPLES '(((let ((a (typed-array 3 'int64))) (aset a 1 5) (aref (par-map! (lambda (x) (* x 2)) a) 1)) 10)))
+    (cons 'SEE-ALSO '(par-fill! sealed-p why-not-sealed typed-array defun*))))
+
+(register-doc 'par-fill!
+  (list
+    (cons 'NAME 'par-fill!)
+    (cons 'TYPE 'function)
+    (cons 'SYNTAX "(par-fill! kernel typed-array [chunk-size])")
+    (cons 'CATEGORY 'arrays)
+    (cons 'DESCRIPTION "Sets element i of a typed array to (kernel i) for every index i, and returns the array. Same contract as PAR-MAP!: the sequential loop's result, committed all at once; parallel native execution when kernel names a sealed typed function of signature (int64) -> T for the array's element type T.")
+    (cons 'ARGS '((kernel "A function of one index, or a symbol naming one")
+                   (typed-array "A typed array (see TYPED-ARRAY), overwritten")
+                   (chunk-size "Optional positive integer: elements per parallel task")))
+    (cons 'RETURNS "The typed array")
+    (cons 'EXAMPLES '(((aref (par-fill! (lambda (i) (* i i)) (typed-array 4 'int64)) 3) 9)))
+    (cons 'SEE-ALSO '(par-map! sealed-p why-not-sealed typed-array))))
+
+(register-doc 'sealed-p
+  (list
+    (cons 'NAME 'sealed-p)
+    (cons 'TYPE 'function)
+    (cons 'SYNTAX "(sealed-p 'sym)")
+    (cons 'CATEGORY 'introspection)
+    (cons 'DESCRIPTION "T if the typed function named sym is a sealed kernel: it and every function its native code can reach run as native code that needs no interpreter - no closure-tier callee, no boxed (interpreter) values, no stale call site. A sealed kernel can run on worker threads, which is what PAR-MAP! and PAR-FILL! do with one. Recomputed on every call, so a redefinition anywhere in the call graph is reflected at once. Always NIL without the jit feature.")
+    (cons 'ARGS '((sym "A quoted symbol naming a function")))
+    (cons 'RETURNS "T or NIL")
+    (cons 'EXAMPLES '(((sealed-p 'car) nil)))
+    (cons 'SEE-ALSO '(why-not-sealed compiled-p par-map! par-fill!))))
+
+(register-doc 'why-not-sealed
+  (list
+    (cons 'NAME 'why-not-sealed)
+    (cons 'TYPE 'function)
+    (cons 'SYNTAX "(why-not-sealed 'sym)")
+    (cons 'CATEGORY 'introspection)
+    (cons 'DESCRIPTION "The reasons the function named sym is not a sealed kernel, as a list of strings each naming the function in its call graph it concerns; NIL when it is sealed (see SEALED-P).")
+    (cons 'ARGS '((sym "A quoted symbol naming a function")))
+    (cons 'RETURNS "A list of strings, or NIL")
+    (cons 'EXAMPLES '(((length (why-not-sealed 'car)) 1)))
+    (cons 'SEE-ALSO '(sealed-p why-not-typed compiled-p))))
+
 ;;; ============================================================
 ;;; TYPE PREDICATES (EXTENDED)
 ;;; ============================================================
@@ -4376,7 +4430,7 @@ Grant the capability: --capability SHELL on the CLI, or (env.enable_feature \"SH
 (register-category 'arrays
   "Mutable random-access arrays (Lisp 1.5 Appendix A)"
   '(array make-array fetch array-fetch* store array-store* array-length* arrayp
-    typed-array typed-array-p))
+    typed-array typed-array-p par-map! par-fill!))
 
 (register-category 'filesystem
   "File system I/O (requires READ-FS / CREATE-FS / TEMP-FS capability)"
@@ -4635,7 +4689,8 @@ Grant the capability: --capability SHELL on the CLI, or (env.enable_feature \"SH
 
 (register-category 'introspection
   "Inspecting registered definitions and compiled code"
-  '(describe see-source disassemble documentation signature compiled-p why-not-typed time))
+  '(describe see-source disassemble documentation signature compiled-p why-not-typed
+    sealed-p why-not-sealed time))
 
 ;;; Done loading help data. Keep stdlib loading silent so CLI -s output is
 ;;; machine-readable and benchmark harnesses can parse stdout directly.
