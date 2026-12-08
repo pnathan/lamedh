@@ -685,6 +685,10 @@ fn args_to_ovals(args: &[Value]) -> Vec<OVal> {
             Value::Int(n) => OVal::I(*n),
             Value::Bool(b) => OVal::B(*b),
             Value::Float(f) => OVal::F(*f),
+            // The generator emits no float32 args (issue #425 has its own
+            // differential suite, tests/test_float32.rs); widen exactly to
+            // keep this mapping total.
+            Value::Float32(f) => OVal::F(f64::from(*f)),
             // The generator never emits char args; carry the byte value if it
             // ever does, keeping this mapping total.
             Value::Char(b) => OVal::I(*b as i64),

@@ -108,7 +108,8 @@
 ;;;
 ;;; ---- type representation --------------------------------------------------
 ;;;
-;;;   int64 float64 bool char symbol string any     scalars (bare symbols)
+;;;   int64 float64 float32 bool char symbol string any
+;;;                                                 scalars (bare symbols)
 ;;;   boxed                                         an opaque, compileable
 ;;;                                                  handle to any value (#476)
 ;;;   (tvar N)                                      type variable
@@ -200,7 +201,7 @@ HM-STRUCT-P (a provisional/forward-declared brand has no fields yet)."
 ;;; reserved set inside `Jit::declare_record`'s two-phase registration, so a
 ;;; field type outside it becomes a provisional empty record on BOTH sides.
 (def $hm-reserved-type-names
-  '(int64 float64 bool char u8 byte symbol string any list array pair record))
+  '(int64 float64 float32 bool char u8 byte symbol string any list array pair record))
 
 ;;; ==========================================================================
 ;;; 2. Inference state: fresh variables, substitution, per-run memo tables.
@@ -311,7 +312,7 @@ HM-CHECK-CALLEE, where V is a fresh, definition-scoped variable."
 ;;; ==========================================================================
 
 (defun hm-scalar-p (ty)
-  (member ty '(int64 float64 bool char symbol string any boxed)))
+  (member ty '(int64 float64 float32 bool char symbol string any boxed)))
 
 ;;; Issue #476: a BOXED handle is inert cargo. Arithmetic and ordering
 ;;; comparison are meaningless on a handle word (it is a root-table index, and
@@ -718,6 +719,7 @@ application, the gradual reading pre-parametric code wrote)."
          (hit (list 'tvar (cdr hit)))
          ((eq form 'int64) 'int64)
          ((eq form 'float64) 'float64)
+         ((eq form 'float32) 'float32)
          ((eq form 'bool) 'bool)
          ((eq form 'char) 'char)
          ((eq form 'symbol) 'symbol)
@@ -824,7 +826,7 @@ nominal is deliberately absent, matching Cx::known_non_numeric."
 (defun hm-known-non-list (w)
   "Ground types that can never be a list: a CONS onto one of these is a dotted
 pair, not a list extension. Mirrors Cx::known_non_list."
-  (or (member w '(int64 float64 bool char string symbol))
+  (or (member w '(int64 float64 float32 bool char string symbol))
       (member (hm-tag w) '(array struct variant -> record pair))))
 
 (defun hm-lookup (tyenv name)
@@ -846,6 +848,7 @@ rejected, exactly as the native codegen path rejects it."
     ((null expr) (if (hm-codegen-p state)
                      (hm-unsupported-literal expr)
                      (list 'list (hm-fresh state))))
+    ((float32p expr) 'float32)
     ((and (numberp expr) (floatp expr)) 'float64)
     ((numberp expr) 'int64)
     ((stringp expr) (if (hm-codegen-p state) (hm-unsupported-literal expr) 'string))
@@ -918,6 +921,12 @@ type error nested inside one surfaces), discarding the types."
     ((member head '(logand logior logxor gcd lcm))
      (hm-elab-mono-variadic state tyenv args 'int64 "bitwise/gcd"))
     ((member head '(min max)) (hm-elab-min-max state tyenv args))
+    ;; #425: a one-argument float intrinsic on a float32 is float32; on
+    ;; anything else it is the declared (-> (any) float64) of 28-types.
+    ((and (member head '(sqrt sin cos tan exp log)) (consp args) (null (cdr args)))
+     (if (eq (hm-walk state (hm-elab state tyenv (car args))) 'float32)
+         'float32
+         'float64))
     ((eq head 'quote) (hm-elab-quote state args))
     ((eq head 'cond) (hm-elab-cond state tyenv args))
     ((eq head 'case) (hm-elab-case-check state tyenv args))
@@ -1067,12 +1076,12 @@ too; `-` needs at least one operand. Mirrors Cx::elab_bin's checking path."
                    (hm-reject-boxed! state tb)
                    (cond
                      ((not coerces) nil)
-                     ((and (hm-int-literal-p a) (eq (hm-walk state ty) 'float64))
-                      (setq tb 'float64))
-                     ((and lits (eq (hm-walk state tb) 'float64))
-                      (setq ty 'float64)))
+                     ((and (hm-int-literal-p a) (hm-float-kind state ty))
+                      (setq tb (hm-float-kind state ty)))
+                     ((and lits (hm-float-kind state tb))
+                      (setq ty (hm-float-kind state tb))))
                    (setq lits (and lits (hm-int-literal-p a)
-                                   (not (eq (hm-walk state tb) 'float64))))
+                                   (not (hm-float-kind state tb))))
                    (if (hm-unifies-p state ty tb)
                        (progn
                          (setq ty (hm-walk state ty))
@@ -1106,6 +1115,13 @@ too; `-` needs at least one operand. Mirrors Cx::elab_bin's checking path."
                                   "` expects numeric operands, got " (hm-type-name w)))
                    w)))))))
 
+(defun hm-float-kind (state ty)
+  "FLOAT64 or FLOAT32 when TY is already known to be that float type (#425),
+else NIL. Mirrors Cx::is_float: an integer literal meeting a float operand
+types as that float."
+  (let ((w (hm-walk state ty)))
+    (if (member w '(float64 float32)) w nil)))
+
 (defun hm-int-literal-p (form)
   "An integer LITERAL in source (#530): the only int form coerced to float64.
 Mirrors Cx::int_literal -- no general int->float subtyping."
@@ -1125,6 +1141,13 @@ reports a type error immediately afterwards."
   "True when integer literal N converts to float64 exactly (|N| <= 2^53)."
   (and (<= n 9007199254740992) (>= n -9007199254740992)))
 
+(defun hm-exact-float-literal-p (ft n)
+  "True when integer literal N converts exactly to float type FT: |N| <= 2^53
+for FLOAT64, |N| <= 2^24 for FLOAT32 (#425)."
+  (if (eq ft 'float32)
+      (and (<= n 16777216) (>= n -16777216))
+      (hm-exact-f64-literal-p n)))
+
 (defun hm-elab-cmp (state tyenv op args)
   "`< > <= >= = /=`: exactly two operands that unify; result BOOL. Known
 non-comparable operand kinds are rejected as the evaluator would at runtime."
@@ -1138,12 +1161,12 @@ non-comparable operand kinds are rejected as the evaluator would at runtime."
         ;; when the conversion is exact (|n| <= 2^53, #516; mirrors the native
         ;; `elab_cmp`).
         (cond
-          ((and (hm-int-literal-p (cadr args)) (hm-exact-f64-literal-p (cadr args))
-                (eq (hm-walk state ta) 'float64))
-           (setq tb 'float64))
-          ((and (hm-int-literal-p (car args)) (hm-exact-f64-literal-p (car args))
-                (eq (hm-walk state tb) 'float64))
-           (setq ta 'float64)))
+          ((and (hm-int-literal-p (cadr args)) (hm-float-kind state ta)
+                (hm-exact-float-literal-p (hm-float-kind state ta) (cadr args)))
+           (setq tb (hm-float-kind state ta)))
+          ((and (hm-int-literal-p (car args)) (hm-float-kind state tb)
+                (hm-exact-float-literal-p (hm-float-kind state tb) (car args)))
+           (setq ta (hm-float-kind state tb))))
         ;; #476: refused BEFORE unify, so no comparison is ever typed over a
         ;; handle whose aliasing makes word equality wrong.
         (hm-reject-boxed! state ta)
@@ -1155,7 +1178,7 @@ non-comparable operand kinds are rejected as the evaluator would at runtime."
           ;; (Ty::cmp_num) so the comparison node can be chosen.
           ((hm-codegen-p state)
            (let ((rt (hm-resolve-operand state ta op)))
-             (if (member rt '(int64 char float64))
+             (if (member rt '(int64 char float64 float32))
                  'bool
                  (error (concat "`" (princ-to-string op)
                                 "` expects comparable operands, got "
@@ -1366,6 +1389,7 @@ native annotation parser accepts."
        ((hm-struct-p form) (list 'struct form))
        ((eq form 'int64) 'int64)
        ((eq form 'float64) 'float64)
+       ((eq form 'float32) 'float32)
        ((eq form 'bool) 'bool)
        ((member form '(char u8 byte)) 'char)
        ((eq form 'boxed) 'boxed)
@@ -1536,7 +1560,24 @@ recursion."
            (error "`fetch` expects an array"))
           ((not (hm-unifies-p state ti 'int64))
            (error "`fetch` index must be int64"))
-          (t (hm-walk state elem))))))
+          (t (hm-note-word-access! state (hm-walk state elem)))))))
+
+(defun hm-note-word-access! (state elem)
+  "Return ELEM. In codegen, an array access whose element type is still a
+variable is lowered with the one-word layout; record it, since a packed
+float32 array must not resolve there (#425). Mirrors Cx::note_word_access."
+  (progn
+    (if (and (hm-codegen-p state) (hm-tvar-p elem))
+        (sethash state 'word-elems (cons elem (gethash state 'word-elems)))
+        nil)
+    elem))
+
+(defun hm-check-word-accesses! (state)
+  "Signal when a recorded one-word access resolved to FLOAT32 (#425).
+Mirrors Cx::check_word_accesses."
+  (if (exists (lambda (e) (eq (hm-walk state e) 'float32)) (gethash state 'word-elems))
+      (error "an array is accessed before its element type is known to be float32 (packed); annotate it as (array float32)")
+      nil))
 
 (defun hm-elab-store (state tyenv args)
   "`(store a i v)` : (array a) int64 a -> a."
@@ -1562,7 +1603,7 @@ recursion."
            (error "`store` index must be int64"))
           ((not (hm-unifies-p state tv elem))
            (error "`store` value type does not match the element type"))
-          (t (hm-walk state elem))))))
+          (t (hm-note-word-access! state (hm-walk state elem)))))))
 
 (defun hm-elab-array-len (state tyenv args)
   "`(array-length* a)` : (array a) -> int64."
@@ -2157,8 +2198,8 @@ internal concretization leak into the generalized scheme."
 ;;; hosts to that over the whole standard library.
 
 (defun hm-arith-kind-p (ty)
-  "Ty::as_num: the two kinds arithmetic lowers to."
-  (if (member ty '(int64 float64)) t nil))
+  "Ty::as_num: the kinds arithmetic lowers to."
+  (if (member ty '(int64 float64 float32)) t nil))
 
 (defun hm-resolve (state ty)
   "Drive TY to a concrete COMPILEABLE type, or signal why it cannot be. Mirrors
@@ -2170,7 +2211,7 @@ passes as-is, exactly as the native arm has it."
       ((hm-tvar-p w)
        (error (concat "cannot infer type (ambiguous: type variable ?"
                       (princ-to-string (cadr w)) " is unconstrained)")))
-      ((member w '(int64 float64 bool char boxed)) w)
+      ((member w '(int64 float64 float32 bool char boxed)) w)
       ((eq (hm-tag w) 'struct) w)
       ((eq (hm-tag w) 'array) (list 'array (hm-resolve state (cadr w))))
       ((eq w 'any)
@@ -2190,7 +2231,7 @@ symbol, or a string where the native wording is not a symbol: \"min/max\")."
 is_compileable, including its recursion into a struct's fields (read through
 the portable registry)."
   (cond
-    ((member ty '(int64 float64 bool char boxed)) t)
+    ((member ty '(int64 float64 float32 bool char boxed)) t)
     ((eq (hm-tag ty) 'array) (hm-compileable-ty-p (cadr ty)))
     ((eq (hm-tag ty) 'struct)
      (if (every (lambda (f) (hm-compileable-ty-p (cdr f)))
@@ -2231,6 +2272,7 @@ the portable registry)."
     ((member head '(floor ceiling truncate round))
      (hm-elab-funary state tyenv head 'int64 args))
     ((eq head 'float) (hm-elab-float state tyenv args))
+    ((eq head 'float32) (hm-elab-float32 state tyenv args))
     ((member head '(logand logior logxor)) (hm-elab-bitwise state tyenv args))
     ((eq head 'ash) (hm-elab-ash state tyenv args))
     ((eq head 'abs) (hm-elab-abs state tyenv args))
@@ -2330,9 +2372,14 @@ Cx::elab_funary."
   (if (not (= (length args) 1))
       (error (concat "`" (princ-to-string op) "` expects 1 argument, got "
                      (princ-to-string (length args))))
-      (if (hm-unifies-p state (hm-elab state tyenv (car args)) 'float64)
-          result
-          (error "float intrinsic argument must be float64"))))
+      (let ((ta (hm-elab state tyenv (car args))))
+        ;; float32 (#425): float64 op on the widening, a float result
+        ;; rounded back to float32; the rounding family stays INT64.
+        (cond
+          ((eq (hm-walk state ta) 'float32)
+           (if (eq result 'float64) 'float32 result))
+          ((hm-unifies-p state ta 'float64) result)
+          (t (error "float intrinsic argument must be float64"))))))
 
 (defun hm-elab-expt (state tyenv args)
   "`(expt b e)` (#398): FLOAT64 when the walked operand kinds are
@@ -2347,6 +2394,8 @@ result, overflow checks). Mirrors Cx::elab_expt."
           ((and (eq b 'int64) (eq e 'int64))
            (error "`expt` of int64 by int64 stays interpreted"))
           ((and (member b '(int64 float64)) (member e '(int64 float64))) 'float64)
+          ;; float32 (#425): float32^int64, float32^float32, int64^float32.
+          ((and (member b '(int64 float32)) (member e '(int64 float32))) 'float32)
           (t (error (concat "`expt` needs concrete int64 or float64 operands, got "
                             (hm-type-name b) " and " (hm-type-name e))))))))
 
@@ -2360,9 +2409,23 @@ compileable. Mirrors Cx::elab_float."
       (let ((w (hm-walk state (hm-elab state tyenv (car args)))))
         (cond
           ((eq w 'float64) 'float64)
+          ((eq w 'float32) 'float64)
           ((eq w 'int64) 'float64)
-          (t (error (concat "`float` needs a concrete int64 or float64 argument, got "
+          (t (error (concat "`float` needs a concrete int64, float64 or float32 argument, got "
                             (hm-type-name w))))))))
+
+(defun hm-elab-float32 (state tyenv args)
+  "`(float32 x)` (#425): FLOAT32 on an int64, float64 or float32 argument;
+anything else, a still-free variable included, is not compileable. Mirrors
+Cx::elab_float32."
+  (if (not (= (length args) 1))
+      (error (concat "`float32` expects 1 argument, got "
+                     (princ-to-string (length args))))
+      (let ((w (hm-walk state (hm-elab state tyenv (car args)))))
+        (if (member w '(int64 float64 float32))
+            'float32
+            (error (concat "`float32` needs a concrete int64, float64 or float32 argument, got "
+                           (hm-type-name w)))))))
 
 (defun hm-elab-bitwise (state tyenv args)
   "`logand`/`logior`/`logxor`: every argument INT64, result INT64; zero
@@ -2420,7 +2483,7 @@ argument, reject boxed operands, unify each with the first, resolve."
                 (cond
                   ((hm-unifies-p state (car tys) ty) nil)
                   ((and (not (every (lambda (a) (not (hm-int-literal-p a))) args))
-                        (not (every (lambda (u) (not (eq (hm-walk state u) 'float64))) tys)))
+                        (not (every (lambda (u) (not (hm-float-kind state u))) tys)))
                    (error "min/max operands disagree (an integer literal is not coerced to float64 here: min/max return the selected argument unchanged, so write the literal as a float, e.g. 1.0)"))
                   (t (error "min/max operands disagree"))))
               (cdr tys))
@@ -2457,7 +2520,7 @@ Cx::elab_array_map2."
                                           (error-message e)))))))
                (if (hm-arith-kind-p et)
                    (list 'array et)
-                   (error (concat "array op element type must resolve to int64 or float64, got "
+                   (error (concat "array op element type must resolve to int64, float64 or float32, got "
                                   (hm-type-name et))))))))))
 
 (defun hm-array-elem-kind (state elem)
@@ -2469,7 +2532,7 @@ wording of the native array ops."
                                (error-message e)))))))
     (if (hm-arith-kind-p et)
         et
-        (error (concat "array op element type must resolve to int64 or float64, got "
+        (error (concat "array op element type must resolve to int64, float64 or float32, got "
                        (hm-type-name et))))))
 
 (defun hm-elab-array-op (state tyenv head args)
@@ -2528,7 +2591,7 @@ Cx::reduce_elem_kind."
                                (error-message e)))))))
     (if (hm-arith-kind-p et)
         et
-        (error (concat what " element type must resolve to int64 or float64, got "
+        (error (concat what " element type must resolve to int64, float64 or float32, got "
                        (hm-type-name et))))))
 
 (defun hm-elab-array-sum (state tyenv args)
@@ -3046,12 +3109,14 @@ Returns (COMPILEABLE (-> (T...) R)) with every type concrete, or (BLOCKED
 \"reason\") naming the first blocker -- in the order `Jit::infer_untyped` and
 `compile_reason` meet them: the body, the return type, then each parameter."
   (handler-case
-      (let* ((tyenv (mapcar #'cons params (cadr arrow)))
+      (let* ((tyenv (progn (sethash state 'word-elems nil)
+                           (mapcar #'cons params (cadr arrow))))
              (bt (hm-elab-body state tyenv body)))
         (if (not (hm-unifies-p state bt (caddr arrow)))
             (error "return type mismatch")
             (let* ((ret (hm-resolve state (caddr arrow)))
                    (ps (mapcar (lambda (p) (hm-resolve state p)) (cadr arrow))))
+              (hm-check-word-accesses! state)
               (list 'compileable (list '-> ps ret)))))
     (error (e) (list 'blocked (error-message e)))))
 

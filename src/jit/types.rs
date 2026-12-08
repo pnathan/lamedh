@@ -13,6 +13,13 @@ use super::*;
 pub enum Ty {
     Int64,
     Float64,
+    /// An IEEE `f32` scalar (issue #425). The runtime word holds the `f32`
+    /// bits in its low 32 bits, upper bits zero. Arithmetic at this type is
+    /// genuine `f32` arithmetic (every operation rounds to `f32`); it never
+    /// mixes implicitly with `float64` — `(float x)` widens and
+    /// `(float32 x)` narrows. `(array float32)` elements are packed four
+    /// bytes apart (see [`Core::ArrayGetF32`]).
+    Float32,
     Bool,
     /// A byte / `u8` scalar (issue #136). Runtime representation is the byte
     /// value (`0..=255`) held in the low bits of the `u64` word; it slots into
@@ -130,7 +137,10 @@ impl Ty {
     /// handle table is a separate, append-only root this change does not
     /// touch, and keeping it out keeps the proof one line long.
     pub(super) fn is_reclaim_scalar(&self) -> bool {
-        matches!(self, Ty::Int64 | Ty::Float64 | Ty::Bool | Ty::Char)
+        matches!(
+            self,
+            Ty::Int64 | Ty::Float64 | Ty::Float32 | Ty::Bool | Ty::Char
+        )
     }
 }
 
@@ -167,7 +177,7 @@ pub enum Analysis {
 /// (issue #162) are well-typed but stay interpreted/boxed.
 pub fn is_compileable(t: &Ty) -> bool {
     match t {
-        Ty::Int64 | Ty::Float64 | Ty::Bool | Ty::Char | Ty::Boxed => true,
+        Ty::Int64 | Ty::Float64 | Ty::Float32 | Ty::Bool | Ty::Char | Ty::Boxed => true,
         Ty::Array(e) => is_compileable(e),
         Ty::Struct(d) => d.fields.iter().all(|(_, ft)| is_compileable(ft)),
         // A sum's representation varies by constructor: checker-only.
@@ -205,7 +215,10 @@ pub fn is_compileable(t: &Ty) -> bool {
 pub(super) fn is_flat_scalar_array(t: &Ty) -> bool {
     matches!(
         t,
-        Ty::Array(elem) if matches!(**elem, Ty::Int64 | Ty::Float64 | Ty::Bool | Ty::Char)
+        Ty::Array(elem) if matches!(
+            **elem,
+            Ty::Int64 | Ty::Float64 | Ty::Float32 | Ty::Bool | Ty::Char
+        )
     )
 }
 
@@ -215,7 +228,9 @@ pub(super) fn is_flat_scalar_array(t: &Ty) -> bool {
 pub fn elem_ty_matches(elem: crate::ElemTy, ty: &Ty) -> bool {
     matches!(
         (elem, ty),
-        (crate::ElemTy::Int64, Ty::Int64) | (crate::ElemTy::Float64, Ty::Float64)
+        (crate::ElemTy::Int64, Ty::Int64)
+            | (crate::ElemTy::Float64, Ty::Float64)
+            | (crate::ElemTy::Float32, Ty::Float32)
     )
 }
 
@@ -240,11 +255,12 @@ impl StructDef {
     /// field count (one word each, in declaration order). `None` means this
     /// struct's arrays must stay the general one-pointer-per-element layout.
     pub fn stride(&self) -> Option<usize> {
-        if self
-            .fields
-            .iter()
-            .all(|(_, t)| matches!(t, Ty::Int64 | Ty::Float64 | Ty::Bool | Ty::Char))
-        {
+        if self.fields.iter().all(|(_, t)| {
+            matches!(
+                t,
+                Ty::Int64 | Ty::Float64 | Ty::Float32 | Ty::Bool | Ty::Char
+            )
+        }) {
             Some(self.fields.len())
         } else {
             None
@@ -284,6 +300,7 @@ impl Ty {
         match name {
             "INT64" => Some(Ty::Int64),
             "FLOAT64" => Some(Ty::Float64),
+            "FLOAT32" => Some(Ty::Float32),
             "BOOL" => Some(Ty::Bool),
             "CHAR" | "U8" | "BYTE" => Some(Ty::Char),
             "BOXED" => Some(Ty::Boxed),
@@ -298,6 +315,7 @@ impl Ty {
         match self {
             Ty::Int64 => Some(NumTy::I),
             Ty::Float64 => Some(NumTy::F),
+            Ty::Float32 => Some(NumTy::F32),
             _ => None,
         }
     }
@@ -308,6 +326,7 @@ impl Ty {
         match self {
             Ty::Int64 | Ty::Char => Some(NumTy::I),
             Ty::Float64 => Some(NumTy::F),
+            Ty::Float32 => Some(NumTy::F32),
             _ => None,
         }
     }
@@ -320,6 +339,7 @@ pub fn ty_name(t: &Ty) -> String {
     match t {
         Ty::Int64 => "int64".to_string(),
         Ty::Float64 => "float64".to_string(),
+        Ty::Float32 => "float32".to_string(),
         Ty::Bool => "bool".to_string(),
         Ty::Char => "char".to_string(),
         Ty::Array(e) => format!("(array {})", ty_name(e)),
@@ -361,6 +381,7 @@ pub fn ty_name(t: &Ty) -> String {
 pub(super) enum NumTy {
     I,
     F,
+    F32,
 }
 
 /// A boxed value at the public boundary (the unboxed runtime uses raw `u64`).
@@ -368,6 +389,8 @@ pub(super) enum NumTy {
 pub enum Value {
     Int(i64),
     Float(f64),
+    /// A `float32` scalar (issue #425); boxes to/from `LispVal::Float32`.
+    Float32(f32),
     Bool(bool),
     /// A byte value (`0..=255`) at the boundary. Boxes to/from `LispVal::Char`;
     /// in-range numbers are accepted at input for compatibility.
@@ -435,11 +458,24 @@ impl Value {
         match (self, ty) {
             (Value::Int(n), Ty::Int64) => Ok(*n as u64),
             (Value::Float(f), Ty::Float64) => Ok(f.to_bits()),
+            (Value::Float32(f), Ty::Float32) => Ok(from_f32(*f)),
             (Value::Bool(b), Ty::Bool) => Ok(*b as u64),
             (Value::Char(b), Ty::Char) => Ok(*b as u64),
             (Value::Int(n), Ty::Char) => Ok(u8::try_from(*n)
                 .map_err(|_| format!("char argument: {n} out of range 0-255"))?
                 as u64),
+            // Packed `(array float32)` (issue #425): element `i` at byte
+            // offset `8 + 4*i` (`alloc_buffer`'s `n + 1` words over-cover
+            // the `1 + ceil(n/2)` this layout needs).
+            (Value::Array(items), Ty::Array(elem)) if **elem == Ty::Float32 => {
+                let buf = ctx.alloc_buffer(items.len());
+                let data = unsafe { buf.add(1) } as *mut f32;
+                for (i, it) in items.iter().enumerate() {
+                    let w = it.to_word(elem, ctx)?;
+                    unsafe { *data.add(i) = as_f32(w) };
+                }
+                Ok(buf as u64)
+            }
             (Value::Array(items), Ty::Array(elem)) => {
                 let buf = ctx.alloc_buffer(items.len());
                 for (i, it) in items.iter().enumerate() {
@@ -497,9 +533,20 @@ impl Value {
         match ty {
             Ty::Int64 => Value::Int(w as i64),
             Ty::Float64 => Value::Float(f64::from_bits(w)),
+            Ty::Float32 => Value::Float32(as_f32(w)),
             Ty::Bool => Value::Bool(w != 0),
             Ty::Char => Value::Char(w as u8),
             Ty::Boxed => Value::Boxed(ctx.unbox(w)),
+            Ty::Array(elem) if **elem == Ty::Float32 => {
+                let base = w as *const u64;
+                let len = unsafe { *base } as usize;
+                let data = unsafe { base.add(1) } as *const f32;
+                Value::Array(
+                    (0..len)
+                        .map(|i| Value::Float32(unsafe { *data.add(i) }))
+                        .collect(),
+                )
+            }
             Ty::Array(elem) => {
                 let base = w as *const u64;
                 let len = unsafe { *base } as usize;
@@ -553,6 +600,15 @@ pub(super) fn as_f(w: u64) -> f64 {
 #[inline]
 pub(super) fn from_f(x: f64) -> u64 {
     x.to_bits()
+}
+/// A `float32` word: the `f32` bits in the low half (issue #425).
+#[inline]
+pub(super) fn as_f32(w: u64) -> f32 {
+    f32::from_bits(w as u32)
+}
+#[inline]
+pub(super) fn from_f32(x: f32) -> u64 {
+    x.to_bits() as u64
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -665,6 +721,20 @@ pub enum Core {
     /// is already `float64` needs no node — it elaborates to the argument
     /// unchanged.
     IntToFloat(Box<Core>),
+    /// A numeric width conversion involving `float32` (issue #425); see
+    /// [`ConvOp`]. Every tier computes it with the one Rust/IEEE conversion
+    /// [`ConvOp::apply_word`] names.
+    Conv(ConvOp, Box<Core>),
+    /// `(fetch a i)` on an `(array float32)`: bounds-checked load of the
+    /// packed `f32` at byte offset `8 + 4*i`, as a `float32` word (bits in
+    /// the low half). Out of range records the index error and yields `0`
+    /// (`+0.0`), like [`Core::ArrayGet`].
+    ArrayGetF32(Box<Core>, Box<Core>),
+    /// `(store a i v)` on an `(array float32)`: bounds-checked store of the
+    /// low 32 bits of `v` at byte offset `8 + 4*i`; evaluates to `v`. Out of
+    /// range records the index error and is a no-op, like
+    /// [`Core::ArraySet`].
+    ArraySetF32(Box<Core>, Box<Core>, Box<Core>),
     /// `(array-add!/-sub!/-mul! out a b)`: elementwise binary op over three
     /// `(array T)` values of the SAME element type `T` (`int64`/`float64`),
     /// out-param, iterating `min(len out, len a, len b)`. Mutates `out` in
@@ -772,6 +842,31 @@ pub enum Core {
     /// (see `host.rs`). The node pins its [`HostFn`], so it has no registry
     /// id and survives re-registration of the name unchanged.
     HostCall(Rc<super::host::HostFn>, Vec<Core>),
+}
+
+/// The [`Core::Conv`] conversions (issue #425).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ConvOp {
+    /// `float32 -> float64`: exact widening (`f64::from(f32)`).
+    F32ToF64,
+    /// `float64 -> float32`: round to nearest, ties to even (`f64 as f32`).
+    F64ToF32,
+    /// `int64 -> float32`: one rounding, ties to even (`i64 as f32`) — not
+    /// via `f64`, which could round twice.
+    IntToF32,
+}
+
+impl ConvOp {
+    /// The conversion on raw words: the single source of truth every tier
+    /// agrees with (the native backend emits `fpromote`/`fdemote`/
+    /// `fcvt_from_sint`, which compute the same IEEE operations).
+    pub fn apply_word(self, w: u64) -> u64 {
+        match self {
+            ConvOp::F32ToF64 => from_f(f64::from(as_f32(w))),
+            ConvOp::F64ToF32 => from_f32(as_f(w) as f32),
+            ConvOp::IntToF32 => from_f32(as_i(w) as f32),
+        }
+    }
 }
 
 /// Boxed-handle intrinsics (issue #476): the only operations allowed to look
@@ -1059,8 +1154,10 @@ pub fn core_may_mutate_slot(core: &Core, slot: usize) -> bool {
             .any(|a| is_var_slot(a, slot) || core_may_mutate_slot(a, slot)),
         Core::ToChar(a) => core_may_mutate_slot(a, slot),
         Core::ArrayNew(n) => core_may_mutate_slot(n, slot),
-        Core::ArrayGet(a, i) => core_may_mutate_slot(a, slot) || core_may_mutate_slot(i, slot),
-        Core::ArraySet(a, i, v) => {
+        Core::ArrayGet(a, i) | Core::ArrayGetF32(a, i) => {
+            core_may_mutate_slot(a, slot) || core_may_mutate_slot(i, slot)
+        }
+        Core::ArraySet(a, i, v) | Core::ArraySetF32(a, i, v) => {
             is_var_slot(a, slot)
                 || core_may_mutate_slot(a, slot)
                 || core_may_mutate_slot(i, slot)
@@ -1088,7 +1185,7 @@ pub fn core_may_mutate_slot(core: &Core, slot: usize) -> bool {
                 || core_may_mutate_slot(body, slot)
         }
         Core::FUnary(_, a) => core_may_mutate_slot(a, slot),
-        Core::IntToFloat(a) => core_may_mutate_slot(a, slot),
+        Core::IntToFloat(a) | Core::Conv(_, a) => core_may_mutate_slot(a, slot),
         Core::ArrayMap2(_, _, out, a, b) => {
             is_var_slot(out, slot)
                 || core_may_mutate_slot(out, slot)
@@ -1136,8 +1233,12 @@ pub fn core_references_slot(core: &Core, slot: usize) -> bool {
         | Core::And(a, b)
         | Core::Or(a, b)
         | Core::ArrayGet(a, b)
+        | Core::ArrayGetF32(a, b)
         | Core::ArrayDot(_, a, b) => core_references_slot(a, slot) || core_references_slot(b, slot),
-        Core::If(c, t, e) | Core::ArraySet(c, t, e) | Core::ArrayMap2(_, _, c, t, e) => {
+        Core::If(c, t, e)
+        | Core::ArraySet(c, t, e)
+        | Core::ArraySetF32(c, t, e)
+        | Core::ArrayMap2(_, _, c, t, e) => {
             core_references_slot(c, slot)
                 || core_references_slot(t, slot)
                 || core_references_slot(e, slot)
@@ -1149,6 +1250,7 @@ pub fn core_references_slot(core: &Core, slot: usize) -> bool {
         | Core::ArraySum(_, a)
         | Core::FUnary(_, a)
         | Core::IntToFloat(a)
+        | Core::Conv(_, a)
         | Core::ArrayNewStride(a, _) => core_references_slot(a, slot),
         Core::Let(_, v, body) | Core::While(v, body) => {
             core_references_slot(v, slot) || core_references_slot(body, slot)
@@ -1236,10 +1338,10 @@ pub fn allocation_escapes(core: &Core, slot: usize) -> bool {
         Core::Call(_, args) => args.iter().any(|a| allocation_escapes(a, slot)),
         Core::ToChar(a) => allocation_escapes(a, slot),
         Core::ArrayNew(n) => allocation_escapes(n, slot),
-        Core::ArrayGet(a, i) => {
+        Core::ArrayGet(a, i) | Core::ArrayGetF32(a, i) => {
             (!is_var_slot(a, slot) && allocation_escapes(a, slot)) || allocation_escapes(i, slot)
         }
-        Core::ArraySet(a, i, v) => {
+        Core::ArraySet(a, i, v) | Core::ArraySetF32(a, i, v) => {
             (!is_var_slot(a, slot) && allocation_escapes(a, slot))
                 || allocation_escapes(i, slot)
                 || allocation_escapes(v, slot)
@@ -1266,7 +1368,7 @@ pub fn allocation_escapes(core: &Core, slot: usize) -> bool {
                 || allocation_escapes(body, slot)
         }
         Core::FUnary(_, a) => allocation_escapes(a, slot),
-        Core::IntToFloat(a) => allocation_escapes(a, slot),
+        Core::IntToFloat(a) | Core::Conv(_, a) => allocation_escapes(a, slot),
         Core::ArrayMap2(_, _, o, a, b) => {
             allocation_escapes(o, slot)
                 || allocation_escapes(a, slot)
@@ -1304,12 +1406,15 @@ pub fn allocation_escapes(core: &Core, slot: usize) -> bool {
 pub enum NumKind {
     I,
     F,
+    /// `float32` (issue #425): `f32` arithmetic on the low half of the word.
+    F32,
 }
 impl From<NumTy> for NumKind {
     fn from(n: NumTy) -> Self {
         match n {
             NumTy::I => NumKind::I,
             NumTy::F => NumKind::F,
+            NumTy::F32 => NumKind::F32,
         }
     }
 }
@@ -1399,6 +1504,10 @@ fn inline_xform(
             allow_inline,
             next,
         ))),
+        Core::Conv(op, a) => Core::Conv(
+            *op,
+            Box::new(inline_xform(a, shift, registry, allow_inline, next)),
+        ),
         Core::Bin(k, op, a, b) => Core::Bin(
             *k,
             *op,
@@ -1466,7 +1575,16 @@ fn inline_xform(
             Box::new(inline_xform(a, shift, registry, allow_inline, next)),
             Box::new(inline_xform(b, shift, registry, allow_inline, next)),
         ),
+        Core::ArrayGetF32(a, b) => Core::ArrayGetF32(
+            Box::new(inline_xform(a, shift, registry, allow_inline, next)),
+            Box::new(inline_xform(b, shift, registry, allow_inline, next)),
+        ),
         Core::ArraySet(a, b, c) => Core::ArraySet(
+            Box::new(inline_xform(a, shift, registry, allow_inline, next)),
+            Box::new(inline_xform(b, shift, registry, allow_inline, next)),
+            Box::new(inline_xform(c, shift, registry, allow_inline, next)),
+        ),
+        Core::ArraySetF32(a, b, c) => Core::ArraySetF32(
             Box::new(inline_xform(a, shift, registry, allow_inline, next)),
             Box::new(inline_xform(b, shift, registry, allow_inline, next)),
             Box::new(inline_xform(c, shift, registry, allow_inline, next)),
@@ -1819,6 +1937,28 @@ pub(super) fn stride_walk(core: &Core, sc: &StrideCtx, discard: bool) -> Result<
         }),
         Core::FUnary(op, a) => Ok(Core::FUnary(*op, Box::new(stride_walk(a, sc, false)?))),
         Core::IntToFloat(a) => Ok(Core::IntToFloat(Box::new(stride_walk(a, sc, false)?))),
+        Core::Conv(op, a) => Ok(Core::Conv(*op, Box::new(stride_walk(a, sc, false)?))),
+        // A packed float32 access is never an access to the inline
+        // array-of-structs local; if its base is that local, bail out.
+        Core::ArrayGetF32(a, i) => {
+            if is_var_slot(a, sc.slot) {
+                return Err(());
+            }
+            Ok(Core::ArrayGetF32(
+                Box::new(stride_walk(a, sc, false)?),
+                Box::new(stride_walk(i, sc, false)?),
+            ))
+        }
+        Core::ArraySetF32(a, i, v) => {
+            if is_var_slot(a, sc.slot) {
+                return Err(());
+            }
+            Ok(Core::ArraySetF32(
+                Box::new(stride_walk(a, sc, false)?),
+                Box::new(stride_walk(i, sc, false)?),
+                Box::new(stride_walk(v, sc, false)?),
+            ))
+        }
         Core::ArrayMap2(op, k, o, a, b) => Ok(Core::ArrayMap2(
             *op,
             *k,
@@ -1905,6 +2045,7 @@ pub(super) fn core_children(core: &Core) -> Vec<&Core> {
         | Core::ToChar(a)
         | Core::FUnary(_, a)
         | Core::IntToFloat(a)
+        | Core::Conv(_, a)
         | Core::ArrayNew(a)
         | Core::ArrayLen(a)
         | Core::FieldGet(a, _)
@@ -1918,12 +2059,14 @@ pub(super) fn core_children(core: &Core) -> Vec<&Core> {
         | Core::Or(a, b)
         | Core::Let(_, a, b)
         | Core::ArrayGet(a, b)
+        | Core::ArrayGetF32(a, b)
         | Core::FieldSet(a, _, b)
         | Core::ArrayDot(_, a, b)
         | Core::While(a, b)
         | Core::InlineFieldGet(a, b, _, _) => vec![a, b],
         Core::If(a, b, c)
         | Core::ArraySet(a, b, c)
+        | Core::ArraySetF32(a, b, c)
         | Core::ArrayMap2(_, _, a, b, c)
         | Core::InlineFieldSet(a, b, _, _, c) => vec![a, b, c],
         Core::Call(_, xs)

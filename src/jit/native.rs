@@ -27,7 +27,7 @@
 //! single block parameter on the merge block.
 
 use super::types::Ty;
-use super::{ArrOp, BinOp, CmpOp, Core, Ctx, NumKind, allocation_escapes};
+use super::{ArrOp, BinOp, CmpOp, ConvOp, Core, Ctx, NumKind, allocation_escapes};
 use core::ffi::c_void;
 use cranelift_codegen::ir::condcodes::{FloatCC, IntCC};
 use cranelift_codegen::ir::{
@@ -650,6 +650,7 @@ impl Emitter<'_, '_, '_> {
                 Emitted::Value(match k {
                     NumKind::I => self.int_bin(*op, x, y),
                     NumKind::F => self.float_bin(*op, x, y),
+                    NumKind::F32 => self.float32_bin(*op, x, y),
                 })
             }
             Core::Cmp(k, op, a, b) => {
@@ -658,6 +659,10 @@ impl Emitter<'_, '_, '_> {
                     NumKind::I => self.b.ins().icmp(int_cc(*op), x, y),
                     NumKind::F => {
                         let (xf, yf) = (self.as_f(x), self.as_f(y));
+                        self.b.ins().fcmp(float_cc(*op), xf, yf)
+                    }
+                    NumKind::F32 => {
+                        let (xf, yf) = (self.as_f32(x), self.as_f32(y));
                         self.b.ins().fcmp(float_cc(*op), xf, yf)
                     }
                 };
@@ -784,6 +789,80 @@ impl Emitter<'_, '_, '_> {
                 let v = self.emit_value(a);
                 let f = self.b.ins().fcvt_from_sint(types::F64, v);
                 Emitted::Value(self.as_i(f))
+            }
+            // `(sqrt x)` on a float32 elaborates to narrow(sqrt(widen x));
+            // IEEE `f32` square root is that exact value (53 >= 2*24 + 2, so
+            // the double rounding is innocuous), so emit `sqrtss` directly.
+            Core::Conv(ConvOp::F64ToF32, inner)
+                if matches!(
+                    inner.as_ref(),
+                    Core::FUnary(super::types::FUnOp::Sqrt, x)
+                        if matches!(x.as_ref(), Core::Conv(ConvOp::F32ToF64, _))
+                ) =>
+            {
+                let Core::FUnary(_, x) = inner.as_ref() else {
+                    unreachable!("matched above")
+                };
+                let Core::Conv(_, arg) = x.as_ref() else {
+                    unreachable!("matched above")
+                };
+                let v = self.emit_value(arg);
+                let f = self.as_f32(v);
+                let r = self.b.ins().sqrt(f);
+                Emitted::Value(self.f32_to_word(r))
+            }
+            Core::Conv(op, a) => {
+                let v = self.emit_value(a);
+                Emitted::Value(match op {
+                    ConvOp::F32ToF64 => {
+                        let f = self.as_f32(v);
+                        let d = self.b.ins().fpromote(types::F64, f);
+                        self.as_i(d)
+                    }
+                    ConvOp::F64ToF32 => {
+                        let d = self.as_f(v);
+                        let f = self.b.ins().fdemote(types::F32, d);
+                        self.f32_to_word(f)
+                    }
+                    ConvOp::IntToF32 => {
+                        let f = self.b.ins().fcvt_from_sint(types::F32, v);
+                        self.f32_to_word(f)
+                    }
+                })
+            }
+            Core::ArrayGetF32(a, i) => {
+                let base = self.emit_value(a);
+                let idx = self.emit_value(i);
+                let in_range = self.in_bounds(base, idx);
+                Emitted::Value(self.branch_to_slot(
+                    in_range,
+                    |s| {
+                        let addr = s.elem_addr_sized(base, idx, 4);
+                        s.b.ins().uload32(MemFlagsData::trusted(), addr, 0)
+                    },
+                    |s| {
+                        s.record_oob(base, idx, false);
+                        s.iconst(0)
+                    },
+                ))
+            }
+            Core::ArraySetF32(a, i, v) => {
+                let base = self.emit_value(a);
+                let idx = self.emit_value(i);
+                let val = self.emit_value(v);
+                let in_range = self.in_bounds(base, idx);
+                Emitted::Value(self.branch_to_slot(
+                    in_range,
+                    |s| {
+                        let addr = s.elem_addr_sized(base, idx, 4);
+                        s.b.ins().istore32(MemFlagsData::trusted(), val, addr, 0);
+                        val
+                    },
+                    |s| {
+                        s.record_oob(base, idx, true);
+                        val
+                    },
+                ))
             }
             Core::ArrayNew(n) => {
                 let n = self.emit_value(n);
@@ -992,6 +1071,10 @@ impl Emitter<'_, '_, '_> {
                             sig.params.push(AbiParam::new(types::F64));
                             call_args.push(self.as_f(v));
                         }
+                        Ty::Float32 => {
+                            sig.params.push(AbiParam::new(types::F32));
+                            call_args.push(self.as_f32(v));
+                        }
                         Ty::Bool => {
                             sig.params.push(AbiParam::new(types::I8).uext());
                             call_args.push(self.b.ins().ireduce(types::I8, v));
@@ -1004,6 +1087,7 @@ impl Emitter<'_, '_, '_> {
                 }
                 match h.ret() {
                     Ty::Float64 => sig.returns.push(AbiParam::new(types::F64)),
+                    Ty::Float32 => sig.returns.push(AbiParam::new(types::F32)),
                     Ty::Bool => sig.returns.push(AbiParam::new(types::I8).uext()),
                     _ => sig.returns.push(AbiParam::new(types::I64)),
                 }
@@ -1013,6 +1097,7 @@ impl Emitter<'_, '_, '_> {
                 let r = self.b.inst_results(call)[0];
                 Emitted::Value(match h.ret() {
                     Ty::Float64 => self.as_i(r),
+                    Ty::Float32 => self.f32_to_word(r),
                     Ty::Bool => self.b.ins().uextend(types::I64, r),
                     _ => r,
                 })
@@ -1383,6 +1468,18 @@ impl Emitter<'_, '_, '_> {
         self.b.ins().iadd(base, byte_off)
     }
 
+    /// Address of element `idx` of an `esize`-byte-element buffer: `base +
+    /// 8 + esize*idx` — [`Self::elem_addr`] for `esize == 8`, the packed
+    /// `(array float32)` layout (issue #425) for `esize == 4`.
+    fn elem_addr_sized(&mut self, base: Value, idx: Value, esize: i64) -> Value {
+        if esize == 8 {
+            return self.elem_addr(base, idx);
+        }
+        let byte_off = self.b.ins().imul_imm_s(idx, esize);
+        let off = self.b.ins().iadd_imm_s(byte_off, 8);
+        self.b.ins().iadd(base, off)
+    }
+
     /// Address of element `idx` in buffer `base`: `base + 8*(idx+1)`.
     fn elem_addr(&mut self, base: Value, idx: Value) -> Value {
         let off = self.b.ins().iadd_imm_s(idx, 1);
@@ -1542,6 +1639,34 @@ impl Emitter<'_, '_, '_> {
         let little = MemFlagsData::new().with_endianness(cranelift_codegen::ir::Endianness::Little);
         self.b.ins().bitcast(types::I64, little, f)
     }
+    /// A `float32` word (bits in the low half, issue #425) as an `F32`.
+    fn as_f32(&mut self, w: Value) -> Value {
+        let little = MemFlagsData::new().with_endianness(cranelift_codegen::ir::Endianness::Little);
+        let lo = self.b.ins().ireduce(types::I32, w);
+        self.b.ins().bitcast(types::F32, little, lo)
+    }
+    /// An `F32` as a `float32` word (upper half zero).
+    fn f32_to_word(&mut self, f: Value) -> Value {
+        let little = MemFlagsData::new().with_endianness(cranelift_codegen::ir::Endianness::Little);
+        let lo = self.b.ins().bitcast(types::I32, little, f);
+        self.b.ins().uextend(types::I64, lo)
+    }
+
+    fn float32_bin(&mut self, op: BinOp, x: Value, y: Value) -> Value {
+        let (xf, yf) = (self.as_f32(x), self.as_f32(y));
+        let rf = match op {
+            BinOp::Add => self.b.ins().fadd(xf, yf),
+            BinOp::Sub => self.b.ins().fsub(xf, yf),
+            BinOp::Mul => self.b.ins().fmul(xf, yf),
+            BinOp::Div => self.b.ins().fdiv(xf, yf),
+            // unreachable: float mod/remainder is rejected
+            BinOp::Mod | BinOp::Rem => self.b.ins().fdiv(xf, yf),
+            BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor | BinOp::Shl | BinOp::AShr => {
+                unreachable!("bitwise/shift ops are int64-only")
+            }
+        };
+        self.f32_to_word(rf)
+    }
 
     fn float_bin(&mut self, op: BinOp, x: Value, y: Value) -> Value {
         let (xf, yf) = (self.as_f(x), self.as_f(y));
@@ -1607,6 +1732,12 @@ impl Emitter<'_, '_, '_> {
                 (ArrOp::Fma, NumKind::F) => ins.fma(x[0], x[1], x[2]),
                 (ArrOp::Neg, NumKind::I) => ins.ineg(x[0]),
                 (ArrOp::Neg, NumKind::F) => ins.fneg(x[0]),
+                // float32 (issue #425): the same IEEE ops on `F32` lanes;
+                // `fma` is fused in `f32` (one rounding, as `f32::mul_add`).
+                (ArrOp::Div, NumKind::F32) => ins.fdiv(x[0], x[1]),
+                (ArrOp::Scale, NumKind::F32) => ins.fmul(x[0], x[1]),
+                (ArrOp::Fma, NumKind::F32) => ins.fma(x[0], x[1], x[2]),
+                (ArrOp::Neg, NumKind::F32) => ins.fneg(x[0]),
             }
         })
     }
@@ -1638,11 +1769,15 @@ impl Emitter<'_, '_, '_> {
         scalar: Option<Value>,
         lane: impl Fn(&mut Self, &[Value]) -> Value,
     ) -> Value {
+        if let NumKind::F32 = kind {
+            return self.emit_elementwise_f32(base_out, arrays, scalar, lane);
+        }
         let trusted = MemFlagsData::trusted();
         let unaligned = MemFlagsData::new().with_notrap();
         let (sty, vty) = match kind {
             NumKind::I => (types::I64, types::I64X2),
             NumKind::F => (types::F64, types::F64X2),
+            NumKind::F32 => unreachable!("handled above"),
         };
 
         let mut min_len = self.b.ins().load(types::I64, trusted, base_out, 0);
@@ -1661,6 +1796,7 @@ impl Emitter<'_, '_, '_> {
             let sv = match kind {
                 NumKind::I => w,
                 NumKind::F => self.as_f(w),
+                NumKind::F32 => unreachable!("handled above"),
             };
             (sv, self.b.ins().splat(vty, sv))
         });
@@ -1727,6 +1863,98 @@ impl Emitter<'_, '_, '_> {
         base_out
     }
 
+    /// [`Self::emit_elementwise`] for packed `(array float32)` operands
+    /// (issue #425): a 4-lane `F32X4` loop (element `i` at `base + 8 +
+    /// 4*i`, so lanes `i..i+4` are 16 contiguous bytes — twice the
+    /// elements per vector of the float64 loop), then a scalar `F32` tail
+    /// loop for the last `min_len mod 4` elements. Each element is computed
+    /// independently with the same IEEE `f32` operation, so the result is
+    /// bit-identical to the scalar reference `runtime.rs::array_op`/
+    /// `array_map2`. Unaligned, `notrap` vector accesses as in the float64
+    /// loop (the header makes the data only 8-byte aligned).
+    fn emit_elementwise_f32(
+        &mut self,
+        base_out: Value,
+        arrays: &[Value],
+        scalar: Option<Value>,
+        lane: impl Fn(&mut Self, &[Value]) -> Value,
+    ) -> Value {
+        let trusted = MemFlagsData::trusted();
+        let unaligned = MemFlagsData::new().with_notrap();
+        let (sty, vty) = (types::F32, types::F32X4);
+
+        let mut min_len = self.b.ins().load(types::I64, trusted, base_out, 0);
+        for &base in arrays {
+            let len = self.b.ins().load(types::I64, trusted, base, 0);
+            min_len = self.b.ins().smin(min_len, len);
+        }
+        let vec_end = self.b.ins().band_imm_s(min_len, -4i64);
+        let scalar = scalar.map(|w| {
+            let sv = self.as_f32(w);
+            (sv, self.b.ins().splat(vty, sv))
+        });
+
+        // --- vectorized loop: i = 0, 4, 8, ... while i < vec_end ---------
+        let zero = self.iconst(0);
+        let loop_b = self.b.create_block();
+        self.b.append_block_param(loop_b, types::I64);
+        self.b.ins().jump(loop_b, &[BlockArg::from(zero)]);
+        self.b.switch_to_block(loop_b);
+        let i = self.b.block_params(loop_b)[0];
+        let cont = self.b.ins().icmp(IntCC::SignedLessThan, i, vec_end);
+        let body_b = self.b.create_block();
+        let after_vec_b = self.b.create_block();
+        self.b.ins().brif(cont, body_b, &[], after_vec_b, &[]);
+
+        self.b.switch_to_block(body_b);
+        self.b.seal_block(body_b);
+        let mut xs = vec![];
+        for &base in arrays {
+            let addr = self.elem_addr_sized(base, i, 4);
+            xs.push(self.b.ins().load(vty, unaligned, addr, 0));
+        }
+        xs.extend(scalar.map(|(_, v)| v));
+        let vr = lane(self, &xs);
+        let addr_out = self.elem_addr_sized(base_out, i, 4);
+        self.b.ins().store(unaligned, vr, addr_out, 0);
+        let next_i = self.b.ins().iadd_imm_s(i, 4);
+        self.b.ins().jump(loop_b, &[BlockArg::from(next_i)]);
+        self.b.seal_block(loop_b);
+
+        self.b.switch_to_block(after_vec_b);
+        self.b.seal_block(after_vec_b);
+
+        // --- scalar tail loop: j = vec_end .. min_len --------------------
+        let tail_b = self.b.create_block();
+        self.b.append_block_param(tail_b, types::I64);
+        self.b.ins().jump(tail_b, &[BlockArg::from(vec_end)]);
+        self.b.switch_to_block(tail_b);
+        let j = self.b.block_params(tail_b)[0];
+        let more = self.b.ins().icmp(IntCC::SignedLessThan, j, min_len);
+        let tbody_b = self.b.create_block();
+        let done_b = self.b.create_block();
+        self.b.ins().brif(more, tbody_b, &[], done_b, &[]);
+
+        self.b.switch_to_block(tbody_b);
+        self.b.seal_block(tbody_b);
+        let mut xs = vec![];
+        for &base in arrays {
+            let addr = self.elem_addr_sized(base, j, 4);
+            xs.push(self.b.ins().load(sty, trusted, addr, 0));
+        }
+        xs.extend(scalar.map(|(s, _)| s));
+        let sr = lane(self, &xs);
+        let addr_out = self.elem_addr_sized(base_out, j, 4);
+        self.b.ins().store(trusted, sr, addr_out, 0);
+        let j2 = self.b.ins().iadd_imm_s(j, 1);
+        self.b.ins().jump(tail_b, &[BlockArg::from(j2)]);
+        self.b.seal_block(tail_b);
+
+        self.b.switch_to_block(done_b);
+        self.b.seal_block(done_b);
+        base_out
+    }
+
     /// `x OP y` for [`Core::ArrayMap2`], on 2-lane vector operands
     /// (`I64X2`/`F64X2`) or scalar `I64`/`F64` ones (the odd-length tail) —
     /// wrapping for int64 (plain `iadd`/`isub`/`imul` are already
@@ -1743,6 +1971,9 @@ impl Emitter<'_, '_, '_> {
             (NumKind::F, BinOp::Add) => self.b.ins().fadd(x, y),
             (NumKind::F, BinOp::Sub) => self.b.ins().fsub(x, y),
             (NumKind::F, BinOp::Mul) => self.b.ins().fmul(x, y),
+            (NumKind::F32, BinOp::Add) => self.b.ins().fadd(x, y),
+            (NumKind::F32, BinOp::Sub) => self.b.ins().fsub(x, y),
+            (NumKind::F32, BinOp::Mul) => self.b.ins().fmul(x, y),
             _ => unreachable!("ArrayMap2 only ever carries Add/Sub/Mul"),
         }
     }
@@ -1760,12 +1991,24 @@ impl Emitter<'_, '_, '_> {
     /// language leaves addition order unspecified (Fortran `SUM`), and this
     /// shape happens to match the interpreter tiers bit-for-bit. Dot uses a
     /// separate multiply then add (no FMA). Returns the result as I64 bits.
+    ///
+    /// float32 (issue #425): the same four accumulators as `F32X4` — 16
+    /// strided lanes over packed 4-byte elements, stepping 16 — combined
+    /// as `(acc0+acc1)+(acc2+acc3)` then `(t0+t2)+(t1+t3)`, the shape of
+    /// [`crate::f32_reduce_by`]; every partial sum is an `f32`.
     fn emit_array_reduce(&mut self, kind: NumKind, base_a: Value, base_b: Option<Value>) -> Value {
         let trusted = MemFlagsData::trusted();
         let unaligned = MemFlagsData::new().with_notrap();
         let (sty, vty) = match kind {
             NumKind::I => (types::I64, types::I64X2),
             NumKind::F => (types::F64, types::F64X2),
+            NumKind::F32 => (types::F32, types::F32X4),
+        };
+        // Element size in bytes and elements per vector iteration (four
+        // 16-byte accumulators).
+        let (esize, step) = match kind {
+            NumKind::F32 => (4i64, 16i64),
+            _ => (8, 8),
         };
 
         let len_a = self.b.ins().load(types::I64, trusted, base_a, 0);
@@ -1776,13 +2019,14 @@ impl Emitter<'_, '_, '_> {
             }
             None => len_a,
         };
-        // Largest multiple of 8 <= n (n <= 0 gives <= 0: loop skipped).
-        let vec_end = self.b.ins().band_imm_s(n, -8i64);
+        // Largest multiple of `step` <= n (n <= 0 gives <= 0: loop skipped).
+        let vec_end = self.b.ins().band_imm_s(n, -step);
 
         let zero = self.iconst(0);
         let szero = match kind {
             NumKind::I => zero,
             NumKind::F => self.b.ins().f64const(0.0),
+            NumKind::F32 => self.b.ins().f32const(0.0),
         };
         let zero_vec = self.b.ins().splat(vty, szero);
 
@@ -1807,8 +2051,8 @@ impl Emitter<'_, '_, '_> {
 
         self.b.switch_to_block(body_b);
         self.b.seal_block(body_b);
-        let addr_a = self.elem_addr(base_a, i);
-        let addr_b = base_b.map(|bb| self.elem_addr(bb, i));
+        let addr_a = self.elem_addr_sized(base_a, i, esize);
+        let addr_b = base_b.map(|bb| self.elem_addr_sized(bb, i, esize));
         let mut next = vec![];
         for (k, acc) in accs.iter().enumerate() {
             let off = 16 * k as i32;
@@ -1818,17 +2062,17 @@ impl Emitter<'_, '_, '_> {
                     let vb = self.b.ins().load(vty, unaligned, ab, off);
                     match kind {
                         NumKind::I => self.b.ins().imul(va, vb),
-                        NumKind::F => self.b.ins().fmul(va, vb),
+                        NumKind::F | NumKind::F32 => self.b.ins().fmul(va, vb),
                     }
                 }
                 None => va,
             };
             next.push(match kind {
                 NumKind::I => self.b.ins().iadd(*acc, term),
-                NumKind::F => self.b.ins().fadd(*acc, term),
+                NumKind::F | NumKind::F32 => self.b.ins().fadd(*acc, term),
             });
         }
-        let next_i = self.b.ins().iadd_imm_s(i, 8);
+        let next_i = self.b.ins().iadd_imm_s(i, step);
         let mut back = vec![BlockArg::from(next_i)];
         back.extend(next.into_iter().map(BlockArg::from));
         self.b.ins().jump(loop_b, &back);
@@ -1838,14 +2082,21 @@ impl Emitter<'_, '_, '_> {
         self.b.seal_block(after_vec_b);
         let add = |s: &mut Self, x: Value, y: Value| match kind {
             NumKind::I => s.b.ins().iadd(x, y),
-            NumKind::F => s.b.ins().fadd(x, y),
+            NumKind::F | NumKind::F32 => s.b.ins().fadd(x, y),
         };
         let p01 = add(self, accs[0], accs[1]);
         let p23 = add(self, accs[2], accs[3]);
         let pv = add(self, p01, p23);
-        let lane0 = self.b.ins().extractlane(pv, 0u8);
-        let lane1 = self.b.ins().extractlane(pv, 1u8);
-        let vec_sum = add(self, lane0, lane1);
+        let vec_sum = if let NumKind::F32 = kind {
+            let t: Vec<Value> = (0..4u8).map(|m| self.b.ins().extractlane(pv, m)).collect();
+            let t02 = add(self, t[0], t[2]);
+            let t13 = add(self, t[1], t[3]);
+            add(self, t02, t13)
+        } else {
+            let lane0 = self.b.ins().extractlane(pv, 0u8);
+            let lane1 = self.b.ins().extractlane(pv, 1u8);
+            add(self, lane0, lane1)
+        };
 
         // --- scalar tail loop: j = vec_end .. n, in order ----------------
         let tail_b = self.b.create_block();
@@ -1864,15 +2115,15 @@ impl Emitter<'_, '_, '_> {
 
         self.b.switch_to_block(tbody_b);
         self.b.seal_block(tbody_b);
-        let sa_addr = self.elem_addr(base_a, j);
+        let sa_addr = self.elem_addr_sized(base_a, j, esize);
         let sa = self.b.ins().load(sty, trusted, sa_addr, 0);
         let term = match base_b {
             Some(bb) => {
-                let sb_addr = self.elem_addr(bb, j);
+                let sb_addr = self.elem_addr_sized(bb, j, esize);
                 let sb = self.b.ins().load(sty, trusted, sb_addr, 0);
                 match kind {
                     NumKind::I => self.b.ins().imul(sa, sb),
-                    NumKind::F => self.b.ins().fmul(sa, sb),
+                    NumKind::F | NumKind::F32 => self.b.ins().fmul(sa, sb),
                 }
             }
             None => sa,
@@ -1889,6 +2140,7 @@ impl Emitter<'_, '_, '_> {
         match kind {
             NumKind::I => run,
             NumKind::F => self.as_i(run),
+            NumKind::F32 => self.f32_to_word(run),
         }
     }
 

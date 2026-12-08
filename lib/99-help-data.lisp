@@ -331,6 +331,28 @@
                        ((floatp 42) nil)))
     (cons 'SEE-ALSO '(fixp numberp))))
 
+(register-doc 'float32p
+  (list
+    (cons 'NAME 'float32p)
+    (cons 'TYPE 'function)
+    (cons 'SYNTAX "(float32p x)")
+    (cons 'CATEGORY 'predicates)
+    (cons 'DESCRIPTION "Returns T if x is a single-precision (float32) number, written 1.5f0. floatp is also true of a float32.")
+    (cons 'EXAMPLES '(((float32p 1.5f0) t)
+                       ((float32p 1.5) nil)))
+    (cons 'SEE-ALSO '(floatp float32))))
+
+(register-doc 'float32
+  (list
+    (cons 'NAME 'float32)
+    (cons 'TYPE 'function)
+    (cons 'SYNTAX "(float32 x)")
+    (cons 'CATEGORY 'arithmetic)
+    (cons 'DESCRIPTION "Converts a number to the nearest float32. Arithmetic on float32 values rounds every step to single precision; mixing with a float64 widens to float64, and an integer with a float32 gives a float32.")
+    (cons 'EXAMPLES '(((float32 0.1) 0.1f0)
+                       ((+ 0.1f0 0.2f0) 0.3f0)))
+    (cons 'SEE-ALSO '(float float32p))))
+
 (register-doc 'stringp
   (list
     (cons 'NAME 'stringp)

@@ -2253,7 +2253,7 @@ fn boxed_if_branches_without_operators_still_compile() {
 
 /// Structural pin for the doc comment on `verify_core`: `Core::Cmp`/
 /// `Core::Bin` carry a `NumKind`, not a `Ty`, and `NumKind` is exhaustively
-/// `{I, F}` — there is no boxed-flavored variant, so a boxed operand cannot
+/// `{I, F, F32}` — there is no boxed-flavored variant, so a boxed operand cannot
 /// reach a `Cmp`/`Bin` node at all; the elaborator's refusal above is the
 /// only enforcement point because it is the only place `Ty` information
 /// exists. This match has no wildcard arm: if `NumKind` ever grew a variant
@@ -2266,10 +2266,12 @@ fn num_kind_has_no_boxed_variant() {
         match k {
             NumKind::I => "int64",
             NumKind::F => "float64",
+            NumKind::F32 => "float32",
         }
     }
     assert_eq!(describe(NumKind::I), "int64");
     assert_eq!(describe(NumKind::F), "float64");
+    assert_eq!(describe(NumKind::F32), "float32");
 }
 
 // --- boxed: phase 3b/3c — the intrinsics (equal/hash-code/general-array) ---

@@ -268,6 +268,7 @@ pub(super) fn describe_kind(val: &LispVal) -> &'static str {
         LispVal::Native(_) => "a host-native function",
         LispVal::Number(_) => "bound to an integer",
         LispVal::Float(_) => "bound to a float",
+        LispVal::Float32(_) => "bound to a float32",
         LispVal::Char(_) => "bound to a character",
         LispVal::String(_) => "bound to a string",
         LispVal::Symbol(_) => "bound to a symbol",
@@ -322,6 +323,7 @@ pub(super) fn push_value_detail(out: &mut String, val: &LispVal) {
         // Self-representing scalars/aggregates: show the value itself.
         LispVal::Number(_)
         | LispVal::Float(_)
+        | LispVal::Float32(_)
         | LispVal::Char(_)
         | LispVal::String(_)
         | LispVal::Symbol(_)

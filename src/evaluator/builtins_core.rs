@@ -115,6 +115,50 @@ pub(super) fn apply_apply(
     }
 }
 
+/// `+ - * /` when some operand is a `float32` and none is a `float64`
+/// (issue #425): the float64 arm of [`apply_math_op`] with `f32` in place of
+/// `f64`, so the operation order — and therefore every rounding — is the
+/// same shape, each step rounding to `f32`. An integer operand converts with
+/// `i64 as f32` (one rounding, ties to even), exactly as the typed tiers'
+/// `IntToF32` does.
+#[inline(never)]
+fn apply_math_op_f32(op: &BuiltinFunc, args: &[LispVal]) -> Result<LispVal, LispError> {
+    let floats = args
+        .iter()
+        .map(|arg| match arg {
+            LispVal::Number(n) => Ok(*n as f32),
+            LispVal::Char(b) => Ok(*b as f32),
+            LispVal::Float32(f) => Ok(*f),
+            other => Err(LispError::Generic(format!(
+                "Math functions only accept numbers, got {}",
+                err_val(other)
+            ))),
+        })
+        .collect::<Result<Vec<f32>, LispError>>()?;
+    match op {
+        BuiltinFunc::Plus => Ok(LispVal::Float32(floats.iter().sum())),
+        BuiltinFunc::Minus => match floats.len() {
+            0 => Err(LispError::Generic(
+                "- requires at least one argument".to_string(),
+            )),
+            1 => Ok(LispVal::Float32(-floats[0])),
+            _ => Ok(LispVal::Float32(
+                floats[0] - floats[1..].iter().sum::<f32>(),
+            )),
+        },
+        BuiltinFunc::Multiply => Ok(LispVal::Float32(floats.iter().product())),
+        BuiltinFunc::Divide => {
+            if floats.len() != 2 {
+                return Err(LispError::Generic(
+                    "/ requires exactly two arguments".to_string(),
+                ));
+            }
+            Ok(LispVal::Float32(floats[0] / floats[1]))
+        }
+        _ => Err(LispError::Generic("Not a math operation".to_string())),
+    }
+}
+
 pub(super) fn is_truthy(val: &LispVal) -> bool {
     !matches!(val, LispVal::Nil)
 }
@@ -125,8 +169,14 @@ pub(super) fn apply_math_op(
     args: &[LispVal],
     env: &Shared<Environment>,
 ) -> Result<LispVal, LispError> {
-    // If any argument is a float, promote all to float arithmetic
+    // If any argument is a float64, promote all to float64 arithmetic (a
+    // float32 widens exactly). Otherwise, if any is a float32, the whole
+    // operation is float32 (issue #425): integers round to `f32` and every
+    // step rounds to `f32` — see `apply_math_op_f32`.
     let has_float = args.iter().any(|a| matches!(a, LispVal::Float(_)));
+    if !has_float && args.iter().any(|a| matches!(a, LispVal::Float32(_))) {
+        return apply_math_op_f32(op, args);
+    }
     if has_float {
         let floats: Result<Vec<f64>, LispError> = args
             .iter()
@@ -134,6 +184,7 @@ pub(super) fn apply_math_op(
                 LispVal::Number(n) => Ok(*n as f64),
                 LispVal::Char(b) => Ok(*b as f64),
                 LispVal::Float(f) => Ok(*f),
+                LispVal::Float32(f) => Ok(f64::from(*f)),
                 other => Err(LispError::Generic(format!(
                     "Math functions only accept numbers, got {}",
                     err_val(other)
@@ -368,12 +419,14 @@ pub(super) fn apply_string_op(op: &BuiltinFunc, args: &[LispVal]) -> Result<Lisp
     }
 }
 
-/// Coerce a numeric `LispVal` (Number or Float) to `f64`.
+/// Coerce a numeric `LispVal` (Number, Float or Float32) to `f64`; a
+/// `float32` widens exactly.
 pub(super) fn as_f64(v: &LispVal, ctx: &str) -> Result<f64, LispError> {
     match v {
         LispVal::Number(n) => Ok(*n as f64),
         LispVal::Char(b) => Ok(*b as f64),
         LispVal::Float(f) => Ok(*f),
+        LispVal::Float32(f) => Ok(f64::from(*f)),
         other => Err(LispError::Generic(format!(
             "{}: expected a number, got {}",
             ctx.to_uppercase(),
@@ -421,6 +474,13 @@ pub(super) fn cmp_numeric(
         LispVal::Char(c) => Some(*c as i64),
         _ => None,
     };
+    // A float32 compares as its exact float64 widening (issue #425).
+    let widen = |v: &LispVal| match v {
+        LispVal::Float32(f) => Some(LispVal::Float(f64::from(*f))),
+        _ => None,
+    };
+    let (wa, wb) = (widen(a), widen(b));
+    let (a, b) = (wa.as_ref().unwrap_or(a), wb.as_ref().unwrap_or(b));
     Ok(match (a, b) {
         (LispVal::Float(x), LispVal::Float(y)) => x.partial_cmp(y),
         (LispVal::Float(x), _) => match int(b) {
@@ -451,6 +511,40 @@ pub(super) fn apply_math_lib(
     args: &[LispVal],
     env: &Shared<Environment>,
 ) -> Result<LispVal, LispError> {
+    // float32 in, float32 out (issue #425): a float-valued intrinsic on a
+    // float32 argument computes in float64 on the exact widening and rounds
+    // the result once to `f32` (for `sqrt` that is exactly the IEEE `f32`
+    // square root; the transcendentals get a faithfully rounded `f32`).
+    // Every typed tier lowers these the same way. Two-argument `log` is
+    // float32 only when no operand is a float64.
+    let f32_args = args.iter().any(|a| matches!(a, LispVal::Float32(_)))
+        && !args.iter().any(|a| matches!(a, LispVal::Float(_)));
+    if f32_args
+        && matches!(
+            op,
+            BuiltinFunc::Sqrt
+                | BuiltinFunc::Sin
+                | BuiltinFunc::Cos
+                | BuiltinFunc::Tan
+                | BuiltinFunc::Exp
+                | BuiltinFunc::Log
+        )
+    {
+        let wide = apply_math_lib_f64(op, args, env)?;
+        return match wide {
+            LispVal::Float(f) => Ok(LispVal::Float32(f as f32)),
+            other => Ok(other),
+        };
+    }
+    apply_math_lib_f64(op, args, env)
+}
+
+#[inline(never)]
+fn apply_math_lib_f64(
+    op: &BuiltinFunc,
+    args: &[LispVal],
+    env: &Shared<Environment>,
+) -> Result<LispVal, LispError> {
     // gcd/lcm are variadic in spirit but we keep them binary here; the rest are unary.
     let want = |n: usize, name: &str| -> Result<(), LispError> {
         if args.len() != n {
@@ -471,6 +565,22 @@ pub(super) fn apply_math_lib(
             // both, so this is just "reinterpret the number as float64".
             want(1, "float")?;
             Ok(LispVal::Float(as_f64(&args[0], "float")?))
+        }
+        BuiltinFunc::Float32 => {
+            // Round to the nearest `f32`, ties to even: `f64 as f32` for a
+            // float64, and a single `i64 as f32` rounding for an integer
+            // (not via f64, which could round twice).
+            want(1, "float32")?;
+            match &args[0] {
+                LispVal::Float32(f) => Ok(LispVal::Float32(*f)),
+                LispVal::Float(f) => Ok(LispVal::Float32(*f as f32)),
+                LispVal::Number(n) => Ok(LispVal::Float32(*n as f32)),
+                LispVal::Char(b) => Ok(LispVal::Float32(*b as f32)),
+                other => Err(LispError::Generic(format!(
+                    "FLOAT32: expected a number, got {}",
+                    err_val(other)
+                ))),
+            }
         }
         BuiltinFunc::Sin => {
             want(1, "sin")?;
@@ -606,6 +716,9 @@ pub(super) fn apply_math_lib(
             match &args[0] {
                 LispVal::Number(n) => Ok(LispVal::Number(n.signum())),
                 LispVal::Float(f) => Ok(LispVal::Float(if *f == 0.0 { 0.0 } else { f.signum() })),
+                LispVal::Float32(f) => {
+                    Ok(LispVal::Float32(if *f == 0.0 { 0.0 } else { f.signum() }))
+                }
                 _ => Err(LispError::Generic(format!(
                     "SIGNUM: expected a number, got {}",
                     err_val(&args[0])
@@ -865,6 +978,8 @@ pub(super) fn apply_string_lib(op: &BuiltinFunc, args: &[LispVal]) -> Result<Lis
                 Ok(LispVal::Number(n))
             } else if let Ok(f) = t.parse::<f64>() {
                 Ok(LispVal::Float(f))
+            } else if let Some(f) = parse_float32_token(t) {
+                Ok(LispVal::Float32(f))
             } else {
                 Ok(LispVal::Nil)
             }
@@ -874,6 +989,8 @@ pub(super) fn apply_string_lib(op: &BuiltinFunc, args: &[LispVal]) -> Result<Lis
             match args.first() {
                 Some(LispVal::Number(n)) => Ok(LispVal::String(n.to_string())),
                 Some(LispVal::Float(f)) => Ok(LispVal::String(f.to_string())),
+                // The readable `1.5f0` form, which `string->number` reads back.
+                Some(v @ LispVal::Float32(_)) => Ok(LispVal::String(crate::printer::print(v))),
                 _ => Err(LispError::Generic(format!(
                     "NUMBER->STRING: expected a number, got {}",
                     err_val(&args[0])
@@ -1261,6 +1378,24 @@ pub(super) fn apply_numeric_primitives(
                     Ok(LispVal::Float((*base as f64).powf(*exp)))
                 }
                 (LispVal::Float(base), LispVal::Float(exp)) => Ok(LispVal::Float(base.powf(*exp))),
+                // float32 (issue #425): computed in float64 on the exact
+                // widening, rounded once to `f32`, unless a float64 operand
+                // makes the whole operation float64.
+                (LispVal::Float32(base), LispVal::Number(exp)) => Ok(LispVal::Float32(
+                    crate::jit::float_powi(f64::from(*base), *exp) as f32,
+                )),
+                (LispVal::Float32(base), LispVal::Float32(exp)) => Ok(LispVal::Float32(
+                    f64::from(*base).powf(f64::from(*exp)) as f32,
+                )),
+                (LispVal::Number(base), LispVal::Float32(exp)) => {
+                    Ok(LispVal::Float32((*base as f64).powf(f64::from(*exp)) as f32))
+                }
+                (LispVal::Float32(base), LispVal::Float(exp)) => {
+                    Ok(LispVal::Float(f64::from(*base).powf(*exp)))
+                }
+                (LispVal::Float(base), LispVal::Float32(exp)) => {
+                    Ok(LispVal::Float(base.powf(f64::from(*exp))))
+                }
                 _ => Err(LispError::Generic(format!(
                     "EXPT: expected numbers, got {} and {}",
                     err_val(&args[0]),
@@ -1365,7 +1500,8 @@ pub(super) fn apply_logical_op(
                     // (like Common Lisp `=`): no epsilon fuzz, so distinct
                     // floats never compare equal.
                     match (&args[0], &args[1]) {
-                        (LispVal::Float(_), _) | (_, LispVal::Float(_)) => {
+                        (LispVal::Float(_) | LispVal::Float32(_), _)
+                        | (_, LispVal::Float(_) | LispVal::Float32(_)) => {
                             let eq = cmp_numeric(&args[0], &args[1], "=")?
                                 == Some(std::cmp::Ordering::Equal);
                             Ok(if eq {
@@ -1838,6 +1974,7 @@ pub(super) fn apply_shell(
             LispVal::Symbol(s) => parts.push(s.borrow().name.clone()),
             LispVal::Number(n) => parts.push(n.to_string()),
             LispVal::Float(f) => parts.push(f.to_string()),
+            LispVal::Float32(f) => parts.push(f.to_string()),
             other => {
                 return Err(LispError::Generic(format!(
                     "SHELL: arguments must be strings, symbols, or numbers, got {}",
@@ -1871,4 +2008,17 @@ pub(super) fn apply_shell(
             }),
         }),
     })
+}
+
+/// `1.5f0`-style float32 token (the reader's syntax), for `string->number`.
+fn parse_float32_token(t: &str) -> Option<f32> {
+    let (mantissa, exp) = t.split_once(['f', 'F'])?;
+    let digits = mantissa.strip_prefix('-').unwrap_or(mantissa);
+    let (int, frac) = digits.split_once('.').unwrap_or((digits, "0"));
+    let exp_digits = exp.strip_prefix(['+', '-']).unwrap_or(exp);
+    let all_digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    if !(all_digits(int) && all_digits(frac) && all_digits(exp_digits)) {
+        return None;
+    }
+    format!("{mantissa}e{exp}").parse::<f32>().ok()
 }

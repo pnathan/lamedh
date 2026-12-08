@@ -58,6 +58,7 @@ pub(super) fn apply(
             BuiltinFunc::Sort => apply_sort(args, env),
             BuiltinFunc::Sqrt
             | BuiltinFunc::Float
+            | BuiltinFunc::Float32
             | BuiltinFunc::Sin
             | BuiltinFunc::Cos
             | BuiltinFunc::Tan
@@ -372,7 +373,7 @@ pub(super) fn apply(
                     ));
                 }
                 match &args[0] {
-                    LispVal::Number(_) | LispVal::Float(_) => {
+                    LispVal::Number(_) | LispVal::Float(_) | LispVal::Float32(_) => {
                         Ok(LispVal::Symbol(env.intern_symbol("T")))
                     }
                     _ => Ok(LispVal::Nil),
@@ -468,8 +469,22 @@ pub(super) fn apply(
                         "floatp requires exactly one argument".to_string(),
                     ));
                 }
+                // Any binary float, either width (issue #425), as in CL.
                 match &args[0] {
-                    LispVal::Float(_) => Ok(LispVal::Symbol(env.intern_symbol("T"))),
+                    LispVal::Float(_) | LispVal::Float32(_) => {
+                        Ok(LispVal::Symbol(env.intern_symbol("T")))
+                    }
+                    _ => Ok(LispVal::Nil),
+                }
+            }
+            BuiltinFunc::Float32p => {
+                if args.len() != 1 {
+                    return Err(LispError::Generic(
+                        "float32p requires exactly one argument".to_string(),
+                    ));
+                }
+                match &args[0] {
+                    LispVal::Float32(_) => Ok(LispVal::Symbol(env.intern_symbol("T"))),
                     _ => Ok(LispVal::Nil),
                 }
             }
@@ -704,6 +719,7 @@ pub(super) fn apply(
                 }
                 let f1 = match &args[0] {
                     LispVal::Float(f) => *f,
+                    LispVal::Float32(f) => f64::from(*f),
                     LispVal::Number(n) => *n as f64,
                     _ => {
                         return Err(LispError::Generic(format!(
@@ -714,6 +730,7 @@ pub(super) fn apply(
                 };
                 let f2 = match &args[1] {
                     LispVal::Float(f) => *f,
+                    LispVal::Float32(f) => f64::from(*f),
                     LispVal::Number(n) => *n as f64,
                     _ => {
                         return Err(LispError::Generic(format!(
@@ -738,6 +755,7 @@ pub(super) fn apply(
                 }
                 let f1 = match &args[0] {
                     LispVal::Float(f) => *f,
+                    LispVal::Float32(f) => f64::from(*f),
                     LispVal::Number(n) => *n as f64,
                     _ => {
                         return Err(LispError::Generic(format!(
@@ -748,6 +766,7 @@ pub(super) fn apply(
                 };
                 let f2 = match &args[1] {
                     LispVal::Float(f) => *f,
+                    LispVal::Float32(f) => f64::from(*f),
                     LispVal::Number(n) => *n as f64,
                     _ => {
                         return Err(LispError::Generic(format!(
@@ -771,6 +790,7 @@ pub(super) fn apply(
                 }
                 let f1 = match &args[0] {
                     LispVal::Float(f) => *f,
+                    LispVal::Float32(f) => f64::from(*f),
                     LispVal::Number(n) => *n as f64,
                     _ => {
                         return Err(LispError::Generic(format!(
@@ -781,6 +801,7 @@ pub(super) fn apply(
                 };
                 let f2 = match &args[1] {
                     LispVal::Float(f) => *f,
+                    LispVal::Float32(f) => f64::from(*f),
                     LispVal::Number(n) => *n as f64,
                     _ => {
                         return Err(LispError::Generic(format!(
@@ -1854,9 +1875,10 @@ pub(super) fn apply(
                     LispVal::Symbol(s) => match s.borrow().name.as_str() {
                         "INT64" => ElemTy::Int64,
                         "FLOAT64" => ElemTy::Float64,
+                        "FLOAT32" => ElemTy::Float32,
                         other => {
                             return Err(LispError::Generic(format!(
-                                "TYPED-ARRAY: unknown element type '{other}, expected 'int64 or 'float64"
+                                "TYPED-ARRAY: unknown element type '{other}, expected 'int64, 'float64 or 'float32"
                             )));
                         }
                     },
@@ -1889,19 +1911,16 @@ pub(super) fn apply(
                         "{name}: takes exactly three arguments (out a b)"
                     )));
                 }
-                let (out, a, b) = match (&args[0], &args[1], &args[2]) {
-                    (LispVal::Array(o), LispVal::Array(a), LispVal::Array(b)) => (o, a, b),
-                    _ => {
-                        return Err(LispError::Generic(format!(
-                            "{name}: all three arguments must be arrays"
-                        )));
-                    }
+                let (Some(out), Some(a), Some(b)) = (
+                    ElemArray::of(&args[0]),
+                    ElemArray::of(&args[1]),
+                    ElemArray::of(&args[2]),
+                ) else {
+                    return Err(LispError::Generic(format!(
+                        "{name}: all three arguments must be arrays"
+                    )));
                 };
-                let min_len = out
-                    .borrow()
-                    .len()
-                    .min(a.borrow().len())
-                    .min(b.borrow().len());
+                let min_len = out.len().min(a.len()).min(b.len());
                 for i in 0..min_len {
                     // Short-lived borrows, one statement each: `out` may
                     // alias `a` and/or `b` (e.g. `(array-add! v v w)`), and
@@ -1909,8 +1928,8 @@ pub(super) fn apply(
                     // reading both operands before writing `out[i]` is
                     // sufficient — no need to hold any borrow across the
                     // whole loop.
-                    let x = a.borrow()[i].clone();
-                    let y = b.borrow()[i].clone();
+                    let x = a.get(i);
+                    let y = b.get(i);
                     let r = match (&x, &y) {
                         (LispVal::Number(xi), LispVal::Number(yi)) => {
                             let ri = match builtin {
@@ -1928,6 +1947,14 @@ pub(super) fn apply(
                             };
                             LispVal::Float(rf)
                         }
+                        (LispVal::Float32(xf), LispVal::Float32(yf)) => {
+                            let rf = match builtin {
+                                BuiltinFunc::ArrayAddBang => xf + yf,
+                                BuiltinFunc::ArraySubBang => xf - yf,
+                                _ => xf * yf,
+                            };
+                            LispVal::Float32(rf)
+                        }
                         _ => {
                             return Err(LispError::Generic(format!(
                                 "{name}: elements at index {i} are not the same numeric type ({} vs {})",
@@ -1936,7 +1963,7 @@ pub(super) fn apply(
                             )));
                         }
                     };
-                    out.borrow_mut()[i] = r;
+                    out.set(i, r, name)?;
                 }
                 Ok(args[0].clone())
             }
@@ -1950,12 +1977,15 @@ pub(super) fn apply(
             // JIT's tiers use, so they happen to agree bit-for-bit; that is
             // an implementation property, not a guarantee. Dot rounds each
             // product (no FMA) and reduces the products the same way.
+            // float32 operands (issue #425) reduce in `f32` with
+            // `crate::f32_reduce_by` unless a float64 is involved.
             // The rest of the elementwise family (#394): tree-walker
             // reference for `Core::ArrayOp` (`runtime.rs::array_op`), which
             // every typed tier calls. Same contract as above: out-param,
             // `min(len)` of the array operands, int64 wraps. `array-div!` is
-            // float64-only (int64 division would need a divide-by-zero
-            // story); `array-fma!` on floats is fused (`mul_add`).
+            // float-only (int64 division would need a divide-by-zero
+            // story); `array-fma!` on floats is fused (`mul_add`, one
+            // rounding in the operands' own precision).
             BuiltinFunc::ArrayDivBang
             | BuiltinFunc::ArrayScaleBang
             | BuiltinFunc::ArrayFmaBang
@@ -1977,21 +2007,20 @@ pub(super) fn apply(
                     if scale && i == 2 {
                         continue;
                     }
-                    match a {
-                        LispVal::Array(arr) => arrays.push(arr),
-                        _ => {
+                    match ElemArray::of(a) {
+                        Some(arr) => arrays.push(arr),
+                        None => {
                             return Err(LispError::Generic(format!(
                                 "{name}: {shape} -- every operand but the scale factor must be an array"
                             )));
                         }
                     }
                 }
-                let min_len = arrays.iter().map(|a| a.borrow().len()).min().unwrap_or(0);
+                let min_len = arrays.iter().map(|a| a.len()).min().unwrap_or(0);
                 for i in 0..min_len {
                     // Read every input before writing `out[i]` (`out` may
                     // alias an input; each element depends only on index i).
-                    let mut xs: Vec<LispVal> =
-                        arrays[1..].iter().map(|a| a.borrow()[i].clone()).collect();
+                    let mut xs: Vec<LispVal> = arrays[1..].iter().map(|a| a.get(i)).collect();
                     if scale {
                         xs.push(args[2].clone());
                     }
@@ -2009,36 +2038,51 @@ pub(super) fn apply(
                             _ => None,
                         })
                         .collect();
-                    let r = match (builtin, ints, floats) {
-                        (BuiltinFunc::ArrayDivBang, _, Some(f)) => LispVal::Float(f[0] / f[1]),
-                        (BuiltinFunc::ArrayDivBang, Some(_), _) => {
+                    let f32s: Option<Vec<f32>> = xs
+                        .iter()
+                        .map(|x| match x {
+                            LispVal::Float32(f) => Some(*f),
+                            _ => None,
+                        })
+                        .collect();
+                    let r = match (builtin, ints, floats, f32s) {
+                        (BuiltinFunc::ArrayDivBang, _, Some(f), _) => LispVal::Float(f[0] / f[1]),
+                        (BuiltinFunc::ArrayDivBang, _, _, Some(f)) => LispVal::Float32(f[0] / f[1]),
+                        (BuiltinFunc::ArrayDivBang, Some(_), _, _) => {
                             return Err(LispError::Generic(format!(
-                                "{name}: float64 elements only; int64 division is not supported \
+                                "{name}: float elements only; int64 division is not supported \
                                  (index {i})"
                             )));
                         }
-                        (BuiltinFunc::ArrayScaleBang, Some(n), _) => {
+                        (BuiltinFunc::ArrayScaleBang, Some(n), _, _) => {
                             LispVal::Number(n[0].wrapping_mul(n[1]))
                         }
-                        (BuiltinFunc::ArrayScaleBang, _, Some(f)) => LispVal::Float(f[0] * f[1]),
-                        (BuiltinFunc::ArrayFmaBang, Some(n), _) => {
+                        (BuiltinFunc::ArrayScaleBang, _, Some(f), _) => LispVal::Float(f[0] * f[1]),
+                        (BuiltinFunc::ArrayScaleBang, _, _, Some(f)) => {
+                            LispVal::Float32(f[0] * f[1])
+                        }
+                        (BuiltinFunc::ArrayFmaBang, Some(n), _, _) => {
                             LispVal::Number(n[0].wrapping_mul(n[1]).wrapping_add(n[2]))
                         }
-                        (BuiltinFunc::ArrayFmaBang, _, Some(f)) => {
+                        (BuiltinFunc::ArrayFmaBang, _, Some(f), _) => {
                             LispVal::Float(f[0].mul_add(f[1], f[2]))
                         }
-                        (BuiltinFunc::ArrayNegBang, Some(n), _) => {
+                        (BuiltinFunc::ArrayFmaBang, _, _, Some(f)) => {
+                            LispVal::Float32(f[0].mul_add(f[1], f[2]))
+                        }
+                        (BuiltinFunc::ArrayNegBang, Some(n), _, _) => {
                             LispVal::Number(n[0].wrapping_neg())
                         }
-                        (BuiltinFunc::ArrayNegBang, _, Some(f)) => LispVal::Float(-f[0]),
+                        (BuiltinFunc::ArrayNegBang, _, Some(f), _) => LispVal::Float(-f[0]),
+                        (BuiltinFunc::ArrayNegBang, _, _, Some(f)) => LispVal::Float32(-f[0]),
                         _ => {
                             return Err(LispError::Generic(format!(
-                                "{name}: operands at index {i} are not all int64 or all float64 ({})",
+                                "{name}: operands at index {i} are not all int64, all float64 or all float32 ({})",
                                 xs.iter().map(err_val).collect::<Vec<_>>().join(" vs ")
                             )));
                         }
                     };
-                    arrays[0].borrow_mut()[i] = r;
+                    arrays[0].set(i, r, name)?;
                 }
                 Ok(args[0].clone())
             }
@@ -2052,6 +2096,9 @@ pub(super) fn apply(
                     ReduceNums::I(v) => Ok(LispVal::Number(
                         v.iter().fold(0i64, |acc, x| acc.wrapping_add(*x)),
                     )),
+                    ReduceNums::F32(v) => {
+                        Ok(LispVal::Float32(crate::f32_reduce_by(v.len(), |i| v[i])))
+                    }
                     ReduceNums::F(v) => Ok(LispVal::Float(crate::f64_reduce_by(v.len(), |i| v[i]))),
                 }
             }
@@ -2071,6 +2118,15 @@ pub(super) fn apply(
                             acc = acc.wrapping_add(x[i].wrapping_mul(y[i]));
                         }
                         Ok(LispVal::Number(acc))
+                    }
+                    // float32 contagion (issue #425): f32 products and an
+                    // f32 reduction unless a float64 is involved.
+                    (a @ (ReduceNums::F32(_) | ReduceNums::I(_)), b)
+                        if !matches!(b, ReduceNums::F(_)) =>
+                    {
+                        let (x, y) = (a.into_f32(), b.into_f32());
+                        let n = x.len().min(y.len());
+                        Ok(LispVal::Float32(crate::f32_reduce_by(n, |i| x[i] * y[i])))
                     }
                     (a, b) => {
                         let (x, y) = (a.into_f64(), b.into_f64());
@@ -2658,10 +2714,58 @@ fn read_file_section_bytes(who: &str, args: &[LispVal]) -> Result<Vec<u8>, LispE
     Ok(buf)
 }
 
-/// Numeric contents of an `array-sum`/`array-dot` operand: all-int64, or
-/// float64 (some element was a float; integers are converted).
+/// An operand of the tree-walker's elementwise array family: a general
+/// `LispVal::Array` or a flat `LispVal::TypedArray` (whose `set` applies the
+/// element type's store conversion — a `float32` array rounds).
+enum ElemArray<'a> {
+    General(&'a Shared<SharedCell<Vec<LispVal>>>),
+    Typed(&'a Shared<TypedArrayObj>),
+}
+
+impl<'a> ElemArray<'a> {
+    fn of(v: &'a LispVal) -> Option<Self> {
+        match v {
+            LispVal::Array(a) => Some(ElemArray::General(a)),
+            LispVal::TypedArray(t) => Some(ElemArray::Typed(t)),
+            _ => None,
+        }
+    }
+
+    fn len(&self) -> usize {
+        match self {
+            ElemArray::General(a) => a.borrow().len(),
+            ElemArray::Typed(t) => t.len(),
+        }
+    }
+
+    /// Callers stay below `len()`.
+    fn get(&self, i: usize) -> LispVal {
+        match self {
+            ElemArray::General(a) => a.borrow()[i].clone(),
+            ElemArray::Typed(t) => t.get(i).unwrap_or(LispVal::Nil),
+        }
+    }
+
+    fn set(&self, i: usize, v: LispVal, name: &str) -> Result<(), LispError> {
+        match self {
+            ElemArray::General(a) => {
+                a.borrow_mut()[i] = v;
+                Ok(())
+            }
+            ElemArray::Typed(t) => t
+                .set(i, &v)
+                .map_err(|e| LispError::Generic(format!("{name}: {e}"))),
+        }
+    }
+}
+
+/// Numeric contents of an `array-sum`/`array-dot` operand: all-int64,
+/// float32 (issue #425: some element was a float32 and none a float64;
+/// integers round to `f32`), or float64 (some element was a float64;
+/// integers and float32s convert).
 enum ReduceNums {
     I(Vec<i64>),
+    F32(Vec<f32>),
     F(Vec<f64>),
 }
 
@@ -2669,7 +2773,17 @@ impl ReduceNums {
     fn into_f64(self) -> Vec<f64> {
         match self {
             ReduceNums::I(v) => v.into_iter().map(|x| x as f64).collect(),
+            ReduceNums::F32(v) => v.into_iter().map(f64::from).collect(),
             ReduceNums::F(v) => v,
+        }
+    }
+
+    /// Only called when neither side is float64.
+    fn into_f32(self) -> Vec<f32> {
+        match self {
+            ReduceNums::I(v) => v.into_iter().map(|x| x as f32).collect(),
+            ReduceNums::F32(v) => v,
+            ReduceNums::F(v) => v.into_iter().map(|x| x as f32).collect(),
         }
     }
 }
@@ -2678,29 +2792,56 @@ fn reduce_operand(name: &str, v: &LispVal) -> Result<ReduceNums, LispError> {
     match v {
         LispVal::Array(a) => {
             let a = a.borrow();
-            if a.iter().all(|x| matches!(x, LispVal::Number(_))) {
-                return Ok(ReduceNums::I(
+            let mut any_f32 = false;
+            for x in a.iter() {
+                match x {
+                    LispVal::Number(_) => {}
+                    LispVal::Float32(_) => any_f32 = true,
+                    LispVal::Float(_) => {
+                        return Ok(ReduceNums::F(
+                            a.iter()
+                                .map(|x| match x {
+                                    LispVal::Number(n) => Ok(*n as f64),
+                                    LispVal::Float(f) => Ok(*f),
+                                    LispVal::Float32(f) => Ok(f64::from(*f)),
+                                    _ => Err(LispError::Generic(format!(
+                                        "{name}: elements must be numbers, got {}",
+                                        err_val(x)
+                                    ))),
+                                })
+                                .collect::<Result<Vec<f64>, _>>()?,
+                        ));
+                    }
+                    _ => {
+                        return Err(LispError::Generic(format!(
+                            "{name}: elements must be numbers, got {}",
+                            err_val(x)
+                        )));
+                    }
+                }
+            }
+            let ints = a.iter().map(|x| match x {
+                LispVal::Number(n) => *n,
+                _ => 0,
+            });
+            if any_f32 {
+                Ok(ReduceNums::F32(
                     a.iter()
                         .map(|x| match x {
-                            LispVal::Number(n) => *n,
-                            _ => unreachable!(),
+                            LispVal::Float32(f) => *f,
+                            LispVal::Number(n) => *n as f32,
+                            _ => unreachable!("checked above"),
                         })
                         .collect(),
-                ));
+                ))
+            } else {
+                Ok(ReduceNums::I(ints.collect()))
             }
-            a.iter()
-                .map(|x| match x {
-                    LispVal::Number(n) => Ok(*n as f64),
-                    LispVal::Float(f) => Ok(*f),
-                    _ => Err(LispError::Generic(format!(
-                        "{name}: elements must be int64 or float64, got {}",
-                        err_val(x)
-                    ))),
-                })
-                .collect::<Result<Vec<f64>, _>>()
-                .map(ReduceNums::F)
         }
         LispVal::TypedArray(t) => {
+            if let Some(v) = t.with_f32_slice(|xs| xs.to_vec()) {
+                return Ok(ReduceNums::F32(v));
+            }
             let data = t.data.borrow();
             let len = data[0] as usize;
             let words = &data[1..=len];
@@ -2709,6 +2850,7 @@ fn reduce_operand(name: &str, v: &LispVal) -> Result<ReduceNums, LispError> {
                 crate::ElemTy::Float64 => {
                     ReduceNums::F(words.iter().map(|w| f64::from_bits(*w)).collect())
                 }
+                crate::ElemTy::Float32 => unreachable!("handled above"),
             })
         }
         _ => Err(LispError::Generic(format!(

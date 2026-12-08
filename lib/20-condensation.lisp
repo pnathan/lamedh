@@ -510,7 +510,7 @@ A legacy (:fields ((f ty)...)) section is also accepted."
 ;; program -- (defun total (x) (invoice-amount x)) infers
 ;; (forall (r) (-> ((record ((amount int64)) r)) int64)), and passing the
 ;; wrong concept to an accessor is a static type error.
-(def *condense-row-types* '(int64 float64 bool char string symbol))
+(def *condense-row-types* '(int64 float64 float32 bool char string symbol))
 
 ;; Compound field types that also map into the checker's type language — the
 ;; declared-scheme parser already accepts these inside a record, so a field
@@ -577,9 +577,9 @@ name the concept itself -- nominal in, row-subsumption still applies out."
 (defun record-native-field-p (spec)
   "T when field SPEC's type is natively storable (compiled tier)."
   (let ((ty (cadr spec)))
-    (or (member ty '(int64 float64 bool char))
+    (or (member ty '(int64 float64 float32 bool char))
         (and (consp ty) (eq (car ty) 'array)
-             (member (cadr ty) '(int64 float64 bool char))))))
+             (member (cadr ty) '(int64 float64 float32 bool char))))))
 
 (defun record-fields-native-p (field-specs)
   (not (member nil (mapcar #'record-native-field-p field-specs))))

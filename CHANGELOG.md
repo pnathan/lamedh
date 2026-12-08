@@ -50,6 +50,50 @@ additive.
 interpreted loop + untyped host builtin, a NATIVE loop + typed intrinsic, and
 Rust.
 
+## `float32`: true single-precision scalars and packed `(array float32)` (#425)
+
+An explicit `float32` now computes in f32: every arithmetic step rounds to
+single precision, on every tier (interpreter, typed Core interpreter, closure
+backend, Cranelift native). The ambiguous `float` stays float64.
+
+- **Syntax:** `1.5f0`, `1f3`, `-2.5F-3` read as float32 (parsed directly to
+  f32, no double rounding) and print as `1.5f0`. `(float32 x)` rounds to the
+  nearest f32; `float32p` tests for one. `floatp` and `numberp` are true of a
+  float32; `type-of` gives `FLOAT32`; JSON writes it as a plain number.
+- **Contagion (untyped):** f32 with f32 gives f32; an integer with an f32
+  gives f32 (the integer rounds to f32); anything with a float64 gives float64
+  (the f32 widens exactly). Comparisons are exact. `=` is numeric across
+  precisions; `equal` tells `1.5f0` from `1.5`. `sqrt`, `sin`, `cos`, `tan`,
+  `exp`, `log` and `expt` of an f32 compute in f64 and round once to f32.
+- **Typed code:** `float32` is a type for `defun-typed`, `declare-typed`,
+  `defun*` inference, records, the portable checker and typed islands. f32
+  and f64 never mix implicitly: convert with `(float x)` or `(float32 x)`. An
+  integer literal beside an f32 operand becomes an f32 constant (in a
+  comparison only when it is exact, |n| ≤ 2^24), as it does for float64.
+- **Arrays:** `(typed-array n 'float32)` stores elements packed, 4 bytes each
+  (half the memory of float64). Storing a float64 into one rounds to f32.
+  Embedders get a zero-copy `&[f32]` / `&mut [f32]` view with
+  `TypedArrayObj::with_f32_slice{,_mut}` and build one with
+  `TypedArrayObj::from_f32_slice`. `array-add!`, `-sub!`, `-mul!`, `-div!`,
+  `-scale!`, `-fma!`, `-neg!` now also accept typed arrays.
+- **Native code:** elementwise f32 array ops run 4 lanes per instruction
+  (F32X4). `array-sum`/`array-dot` over f32 use one fixed 16-lane summation
+  order on every tier, so compiled and interpreted results are bit-identical.
+  A typed f32 `sqrt` lowers to the single-precision instruction. Raw native
+  entries take and return f32 (`NativeTy::Float32`, `call_f32x1`,
+  `call_f32x3`).
+- Typed host intrinsics (#430) accept `f32` parameters and results
+  (`extern "C" fn(f32, …) -> f32`), passed in single-precision registers.
+- A typed function that reads or writes an array before its element type is
+  known to be float32 is not compiled (the blocker says to annotate it
+  `(array float32)`); it runs interpreted.
+- **Breaking (Rust embedders):** new variants `LispVal::Float32`,
+  `ElemTy::Float32`, `NativeTy::Float32`, `jit::Value::Float32`,
+  `jit::Ty::Float32` and two `BuiltinFunc` variants break exhaustive matches.
+  **Breaking (Lisp):** `FLOAT32` is a reserved type name, and `floatp` is true
+  of a float32.
+- float64 behaviour is unchanged.
+
 # v0.4.1 — 2026-12-08
 
 ## **Breaking:** `min`/`max` follow IEEE 754-2019 for floats; int literals are not coerced (#530, #616)

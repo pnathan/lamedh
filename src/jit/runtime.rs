@@ -834,6 +834,42 @@ pub(super) fn float_bin(op: BinOp, x: f64, y: f64) -> f64 {
     }
 }
 
+/// `float32` arithmetic (issue #425): IEEE `f32` operations.
+pub(super) fn float32_bin(op: BinOp, x: f32, y: f32) -> f32 {
+    match op {
+        BinOp::Add => x + y,
+        BinOp::Sub => x - y,
+        BinOp::Mul => x * y,
+        BinOp::Div => x / y,
+        BinOp::Mod | BinOp::Rem => x % y,
+        BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor | BinOp::Shl | BinOp::AShr => {
+            unreachable!("bitwise/shift ops are int64-only")
+        }
+    }
+}
+
+/// A numeric `Core::Bin` on raw words: the one dispatch the Core
+/// interpreter, the traced interpreter and the closure backend share.
+#[inline]
+pub(super) fn num_bin(k: NumKind, op: BinOp, x: u64, y: u64, ctx: &Ctx) -> u64 {
+    match k {
+        NumKind::I => from_i(int_bin(op, as_i(x), as_i(y), ctx)),
+        NumKind::F => from_f(float_bin(op, as_f(x), as_f(y))),
+        NumKind::F32 => from_f32(float32_bin(op, as_f32(x), as_f32(y))),
+    }
+}
+
+/// A numeric `Core::Cmp` on raw words (see [`num_bin`]).
+#[inline]
+pub(super) fn num_cmp(k: NumKind, op: CmpOp, x: u64, y: u64) -> bool {
+    match k {
+        NumKind::I => int_cmp(op, as_i(x), as_i(y)),
+        NumKind::F => float_cmp(op, as_f(x), as_f(y)),
+        // f32 -> f64 is exact, so the f64 comparison is the f32 one.
+        NumKind::F32 => float_cmp(op, f64::from(as_f32(x)), f64::from(as_f32(y))),
+    }
+}
+
 pub(super) fn int_cmp(op: CmpOp, x: i64, y: i64) -> bool {
     match op {
         CmpOp::Lt => x < y,
@@ -883,6 +919,32 @@ unsafe fn buf_set(base: u64, idx: i64, val: u64, ctx: &Ctx) {
     let len = unsafe { *p } as i64;
     if idx >= 0 && idx < len {
         unsafe { *p.add(idx as usize + 1) = val }
+    } else {
+        ctx.record_index_error(idx, len, true);
+    }
+}
+/// Packed `(array float32)` load (issue #425): the `float32` word of element
+/// `idx`, or `0` (`+0.0`) with the index error recorded when out of range.
+///
+/// # Safety: as [`buf_get`].
+#[inline]
+unsafe fn buf_get_f32(base: u64, idx: i64, ctx: &Ctx) -> u64 {
+    let len = unsafe { *(base as *const u64) } as i64;
+    if idx < 0 || idx >= len {
+        ctx.record_index_error(idx, len, false);
+        0
+    } else {
+        from_f32(unsafe { f32_at(base, idx as usize) })
+    }
+}
+/// Packed `(array float32)` store of a `float32` word's low half.
+///
+/// # Safety: as [`buf_get`].
+#[inline]
+unsafe fn buf_set_f32(base: u64, idx: i64, val: u64, ctx: &Ctx) {
+    let len = unsafe { *(base as *const u64) } as i64;
+    if idx >= 0 && idx < len {
+        unsafe { f32_put(base, idx as usize, as_f32(val)) }
     } else {
         ctx.record_index_error(idx, len, true);
     }
@@ -1061,6 +1123,19 @@ unsafe fn array_map2(op: BinOp, kind: NumKind, base_out: u64, base_a: u64, base_
     let len_b = unsafe { *pb } as i64;
     let len_o = unsafe { *po } as i64;
     let min_len = len_a.min(len_b).min(len_o).max(0);
+    if let NumKind::F32 = kind {
+        for i in 0..min_len as usize {
+            let (x, y) = unsafe { (f32_at(base_a, i), f32_at(base_b, i)) };
+            let r = match op {
+                BinOp::Add => x + y,
+                BinOp::Sub => x - y,
+                BinOp::Mul => x * y,
+                _ => unreachable!("ArrayMap2 only ever carries Add/Sub/Mul"),
+            };
+            unsafe { f32_put(base_out, i, r) };
+        }
+        return;
+    }
     for i in 0..min_len as usize {
         let x = unsafe { *pa.add(i + 1) };
         let y = unsafe { *pb.add(i + 1) };
@@ -1085,9 +1160,29 @@ unsafe fn array_map2(op: BinOp, kind: NumKind, base_out: u64, base_a: u64, base_
                 };
                 from_f(rf)
             }
+            NumKind::F32 => unreachable!("handled above"),
         };
         unsafe { *po.add(i + 1) = r };
     }
+}
+
+/// Element `i` of a packed `(array float32)` buffer (issue #425): the `f32`
+/// at byte offset `8 + 4*i`.
+///
+/// # Safety
+/// `base` must be a live buffer pointer with more than `i` elements.
+#[inline]
+pub(super) unsafe fn f32_at(base: u64, i: usize) -> f32 {
+    unsafe { *((base as *const u64).add(1) as *const f32).add(i) }
+}
+
+/// Store into element `i` of a packed `(array float32)` buffer.
+///
+/// # Safety
+/// As [`f32_at`].
+#[inline]
+pub(super) unsafe fn f32_put(base: u64, i: usize, x: f32) {
+    unsafe { *((base as *mut u64).add(1) as *mut f32).add(i) = x }
 }
 
 /// Shared scalar reference implementation of [`Core::ArrayOp`] (#394), the
@@ -1111,6 +1206,20 @@ pub(super) unsafe fn array_op(op: ArrOp, kind: NumKind, w: &[u64]) -> u64 {
         }
     }
     let n = n.max(0) as usize;
+    if let NumKind::F32 = kind {
+        // Packed f32 lanes; `Scale`'s scalar is a float32 word.
+        let at = |p: u64, i: usize| unsafe { f32_at(p, i) };
+        for i in 0..n {
+            let r = match op {
+                ArrOp::Div => at(w[1], i) / at(w[2], i),
+                ArrOp::Scale => at(w[1], i) * as_f32(w[2]),
+                ArrOp::Fma => at(w[1], i).mul_add(at(w[2], i), at(w[3], i)),
+                ArrOp::Neg => -at(w[1], i),
+            };
+            unsafe { f32_put(w[0], i, r) };
+        }
+        return w[0];
+    }
     let at = |p: u64, i: usize| unsafe { *(p as *const u64).add(i + 1) };
     let po = w[0] as *mut u64;
     for i in 0..n {
@@ -1129,6 +1238,7 @@ pub(super) unsafe fn array_op(op: ArrOp, kind: NumKind, w: &[u64]) -> u64 {
             }
             (ArrOp::Neg, NumKind::I) => from_i(as_i(at(w[1], i)).wrapping_neg()),
             (ArrOp::Neg, NumKind::F) => from_f(-as_f(at(w[1], i))),
+            (_, NumKind::F32) => unreachable!("handled above"),
         };
         unsafe { *po.add(i + 1) = r };
     }
@@ -1158,6 +1268,9 @@ unsafe fn array_sum(kind: NumKind, base_a: u64) -> u64 {
         }
         NumKind::F => from_f(crate::f64_reduce_by(len_a, |i| {
             as_f(unsafe { *pa.add(i + 1) })
+        })),
+        NumKind::F32 => from_f32(crate::f32_reduce_by(len_a, |i| unsafe {
+            f32_at(base_a, i)
         })),
     }
 }
@@ -1189,6 +1302,9 @@ unsafe fn array_dot(kind: NumKind, base_a: u64, base_b: u64) -> u64 {
         }
         NumKind::F => from_f(crate::f64_reduce_by(min_len, |i| {
             as_f(unsafe { *pa.add(i + 1) }) * as_f(unsafe { *pb.add(i + 1) })
+        })),
+        NumKind::F32 => from_f32(crate::f32_reduce_by(min_len, |i| unsafe {
+            f32_at(base_a, i) * f32_at(base_b, i)
         })),
     }
 }
@@ -1310,21 +1426,14 @@ fn eval_core_nontail(core: &Core, env: &mut [u64], ctx: &Ctx) -> u64 {
                 eval_core_nontail(a, env, ctx),
                 eval_core_nontail(b, env, ctx),
             );
-            match k {
-                NumKind::I => from_i(int_bin(*op, as_i(x), as_i(y), ctx)),
-                NumKind::F => from_f(float_bin(*op, as_f(x), as_f(y))),
-            }
+            num_bin(*k, *op, x, y, ctx)
         }
         Core::Cmp(k, op, a, b) => {
             let (x, y) = (
                 eval_core_nontail(a, env, ctx),
                 eval_core_nontail(b, env, ctx),
             );
-            let r = match k {
-                NumKind::I => int_cmp(*op, as_i(x), as_i(y)),
-                NumKind::F => float_cmp(*op, as_f(x), as_f(y)),
-            };
-            r as u64
+            num_cmp(*k, *op, x, y) as u64
         }
         Core::Not(a) => (eval_core_nontail(a, env, ctx) == 0) as u64,
         Core::And(a, b) => {
@@ -1367,6 +1476,19 @@ fn eval_core_nontail(core: &Core, env: &mut [u64], ctx: &Ctx) -> u64 {
             op.apply_word(x, eval_core_nontail(b, env, ctx))
         }
         Core::IntToFloat(a) => from_f(as_i(eval_core_nontail(a, env, ctx)) as f64),
+        Core::Conv(op, a) => op.apply_word(eval_core_nontail(a, env, ctx)),
+        Core::ArrayGetF32(a, i) => {
+            let base = eval_core_nontail(a, env, ctx);
+            let idx = as_i(eval_core_nontail(i, env, ctx));
+            unsafe { buf_get_f32(base, idx, ctx) }
+        }
+        Core::ArraySetF32(a, i, v) => {
+            let base = eval_core_nontail(a, env, ctx);
+            let idx = as_i(eval_core_nontail(i, env, ctx));
+            let val = eval_core_nontail(v, env, ctx);
+            unsafe { buf_set_f32(base, idx, val, ctx) };
+            val
+        }
         Core::ArrayNew(n) => {
             let len = as_i(eval_core_nontail(n, env, ctx));
             ctx.alloc_buffer_signed(len) as u64
@@ -1598,20 +1720,12 @@ pub(super) fn eval_core_traced(
         Core::Bin(k, op, a, b) => {
             let x = eval_core_traced(a, env, ctx, depth + 1, log);
             let y = eval_core_traced(b, env, ctx, depth + 1, log);
-            let r = match k {
-                NumKind::I => from_i(int_bin(*op, as_i(x), as_i(y), ctx)),
-                NumKind::F => from_f(float_bin(*op, as_f(x), as_f(y))),
-            };
-            step!("bin", r, NO_SLOT, NO_CALLEE)
+            step!("bin", num_bin(*k, *op, x, y, ctx), NO_SLOT, NO_CALLEE)
         }
         Core::Cmp(k, op, a, b) => {
             let x = eval_core_traced(a, env, ctx, depth + 1, log);
             let y = eval_core_traced(b, env, ctx, depth + 1, log);
-            let r = match k {
-                NumKind::I => int_cmp(*op, as_i(x), as_i(y)),
-                NumKind::F => float_cmp(*op, as_f(x), as_f(y)),
-            } as u64;
-            step!("cmp", r, NO_SLOT, NO_CALLEE)
+            step!("cmp", num_cmp(*k, *op, x, y) as u64, NO_SLOT, NO_CALLEE)
         }
         Core::Not(a) => {
             let v = eval_core_traced(a, env, ctx, depth + 1, log);
@@ -1670,6 +1784,27 @@ pub(super) fn eval_core_traced(
         Core::IntToFloat(a) => {
             let v = eval_core_traced(a, env, ctx, depth + 1, log);
             step!("i2f", from_f(as_i(v) as f64), NO_SLOT, NO_CALLEE)
+        }
+        Core::Conv(op, a) => {
+            let v = eval_core_traced(a, env, ctx, depth + 1, log);
+            step!("conv", op.apply_word(v), NO_SLOT, NO_CALLEE)
+        }
+        Core::ArrayGetF32(a, i) => {
+            let base = eval_core_traced(a, env, ctx, depth + 1, log);
+            let idx = as_i(eval_core_traced(i, env, ctx, depth + 1, log));
+            step!(
+                "arrayget32",
+                unsafe { buf_get_f32(base, idx, ctx) },
+                NO_SLOT,
+                NO_CALLEE
+            )
+        }
+        Core::ArraySetF32(a, i, v) => {
+            let base = eval_core_traced(a, env, ctx, depth + 1, log);
+            let idx = as_i(eval_core_traced(i, env, ctx, depth + 1, log));
+            let val = eval_core_traced(v, env, ctx, depth + 1, log);
+            unsafe { buf_set_f32(base, idx, val, ctx) };
+            step!("arrayset32", val, NO_SLOT, NO_CALLEE)
         }
         Core::ArrayNew(n) => {
             let len = as_i(eval_core_traced(n, env, ctx, depth + 1, log));
@@ -1876,9 +2011,11 @@ pub(super) fn eval_core_traced(
 pub fn core_node_count(core: &Core) -> usize {
     1 + match core {
         Core::LitI(_) | Core::LitF(_) | Core::Var(_) => 0,
-        Core::Not(a) | Core::ToChar(a) | Core::FUnary(_, a) | Core::IntToFloat(a) => {
-            core_node_count(a)
-        }
+        Core::Not(a)
+        | Core::ToChar(a)
+        | Core::FUnary(_, a)
+        | Core::IntToFloat(a)
+        | Core::Conv(_, a) => core_node_count(a),
         Core::Bin(_, _, a, b)
         | Core::FBinary(_, a, b)
         | Core::Cmp(_, _, a, b)
@@ -1892,10 +2029,11 @@ pub fn core_node_count(core: &Core) -> usize {
         Core::ArrayNew(a) | Core::ArrayLen(a) | Core::FieldGet(a, _) | Core::ArraySum(_, a) => {
             core_node_count(a)
         }
-        Core::ArrayGet(a, b) | Core::FieldSet(a, _, b) | Core::ArrayDot(_, a, b) => {
-            core_node_count(a) + core_node_count(b)
-        }
-        Core::ArraySet(a, b, c) | Core::ArrayMap2(_, _, a, b, c) => {
+        Core::ArrayGet(a, b)
+        | Core::ArrayGetF32(a, b)
+        | Core::FieldSet(a, _, b)
+        | Core::ArrayDot(_, a, b) => core_node_count(a) + core_node_count(b),
+        Core::ArraySet(a, b, c) | Core::ArraySetF32(a, b, c) | Core::ArrayMap2(_, _, a, b, c) => {
             core_node_count(a) + core_node_count(b) + core_node_count(c)
         }
         Core::Assign(_, v) => core_node_count(v),
@@ -1960,9 +2098,11 @@ pub fn verify_core(core: &Core, n_slots: usize, n_funcs: usize) -> Result<(), St
                 Err(format!("Var slot {i} out of bounds (n_slots={n_slots})"))
             }
         }
-        Core::Not(a) | Core::ToChar(a) | Core::FUnary(_, a) | Core::IntToFloat(a) => {
-            verify_core(a, n_slots, n_funcs)
-        }
+        Core::Not(a)
+        | Core::ToChar(a)
+        | Core::FUnary(_, a)
+        | Core::IntToFloat(a)
+        | Core::Conv(_, a) => verify_core(a, n_slots, n_funcs),
         Core::Bin(_, _, a, b)
         | Core::FBinary(_, a, b)
         | Core::Cmp(_, _, a, b)
@@ -1995,11 +2135,14 @@ pub fn verify_core(core: &Core, n_slots: usize, n_funcs: usize) -> Result<(), St
         Core::ArrayNew(a) | Core::ArrayLen(a) | Core::FieldGet(a, _) | Core::ArraySum(_, a) => {
             verify_core(a, n_slots, n_funcs)
         }
-        Core::ArrayGet(a, b) | Core::FieldSet(a, _, b) | Core::ArrayDot(_, a, b) => {
+        Core::ArrayGet(a, b)
+        | Core::ArrayGetF32(a, b)
+        | Core::FieldSet(a, _, b)
+        | Core::ArrayDot(_, a, b) => {
             verify_core(a, n_slots, n_funcs)?;
             verify_core(b, n_slots, n_funcs)
         }
-        Core::ArraySet(a, b, c) | Core::ArrayMap2(_, _, a, b, c) => {
+        Core::ArraySet(a, b, c) | Core::ArraySetF32(a, b, c) | Core::ArrayMap2(_, _, a, b, c) => {
             verify_core(a, n_slots, n_funcs)?;
             verify_core(b, n_slots, n_funcs)?;
             verify_core(c, n_slots, n_funcs)
@@ -2098,6 +2241,9 @@ pub fn compile(core: &Core) -> Compiled {
                 NumKind::F => {
                     Rc::new(move |e, c| from_f(float_bin(op, as_f(ca(e, c)), as_f(cb(e, c)))))
                 }
+                NumKind::F32 => Rc::new(move |e, c| {
+                    from_f32(float32_bin(op, as_f32(ca(e, c)), as_f32(cb(e, c))))
+                }),
             }
         }
         Core::Cmp(k, op, a, b) => {
@@ -2108,6 +2254,9 @@ pub fn compile(core: &Core) -> Compiled {
                 }
                 NumKind::F => {
                     Rc::new(move |e, c| (float_cmp(op, as_f(ca(e, c)), as_f(cb(e, c)))) as u64)
+                }
+                NumKind::F32 => {
+                    Rc::new(move |e, c| num_cmp(NumKind::F32, op, ca(e, c), cb(e, c)) as u64)
                 }
             }
         }
@@ -2184,6 +2333,28 @@ pub fn compile(core: &Core) -> Compiled {
         Core::IntToFloat(a) => {
             let ca = compile(a);
             Rc::new(move |e, c| from_f(as_i(ca(e, c)) as f64))
+        }
+        Core::Conv(op, a) => {
+            let (ca, op) = (compile(a), *op);
+            Rc::new(move |e, c| op.apply_word(ca(e, c)))
+        }
+        Core::ArrayGetF32(a, i) => {
+            let (ca, ci) = (compile(a), compile(i));
+            Rc::new(move |e, c| {
+                let base = ca(e, c);
+                let idx = as_i(ci(e, c));
+                unsafe { buf_get_f32(base, idx, c) }
+            })
+        }
+        Core::ArraySetF32(a, i, v) => {
+            let (ca, ci, cv) = (compile(a), compile(i), compile(v));
+            Rc::new(move |e, c| {
+                let base = ca(e, c);
+                let idx = as_i(ci(e, c));
+                let val = cv(e, c);
+                unsafe { buf_set_f32(base, idx, val, c) };
+                val
+            })
         }
         Core::ArrayNew(n) => {
             let cn = compile(n);
