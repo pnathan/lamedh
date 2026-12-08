@@ -16,6 +16,10 @@
 //!    a NATIVE `defun*` calling a typed host intrinsic vs pure Rust.
 //! C. **Array batch** — dot product over 100k f64: interpreted list code is
 //!    omitted (minutes); typed-array `defun*` NATIVE vs Rust iterator.
+//! E. **Sealed bulk op** (#437) — the sphere SDF filled over a 1M-element
+//!    f64 typed array: the best a script could do before (`dotimes` + `aset`
+//!    in a NATIVE `defun*`, one thread) vs `par-fill!` over a sealed kernel
+//!    (native code on the rayon pool), against a sequential Rust loop.
 //!
 //! Issues #423 (fast-call API) and #424 (raw native entry points) exist to
 //! collapse rungs: #423 should bring rung A2/A3 cost to roughly symbol-lookup
@@ -139,6 +143,16 @@ fn main() {
                   (setq i (+ i 1)))
                 acc))
 
+            (defun* sdf-at (i int64) float64
+              (sd-sphere-t (* 0.000001 (float i)) 0.5 0.25))
+
+            (defun* sdf-fill-loop (a (array float64)) (n int64) int64
+              (let ((i 0))
+                (while (< i n)
+                  (aset a i (sd-sphere-t (* 0.000001 (float i)) 0.5 0.25))
+                  (setq i (+ i 1)))
+                i))
+
             (defun* fill-t (a (array float64)) (b (array float64)) (n int64) int64
               (let ((i 0))
                 (while (< i n)
@@ -160,6 +174,8 @@ fn main() {
             "ACTORS-T",
             "DOT-T",
             "FILL-T",
+            "SDF-AT",
+            "SDF-FILL-LOOP",
         ] {
             let tier = eval_str(&format!("(compiled-p '{name})"), &env)
                 .map(|v| lamedh::printer::print(&v))
@@ -440,6 +456,99 @@ fn main() {
             "   ratios vs Rust: dot {:.1}x, fill {:.1}x",
             c1 / c2,
             c1f / c2f
+        );
+
+        println!("   ratio vs Rust: {:.1}x\n", c1 / c2);
+
+        // --- E: sealed bulk op ------------------------------------------------
+        let threads = lamedh::jit::bulk_threads();
+        println!(
+            "E. sphere-SDF fill, 1,000,000 f64 (sealed bulk op, #437; {threads} pool thread(s))"
+        );
+        assert_eq!(
+            lamedh::printer::print(&eval_str("(sealed-p 'sdf-at)", &env).unwrap()),
+            "T",
+            "SDF-AT must be a sealed kernel"
+        );
+        let nd = 1_000_000usize;
+        let reps = 10u32;
+        eval_str("(setq *d* (typed-array 1000000 'float64))", &env).unwrap();
+        let fill_loop = reader::read("(sdf-fill-loop *d* 1000000)", &env).unwrap();
+        let par_fill = reader::read("(par-fill! 'sdf-at *d*)", &env).unwrap();
+        let per_elem = |form: &LispVal| {
+            evaluator::eval(form, &env).unwrap();
+            let t0 = Instant::now();
+            for _ in 0..reps {
+                evaluator::eval(form, &env).unwrap();
+            }
+            t0.elapsed().as_secs_f64() * 1e9 / (nd as f64 * reps as f64)
+        };
+        let d1 = per_elem(&fill_loop);
+        let s1 = eval_str("(aref *d* 765432)", &env).unwrap();
+        println!(
+            "E1 NATIVE defun* fill loop, one thread (before)    {d1:>12.2} ns/elem   ({})",
+            lamedh::printer::print(&s1)
+        );
+        let d2 = per_elem(&par_fill);
+        let s2 = eval_str("(aref *d* 765432)", &env).unwrap();
+        println!(
+            "E2 par-fill! over sealed SDF-AT (after)            {d2:>12.2} ns/elem   ({})",
+            lamedh::printer::print(&s2)
+        );
+        assert_eq!(s1, s2, "par-fill! must agree with the loop");
+        // E2.5: the same sealed kernel driven from the host through the
+        // embedding API into a reused buffer — no snapshot, no commit.
+        let mut words = vec![0u64; nd];
+        let mut d25 = 0.0;
+        env.jit_with_sealed("SDF-AT", |k| {
+            k.run_bulk(None, &mut words, None).unwrap();
+            let t0 = Instant::now();
+            for _ in 0..reps {
+                k.run_bulk(None, &mut words, None).unwrap();
+            }
+            d25 = t0.elapsed().as_secs_f64() * 1e9 / (nd as f64 * reps as f64);
+        })
+        .expect("SDF-AT is sealed");
+        println!(
+            "E2.5 host run_bulk into a reused buffer             {d25:>12.2} ns/elem   ({})",
+            f64::from_bits(words[765432])
+        );
+        let mut out = vec![0.0f64; nd];
+        let t0 = Instant::now();
+        for _ in 0..reps {
+            for (i, o) in out.iter_mut().enumerate() {
+                *o = rust_sd_sphere(black_box(0.000001 * i as f64), 0.5, 0.25);
+            }
+            black_box(&out);
+        }
+        let d3 = t0.elapsed().as_secs_f64() * 1e9 / (nd as f64 * reps as f64);
+        println!(
+            "E3 pure Rust fill loop, one thread                 {d3:>12.2} ns/elem   ({})",
+            out[765432]
+        );
+        let t0 = Instant::now();
+        for _ in 0..reps {
+            use rayon::prelude::*;
+            out.par_chunks_mut(nd.div_ceil(threads * 16))
+                .enumerate()
+                .for_each(|(ci, dst)| {
+                    let base = ci * nd.div_ceil(threads * 16);
+                    for (k, o) in dst.iter_mut().enumerate() {
+                        *o = rust_sd_sphere(black_box(0.000001 * (base + k) as f64), 0.5, 0.25);
+                    }
+                });
+            black_box(&out);
+        }
+        let d4 = t0.elapsed().as_secs_f64() * 1e9 / (nd as f64 * reps as f64);
+        println!(
+            "E4 pure Rust rayon fill, {threads} thread(s)                   {d4:>12.2} ns/elem   ({})",
+            out[765432]
+        );
+        println!(
+            "   speedup par-fill! vs loop: {:.1}x; vs Rust: loop {:.1}x of 1-thread, par-fill! {:.2}x of rayon",
+            d1 / d2,
+            d1 / d3,
+            d2 / d4
         );
     });
 }

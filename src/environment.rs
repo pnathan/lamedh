@@ -972,6 +972,23 @@ impl Environment {
             "WHY-NOT-TYPED".to_string(),
             LispVal::Builtin(BuiltinFunc::WhyNotTyped),
         );
+        // Sealed kernels + sealed bulk ops (issue #437).
+        env.set(
+            "SEALED-P".to_string(),
+            LispVal::Builtin(BuiltinFunc::SealedP),
+        );
+        env.set(
+            "WHY-NOT-SEALED".to_string(),
+            LispVal::Builtin(BuiltinFunc::WhyNotSealed),
+        );
+        env.set(
+            "PAR-MAP!".to_string(),
+            LispVal::Builtin(BuiltinFunc::ParMap),
+        );
+        env.set(
+            "PAR-FILL!".to_string(),
+            LispVal::Builtin(BuiltinFunc::ParFill),
+        );
         // Kernel fuel (issue #284 Phase 2). WITH-FUEL fences shadow the
         // setter inside guarded code; hosts and top-level scripts may use it
         // directly.
@@ -2666,6 +2683,28 @@ impl Environment {
         name: &str,
     ) -> Result<crate::jit::entry::NativeFnHandle, String> {
         self.shared.jit.borrow().native_entry(name)
+    }
+
+    /// Why the typed function `name` is not a sealed kernel (issue #437);
+    /// empty exactly when it is. See [`crate::jit::Jit::seal`].
+    #[cfg(feature = "jit")]
+    pub fn jit_sealed_blockers(&self, name: &str) -> Vec<String> {
+        self.shared.jit.borrow().sealed_blockers(name)
+    }
+
+    /// Seal `name` (issue #437) and run `f` with the pinned kernel while the
+    /// typed registry stays borrowed — so no (re)definition can happen for
+    /// the duration of the region (the bulk op's epoch guard). `Err` lists
+    /// why `name` is not sealed.
+    #[cfg(feature = "jit")]
+    pub fn jit_with_sealed<R>(
+        &self,
+        name: &str,
+        f: impl FnOnce(&crate::jit::SealedKernel) -> R,
+    ) -> Result<R, Vec<String>> {
+        let jit = self.shared.jit.borrow();
+        let k = jit.seal(name)?;
+        Ok(f(&k))
     }
 
     /// The current generation counter of the typed function `name` (bumped on

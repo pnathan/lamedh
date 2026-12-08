@@ -691,6 +691,12 @@ pub(super) fn apply(
             | BuiltinFunc::CompiledP
             | BuiltinFunc::WhyNotTyped => apply_introspection(builtin, args, env),
 
+            // Sealed kernels + sealed bulk ops (issue #437)
+            BuiltinFunc::SealedP
+            | BuiltinFunc::WhyNotSealed
+            | BuiltinFunc::ParMap
+            | BuiltinFunc::ParFill => apply_parallel(builtin, args, env),
+
             // String/Symbol operations
             BuiltinFunc::Explode
             | BuiltinFunc::Implode

@@ -1,5 +1,54 @@
 # v0.5.0 — unreleased
 
+## Sealed kernels and parallel bulk ops: `sealed-p`, `par-map!`, `par-fill!` (#437)
+
+- **`(sealed-p 'f)`** is `T` when the typed function `f` and every function
+  its native code can reach run as native code that needs no interpreter: no
+  closure-tier callee, no boxed (interpreter) values, no stale call site.
+  Self tail calls, ordinary calls and cross-function tail calls (including
+  mutual recursion) are all allowed. **`(why-not-sealed 'f)`** lists the
+  reasons it is not, naming the function each concerns. Both are recomputed
+  on every call, so a redefinition anywhere in the graph shows at once.
+- **`(par-map! kernel arr [chunk-size])`** sets each element `x` of a typed
+  array to `(kernel x)`; **`(par-fill! kernel arr [chunk-size])`** sets
+  element `i` to `(kernel i)`. Both return the array. The result is exactly
+  the sequential loop's: computed from a snapshot, committed all at once, so
+  an error leaves the array untouched. When `kernel` is a symbol naming a
+  sealed kernel whose signature fits the array (`(T) -> T` for a map,
+  `(int64) -> T` for a fill) and no fuel budget is armed, its native code
+  runs on a worker pool, `chunk-size` elements per task. If any element
+  records a condition (overflow, division by zero, an index error), the
+  parallel result is discarded and the op is replayed on the calling thread,
+  so the error or flag surfaces exactly as the loop would raise it. Any other
+  kernel runs sequentially. Lisp code never runs on a worker thread.
+- **New cargo feature `parallel`** (on by default; implies `jit`) adds the
+  `rayon` dependency for the worker pool. It has one thread per logical CPU
+  (`RAYON_NUM_THREADS` overrides) with the interpreter's 512 MiB stack, so a
+  recursive kernel has the same depth limit as on the calling thread.
+  Without the feature the ops run the sealed native code on the calling
+  thread.
+- **Embedding API:** `Environment::jit_sealed_blockers` and
+  `Environment::jit_with_sealed` (a `lamedh::jit::SealedKernel` with
+  `run_bulk`, `BulkFault` on any recorded condition), and
+  `lamedh::jit::bulk_threads`.
+- A kernel that calls a typed host intrinsic (#430) seals only if every such
+  host function was registered with `register_typed_host_fn_send`; otherwise
+  `why-not-sealed` names it and the bulk op runs on the calling thread.
+- **Performance** (`benchmarks/embedder`, new section E): a 1M-element
+  sphere-SDF fill takes 1.23 ns/element with `par-fill!` over a sealed
+  kernel, against 4.0 ns/element for the single-threaded NATIVE `defun*`
+  loop before this release, on a 4-vCPU VM. Driven from the host through
+  `run_bulk`, it takes 0.82 ns/element, level with Rust using rayon.
+
+## Float constants fold in native code (#437)
+
+- A float operation on a constant word (an integer-typed constant reinterpreted
+  as `f64`, common after inlining) now uses an `f64` constant, so Cranelift
+  folds float arithmetic on constants at compile time. Results are
+  bit-identical. Together with #436's bit-cast unwrapping, the whole-loop
+  sphere SDF (embedder bench B3) goes from 4.8 to 2.4 ns per evaluation, and
+  the single-threaded fill loop (E1) from 4.0 to 2.1 ns per element.
+
 ## **Breaking:** freeing a list takes constant stack; `LispVal` implements `Drop` (#619, #652)
 
 Freeing a cons structure recursed once per cell, through both `car` and `cdr`.

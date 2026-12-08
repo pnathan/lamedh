@@ -188,7 +188,14 @@ unsafe extern "C" fn jit_resolve_pending_tail(ctx: *const c_void, raw: u64) -> u
         None => raw,
         // `invoke` drives the trampoline until no pending call remains, so
         // arbitrarily long deferred chains resolve here in O(1) stack.
-        Some((id, tail_args)) => ctx.funcs[id].invoke(&tail_args, ctx),
+        Some((id, tail_args)) => match ctx.funcs.get(id) {
+            Some(f) => f.invoke(&tail_args, ctx),
+            // A table-less context: a sealed bulk worker (issue #437)
+            // resolves the chain through its pinned hop table; a raw-entry
+            // leaf context has none, so the call is re-parked and reads as
+            // a fault rather than indexing out of bounds.
+            None => super::sealed::resolve_tail(ctx, id, tail_args, raw),
+        },
     }
 }
 
@@ -1763,9 +1770,34 @@ impl Emitter<'_, '_, '_> {
     // (notrap|aligned) fails verification, which silently killed the native
     // edition of every function whose Core touches an i64<->f64 word cast
     // (all-float signatures ran CLOSURE forever while ints went NATIVE).
+    /// The constant `v` holds, when it is an `iconst`.
+    fn iconst_value(&self, v: Value) -> Option<i64> {
+        use cranelift_codegen::ir::{InstructionData, Opcode, ValueDef};
+        let dfg = &self.b.func.dfg;
+        let ValueDef::Result(inst, 0) = dfg.value_def(v) else {
+            return None;
+        };
+        match dfg.insts[inst] {
+            InstructionData::UnaryImm {
+                opcode: Opcode::Iconst,
+                imm,
+            } => Some(imm.bits()),
+            _ => None,
+        }
+    }
+
+    /// Reinterpret a word as an `f64`. Every slot is an `i64` word, so each
+    /// float operation reads its operands through here and writes its
+    /// result back through [`Self::as_i`]; a word that was itself just cast
+    /// from an `f64` is unwrapped to that `f64` (no `xmm`→`gpr`→`xmm` round
+    /// trip on the dependency chain), and a constant word becomes an `f64`
+    /// constant the mid-end can fold.
     fn as_f(&mut self, w: Value) -> Value {
         if let Some(f) = self.unbitcast(w, types::F64) {
             return f;
+        }
+        if let Some(bits) = self.iconst_value(w) {
+            return self.b.ins().f64const(f64::from_bits(bits as u64));
         }
         let little = MemFlagsData::new().with_endianness(cranelift_codegen::ir::Endianness::Little);
         self.b.ins().bitcast(types::F64, little, w)

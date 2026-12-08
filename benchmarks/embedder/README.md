@@ -109,6 +109,43 @@ per-sample cost there is the membrane, not the guards.
 | C1 | `defun*` NATIVE loop over typed arrays | 4.1 | 3.9x |
 | C2 | Rust iterator dot | 1.1 | 1x |
 
+### E. Sealed bulk op — sphere-SDF fill over 1M f64 (#437)
+
+`par-fill!` over a sealed kernel (`sdf-at`, which calls the native
+`sd-sphere-t`) against the best a script could do before: a NATIVE `defun*`
+`while`/`aset` loop on one thread. Cloud VM, 4 vCPUs (Xeon @ 2.10GHz),
+2026-12-08, `RAYON_NUM_THREADS=4`, median of three runs. "Codegen fix" is
+the float peephole below.
+
+| rung | mechanism | ns/elem, before codegen fix | after |
+|---|---|---|---|
+| E1 | NATIVE `defun*` fill loop, one thread | 4.0 | 2.1 |
+| E2 | `par-fill! 'sdf-at` | 1.96 | 1.23 |
+| E2.5 | host `run_bulk` into a reused buffer (embedding API) | 1.75 | 0.82 |
+| E3 | pure Rust loop, one thread | 2.7 | 2.4 |
+| E4 | pure Rust rayon fill, 4 threads | 0.89 | 0.76 |
+
+The host-driven sealed kernel (E2.5) now runs at the parallel Rust floor
+(E4). E2 over E2.5 is the result buffer the Lisp op allocates so an error
+can leave the array untouched (not zeroed, but freshly mapped pages still
+cost their first touch). With one pool thread the op runs on the calling
+thread at loop speed. The VM is noisy; re-run on the release reference
+machine.
+
+**Float codegen peephole (same PR).** Every native slot is an `i64` word,
+so each float operation used to bit-cast its operands `i64 → f64` and its
+result back, and Cranelift kept those as `vmovq` round trips between the
+`xmm` and general registers on the dependency chain. It also could not
+fold float arithmetic on constants hidden behind a bit-cast of an integer
+constant. Native codegen now unwraps a cast of a value that was itself
+just cast, and turns a constant word into an `f64` constant. On the sphere
+SDF that removes eight register round trips and folds `0.5 * 0.5` and
+`0.25 * 0.25` (constants after inlining): B3 went from 4.8 to 2.4 ns/eval,
+level with the Rust rung B4 (2.5 ns), which is `#[inline(never)]` and so
+cannot fold those constants itself. Loop-carried float accumulators (the
+dot product, C1) still cross registers once per iteration, and their loop
+spills come from bounds checks (#436).
+
 Results are bit-identical to Rust in every scenario (the sums agree to the
 last digit). Historical note: this benchmark is what exposed #428 — before
 the fix, no float64-signature function had a native edition at all, and

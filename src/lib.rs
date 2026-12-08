@@ -668,6 +668,12 @@ pub enum BuiltinFunc {
     Signature,
     CompiledP,
     WhyNotTyped,
+    // Sealed kernels + sealed bulk ops (issue #437): `sealed-p`,
+    // `why-not-sealed`, `par-map!`, `par-fill!`.
+    SealedP,
+    WhyNotSealed,
+    ParMap,
+    ParFill,
     // Kernel fuel (issue #284 Phase 2): per-thread step budget backstop.
     KernelFuelSet,
     KernelFuelRemaining,
