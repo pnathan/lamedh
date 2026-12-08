@@ -2595,6 +2595,13 @@ impl Environment {
         self.shared.jit.borrow().named_signature(name)
     }
 
+    /// Take `name`'s typed edition out of service after it was redefined as a
+    /// function that does not type (see [`crate::jit::Jit::retire`]). Returns
+    /// whether there was one.
+    pub fn jit_retire(&self, name: &str) -> bool {
+        self.shared.jit.borrow_mut().retire(name)
+    }
+
     /// Compile a function with **partial type hints** (the `defun*` back-end).
     /// `None` in a param slot or for `ret_hint` means "infer this type". Returns
     /// `(id, sig_string)` on success; rolls back and returns `Err` on failure.
