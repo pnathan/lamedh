@@ -148,6 +148,8 @@ fn indexed_arrays(core: &Core, idx: usize, out: &mut Vec<usize>) {
     let access = match core {
         Core::ArrayGet(a, i)
         | Core::ArraySet(a, i, _)
+        | Core::ArrayGetF32(a, i)
+        | Core::ArraySetF32(a, i, _)
         | Core::InlineFieldGet(a, i, _, _)
         | Core::InlineFieldSet(a, i, _, _, _)
         | Core::ArraySetStride(a, i, _, _) => Some((a.as_ref(), i.as_ref())),
@@ -305,6 +307,44 @@ pub(super) fn float_slots(core: &Core, n_slots: usize) -> Vec<bool> {
     out
 }
 
+/// [`float_slots`] for `float32` (#678): slots defined by, or read as an
+/// operand of, `float32` arithmetic or comparison. Representation only, like
+/// `float_slots`.
+pub(super) fn f32_slots(core: &Core, n_slots: usize) -> Vec<bool> {
+    fn f32_valued(c: &Core) -> bool {
+        matches!(
+            c,
+            Core::Bin(NumKind::F32, _, _, _)
+                | Core::ArrayGetF32(_, _)
+                | Core::Conv(super::ConvOp::F64ToF32 | super::ConvOp::IntToF32, _)
+        )
+    }
+    fn walk(c: &Core, out: &mut [bool]) {
+        let mut mark = |s: usize| {
+            if let Some(f) = out.get_mut(s) {
+                *f = true;
+            }
+        };
+        match c {
+            Core::Let(s, init, _) | Core::Assign(s, init) if f32_valued(init) => mark(*s),
+            Core::Bin(NumKind::F32, _, a, b) | Core::Cmp(NumKind::F32, _, a, b) => {
+                for x in [a, b] {
+                    if let Core::Var(s) = x.as_ref() {
+                        mark(*s);
+                    }
+                }
+            }
+            _ => {}
+        }
+        for ch in children(c) {
+            walk(ch, out);
+        }
+    }
+    let mut out = vec![false; n_slots];
+    walk(core, &mut out);
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -423,6 +463,30 @@ mod tests {
         // acc (4) is float via its float update; i (3) stays int.
         let f = float_slots(&dot_body(), 5);
         assert_eq!(f, vec![false, false, false, false, true]);
+    }
+
+    #[test]
+    fn f32_accesses_hoist_and_f32_slots() {
+        // slots: 0 = a, 1 = b, 2 = n, 3 = i, 4 = acc (float32)
+        let g = |a: usize| Core::ArrayGetF32(b(var(a)), b(var(3)));
+        let body = Core::Seq(vec![
+            Core::Assign(
+                4,
+                b(Core::Bin(
+                    NumKind::F32,
+                    BinOp::Add,
+                    b(var(4)),
+                    b(Core::Bin(NumKind::F32, BinOp::Mul, b(g(0)), b(g(1)))),
+                )),
+            ),
+            inc(3, 1),
+        ]);
+        assert_eq!(
+            plan_while(&lt(3, var(2)), &body).unwrap().arrays,
+            vec![0, 1]
+        );
+        assert_eq!(f32_slots(&body, 5), vec![false, false, false, false, true]);
+        assert_eq!(float_slots(&body, 5), vec![false; 5]);
     }
 
     #[test]
