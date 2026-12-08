@@ -2385,6 +2385,28 @@ impl Environment {
         self.shared.jit.borrow().host_fn(name)
     }
 
+    /// The #672 prototype wasm tier: a WebAssembly module for typed function
+    /// `name`; see [`crate::jit::Jit::wasm_tier_emit`].
+    #[cfg(feature = "wasm-tier")]
+    pub fn wasm_tier_emit(&self, name: &str) -> Result<Vec<u8>, String> {
+        self.shared.jit.borrow().wasm_tier_emit(name)
+    }
+
+    /// Install a wasm-tier edition; see [`crate::jit::Jit::wasm_tier_install`].
+    ///
+    /// # Safety
+    /// As [`crate::jit::Jit::wasm_tier_install`].
+    #[cfg(feature = "wasm-tier")]
+    pub unsafe fn wasm_tier_install(&self, name: &str, table_index: usize) -> Result<(), String> {
+        // SAFETY: forwarded caller contract.
+        unsafe {
+            self.shared
+                .jit
+                .borrow()
+                .wasm_tier_install(name, table_index)
+        }
+    }
+
     /// Type-check and compile a `(defun-typed ...)` form into the shared typed
     /// registry. Returns the function's (uppercased) name on success.
     pub fn jit_define(&self, form: &LispVal) -> Result<String, String> {

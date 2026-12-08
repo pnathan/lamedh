@@ -125,6 +125,12 @@ fn children(core: &Core) -> Vec<&Core> {
     }
 }
 
+/// [`children`] for other backends (the wasm tier, #672).
+#[cfg(feature = "wasm-tier")]
+pub(super) fn children_of(core: &Core) -> Vec<&Core> {
+    children(core)
+}
+
 /// Whether anything in `core` (re)defines local `slot`: an `Assign`, a `Let`
 /// binding it, or a `For` using it as its counter.
 pub(super) fn writes_slot(core: &Core, slot: usize) -> bool {
@@ -144,8 +150,11 @@ pub(super) fn size(core: &Core) -> usize {
 /// Collect every local array slot `a` accessed as `a[idx]` (by `fetch`,
 /// `store`, or the inline array-of-structs field accessors) anywhere in
 /// `core`. Duplicates are removed by the caller.
-fn indexed_arrays(core: &Core, idx: usize, out: &mut Vec<usize>) {
+fn indexed_arrays(core: &Core, idx: usize, out: &mut Vec<usize>, f32: bool) {
     let access = match core {
+        Core::ArrayGetF32(a, i) | Core::ArraySetF32(a, i, _) if f32 => {
+            Some((a.as_ref(), i.as_ref()))
+        }
         Core::ArrayGet(a, i)
         | Core::ArraySet(a, i, _)
         | Core::InlineFieldGet(a, i, _, _)
@@ -160,15 +169,15 @@ fn indexed_arrays(core: &Core, idx: usize, out: &mut Vec<usize>) {
         out.push(*a);
     }
     for c in children(core) {
-        indexed_arrays(c, idx, out);
+        indexed_arrays(c, idx, out, f32);
     }
 }
 
 /// Arrays indexed by `idx` in `stmts` whose slot nothing in `whole` writes.
-fn hoistable_arrays(stmts: &[&Core], whole: &[&Core], idx: usize) -> Vec<usize> {
+fn hoistable_arrays(stmts: &[&Core], whole: &[&Core], idx: usize, f32: bool) -> Vec<usize> {
     let mut arrays = Vec::new();
     for s in stmts {
-        indexed_arrays(s, idx, &mut arrays);
+        indexed_arrays(s, idx, &mut arrays, f32);
     }
     arrays.sort_unstable();
     arrays.dedup();
@@ -195,7 +204,15 @@ fn counter_increment(core: &Core, idx: usize) -> Option<i64> {
 }
 
 /// Recognize a hoistable `while` loop. `None` means "emit as today".
+#[cfg(feature = "jit")]
 pub(super) fn plan_while(test: &Core, body: &Core) -> Option<WhilePlan> {
+    plan_while_with(test, body, false)
+}
+
+/// [`plan_while`] that also hoists packed `float32` accesses
+/// (`ArrayGetF32`/`ArraySetF32`); the wasm tier (#672) honours those. The
+/// native backend does not yet, so it keeps the narrower plan.
+pub(super) fn plan_while_with(test: &Core, body: &Core, f32: bool) -> Option<WhilePlan> {
     let (idx, bound) = match test {
         Core::Cmp(NumKind::I, CmpOp::Lt, i, b) => (i.as_ref(), b.as_ref()),
         Core::Cmp(NumKind::I, CmpOp::Gt, b, i) => (i.as_ref(), b.as_ref()),
@@ -230,7 +247,7 @@ pub(super) fn plan_while(test: &Core, body: &Core) -> Option<WhilePlan> {
         return None;
     }
     let init: Vec<&Core> = init.iter().collect();
-    let arrays = hoistable_arrays(&init, &[body], idx);
+    let arrays = hoistable_arrays(&init, &[body], idx, f32);
     (!arrays.is_empty()).then_some(WhilePlan {
         idx,
         bound,
@@ -240,12 +257,25 @@ pub(super) fn plan_while(test: &Core, body: &Core) -> Option<WhilePlan> {
 }
 
 /// Recognize a hoistable `for` loop. `None` means "emit as today".
+#[cfg(feature = "jit")]
 pub(super) fn plan_for(
     slot: usize,
     start: &Core,
     end: &Core,
     step: &Core,
     body: &Core,
+) -> Option<ForPlan> {
+    plan_for_with(slot, start, end, step, body, false)
+}
+
+/// [`plan_for`] with the `float32` option of [`plan_while_with`].
+pub(super) fn plan_for_with(
+    slot: usize,
+    start: &Core,
+    end: &Core,
+    step: &Core,
+    body: &Core,
+    f32: bool,
 ) -> Option<ForPlan> {
     let Core::LitI(c) = step else {
         return None;
@@ -258,7 +288,7 @@ pub(super) fn plan_for(
     }
     // The guard reads each array slot after START/END are evaluated, so a
     // write in either (however unlikely) disqualifies it too.
-    let arrays = hoistable_arrays(&[body], &[start, end, body], slot);
+    let arrays = hoistable_arrays(&[body], &[start, end, body], slot, f32);
     (!arrays.is_empty()).then_some(ForPlan { arrays })
 }
 
@@ -305,7 +335,7 @@ pub(super) fn float_slots(core: &Core, n_slots: usize) -> Vec<bool> {
     out
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "jit"))]
 mod tests {
     use super::*;
 

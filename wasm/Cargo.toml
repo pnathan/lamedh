@@ -17,6 +17,12 @@ crate-type = ["cdylib"]
 # The supported WASM configuration: interpreter only, no Cranelift (#618).
 lamedh = { path = "..", default-features = false }
 
+[features]
+# The #672 prototype wasm tier for typed code: exports the function table and
+# `lamedh_wasm_emit`/`lamedh_wasm_install`. Off by default (conformance runs
+# without it).
+wasm-tier = ["lamedh/wasm-tier"]
+
 [profile.release]
 opt-level = 3
 lto = true

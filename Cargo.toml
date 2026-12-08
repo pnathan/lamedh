@@ -69,6 +69,11 @@ jit = [
 # Sealed-kernel data parallelism (issue #437): rayon under `par-map!` /
 # `par-fill!`. Implies `jit`.
 parallel = ["jit", "dep:rayon"]
+# Prototype WebAssembly tier for typed code (#672 design study): lowers a
+# typed function's Core to a small wasm module the host instantiates against
+# the interpreter's own memory and table. Meaningful only on wasm32; no
+# dependencies.
+wasm-tier = []
 # TLS port wrapping (issue #365, epic #253): rustls-backed tls: module
 # (lib/43-tls.lisp) plus https:// support in the http: module. OFF BY
 # DEFAULT per the owner's dependency ruling -- the default build's behavior

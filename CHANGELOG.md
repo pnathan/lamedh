@@ -1,5 +1,14 @@
 # v0.5.0 — unreleased
 
+## Experimental: `wasm-tier` feature, a WebAssembly tier for typed code (#672)
+
+- New cargo feature `wasm-tier` (off by default, no dependencies). On
+  `wasm32`, `Environment::wasm_tier_emit(name)` lowers a typed leaf function
+  to a WebAssembly module, and `Environment::wasm_tier_install(name, index)`
+  (unsafe) runs it once the host has instantiated the module against the
+  interpreter's memory and table. A design-study prototype: see
+  `docs/spike/wasm-typed-tier.md`. No change without the feature.
+
 ## Fixed: redefining a typed function reaches its compiled callers (#427)
 
 - Redefining a function with `defun*`, or with a `defun` that HM compiles,
