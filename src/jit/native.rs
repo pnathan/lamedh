@@ -26,6 +26,7 @@
 //! `if`/`and`/`or` and bounds-checked-access merges pass their result as a
 //! single block parameter on the merge block.
 
+use super::types::Ty;
 use super::{ArrOp, BinOp, CmpOp, Core, Ctx, NumKind, allocation_escapes};
 use core::ffi::c_void;
 use cranelift_codegen::ir::condcodes::{FloatCC, IntCC};
@@ -973,6 +974,49 @@ impl Emitter<'_, '_, '_> {
                 step,
                 body,
             } => Emitted::Value(self.emit_for(*slot, start, end, step, body)),
+            Core::HostCall(h, args) => {
+                // Typed host intrinsic (issue #430): a *direct* machine call
+                // to the host's `extern "C"` function — no trampoline, no
+                // boxing. Operands are evaluated left to right, exactly
+                // once, then converted from the raw-word representation to
+                // the callee's ABI types (f64 bitcast; bool narrowed to a
+                // zero-extended byte per the C ABI) and the result widened
+                // back to a word.
+                let vals: Vec<Value> = args.iter().map(|a| self.emit_value(a)).collect();
+                let cc = self.b.func.dfg.signatures[self.callee_sig].call_conv;
+                let mut sig = Signature::new(cc);
+                let mut call_args = Vec::with_capacity(vals.len());
+                for (v, ty) in vals.into_iter().zip(h.params()) {
+                    match ty {
+                        Ty::Float64 => {
+                            sig.params.push(AbiParam::new(types::F64));
+                            call_args.push(self.as_f(v));
+                        }
+                        Ty::Bool => {
+                            sig.params.push(AbiParam::new(types::I8).uext());
+                            call_args.push(self.b.ins().ireduce(types::I8, v));
+                        }
+                        _ => {
+                            sig.params.push(AbiParam::new(types::I64));
+                            call_args.push(v);
+                        }
+                    }
+                }
+                match h.ret() {
+                    Ty::Float64 => sig.returns.push(AbiParam::new(types::F64)),
+                    Ty::Bool => sig.returns.push(AbiParam::new(types::I8).uext()),
+                    _ => sig.returns.push(AbiParam::new(types::I64)),
+                }
+                let sigref = self.b.import_signature(sig);
+                let addr = self.b.ins().iconst(types::I64, h.addr() as i64);
+                let call = self.b.ins().call_indirect(sigref, addr, &call_args);
+                let r = self.b.inst_results(call)[0];
+                Emitted::Value(match h.ret() {
+                    Ty::Float64 => self.as_i(r),
+                    Ty::Bool => self.b.ins().uextend(types::I64, r),
+                    _ => r,
+                })
+            }
             Core::BoxedOp(op, args) => {
                 // Boxed-handle intrinsic (issue #476 phase 3b/3c): evaluate
                 // every arg (unused positions are simply not present), pad to

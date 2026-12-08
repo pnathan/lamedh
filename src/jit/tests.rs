@@ -2710,3 +2710,216 @@ fn arena_float_loop_reclaims_and_outer_buffer_survives() {
     );
     assert_eq!(agree(&j, "outer", &[i(1000)]), fl(1500.0 + 2.0));
 }
+
+// --- typed host intrinsics (#430) -------------------------------------------
+
+mod host_intrinsics {
+    use super::*;
+    use crate::jit::HostFn;
+    use std::sync::atomic::{AtomicI64, Ordering};
+
+    static LOG: AtomicI64 = AtomicI64::new(0);
+    /// Serializes the tests that observe the shared `LOG` digest.
+    static LOG_GUARD: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    extern "C" fn actor_x(id: i64) -> f64 {
+        id as f64 * 0.5 + 0.25
+    }
+    extern "C" fn mix(a: i64, b: f64, c: bool) -> f64 {
+        if c { a as f64 + b } else { a as f64 - b }
+    }
+    extern "C" fn is_even(n: i64) -> bool {
+        n % 2 == 0
+    }
+    extern "C" fn count_to_i(n: i64) -> i64 {
+        n.wrapping_mul(3).wrapping_add(1)
+    }
+    /// Order-sensitive effect: folds its argument into a running digest.
+    extern "C" fn log_digest(n: i64) -> i64 {
+        let d = LOG.load(Ordering::SeqCst) * 10 + n;
+        LOG.store(d, Ordering::SeqCst);
+        d
+    }
+    extern "C" fn six(a: i64, b: i64, c: i64, d: i64, e: i64, f: i64) -> i64 {
+        a + 2 * b + 3 * c + 4 * d + 5 * e + 6 * f
+    }
+
+    fn with_hosts(srcs: &[&str]) -> Jit {
+        let env = Environment::new_with_builtins();
+        let mut j = Jit::new();
+        j.register_host_fn(HostFn::new(
+            "actor-x",
+            actor_x as extern "C" fn(i64) -> f64,
+            false,
+        ));
+        j.register_host_fn(HostFn::new(
+            "mix",
+            mix as extern "C" fn(i64, f64, bool) -> f64,
+            false,
+        ));
+        j.register_host_fn(HostFn::new(
+            "is-even",
+            is_even as extern "C" fn(i64) -> bool,
+            false,
+        ));
+        j.register_host_fn(HostFn::new(
+            "triple1",
+            count_to_i as extern "C" fn(i64) -> i64,
+            false,
+        ));
+        j.register_host_fn(HostFn::new(
+            "log-digest",
+            log_digest as extern "C" fn(i64) -> i64,
+            false,
+        ));
+        j.register_host_fn(HostFn::new(
+            "six",
+            six as extern "C" fn(i64, i64, i64, i64, i64, i64) -> i64,
+            true,
+        ));
+        for s in srcs {
+            let form = read(s, &env).expect("read failed");
+            j.define(&form)
+                .unwrap_or_else(|e| panic!("define `{s}` failed: {e}"));
+        }
+        j
+    }
+
+    #[test]
+    fn float_result_native_matches_interpreter() {
+        let j = with_hosts(&["(defun-typed (f float64) ((i int64)) (* 2.0 (actor-x i)))"]);
+        for n in [-3, 0, 1, 7, 1_000_000] {
+            let v = agree(&j, "f", &[i(n)]);
+            assert_eq!(v, fl(2.0 * (n as f64 * 0.5 + 0.25)));
+        }
+    }
+
+    #[test]
+    fn mixed_int_float_bool_signature() {
+        let j =
+            with_hosts(&["(defun-typed (g float64) ((a int64) (b float64) (c bool)) (mix a b c))"]);
+        assert_eq!(agree(&j, "g", &[i(5), fl(1.5), Value::Bool(true)]), fl(6.5));
+        assert_eq!(
+            agree(&j, "g", &[i(5), fl(1.5), Value::Bool(false)]),
+            fl(3.5)
+        );
+    }
+
+    #[test]
+    fn bool_result_drives_branches() {
+        let j = with_hosts(&[
+            "(defun-typed (h int64) ((n int64)) (if (is-even n) (triple1 n) (- n)))",
+            "(defun-typed (k bool) ((n int64)) (and (is-even n) (not (is-even (+ n 1)))))",
+        ]);
+        assert_eq!(agree(&j, "h", &[i(4)]), i(13));
+        assert_eq!(agree(&j, "h", &[i(5)]), i(-5));
+        assert_eq!(agree(&j, "k", &[i(4)]), Value::Bool(true));
+        assert_eq!(agree(&j, "k", &[i(5)]), Value::Bool(false));
+    }
+
+    #[test]
+    fn six_args_all_registers_and_stack() {
+        let j = with_hosts(&[
+            "(defun-typed (s int64) ((a int64)) (six a (+ a 1) (+ a 2) (+ a 3) (+ a 4) (+ a 5)))",
+        ]);
+        let expect =
+            |a: i64| a + 2 * (a + 1) + 3 * (a + 2) + 4 * (a + 3) + 5 * (a + 4) + 6 * (a + 5);
+        assert_eq!(agree(&j, "s", &[i(2)]), i(expect(2)));
+    }
+
+    #[test]
+    fn host_call_is_an_opaque_effect_evaluated_in_order_exactly_once() {
+        let _g = LOG_GUARD.lock().unwrap_or_else(|e| e.into_inner());
+        // Arguments run left to right, once each; an unused result is still
+        // called (not eliminated); a `let`-bound use is not duplicated.
+        let j = with_hosts(&["(defun-typed (order int64) ((z int64)) \
+               (let-typed ((a int64 (log-digest 1))) \
+                 (let-typed ((b int64 (log-digest 2))) \
+                   (let-typed ((ignored int64 (log-digest 3))) \
+                     (+ z (+ a b))))))"]);
+        j.compile_all();
+        for deopt in [false, true] {
+            if deopt {
+                j.deoptimize_all();
+            }
+            LOG.store(0, Ordering::SeqCst);
+            let v = j.call("order", &[i(100)]).unwrap();
+            // digests: 1, 12, 123 — in order, once each.
+            assert_eq!(LOG.load(Ordering::SeqCst), 123);
+            assert_eq!(v, i(100 + 1 + 12));
+        }
+    }
+
+    #[test]
+    fn side_effect_statement_is_not_dropped() {
+        let _g = LOG_GUARD.lock().unwrap_or_else(|e| e.into_inner());
+        let j = with_hosts(&[
+            "(defun-typed (stmt int64) ((z int64)) (progn (log-digest 7) (log-digest 8) z))",
+        ]);
+        j.compile_all();
+        for deopt in [false, true] {
+            if deopt {
+                j.deoptimize_all();
+            }
+            LOG.store(0, Ordering::SeqCst);
+            assert_eq!(j.call("stmt", &[i(9)]).unwrap(), i(9));
+            assert_eq!(LOG.load(Ordering::SeqCst), 78);
+        }
+    }
+
+    #[test]
+    fn arity_and_type_errors_name_the_callee() {
+        let env = Environment::new_with_builtins();
+        let mut j = Jit::new();
+        j.register_host_fn(HostFn::new(
+            "actor-x",
+            actor_x as extern "C" fn(i64) -> f64,
+            false,
+        ));
+        let bad_arity = read("(defun-typed (f float64) ((i int64)) (actor-x i i))", &env).unwrap();
+        let e = j.define(&bad_arity).unwrap_err();
+        assert!(
+            e.contains("ACTOR-X") && e.contains("expects 1 args, got 2"),
+            "{e}"
+        );
+        let bad_ty = read("(defun-typed (f float64) ((x float64)) (actor-x x))", &env).unwrap();
+        let e = j.define(&bad_ty).unwrap_err();
+        assert!(
+            e.contains("ACTOR-X") && e.contains("arg 0 expects int64"),
+            "{e}"
+        );
+    }
+
+    #[test]
+    fn unregistered_name_is_still_unknown() {
+        let e = def_err("(defun-typed (f int64) ((n int64)) (not-registered n))");
+        assert!(e.contains("unknown function"), "{e}");
+    }
+
+    #[test]
+    fn registration_metadata_and_fork() {
+        let j = with_hosts(&[]);
+        let h = j.host_fn("actor-x").unwrap();
+        assert_eq!(h.name(), "ACTOR-X");
+        assert_eq!(h.params(), &[Ty::Int64]);
+        assert_eq!(h.ret(), &Ty::Float64);
+        assert!(!h.is_send());
+        assert!(j.host_fn("SIX").unwrap().is_send());
+        let forked = j.clone_for_fork().unwrap();
+        assert!(forked.host_fn("mix").is_some());
+    }
+
+    #[test]
+    fn inlined_callee_keeps_host_call() {
+        // A typed wrapper around a host call, called from a loop: Core-level
+        // inlining splices the wrapper; the host call must survive intact.
+        let j = with_hosts(&[
+            "(defun-typed (w float64) ((i int64)) (actor-x (+ i 1)))",
+            "(defun-typed (sum float64) ((n int64)) \
+               (let-typed ((acc float64 0.0)) \
+                 (progn (for (i 0 n) (setq acc (+ acc (w i)))) acc)))",
+        ]);
+        let expect: f64 = (0..=4).map(|i| (i + 1) as f64 * 0.5 + 0.25).sum();
+        assert_eq!(agree(&j, "sum", &[i(4)]), fl(expect));
+    }
+}
