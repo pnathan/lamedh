@@ -9,6 +9,60 @@
   interpreter's memory and table. A design-study prototype: see
   `docs/spike/wasm-typed-tier.md`. No change without the feature.
 
+## Faster dynamic call path (#427)
+
+- A call through `FnHandle::call` of a one-line `defun` runs about 2x fewer
+  instructions (5,384 to 2,728 per call, cachegrind, embedder bench rung
+  A2.6's shape). Ordinary interpreted calls gain from the same changes, and
+  so does loading the standard library (about 7% fewer instructions).
+- Resolving a function name no longer copies the closure: a closure is
+  shared, so a call costs a reference-count increment where it used to copy
+  the parameter names, body and id vectors.
+- A host call (`call_function`, `FnHandle::call`, `funcall`/`apply` from
+  Rust) of a compiled lambda with fixed arity and no special-variable
+  parameter binds its arguments in a slot frame, as calls from compiled Lisp
+  code already did, instead of a per-call hash map.
+- Constant and variable reads in compiled code skip the trampoline; the
+  recursion-depth check and the fuel step they charge are unchanged.
+- `SETQ` of a special variable writes its value cell directly instead of
+  looking the name up again.
+- Float `+ - * /` no longer allocate a buffer for their operands, and
+  compiled calls with up to four arguments collect them without allocating.
+  Results, including signed zeros and error messages, are unchanged.
+- **Breaking (Rust embedders):** `LispVal::Lambda` holds a
+  `Shared<Lambda>` (`Rc`, or `Arc` with the `arc-val` feature) instead
+  of a `Box<Lambda>`. Code that builds one writes
+  `LispVal::Lambda(Shared::new(lambda))`; code that reads one is unchanged.
+
+## Cheaper native-call membrane (#427)
+
+- A native call no longer clones the function's `Arc<NativeEdition>` (an
+  atomic increment and decrement per call); it pins the edition with a plain
+  counter, and a redefinition during an in-flight call parks the old code
+  until the call returns. `JitFnHandle` scalar calls drop from about 42 to
+  29 ns on the embedder bench (A3.5, cloud box).
+- New `Environment::jit_call_handle_words(&JitFnHandle, &[u64])`: a
+  `Value`-free call for all-scalar signatures. Arguments and result are raw
+  words (as `NativeFnHandle::call_words`). Integer overflow and division by
+  zero are reported as `Err`.
+- Raw native entry calls skip the `last_error` write when neither this call
+  nor the previous one errored (B2.5 about 8.6 to 7.1 ns).
+
+## Host-vocabulary manifests for `--check`: `declare-host` (#426)
+
+- **`(declare-host NAME [ARITY])`** declares a native the embedding host
+  registers, so `lamedh --check` treats `NAME` as bound and arity-checks
+  calls when `ARITY` (`N`, or `(MIN MAX)` with `nil` for unbounded) is given.
+  Inert at run time (a stdlib macro that expands to `nil`). Pass the manifest
+  file with the scripts: `lamedh --check host.lisp ai.lisp`.
+- **`Environment::host_manifest()`** (Rust) dumps the live environment's host
+  natives as `declare-host` lines; typed host intrinsics carry their arity.
+- `examples/game/host.lisp` is the manifest for the game demo, and
+  `examples/game/ai.lisp` is now part of the `--check` corpus test.
+- `declare-host` is a new stdlib name: a program that defined its own
+  `declare-host` keeps working (a later definition wins), but a checker run
+  now sees it as a declaration.
+
 ## Fixed: redefining a typed function reaches its compiled callers (#427)
 
 - Redefining a function with `defun*`, or with a `defun` that HM compiles,

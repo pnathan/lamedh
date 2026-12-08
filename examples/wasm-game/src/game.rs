@@ -9,6 +9,8 @@ use lamedh::{ElemTy, FnHandle, LispError, LispVal, Shared, TypedArrayObj, eval_a
 
 /// The game's Lisp, compiled into the binary.
 pub const GAME_LISP: &str = include_str!("../lisp/game.lisp");
+/// Untyped twins of the typed kernels, for the typed-vs-untyped measurement.
+const UNTYPED_LISP: &str = include_str!("../lisp/untyped.lisp");
 
 /// Extra Lisp used only by the measurements.
 const BENCH_LISP: &str = "
@@ -47,6 +49,8 @@ pub struct Game {
     pub world: Shared<TypedArrayObj>,
     particles_step: FnHandle,
     pose_skeleton: FnHandle,
+    particles_step_untyped: FnHandle,
+    pose_skeleton_untyped: FnHandle,
     tick: FnHandle,
     nop: FnHandle,
     host_loop: FnHandle,
@@ -75,6 +79,7 @@ impl Game {
 
         eval_all(GAME_LISP, &env)?;
         eval_all(BENCH_LISP, &env)?;
+        eval_all(UNTYPED_LISP, &env)?;
         eval_all(&format!("(setq *npcs* (spawn-npcs {npcs}))"), &env)?;
 
         let (px, py, vx, vy) = (
@@ -114,6 +119,8 @@ impl Game {
         Ok(Game {
             particles_step: fn_handle("particles-step!", &env)?,
             pose_skeleton: fn_handle("pose-skeleton!", &env)?,
+            particles_step_untyped: fn_handle("particles-step-untyped!", &env)?,
+            pose_skeleton_untyped: fn_handle("pose-skeleton-untyped!", &env)?,
             tick: fn_handle("tick", &env)?,
             nop: fn_handle("nop", &env)?,
             host_loop: fn_handle("host-loop", &env)?,
@@ -133,8 +140,17 @@ impl Game {
     }
 
     pub fn step_particles(&self, dt: f32) -> Result<LispVal, LispError> {
+        self.particles_with(&self.particles_step, dt)
+    }
+
+    /// The same particle step, run by the untyped twin (interpreter).
+    pub fn step_particles_untyped(&self, dt: f32) -> Result<LispVal, LispError> {
+        self.particles_with(&self.particles_step_untyped, dt)
+    }
+
+    fn particles_with(&self, f: &FnHandle, dt: f32) -> Result<LispVal, LispError> {
         let a = |x: &Shared<TypedArrayObj>| LispVal::TypedArray(x.clone());
-        self.particles_step.call(
+        f.call(
             &[
                 a(&self.px),
                 a(&self.py),
@@ -147,6 +163,15 @@ impl Game {
     }
 
     pub fn pose_skeleton(&self, t: f32) -> Result<LispVal, LispError> {
+        self.skeleton_with(&self.pose_skeleton, t)
+    }
+
+    /// The same skeleton pose, run by the untyped twin (interpreter).
+    pub fn pose_skeleton_untyped(&self, t: f32) -> Result<LispVal, LispError> {
+        self.skeleton_with(&self.pose_skeleton_untyped, t)
+    }
+
+    fn skeleton_with(&self, f: &FnHandle, t: f32) -> Result<LispVal, LispError> {
         // Animate: each bone swings with a phase offset. Written in place.
         self.angles.with_f32_slice_mut(|xs| {
             for (b, a) in xs.iter_mut().enumerate() {
@@ -154,7 +179,7 @@ impl Game {
             }
         });
         let a = |x: &Shared<TypedArrayObj>| LispVal::TypedArray(x.clone());
-        self.pose_skeleton.call(
+        f.call(
             &[
                 a(&self.angles),
                 a(&self.lens),

@@ -50,6 +50,12 @@ fn run() -> Result<(), lamedh::LispError> {
     per_frame("think_500_npcs", &mut || g.think().map(drop))?;
     per_frame("skeleton_64_bones", &mut || g.pose_skeleton(1.0).map(drop))?;
     per_frame("particles_10k", &mut || g.step_particles(dt).map(drop))?;
+    per_frame("skeleton_64_bones_untyped", &mut || {
+        g.pose_skeleton_untyped(1.0).map(drop)
+    })?;
+    per_frame("particles_10k_untyped", &mut || {
+        g.step_particles_untyped(dt).map(drop)
+    })?;
 
     let per_call = |label: &str, k: u32, f: &dyn Fn(u32) -> Result<(), lamedh::LispError>| {
         let t = Instant::now();

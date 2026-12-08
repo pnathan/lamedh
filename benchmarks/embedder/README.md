@@ -109,6 +109,25 @@ per-sample cost there is the membrane, not the guards.
 | C1 | `defun*` NATIVE loop over typed arrays | 4.1 | 3.9x |
 | C2 | Rust iterator dot | 1.1 | 1x |
 
+### F. Parallel meshing — worlds vs one lisp-master thread (#432, 2026-12-08)
+
+256^3 samples of a two-sphere SDF, one z-slab per work item, 4 threads on a
+4-vCPU cloud VM (noisy; median of 3 runs of the binary). Setup (building each
+world) is excluded from the work time and reported separately.
+
+| rung | mechanism | ns/sample | vs F1 |
+|---|---|---|---|
+| F1 | one thread, one world, Lisp slab fn | 9.4 | 1x |
+| F2 | `lisp-master`: N clients -> 1 world (mpsc round trip per slab) | 9.6 | 1.0x |
+| F3 | world per worker thread (`with_stdlib()` on each), Lisp slab fn | 2.5 | 3.7x |
+| F4 | one shared `NativeFnHandle` (`Send + Sync`), per-sample `call_f3` | 4.0 | 2.3x |
+| F5 | pure Rust, same threads | 1.7 | 5.5x |
+
+Per-worker setup for F3 is ~340-420 ms (the first `with_stdlib()` on a thread
+loads the stdlib into that thread's prototype); a second `with_stdlib()` on
+the same thread (a fork) is ~30 ms. Keep workers alive. See "Parallel worlds"
+in `docs/embedding.md`.
+
 ### E. Sealed bulk op — sphere-SDF fill over 1M f64 (#437)
 
 `par-fill!` over a sealed kernel (`sdf-at`, which calls the native

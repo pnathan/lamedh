@@ -20,6 +20,12 @@
 //!    f64 typed array: the best a script could do before (`dotimes` + `aset`
 //!    in a NATIVE `defun*`, one thread) vs `par-fill!` over a sealed kernel
 //!    (native code on the rayon pool), against a sequential Rust loop.
+//! F. **Parallel meshing** (#432) — a 256^3 sample grid of a two-sphere SDF,
+//!    one z-slab per work item, N host threads: a single `lisp-master`
+//!    thread (mutex/mpsc round trip per slab — what embedders do today) vs a
+//!    world per worker thread (`with_stdlib()` on each) vs one shared
+//!    `NativeFnHandle` (`Send + Sync`) called from every thread, against a
+//!    Rust loop on the same threads.
 //!
 //! Issues #423 (fast-call API) and #424 (raw native entry points) exist to
 //! collapse rungs: #423 should bring rung A2/A3 cost to roughly symbol-lookup
@@ -68,6 +74,90 @@ extern "C" fn actor_x(id: i64) -> f64 {
     (id & 1023) as f64 * 0.25
 }
 
+/// Section F's kernels: a slab of an `N^3` sample grid over [-2, 2]^3.
+const F_DEFS: &str = r#"
+    (defun* f-coord (i int64) (n int64) float64
+      (- (* 4.0 (/ (+ (float i) 0.5) (float n))) 2.0))
+    (defun* f-sd (x float64) (y float64) (z float64) float64
+      (let ((a (- (sqrt (+ (* x x) (* y y) (* z z))) 1.0))
+            (b (- (sqrt (+ (* (- x 0.5) (- x 0.5))
+                           (* (- y 0.25) (- y 0.25))
+                           (* (- z 0.125) (- z 0.125))))
+                  0.75)))
+        (if (< a b) a b)))
+    (defun* f-slab (k int64) (n int64) float64
+      (let ((acc 0.0) (j 0) (z (f-coord k n)))
+        (while (< j n)
+          (let ((i 0) (y (f-coord j n)))
+            (while (< i n)
+              (setq acc (+ acc (f-sd (f-coord i n) y z)))
+              (setq i (+ i 1))))
+          (setq j (+ j 1)))
+        acc))
+"#;
+
+fn f_coord(i: usize, n: usize) -> f64 {
+    4.0 * ((i as f64 + 0.5) / n as f64) - 2.0
+}
+
+#[inline(never)]
+fn rust_slab(k: usize, n: usize) -> f64 {
+    let (mut acc, z) = (0.0, f_coord(k, n));
+    for j in 0..n {
+        let y = f_coord(j, n);
+        for i in 0..n {
+            acc += rust_sd_two(f_coord(i, n), y, z);
+        }
+    }
+    acc
+}
+
+/// Run `slabs` work items over `threads` threads (dynamic scheduling via an
+/// atomic counter). `make` runs once on each worker thread and returns that
+/// worker's slab function; returns (wall seconds of the work phase, mean
+/// per-worker setup seconds, per-slab results in order). Setup is excluded
+/// from the wall time: the clock starts once every worker is ready.
+fn par_run<W: FnMut(usize) -> f64>(
+    threads: usize,
+    slabs: usize,
+    make: impl Fn() -> W + Sync,
+) -> (f64, f64, Vec<f64>) {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let next = AtomicUsize::new(0);
+    let out = std::sync::Mutex::new(vec![0.0f64; slabs]);
+    let setup = std::sync::Mutex::new(0.0f64);
+    let ready = std::sync::Barrier::new(threads + 1);
+    let mut t0 = Instant::now();
+    std::thread::scope(|sc| {
+        for _ in 0..threads {
+            std::thread::Builder::new()
+                .stack_size(256 << 20)
+                .spawn_scoped(sc, || {
+                    let ts = Instant::now();
+                    let mut work = make();
+                    *setup.lock().unwrap() += ts.elapsed().as_secs_f64();
+                    ready.wait();
+                    loop {
+                        let k = next.fetch_add(1, Ordering::Relaxed);
+                        if k >= slabs {
+                            break;
+                        }
+                        let v = work(k);
+                        out.lock().unwrap()[k] = v;
+                    }
+                })
+                .unwrap();
+        }
+        ready.wait();
+        t0 = Instant::now();
+    });
+    (
+        t0.elapsed().as_secs_f64(),
+        *setup.lock().unwrap() / threads as f64,
+        out.into_inner().unwrap(),
+    )
+}
+
 fn main() {
     lamedh::with_large_stack(|| {
         let env = Environment::with_stdlib_fresh();
@@ -76,7 +166,9 @@ fn main() {
         env.register_typed_host_fn("ACTOR-X", actor_x as extern "C" fn(i64) -> f64);
         env.register_fn("ACTOR-X-UNTYPED", |args, _env| match args {
             [LispVal::Number(id)] => Ok(LispVal::Float((id & 1023) as f64 * 0.25)),
-            _ => Err(lamedh::LispError::Generic("ACTOR-X-UNTYPED: bad args".into())),
+            _ => Err(lamedh::LispError::Generic(
+                "ACTOR-X-UNTYPED: bad args".into(),
+            )),
         });
 
         // --- definitions -----------------------------------------------------
@@ -246,6 +338,17 @@ fn main() {
                 );
             },
         );
+        let a3_6 = time(
+            "A3.6 JitFnHandle words (Value-free, #427)",
+            5_000_000,
+            || {
+                black_box(
+                    env.jit_call_handle_words(&jh, &[black_box(0.016_666f64).to_bits()])
+                        .unwrap(),
+                );
+            },
+        );
+        black_box(a3_6);
         let mut acc = 0.0f64;
         let a4 = time("A4 pure Rust fn", 50_000_000, || {
             acc = black_box(acc + 0.016_666);
@@ -550,5 +653,155 @@ fn main() {
             d1 / d3,
             d2 / d4
         );
+
+        // --- F: parallel meshing (#432) ---------------------------------------
+        {
+            let n = 256usize;
+            let samples = (n * n * n) as f64;
+            let threads = lamedh::jit::bulk_threads();
+            println!(
+                "\nF. parallel meshing, {n}^3 = {} samples of a two-sphere SDF, {threads} thread(s) (#432)",
+                n * n * n
+            );
+            eval_all(F_DEFS, &env).unwrap();
+            let handle = native_entry("F-SD", &env).expect("extract F-SD");
+            let report = |label: &str, wall: f64, setup: f64, r: &[f64], base: f64| {
+                let sum: f64 = r.iter().sum();
+                println!(
+                    "{label:<54} {:>8.1} ms  {:>6.2} ns/sample  setup {:>7.1} ms/worker  sum {sum:.6}",
+                    wall * 1e3,
+                    wall * 1e9 / samples,
+                    setup * 1e3,
+                );
+                if base > 0.0 {
+                    println!("{:<54} {:>8.2}x vs F1", "", base / wall);
+                }
+            };
+            // F1: one thread, whole grid, Lisp slab function in this world.
+            let t0 = Instant::now();
+            let r1: Vec<f64> = (0..n)
+                .map(
+                    |k| match eval_str(&format!("(f-slab {k} {n})"), &env).unwrap() {
+                        LispVal::Float(f) => f,
+                        other => panic!("f-slab returned {other:?}"),
+                    },
+                )
+                .collect();
+            let w1 = t0.elapsed().as_secs_f64();
+            report("F1 one thread, one world, Lisp slab fn", w1, 0.0, &r1, 0.0);
+            let ref_sum: f64 = r1.iter().sum();
+
+            // F2: the lisp-master pattern — N client threads, ONE interpreter
+            // thread owning the only world; every slab is a mpsc round trip.
+            let (jtx, jrx) = std::sync::mpsc::channel::<(usize, std::sync::mpsc::Sender<f64>)>();
+            let (ready_tx, ready_rx) = std::sync::mpsc::channel::<()>();
+            let master = std::thread::Builder::new()
+                .stack_size(512 << 20)
+                .spawn(move || {
+                    let menv = Environment::with_stdlib();
+                    eval_all(F_DEFS, &menv).unwrap();
+                    ready_tx.send(()).unwrap();
+                    while let Ok((k, reply)) = jrx.recv() {
+                        let v = match eval_str(&format!("(f-slab {k} {n})"), &menv).unwrap() {
+                            LispVal::Float(f) => f,
+                            other => panic!("f-slab returned {other:?}"),
+                        };
+                        reply.send(v).unwrap();
+                    }
+                })
+                .unwrap();
+            ready_rx.recv().unwrap(); // master's world is built; setup excluded
+            let jtx = std::sync::Mutex::new(jtx);
+            let (w2, s2, r2) = par_run(threads, n, || {
+                let tx = jtx.lock().unwrap().clone();
+                move |k| {
+                    let (rtx, rrx) = std::sync::mpsc::channel();
+                    tx.send((k, rtx)).unwrap();
+                    rrx.recv().unwrap()
+                }
+            });
+            drop(jtx);
+            master.join().unwrap();
+            report(
+                "F2 lisp-master: N clients -> 1 world (mpsc)",
+                w2,
+                s2,
+                &r2,
+                w1,
+            );
+
+            // F3: a world per worker thread. Each worker builds its own
+            // Environment (with_stdlib: the thread's first call pays the real
+            // stdlib load; every later call on that thread is a fork).
+            let (w3, s3, r3) = par_run(threads, n, || {
+                let wenv = Environment::with_stdlib();
+                eval_all(F_DEFS, &wenv).unwrap();
+                move |k| match eval_str(&format!("(f-slab {k} {n})"), &wenv).unwrap() {
+                    LispVal::Float(f) => f,
+                    other => panic!("f-slab returned {other:?}"),
+                }
+            });
+            report("F3 world per worker thread, Lisp slab fn", w3, s3, &r3, w1);
+            // The cost of getting a world: first call on a thread vs a fork.
+            let f3_fork = {
+                let t = Instant::now();
+                let h = std::thread::Builder::new()
+                    .stack_size(512 << 20)
+                    .spawn(|| {
+                        let _first = Environment::with_stdlib();
+                        let t = Instant::now();
+                        let _second = Environment::with_stdlib();
+                        t.elapsed().as_secs_f64()
+                    })
+                    .unwrap();
+                let second = h.join().unwrap();
+                (t.elapsed().as_secs_f64(), second)
+            };
+            println!(
+                "   fresh thread: first with_stdlib() + second = {:.1} ms total; the second (a fork) = {:.2} ms",
+                f3_fork.0 * 1e3,
+                f3_fork.1 * 1e3
+            );
+
+            // F4: ONE world on the main thread, a Send+Sync NativeFnHandle
+            // cloned into every worker; workers run the sample loop in Rust.
+            let (w4, s4, r4) = par_run(threads, n, || {
+                let h = handle.clone();
+                move |k| {
+                    let (mut acc, z) = (0.0, f_coord(k, n));
+                    for j in 0..n {
+                        let y = f_coord(j, n);
+                        for i in 0..n {
+                            acc += h.call_f3(f_coord(i, n), y, z);
+                        }
+                    }
+                    acc
+                }
+            });
+            report(
+                "F4 shared NativeFnHandle, per-sample call_f3",
+                w4,
+                s4,
+                &r4,
+                w1,
+            );
+
+            // F5: pure Rust on the same threads.
+            let (w5, s5, r5) = par_run(threads, n, || move |k| rust_slab(k, n));
+            report("F5 pure Rust, same threads", w5, s5, &r5, w1);
+            for (name, r) in [("F2", &r2), ("F3", &r3)] {
+                let sum: f64 = r.iter().sum();
+                assert!(
+                    (sum - ref_sum).abs() <= 1e-9 * ref_sum.abs().max(1.0),
+                    "{name} disagrees"
+                );
+            }
+            let s4sum: f64 = r4.iter().sum();
+            let s5sum: f64 = r5.iter().sum();
+            assert!(
+                (s4sum - s5sum).abs() <= 1e-9 * s5sum.abs().max(1.0),
+                "F4 vs Rust disagree"
+            );
+        }
     });
 }

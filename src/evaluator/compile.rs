@@ -591,6 +591,24 @@ pub(super) fn exec(
     code: &Shared<crate::Code>,
     env: &Shared<Environment>,
 ) -> Result<LispVal, LispError> {
+    use crate::Code;
+    // Leaf fast path: a constant or variable read finishes in one step and
+    // never tail-calls or pushes a backtrace frame, so the trampoline (code
+    // and env refcount bumps, backtrace slot bookkeeping, the loop) is pure
+    // overhead. The depth guard and the one fuel step are kept, in
+    // `exec_entry`'s order, so recursion-limit and fuel behaviour are
+    // unchanged.
+    if matches!(
+        &**code,
+        Code::Const(_) | Code::LocalGet { .. } | Code::Var(_)
+    ) {
+        let _depth_guard = super::core::DepthGuard::enter()?;
+        super::core::charge_kernel_fuel()?;
+        return match exec_step(code, env)? {
+            TcoStep::Done(result) => result,
+            _ => unreachable!("leaf Code nodes complete in one step"),
+        };
+    }
     exec_entry(code.clone(), env)
 }
 
@@ -870,7 +888,11 @@ pub(super) fn exec_step(
             }
 
             // Evaluate all arguments (non-tail).
-            let mut eval_args: Vec<LispVal> = Vec::with_capacity(args.len());
+            // Inline for up to 4 arguments: a builtin call (the common case
+            // at leaves) then allocates nothing; a lambda call converts to the
+            // slot frame's `Vec` below, the one allocation it always paid.
+            let mut eval_args: smallvec::SmallVec<[LispVal; 4]> =
+                smallvec::SmallVec::with_capacity(args.len());
             for a in args {
                 eval_args.push(exec(a, env)?);
             }
@@ -902,7 +924,7 @@ pub(super) fn exec_step(
                         let new_env = Environment::new_child_with_slots(
                             &lambda.env,
                             lambda.param_routing.clone(),
-                            eval_args,
+                            eval_args.into_vec(),
                         );
                         return Ok(TcoStep::ExecTail(compiled_body.clone(), new_env));
                     }
@@ -910,7 +932,7 @@ pub(super) fn exec_step(
                         // Fixed params in slots; the &REST list binds through
                         // the map (its id is not in the routing table).
                         let n_fixed = lambda.params.len();
-                        let mut eval_args = eval_args;
+                        let mut eval_args = eval_args.into_vec();
                         let rest = eval_args.split_off(n_fixed);
                         let new_env = Environment::new_child_with_slots(
                             &lambda.env,
@@ -937,7 +959,7 @@ pub(super) fn exec_step(
 /// DynamicBinding guards. The world-global `has_any_dynamic()` flag is the
 /// cheap first check; only when some dynamic variable exists anywhere do we
 /// pay the per-param flag lookups.
-fn lambda_params_dynamic(lambda: &crate::Lambda, env: &Shared<Environment>) -> bool {
+pub(super) fn lambda_params_dynamic(lambda: &crate::Lambda, env: &Shared<Environment>) -> bool {
     if !env.has_any_dynamic() {
         return false;
     }

@@ -2362,6 +2362,44 @@ impl Environment {
         });
     }
 
+    /// The host vocabulary of this environment as a `declare-host` manifest
+    /// (#426): one `(declare-host NAME [ARITY])` line per native function
+    /// bound here that a pristine [`Environment::with_stdlib`] world does not
+    /// bind, sorted by name. Typed host intrinsics
+    /// ([`Environment::register_typed_host_fn`]) carry their exact arity;
+    /// plain natives ([`Environment::register_fn`]) carry none, so the
+    /// checker treats them as bound with unchecked arity.
+    ///
+    /// Write the result next to the host's Lisp (e.g. `host.lisp`) and pass
+    /// it to `lamedh --check` with the scripts: `lamedh --check host.lisp
+    /// ai.lisp`. The form is inert at run time.
+    pub fn host_manifest(&self) -> String {
+        let baseline: std::collections::HashSet<String> = Environment::with_stdlib()
+            .bound_symbol_names()
+            .into_iter()
+            .collect();
+        let mut names: Vec<String> = self
+            .bound_symbol_names()
+            .into_iter()
+            .filter(|n| !baseline.contains(n))
+            .filter(|n| matches!(self.get(n), Some(LispVal::Native(_))))
+            .collect();
+        names.sort();
+        let mut out = String::new();
+        for name in names {
+            let typed = self.shared.jit.borrow().host_fn(&name);
+            match typed {
+                Some(h) => out.push_str(&format!(
+                    "(declare-host {} {})\n",
+                    name.to_lowercase(),
+                    h.params().len()
+                )),
+                None => out.push_str(&format!("(declare-host {})\n", name.to_lowercase())),
+            }
+        }
+        out
+    }
+
     /// The typed host intrinsics reachable from typed function `name` through
     /// its static call graph (#430). Empty means the function is free of host
     /// effects; for #437, a kernel is sealable only if all are Send-marked
@@ -2709,6 +2747,23 @@ impl Environment {
         jit.call_by_id(handle.id.get(), args)
     }
 
+    /// Value-free [`Environment::jit_call_handle`] (issue #427): raw word
+    /// arguments and result (encoding as `NativeFnHandle::call_words`), for
+    /// all-scalar signatures. Skips the boxed `Value` round trip; follows
+    /// redefinition like [`Environment::jit_call_handle`].
+    pub fn jit_call_handle_words(&self, handle: &JitFnHandle, args: &[u64]) -> Result<u64, String> {
+        let jit = self.shared.jit.borrow();
+        let generation = jit.defs_generation();
+        if handle.seen_generation.get() != generation {
+            let id = jit
+                .id(&handle.name)
+                .ok_or_else(|| format!("unknown function `{}`", handle.name))?;
+            handle.id.set(id);
+            handle.seen_generation.set(generation);
+        }
+        jit.call_by_id_words(handle.id.get(), args)
+    }
+
     /// Extract a raw native entry point for a NATIVE leaf `defun*` kernel
     /// (issue #424) — see [`crate::native_entry`] and
     /// [`crate::jit::Jit::native_entry`]. The returned handle is an `Arc`
@@ -2828,26 +2883,36 @@ impl Environment {
     /// [`Environment::binder_id`], so SETQ on a gensym writes the gensym's
     /// own cell/frame entry instead of minting an interned twin (#285).
     pub fn update_sym(env: &Shared<Environment>, sym: &Shared<SharedCell<Symbol>>, val: LispVal) {
-        let (is_dynamic, name) = {
+        let (is_dynamic, own_id) = {
             let s = sym.borrow();
-            (s.is_dynamic, s.name.clone())
+            (s.is_dynamic, s.id)
+        };
+        // `sym` is this namespace's canonical symbol for its id. Checked once,
+        // before any name is cloned or hashed: on the common path SETQ never
+        // touches the name.
+        let canonical_here = {
+            let table = env.shared.symbols.borrow();
+            matches!(table.symbol_by_id(own_id), Some(c) if Shared::ptr_eq(&c, sym))
         };
         if env.shared.has_dynamic.get() && is_dynamic {
             // Shallow binding: the (interned) symbol cell IS the binding.
-            env.global_set(&name, val);
+            // `is_dynamic` is only ever set on a name-interned symbol
+            // (`mark_dynamic`), so a canonical-here dynamic symbol is the one
+            // `global_set` would intern by name: write its cell directly.
+            if canonical_here {
+                sym.borrow_mut().value = Some(val);
+            } else {
+                let name = sym.borrow().name.clone();
+                env.global_set(&name, val);
+            }
             return;
         }
         // Canonical symbol + id, then the same walk as `update_lexical`.
-        let canon = {
-            let canonical_here = {
-                let table = env.shared.symbols.borrow();
-                matches!(table.symbol_by_id(sym.borrow().id), Some(c) if Shared::ptr_eq(&c, sym))
-            };
-            if canonical_here {
-                sym.clone()
-            } else {
-                env.intern_symbol(&name)
-            }
+        let canon = if canonical_here {
+            sym.clone()
+        } else {
+            let name = sym.borrow().name.clone();
+            env.intern_symbol(&name)
         };
         let id = canon.borrow().id;
         let mut maybe_env = Some(env.clone());
@@ -3648,7 +3713,7 @@ mod worldfork {
                     car: self.copy_shared_val(car)?,
                     cdr: self.copy_shared_val(cdr)?,
                 },
-                LispVal::Lambda(l) => LispVal::Lambda(Box::new(Lambda {
+                LispVal::Lambda(l) => LispVal::Lambda(crate::Shared::new(Lambda {
                     params: l.params.clone(),
                     rest_param: l.rest_param.clone(),
                     body: Box::new(self.copy_val(&l.body)?),
