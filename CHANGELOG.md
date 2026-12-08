@@ -1,6 +1,6 @@
 # v0.5.0 — unreleased
 
-## Freeing a long list no longer overflows the stack; a `wasm32` benchmark (#PR)
+## Freeing a long list no longer overflows the stack; a `wasm32` benchmark (#662)
 
 Freeing a list recursed once per cell, so the stack a list needed to die grew
 with its length. Under node, a `wasm32` build trapped with `RangeError: Maximum

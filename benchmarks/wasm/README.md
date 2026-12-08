@@ -49,7 +49,7 @@ Milliseconds, median of 3 interleaved rounds of best-of-5.
 - wasm runs at about 0.5x native on call- and loop-heavy code and close to
   native on allocation-heavy code.
 
-Before the iterative list teardown (#TBD), the `list` workload trapped with
+Before the iterative list teardown (#662), the `list` workload trapped with
 `RangeError: Maximum call stack size exceeded` at 10,000 elements: freeing the
 list recursed once per cell on the engine's ~1 MiB stack.
 
