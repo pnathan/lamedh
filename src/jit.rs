@@ -55,6 +55,8 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 #[cfg(feature = "jit")]
+mod bounds;
+#[cfg(feature = "jit")]
 mod native;
 
 #[cfg(feature = "jit")]
