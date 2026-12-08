@@ -490,6 +490,10 @@ pub struct Jit {
     /// when a callee is otherwise unknown; never by codegen, so nothing here
     /// can reach the native tier.
     pub(super) declared: HashMap<String, infer::Scheme>,
+    /// Typed host intrinsics (#430), by uppercased name: host functions
+    /// registered with a native signature, elaborated as [`Core::HostCall`].
+    /// Plain data (an address + signature + word shim), so it forks freely.
+    pub(super) hosts: HashMap<String, Rc<super::host::HostFn>>,
 }
 
 impl Jit {
@@ -555,7 +559,22 @@ impl Jit {
             generics: self.generics.clone(),
             variants: self.variants.clone(),
             declared: self.declared.clone(),
+            hosts: self.hosts.clone(),
         })
+    }
+
+    /// Register a typed host intrinsic (#430) under `name`, replacing any
+    /// earlier registration of that name (already-elaborated callers keep the
+    /// function they pinned). See `host.rs` for the contract.
+    pub fn register_host_fn(&mut self, host: super::host::HostFn) -> Rc<super::host::HostFn> {
+        let h = Rc::new(host);
+        self.hosts.insert(h.name().to_string(), h.clone());
+        h
+    }
+
+    /// The typed host intrinsic registered as `name`, if any.
+    pub fn host_fn(&self, name: &str) -> Option<Rc<super::host::HostFn>> {
+        self.hosts.get(&name.to_uppercase()).cloned()
     }
 
     /// Register a **declared** scheme for `name` from its surface form, e.g.
@@ -1173,6 +1192,7 @@ impl Jit {
                 declared: &self.declared,
                 funcs: &self.funcs,
                 by_name: &self.by_name,
+                hosts: &self.hosts,
                 structs: &self.structs,
                 generics: &self.generics,
                 protocols: &self.protocol_instances,
@@ -1345,6 +1365,7 @@ impl Jit {
                 declared: &self.declared,
                 funcs: &self.funcs,
                 by_name: &self.by_name,
+                hosts: &self.hosts,
                 structs: &self.structs,
                 generics: &self.generics,
                 protocols: &self.protocol_instances,
@@ -1438,6 +1459,7 @@ impl Jit {
                 declared: &self.declared,
                 funcs: &self.funcs,
                 by_name: &self.by_name,
+                hosts: &self.hosts,
                 structs: &self.structs,
                 generics: &self.generics,
                 protocols: &self.protocol_instances,
@@ -1538,6 +1560,7 @@ impl Jit {
                 declared: &self.declared,
                 funcs: &self.funcs,
                 by_name: &self.by_name,
+                hosts: &self.hosts,
                 structs: &self.structs,
                 generics: &self.generics,
                 protocols: &self.protocol_instances,
@@ -1657,6 +1680,7 @@ impl Jit {
                 declared: &self.declared,
                 funcs: &self.funcs,
                 by_name: &self.by_name,
+                hosts: &self.hosts,
                 structs: &self.structs,
                 generics: &self.generics,
                 protocols: &self.protocol_instances,
@@ -1748,6 +1772,7 @@ impl Jit {
             declared: &self.declared,
             funcs: &self.funcs,
             by_name: &self.by_name,
+            hosts: &self.hosts,
             structs: &self.structs,
             generics: &self.generics,
             protocols: &self.protocol_instances,
@@ -2595,6 +2620,19 @@ impl Jit {
                     argregs.join(", ")
                 ));
             }
+            Core::HostCall(h, args) => {
+                let mut argregs = Vec::with_capacity(args.len());
+                for a in args {
+                    let t = fresh(reg);
+                    self.dis_emit(a, &t, out, reg, lab);
+                    argregs.push(t);
+                }
+                out.push(format!(
+                    "    {dst} = host {}({})   ; issue #430 typed host intrinsic",
+                    h.name(),
+                    argregs.join(", ")
+                ));
+            }
         }
     }
 }
@@ -2734,7 +2772,7 @@ fn inline_call_ids(core: &Core, out: &mut HashSet<usize>) {
                 inline_call_ids(f, out);
             }
         }
-        Core::BoxedOp(_, args) | Core::ArrayOp(_, _, args) => {
+        Core::BoxedOp(_, args) | Core::HostCall(_, args) | Core::ArrayOp(_, _, args) => {
             for a in args {
                 inline_call_ids(a, out);
             }
