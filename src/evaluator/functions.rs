@@ -104,7 +104,7 @@ pub(super) fn build_lambda(
         rest_param = Some(rest_name);
         rest_param_id = Some(env.binder_id(tail_sym));
     }
-    Ok(LispVal::Lambda(Box::new(crate::Lambda {
+    Ok(LispVal::Lambda(crate::Shared::new(crate::Lambda {
         params: params_vec,
         rest_param,
         body: Box::new(body.clone()),

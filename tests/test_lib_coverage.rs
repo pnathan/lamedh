@@ -256,8 +256,8 @@ fn test_lambda_partialeq_same_env() {
         compiled: None,
     };
     assert_eq!(
-        LispVal::Lambda(Box::new(lam1)),
-        LispVal::Lambda(Box::new(lam2))
+        LispVal::Lambda(lamedh::Shared::new(lam1)),
+        LispVal::Lambda(lamedh::Shared::new(lam2))
     );
 }
 
@@ -289,8 +289,8 @@ fn test_lambda_partialeq_different_env() {
         compiled: None,
     };
     assert_ne!(
-        LispVal::Lambda(Box::new(lam1)),
-        LispVal::Lambda(Box::new(lam2))
+        LispVal::Lambda(lamedh::Shared::new(lam1)),
+        LispVal::Lambda(lamedh::Shared::new(lam2))
     );
 }
 
@@ -421,7 +421,7 @@ fn test_lispval_hash_builtin_no_panic() {
 #[test]
 fn test_lispval_hash_lambda_no_panic() {
     let env = Environment::new_with_builtins();
-    let lam = LispVal::Lambda(Box::new(lamedh::Lambda {
+    let lam = LispVal::Lambda(lamedh::Shared::new(lamedh::Lambda {
         params: vec![],
         rest_param: None,
         body: Box::new(LispVal::Nil),

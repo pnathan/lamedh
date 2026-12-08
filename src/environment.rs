@@ -2799,26 +2799,36 @@ impl Environment {
     /// [`Environment::binder_id`], so SETQ on a gensym writes the gensym's
     /// own cell/frame entry instead of minting an interned twin (#285).
     pub fn update_sym(env: &Shared<Environment>, sym: &Shared<SharedCell<Symbol>>, val: LispVal) {
-        let (is_dynamic, name) = {
+        let (is_dynamic, own_id) = {
             let s = sym.borrow();
-            (s.is_dynamic, s.name.clone())
+            (s.is_dynamic, s.id)
+        };
+        // `sym` is this namespace's canonical symbol for its id. Checked once,
+        // before any name is cloned or hashed: on the common path SETQ never
+        // touches the name.
+        let canonical_here = {
+            let table = env.shared.symbols.borrow();
+            matches!(table.symbol_by_id(own_id), Some(c) if Shared::ptr_eq(&c, sym))
         };
         if env.shared.has_dynamic.get() && is_dynamic {
             // Shallow binding: the (interned) symbol cell IS the binding.
-            env.global_set(&name, val);
+            // `is_dynamic` is only ever set on a name-interned symbol
+            // (`mark_dynamic`), so a canonical-here dynamic symbol is the one
+            // `global_set` would intern by name: write its cell directly.
+            if canonical_here {
+                sym.borrow_mut().value = Some(val);
+            } else {
+                let name = sym.borrow().name.clone();
+                env.global_set(&name, val);
+            }
             return;
         }
         // Canonical symbol + id, then the same walk as `update_lexical`.
-        let canon = {
-            let canonical_here = {
-                let table = env.shared.symbols.borrow();
-                matches!(table.symbol_by_id(sym.borrow().id), Some(c) if Shared::ptr_eq(&c, sym))
-            };
-            if canonical_here {
-                sym.clone()
-            } else {
-                env.intern_symbol(&name)
-            }
+        let canon = if canonical_here {
+            sym.clone()
+        } else {
+            let name = sym.borrow().name.clone();
+            env.intern_symbol(&name)
         };
         let id = canon.borrow().id;
         let mut maybe_env = Some(env.clone());
@@ -3619,7 +3629,7 @@ mod worldfork {
                     car: self.copy_shared_val(car)?,
                     cdr: self.copy_shared_val(cdr)?,
                 },
-                LispVal::Lambda(l) => LispVal::Lambda(Box::new(Lambda {
+                LispVal::Lambda(l) => LispVal::Lambda(crate::Shared::new(Lambda {
                     params: l.params.clone(),
                     rest_param: l.rest_param.clone(),
                     body: Box::new(self.copy_val(&l.body)?),
