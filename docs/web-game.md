@@ -64,13 +64,15 @@ Chromium 158, rustc 1.97), 2026-12-08:
 
 What this means for a game:
 
-- **Untyped logic costs about the same everywhere.** The interpreter is the
-  same code on every build, and WebAssembly runs it at 0.6 to 0.8x native.
-  Game rules, AI and scripting written in plain Lisp port to the web with
-  little loss.
-- **Typed array kernels are where the web loses.** Natively they compile to
-  machine code; on the web they run on the closure tier, 30 to 40x slower than
-  the JIT and 2 to 3x slower than the same closure tier natively. The
+- **Untyped logic loses the least when it moves to the web.** The
+  interpreter is the same code on every build, and WebAssembly runs it at 0.6
+  to 0.8x native speed. Game rules, AI and scripting written in plain Lisp
+  port to the web with little loss.
+- **Typed array kernels lose the most when they move to the web, but they
+  are still the fastest code on the web.** Natively they compile to machine
+  code. On the web they run on the closure tier, which is 30 to 40x slower
+  than the JIT and 2 to 3x slower than the same closure tier natively. It is
+  still 18 to 19x faster than the interpreter (next table). The
   skeleton and particles cost about 2.5 ms of a 16.7 ms frame on the web,
   against 0.07 ms natively. Model logic that is cheap natively is the part to
   budget for.
@@ -78,8 +80,33 @@ What this means for a game:
   Lisp that sets up a skeleton or a mesh, and then calls a Rust function on the
   whole array, runs well on both.
 
-Typed code still pays off on the web: the closure tier is faster than the
-interpreter for numeric loops, and `defun-typed`/`defun*` keep checking types.
+### Typed versus untyped on each build
+
+Typed code pays off on every build, the web included. The table runs the two
+typed kernels next to untyped twins with identical bodies
+(`examples/wasm-game/lisp/untyped.lisp`, pinned to the interpreter with
+`(declare (no-compile))`). Milliseconds per frame, median of 5 runs, same VM,
+2026-12-08:
+
+| Kernel | Native, JIT | Native, no JIT | Web, node |
+|---|---|---|---|
+| Skeleton, typed | 0.029 | 0.25 | 0.80 |
+| Skeleton, untyped | 10.4 | 10.9 | 14.2 |
+| Particles, typed | 0.075 | 0.75 | 2.09 |
+| Particles, untyped | 33.2 | 32.3 | 40.3 |
+| **Untyped / typed** | **360 to 440x** | **43x** | **18 to 19x** |
+
+On the web the untyped particle step takes 40 ms, more than two whole 60 fps
+frames, and the typed step takes 2 ms. The typed tier gains less on the web
+than natively only because the web has no JIT. It is still the fastest way to
+run Lisp in a browser. Write numeric loops over arrays as typed code
+(`defun-typed`, or `defun*`), or move them to Rust.
+
+A plain `defun` is compiled too when its types can be inferred. Use
+`(declare (no-compile))` to keep a function on the interpreter. Here the
+particle step infers and compiles even as a plain `defun`. The skeleton does
+not infer, and runs in the interpreter as a plain `defun`. `(see-type 'name)` ends in
+`COMPILED` when a function got the typed tier. `defun-typed` and `defun*` also check types.
 `defrecord` fields read and write at the same speed on every tier; records are
 not where time goes.
 
