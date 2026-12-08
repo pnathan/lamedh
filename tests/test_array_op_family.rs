@@ -153,7 +153,10 @@ fn int_division_and_mixed_elements_are_rejected() {
     let out = eval_line("(array-div! (l '(0 0)) (l '(1 2)) (l '(1 0)))", &e);
     assert!(out.contains("float elements only"), "{out}");
     let out = eval_line("(array-scale! (l '(0)) (l '(1)) 2.0)", &e);
-    assert!(out.contains("not all int64, all float64 or all float32"), "{out}");
+    assert!(
+        out.contains("not all int64, all float64 or all float32"),
+        "{out}"
+    );
     // A typed int64 array-div! stays interpreted.
     eval_line(
         "(defun-typed (t-idiv (array int64)) ((o (array int64)) (a (array int64)) (b (array int64))) (array-div! o a b))",
