@@ -1,5 +1,25 @@
 # v0.5.0 — unreleased
 
+## Fixed: redefining a typed function reaches its compiled callers (#427)
+
+- Redefining a function with `defun*`, or with a `defun` that HM compiles,
+  now replaces it in place, as `defun-typed` always did. Before, each such
+  definition was registered as a new typed function, so typed callers
+  compiled against the old one kept running the old body, and a
+  `declare-typed` forward reference was shadowed instead of filled in: in
+  `(declare-typed (od ...))` followed by `defun*`s of `ev` and `od`, `ev`
+  failed with "typed function `OD` called before it was defined".
+- A redefinition that changes the callee's types drops its typed callers as
+  `defun-typed` does: a `defun` caller falls back to its dynamic definition,
+  a `defun*`/`defun-typed` caller errors as stale, naming the callee, until
+  it is redefined.
+- Redefining a typed function as one that does not compile (a `defun` the
+  checker cannot type, a `defun*` that falls back to a lambda, a variadic or
+  empty-bodied `defun`) now retires the typed edition, with the same effect
+  on its callers. Before, typed callers kept calling the old typed body.
+  Rebinding the name with `def`, `setq` or a `(declare (no-compile))`
+  `defun` does not retire it yet.
+
 ## Sealed kernels and parallel bulk ops: `sealed-p`, `par-map!`, `par-fill!` (#437)
 
 - **`(sealed-p 'f)`** is `T` when the typed function `f` and every function
