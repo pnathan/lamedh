@@ -15,6 +15,11 @@ cargo build --release
 
 ## Numbers (i7-9750H, 2026-07-17, post #429 + #434 + #435)
 
+**Update (#436, 2026-12-08, 4-vCPU cloud VM, best of 30):** bounds-check
+hoisting and float locals in FP registers bring C1 dot from 2.42 to 0.71
+ns/elem (3.5x → 1.0x Rust), the new C1f fill rung from 2.40 to 1.22 ns/elem
+(2.2x → 1.1x), and B3 whole-loop SDF from 1.9x to about 1.0x Rust.
+
 History on the A3 rung (typed membrane call): 215ns at 0.4.0 → **92ns** by
 name and **41.5ns** via `JitFnHandle` (pinned id + defs-generation check,
 allocation-free scalar path) — both under the 100ns target, redefinition

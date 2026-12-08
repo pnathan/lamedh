@@ -388,22 +388,58 @@ fn main() {
             &env,
         )
         .expect("typed-array setup failed");
-        let t0 = Instant::now();
-        let vd = eval_str("(dot-t *a* *b* 100000)", &env).unwrap();
-        let c1 = t0.elapsed().as_secs_f64() * 1e9 / m as f64;
+        // Best of REPS: a single 100k pass is ~0.1-0.3 ms, short enough for
+        // scheduler noise to dominate one sample.
+        const REPS: usize = 30;
+        let best = |f: &mut dyn FnMut()| {
+            (0..REPS)
+                .map(|_| {
+                    let t0 = Instant::now();
+                    f();
+                    t0.elapsed().as_secs_f64() * 1e9 / m as f64
+                })
+                .fold(f64::INFINITY, f64::min)
+        };
+        let dot_form = reader::read("(dot-t *a* *b* 100000)", &env).unwrap();
+        let fill_form = reader::read("(fill-t *a* *b* 100000)", &env).unwrap();
+        let mut vd = LispVal::Nil;
+        let c1 = best(&mut || vd = evaluator::eval(&dot_form, &env).unwrap());
         println!(
-            "C1 defun* NATIVE dot over typed arrays             {c1:>12.1} ns/elem   ({})",
+            "C1 defun* NATIVE dot over typed arrays             {c1:>12.2} ns/elem   ({})",
             lamedh::printer::print(&vd)
         );
+        let c1f = best(&mut || {
+            black_box(evaluator::eval(&fill_form, &env).unwrap());
+        });
+        println!("C1f defun* NATIVE fill of two typed arrays        {c1f:>12.2} ns/elem");
 
         let a: Vec<f64> = (0..m).map(|i| 0.5 * i as f64).collect();
         let b: Vec<f64> = vec![2.0; m];
-        let t0 = Instant::now();
-        let dot: f64 = a.iter().zip(&b).map(|(x, y)| x * y).sum();
-        let c2 = t0.elapsed().as_secs_f64() * 1e9 / m as f64;
+        let mut dot = 0.0;
+        let c2 = best(&mut || {
+            dot = black_box(&a)
+                .iter()
+                .zip(black_box(&b))
+                .map(|(x, y)| x * y)
+                .sum::<f64>();
+        });
         println!(
-            "C2 pure Rust iterator dot                          {c2:>12.1} ns/elem   ({dot:.1})"
+            "C2 pure Rust iterator dot                          {c2:>12.2} ns/elem   ({dot:.1})"
         );
-        println!("   ratio vs Rust: {:.1}x", c1 / c2);
+        let mut ra = vec![0.0f64; m];
+        let mut rb = vec![0.0f64; m];
+        let c2f = best(&mut || {
+            let (ra, rb) = (black_box(&mut ra), black_box(&mut rb));
+            for i in 0..m {
+                ra[i] = 0.5 * i as f64;
+                rb[i] = 2.0;
+            }
+        });
+        println!("C2f pure Rust fill of two arrays                   {c2f:>12.2} ns/elem");
+        println!(
+            "   ratios vs Rust: dot {:.1}x, fill {:.1}x",
+            c1 / c2,
+            c1f / c2f
+        );
     });
 }
