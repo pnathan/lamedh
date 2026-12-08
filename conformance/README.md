@@ -79,14 +79,15 @@ prints src/want/got for each `FAIL`.
 
     sbcl --non-interactive --load conformance/ports/run-sbcl.lisp
     make -C lamedh-asm lamedhc && python3 conformance/ports/run-asm.py
+    (cd wasm && cargo build --release --target wasm32-unknown-unknown) && node conformance/ports/run-wasm.mjs
 
 Run both from the repo root. Each takes a few seconds. Set
 `CONFORMANCE_VERBOSE=1` (SBCL) or pass `--verbose` (asm) to print
 src/want/got for known failures too. The asm runner takes `--bin PATH` to use
 another `lamedhc`. It runs one process per case with the prelude only.
 
-Each port has an allowlist, `ports/sbcl-known-divergences.txt` and
-`ports/asm-known-divergences.txt`: one case ID per line, with a `#` comment
+Each port has an allowlist, `ports/sbcl-known-divergences.txt`,
+`ports/asm-known-divergences.txt` and `ports/wasm-known-divergences.txt`: one case ID per line, with a `#` comment
 above each group giving the reason. A listed case is a known divergence of that
 port from `KERNEL.md`. The case stays in the corpus.
 
@@ -107,4 +108,6 @@ that port's list with a reason, in the same change.
   Run with `cargo test --release --test test_conformance`.
 - Cases: 144 in `cases/`, 0 disputed. Files `10` through `60`.
 - `sbcl/` and `lamedh-asm/` runners: `ports/run-sbcl.lisp`, `ports/run-asm.py`. See Port runners.
-- WASM: not built.
+- WASM: `ports/run-wasm.mjs` runs the Rust interpreter built for
+  `wasm32-unknown-unknown` (the harness in `wasm/`) under node. All 144 pass. CI
+  runs it in the `wasm` job. See `docs/wasm.md`.

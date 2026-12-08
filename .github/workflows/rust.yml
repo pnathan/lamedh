@@ -89,7 +89,7 @@ jobs:
       run: cargo clippy --workspace --all-targets --features fuzz -- -D warnings
 
   wasm:
-    name: wasm32 build (interpreter only)
+    name: wasm32 (interpreter only, run under node)
     runs-on: ubuntu-latest
     steps:
     - uses: actions/checkout@v4
@@ -99,7 +99,28 @@ jobs:
     - uses: Swatinem/rust-cache@v2
       with:
         key: wasm
+        workspaces: |
+          . -> target
+          wasm -> target
     # The Cranelift JIT cannot target wasm; the supported configuration is the
     # interpreter without default features (#618).
     - name: Check lamedh for wasm32
       run: cargo check -p lamedh --target wasm32-unknown-unknown --no-default-features
+    # The harness in wasm/ runs the real wasm32 build under node (#652):
+    # the conformance corpus (#653), a sweep that no builtin traps the
+    # instance (#618), and the stack contract's no-trap check (#619).
+    - uses: actions/setup-node@v4
+      with:
+        node-version: 22
+    - name: Lint the wasm harness
+      working-directory: wasm
+      run: cargo clippy --release --target wasm32-unknown-unknown -- -D warnings
+    - name: Build the wasm harness
+      working-directory: wasm
+      run: cargo build --release --target wasm32-unknown-unknown
+    - name: Conformance corpus under node
+      run: node conformance/ports/run-wasm.mjs
+    - name: No builtin traps the instance
+      run: node wasm/measure/builtin-sweep.mjs
+    - name: Deep recursion errors, never traps
+      run: node wasm/measure/depth.mjs --check

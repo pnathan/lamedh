@@ -118,6 +118,18 @@ type ParseResult<'a> = IResult<&'a str, LispVal>;
 /// boundary there is ~84,000-90,000 levels).
 pub const DEFAULT_READER_DEPTH: usize = 512;
 
+/// The reader nesting limit [`crate::environment::Environment::with_stdlib`]
+/// and `with_prelude` set: 50,000 natively, where the evaluator runs on the
+/// 512 MiB [`crate::with_large_stack`] thread (see above). On `wasm32` it stays
+/// at [`DEFAULT_READER_DEPTH`]: in a Chromium Worker, whose engine stack is the
+/// smallest measured, reading nested lists trapped the instance at about 1,070
+/// levels (#619, `docs/wasm.md`).
+#[cfg(not(target_arch = "wasm32"))]
+pub const STDLIB_READER_DEPTH: usize = 50_000;
+/// See the non-wasm32 constant of the same name.
+#[cfg(target_arch = "wasm32")]
+pub const STDLIB_READER_DEPTH: usize = DEFAULT_READER_DEPTH;
+
 /// `nom::error::ErrorKind` used as a sentinel to distinguish the "nesting too
 /// deep" failure from ordinary parse errors so [`read_next_with_depth_limit`]
 /// can render a dedicated message. Not otherwise produced by this module.
@@ -137,7 +149,7 @@ fn too_deep_error(input: &str) -> nom::Err<nom::error::Error<&str>> {
 /// single extra parameter.
 fn parse_expr(env: Shared<Environment>, remaining: usize) -> impl Fn(&str) -> ParseResult {
     move |input: &str| {
-        if remaining == 0 {
+        if remaining == 0 || crate::stack::exhausted() {
             return Err(too_deep_error(input));
         }
         preceded(
@@ -315,7 +327,7 @@ fn feature_expr_list_to_vec(list: &LispVal) -> Result<Vec<LispVal>, String> {
     let mut items = Vec::new();
     let mut cur = list.clone();
     loop {
-        match cur {
+        match &cur {
             LispVal::Nil => return Ok(items),
             LispVal::Cons { car, cdr } => {
                 items.push(car.as_ref().clone());
@@ -894,8 +906,8 @@ fn parse_struct_literal(
         let (rest, body) = parse_list(env.clone(), remaining - 1)(rest)?;
         let err = || nom::Err::Failure(nom::error::Error::new(input, nom::error::ErrorKind::Tag));
         let LispVal::Cons {
-            car: head,
-            cdr: mut cur,
+            car: ref head,
+            cdr: ref cur,
         } = body
         else {
             return Err(err());
@@ -903,13 +915,15 @@ fn parse_struct_literal(
         let LispVal::Symbol(brand) = head.as_ref() else {
             return Err(err());
         };
+        let mut cur = cur.clone();
         let mut fields = Vec::new();
         loop {
             match cur.as_ref() {
                 LispVal::Nil => break,
                 LispVal::Cons { car, cdr } => {
                     fields.push(car.as_ref().clone());
-                    cur = cdr.clone();
+                    let next = cdr.clone();
+                    cur = next;
                 }
                 // A dotted tail is not a field list.
                 _ => return Err(err()),
