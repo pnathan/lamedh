@@ -138,6 +138,33 @@ Concretely:
   can bind or introduce arbitrary names. This loses coverage but never invents
   a finding. The same applies to `defmacro` / `defexpr` / `defvau` bodies.
 
+### Host vocabulary: `declare-host`
+
+`(declare-host NAME [ARITY])` tells the checker that the embedding host
+registers a native called `NAME`. The name is then bound, and calls are
+arity-checked when `ARITY` is given: an integer `N` (exactly `N` arguments) or
+`(MIN MAX)`, with `MAX` = `nil` for "no upper bound". The form is inert at run
+time, so a manifest file can be loaded alongside the scripts or only checked.
+
+```lisp
+;; host.lisp
+(declare-host entity-x 1)
+(declare-host move-entity! 3)
+(declare-host game-log (0 nil))
+```
+
+```text
+lamedh --check host.lisp ai.lisp
+```
+
+A host generates its manifest from its registration table with
+`Environment::host_manifest()`: one `(declare-host name)` line for every native
+bound in that environment but not in a pristine stdlib world (typed host
+intrinsics, #430, include their exact arity; plain `register_fn` natives
+carry none and are checked for boundness only). `examples/game/host.lisp` is
+the manifest for `examples/game_demo.rs`, and the corpus test checks
+`examples/game/ai.lisp` against it.
+
 ### What it deliberately does *not* catch
 
 * **Unbound variables** (non-operator symbols). Dynamic variables, forward
@@ -145,11 +172,10 @@ Concretely:
   false-positive-prone, so only operator-position names are checked.
 * **Anything inside a macro/operative call body** that is not on the descent
   whitelist above.
-* **Host-registered natives.** A file that relies on functions registered from
-  Rust by an embedding host (e.g. a game engine exposing `entity-x`,
-  `move-entity!`, …) is not self-contained; the checker cannot see host
-  bindings and will report them as unbound. Check self-contained files — ones
-  that define everything they call, or call only the standard library.
+* **Host-registered natives, unless declared.** A file that relies on
+  functions registered from Rust by an embedding host (e.g. a game engine
+  exposing `entity-x`, `move-entity!`, …) is not self-contained, and the
+  checker cannot see host bindings. Declare them with a manifest (below).
 * **Arity of builtins and compiled stdlib membranes**, whose parameter lists
   are not reliably introspectable. Only file-defined functions and plain stdlib
   lambdas are arity-checked.

@@ -2119,6 +2119,9 @@ pub(super) fn eval_defun_star(
             };
             let lambda = make_lambda(&params_lv, &body_val, env)
                 .map_err(|e| LispError::Generic(format!("defun* {name}: {e}")))?;
+            // The name is now a plain lambda: retire any typed edition an
+            // earlier definition left, or typed callers keep running it.
+            env.jit_retire(&name);
             env.set(name.clone(), lambda);
             let sym = env.intern_symbol(&name);
             if let Some(doc) = docstring {

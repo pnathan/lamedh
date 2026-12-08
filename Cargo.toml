@@ -113,5 +113,6 @@ exclude = [
     "benchmarks/realistic/rust",
     "benchmarks/embedder/rust",
     "wasm",
+    "examples/wasm-game",
     "benchmarks/wasm/rust",
 ]

@@ -145,3 +145,39 @@ fn word_call_reports_div_by_zero_and_rejects_compound() {
         assert!(err.contains("all-scalar"), "{err}");
     });
 }
+
+#[test]
+fn float32_takes_the_scalar_fast_path_with_named_parity() {
+    // float32 (#425) is a one-word scalar like float64: a handle call must
+    // agree with the full membrane, bit for bit.
+    lamedh::with_large_stack(|| {
+        let env = Environment::with_stdlib();
+        eval_all(
+            "(defun* m32 (a int64) (x float32) float32 (+ (float32 a) (* x 1.5f0)))",
+            &env,
+        )
+        .unwrap();
+        let h = env.jit_fn_handle("m32").expect("handle");
+        for (a, x) in [(1i64, 0.1f32), (-7, 3.3), (1000, -0.125)] {
+            let via_handle = env
+                .jit_call_handle(&h, &[Value::Int(a), Value::Float32(x)])
+                .unwrap();
+            let via_name = env
+                .jit_call("M32", &[Value::Int(a), Value::Float32(x)])
+                .unwrap()
+                .unwrap();
+            assert_eq!(via_handle, via_name, "a={a} x={x}");
+            assert_eq!(via_handle, Value::Float32(a as f32 + x * 1.5));
+        }
+        // A float64 where float32 is declared is rejected on both paths.
+        assert!(
+            env.jit_call_handle(&h, &[Value::Int(1), Value::Float(0.5)])
+                .is_err()
+        );
+        assert!(
+            env.jit_call("M32", &[Value::Int(1), Value::Float(0.5)])
+                .unwrap()
+                .is_err()
+        );
+    });
+}

@@ -142,6 +142,7 @@ impl Cx<'_> {
             w,
             Ty::Int64
                 | Ty::Float64
+                | Ty::Float32
                 | Ty::Bool
                 | Ty::Char
                 | Ty::Str
@@ -1318,6 +1319,7 @@ impl Cx<'_> {
             | (Ty::Pair(_, _), Ty::Pair(_, _))
             | (Ty::Int64, Ty::Int64)
             | (Ty::Float64, Ty::Float64)
+            | (Ty::Float32, Ty::Float32)
             | (Ty::Bool, Ty::Bool)
             | (Ty::Char, Ty::Char)
             | (Ty::Symbol, Ty::Symbol)
