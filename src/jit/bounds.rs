@@ -105,7 +105,8 @@ fn children(core: &Core) -> Vec<&Core> {
         | Core::StructNew(xs)
         | Core::Seq(xs)
         | Core::ArrayOp(_, _, xs)
-        | Core::BoxedOp(_, xs) => xs.iter().collect(),
+        | Core::BoxedOp(_, xs)
+        | Core::HostCall(_, xs) => xs.iter().collect(),
         Core::ArraySetStride(a, i, _, fs) => {
             let mut v = vec![a.as_ref(), i.as_ref()];
             v.extend(fs.iter());

@@ -30,6 +30,17 @@ History on the B3 rung (whole-loop native SDF vs Rust): 3.3x at baseline →
 **2.0x** with cold-branch overflow-flag stores. Table below reflects the
 original baseline run; the ratios in the history are the current truth.
 
+### D. Host accessor per iteration (#430, 2026-12-08, container x86-64)
+
+| rung | mechanism | ns/iter | vs Rust |
+|---|---|---|---|
+| D1 | interpreted loop + untyped host builtin (the only option before #430) | 740 | 285x |
+| D2 | whole-loop NATIVE `defun*` + typed host intrinsic | 3.8 | 1.5x |
+| D3 | pure Rust loop | 2.6 | 1x |
+
+A host call in a typed body used to abort compilation; with a registered
+typed intrinsic the loop stays NATIVE and the call is a direct machine call.
+
 ### A. Call overhead — trivial tick fn, the game-loop pattern
 
 | rung | mechanism | ns/call | vs Rust |
@@ -80,6 +91,16 @@ History on the B2.5 rung: introduced with #424 at 10.9 ns/eval — the raw
 per-call `Ctx` build + the indirect call the whole-loop edition amortizes
 away; the gap to B4 (pure Rust, 2.8 ns on that run) is that plus Cranelift's
 own codegen vs LTO'd Rust.
+
+History on the B3.5 rung (added with #438): the whole loop native, but the
+kernel is a two-sphere SDF leaf too big for the Core inliner, so every sample
+is a real native→native call; B4.5 is its pure-Rust twin. #438 drops the
+depth guard and pending-tail resolve around calls to leaf callees. Measured
+2026-12-08 in a shared cloud container, 5 interleaved runs per binary,
+medians: **10.3 → 9.6 ns/eval** (B4.5: 2.5). The remaining ~7 ns over Rust
+is the call itself — stack argument buffer, entry-cell load, `call_indirect`
+— not the guards. B2 did not move (112–126 ns both before and after): the
+per-sample cost there is the membrane, not the guards.
 
 ### C. Dot product, 100k f64 typed arrays (zero-copy membrane)
 

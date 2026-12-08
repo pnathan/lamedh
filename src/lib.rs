@@ -233,6 +233,7 @@
 //! last resort (see [`environment::Environment::add_module_search_path`]).
 
 pub mod check;
+pub mod convert;
 pub mod environment;
 pub mod evaluator;
 // Named `formatter`, not `fmt`, to avoid colliding with the bare `fmt`

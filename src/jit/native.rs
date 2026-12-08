@@ -26,6 +26,7 @@
 //! `if`/`and`/`or` and bounds-checked-access merges pass their result as a
 //! single block parameter on the merge block.
 
+use super::types::Ty;
 use super::{ArrOp, BinOp, CmpOp, Core, Ctx, NumKind, allocation_escapes, bounds};
 use core::ffi::c_void;
 use cranelift_codegen::ir::condcodes::{FloatCC, IntCC};
@@ -200,6 +201,14 @@ unsafe extern "C" fn jit_resolve_pending_tail(ctx: *const c_void, raw: u64) -> u
 /// code **directly**; otherwise it falls back to the host trampoline. The cell
 /// is a heap `Box`, so its address is stable across registry growth (Vec
 /// reallocation) and across redefinition (the word is updated in place).
+///
+/// `leaf_callees[id]` (issue #438) is `true` when function `id`'s current
+/// editions are call-free: a call to it can neither recurse nor park a
+/// pending cross-function tail call, so [`Emitter::emit_call`] drops the
+/// depth guard and the pending-tail resolve around it. The caller records
+/// which leaf facts it relied on so a redefinition that makes a callee
+/// non-leaf recompiles it (`TypedFn::compile_now`).
+#[allow(clippy::too_many_arguments)]
 pub fn compile_native(
     core: &Core,
     self_id: usize,
@@ -207,6 +216,7 @@ pub fn compile_native(
     n_slots: usize,
     cell_addrs: &[usize],
     param_counts: &[usize],
+    leaf_callees: &[bool],
     reclaim: bool,
 ) -> Result<NativeEdition, String> {
     // opt_level defaults to "none" — turn on Cranelift's egraph optimizer
@@ -507,6 +517,7 @@ pub fn compile_native(
             callee_sig,
             cell_addrs,
             param_counts,
+            leaf_callees,
             self_id,
             header,
             arena_mark,
@@ -607,6 +618,9 @@ struct Emitter<'a, 'b, 'c> {
     /// native-compile time (arising from redefinitions that changed arity after
     /// callers were elaborated but before they were recompiled).
     param_counts: &'c [usize],
+    /// Per-callee leaf verdict, parallel to `cell_addrs` (issue #438): see
+    /// [`Emitter::is_leaf_call`].
+    leaf_callees: &'c [bool],
     /// This function's own registry id — a `Call(id, ..)` reached in tail
     /// position with `id == self_id` is a self tail call (issue #133 Tier 1).
     self_id: usize,
@@ -737,6 +751,13 @@ impl Emitter<'_, '_, '_> {
                 self.emit(body, tail)
             }
             Core::Call(id, args) if tail && *id == self.self_id => self.emit_self_tail_call(args),
+            // A tail call to a leaf (issue #438) is a plain direct call: the
+            // callee cannot call onward, so the chain is one frame deep and
+            // the pending-tail hand-off (an argument `Vec` plus a host
+            // dispatch) buys nothing.
+            Core::Call(id, args) if tail && self.is_leaf_call(*id, args.len()) => {
+                Emitted::Value(self.emit_call(*id, args))
+            }
             Core::Call(id, args) if tail => Emitted::Value(self.emit_cross_tail_call(*id, args)),
             Core::Call(id, args) => Emitted::Value(self.emit_call(*id, args)),
             Core::ToChar(a) => {
@@ -1046,6 +1067,49 @@ impl Emitter<'_, '_, '_> {
                 step,
                 body,
             } => Emitted::Value(self.emit_for(*slot, start, end, step, body)),
+            Core::HostCall(h, args) => {
+                // Typed host intrinsic (issue #430): a *direct* machine call
+                // to the host's `extern "C"` function — no trampoline, no
+                // boxing. Operands are evaluated left to right, exactly
+                // once, then converted from the raw-word representation to
+                // the callee's ABI types (f64 bitcast; bool narrowed to a
+                // zero-extended byte per the C ABI) and the result widened
+                // back to a word.
+                let vals: Vec<Value> = args.iter().map(|a| self.emit_value(a)).collect();
+                let cc = self.b.func.dfg.signatures[self.callee_sig].call_conv;
+                let mut sig = Signature::new(cc);
+                let mut call_args = Vec::with_capacity(vals.len());
+                for (v, ty) in vals.into_iter().zip(h.params()) {
+                    match ty {
+                        Ty::Float64 => {
+                            sig.params.push(AbiParam::new(types::F64));
+                            call_args.push(self.as_f(v));
+                        }
+                        Ty::Bool => {
+                            sig.params.push(AbiParam::new(types::I8).uext());
+                            call_args.push(self.b.ins().ireduce(types::I8, v));
+                        }
+                        _ => {
+                            sig.params.push(AbiParam::new(types::I64));
+                            call_args.push(v);
+                        }
+                    }
+                }
+                match h.ret() {
+                    Ty::Float64 => sig.returns.push(AbiParam::new(types::F64)),
+                    Ty::Bool => sig.returns.push(AbiParam::new(types::I8).uext()),
+                    _ => sig.returns.push(AbiParam::new(types::I64)),
+                }
+                let sigref = self.b.import_signature(sig);
+                let addr = self.b.ins().iconst(types::I64, h.addr() as i64);
+                let call = self.b.ins().call_indirect(sigref, addr, &call_args);
+                let r = self.b.inst_results(call)[0];
+                Emitted::Value(match h.ret() {
+                    Ty::Float64 => self.as_i(r),
+                    Ty::Bool => self.b.ins().uextend(types::I64, r),
+                    _ => r,
+                })
+            }
             Core::BoxedOp(op, args) => {
                 // Boxed-handle intrinsic (issue #476 phase 3b/3c): evaluate
                 // every arg (unused positions are simply not present), pad to
@@ -2141,6 +2205,9 @@ impl Emitter<'_, '_, '_> {
     /// `Ctx::call` at all — is covered too, not just the trampoline-routed
     /// cases (which would also be caught by `Ctx::call`'s own guard, one
     /// frame further in).
+    ///
+    /// A call to a leaf callee (issue #438, [`Self::is_leaf_call`]) skips all
+    /// three host hooks and is just the dispatch.
     fn emit_call(&mut self, id: usize, args: &[Core]) -> Value {
         let vals: Vec<Value> = args.iter().map(|a| self.emit_value(a)).collect();
         let argc = vals.len();
@@ -2153,6 +2220,10 @@ impl Emitter<'_, '_, '_> {
             self.b.ins().stack_store(self.ptr, *v, buf, (i * 8) as i32);
         }
         let buf_addr = self.b.ins().stack_addr(self.ptr, buf, 0);
+
+        if self.is_leaf_call(id, argc) {
+            return self.emit_call_unguarded(id, argc, buf_addr);
+        }
 
         let ok = {
             let ec = self.b.ins().call(self.enter_call_ref, &[self.ctx_ptr]);
@@ -2201,6 +2272,27 @@ impl Emitter<'_, '_, '_> {
         self.b.switch_to_block(outer_merge_b);
         self.b.seal_block(outer_merge_b);
         self.b.ins().stack_load(self.ptr, types::I64, outer_res, 0)
+    }
+
+    /// Is a call to `id` with `argc` arguments a call to a *leaf* (issue
+    /// #438) — one whose callee's current editions contain no `Core::Call`
+    /// at all? Such a call adds exactly one bounded frame and can never
+    /// leave a cross-function tail call pending, so the depth guard
+    /// (`jit_enter_call`/`jit_exit_call`) and `jit_resolve_pending_tail`
+    /// around it are statically dead. This is the same contract the Core
+    /// inliner already relies on when it splices a small leaf's body in
+    /// with no guard at all; eliding the hooks extends it to leaves too big
+    /// to inline.
+    ///
+    /// The direct path is the only one this affects: if the callee has no
+    /// native edition, the trampoline routes through `Ctx::call`, which
+    /// guards and drains on its own. A self call is never a leaf call (a
+    /// self-calling body is not call-free), and an arity-mismatched site
+    /// keeps the full guard on its trampoline route.
+    fn is_leaf_call(&self, id: usize, argc: usize) -> bool {
+        id != self.self_id
+            && self.leaf_callees.get(id).copied().unwrap_or(false)
+            && self.param_counts.get(id) == Some(&argc)
     }
 
     /// The actual call dispatch `emit_call` wraps with the depth guard:

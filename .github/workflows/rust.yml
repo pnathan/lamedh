@@ -8,9 +8,9 @@ name: CI
 
 on:
   push:
-    branches: ["main"]
+    branches: ["main", "[0-9]+.[0-9]+.[0-9]+"]
   pull_request:
-    branches: ["main"]
+    branches: ["main", "[0-9]+.[0-9]+.[0-9]+"]
   # On a tag push, release.yml calls this workflow as the gate in front of
   # `cargo publish`: a tag is published only if every job passes.
   workflow_call:
@@ -18,7 +18,9 @@ on:
 permissions:
   contents: read
 
-# A new push to a PR supersedes the run in flight; main runs always finish.
+# A new push to a PR supersedes the run in flight; main and version-branch
+# (e.g. 0.5.0) runs always finish. Version branches carry major/minor work
+# before it merges to main, so PRs into them are gated the same way.
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
