@@ -42,6 +42,7 @@ pub struct TypedFn {
     /// compiled *assuming* they are leaves (guards elided at those call
     /// sites). When one of them is recompiled into a non-leaf,
     /// `compile_now` rebuilds this function so the guards come back.
+    #[cfg(feature = "jit")]
     pub(super) leaf_assumed: RefCell<HashSet<usize>>,
     pub(super) slots: Cell<usize>,
     /// Why this function's body was dropped, when it was invalidated because
@@ -96,6 +97,7 @@ impl TypedFn {
             may_mutate: RefCell::new(Vec::new()),
             inlined_from: RefCell::new(HashSet::new()),
             leaf: Cell::new(false),
+            #[cfg(feature = "jit")]
             leaf_assumed: RefCell::new(HashSet::new()),
             slots: Cell::new(slots),
             stale: RefCell::new(None),
@@ -599,6 +601,7 @@ impl Jit {
                     // the prototype's was; the fork has no native edition,
                     // so it has assumed nothing about any callee yet.
                     leaf: Cell::new(f.leaf.get()),
+                    #[cfg(feature = "jit")]
                     leaf_assumed: RefCell::new(HashSet::new()),
                     slots: Cell::new(f.slots.get()),
                     stale: RefCell::new(f.stale.borrow().clone()),
