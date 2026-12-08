@@ -2934,7 +2934,7 @@ fn parse_scheme_form(
             let mut names = Vec::new();
             for v in list_to_vec(vars_form) {
                 match v {
-                    LispVal::Symbol(sym) => names.push(sym.borrow().name.clone()),
+                    LispVal::Symbol(ref sym) => names.push(sym.borrow().name.clone()),
                     other => {
                         return Err(format!("declare-type!: bad type variable {other:?}"));
                     }

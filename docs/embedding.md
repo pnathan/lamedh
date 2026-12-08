@@ -58,15 +58,15 @@ The default is `DEFAULT_TYPED_CALL_DEPTH_LIMIT`, 50,000, which is sized for the
 
 ### WebAssembly (`wasm32`)
 
-A `wasm32` host runs on a stack it does not own (V8's is roughly 1 MiB), so
-there is no `with_large_stack` thread, and a recursion that overflows that stack
-traps and leaves the instance unusable. Call `eval_all`/`eval_str` directly, and
-build with `--no-default-features` (the Cranelift JIT cannot target WASM). On
-`wasm32` the defaults are lower: 2,000 eval frames and 400 typed calls. They were
-measured under node, where the stack held about 2,150 untyped and 1,140 typed
-self-recursive calls, and were set to about a third of those. Set both limits
-after you create the environment, and raise them only after measuring on every
-host you ship to.
+A `wasm32` host runs on stacks it does not own, so there is no
+`with_large_stack` thread, and a recursion that overflows them traps and leaves
+the instance unusable. Call `eval_all`/`eval_str` directly, and build with
+`--no-default-features` (the Cranelift JIT cannot target WASM). On `wasm32` the
+defaults are lower: 500 eval frames, 200 typed calls and a reader nesting limit
+of 512, sized for a Chromium Worker's stack, the smallest measured. A
+shadow-stack guard turns the remaining overflows into errors. See
+[WebAssembly](wasm.md) for the supported configuration, the measured depths
+per host, and the rules for raising the limits.
 
 ## Creating an environment
 

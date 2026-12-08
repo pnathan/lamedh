@@ -67,6 +67,7 @@
 - [Architecture](architecture.md)
 - [Testing](testing.md)
 - [Embedding Guide](embedding.md)
+- [WebAssembly](wasm.md)
 - [Condensation Library](condensation_library.md)
 - [Typed Checker Design](typed-checker-design.md)
 - [Typed JIT Design](typed-jit-design.md)

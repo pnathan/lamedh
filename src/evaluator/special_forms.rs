@@ -1196,7 +1196,7 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
                         let mut names: Vec<String> = Vec::new();
                         let mut cur = requested;
                         loop {
-                            match cur {
+                            match &cur {
                                 LispVal::Nil => break,
                                 LispVal::Cons { car, cdr } => {
                                     match car.as_ref() {
@@ -1323,7 +1323,7 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
                         let sym = match args.first() {
                             Some(LispVal::Symbol(s)) => Some(s.clone()),
                             Some(form) => match eval(form, env)? {
-                                LispVal::Symbol(s) => Some(s),
+                                LispVal::Symbol(ref s) => Some(s.clone()),
                                 _ => None,
                             },
                             None => None,
@@ -1389,7 +1389,9 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
                                 Err(e) => format!("type error: {e}"),
                                 Ok(t) if t != "any" => t,
                                 Ok(_) => match eval(expr, env) {
-                                    Ok(LispVal::Symbol(s)) => check_function(&s.borrow().name, env),
+                                    Ok(LispVal::Symbol(ref s)) => {
+                                        check_function(&s.borrow().name, env)
+                                    }
                                     _ => "any".to_string(),
                                 },
                             },
@@ -1515,14 +1517,15 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
                         let mut prog_guards: Vec<DynamicBinding> = Vec::new();
 
                         for var in var_list {
-                            if let LispVal::Symbol(s) = var {
+                            if let LispVal::Symbol(ref s) = var {
                                 if let Err(e) = check_bindable(&s.borrow().name, "PROG") {
                                     return Ok(TcoStep::Done(Err(e)));
                                 }
                                 let sb = s.borrow();
                                 if has_dyn && sb.is_dynamic {
                                     drop(sb);
-                                    prog_guards.push(DynamicBinding::install(s, LispVal::Nil));
+                                    prog_guards
+                                        .push(DynamicBinding::install(s.clone(), LispVal::Nil));
                                 } else {
                                     prog_env.set_id(sb.id, LispVal::Nil);
                                 }
@@ -1987,7 +1990,7 @@ fn invalidate_call_graph(name: &str, env: &Shared<Environment>) {
     // remhash $call-graph name
     let cg_sym = env.intern_symbol("$CALL-GRAPH");
     let ht_opt = cg_sym.borrow().value.clone();
-    if let Some(LispVal::HashTable(ht)) = ht_opt {
+    if let Some(LispVal::HashTable(ref ht)) = ht_opt {
         ht.borrow_mut().remove(&name_val);
     }
     // push name onto $cg-pending

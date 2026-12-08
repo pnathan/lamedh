@@ -97,8 +97,8 @@ mod tests {
     /// `append_lists` once recursed per spliced element, so a long `,@` list
     /// aborted the process with a native stack overflow. Run it on a 1 MiB
     /// stack with far more elements than any per-element frame could fit.
-    /// The long lists are leaked: dropping a long cons chain is itself
-    /// recursive (a separate limitation) and is not what is under test.
+    /// Both lists are dropped on that stack too, which needs the iterative
+    /// cons drop (#619).
     #[test]
     fn append_lists_is_not_recursive_in_the_spliced_length() {
         const N: i64 = 200_000;
@@ -127,8 +127,8 @@ mod tests {
                     LispVal::Number(n) => Some(*n),
                     _ => None,
                 };
-                std::mem::forget(front);
-                std::mem::forget(out);
+                drop(out);
+                drop(front);
                 (len, last_car, tail)
             })
             .expect("spawn");

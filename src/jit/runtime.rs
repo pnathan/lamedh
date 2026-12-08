@@ -103,7 +103,8 @@ pub const FUEL_EXHAUSTED: &str = "fuel exhausted (kernel step budget)";
 /// closure frame, about 100 MiB at the limit; derivation below). A `wasm32`
 /// host runs on a stack it does not own (V8's, roughly 1 MiB), where 50,000
 /// frames overflow it long before the cap can fire and the instance traps, so
-/// the default there is far smaller.
+/// the default there is 200: a Chromium Worker's stack, the smallest measured,
+/// trapped at about 460 typed calls (`docs/wasm.md`, #619).
 ///
 /// Arithmetic: the evaluator thread runs under [`crate::with_large_stack`],
 /// a 512 MiB stack (`INTERPRETER_STACK_SIZE`). The interpreter/closure
@@ -126,7 +127,7 @@ pub const FUEL_EXHAUSTED: &str = "fuel exhausted (kernel step budget)";
 pub const DEFAULT_TYPED_CALL_DEPTH_LIMIT: usize = 50_000;
 /// See the non-wasm32 constant of the same name.
 #[cfg(target_arch = "wasm32")]
-pub const DEFAULT_TYPED_CALL_DEPTH_LIMIT: usize = 400;
+pub const DEFAULT_TYPED_CALL_DEPTH_LIMIT: usize = 200;
 
 thread_local! {
     static TYPED_CALL_DEPTH_LIMIT: Cell<usize> =
@@ -191,6 +192,9 @@ impl Ctx<'_> {
                 "recursion limit exceeded ({} non-tail typed calls); rewrite as a tail call or iteratively",
                 self.max_depth
             ));
+            false
+        } else if crate::stack::exhausted() {
+            self.set_pending_error(crate::stack::EXHAUSTED_MESSAGE.to_string());
             false
         } else {
             self.depth.set(d + 1);

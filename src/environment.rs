@@ -1930,7 +1930,7 @@ impl Environment {
         // 50,000 levels is ~320 MB — inside the 512 MiB stack, and ~1.7x
         // under the empirically observed crash boundary of ~84,000-90,000
         // levels on that thread (issue #270).
-        env.set_reader_depth_limit(50_000);
+        env.set_reader_depth_limit(crate::reader::STDLIB_READER_DEPTH);
         crate::load_stdlib(&env).expect("embedded stdlib should always load cleanly");
         env
     }
@@ -1972,7 +1972,7 @@ impl Environment {
     /// [`Environment::with_stdlib_fresh`].
     pub fn with_prelude_fresh() -> Shared<Environment> {
         let env = Self::new_with_builtins();
-        env.set_reader_depth_limit(50_000);
+        env.set_reader_depth_limit(crate::reader::STDLIB_READER_DEPTH);
         crate::load_prelude(&env).expect("embedded prelude should always load cleanly");
         env
     }
@@ -2518,7 +2518,7 @@ impl Environment {
     /// lambda — the checker's lambda source for on-demand call-site checking
     /// (#308). Variadic lambdas and non-lambdas yield `None`.
     fn checker_lambda_source(&self, name: &str) -> Option<(Vec<String>, Vec<LispVal>)> {
-        let LispVal::Lambda(lam) = self.get(name)? else {
+        let LispVal::Lambda(ref lam) = self.get(name)? else {
             return None;
         };
         if lam.rest_param.is_some() {

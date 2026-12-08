@@ -86,12 +86,12 @@ fn compound_signature_falls_back_to_full_membrane() {
         )
         .unwrap();
         let ta = eval_str("*ta2*", &env).unwrap();
-        let lamedh::LispVal::TypedArray(obj) = ta else {
+        let lamedh::LispVal::TypedArray(obj) = &ta else {
             panic!("expected typed array");
         };
         let h = env.jit_fn_handle("asum2").unwrap();
         let got = env
-            .jit_call_handle(&h, &[Value::TypedArray(obj), Value::Int(4)])
+            .jit_call_handle(&h, &[Value::TypedArray(obj.clone()), Value::Int(4)])
             .unwrap();
         assert_eq!(got, Value::Float(10.0));
     });
