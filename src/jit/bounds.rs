@@ -19,14 +19,14 @@
 //! the guard fails (or when the recognizer declines), every access keeps its
 //! per-access check and an out-of-range index reports exactly as before.
 //!
-//! The argument, for `while`: let `i0` be the counter at loop entry and `c >=
-//! 1` the literal increment. Nothing in the body assigns `i` except the final
-//! `(setq i (+ i c))`, so in every statement *before* that increment `i` holds
-//! the value the test just saw, i.e. `i0 <= i < n`. With the entry guard `i0
-//! >= 0 && n <= (length a)` (and `n` loop-invariant, `a` never reassigned in
-//! the loop — buffer lengths are immutable for a buffer's life), `0 <= i <
-//! (length a)` for every such access. For `for` the counter runs over
-//! `[start, end]` inclusive with a positive literal step, so the guard is
+//! The argument, for `while`: let `i0` be the counter at loop entry and
+//! `c >= 1` the literal increment. Nothing in the body assigns `i` except the
+//! final `(setq i (+ i c))`, so in every statement *before* that increment `i`
+//! holds the value the test just saw, i.e. `i0 <= i < n`. With the entry guard
+//! `i0 >= 0 && n <= (length a)` (and `n` loop-invariant, `a` never reassigned
+//! in the loop — buffer lengths are immutable for a buffer's life),
+//! `0 <= i < (length a)` for every such access. For `for` the counter runs
+//! over `[start, end]` inclusive with a positive literal step, so the guard is
 //! `start >= 0 && end < (length a)` over the once-evaluated START/END.
 
 use super::{BinOp, CmpOp, Core, NumKind};

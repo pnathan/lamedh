@@ -69,10 +69,25 @@ const SUM_WHILE: &str = "(defun-typed (sumw int64) ((a (array int64)) (start int
 fn while_in_bounds_agrees() {
     let j = jit_with(&[SUM_WHILE]);
     let a = ints(&[1, 2, 3, 4, 5]);
-    assert_tiers(&j, "sumw", &[a.clone(), Value::Int(0), Value::Int(5)], "Int(15)");
-    assert_tiers(&j, "sumw", &[a.clone(), Value::Int(2), Value::Int(4)], "Int(7)");
+    assert_tiers(
+        &j,
+        "sumw",
+        &[a.clone(), Value::Int(0), Value::Int(5)],
+        "Int(15)",
+    );
+    assert_tiers(
+        &j,
+        "sumw",
+        &[a.clone(), Value::Int(2), Value::Int(4)],
+        "Int(7)",
+    );
     // Empty range, and a bound below the start: zero iterations.
-    assert_tiers(&j, "sumw", &[a.clone(), Value::Int(3), Value::Int(3)], "Int(0)");
+    assert_tiers(
+        &j,
+        "sumw",
+        &[a.clone(), Value::Int(3), Value::Int(3)],
+        "Int(0)",
+    );
     assert_tiers(&j, "sumw", &[a, Value::Int(4), Value::Int(-7)], "Int(0)");
 }
 
@@ -101,14 +116,12 @@ fn while_negative_start_still_reports() {
 #[test]
 fn while_access_after_increment_is_not_hoisted() {
     // `(fetch a i)` after `(setq i ...)` sees i == n on the last pass.
-    let j = jit_with(&[
-        "(defun-typed (late int64) ((a (array int64)) (n int64))
+    let j = jit_with(&["(defun-typed (late int64) ((a (array int64)) (n int64))
           (let ((acc 0) (i 0))
             (while (< i n)
               (setq i (+ i 1))
               (setq acc (+ acc (fetch a i))))
-            acc))",
-    ]);
+            acc))"]);
     assert_tiers(
         &j,
         "late",
@@ -141,15 +154,18 @@ fn while_store_and_length_bound() {
 
 #[test]
 fn while_step_two_and_reversed_test() {
-    let j = jit_with(&[
-        "(defun-typed (evens int64) ((a (array int64)) (n int64))
+    let j = jit_with(&["(defun-typed (evens int64) ((a (array int64)) (n int64))
           (let ((acc 0) (i 0))
             (while (> n i)
               (setq acc (+ acc (fetch a i)))
               (setq i (+ i 2)))
-            acc))",
-    ]);
-    assert_tiers(&j, "evens", &[ints(&[1, 2, 3, 4, 5]), Value::Int(5)], "Int(9)");
+            acc))"]);
+    assert_tiers(
+        &j,
+        "evens",
+        &[ints(&[1, 2, 3, 4, 5]), Value::Int(5)],
+        "Int(9)",
+    );
     assert_tiers(
         &j,
         "evens",
@@ -168,8 +184,18 @@ const SUM_FOR: &str = "(defun-typed (sumf int64) ((a (array int64)) (s int64) (e
 fn for_in_bounds_and_out() {
     let j = jit_with(&[SUM_FOR]);
     let a = ints(&[1, 2, 3, 4]);
-    assert_tiers(&j, "sumf", &[a.clone(), Value::Int(0), Value::Int(3)], "Int(10)");
-    assert_tiers(&j, "sumf", &[a.clone(), Value::Int(1), Value::Int(2)], "Int(5)");
+    assert_tiers(
+        &j,
+        "sumf",
+        &[a.clone(), Value::Int(0), Value::Int(3)],
+        "Int(10)",
+    );
+    assert_tiers(
+        &j,
+        "sumf",
+        &[a.clone(), Value::Int(1), Value::Int(2)],
+        "Int(5)",
+    );
     assert_tiers(
         &j,
         "sumf",
@@ -188,8 +214,7 @@ fn for_in_bounds_and_out() {
 fn nested_loops_beyond_version_depth() {
     // Three nested counted loops over the same array: versioning stops at
     // the nesting cap, the innermost copies stay checked, all agree.
-    let j = jit_with(&[
-        "(defun-typed (cube int64) ((a (array int64)) (n int64))
+    let j = jit_with(&["(defun-typed (cube int64) ((a (array int64)) (n int64))
           (let ((acc 0) (i 0))
             (while (< i n)
               (let ((k 0))
@@ -200,8 +225,7 @@ fn nested_loops_beyond_version_depth() {
                       (setq m (+ m 1))))
                   (setq k (+ k 1))))
               (setq i (+ i 1)))
-            acc))",
-    ]);
+            acc))"]);
     // (1+2+3)^3
     assert_tiers(&j, "cube", &[ints(&[1, 2, 3]), Value::Int(3)], "Int(216)");
     assert_tiers(
@@ -214,14 +238,14 @@ fn nested_loops_beyond_version_depth() {
 
 #[test]
 fn float_accumulator_bits_survive() {
-    let j = jit_with(&[
-        "(defun-typed (fsum float64) ((a (array float64)) (n int64))
+    let j = jit_with(
+        &["(defun-typed (fsum float64) ((a (array float64)) (n int64))
           (let ((acc -0.0) (i 0))
             (while (< i n)
               (setq acc (+ acc (* (fetch a i) 1.0)))
               (setq i (+ i 1)))
-            acc))",
-    ]);
+            acc))"],
+    );
     // -0.0 + -0.0 stays -0.0 (sign bit set).
     assert_tiers(
         &j,
