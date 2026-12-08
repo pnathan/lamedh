@@ -54,12 +54,17 @@ fn program_groups() -> Vec<(String, Vec<String>)> {
     // `game/` is checked with its host manifest (`host.lisp`, #426): ai.lisp
     // calls natives that examples/game_demo.rs registers from Rust, which a
     // static checker cannot see, so the manifest declares them.
+    // `wasm-game/` is excluded: its lisp/game.lisp calls `host-noise`, which
+    // examples/wasm-game/src/game.rs registers (#620); it has no manifest yet.
     let examples = format!("{base}/examples");
     if let Ok(entries) = std::fs::read_dir(&examples) {
         let mut children: Vec<_> = entries.flatten().map(|e| e.path()).collect();
         children.sort();
         for path in children {
             let name = path.file_name().unwrap().to_string_lossy().into_owned();
+            if name == "wasm-game" {
+                continue;
+            }
             if path.is_dir() {
                 let files = lisp_files(&path.to_string_lossy());
                 if !files.is_empty() {

@@ -633,3 +633,35 @@ fn float32_typed_host_intrinsic() {
         }
     });
 }
+
+#[test]
+fn cons_onto_a_float32_is_a_pair_in_the_native_checker() {
+    // `float32` is a ground non-list type, as `float64` is: consing onto one
+    // makes a dotted pair. The native checker used to treat it as a list
+    // tail and report a false type error (the portable checker agreed with
+    // this already).
+    let out = ev("(defun c32 (k) (cons k 2.0f0)) (jit-optimize c32)");
+    assert!(out.contains("(pair a float32)"), "{out}");
+    assert!(!out.contains("type error"), "{out}");
+}
+
+#[test]
+fn float32_protocol_instance_is_a_ground_instance_for_the_checker() {
+    // `float32` in a `definstance` signature is a type word, not a type
+    // variable: the instance must be selected for a float32 argument. It
+    // used to register as `(forall (float32) ...)`, which matched nothing,
+    // so any checked caller got "no `MAG` instance for float32".
+    let out = ev("(defprotocol mag)
+                  (definstance mag ((x float64)) float64 (* x 2.0))
+                  (definstance mag ((x float32)) float32 (* x 3.0f0))
+                  (defun u32 (y) (+ (mag (float32 y)) 1.0f0))
+                  (jit-optimize u32)");
+    assert!(out.contains("(-> (a) float32))"), "{out}");
+    assert!(!out.contains("type error"), "{out}");
+    assert_eq!(
+        ev("(defprotocol mag)
+            (definstance mag ((x float32)) float32 (* x 3.0f0))
+            (list (mag 2.0f0) (mag (float32 1)))"),
+        "(6.0f0 3.0f0)"
+    );
+}

@@ -1068,6 +1068,12 @@ impl Jit {
     /// as stale at run time. Callers of the callee's *callers* need nothing:
     /// those signatures did not change.
     fn invalidate_callers(&self, id: usize) {
+        self.invalidate_callers_because(id, "was redefined with a different signature");
+    }
+
+    /// [`Self::invalidate_callers`] with the reason the callee's ABI is gone
+    /// spelled out in each dropped caller's stale message.
+    fn invalidate_callers_because(&self, id: usize, why: &str) {
         let funcs: Vec<Rc<TypedFn>> = self.funcs.to_vec();
         let mut dropped = Vec::new();
         for f in &funcs {
@@ -1081,7 +1087,7 @@ impl Jit {
             });
             if calls_id {
                 *f.stale.borrow_mut() = Some(format!(
-                    "its callee `{}` was redefined with a different signature; redefine `{}`",
+                    "its callee `{}` {why}; redefine `{}`",
                     funcs[id].name, f.name
                 ));
                 *f.core.borrow_mut() = None;
@@ -1112,6 +1118,36 @@ impl Jit {
                 f.compile_now(&funcs);
             }
         }
+    }
+
+    /// `name` was redefined as a plain (dynamic) function that does not type:
+    /// take its typed edition out of service. Without this, typed callers
+    /// compiled against it keep running the old body by id, so a redefinition
+    /// silently does not take effect for them. Each such caller is dropped
+    /// exactly as a signature change drops it (§3.5): an auto-typed caller
+    /// declines to its dynamic closure, which calls the new definition, and a
+    /// strict one errors naming the redefined callee. The name is unbound, so
+    /// later typed definitions see it as the dynamic function it now is.
+    ///
+    /// A bare `declare-typed` placeholder (no body yet) is left alone: a
+    /// forward declaration is a promise about a definition still to come.
+    /// Returns whether a typed edition was retired.
+    pub fn retire(&mut self, name: &str) -> bool {
+        let Some(&id) = self.by_name.get(name) else {
+            return false;
+        };
+        let f = self.funcs[id].clone();
+        if f.core.borrow().is_none() {
+            return false;
+        }
+        self.invalidate_callers_because(id, "was redefined as an untyped function");
+        *f.stale.borrow_mut() = Some(format!("`{name}` was redefined as an untyped function"));
+        *f.core.borrow_mut() = None;
+        f.deoptimize();
+        self.recompile_inline_dependents(id);
+        self.by_name.remove(name);
+        self.defs_generation.set(self.defs_generation.get() + 1);
+        true
     }
 
     /// Forward-declare a signature so mutually-recursive functions can reference
@@ -1362,6 +1398,38 @@ impl Jit {
             }
         };
 
+        self.commit_definition(
+            id,
+            prior,
+            arity_changed,
+            (core, resolved_params, resolved_ret),
+            max_slots,
+        );
+        Ok(id)
+    }
+
+    /// Install a successfully elaborated body into `id`, the slot
+    /// [`Self::intern`] reserved (or reused) for it, and bring every other
+    /// typed function in line with the redefinition. Shared by every path that
+    /// defines a typed function from source (`defun-typed`, `defun*`, and HM
+    /// firing under `defun`), so a redefinition is always an edition swap in
+    /// the function's existing slot: callers compiled against `id` see the new
+    /// body (docs/typed-jit-design.md §3.4) instead of the old one, and a
+    /// `declare-typed` forward reference is filled in rather than shadowed.
+    ///
+    /// `prior` is the signature `id` had before `intern` overwrote it (`None`
+    /// for a brand-new name). A changed arity recompiles every other function
+    /// (their call-site argument buffers are sized by it); changed types
+    /// invalidate direct callers (§3.5); otherwise only functions that inlined
+    /// the old body are rebuilt.
+    fn commit_definition(
+        &self,
+        id: usize,
+        prior: Option<(Vec<(String, Ty)>, Ty)>,
+        arity_changed: bool,
+        (core, resolved_params, resolved_ret): (Core, Vec<(String, Ty)>, Ty),
+        max_slots: usize,
+    ) {
         // Bake the resolved (concrete) signature so the membrane and callers see
         // monomorphic types, never variables.
         let f = self.funcs[id].clone();
@@ -1395,7 +1463,25 @@ impl Jit {
             // *old* body needs to be rebuilt (jit/core-loops).
             self.recompile_inline_dependents(id);
         }
-        Ok(id)
+    }
+
+    /// Undo a provisional [`Self::intern`] after a body was rejected: an
+    /// existing (or forward-declared) function gets its old signature back,
+    /// and a brand-new name is unbound again (its pushed slot is orphaned and
+    /// never reached).
+    fn abandon_definition(
+        &mut self,
+        name: &str,
+        id: usize,
+        prior: Option<(Vec<(String, Ty)>, Ty)>,
+        arity_changed: bool,
+    ) {
+        if prior.is_some() {
+            self.restore_signature(id, prior, arity_changed);
+        } else {
+            self.by_name.remove(name);
+            self.defs_generation.set(self.defs_generation.get() + 1);
+        }
     }
 
     /// Install a typed function from a *prebuilt* core (no surface elaboration),
@@ -1469,17 +1555,11 @@ impl Jit {
         let (param_tys, ret_var) = seed_signature(&mut infer, params, pins);
 
         // Provisionally register under the name so a self-recursive call resolves
-        // during elaboration. A fresh func id is pushed; `prev` lets us roll the
-        // name binding back on failure (the orphaned id is simply never reached).
-        let new_id = self.funcs.len();
-        self.funcs.push(Rc::new(TypedFn::placeholder(
-            new_id,
-            name.to_string(),
-            param_tys.clone(),
-            ret_var.clone(),
-        )));
-        self.defs_generation.set(self.defs_generation.get() + 1);
-        let prev = self.by_name.insert(name.to_string(), new_id);
+        // during elaboration. An existing (or `declare-typed`) function keeps its
+        // slot, so callers already compiled against it see the new body; a
+        // rejected body restores the old signature (`abandon_definition`).
+        let prior = self.signature_snapshot(name);
+        let (new_id, arity_changed) = self.intern(name, param_tys.clone(), ret_var.clone());
 
         let mut scope: Scope = param_tys.clone();
         let mut max_slots = scope.len();
@@ -1516,27 +1596,12 @@ impl Jit {
         })();
 
         match outcome {
-            Ok((core, resolved_params, resolved_ret)) => {
-                let f = self.funcs[new_id].clone();
-                *f.params.borrow_mut() = resolved_params;
-                *f.ret.borrow_mut() = resolved_ret;
-                f.slots.set(max_slots);
-                *f.core.borrow_mut() = Some(core);
-                f.recompute_may_mutate();
-                f.compile_now(&self.funcs);
+            Ok(inferred) => {
+                self.commit_definition(new_id, prior, arity_changed, inferred, max_slots);
                 Ok(new_id)
             }
             Err(e) => {
-                // Roll back the name binding; the pushed func id is orphaned.
-                match prev {
-                    Some(p) => {
-                        self.by_name.insert(name.to_string(), p);
-                        self.defs_generation.set(self.defs_generation.get() + 1);
-                    }
-                    None => {
-                        self.by_name.remove(name);
-                    }
-                }
+                self.abandon_definition(name, new_id, prior, arity_changed);
                 Err(e)
             }
         }
@@ -1669,15 +1734,10 @@ impl Jit {
             .or_else(|| pins.map(|(_, r)| r))
             .unwrap_or_else(|| infer.fresh());
 
-        let new_id = self.funcs.len();
-        self.funcs.push(Rc::new(TypedFn::placeholder(
-            new_id,
-            name.to_string(),
-            param_tys.clone(),
-            ret_var.clone(),
-        )));
-        self.defs_generation.set(self.defs_generation.get() + 1);
-        let prev = self.by_name.insert(name.to_string(), new_id);
+        // Same slot discipline as `infer_untyped_pinned`: reuse an existing or
+        // forward-declared function's id so its callers see the new body.
+        let prior = self.signature_snapshot(name);
+        let (new_id, arity_changed) = self.intern(name, param_tys.clone(), ret_var.clone());
 
         let mut scope: Scope = param_tys.clone();
         let mut max_slots = scope.len();
@@ -1720,25 +1780,17 @@ impl Jit {
                     .collect::<Vec<_>>()
                     .join(" ");
                 let sig_str = format!("{sig} -> {}", ty_name(&resolved_ret));
-                let f = self.funcs[new_id].clone();
-                *f.params.borrow_mut() = resolved_params;
-                *f.ret.borrow_mut() = resolved_ret;
-                f.slots.set(max_slots);
-                *f.core.borrow_mut() = Some(core);
-                f.recompute_may_mutate();
-                f.compile_now(&self.funcs);
+                self.commit_definition(
+                    new_id,
+                    prior,
+                    arity_changed,
+                    (core, resolved_params, resolved_ret),
+                    max_slots,
+                );
                 Ok((new_id, sig_str))
             }
             Err(e) => {
-                match prev {
-                    Some(p) => {
-                        self.by_name.insert(name.to_string(), p);
-                        self.defs_generation.set(self.defs_generation.get() + 1);
-                    }
-                    None => {
-                        self.by_name.remove(name);
-                    }
-                }
+                self.abandon_definition(name, new_id, prior, arity_changed);
                 Err(e)
             }
         }
@@ -2091,9 +2143,12 @@ impl Jit {
                 ));
             }
             let all_scalar = args.len() <= Self::FAST_ARGS
-                && params
-                    .iter()
-                    .all(|(_, t)| matches!(t, Ty::Int64 | Ty::Float64 | Ty::Bool | Ty::Char));
+                && params.iter().all(|(_, t)| {
+                    matches!(
+                        t,
+                        Ty::Int64 | Ty::Float64 | Ty::Float32 | Ty::Bool | Ty::Char
+                    )
+                });
             if all_scalar {
                 let ctx = self.ctx();
                 let mut words = [0u64; Self::FAST_ARGS];
