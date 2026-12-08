@@ -1,3 +1,28 @@
+# v0.5.0 — unreleased
+
+## Native calls to leaf callees skip the boundary guards (#438)
+
+- A native call to a *leaf* typed function (one whose compiled body makes no
+  further typed call) no longer calls the host's depth guard
+  (`jit_enter_call`/`jit_exit_call`) or the pending-tail resolver around it,
+  and a tail call to a leaf is an ordinary direct call instead of a
+  pending-tail hand-off to the host. A host call (`jit_call`,
+  `JitFnHandle`) into a leaf also skips the pending-tail drain. This is the
+  guarantee the Core inliner already relies on for small leaves, extended to
+  leaves too big to inline.
+- Redefining a leaf into a function that calls (for example one that ends in a
+  cross-function tail call) recompiles the native callers that elided their
+  guards, so the pending call can never leak into a caller's result.
+- Measured on the embedder bench, new rung B3.5 (a native loop calling a
+  non-inlined leaf SDF kernel, 1M samples, 5 interleaved runs each): median
+  10.3 → 9.6 ns/eval. B2 (per-sample `jit_call`) is unchanged within noise:
+  its cost is the membrane, not the guards.
+- Observable edge, the same as for an inlined leaf: a leaf call made at the
+  recursion limit no longer raises the recursion-limit error itself (the leaf
+  cannot recurse, so the next recursive call raises it), and a leaf call made
+  after an error is already pending runs instead of being refused (its result
+  is discarded with the rest when the error is raised).
+
 # v0.4.1 — 2026-12-08
 
 ## **Breaking:** `min`/`max` follow IEEE 754-2019 for floats; int literals are not coerced (#530, #616)

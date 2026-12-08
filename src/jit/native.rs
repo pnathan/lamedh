@@ -200,6 +200,14 @@ unsafe extern "C" fn jit_resolve_pending_tail(ctx: *const c_void, raw: u64) -> u
 /// code **directly**; otherwise it falls back to the host trampoline. The cell
 /// is a heap `Box`, so its address is stable across registry growth (Vec
 /// reallocation) and across redefinition (the word is updated in place).
+///
+/// `leaf_callees[id]` (issue #438) is `true` when function `id`'s current
+/// editions are call-free: a call to it can neither recurse nor park a
+/// pending cross-function tail call, so [`Emitter::emit_call`] drops the
+/// depth guard and the pending-tail resolve around it. The caller records
+/// which leaf facts it relied on so a redefinition that makes a callee
+/// non-leaf recompiles it (`TypedFn::compile_now`).
+#[allow(clippy::too_many_arguments)]
 pub fn compile_native(
     core: &Core,
     self_id: usize,
@@ -207,6 +215,7 @@ pub fn compile_native(
     n_slots: usize,
     cell_addrs: &[usize],
     param_counts: &[usize],
+    leaf_callees: &[bool],
     reclaim: bool,
 ) -> Result<NativeEdition, String> {
     // opt_level defaults to "none" — turn on Cranelift's egraph optimizer
@@ -493,6 +502,7 @@ pub fn compile_native(
             callee_sig,
             cell_addrs,
             param_counts,
+            leaf_callees,
             self_id,
             header,
             arena_mark,
@@ -587,6 +597,9 @@ struct Emitter<'a, 'b, 'c> {
     /// native-compile time (arising from redefinitions that changed arity after
     /// callers were elaborated but before they were recompiled).
     param_counts: &'c [usize],
+    /// Per-callee leaf verdict, parallel to `cell_addrs` (issue #438): see
+    /// [`Emitter::is_leaf_call`].
+    leaf_callees: &'c [bool],
     /// This function's own registry id — a `Call(id, ..)` reached in tail
     /// position with `id == self_id` is a self tail call (issue #133 Tier 1).
     self_id: usize,
@@ -704,6 +717,13 @@ impl Emitter<'_, '_, '_> {
                 self.emit(body, tail)
             }
             Core::Call(id, args) if tail && *id == self.self_id => self.emit_self_tail_call(args),
+            // A tail call to a leaf (issue #438) is a plain direct call: the
+            // callee cannot call onward, so the chain is one frame deep and
+            // the pending-tail hand-off (an argument `Vec` plus a host
+            // dispatch) buys nothing.
+            Core::Call(id, args) if tail && self.is_leaf_call(*id, args.len()) => {
+                Emitted::Value(self.emit_call(*id, args))
+            }
             Core::Call(id, args) if tail => Emitted::Value(self.emit_cross_tail_call(*id, args)),
             Core::Call(id, args) => Emitted::Value(self.emit_call(*id, args)),
             Core::ToChar(a) => {
@@ -1890,6 +1910,9 @@ impl Emitter<'_, '_, '_> {
     /// `Ctx::call` at all — is covered too, not just the trampoline-routed
     /// cases (which would also be caught by `Ctx::call`'s own guard, one
     /// frame further in).
+    ///
+    /// A call to a leaf callee (issue #438, [`Self::is_leaf_call`]) skips all
+    /// three host hooks and is just the dispatch.
     fn emit_call(&mut self, id: usize, args: &[Core]) -> Value {
         let vals: Vec<Value> = args.iter().map(|a| self.emit_value(a)).collect();
         let argc = vals.len();
@@ -1902,6 +1925,10 @@ impl Emitter<'_, '_, '_> {
             self.b.ins().stack_store(self.ptr, *v, buf, (i * 8) as i32);
         }
         let buf_addr = self.b.ins().stack_addr(self.ptr, buf, 0);
+
+        if self.is_leaf_call(id, argc) {
+            return self.emit_call_unguarded(id, argc, buf_addr);
+        }
 
         let ok = {
             let ec = self.b.ins().call(self.enter_call_ref, &[self.ctx_ptr]);
@@ -1950,6 +1977,27 @@ impl Emitter<'_, '_, '_> {
         self.b.switch_to_block(outer_merge_b);
         self.b.seal_block(outer_merge_b);
         self.b.ins().stack_load(self.ptr, types::I64, outer_res, 0)
+    }
+
+    /// Is a call to `id` with `argc` arguments a call to a *leaf* (issue
+    /// #438) — one whose callee's current editions contain no `Core::Call`
+    /// at all? Such a call adds exactly one bounded frame and can never
+    /// leave a cross-function tail call pending, so the depth guard
+    /// (`jit_enter_call`/`jit_exit_call`) and `jit_resolve_pending_tail`
+    /// around it are statically dead. This is the same contract the Core
+    /// inliner already relies on when it splices a small leaf's body in
+    /// with no guard at all; eliding the hooks extends it to leaves too big
+    /// to inline.
+    ///
+    /// The direct path is the only one this affects: if the callee has no
+    /// native edition, the trampoline routes through `Ctx::call`, which
+    /// guards and drains on its own. A self call is never a leaf call (a
+    /// self-calling body is not call-free), and an arity-mismatched site
+    /// keeps the full guard on its trampoline route.
+    fn is_leaf_call(&self, id: usize, argc: usize) -> bool {
+        id != self.self_id
+            && self.leaf_callees.get(id).copied().unwrap_or(false)
+            && self.param_counts.get(id) == Some(&argc)
     }
 
     /// The actual call dispatch `emit_call` wraps with the depth guard:
