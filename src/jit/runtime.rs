@@ -88,6 +88,11 @@ pub struct Ctx<'a> {
     /// then unwinds promptly, and the membrane reports
     /// [`FUEL_EXHAUSTED`] in place of the result.
     pub(super) fuel_out: Cell<bool>,
+    /// A sealed bulk worker's pinned editions (issue #437), standing in for
+    /// `funcs` when a cross-function tail call parked on this context must
+    /// be resolved (see `sealed::resolve_tail`). `None` everywhere else.
+    #[cfg(feature = "jit")]
+    pub(super) sealed: Option<&'a super::sealed::HopTable>,
 }
 
 /// The pending-error message a metered typed call records when the kernel
@@ -95,6 +100,12 @@ pub struct Ctx<'a> {
 /// back to `LispError::FuelExhausted`, so the owning `WITH-FUEL` fence (or
 /// the `--fuel`/`--mcp` toplevel) sees exactly the signal the tree-walker
 /// raises.
+/// The pending-error message a table-less context (`Ctx::leaf`/`Ctx::worker`)
+/// records if native code ever reaches the host trampoline — which sealed
+/// and leaf code, by construction, never does (issue #437 safety net).
+pub(super) const UNSEALED_CALL: &str =
+    "internal: native code without a function table reached the interpreter trampoline";
+
 pub const FUEL_EXHAUSTED: &str = "fuel exhausted (kernel step budget)";
 
 /// Default non-tail call depth for typed (compiled) code, per thread.
@@ -103,7 +114,8 @@ pub const FUEL_EXHAUSTED: &str = "fuel exhausted (kernel step budget)";
 /// closure frame, about 100 MiB at the limit; derivation below). A `wasm32`
 /// host runs on a stack it does not own (V8's, roughly 1 MiB), where 50,000
 /// frames overflow it long before the cap can fire and the instance traps, so
-/// the default there is far smaller.
+/// the default there is 200: a Chromium Worker's stack, the smallest measured,
+/// trapped at about 460 typed calls (`docs/wasm.md`, #619).
 ///
 /// Arithmetic: the evaluator thread runs under [`crate::with_large_stack`],
 /// a 512 MiB stack (`INTERPRETER_STACK_SIZE`). The interpreter/closure
@@ -126,7 +138,7 @@ pub const FUEL_EXHAUSTED: &str = "fuel exhausted (kernel step budget)";
 pub const DEFAULT_TYPED_CALL_DEPTH_LIMIT: usize = 50_000;
 /// See the non-wasm32 constant of the same name.
 #[cfg(target_arch = "wasm32")]
-pub const DEFAULT_TYPED_CALL_DEPTH_LIMIT: usize = 400;
+pub const DEFAULT_TYPED_CALL_DEPTH_LIMIT: usize = 200;
 
 thread_local! {
     static TYPED_CALL_DEPTH_LIMIT: Cell<usize> =
@@ -148,6 +160,23 @@ pub fn set_typed_call_depth_limit(limit: usize) {
 /// [`set_typed_call_depth_limit`].
 pub fn typed_call_depth_limit() -> usize {
     TYPED_CALL_DEPTH_LIMIT.with(|l| l.get())
+}
+
+impl<'a> Ctx<'a> {
+    /// A per-worker context for a sealed bulk op (issue #437): a leaf
+    /// context (no function table — sealed code never needs one) whose
+    /// non-tail depth cap is the calling thread's, sampled there and passed
+    /// in, since [`typed_call_depth_limit`] is thread-local and a worker's
+    /// own copy would be the default. A sealed kernel may still recurse
+    /// directly native-to-native, so the cap matters here.
+    #[cfg(feature = "jit")]
+    pub(super) fn worker(max_depth: usize, hops: &'a super::sealed::HopTable) -> Ctx<'a> {
+        Ctx {
+            max_depth,
+            sealed: Some(hops),
+            ..Ctx::leaf()
+        }
+    }
 }
 
 impl Ctx<'_> {
@@ -192,6 +221,9 @@ impl Ctx<'_> {
                 self.max_depth
             ));
             false
+        } else if crate::stack::exhausted() {
+            self.set_pending_error(crate::stack::EXHAUSTED_MESSAGE.to_string());
+            false
         } else {
             self.depth.set(d + 1);
             true
@@ -234,7 +266,18 @@ impl Ctx<'_> {
             // membrane discards it once it sees `pending_error` set.
             return self.alloc_buffer(0) as u64;
         }
-        let r = self.funcs[id].invoke(args, self);
+        // A worker context (`Ctx::worker`, issue #437) and a raw-entry leaf
+        // context (`Ctx::leaf`) carry no function table: they run sealed /
+        // leaf native code only, which never reaches this trampoline. Should
+        // that static classification ever be wrong, record an error instead
+        // of indexing out of bounds — the bulk op then discards the parallel
+        // result and replays the whole op on the calling thread.
+        let Some(f) = self.funcs.get(id) else {
+            self.set_pending_error(UNSEALED_CALL.to_string());
+            self.exit_call();
+            return self.alloc_buffer(0) as u64;
+        };
+        let r = f.invoke(args, self);
         self.exit_call();
         r
     }
@@ -527,7 +570,23 @@ impl Ctx<'_> {
             // Raw entries are documented as unmetered (see `entry.rs`).
             metered: false,
             fuel_out: Cell::new(false),
+            #[cfg(feature = "jit")]
+            sealed: None,
         }
+    }
+
+    /// Whether this context recorded any condition a membrane call would
+    /// surface: a pending error, integer overflow, division by zero, or a
+    /// parked cross-function tail call (which a table-less context cannot
+    /// resolve). A sealed bulk op treats any of these as "replay on the
+    /// calling thread" (issue #437).
+    #[cfg(feature = "jit")]
+    pub(super) fn faulted(&self) -> bool {
+        self.pending_error.borrow().is_some()
+            || self.overflow.get()
+            || self.div_by_zero.get()
+            || self.pending_tail.borrow().is_some()
+            || self.fuel_out.get()
     }
 
     /// Drain this call's error state into a single message, first-match wins,
@@ -1515,6 +1574,13 @@ fn eval_core_nontail(core: &Core, env: &mut [u64], ctx: &Ctx) -> u64 {
             }
             0
         }
+        Core::HostCall(h, args) => {
+            let vals: Vec<u64> = args
+                .iter()
+                .map(|a| eval_core_nontail(a, env, ctx))
+                .collect();
+            h.call_words(&vals)
+        }
         Core::BoxedOp(op, args) => {
             let vals: Vec<u64> = args
                 .iter()
@@ -1841,6 +1907,13 @@ pub(super) fn eval_core_traced(
             }
             step!("for", 0, *slot, NO_CALLEE)
         }
+        Core::HostCall(h, args) => {
+            let vals: Vec<u64> = args
+                .iter()
+                .map(|a| eval_core_traced(a, env, ctx, depth + 1, log))
+                .collect();
+            step!("hostcall", h.call_words(&vals), NO_SLOT, NO_CALLEE)
+        }
         Core::BoxedOp(op, args) => {
             let vals: Vec<u64> = args
                 .iter()
@@ -1908,7 +1981,7 @@ pub fn core_node_count(core: &Core) -> usize {
                 + core_node_count(i)
                 + fields.iter().map(core_node_count).sum::<usize>()
         }
-        Core::BoxedOp(_, args) | Core::ArrayOp(_, _, args) => {
+        Core::BoxedOp(_, args) | Core::HostCall(_, args) | Core::ArrayOp(_, _, args) => {
             args.iter().map(core_node_count).sum()
         }
     }
@@ -2047,7 +2120,7 @@ pub fn verify_core(core: &Core, n_slots: usize, n_funcs: usize) -> Result<(), St
             }
             Ok(())
         }
-        Core::BoxedOp(_, args) | Core::ArrayOp(_, _, args) => {
+        Core::BoxedOp(_, args) | Core::HostCall(_, args) | Core::ArrayOp(_, _, args) => {
             for a in args {
                 verify_core(a, n_slots, n_funcs)?;
             }
@@ -2358,6 +2431,14 @@ pub fn compile(core: &Core) -> Compiled {
                     }
                 }
                 0
+            })
+        }
+        Core::HostCall(h, args) => {
+            let h = h.clone();
+            let cargs: Vec<Compiled> = args.iter().map(compile).collect();
+            Rc::new(move |e, c| {
+                let vals: Vec<u64> = cargs.iter().map(|ca| ca(e, c)).collect();
+                h.call_words(&vals)
             })
         }
         Core::BoxedOp(op, args) => {

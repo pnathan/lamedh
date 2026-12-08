@@ -15,6 +15,11 @@ cargo build --release
 
 ## Numbers (i7-9750H, 2026-07-17, post #429 + #434 + #435)
 
+**Update (#436, 2026-12-08, 4-vCPU cloud VM, best of 30):** bounds-check
+hoisting and float locals in FP registers bring C1 dot from 2.42 to 0.71
+ns/elem (3.5x → 1.0x Rust), the new C1f fill rung from 2.40 to 1.22 ns/elem
+(2.2x → 1.1x), and B3 whole-loop SDF from 1.9x to about 1.0x Rust.
+
 History on the A3 rung (typed membrane call): 215ns at 0.4.0 → **92ns** by
 name and **41.5ns** via `JitFnHandle` (pinned id + defs-generation check,
 allocation-free scalar path) — both under the 100ns target, redefinition
@@ -24,6 +29,17 @@ History on the B3 rung (whole-loop native SDF vs Rust): 3.3x at baseline →
 2.8x with the Cranelift optimizer on (#434) → 2.2x with SSA locals (#435) →
 **2.0x** with cold-branch overflow-flag stores. Table below reflects the
 original baseline run; the ratios in the history are the current truth.
+
+### D. Host accessor per iteration (#430, 2026-12-08, container x86-64)
+
+| rung | mechanism | ns/iter | vs Rust |
+|---|---|---|---|
+| D1 | interpreted loop + untyped host builtin (the only option before #430) | 740 | 285x |
+| D2 | whole-loop NATIVE `defun*` + typed host intrinsic | 3.8 | 1.5x |
+| D3 | pure Rust loop | 2.6 | 1x |
+
+A host call in a typed body used to abort compilation; with a registered
+typed intrinsic the loop stays NATIVE and the call is a direct machine call.
 
 ### A. Call overhead — trivial tick fn, the game-loop pattern
 
@@ -76,12 +92,59 @@ per-call `Ctx` build + the indirect call the whole-loop edition amortizes
 away; the gap to B4 (pure Rust, 2.8 ns on that run) is that plus Cranelift's
 own codegen vs LTO'd Rust.
 
+History on the B3.5 rung (added with #438): the whole loop native, but the
+kernel is a two-sphere SDF leaf too big for the Core inliner, so every sample
+is a real native→native call; B4.5 is its pure-Rust twin. #438 drops the
+depth guard and pending-tail resolve around calls to leaf callees. Measured
+2026-12-08 in a shared cloud container, 5 interleaved runs per binary,
+medians: **10.3 → 9.6 ns/eval** (B4.5: 2.5). The remaining ~7 ns over Rust
+is the call itself — stack argument buffer, entry-cell load, `call_indirect`
+— not the guards. B2 did not move (112–126 ns both before and after): the
+per-sample cost there is the membrane, not the guards.
+
 ### C. Dot product, 100k f64 typed arrays (zero-copy membrane)
 
 | rung | mechanism | ns/elem | vs Rust |
 |---|---|---|---|
 | C1 | `defun*` NATIVE loop over typed arrays | 4.1 | 3.9x |
 | C2 | Rust iterator dot | 1.1 | 1x |
+
+### E. Sealed bulk op — sphere-SDF fill over 1M f64 (#437)
+
+`par-fill!` over a sealed kernel (`sdf-at`, which calls the native
+`sd-sphere-t`) against the best a script could do before: a NATIVE `defun*`
+`while`/`aset` loop on one thread. Cloud VM, 4 vCPUs (Xeon @ 2.10GHz),
+2026-12-08, `RAYON_NUM_THREADS=4`, median of three runs. "Codegen fix" is
+the float peephole below.
+
+| rung | mechanism | ns/elem, before codegen fix | after |
+|---|---|---|---|
+| E1 | NATIVE `defun*` fill loop, one thread | 4.0 | 2.1 |
+| E2 | `par-fill! 'sdf-at` | 1.96 | 1.23 |
+| E2.5 | host `run_bulk` into a reused buffer (embedding API) | 1.75 | 0.82 |
+| E3 | pure Rust loop, one thread | 2.7 | 2.4 |
+| E4 | pure Rust rayon fill, 4 threads | 0.89 | 0.76 |
+
+The host-driven sealed kernel (E2.5) now runs at the parallel Rust floor
+(E4). E2 over E2.5 is the result buffer the Lisp op allocates so an error
+can leave the array untouched (not zeroed, but freshly mapped pages still
+cost their first touch). With one pool thread the op runs on the calling
+thread at loop speed. The VM is noisy; re-run on the release reference
+machine.
+
+**Float codegen peephole (same PR).** Every native slot is an `i64` word,
+so each float operation used to bit-cast its operands `i64 → f64` and its
+result back, and Cranelift kept those as `vmovq` round trips between the
+`xmm` and general registers on the dependency chain. It also could not
+fold float arithmetic on constants hidden behind a bit-cast of an integer
+constant. Native codegen now unwraps a cast of a value that was itself
+just cast, and turns a constant word into an `f64` constant. On the sphere
+SDF that removes eight register round trips and folds `0.5 * 0.5` and
+`0.25 * 0.25` (constants after inlining): B3 went from 4.8 to 2.4 ns/eval,
+level with the Rust rung B4 (2.5 ns), which is `#[inline(never)]` and so
+cannot fold those constants itself. Loop-carried float accumulators (the
+dot product, C1) still cross registers once per iteration, and their loop
+spills come from bounds checks (#436).
 
 Results are bit-identical to Rust in every scenario (the sums agree to the
 last digit). Historical note: this benchmark is what exposed #428 — before
