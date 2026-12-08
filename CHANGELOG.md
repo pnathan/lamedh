@@ -1,5 +1,64 @@
 # v0.5.0 — unreleased
 
+## **Breaking:** freeing a list takes constant stack; `LispVal` implements `Drop` (#619, #652)
+
+Freeing a cons structure recursed once per cell, through both `car` and `cdr`.
+On an 8 MiB native thread, dropping a 1,000,000-element list aborted the process
+with a stack overflow; under `wasm32`, a 10,000-element list trapped the
+instance. `LispVal` now has a `Drop` impl that frees cells whose last reference
+is being dropped from a worklist, so freeing takes constant native stack
+whatever the length or nesting depth. A list needs no heap allocation to free.
+
+- **Breaking for Rust embedders:** a type with `Drop` cannot be destructured
+  by move, so `match v { LispVal::String(s) => s, .. }` on an owned `LispVal`
+  no longer compiles (E0509). Match on a reference (`match &v`) or bind with
+  `ref`, and clone what you keep. Lisp programs are unaffected.
+- Performance: instruction counts (cachegrind) for stdlib load, `fib`, and an
+  `eval`/`read-from-string` loop are unchanged (within 0.1%). A cons-heavy
+  workload (build, map and free 10,000-element lists) runs about 13% faster by
+  wall clock, with 1.8% more instructions; the embedder benchmark is unchanged
+  within noise.
+
+## Lists print iteratively at any nesting depth (#619)
+
+The printer walked a list's spine in a loop (#509) but recursed into each
+`car`, so printing a deeply nested list used stack per level. Pending tails now
+live on an explicit stack: `((((...))))` 100,000 levels deep prints on a 64 KiB
+thread. Output is unchanged.
+
+## WebAssembly is a supported, tested embedding target (#652, #618, #619, #653)
+
+`wasm32-unknown-unknown` with `--no-default-features` (interpreter and closure
+tier, no Cranelift) is supported. See `docs/wasm.md`.
+
+- **No builtin traps the instance.** A sweep of all 330 kernel builtins found
+  eleven that panicked on `wasm32-unknown-unknown` (no clock, process,
+  environment or temp directory), and a panic there kills the instance. They now
+  signal an ordinary Lisp error: `exit`, `monotonic-micros` (so `time`),
+  `os-now*`, `os-monotonic-nanos*`, `os-sleep*`, `make-temp-file`,
+  `make-temp-directory`, `os-pid*`, `os-env-list*`, `os-env-set*`,
+  `os-env-unset*`. `random` there starts from a fixed seed instead of the clock;
+  seed it with `(random-seed! n)`. Native behavior is unchanged.
+- **Deep recursion errors instead of trapping.** On `wasm32` each `eval` frame,
+  typed call and reader nesting level checks the shadow-stack pointer
+  (`lamedh::stack`) and signals `stack exhausted` with 128 KiB left. On other
+  targets the check compiles away.
+- **Lower `wasm32` defaults, sized for a Chromium Worker** (the smallest engine
+  stack measured, where `eval` recursion trapped at about 1,170 frames and typed
+  calls at about 460): `DEFAULT_EVAL_DEPTH_LIMIT` 2,000 → 500,
+  `DEFAULT_TYPED_CALL_DEPTH_LIMIT` 400 → 200, and the reader nesting limit of
+  stdlib and prelude worlds 50,000 → 512 (`reader::STDLIB_READER_DEPTH`).
+  **Breaking for `wasm32` embedders** whose programs recursed deeper than the
+  new defaults; raise them with `set_eval_depth_limit` /
+  `set_typed_call_depth_limit` after measuring your engines. Native defaults
+  are unchanged.
+- `wasm/`: a standalone harness crate exposing Lamedh to any WebAssembly host
+  through a C ABI with no imports, with a node/browser loader that
+  re-instantiates after a trap. `conformance/ports/run-wasm.mjs` runs the
+  conformance corpus against it (144/144 pass); `wasm/measure/` holds the
+  builtin sweep and the depth measurements for node and Chromium. CI's `wasm`
+  job runs all three under node.
+
 # v0.4.1 — 2026-12-08
 
 ## **Breaking:** `min`/`max` follow IEEE 754-2019 for floats; int literals are not coerced (#530, #616)
