@@ -87,6 +87,16 @@ per-call `Ctx` build + the indirect call the whole-loop edition amortizes
 away; the gap to B4 (pure Rust, 2.8 ns on that run) is that plus Cranelift's
 own codegen vs LTO'd Rust.
 
+History on the B3.5 rung (added with #438): the whole loop native, but the
+kernel is a two-sphere SDF leaf too big for the Core inliner, so every sample
+is a real native→native call; B4.5 is its pure-Rust twin. #438 drops the
+depth guard and pending-tail resolve around calls to leaf callees. Measured
+2026-12-08 in a shared cloud container, 5 interleaved runs per binary,
+medians: **10.3 → 9.6 ns/eval** (B4.5: 2.5). The remaining ~7 ns over Rust
+is the call itself — stack argument buffer, entry-cell load, `call_indirect`
+— not the guards. B2 did not move (112–126 ns both before and after): the
+per-sample cost there is the membrane, not the guards.
+
 ### C. Dot product, 100k f64 typed arrays (zero-copy membrane)
 
 | rung | mechanism | ns/elem | vs Rust |
