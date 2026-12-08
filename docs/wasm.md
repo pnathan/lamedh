@@ -3,8 +3,8 @@
 Lamedh runs in WebAssembly as an interpreter: the tree-walker, the closure tier
 behind `defun*`/`defun-typed`, and the portable type checker. The Cranelift
 native tier does not exist there. This page is the supported configuration
-(#618) and the stack contract an embedder must follow (#619). The web-game
-embedding guide (#620) builds on it.
+(#618) and the stack contract an embedder must follow (#619).
+[Embedding in a web game](web-game.md) (#620) builds on it.
 
 ## Supported configuration
 

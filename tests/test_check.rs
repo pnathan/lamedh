@@ -56,13 +56,15 @@ fn program_groups() -> Vec<(String, Vec<String>)> {
     // `entity-x`, `move-entity!`, `game-log`, … as host natives from Rust. A
     // static checker cannot see host bindings, so those references are
     // (correctly) unbound to it. This is a documented limitation, not a bug.
+    // `wasm-game/` is excluded for the same reason: its lisp/game.lisp calls
+    // `host-noise`, which examples/wasm-game/src/game.rs registers (#620).
     let examples = format!("{base}/examples");
     if let Ok(entries) = std::fs::read_dir(&examples) {
         let mut children: Vec<_> = entries.flatten().map(|e| e.path()).collect();
         children.sort();
         for path in children {
             let name = path.file_name().unwrap().to_string_lossy().into_owned();
-            if name == "game" {
+            if name == "game" || name == "wasm-game" {
                 continue;
             }
             if path.is_dir() {
