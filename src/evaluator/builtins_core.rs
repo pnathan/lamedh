@@ -134,7 +134,7 @@ fn apply_math_op_f32(op: &BuiltinFunc, args: &[LispVal]) -> Result<LispVal, Lisp
                 err_val(other)
             ))),
         })
-        .collect::<Result<Vec<f32>, LispError>>()?;
+        .collect::<Result<smallvec::SmallVec<[f32; 8]>, LispError>>()?;
     match op {
         BuiltinFunc::Plus => Ok(LispVal::Float32(floats.iter().sum())),
         BuiltinFunc::Minus => match floats.len() {
@@ -178,37 +178,41 @@ pub(super) fn apply_math_op(
         return apply_math_op_f32(op, args);
     }
     if has_float {
-        let floats: Result<Vec<f64>, LispError> = args
-            .iter()
-            .map(|arg| match arg {
-                LispVal::Number(n) => Ok(*n as f64),
-                LispVal::Char(b) => Ok(*b as f64),
-                LispVal::Float(f) => Ok(*f),
-                LispVal::Float32(f) => Ok(f64::from(*f)),
-                other => Err(LispError::Generic(format!(
-                    "Math functions only accept numbers, got {}",
-                    err_val(other)
-                ))),
-            })
-            .collect();
-        let floats = floats?;
-        return match op {
-            BuiltinFunc::Plus => Ok(LispVal::Float(floats.iter().sum())),
-            BuiltinFunc::Minus => {
-                if floats.is_empty() {
-                    return Err(LispError::Generic(
-                        "- requires at least one argument".to_string(),
-                    ));
-                }
-                if floats.len() == 1 {
-                    Ok(LispVal::Float(-floats[0]))
-                } else {
-                    Ok(LispVal::Float(floats[0] - floats[1..].iter().sum::<f64>()))
-                }
+        // Validate first (same first-bad-operand error as before), then fold
+        // straight over the arguments: no intermediate buffer. The folds are
+        // the same `Iterator::sum`/`product` calls over the same f64 sequence,
+        // so results are bit-identical to the former collect-then-fold.
+        #[inline]
+        fn as_f64(arg: &LispVal) -> Option<f64> {
+            match arg {
+                LispVal::Number(n) => Some(*n as f64),
+                LispVal::Char(b) => Some(*b as f64),
+                LispVal::Float(f) => Some(*f),
+                LispVal::Float32(f) => Some(f64::from(*f)),
+                _ => None,
             }
-            BuiltinFunc::Multiply => Ok(LispVal::Float(floats.iter().product())),
+        }
+        if let Some(other) = args.iter().find(|a| as_f64(a).is_none()) {
+            return Err(LispError::Generic(format!(
+                "Math functions only accept numbers, got {}",
+                err_val(other)
+            )));
+        }
+        let floats = || args.iter().map(|a| as_f64(a).unwrap_or(0.0));
+        return match op {
+            BuiltinFunc::Plus => Ok(LispVal::Float(floats().sum())),
+            BuiltinFunc::Minus => match args.len() {
+                0 => Err(LispError::Generic(
+                    "- requires at least one argument".to_string(),
+                )),
+                1 => Ok(LispVal::Float(-as_f64(&args[0]).unwrap_or(0.0))),
+                _ => Ok(LispVal::Float(
+                    as_f64(&args[0]).unwrap_or(0.0) - floats().skip(1).sum::<f64>(),
+                )),
+            },
+            BuiltinFunc::Multiply => Ok(LispVal::Float(floats().product())),
             BuiltinFunc::Divide => {
-                if floats.len() != 2 {
+                if args.len() != 2 {
                     return Err(LispError::Generic(
                         "/ requires exactly two arguments".to_string(),
                     ));
@@ -217,7 +221,9 @@ pub(super) fn apply_math_op(
                 // NaN for 0.0/0.0) rather than an error — the printer and
                 // reader both round-trip inf/NaN (issue #245). Integer
                 // division by zero below remains an error.
-                Ok(LispVal::Float(floats[0] / floats[1]))
+                Ok(LispVal::Float(
+                    as_f64(&args[0]).unwrap_or(0.0) / as_f64(&args[1]).unwrap_or(0.0),
+                ))
             }
             _ => Err(LispError::Generic("Not a math operation".to_string())),
         };
