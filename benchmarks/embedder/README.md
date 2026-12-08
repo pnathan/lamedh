@@ -25,6 +25,17 @@ History on the B3 rung (whole-loop native SDF vs Rust): 3.3x at baseline →
 **2.0x** with cold-branch overflow-flag stores. Table below reflects the
 original baseline run; the ratios in the history are the current truth.
 
+### D. Host accessor per iteration (#430, 2026-12-08, container x86-64)
+
+| rung | mechanism | ns/iter | vs Rust |
+|---|---|---|---|
+| D1 | interpreted loop + untyped host builtin (the only option before #430) | 740 | 285x |
+| D2 | whole-loop NATIVE `defun*` + typed host intrinsic | 3.8 | 1.5x |
+| D3 | pure Rust loop | 2.6 | 1x |
+
+A host call in a typed body used to abort compilation; with a registered
+typed intrinsic the loop stays NATIVE and the call is a direct machine call.
+
 ### A. Call overhead — trivial tick fn, the game-loop pattern
 
 | rung | mechanism | ns/call | vs Rust |

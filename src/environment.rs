@@ -2322,8 +2322,13 @@ impl Environment {
                 )));
             }
             f.call_lisp(args).map_err(|i| {
+                let of = if arity > 1 {
+                    format!(" (of {arity})")
+                } else {
+                    String::new()
+                };
                 LispError::Generic(format!(
-                    "{display}: argument {} expects {}, got {}",
+                    "{display}: argument {}{of} expects {}, got {}",
                     i + 1,
                     crate::jit::ty_name(&tys[i]),
                     crate::printer::print(&args[i])
