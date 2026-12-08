@@ -196,3 +196,109 @@ fn fn_handle_created_after_definition_succeeds() {
         LispVal::Number(42)
     );
 }
+
+// --- Dynamic call path fast paths (0.5.0 perf: shared closures, slot frames
+// in `apply`, leaf `exec`, allocation-free float math). Each test pins a
+// behaviour the fast path must keep identical to the general path.
+
+#[test]
+fn fn_handle_dynamic_parameter_still_binds_dynamically() {
+    // A parameter that names a special variable must take the general
+    // (DynamicBinding) path, not the slot frame: the callee's callee sees
+    // the binding, and the global is restored afterwards.
+    let env = env_with_stdlib();
+    eval_str("(defvar *dp* 1)", &env).unwrap();
+    eval_str("(defun read-dp () *dp*)", &env).unwrap();
+    eval_str("(defun with-dp (*dp*) (read-dp))", &env).unwrap();
+    let h = fn_handle("with-dp", &env).unwrap();
+    assert_eq!(
+        h.call(&[LispVal::Number(42)], &env).unwrap(),
+        LispVal::Number(42)
+    );
+    assert_eq!(eval_str("*dp*", &env).unwrap(), LispVal::Number(1));
+}
+
+#[test]
+fn fn_handle_setq_of_parameter_and_captured_closures() {
+    let env = env_with_stdlib();
+    eval_str("(defun bump (x) (setq x (+ x 1)) x)", &env).unwrap();
+    let bump = fn_handle("bump", &env).unwrap();
+    assert_eq!(
+        bump.call(&[LispVal::Number(4)], &env).unwrap(),
+        LispVal::Number(5)
+    );
+
+    // Two closures made through the slot-frame path own distinct frames.
+    eval_str(
+        "(defun make-counter (n) (lambda () (setq n (+ n 1)) n))",
+        &env,
+    )
+    .unwrap();
+    let mk = fn_handle("make-counter", &env).unwrap();
+    let c1 = mk.call(&[LispVal::Number(0)], &env).unwrap();
+    let c2 = mk.call(&[LispVal::Number(10)], &env).unwrap();
+    assert_eq!(
+        lamedh::call_function("funcall", std::slice::from_ref(&c1), &env).unwrap(),
+        LispVal::Number(1)
+    );
+    assert_eq!(
+        lamedh::call_function("funcall", std::slice::from_ref(&c1), &env).unwrap(),
+        LispVal::Number(2)
+    );
+    assert_eq!(
+        lamedh::call_function("funcall", std::slice::from_ref(&c2), &env).unwrap(),
+        LispVal::Number(11)
+    );
+}
+
+#[test]
+fn fn_handle_global_setq_from_callee() {
+    // The A2.6 bench shape: SETQ of a special variable from the callee.
+    let env = env_with_stdlib();
+    eval_str("(defvar *acc* 0.0)", &env).unwrap();
+    eval_str("(defun tick (dt) (setq *acc* (+ *acc* dt)))", &env).unwrap();
+    let h = fn_handle("tick", &env).unwrap();
+    for _ in 0..3 {
+        h.call(&[LispVal::Float(0.25)], &env).unwrap();
+    }
+    assert_eq!(eval_str("*acc*", &env).unwrap(), LispVal::Float(0.75));
+}
+
+#[test]
+fn closures_are_shared_not_copied() {
+    // A closure value is immutable; handing it around must not change its
+    // identity-sensitive behaviour.
+    let env = env_with_stdlib();
+    eval_str("(defun ident-fn (x) x)", &env).unwrap();
+    assert_eq!(
+        eval_str("(eq (function ident-fn) (function ident-fn))", &env).unwrap(),
+        eval_str("(let ((f (function ident-fn))) (eq f f))", &env).unwrap()
+    );
+    assert_eq!(
+        eval_str("(equal (function ident-fn) (function ident-fn))", &env).unwrap(),
+        eval_str("t", &env).unwrap()
+    );
+}
+
+#[test]
+fn float_math_errors_and_signed_zero_unchanged() {
+    let env = env_with_stdlib();
+    let err = |src: &str| match eval_str(src, &env) {
+        Err(e) => e.to_string(),
+        Ok(v) => panic!("{src} returned {v:?}"),
+    };
+    // The first non-number is reported, before any arity check.
+    assert!(err("(+ 1.0 'a 'b)").contains("got A"));
+    assert!(err("(/ 1.0 'a 2.0)").contains("got A"));
+    assert!(err("(/ 1.0 2.0 3.0)").contains("exactly two"));
+    let bits = |src: &str| match eval_str(src, &env).unwrap() {
+        LispVal::Float(f) => f.to_bits(),
+        v => panic!("{src} returned {v:?}"),
+    };
+    assert_eq!(bits("(+ -0.0)"), (-0.0f64).to_bits());
+    assert_eq!(bits("(+ -0.0 -0.0)"), (-0.0f64).to_bits());
+    assert_eq!(bits("(- 0.0)"), (-0.0f64).to_bits());
+    assert_eq!(bits("(- -0.0 0.0)"), (-0.0f64).to_bits());
+    assert_eq!(bits("(* -1.0 0.0)"), (-0.0f64).to_bits());
+    assert_eq!(bits("(+ 0.1 0.2 0.3)"), (0.1f64 + 0.2 + 0.3).to_bits());
+}

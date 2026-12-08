@@ -1,5 +1,30 @@
 # v0.5.0 — unreleased
 
+## Faster dynamic call path (#427)
+
+- A call through `FnHandle::call` of a one-line `defun` runs about 2x fewer
+  instructions (5,384 to 2,728 per call, cachegrind, embedder bench rung
+  A2.6's shape). Ordinary interpreted calls gain from the same changes, and
+  so does loading the standard library (about 7% fewer instructions).
+- Resolving a function name no longer copies the closure: a closure is
+  shared, so a call costs a reference-count increment where it used to copy
+  the parameter names, body and id vectors.
+- A host call (`call_function`, `FnHandle::call`, `funcall`/`apply` from
+  Rust) of a compiled lambda with fixed arity and no special-variable
+  parameter binds its arguments in a slot frame, as calls from compiled Lisp
+  code already did, instead of a per-call hash map.
+- Constant and variable reads in compiled code skip the trampoline; the
+  recursion-depth check and the fuel step they charge are unchanged.
+- `SETQ` of a special variable writes its value cell directly instead of
+  looking the name up again.
+- Float `+ - * /` no longer allocate a buffer for their operands, and
+  compiled calls with up to four arguments collect them without allocating.
+  Results, including signed zeros and error messages, are unchanged.
+- **Breaking (Rust embedders):** `LispVal::Lambda` holds a
+  `Shared<Lambda>` (`Rc`, or `Arc` with the `arc-val` feature) instead
+  of a `Box<Lambda>`. Code that builds one writes
+  `LispVal::Lambda(Shared::new(lambda))`; code that reads one is unchanged.
+
 ## Cheaper native-call membrane (#427)
 
 - A native call no longer clones the function's `Arc<NativeEdition>` (an

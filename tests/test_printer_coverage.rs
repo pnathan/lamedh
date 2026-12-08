@@ -133,7 +133,7 @@ fn test_print_nonempty_hash_table() {
 #[test]
 fn test_print_lambda() {
     let env = Environment::new_with_builtins();
-    let lam = LispVal::Lambda(Box::new(Lambda {
+    let lam = LispVal::Lambda(lamedh::Shared::new(Lambda {
         params: vec!["X".to_string()],
         rest_param: None,
         body: Box::new(LispVal::Number(1)),

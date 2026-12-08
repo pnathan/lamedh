@@ -1526,12 +1526,14 @@ pub enum LispVal {
     Builtin(BuiltinFunc),
     /// A lexical closure.  See [`Lambda`].
     ///
-    /// Boxed: closures are far larger than the other variants, so storing them
-    /// inline would make every `LispVal` (even a `Number`) as wide as a
-    /// `Lambda`. Boxing keeps `LispVal` small, which is a large win because the
-    /// evaluator clones and moves `LispVal`s constantly (see the perf work in
-    /// the boxing pass). The same reasoning applies to `Fexpr`/`Macro`/`Vau`.
-    Lambda(Box<Lambda>),
+    /// Behind a [`Shared`] pointer: closures are far larger than the other
+    /// variants, so storing them inline would make every `LispVal` (even a
+    /// `Number`) as wide as a `Lambda`. A closure is immutable once made, so
+    /// it is shared rather than boxed: every call site that resolves a
+    /// function name clones the `LispVal`, and a refcount bump replaces the
+    /// deep copy (params `Vec<String>`, body box, id vectors) a `Box` paid on
+    /// every call. `Fexpr`/`Macro`/`Vau` stay boxed (not on the call path).
+    Lambda(Shared<Lambda>),
     /// A fexpr (unevaluated-argument function).  See [`Fexpr`].
     Fexpr(Box<Fexpr>),
     /// A macro (code-returning function).  See [`Macro`].

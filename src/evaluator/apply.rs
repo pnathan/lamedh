@@ -2208,6 +2208,22 @@ pub(super) fn apply(
             BuiltinFunc::CloneInterpreter => apply_clone_interpreter(args, env),
         },
         LispVal::Lambda(lambda) => {
+            // Fast path: a compiled fixed-arity lambda with no dynamic
+            // parameter gets the same slot frame (issue #200 M3) the compiled
+            // TCO path in `exec_step` builds — one Vec instead of a per-call
+            // hash map. Everything else takes the general path below.
+            if let Some(compiled) = &lambda.compiled
+                && lambda.rest_param_id.is_none()
+                && lambda.params.len() == args.len()
+                && !super::compile::lambda_params_dynamic(lambda, env)
+            {
+                let new_env = Environment::new_child_with_slots(
+                    &lambda.env,
+                    lambda.param_routing.clone(),
+                    args.to_vec(),
+                );
+                return exec(compiled, &new_env);
+            }
             // Create new environment with:
             // - Lexical parent: lambda.env (captured closure environment)
             // - Dynamic parent: env (caller's environment for dynamic variable lookup)
@@ -2328,6 +2344,22 @@ pub(super) fn apply_owned(
 ) -> Result<LispVal, LispError> {
     match func {
         LispVal::Lambda(lambda) => {
+            // Fast path: a compiled fixed-arity lambda with no dynamic
+            // parameter gets the same slot frame (issue #200 M3) the compiled
+            // TCO path in `exec_step` builds — one Vec instead of a per-call
+            // hash map. Everything else takes the general path below.
+            if let Some(compiled) = &lambda.compiled
+                && lambda.rest_param_id.is_none()
+                && lambda.params.len() == args.len()
+                && !super::compile::lambda_params_dynamic(lambda, env)
+            {
+                let new_env = Environment::new_child_with_slots(
+                    &lambda.env,
+                    lambda.param_routing.clone(),
+                    args.into_vec(),
+                );
+                return exec(compiled, &new_env);
+            }
             // Create new environment with:
             // - Lexical parent: lambda.env (captured closure environment)
             // - Dynamic parent: env (caller's environment for dynamic variable lookup)
