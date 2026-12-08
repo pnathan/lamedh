@@ -330,6 +330,56 @@ fn folded_float_constants_agree_with_the_interpreter() {
     }
 }
 
+/// Successive bulk ops recycle the buffer the previous one replaced: arrays
+/// must never end up sharing storage or seeing each other's old contents.
+#[test]
+fn recycled_result_buffers_stay_private() {
+    let e = run(KERNELS);
+    let fib_ref = reference_fill(&e, "fibf", "int64", 3000);
+    let col_ref = reference_fill(&e, "collatz", "int64", 3000);
+    eval_line("(setq *p* (par-fill! 'fibf (typed-array 3000 'int64)))", &e);
+    // *q*'s result likely lands in *p*'s replaced buffer, and so on.
+    eval_line(
+        "(setq *q* (par-fill! 'collatz (typed-array 3000 'int64)))",
+        &e,
+    );
+    eval_line("(par-fill! 'fibf *p*)", &e);
+    eval_line("(par-fill! 'collatz *q*)", &e);
+    assert_eq!(eval_line("*p*", &e), fib_ref);
+    assert_eq!(eval_line("*q*", &e), col_ref);
+    // Writes to one array are not visible in the other.
+    eval_line("(aset *q* 1 -7)", &e);
+    assert_eq!(eval_line("*p*", &e), fib_ref);
+    // A failed op after successful ones leaves its array as it was.
+    eval_line("(aset *q* 5 0)", &e);
+    let before = eval_line("*q*", &e);
+    assert!(eval_line("(par-map! 'dz *q*)", &e).contains("Division by zero"));
+    assert_eq!(eval_line("*q*", &e), before);
+    assert_eq!(eval_line("*p*", &e), fib_ref);
+}
+
+/// Float loop accumulators live in float registers; results match the
+/// interpreter bit for bit.
+#[test]
+fn float_loop_accumulators_agree_with_the_interpreter() {
+    let e = run("");
+    let body = "(let ((acc -0.0) (s 1.0) (i 0)) \
+                (while (< i n) (setq acc (+ acc (/ s (float (+ i 1))))) (setq s (- 0.0 s)) (setq i (+ i 1))) \
+                (if (> acc 0.5) acc (* acc 2.0)))";
+    eval_line(&format!("(defun* tacc ((n int64)) float64 {body})"), &e);
+    eval_line(&format!("(defun uacc (n) {body})"), &e);
+    if cfg!(feature = "jit") {
+        assert_eq!(eval_line("(compiled-p 'tacc)", &e), "NATIVE");
+    }
+    for n in [0, 1, 2, 7, 1000] {
+        assert_eq!(
+            eval_line(&format!("(tacc {n})"), &e),
+            eval_line(&format!("(uacc {n})"), &e),
+            "n={n}"
+        );
+    }
+}
+
 extern "C" fn host_twice(x: f64) -> f64 {
     2.0 * x
 }

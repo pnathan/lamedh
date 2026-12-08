@@ -21,6 +21,10 @@
   parallel result is discarded and the op is replayed on the calling thread,
   so the error or flag surfaces exactly as the loop would raise it. Any other
   kernel runs sequentially. Lisp code never runs on a worker thread.
+- A bulk op's result buffer reuses the buffer the previous bulk op on the
+  same thread replaced, when the sizes fit, so a repeated op does not map and
+  first-touch fresh memory each time. One such buffer, up to 64 MiB, stays
+  allocated per thread between ops.
 - **New cargo feature `parallel`** (on by default; implies `jit`) adds the
   `rayon` dependency for the worker pool. It has one thread per logical CPU
   (`RAYON_NUM_THREADS` overrides) with the interpreter's 512 MiB stack, so a

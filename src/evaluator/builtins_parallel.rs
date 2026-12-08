@@ -238,8 +238,11 @@ fn try_sealed(
         let n = arr.len();
         // The result buffer is left uninitialized (no zeroing pass over a
         // possibly large array): the kernel writes every element on success,
-        // and on a fault the buffer is dropped unread.
-        let mut out: Vec<u64> = Vec::with_capacity(n + 1);
+        // and on a fault the buffer is dropped unread. It reuses the buffer
+        // the previous bulk op on this thread replaced, when that is big
+        // enough, so a per-frame op does not map and first-touch fresh pages
+        // every time.
+        let mut out = take_spare(n + 1);
         out.push(n as u64);
         let ran = {
             let data = arr.data.borrow();
@@ -254,9 +257,47 @@ fn try_sealed(
             // SAFETY: `run_bulk_uninit` returned `Ok`, so all `n` words after
             // the header are initialized, within the reserved capacity.
             unsafe { out.set_len(n + 1) };
-            *arr.data.borrow_mut() = out;
+            let old = std::mem::replace(&mut *arr.data.borrow_mut(), out);
+            keep_spare(old);
         }
         ran
     })
     .unwrap_or(false)
+}
+
+/// Largest buffer (in words) kept between bulk ops: 8M words = 64 MiB.
+#[cfg(feature = "jit")]
+const SPARE_MAX_WORDS: usize = 8 * 1024 * 1024;
+
+#[cfg(feature = "jit")]
+thread_local! {
+    /// The buffer the last sealed bulk op on this thread replaced, kept for
+    /// the next one's result. Its contents are never read.
+    static SPARE: std::cell::RefCell<Vec<u64>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// An empty buffer with room for `words`: the spare when it is big enough
+/// (and not more than twice too big, so a small op does not pin a huge
+/// buffer as its array's storage), else a fresh allocation.
+#[cfg(feature = "jit")]
+fn take_spare(words: usize) -> Vec<u64> {
+    SPARE.with(|s| {
+        let mut spare = s.borrow_mut();
+        let cap = spare.capacity();
+        if cap >= words && cap <= words.saturating_mul(2) {
+            let mut v = std::mem::take(&mut *spare);
+            v.clear();
+            v
+        } else {
+            Vec::with_capacity(words)
+        }
+    })
+}
+
+/// Keep `old` as the spare, if it is not too large to hold on to.
+#[cfg(feature = "jit")]
+fn keep_spare(old: Vec<u64>) {
+    if old.capacity() <= SPARE_MAX_WORDS {
+        SPARE.with(|s| *s.borrow_mut() = old);
+    }
 }
