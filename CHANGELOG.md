@@ -1,3 +1,5 @@
+# v0.5.0 — unreleased
+
 # v0.4.1 — 2026-12-08
 
 ## **Breaking:** `min`/`max` follow IEEE 754-2019 for floats; int literals are not coerced (#530, #616)
