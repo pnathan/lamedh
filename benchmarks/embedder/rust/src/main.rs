@@ -338,6 +338,17 @@ fn main() {
                 );
             },
         );
+        let a3_6 = time(
+            "A3.6 JitFnHandle words (Value-free, #427)",
+            5_000_000,
+            || {
+                black_box(
+                    env.jit_call_handle_words(&jh, &[black_box(0.016_666f64).to_bits()])
+                        .unwrap(),
+                );
+            },
+        );
+        black_box(a3_6);
         let mut acc = 0.0f64;
         let a4 = time("A4 pure Rust fn", 50_000_000, || {
             acc = black_box(acc + 0.016_666);

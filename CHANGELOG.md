@@ -1,5 +1,19 @@
 # v0.5.0 — unreleased
 
+## Cheaper native-call membrane (#427)
+
+- A native call no longer clones the function's `Arc<NativeEdition>` (an
+  atomic increment and decrement per call); it pins the edition with a plain
+  counter, and a redefinition during an in-flight call parks the old code
+  until the call returns. `JitFnHandle` scalar calls drop from about 42 to
+  29 ns on the embedder bench (A3.5, cloud box).
+- New `Environment::jit_call_handle_words(&JitFnHandle, &[u64])`: a
+  `Value`-free call for all-scalar signatures. Arguments and result are raw
+  words (as `NativeFnHandle::call_words`). Integer overflow and division by
+  zero are reported as `Err`.
+- Raw native entry calls skip the `last_error` write when neither this call
+  nor the previous one errored (B2.5 about 8.6 to 7.1 ns).
+
 ## Host-vocabulary manifests for `--check`: `declare-host` (#426)
 
 - **`(declare-host NAME [ARITY])`** declares a native the embedding host
