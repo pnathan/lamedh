@@ -23,6 +23,56 @@
   after an error is already pending runs instead of being refused (its result
   is discarded with the rest when the error is raised).
 
+## Typed host intrinsics (#430)
+
+Host functions can now be registered **with a native signature** and called
+from typed (`defun*`/`defun-typed`) code without aborting compilation. Before,
+ANY host call in a typed body was "call to unknown function" and the whole
+function stayed interpreted.
+
+- `Environment::register_typed_host_fn(name, f)` takes an
+  `extern "C" fn(A…) -> R` over `i64`/`f64`/`bool` (≤ 6 parameters; the
+  signature is read off the pointer type, so there is no raw-pointer
+  registration to get wrong). `unsafe register_typed_host_fn_send` also marks
+  the function Send (thread-safe) for the parallel kernels of #437;
+  `Environment::typed_host_fn(name)` / `HostFn::is_send()` query it.
+- The elaborator treats the name as a known typed callee (`Core::HostCall`).
+  NATIVE code makes a **direct machine call**; the closure and Core
+  interpreter tiers call the same function through a word shim, so all three
+  executors agree. The name is also bound as an ordinary Lisp function for
+  untyped callers.
+- Host calls are **opaque effects**: arguments are evaluated left to right,
+  exactly once, and no pass reorders, duplicates or drops the call.
+  Scalar-only signatures cannot reach an array buffer, so the may-mutate
+  write-back analysis is unaffected.
+- `(signature 'host-fn)` reports the registered signature, which is how the
+  portable HM checker (`46-hm-check.lisp`) types calls to host intrinsics
+  instead of treating them as unknown.
+- `Environment::jit_host_calls(name)` lists the host intrinsics reachable from
+  a typed function; `typed_fn_is_send_safe(name)` is true when all are
+  Send-marked (the sealed-kernel query for #437).
+- Re-registering a name affects only typed functions elaborated afterwards.
+  No capability change: registration is host-side.
+
+## `ToLisp`/`FromLisp` conversion traits (#431)
+
+New `lamedh::convert` module: `ToLisp`/`FromLisp` for integers, `f64`/`f32`
+(`f32` widens), `bool`, `String`/`&str`, `Vec<T>`, `Option<T>`, tuples (≤ 6)
+and `()`; `args.parse::<(f64, f64, String)>("NAME")?` for host builtins, with
+errors naming the function, argument position, expected type and value; and
+`Environment::register_fn_typed(name, |(x, y): (f64, f64)| Ok(..))`. Purely
+additive.
+
+## Dependencies
+
+- `rustyline` 17.0.2 → 19.0.0 for the CLI REPL (supersedes #657).
+
+## Embedder benchmark: rung D
+
+`benchmarks/embedder` gains a host-accessor-per-iteration rung comparing an
+interpreted loop + untyped host builtin, a NATIVE loop + typed intrinsic, and
+Rust.
+
 # v0.4.1 — 2026-12-08
 
 ## **Breaking:** `min`/`max` follow IEEE 754-2019 for floats; int literals are not coerced (#530, #616)
