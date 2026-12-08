@@ -657,7 +657,7 @@ pub(super) fn apply_new_list_ops(
             };
             let mut current = args[1].clone();
             for _ in 0..n {
-                if let LispVal::Cons { car: _, cdr } = &current {
+                if let LispVal::Cons { car: _, cdr } = current {
                     current = cdr.as_ref().clone();
                 } else {
                     return Ok(LispVal::Nil);
@@ -938,10 +938,10 @@ pub(super) fn apply_function_ops(
             let form = &args[0];
             if let LispVal::Cons { car, cdr } = form
                 && let LispVal::Symbol(s) = &**car
-                && let Some(LispVal::Macro(ref m)) = env.get(&s.borrow().name)
+                && let Some(LispVal::Macro(m)) = env.get(&s.borrow().name)
             {
                 let macro_args = list_to_vec_ctx(cdr, "MACROEXPAND")?;
-                return expand_macro(m, &macro_args, env);
+                return expand_macro(&m, &macro_args, env);
             }
             // Not a macro call, return as-is
             Ok(form.clone())

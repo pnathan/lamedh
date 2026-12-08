@@ -12,6 +12,11 @@ node --no-turbo-fast-api-calls ../run-wasi.mjs \
 cargo build --release && ./target/release/wasm-bench 5  # native, same workloads
 ```
 
+This is a timing harness. The supported wasm embedding, its conformance runs
+and its stack contract live in `wasm/` (#663); this crate builds for
+`wasm32-wasip1` instead so the same `main` runs under node's WASI and natively
+with no JS glue.
+
 Each line is `name ms`, the best of N runs: `prelude` and `stdlib` time a fresh
 `with_prelude_fresh`/`with_stdlib_fresh`; the rest evaluate one form in a
 stdlib environment. A second argument runs one workload by name.
@@ -49,10 +54,27 @@ Milliseconds, median of 3 interleaved rounds of best-of-5.
 - wasm runs at about 0.5x native on call- and loop-heavy code and close to
   native on allocation-heavy code.
 
-Before the iterative list teardown (#662), the `list` workload trapped with
-`RangeError: Maximum call stack size exceeded` at 10,000 elements: freeing the
-list recursed once per cell on the engine's ~1 MiB stack.
+The `list` workload needs the iterative list teardown from #663: before it,
+freeing the 10,000-element list trapped with `RangeError: Maximum call stack
+size exceeded` under node. The numbers above were taken with an equivalent fix
+(the first version of #662), which
+measured neutral on every other workload.
+
+## Recommended release settings for a `wasm32` embedder
+
+These live in the embedder's own release profile, not in this crate:
+
+```toml
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+```
+
+then `wasm-opt -O3` (binaryen) on the module. Against a default release
+build that was 7 to 25% faster and 21% smaller under node. Prefer it over
+`opt-level = "s"`/`"z"` unless size matters more than a 15% / 70% slowdown.
 
 Stack under node 22 (`depth` mode, default 984 KB V8 stack): about 1,100
-typed and 2,600 untyped self-recursive calls. The defaults (400 typed calls,
-2,000 eval frames, several frames per untyped call) trip well before either.
+typed and 2,600 untyped self-recursive calls, before #663's lower `wasm32`
+defaults and shadow-stack guard.

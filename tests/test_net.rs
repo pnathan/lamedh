@@ -794,7 +794,7 @@ fn list_items(v: &LispVal) -> Vec<LispVal> {
     let mut out = Vec::new();
     let mut cur = v.clone();
     loop {
-        match &cur {
+        match cur {
             LispVal::Nil => break,
             LispVal::Cons { car, cdr } => {
                 out.push(car.as_ref().clone());

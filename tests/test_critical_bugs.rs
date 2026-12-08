@@ -62,13 +62,13 @@ fn test_index_boundary_cases() {
     // Valid indices
     let result = eval_str("(INDEX \"hello\" 0)");
     assert!(result.is_ok());
-    if let Ok(LispVal::String(s)) = &result {
+    if let Ok(LispVal::String(s)) = result {
         assert_eq!(s, "h");
     }
 
     let result = eval_str("(INDEX \"hello\" 4)");
     assert!(result.is_ok());
-    if let Ok(LispVal::String(s)) = &result {
+    if let Ok(LispVal::String(s)) = result {
         assert_eq!(s, "o");
     }
 
@@ -158,7 +158,7 @@ fn test_plus_overflow_sets_flag() {
         result.is_ok(),
         "Overflow should wrap and set flag, not panic"
     );
-    match &result.unwrap() {
+    match result.unwrap() {
         LispVal::Symbol(s) => assert_eq!(s.borrow().name, "T"),
         _ => panic!("Expected OVERFLOW flag to be set"),
     }
@@ -218,7 +218,7 @@ fn test_division_min_by_neg_one_sets_flag() {
         result.is_ok(),
         "i64::MIN / -1 should wrap and set flag, not panic"
     );
-    match &result.unwrap() {
+    match result.unwrap() {
         LispVal::Symbol(s) => assert_eq!(s.borrow().name, "T"),
         _ => panic!("Expected OVERFLOW flag to be set"),
     }
@@ -236,8 +236,8 @@ fn test_division_min_by_neg_one_wraps_with_flag() {
     let result = eval_str(input);
     assert!(result.is_ok(), "i64::MIN / -1 should succeed with wrapping");
     // The flag should be set (T in CAR) and result wrapped in CDR
-    if let Ok(LispVal::Cons { car, cdr: _ }) = &result {
-        match **car {
+    if let Ok(LispVal::Cons { car, cdr: _ }) = result {
+        match *car {
             LispVal::Symbol(ref s) => {
                 assert_eq!(s.borrow().name, "T", "OVERFLOW flag should be set")
             }
@@ -273,7 +273,7 @@ fn test_leftshift_64_sets_flag() {
         result.is_ok(),
         "Shift by 64 should wrap and set flag, not panic"
     );
-    match &result.unwrap() {
+    match result.unwrap() {
         LispVal::Symbol(s) => assert_eq!(s.borrow().name, "T"),
         _ => panic!("Expected OVERFLOW flag to be set"),
     }
@@ -293,7 +293,7 @@ fn test_leftshift_large_amount_sets_flag() {
         result.is_ok(),
         "Large shift should wrap and set flag, not panic"
     );
-    match &result.unwrap() {
+    match result.unwrap() {
         LispVal::Symbol(s) => assert_eq!(s.borrow().name, "T"),
         _ => panic!("Expected OVERFLOW flag to be set"),
     }
@@ -311,8 +311,8 @@ fn test_leftshift_large_amount_wraps_with_flag() {
     let result = eval_str(input);
     assert!(result.is_ok(), "Large shift should succeed with wrapping");
     // The flag should be set (T in CAR)
-    if let Ok(LispVal::Cons { car, cdr: _ }) = &result {
-        match **car {
+    if let Ok(LispVal::Cons { car, cdr: _ }) = result {
+        match *car {
             LispVal::Symbol(ref s) => {
                 assert_eq!(s.borrow().name, "T", "OVERFLOW flag should be set")
             }

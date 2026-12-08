@@ -1,30 +1,54 @@
 # v0.5.0 — unreleased
 
-## Freeing a long list no longer overflows the stack; a `wasm32` benchmark (#662)
+## Typed host intrinsics (#430)
 
-Freeing a list recursed once per cell, so the stack a list needed to die grew
-with its length. Under node, a `wasm32` build trapped with `RangeError: Maximum
-call stack size exceeded` freeing a list of 10,000 elements, which kills the
-instance; a native host on a small thread stack hit the same wall later.
-`LispVal` now has a `Drop` that unlinks the cons spine one cell at a time, so
-freeing a list of any length takes constant stack. A tail still shared with
-another list is left alone. Timing is unchanged natively and on `wasm32`
-(interleaved runs, within noise), and the stack depth either tier reaches under
-node is unchanged.
+Host functions can now be registered **with a native signature** and called
+from typed (`defun*`/`defun-typed`) code without aborting compilation. Before,
+ANY host call in a typed body was "call to unknown function" and the whole
+function stayed interpreted.
 
-- **Breaking (Rust embedders):** because `LispVal` implements `Drop`, a pattern
-  can no longer move a field out of a `LispVal` (error E0509). Match on a
-  reference (`match &v`, `if let LispVal::Cons { car, cdr } = &v`) or bind with
-  `ref`, and clone what you keep; to take a `String` out, bind `ref mut s` and
-  use `std::mem::take(s)`. Lisp programs are unaffected.
-- `benchmarks/wasm/` times startup and five workloads on `wasm32-wasip1` under
-  node and natively, and probes how much recursion the host stack holds. CI
-  now runs it once as wasm, so a stack trap fails the build instead of only a
-  compile check passing.
-- `docs/embedding.md` gives measured release settings for `wasm32`: LTO with
-  one codegen unit and `wasm-opt -O3` were 7 to 25% faster than a default
-  release build and 21% smaller; `opt-level` `s`/`z`, `simd128` and a
-  replacement allocator were slower or no better.
+- `Environment::register_typed_host_fn(name, f)` takes an
+  `extern "C" fn(A…) -> R` over `i64`/`f64`/`bool` (≤ 6 parameters; the
+  signature is read off the pointer type, so there is no raw-pointer
+  registration to get wrong). `unsafe register_typed_host_fn_send` also marks
+  the function Send (thread-safe) for the parallel kernels of #437;
+  `Environment::typed_host_fn(name)` / `HostFn::is_send()` query it.
+- The elaborator treats the name as a known typed callee (`Core::HostCall`).
+  NATIVE code makes a **direct machine call**; the closure and Core
+  interpreter tiers call the same function through a word shim, so all three
+  executors agree. The name is also bound as an ordinary Lisp function for
+  untyped callers.
+- Host calls are **opaque effects**: arguments are evaluated left to right,
+  exactly once, and no pass reorders, duplicates or drops the call.
+  Scalar-only signatures cannot reach an array buffer, so the may-mutate
+  write-back analysis is unaffected.
+- `(signature 'host-fn)` reports the registered signature, which is how the
+  portable HM checker (`46-hm-check.lisp`) types calls to host intrinsics
+  instead of treating them as unknown.
+- `Environment::jit_host_calls(name)` lists the host intrinsics reachable from
+  a typed function; `typed_fn_is_send_safe(name)` is true when all are
+  Send-marked (the sealed-kernel query for #437).
+- Re-registering a name affects only typed functions elaborated afterwards.
+  No capability change: registration is host-side.
+
+## `ToLisp`/`FromLisp` conversion traits (#431)
+
+New `lamedh::convert` module: `ToLisp`/`FromLisp` for integers, `f64`/`f32`
+(`f32` widens), `bool`, `String`/`&str`, `Vec<T>`, `Option<T>`, tuples (≤ 6)
+and `()`; `args.parse::<(f64, f64, String)>("NAME")?` for host builtins, with
+errors naming the function, argument position, expected type and value; and
+`Environment::register_fn_typed(name, |(x, y): (f64, f64)| Ok(..))`. Purely
+additive.
+
+## Dependencies
+
+- `rustyline` 17.0.2 → 19.0.0 for the CLI REPL (supersedes #657).
+
+## Embedder benchmark: rung D
+
+`benchmarks/embedder` gains a host-accessor-per-iteration rung comparing an
+interpreted loop + untyped host builtin, a NATIVE loop + typed intrinsic, and
+Rust.
 
 # v0.4.1 — 2026-12-08
 

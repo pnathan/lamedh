@@ -32,7 +32,7 @@ fn test_float_equal_distinguishes_negative_zero() {
         "Failed to evaluate FLOAT-EQUAL with same values: {:?}",
         result
     );
-    match &result.unwrap() {
+    match result.unwrap() {
         LispVal::Symbol(s) => assert_eq!(s.borrow().name, "T"),
         _ => panic!("Expected T"),
     }
@@ -42,7 +42,7 @@ fn test_float_equal_distinguishes_negative_zero() {
 fn test_float_less_than() {
     let result = eval_str("(FLOAT-LESSP 1.5 2.5)");
     assert!(result.is_ok(), "Failed: {:?}", result);
-    match &result.unwrap() {
+    match result.unwrap() {
         LispVal::Symbol(s) => assert_eq!(s.borrow().name, "T"),
         _ => panic!("Expected T"),
     }
@@ -56,7 +56,7 @@ fn test_float_less_than() {
 fn test_float_greater_than() {
     let result = eval_str("(FLOAT-GREATERP 2.5 1.5)");
     assert!(result.is_ok(), "Failed: {:?}", result);
-    match &result.unwrap() {
+    match result.unwrap() {
         LispVal::Symbol(s) => assert_eq!(s.borrow().name, "T"),
         _ => panic!("Expected T"),
     }
@@ -71,7 +71,7 @@ fn test_float_comparison_with_integers() {
     // Float comparisons should accept integers too
     let result = eval_str("(FLOAT-LESSP 1 2.5)");
     assert!(result.is_ok(), "Failed: {:?}", result);
-    match &result.unwrap() {
+    match result.unwrap() {
         LispVal::Symbol(s) => assert_eq!(s.borrow().name, "T"),
         _ => panic!("Expected T"),
     }

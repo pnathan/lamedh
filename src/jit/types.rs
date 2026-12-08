@@ -766,6 +766,12 @@ pub enum Core {
     /// tree interpreter, the closure edition, and (via the `jit_boxed_op`
     /// trampoline) native code agree bit-for-bit.
     BoxedOp(BoxedOp, Vec<Core>),
+    /// A typed host intrinsic call (issue #430): operands evaluated left to
+    /// right, exactly once, then the host function is called with the raw
+    /// words. An opaque effect — no pass may reorder, duplicate or drop it
+    /// (see `host.rs`). The node pins its [`HostFn`], so it has no registry
+    /// id and survives re-registration of the name unchanged.
+    HostCall(Rc<super::host::HostFn>, Vec<Core>),
 }
 
 /// Boxed-handle intrinsics (issue #476): the only operations allowed to look
@@ -1111,6 +1117,9 @@ pub fn core_may_mutate_slot(core: &Core, slot: usize) -> bool {
                 || core_may_mutate_slot(v, slot)
         }
         Core::BoxedOp(_, args) => args.iter().any(|a| core_may_mutate_slot(a, slot)),
+        // Scalar-only host fns cannot write through an array pointer; only
+        // their operand expressions can mutate.
+        Core::HostCall(_, args) => args.iter().any(|a| core_may_mutate_slot(a, slot)),
     }
 }
 
@@ -1174,7 +1183,7 @@ pub fn core_references_slot(core: &Core, slot: usize) -> bool {
                 || core_references_slot(i, slot)
                 || core_references_slot(v, slot)
         }
-        Core::BoxedOp(_, args) | Core::ArrayOp(_, _, args) => {
+        Core::BoxedOp(_, args) | Core::HostCall(_, args) | Core::ArrayOp(_, _, args) => {
             args.iter().any(|a| core_references_slot(a, slot))
         }
     }
@@ -1284,7 +1293,9 @@ pub fn allocation_escapes(core: &Core, slot: usize) -> bool {
         // buffer, so the `!is_var_slot` stack-alloc exemption other array/
         // struct ops get never applies here — any reference conservatively
         // counts as escaping, same philosophy as `Core::Call`'s args.
-        Core::BoxedOp(_, args) => args.iter().any(|a| allocation_escapes(a, slot)),
+        Core::BoxedOp(_, args) | Core::HostCall(_, args) => {
+            args.iter().any(|a| allocation_escapes(a, slot))
+        }
     }
 }
 
@@ -1560,6 +1571,12 @@ fn inline_xform(
         ),
         Core::BoxedOp(op, args) => Core::BoxedOp(
             *op,
+            args.iter()
+                .map(|a| inline_xform(a, shift, registry, allow_inline, next))
+                .collect(),
+        ),
+        Core::HostCall(h, args) => Core::HostCall(
+            h.clone(),
             args.iter()
                 .map(|a| inline_xform(a, shift, registry, allow_inline, next))
                 .collect(),
@@ -1867,6 +1884,65 @@ pub(super) fn stride_walk(core: &Core, sc: &StrideCtx, discard: bool) -> Result<
                 out.push(stride_walk(a, sc, false)?);
             }
             Ok(Core::BoxedOp(*op, out))
+        }
+        Core::HostCall(h, args) => {
+            let mut out = Vec::with_capacity(args.len());
+            for a in args {
+                out.push(stride_walk(a, sc, false)?);
+            }
+            Ok(Core::HostCall(h.clone(), out))
+        }
+    }
+}
+
+/// The direct sub-expressions of `core`, in evaluation order. Exhaustive on
+/// purpose: a new [`Core`] variant must say where its children are, so
+/// whole-tree queries (e.g. host-call collection, #430) cannot silently miss it.
+pub(super) fn core_children(core: &Core) -> Vec<&Core> {
+    match core {
+        Core::LitI(_) | Core::LitF(_) | Core::Var(_) => vec![],
+        Core::Not(a)
+        | Core::ToChar(a)
+        | Core::FUnary(_, a)
+        | Core::IntToFloat(a)
+        | Core::ArrayNew(a)
+        | Core::ArrayLen(a)
+        | Core::FieldGet(a, _)
+        | Core::ArraySum(_, a)
+        | Core::Assign(_, a)
+        | Core::ArrayNewStride(a, _) => vec![a],
+        Core::Bin(_, _, a, b)
+        | Core::FBinary(_, a, b)
+        | Core::Cmp(_, _, a, b)
+        | Core::And(a, b)
+        | Core::Or(a, b)
+        | Core::Let(_, a, b)
+        | Core::ArrayGet(a, b)
+        | Core::FieldSet(a, _, b)
+        | Core::ArrayDot(_, a, b)
+        | Core::While(a, b)
+        | Core::InlineFieldGet(a, b, _, _) => vec![a, b],
+        Core::If(a, b, c)
+        | Core::ArraySet(a, b, c)
+        | Core::ArrayMap2(_, _, a, b, c)
+        | Core::InlineFieldSet(a, b, _, _, c) => vec![a, b, c],
+        Core::Call(_, xs)
+        | Core::StructNew(xs)
+        | Core::Seq(xs)
+        | Core::BoxedOp(_, xs)
+        | Core::HostCall(_, xs)
+        | Core::ArrayOp(_, _, xs) => xs.iter().collect(),
+        Core::For {
+            start,
+            end,
+            step,
+            body,
+            ..
+        } => vec![start, end, step, body],
+        Core::ArraySetStride(a, i, _, fields) => {
+            let mut v: Vec<&Core> = vec![a, i];
+            v.extend(fields.iter());
+            v
         }
     }
 }

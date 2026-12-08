@@ -490,6 +490,10 @@ pub struct Jit {
     /// when a callee is otherwise unknown; never by codegen, so nothing here
     /// can reach the native tier.
     pub(super) declared: HashMap<String, infer::Scheme>,
+    /// Typed host intrinsics (#430), by uppercased name: host functions
+    /// registered with a native signature, elaborated as [`Core::HostCall`].
+    /// Plain data (an address + signature + word shim), so it forks freely.
+    pub(super) hosts: HashMap<String, Rc<super::host::HostFn>>,
 }
 
 impl Jit {
@@ -555,7 +559,60 @@ impl Jit {
             generics: self.generics.clone(),
             variants: self.variants.clone(),
             declared: self.declared.clone(),
+            hosts: self.hosts.clone(),
         })
+    }
+
+    /// Register a typed host intrinsic (#430) under `name`, replacing any
+    /// earlier registration of that name (already-elaborated callers keep the
+    /// function they pinned). See `host.rs` for the contract.
+    pub fn register_host_fn(&mut self, host: super::host::HostFn) -> Rc<super::host::HostFn> {
+        let h = Rc::new(host);
+        self.hosts.insert(h.name().to_string(), h.clone());
+        h
+    }
+
+    /// Every typed host intrinsic reachable from typed function `name`
+    /// through its static call graph (the function's own body plus all typed
+    /// callees, transitively), deduplicated by name and sorted. Host calls are
+    /// opaque effects, so a parallel runner (#437) must treat a kernel as
+    /// sealed only if every entry here is [`HostFn::is_send`].
+    pub fn host_calls(&self, name: &str) -> Result<Vec<Rc<super::host::HostFn>>, String> {
+        let root = *self
+            .by_name
+            .get(&name.to_uppercase())
+            .ok_or_else(|| format!("unknown function `{name}`"))?;
+        let mut seen = HashSet::new();
+        let mut found: HashMap<String, Rc<super::host::HostFn>> = HashMap::new();
+        let mut stack = vec![root];
+        while let Some(id) = stack.pop() {
+            if !seen.insert(id) {
+                continue;
+            }
+            let core = self.funcs[id].core.borrow();
+            let Some(core) = core.as_ref() else { continue };
+            let mut work = vec![core];
+            while let Some(c) = work.pop() {
+                match c {
+                    Core::Call(callee, _) => stack.push(*callee),
+                    Core::HostCall(h, _) => {
+                        found
+                            .entry(h.name().to_string())
+                            .or_insert_with(|| h.clone());
+                    }
+                    _ => {}
+                }
+                work.extend(super::types::core_children(c));
+            }
+        }
+        let mut out: Vec<_> = found.into_values().collect();
+        out.sort_by(|a, b| a.name().cmp(b.name()));
+        Ok(out)
+    }
+
+    /// The typed host intrinsic registered as `name`, if any.
+    pub fn host_fn(&self, name: &str) -> Option<Rc<super::host::HostFn>> {
+        self.hosts.get(&name.to_uppercase()).cloned()
     }
 
     /// Register a **declared** scheme for `name` from its surface form, e.g.
@@ -1173,6 +1230,7 @@ impl Jit {
                 declared: &self.declared,
                 funcs: &self.funcs,
                 by_name: &self.by_name,
+                hosts: &self.hosts,
                 structs: &self.structs,
                 generics: &self.generics,
                 protocols: &self.protocol_instances,
@@ -1345,6 +1403,7 @@ impl Jit {
                 declared: &self.declared,
                 funcs: &self.funcs,
                 by_name: &self.by_name,
+                hosts: &self.hosts,
                 structs: &self.structs,
                 generics: &self.generics,
                 protocols: &self.protocol_instances,
@@ -1438,6 +1497,7 @@ impl Jit {
                 declared: &self.declared,
                 funcs: &self.funcs,
                 by_name: &self.by_name,
+                hosts: &self.hosts,
                 structs: &self.structs,
                 generics: &self.generics,
                 protocols: &self.protocol_instances,
@@ -1538,6 +1598,7 @@ impl Jit {
                 declared: &self.declared,
                 funcs: &self.funcs,
                 by_name: &self.by_name,
+                hosts: &self.hosts,
                 structs: &self.structs,
                 generics: &self.generics,
                 protocols: &self.protocol_instances,
@@ -1657,6 +1718,7 @@ impl Jit {
                 declared: &self.declared,
                 funcs: &self.funcs,
                 by_name: &self.by_name,
+                hosts: &self.hosts,
                 structs: &self.structs,
                 generics: &self.generics,
                 protocols: &self.protocol_instances,
@@ -1748,6 +1810,7 @@ impl Jit {
             declared: &self.declared,
             funcs: &self.funcs,
             by_name: &self.by_name,
+            hosts: &self.hosts,
             structs: &self.structs,
             generics: &self.generics,
             protocols: &self.protocol_instances,
@@ -2595,6 +2658,19 @@ impl Jit {
                     argregs.join(", ")
                 ));
             }
+            Core::HostCall(h, args) => {
+                let mut argregs = Vec::with_capacity(args.len());
+                for a in args {
+                    let t = fresh(reg);
+                    self.dis_emit(a, &t, out, reg, lab);
+                    argregs.push(t);
+                }
+                out.push(format!(
+                    "    {dst} = host {}({})   ; issue #430 typed host intrinsic",
+                    h.name(),
+                    argregs.join(", ")
+                ));
+            }
         }
     }
 }
@@ -2734,7 +2810,7 @@ fn inline_call_ids(core: &Core, out: &mut HashSet<usize>) {
                 inline_call_ids(f, out);
             }
         }
-        Core::BoxedOp(_, args) | Core::ArrayOp(_, _, args) => {
+        Core::BoxedOp(_, args) | Core::HostCall(_, args) | Core::ArrayOp(_, _, args) => {
             for a in args {
                 inline_call_ids(a, out);
             }
@@ -2788,7 +2864,7 @@ fn parse_scheme_form(
         [LispVal::Symbol(s), vars_form, body] if s.borrow().name == "FORALL" => {
             let mut names = Vec::new();
             for v in list_to_vec(vars_form) {
-                match &v {
+                match v {
                     LispVal::Symbol(sym) => names.push(sym.borrow().name.clone()),
                     other => {
                         return Err(format!("declare-type!: bad type variable {other:?}"));

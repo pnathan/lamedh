@@ -649,7 +649,7 @@ pub(super) fn make_auto_typed_native(name: String, fallback: LispVal) -> LispVal
 /// any reason it cannot be typed (variadic, untyped body, ambiguous types) just
 /// leaves the dynamic definition in place.
 pub(super) fn optimize_function(name: &str, env: &Shared<Environment>) -> String {
-    let Some(LispVal::Lambda(ref lam)) = env.get(name) else {
+    let Some(LispVal::Lambda(lam)) = env.get(name) else {
         // One-door defun may already have compiled the name: report the
         // live typed signature instead of a useless "not a lambda".
         if let Some((params, ret)) = env.jit_named_signature(name) {
@@ -708,7 +708,7 @@ pub(super) fn optimize_function(name: &str, env: &Shared<Environment>) -> String
                 .insert("source-form".to_string(), source_form);
             env.global_set(
                 name,
-                make_auto_typed_native(name.to_string(), LispVal::Lambda(lam.clone())),
+                make_auto_typed_native(name.to_string(), LispVal::Lambda(lam)),
             );
             format!("{name} : {scheme}  [native]")
         }
@@ -725,7 +725,7 @@ pub(super) fn lambda_params_body(
     name: &str,
     env: &Shared<Environment>,
 ) -> Option<(Vec<String>, Vec<LispVal>)> {
-    let LispVal::Lambda(ref lam) = env.get(name)? else {
+    let LispVal::Lambda(lam) = env.get(name)? else {
         return None;
     };
     if lam.rest_param.is_some() {
@@ -1121,7 +1121,20 @@ pub(super) fn signature_form(name: &str, env: &Shared<Environment>) -> LispVal {
     if live_is_plain_lambda {
         return LispVal::Nil;
     }
-    match env.jit_named_signature(name) {
+    // A typed host intrinsic (#430) reports its registered signature, which
+    // is also how the portable HM checker (`hm-host-arrow`) learns host names.
+    let sig = env.jit_named_signature(name).or_else(|| {
+        env.typed_host_fn(name).map(|h| {
+            (
+                h.params()
+                    .iter()
+                    .map(|t| (String::new(), t.clone()))
+                    .collect(),
+                h.ret().clone(),
+            )
+        })
+    });
+    match sig {
         Some((params, ret)) => {
             let args = params
                 .iter()

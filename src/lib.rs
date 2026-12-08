@@ -233,6 +233,7 @@
 //! last resort (see [`environment::Environment::add_module_search_path`]).
 
 pub mod check;
+pub mod convert;
 pub mod environment;
 pub mod evaluator;
 // Named `formatter`, not `fmt`, to avoid colliding with the bare `fmt`
@@ -3141,9 +3142,9 @@ impl TryFrom<LispVal> for bool {
 
 impl TryFrom<LispVal> for String {
     type Error = LispError;
-    fn try_from(mut val: LispVal) -> Result<Self, Self::Error> {
+    fn try_from(val: LispVal) -> Result<Self, Self::Error> {
         match val {
-            LispVal::String(ref mut s) => Ok(std::mem::take(s)),
+            LispVal::String(s) => Ok(s),
             other => Err(LispError::Generic(format!(
                 "expected string, got {}",
                 err_val_display(&other)
@@ -3717,7 +3718,7 @@ pub fn loaded_modules(env: &Shared<Environment>) -> Vec<String> {
             .as_list_vec()
             .unwrap_or_default()
             .into_iter()
-            .filter_map(|v| match &v {
+            .filter_map(|v| match v {
                 LispVal::Symbol(s) => Some(s.borrow().name.clone()),
                 _ => None,
             })
@@ -4115,56 +4116,4 @@ pub fn repl_loop<R: BufRead, W: Write>(
         out_stream.flush()?;
     }
     Ok(())
-}
-
-// ── Iterative list teardown ────────────────────────────────────────────────
-//
-// The derived drop glue for a cons chain recurses once per cell along the
-// `cdr`, so freeing a long list needs stack proportional to its length. On the
-// 512 MiB `with_large_stack` thread that never shows, but a `wasm32` host runs
-// on the engine's ~1 MiB stack, where freeing a list of about 20,000 elements
-// trapped and killed the instance, and a native host on an 8 MiB main thread
-// hit the same wall a few hundred thousand cells later.
-//
-// This `Drop` unlinks the spine one cell at a time instead: while the next
-// cell is uniquely owned it is detached and freed with an empty `cdr`, so the
-// recursion depth no longer grows with the list. A cell still shared by
-// another list stops the walk (dropping our reference only decrements its
-// count). `car` subtrees still drop recursively; deep `car` nesting is not a
-// shape real programs build at the lengths that matter here.
-impl Drop for LispVal {
-    #[inline]
-    fn drop(&mut self) {
-        if let LispVal::Cons { cdr, .. } = self
-            && matches!(**cdr, LispVal::Cons { .. })
-        {
-            drop_cons_spine(cdr);
-        }
-    }
-}
-
-thread_local! {
-    /// A shared `NIL` used as the placeholder `cdr` while a spine is unlinked,
-    /// so the teardown allocates nothing.
-    static SPINE_NIL: Shared<LispVal> = Shared::new(LispVal::Nil);
-}
-
-#[inline(never)]
-fn drop_cons_spine(cdr: &mut Shared<LispVal>) {
-    // `try_with`: a list can still be dropped by another thread-local's
-    // destructor after this one is gone.
-    let nil = SPINE_NIL
-        .try_with(Shared::clone)
-        .unwrap_or_else(|_| Shared::new(LispVal::Nil));
-    let mut next = std::mem::replace(cdr, nil.clone());
-    // `get_mut` succeeds only for the last reference, so a shared tail is left
-    // to its other owners; dropping `next` then just decrements its count.
-    while let Some(LispVal::Cons { cdr, .. }) = Shared::get_mut(&mut next) {
-        if !matches!(**cdr, LispVal::Cons { .. }) {
-            break;
-        }
-        let after = std::mem::replace(cdr, nil.clone());
-        // Frees the detached cell: its `car` and its now-`NIL` `cdr`.
-        next = after;
-    }
 }
