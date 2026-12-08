@@ -1519,6 +1519,13 @@ fn eval_core_nontail(core: &Core, env: &mut [u64], ctx: &Ctx) -> u64 {
             }
             0
         }
+        Core::HostCall(h, args) => {
+            let vals: Vec<u64> = args
+                .iter()
+                .map(|a| eval_core_nontail(a, env, ctx))
+                .collect();
+            h.call_words(&vals)
+        }
         Core::BoxedOp(op, args) => {
             let vals: Vec<u64> = args
                 .iter()
@@ -1845,6 +1852,13 @@ pub(super) fn eval_core_traced(
             }
             step!("for", 0, *slot, NO_CALLEE)
         }
+        Core::HostCall(h, args) => {
+            let vals: Vec<u64> = args
+                .iter()
+                .map(|a| eval_core_traced(a, env, ctx, depth + 1, log))
+                .collect();
+            step!("hostcall", h.call_words(&vals), NO_SLOT, NO_CALLEE)
+        }
         Core::BoxedOp(op, args) => {
             let vals: Vec<u64> = args
                 .iter()
@@ -1912,7 +1926,7 @@ pub fn core_node_count(core: &Core) -> usize {
                 + core_node_count(i)
                 + fields.iter().map(core_node_count).sum::<usize>()
         }
-        Core::BoxedOp(_, args) | Core::ArrayOp(_, _, args) => {
+        Core::BoxedOp(_, args) | Core::HostCall(_, args) | Core::ArrayOp(_, _, args) => {
             args.iter().map(core_node_count).sum()
         }
     }
@@ -2051,7 +2065,7 @@ pub fn verify_core(core: &Core, n_slots: usize, n_funcs: usize) -> Result<(), St
             }
             Ok(())
         }
-        Core::BoxedOp(_, args) | Core::ArrayOp(_, _, args) => {
+        Core::BoxedOp(_, args) | Core::HostCall(_, args) | Core::ArrayOp(_, _, args) => {
             for a in args {
                 verify_core(a, n_slots, n_funcs)?;
             }
@@ -2362,6 +2376,14 @@ pub fn compile(core: &Core) -> Compiled {
                     }
                 }
                 0
+            })
+        }
+        Core::HostCall(h, args) => {
+            let h = h.clone();
+            let cargs: Vec<Compiled> = args.iter().map(compile).collect();
+            Rc::new(move |e, c| {
+                let vals: Vec<u64> = cargs.iter().map(|ca| ca(e, c)).collect();
+                h.call_words(&vals)
             })
         }
         Core::BoxedOp(op, args) => {

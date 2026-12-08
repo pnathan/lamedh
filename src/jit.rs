@@ -55,12 +55,15 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 #[cfg(feature = "jit")]
+mod bounds;
+#[cfg(feature = "jit")]
 mod native;
 
 #[cfg(feature = "jit")]
 pub mod entry;
 
 mod elaboration;
+mod host;
 mod infer;
 mod parse;
 mod registry;
@@ -74,6 +77,7 @@ use self::parse::*;
 use self::runtime::*;
 use self::types::*;
 
+pub use self::host::{HostFn, HostFnPtr, HostScalar, MAX_HOST_ARITY};
 pub use self::registry::{Jit, TypedFn};
 pub use self::runtime::{
     DEFAULT_TYPED_CALL_DEPTH_LIMIT, FUEL_EXHAUSTED, TraceStep, core_node_count,

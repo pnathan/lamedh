@@ -2256,6 +2256,110 @@ impl Environment {
         self.set(name.to_uppercase(), LispVal::Native(Shared::new(f)));
     }
 
+    /// Register a **typed host intrinsic** (issue #430): a host `extern "C"`
+    /// function with a native scalar signature (`i64`/`f64`/`bool` parameters
+    /// and result) that typed (`defun*`/`defun-typed`) code can call without
+    /// leaving native code. Without this, any host call in a typed body makes
+    /// the whole function fall back to the interpreter.
+    ///
+    /// ```
+    /// use lamedh::environment::Environment;
+    /// extern "C" fn actor_x(id: i64) -> f64 { id as f64 * 0.5 }
+    /// let env = Environment::with_stdlib();
+    /// env.register_typed_host_fn("ACTOR-X", actor_x as extern "C" fn(i64) -> f64);
+    /// ```
+    ///
+    /// The signature is read from the function-pointer type, so it cannot
+    /// disagree with the function. The name also becomes an ordinary Lisp
+    /// function (arguments/results converted at the boundary), so untyped
+    /// code can call it too. Typed callers call it directly in native code;
+    /// the closure and Core-interpreter tiers call the same function through
+    /// a shim, so all three agree.
+    ///
+    /// Host functions are opaque effects: the typed layer never reorders,
+    /// duplicates, or drops a call. Registration is host-side and needs no
+    /// capability. A function registered this way is **not** Send-marked
+    /// (see [`Environment::register_typed_host_fn_send`]). Re-registering a
+    /// name affects only typed functions elaborated afterwards.
+    pub fn register_typed_host_fn<F>(&self, name: &str, f: F)
+    where
+        F: crate::jit::HostFnPtr + Send + Sync,
+    {
+        self.register_typed_host_fn_inner(name, f, false);
+    }
+
+    /// Like [`Environment::register_typed_host_fn`], additionally marking the
+    /// function **Send**: the host guarantees it may be called concurrently
+    /// from many threads (it touches no unsynchronized host state). Parallel
+    /// kernel runners (#437) only seal kernels whose host calls are all
+    /// Send-marked.
+    ///
+    /// # Safety
+    /// The function must be sound to call from several threads at once.
+    pub unsafe fn register_typed_host_fn_send<F>(&self, name: &str, f: F)
+    where
+        F: crate::jit::HostFnPtr + Send + Sync,
+    {
+        self.register_typed_host_fn_inner(name, f, true);
+    }
+
+    fn register_typed_host_fn_inner<F>(&self, name: &str, f: F, send: bool)
+    where
+        F: crate::jit::HostFnPtr + Send + Sync,
+    {
+        let host = crate::jit::HostFn::new(name, f, send);
+        let upper = host.name().to_string();
+        let arity = host.params().len();
+        let tys = host.params().to_vec();
+        self.shared.jit.borrow_mut().register_host_fn(host);
+        // The untyped-Lisp face of the same function.
+        let display = upper.clone();
+        self.register_fn(&upper, move |args, _env| {
+            if args.len() != arity {
+                return Err(LispError::Generic(format!(
+                    "{display}: expected {arity} argument(s), got {}",
+                    args.len()
+                )));
+            }
+            f.call_lisp(args).map_err(|i| {
+                let of = if arity > 1 {
+                    format!(" (of {arity})")
+                } else {
+                    String::new()
+                };
+                LispError::Generic(format!(
+                    "{display}: argument {}{of} expects {}, got {}",
+                    i + 1,
+                    crate::jit::ty_name(&tys[i]),
+                    crate::printer::print(&args[i])
+                ))
+            })
+        });
+    }
+
+    /// The typed host intrinsics reachable from typed function `name` through
+    /// its static call graph (#430). Empty means the function is free of host
+    /// effects; for #437, a kernel is sealable only if all are Send-marked
+    /// (see [`Environment::typed_fn_is_send_safe`]).
+    pub fn jit_host_calls(
+        &self,
+        name: &str,
+    ) -> Result<Vec<std::rc::Rc<crate::jit::HostFn>>, String> {
+        self.shared.jit.borrow().host_calls(name)
+    }
+
+    /// `Ok(true)` when every host intrinsic reachable from typed function
+    /// `name` is Send-marked (vacuously true with none). `Err` if `name` is
+    /// not a typed function.
+    pub fn typed_fn_is_send_safe(&self, name: &str) -> Result<bool, String> {
+        Ok(self.jit_host_calls(name)?.iter().all(|h| h.is_send()))
+    }
+
+    /// The typed host intrinsic registered under `name` (#430), if any.
+    pub fn typed_host_fn(&self, name: &str) -> Option<std::rc::Rc<crate::jit::HostFn>> {
+        self.shared.jit.borrow().host_fn(name)
+    }
+
     /// Type-check and compile a `(defun-typed ...)` form into the shared typed
     /// registry. Returns the function's (uppercased) name on success.
     pub fn jit_define(&self, form: &LispVal) -> Result<String, String> {

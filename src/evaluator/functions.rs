@@ -1121,7 +1121,20 @@ pub(super) fn signature_form(name: &str, env: &Shared<Environment>) -> LispVal {
     if live_is_plain_lambda {
         return LispVal::Nil;
     }
-    match env.jit_named_signature(name) {
+    // A typed host intrinsic (#430) reports its registered signature, which
+    // is also how the portable HM checker (`hm-host-arrow`) learns host names.
+    let sig = env.jit_named_signature(name).or_else(|| {
+        env.typed_host_fn(name).map(|h| {
+            (
+                h.params()
+                    .iter()
+                    .map(|t| (String::new(), t.clone()))
+                    .collect(),
+                h.ret().clone(),
+            )
+        })
+    });
+    match sig {
         Some((params, ret)) => {
             let args = params
                 .iter()

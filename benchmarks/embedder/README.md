@@ -15,6 +15,11 @@ cargo build --release
 
 ## Numbers (i7-9750H, 2026-07-17, post #429 + #434 + #435)
 
+**Update (#436, 2026-12-08, 4-vCPU cloud VM, best of 30):** bounds-check
+hoisting and float locals in FP registers bring C1 dot from 2.42 to 0.71
+ns/elem (3.5x → 1.0x Rust), the new C1f fill rung from 2.40 to 1.22 ns/elem
+(2.2x → 1.1x), and B3 whole-loop SDF from 1.9x to about 1.0x Rust.
+
 History on the A3 rung (typed membrane call): 215ns at 0.4.0 → **92ns** by
 name and **41.5ns** via `JitFnHandle` (pinned id + defs-generation check,
 allocation-free scalar path) — both under the 100ns target, redefinition
@@ -24,6 +29,17 @@ History on the B3 rung (whole-loop native SDF vs Rust): 3.3x at baseline →
 2.8x with the Cranelift optimizer on (#434) → 2.2x with SSA locals (#435) →
 **2.0x** with cold-branch overflow-flag stores. Table below reflects the
 original baseline run; the ratios in the history are the current truth.
+
+### D. Host accessor per iteration (#430, 2026-12-08, container x86-64)
+
+| rung | mechanism | ns/iter | vs Rust |
+|---|---|---|---|
+| D1 | interpreted loop + untyped host builtin (the only option before #430) | 740 | 285x |
+| D2 | whole-loop NATIVE `defun*` + typed host intrinsic | 3.8 | 1.5x |
+| D3 | pure Rust loop | 2.6 | 1x |
+
+A host call in a typed body used to abort compilation; with a registered
+typed intrinsic the loop stays NATIVE and the call is a direct machine call.
 
 ### A. Call overhead — trivial tick fn, the game-loop pattern
 
@@ -75,6 +91,16 @@ History on the B2.5 rung: introduced with #424 at 10.9 ns/eval — the raw
 per-call `Ctx` build + the indirect call the whole-loop edition amortizes
 away; the gap to B4 (pure Rust, 2.8 ns on that run) is that plus Cranelift's
 own codegen vs LTO'd Rust.
+
+History on the B3.5 rung (added with #438): the whole loop native, but the
+kernel is a two-sphere SDF leaf too big for the Core inliner, so every sample
+is a real native→native call; B4.5 is its pure-Rust twin. #438 drops the
+depth guard and pending-tail resolve around calls to leaf callees. Measured
+2026-12-08 in a shared cloud container, 5 interleaved runs per binary,
+medians: **10.3 → 9.6 ns/eval** (B4.5: 2.5). The remaining ~7 ns over Rust
+is the call itself — stack argument buffer, entry-cell load, `call_indirect`
+— not the guards. B2 did not move (112–126 ns both before and after): the
+per-sample cost there is the membrane, not the guards.
 
 ### C. Dot product, 100k f64 typed arrays (zero-copy membrane)
 
