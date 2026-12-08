@@ -79,6 +79,20 @@ fn write_val(out: &mut String, val: &LispVal) {
                 out.push_str(".0");
             }
         }
+        // `float32` (issue #425): the shortest digits that round-trip
+        // through `f32`, then the Common Lisp single-float exponent marker
+        // `f0`, so `(float32 1.5)` prints `1.5f0` and reads back as the same
+        // `float32`. Non-finite values print like their float64 forms.
+        LispVal::Float32(f) => {
+            let s = f.to_string();
+            out.push_str(&s);
+            if f.is_finite() {
+                if !s.contains('.') {
+                    out.push_str(".0");
+                }
+                out.push_str("f0");
+            }
+        }
         LispVal::String(s) => {
             out.reserve(s.len() + 2);
             out.push('"');

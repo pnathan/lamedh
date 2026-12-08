@@ -31,6 +31,7 @@ pub(super) fn reduce_note(k: NumKind) -> &'static str {
     match k {
         NumKind::I => "wrapping",
         NumKind::F => "float, unspecified order",
+        NumKind::F32 => "float32, unspecified order",
     }
 }
 
@@ -142,6 +143,13 @@ pub(super) fn lispval_to_value(lv: &LispVal, ty: &Ty) -> Result<Value, String> {
             LispVal::Number(n) => Ok(Value::Float(*n as f64)),
             other => Err(format!("expected float64, got {other:?}")),
         },
+        // A float32 parameter takes only a float32 (issue #425): an integer
+        // or float64 argument would need a rounding the caller did not ask
+        // for. (A float64 parameter likewise never silently takes a float32.)
+        Ty::Float32 => match lv {
+            LispVal::Float32(f) => Ok(Value::Float32(*f)),
+            other => Err(format!("expected float32, got {other:?}")),
+        },
         Ty::Bool => Ok(Value::Bool(!matches!(lv, LispVal::Nil))),
         Ty::Char => match lv {
             LispVal::Char(b) => Ok(Value::Char(*b)),
@@ -208,6 +216,7 @@ pub(super) fn value_to_lispval(v: &Value, ty: &Ty) -> LispVal {
     match v {
         Value::Int(n) => LispVal::Number(*n),
         Value::Float(f) => LispVal::Float(*f),
+        Value::Float32(f) => LispVal::Float32(*f),
         Value::Bool(b) => LispVal::Number(*b as i64),
         Value::Char(b) => LispVal::Char(*b),
         // `Value::from_word`'s `Ty::Boxed` arm already resolved the handle

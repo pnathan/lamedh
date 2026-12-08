@@ -44,6 +44,9 @@ pub enum NativeTy {
     Int64,
     /// An IEEE-754 double, carried bit-cast into a word (`f64::to_bits`).
     Float64,
+    /// An IEEE-754 single (issue #425), its bits in the low half of the
+    /// word (`f32::to_bits() as u64`), upper half zero.
+    Float32,
     /// A boolean, carried as `0`/`1`.
     Bool,
 }
@@ -55,6 +58,7 @@ impl NativeTy {
         match ty {
             Ty::Int64 => Some(NativeTy::Int64),
             Ty::Float64 => Some(NativeTy::Float64),
+            Ty::Float32 => Some(NativeTy::Float32),
             Ty::Bool => Some(NativeTy::Bool),
             // A raw native entry point has no `Ctx` — and therefore no
             // `Ctx.boxed` root table — for a caller to resolve a handle
@@ -72,6 +76,7 @@ impl NativeTy {
         match self {
             NativeTy::Int64 => "int64",
             NativeTy::Float64 => "float64",
+            NativeTy::Float32 => "float32",
             NativeTy::Bool => "bool",
         }
     }
@@ -158,7 +163,8 @@ impl NativeFnHandle {
     /// The generic escape hatch: invoke the kernel with raw argument words and
     /// return its raw result word. The caller is responsible for encoding each
     /// argument per its [`params`](Self::params) type (an `int64` as its own
-    /// word, a `float64` via [`f64::to_bits`], a `bool` as `0`/`1`) and
+    /// word, a `float64` via [`f64::to_bits`], a `float32` as
+    /// `f32::to_bits() as u64`, a `bool` as `0`/`1`) and
     /// decoding the result per [`ret`](Self::ret). Panics if `args.len()` does
     /// not match the parameter count.
     pub fn call_words(&self, args: &[u64]) -> u64 {
@@ -209,6 +215,33 @@ impl NativeFnHandle {
             self.ret
         );
         f64::from_bits(self.call_words(&[x.to_bits()]))
+    }
+
+    /// Typed fast path: a 3-`float32` → `float32` kernel (issue #425; the
+    /// SDF sampler shape for an all-`f32` engine).
+    pub fn call_f32x3(&self, x: f32, y: f32, z: f32) -> f32 {
+        debug_assert!(
+            self.params == [NativeTy::Float32, NativeTy::Float32, NativeTy::Float32]
+                && self.ret == NativeTy::Float32,
+            "native entry `{}`: call_f32x3 shape mismatch (params {:?}, ret {:?})",
+            self.name,
+            self.params,
+            self.ret
+        );
+        let w = |v: f32| v.to_bits() as u64;
+        f32::from_bits(self.call_words(&[w(x), w(y), w(z)]) as u32)
+    }
+
+    /// Typed fast path: a 1-`float32` → `float32` kernel (issue #425).
+    pub fn call_f32x1(&self, x: f32) -> f32 {
+        debug_assert!(
+            self.params == [NativeTy::Float32] && self.ret == NativeTy::Float32,
+            "native entry `{}`: call_f32x1 shape mismatch (params {:?}, ret {:?})",
+            self.name,
+            self.params,
+            self.ret
+        );
+        f32::from_bits(self.call_words(&[x.to_bits() as u64]) as u32)
     }
 
     /// Typed fast path: a 1-`int64` → `int64` kernel.

@@ -12,7 +12,7 @@
 //! ## Signatures
 //!
 //! Parameters and the result are scalars: [`i64`] (`int64`), [`f64`]
-//! (`float64`) and [`bool`] (`bool`). The signature is read off the Rust
+//! (`float64`), [`f32`] (`float32`, issue #425) and [`bool`] (`bool`). The signature is read off the Rust
 //! function-pointer *type* by [`HostFnPtr`], so it can never disagree with the
 //! function actually being called — there is no raw-pointer registration.
 //! Host functions are `extern "C"`; at most [`MAX_HOST_ARITY`] parameters.
@@ -103,6 +103,28 @@ impl HostScalar for f64 {
     }
     fn to_lisp(self) -> LispVal {
         LispVal::Float(self)
+    }
+}
+
+impl HostScalar for f32 {
+    const TY: Ty = Ty::Float32;
+    fn from_word(w: u64) -> f32 {
+        f32::from_bits(w as u32)
+    }
+    fn to_word(self) -> u64 {
+        u64::from(self.to_bits())
+    }
+    fn from_lisp(v: &LispVal) -> Option<f32> {
+        // An explicit float32 only, plus an integer (as `float64` accepts
+        // one); a float64 would be a silent narrowing (issue #425).
+        match v {
+            LispVal::Float32(x) => Some(*x),
+            LispVal::Number(n) => Some(*n as f32),
+            _ => None,
+        }
+    }
+    fn to_lisp(self) -> LispVal {
+        LispVal::Float32(self)
     }
 }
 

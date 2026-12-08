@@ -50,6 +50,11 @@ pub(crate) struct Infer {
     /// Snapshot of the generic-nominal registry (0.3 HM generics): same
     /// re-resolution role for parametric records/variants.
     generics: Option<std::rc::Rc<HashMap<String, std::rc::Rc<super::GenericDef>>>>,
+    /// Element types of the array accesses elaborated with the one-word
+    /// element layout while the element type was still unknown (issue
+    /// #425). `(array float32)` is packed, so none of these may resolve to
+    /// `float32`; see `Cx::check_word_accesses`.
+    pub(crate) word_elems: Vec<Ty>,
 }
 
 impl Infer {
@@ -132,6 +137,7 @@ impl Infer {
             // Scalars and nullary checkable types contain no variables.
             Ty::Int64
             | Ty::Float64
+            | Ty::Float32
             | Ty::Bool
             | Ty::Char
             | Ty::Symbol
@@ -183,6 +189,7 @@ impl Infer {
             (Ty::Var(x), t) | (t, Ty::Var(x)) => self.bind(x, t),
             (Ty::Int64, Ty::Int64)
             | (Ty::Float64, Ty::Float64)
+            | (Ty::Float32, Ty::Float32)
             | (Ty::Bool, Ty::Bool)
             | (Ty::Char, Ty::Char)
             | (Ty::Symbol, Ty::Symbol)
@@ -473,7 +480,13 @@ impl Infer {
             Ty::Var(v) => Err(format!(
                 "cannot infer type (ambiguous: type variable ?{v} is unconstrained)"
             )),
-            Ty::Int64 | Ty::Float64 | Ty::Bool | Ty::Char | Ty::Struct(_) | Ty::Boxed => Ok(w),
+            Ty::Int64
+            | Ty::Float64
+            | Ty::Float32
+            | Ty::Bool
+            | Ty::Char
+            | Ty::Struct(_)
+            | Ty::Boxed => Ok(w),
             Ty::Array(elem) => Ok(Ty::Array(Box::new(self.resolve(elem)?))),
             Ty::Any => Err(format!(
                 "type {} is not compileable (write an explicit `boxed` annotation in a defun-typed/declare-typed signature to carry it through typed code opaquely)",

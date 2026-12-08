@@ -410,7 +410,11 @@ of the ASCII cases below)."
     (text:utf8->string (list->array (mapcar #'make-char (cons 34 (append content (list 34))))))))
 
 (defun $json-stringify-float (v)
-  (let ((s (number->string v)))
+  ;; A float32 prints as `1.5f0`; JSON gets its shortest f32 digits, `1.5`.
+  (let ((s (if (float32p v)
+               (let ((p (number->string v)))
+                 (if (string-index-of p "f") (substring p 0 (- (length p) 2)) p))
+               (number->string v))))
     (cond
       ((member s '("inf" "-inf" "NaN"))
        (error (concat "JSON:STRINGIFY: cannot represent non-finite float " s " as JSON")))

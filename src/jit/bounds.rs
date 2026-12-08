@@ -82,6 +82,7 @@ fn children(core: &Core) -> Vec<&Core> {
         | Core::Or(a, b)
         | Core::Let(_, a, b)
         | Core::ArrayGet(a, b)
+        | Core::ArrayGetF32(a, b)
         | Core::FBinary(_, a, b)
         | Core::ArrayDot(_, a, b)
         | Core::While(a, b)
@@ -93,11 +94,13 @@ fn children(core: &Core) -> Vec<&Core> {
         | Core::FieldGet(a, _)
         | Core::Assign(_, a)
         | Core::FUnary(_, a)
+        | Core::Conv(_, a)
         | Core::IntToFloat(a)
         | Core::ArraySum(_, a)
         | Core::ArrayNewStride(a, _) => vec![a],
         Core::If(a, b, c)
         | Core::ArraySet(a, b, c)
+        | Core::ArraySetF32(a, b, c)
         | Core::ArrayMap2(_, _, a, b, c)
         | Core::InlineFieldSet(a, b, _, _, c) => vec![a, b, c],
         Core::InlineFieldGet(a, b, _, _) => vec![a, b],

@@ -298,6 +298,37 @@ pub(crate) fn f64_reduce_by(n: usize, get: impl Fn(usize) -> f64) -> f64 {
     acc
 }
 
+/// Lane count of the `float32` `array-sum`/`array-dot` reduction (issue
+/// #425): four 4-lane `F32X4` accumulators. Same Fortran `SUM` contract as
+/// [`F64_REDUCE_LANES`] — addition order unspecified — and the same
+/// "every tier uses one shape" implementation property.
+pub(crate) const F32_REDUCE_LANES: usize = 16;
+
+/// Sum `get(0) .. get(n-1)` in `f32` arithmetic (every partial sum rounds to
+/// `f32`), in the shape the native backend's `F32X4` loop computes: lane `j`
+/// accumulates the elements with index `≡ j (mod 16)` over the largest
+/// multiple of 16; the lanes combine as `t[m] = (l[m]+l[4+m]) +
+/// (l[8+m]+l[12+m])` (the vector sum `(acc0+acc1)+(acc2+acc3)`), then
+/// `(t0+t2)+(t1+t3)`; the remaining `n mod 16` elements are added left to
+/// right.
+pub(crate) fn f32_reduce_by(n: usize, get: impl Fn(usize) -> f32) -> f32 {
+    let mut l = [0.0f32; F32_REDUCE_LANES];
+    let body = n - n % F32_REDUCE_LANES;
+    let mut i = 0;
+    while i < body {
+        for (j, lane) in l.iter_mut().enumerate() {
+            *lane += get(i + j);
+        }
+        i += F32_REDUCE_LANES;
+    }
+    let t: [f32; 4] = std::array::from_fn(|m| (l[m] + l[4 + m]) + (l[8 + m] + l[12 + m]));
+    let mut acc = (t[0] + t[2]) + (t[1] + t[3]);
+    for k in body..n {
+        acc += get(k);
+    }
+    acc
+}
+
 pub fn with_large_stack<F, T>(f: F) -> T
 where
     F: FnOnce() -> T + Send + 'static,
@@ -592,6 +623,8 @@ pub enum BuiltinFunc {
     // Type predicates
     Fixp,
     Floatp,
+    /// `(float32p x)` (issue #425): true exactly for a `float32`.
+    Float32p,
     Charp,
     HashTablep,
     Symbolp,
@@ -762,6 +795,10 @@ pub enum BuiltinFunc {
     /// `(float x)` — int→float conversion (identity on a float). The explicit
     /// crossing the strict typed island needs, since `+`/`-`/… don't coerce.
     Float,
+    /// `(float32 x)` (issue #425) — round a number to the nearest `f32`
+    /// (ties to even); identity on a `float32`. The only way into `float32`
+    /// besides a `1.5f0` literal or a `float32` typed array.
+    Float32,
     Sin,
     Cos,
     Tan,
@@ -1475,6 +1512,14 @@ pub enum LispVal {
     Char(u8),
     /// A 64-bit IEEE 754 floating-point number.
     Float(f64),
+    /// A 32-bit IEEE 754 floating-point number (issue #425): `float32`.
+    /// Read as `1.5f0` (the Common Lisp single-float exponent marker),
+    /// produced by `(float32 x)` and by `aref` on a `float32` typed array.
+    /// Arithmetic between two `float32`s (or a `float32` and an integer)
+    /// rounds to `f32` after every operation; any `float64` operand widens
+    /// the whole operation to `float64` (exact widening, then `f64` math).
+    /// An unqualified "float" always means `float64`.
+    Float32(f32),
     /// A UTF-8 string literal.
     String(String),
     /// A built-in primitive function.  See [`BuiltinFunc`].
@@ -2710,6 +2755,10 @@ pub struct StructObj {
 pub enum ElemTy {
     Int64,
     Float64,
+    /// Packed IEEE `f32` elements, two per storage word (issue #425): the
+    /// element bytes are a plain `[f32]`, so a host can hand the buffer to
+    /// an `f32` consumer (a GPU upload, `glam`) without a copy.
+    Float32,
 }
 
 impl fmt::Display for ElemTy {
@@ -2717,35 +2766,56 @@ impl fmt::Display for ElemTy {
         match self {
             ElemTy::Int64 => write!(f, "int64"),
             ElemTy::Float64 => write!(f, "float64"),
+            ElemTy::Float32 => write!(f, "float32"),
         }
     }
 }
 
-/// The payload of a [`LispVal::TypedArray`]: a flat array of raw `u64`
-/// words, laid out `[len, e0, e1, …]` — identical to the typed JIT's
-/// call-arena array buffers (`jit::runtime::Ctx::alloc_buffer`) — with a
-/// declared element type. Because the layout already matches, a typed
-/// function whose parameter's array element type agrees with `elem` can take
-/// a raw pointer into `data` directly rather than copying element-by-element
-/// (see `jit::Value::TypedArray` and `jit::types::Value::to_word`).
+impl ElemTy {
+    /// Storage words (header included) for an `n`-element array: `1 + n`
+    /// for the one-word element types, `1 + ceil(n / 2)` for packed `f32`.
+    pub fn storage_words(self, n: usize) -> usize {
+        match self {
+            ElemTy::Int64 | ElemTy::Float64 => n + 1,
+            ElemTy::Float32 => n.div_ceil(2) + 1,
+        }
+    }
+}
+
+/// The payload of a [`LispVal::TypedArray`]: a header-prefixed buffer of raw
+/// `u64` words, `[len, …elements…]` — identical to the typed JIT's call-arena
+/// array buffers (`jit::runtime::Ctx::alloc_buffer`) — with a declared
+/// element type. Because the layout already matches, a typed function whose
+/// parameter's array element type agrees with `elem` can take a raw pointer
+/// into `data` directly rather than copying element-by-element (see
+/// `jit::Value::TypedArray` and `jit::types::Value::to_word`).
 #[derive(Debug, Clone, PartialEq)]
 pub struct TypedArrayObj {
     pub elem: ElemTy,
-    /// `data[0]` is the element count; `data[1..]` are the elements, each one
-    /// `u64` word wide (an `i64` reinterpreted as bits for `Int64`, or
-    /// `f64::to_bits` for `Float64`).
+    /// `data[0]` is the element count. For `Int64`/`Float64`, `data[1..]`
+    /// are the elements, one `u64` word each (an `i64` reinterpreted as
+    /// bits, or `f64::to_bits`). For `Float32` the bytes after the header
+    /// are a packed `[f32; len]` (native endianness, element `i` at byte
+    /// offset `8 + 4*i`), padded to a whole word.
     pub data: SharedCell<Vec<u64>>,
 }
 
 impl TypedArrayObj {
     /// Allocate a new zero-initialized typed array of `n` elements.
     pub fn new(elem: ElemTy, n: usize) -> Self {
-        let mut data = vec![0u64; n + 1];
+        let mut data = vec![0u64; elem.storage_words(n)];
         data[0] = n as u64;
         TypedArrayObj {
             elem,
             data: SharedCell::new(data),
         }
+    }
+
+    /// A `float32` typed array holding a copy of `xs`.
+    pub fn from_f32_slice(xs: &[f32]) -> Self {
+        let a = TypedArrayObj::new(ElemTy::Float32, xs.len());
+        a.with_f32_slice_mut(|dst| dst.copy_from_slice(xs));
+        a
     }
 
     /// Number of elements (the header word), not counting the header itself.
@@ -2757,9 +2827,45 @@ impl TypedArrayObj {
         self.len() == 0
     }
 
+    /// Borrow a `float32` array's elements as `&[f32]` — no copy. `None`
+    /// for any other element type.
+    pub fn with_f32_slice<R>(&self, f: impl FnOnce(&[f32]) -> R) -> Option<R> {
+        if self.elem != ElemTy::Float32 {
+            return None;
+        }
+        let data = self.data.borrow();
+        let len = data[0] as usize;
+        debug_assert!(data.len() >= ElemTy::Float32.storage_words(len));
+        // SAFETY: the buffer holds `1 + ceil(len/2)` words (`new`), so the
+        // `4*len` bytes after the header are in bounds; `u64` alignment
+        // exceeds `f32`'s; every bit pattern is a valid `f32`.
+        let xs = unsafe { std::slice::from_raw_parts(data.as_ptr().add(1) as *const f32, len) };
+        Some(f(xs))
+    }
+
+    /// Borrow a `float32` array's elements as `&mut [f32]` — no copy; writes
+    /// land in the Lisp-visible array. `None` for any other element type.
+    pub fn with_f32_slice_mut<R>(&self, f: impl FnOnce(&mut [f32]) -> R) -> Option<R> {
+        if self.elem != ElemTy::Float32 {
+            return None;
+        }
+        let mut data = self.data.borrow_mut();
+        let len = data[0] as usize;
+        debug_assert!(data.len() >= ElemTy::Float32.storage_words(len));
+        // SAFETY: as `with_f32_slice`; the borrow is exclusive.
+        let xs =
+            unsafe { std::slice::from_raw_parts_mut(data.as_mut_ptr().add(1) as *mut f32, len) };
+        Some(f(xs))
+    }
+
     /// Read element `idx`, boxed as a `LispVal` per `self.elem`. `None` if
     /// `idx` is out of bounds.
     pub fn get(&self, idx: usize) -> Option<LispVal> {
+        if self.elem == ElemTy::Float32 {
+            return self
+                .with_f32_slice(|xs| xs.get(idx).map(|x| LispVal::Float32(*x)))
+                .flatten();
+        }
         let data = self.data.borrow();
         let len = data[0] as usize;
         if idx >= len {
@@ -2769,33 +2875,56 @@ impl TypedArrayObj {
         Some(match self.elem {
             ElemTy::Int64 => LispVal::Number(w as i64),
             ElemTy::Float64 => LispVal::Float(f64::from_bits(w)),
+            ElemTy::Float32 => unreachable!("handled above"),
         })
     }
 
     /// Store `val` at `idx`, converting per `self.elem`. Returns `Err` if
     /// `idx` is out of bounds or `val` is not the right scalar type.
+    ///
+    /// A `float32` array stores what `(float32 val)` would produce: a
+    /// `float32` exactly, a `float64` or an integer rounded to the nearest
+    /// `f32`. A `float64` array widens a `float32` exactly.
     pub fn set(&self, idx: usize, val: &LispVal) -> Result<(), String> {
+        let len = self.len();
+        let check = |len: usize| {
+            if idx >= len {
+                Err(format!(
+                    "typed array: index {idx} out of bounds (length {len})"
+                ))
+            } else {
+                Ok(())
+            }
+        };
+        if self.elem == ElemTy::Float32 {
+            let x = match val {
+                LispVal::Float32(f) => *f,
+                LispVal::Float(f) => *f as f32,
+                LispVal::Number(n) => *n as f32,
+                _ => return Err(self.store_error(val)),
+            };
+            check(len)?;
+            self.with_f32_slice_mut(|xs| xs[idx] = x);
+            return Ok(());
+        }
         let word = match (self.elem, val) {
             (ElemTy::Int64, LispVal::Number(n)) => *n as u64,
             (ElemTy::Float64, LispVal::Float(f)) => f.to_bits(),
+            (ElemTy::Float64, LispVal::Float32(f)) => f64::from(*f).to_bits(),
             (ElemTy::Float64, LispVal::Number(n)) => (*n as f64).to_bits(),
-            _ => {
-                return Err(format!(
-                    "typed array of {}: cannot store {}",
-                    self.elem,
-                    crate::printer::print(val)
-                ));
-            }
+            _ => return Err(self.store_error(val)),
         };
-        let mut data = self.data.borrow_mut();
-        let len = data[0] as usize;
-        if idx >= len {
-            return Err(format!(
-                "typed array: index {idx} out of bounds (length {len})"
-            ));
-        }
-        data[idx + 1] = word;
+        check(len)?;
+        self.data.borrow_mut()[idx + 1] = word;
         Ok(())
+    }
+
+    fn store_error(&self, val: &LispVal) -> String {
+        format!(
+            "typed array of {}: cannot store {}",
+            self.elem,
+            crate::printer::print(val)
+        )
     }
 }
 
@@ -2813,6 +2942,7 @@ impl fmt::Debug for LispVal {
             LispVal::Number(n) => write!(f, "Number({n})"),
             LispVal::Char(b) => write!(f, "Char({b})"),
             LispVal::Float(v) => write!(f, "Float({v})"),
+            LispVal::Float32(v) => write!(f, "Float32({v})"),
             LispVal::String(s) => write!(f, "String({s:?})"),
             LispVal::Builtin(b) => write!(f, "Builtin({b:?})"),
             LispVal::Lambda(_) => write!(f, "Lambda(...)"),
@@ -2849,6 +2979,7 @@ impl Clone for LispVal {
             LispVal::Number(n) => LispVal::Number(*n),
             LispVal::Char(b) => LispVal::Char(*b),
             LispVal::Float(f) => LispVal::Float(*f),
+            LispVal::Float32(f) => LispVal::Float32(*f),
             LispVal::String(s) => LispVal::String(s.clone()),
             LispVal::Builtin(b) => LispVal::Builtin(b.clone()),
             LispVal::Lambda(l) => LispVal::Lambda(l.clone()),
@@ -2971,6 +3102,9 @@ impl PartialEq for LispVal {
             (LispVal::Number(a), LispVal::Number(b)) => a == b,
             (LispVal::Char(a), LispVal::Char(b)) => a == b,
             (LispVal::Float(a), LispVal::Float(b)) => lisp_float_eq(*a, *b),
+            (LispVal::Float32(a), LispVal::Float32(b)) => {
+                lisp_float_eq(f64::from(*a), f64::from(*b))
+            }
             (LispVal::String(a), LispVal::String(b)) => a == b,
             (
                 LispVal::Cons {
@@ -3023,6 +3157,9 @@ impl Hash for LispVal {
             LispVal::Number(n) => n.hash(state),
             LispVal::Char(b) => b.hash(state),
             LispVal::Float(f) => lisp_float_hash_bits(*f).hash(state),
+            // Exact widening keeps the canonicalization (NaN, ±0.0) of the
+            // float64 arm; the tag keeps `1.5f0` and `1.5` (unequal) apart.
+            LispVal::Float32(f) => (0xF32u32, lisp_float_hash_bits(f64::from(*f))).hash(state),
             LispVal::String(s) => s.hash(state),
             LispVal::Cons { car, cdr } => {
                 car.hash(state);
@@ -3127,6 +3264,12 @@ impl From<f64> for LispVal {
     }
 }
 
+impl From<f32> for LispVal {
+    fn from(f: f32) -> Self {
+        LispVal::Float32(f)
+    }
+}
+
 impl From<bool> for LispVal {
     fn from(b: bool) -> Self {
         if b {
@@ -3204,7 +3347,26 @@ impl TryFrom<LispVal> for f64 {
     fn try_from(val: LispVal) -> Result<Self, Self::Error> {
         match val {
             LispVal::Float(f) => Ok(f),
+            LispVal::Float32(f) => Ok(f64::from(f)),
             LispVal::Number(n) => Ok(n as f64),
+            other => Err(LispError::Generic(format!(
+                "expected number, got {}",
+                err_val_display(&other)
+            ))),
+        }
+    }
+}
+
+/// A host asking for an `f32` gets one: a `float32` converts exactly, a
+/// `float64` or an integer rounds to the nearest `f32` (ties to even), the
+/// same conversion as Lisp `(float32 x)`.
+impl TryFrom<LispVal> for f32 {
+    type Error = LispError;
+    fn try_from(val: LispVal) -> Result<Self, Self::Error> {
+        match val {
+            LispVal::Float32(f) => Ok(f),
+            LispVal::Float(f) => Ok(f as f32),
+            LispVal::Number(n) => Ok(n as f32),
             other => Err(LispError::Generic(format!(
                 "expected number, got {}",
                 err_val_display(&other)
@@ -3270,6 +3432,7 @@ impl LispVal {
     pub fn as_float(&self) -> Result<f64, LispError> {
         match self {
             LispVal::Float(f) => Ok(*f),
+            LispVal::Float32(f) => Ok(f64::from(*f)),
             LispVal::Number(n) => Ok(*n as f64),
             other => Err(LispError::Generic(format!(
                 "expected number, got {}",

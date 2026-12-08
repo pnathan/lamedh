@@ -153,6 +153,7 @@ fn walk(
         Core::Not(a)
         | Core::ToChar(a)
         | Core::FUnary(_, a)
+        | Core::Conv(_, a)
         | Core::IntToFloat(a)
         | Core::ArrayNew(a)
         | Core::ArrayLen(a)
@@ -164,6 +165,7 @@ fn walk(
         | Core::FBinary(_, a, b)
         | Core::Cmp(_, _, a, b)
         | Core::ArrayGet(a, b)
+        | Core::ArrayGetF32(a, b)
         | Core::FieldSet(a, _, b)
         | Core::ArrayDot(_, a, b)
         | Core::While(a, b)
@@ -172,6 +174,7 @@ fn walk(
             v(b, false, f, seen);
         }
         Core::ArraySet(a, b, c)
+        | Core::ArraySetF32(a, b, c)
         | Core::ArrayMap2(_, _, a, b, c)
         | Core::InlineFieldSet(a, b, _, _, c) => {
             v(a, false, f, seen);

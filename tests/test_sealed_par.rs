@@ -422,3 +422,33 @@ fn host_calls_seal_only_when_send_marked() {
         assert_eq!(got, want, "{k}");
     }
 }
+
+/// `par-map!`/`par-fill!` over a packed `float32` array (#425) take the
+/// sequential path and store exactly what `aset` stores.
+#[test]
+fn float32_arrays_match_the_sequential_loop() {
+    let e = env_with_stdlib();
+    eval_line("(defun* halfi ((i int64)) float64 (* 0.5 (float i)))", &e);
+    eval_line("(defun dbl (x) (* 2 x))", &e);
+    let n = 9;
+    let want = eval_line(
+        &format!("(let ((r (typed-array {n} 'float32))) (dotimes (i {n}) (aset r i (halfi i))) r)"),
+        &e,
+    );
+    let got = eval_line(
+        &format!("(par-fill! 'halfi (typed-array {n} 'float32))"),
+        &e,
+    );
+    assert_eq!(got, want);
+    let want = eval_line(
+        &format!(
+            "(let ((r (typed-array {n} 'float32))) (dotimes (i {n}) (aset r i (dbl (halfi i)))) r)"
+        ),
+        &e,
+    );
+    let got = eval_line(
+        &format!("(par-map! 'dbl (par-fill! 'halfi (typed-array {n} 'float32)))"),
+        &e,
+    );
+    assert_eq!(got, want);
+}

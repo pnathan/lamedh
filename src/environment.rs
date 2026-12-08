@@ -784,6 +784,10 @@ impl Environment {
         // Type predicates
         env.set("FIXP".to_string(), LispVal::Builtin(BuiltinFunc::Fixp));
         env.set("FLOATP".to_string(), LispVal::Builtin(BuiltinFunc::Floatp));
+        env.set(
+            "FLOAT32P".to_string(),
+            LispVal::Builtin(BuiltinFunc::Float32p),
+        );
         env.set("CHARP".to_string(), LispVal::Builtin(BuiltinFunc::Charp));
         env.set(
             "SYMBOLP".to_string(),
@@ -1295,6 +1299,10 @@ impl Environment {
         // rounding, i64 integer math)
         env.set("SQRT".to_string(), LispVal::Builtin(BuiltinFunc::Sqrt));
         env.set("FLOAT".to_string(), LispVal::Builtin(BuiltinFunc::Float));
+        env.set(
+            "FLOAT32".to_string(),
+            LispVal::Builtin(BuiltinFunc::Float32),
+        );
         env.set("SIN".to_string(), LispVal::Builtin(BuiltinFunc::Sin));
         env.set("COS".to_string(), LispVal::Builtin(BuiltinFunc::Cos));
         env.set("TAN".to_string(), LispVal::Builtin(BuiltinFunc::Tan));
@@ -3549,6 +3557,7 @@ mod worldfork {
                 LispVal::Number(_)
                 | LispVal::Char(_)
                 | LispVal::Float(_)
+                | LispVal::Float32(_)
                 | LispVal::String(_)
                 | LispVal::Builtin(_)
                 | LispVal::Nil => return Ok(old.clone()),
@@ -3602,6 +3611,7 @@ mod worldfork {
                 LispVal::Number(n) => LispVal::Number(*n),
                 LispVal::Char(c) => LispVal::Char(*c),
                 LispVal::Float(f) => LispVal::Float(*f),
+                LispVal::Float32(f) => LispVal::Float32(*f),
                 LispVal::String(s) => LispVal::String(s.clone()),
                 LispVal::Builtin(b) => LispVal::Builtin(b.clone()),
                 LispVal::Nil => LispVal::Nil,

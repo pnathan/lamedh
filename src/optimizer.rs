@@ -125,7 +125,11 @@ fn try_algebraic_identity(op: &str, args: &[LispVal]) -> Option<LispVal> {
 /// Conservative: only literals and QUOTE are unconditionally pure.
 fn is_pure(expr: &LispVal) -> bool {
     match expr {
-        LispVal::Number(_) | LispVal::Float(_) | LispVal::String(_) | LispVal::Nil => true,
+        LispVal::Number(_)
+        | LispVal::Float(_)
+        | LispVal::Float32(_)
+        | LispVal::String(_)
+        | LispVal::Nil => true,
         LispVal::Symbol(_) => true, // reading a variable is pure (no side effects)
         LispVal::Cons { car, cdr } => {
             // (quote ...) is always pure
@@ -221,6 +225,7 @@ pub fn optimize(expr: &LispVal) -> LispVal {
         LispVal::Number(_)
         | LispVal::Char(_)
         | LispVal::Float(_)
+        | LispVal::Float32(_)
         | LispVal::String(_)
         | LispVal::Nil
         | LispVal::Symbol(_)
@@ -271,7 +276,10 @@ pub fn optimize(expr: &LispVal) -> LispVal {
                                     // (if nil then else) -> else
                                     return optimize(&args[2]);
                                 }
-                                LispVal::Number(_) | LispVal::String(_) | LispVal::Float(_) => {
+                                LispVal::Number(_)
+                                | LispVal::String(_)
+                                | LispVal::Float(_)
+                                | LispVal::Float32(_) => {
                                     // Truthy literal condition: (if <truthy> then else) -> then
                                     return optimize(&args[1]);
                                 }

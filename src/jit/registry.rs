@@ -763,6 +763,7 @@ impl Jit {
                     tn.as_str(),
                     "INT64"
                         | "FLOAT64"
+                        | "FLOAT32"
                         | "BOOL"
                         | "CHAR"
                         | "U8"
@@ -1350,6 +1351,7 @@ impl Jit {
                     .map_err(|e| format!("{name} parameter `{pn}`: {e}"))?;
                 resolved_params.push((pn.clone(), rt));
             }
+            cx.check_word_accesses()?;
             Ok((core, resolved_params, resolved_ret))
         })();
         let (core, resolved_params, resolved_ret) = match elaborated {
@@ -1509,6 +1511,7 @@ impl Jit {
             for (pn, pt) in &param_tys {
                 resolved_params.push((pn.clone(), cx.resolve(pt)?));
             }
+            cx.check_word_accesses()?;
             Ok((core, resolved_params, resolved_ret))
         })();
 
@@ -1602,6 +1605,7 @@ impl Jit {
             for (_, pt) in &param_tys {
                 cx.resolve(pt)?;
             }
+            cx.check_word_accesses()?;
             Ok(())
         })();
         // ALWAYS roll back — explanation is side-effect-free.
@@ -1704,6 +1708,7 @@ impl Jit {
             for (pn, pt) in &param_tys {
                 resolved_params.push((pn.clone(), cx.resolve(pt)?));
             }
+            cx.check_word_accesses()?;
             Ok((core, resolved_params, resolved_ret))
         })();
 
@@ -2308,6 +2313,7 @@ impl Jit {
                     .map(|it| match it {
                         Value::Int(n) => LispVal::Number(n),
                         Value::Float(f) => LispVal::Float(f),
+                        Value::Float32(f) => LispVal::Float32(f),
                         Value::Bool(b) => LispVal::Number(b as i64),
                         Value::Char(b) => LispVal::Char(b),
                         Value::Array(_)
@@ -2478,6 +2484,15 @@ impl Jit {
                 self.dis_emit(a, dst, out, reg, lab);
                 out.push(format!("    {dst} = i2f  {dst}"));
             }
+            Core::Conv(op, a) => {
+                self.dis_emit(a, dst, out, reg, lab);
+                let m = match op {
+                    ConvOp::F32ToF64 => "f2d ",
+                    ConvOp::F64ToF32 => "d2f ",
+                    ConvOp::IntToF32 => "i2s ",
+                };
+                out.push(format!("    {dst} = {m} {dst}"));
+            }
             Core::Not(a) => {
                 self.dis_emit(a, dst, out, reg, lab);
                 out.push(format!("    {dst} = not  {dst}"));
@@ -2565,6 +2580,24 @@ impl Jit {
                 self.dis_emit(v, &tv, out, reg, lab);
                 out.push(format!(
                     "    stelem {ta}[{ti}], {tv}   ; store (bounds-checked)"
+                ));
+                out.push(format!("    {dst} = mov {tv}"));
+            }
+            Core::ArrayGetF32(a, i) => {
+                let (ta, ti) = (fresh(reg), fresh(reg));
+                self.dis_emit(a, &ta, out, reg, lab);
+                self.dis_emit(i, &ti, out, reg, lab);
+                out.push(format!(
+                    "    {dst} = ldelem.f32 {ta}[{ti}]   ; fetch (bounds-checked)"
+                ));
+            }
+            Core::ArraySetF32(a, i, v) => {
+                let (ta, ti, tv) = (fresh(reg), fresh(reg), fresh(reg));
+                self.dis_emit(a, &ta, out, reg, lab);
+                self.dis_emit(i, &ti, out, reg, lab);
+                self.dis_emit(v, &tv, out, reg, lab);
+                out.push(format!(
+                    "    stelem.f32 {ta}[{ti}], {tv}   ; store (bounds-checked)"
                 ));
                 out.push(format!("    {dst} = mov {tv}"));
             }
@@ -2823,9 +2856,11 @@ fn has_self_tail_call(core: &Core, id: usize) -> bool {
 fn inline_call_ids(core: &Core, out: &mut HashSet<usize>) {
     match core {
         Core::LitI(_) | Core::LitF(_) | Core::Var(_) => {}
-        Core::Not(a) | Core::ToChar(a) | Core::FUnary(_, a) | Core::IntToFloat(a) => {
-            inline_call_ids(a, out)
-        }
+        Core::Not(a)
+        | Core::ToChar(a)
+        | Core::FUnary(_, a)
+        | Core::IntToFloat(a)
+        | Core::Conv(_, a) => inline_call_ids(a, out),
         Core::Bin(_, _, a, b)
         | Core::FBinary(_, a, b)
         | Core::Cmp(_, _, a, b)
@@ -2849,11 +2884,14 @@ fn inline_call_ids(core: &Core, out: &mut HashSet<usize>) {
         Core::ArrayNew(a) | Core::ArrayLen(a) | Core::FieldGet(a, _) | Core::ArraySum(_, a) => {
             inline_call_ids(a, out)
         }
-        Core::ArrayGet(a, b) | Core::FieldSet(a, _, b) | Core::ArrayDot(_, a, b) => {
+        Core::ArrayGet(a, b)
+        | Core::ArrayGetF32(a, b)
+        | Core::FieldSet(a, _, b)
+        | Core::ArrayDot(_, a, b) => {
             inline_call_ids(a, out);
             inline_call_ids(b, out);
         }
-        Core::ArraySet(a, b, c) | Core::ArrayMap2(_, _, a, b, c) => {
+        Core::ArraySet(a, b, c) | Core::ArraySetF32(a, b, c) | Core::ArrayMap2(_, _, a, b, c) => {
             inline_call_ids(a, out);
             inline_call_ids(b, out);
             inline_call_ids(c, out);
@@ -2980,11 +3018,13 @@ fn parse_scheme_form(
 /// built-in meaning in type surfaces — reject at declaration.
 fn reject_reserved_type_name(name: &str) -> Result<(), String> {
     match name {
-        "LIST" | "ARRAY" | "PAIR" | "RECORD" | "->" | "FORALL" | "INT64" | "FLOAT64" | "BOOL"
-        | "CHAR" | "U8" | "BYTE" | "SYMBOL" | "STRING" | "ANY" => Err(format!(
-            "`{}` is a built-in type name and cannot name a record or variant",
-            name.to_lowercase()
-        )),
+        "LIST" | "ARRAY" | "PAIR" | "RECORD" | "->" | "FORALL" | "INT64" | "FLOAT64"
+        | "FLOAT32" | "BOOL" | "CHAR" | "U8" | "BYTE" | "SYMBOL" | "STRING" | "ANY" => {
+            Err(format!(
+                "`{}` is a built-in type name and cannot name a record or variant",
+                name.to_lowercase()
+            ))
+        }
         _ => Ok(()),
     }
 }
@@ -3005,6 +3045,7 @@ fn parse_declared_ty(
             match n.as_str() {
                 "INT64" => Ok(Ty::Int64),
                 "FLOAT64" => Ok(Ty::Float64),
+                "FLOAT32" => Ok(Ty::Float32),
                 "BOOL" => Ok(Ty::Bool),
                 "CHAR" => Ok(Ty::Char),
                 "SYMBOL" => Ok(Ty::Symbol),

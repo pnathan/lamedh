@@ -103,9 +103,20 @@ impl Cx<'_> {
         }
     }
 
-    /// Is `t` already known to be `float64` under the substitution?
+    /// Is `t` already known to be a float — `float64` or `float32` — under
+    /// the substitution?
     fn is_float(&self, t: &Ty) -> bool {
-        matches!(self.walk(t), Ty::Float64)
+        matches!(self.walk(t), Ty::Float64 | Ty::Float32)
+    }
+
+    /// Integer literal `n` as a constant of float type `ft` (issue #530 /
+    /// #425): `n as f64` for float64, `n as f32` for float32 — exactly the
+    /// conversion the evaluator's contagion applies to an integer operand.
+    fn float_lit(ft: &Ty, n: i64) -> Core {
+        match ft {
+            Ty::Float32 => Core::LitI(from_f32(n as f32) as i64),
+            _ => Core::LitF(n as f64),
+        }
     }
 
     /// A resolved operand type the EVALUATOR would reject for arithmetic /
@@ -166,6 +177,8 @@ impl Cx<'_> {
         match form {
             LispVal::Number(n) => Ok((Core::LitI(*n), Ty::Int64)),
             LispVal::Float(f) => Ok((Core::LitF(*f), Ty::Float64)),
+            // A float32 literal is its word: the `f32` bits in the low half.
+            LispVal::Float32(f) => Ok((Core::LitI(from_f32(*f) as i64), Ty::Float32)),
             LispVal::Symbol(s) => {
                 let name = &s.borrow().name;
                 if name == "TRUE" {
@@ -300,6 +313,7 @@ impl Cx<'_> {
                         self.elab_funary(FUnOp::Round, Ty::Int64, args, scope, max)
                     }
                     "FLOAT" if !self.checking => self.elab_float(args, scope, max),
+                    "FLOAT32" if !self.checking => self.elab_float32(args, scope, max),
                     // Bitwise ops on int64 ("fix the language"): compile to
                     // native. Variadic AND/OR/XOR fold into nested `Bin`s;
                     // `ash` compiles only for a compile-time in-range constant
@@ -402,6 +416,20 @@ impl Cx<'_> {
                     }
                     "MIN" | "MAX" if self.checking => self.elab_min_max(args, scope, max),
                     "QUOTE" if self.checking => self.elab_quote(args),
+                    // #425: a one-argument float intrinsic on a float32 is
+                    // float32; on anything else it is the declared
+                    // `(-> (any) float64)` of lib/28-types.lisp.
+                    "SQRT" | "SIN" | "COS" | "TAN" | "EXP" | "LOG"
+                        if self.checking && args.len() == 1 =>
+                    {
+                        let (_, t) = self.elab(&args[0], scope, max)?;
+                        let rt = if self.walk(&t) == Ty::Float32 {
+                            Ty::Float32
+                        } else {
+                            Ty::Float64
+                        };
+                        Ok((Core::LitI(0), rt))
+                    }
                     "COND" if self.checking => self.elab_cond(args, scope, max),
                     "CASE" if self.checking => self.elab_case_check(args, scope, max),
                     "VARIANT-CASE" if self.checking => self.elab_variant_case(args, scope, max),
@@ -485,7 +513,8 @@ impl Cx<'_> {
                     .ok_or_else(|| format!("`{op}` expects a numeric operand, got {rt:?}"))?;
                 let zero = match num {
                     NumTy::F => Core::LitF(-0.0),
-                    _ => Core::LitI(0),
+                    NumTy::F32 => Core::LitI(from_f32(-0.0) as i64),
+                    NumTy::I => Core::LitI(0),
                 };
                 return Ok((
                     Core::Bin(num.into(), BinOp::Sub, Box::new(zero), Box::new(a)),
@@ -525,17 +554,19 @@ impl Cx<'_> {
                 && self.is_float(&ty)
                 && let Some(n) = lit
             {
-                (b, tb) = (Core::LitF(n as f64), Ty::Float64);
+                let ft = self.walk(&ty);
+                (b, tb) = (Self::float_lit(&ft, n), ft);
             } else if coerces
                 && self.is_float(&tb)
                 && let Some(ns) = lit_prefix.take()
             {
-                let f = |n: i64| Box::new(Core::LitF(n as f64));
-                acc = Core::LitF(ns[0] as f64);
+                let ft = self.walk(&tb);
+                let k: NumKind = ft.as_num().expect("a float type is numeric").into();
+                acc = Self::float_lit(&ft, ns[0]);
                 for n in &ns[1..] {
-                    acc = Core::Bin(NumKind::F, bop, Box::new(acc), f(*n));
+                    acc = Core::Bin(k, bop, Box::new(acc), Box::new(Self::float_lit(&ft, *n)));
                 }
-                ty = Ty::Float64;
+                ty = ft;
             }
             lit_prefix = match (lit_prefix.take(), lit) {
                 (Some(mut ns), Some(n)) if !self.is_float(&tb) => {
@@ -604,16 +635,23 @@ impl Cx<'_> {
         // comparison only when the conversion is exact (issue #516: the
         // evaluator compares exactly). Beyond 2^53 the literal stays an
         // `int64`, the operands disagree, and the form is rejected.
+        // A float32 operand (issue #425): exact only up to 2^24.
+        let exact = |ft: &Ty, n: i64| {
+            let bits = if *ft == Ty::Float32 { 24 } else { 53 };
+            n.unsigned_abs() <= 1 << bits
+        };
         if let Some(n) = Self::int_literal(&args[1])
             && self.is_float(&ta)
-            && n.unsigned_abs() <= 1 << 53
+            && exact(&self.walk(&ta), n)
         {
-            (b, tb) = (Core::LitF(n as f64), Ty::Float64);
+            let ft = self.walk(&ta);
+            (b, tb) = (Self::float_lit(&ft, n), ft);
         } else if let Some(n) = Self::int_literal(&args[0])
             && self.is_float(&tb)
-            && n.unsigned_abs() <= 1 << 53
+            && exact(&self.walk(&tb), n)
         {
-            (a, ta) = (Core::LitF(n as f64), Ty::Float64);
+            let ft = self.walk(&tb);
+            (a, ta) = (Self::float_lit(&ft, n), ft);
         }
         // #476: reject before unify/resolve so no `Core::Cmp` is ever built
         // over a boxed operand — two distinct handles can alias the same
@@ -1782,7 +1820,38 @@ impl Cx<'_> {
             ));
         }
         let rt = self.walk(&elem);
+        if rt == Ty::Float32 {
+            return Ok((Core::ArrayGetF32(Box::new(a), Box::new(i)), rt));
+        }
+        self.note_word_access(&rt);
         Ok((Core::ArrayGet(Box::new(a), Box::new(i)), rt))
+    }
+
+    /// Record a one-word-layout array access whose element type is not yet
+    /// known (issue #425): it must not turn out to be the packed `float32`.
+    fn note_word_access(&self, elem: &Ty) {
+        if matches!(elem, Ty::Var(_)) {
+            self.infer.borrow_mut().word_elems.push(elem.clone());
+        }
+    }
+
+    /// After a codegen elaboration (issue #425): reject the definition if an
+    /// array access was lowered with the one-word element layout before its
+    /// element type was known and that type later resolved to the packed
+    /// `float32`. The definition then stays interpreted (correct, slower);
+    /// an annotation such as `(array float32)` on the array fixes it.
+    pub(super) fn check_word_accesses(&self) -> Result<(), String> {
+        let infer = self.infer.borrow();
+        for t in &infer.word_elems {
+            if infer.walk(t) == Ty::Float32 {
+                return Err(
+                    "an array is accessed before its element type is known to be \
+                            float32 (packed); annotate it as (array float32)"
+                        .to_string(),
+                );
+            }
+        }
+        Ok(())
     }
 
     /// `(store a i v)` : (array α) int64 α -> α. Evaluates to the stored value.
@@ -1840,6 +1909,10 @@ impl Cx<'_> {
             ));
         }
         let rt = self.walk(&elem);
+        if rt == Ty::Float32 {
+            return Ok((Core::ArraySetF32(Box::new(a), Box::new(i), Box::new(v)), rt));
+        }
+        self.note_word_access(&rt);
         Ok((Core::ArraySet(Box::new(a), Box::new(i), Box::new(v)), rt))
     }
 
@@ -1973,9 +2046,10 @@ impl Cx<'_> {
         let kind = match elem_ty {
             Ty::Int64 => NumKind::I,
             Ty::Float64 => NumKind::F,
+            Ty::Float32 => NumKind::F32,
             other => {
                 return Err(format!(
-                    "array op element type must resolve to int64 or float64, got {other:?}"
+                    "array op element type must resolve to int64, float64 or float32, got {other:?}"
                 ));
             }
         };
@@ -2035,9 +2109,10 @@ impl Cx<'_> {
             }
             Ty::Int64 => NumKind::I,
             Ty::Float64 => NumKind::F,
+            Ty::Float32 => NumKind::F32,
             other => {
                 return Err(format!(
-                    "array op element type must resolve to int64 or float64, got {other:?}"
+                    "array op element type must resolve to int64, float64 or float32, got {other:?}"
                 ));
             }
         };
@@ -2093,9 +2168,10 @@ impl Cx<'_> {
         let kind = match elem_ty {
             Ty::Int64 => NumKind::I,
             Ty::Float64 => NumKind::F,
+            Ty::Float32 => NumKind::F32,
             other => {
                 return Err(format!(
-                    "array op element type must resolve to int64 or float64, got {other:?}"
+                    "array op element type must resolve to int64, float64 or float32, got {other:?}"
                 ));
             }
         };
@@ -2137,8 +2213,9 @@ impl Cx<'_> {
         match elem_ty {
             Ty::Int64 => Ok((NumKind::I, Ty::Int64)),
             Ty::Float64 => Ok((NumKind::F, Ty::Float64)),
+            Ty::Float32 => Ok((NumKind::F32, Ty::Float32)),
             other => Err(format!(
-                "{what} element type must resolve to int64 or float64, got {other:?}"
+                "{what} element type must resolve to int64, float64 or float32, got {other:?}"
             )),
         }
     }
@@ -2755,9 +2832,30 @@ impl Cx<'_> {
             return Err(format!("`{op:?}` expects 1 argument, got {}", args.len()));
         }
         let (arg_core, arg_ty) = self.elab(&args[0], scope, max)?;
+        // float32 (issue #425): the op runs in float64 on the exact widening
+        // and a float result rounds once back to `f32` — what the evaluator
+        // computes for a float32 argument. An int64 result needs no rounding.
+        if self.walk(&arg_ty) == Ty::Float32 {
+            let wide = Core::FUnary(op, Box::new(Self::widen32(arg_core)));
+            return Ok(if result == Ty::Float64 {
+                (Self::narrow32(wide), Ty::Float32)
+            } else {
+                (wide, result)
+            });
+        }
         self.unify(&arg_ty, &Ty::Float64)
             .map_err(|e| format!("float intrinsic argument must be float64: {e}"))?;
         Ok((Core::FUnary(op, Box::new(arg_core)), result))
+    }
+
+    /// `float32 -> float64`, exact (issue #425).
+    fn widen32(c: Core) -> Core {
+        Core::Conv(ConvOp::F32ToF64, Box::new(c))
+    }
+
+    /// `float64 -> float32`, round to nearest even (issue #425).
+    fn narrow32(c: Core) -> Core {
+        Core::Conv(ConvOp::F64ToF32, Box::new(c))
     }
 
     /// `(expt b e)` (#398) over concrete operand kinds, each combination
@@ -2783,6 +2881,38 @@ impl Cx<'_> {
             (Ty::Float64, Ty::Int64) => Core::FBinary(FBinOp::PowI, bc, ec),
             (Ty::Int64, Ty::Float64) => {
                 Core::FBinary(FBinOp::Pow, Box::new(Core::IntToFloat(bc)), ec)
+            }
+            // float32 (issue #425): float64 `pow` on the exact widenings,
+            // rounded once to `f32` — the evaluator's float32 `expt` arms.
+            (Ty::Float32, Ty::Int64) => {
+                return Ok((
+                    Self::narrow32(Core::FBinary(
+                        FBinOp::PowI,
+                        Box::new(Self::widen32(*bc)),
+                        ec,
+                    )),
+                    Ty::Float32,
+                ));
+            }
+            (Ty::Float32, Ty::Float32) => {
+                return Ok((
+                    Self::narrow32(Core::FBinary(
+                        FBinOp::Pow,
+                        Box::new(Self::widen32(*bc)),
+                        Box::new(Self::widen32(*ec)),
+                    )),
+                    Ty::Float32,
+                ));
+            }
+            (Ty::Int64, Ty::Float32) => {
+                return Ok((
+                    Self::narrow32(Core::FBinary(
+                        FBinOp::Pow,
+                        Box::new(Core::IntToFloat(bc)),
+                        Box::new(Self::widen32(*ec)),
+                    )),
+                    Ty::Float32,
+                ));
             }
             (Ty::Int64, Ty::Int64) => {
                 return Err("`expt` of int64 by int64 stays interpreted".to_string());
@@ -2812,9 +2942,36 @@ impl Cx<'_> {
         let (arg_core, arg_ty) = self.elab(&args[0], scope, max)?;
         match self.walk(&arg_ty) {
             Ty::Float64 => Ok((arg_core, Ty::Float64)),
+            Ty::Float32 => Ok((Self::widen32(arg_core), Ty::Float64)),
             Ty::Int64 => Ok((Core::IntToFloat(Box::new(arg_core)), Ty::Float64)),
             other => Err(format!(
-                "`float` needs a concrete int64 or float64 argument, got {other:?}"
+                "`float` needs a concrete int64, float64 or float32 argument, got {other:?}"
+            )),
+        }
+    }
+
+    /// `(float32 x)` (issue #425): round to the nearest `f32`. Identity on a
+    /// `float32`; `F64ToF32` on a `float64`; a single `IntToF32` rounding on
+    /// an `int64` (never via float64, which could round twice).
+    fn elab_float32(
+        &self,
+        args: &[LispVal],
+        scope: &mut Scope,
+        max: &mut usize,
+    ) -> Result<(Core, Ty), String> {
+        if args.len() != 1 {
+            return Err(format!("`float32` expects 1 argument, got {}", args.len()));
+        }
+        let (arg_core, arg_ty) = self.elab(&args[0], scope, max)?;
+        match self.walk(&arg_ty) {
+            Ty::Float32 => Ok((arg_core, Ty::Float32)),
+            Ty::Float64 => Ok((Self::narrow32(arg_core), Ty::Float32)),
+            Ty::Int64 => Ok((
+                Core::Conv(ConvOp::IntToF32, Box::new(arg_core)),
+                Ty::Float32,
+            )),
+            other => Err(format!(
+                "`float32` needs a concrete int64, float64 or float32 argument, got {other:?}"
             )),
         }
     }
@@ -2933,7 +3090,9 @@ impl Cx<'_> {
         let neg = Core::Bin(k, BinOp::Sub, Box::new(Core::LitI(0)), x());
         let pos = match k {
             NumKind::I => x(),
-            NumKind::F => Box::new(Core::Bin(k, BinOp::Add, x(), Box::new(Core::LitI(0)))),
+            NumKind::F | NumKind::F32 => {
+                Box::new(Core::Bin(k, BinOp::Add, x(), Box::new(Core::LitI(0))))
+            }
         };
         let sel = Core::If(Box::new(cond), Box::new(neg), pos);
         Ok((Core::Let(slot, Box::new(xc), Box::new(sel)), rt))
@@ -2964,27 +3123,22 @@ impl Cx<'_> {
     /// min: if a != a then a  elif m != m then m  elif a < m then a
     ///      elif m < a then m  elif 1/a < 0 then a  else m
     /// ```
-    fn float_min_max_step(is_max: bool, a: usize, m: usize) -> Core {
+    fn float_min_max_step(k: NumKind, is_max: bool, a: usize, m: usize) -> Core {
         let var = |s: usize| Box::new(Core::Var(s));
-        let cmp =
-            |op: CmpOp, x: usize, y: usize| Box::new(Core::Cmp(NumKind::F, op, var(x), var(y)));
+        let cmp = |op: CmpOp, x: usize, y: usize| Box::new(Core::Cmp(k, op, var(x), var(y)));
         let (strict, neg_zero_pick, other) = if is_max {
             (CmpOp::Gt, m, a)
         } else {
             (CmpOp::Lt, a, m)
         };
-        let recip = Box::new(Core::Bin(
-            NumKind::F,
-            BinOp::Div,
-            Box::new(Core::LitF(1.0)),
-            var(a),
-        ));
-        let a_is_neg_zero = Box::new(Core::Cmp(
-            NumKind::F,
-            CmpOp::Lt,
-            recip,
-            Box::new(Core::LitF(0.0)),
-        ));
+        // `1.0` and `0.0` at the operands' width (issue #425: a float32
+        // step stays in f32; `1/a < 0` has the same answer in either width).
+        let (one, zero) = match k {
+            NumKind::F32 => (Core::LitI(from_f32(1.0) as i64), Core::LitI(0)),
+            _ => (Core::LitF(1.0), Core::LitF(0.0)),
+        };
+        let recip = Box::new(Core::Bin(k, BinOp::Div, Box::new(one), var(a)));
+        let a_is_neg_zero = Box::new(Core::Cmp(k, CmpOp::Lt, recip, Box::new(zero)));
         Core::If(
             cmp(CmpOp::Ne, a, a),
             var(a),
@@ -3075,7 +3229,9 @@ impl Cx<'_> {
                     let m = || Box::new(Core::Var(acc_slot(i + 1)));
                     Core::If(Box::new(Core::Cmp(k, cmp, a(), m())), a(), m())
                 }
-                NumKind::F => Self::float_min_max_step(is_max, arg_slot(i), acc_slot(i + 1)),
+                NumKind::F | NumKind::F32 => {
+                    Self::float_min_max_step(k, is_max, arg_slot(i), acc_slot(i + 1))
+                }
             };
             body = Core::Let(acc_slot(i), Box::new(sel), Box::new(body));
         }

@@ -173,7 +173,7 @@ GUARDED install rebound to its guard, the source that install recorded
 (defun island-annotation-p (form)
   "Is FORM a type in the simple annotation grammar (try_parse_ty_simple)?"
   (cond
-    ((symbolp form) (if (member form '(int64 float64 bool char u8 byte boxed)) t nil))
+    ((symbolp form) (if (member form '(int64 float64 float32 bool char u8 byte boxed)) t nil))
     ((and (consp form) (eq (car form) 'array) (consp (cdr form)) (null (cddr form)))
      (island-annotation-p (cadr form)))
     (t nil)))
@@ -563,14 +563,16 @@ spelled out so a host with no `eval`-time kernel can consume it offline."
 
 (defun island-arg-fits-p (ty x)
   "Would the kernel's membrane accept X for a parameter of surface type TY?
-Mirrors `lispval_to_typed`: INT64 an integer; FLOAT64 a float or an integer;
+Mirrors `lispval_to_typed`: INT64 an integer; FLOAT64 a float64 or an integer;
+FLOAT32 a float32 only;
 BOOL anything (truthiness); CHAR a char or an integer 0..255; BOXED anything;
 `(array char)` a string, a typed array, or an array of fitting elements; any
 other `(array T)` a typed array or an array of fitting elements; a struct
 name a record of that brand."
   (cond
     ((eq ty 'int64) (and (numberp x) (not (floatp x))))
-    ((eq ty 'float64) (numberp x))
+    ((eq ty 'float64) (and (numberp x) (not (float32p x))))
+    ((eq ty 'float32) (float32p x))
     ((eq ty 'bool) t)
     ((eq ty 'boxed) t)
     ((member ty '(char u8 byte))

@@ -165,8 +165,9 @@ fn sequential(
 ) -> Result<(), LispError> {
     let who = kind.who();
     let n = arr.len();
-    let mut out = vec![0u64; n + 1];
-    out[0] = n as u64;
+    // A scratch array of the same element type, so every element is stored
+    // exactly as `aset` would store it (including packed `float32`, #425).
+    let out = crate::TypedArrayObj::new(arr.elem, n);
     for i in 0..n {
         let x = match kind {
             Bulk::Map => arr.get(i).ok_or_else(|| {
@@ -178,7 +179,7 @@ fn sequential(
             Bulk::Fill => LispVal::Number(i as i64),
         };
         let v = apply(f, &[x], env)?;
-        out[i + 1] = elem_word(arr.elem, &v).ok_or_else(|| {
+        out.set(i, &v).map_err(|_| {
             LispError::Generic(format!(
                 "{who}: kernel returned {} for element {i}, which a typed array of {} cannot hold",
                 err_val(&v),
@@ -186,19 +187,8 @@ fn sequential(
             ))
         })?;
     }
-    *arr.data.borrow_mut() = out;
+    *arr.data.borrow_mut() = std::mem::take(&mut *out.data.borrow_mut());
     Ok(())
-}
-
-/// The word `aset` would store for `v` in an array of `elem` (an integer is
-/// widened into a float array), or `None` if it cannot be stored.
-fn elem_word(elem: ElemTy, v: &LispVal) -> Option<u64> {
-    match (elem, v) {
-        (ElemTy::Int64, LispVal::Number(n)) => Some(*n as u64),
-        (ElemTy::Float64, LispVal::Float(f)) => Some(f.to_bits()),
-        (ElemTy::Float64, LispVal::Number(n)) => Some((*n as f64).to_bits()),
-        _ => None,
-    }
 }
 
 /// The sealed native path. `true` when it ran to completion and committed;
@@ -226,6 +216,9 @@ fn try_sealed(
     let elem_ty = match arr.elem {
         ElemTy::Int64 => Ty::Int64,
         ElemTy::Float64 => Ty::Float64,
+        // Packed storage (two elements per word) does not fit the one-word-
+        // per-element bulk runner; the sequential path handles it (#425).
+        ElemTy::Float32 => return false,
     };
     let want_param = match kind {
         Bulk::Map => elem_ty.clone(),

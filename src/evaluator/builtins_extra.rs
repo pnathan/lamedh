@@ -751,6 +751,8 @@ pub(super) fn apply_new_numeric_ops(
                         Ok(LispVal::Nil)
                     }
                 }
+                LispVal::Float32(f) if *f > 0.0 => Ok(LispVal::Symbol(env.intern_symbol("T"))),
+                LispVal::Float32(_) => Ok(LispVal::Nil),
                 LispVal::Float(f) => {
                     if *f > 0.0 {
                         Ok(LispVal::Symbol(env.intern_symbol("T")))
@@ -811,6 +813,7 @@ pub(super) fn apply_new_numeric_ops(
             match &args[0] {
                 LispVal::Number(n) => Ok(LispVal::Number(n + 1)),
                 LispVal::Float(f) => Ok(LispVal::Float(f + 1.0)),
+                LispVal::Float32(f) => Ok(LispVal::Float32(f + 1.0)),
                 _ => Err(LispError::Generic(format!(
                     "ADD1: expected a number, got {}",
                     err_val(&args[0])
@@ -826,6 +829,7 @@ pub(super) fn apply_new_numeric_ops(
             match &args[0] {
                 LispVal::Number(n) => Ok(LispVal::Number(n - 1)),
                 LispVal::Float(f) => Ok(LispVal::Float(f - 1.0)),
+                LispVal::Float32(f) => Ok(LispVal::Float32(f - 1.0)),
                 _ => Err(LispError::Generic(format!(
                     "SUB1: expected a number, got {}",
                     err_val(&args[0])

@@ -494,6 +494,7 @@ fn apply_array_writeback(
                 .map(|it| match it {
                     crate::jit::Value::Int(n) => LispVal::Number(n),
                     crate::jit::Value::Float(f) => LispVal::Float(f),
+                    crate::jit::Value::Float32(f) => LispVal::Float32(f),
                     crate::jit::Value::Bool(b) => {
                         if b {
                             LispVal::Symbol(env.intern_symbol("T"))
@@ -791,7 +792,9 @@ pub(super) fn char_byte_from_number(n: i64, context: &str) -> Result<u8, String>
 fn array_element_error(i: usize, it: &LispVal, elem: &crate::jit::Ty, e: String) -> String {
     use crate::jit::Ty;
     let name = crate::jit::ty_name(elem);
-    if matches!(it, LispVal::Nil) && matches!(elem, Ty::Int64 | Ty::Float64 | Ty::Char) {
+    if matches!(it, LispVal::Nil)
+        && matches!(elem, Ty::Int64 | Ty::Float64 | Ty::Float32 | Ty::Char)
+    {
         format!(
             "expected (array {name}) argument, but element {i} is () -- an uninitialized \
              (make-array n) slot. Build the array with (typed-array n '{name}), which is \
@@ -816,6 +819,14 @@ pub(super) fn lispval_to_typed(
             LispVal::Float(f) => Ok(Value::Float(*f)),
             LispVal::Number(n) => Ok(Value::Float(*n as f64)),
             other => Err(format!("expected float64 argument, got {}", err_val(other))),
+        },
+        // Only a float32 is a float32 argument (issue #425): an integer or a
+        // float64 would need a rounding the caller did not ask for; the
+        // caller writes `(float32 x)`. The guarded membrane then falls back
+        // to the dynamic closure, whose contagion rules handle the mix.
+        Ty::Float32 => match lv {
+            LispVal::Float32(f) => Ok(Value::Float32(*f)),
+            other => Err(format!("expected float32 argument, got {}", err_val(other))),
         },
         Ty::Bool => Ok(Value::Bool(!matches!(lv, LispVal::Nil))),
         // `boxed` (issue #476) is inert cargo: every `LispVal`, without
@@ -908,6 +919,7 @@ pub(super) fn typed_to_lispval(
     match v {
         Value::Int(n) => LispVal::Number(n),
         Value::Float(f) => LispVal::Float(f),
+        Value::Float32(f) => LispVal::Float32(f),
         Value::Bool(b) => {
             if b {
                 LispVal::Symbol(env.intern_symbol("T"))

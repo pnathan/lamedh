@@ -12,6 +12,7 @@
 //! |-------|-----------|
 //! | `123`, `-456` | `LispVal::Number(i64)` |
 //! | `3.14`, `-1e5`, `1.5E-3` | `LispVal::Float(f64)` |
+//! | `1.5f0`, `1f3`, `-2.5F-3` | `LispVal::Float32(f32)` |
 //! | `177Q`, `177q` | Octal literal (`177₈ = 127₁₀`) — Lisp 1.5 notation |
 //! | `0FFh` | Hex literal (digit-leading, assembly-style `H` suffix) |
 //! | `'c'` | Character literal → `LispVal::Char` (byte 0–255; escapes `\n \t \r \\ \' \0`) |
@@ -478,6 +479,28 @@ fn parse_hex_integer(input: &str) -> ParseResult<'_> {
     }
 }
 
+/// `float32` literal (issue #425): a decimal mantissa with the Common Lisp
+/// single-float exponent marker `f`/`F` and a mandatory exponent —
+/// `1.5f0`, `1f3`, `-2.5F-3`. The decimal string is rounded straight to the
+/// nearest `f32` (no detour through `f64`, which could round twice). A token
+/// such as `1f3h` is not a float32 (the trailing `h` makes it the hex
+/// literal `0x1F3`), so this parser fails softly and lets the others try.
+fn parse_float32(input: &str) -> ParseResult<'_> {
+    let (rest, (mantissa, _, exp)) = (
+        recognize((opt(tag("-")), digit1, opt((tag("."), digit1)))),
+        one_of("fF"),
+        recognize((opt(one_of("+-")), digit1)),
+    )
+        .parse(input)?;
+    if !at_token_end(rest) {
+        return Err(number_error(input));
+    }
+    match format!("{mantissa}e{exp}").parse::<f32>() {
+        Ok(f) => Ok((rest, LispVal::Float32(f))),
+        Err(_) => Err(number_error(input)),
+    }
+}
+
 fn parse_integer_or_overflow_float(input: &str) -> ParseResult<'_> {
     let (rest, s) = recognize(pair(opt(tag("-")), digit1)).parse(input)?;
     if !at_token_end(rest) {
@@ -523,6 +546,7 @@ fn parse_radix_literal(input: &str) -> ParseResult<'_> {
 
 fn parse_number(input: &str) -> ParseResult<'_> {
     alt((
+        parse_float32,
         parse_float,
         parse_radix_literal,
         parse_hex_integer,
