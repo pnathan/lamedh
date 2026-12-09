@@ -115,6 +115,24 @@
   type. Fixes the v0.4.1 regression where `sieve` stayed dynamic (about 6 s
   against 0.25 s). A tail-position `if` still has to join its branches.
 
+## Fixed: a typed function that returns an array argument returns that object (#686)
+
+- When a compiled typed function (`defun-typed`, `defun*`, one-door `defun`)
+  returns one of its array arguments, the caller now gets that argument
+  itself, as from the interpreter: `eq` holds, a later `aset` through the
+  result reaches the caller's array, and a `typed-array` stays a
+  `TYPED-ARRAY`. Before, the membrane decoded the returned buffer into a
+  fresh boxed `ARRAY`.
+- Cost: the returned typed array is no longer copied element by element.
+  Measured (cloud VM, 16384-element `float64` in-place add, 2000 calls):
+  about 15.6 -> 0.7 ns/element, the same as the identical kernel returning
+  `int64`.
+- An array the function allocated itself is still returned as a boxed
+  `ARRAY` copy, unchanged. A string passed as `(array char)` is unaffected.
+- Rust API: `JitFlags` gains `pub result_arg: Option<usize>` (the index of
+  the returned argument). **Breaking** for embedders that build `JitFlags`
+  with a struct literal; use `..Default::default()`.
+
 ## Fixed: rebinding a typed name with `def`, `setq` or `set` takes its typed edition out of service (#673)
 
 - `def`, `setq` and `set` over a global function cell, and a `defun` that
