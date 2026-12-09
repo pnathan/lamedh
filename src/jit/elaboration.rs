@@ -87,7 +87,7 @@ impl Cx<'_> {
     /// checker and codegen mode, so a boxed operand is refused uniformly —
     /// and, for comparison, so no `Core::Cmp` node is ever built over it.
     fn reject_boxed_arith_cmp(&self, t: &Ty) -> Result<(), String> {
-        if matches!(self.walk(t), Ty::Boxed) {
+        if self.walk_with(t, |w| matches!(w, Ty::Boxed)) {
             return Err(BOXED_ARITH_CMP_MSG.to_string());
         }
         Ok(())
@@ -106,7 +106,7 @@ impl Cx<'_> {
     /// Is `t` already known to be a float — `float64` or `float32` — under
     /// the substitution?
     fn is_float(&self, t: &Ty) -> bool {
-        matches!(self.walk(t), Ty::Float64 | Ty::Float32)
+        self.walk_with(t, |w| matches!(w, Ty::Float64 | Ty::Float32))
     }
 
     /// Integer literal `n` as a constant of float type `ft` (issue #530 /
@@ -163,6 +163,11 @@ impl Cx<'_> {
     /// diagnostics; may still be a variable).
     pub(super) fn walk(&self, t: &Ty) -> Ty {
         self.infer.borrow().walk(t)
+    }
+    /// Test the representative of `t` against `f` without cloning it.
+    pub(super) fn walk_with<R>(&self, t: &Ty, f: impl FnOnce(&Ty) -> R) -> R {
+        let inf = self.infer.borrow();
+        f(inf.walk_ref(t))
     }
     /// Resolve a type to a concrete type, erroring if it is still ambiguous.
     pub(super) fn resolve(&self, t: &Ty) -> Result<Ty, String> {
@@ -1074,8 +1079,8 @@ impl Cx<'_> {
         let Some(&ctor_id) = self.by_name.get(&format!("MAKE-{}", elem_def.name)) else {
             return (init_core, body_core);
         };
-        let mut getters = HashMap::new();
-        let mut setters = HashMap::new();
+        let mut getters = HashMap::default();
+        let mut setters = HashMap::default();
         for (i, (fname, _)) in elem_def.fields.iter().enumerate() {
             if let Some(&id) = self.by_name.get(&format!("{}-{fname}", elem_def.name)) {
                 getters.insert(id, i);

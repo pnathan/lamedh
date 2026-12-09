@@ -277,7 +277,10 @@ until the first item that is not one."
 (def $island-freeze-fuel 256)
 
 (defun island-macro-head-p (head)
-  (and (symbolp head) head (boundp head)
+  ;; VARIANT-CASE became a macro for speed (#687) but stays a head form the
+  ;; elaborator types itself (hm-elab-variant-case, Rust elab_variant_case);
+  ;; freezing must not expand it into the brand/field plumbing.
+  (and (symbolp head) head (not (eq head 'variant-case)) (boundp head)
        (macrop (handler-case (eval head) (error (e) nil)))))
 
 (defun island-freeze (form)
