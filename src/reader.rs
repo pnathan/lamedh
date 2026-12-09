@@ -545,6 +545,13 @@ fn parse_radix_literal(input: &str) -> ParseResult<'_> {
 }
 
 fn parse_number(input: &str) -> ParseResult<'_> {
+    // Every numeric production starts with a digit, `-`, or `#` (radix
+    // literal). Rejecting other first bytes up front skips six failed
+    // combinator attempts for every ordinary symbol token (startup cost).
+    match input.as_bytes().first() {
+        Some(b'0'..=b'9' | b'-' | b'#') => {}
+        _ => return Err(number_error(input)),
+    }
     alt((
         parse_float32,
         parse_float,

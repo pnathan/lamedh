@@ -1,5 +1,20 @@
 # v0.5.0 — unreleased
 
+## Faster startup: `with_stdlib()` runs ~17% fewer instructions (#427)
+
+- Interpreter-internal tables (the symbol table and the typed checker's
+  substitution, registry and scheme maps) hash with a fast non-cryptographic
+  hasher instead of SipHash; they were ~16% of the standard-library load.
+  Iteration order of those tables is now deterministic (it was random per
+  process before); nothing observable depended on it.
+- The type checker's unifier, occurs-check and compileability gate inspect
+  types by reference instead of cloning deep type trees on every step.
+- The reader skips the six numeric parsers for tokens that cannot start a
+  number (anything not beginning with a digit, `-` or `#`).
+- Measured (callgrind, `lamedh -s '(+ 1 2)'`, release): 1.769G -> 1.475G
+  instructions. The 0.4.1 release is 1.865G, so startup is ~21% cheaper
+  than 0.4.1 in instruction terms. Behavior is unchanged.
+
 ## Performance: `float32` array loops under the native JIT (#678)
 
 - #436's loop versioning now covers packed `(array float32)` accesses: a
