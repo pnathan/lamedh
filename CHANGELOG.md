@@ -1,5 +1,17 @@
 # v0.5.0 — unreleased
 
+## The CLI ships concurrency and parallel builtins again
+
+- `lamedh-cli` depended on the library with `default-features = false` and
+  re-enabled only `jit`, so a CLI built on its own (`cargo build -p
+  lamedh-cli`, `cargo install`, and the release workflow's `--package
+  lamedh-cli`) lacked the `concurrency` and `parallel` features:
+  `spawn-thread`, channels and `spawn` were unbound (the `sandbox-fuel`
+  example failed) and `par-map!`/`par-fill!` ran without rayon. The CLI now
+  has `parallel` and `concurrency` features, on by default, forwarding to the
+  library. Workspace builds (`cargo build` at the root) were unaffected.
+  Found by the cross-version benchmark (#711).
+
 ## Typed recursion: cheaper non-tail native calls
 
 - Every non-leaf direct native call (v0.4.1 onward, from the pending-tail
