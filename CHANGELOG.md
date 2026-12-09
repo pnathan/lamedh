@@ -1,5 +1,23 @@
 # v0.5.0 — unreleased
 
+## `match`, `ematch`, `destructuring-bind` compile their patterns (#688)
+
+- The three forms are macros (they were `defvau` operatives). Each call site
+  expands once (cached, #460) into straight-line tests (`consp`, `equal`,
+  `car`/`cdr`, `record-brand`) with the pattern variables bound by `let`,
+  instead of running `pat-match` and `eval`ing a sealed lambda on every
+  call. Measured (release CLI, cloud VM, startup subtracted): a two-clause
+  `match` over `(add x y)`/`(mul x y)` in a 20,000-call loop 3.1 s -> 0.25 s
+  (about 12x).
+- Patterns with `?or` or segment variables (`??xs`) are not compiled: that
+  form expands to the original operative (kept as `$match-dynamic`,
+  `$ematch-dynamic`, `$destructuring-bind-dynamic`), so its behavior is
+  unchanged. Malformed clauses take the same path.
+- Behavior notes: test order, repeated-variable checks, `?is` predicate
+  calls, `:when` guards, the no-match result and `ematch`'s MATCH-FAILURE
+  data are unchanged. Clause bodies are now in tail position. `type-of`
+  and help report the three forms as macros.
+
 ## The CLI ships concurrency and parallel builtins again
 
 - `lamedh-cli` depended on the library with `default-features = false` and
