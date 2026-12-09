@@ -882,10 +882,36 @@ rejected, exactly as the native codegen path rejects it."
 type error nested inside one surfaces), discarding the types."
   (progn (mapc (lambda (a) (hm-elab state tyenv a)) args) nil))
 
+(defun hm-lower-small-numeric (head args)
+  "Lowering of the small numeric predicates/successors (zerop plusp minusp onep
+evenp oddp 1+ add1 1- sub1) to forms the elaborator already types (#427), or
+NIL. One argument only. Mirrors lower_small_numeric in src/jit/elaboration.rs."
+  (if (and (consp args) (null (cdr args)))
+      (let ((x (car args)))
+        (cond
+          ;; zerop/evenp/oddp are integer-only in the evaluator: pin to int64.
+          ((eq head 'zerop)
+           (list 'let-typed (list (list '$lower-arg 'int64 x)) (list '= '$lower-arg 0)))
+          ((eq head 'plusp) (list '> x 0))
+          ((eq head 'minusp) (list '< x 0))
+          ((eq head 'onep) (list '= x 1))
+          ((member head '(1+ add1)) (list '+ x 1))
+          ((member head '(1- sub1)) (list '- x 1))
+          ((eq head 'evenp)
+           (list 'let-typed (list (list '$lower-arg 'int64 x))
+                 (list '= (list 'remainder '$lower-arg 2) 0)))
+          ((eq head 'oddp)
+           (list 'let-typed (list (list '$lower-arg 'int64 x))
+                 (list 'not (list '= (list 'remainder '$lower-arg 2) 0))))
+          (t nil)))
+      nil))
+
 (defun hm-elab-form (state tyenv head args)
-  (if (hm-codegen-p state)
-      (hm-elab-form-codegen state tyenv head args)
-      (hm-elab-form-checking state tyenv head args)))
+  (let ((lowered (hm-lower-small-numeric head args)))
+    (cond
+      (lowered (hm-elab state tyenv lowered))
+      ((hm-codegen-p state) (hm-elab-form-codegen state tyenv head args))
+      (t (hm-elab-form-checking state tyenv head args)))))
 
 (defun hm-elab-form-checking (state tyenv head args)
   "Cx::elab's dispatch table under `checking: true`."
@@ -960,6 +986,13 @@ Cx::elab_stmt."
     ((eq (car form) 'let*)
      (hm-elab-let state tyenv (hm-check-let-star (cdr form)) t))
     ((eq (car form) 'progn) (hm-elab-body state tyenv (cdr form) t))
+    ;; A discarded IF need not join its branch types: each arm becomes
+    ;; (progn arm false), so both are BOOL. Mirrors the "IF" arm of elab_stmt.
+    ((and (eq (car form) 'if) (= (length form) 4))
+     (hm-elab state tyenv
+              (list 'if (cadr form)
+                    (hm-branch-body (list (caddr form)) t)
+                    (hm-branch-body (list (cadddr form)) t))))
     (t (hm-elab state tyenv form))))
 
 (defun hm-elab-loop-body (state tyenv forms)

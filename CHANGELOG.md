@@ -15,6 +15,40 @@
   instructions. The 0.4.1 release is 1.865G, so startup is ~21% cheaper
   than 0.4.1 in instruction terms. Behavior is unchanged.
 
+## Performance: SIMD lanes for elementwise float loops (#705)
+
+- The native JIT runs a counted `while` loop over `float64` or `float32`
+  typed arrays in 2-lane (`float64`) or 4-lane (`float32`) SIMD when every
+  statement before the increment is a store `(aset out i e)` and `e` uses
+  only `+ - * /` over `(aref a i)` reads and loop-invariant values. The loop
+  must already qualify for #436's bounds hoisting with step 1; the scalar
+  loop finishes the last few elements.
+- Results are bit-identical to the scalar loop and to the interpreter,
+  including NaN payloads, infinities, signed zeros and subnormals, and when
+  arrays are passed twice (`out` the same array as an input). Reductions
+  (`(setq acc (+ acc ...))`) are not vectorized, since that would reorder
+  the additions; integer loops are not vectorized either.
+- Measured with cachegrind (4,096-element arrays): `float64` `out = a + b`
+  16.6 -> 8.0 instructions per element, `float32` axpy 16.9 -> 5.7.
+  Wall clock (65,536 elements, cloud VM, median of 5 interleaved runs):
+  `float64` add 0.59 -> 0.29 ns/element, `float64` axpy 0.55 -> 0.36,
+  `float32` axpy 0.60 -> 0.24.
+
+## Performance: more plain `defun` code reaches the typed tier (#427)
+
+- `zerop`, `plusp`, `minusp`, `onep`, `evenp`, `oddp`, `1+`/`add1` and
+  `1-`/`sub1` lower to their Core equivalents in both the Rust elaborator and
+  the portable checker (`lib/46-hm-check.lisp`), so recursive kernels such as
+  `ack` and `tsum` compile with no source edits (`ack` 75 ms to about 1 ms).
+  `zerop`/`evenp`/`oddp` pin their operand to int64, as the evaluator accepts
+  only integers there. Same stability assumption as `+`, `=` and `abs`:
+  redefining one of these names after a typed caller compiled does not retire
+  that caller (#673).
+- An `if` whose value is discarded (a non-final form of a body, a `while`/`for`
+  body, a `let` in statement position) no longer needs its branches to share a
+  type. Fixes the v0.4.1 regression where `sieve` stayed dynamic (about 6 s
+  against 0.25 s). A tail-position `if` still has to join its branches.
+
 ## Performance: `float32` array loops under the native JIT (#678)
 
 - #436's loop versioning now covers packed `(array float32)` accesses: a
