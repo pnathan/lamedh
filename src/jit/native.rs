@@ -2692,13 +2692,23 @@ impl Emitter<'_, '_, '_> {
         // returned only a placeholder and parked the real call in the ctx
         // pending cell; resolve it HERE so it can never leak upward and
         // replace this function's own result at the top-level invoke loop.
-        let resolved = {
-            let rc = self
-                .b
-                .ins()
-                .call(self.resolve_pending_ref, &[self.ctx_ptr, call_result]);
-            self.b.inst_results(rc)[0]
-        };
+        // The common case (nothing parked) is one load and a branch; only a
+        // parked call pays the host round-trip (`Ctx::pending_flag`).
+        let flag_off = std::mem::offset_of!(Ctx, pending_flag) as i32;
+        let flag = self
+            .b
+            .ins()
+            .load(types::I64, MemFlagsData::trusted(), self.ctx_ptr, flag_off);
+        let resolved = self.branch_to_slot(
+            flag,
+            |s| {
+                let rc =
+                    s.b.ins()
+                        .call(s.resolve_pending_ref, &[s.ctx_ptr, call_result]);
+                s.b.inst_results(rc)[0]
+            },
+            |_| call_result,
+        );
         self.b.ins().stack_store(self.ptr, resolved, outer_res, 0);
         self.b.ins().jump(outer_merge_b, &[]);
 

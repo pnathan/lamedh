@@ -32,6 +32,12 @@ pub struct Ctx<'a> {
     /// tail call (Tier 1) never touches this: it loops within the callee's
     /// own edition instead.
     pub(super) pending_tail: RefCell<Option<(usize, Vec<u64>)>>,
+    /// Mirror of `pending_tail.is_some()` as a plain word (1 = parked), so
+    /// native code can test it with one load instead of calling out to
+    /// `jit_resolve_pending_tail` after every direct call. Written only by
+    /// [`Ctx::set_pending_tail`] / [`Ctx::take_pending_tail`]; its byte
+    /// offset is taken with `offset_of!` (see `Emitter::emit_call`).
+    pub(super) pending_flag: Cell<u64>,
     /// Set by `int_bin` when a checked integer operation overflows (issue #228).
     /// The membrane reads this after the call returns and sets the evaluator's
     /// `OVERFLOW` condition flag.
@@ -504,10 +510,12 @@ impl Ctx<'_> {
     /// stack slot, or a `Vec` about to be dropped) need not outlive this call.
     pub(super) fn set_pending_tail(&self, id: usize, args: &[u64]) {
         *self.pending_tail.borrow_mut() = Some((id, args.to_vec()));
+        self.pending_flag.set(1);
     }
 
     /// Take (clear) any pending tail call recorded since the last check.
     pub(super) fn take_pending_tail(&self) -> Option<(usize, Vec<u64>)> {
+        self.pending_flag.set(0);
         self.pending_tail.borrow_mut().take()
     }
 
@@ -592,6 +600,7 @@ impl Ctx<'_> {
             arena_live: Cell::new(0),
             arena_peak: Cell::new(0),
             pending_tail: RefCell::new(None),
+            pending_flag: Cell::new(0),
             overflow: Cell::new(false),
             div_by_zero: Cell::new(false),
             depth: Cell::new(0),
