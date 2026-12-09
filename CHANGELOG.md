@@ -1,5 +1,15 @@
 # v0.5.0 — unreleased
 
+## Typed recursion: cheaper non-tail native calls
+
+- Every non-leaf direct native call (v0.4.1 onward, from the pending-tail
+  resolve added with the float fuzzer fix) made a host round-trip to
+  `jit_resolve_pending_tail`; it is now one load and a branch on a flag in
+  `Ctx`, and the host call happens only when a cross-function tail call is
+  actually parked. Typed `fib(32)` runs ~19% fewer instructions than v0.4.1
+  (net of startup, cachegrind: 652M -> 532M, below v0.4.0's 545M);
+  `ack(3,7)` 54M -> 49M. Results unchanged. (Recursion regression bisect.)
+
 ## Performance: `float32` array loops under the native JIT (#678)
 
 - #436's loop versioning now covers packed `(array float32)` accesses: a

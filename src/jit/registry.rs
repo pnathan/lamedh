@@ -2136,6 +2136,7 @@ impl Jit {
             arena_live: Cell::new(0),
             arena_peak: Cell::new(0),
             pending_tail: RefCell::new(None),
+            pending_flag: Cell::new(0),
             overflow: Cell::new(false),
             div_by_zero: Cell::new(false),
             depth: Cell::new(0),
