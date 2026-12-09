@@ -22,10 +22,10 @@
 
 ## Regressions still open in 0.5.0
 
-1. **Startup.** Empty-script cost went 1,069M → 1,865M instructions from 0.4.0 to 0.4.1 (native stdlib load 91 → 182 ms); 0.5.0 is 1,774M / 176 ms. Every short script pays it, so most examples are slower than 0.4.0 in wall time.
-2. **Self-recursive typed native code.** For identical typed IR, the scaled `defun-typed` ack/fib/tailsum kernels execute 1.2–2x more instructions since 0.4.1 (tailsum 6,602M → 12,900M net). Candidates in v0.4.0..v0.4.1: #625 (typed-call depth cap), #615 (per-iteration arena reclaim in scalar tail loops), #641 (Cranelift 0.133 → 0.134). Not bisected.
-3. **Auto-compile coverage.** The untyped `tri-impl` sieve compiled NATIVE in 0.4.0 and is interpreted since 0.4.1 (`if branches disagree: Bool vs Int64` for an `if` in statement position): 0.30 s → 9.7 s.
-4. **Packaging.** `cargo build -p lamedh-cli` (and so presumably `cargo install lamedh-cli`) builds the library without `concurrency`/`parallel`; `spawn-thread` is unbound and `examples/sandbox-fuel` fails on all three versions.
+1. **Startup.** Empty-script cost went 1,069M → 1,865M instructions from 0.4.0 to 0.4.1 (native stdlib load 91 → 182 ms); 0.5.0 is 1,774M / 176 ms. Every short script pays it, so most examples are slower than 0.4.0 in wall time. Tracked in #702.
+2. **Self-recursive typed native code.** For identical typed IR, the scaled `defun-typed` ack/fib/tailsum kernels execute 1.2–2x more instructions since 0.4.1 (tailsum 6,602M → 12,900M net). Tracked in #704; cause is the `jit_resolve_pending_tail` FFI call after every non-leaf native call, fixed in PR #710 (not in 610c3c7).
+3. **Auto-compile coverage.** The untyped `tri-impl` sieve compiled NATIVE in 0.4.0 and is interpreted since 0.4.1 (`if branches disagree: Bool vs Int64` for an `if` in statement position): 0.30 s → 9.7 s. Tracked in #699.
+4. **Packaging.** `cargo build -p lamedh-cli` (and so presumably `cargo install lamedh-cli`) builds the library without `concurrency`/`parallel`; `spawn-thread` is unbound and `examples/sandbox-fuel` fails on all three versions. Not yet filed.
 
 ## Workload families (geomean speedup of 0.5.0)
 
