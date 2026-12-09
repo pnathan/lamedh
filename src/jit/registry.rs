@@ -1,5 +1,5 @@
 use super::*;
-use std::collections::HashSet;
+use crate::fxhash::FxHashSet as HashSet;
 #[cfg(feature = "jit")]
 use std::sync::Arc;
 
@@ -111,10 +111,10 @@ impl TypedFn {
             ret: RefCell::new(ret),
             core: RefCell::new(None),
             may_mutate: RefCell::new(Vec::new()),
-            inlined_from: RefCell::new(HashSet::new()),
+            inlined_from: RefCell::new(HashSet::default()),
             leaf: Cell::new(false),
             #[cfg(feature = "jit")]
-            leaf_assumed: RefCell::new(HashSet::new()),
+            leaf_assumed: RefCell::new(HashSet::default()),
             slots: Cell::new(slots),
             stale: RefCell::new(None),
             compiled: RefCell::new(None),
@@ -206,7 +206,7 @@ impl TypedFn {
     /// by any other function's own inlining.
     fn inline_candidates(&self, core: &Core, funcs: &[Rc<TypedFn>]) -> HashSet<usize> {
         const INLINE_NODE_BUDGET: usize = 30;
-        let mut called = HashSet::new();
+        let mut called = HashSet::default();
         inline_call_ids(core, &mut called);
         called
             .into_iter()
@@ -229,11 +229,11 @@ impl TypedFn {
                 // that case. Also reject a callee that (transitively) calls
                 // back into `self` — inlining it would re-introduce a cycle
                 // this single-level pass is not designed to reason about.
-                let mut seen_self_recursion = HashSet::new();
+                let mut seen_self_recursion = HashSet::default();
                 if inline_reaches(funcs, &callee_core, id, &mut seen_self_recursion) {
                     return false;
                 }
-                let mut seen_back_edge = HashSet::new();
+                let mut seen_back_edge = HashSet::default();
                 !inline_reaches(funcs, &callee_core, self.id, &mut seen_back_edge)
             })
             .collect()
@@ -284,7 +284,7 @@ impl TypedFn {
             None => return Vec::new(),
         };
         let (inlined, _slots, _ids) = self.inlined_body(&core, funcs);
-        let mut set = HashSet::new();
+        let mut set = HashSet::default();
         inline_call_ids(&inlined, &mut set);
         let mut ids: Vec<usize> = set.into_iter().collect();
         ids.sort_unstable();
@@ -311,7 +311,7 @@ impl TypedFn {
         // Issue #438: the residual calls of the body both editions are built
         // from. None means this function is a leaf. Published before the
         // native compile below, so the leaf table it reads is current.
-        let mut residual = HashSet::new();
+        let mut residual = HashSet::default();
         inline_call_ids(&core, &mut residual);
         let leaf = residual.is_empty();
         self.leaf.set(leaf);
@@ -663,7 +663,7 @@ impl Jit {
                     // so it has assumed nothing about any callee yet.
                     leaf: Cell::new(f.leaf.get()),
                     #[cfg(feature = "jit")]
-                    leaf_assumed: RefCell::new(HashSet::new()),
+                    leaf_assumed: RefCell::new(HashSet::default()),
                     slots: Cell::new(f.slots.get()),
                     stale: RefCell::new(f.stale.borrow().clone()),
                     compiled: RefCell::new(f.compiled.borrow().clone()),
@@ -714,8 +714,8 @@ impl Jit {
             .by_name
             .get(&name.to_uppercase())
             .ok_or_else(|| format!("unknown function `{name}`"))?;
-        let mut seen = HashSet::new();
-        let mut found: HashMap<String, Rc<super::host::HostFn>> = HashMap::new();
+        let mut seen = HashSet::default();
+        let mut found: HashMap<String, Rc<super::host::HostFn>> = HashMap::default();
         let mut stack = vec![root];
         while let Some(id) = stack.pop() {
             if !seen.insert(id) {
@@ -839,7 +839,7 @@ impl Jit {
             }
         }
         let mut fields: Vec<(String, Ty)> = Vec::new();
-        let vars = HashMap::new();
+        let vars = HashMap::default();
         for f in &specs {
             let parts = list_to_vec(f);
             match parts.as_slice() {
@@ -897,7 +897,7 @@ impl Jit {
                 variant: variant.clone(),
             })
         });
-        let mut vars: HashMap<String, u32> = HashMap::new();
+        let mut vars: HashMap<String, u32> = HashMap::default();
         for (i, p) in params.iter().enumerate() {
             if vars.insert(p.clone(), i as u32).is_some() {
                 return Err(format!("record `{name}`: duplicate type parameter {p}"));
@@ -1128,7 +1128,7 @@ impl Jit {
                 continue;
             }
             let calls_id = f.core.borrow().as_ref().is_some_and(|core| {
-                let mut callees = HashSet::new();
+                let mut callees = HashSet::default();
                 inline_call_ids(core, &mut callees);
                 callees.contains(&id)
             });
@@ -1408,8 +1408,8 @@ impl Jit {
                 infer: RefCell::new(infer),
                 checking: false,
                 resolver: None,
-                derived: RefCell::new(HashMap::new()),
-                assumptions: RefCell::new(HashMap::new()),
+                derived: RefCell::new(HashMap::default()),
+                assumptions: RefCell::new(HashMap::default()),
                 avoid_gen: RefCell::new(Vec::new()),
             };
             let (core, body_ty) = cx.elab_body(&items[3..], &mut scope, &mut max_slots)?;
@@ -1626,8 +1626,8 @@ impl Jit {
                 infer: RefCell::new(infer),
                 checking: false,
                 resolver: None,
-                derived: RefCell::new(HashMap::new()),
-                assumptions: RefCell::new(HashMap::new()),
+                derived: RefCell::new(HashMap::default()),
+                assumptions: RefCell::new(HashMap::default()),
                 avoid_gen: RefCell::new(Vec::new()),
             };
             let (core, body_ty) = cx.elab_body(body, &mut scope, &mut max_slots)?;
@@ -1706,8 +1706,8 @@ impl Jit {
                 infer: RefCell::new(infer),
                 checking: false,
                 resolver: None,
-                derived: RefCell::new(HashMap::new()),
-                assumptions: RefCell::new(HashMap::new()),
+                derived: RefCell::new(HashMap::default()),
+                assumptions: RefCell::new(HashMap::default()),
                 avoid_gen: RefCell::new(Vec::new()),
             };
             let (_core, body_ty) = cx.elab_body(body, &mut scope, &mut max_slots)?;
@@ -1803,8 +1803,8 @@ impl Jit {
                 infer: RefCell::new(infer),
                 checking: false,
                 resolver: None,
-                derived: RefCell::new(HashMap::new()),
-                assumptions: RefCell::new(HashMap::new()),
+                derived: RefCell::new(HashMap::default()),
+                assumptions: RefCell::new(HashMap::default()),
                 avoid_gen: RefCell::new(Vec::new()),
             };
             let (core, body_ty) = cx.elab_body(body, &mut scope, &mut max_slots)?;
@@ -1916,8 +1916,8 @@ impl Jit {
                 infer: RefCell::new(infer),
                 checking: true,
                 resolver,
-                derived: RefCell::new(HashMap::new()),
-                assumptions: RefCell::new(HashMap::new()),
+                derived: RefCell::new(HashMap::default()),
+                assumptions: RefCell::new(HashMap::default()),
                 avoid_gen: RefCell::new(own_vars),
             };
             let (_core, body_ty) = cx.elab_body(body, &mut scope, &mut max_slots)?;
@@ -2008,8 +2008,8 @@ impl Jit {
             infer: RefCell::new(infer),
             checking: true,
             resolver,
-            derived: RefCell::new(HashMap::new()),
-            assumptions: RefCell::new(HashMap::new()),
+            derived: RefCell::new(HashMap::default()),
+            assumptions: RefCell::new(HashMap::default()),
             avoid_gen: RefCell::new(Vec::new()),
         };
         let (_, ty) = cx.elab_body(std::slice::from_ref(expr), &mut scope, &mut max_slots)?;
@@ -3111,7 +3111,7 @@ fn inline_reaches(
     target: usize,
     visited: &mut HashSet<usize>,
 ) -> bool {
-    let mut ids = HashSet::new();
+    let mut ids = HashSet::default();
     inline_call_ids(core, &mut ids);
     for id in ids {
         if id == target {
@@ -3155,7 +3155,7 @@ fn parse_scheme_form(
         }
         _ => (Vec::new(), form.clone()),
     };
-    let mut vars: HashMap<String, u32> = HashMap::new();
+    let mut vars: HashMap<String, u32> = HashMap::default();
     for (i, n) in var_names.iter().enumerate() {
         if vars.insert(n.clone(), i as u32).is_some() {
             return Err(format!("declare-type!: duplicate type variable {n}"));

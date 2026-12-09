@@ -23,7 +23,7 @@
 //!   ("cannot infer …"), because codegen needs a concrete representation.
 
 use super::Ty;
-use std::collections::HashMap;
+use crate::fxhash::FxHashMap as HashMap;
 
 /// A type **scheme** `∀ vars. ty` — a generalized (polymorphic) type produced by
 /// the checker (#162). `(defun id (x) x)` checks as `∀α. α → α`; the compiler
@@ -115,23 +115,36 @@ impl Infer {
         cur
     }
 
+    /// Borrowing form of [`walk`](Infer::walk): the same representative, with
+    /// no clone of the (possibly deep) type. Prefer this for inspection.
+    pub(crate) fn walk_ref<'a>(&'a self, t: &'a Ty) -> &'a Ty {
+        let mut cur = t;
+        while let Ty::Var(v) = cur {
+            match self.subst.get(v) {
+                Some(next) => cur = next,
+                None => break,
+            }
+        }
+        cur
+    }
+
     /// Does variable `v` occur anywhere in `t` (under the current
     /// substitution)? The occurs-check that keeps [`bind`](Infer::bind) from
     /// constructing a cyclic (infinite) type such as `α = (array α)`.
     pub(crate) fn occurs(&self, v: u32, t: &Ty) -> bool {
-        match self.walk(t) {
-            Ty::Var(w) => v == w,
+        match self.walk_ref(t) {
+            Ty::Var(w) => v == *w,
             // A variant is a set of brand names — no component types.
             Ty::Variant(_) => false,
             // A parametric application recurses into its arguments.
             Ty::App(_, args) => args.iter().any(|a| self.occurs(v, a)),
             // Compound types recurse into their components.
-            Ty::Array(elem) | Ty::List(elem) => self.occurs(v, &elem),
-            Ty::Pair(a, b) => self.occurs(v, &a) || self.occurs(v, &b),
-            Ty::Fn(ps, r) => ps.iter().any(|p| self.occurs(v, p)) || self.occurs(v, &r),
+            Ty::Array(elem) | Ty::List(elem) => self.occurs(v, elem),
+            Ty::Pair(a, b) => self.occurs(v, a) || self.occurs(v, b),
+            Ty::Fn(ps, r) => ps.iter().any(|p| self.occurs(v, p)) || self.occurs(v, r),
             Ty::Record(fields, rest) => {
                 fields.iter().any(|(_, ft)| self.occurs(v, ft))
-                    || rest.map(|r| self.occurs(v, &r)).unwrap_or(false)
+                    || rest.as_ref().map(|r| self.occurs(v, r)).unwrap_or(false)
             }
             Ty::Struct(def) => def.fields.iter().any(|(_, ft)| self.occurs(v, ft)),
             // Scalars and nullary checkable types contain no variables.
@@ -178,6 +191,24 @@ impl Infer {
     /// binding; equal scalars succeed; arrays/lists/pairs/arrows unify
     /// structurally; structs unify by identity; everything else is a mismatch.
     pub(crate) fn unify(&mut self, a: &Ty, b: &Ty) -> Result<(), String> {
+        // Fast path: two already-equal scalars (the overwhelmingly common
+        // case) unify with no substitution change and no type clone.
+        {
+            let (ra, rb) = (self.walk_ref(a), self.walk_ref(b));
+            if matches!(
+                (ra, rb),
+                (Ty::Int64, Ty::Int64)
+                    | (Ty::Float64, Ty::Float64)
+                    | (Ty::Float32, Ty::Float32)
+                    | (Ty::Bool, Ty::Bool)
+                    | (Ty::Char, Ty::Char)
+                    | (Ty::Symbol, Ty::Symbol)
+                    | (Ty::Str, Ty::Str)
+                    | (Ty::Boxed, Ty::Boxed)
+            ) {
+                return Ok(());
+            }
+        }
         let a = self.walk(a);
         let b = self.walk(b);
         match (a, b) {
@@ -475,8 +506,8 @@ impl Infer {
     /// representation) *or* any checkable-but-not-compileable type (#162), so the
     /// native backend only ever sees the unboxable lattice.
     pub(crate) fn resolve(&self, t: &Ty) -> Result<Ty, String> {
-        let w = self.walk(t);
-        match &w {
+        let w = self.walk_ref(t);
+        match w {
             Ty::Var(v) => Err(format!(
                 "cannot infer type (ambiguous: type variable ?{v} is unconstrained)"
             )),
@@ -486,11 +517,11 @@ impl Infer {
             | Ty::Bool
             | Ty::Char
             | Ty::Struct(_)
-            | Ty::Boxed => Ok(w),
+            | Ty::Boxed => Ok(w.clone()),
             Ty::Array(elem) => Ok(Ty::Array(Box::new(self.resolve(elem)?))),
             Ty::Any => Err(format!(
                 "type {} is not compileable (write an explicit `boxed` annotation in a defun-typed/declare-typed signature to carry it through typed code opaquely)",
-                super::ty_name(&w)
+                super::ty_name(w)
             )),
             other => Err(format!("type {} is not compileable", super::ty_name(other))),
         }

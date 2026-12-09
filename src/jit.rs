@@ -49,9 +49,9 @@
 //! Integer arithmetic wraps and integer `/`,`mod` by zero yield `0` (no panics);
 //! this diverges from the checked tree-walker and is revisited with #67.
 
+use crate::fxhash::FxHashMap as HashMap;
 use crate::{LispVal, Shared, SharedCell, StructObj, TypedArrayObj};
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
 use std::rc::Rc;
 
 #[cfg(feature = "jit")]

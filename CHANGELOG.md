@@ -26,6 +26,21 @@
   unchanged. Kernel fuel: a compiled `and`/`or`/`let*` charges one step
   fewer than the old fallback did (the fallback's hand-off step).
 
+## Faster startup: `with_stdlib()` runs ~17% fewer instructions (#427)
+
+- Interpreter-internal tables (the symbol table and the typed checker's
+  substitution, registry and scheme maps) hash with a fast non-cryptographic
+  hasher instead of SipHash; they were ~16% of the standard-library load.
+  Iteration order of those tables is now deterministic (it was random per
+  process before); nothing observable depended on it.
+- The type checker's unifier, occurs-check and compileability gate inspect
+  types by reference instead of cloning deep type trees on every step.
+- The reader skips the six numeric parsers for tokens that cannot start a
+  number (anything not beginning with a digit, `-` or `#`).
+- Measured (callgrind, `lamedh -s '(+ 1 2)'`, release): 1.769G -> 1.475G
+  instructions. The 0.4.1 release is 1.865G, so startup is ~21% cheaper
+  than 0.4.1 in instruction terms. Behavior is unchanged.
+
 ## Performance: SIMD lanes for elementwise float loops (#705)
 
 - The native JIT runs a counted `while` loop over `float64` or `float32`
