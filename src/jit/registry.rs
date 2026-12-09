@@ -2456,11 +2456,23 @@ impl Jit {
         if let Some(msg) = ctx.pending_error.borrow_mut().take() {
             return JitEntry::Entered(Err(msg));
         }
+        // #686: an array result that is one of the arguments' own buffers
+        // (an in-place kernel returning its output array) is that argument.
+        // Words are buffer addresses, so equality is identity; the type check
+        // guards against a scalar result that happens to equal an address.
+        let result_arg = matches!(ret, Ty::Array(_))
+            .then(|| (0..words.len()).find(|&i| words[i] == w && tys[i] == ret))
+            .flatten();
         let flags = JitFlags {
             overflow: ctx.overflow.get(),
             div_by_zero: ctx.div_by_zero.get(),
+            result_arg,
         };
-        let result = Value::from_word(w, &ret, &ctx);
+        let result = match result_arg.map(|i| &args[i]) {
+            // A zero-copy typed array argument IS the result: no decode.
+            Some(Value::TypedArray(ta)) => Value::TypedArray(ta.clone()),
+            _ => Value::from_word(w, &ret, &ctx),
+        };
         // Skip the write-back copy-out for a parameter the static may-mutate
         // analysis (`core_may_mutate_slot`, computed at define-time into
         // `f.may_mutate`) proves this function's body never writes through —
@@ -2524,7 +2536,7 @@ impl Jit {
             vals.push(lispval_to_value(a, ty)?);
         }
         let alias = crate::jit::array_alias_map(args, &ptys);
-        let (result, updated, _flags) =
+        let (result, updated, flags) =
             self.call_with_array_writeback_aliased(name, &vals, &alias)?;
         for (orig, upd) in args.iter().zip(updated) {
             if let (LispVal::Array(rc), Some(Value::Array(items))) = (orig, upd) {
@@ -2554,6 +2566,12 @@ impl Jit {
             // its own buffer (`Value::to_word`'s `TypedArray` arm) — the
             // callee's `store`/`aset` already mutated it in place, so
             // (unlike `LispVal::Array` above) there is nothing to copy back.
+        }
+        // #686: a returned argument is returned as itself (now written back).
+        if let Some(i) = flags.result_arg
+            && matches!(args[i], LispVal::Array(_) | LispVal::TypedArray(_))
+        {
+            return Ok(args[i].clone());
         }
         Ok(value_to_lispval(&result, &ret))
     }
