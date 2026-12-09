@@ -1,5 +1,31 @@
 # v0.5.0 — unreleased
 
+## Compiled `and`, `or`, `let*`; `variant-case` is a cached macro (#427, #687)
+
+- `and`, `or` and `let*` inside function bodies now run in the compiled
+  closure IR instead of falling back to the tree-walker. `let*` keeps its
+  one-frame sequential semantics exactly (an init sees only earlier
+  binders; a closure made by an init sees later binders once bound) and,
+  with distinct binders, uses slot-addressed reads. Binders that are
+  special (dynamic) or unbindable still take the tree-walker path.
+  Measured (release CLI, cloud VM, startup subtracted, 300,000 calls): a
+  three-binding `let*` function 585 -> 420 ms, an `and`/`or` predicate
+  655 -> 555 ms.
+- `variant-case` is a macro (it was a `defvau`), so each call site expands
+  once and the expansion is cached (#460). Exhaustiveness is still checked:
+  a cheap per-call guard re-runs the full check whenever the variant's
+  constructor list changed since expansion, so redefining a variant reports
+  a newly non-exhaustive case exactly as before. Errors (non-exhaustive,
+  wrong field count, no clause for brand) keep their wording.
+  `unwrap-or`-style Option/Result helpers run about 3x faster (20,000-call
+  loop 740 -> 230 ms).
+- Behavior notes: a `variant-case` clause body is now in tail position, so
+  tail recursion through it no longer grows the stack. `type-of`/help report
+  `variant-case` as a macro. Malformed clauses expand to the original
+  operative (kept as `$variant-case-dynamic`), so their errors are
+  unchanged. Kernel fuel: a compiled `and`/`or`/`let*` charges one step
+  fewer than the old fallback did (the fallback's hand-off step).
+
 ## Performance: `float32` array loops under the native JIT (#678)
 
 - #436's loop versioning now covers packed `(array float32)` accesses: a

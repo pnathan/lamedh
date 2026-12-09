@@ -587,6 +587,45 @@ impl Environment {
         })
     }
 
+    /// Create a child slot frame whose slots start EMPTY and fill in
+    /// routing order through [`Environment::push_slot`] — the compiled
+    /// `LET*` frame. Until slot `i` is pushed, `routing[i]` is unbound on
+    /// this frame (reads, SETQ and `set_id` treat it like an unrouted id),
+    /// which is exactly the tree-walker's sequential single-frame
+    /// semantics.
+    pub(crate) fn new_child_with_pending_slots(
+        parent: &Shared<Environment>,
+        routing: Shared<Vec<u32>>,
+    ) -> Shared<Environment> {
+        let n = routing.len();
+        Shared::new(Environment {
+            parent: Some(parent.clone()),
+            bindings: SharedCell::new(BindingMap::default()),
+            routing: Some(routing),
+            slots: SharedCell::new(Vec::with_capacity(n)),
+            shared: parent.shared.clone(),
+        })
+    }
+
+    /// Fill the next pending slot of a [`Environment::new_child_with_pending_slots`]
+    /// frame. Any map entry an init wrote for that id while it was still
+    /// pending (a `def` or `set_id` during initialisation) is retired, so
+    /// the slot is the id's only binding on this frame — the tree-walker
+    /// overwrites that same entry.
+    pub(crate) fn push_slot(&self, val: LispVal) {
+        let mut slots = self.slots.borrow_mut();
+        let pos = slots.len();
+        if let Some(rt) = &self.routing
+            && let Some(id) = rt.get(pos)
+        {
+            let mut map = self.bindings.borrow_mut();
+            if !map.is_empty() {
+                map.remove(id);
+            }
+        }
+        slots.push(val);
+    }
+
     /// Create a new child environment for function application.
     ///
     /// The lexical parent is `lexical_parent` (the captured closure environment).
@@ -2133,8 +2172,12 @@ impl Environment {
         debug_assert!(!self.is_root(), "set_id called on root frame");
         if let Some(rt) = &self.routing
             && let Some(pos) = rt.iter().position(|r| *r == id)
+            && let Some(slot) = self.slots.borrow_mut().get_mut(pos)
         {
-            self.slots.borrow_mut()[pos] = val;
+            // A routed id whose slot is not yet filled (a compiled LET*
+            // frame mid-initialisation) binds through the map; `push_slot`
+            // retires that entry when the slot fills.
+            *slot = val;
             return;
         }
         self.bindings.borrow_mut().insert(id, val);
@@ -2146,8 +2189,9 @@ impl Environment {
     fn frame_update_existing(&self, id: u32, val: &LispVal) -> bool {
         if let Some(rt) = &self.routing
             && let Some(pos) = rt.iter().position(|r| *r == id)
+            && let Some(slot) = self.slots.borrow_mut().get_mut(pos)
         {
-            self.slots.borrow_mut()[pos] = val.clone();
+            *slot = val.clone();
             return true;
         }
         if self.bindings.borrow().contains_key(&id) {
@@ -2177,8 +2221,9 @@ impl Environment {
     pub(crate) fn frame_get(&self, id: u32) -> Option<LispVal> {
         if let Some(rt) = &self.routing
             && let Some(pos) = rt.iter().position(|r| *r == id)
+            && let Some(v) = self.slots.borrow().get(pos)
         {
-            return Some(self.slots.borrow()[pos].clone());
+            return Some(v.clone());
         }
         self.bindings.borrow().get(&id).cloned()
     }
@@ -2984,8 +3029,10 @@ impl Environment {
         if let Some(rt) = &self.routing {
             let slots = self.slots.borrow();
             for (pos, id) in rt.iter().enumerate() {
-                if let Some(sym) = table.symbol_by_id(*id) {
-                    all.insert(sym.borrow().name.clone(), slots[pos].clone());
+                if let Some(sym) = table.symbol_by_id(*id)
+                    && let Some(v) = slots.get(pos)
+                {
+                    all.insert(sym.borrow().name.clone(), v.clone());
                 }
             }
         }
@@ -3855,6 +3902,32 @@ mod worldfork {
                         bindings: bs,
                         routing: routing.clone(),
                         body: self.copy_code(body)?,
+                    }
+                }
+                Code::LetStar {
+                    bindings,
+                    routing,
+                    body,
+                } => {
+                    let mut bs = Vec::with_capacity(bindings.len());
+                    for (id, code) in bindings {
+                        bs.push((*id, self.copy_code(code)?));
+                    }
+                    Code::LetStar {
+                        bindings: bs,
+                        routing: routing.clone(),
+                        body: self.copy_code(body)?,
+                    }
+                }
+                Code::And(items) | Code::Or(items) => {
+                    let mut out = Vec::with_capacity(items.len());
+                    for i in items {
+                        out.push(self.copy_code(i)?);
+                    }
+                    if matches!(&**old, Code::And(_)) {
+                        Code::And(out)
+                    } else {
+                        Code::Or(out)
                     }
                 }
                 Code::Call {
