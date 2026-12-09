@@ -1,6 +1,9 @@
 //! The CLI must ship the library's default features even when built alone
 //! (`cargo build -p lamedh-cli`, as the release workflow does), where Cargo
 //! does not unify features with the rest of the workspace.
+//! Gated on those features, so `--no-default-features` builds (the NDF
+//! gauntlet) skip it rather than assert what they deliberately turn off.
+#![cfg(all(feature = "concurrency", feature = "parallel"))]
 
 use std::process::Command;
 
