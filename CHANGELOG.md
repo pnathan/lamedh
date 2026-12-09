@@ -1,5 +1,33 @@
 # v0.5.0 — unreleased
 
+## Faster interpreted calls, phase 2 (#703)
+
+- Follow-up to #675. Instructions per call (cachegrind): a `FnHandle::call`
+  of a one-line `defun` (embedder bench rung A2.6) 2,879 -> 2,243 (1.28x);
+  one repetition of `benchmarks/realistic/realistic.lisp` 122.1M -> 98.8M
+  (1.24x); standard-library load about 3% fewer. Wall clock (cloud VM,
+  median of 5 interleaved): realistic 11.2 -> 8.1 ms per repetition.
+- A trampoline entry (every non-leaf `eval` and compiled-code evaluation)
+  runs its first step on the caller's form and environment instead of
+  taking reference-counted copies of them.
+- Constant and variable reads in compiled code return the value directly;
+  their recursion-depth check is the same check without taking and
+  releasing a frame.
+- Slot frames keep up to four parameter or LET values inside the frame, so a
+  call or LET with at most four bindings allocates once instead of twice.
+- Variable lookup and `SETQ` compare a symbol with its namespace's entry
+  without copying the reference, and the SETQ frame walk no longer touches
+  reference counts.
+- Predicates that answer `T` no longer hash the name `T` to find it.
+- Kernel step counts (`step-count`, `with-fuel`), the depth at which
+  `recursion limit exceeded` fires, error backtraces and printed output are
+  unchanged; `tests/test_call_path_phase2.rs` pins them to values taken
+  from the previous build.
+- `BuiltinFunc` is now `Copy`.
+- **Breaking (Rust embedders):** `Environment::new_child_with_slots` takes the
+  slot values as an `environment::SlotVec` (a `SmallVec<[LispVal; 4]>`)
+  instead of a `Vec<LispVal>`; `SlotVec::from_vec(v)` converts.
+
 ## Compiled `and`, `or`, `let*`; `variant-case` is a cached macro (#427, #687)
 
 - `and`, `or` and `let*` inside function bodies now run in the compiled

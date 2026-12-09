@@ -2223,7 +2223,7 @@ pub(super) fn apply(
                 let new_env = Environment::new_child_with_slots(
                     &lambda.env,
                     lambda.param_routing.clone(),
-                    args.to_vec(),
+                    crate::environment::slot_vec_from(args),
                 );
                 return exec(compiled, &new_env);
             }
@@ -2359,7 +2359,7 @@ pub(super) fn apply_owned(
                 let new_env = Environment::new_child_with_slots(
                     &lambda.env,
                     lambda.param_routing.clone(),
-                    args.into_vec(),
+                    args,
                 );
                 return exec(compiled, &new_env);
             }

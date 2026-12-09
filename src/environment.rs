@@ -101,6 +101,27 @@ impl Drop for DynamicBinding {
 /// on every bind operation.
 type BindingMap = HashMap<u32, LispVal, BuildHasherDefault<FxHasher>>;
 
+/// Slot storage of a compiled binder frame (issue #200 M3). Up to four
+/// values live inline in the frame itself, so a call or LET with at most
+/// four parameters allocates only the frame (issue #703); the inline size
+/// matches the argument buffer the compiled call path collects into, so the
+/// arguments move into the frame without a copy to the heap.
+pub type SlotVec = smallvec::SmallVec<[LispVal; 4]>;
+
+/// A [`SlotVec`] holding clones of `args`.
+#[inline]
+pub(crate) fn slot_vec_from(args: &[LispVal]) -> SlotVec {
+    let mut v = if args.len() <= 4 {
+        SlotVec::new()
+    } else {
+        SlotVec::with_capacity(args.len())
+    };
+    for a in args {
+        v.push(a.clone());
+    }
+    v
+}
+
 /// Plist marker that makes the next `def`/`setq`/`set` of a name keep its
 /// typed edition instead of retiring it (#673). Two values:
 ///
@@ -146,6 +167,10 @@ pub struct SymbolTable {
     /// Reverse map: `by_id[id]` is the symbol with that id.  Includes both
     /// interned and gensym symbols.
     by_id: Vec<Shared<SharedCell<Symbol>>>,
+    /// The interned `T`, once interned: predicates return it on every true
+    /// answer, and this spares that hot path the name hash (issue #703).
+    /// Filled by [`Self::intern`]; a copied table starts empty and refills.
+    t_sym: Option<Shared<SharedCell<Symbol>>>,
 }
 
 impl Default for SymbolTable {
@@ -162,6 +187,7 @@ impl SymbolTable {
             gensym_counter: 0,
             next_id: 0,
             by_id: Vec::new(),
+            t_sym: None,
         }
     }
 
@@ -206,11 +232,42 @@ impl SymbolTable {
         self.by_id.get(id as usize).cloned()
     }
 
+    /// Whether the symbol with id `id` is a dynamic (special) variable, read
+    /// in place (no `Shared` clone).
+    #[inline]
+    pub(crate) fn id_is_dynamic(&self, id: u32) -> bool {
+        self.by_id
+            .get(id as usize)
+            .is_some_and(|s| s.borrow().is_dynamic)
+    }
+
+    /// True when `sym` is this table's canonical symbol for `id` — the
+    /// pointer comparison `symbol_by_id(id)` followed by `ptr_eq` performs,
+    /// without the reference-count round trip of cloning the `Shared`.
+    #[inline]
+    pub(crate) fn is_canonical(&self, id: u32, sym: &Shared<SharedCell<Symbol>>) -> bool {
+        self.by_id
+            .get(id as usize)
+            .is_some_and(|c| Shared::ptr_eq(c, sym))
+    }
+
     /// Return the interned [`Shared`] for `name`, creating a new `Symbol` if needed.
     ///
     /// The name must already be uppercased; callers are responsible for
     /// normalisation (the environment does this via [`Environment::intern_symbol`]).
     pub fn intern(&mut self, name: &str) -> Shared<SharedCell<Symbol>> {
+        if name == "T" {
+            if let Some(t) = &self.t_sym {
+                return t.clone();
+            }
+            let t = self.intern_by_name(name);
+            self.t_sym = Some(t.clone());
+            return t;
+        }
+        self.intern_by_name(name)
+    }
+
+    fn intern_by_name(&mut self, name: &str) -> Shared<SharedCell<Symbol>> {
         if let Some(symbol) = self.symbols.get(name) {
             return symbol.clone();
         }
@@ -486,7 +543,7 @@ pub struct Environment {
     /// reverted GlobalGet was not. `None` on ordinary map-only frames.
     routing: Option<Shared<Vec<u32>>>,
     /// Slot values for `routing` (parallel array). Empty when unrouted.
-    slots: SharedCell<Vec<LispVal>>,
+    slots: SharedCell<SlotVec>,
     /// Globally-shared interpreter state (symbols, flags, dynamic vars,
     /// features). Shared across the whole environment chain via a single
     /// [`Shared`] pointer.
@@ -524,7 +581,7 @@ impl Environment {
             parent: None,
             bindings: SharedCell::new(BindingMap::default()),
             routing: None,
-            slots: SharedCell::new(Vec::new()),
+            slots: SharedCell::new(SlotVec::new()),
             shared: Shared::new(SharedState::new()),
         }
     }
@@ -535,7 +592,7 @@ impl Environment {
             parent: Some(parent.clone()),
             bindings: SharedCell::new(BindingMap::default()),
             routing: None,
-            slots: SharedCell::new(Vec::new()),
+            slots: SharedCell::new(SlotVec::new()),
             shared: parent.shared.clone(),
         })
     }
@@ -547,7 +604,7 @@ impl Environment {
     pub fn new_child_with_slots(
         parent: &Shared<Environment>,
         routing: Shared<Vec<u32>>,
-        slots: Vec<LispVal>,
+        slots: SlotVec,
     ) -> Shared<Environment> {
         debug_assert_eq!(routing.len(), slots.len());
         Shared::new(Environment {
@@ -574,7 +631,7 @@ impl Environment {
             parent: Some(parent.clone()),
             bindings: SharedCell::new(BindingMap::default()),
             routing: Some(routing),
-            slots: SharedCell::new(Vec::with_capacity(n)),
+            slots: SharedCell::new(SlotVec::with_capacity(n)),
             shared: parent.shared.clone(),
         })
     }
@@ -2063,11 +2120,7 @@ impl Environment {
     /// [`Environment::has_any_dynamic`] flag alone (which is permanently
     /// true once the stdlib defines its first dynamic variable).
     pub fn symbol_id_is_dynamic(&self, id: u32) -> bool {
-        self.shared
-            .symbols
-            .borrow()
-            .symbol_by_id(id)
-            .is_some_and(|s| s.borrow().is_dynamic)
+        self.shared.symbols.borrow().id_is_dynamic(id)
     }
 
     /// Generate a fresh uninterned symbol.  Equivalent to `(gensym)` in Lisp.
@@ -2178,8 +2231,8 @@ impl Environment {
             *slot = val.clone();
             return true;
         }
-        if self.bindings.borrow().contains_key(&id) {
-            self.bindings.borrow_mut().insert(id, val.clone());
+        if let Some(slot) = self.bindings.borrow_mut().get_mut(&id) {
+            *slot = val.clone();
             return true;
         }
         false
@@ -2209,7 +2262,11 @@ impl Environment {
         {
             return Some(v.clone());
         }
-        self.bindings.borrow().get(&id).cloned()
+        let b = self.bindings.borrow();
+        if b.is_empty() {
+            return None;
+        }
+        b.get(&id).cloned()
     }
 
     /// Hot-path variable resolution from the interned symbol the AST holds.
@@ -2234,34 +2291,39 @@ impl Environment {
         // environment's SymbolTable, but the AST body symbols retain the
         // *original* table's ids.  Detect the mismatch once here and remap to
         // the canonical id so local-frame lookups use the right key.
-        let id = {
+        //
+        // A chain's frames normally share one `SharedState`; when the root's
+        // is this frame's, its table is this table, so a symbol canonical
+        // here is canonical there and the root check need not be repeated.
+        let canonical = self.shared.symbols.borrow().is_canonical(s.id, sym);
+        let id = if canonical {
+            s.id
+        } else {
             let table = self.shared.symbols.borrow();
-            match table.symbol_by_id(s.id) {
-                Some(canon) if Shared::ptr_eq(&canon, sym) => s.id,
-                _ => match table.get_symbol(&s.name) {
-                    Some(canon) => canon.borrow().id,
-                    None => s.id,
-                },
+            match table.get_symbol(&s.name) {
+                Some(canon) => canon.borrow().id,
+                None => s.id,
             }
         };
         let mut frame = self;
         loop {
             if frame.is_root() {
+                if canonical && Shared::ptr_eq(&frame.shared, &self.shared) {
+                    return s.value.clone();
+                }
                 let table = frame.shared.symbols.borrow();
                 // Fast path: in the common single-namespace case the AST symbol
                 // IS this table's canonical symbol (its id indexes back to the
                 // same `Rc`), so read the cell directly — O(1), no name hash.
-                match table.symbol_by_id(id) {
-                    Some(canon) if Shared::ptr_eq(&canon, sym) => return s.value.clone(),
-                    // First-class environments: `sym` was interned in a different
-                    // namespace/table, so resolve the name against THIS table's
-                    // canonical symbol and read *its* cell (not the caller's).
-                    _ => {
-                        return table
-                            .get_symbol(&s.name)
-                            .and_then(|c| c.borrow().value.clone());
-                    }
+                if table.is_canonical(id, sym) {
+                    return s.value.clone();
                 }
+                // First-class environments: `sym` was interned in a different
+                // namespace/table, so resolve the name against THIS table's
+                // canonical symbol and read *its* cell (not the caller's).
+                return table
+                    .get_symbol(&s.name)
+                    .and_then(|c| c.borrow().value.clone());
             }
             if let Some(val) = frame.frame_get(id) {
                 return Some(val);
@@ -2959,10 +3021,7 @@ impl Environment {
         // `sym` is this namespace's canonical symbol for its id. Checked once,
         // before any name is cloned or hashed: on the common path SETQ never
         // touches the name.
-        let canonical_here = {
-            let table = env.shared.symbols.borrow();
-            matches!(table.symbol_by_id(own_id), Some(c) if Shared::ptr_eq(&c, sym))
-        };
+        let canonical_here = env.shared.symbols.borrow().is_canonical(own_id, sym);
         if env.shared.has_dynamic.get() && is_dynamic {
             // Shallow binding: the (interned) symbol cell IS the binding.
             // `is_dynamic` is only ever set on a name-interned symbol
@@ -2984,8 +3043,10 @@ impl Environment {
             env.intern_symbol(&name)
         };
         let id = canon.borrow().id;
-        let mut maybe_env = Some(env.clone());
-        while let Some(current_env) = maybe_env {
+        // Walk by reference: the chain is kept alive by `env` for the whole
+        // loop, so no per-frame reference-count round trip is needed.
+        let mut current_env: &Environment = env;
+        loop {
             if current_env.is_root() {
                 if canon.borrow().value.is_some() {
                     let old = canon.borrow_mut().value.replace(val);
@@ -2997,7 +3058,10 @@ impl Environment {
             if current_env.frame_update_existing(id, &val) {
                 return;
             }
-            maybe_env = current_env.parent.clone();
+            match current_env.parent.as_deref() {
+                Some(p) => current_env = p,
+                None => break,
+            }
         }
         // Not found — create it in the current environment (SETQ semantics).
         if env.is_root() {
@@ -3629,6 +3693,7 @@ mod worldfork {
                 gensym_counter,
                 next_id,
                 by_id: new_by_id,
+                t_sym: None,
             };
             Ok(new_state)
         }
@@ -3713,7 +3778,7 @@ mod worldfork {
                 bindings: SharedCell::new(BindingMap::default()),
                 // Slot-routing tables are immutable id lists — safe to share.
                 routing: old.routing.clone(),
-                slots: SharedCell::new(Vec::new()),
+                slots: SharedCell::new(SlotVec::new()),
                 shared,
             });
             self.envs.insert(key, new_env.clone());
@@ -3723,7 +3788,7 @@ mod worldfork {
                 .iter()
                 .map(|(k, v)| (*k, v.clone()))
                 .collect();
-            let old_slots: Vec<LispVal> = old.slots.borrow().clone();
+            let old_slots: SlotVec = old.slots.borrow().clone();
             {
                 let mut b = new_env.bindings.borrow_mut();
                 for (id, v) in old_bindings {
@@ -3809,7 +3874,7 @@ mod worldfork {
                 LispVal::Float(f) => LispVal::Float(*f),
                 LispVal::Float32(f) => LispVal::Float32(*f),
                 LispVal::String(s) => LispVal::String(s.clone()),
-                LispVal::Builtin(b) => LispVal::Builtin(b.clone()),
+                LispVal::Builtin(b) => LispVal::Builtin(*b),
                 LispVal::Nil => LispVal::Nil,
                 LispVal::Cons { car, cdr } => LispVal::Cons {
                     car: self.copy_shared_val(car)?,
