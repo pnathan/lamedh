@@ -430,6 +430,11 @@ pub enum Value {
 pub struct JitFlags {
     pub overflow: bool,
     pub div_by_zero: bool,
+    /// The array result is argument `i`'s own buffer (#686): the function
+    /// returned one of its array arguments. A membrane holding the caller's
+    /// `LispVal`s returns that argument itself, so `eq` identity and later
+    /// stores match the interpreter, instead of boxing a copy.
+    pub result_arg: Option<usize>,
 }
 
 pub type WritebackResult = Result<(Value, Vec<Option<Value>>, JitFlags), String>;
