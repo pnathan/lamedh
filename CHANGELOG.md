@@ -5,7 +5,8 @@
 - Follow-up to #675. Instructions per call (cachegrind): a `FnHandle::call`
   of a one-line `defun` (embedder bench rung A2.6) 2,879 -> 2,243 (1.28x);
   one repetition of `benchmarks/realistic/realistic.lisp` 122.1M -> 98.8M
-  (1.24x); standard-library load about 3% fewer.
+  (1.24x); standard-library load about 3% fewer. Wall clock (cloud VM,
+  median of 5 interleaved): realistic 11.2 -> 8.1 ms per repetition.
 - A trampoline entry (every non-leaf `eval` and compiled-code evaluation)
   runs its first step on the caller's form and environment instead of
   taking reference-counted copies of them.
