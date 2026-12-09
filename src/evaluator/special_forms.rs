@@ -815,6 +815,11 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
                             if let Err(e) = check_bindable(&name, "DEF") {
                                 return Ok(TcoStep::Done(Err(e)));
                             }
+                            // A marked `def` (one-door `defun`, a `trace` or
+                            // island guard) keeps the typed edition (#673).
+                            // Taken before the value is evaluated so a failed
+                            // def never leaves the marker set.
+                            let keep_edition = take_keep_typed_edition(s);
                             let v = eval(&args[1], env)?;
                             if args.len() == 3 {
                                 if let LispVal::String(doc) = &args[2] {
@@ -828,7 +833,15 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
                                     ))));
                                 }
                             }
-                            env.set(name, v);
+                            if env.is_root_frame() {
+                                let old = env.global_value(&name);
+                                env.set(name.clone(), v.clone());
+                                if !keep_edition {
+                                    env.retire_rebound(&name, old.as_ref(), &v);
+                                }
+                            } else {
+                                env.set(name, v);
+                            }
                             Ok(TcoStep::Done(Ok(LispVal::Symbol(s.clone()))))
                         } else {
                             Ok(TcoStep::Done(Err(LispError::Generic(
@@ -1259,7 +1272,7 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
                         };
                         match env.jit_define(&form) {
                             Ok(name) => {
-                                env.set(name.clone(), make_typed_native(name.clone()));
+                                env.set(name.clone(), make_typed_native(name.clone(), env));
                                 let sym = env.intern_symbol(&name);
                                 sym.borrow_mut()
                                     .plist
@@ -1412,7 +1425,7 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
                             Ok(names) => {
                                 let mut installed = Vec::with_capacity(names.len());
                                 for n in names {
-                                    env.set(n.clone(), make_typed_native(n.clone()));
+                                    env.set(n.clone(), make_typed_native(n.clone(), env));
                                     installed.push(LispVal::Symbol(env.intern_symbol(&n)));
                                 }
                                 Ok(TcoStep::Done(Ok(vec_to_list(installed))))
@@ -1430,7 +1443,7 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
                         };
                         match env.jit_declare(&form) {
                             Ok(name) => {
-                                env.set(name.clone(), make_typed_native(name.clone()));
+                                env.set(name.clone(), make_typed_native(name.clone(), env));
                                 Ok(TcoStep::Done(Ok(LispVal::Symbol(env.intern_symbol(&name)))))
                             }
                             Err(e) => Ok(TcoStep::Done(Err(LispError::Generic(e)))),
@@ -2057,7 +2070,7 @@ pub(super) fn eval_defun_star(
     match env.jit_define_partial(&name, &params, ret_hint, &body_forms) {
         Ok((_id, sig)) => {
             // Typed compilation succeeded.
-            env.set(name.clone(), make_typed_native(name.clone()));
+            env.set(name.clone(), make_typed_native(name.clone(), env));
             let sym = env.intern_symbol(&name);
             // Build the source form for see-source introspection.
             let source_form = LispVal::Cons {

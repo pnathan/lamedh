@@ -241,6 +241,7 @@ pub mod evaluator;
 // `Display`/`Debug` impls) — the file itself is still `src/fmt.rs`.
 #[path = "fmt.rs"]
 pub mod formatter;
+pub(crate) mod fxhash;
 pub mod jit;
 pub mod optimizer;
 pub mod printer;
@@ -1226,6 +1227,33 @@ pub enum Code {
         /// Body evaluated in the child env (tail position).
         body: Shared<Code>,
     },
+    /// `(let* ((v1 e1) …) body…)` with only lexical (non-dynamic) bindings.
+    ///
+    /// Sequential binding in ONE child frame, exactly like the tree-walker's
+    /// `LET*`: each init runs in that frame (so it sees the binders before
+    /// it, and a closure it creates captures the frame), then its value is
+    /// written into the frame. With distinct binders the frame is a slot
+    /// frame whose slots fill in order (`Environment::push_slot`); a routed
+    /// id whose slot is not yet filled is unbound on that frame, so an init
+    /// never observes a later binder early. Dynamic or unbindable binders
+    /// fall back to `Code::Interp` at compile time.
+    LetStar {
+        /// `(symbol_id, init_code)` pairs, evaluated in order in the child.
+        bindings: Vec<(u32, Shared<Code>)>,
+        /// Slot routing for the child frame, present iff binders are distinct.
+        routing: Option<Shared<Vec<u32>>>,
+        /// Body evaluated in the child env (tail position).
+        body: Shared<Code>,
+    },
+    /// `(and f1 … fn)`: evaluate left to right; the first NIL returns NIL
+    /// without evaluating the rest; otherwise the last value (`T` when
+    /// empty). Every operand is a non-tail evaluation, as in the
+    /// tree-walker's `AND`.
+    And(Vec<Shared<Code>>),
+    /// `(or f1 … fn)`: evaluate left to right; the first non-NIL value is
+    /// returned without evaluating the rest; otherwise NIL. Every operand
+    /// is a non-tail evaluation, as in the tree-walker's `OR`.
+    Or(Vec<Shared<Code>>),
     /// A function call: evaluate callee and all args, then apply.
     ///
     /// `original` is the raw AST form.  It is used as a transparent fallback

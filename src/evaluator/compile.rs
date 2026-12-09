@@ -39,6 +39,13 @@ fn safe_list_to_vec(list: &LispVal) -> Option<Vec<LispVal>> {
 enum ScopeLevel {
     Slot(Vec<u32>),
     Opaque(Vec<u32>),
+    /// A compiled `LET*` slot frame part-way through initialisation: ids
+    /// before `filled` are bound (slot reads); later ids are binders of
+    /// this frame that are not yet bound, so they shadow outer frames
+    /// without being addressable — they resolve as plain `Var`, which
+    /// finds the slot once filled (e.g. from a closure an earlier init
+    /// created) and the outer binding before.
+    SlotPrefix(Vec<u32>, usize),
 }
 
 thread_local! {
@@ -70,12 +77,13 @@ fn scope_lookup(id: u32) -> Option<(u16, u16)> {
     COMPILE_SCOPE.with(|s| {
         let stack = s.borrow();
         for (depth, level) in stack.iter().rev().enumerate() {
-            let (ids, is_slot) = match level {
-                ScopeLevel::Slot(ids) => (ids, true),
-                ScopeLevel::Opaque(ids) => (ids, false),
+            let (ids, filled) = match level {
+                ScopeLevel::Slot(ids) => (ids, usize::MAX),
+                ScopeLevel::Opaque(ids) => (ids, 0),
+                ScopeLevel::SlotPrefix(ids, filled) => (ids, *filled),
             };
             if let Some(pos) = ids.iter().position(|p| *p == id) {
-                if is_slot && depth <= u16::MAX as usize && pos <= u16::MAX as usize {
+                if pos < filled && depth <= u16::MAX as usize && pos <= u16::MAX as usize {
                     return Some((depth as u16, pos as u16));
                 }
                 return None; // nearest binder shadows; opaque stays Var
@@ -204,6 +212,15 @@ fn compile_cons(car: &Shared<LispVal>, rest: &Shared<LispVal>, form: &LispVal) -
                 Some(SpecialForm::Progn) => compile_progn(rest, form),
                 Some(SpecialForm::Cond) => compile_cond(rest, form),
                 Some(SpecialForm::Let) => compile_let(rest, form),
+                Some(SpecialForm::LetStar) => compile_let_star(rest, form),
+                Some(SpecialForm::And) => match safe_list_to_vec(rest) {
+                    Some(v) => Code::And(v.iter().map(compile).collect()),
+                    None => Code::Interp(form.clone()),
+                },
+                Some(SpecialForm::Or) => match safe_list_to_vec(rest) {
+                    Some(v) => Code::Or(v.iter().map(compile).collect()),
+                    None => Code::Interp(form.clone()),
+                },
                 Some(SpecialForm::Setq) => compile_setq(rest, form),
                 Some(SpecialForm::UnwindProtect) => compile_unwind_protect(rest, form),
                 Some(SpecialForm::While) => compile_while(rest, form),
@@ -394,6 +411,90 @@ fn compile_let(rest: &Shared<LispVal>, form: &LispVal) -> crate::Code {
     };
 
     Code::Let {
+        bindings,
+        routing,
+        body,
+    }
+}
+
+/// Compile `(let* ((v1 e1) …) body…)` for lexical (non-dynamic) variables.
+///
+/// Mirrors the tree-walker's `LET*` (one frame, sequential): init `i` runs
+/// inside the child frame with binders `0..i` bound. The fallback rules are
+/// `compile_let`'s: a malformed form, or any dynamic or unbindable binder,
+/// hands the whole form to the tree-walker, which installs the
+/// `DynamicBinding` guards and reports the canonical errors in its order.
+fn compile_let_star(rest: &Shared<LispVal>, form: &LispVal) -> crate::Code {
+    use crate::Code;
+
+    let args = match safe_list_to_vec(rest) {
+        Some(v) if v.len() >= 2 => v,
+        _ => return Code::Interp(form.clone()),
+    };
+    let binding_forms = match safe_list_to_vec(&args[0]) {
+        Some(v) => v,
+        None => return Code::Interp(form.clone()),
+    };
+
+    // Validate every binder before compiling any init, so the scope levels
+    // below know the full binder list.
+    let mut pairs: Vec<(u32, LispVal)> = Vec::with_capacity(binding_forms.len());
+    for binding in &binding_forms {
+        let pair = match safe_list_to_vec(binding) {
+            Some(v) if v.len() == 2 => v,
+            _ => return Code::Interp(form.clone()),
+        };
+        let LispVal::Symbol(s) = &pair[0] else {
+            return Code::Interp(form.clone());
+        };
+        let sb = s.borrow();
+        if sb.is_dynamic || check_bindable(&sb.name, "LET*").is_err() {
+            return Code::Interp(form.clone());
+        }
+        pairs.push((sb.id, pair[1].clone()));
+    }
+
+    let ids: Vec<u32> = pairs.iter().map(|(id, _)| *id).collect();
+    let distinct = {
+        let mut seen = ids.clone();
+        seen.sort_unstable();
+        seen.dedup();
+        seen.len() == ids.len()
+    };
+
+    // Each init executes inside the let* frame (one level deeper than the
+    // enclosing scope). With distinct binders, binders before it are slot
+    // reads and the rest shadow without being addressable; duplicate
+    // binders keep the map path and an Opaque level throughout.
+    let mut bindings: Vec<(u32, Shared<Code>)> = Vec::with_capacity(pairs.len());
+    for (i, (id, init)) in pairs.iter().enumerate() {
+        let _g = ScopeGuard::push(if distinct {
+            ScopeLevel::SlotPrefix(ids.clone(), i)
+        } else {
+            ScopeLevel::Opaque(ids.clone())
+        });
+        bindings.push((*id, compile(init)));
+    }
+
+    let routing = if distinct {
+        Some(Shared::new(ids.clone()))
+    } else {
+        None
+    };
+    let body = {
+        let _g = ScopeGuard::push(if distinct {
+            ScopeLevel::Slot(ids)
+        } else {
+            ScopeLevel::Opaque(ids)
+        });
+        if args.len() == 2 {
+            compile(&args[1])
+        } else {
+            Shared::new(Code::Seq(args[1..].iter().map(compile).collect()))
+        }
+    };
+
+    Code::LetStar {
         bindings,
         routing,
         body,
@@ -766,6 +867,59 @@ pub(super) fn exec_step(
             };
             // Body is in tail position — loop with the child env.
             Ok(TcoStep::ExecTail(body.clone(), let_env))
+        }
+
+        Code::LetStar {
+            bindings,
+            routing,
+            body,
+        } => {
+            // One child frame; each init runs inside it, then binds.
+            let let_env = match routing {
+                Some(rt) => {
+                    let let_env = Environment::new_child_with_pending_slots(env, rt.clone());
+                    for (_, init_code) in bindings {
+                        let val = exec(init_code, &let_env)?;
+                        let_env.push_slot(val);
+                    }
+                    let_env
+                }
+                None => {
+                    let let_env = Environment::new_child(env);
+                    for (id, init_code) in bindings {
+                        let val = exec(init_code, &let_env)?;
+                        let_env.set_id(*id, val);
+                    }
+                    let_env
+                }
+            };
+            Ok(TcoStep::ExecTail(body.clone(), let_env))
+        }
+
+        // AND / OR: every operand is a non-tail `exec`, matching the
+        // tree-walker's per-operand `eval` (same depth and fuel per operand).
+        Code::And(forms) => {
+            if forms.is_empty() {
+                return Ok(TcoStep::Done(Ok(LispVal::Symbol(env.intern_symbol("T")))));
+            }
+            let mut last = LispVal::Nil;
+            for f in forms {
+                last = exec(f, env)?;
+                if !last.is_truthy() {
+                    return Ok(TcoStep::Done(Ok(LispVal::Nil)));
+                }
+            }
+            Ok(TcoStep::Done(Ok(last)))
+        }
+
+        Code::Or(forms) => {
+            for f in forms {
+                let v = exec(f, env)?;
+                if v.is_truthy() {
+                    return Ok(TcoStep::Done(Ok(v)));
+                }
+            }
+            Ok(TcoStep::Done(Ok(LispVal::Nil)))
         }
 
         Code::SetVar(pairs) => {
