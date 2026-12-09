@@ -1,5 +1,24 @@
 # v0.5.0 — unreleased
 
+## Performance: SIMD lanes for elementwise float loops (#705)
+
+- The native JIT runs a counted `while` loop over `float64` or `float32`
+  typed arrays in 2-lane (`float64`) or 4-lane (`float32`) SIMD when every
+  statement before the increment is a store `(aset out i e)` and `e` uses
+  only `+ - * /` over `(aref a i)` reads and loop-invariant values. The loop
+  must already qualify for #436's bounds hoisting with step 1; the scalar
+  loop finishes the last few elements.
+- Results are bit-identical to the scalar loop and to the interpreter,
+  including NaN payloads, infinities, signed zeros and subnormals, and when
+  arrays are passed twice (`out` the same array as an input). Reductions
+  (`(setq acc (+ acc ...))`) are not vectorized, since that would reorder
+  the additions; integer loops are not vectorized either.
+- Measured with cachegrind (4,096-element arrays): `float64` `out = a + b`
+  16.6 -> 8.0 instructions per element, `float32` axpy 16.9 -> 5.7.
+  Wall clock (65,536 elements, cloud VM, median of 5 interleaved runs):
+  `float64` add 0.59 -> 0.29 ns/element, `float64` axpy 0.55 -> 0.36,
+  `float32` axpy 0.60 -> 0.24.
+
 ## Performance: more plain `defun` code reaches the typed tier (#427)
 
 - `zerop`, `plusp`, `minusp`, `onep`, `evenp`, `oddp`, `1+`/`add1` and
