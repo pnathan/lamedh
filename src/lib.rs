@@ -241,6 +241,7 @@ pub mod evaluator;
 // `Display`/`Debug` impls) — the file itself is still `src/fmt.rs`.
 #[path = "fmt.rs"]
 pub mod formatter;
+pub(crate) mod fxhash;
 pub mod jit;
 pub mod optimizer;
 pub mod printer;

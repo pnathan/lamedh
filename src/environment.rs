@@ -32,13 +32,14 @@
 //! to opt in.  Because `SharedState` is shared across the whole chain, a
 //! feature enabled anywhere is visible everywhere.
 
+use crate::fxhash::FxHasher;
 use crate::{
     BuiltinFunc, LispError, LispVal, NetOperation, Shared, SharedCell, SpecialForm, Symbol,
 };
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::fmt;
-use std::hash::{BuildHasherDefault, Hasher};
+use std::hash::BuildHasherDefault;
 use std::path::PathBuf;
 
 thread_local! {
@@ -94,61 +95,6 @@ impl Drop for DynamicBinding {
     }
 }
 
-/// A small, fast, non-cryptographic hasher (FxHash-style) used for the
-/// per-frame variable-binding map.
-///
-/// The default `HashMap` uses SipHash, which is DoS-resistant but slow for the
-/// short symbol-name keys that dominate variable lookup — and lookup runs on
-/// every variable reference in the interpreter's hot path. Binding keys are
-/// internal interpreter data (symbol names), not attacker-controlled in a way
-/// that makes hash-flooding a concern, so trading SipHash for a multiply-rotate
-/// hash is a safe, large win on lookup-heavy code.
-#[derive(Default)]
-struct FxHasher {
-    hash: u64,
-}
-
-const FX_SEED: u64 = 0x51_7c_c1_b7_27_22_0a_95;
-
-impl FxHasher {
-    #[inline]
-    fn add(&mut self, word: u64) {
-        self.hash = (self.hash.rotate_left(5) ^ word).wrapping_mul(FX_SEED);
-    }
-}
-
-impl Hasher for FxHasher {
-    #[inline]
-    fn write(&mut self, mut bytes: &[u8]) {
-        while bytes.len() >= 8 {
-            let mut buf = [0u8; 8];
-            buf.copy_from_slice(&bytes[..8]);
-            self.add(u64::from_le_bytes(buf));
-            bytes = &bytes[8..];
-        }
-        if !bytes.is_empty() {
-            let mut buf = [0u8; 8];
-            buf[..bytes.len()].copy_from_slice(bytes);
-            self.add(u64::from_le_bytes(buf));
-        }
-    }
-
-    #[inline]
-    fn write_u32(&mut self, n: u32) {
-        self.add(n as u64);
-    }
-
-    #[inline]
-    fn write_u64(&mut self, n: u64) {
-        self.add(n);
-    }
-
-    #[inline]
-    fn finish(&self) -> u64 {
-        self.hash
-    }
-}
-
 /// `HashMap` specialised to the fast [`FxHasher`] for variable bindings.
 /// Keys are symbol ids (`u32`) — integer hashing is faster than string hashing
 /// and avoids the String clone that the old `HashMap<String, LispVal>` required
@@ -167,7 +113,7 @@ type BindingMap = HashMap<u32, LispVal, BuildHasherDefault<FxHasher>>;
 /// not sharable by name.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SymbolTable {
-    symbols: HashMap<String, Shared<SharedCell<Symbol>>>,
+    symbols: crate::fxhash::FxHashMap<String, Shared<SharedCell<Symbol>>>,
     gensym_counter: u64,
     /// Monotonic counter for assigning symbol ids.
     next_id: u32,
@@ -186,7 +132,7 @@ impl SymbolTable {
     /// Create an empty symbol table.
     pub fn new() -> Self {
         SymbolTable {
-            symbols: HashMap::new(),
+            symbols: Default::default(),
             gensym_counter: 0,
             next_id: 0,
             by_id: Vec::new(),
@@ -3491,7 +3437,10 @@ mod worldfork {
             for sym in &old_by_id {
                 new_by_id.push(self.copy_symbol(sym)?);
             }
-            let mut new_names = HashMap::with_capacity(old_names.len());
+            let mut new_names = crate::fxhash::FxHashMap::with_capacity_and_hasher(
+                old_names.len(),
+                Default::default(),
+            );
             for (name, ptr) in old_names {
                 let mapped = self
                     .symbols
