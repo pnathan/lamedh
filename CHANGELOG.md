@@ -1,5 +1,19 @@
 # v0.5.0 — unreleased
 
+## Performance: `float32` array loops under the native JIT (#678)
+
+- #436's loop versioning now covers packed `(array float32)` accesses: a
+  counted `while`/`for` over float32 arrays checks bounds once on entry
+  instead of on every `fetch`/`store`. Out-of-range loops still report the
+  same index error as before.
+- `float32` locals (accumulators, temporaries) live in floating-point
+  registers, as `float64` locals have since #436, instead of moving between
+  integer and float registers on every operation.
+- Measured (cloud VM, median of 5): a float32 dot product 2.61 -> 0.72
+  ns/element, a two-array float32 fill 1.66 -> 0.84, the wasm-game
+  `particles-step!` (10,000 particles) 0.053 -> 0.022 ms and
+  `pose-skeleton!` 0.028 -> 0.019 ms. Results are bit-identical.
+
 ## Faster dynamic call path (#427)
 
 - A call through `FnHandle::call` of a one-line `defun` runs about 2x fewer

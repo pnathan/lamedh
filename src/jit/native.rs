@@ -462,17 +462,25 @@ pub fn compile_native(
         // bitcast on every iteration. The choice is representation only —
         // every def/use converts through a bit-exact `bitcast` — so it is
         // sound for any assignment of slot types; it only affects speed.
+        // #678: `float32` slots likewise get `F32` Variables.
         let float_slot = bounds::float_slots(core, n_slots);
-        let vars: Vec<Variable> = float_slot
-            .iter()
-            .map(|&f| b.declare_var(if f { types::F64 } else { types::I64 }))
+        let f32_slot: Vec<bool> = bounds::f32_slots(core, n_slots)
+            .into_iter()
+            .zip(&float_slot)
+            .map(|(f32, &f64)| f32 && !f64)
             .collect();
-        for (i, var) in vars.iter().enumerate().take(n_params) {
-            let ty = if float_slot[i] {
+        let slot_ty = |i: usize| {
+            if float_slot[i] {
                 types::F64
+            } else if f32_slot[i] {
+                types::F32
             } else {
                 types::I64
-            };
+            }
+        };
+        let vars: Vec<Variable> = (0..n_slots).map(|i| b.declare_var(slot_ty(i))).collect();
+        for (i, var) in vars.iter().enumerate().take(n_params) {
+            let ty = slot_ty(i);
             let v = b
                 .ins()
                 .load(ty, MemFlagsData::trusted(), args_ptr, (i * 8) as i32);
@@ -507,6 +515,7 @@ pub fn compile_native(
             ptr,
             vars,
             float_slot,
+            f32_slot,
             ctx_ptr,
             tramp_ref,
             pending_tail_ref,
@@ -579,6 +588,8 @@ struct Emitter<'a, 'b, 'c> {
     /// only through [`Emitter::get_var`]/[`Emitter::set_var`], which convert
     /// to and from the emitter's uniform `I64` word representation.
     float_slot: Vec<bool>,
+    /// Which slots' Variables are `F32` (#678), converted like `float_slot`.
+    f32_slot: Vec<bool>,
     ctx_ptr: Value,
     tramp_ref: cranelift_codegen::ir::FuncRef,
     /// Imported [`jit_resolve_pending_tail`]: drains a pending cross-function
@@ -891,8 +902,14 @@ impl Emitter<'_, '_, '_> {
                 })
             }
             Core::ArrayGetF32(a, i) => {
+                let proven = self.proven(a, i);
                 let base = self.emit_value(a);
                 let idx = self.emit_value(i);
+                if proven {
+                    // #678: hoisted by an enclosing versioned loop (#436).
+                    let addr = self.elem_addr_sized(base, idx, 4);
+                    return Emitted::Value(self.b.ins().uload32(MemFlagsData::trusted(), addr, 0));
+                }
                 let in_range = self.in_bounds(base, idx);
                 Emitted::Value(self.branch_to_slot(
                     in_range,
@@ -907,9 +924,16 @@ impl Emitter<'_, '_, '_> {
                 ))
             }
             Core::ArraySetF32(a, i, v) => {
+                let proven = self.proven(a, i);
                 let base = self.emit_value(a);
                 let idx = self.emit_value(i);
                 let val = self.emit_value(v);
+                if proven {
+                    // #678: hoisted by an enclosing versioned loop (#436).
+                    let addr = self.elem_addr_sized(base, idx, 4);
+                    self.b.ins().istore32(MemFlagsData::trusted(), val, addr, 0);
+                    return Emitted::Value(val);
+                }
                 let in_range = self.in_bounds(base, idx);
                 Emitted::Value(self.branch_to_slot(
                     in_range,
@@ -1908,10 +1932,31 @@ impl Emitter<'_, '_, '_> {
     }
     /// A `float32` word (bits in the low half, issue #425) as an `F32`.
     fn as_f32(&mut self, w: Value) -> Value {
+        // #678: a word just made from an `F32` by `f32_to_word`
+        // (`uextend(bitcast(f))`) unwraps to that `F32`, so f32 temporaries
+        // and `F32` Variables skip the GPR<->XMM round trip.
+        if let Some(f) = self.unwrap_f32_word(w) {
+            return f;
+        }
+        if let Some(bits) = self.iconst_value(w) {
+            return self.b.ins().f32const(f32::from_bits(bits as u32));
+        }
         let little = MemFlagsData::new().with_endianness(cranelift_codegen::ir::Endianness::Little);
         let lo = self.b.ins().ireduce(types::I32, w);
         self.b.ins().bitcast(types::F32, little, lo)
     }
+    /// `f` when `w` is `uextend(bitcast(f))` with `f: F32`.
+    fn unwrap_f32_word(&self, w: Value) -> Option<Value> {
+        let dfg = &self.b.func.dfg;
+        let ValueDef::Result(inst, 0) = dfg.value_def(w) else {
+            return None;
+        };
+        if dfg.insts[inst].opcode() != Opcode::Uextend {
+            return None;
+        }
+        self.unbitcast(dfg.inst_args(inst)[0], types::F32)
+    }
+
     /// An `F32` as a `float32` word (upper half zero).
     fn f32_to_word(&mut self, f: Value) -> Value {
         let little = MemFlagsData::new().with_endianness(cranelift_codegen::ir::Endianness::Little);
@@ -1956,6 +2001,8 @@ impl Emitter<'_, '_, '_> {
         let v = self.b.use_var(self.vars[slot]);
         if self.float_slot[slot] {
             self.as_i(v)
+        } else if self.f32_slot[slot] {
+            self.f32_to_word(v)
         } else {
             v
         }
@@ -1965,6 +2012,8 @@ impl Emitter<'_, '_, '_> {
     fn set_var(&mut self, slot: usize, w: Value) {
         let v = if self.float_slot[slot] {
             self.as_f(w)
+        } else if self.f32_slot[slot] {
+            self.as_f32(w)
         } else {
             w
         };
