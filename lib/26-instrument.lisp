@@ -98,8 +98,12 @@ count as one call."
 
 (defun $trace-install (name fn)
   "Set NAME's global binding to FN (NAME is a computed symbol: value-level
-SET, not the quoting CSET macro)."
-  (set name fn))
+SET, not the quoting CSET macro). The trace wrapper answers exactly as the
+function it wraps, so a typed edition of NAME stays in service for typed
+callers (#673): their calls are not traced, as before."
+  (progn
+    (putp name "$keep-typed-edition" t)
+    (set name fn)))
 
 (defun untrace (name)
   "Remove (TRACE name) instrumentation, restoring the original function."

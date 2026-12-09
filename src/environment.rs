@@ -101,6 +101,32 @@ impl Drop for DynamicBinding {
 /// on every bind operation.
 type BindingMap = HashMap<u32, LispVal, BuildHasherDefault<FxHasher>>;
 
+/// Plist marker that makes the next `def`/`setq`/`set` of a name keep its
+/// typed edition instead of retiring it (#673). Two values:
+///
+/// - `DEFUN`: one-door `defun` (lib/00-core.lisp) marks its own `def`; the
+///   `jit-optimize` that follows swaps the new edition into the name's slot
+///   or retires the old one. Honoured only when that `jit-optimize` will run
+///   (no `no-compile` pin, no armed fuel fence).
+/// - anything else non-nil (`T`): the new binding is a wrapper that answers
+///   exactly as the typed function does (an island guard, a `trace`
+///   wrapper), so typed callers may keep their direct link.
+pub(crate) const KEEP_TYPED_EDITION_KEY: &str = "$keep-typed-edition";
+
+/// Consume `sym`'s [`KEEP_TYPED_EDITION_KEY`] marker: whether the rebinding
+/// about to happen keeps the name's typed edition.
+pub(crate) fn take_keep_typed_edition(sym: &Shared<SharedCell<Symbol>>) -> bool {
+    let mut sb = sym.borrow_mut();
+    match &sb.plist.remove(KEEP_TYPED_EDITION_KEY) {
+        None | Some(LispVal::Nil) => false,
+        Some(LispVal::Symbol(k)) if k.borrow().name == "DEFUN" => {
+            !matches!(sb.plist.get("no-compile"), Some(v) if !matches!(v, LispVal::Nil))
+                && crate::evaluator::core::kernel_fuel_remaining().is_none()
+        }
+        Some(_) => true,
+    }
+}
+
 /// Global symbol table shared by all environments in an interpreter session.
 ///
 /// Maintains a `HashMap<String, Rc<RefCell<Symbol>>>` so that every distinct
@@ -2102,6 +2128,18 @@ impl Environment {
         self.parent.is_none()
     }
 
+    /// `true` if this is the root (global) frame, whose bindings are the
+    /// symbols' value cells.
+    pub(crate) fn is_root_frame(&self) -> bool {
+        self.is_root()
+    }
+
+    /// The current global value-cell binding of `name`, if any (no frame walk).
+    pub(crate) fn global_value(&self, name: &str) -> Option<LispVal> {
+        let sym = self.shared.symbols.borrow().get_symbol(name)?;
+        sym.borrow().value.clone()
+    }
+
     /// Write a global binding into the symbol value cell, by name.
     pub(crate) fn global_set(&self, name: &str, val: LispVal) {
         let sym = self.shared.symbols.borrow_mut().intern(name);
@@ -2631,6 +2669,68 @@ impl Environment {
         self.shared.jit.borrow_mut().retire(name)
     }
 
+    /// Registry id of `name`'s typed edition, if it has one.
+    pub fn jit_id(&self, name: &str) -> Option<usize> {
+        self.shared.jit.borrow().id(name)
+    }
+
+    /// `(param types, return type)` of the typed function with registry id
+    /// `id`, named or [detached](crate::jit::Jit::detach).
+    pub fn jit_signature_by_id(&self, id: usize) -> Option<(Vec<crate::jit::Ty>, crate::jit::Ty)> {
+        self.shared.jit.borrow().signature_by_id(id)
+    }
+
+    /// [`Environment::jit_call_entry_aliased`] by registry id.
+    pub fn jit_call_entry_aliased_by_id(
+        &self,
+        id: usize,
+        args: &[crate::jit::Value],
+        alias: &[Option<usize>],
+    ) -> crate::jit::JitEntry {
+        self.shared
+            .jit
+            .borrow()
+            .call_entry_aliased_by_id(id, args, alias)
+    }
+
+    /// A global value cell that held `old` was just rebound to `new` by a
+    /// user-level rebinding form (`def`, `setq`, `set`): if `name` has a live
+    /// typed edition, take it out of service (#673). Without this, typed
+    /// callers (and `FnHandle`/`NativeFnHandle` resolved through the registry)
+    /// keep running the old typed body by id while the symbol holds the new
+    /// value. Gated on `old` being a function value, so rebinding an ordinary
+    /// global variable never touches the registry; rebinding a function cell
+    /// to the very same function object is not a redefinition.
+    pub(crate) fn retire_rebound(&self, name: &str, old: Option<&LispVal>, new: &LispVal) {
+        let Some(old) = old else { return };
+        let same = match (old, new) {
+            (LispVal::Native(a), LispVal::Native(b)) => Shared::ptr_eq(a, b),
+            (LispVal::Lambda(a), LispVal::Lambda(b)) => Shared::ptr_eq(a, b),
+            (
+                LispVal::Lambda(_)
+                | LispVal::Native(_)
+                | LispVal::Builtin(_)
+                | LispVal::Fexpr(_)
+                | LispVal::Macro(_)
+                | LispVal::Vau(_),
+                _,
+            ) => false,
+            // Not a function cell: no typed edition can answer for it.
+            _ => return,
+        };
+        if same {
+            return;
+        }
+        // A marked rebinding (an island guard, a `trace` wrapper) keeps the
+        // edition: see [`KEEP_TYPED_EDITION_KEY`].
+        if let Some(sym) = self.shared.symbols.borrow().get_symbol(name)
+            && take_keep_typed_edition(&sym)
+        {
+            return;
+        }
+        self.shared.jit.borrow_mut().detach(name);
+    }
+
     /// Compile a function with **partial type hints** (the `defun*` back-end).
     /// `None` in a param slot or for `ret_hint` means "infer this type". Returns
     /// `(id, sig_string)` on success; rolls back and returns `Err` on failure.
@@ -2888,7 +2988,8 @@ impl Environment {
         while let Some(current_env) = maybe_env {
             if current_env.is_root() {
                 if canon.borrow().value.is_some() {
-                    canon.borrow_mut().value = Some(val);
+                    let old = canon.borrow_mut().value.replace(val);
+                    Self::retire_rebound_sym(env, &canon, old);
                     return;
                 }
                 break;
@@ -2903,6 +3004,33 @@ impl Environment {
             canon.borrow_mut().value = Some(val);
         } else {
             env.set_id(id, val);
+        }
+    }
+
+    /// [`Self::retire_rebound`] after a SETQ wrote `canon`'s global cell,
+    /// replacing `old`. Cheap unless `old` was a function value (#673).
+    #[inline]
+    fn retire_rebound_sym(
+        env: &Shared<Environment>,
+        canon: &Shared<SharedCell<Symbol>>,
+        old: Option<LispVal>,
+    ) {
+        if let Some(old) = old
+            && matches!(
+                old,
+                LispVal::Lambda(_)
+                    | LispVal::Native(_)
+                    | LispVal::Builtin(_)
+                    | LispVal::Fexpr(_)
+                    | LispVal::Macro(_)
+                    | LispVal::Vau(_)
+            )
+        {
+            let (name, new) = {
+                let c = canon.borrow();
+                (c.name.clone(), c.value.clone().unwrap_or(LispVal::Nil))
+            };
+            env.retire_rebound(&name, Some(&old), &new);
         }
     }
 

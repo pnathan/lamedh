@@ -524,10 +524,22 @@ fn apply_array_writeback(
     }
 }
 
-pub(super) fn make_typed_native(name: String) -> LispVal {
+/// The strict membrane bound to a `defun-typed` name. It calls the typed
+/// edition by registry *id*, fixed when the membrane is made: a redefinition
+/// swaps the edition inside the same id (so this value follows it), while a
+/// `def`/`setq`/`set` rebinding of the name only detaches the name (#673), so
+/// a captured old value (a `trace` wrapper, an invariant-checking record
+/// constructor) keeps calling the body it was made for.
+pub(super) fn make_typed_native(name: String, env: &Shared<Environment>) -> LispVal {
+    let id = env.jit_id(&name);
     LispVal::Native(Shared::new(
         move |args: &[LispVal], env: &Shared<Environment>| -> Result<LispVal, LispError> {
-            let (ptys, ret) = env.jit_signature(&name).ok_or_else(|| {
+            let Some(id) = id else {
+                return Err(LispError::Generic(format!(
+                    "typed function {name} is not defined"
+                )));
+            };
+            let (ptys, ret) = env.jit_signature_by_id(id).ok_or_else(|| {
                 LispError::Generic(format!("typed function {name} is not defined"))
             })?;
             if args.len() != ptys.len() {
@@ -542,8 +554,12 @@ pub(super) fn make_typed_native(name: String) -> LispVal {
                 vals.push(lispval_to_typed(a, ty).map_err(LispError::Generic)?);
             }
             let alias = crate::jit::array_alias_map(args, &ptys);
-            match env.jit_call_with_array_writeback_aliased(&name, &vals, &alias) {
-                Some(Ok((v, updated, flags))) => {
+            let entry = match env.jit_call_entry_aliased_by_id(id, &vals, &alias) {
+                crate::jit::JitEntry::Declined(e) => Err(e),
+                crate::jit::JitEntry::Entered(r) => r,
+            };
+            match entry {
+                Ok((v, updated, flags)) => {
                     // Set OVERFLOW before signalling a division error: the
                     // tree-walker evaluates left-to-right, so an inner overflow
                     // leaves the flag observable even when a later division by
@@ -560,11 +576,8 @@ pub(super) fn make_typed_native(name: String) -> LispVal {
                 // Under an armed fuel budget the call ran metered (#502);
                 // exhaustion rides the same control-flow signal the
                 // tree-walker raises, so only the owning fence catches it.
-                Some(Err(e)) if e == crate::jit::FUEL_EXHAUSTED => Err(LispError::FuelExhausted),
-                Some(Err(e)) => Err(LispError::Generic(e)),
-                None => Err(LispError::Generic(format!(
-                    "typed function {name} is not defined"
-                ))),
+                Err(e) if e == crate::jit::FUEL_EXHAUSTED => Err(LispError::FuelExhausted),
+                Err(e) => Err(LispError::Generic(e)),
             }
         },
     ))
@@ -1128,6 +1141,8 @@ pub(super) fn see_type_form(name: &str, env: &Shared<Environment>) -> LispVal {
 /// type inference): set on a fallback-to-lambda, cleared on a successful
 /// typed (re)definition. See `eval_defun_star`.
 pub(super) const WHY_NOT_TYPED_KEY: &str = "why-not-typed";
+
+pub(crate) use crate::environment::take_keep_typed_edition;
 
 /// `(signature 'fn)` — the inferred type signature of a typed function as a
 /// readable sexpr, e.g. `(INT64 INT64 -> INT64)`; `NIL` for an untyped

@@ -1197,6 +1197,27 @@ impl Jit {
         true
     }
 
+    /// `name`'s global binding was replaced by `def`/`setq`/`set` (#673):
+    /// unbind the name from its typed edition and drop every typed caller
+    /// compiled against it (as [`Self::retire`] does), but leave the edition
+    /// itself compiled and callable *by id*. The old function value may still
+    /// be live, captured by the very form that rebound the name (a `trace`
+    /// wrapper, `defrecord`'s invariant-checking constructor), and it must
+    /// keep running the body it was created with, exactly as a captured
+    /// interpreted lambda would. Returns whether there was an edition.
+    pub fn detach(&mut self, name: &str) -> bool {
+        let Some(&id) = self.by_name.get(name) else {
+            return false;
+        };
+        if self.funcs[id].core.borrow().is_none() {
+            return false;
+        }
+        self.invalidate_callers_because(id, "was rebound");
+        self.by_name.remove(name);
+        self.defs_generation.set(self.defs_generation.get() + 1);
+        true
+    }
+
     /// Forward-declare a signature so mutually-recursive functions can reference
     /// each other before their bodies exist.
     pub fn declare(&mut self, name: &str, params: &[(&str, Ty)], ret: Ty) -> usize {
@@ -1236,6 +1257,14 @@ impl Jit {
     pub fn signature(&self, name: &str) -> Option<(Vec<Ty>, Ty)> {
         let id = self.id(name)?;
         let f = &self.funcs[id];
+        let ptys = f.params.borrow().iter().map(|(_, t)| t.clone()).collect();
+        Some((ptys, f.ret.borrow().clone()))
+    }
+
+    /// [`Self::signature`] by registry id: still answers for an edition
+    /// [`Self::detach`]ed from its name.
+    pub fn signature_by_id(&self, id: usize) -> Option<(Vec<Ty>, Ty)> {
+        let f = self.funcs.get(id)?;
         let ptys = f.params.borrow().iter().map(|(_, t)| t.clone()).collect();
         Some((ptys, f.ret.borrow().clone()))
     }
@@ -2339,12 +2368,26 @@ impl Jit {
         args: &[Value],
         alias: &[Option<usize>],
     ) -> JitEntry {
-        let alias_of =
-            |i: usize| -> Option<usize> { alias.get(i).copied().flatten().filter(|&j| j < i) };
         let Some(id) = self.id(name) else {
             return JitEntry::Declined(format!("unknown function `{name}`"));
         };
-        let f = &self.funcs[id];
+        self.call_entry_aliased_by_id(id, args, alias)
+    }
+
+    /// [`Self::call_entry_aliased`] for the function with registry id `id`,
+    /// which need not be bound to a name any more (see [`Self::detach`]).
+    pub fn call_entry_aliased_by_id(
+        &self,
+        id: usize,
+        args: &[Value],
+        alias: &[Option<usize>],
+    ) -> JitEntry {
+        let alias_of =
+            |i: usize| -> Option<usize> { alias.get(i).copied().flatten().filter(|&j| j < i) };
+        let Some(f) = self.funcs.get(id) else {
+            return JitEntry::Declined(format!("unknown function id {id}"));
+        };
+        let name = f.name.as_str();
         if !f.is_defined() {
             return JitEntry::Declined(f.undefined_message());
         }
