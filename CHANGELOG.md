@@ -1,5 +1,20 @@
 # v0.5.0 — unreleased
 
+## Performance: more plain `defun` code reaches the typed tier (#427)
+
+- `zerop`, `plusp`, `minusp`, `onep`, `evenp`, `oddp`, `1+`/`add1` and
+  `1-`/`sub1` lower to their Core equivalents in both the Rust elaborator and
+  the portable checker (`lib/46-hm-check.lisp`), so recursive kernels such as
+  `ack` and `tsum` compile with no source edits (`ack` 75 ms to about 1 ms).
+  `zerop`/`evenp`/`oddp` pin their operand to int64, as the evaluator accepts
+  only integers there. Same stability assumption as `+`, `=` and `abs`:
+  redefining one of these names after a typed caller compiled does not retire
+  that caller (#673).
+- An `if` whose value is discarded (a non-final form of a body, a `while`/`for`
+  body, a `let` in statement position) no longer needs its branches to share a
+  type. Fixes the v0.4.1 regression where `sieve` stayed dynamic (about 6 s
+  against 0.25 s). A tail-position `if` still has to join its branches.
+
 ## Performance: `float32` array loops under the native JIT (#678)
 
 - #436's loop versioning now covers packed `(array float32)` accesses: a
