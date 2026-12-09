@@ -34,6 +34,35 @@
   type. Fixes the v0.4.1 regression where `sieve` stayed dynamic (about 6 s
   against 0.25 s). A tail-position `if` still has to join its branches.
 
+## Fixed: rebinding a typed name with `def`, `setq` or `set` takes its typed edition out of service (#673)
+
+- `def`, `setq` and `set` over a global function cell, and a `defun` that
+  does not compile (`(declare (no-compile))`, `declaim no-compile`), now
+  unbind the name from its typed edition, as an untyped `defun`/`defun*`
+  redefinition already did (#669). Before, the symbol held the new value
+  while typed callers, `jit-call` and `FnHandle` kept running the old typed
+  body.
+- Typed callers see the same outcome as in #669: an auto-typed caller falls
+  back to its dynamic closure and so to the new binding; a strict
+  (`defun-typed`) caller errors naming the rebound callee until it is
+  redefined.
+- The old function value itself keeps working. A `defun-typed` membrane now
+  calls its edition by registry id, so a wrapper that captured it (for
+  example `defrecord`'s invariant-checking constructor) still runs the body
+  it was made for. As a consequence typed code no longer calls an
+  invariant-bearing record constructor natively, which bypassed the
+  invariant check.
+- Wrappers that answer exactly as the wrapped function keep the edition:
+  `trace`/`untrace` and `island-install!`'s guards mark their rebinding with
+  the plist key `"$keep-typed-edition"`. One-door `defun`'s expansion gains a
+  leading `(putp 'name "$keep-typed-edition" 'defun)` so its own `def` leaves
+  the edition for the following compile attempt to swap in place.
+- Rebinding a lexical variable, or a global cell that does not hold a
+  function, does not touch the typed registry.
+- Rust API: `Jit::detach`, `Jit::signature_by_id`,
+  `Jit::call_entry_aliased_by_id`, and `Environment::jit_id`,
+  `jit_signature_by_id`, `jit_call_entry_aliased_by_id`.
+
 ## Performance: `float32` array loops under the native JIT (#678)
 
 - #436's loop versioning now covers packed `(array float32)` accesses: a

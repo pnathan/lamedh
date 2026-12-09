@@ -627,6 +627,10 @@ strict membrane, and a guard built over that would fall back to an error."
                 (let* ((typed (eval (car m) e))
                        (types (mapcar #'cadr (island-typed-params m)))
                        (guard (island-guard types typed orig)))
+                  ;; The guard answers as the typed entry does: keep the
+                  ;; typed edition, so member-to-member calls stay direct
+                  ;; (#673).
+                  (putp (car m) "$keep-typed-edition" t)
                   (eval (list 'def (car m) (list 'quote guard)) e)
                   (putp (car m) $island-guard-key
                         (list guard (cadr (caddr m)) (cddr (caddr m))

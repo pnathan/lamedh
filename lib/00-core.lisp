@@ -183,6 +183,12 @@
          ;; COMPILER, not from the CHECKER: it still routes through the
          ;; portable checker's hook, so `(hm-check-policy! 'eager)` sees every
          ;; definition the language makes and not merely the compilable ones.
+         ;; One-door defun's own `def` leaves a typed edition of NAME for the
+         ;; `jit-optimize` behind AUTO to swap or retire (#673); a bare `def`
+         ;; or `setq` over a typed name retires it on the spot.
+         (mark        (if has-nc
+                          nil
+                          `(putp ',name "$keep-typed-edition" 'defun)))
          (auto        (if has-nc
                           `(progn (putp ',name "no-compile" t)
                                   (if (boundp '$hm-on-defun)
@@ -194,6 +200,7 @@
                           (cons 'lambda (cons params body-forms)))))
     (if has-doc
       `(progn
+         ,mark
          (def ,name ,lambda-expr ,doc)
          (remprop ',name "pure-checked")
          (remprop ',name "source-form")
@@ -206,6 +213,7 @@
          ,auto
          ',name)
       `(progn
+         ,mark
          (def ,name ,lambda-expr)
          (remprop ',name "pure-checked")
          (remprop ',name "source-form")
