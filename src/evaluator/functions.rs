@@ -547,6 +547,17 @@ fn apply_array_writeback(
     }
 }
 
+/// #686: the caller's own array object when a typed call returned one of its
+/// array arguments (`JitFlags::result_arg`). Only a Lisp array or typed array
+/// qualifies: a string crossed as a copied `(array char)` and is immutable,
+/// so its result stays the decoded copy.
+pub(crate) fn returned_arg(args: &[LispVal], result_arg: Option<usize>) -> Option<LispVal> {
+    match args.get(result_arg?)? {
+        a @ (LispVal::Array(_) | LispVal::TypedArray(_)) => Some(a.clone()),
+        _ => None,
+    }
+}
+
 /// The strict membrane bound to a `defun-typed` name. It calls the typed
 /// edition by registry *id*, fixed when the membrane is made: a redefinition
 /// swaps the edition inside the same id (so this value follows it), while a
@@ -594,6 +605,10 @@ pub(super) fn make_typed_native(name: String, env: &Shared<Environment>) -> Lisp
                         return Err(LispError::Generic("Division by zero".to_string()));
                     }
                     apply_array_writeback(args, updated, env);
+                    // #686: a returned argument is the caller's own object.
+                    if let Some(a) = returned_arg(args, flags.result_arg) {
+                        return Ok(a);
+                    }
                     Ok(typed_to_lispval(v, &ret, env))
                 }
                 // Under an armed fuel budget the call ran metered (#502);
@@ -672,6 +687,10 @@ pub(super) fn make_auto_typed_native(name: String, fallback: LispVal) -> LispVal
                         return Err(LispError::Generic("Division by zero".to_string()));
                     }
                     apply_array_writeback(args, updated, env);
+                    // #686: a returned argument is the caller's own object.
+                    if let Some(a) = returned_arg(args, flags.result_arg) {
+                        return Ok(a);
+                    }
                     return Ok(typed_to_lispval(v, &ret, env));
                 }
             }
