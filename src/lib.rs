@@ -559,7 +559,7 @@ impl fmt::Display for LispError {
 ///
 /// You do not normally construct `BuiltinFunc` values directly — they are
 /// created by the environment initialiser and stored as [`LispVal::Builtin`].
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub enum BuiltinFunc {
     Plus,
     Minus,
@@ -2975,7 +2975,24 @@ impl fmt::Debug for LispVal {
 }
 
 impl Clone for LispVal {
+    /// Scalars are copied inline at the call site; everything else takes
+    /// the out-of-line clone (issue #703: the generic clone is a call plus a
+    /// discriminant decode, paid on every variable read).
+    #[inline]
     fn clone(&self) -> Self {
+        match self {
+            LispVal::Number(n) => LispVal::Number(*n),
+            LispVal::Float(f) => LispVal::Float(*f),
+            LispVal::Nil => LispVal::Nil,
+            LispVal::Builtin(b) => LispVal::Builtin(*b),
+            _ => self.clone_slow(),
+        }
+    }
+}
+
+impl LispVal {
+    #[inline(never)]
+    fn clone_slow(&self) -> Self {
         match self {
             LispVal::Symbol(s) => LispVal::Symbol(s.clone()),
             LispVal::Number(n) => LispVal::Number(*n),
@@ -2983,7 +3000,7 @@ impl Clone for LispVal {
             LispVal::Float(f) => LispVal::Float(*f),
             LispVal::Float32(f) => LispVal::Float32(*f),
             LispVal::String(s) => LispVal::String(s.clone()),
-            LispVal::Builtin(b) => LispVal::Builtin(b.clone()),
+            LispVal::Builtin(b) => LispVal::Builtin(*b),
             LispVal::Lambda(l) => LispVal::Lambda(l.clone()),
             LispVal::Fexpr(x) => LispVal::Fexpr(x.clone()),
             LispVal::Macro(m) => LispVal::Macro(m.clone()),

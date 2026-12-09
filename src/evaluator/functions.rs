@@ -305,7 +305,7 @@ pub fn eval(val: &LispVal, env: &Shared<Environment>) -> Result<LispVal, LispErr
     // Bound recursion so deep/infinite recursion is a recoverable error rather
     // than a native stack overflow that aborts the whole process (issue #61).
     let _depth_guard = DepthGuard::enter()?;
-    run_trampoline(Current::Val(val.clone()), env.clone())
+    run_trampoline(Current::Val(val), env)
 }
 
 /// Entry point for the compiled-code executor (`compile::exec`). Shares the
@@ -313,12 +313,13 @@ pub fn eval(val: &LispVal, env: &Shared<Environment>) -> Result<LispVal, LispErr
 /// why: a compiled lambda's tail call must be able to reuse this loop even
 /// when it crosses back into an uncompiled (`Code::Interp`) form, or TCO
 /// breaks at the boundary (issue #200 M1', split-trampoline regression).
+#[inline]
 pub(super) fn exec_entry(
-    code: Shared<crate::Code>,
+    code: &Shared<crate::Code>,
     env: &Shared<Environment>,
 ) -> Result<LispVal, LispError> {
     let _depth_guard = DepthGuard::enter()?;
-    run_trampoline(Current::Code(code), env.clone())
+    run_trampoline(Current::Code(code), env)
 }
 
 /// Represents the outcome of one iteration of the TCO trampoline.
@@ -343,12 +344,13 @@ pub(super) enum TcoStep {
     ExecTail(Shared<crate::Code>, Shared<Environment>),
 }
 
-/// Which representation the trampoline is currently stepping. A single loop
-/// drives both the tree-walker (`Val`) and the compiled executor (`Code`) so
-/// that a tail call crossing between them costs no native stack depth.
-enum Current {
-    Val(LispVal),
-    Code(Shared<crate::Code>),
+/// What a trampoline entry steps first: a raw AST form (tree-walker) or a
+/// compiled `Code` node. Borrowed: the first step runs on the caller's
+/// form and environment, so entering costs no reference-count round trip;
+/// only a tail call hands the loop owned values ([`TcoStep`]).
+enum Current<'a> {
+    Val(&'a LispVal),
+    Code(&'a crate::Code),
 }
 
 /// Internal trampoline evaluator. Runs a loop that reuses the current Rust
@@ -359,9 +361,10 @@ enum Current {
 /// All non-tail recursive calls (e.g. evaluating an IF condition, evaluating
 /// function arguments) still go through the public `eval()`/`exec()` so that
 /// the depth guard is correctly applied to non-tail frames.
+#[inline]
 fn run_trampoline(
-    initial: Current,
-    initial_env: Shared<Environment>,
+    initial: Current<'_>,
+    initial_env: &Shared<Environment>,
 ) -> Result<LispVal, LispError> {
     // Backtrace frame slot for this (non-tail) evaluation boundary.
     let bt_prev = crate::evaluator::core::bt_enter();
@@ -370,49 +373,58 @@ fn run_trampoline(
     r
 }
 
+#[inline]
 fn run_trampoline_inner(
-    initial: Current,
-    initial_env: Shared<Environment>,
+    initial: Current<'_>,
+    initial_env: &Shared<Environment>,
 ) -> Result<LispVal, LispError> {
-    let mut current: Current = initial;
-    let mut current_env: Shared<Environment> = initial_env;
-    // Dynamic-binding guards accumulated across tail calls (e.g. a tail-
-    // recursive function that rebinds a `*special*` each iteration). They are
-    // restored on *every* exit path by `DynamicGuardStack`'s Drop:
-    //   - `Done`: dropped after the result value is produced,
-    //   - error/THROW via `?`: dropped as the stack unwinds.
-    // Restoration is LIFO (last installed → first restored), which a plain
-    // `Vec` drop would get wrong for nested same-symbol rebindings. `Val` and
-    // `Code` steps share this one stack, so a dynamic binding installed by a
-    // tree-walker `TailCallWithGuards` stays live across a subsequent
-    // `ExecTail` into compiled code, exactly as it would within pure
-    // tree-walker recursion.
+    // Kernel fuel (issue #284 Phase 2): one step per trampoline
+    // iteration — covering every eval/exec entry and every TCO tail
+    // step. Unarmed cost is a thread-local load + predictable branch.
+    crate::evaluator::core::charge_kernel_fuel()?;
+    // The first step runs on the borrowed entry form and environment; the
+    // loop below only takes over when it tail-calls.
+    let step = match initial {
+        Current::Val(val) => eval_step(val, initial_env),
+        Current::Code(code) => exec_step(code, initial_env),
+    }?;
+    match step {
+        TcoStep::Done(result) => result,
+        step => trampoline_loop(step),
+    }
+}
+
+/// The trampoline proper, entered with the first step's tail call.
+///
+/// Dynamic-binding guards accumulated across tail calls (e.g. a tail-
+/// recursive function that rebinds a `*special*` each iteration) are
+/// restored on *every* exit path by `DynamicGuardStack`'s Drop:
+///   - `Done`: dropped after the result value is produced,
+///   - error/THROW via `?`: dropped as the stack unwinds.
+///
+/// Restoration is LIFO (last installed → first restored), which a plain
+/// `Vec` drop would get wrong for nested same-symbol rebindings. `Val` and
+/// `Code` steps share this one stack, so a dynamic binding installed by a
+/// tree-walker `TailCallWithGuards` stays live across a subsequent
+/// `ExecTail` into compiled code, exactly as it would within pure
+/// tree-walker recursion.
+fn trampoline_loop(first: TcoStep) -> Result<LispVal, LispError> {
+    // The form and environment being stepped. Declared before `guards` so
+    // that, as before, the guards are restored before the last environment
+    // is released on every exit path.
+    let mut current: Stepping;
+    let mut current_env: Shared<Environment>;
     let mut guards = DynamicGuardStack(Vec::new());
-
+    let mut step = first;
     loop {
-        // Kernel fuel (issue #284 Phase 2): one step per trampoline
-        // iteration — covering every eval/exec entry and every TCO tail
-        // step. Unarmed cost is a thread-local load + predictable branch.
-        crate::evaluator::core::charge_kernel_fuel()?;
-        // Each iteration computes a TcoStep, then either returns or loops.
-        // All borrows of `current`/`current_env` are scoped inside this block
-        // so they are released before we potentially assign to them.
-        let step = {
-            let env = &current_env;
-            match &current {
-                Current::Val(val) => eval_step(val, env),
-                Current::Code(code) => exec_step(code, env),
-            }
-        }?;
-
         match step {
             TcoStep::Done(result) => return result,
             TcoStep::TailCall(new_val, new_env) => {
-                current = Current::Val(new_val);
+                current = Stepping::Val(new_val);
                 current_env = new_env;
             }
             TcoStep::TailCallWithGuards(new_val, new_env, new_guards) => {
-                current = Current::Val(new_val);
+                current = Stepping::Val(new_val);
                 current_env = new_env;
                 // Collapse to O(distinct symbols): if this symbol already has a
                 // guard in the stack, the existing (older) guard holds the real
@@ -432,11 +444,22 @@ fn run_trampoline_inner(
                 }
             }
             TcoStep::ExecTail(new_code, new_env) => {
-                current = Current::Code(new_code);
+                current = Stepping::Code(new_code);
                 current_env = new_env;
             }
         }
+        crate::evaluator::core::charge_kernel_fuel()?;
+        step = match &current {
+            Stepping::Val(val) => eval_step(val, &current_env),
+            Stepping::Code(code) => exec_step(code, &current_env),
+        }?;
     }
+}
+
+/// The owned form a tail call hands [`trampoline_loop`].
+enum Stepping {
+    Val(LispVal),
+    Code(Shared<crate::Code>),
 }
 
 /// Owns the dynamic-binding guards accumulated by the trampoline loop and

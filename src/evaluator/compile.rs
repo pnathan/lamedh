@@ -595,21 +595,73 @@ pub(super) fn exec(
     // Leaf fast path: a constant or variable read finishes in one step and
     // never tail-calls or pushes a backtrace frame, so the trampoline (code
     // and env refcount bumps, backtrace slot bookkeeping, the loop) is pure
-    // overhead. The depth guard and the one fuel step are kept, in
+    // overhead. The depth-limit check and the one fuel step are kept, in
     // `exec_entry`'s order, so recursion-limit and fuel behaviour are
-    // unchanged.
-    if matches!(
-        &**code,
-        Code::Const(_) | Code::LocalGet { .. } | Code::Var(_)
-    ) {
-        let _depth_guard = super::core::DepthGuard::enter()?;
-        super::core::charge_kernel_fuel()?;
-        return match exec_step(code, env)? {
-            TcoStep::Done(result) => result,
-            _ => unreachable!("leaf Code nodes complete in one step"),
-        };
+    // unchanged. A leaf runs no Lisp code, so entering and leaving the depth
+    // guard is exactly its limit check (issue #703).
+    match &**code {
+        Code::Const(v) => {
+            super::core::DepthGuard::check()?;
+            super::core::charge_kernel_fuel()?;
+            Ok(v.clone())
+        }
+        Code::LocalGet { depth, slot, sym } => {
+            super::core::DepthGuard::check()?;
+            super::core::charge_kernel_fuel()?;
+            local_get_value(*depth, *slot, sym, env)
+        }
+        Code::Var(sym) => {
+            super::core::DepthGuard::check()?;
+            super::core::charge_kernel_fuel()?;
+            var_value(sym, env)
+        }
+        _ => exec_entry(code, env),
     }
-    exec_entry(code.clone(), env)
+}
+
+/// Value of a `Code::LocalGet`: the direct slot read, or full resolution
+/// on the rare fallbacks (see the variant's docs).
+#[inline]
+fn local_get_value(
+    depth: u16,
+    slot: u16,
+    sym: &Shared<SharedCell<crate::Symbol>>,
+    env: &Shared<Environment>,
+) -> Result<LispVal, LispError> {
+    // Fast path: direct slot read, no symbol resolution, no hashing.
+    // Fallbacks (each rare, each preserving exact tree-walker
+    // semantics): the symbol was made dynamic after compilation
+    // (shallow cell wins over lexical storage), or some binding
+    // path bound this frame through the map instead of slots.
+    let dynamic_now = env.has_any_dynamic() && sym.borrow().is_dynamic;
+    if !dynamic_now && let Some(v) = env.local_get(depth, slot) {
+        return Ok(v);
+    }
+    var_value(sym, env)
+}
+
+/// Value of a `Code::Var`: resolve the symbol, or the unbound-variable error.
+#[inline]
+fn var_value(
+    sym: &Shared<SharedCell<crate::Symbol>>,
+    env: &Shared<Environment>,
+) -> Result<LispVal, LispError> {
+    match env.resolve(sym) {
+        Some(v) => Ok(v),
+        None => Err(unbound_variable(sym, env)),
+    }
+}
+
+#[cold]
+#[inline(never)]
+fn unbound_variable(
+    sym: &Shared<SharedCell<crate::Symbol>>,
+    env: &Shared<Environment>,
+) -> LispError {
+    let name = sym.borrow().name.clone();
+    let suffix =
+        crate::teaching_errors::teaching_suffix(&name, env.bound_symbol_names().into_iter());
+    LispError::Generic(format!("unbound variable: {name}{suffix}"))
 }
 
 /// Perform one exec trampoline step.
@@ -622,42 +674,10 @@ pub(super) fn exec_step(
         Code::Const(v) => Ok(TcoStep::Done(Ok(v.clone()))),
 
         Code::LocalGet { depth, slot, sym } => {
-            // Fast path: direct slot read, no symbol resolution, no hashing.
-            // Fallbacks (each rare, each preserving exact tree-walker
-            // semantics): the symbol was made dynamic after compilation
-            // (shallow cell wins over lexical storage), or some binding
-            // path bound this frame through the map instead of slots.
-            let dynamic_now = env.has_any_dynamic() && sym.borrow().is_dynamic;
-            let value = if dynamic_now {
-                None
-            } else {
-                env.local_get(*depth, *slot)
-            };
-            let value = match value {
-                Some(v) => v,
-                None => env.resolve(sym).ok_or_else(|| {
-                    let name = sym.borrow().name.clone();
-                    let suffix = crate::teaching_errors::teaching_suffix(
-                        &name,
-                        env.bound_symbol_names().into_iter(),
-                    );
-                    LispError::Generic(format!("unbound variable: {name}{suffix}"))
-                })?,
-            };
-            Ok(TcoStep::Done(Ok(value)))
+            Ok(TcoStep::Done(local_get_value(*depth, *slot, sym, env)))
         }
 
-        Code::Var(sym) => {
-            let value = env.resolve(sym).ok_or_else(|| {
-                let name = sym.borrow().name.clone();
-                let suffix = crate::teaching_errors::teaching_suffix(
-                    &name,
-                    env.bound_symbol_names().into_iter(),
-                );
-                LispError::Generic(format!("unbound variable: {name}{suffix}"))
-            })?;
-            Ok(TcoStep::Done(Ok(value)))
-        }
+        Code::Var(sym) => Ok(TcoStep::Done(var_value(sym, env))),
 
         Code::MakeLambda {
             params,
@@ -729,7 +749,7 @@ pub(super) fn exec_step(
             // slot frame when the compiler built a routing table (#200 M3).
             let let_env = match routing {
                 Some(rt) => {
-                    let mut values = Vec::with_capacity(bindings.len());
+                    let mut values = crate::environment::SlotVec::with_capacity(bindings.len());
                     for (_, init_code) in bindings {
                         values.push(exec(init_code, env)?);
                     }
@@ -751,7 +771,7 @@ pub(super) fn exec_step(
         Code::SetVar(pairs) => {
             // Not a tail position: SETQ's result is the last assigned value,
             // an ordinary (non-tail) expression result.
-            let mut last = LispVal::Nil;
+            let mut last = None;
             for (sym, init) in pairs {
                 let val = exec(init, env)?;
                 // Symbol-aware update (issue #285): a gensym target writes
@@ -759,9 +779,9 @@ pub(super) fn exec_step(
                 // takes only short-lived borrows of `sym` internally, so the
                 // issue #156 borrow-discipline concern does not apply.
                 Environment::update_sym(env, sym, val.clone());
-                last = val;
+                last = Some(val);
             }
-            Ok(TcoStep::Done(Ok(last)))
+            Ok(TcoStep::Done(Ok(last.unwrap_or(LispVal::Nil))))
         }
 
         Code::UnwindProtect { body, cleanups } => {
@@ -889,10 +909,13 @@ pub(super) fn exec_step(
 
             // Evaluate all arguments (non-tail).
             // Inline for up to 4 arguments: a builtin call (the common case
-            // at leaves) then allocates nothing; a lambda call converts to the
-            // slot frame's `Vec` below, the one allocation it always paid.
-            let mut eval_args: smallvec::SmallVec<[LispVal; 4]> =
-                smallvec::SmallVec::with_capacity(args.len());
+            // at leaves) then allocates nothing; a lambda call moves the buffer
+            // into its slot frame (issue #703: inline there too).
+            let mut eval_args: crate::environment::SlotVec = if args.len() <= 4 {
+                crate::environment::SlotVec::new()
+            } else {
+                crate::environment::SlotVec::with_capacity(args.len())
+            };
             for a in args {
                 eval_args.push(exec(a, env)?);
             }
@@ -924,7 +947,7 @@ pub(super) fn exec_step(
                         let new_env = Environment::new_child_with_slots(
                             &lambda.env,
                             lambda.param_routing.clone(),
-                            eval_args.into_vec(),
+                            eval_args,
                         );
                         return Ok(TcoStep::ExecTail(compiled_body.clone(), new_env));
                     }
@@ -932,8 +955,8 @@ pub(super) fn exec_step(
                         // Fixed params in slots; the &REST list binds through
                         // the map (its id is not in the routing table).
                         let n_fixed = lambda.params.len();
-                        let mut eval_args = eval_args.into_vec();
-                        let rest = eval_args.split_off(n_fixed);
+                        let mut eval_args = eval_args;
+                        let rest: Vec<LispVal> = eval_args.drain(n_fixed..).collect();
                         let new_env = Environment::new_child_with_slots(
                             &lambda.env,
                             lambda.param_routing.clone(),
