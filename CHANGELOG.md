@@ -103,6 +103,26 @@
   type. Fixes the v0.4.1 regression where `sieve` stayed dynamic (about 6 s
   against 0.25 s). A tail-position `if` still has to join its branches.
 
+## Fixed: compiled code stops at an out-of-range array access (#709)
+
+- An out-of-range `aref`/`aset`/`fetch`/`store` in compiled typed code (the
+  native JIT, the `--no-default-features` closure tier and the reference
+  interpreter tier) now ends the call at the faulting access, as the
+  interpreter does. It used to record the index error, substitute 0 (or skip
+  the store) and keep running until the function returned: a loop whose test
+  read past the end, such as `(while (< (aref a i) 100) ...)`, never
+  returned, and stores after the fault still changed the arrays.
+- Any recorded error in a typed call (index, recursion limit, allocation,
+  `code-char`, boxed op) now stops the callers above it too: native code
+  checks one flag after each call into a callee that can fail, and the
+  interpreting tiers check it between statements, loop iterations, tail-call
+  hops and before a store.
+- Speed: hoisted loops (#436, #678, #705) are unchanged. A bounds-checked
+  access no longer merges a substitute value, so checked loops run fewer
+  instructions (a flattened 2-D sum: 13% fewer). Calls to a callee that
+  cannot fail (no array access, allocation or boxed op) skip the check; leaf
+  calls and recursive `fib` count the same instructions as before.
+
 ## Fixed: rebinding a typed name with `def`, `setq` or `set` takes its typed edition out of service (#673)
 
 - `def`, `setq` and `set` over a global function cell, and a `defun` that

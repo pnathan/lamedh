@@ -38,6 +38,13 @@ pub struct TypedFn {
     /// pending-tail resolve around it, and [`TypedFn::invoke`] skips its
     /// pending-tail drain. Set by `compile_now`, cleared by `deoptimize`.
     pub(super) leaf: Cell<bool>,
+    /// Issue #709: a leaf whose body can never record a pending error (no
+    /// bounds-checked access, boxed op, `code-char` narrowing, allocation or
+    /// `for` step), so a native caller can skip the abort check after
+    /// calling it. Set by `compile_now`, cleared by `deoptimize`; a caller
+    /// relying on it is in the callee's `leaf_assumed` set and is rebuilt
+    /// when the callee stops being quiet.
+    pub(super) quiet: Cell<bool>,
     /// Issue #438: the callee ids this function's native edition was
     /// compiled *assuming* they are leaves (guards elided at those call
     /// sites). When one of them is recompiled into a non-leaf,
@@ -113,6 +120,7 @@ impl TypedFn {
             may_mutate: RefCell::new(Vec::new()),
             inlined_from: RefCell::new(HashSet::default()),
             leaf: Cell::new(false),
+            quiet: Cell::new(false),
             #[cfg(feature = "jit")]
             leaf_assumed: RefCell::new(HashSet::default()),
             slots: Cell::new(slots),
@@ -315,6 +323,8 @@ impl TypedFn {
         inline_call_ids(&core, &mut residual);
         let leaf = residual.is_empty();
         self.leaf.set(leaf);
+        let quiet = leaf && !super::runtime::core_may_abort(&core);
+        self.quiet.set(quiet);
 
         // Issue #212: a self tail loop in an all-scalar function reclaims its
         // per-iteration arena buffers. Only worth the bookkeeping when the
@@ -334,6 +344,10 @@ impl TypedFn {
                 .iter()
                 .map(|f| f.id != self.id && f.leaf.get())
                 .collect();
+            let quiet_callees: Vec<bool> = funcs
+                .iter()
+                .map(|f| f.id != self.id && f.quiet.get())
+                .collect();
             match native::compile_native(
                 &core,
                 self.id,
@@ -342,6 +356,7 @@ impl TypedFn {
                 &cell_addrs,
                 &param_counts,
                 &leaf_callees,
+                &quiet_callees,
                 reclaim,
             ) {
                 Ok(ed) => {
@@ -383,8 +398,11 @@ impl TypedFn {
         // non-leaf and no one has assumed otherwise of it. (A caller that
         // assumed nothing keeps its guards and stays correct; becoming a
         // leaf only forgoes the elision until the caller next recompiles.)
+        // #709: likewise for a caller that skipped the abort check after
+        // calling this function while it was quiet (it is in `leaf_assumed`
+        // too, since quiet implies leaf).
         #[cfg(feature = "jit")]
-        if !leaf {
+        if !quiet {
             for f in funcs {
                 let assumed = f.id != self.id && f.leaf_assumed.borrow().contains(&self.id);
                 if assumed && f.core.borrow().is_some() {
@@ -411,6 +429,7 @@ impl TypedFn {
     pub(super) fn deoptimize(&self) {
         *self.compiled.borrow_mut() = None;
         self.leaf.set(false);
+        self.quiet.set(false);
         #[cfg(feature = "jit")]
         {
             self.set_native(None);
@@ -450,6 +469,11 @@ impl TypedFn {
         let mut result = self.invoke_once(args, ctx);
         let mut cur_ok = self.reclaim_sig();
         while let Some((id, tail_args)) = ctx.take_pending_tail() {
+            // #709: a failed hop ends the chain (mutual tail recursion over
+            // an out-of-range read would otherwise never stop).
+            if ctx.is_aborted() {
+                return ctx.abort_sentinel();
+            }
             let next = &ctx.funcs[id];
             let next_ok = next.reclaim_sig();
             if cur_ok && next_ok {
@@ -662,6 +686,7 @@ impl Jit {
                     // the prototype's was; the fork has no native edition,
                     // so it has assumed nothing about any callee yet.
                     leaf: Cell::new(f.leaf.get()),
+                    quiet: Cell::new(f.quiet.get()),
                     #[cfg(feature = "jit")]
                     leaf_assumed: RefCell::new(HashSet::default()),
                     slots: Cell::new(f.slots.get()),
@@ -2173,6 +2198,7 @@ impl Jit {
             boxed: RefCell::new(Vec::new()),
             metered: crate::evaluator::core::kernel_fuel_remaining().is_some(),
             fuel_out: Cell::new(false),
+            aborted: Cell::new(false),
             #[cfg(feature = "jit")]
             sealed: None,
         }

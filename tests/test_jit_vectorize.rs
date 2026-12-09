@@ -226,19 +226,14 @@ fn partial_ranges_and_failed_guards_match() {
     let setup = "(progn (setq $y (mk 'float64 19 3)) (setq $x (mk 'float64 19 5)))";
     agree(&e, "axpy", setup, "({k} $y $x 1.5 11)", &["$y", "$x"]);
     // n longer than an array: the guard fails and the checked copy runs.
-    // Both native editions report the same condition and leave the same
-    // words. The interpreter is left out of the array-word comparison on
-    // purpose: on an out-of-range access it stops at once, while the native
-    // checked path records the error, substitutes 0 and finishes the loop
-    // (pre-existing behaviour, independent of vectorization; the condition
-    // and return value still agree).
-    let native = ["v", "s"];
+    // Every edition, the interpreter included, stops at the first
+    // out-of-range access (#709), so the condition, the return value and the
+    // array words all agree.
+    let all = ["v", "s", "i"];
     let setup = "(progn (setq $y (mk 'float64 9 3)) (setq $x (mk 'float64 6 5)))";
     let call = "(handler-case ({k} $y $x 1.5 9) (error (c) (error-message c)))";
-    agree_in(&e, "axpy", setup, call, &["$y", "$x"], &native);
-    agree_in(&e, "axpy", setup, call, &[], &["v", "i"]);
+    agree_in(&e, "axpy", setup, call, &["$y", "$x"], &all);
     let setup = "(progn (setq $o (mk 'float32 5 2)) (setq $a (mk 'float32 3 6)))";
     let call = "(handler-case ({k} $o $a (float32 1.0) 5) (error (c) (error-message c)))";
-    agree_in(&e, "f32", setup, call, &["$o", "$a"], &native);
-    agree_in(&e, "f32", setup, call, &[], &["v", "i"]);
+    agree_in(&e, "f32", setup, call, &["$o", "$a"], &all);
 }
