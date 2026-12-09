@@ -1285,13 +1285,112 @@ impl Emitter<'_, '_, '_> {
                 ok = self.b.ins().band(ok, fits);
             }
             let pairs: Vec<(usize, usize)> = plan.arrays.iter().map(|&a| (a, plan.idx)).collect();
+            // Layer 1 vectorization: in the fast copy, an index-local
+            // elementwise body first runs in SIMD lanes while a whole vector
+            // fits below `n`; the scalar fast loop then finishes the tail
+            // from wherever the counter stopped.
+            let vplan = (plan.step == 1)
+                .then(|| bounds::plan_vector(body, plan.idx, &plan.arrays))
+                .flatten();
             self.versioned(ok, &pairs, |s, fast| {
+                if fast && let Some(vp) = &vplan {
+                    s.emit_vector_prelude(vp, plan.idx, n);
+                }
                 s.emit_while_loop(test, body, fast.then_some((plan.idx, plan.step)))
             });
         } else {
             self.emit_while_loop(test, body, None);
         }
         self.iconst(0)
+    }
+
+    /// The SIMD part of a vectorized loop ([`bounds::plan_vector`]): while
+    /// `i + L <= n`, evaluate every store's expression on lanes `i..i+L`
+    /// (`F64X2` or `F32X4`) and store it, then `i += L`. Only ever emitted in
+    /// the fast copy of a versioned loop, so every access is in bounds
+    /// (`0 <= i0`, `n <= len` for every array). `i + L` cannot overflow:
+    /// `i <= n <= len < 2^61`. Accesses are unaligned (`notrap`) because the
+    /// buffer header puts element 0 at 8 mod 16.
+    fn emit_vector_prelude(&mut self, vp: &bounds::VecPlan<'_>, idx: usize, n: Value) {
+        let (vty, lanes, esize) = match vp.kind {
+            NumKind::F32 => (types::F32X4, 4i64, 4i64),
+            _ => (types::F64X2, 2, 8),
+        };
+        let header = self.b.create_block();
+        let body_b = self.b.create_block();
+        let exit_b = self.b.create_block();
+        self.b.ins().jump(header, &[]);
+
+        self.b.switch_to_block(header);
+        let i = self.get_var(idx);
+        let end = self.b.ins().iadd_imm_s(i, lanes);
+        let more = self.b.ins().icmp(IntCC::SignedLessThanOrEqual, end, n);
+        self.b.ins().brif(more, body_b, &[], exit_b, &[]);
+
+        self.b.switch_to_block(body_b);
+        self.b.seal_block(body_b);
+        let unaligned = MemFlagsData::new().with_notrap();
+        // Byte offset of element `i` past the header, shared by every
+        // access this iteration: element `i` is at `base + 8 + off`.
+        let off = self
+            .b
+            .ins()
+            .ishl_imm_s(i, i64::from(esize.trailing_zeros()));
+        for &(out, e) in &vp.stores {
+            let v = self.emit_lanes(e, vp.kind, vty, off);
+            let base = self.get_var(out);
+            let addr = self.b.ins().iadd(base, off);
+            self.b.ins().store(unaligned, v, addr, 8);
+        }
+        let next = self.b.ins().iadd_imm_s(i, lanes);
+        self.set_var(idx, next);
+        self.b.ins().jump(header, &[]);
+        self.b.seal_block(header);
+
+        self.b.switch_to_block(exit_b);
+        self.b.seal_block(exit_b);
+    }
+
+    /// One [`bounds::plan_vector`] expression on lanes `i..i+L`. Leaves that
+    /// are not array reads are loop-invariant scalars, read through the same
+    /// word-to-float conversion the scalar code uses and splatted.
+    fn emit_lanes(
+        &mut self,
+        e: &Core,
+        kind: NumKind,
+        vty: cranelift_codegen::ir::Type,
+        off: Value,
+    ) -> Value {
+        match e {
+            Core::Bin(_, op, x, y) => {
+                let (xv, yv) = (
+                    self.emit_lanes(x, kind, vty, off),
+                    self.emit_lanes(y, kind, vty, off),
+                );
+                match op {
+                    BinOp::Add => self.b.ins().fadd(xv, yv),
+                    BinOp::Sub => self.b.ins().fsub(xv, yv),
+                    BinOp::Mul => self.b.ins().fmul(xv, yv),
+                    BinOp::Div => self.b.ins().fdiv(xv, yv),
+                    _ => unreachable!("plan_vector admits only + - * /"),
+                }
+            }
+            Core::ArrayGet(a, _) | Core::ArrayGetF32(a, _) => {
+                let base = self.emit_value(a);
+                let addr = self.b.ins().iadd(base, off);
+                self.b
+                    .ins()
+                    .load(vty, MemFlagsData::new().with_notrap(), addr, 8)
+            }
+            leaf => {
+                let w = self.emit_value(leaf);
+                let x = match kind {
+                    NumKind::F32 => self.as_f32(w),
+                    _ => self.as_f(w),
+                };
+                self.b.ins().splat(vty, x)
+            }
+        }
     }
 
     /// Branch on `ok` to a fast copy (emitted with `pairs` proven in bounds)

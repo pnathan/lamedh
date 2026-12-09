@@ -568,7 +568,10 @@ pub(super) fn apply(
                 };
                 let name = s.borrow().name.clone();
                 crate::evaluator::core::check_bindable(&name, "SET")?;
+                let old = env.global_value(&name);
                 env.global_set(&name, args[1].clone());
+                // Rebinding a typed name retires its typed edition (#673).
+                env.retire_rebound(&name, old.as_ref(), &args[1]);
                 Ok(args[1].clone())
             }
             // (declare-instance! 'name '(-> (shape ...) ret)) — register one
@@ -2220,7 +2223,7 @@ pub(super) fn apply(
                 let new_env = Environment::new_child_with_slots(
                     &lambda.env,
                     lambda.param_routing.clone(),
-                    args.to_vec(),
+                    crate::environment::slot_vec_from(args),
                 );
                 return exec(compiled, &new_env);
             }
@@ -2356,7 +2359,7 @@ pub(super) fn apply_owned(
                 let new_env = Environment::new_child_with_slots(
                     &lambda.env,
                     lambda.param_routing.clone(),
-                    args.into_vec(),
+                    args,
                 );
                 return exec(compiled, &new_env);
             }

@@ -241,6 +241,108 @@ pub(super) fn plan_while(test: &Core, body: &Core) -> Option<WhilePlan> {
     })
 }
 
+/// An index-local elementwise loop the native backend may run in SIMD lanes
+/// (layer 1 of the vectorization plan): the leading statements of a hoisted
+/// [`WhilePlan`] with step 1 are all `out[i] = e` stores whose expression
+/// reads arrays only at `i`, uses only `+ - * /` of one float kind, and
+/// otherwise only loop-invariant scalars.
+///
+/// Why lanes are sound here, aliasing included: every statement touches each
+/// array at index `i` only, so iteration `i` reads nothing another iteration
+/// writes. Arrays alias exactly or not at all (no views), so even `out == a`
+/// keeps that property. Running iterations `i..i+L` statement by statement
+/// therefore stores the same bits as running them one at a time: the float
+/// operations are IEEE lane-wise ops with no flags or conditions, and the
+/// evaluation order *within* an element is unchanged. Nothing is
+/// reassociated, so there is no reduction here; a loop-carried scalar
+/// (`(setq acc ...)`) is not a store and disqualifies the loop.
+#[derive(Clone, Debug)]
+pub(super) struct VecPlan<'a> {
+    /// [`NumKind::F`] (`F64X2`, 2 lanes) or [`NumKind::F32`] (`F32X4`, 4).
+    pub kind: NumKind,
+    /// `(out slot, element expression)` per statement, in order.
+    pub stores: Vec<(usize, &'a Core)>,
+}
+
+fn same_kind(a: NumKind, b: NumKind) -> bool {
+    std::mem::discriminant(&a) == std::mem::discriminant(&b)
+}
+
+/// A loop-invariant scalar leaf of a vectorizable expression: a literal, a
+/// local other than the counter (the loop body assigns nothing but the
+/// counter, which [`plan_vector`] guarantees), or a pure conversion of one.
+fn invariant_leaf(e: &Core, idx: usize) -> bool {
+    match e {
+        Core::LitI(_) | Core::LitF(_) => true,
+        Core::Var(s) => *s != idx,
+        Core::Conv(_, x) => invariant_leaf(x, idx),
+        _ => false,
+    }
+}
+
+/// Whether `e` is a lane-wise expression of float kind `kind` over
+/// `arrays[i]` reads and invariant leaves.
+fn vector_expr(e: &Core, idx: usize, kind: NumKind, arrays: &[usize]) -> bool {
+    match (e, kind) {
+        (Core::Bin(k, op, x, y), _) if same_kind(*k, kind) => {
+            matches!(op, BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div)
+                && vector_expr(x, idx, kind, arrays)
+                && vector_expr(y, idx, kind, arrays)
+        }
+        (Core::ArrayGet(a, i), NumKind::F) | (Core::ArrayGetF32(a, i), NumKind::F32) => {
+            matches!((a.as_ref(), i.as_ref()),
+                (Core::Var(a), Core::Var(i)) if *i == idx && arrays.contains(a))
+        }
+        _ => invariant_leaf(e, idx),
+    }
+}
+
+/// Recognize a [`VecPlan`] in the body of a loop [`plan_while`] accepted
+/// with `step == 1`. `arrays` is that plan's hoisted (bounds-proven) arrays:
+/// every array the vector loop touches must be among them. `None` means
+/// "keep the scalar loop".
+pub(super) fn plan_vector<'a>(body: &'a Core, idx: usize, arrays: &[usize]) -> Option<VecPlan<'a>> {
+    let Core::Seq(stmts) = body else {
+        return None;
+    };
+    let (_, init) = stmts.split_last()?;
+    if init.is_empty() {
+        return None;
+    }
+    let mut kind = None;
+    let mut stores = Vec::with_capacity(init.len());
+    for st in init {
+        let (k, out, i, e) = match st {
+            Core::ArraySet(o, i, e) => (NumKind::F, o, i, e),
+            Core::ArraySetF32(o, i, e) => (NumKind::F32, o, i, e),
+            _ => return None,
+        };
+        let (Core::Var(out), Core::Var(i)) = (out.as_ref(), i.as_ref()) else {
+            return None;
+        };
+        if *i != idx || !arrays.contains(out) || !same_kind(*kind.get_or_insert(k), k) {
+            return None;
+        }
+        if !vector_expr(e, idx, k, arrays) {
+            return None;
+        }
+        stores.push((*out, e.as_ref()));
+    }
+    // At least one statement must do lane work (an array read): a pure
+    // fill of invariants gains little and is left to the scalar loop.
+    fn reads_array(e: &Core) -> bool {
+        matches!(e, Core::ArrayGet(..) | Core::ArrayGetF32(..))
+            || children(e).into_iter().any(reads_array)
+    }
+    if !stores.iter().any(|(_, e)| reads_array(e)) {
+        return None;
+    }
+    Some(VecPlan {
+        kind: kind?,
+        stores,
+    })
+}
+
 /// Recognize a hoistable `for` loop. `None` means "emit as today".
 pub(super) fn plan_for(
     slot: usize,
@@ -431,6 +533,72 @@ mod tests {
             ),
             inc(3, 1),
         ])
+    }
+
+    fn fbin(op: BinOp, x: Core, y: Core) -> Core {
+        Core::Bin(NumKind::F, op, b(x), b(y))
+    }
+    fn set(a: usize, i: usize, v: Core) -> Core {
+        Core::ArraySet(b(var(a)), b(var(i)), b(v))
+    }
+    fn vplan(body: &Core) -> Option<VecPlan<'_>> {
+        let p = plan_while(&lt(3, var(2)), body)?;
+        plan_vector(body, p.idx, &p.arrays)
+    }
+
+    // slots: 0 = out, 1 = x, 2 = n, 3 = i, 4 = s
+    #[test]
+    fn elementwise_loop_vectorizes() {
+        let axpy = Core::Seq(vec![
+            set(
+                0,
+                3,
+                fbin(BinOp::Add, fbin(BinOp::Mul, var(4), get(1, 3)), get(0, 3)),
+            ),
+            inc(3, 1),
+        ]);
+        let vp = vplan(&axpy).expect("axpy is index-local");
+        assert!(matches!(vp.kind, NumKind::F));
+        assert_eq!(vp.stores.len(), 1);
+        assert_eq!(vp.stores[0].0, 0);
+    }
+
+    #[test]
+    fn non_index_local_loops_stay_scalar() {
+        // A reduction: the loop-carried accumulator is not a store.
+        assert!(vplan(&dot_body()).is_none());
+        // A shift `out[i] = x[i-1]`: reads another index (and could alias).
+        let prev = Core::ArrayGet(
+            b(var(1)),
+            b(Core::Bin(
+                NumKind::I,
+                BinOp::Sub,
+                b(var(3)),
+                b(Core::LitI(1)),
+            )),
+        );
+        let shift = Core::Seq(vec![set(0, 3, prev), inc(3, 1)]);
+        assert!(vplan(&shift).is_none());
+        // Integer arithmetic sets OVERFLOW per element: not lane-wise here.
+        let iadd = Core::Seq(vec![
+            set(
+                0,
+                3,
+                Core::Bin(NumKind::I, BinOp::Add, b(get(1, 3)), b(get(0, 3))),
+            ),
+            inc(3, 1),
+        ]);
+        assert!(vplan(&iadd).is_none());
+        // A step of 2 is hoisted but not vectorized.
+        let step2 = Core::Seq(vec![
+            set(0, 3, fbin(BinOp::Add, get(1, 3), get(0, 3))),
+            inc(3, 2),
+        ]);
+        let p = plan_while(&lt(3, var(2)), &step2).unwrap();
+        assert_eq!(p.step, 2);
+        // A pure fill reads no array: left to the scalar loop.
+        let fill = Core::Seq(vec![set(0, 3, Core::LitF(1.0)), inc(3, 1)]);
+        assert!(vplan(&fill).is_none());
     }
 
     #[test]

@@ -10,6 +10,138 @@
   (net of startup, cachegrind: 652M -> 532M, below v0.4.0's 545M);
   `ack(3,7)` 54M -> 49M. Results unchanged. (Recursion regression bisect.)
 
+## Faster interpreted calls, phase 2 (#703)
+
+- Follow-up to #675. Instructions per call (cachegrind): a `FnHandle::call`
+  of a one-line `defun` (embedder bench rung A2.6) 2,879 -> 2,243 (1.28x);
+  one repetition of `benchmarks/realistic/realistic.lisp` 122.1M -> 98.8M
+  (1.24x); standard-library load about 3% fewer. Wall clock (cloud VM,
+  median of 5 interleaved): realistic 11.2 -> 8.1 ms per repetition.
+- A trampoline entry (every non-leaf `eval` and compiled-code evaluation)
+  runs its first step on the caller's form and environment instead of
+  taking reference-counted copies of them.
+- Constant and variable reads in compiled code return the value directly;
+  their recursion-depth check is the same check without taking and
+  releasing a frame.
+- Slot frames keep up to four parameter or LET values inside the frame, so a
+  call or LET with at most four bindings allocates once instead of twice.
+- Variable lookup and `SETQ` compare a symbol with its namespace's entry
+  without copying the reference, and the SETQ frame walk no longer touches
+  reference counts.
+- Predicates that answer `T` no longer hash the name `T` to find it.
+- Kernel step counts (`step-count`, `with-fuel`), the depth at which
+  `recursion limit exceeded` fires, error backtraces and printed output are
+  unchanged; `tests/test_call_path_phase2.rs` pins them to values taken
+  from the previous build.
+- `BuiltinFunc` is now `Copy`.
+- **Breaking (Rust embedders):** `Environment::new_child_with_slots` takes the
+  slot values as an `environment::SlotVec` (a `SmallVec<[LispVal; 4]>`)
+  instead of a `Vec<LispVal>`; `SlotVec::from_vec(v)` converts.
+
+## Compiled `and`, `or`, `let*`; `variant-case` is a cached macro (#427, #687)
+
+- `and`, `or` and `let*` inside function bodies now run in the compiled
+  closure IR instead of falling back to the tree-walker. `let*` keeps its
+  one-frame sequential semantics exactly (an init sees only earlier
+  binders; a closure made by an init sees later binders once bound) and,
+  with distinct binders, uses slot-addressed reads. Binders that are
+  special (dynamic) or unbindable still take the tree-walker path.
+  Measured (release CLI, cloud VM, startup subtracted, 300,000 calls): a
+  three-binding `let*` function 585 -> 420 ms, an `and`/`or` predicate
+  655 -> 555 ms.
+- `variant-case` is a macro (it was a `defvau`), so each call site expands
+  once and the expansion is cached (#460). Exhaustiveness is still checked:
+  a cheap per-call guard re-runs the full check whenever the variant's
+  constructor list changed since expansion, so redefining a variant reports
+  a newly non-exhaustive case exactly as before. Errors (non-exhaustive,
+  wrong field count, no clause for brand) keep their wording.
+  `unwrap-or`-style Option/Result helpers run about 3x faster (20,000-call
+  loop 740 -> 230 ms).
+- Behavior notes: a `variant-case` clause body is now in tail position, so
+  tail recursion through it no longer grows the stack. `type-of`/help report
+  `variant-case` as a macro. Malformed clauses expand to the original
+  operative (kept as `$variant-case-dynamic`), so their errors are
+  unchanged. Kernel fuel: a compiled `and`/`or`/`let*` charges one step
+  fewer than the old fallback did (the fallback's hand-off step).
+
+## Faster startup: `with_stdlib()` runs ~17% fewer instructions (#427)
+
+- Interpreter-internal tables (the symbol table and the typed checker's
+  substitution, registry and scheme maps) hash with a fast non-cryptographic
+  hasher instead of SipHash; they were ~16% of the standard-library load.
+  Iteration order of those tables is now deterministic (it was random per
+  process before); nothing observable depended on it.
+- The type checker's unifier, occurs-check and compileability gate inspect
+  types by reference instead of cloning deep type trees on every step.
+- The reader skips the six numeric parsers for tokens that cannot start a
+  number (anything not beginning with a digit, `-` or `#`).
+- Measured (callgrind, `lamedh -s '(+ 1 2)'`, release): 1.769G -> 1.475G
+  instructions. The 0.4.1 release is 1.865G, so startup is ~21% cheaper
+  than 0.4.1 in instruction terms. Behavior is unchanged.
+
+## Performance: SIMD lanes for elementwise float loops (#705)
+
+- The native JIT runs a counted `while` loop over `float64` or `float32`
+  typed arrays in 2-lane (`float64`) or 4-lane (`float32`) SIMD when every
+  statement before the increment is a store `(aset out i e)` and `e` uses
+  only `+ - * /` over `(aref a i)` reads and loop-invariant values. The loop
+  must already qualify for #436's bounds hoisting with step 1; the scalar
+  loop finishes the last few elements.
+- Results are bit-identical to the scalar loop and to the interpreter,
+  including NaN payloads, infinities, signed zeros and subnormals, and when
+  arrays are passed twice (`out` the same array as an input). Reductions
+  (`(setq acc (+ acc ...))`) are not vectorized, since that would reorder
+  the additions; integer loops are not vectorized either.
+- Measured with cachegrind (4,096-element arrays): `float64` `out = a + b`
+  16.6 -> 8.0 instructions per element, `float32` axpy 16.9 -> 5.7.
+  Wall clock (65,536 elements, cloud VM, median of 5 interleaved runs):
+  `float64` add 0.59 -> 0.29 ns/element, `float64` axpy 0.55 -> 0.36,
+  `float32` axpy 0.60 -> 0.24.
+
+## Performance: more plain `defun` code reaches the typed tier (#427)
+
+- `zerop`, `plusp`, `minusp`, `onep`, `evenp`, `oddp`, `1+`/`add1` and
+  `1-`/`sub1` lower to their Core equivalents in both the Rust elaborator and
+  the portable checker (`lib/46-hm-check.lisp`), so recursive kernels such as
+  `ack` and `tsum` compile with no source edits (`ack` 75 ms to about 1 ms).
+  `zerop`/`evenp`/`oddp` pin their operand to int64, as the evaluator accepts
+  only integers there. Same stability assumption as `+`, `=` and `abs`:
+  redefining one of these names after a typed caller compiled does not retire
+  that caller (#673).
+- An `if` whose value is discarded (a non-final form of a body, a `while`/`for`
+  body, a `let` in statement position) no longer needs its branches to share a
+  type. Fixes the v0.4.1 regression where `sieve` stayed dynamic (about 6 s
+  against 0.25 s). A tail-position `if` still has to join its branches.
+
+## Fixed: rebinding a typed name with `def`, `setq` or `set` takes its typed edition out of service (#673)
+
+- `def`, `setq` and `set` over a global function cell, and a `defun` that
+  does not compile (`(declare (no-compile))`, `declaim no-compile`), now
+  unbind the name from its typed edition, as an untyped `defun`/`defun*`
+  redefinition already did (#669). Before, the symbol held the new value
+  while typed callers, `jit-call` and `FnHandle` kept running the old typed
+  body.
+- Typed callers see the same outcome as in #669: an auto-typed caller falls
+  back to its dynamic closure and so to the new binding; a strict
+  (`defun-typed`) caller errors naming the rebound callee until it is
+  redefined.
+- The old function value itself keeps working. A `defun-typed` membrane now
+  calls its edition by registry id, so a wrapper that captured it (for
+  example `defrecord`'s invariant-checking constructor) still runs the body
+  it was made for. As a consequence typed code no longer calls an
+  invariant-bearing record constructor natively, which bypassed the
+  invariant check.
+- Wrappers that answer exactly as the wrapped function keep the edition:
+  `trace`/`untrace` and `island-install!`'s guards mark their rebinding with
+  the plist key `"$keep-typed-edition"`. One-door `defun`'s expansion gains a
+  leading `(putp 'name "$keep-typed-edition" 'defun)` so its own `def` leaves
+  the edition for the following compile attempt to swap in place.
+- Rebinding a lexical variable, or a global cell that does not hold a
+  function, does not touch the typed registry.
+- Rust API: `Jit::detach`, `Jit::signature_by_id`,
+  `Jit::call_entry_aliased_by_id`, and `Environment::jit_id`,
+  `jit_signature_by_id`, `jit_call_entry_aliased_by_id`.
+
 ## Performance: `float32` array loops under the native JIT (#678)
 
 - #436's loop versioning now covers packed `(array float32)` accesses: a
