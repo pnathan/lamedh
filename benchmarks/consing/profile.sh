@@ -28,4 +28,4 @@ for b in "${builds[@]}"; do
 done
 wait
 cat "$OUT"/prof/*/prof.tsv > "$OUT/prof.tsv"
-column -t "$OUT/prof.tsv"
+cat "$OUT/prof.tsv"

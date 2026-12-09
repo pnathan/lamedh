@@ -78,7 +78,9 @@ struct Interner {
 }
 impl Interner {
     fn new() -> Self {
-        let mut i = Interner { map: HashMap::new() };
+        let mut i = Interner {
+            map: HashMap::new(),
+        };
         for s in ["+", "-", "*", "/", "X", "R", "B", "A", "Y", "ERROR"] {
             i.intern(s);
         }
@@ -160,7 +162,8 @@ fn lhash(mut l: &V) -> i64 {
     acc
 }
 fn lhash_slice(xs: &[i64]) -> i64 {
-    xs.iter().fold(0, |acc, &x| (acc * 31 + x).rem_euclid(1000000007))
+    xs.iter()
+        .fold(0, |acc, &x| (acc * 31 + x).rem_euclid(1000000007))
 }
 fn tsize(e: &V) -> i64 {
     match e {
@@ -250,14 +253,26 @@ fn msort(l: &V) -> V {
 
 // ---- trees ---------------------------------------------------------------------
 fn bt_make(d: u32) -> V {
-    if d == 0 { cons(Nil, Nil) } else { cons(bt_make(d - 1), bt_make(d - 1)) }
+    if d == 0 {
+        cons(Nil, Nil)
+    } else {
+        cons(bt_make(d - 1), bt_make(d - 1))
+    }
 }
 fn bt_check(t: &V) -> i64 {
-    if t.car().is_nil() { 1 } else { 1 + bt_check(t.car()) + bt_check(t.cdr()) }
+    if t.car().is_nil() {
+        1
+    } else {
+        1 + bt_check(t.car()) + bt_check(t.cdr())
+    }
 }
 struct BoxTree(Option<Box<(BoxTree, BoxTree)>>);
 fn bb_make(d: u32) -> BoxTree {
-    if d == 0 { BoxTree(None) } else { BoxTree(Some(Box::new((bb_make(d - 1), bb_make(d - 1))))) }
+    if d == 0 {
+        BoxTree(None)
+    } else {
+        BoxTree(Some(Box::new((bb_make(d - 1), bb_make(d - 1)))))
+    }
 }
 fn bb_check(t: &BoxTree) -> i64 {
     match &t.0 {
@@ -284,9 +299,15 @@ fn bst_insert(t: &V, k: i64) -> V {
         _ => {
             let key = t.car().int();
             if k < key {
-                cons(t.car().clone(), cons(bst_insert(t.cadr(), k), t.cddr().clone()))
+                cons(
+                    t.car().clone(),
+                    cons(bst_insert(t.cadr(), k), t.cddr().clone()),
+                )
             } else if key < k {
-                cons(t.car().clone(), cons(t.cadr().clone(), bst_insert(t.cddr(), k)))
+                cons(
+                    t.car().clone(),
+                    cons(t.cadr().clone(), bst_insert(t.cddr(), k)),
+                )
             } else {
                 t.clone()
             }
@@ -309,7 +330,11 @@ fn bst_find(mut t: &V, k: i64) -> i64 {
     }
 }
 fn bst_sum(t: &V) -> i64 {
-    if t.is_nil() { 0 } else { t.car().int() + bst_sum(t.cadr()) + bst_sum(t.cddr()) }
+    if t.is_nil() {
+        0
+    } else {
+        t.car().int() + bst_sum(t.cadr()) + bst_sum(t.cddr())
+    }
 }
 
 fn red_p(n: &V) -> bool {
@@ -324,23 +349,54 @@ fn is_b(c: &V) -> bool {
 fn balance(c: &V, l: V, k: V, r: V) -> V {
     if is_b(c) && red_p(&l) && red_p(l.cadr()) {
         let ll = l.cadr();
-        return mk(S_R, mk(S_B, ll.cadr().clone(), ll.caddr().clone(), ll.cadddr().clone()),
-                  l.caddr().clone(), mk(S_B, l.cadddr().clone(), k, r));
+        return mk(
+            S_R,
+            mk(
+                S_B,
+                ll.cadr().clone(),
+                ll.caddr().clone(),
+                ll.cadddr().clone(),
+            ),
+            l.caddr().clone(),
+            mk(S_B, l.cadddr().clone(), k, r),
+        );
     }
     if is_b(c) && red_p(&l) && red_p(l.cadddr()) {
         let lr = l.cadddr();
-        return mk(S_R, mk(S_B, l.cadr().clone(), l.caddr().clone(), lr.cadr().clone()),
-                  lr.caddr().clone(), mk(S_B, lr.cadddr().clone(), k, r));
+        return mk(
+            S_R,
+            mk(S_B, l.cadr().clone(), l.caddr().clone(), lr.cadr().clone()),
+            lr.caddr().clone(),
+            mk(S_B, lr.cadddr().clone(), k, r),
+        );
     }
     if is_b(c) && red_p(&r) && red_p(r.cadr()) {
         let rl = r.cadr();
-        return mk(S_R, mk(S_B, l, k, rl.cadr().clone()), rl.caddr().clone(),
-                  mk(S_B, rl.cadddr().clone(), r.caddr().clone(), r.cadddr().clone()));
+        return mk(
+            S_R,
+            mk(S_B, l, k, rl.cadr().clone()),
+            rl.caddr().clone(),
+            mk(
+                S_B,
+                rl.cadddr().clone(),
+                r.caddr().clone(),
+                r.cadddr().clone(),
+            ),
+        );
     }
     if is_b(c) && red_p(&r) && red_p(r.cadddr()) {
         let rr = r.cadddr();
-        return mk(S_R, mk(S_B, l, k, r.cadr().clone()), r.caddr().clone(),
-                  mk(S_B, rr.cadr().clone(), rr.caddr().clone(), rr.cadddr().clone()));
+        return mk(
+            S_R,
+            mk(S_B, l, k, r.cadr().clone()),
+            r.caddr().clone(),
+            mk(
+                S_B,
+                rr.cadr().clone(),
+                rr.caddr().clone(),
+                rr.cadddr().clone(),
+            ),
+        );
     }
     list(&[c.clone(), l, k, r])
 }
@@ -350,9 +406,19 @@ fn rb_ins(n: &V, k: i64) -> V {
     }
     let key = n.caddr().int();
     if k < key {
-        balance(n.car(), rb_ins(n.cadr(), k), n.caddr().clone(), n.cadddr().clone())
+        balance(
+            n.car(),
+            rb_ins(n.cadr(), k),
+            n.caddr().clone(),
+            n.cadddr().clone(),
+        )
     } else if key < k {
-        balance(n.car(), n.cadr().clone(), n.caddr().clone(), rb_ins(n.cadddr(), k))
+        balance(
+            n.car(),
+            n.cadr().clone(),
+            n.caddr().clone(),
+            rb_ins(n.cadddr(), k),
+        )
     } else {
         n.clone()
     }
@@ -377,10 +443,18 @@ fn rb_find(mut n: &V, k: i64) -> i64 {
     }
 }
 fn rb_sum(n: &V) -> i64 {
-    if n.is_nil() { 0 } else { n.caddr().int() + rb_sum(n.cadr()) + rb_sum(n.cadddr()) }
+    if n.is_nil() {
+        0
+    } else {
+        n.caddr().int() + rb_sum(n.cadr()) + rb_sum(n.cadddr())
+    }
 }
 fn rb_depth(n: &V) -> i64 {
-    if n.is_nil() { 0 } else { 1 + rb_depth(n.cadr()).max(rb_depth(n.cadddr())) }
+    if n.is_nil() {
+        0
+    } else {
+        1 + rb_depth(n.cadr()).max(rb_depth(n.cadddr()))
+    }
 }
 
 // ---- symbolic --------------------------------------------------------------------
@@ -396,7 +470,10 @@ fn deriv(a: &V) -> V {
         Sym(S_TIMES) => list(&[
             Sym(S_TIMES),
             a.clone(),
-            cons(Sym(S_PLUS), map(a.cdr(), |x| list(&[Sym(S_DIV), deriv(x), x.clone()]))),
+            cons(
+                Sym(S_PLUS),
+                map(a.cdr(), |x| list(&[Sym(S_DIV), deriv(x), x.clone()])),
+            ),
         ]),
         Sym(S_DIV) => list(&[
             Sym(S_MINUS),
@@ -404,7 +481,12 @@ fn deriv(a: &V) -> V {
             list(&[
                 Sym(S_DIV),
                 a.cadr().clone(),
-                list(&[Sym(S_TIMES), a.caddr().clone(), a.caddr().clone(), deriv(a.caddr())]),
+                list(&[
+                    Sym(S_TIMES),
+                    a.caddr().clone(),
+                    a.caddr().clone(),
+                    deriv(a.caddr()),
+                ]),
             ]),
         ]),
         _ => Sym(9),
@@ -441,7 +523,14 @@ fn simp_op(op: &V, args: V) -> V {
         Sym(S_PLUS) => {
             let s = fold_nums(&args, 0, |a, b| a + b);
             let o = non_nums(&args);
-            nary(S_PLUS, if s == 0 { o } else { append(&o, &list(&[Int(s)])) })
+            nary(
+                S_PLUS,
+                if s == 0 {
+                    o
+                } else {
+                    append(&o, &list(&[Int(s)]))
+                },
+            )
         }
         Sym(S_TIMES) => {
             let p = fold_nums(&args, 1, |a, b| a * b);
@@ -457,7 +546,11 @@ fn simp_op(op: &V, args: V) -> V {
         Sym(S_MINUS) => {
             let (a0, a1) = (args.car(), args.cadr());
             if args.cdr().is_nil() {
-                if let Int(i) = a0 { Int(-i) } else { list(&[Sym(S_MINUS), a0.clone()]) }
+                if let Int(i) = a0 {
+                    Int(-i)
+                } else {
+                    list(&[Sym(S_MINUS), a0.clone()])
+                }
             } else if let (Int(x), Int(y)) = (a0, a1) {
                 Int(x - y)
             } else if *a1 == Int(0) {
@@ -507,8 +600,12 @@ fn read_expr(s: &str, it: &mut Interner) -> V {
             Sym(it.intern(&t.to_uppercase()))
         }
     }
-    let toks: Vec<String> = s.replace('(', " ( ").replace(')', " ) ")
-        .split_whitespace().map(String::from).collect();
+    let toks: Vec<String> = s
+        .replace('(', " ( ")
+        .replace(')', " ) ")
+        .split_whitespace()
+        .map(String::from)
+        .collect();
     rd(&toks, &mut 0, it)
 }
 
@@ -556,74 +653,220 @@ fn run() {
             }
         };
     }
-    b!("cons-build", n, { let mut acc = Nil; for k in (1..=n).rev() { acc = cons(Int(k), acc); } acc.car().int() });
-    b!("cons-build@vec", n, { let v: Vec<i64> = (1..=n).collect(); black_box(&v); v[0] });
+    b!("cons-build", n, {
+        let mut acc = Nil;
+        for k in (1..=n).rev() {
+            acc = cons(Int(k), acc);
+        }
+        acc.car().int()
+    });
+    b!("cons-build@vec", n, {
+        let v: Vec<i64> = (1..=n).collect();
+        black_box(&v);
+        v[0]
+    });
     b!("length", n, length(black_box(&xs)));
     b!("length@vec", n, black_box(&xv).len() as i64);
     b!("reverse", n, rev(&xs, Nil).car().int());
     b!("reverse-lisp", n, rev(&xs, Nil).car().int());
-    b!("reverse@vec", n, { let v: Vec<i64> = xv.iter().rev().copied().collect(); v[0] });
+    b!("reverse@vec", n, {
+        let v: Vec<i64> = xv.iter().rev().copied().collect();
+        v[0]
+    });
     b!("append", n, length(&append(&xs, &short)));
-    b!("append@vec", n, { let mut v = xv.clone(); v.extend_from_slice(&[1,2,3,4,5,6,7,8,9,10]); v.len() as i64 });
+    b!("append@vec", n, {
+        let mut v = xv.clone();
+        v.extend_from_slice(&[1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
+        v.len() as i64
+    });
     b!("mapcar", n, map(&xs, |x| Int(x.int() + 1)).car().int());
-    b!("mapcar@vec", n, { let v: Vec<i64> = xv.iter().map(|x| x + 1).collect(); v[0] });
+    b!("mapcar@vec", n, {
+        let v: Vec<i64> = xv.iter().map(|x| x + 1).collect();
+        v[0]
+    });
     b!("filter", n, filter(&xs, |x| x.int() % 2 == 0).car().int());
-    b!("filter@vec", n, { let v: Vec<i64> = xv.iter().copied().filter(|x| x % 2 == 0).collect(); v[0] });
-    b!("fold", n, { let mut acc = 0; let mut p = &xs; while let Cons(c) = p { acc += c.0.int(); p = &c.1; } acc });
+    b!("filter@vec", n, {
+        let v: Vec<i64> = xv.iter().copied().filter(|x| x % 2 == 0).collect();
+        v[0]
+    });
+    b!("fold", n, {
+        let mut acc = 0;
+        let mut p = &xs;
+        while let Cons(c) = p {
+            acc += c.0.int();
+            p = &c.1;
+        }
+        acc
+    });
     b!("fold@vec", n, black_box(&xv).iter().sum::<i64>());
     let xs1k = iota(1000);
-    b!("nth", 1000, (0..1000).map(|i| nth(i, &xs1k).int()).sum::<i64>());
+    b!(
+        "nth",
+        1000,
+        (0..1000).map(|i| nth(i, &xs1k).int()).sum::<i64>()
+    );
     b!("sort", 50000, {
-        let mut v: Vec<i64> = { let mut v = vec![]; let mut p = &rs; while let Cons(c) = p { v.push(c.0.int()); p = &c.1; } v };
+        let mut v: Vec<i64> = {
+            let mut v = vec![];
+            let mut p = &rs;
+            while let Cons(c) = p {
+                v.push(c.0.int());
+                p = &c.1;
+            }
+            v
+        };
         v.sort();
         lhash(&vlist(&v))
     });
-    b!("sort@vec", 50000, { let mut v = rsv.clone(); v.sort_unstable(); lhash_slice(&v) });
+    b!("sort@vec", 50000, {
+        let mut v = rsv.clone();
+        v.sort_unstable();
+        lhash_slice(&v)
+    });
     b!("msort", 50000, lhash(&msort(&rs)));
     b!("equal", n, veq(&xs, &ys) as i64);
     let bt_ops = binary_trees(12, &|d| bt_check(&bt_make(d)));
-    b!("binary-trees", bt_ops, binary_trees(12, &|d| bt_check(&bt_make(d))));
-    b!("binary-trees@vec", bt_ops, binary_trees(12, &|d| bb_check(&bb_make(d))));
+    b!(
+        "binary-trees",
+        bt_ops,
+        binary_trees(12, &|d| bt_check(&bt_make(d)))
+    );
+    b!(
+        "binary-trees@vec",
+        bt_ops,
+        binary_trees(12, &|d| bb_check(&bb_make(d)))
+    );
     let tkeys = rand_vec(20000, 7);
     let bst = tkeys.iter().fold(Nil, |t, &k| bst_insert(&t, k));
-    b!("bst-insert", 20000, bst_sum(&tkeys.iter().fold(Nil, |t, &k| bst_insert(&t, k))));
-    b!("bst-lookup", 20000, tkeys.iter().map(|&k| bst_find(&bst, k)).sum::<i64>());
+    b!(
+        "bst-insert",
+        20000,
+        bst_sum(&tkeys.iter().fold(Nil, |t, &k| bst_insert(&t, k)))
+    );
+    b!(
+        "bst-lookup",
+        20000,
+        tkeys.iter().map(|&k| bst_find(&bst, k)).sum::<i64>()
+    );
     b!("bst-fold", 20000, bst_sum(&bst));
     let btm: std::collections::BTreeMap<i64, ()> = tkeys.iter().map(|&k| (k, ())).collect();
-    b!("bst-insert@vec", 20000, { let m: std::collections::BTreeMap<i64, ()> = tkeys.iter().map(|&k| (k, ())).collect(); m.keys().sum::<i64>() });
-    b!("bst-lookup@vec", 20000, tkeys.iter().filter(|k| btm.contains_key(k)).count() as i64);
+    b!("bst-insert@vec", 20000, {
+        let m: std::collections::BTreeMap<i64, ()> = tkeys.iter().map(|&k| (k, ())).collect();
+        m.keys().sum::<i64>()
+    });
+    b!(
+        "bst-lookup@vec",
+        20000,
+        tkeys.iter().filter(|k| btm.contains_key(k)).count() as i64
+    );
     b!("bst-fold@vec", 20000, btm.keys().sum::<i64>());
     let rb = tkeys.iter().fold(Nil, |t, &k| rb_insert(&t, k));
-    b!("rb-insert", 20000, { let t = tkeys.iter().fold(Nil, |t, &k| rb_insert(&t, k)); rb_sum(&t) + 1_000_000_000_000_000 * rb_depth(&t) });
-    b!("rb-lookup", 20000, tkeys.iter().map(|&k| rb_find(&rb, k)).sum::<i64>());
+    b!("rb-insert", 20000, {
+        let t = tkeys.iter().fold(Nil, |t, &k| rb_insert(&t, k));
+        rb_sum(&t) + 1_000_000_000_000_000 * rb_depth(&t)
+    });
+    b!(
+        "rb-lookup",
+        20000,
+        tkeys.iter().map(|&k| rb_find(&rb, k)).sum::<i64>()
+    );
     let dexpr = read_expr("(+ (* 3 x x) (* a x x) (* b x) 5)", &mut it);
-    b!("deriv", 100, (0..100).map(|_| tsize(&deriv(&dexpr))).sum::<i64>());
-    let sexpr = deriv(&read_expr("(+ (* 3 x x x) (* a x x) (* b x) (/ (* x x) (+ x 1)) (- (* x y) 7) 5)", &mut it));
-    b!("simplify", 100, (0..100).map(|_| tsize(&simp(&sexpr))).sum::<i64>());
+    b!(
+        "deriv",
+        100,
+        (0..100).map(|_| tsize(&deriv(&dexpr))).sum::<i64>()
+    );
+    let sexpr = deriv(&read_expr(
+        "(+ (* 3 x x x) (* a x x) (* b x) (/ (* x x) (+ x 1)) (- (* x y) 7) 5)",
+        &mut it,
+    ));
+    b!(
+        "simplify",
+        100,
+        (0..100).map(|_| tsize(&simp(&sexpr))).sum::<i64>()
+    );
 
-    let keys = |it: &mut Interner, k: usize| -> Vec<u32> { (0..k).map(|i| it.intern(&format!("K{i}"))).collect() };
-    let mkal = |ks: &[u32]| list(&ks.iter().enumerate().map(|(i, &s)| cons(Sym(s), Int(i as i64))).collect::<Vec<_>>());
+    let keys = |it: &mut Interner, k: usize| -> Vec<u32> {
+        (0..k).map(|i| it.intern(&format!("K{i}"))).collect()
+    };
+    let mkal = |ks: &[u32]| {
+        list(
+            &ks.iter()
+                .enumerate()
+                .map(|(i, &s)| cons(Sym(s), Int(i as i64)))
+                .collect::<Vec<_>>(),
+        )
+    };
     let k16 = keys(&mut it, 16);
     let a16 = mkal(&k16);
     let k256 = keys(&mut it, 256);
     let a256 = mkal(&k256);
-    b!("alist-16", 16, k16.iter().map(|&s| assq(&Sym(s), &a16).cdr().int()).sum::<i64>());
-    b!("alist-256", 256, k256.iter().map(|&s| assq(&Sym(s), &a256).cdr().int()).sum::<i64>());
+    b!(
+        "alist-16",
+        16,
+        k16.iter()
+            .map(|&s| assq(&Sym(s), &a16).cdr().int())
+            .sum::<i64>()
+    );
+    b!(
+        "alist-256",
+        256,
+        k256.iter()
+            .map(|&s| assq(&Sym(s), &a256).cdr().int())
+            .sum::<i64>()
+    );
     let hn = 20000usize;
     let hsyms = keys(&mut it, hn);
-    let hints: Vec<i64> = (0..hn as i64).rev().map(|i| (i * 2654435761).rem_euclid(4294967296)).collect();
-    let fill_s = || { let mut h = HashMap::new(); for (i, &s) in hsyms.iter().enumerate() { h.insert(s, i as i64); } h };
-    let fill_i = || { let mut h = HashMap::new(); for (i, &k) in hints.iter().enumerate() { h.insert(k, i as i64); } h };
+    let hints: Vec<i64> = (0..hn as i64)
+        .rev()
+        .map(|i| (i * 2654435761).rem_euclid(4294967296))
+        .collect();
+    let fill_s = || {
+        let mut h = HashMap::new();
+        for (i, &s) in hsyms.iter().enumerate() {
+            h.insert(s, i as i64);
+        }
+        h
+    };
+    let fill_i = || {
+        let mut h = HashMap::new();
+        for (i, &k) in hints.iter().enumerate() {
+            h.insert(k, i as i64);
+        }
+        h
+    };
     let hsym = fill_s();
     let hint = fill_i();
-    b!("hash-put-sym", hn, { let h = fill_s(); k16.iter().map(|s| h[s]).sum::<i64>() });
-    b!("hash-get-sym", hn, hsyms.iter().map(|s| hsym[s]).sum::<i64>());
-    b!("hash-put-int", hn, { let h = fill_i(); hints[..16].iter().map(|k| h[k]).sum::<i64>() });
-    b!("hash-get-int", hn, hints.iter().map(|k| hint[k]).sum::<i64>());
+    b!("hash-put-sym", hn, {
+        let h = fill_s();
+        k16.iter().map(|s| h[s]).sum::<i64>()
+    });
+    b!(
+        "hash-get-sym",
+        hn,
+        hsyms.iter().map(|s| hsym[s]).sum::<i64>()
+    );
+    b!("hash-put-int", hn, {
+        let h = fill_i();
+        hints[..16].iter().map(|k| h[k]).sum::<i64>()
+    });
+    b!(
+        "hash-get-int",
+        hn,
+        hints.iter().map(|k| hint[k]).sum::<i64>()
+    );
     let hstrs: Vec<String> = (0..hn).map(|i| format!("K{i}")).collect();
     let k0 = hsyms[0];
-    b!("intern", hn, hstrs.iter().filter(|s| it.intern(s) == k0).count() as i64);
-    b!("numstr", hn, (0..hn).map(|i| format!("K{i}").len() as i64).sum::<i64>());
+    b!(
+        "intern",
+        hn,
+        hstrs.iter().filter(|s| it.intern(s) == k0).count() as i64
+    );
+    b!(
+        "numstr",
+        hn,
+        (0..hn).map(|i| format!("K{i}").len() as i64).sum::<i64>()
+    );
 
     if sel("drop-1m") && std::env::var_os("CONSING_ONESHOT").is_none() {
         for (tag, vec) in [("drop-1m", false), ("drop-1m@vec", true)] {

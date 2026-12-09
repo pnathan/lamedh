@@ -67,3 +67,23 @@ python3 summarize.py results
 Both Lamedh builds report `lamedh-cli 0.4.1` as their version: the `0.5.0`
 branch had not bumped it when this suite was written; `machine.txt` records
 the binaries' paths.
+
+## Results (2026-12-09, cloud box)
+
+Published report with charts: https://claude.ai/artifact/Y7V6Bwrbu638QkTxM3vHLu
+(data: `results/report/*.csv`, produced by `report_data.py`).
+
+- Geometric mean over the 28 shared workloads: Lamedh 0.5.0 is 55× slower
+  than SBCL, 26× slower than the Rust `V` reference, and 1.39× faster than 0.4.1.
+- One iteration of a cons loop is ~6,300 instructions and 4 mallocs (2 for the
+  cons, 2 for the call's argument Vec and environment frame). Evaluator
+  dispatch, symbol resolution and refcount clone/drop are ~60% of every list
+  workload; malloc/free ~15%.
+- `null`, `consp`, the c[ad]{2,4}r family, `reverse`, `equal`, `filter`,
+  `reduce`, `member` are interpreted DEFUNs; `length` is a protocol dispatch
+  (~8× the builtin `$length` on strings). `experiments/inline_leaves.py`
+  rewrites `null`/cxr calls to builtins: 1.1–1.4× fewer instructions on tree code.
+- A live cons cell costs 94 bytes (two `Rc<LispVal>` allocations), against 16
+  in SBCL/Chez and 64 for the Rust single-`Rc` cell.
+- Dropping a long list costs 32 ns per cell on 0.5.0 (190 on 0.4.1), level
+  with Rust's `Rc` list.
