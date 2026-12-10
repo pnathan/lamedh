@@ -153,8 +153,52 @@ fn parse_expr(env: Shared<Environment>, remaining: usize) -> impl Fn(&str) -> Pa
         if remaining == 0 || crate::stack::exhausted() {
             return Err(too_deep_error(input));
         }
-        preceded(
-            skip_ws_and_conditionals(env.clone(), remaining),
+        let (input, ()) = skip_ws_and_conditionals(env.clone(), remaining)(input)?;
+        // First-byte dispatch (boot cost): for these first bytes every
+        // production that precedes the one taken below in the `alt` fails, so
+        // a success here is exactly what the `alt` would return. A soft
+        // `Error` falls through to the full `alt` so error positions and
+        // kinds stay those of the `alt`.
+        let first = if FAST_DISPATCH.with(|f| f.get()) {
+            input.as_bytes().first()
+        } else {
+            None
+        };
+        match first {
+            Some(b'(') => match parse_list(env.clone(), remaining)(input) {
+                Err(nom::Err::Error(_)) => {}
+                done => return done,
+            },
+            Some(b'"') => match parse_string(input) {
+                Err(nom::Err::Error(_)) => {}
+                done => return done,
+            },
+            Some(c) if c.is_ascii_alphabetic() || matches!(c, b'&' | b'$' | b'?') => {
+                return Ok(plain_symbol(&env, input));
+            }
+            // `'c'` (char literal) is tried before the quote reader macro.
+            Some(b'\'') => match parse_char_literal(input) {
+                Err(nom::Err::Error(_)) => match parse_quoted(env.clone(), remaining)(input) {
+                    Err(nom::Err::Error(_)) => {}
+                    done => return done,
+                },
+                done => return done,
+            },
+            Some(b'`') => match parse_quasiquoted(env.clone(), remaining)(input) {
+                Err(nom::Err::Error(_)) => {}
+                done => return done,
+            },
+            // `,@` (splicing) is tried before plain `,`.
+            Some(b',') => match parse_unquote_spliced(env.clone(), remaining)(input) {
+                Err(nom::Err::Error(_)) => match parse_unquoted(env.clone(), remaining)(input) {
+                    Err(nom::Err::Error(_)) => {}
+                    done => return done,
+                },
+                done => return done,
+            },
+            _ => {}
+        }
+        {
             alt((
                 parse_atom(env.clone()),
                 parse_string,
@@ -173,10 +217,51 @@ fn parse_expr(env: Shared<Environment>, remaining: usize) -> impl Fn(&str) -> Pa
                 parse_unquote_spliced(env.clone(), remaining),
                 parse_unquoted(env.clone(), remaining),
                 parse_function_shorthand(env.clone(), remaining),
-            )),
-        )
+            ))
+        }
         .parse(input)
     }
+}
+
+thread_local! {
+    static FAST_DISPATCH: std::cell::Cell<bool> = const { std::cell::Cell::new(true) };
+}
+
+/// Test hook: `false` turns off `parse_expr`'s first-byte dispatch on this
+/// thread, so every form goes through the full `alt` (the reference
+/// behavior the dispatch must reproduce). Returns the previous value.
+#[doc(hidden)]
+pub fn set_fast_dispatch(on: bool) -> bool {
+    FAST_DISPATCH.with(|f| f.replace(on))
+}
+
+/// A plain symbol token: the `recognize(pair(alt((alpha1, "&", "$", "?")),
+/// many0(constituent)))` production of [`parse_atom`], scanned by hand.
+/// `input` must start with an ASCII letter, `&`, `$` or `?`; for those first
+/// bytes no earlier `parse_atom` production can match.
+fn plain_symbol<'a>(env: &Shared<Environment>, input: &'a str) -> (&'a str, LispVal) {
+    let b = input.as_bytes();
+    let mut end = if b[0].is_ascii_alphabetic() {
+        b.iter().take_while(|c| c.is_ascii_alphabetic()).count()
+    } else {
+        1
+    };
+    end += b[end..]
+        .iter()
+        .take_while(|&&c| {
+            c.is_ascii_alphanumeric()
+                || matches!(
+                    c,
+                    b'-' | b'*' | b'?' | b'!' | b'+' | b'=' | b'<' | b'>' | b':' | b'_'
+                )
+        })
+        .count();
+    let upper = input[..end].to_ascii_uppercase();
+    let val = match upper.as_str() {
+        "NIL" => LispVal::Nil,
+        _ => LispVal::Symbol(env.intern_symbol(&upper)),
+    };
+    (&input[end..], val)
 }
 
 // ---------------------------------------------------------------------------

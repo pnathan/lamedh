@@ -14,6 +14,12 @@
 - `tests/test_boot_analysis.rs` reruns the full analysis over every embedded
   load order and fails if the list drifts from it. A stale list cannot give
   a wrong result: a native function falls back to the same closure.
+- The reader dispatches on a form's first byte for lists, strings, plain
+  symbols and the quote family instead of trying every production in turn
+  (each attempt also re-interned `QUOTE`, `UNQUOTE` and friends). Forms and
+  errors are unchanged; `tests/test_reader_fast_dispatch.rs` compares both
+  paths over every Lisp source in the repository. Reading the stdlib costs
+  about half as much; boot 887M -> 764M instructions.
 
 ## `match`, `ematch`, `destructuring-bind` compile their patterns (#688)
 
