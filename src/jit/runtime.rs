@@ -19,6 +19,13 @@ pub struct Ctx<'a> {
     /// returns, so tests can observe — and bound — per-call arena growth.
     pub(super) arena_live: Cell<usize>,
     pub(super) arena_peak: Cell<usize>,
+    /// Mirror of `arena.borrow().len()` as a plain word, so native code can
+    /// take an arena mark, and test whether anything was rooted since one,
+    /// with a single load instead of a host call (the #212 self-tail-call
+    /// reclaim edge). Written only by [`Ctx::root_buffer`] and
+    /// [`Ctx::arena_reclaim`], the arena's only mutators; native code reads it
+    /// at [`Ctx::ARENA_LEN_OFFSET`].
+    pub(super) arena_len: Cell<u64>,
     /// Set by a compiled/interpreted body, instead of performing the call
     /// itself, when it reaches a *cross-function* tail call (issue #133
     /// Tier 2a). `TypedFn::invoke`'s dispatch loop checks this immediately
@@ -205,6 +212,9 @@ impl Ctx<'_> {
     /// Byte offset of the `aborted` flag (#709), read by native code.
     #[cfg(feature = "jit")]
     pub(super) const ABORTED_OFFSET: usize = std::mem::offset_of!(Ctx<'_>, aborted);
+    /// Byte offset of the `arena_len` mirror, read by native code.
+    #[cfg(feature = "jit")]
+    pub(super) const ARENA_LEN_OFFSET: usize = std::mem::offset_of!(Ctx<'_>, arena_len);
 
     /// Whether this call has already failed (#709): see [`Ctx::aborted`].
     #[inline]
@@ -314,7 +324,9 @@ impl Ctx<'_> {
         if live > self.arena_peak.get() {
             self.arena_peak.set(live);
         }
-        self.arena.borrow_mut().push(buf);
+        let mut arena = self.arena.borrow_mut();
+        arena.push(buf);
+        self.arena_len.set(arena.len() as u64);
     }
 
     /// The arena's current length: a *mark* to hand back to
@@ -345,6 +357,7 @@ impl Ctx<'_> {
                 b.fill(0xDEAD_DEAD_DEAD_DEAD);
             }
             arena.truncate(mark);
+            self.arena_len.set(mark as u64);
             self.arena_live.set(self.arena_live.get() - freed);
         }
     }
@@ -599,6 +612,7 @@ impl Ctx<'_> {
             arena: RefCell::new(Vec::new()),
             arena_live: Cell::new(0),
             arena_peak: Cell::new(0),
+            arena_len: Cell::new(0),
             pending_tail: RefCell::new(None),
             pending_flag: Cell::new(0),
             overflow: Cell::new(false),
@@ -669,16 +683,10 @@ pub(super) fn publish_arena_peak(words: usize) {
     LAST_CALL_ARENA_PEAK_WORDS.with(|c| c.set(words));
 }
 
-/// Host helpers for the native self-tail-call edge (issue #212): capture the
-/// arena length at function entry, and free everything rooted after it.
+/// Host helper for the native self-tail-call edge (issue #212): free every
+/// buffer rooted after `mark`. Native code takes the mark, and skips this
+/// call when nothing was rooted since, by loading [`Ctx::arena_len`].
 ///
-/// # Safety: as [`jit_alloc`].
-#[cfg(feature = "jit")]
-pub(crate) unsafe extern "C" fn jit_arena_mark(ctx: *const core::ffi::c_void) -> u64 {
-    let ctx = unsafe { &*(ctx as *const Ctx) };
-    ctx.arena_mark() as u64
-}
-
 /// # Safety: as [`jit_alloc`]; the [`Ctx::arena_reclaim`] contract applies.
 #[cfg(feature = "jit")]
 pub(crate) unsafe extern "C" fn jit_arena_reclaim(ctx: *const core::ffi::c_void, mark: u64) {
