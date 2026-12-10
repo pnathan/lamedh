@@ -325,6 +325,11 @@ impl Ctx<'_> {
             self.arena_peak.set(live);
         }
         let mut arena = self.arena.borrow_mut();
+        debug_assert_eq!(
+            self.arena_len.get() as usize,
+            arena.len(),
+            "Ctx::arena_len out of step with the arena (native reclaim edges trust it)"
+        );
         arena.push(buf);
         self.arena_len.set(arena.len() as u64);
     }
@@ -348,6 +353,11 @@ impl Ctx<'_> {
     /// older buffer a fresh buffer could be stored into.
     pub(super) fn arena_reclaim(&self, mark: usize) {
         let mut arena = self.arena.borrow_mut();
+        debug_assert_eq!(
+            self.arena_len.get() as usize,
+            arena.len(),
+            "Ctx::arena_len out of step with the arena (native reclaim edges trust it)"
+        );
         if arena.len() > mark {
             let freed: usize = arena[mark..].iter().map(|b| b.len()).sum();
             // Debug aid: poison freed words so a use-after-free in a test
