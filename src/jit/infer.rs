@@ -35,6 +35,16 @@ pub(crate) struct Scheme {
     pub ty: Ty,
 }
 
+impl Scheme {
+    /// Every type variable of `ty` is quantified: the scheme refers to no
+    /// variable of the inference run that produced it (#702).
+    pub(crate) fn is_closed(&self) -> bool {
+        let mut free = Vec::new();
+        Infer::free_vars(&self.ty, &mut free);
+        free.iter().all(|v| self.vars.contains(v))
+    }
+}
+
 /// The inference state threaded through one elaboration: a fresh-variable
 /// counter (deterministic — no `gensym` randomness) and the substitution built
 /// up by [`unify`](Infer::unify).
