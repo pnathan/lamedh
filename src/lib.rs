@@ -232,6 +232,7 @@
 //! capability, a host can configure disk directories `require` searches as a
 //! last resort (see [`environment::Environment::add_module_search_path`]).
 
+pub mod boot;
 pub mod check;
 pub mod convert;
 pub mod environment;
@@ -3911,6 +3912,9 @@ pub fn eval_module_source(
     src: &str,
     env: &Shared<Environment>,
 ) -> Result<(), LispError> {
+    // An embedded optional module required by name gets the same boot
+    // treatment as the eager load (see `boot`).
+    let _embedded = boot::is_embedded_source(src).then(boot::EmbeddedLoad::enter);
     let stripped = reader::strip_shebang(src);
     let mut rest = stripped;
     loop {
@@ -3937,6 +3941,16 @@ pub fn eval_module_source(
     }
 }
 
+/// Every embedded stdlib source text (the eager list, the Prelude, and the
+/// optional modules `require` can resolve).
+pub(crate) fn embedded_sources() -> impl Iterator<Item = &'static str> {
+    STDLIB_SOURCES
+        .iter()
+        .map(|(_, s)| *s)
+        .chain(PRELUDE_SOURCES.iter().map(|(_, s)| *s))
+        .chain(OPTIONAL_MODULES.iter().map(|(_, _, s)| *s))
+}
+
 /// Evaluate the embedded standard library into `env`.
 ///
 /// This is called by [`Environment::with_stdlib`]; call it directly if you want
@@ -3954,6 +3968,7 @@ pub fn eval_module_source(
 /// that `require` call would redundantly re-evaluate the dependency a
 /// second time instead of seeing it already loaded.
 pub fn load_stdlib(env: &Shared<Environment>) -> Result<(), LispError> {
+    let _embedded = boot::EmbeddedLoad::enter();
     for (filename, src) in STDLIB_SOURCES {
         let exprs = reader::read_all(src, env)
             .map_err(|e| LispError::Generic(format!("stdlib parse error in {filename}: {e}")))?;
@@ -3979,6 +3994,7 @@ pub fn load_stdlib(env: &Shared<Environment>) -> Result<(), LispError> {
 /// This is called by [`Environment::with_prelude`]; call it directly if you
 /// want to load just the Prelude into an environment you already have.
 pub fn load_prelude(env: &Shared<Environment>) -> Result<(), LispError> {
+    let _embedded = boot::EmbeddedLoad::enter();
     for (filename, src) in PRELUDE_SOURCES {
         let exprs = reader::read_all(src, env)
             .map_err(|e| LispError::Generic(format!("prelude parse error in {filename}: {e}")))?;
