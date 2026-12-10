@@ -20,6 +20,10 @@
   errors are unchanged; `tests/test_reader_fast_dispatch.rs` compares both
   paths over every Lisp source in the repository. Reading the stdlib costs
   about half as much; boot 887M -> 764M instructions.
+- New CLI flag `--stdlib full|prelude|none` (default `full`, unchanged).
+  `prelude` loads only the Prelude (`(require 'name)` pulls in the rest):
+  85M instructions, about 15 ms. `none` loads no Lisp at all, only builtins
+  and special forms (no `defun`): 1.7M instructions, about 2 ms.
 
 ## `match`, `ematch`, `destructuring-bind` compile their patterns (#688)
 

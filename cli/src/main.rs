@@ -210,6 +210,15 @@ struct Args {
     #[arg(long)]
     sandbox: bool,
 
+    /// How much of the embedded standard library to load at startup.
+    /// `full` (default) loads all of it. `prelude` loads only the core
+    /// vocabulary (`defun`, lists, strings, math, control, conditions,
+    /// format, CL compatibility); pull in anything else with
+    /// `(require 'name)`. `none` loads no Lisp at all: only the builtins and
+    /// special forms (no `defun`). Lighter modes start much faster.
+    #[arg(long, value_name = "full|prelude|none", default_value = "full")]
+    stdlib: String,
+
     /// Statically check the given file(s) without executing them: report
     /// parse errors, unbound function calls (with did-you-mean / CL-ism
     /// guidance), and provable arity mismatches.  Exit 0 if clean, 1 if there
@@ -426,6 +435,25 @@ fn run_fmt(args: &Args, check_only: bool) -> ! {
     std::process::exit(if check_only && changed { 1 } else { 0 });
 }
 
+/// The startup environment selected by `--stdlib`. Uses the `_fresh`
+/// constructors: the CLI builds exactly one environment per process, so the
+/// per-thread prototype cache would only add a fork pass.
+fn boot_environment(args: &Args) -> Shared<Environment> {
+    match args.stdlib.to_ascii_lowercase().as_str() {
+        "full" => Environment::with_stdlib_fresh(),
+        "prelude" => Environment::with_prelude_fresh(),
+        "none" => {
+            let env = Environment::new_with_builtins();
+            env.set_reader_depth_limit(lamedh::reader::STDLIB_READER_DEPTH);
+            env
+        }
+        other => {
+            eprintln!("error: unknown --stdlib '{other}' (expected full, prelude or none)");
+            std::process::exit(2);
+        }
+    }
+}
+
 /// `--test`: load the given files/directories, run every registered test,
 /// and report pass/fail. Never returns.
 fn run_test(args: &Args) -> ! {
@@ -442,9 +470,9 @@ fn run_test(args: &Args) -> ! {
         std::process::exit(2);
     }
 
-    // Script-mode semantics: a full stdlib world with every capability on
-    // (a test file is just another script), same as batch script/-s mode.
-    let env = Environment::with_stdlib_fresh();
+    // Script-mode semantics: a stdlib world with every capability on (a
+    // test file is just another script), same as batch script/-s mode.
+    let env = boot_environment(args);
     grant_capabilities(args, &env);
 
     for path in &args.script {
@@ -540,7 +568,7 @@ fn run(args: Args) {
     // process, so `with_stdlib()`'s per-thread prototype cache would only
     // add a fork pass and retain a second copy of the world for the life of
     // the process. The result is identical either way.
-    let env = Environment::with_stdlib_fresh();
+    let env = boot_environment(&args);
 
     // By default every capability is on — the CLI is a developer tool, not
     // a sandbox.  `--sandbox` reverts to all-off, and `-c` can then grant
