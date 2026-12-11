@@ -248,7 +248,7 @@ impl Ctx<'_> {
     ///
     /// Split into an inlined fast path and a cold refusal path so the
     /// `jit_enter_call` trampoline stays one call deep: under fat LTO with
-    /// one codegen unit (`[profile.dist]`) the whole body was no longer
+    /// one codegen unit (tried for `[profile.dist]`, #734) the body was no longer
     /// inlined into the trampoline, adding a second call per typed
     /// non-tail call (+5% instructions on typed `fib`/`ack`).
     #[inline]

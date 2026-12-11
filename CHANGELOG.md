@@ -4,30 +4,28 @@
 
 - The `lamedh` binary uses mimalloc as its global allocator (new default
   `mimalloc` feature of `lamedh-cli`; `--no-default-features` drops it).
-  glibc malloc/free was about 23% of full-stdlib boot instructions. The
-  `lamedh` library is unaffected: embedders keep their own allocator.
-  mimalloc is built with `no_thp`, because its huge-page advice cost a
-  no-stdlib boot +1 ms and +5 MB RSS on Linux.
+  glibc malloc/free was about 23% of boot instructions. The `lamedh`
+  library is unaffected: embedders keep their own allocator. mimalloc is
+  built with `no_thp`, because its huge-page advice cost a builtins-only
+  boot +1 ms and +5 MB RSS on Linux.
 - Script and `-s` runs no longer free the whole interpreter world before
-  exiting (about 26M instructions, ~5 ms after a full-stdlib boot). Output,
-  exit codes and `(exit n)` are unchanged.
+  exiting. Output, exit codes and `(exit n)` are unchanged.
 - New Cargo profile `dist` (`cargo build --profile dist -p lamedh-cli`, or
-  `cargo install --profile dist`): fat LTO with one codegen unit. The release
-  workflow now ships `dist` binaries. Against `--release`: full-stdlib boot
-  -5% instructions, x86-64 binary 14.4 MB -> 12.1 MB. `--release` itself is
-  unchanged, so `cargo test --release` and the gauntlet keep their build
-  times.
+  `cargo install --profile dist`): fat LTO. The release workflow now ships
+  `dist` binaries; the x86-64 binary shrinks from 15.3 MB to 12.4 MB.
+  `--release` itself is unchanged, so `cargo test --release` and the
+  gauntlet keep their build times. One codegen unit was measured and left
+  out: it made the tree-walking interpreter up to 38% slower.
 - Typed (JIT) code's per-call depth check is an inlined fast path with a
-  cold refusal path, so the `jit_enter_call` trampoline stays one call deep
-  under LTO. Errors and their order (pending error, depth cap, native stack)
-  are unchanged.
-- Measured against 0.5.0 head (cloud VM, cachegrind and interleaved medians
-  of 5): full-stdlib boot 1,448M -> 1,216M instructions (`--release`) and
-  1,153M (`dist`); wall 223 -> 186 -> 164 ms. Typed `fib` 2,009M -> 1,706M
-  instructions (`dist`). Of 34 CLI workloads, most run 5-30% faster with
-  `dist`; interpreted `sieve` (10^6-element array, no-compile) runs 4-10%
-  slower in wall time although its instruction count and simulated cache
-  misses are lower.
+  cold refusal path. Errors and their order (pending error, depth cap,
+  native stack) are unchanged.
+- Measured against 0.5.0 head b9c2fca (cloud VM): core-world boot 239M ->
+  208M instructions (`--release`) and 198M (`dist`); `--library all` boot
+  657M -> 584M -> 552M; typed `fib` 800M -> 761M -> 751M. Over 34 CLI
+  workloads (interleaved medians of 5) the geometric-mean time is 0.931x
+  (`--release`) and 0.917x (`dist`). Single workloads range 0.74x-1.08x
+  and 0.80x-1.13x; the slowest are sub-second typed runs (`ack`, `sieve`)
+  whose round-to-round spread on this VM is about 8%.
 
 ## **Breaking** (Rust embedders): `LispVal` is 16 bytes; a cons cell is one allocation (#728, #427)
 
