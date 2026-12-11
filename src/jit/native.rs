@@ -574,6 +574,7 @@ pub fn compile_native(
             arena_reclaim_ref,
             unchecked: Vec::new(),
             int_facts: Vec::new(),
+            carried: None,
             version_depth: 0,
         };
         match e.emit(core, true) {
@@ -610,6 +611,15 @@ pub fn compile_native(
         _module: module,
         _closed: closed,
     })
+}
+
+/// See [`Emitter::carried`].
+#[derive(Clone, Copy)]
+struct Carried {
+    array: usize,
+    idx: usize,
+    prev: Variable,
+    next: Variable,
 }
 
 struct Emitter<'a, 'b, 'c> {
@@ -695,13 +705,18 @@ struct Emitter<'a, 'b, 'c> {
     /// proven in bounds in the code currently being emitted — the fast copy
     /// of a versioned loop (see [`super::bounds`]). An access `a[i]` with
     /// `(a, i)` here is emitted with no compare, branch, or OOB arm.
-    unchecked: Vec<(usize, usize)>,
+    unchecked: Vec<(usize, usize, i64)>,
     /// Integer range facts `(slot, lo, hi)` (inclusive) that hold for the
     /// code currently being emitted: pushed for an `if` arm whose test
     /// compares a local with a literal, and only when that arm never
     /// redefines the local ([`bounds::writes_slot`]). `Var ± literal` whose
     /// result provably fits in an `int64` skips its overflow check.
     int_facts: Vec<(usize, i64, i64)>,
+    /// The recurrence being carried in registers by the fast copy of a
+    /// versioned loop ([`bounds::plan_carry`]): `a[i - 1]` reads `prev`,
+    /// the store to `a[i]` sets `next`, and the end of each iteration moves
+    /// `next` into `prev`.
+    carried: Option<Carried>,
     /// How many versioned (fast) loop copies enclose the current emission
     /// point. Versioning duplicates a loop, so nesting is capped at
     /// [`MAX_VERSION_DEPTH`] to keep code growth bounded.
@@ -1007,6 +1022,17 @@ impl Emitter<'_, '_, '_> {
                 // size (issue #271) instead of silently clamping to 0.
                 Emitted::Value(self.alloc(n))
             }
+            Core::ArrayGet(a, i)
+                if self.carried.is_some_and(|c| {
+                    matches!(a.as_ref(), Core::Var(s) if *s == c.array)
+                        && bounds::index_offset(i, c.idx) == Some(-1)
+                }) =>
+            {
+                // `a[i - 1]` of a carried recurrence: the value stored one
+                // iteration ago (or loaded before the loop).
+                let c = self.carried.expect("guarded");
+                Emitted::Value(self.b.use_var(c.prev))
+            }
             Core::ArrayGet(a, i) => {
                 let proven = self.proven(a, i);
                 let base = self.emit_value(a);
@@ -1033,6 +1059,13 @@ impl Emitter<'_, '_, '_> {
                 if proven {
                     let addr = self.elem_addr(base, idx);
                     self.b.ins().store(MemFlagsData::trusted(), val, addr, 0);
+                    if let Some(c) = self.carried
+                        && matches!((a.as_ref(), i.as_ref()),
+                            (Core::Var(s), Core::Var(j)) if *s == c.array && *j == c.idx)
+                    {
+                        let word = self.as_word(val);
+                        self.b.def_var(c.next, word);
+                    }
                     return Emitted::Value(val);
                 }
                 Emitted::Value(self.checked_access(base, idx, true, |s| {
@@ -1287,7 +1320,37 @@ impl Emitter<'_, '_, '_> {
                 let fits = self.b.ins().icmp(IntCC::SignedLessThanOrEqual, n, len);
                 ok = self.b.ins().band(ok, fits);
             }
-            let pairs: Vec<(usize, usize)> = plan.arrays.iter().map(|&a| (a, plan.idx)).collect();
+            // Offset accesses `a[i + c]`: `i` runs over `[i0, n)`, so the
+            // extremes `i0 + c >= 0` (c < 0) and `n + c <= len(a)` (c > 0)
+            // cover every iteration; a negative offset also needs `n <=
+            // len(a)`. `len - c` and `i0 + c` cannot overflow: `0 <= len,
+            // i0` and `|c| <= MAX_OFFSET`.
+            for &(a, c) in &plan.offsets {
+                let base = self.get_var(a);
+                let len = self
+                    .b
+                    .ins()
+                    .load(types::I64, MemFlagsData::trusted(), base, 0);
+                let fits = if c > 0 {
+                    let room = self.b.ins().iadd_imm_s(len, -c);
+                    self.b.ins().icmp(IntCC::SignedLessThanOrEqual, n, room)
+                } else {
+                    let low = self.b.ins().iadd_imm_s(i0, c);
+                    let nonneg = self
+                        .b
+                        .ins()
+                        .icmp(IntCC::SignedGreaterThanOrEqual, low, zero);
+                    let below = self.b.ins().icmp(IntCC::SignedLessThanOrEqual, n, len);
+                    self.b.ins().band(nonneg, below)
+                };
+                ok = self.b.ins().band(ok, fits);
+            }
+            let pairs: Vec<(usize, usize, i64)> = plan
+                .arrays
+                .iter()
+                .map(|&a| (a, plan.idx, 0))
+                .chain(plan.offsets.iter().map(|&(a, c)| (a, plan.idx, c)))
+                .collect();
             // Layer 1 vectorization: in the fast copy, an index-local
             // elementwise body first runs in SIMD lanes while a whole vector
             // fits below `n`; the scalar fast loop then finishes the tail
@@ -1295,14 +1358,24 @@ impl Emitter<'_, '_, '_> {
             let vplan = (plan.step == 1)
                 .then(|| bounds::plan_vector(body, plan.idx, &plan.arrays))
                 .flatten();
+            let carry = if vplan.is_none() {
+                bounds::plan_carry(body, &plan)
+            } else {
+                None
+            };
             self.versioned(ok, &pairs, |s, fast| {
                 if fast && let Some(vp) = &vplan {
                     s.emit_vector_prelude(vp, plan.idx, n);
                 }
-                s.emit_while_loop(test, body, fast.then_some((plan.idx, plan.step)))
+                s.emit_while_loop(
+                    test,
+                    body,
+                    fast.then_some((plan.idx, plan.step)),
+                    carry.filter(|_| fast),
+                )
             });
         } else {
-            self.emit_while_loop(test, body, None);
+            self.emit_while_loop(test, body, None, None);
         }
         self.iconst(0)
     }
@@ -1418,13 +1491,46 @@ impl Emitter<'_, '_, '_> {
         }
     }
 
+    /// Set up [`Emitter::carried`] for array `a` and counter `i` just before
+    /// a fast-copy loop: `prev = a[i0 - 1]`. The plan's offset guard proved
+    /// `i0 - 1 >= 0`; the load is also skipped when `i0 - 1 >= len(a)`,
+    /// which can only happen when the loop runs zero times (`n <= len(a)`).
+    fn carry_preheader(&mut self, a: usize, i: usize) -> Carried {
+        let i0 = self.get_var(i);
+        let base = self.get_var(a);
+        let len = self
+            .b
+            .ins()
+            .load(types::I64, MemFlagsData::trusted(), base, 0);
+        let im1 = self.b.ins().iadd_imm_s(i0, -1);
+        let inside = self.b.ins().icmp(IntCC::SignedLessThan, im1, len);
+        let first = self.branch_to_slot(
+            inside,
+            |s| {
+                let addr = s.elem_addr(base, im1);
+                s.b.ins().load(types::I64, MemFlagsData::trusted(), addr, 0)
+            },
+            |s| s.iconst(0),
+        );
+        let prev = self.b.declare_var(types::I64);
+        let next = self.b.declare_var(types::I64);
+        self.b.def_var(prev, first);
+        self.b.def_var(next, first);
+        Carried {
+            array: a,
+            idx: i,
+            prev,
+            next,
+        }
+    }
+
     /// Branch on `ok` to a fast copy (emitted with `pairs` proven in bounds)
     /// or a slow copy of the same code, both produced by `emit(self, fast)`,
     /// and continue after both. Issue #436's loop versioning.
     fn versioned(
         &mut self,
         ok: Value,
-        pairs: &[(usize, usize)],
+        pairs: &[(usize, usize, i64)],
         mut emit: impl FnMut(&mut Self, bool),
     ) {
         let fast_b = self.b.create_block();
@@ -1463,7 +1569,22 @@ impl Emitter<'_, '_, '_> {
     /// [`bounds::plan_while`]), and that increment is emitted as a plain
     /// `iadd` — `i < n <= len <= 2^61` and `c <= 2^32`, so it can never
     /// overflow and the overflow-flag check is provably dead.
-    fn emit_while_loop(&mut self, test: &Core, body: &Core, fast_step: Option<(usize, i64)>) {
+    ///
+    /// `carry = Some(a)` (fast copy only, [`bounds::plan_carry`]) keeps the
+    /// recurrence's previous element in a register: it is loaded once here,
+    /// before the loop, and every later iteration takes it from the value
+    /// the iteration before stored.
+    fn emit_while_loop(
+        &mut self,
+        test: &Core,
+        body: &Core,
+        fast_step: Option<(usize, i64)>,
+        carry: Option<usize>,
+    ) {
+        let carried = carry.and_then(|a| {
+            let (i, _) = fast_step?;
+            Some(self.carry_preheader(a, i))
+        });
         let header = self.b.create_block();
         let body_b = self.b.create_block();
         let exit_b = self.b.create_block();
@@ -1482,8 +1603,19 @@ impl Emitter<'_, '_, '_> {
         match (fast_step, body) {
             (Some((i, c)), Core::Seq(stmts)) => {
                 let (_, init) = stmts.split_last().expect("plan_while saw a Seq");
-                for st in init {
-                    self.emit_value(st);
+                // Before the increment the counter is in `[i0, n)` with
+                // `i0 >= 0` and `n <= len(a) < 2^61` (the fast copy's guard),
+                // and nothing in these statements writes it.
+                let outer = std::mem::replace(&mut self.carried, carried);
+                self.with_fact(Some((i, 0, 1 << 61)), |s| {
+                    for st in init {
+                        s.emit_value(st);
+                    }
+                });
+                self.carried = outer;
+                if let Some(c) = carried {
+                    let stored = self.b.use_var(c.next);
+                    self.b.def_var(c.prev, stored);
                 }
                 let v = self.get_var(i);
                 let next = self.b.ins().iadd_imm_s(v, c);
@@ -1556,7 +1688,8 @@ impl Emitter<'_, '_, '_> {
                 let fits = self.b.ins().icmp(IntCC::SignedLessThan, e, len);
                 ok = self.b.ins().band(ok, fits);
             }
-            let pairs: Vec<(usize, usize)> = plan.arrays.iter().map(|&a| (a, slot)).collect();
+            let pairs: Vec<(usize, usize, i64)> =
+                plan.arrays.iter().map(|&a| (a, slot, 0)).collect();
             self.versioned(ok, &pairs, |this, _| {
                 this.emit_for_loop(slot, s, e, st, body);
             });
@@ -1619,7 +1752,10 @@ impl Emitter<'_, '_, '_> {
     /// emitted (issue #436): both are local slots and the pair was hoisted
     /// by an enclosing versioned loop's entry guard.
     fn proven(&self, a: &Core, i: &Core) -> bool {
-        matches!((a, i), (Core::Var(a), Core::Var(i)) if self.unchecked.contains(&(*a, *i)))
+        let Core::Var(a) = a else { return false };
+        self.unchecked
+            .iter()
+            .any(|&(arr, idx, c)| arr == *a && bounds::index_offset(i, idx) == Some(c))
     }
 
     /// Evaluate `core` and normalize to the boolean word `(value != 0)`,
@@ -2165,6 +2301,16 @@ impl Emitter<'_, '_, '_> {
         let little = MemFlagsData::new().with_endianness(cranelift_codegen::ir::Endianness::Little);
         self.b.ins().bitcast(types::F64, little, w)
     }
+    /// `v` as an `I64` word: itself if it already is one, else (an `F64`)
+    /// its bits.
+    fn as_word(&mut self, v: Value) -> Value {
+        if self.b.func.dfg.value_type(v) == types::I64 {
+            v
+        } else {
+            self.as_i(v)
+        }
+    }
+
     fn as_i(&mut self, f: Value) -> Value {
         if let Some(w) = self.unbitcast(f, types::I64) {
             return w;

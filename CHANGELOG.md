@@ -15,8 +15,25 @@
   `(- n 1)` of `(if (< n 2) n ...)`), as long as the arm never reassigns
   the local. The OVERFLOW flag is unchanged everywhere it can be set.
 - Results, error messages and the recursion cap are unchanged. Typed
-  `fib(27)` runs 49.5M -> 29.0M instructions (1.65x faster wall clock),
-  `ack(3,8)` 142M -> 103M (1.87x).
+  `fib(27)` runs 49.5M -> 29.0M instructions (1.6x faster wall clock),
+  `ack(3,8)` 142M -> 103M (1.7x).
+
+## Performance: typed loops with neighbor accesses and recurrences (#427)
+
+- A counted `while` loop's fast copy now also hoists the bounds checks of
+  `(fetch a (- i c))`, `(fetch a (+ i c))` and the matching stores, for a
+  literal `c` (up to 65536), with entry guards `i0 - c >= 0` and
+  `n + c <= (length a)`. Inside the fast copy the counter's own
+  `i ± literal` needs no overflow check.
+- A first-order recurrence (the loop stores `a[i]` once, unconditionally,
+  reads `a[i - 1]`, and otherwise only computes: no other store, call or
+  allocation) keeps `a[i - 1]` in a register: each iteration takes the
+  value the previous one stored instead of reloading it through memory.
+  Arrays alias exactly or not at all, so no other write can change that
+  element in between. Results, the OVERFLOW flag and index errors are
+  unchanged; when the guard fails the original checked loop runs.
+- Reference prefix-sum kernel (`benchmarks/reference-c-fortran`):
+  12.2 -> 6.6 ms (1.84x).
 
 ## Performance: plain `defun` array kernels compile at their first call (#427)
 
