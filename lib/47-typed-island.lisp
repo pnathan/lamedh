@@ -71,6 +71,12 @@
 ;;; 1. Source: what will be typed is what will run.
 ;;; ==========================================================================
 
+;; A library (`(require 'typed-island)`, `--library typed-island`). It calls
+;; OPTIMIZE-FORM (optimizer-vau, rules) and the module system.
+(require 'modules)
+(require 'optimizer-vau)
+(require 'rules)
+
 (defun island-typed-plist-source (name)
   "(PARAMS . BODY) for a NAME whose live value is the host's typed membrane.
 
@@ -718,3 +724,5 @@ agreed on, and every other entry verbatim."
           (if (assoc 'regressions island)
               (list (cons 'regressions (length (island-regressions island))))
               nil)))
+
+(provide 'typed-island)

@@ -79,10 +79,11 @@ The tree-walking evaluator uses large Rust stack frames for non-tail calls. Entr
 
 ## CLI Behavior
 
-`cli/src/main.rs` starts with `Environment::with_stdlib_fresh()` (one environment per process, so the per-thread prototype cache would only add overhead; identical result), enables all capabilities by default (use `--sandbox` for none), grants any additional `--capability/-c` flags, binds script arguments as `*ARGV*`, loads each `-i` path, then chooses script mode, `-s` batch mode, or the REPL.
+`cli/src/main.rs` starts with `Environment::with_core_fresh()` (one environment per process, so the per-thread prototype cache would only add overhead; identical result), enables all capabilities by default (use `--sandbox` for none), grants any additional `--capability/-c` flags, binds script arguments as `*ARGV*`, loads each `-i` path, then chooses script mode, `-s` batch mode, or the REPL.
 
 Important CLI semantics:
 
+- Startup world: the core (`Environment::with_core_fresh()`, `CORE_FILES` in `src/lib.rs`: Prelude + hm-check + condensation + modules + variants + types + protocols) by default; `--prelude`, `--naked` (builtins only), `--library NAME` (repeatable; `all` = `with_stdlib_fresh()`). Libraries never autoload (Paul's decision); an unbound name from an unloaded library names it in the error (`boot::defining_library`). `--test` also loads `testing`. `--mcp` keeps the full stdlib.
 - `-i` accepts files or directories; directories load sorted `*.lisp` files.
 - Batch modes (`script.lisp` or `-s`) exit non-zero on `-i` load failures.
 - REPL mode reports `-i` load failures and continues.

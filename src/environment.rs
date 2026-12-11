@@ -54,6 +54,8 @@ thread_local! {
         const { std::cell::RefCell::new(None) };
     static PRELUDE_PROTOTYPE: std::cell::RefCell<Option<Shared<Environment>>> =
         const { std::cell::RefCell::new(None) };
+    static CORE_PROTOTYPE: std::cell::RefCell<Option<Shared<Environment>>> =
+        const { std::cell::RefCell::new(None) };
 }
 
 /// RAII guard for a shallow dynamic (special) variable binding.
@@ -2108,6 +2110,50 @@ impl Environment {
         env.set_reader_depth_limit(crate::reader::STDLIB_READER_DEPTH);
         crate::load_prelude(&env).expect("embedded prelude should always load cleanly");
         env
+    }
+
+    /// The core world, the CLI's default: the Prelude plus the language
+    /// layers every program may assume (records, modules, variants, types,
+    /// protocols and the portable checker; see [`crate::CORE_FILES`]). Every
+    /// other stdlib file is a library loaded by `(require 'name)`. Served as
+    /// a fork of a per-thread prototype like [`Environment::with_stdlib`].
+    pub fn with_core() -> Shared<Environment> {
+        CORE_PROTOTYPE.with(|slot| {
+            let mut proto = slot.borrow_mut();
+            if proto.is_none() {
+                *proto = Some(Self::with_core_fresh());
+            }
+            let p = proto.as_ref().expect("prototype was just installed");
+            Environment::fork_world(p).unwrap_or_else(|_| Self::with_core_fresh())
+        })
+    }
+
+    /// [`Environment::with_core`] without the per-thread prototype.
+    pub fn with_core_fresh() -> Shared<Environment> {
+        let env = Self::new_with_builtins();
+        env.set_reader_depth_limit(crate::reader::STDLIB_READER_DEPTH);
+        crate::load_core(&env).expect("embedded core should always load cleanly");
+        env
+    }
+
+    /// The `--naked` world: builtins and special forms only, no Lisp library
+    /// (no `defun`, no `require`). Same as [`Environment::new_with_builtins`]
+    /// with the stdlib reader depth limit.
+    pub fn naked() -> Shared<Environment> {
+        let env = Self::new_with_builtins();
+        env.set_reader_depth_limit(crate::reader::STDLIB_READER_DEPTH);
+        env
+    }
+
+    /// The core world plus the named libraries and their dependencies, like
+    /// the CLI's `--library a --library b`. Libraries are loaded only
+    /// here or by `(require 'name)`; nothing loads on its own.
+    pub fn with_libraries(names: &[&str]) -> Result<Shared<Environment>, crate::LispError> {
+        let env = Self::with_core();
+        for name in names {
+            crate::require_module(name, &env)?;
+        }
+        Ok(env)
     }
 
     /// Create a sandboxed environment with all builtins registered but all

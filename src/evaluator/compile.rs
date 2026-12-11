@@ -761,8 +761,7 @@ fn unbound_variable(
     env: &Shared<Environment>,
 ) -> LispError {
     let name = sym.borrow().name.clone();
-    let suffix =
-        crate::teaching_errors::teaching_suffix(&name, env.bound_symbol_names().into_iter());
+    let suffix = crate::boot::unbound_suffix(&name, env);
     LispError::Generic(format!("unbound variable: {name}{suffix}"))
 }
 
