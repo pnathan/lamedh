@@ -254,9 +254,7 @@ impl Ctx<'_> {
     #[inline]
     pub(super) fn enter_call(&self) -> bool {
         let d = self.depth.get();
-        if d < self.max_depth
-            && self.pending_error.borrow().is_none()
-            && !crate::stack::exhausted()
+        if d < self.max_depth && self.pending_error.borrow().is_none() && !crate::stack::exhausted()
         {
             self.depth.set(d + 1);
             true
