@@ -210,14 +210,23 @@ struct Args {
     #[arg(long)]
     sandbox: bool,
 
-    /// How much of the embedded standard library to load at startup.
-    /// `full` (default) loads all of it. `prelude` loads only the core
-    /// vocabulary (`defun`, lists, strings, math, control, conditions,
-    /// format, CL compatibility); pull in anything else with
-    /// `(require 'name)`. `none` loads no Lisp at all: only the builtins and
-    /// special forms (no `defun`). Lighter modes start much faster.
-    #[arg(long, value_name = "full|prelude|none", default_value = "full")]
-    stdlib: String,
+    /// Start with no Lisp library at all: only the builtins and special
+    /// forms (no `defun`, no `require`). Fastest startup.
+    #[arg(long, conflicts_with = "prelude")]
+    naked: bool,
+
+    /// Start with only the Prelude (`defun`, lists, strings, math, control,
+    /// conditions, format, CL compatibility, `require`) instead of the full
+    /// standard library. Load other libraries with `--library` or
+    /// `(require 'name)`.
+    #[arg(long)]
+    prelude: bool,
+
+    /// Load the named library (e.g. `json`, `http`, `match`) and its
+    /// dependencies before the script, `-s` or REPL runs. Repeatable. A
+    /// no-op for libraries the startup world already contains.
+    #[arg(long = "library", short = 'l', value_name = "NAME", action = clap::ArgAction::Append)]
+    libraries: Vec<String>,
 
     /// Statically check the given file(s) without executing them: report
     /// parse errors, unbound function calls (with did-you-mean / CL-ism
@@ -435,23 +444,30 @@ fn run_fmt(args: &Args, check_only: bool) -> ! {
     std::process::exit(if check_only && changed { 1 } else { 0 });
 }
 
-/// The startup environment selected by `--stdlib`. Uses the `_fresh`
+/// The startup environment selected by `--naked` / `--prelude` (default:
+/// the full standard library), plus each `--library`. Uses the `_fresh`
 /// constructors: the CLI builds exactly one environment per process, so the
-/// per-thread prototype cache would only add a fork pass.
+/// per-thread prototype cache would only add a fork pass. Exits with status 2
+/// if a library cannot be loaded.
 fn boot_environment(args: &Args) -> Shared<Environment> {
-    match args.stdlib.to_ascii_lowercase().as_str() {
-        "full" => Environment::with_stdlib_fresh(),
-        "prelude" => Environment::with_prelude_fresh(),
-        "none" => {
-            let env = Environment::new_with_builtins();
-            env.set_reader_depth_limit(lamedh::reader::STDLIB_READER_DEPTH);
-            env
+    let env = if args.naked {
+        Environment::naked()
+    } else if args.prelude {
+        Environment::with_prelude_fresh()
+    } else {
+        Environment::with_stdlib_fresh()
+    };
+    for library in &args.libraries {
+        if args.naked {
+            eprintln!("error: --library {library} needs require, which --naked does not load");
+            std::process::exit(2);
         }
-        other => {
-            eprintln!("error: unknown --stdlib '{other}' (expected full, prelude or none)");
+        if let Err(e) = lamedh::require_module(library, &env) {
+            eprintln!("error: --library {library}: {e}");
             std::process::exit(2);
         }
     }
+    env
 }
 
 /// `--test`: load the given files/directories, run every registered test,

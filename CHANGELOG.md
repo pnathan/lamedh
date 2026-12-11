@@ -20,10 +20,29 @@
   errors are unchanged; `tests/test_reader_fast_dispatch.rs` compares both
   paths over every Lisp source in the repository. Reading the stdlib costs
   about half as much; boot 887M -> 764M instructions.
-- New CLI flag `--stdlib full|prelude|none` (default `full`, unchanged).
-  `prelude` loads only the Prelude (`(require 'name)` pulls in the rest):
-  85M instructions, about 15 ms. `none` loads no Lisp at all, only builtins
-  and special forms (no `defun`): 1.7M instructions, about 2 ms.
+
+
+## Startup worlds: `--naked`, `--prelude`, `--library` (#427)
+
+- The CLI starts with the full standard library, as before. `--prelude`
+  starts with only the Prelude (85M instructions, about 15 ms, against 762M
+  for the full world); `--naked` starts with only builtins and special forms,
+  no `defun` and no `require` (1.7M instructions, about 2 ms).
+  `--library NAME` (`-l`, repeatable) loads a library and its dependencies
+  before the script runs. Libraries load only when asked for, by
+  `--library` or `(require 'name)`; nothing loads on first use.
+- Embedder API: `Environment::naked()` and
+  `Environment::with_libraries(&["json", ...])` (the Prelude plus those
+  libraries) mirror the flags.
+- An unbound name that an unloaded embedded library defines now says so:
+  `Unbound variable: JSON:PARSE — defined by library JSON, which is not
+  loaded; add (require 'json) or run with --library json`. This replaces
+  the did-you-mean suggestion for those names only.
+- Every embedded library now loads on its own from the Prelude: `variants`
+  and `protocols` require `condensation` before using it, `regex` and
+  `hashtable` call `provide`, and `net` no longer lists its record type name
+  as an export (which made `require` warn). `tests/test_library_require.rs`
+  checks each library alone.
 
 ## Typed self-recursion no longer calls the host per iteration to free the arena (#704)
 

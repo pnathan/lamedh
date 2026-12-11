@@ -4187,7 +4187,7 @@ pub fn native_entry(
 /// error (`teaching_errors::teaching_suffix`) so fast-call errors read
 /// identically to the equivalent `eval_str` failure.
 fn unbound_fn_error(name: &str, env: &Shared<Environment>) -> LispError {
-    let suffix = teaching_errors::teaching_suffix(name, env.bound_symbol_names().into_iter());
+    let suffix = boot::unbound_suffix(name, env);
     LispError::Generic(format!("Unbound variable: {name}{suffix}"))
 }
 

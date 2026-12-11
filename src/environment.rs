@@ -2070,6 +2070,26 @@ impl Environment {
         env
     }
 
+    /// The `--naked` world: builtins and special forms only, no Lisp library
+    /// (no `defun`, no `require`). Same as [`Environment::new_with_builtins`]
+    /// with the stdlib reader depth limit.
+    pub fn naked() -> Shared<Environment> {
+        let env = Self::new_with_builtins();
+        env.set_reader_depth_limit(crate::reader::STDLIB_READER_DEPTH);
+        env
+    }
+
+    /// The Prelude plus the named libraries and their dependencies, like the
+    /// CLI's `--prelude --library a --library b`. Libraries are loaded only
+    /// here or by `(require 'name)`; nothing loads on its own.
+    pub fn with_libraries(names: &[&str]) -> Result<Shared<Environment>, crate::LispError> {
+        let env = Self::with_prelude();
+        for name in names {
+            crate::require_module(name, &env)?;
+        }
+        Ok(env)
+    }
+
     /// Create a sandboxed environment with all builtins registered but all
     /// dangerous capabilities disabled.
     ///

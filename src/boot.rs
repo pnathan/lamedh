@@ -130,3 +130,88 @@ pub(crate) fn is_embedded_source(src: &str) -> bool {
 pub fn embedded_module_names() -> Vec<&'static str> {
     crate::OPTIONAL_MODULES.iter().map(|(n, _, _)| *n).collect()
 }
+
+/// Which embedded library defines `name` (an uppercased symbol name), for
+/// the unbound-symbol error. A `PREFIX:NAME` symbol belongs to the library
+/// named PREFIX. An unqualified name belongs to the library whose source
+/// defines it at the start of a line with `defun`, `defun*`, `defmacro`,
+/// `defvau` or `def`, outside its `with-module` body. Libraries never load
+/// on their own; this only names the one to load.
+pub fn defining_library(name: &str) -> Option<&'static str> {
+    if let Some((prefix, rest)) = name.split_once(':')
+        && !prefix.is_empty()
+        && !rest.is_empty()
+    {
+        return crate::OPTIONAL_MODULES
+            .iter()
+            .find(|(n, _, _)| *n == prefix)
+            .map(|(n, _, _)| *n);
+    }
+    library_index().get(name).copied()
+}
+
+/// Unqualified top-level definition names of the embedded libraries
+/// (see [`defining_library`]). Built once, on the first unbound-symbol error.
+#[doc(hidden)]
+pub fn library_index() -> &'static std::collections::HashMap<String, &'static str> {
+    use std::collections::HashMap;
+    use std::sync::OnceLock;
+    static INDEX: OnceLock<HashMap<String, &'static str>> = OnceLock::new();
+    INDEX.get_or_init(|| {
+        let mut index = HashMap::new();
+        for (module, _, src) in crate::OPTIONAL_MODULES {
+            // Inside WITH-MODULE every definition is PREFIX:NAME.
+            let end = src.find("\n(with-module").unwrap_or(src.len());
+            for line in src[..end].lines() {
+                let line = line.trim_start();
+                for head in ["(defun ", "(defun* ", "(defmacro ", "(defvau ", "(def "] {
+                    if let Some(rest) = line.strip_prefix(head) {
+                        let token: String = rest
+                            .chars()
+                            .take_while(|c| !c.is_whitespace() && *c != '(' && *c != ')')
+                            .collect();
+                        // Skip template heads such as `(defun ,name ...)`.
+                        let symbolic = token
+                            .chars()
+                            .next()
+                            .is_some_and(|c| c.is_ascii_alphabetic() || "$*+-<>=!?&%".contains(c));
+                        if symbolic {
+                            index.entry(token.to_ascii_uppercase()).or_insert(*module);
+                        }
+                    }
+                }
+            }
+        }
+        index
+    })
+}
+
+/// The suffix for an unbound-symbol error in `env`: when an embedded
+/// library that is not loaded here defines the name, say which one and how
+/// to load it; otherwise the usual teaching suffix (CL-ism guidance or
+/// did-you-mean).
+pub(crate) fn unbound_suffix(
+    name: &str,
+    env: &crate::Shared<crate::environment::Environment>,
+) -> String {
+    let teaching =
+        || crate::teaching_errors::teaching_suffix(name, env.bound_symbol_names().into_iter());
+    if crate::teaching_errors::is_cl_ism(name) {
+        return teaching();
+    }
+    match defining_library(name) {
+        Some(library)
+            if !matches!(
+                env.intern_symbol(library).borrow().plist.get("require.state"),
+                Some(crate::LispVal::Symbol(s)) if s.borrow().name == "REQUIRE-LOADED"
+            ) =>
+        {
+            let lower = library.to_ascii_lowercase();
+            format!(
+                " — defined by library {library}, which is not loaded; \
+                 add (require '{lower}) or run with --library {lower}"
+            )
+        }
+        _ => teaching(),
+    }
+}

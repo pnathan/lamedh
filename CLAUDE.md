@@ -83,7 +83,7 @@ The tree-walking evaluator uses large Rust stack frames for non-tail calls. Entr
 
 Important CLI semantics:
 
-- `--stdlib full|prelude|none` picks the startup world (default `full`); `prelude` is `with_prelude_fresh()` (optional modules by `require`), `none` is `new_with_builtins()`.
+- Startup world: full stdlib by default; `--prelude` is `with_prelude_fresh()`, `--naked` is `Environment::naked()` (builtins only). `--library NAME` (repeatable) requires a library first. Libraries never autoload (Paul's decision); an unbound name from an unloaded library names it in the error (`boot::defining_library`).
 - `-i` accepts files or directories; directories load sorted `*.lisp` files.
 - Batch modes (`script.lisp` or `-s`) exit non-zero on `-i` load failures.
 - REPL mode reports `-i` load failures and continues.
