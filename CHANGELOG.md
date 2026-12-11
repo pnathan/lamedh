@@ -21,7 +21,6 @@
   paths over every Lisp source in the repository. Reading the stdlib costs
   about half as much; boot 887M -> 764M instructions.
 
-
 ## **Breaking**: the CLI starts in the core world; libraries load only when asked for (#427)
 
 - **Breaking.** `lamedh` (script, `-s`, REPL, `--test`) now starts with the
