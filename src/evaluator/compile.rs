@@ -585,13 +585,14 @@ fn compile_for(rest: &Shared<LispVal>, form: &LispVal) -> crate::Code {
     // INVARIANT (issue #200 M3): every compiled construct whose exec arm
     // creates a run-time frame must push a scope level around the code
     // compiled to run inside that frame, or LocalGet depths go stale —
-    // For's exec binds `var` in a `loop_env` child frame, so its body
-    // compiles under an Opaque level. (Bounds/step evaluate in the OUTER
-    // env and compile outside it.) The original omission mis-addressed
+    // For's exec binds `var` in slot 0 of a `loop_env` slot frame, so its
+    // body compiles under a Slot level and reads `var` as a LocalGet.
+    // (Bounds/step evaluate in the OUTER env and compile outside it.) An
+    // earlier omission of the scope level mis-addressed
     // enclosing params from inside `for` bodies — caught by the stdlib
     // suite's `subarray` and pinned by tests/test_slot_frames.rs.
     let body = {
-        let _g = ScopeGuard::push(ScopeLevel::Opaque(vec![var_id]));
+        let _g = ScopeGuard::push(ScopeLevel::Slot(vec![var_id]));
         args[1..].iter().map(compile).collect()
     };
     Code::For {
@@ -988,14 +989,21 @@ pub(super) fn exec_step(
                 ))));
             }
 
-            let loop_env = Environment::new_child(env);
+            // One slot frame for the whole loop; `var` lives in slot 0 and
+            // is overwritten in place each pass (the same storage `set_id`
+            // and SETQ of `var` reach through the routing table), so the
+            // body reads it as a LocalGet instead of a frame-map probe.
+            let mut first = crate::environment::SlotVec::new();
+            first.push(LispVal::Number(start_i));
+            let loop_env =
+                Environment::new_child_with_slots(env, Shared::new(vec![*var_id]), first);
             let mut i = start_i;
             loop {
                 // Inclusive bound; direction depends on the sign of step.
                 if (step_i > 0 && i > end_i) || (step_i < 0 && i < end_i) {
                     break;
                 }
-                loop_env.set_id(*var_id, LispVal::Number(i));
+                loop_env.set_slot(0, LispVal::Number(i));
                 for f in body {
                     exec(f, &loop_env)?;
                 }

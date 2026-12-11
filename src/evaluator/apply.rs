@@ -2461,8 +2461,8 @@ fn apply_record_field_op(
             "{op} requires exactly {want} arguments"
         )));
     }
-    let field = match &args[1] {
-        LispVal::Symbol(s) => s.borrow().name.clone(),
+    let field_sym = match &args[1] {
+        LispVal::Symbol(s) => s.borrow(),
         other => {
             return Err(LispError::Generic(format!(
                 "{}: field must be a symbol, got {}",
@@ -2475,10 +2475,13 @@ fn apply_record_field_op(
     // Resolve (brand, field index, arity) for either representation.
     match &args[0] {
         LispVal::Struct(obj) => {
-            let names = env.jit_struct_field_names(&obj.type_name).ok_or_else(|| {
-                LispError::Generic(format!("{op}: unknown record type {}", obj.type_name))
-            })?;
-            let idx = names.iter().position(|n| *n == field).ok_or_else(|| {
+            let field = field_sym.name.as_str();
+            let idx = env
+                .jit_struct_field_index(&obj.type_name, field)
+                .ok_or_else(|| {
+                    LispError::Generic(format!("{op}: unknown record type {}", obj.type_name))
+                })?;
+            let idx = idx.ok_or_else(|| {
                 LispError::Generic(format!(
                     "{op}: record {} has no field {}",
                     obj.type_name,

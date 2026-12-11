@@ -1043,6 +1043,18 @@ impl Jit {
             })
     }
 
+    /// Index of `field` in record/struct type `name`, without
+    /// materialising the name list (the `record-ref` / `record-with` hot
+    /// path). `None` when `name` is not a registered type; `Some(None)`
+    /// when it is but has no such field.
+    pub fn struct_field_index(&self, name: &str, field: &str) -> Option<Option<usize>> {
+        let fields = match self.structs.get(name) {
+            Some(def) => &def.fields,
+            None => &self.generics.get(name)?.fields,
+        };
+        Some(fields.iter().position(|(n, _)| n == field))
+    }
+
     /// The rendered declared scheme for `name`, if one was registered.
     pub fn declared_scheme_name(&self, name: &str) -> Option<String> {
         self.declared.get(name).map(infer::scheme_name)

@@ -396,6 +396,16 @@ struct SharedState {
     /// 512 MiB [`crate::with_large_stack`] thread. Tune with
     /// [`Environment::set_reader_depth_limit`] (issue #270).
     reader_depth_limit: Cell<usize>,
+    /// Bitset over symbol ids: bit `id` is set once ANY non-root frame of
+    /// this world has bound `id` (a slot routing entry or a map insert).
+    /// Monotonic, never cleared. While a symbol's bit is clear no frame of
+    /// any chain over this state can hold a binding for it, so
+    /// [`Environment::resolve`] reads the value cell directly instead of
+    /// probing every frame on the way to the root: a global reference costs
+    /// O(1) whatever the lexical depth, while `def` into a frame, `eval` in a
+    /// captured environment and every other binding path keep their exact
+    /// semantics (they set the bit, and that symbol takes the full walk).
+    locally_bound: SharedCell<Vec<u64>>,
     /// Host-registered module sources for `require` (issue #256): module name
     /// (uppercased) -> Lisp source text, set only via
     /// [`Environment::register_module`]. Checked before the compiled-in
@@ -481,6 +491,33 @@ const DEFAULT_READER_FEATURES: &[&str] = &[
 ];
 
 impl SharedState {
+    /// Record that `id` is bound in some non-root frame (see `locally_bound`).
+    #[inline]
+    fn mark_local(&self, id: u32) {
+        self.mark_local_all(&[id]);
+    }
+
+    /// Record every id of a binder (a slot routing table).
+    #[inline]
+    fn mark_local_all(&self, ids: &[u32]) {
+        let mut bits = self.locally_bound.borrow_mut();
+        for &id in ids {
+            let (w, b) = ((id >> 6) as usize, 1u64 << (id & 63));
+            if w >= bits.len() {
+                bits.resize(w + 1, 0);
+            }
+            bits[w] |= b;
+        }
+    }
+
+    /// `true` if `id` may be bound in some non-root frame.
+    #[inline]
+    fn maybe_local(&self, id: u32) -> bool {
+        let bits = self.locally_bound.borrow();
+        bits.get((id >> 6) as usize)
+            .is_some_and(|w| w & (1u64 << (id & 63)) != 0)
+    }
+
     fn new() -> Self {
         SharedState {
             symbols: SharedCell::new(SymbolTable::new()),
@@ -496,6 +533,7 @@ impl SharedState {
             ),
             jit: SharedCell::new(crate::jit::Jit::new()),
             reader_depth_limit: Cell::new(crate::reader::DEFAULT_READER_DEPTH),
+            locally_bound: SharedCell::new(Vec::new()),
             module_sources: SharedCell::new(HashMap::new()),
             module_search_paths: SharedCell::new(Vec::new()),
             net_policy: SharedCell::new(None),
@@ -607,6 +645,7 @@ impl Environment {
         slots: SlotVec,
     ) -> Shared<Environment> {
         debug_assert_eq!(routing.len(), slots.len());
+        parent.shared.mark_local_all(&routing);
         Shared::new(Environment {
             parent: Some(parent.clone()),
             bindings: SharedCell::new(BindingMap::default()),
@@ -627,6 +666,7 @@ impl Environment {
         routing: Shared<Vec<u32>>,
     ) -> Shared<Environment> {
         let n = routing.len();
+        parent.shared.mark_local_all(&routing);
         Shared::new(Environment {
             parent: Some(parent.clone()),
             bindings: SharedCell::new(BindingMap::default()),
@@ -2217,6 +2257,7 @@ impl Environment {
             *slot = val;
             return;
         }
+        self.shared.mark_local(id);
         self.bindings.borrow_mut().insert(id, val);
     }
 
@@ -2236,6 +2277,14 @@ impl Environment {
             return true;
         }
         false
+    }
+
+    /// Overwrite slot `pos` of this slot frame (the compiled `FOR` counter).
+    #[inline]
+    pub(crate) fn set_slot(&self, pos: usize, val: LispVal) {
+        if let Some(slot) = self.slots.borrow_mut().get_mut(pos) {
+            *slot = val;
+        }
     }
 
     /// Direct lexical-address read for `Code::LocalGet` (issue #200 M3):
@@ -2305,6 +2354,14 @@ impl Environment {
                 None => s.id,
             }
         };
+        // Fast path: no frame of this world has ever bound this id, so the
+        // walk below would reach the root without a hit. Every frame of a
+        // chain shares the chain's `SharedState` (each child constructor
+        // clones its parent's; `fork_world` copies a chain under one memoized
+        // state), so the bit speaks for the whole chain.
+        if canonical && !self.shared.maybe_local(id) {
+            return s.value.clone();
+        }
         let mut frame = self;
         loop {
             if frame.is_root() {
@@ -2356,8 +2413,12 @@ impl Environment {
         if self.is_root() {
             self.global_set(&name, val);
         } else {
+            // Through `set_id`, so a name this frame routes to a slot (a
+            // compiled LET / FOR / parameter frame) is written in its slot,
+            // where the compiled `LocalGet` reads it; a direct map insert
+            // would leave a second binding the slot read never sees.
             let id = self.shared.symbols.borrow_mut().intern(&name).borrow().id;
-            self.bindings.borrow_mut().insert(id, val);
+            self.set_id(id, val);
         }
     }
 
@@ -2661,6 +2722,12 @@ impl Environment {
     /// #308: consulted by the `record-ref`/`record-with` primitives).
     pub fn jit_struct_field_names(&self, name: &str) -> Option<Vec<String>> {
         self.shared.jit.borrow().struct_field_names(name)
+    }
+
+    /// Index of `field` in record/struct type `name` (see
+    /// [`crate::jit::Jit::struct_field_index`]).
+    pub(crate) fn jit_struct_field_index(&self, name: &str, field: &str) -> Option<Option<usize>> {
+        self.shared.jit.borrow().struct_field_index(name, field)
     }
 
     /// The rendered declared scheme for `name`, if any.
@@ -3646,6 +3713,9 @@ mod worldfork {
                 reader_features: SharedCell::new(old.reader_features.borrow().clone()),
                 jit: SharedCell::new(jit),
                 reader_depth_limit: Cell::new(old.reader_depth_limit.get()),
+                // The copy preserves every symbol id, so the bitset carries
+                // over as-is.
+                locally_bound: SharedCell::new(old.locally_bound.borrow().clone()),
                 module_sources: SharedCell::new(old.module_sources.borrow().clone()),
                 module_search_paths: SharedCell::new(old.module_search_paths.borrow().clone()),
                 net_policy: SharedCell::new(old.net_policy.borrow().clone()),
