@@ -1,0 +1,403 @@
+//! Interpreter invariants (epic #427): the observable behaviour that every
+//! interpreter speed change must preserve, checked before and after each one.
+//!
+//! Three kinds of check:
+//!
+//! 1. **Differential.** Each expression runs three ways in fresh worlds: at
+//!    toplevel (the tree-walker, `eval_step`), inside a lambda body (the
+//!    closure IR, `exec_step`), and inside a five-parameter lambda whose
+//!    arguments are spilled through a slot frame. Value or error message,
+//!    plus a side-effect log, must agree exactly.
+//! 2. **Pinned counts.** Kernel step counts (one fuel step per trampoline
+//!    iteration and per leaf read), the exact fuel budget at which a
+//!    computation first completes, recursion-limit depth and backtrace
+//!    frames, taken from 0.5.0 at b7c5294. A speed change that alters one
+//!    of these changes observable behaviour and needs an explicit decision.
+//! 3. **Value layout.** Every scalar variant whose payload is narrower than
+//!    a word (`Char`, `Float32`, `Builtin`), plus `-0.0` and NaN, survives
+//!    every container and binding path unchanged (#739 moved where those
+//!    payloads live).
+
+use lamedh::environment::Environment;
+use lamedh::{Shared, eval_all, eval_str, printer, with_large_stack};
+
+fn env() -> Shared<Environment> {
+    Environment::with_stdlib()
+}
+
+const SETUP: &str = r#"
+(setq lg nil)
+(defun note (x) (setq lg (cons x lg)) x)
+(defun tc (n acc) (if (= n 0) acc (tc (- n 1) (+ acc 1))))
+(defun ev? (n) (if (= n 0) t (od? (- n 1))))
+(defun od? (n) (if (= n 0) nil (ev? (- n 1))))
+(defun sumsq (n) (let ((s 0) (i 0)) (while (< i n) (setq s (+ s (* i i))) (setq i (+ i 1))) s))
+(defun sd (x y z) (- (sqrt (+ (* x x) (* y y) (* z z))) 1.0))
+(defun kern (n) (let ((acc 0.0) (i 0)) (while (< i n) (setq acc (+ acc (sd (* 0.001 i) 0.5 0.25))) (setq i (+ i 1))) acc))
+(defun fact (n) (if (< n 2) 1 (* n (fact (- n 1)))))
+(defun rev5 (a b c d e) (list e d c b a))
+(defun mk-counter () (let ((n 0)) (lambda () (setq n (+ n 1)))))
+(defvar *dyn* 'top)
+(defun see-dyn () *dyn*)
+"#;
+
+/// Run `expr` in a fresh world after SETUP; the printed value or error,
+/// then the printed side-effect log.
+fn run(expr: &str) -> String {
+    let e = env();
+    eval_all(SETUP, &e).unwrap_or_else(|err| panic!("setup failed: {err}"));
+    let r = match eval_str(expr, &e) {
+        Ok(v) => printer::print(&v),
+        Err(err) => format!("ERROR: {err}"),
+    };
+    let log = printer::print(&eval_str("lg", &e).unwrap());
+    format!("{r} / log {log}")
+}
+
+/// The tree-walked, compiled, and compiled-with-spilled-frame evaluations
+/// of `expr` agree; returns the common result.
+fn same(expr: &str) -> String {
+    let walked = run(expr);
+    let compiled = run(&format!("(funcall (lambda () {expr}))"));
+    let spilled = run(&format!(
+        "(funcall (lambda (p1 p2 p3 p4 p5) {expr}) 1 'a' 1.5f0 car -0.0)"
+    ));
+    assert_eq!(
+        walked, compiled,
+        "tree-walker vs compiled differ for {expr}"
+    );
+    assert_eq!(
+        walked, spilled,
+        "tree-walker vs spilled frame differ for {expr}"
+    );
+    walked
+}
+
+#[test]
+fn arithmetic_edges_agree_across_paths() {
+    with_large_stack(|| {
+        let cases: &[(&str, &str)] = &[
+            ("(+ 1 2)", "3"),
+            ("(+)", "0"),
+            ("(*)", "1"),
+            ("(- 5)", "-5"),
+            ("(- 1 2 3)", "-4"),
+            ("(* 2 3 4)", "24"),
+            ("(+ 1.5 2)", "3.5"),
+            ("(+ 2 1.5)", "3.5"),
+            ("(+ 1.0f0 2)", "3.0f0"),
+            ("(+ 1.0f0 2.0)", "3.0"),
+            ("(* 1.5f0 1.5f0)", "2.25f0"),
+            ("(- 0.0)", "-0.0"),
+            ("(+ -0.0 0.0)", "0.0"),
+            ("(+ -0.0 -0.0)", "-0.0"),
+            ("(- -0.0 0.0)", "-0.0"),
+            ("(* -1 0.0)", "-0.0"),
+            ("(* 0.1 3)", "0.30000000000000004"),
+            ("(+ 0.1 0.2)", "0.30000000000000004"),
+            ("(/ 1.0 0.0)", "inf"),
+            ("(/ -1.0 0.0)", "-inf"),
+            ("(/ 0.0 0.0)", "NaN"),
+            ("(/ 7 2)", "3"),
+            ("(/ -7 2)", "-3"),
+            ("(< 1 2)", "T"),
+            ("(< 2 1)", "()"),
+            ("(< 1 2 3)", "T"),
+            ("(< 1 3 2)", "()"),
+            ("(> 3 2 1)", "T"),
+            ("(< 1.0 2)", "T"),
+            ("(< 1 1.5)", "T"),
+            ("(< 2.0 2)", "()"),
+            ("(< (/ 0.0 0.0) 1.0)", "()"),
+            ("(> (/ 0.0 0.0) 1.0)", "()"),
+            ("(< 9007199254740992 9007199254740993.0)", "()"),
+            ("(< 9007199254740993 9007199254740992.0)", "()"),
+            ("(> 9007199254740993 9007199254740992.0)", "T"),
+            ("(= 1 1.0)", "T"),
+            ("(+ 'a' 1)", "98"),
+            ("(< 'a' 'b')", "T"),
+            ("(sqrt 2)", "1.4142135623730951"),
+            ("(remainder -7 2)", "-1"),
+            ("(float 3)", "3.0"),
+            ("(* 4611686018427387903 2)", "9223372036854775806"),
+            ("(- 9223372036854775807 -0)", "9223372036854775807"),
+        ];
+        for (expr, want) in cases {
+            assert_eq!(same(expr), format!("{want} / log ()"), "{expr}");
+        }
+    });
+}
+
+#[test]
+fn fixnum_overflow_wraps_and_sets_the_flag_on_every_path() {
+    with_large_stack(|| {
+        for op in [
+            "(+ 9223372036854775807 1)",
+            "(- -9223372036854775808 1)",
+            "(* 4611686018427387904 2)",
+            "(- -9223372036854775808)",
+            "(+ 1 9223372036854775807)",
+            "(- 0 -9223372036854775808)",
+        ] {
+            let got = same(&format!(
+                "(progn (clear-flag 'overflow) (list {op} (flag-set-p 'overflow)))"
+            ));
+            assert!(got.ends_with(" T) / log ()"), "{op} -> {got}");
+        }
+        assert_eq!(
+            same(
+                "(progn (clear-flag 'overflow) (list (+ 9223372036854775807 1) (flag-set-p 'overflow)))"
+            ),
+            "(-9223372036854775808 T) / log ()"
+        );
+        assert_eq!(
+            same(
+                "(progn (clear-flag 'overflow) (list (+ 9223372036854775806 1) (flag-set-p 'overflow)))"
+            ),
+            "(9223372036854775807 ()) / log ()"
+        );
+    });
+}
+
+#[test]
+fn error_messages_agree_across_paths() {
+    with_large_stack(|| {
+        for expr in [
+            "(+ 1 \"x\")",
+            "(+ 1.0 \"x\")",
+            "(< 1 'a)",
+            "(< 1.0 'a)",
+            "(* nil 2)",
+            "(/ 7 0)",
+            "(car 5)",
+            "((lambda (a) a))",
+            "((lambda (a) a) 1 2)",
+            "(rev5 1 2 3 4)",
+            "(funcall 5 1)",
+            "(progn (note 1) (car 5) (note 2))",
+            "(+ (note 1) (car 5) (note 2))",
+        ] {
+            let got = same(expr);
+            assert!(got.starts_with("ERROR: "), "{expr} should fail: {got}");
+        }
+    });
+}
+
+/// Known pre-existing difference, pinned so it cannot drift further: an
+/// unbound name reads "Unbound variable" on the tree-walker and "unbound
+/// variable" in compiled code. Same text otherwise.
+#[test]
+fn unbound_name_errors_differ_only_in_case() {
+    with_large_stack(|| {
+        for expr in ["(undefined-fn-xyz 1)", "unbound-var-xyz"] {
+            let walked = run(expr);
+            let compiled = run(&format!("(funcall (lambda () {expr}))"));
+            assert!(walked.starts_with("ERROR: "), "{walked}");
+            assert!(
+                walked.eq_ignore_ascii_case(&compiled),
+                "{walked} vs {compiled}"
+            );
+        }
+    });
+}
+
+#[test]
+fn evaluation_order_and_side_effects_agree() {
+    with_large_stack(|| {
+        assert_eq!(same("(+ (note 1) (note 2) (note 3))"), "6 / log (3 2 1)");
+        assert_eq!(same("(list (note 'a) (note 'b))"), "(A B) / log (B A)");
+        assert_eq!(same("(< (note 1) (note 0) (note 5))"), "() / log (5 0 1)");
+        assert_eq!(same("(if (note nil) (note 1) (note 2))"), "2 / log (2 ())");
+    });
+}
+
+#[test]
+fn shadowing_builtins_and_globals_agree() {
+    with_large_stack(|| {
+        assert_eq!(same("(let ((car cdr)) (car '(1 2 3)))"), "(2 3) / log ()");
+        assert_eq!(same("((lambda (+) (+ 2 3)) *)"), "6 / log ()");
+        assert_eq!(
+            same("(let ((lt <)) (list (lt 1 2) (lt 2 1)))"),
+            "(T ()) / log ()"
+        );
+        assert_eq!(same("(let ((x 1)) (let ((x 2)) x))"), "2 / log ()");
+        assert_eq!(
+            same("(let ((x 1)) (let ((y x) (x 3)) (list x y)))"),
+            "(3 1) / log ()"
+        );
+        assert_eq!(same("(let ((*dyn* 'inner)) (see-dyn))"), "INNER / log ()");
+        assert_eq!(
+            same("(progn (let ((*dyn* 'inner)) nil) (see-dyn))"),
+            "TOP / log ()"
+        );
+        // A global function redefined at runtime is seen by an already
+        // compiled call site.
+        assert_eq!(
+            same(
+                "(progn (defun g1 (x) (+ x 1)) (defun call-g1 () (g1 1)) (call-g1) (defun g1 (x) (* x 10)) (call-g1))"
+            ),
+            "10 / log ()"
+        );
+        // A global value rebound to a builtin and back.
+        assert_eq!(
+            same(
+                "(progn (setq myop +) (defun use-op () (myop 2 3)) (list (use-op) (progn (setq myop *) (use-op))))"
+            ),
+            "(5 6) / log ()"
+        );
+    });
+}
+
+#[test]
+fn closures_tail_calls_and_recursion_agree() {
+    with_large_stack(|| {
+        assert_eq!(
+            same("(let ((c (mk-counter))) (funcall c) (funcall c) (funcall c))"),
+            "3 / log ()"
+        );
+        assert_eq!(same("(tc 100000 0)"), "100000 / log ()");
+        assert_eq!(same("(list (ev? 10001) (od? 10001))"), "(() T) / log ()");
+        assert_eq!(same("(fact 20)"), "2432902008176640000 / log ()");
+        assert_eq!(same("(sumsq 100)"), "328350 / log ()");
+        assert_eq!(same("(kern 100)"), same("(kern 100)"));
+        assert_eq!(
+            same("(rev5 1 'a' 1.5f0 car -0.0)"),
+            "(-0.0 <builtin> 1.5f0 'a' 1) / log ()"
+        );
+        assert_eq!(same("(apply + '(1 2 3))"), "6 / log ()");
+        assert_eq!(
+            same("(mapcar (lambda (f) (funcall f 6 3)) (list + - * < /))"),
+            "(9 3 18 () 2) / log ()"
+        );
+        assert_eq!(same("(catch 'k (+ 1 (throw 'k 1.5f0)))"), "1.5f0 / log ()");
+    });
+}
+
+#[test]
+fn cons_sharing_and_identity_agree() {
+    with_large_stack(|| {
+        assert_eq!(
+            same("(let* ((a (list 1 2)) (b (cons 0 a))) (list (eq (cdr b) a) (rplaca a 9) a b))"),
+            "(T (9 2) (1 2) (0 1 2)) / log ()"
+        );
+        assert_eq!(
+            same("(let ((x (list 1 2))) (eq x (car (list x))))"),
+            "T / log ()"
+        );
+        assert_eq!(
+            same("(let ((x (list 1.5f0 'a'))) (equal x (list 1.5f0 'a')))"),
+            "T / log ()"
+        );
+    });
+}
+
+/// Narrow-payload scalars survive every container and binding path.
+#[test]
+fn narrow_payload_values_round_trip_everywhere() {
+    with_large_stack(|| {
+        for v in [
+            "'a'",
+            "1.5f0",
+            "-2.25f0",
+            "car",
+            "-0.0",
+            "(/ 0.0 0.0)",
+            "nil",
+            "t",
+            "0",
+            "-1",
+        ] {
+            let direct = same(v);
+            let paths = [
+                format!("(car (list {v}))"),
+                format!("(cdr (cons 1 {v}))"),
+                format!("(let ((x {v})) x)"),
+                format!("(let* ((x {v}) (y x)) y)"),
+                format!("(funcall (lambda (x) x) {v})"),
+                format!("(nth 4 (rev5 {v} 2 3 4 5))"),
+                format!("(car (rev5 1 2 3 4 {v}))"),
+                format!("(let ((h (make-hash-table))) (sethash h 'k {v}) (gethash h 'k))"),
+                format!("(let ((a (make-array 3))) (aset a 1 {v}) (aref a 1))"),
+                format!("(progn (setq gv {v}) gv)"),
+                format!("(let ((*dyn* {v})) (see-dyn))"),
+                format!("(catch 'k (throw 'k {v}))"),
+                format!("(funcall (let ((x {v})) (lambda () x)))"),
+                format!("(apply (lambda (x) x) (list {v}))"),
+            ];
+            for p in &paths {
+                assert_eq!(same(p), direct, "{p}");
+            }
+        }
+    });
+}
+
+fn pin(expr: &str) -> String {
+    let e = env();
+    eval_all(SETUP, &e).unwrap();
+    printer::print(&eval_str(expr, &e).unwrap())
+}
+
+/// The smallest fuel budget under which `call` completes.
+fn min_fuel(call: &str) -> u64 {
+    let e = env();
+    eval_all(SETUP, &e).unwrap();
+    let ok = |k: u64| eval_str(&format!("(with-fuel {k} {call})"), &e).is_ok();
+    let (mut lo, mut hi) = (0u64, 1u64);
+    while !ok(hi) {
+        lo = hi;
+        hi *= 2;
+    }
+    while lo + 1 < hi {
+        let mid = (lo + hi) / 2;
+        if ok(mid) { hi = mid } else { lo = mid }
+    }
+    hi
+}
+
+#[test]
+fn kernel_step_counts_are_pinned() {
+    with_large_stack(|| {
+        assert_eq!(pin("(step-count (sumsq 10))"), "(190 . 285)");
+        assert_eq!(pin("(step-count (kern 3))"), "(140 . -1.3229445447513668)");
+        assert_eq!(pin("(step-count (tc 20 0))"), "(317 . 20)");
+        assert_eq!(pin("(step-count (fact 10))"), "(142 . 3628800)");
+        assert_eq!(
+            pin("(step-count (rev5 1 'a' 1.5f0 car -0.0))"),
+            "(21 -0.0 <builtin> 1.5f0 'a' 1)"
+        );
+        assert_eq!(
+            pin("(step-count (let ((c (mk-counter))) (funcall c) (funcall c)))"),
+            "(30 . 2)"
+        );
+        assert_eq!(pin("(step-count (+ 1 (* 2 3) (- 4 5)))"), "(18 . 6)");
+    });
+}
+
+#[test]
+fn fuel_budgets_are_pinned() {
+    with_large_stack(|| {
+        assert_eq!(min_fuel("(sumsq 10)"), 183);
+        assert_eq!(min_fuel("(kern 3)"), 133);
+        assert_eq!(min_fuel("(fact 10)"), 135);
+    });
+}
+
+#[test]
+fn depth_limit_and_backtrace_through_builtins_are_pinned() {
+    with_large_stack(|| {
+        let e = env();
+        eval_all(SETUP, &e).unwrap();
+        eval_all(
+            "(defun dn (n) (+ 1 (dn (+ n 1)))) (defun f4 (n) (if (= n 0) 'z (list (+ 0 1) (f4 (- n 1))))) (defun probe (n) (if (errorset (list 'f4 n)) (probe (+ n 1)) n))",
+            &e,
+        )
+        .unwrap();
+        let p = |s: &str| printer::print(&eval_str(s, &e).unwrap());
+        assert_eq!(p("(progn (set-eval-depth-limit! 300) (probe 1))"), "296");
+        assert_eq!(p("(errorset '(dn 0))"), "()");
+        assert_eq!(p("(errorset '(+ 1 (sd 1.0 2.0 'x)))"), "()");
+        assert_eq!(p("(last-backtrace)"), "(SD)");
+        assert_eq!(p("(errorset '(f4 400000))"), "()");
+        assert_eq!(p("(length (last-backtrace))"), "64");
+    });
+}
