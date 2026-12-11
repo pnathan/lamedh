@@ -94,6 +94,21 @@ fn program_groups() -> Vec<(String, Vec<String>)> {
         if f.contains("/benchmarks/tri-impl/kernels/") {
             continue;
         }
+        // reference-c-fortran kernels run with the shared driver loaded
+        // first (`lamedh -i lisp/bench.lisp lisp/<tier>/<kernel>.lisp`), so
+        // each is checked together with it; the driver alone is its own group.
+        // Its build/ directory holds generated, git-ignored copies.
+        if f.contains("/benchmarks/reference-c-fortran/build/") {
+            continue;
+        }
+        let reference = "/benchmarks/reference-c-fortran/lisp/";
+        if let Some(at) = f.find(reference)
+            && (f.contains("/lisp/typed/") || f.contains("/lisp/untyped/"))
+        {
+            let driver = format!("{}{reference}bench.lisp", &f[..at]);
+            groups.push((f.clone(), vec![driver, f]));
+            continue;
+        }
         groups.push((f.clone(), vec![f]));
     }
 

@@ -693,7 +693,12 @@ fn args_to_ovals(args: &[Value]) -> Vec<OVal> {
             // ever does, keeping this mapping total.
             Value::Char(b) => OVal::I(*b as i64),
             // The generator emits only scalar argument types.
-            Value::Array(_) | Value::Struct(_) | Value::TypedArray(_) | Value::Boxed(_) => {
+            Value::Array(_)
+            | Value::Struct(_)
+            | Value::TypedArray(_)
+            | Value::Boxed(_)
+            | Value::List { .. }
+            | Value::Pair(_, _) => {
                 unreachable!("generator emits only scalar arguments")
             }
         })

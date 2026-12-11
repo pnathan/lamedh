@@ -1,5 +1,140 @@
 # v0.5.0 — unreleased
 
+## Performance: cheaper native-to-native typed calls (#427)
+
+- Every non-tail call between native typed editions used to make two host
+  calls for the recursion-depth guard (`jit_enter_call`/`jit_exit_call`),
+  test for a pending error and a parked tail call separately, and merge
+  its result through stack memory. The guard is now one inline compare
+  against a call gate (the depth cap, or 0 once an error is pending; the
+  host hook runs only for a refusal candidate), the parked-call and abort
+  tests share one branch, and results merge in registers, with the slow
+  paths laid out as cold code.
+- Integer `local ± literal` skips its overflow check inside an `if` arm
+  whose test bounds that local against a literal tightly enough (the
+  `(- n 1)` of `(if (< n 2) n ...)`), as long as the arm never reassigns
+  the local. The OVERFLOW flag is unchanged everywhere it can be set.
+- Results, error messages and the recursion cap are unchanged. Typed
+  `fib(27)` runs 49.5M -> 29.0M instructions (1.6x faster wall clock),
+  `ack(3,8)` 142M -> 103M (1.7x).
+
+## Performance: typed loops with neighbor accesses and recurrences (#427)
+
+- A counted `while` loop's fast copy now also hoists the bounds checks of
+  `(fetch a (- i c))`, `(fetch a (+ i c))` and the matching stores, for a
+  literal `c` (up to 65536), with entry guards `i0 - c >= 0` and
+  `n + c <= (length a)`. Inside the fast copy the counter's own
+  `i ± literal` needs no overflow check.
+- A first-order recurrence (the loop stores `a[i]` once, unconditionally,
+  reads `a[i - 1]`, and otherwise only computes: no other store, call or
+  allocation) keeps `a[i - 1]` in a register: each iteration takes the
+  value the previous one stored instead of reloading it through memory.
+  Arrays alias exactly or not at all, so no other write can change that
+  element in between. Results, the OVERFLOW flag and index errors are
+  unchanged; when the guard fails the original checked loop runs.
+- Reference prefix-sum kernel (`benchmarks/reference-c-fortran`):
+  12.2 -> 6.6 ms (1.84x).
+
+## Performance: plain `defun` array kernels compile at their first call (#427)
+
+- A `defun` whose inferred type is polymorphic only in array element types
+  (some parameter is `(array a)`, everything else a variable or a
+  compileable type) used to stay interpreted: nothing in the body fixes
+  `a`, so no single native edition exists. Such a function now compiles at
+  its first call, for that call's typed-array element types, and then
+  behaves as any auto-typed `defun`: calls with other element types, boxed
+  arrays or lists run the original closure, with identical results. A first
+  call without typed arrays (or a failed compile) restores the plain
+  function, so the attempt happens once. Under a fuel fence the call is
+  interpreted and the decision waits for an unfenced call. A redefinition
+  before the first call is never overwritten.
+- Purely scalar-polymorphic functions (`(-> (a) a)`) and list functions are
+  not affected. In the stdlib this applies to `subarray`, `elt`,
+  `array-fill` and the `lht-` hash-table internals.
+- `see-type` and `explain-compile` report the checked scheme before the
+  first call and the compiled signature after it; `compiled-p` is `()`
+  until the first call.
+- Measured (cloud VM, median of 5 interleaved runs): a plain-`defun` saxpy
+  over 65,536 elements x 100 passes, 3.94 s -> 2.30 ms (`float64`) and
+  4.37 s -> 1.18 ms (`float32`). Startup, `fib`, `dot`, `sieve` and the
+  hash-table benchmark are unchanged in instruction counts (within 1.2%).
+
+## Performance: wider SIMD trips for elementwise float loops (#705)
+
+- Cranelift 0.134's x64 backend lowers only 128-bit vectors, so the #705
+  lane loop now does four vectors per trip (8 `float64` or 16 `float32`
+  elements), then one vector per trip, then the scalar tail. Results stay
+  bit-identical to the scalar loop and the interpreter, aliased arguments
+  included.
+- Measured: a `float64` saxpy pass 4.4 -> 2.2 instructions per element
+  (cachegrind); wall clock (65,536 elements x 100 passes, median of 5
+  interleaved runs) 4.07 -> 2.14 ms for `float64` and 1.19 -> 1.02 ms for
+  `float32`.
+
+## Typed accumulator loops run in closed form (#730)
+
+A typed self-tail-recursive accumulator loop — counter stepped by ±1,
+accumulator updated by `(+ acc E)`/`(- acc E)` with `E` a polynomial of
+degree ≤ 3 over the counter, literals and unchanged parameters, exit test
+comparing the counter with a literal or an unchanged parameter — now returns
+the sum from Faulhaber's formulas instead of iterating. `tailsum` over 10^7
+went from 10.3 ms to ~50 ns per call (native caller or membrane).
+
+Semantics do not move: the fast path answers only when it proves, in checked
+`i128`, that the loop would finish without a single wrap (counter in range,
+no node of `E` overflowing at any visited value, no partial sum leaving
+`int64`); otherwise the loop runs as before, so the wrapped result and the
+sticky `OVERFLOW` flag are unchanged. Calls under an armed fuel budget
+(`with-fuel`) still run the metered loop and exhaust fuel exactly as before.
+Embedders can switch it off per thread with
+`lamedh::jit::set_closed_form_enabled(false)` (doc-hidden, for differential
+testing).
+
+## Typed cons lists in `defun-typed` (PR #731)
+
+- `defun-typed` signatures and bodies accept `(list T)` for `T` in `int64`,
+  `float64`, `float32`, `char`, and `(pair A B)` whose halves are such
+  scalars or lists. `cons`, `car`/`first`, `cdr`/`rest`, `null`/`endp`,
+  `consp` and `nil`/`'()` compile to native code: a cell is a 2-word arena
+  buffer, `nil` is word 0, `cdr` of `nil` is `nil`.
+- `car` of a list compiles only where the list is proven non-empty: inside
+  the else branch of `(if (null x) ...)` (or the then branch of
+  `(if (consp x) ...)` / `(if (not (null x)) ...)`) on a local the branch
+  never reassigns. Anywhere else the definition is rejected with
+  "`car` of a list not proven non-empty", because the interpreter's
+  `(car nil)` is `NIL`, which an element type cannot hold.
+- Membrane: a list argument is copied in and must hold exactly the element
+  type (no `1` -> `1.0` coercion) and be proper; otherwise the call raises
+  the usual typed-argument error. On return, any suffix that still points
+  into an argument's cells is handed back as the caller's own cells, so
+  `eq` identity is exactly what the interpreter gives (cells are
+  immutable). A `pair` may be a result but not a parameter (copying a pair
+  in would lose its identity). Lists of more than 8,388,608 elements are
+  refused at the membrane.
+- Plain `defun`, `defun*` and `jit-optimize` never compile list code, and
+  refuse natively calling a function whose signature mentions a list, so no
+  existing definition changes tier.
+- 2-field cells (typed cons cells, pairs and 2-field structs) are bump
+  allocated from chunks in the call arena (inline in native code) instead
+  of one heap allocation each.
+- A native `while` loop frees every arena buffer its iteration rooted at the
+  back edge when nothing live there can point into them: every variable
+  bound outside the loop is used only as an operand of arithmetic,
+  comparison or conversion, or assigned such a value (#212's self-tail-call
+  edge, generalized). Freed cell chunks are kept for reuse within the call,
+  so such a loop runs in one iteration's memory without faulting in fresh
+  pages. Elsewhere, memory is released when the top-level typed call
+  returns, as for typed arrays.
+- Measured (release CLI, this cloud box): the typed editions of
+  `benchmarks/tri-impl` `lists` (3 x build+reverse of 10^6) and `msort`
+  (10^5) run at ~18 instructions per cell (cachegrind; interpreter ~5,700).
+  `lists` 2.6 s -> ~20 ms (C bump arena 7.1 ms, Rust `Rc` 166 ms); `msort`
+  3.4 s -> ~32 ms (C 17.9 ms, Rust `Rc` 316 ms).
+- Embedding API: `jit::Value::List { items, origin, tail }` and
+  `jit::Value::Pair`; `jit::is_compileable` is true for the list/pair types
+  above. **Breaking** for Rust embedders that match `jit::Value`
+  exhaustively.
+
 ## Faster CLI launch and smaller shipped binary (#734)
 
 - The `lamedh` binary uses mimalloc as its global allocator (new default

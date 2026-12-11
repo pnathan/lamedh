@@ -91,6 +91,11 @@ pub struct TypedFn {
     /// from; `None` whenever `native` is.
     #[cfg(feature = "jit")]
     pub(super) native_facts: RefCell<Option<super::sealed::NativeFacts>>,
+    /// A recognized closed-form accumulator loop (0.5.1), set by
+    /// `compile_now` from the body its editions are built from and cleared
+    /// by `deoptimize`. Every unmetered entry tries it first and runs the
+    /// loop only when it declines (see `closed.rs`).
+    pub(super) closed: RefCell<Option<std::sync::Arc<super::closed::ClosedSpec>>>,
     pub(super) generation: Cell<u64>,
 }
 
@@ -136,6 +141,7 @@ impl TypedFn {
             entry: Box::new(Cell::new(0)),
             #[cfg(feature = "jit")]
             native_facts: RefCell::new(None),
+            closed: RefCell::new(None),
             generation: Cell::new(0),
         }
     }
@@ -330,6 +336,15 @@ impl TypedFn {
         // per-iteration arena buffers. Only worth the bookkeeping when the
         // body actually calls itself.
         let reclaim = self.reclaim_sig() && has_self_tail_call(&core, self.id);
+        let param_tys: Vec<Ty> = self
+            .params
+            .borrow()
+            .iter()
+            .map(|(_, t)| t.clone())
+            .collect();
+        let closed = super::closed::recognize(&core, self.id, &param_tys, &self.ret.borrow())
+            .map(std::sync::Arc::new);
+        *self.closed.borrow_mut() = closed.clone();
         *self.compiled.borrow_mut() = Some(compile_with_tco(&core, self.id, reclaim));
         // With the `jit` feature, also build a native edition. If Cranelift
         // codegen fails for any reason, fall back to the closure edition
@@ -358,6 +373,7 @@ impl TypedFn {
                 &leaf_callees,
                 &quiet_callees,
                 reclaim,
+                closed,
             ) {
                 Ok(ed) => {
                     self.entry.set(ed.entry_addr());
@@ -428,6 +444,7 @@ impl TypedFn {
 
     pub(super) fn deoptimize(&self) {
         *self.compiled.borrow_mut() = None;
+        *self.closed.borrow_mut() = None;
         self.leaf.set(false);
         self.quiet.set(false);
         #[cfg(feature = "jit")]
@@ -560,6 +577,15 @@ impl TypedFn {
                 args.len()
             ));
             return ctx.alloc_buffer(0) as u64;
+        }
+        // 0.5.1: a recognized accumulator loop answers in closed form when
+        // it can prove the loop never wraps (a native edition does this in
+        // its own prologue). Metered calls run the loop and charge fuel.
+        if !ctx.metered
+            && let Some(spec) = self.closed.borrow().as_ref()
+            && let Some(w) = spec.eval(args)
+        {
+            return w;
         }
         let mut env = vec![0u64; self.slots.get()];
         env[..args.len()].copy_from_slice(args);
@@ -713,6 +739,7 @@ impl Jit {
                     entry: Box::new(Cell::new(0)),
                     #[cfg(feature = "jit")]
                     native_facts: RefCell::new(None),
+                    closed: RefCell::new(f.closed.borrow().clone()),
                     generation: Cell::new(f.generation.get()),
                 })
             })
@@ -1513,6 +1540,8 @@ impl Jit {
                 assumptions: RefCell::new(HashMap::default()),
                 avoid_gen: RefCell::new(Vec::new()),
                 track: None,
+                lists: true,
+                nonempty: RefCell::new(Vec::new()),
             };
             let (core, body_ty) = cx.elab_body(&items[3..], &mut scope, &mut max_slots)?;
             // The declared return type is a principal-type pin: the body's
@@ -1734,6 +1763,8 @@ impl Jit {
                 assumptions: RefCell::new(HashMap::default()),
                 avoid_gen: RefCell::new(Vec::new()),
                 track: None,
+                lists: false,
+                nonempty: RefCell::new(Vec::new()),
             };
             let (core, body_ty) = cx.elab_body(body, &mut scope, &mut max_slots)?;
             cx.unify(&body_ty, &ret_var)
@@ -1815,6 +1846,8 @@ impl Jit {
                 assumptions: RefCell::new(HashMap::default()),
                 avoid_gen: RefCell::new(Vec::new()),
                 track: None,
+                lists: false,
+                nonempty: RefCell::new(Vec::new()),
             };
             let (_core, body_ty) = cx.elab_body(body, &mut scope, &mut max_slots)?;
             cx.unify(&body_ty, &ret_var)
@@ -1913,6 +1946,8 @@ impl Jit {
                 assumptions: RefCell::new(HashMap::default()),
                 avoid_gen: RefCell::new(Vec::new()),
                 track: None,
+                lists: false,
+                nonempty: RefCell::new(Vec::new()),
             };
             let (core, body_ty) = cx.elab_body(body, &mut scope, &mut max_slots)?;
             cx.unify(&body_ty, &ret_var)
@@ -2034,6 +2069,8 @@ impl Jit {
                         new_id,
                     )
                 }),
+                lists: false,
+                nonempty: RefCell::new(Vec::new()),
             };
             let (_core, body_ty) = cx.elab_body(body, &mut scope, &mut max_slots)?;
             // A gradual `any` body is an `any` return (#505): `unify(any, ret)`
@@ -2089,6 +2126,8 @@ impl Jit {
                     .is_ok()
                 {
                     Analysis::Native(rendered)
+                } else if array_specializable(&scheme) {
+                    Analysis::Specializable(rendered)
                 } else {
                     Analysis::Checked(rendered)
                 }
@@ -2127,6 +2166,8 @@ impl Jit {
             assumptions: RefCell::new(HashMap::default()),
             avoid_gen: RefCell::new(Vec::new()),
             track: None,
+            lists: false,
+            nonempty: RefCell::new(Vec::new()),
         };
         let (_, ty) = cx.elab_body(std::slice::from_ref(expr), &mut scope, &mut max_slots)?;
         let resolved = cx.infer.borrow().zonk(&ty);
@@ -2274,8 +2315,16 @@ impl Jit {
             div_by_zero: Cell::new(false),
             depth: Cell::new(0),
             max_depth: typed_call_depth_limit(),
+            call_gate: Cell::new(typed_call_depth_limit()),
             pending_error: RefCell::new(None),
             boxed: RefCell::new(Vec::new()),
+            list_origins: RefCell::new(Vec::new()),
+            cell_top: Cell::new(0),
+            cell_end: Cell::new(0),
+            cell_chunk: Cell::new(0),
+            cell_chunk_cells: Cell::new(0),
+            cell_chunks: RefCell::new(Vec::new()),
+            cell_spare: RefCell::new(Vec::new()),
             metered: crate::evaluator::core::kernel_fuel_remaining().is_some(),
             fuel_out: Cell::new(false),
             aborted: Cell::new(false),
@@ -2635,7 +2684,9 @@ impl Jit {
                         Value::Array(_)
                         | Value::Struct(_)
                         | Value::TypedArray(_)
-                        | Value::Boxed(_) => {
+                        | Value::Boxed(_)
+                        | Value::List { .. }
+                        | Value::Pair(_, _) => {
                             unreachable!("flat scalar array write-back produced a compound element")
                         }
                     })
@@ -3135,11 +3186,43 @@ type MonoPins = (Vec<Ty>, Ty);
 fn mono_pins(scheme: &infer::Scheme) -> Option<MonoPins> {
     match &scheme.ty {
         Ty::Fn(ps, ret)
-            if scheme.vars.is_empty() && ps.iter().all(is_compileable) && is_compileable(ret) =>
+            if scheme.vars.is_empty()
+                && ps.iter().all(|p| is_compileable(p) && !mentions_list(p))
+                && is_compileable(ret)
+                && !mentions_list(ret) =>
         {
             Some((ps.clone(), (**ret).clone()))
         }
         _ => None,
+    }
+}
+
+/// Whether a polymorphic SCHEME can be compiled once a call fixes its
+/// variables ([`Analysis::Specializable`]): some parameter is `(array a)` with
+/// `a` a variable, and every parameter and the result is a variable, a
+/// compileable type, or an array of one of those. Purely scalar polymorphism
+/// (`(-> (a) a)`) and anything over lists, functions or sums is excluded:
+/// those are the generic library functions a first-call specialization would
+/// only pin to one caller's types.
+fn array_specializable(scheme: &infer::Scheme) -> bool {
+    fn shape_ok(t: &Ty) -> bool {
+        match t {
+            Ty::Var(_) => true,
+            Ty::Array(e) => shape_ok(e),
+            other => is_compileable(other),
+        }
+    }
+    if scheme.vars.is_empty() {
+        return false;
+    }
+    match &scheme.ty {
+        Ty::Fn(ps, ret) => {
+            ps.iter()
+                .any(|p| matches!(p, Ty::Array(e) if matches!(**e, Ty::Var(_))))
+                && ps.iter().all(shape_ok)
+                && shape_ok(ret)
+        }
+        _ => false,
     }
 }
 

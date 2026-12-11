@@ -67,6 +67,7 @@ mod sealed;
 #[cfg(feature = "jit")]
 pub use self::sealed::{BulkFault, SealedKernel, bulk_threads};
 
+mod closed;
 mod elaboration;
 mod host;
 mod infer;
@@ -83,8 +84,11 @@ use self::runtime::*;
 use self::types::*;
 
 #[doc(hidden)]
+pub use self::closed::set_closed_form_enabled;
+#[doc(hidden)]
 pub use self::elaboration::{set_scheme_cache_off, set_verify_scheme_cache};
 pub use self::host::{HostFn, HostFnPtr, HostScalar, MAX_HOST_ARITY};
+pub use self::parse::{MAX_TYPED_LIST_CELLS, lisp_list_to_value, value_list_to_lisp};
 pub use self::registry::{Jit, TypedFn};
 pub use self::runtime::{
     DEFAULT_TYPED_CALL_DEPTH_LIMIT, FUEL_EXHAUSTED, TraceStep, core_node_count,
