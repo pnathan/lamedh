@@ -39,6 +39,54 @@
   read 8,969 -> 6,908; closure call 3,630 -> 3,311; self-recursive cons
   build 4,964 -> 4,826 per call.
 
+## Self tail calls reuse their frame (#727)
+
+- A compiled closure that tail-calls a closure with the same frame shape
+  (typically itself) overwrites the current frame's slots instead of
+  allocating a new frame, when nothing else references the frame (no
+  captured closure, no `the-environment` value). A tail-recursive
+  cons-building loop now allocates only its cons cells: 3 -> 2 heap blocks
+  per iteration. Closures and environments captured on earlier iterations
+  keep their own frames.
+
+## Native twins for stdlib list leaves and the stock LENGTH protocol (#724, #725, #726)
+
+- `null`, `consp`, `listp`, `first`/`rest`/`second`, the `c[ad]{2,4}r`
+  family, `equal`, `member`, `reverse`, `reverse-aux`, `remove-if-not` and
+  `foldl-aux` stay DEFUNs in `lib/` (the checker, the ports and `see-type`
+  still read them), but a compiled call whose callee is still the stdlib
+  closure now runs a native twin instead of interpreting the body. `length`
+  called through the stock protocol (only the stdlib's list/string/array
+  instances and fallback installed) runs the kernel `$length` directly.
+- A twin stands for its Lisp definition only while nothing that definition
+  reaches has changed: the callee itself, every global binding its body
+  (transitively) refers to, and for `length` the protocol's instance,
+  fallback and dispatch entries. `(defun car ...)`, `(definstance length
+  ...)`, a `sethash` into `$protocol-fallbacks`, or a local binding of the
+  name all route the call through the Lisp definition again. Twins carry
+  into `fork_world` copies only while they still hold in the prototype.
+  Results and error messages are the Lisp definitions'.
+- `sort` with `<`/`>` (builtin) on a list of integers sorts by key without
+  calling the comparator per pair (#726); other comparators and mixed or
+  float lists take the general path. Result order is unchanged.
+- Behavior notes: `step-count` and `with-fuel` charge a twin call as one
+  call, so code that uses these leaves reports fewer steps (e.g.
+  `(step-count (equal '(1 2 3) '(1 2 3)))` 118 -> 36). A twin that calls back
+  into Lisp (`remove-if-not`, `foldl-aux`) does not re-check its guard
+  between elements, so a predicate that redefines a stdlib list primitive
+  mid-traversal is not observed until the next call.
+- Embedding API: `lamedh::environment::note_global_write()` records a write
+  for the twins' guard; every interpreter write path calls it. An embedder
+  that assigns `Symbol::value` or mutates a hash table's map directly
+  should call it too.
+- Measured (release CLI, cloud VM, consing suite, median of interleaved
+  rounds, against 0.5.0 head): geomean 1.59x faster over 31 workloads;
+  `equal` 764 -> 9.7 ns, `reverse` 591 -> 50 ns, `fold` 599 -> 119 ns,
+  `numstr` 3,188 -> 593 ns, `rb-lookup` 19.4 -> 11.2 µs, `bst-lookup` 15.2 ->
+  10.5 µs, `simplify` 326 -> 257 µs; `cons-build` unchanged. `(length "K123")` costs 1.05x
+  `($length "K123")` per loop iteration in cachegrind instructions (was
+  about 8x).
+
 ## Boot skips type analysis of stdlib functions that cannot go native (#427)
 
 - Every plain `defun` runs the typed tier's definition-time analysis. Loading
