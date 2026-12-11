@@ -143,9 +143,15 @@ fn record_field_access_and_errors() {
     assert!(missing.contains("has no field c"), "{missing}");
     let not_rec = eval_line("(record-ref 3 'c)", &e);
     assert!(not_rec.contains("not a record value"), "{not_rec}");
-    assert_eq!(eval_line("(record-new 'ElPq 4 \"y\")", &e), "#S(ELPQ 4 \"y\")");
+    assert_eq!(
+        eval_line("(record-new 'ElPq 4 \"y\")", &e),
+        "#S(ELPQ 4 \"y\")"
+    );
     let arity = eval_line("(record-new 'ElPq 4)", &e);
-    assert!(arity.contains("ELPQ has 2 field(s), got 1 value(s)"), "{arity}");
+    assert!(
+        arity.contains("ELPQ has 2 field(s), got 1 value(s)"),
+        "{arity}"
+    );
     let unknown = eval_line("(record-new 'ElNope 4)", &e);
     assert!(unknown.contains("unknown record type ELNOPE"), "{unknown}");
 }
