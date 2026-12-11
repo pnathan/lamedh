@@ -7,6 +7,8 @@
 //! OVERFLOW flag agree, at the int64 boundaries where a wrong elision would
 //! lose the flag.
 
+#![cfg(feature = "jit")]
+
 use lamedh::environment::Environment;
 use lamedh::eval_line;
 
