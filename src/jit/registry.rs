@@ -1043,6 +1043,15 @@ impl Jit {
             })
     }
 
+    /// Field count of record/struct type `name` (the `record-new` hot
+    /// path), without materialising the name list.
+    pub fn struct_field_count(&self, name: &str) -> Option<usize> {
+        match self.structs.get(name) {
+            Some(def) => Some(def.fields.len()),
+            None => self.generics.get(name).map(|def| def.fields.len()),
+        }
+    }
+
     /// Index of `field` in record/struct type `name`, without
     /// materialising the name list (the `record-ref` / `record-with` hot
     /// path). `None` when `name` is not a registered type; `Some(None)`

@@ -11,8 +11,9 @@
   and that symbol keeps the full walk, so shadowing is unchanged.
 - Compiled `for` binds its variable in a one-slot frame instead of a hash
   map frame; the body reads it by slot.
-- `record-ref`, `record-with` and the generated `Name-field` accessors no
-  longer copy the record's field-name list on every access.
+- `record-ref`, `record-with`, `record-new` and the generated
+  `make-Name`/`Name-field` functions no longer copy the record's field-name
+  list on every call.
 - Fix: `def` of a `let` variable inside a function body (a compiled
   `let`) now changes that variable, as it already did at top level.
   Before, the `def` made a second binding the compiled read never saw:
@@ -21,7 +22,7 @@
   CLI, startup subtracted): global read in a `for` loop 1,922 -> 1,559;
   array `aref`/`aset` loop 6,105 -> 5,016; hash-table `gethash` loop
   3,963 -> 3,331; record field read 5,062 -> 3,782; record construct and
-  read 8,969 -> 7,638; closure call 3,630 -> 3,311; self-recursive cons
+  read 8,969 -> 6,908; closure call 3,630 -> 3,311; self-recursive cons
   build 4,964 -> 4,826 per call.
 
 ## Typed self-recursion no longer calls the host per iteration to free the arena (#704)

@@ -2724,6 +2724,12 @@ impl Environment {
         self.shared.jit.borrow().struct_field_names(name)
     }
 
+    /// Field count of record/struct type `name` (see
+    /// [`crate::jit::Jit::struct_field_count`]).
+    pub(crate) fn jit_struct_field_count(&self, name: &str) -> Option<usize> {
+        self.shared.jit.borrow().struct_field_count(name)
+    }
+
     /// Index of `field` in record/struct type `name` (see
     /// [`crate::jit::Jit::struct_field_index`]).
     pub(crate) fn jit_struct_field_index(&self, name: &str, field: &str) -> Option<Option<usize>> {

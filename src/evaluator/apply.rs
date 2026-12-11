@@ -2574,13 +2574,13 @@ fn apply_record_type_op(
                 )));
             };
             let name = brand.borrow().name.clone();
-            let field_names = env.jit_struct_field_names(&name).ok_or_else(|| {
+            let n_fields = env.jit_struct_field_count(&name).ok_or_else(|| {
                 LispError::Generic(format!("record-new: unknown record type {name}"))
             })?;
-            if args.len() - 1 != field_names.len() {
+            if args.len() - 1 != n_fields {
                 return Err(LispError::Generic(format!(
                     "record-new: {name} has {} field(s), got {} value(s)",
-                    field_names.len(),
+                    n_fields,
                     args.len() - 1
                 )));
             }
