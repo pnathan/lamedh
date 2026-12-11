@@ -60,6 +60,10 @@ pub(super) struct WhilePlan {
     pub bound: Bound,
     pub step: i64,
     pub arrays: Vec<usize>,
+    /// Accesses `a[idx + c]` at a nonzero literal offset `c`, as
+    /// `(a, c)` pairs: hoisted with the extra guard `i0 + c >= 0` (c < 0)
+    /// or `n + c <= len(a)` (c > 0).
+    pub offsets: Vec<(usize, i64)>,
 }
 
 /// A provable `for` loop: counter `slot` from START to END inclusive by a
@@ -166,6 +170,52 @@ fn indexed_arrays(core: &Core, idx: usize, out: &mut Vec<usize>) {
     }
 }
 
+/// Largest literal offset `|c|` hoisted for an access `a[i + c]`.
+pub(super) const MAX_OFFSET: i64 = 1 << 16;
+
+/// `i + c` as `Some(c)` when `index` is the counter `idx` plus or minus an
+/// integer literal (`(+ i c)`, `(+ c i)`, `(- i c)`), `|c| <= MAX_OFFSET`;
+/// the counter itself is offset 0.
+pub(super) fn index_offset(index: &Core, idx: usize) -> Option<i64> {
+    let c = match index {
+        Core::Var(i) if *i == idx => return Some(0),
+        Core::Bin(NumKind::I, BinOp::Add, x, y) => match (x.as_ref(), y.as_ref()) {
+            (Core::Var(i), Core::LitI(c)) | (Core::LitI(c), Core::Var(i)) if *i == idx => *c,
+            _ => return None,
+        },
+        Core::Bin(NumKind::I, BinOp::Sub, x, y) => match (x.as_ref(), y.as_ref()) {
+            (Core::Var(i), Core::LitI(c)) if *i == idx => c.checked_neg()?,
+            _ => return None,
+        },
+        _ => return None,
+    };
+    (-MAX_OFFSET..=MAX_OFFSET).contains(&c).then_some(c)
+}
+
+/// Every `(a, c)` with an access `a[idx + c]`, `c != 0`, in `core`.
+fn offset_accesses(core: &Core, idx: usize, out: &mut Vec<(usize, i64)>) {
+    let access = match core {
+        Core::ArrayGet(a, i)
+        | Core::ArraySet(a, i, _)
+        | Core::ArrayGetF32(a, i)
+        | Core::ArraySetF32(a, i, _)
+        | Core::InlineFieldGet(a, i, _, _)
+        | Core::InlineFieldSet(a, i, _, _, _)
+        | Core::ArraySetStride(a, i, _, _) => Some((a.as_ref(), i.as_ref())),
+        _ => None,
+    };
+    if let Some((Core::Var(a), i)) = access
+        && *a != idx
+        && let Some(c) = index_offset(i, idx)
+        && c != 0
+    {
+        out.push((*a, c));
+    }
+    for c in children(core) {
+        offset_accesses(c, idx, out);
+    }
+}
+
 /// Arrays indexed by `idx` in `stmts` whose slot nothing in `whole` writes.
 fn hoistable_arrays(stmts: &[&Core], whole: &[&Core], idx: usize) -> Vec<usize> {
     let mut arrays = Vec::new();
@@ -233,12 +283,89 @@ pub(super) fn plan_while(test: &Core, body: &Core) -> Option<WhilePlan> {
     }
     let init: Vec<&Core> = init.iter().collect();
     let arrays = hoistable_arrays(&init, &[body], idx);
-    (!arrays.is_empty()).then_some(WhilePlan {
+    let mut offsets = Vec::new();
+    for s in &init {
+        offset_accesses(s, idx, &mut offsets);
+    }
+    offsets.sort_unstable();
+    offsets.dedup();
+    offsets.retain(|(a, _)| !writes_slot(body, *a));
+    (!arrays.is_empty() || !offsets.is_empty()).then_some(WhilePlan {
         idx,
         bound,
         step,
         arrays,
+        offsets,
     })
+}
+
+/// Whether `core` only computes: it reads locals and arrays but stores to
+/// no array or struct, calls nothing, allocates nothing and runs no nested
+/// loop. An allowlist, so a new [`Core`] variant is impure until listed.
+fn computes_only(core: &Core) -> bool {
+    let here = matches!(
+        core,
+        Core::LitI(_)
+            | Core::LitF(_)
+            | Core::Var(_)
+            | Core::Bin(..)
+            | Core::Cmp(..)
+            | Core::Not(_)
+            | Core::And(..)
+            | Core::Or(..)
+            | Core::If(..)
+            | Core::Let(..)
+            | Core::Seq(_)
+            | Core::Assign(..)
+            | Core::ArrayGet(..)
+            | Core::ArrayLen(_)
+            | Core::FieldGet(..)
+            | Core::FUnary(..)
+            | Core::FBinary(..)
+            | Core::IntToFloat(_)
+            | Core::Conv(..)
+    );
+    here && children(core).into_iter().all(computes_only)
+}
+
+/// A first-order recurrence the fast copy of a step-1 [`WhilePlan`] can run
+/// with the previous element in a register: the body's leading statements
+/// read `a[i - 1]` and store `a[i]` exactly once, unconditionally, as a
+/// statement of their own, and otherwise only compute
+/// ([`computes_only`]: no other store, call or allocation). Then the value
+/// `a[i - 1]` holds during iteration `i` is the value iteration `i - 1`
+/// stored, for every iteration after the first: arrays alias exactly or not
+/// at all, so no other array write exists to change it, and the store to
+/// `a[i]` never touches element `i - 1`. Returns `a`.
+///
+/// The first iteration still loads `a[i0 - 1]`, which the plan's offset
+/// guard (`(a, -1)`, `i0 - 1 >= 0`) proves in bounds whenever the loop runs.
+pub(super) fn plan_carry(body: &Core, plan: &WhilePlan) -> Option<usize> {
+    if plan.step != 1 {
+        return None;
+    }
+    let Core::Seq(stmts) = body else {
+        return None;
+    };
+    let (_, init) = stmts.split_last()?;
+    let mut store = None;
+    for st in init {
+        match st {
+            Core::ArraySet(a, i, e) if store.is_none() => {
+                let (Core::Var(a), Core::Var(i)) = (a.as_ref(), i.as_ref()) else {
+                    return None;
+                };
+                if *i != plan.idx || !computes_only(e) {
+                    return None;
+                }
+                store = Some(*a);
+            }
+            _ if computes_only(st) => {}
+            _ => return None,
+        }
+    }
+    let a = store?;
+    plan.offsets.contains(&(a, -1)).then_some(a)
 }
 
 /// An index-local elementwise loop the native backend may run in SIMD lanes
@@ -610,9 +737,44 @@ mod tests {
                 idx: 3,
                 bound: Bound::Var(2),
                 step: 1,
-                arrays: vec![0, 1]
+                arrays: vec![0, 1],
+                offsets: vec![],
             }
         );
+    }
+
+    #[test]
+    fn literal_offset_accesses_are_hoisted() {
+        // a[i] = a[i] + a[i-1] + x[i+2]; i += 1   (slots: 0 = a, 1 = x)
+        let at = |a: usize, op: BinOp, c: i64| {
+            Core::ArrayGet(
+                b(var(a)),
+                b(Core::Bin(NumKind::I, op, b(var(3)), b(Core::LitI(c)))),
+            )
+        };
+        let ibin = |x: Core, y: Core| Core::Bin(NumKind::I, BinOp::Add, b(x), b(y));
+        let body = Core::Seq(vec![
+            Core::ArraySet(
+                b(var(0)),
+                b(var(3)),
+                b(ibin(
+                    ibin(get(0, 3), at(0, BinOp::Sub, 1)),
+                    at(1, BinOp::Add, 2),
+                )),
+            ),
+            inc(3, 1),
+        ]);
+        let p = plan_while(&lt(3, var(2)), &body).unwrap();
+        assert_eq!(p.arrays, vec![0]);
+        assert_eq!(p.offsets, vec![(0, -1), (1, 2)]);
+        // Offsets past MAX_OFFSET, or on a non-literal, are left checked.
+        let far = Core::Seq(vec![
+            Core::ArraySet(b(var(0)), b(var(3)), b(at(1, BinOp::Add, MAX_OFFSET + 1))),
+            inc(3, 1),
+        ]);
+        assert_eq!(plan_while(&lt(3, var(2)), &far).unwrap().offsets, vec![]);
+        let neg_min = Core::Bin(NumKind::I, BinOp::Sub, b(var(3)), b(Core::LitI(i64::MIN)));
+        assert_eq!(index_offset(&neg_min, 3), None);
     }
 
     #[test]

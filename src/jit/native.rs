@@ -253,7 +253,6 @@ pub fn compile_native(
     jb.symbol("jit_ftrans2", super::jit_ftrans2 as *const u8);
     jb.symbol("jit_boxed_op", super::jit_boxed_op as *const u8);
     jb.symbol("jit_enter_call", super::jit_enter_call as *const u8);
-    jb.symbol("jit_exit_call", super::jit_exit_call as *const u8);
     jb.symbol("jit_for_step_zero", super::jit_for_step_zero as *const u8);
     jb.symbol("jit_closed_form", jit_closed_form as *const u8);
     let mut module = JITModule::new(jb);
@@ -399,8 +398,9 @@ pub fn compile_native(
 
     // Imported non-tail-call depth guard (issue #271): `jit_enter_call`
     // (ctx) -> bool-as-i64 (nonzero = ok, depth bumped; zero = at the cap, a
-    // recursion-limit error is now pending) and `jit_exit_call` (ctx) -> (),
-    // its counterpart. Wraps every non-tail `Call` (`emit_call`) so the
+    // recursion-limit error is now pending), the slow path of the inlined
+    // depth check; the exit side is an inline decrement. Wraps every
+    // non-tail `Call` (`emit_call`) so the
     // direct native-to-native `call_indirect` fast path — which never
     // otherwise reaches `Ctx::call` — is guarded too, not just calls that
     // fall through to the host trampoline.
@@ -409,12 +409,6 @@ pub fn compile_native(
     esig.returns.push(AbiParam::new(types::I64));
     let enter_call_id = module
         .declare_function("jit_enter_call", Linkage::Import, &esig)
-        .map_err(|e| format!("{e:?}"))?;
-
-    let mut xsig = module.make_signature();
-    xsig.params.push(AbiParam::new(ptr));
-    let exit_call_id = module
-        .declare_function("jit_exit_call", Linkage::Import, &xsig)
         .map_err(|e| format!("{e:?}"))?;
 
     // Imported FOR zero-step error reporter: (ctx) -> (). Called from the
@@ -464,7 +458,6 @@ pub fn compile_native(
         let ftrans2_ref = module.declare_func_in_func(ftrans2_id, b.func);
         let boxed_op_ref = module.declare_func_in_func(boxed_op_id, b.func);
         let enter_call_ref = module.declare_func_in_func(enter_call_id, b.func);
-        let exit_call_ref = module.declare_func_in_func(exit_call_id, b.func);
         let for_step_zero_ref = module.declare_func_in_func(for_step_zero_id, b.func);
         let callee_sig = b.import_signature(callee_sig);
 
@@ -581,7 +574,6 @@ pub fn compile_native(
             ftrans2_ref,
             boxed_op_ref,
             enter_call_ref,
-            exit_call_ref,
             for_step_zero_ref,
             callee_sig,
             cell_addrs,
@@ -593,6 +585,8 @@ pub fn compile_native(
             arena_mark,
             arena_reclaim_ref,
             unchecked: Vec::new(),
+            int_facts: Vec::new(),
+            carried: None,
             version_depth: 0,
         };
         match e.emit(core, true) {
@@ -629,6 +623,15 @@ pub fn compile_native(
         _module: module,
         _closed: closed,
     })
+}
+
+/// See [`Emitter::carried`].
+#[derive(Clone, Copy)]
+struct Carried {
+    array: usize,
+    idx: usize,
+    prev: Variable,
+    next: Variable,
 }
 
 struct Emitter<'a, 'b, 'c> {
@@ -679,10 +682,9 @@ struct Emitter<'a, 'b, 'c> {
     /// handle intrinsic trampoline (`equal`/`hash-code`/general-array
     /// access), called from the `Core::BoxedOp` arm.
     boxed_op_ref: cranelift_codegen::ir::FuncRef,
-    /// Imported [`super::jit_enter_call`]/[`super::jit_exit_call`] (issue
-    /// #271): the non-tail call depth guard `emit_call` wraps every call in.
+    /// Imported [`super::jit_enter_call`] (issue #271): the slow path of the
+    /// non-tail call depth guard `emit_call` wraps every call in.
     enter_call_ref: cranelift_codegen::ir::FuncRef,
-    exit_call_ref: cranelift_codegen::ir::FuncRef,
     /// Imported [`super::jit_for_step_zero`]: records the tree-walker's "for
     /// step must be non-zero" error on `Ctx` from the zero-step arm of a
     /// `Core::For` loop.
@@ -718,7 +720,18 @@ struct Emitter<'a, 'b, 'c> {
     /// proven in bounds in the code currently being emitted — the fast copy
     /// of a versioned loop (see [`super::bounds`]). An access `a[i]` with
     /// `(a, i)` here is emitted with no compare, branch, or OOB arm.
-    unchecked: Vec<(usize, usize)>,
+    unchecked: Vec<(usize, usize, i64)>,
+    /// Integer range facts `(slot, lo, hi)` (inclusive) that hold for the
+    /// code currently being emitted: pushed for an `if` arm whose test
+    /// compares a local with a literal, and only when that arm never
+    /// redefines the local ([`bounds::writes_slot`]). `Var ± literal` whose
+    /// result provably fits in an `int64` skips its overflow check.
+    int_facts: Vec<(usize, i64, i64)>,
+    /// The recurrence being carried in registers by the fast copy of a
+    /// versioned loop ([`bounds::plan_carry`]): `a[i - 1]` reads `prev`,
+    /// the store to `a[i]` sets `next`, and the end of each iteration moves
+    /// `next` into `prev`.
+    carried: Option<Carried>,
     /// How many versioned (fast) loop copies enclose the current emission
     /// point. Versioning duplicates a loop, so nesting is capped at
     /// [`MAX_VERSION_DEPTH`] to keep code growth bounded.
@@ -777,6 +790,15 @@ impl Emitter<'_, '_, '_> {
             Core::LitI(n) => Emitted::Value(self.iconst(*n)),
             Core::LitF(f) => Emitted::Value(self.iconst(f.to_bits() as i64)),
             Core::Var(i) => Emitted::Value(self.get_var(*i)),
+            Core::Bin(NumKind::I, op @ (BinOp::Add | BinOp::Sub), a, b)
+                if self.offset_fits(*op, a, b) =>
+            {
+                let (x, y) = (self.emit_value(a), self.emit_value(b));
+                Emitted::Value(match op {
+                    BinOp::Add => self.b.ins().iadd(x, y),
+                    _ => self.b.ins().isub(x, y),
+                })
+            }
             Core::Bin(k, op, a, b) => {
                 let (x, y) = (self.emit_value(a), self.emit_value(b));
                 Emitted::Value(match k {
@@ -831,7 +853,14 @@ impl Emitter<'_, '_, '_> {
             Core::If(c, t, e) => {
                 let cv = self.emit_value(c);
                 let cond = self.truthy(cv);
-                self.branch_merge(cond, |s| s.emit(t, tail), |s| s.emit(e, tail))
+                let (then_fact, else_fact) = branch_facts(c);
+                let then_fact = then_fact.filter(|f| !bounds::writes_slot(t, f.0));
+                let else_fact = else_fact.filter(|f| !bounds::writes_slot(e, f.0));
+                self.branch_merge(
+                    cond,
+                    |s| s.with_fact(then_fact, |s| s.emit(t, tail)),
+                    |s| s.with_fact(else_fact, |s| s.emit(e, tail)),
+                )
             }
             Core::Let(slot, init, body) => {
                 let v = match self.try_stack_alloc(*slot, init, body) {
@@ -1008,6 +1037,17 @@ impl Emitter<'_, '_, '_> {
                 // size (issue #271) instead of silently clamping to 0.
                 Emitted::Value(self.alloc(n))
             }
+            Core::ArrayGet(a, i)
+                if self.carried.is_some_and(|c| {
+                    matches!(a.as_ref(), Core::Var(s) if *s == c.array)
+                        && bounds::index_offset(i, c.idx) == Some(-1)
+                }) =>
+            {
+                // `a[i - 1]` of a carried recurrence: the value stored one
+                // iteration ago (or loaded before the loop).
+                let c = self.carried.expect("guarded");
+                Emitted::Value(self.b.use_var(c.prev))
+            }
             Core::ArrayGet(a, i) => {
                 let proven = self.proven(a, i);
                 let base = self.emit_value(a);
@@ -1034,6 +1074,13 @@ impl Emitter<'_, '_, '_> {
                 if proven {
                     let addr = self.elem_addr(base, idx);
                     self.b.ins().store(MemFlagsData::trusted(), val, addr, 0);
+                    if let Some(c) = self.carried
+                        && matches!((a.as_ref(), i.as_ref()),
+                            (Core::Var(s), Core::Var(j)) if *s == c.array && *j == c.idx)
+                    {
+                        let word = self.as_word(val);
+                        self.b.def_var(c.next, word);
+                    }
                     return Emitted::Value(val);
                 }
                 Emitted::Value(self.checked_access(base, idx, true, |s| {
@@ -1292,7 +1339,37 @@ impl Emitter<'_, '_, '_> {
                 let fits = self.b.ins().icmp(IntCC::SignedLessThanOrEqual, n, len);
                 ok = self.b.ins().band(ok, fits);
             }
-            let pairs: Vec<(usize, usize)> = plan.arrays.iter().map(|&a| (a, plan.idx)).collect();
+            // Offset accesses `a[i + c]`: `i` runs over `[i0, n)`, so the
+            // extremes `i0 + c >= 0` (c < 0) and `n + c <= len(a)` (c > 0)
+            // cover every iteration; a negative offset also needs `n <=
+            // len(a)`. `len - c` and `i0 + c` cannot overflow: `0 <= len,
+            // i0` and `|c| <= MAX_OFFSET`.
+            for &(a, c) in &plan.offsets {
+                let base = self.get_var(a);
+                let len = self
+                    .b
+                    .ins()
+                    .load(types::I64, MemFlagsData::trusted(), base, 0);
+                let fits = if c > 0 {
+                    let room = self.b.ins().iadd_imm_s(len, -c);
+                    self.b.ins().icmp(IntCC::SignedLessThanOrEqual, n, room)
+                } else {
+                    let low = self.b.ins().iadd_imm_s(i0, c);
+                    let nonneg = self
+                        .b
+                        .ins()
+                        .icmp(IntCC::SignedGreaterThanOrEqual, low, zero);
+                    let below = self.b.ins().icmp(IntCC::SignedLessThanOrEqual, n, len);
+                    self.b.ins().band(nonneg, below)
+                };
+                ok = self.b.ins().band(ok, fits);
+            }
+            let pairs: Vec<(usize, usize, i64)> = plan
+                .arrays
+                .iter()
+                .map(|&a| (a, plan.idx, 0))
+                .chain(plan.offsets.iter().map(|&(a, c)| (a, plan.idx, c)))
+                .collect();
             // Layer 1 vectorization: in the fast copy, an index-local
             // elementwise body first runs in SIMD lanes while a whole vector
             // fits below `n`; the scalar fast loop then finishes the tail
@@ -1300,14 +1377,24 @@ impl Emitter<'_, '_, '_> {
             let vplan = (plan.step == 1)
                 .then(|| bounds::plan_vector(body, plan.idx, &plan.arrays))
                 .flatten();
+            let carry = if vplan.is_none() {
+                bounds::plan_carry(body, &plan)
+            } else {
+                None
+            };
             self.versioned(ok, &pairs, |s, fast| {
                 if fast && let Some(vp) = &vplan {
                     s.emit_vector_prelude(vp, plan.idx, n);
                 }
-                s.emit_while_loop(test, body, fast.then_some((plan.idx, plan.step)))
+                s.emit_while_loop(
+                    test,
+                    body,
+                    fast.then_some((plan.idx, plan.step)),
+                    carry.filter(|_| fast),
+                )
             });
         } else {
-            self.emit_while_loop(test, body, None);
+            self.emit_while_loop(test, body, None, None);
         }
         self.iconst(0)
     }
@@ -1423,13 +1510,46 @@ impl Emitter<'_, '_, '_> {
         }
     }
 
+    /// Set up [`Emitter::carried`] for array `a` and counter `i` just before
+    /// a fast-copy loop: `prev = a[i0 - 1]`. The plan's offset guard proved
+    /// `i0 - 1 >= 0`; the load is also skipped when `i0 - 1 >= len(a)`,
+    /// which can only happen when the loop runs zero times (`n <= len(a)`).
+    fn carry_preheader(&mut self, a: usize, i: usize) -> Carried {
+        let i0 = self.get_var(i);
+        let base = self.get_var(a);
+        let len = self
+            .b
+            .ins()
+            .load(types::I64, MemFlagsData::trusted(), base, 0);
+        let im1 = self.b.ins().iadd_imm_s(i0, -1);
+        let inside = self.b.ins().icmp(IntCC::SignedLessThan, im1, len);
+        let first = self.branch_to_slot(
+            inside,
+            |s| {
+                let addr = s.elem_addr(base, im1);
+                s.b.ins().load(types::I64, MemFlagsData::trusted(), addr, 0)
+            },
+            |s| s.iconst(0),
+        );
+        let prev = self.b.declare_var(types::I64);
+        let next = self.b.declare_var(types::I64);
+        self.b.def_var(prev, first);
+        self.b.def_var(next, first);
+        Carried {
+            array: a,
+            idx: i,
+            prev,
+            next,
+        }
+    }
+
     /// Branch on `ok` to a fast copy (emitted with `pairs` proven in bounds)
     /// or a slow copy of the same code, both produced by `emit(self, fast)`,
     /// and continue after both. Issue #436's loop versioning.
     fn versioned(
         &mut self,
         ok: Value,
-        pairs: &[(usize, usize)],
+        pairs: &[(usize, usize, i64)],
         mut emit: impl FnMut(&mut Self, bool),
     ) {
         let fast_b = self.b.create_block();
@@ -1468,7 +1588,22 @@ impl Emitter<'_, '_, '_> {
     /// [`bounds::plan_while`]), and that increment is emitted as a plain
     /// `iadd` — `i < n <= len <= 2^61` and `c <= 2^32`, so it can never
     /// overflow and the overflow-flag check is provably dead.
-    fn emit_while_loop(&mut self, test: &Core, body: &Core, fast_step: Option<(usize, i64)>) {
+    ///
+    /// `carry = Some(a)` (fast copy only, [`bounds::plan_carry`]) keeps the
+    /// recurrence's previous element in a register: it is loaded once here,
+    /// before the loop, and every later iteration takes it from the value
+    /// the iteration before stored.
+    fn emit_while_loop(
+        &mut self,
+        test: &Core,
+        body: &Core,
+        fast_step: Option<(usize, i64)>,
+        carry: Option<usize>,
+    ) {
+        let carried = carry.and_then(|a| {
+            let (i, _) = fast_step?;
+            Some(self.carry_preheader(a, i))
+        });
         let header = self.b.create_block();
         let body_b = self.b.create_block();
         let exit_b = self.b.create_block();
@@ -1492,8 +1627,19 @@ impl Emitter<'_, '_, '_> {
         match (fast_step, body) {
             (Some((i, c)), Core::Seq(stmts)) => {
                 let (_, init) = stmts.split_last().expect("plan_while saw a Seq");
-                for st in init {
-                    self.emit_value(st);
+                // Before the increment the counter is in `[i0, n)` with
+                // `i0 >= 0` and `n <= len(a) < 2^61` (the fast copy's guard),
+                // and nothing in these statements writes it.
+                let outer = std::mem::replace(&mut self.carried, carried);
+                self.with_fact(Some((i, 0, 1 << 61)), |s| {
+                    for st in init {
+                        s.emit_value(st);
+                    }
+                });
+                self.carried = outer;
+                if let Some(c) = carried {
+                    let stored = self.b.use_var(c.next);
+                    self.b.def_var(c.prev, stored);
                 }
                 let v = self.get_var(i);
                 let next = self.b.ins().iadd_imm_s(v, c);
@@ -1569,7 +1715,8 @@ impl Emitter<'_, '_, '_> {
                 let fits = self.b.ins().icmp(IntCC::SignedLessThan, e, len);
                 ok = self.b.ins().band(ok, fits);
             }
-            let pairs: Vec<(usize, usize)> = plan.arrays.iter().map(|&a| (a, slot)).collect();
+            let pairs: Vec<(usize, usize, i64)> =
+                plan.arrays.iter().map(|&a| (a, slot, 0)).collect();
             self.versioned(ok, &pairs, |this, _| {
                 this.emit_for_loop(slot, s, e, st, body);
             });
@@ -1632,7 +1779,10 @@ impl Emitter<'_, '_, '_> {
     /// emitted (issue #436): both are local slots and the pair was hoisted
     /// by an enclosing versioned loop's entry guard.
     fn proven(&self, a: &Core, i: &Core) -> bool {
-        matches!((a, i), (Core::Var(a), Core::Var(i)) if self.unchecked.contains(&(*a, *i)))
+        let Core::Var(a) = a else { return false };
+        self.unchecked
+            .iter()
+            .any(|&(arr, idx, c)| arr == *a && bounds::index_offset(i, idx) == Some(c))
     }
 
     /// Evaluate `core` and normalize to the boolean word `(value != 0)`,
@@ -2070,6 +2220,52 @@ impl Emitter<'_, '_, '_> {
         self.b.seal_block(cont);
     }
 
+    /// Run `f` with the range fact `fact` (if any) in force.
+    fn with_fact<R>(
+        &mut self,
+        fact: Option<(usize, i64, i64)>,
+        f: impl FnOnce(&mut Self) -> R,
+    ) -> R {
+        let Some(fact) = fact else { return f(self) };
+        self.int_facts.push(fact);
+        let r = f(self);
+        self.int_facts.pop();
+        r
+    }
+
+    /// The tightest known inclusive range of local `slot` here.
+    fn slot_range(&self, slot: usize) -> (i64, i64) {
+        self.int_facts
+            .iter()
+            .filter(|f| f.0 == slot)
+            .fold((i64::MIN, i64::MAX), |(lo, hi), f| {
+                (lo.max(f.1), hi.min(f.2))
+            })
+    }
+
+    /// Whether integer `a op b` (`op` is `+` or `-`), one side a local and
+    /// the other a literal, cannot overflow given the range facts in force.
+    fn offset_fits(&self, op: BinOp, a: &Core, b: &Core) -> bool {
+        let (slot, lit, var_first) = match (a, b) {
+            (Core::Var(v), Core::LitI(k)) => (*v, *k, true),
+            (Core::LitI(k), Core::Var(v)) => (*v, *k, false),
+            _ => return false,
+        };
+        let (lo, hi) = self.slot_range(slot);
+        if (lo, hi) == (i64::MIN, i64::MAX) {
+            return false;
+        }
+        let fits = |x: i64| match (op, var_first) {
+            (BinOp::Add, _) => x.checked_add(lit).is_some(),
+            (BinOp::Sub, true) => x.checked_sub(lit).is_some(),
+            (BinOp::Sub, false) => lit.checked_sub(x).is_some(),
+            _ => false,
+        };
+        // Both operations are monotone in the local, so the extremes bound
+        // every value in between.
+        fits(lo) && fits(hi)
+    }
+
     fn int_bin(&mut self, op: BinOp, x: Value, y: Value) -> Value {
         use super::runtime::Ctx;
         match op {
@@ -2190,6 +2386,16 @@ impl Emitter<'_, '_, '_> {
         let little = MemFlagsData::new().with_endianness(cranelift_codegen::ir::Endianness::Little);
         self.b.ins().bitcast(types::F64, little, w)
     }
+    /// `v` as an `I64` word: itself if it already is one, else (an `F64`)
+    /// its bits.
+    fn as_word(&mut self, v: Value) -> Value {
+        if self.b.func.dfg.value_type(v) == types::I64 {
+            v
+        } else {
+            self.as_i(v)
+        }
+    }
+
     fn as_i(&mut self, f: Value) -> Value {
         if let Some(w) = self.unbitcast(f, types::I64) {
             return w;
@@ -2800,8 +3006,9 @@ impl Emitter<'_, '_, '_> {
     /// direct native `call_indirect` fast path or falling back to the host
     /// trampoline — grows *some* call stack (native or, via the trampoline,
     /// `Ctx::call`'s own Rust recursion) once per call, unbounded without
-    /// this. `jit_enter_call`/`jit_exit_call` mirror `Ctx::enter_call`/
-    /// `exit_call` so the fast path — which never otherwise touches
+    /// this. An inlined copy of `Ctx::enter_call`/`exit_call` (loads and
+    /// stores at `DEPTH_OFFSET`/`MAX_DEPTH_OFFSET`, with `jit_enter_call`
+    /// called only on the cold refusal path) covers the fast path — which never otherwise touches
     /// `Ctx::call` at all — is covered too, not just the trampoline-routed
     /// cases (which would also be caught by `Ctx::call`'s own guard, one
     /// frame further in).
@@ -2819,29 +3026,71 @@ impl Emitter<'_, '_, '_> {
         for (i, v) in vals.iter().enumerate() {
             self.b.ins().stack_store(self.ptr, *v, buf, (i * 8) as i32);
         }
-        let buf_addr = self.b.ins().stack_addr(self.ptr, buf, 0);
+        // The buffer address is rematerialized (`stack_addr`) inside each
+        // dispatch path rather than computed once here: a value computed
+        // before the guard would stay live across it and pin a callee-saved
+        // register for the whole function.
 
         if self.is_leaf_call(id, argc) {
-            let r = self.emit_call_unguarded(id, argc, buf_addr);
+            let r = self.emit_call_unguarded(id, argc, buf);
             if !self.quiet_callees.get(id).copied().unwrap_or(false) {
                 self.abort_check_after_call(r);
             }
             return r;
         }
 
+        // `Ctx::enter_call`, inlined: the common case (below the depth cap,
+        // nothing pending) is two loads, a compare and a store. `call_gate`
+        // is the cap while no error is pending and 0 once one is, so the one
+        // compare covers both refusal causes; anything else takes the host
+        // hook, which records the recursion-limit error (or finds one
+        // already pending) exactly as before. On native targets
+        // `stack::exhausted()` is constantly false; the depth cap is the
+        // whole guard there.
+        let depth_off = Ctx::DEPTH_OFFSET as i32;
+        let aborted_off = Ctx::ABORTED_OFFSET as i32;
+        let depth = self
+            .b
+            .ins()
+            .load(types::I64, MemFlagsData::trusted(), self.ctx_ptr, depth_off);
+        let gate = self.b.ins().load(
+            types::I64,
+            MemFlagsData::trusted(),
+            self.ctx_ptr,
+            Ctx::CALL_GATE_OFFSET as i32,
+        );
+        let fast = self.b.ins().icmp(IntCC::UnsignedLessThan, depth, gate);
+
+        let bump_b = self.b.create_block();
+        let hook_b = self.b.create_block();
+        let call_b = self.b.create_block();
+        let over_limit_b = self.b.create_block();
+        let check_b = self.b.create_block();
+        let merge_b = self.b.create_block();
+        let call_result = self.b.append_block_param(check_b, types::I64);
+        let result = self.b.append_block_param(merge_b, types::I64);
+        self.b.set_cold_block(hook_b);
+        self.b.set_cold_block(over_limit_b);
+        self.b.set_cold_block(check_b);
+        self.b.ins().brif(fast, bump_b, &[], hook_b, &[]);
+
+        self.b.switch_to_block(bump_b);
+        self.b.seal_block(bump_b);
+        let next = self.b.ins().iadd_imm_s(depth, 1);
+        self.b
+            .ins()
+            .store(MemFlagsData::trusted(), next, self.ctx_ptr, depth_off);
+        self.b.ins().jump(call_b, &[]);
+
+        // Refusal candidates: the host hook decides (and records the
+        // recursion-limit error when it refuses).
+        self.b.switch_to_block(hook_b);
+        self.b.seal_block(hook_b);
         let ok = {
             let ec = self.b.ins().call(self.enter_call_ref, &[self.ctx_ptr]);
             self.b.inst_results(ec)[0]
         };
-        let allowed = self.b.ins().icmp_imm_s(IntCC::NotEqual, ok, 0);
-
-        let outer_res =
-            self.b
-                .create_sized_stack_slot(StackSlotData::new(StackSlotKind::ExplicitSlot, 8, 3));
-        let call_b = self.b.create_block();
-        let over_limit_b = self.b.create_block();
-        let outer_merge_b = self.b.create_block();
-        self.b.ins().brif(allowed, call_b, &[], over_limit_b, &[]);
+        self.b.ins().brif(ok, call_b, &[], over_limit_b, &[]);
 
         // Depth cap hit: `jit_enter_call` already recorded the pending
         // recursion-limit error; skip the call entirely and substitute a
@@ -2852,26 +3101,61 @@ impl Emitter<'_, '_, '_> {
         self.b.seal_block(over_limit_b);
         let zero_len = self.iconst(0);
         let sentinel = self.alloc(zero_len);
-        self.b.ins().stack_store(self.ptr, sentinel, outer_res, 0);
-        self.b.ins().jump(outer_merge_b, &[]);
+        self.abort_check_after_call(sentinel);
+        self.b.ins().jump(merge_b, &[BlockArg::from(sentinel)]);
 
         self.b.switch_to_block(call_b);
         self.b.seal_block(call_b);
-        let call_result = self.emit_call_unguarded(id, argc, buf_addr);
-        self.b.ins().call(self.exit_call_ref, &[self.ctx_ptr]);
+        let raw = self.emit_call_unguarded(id, argc, buf);
+        // `Ctx::exit_call`, inlined: the matching enter left depth >= 1 and
+        // every call in between is balanced, so a plain decrement is the
+        // saturating one.
+        let depth_now =
+            self.b
+                .ins()
+                .load(types::I64, MemFlagsData::trusted(), self.ctx_ptr, depth_off);
+        let depth_back = self.b.ins().iadd_imm_s(depth_now, -1);
+        self.b
+            .ins()
+            .store(MemFlagsData::trusted(), depth_back, self.ctx_ptr, depth_off);
         // A direct native callee that ended in a cross-function tail call
         // returned only a placeholder and parked the real call in the ctx
-        // pending cell; resolve it HERE so it can never leak upward and
-        // replace this function's own result at the top-level invoke loop.
-        // The common case (nothing parked) is one load and a branch; only a
-        // parked call pays the host round-trip (`Ctx::pending_flag`).
+        // pending cell (`Ctx::pending_flag`); it must be resolved HERE so it
+        // can never leak upward and replace this function's own result at
+        // the top-level invoke loop. That and the post-call abort check share
+        // one test on the hot path: nothing parked and nothing pending falls
+        // straight through; either one goes to the cold block, which resolves
+        // the parked call (if any) and then checks for an abort, in the
+        // original order.
         let flag_off = std::mem::offset_of!(Ctx, pending_flag) as i32;
         let flag = self
             .b
             .ins()
             .load(types::I64, MemFlagsData::trusted(), self.ctx_ptr, flag_off);
+        let aborted_now = self.b.ins().load(
+            types::I8,
+            MemFlagsData::trusted(),
+            self.ctx_ptr,
+            aborted_off,
+        );
+        let aborted_wide = self.b.ins().uextend(types::I64, aborted_now);
+        let either = self.b.ins().bor(flag, aborted_wide);
+        self.b.ins().brif(
+            either,
+            check_b,
+            &[BlockArg::from(raw)],
+            merge_b,
+            &[BlockArg::from(raw)],
+        );
+
+        self.b.switch_to_block(check_b);
+        self.b.seal_block(check_b);
+        let flag_again =
+            self.b
+                .ins()
+                .load(types::I64, MemFlagsData::trusted(), self.ctx_ptr, flag_off);
         let resolved = self.branch_to_slot(
-            flag,
+            flag_again,
             |s| {
                 let rc =
                     s.b.ins()
@@ -2880,21 +3164,19 @@ impl Emitter<'_, '_, '_> {
             },
             |_| call_result,
         );
-        self.b.ins().stack_store(self.ptr, resolved, outer_res, 0);
-        self.b.ins().jump(outer_merge_b, &[]);
+        self.abort_check_after_call(resolved);
+        self.b.ins().jump(merge_b, &[BlockArg::from(resolved)]);
 
-        self.b.switch_to_block(outer_merge_b);
-        self.b.seal_block(outer_merge_b);
-        let r = self.b.ins().stack_load(self.ptr, types::I64, outer_res, 0);
-        self.abort_check_after_call(r);
-        r
+        self.b.switch_to_block(merge_b);
+        self.b.seal_block(merge_b);
+        result
     }
 
     /// Is a call to `id` with `argc` arguments a call to a *leaf* (issue
     /// #438) — one whose callee's current editions contain no `Core::Call`
     /// at all? Such a call adds exactly one bounded frame and can never
     /// leave a cross-function tail call pending, so the depth guard
-    /// (`jit_enter_call`/`jit_exit_call`) and `jit_resolve_pending_tail`
+    /// (the inlined `enter_call`/`exit_call`) and the pending-tail check
     /// around it are statically dead. This is the same contract the Core
     /// inliner already relies on when it splices a small leaf's body in
     /// with no guard at all; eliding the hooks extends it to leaves too big
@@ -2914,7 +3196,12 @@ impl Emitter<'_, '_, '_> {
     /// The actual call dispatch `emit_call` wraps with the depth guard:
     /// arity-mismatch/native-direct/trampoline selection, unchanged from
     /// before issue #271 other than taking the already-built argument buffer.
-    fn emit_call_unguarded(&mut self, id: usize, argc: usize, buf_addr: Value) -> Value {
+    fn emit_call_unguarded(
+        &mut self,
+        id: usize,
+        argc: usize,
+        buf: cranelift_codegen::ir::StackSlot,
+    ) -> Value {
         // If the call-site arity disagrees with the callee's current param count
         // (callee was redefined with a different arity after this function's Core
         // was elaborated), skip the native fast path and always route through the
@@ -2923,6 +3210,7 @@ impl Emitter<'_, '_, '_> {
         let arity_mismatch = id < self.param_counts.len() && argc != self.param_counts[id];
 
         if arity_mismatch {
+            let buf_addr = self.b.ins().stack_addr(self.ptr, buf, 0);
             let id_v = self.iconst(id as i64);
             let argc_v = self.iconst(argc as i64);
             let sc = self
@@ -2944,28 +3232,30 @@ impl Emitter<'_, '_, '_> {
         let zero = self.b.ins().iconst(self.ptr, 0);
         let is_native = self.b.ins().icmp(IntCC::NotEqual, entry, zero);
 
-        let res =
-            self.b
-                .create_sized_stack_slot(StackSlotData::new(StackSlotKind::ExplicitSlot, 8, 3));
+        // The result merges through a block parameter (a register), not a
+        // stack slot: one store and one load fewer on every call.
         let direct_b = self.b.create_block();
         let slow_b = self.b.create_block();
         let merge_b = self.b.create_block();
+        let merged = self.b.append_block_param(merge_b, types::I64);
+        self.b.set_cold_block(slow_b);
         self.b.ins().brif(is_native, direct_b, &[], slow_b, &[]);
 
         // Fast path: direct native call_indirect.
         self.b.switch_to_block(direct_b);
         self.b.seal_block(direct_b);
+        let buf_addr = self.b.ins().stack_addr(self.ptr, buf, 0);
         let dc = self
             .b
             .ins()
             .call_indirect(self.callee_sig, entry, &[buf_addr, self.ctx_ptr]);
         let dr = self.b.inst_results(dc)[0];
-        self.b.ins().stack_store(self.ptr, dr, res, 0);
-        self.b.ins().jump(merge_b, &[]);
+        self.b.ins().jump(merge_b, &[BlockArg::from(dr)]);
 
         // Slow path: host trampoline -> registry dispatch.
         self.b.switch_to_block(slow_b);
         self.b.seal_block(slow_b);
+        let buf_addr = self.b.ins().stack_addr(self.ptr, buf, 0);
         let id_v = self.iconst(id as i64);
         let argc_v = self.iconst(argc as i64);
         let sc = self
@@ -2973,12 +3263,11 @@ impl Emitter<'_, '_, '_> {
             .ins()
             .call(self.tramp_ref, &[self.ctx_ptr, id_v, buf_addr, argc_v]);
         let sr = self.b.inst_results(sc)[0];
-        self.b.ins().stack_store(self.ptr, sr, res, 0);
-        self.b.ins().jump(merge_b, &[]);
+        self.b.ins().jump(merge_b, &[BlockArg::from(sr)]);
 
         self.b.switch_to_block(merge_b);
         self.b.seal_block(merge_b);
-        self.b.ins().stack_load(self.ptr, types::I64, res, 0)
+        merged
     }
 }
 
@@ -3001,5 +3290,43 @@ fn float_cc(op: CmpOp) -> FloatCC {
         CmpOp::Ge => FloatCC::GreaterThanOrEqual,
         CmpOp::Eq => FloatCC::Equal,
         CmpOp::Ne => FloatCC::NotEqual,
+    }
+}
+
+/// The integer range facts an `if` test `c` establishes for its then and
+/// else arms: `(slot, lo, hi)` when `c` compares a local with a literal.
+type RangeFact = Option<(usize, i64, i64)>;
+fn branch_facts(c: &Core) -> (RangeFact, RangeFact) {
+    let (slot, op, k) = match c {
+        Core::Cmp(NumKind::I, op, a, b) => match (a.as_ref(), b.as_ref()) {
+            (Core::Var(v), Core::LitI(k)) => (*v, *op, *k),
+            // `k op v` is `v op' k` with the comparison mirrored.
+            (Core::LitI(k), Core::Var(v)) => (
+                *v,
+                match op {
+                    CmpOp::Lt => CmpOp::Gt,
+                    CmpOp::Gt => CmpOp::Lt,
+                    CmpOp::Le => CmpOp::Ge,
+                    CmpOp::Ge => CmpOp::Le,
+                    o => *o,
+                },
+                *k,
+            ),
+            _ => return (None, None),
+        },
+        _ => return (None, None),
+    };
+    let range = |lo: Option<i64>, hi: Option<i64>| match (lo, hi) {
+        (Some(lo), Some(hi)) => Some((slot, lo, hi)),
+        _ => None,
+    };
+    let (min, max) = (Some(i64::MIN), Some(i64::MAX));
+    match op {
+        CmpOp::Lt => (range(min, k.checked_sub(1)), range(Some(k), max)),
+        CmpOp::Le => (range(min, Some(k)), range(k.checked_add(1), max)),
+        CmpOp::Gt => (range(k.checked_add(1), max), range(min, Some(k))),
+        CmpOp::Ge => (range(Some(k), max), range(min, k.checked_sub(1))),
+        CmpOp::Eq => (range(Some(k), Some(k)), None),
+        CmpOp::Ne => (None, range(Some(k), Some(k))),
     }
 }

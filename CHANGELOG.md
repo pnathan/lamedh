@@ -1,5 +1,40 @@
 # v0.5.1 — unreleased
 
+## Performance: cheaper native-to-native typed calls (#427)
+
+- Every non-tail call between native typed editions used to make two host
+  calls for the recursion-depth guard (`jit_enter_call`/`jit_exit_call`),
+  test for a pending error and a parked tail call separately, and merge
+  its result through stack memory. The guard is now one inline compare
+  against a call gate (the depth cap, or 0 once an error is pending; the
+  host hook runs only for a refusal candidate), the parked-call and abort
+  tests share one branch, and results merge in registers, with the slow
+  paths laid out as cold code.
+- Integer `local ± literal` skips its overflow check inside an `if` arm
+  whose test bounds that local against a literal tightly enough (the
+  `(- n 1)` of `(if (< n 2) n ...)`), as long as the arm never reassigns
+  the local. The OVERFLOW flag is unchanged everywhere it can be set.
+- Results, error messages and the recursion cap are unchanged. Typed
+  `fib(27)` runs 49.5M -> 29.0M instructions (1.6x faster wall clock),
+  `ack(3,8)` 142M -> 103M (1.7x).
+
+## Performance: typed loops with neighbor accesses and recurrences (#427)
+
+- A counted `while` loop's fast copy now also hoists the bounds checks of
+  `(fetch a (- i c))`, `(fetch a (+ i c))` and the matching stores, for a
+  literal `c` (up to 65536), with entry guards `i0 - c >= 0` and
+  `n + c <= (length a)`. Inside the fast copy the counter's own
+  `i ± literal` needs no overflow check.
+- A first-order recurrence (the loop stores `a[i]` once, unconditionally,
+  reads `a[i - 1]`, and otherwise only computes: no other store, call or
+  allocation) keeps `a[i - 1]` in a register: each iteration takes the
+  value the previous one stored instead of reloading it through memory.
+  Arrays alias exactly or not at all, so no other write can change that
+  element in between. Results, the OVERFLOW flag and index errors are
+  unchanged; when the guard fails the original checked loop runs.
+- Reference prefix-sum kernel (`benchmarks/reference-c-fortran`):
+  12.2 -> 6.6 ms (1.84x).
+
 ## Performance: plain `defun` array kernels compile at their first call (#427)
 
 - A `defun` whose inferred type is polymorphic only in array element types

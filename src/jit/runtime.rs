@@ -56,9 +56,9 @@ pub struct Ctx<'a> {
     /// [`Ctx::enter_call`]/[`Ctx::exit_call`] around every non-tail call
     /// reached through [`Ctx::call`] — the interpreter and closure editions'
     /// own `Core::Call` arms, and any native call that falls through to the
-    /// host trampoline — *and*, via the imported `jit_enter_call`/
-    /// `jit_exit_call` trampolines a native edition calls directly (see
-    /// `native::compile_native`'s `emit_call`), around the direct
+    /// host trampoline — *and*, via native code's inlined copy of the same
+    /// compare-and-bump (falling back to the imported `jit_enter_call` only
+    /// to refuse; see `native::compile_native`'s `emit_call`), around the direct
     /// native-to-native `call_indirect` fast path that otherwise never
     /// touches `Ctx::call` at all. See [`typed_call_depth_limit`] for the limit
     /// and [`DEFAULT_TYPED_CALL_DEPTH_LIMIT`] for how its default was derived.
@@ -67,6 +67,12 @@ pub struct Ctx<'a> {
     /// from [`typed_call_depth_limit`] when the `Ctx` is built so the guard
     /// on the call fast path reads a plain field, not a thread-local.
     pub(super) max_depth: usize,
+    /// [`Ctx::max_depth`] while no error is pending, 0 once one is (it moves
+    /// in lockstep with [`Ctx::aborted`]). Native code's inlined
+    /// `enter_call` tests `depth < call_gate` alone: one compare covers both
+    /// refusal causes, and only a refusal candidate reaches the host's
+    /// [`Ctx::enter_call`], which decides exactly as before.
+    pub(super) call_gate: Cell<usize>,
     /// First reachable-error condition recorded during a call that has no
     /// sensible "keep computing, flag it" resolution the way overflow/div-by-
     /// zero do (issue #271): an oversized array/struct allocation, the
@@ -171,7 +177,7 @@ pub const FUEL_EXHAUSTED: &str = "fuel exhausted (kernel step budget)";
 /// as, the tree-walker's own per-`eval`-frame budget behind
 /// `DEFAULT_EVAL_DEPTH_LIMIT`, since typed-core frames do far less
 /// per-node bookkeeping). A native frame guarded via
-/// `jit_enter_call`/`jit_exit_call` is far smaller still (a handful of
+/// by the inlined depth check is far smaller still (a handful of
 /// 8-byte stack slots), so the same cap is comfortably conservative
 /// there too. `DEFAULT_TYPED_CALL_DEPTH_LIMIT * 2 KiB` ≈ 100 MiB, leaving well over
 /// 400 MiB of headroom in the 512 MiB budget for the rest of the call
@@ -218,6 +224,7 @@ impl<'a> Ctx<'a> {
     pub(super) fn worker(max_depth: usize, hops: &'a super::sealed::HopTable) -> Ctx<'a> {
         Ctx {
             max_depth,
+            call_gate: Cell::new(max_depth),
             sealed: Some(hops),
             ..Ctx::leaf()
         }
@@ -236,6 +243,12 @@ impl Ctx<'_> {
     /// Byte offset of the `aborted` flag (#709), read by native code.
     #[cfg(feature = "jit")]
     pub(super) const ABORTED_OFFSET: usize = std::mem::offset_of!(Ctx<'_>, aborted);
+    /// Byte offsets of the non-tail call depth counter and the call gate,
+    /// read and written by native code's inlined `enter_call`/`exit_call`.
+    #[cfg(feature = "jit")]
+    pub(super) const DEPTH_OFFSET: usize = std::mem::offset_of!(Ctx<'_>, depth);
+    #[cfg(feature = "jit")]
+    pub(super) const CALL_GATE_OFFSET: usize = std::mem::offset_of!(Ctx<'_>, call_gate);
     /// Byte offset of the `arena_len` mirror, read by native code.
     #[cfg(feature = "jit")]
     pub(super) const ARENA_LEN_OFFSET: usize = std::mem::offset_of!(Ctx<'_>, arena_len);
@@ -264,6 +277,7 @@ impl Ctx<'_> {
             *slot = Some(msg);
         }
         self.aborted.set(true);
+        self.call_gate.set(0);
     }
 
     /// Enter a non-tail call: bump the depth counter, or refuse — recording a
@@ -314,6 +328,7 @@ impl Ctx<'_> {
             self.fuel_out.set(true);
             *self.pending_error.borrow_mut() = Some(FUEL_EXHAUSTED.to_string());
             self.aborted.set(true);
+            self.call_gate.set(0);
             return false;
         }
         true
@@ -781,6 +796,7 @@ impl Ctx<'_> {
             depth: Cell::new(0),
             // A leaf never calls across functions, so the cap is moot.
             max_depth: DEFAULT_TYPED_CALL_DEPTH_LIMIT,
+            call_gate: Cell::new(DEFAULT_TYPED_CALL_DEPTH_LIMIT),
             pending_error: RefCell::new(None),
             boxed: RefCell::new(Vec::new()),
             list_origins: RefCell::new(Vec::new()),
@@ -823,6 +839,7 @@ impl Ctx<'_> {
     #[cfg(feature = "jit")]
     pub(super) fn native_error(&self) -> Option<String> {
         self.aborted.set(false);
+        self.call_gate.set(self.max_depth);
         if let Some(msg) = self.pending_error.borrow_mut().take() {
             return Some(msg);
         }
@@ -999,18 +1016,6 @@ pub(crate) unsafe extern "C" fn jit_boxed_op(
 pub(crate) unsafe extern "C" fn jit_enter_call(ctx: *const core::ffi::c_void) -> u64 {
     let ctx = unsafe { &*(ctx as *const Ctx) };
     ctx.enter_call() as u64
-}
-
-/// Host trampoline a native edition calls after a non-tail call it guarded
-/// with [`jit_enter_call`] returns — the native-side counterpart of
-/// [`Ctx::exit_call`].
-///
-/// # Safety
-/// As [`jit_enter_call`].
-#[cfg(feature = "jit")]
-pub(crate) unsafe extern "C" fn jit_exit_call(ctx: *const core::ffi::c_void) {
-    let ctx = unsafe { &*(ctx as *const Ctx) };
-    ctx.exit_call();
 }
 
 /// Host trampoline the native edition calls from the zero-step arm of a
