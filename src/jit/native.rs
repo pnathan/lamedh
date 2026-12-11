@@ -26,6 +26,7 @@
 //! `if`/`and`/`or` and bounds-checked-access merges pass their result as a
 //! single block parameter on the merge block.
 
+use super::closed::{ClosedSpec, jit_closed_form};
 use super::types::Ty;
 use super::{ArrOp, BinOp, CmpOp, ConvOp, Core, Ctx, NumKind, allocation_escapes, bounds};
 use core::ffi::c_void;
@@ -37,6 +38,7 @@ use cranelift_codegen::ir::{
 use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext, Variable};
 use cranelift_jit::{JITBuilder, JITModule};
 use cranelift_module::{Linkage, Module, default_libcall_names};
+use std::sync::Arc;
 
 /// The native calling convention for a compiled typed function.
 type NativeEntry = unsafe extern "C" fn(*const u64, *const c_void) -> u64;
@@ -59,6 +61,9 @@ pub struct NativeEdition {
     // Field order matters for drop: `entry` is a pointer into `module`'s code.
     entry: NativeEntry,
     _module: JITModule,
+    /// The closed-form spec the prologue's `jit_closed_form` call points
+    /// at (0.5.1); kept alive exactly as long as the code.
+    _closed: Option<Arc<ClosedSpec>>,
 }
 
 // SAFETY (issue #424 raw native entry): a `NativeEdition` is shared across
@@ -226,6 +231,7 @@ pub fn compile_native(
     leaf_callees: &[bool],
     quiet_callees: &[bool],
     reclaim: bool,
+    closed: Option<Arc<ClosedSpec>>,
 ) -> Result<NativeEdition, String> {
     // opt_level defaults to "none" — turn on Cranelift's egraph optimizer
     // (measured on the embedder bench: see benchmarks/embedder/README.md).
@@ -248,6 +254,7 @@ pub fn compile_native(
     jb.symbol("jit_enter_call", super::jit_enter_call as *const u8);
     jb.symbol("jit_exit_call", super::jit_exit_call as *const u8);
     jb.symbol("jit_for_step_zero", super::jit_for_step_zero as *const u8);
+    jb.symbol("jit_closed_form", jit_closed_form as *const u8);
     let mut module = JITModule::new(jb);
     let ptr = module.target_config().pointer_type();
 
@@ -410,6 +417,18 @@ pub fn compile_native(
         .declare_function("jit_for_step_zero", Linkage::Import, &fzsig)
         .map_err(|e| format!("{e:?}"))?;
 
+    // Imported closed-form evaluator (0.5.1): (spec*, args*, n, out*) ->
+    // hit flag. Pure; no `Ctx`.
+    let mut cfsig = module.make_signature();
+    cfsig.params.push(AbiParam::new(ptr));
+    cfsig.params.push(AbiParam::new(ptr));
+    cfsig.params.push(AbiParam::new(types::I64));
+    cfsig.params.push(AbiParam::new(ptr));
+    cfsig.returns.push(AbiParam::new(types::I64));
+    let closed_form_id = module
+        .declare_function("jit_closed_form", Linkage::Import, &cfsig)
+        .map_err(|e| format!("{e:?}"))?;
+
     // The function we are building: (args*, ctx*) -> u64.
     let mut ctx_codegen = module.make_context();
     ctx_codegen.func.signature.params.push(AbiParam::new(ptr));
@@ -481,6 +500,29 @@ pub fn compile_native(
                 .ins()
                 .load(ty, MemFlagsData::trusted(), args_ptr, (i * 8) as i32);
             b.def_var(*var, v);
+        }
+
+        // 0.5.1 closed form: before the self-tail-loop header (so it runs
+        // once per entry, not per iteration), ask `jit_closed_form`; on a
+        // hit return its word, else fall through to the loop unchanged.
+        if let Some(spec) = &closed {
+            let cf_ref = module.declare_func_in_func(closed_form_id, b.func);
+            let slot =
+                b.create_sized_stack_slot(StackSlotData::new(StackSlotKind::ExplicitSlot, 8, 3));
+            let out = b.ins().stack_addr(ptr, slot, 0);
+            let spec_v = b.ins().iconst(ptr, Arc::as_ptr(spec) as i64);
+            let n = b.ins().iconst(types::I64, n_params as i64);
+            let call = b.ins().call(cf_ref, &[spec_v, args_ptr, n, out]);
+            let hit = b.inst_results(call)[0];
+            let hit_b = b.create_block();
+            let miss_b = b.create_block();
+            b.ins().brif(hit, hit_b, &[], miss_b, &[]);
+            b.seal_block(hit_b);
+            b.seal_block(miss_b);
+            b.switch_to_block(hit_b);
+            let w = b.ins().stack_load(ptr, types::I64, slot, 0);
+            b.ins().return_(&[w]);
+            b.switch_to_block(miss_b);
         }
 
         // Loop header for self tail calls (issue #133 Tier 1): the prologue
@@ -573,6 +615,7 @@ pub fn compile_native(
     Ok(NativeEdition {
         entry,
         _module: module,
+        _closed: closed,
     })
 }
 
