@@ -245,6 +245,7 @@ pub fn compile_native(
     );
     jb.symbol("jit_arena_reclaim", super::jit_arena_reclaim as *const u8);
     jb.symbol("jit_alloc", super::jit_alloc as *const u8);
+    jb.symbol("jit_alloc_cell", super::jit_alloc_cell as *const u8);
     jb.symbol("jit_alloc_stride", super::jit_alloc_stride as *const u8);
     jb.symbol("jit_array_oob", super::jit_array_oob as *const u8);
     jb.symbol("jit_bad_char", super::jit_bad_char as *const u8);
@@ -311,6 +312,15 @@ pub fn compile_native(
     asig.returns.push(AbiParam::new(ptr));
     let alloc_id = module
         .declare_function("jit_alloc", Linkage::Import, &asig)
+        .map_err(|e| format!("{e:?}"))?;
+
+    // Imported cell allocator (typed cons cells): (ctx) -> *mut u64, the slow
+    // path of the inline bump allocation in the 2-field `StructNew` arm.
+    let mut csig = module.make_signature();
+    csig.params.push(AbiParam::new(ptr));
+    csig.returns.push(AbiParam::new(ptr));
+    let alloc_cell_id = module
+        .declare_function("jit_alloc_cell", Linkage::Import, &csig)
         .map_err(|e| format!("{e:?}"))?;
 
     // Imported inline (array-of-structs) allocator (jit/core-loops follow-
@@ -446,6 +456,7 @@ pub fn compile_native(
         let pending_tail_ref = module.declare_func_in_func(pending_tail_id, b.func);
         let resolve_pending_ref = module.declare_func_in_func(resolve_pending_id, b.func);
         let alloc_ref = module.declare_func_in_func(alloc_id, b.func);
+        let alloc_cell_ref = module.declare_func_in_func(alloc_cell_id, b.func);
         let alloc_stride_ref = module.declare_func_in_func(alloc_stride_id, b.func);
         let array_oob_ref = module.declare_func_in_func(array_oob_id, b.func);
         let bad_char_ref = module.declare_func_in_func(bad_char_id, b.func);
@@ -562,6 +573,7 @@ pub fn compile_native(
             pending_tail_ref,
             resolve_pending_ref,
             alloc_ref,
+            alloc_cell_ref,
             alloc_stride_ref,
             array_oob_ref,
             bad_char_ref,
@@ -643,6 +655,9 @@ struct Emitter<'a, 'b, 'c> {
     /// cross-function tail call on `Ctx` instead of performing it natively.
     pending_tail_ref: cranelift_codegen::ir::FuncRef,
     alloc_ref: cranelift_codegen::ir::FuncRef,
+    /// Imported [`super::jit_alloc_cell`]: the slow path of the inline
+    /// 2-field cell bump allocation ([`Emitter::alloc_cell`]).
+    alloc_cell_ref: cranelift_codegen::ir::FuncRef,
     /// Imported [`super::jit_alloc_stride`] (jit/core-loops array-of-structs
     /// follow-up): the inline (contiguous array-of-structs) allocator,
     /// called from the `Core::ArrayNewStride` arm.
@@ -1115,8 +1130,12 @@ impl Emitter<'_, '_, '_> {
             }
             Core::StructNew(inits) => {
                 let vals: Vec<Value> = inits.iter().map(|c| self.emit_value(c)).collect();
-                let n = self.iconst(vals.len() as i64);
-                let base = self.alloc(n);
+                let base = if vals.len() == 2 {
+                    self.alloc_cell()
+                } else {
+                    let n = self.iconst(vals.len() as i64);
+                    self.alloc(n)
+                };
                 for (i, v) in vals.iter().enumerate() {
                     self.b
                         .ins()
@@ -1454,6 +1473,11 @@ impl Emitter<'_, '_, '_> {
         let body_b = self.b.create_block();
         let exit_b = self.b.create_block();
 
+        // Per-iteration reclaim (typed cons lists): when nothing live at the
+        // back edge can point into a buffer the iteration rooted
+        // ([`loop_reclaimable`]), free back to the arena length at entry.
+        let mark = super::loop_reclaimable(test, body).then(|| self.load_arena_len());
+
         self.b.ins().jump(header, &[]);
 
         self.b.switch_to_block(header);
@@ -1478,6 +1502,9 @@ impl Emitter<'_, '_, '_> {
             _ => {
                 self.emit_value(body);
             }
+        }
+        if let Some(mark) = mark {
+            self.emit_reclaim_to(mark);
         }
         self.b.ins().jump(header, &[]);
         self.b.seal_block(header); // both predecessors known now
@@ -1621,6 +1648,36 @@ impl Emitter<'_, '_, '_> {
         }
     }
 
+    /// The arena's current length (`Ctx::arena_len`): a reclaim mark.
+    fn load_arena_len(&mut self) -> Value {
+        self.b.ins().load(
+            types::I64,
+            MemFlagsData::trusted(),
+            self.ctx_ptr,
+            Ctx::ARENA_LEN_OFFSET as i32,
+        )
+    }
+
+    /// Free every buffer rooted since `mark` (the [`Ctx::arena_reclaim`]
+    /// contract is the caller's). Only an iteration that actually rooted a
+    /// buffer pays the host call: the common case is one load, a compare,
+    /// and a branch.
+    fn emit_reclaim_to(&mut self, mark: Value) {
+        let len = self.load_arena_len();
+        let grew = self.b.ins().icmp(IntCC::NotEqual, len, mark);
+        let reclaim_b = self.b.create_block();
+        let cont_b = self.b.create_block();
+        self.b.ins().brif(grew, reclaim_b, &[], cont_b, &[]);
+        self.b.switch_to_block(reclaim_b);
+        self.b.seal_block(reclaim_b);
+        self.b
+            .ins()
+            .call(self.arena_reclaim_ref, &[self.ctx_ptr, mark]);
+        self.b.ins().jump(cont_b, &[]);
+        self.b.switch_to_block(cont_b);
+        self.b.seal_block(cont_b);
+    }
+
     /// A self tail call in tail position (issue #133 Tier 1): evaluate every
     /// new argument value in the *current* env — before any parameter slot
     /// is overwritten, exactly mirroring `eval_core`'s parallel-assignment
@@ -1636,26 +1693,7 @@ impl Emitter<'_, '_, '_> {
         if let Some(mark) = self.arena_mark {
             // All new argument words are scalars (the function is
             // all-scalar), so nothing rooted since entry stays reachable.
-            // Only an iteration that actually rooted a buffer pays the host
-            // call: the common case is one load, a compare, and a branch.
-            let len = self.b.ins().load(
-                types::I64,
-                MemFlagsData::trusted(),
-                self.ctx_ptr,
-                Ctx::ARENA_LEN_OFFSET as i32,
-            );
-            let grew = self.b.ins().icmp(IntCC::NotEqual, len, mark);
-            let reclaim_b = self.b.create_block();
-            let cont_b = self.b.create_block();
-            self.b.ins().brif(grew, reclaim_b, &[], cont_b, &[]);
-            self.b.switch_to_block(reclaim_b);
-            self.b.seal_block(reclaim_b);
-            self.b
-                .ins()
-                .call(self.arena_reclaim_ref, &[self.ctx_ptr, mark]);
-            self.b.ins().jump(cont_b, &[]);
-            self.b.switch_to_block(cont_b);
-            self.b.seal_block(cont_b);
+            self.emit_reclaim_to(mark);
         }
         for (i, v) in vals.iter().enumerate() {
             self.set_var(i, *v);
@@ -1750,6 +1788,53 @@ impl Emitter<'_, '_, '_> {
     fn alloc(&mut self, len: Value) -> Value {
         let call = self.b.ins().call(self.alloc_ref, &[self.ctx_ptr, len]);
         self.b.inst_results(call)[0]
+    }
+
+    /// A 2-field cell `[2, _, _]` (typed cons cells, pairs, 2-field
+    /// structs): bump `Ctx::cell_top` inline when the region has room, else
+    /// call [`super::jit_alloc_cell`]. The header word is stored here; the
+    /// caller stores both fields.
+    fn alloc_cell(&mut self) -> Value {
+        let bytes = (Ctx::CELL_WORDS * 8) as i64;
+        let top = self.b.ins().load(
+            types::I64,
+            MemFlagsData::trusted(),
+            self.ctx_ptr,
+            Ctx::CELL_TOP_OFFSET as i32,
+        );
+        let end = self.b.ins().load(
+            types::I64,
+            MemFlagsData::trusted(),
+            self.ctx_ptr,
+            Ctx::CELL_END_OFFSET as i32,
+        );
+        let next = self.b.ins().iadd_imm_s(top, bytes);
+        // `top == 0` means no region; then `end == 0` and `next > end`.
+        let fits = self.b.ins().icmp(IntCC::UnsignedLessThanOrEqual, next, end);
+        let fast_b = self.b.create_block();
+        let slow_b = self.b.create_block();
+        let join_b = self.b.create_block();
+        self.b.append_block_param(join_b, types::I64);
+        self.b.ins().brif(fits, fast_b, &[], slow_b, &[]);
+        self.b.switch_to_block(fast_b);
+        self.b.seal_block(fast_b);
+        self.b.ins().store(
+            MemFlagsData::trusted(),
+            next,
+            self.ctx_ptr,
+            Ctx::CELL_TOP_OFFSET as i32,
+        );
+        let two = self.iconst(2);
+        self.b.ins().store(MemFlagsData::trusted(), two, top, 0);
+        self.b.ins().jump(join_b, &[top.into()]);
+        self.b.switch_to_block(slow_b);
+        self.b.seal_block(slow_b);
+        let call = self.b.ins().call(self.alloc_cell_ref, &[self.ctx_ptr]);
+        let p = self.b.inst_results(call)[0];
+        self.b.ins().jump(join_b, &[p.into()]);
+        self.b.switch_to_block(join_b);
+        self.b.seal_block(join_b);
+        self.b.block_params(join_b)[0]
     }
 
     /// Try to lower a `Core::Let(slot, init, body)` allocation directly onto

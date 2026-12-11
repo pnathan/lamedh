@@ -1519,6 +1519,8 @@ impl Jit {
                 assumptions: RefCell::new(HashMap::default()),
                 avoid_gen: RefCell::new(Vec::new()),
                 track: None,
+                lists: true,
+                nonempty: RefCell::new(Vec::new()),
             };
             let (core, body_ty) = cx.elab_body(&items[3..], &mut scope, &mut max_slots)?;
             // The declared return type is a principal-type pin: the body's
@@ -1740,6 +1742,8 @@ impl Jit {
                 assumptions: RefCell::new(HashMap::default()),
                 avoid_gen: RefCell::new(Vec::new()),
                 track: None,
+                lists: false,
+                nonempty: RefCell::new(Vec::new()),
             };
             let (core, body_ty) = cx.elab_body(body, &mut scope, &mut max_slots)?;
             cx.unify(&body_ty, &ret_var)
@@ -1821,6 +1825,8 @@ impl Jit {
                 assumptions: RefCell::new(HashMap::default()),
                 avoid_gen: RefCell::new(Vec::new()),
                 track: None,
+                lists: false,
+                nonempty: RefCell::new(Vec::new()),
             };
             let (_core, body_ty) = cx.elab_body(body, &mut scope, &mut max_slots)?;
             cx.unify(&body_ty, &ret_var)
@@ -1919,6 +1925,8 @@ impl Jit {
                 assumptions: RefCell::new(HashMap::default()),
                 avoid_gen: RefCell::new(Vec::new()),
                 track: None,
+                lists: false,
+                nonempty: RefCell::new(Vec::new()),
             };
             let (core, body_ty) = cx.elab_body(body, &mut scope, &mut max_slots)?;
             cx.unify(&body_ty, &ret_var)
@@ -2040,6 +2048,8 @@ impl Jit {
                         new_id,
                     )
                 }),
+                lists: false,
+                nonempty: RefCell::new(Vec::new()),
             };
             let (_core, body_ty) = cx.elab_body(body, &mut scope, &mut max_slots)?;
             // A gradual `any` body is an `any` return (#505): `unify(any, ret)`
@@ -2135,6 +2145,8 @@ impl Jit {
             assumptions: RefCell::new(HashMap::default()),
             avoid_gen: RefCell::new(Vec::new()),
             track: None,
+            lists: false,
+            nonempty: RefCell::new(Vec::new()),
         };
         let (_, ty) = cx.elab_body(std::slice::from_ref(expr), &mut scope, &mut max_slots)?;
         let resolved = cx.infer.borrow().zonk(&ty);
@@ -2284,6 +2296,13 @@ impl Jit {
             max_depth: typed_call_depth_limit(),
             pending_error: RefCell::new(None),
             boxed: RefCell::new(Vec::new()),
+            list_origins: RefCell::new(Vec::new()),
+            cell_top: Cell::new(0),
+            cell_end: Cell::new(0),
+            cell_chunk: Cell::new(0),
+            cell_chunk_cells: Cell::new(0),
+            cell_chunks: RefCell::new(Vec::new()),
+            cell_spare: RefCell::new(Vec::new()),
             metered: crate::evaluator::core::kernel_fuel_remaining().is_some(),
             fuel_out: Cell::new(false),
             aborted: Cell::new(false),
@@ -2643,7 +2662,9 @@ impl Jit {
                         Value::Array(_)
                         | Value::Struct(_)
                         | Value::TypedArray(_)
-                        | Value::Boxed(_) => {
+                        | Value::Boxed(_)
+                        | Value::List { .. }
+                        | Value::Pair(_, _) => {
                             unreachable!("flat scalar array write-back produced a compound element")
                         }
                     })
@@ -3143,7 +3164,10 @@ type MonoPins = (Vec<Ty>, Ty);
 fn mono_pins(scheme: &infer::Scheme) -> Option<MonoPins> {
     match &scheme.ty {
         Ty::Fn(ps, ret)
-            if scheme.vars.is_empty() && ps.iter().all(is_compileable) && is_compileable(ret) =>
+            if scheme.vars.is_empty()
+                && ps.iter().all(|p| is_compileable(p) && !mentions_list(p))
+                && is_compileable(ret)
+                && !mentions_list(ret) =>
         {
             Some((ps.clone(), (**ret).clone()))
         }

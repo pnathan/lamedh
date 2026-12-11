@@ -529,6 +529,25 @@ impl Infer {
             | Ty::Struct(_)
             | Ty::Boxed => Ok(w.clone()),
             Ty::Array(elem) => Ok(Ty::Array(Box::new(self.resolve(elem)?))),
+            // Typed cons lists: compileable only over the scalar halves
+            // `is_compileable` admits (the elaborator's `lists` flag decides
+            // whether a definition may use them at all).
+            Ty::List(elem) => {
+                let t = Ty::List(Box::new(self.resolve(elem)?));
+                if super::is_compileable(&t) {
+                    Ok(t)
+                } else {
+                    Err(format!("type {} is not compileable", super::ty_name(&t)))
+                }
+            }
+            Ty::Pair(a, b) => {
+                let t = Ty::Pair(Box::new(self.resolve(a)?), Box::new(self.resolve(b)?));
+                if super::is_compileable(&t) {
+                    Ok(t)
+                } else {
+                    Err(format!("type {} is not compileable", super::ty_name(&t)))
+                }
+            }
             Ty::Any => Err(format!(
                 "type {} is not compileable (write an explicit `boxed` annotation in a defun-typed/declare-typed signature to carry it through typed code opaquely)",
                 super::ty_name(w)
@@ -970,14 +989,32 @@ mod tests {
     }
 
     #[test]
+    fn compileable_resolve_accepts_scalar_lists_and_pairs() {
+        let inf = Infer::new();
+        for t in [
+            Ty::List(Box::new(Ty::Int64)),
+            Ty::List(Box::new(Ty::Float64)),
+            Ty::Pair(Box::new(Ty::Int64), Box::new(Ty::Int64)),
+            Ty::Pair(
+                Box::new(Ty::List(Box::new(Ty::Int64))),
+                Box::new(Ty::List(Box::new(Ty::Int64))),
+            ),
+        ] {
+            assert_eq!(inf.resolve(&t), Ok(t.clone()));
+        }
+    }
+
+    #[test]
     fn compileable_resolve_rejects_checkable_only_types() {
         let inf = Infer::new();
         // resolve (codegen gate) rejects non-compileable types...
         for t in [
             Ty::Symbol,
             Ty::Str,
-            Ty::List(Box::new(Ty::Int64)),
-            Ty::Pair(Box::new(Ty::Int64), Box::new(Ty::Int64)),
+            // Typed cons lists compile only over scalar elements.
+            Ty::List(Box::new(Ty::Bool)),
+            Ty::List(Box::new(Ty::Symbol)),
+            Ty::Pair(Box::new(Ty::Int64), Box::new(Ty::Str)),
             Ty::Any,
         ] {
             assert!(inf.resolve(&t).is_err(), "resolve should reject {t:?}");
@@ -1046,7 +1083,11 @@ mod tests {
             name: "P".into(),
             fields: vec![("X".into(), Ty::Int64)],
         }))));
-        assert!(!is_compileable(&Ty::List(Box::new(Ty::Int64))));
+        assert!(is_compileable(&Ty::List(Box::new(Ty::Int64))));
+        assert!(!is_compileable(&Ty::List(Box::new(Ty::Bool))));
+        assert!(!is_compileable(&Ty::List(Box::new(Ty::List(Box::new(
+            Ty::Int64
+        ))))));
         assert!(!is_compileable(&Ty::Symbol));
         assert!(!is_compileable(&Ty::Any));
         assert!(!is_compileable(&Ty::Var(0)));

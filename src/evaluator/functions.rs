@@ -533,7 +533,9 @@ fn apply_array_writeback(
                     crate::jit::Value::Array(_)
                     | crate::jit::Value::Struct(_)
                     | crate::jit::Value::TypedArray(_)
-                    | crate::jit::Value::Boxed(_) => {
+                    | crate::jit::Value::Boxed(_)
+                    | crate::jit::Value::List { .. }
+                    | crate::jit::Value::Pair(_, _) => {
                         unreachable!("flat scalar array write-back produced a compound element")
                     }
                 })
@@ -1085,6 +1087,7 @@ pub(super) fn lispval_to_typed(
                 err_val(other)
             )),
         },
+        Ty::List(elem) => crate::jit::lisp_list_to_value(lv, elem),
         // Only compileable types back a native edition, so non-compileable
         // types (#162) and unresolved variables never reach the membrane.
         _ => Err(format!(
@@ -1159,6 +1162,21 @@ pub(super) fn typed_to_lispval(
         // pass-through argument value in other call shapes, so round-trip it
         // rather than asserting unreachable.
         Value::TypedArray(ta) => LispVal::TypedArray(ta),
+        // A typed list result: fresh cells for what the body consed, the
+        // caller's own cells for any suffix it handed back (`eq` intact).
+        Value::List { items, tail, .. } => match ty {
+            Ty::List(elem) => crate::jit::value_list_to_lisp(&items, &tail, |x| {
+                typed_to_lispval(x.clone(), elem, env)
+            }),
+            _ => LispVal::Nil,
+        },
+        Value::Pair(a, b) => match ty {
+            Ty::Pair(ta, tb) => LispVal::Cons {
+                car: Shared::new(typed_to_lispval(*a, ta, env)),
+                cdr: Shared::new(typed_to_lispval(*b, tb, env)),
+            },
+            _ => LispVal::Nil,
+        },
     }
 }
 

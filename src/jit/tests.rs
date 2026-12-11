@@ -2965,3 +2965,45 @@ mod host_intrinsics {
         assert_eq!(agree(&j, "sum", &[i(4)]), fl(expect));
     }
 }
+
+/// Typed cons lists: which `while` loops may free each iteration's buffers
+/// at the back edge (`loop_reclaimable`). Slot 0 and 1 are outer.
+#[test]
+fn loop_reclaimable_admits_only_scalar_outer_flow() {
+    let b = Box::new;
+    let var = |s| b(Core::Var(s));
+    let test = Core::Cmp(NumKind::I, CmpOp::Lt, var(0), var(1));
+    // (setq r (+ r 1)) with a call allocating inside: reclaimable.
+    let alloc_call = Core::Call(0, vec![Core::LitI(5), Core::LitI(0)]);
+    let ok_body = Core::Seq(vec![
+        Core::Assign(
+            1,
+            b(Core::Bin(
+                NumKind::I,
+                BinOp::Add,
+                var(1),
+                b(alloc_call.clone()),
+            )),
+        ),
+        Core::Assign(
+            0,
+            b(Core::Bin(NumKind::I, BinOp::Add, var(0), b(Core::LitI(1)))),
+        ),
+    ]);
+    assert!(loop_reclaimable(&test, &ok_body));
+    // An outer slot assigned a fresh cell: not reclaimable.
+    let cons = Core::StructNew(vec![Core::LitI(1), Core::Var(1)]);
+    assert!(!loop_reclaimable(&test, &Core::Assign(1, b(cons))));
+    // An outer slot passed to a call: not reclaimable (it may hold a buffer
+    // the callee stores a fresh pointer into).
+    assert!(!loop_reclaimable(&test, &Core::Call(0, vec![Core::Var(1)])));
+    // An outer slot read through a field: not reclaimable.
+    assert!(!loop_reclaimable(&test, &Core::FieldGet(var(1), 0)));
+    // A loop-local binding may hold anything.
+    let local = Core::Let(
+        2,
+        b(Core::StructNew(vec![Core::LitI(1), Core::LitI(0)])),
+        b(Core::FieldGet(var(2), 0)),
+    );
+    assert!(loop_reclaimable(&test, &local));
+}
