@@ -286,6 +286,12 @@ struct Args {
     script: Vec<String>,
 }
 
+/// The CLI's global allocator (see the `mimalloc` dependency note in
+/// `cli/Cargo.toml`). Library embedders are unaffected.
+#[cfg(feature = "mimalloc")]
+#[global_allocator]
+static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
 fn main() {
     let args = Args::parse();
     // The tree-walking interpreter uses large stack frames; run it on a big
@@ -317,6 +323,18 @@ fn load_path(path: &str, env: &Shared<Environment>) -> bool {
         return false;
     }
     true
+}
+
+/// End a batch run without dropping the interpreter world. The process is
+/// about to exit and the OS reclaims the memory; walking and freeing every
+/// cons, symbol and closure first cost ~26M instructions (~5 ms, 3.4% of a
+/// full-stdlib boot) for nothing. No `Drop` in the world has an effect
+/// outside the process that exit would not have anyway: files and sockets
+/// are unbuffered `std` handles the OS closes, and `ChildObj`'s drop only
+/// reaps an already-exited child, which exit makes moot. `(exit n)` already
+/// skipped teardown the same way, via `std::process::exit`.
+fn skip_teardown(env: Shared<Environment>) {
+    std::mem::forget(env);
 }
 
 /// Warn when evaluation newly set the OVERFLOW condition flag (issue #244):
@@ -575,6 +593,7 @@ fn run(args: Args) {
             std::process::exit(1);
         }
         warn_on_overflow(&env, had_overflow);
+        skip_teardown(env);
         return;
     }
 
@@ -598,6 +617,7 @@ fn run(args: Args) {
                 }
             }
         }
+        skip_teardown(env);
         return;
     }
 

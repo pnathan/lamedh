@@ -1,5 +1,34 @@
 # v0.5.0 — unreleased
 
+## Faster CLI launch and smaller shipped binary (launch-path PR)
+
+- The `lamedh` binary uses mimalloc as its global allocator (new default
+  `mimalloc` feature of `lamedh-cli`; `--no-default-features` drops it).
+  glibc malloc/free was about 23% of full-stdlib boot instructions. The
+  `lamedh` library is unaffected: embedders keep their own allocator.
+  mimalloc is built with `no_thp`, because its huge-page advice cost a
+  no-stdlib boot +1 ms and +5 MB RSS on Linux.
+- Script and `-s` runs no longer free the whole interpreter world before
+  exiting (about 26M instructions, ~5 ms after a full-stdlib boot). Output,
+  exit codes and `(exit n)` are unchanged.
+- New Cargo profile `dist` (`cargo build --profile dist -p lamedh-cli`, or
+  `cargo install --profile dist`): fat LTO with one codegen unit. The release
+  workflow now ships `dist` binaries. Against `--release`: full-stdlib boot
+  -5% instructions, x86-64 binary 14.4 MB -> 12.1 MB. `--release` itself is
+  unchanged, so `cargo test --release` and the gauntlet keep their build
+  times.
+- Typed (JIT) code's per-call depth check is an inlined fast path with a
+  cold refusal path, so the `jit_enter_call` trampoline stays one call deep
+  under LTO. Errors and their order (pending error, depth cap, native stack)
+  are unchanged.
+- Measured against 0.5.0 head (cloud VM, cachegrind and interleaved medians
+  of 5): full-stdlib boot 1,448M -> 1,216M instructions (`--release`) and
+  1,153M (`dist`); wall 223 -> 186 -> 164 ms. Typed `fib` 2,009M -> 1,706M
+  instructions (`dist`). Of 34 CLI workloads, most run 5-30% faster with
+  `dist`; interpreted `sieve` (10^6-element array, no-compile) runs 4-10%
+  slower in wall time although its instruction count and simulated cache
+  misses are lower.
+
 ## Typed self-recursion no longer calls the host per iteration to free the arena (#704)
 
 - A native typed function whose parameters and return are all scalar and
