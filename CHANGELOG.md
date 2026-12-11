@@ -22,27 +22,41 @@
   about half as much; boot 887M -> 764M instructions.
 
 
-## Startup worlds: `--naked`, `--prelude`, `--library` (#427)
+## **Breaking**: the CLI starts in the core world; libraries load only when asked for (#427)
 
-- The CLI starts with the full standard library, as before. `--prelude`
-  starts with only the Prelude (85M instructions, about 15 ms, against 762M
-  for the full world); `--naked` starts with only builtins and special forms,
-  no `defun` and no `require` (1.7M instructions, about 2 ms).
-  `--library NAME` (`-l`, repeatable) loads a library and its dependencies
-  before the script runs. Libraries load only when asked for, by
-  `--library` or `(require 'name)`; nothing loads on first use.
-- Embedder API: `Environment::naked()` and
-  `Environment::with_libraries(&["json", ...])` (the Prelude plus those
-  libraries) mirror the flags.
-- An unbound name that an unloaded embedded library defines now says so:
+- **Breaking.** `lamedh` (script, `-s`, REPL, `--test`) now starts with the
+  core: the Prelude plus records (`defrecord`), modules, variants, the type
+  table, protocols and the portable checker (`CORE_FILES` in `src/lib.rs`).
+  Every other stdlib file is a library that loads only by `(require 'name)`
+  or `--library name` (`-l`, repeatable): `json`, `http`, `os`, `match`,
+  `rules`, `instrument` (`trace`, `time`, `step-count`), `guard`
+  (`with-fuel`), `testing` (`deftest`), `hashtable`, `typed-island`,
+  `help-data`, and the rest. Nothing loads on first use. A program that used
+  a library without `require` now fails with an error naming the library:
   `Unbound variable: JSON:PARSE — defined by library JSON, which is not
-  loaded; add (require 'json) or run with --library json`. This replaces
-  the did-you-mean suggestion for those names only.
-- Every embedded library now loads on its own from the Prelude: `variants`
-  and `protocols` require `condensation` before using it, `regex` and
-  `hashtable` call `provide`, and `net` no longer lists its record type name
-  as an export (which made `require` warn). `tests/test_library_require.rs`
-  checks each library alone.
+  loaded; add (require 'json) or run with --library json`.
+  Migration: add `(require 'name)` for each library the program uses, or run
+  it with `--library all` for the old world. `--test` loads `testing` itself.
+  `--mcp` and the Rust `Environment::with_stdlib()` are unchanged (whole
+  standard library).
+- Boot cost (cachegrind, empty script): core 278M instructions (the old
+  default was 1,463M before this release; the whole library is now 772M),
+  `--prelude` 85M (about 15 ms), `--naked` 1.7M (about 2 ms; builtins and
+  special forms only, no `defun`, no `require`).
+- Embedder API: `Environment::with_core()` / `with_core_fresh()`,
+  `Environment::naked()`, `Environment::with_libraries(&["json", ...])` (the
+  core plus those libraries), and `lamedh::load_core`.
+- `47-typed-island.lisp` is now the requirable library `typed-island`.
+- Every embedded library now loads on its own: `variants` and `protocols`
+  require `condensation` before using it, `regex` and `hashtable` call
+  `provide`, and `net` no longer lists its record type name as an export
+  (which made `require` warn). `tests/test_library_require.rs` checks each
+  library alone and that every name the error attributes to a library is
+  bound once that library loads.
+- Examples and benchmarks that use libraries now `require` them
+  (`fibonacci`, `sandbox-fuel`, `symbolic-diff`, `hashtable/bench`,
+  `realistic-optjit`); the docs-generation scripts load `doc-renderer` and
+  `help-data`.
 
 ## Typed self-recursion no longer calls the host per iteration to free the arena (#704)
 

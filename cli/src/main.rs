@@ -26,7 +26,8 @@
 //! ## Startup sequence
 //!
 //! 1. The embedded standard library is loaded via
-//!    [`lamedh::environment::Environment::with_stdlib`].
+//!    [`lamedh::environment::Environment::with_core`] (the core world;
+//!    `--library`, `--prelude`, `--naked` change it).
 //! 2. `*ARGV*` is bound to any arguments following the script path (or `()`).
 //! 3. Each `-i path` argument is processed in order.  Directories are expanded
 //!    to all `*.lisp` files sorted by name; files are loaded directly.
@@ -216,15 +217,15 @@ struct Args {
     naked: bool,
 
     /// Start with only the Prelude (`defun`, lists, strings, math, control,
-    /// conditions, format, CL compatibility, `require`) instead of the full
-    /// standard library. Load other libraries with `--library` or
-    /// `(require 'name)`.
+    /// conditions, format, CL compatibility, `require`), without the core's
+    /// records, modules, variants, types and protocols.
     #[arg(long)]
     prelude: bool,
 
     /// Load the named library (e.g. `json`, `http`, `match`) and its
-    /// dependencies before the script, `-s` or REPL runs. Repeatable. A
-    /// no-op for libraries the startup world already contains.
+    /// dependencies before the script, `-s` or REPL runs. Repeatable. The
+    /// default world is the core; libraries load only when named here or by
+    /// `(require 'name)`. `--library all` gives the whole standard library.
     #[arg(long = "library", short = 'l', value_name = "NAME", action = clap::ArgAction::Append)]
     libraries: Vec<String>,
 
@@ -444,24 +445,31 @@ fn run_fmt(args: &Args, check_only: bool) -> ! {
     std::process::exit(if check_only && changed { 1 } else { 0 });
 }
 
-/// The startup environment selected by `--naked` / `--prelude` (default:
-/// the full standard library), plus each `--library`. Uses the `_fresh`
-/// constructors: the CLI builds exactly one environment per process, so the
-/// per-thread prototype cache would only add a fork pass. Exits with status 2
-/// if a library cannot be loaded.
+/// The startup world: the core by default, `--prelude` or `--naked` for
+/// less, plus each `--library` (`all` = the whole standard library, loaded in
+/// its canonical order). Uses the `_fresh` constructors: the CLI builds
+/// exactly one environment per process, so the per-thread prototype cache
+/// would only add a fork pass. Exits with status 2 if a library cannot load.
 fn boot_environment(args: &Args) -> Shared<Environment> {
+    let all = args.libraries.iter().any(|l| l.eq_ignore_ascii_case("all"));
+    if args.naked && !args.libraries.is_empty() {
+        eprintln!("error: --library needs require, which --naked does not load");
+        std::process::exit(2);
+    }
     let env = if args.naked {
         Environment::naked()
+    } else if all {
+        Environment::with_stdlib_fresh()
     } else if args.prelude {
         Environment::with_prelude_fresh()
     } else {
-        Environment::with_stdlib_fresh()
+        Environment::with_core_fresh()
     };
-    for library in &args.libraries {
-        if args.naked {
-            eprintln!("error: --library {library} needs require, which --naked does not load");
-            std::process::exit(2);
-        }
+    for library in args
+        .libraries
+        .iter()
+        .filter(|l| !l.eq_ignore_ascii_case("all"))
+    {
         if let Err(e) = lamedh::require_module(library, &env) {
             eprintln!("error: --library {library}: {e}");
             std::process::exit(2);
@@ -486,9 +494,16 @@ fn run_test(args: &Args) -> ! {
         std::process::exit(2);
     }
 
-    // Script-mode semantics: a stdlib world with every capability on (a
-    // test file is just another script), same as batch script/-s mode.
+    // Script-mode semantics: the same startup world as batch script/-s mode,
+    // with every capability on (a test file is just another script), plus
+    // the testing library `--test` runs (DEFTEST, the assertions).
     let env = boot_environment(args);
+    if !args.naked
+        && let Err(e) = lamedh::require_module("testing", &env)
+    {
+        eprintln!("error: --test could not load the testing library: {e}");
+        std::process::exit(2);
+    }
     grant_capabilities(args, &env);
 
     for path in &args.script {

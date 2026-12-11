@@ -38,7 +38,7 @@ if [ -z "$MODULE_TABLE" ]; then
   exit 1
 fi
 
-FUNCTION_INDEX="$(cd "$PROJECT_DIR" && cargo run --release -- -s "(render-llms-index)" 2>/dev/null)"
+FUNCTION_INDEX="$(cd "$PROJECT_DIR" && cargo run --release -- -l doc-renderer -l help-data -s "(render-llms-index)" 2>/dev/null)"
 
 if [ -z "$FUNCTION_INDEX" ]; then
   echo "error: (render-llms-index) produced no output -- is lib/97-doc-renderer.lisp intact?" >&2

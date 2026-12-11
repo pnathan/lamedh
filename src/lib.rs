@@ -3871,6 +3871,11 @@ const OPTIONAL_MODULES: &[(&str, &str, &str)] = &[
         "99-help-data.lisp",
         include_str!("../lib/99-help-data.lisp"),
     ),
+    (
+        "TYPED-ISLAND",
+        "47-typed-island.lisp",
+        include_str!("../lib/47-typed-island.lisp"),
+    ),
 ];
 
 /// (source, origin) for `name` (already uppercased) via the first two tiers
@@ -3968,8 +3973,53 @@ pub(crate) fn embedded_sources() -> impl Iterator<Item = &'static str> {
 /// that `require` call would redundantly re-evaluate the dependency a
 /// second time instead of seeing it already loaded.
 pub fn load_stdlib(env: &Shared<Environment>) -> Result<(), LispError> {
+    load_stdlib_files(env, |_| true)
+}
+
+/// The files of the core world ([`Environment::with_core`], the CLI's
+/// default): the Prelude, the portable checker (it wraps the declaration
+/// functions that records, variants and types call), records
+/// (`condensation`), modules, variants, the type table and protocols
+/// (protocols rebinds `length`, `map`, `for-each`, ... so it must be present
+/// before user code, never loaded later). Every other stdlib file is a
+/// library: `(require 'name)`.
+pub const CORE_FILES: &[&str] = &[
+    "00-core.lisp",
+    "01-list.lisp",
+    "02-cxr.lisp",
+    "03-meta.lisp",
+    "04-predicates.lisp",
+    "05-math.lisp",
+    "06-require.lisp",
+    "08-vau.lisp",
+    "12-control.lisp",
+    "13-functional.lisp",
+    "14-strings.lisp",
+    "15-sets-hash.lisp",
+    "16-conditions.lisp",
+    "17-arrays.lisp",
+    "18-format.lisp",
+    "21-cl-compat.lisp",
+    "46-hm-check.lisp",
+    "20-condensation.lisp",
+    "27-modules.lisp",
+    "25-variants.lisp",
+    "28-types.lisp",
+    "29-protocols.lisp",
+];
+
+/// Evaluate the core world's files (see [`CORE_FILES`]) into `env`, in the
+/// stdlib's load order, marking the requirable ones loaded.
+pub fn load_core(env: &Shared<Environment>) -> Result<(), LispError> {
+    load_stdlib_files(env, |f| CORE_FILES.contains(&f))
+}
+
+fn load_stdlib_files(
+    env: &Shared<Environment>,
+    include: impl Fn(&str) -> bool,
+) -> Result<(), LispError> {
     let _embedded = boot::EmbeddedLoad::enter();
-    for (filename, src) in STDLIB_SOURCES {
+    for (filename, src) in STDLIB_SOURCES.iter().filter(|(f, _)| include(f)) {
         let exprs = reader::read_all(src, env)
             .map_err(|e| LispError::Generic(format!("stdlib parse error in {filename}: {e}")))?;
         for expr in exprs {

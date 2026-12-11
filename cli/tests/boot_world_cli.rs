@@ -16,13 +16,37 @@ fn run(args: &[&str]) -> (Option<i32>, String, String) {
 }
 
 #[test]
-fn default_world_has_every_library() {
-    let (code, out, err) = run(&["-s", "(json:parse \"[1,2]\")"]);
+fn default_world_is_the_core_and_libraries_load_only_when_asked() {
+    // Core layers are present: records, variants, protocols.
+    let (code, out, err) = run(&[
+        "-s",
+        "(defrecord pt (x int64) (y int64))",
+        "-s",
+        "(pt-x (make-pt 3 4))",
+        "-s",
+        "(map (lambda (v) (* v v)) (list 1 2))",
+    ]);
+    assert_eq!(code, Some(0), "{err}");
+    assert!(out.contains('3') && out.contains("(1 4)"), "{out}");
+    // Libraries are not.
+    let (code, _, err) = run(&["-s", "(json:parse \"[1]\")"]);
+    assert_ne!(code, Some(0));
+    assert!(
+        err.contains("defined by library JSON, which is not loaded"),
+        "{err}"
+    );
+    let (code, out, err) = run(&["--library", "json", "-s", "(json:parse \"[1,2]\")"]);
     assert_eq!(code, Some(0), "{err}");
     assert!(out.contains('1') && out.contains('2'), "{out}");
-    // --library on a library that is already loaded is a no-op.
-    let (code, _, err) = run(&["--library", "json", "-s", "(json:parse \"[1]\")"]);
+    // --library all is the whole standard library.
+    let (code, out, err) = run(&[
+        "--library",
+        "all",
+        "-s",
+        "(list (module-loaded-p 'http) (module-loaded-p 'help-data) (module-loaded-p 'typed-island))",
+    ]);
     assert_eq!(code, Some(0), "{err}");
+    assert!(out.contains("(T T T)"), "{out}");
 }
 
 #[test]
