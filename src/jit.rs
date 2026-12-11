@@ -82,6 +82,8 @@ use self::parse::*;
 use self::runtime::*;
 use self::types::*;
 
+#[doc(hidden)]
+pub use self::elaboration::{set_scheme_cache_off, set_verify_scheme_cache};
 pub use self::host::{HostFn, HostFnPtr, HostScalar, MAX_HOST_ARITY};
 pub use self::registry::{Jit, TypedFn};
 pub use self::runtime::{
