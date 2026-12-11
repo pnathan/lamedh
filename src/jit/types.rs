@@ -178,22 +178,53 @@ pub enum Analysis {
 pub fn is_compileable(t: &Ty) -> bool {
     match t {
         Ty::Int64 | Ty::Float64 | Ty::Float32 | Ty::Bool | Ty::Char | Ty::Boxed => true,
-        Ty::Array(e) => is_compileable(e),
-        Ty::Struct(d) => d.fields.iter().all(|(_, ft)| is_compileable(ft)),
+        // Typed cons lists (issue: typed cons transform): a list of a
+        // non-pointer scalar, and a pair whose halves are such scalars or
+        // such lists. Nested compounds stay checker-only. NOTE: only
+        // `defun-typed` elaboration can *produce* these (the `lists` flag on
+        // the elaborator); every other codegen path rejects them.
+        Ty::List(e) => is_list_elem(e),
+        Ty::Pair(a, b) => is_pair_half(a) && is_pair_half(b),
+        Ty::Array(e) => !matches!(**e, Ty::List(_) | Ty::Pair(_, _)) && is_compileable(e),
+        Ty::Struct(d) => d
+            .fields
+            .iter()
+            .all(|(_, ft)| !matches!(ft, Ty::List(_) | Ty::Pair(_, _)) && is_compileable(ft)),
         // A sum's representation varies by constructor: checker-only.
         Ty::Variant(_) => false,
         // Parametric nominals are checker-only (erased at runtime).
         Ty::App(_, _) => false,
         // A variable is not (yet) compileable until resolved; the rest are
         // checkable only.
-        Ty::Var(_)
-        | Ty::List(_)
-        | Ty::Pair(_, _)
-        | Ty::Symbol
-        | Ty::Str
-        | Ty::Fn(_, _)
-        | Ty::Record(_, _)
-        | Ty::Any => false,
+        Ty::Var(_) | Ty::Symbol | Ty::Str | Ty::Fn(_, _) | Ty::Record(_, _) | Ty::Any => false,
+    }
+}
+
+/// An element type a compiled `(list T)` may carry: a scalar whose runtime
+/// word is never a pointer. `bool` is excluded on purpose: the membrane reads
+/// any non-`NIL` value as true, so a `(list bool)` argument would be a lossy
+/// copy whose fresh cells could print differently from the caller's.
+pub fn is_list_elem(t: &Ty) -> bool {
+    matches!(t, Ty::Int64 | Ty::Float64 | Ty::Float32 | Ty::Char)
+}
+
+/// A half of a compiled `(pair A B)`: a list element scalar or a list of one.
+pub fn is_pair_half(t: &Ty) -> bool {
+    match t {
+        Ty::List(e) => is_list_elem(e),
+        other => is_list_elem(other),
+    }
+}
+
+/// Whether a type mentions a typed list or pair anywhere: such a value can
+/// only be produced by `defun-typed` code, so every other codegen path
+/// refuses a callee or pin whose signature mentions one.
+pub fn mentions_list(t: &Ty) -> bool {
+    match t {
+        Ty::List(_) | Ty::Pair(_, _) => true,
+        Ty::Array(e) => mentions_list(e),
+        Ty::Fn(ps, r) => ps.iter().any(mentions_list) || mentions_list(r),
+        _ => false,
     }
 }
 
@@ -416,6 +447,25 @@ pub enum Value {
     /// out via `Value::from_word`). See [`Ty::Boxed`] for the representation
     /// and aliasing contract.
     Boxed(LispVal),
+    /// A typed cons list (`(list T)`), materialized as its elements.
+    ///
+    /// On the way **in**, `origin` is the caller's own list: `to_word` copies
+    /// the cells into one arena buffer and records that buffer against
+    /// `origin`, so a result that still points into those cells can be
+    /// mapped back to the caller's cells instead of a copy. On the way
+    /// **out**, `tail` is that mapped-back suffix (`None` = `NIL`): the
+    /// result is `items` consed onto `tail`. Cons cells are immutable, so
+    /// this keeps `eq` identity exactly as the interpreter would have it:
+    /// a cell the typed body consed is fresh in both worlds, and every
+    /// other cell is the caller's own.
+    List {
+        items: Vec<Value>,
+        origin: Option<LispVal>,
+        tail: Option<LispVal>,
+    },
+    /// A typed `(pair A B)` cons cell (a result only: pair parameters are
+    /// refused, since copying one in would lose the cell's identity).
+    Pair(Box<Value>, Box<Value>),
 }
 
 /// Result of a call that also reports post-call array write-back (issue
@@ -522,6 +572,44 @@ impl Value {
                 }
                 Ok(buf as u64)
             }
+            // A typed list (issue: typed cons transform): every cell of
+            // one input list in one arena buffer `[2n, car0, cdr0, car1,
+            // cdr1, …]`. A cell word points one word *before* its car, so
+            // cell `i` is `buf + 2i` and reads its car at `+8` and its cdr
+            // at `+16` — the same offsets a 2-field `StructNew` buffer uses,
+            // which is how typed code builds new cells. `NIL` is word 0.
+            (Value::List { items, origin, .. }, Ty::List(elem)) => {
+                if items.is_empty() {
+                    return Ok(0);
+                }
+                let n = items.len();
+                let buf = ctx.alloc_buffer(2 * n);
+                for (i, it) in items.iter().enumerate() {
+                    let w = it.to_word(elem, ctx)?;
+                    unsafe {
+                        *buf.add(2 * i + 1) = w;
+                        *buf.add(2 * i + 2) = if i + 1 < n {
+                            buf.add(2 * (i + 1)) as u64
+                        } else {
+                            0
+                        };
+                    }
+                }
+                if let Some(lv) = origin {
+                    ctx.note_list_origin(buf as u64, n, lv.clone());
+                }
+                Ok(buf as u64)
+            }
+            (Value::Pair(a, b), Ty::Pair(ta, tb)) => {
+                let wa = a.to_word(ta, ctx)?;
+                let wb = b.to_word(tb, ctx)?;
+                let buf = ctx.alloc_buffer(2);
+                unsafe {
+                    *buf.add(1) = wa;
+                    *buf.add(2) = wb;
+                }
+                Ok(buf as u64)
+            }
             _ => Err(format!(
                 "value {self:?} does not match type {}",
                 ty_name(ty)
@@ -571,14 +659,40 @@ impl Value {
                 }
                 Value::Struct(fields)
             }
+            // Walk the cells until `NIL` or a cell copied in from an
+            // argument list, whose remainder is the caller's own suffix.
+            Ty::List(elem) => {
+                let mut items = Vec::new();
+                let mut tail = None;
+                let mut cur = w;
+                while cur != 0 {
+                    if let Some(lv) = ctx.list_origin(cur) {
+                        tail = Some(lv);
+                        break;
+                    }
+                    let p = cur as *const u64;
+                    items.push(Value::from_word(unsafe { *p.add(1) }, elem, ctx));
+                    cur = unsafe { *p.add(2) };
+                }
+                Value::List {
+                    items,
+                    origin: None,
+                    tail,
+                }
+            }
+            Ty::Pair(ta, tb) => {
+                let p = w as *const u64;
+                Value::Pair(
+                    Box::new(Value::from_word(unsafe { *p.add(1) }, ta, ctx)),
+                    Box::new(Value::from_word(unsafe { *p.add(2) }, tb, ctx)),
+                )
+            }
             // Only compileable types cross the membrane: a `Var` is resolved
             // before storage, and the checkable-only types (#162) never back a
             // native edition (`is_compileable` is false for them).
             Ty::Var(_)
             | Ty::Variant(_)
             | Ty::App(_, _)
-            | Ty::List(_)
-            | Ty::Pair(_, _)
             | Ty::Symbol
             | Ty::Str
             | Ty::Fn(_, _)
@@ -2043,6 +2157,20 @@ pub(super) fn stride_walk(core: &Core, sc: &StrideCtx, discard: bool) -> Result<
 /// The direct sub-expressions of `core`, in evaluation order. Exhaustive on
 /// purpose: a new [`Core`] variant must say where its children are, so
 /// whole-tree queries (e.g. host-call collection, #430) cannot silently miss it.
+/// Whether `core` assigns `slot` anywhere (a `Core::Assign` to it). Used by
+/// the typed-list non-empty proof: a fact about a slot holds across a branch
+/// only if the branch never reassigns it.
+pub(super) fn core_assigns_slot(core: &Core, slot: usize) -> bool {
+    if let Core::Assign(s, _) = core
+        && *s == slot
+    {
+        return true;
+    }
+    core_children(core)
+        .into_iter()
+        .any(|c| core_assigns_slot(c, slot))
+}
+
 pub(super) fn core_children(core: &Core) -> Vec<&Core> {
     match core {
         Core::LitI(_) | Core::LitF(_) | Core::Var(_) => vec![],

@@ -89,6 +89,25 @@ pub struct Ctx<'a> {
     /// and aliasing contract. Dropped with the rest of `Ctx` when the
     /// top-level membrane call returns.
     pub(super) boxed: RefCell<Vec<LispVal>>,
+    /// Typed-list argument buffers and the caller lists they were copied
+    /// from (issue: typed cons transform): `(first cell word, cell count,
+    /// original list)`. `Value::from_word` maps a result cell found in one of
+    /// these buffers back to the caller's own suffix, preserving `eq`.
+    pub(super) list_origins: RefCell<Vec<(u64, usize, LispVal)>>,
+    /// Bump region for 2-field cells — typed cons cells and 2-field structs
+    /// (issue: typed cons transform). A cell is 3 words `[2, f0, f1]`, the
+    /// exact layout `alloc_buffer(2)` gives, carved out of a chunk rooted in
+    /// the arena like any other buffer. `cell_top`/`cell_end` are byte
+    /// addresses read and bumped inline by native code
+    /// ([`Ctx::CELL_TOP_OFFSET`]); `0`/`0` means no chunk (the first cell
+    /// takes the slow path). `cell_chunk` is the current chunk's arena index
+    /// plus one, so [`Ctx::arena_reclaim`] can drop the bump pointer when it
+    /// frees that chunk.
+    pub(super) cell_top: Cell<u64>,
+    pub(super) cell_end: Cell<u64>,
+    pub(super) cell_chunk: Cell<usize>,
+    /// Cells in the most recent chunk (0 = none yet), so chunks double.
+    pub(super) cell_chunk_cells: Cell<usize>,
     /// Whether this call runs under an armed kernel fuel budget (issue
     /// #502), sampled when the `Ctx` is built. A metered call never enters
     /// a native or closure edition — their internal loops never return to
@@ -215,6 +234,14 @@ impl Ctx<'_> {
     /// Byte offset of the `arena_len` mirror, read by native code.
     #[cfg(feature = "jit")]
     pub(super) const ARENA_LEN_OFFSET: usize = std::mem::offset_of!(Ctx<'_>, arena_len);
+    /// Byte offsets of the cell bump pointer and its limit, read and bumped
+    /// by native code's inline cell allocation.
+    #[cfg(feature = "jit")]
+    pub(super) const CELL_TOP_OFFSET: usize = std::mem::offset_of!(Ctx<'_>, cell_top);
+    #[cfg(feature = "jit")]
+    pub(super) const CELL_END_OFFSET: usize = std::mem::offset_of!(Ctx<'_>, cell_end);
+    /// Words per bump-allocated cell: header + two fields.
+    pub(super) const CELL_WORDS: usize = 3;
 
     /// Whether this call has already failed (#709): see [`Ctx::aborted`].
     #[inline]
@@ -359,6 +386,14 @@ impl Ctx<'_> {
             "Ctx::arena_len out of step with the arena (native reclaim edges trust it)"
         );
         if arena.len() > mark {
+            // Freeing the current cell chunk leaves no bump region.
+            let chunk = self.cell_chunk.get();
+            if chunk > mark {
+                self.cell_chunk.set(0);
+                self.cell_chunk_cells.set(0);
+                self.cell_top.set(0);
+                self.cell_end.set(0);
+            }
             let freed: usize = arena[mark..].iter().map(|b| b.len()).sum();
             // Debug aid: poison freed words so a use-after-free in a test
             // reads 0xDEAD.. instead of plausible stale data.
@@ -395,6 +430,62 @@ impl Ctx<'_> {
         let ptr = buf.as_ptr() as u64;
         self.root_buffer(buf);
         ptr
+    }
+
+    /// Allocate a struct buffer of `n` fields: a bump-allocated cell when
+    /// `n == 2` (cons cells, pairs, 2-field structs), else [`Ctx::alloc_buffer`].
+    /// Same layout either way; fields start zeroed.
+    pub(super) fn alloc_struct(&self, n: usize) -> *mut u64 {
+        if n == 2 {
+            self.alloc_cell()
+        } else {
+            self.alloc_buffer(n)
+        }
+    }
+
+    /// One 2-field cell `[2, 0, 0]` from the bump region, refilling it with a
+    /// fresh chunk (sizes doubling from 64 cells to 64 Ki cells) when full.
+    pub(super) fn alloc_cell(&self) -> *mut u64 {
+        const BYTES: u64 = (Ctx::CELL_WORDS * 8) as u64;
+        let top = self.cell_top.get();
+        let p = if top != 0 && top + BYTES <= self.cell_end.get() {
+            self.cell_top.set(top + BYTES);
+            top as *mut u64
+        } else {
+            return self.refill_cells();
+        };
+        unsafe {
+            *p = 2;
+            *p.add(1) = 0;
+            *p.add(2) = 0;
+        }
+        p
+    }
+
+    #[cold]
+    fn refill_cells(&self) -> *mut u64 {
+        const MIN_CELLS: usize = 64;
+        const MAX_CELLS: usize = 64 * 1024;
+        let cells = {
+            let last = self.cell_chunk_cells.get();
+            if last == 0 {
+                MIN_CELLS
+            } else {
+                (last * 2).min(MAX_CELLS)
+            }
+        };
+        self.cell_chunk_cells.set(cells);
+        let mut buf = vec![0u64; cells * Ctx::CELL_WORDS].into_boxed_slice();
+        let base = buf.as_mut_ptr();
+        self.root_buffer(buf);
+        self.cell_chunk.set(self.arena_len.get() as usize);
+        let start = base as u64;
+        let end = start + (cells * Ctx::CELL_WORDS * 8) as u64;
+        // The first cell of the chunk is the one being allocated.
+        self.cell_top.set(start + (Ctx::CELL_WORDS * 8) as u64);
+        self.cell_end.set(end);
+        unsafe { *base = 2 };
+        base
     }
 
     pub(super) fn alloc_buffer(&self, n: usize) -> *mut u64 {
@@ -562,6 +653,36 @@ impl Ctx<'_> {
     /// records a [`pending_error`](Ctx::pending_error) and returns `NIL` as
     /// the memory-safe substitute, matching every other fallible `Ctx`
     /// operation's discipline.
+    /// Record that the `n` cells starting at `first` were copied from `lv`.
+    pub(super) fn note_list_origin(&self, first: u64, n: usize, lv: LispVal) {
+        self.list_origins.borrow_mut().push((first, n, lv));
+    }
+
+    /// The caller's own list suffix a copied-in cell stands for, if `cell`
+    /// is one of the cells [`Ctx::note_list_origin`] recorded.
+    pub(super) fn list_origin(&self, cell: u64) -> Option<LispVal> {
+        let origins = self.list_origins.borrow();
+        for (first, n, lv) in origins.iter() {
+            if cell < *first {
+                continue;
+            }
+            let off = cell - first;
+            if !off.is_multiple_of(16) || (off / 16) as usize >= *n {
+                continue;
+            }
+            let mut cur = lv.clone();
+            for _ in 0..off / 16 {
+                let next = match &cur {
+                    LispVal::Cons { cdr, .. } => (**cdr).clone(),
+                    _ => break,
+                };
+                cur = next;
+            }
+            return Some(cur);
+        }
+        None
+    }
+
     pub(super) fn unbox(&self, w: u64) -> LispVal {
         if w == 0 {
             return LispVal::Nil;
@@ -632,6 +753,11 @@ impl Ctx<'_> {
             max_depth: DEFAULT_TYPED_CALL_DEPTH_LIMIT,
             pending_error: RefCell::new(None),
             boxed: RefCell::new(Vec::new()),
+            list_origins: RefCell::new(Vec::new()),
+            cell_top: Cell::new(0),
+            cell_end: Cell::new(0),
+            cell_chunk: Cell::new(0),
+            cell_chunk_cells: Cell::new(0),
             // Raw entries are documented as unmetered (see `entry.rs`).
             metered: false,
             fuel_out: Cell::new(false),
@@ -717,6 +843,16 @@ pub(crate) unsafe extern "C" fn jit_alloc(ctx: *const core::ffi::c_void, n: u64)
     // word; reinterpret it back so a negative size gets the evaluator's
     // "non-negative integer" error instead of becoming a huge unsigned size.
     ctx.alloc_buffer_signed(n as i64)
+}
+
+/// Host trampoline for a 2-field cell when native code's inline bump
+/// allocation finds the region empty or full ([`Ctx::alloc_cell`]).
+///
+/// # Safety: as [`jit_alloc`].
+#[cfg(feature = "jit")]
+pub(crate) unsafe extern "C" fn jit_alloc_cell(ctx: *const core::ffi::c_void) -> *mut u64 {
+    let ctx = unsafe { &*(ctx as *const Ctx) };
+    ctx.alloc_cell()
 }
 
 /// [`jit_alloc`]'s counterpart for the inline (contiguous array-of-structs)
@@ -1706,7 +1842,7 @@ fn eval_core_nontail(core: &Core, env: &mut [u64], ctx: &Ctx) -> u64 {
                 .iter()
                 .map(|c| eval_core_nontail(c, env, ctx))
                 .collect();
-            let base = ctx.alloc_buffer(vals.len());
+            let base = ctx.alloc_struct(vals.len());
             for (i, v) in vals.iter().enumerate() {
                 unsafe { *base.add(i + 1) = *v };
             }
@@ -2064,7 +2200,7 @@ pub(super) fn eval_core_traced(
                 .iter()
                 .map(|c| eval_core_traced(c, env, ctx, depth + 1, log))
                 .collect();
-            let base = ctx.alloc_buffer(vals.len());
+            let base = ctx.alloc_struct(vals.len());
             for (i, v) in vals.iter().enumerate() {
                 unsafe { *base.add(i + 1) = *v };
             }
@@ -2644,7 +2780,7 @@ pub fn compile(core: &Core) -> Compiled {
         Core::StructNew(inits) => {
             let cinits: Vec<Compiled> = inits.iter().map(compile).collect();
             Rc::new(move |e, c| {
-                let base = c.alloc_buffer(cinits.len());
+                let base = c.alloc_struct(cinits.len());
                 for (i, ci) in cinits.iter().enumerate() {
                     let v = ci(e, c);
                     unsafe { *base.add(i + 1) = v };

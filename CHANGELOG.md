@@ -1,3 +1,45 @@
+# v0.5.1 — unreleased
+
+## Typed cons lists in `defun-typed` (PR #TBD)
+
+- `defun-typed` signatures and bodies accept `(list T)` for `T` in `int64`,
+  `float64`, `float32`, `char`, and `(pair A B)` whose halves are such
+  scalars or lists. `cons`, `car`/`first`, `cdr`/`rest`, `null`/`endp`,
+  `consp` and `nil`/`'()` compile to native code: a cell is a 2-word arena
+  buffer, `nil` is word 0, `cdr` of `nil` is `nil`.
+- `car` of a list compiles only where the list is proven non-empty: inside
+  the else branch of `(if (null x) ...)` (or the then branch of
+  `(if (consp x) ...)` / `(if (not (null x)) ...)`) on a local the branch
+  never reassigns. Anywhere else the definition is rejected with
+  "`car` of a list not proven non-empty", because the interpreter's
+  `(car nil)` is `NIL`, which an element type cannot hold.
+- Membrane: a list argument is copied in and must hold exactly the element
+  type (no `1` -> `1.0` coercion) and be proper; otherwise the call raises
+  the usual typed-argument error. On return, any suffix that still points
+  into an argument's cells is handed back as the caller's own cells, so
+  `eq` identity is exactly what the interpreter gives (cells are
+  immutable). A `pair` may be a result but not a parameter (copying a pair
+  in would lose its identity). Lists of more than 8,388,608 elements are
+  refused at the membrane.
+- Plain `defun`, `defun*` and `jit-optimize` never compile list code, and
+  refuse natively calling a function whose signature mentions a list, so no
+  existing definition changes tier.
+- 2-field cells (typed cons cells, pairs and 2-field structs) are bump
+  allocated from chunks in the call arena (inline in native code) instead
+  of one heap allocation each. Memory is still released when the
+  top-level typed call returns (or at the existing scalar self-tail-call
+  reclaim edges, #212), as for typed arrays.
+- Measured (release CLI, this cloud box): the typed editions of
+  `benchmarks/tri-impl` `lists` (3 x build+reverse of 10^6) and `msort`
+  (10^5) run at ~18 instructions per cell (cachegrind; interpreter ~5,700).
+  Wall time per build+reverse pair 0.87 s -> 23 ms; per sort 3.4 s -> 65 ms.
+  The remainder is page faults on fresh arena memory: the arena is only
+  freed when the call returns.
+- Embedding API: `jit::Value::List { items, origin, tail }` and
+  `jit::Value::Pair`; `jit::is_compileable` is true for the list/pair types
+  above. **Breaking** for Rust embedders that match `jit::Value`
+  exhaustively.
+
 # v0.5.0 — unreleased
 
 ## Startup: the checker reuses derived callee schemes across definitions (#702)

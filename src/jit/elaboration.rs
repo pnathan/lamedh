@@ -273,6 +273,16 @@ pub(super) struct Cx<'a> {
     /// Cross-run scheme cache for resolver-derived callees (#702); `None`
     /// where the caller does not keep one.
     pub(super) track: Option<DeriveTrack<'a>>,
+    /// Typed cons lists (issue: typed cons transform): whether this codegen
+    /// elaboration may build and take apart `(list T)`/`(pair A B)` values.
+    /// Set only for `defun-typed`, so plain `defun`/`defun*` auto-compilation
+    /// never changes tier because of it.
+    pub(super) lists: bool,
+    /// Slots proven to hold a non-empty list at the current point: the else
+    /// branch of `(if (null x) ...)` that never assigns `x`. `car` compiles
+    /// only on one of these (the interpreter's `(car nil)` is `NIL`, which a
+    /// typed element cannot hold).
+    pub(super) nonempty: RefCell<Vec<(usize, bool)>>,
 }
 
 /// Issue #476: a `boxed` handle is inert cargo — the only operations that
@@ -423,6 +433,8 @@ impl Cx<'_> {
             LispVal::String(_) if self.checking => Ok((Core::LitI(0), Ty::Str)),
             LispVal::Char(_) if self.checking => Ok((Core::LitI(0), Ty::Char)),
             LispVal::Nil if self.checking => Ok((Core::LitI(0), Ty::List(Box::new(self.fresh())))),
+            // Typed cons lists: `NIL` is the empty list, word 0.
+            LispVal::Nil if self.lists => Ok((Core::LitI(0), Ty::List(Box::new(self.fresh())))),
             LispVal::Cons { .. } => {
                 let items = list_to_vec(form);
                 let head = match items.first() {
@@ -620,6 +632,15 @@ impl Cx<'_> {
                     // `Core::LitI(0)` for type purposes — they typecheck untyped
                     // `defun` bodies but must NOT reach codegen (they would
                     // miscompile to literal 0), so they stay gated on `checking`.
+                    // Typed cons lists (defun-typed only): real cells.
+                    "CONS" if self.lists => self.elab_tcons(args, scope, max),
+                    "CAR" | "FIRST" if self.lists => self.elab_tcar(args, scope, max),
+                    "CDR" | "REST" if self.lists => self.elab_tcdr(args, scope, max),
+                    "NULL" | "ENDP" if self.lists => self.elab_tnull(args, CmpOp::Eq, scope, max),
+                    "CONSP" if self.lists => self.elab_tnull(args, CmpOp::Ne, scope, max),
+                    "QUOTE" if self.lists && matches!(args, [LispVal::Nil]) => {
+                        Ok((Core::LitI(0), Ty::List(Box::new(self.fresh()))))
+                    }
                     "CONS" if self.checking => self.elab_cons(args, scope, max),
                     "CAR" | "FIRST" if self.checking => self.elab_car(args, scope, max),
                     "CDR" | "REST" if self.checking => self.elab_cdr(args, scope, max),
@@ -1033,9 +1054,16 @@ impl Cx<'_> {
             ));
         }
         let saved = scope.len();
-        let (t, tt) = self.elab(&args[1], scope, max)?;
+        // Typed cons lists: `(if (null x) a b)` proves `x` non-empty in `b`
+        // (and `(if (consp x) a b)` / `(if (not (null x)) a b)` in `a`).
+        let fact = if self.lists {
+            self.nonempty_fact(&args[0], scope)
+        } else {
+            None
+        };
+        let (t, tt) = self.with_fact(fact.filter(|f| f.1), &args[1], scope, max)?;
         scope.truncate(saved);
-        let (e, te) = self.elab(&args[2], scope, max)?;
+        let (e, te) = self.with_fact(fact.filter(|f| !f.1), &args[2], scope, max)?;
         scope.truncate(saved);
         // `nil` is also false (#505): a branch ending in `nil` meeting a
         // `bool` branch is that boolean's false, not a heterogeneous `any`.
@@ -1765,6 +1793,8 @@ impl Cx<'_> {
                     assumptions: RefCell::new(HashMap::default()),
                     avoid_gen: RefCell::new(Vec::new()),
                     track: None,
+                    lists: false,
+                    nonempty: RefCell::new(Vec::new()),
                 };
                 let fresh = resolver(name)
                     .as_deref()
@@ -2002,6 +2032,17 @@ impl Cx<'_> {
         let callee = &self.funcs[id];
         let params = callee.params.borrow().clone();
         let ret = callee.ret.borrow().clone();
+        // Typed cons lists exist only in `defun-typed` code: any other codegen
+        // path calling a list-typed function would put a list on its own
+        // membrane, which only `defun-typed` opts into.
+        if !self.checking
+            && !self.lists
+            && (mentions_list(&ret) || params.iter().any(|(_, t)| mentions_list(t)))
+        {
+            return Err(format!(
+                "`{name}` takes or returns a typed list; only defun-typed code may call it natively"
+            ));
+        }
         if args.len() != params.len() {
             return Err(format!(
                 "`{name}` expects {} args, got {}",
@@ -2644,6 +2685,236 @@ impl Cx<'_> {
         }
         let (kind, ty) = self.reduce_elem_kind(&elem, "`array-dot`")?;
         Ok((Core::ArrayDot(kind, Box::new(a), Box::new(b)), ty))
+    }
+
+    // --- typed cons lists (defun-typed codegen) -------------------------------
+    // A list is word 0 (`NIL`) or a pointer to a cell laid out like a 2-field
+    // struct buffer: car at +8, cdr at +16, built by `Core::StructNew`. A
+    // pair is the same cell, never `NIL`. Only scalar elements are allowed
+    // (`is_list_elem`), so no cell ever points at another arena buffer except
+    // through a cdr or a pair's list half.
+
+    /// `(null x)` / `(endp x)` / `(consp x)` / `(not (null x))` on a local:
+    /// `Some((slot, true))` when the slot is non-empty in the THEN branch,
+    /// `Some((slot, false))` when in the ELSE branch.
+    fn nonempty_fact(&self, cond: &LispVal, scope: &Scope) -> Option<(usize, bool)> {
+        let items = list_to_vec(cond);
+        let head = |v: &LispVal| match v {
+            LispVal::Symbol(s) => Some(s.borrow().name.clone()),
+            _ => None,
+        };
+        let slot_of = |v: &LispVal| match v {
+            LispVal::Symbol(s) => {
+                let n = s.borrow().name.clone();
+                scope.iter().rposition(|(m, _)| *m == n)
+            }
+            _ => None,
+        };
+        match items.as_slice() {
+            [h, x] => match head(h)?.as_str() {
+                "NULL" | "ENDP" => Some((slot_of(x)?, false)),
+                "CONSP" => Some((slot_of(x)?, true)),
+                "NOT" => {
+                    let inner = list_to_vec(x);
+                    match inner.as_slice() {
+                        [h2, y] if matches!(head(h2)?.as_str(), "NULL" | "ENDP") => {
+                            Some((slot_of(y)?, true))
+                        }
+                        _ => None,
+                    }
+                }
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    /// Elaborate `form` with `fact`'s slot known non-empty. The fact holds
+    /// only if `form` never assigns the slot (checked on the produced Core,
+    /// which sees every assignment however it was spelled); if it does and
+    /// a `car` relied on the fact, the definition is rejected.
+    fn with_fact(
+        &self,
+        fact: Option<(usize, bool)>,
+        form: &LispVal,
+        scope: &mut Scope,
+        max: &mut usize,
+    ) -> Result<(Core, Ty), String> {
+        let Some((slot, _)) = fact else {
+            return self.elab(form, scope, max);
+        };
+        let depth = {
+            let mut ne = self.nonempty.borrow_mut();
+            ne.push((slot, false));
+            ne.len()
+        };
+        let res = self.elab(form, scope, max);
+        let used = {
+            let mut ne = self.nonempty.borrow_mut();
+            let used = ne.get(depth - 1).is_some_and(|f| f.1);
+            ne.truncate(depth - 1);
+            used
+        };
+        let (core, ty) = res?;
+        if used && core_assigns_slot(&core, slot) {
+            return Err(
+                "`car` of a list not proven non-empty: the branch guarded by `null` also assigns the list"
+                    .to_string(),
+            );
+        }
+        Ok((core, ty))
+    }
+
+    /// Whether `slot` is proven non-empty here; marks the fact used.
+    fn proven_nonempty(&self, core: &Core) -> bool {
+        let Core::Var(slot) = core else {
+            return false;
+        };
+        let mut ne = self.nonempty.borrow_mut();
+        match ne.iter_mut().rev().find(|f| f.0 == *slot) {
+            Some(f) => {
+                f.1 = true;
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// `(cons x y)`: a list cell, or a pair cell when the head is itself a
+    /// list or the tail a known non-list (lists of lists do not compile, so
+    /// a list head can only mean a pair).
+    fn elab_tcons(
+        &self,
+        args: &[LispVal],
+        scope: &mut Scope,
+        max: &mut usize,
+    ) -> Result<(Core, Ty), String> {
+        if args.len() != 2 {
+            return Err(format!("`cons` expects 2 args, got {}", args.len()));
+        }
+        let (a, ta) = self.elab(&args[0], scope, max)?;
+        let (b, tb) = self.elab(&args[1], scope, max)?;
+        let wa = self.walk(&ta);
+        let wb = self.walk(&tb);
+        let ty = if matches!(wa, Ty::List(_)) || Self::known_non_list(&wb) {
+            Ty::Pair(Box::new(wa), Box::new(wb))
+        } else {
+            let lst = Ty::List(Box::new(ta));
+            if self.unify(&tb, &lst).is_err() {
+                return Err(format!(
+                    "`cons`: tail {} is not a list of the head's type",
+                    ty_name(&self.walk(&tb))
+                ));
+            }
+            self.walk(&lst)
+        };
+        Ok((Core::StructNew(vec![a, b]), ty))
+    }
+
+    /// `(car x)`: a pair's first half, or a list's head — the latter only on
+    /// a local proven non-empty (see [`Cx::nonempty_fact`]).
+    fn elab_tcar(
+        &self,
+        args: &[LispVal],
+        scope: &mut Scope,
+        max: &mut usize,
+    ) -> Result<(Core, Ty), String> {
+        if args.len() != 1 {
+            return Err(format!("`car` expects 1 arg, got {}", args.len()));
+        }
+        let (x, tx) = self.elab(&args[0], scope, max)?;
+        if let Ty::Pair(a, _) = self.walk(&tx) {
+            return Ok((Core::FieldGet(Box::new(x), 0), *a));
+        }
+        let elem = self.fresh();
+        if self.unify(&tx, &Ty::List(Box::new(elem.clone()))).is_err() {
+            return Err(format!(
+                "`car` expects a list, got {}",
+                ty_name(&self.walk(&tx))
+            ));
+        }
+        if !self.proven_nonempty(&x) {
+            return Err(
+                "`car` of a list not proven non-empty (guard it: (if (null x) ... (car x)))"
+                    .to_string(),
+            );
+        }
+        Ok((Core::FieldGet(Box::new(x), 0), self.walk(&elem)))
+    }
+
+    /// `(cdr x)`: a pair's second half, or a list's tail (`NIL` of `NIL`).
+    fn elab_tcdr(
+        &self,
+        args: &[LispVal],
+        scope: &mut Scope,
+        max: &mut usize,
+    ) -> Result<(Core, Ty), String> {
+        if args.len() != 1 {
+            return Err(format!("`cdr` expects 1 arg, got {}", args.len()));
+        }
+        // Reserve the temp slot first (#501): it is live while `x` runs.
+        let tmp = scope.len();
+        scope.push((String::new(), self.fresh()));
+        *max = (*max).max(scope.len());
+        let res = self.elab(&args[0], scope, max);
+        scope.truncate(tmp);
+        let (x, tx) = res?;
+        if let Ty::Pair(_, b) = self.walk(&tx) {
+            return Ok((Core::FieldGet(Box::new(x), 1), *b));
+        }
+        let lst = Ty::List(Box::new(self.fresh()));
+        if self.unify(&tx, &lst).is_err() {
+            return Err(format!(
+                "`cdr` expects a list, got {}",
+                ty_name(&self.walk(&tx))
+            ));
+        }
+        let ty = self.walk(&lst);
+        if self.proven_nonempty(&x) {
+            return Ok((Core::FieldGet(Box::new(x), 1), ty));
+        }
+        let var = || Box::new(Core::Var(tmp));
+        Ok((
+            Core::Let(
+                tmp,
+                Box::new(x),
+                Box::new(Core::If(
+                    Box::new(Core::Cmp(
+                        NumKind::I,
+                        CmpOp::Eq,
+                        var(),
+                        Box::new(Core::LitI(0)),
+                    )),
+                    Box::new(Core::LitI(0)),
+                    Box::new(Core::FieldGet(var(), 1)),
+                )),
+            ),
+            ty,
+        ))
+    }
+
+    /// `(null x)` (`Eq`) / `(consp x)` (`Ne`): compare the list word with 0.
+    fn elab_tnull(
+        &self,
+        args: &[LispVal],
+        op: CmpOp,
+        scope: &mut Scope,
+        max: &mut usize,
+    ) -> Result<(Core, Ty), String> {
+        if args.len() != 1 {
+            return Err(format!("`null` expects 1 arg, got {}", args.len()));
+        }
+        let (x, tx) = self.elab(&args[0], scope, max)?;
+        if self.unify(&tx, &Ty::List(Box::new(self.fresh()))).is_err() {
+            return Err(format!(
+                "`null` expects a list, got {}",
+                ty_name(&self.walk(&tx))
+            ));
+        }
+        Ok((
+            Core::Cmp(NumKind::I, op, Box::new(x), Box::new(Core::LitI(0))),
+            Ty::Bool,
+        ))
     }
 
     // --- checker-only list/pair forms (#162) -------------------------------
