@@ -72,7 +72,15 @@ const PREFIX: &str = "(defun-typed (prefix int64) ((a (array int64)) (start int6
 fn prefix_sum_agrees_in_and_out_of_the_fast_copy() {
     let j = jit_with(&[PREFIX]);
     let data: Vec<i64> = (0..37).map(|k| (k * 7) % 13 - 6).collect();
-    for (start, n) in [(1, 37), (1, 1), (1, 2), (5, 20), (36, 37), (37, 37), (30, 10)] {
+    for (start, n) in [
+        (1, 37),
+        (1, 1),
+        (1, 2),
+        (5, 20),
+        (36, 37),
+        (37, 37),
+        (30, 10),
+    ] {
         agree(&j, "prefix", &[ints(&data), i(start), i(n)]);
     }
     // Guard fails, slow copy reports the evaluator's errors.
@@ -132,7 +140,11 @@ fn aliased_arrays_agree() {
     let j = jit_with(&[src]);
     let shared = ints(&[1, 2, 3, 4, 5, 6]);
     agree(&j, "twin", &[shared.clone(), shared, i(6)]);
-    agree(&j, "twin", &[ints(&[1, 2, 3, 4, 5, 6]), ints(&[6, 5, 4, 3, 2, 1]), i(6)]);
+    agree(
+        &j,
+        "twin",
+        &[ints(&[1, 2, 3, 4, 5, 6]), ints(&[6, 5, 4, 3, 2, 1]), i(6)],
+    );
 }
 
 #[test]
