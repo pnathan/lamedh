@@ -5,9 +5,218 @@ use super::*;
 
 pub(super) type Scope = Vec<(String, Ty)>;
 
-/// Source of a plain lambda's (params, body) for on-demand call-site
-/// checking (#308) — backed by the environment in checker entry points.
-pub(super) type LambdaSource<'a> = &'a dyn Fn(&str) -> Option<(Vec<String>, Vec<LispVal>)>;
+/// Source of a callee's current lambda for on-demand call-site checking
+/// (#308) — backed by the environment in checker entry points. The lambda
+/// itself (not a copy of its parts) is returned so its identity can
+/// fingerprint a cached derivation (#702); [`lambda_parts`] gives the
+/// (params, body forms) the checker reads.
+pub(super) type LambdaSource<'a> = &'a dyn Fn(&str) -> Option<crate::Shared<crate::Lambda>>;
+
+/// The (params, body forms) of `lam` the checker derives a scheme from, or
+/// `None` when it has none (a `&rest` parameter, or an empty body).
+pub(super) fn lambda_parts(lam: &crate::Lambda) -> Option<(Vec<String>, Vec<LispVal>)> {
+    if lam.rest_param.is_some() {
+        return None;
+    }
+    let body_forms: Vec<LispVal> = match lam.body.as_ref() {
+        LispVal::Cons { car, cdr } if matches!(car.as_ref(), LispVal::Symbol(s) if s.borrow().name == "PROGN") =>
+        {
+            let mut out = Vec::new();
+            let mut cur = cdr.as_ref();
+            while let LispVal::Cons { car, cdr } = cur {
+                out.push(car.as_ref().clone());
+                cur = cdr.as_ref();
+            }
+            out
+        }
+        other => vec![other.clone()],
+    };
+    if body_forms.is_empty() {
+        return None;
+    }
+    Some((lam.params.clone(), body_forms))
+}
+
+/// One name a derivation depended on, and what it read for it.
+pub(super) type Dep = (String, DepFp);
+
+/// What a derivation read for one callee name (#702).
+#[derive(Clone, Debug)]
+pub(super) enum DepFp {
+    /// The resolver's answer: the lambda the name was bound to (`None`: not
+    /// a lambda). Revalidated by pointer identity.
+    Lambda(Option<crate::Shared<crate::Lambda>>),
+    /// A typed function, declared scheme or protocol of that name. Not
+    /// revalidated: the registry drops every entry naming it when any of
+    /// those changes (`Jit::forget_dependents`).
+    Registry,
+}
+
+/// A callee scheme derived through the resolver, kept across checker runs
+/// (#702). Valid while the registry is at `world` and every dep still
+/// resolves to the same lambda; see [`DeriveTrack`].
+#[derive(Clone, Debug)]
+pub(super) struct CachedScheme {
+    pub(super) scheme: Option<infer::Scheme>,
+    pub(super) deps: Rc<[Dep]>,
+    pub(super) world: u64,
+}
+
+/// The cross-run store of [`CachedScheme`]s, indexed by dependency so a
+/// change to one name drops only the entries that read it. The index is
+/// exact (each entry is listed once under each of its deps), and an entry
+/// found invalid is removed, so the store holds at most one entry per
+/// derived name.
+#[derive(Debug, Default)]
+pub(super) struct SchemeCache {
+    entries: HashMap<String, CachedScheme>,
+    by_dep: HashMap<String, std::collections::BTreeSet<String>>,
+}
+
+impl SchemeCache {
+    fn insert(&mut self, name: &str, entry: CachedScheme) {
+        self.remove(name);
+        for (d, _) in entry.deps.iter() {
+            self.by_dep
+                .entry(d.clone())
+                .or_default()
+                .insert(name.to_string());
+        }
+        self.entries.insert(name.to_string(), entry);
+    }
+
+    /// Drop the entry for `name`, if any, and its index registrations.
+    fn remove(&mut self, name: &str) {
+        if let Some(old) = self.entries.remove(name) {
+            for (d, _) in old.deps.iter() {
+                if let Some(keys) = self.by_dep.get_mut(d) {
+                    keys.remove(name);
+                    if keys.is_empty() {
+                        self.by_dep.remove(d);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Drop every entry that read `name`.
+    pub(super) fn forget(&mut self, name: &str) {
+        if let Some(keys) = self.by_dep.get(name).cloned() {
+            for k in keys {
+                self.remove(&k);
+            }
+        }
+    }
+
+    /// Drop every entry (a registry change every derivation may read).
+    pub(super) fn clear(&mut self) {
+        self.entries.clear();
+        self.by_dep.clear();
+    }
+}
+
+/// One callee derivation in flight: the names it resolved, and whether it
+/// read anything that depends on the enclosing context (an enclosing
+/// callee's in-flight assumption, or the top-level function's placeholder).
+struct Frame {
+    own: String,
+    deps: HashMap<String, DepFp>,
+    tainted: bool,
+}
+
+/// Cross-run caching of derived callee schemes (#702). Without it every
+/// `defun` re-derived the scheme of every transitive untyped callee from
+/// its body, which was most of stdlib load time.
+///
+/// A derived scheme is a function of (a) the typed registry, (b) the
+/// lambdas the resolver returned for every name it was asked about, and
+/// (c) the in-flight context: assumptions of enclosing callees and the
+/// placeholder of the function being checked. A result is stored only when
+/// it read nothing of (c) and its scheme is closed (every variable
+/// quantified), so it is independent of the run that produced it. It is
+/// reused only when (a) is unchanged (`world`, bumped by every registry
+/// mutation), each name in (b) still resolves to the identical lambda, and
+/// none of those names is in flight now (an assumption, or the function
+/// being checked), so a fresh derivation would read the same inputs.
+pub(super) struct DeriveTrack<'a> {
+    pub(super) cache: &'a RefCell<SchemeCache>,
+    pub(super) world: u64,
+    /// The function being checked, and its placeholder registry id.
+    pub(super) top: &'a str,
+    pub(super) top_id: usize,
+    frames: RefCell<Vec<Frame>>,
+    /// In-run deps of each `derived` memo entry; `None` when it was tainted.
+    meta: RefCell<HashMap<String, Option<Rc<[Dep]>>>>,
+    /// In-run memo of dep checks: whether `name` resolves now to the lambda
+    /// a cached entry recorded, keyed by (name, recorded lambda address).
+    seen: RefCell<HashMap<(String, usize), bool>>,
+}
+
+impl<'a> DeriveTrack<'a> {
+    pub(super) fn new(
+        cache: &'a RefCell<SchemeCache>,
+        world: u64,
+        top: &'a str,
+        top_id: usize,
+    ) -> Self {
+        DeriveTrack {
+            cache,
+            world,
+            top,
+            top_id,
+            frames: RefCell::new(Vec::new()),
+            meta: RefCell::new(HashMap::default()),
+            seen: RefCell::new(HashMap::default()),
+        }
+    }
+
+    fn taint_all(&self) {
+        for f in self.frames.borrow_mut().iter_mut() {
+            f.tainted = true;
+        }
+    }
+
+    /// An in-flight assumption for `name` was read: every derivation nested
+    /// inside `name`'s own depends on that context. `name`'s own frame does
+    /// not (its self-assumption is part of any fresh derivation of it).
+    fn taint_above(&self, name: &str) {
+        let mut frames = self.frames.borrow_mut();
+        match frames.iter().rposition(|f| f.own == name) {
+            Some(i) => {
+                for f in frames[i + 1..].iter_mut() {
+                    f.tainted = true;
+                }
+            }
+            None => {
+                for f in frames.iter_mut() {
+                    f.tainted = true;
+                }
+            }
+        }
+    }
+
+    /// Merge `deps` into the innermost frame. Outer frames receive them
+    /// when that frame finishes (its deps are merged on pop), so each
+    /// resolver answer is recorded once per frame.
+    fn add_deps(&self, deps: &[Dep]) {
+        if let Some(f) = self.frames.borrow_mut().last_mut() {
+            for (d, fp) in deps {
+                f.deps.entry(d.clone()).or_insert_with(|| fp.clone());
+            }
+        }
+    }
+}
+
+fn same_lambda(
+    a: &Option<crate::Shared<crate::Lambda>>,
+    b: &Option<crate::Shared<crate::Lambda>>,
+) -> bool {
+    match (a, b) {
+        (None, None) => true,
+        (Some(x), Some(y)) => crate::Shared::ptr_eq(x, y),
+        _ => false,
+    }
+}
 
 /// Elaboration context: read-only access to the signatures of all registered
 /// functions, so call sites can be type-checked (and self/forward references
@@ -61,6 +270,9 @@ pub(super) struct Cx<'a> {
     /// scheme is generalized *avoiding* these — see
     /// [`Infer::generalize_avoiding`].
     pub(super) avoid_gen: RefCell<Vec<u32>>,
+    /// Cross-run scheme cache for resolver-derived callees (#702); `None`
+    /// where the caller does not keep one.
+    pub(super) track: Option<DeriveTrack<'a>>,
 }
 
 /// Issue #476: a `boxed` handle is inert cargo — the only operations that
@@ -1425,6 +1637,9 @@ impl Cx<'_> {
         // monotype arrow (standard monomorphic-recursion assumption).
         let assumed = self.assumptions.borrow().get(name).cloned();
         if let Some(Ty::Fn(ps, ret)) = assumed {
+            if let Some(t) = &self.track {
+                t.taint_above(name);
+            }
             if ps.len() != args.len() {
                 return Ok(None);
             }
@@ -1437,14 +1652,25 @@ impl Cx<'_> {
         }
         let memo = self.derived.borrow().get(name).cloned();
         let scheme = match memo {
-            Some(cached) => cached,
+            Some(cached) => {
+                if let Some(t) = &self.track {
+                    match t.meta.borrow().get(name) {
+                        Some(Some(deps)) => t.add_deps(deps),
+                        _ => t.taint_all(),
+                    }
+                }
+                cached
+            }
             None => {
                 let Some(resolver) = self.resolver else {
                     return Ok(None);
                 };
-                let derived = match resolver(name) {
-                    Some((params, body)) => self.check_callee(name, &params, &body).ok(),
-                    None => None,
+                let derived = match &self.track {
+                    Some(t) => self.derive_tracked(t, resolver, name),
+                    None => match resolver(name).as_deref().and_then(lambda_parts) {
+                        Some((params, body)) => self.check_callee(name, &params, &body).ok(),
+                        None => None,
+                    },
                 };
                 self.derived
                     .borrow_mut()
@@ -1474,6 +1700,122 @@ impl Cx<'_> {
             }
             _ => Ok(None),
         }
+    }
+
+    /// Record that the derivation in flight read `name`'s typed signature,
+    /// declared scheme or protocol (#702).
+    fn note_decl_dep(&self, name: &str) {
+        if let Some(t) = &self.track {
+            t.add_deps(&[(name.to_string(), DepFp::Registry)]);
+        }
+    }
+
+    /// [`Self::derived_call`]'s memo miss with a [`DeriveTrack`]: reuse a
+    /// still-valid cross-run result, or derive and record one (#702).
+    fn derive_tracked(
+        &self,
+        t: &DeriveTrack<'_>,
+        resolver: LambdaSource<'_>,
+        name: &str,
+    ) -> Option<infer::Scheme> {
+        // A cached result is valid only if a fresh derivation here would read
+        // exactly what the cached one read.
+        let hit = t.cache.borrow().entries.get(name).cloned().filter(|e| {
+            e.world == t.world && {
+                let assumptions = self.assumptions.borrow();
+                e.deps.iter().all(|(d, fp)| {
+                    if d == t.top || assumptions.contains_key(d) {
+                        return false;
+                    }
+                    let DepFp::Lambda(fp) = fp else {
+                        return true;
+                    };
+                    let key = (
+                        d.clone(),
+                        fp.as_ref().map_or(0, |l| crate::Shared::as_ptr(l) as usize),
+                    );
+                    if let Some(ok) = t.seen.borrow().get(&key) {
+                        return *ok;
+                    }
+                    let ok = same_lambda(&resolver(d), fp);
+                    t.seen.borrow_mut().insert(key, ok);
+                    ok
+                })
+            }
+        });
+        if let Some(e) = hit {
+            if verify_scheme_cache() {
+                // A from-scratch derivation: no cache, no memo, and no
+                // in-flight assumptions (validation above ensured none of
+                // the entry's names is in flight).
+                let scratch = Cx {
+                    funcs: self.funcs,
+                    by_name: self.by_name,
+                    hosts: self.hosts,
+                    structs: self.structs,
+                    generics: self.generics,
+                    variants: self.variants,
+                    declared: self.declared,
+                    protocols: self.protocols,
+                    protocol_dispatch: self.protocol_dispatch,
+                    infer: RefCell::new(Infer::new()),
+                    checking: true,
+                    resolver: Some(resolver),
+                    derived: RefCell::new(HashMap::default()),
+                    assumptions: RefCell::new(HashMap::default()),
+                    avoid_gen: RefCell::new(Vec::new()),
+                    track: None,
+                };
+                let fresh = resolver(name)
+                    .as_deref()
+                    .and_then(lambda_parts)
+                    .and_then(|(params, body)| scratch.check_callee(name, &params, &body).ok());
+                assert_eq!(
+                    fresh.as_ref().map(infer::scheme_name),
+                    e.scheme.as_ref().map(infer::scheme_name),
+                    "scheme cache (#702): stale derived scheme for `{name}`"
+                );
+            }
+            t.add_deps(&e.deps);
+            t.meta
+                .borrow_mut()
+                .insert(name.to_string(), Some(e.deps.clone()));
+            return e.scheme;
+        }
+        // Whatever was cached for `name` no longer holds: drop it now, so a
+        // tainted re-derivation below cannot leave it behind.
+        t.cache.borrow_mut().remove(name);
+        let lam = resolver(name);
+        let parts = lam.as_deref().and_then(lambda_parts);
+        let mut own_deps = HashMap::default();
+        own_deps.insert(name.to_string(), DepFp::Lambda(lam));
+        t.frames.borrow_mut().push(Frame {
+            own: name.to_string(),
+            deps: own_deps,
+            tainted: false,
+        });
+        let derived = match parts {
+            Some((params, body)) => self.check_callee(name, &params, &body).ok(),
+            None => None,
+        };
+        let frame = t.frames.borrow_mut().pop().expect("derive frame");
+        let deps: Rc<[Dep]> = frame.deps.into_iter().collect();
+        t.add_deps(&deps);
+        let clean = !frame.tainted && derived.as_ref().is_none_or(infer::Scheme::is_closed);
+        if clean {
+            t.cache.borrow_mut().insert(
+                name,
+                CachedScheme {
+                    scheme: derived.clone(),
+                    deps: deps.clone(),
+                    world: t.world,
+                },
+            );
+            t.meta.borrow_mut().insert(name.to_string(), Some(deps));
+        } else {
+            t.meta.borrow_mut().insert(name.to_string(), None);
+        }
+        derived
     }
 
     /// Check a callee's own body inside this run and return its generalized
@@ -1554,11 +1896,23 @@ impl Cx<'_> {
         max: &mut usize,
     ) -> Result<(Core, Ty), String> {
         let id = match self.by_name.get(name) {
-            Some(id) => *id,
+            Some(id) => {
+                // The function being checked, through its placeholder: a
+                // callee derivation that reads it depends on this run (#702).
+                if let Some(t) = &self.track
+                    && *id == t.top_id
+                {
+                    t.taint_all();
+                }
+                self.note_decl_dep(name);
+                *id
+            }
             // A typed host intrinsic (#430): a known callee with a native
             // signature. Lisp-defined typed functions of the same name win
             // (they are the later, in-image definition).
             None if self.hosts.contains_key(name) => {
+                // A typed definition of this name would take precedence.
+                self.note_decl_dep(name);
                 return self.elab_host_call(&self.hosts[name].clone(), args, scope, max);
             }
             // A typed PROTOCOL (0.3): several instance schemes, selected by
@@ -1567,6 +1921,7 @@ impl Cx<'_> {
             // an unresolved argument falls back to the shared result type
             // when the instances agree on one, else Any.
             None if self.checking && self.protocols.contains_key(name) => {
+                self.note_decl_dep(name);
                 return self.elab_protocol_call(name, args, scope, max);
             }
             // A **declared** scheme (experimental rows): the Lisp layer asserted
@@ -1574,6 +1929,7 @@ impl Cx<'_> {
             // instantiate it, demand it of the arguments, and yield its result
             // type. Checker-only: codegen still rejects unknown calls.
             None if self.checking && self.declared.contains_key(name) => {
+                self.note_decl_dep(name);
                 let inst = {
                     let mut inf = self.infer.borrow_mut();
                     inf.instantiate(&self.declared[name])
@@ -3586,4 +3942,32 @@ fn check_let_star(args: &[LispVal]) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+thread_local! {
+    static VERIFY_SCHEME_CACHE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static SCHEME_CACHE_OFF: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Test hook (#702): while set on this thread, checker runs neither read nor
+/// write the derived-scheme cache — the behavior before it existed, for
+/// differential tests.
+#[doc(hidden)]
+pub fn set_scheme_cache_off(off: bool) {
+    SCHEME_CACHE_OFF.with(|c| c.set(off));
+}
+
+pub(super) fn scheme_cache_off() -> bool {
+    SCHEME_CACHE_OFF.with(std::cell::Cell::get)
+}
+
+/// Test hook (#702): while set on this thread, every reuse of a cached
+/// derived scheme also derives it afresh and panics if the two differ.
+#[doc(hidden)]
+pub fn set_verify_scheme_cache(on: bool) {
+    VERIFY_SCHEME_CACHE.with(|c| c.set(on));
+}
+
+fn verify_scheme_cache() -> bool {
+    VERIFY_SCHEME_CACHE.with(std::cell::Cell::get)
 }

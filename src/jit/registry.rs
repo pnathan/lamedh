@@ -608,6 +608,17 @@ pub struct Jit {
     /// integer compare instead of a name hash: ids are NOT stable across
     /// redefinition (a redefine allocates a new id and repoints the name).
     pub(super) defs_generation: Cell<u64>,
+    /// Bumped (and `scheme_cache` cleared) by registry changes any checker
+    /// derivation may read: host intrinsics, records, generics, variants,
+    /// typed structs. Changes keyed by one name — a typed function's
+    /// signature, a declared scheme, protocol instances or dispatch — instead
+    /// drop only the cache entries that read that name
+    /// (`forget_dependents`). A checker's own transient placeholder, always
+    /// rolled back, does neither. Part of every cache entry's key (#702).
+    pub(super) world_gen: Cell<u64>,
+    /// Resolver-derived callee schemes kept across checker runs (#702); see
+    /// [`super::elaboration::DeriveTrack`] for when an entry is valid.
+    pub(super) scheme_cache: RefCell<super::elaboration::SchemeCache>,
     /// Registered typed struct definitions, by (uppercased) name. A struct name
     /// is usable as a type in `defun-typed` signatures, and its accessor
     /// functions (`make-NAME`, `NAME-FIELD`, `set-NAME-FIELD`) are generated as
@@ -710,6 +721,9 @@ impl Jit {
             funcs,
             by_name: self.by_name.clone(),
             defs_generation: Cell::new(self.defs_generation.get()),
+            // The forked world's lambdas are new values: start empty.
+            world_gen: Cell::new(self.world_gen.get()),
+            scheme_cache: RefCell::new(Default::default()),
             structs: self.structs.clone(),
             protocol_instances: self.protocol_instances.clone(),
             protocol_dispatch: self.protocol_dispatch.clone(),
@@ -724,6 +738,7 @@ impl Jit {
     /// earlier registration of that name (already-elaborated callers keep the
     /// function they pinned). See `host.rs` for the contract.
     pub fn register_host_fn(&mut self, host: super::host::HostFn) -> Rc<super::host::HostFn> {
+        self.touch();
         let h = Rc::new(host);
         self.hosts.insert(h.name().to_string(), h.clone());
         h
@@ -778,6 +793,7 @@ impl Jit {
     /// caller (the condensation layer) is responsible for generating the
     /// implementation in lockstep.
     pub fn declare_scheme(&mut self, name: &str, form: &LispVal) -> Result<String, String> {
+        self.forget_dependents(name);
         let scheme = parse_scheme_form(form, &self.structs, &self.variants, &self.generics)?;
         let rendered = infer::scheme_name(&scheme);
         self.declared.insert(name.to_string(), scheme);
@@ -788,6 +804,7 @@ impl Jit {
     /// protocol accumulates instances). The scheme's first parameter type
     /// is the instance's selection shape.
     pub fn declare_instance(&mut self, name: &str, form: &LispVal) -> Result<String, String> {
+        self.forget_dependents(name);
         let scheme = parse_scheme_form(form, &self.structs, &self.variants, &self.generics)?;
         let rendered = infer::scheme_name(&scheme);
         self.protocol_instances
@@ -800,6 +817,7 @@ impl Jit {
     /// Set which argument position protocol `name` dispatches on (fn-first
     /// protocols like `map` dispatch on 1; the default is 0).
     pub fn declare_protocol_dispatch(&mut self, name: &str, idx: usize) {
+        self.forget_dependents(name);
         self.protocol_dispatch.insert(name.to_string(), idx);
     }
 
@@ -812,6 +830,7 @@ impl Jit {
     /// (the compiled tier) instead; `is_compileable` reports which tier a
     /// registered def actually supports.
     pub fn declare_record(&mut self, name: &str, field_specs: &LispVal) -> Result<(), String> {
+        self.touch();
         // Two-phase registration (recursive records): first register a
         // provisional def for the record itself and a forward stub for any
         // bare-symbol field type that is neither a builtin type word nor a
@@ -905,6 +924,7 @@ impl Jit {
         params: &[String],
         field_specs: &LispVal,
     ) -> Result<(), String> {
+        self.touch();
         reject_reserved_type_name(name)?;
         let arity = params.len();
         let variant = self
@@ -963,6 +983,7 @@ impl Jit {
         arity: usize,
         ctors: Vec<String>,
     ) -> Result<(), String> {
+        self.touch();
         reject_reserved_type_name(name)?;
         for c in &ctors {
             reject_reserved_type_name(c)?;
@@ -1000,6 +1021,7 @@ impl Jit {
     /// records (before or after — membership is by name). The variant name
     /// must not collide with a record name.
     pub fn declare_variant(&mut self, name: &str, ctors: Vec<String>) -> Result<(), String> {
+        self.touch();
         if self.structs.contains_key(name) {
             return Err(format!(
                 "variant `{name}` collides with an existing record type"
@@ -1054,6 +1076,7 @@ impl Jit {
     /// other typed functions so they rebuild their call-site argument buffers with
     /// the correct size (see `recompile_all_except`).
     fn intern(&mut self, name: &str, params: Vec<(String, Ty)>, ret: Ty) -> (usize, bool) {
+        self.forget_dependents(name);
         if let Some(&id) = self.by_name.get(name) {
             let f = &self.funcs[id];
             let arity_changed = f.params.borrow().len() != params.len();
@@ -1100,6 +1123,7 @@ impl Jit {
     ) {
         let Some((params, ret)) = prior else { return };
         let f = &self.funcs[id];
+        self.forget_dependents(&f.name);
         *f.params.borrow_mut() = params;
         *f.ret.borrow_mut() = ret;
         if arity_changed && f.core.borrow().is_some() {
@@ -1218,6 +1242,7 @@ impl Jit {
         f.deoptimize();
         self.recompile_inline_dependents(id);
         self.by_name.remove(name);
+        self.forget_dependents(name);
         self.defs_generation.set(self.defs_generation.get() + 1);
         true
     }
@@ -1239,6 +1264,7 @@ impl Jit {
         }
         self.invalidate_callers_because(id, "was rebound");
         self.by_name.remove(name);
+        self.forget_dependents(name);
         self.defs_generation.set(self.defs_generation.get() + 1);
         true
     }
@@ -1465,6 +1491,7 @@ impl Jit {
                 derived: RefCell::new(HashMap::default()),
                 assumptions: RefCell::new(HashMap::default()),
                 avoid_gen: RefCell::new(Vec::new()),
+                track: None,
             };
             let (core, body_ty) = cx.elab_body(&items[3..], &mut scope, &mut max_slots)?;
             // The declared return type is a principal-type pin: the body's
@@ -1545,6 +1572,7 @@ impl Jit {
         *f.params.borrow_mut() = resolved_params;
         *f.ret.borrow_mut() = resolved_ret;
         f.slots.set(max_slots);
+        self.forget_dependents(&f.name);
         *f.core.borrow_mut() = Some(core);
         *f.stale.borrow_mut() = None;
         f.recompute_may_mutate();
@@ -1581,6 +1609,7 @@ impl Jit {
             self.restore_signature(id, prior, arity_changed);
         } else {
             self.by_name.remove(name);
+            self.forget_dependents(name);
             self.defs_generation.set(self.defs_generation.get() + 1);
         }
     }
@@ -1683,6 +1712,7 @@ impl Jit {
                 derived: RefCell::new(HashMap::default()),
                 assumptions: RefCell::new(HashMap::default()),
                 avoid_gen: RefCell::new(Vec::new()),
+                track: None,
             };
             let (core, body_ty) = cx.elab_body(body, &mut scope, &mut max_slots)?;
             cx.unify(&body_ty, &ret_var)
@@ -1763,6 +1793,7 @@ impl Jit {
                 derived: RefCell::new(HashMap::default()),
                 assumptions: RefCell::new(HashMap::default()),
                 avoid_gen: RefCell::new(Vec::new()),
+                track: None,
             };
             let (_core, body_ty) = cx.elab_body(body, &mut scope, &mut max_slots)?;
             cx.unify(&body_ty, &ret_var)
@@ -1860,6 +1891,7 @@ impl Jit {
                 derived: RefCell::new(HashMap::default()),
                 assumptions: RefCell::new(HashMap::default()),
                 avoid_gen: RefCell::new(Vec::new()),
+                track: None,
             };
             let (core, body_ty) = cx.elab_body(body, &mut scope, &mut max_slots)?;
             cx.unify(&body_ty, &ret_var)
@@ -1973,6 +2005,14 @@ impl Jit {
                 derived: RefCell::new(HashMap::default()),
                 assumptions: RefCell::new(HashMap::default()),
                 avoid_gen: RefCell::new(own_vars),
+                track: (!super::elaboration::scheme_cache_off()).then(|| {
+                    super::elaboration::DeriveTrack::new(
+                        &self.scheme_cache,
+                        self.world_gen.get(),
+                        name,
+                        new_id,
+                    )
+                }),
             };
             let (_core, body_ty) = cx.elab_body(body, &mut scope, &mut max_slots)?;
             // A gradual `any` body is an `any` return (#505): `unify(any, ret)`
@@ -2065,6 +2105,7 @@ impl Jit {
             derived: RefCell::new(HashMap::default()),
             assumptions: RefCell::new(HashMap::default()),
             avoid_gen: RefCell::new(Vec::new()),
+            track: None,
         };
         let (_, ty) = cx.elab_body(std::slice::from_ref(expr), &mut scope, &mut max_slots)?;
         let resolved = cx.infer.borrow().zonk(&ty);
@@ -2079,6 +2120,7 @@ impl Jit {
     /// generated (uppercased) function names so the caller can install membrane
     /// entries. Fields are laid out as a flat one-word-per-field buffer.
     pub fn define_struct(&mut self, form: &LispVal) -> Result<Vec<String>, String> {
+        self.touch();
         let items = list_to_vec(form);
         match items.first() {
             Some(LispVal::Symbol(s)) if s.borrow().name == "DEFSTRUCT-TYPED" => {}
@@ -2162,6 +2204,21 @@ impl Jit {
             generated.push(setter);
         }
         Ok(generated)
+    }
+
+    /// Record a registry mutation: cached derived schemes (#702) from before
+    /// it are no longer trusted.
+    fn touch(&self) {
+        self.world_gen.set(self.world_gen.get() + 1);
+        self.scheme_cache.borrow_mut().clear();
+    }
+
+    /// What the checker reads for the callee `name` is changing — its typed
+    /// signature, declared scheme, protocol instances or dispatch position:
+    /// drop every cached derivation (#702) that read `name`, by any route.
+    /// Narrower than [`Self::touch`], which drops every entry.
+    fn forget_dependents(&self, name: &str) {
+        self.scheme_cache.borrow_mut().forget(name);
     }
 
     /// Current definitions generation — see the field docs.
