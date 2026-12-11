@@ -91,6 +91,11 @@ pub struct TypedFn {
     /// from; `None` whenever `native` is.
     #[cfg(feature = "jit")]
     pub(super) native_facts: RefCell<Option<super::sealed::NativeFacts>>,
+    /// A recognized closed-form accumulator loop (0.5.1), set by
+    /// `compile_now` from the body its editions are built from and cleared
+    /// by `deoptimize`. Every unmetered entry tries it first and runs the
+    /// loop only when it declines (see `closed.rs`).
+    pub(super) closed: RefCell<Option<std::sync::Arc<super::closed::ClosedSpec>>>,
     pub(super) generation: Cell<u64>,
 }
 
@@ -136,6 +141,7 @@ impl TypedFn {
             entry: Box::new(Cell::new(0)),
             #[cfg(feature = "jit")]
             native_facts: RefCell::new(None),
+            closed: RefCell::new(None),
             generation: Cell::new(0),
         }
     }
@@ -330,6 +336,15 @@ impl TypedFn {
         // per-iteration arena buffers. Only worth the bookkeeping when the
         // body actually calls itself.
         let reclaim = self.reclaim_sig() && has_self_tail_call(&core, self.id);
+        let param_tys: Vec<Ty> = self
+            .params
+            .borrow()
+            .iter()
+            .map(|(_, t)| t.clone())
+            .collect();
+        let closed = super::closed::recognize(&core, self.id, &param_tys, &self.ret.borrow())
+            .map(std::sync::Arc::new);
+        *self.closed.borrow_mut() = closed.clone();
         *self.compiled.borrow_mut() = Some(compile_with_tco(&core, self.id, reclaim));
         // With the `jit` feature, also build a native edition. If Cranelift
         // codegen fails for any reason, fall back to the closure edition
@@ -358,6 +373,7 @@ impl TypedFn {
                 &leaf_callees,
                 &quiet_callees,
                 reclaim,
+                closed,
             ) {
                 Ok(ed) => {
                     self.entry.set(ed.entry_addr());
@@ -428,6 +444,7 @@ impl TypedFn {
 
     pub(super) fn deoptimize(&self) {
         *self.compiled.borrow_mut() = None;
+        *self.closed.borrow_mut() = None;
         self.leaf.set(false);
         self.quiet.set(false);
         #[cfg(feature = "jit")]
@@ -560,6 +577,15 @@ impl TypedFn {
                 args.len()
             ));
             return ctx.alloc_buffer(0) as u64;
+        }
+        // 0.5.1: a recognized accumulator loop answers in closed form when
+        // it can prove the loop never wraps (a native edition does this in
+        // its own prologue). Metered calls run the loop and charge fuel.
+        if !ctx.metered
+            && let Some(spec) = self.closed.borrow().as_ref()
+            && let Some(w) = spec.eval(args)
+        {
+            return w;
         }
         let mut env = vec![0u64; self.slots.get()];
         env[..args.len()].copy_from_slice(args);
@@ -713,6 +739,7 @@ impl Jit {
                     entry: Box::new(Cell::new(0)),
                     #[cfg(feature = "jit")]
                     native_facts: RefCell::new(None),
+                    closed: RefCell::new(f.closed.borrow().clone()),
                     generation: Cell::new(f.generation.get()),
                 })
             })
