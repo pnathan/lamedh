@@ -1,6 +1,6 @@
 # v0.5.0 — unreleased
 
-## Faster CLI launch and smaller shipped binary (launch-path PR)
+## Faster CLI launch and smaller shipped binary (#734)
 
 - The `lamedh` binary uses mimalloc as its global allocator (new default
   `mimalloc` feature of `lamedh-cli`; `--no-default-features` drops it).
