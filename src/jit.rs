@@ -67,6 +67,7 @@ mod sealed;
 #[cfg(feature = "jit")]
 pub use self::sealed::{BulkFault, SealedKernel, bulk_threads};
 
+mod closed;
 mod elaboration;
 mod host;
 mod infer;
@@ -82,6 +83,8 @@ use self::parse::*;
 use self::runtime::*;
 use self::types::*;
 
+#[doc(hidden)]
+pub use self::closed::set_closed_form_enabled;
 #[doc(hidden)]
 pub use self::elaboration::{set_scheme_cache_off, set_verify_scheme_cache};
 pub use self::host::{HostFn, HostFnPtr, HostScalar, MAX_HOST_ARITY};
