@@ -1,5 +1,15 @@
 # v0.5.0 — unreleased
 
+## Performance: cheaper typed-call contexts (#427)
+
+- Typed cons lists (#731) added three `Vec`s and four counters to the
+  per-call native context, which every typed membrane call and raw native
+  entry builds and drops. The list bookkeeping now lives in a side table
+  allocated on first use, so a call that never touches a typed list pays
+  one null word to build and one inline test to drop. A raw 3-float native
+  entry call runs 152 -> 131 instructions (pre-#731: 125); embedder B2.5
+  8.9 -> 7.6 ns, F4 2.79 -> 2.26 ns, A3.5 26.4 -> 24.4 ns.
+
 ## Performance: cheaper native-to-native typed calls (#427)
 
 - Every non-tail call between native typed editions used to make two host
