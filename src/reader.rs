@@ -1047,10 +1047,10 @@ fn parse_struct_literal(
         }
         Ok((
             rest,
-            LispVal::Struct(std::rc::Rc::new(crate::StructObj {
-                type_name: brand.borrow().name.clone(),
+            LispVal::Struct(crate::Shared::new(crate::StructObj::new(
+                brand.borrow().name.as_str(),
                 fields,
-            })),
+            ))),
         ))
     }
 }

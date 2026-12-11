@@ -943,7 +943,7 @@ pub(super) fn lispval_to_typed(
         },
         Ty::Struct(def) => match lv {
             LispVal::Struct(obj) => {
-                if obj.type_name != def.name {
+                if *obj.type_name != *def.name {
                     return Err(format!(
                         "expected struct {}, got {}",
                         def.name, obj.type_name
@@ -1030,10 +1030,7 @@ pub(super) fn typed_to_lispval(
                     .zip(def.fields.iter())
                     .map(|(fv, (_, ft))| typed_to_lispval(fv, ft, env))
                     .collect();
-                LispVal::Struct(Shared::new(StructObj {
-                    type_name: def.name.clone(),
-                    fields: values,
-                }))
+                LispVal::Struct(Shared::new(StructObj::new(def.name.as_str(), values)))
             }
             _ => LispVal::Nil,
         },

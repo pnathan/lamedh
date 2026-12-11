@@ -408,6 +408,10 @@ struct SharedState {
     /// captured environment and every other binding path keep their exact
     /// semantics (they set the bit, and that symbol takes the full walk).
     locally_bound: SharedCell<Vec<u64>>,
+    /// One shared copy of each record brand's name, keyed by the brand
+    /// symbol's id: `record-new` stamps it on every record it builds, so
+    /// constructing a record allocates no name string.
+    brand_names: SharedCell<HashMap<u32, Shared<str>, BuildHasherDefault<FxHasher>>>,
     /// Host-registered module sources for `require` (issue #256): module name
     /// (uppercased) -> Lisp source text, set only via
     /// [`Environment::register_module`]. Checked before the compiled-in
@@ -536,6 +540,7 @@ impl SharedState {
             jit: SharedCell::new(crate::jit::Jit::new()),
             reader_depth_limit: Cell::new(crate::reader::DEFAULT_READER_DEPTH),
             locally_bound: SharedCell::new(Vec::new()),
+            brand_names: SharedCell::new(HashMap::default()),
             module_sources: SharedCell::new(HashMap::new()),
             module_search_paths: SharedCell::new(Vec::new()),
             net_policy: SharedCell::new(None),
@@ -2770,6 +2775,22 @@ impl Environment {
         self.shared.jit.borrow().struct_field_names(name)
     }
 
+    /// The shared name string of record brand `brand` (see
+    /// `SharedState::brand_names`).
+    pub(crate) fn brand_name(&self, brand: &Shared<SharedCell<Symbol>>) -> Shared<str> {
+        let b = brand.borrow();
+        // The name check covers a symbol interned in another namespace whose
+        // id collides with this world's entry.
+        if let Some(n) = self.shared.brand_names.borrow().get(&b.id)
+            && **n == *b.name
+        {
+            return n.clone();
+        }
+        let n: Shared<str> = Shared::from(b.name.as_str());
+        self.shared.brand_names.borrow_mut().insert(b.id, n.clone());
+        n
+    }
+
     /// Field count of record/struct type `name` (see
     /// [`crate::jit::Jit::struct_field_count`]).
     pub(crate) fn jit_struct_field_count(&self, name: &str) -> Option<usize> {
@@ -3750,6 +3771,8 @@ mod worldfork {
                 // The copy preserves every symbol id, so the bitset carries
                 // over as-is.
                 locally_bound: SharedCell::new(old.locally_bound.borrow().clone()),
+                // A cache; the copy refills it on demand.
+                brand_names: SharedCell::new(HashMap::default()),
                 module_sources: SharedCell::new(old.module_sources.borrow().clone()),
                 module_search_paths: SharedCell::new(old.module_search_paths.borrow().clone()),
                 net_policy: SharedCell::new(old.net_policy.borrow().clone()),
@@ -4074,7 +4097,7 @@ mod worldfork {
                     }
                 }
                 LispVal::Struct(s) => {
-                    let mut fields = Vec::with_capacity(s.fields.len());
+                    let mut fields = crate::StructFields::with_capacity(s.fields.len());
                     for f in &s.fields {
                         fields.push(self.copy_val(f)?);
                     }

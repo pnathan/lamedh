@@ -1,5 +1,19 @@
 # v0.5.0 — unreleased
 
+## **Breaking** (Rust embedders): a record is one allocation (#427)
+
+- `StructObj` (the payload of `LispVal::Struct`) changed shape:
+  `type_name` is now `Shared<str>` (was `String`) and `fields` is the new
+  `StructFields` (a `SmallVec<[LispVal; 4]>`, was `Vec<LispVal>`). A record
+  of up to four fields is now a single heap block instead of three (the box,
+  the name string, the field vector), and `record-new` and the `make-Name`
+  constructors share one name string per record type. Build values with the
+  new `StructObj::new(name, fields)`; `"NAME".into()` and `vec.into()`
+  also convert. Lisp programs see no change.
+- Measured (dhat, cachegrind; release CLI): a loop that builds a 2-field
+  record and reads a field went from 5 to 3 allocations and 6,898 to 6,695
+  instructions per iteration.
+
 ## Global references no longer walk the frame chain; `for` and record fields get cheaper (#427)
 
 - A reference to a global (a builtin, a `defun` name, a `def` variable)

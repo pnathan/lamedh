@@ -2573,7 +2573,7 @@ fn apply_record_type_op(
                     err_val(&args[0])
                 )));
             };
-            let name = brand.borrow().name.clone();
+            let name = env.brand_name(brand);
             let n_fields = env.jit_struct_field_count(&name).ok_or_else(|| {
                 LispError::Generic(format!("record-new: unknown record type {name}"))
             })?;
@@ -2586,7 +2586,7 @@ fn apply_record_type_op(
             }
             Ok(LispVal::Struct(Shared::new(crate::StructObj {
                 type_name: name,
-                fields: args[1..].to_vec(),
+                fields: args[1..].iter().cloned().collect(),
             })))
         }
         BuiltinFunc::RecordBrand => {
@@ -2628,7 +2628,7 @@ fn apply_record_type_op(
                 ));
             }
             match &args[0] {
-                LispVal::Struct(obj) => Ok(vec_to_list(obj.fields.clone())),
+                LispVal::Struct(obj) => Ok(vec_to_list(obj.fields.to_vec())),
                 other => Err(LispError::Generic(format!(
                     "RECORD-FIELDS: not a record value, got {}",
                     err_val(other)

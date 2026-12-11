@@ -2772,13 +2772,35 @@ pub struct ChannelObj {
     pub receiver: std::sync::Mutex<std::sync::mpsc::Receiver<String>>,
 }
 
+/// Field storage of a [`StructObj`]: up to four fields live inline in the
+/// record's own allocation, so a record of four or fewer fields is one heap
+/// block (the `Shared` box), not three.
+pub type StructFields = smallvec::SmallVec<[LispVal; 4]>;
+
 /// The payload of a [`LispVal::Struct`].
+///
+/// One allocation per record of up to four fields: the brand name is a
+/// shared string (cloning it is a reference-count bump; constructors reuse
+/// one per type) and the fields are stored inline ([`StructFields`]).
 #[derive(Debug, Clone)]
 pub struct StructObj {
     /// Uppercased typed struct name, e.g. `POINT`.
-    pub type_name: String,
+    pub type_name: Shared<str>,
     /// Field values in declaration order.
-    pub fields: Vec<LispVal>,
+    pub fields: StructFields,
+}
+
+impl StructObj {
+    /// A record value of type `type_name` with `fields` in declaration order.
+    pub fn new(
+        type_name: impl Into<Shared<str>>,
+        fields: impl IntoIterator<Item = LispVal>,
+    ) -> Self {
+        StructObj {
+            type_name: type_name.into(),
+            fields: fields.into_iter().collect(),
+        }
+    }
 }
 
 /// Element type tag for a [`LispVal::TypedArray`] / `jit::Value::TypedArray`.

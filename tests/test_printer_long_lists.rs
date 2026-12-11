@@ -121,13 +121,13 @@ fn quote_forms_print_unchanged() {
 #[test]
 fn records_and_errors_print_unchanged() {
     let rec = LispVal::Struct(Shared::new(StructObj {
-        type_name: "PT".to_string(),
-        fields: vec![n(3), list(vec![s("a\"b"), s("c")]), cons(n(1), n(2))],
+        type_name: "PT".into(),
+        fields: vec![n(3), list(vec![s("a\"b"), s("c")]), cons(n(1), n(2))].into(),
     }));
     assert_eq!(print(&rec), r#"#S(PT 3 ("a\"b" "c") (1 . 2))"#);
     let empty = LispVal::Struct(Shared::new(StructObj {
-        type_name: "EMPTY".to_string(),
-        fields: vec![],
+        type_name: "EMPTY".into(),
+        fields: vec![].into(),
     }));
     assert_eq!(print(&empty), "#S(EMPTY)");
     assert_prints(

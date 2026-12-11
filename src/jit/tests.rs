@@ -2294,8 +2294,8 @@ fn boxed_fixture(env: &Environment) -> Vec<LispVal> {
             LispVal::Number(2),
         ]))),
         LispVal::Struct(Shared::new(StructObj {
-            type_name: "POINT".to_string(),
-            fields: vec![LispVal::Number(1), LispVal::Number(2)],
+            type_name: "POINT".into(),
+            fields: vec![LispVal::Number(1), LispVal::Number(2)].into(),
         })),
     ]
 }
@@ -2373,12 +2373,12 @@ fn boxed_equal_implies_same_hash_for_distinct_struct_instances() {
         "(defun-typed (b-hash int64) ((x boxed)) (hash-code x))",
     ]);
     let a = LispVal::Struct(Shared::new(StructObj {
-        type_name: "POINT".to_string(),
-        fields: vec![LispVal::Number(1), LispVal::Number(2)],
+        type_name: "POINT".into(),
+        fields: vec![LispVal::Number(1), LispVal::Number(2)].into(),
     }));
     let b = LispVal::Struct(Shared::new(StructObj {
-        type_name: "POINT".to_string(),
-        fields: vec![LispVal::Number(1), LispVal::Number(2)],
+        type_name: "POINT".into(),
+        fields: vec![LispVal::Number(1), LispVal::Number(2)].into(),
     }));
     assert_eq!(
         agree(
