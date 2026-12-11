@@ -1,5 +1,26 @@
 # v0.5.0 — unreleased
 
+## Fuel: compiled code and the tree-walker count the same steps (#427)
+
+- Kernel steps (`with-fuel`, `step-count`) are now identical for the same
+  form whether it runs in the tree-walker or as compiled closure code.
+  Pinned by `fuel_parity_between_tree_walker_and_compiled_code` in
+  `tests/test_interp_invariants.rs`. Four differences are fixed:
+  - Compiled `cond` charged one extra step per failing clause (two when no
+    clause matched); it is now one node that tests every clause in one step,
+    like the tree-walker.
+  - Forms compiled code hands back to the tree-walker (`catch`, `block`,
+    `prog`, dynamic `let`, quasiquote, ...) charged one extra step.
+  - Calls to stdlib list leaves with native twins (`null`, `equal`, `cxr`,
+    `member`, `reverse`, `length`, ... #724) cost no steps in compiled code
+    but ran the Lisp body in the tree-walker. The tree-walker now takes the
+    same twins, so these calls cost the same, and are faster, in both tiers.
+    Step counts of tree-walked code that calls them drop accordingly.
+  - A cached macro expansion (#460) skipped the expansion's steps on every
+    call after the first. Under armed fuel a cache hit now charges the steps
+    the expansion took, so a warm macro call site costs what a fresh
+    expansion does. Unmetered runs are unaffected.
+
 ## Performance: builtin calls in compiled code skip the trampoline (#427)
 
 - A non-tail call whose callee is a named variable now runs its depth

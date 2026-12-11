@@ -284,13 +284,12 @@ fn compile_progn(rest: &LispVal, form: &LispVal) -> crate::Code {
     }
 }
 
-/// Compile `(cond (t1 r1…) (t2 r2…) …)` to a chain of nested `Code::If` nodes.
+/// Compile `(cond (t1 r1…) (t2 r2…) …)` to one `Code::Cond` node.
 ///
-/// Each clause `(condition result…)` becomes one level of `Code::If`.
 /// Clauses with a single form `(condition)` — which return the condition value
 /// when truthy — cannot be compiled without evaluating the condition twice, so
-/// the whole COND form falls back to `Code::Interp` if any such clause is
-/// encountered.
+/// that clause and every clause after it run on the tree-walker, inside the
+/// same step.
 fn compile_cond(rest: &LispVal, form: &LispVal) -> crate::Code {
     let clauses = match safe_list_to_vec(rest) {
         Some(v) => v,
@@ -316,33 +315,38 @@ fn cond_remainder(clauses: &[LispVal], form: &LispVal) -> LispVal {
 
 fn compile_cond_clauses(clauses: &[LispVal], form: &LispVal) -> crate::Code {
     use crate::Code;
-    if clauses.is_empty() {
-        // No matching clause → NIL (same as the tree-walker).
-        return Code::Const(LispVal::Nil);
+    let mut compiled = Vec::new();
+    let mut rest: Option<LispVal> = None;
+    for (i, clause) in clauses.iter().enumerate() {
+        let clause_forms = match safe_list_to_vec(clause) {
+            Some(v) if !v.is_empty() => v,
+            _ => {
+                rest = Some(cond_remainder(&clauses[i..], form));
+                break;
+            }
+        };
+        // Clause `(test)` with no result returns the test value when
+        // truthy; the tree-walker handles it and every clause after it.
+        if clause_forms.len() == 1 {
+            rest = Some(cond_remainder(&clauses[i..], form));
+            break;
+        }
+        compiled.push((
+            compile(&clause_forms[0]),
+            clause_forms[1..].iter().map(compile).collect(),
+        ));
     }
-
-    let clause_forms = match safe_list_to_vec(&clauses[0]) {
-        Some(v) if !v.is_empty() => v,
-        _ => return Code::Interp(cond_remainder(clauses, form)),
+    let otherwise = match rest {
+        Some(remainder) => Code::Interp(remainder),
+        None => Code::Const(LispVal::Nil),
     };
-
-    // Clause `(test)` with no result: return the test value when truthy.
-    // We'd have to evaluate the condition twice (once to test, once to return)
-    // or introduce a temporary binding; fall back to the tree-walker instead.
-    if clause_forms.len() == 1 {
-        return Code::Interp(cond_remainder(clauses, form));
+    if compiled.is_empty() {
+        return otherwise;
     }
-
-    let cond_code = compile(&clause_forms[0]);
-    // Result is either a single form or a sequence (last in tail position).
-    let result_code = if clause_forms.len() == 2 {
-        compile(&clause_forms[1])
-    } else {
-        Shared::new(Code::Seq(clause_forms[1..].iter().map(compile).collect()))
-    };
-    let else_code = Shared::new(compile_cond_clauses(&clauses[1..], form));
-
-    Code::If(cond_code, result_code, else_code)
+    Code::Cond {
+        clauses: compiled,
+        otherwise: Shared::new(otherwise),
+    }
 }
 
 /// Compile `(let ((v1 e1) …) body…)` for lexical (non-dynamic) variables.
@@ -857,7 +861,32 @@ pub(super) fn exec_step(
         // *same* trampoline. This must be a tail hand-off (not a plain `eval`
         // call) because `Interp` can legitimately sit in tail position (e.g. a
         // dynamic `let` the compiler couldn't lower) — see issue #200 M1'.
-        Code::Interp(form) => Ok(TcoStep::TailCall(form.clone(), env.clone())),
+        //
+        // The form's first step runs here, in this step, exactly as the
+        // tree-walker would run it: the same fuel is charged for a form in
+        // either tier (Paul, 2026-12-11: compiled and interpreted code must
+        // reckon fuel the same).
+        Code::Interp(form) => super::special_forms::eval_step(form, env),
+
+        Code::Cond { clauses, otherwise } => {
+            for (test, body) in clauses {
+                if exec(test, env)?.is_truthy() {
+                    let (last, init) = match body.split_last() {
+                        Some(split) => split,
+                        None => return Ok(TcoStep::Done(Ok(LispVal::Nil))),
+                    };
+                    for f in init {
+                        exec(f, env)?;
+                    }
+                    return Ok(TcoStep::ExecTail(last.clone(), env.clone()));
+                }
+            }
+            match &**otherwise {
+                Code::Const(v) => Ok(TcoStep::Done(Ok(v.clone()))),
+                Code::Interp(form) => super::special_forms::eval_step(form, env),
+                _ => Ok(TcoStep::ExecTail(otherwise.clone(), env.clone())),
+            }
+        }
 
         Code::If(cond, then, els) => {
             // Condition is non-tail — evaluate it via exec so compiled
@@ -1093,11 +1122,18 @@ fn call_step(
     // (`Shared::ptr_eq`). fexpr/vau dispatch below stays uncached by
     // design — their semantics require live execution every call.
     if let LispVal::Macro(m) = &func {
+        let armed = super::core::kernel_fuel_remaining().is_some();
         if let Some(cached) = expansion.borrow().as_ref()
             && Shared::ptr_eq(&cached.macro_id, m)
+            && (!armed || cached.steps.is_some())
         {
-            // Cache hit: skip expansion entirely, resume straight
-            // from the compiled expansion on this trampoline.
+            // Cache hit: skip expansion, resume straight from the
+            // compiled expansion on this trampoline. Under armed fuel
+            // the hit is charged the steps the expansion took, so the
+            // count matches a fresh expansion (the tree-walker's).
+            if armed {
+                super::core::charge_kernel_fuel_n(cached.steps.unwrap_or(0))?;
+            }
             return Ok(TcoStep::ExecTail(cached.code.clone(), env.clone()));
         }
         // Cache miss (first call at this site, or the binding was
@@ -1107,13 +1143,23 @@ fn call_step(
             _ => LispVal::Nil,
         };
         let arg_forms = list_to_vec_ctx(&rest, "MACRO")?;
+        let before = super::core::kernel_fuel_remaining();
         let expanded = expand_macro(m, &arg_forms, env)?;
+        // Steps the expansion took. Inside the post-exhaustion grace
+        // window (counter already 0) the count is not observable; such
+        // an expansion is left unmetered and re-expanded on its next
+        // metered hit.
+        let steps = match (before, super::core::kernel_fuel_remaining()) {
+            (Some(b), Some(a)) if b > 0 => Some(b - a),
+            _ => None,
+        };
         // Only a successful expansion is cached — an expansion that
         // errors must be retried on the next call, never memoized.
         let compiled = compile(&expanded);
         *expansion.borrow_mut() = Some(CachedExpansion {
             macro_id: m.clone(),
             code: compiled.clone(),
+            steps,
         });
         return Ok(TcoStep::ExecTail(compiled, env.clone()));
     }

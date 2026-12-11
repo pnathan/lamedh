@@ -401,3 +401,104 @@ fn depth_limit_and_backtrace_through_builtins_are_pinned() {
         assert_eq!(p("(length (last-backtrace))"), "64");
     });
 }
+
+/// Paul (2026-12-11): compiled and interpreted code must reckon fuel the
+/// same way. The same form, run at toplevel (tree-walker) and as a lambda
+/// body (closure IR), costs the same kernel steps, apart from the fixed
+/// cost of the `funcall`/`lambda` wrapper (measured on `nil`).
+fn steps(e: &Shared<Environment>, expr: &str) -> String {
+    match eval_str(&format!("(car (step-count {expr}))"), e) {
+        Ok(v) => printer::print(&v),
+        Err(err) => format!("ERROR: {err}"),
+    }
+}
+
+#[test]
+fn fuel_parity_between_tree_walker_and_compiled_code() {
+    with_large_stack(|| {
+        let e = env();
+        eval_all(SETUP, &e).unwrap();
+        eval_all("(defun sq (x) (* x x)) (defvar *pd* 1) (defun use-case (n) (case n (1 'a) (2 'b) (t 'c)))", &e).unwrap();
+        let delta = |expr: &str| -> i64 {
+            let w = steps(&e, expr);
+            let c = steps(&e, &format!("(funcall (lambda () {expr}))"));
+            match (w.parse::<i64>(), c.parse::<i64>()) {
+                (Ok(w), Ok(c)) => c - w,
+                _ => panic!("{expr}: walker {w}, compiled {c}"),
+            }
+        };
+        let base = delta("nil");
+        let mut bad = Vec::new();
+        for expr in [
+            "1",
+            "'(a b)",
+            "(sq 3)",
+            "(+ 1 (sq 2) 3)",
+            "(if (< 1 2) 'a 'b)",
+            "(if nil 1 2)",
+            "(progn 1 2 3)",
+            "(progn)",
+            "(and 1 (sq 2) nil)",
+            "(and)",
+            "(or nil (sq 2))",
+            "(or)",
+            "(let ((x 1)) (+ x 2))",
+            "(let ((x 1) (y 2)) (sq x) (sq y))",
+            "(let* ((a 1) (b (+ a 1))) (list a b))",
+            "(cond ((< 2 1) 1) (t (sq 4)))",
+            "(cond (t 2))",
+            "(cond (nil 1) (nil 2))",
+            "(cond (nil 1) (nil 2) (t 3))",
+            "(cond ((sq 2)))",
+            "(cond (nil 1) ((sq 2)))",
+            "(cond (nil 1) (t (sq 1) (sq 2)))",
+            "(cond)",
+            "(catch 'k 1)",
+            "(catch 'k (throw 'k 1))",
+            "(unwind-protect 1 2)",
+            "(block b (return-from b 1))",
+            "(prog (i) (setq i 0) loop (if (< i 3) (progn (setq i (+ i 1)) (go loop)) nil) (return i))",
+            "(let ((*pd* 2)) (+ *pd* 1))",
+            "(setq zz 5)",
+            "(let ((n 0)) (while (< n 3) (setq n (+ n 1))) n)",
+            "(let ((n 0)) (dotimes (i 5) (setq n (+ n i))) n)",
+            "(let ((s 0)) (dolist (x '(1 2 3)) (setq s (+ s x))) s)",
+            "(mapcar (lambda (x) (+ x 1)) '(1 2 3))",
+            "(funcall (lambda (a b) (+ a b)) 1 2)",
+            "(apply + '(1 2))",
+            "(let ((f (lambda (x) x))) (funcall f 3))",
+            "(when (< 1 2) (sq 3))",
+            "(unless (< 1 2) (sq 3))",
+            "(case 2 (1 'a) (2 'b))",
+            "`(a ,(sq 2) ,@(list 1 2))",
+            "(tc 10 0)",
+            "(ev? 7)",
+            "(rev5 1 2 3 4 5)",
+            "(errorset '(car 5))",
+            "(sumsq 5)",
+            "(fact 6)",
+            "(let ((c (mk-counter))) (funcall c) (funcall c))",
+            // Warm macro call sites: the loop re-runs the CASE/DOLIST site,
+            // which the compiled tier expands once and caches (#460).
+            "(let ((n 0) (s 0)) (while (< n 4) (setq s (+ s (case n (0 1) (1 2) (t 3)))) (setq n (+ n 1))) s)",
+            "(let ((n 0) (s 0)) (while (< n 3) (dolist (x '(1 2)) (setq s (+ s x))) (setq n (+ n 1))) s)",
+            "(progn (use-case 1) (use-case 2) (use-case 3))",
+            // Stdlib list leaves with native twins (#724).
+            "(equal '(1 (2)) '(1 (2)))",
+            "(null nil)",
+            "(cadr '(1 2))",
+            "(member 2 '(1 2 3))",
+            "(reverse '(1 2 3))",
+            "(length '(1 2 3))",
+        ] {
+            let d = delta(expr);
+            if d != base {
+                bad.push(format!(
+                    "{expr}: compiled {:+} steps vs tree-walker",
+                    d - base
+                ));
+            }
+        }
+        assert!(bad.is_empty(), "fuel parity broken:\n{}", bad.join("\n"));
+    });
+}

@@ -190,6 +190,16 @@ pub(crate) fn charge_kernel_fuel() -> Result<(), LispError> {
     })
 }
 
+/// Charge `n` kernel fuel steps one at a time, with exactly the
+/// exhaustion and grace semantics of `n` calls to [`charge_kernel_fuel`]
+/// (used to replay a cached macro expansion's cost, #427).
+pub(crate) fn charge_kernel_fuel_n(n: u64) -> Result<(), LispError> {
+    for _ in 0..n {
+        charge_kernel_fuel()?;
+    }
+    Ok(())
+}
+
 // ---------------------------------------------------------------------------
 // Backtraces (pay-mostly-on-error). A thread-local stack of NAMED call
 // frames: each `run_trampoline` entry is one potential frame slot (its base
