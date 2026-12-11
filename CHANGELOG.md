@@ -18,6 +18,18 @@
 - Embedding API: `jit::set_verify_scheme_cache` and
   `jit::set_scheme_cache_off` (hidden, for tests).
 
+## Typed self-recursion no longer calls the host per iteration to free the arena (#704)
+
+- A native typed function whose parameters and return are all scalar and
+  that calls itself took an arena mark at entry and freed back to it on
+  every self tail call (#212), each through a host call. Both are now a load
+  of a length word kept on the call context; the free runs only when the
+  iteration actually allocated. This was the remaining typed-recursion
+  regression against 0.4.0. Measured with cachegrind instruction counts
+  (release CLI, startup subtracted): `ack(3,8)` 185.1M -> 141.1M (0.4.0:
+  147.6M); a 10,000,000-step `tsum` self tail loop 430.1M -> 200.2M (0.4.0:
+  219.2M). Arena bounds and results are unchanged.
+
 ## `match`, `ematch`, `destructuring-bind` compile their patterns (#688)
 
 - The three forms are macros (they were `defvau` operatives). Each call site
