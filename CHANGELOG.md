@@ -1,3 +1,24 @@
+# v0.5.1 — unreleased
+
+## Typed accumulator loops run in closed form (#PR)
+
+A typed self-tail-recursive accumulator loop — counter stepped by ±1,
+accumulator updated by `(+ acc E)`/`(- acc E)` with `E` a polynomial of
+degree ≤ 3 over the counter, literals and unchanged parameters, exit test
+comparing the counter with a literal or an unchanged parameter — now returns
+the sum from Faulhaber's formulas instead of iterating. `tailsum` over 10^7
+went from 10.3 ms to ~50 ns per call (native caller or membrane).
+
+Semantics do not move: the fast path answers only when it proves, in checked
+`i128`, that the loop would finish without a single wrap (counter in range,
+no node of `E` overflowing at any visited value, no partial sum leaving
+`int64`); otherwise the loop runs as before, so the wrapped result and the
+sticky `OVERFLOW` flag are unchanged. Calls under an armed fuel budget
+(`with-fuel`) still run the metered loop and exhaust fuel exactly as before.
+Embedders can switch it off per thread with
+`lamedh::jit::set_closed_form_enabled(false)` (doc-hidden, for differential
+testing).
+
 # v0.5.0 — unreleased
 
 ## Startup: the checker reuses derived callee schemes across definitions (#702)
