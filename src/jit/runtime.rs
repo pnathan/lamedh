@@ -291,8 +291,31 @@ impl Ctx<'_> {
     /// skips write-back), and the tree-walker would have stopped at the first
     /// error. Without this, frames below the cap keep calling — naive `fib`
     /// past the cap is exponential work that never finishes (#512).
+    ///
+    /// Split into an inlined fast path and a cold refusal path so the
+    /// `jit_enter_call` trampoline stays one call deep: under fat LTO with
+    /// one codegen unit (tried for `[profile.dist]`, #734) the body was no longer
+    /// inlined into the trampoline, adding a second call per typed
+    /// non-tail call (+5% instructions on typed `fib`/`ack`).
+    #[inline]
     pub(super) fn enter_call(&self) -> bool {
         let d = self.depth.get();
+        if d < self.max_depth && self.pending_error.borrow().is_none() && !crate::stack::exhausted()
+        {
+            self.depth.set(d + 1);
+            true
+        } else {
+            self.enter_call_refused(d)
+        }
+    }
+
+    /// The refusal half of [`Ctx::enter_call`]: records why (unless an
+    /// error is already pending) and returns `false`. Check order matches
+    /// the original single-function version: a pending error wins, then
+    /// the depth cap, then native stack exhaustion.
+    #[cold]
+    #[inline(never)]
+    fn enter_call_refused(&self, d: usize) -> bool {
         if self.pending_error.borrow().is_some() {
             false
         } else if d >= self.max_depth {
@@ -335,6 +358,7 @@ impl Ctx<'_> {
     }
 
     /// Leave a non-tail call entered via [`Ctx::enter_call`].
+    #[inline]
     pub(super) fn exit_call(&self) {
         self.depth.set(self.depth.get().saturating_sub(1));
     }
@@ -718,7 +742,7 @@ impl Ctx<'_> {
             let mut cur = lv.clone();
             for _ in 0..off / 16 {
                 let next = match &cur {
-                    LispVal::Cons { cdr, .. } => (**cdr).clone(),
+                    LispVal::Cons(c) => c.cdr.clone(),
                     _ => break,
                 };
                 cur = next;

@@ -451,8 +451,10 @@ pub(super) fn list_to_vec(list: &LispVal) -> Result<Vec<LispVal>, LispError> {
 pub(super) fn list_to_vec_ctx(list: &LispVal, context: &str) -> Result<Vec<LispVal>, LispError> {
     let mut vec = Vec::new();
     let mut current = list;
-    while let LispVal::Cons { car, cdr } = current {
-        vec.push(car.as_ref().clone());
+    while let LispVal::Cons(cell) = current {
+        let car = &cell.car;
+        let cdr = &cell.cdr;
+        vec.push(car.clone());
         current = cdr;
     }
     if *current != LispVal::Nil {
@@ -473,10 +475,7 @@ pub(super) fn list_to_vec_ctx(list: &LispVal, context: &str) -> Result<Vec<LispV
 pub(super) fn vec_to_list(vec: Vec<LispVal>) -> LispVal {
     vec.into_iter()
         .rev()
-        .fold(LispVal::Nil, |cdr, car| LispVal::Cons {
-            car: Shared::new(car),
-            cdr: Shared::new(cdr),
-        })
+        .fold(LispVal::Nil, |cdr, car| LispVal::cons(car, cdr))
 }
 
 pub(super) fn proper_list_len(list: &LispVal) -> Result<usize, LispError> {
@@ -485,7 +484,8 @@ pub(super) fn proper_list_len(list: &LispVal) -> Result<usize, LispError> {
     loop {
         match current {
             LispVal::Nil => return Ok(len),
-            LispVal::Cons { cdr, .. } => {
+            LispVal::Cons(cell) => {
+                let cdr = &cell.cdr;
                 len += 1;
                 current = cdr;
             }
@@ -514,7 +514,9 @@ pub(super) fn eval_operands(
 ) -> Result<SmallVec<[LispVal; 4]>, LispError> {
     let mut out = SmallVec::new();
     let mut cur = rest;
-    while let LispVal::Cons { car, cdr } = cur {
+    while let LispVal::Cons(cell) = cur {
+        let car = &cell.car;
+        let cdr = &cell.cdr;
         out.push(eval(car, env)?);
         cur = cdr;
     }

@@ -1,0 +1,10 @@
+date:    2026-12-09T04:31:16Z
+commit:  1a54a277fb5489eaf7ceecb8af65e2e43ca36e98
+cpu:     Intel(R) Xeon(R) Processor @ 2.10GHz
+nproc:   4
+rustc:   rustc 1.97.0 (2d8144b78 2026-07-07)
+new:     lamedh-0.5.0 = /home/user/bins/lamedh-0.5.0 (lamedh-cli 0.4.1)
+old:     lamedh-0.4.1 = /home/user/bins/lamedh-0.4.1 (lamedh-cli 0.4.1)
+sbcl:    SBCL 2.2.9.debian
+chez:    9.5.8
+rounds:  5

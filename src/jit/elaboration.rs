@@ -19,13 +19,12 @@ pub(super) fn lambda_parts(lam: &crate::Lambda) -> Option<(Vec<String>, Vec<Lisp
         return None;
     }
     let body_forms: Vec<LispVal> = match lam.body.as_ref() {
-        LispVal::Cons { car, cdr } if matches!(car.as_ref(), LispVal::Symbol(s) if s.borrow().name == "PROGN") =>
-        {
+        LispVal::Cons(c) if matches!(&c.car, LispVal::Symbol(s) if s.borrow().name == "PROGN") => {
             let mut out = Vec::new();
-            let mut cur = cdr.as_ref();
-            while let LispVal::Cons { car, cdr } = cur {
-                out.push(car.as_ref().clone());
-                cur = cdr.as_ref();
+            let mut cur = &c.cdr;
+            while let LispVal::Cons(cell) = cur {
+                out.push(cell.car.clone());
+                cur = &cell.cdr;
             }
             out
         }
@@ -435,7 +434,7 @@ impl Cx<'_> {
             LispVal::Nil if self.checking => Ok((Core::LitI(0), Ty::List(Box::new(self.fresh())))),
             // Typed cons lists: `NIL` is the empty list, word 0.
             LispVal::Nil if self.lists => Ok((Core::LitI(0), Ty::List(Box::new(self.fresh())))),
-            LispVal::Cons { .. } => {
+            LispVal::Cons(_) => {
                 let items = list_to_vec(form);
                 let head = match items.first() {
                     Some(LispVal::Symbol(s)) => s.borrow().name.clone(),
@@ -3898,7 +3897,7 @@ impl Cx<'_> {
         max: &mut usize,
     ) -> Result<(Core, Ty), String> {
         if !self.checking
-            && let LispVal::Cons { .. } = form
+            && let LispVal::Cons(_) = form
         {
             let items = list_to_vec(form);
             if let Some(LispVal::Symbol(s)) = items.first() {
@@ -4139,7 +4138,7 @@ fn desugar_branch(head: &str, args: &[LispVal], stmt: bool) -> Result<LispVal, S
                 };
                 let test = if is_sym(sel, "T") || is_sym(sel, "OTHERWISE") {
                     synth_symbol("T")
-                } else if let LispVal::Cons { .. } = sel {
+                } else if let LispVal::Cons(_) = sel {
                     let mut or = vec![synth_symbol("OR")];
                     for d in list_to_vec(sel) {
                         or.push(eq(&d)?);
@@ -4204,7 +4203,7 @@ pub(super) fn checking_only_builtin(name: &str) -> bool {
 /// `let*` (`elab_let`, which `let*` shares, accepts both).
 /// Mirrored by `hm-check-let-star` in lib/46-hm-check.lisp.
 fn check_let_star(args: &[LispVal]) -> Result<(), String> {
-    if args.len() < 2 || !matches!(args[0], LispVal::Nil | LispVal::Cons { .. }) {
+    if args.len() < 2 || !matches!(args[0], LispVal::Nil | LispVal::Cons(_)) {
         return Err("let* requires a binding list and at least one body form".to_string());
     }
     for b in list_to_vec(&args[0]) {

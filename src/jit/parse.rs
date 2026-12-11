@@ -76,7 +76,7 @@ pub(super) fn parse_ty(
             }
             Ty::parse(&name).ok_or_else(|| format!("unknown type `{name}`"))
         }
-        LispVal::Cons { .. } => {
+        LispVal::Cons(_) => {
             let items = list_to_vec(form);
             match items.as_slice() {
                 [LispVal::Symbol(h), elem] if h.borrow().name == "ARRAY" => {
@@ -200,7 +200,7 @@ pub(super) fn lispval_to_value(lv: &LispVal, ty: &Ty) -> Result<Value, String> {
         },
         Ty::Struct(def) => match lv {
             LispVal::Struct(obj) => {
-                if obj.type_name != def.name {
+                if *obj.type_name != *def.name {
                     return Err(format!(
                         "expected struct {}, got {}",
                         def.name, obj.type_name
@@ -244,13 +244,14 @@ pub fn lisp_list_to_value(lv: &LispVal, elem: &Ty) -> Result<Value, String> {
     loop {
         match cur {
             LispVal::Nil => break,
-            LispVal::Cons { car, cdr } => {
+            LispVal::Cons(cell) => {
+                let (car, cdr) = (&cell.car, &cell.cdr);
                 if items.len() == MAX_TYPED_LIST_CELLS {
                     return Err(format!(
                         "list argument longer than the typed-list limit of {MAX_TYPED_LIST_CELLS} elements"
                     ));
                 }
-                let v = match (elem, &**car) {
+                let v = match (elem, car) {
                     (Ty::Int64, LispVal::Number(n)) => Value::Int(*n),
                     (Ty::Float64, LispVal::Float(f)) => Value::Float(*f),
                     (Ty::Float32, LispVal::Float32(f)) => Value::Float32(*f),
@@ -294,10 +295,7 @@ pub fn value_list_to_lisp(
 ) -> LispVal {
     let mut acc = tail.clone().unwrap_or(LispVal::Nil);
     for it in items.iter().rev() {
-        acc = LispVal::Cons {
-            car: Shared::new(conv(it)),
-            cdr: Shared::new(acc),
-        };
+        acc = LispVal::cons(conv(it), acc);
     }
     acc
 }
@@ -325,7 +323,7 @@ pub(super) fn value_to_lispval(v: &Value, ty: &Ty) -> LispVal {
                         _ => 0,
                     })
                     .collect();
-                LispVal::String(String::from_utf8_lossy(&bytes).into_owned())
+                LispVal::string(String::from_utf8_lossy(&bytes).into_owned())
             }
             Ty::Array(elem) => LispVal::Array(Shared::new(SharedCell::new(
                 items.iter().map(|x| value_to_lispval(x, elem)).collect(),
@@ -334,7 +332,7 @@ pub(super) fn value_to_lispval(v: &Value, ty: &Ty) -> LispVal {
         },
         Value::Struct(fields) => match ty {
             Ty::Struct(def) => LispVal::Struct(Shared::new(StructObj {
-                type_name: def.name.clone(),
+                type_name: def.name.as_str().into(),
                 fields: fields
                     .iter()
                     .zip(def.fields.iter())
@@ -352,10 +350,7 @@ pub(super) fn value_to_lispval(v: &Value, ty: &Ty) -> LispVal {
             _ => LispVal::Nil,
         },
         Value::Pair(a, b) => match ty {
-            Ty::Pair(ta, tb) => LispVal::Cons {
-                car: Shared::new(value_to_lispval(a, ta)),
-                cdr: Shared::new(value_to_lispval(b, tb)),
-            },
+            Ty::Pair(ta, tb) => LispVal::cons(value_to_lispval(a, ta), value_to_lispval(b, tb)),
             _ => LispVal::Nil,
         },
     }
@@ -365,8 +360,10 @@ pub(super) fn value_to_lispval(v: &Value, ty: &Ty) -> LispVal {
 pub(super) fn list_to_vec(list: &LispVal) -> Vec<LispVal> {
     let mut out = Vec::new();
     let mut cur = list;
-    while let LispVal::Cons { car, cdr } = cur {
-        out.push(car.as_ref().clone());
+    while let LispVal::Cons(cell) = cur {
+        let car = &cell.car;
+        let cdr = &cell.cdr;
+        out.push(car.clone());
         cur = cdr;
     }
     out

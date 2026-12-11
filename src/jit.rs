@@ -106,19 +106,14 @@ pub use self::types::{
 pub fn try_parse_ty_simple(form: &crate::LispVal) -> Option<Ty> {
     match form {
         crate::LispVal::Symbol(s) => Ty::parse(&s.borrow().name),
-        crate::LispVal::Cons { car, cdr } => {
+        crate::LispVal::Cons(c) => {
             // Only recognise (array T) where T is itself a simple type.
-            if let (
-                crate::LispVal::Symbol(h),
-                crate::LispVal::Cons {
-                    car: elem,
-                    cdr: nil,
-                },
-            ) = (car.as_ref(), cdr.as_ref())
+            if let crate::LispVal::Symbol(h) = &c.car
+                && let crate::LispVal::Cons(rest) = &c.cdr
                 && h.borrow().name == "ARRAY"
-                && *nil.as_ref() == crate::LispVal::Nil
+                && rest.cdr == crate::LispVal::Nil
             {
-                return try_parse_ty_simple(elem).map(|t| Ty::Array(Box::new(t)));
+                return try_parse_ty_simple(&rest.car).map(|t| Ty::Array(Box::new(t)));
             }
             None
         }

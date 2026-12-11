@@ -131,16 +131,18 @@ fn is_pure(expr: &LispVal) -> bool {
         | LispVal::String(_)
         | LispVal::Nil => true,
         LispVal::Symbol(_) => true, // reading a variable is pure (no side effects)
-        LispVal::Cons { car, cdr } => {
+        LispVal::Cons(cell2) => {
+            let car = &cell2.car;
+            let cdr = &cell2.cdr;
             // (quote ...) is always pure
-            if let LispVal::Symbol(s) = car.as_ref()
+            if let LispVal::Symbol(s) = car
                 && s.borrow().name == "QUOTE"
             {
                 return true;
             }
             // (+ ...) (- ...) (* ...) (/) on pure args — pure, but only
             // when the symbol still holds its builtin binding (#225).
-            if let LispVal::Symbol(s) = car.as_ref() {
+            if let LispVal::Symbol(s) = car {
                 let sym = s.borrow();
                 let name = &sym.name;
                 let still_builtin = matches!(sym.value, Some(LispVal::Builtin(_)) | None);
@@ -160,11 +162,13 @@ fn is_pure(expr: &LispVal) -> bool {
                     )
                 {
                     drop(sym);
-                    let mut rest = cdr.as_ref();
+                    let mut rest = cdr;
                     loop {
                         match rest {
                             LispVal::Nil => return true,
-                            LispVal::Cons { car, cdr } => {
+                            LispVal::Cons(cell1) => {
+                                let car = &cell1.car;
+                                let cdr = &cell1.cdr;
                                 if !is_pure(car) {
                                     return false;
                                 }
@@ -185,10 +189,7 @@ fn is_pure(expr: &LispVal) -> bool {
 fn vec_to_list(v: Vec<LispVal>) -> LispVal {
     v.into_iter()
         .rev()
-        .fold(LispVal::Nil, |cdr, car| LispVal::Cons {
-            car: Shared::new(car),
-            cdr: Shared::new(cdr),
-        })
+        .fold(LispVal::Nil, |cdr, car| LispVal::cons(car, cdr))
 }
 
 /// Collect a proper list into a Vec, returning None if it's not proper.
@@ -198,8 +199,10 @@ fn list_to_vec(v: &LispVal) -> Option<Vec<LispVal>> {
     loop {
         match cur {
             LispVal::Nil => return Some(result),
-            LispVal::Cons { car, cdr } => {
-                result.push(car.as_ref().clone());
+            LispVal::Cons(cell) => {
+                let car = &cell.car;
+                let cdr = &cell.cdr;
+                result.push(car.clone());
                 cur = cdr;
             }
             _ => return None, // improper list
@@ -248,12 +251,11 @@ pub fn optimize(expr: &LispVal) -> LispVal {
         #[cfg(feature = "concurrency")]
         LispVal::Channel(_) => expr.clone(),
 
-        LispVal::Cons {
-            car: head,
-            cdr: rest,
-        } => {
+        LispVal::Cons(cell) => {
+            let head = &cell.car;
+            let rest = &cell.cdr;
             // Try to recognize known special forms by head symbol
-            if let LispVal::Symbol(s) = head.as_ref() {
+            if let LispVal::Symbol(s) = head {
                 let name = s.borrow().name.clone();
                 match name.as_str() {
                     // QUOTE: don't recurse into the quoted form
@@ -290,10 +292,7 @@ pub fn optimize(expr: &LispVal) -> LispVal {
                                 _ => {
                                     // Unknown condition: optimize both branches
                                     let parts = vec![cond, optimize(&args[1]), optimize(&args[2])];
-                                    return LispVal::Cons {
-                                        car: Shared::new(head.as_ref().clone()),
-                                        cdr: Shared::new(vec_to_list(parts)),
-                                    };
+                                    return LispVal::cons(head.clone(), vec_to_list(parts));
                                 }
                             }
                         }
@@ -317,10 +316,7 @@ pub fn optimize(expr: &LispVal) -> LispVal {
                             }
                             let mut all = kept;
                             all.push(last);
-                            return LispVal::Cons {
-                                car: Shared::new(head.as_ref().clone()),
-                                cdr: Shared::new(vec_to_list(all)),
-                            };
+                            return LispVal::cons(head.clone(), vec_to_list(all));
                         }
                     }
 
@@ -341,10 +337,7 @@ pub fn optimize(expr: &LispVal) -> LispVal {
                                     return simplified;
                                 }
                             }
-                            return LispVal::Cons {
-                                car: Shared::new(head.as_ref().clone()),
-                                cdr: Shared::new(vec_to_list(opt_args)),
-                            };
+                            return LispVal::cons(head.clone(), vec_to_list(opt_args));
                         }
                     }
 
@@ -360,10 +353,7 @@ pub fn optimize(expr: &LispVal) -> LispVal {
                         let opt_head = optimize(head);
                         if let Some(args) = list_to_vec(rest) {
                             let opt_args: Vec<LispVal> = args.iter().map(optimize).collect();
-                            return LispVal::Cons {
-                                car: Shared::new(opt_head),
-                                cdr: Shared::new(vec_to_list(opt_args)),
-                            };
+                            return LispVal::cons(opt_head, vec_to_list(opt_args));
                         }
                     }
                 }
@@ -373,16 +363,10 @@ pub fn optimize(expr: &LispVal) -> LispVal {
             let opt_head = optimize(head);
             if let Some(args) = list_to_vec(rest) {
                 let opt_args: Vec<LispVal> = args.iter().map(optimize).collect();
-                LispVal::Cons {
-                    car: Shared::new(opt_head),
-                    cdr: Shared::new(vec_to_list(opt_args)),
-                }
+                LispVal::cons(opt_head, vec_to_list(opt_args))
             } else {
                 // Improper list (dotted pair): optimize both sides
-                LispVal::Cons {
-                    car: Shared::new(opt_head),
-                    cdr: Shared::new(optimize(rest)),
-                }
+                LispVal::cons(opt_head, optimize(rest))
             }
         }
     }
@@ -463,7 +447,7 @@ mod tests {
     fn test_constant_fold_no_div_by_zero() {
         let env = e();
         let expr = list(vec![sym("/", &env), num(10), num(0)]);
-        assert!(matches!(optimize(&expr), LispVal::Cons { .. }));
+        assert!(matches!(optimize(&expr), LispVal::Cons(_)));
     }
 
     #[test]
@@ -537,7 +521,7 @@ mod tests {
         let expr = list(vec![sym("QUOTE", &env), sym("FOO", &env)]);
         let opt = optimize(&expr);
         assert!(
-            matches!(&opt, LispVal::Cons { car, .. } if matches!(car.as_ref(), LispVal::Symbol(s) if s.borrow().name == "QUOTE"))
+            matches!(&opt, LispVal::Cons(c) if matches!(&c.car, LispVal::Symbol(s) if s.borrow().name == "QUOTE"))
         );
     }
 
@@ -546,6 +530,6 @@ mod tests {
         let env = e();
         // i64::MAX + 1 should not fold (overflow)
         let expr = list(vec![sym("+", &env), num(i64::MAX), num(1)]);
-        assert!(matches!(optimize(&expr), LispVal::Cons { .. }));
+        assert!(matches!(optimize(&expr), LispVal::Cons(_)));
     }
 }

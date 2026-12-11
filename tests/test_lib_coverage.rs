@@ -113,14 +113,8 @@ fn test_lispval_float_eq() {
 
 #[test]
 fn test_lispval_string_eq() {
-    assert_eq!(
-        LispVal::String("hello".to_string()),
-        LispVal::String("hello".to_string())
-    );
-    assert_ne!(
-        LispVal::String("a".to_string()),
-        LispVal::String("b".to_string())
-    );
+    assert_eq!(LispVal::string("hello"), LispVal::string("hello"));
+    assert_ne!(LispVal::string("a"), LispVal::string("b"));
 }
 
 #[test]
@@ -135,7 +129,7 @@ fn test_lispval_cross_type_not_eq() {
     // Number vs Nil
     assert_ne!(LispVal::Number(0), LispVal::Nil);
     // String vs Nil
-    assert_ne!(LispVal::String("".to_string()), LispVal::Nil);
+    assert_ne!(LispVal::string(""), LispVal::Nil);
     // Float vs Nil
     assert_ne!(LispVal::Float(0.0), LispVal::Nil);
     // Nil vs Number
@@ -144,36 +138,21 @@ fn test_lispval_cross_type_not_eq() {
 
 #[test]
 fn test_lispval_cons_eq() {
-    let c1 = LispVal::Cons {
-        car: Shared::new(LispVal::Number(1)),
-        cdr: Shared::new(LispVal::Nil),
-    };
-    let c2 = LispVal::Cons {
-        car: Shared::new(LispVal::Number(1)),
-        cdr: Shared::new(LispVal::Nil),
-    };
+    let c1 = LispVal::cons(LispVal::Number(1), LispVal::Nil);
+    let c2 = LispVal::cons(LispVal::Number(1), LispVal::Nil);
     assert_eq!(c1, c2);
 }
 
 #[test]
 fn test_lispval_cons_neq_car() {
-    let c1 = LispVal::Cons {
-        car: Shared::new(LispVal::Number(1)),
-        cdr: Shared::new(LispVal::Nil),
-    };
-    let c2 = LispVal::Cons {
-        car: Shared::new(LispVal::Number(2)),
-        cdr: Shared::new(LispVal::Nil),
-    };
+    let c1 = LispVal::cons(LispVal::Number(1), LispVal::Nil);
+    let c2 = LispVal::cons(LispVal::Number(2), LispVal::Nil);
     assert_ne!(c1, c2);
 }
 
 #[test]
 fn test_lispval_cons_neq_nil() {
-    let c = LispVal::Cons {
-        car: Shared::new(LispVal::Number(1)),
-        cdr: Shared::new(LispVal::Nil),
-    };
+    let c = LispVal::cons(LispVal::Number(1), LispVal::Nil);
     assert_ne!(c, LispVal::Nil);
 }
 
@@ -362,8 +341,8 @@ fn test_lispval_hash_float() {
 #[test]
 fn test_lispval_hash_string() {
     let mut set: HashSet<LispVal> = HashSet::new();
-    set.insert(LispVal::String("hello".to_string()));
-    assert!(set.contains(&LispVal::String("hello".to_string())));
+    set.insert(LispVal::string("hello"));
+    assert!(set.contains(&LispVal::string("hello")));
 }
 
 #[test]
@@ -377,10 +356,7 @@ fn test_lispval_hash_nil() {
 #[test]
 fn test_lispval_hash_cons() {
     let mut set: HashSet<LispVal> = HashSet::new();
-    let c = LispVal::Cons {
-        car: Shared::new(LispVal::Number(1)),
-        cdr: Shared::new(LispVal::Nil),
-    };
+    let c = LispVal::cons(LispVal::Number(1), LispVal::Nil);
     set.insert(c.clone());
     assert!(set.contains(&c));
 }

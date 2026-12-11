@@ -1,0 +1,12 @@
+==690== Callgrind, a call-graph generating cache profiler
+==690== Copyright (C) 2002-2017, and GNU GPL'd, by Josef Weidendorfer et al.
+==690== Using Valgrind-3.22.0 and LibVEX; rerun with -h for copyright info
+==690== Command: /home/user/bins/lamedh-0.5.0 /tmp/cb/inl.lisp reverse-lisp bst-insert bst-lookup rb-insert rb-lookup deriv simplify
+==690== 
+==690== For interactive control, run 'callgrind_control -h'.
+warning: integer overflow — a result wrapped around or an integer literal exceeded i64 and read as a float (check (flag-set-p 'overflow); reset with (clear-flag 'overflow))
+==690== 
+==690== Events    : Ir
+==690== Collected : 85571532612
+==690== 
+==690== I   refs:      85,571,532,612
