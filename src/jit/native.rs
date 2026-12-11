@@ -252,7 +252,6 @@ pub fn compile_native(
     jb.symbol("jit_ftrans2", super::jit_ftrans2 as *const u8);
     jb.symbol("jit_boxed_op", super::jit_boxed_op as *const u8);
     jb.symbol("jit_enter_call", super::jit_enter_call as *const u8);
-    jb.symbol("jit_exit_call", super::jit_exit_call as *const u8);
     jb.symbol("jit_for_step_zero", super::jit_for_step_zero as *const u8);
     jb.symbol("jit_closed_form", jit_closed_form as *const u8);
     let mut module = JITModule::new(jb);
@@ -389,8 +388,9 @@ pub fn compile_native(
 
     // Imported non-tail-call depth guard (issue #271): `jit_enter_call`
     // (ctx) -> bool-as-i64 (nonzero = ok, depth bumped; zero = at the cap, a
-    // recursion-limit error is now pending) and `jit_exit_call` (ctx) -> (),
-    // its counterpart. Wraps every non-tail `Call` (`emit_call`) so the
+    // recursion-limit error is now pending), the slow path of the inlined
+    // depth check; the exit side is an inline decrement. Wraps every
+    // non-tail `Call` (`emit_call`) so the
     // direct native-to-native `call_indirect` fast path — which never
     // otherwise reaches `Ctx::call` — is guarded too, not just calls that
     // fall through to the host trampoline.
@@ -399,12 +399,6 @@ pub fn compile_native(
     esig.returns.push(AbiParam::new(types::I64));
     let enter_call_id = module
         .declare_function("jit_enter_call", Linkage::Import, &esig)
-        .map_err(|e| format!("{e:?}"))?;
-
-    let mut xsig = module.make_signature();
-    xsig.params.push(AbiParam::new(ptr));
-    let exit_call_id = module
-        .declare_function("jit_exit_call", Linkage::Import, &xsig)
         .map_err(|e| format!("{e:?}"))?;
 
     // Imported FOR zero-step error reporter: (ctx) -> (). Called from the
@@ -453,7 +447,6 @@ pub fn compile_native(
         let ftrans2_ref = module.declare_func_in_func(ftrans2_id, b.func);
         let boxed_op_ref = module.declare_func_in_func(boxed_op_id, b.func);
         let enter_call_ref = module.declare_func_in_func(enter_call_id, b.func);
-        let exit_call_ref = module.declare_func_in_func(exit_call_id, b.func);
         let for_step_zero_ref = module.declare_func_in_func(for_step_zero_id, b.func);
         let callee_sig = b.import_signature(callee_sig);
 
@@ -569,7 +562,6 @@ pub fn compile_native(
             ftrans2_ref,
             boxed_op_ref,
             enter_call_ref,
-            exit_call_ref,
             for_step_zero_ref,
             callee_sig,
             cell_addrs,
@@ -664,10 +656,9 @@ struct Emitter<'a, 'b, 'c> {
     /// handle intrinsic trampoline (`equal`/`hash-code`/general-array
     /// access), called from the `Core::BoxedOp` arm.
     boxed_op_ref: cranelift_codegen::ir::FuncRef,
-    /// Imported [`super::jit_enter_call`]/[`super::jit_exit_call`] (issue
-    /// #271): the non-tail call depth guard `emit_call` wraps every call in.
+    /// Imported [`super::jit_enter_call`] (issue #271): the slow path of the
+    /// non-tail call depth guard `emit_call` wraps every call in.
     enter_call_ref: cranelift_codegen::ir::FuncRef,
-    exit_call_ref: cranelift_codegen::ir::FuncRef,
     /// Imported [`super::jit_for_step_zero`]: records the tree-walker's "for
     /// step must be non-zero" error on `Ctx` from the zero-step arm of a
     /// `Core::For` loop.
@@ -2715,8 +2706,9 @@ impl Emitter<'_, '_, '_> {
     /// direct native `call_indirect` fast path or falling back to the host
     /// trampoline — grows *some* call stack (native or, via the trampoline,
     /// `Ctx::call`'s own Rust recursion) once per call, unbounded without
-    /// this. `jit_enter_call`/`jit_exit_call` mirror `Ctx::enter_call`/
-    /// `exit_call` so the fast path — which never otherwise touches
+    /// this. An inlined copy of `Ctx::enter_call`/`exit_call` (loads and
+    /// stores at `DEPTH_OFFSET`/`MAX_DEPTH_OFFSET`, with `jit_enter_call`
+    /// called only on the cold refusal path) covers the fast path — which never otherwise touches
     /// `Ctx::call` at all — is covered too, not just the trampoline-routed
     /// cases (which would also be caught by `Ctx::call`'s own guard, one
     /// frame further in).
@@ -2744,18 +2736,54 @@ impl Emitter<'_, '_, '_> {
             return r;
         }
 
-        let ok = {
-            let ec = self.b.ins().call(self.enter_call_ref, &[self.ctx_ptr]);
-            self.b.inst_results(ec)[0]
-        };
+        // `Ctx::enter_call`, inlined: the common case (below the depth cap,
+        // nothing pending) is three loads, a compare and a store. Anything
+        // else takes the host hook, which records the recursion-limit error
+        // (or finds one already pending) exactly as before. `aborted` is set
+        // together with every pending error (`Ctx::set_pending_error`), so
+        // testing it is testing `pending_error.is_some()`. On native targets
+        // `stack::exhausted()` is constantly false; the depth cap is the
+        // whole guard there.
+        let depth_off = Ctx::DEPTH_OFFSET as i32;
+        let depth = self
+            .b
+            .ins()
+            .load(types::I64, MemFlagsData::trusted(), self.ctx_ptr, depth_off);
+        let max_depth = self.b.ins().load(
+            types::I64,
+            MemFlagsData::trusted(),
+            self.ctx_ptr,
+            Ctx::MAX_DEPTH_OFFSET as i32,
+        );
+        let aborted = self.b.ins().load(
+            types::I8,
+            MemFlagsData::trusted(),
+            self.ctx_ptr,
+            Ctx::ABORTED_OFFSET as i32,
+        );
+        let below = self.b.ins().icmp(IntCC::UnsignedLessThan, depth, max_depth);
+        let clean = self.b.ins().icmp_imm_s(IntCC::Equal, aborted, 0);
+        let fast = self.b.ins().band(below, clean);
+        let ok = self.branch_to_slot(
+            fast,
+            |s| {
+                let next = s.b.ins().iadd_imm_s(depth, 1);
+                s.b.ins()
+                    .store(MemFlagsData::trusted(), next, s.ctx_ptr, depth_off);
+                s.iconst(1)
+            },
+            |s| {
+                let ec = s.b.ins().call(s.enter_call_ref, &[s.ctx_ptr]);
+                s.b.inst_results(ec)[0]
+            },
+        );
         let allowed = self.b.ins().icmp_imm_s(IntCC::NotEqual, ok, 0);
 
-        let outer_res =
-            self.b
-                .create_sized_stack_slot(StackSlotData::new(StackSlotKind::ExplicitSlot, 8, 3));
         let call_b = self.b.create_block();
         let over_limit_b = self.b.create_block();
         let outer_merge_b = self.b.create_block();
+        let outer_res = self.b.append_block_param(outer_merge_b, types::I64);
+        self.b.set_cold_block(over_limit_b);
         self.b.ins().brif(allowed, call_b, &[], over_limit_b, &[]);
 
         // Depth cap hit: `jit_enter_call` already recorded the pending
@@ -2767,13 +2795,24 @@ impl Emitter<'_, '_, '_> {
         self.b.seal_block(over_limit_b);
         let zero_len = self.iconst(0);
         let sentinel = self.alloc(zero_len);
-        self.b.ins().stack_store(self.ptr, sentinel, outer_res, 0);
-        self.b.ins().jump(outer_merge_b, &[]);
+        self.b
+            .ins()
+            .jump(outer_merge_b, &[BlockArg::from(sentinel)]);
 
         self.b.switch_to_block(call_b);
         self.b.seal_block(call_b);
         let call_result = self.emit_call_unguarded(id, argc, buf_addr);
-        self.b.ins().call(self.exit_call_ref, &[self.ctx_ptr]);
+        // `Ctx::exit_call`, inlined: the matching enter left depth >= 1 and
+        // every call in between is balanced, so a plain decrement is the
+        // saturating one.
+        let depth_now =
+            self.b
+                .ins()
+                .load(types::I64, MemFlagsData::trusted(), self.ctx_ptr, depth_off);
+        let depth_back = self.b.ins().iadd_imm_s(depth_now, -1);
+        self.b
+            .ins()
+            .store(MemFlagsData::trusted(), depth_back, self.ctx_ptr, depth_off);
         // A direct native callee that ended in a cross-function tail call
         // returned only a placeholder and parked the real call in the ctx
         // pending cell; resolve it HERE so it can never leak upward and
@@ -2795,21 +2834,21 @@ impl Emitter<'_, '_, '_> {
             },
             |_| call_result,
         );
-        self.b.ins().stack_store(self.ptr, resolved, outer_res, 0);
-        self.b.ins().jump(outer_merge_b, &[]);
+        self.b
+            .ins()
+            .jump(outer_merge_b, &[BlockArg::from(resolved)]);
 
         self.b.switch_to_block(outer_merge_b);
         self.b.seal_block(outer_merge_b);
-        let r = self.b.ins().stack_load(self.ptr, types::I64, outer_res, 0);
-        self.abort_check_after_call(r);
-        r
+        self.abort_check_after_call(outer_res);
+        outer_res
     }
 
     /// Is a call to `id` with `argc` arguments a call to a *leaf* (issue
     /// #438) — one whose callee's current editions contain no `Core::Call`
     /// at all? Such a call adds exactly one bounded frame and can never
     /// leave a cross-function tail call pending, so the depth guard
-    /// (`jit_enter_call`/`jit_exit_call`) and `jit_resolve_pending_tail`
+    /// (the inlined `enter_call`/`exit_call`) and the pending-tail check
     /// around it are statically dead. This is the same contract the Core
     /// inliner already relies on when it splices a small leaf's body in
     /// with no guard at all; eliding the hooks extends it to leaves too big
@@ -2859,12 +2898,13 @@ impl Emitter<'_, '_, '_> {
         let zero = self.b.ins().iconst(self.ptr, 0);
         let is_native = self.b.ins().icmp(IntCC::NotEqual, entry, zero);
 
-        let res =
-            self.b
-                .create_sized_stack_slot(StackSlotData::new(StackSlotKind::ExplicitSlot, 8, 3));
+        // The result merges through a block parameter (a register), not a
+        // stack slot: one store and one load fewer on every call.
         let direct_b = self.b.create_block();
         let slow_b = self.b.create_block();
         let merge_b = self.b.create_block();
+        let merged = self.b.append_block_param(merge_b, types::I64);
+        self.b.set_cold_block(slow_b);
         self.b.ins().brif(is_native, direct_b, &[], slow_b, &[]);
 
         // Fast path: direct native call_indirect.
@@ -2875,8 +2915,7 @@ impl Emitter<'_, '_, '_> {
             .ins()
             .call_indirect(self.callee_sig, entry, &[buf_addr, self.ctx_ptr]);
         let dr = self.b.inst_results(dc)[0];
-        self.b.ins().stack_store(self.ptr, dr, res, 0);
-        self.b.ins().jump(merge_b, &[]);
+        self.b.ins().jump(merge_b, &[BlockArg::from(dr)]);
 
         // Slow path: host trampoline -> registry dispatch.
         self.b.switch_to_block(slow_b);
@@ -2888,12 +2927,11 @@ impl Emitter<'_, '_, '_> {
             .ins()
             .call(self.tramp_ref, &[self.ctx_ptr, id_v, buf_addr, argc_v]);
         let sr = self.b.inst_results(sc)[0];
-        self.b.ins().stack_store(self.ptr, sr, res, 0);
-        self.b.ins().jump(merge_b, &[]);
+        self.b.ins().jump(merge_b, &[BlockArg::from(sr)]);
 
         self.b.switch_to_block(merge_b);
         self.b.seal_block(merge_b);
-        self.b.ins().stack_load(self.ptr, types::I64, res, 0)
+        merged
     }
 }
 

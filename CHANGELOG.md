@@ -1,5 +1,17 @@
 # v0.5.1 — unreleased
 
+## Performance: cheaper native-to-native typed calls (#427)
+
+- Every non-tail call between native typed editions used to make two host
+  calls for the recursion-depth guard (`jit_enter_call`/`jit_exit_call`)
+  and to merge its result through stack memory. The guard is now inline
+  (a compare and an increment; the host hook runs only when the cap is hit
+  or an error is pending) and results merge in registers, with the
+  trampoline and over-the-cap paths laid out as cold code. Results, error
+  messages and the recursion cap are unchanged. Typed `fib(27)` runs
+  49.5M -> 38.6M instructions (1.45x faster wall clock), `ack(3,8)` 142M
+  -> 116M (1.38x).
+
 ## Performance: plain `defun` array kernels compile at their first call (#427)
 
 - A `defun` whose inferred type is polymorphic only in array element types
