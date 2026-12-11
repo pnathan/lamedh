@@ -1,6 +1,6 @@
 # v0.5.1 — unreleased
 
-## Typed accumulator loops run in closed form (#PR)
+## Typed accumulator loops run in closed form (#730)
 
 A typed self-tail-recursive accumulator loop — counter stepped by ±1,
 accumulator updated by `(+ acc E)`/`(- acc E)` with `E` a polynomial of
