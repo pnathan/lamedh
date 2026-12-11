@@ -1,5 +1,14 @@
 # v0.5.0 — unreleased
 
+## Performance: builtin calls in compiled code skip the trampoline (#427)
+
+- A non-tail call whose callee is a named variable now runs its depth
+  guard, backtrace slot and fuel step inline, and when the callee is a
+  builtin applies it directly instead of returning a `TcoStep` through the
+  trampoline. Step counts, fuel, depth limits and backtraces are unchanged
+  (pinned by `tests/test_interp_invariants.rs`). Embedder harness medians:
+  B1 677 -> 603 ns/eval, D1 268 -> 249 ns/iter, A2.6 155 -> 144 ns.
+
 ## Performance: `LispVal` copies no longer stall (#427, PR #732 follow-up)
 
 - `LispVal` is now `#[repr(u64)]`: the tag fills the first word and every

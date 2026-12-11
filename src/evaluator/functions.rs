@@ -422,7 +422,7 @@ fn run_trampoline_inner(
 /// tree-walker `TailCallWithGuards` stays live across a subsequent
 /// `ExecTail` into compiled code, exactly as it would within pure
 /// tree-walker recursion.
-fn trampoline_loop(first: TcoStep) -> Result<LispVal, LispError> {
+pub(super) fn trampoline_loop(first: TcoStep) -> Result<LispVal, LispError> {
     // The form and environment being stepped. Declared before `guards` so
     // that, as before, the guards are restored before the last environment
     // is released on every exit path. `first` came from the caller's
