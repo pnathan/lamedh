@@ -671,6 +671,12 @@ struct Emitter<'a, 'b, 'c> {
 /// loops inside it.
 const MAX_VERSION_DEPTH: usize = 2;
 
+/// Vectors per trip in the unrolled SIMD loop of a vectorized elementwise
+/// loop (#705). Cranelift lowers only 128-bit vectors on x64, so 4 x 128 bits
+/// stands in for one 512-bit AVX-512 trip; `emit_vector_loop` displacements
+/// assume at most 4.
+const VECTOR_UNROLL: i64 = 4;
+
 /// Outcome of emitting one [`Core`] node. Mirrors [`crate::jit::runtime::TailStep`]
 /// for the native backend: a self tail call terminates its current block
 /// with a jump to the loop header instead of producing a value, so callers
@@ -1251,7 +1257,24 @@ impl Emitter<'_, '_, '_> {
     /// (`0 <= i0`, `n <= len` for every array). `i + L` cannot overflow:
     /// `i <= n <= len < 2^61`. Accesses are unaligned (`notrap`) because the
     /// buffer header puts element 0 at 8 mod 16.
+    ///
+    /// Cranelift 0.134's x64 backend lowers only 128-bit vectors, so the
+    /// wider-than-SSE throughput comes from unrolling instead: a first loop
+    /// handles [`VECTOR_UNROLL`] vectors per trip (`i + U*L <= n`), a second
+    /// one vector per trip, and the scalar loop the last `< L` elements.
+    /// Within a trip, vector `k` finishes every store before vector `k+1`
+    /// loads anything, which is the scalar loop's order restricted to the
+    /// disjoint index blocks `i+kL..i+kL+L`; since every read is index-local
+    /// (`(aref a i)`), no block reads an element another block writes, so
+    /// the results are bit-identical to the scalar loop even when `out` is
+    /// also an input.
     fn emit_vector_prelude(&mut self, vp: &bounds::VecPlan<'_>, idx: usize, n: Value) {
+        self.emit_vector_loop(vp, idx, n, VECTOR_UNROLL);
+        self.emit_vector_loop(vp, idx, n, 1);
+    }
+
+    /// One loop of [`Self::emit_vector_prelude`], `per` vectors per trip.
+    fn emit_vector_loop(&mut self, vp: &bounds::VecPlan<'_>, idx: usize, n: Value, per: i64) {
         let (vty, lanes, esize) = match vp.kind {
             NumKind::F32 => (types::F32X4, 4i64, 4i64),
             _ => (types::F64X2, 2, 8),
@@ -1263,7 +1286,7 @@ impl Emitter<'_, '_, '_> {
 
         self.b.switch_to_block(header);
         let i = self.get_var(idx);
-        let end = self.b.ins().iadd_imm_s(i, lanes);
+        let end = self.b.ins().iadd_imm_s(i, lanes * per);
         let more = self.b.ins().icmp(IntCC::SignedLessThanOrEqual, end, n);
         self.b.ins().brif(more, body_b, &[], exit_b, &[]);
 
@@ -1271,18 +1294,22 @@ impl Emitter<'_, '_, '_> {
         self.b.seal_block(body_b);
         let unaligned = MemFlagsData::new().with_notrap();
         // Byte offset of element `i` past the header, shared by every
-        // access this iteration: element `i` is at `base + 8 + off`.
+        // access this trip: element `i + kL` is at `base + 8 + kLe + off`.
         let off = self
             .b
             .ins()
             .ishl_imm_s(i, i64::from(esize.trailing_zeros()));
-        for &(out, e) in &vp.stores {
-            let v = self.emit_lanes(e, vp.kind, vty, off);
-            let base = self.get_var(out);
-            let addr = self.b.ins().iadd(base, off);
-            self.b.ins().store(unaligned, v, addr, 8);
+        for k in 0..per {
+            // 8 (header) + k vectors of 16 bytes; at most 8 + 3*16.
+            let disp = (8 + k * 16) as i32;
+            for &(out, e) in &vp.stores {
+                let v = self.emit_lanes(e, vp.kind, vty, off, disp);
+                let base = self.get_var(out);
+                let addr = self.b.ins().iadd(base, off);
+                self.b.ins().store(unaligned, v, addr, disp);
+            }
         }
-        let next = self.b.ins().iadd_imm_s(i, lanes);
+        let next = self.b.ins().iadd_imm_s(i, lanes * per);
         self.set_var(idx, next);
         self.b.ins().jump(header, &[]);
         self.b.seal_block(header);
@@ -1300,12 +1327,13 @@ impl Emitter<'_, '_, '_> {
         kind: NumKind,
         vty: cranelift_codegen::ir::Type,
         off: Value,
+        disp: i32,
     ) -> Value {
         match e {
             Core::Bin(_, op, x, y) => {
                 let (xv, yv) = (
-                    self.emit_lanes(x, kind, vty, off),
-                    self.emit_lanes(y, kind, vty, off),
+                    self.emit_lanes(x, kind, vty, off, disp),
+                    self.emit_lanes(y, kind, vty, off, disp),
                 );
                 match op {
                     BinOp::Add => self.b.ins().fadd(xv, yv),
@@ -1320,7 +1348,7 @@ impl Emitter<'_, '_, '_> {
                 let addr = self.b.ins().iadd(base, off);
                 self.b
                     .ins()
-                    .load(vty, MemFlagsData::new().with_notrap(), addr, 8)
+                    .load(vty, MemFlagsData::new().with_notrap(), addr, disp)
             }
             leaf => {
                 let w = self.emit_value(leaf);

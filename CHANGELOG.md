@@ -1,3 +1,41 @@
+# v0.5.1 — unreleased
+
+## Performance: plain `defun` array kernels compile at their first call (#427)
+
+- A `defun` whose inferred type is polymorphic only in array element types
+  (some parameter is `(array a)`, everything else a variable or a
+  compileable type) used to stay interpreted: nothing in the body fixes
+  `a`, so no single native edition exists. Such a function now compiles at
+  its first call, for that call's typed-array element types, and then
+  behaves as any auto-typed `defun`: calls with other element types, boxed
+  arrays or lists run the original closure, with identical results. A first
+  call without typed arrays (or a failed compile) restores the plain
+  function, so the attempt happens once. Under a fuel fence the call is
+  interpreted and the decision waits for an unfenced call. A redefinition
+  before the first call is never overwritten.
+- Purely scalar-polymorphic functions (`(-> (a) a)`) and list functions are
+  not affected. In the stdlib this applies to `subarray`, `elt`,
+  `array-fill` and the `lht-` hash-table internals.
+- `see-type` and `explain-compile` report the checked scheme before the
+  first call and the compiled signature after it; `compiled-p` is `()`
+  until the first call.
+- Measured (cloud VM, median of 5 interleaved runs): a plain-`defun` saxpy
+  over 65,536 elements x 100 passes, 3.94 s -> 2.30 ms (`float64`) and
+  4.37 s -> 1.18 ms (`float32`). Startup, `fib`, `dot`, `sieve` and the
+  hash-table benchmark are unchanged in instruction counts (within 1.2%).
+
+## Performance: wider SIMD trips for elementwise float loops (#705)
+
+- Cranelift 0.134's x64 backend lowers only 128-bit vectors, so the #705
+  lane loop now does four vectors per trip (8 `float64` or 16 `float32`
+  elements), then one vector per trip, then the scalar tail. Results stay
+  bit-identical to the scalar loop and the interpreter, aliased arguments
+  included.
+- Measured: a `float64` saxpy pass 4.4 -> 2.2 instructions per element
+  (cachegrind); wall clock (65,536 elements x 100 passes, median of 5
+  interleaved runs) 4.07 -> 2.14 ms for `float64` and 1.19 -> 1.02 ms for
+  `float32`.
+
 # v0.5.0 — unreleased
 
 ## Startup: the checker reuses derived callee schemes across definitions (#702)
