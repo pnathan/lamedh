@@ -2187,6 +2187,7 @@ pub(super) fn core_assigns_slot(core: &Core, slot: usize) -> bool {
 /// value flows into a call, a store, an allocation or another slot, and no
 /// outer slot ever receives anything but a scalar. `BoxedOp` (its handle
 /// table) and `For` loops are refused outright.
+#[cfg_attr(not(feature = "jit"), allow(dead_code))]
 pub(crate) fn loop_reclaimable(test: &Core, body: &Core) -> bool {
     let mut inner = Vec::new();
     collect_binders(test, &mut inner);
@@ -2194,6 +2195,7 @@ pub(crate) fn loop_reclaimable(test: &Core, body: &Core) -> bool {
     reclaim_ok(test, &inner) && reclaim_ok(body, &inner)
 }
 
+#[cfg_attr(not(feature = "jit"), allow(dead_code))]
 fn collect_binders(core: &Core, out: &mut Vec<usize>) {
     match core {
         Core::Let(s, _, _) => out.push(*s),
@@ -2207,6 +2209,7 @@ fn collect_binders(core: &Core, out: &mut Vec<usize>) {
 
 /// A node whose value is a scalar computed from its operands' words: an
 /// outer slot read as one of its operands goes nowhere else.
+#[cfg_attr(not(feature = "jit"), allow(dead_code))]
 fn scalar_op(core: &Core) -> bool {
     matches!(
         core,
@@ -2221,6 +2224,7 @@ fn scalar_op(core: &Core) -> bool {
     )
 }
 
+#[cfg_attr(not(feature = "jit"), allow(dead_code))]
 fn reclaim_ok(core: &Core, inner: &[usize]) -> bool {
     let outer = |c: &Core| matches!(c, Core::Var(s) if !inner.contains(s));
     match core {
