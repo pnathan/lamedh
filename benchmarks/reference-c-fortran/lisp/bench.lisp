@@ -4,6 +4,7 @@
 ;;   NAME RESULT MEDIAN_NS MIN_NS TIER...
 ;; A second argument "setup-only" skips THUNK (instruction-count baseline).
 ;; TIER is (compiled-p f) for every kernel function named in FNS.
+(require 'os)  ; os:monotonic-nanos; the default boot no longer loads OS
 (defun $bench (name fns setup thunk)
   (let ((reps (parse-integer (car *argv*))) (ts '()) (res nil) (r 0) (prev nil)
         (skip (equal (cadr *argv*) "setup-only")))
