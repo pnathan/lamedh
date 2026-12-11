@@ -1629,8 +1629,10 @@ pub enum LispVal {
     /// A typed, nominal struct value crossing the typed membrane.
     Struct(Shared<StructObj>),
     /// A host-defined extension value.  Use [`LispVal::ext`] to construct.
-    /// See [`LispValExtension`].
-    Extension(Shared<dyn LispValExtension>),
+    /// See [`LispValExtension`]. The trait object is boxed inside the
+    /// [`Shared`] so the handle is one word (a `Shared<dyn _>` is two), which
+    /// keeps every `LispVal` at 16 bytes.
+    Extension(Shared<Box<dyn LispValExtension>>),
     /// A first-class error/condition value: a message plus an optional data
     /// payload (a cons list of "irritants", or `Nil`).  Constructed with
     /// `(make-error msg data)`, signalled by `(error ...)`, and bound by the
@@ -2997,7 +2999,7 @@ impl LispVal {
 
     /// Wrap a host value implementing [`LispValExtension`] into a `LispVal`.
     pub fn ext<T: LispValExtension + 'static>(v: T) -> Self {
-        LispVal::Extension(Shared::new(v))
+        LispVal::Extension(Shared::new(Box::new(v)))
     }
 }
 
@@ -3213,7 +3215,7 @@ impl PartialEq for LispVal {
             (LispVal::Struct(a), LispVal::Struct(b)) => {
                 a.type_name == b.type_name && a.fields == b.fields
             }
-            (LispVal::Extension(a), LispVal::Extension(b)) => a.eq_ext(b.as_ref()),
+            (LispVal::Extension(a), LispVal::Extension(b)) => a.eq_ext(b.as_ref().as_ref()),
             (LispVal::Error(a), LispVal::Error(b)) => a.message == b.message && a.data == b.data,
             // Ports are opaque and compare by identity (issue #255), like
             // Array/HashTable/Native/Environment.
