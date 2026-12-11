@@ -1,5 +1,17 @@
 # v0.5.0 — unreleased
 
+## Performance: `LispVal` copies no longer stall (#427, PR #732 follow-up)
+
+- `LispVal` is now `#[repr(u64)]`: the tag fills the first word and every
+  payload sits in the second, so a value copy is two aligned 8-byte moves.
+  With the 1-byte tag that came with the 16-byte layout (PR #732), copies
+  also moved bytes 1..7 as two overlapping unaligned 4-byte loads, which
+  stalled on x86 (store forwarding) on almost every value move. Same
+  instruction counts (-3%), 20-38% less wall time on interpreted code:
+  embedder A2.6 `FnHandle::call` 177 -> 125 ns, B1 1054 -> 655 ns/eval,
+  D1 434 -> 272 ns/iter, all now faster than before PR #732 (142, 848,
+  342). Size (16 bytes) and `Option<LispVal>` (16 bytes) are unchanged.
+
 ## Performance: cheaper native-to-native typed calls (#427)
 
 - Every non-tail call between native typed editions used to make two host

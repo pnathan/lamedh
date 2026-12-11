@@ -1530,6 +1530,16 @@ impl PartialEq for Vau {
 /// let x: i64 = i64::try_from(n)?;                // 42
 /// let v: Vec<LispVal> = Vec::try_from(lst)?;     // [Number(1), Number(2), Number(3)]
 /// ```
+// `repr(u64)`: the tag fills the whole first word, so every variant's payload
+// sits in the second word and a `LispVal` copy is two aligned 8-byte moves.
+// With the default 1-byte tag, `Char`/`Float32`/`Builtin` payloads sat in
+// bytes 1..7, so every copy of any `LispVal` also moved those seven bytes as
+// two overlapping unaligned 4-byte loads (bytes 1..4 and 4..7) that read
+// across the narrower stores which wrote them, a store-forwarding stall on
+// x86 on nearly every value move. Instruction counts barely change; the
+// interpreter was 20-30% slower in wall time (#427). The tag's unused values
+// stay a niche, so `Option<LispVal>` is still 16 bytes.
+#[repr(u64)]
 pub enum LispVal {
     /// An interned symbol such as `FOO`, `+`, or `*MY-VAR*`.
     Symbol(Shared<SharedCell<Symbol>>),
@@ -2795,6 +2805,8 @@ pub type StructFields = smallvec::SmallVec<[LispVal; 4]>;
 // Slots, arrays, hash entries and cons cells all scale with this size.
 #[cfg(target_pointer_width = "64")]
 const _: () = assert!(std::mem::size_of::<LispVal>() == 16);
+#[cfg(target_pointer_width = "64")]
+const _: () = assert!(std::mem::size_of::<Option<LispVal>>() == 16);
 
 /// The two children of a [`LispVal::Cons`], stored together in one
 /// allocation.
