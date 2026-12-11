@@ -23,7 +23,8 @@ the same output as everyone else.
 
 `lists` and `msort` exist in C (bump-arena cells freed per run, the best
 case of a GC nursery) and in Rust (`Rc` cells, lamedh's own ownership
-model), not in Fortran. The typed tier cannot express them.
+model), not in Fortran. Their typed editions use typed cons lists (#731):
+cells bump-allocated in the call arena, as in the C build.
 
 ## Compilers and builds
 
@@ -88,8 +89,8 @@ divided by the ceiling:
 
 | kernel | gap | ceiling | notes |
 |---|---:|---|---|
-| lists | 419x | gcc, arena | interpreted only; Rust with `Rc` is 23x off the ceiling |
-| msort | 247x | icx, arena | interpreted only; Rust with `Rc` is 18x off |
+| lists | 419x | gcc, arena | interpreted only (typed edition since #731: ~1.2x, see below); Rust with `Rc` is 23x off the ceiling |
+| msort | 247x | icx, arena | interpreted only (typed edition since #731: ~2x, see below); Rust with `Rc` is 18x off |
 | fib | 15.6x | gfortran | 557M vs 57–70M instructions: call overhead |
 | ack | 11.4x | gfortran | C compilers ~2x off gfortran |
 | tailsum | 10.5x | gcc/gfortran (SIMD loop) | ifx has no tail-call elimination: 189 ms |
@@ -110,3 +111,14 @@ From the 0.5.1 base (6e4a33c), median of 5 interleaved runs:
 | typed saxpy32 | 1.19 ms | 1.02 ms (1.7x off ifx) |
 | plain-`defun` saxpy64 (first-call specialization) | 3.94 s | 2.30 ms |
 | plain-`defun` saxpy32 | 4.37 s | 1.18 ms |
+
+## Typed lists and msort (0.5.0 b381da2, 2026-12-11)
+
+Three interleaved runs per column, in-process median of 5 reps (3M cells
+for lists, 100,000-element merge sort for msort); identical results.
+
+| kernel | lamedh typed | gcc (arena) | Rust (`Rc`) | lamedh untyped | typed / gcc |
+|---|--:|--:|--:|--:|--:|
+| lists | 18.1 ms | 14.7 ms | 166 ms | 1.96 s | 1.2x |
+| msort | 40.7 ms | 20.9 ms | 273 ms | 2.60 s | 1.9x |
+
