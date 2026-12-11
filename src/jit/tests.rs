@@ -945,7 +945,7 @@ fn string_membrane_roundtrip_via_call_lisp() {
     )
     .unwrap();
     j.define(&f).unwrap();
-    let arg = LispVal::String("hello".to_string());
+    let arg = LispVal::string("hello");
     assert_eq!(j.call_lisp("slen", &[arg]).unwrap(), LispVal::Number(5));
 }
 
@@ -2035,7 +2035,7 @@ fn boxed_identity_round_trips_on_interpreter_tier() {
         LispVal::Float(3.5),
         LispVal::Char(b'z'),
         LispVal::Symbol(env.intern_symbol("FOO")),
-        LispVal::String("hello".to_string()),
+        LispVal::string("hello"),
         LispVal::Array(Shared::new(SharedCell::new(vec![
             LispVal::Number(1),
             LispVal::Number(2),
@@ -2284,18 +2284,15 @@ fn boxed_fixture(env: &Environment) -> Vec<LispVal> {
         LispVal::Number(42),
         LispVal::Float(3.5),
         LispVal::Symbol(env.intern_symbol("FOO")),
-        LispVal::String("hello".to_string()),
-        LispVal::Cons {
-            car: Shared::new(LispVal::Number(1)),
-            cdr: Shared::new(LispVal::Number(2)),
-        },
+        LispVal::string("hello"),
+        LispVal::cons(LispVal::Number(1), LispVal::Number(2)),
         LispVal::Array(Shared::new(SharedCell::new(vec![
             LispVal::Number(1),
             LispVal::Number(2),
         ]))),
         LispVal::Struct(Shared::new(StructObj {
-            type_name: "POINT".to_string(),
-            fields: vec![LispVal::Number(1), LispVal::Number(2)],
+            type_name: "POINT".into(),
+            fields: vec![LispVal::Number(1), LispVal::Number(2)].into(),
         })),
     ]
 }
@@ -2373,12 +2370,12 @@ fn boxed_equal_implies_same_hash_for_distinct_struct_instances() {
         "(defun-typed (b-hash int64) ((x boxed)) (hash-code x))",
     ]);
     let a = LispVal::Struct(Shared::new(StructObj {
-        type_name: "POINT".to_string(),
-        fields: vec![LispVal::Number(1), LispVal::Number(2)],
+        type_name: "POINT".into(),
+        fields: vec![LispVal::Number(1), LispVal::Number(2)].into(),
     }));
     let b = LispVal::Struct(Shared::new(StructObj {
-        type_name: "POINT".to_string(),
-        fields: vec![LispVal::Number(1), LispVal::Number(2)],
+        type_name: "POINT".into(),
+        fields: vec![LispVal::Number(1), LispVal::Number(2)].into(),
     }));
     assert_eq!(
         agree(
@@ -2421,7 +2418,7 @@ fn boxed_array_fetch_store_len_agree_across_tiers() {
     ]);
     let arr = LispVal::Array(Shared::new(SharedCell::new(vec![
         LispVal::Number(10),
-        LispVal::String("mid".to_string()),
+        LispVal::string("mid"),
         LispVal::Nil,
     ])));
     assert_eq!(
@@ -2430,7 +2427,7 @@ fn boxed_array_fetch_store_len_agree_across_tiers() {
     );
     assert_eq!(
         agree(&j, "b-get", &[Value::Boxed(arr.clone()), Value::Int(1)]),
-        Value::Boxed(LispVal::String("mid".to_string()))
+        Value::Boxed(LispVal::string("mid"))
     );
     let new_val = LispVal::Symbol(env.intern_symbol("REPLACED"));
     assert_eq!(

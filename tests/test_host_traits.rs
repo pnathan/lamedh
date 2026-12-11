@@ -33,9 +33,11 @@ fn lisp_list_to_vec(val: &LispVal) -> Vec<LispVal> {
     let mut cur = val.clone();
     loop {
         match &cur {
-            LispVal::Cons { car, cdr } => {
-                out.push(car.as_ref().clone());
-                cur = cdr.as_ref().clone();
+            LispVal::Cons(cell) => {
+                let car = &cell.car;
+                let cdr = &cell.cdr;
+                out.push(car.clone());
+                cur = cdr.clone();
             }
             LispVal::Nil => break,
             other => {

@@ -429,6 +429,20 @@ struct SharedState {
     /// 512 MiB [`crate::with_large_stack`] thread. Tune with
     /// [`Environment::set_reader_depth_limit`] (issue #270).
     reader_depth_limit: Cell<usize>,
+    /// Bitset over symbol ids: bit `id` is set once ANY non-root frame of
+    /// this world has bound `id` (a slot routing entry or a map insert).
+    /// Monotonic, never cleared. While a symbol's bit is clear no frame of
+    /// any chain over this state can hold a binding for it, so
+    /// [`Environment::resolve`] reads the value cell directly instead of
+    /// probing every frame on the way to the root: a global reference costs
+    /// O(1) whatever the lexical depth, while `def` into a frame, `eval` in a
+    /// captured environment and every other binding path keep their exact
+    /// semantics (they set the bit, and that symbol takes the full walk).
+    locally_bound: SharedCell<Vec<u64>>,
+    /// One shared copy of each record brand's name, keyed by the brand
+    /// symbol's id: `record-new` stamps it on every record it builds, so
+    /// constructing a record allocates no name string.
+    brand_names: SharedCell<HashMap<u32, Shared<str>, BuildHasherDefault<FxHasher>>>,
     /// Host-registered module sources for `require` (issue #256): module name
     /// (uppercased) -> Lisp source text, set only via
     /// [`Environment::register_module`]. Checked before the compiled-in
@@ -514,6 +528,33 @@ const DEFAULT_READER_FEATURES: &[&str] = &[
 ];
 
 impl SharedState {
+    /// Record that `id` is bound in some non-root frame (see `locally_bound`).
+    #[inline]
+    fn mark_local(&self, id: u32) {
+        self.mark_local_all(&[id]);
+    }
+
+    /// Record every id of a binder (a slot routing table).
+    #[inline]
+    fn mark_local_all(&self, ids: &[u32]) {
+        let mut bits = self.locally_bound.borrow_mut();
+        for &id in ids {
+            let (w, b) = ((id >> 6) as usize, 1u64 << (id & 63));
+            if w >= bits.len() {
+                bits.resize(w + 1, 0);
+            }
+            bits[w] |= b;
+        }
+    }
+
+    /// `true` if `id` may be bound in some non-root frame.
+    #[inline]
+    fn maybe_local(&self, id: u32) -> bool {
+        let bits = self.locally_bound.borrow();
+        bits.get((id >> 6) as usize)
+            .is_some_and(|w| w & (1u64 << (id & 63)) != 0)
+    }
+
     fn new() -> Self {
         SharedState {
             symbols: SharedCell::new(SymbolTable::new()),
@@ -530,6 +571,8 @@ impl SharedState {
             ),
             jit: SharedCell::new(crate::jit::Jit::new()),
             reader_depth_limit: Cell::new(crate::reader::DEFAULT_READER_DEPTH),
+            locally_bound: SharedCell::new(Vec::new()),
+            brand_names: SharedCell::new(HashMap::default()),
             module_sources: SharedCell::new(HashMap::new()),
             module_search_paths: SharedCell::new(Vec::new()),
             net_policy: SharedCell::new(None),
@@ -641,6 +684,7 @@ impl Environment {
         slots: SlotVec,
     ) -> Shared<Environment> {
         debug_assert_eq!(routing.len(), slots.len());
+        parent.shared.mark_local_all(&routing);
         Shared::new(Environment {
             parent: Some(parent.clone()),
             bindings: SharedCell::new(BindingMap::default()),
@@ -693,6 +737,7 @@ impl Environment {
         routing: Shared<Vec<u32>>,
     ) -> Shared<Environment> {
         let n = routing.len();
+        parent.shared.mark_local_all(&routing);
         Shared::new(Environment {
             parent: Some(parent.clone()),
             bindings: SharedCell::new(BindingMap::default()),
@@ -2018,13 +2063,13 @@ impl Environment {
         );
         env.set(
             "+HOST-TRAITS+".to_string(),
-            LispVal::Cons {
-                car: Shared::new(LispVal::Cons {
-                    car: Shared::new(LispVal::Symbol(numeric_precision_axis_sym)),
-                    cdr: Shared::new(LispVal::Symbol(numeric_precision_model_sym)),
-                }),
-                cdr: Shared::new(LispVal::Nil),
-            },
+            LispVal::cons(
+                LispVal::cons(
+                    LispVal::Symbol(numeric_precision_axis_sym),
+                    LispVal::Symbol(numeric_precision_model_sym),
+                ),
+                LispVal::Nil,
+            ),
         );
 
         env
@@ -2377,6 +2422,7 @@ impl Environment {
             *slot = val;
             return;
         }
+        self.shared.mark_local(id);
         self.bindings.borrow_mut().insert(id, val);
     }
 
@@ -2396,6 +2442,14 @@ impl Environment {
             return true;
         }
         false
+    }
+
+    /// Overwrite slot `pos` of this slot frame (the compiled `FOR` counter).
+    #[inline]
+    pub(crate) fn set_slot(&self, pos: usize, val: LispVal) {
+        if let Some(slot) = self.slots.borrow_mut().get_mut(pos) {
+            *slot = val;
+        }
     }
 
     /// Direct lexical-address read for `Code::LocalGet` (issue #200 M3):
@@ -2465,6 +2519,14 @@ impl Environment {
                 None => s.id,
             }
         };
+        // Fast path: no frame of this world has ever bound this id, so the
+        // walk below would reach the root without a hit. Every frame of a
+        // chain shares the chain's `SharedState` (each child constructor
+        // clones its parent's; `fork_world` copies a chain under one memoized
+        // state), so the bit speaks for the whole chain.
+        if canonical && !self.shared.maybe_local(id) {
+            return s.value.clone();
+        }
         let mut frame = self;
         loop {
             if frame.is_root() {
@@ -2516,8 +2578,12 @@ impl Environment {
         if self.is_root() {
             self.global_set(&name, val);
         } else {
+            // Through `set_id`, so a name this frame routes to a slot (a
+            // compiled LET / FOR / parameter frame) is written in its slot,
+            // where the compiled `LocalGet` reads it; a direct map insert
+            // would leave a second binding the slot read never sees.
             let id = self.shared.symbols.borrow_mut().intern(&name).borrow().id;
-            self.bindings.borrow_mut().insert(id, val);
+            self.set_id(id, val);
         }
     }
 
@@ -2529,7 +2595,10 @@ impl Environment {
     where
         F: Fn(&[LispVal], &Shared<Environment>) -> Result<LispVal, LispError> + 'static,
     {
-        self.set(name.to_uppercase(), LispVal::Native(Shared::new(f)));
+        self.set(
+            name.to_uppercase(),
+            LispVal::Native(Shared::new(Box::new(f))),
+        );
     }
 
     /// Register a **typed host intrinsic** (issue #430): a host `extern "C"`
@@ -2821,6 +2890,34 @@ impl Environment {
     /// #308: consulted by the `record-ref`/`record-with` primitives).
     pub fn jit_struct_field_names(&self, name: &str) -> Option<Vec<String>> {
         self.shared.jit.borrow().struct_field_names(name)
+    }
+
+    /// The shared name string of record brand `brand` (see
+    /// `SharedState::brand_names`).
+    pub(crate) fn brand_name(&self, brand: &Shared<SharedCell<Symbol>>) -> Shared<str> {
+        let b = brand.borrow();
+        // The name check covers a symbol interned in another namespace whose
+        // id collides with this world's entry.
+        if let Some(n) = self.shared.brand_names.borrow().get(&b.id)
+            && **n == *b.name
+        {
+            return n.clone();
+        }
+        let n: Shared<str> = Shared::from(b.name.as_str());
+        self.shared.brand_names.borrow_mut().insert(b.id, n.clone());
+        n
+    }
+
+    /// Field count of record/struct type `name` (see
+    /// [`crate::jit::Jit::struct_field_count`]).
+    pub(crate) fn jit_struct_field_count(&self, name: &str) -> Option<usize> {
+        self.shared.jit.borrow().struct_field_count(name)
+    }
+
+    /// Index of `field` in record/struct type `name` (see
+    /// [`crate::jit::Jit::struct_field_index`]).
+    pub(crate) fn jit_struct_field_index(&self, name: &str, field: &str) -> Option<Option<usize>> {
+        self.shared.jit.borrow().struct_field_index(name, field)
     }
 
     /// The rendered declared scheme for `name`, if any.
@@ -3746,9 +3843,9 @@ mod worldfork {
         states: PtrMap<Shared<SharedState>>,
         symbols: PtrMap<Shared<SharedCell<Symbol>>>,
         envs: PtrMap<Shared<Environment>>,
-        /// `Shared<LispVal>` cells (cons children). Also preserves structural
-        /// sharing so a DAG never blows up into a tree.
-        vals: PtrMap<Shared<LispVal>>,
+        /// Copied cons cells, keyed by the original `ConsCell` address. Preserves
+        /// structural sharing so a DAG never blows up into a tree.
+        vals: PtrMap<LispVal>,
         codes: PtrMap<Shared<Code>>,
         tables: PtrMap<Shared<SharedCell<HashMap<LispVal, LispVal>>>>,
         arrays: PtrMap<Shared<SharedCell<Vec<LispVal>>>>,
@@ -3794,6 +3891,11 @@ mod worldfork {
                 reader_features: SharedCell::new(old.reader_features.borrow().clone()),
                 jit: SharedCell::new(jit),
                 reader_depth_limit: Cell::new(old.reader_depth_limit.get()),
+                // The copy preserves every symbol id, so the bitset carries
+                // over as-is.
+                locally_bound: SharedCell::new(old.locally_bound.borrow().clone()),
+                // A cache; the copy refills it on demand.
+                brand_names: SharedCell::new(HashMap::default()),
                 module_sources: SharedCell::new(old.module_sources.borrow().clone()),
                 module_search_paths: SharedCell::new(old.module_search_paths.borrow().clone()),
                 net_policy: SharedCell::new(old.net_policy.borrow().clone()),
@@ -3986,63 +4088,57 @@ mod worldfork {
             }
             Ok(new_env)
         }
-
-        /// Copy a shared value cell (a cons child). Cons spines are walked
-        /// iteratively so list length never becomes native recursion depth.
-        fn copy_shared_val(&mut self, old: &Shared<LispVal>) -> Result<Shared<LispVal>, String> {
-            // World-free immutable scalars: share the cell itself. These
-            // contain no symbols, environments, or mutable state, and every
-            // equality on them (including the EQ builtin) is by value, so
-            // sharing is unobservable — and they are the majority of cons
-            // leaves, so this saves both allocations and memo traffic.
-            match &**old {
+        /// Copy a list element: world-free immutable scalars are shared as
+        /// they are (they contain no symbols, environments, or mutable state,
+        /// every equality on them — EQ included — is by value, so sharing is
+        /// unobservable, and they are most cons leaves); a cons goes through
+        /// the cell memo; anything else is copied.
+        fn copy_elem(&mut self, old: &LispVal) -> Result<LispVal, String> {
+            match old {
                 LispVal::Number(_)
                 | LispVal::Char(_)
                 | LispVal::Float(_)
                 | LispVal::Float32(_)
                 | LispVal::String(_)
                 | LispVal::Builtin(_)
-                | LispVal::Nil => return Ok(old.clone()),
-                _ => {}
+                | LispVal::Nil => Ok(old.clone()),
+                LispVal::Cons(cell) => self.copy_cons(cell),
+                _ => self.copy_val(old),
             }
-            let key = Shared::as_ptr(old) as usize;
-            if let Some(hit) = self.vals.get(&key) {
+        }
+
+        /// Copy a cons cell, memoized on the cell's identity so shared
+        /// structure stays shared. Walks the cdr spine iteratively, copying
+        /// cars (tree recursion is bounded by expression nesting depth, not
+        /// list length).
+        fn copy_cons(&mut self, cell: &Shared<crate::ConsCell>) -> Result<LispVal, String> {
+            if let Some(hit) = self.vals.get(&(Shared::as_ptr(cell) as usize)) {
                 return Ok(hit.clone());
             }
-            if let LispVal::Cons { .. } = &**old {
-                // Walk the cdr spine, copying cars (tree recursion is bounded
-                // by expression nesting depth, not list length).
-                let mut spine: Vec<(usize, Shared<LispVal>)> = Vec::new();
-                let mut cur: Shared<LispVal> = old.clone();
-                let tail: Shared<LispVal> = loop {
-                    let LispVal::Cons { car, cdr } = &*cur else {
-                        unreachable!("spine walk only enters Cons cells")
-                    };
-                    let copied_car = self.copy_shared_val(car)?;
-                    spine.push((Shared::as_ptr(&cur) as usize, copied_car));
-                    let next = cdr.clone();
-                    if let Some(hit) = self.vals.get(&(Shared::as_ptr(&next) as usize)) {
-                        break hit.clone();
+            let mut spine: Vec<(usize, LispVal)> = Vec::new();
+            let mut cur: Shared<crate::ConsCell> = cell.clone();
+            let tail: LispVal = loop {
+                let copied_car = self.copy_elem(&cur.car)?;
+                spine.push((Shared::as_ptr(&cur) as usize, copied_car));
+                let next = match &cur.cdr {
+                    LispVal::Cons(next) => {
+                        if let Some(hit) = self.vals.get(&(Shared::as_ptr(next) as usize)) {
+                            break hit.clone();
+                        }
+                        next.clone()
                     }
-                    if matches!(&*next, LispVal::Cons { .. }) {
-                        cur = next;
-                    } else {
-                        // Non-cons tail: scalar sharing and memoization are
-                        // both handled by the entry logic above.
-                        break self.copy_shared_val(&next)?;
-                    }
+                    // Non-cons tail: scalar sharing is handled by copy_elem.
+                    other => break self.copy_elem(other)?,
                 };
-                let mut t = tail;
-                for (cell_key, car) in spine.into_iter().rev() {
-                    let cell = Shared::new(LispVal::Cons { car, cdr: t });
-                    self.vals.insert(cell_key, cell.clone());
-                    t = cell;
-                }
-                return Ok(t);
+                cur = next;
+            };
+            let mut t = tail;
+            for (cell_key, car) in spine.into_iter().rev() {
+                let c = LispVal::cons(car, t);
+                self.vals.insert(cell_key, c.clone());
+                t = c;
             }
-            let copied = Shared::new(self.copy_val(old)?);
-            self.vals.insert(key, copied.clone());
-            Ok(copied)
+            Ok(t)
         }
 
         /// Copy one value. Exhaustive over `LispVal`: adding a variant is a
@@ -4057,10 +4153,7 @@ mod worldfork {
                 LispVal::String(s) => LispVal::String(s.clone()),
                 LispVal::Builtin(b) => LispVal::Builtin(*b),
                 LispVal::Nil => LispVal::Nil,
-                LispVal::Cons { car, cdr } => LispVal::Cons {
-                    car: self.copy_shared_val(car)?,
-                    cdr: self.copy_shared_val(cdr)?,
-                },
+                LispVal::Cons(cell) => self.copy_cons(cell)?,
                 LispVal::Lambda(l) => LispVal::Lambda(crate::Shared::new(Lambda {
                     params: l.params.clone(),
                     rest_param: l.rest_param.clone(),
@@ -4151,7 +4244,7 @@ mod worldfork {
                     }
                 }
                 LispVal::Struct(s) => {
-                    let mut fields = Vec::with_capacity(s.fields.len());
+                    let mut fields = crate::StructFields::with_capacity(s.fields.len());
                     for f in &s.fields {
                         fields.push(self.copy_val(f)?);
                     }

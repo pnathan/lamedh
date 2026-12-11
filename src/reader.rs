@@ -372,8 +372,9 @@ fn parse_conditional_directive<'a>(
 fn eval_feature_expr(env: &Shared<Environment>, expr: &LispVal) -> Result<bool, String> {
     match expr {
         LispVal::Symbol(sym) => Ok(env.reader_feature_enabled(&sym.borrow().name)),
-        LispVal::Cons { car, .. } => {
-            let LispVal::Symbol(op) = car.as_ref() else {
+        LispVal::Cons(cell) => {
+            let car = &cell.car;
+            let LispVal::Symbol(op) = car else {
                 return Err("feature expression list must start with a symbol".to_string());
             };
             let op_name = op.borrow().name.to_uppercase();
@@ -415,9 +416,11 @@ fn feature_expr_list_to_vec(list: &LispVal) -> Result<Vec<LispVal>, String> {
     loop {
         match &cur {
             LispVal::Nil => return Ok(items),
-            LispVal::Cons { car, cdr } => {
-                items.push(car.as_ref().clone());
-                cur = cdr.as_ref().clone();
+            LispVal::Cons(cell) => {
+                let car = &cell.car;
+                let cdr = &cell.cdr;
+                items.push(car.clone());
+                cur = cdr.clone();
             }
             _ => return Err("feature expression list must be a proper list".to_string()),
         }
@@ -938,7 +941,7 @@ fn parse_string(input: &str) -> ParseResult<'_> {
             )));
         }
     }
-    Ok((remaining, LispVal::String(result)))
+    Ok((remaining, LispVal::string(result)))
 }
 
 fn parse_list_contents(env: Shared<Environment>, remaining: usize) -> impl Fn(&str) -> ParseResult {
@@ -979,10 +982,10 @@ fn parse_list_contents(env: Shared<Environment>, remaining: usize) -> impl Fn(&s
         let end = tail.unwrap_or(LispVal::Nil);
         Ok((
             input,
-            exprs.into_iter().rev().fold(end, |cdr, car| LispVal::Cons {
-                car: Shared::new(car),
-                cdr: Shared::new(cdr),
-            }),
+            exprs
+                .into_iter()
+                .rev()
+                .fold(end, |cdr, car| LispVal::cons(car, cdr)),
         ))
     }
 }
@@ -1021,25 +1024,20 @@ fn parse_struct_literal(
         }
         let (rest, body) = parse_list(env.clone(), remaining - 1)(rest)?;
         let err = || nom::Err::Failure(nom::error::Error::new(input, nom::error::ErrorKind::Tag));
-        let LispVal::Cons {
-            car: ref head,
-            cdr: ref cur,
-        } = body
-        else {
+        let LispVal::Cons(cell) = &body else {
             return Err(err());
         };
-        let LispVal::Symbol(brand) = head.as_ref() else {
+        let LispVal::Symbol(brand) = &cell.car else {
             return Err(err());
         };
-        let mut cur = cur.clone();
+        let mut cur = &cell.cdr;
         let mut fields = Vec::new();
         loop {
-            match cur.as_ref() {
+            match cur {
                 LispVal::Nil => break,
-                LispVal::Cons { car, cdr } => {
-                    fields.push(car.as_ref().clone());
-                    let next = cdr.clone();
-                    cur = next;
+                LispVal::Cons(c) => {
+                    fields.push(c.car.clone());
+                    cur = &c.cdr;
                 }
                 // A dotted tail is not a field list.
                 _ => return Err(err()),
@@ -1047,10 +1045,10 @@ fn parse_struct_literal(
         }
         Ok((
             rest,
-            LispVal::Struct(std::rc::Rc::new(crate::StructObj {
-                type_name: brand.borrow().name.clone(),
+            LispVal::Struct(crate::Shared::new(crate::StructObj::new(
+                brand.borrow().name.as_str(),
                 fields,
-            })),
+            ))),
         ))
     }
 }
@@ -1071,9 +1069,11 @@ fn parse_array_literal(env: Shared<Environment>, remaining: usize) -> impl Fn(&s
         loop {
             match cur {
                 LispVal::Nil => break,
-                LispVal::Cons { car, cdr } => {
-                    elems.push(car.as_ref().clone());
-                    cur = cdr.as_ref();
+                LispVal::Cons(cell) => {
+                    let car = &cell.car;
+                    let cdr = &cell.cdr;
+                    elems.push(car.clone());
+                    cur = cdr;
                 }
                 _ => {
                     return Err(nom::Err::Failure(nom::error::Error::new(
@@ -1095,13 +1095,7 @@ fn parse_quoted(env: Shared<Environment>, remaining: usize) -> impl Fn(&str) -> 
     move |input: &str| {
         map(
             preceded(char('\''), parse_expr(env.clone(), remaining - 1)),
-            |expr| LispVal::Cons {
-                car: Shared::new(quote_symbol.clone()),
-                cdr: Shared::new(LispVal::Cons {
-                    car: Shared::new(expr),
-                    cdr: Shared::new(LispVal::Nil),
-                }),
-            },
+            |expr| LispVal::cons(quote_symbol.clone(), LispVal::cons(expr, LispVal::Nil)),
         )
         .parse(input)
     }
@@ -1112,13 +1106,7 @@ fn parse_quasiquoted(env: Shared<Environment>, remaining: usize) -> impl Fn(&str
     move |input: &str| {
         map(
             preceded(char('`'), parse_expr(env.clone(), remaining - 1)),
-            |expr| LispVal::Cons {
-                car: Shared::new(quasiquote_symbol.clone()),
-                cdr: Shared::new(LispVal::Cons {
-                    car: Shared::new(expr),
-                    cdr: Shared::new(LispVal::Nil),
-                }),
-            },
+            |expr| LispVal::cons(quasiquote_symbol.clone(), LispVal::cons(expr, LispVal::Nil)),
         )
         .parse(input)
     }
@@ -1132,13 +1120,7 @@ fn parse_function_shorthand(
     move |input: &str| {
         map(
             preceded(tag("#'"), parse_expr(env.clone(), remaining - 1)),
-            |expr| LispVal::Cons {
-                car: Shared::new(function_symbol.clone()),
-                cdr: Shared::new(LispVal::Cons {
-                    car: Shared::new(expr),
-                    cdr: Shared::new(LispVal::Nil),
-                }),
-            },
+            |expr| LispVal::cons(function_symbol.clone(), LispVal::cons(expr, LispVal::Nil)),
         )
         .parse(input)
     }
@@ -1149,13 +1131,7 @@ fn parse_unquoted(env: Shared<Environment>, remaining: usize) -> impl Fn(&str) -
     move |input: &str| {
         map(
             preceded(char(','), parse_expr(env.clone(), remaining - 1)),
-            |expr| LispVal::Cons {
-                car: Shared::new(unquote_symbol.clone()),
-                cdr: Shared::new(LispVal::Cons {
-                    car: Shared::new(expr),
-                    cdr: Shared::new(LispVal::Nil),
-                }),
-            },
+            |expr| LispVal::cons(unquote_symbol.clone(), LispVal::cons(expr, LispVal::Nil)),
         )
         .parse(input)
     }
@@ -1169,13 +1145,7 @@ fn parse_unquote_spliced(
     move |input: &str| {
         map(
             preceded(tag(",@"), parse_expr(env.clone(), remaining - 1)),
-            |expr| LispVal::Cons {
-                car: Shared::new(splice_symbol.clone()),
-                cdr: Shared::new(LispVal::Cons {
-                    car: Shared::new(expr),
-                    cdr: Shared::new(LispVal::Nil),
-                }),
-            },
+            |expr| LispVal::cons(splice_symbol.clone(), LispVal::cons(expr, LispVal::Nil)),
         )
         .parse(input)
     }
@@ -1486,10 +1456,7 @@ mod tests {
     use super::*;
 
     fn cons(car: LispVal, cdr: LispVal) -> LispVal {
-        LispVal::Cons {
-            car: Shared::new(car),
-            cdr: Shared::new(cdr),
-        }
+        LispVal::cons(car, cdr)
     }
 
     fn symbol(s: &str, env: &Shared<Environment>) -> LispVal {
@@ -1700,7 +1667,7 @@ mod tests {
     fn test_parse_string() {
         assert_eq!(
             parse_string("\"hello world\""),
-            Ok(("", LispVal::String("hello world".to_string())))
+            Ok(("", LispVal::string("hello world")))
         );
     }
 

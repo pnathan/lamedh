@@ -336,7 +336,10 @@ pub(super) fn apply_list_op(op: &BuiltinFunc, args: &[LispVal]) -> Result<LispVa
                 ));
             }
             match &args[0] {
-                LispVal::Cons { car, .. } => Ok(car.as_ref().clone()),
+                LispVal::Cons(cell2) => {
+                    let car = &cell2.car;
+                    Ok(car.clone())
+                }
                 LispVal::Nil => Ok(LispVal::Nil),
                 other => Err(LispError::Generic(format!(
                     "CAR: expected a list, got {}",
@@ -351,7 +354,10 @@ pub(super) fn apply_list_op(op: &BuiltinFunc, args: &[LispVal]) -> Result<LispVa
                 ));
             }
             match &args[0] {
-                LispVal::Cons { cdr, .. } => Ok(cdr.as_ref().clone()),
+                LispVal::Cons(cell1) => {
+                    let cdr = &cell1.cdr;
+                    Ok(cdr.clone())
+                }
                 LispVal::Nil => Ok(LispVal::Nil),
                 other => Err(LispError::Generic(format!(
                     "CDR: expected a list, got {}",
@@ -365,10 +371,7 @@ pub(super) fn apply_list_op(op: &BuiltinFunc, args: &[LispVal]) -> Result<LispVa
                     "cons requires exactly two arguments".to_string(),
                 ));
             }
-            Ok(LispVal::Cons {
-                car: Shared::new(args[0].clone()),
-                cdr: Shared::new(args[1].clone()),
-            })
+            Ok(LispVal::cons(args[0].clone(), args[1].clone()))
         }
         _ => Err(LispError::Generic("Not a list operation".to_string())),
     }
@@ -381,14 +384,14 @@ pub(super) fn apply_string_op(op: &BuiltinFunc, args: &[LispVal]) -> Result<Lisp
             let strs: Result<Vec<String>, LispError> = args
                 .iter()
                 .map(|arg| match arg {
-                    LispVal::String(s) => Ok(s.clone()),
+                    LispVal::String(s) => Ok((**s).clone()),
                     other => Err(LispError::Generic(format!(
                         "CONCAT: expected strings, got {}",
                         err_val(other)
                     ))),
                 })
                 .collect();
-            Ok(LispVal::String(strs?.concat()))
+            Ok(LispVal::string(strs?.concat()))
         }
         BuiltinFunc::Index => {
             if args.len() != 2 {
@@ -413,7 +416,7 @@ pub(super) fn apply_string_op(op: &BuiltinFunc, args: &[LispVal]) -> Result<Lisp
                 )));
             };
             if let Some(ch) = s.chars().nth(i) {
-                Ok(LispVal::String(ch.to_string()))
+                Ok(LispVal::string(ch.to_string()))
             } else {
                 Err(LispError::Generic(format!(
                     "INDEX: index {i} out of bounds (length {})",
@@ -865,7 +868,7 @@ pub(super) fn apply_string_lib(op: &BuiltinFunc, args: &[LispVal]) -> Result<Lis
     };
     let get_str = |i: usize, name: &str| -> Result<String, LispError> {
         match args.get(i) {
-            Some(LispVal::String(s)) => Ok(s.clone()),
+            Some(LispVal::String(s)) => Ok(s.to_string()),
             Some(other) => Err(LispError::Generic(format!(
                 "{}: expected a string, got {}",
                 name.to_uppercase(),
@@ -925,7 +928,9 @@ pub(super) fn apply_string_lib(op: &BuiltinFunc, args: &[LispVal]) -> Result<Lis
                     "substring start must not exceed end".to_string(),
                 ));
             }
-            Ok(LispVal::String(chars[start..end].iter().collect()))
+            Ok(LispVal::string(
+                chars[start..end].iter().collect::<String>(),
+            ))
         }
         BuiltinFunc::CharCode => {
             // (char-code x) — code point of x, where x is a Char or a one-char string.
@@ -938,7 +943,7 @@ pub(super) fn apply_string_lib(op: &BuiltinFunc, args: &[LispVal]) -> Result<Lis
                         Some(c) => Ok(LispVal::Number(c as i64)),
                         None => Err(LispError::Generic(format!(
                             "CHAR-CODE: expected a non-empty string, got {}",
-                            err_val(&LispVal::String(s.clone()))
+                            err_val(&LispVal::string(s.clone()))
                         ))),
                     }
                 }
@@ -951,7 +956,7 @@ pub(super) fn apply_string_lib(op: &BuiltinFunc, args: &[LispVal]) -> Result<Lis
                 Some(LispVal::Number(n)) if *n >= 0 => u32::try_from(*n)
                     .ok()
                     .and_then(char::from_u32)
-                    .map(|c| LispVal::String(c.to_string()))
+                    .map(|c| LispVal::string(c.to_string()))
                     .ok_or_else(|| {
                         LispError::Generic(format!("code-char: {n} is not a valid code point"))
                     }),
@@ -993,10 +998,10 @@ pub(super) fn apply_string_lib(op: &BuiltinFunc, args: &[LispVal]) -> Result<Lis
         BuiltinFunc::NumberToString => {
             require_one("number->string")?;
             match args.first() {
-                Some(LispVal::Number(n)) => Ok(LispVal::String(n.to_string())),
-                Some(LispVal::Float(f)) => Ok(LispVal::String(f.to_string())),
+                Some(LispVal::Number(n)) => Ok(LispVal::string(n.to_string())),
+                Some(LispVal::Float(f)) => Ok(LispVal::string(f.to_string())),
                 // The readable `1.5f0` form, which `string->number` reads back.
-                Some(v @ LispVal::Float32(_)) => Ok(LispVal::String(crate::printer::print(v))),
+                Some(v @ LispVal::Float32(_)) => Ok(LispVal::string(crate::printer::print(v))),
                 _ => Err(LispError::Generic(format!(
                     "NUMBER->STRING: expected a number, got {}",
                     err_val(&args[0])
@@ -1010,7 +1015,7 @@ pub(super) fn apply_string_lib(op: &BuiltinFunc, args: &[LispVal]) -> Result<Lis
             // tables are Rust's domain, not the Lisp layer's.
             require_one("string-casefold*")?;
             let s = get_str(0, "string-casefold*")?;
-            Ok(LispVal::String(s.to_lowercase()))
+            Ok(LispVal::string(s.to_lowercase()))
         }
         BuiltinFunc::StringUpcase => {
             // (string-upcase* s) — Unicode full uppercase mapping of S
@@ -1018,14 +1023,14 @@ pub(super) fn apply_string_lib(op: &BuiltinFunc, args: &[LispVal]) -> Result<Lis
             // "STRASSE"). Identical to ASCII uppercasing on ASCII input.
             require_one("string-upcase*")?;
             let s = get_str(0, "string-upcase*")?;
-            Ok(LispVal::String(s.to_uppercase()))
+            Ok(LispVal::string(s.to_uppercase()))
         }
         BuiltinFunc::StringDowncase => {
             // (string-downcase* s) — Unicode full lowercase mapping of S
             // (issue #519), including the context-sensitive final sigma.
             require_one("string-downcase*")?;
             let s = get_str(0, "string-downcase*")?;
-            Ok(LispVal::String(s.to_lowercase()))
+            Ok(LispVal::string(s.to_lowercase()))
         }
         BuiltinFunc::StringToList => {
             // (string->list* s) — the characters of S as a list of
@@ -1033,7 +1038,7 @@ pub(super) fn apply_string_lib(op: &BuiltinFunc, args: &[LispVal]) -> Result<Lis
             require_one("string->list*")?;
             let s = get_str(0, "string->list*")?;
             Ok(vec_to_list(
-                s.chars().map(|c| LispVal::String(c.to_string())).collect(),
+                s.chars().map(|c| LispVal::string(c.to_string())).collect(),
             ))
         }
         BuiltinFunc::StringSplit => {
@@ -1048,11 +1053,11 @@ pub(super) fn apply_string_lib(op: &BuiltinFunc, args: &[LispVal]) -> Result<Lis
             let s = get_str(0, "string-split*")?;
             let delim = get_str(1, "string-split*")?;
             if delim.is_empty() {
-                return Ok(vec_to_list(vec![LispVal::String(s)]));
+                return Ok(vec_to_list(vec![LispVal::string(s)]));
             }
             Ok(vec_to_list(
                 s.split(delim.as_str())
-                    .map(|field| LispVal::String(field.to_string()))
+                    .map(|field| LispVal::string(field.to_string()))
                     .collect(),
             ))
         }
@@ -1076,7 +1081,7 @@ pub(super) fn apply_string_lib(op: &BuiltinFunc, args: &[LispVal]) -> Result<Lis
                     ))),
                 })
                 .collect::<Result<Vec<&str>, LispError>>()?;
-            Ok(LispVal::String(strs.join(sep.as_str())))
+            Ok(LispVal::string(strs.join(sep.as_str())))
         }
         BuiltinFunc::StringToUtf8 => {
             // (string->utf8* s) — exact UTF-8 bytes of S as an Array<Char>
@@ -1094,7 +1099,7 @@ pub(super) fn apply_string_lib(op: &BuiltinFunc, args: &[LispVal]) -> Result<Lis
             require_one("utf8->string*")?;
             let bytes = get_char_array_bytes(&args[0], "utf8->string*")?;
             match std::str::from_utf8(&bytes) {
-                Ok(s) => Ok(LispVal::String(s.to_string())),
+                Ok(s) => Ok(LispVal::string(s.to_string())),
                 Err(e) => Err(LispError::Generic(format!(
                     "UTF8->STRING: invalid UTF-8 at byte offset {} of {} ({}); use UTF8->STRING-LOSSY for replacement-character decoding",
                     e.valid_up_to(),
@@ -1111,7 +1116,7 @@ pub(super) fn apply_string_lib(op: &BuiltinFunc, args: &[LispVal]) -> Result<Lis
             // UTF-8, substituting U+FFFD for invalid sequences (issue #254).
             require_one("utf8->string-lossy*")?;
             let bytes = get_char_array_bytes(&args[0], "utf8->string-lossy*")?;
-            Ok(LispVal::String(
+            Ok(LispVal::string(
                 String::from_utf8_lossy(&bytes).into_owned(),
             ))
         }
@@ -1119,7 +1124,7 @@ pub(super) fn apply_string_lib(op: &BuiltinFunc, args: &[LispVal]) -> Result<Lis
             require_one("prin1-to-string")?;
             match args.first() {
                 // Readable representation (strings are quoted), via the printer.
-                Some(v) => Ok(LispVal::String(crate::printer::print(v))),
+                Some(v) => Ok(LispVal::string(crate::printer::print(v))),
                 None => unreachable!("arity checked above"),
             }
         }
@@ -1129,7 +1134,7 @@ pub(super) fn apply_string_lib(op: &BuiltinFunc, args: &[LispVal]) -> Result<Lis
                 // Human representation: a top-level string yields its raw contents,
                 // mirroring PRINC; everything else uses the printer.
                 Some(LispVal::String(s)) => Ok(LispVal::String(s.clone())),
-                Some(v) => Ok(LispVal::String(crate::printer::print(v))),
+                Some(v) => Ok(LispVal::string(crate::printer::print(v))),
                 None => unreachable!("arity checked above"),
             }
         }
@@ -1234,7 +1239,7 @@ pub(super) fn apply_error_value_op(
                 ));
             }
             let message = match &args[0] {
-                LispVal::String(s) => s.clone(),
+                LispVal::String(s) => (**s).clone(),
                 other => crate::printer::print(other),
             };
             let data = args.get(1).cloned().unwrap_or(LispVal::Nil);
@@ -1255,7 +1260,7 @@ pub(super) fn apply_error_value_op(
             })
         }
         BuiltinFunc::ErrorMessage => match args.first() {
-            Some(LispVal::Error(e)) => Ok(LispVal::String(e.message.clone())),
+            Some(LispVal::Error(e)) => Ok(LispVal::string(e.message.clone())),
             Some(other) => Err(LispError::Generic(format!(
                 "ERROR-MESSAGE: expected an error value, got {}",
                 err_val(other)
@@ -1445,9 +1450,9 @@ pub(super) fn apply_logical_op(
                 ));
             }
             // EQ on cons cells is pointer/identity comparison (issue #454):
-            // the same cons cell (i.e. the same underlying `Shared` car and
-            // cdr allocations — `cons` always allocates fresh ones, and
-            // cloning a `LispVal::Cons` only bumps their refcounts) is EQ to
+            // the same cons cell (i.e. the same underlying `Shared` cell
+            // allocation — `cons` always allocates a fresh one, and cloning a
+            // `LispVal::Cons` only bumps its refcount) is EQ to
             // itself, while two structurally-equal but separately allocated
             // cons cells are not. This intentionally does not reuse
             // `PartialEq for LispVal`'s Cons arm, which is deep structural
@@ -1456,16 +1461,7 @@ pub(super) fn apply_logical_op(
             // already identity-or-value per type there (Part IV of
             // KERNEL.md).
             let is_eq = match (&args[0], &args[1]) {
-                (
-                    LispVal::Cons {
-                        car: car1,
-                        cdr: cdr1,
-                    },
-                    LispVal::Cons {
-                        car: car2,
-                        cdr: cdr2,
-                    },
-                ) => Shared::ptr_eq(car1, car2) && Shared::ptr_eq(cdr1, cdr2),
+                (LispVal::Cons(a), LispVal::Cons(b)) => Shared::ptr_eq(a, b),
                 _ => args[0] == args[1],
             };
             if is_eq {
@@ -1705,33 +1701,31 @@ fn sexpr_rename(form: &LispVal, table: &HashMap<LispVal, LispVal>) -> LispVal {
             }
             form.clone()
         }
-        LispVal::Cons { car, cdr } => {
+        LispVal::Cons(cell) => {
+            let car = &cell.car;
+            let cdr = &cell.cdr;
             if head_is_quote(car) {
                 return form.clone();
             }
             // Iterative spine walk: collect renamed cars until a quote-headed
             // sub-spine (kept shared) or a non-cons tail.
             let mut cars: Vec<LispVal> = vec![sexpr_rename(car, table)];
-            let mut cur: Shared<LispVal> = cdr.clone();
+            let mut cur: &LispVal = cdr;
             let tail: LispVal = loop {
-                match &*cur {
-                    LispVal::Cons { car, cdr } => {
-                        if head_is_quote(car) {
-                            break (*cur).clone();
+                match cur {
+                    LispVal::Cons(c) => {
+                        if head_is_quote(&c.car) {
+                            break cur.clone();
                         }
-                        cars.push(sexpr_rename(car, table));
-                        let next = cdr.clone();
-                        cur = next;
+                        cars.push(sexpr_rename(&c.car, table));
+                        cur = &c.cdr;
                     }
                     other => break sexpr_rename(other, table),
                 }
             };
             let mut out = tail;
             for c in cars.into_iter().rev() {
-                out = LispVal::Cons {
-                    car: Shared::new(c),
-                    cdr: Shared::new(out),
-                };
+                out = LispVal::cons(c, out);
             }
             out
         }
@@ -1748,7 +1742,7 @@ pub(super) fn feature_name_arg(args: &[LispVal], who: &str) -> Result<String, Li
     }
     match &args[0] {
         LispVal::Symbol(s) => Ok(s.borrow().name.clone()),
-        LispVal::String(s) => Ok(s.clone()),
+        LispVal::String(s) => Ok(s.to_string()),
         _ => Err(LispError::Generic(format!(
             "{}: expected a symbol or string, got {}",
             who.to_uppercase(),
@@ -1996,7 +1990,7 @@ pub(super) fn apply_shell(
     let mut parts: Vec<String> = Vec::with_capacity(args.len());
     for a in args {
         match a {
-            LispVal::String(s) => parts.push(s.clone()),
+            LispVal::String(s) => parts.push(s.to_string()),
             LispVal::Symbol(s) => parts.push(s.borrow().name.clone()),
             LispVal::Number(n) => parts.push(n.to_string()),
             LispVal::Float(f) => parts.push(f.to_string()),
@@ -2024,16 +2018,13 @@ pub(super) fn apply_shell(
     let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
 
     // Build (code stdout stderr) so Lisp can compose on the result.
-    Ok(LispVal::Cons {
-        car: Shared::new(LispVal::Number(code)),
-        cdr: Shared::new(LispVal::Cons {
-            car: Shared::new(LispVal::String(stdout)),
-            cdr: Shared::new(LispVal::Cons {
-                car: Shared::new(LispVal::String(stderr)),
-                cdr: Shared::new(LispVal::Nil),
-            }),
-        }),
-    })
+    Ok(LispVal::cons(
+        LispVal::Number(code),
+        LispVal::cons(
+            LispVal::string(stdout),
+            LispVal::cons(LispVal::string(stderr), LispVal::Nil),
+        ),
+    ))
 }
 
 /// `1.5f0`-style float32 token (the reader's syntax), for `string->number`.

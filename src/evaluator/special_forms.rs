@@ -10,15 +10,9 @@ fn progn_wrap(forms: &[LispVal], env: &Shared<Environment>) -> LispVal {
         many => {
             let mut progn = LispVal::Nil;
             for form in many.iter().rev() {
-                progn = LispVal::Cons {
-                    car: Shared::new(form.clone()),
-                    cdr: Shared::new(progn),
-                };
+                progn = LispVal::cons(form.clone(), progn);
             }
-            LispVal::Cons {
-                car: Shared::new(LispVal::Symbol(env.intern_symbol("PROGN"))),
-                cdr: Shared::new(progn),
-            }
+            LispVal::cons(LispVal::Symbol(env.intern_symbol("PROGN")), progn)
         }
     }
 }
@@ -138,11 +132,9 @@ pub(super) fn eval_for(rest: &LispVal, env: &Shared<Environment>) -> Result<TcoS
 /// `NIL` once `cond` becomes false (which is immediately if it starts false).
 #[inline(never)]
 pub(super) fn eval_while(rest: &LispVal, env: &Shared<Environment>) -> Result<TcoStep, LispError> {
-    if let LispVal::Cons {
-        car: cond_expr,
-        cdr: body_list,
-    } = rest
-    {
+    if let LispVal::Cons(cell) = rest {
+        let cond_expr = &cell.car;
+        let body_list = &cell.cdr;
         let body_forms = list_to_vec_ctx(body_list, "WHILE body")?;
         loop {
             let test = eval(cond_expr, env)?;
@@ -456,11 +448,10 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
         #[cfg(feature = "concurrency")]
         LispVal::Channel(_) => Ok(TcoStep::Done(Ok(val.clone()))),
 
-        LispVal::Cons {
-            car: first,
-            cdr: rest,
-        } => {
-            if let LispVal::Symbol(s) = &**first {
+        LispVal::Cons(cell9) => {
+            let first = &cell9.car;
+            let rest = &cell9.cdr;
+            if let LispVal::Symbol(s) = first {
                 // Read the special-form tag as a `Copy` value.  The `Ref`
                 // guard (RefCell) or read-lock guard (arc-val RwLock) is a
                 // temporary whose lifetime ends at the semicolon — so no
@@ -480,20 +471,20 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
                 // Dispatch on the precomputed enum tag — no string compare.
                 match sf_tag.unwrap() {
                     SpecialForm::Quote => {
-                        if let LispVal::Cons { car, cdr } = &**rest
-                            && **cdr == LispVal::Nil
+                        if let LispVal::Cons(c) = rest
+                            && c.cdr == LispVal::Nil
                         {
-                            return Ok(TcoStep::Done(Ok(car.as_ref().clone())));
+                            return Ok(TcoStep::Done(Ok(c.car.clone())));
                         }
                         Ok(TcoStep::Done(Err(LispError::Generic(
                             "quote takes exactly one argument".to_string(),
                         ))))
                     }
                     SpecialForm::Quasiquote => {
-                        if let LispVal::Cons { car, cdr } = &**rest
-                            && **cdr == LispVal::Nil
+                        if let LispVal::Cons(c) = rest
+                            && c.cdr == LispVal::Nil
                         {
-                            return Ok(TcoStep::Done(quasiquote_eval(car, env)));
+                            return Ok(TcoStep::Done(quasiquote_eval(&c.car, env)));
                         }
                         Ok(TcoStep::Done(Err(LispError::Generic(
                             "quasiquote takes exactly one argument".to_string(),
@@ -505,11 +496,15 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
                         // on the hot path (it is the body of most conditionals and
                         // tail-recursive loops), so the former per-eval Vec churn
                         // was pure overhead.
-                        let mut clauses = rest.as_ref();
+                        let mut clauses = rest;
                         loop {
                             let (clause, rest_clauses) = match clauses {
                                 LispVal::Nil => break,
-                                LispVal::Cons { car, cdr } => (car.as_ref(), cdr.as_ref()),
+                                LispVal::Cons(cell8) => {
+                                    let car = &cell8.car;
+                                    let cdr = &cell8.cdr;
+                                    (car, cdr)
+                                }
                                 _ => {
                                     return Ok(TcoStep::Done(Err(LispError::Generic(
                                         "cond clauses must be proper lists".to_string(),
@@ -523,32 +518,30 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
                                         "cond clauses must be non-empty lists".to_string(),
                                     ))));
                                 }
-                                LispVal::Cons {
-                                    car: test,
-                                    cdr: body,
-                                } => {
+                                LispVal::Cons(cell7) => {
+                                    let test = &cell7.car;
+                                    let body = &cell7.cdr;
                                     let predicate_result = eval(test, env)?;
                                     if is_truthy(&predicate_result) {
                                         // `(test)` with no body returns the test value.
-                                        let mut b = body.as_ref();
+                                        let mut b = body;
                                         if matches!(b, LispVal::Nil) {
                                             return Ok(TcoStep::Done(Ok(predicate_result)));
                                         }
                                         // Evaluate body forms, tail-calling the last.
                                         loop {
                                             match b {
-                                                LispVal::Cons {
-                                                    car: form,
-                                                    cdr: next,
-                                                } => {
-                                                    if matches!(next.as_ref(), LispVal::Nil) {
+                                                LispVal::Cons(cell6) => {
+                                                    let form = &cell6.car;
+                                                    let next = &cell6.cdr;
+                                                    if matches!(next, LispVal::Nil) {
                                                         return Ok(TcoStep::TailCall(
-                                                            form.as_ref().clone(),
+                                                            form.clone(),
                                                             env.clone(),
                                                         ));
                                                     }
                                                     eval(form, env)?;
-                                                    b = next.as_ref();
+                                                    b = next;
                                                 }
                                                 _ => {
                                                     return Ok(TcoStep::Done(Err(
@@ -577,26 +570,17 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
                         // Destructure (cond then else) directly off the cons cells —
                         // IF runs on every conditional and loop iteration, so we skip
                         // the `list_to_vec` allocation the general path would do.
-                        if let LispVal::Cons {
-                            car: cond_expr,
-                            cdr: rest1,
-                        } = &**rest
-                            && let LispVal::Cons {
-                                car: then_expr,
-                                cdr: rest2,
-                            } = &**rest1
-                            && let LispVal::Cons {
-                                car: else_expr,
-                                cdr: rest3,
-                            } = &**rest2
-                            && **rest3 == LispVal::Nil
+                        if let LispVal::Cons(c1) = rest
+                            && let LispVal::Cons(c2) = &c1.cdr
+                            && let LispVal::Cons(c3) = &c2.cdr
+                            && c3.cdr == LispVal::Nil
                         {
                             // Evaluate condition normally (non-tail), then TCO into the branch.
-                            let cond_result = eval(cond_expr, env)?;
+                            let cond_result = eval(&c1.car, env)?;
                             let next_val = if is_truthy(&cond_result) {
-                                then_expr.as_ref().clone()
+                                c2.car.clone()
                             } else {
-                                else_expr.as_ref().clone()
+                                c3.car.clone()
                             };
                             return Ok(TcoStep::TailCall(next_val, env.clone()));
                         }
@@ -908,11 +892,9 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
                         Ok(TcoStep::Done(Ok(LispVal::Symbol(symbol.clone()))))
                     }
                     SpecialForm::Lambda => {
-                        if let LispVal::Cons {
-                            car: params,
-                            cdr: body_list,
-                        } = &**rest
-                        {
+                        if let LispVal::Cons(cell5) = rest {
+                            let params = &cell5.car;
+                            let body_list = &cell5.cdr;
                             let body_exprs = list_to_vec_ctx(body_list, "LAMBDA body")?;
                             let final_body = if body_exprs.len() == 1 {
                                 body_exprs[0].clone()
@@ -936,17 +918,13 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
                         let arg = &args[0];
 
                         // Case 1: Argument is a literal LAMBDA expression
-                        if let LispVal::Cons {
-                            car: lambda_sym,
-                            cdr: lambda_body,
-                        } = arg
-                            && let LispVal::Symbol(s) = &**lambda_sym
+                        if let LispVal::Cons(c1) = arg
+                            && let LispVal::Symbol(s) = &c1.car
                             && s.borrow().name == "LAMBDA"
-                            && let LispVal::Cons {
-                                car: params,
-                                cdr: body_list,
-                            } = &**lambda_body
+                            && let LispVal::Cons(c2) = &c1.cdr
                         {
+                            let params = &c2.car;
+                            let body_list = &c2.cdr;
                             let body_exprs = list_to_vec_ctx(body_list, "LAMBDA body")?;
                             let final_body = if body_exprs.len() == 1 {
                                 body_exprs[0].clone()
@@ -1012,9 +990,9 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
 
                             if !matches!(
                                 expr_val,
-                                LispVal::Cons { car, .. }
+                                LispVal::Cons(c)
                                     if matches!(
-                                        car.as_ref(),
+                                        &c.car,
                                         LispVal::Symbol(lambda_sym)
                                             if lambda_sym.borrow().name == "LAMBDA"
                                     )
@@ -1052,7 +1030,7 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
                         //   (define '((name val) ...))  — evaluate (strips the quote)
                         //   (define  ((name val) ...))  — raw list, use directly
                         let def_list_val = match &defs[0] {
-                            LispVal::Cons { car, .. } if matches!(car.as_ref(), LispVal::Symbol(s) if s.borrow().name == "QUOTE") => {
+                            LispVal::Cons(c) if matches!(&c.car, LispVal::Symbol(s) if s.borrow().name == "QUOTE") => {
                                 eval(&defs[0], env)?
                             }
                             _ => defs[0].clone(),
@@ -1208,8 +1186,10 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
                         loop {
                             match &cur {
                                 LispVal::Nil => break,
-                                LispVal::Cons { car, cdr } => {
-                                    match car.as_ref() {
+                                LispVal::Cons(cell4) => {
+                                    let car = &cell4.car;
+                                    let cdr = &cell4.cdr;
+                                    match car {
                                         LispVal::Symbol(sym) => {
                                             names.push(sym.borrow().name.clone())
                                         }
@@ -1222,7 +1202,7 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
                                             ))));
                                         }
                                     }
-                                    cur = cdr.as_ref().clone();
+                                    cur = cdr.clone();
                                 }
                                 _ => {
                                     return Ok(TcoStep::Done(Err(LispError::Generic(
@@ -1262,10 +1242,7 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
                         // callable from ordinary (untyped) Lisp code through the
                         // membrane. This is how the typed subset "lands" in the
                         // running language.
-                        let form = LispVal::Cons {
-                            car: first.clone(),
-                            cdr: rest.clone(),
-                        };
+                        let form = LispVal::cons(first.clone(), rest.clone());
                         match env.jit_define(&form) {
                             Ok(name) => {
                                 env.set(name.clone(), make_typed_native(name.clone(), env));
@@ -1286,15 +1263,18 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
                                     let cg_param_names: Vec<LispVal> = param_forms
                                         .iter()
                                         .map(|p| match p {
-                                            LispVal::Cons { car, .. } => car.as_ref().clone(),
+                                            LispVal::Cons(cell3) => {
+                                                let car = &cell3.car;
+                                                car.clone()
+                                            }
                                             other => other.clone(),
                                         })
                                         .collect();
                                     let body_forms: Vec<LispVal> = items[2..].to_vec();
-                                    let cg_info = LispVal::Cons {
-                                        car: Shared::new(vec_to_list(cg_param_names)),
-                                        cdr: Shared::new(vec_to_list(body_forms)),
-                                    };
+                                    let cg_info = LispVal::cons(
+                                        vec_to_list(cg_param_names),
+                                        vec_to_list(body_forms),
+                                    );
                                     sym.borrow_mut()
                                         .plist
                                         .insert("CALL-GRAPH-INFO".to_string(), cg_info);
@@ -1349,14 +1329,14 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
                                     Some(v) if !matches!(v, LispVal::Nil)
                                 );
                                 if no_compile {
-                                    return Ok(TcoStep::Done(Ok(LispVal::String(format!(
+                                    return Ok(TcoStep::Done(Ok(LispVal::string(format!(
                                         "{name}: compile disabled by declaration"
                                     )))));
                                 }
                                 let status = optimize_function(&name, env);
                                 s.borrow_mut().plist.remove("pure-checked");
                                 invalidate_call_graph(&name, env);
-                                Ok(TcoStep::Done(Ok(LispVal::String(status))))
+                                Ok(TcoStep::Done(Ok(LispVal::string(status))))
                             }
                             None => Ok(TcoStep::Done(Ok(LispVal::Nil))),
                         }
@@ -1377,15 +1357,12 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
                             // Bare symbol → function lookup
                             Some(LispVal::Symbol(s)) => check_function(&s.borrow().name, env),
                             // Quoted symbol `'name` → function lookup
-                            Some(LispVal::Cons { car, cdr }) if matches!(car.as_ref(), LispVal::Symbol(s) if s.borrow().name == "QUOTE") =>
+                            Some(LispVal::Cons(c)) if matches!(&c.car, LispVal::Symbol(s) if s.borrow().name == "QUOTE") =>
                             {
                                 // (quote name) where name is a symbol → function lookup
-                                if let LispVal::Cons {
-                                    car: inner,
-                                    cdr: nil,
-                                } = cdr.as_ref()
-                                    && *nil.as_ref() == LispVal::Nil
-                                    && let LispVal::Symbol(s) = inner.as_ref()
+                                if let LispVal::Cons(q) = &c.cdr
+                                    && q.cdr == LispVal::Nil
+                                    && let LispVal::Symbol(s) = &q.car
                                 {
                                     check_function(&s.borrow().name, env)
                                 } else {
@@ -1407,16 +1384,13 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
                             },
                             None => "check-type: expected an argument".to_string(),
                         };
-                        Ok(TcoStep::Done(Ok(LispVal::String(msg))))
+                        Ok(TcoStep::Done(Ok(LispVal::string(msg))))
                     }
                     SpecialForm::DefstructTyped => {
                         // Register a typed struct and install membrane entries for
                         // its generated accessors (make-NAME / NAME-FIELD /
                         // set-NAME-FIELD), so structs are usable from untyped Lisp.
-                        let form = LispVal::Cons {
-                            car: first.clone(),
-                            cdr: rest.clone(),
-                        };
+                        let form = LispVal::cons(first.clone(), rest.clone());
                         match env.jit_define_struct(&form) {
                             Ok(names) => {
                                 let mut installed = Vec::with_capacity(names.len());
@@ -1433,10 +1407,7 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
                         // Forward-declare a typed signature (for REPL-level mutual
                         // recursion). Installs the same membrane entry; calling it
                         // before the body is defined returns a clean error.
-                        let form = LispVal::Cons {
-                            car: first.clone(),
-                            cdr: rest.clone(),
-                        };
+                        let form = LispVal::cons(first.clone(), rest.clone());
                         match env.jit_declare(&form) {
                             Ok(name) => {
                                 env.set(name.clone(), make_typed_native(name.clone(), env));
@@ -1470,9 +1441,9 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
                         // Walk the (var val var val ...) chain in place — no
                         // intermediate Vec — since SETQ runs in every loop body.
                         let mut last_val = LispVal::Nil;
-                        let mut cur = &**rest;
+                        let mut cur = rest;
                         loop {
-                            let LispVal::Cons { car: var, cdr } = cur else {
+                            let LispVal::Cons(cell2) = cur else {
                                 if *cur == LispVal::Nil {
                                     break;
                                 }
@@ -1480,16 +1451,16 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
                                     "SETQ requires an even number of arguments".to_string(),
                                 ))));
                             };
-                            let LispVal::Cons {
-                                car: val_expr,
-                                cdr: tail,
-                            } = &**cdr
-                            else {
+                            let var = &cell2.car;
+                            let cdr = &cell2.cdr;
+                            let LispVal::Cons(cell1) = cdr else {
                                 return Ok(TcoStep::Done(Err(LispError::Generic(
                                     "SETQ requires an even number of arguments".to_string(),
                                 ))));
                             };
-                            if let LispVal::Symbol(s) = &**var {
+                            let val_expr = &cell1.car;
+                            let tail = &cell1.cdr;
+                            if let LispVal::Symbol(s) = var {
                                 // Release the read borrow before update: a global
                                 // SETQ writes the symbol's value cell (borrow_mut).
                                 let var_name = s.borrow().name.clone();
@@ -1507,7 +1478,7 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
                                     "SETQ variable name must be a symbol".to_string(),
                                 ))));
                             }
-                            cur = &**tail;
+                            cur = tail;
                         }
                         Ok(TcoStep::Done(Ok(last_val)))
                     }
@@ -1833,15 +1804,9 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
                             let progn_sym = LispVal::Symbol(env.intern_symbol("PROGN"));
                             let mut progn = LispVal::Nil;
                             for form in args[1..].iter().rev() {
-                                progn = LispVal::Cons {
-                                    car: Shared::new(form.clone()),
-                                    cdr: Shared::new(progn),
-                                };
+                                progn = LispVal::cons(form.clone(), progn);
                             }
-                            LispVal::Cons {
-                                car: Shared::new(progn_sym),
-                                cdr: Shared::new(progn),
-                            }
+                            LispVal::cons(progn_sym, progn)
                         };
                         Ok(TcoStep::Done(Ok(LispVal::Vau(Box::new(crate::Vau {
                             operands_param: op_param,
@@ -1893,11 +1858,16 @@ type StarParam = (String, Option<crate::jit::Ty>);
 fn classic_arglist_param(item: &LispVal) -> Result<StarParam, LispError> {
     match item {
         LispVal::Symbol(s) => Ok((s.borrow().name.clone(), None)),
-        LispVal::Cons { car, cdr } => {
-            if let LispVal::Symbol(s) = car.as_ref() {
-                let ty = match cdr.as_ref() {
+        LispVal::Cons(cell2) => {
+            let car = &cell2.car;
+            let cdr = &cell2.cdr;
+            if let LispVal::Symbol(s) = car {
+                let ty = match cdr {
                     LispVal::Nil => None,
-                    LispVal::Cons { car: ty_form, .. } => crate::jit::try_parse_ty_simple(ty_form),
+                    LispVal::Cons(cell1) => {
+                        let ty_form = &cell1.car;
+                        crate::jit::try_parse_ty_simple(ty_form)
+                    }
                     _ => None,
                 };
                 Ok((s.borrow().name.clone(), ty))
@@ -1928,15 +1898,18 @@ pub(crate) fn parse_star_params(
     match items.get(i) {
         // Empty arglist: (defun* f () body...)
         Some(LispVal::Nil) => return Ok((params, i + 1)),
-        Some(item @ LispVal::Cons { car, cdr }) => {
+        Some(item @ LispVal::Cons(cell2)) => {
+            let car = &cell2.car;
+            let cdr = &cell2.cdr;
             // Is this a single flat typed/inferred param — `(sym TYPE)` or `(sym)`?
             // If so, fall through to the flat loop; otherwise it's a classic arglist.
-            let is_single_flat_param = matches!(car.as_ref(), LispVal::Symbol(_))
-                && match cdr.as_ref() {
+            let is_single_flat_param = matches!(car, LispVal::Symbol(_))
+                && match cdr {
                     LispVal::Nil => true, // (sym)
-                    LispVal::Cons { car: ty, cdr: nil } => {
-                        *nil.as_ref() == LispVal::Nil
-                            && crate::jit::try_parse_ty_simple(ty).is_some()
+                    LispVal::Cons(cell1) => {
+                        let ty = &cell1.car;
+                        let nil = &cell1.cdr;
+                        *nil == LispVal::Nil && crate::jit::try_parse_ty_simple(ty).is_some()
                     }
                     _ => false,
                 };
@@ -1962,24 +1935,22 @@ pub(crate) fn parse_star_params(
                 params.push((s.borrow().name.clone(), None));
                 i += 1;
             }
-            LispVal::Cons { car, cdr } if matches!(car.as_ref(), LispVal::Symbol(_)) => {
-                let sname = if let LispVal::Symbol(s) = car.as_ref() {
+            LispVal::Cons(c) if matches!(&c.car, LispVal::Symbol(_)) => {
+                let sname = if let LispVal::Symbol(s) = &c.car {
                     s.borrow().name.clone()
                 } else {
                     unreachable!()
                 };
-                match cdr.as_ref() {
+                match &c.cdr {
                     LispVal::Nil => {
                         params.push((sname, None)); // (sym)
                         i += 1;
                     }
-                    LispVal::Cons {
-                        car: ty_form,
-                        cdr: nil,
-                    } if *nil.as_ref() == LispVal::Nil
-                        && crate::jit::try_parse_ty_simple(ty_form).is_some() =>
+                    LispVal::Cons(t)
+                        if t.cdr == LispVal::Nil
+                            && crate::jit::try_parse_ty_simple(&t.car).is_some() =>
                     {
-                        params.push((sname, crate::jit::try_parse_ty_simple(ty_form))); // (sym ty)
+                        params.push((sname, crate::jit::try_parse_ty_simple(&t.car))); // (sym ty)
                         i += 1;
                     }
                     _ => break, // not a flat param → body
@@ -2007,10 +1978,7 @@ fn invalidate_call_graph(name: &str, env: &Shared<Environment>) {
     // push name onto $cg-pending
     let pending_sym = env.intern_symbol("$CG-PENDING");
     let old = pending_sym.borrow().value.clone().unwrap_or(LispVal::Nil);
-    pending_sym.borrow_mut().value = Some(LispVal::Cons {
-        car: Shared::new(name_val),
-        cdr: Shared::new(old),
-    });
+    pending_sym.borrow_mut().value = Some(LispVal::cons(name_val, old));
     crate::environment::note_global_write();
 }
 
@@ -2039,7 +2007,7 @@ pub(super) fn eval_defun_star(
     // --- optional docstring ---
     let mut docstring: Option<String> = None;
     if let Some(LispVal::String(s)) = items.get(i) {
-        docstring = Some(s.clone());
+        docstring = Some(s.to_string());
         i += 1;
     }
 
@@ -2071,10 +2039,10 @@ pub(super) fn eval_defun_star(
             env.set(name.clone(), make_typed_native(name.clone(), env));
             let sym = env.intern_symbol(&name);
             // Build the source form for see-source introspection.
-            let source_form = LispVal::Cons {
-                car: Shared::new(LispVal::Symbol(env.intern_symbol("DEFUN*"))),
-                cdr: Shared::new(vec_to_list(items)),
-            };
+            let source_form = LispVal::cons(
+                LispVal::Symbol(env.intern_symbol("DEFUN*")),
+                vec_to_list(items),
+            );
             sym.borrow_mut()
                 .plist
                 .insert("source-form".to_string(), source_form);
@@ -2089,17 +2057,15 @@ pub(super) fn eval_defun_star(
                 .iter()
                 .map(|(n, _)| LispVal::Symbol(env.intern_symbol(n)))
                 .collect();
-            let cg_info = LispVal::Cons {
-                car: Shared::new(vec_to_list(cg_param_names)),
-                cdr: Shared::new(vec_to_list(body_forms.clone())),
-            };
+            let cg_info =
+                LispVal::cons(vec_to_list(cg_param_names), vec_to_list(body_forms.clone()));
             sym.borrow_mut()
                 .plist
                 .insert("CALL-GRAPH-INFO".to_string(), cg_info);
             if let Some(doc) = docstring {
                 sym.borrow_mut()
                     .plist
-                    .insert("docstring".to_string(), LispVal::String(doc));
+                    .insert("docstring".to_string(), LispVal::string(doc));
             }
             // Invalidation hooks: clear cached purity verdict and
             // stale call-graph entry so analyses stay sound (#230).
@@ -2138,7 +2104,7 @@ pub(super) fn eval_defun_star(
             if let Some(doc) = docstring {
                 sym.borrow_mut()
                     .plist
-                    .insert("docstring".to_string(), LispVal::String(doc));
+                    .insert("docstring".to_string(), LispVal::string(doc));
             }
             sym.borrow_mut().plist.remove("pure-checked");
             // Loud type inference (#134 follow-up): always record the
@@ -2149,7 +2115,7 @@ pub(super) fn eval_defun_star(
             // hinted or not).
             sym.borrow_mut().plist.insert(
                 WHY_NOT_TYPED_KEY.to_string(),
-                LispVal::String(reason.clone()),
+                LispVal::string(reason.clone()),
             );
             invalidate_call_graph(&name, env);
             if had_hints {

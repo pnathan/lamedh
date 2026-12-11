@@ -24,7 +24,7 @@ pub(super) fn apply_parallel(
             Ok(vec_to_list(
                 sealed_blockers(&name, env)
                     .into_iter()
-                    .map(LispVal::String)
+                    .map(LispVal::string)
                     .collect(),
             ))
         }

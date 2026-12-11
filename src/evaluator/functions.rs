@@ -29,8 +29,10 @@ fn param_list_to_vec(
 ) -> Result<(Vec<LispVal>, Option<LispVal>), LispError> {
     let mut vec = Vec::new();
     let mut current = params;
-    while let LispVal::Cons { car, cdr } = current {
-        vec.push(car.as_ref().clone());
+    while let LispVal::Cons(cell) = current {
+        let car = &cell.car;
+        let cdr = &cell.cdr;
+        vec.push(car.clone());
         current = cdr;
     }
     match current {
@@ -614,7 +616,7 @@ pub(crate) fn returned_arg(args: &[LispVal], result_arg: Option<usize>) -> Optio
 /// constructor) keeps calling the body it was made for.
 pub(super) fn make_typed_native(name: String, env: &Shared<Environment>) -> LispVal {
     let id = env.jit_id(&name);
-    LispVal::Native(Shared::new(
+    LispVal::Native(Shared::new(Box::new(
         move |args: &[LispVal], env: &Shared<Environment>| -> Result<LispVal, LispError> {
             let Some(id) = id else {
                 return Err(LispError::Generic(format!(
@@ -666,7 +668,7 @@ pub(super) fn make_typed_native(name: String, env: &Shared<Environment>) -> Lisp
                 Err(e) => Err(LispError::Generic(e)),
             }
         },
-    ))
+    )))
 }
 
 /// Build an **auto-typed** membrane entry: a function that tries the typed
@@ -676,7 +678,7 @@ pub(super) fn make_typed_native(name: String, env: &Shared<Environment>) -> Lisp
 /// compiled; everything else (wrong arity/shape, untyped values) behaves exactly
 /// as the un-optimized function did.
 pub(super) fn make_auto_typed_native(name: String, fallback: LispVal) -> LispVal {
-    LispVal::Native(Shared::new(
+    LispVal::Native(Shared::new(Box::new(
         move |args: &[LispVal], env: &Shared<Environment>| -> Result<LispVal, LispError> {
             // Under an active fuel fence the native fast path is skipped
             // (#320): compiled internal loops never return to the metered
@@ -745,7 +747,7 @@ pub(super) fn make_auto_typed_native(name: String, fallback: LispVal) -> LispVal
             // Fall back to the original dynamic definition.
             apply(&fallback, args, env)
         },
-    ))
+    )))
 }
 
 /// Try to type-compile the function bound to `name` (a plain lambda) and, on
@@ -776,8 +778,8 @@ pub(super) fn optimize_function(name: &str, env: &Shared<Environment>) -> String
     }
     // A multi-form body is a `(PROGN f1 f2 ...)`; unwrap it to the form list.
     let body_forms: Vec<LispVal> = match lam.body.as_ref() {
-        LispVal::Cons { car, cdr } if matches!(car.as_ref(), LispVal::Symbol(s) if s.borrow().name == "PROGN") => {
-            list_to_vec(cdr).unwrap_or_default()
+        LispVal::Cons(c) if matches!(&c.car, LispVal::Symbol(s) if s.borrow().name == "PROGN") => {
+            list_to_vec(&c.cdr).unwrap_or_default()
         }
         other => vec![other.clone()],
     };
@@ -851,8 +853,8 @@ pub(super) fn lambda_params_body(
         return None;
     }
     let body_forms: Vec<LispVal> = match lam.body.as_ref() {
-        LispVal::Cons { car, cdr } if matches!(car.as_ref(), LispVal::Symbol(s) if s.borrow().name == "PROGN") => {
-            list_to_vec(cdr).unwrap_or_default()
+        LispVal::Cons(c) if matches!(&c.car, LispVal::Symbol(s) if s.borrow().name == "PROGN") => {
+            list_to_vec(&c.cdr).unwrap_or_default()
         }
         other => vec![other.clone()],
     };
@@ -991,7 +993,7 @@ pub(super) fn lispval_to_typed(
         },
         Ty::Struct(def) => match lv {
             LispVal::Struct(obj) => {
-                if obj.type_name != def.name {
+                if *obj.type_name != *def.name {
                     return Err(format!(
                         "expected struct {}, got {}",
                         def.name, obj.type_name
@@ -1060,7 +1062,7 @@ pub(super) fn typed_to_lispval(
                         _ => 0,
                     })
                     .collect();
-                LispVal::String(String::from_utf8_lossy(&bytes).into_owned())
+                LispVal::string(String::from_utf8_lossy(&bytes).into_owned())
             }
             Ty::Array(elem) => {
                 let lst: Vec<LispVal> = items
@@ -1078,10 +1080,7 @@ pub(super) fn typed_to_lispval(
                     .zip(def.fields.iter())
                     .map(|(fv, (_, ft))| typed_to_lispval(fv, ft, env))
                     .collect();
-                LispVal::Struct(Shared::new(StructObj {
-                    type_name: def.name.clone(),
-                    fields: values,
-                }))
+                LispVal::Struct(Shared::new(StructObj::new(def.name.as_str(), values)))
             }
             _ => LispVal::Nil,
         },
@@ -1112,10 +1111,7 @@ pub(super) fn typed_to_lispval(
 /// dialogue instead of a mystery.
 pub(super) fn explain_compile_form(name: &str, env: &Shared<Environment>) -> LispVal {
     let sym = |s: &str| LispVal::Symbol(env.intern_symbol(s));
-    let pair = |k: &str, v: LispVal| LispVal::Cons {
-        car: Shared::new(sym(k)),
-        cdr: Shared::new(v),
-    };
+    let pair = |k: &str, v: LispVal| LispVal::cons(sym(k), v);
     let report = |items: Vec<LispVal>| vec_to_list(items);
 
     // Already registered in the typed island?
@@ -1156,17 +1152,17 @@ pub(super) fn explain_compile_form(name: &str, env: &Shared<Environment>) -> Lis
                 Err(e) => {
                     return report(vec![
                         pair("TIER", sym("TYPE-ERROR")),
-                        pair("BLOCKER", LispVal::String(e)),
+                        pair("BLOCKER", LispVal::string(e)),
                     ]);
                 }
             };
             let scheme_form =
-                crate::reader::read(&checked, env).unwrap_or(LispVal::String(checked.clone()));
+                crate::reader::read(&checked, env).unwrap_or(LispVal::string(checked.clone()));
             let mut items = vec![pair("TIER", sym("CHECKED")), pair("SCHEME", scheme_form)];
             if pinned {
                 items.push(pair(
                     "BLOCKER",
-                    LispVal::String(
+                    LispVal::string(
                         "pinned to the interpreter by (declare (no-compile)) / declaim".to_string(),
                     ),
                 ));
@@ -1175,20 +1171,17 @@ pub(super) fn explain_compile_form(name: &str, env: &Shared<Environment>) -> Lis
             match env.jit_compile_reason(name, &params, &body) {
                 Ok(()) => items.push(pair(
                     "BLOCKER",
-                    LispVal::String(
+                    LispVal::string(
                         "none — natively compileable; (jit-optimize name) installs it".to_string(),
                     ),
                 )),
-                Err(reason) => items.push(pair("BLOCKER", LispVal::String(reason))),
+                Err(reason) => items.push(pair("BLOCKER", LispVal::string(reason))),
             }
             report(items)
         }
         None => report(vec![
             pair("TIER", sym("DYNAMIC")),
-            pair(
-                "BLOCKER",
-                LispVal::String("variadic or not a plain lambda".to_string()),
-            ),
+            pair("BLOCKER", LispVal::string("variadic or not a plain lambda")),
         ]),
     }
 }
@@ -1215,21 +1208,21 @@ pub(super) fn see_type_form(name: &str, env: &Shared<Environment>) -> LispVal {
     // layer (e.g. a row-polymorphic concept accessor). Reported distinctly —
     // the checker trusts it at call sites but never derived it from the body.
     if let Some(rendered) = env.jit_declared_scheme(name) {
-        let form = crate::reader::read(&rendered, env).unwrap_or(LispVal::String(rendered));
+        let form = crate::reader::read(&rendered, env).unwrap_or(LispVal::string(rendered));
         return vec_to_list(vec![sym("DECLARED"), form]);
     }
     match lambda_params_body(name, env) {
         Some((params, body)) => match env.jit_check_untyped(name, &params, &body) {
             Ok(scheme) => {
                 let form =
-                    crate::reader::read(&scheme, env).unwrap_or(LispVal::String(scheme.clone()));
+                    crate::reader::read(&scheme, env).unwrap_or(LispVal::string(scheme.clone()));
                 vec_to_list(vec![sym("CHECKED"), form])
             }
-            Err(e) => vec_to_list(vec![sym("TYPE-ERROR"), LispVal::String(e)]),
+            Err(e) => vec_to_list(vec![sym("TYPE-ERROR"), LispVal::string(e)]),
         },
         None => vec_to_list(vec![
             sym("DYNAMIC"),
-            LispVal::String("variadic or not a plain lambda".to_string()),
+            LispVal::string("variadic or not a plain lambda"),
         ]),
     }
 }

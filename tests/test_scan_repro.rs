@@ -1,7 +1,7 @@
 /// Reproduction test for the embedded-env dotted-pair-ending-in-lambda bug.
 /// See issue-embedded-env-dotted-pair-lambda-0.3.md in the Tupshar workspace.
 use lamedh::environment::Environment;
-use lamedh::{LispVal, Shared, eval_all, with_large_stack};
+use lamedh::{LispVal, eval_all, with_large_stack};
 
 #[test]
 fn test_register_fn_recursive_scan() {
@@ -17,13 +17,13 @@ fn test_register_fn_recursive_scan() {
                     other => result.push_str(&lamedh::printer::print(other)),
                 }
             }
-            Ok(LispVal::String(result))
+            Ok(LispVal::string(result))
         });
         env.register_fn("PRINC-TO-STRING", |args, _env| {
             if let Some(v) = args.first() {
-                Ok(LispVal::String(lamedh::printer::print(v)))
+                Ok(LispVal::string(lamedh::printer::print(v)))
             } else {
-                Ok(LispVal::String(String::new()))
+                Ok(LispVal::string(String::new()))
             }
         });
 
@@ -34,10 +34,10 @@ fn test_register_fn_recursive_scan() {
                 LispVal::Float(f) => *f as i64,
                 _ => 0,
             };
-            Ok(LispVal::String(match i {
-                0 => "pc".to_string(),
-                1 => "wolf-1".to_string(),
-                _ => "wolf-2".to_string(),
+            Ok(LispVal::string(match i {
+                0 => "pc",
+                1 => "wolf-1",
+                _ => "wolf-2",
             }))
         });
         env.register_fn("ACTOR-POS", |_args, _env| Ok(LispVal::list([0.0f64, 0.0])));
@@ -68,16 +68,10 @@ fn test_register_fn_recursive_scan() {
         });
         env.register_fn("ACTIONABLE-ACTOR-DESC", |args, _env| {
             if let LispVal::String(id) = &args[0]
-                && id == "wolf-1"
+                && id.as_str() == "wolf-1"
             {
-                let kind = LispVal::Cons {
-                    car: Shared::new(LispVal::String("kind".to_string())),
-                    cdr: Shared::new(LispVal::String("talk".to_string())),
-                };
-                let label = LispVal::Cons {
-                    car: Shared::new(LispVal::String("label".to_string())),
-                    cdr: Shared::new(LispVal::String("Talk".to_string())),
-                };
+                let kind = LispVal::cons(LispVal::string("kind"), LispVal::string("talk"));
+                let label = LispVal::cons(LispVal::string("label"), LispVal::string("Talk"));
                 return Ok(LispVal::list(vec![kind, label]));
             }
             Ok(LispVal::Nil)
@@ -129,7 +123,7 @@ fn test_register_fn_shadowing_concat() {
                     other => result.push_str(&lamedh::printer::print(other)),
                 }
             }
-            Ok(LispVal::String(result))
+            Ok(LispVal::string(result))
         });
 
         let result = eval_all(r#"(concat "hello" " " "world")"#, &env);

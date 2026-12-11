@@ -1501,9 +1501,10 @@ impl PartialEq for Vau {
 ///
 /// ## Memory model
 ///
-/// - **Cons cells** use `Rc<LispVal>` (not `Box`) so sharing a list head is
-///   O(1) refcount bump.  Cons cells are immutable; `RPLACA`/`RPLACD` return
-///   new cells rather than mutating in place.
+/// - **Cons cells** are one `Rc` allocation holding both children
+///   ([`ConsCell`]), so sharing a list head is an O(1) refcount bump.  Cons
+///   cells are immutable; `RPLACA`/`RPLACD` return new cells rather than
+///   mutating in place.
 /// - **Symbols** are interned: two occurrences of `FOO` share one
 ///   `Rc<RefCell<Symbol>>`.  [`LispVal::eq`] for symbols uses pointer equality,
 ///   matching the Lisp `EQ` predicate.
@@ -1549,8 +1550,15 @@ pub enum LispVal {
     /// the whole operation to `float64` (exact widening, then `f64` math).
     /// An unqualified "float" always means `float64`.
     Float32(f32),
-    /// A UTF-8 string literal.
-    String(String),
+    /// A UTF-8 string.
+    ///
+    /// Behind a [`Shared`] pointer (a thin, one-word handle): cloning a
+    /// string value is a reference-count bump, not a heap copy, and the
+    /// variant no longer makes every `LispVal` carry an inline 24-byte
+    /// `String` (whose niche also made every discriminant test a
+    /// multi-instruction decode). Lisp strings are immutable values; every
+    /// string operation builds a new one. Construct with [`LispVal::string`].
+    String(Shared<String>),
     /// A built-in primitive function.  See [`BuiltinFunc`].
     Builtin(BuiltinFunc),
     /// A lexical closure.  See [`Lambda`].
@@ -1576,13 +1584,16 @@ pub enum LispVal {
     Macro(Shared<Macro>),
     /// A Kernel-style vau operative.  See [`Vau`].
     Vau(Box<Vau>),
-    /// A cons cell.  Children use [`Shared`] (not `Box`) so cloning a list is
-    /// an O(1) refcount bump instead of a deep copy — cons cells are immutable
-    /// in this implementation (`rplaca`/`rplacd` return new cells), so
-    /// structural sharing is sound.
+    /// A cons cell: one [`Shared`] allocation holding both children (a
+    /// [`ConsCell`]), so building a cell is one allocation and the handle is
+    /// one word. Cloning a list is an O(1) refcount bump instead of a deep
+    /// copy — cons cells are immutable in this implementation
+    /// (`rplaca`/`rplacd` return new cells), so structural sharing is sound.
+    /// Build with [`LispVal::cons`]; read with `LispVal::Cons(c)` and
+    /// `c.car` / `c.cdr`.
     ///
     /// **This immutability is load-bearing, not just a circular-list guard**
-    /// (issue #114). Because clones share the same `Shared<LispVal>` children,
+    /// (issue #114). Because clones share the same `Shared<ConsCell>`,
     /// any future op that mutates a cons cell *in place* (a real in-place
     /// `RPLACA`/`RPLACD`, a `SETF`-of-`CAR`, a destructured-slot setter, …)
     /// would silently mutate every value sharing that sub-structure — parser
@@ -1591,10 +1602,7 @@ pub enum LispVal {
     /// shared pointer: use copy-on-write at the mutation point (e.g.
     /// `Rc::make_mut`), rebuild the spine being mutated, or gate destructive
     /// ops behind a distinct `Rc<RefCell<…>>` cell type.
-    Cons {
-        car: Shared<LispVal>,
-        cdr: Shared<LispVal>,
-    },
+    Cons(Shared<ConsCell>),
     /// The empty list / boolean false.  `()` and `NIL` are the same object.
     Nil,
     /// A mutable hash table, used as `(make-hash-table)`.  Keys and values are
@@ -1602,7 +1610,10 @@ pub enum LispVal {
     HashTable(Shared<SharedCell<HashMap<LispVal, LispVal>>>),
     /// A host-registered Rust closure callable from Lisp.  See
     /// [`environment::Environment::register_fn`].
-    Native(Shared<NativeFn>),
+    ///
+    /// The closure is boxed inside the [`Shared`] so the handle is one word
+    /// (a `Shared<dyn Fn>` is two), which keeps every `LispVal` at 16 bytes.
+    Native(Shared<Box<NativeFn>>),
     /// A first-class environment.  Obtained via `(the-environment)` or
     /// `(make-environment)`.  Can be passed to `(eval expr env)`.
     Environment(Shared<Environment>),
@@ -1622,8 +1633,10 @@ pub enum LispVal {
     /// A typed, nominal struct value crossing the typed membrane.
     Struct(Shared<StructObj>),
     /// A host-defined extension value.  Use [`LispVal::ext`] to construct.
-    /// See [`LispValExtension`].
-    Extension(Shared<dyn LispValExtension>),
+    /// See [`LispValExtension`]. The trait object is boxed inside the
+    /// [`Shared`] so the handle is one word (a `Shared<dyn _>` is two), which
+    /// keeps every `LispVal` at 16 bytes.
+    Extension(Shared<Box<dyn LispValExtension>>),
     /// A first-class error/condition value: a message plus an optional data
     /// payload (a cons list of "irritants", or `Nil`).  Constructed with
     /// `(make-error msg data)`, signalled by `(error ...)`, and bound by the
@@ -2772,13 +2785,51 @@ pub struct ChannelObj {
     pub receiver: std::sync::Mutex<std::sync::mpsc::Receiver<String>>,
 }
 
+/// Field storage of a [`StructObj`]: up to four fields live inline in the
+/// record's own allocation, so a record of four or fewer fields is one heap
+/// block (the `Shared` box), not three.
+pub type StructFields = smallvec::SmallVec<[LispVal; 4]>;
+
+// Every `LispVal` is a tag plus one word: payloads wider than a pointer live
+// behind one (`Shared<String>`, `Shared<ConsCell>`, boxed trait objects).
+// Slots, arrays, hash entries and cons cells all scale with this size.
+#[cfg(target_pointer_width = "64")]
+const _: () = assert!(std::mem::size_of::<LispVal>() == 16);
+
+/// The two children of a [`LispVal::Cons`], stored together in one
+/// allocation.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ConsCell {
+    /// The first element.
+    pub car: LispVal,
+    /// The rest.
+    pub cdr: LispVal,
+}
+
 /// The payload of a [`LispVal::Struct`].
+///
+/// One allocation per record of up to four fields: the brand name is a
+/// shared string (cloning it is a reference-count bump; constructors reuse
+/// one per type) and the fields are stored inline ([`StructFields`]).
 #[derive(Debug, Clone)]
 pub struct StructObj {
     /// Uppercased typed struct name, e.g. `POINT`.
-    pub type_name: String,
+    pub type_name: Shared<str>,
     /// Field values in declaration order.
-    pub fields: Vec<LispVal>,
+    pub fields: StructFields,
+}
+
+impl StructObj {
+    /// A record value of type `type_name` with `fields` in declaration order.
+    pub fn new(
+        type_name: impl Into<Shared<str>>,
+        fields: impl IntoIterator<Item = LispVal>,
+    ) -> Self {
+        StructObj {
+            type_name: type_name.into(),
+            fields: fields.into_iter().collect(),
+        }
+    }
 }
 
 /// Element type tag for a [`LispVal::TypedArray`] / `jit::Value::TypedArray`.
@@ -2960,9 +3011,30 @@ impl TypedArrayObj {
 }
 
 impl LispVal {
+    /// A new cons cell `(car . cdr)`.
+    #[inline]
+    pub fn cons(car: LispVal, cdr: LispVal) -> Self {
+        LispVal::Cons(Shared::new(ConsCell { car, cdr }))
+    }
+
+    /// The cell of a cons, or `None` for any other value.
+    #[inline]
+    pub fn as_cons(&self) -> Option<&ConsCell> {
+        match self {
+            LispVal::Cons(c) => Some(c),
+            _ => None,
+        }
+    }
+
+    /// A string value (see [`LispVal::String`]).
+    #[inline]
+    pub fn string(s: impl Into<String>) -> Self {
+        LispVal::String(Shared::new(s.into()))
+    }
+
     /// Wrap a host value implementing [`LispValExtension`] into a `LispVal`.
     pub fn ext<T: LispValExtension + 'static>(v: T) -> Self {
-        LispVal::Extension(Shared::new(v))
+        LispVal::Extension(Shared::new(Box::new(v)))
     }
 }
 
@@ -2980,7 +3052,11 @@ impl fmt::Debug for LispVal {
             LispVal::Fexpr(_) => write!(f, "Fexpr(...)"),
             LispVal::Macro(_) => write!(f, "Macro(...)"),
             LispVal::Vau(_) => write!(f, "Vau(...)"),
-            LispVal::Cons { car, cdr } => write!(f, "Cons({car:?}, {cdr:?})"),
+            LispVal::Cons(cell) => {
+                let car = &cell.car;
+                let cdr = &cell.cdr;
+                write!(f, "Cons({car:?}, {cdr:?})")
+            }
             LispVal::Nil => write!(f, "Nil"),
             LispVal::HashTable(_) => write!(f, "HashTable(...)"),
             LispVal::Native(_) => write!(f, "Native(...)"),
@@ -3034,10 +3110,7 @@ impl LispVal {
             LispVal::Fexpr(x) => LispVal::Fexpr(x.clone()),
             LispVal::Macro(m) => LispVal::Macro(m.clone()),
             LispVal::Vau(v) => LispVal::Vau(v.clone()),
-            LispVal::Cons { car, cdr } => LispVal::Cons {
-                car: car.clone(),
-                cdr: cdr.clone(),
-            },
+            LispVal::Cons(c) => LispVal::Cons(c.clone()),
             LispVal::Nil => LispVal::Nil,
             LispVal::HashTable(h) => LispVal::HashTable(h.clone()),
             LispVal::Native(f) => LispVal::Native(f.clone()),
@@ -3056,27 +3129,11 @@ impl LispVal {
     }
 }
 
-/// A cons child the drop loop must unlink: a cons whose last reference is this
-/// one. Dropping it in place would recurse into its own children.
+/// A child the drop loop must unlink: a cons cell this value holds the last
+/// reference to. Dropping it in place would recurse into its own children.
 #[inline]
-fn drop_unlinks(child: &Shared<LispVal>) -> bool {
-    matches!(**child, LispVal::Cons { .. }) && Shared::strong_count(child) == 1
-}
-
-/// Take the two children out of a cons, leaving `Nil` in its place.
-#[inline]
-fn take_cons_children(cell: &mut LispVal) -> Option<(Shared<LispVal>, Shared<LispVal>)> {
-    let old = std::mem::ManuallyDrop::new(std::mem::replace(cell, LispVal::Nil));
-    match &*old {
-        // SAFETY: `old` is never dropped, so each child is read out exactly
-        // once and ownership moves to the returned pair.
-        LispVal::Cons { car, cdr } => unsafe { Some((std::ptr::read(car), std::ptr::read(cdr))) },
-        _ => {
-            // Not a cons: put it back untouched.
-            *cell = std::mem::ManuallyDrop::into_inner(old);
-            None
-        }
-    }
+fn drop_unlinks(child: &LispVal) -> bool {
+    matches!(child, LispVal::Cons(c) if Shared::strong_count(c) == 1)
 }
 
 /// Dropping a cons cell takes constant native stack, whatever the shape of the
@@ -3093,23 +3150,29 @@ fn take_cons_children(cell: &mut LispVal) -> Option<(Shared<LispVal>, Shared<Lis
 impl Drop for LispVal {
     #[inline]
     fn drop(&mut self) {
-        if let LispVal::Cons { car, cdr } = self
-            && (drop_unlinks(cdr) || drop_unlinks(car))
+        if let LispVal::Cons(c) = self
+            && Shared::strong_count(c) == 1
+            && (drop_unlinks(&c.cdr) || drop_unlinks(&c.car))
         {
             drop_cons_iteratively(self);
         }
     }
 }
 
-/// The slow path of `Drop for LispVal`: `cell` is a cons with at least one
-/// child that is a cons it holds the last reference to.
+/// The slow path of `Drop for LispVal`: `cell` is a cons this value holds the
+/// last reference to, with at least one child cons it holds the last
+/// reference to.
 #[cold]
 #[inline(never)]
 fn drop_cons_iteratively(cell: &mut LispVal) {
-    let mut pending: smallvec::SmallVec<[Shared<LispVal>; 8]> = smallvec::SmallVec::new();
-    let mut children = take_cons_children(cell);
-    loop {
-        if let Some((car, cdr)) = children.take() {
+    let mut pending: smallvec::SmallVec<[LispVal; 8]> = smallvec::SmallVec::new();
+    pending.push(std::mem::replace(cell, LispVal::Nil));
+    while let Some(mut next) = pending.pop() {
+        if let LispVal::Cons(c) = &mut next
+            && let Some(pair) = Shared::get_mut(c)
+        {
+            let car = std::mem::replace(&mut pair.car, LispVal::Nil);
+            let cdr = std::mem::replace(&mut pair.cdr, LispVal::Nil);
             for child in [cdr, car] {
                 if drop_unlinks(&child) {
                     pending.push(child);
@@ -3117,15 +3180,8 @@ fn drop_cons_iteratively(cell: &mut LispVal) {
                 // Otherwise `child` is released here: shared, or not a cons.
             }
         }
-        let Some(next) = pending.pop() else {
-            return;
-        };
-        // `drop_unlinks` held when it was queued and nothing else can have
-        // taken a reference since, so this is the last owner.
-        if let Some(mut next) = Shared::into_inner(next) {
-            children = take_cons_children(&mut next);
-            // `next` is now `Nil`; dropping it does nothing.
-        }
+        // `next` now holds `(nil . nil)`, or was shared: dropping it does
+        // not recurse.
     }
 }
 
@@ -3154,16 +3210,13 @@ impl PartialEq for LispVal {
                 lisp_float_eq(f64::from(*a), f64::from(*b))
             }
             (LispVal::String(a), LispVal::String(b)) => a == b,
-            (
-                LispVal::Cons {
-                    car: car1,
-                    cdr: cdr1,
-                },
-                LispVal::Cons {
-                    car: car2,
-                    cdr: cdr2,
-                },
-            ) => car1 == car2 && cdr1 == cdr2,
+            (LispVal::Cons(cell2), LispVal::Cons(cell1)) => {
+                let car1 = &cell2.car;
+                let cdr1 = &cell2.cdr;
+                let car2 = &cell1.car;
+                let cdr2 = &cell1.cdr;
+                car1 == car2 && cdr1 == cdr2
+            }
             (LispVal::Nil, LispVal::Nil) => true,
             (LispVal::HashTable(a), LispVal::HashTable(b)) => Shared::ptr_eq(a, b),
             (LispVal::Builtin(a), LispVal::Builtin(b)) => a == b,
@@ -3178,7 +3231,7 @@ impl PartialEq for LispVal {
             (LispVal::Struct(a), LispVal::Struct(b)) => {
                 a.type_name == b.type_name && a.fields == b.fields
             }
-            (LispVal::Extension(a), LispVal::Extension(b)) => a.eq_ext(b.as_ref()),
+            (LispVal::Extension(a), LispVal::Extension(b)) => a.eq_ext(b.as_ref().as_ref()),
             (LispVal::Error(a), LispVal::Error(b)) => a.message == b.message && a.data == b.data,
             // Ports are opaque and compare by identity (issue #255), like
             // Array/HashTable/Native/Environment.
@@ -3209,7 +3262,9 @@ impl Hash for LispVal {
             // float64 arm; the tag keeps `1.5f0` and `1.5` (unequal) apart.
             LispVal::Float32(f) => (0xF32u32, lisp_float_hash_bits(f64::from(*f))).hash(state),
             LispVal::String(s) => s.hash(state),
-            LispVal::Cons { car, cdr } => {
+            LispVal::Cons(cell) => {
+                let car = &cell.car;
+                let cdr = &cell.cdr;
                 car.hash(state);
                 cdr.hash(state);
             }
@@ -3338,13 +3393,13 @@ impl From<bool> for LispVal {
 
 impl From<String> for LispVal {
     fn from(s: String) -> Self {
-        LispVal::String(s)
+        LispVal::string(s)
     }
 }
 
 impl From<&str> for LispVal {
     fn from(s: &str) -> Self {
-        LispVal::String(s.to_string())
+        LispVal::string(s.to_string())
     }
 }
 
@@ -3352,10 +3407,7 @@ impl From<Vec<LispVal>> for LispVal {
     fn from(v: Vec<LispVal>) -> Self {
         v.into_iter()
             .rev()
-            .fold(LispVal::Nil, |cdr, car| LispVal::Cons {
-                car: Shared::new(car),
-                cdr: Shared::new(cdr),
-            })
+            .fold(LispVal::Nil, |cdr, car| LispVal::cons(car, cdr))
     }
 }
 
@@ -3434,7 +3486,7 @@ impl TryFrom<LispVal> for String {
     type Error = LispError;
     fn try_from(val: LispVal) -> Result<Self, Self::Error> {
         match val {
-            LispVal::String(ref s) => Ok(s.clone()),
+            LispVal::String(ref s) => Ok(s.to_string()),
             other => Err(LispError::Generic(format!(
                 "expected string, got {}",
                 err_val_display(&other)
@@ -3513,8 +3565,10 @@ impl LispVal {
         loop {
             match current {
                 LispVal::Nil => break,
-                LispVal::Cons { car, cdr } => {
-                    result.push(car.as_ref().clone());
+                LispVal::Cons(cell) => {
+                    let car = &cell.car;
+                    let cdr = &cell.cdr;
+                    result.push(car.clone());
                     current = cdr;
                 }
                 other => {
@@ -4284,8 +4338,10 @@ pub fn format_error_with_backtrace(e: &LispError, env: &Shared<Environment>) -> 
 fn proper_list_to_vec(list: &LispVal, context: &str) -> Result<Vec<LispVal>, LispError> {
     let mut out = Vec::new();
     let mut current = list;
-    while let LispVal::Cons { car, cdr } = current {
-        out.push(car.as_ref().clone());
+    while let LispVal::Cons(cell) = current {
+        let car = &cell.car;
+        let cdr = &cell.cdr;
+        out.push(car.clone());
         current = cdr;
     }
     if *current != LispVal::Nil {
@@ -4298,10 +4354,12 @@ fn proper_list_to_vec(list: &LispVal, context: &str) -> Result<Vec<LispVal>, Lis
 }
 
 fn include_target(form: &LispVal) -> Result<Option<String>, LispError> {
-    let LispVal::Cons { car, cdr } = form else {
+    let LispVal::Cons(cell) = form else {
         return Ok(None);
     };
-    let LispVal::Symbol(sym) = car.as_ref() else {
+    let car = &cell.car;
+    let cdr = &cell.cdr;
+    let LispVal::Symbol(sym) = car else {
         return Ok(None);
     };
     if sym.borrow().name != "INCLUDE" {
@@ -4315,7 +4373,7 @@ fn include_target(form: &LispVal) -> Result<Option<String>, LispError> {
         ));
     }
     match &args[0] {
-        LispVal::String(path) => Ok(Some(path.clone())),
+        LispVal::String(path) => Ok(Some(path.to_string())),
         other => Err(LispError::Generic(format!(
             "INCLUDE: expected a string path, got {}",
             err_val_display(other)
