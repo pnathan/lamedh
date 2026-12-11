@@ -301,7 +301,16 @@ fn eval_application(
         // Backtrace: a named call in tail position claims this trampoline's
         // frame slot (pay-on-error tracing; success truncates it away).
         if let LispVal::Symbol(name) = first {
-            crate::evaluator::core::bt_note_tail(name.borrow().id);
+            let id = name.borrow().id;
+            // Native twin of a stdlib list leaf (#724), exactly as the
+            // compiled call path takes it: both tiers must reckon the
+            // same steps for the same call (fuel parity, #427).
+            if let Some(op) = env.intrinsic_for(id, lambda, eval_args.len())
+                && let Some(r) = super::intrinsics::call_intrinsic(op, &eval_args, env)
+            {
+                return Ok(TcoStep::Done(r));
+            }
+            crate::evaluator::core::bt_note_tail(id);
         }
         let new_env = Environment::new_child_with_dynamic(&lambda.env, env);
         let has_dyn = new_env.has_any_dynamic();

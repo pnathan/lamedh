@@ -1208,6 +1208,16 @@ pub enum Code {
     },
     /// `(if cond then else)`.  The else branch is `Const(Nil)` when absent.
     If(Shared<Code>, Shared<Code>, Shared<Code>),
+    /// `(cond (test body…) …)`: every clause test runs in ONE step, as in
+    /// the tree-walker's COND, so both tiers charge the same fuel. The
+    /// first truthy test's body runs (non-last forms non-tail, the last in
+    /// tail position). When no test is truthy, `otherwise` runs in the same
+    /// step: `Const(NIL)` for an exhausted clause list, or `Interp` of the
+    /// remaining clauses when one cannot be compiled (a `(test)` clause).
+    Cond {
+        clauses: Vec<(Shared<Code>, Vec<Shared<Code>>)>,
+        otherwise: Shared<Code>,
+    },
     /// `(progn f1 … fn)` — evaluate all, return the last.
     Seq(Vec<Shared<Code>>),
     /// `(let ((v1 e1) …) body…)` with only lexical (non-dynamic) bindings.
@@ -1458,6 +1468,11 @@ pub struct CachedExpansion {
     pub macro_id: Shared<Macro>,
     /// The compiled expansion, ready to `ExecTail`.
     pub code: Shared<Code>,
+    /// Kernel steps the expansion took, when fuel was armed while it ran
+    /// (`None`: expanded unmetered). A metered cache hit charges exactly
+    /// this many steps, so cached and uncached evaluation — the compiled
+    /// tier and the tree-walker — reckon the same fuel (#427).
+    pub steps: Option<u64>,
 }
 
 /// The function signature for host-registered (native) Lisp callables.
