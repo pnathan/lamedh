@@ -1065,6 +1065,27 @@ impl Jit {
             })
     }
 
+    /// Field count of record/struct type `name` (the `record-new` hot
+    /// path), without materialising the name list.
+    pub fn struct_field_count(&self, name: &str) -> Option<usize> {
+        match self.structs.get(name) {
+            Some(def) => Some(def.fields.len()),
+            None => self.generics.get(name).map(|def| def.fields.len()),
+        }
+    }
+
+    /// Index of `field` in record/struct type `name`, without
+    /// materialising the name list (the `record-ref` / `record-with` hot
+    /// path). `None` when `name` is not a registered type; `Some(None)`
+    /// when it is but has no such field.
+    pub fn struct_field_index(&self, name: &str, field: &str) -> Option<Option<usize>> {
+        let fields = match self.structs.get(name) {
+            Some(def) => &def.fields,
+            None => &self.generics.get(name)?.fields,
+        };
+        Some(fields.iter().position(|(n, _)| n == field))
+    }
+
     /// The rendered declared scheme for `name`, if one was registered.
     pub fn declared_scheme_name(&self, name: &str) -> Option<String> {
         self.declared.get(name).map(infer::scheme_name)
@@ -3367,7 +3388,7 @@ fn parse_declared_ty(
                     .ok_or_else(|| format!("declare-type!: unknown type `{other}`")),
             }
         }
-        LispVal::Cons { .. } => {
+        LispVal::Cons(_) => {
             let parts = list_to_vec(form);
             let head = match parts.first() {
                 Some(LispVal::Symbol(s)) => s.borrow().name.clone(),

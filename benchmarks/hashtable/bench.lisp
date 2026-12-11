@@ -11,6 +11,9 @@
 ;;; inserted in order, then looked up in a different (reversed) order so the
 ;;; lookup pass isn't just replaying the insert pass's access pattern.
 
+(require 'os)
+(require 'hashtable)
+
 (def n 3000)
 
 (defun make-keys (i n acc)

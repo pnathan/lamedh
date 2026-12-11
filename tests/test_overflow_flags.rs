@@ -181,7 +181,7 @@ fn test_interactive_overflow_handling() {
     let result = eval_str(input);
     assert!(result.is_ok());
     match &result.unwrap() {
-        LispVal::String(s) => assert_eq!(s, "Overflow detected!"),
+        LispVal::String(s) => assert_eq!(s.as_str(), "Overflow detected!"),
         _ => panic!("Expected overflow message"),
     }
 }
@@ -369,9 +369,11 @@ fn lisp_list_to_vec(val: &LispVal) -> Vec<LispVal> {
     let mut cur = val.clone();
     loop {
         match &cur {
-            LispVal::Cons { car, cdr } => {
-                out.push(car.as_ref().clone());
-                cur = cdr.as_ref().clone();
+            LispVal::Cons(cell) => {
+                let car = &cell.car;
+                let cdr = &cell.cdr;
+                out.push(car.clone());
+                cur = cdr.clone();
             }
             LispVal::Nil => break,
             other => {

@@ -29,6 +29,179 @@
   slower in wall time although its instruction count and simulated cache
   misses are lower.
 
+## **Breaking** (Rust embedders): `LispVal` is 16 bytes; a cons cell is one allocation (#728, #427)
+
+- `LispVal` shrank from 24 to 16 bytes on 64-bit targets (a compile-time
+  assertion holds it there). Every variant now carries at most one thin
+  pointer or one 8-byte scalar:
+  - `LispVal::Cons(Shared<ConsCell>)` (was two `Shared<LispVal>`). A cons
+    cell is one heap block holding `car` and `cdr` inline instead of two
+    reference-counted boxes, so `cons` allocates once instead of twice.
+    Build with `LispVal::cons(car, cdr)`; read with `cell.car`/`cell.cdr`
+    or `LispVal::as_cons()`. `eq` on conses compares the cell pointer, as
+    before.
+  - `LispVal::String(Shared<String>)` (was `String`). Copying a string value
+    is a reference-count bump instead of a heap copy; strings stay
+    immutable values. Build with `LispVal::string(s)`.
+  - `LispVal::Extension(Shared<Box<dyn LispValExtension>>)` and
+    `LispVal::Native(Shared<Box<NativeFn>>)` (were fat `Shared<dyn ..>`).
+    Build extensions with `LispVal::ext(v)`.
+- Dropping a long list is still iterative (no stack growth); a world fork
+  copies list spines iteratively and keeps shared structure shared.
+- Lisp programs see no change.
+- Measured (release CLI, startup subtracted; cachegrind instructions and
+  dhat allocations per loop iteration), before -> after: self-recursive
+  cons build 4,814 -> 3,801 instructions and 3 -> 1 allocations (273 ->
+  48 bytes); list walk 5,674 -> 3,710 instructions and 2 -> 0 allocations;
+  string variable read 1,406 -> 763; string concat 3,433 -> 2,709; build a
+  string list 2,661 -> 1,822 (3 -> 0 allocations); 3-element list 5,018 ->
+  4,213; array read/write 5,052 -> 4,454; global read 1,574 -> 1,387;
+  hash-table read 3,344 -> 3,003; closure call 3,319 -> 2,994.
+
+## **Breaking** (Rust embedders): a record is one allocation (#427)
+
+- `StructObj` (the payload of `LispVal::Struct`) changed shape:
+  `type_name` is now `Shared<str>` (was `String`) and `fields` is the new
+  `StructFields` (a `SmallVec<[LispVal; 4]>`, was `Vec<LispVal>`). A record
+  of up to four fields is now a single heap block instead of three (the box,
+  the name string, the field vector), and `record-new` and the `make-Name`
+  constructors share one name string per record type. Build values with the
+  new `StructObj::new(name, fields)`; `"NAME".into()` and `vec.into()`
+  also convert. Lisp programs see no change.
+- Measured (dhat, cachegrind; release CLI): a loop that builds a 2-field
+  record and reads a field went from 5 to 3 allocations and 6,898 to 6,695
+  instructions per iteration.
+
+## Global references no longer walk the frame chain; `for` and record fields get cheaper (#427)
+
+- A reference to a global (a builtin, a `defun` name, a `def` variable)
+  read inside nested `let`/`for`/lambda frames probed every frame on the
+  way to the root. Each world now keeps a monotonic bitset of the symbols
+  ever bound in any local frame; while a symbol's bit is clear its value
+  cell is read directly. A local binding of any kind (parameters, `let`,
+  `for`, a runtime `def`, `eval` in a captured environment) sets the bit,
+  and that symbol keeps the full walk, so shadowing is unchanged.
+- Compiled `for` binds its variable in a one-slot frame instead of a hash
+  map frame; the body reads it by slot.
+- `record-ref`, `record-with`, `record-new` and the generated
+  `make-Name`/`Name-field` functions no longer copy the record's field-name
+  list on every call.
+- Fix: `def` of a `let` variable inside a function body (a compiled
+  `let`) now changes that variable, as it already did at top level.
+  Before, the `def` made a second binding the compiled read never saw:
+  `(defun h () (let ((y 1)) (def y 8) y))` returned 1, now 8.
+- Measured with cachegrind instruction counts per loop iteration (release
+  CLI, startup subtracted): global read in a `for` loop 1,922 -> 1,559;
+  array `aref`/`aset` loop 6,105 -> 5,016; hash-table `gethash` loop
+  3,963 -> 3,331; record field read 5,062 -> 3,782; record construct and
+  read 8,969 -> 6,908; closure call 3,630 -> 3,311; self-recursive cons
+  build 4,964 -> 4,826 per call.
+
+## Self tail calls reuse their frame (#727)
+
+- A compiled closure that tail-calls a closure with the same frame shape
+  (typically itself) overwrites the current frame's slots instead of
+  allocating a new frame, when nothing else references the frame (no
+  captured closure, no `the-environment` value). A tail-recursive
+  cons-building loop now allocates only its cons cells: 3 -> 2 heap blocks
+  per iteration. Closures and environments captured on earlier iterations
+  keep their own frames.
+
+## Native twins for stdlib list leaves and the stock LENGTH protocol (#724, #725, #726)
+
+- `null`, `consp`, `listp`, `first`/`rest`/`second`, the `c[ad]{2,4}r`
+  family, `equal`, `member`, `reverse`, `reverse-aux`, `remove-if-not` and
+  `foldl-aux` stay DEFUNs in `lib/` (the checker, the ports and `see-type`
+  still read them), but a compiled call whose callee is still the stdlib
+  closure now runs a native twin instead of interpreting the body. `length`
+  called through the stock protocol (only the stdlib's list/string/array
+  instances and fallback installed) runs the kernel `$length` directly.
+- A twin stands for its Lisp definition only while nothing that definition
+  reaches has changed: the callee itself, every global binding its body
+  (transitively) refers to, and for `length` the protocol's instance,
+  fallback and dispatch entries. `(defun car ...)`, `(definstance length
+  ...)`, a `sethash` into `$protocol-fallbacks`, or a local binding of the
+  name all route the call through the Lisp definition again. Twins carry
+  into `fork_world` copies only while they still hold in the prototype.
+  Results and error messages are the Lisp definitions'.
+- `sort` with `<`/`>` (builtin) on a list of integers sorts by key without
+  calling the comparator per pair (#726); other comparators and mixed or
+  float lists take the general path. Result order is unchanged.
+- Behavior notes: `step-count` and `with-fuel` charge a twin call as one
+  call, so code that uses these leaves reports fewer steps (e.g.
+  `(step-count (equal '(1 2 3) '(1 2 3)))` 118 -> 36). A twin that calls back
+  into Lisp (`remove-if-not`, `foldl-aux`) does not re-check its guard
+  between elements, so a predicate that redefines a stdlib list primitive
+  mid-traversal is not observed until the next call.
+- Embedding API: `lamedh::environment::note_global_write()` records a write
+  for the twins' guard; every interpreter write path calls it. An embedder
+  that assigns `Symbol::value` or mutates a hash table's map directly
+  should call it too.
+- Measured (release CLI, cloud VM, consing suite, median of interleaved
+  rounds, against 0.5.0 head): geomean 1.59x faster over 31 workloads;
+  `equal` 764 -> 9.7 ns, `reverse` 591 -> 50 ns, `fold` 599 -> 119 ns,
+  `numstr` 3,188 -> 593 ns, `rb-lookup` 19.4 -> 11.2 µs, `bst-lookup` 15.2 ->
+  10.5 µs, `simplify` 326 -> 257 µs; `cons-build` unchanged. `(length "K123")` costs 1.05x
+  `($length "K123")` per loop iteration in cachegrind instructions (was
+  about 8x).
+
+## Boot skips type analysis of stdlib functions that cannot go native (#427)
+
+- Every plain `defun` runs the typed tier's definition-time analysis. Loading
+  the embedded stdlib analyzed about 1,465 definitions to make 14 of them
+  native, and that was 40% of boot. While an embedded stdlib source loads
+  (`with_stdlib`, `with_prelude`, `require` of an embedded module), only the
+  names in `lamedh::boot::STDLIB_NATIVE_DEFUNS` are analyzed; every other
+  name is left dynamic without analysis, which is what its analysis would
+  have decided. User definitions are analyzed exactly as before.
+- Measured (release CLI, empty script, cachegrind): 1,463M -> 887M
+  instructions (-39%).
+- `tests/test_boot_analysis.rs` reruns the full analysis over every embedded
+  load order and fails if the list drifts from it. A stale list cannot give
+  a wrong result: a native function falls back to the same closure.
+- The reader dispatches on a form's first byte for lists, strings, plain
+  symbols and the quote family instead of trying every production in turn
+  (each attempt also re-interned `QUOTE`, `UNQUOTE` and friends). Forms and
+  errors are unchanged; `tests/test_reader_fast_dispatch.rs` compares both
+  paths over every Lisp source in the repository. Reading the stdlib costs
+  about half as much; boot 887M -> 764M instructions.
+
+## **Breaking**: the CLI starts in the core world; libraries load only when asked for (#427)
+
+- **Breaking.** `lamedh` (script, `-s`, REPL, `--test`) now starts with the
+  core: the Prelude plus records (`defrecord`), modules, variants, the type
+  table, protocols and the portable checker (`CORE_FILES` in `src/lib.rs`).
+  Every other stdlib file is a library that loads only by `(require 'name)`
+  or `--library name` (`-l`, repeatable): `json`, `http`, `os`, `match`,
+  `rules`, `instrument` (`trace`, `time`, `step-count`), `guard`
+  (`with-fuel`), `testing` (`deftest`), `hashtable`, `typed-island`,
+  `help-data`, and the rest. Nothing loads on first use. A program that used
+  a library without `require` now fails with an error naming the library:
+  `Unbound variable: JSON:PARSE — defined by library JSON, which is not
+  loaded; add (require 'json) or run with --library json`.
+  Migration: add `(require 'name)` for each library the program uses, or run
+  it with `--library all` for the old world. `--test` loads `testing` itself.
+  `--mcp` and the Rust `Environment::with_stdlib()` are unchanged (whole
+  standard library).
+- Boot cost (cachegrind, empty script): core 278M instructions (the old
+  default was 1,463M before this release; the whole library is now 772M),
+  `--prelude` 85M (about 15 ms), `--naked` 1.7M (about 2 ms; builtins and
+  special forms only, no `defun`, no `require`).
+- Embedder API: `Environment::with_core()` / `with_core_fresh()`,
+  `Environment::naked()`, `Environment::with_libraries(&["json", ...])` (the
+  core plus those libraries), and `lamedh::load_core`.
+- `47-typed-island.lisp` is now the requirable library `typed-island`.
+- Every embedded library now loads on its own: `variants` and `protocols`
+  require `condensation` before using it, `regex` and `hashtable` call
+  `provide`, and `net` no longer lists its record type name as an export
+  (which made `require` warn). `tests/test_library_require.rs` checks each
+  library alone and that every name the error attributes to a library is
+  bound once that library loads.
+- Examples and benchmarks that use libraries now `require` them
+  (`fibonacci`, `sandbox-fuel`, `symbolic-diff`, `hashtable/bench`,
+  `realistic-optjit`); the docs-generation scripts load `doc-renderer` and
+  `help-data`.
+
 ## Startup: the checker reuses derived callee schemes across definitions (#702)
 
 - Every `defun` is type-checked, and checking derives the scheme of each

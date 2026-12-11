@@ -415,7 +415,8 @@ fn param_names(params: &[LispVal]) -> Vec<String> {
                     out.push(n);
                 }
             }
-            LispVal::Cons { car, .. } => {
+            LispVal::Cons(cell) => {
+                let car = &cell.car;
                 if let Some(n) = sym_name(car) {
                     out.push(n);
                 }
@@ -434,15 +435,18 @@ fn param_names(params: &[LispVal]) -> Vec<String> {
 fn field_name(spec: &LispVal) -> Option<String> {
     match spec {
         LispVal::Symbol(_) => sym_name(spec),
-        LispVal::Cons { car, .. } => sym_name(car),
+        LispVal::Cons(cell) => {
+            let car = &cell.car;
+            sym_name(car)
+        }
         _ => None,
     }
 }
 
 /// `true` for a record section keyword clause like `(:invariant …)`.
 fn is_record_section(part: &LispVal) -> bool {
-    if let LispVal::Cons { car, .. } = part
-        && let Some(head) = sym_name(car)
+    if let LispVal::Cons(c) = part
+        && let Some(head) = sym_name(&c.car)
     {
         return head.starts_with(':');
     }
@@ -458,7 +462,7 @@ fn host_arity(v: &LispVal) -> Option<FnArity> {
             min: *n as usize,
             max: Some(*n as usize),
         }),
-        LispVal::Cons { .. } => {
+        LispVal::Cons(_) => {
             let parts = as_vec(v)?;
             let min = match parts.first()? {
                 LispVal::Number(n) if *n >= 0 => *n as usize,
@@ -489,7 +493,10 @@ fn collect_defs(form: &LispVal, defs: &mut Definitions) {
     let head_name = |v: &LispVal| -> Option<String> {
         match v {
             LispVal::Symbol(_) => sym_name(v),
-            LispVal::Cons { car, .. } => sym_name(car),
+            LispVal::Cons(cell) => {
+                let car = &cell.car;
+                sym_name(car)
+            }
             _ => None,
         }
     };
@@ -696,7 +703,10 @@ fn collect_module_form_defs(module: &str, form: &LispVal, defs: &mut Definitions
     let head_name = |v: &LispVal| -> Option<String> {
         match v {
             LispVal::Symbol(_) => sym_name(v),
-            LispVal::Cons { car, .. } => sym_name(car),
+            LispVal::Cons(cell) => {
+                let car = &cell.car;
+                sym_name(car)
+            }
             _ => None,
         }
     };
@@ -913,7 +923,7 @@ impl<'a> Linter<'a> {
 
     /// Walk an expression in evaluated position.
     fn walk_expr(&mut self, form: &LispVal, locals: &HashSet<String>, line: usize) {
-        let LispVal::Cons { .. } = form else {
+        let LispVal::Cons(_) = form else {
             // Atoms (symbols, numbers, strings, …) in argument position are not
             // checked — see the module docs on unbound-variable suppression.
             return;
@@ -1209,7 +1219,8 @@ impl<'a> Linter<'a> {
                     if let Some(params) = as_vec(&items[1]) {
                         // Descend `&optional (x default)` default exprs too.
                         for p in &params {
-                            if let LispVal::Cons { cdr, .. } = p {
+                            if let LispVal::Cons(cell3) = p {
+                                let cdr = &cell3.cdr;
                                 for d in as_vec(cdr).unwrap_or_default() {
                                     self.walk_expr(&d, &inner, line);
                                 }
@@ -1257,7 +1268,9 @@ impl<'a> Linter<'a> {
                             LispVal::Symbol(s) => {
                                 inner.insert(s.borrow().name.clone());
                             }
-                            LispVal::Cons { car, cdr } => {
+                            LispVal::Cons(cell2) => {
+                                let car = &cell2.car;
+                                let cdr = &cell2.cdr;
                                 if let Some(v) = as_vec(cdr).and_then(|v| v.into_iter().next()) {
                                     self.walk_expr(&v, locals, line);
                                 }
@@ -1284,7 +1297,9 @@ impl<'a> Linter<'a> {
                             LispVal::Symbol(s) => {
                                 inner.insert(s.borrow().name.clone());
                             }
-                            LispVal::Cons { car, cdr } => {
+                            LispVal::Cons(cell1) => {
+                                let car = &cell1.car;
+                                let cdr = &cell1.cdr;
                                 if let Some(v) = as_vec(cdr).and_then(|v| v.into_iter().next()) {
                                     self.walk_expr(&v, &inner, line);
                                 }

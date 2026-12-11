@@ -8,17 +8,14 @@
 //! the callee) surface the same way `eval_str` would.
 
 mod test_helpers;
-use lamedh::{LispVal, Shared, call_function, eval_str, fn_handle};
+use lamedh::{LispVal, call_function, eval_str, fn_handle};
 use test_helpers::env_with_stdlib;
 
 fn list(items: Vec<LispVal>) -> LispVal {
     items
         .into_iter()
         .rev()
-        .fold(LispVal::Nil, |acc, v| LispVal::Cons {
-            car: Shared::new(v),
-            cdr: Shared::new(acc),
-        })
+        .fold(LispVal::Nil, |acc, v| LispVal::cons(v, acc))
 }
 
 #[test]

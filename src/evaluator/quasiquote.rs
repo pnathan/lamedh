@@ -4,17 +4,16 @@ pub(super) fn quasiquote_eval(
     val: &LispVal,
     env: &Shared<Environment>,
 ) -> Result<LispVal, LispError> {
-    if let LispVal::Cons { car, cdr } = val {
-        if let LispVal::Symbol(s) = &**car
+    if let LispVal::Cons(cell) = val {
+        let car = &cell.car;
+        let cdr = &cell.cdr;
+        if let LispVal::Symbol(s) = car
             && s.borrow().name == "UNQUOTE"
         {
-            if let LispVal::Cons {
-                car: unquoted_val,
-                cdr: rest,
-            } = &**cdr
-                && **rest == LispVal::Nil
+            if let LispVal::Cons(c) = cdr
+                && c.cdr == LispVal::Nil
             {
-                return eval(unquoted_val, env);
+                return eval(&c.car, env);
             }
             return Err(LispError::Generic(
                 "unquote takes exactly one argument".to_string(),
@@ -30,10 +29,7 @@ pub(super) fn quasiquote_eval(
         }
         let car_eval = quasiquote_eval(car, env)?;
         let cdr_eval = quasiquote_eval(cdr, env)?;
-        Ok(LispVal::Cons {
-            car: Shared::new(car_eval),
-            cdr: Shared::new(cdr_eval),
-        })
+        Ok(LispVal::cons(car_eval, cdr_eval))
     } else {
         Ok(val.clone())
     }
@@ -43,16 +39,13 @@ pub(super) fn quasiquote_eval(
 /// `e`; otherwise return `None` (including ill-arity forms, which then fall
 /// through to ordinary template processing).
 pub(super) fn unquote_splicing_arg(val: &LispVal) -> Option<&LispVal> {
-    if let LispVal::Cons { car, cdr } = val
-        && let LispVal::Symbol(s) = &**car
+    if let LispVal::Cons(c) = val
+        && let LispVal::Symbol(s) = &c.car
         && s.borrow().name == "UNQUOTE-SPLICING"
-        && let LispVal::Cons {
-            car: arg,
-            cdr: rest,
-        } = &**cdr
-        && **rest == LispVal::Nil
+        && let LispVal::Cons(rest) = &c.cdr
+        && rest.cdr == LispVal::Nil
     {
-        return Some(arg);
+        return Some(&rest.car);
     }
     None
 }
@@ -64,12 +57,14 @@ pub(super) fn unquote_splicing_arg(val: &LispVal) -> Option<&LispVal> {
 /// Iterative on purpose: the length of `front` is user data, so recursing once
 /// per element would overflow the native stack on a long spliced list.
 pub(super) fn append_lists(front: &LispVal, tail: LispVal) -> Result<LispVal, LispError> {
-    let mut items: Vec<&Shared<LispVal>> = Vec::new();
+    let mut items: Vec<&LispVal> = Vec::new();
     let mut cur = front;
     loop {
         match cur {
             LispVal::Nil => break,
-            LispVal::Cons { car, cdr } => {
+            LispVal::Cons(cell) => {
+                let car = &cell.car;
+                let cdr = &cell.cdr;
                 items.push(car);
                 cur = cdr;
             }
@@ -84,10 +79,7 @@ pub(super) fn append_lists(front: &LispVal, tail: LispVal) -> Result<LispVal, Li
     Ok(items
         .into_iter()
         .rev()
-        .fold(tail, |rest, car| LispVal::Cons {
-            car: car.clone(),
-            cdr: Shared::new(rest),
-        }))
+        .fold(tail, |rest, car| LispVal::cons(car.clone(), rest)))
 }
 
 #[cfg(test)]
@@ -107,18 +99,17 @@ mod tests {
             .spawn(|| {
                 let mut front = LispVal::Nil;
                 for i in (0..N).rev() {
-                    front = LispVal::Cons {
-                        car: Shared::new(LispVal::Number(i)),
-                        cdr: Shared::new(front),
-                    };
+                    front = LispVal::cons(LispVal::Number(i), front);
                 }
                 let out = append_lists(&front, LispVal::Number(-1)).expect("proper list");
                 let mut len = 0usize;
                 let mut cur = &out;
                 let mut last_car = None::<i64>;
-                while let LispVal::Cons { car, cdr } = cur {
+                while let LispVal::Cons(cell) = cur {
+                    let car = &cell.car;
+                    let cdr = &cell.cdr;
                     len += 1;
-                    if let LispVal::Number(n) = **car {
+                    if let LispVal::Number(n) = *car {
                         last_car = Some(n);
                     }
                     cur = cdr;

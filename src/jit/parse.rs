@@ -76,7 +76,7 @@ pub(super) fn parse_ty(
             }
             Ty::parse(&name).ok_or_else(|| format!("unknown type `{name}`"))
         }
-        LispVal::Cons { .. } => {
+        LispVal::Cons(_) => {
             let items = list_to_vec(form);
             match items.as_slice() {
                 [LispVal::Symbol(h), elem] if h.borrow().name == "ARRAY" => {
@@ -183,7 +183,7 @@ pub(super) fn lispval_to_value(lv: &LispVal, ty: &Ty) -> Result<Value, String> {
         },
         Ty::Struct(def) => match lv {
             LispVal::Struct(obj) => {
-                if obj.type_name != def.name {
+                if *obj.type_name != *def.name {
                     return Err(format!(
                         "expected struct {}, got {}",
                         def.name, obj.type_name
@@ -233,7 +233,7 @@ pub(super) fn value_to_lispval(v: &Value, ty: &Ty) -> LispVal {
                         _ => 0,
                     })
                     .collect();
-                LispVal::String(String::from_utf8_lossy(&bytes).into_owned())
+                LispVal::string(String::from_utf8_lossy(&bytes).into_owned())
             }
             Ty::Array(elem) => LispVal::Array(Shared::new(SharedCell::new(
                 items.iter().map(|x| value_to_lispval(x, elem)).collect(),
@@ -242,7 +242,7 @@ pub(super) fn value_to_lispval(v: &Value, ty: &Ty) -> LispVal {
         },
         Value::Struct(fields) => match ty {
             Ty::Struct(def) => LispVal::Struct(Shared::new(StructObj {
-                type_name: def.name.clone(),
+                type_name: def.name.as_str().into(),
                 fields: fields
                     .iter()
                     .zip(def.fields.iter())
@@ -262,8 +262,10 @@ pub(super) fn value_to_lispval(v: &Value, ty: &Ty) -> LispVal {
 pub(super) fn list_to_vec(list: &LispVal) -> Vec<LispVal> {
     let mut out = Vec::new();
     let mut cur = list;
-    while let LispVal::Cons { car, cdr } = cur {
-        out.push(car.as_ref().clone());
+    while let LispVal::Cons(cell) = cur {
+        let car = &cell.car;
+        let cdr = &cell.cdr;
+        out.push(car.clone());
         cur = cdr;
     }
     out
