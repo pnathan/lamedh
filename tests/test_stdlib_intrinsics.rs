@@ -196,3 +196,30 @@ fn tail_call_frame_reuse_keeps_captured_frames_intact() {
         );
     });
 }
+
+/// `equal`'s twin hands deep car nesting back to the Lisp body, so a deep
+/// structure gets the same answer or the same depth-limit error as before,
+/// never a native stack overflow (the wasm depth check's `equal nested list`).
+#[test]
+fn equal_twin_defers_deep_car_nesting_to_the_lisp_body() {
+    lamedh::with_large_stack(|| {
+        let env = env_with_stdlib();
+        run(
+            "(defun nest2 (n) (let ((x nil)) (dotimes (i n) (setq x (list x))) x))",
+            &env,
+        );
+        assert_eq!(run("(equal (nest2 300) (nest2 300))", &env), "T");
+        assert_eq!(run("(equal (nest2 300) (nest2 299))", &env), "()");
+        assert_eq!(
+            run(
+                "(not (null (member (nest2 300) (list 1 (nest2 300)))))",
+                &env
+            ),
+            "T"
+        );
+        assert!(
+            run_err("(equal (nest2 200000) (nest2 200000))", &env)
+                .contains("recursion limit exceeded")
+        );
+    });
+}

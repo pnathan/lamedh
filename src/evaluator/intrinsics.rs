@@ -130,10 +130,21 @@ fn cdr_of(v: &LispVal) -> Result<LispVal, LispError> {
     }
 }
 
+/// How deep `equal`'s twin follows nested cars before handing the call
+/// back to the Lisp body. The Lisp `equal` recurses on the car (and loops on
+/// the cdr), so nesting is bounded by the eval depth limit there; the twin
+/// gives up well inside any limit, and the Lisp body then answers (or raises
+/// the depth error) exactly as before, never overflowing the native stack.
+const EQUAL_CAR_DEPTH: usize = 256;
+
 /// The stdlib `equal`: conses compare structurally, everything else as `eq`
-/// does (which on non-cons atoms is `PartialEq`). Iterative along the cdr,
-/// so a long list does not grow the Rust stack.
-pub(crate) fn lisp_equal(mut a: &LispVal, mut b: &LispVal) -> bool {
+/// does (which on non-cons atoms is `PartialEq`). Iterative along the cdr.
+/// `None` when the car nesting exceeds [`EQUAL_CAR_DEPTH`].
+pub(crate) fn lisp_equal(a: &LispVal, b: &LispVal) -> Option<bool> {
+    equal_at(a, b, 0)
+}
+
+fn equal_at(mut a: &LispVal, mut b: &LispVal, depth: usize) -> Option<bool> {
     loop {
         match (a, b) {
             (
@@ -146,14 +157,21 @@ pub(crate) fn lisp_equal(mut a: &LispVal, mut b: &LispVal) -> bool {
                     cdr: cdr2,
                 },
             ) => {
-                if !lisp_equal(car1, car2) {
-                    return false;
+                if matches!(car1.as_ref(), LispVal::Cons { .. }) {
+                    if depth >= EQUAL_CAR_DEPTH {
+                        return None;
+                    }
+                    if !equal_at(car1, car2, depth + 1)? {
+                        return Some(false);
+                    }
+                } else if !equal_at(car1, car2, depth)? {
+                    return Some(false);
                 }
                 a = cdr1;
                 b = cdr2;
             }
-            (LispVal::Cons { .. }, _) | (_, LispVal::Cons { .. }) => return false,
-            _ => return a == b,
+            (LispVal::Cons { .. }, _) | (_, LispVal::Cons { .. }) => return Some(false),
+            _ => return Some(a == b),
         }
     }
 }
@@ -209,7 +227,7 @@ pub(crate) fn call_intrinsic(
             }
             Ok(v)
         }
-        Intrinsic::Equal => Ok(bool_val(lisp_equal(&args[0], &args[1]), env)),
+        Intrinsic::Equal => Ok(bool_val(lisp_equal(&args[0], &args[1])?, env)),
         Intrinsic::Member => {
             let item = &args[0];
             let mut cur = &args[1];
@@ -217,7 +235,7 @@ pub(crate) fn call_intrinsic(
                 match cur {
                     LispVal::Nil => break Ok(LispVal::Nil),
                     LispVal::Cons { car, cdr } => {
-                        if lisp_equal(item, car) {
+                        if lisp_equal(item, car)? {
                             break Ok(cur.clone());
                         }
                         cur = cdr;
