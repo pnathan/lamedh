@@ -1,0 +1,12 @@
+;; y <- k*x + y over float32 arrays of 65536 elements, 100 passes; returns y[7]+y[n/2]+y[n-1].
+(defun saxpy (y x k n h reps)
+  (let ((r 0) (i 0))
+    (while (< r reps)
+      (setq i 0)
+      (while (< i n) (aset y i (+ (* k (aref x i)) (aref y i))) (setq i (+ i 1)))
+      (setq r (+ r 1)))
+    (+ (+ (aref y 7) (aref y h)) (aref y (- n 1)))))
+(defvar *x* (typed-array *vec-n* 'float32))
+(defvar *y* (typed-array *vec-n* 'float32))
+($bench "saxpy32" '(saxpy) (lambda () ($vec-fill *x* *y* 'float32))
+        (lambda () (saxpy *y* *x* 2f0 *vec-n* (quotient *vec-n* 2) *vec-reps*)))
