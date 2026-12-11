@@ -1208,6 +1208,16 @@ pub enum Code {
     },
     /// `(if cond then else)`.  The else branch is `Const(Nil)` when absent.
     If(Shared<Code>, Shared<Code>, Shared<Code>),
+    /// `(cond (test body…) …)`: every clause test runs in ONE step, as in
+    /// the tree-walker's COND, so both tiers charge the same fuel. The
+    /// first truthy test's body runs (non-last forms non-tail, the last in
+    /// tail position). When no test is truthy, `otherwise` runs in the same
+    /// step: `Const(NIL)` for an exhausted clause list, or `Interp` of the
+    /// remaining clauses when one cannot be compiled (a `(test)` clause).
+    Cond {
+        clauses: Vec<(Shared<Code>, Vec<Shared<Code>>)>,
+        otherwise: Shared<Code>,
+    },
     /// `(progn f1 … fn)` — evaluate all, return the last.
     Seq(Vec<Shared<Code>>),
     /// `(let ((v1 e1) …) body…)` with only lexical (non-dynamic) bindings.
@@ -1458,6 +1468,11 @@ pub struct CachedExpansion {
     pub macro_id: Shared<Macro>,
     /// The compiled expansion, ready to `ExecTail`.
     pub code: Shared<Code>,
+    /// Kernel steps the expansion took, when fuel was armed while it ran
+    /// (`None`: expanded unmetered). A metered cache hit charges exactly
+    /// this many steps, so cached and uncached evaluation — the compiled
+    /// tier and the tree-walker — reckon the same fuel (#427).
+    pub steps: Option<u64>,
 }
 
 /// The function signature for host-registered (native) Lisp callables.
@@ -1530,6 +1545,16 @@ impl PartialEq for Vau {
 /// let x: i64 = i64::try_from(n)?;                // 42
 /// let v: Vec<LispVal> = Vec::try_from(lst)?;     // [Number(1), Number(2), Number(3)]
 /// ```
+// `repr(u64)`: the tag fills the whole first word, so every variant's payload
+// sits in the second word and a `LispVal` copy is two aligned 8-byte moves.
+// With the default 1-byte tag, `Char`/`Float32`/`Builtin` payloads sat in
+// bytes 1..7, so every copy of any `LispVal` also moved those seven bytes as
+// two overlapping unaligned 4-byte loads (bytes 1..4 and 4..7) that read
+// across the narrower stores which wrote them, a store-forwarding stall on
+// x86 on nearly every value move. Instruction counts barely change; the
+// interpreter was 20-30% slower in wall time (#427). The tag's unused values
+// stay a niche, so `Option<LispVal>` is still 16 bytes.
+#[repr(u64)]
 pub enum LispVal {
     /// An interned symbol such as `FOO`, `+`, or `*MY-VAR*`.
     Symbol(Shared<SharedCell<Symbol>>),
@@ -2795,6 +2820,8 @@ pub type StructFields = smallvec::SmallVec<[LispVal; 4]>;
 // Slots, arrays, hash entries and cons cells all scale with this size.
 #[cfg(target_pointer_width = "64")]
 const _: () = assert!(std::mem::size_of::<LispVal>() == 16);
+#[cfg(target_pointer_width = "64")]
+const _: () = assert!(std::mem::size_of::<Option<LispVal>>() == 16);
 
 /// The two children of a [`LispVal::Cons`], stored together in one
 /// allocation.

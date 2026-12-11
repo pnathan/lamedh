@@ -284,13 +284,12 @@ fn compile_progn(rest: &LispVal, form: &LispVal) -> crate::Code {
     }
 }
 
-/// Compile `(cond (t1 r1…) (t2 r2…) …)` to a chain of nested `Code::If` nodes.
+/// Compile `(cond (t1 r1…) (t2 r2…) …)` to one `Code::Cond` node.
 ///
-/// Each clause `(condition result…)` becomes one level of `Code::If`.
 /// Clauses with a single form `(condition)` — which return the condition value
 /// when truthy — cannot be compiled without evaluating the condition twice, so
-/// the whole COND form falls back to `Code::Interp` if any such clause is
-/// encountered.
+/// that clause and every clause after it run on the tree-walker, inside the
+/// same step.
 fn compile_cond(rest: &LispVal, form: &LispVal) -> crate::Code {
     let clauses = match safe_list_to_vec(rest) {
         Some(v) => v,
@@ -316,33 +315,38 @@ fn cond_remainder(clauses: &[LispVal], form: &LispVal) -> LispVal {
 
 fn compile_cond_clauses(clauses: &[LispVal], form: &LispVal) -> crate::Code {
     use crate::Code;
-    if clauses.is_empty() {
-        // No matching clause → NIL (same as the tree-walker).
-        return Code::Const(LispVal::Nil);
+    let mut compiled = Vec::new();
+    let mut rest: Option<LispVal> = None;
+    for (i, clause) in clauses.iter().enumerate() {
+        let clause_forms = match safe_list_to_vec(clause) {
+            Some(v) if !v.is_empty() => v,
+            _ => {
+                rest = Some(cond_remainder(&clauses[i..], form));
+                break;
+            }
+        };
+        // Clause `(test)` with no result returns the test value when
+        // truthy; the tree-walker handles it and every clause after it.
+        if clause_forms.len() == 1 {
+            rest = Some(cond_remainder(&clauses[i..], form));
+            break;
+        }
+        compiled.push((
+            compile(&clause_forms[0]),
+            clause_forms[1..].iter().map(compile).collect(),
+        ));
     }
-
-    let clause_forms = match safe_list_to_vec(&clauses[0]) {
-        Some(v) if !v.is_empty() => v,
-        _ => return Code::Interp(cond_remainder(clauses, form)),
+    let otherwise = match rest {
+        Some(remainder) => Code::Interp(remainder),
+        None => Code::Const(LispVal::Nil),
     };
-
-    // Clause `(test)` with no result: return the test value when truthy.
-    // We'd have to evaluate the condition twice (once to test, once to return)
-    // or introduce a temporary binding; fall back to the tree-walker instead.
-    if clause_forms.len() == 1 {
-        return Code::Interp(cond_remainder(clauses, form));
+    if compiled.is_empty() {
+        return otherwise;
     }
-
-    let cond_code = compile(&clause_forms[0]);
-    // Result is either a single form or a sequence (last in tail position).
-    let result_code = if clause_forms.len() == 2 {
-        compile(&clause_forms[1])
-    } else {
-        Shared::new(Code::Seq(clause_forms[1..].iter().map(compile).collect()))
-    };
-    let else_code = Shared::new(compile_cond_clauses(&clauses[1..], form));
-
-    Code::If(cond_code, result_code, else_code)
+    Code::Cond {
+        clauses: compiled,
+        otherwise: Shared::new(otherwise),
+    }
 }
 
 /// Compile `(let ((v1 e1) …) body…)` for lexical (non-dynamic) variables.
@@ -723,7 +727,51 @@ pub(super) fn exec(
             super::core::charge_kernel_fuel()?;
             var_value(sym, env)
         }
+        // A non-tail call through a named callee: the same depth guard,
+        // backtrace slot and fuel step `exec_entry` takes, but a builtin
+        // callee returns its value directly instead of round-tripping a
+        // `TcoStep` through the trampoline. Any other callee continues
+        // exactly as the trampoline would.
+        Code::Call {
+            callee,
+            args,
+            original,
+            expansion,
+        } if matches!(**callee, Code::Var(_) | Code::LocalGet { .. }) => {
+            let _depth_guard = super::core::DepthGuard::enter()?;
+            let bt_prev = super::core::bt_enter();
+            let r = exec_call(callee, args, original, expansion, env);
+            super::core::bt_exit(bt_prev, r.is_ok());
+            r
+        }
         _ => exec_entry(code, env),
+    }
+}
+
+/// Body of the named-callee fast path in [`exec`], run inside its depth
+/// guard and backtrace slot: the trampoline's fuel step, then the callee.
+/// A builtin is applied here; anything else takes the `Code::Call` step
+/// and, if that tail-calls, the trampoline loop, as `exec_entry` would.
+#[inline]
+fn exec_call(
+    callee: &Shared<crate::Code>,
+    args: &[Shared<crate::Code>],
+    original: &LispVal,
+    expansion: &SharedCell<Option<CachedExpansion>>,
+    env: &Shared<Environment>,
+) -> Result<LispVal, LispError> {
+    super::core::charge_kernel_fuel()?;
+    let func = exec(callee, env)?;
+    if let LispVal::Builtin(_) = func {
+        let mut eval_args = crate::environment::SlotVec::new();
+        for a in args {
+            eval_args.push(exec(a, env)?);
+        }
+        return apply(&func, &eval_args, env);
+    }
+    match call_step(func, args, original, expansion, env)? {
+        TcoStep::Done(r) => r,
+        step => super::functions::trampoline_loop(step),
     }
 }
 
@@ -813,7 +861,32 @@ pub(super) fn exec_step(
         // *same* trampoline. This must be a tail hand-off (not a plain `eval`
         // call) because `Interp` can legitimately sit in tail position (e.g. a
         // dynamic `let` the compiler couldn't lower) — see issue #200 M1'.
-        Code::Interp(form) => Ok(TcoStep::TailCall(form.clone(), env.clone())),
+        //
+        // The form's first step runs here, in this step, exactly as the
+        // tree-walker would run it: the same fuel is charged for a form in
+        // either tier (Paul, 2026-12-11: compiled and interpreted code must
+        // reckon fuel the same).
+        Code::Interp(form) => super::special_forms::eval_step(form, env),
+
+        Code::Cond { clauses, otherwise } => {
+            for (test, body) in clauses {
+                if exec(test, env)?.is_truthy() {
+                    let (last, init) = match body.split_last() {
+                        Some(split) => split,
+                        None => return Ok(TcoStep::Done(Ok(LispVal::Nil))),
+                    };
+                    for f in init {
+                        exec(f, env)?;
+                    }
+                    return Ok(TcoStep::ExecTail(last.clone(), env.clone()));
+                }
+            }
+            match &**otherwise {
+                Code::Const(v) => Ok(TcoStep::Done(Ok(v.clone()))),
+                Code::Interp(form) => super::special_forms::eval_step(form, env),
+                _ => Ok(TcoStep::ExecTail(otherwise.clone(), env.clone())),
+            }
+        }
 
         Code::If(cond, then, els) => {
             // Condition is non-tail — evaluate it via exec so compiled
@@ -1028,130 +1101,158 @@ pub(super) fn exec_step(
         } => {
             // Evaluate callee (non-tail).
             let func = exec(callee, env)?;
-
-            // Macro calls participate in the per-call-site expansion cache
-            // (issue #460): a macro's expansion is a function of its
-            // definition and the literal operand forms, so once expanded it
-            // is memoized here, keyed on the identity of the macro value
-            // (`Shared::ptr_eq`). fexpr/vau dispatch below stays uncached by
-            // design — their semantics require live execution every call.
-            if let LispVal::Macro(m) = &func {
-                if let Some(cached) = expansion.borrow().as_ref()
-                    && Shared::ptr_eq(&cached.macro_id, m)
-                {
-                    // Cache hit: skip expansion entirely, resume straight
-                    // from the compiled expansion on this trampoline.
-                    return Ok(TcoStep::ExecTail(cached.code.clone(), env.clone()));
-                }
-                // Cache miss (first call at this site, or the binding was
-                // redefined since the last cached hit): expand fresh.
-                let rest = match original {
-                    LispVal::Cons(c) => c.cdr.clone(),
-                    _ => LispVal::Nil,
-                };
-                let arg_forms = list_to_vec_ctx(&rest, "MACRO")?;
-                let expanded = expand_macro(m, &arg_forms, env)?;
-                // Only a successful expansion is cached — an expansion that
-                // errors must be retried on the next call, never memoized.
-                let compiled = compile(&expanded);
-                *expansion.borrow_mut() = Some(CachedExpansion {
-                    macro_id: m.clone(),
-                    code: compiled.clone(),
-                });
-                return Ok(TcoStep::ExecTail(compiled, env.clone()));
-            }
-
-            // Fexprs and vau operatives need their arguments *unevaluated*
-            // and must stay fresh every call (never cached). The operator
-            // (`func`) is already evaluated above; dispatch it directly with
-            // the unevaluated operand tail so we don't re-evaluate the
-            // operator expression (#226).
-            if matches!(func, LispVal::Fexpr(_) | LispVal::Vau(_)) {
-                let rest = match original {
-                    LispVal::Cons(c) => c.cdr.clone(),
-                    _ => LispVal::Nil,
-                };
-                return apply_unevaluated(&func, &rest, env);
-            }
-
-            // Evaluate all arguments (non-tail).
-            // Inline for up to 4 arguments: a builtin call (the common case
-            // at leaves) then allocates nothing; a lambda call moves the buffer
-            // into its slot frame (issue #703: inline there too).
-            let mut eval_args: crate::environment::SlotVec = if args.len() <= 4 {
-                crate::environment::SlotVec::new()
-            } else {
-                crate::environment::SlotVec::with_capacity(args.len())
-            };
-            for a in args {
-                eval_args.push(exec(a, env)?);
-            }
-
-            // TCO for compiled lambdas (fixed-arity or `&rest`): skip the Rust
-            // frame entirely by setting up the child env and looping.
-            // Skip the fast path when one of THIS lambda's params is dynamic —
-            // fall through to `apply` which installs DynamicBinding guards
-            // correctly. (This used to gate on the world-global
-            // has_any_dynamic() flag alone, which silently disabled compiled
-            // TCO everywhere the moment the stdlib defined its first dynamic
-            // variable — *RESTARTS* exposed it. The global flag remains as
-            // the cheap first check.)
-            if let LispVal::Lambda(ref lambda) = func
-                && let Some(ref compiled_body) = lambda.compiled
-                && !lambda_params_dynamic(lambda, env)
-            {
-                // Backtrace frame for the compiled fast path (see
-                // eval_application for the tree-walker twin).
-                if let LispVal::Cons(c) = original
-                    && let LispVal::Symbol(name) = &c.car
-                {
-                    let id = name.borrow().id;
-                    // Native twin of a stdlib list leaf (#724): only while
-                    // the callee is still the registered stdlib closure.
-                    if let Some(op) = env.intrinsic_for(id, lambda, eval_args.len())
-                        && let Some(r) = super::intrinsics::call_intrinsic(op, &eval_args, env)
-                    {
-                        return Ok(TcoStep::Done(r));
-                    }
-                    crate::evaluator::core::bt_note_tail(id);
-                }
-                match lambda.rest_param_id {
-                    None if lambda.params.len() == eval_args.len() => {
-                        // Slot frame (issue #200 M3): parameter values land
-                        // directly in slots, ready for LocalGet.
-                        // The trampoline builds the frame, or reuses the
-                        // one it owns when nothing else holds it (#727).
-                        return Ok(TcoStep::ExecSlots(
-                            compiled_body.clone(),
-                            lambda.env.clone(),
-                            lambda.param_routing.clone(),
-                            eval_args,
-                        ));
-                    }
-                    Some(rest_param_id) if eval_args.len() >= lambda.params.len() => {
-                        // Fixed params in slots; the &REST list binds through
-                        // the map (its id is not in the routing table).
-                        let n_fixed = lambda.params.len();
-                        let mut eval_args = eval_args;
-                        let rest: Vec<LispVal> = eval_args.drain(n_fixed..).collect();
-                        let new_env = Environment::new_child_with_slots(
-                            &lambda.env,
-                            lambda.param_routing.clone(),
-                            eval_args,
-                        );
-                        new_env.set_id(rest_param_id, vec_to_list(rest));
-                        return Ok(TcoStep::ExecTail(compiled_body.clone(), new_env));
-                    }
-                    // Arity mismatch — fall through to `apply` for the error.
-                    _ => {}
-                }
-            }
-
-            // Fall back to `apply` for builtins, natives, uncompiled lambdas,
-            // and arity mismatches.
-            Ok(TcoStep::Done(apply(&func, &eval_args, env)))
+            call_step(func, args, original, expansion, env)
         }
     }
+}
+
+/// The rest of a `Code::Call` step once its callee has been evaluated.
+#[inline]
+fn call_step(
+    func: LispVal,
+    args: &[Shared<crate::Code>],
+    original: &LispVal,
+    expansion: &SharedCell<Option<CachedExpansion>>,
+    env: &Shared<Environment>,
+) -> Result<TcoStep, LispError> {
+    // Macro calls participate in the per-call-site expansion cache
+    // (issue #460): a macro's expansion is a function of its
+    // definition and the literal operand forms, so once expanded it
+    // is memoized here, keyed on the identity of the macro value
+    // (`Shared::ptr_eq`). fexpr/vau dispatch below stays uncached by
+    // design — their semantics require live execution every call.
+    if let LispVal::Macro(m) = &func {
+        let armed = super::core::kernel_fuel_remaining().is_some();
+        if let Some(cached) = expansion.borrow().as_ref()
+            && Shared::ptr_eq(&cached.macro_id, m)
+            && (!armed || cached.steps.is_some())
+        {
+            // Cache hit: skip expansion, resume straight from the
+            // compiled expansion on this trampoline. Under armed fuel
+            // the hit is charged the steps the expansion took, so the
+            // count matches a fresh expansion (the tree-walker's).
+            if armed {
+                super::core::charge_kernel_fuel_n(cached.steps.unwrap_or(0))?;
+            }
+            return Ok(TcoStep::ExecTail(cached.code.clone(), env.clone()));
+        }
+        // Cache miss (first call at this site, or the binding was
+        // redefined since the last cached hit): expand fresh.
+        let rest = match original {
+            LispVal::Cons(c) => c.cdr.clone(),
+            _ => LispVal::Nil,
+        };
+        let arg_forms = list_to_vec_ctx(&rest, "MACRO")?;
+        let before = super::core::kernel_fuel_remaining();
+        let expanded = expand_macro(m, &arg_forms, env)?;
+        // Steps the expansion took. Inside the post-exhaustion grace
+        // window (counter already 0) the count is not observable; such
+        // an expansion is left unmetered and re-expanded on its next
+        // metered hit.
+        let steps = match (before, super::core::kernel_fuel_remaining()) {
+            (Some(b), Some(a)) if b > 0 => Some(b - a),
+            _ => None,
+        };
+        // Only a successful expansion is cached — an expansion that
+        // errors must be retried on the next call, never memoized.
+        let compiled = compile(&expanded);
+        *expansion.borrow_mut() = Some(CachedExpansion {
+            macro_id: m.clone(),
+            code: compiled.clone(),
+            steps,
+        });
+        return Ok(TcoStep::ExecTail(compiled, env.clone()));
+    }
+
+    // Fexprs and vau operatives need their arguments *unevaluated*
+    // and must stay fresh every call (never cached). The operator
+    // (`func`) is already evaluated above; dispatch it directly with
+    // the unevaluated operand tail so we don't re-evaluate the
+    // operator expression (#226).
+    if matches!(func, LispVal::Fexpr(_) | LispVal::Vau(_)) {
+        let rest = match original {
+            LispVal::Cons(c) => c.cdr.clone(),
+            _ => LispVal::Nil,
+        };
+        return apply_unevaluated(&func, &rest, env);
+    }
+
+    // Evaluate all arguments (non-tail).
+    // Inline for up to 4 arguments: a builtin call (the common case
+    // at leaves) then allocates nothing; a lambda call moves the buffer
+    // into its slot frame (issue #703: inline there too).
+    let mut eval_args: crate::environment::SlotVec = if args.len() <= 4 {
+        crate::environment::SlotVec::new()
+    } else {
+        crate::environment::SlotVec::with_capacity(args.len())
+    };
+    for a in args {
+        eval_args.push(exec(a, env)?);
+    }
+
+    // TCO for compiled lambdas (fixed-arity or `&rest`): skip the Rust
+    // frame entirely by setting up the child env and looping.
+    // Skip the fast path when one of THIS lambda's params is dynamic —
+    // fall through to `apply` which installs DynamicBinding guards
+    // correctly. (This used to gate on the world-global
+    // has_any_dynamic() flag alone, which silently disabled compiled
+    // TCO everywhere the moment the stdlib defined its first dynamic
+    // variable — *RESTARTS* exposed it. The global flag remains as
+    // the cheap first check.)
+    if let LispVal::Lambda(ref lambda) = func
+        && let Some(ref compiled_body) = lambda.compiled
+        && !lambda_params_dynamic(lambda, env)
+    {
+        // Backtrace frame for the compiled fast path (see
+        // eval_application for the tree-walker twin).
+        if let LispVal::Cons(c) = original
+            && let LispVal::Symbol(name) = &c.car
+        {
+            let id = name.borrow().id;
+            // Native twin of a stdlib list leaf (#724): only while
+            // the callee is still the registered stdlib closure.
+            if let Some(op) = env.intrinsic_for(id, lambda, eval_args.len())
+                && let Some(r) = super::intrinsics::call_intrinsic(op, &eval_args, env)
+            {
+                return Ok(TcoStep::Done(r));
+            }
+            crate::evaluator::core::bt_note_tail(id);
+        }
+        match lambda.rest_param_id {
+            None if lambda.params.len() == eval_args.len() => {
+                // Slot frame (issue #200 M3): parameter values land
+                // directly in slots, ready for LocalGet.
+                // The trampoline builds the frame, or reuses the
+                // one it owns when nothing else holds it (#727).
+                return Ok(TcoStep::ExecSlots(
+                    compiled_body.clone(),
+                    lambda.env.clone(),
+                    lambda.param_routing.clone(),
+                    eval_args,
+                ));
+            }
+            Some(rest_param_id) if eval_args.len() >= lambda.params.len() => {
+                // Fixed params in slots; the &REST list binds through
+                // the map (its id is not in the routing table).
+                let n_fixed = lambda.params.len();
+                let mut eval_args = eval_args;
+                let rest: Vec<LispVal> = eval_args.drain(n_fixed..).collect();
+                let new_env = Environment::new_child_with_slots(
+                    &lambda.env,
+                    lambda.param_routing.clone(),
+                    eval_args,
+                );
+                new_env.set_id(rest_param_id, vec_to_list(rest));
+                return Ok(TcoStep::ExecTail(compiled_body.clone(), new_env));
+            }
+            // Arity mismatch — fall through to `apply` for the error.
+            _ => {}
+        }
+    }
+
+    // Fall back to `apply` for builtins, natives, uncompiled lambdas,
+    // and arity mismatches.
+    Ok(TcoStep::Done(apply(&func, &eval_args, env)))
 }
 
 /// True when any of `lambda`'s parameters (fixed or `&rest`) is a dynamic

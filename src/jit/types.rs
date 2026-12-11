@@ -2202,6 +2202,51 @@ pub(crate) fn loop_reclaimable(test: &Core, body: &Core) -> bool {
     reclaim_ok(test, &inner) && reclaim_ok(body, &inner)
 }
 
+/// Whether evaluating `core` can root a buffer in the arena: a node outside
+/// the scalar, read and in-place-store vocabulary below. Conservative: any
+/// call (the callee may allocate), host call, boxed op, struct or array
+/// construction, or whole-array op counts. A loop whose test and body cannot
+/// allocate leaves the arena length unchanged, so a per-iteration reclaim
+/// check there is pure overhead (#731 regression: 31 -> 36 instructions per
+/// iteration on a scalar `while`).
+#[cfg_attr(not(feature = "jit"), allow(dead_code))]
+pub(crate) fn core_may_allocate(core: &Core) -> bool {
+    let local = !matches!(
+        core,
+        Core::LitI(_)
+            | Core::LitF(_)
+            | Core::Var(_)
+            | Core::Bin(..)
+            | Core::Cmp(..)
+            | Core::Not(_)
+            | Core::And(..)
+            | Core::Or(..)
+            | Core::If(..)
+            | Core::Let(..)
+            | Core::Seq(_)
+            | Core::Assign(..)
+            | Core::While(..)
+            | Core::For { .. }
+            | Core::FUnary(..)
+            | Core::FBinary(..)
+            | Core::IntToFloat(_)
+            | Core::Conv(..)
+            | Core::ToChar(_)
+            | Core::ArrayGet(..)
+            | Core::ArrayGetF32(..)
+            | Core::ArraySet(..)
+            | Core::ArraySetF32(..)
+            | Core::ArrayLen(_)
+            | Core::ArraySum(..)
+            | Core::ArrayDot(..)
+            | Core::FieldGet(..)
+            | Core::FieldSet(..)
+            | Core::InlineFieldGet(..)
+            | Core::InlineFieldSet(..)
+    );
+    local || core_children(core).into_iter().any(core_may_allocate)
+}
+
 #[cfg_attr(not(feature = "jit"), allow(dead_code))]
 fn collect_binders(core: &Core, out: &mut Vec<usize>) {
     match core {

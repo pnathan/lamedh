@@ -4298,6 +4298,20 @@ mod worldfork {
                 Code::If(c, t, e) => {
                     Code::If(self.copy_code(c)?, self.copy_code(t)?, self.copy_code(e)?)
                 }
+                Code::Cond { clauses, otherwise } => {
+                    let mut out = Vec::with_capacity(clauses.len());
+                    for (test, body) in clauses {
+                        let mut b = Vec::with_capacity(body.len());
+                        for f in body {
+                            b.push(self.copy_code(f)?);
+                        }
+                        out.push((self.copy_code(test)?, b));
+                    }
+                    Code::Cond {
+                        clauses: out,
+                        otherwise: self.copy_code(otherwise)?,
+                    }
+                }
                 Code::Seq(items) => {
                     let mut out = Vec::with_capacity(items.len());
                     for i in items {

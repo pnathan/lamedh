@@ -3004,3 +3004,26 @@ fn loop_reclaimable_admits_only_scalar_outer_flow() {
     );
     assert!(loop_reclaimable(&test, &local));
 }
+
+#[test]
+fn core_may_allocate_spares_scalar_loops() {
+    let b = Box::new;
+    let var = |s| b(Core::Var(s));
+    // (while (< i n) (setq s (+ s (mod (* i i) 7))) (setq i (+ i 1)))
+    let scalar = Core::Seq(vec![
+        Core::Assign(1, b(Core::Bin(NumKind::I, BinOp::Add, var(1), var(0)))),
+        Core::ArraySet(var(2), var(0), var(1)),
+    ]);
+    assert!(!core_may_allocate(&scalar));
+    // A call, a struct or an array allocation inside makes it allocate.
+    assert!(core_may_allocate(&Core::Seq(vec![
+        scalar.clone(),
+        Core::Call(0, vec![Core::LitI(1)]),
+    ])));
+    assert!(core_may_allocate(&Core::Let(
+        3,
+        b(Core::StructNew(vec![Core::LitI(1), Core::LitI(0)])),
+        var(3),
+    )));
+    assert!(core_may_allocate(&Core::ArrayNew(b(Core::LitI(4)))));
+}

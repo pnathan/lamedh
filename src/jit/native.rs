@@ -1611,7 +1611,10 @@ impl Emitter<'_, '_, '_> {
         // Per-iteration reclaim (typed cons lists): when nothing live at the
         // back edge can point into a buffer the iteration rooted
         // ([`loop_reclaimable`]), free back to the arena length at entry.
-        let mark = super::loop_reclaimable(test, body).then(|| self.load_arena_len());
+        // A loop that cannot allocate never moves the arena length: no check.
+        let mark = ((super::core_may_allocate(test) || super::core_may_allocate(body))
+            && super::loop_reclaimable(test, body))
+        .then(|| self.load_arena_len());
 
         self.b.ins().jump(header, &[]);
 

@@ -1,5 +1,66 @@
 # v0.5.0 — unreleased
 
+## Fuel: compiled code and the tree-walker count the same steps (#427)
+
+- Kernel steps (`with-fuel`, `step-count`) are now identical for the same
+  form whether it runs in the tree-walker or as compiled closure code.
+  Pinned by `fuel_parity_between_tree_walker_and_compiled_code` in
+  `tests/test_interp_invariants.rs`. Four differences are fixed:
+  - Compiled `cond` charged one extra step per failing clause (two when no
+    clause matched); it is now one node that tests every clause in one step,
+    like the tree-walker.
+  - Forms compiled code hands back to the tree-walker (`catch`, `block`,
+    `prog`, dynamic `let`, quasiquote, ...) charged one extra step.
+  - Calls to stdlib list leaves with native twins (`null`, `equal`, `cxr`,
+    `member`, `reverse`, `length`, ... #724) cost no steps in compiled code
+    but ran the Lisp body in the tree-walker. The tree-walker now takes the
+    same twins, so these calls cost the same, and are faster, in both tiers.
+    Step counts of tree-walked code that calls them drop accordingly.
+  - A cached macro expansion (#460) skipped the expansion's steps on every
+    call after the first. Under armed fuel a cache hit now charges the steps
+    the expansion took, so a warm macro call site costs what a fresh
+    expansion does. Unmetered runs are unaffected.
+
+## Performance: builtin calls in compiled code skip the trampoline (#427)
+
+- A non-tail call whose callee is a named variable now runs its depth
+  guard, backtrace slot and fuel step inline, and when the callee is a
+  builtin applies it directly instead of returning a `TcoStep` through the
+  trampoline. Step counts, fuel, depth limits and backtraces are unchanged
+  (pinned by `tests/test_interp_invariants.rs`). Embedder harness medians:
+  B1 677 -> 603 ns/eval, D1 268 -> 249 ns/iter, A2.6 155 -> 144 ns.
+
+## Performance: `LispVal` copies no longer stall (#427, PR #732 follow-up)
+
+- `LispVal` is now `#[repr(u64)]`: the tag fills the first word and every
+  payload sits in the second, so a value copy is two aligned 8-byte moves.
+  With the 1-byte tag that came with the 16-byte layout (PR #732), copies
+  also moved bytes 1..7 as two overlapping unaligned 4-byte loads, which
+  stalled on x86 (store forwarding) on almost every value move. Same
+  instruction counts (-3%), 20-38% less wall time on interpreted code:
+  embedder A2.6 `FnHandle::call` 177 -> 125 ns, B1 1054 -> 655 ns/eval,
+  D1 434 -> 272 ns/iter, all now faster than before PR #732 (142, 848,
+  342). Size (16 bytes) and `Option<LispVal>` (16 bytes) are unchanged.
+
+## Performance: cheaper typed-call contexts (#427)
+
+- Typed cons lists (#731) added three `Vec`s and four counters to the
+  per-call native context, which every typed membrane call and raw native
+  entry builds and drops. The list bookkeeping now lives in a side table
+  allocated on first use, so a call that never touches a typed list pays
+  one null word to build and one inline test to drop. A raw 3-float native
+  entry call runs 152 -> 131 instructions (pre-#731: 125); embedder B2.5
+  8.9 -> 7.6 ns, F4 2.79 -> 2.26 ns, A3.5 26.4 -> 24.4 ns.
+
+## Performance: no arena reclaim check in loops that cannot allocate (#427)
+
+- Typed cons lists (#731) added a per-iteration arena reclaim check (load,
+  compare, branch) to every native `while` loop whose outer slots carry
+  only scalars, including loops that can never allocate. The check is now
+  emitted only when the loop's test or body contains a call, a host call,
+  a struct or array allocation, or another allocating node. A scalar typed
+  `while` drops from 36 to 30 instructions per iteration (8d7b49a: 31).
+
 ## Performance: cheaper native-to-native typed calls (#427)
 
 - Every non-tail call between native typed editions used to make two host

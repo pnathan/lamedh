@@ -99,26 +99,24 @@ pub struct Ctx<'a> {
     /// from (issue: typed cons transform): `(first cell word, cell count,
     /// original list)`. `Value::from_word` maps a result cell found in one of
     /// these buffers back to the caller's own suffix, preserving `eq`.
-    pub(super) list_origins: RefCell<Vec<(u64, usize, LispVal)>>,
+    ///
+    /// Held with the other typed-list bookkeeping in [`ListSide`], which is
+    /// allocated on first use (a raw `Box` pointer, freed by [`ListSideCell`]'s `Drop`):
+    /// a call that never touches a typed list pays one word to build and an
+    /// inline null test to drop (#731 regression: three
+    /// inline `Vec`s made every raw entry and membrane call dearer).
+    pub(super) lists: ListSideCell,
     /// Bump region for 2-field cells — typed cons cells and 2-field structs
     /// (issue: typed cons transform). A cell is 3 words `[2, f0, f1]`, the
     /// exact layout `alloc_buffer(2)` gives, carved out of a chunk rooted in
     /// the arena like any other buffer. `cell_top`/`cell_end` are byte
     /// addresses read and bumped inline by native code
     /// ([`Ctx::CELL_TOP_OFFSET`]); `0`/`0` means no chunk (the first cell
-    /// takes the slow path). `cell_chunk` is the current chunk's arena index
+    /// takes the slow path). [`ListSide::chunk`] is the current chunk's arena index
     /// plus one, so [`Ctx::arena_reclaim`] can drop the bump pointer when it
     /// frees that chunk.
     pub(super) cell_top: Cell<u64>,
     pub(super) cell_end: Cell<u64>,
-    pub(super) cell_chunk: Cell<usize>,
-    /// Cells in the most recent chunk (0 = none yet), so chunks double.
-    pub(super) cell_chunk_cells: Cell<usize>,
-    /// Arena indices of every live cell chunk, and chunks a reclaim freed,
-    /// kept for reuse: a loop that reclaims every iteration then refills
-    /// from memory it already touched instead of faulting in fresh pages.
-    pub(super) cell_chunks: RefCell<Vec<usize>>,
-    pub(super) cell_spare: RefCell<Vec<Box<[u64]>>>,
     /// Whether this call runs under an armed kernel fuel budget (issue
     /// #502), sampled when the `Ctx` is built. A metered call never enters
     /// a native or closure edition — their internal loops never return to
@@ -154,6 +152,59 @@ pub struct Ctx<'a> {
 /// The pending-error message a table-less context (`Ctx::leaf`/`Ctx::worker`)
 /// records if native code ever reaches the host trampoline — which sealed
 /// and leaf code, by construction, never does (issue #437 safety net).
+/// Typed-list bookkeeping of one call, boxed on first use (see
+/// [`Ctx::lists`]).
+#[derive(Default)]
+pub(super) struct ListSide {
+    /// `(first cell word, cell count, original list)` per copied-in list.
+    pub(super) origins: Vec<(u64, usize, LispVal)>,
+    /// Arena indices of every live cell chunk, and chunks a reclaim freed,
+    /// kept for reuse: a loop that reclaims every iteration then refills
+    /// from memory it already touched instead of faulting in fresh pages.
+    pub(super) chunks: Vec<usize>,
+    pub(super) spare: Vec<Box<[u64]>>,
+    /// The current cell chunk's arena index plus one (0 = none).
+    pub(super) chunk: usize,
+    /// Cells in the most recent chunk (0 = none yet), so chunks double.
+    pub(super) chunk_cells: usize,
+}
+
+/// The lazily boxed [`ListSide`] of a [`Ctx`]: null until first use. Its own
+/// `Drop` keeps the common (never used) case to one inline null test.
+pub(super) struct ListSideCell(Cell<*mut ListSide>);
+
+impl ListSideCell {
+    pub(super) const fn new() -> Self {
+        ListSideCell(Cell::new(std::ptr::null_mut()))
+    }
+    #[inline]
+    fn get(&self) -> *mut ListSide {
+        self.0.get()
+    }
+    #[inline]
+    fn set(&self, p: *mut ListSide) {
+        self.0.set(p)
+    }
+}
+
+impl Drop for ListSideCell {
+    #[inline(always)]
+    fn drop(&mut self) {
+        let p = self.0.get();
+        if !p.is_null() {
+            free_list_side(p);
+        }
+    }
+}
+
+#[cold]
+#[inline(never)]
+fn free_list_side(p: *mut ListSide) {
+    // SAFETY: `p` came from `Box::into_raw` in `Ctx::list_side` and is freed
+    // exactly once, by `ListSideCell`'s `Drop`.
+    drop(unsafe { Box::from_raw(p) });
+}
+
 pub(super) const UNSEALED_CALL: &str =
     "internal: native code without a function table reached the interpreter trampoline";
 
@@ -431,10 +482,12 @@ impl Ctx<'_> {
         );
         if arena.len() > mark {
             // Freeing the current cell chunk leaves no bump region.
-            let chunk = self.cell_chunk.get();
-            if chunk > mark {
-                self.cell_chunk.set(0);
-                self.cell_chunk_cells.set(0);
+            // SAFETY: as in `list_side`.
+            if let Some(side) = unsafe { self.lists.get().as_mut() }
+                && side.chunk > mark
+            {
+                side.chunk = 0;
+                side.chunk_cells = 0;
                 self.cell_top.set(0);
                 self.cell_end.set(0);
             }
@@ -447,9 +500,10 @@ impl Ctx<'_> {
             }
             // Keep freed cell chunks for reuse (every cell is fully written
             // when allocated, so stale contents never show).
-            {
-                let mut chunks = self.cell_chunks.borrow_mut();
-                let mut spare = self.cell_spare.borrow_mut();
+            // SAFETY: `lists` is null or the live box `list_side` made; no
+            // reference into it outlives a `Ctx` method call.
+            if let Some(side) = unsafe { self.lists.get().as_mut() } {
+                let ListSide { chunks, spare, .. } = side;
                 chunks.retain(|&i| {
                     if i >= mark {
                         spare.push(std::mem::take(&mut arena[i]));
@@ -524,11 +578,11 @@ impl Ctx<'_> {
     fn refill_cells(&self) -> *mut u64 {
         const MIN_CELLS: usize = 64;
         const MAX_CELLS: usize = 64 * 1024;
-        let spare = self.cell_spare.borrow_mut().pop();
+        let spare = self.list_side().spare.pop();
         let mut buf = match spare {
             Some(buf) => buf,
             None => {
-                let last = self.cell_chunk_cells.get();
+                let last = self.list_side().chunk_cells;
                 let cells = if last == 0 {
                     MIN_CELLS
                 } else {
@@ -538,12 +592,12 @@ impl Ctx<'_> {
             }
         };
         let cells = buf.len() / Ctx::CELL_WORDS;
-        self.cell_chunk_cells.set(cells);
+        self.list_side().chunk_cells = cells;
         let base = buf.as_mut_ptr();
         self.root_buffer(buf);
         let idx = self.arena_len.get() as usize;
-        self.cell_chunk.set(idx);
-        self.cell_chunks.borrow_mut().push(idx - 1);
+        self.list_side().chunk = idx;
+        self.list_side().chunks.push(idx - 1);
         let start = base as u64;
         let end = start + (cells * Ctx::CELL_WORDS * 8) as u64;
         // The first cell of the chunk is the one being allocated.
@@ -724,13 +778,28 @@ impl Ctx<'_> {
     /// operation's discipline.
     /// Record that the `n` cells starting at `first` were copied from `lv`.
     pub(super) fn note_list_origin(&self, first: u64, n: usize, lv: LispVal) {
-        self.list_origins.borrow_mut().push((first, n, lv));
+        self.list_side().origins.push((first, n, lv));
+    }
+
+    /// This call's typed-list bookkeeping, created on first use.
+    #[allow(clippy::mut_from_ref)]
+    fn list_side(&self) -> &mut ListSide {
+        let mut p = self.lists.get();
+        if p.is_null() {
+            p = Box::into_raw(Box::<ListSide>::default());
+            self.lists.set(p);
+        }
+        // SAFETY: `p` is the live box above, owned by this `Ctx`; callers
+        // use the reference for one statement and never hold two at once.
+        unsafe { &mut *p }
     }
 
     /// The caller's own list suffix a copied-in cell stands for, if `cell`
     /// is one of the cells [`Ctx::note_list_origin`] recorded.
     pub(super) fn list_origin(&self, cell: u64) -> Option<LispVal> {
-        let origins = self.list_origins.borrow();
+        // SAFETY: as in `list_side`; nothing mutates the side table while
+        // this read runs.
+        let origins = unsafe { self.lists.get().as_ref() }.map_or(&[][..], |l| &l.origins[..]);
         for (first, n, lv) in origins.iter() {
             if cell < *first {
                 continue;
@@ -823,13 +892,9 @@ impl Ctx<'_> {
             call_gate: Cell::new(DEFAULT_TYPED_CALL_DEPTH_LIMIT),
             pending_error: RefCell::new(None),
             boxed: RefCell::new(Vec::new()),
-            list_origins: RefCell::new(Vec::new()),
+            lists: ListSideCell::new(),
             cell_top: Cell::new(0),
             cell_end: Cell::new(0),
-            cell_chunk: Cell::new(0),
-            cell_chunk_cells: Cell::new(0),
-            cell_chunks: RefCell::new(Vec::new()),
-            cell_spare: RefCell::new(Vec::new()),
             // Raw entries are documented as unmetered (see `entry.rs`).
             metered: false,
             fuel_out: Cell::new(false),
