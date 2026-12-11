@@ -2272,6 +2272,8 @@ impl Jit {
             cell_end: Cell::new(0),
             cell_chunk: Cell::new(0),
             cell_chunk_cells: Cell::new(0),
+            cell_chunks: RefCell::new(Vec::new()),
+            cell_spare: RefCell::new(Vec::new()),
             metered: crate::evaluator::core::kernel_fuel_remaining().is_some(),
             fuel_out: Cell::new(false),
             aborted: Cell::new(false),

@@ -1402,6 +1402,11 @@ impl Emitter<'_, '_, '_> {
         let body_b = self.b.create_block();
         let exit_b = self.b.create_block();
 
+        // Per-iteration reclaim (typed cons lists): when nothing live at the
+        // back edge can point into a buffer the iteration rooted
+        // ([`loop_reclaimable`]), free back to the arena length at entry.
+        let mark = super::loop_reclaimable(test, body).then(|| self.load_arena_len());
+
         self.b.ins().jump(header, &[]);
 
         self.b.switch_to_block(header);
@@ -1426,6 +1431,9 @@ impl Emitter<'_, '_, '_> {
             _ => {
                 self.emit_value(body);
             }
+        }
+        if let Some(mark) = mark {
+            self.emit_reclaim_to(mark);
         }
         self.b.ins().jump(header, &[]);
         self.b.seal_block(header); // both predecessors known now
@@ -1569,6 +1577,36 @@ impl Emitter<'_, '_, '_> {
         }
     }
 
+    /// The arena's current length (`Ctx::arena_len`): a reclaim mark.
+    fn load_arena_len(&mut self) -> Value {
+        self.b.ins().load(
+            types::I64,
+            MemFlagsData::trusted(),
+            self.ctx_ptr,
+            Ctx::ARENA_LEN_OFFSET as i32,
+        )
+    }
+
+    /// Free every buffer rooted since `mark` (the [`Ctx::arena_reclaim`]
+    /// contract is the caller's). Only an iteration that actually rooted a
+    /// buffer pays the host call: the common case is one load, a compare,
+    /// and a branch.
+    fn emit_reclaim_to(&mut self, mark: Value) {
+        let len = self.load_arena_len();
+        let grew = self.b.ins().icmp(IntCC::NotEqual, len, mark);
+        let reclaim_b = self.b.create_block();
+        let cont_b = self.b.create_block();
+        self.b.ins().brif(grew, reclaim_b, &[], cont_b, &[]);
+        self.b.switch_to_block(reclaim_b);
+        self.b.seal_block(reclaim_b);
+        self.b
+            .ins()
+            .call(self.arena_reclaim_ref, &[self.ctx_ptr, mark]);
+        self.b.ins().jump(cont_b, &[]);
+        self.b.switch_to_block(cont_b);
+        self.b.seal_block(cont_b);
+    }
+
     /// A self tail call in tail position (issue #133 Tier 1): evaluate every
     /// new argument value in the *current* env — before any parameter slot
     /// is overwritten, exactly mirroring `eval_core`'s parallel-assignment
@@ -1584,26 +1622,7 @@ impl Emitter<'_, '_, '_> {
         if let Some(mark) = self.arena_mark {
             // All new argument words are scalars (the function is
             // all-scalar), so nothing rooted since entry stays reachable.
-            // Only an iteration that actually rooted a buffer pays the host
-            // call: the common case is one load, a compare, and a branch.
-            let len = self.b.ins().load(
-                types::I64,
-                MemFlagsData::trusted(),
-                self.ctx_ptr,
-                Ctx::ARENA_LEN_OFFSET as i32,
-            );
-            let grew = self.b.ins().icmp(IntCC::NotEqual, len, mark);
-            let reclaim_b = self.b.create_block();
-            let cont_b = self.b.create_block();
-            self.b.ins().brif(grew, reclaim_b, &[], cont_b, &[]);
-            self.b.switch_to_block(reclaim_b);
-            self.b.seal_block(reclaim_b);
-            self.b
-                .ins()
-                .call(self.arena_reclaim_ref, &[self.ctx_ptr, mark]);
-            self.b.ins().jump(cont_b, &[]);
-            self.b.switch_to_block(cont_b);
-            self.b.seal_block(cont_b);
+            self.emit_reclaim_to(mark);
         }
         for (i, v) in vals.iter().enumerate() {
             self.set_var(i, *v);

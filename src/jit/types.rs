@@ -2171,6 +2171,76 @@ pub(super) fn core_assigns_slot(core: &Core, slot: usize) -> bool {
         .any(|c| core_assigns_slot(c, slot))
 }
 
+/// Whether a `while` loop may free, at each back edge, every arena buffer
+/// rooted during the iteration (typed cons lists: per-iteration reclaim,
+/// generalizing the #212 self-tail-call edge). [`Ctx::arena_reclaim`]'s
+/// contract needs that nothing live at the back edge points into those
+/// buffers. Values defined inside the loop (by a `Let` or `For` in it) are
+/// dead there. The rest — slots bound outside, "outer" slots — are the
+/// danger: one could be assigned a fresh pointer, or hold an older buffer a
+/// fresh pointer is stored into (directly, or by a callee it is passed to).
+///
+/// Core carries no types, so the test is structural and conservative: an
+/// outer slot may appear only as a direct operand of a scalar operation
+/// (arithmetic, comparison, `not`, conversion), or as the target of an
+/// `Assign` whose value is such an operation or a literal. Then no outer
+/// value flows into a call, a store, an allocation or another slot, and no
+/// outer slot ever receives anything but a scalar. `BoxedOp` (its handle
+/// table) and `For` loops are refused outright.
+pub(crate) fn loop_reclaimable(test: &Core, body: &Core) -> bool {
+    let mut inner = Vec::new();
+    collect_binders(test, &mut inner);
+    collect_binders(body, &mut inner);
+    reclaim_ok(test, &inner) && reclaim_ok(body, &inner)
+}
+
+fn collect_binders(core: &Core, out: &mut Vec<usize>) {
+    match core {
+        Core::Let(s, _, _) => out.push(*s),
+        Core::For { slot, .. } => out.push(*slot),
+        _ => {}
+    }
+    for c in core_children(core) {
+        collect_binders(c, out);
+    }
+}
+
+/// A node whose value is a scalar computed from its operands' words: an
+/// outer slot read as one of its operands goes nowhere else.
+fn scalar_op(core: &Core) -> bool {
+    matches!(
+        core,
+        Core::Bin(..)
+            | Core::Cmp(..)
+            | Core::FBinary(..)
+            | Core::FUnary(..)
+            | Core::Not(_)
+            | Core::IntToFloat(_)
+            | Core::Conv(..)
+            | Core::ToChar(_)
+    )
+}
+
+fn reclaim_ok(core: &Core, inner: &[usize]) -> bool {
+    let outer = |c: &Core| matches!(c, Core::Var(s) if !inner.contains(s));
+    match core {
+        Core::BoxedOp(..) | Core::For { .. } => false,
+        Core::Var(s) => inner.contains(s),
+        Core::Assign(s, v) if !inner.contains(s) => {
+            (scalar_op(v) || matches!(**v, Core::LitI(_) | Core::LitF(_)))
+                && core_children(v)
+                    .into_iter()
+                    .all(|c| outer(c) || reclaim_ok(c, inner))
+        }
+        _ if scalar_op(core) => core_children(core)
+            .into_iter()
+            .all(|c| outer(c) || reclaim_ok(c, inner)),
+        _ => core_children(core)
+            .into_iter()
+            .all(|c| reclaim_ok(c, inner)),
+    }
+}
+
 pub(super) fn core_children(core: &Core) -> Vec<&Core> {
     match core {
         Core::LitI(_) | Core::LitF(_) | Core::Var(_) => vec![],

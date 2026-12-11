@@ -108,6 +108,11 @@ pub struct Ctx<'a> {
     pub(super) cell_chunk: Cell<usize>,
     /// Cells in the most recent chunk (0 = none yet), so chunks double.
     pub(super) cell_chunk_cells: Cell<usize>,
+    /// Arena indices of every live cell chunk, and chunks a reclaim freed,
+    /// kept for reuse: a loop that reclaims every iteration then refills
+    /// from memory it already touched instead of faulting in fresh pages.
+    pub(super) cell_chunks: RefCell<Vec<usize>>,
+    pub(super) cell_spare: RefCell<Vec<Box<[u64]>>>,
     /// Whether this call runs under an armed kernel fuel budget (issue
     /// #502), sampled when the `Ctx` is built. A metered call never enters
     /// a native or closure edition — their internal loops never return to
@@ -401,6 +406,20 @@ impl Ctx<'_> {
             for b in arena[mark..].iter_mut() {
                 b.fill(0xDEAD_DEAD_DEAD_DEAD);
             }
+            // Keep freed cell chunks for reuse (every cell is fully written
+            // when allocated, so stale contents never show).
+            {
+                let mut chunks = self.cell_chunks.borrow_mut();
+                let mut spare = self.cell_spare.borrow_mut();
+                chunks.retain(|&i| {
+                    if i >= mark {
+                        spare.push(std::mem::take(&mut arena[i]));
+                        false
+                    } else {
+                        true
+                    }
+                });
+            }
             arena.truncate(mark);
             self.arena_len.set(mark as u64);
             self.arena_live.set(self.arena_live.get() - freed);
@@ -466,25 +485,36 @@ impl Ctx<'_> {
     fn refill_cells(&self) -> *mut u64 {
         const MIN_CELLS: usize = 64;
         const MAX_CELLS: usize = 64 * 1024;
-        let cells = {
-            let last = self.cell_chunk_cells.get();
-            if last == 0 {
-                MIN_CELLS
-            } else {
-                (last * 2).min(MAX_CELLS)
+        let spare = self.cell_spare.borrow_mut().pop();
+        let mut buf = match spare {
+            Some(buf) => buf,
+            None => {
+                let last = self.cell_chunk_cells.get();
+                let cells = if last == 0 {
+                    MIN_CELLS
+                } else {
+                    (last * 2).min(MAX_CELLS)
+                };
+                vec![0u64; cells * Ctx::CELL_WORDS].into_boxed_slice()
             }
         };
+        let cells = buf.len() / Ctx::CELL_WORDS;
         self.cell_chunk_cells.set(cells);
-        let mut buf = vec![0u64; cells * Ctx::CELL_WORDS].into_boxed_slice();
         let base = buf.as_mut_ptr();
         self.root_buffer(buf);
-        self.cell_chunk.set(self.arena_len.get() as usize);
+        let idx = self.arena_len.get() as usize;
+        self.cell_chunk.set(idx);
+        self.cell_chunks.borrow_mut().push(idx - 1);
         let start = base as u64;
         let end = start + (cells * Ctx::CELL_WORDS * 8) as u64;
         // The first cell of the chunk is the one being allocated.
         self.cell_top.set(start + (Ctx::CELL_WORDS * 8) as u64);
         self.cell_end.set(end);
-        unsafe { *base = 2 };
+        unsafe {
+            *base = 2;
+            *base.add(1) = 0;
+            *base.add(2) = 0;
+        }
         base
     }
 
@@ -758,6 +788,8 @@ impl Ctx<'_> {
             cell_end: Cell::new(0),
             cell_chunk: Cell::new(0),
             cell_chunk_cells: Cell::new(0),
+            cell_chunks: RefCell::new(Vec::new()),
+            cell_spare: RefCell::new(Vec::new()),
             // Raw entries are documented as unmetered (see `entry.rs`).
             metered: false,
             fuel_out: Cell::new(false),

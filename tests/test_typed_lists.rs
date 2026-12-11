@@ -212,3 +212,69 @@ fn every_tier_agrees() {
     let (traced, _) = j.trace_call("GO", &[Value::Int(50)]).unwrap();
     assert_eq!(traced, Value::Int(50 * 51 / 2));
 }
+
+fn jit_of(defs: &[&str]) -> Jit {
+    let env = Environment::new_with_builtins();
+    let mut j = Jit::new();
+    for src in defs {
+        let form = read(src, &env).unwrap();
+        j.define(&form).unwrap_or_else(|e| panic!("{src}: {e}"));
+    }
+    j
+}
+
+const BUILD_SUM: [&str; 2] = [
+    "(defun-typed (build (list int64)) ((n int64) (acc (list int64)))
+       (if (= n 0) acc (build (- n 1) (cons n acc))))",
+    "(defun-typed (sum int64) ((l (list int64)) (s int64))
+       (if (null l) s (sum (cdr l) (+ s (car l)))))",
+];
+
+/// A `while` loop whose loop-assigned outer variables are scalar frees each
+/// iteration's cells at the back edge: the arena peak is one iteration's
+/// worth, not `reps` of them, and the answer is unchanged.
+#[cfg(feature = "jit")]
+#[test]
+fn a_scalar_while_loop_reclaims_every_iteration() {
+    let run = "(defun-typed (run int64) ((reps int64))
+       (let ((r 0) (tot 0))
+         (while (< r reps)
+           (setq tot (+ tot (sum (build 10000 nil) 0)))
+           (setq r (+ r 1)))
+         tot))";
+    let j = jit_of(&[BUILD_SUM[0], BUILD_SUM[1], run]);
+    j.compile_all();
+    assert_eq!(
+        j.call("RUN", &[Value::Int(1)]).unwrap(),
+        Value::Int(50_005_000)
+    );
+    let one = lamedh::jit::last_call_arena_peak_words();
+    assert_eq!(
+        j.call("RUN", &[Value::Int(20)]).unwrap(),
+        Value::Int(20 * 50_005_000)
+    );
+    let twenty = lamedh::jit::last_call_arena_peak_words();
+    assert!(
+        twenty <= 2 * one,
+        "20 iterations peaked at {twenty} words, one at {one}"
+    );
+}
+
+/// A loop that keeps a list in an outer variable must not reclaim: the
+/// cells it accumulates stay live across iterations.
+#[test]
+fn a_loop_accumulating_a_list_keeps_its_cells() {
+    let acc = "(defun-typed (acc int64) ((n int64))
+       (let ((l nil) (i 0))
+         (while (< i n)
+           (setq l (cons i l))
+           (setq l (build 3 l))
+           (setq i (+ i 1)))
+         (sum l 0)))";
+    let j = jit_of(&[BUILD_SUM[0], BUILD_SUM[1], acc]);
+    let want = Value::Int((0..500).sum::<i64>() + 500 * 6);
+    j.compile_all();
+    assert_eq!(j.call("ACC", &[Value::Int(500)]).unwrap(), want);
+    j.deoptimize_all();
+    assert_eq!(j.call("ACC", &[Value::Int(500)]).unwrap(), want);
+}

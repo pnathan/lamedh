@@ -26,15 +26,20 @@
   existing definition changes tier.
 - 2-field cells (typed cons cells, pairs and 2-field structs) are bump
   allocated from chunks in the call arena (inline in native code) instead
-  of one heap allocation each. Memory is still released when the
-  top-level typed call returns (or at the existing scalar self-tail-call
-  reclaim edges, #212), as for typed arrays.
+  of one heap allocation each.
+- A native `while` loop frees every arena buffer its iteration rooted at the
+  back edge when nothing live there can point into them: every variable
+  bound outside the loop is used only as an operand of arithmetic,
+  comparison or conversion, or assigned such a value (#212's self-tail-call
+  edge, generalized). Freed cell chunks are kept for reuse within the call,
+  so such a loop runs in one iteration's memory without faulting in fresh
+  pages. Elsewhere, memory is released when the top-level typed call
+  returns, as for typed arrays.
 - Measured (release CLI, this cloud box): the typed editions of
   `benchmarks/tri-impl` `lists` (3 x build+reverse of 10^6) and `msort`
   (10^5) run at ~18 instructions per cell (cachegrind; interpreter ~5,700).
-  Wall time per build+reverse pair 0.87 s -> 23 ms; per sort 3.4 s -> 65 ms.
-  The remainder is page faults on fresh arena memory: the arena is only
-  freed when the call returns.
+  `lists` 2.6 s -> ~20 ms (C bump arena 7.1 ms, Rust `Rc` 166 ms); `msort`
+  3.4 s -> ~32 ms (C 17.9 ms, Rust `Rc` 316 ms).
 - Embedding API: `jit::Value::List { items, origin, tail }` and
   `jit::Value::Pair`; `jit::is_compileable` is true for the list/pair types
   above. **Breaking** for Rust embedders that match `jit::Value`
