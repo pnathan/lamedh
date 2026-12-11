@@ -3971,6 +3971,7 @@ pub fn load_stdlib(env: &Shared<Environment>) -> Result<(), LispError> {
             })?;
         }
     }
+    env.register_stdlib_intrinsics();
     Ok(())
 }
 
@@ -3988,6 +3989,7 @@ pub fn load_prelude(env: &Shared<Environment>) -> Result<(), LispError> {
             })?;
         }
     }
+    env.register_stdlib_intrinsics();
     Ok(())
 }
 

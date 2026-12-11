@@ -1092,7 +1092,15 @@ pub(super) fn exec_step(
                 if let LispVal::Cons { car, .. } = original
                     && let LispVal::Symbol(name) = car.as_ref()
                 {
-                    crate::evaluator::core::bt_note_tail(name.borrow().id);
+                    let id = name.borrow().id;
+                    // Native twin of a stdlib list leaf (#724): only while
+                    // the callee is still the registered stdlib closure.
+                    if let Some(op) = env.intrinsic_for(id, lambda, eval_args.len())
+                        && let Some(r) = super::intrinsics::call_intrinsic(op, &eval_args, env)
+                    {
+                        return Ok(TcoStep::Done(r));
+                    }
+                    crate::evaluator::core::bt_note_tail(id);
                 }
                 match lambda.rest_param_id {
                     None if lambda.params.len() == eval_args.len() => {

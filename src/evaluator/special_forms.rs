@@ -112,6 +112,7 @@ pub(super) fn eval_for(rest: &LispVal, env: &Shared<Environment>) -> Result<TcoS
         }
         if is_dyn {
             var_sym.borrow_mut().value = Some(LispVal::Number(i));
+            crate::environment::note_global_write();
         } else {
             loop_env.set_id(var_id, LispVal::Number(i));
         }
@@ -891,6 +892,7 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
                         // store for the current dynamic value, so we must write there
                         // regardless of how deeply nested the call site is.
                         symbol.borrow_mut().value = Some(value);
+                        crate::environment::note_global_write();
 
                         // Optional docstring
                         if args.len() == 3 {
@@ -2006,6 +2008,7 @@ fn invalidate_call_graph(name: &str, env: &Shared<Environment>) {
     let ht_opt = cg_sym.borrow().value.clone();
     if let Some(LispVal::HashTable(ref ht)) = ht_opt {
         ht.borrow_mut().remove(&name_val);
+        crate::environment::note_global_write();
     }
     // push name onto $cg-pending
     let pending_sym = env.intern_symbol("$CG-PENDING");
@@ -2014,6 +2017,7 @@ fn invalidate_call_graph(name: &str, env: &Shared<Environment>) {
         car: Shared::new(name_val),
         cdr: Shared::new(old),
     });
+    crate::environment::note_global_write();
 }
 
 pub(super) fn eval_defun_star(

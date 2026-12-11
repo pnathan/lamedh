@@ -56,6 +56,30 @@ thread_local! {
         const { std::cell::RefCell::new(None) };
 }
 
+thread_local! {
+    static GLOBAL_WRITES: std::cell::Cell<u64> = const { std::cell::Cell::new(1) };
+}
+
+/// Record a write to a global value cell or a hash table (issue #724).
+///
+/// The native twins of stdlib functions (`evaluator::intrinsics`) stand for
+/// their Lisp definitions only while every global binding those definitions
+/// reach is unchanged; they re-check that after any write recorded here.
+/// Every write the interpreter makes (`set`, `defun`, `def`, dynamic
+/// binding, `sethash`, `remhash`, ...) calls this. An embedder that assigns
+/// [`Symbol::value`] or mutates a hash table's map directly should call it
+/// too.
+#[inline]
+pub fn note_global_write() {
+    GLOBAL_WRITES.with(|c| c.set(c.get().wrapping_add(1)));
+}
+
+/// The current write epoch (see [`note_global_write`]).
+#[inline]
+pub(crate) fn global_write_epoch() -> u64 {
+    GLOBAL_WRITES.with(|c| c.get())
+}
+
 /// RAII guard for a shallow dynamic (special) variable binding.
 ///
 /// On construction the current value in the symbol's global value cell is saved
@@ -74,6 +98,7 @@ impl DynamicBinding {
     pub fn install(sym: Shared<SharedCell<Symbol>>, new_val: LispVal) -> Self {
         let saved = sym.borrow().value.clone();
         sym.borrow_mut().value = Some(new_val);
+        note_global_write();
         DynamicBinding { symbol: sym, saved }
     }
 
@@ -92,6 +117,7 @@ impl DynamicBinding {
 impl Drop for DynamicBinding {
     fn drop(&mut self) {
         self.symbol.borrow_mut().value = self.saved.take();
+        note_global_write();
     }
 }
 
@@ -348,6 +374,11 @@ impl SymbolTable {
 #[derive(Debug)]
 struct SharedState {
     symbols: SharedCell<SymbolTable>,
+    /// Native twins of stdlib list leaves (issue #724), indexed by symbol
+    /// id: the exact stdlib closure the symbol held after boot, and its
+    /// twin. A call runs the twin only while the callee is still that
+    /// closure (`Shared::ptr_eq`). See `evaluator::intrinsics`.
+    intrinsics: SharedCell<Vec<Option<crate::evaluator::IntrinsicEntry>>>,
     condition_flags: SharedCell<HashMap<String, bool, BuildHasherDefault<FxHasher>>>,
     /// Set of variable names that are marked as dynamic (special variables).
     /// Uses [`FxHasher`] (not the default SipHash): `resolve` probes this set on
@@ -484,6 +515,7 @@ impl SharedState {
     fn new() -> Self {
         SharedState {
             symbols: SharedCell::new(SymbolTable::new()),
+            intrinsics: SharedCell::new(Vec::new()),
             condition_flags: SharedCell::new(HashMap::default()),
             dynamic_vars: SharedCell::new(HashSet::default()),
             has_dynamic: Cell::new(false),
@@ -2099,6 +2131,55 @@ impl Environment {
         self.shared.symbols.borrow_mut().intern(name)
     }
 
+    /// Record the native twins of the stdlib list leaves (issue #724): for
+    /// each name in `evaluator::intrinsics::STDLIB_INTRINSICS` whose global
+    /// value is a closure of the expected arity, remember that closure.
+    /// Called once the embedded stdlib (or prelude) has loaded.
+    pub fn register_stdlib_intrinsics(&self) {
+        let table = crate::evaluator::build_intrinsic_registry(&self.shared.symbols.borrow());
+        *self.shared.intrinsics.borrow_mut() = table;
+    }
+
+    /// Names whose native twin (issue #724) is registered and currently
+    /// holds, sorted. Introspection for tests and tooling.
+    #[doc(hidden)]
+    pub fn active_intrinsics(&self) -> Vec<String> {
+        let t = self.shared.intrinsics.borrow();
+        let mut names: Vec<String> = t
+            .iter()
+            .enumerate()
+            .filter_map(|(id, e)| {
+                let e = e.as_ref()?;
+                let sym = self.symbol_by_id(id as u32)?;
+                let s = sym.borrow();
+                let live =
+                    matches!(&s.value, Some(LispVal::Lambda(l)) if Shared::ptr_eq(l, &e.lambda));
+                (live && e.holds()).then(|| s.name.clone())
+            })
+            .collect();
+        names.sort();
+        names
+    }
+
+    /// The native twin for a call to symbol `sym_id` with `nargs` arguments
+    /// whose callee is `lambda`, if `lambda` is still the registered stdlib
+    /// closure and everything its Lisp definition reaches is unchanged.
+    #[inline]
+    pub(crate) fn intrinsic_for(
+        &self,
+        sym_id: u32,
+        lambda: &Shared<crate::Lambda>,
+        nargs: usize,
+    ) -> Option<crate::evaluator::Intrinsic> {
+        let t = self.shared.intrinsics.borrow();
+        match t.get(sym_id as usize) {
+            Some(Some(e)) if Shared::ptr_eq(&e.lambda, lambda) && e.arity == nargs && e.holds() => {
+                Some(e.op)
+            }
+            _ => None,
+        }
+    }
+
     /// Look up the symbol with the given id in the global symbol table.
     /// Returns `None` if the id is not registered (should not happen for
     /// ids produced by `intern`/`gensym`).
@@ -2197,6 +2278,7 @@ impl Environment {
     pub(crate) fn global_set(&self, name: &str, val: LispVal) {
         let sym = self.shared.symbols.borrow_mut().intern(name);
         sym.borrow_mut().value = Some(val);
+        note_global_write();
     }
 
     /// Bind `id` (a symbol's numeric id) to `val` in this local environment frame.
@@ -3029,6 +3111,7 @@ impl Environment {
             // `global_set` would intern by name: write its cell directly.
             if canonical_here {
                 sym.borrow_mut().value = Some(val);
+                note_global_write();
             } else {
                 let name = sym.borrow().name.clone();
                 env.global_set(&name, val);
@@ -3050,6 +3133,7 @@ impl Environment {
             if current_env.is_root() {
                 if canon.borrow().value.is_some() {
                     let old = canon.borrow_mut().value.replace(val);
+                    note_global_write();
                     Self::retire_rebound_sym(env, &canon, old);
                     return;
                 }
@@ -3066,6 +3150,7 @@ impl Environment {
         // Not found — create it in the current environment (SETQ semantics).
         if env.is_root() {
             canon.borrow_mut().value = Some(val);
+            note_global_write();
         } else {
             env.set_id(id, val);
         }
@@ -3128,6 +3213,7 @@ impl Environment {
                 // Root storage is the symbol value cell.
                 if sym.borrow().value.is_some() {
                     sym.borrow_mut().value = Some(val);
+                    note_global_write();
                     return;
                 }
                 break;
@@ -3140,6 +3226,7 @@ impl Environment {
         // Variable not found — create it in the current environment.
         if env.is_root() {
             sym.borrow_mut().value = Some(val);
+            note_global_write();
         } else {
             env.set_id(id, val);
         }
@@ -3639,6 +3726,7 @@ mod worldfork {
             })?;
             let new_state = Shared::new(SharedState {
                 symbols: SharedCell::new(SymbolTable::new()),
+                intrinsics: SharedCell::new(Vec::new()),
                 condition_flags: SharedCell::new(old.condition_flags.borrow().clone()),
                 dynamic_vars: SharedCell::new(old.dynamic_vars.borrow().clone()),
                 has_dynamic: Cell::new(old.has_dynamic.get()),
@@ -3695,6 +3783,38 @@ mod worldfork {
                 by_id: new_by_id,
                 t_sym: None,
             };
+            // Intrinsic registry (#724): an entry carries over only while it
+            // still holds in the prototype (callee closure and every binding
+            // it assumes unchanged); the copy is rebuilt against the new
+            // world's symbols, whose values are the copies of those bindings.
+            let old_valid: Vec<bool> = {
+                let old_intrinsics = old.intrinsics.borrow();
+                let old_syms = old.symbols.borrow();
+                old_intrinsics
+                    .iter()
+                    .enumerate()
+                    .map(|(id, entry)| {
+                        entry.as_ref().is_some_and(|e| {
+                            e.holds()
+                                && old_syms.symbol_by_id(id as u32).is_some_and(|s| {
+                                    matches!(&s.borrow().value,
+                                        Some(LispVal::Lambda(l)) if Shared::ptr_eq(l, &e.lambda))
+                                })
+                        })
+                    })
+                    .collect()
+            };
+            let mut new_intrinsics = if old_valid.iter().any(|v| *v) {
+                crate::evaluator::build_intrinsic_registry(&new_state.symbols.borrow())
+            } else {
+                Vec::new()
+            };
+            for (id, slot) in new_intrinsics.iter_mut().enumerate() {
+                if !old_valid.get(id).copied().unwrap_or(false) {
+                    *slot = None;
+                }
+            }
+            *new_state.intrinsics.borrow_mut() = new_intrinsics;
             Ok(new_state)
         }
 
@@ -3745,6 +3865,7 @@ mod worldfork {
             {
                 let mut s = new_sym.borrow_mut();
                 s.value = value;
+                note_global_write();
                 s.plist = plist;
             }
             Ok(new_sym)
