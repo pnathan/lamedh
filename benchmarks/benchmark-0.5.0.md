@@ -26,6 +26,8 @@
 
 ## Regressions since 8d7b49a (bisected)
 
+**Status (0.5.0 baed817): all three are fixed.** #737 gates the loop reclaim check on whether the loop can allocate (typed while-loop 36 → 30 instructions per iteration, B3 2.1 → 1.6 ns). #738 boxes the typed-list bookkeeping in `Ctx` on first use (raw native call 152 → 131 instructions; B2.5 8.9 → 7.6 ns, F4 2.79 → 2.26 ns, A3.5 26.4 → 24.4 ns; pre-#731 7.1 / 2.24 / 23.5). #739 gives `LispVal` a `#[repr(u64)]` tag: the 1-byte tag with payloads at odd offsets made every copy two overlapping unaligned loads that stalled store forwarding, which instruction counts do not show (A2.6 177 → 125 ns, B1 1,054 → 655 ns, D1 434 → 272 ns, all below their pre-#732 values). The tables below are the e967b83 measurements; they predate these fixes.
+
 Bisected by building every commit between 8d7b49a and e967b83 (the 0.5.1 line before its squash fold), cachegrind for the CLI loop and 5 interleaved embedder rounds over 7 builds.
 
 1. **Typed while-loop, +16% instructions** (31 → 36 per iteration; `jit-scaled-whileloop` 6,205M → 7,202M, now 0.86x of 0.4.1). Cause: #731 (typed cons lists) emits a per-iteration arena reclaim check (load, compare, branch) on every loop `loop_reclaimable` admits, including pure-scalar loops that cannot allocate. #735 adds one more instruction. The same check makes embedder B3 (whole-loop native SDF) 1.6 → 2.1 ns/eval. Fix direction: emit the reclaim only when the loop body can allocate.
