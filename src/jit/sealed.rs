@@ -42,8 +42,8 @@ use super::native::NativeEdition;
 use super::registry::{Jit, TypedFn};
 use super::runtime::Ctx;
 use super::types::{Core, Ty, ty_name};
+use crate::fxhash::FxHashSet as HashSet;
 use core::ffi::c_void;
-use std::collections::HashSet;
 use std::mem::MaybeUninit;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -77,7 +77,7 @@ impl NativeFacts {
     /// sequence, and the right operand of `and`/`or`.
     pub(crate) fn of(core: &Core, self_id: usize, param_counts: &[usize]) -> NativeFacts {
         let mut f = NativeFacts::default();
-        let mut seen_calls = HashSet::new();
+        let mut seen_calls = HashSet::default();
         walk(core, true, self_id, param_counts, &mut f, &mut seen_calls);
         f.cross_tail.sort_unstable();
         f.cross_tail.dedup();
@@ -321,7 +321,7 @@ impl Jit {
         let mut why = Vec::new();
         let mut pins = Vec::new();
         let mut parks = false;
-        let mut seen = HashSet::new();
+        let mut seen = HashSet::default();
         let mut work = vec![root];
         while let Some(id) = work.pop() {
             if !seen.insert(id) {

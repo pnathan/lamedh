@@ -2587,6 +2587,46 @@ fn arena_self_tail_loop_reclaims_per_iteration_buffers() {
     );
 }
 
+/// The reclaim edge is skipped when nothing was rooted since entry: native
+/// code compares `Ctx::arena_len` with the mark instead of calling out every
+/// iteration. A loop that allocates only on some iterations exercises both
+/// arms, and must still stay bounded and correct.
+#[test]
+fn arena_self_tail_loop_reclaims_on_some_iterations() {
+    let j = build(&[
+        "(defun-typed (head3 int64) ((a (array int64))) (fetch a 0))",
+        "(defun-typed (bump int64) ((n int64)) \
+           (let-typed ((tmp (array 10))) (store tmp 0 n) (head3 tmp)))",
+        "(defun-typed (sloop int64) ((n int64) (acc int64)) \
+           (if (= n 0) acc \
+               (if (= (rem n 3) 0) \
+                   (sloop (- n 1) (+ acc (bump n))) \
+                   (sloop (- n 1) (+ acc n)))))",
+    ]);
+    assert_arena_bounded(
+        &j,
+        "sloop",
+        &[i(ARENA_ITERS), i(0)],
+        i(ARENA_ITERS * (ARENA_ITERS + 1) / 2),
+    );
+}
+
+/// `Ctx::arena_len` mirrors the arena's length through root and reclaim.
+#[cfg(feature = "jit")]
+#[test]
+fn arena_len_mirror_tracks_root_and_reclaim() {
+    let ctx = Ctx::leaf();
+    assert_eq!(ctx.arena_len.get(), 0);
+    let mark = ctx.arena_mark();
+    ctx.alloc_buffer(3);
+    ctx.alloc_buffer(5);
+    assert_eq!(ctx.arena_len.get(), 2);
+    assert_eq!(ctx.arena_len.get() as usize, ctx.arena.borrow().len());
+    ctx.arena_reclaim(mark);
+    assert_eq!(ctx.arena_len.get(), 0);
+    assert_eq!(ctx.arena.borrow().len(), 0);
+}
+
 /// Tier 2a: the same shape through a mutual tail cycle.
 #[test]
 fn arena_mutual_tail_loop_reclaims_per_hop_buffers() {

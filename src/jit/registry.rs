@@ -1,5 +1,5 @@
 use super::*;
-use std::collections::HashSet;
+use crate::fxhash::FxHashSet as HashSet;
 #[cfg(feature = "jit")]
 use std::sync::Arc;
 
@@ -38,6 +38,13 @@ pub struct TypedFn {
     /// pending-tail resolve around it, and [`TypedFn::invoke`] skips its
     /// pending-tail drain. Set by `compile_now`, cleared by `deoptimize`.
     pub(super) leaf: Cell<bool>,
+    /// Issue #709: a leaf whose body can never record a pending error (no
+    /// bounds-checked access, boxed op, `code-char` narrowing, allocation or
+    /// `for` step), so a native caller can skip the abort check after
+    /// calling it. Set by `compile_now`, cleared by `deoptimize`; a caller
+    /// relying on it is in the callee's `leaf_assumed` set and is rebuilt
+    /// when the callee stops being quiet.
+    pub(super) quiet: Cell<bool>,
     /// Issue #438: the callee ids this function's native edition was
     /// compiled *assuming* they are leaves (guards elided at those call
     /// sites). When one of them is recompiled into a non-leaf,
@@ -111,10 +118,11 @@ impl TypedFn {
             ret: RefCell::new(ret),
             core: RefCell::new(None),
             may_mutate: RefCell::new(Vec::new()),
-            inlined_from: RefCell::new(HashSet::new()),
+            inlined_from: RefCell::new(HashSet::default()),
             leaf: Cell::new(false),
+            quiet: Cell::new(false),
             #[cfg(feature = "jit")]
-            leaf_assumed: RefCell::new(HashSet::new()),
+            leaf_assumed: RefCell::new(HashSet::default()),
             slots: Cell::new(slots),
             stale: RefCell::new(None),
             compiled: RefCell::new(None),
@@ -206,7 +214,7 @@ impl TypedFn {
     /// by any other function's own inlining.
     fn inline_candidates(&self, core: &Core, funcs: &[Rc<TypedFn>]) -> HashSet<usize> {
         const INLINE_NODE_BUDGET: usize = 30;
-        let mut called = HashSet::new();
+        let mut called = HashSet::default();
         inline_call_ids(core, &mut called);
         called
             .into_iter()
@@ -229,11 +237,11 @@ impl TypedFn {
                 // that case. Also reject a callee that (transitively) calls
                 // back into `self` — inlining it would re-introduce a cycle
                 // this single-level pass is not designed to reason about.
-                let mut seen_self_recursion = HashSet::new();
+                let mut seen_self_recursion = HashSet::default();
                 if inline_reaches(funcs, &callee_core, id, &mut seen_self_recursion) {
                     return false;
                 }
-                let mut seen_back_edge = HashSet::new();
+                let mut seen_back_edge = HashSet::default();
                 !inline_reaches(funcs, &callee_core, self.id, &mut seen_back_edge)
             })
             .collect()
@@ -284,7 +292,7 @@ impl TypedFn {
             None => return Vec::new(),
         };
         let (inlined, _slots, _ids) = self.inlined_body(&core, funcs);
-        let mut set = HashSet::new();
+        let mut set = HashSet::default();
         inline_call_ids(&inlined, &mut set);
         let mut ids: Vec<usize> = set.into_iter().collect();
         ids.sort_unstable();
@@ -311,10 +319,12 @@ impl TypedFn {
         // Issue #438: the residual calls of the body both editions are built
         // from. None means this function is a leaf. Published before the
         // native compile below, so the leaf table it reads is current.
-        let mut residual = HashSet::new();
+        let mut residual = HashSet::default();
         inline_call_ids(&core, &mut residual);
         let leaf = residual.is_empty();
         self.leaf.set(leaf);
+        let quiet = leaf && !super::runtime::core_may_abort(&core);
+        self.quiet.set(quiet);
 
         // Issue #212: a self tail loop in an all-scalar function reclaims its
         // per-iteration arena buffers. Only worth the bookkeeping when the
@@ -334,6 +344,10 @@ impl TypedFn {
                 .iter()
                 .map(|f| f.id != self.id && f.leaf.get())
                 .collect();
+            let quiet_callees: Vec<bool> = funcs
+                .iter()
+                .map(|f| f.id != self.id && f.quiet.get())
+                .collect();
             match native::compile_native(
                 &core,
                 self.id,
@@ -342,6 +356,7 @@ impl TypedFn {
                 &cell_addrs,
                 &param_counts,
                 &leaf_callees,
+                &quiet_callees,
                 reclaim,
             ) {
                 Ok(ed) => {
@@ -383,8 +398,11 @@ impl TypedFn {
         // non-leaf and no one has assumed otherwise of it. (A caller that
         // assumed nothing keeps its guards and stays correct; becoming a
         // leaf only forgoes the elision until the caller next recompiles.)
+        // #709: likewise for a caller that skipped the abort check after
+        // calling this function while it was quiet (it is in `leaf_assumed`
+        // too, since quiet implies leaf).
         #[cfg(feature = "jit")]
-        if !leaf {
+        if !quiet {
             for f in funcs {
                 let assumed = f.id != self.id && f.leaf_assumed.borrow().contains(&self.id);
                 if assumed && f.core.borrow().is_some() {
@@ -411,6 +429,7 @@ impl TypedFn {
     pub(super) fn deoptimize(&self) {
         *self.compiled.borrow_mut() = None;
         self.leaf.set(false);
+        self.quiet.set(false);
         #[cfg(feature = "jit")]
         {
             self.set_native(None);
@@ -450,6 +469,11 @@ impl TypedFn {
         let mut result = self.invoke_once(args, ctx);
         let mut cur_ok = self.reclaim_sig();
         while let Some((id, tail_args)) = ctx.take_pending_tail() {
+            // #709: a failed hop ends the chain (mutual tail recursion over
+            // an out-of-range read would otherwise never stop).
+            if ctx.is_aborted() {
+                return ctx.abort_sentinel();
+            }
             let next = &ctx.funcs[id];
             let next_ok = next.reclaim_sig();
             if cur_ok && next_ok {
@@ -662,8 +686,9 @@ impl Jit {
                     // the prototype's was; the fork has no native edition,
                     // so it has assumed nothing about any callee yet.
                     leaf: Cell::new(f.leaf.get()),
+                    quiet: Cell::new(f.quiet.get()),
                     #[cfg(feature = "jit")]
-                    leaf_assumed: RefCell::new(HashSet::new()),
+                    leaf_assumed: RefCell::new(HashSet::default()),
                     slots: Cell::new(f.slots.get()),
                     stale: RefCell::new(f.stale.borrow().clone()),
                     compiled: RefCell::new(f.compiled.borrow().clone()),
@@ -714,8 +739,8 @@ impl Jit {
             .by_name
             .get(&name.to_uppercase())
             .ok_or_else(|| format!("unknown function `{name}`"))?;
-        let mut seen = HashSet::new();
-        let mut found: HashMap<String, Rc<super::host::HostFn>> = HashMap::new();
+        let mut seen = HashSet::default();
+        let mut found: HashMap<String, Rc<super::host::HostFn>> = HashMap::default();
         let mut stack = vec![root];
         while let Some(id) = stack.pop() {
             if !seen.insert(id) {
@@ -839,7 +864,7 @@ impl Jit {
             }
         }
         let mut fields: Vec<(String, Ty)> = Vec::new();
-        let vars = HashMap::new();
+        let vars = HashMap::default();
         for f in &specs {
             let parts = list_to_vec(f);
             match parts.as_slice() {
@@ -897,7 +922,7 @@ impl Jit {
                 variant: variant.clone(),
             })
         });
-        let mut vars: HashMap<String, u32> = HashMap::new();
+        let mut vars: HashMap<String, u32> = HashMap::default();
         for (i, p) in params.iter().enumerate() {
             if vars.insert(p.clone(), i as u32).is_some() {
                 return Err(format!("record `{name}`: duplicate type parameter {p}"));
@@ -1128,7 +1153,7 @@ impl Jit {
                 continue;
             }
             let calls_id = f.core.borrow().as_ref().is_some_and(|core| {
-                let mut callees = HashSet::new();
+                let mut callees = HashSet::default();
                 inline_call_ids(core, &mut callees);
                 callees.contains(&id)
             });
@@ -1197,6 +1222,27 @@ impl Jit {
         true
     }
 
+    /// `name`'s global binding was replaced by `def`/`setq`/`set` (#673):
+    /// unbind the name from its typed edition and drop every typed caller
+    /// compiled against it (as [`Self::retire`] does), but leave the edition
+    /// itself compiled and callable *by id*. The old function value may still
+    /// be live, captured by the very form that rebound the name (a `trace`
+    /// wrapper, `defrecord`'s invariant-checking constructor), and it must
+    /// keep running the body it was created with, exactly as a captured
+    /// interpreted lambda would. Returns whether there was an edition.
+    pub fn detach(&mut self, name: &str) -> bool {
+        let Some(&id) = self.by_name.get(name) else {
+            return false;
+        };
+        if self.funcs[id].core.borrow().is_none() {
+            return false;
+        }
+        self.invalidate_callers_because(id, "was rebound");
+        self.by_name.remove(name);
+        self.defs_generation.set(self.defs_generation.get() + 1);
+        true
+    }
+
     /// Forward-declare a signature so mutually-recursive functions can reference
     /// each other before their bodies exist.
     pub fn declare(&mut self, name: &str, params: &[(&str, Ty)], ret: Ty) -> usize {
@@ -1236,6 +1282,14 @@ impl Jit {
     pub fn signature(&self, name: &str) -> Option<(Vec<Ty>, Ty)> {
         let id = self.id(name)?;
         let f = &self.funcs[id];
+        let ptys = f.params.borrow().iter().map(|(_, t)| t.clone()).collect();
+        Some((ptys, f.ret.borrow().clone()))
+    }
+
+    /// [`Self::signature`] by registry id: still answers for an edition
+    /// [`Self::detach`]ed from its name.
+    pub fn signature_by_id(&self, id: usize) -> Option<(Vec<Ty>, Ty)> {
+        let f = self.funcs.get(id)?;
         let ptys = f.params.borrow().iter().map(|(_, t)| t.clone()).collect();
         Some((ptys, f.ret.borrow().clone()))
     }
@@ -1408,8 +1462,8 @@ impl Jit {
                 infer: RefCell::new(infer),
                 checking: false,
                 resolver: None,
-                derived: RefCell::new(HashMap::new()),
-                assumptions: RefCell::new(HashMap::new()),
+                derived: RefCell::new(HashMap::default()),
+                assumptions: RefCell::new(HashMap::default()),
                 avoid_gen: RefCell::new(Vec::new()),
             };
             let (core, body_ty) = cx.elab_body(&items[3..], &mut scope, &mut max_slots)?;
@@ -1626,8 +1680,8 @@ impl Jit {
                 infer: RefCell::new(infer),
                 checking: false,
                 resolver: None,
-                derived: RefCell::new(HashMap::new()),
-                assumptions: RefCell::new(HashMap::new()),
+                derived: RefCell::new(HashMap::default()),
+                assumptions: RefCell::new(HashMap::default()),
                 avoid_gen: RefCell::new(Vec::new()),
             };
             let (core, body_ty) = cx.elab_body(body, &mut scope, &mut max_slots)?;
@@ -1706,8 +1760,8 @@ impl Jit {
                 infer: RefCell::new(infer),
                 checking: false,
                 resolver: None,
-                derived: RefCell::new(HashMap::new()),
-                assumptions: RefCell::new(HashMap::new()),
+                derived: RefCell::new(HashMap::default()),
+                assumptions: RefCell::new(HashMap::default()),
                 avoid_gen: RefCell::new(Vec::new()),
             };
             let (_core, body_ty) = cx.elab_body(body, &mut scope, &mut max_slots)?;
@@ -1803,8 +1857,8 @@ impl Jit {
                 infer: RefCell::new(infer),
                 checking: false,
                 resolver: None,
-                derived: RefCell::new(HashMap::new()),
-                assumptions: RefCell::new(HashMap::new()),
+                derived: RefCell::new(HashMap::default()),
+                assumptions: RefCell::new(HashMap::default()),
                 avoid_gen: RefCell::new(Vec::new()),
             };
             let (core, body_ty) = cx.elab_body(body, &mut scope, &mut max_slots)?;
@@ -1916,8 +1970,8 @@ impl Jit {
                 infer: RefCell::new(infer),
                 checking: true,
                 resolver,
-                derived: RefCell::new(HashMap::new()),
-                assumptions: RefCell::new(HashMap::new()),
+                derived: RefCell::new(HashMap::default()),
+                assumptions: RefCell::new(HashMap::default()),
                 avoid_gen: RefCell::new(own_vars),
             };
             let (_core, body_ty) = cx.elab_body(body, &mut scope, &mut max_slots)?;
@@ -2008,8 +2062,8 @@ impl Jit {
             infer: RefCell::new(infer),
             checking: true,
             resolver,
-            derived: RefCell::new(HashMap::new()),
-            assumptions: RefCell::new(HashMap::new()),
+            derived: RefCell::new(HashMap::default()),
+            assumptions: RefCell::new(HashMap::default()),
             avoid_gen: RefCell::new(Vec::new()),
         };
         let (_, ty) = cx.elab_body(std::slice::from_ref(expr), &mut scope, &mut max_slots)?;
@@ -2135,7 +2189,9 @@ impl Jit {
             arena: RefCell::new(Vec::new()),
             arena_live: Cell::new(0),
             arena_peak: Cell::new(0),
+            arena_len: Cell::new(0),
             pending_tail: RefCell::new(None),
+            pending_flag: Cell::new(0),
             overflow: Cell::new(false),
             div_by_zero: Cell::new(false),
             depth: Cell::new(0),
@@ -2144,6 +2200,7 @@ impl Jit {
             boxed: RefCell::new(Vec::new()),
             metered: crate::evaluator::core::kernel_fuel_remaining().is_some(),
             fuel_out: Cell::new(false),
+            aborted: Cell::new(false),
             #[cfg(feature = "jit")]
             sealed: None,
         }
@@ -2339,12 +2396,26 @@ impl Jit {
         args: &[Value],
         alias: &[Option<usize>],
     ) -> JitEntry {
-        let alias_of =
-            |i: usize| -> Option<usize> { alias.get(i).copied().flatten().filter(|&j| j < i) };
         let Some(id) = self.id(name) else {
             return JitEntry::Declined(format!("unknown function `{name}`"));
         };
-        let f = &self.funcs[id];
+        self.call_entry_aliased_by_id(id, args, alias)
+    }
+
+    /// [`Self::call_entry_aliased`] for the function with registry id `id`,
+    /// which need not be bound to a name any more (see [`Self::detach`]).
+    pub fn call_entry_aliased_by_id(
+        &self,
+        id: usize,
+        args: &[Value],
+        alias: &[Option<usize>],
+    ) -> JitEntry {
+        let alias_of =
+            |i: usize| -> Option<usize> { alias.get(i).copied().flatten().filter(|&j| j < i) };
+        let Some(f) = self.funcs.get(id) else {
+            return JitEntry::Declined(format!("unknown function id {id}"));
+        };
+        let name = f.name.as_str();
         if !f.is_defined() {
             return JitEntry::Declined(f.undefined_message());
         }
@@ -2387,11 +2458,23 @@ impl Jit {
         if let Some(msg) = ctx.pending_error.borrow_mut().take() {
             return JitEntry::Entered(Err(msg));
         }
+        // #686: an array result that is one of the arguments' own buffers
+        // (an in-place kernel returning its output array) is that argument.
+        // Words are buffer addresses, so equality is identity; the type check
+        // guards against a scalar result that happens to equal an address.
+        let result_arg = matches!(ret, Ty::Array(_))
+            .then(|| (0..words.len()).find(|&i| words[i] == w && tys[i] == ret))
+            .flatten();
         let flags = JitFlags {
             overflow: ctx.overflow.get(),
             div_by_zero: ctx.div_by_zero.get(),
+            result_arg,
         };
-        let result = Value::from_word(w, &ret, &ctx);
+        let result = match result_arg.map(|i| &args[i]) {
+            // A zero-copy typed array argument IS the result: no decode.
+            Some(Value::TypedArray(ta)) => Value::TypedArray(ta.clone()),
+            _ => Value::from_word(w, &ret, &ctx),
+        };
         // Skip the write-back copy-out for a parameter the static may-mutate
         // analysis (`core_may_mutate_slot`, computed at define-time into
         // `f.may_mutate`) proves this function's body never writes through —
@@ -2455,7 +2538,7 @@ impl Jit {
             vals.push(lispval_to_value(a, ty)?);
         }
         let alias = crate::jit::array_alias_map(args, &ptys);
-        let (result, updated, _flags) =
+        let (result, updated, flags) =
             self.call_with_array_writeback_aliased(name, &vals, &alias)?;
         for (orig, upd) in args.iter().zip(updated) {
             if let (LispVal::Array(rc), Some(Value::Array(items))) = (orig, upd) {
@@ -2485,6 +2568,12 @@ impl Jit {
             // its own buffer (`Value::to_word`'s `TypedArray` arm) — the
             // callee's `store`/`aset` already mutated it in place, so
             // (unlike `LispVal::Array` above) there is nothing to copy back.
+        }
+        // #686: a returned argument is returned as itself (now written back).
+        if let Some(i) = flags.result_arg
+            && matches!(args[i], LispVal::Array(_) | LispVal::TypedArray(_))
+        {
+            return Ok(args[i].clone());
         }
         Ok(value_to_lispval(&result, &ret))
     }
@@ -3111,7 +3200,7 @@ fn inline_reaches(
     target: usize,
     visited: &mut HashSet<usize>,
 ) -> bool {
-    let mut ids = HashSet::new();
+    let mut ids = HashSet::default();
     inline_call_ids(core, &mut ids);
     for id in ids {
         if id == target {
@@ -3155,7 +3244,7 @@ fn parse_scheme_form(
         }
         _ => (Vec::new(), form.clone()),
     };
-    let mut vars: HashMap<String, u32> = HashMap::new();
+    let mut vars: HashMap<String, u32> = HashMap::default();
     for (i, n) in var_names.iter().enumerate() {
         if vars.insert(n.clone(), i as u32).is_some() {
             return Err(format!("declare-type!: duplicate type variable {n}"));

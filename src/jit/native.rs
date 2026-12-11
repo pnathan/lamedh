@@ -224,6 +224,7 @@ pub fn compile_native(
     cell_addrs: &[usize],
     param_counts: &[usize],
     leaf_callees: &[bool],
+    quiet_callees: &[bool],
     reclaim: bool,
 ) -> Result<NativeEdition, String> {
     // opt_level defaults to "none" — turn on Cranelift's egraph optimizer
@@ -236,7 +237,6 @@ pub fn compile_native(
         "jit_resolve_pending_tail",
         jit_resolve_pending_tail as *const u8,
     );
-    jb.symbol("jit_arena_mark", super::jit_arena_mark as *const u8);
     jb.symbol("jit_arena_reclaim", super::jit_arena_reclaim as *const u8);
     jb.symbol("jit_alloc", super::jit_alloc as *const u8);
     jb.symbol("jit_alloc_stride", super::jit_alloc_stride as *const u8);
@@ -288,13 +288,8 @@ pub fn compile_native(
         .declare_function("jit_set_pending_tail", Linkage::Import, &ptsig)
         .map_err(|e| format!("{e:?}"))?;
 
-    // Imported arena mark/reclaim (issue #212): (ctx) -> mark, (ctx, mark) -> ().
-    let mut marksig = module.make_signature();
-    marksig.params.push(AbiParam::new(ptr));
-    marksig.returns.push(AbiParam::new(types::I64));
-    let arena_mark_id = module
-        .declare_function("jit_arena_mark", Linkage::Import, &marksig)
-        .map_err(|e| format!("{e:?}"))?;
+    // Imported arena reclaim (issue #212): (ctx, mark) -> (). The mark itself
+    // is a plain load of `Ctx::arena_len`, not a call.
     let mut reclaimsig = module.make_signature();
     reclaimsig.params.push(AbiParam::new(ptr));
     reclaimsig.params.push(AbiParam::new(types::I64));
@@ -323,14 +318,15 @@ pub fn compile_native(
         .map_err(|e| format!("{e:?}"))?;
 
     // Imported out-of-bounds index reporter (issue #282): (ctx, idx, len,
-    // is_store) -> (). Called from the else-arm of a guarded FETCH/STORE to
-    // record the evaluator's index error on `Ctx`; the native code still
-    // yields its memory-safe substitute (fetch → 0, store → no-op).
+    // is_store) -> sentinel. Called from the cold arm of a guarded
+    // FETCH/STORE to record the evaluator's index error on `Ctx`; the native
+    // code then returns the sentinel at once (#709).
     let mut oobsig = module.make_signature();
     oobsig.params.push(AbiParam::new(ptr));
     oobsig.params.push(AbiParam::new(types::I64));
     oobsig.params.push(AbiParam::new(types::I64));
     oobsig.params.push(AbiParam::new(types::I64));
+    oobsig.returns.push(AbiParam::new(types::I64));
     let array_oob_id = module
         .declare_function("jit_array_oob", Linkage::Import, &oobsig)
         .map_err(|e| format!("{e:?}"))?;
@@ -500,9 +496,12 @@ pub fn compile_native(
         // dominates every back edge. Only emitted for an all-scalar function
         // that calls itself (`reclaim`); the back edge frees back to it.
         let arena_mark = if reclaim {
-            let mark_ref = module.declare_func_in_func(arena_mark_id, b.func);
-            let call = b.ins().call(mark_ref, &[ctx_ptr]);
-            Some(b.inst_results(call)[0])
+            Some(b.ins().load(
+                types::I64,
+                MemFlagsData::trusted(),
+                ctx_ptr,
+                Ctx::ARENA_LEN_OFFSET as i32,
+            ))
         } else {
             None
         };
@@ -534,6 +533,7 @@ pub fn compile_native(
             cell_addrs,
             param_counts,
             leaf_callees,
+            quiet_callees,
             self_id,
             header,
             arena_mark,
@@ -639,6 +639,9 @@ struct Emitter<'a, 'b, 'c> {
     /// Per-callee leaf verdict, parallel to `cell_addrs` (issue #438): see
     /// [`Emitter::is_leaf_call`].
     leaf_callees: &'c [bool],
+    /// Issue #709: callees that can never record a pending error, so a call
+    /// to them needs no abort check (see `TypedFn::quiet`).
+    quiet_callees: &'c [bool],
     /// This function's own registry id — a `Call(id, ..)` reached in tail
     /// position with `id == self_id` is a self tail call (issue #133 Tier 1).
     self_id: usize,
@@ -649,7 +652,8 @@ struct Emitter<'a, 'b, 'c> {
     header: cranelift_codegen::ir::Block,
     /// Issue #212: the arena length captured at function entry, present only
     /// when this all-scalar function calls itself. A self tail call frees
-    /// back to it via [`jit_arena_reclaim`](super::jit_arena_reclaim).
+    /// back to it via [`jit_arena_reclaim`](super::jit_arena_reclaim), but
+    /// only when [`Ctx::arena_len`] moved past it.
     arena_mark: Option<Value>,
     arena_reclaim_ref: cranelift_codegen::ir::FuncRef,
     /// Issue #436: `(array slot, index slot)` pairs whose every access is
@@ -910,18 +914,10 @@ impl Emitter<'_, '_, '_> {
                     let addr = self.elem_addr_sized(base, idx, 4);
                     return Emitted::Value(self.b.ins().uload32(MemFlagsData::trusted(), addr, 0));
                 }
-                let in_range = self.in_bounds(base, idx);
-                Emitted::Value(self.branch_to_slot(
-                    in_range,
-                    |s| {
-                        let addr = s.elem_addr_sized(base, idx, 4);
-                        s.b.ins().uload32(MemFlagsData::trusted(), addr, 0)
-                    },
-                    |s| {
-                        s.record_oob(base, idx, false);
-                        s.iconst(0)
-                    },
-                ))
+                Emitted::Value(self.checked_access(base, idx, false, |s| {
+                    let addr = s.elem_addr_sized(base, idx, 4);
+                    s.b.ins().uload32(MemFlagsData::trusted(), addr, 0)
+                }))
             }
             Core::ArraySetF32(a, i, v) => {
                 let proven = self.proven(a, i);
@@ -934,19 +930,11 @@ impl Emitter<'_, '_, '_> {
                     self.b.ins().istore32(MemFlagsData::trusted(), val, addr, 0);
                     return Emitted::Value(val);
                 }
-                let in_range = self.in_bounds(base, idx);
-                Emitted::Value(self.branch_to_slot(
-                    in_range,
-                    |s| {
-                        let addr = s.elem_addr_sized(base, idx, 4);
-                        s.b.ins().istore32(MemFlagsData::trusted(), val, addr, 0);
-                        val
-                    },
-                    |s| {
-                        s.record_oob(base, idx, true);
-                        val
-                    },
-                ))
+                Emitted::Value(self.checked_access(base, idx, true, |s| {
+                    let addr = s.elem_addr_sized(base, idx, 4);
+                    s.b.ins().istore32(MemFlagsData::trusted(), val, addr, 0);
+                    val
+                }))
             }
             Core::ArrayNew(n) => {
                 let n = self.emit_value(n);
@@ -969,20 +957,10 @@ impl Emitter<'_, '_, '_> {
                         0,
                     ));
                 }
-                let in_range = self.in_bounds(base, idx);
-                Emitted::Value(self.branch_to_slot(
-                    in_range,
-                    |s| {
-                        let addr = s.elem_addr(base, idx);
-                        s.b.ins().load(types::I64, MemFlagsData::trusted(), addr, 0)
-                    },
-                    |s| {
-                        // Out of bounds: record the evaluator's index error
-                        // (issue #282), then substitute 0 as before.
-                        s.record_oob(base, idx, false);
-                        s.iconst(0)
-                    },
-                ))
+                Emitted::Value(self.checked_access(base, idx, false, |s| {
+                    let addr = s.elem_addr(base, idx);
+                    s.b.ins().load(types::I64, MemFlagsData::trusted(), addr, 0)
+                }))
             }
             Core::ArraySet(a, i, v) => {
                 let proven = self.proven(a, i);
@@ -994,22 +972,11 @@ impl Emitter<'_, '_, '_> {
                     self.b.ins().store(MemFlagsData::trusted(), val, addr, 0);
                     return Emitted::Value(val);
                 }
-                let in_range = self.in_bounds(base, idx);
-                Emitted::Value(self.branch_to_slot(
-                    in_range,
-                    |s| {
-                        let addr = s.elem_addr(base, idx);
-                        s.b.ins().store(MemFlagsData::trusted(), val, addr, 0);
-                        val
-                    },
-                    |s| {
-                        // Out of bounds: record the evaluator's index error
-                        // (issue #282); the store is a no-op, return `val` as
-                        // before (the recorded error supersedes the result).
-                        s.record_oob(base, idx, true);
-                        val
-                    },
-                ))
+                Emitted::Value(self.checked_access(base, idx, true, |s| {
+                    let addr = s.elem_addr(base, idx);
+                    s.b.ins().store(MemFlagsData::trusted(), val, addr, 0);
+                    val
+                }))
             }
             Core::ArrayLen(a) => {
                 let base = self.emit_value(a);
@@ -1056,20 +1023,10 @@ impl Emitter<'_, '_, '_> {
                         0,
                     ));
                 }
-                let in_range = self.in_bounds(base, idx);
-                Emitted::Value(self.branch_to_slot(
-                    in_range,
-                    |s| {
-                        let addr = s.inline_field_addr(base, idx, *stride, *field);
-                        s.b.ins().load(types::I64, MemFlagsData::trusted(), addr, 0)
-                    },
-                    |s| {
-                        // Out of bounds: record the evaluator's index error
-                        // (issue #282), then substitute 0, matching `ArrayGet`.
-                        s.record_oob(base, idx, false);
-                        s.iconst(0)
-                    },
-                ))
+                Emitted::Value(self.checked_access(base, idx, false, |s| {
+                    let addr = s.inline_field_addr(base, idx, *stride, *field);
+                    s.b.ins().load(types::I64, MemFlagsData::trusted(), addr, 0)
+                }))
             }
             Core::InlineFieldSet(a, i, field, stride, v) => {
                 let proven = self.proven(a, i);
@@ -1081,21 +1038,11 @@ impl Emitter<'_, '_, '_> {
                     self.b.ins().store(MemFlagsData::trusted(), val, addr, 0);
                     return Emitted::Value(val);
                 }
-                let in_range = self.in_bounds(base, idx);
-                Emitted::Value(self.branch_to_slot(
-                    in_range,
-                    |s| {
-                        let addr = s.inline_field_addr(base, idx, *stride, *field);
-                        s.b.ins().store(MemFlagsData::trusted(), val, addr, 0);
-                        val
-                    },
-                    |s| {
-                        // Out of bounds: record the index error; the store is
-                        // a no-op, return `val` as before, matching `ArraySet`.
-                        s.record_oob(base, idx, true);
-                        val
-                    },
-                ))
+                Emitted::Value(self.checked_access(base, idx, true, |s| {
+                    let addr = s.inline_field_addr(base, idx, *stride, *field);
+                    s.b.ins().store(MemFlagsData::trusted(), val, addr, 0);
+                    val
+                }))
             }
             Core::ArraySetStride(a, i, stride, fields) => {
                 let proven = self.proven(a, i);
@@ -1109,23 +1056,13 @@ impl Emitter<'_, '_, '_> {
                     }
                     return Emitted::Value(self.iconst(0));
                 }
-                let in_range = self.in_bounds(base, idx);
-                Emitted::Value(self.branch_to_slot(
-                    in_range,
-                    |s| {
-                        for (k, v) in vals.iter().enumerate() {
-                            let addr = s.inline_field_addr(base, idx, *stride, k);
-                            s.b.ins().store(MemFlagsData::trusted(), *v, addr, 0);
-                        }
-                        s.iconst(0)
-                    },
-                    |s| {
-                        // Out of bounds: record the index error; every field
-                        // store is skipped, matching `ArraySet`'s no-op.
-                        s.record_oob(base, idx, true);
-                        s.iconst(0)
-                    },
-                ))
+                Emitted::Value(self.checked_access(base, idx, true, |s| {
+                    for (k, v) in vals.iter().enumerate() {
+                        let addr = s.inline_field_addr(base, idx, *stride, k);
+                        s.b.ins().store(MemFlagsData::trusted(), *v, addr, 0);
+                    }
+                    s.iconst(0)
+                }))
             }
             Core::StructNew(inits) => {
                 let vals: Vec<Value> = inits.iter().map(|c| self.emit_value(c)).collect();
@@ -1244,7 +1181,10 @@ impl Emitter<'_, '_, '_> {
                     self.boxed_op_ref,
                     &[self.ctx_ptr, opc, vals[0], vals[1], vals[2]],
                 );
-                Emitted::Value(self.b.inst_results(call)[0])
+                let r = self.b.inst_results(call)[0];
+                // A boxed array op can record an index or type error (#709).
+                self.abort_check_after_call(r);
+                Emitted::Value(r)
             }
         }
     }
@@ -1285,13 +1225,112 @@ impl Emitter<'_, '_, '_> {
                 ok = self.b.ins().band(ok, fits);
             }
             let pairs: Vec<(usize, usize)> = plan.arrays.iter().map(|&a| (a, plan.idx)).collect();
+            // Layer 1 vectorization: in the fast copy, an index-local
+            // elementwise body first runs in SIMD lanes while a whole vector
+            // fits below `n`; the scalar fast loop then finishes the tail
+            // from wherever the counter stopped.
+            let vplan = (plan.step == 1)
+                .then(|| bounds::plan_vector(body, plan.idx, &plan.arrays))
+                .flatten();
             self.versioned(ok, &pairs, |s, fast| {
+                if fast && let Some(vp) = &vplan {
+                    s.emit_vector_prelude(vp, plan.idx, n);
+                }
                 s.emit_while_loop(test, body, fast.then_some((plan.idx, plan.step)))
             });
         } else {
             self.emit_while_loop(test, body, None);
         }
         self.iconst(0)
+    }
+
+    /// The SIMD part of a vectorized loop ([`bounds::plan_vector`]): while
+    /// `i + L <= n`, evaluate every store's expression on lanes `i..i+L`
+    /// (`F64X2` or `F32X4`) and store it, then `i += L`. Only ever emitted in
+    /// the fast copy of a versioned loop, so every access is in bounds
+    /// (`0 <= i0`, `n <= len` for every array). `i + L` cannot overflow:
+    /// `i <= n <= len < 2^61`. Accesses are unaligned (`notrap`) because the
+    /// buffer header puts element 0 at 8 mod 16.
+    fn emit_vector_prelude(&mut self, vp: &bounds::VecPlan<'_>, idx: usize, n: Value) {
+        let (vty, lanes, esize) = match vp.kind {
+            NumKind::F32 => (types::F32X4, 4i64, 4i64),
+            _ => (types::F64X2, 2, 8),
+        };
+        let header = self.b.create_block();
+        let body_b = self.b.create_block();
+        let exit_b = self.b.create_block();
+        self.b.ins().jump(header, &[]);
+
+        self.b.switch_to_block(header);
+        let i = self.get_var(idx);
+        let end = self.b.ins().iadd_imm_s(i, lanes);
+        let more = self.b.ins().icmp(IntCC::SignedLessThanOrEqual, end, n);
+        self.b.ins().brif(more, body_b, &[], exit_b, &[]);
+
+        self.b.switch_to_block(body_b);
+        self.b.seal_block(body_b);
+        let unaligned = MemFlagsData::new().with_notrap();
+        // Byte offset of element `i` past the header, shared by every
+        // access this iteration: element `i` is at `base + 8 + off`.
+        let off = self
+            .b
+            .ins()
+            .ishl_imm_s(i, i64::from(esize.trailing_zeros()));
+        for &(out, e) in &vp.stores {
+            let v = self.emit_lanes(e, vp.kind, vty, off);
+            let base = self.get_var(out);
+            let addr = self.b.ins().iadd(base, off);
+            self.b.ins().store(unaligned, v, addr, 8);
+        }
+        let next = self.b.ins().iadd_imm_s(i, lanes);
+        self.set_var(idx, next);
+        self.b.ins().jump(header, &[]);
+        self.b.seal_block(header);
+
+        self.b.switch_to_block(exit_b);
+        self.b.seal_block(exit_b);
+    }
+
+    /// One [`bounds::plan_vector`] expression on lanes `i..i+L`. Leaves that
+    /// are not array reads are loop-invariant scalars, read through the same
+    /// word-to-float conversion the scalar code uses and splatted.
+    fn emit_lanes(
+        &mut self,
+        e: &Core,
+        kind: NumKind,
+        vty: cranelift_codegen::ir::Type,
+        off: Value,
+    ) -> Value {
+        match e {
+            Core::Bin(_, op, x, y) => {
+                let (xv, yv) = (
+                    self.emit_lanes(x, kind, vty, off),
+                    self.emit_lanes(y, kind, vty, off),
+                );
+                match op {
+                    BinOp::Add => self.b.ins().fadd(xv, yv),
+                    BinOp::Sub => self.b.ins().fsub(xv, yv),
+                    BinOp::Mul => self.b.ins().fmul(xv, yv),
+                    BinOp::Div => self.b.ins().fdiv(xv, yv),
+                    _ => unreachable!("plan_vector admits only + - * /"),
+                }
+            }
+            Core::ArrayGet(a, _) | Core::ArrayGetF32(a, _) => {
+                let base = self.emit_value(a);
+                let addr = self.b.ins().iadd(base, off);
+                self.b
+                    .ins()
+                    .load(vty, MemFlagsData::new().with_notrap(), addr, 8)
+            }
+            leaf => {
+                let w = self.emit_value(leaf);
+                let x = match kind {
+                    NumKind::F32 => self.as_f32(w),
+                    _ => self.as_f(w),
+                };
+                self.b.ins().splat(vty, x)
+            }
+        }
     }
 
     /// Branch on `ok` to a fast copy (emitted with `pairs` proven in bounds)
@@ -1526,9 +1565,26 @@ impl Emitter<'_, '_, '_> {
         if let Some(mark) = self.arena_mark {
             // All new argument words are scalars (the function is
             // all-scalar), so nothing rooted since entry stays reachable.
+            // Only an iteration that actually rooted a buffer pays the host
+            // call: the common case is one load, a compare, and a branch.
+            let len = self.b.ins().load(
+                types::I64,
+                MemFlagsData::trusted(),
+                self.ctx_ptr,
+                Ctx::ARENA_LEN_OFFSET as i32,
+            );
+            let grew = self.b.ins().icmp(IntCC::NotEqual, len, mark);
+            let reclaim_b = self.b.create_block();
+            let cont_b = self.b.create_block();
+            self.b.ins().brif(grew, reclaim_b, &[], cont_b, &[]);
+            self.b.switch_to_block(reclaim_b);
+            self.b.seal_block(reclaim_b);
             self.b
                 .ins()
                 .call(self.arena_reclaim_ref, &[self.ctx_ptr, mark]);
+            self.b.ins().jump(cont_b, &[]);
+            self.b.switch_to_block(cont_b);
+            self.b.seal_block(cont_b);
         }
         for (i, v) in vals.iter().enumerate() {
             self.set_var(i, *v);
@@ -1751,15 +1807,70 @@ impl Emitter<'_, '_, '_> {
     /// out-of-bounds arm of a guarded `FETCH`/`STORE` by calling the
     /// [`super::jit_array_oob`] host trampoline with `idx` and the buffer's
     /// length. The caller still emits the memory-safe substitute value.
-    fn record_oob(&mut self, base: Value, idx: Value, is_store: bool) {
+    fn record_oob(&mut self, base: Value, idx: Value, is_store: bool) -> Value {
         let len = self
             .b
             .ins()
             .load(types::I64, MemFlagsData::trusted(), base, 0);
         let is_store = self.iconst(is_store as i64);
-        self.b
+        let call = self
+            .b
             .ins()
             .call(self.array_oob_ref, &[self.ctx_ptr, idx, len, is_store]);
+        self.b.inst_results(call)[0]
+    }
+
+    /// A bounds-checked `FETCH`/`STORE` (#709): `access` runs in the in-range
+    /// block; the out-of-range block records the evaluator's index error and
+    /// returns from this function at once with the abort sentinel, so the
+    /// function stops at the faulting access exactly as the interpreter does
+    /// (it used to substitute 0, skip the store, and keep running: a loop
+    /// whose test read past the end never terminated). The cold block has no
+    /// merge, so the in-range path is a single compare and branch.
+    fn checked_access(
+        &mut self,
+        base: Value,
+        idx: Value,
+        is_store: bool,
+        access: impl FnOnce(&mut Self) -> Value,
+    ) -> Value {
+        let in_range = self.in_bounds(base, idx);
+        let ok_b = self.b.create_block();
+        let oob_b = self.b.create_block();
+        self.b.set_cold_block(oob_b);
+        self.b.ins().brif(in_range, ok_b, &[], oob_b, &[]);
+
+        self.b.switch_to_block(oob_b);
+        self.b.seal_block(oob_b);
+        let sentinel = self.record_oob(base, idx, is_store);
+        self.b.ins().return_(&[sentinel]);
+
+        self.b.switch_to_block(ok_b);
+        self.b.seal_block(ok_b);
+        access(self)
+    }
+
+    /// After a call into typed code (#709): if the callee failed (the
+    /// `aborted` flag on `Ctx` is set), return its sentinel result from this
+    /// function at once, so the failure stops every caller up the native
+    /// stack the way an error unwinds the interpreter. One byte load and a
+    /// never-taken branch per call.
+    fn abort_check_after_call(&mut self, result: Value) {
+        let flag = self.b.ins().load(
+            types::I8,
+            MemFlagsData::trusted(),
+            self.ctx_ptr,
+            Ctx::ABORTED_OFFSET as i32,
+        );
+        let cont_b = self.b.create_block();
+        let abort_b = self.b.create_block();
+        self.b.set_cold_block(abort_b);
+        self.b.ins().brif(flag, abort_b, &[], cont_b, &[]);
+        self.b.switch_to_block(abort_b);
+        self.b.seal_block(abort_b);
+        self.b.ins().return_(&[result]);
+        self.b.switch_to_block(cont_b);
+        self.b.seal_block(cont_b);
     }
 
     /// Predicate `0 <= idx < len(base)` for bounds-checked access.
@@ -2555,7 +2666,11 @@ impl Emitter<'_, '_, '_> {
         let buf_addr = self.b.ins().stack_addr(self.ptr, buf, 0);
 
         if self.is_leaf_call(id, argc) {
-            return self.emit_call_unguarded(id, argc, buf_addr);
+            let r = self.emit_call_unguarded(id, argc, buf_addr);
+            if !self.quiet_callees.get(id).copied().unwrap_or(false) {
+                self.abort_check_after_call(r);
+            }
+            return r;
         }
 
         let ok = {
@@ -2592,19 +2707,31 @@ impl Emitter<'_, '_, '_> {
         // returned only a placeholder and parked the real call in the ctx
         // pending cell; resolve it HERE so it can never leak upward and
         // replace this function's own result at the top-level invoke loop.
-        let resolved = {
-            let rc = self
-                .b
-                .ins()
-                .call(self.resolve_pending_ref, &[self.ctx_ptr, call_result]);
-            self.b.inst_results(rc)[0]
-        };
+        // The common case (nothing parked) is one load and a branch; only a
+        // parked call pays the host round-trip (`Ctx::pending_flag`).
+        let flag_off = std::mem::offset_of!(Ctx, pending_flag) as i32;
+        let flag = self
+            .b
+            .ins()
+            .load(types::I64, MemFlagsData::trusted(), self.ctx_ptr, flag_off);
+        let resolved = self.branch_to_slot(
+            flag,
+            |s| {
+                let rc =
+                    s.b.ins()
+                        .call(s.resolve_pending_ref, &[s.ctx_ptr, call_result]);
+                s.b.inst_results(rc)[0]
+            },
+            |_| call_result,
+        );
         self.b.ins().stack_store(self.ptr, resolved, outer_res, 0);
         self.b.ins().jump(outer_merge_b, &[]);
 
         self.b.switch_to_block(outer_merge_b);
         self.b.seal_block(outer_merge_b);
-        self.b.ins().stack_load(self.ptr, types::I64, outer_res, 0)
+        let r = self.b.ins().stack_load(self.ptr, types::I64, outer_res, 0);
+        self.abort_check_after_call(r);
+        r
     }
 
     /// Is a call to `id` with `argc` arguments a call to a *leaf* (issue

@@ -87,7 +87,7 @@ impl Cx<'_> {
     /// checker and codegen mode, so a boxed operand is refused uniformly —
     /// and, for comparison, so no `Core::Cmp` node is ever built over it.
     fn reject_boxed_arith_cmp(&self, t: &Ty) -> Result<(), String> {
-        if matches!(self.walk(t), Ty::Boxed) {
+        if self.walk_with(t, |w| matches!(w, Ty::Boxed)) {
             return Err(BOXED_ARITH_CMP_MSG.to_string());
         }
         Ok(())
@@ -106,7 +106,7 @@ impl Cx<'_> {
     /// Is `t` already known to be a float — `float64` or `float32` — under
     /// the substitution?
     fn is_float(&self, t: &Ty) -> bool {
-        matches!(self.walk(t), Ty::Float64 | Ty::Float32)
+        self.walk_with(t, |w| matches!(w, Ty::Float64 | Ty::Float32))
     }
 
     /// Integer literal `n` as a constant of float type `ft` (issue #530 /
@@ -164,6 +164,11 @@ impl Cx<'_> {
     pub(super) fn walk(&self, t: &Ty) -> Ty {
         self.infer.borrow().walk(t)
     }
+    /// Test the representative of `t` against `f` without cloning it.
+    pub(super) fn walk_with<R>(&self, t: &Ty, f: impl FnOnce(&Ty) -> R) -> R {
+        let inf = self.infer.borrow();
+        f(inf.walk_ref(t))
+    }
     /// Resolve a type to a concrete type, erroring if it is still ambiguous.
     pub(super) fn resolve(&self, t: &Ty) -> Result<Ty, String> {
         self.infer.borrow().resolve(t)
@@ -213,6 +218,11 @@ impl Cx<'_> {
                     _ => return Err("typed core: call head must be a symbol".to_string()),
                 };
                 let args = &items[1..];
+                // Small numeric predicates/successors lower to their Core
+                // equivalent before dispatch (#427), in both modes.
+                if let Some(d) = lower_small_numeric(&head, args) {
+                    return self.elab(&d, scope, max);
+                }
                 match head.as_str() {
                     // `quotient` is the evaluator's classic name for `/` (the
                     // same builtin); `remainder`/`rem` are its truncated
@@ -1069,8 +1079,8 @@ impl Cx<'_> {
         let Some(&ctor_id) = self.by_name.get(&format!("MAKE-{}", elem_def.name)) else {
             return (init_core, body_core);
         };
-        let mut getters = HashMap::new();
-        let mut setters = HashMap::new();
+        let mut getters = HashMap::default();
+        let mut setters = HashMap::default();
         for (i, (fname, _)) in elem_def.fields.iter().enumerate() {
             if let Some(&id) = self.by_name.get(&format!("{}-{fname}", elem_def.name)) {
                 getters.insert(id, i);
@@ -3278,6 +3288,20 @@ impl Cx<'_> {
                         return self.elab_let(&items[1..], true, scope, max);
                     }
                     "PROGN" => return self.elab_body_mode(&items[1..], true, scope, max),
+                    // A discarded `if` need not join its branch types (#427):
+                    // each arm becomes `(progn arm... false)`, so both are
+                    // `bool` whatever the arms computed. Tail-position `if`
+                    // still goes through `elab_if`'s join.
+                    "IF" if items.len() == 4 => {
+                        let arm = |a: &LispVal| branch_body(std::slice::from_ref(a), true);
+                        let d = LispVal::list(vec![
+                            items[0].clone(),
+                            items[1].clone(),
+                            arm(&items[2]),
+                            arm(&items[3]),
+                        ]);
+                        return self.elab(&d, scope, max);
+                    }
                     _ => {}
                 }
             }
@@ -3380,6 +3404,49 @@ fn branch_body(body: &[LispVal], stmt: bool) -> LispVal {
         v.push(synth_symbol("FALSE"));
     }
     LispVal::list(v)
+}
+
+/// Lowering of the stdlib's small numeric predicates and successors to forms
+/// the elaborator already types (#427): `zerop`, `plusp`, `minusp`, `onep`,
+/// `evenp`, `oddp`, `1+`/`add1`, `1-`/`sub1`. Exactly one argument only (any
+/// other arity keeps the ordinary unknown-call rejection). `zerop`/`evenp`/
+/// `oddp` are integer-only in the evaluator, so their operand is pinned to
+/// int64 and a float operand stays out of the typed tier.
+/// Same stability assumption as `+`, `=` and `abs`: the names are treated as
+/// the builtins (see #673 for redefinition). Mirrored by `hm-lower-small-numeric`.
+fn lower_small_numeric(head: &str, args: &[LispVal]) -> Option<LispVal> {
+    let [x] = args else { return None };
+    let sym = |n: &str| synth_symbol(n);
+    let int = |n: i64| LispVal::Number(n);
+    let call = |h: &str, a: Vec<LispVal>| {
+        let mut v = vec![sym(h)];
+        v.extend(a);
+        LispVal::list(v)
+    };
+    // `zerop`/`evenp`/`oddp` error on a float in the evaluator, so the operand
+    // is pinned to int64: `(let-typed (($P int64 x)) ...)`.
+    let pin = |body: &dyn Fn(LispVal) -> LispVal| {
+        let v = sym("$LOWER-ARG");
+        let binding = LispVal::list(vec![v.clone(), sym("INT64"), x.clone()]);
+        call("LET-TYPED", vec![LispVal::list(vec![binding]), body(v)])
+    };
+    let x = x.clone();
+    Some(match head {
+        "ZEROP" => pin(&|v| call("=", vec![v, int(0)])),
+        "PLUSP" => call(">", vec![x, int(0)]),
+        "MINUSP" => call("<", vec![x, int(0)]),
+        "ONEP" => call("=", vec![x, int(1)]),
+        "1+" | "ADD1" => call("+", vec![x, int(1)]),
+        "1-" | "SUB1" => call("-", vec![x, int(1)]),
+        "EVENP" => pin(&|v| call("=", vec![call("REMAINDER", vec![v, int(2)]), int(0)])),
+        "ODDP" => pin(&|v| {
+            call(
+                "NOT",
+                vec![call("=", vec![call("REMAINDER", vec![v, int(2)]), int(0)])],
+            )
+        }),
+        _ => return None,
+    })
 }
 
 /// Codegen desugaring of `cond`/`when`/`unless`/`case` to nested `if` (#404),
