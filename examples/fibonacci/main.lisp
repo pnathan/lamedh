@@ -3,6 +3,8 @@
 ;;; step-count (0.3) making the complexity difference visible.
 ;;; Run: cargo run -- examples/fibonacci/main.lisp
 
+(require 'instrument)
+
 (defun fib-naive (n)
   (if (< n 2) n (+ (fib-naive (- n 1)) (fib-naive (- n 2)))))
 

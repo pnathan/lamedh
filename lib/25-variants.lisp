@@ -22,6 +22,11 @@
 
 ;;; ---- defvariant --------------------------------------------------------
 
+;; Load-time dependency: the definitions below call CONDENSE-PUT
+;; (lib/20-condensation.lisp) while this file loads, so it must be
+;; required before them, not only via 'modules at the end.
+(require 'condensation)
+
 (defun $variant-ctor-forms (ctor field-specs variant params)
   "Definitions for one constructor: branded record, bare-name constructor,
 getters, and predicate -- every scheme declared in lockstep. PARAMS non-nil

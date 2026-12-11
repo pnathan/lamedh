@@ -4,6 +4,9 @@
 ;;; fanning work to a share-nothing child under both limits.
 ;;; Run: cargo run -- examples/sandbox-fuel/main.lisp
 
+(require 'instrument)
+(require 'guard)
+
 (defun spin (n)
   "Busy loop -- the stand-in for untrusted code."
   (if (= n 0) 'done (spin (- n 1))))
