@@ -1091,18 +1091,28 @@ pub(super) fn exec_step(
                 if let LispVal::Cons { car, .. } = original
                     && let LispVal::Symbol(name) = car.as_ref()
                 {
-                    crate::evaluator::core::bt_note_tail(name.borrow().id);
+                    let id = name.borrow().id;
+                    // Native twin of a stdlib list leaf (#724): only while
+                    // the callee is still the registered stdlib closure.
+                    if let Some(op) = env.intrinsic_for(id, lambda, eval_args.len())
+                        && let Some(r) = super::intrinsics::call_intrinsic(op, &eval_args, env)
+                    {
+                        return Ok(TcoStep::Done(r));
+                    }
+                    crate::evaluator::core::bt_note_tail(id);
                 }
                 match lambda.rest_param_id {
                     None if lambda.params.len() == eval_args.len() => {
                         // Slot frame (issue #200 M3): parameter values land
                         // directly in slots, ready for LocalGet.
-                        let new_env = Environment::new_child_with_slots(
-                            &lambda.env,
+                        // The trampoline builds the frame, or reuses the
+                        // one it owns when nothing else holds it (#727).
+                        return Ok(TcoStep::ExecSlots(
+                            compiled_body.clone(),
+                            lambda.env.clone(),
                             lambda.param_routing.clone(),
                             eval_args,
-                        );
-                        return Ok(TcoStep::ExecTail(compiled_body.clone(), new_env));
+                        ));
                     }
                     Some(rest_param_id) if eval_args.len() >= lambda.params.len() => {
                         // Fixed params in slots; the &REST list binds through

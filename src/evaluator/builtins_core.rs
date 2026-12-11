@@ -1161,6 +1161,24 @@ pub(super) fn apply_sort(
         })?,
         other => other.clone(),
     };
+    // Fast path (#726): the builtin `<`/`>` over integers is a total order the
+    // comparator would compute anyway, so sort natively instead of paying a
+    // full `apply` per comparison. Stable, like the general path, and an
+    // equal pair keeps its order there too (neither `a<b` nor `b<a`).
+    if let LispVal::Builtin(op @ (BuiltinFunc::Lessp | BuiltinFunc::Greaterp)) = &cmp
+        && items.iter().all(|v| matches!(v, LispVal::Number(_)))
+    {
+        let key = |v: &LispVal| match v {
+            LispVal::Number(n) => *n,
+            _ => unreachable!("checked above: every item is a Number"),
+        };
+        if matches!(op, BuiltinFunc::Lessp) {
+            items.sort_by_key(key);
+        } else {
+            items.sort_by_key(|v| std::cmp::Reverse(key(v)));
+        }
+        return Ok(vec_to_list(items));
+    }
     // sort_by needs a total order via Ordering; we derive it from the strict
     // less-than predicate. We surface comparator errors after sorting since
     // sort_by's closure cannot return Result.
@@ -1556,6 +1574,7 @@ pub(super) fn apply_hashtable_op(
                 let key = args[1].clone();
                 let val = args[2].clone();
                 h.borrow_mut().insert(key, val);
+                crate::environment::note_global_write();
                 Ok(LispVal::Symbol(env.intern_symbol("T")))
             } else {
                 Err(LispError::Generic(format!(
@@ -1606,6 +1625,7 @@ pub(super) fn apply_hashtable_op(
                 }
             };
             h.borrow_mut().remove(key);
+            crate::environment::note_global_write();
             Ok(LispVal::Symbol(env.intern_symbol("T")))
         }
         BuiltinFunc::CurrentEnvironment => {

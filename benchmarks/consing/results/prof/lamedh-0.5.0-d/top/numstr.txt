@@ -1,0 +1,42 @@
+numstr: 1,123,474,413 Ir total, 56,174 Ir/op, 56.01 malloc/op, 56.01 free/op
+self Ir      %    function
+ 139,289,725  12.4  <lamedh::environment::Environment>::resolve
+ 128,414,105  11.4  lamedh::evaluator::compile::exec_step'2
+  89,086,292   7.9  lamedh::evaluator::functions::run_trampoline'2
+  74,034,992   6.6  core::ptr::drop_glue::<lamedh::LispVal>
+  72,705,654   6.5  <lamedh::LispVal as core::clone::Clone>::clone
+  63,287,178   5.6  lamedh::evaluator::compile::exec'2
+  60,487,957   5.4  _int_free
+  49,390,583   4.4  malloc
+  43,685,226   3.9  free
+  23,120,829   2.1  lamedh::evaluator::special_forms::eval_step'2
+  23,041,710   2.1  <std::thread::local::LocalKey<core::cell::Cell<u64>>>::with::<lamedh::evaluator::core::bt_exit::{closure#0}, ()>
+  17,960,367   1.6  <hashbrown::map::HashMap<u32, lamedh::LispVal, core::hash::BuildHasherDefault<lamedh::environment::FxHasher>>>::insert
+  16,540,132   1.5  lamedh::evaluator::apply::apply'2
+  16,400,500   1.5  lamedh::evaluator::core::eval_operands
+  16,240,766   1.4  lamedh::evaluator::special_forms::eval_application
+  14,341,481   1.3  <smallvec::SmallVec<[lamedh::LispVal; 4]> as core::ops::drop::Drop>::drop
+  13,560,271   1.2  lamedh::evaluator::core::list_to_vec_ctx
+  12,400,274   1.1  lamedh::evaluator::special_forms::eval_step
+  11,481,037   1.0  lamedh::evaluator::functions::exec_entry'2
+  11,381,299   1.0  <alloc::rc::Rc<lamedh::environment::Environment>>::drop_slow
+  10,561,320   0.9  <alloc::string::String as core::clone::Clone>::clone
+  10,520,481   0.9  <lamedh::LispVal as core::cmp::PartialEq>::eq
+  10,082,070   0.9  __rustc::__rdl_alloc
+   9,900,393   0.9  lamedh::evaluator::functions::eval'2
+   9,700,171   0.9  <hashbrown::raw::RawTable<(u32, lamedh::LispVal)>>::reserve_rehash::<hashbrown::map::make_hasher<u32, lamedh::LispVal, core::hash::BuildHasherDefault<lamedh::en
+   8,760,219   0.8  <hashbrown::raw::RawTableInner>::fallible_with_capacity::<alloc::alloc::Global>
+   8,341,417   0.7  <alloc::vec::Vec<lamedh::LispVal> as alloc::vec::spec_from_iter::SpecFromIter<lamedh::LispVal, smallvec::IntoIter<[lamedh::LispVal; 4]>>>::from_iter
+   8,281,154   0.7  <smallvec::SmallVec<[lamedh::LispVal; 4]>>::with_capacity
+   7,520,705   0.7  <lamedh::environment::Environment>::new_child_with_slots
+   7,140,061   0.6  <alloc::rc::Rc<lamedh::environment::Environment>>::drop_slow'2
+   7,000,846   0.6  <std::thread::local::LocalKey<core::cell::Cell<u64>>>::with::<lamedh::evaluator::core::bt_note_tail::{closure#0}, ()>
+   6,700,765   0.6  <lamedh::evaluator::core::EVAL_DEPTH::{K#0}::{closure#1} as core::ops::function::FnOnce<(core::option::Option<&mut core::option::Option<core::cell::Cell<usize>>
+   6,401,120   0.6  <alloc::raw_vec::RawVecInner>::finish_grow
+   6,260,124   0.6  <lamedh::environment::Environment>::set_id
+   6,215,938   0.6  __memcpy_avx_unaligned_erms
+   4,993,963   0.4  <core::hash::sip::Hasher<core::hash::sip::Sip13Rounds> as core::hash::Hasher>::write
+   4,900,875   0.4  <lamedh::environment::Environment>::symbol_id_is_dynamic
+   4,400,000   0.4  core::ptr::drop_glue::<alloc::vec::Vec<lamedh::LispVal>>
+   4,300,340   0.4  <lamedh::evaluator::core::BT_CTL::{K#0}::{closure#1} as core::ops::function::FnOnce<(core::option::Option<&mut core::option::Option<core::cell::Cell<u64>>>,)>>:
+   4,240,000   0.4  lamedh::evaluator::special_forms::eval_application'2
