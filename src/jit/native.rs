@@ -237,7 +237,6 @@ pub fn compile_native(
         "jit_resolve_pending_tail",
         jit_resolve_pending_tail as *const u8,
     );
-    jb.symbol("jit_arena_mark", super::jit_arena_mark as *const u8);
     jb.symbol("jit_arena_reclaim", super::jit_arena_reclaim as *const u8);
     jb.symbol("jit_alloc", super::jit_alloc as *const u8);
     jb.symbol("jit_alloc_stride", super::jit_alloc_stride as *const u8);
@@ -289,13 +288,8 @@ pub fn compile_native(
         .declare_function("jit_set_pending_tail", Linkage::Import, &ptsig)
         .map_err(|e| format!("{e:?}"))?;
 
-    // Imported arena mark/reclaim (issue #212): (ctx) -> mark, (ctx, mark) -> ().
-    let mut marksig = module.make_signature();
-    marksig.params.push(AbiParam::new(ptr));
-    marksig.returns.push(AbiParam::new(types::I64));
-    let arena_mark_id = module
-        .declare_function("jit_arena_mark", Linkage::Import, &marksig)
-        .map_err(|e| format!("{e:?}"))?;
+    // Imported arena reclaim (issue #212): (ctx, mark) -> (). The mark itself
+    // is a plain load of `Ctx::arena_len`, not a call.
     let mut reclaimsig = module.make_signature();
     reclaimsig.params.push(AbiParam::new(ptr));
     reclaimsig.params.push(AbiParam::new(types::I64));
@@ -502,9 +496,12 @@ pub fn compile_native(
         // dominates every back edge. Only emitted for an all-scalar function
         // that calls itself (`reclaim`); the back edge frees back to it.
         let arena_mark = if reclaim {
-            let mark_ref = module.declare_func_in_func(arena_mark_id, b.func);
-            let call = b.ins().call(mark_ref, &[ctx_ptr]);
-            Some(b.inst_results(call)[0])
+            Some(b.ins().load(
+                types::I64,
+                MemFlagsData::trusted(),
+                ctx_ptr,
+                Ctx::ARENA_LEN_OFFSET as i32,
+            ))
         } else {
             None
         };
@@ -655,7 +652,8 @@ struct Emitter<'a, 'b, 'c> {
     header: cranelift_codegen::ir::Block,
     /// Issue #212: the arena length captured at function entry, present only
     /// when this all-scalar function calls itself. A self tail call frees
-    /// back to it via [`jit_arena_reclaim`](super::jit_arena_reclaim).
+    /// back to it via [`jit_arena_reclaim`](super::jit_arena_reclaim), but
+    /// only when [`Ctx::arena_len`] moved past it.
     arena_mark: Option<Value>,
     arena_reclaim_ref: cranelift_codegen::ir::FuncRef,
     /// Issue #436: `(array slot, index slot)` pairs whose every access is
@@ -1567,9 +1565,26 @@ impl Emitter<'_, '_, '_> {
         if let Some(mark) = self.arena_mark {
             // All new argument words are scalars (the function is
             // all-scalar), so nothing rooted since entry stays reachable.
+            // Only an iteration that actually rooted a buffer pays the host
+            // call: the common case is one load, a compare, and a branch.
+            let len = self.b.ins().load(
+                types::I64,
+                MemFlagsData::trusted(),
+                self.ctx_ptr,
+                Ctx::ARENA_LEN_OFFSET as i32,
+            );
+            let grew = self.b.ins().icmp(IntCC::NotEqual, len, mark);
+            let reclaim_b = self.b.create_block();
+            let cont_b = self.b.create_block();
+            self.b.ins().brif(grew, reclaim_b, &[], cont_b, &[]);
+            self.b.switch_to_block(reclaim_b);
+            self.b.seal_block(reclaim_b);
             self.b
                 .ins()
                 .call(self.arena_reclaim_ref, &[self.ctx_ptr, mark]);
+            self.b.ins().jump(cont_b, &[]);
+            self.b.switch_to_block(cont_b);
+            self.b.seal_block(cont_b);
         }
         for (i, v) in vals.iter().enumerate() {
             self.set_var(i, *v);
