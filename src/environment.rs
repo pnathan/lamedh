@@ -2741,33 +2741,15 @@ impl Environment {
         self.shared.jit.borrow().declared_scheme_name(name)
     }
 
-    /// (params, body forms) of `name` when it is bound to a plain fixed-arity
-    /// lambda — the checker's lambda source for on-demand call-site checking
-    /// (#308). Variadic lambdas and non-lambdas yield `None`.
-    fn checker_lambda_source(&self, name: &str) -> Option<(Vec<String>, Vec<LispVal>)> {
-        let LispVal::Lambda(ref lam) = self.get(name)? else {
-            return None;
-        };
-        if lam.rest_param.is_some() {
-            return None;
+    /// The lambda `name` is bound to, if any — the checker's lambda source
+    /// for on-demand call-site checking (#308). The checker takes its
+    /// (params, body) with `jit::elaboration::lambda_parts`, and uses the
+    /// lambda's identity to validate cached derivations (#702).
+    fn checker_lambda_source(&self, name: &str) -> Option<Shared<crate::Lambda>> {
+        match self.get(name)? {
+            LispVal::Lambda(ref lam) => Some(lam.clone()),
+            _ => None,
         }
-        let body_forms: Vec<LispVal> = match lam.body.as_ref() {
-            LispVal::Cons { car, cdr } if matches!(car.as_ref(), LispVal::Symbol(s) if s.borrow().name == "PROGN") =>
-            {
-                let mut out = Vec::new();
-                let mut cur = cdr.as_ref();
-                while let LispVal::Cons { car, cdr } = cur {
-                    out.push(car.as_ref().clone());
-                    cur = cdr.as_ref();
-                }
-                out
-            }
-            other => vec![other.clone()],
-        };
-        if body_forms.is_empty() {
-            return None;
-        }
-        Some((lam.params.clone(), body_forms))
     }
 
     /// One-pass analyze: check, then compile if compileable (#162 stage 4).
