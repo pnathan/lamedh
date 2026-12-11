@@ -54,7 +54,7 @@ use crate::{LispVal, Shared, SharedCell, StructObj, TypedArrayObj};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-#[cfg(feature = "jit")]
+#[cfg(any(feature = "jit", feature = "wasm-tier"))]
 mod bounds;
 #[cfg(feature = "jit")]
 mod native;
@@ -75,6 +75,8 @@ mod parse;
 mod registry;
 mod runtime;
 mod types;
+#[cfg(feature = "wasm-tier")]
+mod wasm_emit;
 
 use infer::Infer;
 

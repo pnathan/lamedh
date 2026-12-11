@@ -97,6 +97,10 @@ pub struct TypedFn {
     /// loop only when it declines (see `closed.rs`).
     pub(super) closed: RefCell<Option<std::sync::Arc<super::closed::ClosedSpec>>>,
     pub(super) generation: Cell<u64>,
+    /// Prototype wasm-tier edition (#672): an index into the interpreter's
+    /// own function table, or `0` for none (index 0 is Rust's null entry).
+    #[cfg(feature = "wasm-tier")]
+    pub(super) wasm: Cell<usize>,
 }
 
 impl std::fmt::Debug for TypedFn {
@@ -143,6 +147,8 @@ impl TypedFn {
             native_facts: RefCell::new(None),
             closed: RefCell::new(None),
             generation: Cell::new(0),
+            #[cfg(feature = "wasm-tier")]
+            wasm: Cell::new(0),
         }
     }
 
@@ -306,6 +312,9 @@ impl TypedFn {
     }
 
     pub(super) fn compile_now(&self, funcs: &[Rc<TypedFn>]) {
+        // Any recompile retires a wasm-tier edition built from the old body.
+        #[cfg(feature = "wasm-tier")]
+        self.wasm.set(0);
         let core_owned = match self.core.borrow().as_ref() {
             Some(core) => core.clone(),
             None => return,
@@ -444,6 +453,8 @@ impl TypedFn {
 
     pub(super) fn deoptimize(&self) {
         *self.compiled.borrow_mut() = None;
+        #[cfg(feature = "wasm-tier")]
+        self.wasm.set(0);
         *self.closed.borrow_mut() = None;
         self.leaf.set(false);
         self.quiet.set(false);
@@ -560,6 +571,19 @@ impl TypedFn {
                     // pin keeps that edition mapped until `_unpin` drops.
                     return unsafe { (*ed).call(args, ctx_ptr) };
                 }
+            }
+        }
+        // Prototype wasm-tier edition (#672): same ABI as the native one.
+        #[cfg(feature = "wasm-tier")]
+        {
+            let w = self.wasm.get();
+            if w != 0 && !ctx.metered && args.len() == self.params.borrow().len() {
+                // SAFETY: `wasm_tier_install`'s contract: `w` is a table
+                // index holding a function of exactly this type, emitted
+                // by `wasm_emit::emit_module` from this function's body.
+                let f: extern "C" fn(*const u64, *const Ctx<'_>) -> u64 =
+                    unsafe { std::mem::transmute::<usize, _>(w) };
+                return f(args.as_ptr(), ctx);
             }
         }
         // Interpreter/closure fallthrough. Guard against exactly the same
@@ -741,6 +765,10 @@ impl Jit {
                     native_facts: RefCell::new(None),
                     closed: RefCell::new(f.closed.borrow().clone()),
                     generation: Cell::new(f.generation.get()),
+                    // A table index belongs to one instance's table; a fork
+                    // starts on the closure tier.
+                    #[cfg(feature = "wasm-tier")]
+                    wasm: Cell::new(0),
                 })
             })
             .collect();
@@ -1396,6 +1424,41 @@ impl Jit {
         } else {
             None
         }
+    }
+
+    /// Lower typed function `name` to a standalone WebAssembly module (the
+    /// #672 prototype tier). `Err` names the first unsupported construct.
+    #[cfg(feature = "wasm-tier")]
+    pub fn wasm_tier_emit(&self, name: &str) -> Result<Vec<u8>, String> {
+        let id = self
+            .id(name)
+            .ok_or_else(|| format!("wasm tier: no typed function named `{name}`"))?;
+        let f = &self.funcs[id];
+        let core = f
+            .core
+            .borrow()
+            .clone()
+            .ok_or_else(|| format!("wasm tier: `{name}` is not defined"))?;
+        let (core, n_slots, _) = f.inlined_body(&core, &self.funcs);
+        let params: Vec<Ty> = f.params.borrow().iter().map(|(_, t)| t.clone()).collect();
+        super::wasm_emit::emit_module(&core, &params, n_slots)
+    }
+
+    /// Install a wasm-tier edition for `name`: `table_index` is where the
+    /// host placed the `f` export of the module [`Jit::wasm_tier_emit`]
+    /// returned. The next redefinition or recompile retires it.
+    ///
+    /// # Safety
+    /// Only on `wasm32`, and `table_index` must hold the exported function of
+    /// a module emitted for this function's current body, instantiated
+    /// against this instance's own memory and table.
+    #[cfg(feature = "wasm-tier")]
+    pub unsafe fn wasm_tier_install(&self, name: &str, table_index: usize) -> Result<(), String> {
+        let id = self
+            .id(name)
+            .ok_or_else(|| format!("wasm tier: no typed function named `{name}`"))?;
+        self.funcs[id].wasm.set(table_index);
+        Ok(())
     }
 
     /// Extract a raw native entry point for a NATIVE leaf `defun*` kernel

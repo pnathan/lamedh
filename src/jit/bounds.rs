@@ -129,6 +129,12 @@ fn children(core: &Core) -> Vec<&Core> {
     }
 }
 
+/// [`children`] for other backends (the wasm tier, #672).
+#[cfg(feature = "wasm-tier")]
+pub(super) fn children_of(core: &Core) -> Vec<&Core> {
+    children(core)
+}
+
 /// Whether anything in `core` (re)defines local `slot`: an `Assign`, a `Let`
 /// binding it, or a `For` using it as its counter.
 pub(super) fn writes_slot(core: &Core, slot: usize) -> bool {
@@ -299,6 +305,7 @@ pub(super) fn plan_while(test: &Core, body: &Core) -> Option<WhilePlan> {
     })
 }
 
+#[cfg(feature = "jit")]
 /// Whether `core` only computes: it reads locals and arrays but stores to
 /// no array or struct, calls nothing, allocates nothing and runs no nested
 /// loop. An allowlist, so a new [`Core`] variant is impure until listed.
@@ -328,6 +335,7 @@ fn computes_only(core: &Core) -> bool {
     here && children(core).into_iter().all(computes_only)
 }
 
+#[cfg(feature = "jit")]
 /// A first-order recurrence the fast copy of a step-1 [`WhilePlan`] can run
 /// with the previous element in a register: the body's leading statements
 /// read `a[i - 1]` and store `a[i]` exactly once, unconditionally, as a
@@ -368,6 +376,7 @@ pub(super) fn plan_carry(body: &Core, plan: &WhilePlan) -> Option<usize> {
     plan.offsets.contains(&(a, -1)).then_some(a)
 }
 
+#[cfg(feature = "jit")]
 /// An index-local elementwise loop the native backend may run in SIMD lanes
 /// (layer 1 of the vectorization plan): the leading statements of a hoisted
 /// [`WhilePlan`] with step 1 are all `out[i] = e` stores whose expression
@@ -391,10 +400,12 @@ pub(super) struct VecPlan<'a> {
     pub stores: Vec<(usize, &'a Core)>,
 }
 
+#[cfg(feature = "jit")]
 fn same_kind(a: NumKind, b: NumKind) -> bool {
     std::mem::discriminant(&a) == std::mem::discriminant(&b)
 }
 
+#[cfg(feature = "jit")]
 /// A loop-invariant scalar leaf of a vectorizable expression: a literal, a
 /// local other than the counter (the loop body assigns nothing but the
 /// counter, which [`plan_vector`] guarantees), or a pure conversion of one.
@@ -407,6 +418,7 @@ fn invariant_leaf(e: &Core, idx: usize) -> bool {
     }
 }
 
+#[cfg(feature = "jit")]
 /// Whether `e` is a lane-wise expression of float kind `kind` over
 /// `arrays[i]` reads and invariant leaves.
 fn vector_expr(e: &Core, idx: usize, kind: NumKind, arrays: &[usize]) -> bool {
@@ -424,6 +436,7 @@ fn vector_expr(e: &Core, idx: usize, kind: NumKind, arrays: &[usize]) -> bool {
     }
 }
 
+#[cfg(feature = "jit")]
 /// Recognize a [`VecPlan`] in the body of a loop [`plan_while`] accepted
 /// with `step == 1`. `arrays` is that plan's hoisted (bounds-proven) arrays:
 /// every array the vector loop touches must be among them. `None` means
@@ -536,6 +549,7 @@ pub(super) fn float_slots(core: &Core, n_slots: usize) -> Vec<bool> {
     out
 }
 
+#[cfg(feature = "jit")]
 /// [`float_slots`] for `float32` (#678): slots defined by, or read as an
 /// operand of, `float32` arithmetic or comparison. Representation only, like
 /// `float_slots`.
@@ -613,7 +627,7 @@ pub(super) fn f32_slots(core: &Core, n_slots: usize) -> Vec<bool> {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "jit"))]
 mod tests {
     use super::*;
 

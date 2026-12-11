@@ -254,3 +254,129 @@ pub extern "C" fn lamedh_enable_all_capabilities() {
         env.enable_feature(cap);
     }
 }
+
+/// Emit the prototype wasm-tier module (#672) for typed function `name`. On
+/// success the output buffer holds the module's bytes; on failure, the reason.
+///
+/// # Safety
+/// `ptr..ptr+len` must be a live buffer from [`lamedh_alloc`].
+#[cfg(feature = "wasm-tier")]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lamedh_wasm_emit(ptr: *const u8, len: usize) -> i32 {
+    // SAFETY: forwarded caller contract.
+    let name = unsafe { input(ptr, len) }.to_uppercase();
+    let env = WORLD.with(|w| w.borrow_mut().get_or_insert_with(fresh_world).clone());
+    match env.wasm_tier_emit(&name) {
+        Ok(bytes) => {
+            OUT.with(|o| *o.borrow_mut() = bytes);
+            0
+        }
+        Err(e) => {
+            set_out(&e);
+            1
+        }
+    }
+}
+
+/// Install the function the host placed at `table_index` (instantiated from
+/// the bytes [`lamedh_wasm_emit`] returned for `name`) as its wasm edition.
+///
+/// # Safety
+/// `ptr..ptr+len` must be a live buffer from [`lamedh_alloc`], and
+/// `table_index` must satisfy `Environment::wasm_tier_install`'s contract.
+#[cfg(feature = "wasm-tier")]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lamedh_wasm_install(
+    ptr: *const u8,
+    len: usize,
+    table_index: usize,
+) -> i32 {
+    // SAFETY: forwarded caller contract.
+    let name = unsafe { input(ptr, len) }.to_uppercase();
+    let env = WORLD.with(|w| w.borrow_mut().get_or_insert_with(fresh_world).clone());
+    // SAFETY: forwarded caller contract.
+    match unsafe { env.wasm_tier_install(&name, table_index) } {
+        Ok(()) => 0,
+        Err(e) => {
+            set_out(&e);
+            1
+        }
+    }
+}
+
+// --- AOT stand-ins (#672 measurement only) -----------------------------------
+//
+// What a Rust module generated ahead of time from the same kernels would
+// compile to, installed through the same table slot and ABI as an emitted
+// edition: `(args: *const u64, ctx) -> word`, arrays as `[len, e0, e1, ...]`.
+// Out-of-range `n` returns 0 here instead of reporting (measurement only).
+
+#[cfg(feature = "wasm-tier")]
+mod aot {
+    unsafe fn f64s<'a>(w: u64) -> &'a mut [f64] {
+        let p = w as usize as *mut u64;
+        // SAFETY: a typed-array word points at `[len, e0, ...]`.
+        unsafe { std::slice::from_raw_parts_mut(p.add(1) as *mut f64, *p as usize) }
+    }
+    unsafe fn f32s<'a>(w: u64) -> &'a mut [f32] {
+        let p = w as usize as *mut u64;
+        // SAFETY: as above, packed f32 elements.
+        unsafe { std::slice::from_raw_parts_mut(p.add(1) as *mut f32, *p as usize) }
+    }
+    pub extern "C" fn dot(args: *const u64, _ctx: *const u8) -> u64 {
+        // SAFETY: the membrane passes three words.
+        let (a, b, n) = unsafe { (f64s(*args), f64s(*args.add(1)), *args.add(2) as usize) };
+        if n > a.len() || n > b.len() {
+            return 0;
+        }
+        let mut acc = 0.0f64;
+        for i in 0..n {
+            acc += a[i] * b[i];
+        }
+        acc.to_bits()
+    }
+    pub extern "C" fn fill(args: *const u64, _ctx: *const u8) -> u64 {
+        // SAFETY: the membrane passes three words.
+        let (a, b, n) = unsafe { (f64s(*args), f64s(*args.add(1)), *args.add(2) as usize) };
+        if n > a.len() || n > b.len() {
+            return 0;
+        }
+        for i in 0..n {
+            a[i] = 0.5 * i as f64;
+            b[i] = 2.0;
+        }
+        n as u64
+    }
+    pub extern "C" fn dot32(args: *const u64, _ctx: *const u8) -> u64 {
+        // SAFETY: the membrane passes two words.
+        let (a, b) = unsafe { (f32s(*args), f32s(*args.add(1))) };
+        let mut acc = 0.0f32;
+        for i in 0..a.len() {
+            acc += a[i] * b[i];
+        }
+        u64::from(acc.to_bits())
+    }
+    pub extern "C" fn fill32(args: *const u64, _ctx: *const u8) -> u64 {
+        // SAFETY: the membrane passes two words.
+        let (a, b) = unsafe { (f32s(*args), f32s(*args.add(1))) };
+        for i in 0..a.len() {
+            a[i] = 0.5 * i as f32;
+            b[i] = 2.0;
+        }
+        a.len() as u64
+    }
+}
+
+/// Table index of AOT stand-in `which` (0 dot, 1 fill, 2 dot32, 3 fill32).
+#[cfg(feature = "wasm-tier")]
+#[unsafe(no_mangle)]
+pub extern "C" fn lamedh_aot_index(which: u32) -> usize {
+    type K = extern "C" fn(*const u64, *const u8) -> u64;
+    let k: K = match which {
+        0 => aot::dot,
+        1 => aot::fill,
+        2 => aot::dot32,
+        _ => aot::fill32,
+    };
+    k as usize
+}
