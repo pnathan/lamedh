@@ -6,7 +6,7 @@
 // stack overflow (and under wasm32 a 10,000-element list trapped the
 // instance).
 
-use lamedh::{LispVal, Shared, environment::Environment, eval_str, printer};
+use lamedh::{LispVal, environment::Environment, eval_str, printer};
 
 const SMALL_STACK: usize = 8 << 20;
 
@@ -20,10 +20,7 @@ fn on_small_stack<F: FnOnce() + Send + 'static>(f: F) {
 }
 
 fn cons(car: LispVal, cdr: LispVal) -> LispVal {
-    LispVal::Cons {
-        car: Shared::new(car),
-        cdr: Shared::new(cdr),
-    }
+    LispVal::cons(car, cdr)
 }
 
 #[test]
@@ -62,9 +59,10 @@ fn shared_tail_survives_dropping_one_owner() {
         // `b` still owns the whole shared tail.
         let mut len = 0;
         let mut cur = &b;
-        while let LispVal::Cons { cdr, .. } = cur {
+        while let LispVal::Cons(cell) = cur {
+            let cdr = &cell.cdr;
             len += 1;
-            cur = cdr.as_ref();
+            cur = cdr;
         }
         assert_eq!(len, 100_001);
         drop(b);

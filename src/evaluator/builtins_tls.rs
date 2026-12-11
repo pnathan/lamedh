@@ -85,10 +85,7 @@ fn tls_error(
     category: &str,
     detail: &str,
 ) -> LispError {
-    let cons = |car: LispVal, cdr: LispVal| LispVal::Cons {
-        car: Shared::new(car),
-        cdr: Shared::new(cdr),
-    };
+    let cons = |car: LispVal, cdr: LispVal| LispVal::cons(car, cdr);
     let sym = |s: &str| LispVal::Symbol(env.intern_symbol(s));
     let pair = |k: &str, v: LispVal| cons(sym(k), v);
     let data = cons(
@@ -203,7 +200,9 @@ mod real {
         loop {
             match cur {
                 LispVal::Nil => return Ok(out),
-                LispVal::Cons { car, cdr } => {
+                LispVal::Cons(cell) => {
+                    let car = &cell.car;
+                    let cdr = &cell.cdr;
                     match &*car {
                         LispVal::String(s) => out.push(s.clone().into_bytes()),
                         other => {
@@ -240,7 +239,9 @@ mod real {
         loop {
             match cur {
                 LispVal::Nil => return Ok(out),
-                LispVal::Cons { car, cdr } => {
+                LispVal::Cons(cell) => {
+                    let car = &cell.car;
+                    let cdr = &cell.cdr;
                     let bytes = source_bytes(env, &car, who)?;
                     let certs = rustls_pemfile::certs(&mut std::io::Cursor::new(bytes.as_slice()))
                         .collect::<Result<Vec<_>, _>>()
@@ -609,10 +610,7 @@ mod real {
             Some(list) => {
                 let mut out = LispVal::Nil;
                 for der in list.into_iter().rev() {
-                    out = LispVal::Cons {
-                        car: Shared::new(bytes_to_char_array(der)),
-                        cdr: Shared::new(out),
-                    };
+                    out = LispVal::cons(bytes_to_char_array(der), out);
                 }
                 out
             }
@@ -633,10 +631,7 @@ mod real {
         let certs = port
             .tls_peer_certificates()
             .map_err(|e| tls_error(env, who, "OTHER", &e.to_string()))?;
-        let cons = |car: LispVal, cdr: LispVal| LispVal::Cons {
-            car: Shared::new(car),
-            cdr: Shared::new(cdr),
-        };
+        let cons = |car: LispVal, cdr: LispVal| LispVal::cons(car, cdr);
         let sym = |s: &str| LispVal::Symbol(env.intern_symbol(s));
         let pair = |k: &str, v: LispVal| cons(sym(k), v);
         Ok(match certs {

@@ -107,9 +107,9 @@ fn test_native_is_functionp() {
 
 #[test]
 fn test_native_ptr_equality() {
-    // Two independently created Shared<NativeFn> are not equal (pointer check).
-    let f1: Shared<NativeFn> = Shared::new(|_args, _env| Ok(LispVal::Nil));
-    let f2: Shared<NativeFn> = Shared::new(|_args, _env| Ok(LispVal::Nil));
+    // Two independently created Shared<Box<NativeFn>> are not equal (pointer check).
+    let f1: Shared<Box<NativeFn>> = Shared::new(Box::new(|_args, _env| Ok(LispVal::Nil)));
+    let f2: Shared<Box<NativeFn>> = Shared::new(Box::new(|_args, _env| Ok(LispVal::Nil)));
     let v1 = LispVal::Native(f1.clone());
     let v2 = LispVal::Native(f2.clone());
     assert_ne!(v1, v2, "different native fns should not be equal");
@@ -120,7 +120,7 @@ fn test_native_ptr_equality() {
 
 #[test]
 fn test_native_clone_shares_pointer() {
-    let f: Shared<NativeFn> = Shared::new(|_args, _env| Ok(LispVal::Number(1)));
+    let f: Shared<Box<NativeFn>> = Shared::new(Box::new(|_args, _env| Ok(LispVal::Number(1))));
     let v1 = LispVal::Native(f.clone());
     let v2 = v1.clone();
     assert_eq!(v1, v2, "clone of Native should compare equal");

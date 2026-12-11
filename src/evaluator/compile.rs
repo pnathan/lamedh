@@ -183,7 +183,11 @@ fn compile_inner(form: &LispVal) -> crate::Code {
             }
         }
 
-        LispVal::Cons { car, cdr } => compile_cons(car, cdr, form),
+        LispVal::Cons(cell) => {
+            let car = &cell.car;
+            let cdr = &cell.cdr;
+            compile_cons(car, cdr, form)
+        }
 
         // Lambdas, builtins, etc. that appear as source forms are unusual;
         // the tree-walker handles them correctly so just fall back.
@@ -192,9 +196,9 @@ fn compile_inner(form: &LispVal) -> crate::Code {
 }
 
 /// Compile a cons-cell form `(car . rest)`.
-fn compile_cons(car: &Shared<LispVal>, rest: &Shared<LispVal>, form: &LispVal) -> crate::Code {
+fn compile_cons(car: &LispVal, rest: &LispVal, form: &LispVal) -> crate::Code {
     use crate::Code;
-    match car.as_ref() {
+    match car {
         LispVal::Symbol(s) => {
             // Read the special-form tag and immediately drop the borrow so
             // that any subsequent code can safely re-borrow the same symbol.
@@ -202,8 +206,9 @@ fn compile_cons(car: &Shared<LispVal>, rest: &Shared<LispVal>, form: &LispVal) -
             match sf {
                 Some(SpecialForm::Quote) => {
                     // (quote datum)
-                    if let LispVal::Cons { car: datum, .. } = rest.as_ref() {
-                        Code::Const(datum.as_ref().clone())
+                    if let LispVal::Cons(cell) = rest {
+                        let datum = &cell.car;
+                        Code::Const(datum.clone())
                     } else {
                         Code::Interp(form.clone())
                     }
@@ -233,7 +238,7 @@ fn compile_cons(car: &Shared<LispVal>, rest: &Shared<LispVal>, form: &LispVal) -
                 }
                 None => {
                     // Ordinary symbol in head position → function call.
-                    compile_call(car.as_ref(), rest, form)
+                    compile_call(car, rest, form)
                 }
             }
         }
@@ -247,7 +252,7 @@ fn compile_cons(car: &Shared<LispVal>, rest: &Shared<LispVal>, form: &LispVal) -
 ///
 /// `IF` takes exactly three operands (KERNEL.md); a one-armed `(if c t)` is
 /// an error on every path, not an implicit `NIL` else (#506).
-fn compile_if(rest: &Shared<LispVal>, form: &LispVal) -> crate::Code {
+fn compile_if(rest: &LispVal, form: &LispVal) -> crate::Code {
     use crate::Code;
     let forms = match safe_list_to_vec(rest) {
         Some(v) => v,
@@ -266,7 +271,7 @@ fn compile_if(rest: &Shared<LispVal>, form: &LispVal) -> crate::Code {
 }
 
 /// Compile `(progn f1 … fn)`.
-fn compile_progn(rest: &Shared<LispVal>, form: &LispVal) -> crate::Code {
+fn compile_progn(rest: &LispVal, form: &LispVal) -> crate::Code {
     use crate::Code;
     let forms = match safe_list_to_vec(rest) {
         Some(v) => v,
@@ -286,7 +291,7 @@ fn compile_progn(rest: &Shared<LispVal>, form: &LispVal) -> crate::Code {
 /// when truthy — cannot be compiled without evaluating the condition twice, so
 /// the whole COND form falls back to `Code::Interp` if any such clause is
 /// encountered.
-fn compile_cond(rest: &Shared<LispVal>, form: &LispVal) -> crate::Code {
+fn compile_cond(rest: &LispVal, form: &LispVal) -> crate::Code {
     let clauses = match safe_list_to_vec(rest) {
         Some(v) => v,
         None => return crate::Code::Interp(form.clone()),
@@ -298,7 +303,10 @@ fn compile_cond(rest: &Shared<LispVal>, form: &LispVal) -> crate::Code {
 /// never re-runs tests of earlier clauses.
 fn cond_remainder(clauses: &[LispVal], form: &LispVal) -> LispVal {
     let head = match form {
-        LispVal::Cons { car, .. } => car.as_ref().clone(),
+        LispVal::Cons(cell) => {
+            let car = &cell.car;
+            car.clone()
+        }
         _ => return form.clone(),
     };
     let mut items = vec![head];
@@ -343,7 +351,7 @@ fn compile_cond_clauses(clauses: &[LispVal], form: &LispVal) -> crate::Code {
 /// semantics).  Any binding that refers to a dynamic variable causes the whole
 /// form to fall back to `Code::Interp` so the tree-walker's `DynamicBinding`
 /// RAII guards are applied correctly.
-fn compile_let(rest: &Shared<LispVal>, form: &LispVal) -> crate::Code {
+fn compile_let(rest: &LispVal, form: &LispVal) -> crate::Code {
     use crate::Code;
 
     let args = match safe_list_to_vec(rest) {
@@ -424,7 +432,7 @@ fn compile_let(rest: &Shared<LispVal>, form: &LispVal) -> crate::Code {
 /// `compile_let`'s: a malformed form, or any dynamic or unbindable binder,
 /// hands the whole form to the tree-walker, which installs the
 /// `DynamicBinding` guards and reports the canonical errors in its order.
-fn compile_let_star(rest: &Shared<LispVal>, form: &LispVal) -> crate::Code {
+fn compile_let_star(rest: &LispVal, form: &LispVal) -> crate::Code {
     use crate::Code;
 
     let args = match safe_list_to_vec(rest) {
@@ -509,7 +517,7 @@ fn compile_let_star(rest: &Shared<LispVal>, form: &LispVal) -> crate::Code {
 /// creates the variable in the current environment if unbound), matching the
 /// tree-walker's `SETQ` semantics exactly — no dynamic-binding RAII is needed
 /// here because `setq` mutates an existing cell rather than installing one.
-fn compile_setq(rest: &Shared<LispVal>, form: &LispVal) -> crate::Code {
+fn compile_setq(rest: &LispVal, form: &LispVal) -> crate::Code {
     use crate::Code;
     let forms = match safe_list_to_vec(rest) {
         Some(v) if v.len() % 2 == 0 => v,
@@ -531,7 +539,7 @@ fn compile_setq(rest: &Shared<LispVal>, form: &LispVal) -> crate::Code {
 }
 
 /// Compile `(unwind-protect body cleanup…)`.
-fn compile_unwind_protect(rest: &Shared<LispVal>, form: &LispVal) -> crate::Code {
+fn compile_unwind_protect(rest: &LispVal, form: &LispVal) -> crate::Code {
     use crate::Code;
     let forms = match safe_list_to_vec(rest) {
         Some(v) if !v.is_empty() => v,
@@ -543,7 +551,7 @@ fn compile_unwind_protect(rest: &Shared<LispVal>, form: &LispVal) -> crate::Code
 }
 
 /// Compile `(while cond body…)`.
-fn compile_while(rest: &Shared<LispVal>, form: &LispVal) -> crate::Code {
+fn compile_while(rest: &LispVal, form: &LispVal) -> crate::Code {
     use crate::Code;
     let forms = match safe_list_to_vec(rest) {
         Some(v) if !v.is_empty() => v,
@@ -555,7 +563,7 @@ fn compile_while(rest: &Shared<LispVal>, form: &LispVal) -> crate::Code {
 }
 
 /// Compile `(for (var start end [step]) body…)`.
-fn compile_for(rest: &Shared<LispVal>, form: &LispVal) -> crate::Code {
+fn compile_for(rest: &LispVal, form: &LispVal) -> crate::Code {
     use crate::Code;
     let args = match safe_list_to_vec(rest) {
         Some(v) if !v.is_empty() => v,
@@ -615,16 +623,14 @@ fn compile_for(rest: &Shared<LispVal>, form: &LispVal) -> crate::Code {
 /// The pre-compiled body mirrors what `make_lambda`'s `compile(final_body)`
 /// would produce: a single body expression compiles directly; multiple
 /// expressions become a `Code::Seq` (identical to compiling a `PROGN` wrapper).
-fn compile_lambda(rest: &Shared<LispVal>, form: &LispVal) -> crate::Code {
+fn compile_lambda(rest: &LispVal, form: &LispVal) -> crate::Code {
     use crate::Code;
     // rest = (params . body_list)
-    let LispVal::Cons {
-        car: params,
-        cdr: body_list,
-    } = rest.as_ref()
-    else {
+    let LispVal::Cons(cell) = rest else {
         return Code::Interp(form.clone());
     };
+    let params = &cell.car;
+    let body_list = &cell.cdr;
     let body_forms = match safe_list_to_vec(body_list) {
         // An empty or dotted body is a malformed lambda — let the tree-walker
         // produce the canonical error message.
@@ -638,7 +644,7 @@ fn compile_lambda(rest: &Shared<LispVal>, form: &LispVal) -> crate::Code {
     // (&REST, non-symbols) compile scopeless: their call frames may bind
     // through the map, and plain Var is always sound.
     let compiled_body = {
-        let _g = ScopeGuard::push(param_scope_level(params.as_ref()));
+        let _g = ScopeGuard::push(param_scope_level(params));
         if body_forms.len() == 1 {
             compile(&body_forms[0])
         } else {
@@ -646,14 +652,14 @@ fn compile_lambda(rest: &Shared<LispVal>, form: &LispVal) -> crate::Code {
         }
     };
     Code::MakeLambda {
-        params: params.as_ref().clone(),
+        params: params.clone(),
         body_forms,
         compiled_body,
     }
 }
 
 /// Compile a generic function call `(head arg1 … argN)`.
-fn compile_call(head: &LispVal, rest: &Shared<LispVal>, form: &LispVal) -> crate::Code {
+fn compile_call(head: &LispVal, rest: &LispVal, form: &LispVal) -> crate::Code {
     use crate::Code;
     let arg_forms = match safe_list_to_vec(rest) {
         Some(v) => v,
@@ -1040,7 +1046,7 @@ pub(super) fn exec_step(
                 // Cache miss (first call at this site, or the binding was
                 // redefined since the last cached hit): expand fresh.
                 let rest = match original {
-                    LispVal::Cons { cdr, .. } => (**cdr).clone(),
+                    LispVal::Cons(c) => c.cdr.clone(),
                     _ => LispVal::Nil,
                 };
                 let arg_forms = list_to_vec_ctx(&rest, "MACRO")?;
@@ -1062,7 +1068,7 @@ pub(super) fn exec_step(
             // operator expression (#226).
             if matches!(func, LispVal::Fexpr(_) | LispVal::Vau(_)) {
                 let rest = match original {
-                    LispVal::Cons { cdr, .. } => (**cdr).clone(),
+                    LispVal::Cons(c) => c.cdr.clone(),
                     _ => LispVal::Nil,
                 };
                 return apply_unevaluated(&func, &rest, env);
@@ -1096,8 +1102,8 @@ pub(super) fn exec_step(
             {
                 // Backtrace frame for the compiled fast path (see
                 // eval_application for the tree-walker twin).
-                if let LispVal::Cons { car, .. } = original
-                    && let LispVal::Symbol(name) = car.as_ref()
+                if let LispVal::Cons(c) = original
+                    && let LispVal::Symbol(name) = &c.car
                 {
                     let id = name.borrow().id;
                     // Native twin of a stdlib list leaf (#724): only while

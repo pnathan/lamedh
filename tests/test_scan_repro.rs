@@ -1,7 +1,7 @@
 /// Reproduction test for the embedded-env dotted-pair-ending-in-lambda bug.
 /// See issue-embedded-env-dotted-pair-lambda-0.3.md in the Tupshar workspace.
 use lamedh::environment::Environment;
-use lamedh::{LispVal, Shared, eval_all, with_large_stack};
+use lamedh::{LispVal, eval_all, with_large_stack};
 
 #[test]
 fn test_register_fn_recursive_scan() {
@@ -70,14 +70,8 @@ fn test_register_fn_recursive_scan() {
             if let LispVal::String(id) = &args[0]
                 && id.as_str() == "wolf-1"
             {
-                let kind = LispVal::Cons {
-                    car: Shared::new(LispVal::string("kind")),
-                    cdr: Shared::new(LispVal::string("talk")),
-                };
-                let label = LispVal::Cons {
-                    car: Shared::new(LispVal::string("label")),
-                    cdr: Shared::new(LispVal::string("Talk")),
-                };
+                let kind = LispVal::cons(LispVal::string("kind"), LispVal::string("talk"));
+                let label = LispVal::cons(LispVal::string("label"), LispVal::string("Talk"));
                 return Ok(LispVal::list(vec![kind, label]));
             }
             Ok(LispVal::Nil)

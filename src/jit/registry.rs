@@ -3388,7 +3388,7 @@ fn parse_declared_ty(
                     .ok_or_else(|| format!("declare-type!: unknown type `{other}`")),
             }
         }
-        LispVal::Cons { .. } => {
+        LispVal::Cons(_) => {
             let parts = list_to_vec(form);
             let head = match parts.first() {
                 Some(LispVal::Symbol(s)) => s.borrow().name.clone(),

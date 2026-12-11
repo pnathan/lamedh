@@ -236,8 +236,9 @@ fn test_division_min_by_neg_one_wraps_with_flag() {
     let result = eval_str(input);
     assert!(result.is_ok(), "i64::MIN / -1 should succeed with wrapping");
     // The flag should be set (T in CAR) and result wrapped in CDR
-    if let Ok(LispVal::Cons { car, cdr: _ }) = &result {
-        match **car {
+    if let Ok(LispVal::Cons(cell)) = &result {
+        let car = &cell.car;
+        match *car {
             LispVal::Symbol(ref s) => {
                 assert_eq!(s.borrow().name, "T", "OVERFLOW flag should be set")
             }
@@ -311,8 +312,9 @@ fn test_leftshift_large_amount_wraps_with_flag() {
     let result = eval_str(input);
     assert!(result.is_ok(), "Large shift should succeed with wrapping");
     // The flag should be set (T in CAR)
-    if let Ok(LispVal::Cons { car, cdr: _ }) = &result {
-        match **car {
+    if let Ok(LispVal::Cons(cell)) = &result {
+        let car = &cell.car;
+        match *car {
             LispVal::Symbol(ref s) => {
                 assert_eq!(s.borrow().name, "T", "OVERFLOW flag should be set")
             }

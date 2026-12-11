@@ -2063,13 +2063,13 @@ impl Environment {
         );
         env.set(
             "+HOST-TRAITS+".to_string(),
-            LispVal::Cons {
-                car: Shared::new(LispVal::Cons {
-                    car: Shared::new(LispVal::Symbol(numeric_precision_axis_sym)),
-                    cdr: Shared::new(LispVal::Symbol(numeric_precision_model_sym)),
-                }),
-                cdr: Shared::new(LispVal::Nil),
-            },
+            LispVal::cons(
+                LispVal::cons(
+                    LispVal::Symbol(numeric_precision_axis_sym),
+                    LispVal::Symbol(numeric_precision_model_sym),
+                ),
+                LispVal::Nil,
+            ),
         );
 
         env
@@ -2595,7 +2595,10 @@ impl Environment {
     where
         F: Fn(&[LispVal], &Shared<Environment>) -> Result<LispVal, LispError> + 'static,
     {
-        self.set(name.to_uppercase(), LispVal::Native(Shared::new(f)));
+        self.set(
+            name.to_uppercase(),
+            LispVal::Native(Shared::new(Box::new(f))),
+        );
     }
 
     /// Register a **typed host intrinsic** (issue #430): a host `extern "C"`
@@ -3840,9 +3843,9 @@ mod worldfork {
         states: PtrMap<Shared<SharedState>>,
         symbols: PtrMap<Shared<SharedCell<Symbol>>>,
         envs: PtrMap<Shared<Environment>>,
-        /// `Shared<LispVal>` cells (cons children). Also preserves structural
-        /// sharing so a DAG never blows up into a tree.
-        vals: PtrMap<Shared<LispVal>>,
+        /// Copied cons cells, keyed by the original `ConsCell` address. Preserves
+        /// structural sharing so a DAG never blows up into a tree.
+        vals: PtrMap<LispVal>,
         codes: PtrMap<Shared<Code>>,
         tables: PtrMap<Shared<SharedCell<HashMap<LispVal, LispVal>>>>,
         arrays: PtrMap<Shared<SharedCell<Vec<LispVal>>>>,
@@ -4085,63 +4088,57 @@ mod worldfork {
             }
             Ok(new_env)
         }
-
-        /// Copy a shared value cell (a cons child). Cons spines are walked
-        /// iteratively so list length never becomes native recursion depth.
-        fn copy_shared_val(&mut self, old: &Shared<LispVal>) -> Result<Shared<LispVal>, String> {
-            // World-free immutable scalars: share the cell itself. These
-            // contain no symbols, environments, or mutable state, and every
-            // equality on them (including the EQ builtin) is by value, so
-            // sharing is unobservable — and they are the majority of cons
-            // leaves, so this saves both allocations and memo traffic.
-            match &**old {
+        /// Copy a list element: world-free immutable scalars are shared as
+        /// they are (they contain no symbols, environments, or mutable state,
+        /// every equality on them — EQ included — is by value, so sharing is
+        /// unobservable, and they are most cons leaves); a cons goes through
+        /// the cell memo; anything else is copied.
+        fn copy_elem(&mut self, old: &LispVal) -> Result<LispVal, String> {
+            match old {
                 LispVal::Number(_)
                 | LispVal::Char(_)
                 | LispVal::Float(_)
                 | LispVal::Float32(_)
                 | LispVal::String(_)
                 | LispVal::Builtin(_)
-                | LispVal::Nil => return Ok(old.clone()),
-                _ => {}
+                | LispVal::Nil => Ok(old.clone()),
+                LispVal::Cons(cell) => self.copy_cons(cell),
+                _ => self.copy_val(old),
             }
-            let key = Shared::as_ptr(old) as usize;
-            if let Some(hit) = self.vals.get(&key) {
+        }
+
+        /// Copy a cons cell, memoized on the cell's identity so shared
+        /// structure stays shared. Walks the cdr spine iteratively, copying
+        /// cars (tree recursion is bounded by expression nesting depth, not
+        /// list length).
+        fn copy_cons(&mut self, cell: &Shared<crate::ConsCell>) -> Result<LispVal, String> {
+            if let Some(hit) = self.vals.get(&(Shared::as_ptr(cell) as usize)) {
                 return Ok(hit.clone());
             }
-            if let LispVal::Cons { .. } = &**old {
-                // Walk the cdr spine, copying cars (tree recursion is bounded
-                // by expression nesting depth, not list length).
-                let mut spine: Vec<(usize, Shared<LispVal>)> = Vec::new();
-                let mut cur: Shared<LispVal> = old.clone();
-                let tail: Shared<LispVal> = loop {
-                    let LispVal::Cons { car, cdr } = &*cur else {
-                        unreachable!("spine walk only enters Cons cells")
-                    };
-                    let copied_car = self.copy_shared_val(car)?;
-                    spine.push((Shared::as_ptr(&cur) as usize, copied_car));
-                    let next = cdr.clone();
-                    if let Some(hit) = self.vals.get(&(Shared::as_ptr(&next) as usize)) {
-                        break hit.clone();
+            let mut spine: Vec<(usize, LispVal)> = Vec::new();
+            let mut cur: Shared<crate::ConsCell> = cell.clone();
+            let tail: LispVal = loop {
+                let copied_car = self.copy_elem(&cur.car)?;
+                spine.push((Shared::as_ptr(&cur) as usize, copied_car));
+                let next = match &cur.cdr {
+                    LispVal::Cons(next) => {
+                        if let Some(hit) = self.vals.get(&(Shared::as_ptr(next) as usize)) {
+                            break hit.clone();
+                        }
+                        next.clone()
                     }
-                    if matches!(&*next, LispVal::Cons { .. }) {
-                        cur = next;
-                    } else {
-                        // Non-cons tail: scalar sharing and memoization are
-                        // both handled by the entry logic above.
-                        break self.copy_shared_val(&next)?;
-                    }
+                    // Non-cons tail: scalar sharing is handled by copy_elem.
+                    other => break self.copy_elem(other)?,
                 };
-                let mut t = tail;
-                for (cell_key, car) in spine.into_iter().rev() {
-                    let cell = Shared::new(LispVal::Cons { car, cdr: t });
-                    self.vals.insert(cell_key, cell.clone());
-                    t = cell;
-                }
-                return Ok(t);
+                cur = next;
+            };
+            let mut t = tail;
+            for (cell_key, car) in spine.into_iter().rev() {
+                let c = LispVal::cons(car, t);
+                self.vals.insert(cell_key, c.clone());
+                t = c;
             }
-            let copied = Shared::new(self.copy_val(old)?);
-            self.vals.insert(key, copied.clone());
-            Ok(copied)
+            Ok(t)
         }
 
         /// Copy one value. Exhaustive over `LispVal`: adding a variant is a
@@ -4156,10 +4153,7 @@ mod worldfork {
                 LispVal::String(s) => LispVal::String(s.clone()),
                 LispVal::Builtin(b) => LispVal::Builtin(*b),
                 LispVal::Nil => LispVal::Nil,
-                LispVal::Cons { car, cdr } => LispVal::Cons {
-                    car: self.copy_shared_val(car)?,
-                    cdr: self.copy_shared_val(cdr)?,
-                },
+                LispVal::Cons(cell) => self.copy_cons(cell)?,
                 LispVal::Lambda(l) => LispVal::Lambda(crate::Shared::new(Lambda {
                     params: l.params.clone(),
                     rest_param: l.rest_param.clone(),

@@ -1,5 +1,34 @@
 # v0.5.0 — unreleased
 
+## **Breaking** (Rust embedders): `LispVal` is 16 bytes; a cons cell is one allocation (#728, #427)
+
+- `LispVal` shrank from 24 to 16 bytes on 64-bit targets (a compile-time
+  assertion holds it there). Every variant now carries at most one thin
+  pointer or one 8-byte scalar:
+  - `LispVal::Cons(Shared<ConsCell>)` (was two `Shared<LispVal>`). A cons
+    cell is one heap block holding `car` and `cdr` inline instead of two
+    reference-counted boxes, so `cons` allocates once instead of twice.
+    Build with `LispVal::cons(car, cdr)`; read with `cell.car`/`cell.cdr`
+    or `LispVal::as_cons()`. `eq` on conses compares the cell pointer, as
+    before.
+  - `LispVal::String(Shared<String>)` (was `String`). Copying a string value
+    is a reference-count bump instead of a heap copy; strings stay
+    immutable values. Build with `LispVal::string(s)`.
+  - `LispVal::Extension(Shared<Box<dyn LispValExtension>>)` and
+    `LispVal::Native(Shared<Box<NativeFn>>)` (were fat `Shared<dyn ..>`).
+    Build extensions with `LispVal::ext(v)`.
+- Dropping a long list is still iterative (no stack growth); a world fork
+  copies list spines iteratively and keeps shared structure shared.
+- Lisp programs see no change.
+- Measured (release CLI, startup subtracted; cachegrind instructions and
+  dhat allocations per loop iteration), before -> after: self-recursive
+  cons build 4,814 -> 3,801 instructions and 3 -> 1 allocations (273 ->
+  48 bytes); list walk 5,674 -> 3,710 instructions and 2 -> 0 allocations;
+  string variable read 1,406 -> 763; string concat 3,433 -> 2,709; build a
+  string list 2,661 -> 1,822 (3 -> 0 allocations); 3-element list 5,018 ->
+  4,213; array read/write 5,052 -> 4,454; global read 1,574 -> 1,387;
+  hash-table read 3,344 -> 3,003; closure call 3,319 -> 2,994.
+
 ## **Breaking** (Rust embedders): a record is one allocation (#427)
 
 - `StructObj` (the payload of `LispVal::Struct`) changed shape:

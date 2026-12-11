@@ -288,11 +288,10 @@ pub(super) fn apply_list_processing(
             fn subst_helper(new: &LispVal, old: &LispVal, tree: &LispVal) -> LispVal {
                 if tree == old {
                     new.clone()
-                } else if let LispVal::Cons { car, cdr } = tree {
-                    LispVal::Cons {
-                        car: Shared::new(subst_helper(new, old, car)),
-                        cdr: Shared::new(subst_helper(new, old, cdr)),
-                    }
+                } else if let LispVal::Cons(cell) = tree {
+                    let car = &cell.car;
+                    let cdr = &cell.cdr;
+                    LispVal::cons(subst_helper(new, old, car), subst_helper(new, old, cdr))
                 } else {
                     tree.clone()
                 }
@@ -314,14 +313,13 @@ pub(super) fn apply_list_processing(
             // Helper function to look up a value in the alist
             fn lookup_in_alist(key: &LispVal, alist: &LispVal) -> Option<LispVal> {
                 let mut current = alist;
-                while let LispVal::Cons { car, cdr } = current {
-                    if let LispVal::Cons {
-                        car: pair_key,
-                        cdr: pair_val,
-                    } = &**car
-                        && **pair_key == *key
+                while let LispVal::Cons(cell) = current {
+                    let car = &cell.car;
+                    let cdr = &cell.cdr;
+                    if let LispVal::Cons(pair) = car
+                        && pair.car == *key
                     {
-                        return Some(pair_val.as_ref().clone());
+                        return Some(pair.cdr.clone());
                     }
                     current = cdr;
                 }
@@ -331,12 +329,11 @@ pub(super) fn apply_list_processing(
             // Recursive substitution helper
             fn sublis_helper(alist: &LispVal, tree: &LispVal) -> LispVal {
                 match tree {
-                    LispVal::Cons { car, cdr } => {
+                    LispVal::Cons(cell7) => {
+                        let car = &cell7.car;
+                        let cdr = &cell7.cdr;
                         // Recursively process both car and cdr
-                        LispVal::Cons {
-                            car: Shared::new(sublis_helper(alist, car)),
-                            cdr: Shared::new(sublis_helper(alist, cdr)),
-                        }
+                        LispVal::cons(sublis_helper(alist, car), sublis_helper(alist, cdr))
                     }
                     _ => {
                         // For atoms, try to find replacement in alist
@@ -363,14 +360,13 @@ pub(super) fn apply_list_processing(
             loop {
                 match alist {
                     LispVal::Nil => return Ok(LispVal::Nil),
-                    LispVal::Cons { car, cdr } => {
-                        if let LispVal::Cons {
-                            car: pair_car,
-                            cdr: _,
-                        } = &**car
-                        {
-                            if **pair_car == *key {
-                                return Ok(car.as_ref().clone());
+                    LispVal::Cons(cell6) => {
+                        let car = &cell6.car;
+                        let cdr = &cell6.cdr;
+                        if let LispVal::Cons(cell5) = car {
+                            let pair_car = &cell5.car;
+                            if *pair_car == *key {
+                                return Ok(car.clone());
                             }
                         } else {
                             // Warn about malformed alist element
@@ -403,10 +399,11 @@ pub(super) fn apply_list_processing(
             loop {
                 match &current {
                     LispVal::Nil => break,
-                    LispVal::Cons { car: _, cdr } => {
+                    LispVal::Cons(cell4) => {
+                        let cdr = &cell4.cdr;
                         let applied = apply(func, &[current.clone()], env)?;
                         result.push(applied);
-                        current = cdr.as_ref().clone();
+                        current = cdr.clone();
                     }
                     other => {
                         return Err(LispError::Generic(format!(
@@ -437,9 +434,11 @@ pub(super) fn apply_list_processing(
                 for cur in currents.iter_mut() {
                     match cur {
                         LispVal::Nil => break 'outer,
-                        LispVal::Cons { car, cdr } => {
-                            row.push(car.as_ref().clone());
-                            *cur = cdr.as_ref();
+                        LispVal::Cons(cell3) => {
+                            let car = &cell3.car;
+                            let cdr = &cell3.cdr;
+                            row.push(car.clone());
+                            *cur = cdr;
                         }
                         other => {
                             return Err(LispError::Generic(format!(
@@ -466,11 +465,9 @@ pub(super) fn apply_list_processing(
                     "rplaca requires exactly two arguments".to_string(),
                 ));
             }
-            if let LispVal::Cons { car: _, cdr } = &args[0] {
-                Ok(LispVal::Cons {
-                    car: Shared::new(args[1].clone()),
-                    cdr: cdr.clone(),
-                })
+            if let LispVal::Cons(cell2) = &args[0] {
+                let cdr = &cell2.cdr;
+                Ok(LispVal::cons(args[1].clone(), cdr.clone()))
             } else {
                 Err(LispError::Generic(format!(
                     "RPLACA: expected a cons cell as its first argument, got {}",
@@ -491,11 +488,9 @@ pub(super) fn apply_list_processing(
                     "rplacd requires exactly two arguments".to_string(),
                 ));
             }
-            if let LispVal::Cons { car, cdr: _ } = &args[0] {
-                Ok(LispVal::Cons {
-                    car: car.clone(),
-                    cdr: Shared::new(args[1].clone()),
-                })
+            if let LispVal::Cons(cell1) = &args[0] {
+                let car = &cell1.car;
+                Ok(LispVal::cons(car.clone(), args[1].clone()))
             } else {
                 Err(LispError::Generic(format!(
                     "RPLACD: expected a cons cell as its first argument, got {}",
@@ -620,8 +615,9 @@ pub(super) fn apply_new_list_ops(
                 ));
             }
             let mut current = &args[0];
-            while let LispVal::Cons { car: _, cdr } = current {
-                if **cdr == LispVal::Nil {
+            while let LispVal::Cons(cell4) = current {
+                let cdr = &cell4.cdr;
+                if *cdr == LispVal::Nil {
                     return Ok(current.clone());
                 }
                 current = cdr;
@@ -644,14 +640,16 @@ pub(super) fn apply_new_list_ops(
             };
             let mut current = &args[1];
             for _ in 0..n {
-                if let LispVal::Cons { car: _, cdr } = current {
+                if let LispVal::Cons(cell3) = current {
+                    let cdr = &cell3.cdr;
                     current = cdr;
                 } else {
                     return Ok(LispVal::Nil);
                 }
             }
-            if let LispVal::Cons { car, cdr: _ } = current {
-                Ok(car.as_ref().clone())
+            if let LispVal::Cons(cell2) = current {
+                let car = &cell2.car;
+                Ok(car.clone())
             } else {
                 Ok(LispVal::Nil)
             }
@@ -672,8 +670,9 @@ pub(super) fn apply_new_list_ops(
             };
             let mut current = args[1].clone();
             for _ in 0..n {
-                if let LispVal::Cons { car: _, cdr } = &current {
-                    current = cdr.as_ref().clone();
+                if let LispVal::Cons(cell1) = &current {
+                    let cdr = &cell1.cdr;
+                    current = cdr.clone();
                 } else {
                     return Ok(LispVal::Nil);
                 }
@@ -955,11 +954,11 @@ pub(super) fn apply_function_ops(
                 ));
             }
             let form = &args[0];
-            if let LispVal::Cons { car, cdr } = form
-                && let LispVal::Symbol(s) = &**car
+            if let LispVal::Cons(c) = form
+                && let LispVal::Symbol(s) = &c.car
                 && let Some(LispVal::Macro(ref m)) = env.get(&s.borrow().name)
             {
-                let macro_args = list_to_vec_ctx(cdr, "MACROEXPAND")?;
+                let macro_args = list_to_vec_ctx(&c.cdr, "MACROEXPAND")?;
                 return expand_macro(m, &macro_args, env);
             }
             // Not a macro call, return as-is

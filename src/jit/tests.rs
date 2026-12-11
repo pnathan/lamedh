@@ -2285,10 +2285,7 @@ fn boxed_fixture(env: &Environment) -> Vec<LispVal> {
         LispVal::Float(3.5),
         LispVal::Symbol(env.intern_symbol("FOO")),
         LispVal::string("hello"),
-        LispVal::Cons {
-            car: Shared::new(LispVal::Number(1)),
-            cdr: Shared::new(LispVal::Number(2)),
-        },
+        LispVal::cons(LispVal::Number(1), LispVal::Number(2)),
         LispVal::Array(Shared::new(SharedCell::new(vec![
             LispVal::Number(1),
             LispVal::Number(2),

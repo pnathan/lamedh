@@ -29,8 +29,10 @@ fn param_list_to_vec(
 ) -> Result<(Vec<LispVal>, Option<LispVal>), LispError> {
     let mut vec = Vec::new();
     let mut current = params;
-    while let LispVal::Cons { car, cdr } = current {
-        vec.push(car.as_ref().clone());
+    while let LispVal::Cons(cell) = current {
+        let car = &cell.car;
+        let cdr = &cell.cdr;
+        vec.push(car.clone());
         current = cdr;
     }
     match current {
@@ -614,7 +616,7 @@ pub(crate) fn returned_arg(args: &[LispVal], result_arg: Option<usize>) -> Optio
 /// constructor) keeps calling the body it was made for.
 pub(super) fn make_typed_native(name: String, env: &Shared<Environment>) -> LispVal {
     let id = env.jit_id(&name);
-    LispVal::Native(Shared::new(
+    LispVal::Native(Shared::new(Box::new(
         move |args: &[LispVal], env: &Shared<Environment>| -> Result<LispVal, LispError> {
             let Some(id) = id else {
                 return Err(LispError::Generic(format!(
@@ -666,7 +668,7 @@ pub(super) fn make_typed_native(name: String, env: &Shared<Environment>) -> Lisp
                 Err(e) => Err(LispError::Generic(e)),
             }
         },
-    ))
+    )))
 }
 
 /// Build an **auto-typed** membrane entry: a function that tries the typed
@@ -676,7 +678,7 @@ pub(super) fn make_typed_native(name: String, env: &Shared<Environment>) -> Lisp
 /// compiled; everything else (wrong arity/shape, untyped values) behaves exactly
 /// as the un-optimized function did.
 pub(super) fn make_auto_typed_native(name: String, fallback: LispVal) -> LispVal {
-    LispVal::Native(Shared::new(
+    LispVal::Native(Shared::new(Box::new(
         move |args: &[LispVal], env: &Shared<Environment>| -> Result<LispVal, LispError> {
             // Under an active fuel fence the native fast path is skipped
             // (#320): compiled internal loops never return to the metered
@@ -745,7 +747,7 @@ pub(super) fn make_auto_typed_native(name: String, fallback: LispVal) -> LispVal
             // Fall back to the original dynamic definition.
             apply(&fallback, args, env)
         },
-    ))
+    )))
 }
 
 /// Try to type-compile the function bound to `name` (a plain lambda) and, on
@@ -776,8 +778,8 @@ pub(super) fn optimize_function(name: &str, env: &Shared<Environment>) -> String
     }
     // A multi-form body is a `(PROGN f1 f2 ...)`; unwrap it to the form list.
     let body_forms: Vec<LispVal> = match lam.body.as_ref() {
-        LispVal::Cons { car, cdr } if matches!(car.as_ref(), LispVal::Symbol(s) if s.borrow().name == "PROGN") => {
-            list_to_vec(cdr).unwrap_or_default()
+        LispVal::Cons(c) if matches!(&c.car, LispVal::Symbol(s) if s.borrow().name == "PROGN") => {
+            list_to_vec(&c.cdr).unwrap_or_default()
         }
         other => vec![other.clone()],
     };
@@ -851,8 +853,8 @@ pub(super) fn lambda_params_body(
         return None;
     }
     let body_forms: Vec<LispVal> = match lam.body.as_ref() {
-        LispVal::Cons { car, cdr } if matches!(car.as_ref(), LispVal::Symbol(s) if s.borrow().name == "PROGN") => {
-            list_to_vec(cdr).unwrap_or_default()
+        LispVal::Cons(c) if matches!(&c.car, LispVal::Symbol(s) if s.borrow().name == "PROGN") => {
+            list_to_vec(&c.cdr).unwrap_or_default()
         }
         other => vec![other.clone()],
     };
@@ -1109,10 +1111,7 @@ pub(super) fn typed_to_lispval(
 /// dialogue instead of a mystery.
 pub(super) fn explain_compile_form(name: &str, env: &Shared<Environment>) -> LispVal {
     let sym = |s: &str| LispVal::Symbol(env.intern_symbol(s));
-    let pair = |k: &str, v: LispVal| LispVal::Cons {
-        car: Shared::new(sym(k)),
-        cdr: Shared::new(v),
-    };
+    let pair = |k: &str, v: LispVal| LispVal::cons(sym(k), v);
     let report = |items: Vec<LispVal>| vec_to_list(items);
 
     // Already registered in the typed island?

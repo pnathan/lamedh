@@ -76,7 +76,7 @@ pub(super) fn parse_ty(
             }
             Ty::parse(&name).ok_or_else(|| format!("unknown type `{name}`"))
         }
-        LispVal::Cons { .. } => {
+        LispVal::Cons(_) => {
             let items = list_to_vec(form);
             match items.as_slice() {
                 [LispVal::Symbol(h), elem] if h.borrow().name == "ARRAY" => {
@@ -262,8 +262,10 @@ pub(super) fn value_to_lispval(v: &Value, ty: &Ty) -> LispVal {
 pub(super) fn list_to_vec(list: &LispVal) -> Vec<LispVal> {
     let mut out = Vec::new();
     let mut cur = list;
-    while let LispVal::Cons { car, cdr } = cur {
-        out.push(car.as_ref().clone());
+    while let LispVal::Cons(cell) = cur {
+        let car = &cell.car;
+        let cdr = &cell.cdr;
+        out.push(car.clone());
         cur = cdr;
     }
     out

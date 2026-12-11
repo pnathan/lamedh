@@ -32,9 +32,11 @@ pub(super) fn apply(
                     loop {
                         match cur {
                             LispVal::Nil => break,
-                            LispVal::Cons { car, cdr } => {
-                                items.push(car.as_ref().clone());
-                                cur = cdr.as_ref();
+                            LispVal::Cons(cell2) => {
+                                let car = &cell2.car;
+                                let cdr = &cell2.cdr;
+                                items.push(car.clone());
+                                cur = cdr;
                             }
                             other => {
                                 return Err(LispError::Generic(format!(
@@ -47,10 +49,7 @@ pub(super) fn apply(
                 }
                 let mut out = args[args.len() - 1].clone();
                 for v in items.into_iter().rev() {
-                    out = LispVal::Cons {
-                        car: Shared::new(v),
-                        cdr: Shared::new(out),
-                    };
+                    out = LispVal::cons(v, out);
                 }
                 Ok(out)
             }
@@ -235,10 +234,7 @@ pub(super) fn apply(
                 }
                 let mut out = LispVal::Nil;
                 for v in result.into_iter().rev() {
-                    out = LispVal::Cons {
-                        car: Shared::new(v),
-                        cdr: Shared::new(out),
-                    };
+                    out = LispVal::cons(v, out);
                 }
                 Ok(out)
             }
@@ -267,7 +263,9 @@ pub(super) fn apply(
                 loop {
                     match &cur {
                         LispVal::Nil => return Ok(LispVal::Nil),
-                        LispVal::Cons { car, cdr } => {
+                        LispVal::Cons(cell1) => {
+                            let car = &cell1.car;
+                            let cdr = &cell1.cdr;
                             let clause = list_to_vec(car)?;
                             if clause.len() != 2 {
                                 return Err(LispError::Generic(format!(
@@ -279,7 +277,7 @@ pub(super) fn apply(
                             if test != LispVal::Nil {
                                 return eval(&clause[1], &eval_env);
                             }
-                            cur = cdr.as_ref().clone();
+                            cur = cdr.clone();
                         }
                         other => {
                             return Err(LispError::Generic(format!(
@@ -343,7 +341,7 @@ pub(super) fn apply(
                     ));
                 }
                 match &args[0] {
-                    LispVal::Cons { .. } => Ok(LispVal::Nil),
+                    LispVal::Cons(_) => Ok(LispVal::Nil),
                     _ => Ok(LispVal::Symbol(env.intern_symbol("T"))),
                 }
             }
@@ -871,10 +869,10 @@ pub(super) fn apply(
                     }
                 };
                 match crate::module_source_lookup(&name, env) {
-                    Some((src, origin)) => Ok(LispVal::Cons {
-                        car: Shared::new(LispVal::string(src)),
-                        cdr: Shared::new(LispVal::string(origin.to_string())),
-                    }),
+                    Some((src, origin)) => Ok(LispVal::cons(
+                        LispVal::string(src),
+                        LispVal::string(origin.to_string()),
+                    )),
                     None => Ok(LispVal::Nil),
                 }
             }
@@ -890,10 +888,7 @@ pub(super) fn apply(
                 }
                 let mut out = LispVal::Nil;
                 for p in env.module_search_paths().into_iter().rev() {
-                    out = LispVal::Cons {
-                        car: Shared::new(LispVal::string(p.display().to_string())),
-                        cdr: Shared::new(out),
-                    };
+                    out = LispVal::cons(LispVal::string(p.display().to_string()), out);
                 }
                 Ok(out)
             }
@@ -1270,13 +1265,9 @@ pub(super) fn apply(
                     .filter_map(|entry| entry.ok().and_then(|e| e.file_name().into_string().ok()))
                     .collect();
                 names.sort();
-                let list = names
-                    .into_iter()
-                    .rev()
-                    .fold(LispVal::Nil, |cdr, name| LispVal::Cons {
-                        car: Shared::new(LispVal::string(name)),
-                        cdr: Shared::new(cdr),
-                    });
+                let list = names.into_iter().rev().fold(LispVal::Nil, |cdr, name| {
+                    LispVal::cons(LispVal::string(name), cdr)
+                });
                 Ok(list)
             }
 
@@ -1657,10 +1648,7 @@ pub(super) fn apply(
                 }
                 let mut out = LispVal::Nil;
                 for t in triples.into_iter().rev() {
-                    out = LispVal::Cons {
-                        car: Shared::new(t),
-                        cdr: Shared::new(out),
-                    };
+                    out = LispVal::cons(t, out);
                 }
                 Ok(out)
             }
@@ -1685,13 +1673,9 @@ pub(super) fn apply(
                 }
                 let mut names = env.features_list();
                 names.sort();
-                let list = names
-                    .into_iter()
-                    .rev()
-                    .fold(LispVal::Nil, |cdr, n| LispVal::Cons {
-                        car: Shared::new(LispVal::string(n)),
-                        cdr: Shared::new(cdr),
-                    });
+                let list = names.into_iter().rev().fold(LispVal::Nil, |cdr, n| {
+                    LispVal::cons(LispVal::string(n), cdr)
+                });
                 Ok(list)
             }
             BuiltinFunc::Shell => apply_shell(args, env),
@@ -2529,7 +2513,7 @@ fn apply_record_type_op(
             }
             // Parametric form (0.3 HM generics): (record-declare '(name p...)
             // '((field ty)...)) declares a generic record/ctor.
-            if let LispVal::Cons { .. } = &args[0] {
+            if let LispVal::Cons(_) = &args[0] {
                 let parts = list_to_vec(&args[0])?;
                 let mut names = Vec::with_capacity(parts.len());
                 for p in &parts {
@@ -2644,7 +2628,7 @@ fn apply_record_type_op(
                 ));
             }
             // Parametric form: (variant-declare '(name p...) '(ctor...)).
-            if let LispVal::Cons { .. } = &args[0] {
+            if let LispVal::Cons(_) = &args[0] {
                 let parts = list_to_vec(&args[0])?;
                 let mut names = Vec::with_capacity(parts.len());
                 for p in &parts {
@@ -2682,14 +2666,16 @@ fn apply_record_type_op(
             loop {
                 match &cur {
                     LispVal::Nil => break,
-                    LispVal::Cons { car, cdr } => {
-                        let LispVal::Symbol(c) = car.as_ref() else {
+                    LispVal::Cons(cell) => {
+                        let car = &cell.car;
+                        let cdr = &cell.cdr;
+                        let LispVal::Symbol(c) = car else {
                             return Err(LispError::Generic(
                                 "VARIANT-DECLARE: ctors must be symbols".to_string(),
                             ));
                         };
                         ctors.push(c.borrow().name.clone());
-                        cur = cdr.as_ref().clone();
+                        cur = cdr.clone();
                     }
                     _ => {
                         return Err(LispError::Generic(

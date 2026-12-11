@@ -133,14 +133,18 @@ fn expect_string_alist(
     items
         .into_iter()
         .map(|v| match &v {
-            LispVal::Cons { car, cdr } => match (car.as_ref(), cdr.as_ref()) {
-                (LispVal::String(k), LispVal::String(v)) => Ok(((**k).clone(), (**v).clone())),
-                _ => Err(LispError::Generic(format!(
-                    "{}: expected an alist of (string . string), got {}",
-                    who.to_uppercase(),
-                    err_val(&v)
-                ))),
-            },
+            LispVal::Cons(cell) => {
+                let car = &cell.car;
+                let cdr = &cell.cdr;
+                match (car, cdr) {
+                    (LispVal::String(k), LispVal::String(v)) => Ok(((**k).clone(), (**v).clone())),
+                    _ => Err(LispError::Generic(format!(
+                        "{}: expected an alist of (string . string), got {}",
+                        who.to_uppercase(),
+                        err_val(&v)
+                    ))),
+                }
+            }
             other => Err(LispError::Generic(format!(
                 "{}: expected an alist of (string . string), got {}",
                 who.to_uppercase(),
@@ -239,10 +243,7 @@ fn expect_os_child<'a>(
 // ── Structured error / alist construction ──────────────────────────────────
 
 fn cons(car: LispVal, cdr: LispVal) -> LispVal {
-    LispVal::Cons {
-        car: Shared::new(car),
-        cdr: Shared::new(cdr),
-    }
+    LispVal::cons(car, cdr)
 }
 
 /// Build a proper alist `((key1 . val1) (key2 . val2) ...)` from `pairs`,

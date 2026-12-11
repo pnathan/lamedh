@@ -110,7 +110,10 @@ fn bool_val(b: bool, env: &Shared<Environment>) -> LispVal {
 
 fn car_of(v: &LispVal) -> Result<LispVal, LispError> {
     match v {
-        LispVal::Cons { car, .. } => Ok(car.as_ref().clone()),
+        LispVal::Cons(cell) => {
+            let car = &cell.car;
+            Ok(car.clone())
+        }
         LispVal::Nil => Ok(LispVal::Nil),
         other => Err(LispError::Generic(format!(
             "CAR: expected a list, got {}",
@@ -121,7 +124,10 @@ fn car_of(v: &LispVal) -> Result<LispVal, LispError> {
 
 fn cdr_of(v: &LispVal) -> Result<LispVal, LispError> {
     match v {
-        LispVal::Cons { cdr, .. } => Ok(cdr.as_ref().clone()),
+        LispVal::Cons(cell) => {
+            let cdr = &cell.cdr;
+            Ok(cdr.clone())
+        }
         LispVal::Nil => Ok(LispVal::Nil),
         other => Err(LispError::Generic(format!(
             "CDR: expected a list, got {}",
@@ -147,17 +153,12 @@ pub(crate) fn lisp_equal(a: &LispVal, b: &LispVal) -> Option<bool> {
 fn equal_at(mut a: &LispVal, mut b: &LispVal, depth: usize) -> Option<bool> {
     loop {
         match (a, b) {
-            (
-                LispVal::Cons {
-                    car: car1,
-                    cdr: cdr1,
-                },
-                LispVal::Cons {
-                    car: car2,
-                    cdr: cdr2,
-                },
-            ) => {
-                if matches!(car1.as_ref(), LispVal::Cons { .. }) {
+            (LispVal::Cons(cell2), LispVal::Cons(cell1)) => {
+                let car1 = &cell2.car;
+                let cdr1 = &cell2.cdr;
+                let car2 = &cell1.car;
+                let cdr2 = &cell1.cdr;
+                if matches!(car1, LispVal::Cons(_)) {
                     if depth >= EQUAL_CAR_DEPTH {
                         return None;
                     }
@@ -170,7 +171,7 @@ fn equal_at(mut a: &LispVal, mut b: &LispVal, depth: usize) -> Option<bool> {
                 a = cdr1;
                 b = cdr2;
             }
-            (LispVal::Cons { .. }, _) | (_, LispVal::Cons { .. }) => return Some(false),
+            (LispVal::Cons(_), _) | (_, LispVal::Cons(_)) => return Some(false),
             _ => return Some(a == b),
         }
     }
@@ -191,11 +192,10 @@ fn reverse_onto(lst: &LispVal, mut acc: LispVal) -> Result<LispVal, LispError> {
     loop {
         match cur {
             LispVal::Nil => return Ok(acc),
-            LispVal::Cons { car, cdr } => {
-                acc = LispVal::Cons {
-                    car: car.clone(),
-                    cdr: Shared::new(acc),
-                };
+            LispVal::Cons(cell) => {
+                let car = &cell.car;
+                let cdr = &cell.cdr;
+                acc = LispVal::cons(car.clone(), acc);
                 cur = cdr;
             }
             // The Lisp body evaluates (cdr lst) first.
@@ -212,9 +212,9 @@ pub(crate) fn call_intrinsic(
 ) -> Option<Result<LispVal, LispError>> {
     Some(match op {
         Intrinsic::Null => Ok(bool_val(matches!(args[0], LispVal::Nil), env)),
-        Intrinsic::Consp => Ok(bool_val(matches!(args[0], LispVal::Cons { .. }), env)),
+        Intrinsic::Consp => Ok(bool_val(matches!(args[0], LispVal::Cons(_)), env)),
         Intrinsic::Listp => Ok(bool_val(
-            matches!(args[0], LispVal::Nil | LispVal::Cons { .. }),
+            matches!(args[0], LispVal::Nil | LispVal::Cons(_)),
             env,
         )),
         Intrinsic::Cxr(ops) => {
@@ -234,7 +234,9 @@ pub(crate) fn call_intrinsic(
             loop {
                 match cur {
                     LispVal::Nil => break Ok(LispVal::Nil),
-                    LispVal::Cons { car, cdr } => {
+                    LispVal::Cons(cell3) => {
+                        let car = &cell3.car;
+                        let cdr = &cell3.cdr;
                         if lisp_equal(item, car)? {
                             break Ok(cur.clone());
                         }
@@ -245,7 +247,7 @@ pub(crate) fn call_intrinsic(
             }
         }
         Intrinsic::Reverse => match &args[0] {
-            LispVal::Nil | LispVal::Cons { .. } => reverse_onto(&args[0], LispVal::Nil),
+            LispVal::Nil | LispVal::Cons(_) => reverse_onto(&args[0], LispVal::Nil),
             // Strings (and the error for other atoms) stay with the Lisp body.
             _ => return None,
         },
@@ -261,9 +263,11 @@ pub(crate) fn call_intrinsic(
             loop {
                 match cur {
                     LispVal::Nil => break,
-                    LispVal::Cons { car, cdr } => {
-                        match apply(&pred, std::slice::from_ref(car.as_ref()), env) {
-                            Ok(v) if v.is_truthy() => kept.push(car.as_ref().clone()),
+                    LispVal::Cons(cell2) => {
+                        let car = &cell2.car;
+                        let cdr = &cell2.cdr;
+                        match apply(&pred, std::slice::from_ref(car), env) {
+                            Ok(v) if v.is_truthy() => kept.push(car.clone()),
                             Ok(_) => {}
                             Err(e) => return Some(Err(e)),
                         }
@@ -284,8 +288,10 @@ pub(crate) fn call_intrinsic(
             loop {
                 match cur {
                     LispVal::Nil => break Ok(acc),
-                    LispVal::Cons { car, cdr } => {
-                        acc = match apply(&f, &[acc, car.as_ref().clone()], env) {
+                    LispVal::Cons(cell1) => {
+                        let car = &cell1.car;
+                        let cdr = &cell1.cdr;
+                        acc = match apply(&f, &[acc, car.clone()], env) {
                             Ok(v) => v,
                             Err(e) => return Some(Err(e)),
                         };
@@ -343,9 +349,7 @@ fn same(a: &LispVal, b: &LispVal) -> bool {
         (V::Array(x), V::Array(y)) => Shared::ptr_eq(x, y),
         (V::Native(x), V::Native(y)) => Shared::ptr_eq(x, y),
         (V::Symbol(x), V::Symbol(y)) => Shared::ptr_eq(x, y),
-        (V::Cons { car: a1, cdr: d1 }, V::Cons { car: a2, cdr: d2 }) => {
-            Shared::ptr_eq(a1, a2) && Shared::ptr_eq(d1, d2)
-        }
+        (V::Cons(x), V::Cons(y)) => Shared::ptr_eq(x, y),
         (V::Nil, V::Nil) => true,
         (V::Number(x), V::Number(y)) => x == y,
         // Boxed operatives and other values have no shared identity: the
@@ -462,7 +466,9 @@ fn collect_symbols(form: &LispVal, out: &mut Vec<u32>, depth: usize) {
                 out.push(s.borrow().id);
                 return;
             }
-            LispVal::Cons { car, cdr } => {
+            LispVal::Cons(cell) => {
+                let car = &cell.car;
+                let cdr = &cell.cdr;
                 collect_symbols(car, out, depth + 1);
                 cur = cdr;
             }
@@ -562,11 +568,15 @@ fn protocol_length(symbols: &crate::environment::SymbolTable) -> Option<(u32, In
             "instances" => {
                 let mut kinds = Vec::new();
                 let mut cur = &value;
-                while let LispVal::Cons { car, cdr } = cur {
-                    let LispVal::Cons { car: k, cdr: f } = car.as_ref() else {
+                while let LispVal::Cons(cell2) = cur {
+                    let car = &cell2.car;
+                    let cdr = &cell2.cdr;
+                    let LispVal::Cons(cell1) = car else {
                         return None;
                     };
-                    let (LispVal::Symbol(k), LispVal::Lambda(f)) = (k.as_ref(), f.as_ref()) else {
+                    let k = &cell1.car;
+                    let f = &cell1.cdr;
+                    let (LispVal::Symbol(k), LispVal::Lambda(f)) = (k, f) else {
                         return None;
                     };
                     kinds.push(k.borrow().name.clone());

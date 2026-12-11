@@ -1583,10 +1583,7 @@ fn rand_lispval(
         6 => {
             let car = rand_lispval(rng, env, pool, depth - 1);
             let cdr = rand_lispval(rng, env, pool, depth - 1);
-            LispVal::Cons {
-                car: Shared::new(car),
-                cdr: Shared::new(cdr),
-            }
+            LispVal::cons(car, cdr)
         }
         _ => {
             let n = rng.below(3);

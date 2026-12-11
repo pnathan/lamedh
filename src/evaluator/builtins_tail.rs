@@ -277,17 +277,16 @@ pub(super) fn apply_plist_op(
                 }
             };
             let mut current = pairs;
-            while let LispVal::Cons { car, cdr } = current {
-                if let LispVal::Cons {
-                    car: sym,
-                    cdr: rest,
-                } = &**car
-                    && let LispVal::Symbol(s) = &**sym
-                    && let LispVal::Cons { car: val, cdr: _ } = &**rest
+            while let LispVal::Cons(cell) = current {
+                let car = &cell.car;
+                let cdr = &cell.cdr;
+                if let LispVal::Cons(c) = car
+                    && let LispVal::Symbol(s) = &c.car
+                    && let LispVal::Cons(rest) = &c.cdr
                 {
                     s.borrow_mut()
                         .plist
-                        .insert(indicator.to_string(), val.as_ref().clone());
+                        .insert(indicator.to_string(), rest.car.clone());
                 }
                 current = cdr;
             }

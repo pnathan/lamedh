@@ -103,10 +103,7 @@ fn io_error(
     name: &str,
     detail: &str,
 ) -> LispError {
-    let cons = |car: LispVal, cdr: LispVal| LispVal::Cons {
-        car: Shared::new(car),
-        cdr: Shared::new(cdr),
-    };
+    let cons = |car: LispVal, cdr: LispVal| LispVal::cons(car, cdr);
     let sym = |s: &str| LispVal::Symbol(env.intern_symbol(s));
     let pair = |k: &str, v: LispVal| cons(sym(k), v);
     let data = cons(
@@ -148,10 +145,7 @@ fn io_error_categorized(
         LispError::Signaled(v) => {
             if let LispVal::Error(e) = v.as_ref() {
                 let sym = |s: &str| LispVal::Symbol(env.intern_symbol(s));
-                let cons = |car: LispVal, cdr: LispVal| LispVal::Cons {
-                    car: Shared::new(car),
-                    cdr: Shared::new(cdr),
-                };
+                let cons = |car: LispVal, cdr: LispVal| LispVal::cons(car, cdr);
                 let category_pair = cons(sym(":CATEGORY"), sym(&format!(":{category}")));
                 let data = cons(category_pair, e.data.clone());
                 LispError::Signaled(Box::new(LispVal::Error(Shared::new(crate::ErrorObj {

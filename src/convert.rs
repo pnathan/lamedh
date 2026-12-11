@@ -253,7 +253,9 @@ impl<T: FromLisp> FromLisp for Vec<T> {
         loop {
             match cur {
                 LispVal::Nil => return Ok(out),
-                LispVal::Cons { car, cdr } => {
+                LispVal::Cons(cell) => {
+                    let car = &cell.car;
+                    let cdr = &cell.cdr;
                     let i = out.len();
                     out.push(T::from_lisp(car).map_err(|e| ConvertError {
                         expected: Self::expected(),

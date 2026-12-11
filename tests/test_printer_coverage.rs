@@ -152,27 +152,21 @@ fn test_print_lambda() {
 fn test_print_deeply_nested_dotted_pair() {
     // ((a . b) . c)
     let env = Environment::new();
-    let inner = LispVal::Cons {
-        car: Shared::new(LispVal::Symbol(env.intern_symbol("A"))),
-        cdr: Shared::new(LispVal::Symbol(env.intern_symbol("B"))),
-    };
-    let outer = LispVal::Cons {
-        car: Shared::new(inner),
-        cdr: Shared::new(LispVal::Symbol(env.intern_symbol("C"))),
-    };
+    let inner = LispVal::cons(
+        LispVal::Symbol(env.intern_symbol("A")),
+        LispVal::Symbol(env.intern_symbol("B")),
+    );
+    let outer = LispVal::cons(inner, LispVal::Symbol(env.intern_symbol("C")));
     assert_eq!(print(&outer), "((A . B) . C)");
 }
 
 #[test]
 fn test_print_list_with_dotted_tail() {
     // (1 2 . 3)
-    let list = LispVal::Cons {
-        car: Shared::new(LispVal::Number(1)),
-        cdr: Shared::new(LispVal::Cons {
-            car: Shared::new(LispVal::Number(2)),
-            cdr: Shared::new(LispVal::Number(3)),
-        }),
-    };
+    let list = LispVal::cons(
+        LispVal::Number(1),
+        LispVal::cons(LispVal::Number(2), LispVal::Number(3)),
+    );
     assert_eq!(print(&list), "(1 2 . 3)");
 }
 

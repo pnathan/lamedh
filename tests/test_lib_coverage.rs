@@ -138,36 +138,21 @@ fn test_lispval_cross_type_not_eq() {
 
 #[test]
 fn test_lispval_cons_eq() {
-    let c1 = LispVal::Cons {
-        car: Shared::new(LispVal::Number(1)),
-        cdr: Shared::new(LispVal::Nil),
-    };
-    let c2 = LispVal::Cons {
-        car: Shared::new(LispVal::Number(1)),
-        cdr: Shared::new(LispVal::Nil),
-    };
+    let c1 = LispVal::cons(LispVal::Number(1), LispVal::Nil);
+    let c2 = LispVal::cons(LispVal::Number(1), LispVal::Nil);
     assert_eq!(c1, c2);
 }
 
 #[test]
 fn test_lispval_cons_neq_car() {
-    let c1 = LispVal::Cons {
-        car: Shared::new(LispVal::Number(1)),
-        cdr: Shared::new(LispVal::Nil),
-    };
-    let c2 = LispVal::Cons {
-        car: Shared::new(LispVal::Number(2)),
-        cdr: Shared::new(LispVal::Nil),
-    };
+    let c1 = LispVal::cons(LispVal::Number(1), LispVal::Nil);
+    let c2 = LispVal::cons(LispVal::Number(2), LispVal::Nil);
     assert_ne!(c1, c2);
 }
 
 #[test]
 fn test_lispval_cons_neq_nil() {
-    let c = LispVal::Cons {
-        car: Shared::new(LispVal::Number(1)),
-        cdr: Shared::new(LispVal::Nil),
-    };
+    let c = LispVal::cons(LispVal::Number(1), LispVal::Nil);
     assert_ne!(c, LispVal::Nil);
 }
 
@@ -371,10 +356,7 @@ fn test_lispval_hash_nil() {
 #[test]
 fn test_lispval_hash_cons() {
     let mut set: HashSet<LispVal> = HashSet::new();
-    let c = LispVal::Cons {
-        car: Shared::new(LispVal::Number(1)),
-        cdr: Shared::new(LispVal::Nil),
-    };
+    let c = LispVal::cons(LispVal::Number(1), LispVal::Nil);
     set.insert(c.clone());
     assert!(set.contains(&c));
 }

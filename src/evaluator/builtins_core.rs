@@ -336,7 +336,10 @@ pub(super) fn apply_list_op(op: &BuiltinFunc, args: &[LispVal]) -> Result<LispVa
                 ));
             }
             match &args[0] {
-                LispVal::Cons { car, .. } => Ok(car.as_ref().clone()),
+                LispVal::Cons(cell2) => {
+                    let car = &cell2.car;
+                    Ok(car.clone())
+                }
                 LispVal::Nil => Ok(LispVal::Nil),
                 other => Err(LispError::Generic(format!(
                     "CAR: expected a list, got {}",
@@ -351,7 +354,10 @@ pub(super) fn apply_list_op(op: &BuiltinFunc, args: &[LispVal]) -> Result<LispVa
                 ));
             }
             match &args[0] {
-                LispVal::Cons { cdr, .. } => Ok(cdr.as_ref().clone()),
+                LispVal::Cons(cell1) => {
+                    let cdr = &cell1.cdr;
+                    Ok(cdr.clone())
+                }
                 LispVal::Nil => Ok(LispVal::Nil),
                 other => Err(LispError::Generic(format!(
                     "CDR: expected a list, got {}",
@@ -365,10 +371,7 @@ pub(super) fn apply_list_op(op: &BuiltinFunc, args: &[LispVal]) -> Result<LispVa
                     "cons requires exactly two arguments".to_string(),
                 ));
             }
-            Ok(LispVal::Cons {
-                car: Shared::new(args[0].clone()),
-                cdr: Shared::new(args[1].clone()),
-            })
+            Ok(LispVal::cons(args[0].clone(), args[1].clone()))
         }
         _ => Err(LispError::Generic("Not a list operation".to_string())),
     }
@@ -1447,9 +1450,9 @@ pub(super) fn apply_logical_op(
                 ));
             }
             // EQ on cons cells is pointer/identity comparison (issue #454):
-            // the same cons cell (i.e. the same underlying `Shared` car and
-            // cdr allocations — `cons` always allocates fresh ones, and
-            // cloning a `LispVal::Cons` only bumps their refcounts) is EQ to
+            // the same cons cell (i.e. the same underlying `Shared` cell
+            // allocation — `cons` always allocates a fresh one, and cloning a
+            // `LispVal::Cons` only bumps its refcount) is EQ to
             // itself, while two structurally-equal but separately allocated
             // cons cells are not. This intentionally does not reuse
             // `PartialEq for LispVal`'s Cons arm, which is deep structural
@@ -1458,16 +1461,7 @@ pub(super) fn apply_logical_op(
             // already identity-or-value per type there (Part IV of
             // KERNEL.md).
             let is_eq = match (&args[0], &args[1]) {
-                (
-                    LispVal::Cons {
-                        car: car1,
-                        cdr: cdr1,
-                    },
-                    LispVal::Cons {
-                        car: car2,
-                        cdr: cdr2,
-                    },
-                ) => Shared::ptr_eq(car1, car2) && Shared::ptr_eq(cdr1, cdr2),
+                (LispVal::Cons(a), LispVal::Cons(b)) => Shared::ptr_eq(a, b),
                 _ => args[0] == args[1],
             };
             if is_eq {
@@ -1707,33 +1701,31 @@ fn sexpr_rename(form: &LispVal, table: &HashMap<LispVal, LispVal>) -> LispVal {
             }
             form.clone()
         }
-        LispVal::Cons { car, cdr } => {
+        LispVal::Cons(cell) => {
+            let car = &cell.car;
+            let cdr = &cell.cdr;
             if head_is_quote(car) {
                 return form.clone();
             }
             // Iterative spine walk: collect renamed cars until a quote-headed
             // sub-spine (kept shared) or a non-cons tail.
             let mut cars: Vec<LispVal> = vec![sexpr_rename(car, table)];
-            let mut cur: Shared<LispVal> = cdr.clone();
+            let mut cur: &LispVal = cdr;
             let tail: LispVal = loop {
-                match &*cur {
-                    LispVal::Cons { car, cdr } => {
-                        if head_is_quote(car) {
-                            break (*cur).clone();
+                match cur {
+                    LispVal::Cons(c) => {
+                        if head_is_quote(&c.car) {
+                            break cur.clone();
                         }
-                        cars.push(sexpr_rename(car, table));
-                        let next = cdr.clone();
-                        cur = next;
+                        cars.push(sexpr_rename(&c.car, table));
+                        cur = &c.cdr;
                     }
                     other => break sexpr_rename(other, table),
                 }
             };
             let mut out = tail;
             for c in cars.into_iter().rev() {
-                out = LispVal::Cons {
-                    car: Shared::new(c),
-                    cdr: Shared::new(out),
-                };
+                out = LispVal::cons(c, out);
             }
             out
         }
@@ -2026,16 +2018,13 @@ pub(super) fn apply_shell(
     let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
 
     // Build (code stdout stderr) so Lisp can compose on the result.
-    Ok(LispVal::Cons {
-        car: Shared::new(LispVal::Number(code)),
-        cdr: Shared::new(LispVal::Cons {
-            car: Shared::new(LispVal::string(stdout)),
-            cdr: Shared::new(LispVal::Cons {
-                car: Shared::new(LispVal::string(stderr)),
-                cdr: Shared::new(LispVal::Nil),
-            }),
-        }),
-    })
+    Ok(LispVal::cons(
+        LispVal::Number(code),
+        LispVal::cons(
+            LispVal::string(stdout),
+            LispVal::cons(LispVal::string(stderr), LispVal::Nil),
+        ),
+    ))
 }
 
 /// `1.5f0`-style float32 token (the reader's syntax), for `string->number`.

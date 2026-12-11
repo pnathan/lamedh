@@ -379,10 +379,7 @@ pub(super) fn apply_regex_op(
                             }
                             None => LispVal::Nil,
                         };
-                        items.push(LispVal::Cons {
-                            car: Shared::new(LispVal::string(name.to_string())),
-                            cdr: Shared::new(value),
-                        });
+                        items.push(LispVal::cons(LispVal::string(name.to_string()), value));
                     }
                     Ok(vec_to_list(items))
                 }
