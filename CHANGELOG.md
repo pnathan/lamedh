@@ -1,6 +1,6 @@
 # v0.5.1 — unreleased
 
-## Typed cons lists in `defun-typed` (PR #TBD)
+## Typed cons lists in `defun-typed` (PR #731)
 
 - `defun-typed` signatures and bodies accept `(list T)` for `T` in `int64`,
   `float64`, `float32`, `char`, and `(pair A B)` whose halves are such
