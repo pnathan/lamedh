@@ -48,6 +48,63 @@
   `($length "K123")` per loop iteration in cachegrind instructions (was
   about 8x).
 
+## Boot skips type analysis of stdlib functions that cannot go native (#427)
+
+- Every plain `defun` runs the typed tier's definition-time analysis. Loading
+  the embedded stdlib analyzed about 1,465 definitions to make 14 of them
+  native, and that was 40% of boot. While an embedded stdlib source loads
+  (`with_stdlib`, `with_prelude`, `require` of an embedded module), only the
+  names in `lamedh::boot::STDLIB_NATIVE_DEFUNS` are analyzed; every other
+  name is left dynamic without analysis, which is what its analysis would
+  have decided. User definitions are analyzed exactly as before.
+- Measured (release CLI, empty script, cachegrind): 1,463M -> 887M
+  instructions (-39%).
+- `tests/test_boot_analysis.rs` reruns the full analysis over every embedded
+  load order and fails if the list drifts from it. A stale list cannot give
+  a wrong result: a native function falls back to the same closure.
+- The reader dispatches on a form's first byte for lists, strings, plain
+  symbols and the quote family instead of trying every production in turn
+  (each attempt also re-interned `QUOTE`, `UNQUOTE` and friends). Forms and
+  errors are unchanged; `tests/test_reader_fast_dispatch.rs` compares both
+  paths over every Lisp source in the repository. Reading the stdlib costs
+  about half as much; boot 887M -> 764M instructions.
+
+## **Breaking**: the CLI starts in the core world; libraries load only when asked for (#427)
+
+- **Breaking.** `lamedh` (script, `-s`, REPL, `--test`) now starts with the
+  core: the Prelude plus records (`defrecord`), modules, variants, the type
+  table, protocols and the portable checker (`CORE_FILES` in `src/lib.rs`).
+  Every other stdlib file is a library that loads only by `(require 'name)`
+  or `--library name` (`-l`, repeatable): `json`, `http`, `os`, `match`,
+  `rules`, `instrument` (`trace`, `time`, `step-count`), `guard`
+  (`with-fuel`), `testing` (`deftest`), `hashtable`, `typed-island`,
+  `help-data`, and the rest. Nothing loads on first use. A program that used
+  a library without `require` now fails with an error naming the library:
+  `Unbound variable: JSON:PARSE — defined by library JSON, which is not
+  loaded; add (require 'json) or run with --library json`.
+  Migration: add `(require 'name)` for each library the program uses, or run
+  it with `--library all` for the old world. `--test` loads `testing` itself.
+  `--mcp` and the Rust `Environment::with_stdlib()` are unchanged (whole
+  standard library).
+- Boot cost (cachegrind, empty script): core 278M instructions (the old
+  default was 1,463M before this release; the whole library is now 772M),
+  `--prelude` 85M (about 15 ms), `--naked` 1.7M (about 2 ms; builtins and
+  special forms only, no `defun`, no `require`).
+- Embedder API: `Environment::with_core()` / `with_core_fresh()`,
+  `Environment::naked()`, `Environment::with_libraries(&["json", ...])` (the
+  core plus those libraries), and `lamedh::load_core`.
+- `47-typed-island.lisp` is now the requirable library `typed-island`.
+- Every embedded library now loads on its own: `variants` and `protocols`
+  require `condensation` before using it, `regex` and `hashtable` call
+  `provide`, and `net` no longer lists its record type name as an export
+  (which made `require` warn). `tests/test_library_require.rs` checks each
+  library alone and that every name the error attributes to a library is
+  bound once that library loads.
+- Examples and benchmarks that use libraries now `require` them
+  (`fibonacci`, `sandbox-fuel`, `symbolic-diff`, `hashtable/bench`,
+  `realistic-optjit`); the docs-generation scripts load `doc-renderer` and
+  `help-data`.
+
 ## Startup: the checker reuses derived callee schemes across definitions (#702)
 
 - Every `defun` is type-checked, and checking derives the scheme of each

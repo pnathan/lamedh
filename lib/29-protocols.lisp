@@ -23,6 +23,11 @@
 ;;; instance, so protocolizing an existing builtin (like LENGTH) keeps
 ;;; everything it already handled while instances extend it to new types.
 
+;; Load-time dependency: the definitions below call CONDENSE-PUT
+;; (lib/20-condensation.lisp) while this file loads, so it must be
+;; required before them, not only via 'modules at the end.
+(require 'condensation)
+
 (def $protocol-instances (make-hash-table))
 (def $protocol-fallbacks (make-hash-table))
 ;; Which argument position each protocol dispatches on (default 0).

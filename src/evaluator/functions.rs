@@ -785,10 +785,17 @@ pub(super) fn optimize_function(name: &str, env: &Shared<Environment>) -> String
         env.jit_retire(name);
         return format!("{name} has an empty body");
     }
+    // Embedded stdlib load: only names recorded as going native are analyzed;
+    // every other verdict would only retire the name (see `crate::boot`).
+    if crate::boot::skip_defun_analysis(name) {
+        env.jit_retire(name);
+        return format!("{name} : analysis skipped (embedded stdlib, not native)");
+    }
     // One pass: check (reports type errors even when nothing compiles), then
     // compile if compileable.
     match env.jit_analyze_untyped(name, &lam.params, &body_forms) {
         crate::jit::Analysis::Native(scheme) => {
+            crate::boot::note_native(name);
             // Keep the original closure as the fallback for non-matching
             // calls. Bind GLOBALLY: jit-optimize semantically rebinds the
             // function's definition — when invoked from inside a call frame

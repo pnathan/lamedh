@@ -408,10 +408,7 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
             // walk their frames. Only the cold unbound path formats the name.
             let value = env.resolve(s).ok_or_else(|| {
                 let name = s.borrow().name.clone();
-                let suffix = crate::teaching_errors::teaching_suffix(
-                    &name,
-                    env.bound_symbol_names().into_iter(),
-                );
+                let suffix = crate::boot::unbound_suffix(&name, env);
                 LispError::Generic(format!("Unbound variable: {name}{suffix}"))
             })?;
 
@@ -964,10 +961,7 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
                         if let LispVal::Symbol(s) = arg {
                             let func = env.get(&s.borrow().name).ok_or_else(|| {
                                 let name = s.borrow().name.clone();
-                                let suffix = crate::teaching_errors::teaching_suffix(
-                                    &name,
-                                    env.bound_symbol_names().into_iter(),
-                                );
+                                let suffix = crate::boot::unbound_suffix(&name, env);
                                 LispError::Generic(format!("Undefined function: {name}{suffix}"))
                             })?;
 
