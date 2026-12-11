@@ -870,7 +870,10 @@ impl Emitter {
 
     fn while_(&mut self, t: &Core, b: &Core) -> R<()> {
         if self.version_depth < MAX_VERSION_DEPTH
-            && let Some(plan) = bounds::plan_while_with(t, b, true)
+            && let Some(plan) = bounds::plan_while(t, b)
+            // The wasm tier hoists only plain `a[i]` accesses; a plan made
+            // only of offset accesses (`a[i + c]`) keeps every check.
+            && !plan.arrays.is_empty()
         {
             // i0 >= 0 && n <= len(a) for every hoisted array.
             self.slot_word(plan.idx);
@@ -938,7 +941,7 @@ impl Emitter {
         self.val(end, Rep::I64)?;
         self.lset(te);
         let plan = (self.version_depth < MAX_VERSION_DEPTH)
-            .then(|| bounds::plan_for_with(slot, start, end, step, body, true))
+            .then(|| bounds::plan_for(slot, start, end, step, body))
             .flatten();
         let Some(plan) = plan else {
             return self.for_loop(slot, ts, te, c, body);

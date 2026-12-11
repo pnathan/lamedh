@@ -5,9 +5,217 @@ use super::*;
 
 pub(super) type Scope = Vec<(String, Ty)>;
 
-/// Source of a plain lambda's (params, body) for on-demand call-site
-/// checking (#308) — backed by the environment in checker entry points.
-pub(super) type LambdaSource<'a> = &'a dyn Fn(&str) -> Option<(Vec<String>, Vec<LispVal>)>;
+/// Source of a callee's current lambda for on-demand call-site checking
+/// (#308) — backed by the environment in checker entry points. The lambda
+/// itself (not a copy of its parts) is returned so its identity can
+/// fingerprint a cached derivation (#702); [`lambda_parts`] gives the
+/// (params, body forms) the checker reads.
+pub(super) type LambdaSource<'a> = &'a dyn Fn(&str) -> Option<crate::Shared<crate::Lambda>>;
+
+/// The (params, body forms) of `lam` the checker derives a scheme from, or
+/// `None` when it has none (a `&rest` parameter, or an empty body).
+pub(super) fn lambda_parts(lam: &crate::Lambda) -> Option<(Vec<String>, Vec<LispVal>)> {
+    if lam.rest_param.is_some() {
+        return None;
+    }
+    let body_forms: Vec<LispVal> = match lam.body.as_ref() {
+        LispVal::Cons(c) if matches!(&c.car, LispVal::Symbol(s) if s.borrow().name == "PROGN") => {
+            let mut out = Vec::new();
+            let mut cur = &c.cdr;
+            while let LispVal::Cons(cell) = cur {
+                out.push(cell.car.clone());
+                cur = &cell.cdr;
+            }
+            out
+        }
+        other => vec![other.clone()],
+    };
+    if body_forms.is_empty() {
+        return None;
+    }
+    Some((lam.params.clone(), body_forms))
+}
+
+/// One name a derivation depended on, and what it read for it.
+pub(super) type Dep = (String, DepFp);
+
+/// What a derivation read for one callee name (#702).
+#[derive(Clone, Debug)]
+pub(super) enum DepFp {
+    /// The resolver's answer: the lambda the name was bound to (`None`: not
+    /// a lambda). Revalidated by pointer identity.
+    Lambda(Option<crate::Shared<crate::Lambda>>),
+    /// A typed function, declared scheme or protocol of that name. Not
+    /// revalidated: the registry drops every entry naming it when any of
+    /// those changes (`Jit::forget_dependents`).
+    Registry,
+}
+
+/// A callee scheme derived through the resolver, kept across checker runs
+/// (#702). Valid while the registry is at `world` and every dep still
+/// resolves to the same lambda; see [`DeriveTrack`].
+#[derive(Clone, Debug)]
+pub(super) struct CachedScheme {
+    pub(super) scheme: Option<infer::Scheme>,
+    pub(super) deps: Rc<[Dep]>,
+    pub(super) world: u64,
+}
+
+/// The cross-run store of [`CachedScheme`]s, indexed by dependency so a
+/// change to one name drops only the entries that read it. The index is
+/// exact (each entry is listed once under each of its deps), and an entry
+/// found invalid is removed, so the store holds at most one entry per
+/// derived name.
+#[derive(Debug, Default)]
+pub(super) struct SchemeCache {
+    entries: HashMap<String, CachedScheme>,
+    by_dep: HashMap<String, std::collections::BTreeSet<String>>,
+}
+
+impl SchemeCache {
+    fn insert(&mut self, name: &str, entry: CachedScheme) {
+        self.remove(name);
+        for (d, _) in entry.deps.iter() {
+            self.by_dep
+                .entry(d.clone())
+                .or_default()
+                .insert(name.to_string());
+        }
+        self.entries.insert(name.to_string(), entry);
+    }
+
+    /// Drop the entry for `name`, if any, and its index registrations.
+    fn remove(&mut self, name: &str) {
+        if let Some(old) = self.entries.remove(name) {
+            for (d, _) in old.deps.iter() {
+                if let Some(keys) = self.by_dep.get_mut(d) {
+                    keys.remove(name);
+                    if keys.is_empty() {
+                        self.by_dep.remove(d);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Drop every entry that read `name`.
+    pub(super) fn forget(&mut self, name: &str) {
+        if let Some(keys) = self.by_dep.get(name).cloned() {
+            for k in keys {
+                self.remove(&k);
+            }
+        }
+    }
+
+    /// Drop every entry (a registry change every derivation may read).
+    pub(super) fn clear(&mut self) {
+        self.entries.clear();
+        self.by_dep.clear();
+    }
+}
+
+/// One callee derivation in flight: the names it resolved, and whether it
+/// read anything that depends on the enclosing context (an enclosing
+/// callee's in-flight assumption, or the top-level function's placeholder).
+struct Frame {
+    own: String,
+    deps: HashMap<String, DepFp>,
+    tainted: bool,
+}
+
+/// Cross-run caching of derived callee schemes (#702). Without it every
+/// `defun` re-derived the scheme of every transitive untyped callee from
+/// its body, which was most of stdlib load time.
+///
+/// A derived scheme is a function of (a) the typed registry, (b) the
+/// lambdas the resolver returned for every name it was asked about, and
+/// (c) the in-flight context: assumptions of enclosing callees and the
+/// placeholder of the function being checked. A result is stored only when
+/// it read nothing of (c) and its scheme is closed (every variable
+/// quantified), so it is independent of the run that produced it. It is
+/// reused only when (a) is unchanged (`world`, bumped by every registry
+/// mutation), each name in (b) still resolves to the identical lambda, and
+/// none of those names is in flight now (an assumption, or the function
+/// being checked), so a fresh derivation would read the same inputs.
+pub(super) struct DeriveTrack<'a> {
+    pub(super) cache: &'a RefCell<SchemeCache>,
+    pub(super) world: u64,
+    /// The function being checked, and its placeholder registry id.
+    pub(super) top: &'a str,
+    pub(super) top_id: usize,
+    frames: RefCell<Vec<Frame>>,
+    /// In-run deps of each `derived` memo entry; `None` when it was tainted.
+    meta: RefCell<HashMap<String, Option<Rc<[Dep]>>>>,
+    /// In-run memo of dep checks: whether `name` resolves now to the lambda
+    /// a cached entry recorded, keyed by (name, recorded lambda address).
+    seen: RefCell<HashMap<(String, usize), bool>>,
+}
+
+impl<'a> DeriveTrack<'a> {
+    pub(super) fn new(
+        cache: &'a RefCell<SchemeCache>,
+        world: u64,
+        top: &'a str,
+        top_id: usize,
+    ) -> Self {
+        DeriveTrack {
+            cache,
+            world,
+            top,
+            top_id,
+            frames: RefCell::new(Vec::new()),
+            meta: RefCell::new(HashMap::default()),
+            seen: RefCell::new(HashMap::default()),
+        }
+    }
+
+    fn taint_all(&self) {
+        for f in self.frames.borrow_mut().iter_mut() {
+            f.tainted = true;
+        }
+    }
+
+    /// An in-flight assumption for `name` was read: every derivation nested
+    /// inside `name`'s own depends on that context. `name`'s own frame does
+    /// not (its self-assumption is part of any fresh derivation of it).
+    fn taint_above(&self, name: &str) {
+        let mut frames = self.frames.borrow_mut();
+        match frames.iter().rposition(|f| f.own == name) {
+            Some(i) => {
+                for f in frames[i + 1..].iter_mut() {
+                    f.tainted = true;
+                }
+            }
+            None => {
+                for f in frames.iter_mut() {
+                    f.tainted = true;
+                }
+            }
+        }
+    }
+
+    /// Merge `deps` into the innermost frame. Outer frames receive them
+    /// when that frame finishes (its deps are merged on pop), so each
+    /// resolver answer is recorded once per frame.
+    fn add_deps(&self, deps: &[Dep]) {
+        if let Some(f) = self.frames.borrow_mut().last_mut() {
+            for (d, fp) in deps {
+                f.deps.entry(d.clone()).or_insert_with(|| fp.clone());
+            }
+        }
+    }
+}
+
+fn same_lambda(
+    a: &Option<crate::Shared<crate::Lambda>>,
+    b: &Option<crate::Shared<crate::Lambda>>,
+) -> bool {
+    match (a, b) {
+        (None, None) => true,
+        (Some(x), Some(y)) => crate::Shared::ptr_eq(x, y),
+        _ => false,
+    }
+}
 
 /// Elaboration context: read-only access to the signatures of all registered
 /// functions, so call sites can be type-checked (and self/forward references
@@ -61,6 +269,19 @@ pub(super) struct Cx<'a> {
     /// scheme is generalized *avoiding* these — see
     /// [`Infer::generalize_avoiding`].
     pub(super) avoid_gen: RefCell<Vec<u32>>,
+    /// Cross-run scheme cache for resolver-derived callees (#702); `None`
+    /// where the caller does not keep one.
+    pub(super) track: Option<DeriveTrack<'a>>,
+    /// Typed cons lists (issue: typed cons transform): whether this codegen
+    /// elaboration may build and take apart `(list T)`/`(pair A B)` values.
+    /// Set only for `defun-typed`, so plain `defun`/`defun*` auto-compilation
+    /// never changes tier because of it.
+    pub(super) lists: bool,
+    /// Slots proven to hold a non-empty list at the current point: the else
+    /// branch of `(if (null x) ...)` that never assigns `x`. `car` compiles
+    /// only on one of these (the interpreter's `(car nil)` is `NIL`, which a
+    /// typed element cannot hold).
+    pub(super) nonempty: RefCell<Vec<(usize, bool)>>,
 }
 
 /// Issue #476: a `boxed` handle is inert cargo — the only operations that
@@ -87,7 +308,7 @@ impl Cx<'_> {
     /// checker and codegen mode, so a boxed operand is refused uniformly —
     /// and, for comparison, so no `Core::Cmp` node is ever built over it.
     fn reject_boxed_arith_cmp(&self, t: &Ty) -> Result<(), String> {
-        if matches!(self.walk(t), Ty::Boxed) {
+        if self.walk_with(t, |w| matches!(w, Ty::Boxed)) {
             return Err(BOXED_ARITH_CMP_MSG.to_string());
         }
         Ok(())
@@ -106,7 +327,7 @@ impl Cx<'_> {
     /// Is `t` already known to be a float — `float64` or `float32` — under
     /// the substitution?
     fn is_float(&self, t: &Ty) -> bool {
-        matches!(self.walk(t), Ty::Float64 | Ty::Float32)
+        self.walk_with(t, |w| matches!(w, Ty::Float64 | Ty::Float32))
     }
 
     /// Integer literal `n` as a constant of float type `ft` (issue #530 /
@@ -164,6 +385,11 @@ impl Cx<'_> {
     pub(super) fn walk(&self, t: &Ty) -> Ty {
         self.infer.borrow().walk(t)
     }
+    /// Test the representative of `t` against `f` without cloning it.
+    pub(super) fn walk_with<R>(&self, t: &Ty, f: impl FnOnce(&Ty) -> R) -> R {
+        let inf = self.infer.borrow();
+        f(inf.walk_ref(t))
+    }
     /// Resolve a type to a concrete type, erroring if it is still ambiguous.
     pub(super) fn resolve(&self, t: &Ty) -> Result<Ty, String> {
         self.infer.borrow().resolve(t)
@@ -206,13 +432,20 @@ impl Cx<'_> {
             LispVal::String(_) if self.checking => Ok((Core::LitI(0), Ty::Str)),
             LispVal::Char(_) if self.checking => Ok((Core::LitI(0), Ty::Char)),
             LispVal::Nil if self.checking => Ok((Core::LitI(0), Ty::List(Box::new(self.fresh())))),
-            LispVal::Cons { .. } => {
+            // Typed cons lists: `NIL` is the empty list, word 0.
+            LispVal::Nil if self.lists => Ok((Core::LitI(0), Ty::List(Box::new(self.fresh())))),
+            LispVal::Cons(_) => {
                 let items = list_to_vec(form);
                 let head = match items.first() {
                     Some(LispVal::Symbol(s)) => s.borrow().name.clone(),
                     _ => return Err("typed core: call head must be a symbol".to_string()),
                 };
                 let args = &items[1..];
+                // Small numeric predicates/successors lower to their Core
+                // equivalent before dispatch (#427), in both modes.
+                if let Some(d) = lower_small_numeric(&head, args) {
+                    return self.elab(&d, scope, max);
+                }
                 match head.as_str() {
                     // `quotient` is the evaluator's classic name for `/` (the
                     // same builtin); `remainder`/`rem` are its truncated
@@ -398,6 +631,15 @@ impl Cx<'_> {
                     // `Core::LitI(0)` for type purposes — they typecheck untyped
                     // `defun` bodies but must NOT reach codegen (they would
                     // miscompile to literal 0), so they stay gated on `checking`.
+                    // Typed cons lists (defun-typed only): real cells.
+                    "CONS" if self.lists => self.elab_tcons(args, scope, max),
+                    "CAR" | "FIRST" if self.lists => self.elab_tcar(args, scope, max),
+                    "CDR" | "REST" if self.lists => self.elab_tcdr(args, scope, max),
+                    "NULL" | "ENDP" if self.lists => self.elab_tnull(args, CmpOp::Eq, scope, max),
+                    "CONSP" if self.lists => self.elab_tnull(args, CmpOp::Ne, scope, max),
+                    "QUOTE" if self.lists && matches!(args, [LispVal::Nil]) => {
+                        Ok((Core::LitI(0), Ty::List(Box::new(self.fresh()))))
+                    }
                     "CONS" if self.checking => self.elab_cons(args, scope, max),
                     "CAR" | "FIRST" if self.checking => self.elab_car(args, scope, max),
                     "CDR" | "REST" if self.checking => self.elab_cdr(args, scope, max),
@@ -811,9 +1053,16 @@ impl Cx<'_> {
             ));
         }
         let saved = scope.len();
-        let (t, tt) = self.elab(&args[1], scope, max)?;
+        // Typed cons lists: `(if (null x) a b)` proves `x` non-empty in `b`
+        // (and `(if (consp x) a b)` / `(if (not (null x)) a b)` in `a`).
+        let fact = if self.lists {
+            self.nonempty_fact(&args[0], scope)
+        } else {
+            None
+        };
+        let (t, tt) = self.with_fact(fact.filter(|f| f.1), &args[1], scope, max)?;
         scope.truncate(saved);
-        let (e, te) = self.elab(&args[2], scope, max)?;
+        let (e, te) = self.with_fact(fact.filter(|f| !f.1), &args[2], scope, max)?;
         scope.truncate(saved);
         // `nil` is also false (#505): a branch ending in `nil` meeting a
         // `bool` branch is that boolean's false, not a heterogeneous `any`.
@@ -1069,8 +1318,8 @@ impl Cx<'_> {
         let Some(&ctor_id) = self.by_name.get(&format!("MAKE-{}", elem_def.name)) else {
             return (init_core, body_core);
         };
-        let mut getters = HashMap::new();
-        let mut setters = HashMap::new();
+        let mut getters = HashMap::default();
+        let mut setters = HashMap::default();
         for (i, (fname, _)) in elem_def.fields.iter().enumerate() {
             if let Some(&id) = self.by_name.get(&format!("{}-{fname}", elem_def.name)) {
                 getters.insert(id, i);
@@ -1415,6 +1664,9 @@ impl Cx<'_> {
         // monotype arrow (standard monomorphic-recursion assumption).
         let assumed = self.assumptions.borrow().get(name).cloned();
         if let Some(Ty::Fn(ps, ret)) = assumed {
+            if let Some(t) = &self.track {
+                t.taint_above(name);
+            }
             if ps.len() != args.len() {
                 return Ok(None);
             }
@@ -1427,14 +1679,25 @@ impl Cx<'_> {
         }
         let memo = self.derived.borrow().get(name).cloned();
         let scheme = match memo {
-            Some(cached) => cached,
+            Some(cached) => {
+                if let Some(t) = &self.track {
+                    match t.meta.borrow().get(name) {
+                        Some(Some(deps)) => t.add_deps(deps),
+                        _ => t.taint_all(),
+                    }
+                }
+                cached
+            }
             None => {
                 let Some(resolver) = self.resolver else {
                     return Ok(None);
                 };
-                let derived = match resolver(name) {
-                    Some((params, body)) => self.check_callee(name, &params, &body).ok(),
-                    None => None,
+                let derived = match &self.track {
+                    Some(t) => self.derive_tracked(t, resolver, name),
+                    None => match resolver(name).as_deref().and_then(lambda_parts) {
+                        Some((params, body)) => self.check_callee(name, &params, &body).ok(),
+                        None => None,
+                    },
                 };
                 self.derived
                     .borrow_mut()
@@ -1464,6 +1727,124 @@ impl Cx<'_> {
             }
             _ => Ok(None),
         }
+    }
+
+    /// Record that the derivation in flight read `name`'s typed signature,
+    /// declared scheme or protocol (#702).
+    fn note_decl_dep(&self, name: &str) {
+        if let Some(t) = &self.track {
+            t.add_deps(&[(name.to_string(), DepFp::Registry)]);
+        }
+    }
+
+    /// [`Self::derived_call`]'s memo miss with a [`DeriveTrack`]: reuse a
+    /// still-valid cross-run result, or derive and record one (#702).
+    fn derive_tracked(
+        &self,
+        t: &DeriveTrack<'_>,
+        resolver: LambdaSource<'_>,
+        name: &str,
+    ) -> Option<infer::Scheme> {
+        // A cached result is valid only if a fresh derivation here would read
+        // exactly what the cached one read.
+        let hit = t.cache.borrow().entries.get(name).cloned().filter(|e| {
+            e.world == t.world && {
+                let assumptions = self.assumptions.borrow();
+                e.deps.iter().all(|(d, fp)| {
+                    if d == t.top || assumptions.contains_key(d) {
+                        return false;
+                    }
+                    let DepFp::Lambda(fp) = fp else {
+                        return true;
+                    };
+                    let key = (
+                        d.clone(),
+                        fp.as_ref().map_or(0, |l| crate::Shared::as_ptr(l) as usize),
+                    );
+                    if let Some(ok) = t.seen.borrow().get(&key) {
+                        return *ok;
+                    }
+                    let ok = same_lambda(&resolver(d), fp);
+                    t.seen.borrow_mut().insert(key, ok);
+                    ok
+                })
+            }
+        });
+        if let Some(e) = hit {
+            if verify_scheme_cache() {
+                // A from-scratch derivation: no cache, no memo, and no
+                // in-flight assumptions (validation above ensured none of
+                // the entry's names is in flight).
+                let scratch = Cx {
+                    funcs: self.funcs,
+                    by_name: self.by_name,
+                    hosts: self.hosts,
+                    structs: self.structs,
+                    generics: self.generics,
+                    variants: self.variants,
+                    declared: self.declared,
+                    protocols: self.protocols,
+                    protocol_dispatch: self.protocol_dispatch,
+                    infer: RefCell::new(Infer::new()),
+                    checking: true,
+                    resolver: Some(resolver),
+                    derived: RefCell::new(HashMap::default()),
+                    assumptions: RefCell::new(HashMap::default()),
+                    avoid_gen: RefCell::new(Vec::new()),
+                    track: None,
+                    lists: false,
+                    nonempty: RefCell::new(Vec::new()),
+                };
+                let fresh = resolver(name)
+                    .as_deref()
+                    .and_then(lambda_parts)
+                    .and_then(|(params, body)| scratch.check_callee(name, &params, &body).ok());
+                assert_eq!(
+                    fresh.as_ref().map(infer::scheme_name),
+                    e.scheme.as_ref().map(infer::scheme_name),
+                    "scheme cache (#702): stale derived scheme for `{name}`"
+                );
+            }
+            t.add_deps(&e.deps);
+            t.meta
+                .borrow_mut()
+                .insert(name.to_string(), Some(e.deps.clone()));
+            return e.scheme;
+        }
+        // Whatever was cached for `name` no longer holds: drop it now, so a
+        // tainted re-derivation below cannot leave it behind.
+        t.cache.borrow_mut().remove(name);
+        let lam = resolver(name);
+        let parts = lam.as_deref().and_then(lambda_parts);
+        let mut own_deps = HashMap::default();
+        own_deps.insert(name.to_string(), DepFp::Lambda(lam));
+        t.frames.borrow_mut().push(Frame {
+            own: name.to_string(),
+            deps: own_deps,
+            tainted: false,
+        });
+        let derived = match parts {
+            Some((params, body)) => self.check_callee(name, &params, &body).ok(),
+            None => None,
+        };
+        let frame = t.frames.borrow_mut().pop().expect("derive frame");
+        let deps: Rc<[Dep]> = frame.deps.into_iter().collect();
+        t.add_deps(&deps);
+        let clean = !frame.tainted && derived.as_ref().is_none_or(infer::Scheme::is_closed);
+        if clean {
+            t.cache.borrow_mut().insert(
+                name,
+                CachedScheme {
+                    scheme: derived.clone(),
+                    deps: deps.clone(),
+                    world: t.world,
+                },
+            );
+            t.meta.borrow_mut().insert(name.to_string(), Some(deps));
+        } else {
+            t.meta.borrow_mut().insert(name.to_string(), None);
+        }
+        derived
     }
 
     /// Check a callee's own body inside this run and return its generalized
@@ -1544,11 +1925,23 @@ impl Cx<'_> {
         max: &mut usize,
     ) -> Result<(Core, Ty), String> {
         let id = match self.by_name.get(name) {
-            Some(id) => *id,
+            Some(id) => {
+                // The function being checked, through its placeholder: a
+                // callee derivation that reads it depends on this run (#702).
+                if let Some(t) = &self.track
+                    && *id == t.top_id
+                {
+                    t.taint_all();
+                }
+                self.note_decl_dep(name);
+                *id
+            }
             // A typed host intrinsic (#430): a known callee with a native
             // signature. Lisp-defined typed functions of the same name win
             // (they are the later, in-image definition).
             None if self.hosts.contains_key(name) => {
+                // A typed definition of this name would take precedence.
+                self.note_decl_dep(name);
                 return self.elab_host_call(&self.hosts[name].clone(), args, scope, max);
             }
             // A typed PROTOCOL (0.3): several instance schemes, selected by
@@ -1557,6 +1950,7 @@ impl Cx<'_> {
             // an unresolved argument falls back to the shared result type
             // when the instances agree on one, else Any.
             None if self.checking && self.protocols.contains_key(name) => {
+                self.note_decl_dep(name);
                 return self.elab_protocol_call(name, args, scope, max);
             }
             // A **declared** scheme (experimental rows): the Lisp layer asserted
@@ -1564,6 +1958,7 @@ impl Cx<'_> {
             // instantiate it, demand it of the arguments, and yield its result
             // type. Checker-only: codegen still rejects unknown calls.
             None if self.checking && self.declared.contains_key(name) => {
+                self.note_decl_dep(name);
                 let inst = {
                     let mut inf = self.infer.borrow_mut();
                     inf.instantiate(&self.declared[name])
@@ -1636,6 +2031,17 @@ impl Cx<'_> {
         let callee = &self.funcs[id];
         let params = callee.params.borrow().clone();
         let ret = callee.ret.borrow().clone();
+        // Typed cons lists exist only in `defun-typed` code: any other codegen
+        // path calling a list-typed function would put a list on its own
+        // membrane, which only `defun-typed` opts into.
+        if !self.checking
+            && !self.lists
+            && (mentions_list(&ret) || params.iter().any(|(_, t)| mentions_list(t)))
+        {
+            return Err(format!(
+                "`{name}` takes or returns a typed list; only defun-typed code may call it natively"
+            ));
+        }
         if args.len() != params.len() {
             return Err(format!(
                 "`{name}` expects {} args, got {}",
@@ -2278,6 +2684,236 @@ impl Cx<'_> {
         }
         let (kind, ty) = self.reduce_elem_kind(&elem, "`array-dot`")?;
         Ok((Core::ArrayDot(kind, Box::new(a), Box::new(b)), ty))
+    }
+
+    // --- typed cons lists (defun-typed codegen) -------------------------------
+    // A list is word 0 (`NIL`) or a pointer to a cell laid out like a 2-field
+    // struct buffer: car at +8, cdr at +16, built by `Core::StructNew`. A
+    // pair is the same cell, never `NIL`. Only scalar elements are allowed
+    // (`is_list_elem`), so no cell ever points at another arena buffer except
+    // through a cdr or a pair's list half.
+
+    /// `(null x)` / `(endp x)` / `(consp x)` / `(not (null x))` on a local:
+    /// `Some((slot, true))` when the slot is non-empty in the THEN branch,
+    /// `Some((slot, false))` when in the ELSE branch.
+    fn nonempty_fact(&self, cond: &LispVal, scope: &Scope) -> Option<(usize, bool)> {
+        let items = list_to_vec(cond);
+        let head = |v: &LispVal| match v {
+            LispVal::Symbol(s) => Some(s.borrow().name.clone()),
+            _ => None,
+        };
+        let slot_of = |v: &LispVal| match v {
+            LispVal::Symbol(s) => {
+                let n = s.borrow().name.clone();
+                scope.iter().rposition(|(m, _)| *m == n)
+            }
+            _ => None,
+        };
+        match items.as_slice() {
+            [h, x] => match head(h)?.as_str() {
+                "NULL" | "ENDP" => Some((slot_of(x)?, false)),
+                "CONSP" => Some((slot_of(x)?, true)),
+                "NOT" => {
+                    let inner = list_to_vec(x);
+                    match inner.as_slice() {
+                        [h2, y] if matches!(head(h2)?.as_str(), "NULL" | "ENDP") => {
+                            Some((slot_of(y)?, true))
+                        }
+                        _ => None,
+                    }
+                }
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    /// Elaborate `form` with `fact`'s slot known non-empty. The fact holds
+    /// only if `form` never assigns the slot (checked on the produced Core,
+    /// which sees every assignment however it was spelled); if it does and
+    /// a `car` relied on the fact, the definition is rejected.
+    fn with_fact(
+        &self,
+        fact: Option<(usize, bool)>,
+        form: &LispVal,
+        scope: &mut Scope,
+        max: &mut usize,
+    ) -> Result<(Core, Ty), String> {
+        let Some((slot, _)) = fact else {
+            return self.elab(form, scope, max);
+        };
+        let depth = {
+            let mut ne = self.nonempty.borrow_mut();
+            ne.push((slot, false));
+            ne.len()
+        };
+        let res = self.elab(form, scope, max);
+        let used = {
+            let mut ne = self.nonempty.borrow_mut();
+            let used = ne.get(depth - 1).is_some_and(|f| f.1);
+            ne.truncate(depth - 1);
+            used
+        };
+        let (core, ty) = res?;
+        if used && core_assigns_slot(&core, slot) {
+            return Err(
+                "`car` of a list not proven non-empty: the branch guarded by `null` also assigns the list"
+                    .to_string(),
+            );
+        }
+        Ok((core, ty))
+    }
+
+    /// Whether `slot` is proven non-empty here; marks the fact used.
+    fn proven_nonempty(&self, core: &Core) -> bool {
+        let Core::Var(slot) = core else {
+            return false;
+        };
+        let mut ne = self.nonempty.borrow_mut();
+        match ne.iter_mut().rev().find(|f| f.0 == *slot) {
+            Some(f) => {
+                f.1 = true;
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// `(cons x y)`: a list cell, or a pair cell when the head is itself a
+    /// list or the tail a known non-list (lists of lists do not compile, so
+    /// a list head can only mean a pair).
+    fn elab_tcons(
+        &self,
+        args: &[LispVal],
+        scope: &mut Scope,
+        max: &mut usize,
+    ) -> Result<(Core, Ty), String> {
+        if args.len() != 2 {
+            return Err(format!("`cons` expects 2 args, got {}", args.len()));
+        }
+        let (a, ta) = self.elab(&args[0], scope, max)?;
+        let (b, tb) = self.elab(&args[1], scope, max)?;
+        let wa = self.walk(&ta);
+        let wb = self.walk(&tb);
+        let ty = if matches!(wa, Ty::List(_)) || Self::known_non_list(&wb) {
+            Ty::Pair(Box::new(wa), Box::new(wb))
+        } else {
+            let lst = Ty::List(Box::new(ta));
+            if self.unify(&tb, &lst).is_err() {
+                return Err(format!(
+                    "`cons`: tail {} is not a list of the head's type",
+                    ty_name(&self.walk(&tb))
+                ));
+            }
+            self.walk(&lst)
+        };
+        Ok((Core::StructNew(vec![a, b]), ty))
+    }
+
+    /// `(car x)`: a pair's first half, or a list's head — the latter only on
+    /// a local proven non-empty (see [`Cx::nonempty_fact`]).
+    fn elab_tcar(
+        &self,
+        args: &[LispVal],
+        scope: &mut Scope,
+        max: &mut usize,
+    ) -> Result<(Core, Ty), String> {
+        if args.len() != 1 {
+            return Err(format!("`car` expects 1 arg, got {}", args.len()));
+        }
+        let (x, tx) = self.elab(&args[0], scope, max)?;
+        if let Ty::Pair(a, _) = self.walk(&tx) {
+            return Ok((Core::FieldGet(Box::new(x), 0), *a));
+        }
+        let elem = self.fresh();
+        if self.unify(&tx, &Ty::List(Box::new(elem.clone()))).is_err() {
+            return Err(format!(
+                "`car` expects a list, got {}",
+                ty_name(&self.walk(&tx))
+            ));
+        }
+        if !self.proven_nonempty(&x) {
+            return Err(
+                "`car` of a list not proven non-empty (guard it: (if (null x) ... (car x)))"
+                    .to_string(),
+            );
+        }
+        Ok((Core::FieldGet(Box::new(x), 0), self.walk(&elem)))
+    }
+
+    /// `(cdr x)`: a pair's second half, or a list's tail (`NIL` of `NIL`).
+    fn elab_tcdr(
+        &self,
+        args: &[LispVal],
+        scope: &mut Scope,
+        max: &mut usize,
+    ) -> Result<(Core, Ty), String> {
+        if args.len() != 1 {
+            return Err(format!("`cdr` expects 1 arg, got {}", args.len()));
+        }
+        // Reserve the temp slot first (#501): it is live while `x` runs.
+        let tmp = scope.len();
+        scope.push((String::new(), self.fresh()));
+        *max = (*max).max(scope.len());
+        let res = self.elab(&args[0], scope, max);
+        scope.truncate(tmp);
+        let (x, tx) = res?;
+        if let Ty::Pair(_, b) = self.walk(&tx) {
+            return Ok((Core::FieldGet(Box::new(x), 1), *b));
+        }
+        let lst = Ty::List(Box::new(self.fresh()));
+        if self.unify(&tx, &lst).is_err() {
+            return Err(format!(
+                "`cdr` expects a list, got {}",
+                ty_name(&self.walk(&tx))
+            ));
+        }
+        let ty = self.walk(&lst);
+        if self.proven_nonempty(&x) {
+            return Ok((Core::FieldGet(Box::new(x), 1), ty));
+        }
+        let var = || Box::new(Core::Var(tmp));
+        Ok((
+            Core::Let(
+                tmp,
+                Box::new(x),
+                Box::new(Core::If(
+                    Box::new(Core::Cmp(
+                        NumKind::I,
+                        CmpOp::Eq,
+                        var(),
+                        Box::new(Core::LitI(0)),
+                    )),
+                    Box::new(Core::LitI(0)),
+                    Box::new(Core::FieldGet(var(), 1)),
+                )),
+            ),
+            ty,
+        ))
+    }
+
+    /// `(null x)` (`Eq`) / `(consp x)` (`Ne`): compare the list word with 0.
+    fn elab_tnull(
+        &self,
+        args: &[LispVal],
+        op: CmpOp,
+        scope: &mut Scope,
+        max: &mut usize,
+    ) -> Result<(Core, Ty), String> {
+        if args.len() != 1 {
+            return Err(format!("`null` expects 1 arg, got {}", args.len()));
+        }
+        let (x, tx) = self.elab(&args[0], scope, max)?;
+        if self.unify(&tx, &Ty::List(Box::new(self.fresh()))).is_err() {
+            return Err(format!(
+                "`null` expects a list, got {}",
+                ty_name(&self.walk(&tx))
+            ));
+        }
+        Ok((
+            Core::Cmp(NumKind::I, op, Box::new(x), Box::new(Core::LitI(0))),
+            Ty::Bool,
+        ))
     }
 
     // --- checker-only list/pair forms (#162) -------------------------------
@@ -3261,7 +3897,7 @@ impl Cx<'_> {
         max: &mut usize,
     ) -> Result<(Core, Ty), String> {
         if !self.checking
-            && let LispVal::Cons { .. } = form
+            && let LispVal::Cons(_) = form
         {
             let items = list_to_vec(form);
             if let Some(LispVal::Symbol(s)) = items.first() {
@@ -3278,6 +3914,20 @@ impl Cx<'_> {
                         return self.elab_let(&items[1..], true, scope, max);
                     }
                     "PROGN" => return self.elab_body_mode(&items[1..], true, scope, max),
+                    // A discarded `if` need not join its branch types (#427):
+                    // each arm becomes `(progn arm... false)`, so both are
+                    // `bool` whatever the arms computed. Tail-position `if`
+                    // still goes through `elab_if`'s join.
+                    "IF" if items.len() == 4 => {
+                        let arm = |a: &LispVal| branch_body(std::slice::from_ref(a), true);
+                        let d = LispVal::list(vec![
+                            items[0].clone(),
+                            items[1].clone(),
+                            arm(&items[2]),
+                            arm(&items[3]),
+                        ]);
+                        return self.elab(&d, scope, max);
+                    }
                     _ => {}
                 }
             }
@@ -3382,6 +4032,49 @@ fn branch_body(body: &[LispVal], stmt: bool) -> LispVal {
     LispVal::list(v)
 }
 
+/// Lowering of the stdlib's small numeric predicates and successors to forms
+/// the elaborator already types (#427): `zerop`, `plusp`, `minusp`, `onep`,
+/// `evenp`, `oddp`, `1+`/`add1`, `1-`/`sub1`. Exactly one argument only (any
+/// other arity keeps the ordinary unknown-call rejection). `zerop`/`evenp`/
+/// `oddp` are integer-only in the evaluator, so their operand is pinned to
+/// int64 and a float operand stays out of the typed tier.
+/// Same stability assumption as `+`, `=` and `abs`: the names are treated as
+/// the builtins (see #673 for redefinition). Mirrored by `hm-lower-small-numeric`.
+fn lower_small_numeric(head: &str, args: &[LispVal]) -> Option<LispVal> {
+    let [x] = args else { return None };
+    let sym = |n: &str| synth_symbol(n);
+    let int = |n: i64| LispVal::Number(n);
+    let call = |h: &str, a: Vec<LispVal>| {
+        let mut v = vec![sym(h)];
+        v.extend(a);
+        LispVal::list(v)
+    };
+    // `zerop`/`evenp`/`oddp` error on a float in the evaluator, so the operand
+    // is pinned to int64: `(let-typed (($P int64 x)) ...)`.
+    let pin = |body: &dyn Fn(LispVal) -> LispVal| {
+        let v = sym("$LOWER-ARG");
+        let binding = LispVal::list(vec![v.clone(), sym("INT64"), x.clone()]);
+        call("LET-TYPED", vec![LispVal::list(vec![binding]), body(v)])
+    };
+    let x = x.clone();
+    Some(match head {
+        "ZEROP" => pin(&|v| call("=", vec![v, int(0)])),
+        "PLUSP" => call(">", vec![x, int(0)]),
+        "MINUSP" => call("<", vec![x, int(0)]),
+        "ONEP" => call("=", vec![x, int(1)]),
+        "1+" | "ADD1" => call("+", vec![x, int(1)]),
+        "1-" | "SUB1" => call("-", vec![x, int(1)]),
+        "EVENP" => pin(&|v| call("=", vec![call("REMAINDER", vec![v, int(2)]), int(0)])),
+        "ODDP" => pin(&|v| {
+            call(
+                "NOT",
+                vec![call("=", vec![call("REMAINDER", vec![v, int(2)]), int(0)])],
+            )
+        }),
+        _ => return None,
+    })
+}
+
 /// Codegen desugaring of `cond`/`when`/`unless`/`case` to nested `if` (#404),
 /// matching lib/12-control.lisp. A missed branch is NIL, which native code
 /// carries as `false`; so in value position a branch-form compiles only when
@@ -3445,7 +4138,7 @@ fn desugar_branch(head: &str, args: &[LispVal], stmt: bool) -> Result<LispVal, S
                 };
                 let test = if is_sym(sel, "T") || is_sym(sel, "OTHERWISE") {
                     synth_symbol("T")
-                } else if let LispVal::Cons { .. } = sel {
+                } else if let LispVal::Cons(_) = sel {
                     let mut or = vec![synth_symbol("OR")];
                     for d in list_to_vec(sel) {
                         or.push(eq(&d)?);
@@ -3510,7 +4203,7 @@ pub(super) fn checking_only_builtin(name: &str) -> bool {
 /// `let*` (`elab_let`, which `let*` shares, accepts both).
 /// Mirrored by `hm-check-let-star` in lib/46-hm-check.lisp.
 fn check_let_star(args: &[LispVal]) -> Result<(), String> {
-    if args.len() < 2 || !matches!(args[0], LispVal::Nil | LispVal::Cons { .. }) {
+    if args.len() < 2 || !matches!(args[0], LispVal::Nil | LispVal::Cons(_)) {
         return Err("let* requires a binding list and at least one body form".to_string());
     }
     for b in list_to_vec(&args[0]) {
@@ -3519,4 +4212,32 @@ fn check_let_star(args: &[LispVal]) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+thread_local! {
+    static VERIFY_SCHEME_CACHE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static SCHEME_CACHE_OFF: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Test hook (#702): while set on this thread, checker runs neither read nor
+/// write the derived-scheme cache — the behavior before it existed, for
+/// differential tests.
+#[doc(hidden)]
+pub fn set_scheme_cache_off(off: bool) {
+    SCHEME_CACHE_OFF.with(|c| c.set(off));
+}
+
+pub(super) fn scheme_cache_off() -> bool {
+    SCHEME_CACHE_OFF.with(std::cell::Cell::get)
+}
+
+/// Test hook (#702): while set on this thread, every reuse of a cached
+/// derived scheme also derives it afresh and panics if the two differ.
+#[doc(hidden)]
+pub fn set_verify_scheme_cache(on: bool) {
+    VERIFY_SCHEME_CACHE.with(|c| c.set(on));
+}
+
+fn verify_scheme_cache() -> bool {
+    VERIFY_SCHEME_CACHE.with(std::cell::Cell::get)
 }

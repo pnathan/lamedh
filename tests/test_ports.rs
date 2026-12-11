@@ -648,7 +648,7 @@ fn read_bytes_element_type_is_char_like_string_to_utf8() {
         &env,
     );
     match result {
-        Ok(LispVal::Cons { .. }) | Ok(LispVal::Nil) => {}
+        Ok(LispVal::Cons(_)) | Ok(LispVal::Nil) => {}
         other => panic!("expected a list result, got {other:?}"),
     }
 }

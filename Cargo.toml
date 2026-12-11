@@ -121,3 +121,20 @@ exclude = [
     "examples/wasm-game",
     "benchmarks/wasm/rust",
 ]
+
+# Shipped-binary profile: `cargo build --profile dist -p lamedh-cli` (the
+# release workflow builds with it; `cargo install --profile dist` works too).
+# Fat LTO cuts core-world boot instructions ~5% and the x86-64 binary ~19%
+# (15.3 -> 12.4 MB) against plain `--release`; over 34 CLI workloads its
+# geometric-mean time is 0.917x 0.5.0's release build (`--release` with
+# mimalloc: 0.931x). `codegen-units` stays at the default 16 on purpose:
+# one unit cut instructions further but made the tree-walking interpreter
+# 5-38% slower in wall time (mandel, prefix, lists, sieve; geomean 0.987x).
+# It is a separate profile, not `[profile.release]`, because
+# `cargo test --release` (CI and the gauntlet) builds ~190 test binaries
+# with the release profile, and fat-LTO-linking each would multiply CI time.
+# `panic = "abort"` is deliberately NOT set: `spawn-thread` workers rely on
+# a panic staying inside the worker thread.
+[profile.dist]
+inherits = "release"
+lto = "fat"

@@ -262,3 +262,125 @@ fn float_accumulator_bits_survive() {
         &format!("float-bits {:#x}", expected.to_bits()),
     );
 }
+
+// --- packed float32 arrays (#678) ------------------------------------------
+//
+// `(array float32)` accesses (`ArrayGetF32`/`ArraySetF32`) are hoisted by the
+// same versioning; the fast copy must be bit-identical and the slow copy must
+// still report the evaluator's index error.
+
+fn f32s(xs: &[f32]) -> Value {
+    Value::Array(xs.iter().map(|&x| Value::Float32(x)).collect())
+}
+
+fn key32(r: &Result<Value, String>) -> String {
+    match r {
+        Ok(Value::Float32(f)) => format!("f32-bits {:#x}", f.to_bits()),
+        other => key(other),
+    }
+}
+
+fn assert_tiers32(j: &Jit, name: &str, args: &[Value], expected: &str) {
+    let labels = ["compiled", "deopt-interpreter", "traced"];
+    for (tier, r) in labels.iter().zip(call_all_tiers(j, name, args)) {
+        assert_eq!(key32(&r), expected, "{tier} tier of {name}");
+    }
+}
+
+const DOT32_WHILE: &str = "(defun-typed (dot32w float32)
+    ((a (array float32)) (b (array float32)) (start int64) (n int64))
+  (let ((acc 0f0) (i start))
+    (while (< i n)
+      (setq acc (+ acc (* (fetch a i) (fetch b i))))
+      (setq i (+ i 1)))
+    acc))";
+
+const SCALE32_FOR: &str =
+    "(defun-typed (scale32 float32) ((a (array float32)) (k float32) (n int64))
+  (for (i 0 n) (store a i (* k (fetch a i))))
+  (let ((s 0f0)) (dotimes (j (array-length* a)) (setq s (+ s (fetch a j)))) s))";
+
+#[test]
+fn f32_while_in_bounds_is_bit_identical() {
+    let j = jit_with(&[DOT32_WHILE]);
+    let xs: Vec<f32> = (0..37).map(|i| 0.1f32 * i as f32 - 1.3).collect();
+    let ys: Vec<f32> = (0..37).map(|i| 1.0f32 / (i as f32 + 0.7)).collect();
+    let mut want = 0f32;
+    for i in 0..37 {
+        want += xs[i] * ys[i];
+    }
+    assert_tiers32(
+        &j,
+        "dot32w",
+        &[f32s(&xs), f32s(&ys), Value::Int(0), Value::Int(37)],
+        &format!("f32-bits {:#x}", want.to_bits()),
+    );
+}
+
+#[test]
+fn f32_while_out_of_bounds_still_reports() {
+    let j = jit_with(&[DOT32_WHILE]);
+    let a = f32s(&[1.0, 2.0, 3.0]);
+    assert_tiers32(
+        &j,
+        "dot32w",
+        &[a.clone(), a.clone(), Value::Int(0), Value::Int(4)],
+        "error fetch: index 3 out of bounds (length 3)",
+    );
+    assert_tiers32(
+        &j,
+        "dot32w",
+        &[a.clone(), a, Value::Int(-1), Value::Int(2)],
+        "error FETCH: index must be a non-negative integer, got -1",
+    );
+    // Second array shorter than the bound: the guard fails on it alone.
+    assert_tiers32(
+        &j,
+        "dot32w",
+        &[
+            f32s(&[1.0, 2.0, 3.0]),
+            f32s(&[1.0, 2.0]),
+            Value::Int(0),
+            Value::Int(3),
+        ],
+        "error fetch: index 2 out of bounds (length 2)",
+    );
+}
+
+#[test]
+fn f32_for_store_in_and_out_of_bounds() {
+    let j = jit_with(&[SCALE32_FOR]);
+    let xs = [0.5f32, -1.25, 3.0, 7.5];
+    let want: f32 = xs.iter().map(|x| 1.5f32 * x).fold(0f32, |s, x| s + x);
+    assert_tiers32(
+        &j,
+        "scale32",
+        &[f32s(&xs), Value::Float32(1.5), Value::Int(3)],
+        &format!("f32-bits {:#x}", want.to_bits()),
+    );
+    assert_tiers32(
+        &j,
+        "scale32",
+        &[f32s(&xs), Value::Float32(1.5), Value::Int(4)],
+        // `(fetch a i)` in the stored value runs before the store.
+        "error fetch: index 4 out of bounds (length 4)",
+    );
+}
+
+// Slots are reused across sibling `let`s: a slot that holds a float32 in one
+// `let` and an int64 wider than 32 bits in the next must not be narrowed to an
+// `F32` Variable, which keeps only the low 32 bits of the word.
+const REUSE32: &str = "(defun-typed (reuse32 int64) ((x float32) (k int64))
+  (let ((y (* x x))) y)
+  (let ((z (* k 4294967296))) z))";
+
+#[test]
+fn f32_slot_reused_for_wide_int_keeps_all_bits() {
+    let j = jit_with(&[REUSE32]);
+    assert_tiers32(
+        &j,
+        "reuse32",
+        &[Value::Float32(2.0), Value::Int(3)],
+        &key(&Ok(Value::Int(3 << 32))),
+    );
+}

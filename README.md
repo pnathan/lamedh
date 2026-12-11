@@ -77,7 +77,16 @@ cargo run -- -s "(mapcar (lambda (x) (* x x)) '(1 2 3 4 5))"
 
 # Load a file before evaluating or entering the REPL
 cargo run -- -i app.lisp
+
+# Libraries load only when asked for: (require 'json) in the program, or
+cargo run -- --library json -s '(json:parse "[1,2]")'
+# --library all loads the whole standard library; --naked loads none of it
 ```
+
+The default world is the core language (the Prelude plus records, modules,
+variants, types and protocols). Everything else in `lib/` is a library:
+`(require 'name)` or `--library name`. See
+[the standard library overview](docs/standard_library.md).
 
 The default build enables the typed native backend:
 

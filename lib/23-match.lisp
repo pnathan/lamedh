@@ -203,7 +203,7 @@ of increasing length until the remainder matches (backtracking)."
 ;;; this fall-through); EMATCH is the strict variant and signals a
 ;;; MATCH-FAILURE condition instead (issue #529).
 
-(defvau match (x e)
+(defvau $match-dynamic (x e)
   "(MATCH expr (pattern [:when guard] body...)...) — evaluate EXPR, try each
 clause's PATTERN in order, and evaluate the first matching clause's body
 with the pattern's variables lexically bound.
@@ -216,7 +216,7 @@ no clause matches; use EMATCH to signal a MATCH-FAILURE condition instead."
   (let ((datum (eval (car x) e)))
     ($match-clauses (cdr x) datum e nil)))
 
-(defvau ematch (x e)
+(defvau $ematch-dynamic (x e)
   "(EMATCH expr (pattern [:when guard] body...)...) — strict MATCH: same
 clauses, same ?-prefixed pattern variables (a bare symbol is a literal),
 but when no clause matches it signals an error whose ERROR-DATA is
@@ -253,7 +253,7 @@ with MATCH-FAILURE-P."
                    ($match-clauses (cdr clauses) datum e strict)
                    (eval ($match-body-env-form body bindings) e))))))))
 
-(defvau destructuring-bind (x e)
+(defvau $destructuring-bind-dynamic (x e)
   "(DESTRUCTURING-BIND pattern expr body...) — match PATTERN against the
 value of EXPR and evaluate BODY with the pattern's variables bound.
 Signals an error when the pattern does not match."
@@ -267,6 +267,182 @@ Signals an error when the pattern does not match."
                        " does not match pattern "
                        (prin1-to-string pattern)))
         (eval ($match-body-env-form body bindings) e))))
+
+;;; ------------------------------------------------------------------
+;;; Compiled surfaces (#688). MATCH, EMATCH and DESTRUCTURING-BIND are
+;;; macros: each call site expands once (cached by #460) into straight-line
+;;; tests -- CONSP/EQUAL/CAR/CDR and RECORD-BRAND -- with pattern variables
+;;; captured in gensym temporaries, and bodies under a LET of the variables.
+;;; Only patterns whose set of bound variables is fixed are compiled: ?OR
+;;; (alternatives may bind different variables) and segment variables
+;;; (backtracking) make the whole form expand to the operative above
+;;; ($MATCH-DYNAMIC and friends), which is also the reference semantics
+;;; the differential tests check against. Order of tests, short-circuiting,
+;;; repeated-variable EQUAL checks, ?IS predicate calls ($MATCH-APPLY-PRED,
+;;; the same function) and error data are those of PAT-MATCH.
+
+(def $mc-temps nil)
+
+(defun $mc-temp ()
+  (let ((g (gensym)))
+    (setq $mc-temps (cons g $mc-temps))
+    g))
+
+(defun $mc-give-up ()
+  (throw '$mc-give-up '$mc-give-up))
+
+(defun $mc-bind (var d env)
+  "Test binding VAR (a ?-variable or wildcard) to datum expression D.
+Returns (test . env)."
+  (cond
+    (($match-wildcard-p var) (cons t env))
+    ((assoc var env) (cons `(equal ,(cdr (assoc var env)) ,d) env))
+    (t (let ((g ($mc-temp)))
+         (cons `(progn (setq ,g ,d) t) (cons (cons var g) env))))))
+
+(defun $mc-seq (pats d env)
+  "Patterns PATS all against datum expression D, in order (?AND)."
+  (if (null pats)
+      (cons t env)
+      (let* ((a ($mc-pattern (car pats) d env))
+             (b ($mc-seq (cdr pats) d (cdr a))))
+        (cons `(and ,(car a) ,(car b)) (cdr b)))))
+
+(defun $mc-elems (pats v env)
+  "Record field patterns PATS, pairwise against the list expression V."
+  (cond
+    ((null pats) (cons `(null ,v) env))
+    ((not (consp pats)) ($mc-give-up))
+    (t (let* ((a ($mc-pattern (car pats) `(car ,v) env))
+              (b ($mc-elems (cdr pats) `(cdr ,v) (cdr a))))
+         (cons `(and (consp ,v) ,(car a) ,(car b)) (cdr b))))))
+
+(defun $mc-pattern (pat d env)
+  "Compile PAT against datum expression D under ENV, an alist of variables
+already bound (VAR . TEMP). Returns (test . env), or throws $MC-GIVE-UP.
+Clause order mirrors $MATCH-RUN."
+  (cond
+    (($match-var-p pat) ($mc-bind pat d env))
+    (($match-segment-var-p pat) ($mc-give-up))
+    ((not (null (record-brand pat)))
+     (let* ((fs ($mc-temp))
+            (r ($mc-elems (record-fields pat) fs env)))
+       (cons `(and (eq (record-brand ,d) ',(record-brand pat))
+                   (progn (setq ,fs (record-fields ,d)) t)
+                   ,(car r))
+             (cdr r))))
+    ((not (consp pat)) (cons `(equal ',pat ,d) env))
+    ((eq (car pat) 'quote) (cons `(equal ',(car (cdr pat)) ,d) env))
+    ((eq (car pat) '?is)
+     (let ((var (car (cdr pat)))
+           (pred (car (cdr (cdr pat)))))
+       (if (not ($match-var-p var))
+           ($mc-give-up)
+           (let ((b ($mc-bind var d env)))
+             (cons `(and ($match-apply-pred ',pred ,d) ,(car b)) (cdr b))))))
+    ((eq (car pat) '?and) ($mc-seq (cdr pat) d env))
+    ((eq (car pat) '?or) ($mc-give-up))
+    ((eq (car pat) '?not)
+     ;; Bindings made inside ?NOT never escape: keep the outer ENV.
+     (cons `(not ,(car ($mc-pattern (car (cdr pat)) d env))) env))
+    (($match-segment-var-p (car pat)) ($mc-give-up))
+    (t (let* ((a ($mc-pattern (car pat) `(car ,d) env))
+              (b ($mc-pattern (cdr pat) `(cdr ,d) (cdr a))))
+         (cons `(and (consp ,d) ,(car a) ,(car b)) (cdr b))))))
+
+(defun $mc-seal (forms env)
+  "FORMS under the pattern variables of ENV, as $MATCH-BODY-ENV-FORM seals
+them: a LET of each variable to its temp (a lambda application when FORMS
+is empty, so a malformed clause errors as before), or PROGN for none."
+  (cond
+    ((null env) (cons 'progn forms))
+    ((null forms)
+     (cons (cons 'lambda (cons (mapcar #'car env) forms)) (mapcar #'cdr env)))
+    (t `(let ,(mapcar (lambda (b) (list (car b) (cdr b))) env) ,@forms))))
+
+(defun $mc-proper-list-p (x)
+  (cond ((null x) t) ((consp x) ($mc-proper-list-p (cdr x))) (t nil)))
+
+(defun $mc-clause (clause d)
+  "One MATCH clause as a COND clause."
+  (if (not (and (consp clause) ($mc-proper-list-p clause)))
+      ($mc-give-up)
+      (let* ((r ($mc-pattern (car clause) d nil))
+             (env (cdr r))
+             (guardedp (eq (car (cdr clause)) ':when))
+             (guard (and guardedp (car (cdr (cdr clause)))))
+             (body (if guardedp (cdr (cdr (cdr clause))) (cdr clause))))
+        (list (if guardedp
+                  `(and ,(car r) ,($mc-seal (list guard) env))
+                  (car r))
+              ($mc-seal body env)))))
+
+(defun $mc-with-temps (d expr inner)
+  `(let ((,d ,expr) ,@(mapcar (lambda (g) (list g nil)) $mc-temps))
+     ,inner))
+
+(defun $mc-expand-match (expr clauses strict fallback)
+  (setq $mc-temps nil)
+  (let* ((d (gensym))
+         (compiled
+          (catch '$mc-give-up
+            (if (not ($mc-proper-list-p clauses))
+                ($mc-give-up)
+                (mapcar (lambda (c) ($mc-clause c d)) clauses)))))
+    (if (eq compiled '$mc-give-up)
+        `(,fallback ,expr ,@clauses)
+        ($mc-with-temps
+         d expr
+         `(cond ,@compiled
+                ,@(if strict
+                      `((t (error (concat "ematch: no clause matches "
+                                          (prin1-to-string ,d))
+                                  (list 'match-failure ,d))))
+                      nil))))))
+
+(defmacro match (expr &rest clauses)
+  "(MATCH expr (pattern [:when guard] body...)...) — evaluate EXPR, try each
+clause's PATTERN in order, and evaluate the first matching clause's body
+with the pattern's variables lexically bound.
+PATTERN VARIABLES MUST START WITH ?: ?X binds, ??XS binds a segment, ?_ is
+a wildcard. A bare symbol is a LITERAL — (add x y) matches only the list
+(ADD X Y); write (add ?x ?y) to bind. A clause may carry a :WHEN guard,
+evaluated under the same bindings; a falsy guard moves on to the next
+clause. Use ?_ as the final pattern for a default clause. Returns NIL when
+no clause matches; use EMATCH to signal a MATCH-FAILURE condition instead."
+  ($mc-expand-match expr clauses nil '$match-dynamic))
+
+(defmacro ematch (expr &rest clauses)
+  "(EMATCH expr (pattern [:when guard] body...)...) — strict MATCH: same
+clauses, same ?-prefixed pattern variables (a bare symbol is a literal),
+but when no clause matches it signals an error whose ERROR-DATA is
+(MATCH-FAILURE datum) instead of returning NIL. Test a caught condition
+with MATCH-FAILURE-P."
+  ($mc-expand-match expr clauses t '$ematch-dynamic))
+
+(defmacro destructuring-bind (&rest x)
+  "(DESTRUCTURING-BIND pattern expr body...) — match PATTERN against the
+value of EXPR and evaluate BODY with the pattern's variables bound.
+Signals an error when the pattern does not match."
+  (let* ((reset (setq $mc-temps nil))
+         (pattern (car x))
+         (expr (car (cdr x)))
+         (body (cdr (cdr x)))
+         (d (gensym))
+         (r (catch '$mc-give-up
+              (if ($mc-proper-list-p x)
+                  ($mc-pattern pattern d nil)
+                  ($mc-give-up)))))
+    (if (eq r '$mc-give-up)
+        (cons '$destructuring-bind-dynamic x)
+        ($mc-with-temps
+         d expr
+         `(if ,(car r)
+              ,($mc-seal body (cdr r))
+              (error (concat "destructuring-bind: "
+                             (prin1-to-string ,d)
+                             " does not match pattern "
+                             (prin1-to-string ',pattern))))))))
 
 ;;; ------------------------------------------------------------------
 ;;; SGREP — structural search over any s-expression (code is data).

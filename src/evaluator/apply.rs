@@ -32,9 +32,11 @@ pub(super) fn apply(
                     loop {
                         match cur {
                             LispVal::Nil => break,
-                            LispVal::Cons { car, cdr } => {
-                                items.push(car.as_ref().clone());
-                                cur = cdr.as_ref();
+                            LispVal::Cons(cell2) => {
+                                let car = &cell2.car;
+                                let cdr = &cell2.cdr;
+                                items.push(car.clone());
+                                cur = cdr;
                             }
                             other => {
                                 return Err(LispError::Generic(format!(
@@ -47,10 +49,7 @@ pub(super) fn apply(
                 }
                 let mut out = args[args.len() - 1].clone();
                 for v in items.into_iter().rev() {
-                    out = LispVal::Cons {
-                        car: Shared::new(v),
-                        cdr: Shared::new(out),
-                    };
+                    out = LispVal::cons(v, out);
                 }
                 Ok(out)
             }
@@ -235,10 +234,7 @@ pub(super) fn apply(
                 }
                 let mut out = LispVal::Nil;
                 for v in result.into_iter().rev() {
-                    out = LispVal::Cons {
-                        car: Shared::new(v),
-                        cdr: Shared::new(out),
-                    };
+                    out = LispVal::cons(v, out);
                 }
                 Ok(out)
             }
@@ -267,7 +263,9 @@ pub(super) fn apply(
                 loop {
                     match &cur {
                         LispVal::Nil => return Ok(LispVal::Nil),
-                        LispVal::Cons { car, cdr } => {
+                        LispVal::Cons(cell1) => {
+                            let car = &cell1.car;
+                            let cdr = &cell1.cdr;
                             let clause = list_to_vec(car)?;
                             if clause.len() != 2 {
                                 return Err(LispError::Generic(format!(
@@ -279,7 +277,7 @@ pub(super) fn apply(
                             if test != LispVal::Nil {
                                 return eval(&clause[1], &eval_env);
                             }
-                            cur = cdr.as_ref().clone();
+                            cur = cdr.clone();
                         }
                         other => {
                             return Err(LispError::Generic(format!(
@@ -343,7 +341,7 @@ pub(super) fn apply(
                     ));
                 }
                 match &args[0] {
-                    LispVal::Cons { .. } => Ok(LispVal::Nil),
+                    LispVal::Cons(_) => Ok(LispVal::Nil),
                     _ => Ok(LispVal::Symbol(env.intern_symbol("T"))),
                 }
             }
@@ -506,7 +504,7 @@ pub(super) fn apply(
                     ));
                 }
                 if let LispVal::Extension(e) = &args[0] {
-                    Ok(LispVal::String(e.type_name().to_string()))
+                    Ok(LispVal::string(e.type_name().to_string()))
                 } else {
                     Err(LispError::Generic(format!(
                         "EXTENSION-TYPE: argument must be an extension value, got {}",
@@ -568,7 +566,10 @@ pub(super) fn apply(
                 };
                 let name = s.borrow().name.clone();
                 crate::evaluator::core::check_bindable(&name, "SET")?;
+                let old = env.global_value(&name);
                 env.global_set(&name, args[1].clone());
+                // Rebinding a typed name retires its typed edition (#673).
+                env.retire_rebound(&name, old.as_ref(), &args[1]);
                 Ok(args[1].clone())
             }
             // (declare-instance! 'name '(-> (shape ...) ret)) — register one
@@ -588,7 +589,7 @@ pub(super) fn apply(
                 let rendered = env
                     .jit_declare_instance(&name, &args[1])
                     .map_err(LispError::Generic)?;
-                Ok(LispVal::String(rendered))
+                Ok(LispVal::string(rendered))
             }
             // (declare-protocol-dispatch! 'name idx) — which argument
             // position the protocol dispatches on (fn-first protocols
@@ -859,7 +860,7 @@ pub(super) fn apply(
                 }
                 let name = match &args[0] {
                     LispVal::String(s) => s.clone(),
-                    LispVal::Symbol(s) => s.borrow().name.clone(),
+                    LispVal::Symbol(s) => crate::Shared::new(s.borrow().name.clone()),
                     other => {
                         return Err(LispError::Generic(format!(
                             "$MODULE-SOURCE-LOOKUP: expected a string or symbol, got {}",
@@ -868,10 +869,10 @@ pub(super) fn apply(
                     }
                 };
                 match crate::module_source_lookup(&name, env) {
-                    Some((src, origin)) => Ok(LispVal::Cons {
-                        car: Shared::new(LispVal::String(src)),
-                        cdr: Shared::new(LispVal::String(origin.to_string())),
-                    }),
+                    Some((src, origin)) => Ok(LispVal::cons(
+                        LispVal::string(src),
+                        LispVal::string(origin.to_string()),
+                    )),
                     None => Ok(LispVal::Nil),
                 }
             }
@@ -887,10 +888,7 @@ pub(super) fn apply(
                 }
                 let mut out = LispVal::Nil;
                 for p in env.module_search_paths().into_iter().rev() {
-                    out = LispVal::Cons {
-                        car: Shared::new(LispVal::String(p.display().to_string())),
-                        cdr: Shared::new(out),
-                    };
+                    out = LispVal::cons(LispVal::string(p.display().to_string()), out);
                 }
                 Ok(out)
             }
@@ -946,9 +944,9 @@ pub(super) fn apply(
                         )));
                     }
                 };
-                let contents = std::fs::read_to_string(&path)
+                let contents = std::fs::read_to_string(path.as_str())
                     .map_err(|e| LispError::Generic(format!("read-file: {e}")))?;
-                Ok(LispVal::String(contents))
+                Ok(LispVal::string(contents))
             }
 
             BuiltinFunc::ReadFileByte => {
@@ -977,7 +975,7 @@ pub(super) fn apply(
                     }
                 };
                 use std::io::{Read, Seek, SeekFrom};
-                let mut file = std::fs::File::open(&path)
+                let mut file = std::fs::File::open(path.as_str())
                     .map_err(|e| LispError::Generic(format!("read-file-byte: {e}")))?;
                 file.seek(SeekFrom::Start(offset))
                     .map_err(|e| LispError::Generic(format!("read-file-byte: seek: {e}")))?;
@@ -1002,7 +1000,7 @@ pub(super) fn apply(
                 require_read_fs(env)?;
                 let buf = read_file_section_bytes("READ-FILE-SECTION", args)?;
                 match String::from_utf8(buf) {
-                    Ok(s) => Ok(LispVal::String(s)),
+                    Ok(s) => Ok(LispVal::string(s)),
                     Err(e) => {
                         let ue = e.utf8_error();
                         let total = e.as_bytes().len();
@@ -1025,7 +1023,7 @@ pub(super) fn apply(
                 // mirroring TEXT:UTF8->STRING-LOSSY (issue #359).
                 require_read_fs(env)?;
                 let buf = read_file_section_bytes("READ-FILE-SECTION-LOSSY", args)?;
-                Ok(LispVal::String(String::from_utf8_lossy(&buf).into_owned()))
+                Ok(LispVal::string(String::from_utf8_lossy(&buf).into_owned()))
             }
 
             BuiltinFunc::ReadFileSectionBytes => {
@@ -1064,7 +1062,7 @@ pub(super) fn apply(
                         )));
                     }
                 };
-                std::fs::write(&path, content.as_bytes())
+                std::fs::write(path.as_str(), content.as_bytes())
                     .map_err(|e| LispError::Generic(format!("write-file: {e}")))?;
                 Ok(LispVal::Symbol(env.intern_symbol("T")))
             }
@@ -1086,7 +1084,7 @@ pub(super) fn apply(
                         )));
                     }
                 };
-                if std::path::Path::new(&path).exists() {
+                if std::path::Path::new(path.as_str()).exists() {
                     Ok(LispVal::Symbol(env.intern_symbol("T")))
                 } else {
                     Ok(LispVal::Nil)
@@ -1109,7 +1107,7 @@ pub(super) fn apply(
                         )));
                     }
                 };
-                if std::path::Path::new(&path).is_dir() {
+                if std::path::Path::new(path.as_str()).is_dir() {
                     Ok(LispVal::Symbol(env.intern_symbol("T")))
                 } else {
                     Ok(LispVal::Nil)
@@ -1132,7 +1130,7 @@ pub(super) fn apply(
                         )));
                     }
                 };
-                if std::path::Path::new(&path).is_file() {
+                if std::path::Path::new(path.as_str()).is_file() {
                     Ok(LispVal::Symbol(env.intern_symbol("T")))
                 } else {
                     Ok(LispVal::Nil)
@@ -1156,7 +1154,7 @@ pub(super) fn apply(
                     }
                 };
                 // Opening for read is the most reliable check with std-only.
-                if std::fs::File::open(&path).is_ok() {
+                if std::fs::File::open(path.as_str()).is_ok() {
                     Ok(LispVal::Symbol(env.intern_symbol("T")))
                 } else {
                     Ok(LispVal::Nil)
@@ -1179,7 +1177,7 @@ pub(super) fn apply(
                         )));
                     }
                 };
-                let writable = std::fs::metadata(&path)
+                let writable = std::fs::metadata(path.as_str())
                     .map(|m| !m.permissions().readonly())
                     .unwrap_or(false);
                 if writable {
@@ -1208,7 +1206,7 @@ pub(super) fn apply(
                 #[cfg(unix)]
                 {
                     use std::os::unix::fs::PermissionsExt;
-                    let executable = std::fs::metadata(&path)
+                    let executable = std::fs::metadata(path.as_str())
                         .map(|m| m.permissions().mode() & 0o111 != 0)
                         .unwrap_or(false);
                     Ok(if executable {
@@ -1240,7 +1238,7 @@ pub(super) fn apply(
                         )));
                     }
                 };
-                let size = std::fs::metadata(&path)
+                let size = std::fs::metadata(path.as_str())
                     .map_err(|e| LispError::Generic(format!("file-size: {e}")))?
                     .len();
                 Ok(LispVal::Number(size as i64))
@@ -1262,18 +1260,14 @@ pub(super) fn apply(
                         )));
                     }
                 };
-                let mut names: Vec<String> = std::fs::read_dir(&path)
+                let mut names: Vec<String> = std::fs::read_dir(path.as_str())
                     .map_err(|e| LispError::Generic(format!("directory-files: {e}")))?
                     .filter_map(|entry| entry.ok().and_then(|e| e.file_name().into_string().ok()))
                     .collect();
                 names.sort();
-                let list = names
-                    .into_iter()
-                    .rev()
-                    .fold(LispVal::Nil, |cdr, name| LispVal::Cons {
-                        car: Shared::new(LispVal::String(name)),
-                        cdr: Shared::new(cdr),
-                    });
+                let list = names.into_iter().rev().fold(LispVal::Nil, |cdr, name| {
+                    LispVal::cons(LispVal::string(name), cdr)
+                });
                 Ok(list)
             }
 
@@ -1294,10 +1288,10 @@ pub(super) fn apply(
                         )));
                     }
                 };
-                let mtime1 = std::fs::metadata(&p1)
+                let mtime1 = std::fs::metadata(p1.as_str())
                     .and_then(|m| m.modified())
                     .map_err(|e| LispError::Generic(format!("file-newer-p: {p1}: {e}")))?;
-                let mtime2 = std::fs::metadata(&p2)
+                let mtime2 = std::fs::metadata(p2.as_str())
                     .and_then(|m| m.modified())
                     .map_err(|e| LispError::Generic(format!("file-newer-p: {p2}: {e}")))?;
                 if mtime1 > mtime2 {
@@ -1341,7 +1335,7 @@ pub(super) fn apply(
                 {
                     use std::os::unix::fs::PermissionsExt;
                     let perms = std::fs::Permissions::from_mode(mode);
-                    std::fs::set_permissions(&path, perms)
+                    std::fs::set_permissions(path.as_str(), perms)
                         .map_err(|e| LispError::Generic(format!("chmod: {e}")))?;
                     Ok(LispVal::Symbol(env.intern_symbol("T")))
                 }
@@ -1370,7 +1364,7 @@ pub(super) fn apply(
                         )));
                     }
                 };
-                std::fs::create_dir_all(&path)
+                std::fs::create_dir_all(path.as_str())
                     .map_err(|e| LispError::Generic(format!("create-directory: {e}")))?;
                 Ok(LispVal::Symbol(env.intern_symbol("T")))
             }
@@ -1391,7 +1385,7 @@ pub(super) fn apply(
                         )));
                     }
                 };
-                std::fs::remove_file(&path)
+                std::fs::remove_file(path.as_str())
                     .map_err(|e| LispError::Generic(format!("delete-file: {e}")))?;
                 Ok(LispVal::Symbol(env.intern_symbol("T")))
             }
@@ -1417,7 +1411,7 @@ pub(super) fn apply(
                         )));
                     }
                 };
-                std::fs::rename(&from, &to)
+                std::fs::rename(from.as_str(), to.as_str())
                     .map_err(|e| LispError::Generic(format!("rename-file: {e}")))?;
                 Ok(LispVal::Symbol(env.intern_symbol("T")))
             }
@@ -1428,7 +1422,7 @@ pub(super) fn apply(
                 super::builtins_os::require_host("MAKE-TEMP-FILE")?;
                 let prefix = match args.first() {
                     Some(LispVal::String(s)) => s.clone(),
-                    None => String::new(),
+                    None => crate::Shared::new(String::new()),
                     Some(other) => {
                         return Err(LispError::Generic(format!(
                             "MAKE-TEMP-FILE: optional prefix must be a string, got {}",
@@ -1449,7 +1443,7 @@ pub(super) fn apply(
                     .create_new(true)
                     .open(&path)
                     .map_err(|e| LispError::Generic(format!("make-temp-file: {e}")))?;
-                Ok(LispVal::String(path.to_string_lossy().into_owned()))
+                Ok(LispVal::string(path.to_string_lossy().into_owned()))
             }
 
             BuiltinFunc::MakeTempDirectory => {
@@ -1457,7 +1451,7 @@ pub(super) fn apply(
                 super::builtins_os::require_host("MAKE-TEMP-DIRECTORY")?;
                 let prefix = match args.first() {
                     Some(LispVal::String(s)) => s.clone(),
-                    None => String::new(),
+                    None => crate::Shared::new(String::new()),
                     Some(other) => {
                         return Err(LispError::Generic(format!(
                             "MAKE-TEMP-DIRECTORY: optional prefix must be a string, got {}",
@@ -1474,7 +1468,7 @@ pub(super) fn apply(
                 let path = make_temp_path(&prefix, "");
                 std::fs::create_dir(&path)
                     .map_err(|e| LispError::Generic(format!("make-temp-directory: {e}")))?;
-                Ok(LispVal::String(path.to_string_lossy().into_owned()))
+                Ok(LispVal::string(path.to_string_lossy().into_owned()))
             }
 
             // Condition flags
@@ -1486,7 +1480,7 @@ pub(super) fn apply(
                 }
                 let flag_name = match &args[0] {
                     LispVal::Symbol(s) => s.borrow().name.clone(),
-                    LispVal::String(s) => s.clone(),
+                    LispVal::String(s) => s.to_string(),
                     _ => {
                         return Err(LispError::Generic(format!(
                             "SET-FLAG: expected a symbol or string, got {}",
@@ -1506,7 +1500,7 @@ pub(super) fn apply(
                 }
                 let flag_name = match &args[0] {
                     LispVal::Symbol(s) => s.borrow().name.clone(),
-                    LispVal::String(s) => s.clone(),
+                    LispVal::String(s) => s.to_string(),
                     _ => {
                         return Err(LispError::Generic(format!(
                             "CLEAR-FLAG: expected a symbol or string, got {}",
@@ -1526,7 +1520,7 @@ pub(super) fn apply(
                 }
                 let flag_name = match &args[0] {
                     LispVal::Symbol(s) => s.borrow().name.clone(),
-                    LispVal::String(s) => s.clone(),
+                    LispVal::String(s) => s.to_string(),
                     _ => {
                         return Err(LispError::Generic(format!(
                             "FLAG-SET-P: expected a symbol or string, got {}",
@@ -1654,10 +1648,7 @@ pub(super) fn apply(
                 }
                 let mut out = LispVal::Nil;
                 for t in triples.into_iter().rev() {
-                    out = LispVal::Cons {
-                        car: Shared::new(t),
-                        cdr: Shared::new(out),
-                    };
+                    out = LispVal::cons(t, out);
                 }
                 Ok(out)
             }
@@ -1682,13 +1673,9 @@ pub(super) fn apply(
                 }
                 let mut names = env.features_list();
                 names.sort();
-                let list = names
-                    .into_iter()
-                    .rev()
-                    .fold(LispVal::Nil, |cdr, n| LispVal::Cons {
-                        car: Shared::new(LispVal::String(n)),
-                        cdr: Shared::new(cdr),
-                    });
+                let list = names.into_iter().rev().fold(LispVal::Nil, |cdr, n| {
+                    LispVal::cons(LispVal::string(n), cdr)
+                });
                 Ok(list)
             }
             BuiltinFunc::Shell => apply_shell(args, env),
@@ -2220,7 +2207,7 @@ pub(super) fn apply(
                 let new_env = Environment::new_child_with_slots(
                     &lambda.env,
                     lambda.param_routing.clone(),
-                    args.to_vec(),
+                    crate::environment::slot_vec_from(args),
                 );
                 return exec(compiled, &new_env);
             }
@@ -2356,7 +2343,7 @@ pub(super) fn apply_owned(
                 let new_env = Environment::new_child_with_slots(
                     &lambda.env,
                     lambda.param_routing.clone(),
-                    args.into_vec(),
+                    args,
                 );
                 return exec(compiled, &new_env);
             }
@@ -2458,8 +2445,8 @@ fn apply_record_field_op(
             "{op} requires exactly {want} arguments"
         )));
     }
-    let field = match &args[1] {
-        LispVal::Symbol(s) => s.borrow().name.clone(),
+    let field_sym = match &args[1] {
+        LispVal::Symbol(s) => s.borrow(),
         other => {
             return Err(LispError::Generic(format!(
                 "{}: field must be a symbol, got {}",
@@ -2472,10 +2459,13 @@ fn apply_record_field_op(
     // Resolve (brand, field index, arity) for either representation.
     match &args[0] {
         LispVal::Struct(obj) => {
-            let names = env.jit_struct_field_names(&obj.type_name).ok_or_else(|| {
-                LispError::Generic(format!("{op}: unknown record type {}", obj.type_name))
-            })?;
-            let idx = names.iter().position(|n| *n == field).ok_or_else(|| {
+            let field = field_sym.name.as_str();
+            let idx = env
+                .jit_struct_field_index(&obj.type_name, field)
+                .ok_or_else(|| {
+                    LispError::Generic(format!("{op}: unknown record type {}", obj.type_name))
+                })?;
+            let idx = idx.ok_or_else(|| {
                 LispError::Generic(format!(
                     "{op}: record {} has no field {}",
                     obj.type_name,
@@ -2523,7 +2513,7 @@ fn apply_record_type_op(
             }
             // Parametric form (0.3 HM generics): (record-declare '(name p...)
             // '((field ty)...)) declares a generic record/ctor.
-            if let LispVal::Cons { .. } = &args[0] {
+            if let LispVal::Cons(_) = &args[0] {
                 let parts = list_to_vec(&args[0])?;
                 let mut names = Vec::with_capacity(parts.len());
                 for p in &parts {
@@ -2567,20 +2557,20 @@ fn apply_record_type_op(
                     err_val(&args[0])
                 )));
             };
-            let name = brand.borrow().name.clone();
-            let field_names = env.jit_struct_field_names(&name).ok_or_else(|| {
+            let name = env.brand_name(brand);
+            let n_fields = env.jit_struct_field_count(&name).ok_or_else(|| {
                 LispError::Generic(format!("record-new: unknown record type {name}"))
             })?;
-            if args.len() - 1 != field_names.len() {
+            if args.len() - 1 != n_fields {
                 return Err(LispError::Generic(format!(
                     "record-new: {name} has {} field(s), got {} value(s)",
-                    field_names.len(),
+                    n_fields,
                     args.len() - 1
                 )));
             }
             Ok(LispVal::Struct(Shared::new(crate::StructObj {
                 type_name: name,
-                fields: args[1..].to_vec(),
+                fields: args[1..].iter().cloned().collect(),
             })))
         }
         BuiltinFunc::RecordBrand => {
@@ -2622,7 +2612,7 @@ fn apply_record_type_op(
                 ));
             }
             match &args[0] {
-                LispVal::Struct(obj) => Ok(vec_to_list(obj.fields.clone())),
+                LispVal::Struct(obj) => Ok(vec_to_list(obj.fields.to_vec())),
                 other => Err(LispError::Generic(format!(
                     "RECORD-FIELDS: not a record value, got {}",
                     err_val(other)
@@ -2638,7 +2628,7 @@ fn apply_record_type_op(
                 ));
             }
             // Parametric form: (variant-declare '(name p...) '(ctor...)).
-            if let LispVal::Cons { .. } = &args[0] {
+            if let LispVal::Cons(_) = &args[0] {
                 let parts = list_to_vec(&args[0])?;
                 let mut names = Vec::with_capacity(parts.len());
                 for p in &parts {
@@ -2676,14 +2666,16 @@ fn apply_record_type_op(
             loop {
                 match &cur {
                     LispVal::Nil => break,
-                    LispVal::Cons { car, cdr } => {
-                        let LispVal::Symbol(c) = car.as_ref() else {
+                    LispVal::Cons(cell) => {
+                        let car = &cell.car;
+                        let cdr = &cell.cdr;
+                        let LispVal::Symbol(c) = car else {
                             return Err(LispError::Generic(
                                 "VARIANT-DECLARE: ctors must be symbols".to_string(),
                             ));
                         };
                         ctors.push(c.borrow().name.clone());
-                        cur = cdr.as_ref().clone();
+                        cur = cdr.clone();
                     }
                     _ => {
                         return Err(LispError::Generic(
@@ -2745,8 +2737,8 @@ fn read_file_section_bytes(who: &str, args: &[LispVal]) -> Result<Vec<u8>, LispE
         }
     };
     use std::io::{Read, Seek, SeekFrom};
-    let mut file =
-        std::fs::File::open(&path).map_err(|e| LispError::Generic(format!("{who}: {e}")))?;
+    let mut file = std::fs::File::open(path.as_str())
+        .map_err(|e| LispError::Generic(format!("{who}: {e}")))?;
     file.seek(SeekFrom::Start(offset))
         .map_err(|e| LispError::Generic(format!("{who}: seek: {e}")))?;
     let mut buf = vec![0u8; len];

@@ -1,0 +1,6 @@
+RESULT hash-put-sym 0 20000 0 120
+RESULT hash-get-sym 0 20000 0 199990000
+RESULT hash-put-int 0 20000 0 120
+RESULT hash-get-int 0 20000 0 199990000
+RESULT lht-put-sym 0 20000 0 120
+RESULT lht-get-sym 0 20000 0 199990000

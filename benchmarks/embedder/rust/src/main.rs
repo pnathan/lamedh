@@ -252,6 +252,15 @@ fn main() {
                   (aset b i 2.0)
                   (setq i (+ i 1)))
                 i))
+
+            (defun-typed (dot32 float32) ((a (array float32)) (b (array float32)))
+              (let ((s 0f0))
+                (dotimes (i (array-length* a)) (setq s (+ s (* (aref a i) (aref b i)))))
+                s))
+
+            (defun-typed (fill32 int64) ((a (array float32)) (b (array float32)))
+              (dotimes (i (array-length* a)) (aset a i (* 0.5f0 (float32 i))) (aset b i 2f0))
+              (array-length* a))
             "#,
             &env,
         )
@@ -561,7 +570,45 @@ fn main() {
             c1f / c2f
         );
 
-        println!("   ratio vs Rust: {:.1}x\n", c1 / c2);
+        println!("   ratio vs Rust: {:.1}x", c1 / c2);
+
+        // float32 (#678): versioned loops and F32 Variables over packed arrays.
+        eval_str(
+            "(progn (setq *f* (typed-array 100000 'float32)) \
+                    (setq *g* (typed-array 100000 'float32)) \
+                    (fill32 *f* *g*))",
+            &env,
+        )
+        .expect("float32 setup failed");
+        let dot32_form = reader::read("(dot32 *f* *g*)", &env).unwrap();
+        let fill32_form = reader::read("(fill32 *f* *g*)", &env).unwrap();
+        let c3 = best(&mut || vd = evaluator::eval(&dot32_form, &env).unwrap());
+        println!(
+            "C3 NATIVE dot over float32 arrays                  {c3:>12.2} ns/elem   ({})",
+            lamedh::printer::print(&vd)
+        );
+        let c3f = best(&mut || {
+            black_box(evaluator::eval(&fill32_form, &env).unwrap());
+        });
+        println!("C3f NATIVE fill of two float32 arrays             {c3f:>12.2} ns/elem");
+        let fa: Vec<f32> = (0..m).map(|i| 0.5 * i as f32).collect();
+        let fb: Vec<f32> = vec![2.0; m];
+        let mut dot32 = 0f32;
+        let c4 = best(&mut || {
+            let (a, b) = (black_box(&fa), black_box(&fb));
+            let mut s = 0f32;
+            for i in 0..m {
+                s += a[i] * b[i];
+            }
+            dot32 = s;
+        });
+        println!(
+            "C4 pure Rust sequential f32 dot                    {c4:>12.2} ns/elem   ({dot32:.1})"
+        );
+        println!(
+            "   ratio vs Rust: dot32 {:.1}x\n",
+            c3 / c4
+        );
 
         // --- E: sealed bulk op ------------------------------------------------
         let threads = lamedh::jit::bulk_threads();

@@ -1,5 +1,5 @@
 use super::*;
-use std::collections::HashSet;
+use crate::fxhash::FxHashSet as HashSet;
 #[cfg(feature = "jit")]
 use std::sync::Arc;
 
@@ -38,6 +38,13 @@ pub struct TypedFn {
     /// pending-tail resolve around it, and [`TypedFn::invoke`] skips its
     /// pending-tail drain. Set by `compile_now`, cleared by `deoptimize`.
     pub(super) leaf: Cell<bool>,
+    /// Issue #709: a leaf whose body can never record a pending error (no
+    /// bounds-checked access, boxed op, `code-char` narrowing, allocation or
+    /// `for` step), so a native caller can skip the abort check after
+    /// calling it. Set by `compile_now`, cleared by `deoptimize`; a caller
+    /// relying on it is in the callee's `leaf_assumed` set and is rebuilt
+    /// when the callee stops being quiet.
+    pub(super) quiet: Cell<bool>,
     /// Issue #438: the callee ids this function's native edition was
     /// compiled *assuming* they are leaves (guards elided at those call
     /// sites). When one of them is recompiled into a non-leaf,
@@ -84,6 +91,11 @@ pub struct TypedFn {
     /// from; `None` whenever `native` is.
     #[cfg(feature = "jit")]
     pub(super) native_facts: RefCell<Option<super::sealed::NativeFacts>>,
+    /// A recognized closed-form accumulator loop (0.5.1), set by
+    /// `compile_now` from the body its editions are built from and cleared
+    /// by `deoptimize`. Every unmetered entry tries it first and runs the
+    /// loop only when it declines (see `closed.rs`).
+    pub(super) closed: RefCell<Option<std::sync::Arc<super::closed::ClosedSpec>>>,
     pub(super) generation: Cell<u64>,
     /// Prototype wasm-tier edition (#672): an index into the interpreter's
     /// own function table, or `0` for none (index 0 is Rust's null entry).
@@ -115,10 +127,11 @@ impl TypedFn {
             ret: RefCell::new(ret),
             core: RefCell::new(None),
             may_mutate: RefCell::new(Vec::new()),
-            inlined_from: RefCell::new(HashSet::new()),
+            inlined_from: RefCell::new(HashSet::default()),
             leaf: Cell::new(false),
+            quiet: Cell::new(false),
             #[cfg(feature = "jit")]
-            leaf_assumed: RefCell::new(HashSet::new()),
+            leaf_assumed: RefCell::new(HashSet::default()),
             slots: Cell::new(slots),
             stale: RefCell::new(None),
             compiled: RefCell::new(None),
@@ -132,6 +145,7 @@ impl TypedFn {
             entry: Box::new(Cell::new(0)),
             #[cfg(feature = "jit")]
             native_facts: RefCell::new(None),
+            closed: RefCell::new(None),
             generation: Cell::new(0),
             #[cfg(feature = "wasm-tier")]
             wasm: Cell::new(0),
@@ -212,7 +226,7 @@ impl TypedFn {
     /// by any other function's own inlining.
     fn inline_candidates(&self, core: &Core, funcs: &[Rc<TypedFn>]) -> HashSet<usize> {
         const INLINE_NODE_BUDGET: usize = 30;
-        let mut called = HashSet::new();
+        let mut called = HashSet::default();
         inline_call_ids(core, &mut called);
         called
             .into_iter()
@@ -235,11 +249,11 @@ impl TypedFn {
                 // that case. Also reject a callee that (transitively) calls
                 // back into `self` — inlining it would re-introduce a cycle
                 // this single-level pass is not designed to reason about.
-                let mut seen_self_recursion = HashSet::new();
+                let mut seen_self_recursion = HashSet::default();
                 if inline_reaches(funcs, &callee_core, id, &mut seen_self_recursion) {
                     return false;
                 }
-                let mut seen_back_edge = HashSet::new();
+                let mut seen_back_edge = HashSet::default();
                 !inline_reaches(funcs, &callee_core, self.id, &mut seen_back_edge)
             })
             .collect()
@@ -290,7 +304,7 @@ impl TypedFn {
             None => return Vec::new(),
         };
         let (inlined, _slots, _ids) = self.inlined_body(&core, funcs);
-        let mut set = HashSet::new();
+        let mut set = HashSet::default();
         inline_call_ids(&inlined, &mut set);
         let mut ids: Vec<usize> = set.into_iter().collect();
         ids.sort_unstable();
@@ -320,15 +334,26 @@ impl TypedFn {
         // Issue #438: the residual calls of the body both editions are built
         // from. None means this function is a leaf. Published before the
         // native compile below, so the leaf table it reads is current.
-        let mut residual = HashSet::new();
+        let mut residual = HashSet::default();
         inline_call_ids(&core, &mut residual);
         let leaf = residual.is_empty();
         self.leaf.set(leaf);
+        let quiet = leaf && !super::runtime::core_may_abort(&core);
+        self.quiet.set(quiet);
 
         // Issue #212: a self tail loop in an all-scalar function reclaims its
         // per-iteration arena buffers. Only worth the bookkeeping when the
         // body actually calls itself.
         let reclaim = self.reclaim_sig() && has_self_tail_call(&core, self.id);
+        let param_tys: Vec<Ty> = self
+            .params
+            .borrow()
+            .iter()
+            .map(|(_, t)| t.clone())
+            .collect();
+        let closed = super::closed::recognize(&core, self.id, &param_tys, &self.ret.borrow())
+            .map(std::sync::Arc::new);
+        *self.closed.borrow_mut() = closed.clone();
         *self.compiled.borrow_mut() = Some(compile_with_tco(&core, self.id, reclaim));
         // With the `jit` feature, also build a native edition. If Cranelift
         // codegen fails for any reason, fall back to the closure edition
@@ -343,6 +368,10 @@ impl TypedFn {
                 .iter()
                 .map(|f| f.id != self.id && f.leaf.get())
                 .collect();
+            let quiet_callees: Vec<bool> = funcs
+                .iter()
+                .map(|f| f.id != self.id && f.quiet.get())
+                .collect();
             match native::compile_native(
                 &core,
                 self.id,
@@ -351,7 +380,9 @@ impl TypedFn {
                 &cell_addrs,
                 &param_counts,
                 &leaf_callees,
+                &quiet_callees,
                 reclaim,
+                closed,
             ) {
                 Ok(ed) => {
                     self.entry.set(ed.entry_addr());
@@ -392,8 +423,11 @@ impl TypedFn {
         // non-leaf and no one has assumed otherwise of it. (A caller that
         // assumed nothing keeps its guards and stays correct; becoming a
         // leaf only forgoes the elision until the caller next recompiles.)
+        // #709: likewise for a caller that skipped the abort check after
+        // calling this function while it was quiet (it is in `leaf_assumed`
+        // too, since quiet implies leaf).
         #[cfg(feature = "jit")]
-        if !leaf {
+        if !quiet {
             for f in funcs {
                 let assumed = f.id != self.id && f.leaf_assumed.borrow().contains(&self.id);
                 if assumed && f.core.borrow().is_some() {
@@ -421,7 +455,9 @@ impl TypedFn {
         *self.compiled.borrow_mut() = None;
         #[cfg(feature = "wasm-tier")]
         self.wasm.set(0);
+        *self.closed.borrow_mut() = None;
         self.leaf.set(false);
+        self.quiet.set(false);
         #[cfg(feature = "jit")]
         {
             self.set_native(None);
@@ -461,6 +497,11 @@ impl TypedFn {
         let mut result = self.invoke_once(args, ctx);
         let mut cur_ok = self.reclaim_sig();
         while let Some((id, tail_args)) = ctx.take_pending_tail() {
+            // #709: a failed hop ends the chain (mutual tail recursion over
+            // an out-of-range read would otherwise never stop).
+            if ctx.is_aborted() {
+                return ctx.abort_sentinel();
+            }
             let next = &ctx.funcs[id];
             let next_ok = next.reclaim_sig();
             if cur_ok && next_ok {
@@ -561,6 +602,15 @@ impl TypedFn {
             ));
             return ctx.alloc_buffer(0) as u64;
         }
+        // 0.5.1: a recognized accumulator loop answers in closed form when
+        // it can prove the loop never wraps (a native edition does this in
+        // its own prologue). Metered calls run the loop and charge fuel.
+        if !ctx.metered
+            && let Some(spec) = self.closed.borrow().as_ref()
+            && let Some(w) = spec.eval(args)
+        {
+            return w;
+        }
         let mut env = vec![0u64; self.slots.get()];
         env[..args.len()].copy_from_slice(args);
         let edition = self.compiled.borrow().clone();
@@ -608,6 +658,17 @@ pub struct Jit {
     /// integer compare instead of a name hash: ids are NOT stable across
     /// redefinition (a redefine allocates a new id and repoints the name).
     pub(super) defs_generation: Cell<u64>,
+    /// Bumped (and `scheme_cache` cleared) by registry changes any checker
+    /// derivation may read: host intrinsics, records, generics, variants,
+    /// typed structs. Changes keyed by one name — a typed function's
+    /// signature, a declared scheme, protocol instances or dispatch — instead
+    /// drop only the cache entries that read that name
+    /// (`forget_dependents`). A checker's own transient placeholder, always
+    /// rolled back, does neither. Part of every cache entry's key (#702).
+    pub(super) world_gen: Cell<u64>,
+    /// Resolver-derived callee schemes kept across checker runs (#702); see
+    /// [`super::elaboration::DeriveTrack`] for when an entry is valid.
+    pub(super) scheme_cache: RefCell<super::elaboration::SchemeCache>,
     /// Registered typed struct definitions, by (uppercased) name. A struct name
     /// is usable as a type in `defun-typed` signatures, and its accessor
     /// functions (`make-NAME`, `NAME-FIELD`, `set-NAME-FIELD`) are generated as
@@ -686,8 +747,9 @@ impl Jit {
                     // the prototype's was; the fork has no native edition,
                     // so it has assumed nothing about any callee yet.
                     leaf: Cell::new(f.leaf.get()),
+                    quiet: Cell::new(f.quiet.get()),
                     #[cfg(feature = "jit")]
-                    leaf_assumed: RefCell::new(HashSet::new()),
+                    leaf_assumed: RefCell::new(HashSet::default()),
                     slots: Cell::new(f.slots.get()),
                     stale: RefCell::new(f.stale.borrow().clone()),
                     compiled: RefCell::new(f.compiled.borrow().clone()),
@@ -701,6 +763,7 @@ impl Jit {
                     entry: Box::new(Cell::new(0)),
                     #[cfg(feature = "jit")]
                     native_facts: RefCell::new(None),
+                    closed: RefCell::new(f.closed.borrow().clone()),
                     generation: Cell::new(f.generation.get()),
                     // A table index belongs to one instance's table; a fork
                     // starts on the closure tier.
@@ -713,6 +776,9 @@ impl Jit {
             funcs,
             by_name: self.by_name.clone(),
             defs_generation: Cell::new(self.defs_generation.get()),
+            // The forked world's lambdas are new values: start empty.
+            world_gen: Cell::new(self.world_gen.get()),
+            scheme_cache: RefCell::new(Default::default()),
             structs: self.structs.clone(),
             protocol_instances: self.protocol_instances.clone(),
             protocol_dispatch: self.protocol_dispatch.clone(),
@@ -727,6 +793,7 @@ impl Jit {
     /// earlier registration of that name (already-elaborated callers keep the
     /// function they pinned). See `host.rs` for the contract.
     pub fn register_host_fn(&mut self, host: super::host::HostFn) -> Rc<super::host::HostFn> {
+        self.touch();
         let h = Rc::new(host);
         self.hosts.insert(h.name().to_string(), h.clone());
         h
@@ -742,8 +809,8 @@ impl Jit {
             .by_name
             .get(&name.to_uppercase())
             .ok_or_else(|| format!("unknown function `{name}`"))?;
-        let mut seen = HashSet::new();
-        let mut found: HashMap<String, Rc<super::host::HostFn>> = HashMap::new();
+        let mut seen = HashSet::default();
+        let mut found: HashMap<String, Rc<super::host::HostFn>> = HashMap::default();
         let mut stack = vec![root];
         while let Some(id) = stack.pop() {
             if !seen.insert(id) {
@@ -781,6 +848,7 @@ impl Jit {
     /// caller (the condensation layer) is responsible for generating the
     /// implementation in lockstep.
     pub fn declare_scheme(&mut self, name: &str, form: &LispVal) -> Result<String, String> {
+        self.forget_dependents(name);
         let scheme = parse_scheme_form(form, &self.structs, &self.variants, &self.generics)?;
         let rendered = infer::scheme_name(&scheme);
         self.declared.insert(name.to_string(), scheme);
@@ -791,6 +859,7 @@ impl Jit {
     /// protocol accumulates instances). The scheme's first parameter type
     /// is the instance's selection shape.
     pub fn declare_instance(&mut self, name: &str, form: &LispVal) -> Result<String, String> {
+        self.forget_dependents(name);
         let scheme = parse_scheme_form(form, &self.structs, &self.variants, &self.generics)?;
         let rendered = infer::scheme_name(&scheme);
         self.protocol_instances
@@ -803,6 +872,7 @@ impl Jit {
     /// Set which argument position protocol `name` dispatches on (fn-first
     /// protocols like `map` dispatch on 1; the default is 0).
     pub fn declare_protocol_dispatch(&mut self, name: &str, idx: usize) {
+        self.forget_dependents(name);
         self.protocol_dispatch.insert(name.to_string(), idx);
     }
 
@@ -815,6 +885,7 @@ impl Jit {
     /// (the compiled tier) instead; `is_compileable` reports which tier a
     /// registered def actually supports.
     pub fn declare_record(&mut self, name: &str, field_specs: &LispVal) -> Result<(), String> {
+        self.touch();
         // Two-phase registration (recursive records): first register a
         // provisional def for the record itself and a forward stub for any
         // bare-symbol field type that is neither a builtin type word nor a
@@ -867,7 +938,7 @@ impl Jit {
             }
         }
         let mut fields: Vec<(String, Ty)> = Vec::new();
-        let vars = HashMap::new();
+        let vars = HashMap::default();
         for f in &specs {
             let parts = list_to_vec(f);
             match parts.as_slice() {
@@ -908,6 +979,7 @@ impl Jit {
         params: &[String],
         field_specs: &LispVal,
     ) -> Result<(), String> {
+        self.touch();
         reject_reserved_type_name(name)?;
         let arity = params.len();
         let variant = self
@@ -925,7 +997,7 @@ impl Jit {
                 variant: variant.clone(),
             })
         });
-        let mut vars: HashMap<String, u32> = HashMap::new();
+        let mut vars: HashMap<String, u32> = HashMap::default();
         for (i, p) in params.iter().enumerate() {
             if vars.insert(p.clone(), i as u32).is_some() {
                 return Err(format!("record `{name}`: duplicate type parameter {p}"));
@@ -966,6 +1038,7 @@ impl Jit {
         arity: usize,
         ctors: Vec<String>,
     ) -> Result<(), String> {
+        self.touch();
         reject_reserved_type_name(name)?;
         for c in &ctors {
             reject_reserved_type_name(c)?;
@@ -1003,6 +1076,7 @@ impl Jit {
     /// records (before or after — membership is by name). The variant name
     /// must not collide with a record name.
     pub fn declare_variant(&mut self, name: &str, ctors: Vec<String>) -> Result<(), String> {
+        self.touch();
         if self.structs.contains_key(name) {
             return Err(format!(
                 "variant `{name}` collides with an existing record type"
@@ -1046,6 +1120,27 @@ impl Jit {
             })
     }
 
+    /// Field count of record/struct type `name` (the `record-new` hot
+    /// path), without materialising the name list.
+    pub fn struct_field_count(&self, name: &str) -> Option<usize> {
+        match self.structs.get(name) {
+            Some(def) => Some(def.fields.len()),
+            None => self.generics.get(name).map(|def| def.fields.len()),
+        }
+    }
+
+    /// Index of `field` in record/struct type `name`, without
+    /// materialising the name list (the `record-ref` / `record-with` hot
+    /// path). `None` when `name` is not a registered type; `Some(None)`
+    /// when it is but has no such field.
+    pub fn struct_field_index(&self, name: &str, field: &str) -> Option<Option<usize>> {
+        let fields = match self.structs.get(name) {
+            Some(def) => &def.fields,
+            None => &self.generics.get(name)?.fields,
+        };
+        Some(fields.iter().position(|(n, _)| n == field))
+    }
+
     /// The rendered declared scheme for `name`, if one was registered.
     pub fn declared_scheme_name(&self, name: &str) -> Option<String> {
         self.declared.get(name).map(infer::scheme_name)
@@ -1057,6 +1152,7 @@ impl Jit {
     /// other typed functions so they rebuild their call-site argument buffers with
     /// the correct size (see `recompile_all_except`).
     fn intern(&mut self, name: &str, params: Vec<(String, Ty)>, ret: Ty) -> (usize, bool) {
+        self.forget_dependents(name);
         if let Some(&id) = self.by_name.get(name) {
             let f = &self.funcs[id];
             let arity_changed = f.params.borrow().len() != params.len();
@@ -1103,6 +1199,7 @@ impl Jit {
     ) {
         let Some((params, ret)) = prior else { return };
         let f = &self.funcs[id];
+        self.forget_dependents(&f.name);
         *f.params.borrow_mut() = params;
         *f.ret.borrow_mut() = ret;
         if arity_changed && f.core.borrow().is_some() {
@@ -1156,7 +1253,7 @@ impl Jit {
                 continue;
             }
             let calls_id = f.core.borrow().as_ref().is_some_and(|core| {
-                let mut callees = HashSet::new();
+                let mut callees = HashSet::default();
                 inline_call_ids(core, &mut callees);
                 callees.contains(&id)
             });
@@ -1221,6 +1318,29 @@ impl Jit {
         f.deoptimize();
         self.recompile_inline_dependents(id);
         self.by_name.remove(name);
+        self.forget_dependents(name);
+        self.defs_generation.set(self.defs_generation.get() + 1);
+        true
+    }
+
+    /// `name`'s global binding was replaced by `def`/`setq`/`set` (#673):
+    /// unbind the name from its typed edition and drop every typed caller
+    /// compiled against it (as [`Self::retire`] does), but leave the edition
+    /// itself compiled and callable *by id*. The old function value may still
+    /// be live, captured by the very form that rebound the name (a `trace`
+    /// wrapper, `defrecord`'s invariant-checking constructor), and it must
+    /// keep running the body it was created with, exactly as a captured
+    /// interpreted lambda would. Returns whether there was an edition.
+    pub fn detach(&mut self, name: &str) -> bool {
+        let Some(&id) = self.by_name.get(name) else {
+            return false;
+        };
+        if self.funcs[id].core.borrow().is_none() {
+            return false;
+        }
+        self.invalidate_callers_because(id, "was rebound");
+        self.by_name.remove(name);
+        self.forget_dependents(name);
         self.defs_generation.set(self.defs_generation.get() + 1);
         true
     }
@@ -1264,6 +1384,14 @@ impl Jit {
     pub fn signature(&self, name: &str) -> Option<(Vec<Ty>, Ty)> {
         let id = self.id(name)?;
         let f = &self.funcs[id];
+        let ptys = f.params.borrow().iter().map(|(_, t)| t.clone()).collect();
+        Some((ptys, f.ret.borrow().clone()))
+    }
+
+    /// [`Self::signature`] by registry id: still answers for an edition
+    /// [`Self::detach`]ed from its name.
+    pub fn signature_by_id(&self, id: usize) -> Option<(Vec<Ty>, Ty)> {
+        let f = self.funcs.get(id)?;
         let ptys = f.params.borrow().iter().map(|(_, t)| t.clone()).collect();
         Some((ptys, f.ret.borrow().clone()))
     }
@@ -1471,9 +1599,12 @@ impl Jit {
                 infer: RefCell::new(infer),
                 checking: false,
                 resolver: None,
-                derived: RefCell::new(HashMap::new()),
-                assumptions: RefCell::new(HashMap::new()),
+                derived: RefCell::new(HashMap::default()),
+                assumptions: RefCell::new(HashMap::default()),
                 avoid_gen: RefCell::new(Vec::new()),
+                track: None,
+                lists: true,
+                nonempty: RefCell::new(Vec::new()),
             };
             let (core, body_ty) = cx.elab_body(&items[3..], &mut scope, &mut max_slots)?;
             // The declared return type is a principal-type pin: the body's
@@ -1554,6 +1685,7 @@ impl Jit {
         *f.params.borrow_mut() = resolved_params;
         *f.ret.borrow_mut() = resolved_ret;
         f.slots.set(max_slots);
+        self.forget_dependents(&f.name);
         *f.core.borrow_mut() = Some(core);
         *f.stale.borrow_mut() = None;
         f.recompute_may_mutate();
@@ -1590,6 +1722,7 @@ impl Jit {
             self.restore_signature(id, prior, arity_changed);
         } else {
             self.by_name.remove(name);
+            self.forget_dependents(name);
             self.defs_generation.set(self.defs_generation.get() + 1);
         }
     }
@@ -1689,9 +1822,12 @@ impl Jit {
                 infer: RefCell::new(infer),
                 checking: false,
                 resolver: None,
-                derived: RefCell::new(HashMap::new()),
-                assumptions: RefCell::new(HashMap::new()),
+                derived: RefCell::new(HashMap::default()),
+                assumptions: RefCell::new(HashMap::default()),
                 avoid_gen: RefCell::new(Vec::new()),
+                track: None,
+                lists: false,
+                nonempty: RefCell::new(Vec::new()),
             };
             let (core, body_ty) = cx.elab_body(body, &mut scope, &mut max_slots)?;
             cx.unify(&body_ty, &ret_var)
@@ -1769,9 +1905,12 @@ impl Jit {
                 infer: RefCell::new(infer),
                 checking: false,
                 resolver: None,
-                derived: RefCell::new(HashMap::new()),
-                assumptions: RefCell::new(HashMap::new()),
+                derived: RefCell::new(HashMap::default()),
+                assumptions: RefCell::new(HashMap::default()),
                 avoid_gen: RefCell::new(Vec::new()),
+                track: None,
+                lists: false,
+                nonempty: RefCell::new(Vec::new()),
             };
             let (_core, body_ty) = cx.elab_body(body, &mut scope, &mut max_slots)?;
             cx.unify(&body_ty, &ret_var)
@@ -1866,9 +2005,12 @@ impl Jit {
                 infer: RefCell::new(infer),
                 checking: false,
                 resolver: None,
-                derived: RefCell::new(HashMap::new()),
-                assumptions: RefCell::new(HashMap::new()),
+                derived: RefCell::new(HashMap::default()),
+                assumptions: RefCell::new(HashMap::default()),
                 avoid_gen: RefCell::new(Vec::new()),
+                track: None,
+                lists: false,
+                nonempty: RefCell::new(Vec::new()),
             };
             let (core, body_ty) = cx.elab_body(body, &mut scope, &mut max_slots)?;
             cx.unify(&body_ty, &ret_var)
@@ -1979,9 +2121,19 @@ impl Jit {
                 infer: RefCell::new(infer),
                 checking: true,
                 resolver,
-                derived: RefCell::new(HashMap::new()),
-                assumptions: RefCell::new(HashMap::new()),
+                derived: RefCell::new(HashMap::default()),
+                assumptions: RefCell::new(HashMap::default()),
                 avoid_gen: RefCell::new(own_vars),
+                track: (!super::elaboration::scheme_cache_off()).then(|| {
+                    super::elaboration::DeriveTrack::new(
+                        &self.scheme_cache,
+                        self.world_gen.get(),
+                        name,
+                        new_id,
+                    )
+                }),
+                lists: false,
+                nonempty: RefCell::new(Vec::new()),
             };
             let (_core, body_ty) = cx.elab_body(body, &mut scope, &mut max_slots)?;
             // A gradual `any` body is an `any` return (#505): `unify(any, ret)`
@@ -2037,6 +2189,8 @@ impl Jit {
                     .is_ok()
                 {
                     Analysis::Native(rendered)
+                } else if array_specializable(&scheme) {
+                    Analysis::Specializable(rendered)
                 } else {
                     Analysis::Checked(rendered)
                 }
@@ -2071,9 +2225,12 @@ impl Jit {
             infer: RefCell::new(infer),
             checking: true,
             resolver,
-            derived: RefCell::new(HashMap::new()),
-            assumptions: RefCell::new(HashMap::new()),
+            derived: RefCell::new(HashMap::default()),
+            assumptions: RefCell::new(HashMap::default()),
             avoid_gen: RefCell::new(Vec::new()),
+            track: None,
+            lists: false,
+            nonempty: RefCell::new(Vec::new()),
         };
         let (_, ty) = cx.elab_body(std::slice::from_ref(expr), &mut scope, &mut max_slots)?;
         let resolved = cx.infer.borrow().zonk(&ty);
@@ -2088,6 +2245,7 @@ impl Jit {
     /// generated (uppercased) function names so the caller can install membrane
     /// entries. Fields are laid out as a flat one-word-per-field buffer.
     pub fn define_struct(&mut self, form: &LispVal) -> Result<Vec<String>, String> {
+        self.touch();
         let items = list_to_vec(form);
         match items.first() {
             Some(LispVal::Symbol(s)) if s.borrow().name == "DEFSTRUCT-TYPED" => {}
@@ -2173,6 +2331,21 @@ impl Jit {
         Ok(generated)
     }
 
+    /// Record a registry mutation: cached derived schemes (#702) from before
+    /// it are no longer trusted.
+    fn touch(&self) {
+        self.world_gen.set(self.world_gen.get() + 1);
+        self.scheme_cache.borrow_mut().clear();
+    }
+
+    /// What the checker reads for the callee `name` is changing — its typed
+    /// signature, declared scheme, protocol instances or dispatch position:
+    /// drop every cached derivation (#702) that read `name`, by any route.
+    /// Narrower than [`Self::touch`], which drops every entry.
+    fn forget_dependents(&self, name: &str) {
+        self.scheme_cache.borrow_mut().forget(name);
+    }
+
     /// Current definitions generation — see the field docs.
     pub fn defs_generation(&self) -> u64 {
         self.defs_generation.get()
@@ -2198,15 +2371,26 @@ impl Jit {
             arena: RefCell::new(Vec::new()),
             arena_live: Cell::new(0),
             arena_peak: Cell::new(0),
+            arena_len: Cell::new(0),
             pending_tail: RefCell::new(None),
+            pending_flag: Cell::new(0),
             overflow: Cell::new(false),
             div_by_zero: Cell::new(false),
             depth: Cell::new(0),
             max_depth: typed_call_depth_limit(),
+            call_gate: Cell::new(typed_call_depth_limit()),
             pending_error: RefCell::new(None),
             boxed: RefCell::new(Vec::new()),
+            list_origins: RefCell::new(Vec::new()),
+            cell_top: Cell::new(0),
+            cell_end: Cell::new(0),
+            cell_chunk: Cell::new(0),
+            cell_chunk_cells: Cell::new(0),
+            cell_chunks: RefCell::new(Vec::new()),
+            cell_spare: RefCell::new(Vec::new()),
             metered: crate::evaluator::core::kernel_fuel_remaining().is_some(),
             fuel_out: Cell::new(false),
+            aborted: Cell::new(false),
             #[cfg(feature = "jit")]
             sealed: None,
         }
@@ -2402,12 +2586,26 @@ impl Jit {
         args: &[Value],
         alias: &[Option<usize>],
     ) -> JitEntry {
-        let alias_of =
-            |i: usize| -> Option<usize> { alias.get(i).copied().flatten().filter(|&j| j < i) };
         let Some(id) = self.id(name) else {
             return JitEntry::Declined(format!("unknown function `{name}`"));
         };
-        let f = &self.funcs[id];
+        self.call_entry_aliased_by_id(id, args, alias)
+    }
+
+    /// [`Self::call_entry_aliased`] for the function with registry id `id`,
+    /// which need not be bound to a name any more (see [`Self::detach`]).
+    pub fn call_entry_aliased_by_id(
+        &self,
+        id: usize,
+        args: &[Value],
+        alias: &[Option<usize>],
+    ) -> JitEntry {
+        let alias_of =
+            |i: usize| -> Option<usize> { alias.get(i).copied().flatten().filter(|&j| j < i) };
+        let Some(f) = self.funcs.get(id) else {
+            return JitEntry::Declined(format!("unknown function id {id}"));
+        };
+        let name = f.name.as_str();
         if !f.is_defined() {
             return JitEntry::Declined(f.undefined_message());
         }
@@ -2450,11 +2648,23 @@ impl Jit {
         if let Some(msg) = ctx.pending_error.borrow_mut().take() {
             return JitEntry::Entered(Err(msg));
         }
+        // #686: an array result that is one of the arguments' own buffers
+        // (an in-place kernel returning its output array) is that argument.
+        // Words are buffer addresses, so equality is identity; the type check
+        // guards against a scalar result that happens to equal an address.
+        let result_arg = matches!(ret, Ty::Array(_))
+            .then(|| (0..words.len()).find(|&i| words[i] == w && tys[i] == ret))
+            .flatten();
         let flags = JitFlags {
             overflow: ctx.overflow.get(),
             div_by_zero: ctx.div_by_zero.get(),
+            result_arg,
         };
-        let result = Value::from_word(w, &ret, &ctx);
+        let result = match result_arg.map(|i| &args[i]) {
+            // A zero-copy typed array argument IS the result: no decode.
+            Some(Value::TypedArray(ta)) => Value::TypedArray(ta.clone()),
+            _ => Value::from_word(w, &ret, &ctx),
+        };
         // Skip the write-back copy-out for a parameter the static may-mutate
         // analysis (`core_may_mutate_slot`, computed at define-time into
         // `f.may_mutate`) proves this function's body never writes through —
@@ -2518,7 +2728,7 @@ impl Jit {
             vals.push(lispval_to_value(a, ty)?);
         }
         let alias = crate::jit::array_alias_map(args, &ptys);
-        let (result, updated, _flags) =
+        let (result, updated, flags) =
             self.call_with_array_writeback_aliased(name, &vals, &alias)?;
         for (orig, upd) in args.iter().zip(updated) {
             if let (LispVal::Array(rc), Some(Value::Array(items))) = (orig, upd) {
@@ -2537,7 +2747,9 @@ impl Jit {
                         Value::Array(_)
                         | Value::Struct(_)
                         | Value::TypedArray(_)
-                        | Value::Boxed(_) => {
+                        | Value::Boxed(_)
+                        | Value::List { .. }
+                        | Value::Pair(_, _) => {
                             unreachable!("flat scalar array write-back produced a compound element")
                         }
                     })
@@ -2548,6 +2760,12 @@ impl Jit {
             // its own buffer (`Value::to_word`'s `TypedArray` arm) — the
             // callee's `store`/`aset` already mutated it in place, so
             // (unlike `LispVal::Array` above) there is nothing to copy back.
+        }
+        // #686: a returned argument is returned as itself (now written back).
+        if let Some(i) = flags.result_arg
+            && matches!(args[i], LispVal::Array(_) | LispVal::TypedArray(_))
+        {
+            return Ok(args[i].clone());
         }
         Ok(value_to_lispval(&result, &ret))
     }
@@ -3031,11 +3249,43 @@ type MonoPins = (Vec<Ty>, Ty);
 fn mono_pins(scheme: &infer::Scheme) -> Option<MonoPins> {
     match &scheme.ty {
         Ty::Fn(ps, ret)
-            if scheme.vars.is_empty() && ps.iter().all(is_compileable) && is_compileable(ret) =>
+            if scheme.vars.is_empty()
+                && ps.iter().all(|p| is_compileable(p) && !mentions_list(p))
+                && is_compileable(ret)
+                && !mentions_list(ret) =>
         {
             Some((ps.clone(), (**ret).clone()))
         }
         _ => None,
+    }
+}
+
+/// Whether a polymorphic SCHEME can be compiled once a call fixes its
+/// variables ([`Analysis::Specializable`]): some parameter is `(array a)` with
+/// `a` a variable, and every parameter and the result is a variable, a
+/// compileable type, or an array of one of those. Purely scalar polymorphism
+/// (`(-> (a) a)`) and anything over lists, functions or sums is excluded:
+/// those are the generic library functions a first-call specialization would
+/// only pin to one caller's types.
+fn array_specializable(scheme: &infer::Scheme) -> bool {
+    fn shape_ok(t: &Ty) -> bool {
+        match t {
+            Ty::Var(_) => true,
+            Ty::Array(e) => shape_ok(e),
+            other => is_compileable(other),
+        }
+    }
+    if scheme.vars.is_empty() {
+        return false;
+    }
+    match &scheme.ty {
+        Ty::Fn(ps, ret) => {
+            ps.iter()
+                .any(|p| matches!(p, Ty::Array(e) if matches!(**e, Ty::Var(_))))
+                && ps.iter().all(shape_ok)
+                && shape_ok(ret)
+        }
+        _ => false,
     }
 }
 
@@ -3174,7 +3424,7 @@ fn inline_reaches(
     target: usize,
     visited: &mut HashSet<usize>,
 ) -> bool {
-    let mut ids = HashSet::new();
+    let mut ids = HashSet::default();
     inline_call_ids(core, &mut ids);
     for id in ids {
         if id == target {
@@ -3218,7 +3468,7 @@ fn parse_scheme_form(
         }
         _ => (Vec::new(), form.clone()),
     };
-    let mut vars: HashMap<String, u32> = HashMap::new();
+    let mut vars: HashMap<String, u32> = HashMap::default();
     for (i, n) in var_names.iter().enumerate() {
         if vars.insert(n.clone(), i as u32).is_some() {
             return Err(format!("declare-type!: duplicate type variable {n}"));
@@ -3284,7 +3534,7 @@ fn parse_declared_ty(
                     .ok_or_else(|| format!("declare-type!: unknown type `{other}`")),
             }
         }
-        LispVal::Cons { .. } => {
+        LispVal::Cons(_) => {
             let parts = list_to_vec(form);
             let head = match parts.first() {
                 Some(LispVal::Symbol(s)) => s.borrow().name.clone(),

@@ -39,6 +39,13 @@ fn safe_list_to_vec(list: &LispVal) -> Option<Vec<LispVal>> {
 enum ScopeLevel {
     Slot(Vec<u32>),
     Opaque(Vec<u32>),
+    /// A compiled `LET*` slot frame part-way through initialisation: ids
+    /// before `filled` are bound (slot reads); later ids are binders of
+    /// this frame that are not yet bound, so they shadow outer frames
+    /// without being addressable — they resolve as plain `Var`, which
+    /// finds the slot once filled (e.g. from a closure an earlier init
+    /// created) and the outer binding before.
+    SlotPrefix(Vec<u32>, usize),
 }
 
 thread_local! {
@@ -70,12 +77,13 @@ fn scope_lookup(id: u32) -> Option<(u16, u16)> {
     COMPILE_SCOPE.with(|s| {
         let stack = s.borrow();
         for (depth, level) in stack.iter().rev().enumerate() {
-            let (ids, is_slot) = match level {
-                ScopeLevel::Slot(ids) => (ids, true),
-                ScopeLevel::Opaque(ids) => (ids, false),
+            let (ids, filled) = match level {
+                ScopeLevel::Slot(ids) => (ids, usize::MAX),
+                ScopeLevel::Opaque(ids) => (ids, 0),
+                ScopeLevel::SlotPrefix(ids, filled) => (ids, *filled),
             };
             if let Some(pos) = ids.iter().position(|p| *p == id) {
-                if is_slot && depth <= u16::MAX as usize && pos <= u16::MAX as usize {
+                if pos < filled && depth <= u16::MAX as usize && pos <= u16::MAX as usize {
                     return Some((depth as u16, pos as u16));
                 }
                 return None; // nearest binder shadows; opaque stays Var
@@ -175,7 +183,11 @@ fn compile_inner(form: &LispVal) -> crate::Code {
             }
         }
 
-        LispVal::Cons { car, cdr } => compile_cons(car, cdr, form),
+        LispVal::Cons(cell) => {
+            let car = &cell.car;
+            let cdr = &cell.cdr;
+            compile_cons(car, cdr, form)
+        }
 
         // Lambdas, builtins, etc. that appear as source forms are unusual;
         // the tree-walker handles them correctly so just fall back.
@@ -184,9 +196,9 @@ fn compile_inner(form: &LispVal) -> crate::Code {
 }
 
 /// Compile a cons-cell form `(car . rest)`.
-fn compile_cons(car: &Shared<LispVal>, rest: &Shared<LispVal>, form: &LispVal) -> crate::Code {
+fn compile_cons(car: &LispVal, rest: &LispVal, form: &LispVal) -> crate::Code {
     use crate::Code;
-    match car.as_ref() {
+    match car {
         LispVal::Symbol(s) => {
             // Read the special-form tag and immediately drop the borrow so
             // that any subsequent code can safely re-borrow the same symbol.
@@ -194,8 +206,9 @@ fn compile_cons(car: &Shared<LispVal>, rest: &Shared<LispVal>, form: &LispVal) -
             match sf {
                 Some(SpecialForm::Quote) => {
                     // (quote datum)
-                    if let LispVal::Cons { car: datum, .. } = rest.as_ref() {
-                        Code::Const(datum.as_ref().clone())
+                    if let LispVal::Cons(cell) = rest {
+                        let datum = &cell.car;
+                        Code::Const(datum.clone())
                     } else {
                         Code::Interp(form.clone())
                     }
@@ -204,6 +217,15 @@ fn compile_cons(car: &Shared<LispVal>, rest: &Shared<LispVal>, form: &LispVal) -
                 Some(SpecialForm::Progn) => compile_progn(rest, form),
                 Some(SpecialForm::Cond) => compile_cond(rest, form),
                 Some(SpecialForm::Let) => compile_let(rest, form),
+                Some(SpecialForm::LetStar) => compile_let_star(rest, form),
+                Some(SpecialForm::And) => match safe_list_to_vec(rest) {
+                    Some(v) => Code::And(v.iter().map(compile).collect()),
+                    None => Code::Interp(form.clone()),
+                },
+                Some(SpecialForm::Or) => match safe_list_to_vec(rest) {
+                    Some(v) => Code::Or(v.iter().map(compile).collect()),
+                    None => Code::Interp(form.clone()),
+                },
                 Some(SpecialForm::Setq) => compile_setq(rest, form),
                 Some(SpecialForm::UnwindProtect) => compile_unwind_protect(rest, form),
                 Some(SpecialForm::While) => compile_while(rest, form),
@@ -216,7 +238,7 @@ fn compile_cons(car: &Shared<LispVal>, rest: &Shared<LispVal>, form: &LispVal) -
                 }
                 None => {
                     // Ordinary symbol in head position → function call.
-                    compile_call(car.as_ref(), rest, form)
+                    compile_call(car, rest, form)
                 }
             }
         }
@@ -230,7 +252,7 @@ fn compile_cons(car: &Shared<LispVal>, rest: &Shared<LispVal>, form: &LispVal) -
 ///
 /// `IF` takes exactly three operands (KERNEL.md); a one-armed `(if c t)` is
 /// an error on every path, not an implicit `NIL` else (#506).
-fn compile_if(rest: &Shared<LispVal>, form: &LispVal) -> crate::Code {
+fn compile_if(rest: &LispVal, form: &LispVal) -> crate::Code {
     use crate::Code;
     let forms = match safe_list_to_vec(rest) {
         Some(v) => v,
@@ -249,7 +271,7 @@ fn compile_if(rest: &Shared<LispVal>, form: &LispVal) -> crate::Code {
 }
 
 /// Compile `(progn f1 … fn)`.
-fn compile_progn(rest: &Shared<LispVal>, form: &LispVal) -> crate::Code {
+fn compile_progn(rest: &LispVal, form: &LispVal) -> crate::Code {
     use crate::Code;
     let forms = match safe_list_to_vec(rest) {
         Some(v) => v,
@@ -269,7 +291,7 @@ fn compile_progn(rest: &Shared<LispVal>, form: &LispVal) -> crate::Code {
 /// when truthy — cannot be compiled without evaluating the condition twice, so
 /// the whole COND form falls back to `Code::Interp` if any such clause is
 /// encountered.
-fn compile_cond(rest: &Shared<LispVal>, form: &LispVal) -> crate::Code {
+fn compile_cond(rest: &LispVal, form: &LispVal) -> crate::Code {
     let clauses = match safe_list_to_vec(rest) {
         Some(v) => v,
         None => return crate::Code::Interp(form.clone()),
@@ -281,7 +303,10 @@ fn compile_cond(rest: &Shared<LispVal>, form: &LispVal) -> crate::Code {
 /// never re-runs tests of earlier clauses.
 fn cond_remainder(clauses: &[LispVal], form: &LispVal) -> LispVal {
     let head = match form {
-        LispVal::Cons { car, .. } => car.as_ref().clone(),
+        LispVal::Cons(cell) => {
+            let car = &cell.car;
+            car.clone()
+        }
         _ => return form.clone(),
     };
     let mut items = vec![head];
@@ -326,7 +351,7 @@ fn compile_cond_clauses(clauses: &[LispVal], form: &LispVal) -> crate::Code {
 /// semantics).  Any binding that refers to a dynamic variable causes the whole
 /// form to fall back to `Code::Interp` so the tree-walker's `DynamicBinding`
 /// RAII guards are applied correctly.
-fn compile_let(rest: &Shared<LispVal>, form: &LispVal) -> crate::Code {
+fn compile_let(rest: &LispVal, form: &LispVal) -> crate::Code {
     use crate::Code;
 
     let args = match safe_list_to_vec(rest) {
@@ -400,6 +425,90 @@ fn compile_let(rest: &Shared<LispVal>, form: &LispVal) -> crate::Code {
     }
 }
 
+/// Compile `(let* ((v1 e1) …) body…)` for lexical (non-dynamic) variables.
+///
+/// Mirrors the tree-walker's `LET*` (one frame, sequential): init `i` runs
+/// inside the child frame with binders `0..i` bound. The fallback rules are
+/// `compile_let`'s: a malformed form, or any dynamic or unbindable binder,
+/// hands the whole form to the tree-walker, which installs the
+/// `DynamicBinding` guards and reports the canonical errors in its order.
+fn compile_let_star(rest: &LispVal, form: &LispVal) -> crate::Code {
+    use crate::Code;
+
+    let args = match safe_list_to_vec(rest) {
+        Some(v) if v.len() >= 2 => v,
+        _ => return Code::Interp(form.clone()),
+    };
+    let binding_forms = match safe_list_to_vec(&args[0]) {
+        Some(v) => v,
+        None => return Code::Interp(form.clone()),
+    };
+
+    // Validate every binder before compiling any init, so the scope levels
+    // below know the full binder list.
+    let mut pairs: Vec<(u32, LispVal)> = Vec::with_capacity(binding_forms.len());
+    for binding in &binding_forms {
+        let pair = match safe_list_to_vec(binding) {
+            Some(v) if v.len() == 2 => v,
+            _ => return Code::Interp(form.clone()),
+        };
+        let LispVal::Symbol(s) = &pair[0] else {
+            return Code::Interp(form.clone());
+        };
+        let sb = s.borrow();
+        if sb.is_dynamic || check_bindable(&sb.name, "LET*").is_err() {
+            return Code::Interp(form.clone());
+        }
+        pairs.push((sb.id, pair[1].clone()));
+    }
+
+    let ids: Vec<u32> = pairs.iter().map(|(id, _)| *id).collect();
+    let distinct = {
+        let mut seen = ids.clone();
+        seen.sort_unstable();
+        seen.dedup();
+        seen.len() == ids.len()
+    };
+
+    // Each init executes inside the let* frame (one level deeper than the
+    // enclosing scope). With distinct binders, binders before it are slot
+    // reads and the rest shadow without being addressable; duplicate
+    // binders keep the map path and an Opaque level throughout.
+    let mut bindings: Vec<(u32, Shared<Code>)> = Vec::with_capacity(pairs.len());
+    for (i, (id, init)) in pairs.iter().enumerate() {
+        let _g = ScopeGuard::push(if distinct {
+            ScopeLevel::SlotPrefix(ids.clone(), i)
+        } else {
+            ScopeLevel::Opaque(ids.clone())
+        });
+        bindings.push((*id, compile(init)));
+    }
+
+    let routing = if distinct {
+        Some(Shared::new(ids.clone()))
+    } else {
+        None
+    };
+    let body = {
+        let _g = ScopeGuard::push(if distinct {
+            ScopeLevel::Slot(ids)
+        } else {
+            ScopeLevel::Opaque(ids)
+        });
+        if args.len() == 2 {
+            compile(&args[1])
+        } else {
+            Shared::new(Code::Seq(args[1..].iter().map(compile).collect()))
+        }
+    };
+
+    Code::LetStar {
+        bindings,
+        routing,
+        body,
+    }
+}
+
 /// Compile `(setq v1 e1 v2 e2 …)`.
 ///
 /// Each `vi` must be a bare symbol; a malformed (odd-length, or non-symbol
@@ -408,7 +517,7 @@ fn compile_let(rest: &Shared<LispVal>, form: &LispVal) -> crate::Code {
 /// creates the variable in the current environment if unbound), matching the
 /// tree-walker's `SETQ` semantics exactly — no dynamic-binding RAII is needed
 /// here because `setq` mutates an existing cell rather than installing one.
-fn compile_setq(rest: &Shared<LispVal>, form: &LispVal) -> crate::Code {
+fn compile_setq(rest: &LispVal, form: &LispVal) -> crate::Code {
     use crate::Code;
     let forms = match safe_list_to_vec(rest) {
         Some(v) if v.len() % 2 == 0 => v,
@@ -430,7 +539,7 @@ fn compile_setq(rest: &Shared<LispVal>, form: &LispVal) -> crate::Code {
 }
 
 /// Compile `(unwind-protect body cleanup…)`.
-fn compile_unwind_protect(rest: &Shared<LispVal>, form: &LispVal) -> crate::Code {
+fn compile_unwind_protect(rest: &LispVal, form: &LispVal) -> crate::Code {
     use crate::Code;
     let forms = match safe_list_to_vec(rest) {
         Some(v) if !v.is_empty() => v,
@@ -442,7 +551,7 @@ fn compile_unwind_protect(rest: &Shared<LispVal>, form: &LispVal) -> crate::Code
 }
 
 /// Compile `(while cond body…)`.
-fn compile_while(rest: &Shared<LispVal>, form: &LispVal) -> crate::Code {
+fn compile_while(rest: &LispVal, form: &LispVal) -> crate::Code {
     use crate::Code;
     let forms = match safe_list_to_vec(rest) {
         Some(v) if !v.is_empty() => v,
@@ -454,7 +563,7 @@ fn compile_while(rest: &Shared<LispVal>, form: &LispVal) -> crate::Code {
 }
 
 /// Compile `(for (var start end [step]) body…)`.
-fn compile_for(rest: &Shared<LispVal>, form: &LispVal) -> crate::Code {
+fn compile_for(rest: &LispVal, form: &LispVal) -> crate::Code {
     use crate::Code;
     let args = match safe_list_to_vec(rest) {
         Some(v) if !v.is_empty() => v,
@@ -484,13 +593,14 @@ fn compile_for(rest: &Shared<LispVal>, form: &LispVal) -> crate::Code {
     // INVARIANT (issue #200 M3): every compiled construct whose exec arm
     // creates a run-time frame must push a scope level around the code
     // compiled to run inside that frame, or LocalGet depths go stale —
-    // For's exec binds `var` in a `loop_env` child frame, so its body
-    // compiles under an Opaque level. (Bounds/step evaluate in the OUTER
-    // env and compile outside it.) The original omission mis-addressed
+    // For's exec binds `var` in slot 0 of a `loop_env` slot frame, so its
+    // body compiles under a Slot level and reads `var` as a LocalGet.
+    // (Bounds/step evaluate in the OUTER env and compile outside it.) An
+    // earlier omission of the scope level mis-addressed
     // enclosing params from inside `for` bodies — caught by the stdlib
     // suite's `subarray` and pinned by tests/test_slot_frames.rs.
     let body = {
-        let _g = ScopeGuard::push(ScopeLevel::Opaque(vec![var_id]));
+        let _g = ScopeGuard::push(ScopeLevel::Slot(vec![var_id]));
         args[1..].iter().map(compile).collect()
     };
     Code::For {
@@ -513,16 +623,14 @@ fn compile_for(rest: &Shared<LispVal>, form: &LispVal) -> crate::Code {
 /// The pre-compiled body mirrors what `make_lambda`'s `compile(final_body)`
 /// would produce: a single body expression compiles directly; multiple
 /// expressions become a `Code::Seq` (identical to compiling a `PROGN` wrapper).
-fn compile_lambda(rest: &Shared<LispVal>, form: &LispVal) -> crate::Code {
+fn compile_lambda(rest: &LispVal, form: &LispVal) -> crate::Code {
     use crate::Code;
     // rest = (params . body_list)
-    let LispVal::Cons {
-        car: params,
-        cdr: body_list,
-    } = rest.as_ref()
-    else {
+    let LispVal::Cons(cell) = rest else {
         return Code::Interp(form.clone());
     };
+    let params = &cell.car;
+    let body_list = &cell.cdr;
     let body_forms = match safe_list_to_vec(body_list) {
         // An empty or dotted body is a malformed lambda — let the tree-walker
         // produce the canonical error message.
@@ -536,7 +644,7 @@ fn compile_lambda(rest: &Shared<LispVal>, form: &LispVal) -> crate::Code {
     // (&REST, non-symbols) compile scopeless: their call frames may bind
     // through the map, and plain Var is always sound.
     let compiled_body = {
-        let _g = ScopeGuard::push(param_scope_level(params.as_ref()));
+        let _g = ScopeGuard::push(param_scope_level(params));
         if body_forms.len() == 1 {
             compile(&body_forms[0])
         } else {
@@ -544,14 +652,14 @@ fn compile_lambda(rest: &Shared<LispVal>, form: &LispVal) -> crate::Code {
         }
     };
     Code::MakeLambda {
-        params: params.as_ref().clone(),
+        params: params.clone(),
         body_forms,
         compiled_body,
     }
 }
 
 /// Compile a generic function call `(head arg1 … argN)`.
-fn compile_call(head: &LispVal, rest: &Shared<LispVal>, form: &LispVal) -> crate::Code {
+fn compile_call(head: &LispVal, rest: &LispVal, form: &LispVal) -> crate::Code {
     use crate::Code;
     let arg_forms = match safe_list_to_vec(rest) {
         Some(v) => v,
@@ -595,21 +703,72 @@ pub(super) fn exec(
     // Leaf fast path: a constant or variable read finishes in one step and
     // never tail-calls or pushes a backtrace frame, so the trampoline (code
     // and env refcount bumps, backtrace slot bookkeeping, the loop) is pure
-    // overhead. The depth guard and the one fuel step are kept, in
+    // overhead. The depth-limit check and the one fuel step are kept, in
     // `exec_entry`'s order, so recursion-limit and fuel behaviour are
-    // unchanged.
-    if matches!(
-        &**code,
-        Code::Const(_) | Code::LocalGet { .. } | Code::Var(_)
-    ) {
-        let _depth_guard = super::core::DepthGuard::enter()?;
-        super::core::charge_kernel_fuel()?;
-        return match exec_step(code, env)? {
-            TcoStep::Done(result) => result,
-            _ => unreachable!("leaf Code nodes complete in one step"),
-        };
+    // unchanged. A leaf runs no Lisp code, so entering and leaving the depth
+    // guard is exactly its limit check (issue #703).
+    match &**code {
+        Code::Const(v) => {
+            super::core::DepthGuard::check()?;
+            super::core::charge_kernel_fuel()?;
+            Ok(v.clone())
+        }
+        Code::LocalGet { depth, slot, sym } => {
+            super::core::DepthGuard::check()?;
+            super::core::charge_kernel_fuel()?;
+            local_get_value(*depth, *slot, sym, env)
+        }
+        Code::Var(sym) => {
+            super::core::DepthGuard::check()?;
+            super::core::charge_kernel_fuel()?;
+            var_value(sym, env)
+        }
+        _ => exec_entry(code, env),
     }
-    exec_entry(code.clone(), env)
+}
+
+/// Value of a `Code::LocalGet`: the direct slot read, or full resolution
+/// on the rare fallbacks (see the variant's docs).
+#[inline]
+fn local_get_value(
+    depth: u16,
+    slot: u16,
+    sym: &Shared<SharedCell<crate::Symbol>>,
+    env: &Shared<Environment>,
+) -> Result<LispVal, LispError> {
+    // Fast path: direct slot read, no symbol resolution, no hashing.
+    // Fallbacks (each rare, each preserving exact tree-walker
+    // semantics): the symbol was made dynamic after compilation
+    // (shallow cell wins over lexical storage), or some binding
+    // path bound this frame through the map instead of slots.
+    let dynamic_now = env.has_any_dynamic() && sym.borrow().is_dynamic;
+    if !dynamic_now && let Some(v) = env.local_get(depth, slot) {
+        return Ok(v);
+    }
+    var_value(sym, env)
+}
+
+/// Value of a `Code::Var`: resolve the symbol, or the unbound-variable error.
+#[inline]
+fn var_value(
+    sym: &Shared<SharedCell<crate::Symbol>>,
+    env: &Shared<Environment>,
+) -> Result<LispVal, LispError> {
+    match env.resolve(sym) {
+        Some(v) => Ok(v),
+        None => Err(unbound_variable(sym, env)),
+    }
+}
+
+#[cold]
+#[inline(never)]
+fn unbound_variable(
+    sym: &Shared<SharedCell<crate::Symbol>>,
+    env: &Shared<Environment>,
+) -> LispError {
+    let name = sym.borrow().name.clone();
+    let suffix = crate::boot::unbound_suffix(&name, env);
+    LispError::Generic(format!("unbound variable: {name}{suffix}"))
 }
 
 /// Perform one exec trampoline step.
@@ -622,42 +781,10 @@ pub(super) fn exec_step(
         Code::Const(v) => Ok(TcoStep::Done(Ok(v.clone()))),
 
         Code::LocalGet { depth, slot, sym } => {
-            // Fast path: direct slot read, no symbol resolution, no hashing.
-            // Fallbacks (each rare, each preserving exact tree-walker
-            // semantics): the symbol was made dynamic after compilation
-            // (shallow cell wins over lexical storage), or some binding
-            // path bound this frame through the map instead of slots.
-            let dynamic_now = env.has_any_dynamic() && sym.borrow().is_dynamic;
-            let value = if dynamic_now {
-                None
-            } else {
-                env.local_get(*depth, *slot)
-            };
-            let value = match value {
-                Some(v) => v,
-                None => env.resolve(sym).ok_or_else(|| {
-                    let name = sym.borrow().name.clone();
-                    let suffix = crate::teaching_errors::teaching_suffix(
-                        &name,
-                        env.bound_symbol_names().into_iter(),
-                    );
-                    LispError::Generic(format!("unbound variable: {name}{suffix}"))
-                })?,
-            };
-            Ok(TcoStep::Done(Ok(value)))
+            Ok(TcoStep::Done(local_get_value(*depth, *slot, sym, env)))
         }
 
-        Code::Var(sym) => {
-            let value = env.resolve(sym).ok_or_else(|| {
-                let name = sym.borrow().name.clone();
-                let suffix = crate::teaching_errors::teaching_suffix(
-                    &name,
-                    env.bound_symbol_names().into_iter(),
-                );
-                LispError::Generic(format!("unbound variable: {name}{suffix}"))
-            })?;
-            Ok(TcoStep::Done(Ok(value)))
-        }
+        Code::Var(sym) => Ok(TcoStep::Done(var_value(sym, env))),
 
         Code::MakeLambda {
             params,
@@ -729,7 +856,7 @@ pub(super) fn exec_step(
             // slot frame when the compiler built a routing table (#200 M3).
             let let_env = match routing {
                 Some(rt) => {
-                    let mut values = Vec::with_capacity(bindings.len());
+                    let mut values = crate::environment::SlotVec::with_capacity(bindings.len());
                     for (_, init_code) in bindings {
                         values.push(exec(init_code, env)?);
                     }
@@ -748,10 +875,63 @@ pub(super) fn exec_step(
             Ok(TcoStep::ExecTail(body.clone(), let_env))
         }
 
+        Code::LetStar {
+            bindings,
+            routing,
+            body,
+        } => {
+            // One child frame; each init runs inside it, then binds.
+            let let_env = match routing {
+                Some(rt) => {
+                    let let_env = Environment::new_child_with_pending_slots(env, rt.clone());
+                    for (_, init_code) in bindings {
+                        let val = exec(init_code, &let_env)?;
+                        let_env.push_slot(val);
+                    }
+                    let_env
+                }
+                None => {
+                    let let_env = Environment::new_child(env);
+                    for (id, init_code) in bindings {
+                        let val = exec(init_code, &let_env)?;
+                        let_env.set_id(*id, val);
+                    }
+                    let_env
+                }
+            };
+            Ok(TcoStep::ExecTail(body.clone(), let_env))
+        }
+
+        // AND / OR: every operand is a non-tail `exec`, matching the
+        // tree-walker's per-operand `eval` (same depth and fuel per operand).
+        Code::And(forms) => {
+            if forms.is_empty() {
+                return Ok(TcoStep::Done(Ok(LispVal::Symbol(env.intern_symbol("T")))));
+            }
+            let mut last = LispVal::Nil;
+            for f in forms {
+                last = exec(f, env)?;
+                if !last.is_truthy() {
+                    return Ok(TcoStep::Done(Ok(LispVal::Nil)));
+                }
+            }
+            Ok(TcoStep::Done(Ok(last)))
+        }
+
+        Code::Or(forms) => {
+            for f in forms {
+                let v = exec(f, env)?;
+                if v.is_truthy() {
+                    return Ok(TcoStep::Done(Ok(v)));
+                }
+            }
+            Ok(TcoStep::Done(Ok(LispVal::Nil)))
+        }
+
         Code::SetVar(pairs) => {
             // Not a tail position: SETQ's result is the last assigned value,
             // an ordinary (non-tail) expression result.
-            let mut last = LispVal::Nil;
+            let mut last = None;
             for (sym, init) in pairs {
                 let val = exec(init, env)?;
                 // Symbol-aware update (issue #285): a gensym target writes
@@ -759,9 +939,9 @@ pub(super) fn exec_step(
                 // takes only short-lived borrows of `sym` internally, so the
                 // issue #156 borrow-discipline concern does not apply.
                 Environment::update_sym(env, sym, val.clone());
-                last = val;
+                last = Some(val);
             }
-            Ok(TcoStep::Done(Ok(last)))
+            Ok(TcoStep::Done(Ok(last.unwrap_or(LispVal::Nil))))
         }
 
         Code::UnwindProtect { body, cleanups } => {
@@ -814,14 +994,21 @@ pub(super) fn exec_step(
                 ))));
             }
 
-            let loop_env = Environment::new_child(env);
+            // One slot frame for the whole loop; `var` lives in slot 0 and
+            // is overwritten in place each pass (the same storage `set_id`
+            // and SETQ of `var` reach through the routing table), so the
+            // body reads it as a LocalGet instead of a frame-map probe.
+            let mut first = crate::environment::SlotVec::new();
+            first.push(LispVal::Number(start_i));
+            let loop_env =
+                Environment::new_child_with_slots(env, Shared::new(vec![*var_id]), first);
             let mut i = start_i;
             loop {
                 // Inclusive bound; direction depends on the sign of step.
                 if (step_i > 0 && i > end_i) || (step_i < 0 && i < end_i) {
                     break;
                 }
-                loop_env.set_id(*var_id, LispVal::Number(i));
+                loop_env.set_slot(0, LispVal::Number(i));
                 for f in body {
                     exec(f, &loop_env)?;
                 }
@@ -859,7 +1046,7 @@ pub(super) fn exec_step(
                 // Cache miss (first call at this site, or the binding was
                 // redefined since the last cached hit): expand fresh.
                 let rest = match original {
-                    LispVal::Cons { cdr, .. } => (**cdr).clone(),
+                    LispVal::Cons(c) => c.cdr.clone(),
                     _ => LispVal::Nil,
                 };
                 let arg_forms = list_to_vec_ctx(&rest, "MACRO")?;
@@ -881,7 +1068,7 @@ pub(super) fn exec_step(
             // operator expression (#226).
             if matches!(func, LispVal::Fexpr(_) | LispVal::Vau(_)) {
                 let rest = match original {
-                    LispVal::Cons { cdr, .. } => (**cdr).clone(),
+                    LispVal::Cons(c) => c.cdr.clone(),
                     _ => LispVal::Nil,
                 };
                 return apply_unevaluated(&func, &rest, env);
@@ -889,10 +1076,13 @@ pub(super) fn exec_step(
 
             // Evaluate all arguments (non-tail).
             // Inline for up to 4 arguments: a builtin call (the common case
-            // at leaves) then allocates nothing; a lambda call converts to the
-            // slot frame's `Vec` below, the one allocation it always paid.
-            let mut eval_args: smallvec::SmallVec<[LispVal; 4]> =
-                smallvec::SmallVec::with_capacity(args.len());
+            // at leaves) then allocates nothing; a lambda call moves the buffer
+            // into its slot frame (issue #703: inline there too).
+            let mut eval_args: crate::environment::SlotVec = if args.len() <= 4 {
+                crate::environment::SlotVec::new()
+            } else {
+                crate::environment::SlotVec::with_capacity(args.len())
+            };
             for a in args {
                 eval_args.push(exec(a, env)?);
             }
@@ -912,28 +1102,38 @@ pub(super) fn exec_step(
             {
                 // Backtrace frame for the compiled fast path (see
                 // eval_application for the tree-walker twin).
-                if let LispVal::Cons { car, .. } = original
-                    && let LispVal::Symbol(name) = car.as_ref()
+                if let LispVal::Cons(c) = original
+                    && let LispVal::Symbol(name) = &c.car
                 {
-                    crate::evaluator::core::bt_note_tail(name.borrow().id);
+                    let id = name.borrow().id;
+                    // Native twin of a stdlib list leaf (#724): only while
+                    // the callee is still the registered stdlib closure.
+                    if let Some(op) = env.intrinsic_for(id, lambda, eval_args.len())
+                        && let Some(r) = super::intrinsics::call_intrinsic(op, &eval_args, env)
+                    {
+                        return Ok(TcoStep::Done(r));
+                    }
+                    crate::evaluator::core::bt_note_tail(id);
                 }
                 match lambda.rest_param_id {
                     None if lambda.params.len() == eval_args.len() => {
                         // Slot frame (issue #200 M3): parameter values land
                         // directly in slots, ready for LocalGet.
-                        let new_env = Environment::new_child_with_slots(
-                            &lambda.env,
+                        // The trampoline builds the frame, or reuses the
+                        // one it owns when nothing else holds it (#727).
+                        return Ok(TcoStep::ExecSlots(
+                            compiled_body.clone(),
+                            lambda.env.clone(),
                             lambda.param_routing.clone(),
-                            eval_args.into_vec(),
-                        );
-                        return Ok(TcoStep::ExecTail(compiled_body.clone(), new_env));
+                            eval_args,
+                        ));
                     }
                     Some(rest_param_id) if eval_args.len() >= lambda.params.len() => {
                         // Fixed params in slots; the &REST list binds through
                         // the map (its id is not in the routing table).
                         let n_fixed = lambda.params.len();
-                        let mut eval_args = eval_args.into_vec();
-                        let rest = eval_args.split_off(n_fixed);
+                        let mut eval_args = eval_args;
+                        let rest: Vec<LispVal> = eval_args.drain(n_fixed..).collect();
                         let new_env = Environment::new_child_with_slots(
                             &lambda.env,
                             lambda.param_routing.clone(),

@@ -209,7 +209,7 @@ pub(super) fn apply_spawn(
         ));
     }
     let body_src = match &args[0] {
-        LispVal::String(s) => s.clone(),
+        LispVal::String(s) => (**s).clone(),
         other => {
             return Err(LispError::Generic(format!(
                 "SPAWN-THREAD: body must be a string, got {}",
@@ -221,7 +221,7 @@ pub(super) fn apply_spawn(
         .iter()
         .map(|c| match c {
             LispVal::Symbol(s) => Ok(s.borrow().name.clone()),
-            LispVal::String(s) => Ok(s.clone()),
+            LispVal::String(s) => Ok((**s).clone()),
             other => Err(LispError::Generic(format!(
                 "SPAWN-THREAD: capability must be a symbol or string, got {}",
                 err_val(other)
@@ -268,10 +268,10 @@ pub(super) fn apply_spawn(
                     Ok(v) => format!("(:OK {})", crate::printer::print_unabridged(&v)),
                     Err(e) => format!(
                         "(:ERROR {})",
-                        crate::printer::print(&LispVal::String(lisp_error_message(&e)))
+                        crate::printer::print(&LispVal::string(lisp_error_message(&e)))
                     ),
                 },
-                Err(e) => format!("(:ERROR {})", crate::printer::print(&LispVal::String(e))),
+                Err(e) => format!("(:ERROR {})", crate::printer::print(&LispVal::string(e))),
             };
             // A disconnected receiver (caller dropped the handle) is fine.
             let _ = sender.send(outcome);

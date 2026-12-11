@@ -71,6 +71,12 @@
 ;;; 1. Source: what will be typed is what will run.
 ;;; ==========================================================================
 
+;; A library (`(require 'typed-island)`, `--library typed-island`). It calls
+;; OPTIMIZE-FORM (optimizer-vau, rules) and the module system.
+(require 'modules)
+(require 'optimizer-vau)
+(require 'rules)
+
 (defun island-typed-plist-source (name)
   "(PARAMS . BODY) for a NAME whose live value is the host's typed membrane.
 
@@ -277,7 +283,10 @@ until the first item that is not one."
 (def $island-freeze-fuel 256)
 
 (defun island-macro-head-p (head)
-  (and (symbolp head) head (boundp head)
+  ;; VARIANT-CASE became a macro for speed (#687) but stays a head form the
+  ;; elaborator types itself (hm-elab-variant-case, Rust elab_variant_case);
+  ;; freezing must not expand it into the brand/field plumbing.
+  (and (symbolp head) head (not (eq head 'variant-case)) (boundp head)
        (macrop (handler-case (eval head) (error (e) nil)))))
 
 (defun island-freeze (form)
@@ -627,6 +636,10 @@ strict membrane, and a guard built over that would fall back to an error."
                 (let* ((typed (eval (car m) e))
                        (types (mapcar #'cadr (island-typed-params m)))
                        (guard (island-guard types typed orig)))
+                  ;; The guard answers as the typed entry does: keep the
+                  ;; typed edition, so member-to-member calls stay direct
+                  ;; (#673).
+                  (putp (car m) "$keep-typed-edition" t)
                   (eval (list 'def (car m) (list 'quote guard)) e)
                   (putp (car m) $island-guard-key
                         (list guard (cadr (caddr m)) (cddr (caddr m))
@@ -711,3 +724,5 @@ agreed on, and every other entry verbatim."
           (if (assoc 'regressions island)
               (list (cons 'regressions (length (island-regressions island))))
               nil)))
+
+(provide 'typed-island)

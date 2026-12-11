@@ -169,7 +169,7 @@ fn write_val(out: &mut String, val: &LispVal) {
         #[cfg(feature = "concurrency")]
         LispVal::Channel(_) => out.push_str("<channel>"),
         LispVal::Nil => out.push_str("()"),
-        LispVal::Cons { .. } => write_list(out, val),
+        LispVal::Cons(_) => write_list(out, val),
     }
 }
 
@@ -181,10 +181,12 @@ fn write_list<'a>(out: &mut String, list: &'a LispVal) {
     let mut tails: smallvec::SmallVec<[&'a LispVal; 16]> = smallvec::SmallVec::new();
     let mut cur = list;
     loop {
-        while let LispVal::Cons { car, cdr } = cur {
+        while let LispVal::Cons(cell2) = cur {
+            let car = &cell2.car;
+            let cdr = &cell2.cdr;
             out.push('(');
-            tails.push(cdr.as_ref());
-            cur = car.as_ref();
+            tails.push(cdr);
+            cur = car;
         }
         write_val(out, cur);
         loop {
@@ -192,10 +194,12 @@ fn write_list<'a>(out: &mut String, list: &'a LispVal) {
                 return;
             };
             match rest {
-                LispVal::Cons { car, cdr } => {
+                LispVal::Cons(cell1) => {
+                    let car = &cell1.car;
+                    let cdr = &cell1.cdr;
                     out.push(' ');
-                    tails.push(cdr.as_ref());
-                    cur = car.as_ref();
+                    tails.push(cdr);
+                    cur = car;
                     break;
                 }
                 LispVal::Nil => out.push(')'),
@@ -310,14 +314,10 @@ fn print_typed_array(a: &crate::Shared<crate::TypedArrayObj>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::Shared;
     use crate::environment::Environment;
 
     fn cons(car: LispVal, cdr: LispVal) -> LispVal {
-        LispVal::Cons {
-            car: Shared::new(car),
-            cdr: Shared::new(cdr),
-        }
+        LispVal::cons(car, cdr)
     }
 
     fn symbol(s: &str, env: &mut Environment) -> LispVal {
@@ -349,7 +349,7 @@ mod tests {
 
     #[test]
     fn test_print_string() {
-        let s = LispVal::String("hello world".to_string());
+        let s = LispVal::string("hello world");
         assert_eq!(print(&s), "\"hello world\"");
     }
 
@@ -381,7 +381,7 @@ mod tests {
         let s = env.intern_symbol("a");
         s.borrow_mut()
             .plist
-            .insert("key".to_string(), LispVal::String("value".to_string()));
+            .insert("key".to_string(), LispVal::string("value"));
         let lisp_val = LispVal::Symbol(s);
         // Symbols always print as just their name, regardless of plist
         assert_eq!(print(&lisp_val), "a");
