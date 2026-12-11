@@ -1,0 +1,5 @@
+metric,value
+geomean_x_sbcl,55
+geomean_x_rust,26
+geomean_speedup_vs_041,1.39
+workloads_compared,28
