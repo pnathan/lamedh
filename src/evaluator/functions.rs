@@ -700,6 +700,116 @@ pub(super) fn make_auto_typed_native(name: String, fallback: LispVal) -> LispVal
     ))
 }
 
+/// Plist key holding the lambda behind a specializing entry until its first
+/// call decides (see [`make_specializing_native`]).
+const SPECIALIZING_KEY: &str = "$specializing-lambda";
+
+/// The type a call's argument fixes for a [`crate::jit::Analysis::Specializable`]
+/// function: only typed arrays pin (their element type is exactly what the
+/// scheme left open). Scalars stay unpinned, so the body's own use decides
+/// them and the guarded membrane converts as it does for any auto-typed call
+/// (an integer `k` beside float arrays becomes a float64, as `*` would make it).
+fn specialization_pin(arg: &LispVal) -> Option<crate::jit::Ty> {
+    use crate::jit::Ty;
+    match arg {
+        LispVal::TypedArray(ta) => Some(Ty::Array(Box::new(match ta.elem {
+            crate::ElemTy::Int64 => Ty::Int64,
+            crate::ElemTy::Float64 => Ty::Float64,
+            crate::ElemTy::Float32 => Ty::Float32,
+        }))),
+        _ => None,
+    }
+}
+
+/// Build a **specializing** entry for a function whose scheme is polymorphic
+/// only in array element types ([`crate::jit::Analysis::Specializable`]). The
+/// first call compiles the function for that call's typed-array arguments
+/// (`define_partial`, the `defun*` back end, with the array slots pinned) and
+/// rebinds the name to the ordinary auto-typed membrane, or, when that does
+/// not compile, back to the plain lambda; then it runs the call through the
+/// new binding. Either way it runs once: later calls with other element types
+/// fall back to the closure, as any guarded auto-typed call does.
+///
+/// The name is rebound only while it still holds this very entry, so a
+/// redefinition between definition and first call, or a stale reference to
+/// the entry, never clobbers a newer binding. Under a fuel fence the call is
+/// interpreted and the decision is left for a later call.
+fn make_specializing_native(name: String, lam: Shared<crate::Lambda>) -> LispVal {
+    let me = Shared::new(std::cell::Cell::new(0usize));
+    let me_in = me.clone();
+    let f: Shared<crate::NativeFn> = Shared::new(
+        move |args: &[LispVal], env: &Shared<Environment>| -> Result<LispVal, LispError> {
+            let fallback = LispVal::Lambda(lam.clone());
+            if crate::evaluator::core::kernel_fuel_remaining().is_some() {
+                return apply(&fallback, args, env);
+            }
+            let ours = matches!(
+                env.get(&name),
+                Some(LispVal::Native(ref cur))
+                    if Shared::as_ptr(cur) as *const () as usize == me_in.get()
+            );
+            if !ours {
+                return apply(&fallback, args, env);
+            }
+            let compiled = args.len() == lam.params.len()
+                && args.iter().any(|a| specialization_pin(a).is_some())
+                && match lambda_body_forms(&lam) {
+                    Some(body) => {
+                        let params: Vec<(String, Option<crate::jit::Ty>)> = lam
+                            .params
+                            .iter()
+                            .zip(args)
+                            .map(|(p, a)| (p.clone(), specialization_pin(a)))
+                            .collect();
+                        env.jit_define_partial(&name, &params, None, &body).is_ok()
+                    }
+                    None => false,
+                };
+            let next = if compiled {
+                make_auto_typed_native(name.clone(), fallback.clone())
+            } else {
+                env.jit_retire(&name);
+                fallback.clone()
+            };
+            env.intern_symbol(&name)
+                .borrow_mut()
+                .plist
+                .remove(SPECIALIZING_KEY);
+            env.global_set(&name, next.clone());
+            apply(&next, args, env)
+        },
+    );
+    me.set(Shared::as_ptr(&f) as *const () as usize);
+    LispVal::Native(f)
+}
+
+/// `(LAMBDA params body)` for `see-source` on a rebound definition.
+fn lambda_source_form(lam: &crate::Lambda, env: &Shared<Environment>) -> LispVal {
+    let mut parts = vec![LispVal::Symbol(env.intern_symbol("LAMBDA"))];
+    let param_syms: Vec<LispVal> = lam
+        .params
+        .iter()
+        .map(|p| LispVal::Symbol(env.intern_symbol(p)))
+        .collect();
+    parts.push(vec_to_list(param_syms));
+    parts.push((*lam.body).clone());
+    vec_to_list(parts)
+}
+
+/// A non-variadic lambda's body as a form list (a `PROGN` unwrapped).
+fn lambda_body_forms(lam: &crate::Lambda) -> Option<Vec<LispVal>> {
+    if lam.rest_param.is_some() {
+        return None;
+    }
+    let forms: Vec<LispVal> = match lam.body.as_ref() {
+        LispVal::Cons { car, cdr } if matches!(car.as_ref(), LispVal::Symbol(s) if s.borrow().name == "PROGN") => {
+            list_to_vec(cdr).unwrap_or_default()
+        }
+        other => vec![other.clone()],
+    };
+    (!forms.is_empty()).then_some(forms)
+}
+
 /// Try to type-compile the function bound to `name` (a plain lambda) and, on
 /// success, swap its binding for an auto-typed membrane. Best-effort and silent:
 /// any reason it cannot be typed (variadic, untyped body, ambiguous types) just
@@ -749,17 +859,7 @@ pub(super) fn optimize_function(name: &str, env: &Shared<Environment>) -> String
             // Preserve introspection (the historical objection to
             // auto-compiling defuns): record the original lambda source on
             // the plist, where see-source looks first.
-            let source_form = {
-                let mut parts = vec![LispVal::Symbol(env.intern_symbol("LAMBDA"))];
-                let param_syms: Vec<LispVal> = lam
-                    .params
-                    .iter()
-                    .map(|p| LispVal::Symbol(env.intern_symbol(p)))
-                    .collect();
-                parts.push(vec_to_list(param_syms));
-                parts.push((*lam.body).clone());
-                vec_to_list(parts)
-            };
+            let source_form = lambda_source_form(lam, env);
             env.intern_symbol(name)
                 .borrow_mut()
                 .plist
@@ -776,6 +876,23 @@ pub(super) fn optimize_function(name: &str, env: &Shared<Environment>) -> String
             env.jit_retire(name);
             format!("{name} : {scheme}  [checked, dynamic]")
         }
+        // Polymorphic only in array element types: compile at the first
+        // call, for its arguments (see `make_specializing_native`).
+        crate::jit::Analysis::Specializable(scheme) => {
+            env.jit_retire(name);
+            let sym = env.intern_symbol(name);
+            sym.borrow_mut()
+                .plist
+                .insert("source-form".to_string(), lambda_source_form(lam, env));
+            sym.borrow_mut()
+                .plist
+                .insert(SPECIALIZING_KEY.to_string(), LispVal::Lambda(lam.clone()));
+            env.global_set(
+                name,
+                make_specializing_native(name.to_string(), lam.clone()),
+            );
+            format!("{name} : {scheme}  [specialized at first call]")
+        }
         crate::jit::Analysis::TypeError(e) => {
             env.jit_retire(name);
             format!("type error in {name}: {e}")
@@ -789,8 +906,15 @@ pub(super) fn lambda_params_body(
     name: &str,
     env: &Shared<Environment>,
 ) -> Option<(Vec<String>, Vec<LispVal>)> {
-    let LispVal::Lambda(ref lam) = env.get(name)? else {
-        return None;
+    let lam = match &env.get(name)? {
+        LispVal::Lambda(lam) => lam.clone(),
+        // A specializing entry not yet called answers for its lambda, so
+        // `see-type`/`explain-compile` report the checked scheme.
+        LispVal::Native(_) => match env.intern_symbol(name).borrow().plist.get(SPECIALIZING_KEY) {
+            Some(LispVal::Lambda(lam)) => lam.clone(),
+            _ => return None,
+        },
+        _ => return None,
     };
     if lam.rest_param.is_some() {
         return None;

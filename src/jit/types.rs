@@ -168,6 +168,13 @@ pub enum Analysis {
     /// Well-typed but **not** compileable — it type-checks and stays dynamic
     /// (interpreted). Carries the inferred type scheme, rendered.
     Checked(String),
+    /// Well-typed, not compileable as defined, but polymorphic only in ways a
+    /// call's arguments can fix: some parameter is an array whose element
+    /// type is a variable (`(defun saxpy (y x k n) ...)` over `(array a)`),
+    /// and every other slot is a variable or compileable. The evaluator
+    /// compiles it for the argument types of its first call (#427, 0.5.1).
+    /// Carries the inferred scheme, rendered.
+    Specializable(String),
     /// A genuine type error: a clash on the typed island.
     TypeError(String),
 }

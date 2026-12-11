@@ -2095,6 +2095,8 @@ impl Jit {
                     .is_ok()
                 {
                     Analysis::Native(rendered)
+                } else if array_specializable(&scheme) {
+                    Analysis::Specializable(rendered)
                 } else {
                     Analysis::Checked(rendered)
                 }
@@ -3146,6 +3148,35 @@ fn mono_pins(scheme: &infer::Scheme) -> Option<MonoPins> {
             Some((ps.clone(), (**ret).clone()))
         }
         _ => None,
+    }
+}
+
+/// Whether a polymorphic SCHEME can be compiled once a call fixes its
+/// variables ([`Analysis::Specializable`]): some parameter is `(array a)` with
+/// `a` a variable, and every parameter and the result is a variable, a
+/// compileable type, or an array of one of those. Purely scalar polymorphism
+/// (`(-> (a) a)`) and anything over lists, functions or sums is excluded:
+/// those are the generic library functions a first-call specialization would
+/// only pin to one caller's types.
+fn array_specializable(scheme: &infer::Scheme) -> bool {
+    fn shape_ok(t: &Ty) -> bool {
+        match t {
+            Ty::Var(_) => true,
+            Ty::Array(e) => shape_ok(e),
+            other => is_compileable(other),
+        }
+    }
+    if scheme.vars.is_empty() {
+        return false;
+    }
+    match &scheme.ty {
+        Ty::Fn(ps, ret) => {
+            ps.iter()
+                .any(|p| matches!(p, Ty::Array(e) if matches!(**e, Ty::Var(_))))
+                && ps.iter().all(shape_ok)
+                && shape_ok(ret)
+        }
+        _ => false,
     }
 }
 
