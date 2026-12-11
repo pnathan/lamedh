@@ -342,6 +342,18 @@ pub(super) enum TcoStep {
     /// tail-calling an uncompiled form (and back) grows the native stack and
     /// the eval-depth counter by one per iteration — see issue #200.
     ExecTail(Shared<crate::Code>, Shared<Environment>),
+    /// [`TcoStep::ExecTail`] into a closure's compiled body whose slot
+    /// frame is not built yet: (body, closure environment, parameter
+    /// routing, argument values). The trampoline builds the frame, or, when
+    /// it owns a frame of exactly that shape that nothing else references,
+    /// overwrites that frame's slots instead (issue #727) -- a self tail
+    /// call then allocates nothing.
+    ExecSlots(
+        Shared<crate::Code>,
+        Shared<Environment>,
+        Shared<Vec<u32>>,
+        crate::environment::SlotVec,
+    ),
 }
 
 /// What a trampoline entry steps first: a raw AST form (tree-walker) or a
@@ -411,12 +423,30 @@ fn run_trampoline_inner(
 fn trampoline_loop(first: TcoStep) -> Result<LispVal, LispError> {
     // The form and environment being stepped. Declared before `guards` so
     // that, as before, the guards are restored before the last environment
-    // is released on every exit path.
-    let mut current: Stepping;
-    let mut current_env: Shared<Environment>;
+    // is released on every exit path. `first` came from the caller's
+    // borrowed step, so its frame (if any) is always built fresh.
+    let mut first_guards = Vec::new();
+    let (mut current, mut current_env) = match first {
+        TcoStep::Done(result) => return result,
+        TcoStep::TailCall(v, e) => (Stepping::Val(v), e),
+        TcoStep::TailCallWithGuards(v, e, g) => {
+            first_guards = g;
+            (Stepping::Val(v), e)
+        }
+        TcoStep::ExecTail(c, e) => (Stepping::Code(c), e),
+        TcoStep::ExecSlots(c, parent, routing, slots) => (
+            Stepping::Code(c),
+            Environment::new_child_with_slots(&parent, routing, slots),
+        ),
+    };
     let mut guards = DynamicGuardStack(Vec::new());
-    let mut step = first;
+    guards.absorb(first_guards);
     loop {
+        crate::evaluator::core::charge_kernel_fuel()?;
+        let step = match &current {
+            Stepping::Val(val) => eval_step(val, &current_env),
+            Stepping::Code(code) => exec_step(code, &current_env),
+        }?;
         match step {
             TcoStep::Done(result) => return result,
             TcoStep::TailCall(new_val, new_env) => {
@@ -426,33 +456,30 @@ fn trampoline_loop(first: TcoStep) -> Result<LispVal, LispError> {
             TcoStep::TailCallWithGuards(new_val, new_env, new_guards) => {
                 current = Stepping::Val(new_val);
                 current_env = new_env;
-                // Collapse to O(distinct symbols): if this symbol already has a
-                // guard in the stack, the existing (older) guard holds the real
-                // pre-loop saved value. The new guard saved the previous
-                // iteration's installed value — drop it without restoring.
-                for mut g in new_guards {
-                    let id = g.symbol_id();
-                    if guards.0.iter().any(|existing| existing.symbol_id() == id) {
-                        // Drop the saved LispVal to avoid leaking it, then
-                        // suppress the Drop impl (which would restore the
-                        // intermediate value we don't want).
-                        drop(g.take_saved());
-                        std::mem::forget(g);
-                    } else {
-                        guards.0.push(g);
-                    }
-                }
+                guards.absorb(new_guards);
             }
             TcoStep::ExecTail(new_code, new_env) => {
                 current = Stepping::Code(new_code);
                 current_env = new_env;
             }
+            TcoStep::ExecSlots(new_code, parent, routing, slots) => {
+                current = Stepping::Code(new_code);
+                // Every step this loop takes is the tail of the code running
+                // in `current_env`, so once nothing else holds that frame it
+                // is dead here: overwriting it is a drop plus a fresh frame
+                // of the same shape, without the allocation (#727).
+                let slots = if Shared::strong_count(&current_env) == 1
+                    && Shared::weak_count(&current_env) == 0
+                {
+                    current_env.reuse_slot_frame(&parent, &routing, slots)
+                } else {
+                    Err(slots)
+                };
+                if let Err(slots) = slots {
+                    current_env = Environment::new_child_with_slots(&parent, routing, slots);
+                }
+            }
         }
-        crate::evaluator::core::charge_kernel_fuel()?;
-        step = match &current {
-            Stepping::Val(val) => eval_step(val, &current_env),
-            Stepping::Code(code) => exec_step(code, &current_env),
-        }?;
     }
 }
 
@@ -475,6 +502,27 @@ impl Drop for DynamicGuardStack {
     fn drop(&mut self) {
         while let Some(g) = self.0.pop() {
             drop(g);
+        }
+    }
+}
+
+impl DynamicGuardStack {
+    /// Take over a tail call's guards. Collapses to O(distinct symbols): if
+    /// a symbol already has a guard in the stack, the existing (older) guard
+    /// holds the real pre-loop saved value; the new guard saved the previous
+    /// iteration's installed value, so it is dropped without restoring.
+    fn absorb(&mut self, new_guards: Vec<DynamicBinding>) {
+        for mut g in new_guards {
+            let id = g.symbol_id();
+            if self.0.iter().any(|existing| existing.symbol_id() == id) {
+                // Drop the saved LispVal to avoid leaking it, then suppress
+                // the Drop impl (which would restore the intermediate value
+                // we don't want).
+                drop(g.take_saved());
+                std::mem::forget(g);
+            } else {
+                self.0.push(g);
+            }
         }
     }
 }

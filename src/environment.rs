@@ -648,6 +648,38 @@ impl Environment {
         })
     }
 
+    /// Reuse this slot frame for a tail call to the closure whose frames it
+    /// already has the shape of (issue #727): same parent (the closure's
+    /// environment), same routing table (the closure's parameters), no
+    /// extra bindings. The caller (the trampoline) guarantees the frame is
+    /// dead to it and nothing else references it (`Shared::strong_count ==
+    /// 1`, no weak references), so the overwrite is unobservable and the
+    /// call costs no allocation.
+    /// Returns `slots` back when the frame does not fit.
+    #[inline]
+    pub(crate) fn reuse_slot_frame(
+        &self,
+        parent: &Shared<Environment>,
+        routing: &Shared<Vec<u32>>,
+        slots: SlotVec,
+    ) -> Result<(), SlotVec> {
+        let fits = self
+            .parent
+            .as_ref()
+            .is_some_and(|p| Shared::ptr_eq(p, parent))
+            && self
+                .routing
+                .as_ref()
+                .is_some_and(|r| Shared::ptr_eq(r, routing))
+            && self.bindings.borrow().is_empty();
+        if !fits {
+            return Err(slots);
+        }
+        let old = std::mem::replace(&mut *self.slots.borrow_mut(), slots);
+        drop(old);
+        Ok(())
+    }
+
     /// Create a child slot frame whose slots start EMPTY and fill in
     /// routing order through [`Environment::push_slot`] — the compiled
     /// `LET*` frame. Until slot `i` is pushed, `routing[i]` is unbound on

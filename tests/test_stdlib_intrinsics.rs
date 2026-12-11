@@ -169,3 +169,30 @@ fn numeric_sort_fast_path_matches_the_general_sort() {
         );
     });
 }
+
+/// Self tail calls reuse the frame only when nothing else holds it (#727):
+/// closures and first-class environments captured on earlier iterations
+/// must keep their own bindings.
+#[test]
+fn tail_call_frame_reuse_keeps_captured_frames_intact() {
+    lamedh::with_large_stack(|| {
+        let env = env_with_stdlib();
+        let src = r#"
+          (defun grab (n acc) (if (= n 0) acc (grab (- n 1) (cons (lambda () n) acc))))
+          (defun envs (n acc) (if (= n 0) acc (envs (- n 1) (cons (the-environment) acc))))
+          (defun ping (n acc) (if (= n 0) acc (pong (- n 1) (cons n acc))))
+          (defun pong (n acc) (if (= n 0) acc (ping (- n 1) (cons (- n) acc))))
+          (defun sum-to (n acc) (if (= n 0) acc (sum-to (- n 1) (+ acc n))))
+          (defun outer (x) (+ x (sum-to x 0)))
+          (list (mapcar #'funcall (grab 3 nil))
+                (mapcar (lambda (e) (eval 'n e)) (envs 3 nil))
+                (ping 4 nil)
+                (outer 10)
+                (sum-to 100000 0))
+        "#;
+        assert_eq!(
+            run(src, &env),
+            "((1 2 3) (1 2 3) (-1 2 -3 4) 65 5000050000)"
+        );
+    });
+}

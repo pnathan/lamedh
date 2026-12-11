@@ -1,5 +1,15 @@
 # v0.5.0 — unreleased
 
+## Self tail calls reuse their frame (#727)
+
+- A compiled closure that tail-calls a closure with the same frame shape
+  (typically itself) overwrites the current frame's slots instead of
+  allocating a new frame, when nothing else references the frame (no
+  captured closure, no `the-environment` value). A tail-recursive
+  cons-building loop now allocates only its cons cells: 3 -> 2 heap blocks
+  per iteration. Closures and environments captured on earlier iterations
+  keep their own frames.
+
 ## Native twins for stdlib list leaves and the stock LENGTH protocol (#724, #725, #726)
 
 - `null`, `consp`, `listp`, `first`/`rest`/`second`, the `c[ad]{2,4}r`
