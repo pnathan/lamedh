@@ -57,6 +57,24 @@
   `realistic-optjit`); the docs-generation scripts load `doc-renderer` and
   `help-data`.
 
+## Startup: the checker reuses derived callee schemes across definitions (#702)
+
+- Every `defun` is type-checked, and checking derives the scheme of each
+  untyped callee from its body (#308). Those derivations were thrown away
+  after each definition, so loading the stdlib re-derived the same callees
+  thousands of times. They are now kept and reused while nothing they read
+  has changed: each name they resolved must still be bound to the same
+  lambda, a change to a typed signature, declared scheme or protocol drops
+  the entries that read that name, and a change to records, variants,
+  generics or host intrinsics drops all of them. A derivation that read an
+  enclosing in-flight function is never kept. Types reported by
+  `see-type`/`check-type` and compile decisions are unchanged.
+- Measured with cachegrind (release CLI, empty script): 1,464M -> 1,322M
+  instructions (-9.7%). Most of the remaining gap to 0.4.0 (1,070M) is
+  library growth: the stdlib is 40% larger, mostly `46-hm-check.lisp`.
+- Embedding API: `jit::set_verify_scheme_cache` and
+  `jit::set_scheme_cache_off` (hidden, for tests).
+
 ## Typed self-recursion no longer calls the host per iteration to free the arena (#704)
 
 - A native typed function whose parameters and return are all scalar and
