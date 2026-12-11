@@ -67,6 +67,7 @@ mod sealed;
 #[cfg(feature = "jit")]
 pub use self::sealed::{BulkFault, SealedKernel, bulk_threads};
 
+mod closed;
 mod elaboration;
 mod host;
 mod infer;
@@ -82,7 +83,12 @@ use self::parse::*;
 use self::runtime::*;
 use self::types::*;
 
+#[doc(hidden)]
+pub use self::closed::set_closed_form_enabled;
+#[doc(hidden)]
+pub use self::elaboration::{set_scheme_cache_off, set_verify_scheme_cache};
 pub use self::host::{HostFn, HostFnPtr, HostScalar, MAX_HOST_ARITY};
+pub use self::parse::{MAX_TYPED_LIST_CELLS, lisp_list_to_value, value_list_to_lisp};
 pub use self::registry::{Jit, TypedFn};
 pub use self::runtime::{
     DEFAULT_TYPED_CALL_DEPTH_LIMIT, FUEL_EXHAUSTED, TraceStep, core_node_count,
@@ -100,19 +106,14 @@ pub use self::types::{
 pub fn try_parse_ty_simple(form: &crate::LispVal) -> Option<Ty> {
     match form {
         crate::LispVal::Symbol(s) => Ty::parse(&s.borrow().name),
-        crate::LispVal::Cons { car, cdr } => {
+        crate::LispVal::Cons(c) => {
             // Only recognise (array T) where T is itself a simple type.
-            if let (
-                crate::LispVal::Symbol(h),
-                crate::LispVal::Cons {
-                    car: elem,
-                    cdr: nil,
-                },
-            ) = (car.as_ref(), cdr.as_ref())
+            if let crate::LispVal::Symbol(h) = &c.car
+                && let crate::LispVal::Cons(rest) = &c.cdr
                 && h.borrow().name == "ARRAY"
-                && *nil.as_ref() == crate::LispVal::Nil
+                && rest.cdr == crate::LispVal::Nil
             {
-                return try_parse_ty_simple(elem).map(|t| Ty::Array(Box::new(t)));
+                return try_parse_ty_simple(&rest.car).map(|t| Ty::Array(Box::new(t)));
             }
             None
         }

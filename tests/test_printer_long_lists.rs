@@ -12,10 +12,7 @@ use std::time::{Duration, Instant};
 use test_helpers::env_with_stdlib;
 
 fn cons(car: LispVal, cdr: LispVal) -> LispVal {
-    LispVal::Cons {
-        car: Shared::new(car),
-        cdr: Shared::new(cdr),
-    }
+    LispVal::cons(car, cdr)
 }
 
 fn list(items: Vec<LispVal>) -> LispVal {
@@ -30,7 +27,7 @@ fn n(i: i64) -> LispVal {
 }
 
 fn s(x: &str) -> LispVal {
-    LispVal::String(x.to_string())
+    LispVal::string(x)
 }
 
 /// The pre-#509 list algorithm, kept as a reference: every list is printed by
@@ -39,13 +36,21 @@ fn s(x: &str) -> LispVal {
 fn reference_print(val: &LispVal) -> String {
     fn contents(cdr: &LispVal) -> String {
         match cdr {
-            LispVal::Cons { car, cdr } => format!(" {}", reference_print(car)) + &contents(cdr),
+            LispVal::Cons(cell2) => {
+                let car = &cell2.car;
+                let cdr = &cell2.cdr;
+                format!(" {}", reference_print(car)) + &contents(cdr)
+            }
             LispVal::Nil => "".to_string(),
             _ => format!(" . {}", reference_print(cdr)),
         }
     }
     match val {
-        LispVal::Cons { car, cdr } => format!("({}{})", reference_print(car), contents(cdr)),
+        LispVal::Cons(cell1) => {
+            let car = &cell1.car;
+            let cdr = &cell1.cdr;
+            format!("({}{})", reference_print(car), contents(cdr))
+        }
         other => print(other),
     }
 }
@@ -121,13 +126,13 @@ fn quote_forms_print_unchanged() {
 #[test]
 fn records_and_errors_print_unchanged() {
     let rec = LispVal::Struct(Shared::new(StructObj {
-        type_name: "PT".to_string(),
-        fields: vec![n(3), list(vec![s("a\"b"), s("c")]), cons(n(1), n(2))],
+        type_name: "PT".into(),
+        fields: vec![n(3), list(vec![s("a\"b"), s("c")]), cons(n(1), n(2))].into(),
     }));
     assert_eq!(print(&rec), r#"#S(PT 3 ("a\"b" "c") (1 . 2))"#);
     let empty = LispVal::Struct(Shared::new(StructObj {
-        type_name: "EMPTY".to_string(),
-        fields: vec![],
+        type_name: "EMPTY".into(),
+        fields: vec![].into(),
     }));
     assert_eq!(print(&empty), "#S(EMPTY)");
     assert_prints(
@@ -236,10 +241,7 @@ fn deeply_nested_list_does_not_consume_rust_stack() {
         .spawn(|| {
             let mut val = LispVal::Nil;
             for _ in 0..DEPTH {
-                val = LispVal::Cons {
-                    car: lamedh::Shared::new(val),
-                    cdr: lamedh::Shared::new(LispVal::Nil),
-                };
+                val = LispVal::cons(val, LispVal::Nil);
             }
             let out = print(&val);
             drop(val);

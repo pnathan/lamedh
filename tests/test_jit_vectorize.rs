@@ -149,7 +149,9 @@ fn kernels_compile_native() {
 #[test]
 fn every_length_matches_scalar_and_interpreter() {
     let e = env();
-    for n in 0..=37 {
+    // Past several unrolled trips (8 f64 / 16 f32 elements each), then the
+    // one-vector loop, then the scalar tail.
+    for n in 0..=70 {
         let setup = format!("(progn (setq $y (mk 'float64 {n} 3)) (setq $x (mk 'float64 {n} 5)))");
         agree(
             &e,
@@ -182,7 +184,7 @@ fn every_length_matches_scalar_and_interpreter() {
 #[test]
 fn aliased_arguments_match() {
     let e = env();
-    for n in [1, 2, 3, 4, 5, 8, 13, 32, 33] {
+    for n in [1, 2, 3, 4, 5, 8, 13, 15, 16, 17, 31, 32, 33, 47, 64, 65] {
         let setup = format!("(setq $y (mk 'float64 {n} 3))");
         agree(
             &e,

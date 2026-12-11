@@ -1,5 +1,370 @@
 # v0.5.0 — unreleased
 
+## Performance: cheaper native-to-native typed calls (#427)
+
+- Every non-tail call between native typed editions used to make two host
+  calls for the recursion-depth guard (`jit_enter_call`/`jit_exit_call`),
+  test for a pending error and a parked tail call separately, and merge
+  its result through stack memory. The guard is now one inline compare
+  against a call gate (the depth cap, or 0 once an error is pending; the
+  host hook runs only for a refusal candidate), the parked-call and abort
+  tests share one branch, and results merge in registers, with the slow
+  paths laid out as cold code.
+- Integer `local ± literal` skips its overflow check inside an `if` arm
+  whose test bounds that local against a literal tightly enough (the
+  `(- n 1)` of `(if (< n 2) n ...)`), as long as the arm never reassigns
+  the local. The OVERFLOW flag is unchanged everywhere it can be set.
+- Results, error messages and the recursion cap are unchanged. Typed
+  `fib(27)` runs 49.5M -> 29.0M instructions (1.6x faster wall clock),
+  `ack(3,8)` 142M -> 103M (1.7x).
+
+## Performance: typed loops with neighbor accesses and recurrences (#427)
+
+- A counted `while` loop's fast copy now also hoists the bounds checks of
+  `(fetch a (- i c))`, `(fetch a (+ i c))` and the matching stores, for a
+  literal `c` (up to 65536), with entry guards `i0 - c >= 0` and
+  `n + c <= (length a)`. Inside the fast copy the counter's own
+  `i ± literal` needs no overflow check.
+- A first-order recurrence (the loop stores `a[i]` once, unconditionally,
+  reads `a[i - 1]`, and otherwise only computes: no other store, call or
+  allocation) keeps `a[i - 1]` in a register: each iteration takes the
+  value the previous one stored instead of reloading it through memory.
+  Arrays alias exactly or not at all, so no other write can change that
+  element in between. Results, the OVERFLOW flag and index errors are
+  unchanged; when the guard fails the original checked loop runs.
+- Reference prefix-sum kernel (`benchmarks/reference-c-fortran`):
+  12.2 -> 6.6 ms (1.84x).
+
+## Performance: plain `defun` array kernels compile at their first call (#427)
+
+- A `defun` whose inferred type is polymorphic only in array element types
+  (some parameter is `(array a)`, everything else a variable or a
+  compileable type) used to stay interpreted: nothing in the body fixes
+  `a`, so no single native edition exists. Such a function now compiles at
+  its first call, for that call's typed-array element types, and then
+  behaves as any auto-typed `defun`: calls with other element types, boxed
+  arrays or lists run the original closure, with identical results. A first
+  call without typed arrays (or a failed compile) restores the plain
+  function, so the attempt happens once. Under a fuel fence the call is
+  interpreted and the decision waits for an unfenced call. A redefinition
+  before the first call is never overwritten.
+- Purely scalar-polymorphic functions (`(-> (a) a)`) and list functions are
+  not affected. In the stdlib this applies to `subarray`, `elt`,
+  `array-fill` and the `lht-` hash-table internals.
+- `see-type` and `explain-compile` report the checked scheme before the
+  first call and the compiled signature after it; `compiled-p` is `()`
+  until the first call.
+- Measured (cloud VM, median of 5 interleaved runs): a plain-`defun` saxpy
+  over 65,536 elements x 100 passes, 3.94 s -> 2.30 ms (`float64`) and
+  4.37 s -> 1.18 ms (`float32`). Startup, `fib`, `dot`, `sieve` and the
+  hash-table benchmark are unchanged in instruction counts (within 1.2%).
+
+## Performance: wider SIMD trips for elementwise float loops (#705)
+
+- Cranelift 0.134's x64 backend lowers only 128-bit vectors, so the #705
+  lane loop now does four vectors per trip (8 `float64` or 16 `float32`
+  elements), then one vector per trip, then the scalar tail. Results stay
+  bit-identical to the scalar loop and the interpreter, aliased arguments
+  included.
+- Measured: a `float64` saxpy pass 4.4 -> 2.2 instructions per element
+  (cachegrind); wall clock (65,536 elements x 100 passes, median of 5
+  interleaved runs) 4.07 -> 2.14 ms for `float64` and 1.19 -> 1.02 ms for
+  `float32`.
+
+## Typed accumulator loops run in closed form (#730)
+
+A typed self-tail-recursive accumulator loop — counter stepped by ±1,
+accumulator updated by `(+ acc E)`/`(- acc E)` with `E` a polynomial of
+degree ≤ 3 over the counter, literals and unchanged parameters, exit test
+comparing the counter with a literal or an unchanged parameter — now returns
+the sum from Faulhaber's formulas instead of iterating. `tailsum` over 10^7
+went from 10.3 ms to ~50 ns per call (native caller or membrane).
+
+Semantics do not move: the fast path answers only when it proves, in checked
+`i128`, that the loop would finish without a single wrap (counter in range,
+no node of `E` overflowing at any visited value, no partial sum leaving
+`int64`); otherwise the loop runs as before, so the wrapped result and the
+sticky `OVERFLOW` flag are unchanged. Calls under an armed fuel budget
+(`with-fuel`) still run the metered loop and exhaust fuel exactly as before.
+Embedders can switch it off per thread with
+`lamedh::jit::set_closed_form_enabled(false)` (doc-hidden, for differential
+testing).
+
+## Typed cons lists in `defun-typed` (PR #731)
+
+- `defun-typed` signatures and bodies accept `(list T)` for `T` in `int64`,
+  `float64`, `float32`, `char`, and `(pair A B)` whose halves are such
+  scalars or lists. `cons`, `car`/`first`, `cdr`/`rest`, `null`/`endp`,
+  `consp` and `nil`/`'()` compile to native code: a cell is a 2-word arena
+  buffer, `nil` is word 0, `cdr` of `nil` is `nil`.
+- `car` of a list compiles only where the list is proven non-empty: inside
+  the else branch of `(if (null x) ...)` (or the then branch of
+  `(if (consp x) ...)` / `(if (not (null x)) ...)`) on a local the branch
+  never reassigns. Anywhere else the definition is rejected with
+  "`car` of a list not proven non-empty", because the interpreter's
+  `(car nil)` is `NIL`, which an element type cannot hold.
+- Membrane: a list argument is copied in and must hold exactly the element
+  type (no `1` -> `1.0` coercion) and be proper; otherwise the call raises
+  the usual typed-argument error. On return, any suffix that still points
+  into an argument's cells is handed back as the caller's own cells, so
+  `eq` identity is exactly what the interpreter gives (cells are
+  immutable). A `pair` may be a result but not a parameter (copying a pair
+  in would lose its identity). Lists of more than 8,388,608 elements are
+  refused at the membrane.
+- Plain `defun`, `defun*` and `jit-optimize` never compile list code, and
+  refuse natively calling a function whose signature mentions a list, so no
+  existing definition changes tier.
+- 2-field cells (typed cons cells, pairs and 2-field structs) are bump
+  allocated from chunks in the call arena (inline in native code) instead
+  of one heap allocation each.
+- A native `while` loop frees every arena buffer its iteration rooted at the
+  back edge when nothing live there can point into them: every variable
+  bound outside the loop is used only as an operand of arithmetic,
+  comparison or conversion, or assigned such a value (#212's self-tail-call
+  edge, generalized). Freed cell chunks are kept for reuse within the call,
+  so such a loop runs in one iteration's memory without faulting in fresh
+  pages. Elsewhere, memory is released when the top-level typed call
+  returns, as for typed arrays.
+- Measured (release CLI, this cloud box): the typed editions of
+  `benchmarks/tri-impl` `lists` (3 x build+reverse of 10^6) and `msort`
+  (10^5) run at ~18 instructions per cell (cachegrind; interpreter ~5,700).
+  `lists` 2.6 s -> ~20 ms (C bump arena 7.1 ms, Rust `Rc` 166 ms); `msort`
+  3.4 s -> ~32 ms (C 17.9 ms, Rust `Rc` 316 ms).
+- Embedding API: `jit::Value::List { items, origin, tail }` and
+  `jit::Value::Pair`; `jit::is_compileable` is true for the list/pair types
+  above. **Breaking** for Rust embedders that match `jit::Value`
+  exhaustively.
+
+## Faster CLI launch and smaller shipped binary (#734)
+
+- The `lamedh` binary uses mimalloc as its global allocator (new default
+  `mimalloc` feature of `lamedh-cli`; `--no-default-features` drops it).
+  glibc malloc/free was about 23% of boot instructions. The `lamedh`
+  library is unaffected: embedders keep their own allocator. mimalloc is
+  built with `no_thp`, because its huge-page advice cost a builtins-only
+  boot +1 ms and +5 MB RSS on Linux.
+- Script and `-s` runs no longer free the whole interpreter world before
+  exiting. Output, exit codes and `(exit n)` are unchanged.
+- New Cargo profile `dist` (`cargo build --profile dist -p lamedh-cli`, or
+  `cargo install --profile dist`): fat LTO. The release workflow now ships
+  `dist` binaries; the x86-64 binary shrinks from 15.3 MB to 12.4 MB.
+  `--release` itself is unchanged, so `cargo test --release` and the
+  gauntlet keep their build times. One codegen unit was measured and left
+  out: it made the tree-walking interpreter up to 38% slower.
+- Typed (JIT) code's per-call depth check is an inlined fast path with a
+  cold refusal path. Errors and their order (pending error, depth cap,
+  native stack) are unchanged.
+- Measured against 0.5.0 head b9c2fca (cloud VM): core-world boot 239M ->
+  208M instructions (`--release`) and 198M (`dist`); `--library all` boot
+  657M -> 584M -> 552M; typed `fib` 800M -> 761M -> 751M. Over 34 CLI
+  workloads (interleaved medians of 5) the geometric-mean time is 0.931x
+  (`--release`) and 0.917x (`dist`). Single workloads range 0.74x-1.08x
+  and 0.80x-1.13x; the slowest are sub-second typed runs (`ack`, `sieve`)
+  whose round-to-round spread on this VM is about 8%.
+
+## **Breaking** (Rust embedders): `LispVal` is 16 bytes; a cons cell is one allocation (#728, #427)
+
+- `LispVal` shrank from 24 to 16 bytes on 64-bit targets (a compile-time
+  assertion holds it there). Every variant now carries at most one thin
+  pointer or one 8-byte scalar:
+  - `LispVal::Cons(Shared<ConsCell>)` (was two `Shared<LispVal>`). A cons
+    cell is one heap block holding `car` and `cdr` inline instead of two
+    reference-counted boxes, so `cons` allocates once instead of twice.
+    Build with `LispVal::cons(car, cdr)`; read with `cell.car`/`cell.cdr`
+    or `LispVal::as_cons()`. `eq` on conses compares the cell pointer, as
+    before.
+  - `LispVal::String(Shared<String>)` (was `String`). Copying a string value
+    is a reference-count bump instead of a heap copy; strings stay
+    immutable values. Build with `LispVal::string(s)`.
+  - `LispVal::Extension(Shared<Box<dyn LispValExtension>>)` and
+    `LispVal::Native(Shared<Box<NativeFn>>)` (were fat `Shared<dyn ..>`).
+    Build extensions with `LispVal::ext(v)`.
+- Dropping a long list is still iterative (no stack growth); a world fork
+  copies list spines iteratively and keeps shared structure shared.
+- Lisp programs see no change.
+- Measured (release CLI, startup subtracted; cachegrind instructions and
+  dhat allocations per loop iteration), before -> after: self-recursive
+  cons build 4,814 -> 3,801 instructions and 3 -> 1 allocations (273 ->
+  48 bytes); list walk 5,674 -> 3,710 instructions and 2 -> 0 allocations;
+  string variable read 1,406 -> 763; string concat 3,433 -> 2,709; build a
+  string list 2,661 -> 1,822 (3 -> 0 allocations); 3-element list 5,018 ->
+  4,213; array read/write 5,052 -> 4,454; global read 1,574 -> 1,387;
+  hash-table read 3,344 -> 3,003; closure call 3,319 -> 2,994.
+
+## **Breaking** (Rust embedders): a record is one allocation (#427)
+
+- `StructObj` (the payload of `LispVal::Struct`) changed shape:
+  `type_name` is now `Shared<str>` (was `String`) and `fields` is the new
+  `StructFields` (a `SmallVec<[LispVal; 4]>`, was `Vec<LispVal>`). A record
+  of up to four fields is now a single heap block instead of three (the box,
+  the name string, the field vector), and `record-new` and the `make-Name`
+  constructors share one name string per record type. Build values with the
+  new `StructObj::new(name, fields)`; `"NAME".into()` and `vec.into()`
+  also convert. Lisp programs see no change.
+- Measured (dhat, cachegrind; release CLI): a loop that builds a 2-field
+  record and reads a field went from 5 to 3 allocations and 6,898 to 6,695
+  instructions per iteration.
+
+## Global references no longer walk the frame chain; `for` and record fields get cheaper (#427)
+
+- A reference to a global (a builtin, a `defun` name, a `def` variable)
+  read inside nested `let`/`for`/lambda frames probed every frame on the
+  way to the root. Each world now keeps a monotonic bitset of the symbols
+  ever bound in any local frame; while a symbol's bit is clear its value
+  cell is read directly. A local binding of any kind (parameters, `let`,
+  `for`, a runtime `def`, `eval` in a captured environment) sets the bit,
+  and that symbol keeps the full walk, so shadowing is unchanged.
+- Compiled `for` binds its variable in a one-slot frame instead of a hash
+  map frame; the body reads it by slot.
+- `record-ref`, `record-with`, `record-new` and the generated
+  `make-Name`/`Name-field` functions no longer copy the record's field-name
+  list on every call.
+- Fix: `def` of a `let` variable inside a function body (a compiled
+  `let`) now changes that variable, as it already did at top level.
+  Before, the `def` made a second binding the compiled read never saw:
+  `(defun h () (let ((y 1)) (def y 8) y))` returned 1, now 8.
+- Measured with cachegrind instruction counts per loop iteration (release
+  CLI, startup subtracted): global read in a `for` loop 1,922 -> 1,559;
+  array `aref`/`aset` loop 6,105 -> 5,016; hash-table `gethash` loop
+  3,963 -> 3,331; record field read 5,062 -> 3,782; record construct and
+  read 8,969 -> 6,908; closure call 3,630 -> 3,311; self-recursive cons
+  build 4,964 -> 4,826 per call.
+
+## Self tail calls reuse their frame (#727)
+
+- A compiled closure that tail-calls a closure with the same frame shape
+  (typically itself) overwrites the current frame's slots instead of
+  allocating a new frame, when nothing else references the frame (no
+  captured closure, no `the-environment` value). A tail-recursive
+  cons-building loop now allocates only its cons cells: 3 -> 2 heap blocks
+  per iteration. Closures and environments captured on earlier iterations
+  keep their own frames.
+
+## Native twins for stdlib list leaves and the stock LENGTH protocol (#724, #725, #726)
+
+- `null`, `consp`, `listp`, `first`/`rest`/`second`, the `c[ad]{2,4}r`
+  family, `equal`, `member`, `reverse`, `reverse-aux`, `remove-if-not` and
+  `foldl-aux` stay DEFUNs in `lib/` (the checker, the ports and `see-type`
+  still read them), but a compiled call whose callee is still the stdlib
+  closure now runs a native twin instead of interpreting the body. `length`
+  called through the stock protocol (only the stdlib's list/string/array
+  instances and fallback installed) runs the kernel `$length` directly.
+- A twin stands for its Lisp definition only while nothing that definition
+  reaches has changed: the callee itself, every global binding its body
+  (transitively) refers to, and for `length` the protocol's instance,
+  fallback and dispatch entries. `(defun car ...)`, `(definstance length
+  ...)`, a `sethash` into `$protocol-fallbacks`, or a local binding of the
+  name all route the call through the Lisp definition again. Twins carry
+  into `fork_world` copies only while they still hold in the prototype.
+  Results and error messages are the Lisp definitions'.
+- `sort` with `<`/`>` (builtin) on a list of integers sorts by key without
+  calling the comparator per pair (#726); other comparators and mixed or
+  float lists take the general path. Result order is unchanged.
+- Behavior notes: `step-count` and `with-fuel` charge a twin call as one
+  call, so code that uses these leaves reports fewer steps (e.g.
+  `(step-count (equal '(1 2 3) '(1 2 3)))` 118 -> 36). A twin that calls back
+  into Lisp (`remove-if-not`, `foldl-aux`) does not re-check its guard
+  between elements, so a predicate that redefines a stdlib list primitive
+  mid-traversal is not observed until the next call.
+- Embedding API: `lamedh::environment::note_global_write()` records a write
+  for the twins' guard; every interpreter write path calls it. An embedder
+  that assigns `Symbol::value` or mutates a hash table's map directly
+  should call it too.
+- Measured (release CLI, cloud VM, consing suite, median of interleaved
+  rounds, against 0.5.0 head): geomean 1.59x faster over 31 workloads;
+  `equal` 764 -> 9.7 ns, `reverse` 591 -> 50 ns, `fold` 599 -> 119 ns,
+  `numstr` 3,188 -> 593 ns, `rb-lookup` 19.4 -> 11.2 µs, `bst-lookup` 15.2 ->
+  10.5 µs, `simplify` 326 -> 257 µs; `cons-build` unchanged. `(length "K123")` costs 1.05x
+  `($length "K123")` per loop iteration in cachegrind instructions (was
+  about 8x).
+
+## Boot skips type analysis of stdlib functions that cannot go native (#427)
+
+- Every plain `defun` runs the typed tier's definition-time analysis. Loading
+  the embedded stdlib analyzed about 1,465 definitions to make 14 of them
+  native, and that was 40% of boot. While an embedded stdlib source loads
+  (`with_stdlib`, `with_prelude`, `require` of an embedded module), only the
+  names in `lamedh::boot::STDLIB_NATIVE_DEFUNS` are analyzed; every other
+  name is left dynamic without analysis, which is what its analysis would
+  have decided. User definitions are analyzed exactly as before.
+- Measured (release CLI, empty script, cachegrind): 1,463M -> 887M
+  instructions (-39%).
+- `tests/test_boot_analysis.rs` reruns the full analysis over every embedded
+  load order and fails if the list drifts from it. A stale list cannot give
+  a wrong result: a native function falls back to the same closure.
+- The reader dispatches on a form's first byte for lists, strings, plain
+  symbols and the quote family instead of trying every production in turn
+  (each attempt also re-interned `QUOTE`, `UNQUOTE` and friends). Forms and
+  errors are unchanged; `tests/test_reader_fast_dispatch.rs` compares both
+  paths over every Lisp source in the repository. Reading the stdlib costs
+  about half as much; boot 887M -> 764M instructions.
+
+## **Breaking**: the CLI starts in the core world; libraries load only when asked for (#427)
+
+- **Breaking.** `lamedh` (script, `-s`, REPL, `--test`) now starts with the
+  core: the Prelude plus records (`defrecord`), modules, variants, the type
+  table, protocols and the portable checker (`CORE_FILES` in `src/lib.rs`).
+  Every other stdlib file is a library that loads only by `(require 'name)`
+  or `--library name` (`-l`, repeatable): `json`, `http`, `os`, `match`,
+  `rules`, `instrument` (`trace`, `time`, `step-count`), `guard`
+  (`with-fuel`), `testing` (`deftest`), `hashtable`, `typed-island`,
+  `help-data`, and the rest. Nothing loads on first use. A program that used
+  a library without `require` now fails with an error naming the library:
+  `Unbound variable: JSON:PARSE — defined by library JSON, which is not
+  loaded; add (require 'json) or run with --library json`.
+  Migration: add `(require 'name)` for each library the program uses, or run
+  it with `--library all` for the old world. `--test` loads `testing` itself.
+  `--mcp` and the Rust `Environment::with_stdlib()` are unchanged (whole
+  standard library).
+- Boot cost (cachegrind, empty script): core 278M instructions (the old
+  default was 1,463M before this release; the whole library is now 772M),
+  `--prelude` 85M (about 15 ms), `--naked` 1.7M (about 2 ms; builtins and
+  special forms only, no `defun`, no `require`).
+- Embedder API: `Environment::with_core()` / `with_core_fresh()`,
+  `Environment::naked()`, `Environment::with_libraries(&["json", ...])` (the
+  core plus those libraries), and `lamedh::load_core`.
+- `47-typed-island.lisp` is now the requirable library `typed-island`.
+- Every embedded library now loads on its own: `variants` and `protocols`
+  require `condensation` before using it, `regex` and `hashtable` call
+  `provide`, and `net` no longer lists its record type name as an export
+  (which made `require` warn). `tests/test_library_require.rs` checks each
+  library alone and that every name the error attributes to a library is
+  bound once that library loads.
+- Examples and benchmarks that use libraries now `require` them
+  (`fibonacci`, `sandbox-fuel`, `symbolic-diff`, `hashtable/bench`,
+  `realistic-optjit`); the docs-generation scripts load `doc-renderer` and
+  `help-data`.
+
+## Startup: the checker reuses derived callee schemes across definitions (#702)
+
+- Every `defun` is type-checked, and checking derives the scheme of each
+  untyped callee from its body (#308). Those derivations were thrown away
+  after each definition, so loading the stdlib re-derived the same callees
+  thousands of times. They are now kept and reused while nothing they read
+  has changed: each name they resolved must still be bound to the same
+  lambda, a change to a typed signature, declared scheme or protocol drops
+  the entries that read that name, and a change to records, variants,
+  generics or host intrinsics drops all of them. A derivation that read an
+  enclosing in-flight function is never kept. Types reported by
+  `see-type`/`check-type` and compile decisions are unchanged.
+- Measured with cachegrind (release CLI, empty script): 1,464M -> 1,322M
+  instructions (-9.7%). Most of the remaining gap to 0.4.0 (1,070M) is
+  library growth: the stdlib is 40% larger, mostly `46-hm-check.lisp`.
+- Embedding API: `jit::set_verify_scheme_cache` and
+  `jit::set_scheme_cache_off` (hidden, for tests).
+
+## Typed self-recursion no longer calls the host per iteration to free the arena (#704)
+
+- A native typed function whose parameters and return are all scalar and
+  that calls itself took an arena mark at entry and freed back to it on
+  every self tail call (#212), each through a host call. Both are now a load
+  of a length word kept on the call context; the free runs only when the
+  iteration actually allocated. This was the remaining typed-recursion
+  regression against 0.4.0. Measured with cachegrind instruction counts
+  (release CLI, startup subtracted): `ack(3,8)` 185.1M -> 141.1M (0.4.0:
+  147.6M); a 10,000,000-step `tsum` self tail loop 430.1M -> 200.2M (0.4.0:
+  219.2M). Arena bounds and results are unchanged.
+
 ## `match`, `ematch`, `destructuring-bind` compile their patterns (#688)
 
 - The three forms are macros (they were `defvau` operatives). Each call site

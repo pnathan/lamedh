@@ -55,6 +55,9 @@ use std::cell::Cell;
 use std::collections::HashMap;
 
 mod apply;
+mod intrinsics;
+pub use intrinsics::Intrinsic;
+pub(crate) use intrinsics::{IntrinsicEntry, build_registry as build_intrinsic_registry};
 mod builtins_core;
 mod builtins_extra;
 mod builtins_net;

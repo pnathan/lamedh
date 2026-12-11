@@ -1,0 +1,42 @@
+hash-put-sym: 210,881,603 Ir total, 10,544 Ir/op, 4.01 malloc/op, 4.01 free/op
+self Ir      %    function
+  48,450,181  23.0  lamedh::evaluator::compile::exec_step'2
+  25,266,028  12.0  lamedh::evaluator::compile::exec'2
+  21,206,729  10.1  <lamedh::environment::Environment>::resolve
+  14,214,704   6.7  <lamedh::LispVal as core::clone::Clone>::clone
+  13,455,872   6.4  lamedh::evaluator::functions::run_trampoline'2
+  12,553,598   6.0  core::ptr::drop_glue::<lamedh::LispVal>
+   4,745,280   2.3  <alloc::vec::Vec<lamedh::LispVal> as alloc::vec::spec_from_iter::SpecFromIter<lamedh::LispVal, smallvec::IntoIter<[lamedh::LispVal; 4]>>>::from_iter
+   4,344,798   2.1  <smallvec::SmallVec<[lamedh::LispVal; 4]> as core::ops::drop::Drop>::drop
+   4,328,262   2.1  _int_free
+   4,163,544   2.0  lamedh::evaluator::apply::apply'2
+   4,104,674   1.9  lamedh::evaluator::functions::exec_entry'2
+   4,089,456   1.9  <std::hash::random::RandomState as core::hash::BuildHasher>::hash_one::<&lamedh::LispVal>
+   4,086,712   1.9  <core::hash::sip::Hasher<core::hash::sip::Sip13Rounds> as core::hash::Hasher>::write
+   3,607,143   1.7  malloc
+   3,244,122   1.5  <std::thread::local::LocalKey<core::cell::Cell<u64>>>::with::<lamedh::evaluator::core::bt_exit::{closure#0}, ()>
+   3,223,753   1.5  <smallvec::SmallVec<[lamedh::LispVal; 4]>>::with_capacity
+   3,126,003   1.5  free
+   2,803,150   1.3  <lamedh::environment::Environment>::symbol_id_is_dynamic
+   2,723,394   1.3  <alloc::rc::Rc<lamedh::environment::Environment>>::drop_slow
+   2,202,345   1.0  <lamedh::evaluator::core::EVAL_DEPTH::{K#0}::{closure#1} as core::ops::function::FnOnce<(core::option::Option<&mut core::option::Option<core::cell::Cell<usize>>
+   1,981,584   0.9  lamedh::evaluator::builtins_core::apply_math_op
+   1,962,271   0.9  lamedh::evaluator::compile::lambda_params_dynamic
+   1,954,740   0.9  <hashbrown::map::HashMap<lamedh::LispVal, lamedh::LispVal, std::hash::random::RandomState>>::insert
+   1,902,373   0.9  <std::thread::local::LocalKey<core::cell::Cell<u64>>>::with::<lamedh::evaluator::core::bt_note_tail::{closure#0}, ()>
+   1,882,303   0.9  <lamedh::environment::Environment>::new_child_with_slots
+   1,800,540   0.9  <std::hash::random::RandomState as core::hash::BuildHasher>::hash_one::<&str>
+   1,606,572   0.8  <lamedh::LispVal as core::hash::Hash>::hash::<std::hash::random::DefaultHasher>
+   1,561,620   0.7  lamedh::evaluator::builtins_core::apply_hashtable_op
+   1,450,992   0.7  <hashbrown::raw::RawTable<(lamedh::LispVal, lamedh::LispVal)>>::reserve_rehash::<hashbrown::map::make_hasher<lamedh::LispVal, lamedh::LispVal, std::hash::random
+   1,421,559   0.7  lamedh::evaluator::builtins_core::apply_list_op
+   1,260,378   0.6  <lamedh::environment::SymbolTable>::intern
+   1,140,000   0.5  core::ptr::drop_glue::<lamedh::LispVal>'2
+   1,121,301   0.5  <smallvec::SmallVec<[lamedh::LispVal; 4]>>::into_vec
+     820,999   0.4  lamedh::evaluator::builtins_core::apply_logical_op
+     721,395   0.3  __rustc::__rdl_alloc
+     700,870   0.3  <lamedh::evaluator::core::BT_CTL::{K#0}::{closure#1} as core::ops::function::FnOnce<(core::option::Option<&mut core::option::Option<core::cell::Cell<u64>>>,)>>:
+     654,607   0.3  <lamedh::LispVal as core::cmp::PartialEq>::eq
+     374,376   0.2  <alloc::rc::Rc<core::cell::RefCell<std::collections::hash::map::HashMap<lamedh::LispVal, lamedh::LispVal>>>>::drop_slow
+     200,101   0.1  __memcmp_avx2_movbe
+      80,155   0.0  __rustc::__rust_alloc

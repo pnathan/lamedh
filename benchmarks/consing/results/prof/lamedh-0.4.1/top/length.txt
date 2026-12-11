@@ -1,0 +1,42 @@
+length: 2,340,396 Ir total, 12 Ir/op, 0.00 malloc/op, 0.00 free/op
+self Ir      %    function
+   2,200,028  94.0  lamedh::evaluator::core::proper_list_len
+      16,000   0.7  lamedh::evaluator::functions::run_trampoline'2
+      13,038   0.6  _int_free
+      12,869   0.5  lamedh::evaluator::compile::exec_step'2
+      11,717   0.5  <lamedh::environment::Environment>::resolve
+       9,972   0.4  malloc
+       8,519   0.4  <lamedh::LispVal as core::clone::Clone>::clone
+       8,424   0.4  free
+       5,554   0.2  core::ptr::drop_glue::<lamedh::LispVal>
+       4,838   0.2  lamedh::evaluator::functions::exec_entry'2
+       4,584   0.2  <std::thread::local::LocalKey<core::cell::Cell<u64>>>::with::<lamedh::evaluator::core::bt_exit::{closure#0}, ()>
+       3,178   0.1  _int_malloc
+       1,944   0.1  __rustc::__rdl_alloc
+       1,753   0.1  <alloc::raw_vec::RawVecInner>::try_allocate_in
+       1,518   0.1  <alloc::string::String as core::clone::Clone>::clone
+       1,516   0.1  core::ptr::drop_glue::<alloc::vec::Vec<lamedh::LispVal>>
+       1,388   0.1  __memcpy_avx_unaligned_erms
+       1,313   0.1  lamedh::evaluator::special_forms::eval_step'2
+       1,275   0.1  <alloc::vec::Vec<alloc::string::String> as core::clone::Clone>::clone
+       1,183   0.1  <hashbrown::map::HashMap<u32, lamedh::LispVal, core::hash::BuildHasherDefault<lamedh::environment::FxHasher>>>::insert
+       1,119   0.0  <alloc::rc::Rc<lamedh::environment::Environment>>::drop_slow
+       1,047   0.0  lamedh::evaluator::apply::apply
+       1,024   0.0  lamedh::evaluator::special_forms::eval_application
+         946   0.0  lamedh::evaluator::apply::apply'2
+         902   0.0  lamedh::evaluator::core::eval_operands
+         852   0.0  core::fmt::write
+         819   0.0  <lamedh::LispVal as core::clone::Clone>::clone'2
+         805   0.0  <lamedh::evaluator::core::BT_CTL::{K#0}::{closure#1} as core::ops::function::FnOnce<(core::option::Option<&mut core::option::Option<core::cell::Cell<u64>>>,)>>:
+         733   0.0  core::slice::memchr::memrchr
+         732   0.0  lamedh::evaluator::core::list_to_vec_ctx
+         724   0.0  lamedh::evaluator::special_forms::eval_step
+         716   0.0  core::ptr::drop_glue::<lamedh::Lambda>
+         704   0.0  <lamedh::LispVal as core::cmp::PartialEq>::eq
+         680   0.0  lamedh::evaluator::builtins_extra::apply_io_op
+         680   0.0  <lamedh::evaluator::core::EVAL_DEPTH::{K#0}::{closure#1} as core::ops::function::FnOnce<(core::option::Option<&mut core::option::Option<core::cell::Cell<usize>>
+         657   0.0  <hashbrown::raw::RawTableInner>::fallible_with_capacity::<alloc::alloc::Global>
+         656   0.0  <std::thread::local::LocalKey<core::cell::Cell<u64>>>::with::<lamedh::evaluator::core::bt_note_tail::{closure#0}, ()>
+         656   0.0  <hashbrown::raw::RawTable<(u32, lamedh::LispVal)>>::reserve_rehash::<hashbrown::map::make_hasher<u32, lamedh::LispVal, core::hash::BuildHasherDefault<lamedh::en
+         647   0.0  core::ptr::drop_glue::<lamedh::LispVal>'2
+         627   0.0  <&std::io::stdio::Stdout as std::io::Write>::write_fmt

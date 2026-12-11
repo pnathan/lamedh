@@ -945,7 +945,7 @@ fn string_membrane_roundtrip_via_call_lisp() {
     )
     .unwrap();
     j.define(&f).unwrap();
-    let arg = LispVal::String("hello".to_string());
+    let arg = LispVal::string("hello");
     assert_eq!(j.call_lisp("slen", &[arg]).unwrap(), LispVal::Number(5));
 }
 
@@ -2035,7 +2035,7 @@ fn boxed_identity_round_trips_on_interpreter_tier() {
         LispVal::Float(3.5),
         LispVal::Char(b'z'),
         LispVal::Symbol(env.intern_symbol("FOO")),
-        LispVal::String("hello".to_string()),
+        LispVal::string("hello"),
         LispVal::Array(Shared::new(SharedCell::new(vec![
             LispVal::Number(1),
             LispVal::Number(2),
@@ -2284,18 +2284,15 @@ fn boxed_fixture(env: &Environment) -> Vec<LispVal> {
         LispVal::Number(42),
         LispVal::Float(3.5),
         LispVal::Symbol(env.intern_symbol("FOO")),
-        LispVal::String("hello".to_string()),
-        LispVal::Cons {
-            car: Shared::new(LispVal::Number(1)),
-            cdr: Shared::new(LispVal::Number(2)),
-        },
+        LispVal::string("hello"),
+        LispVal::cons(LispVal::Number(1), LispVal::Number(2)),
         LispVal::Array(Shared::new(SharedCell::new(vec![
             LispVal::Number(1),
             LispVal::Number(2),
         ]))),
         LispVal::Struct(Shared::new(StructObj {
-            type_name: "POINT".to_string(),
-            fields: vec![LispVal::Number(1), LispVal::Number(2)],
+            type_name: "POINT".into(),
+            fields: vec![LispVal::Number(1), LispVal::Number(2)].into(),
         })),
     ]
 }
@@ -2373,12 +2370,12 @@ fn boxed_equal_implies_same_hash_for_distinct_struct_instances() {
         "(defun-typed (b-hash int64) ((x boxed)) (hash-code x))",
     ]);
     let a = LispVal::Struct(Shared::new(StructObj {
-        type_name: "POINT".to_string(),
-        fields: vec![LispVal::Number(1), LispVal::Number(2)],
+        type_name: "POINT".into(),
+        fields: vec![LispVal::Number(1), LispVal::Number(2)].into(),
     }));
     let b = LispVal::Struct(Shared::new(StructObj {
-        type_name: "POINT".to_string(),
-        fields: vec![LispVal::Number(1), LispVal::Number(2)],
+        type_name: "POINT".into(),
+        fields: vec![LispVal::Number(1), LispVal::Number(2)].into(),
     }));
     assert_eq!(
         agree(
@@ -2421,7 +2418,7 @@ fn boxed_array_fetch_store_len_agree_across_tiers() {
     ]);
     let arr = LispVal::Array(Shared::new(SharedCell::new(vec![
         LispVal::Number(10),
-        LispVal::String("mid".to_string()),
+        LispVal::string("mid"),
         LispVal::Nil,
     ])));
     assert_eq!(
@@ -2430,7 +2427,7 @@ fn boxed_array_fetch_store_len_agree_across_tiers() {
     );
     assert_eq!(
         agree(&j, "b-get", &[Value::Boxed(arr.clone()), Value::Int(1)]),
-        Value::Boxed(LispVal::String("mid".to_string()))
+        Value::Boxed(LispVal::string("mid"))
     );
     let new_val = LispVal::Symbol(env.intern_symbol("REPLACED"));
     assert_eq!(
@@ -2585,6 +2582,46 @@ fn arena_self_tail_loop_reclaims_per_iteration_buffers() {
         &[i(ARENA_ITERS), i(0)],
         i(ARENA_ITERS * (ARENA_ITERS + 1) / 2),
     );
+}
+
+/// The reclaim edge is skipped when nothing was rooted since entry: native
+/// code compares `Ctx::arena_len` with the mark instead of calling out every
+/// iteration. A loop that allocates only on some iterations exercises both
+/// arms, and must still stay bounded and correct.
+#[test]
+fn arena_self_tail_loop_reclaims_on_some_iterations() {
+    let j = build(&[
+        "(defun-typed (head3 int64) ((a (array int64))) (fetch a 0))",
+        "(defun-typed (bump int64) ((n int64)) \
+           (let-typed ((tmp (array 10))) (store tmp 0 n) (head3 tmp)))",
+        "(defun-typed (sloop int64) ((n int64) (acc int64)) \
+           (if (= n 0) acc \
+               (if (= (rem n 3) 0) \
+                   (sloop (- n 1) (+ acc (bump n))) \
+                   (sloop (- n 1) (+ acc n)))))",
+    ]);
+    assert_arena_bounded(
+        &j,
+        "sloop",
+        &[i(ARENA_ITERS), i(0)],
+        i(ARENA_ITERS * (ARENA_ITERS + 1) / 2),
+    );
+}
+
+/// `Ctx::arena_len` mirrors the arena's length through root and reclaim.
+#[cfg(feature = "jit")]
+#[test]
+fn arena_len_mirror_tracks_root_and_reclaim() {
+    let ctx = Ctx::leaf();
+    assert_eq!(ctx.arena_len.get(), 0);
+    let mark = ctx.arena_mark();
+    ctx.alloc_buffer(3);
+    ctx.alloc_buffer(5);
+    assert_eq!(ctx.arena_len.get(), 2);
+    assert_eq!(ctx.arena_len.get() as usize, ctx.arena.borrow().len());
+    ctx.arena_reclaim(mark);
+    assert_eq!(ctx.arena_len.get(), 0);
+    assert_eq!(ctx.arena.borrow().len(), 0);
 }
 
 /// Tier 2a: the same shape through a mutual tail cycle.
@@ -2924,4 +2961,46 @@ mod host_intrinsics {
         let expect: f64 = (0..=4).map(|i| (i + 1) as f64 * 0.5 + 0.25).sum();
         assert_eq!(agree(&j, "sum", &[i(4)]), fl(expect));
     }
+}
+
+/// Typed cons lists: which `while` loops may free each iteration's buffers
+/// at the back edge (`loop_reclaimable`). Slot 0 and 1 are outer.
+#[test]
+fn loop_reclaimable_admits_only_scalar_outer_flow() {
+    let b = Box::new;
+    let var = |s| b(Core::Var(s));
+    let test = Core::Cmp(NumKind::I, CmpOp::Lt, var(0), var(1));
+    // (setq r (+ r 1)) with a call allocating inside: reclaimable.
+    let alloc_call = Core::Call(0, vec![Core::LitI(5), Core::LitI(0)]);
+    let ok_body = Core::Seq(vec![
+        Core::Assign(
+            1,
+            b(Core::Bin(
+                NumKind::I,
+                BinOp::Add,
+                var(1),
+                b(alloc_call.clone()),
+            )),
+        ),
+        Core::Assign(
+            0,
+            b(Core::Bin(NumKind::I, BinOp::Add, var(0), b(Core::LitI(1)))),
+        ),
+    ]);
+    assert!(loop_reclaimable(&test, &ok_body));
+    // An outer slot assigned a fresh cell: not reclaimable.
+    let cons = Core::StructNew(vec![Core::LitI(1), Core::Var(1)]);
+    assert!(!loop_reclaimable(&test, &Core::Assign(1, b(cons))));
+    // An outer slot passed to a call: not reclaimable (it may hold a buffer
+    // the callee stores a fresh pointer into).
+    assert!(!loop_reclaimable(&test, &Core::Call(0, vec![Core::Var(1)])));
+    // An outer slot read through a field: not reclaimable.
+    assert!(!loop_reclaimable(&test, &Core::FieldGet(var(1), 0)));
+    // A loop-local binding may hold anything.
+    let local = Core::Let(
+        2,
+        b(Core::StructNew(vec![Core::LitI(1), Core::LitI(0)])),
+        b(Core::FieldGet(var(2), 0)),
+    );
+    assert!(loop_reclaimable(&test, &local));
 }

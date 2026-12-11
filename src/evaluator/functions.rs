@@ -29,8 +29,10 @@ fn param_list_to_vec(
 ) -> Result<(Vec<LispVal>, Option<LispVal>), LispError> {
     let mut vec = Vec::new();
     let mut current = params;
-    while let LispVal::Cons { car, cdr } = current {
-        vec.push(car.as_ref().clone());
+    while let LispVal::Cons(cell) = current {
+        let car = &cell.car;
+        let cdr = &cell.cdr;
+        vec.push(car.clone());
         current = cdr;
     }
     match current {
@@ -342,6 +344,18 @@ pub(super) enum TcoStep {
     /// tail-calling an uncompiled form (and back) grows the native stack and
     /// the eval-depth counter by one per iteration — see issue #200.
     ExecTail(Shared<crate::Code>, Shared<Environment>),
+    /// [`TcoStep::ExecTail`] into a closure's compiled body whose slot
+    /// frame is not built yet: (body, closure environment, parameter
+    /// routing, argument values). The trampoline builds the frame, or, when
+    /// it owns a frame of exactly that shape that nothing else references,
+    /// overwrites that frame's slots instead (issue #727) -- a self tail
+    /// call then allocates nothing.
+    ExecSlots(
+        Shared<crate::Code>,
+        Shared<Environment>,
+        Shared<Vec<u32>>,
+        crate::environment::SlotVec,
+    ),
 }
 
 /// What a trampoline entry steps first: a raw AST form (tree-walker) or a
@@ -411,12 +425,30 @@ fn run_trampoline_inner(
 fn trampoline_loop(first: TcoStep) -> Result<LispVal, LispError> {
     // The form and environment being stepped. Declared before `guards` so
     // that, as before, the guards are restored before the last environment
-    // is released on every exit path.
-    let mut current: Stepping;
-    let mut current_env: Shared<Environment>;
+    // is released on every exit path. `first` came from the caller's
+    // borrowed step, so its frame (if any) is always built fresh.
+    let mut first_guards = Vec::new();
+    let (mut current, mut current_env) = match first {
+        TcoStep::Done(result) => return result,
+        TcoStep::TailCall(v, e) => (Stepping::Val(v), e),
+        TcoStep::TailCallWithGuards(v, e, g) => {
+            first_guards = g;
+            (Stepping::Val(v), e)
+        }
+        TcoStep::ExecTail(c, e) => (Stepping::Code(c), e),
+        TcoStep::ExecSlots(c, parent, routing, slots) => (
+            Stepping::Code(c),
+            Environment::new_child_with_slots(&parent, routing, slots),
+        ),
+    };
     let mut guards = DynamicGuardStack(Vec::new());
-    let mut step = first;
+    guards.absorb(first_guards);
     loop {
+        crate::evaluator::core::charge_kernel_fuel()?;
+        let step = match &current {
+            Stepping::Val(val) => eval_step(val, &current_env),
+            Stepping::Code(code) => exec_step(code, &current_env),
+        }?;
         match step {
             TcoStep::Done(result) => return result,
             TcoStep::TailCall(new_val, new_env) => {
@@ -426,33 +458,30 @@ fn trampoline_loop(first: TcoStep) -> Result<LispVal, LispError> {
             TcoStep::TailCallWithGuards(new_val, new_env, new_guards) => {
                 current = Stepping::Val(new_val);
                 current_env = new_env;
-                // Collapse to O(distinct symbols): if this symbol already has a
-                // guard in the stack, the existing (older) guard holds the real
-                // pre-loop saved value. The new guard saved the previous
-                // iteration's installed value — drop it without restoring.
-                for mut g in new_guards {
-                    let id = g.symbol_id();
-                    if guards.0.iter().any(|existing| existing.symbol_id() == id) {
-                        // Drop the saved LispVal to avoid leaking it, then
-                        // suppress the Drop impl (which would restore the
-                        // intermediate value we don't want).
-                        drop(g.take_saved());
-                        std::mem::forget(g);
-                    } else {
-                        guards.0.push(g);
-                    }
-                }
+                guards.absorb(new_guards);
             }
             TcoStep::ExecTail(new_code, new_env) => {
                 current = Stepping::Code(new_code);
                 current_env = new_env;
             }
+            TcoStep::ExecSlots(new_code, parent, routing, slots) => {
+                current = Stepping::Code(new_code);
+                // Every step this loop takes is the tail of the code running
+                // in `current_env`, so once nothing else holds that frame it
+                // is dead here: overwriting it is a drop plus a fresh frame
+                // of the same shape, without the allocation (#727).
+                let slots = if Shared::strong_count(&current_env) == 1
+                    && Shared::weak_count(&current_env) == 0
+                {
+                    current_env.reuse_slot_frame(&parent, &routing, slots)
+                } else {
+                    Err(slots)
+                };
+                if let Err(slots) = slots {
+                    current_env = Environment::new_child_with_slots(&parent, routing, slots);
+                }
+            }
         }
-        crate::evaluator::core::charge_kernel_fuel()?;
-        step = match &current {
-            Stepping::Val(val) => eval_step(val, &current_env),
-            Stepping::Code(code) => exec_step(code, &current_env),
-        }?;
     }
 }
 
@@ -475,6 +504,27 @@ impl Drop for DynamicGuardStack {
     fn drop(&mut self) {
         while let Some(g) = self.0.pop() {
             drop(g);
+        }
+    }
+}
+
+impl DynamicGuardStack {
+    /// Take over a tail call's guards. Collapses to O(distinct symbols): if
+    /// a symbol already has a guard in the stack, the existing (older) guard
+    /// holds the real pre-loop saved value; the new guard saved the previous
+    /// iteration's installed value, so it is dropped without restoring.
+    fn absorb(&mut self, new_guards: Vec<DynamicBinding>) {
+        for mut g in new_guards {
+            let id = g.symbol_id();
+            if self.0.iter().any(|existing| existing.symbol_id() == id) {
+                // Drop the saved LispVal to avoid leaking it, then suppress
+                // the Drop impl (which would restore the intermediate value
+                // we don't want).
+                drop(g.take_saved());
+                std::mem::forget(g);
+            } else {
+                self.0.push(g);
+            }
         }
     }
 }
@@ -533,7 +583,9 @@ fn apply_array_writeback(
                     crate::jit::Value::Array(_)
                     | crate::jit::Value::Struct(_)
                     | crate::jit::Value::TypedArray(_)
-                    | crate::jit::Value::Boxed(_) => {
+                    | crate::jit::Value::Boxed(_)
+                    | crate::jit::Value::List { .. }
+                    | crate::jit::Value::Pair(_, _) => {
                         unreachable!("flat scalar array write-back produced a compound element")
                     }
                 })
@@ -566,7 +618,7 @@ pub(crate) fn returned_arg(args: &[LispVal], result_arg: Option<usize>) -> Optio
 /// constructor) keeps calling the body it was made for.
 pub(super) fn make_typed_native(name: String, env: &Shared<Environment>) -> LispVal {
     let id = env.jit_id(&name);
-    LispVal::Native(Shared::new(
+    LispVal::Native(Shared::new(Box::new(
         move |args: &[LispVal], env: &Shared<Environment>| -> Result<LispVal, LispError> {
             let Some(id) = id else {
                 return Err(LispError::Generic(format!(
@@ -618,7 +670,7 @@ pub(super) fn make_typed_native(name: String, env: &Shared<Environment>) -> Lisp
                 Err(e) => Err(LispError::Generic(e)),
             }
         },
-    ))
+    )))
 }
 
 /// Build an **auto-typed** membrane entry: a function that tries the typed
@@ -628,7 +680,7 @@ pub(super) fn make_typed_native(name: String, env: &Shared<Environment>) -> Lisp
 /// compiled; everything else (wrong arity/shape, untyped values) behaves exactly
 /// as the un-optimized function did.
 pub(super) fn make_auto_typed_native(name: String, fallback: LispVal) -> LispVal {
-    LispVal::Native(Shared::new(
+    LispVal::Native(Shared::new(Box::new(
         move |args: &[LispVal], env: &Shared<Environment>| -> Result<LispVal, LispError> {
             // Under an active fuel fence the native fast path is skipped
             // (#320): compiled internal loops never return to the metered
@@ -697,7 +749,117 @@ pub(super) fn make_auto_typed_native(name: String, fallback: LispVal) -> LispVal
             // Fall back to the original dynamic definition.
             apply(&fallback, args, env)
         },
-    ))
+    )))
+}
+
+/// Plist key holding the lambda behind a specializing entry until its first
+/// call decides (see [`make_specializing_native`]).
+const SPECIALIZING_KEY: &str = "$specializing-lambda";
+
+/// The type a call's argument fixes for a [`crate::jit::Analysis::Specializable`]
+/// function: only typed arrays pin (their element type is exactly what the
+/// scheme left open). Scalars stay unpinned, so the body's own use decides
+/// them and the guarded membrane converts as it does for any auto-typed call
+/// (an integer `k` beside float arrays becomes a float64, as `*` would make it).
+fn specialization_pin(arg: &LispVal) -> Option<crate::jit::Ty> {
+    use crate::jit::Ty;
+    match arg {
+        LispVal::TypedArray(ta) => Some(Ty::Array(Box::new(match ta.elem {
+            crate::ElemTy::Int64 => Ty::Int64,
+            crate::ElemTy::Float64 => Ty::Float64,
+            crate::ElemTy::Float32 => Ty::Float32,
+        }))),
+        _ => None,
+    }
+}
+
+/// Build a **specializing** entry for a function whose scheme is polymorphic
+/// only in array element types ([`crate::jit::Analysis::Specializable`]). The
+/// first call compiles the function for that call's typed-array arguments
+/// (`define_partial`, the `defun*` back end, with the array slots pinned) and
+/// rebinds the name to the ordinary auto-typed membrane, or, when that does
+/// not compile, back to the plain lambda; then it runs the call through the
+/// new binding. Either way it runs once: later calls with other element types
+/// fall back to the closure, as any guarded auto-typed call does.
+///
+/// The name is rebound only while it still holds this very entry, so a
+/// redefinition between definition and first call, or a stale reference to
+/// the entry, never clobbers a newer binding. Under a fuel fence the call is
+/// interpreted and the decision is left for a later call.
+fn make_specializing_native(name: String, lam: Shared<crate::Lambda>) -> LispVal {
+    let me = Shared::new(std::cell::Cell::new(0usize));
+    let me_in = me.clone();
+    let f: Shared<Box<crate::NativeFn>> = Shared::new(Box::new(
+        move |args: &[LispVal], env: &Shared<Environment>| -> Result<LispVal, LispError> {
+            let fallback = LispVal::Lambda(lam.clone());
+            if crate::evaluator::core::kernel_fuel_remaining().is_some() {
+                return apply(&fallback, args, env);
+            }
+            let ours = matches!(
+                env.get(&name),
+                Some(LispVal::Native(ref cur))
+                    if Shared::as_ptr(cur) as *const () as usize == me_in.get()
+            );
+            if !ours {
+                return apply(&fallback, args, env);
+            }
+            let compiled = args.len() == lam.params.len()
+                && args.iter().any(|a| specialization_pin(a).is_some())
+                && match lambda_body_forms(&lam) {
+                    Some(body) => {
+                        let params: Vec<(String, Option<crate::jit::Ty>)> = lam
+                            .params
+                            .iter()
+                            .zip(args)
+                            .map(|(p, a)| (p.clone(), specialization_pin(a)))
+                            .collect();
+                        env.jit_define_partial(&name, &params, None, &body).is_ok()
+                    }
+                    None => false,
+                };
+            let next = if compiled {
+                make_auto_typed_native(name.clone(), fallback.clone())
+            } else {
+                env.jit_retire(&name);
+                fallback.clone()
+            };
+            env.intern_symbol(&name)
+                .borrow_mut()
+                .plist
+                .remove(SPECIALIZING_KEY);
+            env.global_set(&name, next.clone());
+            apply(&next, args, env)
+        },
+    ));
+    me.set(Shared::as_ptr(&f) as *const () as usize);
+    LispVal::Native(f)
+}
+
+/// `(LAMBDA params body)` for `see-source` on a rebound definition.
+fn lambda_source_form(lam: &crate::Lambda, env: &Shared<Environment>) -> LispVal {
+    let mut parts = vec![LispVal::Symbol(env.intern_symbol("LAMBDA"))];
+    let param_syms: Vec<LispVal> = lam
+        .params
+        .iter()
+        .map(|p| LispVal::Symbol(env.intern_symbol(p)))
+        .collect();
+    parts.push(vec_to_list(param_syms));
+    parts.push((*lam.body).clone());
+    vec_to_list(parts)
+}
+
+/// A non-variadic lambda's body as a form list (a `PROGN` unwrapped).
+fn lambda_body_forms(lam: &crate::Lambda) -> Option<Vec<LispVal>> {
+    if lam.rest_param.is_some() {
+        return None;
+    }
+    let forms: Vec<LispVal> = match lam.body.as_ref() {
+        LispVal::Cons(c) if matches!(&c.car, LispVal::Symbol(s) if s.borrow().name == "PROGN") => {
+            list_to_vec(&c.cdr).unwrap_or_default()
+        }
+        other => vec![other.clone()],
+    };
+    (!forms.is_empty()).then_some(forms)
 }
 
 /// Try to type-compile the function bound to `name` (a plain lambda) and, on
@@ -728,8 +890,8 @@ pub(super) fn optimize_function(name: &str, env: &Shared<Environment>) -> String
     }
     // A multi-form body is a `(PROGN f1 f2 ...)`; unwrap it to the form list.
     let body_forms: Vec<LispVal> = match lam.body.as_ref() {
-        LispVal::Cons { car, cdr } if matches!(car.as_ref(), LispVal::Symbol(s) if s.borrow().name == "PROGN") => {
-            list_to_vec(cdr).unwrap_or_default()
+        LispVal::Cons(c) if matches!(&c.car, LispVal::Symbol(s) if s.borrow().name == "PROGN") => {
+            list_to_vec(&c.cdr).unwrap_or_default()
         }
         other => vec![other.clone()],
     };
@@ -737,10 +899,17 @@ pub(super) fn optimize_function(name: &str, env: &Shared<Environment>) -> String
         env.jit_retire(name);
         return format!("{name} has an empty body");
     }
+    // Embedded stdlib load: only names recorded as going native are analyzed;
+    // every other verdict would only retire the name (see `crate::boot`).
+    if crate::boot::skip_defun_analysis(name) {
+        env.jit_retire(name);
+        return format!("{name} : analysis skipped (embedded stdlib, not native)");
+    }
     // One pass: check (reports type errors even when nothing compiles), then
     // compile if compileable.
     match env.jit_analyze_untyped(name, &lam.params, &body_forms) {
         crate::jit::Analysis::Native(scheme) => {
+            crate::boot::note_native(name);
             // Keep the original closure as the fallback for non-matching
             // calls. Bind GLOBALLY: jit-optimize semantically rebinds the
             // function's definition — when invoked from inside a call frame
@@ -749,17 +918,7 @@ pub(super) fn optimize_function(name: &str, env: &Shared<Environment>) -> String
             // Preserve introspection (the historical objection to
             // auto-compiling defuns): record the original lambda source on
             // the plist, where see-source looks first.
-            let source_form = {
-                let mut parts = vec![LispVal::Symbol(env.intern_symbol("LAMBDA"))];
-                let param_syms: Vec<LispVal> = lam
-                    .params
-                    .iter()
-                    .map(|p| LispVal::Symbol(env.intern_symbol(p)))
-                    .collect();
-                parts.push(vec_to_list(param_syms));
-                parts.push((*lam.body).clone());
-                vec_to_list(parts)
-            };
+            let source_form = lambda_source_form(lam, env);
             env.intern_symbol(name)
                 .borrow_mut()
                 .plist
@@ -776,6 +935,23 @@ pub(super) fn optimize_function(name: &str, env: &Shared<Environment>) -> String
             env.jit_retire(name);
             format!("{name} : {scheme}  [checked, dynamic]")
         }
+        // Polymorphic only in array element types: compile at the first
+        // call, for its arguments (see `make_specializing_native`).
+        crate::jit::Analysis::Specializable(scheme) => {
+            env.jit_retire(name);
+            let sym = env.intern_symbol(name);
+            sym.borrow_mut()
+                .plist
+                .insert("source-form".to_string(), lambda_source_form(lam, env));
+            sym.borrow_mut()
+                .plist
+                .insert(SPECIALIZING_KEY.to_string(), LispVal::Lambda(lam.clone()));
+            env.global_set(
+                name,
+                make_specializing_native(name.to_string(), lam.clone()),
+            );
+            format!("{name} : {scheme}  [specialized at first call]")
+        }
         crate::jit::Analysis::TypeError(e) => {
             env.jit_retire(name);
             format!("type error in {name}: {e}")
@@ -789,15 +965,22 @@ pub(super) fn lambda_params_body(
     name: &str,
     env: &Shared<Environment>,
 ) -> Option<(Vec<String>, Vec<LispVal>)> {
-    let LispVal::Lambda(ref lam) = env.get(name)? else {
-        return None;
+    let lam = match &env.get(name)? {
+        LispVal::Lambda(lam) => lam.clone(),
+        // A specializing entry not yet called answers for its lambda, so
+        // `see-type`/`explain-compile` report the checked scheme.
+        LispVal::Native(_) => match env.intern_symbol(name).borrow().plist.get(SPECIALIZING_KEY) {
+            Some(LispVal::Lambda(lam)) => lam.clone(),
+            _ => return None,
+        },
+        _ => return None,
     };
     if lam.rest_param.is_some() {
         return None;
     }
     let body_forms: Vec<LispVal> = match lam.body.as_ref() {
-        LispVal::Cons { car, cdr } if matches!(car.as_ref(), LispVal::Symbol(s) if s.borrow().name == "PROGN") => {
-            list_to_vec(cdr).unwrap_or_default()
+        LispVal::Cons(c) if matches!(&c.car, LispVal::Symbol(s) if s.borrow().name == "PROGN") => {
+            list_to_vec(&c.cdr).unwrap_or_default()
         }
         other => vec![other.clone()],
     };
@@ -936,7 +1119,7 @@ pub(super) fn lispval_to_typed(
         },
         Ty::Struct(def) => match lv {
             LispVal::Struct(obj) => {
-                if obj.type_name != def.name {
+                if *obj.type_name != *def.name {
                     return Err(format!(
                         "expected struct {}, got {}",
                         def.name, obj.type_name
@@ -961,6 +1144,7 @@ pub(super) fn lispval_to_typed(
                 err_val(other)
             )),
         },
+        Ty::List(elem) => crate::jit::lisp_list_to_value(lv, elem),
         // Only compileable types back a native edition, so non-compileable
         // types (#162) and unresolved variables never reach the membrane.
         _ => Err(format!(
@@ -1005,7 +1189,7 @@ pub(super) fn typed_to_lispval(
                         _ => 0,
                     })
                     .collect();
-                LispVal::String(String::from_utf8_lossy(&bytes).into_owned())
+                LispVal::string(String::from_utf8_lossy(&bytes).into_owned())
             }
             Ty::Array(elem) => {
                 let lst: Vec<LispVal> = items
@@ -1023,10 +1207,7 @@ pub(super) fn typed_to_lispval(
                     .zip(def.fields.iter())
                     .map(|(fv, (_, ft))| typed_to_lispval(fv, ft, env))
                     .collect();
-                LispVal::Struct(Shared::new(StructObj {
-                    type_name: def.name.clone(),
-                    fields: values,
-                }))
+                LispVal::Struct(Shared::new(StructObj::new(def.name.as_str(), values)))
             }
             _ => LispVal::Nil,
         },
@@ -1035,6 +1216,20 @@ pub(super) fn typed_to_lispval(
         // pass-through argument value in other call shapes, so round-trip it
         // rather than asserting unreachable.
         Value::TypedArray(ta) => LispVal::TypedArray(ta),
+        // A typed list result: fresh cells for what the body consed, the
+        // caller's own cells for any suffix it handed back (`eq` intact).
+        Value::List { items, tail, .. } => match ty {
+            Ty::List(elem) => crate::jit::value_list_to_lisp(&items, &tail, |x| {
+                typed_to_lispval(x.clone(), elem, env)
+            }),
+            _ => LispVal::Nil,
+        },
+        Value::Pair(a, b) => match ty {
+            Ty::Pair(ta, tb) => {
+                LispVal::cons(typed_to_lispval(*a, ta, env), typed_to_lispval(*b, tb, env))
+            }
+            _ => LispVal::Nil,
+        },
     }
 }
 
@@ -1057,10 +1252,7 @@ pub(super) fn typed_to_lispval(
 /// dialogue instead of a mystery.
 pub(super) fn explain_compile_form(name: &str, env: &Shared<Environment>) -> LispVal {
     let sym = |s: &str| LispVal::Symbol(env.intern_symbol(s));
-    let pair = |k: &str, v: LispVal| LispVal::Cons {
-        car: Shared::new(sym(k)),
-        cdr: Shared::new(v),
-    };
+    let pair = |k: &str, v: LispVal| LispVal::cons(sym(k), v);
     let report = |items: Vec<LispVal>| vec_to_list(items);
 
     // Already registered in the typed island?
@@ -1101,17 +1293,17 @@ pub(super) fn explain_compile_form(name: &str, env: &Shared<Environment>) -> Lis
                 Err(e) => {
                     return report(vec![
                         pair("TIER", sym("TYPE-ERROR")),
-                        pair("BLOCKER", LispVal::String(e)),
+                        pair("BLOCKER", LispVal::string(e)),
                     ]);
                 }
             };
             let scheme_form =
-                crate::reader::read(&checked, env).unwrap_or(LispVal::String(checked.clone()));
+                crate::reader::read(&checked, env).unwrap_or(LispVal::string(checked.clone()));
             let mut items = vec![pair("TIER", sym("CHECKED")), pair("SCHEME", scheme_form)];
             if pinned {
                 items.push(pair(
                     "BLOCKER",
-                    LispVal::String(
+                    LispVal::string(
                         "pinned to the interpreter by (declare (no-compile)) / declaim".to_string(),
                     ),
                 ));
@@ -1120,20 +1312,17 @@ pub(super) fn explain_compile_form(name: &str, env: &Shared<Environment>) -> Lis
             match env.jit_compile_reason(name, &params, &body) {
                 Ok(()) => items.push(pair(
                     "BLOCKER",
-                    LispVal::String(
+                    LispVal::string(
                         "none — natively compileable; (jit-optimize name) installs it".to_string(),
                     ),
                 )),
-                Err(reason) => items.push(pair("BLOCKER", LispVal::String(reason))),
+                Err(reason) => items.push(pair("BLOCKER", LispVal::string(reason))),
             }
             report(items)
         }
         None => report(vec![
             pair("TIER", sym("DYNAMIC")),
-            pair(
-                "BLOCKER",
-                LispVal::String("variadic or not a plain lambda".to_string()),
-            ),
+            pair("BLOCKER", LispVal::string("variadic or not a plain lambda")),
         ]),
     }
 }
@@ -1160,21 +1349,21 @@ pub(super) fn see_type_form(name: &str, env: &Shared<Environment>) -> LispVal {
     // layer (e.g. a row-polymorphic concept accessor). Reported distinctly —
     // the checker trusts it at call sites but never derived it from the body.
     if let Some(rendered) = env.jit_declared_scheme(name) {
-        let form = crate::reader::read(&rendered, env).unwrap_or(LispVal::String(rendered));
+        let form = crate::reader::read(&rendered, env).unwrap_or(LispVal::string(rendered));
         return vec_to_list(vec![sym("DECLARED"), form]);
     }
     match lambda_params_body(name, env) {
         Some((params, body)) => match env.jit_check_untyped(name, &params, &body) {
             Ok(scheme) => {
                 let form =
-                    crate::reader::read(&scheme, env).unwrap_or(LispVal::String(scheme.clone()));
+                    crate::reader::read(&scheme, env).unwrap_or(LispVal::string(scheme.clone()));
                 vec_to_list(vec![sym("CHECKED"), form])
             }
-            Err(e) => vec_to_list(vec![sym("TYPE-ERROR"), LispVal::String(e)]),
+            Err(e) => vec_to_list(vec![sym("TYPE-ERROR"), LispVal::string(e)]),
         },
         None => vec_to_list(vec![
             sym("DYNAMIC"),
-            LispVal::String("variadic or not a plain lambda".to_string()),
+            LispVal::string("variadic or not a plain lambda"),
         ]),
     }
 }

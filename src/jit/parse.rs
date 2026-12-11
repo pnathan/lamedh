@@ -76,13 +76,24 @@ pub(super) fn parse_ty(
             }
             Ty::parse(&name).ok_or_else(|| format!("unknown type `{name}`"))
         }
-        LispVal::Cons { .. } => {
+        LispVal::Cons(_) => {
             let items = list_to_vec(form);
             match items.as_slice() {
                 [LispVal::Symbol(h), elem] if h.borrow().name == "ARRAY" => {
                     Ok(Ty::Array(Box::new(parse_ty(elem, infer, structs)?)))
                 }
-                _ => Err("type must be a scalar, struct, `array`, or `(array T)`".to_string()),
+                // Typed cons lists: `(list T)` and `(pair A B)`.
+                [LispVal::Symbol(h), elem] if h.borrow().name == "LIST" => {
+                    Ok(Ty::List(Box::new(parse_ty(elem, infer, structs)?)))
+                }
+                [LispVal::Symbol(h), a, b] if h.borrow().name == "PAIR" => Ok(Ty::Pair(
+                    Box::new(parse_ty(a, infer, structs)?),
+                    Box::new(parse_ty(b, infer, structs)?),
+                )),
+                _ => Err(
+                    "type must be a scalar, struct, `array`, `(array T)`, `(list T)`, or `(pair A B)`"
+                        .to_string(),
+                ),
             }
         }
         other => Err(format!("bad type annotation: {other:?}")),
@@ -117,6 +128,12 @@ pub(super) fn parse_signature(
                     LispVal::Symbol(s) => format!("unknown param type `{}`", s.borrow().name),
                     _ => e,
                 })?;
+                if matches!(pt, Ty::Pair(_, _)) {
+                    return Err(format!(
+                        "parameter `{}`: a `pair` cannot be a parameter (copying the cell in would lose its identity); pass its halves",
+                        a.borrow().name
+                    ));
+                }
                 params.push((a.borrow().name.clone(), pt));
             }
             _ => return Err("each parameter must be (name type)".to_string()),
@@ -183,7 +200,7 @@ pub(super) fn lispval_to_value(lv: &LispVal, ty: &Ty) -> Result<Value, String> {
         },
         Ty::Struct(def) => match lv {
             LispVal::Struct(obj) => {
-                if obj.type_name != def.name {
+                if *obj.type_name != *def.name {
                     return Err(format!(
                         "expected struct {}, got {}",
                         def.name, obj.type_name
@@ -205,9 +222,82 @@ pub(super) fn lispval_to_value(lv: &LispVal, ty: &Ty) -> Result<Value, String> {
             }
             other => Err(format!("expected struct {}, got {other:?}", def.name)),
         },
+        Ty::List(elem) => lisp_list_to_value(lv, elem),
         // Non-compileable types (#162) never back a native edition.
         _ => Err(format!("type {} is not compileable", ty_name(ty))),
     }
+}
+
+/// Most cells one typed-list argument may have: its arena buffer holds two
+/// words per cell, under the arena's per-buffer cap.
+pub const MAX_TYPED_LIST_CELLS: usize = 8 * 1024 * 1024;
+
+/// A caller's list as a typed `(list elem)` argument (issue: typed cons
+/// transform). Elements must already *be* the element type — no coercion,
+/// unlike a scalar parameter — because a cell the typed body copies keeps
+/// the converted value, and a `float64` list holding `1` would come back
+/// holding `1.0`. The list must be proper. `origin` keeps the caller's list
+/// so a result suffix can be mapped back to it (see [`Value::List`]).
+pub fn lisp_list_to_value(lv: &LispVal, elem: &Ty) -> Result<Value, String> {
+    let mut items = Vec::new();
+    let mut cur = lv;
+    loop {
+        match cur {
+            LispVal::Nil => break,
+            LispVal::Cons(cell) => {
+                let (car, cdr) = (&cell.car, &cell.cdr);
+                if items.len() == MAX_TYPED_LIST_CELLS {
+                    return Err(format!(
+                        "list argument longer than the typed-list limit of {MAX_TYPED_LIST_CELLS} elements"
+                    ));
+                }
+                let v = match (elem, car) {
+                    (Ty::Int64, LispVal::Number(n)) => Value::Int(*n),
+                    (Ty::Float64, LispVal::Float(f)) => Value::Float(*f),
+                    (Ty::Float32, LispVal::Float32(f)) => Value::Float32(*f),
+                    (Ty::Char, LispVal::Char(b)) => Value::Char(*b),
+                    (_, other) => {
+                        return Err(format!(
+                            "expected (list {}) argument, element {} is {other:?}",
+                            ty_name(elem),
+                            items.len()
+                        ));
+                    }
+                };
+                items.push(v);
+                cur = cdr;
+            }
+            other => {
+                return Err(format!(
+                    "expected a proper (list {}) argument, got a list ending in {other:?}",
+                    ty_name(elem)
+                ));
+            }
+        }
+    }
+    Ok(Value::List {
+        origin: if items.is_empty() {
+            None
+        } else {
+            Some(lv.clone())
+        },
+        items,
+        tail: None,
+    })
+}
+
+/// Rebuild a typed list result: `items` consed onto `tail` (the caller's own
+/// suffix, or `NIL`), each element through `conv`.
+pub fn value_list_to_lisp(
+    items: &[Value],
+    tail: &Option<LispVal>,
+    mut conv: impl FnMut(&Value) -> LispVal,
+) -> LispVal {
+    let mut acc = tail.clone().unwrap_or(LispVal::Nil);
+    for it in items.iter().rev() {
+        acc = LispVal::cons(conv(it), acc);
+    }
+    acc
 }
 
 /// Type-directed [`Value`] → `LispVal` ([`Jit::call_lisp`]). `bool` maps to
@@ -233,7 +323,7 @@ pub(super) fn value_to_lispval(v: &Value, ty: &Ty) -> LispVal {
                         _ => 0,
                     })
                     .collect();
-                LispVal::String(String::from_utf8_lossy(&bytes).into_owned())
+                LispVal::string(String::from_utf8_lossy(&bytes).into_owned())
             }
             Ty::Array(elem) => LispVal::Array(Shared::new(SharedCell::new(
                 items.iter().map(|x| value_to_lispval(x, elem)).collect(),
@@ -242,7 +332,7 @@ pub(super) fn value_to_lispval(v: &Value, ty: &Ty) -> LispVal {
         },
         Value::Struct(fields) => match ty {
             Ty::Struct(def) => LispVal::Struct(Shared::new(StructObj {
-                type_name: def.name.clone(),
+                type_name: def.name.as_str().into(),
                 fields: fields
                     .iter()
                     .zip(def.fields.iter())
@@ -255,6 +345,14 @@ pub(super) fn value_to_lispval(v: &Value, ty: &Ty) -> LispVal {
         // plain `Value::Array`), but round-trip it rather than asserting
         // unreachable in case a future caller constructs one directly.
         Value::TypedArray(ta) => LispVal::TypedArray(ta.clone()),
+        Value::List { items, tail, .. } => match ty {
+            Ty::List(elem) => value_list_to_lisp(items, tail, |x| value_to_lispval(x, elem)),
+            _ => LispVal::Nil,
+        },
+        Value::Pair(a, b) => match ty {
+            Ty::Pair(ta, tb) => LispVal::cons(value_to_lispval(a, ta), value_to_lispval(b, tb)),
+            _ => LispVal::Nil,
+        },
     }
 }
 
@@ -262,8 +360,10 @@ pub(super) fn value_to_lispval(v: &Value, ty: &Ty) -> LispVal {
 pub(super) fn list_to_vec(list: &LispVal) -> Vec<LispVal> {
     let mut out = Vec::new();
     let mut cur = list;
-    while let LispVal::Cons { car, cdr } = cur {
-        out.push(car.as_ref().clone());
+    while let LispVal::Cons(cell) = cur {
+        let car = &cell.car;
+        let cdr = &cell.cdr;
+        out.push(car.clone());
         cur = cdr;
     }
     out
