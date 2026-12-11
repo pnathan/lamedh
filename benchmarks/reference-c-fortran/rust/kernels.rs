@@ -74,16 +74,22 @@ macro_rules! dot { ($name:ident, $t:ty) => {
 }}
 dot!(dot64, f64);
 dot!(dot32, f32);
-macro_rules! saxpy { ($name:ident, $t:ty) => {
+// One streaming pass per call (see c/kernels.c: an inner reps loop invites
+// loop interchange, which turns saxpy into register arithmetic).
+macro_rules! saxpy { ($name:ident, $pass:ident, $t:ty) => {
+    #[inline(never)]
+    fn $pass(y: &mut [$t], x: &[$t], k: $t) {
+        for i in 0..y.len() { y[i] = k * x[i] + y[i]; }
+    }
     #[inline(never)]
     fn $name(y: &mut [$t], x: &[$t], k: $t, reps: i64) -> $t {
         let n = y.len();
-        for _ in 0..reps { for i in 0..n { y[i] = k * x[i] + y[i]; } }
+        for _ in 0..reps { $pass(bb(&mut *y), x, k); }
         y[7] + y[n / 2] + y[n - 1]
     }
 }}
-saxpy!(saxpy64, f64);
-saxpy!(saxpy32, f32);
+saxpy!(saxpy64, saxpy64_pass, f64);
+saxpy!(saxpy32, saxpy32_pass, f32);
 
 enum List { Nil, Cons(i64, Rc<List>) }
 use List::*;

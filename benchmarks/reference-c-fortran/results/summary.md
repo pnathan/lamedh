@@ -28,8 +28,8 @@ lamedh: 73b959c
 | mandel | 3.43 s | 10.97 ms | 10.46 ms | 8.02 ms | 9.42 ms | 9.53 ms | 7.93 ms | 9.36 ms | 8.09 ms | 6.20 ms* | 6.12 ms* | 7.93 ms (icx) |
 | dot64 | 3.82 s | 4.38 ms | 4.29 ms | 4.32 ms | 4.38 ms | 4.32 ms | 4.45 ms | 4.39 ms | 4.39 ms | 621.0 µs | 527.0 µs | 4.32 ms (clang) |
 | dot32 | 4.23 s | 4.31 ms | 4.26 ms | 4.30 ms | 4.33 ms | 4.05 ms | 4.25 ms | 4.37 ms | 4.17 ms | 297.4 µs | 293.0 µs | 4.05 ms (clang) |
-| saxpy64 | 4.13 s | 4.10 s (interp) | 2.45 ms | 1.71 ms | 852.2 µs | 1.70 ms | 378.8 µs | 958.8 µs | 336.0 µs | 396.1 µs | 258.0 µs | 336.0 µs (ifx) |
-| saxpy32 | 4.50 s | 4.54 s (interp) | 1.22 ms | 793.4 µs | 426.6 µs | 844.8 µs | 197.3 µs | 444.8 µs | 166.0 µs | 190.0 µs | 132.0 µs | 166.0 µs (ifx) |
+| saxpy64 | 4.04 s | 4.06 s (interp,interp) | 4.13 ms | 1.71 ms | 1.57 ms | 1.61 ms | 1.59 ms | 1.59 ms | 1.32 ms | 1.59 ms | 1.21 ms | 1.32 ms (ifx) |
+| saxpy32 | 4.41 s | 4.38 s (interp,interp) | 1.14 ms | 801.6 µs | 849.6 µs | 813.3 µs | 782.0 µs | 828.6 µs | 612.0 µs | 778.5 µs | 640.0 µs | 612.0 µs (ifx) |
 | lists | 2.99 s | 3.05 s (interp,interp,interp) | — | 165.51 ms | 7.14 ms | 8.19 ms | 7.24 ms | — | — | 7.61 ms | — | 7.14 ms (gcc) |
 | msort | 4.46 s | 4.41 s (interp,interp,interp,interp,interp,interp,interp) | — | 315.91 ms | 18.67 ms | 19.00 ms | 17.87 ms | — | — | 18.18 ms | — | 17.87 ms (icx) |
 
@@ -54,8 +54,8 @@ lamedh: 73b959c
 | mandel | 433× | 1.4× | 1.3× | **1.3×** | 1.0× | * |
 | dot64 | 885× | 1.0× | 1.0× | **1.0×** | 1.0× | 0.1× |
 | dot32 | 1044× | 1.1× | 1.1× | **1.1×** | 1.1× | 0.1× |
-| saxpy64 | 12295× | 12194× | 7.3× | **7.3×** | 5.1× | 0.8× |
-| saxpy32 | 27095× | 27377× | 7.3× | **7.3×** | 4.8× | 0.8× |
+| saxpy64 | 3061× | 3079× | 3.1× | **3.1×** | 1.3× | 0.9× |
+| saxpy32 | 7210× | 7164× | 1.9× | **1.9×** | 1.3× | 1.0× |
 | lists | 419× | 427× | — | **419×** | 23.2× | 1.1× |
 | msort | 249× | 247× | — | **247×** | 17.7× | 1.0× |
 
@@ -66,9 +66,9 @@ lamedh: 73b959c
 - fib: 15.6×
 - ack: 11.4×
 - tailsum: 10.5×
-- saxpy32: 7.3×
-- saxpy64: 7.3×
 - prefix: 4.3×
+- saxpy64: 3.1×
+- saxpy32: 1.9×
 - sieve: 1.7×
 - mandel: 1.3×
 - dot32: 1.1×
@@ -78,18 +78,18 @@ lamedh: 73b959c
 
 | kernel | lamedh-default | lamedh-typed | rust | gcc | clang | icx | gfortran | ifx | icx-fast | ifx-fast |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| fib |  |  |  |  |  |  |  |  |  |  |
-| ack |  |  |  |  |  |  |  |  |  |  |
-| tailsum |  |  |  |  |  |  |  |  |  |  |
-| sieve |  |  |  |  |  |  |  |  |  |  |
-| prefix |  |  |  |  |  |  |  |  |  |  |
-| mandel |  |  |  |  |  |  |  |  |  |  |
-| dot64 |  |  |  |  |  |  |  |  |  |  |
-| dot32 |  |  |  |  |  |  |  |  |  |  |
-| saxpy64 |  |  |  |  |  |  |  |  |  |  |
-| saxpy32 |  |  |  |  |  |  |  |  |  |  |
-| lists |  | — |  |  |  |  | — | — |  | — |
-| msort |  | — |  |  |  |  | — | — |  | — |
+| fib | 557.0M | 556.1M | 69.1M | 57.0M | 71.3M | 3K | 69.4M | 88.1M | 3K | 88.1M |
+| ack | 142.2M | 141.5M | 23.7M | 23.7M | 23.7M | 45.9M | 16.6M | 41.8M | 45.9M | 41.8M |
+| tailsum | 199.5M | 200.1M | 0K | 15.0M | 1K | 1K | 15.0M | 140.0M | 1K | 140.0M |
+| sieve | 155.7M | 155.4M | 80.6M | 60.7M | 81.0M | 78.2M | 68.6M | 86.9M | 78.2M | 86.9M |
+| prefix | 164.4M | 165.1M | 78.1M | 51.0M | 36.4M | 28.1M | 51.0M | 28.1M | 28.1M | 28.1M |
+| mandel | 76.7M | 76.9M | 30.7M | 39.0M | 30.7M | 32.5M | 38.4M | 32.1M | 32.4M | 32.0M |
+| dot64 | 65.6M | 65.9M | 22.1M | 19.7M | 22.1M | 9.0M | 21.3M | 9.0M | 2.3M | 2.4M |
+| dot32 | 65.6M | 65.6M | 22.1M | 16.4M | 22.1M | 9.0M | 17.2M | 9.0M | 1.2M | 1.2M |
+| saxpy64 |  | 33.2M | 6.2M | 11.5M | 7.8M | 11.5M | 11.5M | 9.8M | 9.8M | 9.8M |
+| saxpy32 |  | 16.5M | 3.1M | 5.7M | 3.9M | 4.5M | 5.7M | 3.7M | 3.7M | 3.7M |
+| lists |  | — | 1.47G | 48.0M | 39.9M | 36.8M | — | — | 36.8M | — |
+| msort |  | — | 1.17G | 60.2M | 61.6M | 54.6M | — | — | 54.6M | — |
 
 ## Round-to-round spread ((max-min)/median), cells above 15%
 
@@ -105,15 +105,10 @@ lamedh: 73b959c
 - fib/ifx: 22%
 - lists/gcc: 30%
 - msort/rust: 16%
-- saxpy32/icx-fast: 20%
-- saxpy32/ifx: 23%
-- saxpy32/ifx-fast: 36%
-- saxpy32/lamedh-typed: 17%
-- saxpy32/rust: 26%
-- saxpy64/gcc: 19%
-- saxpy64/gfortran: 53%
-- saxpy64/icx: 16%
-- saxpy64/icx-fast: 36%
+- saxpy32/gcc: 15%
+- saxpy32/gfortran: 16%
+- saxpy32/icx-fast: 41%
+- saxpy64/rust: 38%
 - sieve/rust: 21%
 - tailsum/clang: 92%
 - tailsum/icx-fast: 59%

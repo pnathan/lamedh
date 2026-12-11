@@ -601,7 +601,8 @@
    "first_wall_s": 0.2947499752044678,
    "ok": true,
    "median_ns": 189175000,
-   "spread": 0.07107175895335008
+   "spread": 0.07107175895335008,
+   "ir": 140003617
   },
   "tailsum/icx-fast": {
    "kernel": "tailsum",
@@ -619,7 +620,8 @@
    "first_wall_s": 0.002689361572265625,
    "ok": true,
    "median_ns": 86,
-   "spread": 0.5930232558139535
+   "spread": 0.5930232558139535,
+   "ir": 1132
   },
   "tailsum/ifx-fast": {
    "kernel": "tailsum",
@@ -637,7 +639,8 @@
    "first_wall_s": 0.3112349510192871,
    "ok": true,
    "median_ns": 187526000,
-   "spread": 0.023378091571302113
+   "spread": 0.023378091571302113,
+   "ir": 140003564
   },
   "sieve/lamedh-interp": {
    "kernel": "sieve",
@@ -679,7 +682,8 @@
    "first_wall_s": 0.27074480056762695,
    "ok": true,
    "median_ns": 33725247,
-   "spread": 0.0841680121720087
+   "spread": 0.0841680121720087,
+   "ir": 155662446
   },
   "sieve/lamedh-typed": {
    "kernel": "sieve",
@@ -700,7 +704,8 @@
    "first_wall_s": 0.2811915874481201,
    "ok": true,
    "median_ns": 33941760,
-   "spread": 0.05110209370403892
+   "spread": 0.05110209370403892,
+   "ir": 155419332
   },
   "sieve/rust": {
    "kernel": "sieve",
@@ -718,7 +723,8 @@
    "first_wall_s": 0.03028583526611328,
    "ok": true,
    "median_ns": 20694442,
-   "spread": 0.2067692378465677
+   "spread": 0.2067692378465677,
+   "ir": 80624441
   },
   "sieve/gcc": {
    "kernel": "sieve",
@@ -736,7 +742,8 @@
    "first_wall_s": 0.02722930908203125,
    "ok": true,
    "median_ns": 19827798,
-   "spread": 0.08965781273341598
+   "spread": 0.08965781273341598,
+   "ir": 60711901
   },
   "sieve/clang": {
    "kernel": "sieve",
@@ -754,7 +761,8 @@
    "first_wall_s": 0.030249595642089844,
    "ok": true,
    "median_ns": 20461787,
-   "spread": 0.06677202729165346
+   "spread": 0.06677202729165346,
+   "ir": 81012321
   },
   "sieve/icx": {
    "kernel": "sieve",
@@ -772,7 +780,8 @@
    "first_wall_s": 0.028861522674560547,
    "ok": true,
    "median_ns": 19485072,
-   "spread": 0.041028896377698784
+   "spread": 0.041028896377698784,
+   "ir": 78248068
   },
   "sieve/gfortran": {
    "kernel": "sieve",
@@ -790,7 +799,8 @@
    "first_wall_s": 0.030429840087890625,
    "ok": true,
    "median_ns": 20156481,
-   "spread": 0.04148789662243127
+   "spread": 0.04148789662243127,
+   "ir": 68648797
   },
   "sieve/ifx": {
    "kernel": "sieve",
@@ -808,7 +818,8 @@
    "first_wall_s": 0.03020930290222168,
    "ok": true,
    "median_ns": 20065000,
-   "spread": 0.04774482930475953
+   "spread": 0.04774482930475953,
+   "ir": 86928496
   },
   "sieve/icx-fast": {
    "kernel": "sieve",
@@ -826,7 +837,8 @@
    "first_wall_s": 0.028759241104125977,
    "ok": true,
    "median_ns": 19522787,
-   "spread": 0.04843073891038201
+   "spread": 0.04843073891038201,
+   "ir": 78248054
   },
   "sieve/ifx-fast": {
    "kernel": "sieve",
@@ -844,7 +856,8 @@
    "first_wall_s": 0.029566526412963867,
    "ok": true,
    "median_ns": 20013000,
-   "spread": 0.08334582521361115
+   "spread": 0.08334582521361115,
+   "ir": 86928465
   },
   "prefix/lamedh-interp": {
    "kernel": "prefix",
@@ -884,7 +897,8 @@
    "first_wall_s": 0.2478809356689453,
    "ok": true,
    "median_ns": 13130069,
-   "spread": 0.08638446606792394
+   "spread": 0.08638446606792394,
+   "ir": 164361981
   },
   "prefix/lamedh-typed": {
    "kernel": "prefix",
@@ -904,7 +918,8 @@
    "first_wall_s": 0.2559785842895508,
    "ok": true,
    "median_ns": 13035399,
-   "spread": 0.03716863595813216
+   "spread": 0.03716863595813216,
+   "ir": 165063818
   },
   "prefix/rust": {
    "kernel": "prefix",
@@ -922,7 +937,8 @@
    "first_wall_s": 0.015401363372802734,
    "ok": true,
    "median_ns": 10564784,
-   "spread": 0.0680933940533001
+   "spread": 0.0680933940533001,
+   "ir": 78066247
   },
   "prefix/gcc": {
    "kernel": "prefix",
@@ -940,7 +956,8 @@
    "first_wall_s": 0.009719610214233398,
    "ok": true,
    "median_ns": 3286129,
-   "spread": 0.07369217702652574
+   "spread": 0.07369217702652574,
+   "ir": 51001297
   },
   "prefix/clang": {
    "kernel": "prefix",
@@ -958,7 +975,8 @@
    "first_wall_s": 0.007567644119262695,
    "ok": true,
    "median_ns": 3063701,
-   "spread": 0.1164398875738853
+   "spread": 0.1164398875738853,
+   "ir": 36377090
   },
   "prefix/icx": {
    "kernel": "prefix",
@@ -976,7 +994,8 @@
    "first_wall_s": 0.008153676986694336,
    "ok": true,
    "median_ns": 3018228,
-   "spread": 0.11884556103780099
+   "spread": 0.11884556103780099,
+   "ir": 28127074
   },
   "prefix/gfortran": {
    "kernel": "prefix",
@@ -994,7 +1013,8 @@
    "first_wall_s": 0.00817561149597168,
    "ok": true,
    "median_ns": 3268839,
-   "spread": 0.11453271329667812
+   "spread": 0.11453271329667812,
+   "ir": 51005448
   },
   "prefix/ifx": {
    "kernel": "prefix",
@@ -1012,7 +1032,8 @@
    "first_wall_s": 0.010822057723999023,
    "ok": true,
    "median_ns": 3026000,
-   "spread": 0.09715796430931924
+   "spread": 0.09715796430931924,
+   "ir": 28129480
   },
   "prefix/icx-fast": {
    "kernel": "prefix",
@@ -1030,7 +1051,8 @@
    "first_wall_s": 0.00736546516418457,
    "ok": true,
    "median_ns": 3066311,
-   "spread": 0.11152391261029948
+   "spread": 0.11152391261029948,
+   "ir": 28127088
   },
   "prefix/ifx-fast": {
    "kernel": "prefix",
@@ -1048,7 +1070,8 @@
    "first_wall_s": 0.008440017700195312,
    "ok": true,
    "median_ns": 3027000,
-   "spread": 0.11298315163528246
+   "spread": 0.11298315163528246,
+   "ir": 28129470
   },
   "mandel/lamedh-interp": {
    "kernel": "mandel",
@@ -1090,7 +1113,8 @@
    "first_wall_s": 0.2796802520751953,
    "ok": true,
    "median_ns": 10972008,
-   "spread": 0.06686633841316922
+   "spread": 0.06686633841316922,
+   "ir": 76740844
   },
   "mandel/lamedh-typed": {
    "kernel": "mandel",
@@ -1111,7 +1135,8 @@
    "first_wall_s": 0.24520421028137207,
    "ok": true,
    "median_ns": 10462582,
-   "spread": 0.051827072896537395
+   "spread": 0.051827072896537395,
+   "ir": 76939673
   },
   "mandel/rust": {
    "kernel": "mandel",
@@ -1129,7 +1154,8 @@
    "first_wall_s": 0.013019084930419922,
    "ok": true,
    "median_ns": 8021898,
-   "spread": 0.13966220961672662
+   "spread": 0.13966220961672662,
+   "ir": 30661940
   },
   "mandel/gcc": {
    "kernel": "mandel",
@@ -1147,7 +1173,8 @@
    "first_wall_s": 0.012627601623535156,
    "ok": true,
    "median_ns": 9415586,
-   "spread": 0.042362525285202644
+   "spread": 0.042362525285202644,
+   "ir": 38955692
   },
   "mandel/clang": {
    "kernel": "mandel",
@@ -1165,7 +1192,8 @@
    "first_wall_s": 0.012230396270751953,
    "ok": true,
    "median_ns": 9527243,
-   "spread": 0.0888083782475161
+   "spread": 0.0888083782475161,
+   "ir": 30663056
   },
   "mandel/icx": {
    "kernel": "mandel",
@@ -1183,7 +1211,8 @@
    "first_wall_s": 0.012241601943969727,
    "ok": true,
    "median_ns": 7925904,
-   "spread": 0.0639186394384792
+   "spread": 0.0639186394384792,
+   "ir": 32518081
   },
   "mandel/gfortran": {
    "kernel": "mandel",
@@ -1201,7 +1230,8 @@
    "first_wall_s": 0.012696266174316406,
    "ok": true,
    "median_ns": 9364744,
-   "spread": 0.08174201024608894
+   "spread": 0.08174201024608894,
+   "ir": 38441716
   },
   "mandel/ifx": {
    "kernel": "mandel",
@@ -1219,7 +1249,8 @@
    "first_wall_s": 0.012027263641357422,
    "ok": true,
    "median_ns": 8091000,
-   "spread": 0.044617476208132494
+   "spread": 0.044617476208132494,
+   "ir": 32141094
   },
   "mandel/icx-fast": {
    "kernel": "mandel",
@@ -1237,7 +1268,8 @@
    "first_wall_s": 0.008135795593261719,
    "ok": false,
    "median_ns": 6198086,
-   "spread": 0.06934059966254098
+   "spread": 0.06934059966254098,
+   "ir": 32417325
   },
   "mandel/ifx-fast": {
    "kernel": "mandel",
@@ -1255,7 +1287,8 @@
    "first_wall_s": 0.009832143783569336,
    "ok": false,
    "median_ns": 6119000,
-   "spread": 0.10720705997712045
+   "spread": 0.10720705997712045,
+   "ir": 31998885
   },
   "dot64/lamedh-interp": {
    "kernel": "dot64",
@@ -1295,7 +1328,8 @@
    "first_wall_s": 0.3376345634460449,
    "ok": true,
    "median_ns": 4379813,
-   "spread": 0.09777883210995537
+   "spread": 0.09777883210995537,
+   "ir": 65551433
   },
   "dot64/lamedh-typed": {
    "kernel": "dot64",
@@ -1315,7 +1349,8 @@
    "first_wall_s": 0.3016021251678467,
    "ok": true,
    "median_ns": 4288347,
-   "spread": 0.07934036121610495
+   "spread": 0.07934036121610495,
+   "ir": 65882088
   },
   "dot64/rust": {
    "kernel": "dot64",
@@ -1333,7 +1368,8 @@
    "first_wall_s": 0.00958561897277832,
    "ok": true,
    "median_ns": 4320022,
-   "spread": 0.08608567271185193
+   "spread": 0.08608567271185193,
+   "ir": 22120264
   },
   "dot64/gcc": {
    "kernel": "dot64",
@@ -1351,7 +1387,8 @@
    "first_wall_s": 0.00722503662109375,
    "ok": true,
    "median_ns": 4378936,
-   "spread": 0.07264824149062694
+   "spread": 0.07264824149062694,
+   "ir": 19664466
   },
   "dot64/clang": {
    "kernel": "dot64",
@@ -1369,7 +1406,8 @@
    "first_wall_s": 0.0075299739837646484,
    "ok": true,
    "median_ns": 4317830,
-   "spread": 0.1638309058022201
+   "spread": 0.1638309058022201,
+   "ir": 22122378
   },
   "dot64/icx": {
    "kernel": "dot64",
@@ -1387,7 +1425,8 @@
    "first_wall_s": 0.009177207946777344,
    "ok": true,
    "median_ns": 4445463,
-   "spread": 0.11036510707658573
+   "spread": 0.11036510707658573,
+   "ir": 9014457
   },
   "dot64/gfortran": {
    "kernel": "dot64",
@@ -1405,7 +1444,8 @@
    "first_wall_s": 0.010836124420166016,
    "ok": true,
    "median_ns": 4386441,
-   "spread": 0.12075074074859322
+   "spread": 0.12075074074859322,
+   "ir": 21308896
   },
   "dot64/ifx": {
    "kernel": "dot64",
@@ -1423,7 +1463,8 @@
    "first_wall_s": 0.009175300598144531,
    "ok": true,
    "median_ns": 4387000,
-   "spread": 0.039434693412354685
+   "spread": 0.039434693412354685,
+   "ir": 9018990
   },
   "dot64/icx-fast": {
    "kernel": "dot64",
@@ -1441,7 +1482,8 @@
    "first_wall_s": 0.005545854568481445,
    "ok": true,
    "median_ns": 620958,
-   "spread": 0.15903491057366198
+   "spread": 0.15903491057366198,
+   "ir": 2346319
   },
   "dot64/ifx-fast": {
    "kernel": "dot64",
@@ -1459,7 +1501,8 @@
    "first_wall_s": 0.0052716732025146484,
    "ok": true,
    "median_ns": 527000,
-   "spread": 0.11195445920303605
+   "spread": 0.11195445920303605,
+   "ir": 2350807
   },
   "dot32/lamedh-interp": {
    "kernel": "dot32",
@@ -1499,7 +1542,8 @@
    "first_wall_s": 0.29909181594848633,
    "ok": true,
    "median_ns": 4307968,
-   "spread": 0.06979044412586166
+   "spread": 0.06979044412586166,
+   "ir": 65572049
   },
   "dot32/lamedh-typed": {
    "kernel": "dot32",
@@ -1519,7 +1563,8 @@
    "first_wall_s": 0.30039167404174805,
    "ok": true,
    "median_ns": 4263011,
-   "spread": 0.13777562384896497
+   "spread": 0.13777562384896497,
+   "ir": 65611021
   },
   "dot32/rust": {
    "kernel": "dot32",
@@ -1537,7 +1582,8 @@
    "first_wall_s": 0.007740974426269531,
    "ok": true,
    "median_ns": 4300077,
-   "spread": 0.10408232224678768
+   "spread": 0.10408232224678768,
+   "ir": 22120268
   },
   "dot32/gcc": {
    "kernel": "dot32",
@@ -1555,7 +1601,8 @@
    "first_wall_s": 0.006985664367675781,
    "ok": true,
    "median_ns": 4325493,
-   "spread": 0.09529734529682513
+   "spread": 0.09529734529682513,
+   "ir": 16387698
   },
   "dot32/clang": {
    "kernel": "dot32",
@@ -1573,7 +1620,8 @@
    "first_wall_s": 0.007178783416748047,
    "ok": true,
    "median_ns": 4051022,
-   "spread": 0.11613365713639669
+   "spread": 0.11613365713639669,
+   "ir": 22122407
   },
   "dot32/icx": {
    "kernel": "dot32",
@@ -1591,7 +1639,8 @@
    "first_wall_s": 0.007117748260498047,
    "ok": true,
    "median_ns": 4248346,
-   "spread": 0.06750156413813753
+   "spread": 0.06750156413813753,
+   "ir": 9014495
   },
   "dot32/gfortran": {
    "kernel": "dot32",
@@ -1609,7 +1658,8 @@
    "first_wall_s": 0.006985664367675781,
    "ok": true,
    "median_ns": 4374528,
-   "spread": 0.06830862666783707
+   "spread": 0.06830862666783707,
+   "ir": 17212821
   },
   "dot32/ifx": {
    "kernel": "dot32",
@@ -1627,7 +1677,8 @@
    "first_wall_s": 0.007588624954223633,
    "ok": true,
    "median_ns": 4165000,
-   "spread": 0.056422569027611044
+   "spread": 0.056422569027611044,
+   "ir": 9019032
   },
   "dot32/icx-fast": {
    "kernel": "dot32",
@@ -1645,7 +1696,8 @@
    "first_wall_s": 0.0032188892364501953,
    "ok": true,
    "median_ns": 297422,
-   "spread": 0.21699807008224006
+   "spread": 0.21699807008224006,
+   "ir": 1174935
   },
   "dot32/ifx-fast": {
    "kernel": "dot32",
@@ -1663,67 +1715,72 @@
    "first_wall_s": 0.003731250762939453,
    "ok": true,
    "median_ns": 293000,
-   "spread": 0.19112627986348124
+   "spread": 0.19112627986348124,
+   "ir": 1179422
   },
   "saxpy64/lamedh-interp": {
    "kernel": "saxpy64",
    "col": "lamedh-interp",
    "result": "602.0",
    "tiers": [
+    "()",
     "()"
    ],
    "reps": 1,
    "rounds": [
-    4222804321,
-    4099898266,
-    4206156848,
-    4113918686,
-    4131046659
+    4150492783,
+    4006442794,
+    3983538650,
+    4050966059,
+    4037336244
    ],
-   "first_wall_s": 4.424179792404175,
+   "first_wall_s": 4.422690153121948,
    "ok": true,
-   "median_ns": 4131046659,
-   "spread": 0.029751795403286922
+   "median_ns": 4037336244,
+   "spread": 0.041352546062546874
   },
   "saxpy64/lamedh-default": {
    "kernel": "saxpy64",
    "col": "lamedh-default",
    "result": "602.0",
    "tiers": [
+    "()",
     "()"
    ],
    "reps": 1,
    "rounds": [
-    4131808462,
-    3960887852,
-    4152039639,
-    4097076710,
-    4088110682
+    4061374541,
+    4156465319,
+    4016836626,
+    3937858501,
+    4080799425
    ],
-   "first_wall_s": 4.3547773361206055,
+   "first_wall_s": 4.326034069061279,
    "ok": true,
-   "median_ns": 4097076710,
-   "spread": 0.04665565243956587
+   "median_ns": 4061374541,
+   "spread": 0.053825820739540606
   },
   "saxpy64/lamedh-typed": {
    "kernel": "saxpy64",
    "col": "lamedh-typed",
    "result": "602.0",
    "tiers": [
+    "NATIVE",
     "NATIVE"
    ],
    "reps": 11,
    "rounds": [
-    2441841,
-    2454486,
-    2461124,
-    2289464,
-    2458845
+    4113826,
+    4134312,
+    4275021,
+    4213261,
+    3989106
    ],
-   "first_wall_s": 0.30353450775146484,
+   "first_wall_s": 0.29045724868774414,
    "ok": true,
-   "median_ns": 2454486,
-   "spread": 0.06993724959115677
+   "median_ns": 4134312,
+   "spread": 0.06915660937055548,
+   "ir": 33152905
   },
   "saxpy64/rust": {
    "kernel": "saxpy64",
@@ -1732,16 +1789,17 @@
    "tiers": [],
    "reps": 11,
    "rounds": [
-    1755358,
-    1539855,
-    1711777,
-    1787231,
-    1612239
+    1707240,
+    1825831,
+    2225172,
+    1687848,
+    1583006
    ],
-   "first_wall_s": 0.00501704216003418,
+   "first_wall_s": 0.006086587905883789,
    "ok": true,
-   "median_ns": 1711777,
-   "spread": 0.1445141510839321
+   "median_ns": 1707240,
+   "spread": 0.3761427801597901,
+   "ir": 6160201
   },
   "saxpy64/gcc": {
    "kernel": "saxpy64",
@@ -1750,16 +1808,17 @@
    "tiers": [],
    "reps": 11,
    "rounds": [
-    859676,
-    801081,
-    960671,
-    824885,
-    852166
+    1786029,
+    1555992,
+    1551197,
+    1565799,
+    1569590
    ],
-   "first_wall_s": 0.003988504409790039,
+   "first_wall_s": 0.004396677017211914,
    "ok": true,
-   "median_ns": 852166,
-   "spread": 0.18727571858065212
+   "median_ns": 1565799,
+   "spread": 0.14997582703782542,
+   "ir": 11473436
   },
   "saxpy64/clang": {
    "kernel": "saxpy64",
@@ -1768,16 +1827,17 @@
    "tiers": [],
    "reps": 11,
    "rounds": [
-    1700389,
-    1716714,
-    1608002,
-    1689912,
-    1817628
+    1594988,
+    1572584,
+    1732895,
+    1607512,
+    1717113
    ],
-   "first_wall_s": 0.004361867904663086,
+   "first_wall_s": 0.004640102386474609,
    "ok": true,
-   "median_ns": 1700389,
-   "spread": 0.12328120212492553
+   "median_ns": 1607512,
+   "spread": 0.09972616067562792,
+   "ir": 7786756
   },
   "saxpy64/icx": {
    "kernel": "saxpy64",
@@ -1786,16 +1846,17 @@
    "tiers": [],
    "reps": 11,
    "rounds": [
-    364408,
-    424384,
-    396355,
-    378804,
-    375151
+    1611837,
+    1765454,
+    1565775,
+    1587267,
+    1552055
    ],
-   "first_wall_s": 0.003374338150024414,
+   "first_wall_s": 0.004269123077392578,
    "ok": true,
-   "median_ns": 378804,
-   "spread": 0.15832990147939305
+   "median_ns": 1587267,
+   "spread": 0.134444299541287,
+   "ir": 11473016
   },
   "saxpy64/gfortran": {
    "kernel": "saxpy64",
@@ -1804,16 +1865,17 @@
    "tiers": [],
    "reps": 11,
    "rounds": [
-    960957,
-    954846,
-    826861,
-    958821,
-    1330566
+    1576772,
+    1715034,
+    1580822,
+    1621505,
+    1589189
    ],
-   "first_wall_s": 0.00433659553527832,
+   "first_wall_s": 0.005489826202392578,
    "ok": true,
-   "median_ns": 958821,
-   "spread": 0.5253378889281732
+   "median_ns": 1589189,
+   "spread": 0.08700160899679019,
+   "ir": 11479618
   },
   "saxpy64/ifx": {
    "kernel": "saxpy64",
@@ -1822,16 +1884,17 @@
    "tiers": [],
    "reps": 11,
    "rounds": [
-    344000,
-    336000,
-    332000,
-    316000,
-    350000
+    1284000,
+    1319000,
+    1407000,
+    1456000,
+    1319000
    ],
-   "first_wall_s": 0.0038368701934814453,
+   "first_wall_s": 0.004626750946044922,
    "ok": true,
-   "median_ns": 336000,
-   "spread": 0.10119047619047619
+   "median_ns": 1319000,
+   "spread": 0.13040181956027294,
+   "ir": 9840179
   },
   "saxpy64/icx-fast": {
    "kernel": "saxpy64",
@@ -1840,16 +1903,17 @@
    "tiers": [],
    "reps": 11,
    "rounds": [
-    396100,
-    392962,
-    490148,
-    359711,
-    502076
+    1589037,
+    1552704,
+    1745252,
+    1552844,
+    1653287
    ],
-   "first_wall_s": 0.003204822540283203,
+   "first_wall_s": 0.004861593246459961,
    "ok": true,
-   "median_ns": 396100,
-   "spread": 0.35941681393587477
+   "median_ns": 1589037,
+   "spread": 0.12117276060909847,
+   "ir": 9834704
   },
   "saxpy64/ifx-fast": {
    "kernel": "saxpy64",
@@ -1858,76 +1922,81 @@
    "tiers": [],
    "reps": 11,
    "rounds": [
-    258000,
-    258000,
-    260000,
-    255000,
-    265000
+    1190000,
+    1195000,
+    1209000,
+    1243000,
+    1272000
    ],
-   "first_wall_s": 0.0034449100494384766,
+   "first_wall_s": 0.004552602767944336,
    "ok": true,
-   "median_ns": 258000,
-   "spread": 0.03875968992248062
+   "median_ns": 1209000,
+   "spread": 0.06782464846980976,
+   "ir": 9840136
   },
   "saxpy32/lamedh-interp": {
    "kernel": "saxpy32",
    "col": "lamedh-interp",
    "result": "602.0f0",
    "tiers": [
+    "()",
     "()"
    ],
    "reps": 1,
    "rounds": [
-    4540114256,
-    4491148379,
-    4318628234,
-    4538489344,
-    4497764328
+    4309445198,
+    4380902004,
+    4674541502,
+    4534287967,
+    4412376622
    ],
-   "first_wall_s": 5.061773300170898,
+   "first_wall_s": 4.710538387298584,
    "ok": true,
-   "median_ns": 4497764328,
-   "spread": 0.04924358099893757
+   "median_ns": 4412376622,
+   "spread": 0.08274368560916558
   },
   "saxpy32/lamedh-default": {
    "kernel": "saxpy32",
    "col": "lamedh-default",
    "result": "602.0f0",
    "tiers": [
+    "()",
     "()"
    ],
    "reps": 1,
    "rounds": [
-    4719486588,
-    4544625845,
-    4628996436,
-    4506411004,
-    4494999192
+    4447236788,
+    4366806372,
+    4509168056,
+    4384172155,
+    4383449711
    ],
-   "first_wall_s": 4.905726432800293,
+   "first_wall_s": 4.777159690856934,
    "ok": true,
-   "median_ns": 4544625845,
-   "spread": 0.049396232749717155
+   "median_ns": 4384172155,
+   "spread": 0.03247173673087662
   },
   "saxpy32/lamedh-typed": {
    "kernel": "saxpy32",
    "col": "lamedh-typed",
    "result": "602.0f0",
    "tiers": [
+    "NATIVE",
     "NATIVE"
    ],
    "reps": 11,
    "rounds": [
-    1171198,
-    1211926,
-    1244751,
-    1216512,
-    1376143
+    1137744,
+    1172675,
+    1143275,
+    1127297,
+    1088936
    ],
-   "first_wall_s": 0.29509830474853516,
+   "first_wall_s": 0.2978799343109131,
    "ok": true,
-   "median_ns": 1216512,
-   "spread": 0.16846936158459597
+   "median_ns": 1137744,
+   "spread": 0.07360091549592879,
+   "ir": 16471587
   },
   "saxpy32/rust": {
    "kernel": "saxpy32",
@@ -1936,16 +2005,17 @@
    "tiers": [],
    "reps": 11,
    "rounds": [
-    782627,
-    980680,
-    777306,
-    957404,
-    793371
+    787604,
+    801640,
+    849927,
+    855838,
+    783599
    ],
-   "first_wall_s": 0.0052378177642822266,
+   "first_wall_s": 0.004949808120727539,
    "ok": true,
-   "median_ns": 793371,
-   "spread": 0.2563416106714261
+   "median_ns": 801640,
+   "spread": 0.09011401626665336,
+   "ir": 3100601
   },
   "saxpy32/gcc": {
    "kernel": "saxpy32",
@@ -1954,16 +2024,17 @@
    "tiers": [],
    "reps": 11,
    "rounds": [
-    406452,
-    425423,
-    453187,
-    452736,
-    426634
+    849644,
+    789171,
+    869430,
+    920045,
+    804378
    ],
-   "first_wall_s": 0.004323005676269531,
+   "first_wall_s": 0.004497528076171875,
    "ok": true,
-   "median_ns": 426634,
-   "spread": 0.10954354317752453
+   "median_ns": 849644,
+   "spread": 0.1540339247967384,
+   "ir": 5738959
   },
   "saxpy32/clang": {
    "kernel": "saxpy32",
@@ -1972,16 +2043,17 @@
    "tiers": [],
    "reps": 11,
    "rounds": [
-    858366,
-    851039,
-    844778,
-    838776,
-    842081
+    779376,
+    782589,
+    813252,
+    858321,
+    839233
    ],
-   "first_wall_s": 0.0033702850341796875,
+   "first_wall_s": 0.0037267208099365234,
    "ok": true,
-   "median_ns": 844778,
-   "spread": 0.023189524348408694
+   "median_ns": 813252,
+   "spread": 0.09707323191335528,
+   "ir": 3895580
   },
   "saxpy32/icx": {
    "kernel": "saxpy32",
@@ -1990,16 +2062,17 @@
    "tiers": [],
    "reps": 11,
    "rounds": [
-    205367,
-    197340,
-    189375,
-    197811,
-    185626
+    775521,
+    776357,
+    816751,
+    782012,
+    860251
    ],
-   "first_wall_s": 0.0031363964080810547,
+   "first_wall_s": 0.004330635070800781,
    "ok": true,
-   "median_ns": 197340,
-   "spread": 0.1000354717746022
+   "median_ns": 782012,
+   "spread": 0.10834872099149373,
+   "ir": 4510335
   },
   "saxpy32/gfortran": {
    "kernel": "saxpy32",
@@ -2008,16 +2081,17 @@
    "tiers": [],
    "reps": 11,
    "rounds": [
-    444756,
-    407792,
-    446696,
-    453117,
-    443527
+    796552,
+    859200,
+    783583,
+    917758,
+    828609
    ],
-   "first_wall_s": 0.004451751708984375,
+   "first_wall_s": 0.00403904914855957,
    "ok": true,
-   "median_ns": 444756,
-   "spread": 0.10190981122233314
+   "median_ns": 828609,
+   "spread": 0.1619280022302437,
+   "ir": 5745383
   },
   "saxpy32/ifx": {
    "kernel": "saxpy32",
@@ -2026,16 +2100,17 @@
    "tiers": [],
    "reps": 11,
    "rounds": [
-    181000,
-    166000,
-    189000,
-    166000,
-    150000
+    605000,
+    690000,
+    612000,
+    663000,
+    605000
    ],
-   "first_wall_s": 0.0037250518798828125,
+   "first_wall_s": 0.003816366195678711,
    "ok": true,
-   "median_ns": 166000,
-   "spread": 0.23493975903614459
+   "median_ns": 612000,
+   "spread": 0.1388888888888889,
+   "ir": 3696598
   },
   "saxpy32/icx-fast": {
    "kernel": "saxpy32",
@@ -2044,16 +2119,17 @@
    "tiers": [],
    "reps": 11,
    "rounds": [
-    180914,
-    203369,
-    195796,
-    166148,
-    189978
+    775146,
+    778532,
+    1097749,
+    811186,
+    778221
    ],
-   "first_wall_s": 0.0030832290649414062,
+   "first_wall_s": 0.0037233829498291016,
    "ok": true,
-   "median_ns": 189978,
-   "spread": 0.19592268578466981
+   "median_ns": 778532,
+   "spread": 0.41437346184871016,
+   "ir": 3691248
   },
   "saxpy32/ifx-fast": {
    "kernel": "saxpy32",
@@ -2062,16 +2138,17 @@
    "tiers": [],
    "reps": 11,
    "rounds": [
-    167000,
-    132000,
-    130000,
-    141000,
-    119000
+    618000,
+    647000,
+    673000,
+    640000,
+    602000
    ],
-   "first_wall_s": 0.004581451416015625,
+   "first_wall_s": 0.003914594650268555,
    "ok": true,
-   "median_ns": 132000,
-   "spread": 0.36363636363636365
+   "median_ns": 640000,
+   "spread": 0.1109375,
+   "ir": 3696598
   },
   "lists/lamedh-interp": {
    "kernel": "lists",
@@ -2133,7 +2210,8 @@
    "first_wall_s": 0.1932370662689209,
    "ok": true,
    "median_ns": 165508077,
-   "spread": 0.10819531182154934
+   "spread": 0.10819531182154934,
+   "ir": 1473405111
   },
   "lists/gcc": {
    "kernel": "lists",
@@ -2151,7 +2229,8 @@
    "first_wall_s": 0.031697988510131836,
    "ok": true,
    "median_ns": 7144906,
-   "spread": 0.29783232977452745
+   "spread": 0.29783232977452745,
+   "ir": 48001102
   },
   "lists/clang": {
    "kernel": "lists",
@@ -2169,7 +2248,8 @@
    "first_wall_s": 0.030947446823120117,
    "ok": true,
    "median_ns": 8193880,
-   "spread": 0.12161454646638711
+   "spread": 0.12161454646638711,
+   "ir": 39939036
   },
   "lists/icx": {
    "kernel": "lists",
@@ -2187,7 +2267,8 @@
    "first_wall_s": 0.02985692024230957,
    "ok": true,
    "median_ns": 7240966,
-   "spread": 0.04601692647086038
+   "spread": 0.04601692647086038,
+   "ir": 36751495
   },
   "lists/icx-fast": {
    "kernel": "lists",
@@ -2205,7 +2286,8 @@
    "first_wall_s": 0.02834486961364746,
    "ok": true,
    "median_ns": 7613009,
-   "spread": 0.12898369094270085
+   "spread": 0.12898369094270085,
+   "ir": 36751488
   },
   "msort/lamedh-interp": {
    "kernel": "msort",
@@ -2275,7 +2357,8 @@
    "first_wall_s": 0.1856539249420166,
    "ok": true,
    "median_ns": 315912562,
-   "spread": 0.16111189335991014
+   "spread": 0.16111189335991014,
+   "ir": 1168610631
   },
   "msort/gcc": {
    "kernel": "msort",
@@ -2293,7 +2376,8 @@
    "first_wall_s": 0.04825711250305176,
    "ok": true,
    "median_ns": 18672458,
-   "spread": 0.05275438295268893
+   "spread": 0.05275438295268893,
+   "ir": 60157696
   },
   "msort/clang": {
    "kernel": "msort",
@@ -2311,7 +2395,8 @@
    "first_wall_s": 0.0460817813873291,
    "ok": true,
    "median_ns": 18999105,
-   "spread": 0.08067669503379238
+   "spread": 0.08067669503379238,
+   "ir": 61553946
   },
   "msort/icx": {
    "kernel": "msort",
@@ -2329,7 +2414,8 @@
    "first_wall_s": 0.04611945152282715,
    "ok": true,
    "median_ns": 17873213,
-   "spread": 0.08251443095318116
+   "spread": 0.08251443095318116,
+   "ir": 54584732
   },
   "msort/icx-fast": {
    "kernel": "msort",
@@ -2347,7 +2433,8 @@
    "first_wall_s": 0.049042463302612305,
    "ok": true,
    "median_ns": 18177172,
-   "spread": 0.042823713171663884
+   "spread": 0.042823713171663884,
+   "ir": 54584718
   }
  },
  "host": "Architecture:                            x86_64\nCPU op-mode(s):                          32-bit, 64-bit\nAddress sizes:                           52 bits physical, 57 bits virtual\nByte Order:                              Little Endian\nCPU(s):                                  4\nOn-line CPU(s) list:                     0-3\nVendor ID:                               GenuineIntel\nModel name:                              Intel(R) Xeon(R) Processor @ 2.10GHz\nCPU family:                              6\nModel:                                   207\nThread(s) per core:                      1\nCore(s) per socket:                      4\nSocket(s):                               1\nStepping:                                2\nBogoMIPS:                                4200.00\nFlags:                                   fpu vme de pse tsc msr pae mce cx8 apic sep mtrr pge mca cmov pat pse36 clflush mmx fxsr sse sse2 ss ht syscall nx pdpe1gb rdtscp lm constant_tsc rep_good nopl xtopology nonstop_tsc cpuid tsc_known_freq pni pclmulqdq ssse3 fma cx16 pcid sse4_1 sse4_2 x2apic movbe popcnt tsc_deadline_timer aes xsave avx f16c rdrand hypervisor lahf_lm abm 3dnowprefetch cpuid_fault ssbd ibrs ibpb stibp ibrs_enhanced fsgsbase tsc_adjust bmi1 hle avx2 smep bmi2 erms invpcid rtm avx512f avx512dq rdseed adx smap avx512ifma clflushopt clwb avx512cd sha_ni avx512bw avx512vl xsaveopt xsavec xgetbv1 xsaves avx_vnni avx512_bf16 wbnoinvd arat avx512vbmi umip avx512_vbmi2 gfni vaes vpclmulqdq avx512_vnni avx512_bitalg avx512_vpopcntdq rdpid cldemote movdiri movdir64b fsrm md_clear serialize tsxldtrk amx_bf16 avx512_fp16 amx_tile amx_int8 arch_capabilities\nHypervisor vendor:                       KVM\nVirtualization type:                     full\nL1d cache:                               192 KiB (4 instances)\nL1i cache:                               128 KiB (4 instances)\nL2 cache:                                8 MiB (4 instances)\nL3 cache:                                260 MiB (1 instance)\nNUMA node(s):                            1\nNUMA node0 CPU(s):                       0-3\nVulnerability Gather data sampling:      Not affected\nVulnerability Ghostwrite:                Not affected\nVulnerability Indirect target selection: Not affected\nVulnerability Itlb multihit:             Not affected\nVulnerability L1tf:                      Not affected\nVulnerability Mds:                       Not affected\nVulnerability Meltdown:                  Not affected\nVulnerability Mmio stale data:           Not affected\nVulnerability Old microcode:             Not affected\nVulnerability Reg file data sampling:    Not affected\nVulnerability Retbleed:                  Not affected\nVulnerability Spec rstack overflow:      Not affected\nVulnerability Spec store bypass:         Mitigation; Speculative Store Bypass disabled via prctl\nVulnerability Spectre v1:                Mitigation; usercopy/swapgs barriers and __user pointer sanitization\nVulnerability Spectre v2:                Mitigation; Enhanced / Automatic IBRS; IBPB conditional; PBRSB-eIBRS SW sequence; BHI Vulnerable\nVulnerability Srbds:                     Not affected\nVulnerability Tsa:                       Not affected\nVulnerability Tsx async abort:           Not affected\nVulnerability Vmscape:                   Not affected\n",

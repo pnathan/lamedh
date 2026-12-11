@@ -94,10 +94,16 @@ NOINLINE static i64 mandel_run(i64 n) {
   }
 DOT(double, dot64)
 DOT(float, dot32)
+/* saxpy is one streaming pass per (noinline) call, the reps loop outside it:
+ * with the reps loop inside, icx/ifx interchange the loops (legal even under
+ * strict IEEE, the per-element operation sequence is unchanged) and keep
+ * y[i] in a register for all 100 passes, which is no longer a saxpy. */
 #define SAXPY(T, NAME)                                                         \
+  NOINLINE static void NAME##_pass(T *restrict y, const T *restrict x, T k, i64 n) { \
+    for (i64 i = 0; i < n; i++) y[i] = k * x[i] + y[i];                        \
+  }                                                                            \
   NOINLINE static T NAME(T *restrict y, const T *restrict x, T k, i64 n, i64 reps) { \
-    for (i64 r = 0; r < reps; r++)                                             \
-      for (i64 i = 0; i < n; i++) y[i] = k * x[i] + y[i];                      \
+    for (i64 r = 0; r < reps; r++) NAME##_pass(y, x, k, n);                    \
     return y[7] + y[n / 2] + y[n - 1];                                         \
   }
 SAXPY(double, saxpy64)

@@ -82,7 +82,7 @@ def num(s):
         return s
 
 def cachegrind_ir(c):
-    p = subprocess.run(["valgrind", "--tool=cachegrind", "--cache-sim=no",
+    p = subprocess.run(["valgrind", "--tool=cachegrind", "--cache-sim=no", "--main-stacksize=1073741824",
                         "--cachegrind-out-file=/dev/null", *c],
                        capture_output=True, text=True, preexec_fn=unlimited_stack, timeout=3600)
     m = re.search(r"I\s+refs:\s+([\d,]+)", p.stderr)
@@ -99,6 +99,9 @@ def main():
         kernels = args[args.index("--only") + 1].split(",")
     cols = LISP_COLS + PRECISE + FAST
     cells = [(k, c) for k in kernels for c in cols if cmd(c, k, 1)]
+    path = os.path.join(HERE, "results", "raw.json")
+    old = json.load(open(path)) if "--only" in args and os.path.exists(path) else None
+    partial = path + ".partial" if old else path
     raw = {"cells": {}, "host": subprocess.run(["lscpu"], capture_output=True, text=True).stdout,
            "compilers": open(os.path.join(B, "compilers.txt")).read(), "rounds": rounds}
 
@@ -127,7 +130,7 @@ def main():
             r = run(cmd(c, k, cell["reps"]))
             cell["rounds"].append(r["median_ns"])
         print("round %d/%d done" % (rd + 1, rounds), flush=True)
-        json.dump(raw, open(os.path.join(HERE, "results", "raw.json"), "w"), indent=1)
+        json.dump(raw, open(partial, "w"), indent=1)
     for cell in raw["cells"].values():
         cell["median_ns"] = statistics.median(cell["rounds"])
         cell["spread"] = (max(cell["rounds"]) - min(cell["rounds"])) / cell["median_ns"] if cell["median_ns"] else 0
@@ -142,7 +145,11 @@ def main():
             base = cachegrind_ir(cmd(c, k, 2, ("setup-only",), cg=True))
             cell["ir"] = (full - base) // 2
             print("ir %-8s %-15s %d" % (k, c, cell["ir"]), flush=True)
-            json.dump(raw, open(os.path.join(HERE, "results", "raw.json"), "w"), indent=1)
+            json.dump(raw, open(partial, "w"), indent=1)
+    if old:
+        old["cells"].update(raw["cells"])
+        raw = old
+        kernels = sorted({c["kernel"] for c in raw["cells"].values()}, key=KERNELS.index)
     json.dump(raw, open(os.path.join(HERE, "results", "raw.json"), "w"), indent=1)
     summarize(raw, kernels)
 
@@ -250,8 +257,12 @@ def cachegrind_only():
         k, c = cell["kernel"], cell["col"]
         if (cell.get("ir", -1) > 1000) or c == "lamedh-interp" or cell["median_ns"] > CG_LIMIT * 1e9:
             continue
-        full = cachegrind_ir(cmd(c, k, 2, cg=True))
-        base = cachegrind_ir(cmd(c, k, 2, ("setup-only",), cg=True))
+        try:
+            full = cachegrind_ir(cmd(c, k, 2, cg=True))
+            base = cachegrind_ir(cmd(c, k, 2, ("setup-only",), cg=True))
+        except RuntimeError as e:
+            print("ir %-8s %-15s FAILED %s" % (k, c, str(e)[-200:]), flush=True)
+            continue
         cell["ir"] = (full - base) // 2
         print("ir %-8s %-15s %d" % (k, c, cell["ir"]), flush=True)
         json.dump(raw, open(path, "w"), indent=1)

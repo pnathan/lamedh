@@ -136,30 +136,54 @@ contains
     end do
   end function dot32
 
+  ! One streaming pass per call (see c/kernels.c on loop interchange).
+  subroutine saxpy64_pass(y, x, k, n)
+    !dir$ attributes noinline :: saxpy64_pass
+    !GCC$ ATTRIBUTES noinline :: saxpy64_pass
+    integer(int64), value :: n
+    real(real64), value :: k
+    real(real64), intent(inout) :: y(0:n - 1)
+    real(real64), intent(in) :: x(0:n - 1)
+    integer(int64) :: i
+    do i = 0, n - 1
+      y(i) = k * x(i) + y(i)
+    end do
+  end subroutine saxpy64_pass
+
   real(real64) function saxpy64(y, x, k, n, reps) result(c)
     integer(int64), value :: n, reps
     real(real64), value :: k
     real(real64), intent(inout) :: y(0:n - 1)
     real(real64), intent(in) :: x(0:n - 1)
-    integer(int64) :: r, i
+    integer(int64) :: r
     do r = 1, reps
-      do i = 0, n - 1
-        y(i) = k * x(i) + y(i)
-      end do
+      call saxpy64_pass(y, x, k, n)
     end do
     c = y(7) + y(n / 2) + y(n - 1)
   end function saxpy64
+
+  ! One streaming pass per call (see c/kernels.c on loop interchange).
+  subroutine saxpy32_pass(y, x, k, n)
+    !dir$ attributes noinline :: saxpy32_pass
+    !GCC$ ATTRIBUTES noinline :: saxpy32_pass
+    integer(int64), value :: n
+    real(real32), value :: k
+    real(real32), intent(inout) :: y(0:n - 1)
+    real(real32), intent(in) :: x(0:n - 1)
+    integer(int64) :: i
+    do i = 0, n - 1
+      y(i) = k * x(i) + y(i)
+    end do
+  end subroutine saxpy32_pass
 
   real(real32) function saxpy32(y, x, k, n, reps) result(c)
     integer(int64), value :: n, reps
     real(real32), value :: k
     real(real32), intent(inout) :: y(0:n - 1)
     real(real32), intent(in) :: x(0:n - 1)
-    integer(int64) :: r, i
+    integer(int64) :: r
     do r = 1, reps
-      do i = 0, n - 1
-        y(i) = k * x(i) + y(i)
-      end do
+      call saxpy32_pass(y, x, k, n)
     end do
     c = y(7) + y(n / 2) + y(n - 1)
   end function saxpy32
