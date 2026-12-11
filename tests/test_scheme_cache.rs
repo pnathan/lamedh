@@ -137,3 +137,33 @@ fn mutual_recursion_and_rebinding_by_def() {
         &["top1", "top2", "top3"],
     );
 }
+
+extern "C" fn clamp_host(x: i64) -> i64 {
+    x.clamp(0, 100)
+}
+
+#[test]
+fn a_typed_definition_shadowing_a_host_reaches_callers() {
+    let history = [
+        // `car`/`list` keep `helper` off the native tier, so callers reach
+        // it through a derived (cacheable) scheme.
+        "(defun helper (x) (car (list (clamp-h x))))",
+        "(defun top1 (y) (helper y))",
+        "(defun-typed (clamp-h float64) ((x float64)) x)",
+        "(defun top2 (y) (helper y))",
+    ];
+    let names = ["helper", "top1", "top2"];
+    let run_hosted = || {
+        let env = env_with_stdlib();
+        env.register_typed_host_fn("clamp-h", clamp_host as extern "C" fn(i64) -> i64);
+        for form in history {
+            eval_line(form, &env);
+        }
+        observe(&env, &names)
+    };
+    let cached = verified(run_hosted);
+    lamedh::jit::set_scheme_cache_off(true);
+    let uncached = run_hosted();
+    lamedh::jit::set_scheme_cache_off(false);
+    assert_eq!(cached, uncached);
+}

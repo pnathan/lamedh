@@ -608,10 +608,13 @@ pub struct Jit {
     /// integer compare instead of a name hash: ids are NOT stable across
     /// redefinition (a redefine allocates a new id and repoints the name).
     pub(super) defs_generation: Cell<u64>,
-    /// Bumped by every mutation of the registries the checker reads (typed
-    /// functions and their signatures, hosts, records, generics, variants,
-    /// declared schemes, protocols) — not by a checker's own transient
-    /// placeholder, which it always rolls back. Keys `scheme_cache` (#702).
+    /// Bumped (and `scheme_cache` cleared) by registry changes any checker
+    /// derivation may read: host intrinsics, records, generics, variants,
+    /// typed structs. Changes keyed by one name — a typed function's
+    /// signature, a declared scheme, protocol instances or dispatch — instead
+    /// drop only the cache entries that read that name
+    /// (`forget_dependents`). A checker's own transient placeholder, always
+    /// rolled back, does neither. Part of every cache entry's key (#702).
     pub(super) world_gen: Cell<u64>,
     /// Resolver-derived callee schemes kept across checker runs (#702); see
     /// [`super::elaboration::DeriveTrack`] for when an entry is valid.
@@ -2207,6 +2210,7 @@ impl Jit {
     /// it are no longer trusted.
     fn touch(&self) {
         self.world_gen.set(self.world_gen.get() + 1);
+        self.scheme_cache.borrow_mut().clear();
     }
 
     /// What the checker reads for the callee `name` is changing — its typed

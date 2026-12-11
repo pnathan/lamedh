@@ -63,34 +63,55 @@ pub(super) struct CachedScheme {
 }
 
 /// The cross-run store of [`CachedScheme`]s, indexed by dependency so a
-/// change to one name drops only the entries that read it.
+/// change to one name drops only the entries that read it. The index is
+/// exact (each entry is listed once under each of its deps), and an entry
+/// found invalid is removed, so the store holds at most one entry per
+/// derived name.
 #[derive(Debug, Default)]
 pub(super) struct SchemeCache {
     entries: HashMap<String, CachedScheme>,
-    /// Dep name -> keys of entries that recorded it. May list keys whose
-    /// entry has since been replaced; [`Self::forget`] then drops a valid
-    /// entry, which only costs a re-derivation.
-    by_dep: HashMap<String, Vec<String>>,
+    by_dep: HashMap<String, std::collections::BTreeSet<String>>,
 }
 
 impl SchemeCache {
     fn insert(&mut self, name: &str, entry: CachedScheme) {
+        self.remove(name);
         for (d, _) in entry.deps.iter() {
             self.by_dep
                 .entry(d.clone())
                 .or_default()
-                .push(name.to_string());
+                .insert(name.to_string());
         }
         self.entries.insert(name.to_string(), entry);
     }
 
-    /// Drop every entry that read `name`.
-    pub(super) fn forget(&mut self, name: &str) {
-        if let Some(keys) = self.by_dep.remove(name) {
-            for k in keys {
-                self.entries.remove(&k);
+    /// Drop the entry for `name`, if any, and its index registrations.
+    fn remove(&mut self, name: &str) {
+        if let Some(old) = self.entries.remove(name) {
+            for (d, _) in old.deps.iter() {
+                if let Some(keys) = self.by_dep.get_mut(d) {
+                    keys.remove(name);
+                    if keys.is_empty() {
+                        self.by_dep.remove(d);
+                    }
+                }
             }
         }
+    }
+
+    /// Drop every entry that read `name`.
+    pub(super) fn forget(&mut self, name: &str) {
+        if let Some(keys) = self.by_dep.get(name).cloned() {
+            for k in keys {
+                self.remove(&k);
+            }
+        }
+    }
+
+    /// Drop every entry (a registry change every derivation may read).
+    pub(super) fn clear(&mut self) {
+        self.entries.clear();
+        self.by_dep.clear();
     }
 }
 
@@ -1724,10 +1745,31 @@ impl Cx<'_> {
         });
         if let Some(e) = hit {
             if verify_scheme_cache() {
+                // A from-scratch derivation: no cache, no memo, and no
+                // in-flight assumptions (validation above ensured none of
+                // the entry's names is in flight).
+                let scratch = Cx {
+                    funcs: self.funcs,
+                    by_name: self.by_name,
+                    hosts: self.hosts,
+                    structs: self.structs,
+                    generics: self.generics,
+                    variants: self.variants,
+                    declared: self.declared,
+                    protocols: self.protocols,
+                    protocol_dispatch: self.protocol_dispatch,
+                    infer: RefCell::new(Infer::new()),
+                    checking: true,
+                    resolver: Some(resolver),
+                    derived: RefCell::new(HashMap::default()),
+                    assumptions: RefCell::new(HashMap::default()),
+                    avoid_gen: RefCell::new(Vec::new()),
+                    track: None,
+                };
                 let fresh = resolver(name)
                     .as_deref()
                     .and_then(lambda_parts)
-                    .and_then(|(params, body)| self.check_callee(name, &params, &body).ok());
+                    .and_then(|(params, body)| scratch.check_callee(name, &params, &body).ok());
                 assert_eq!(
                     fresh.as_ref().map(infer::scheme_name),
                     e.scheme.as_ref().map(infer::scheme_name),
@@ -1740,6 +1782,9 @@ impl Cx<'_> {
                 .insert(name.to_string(), Some(e.deps.clone()));
             return e.scheme;
         }
+        // Whatever was cached for `name` no longer holds: drop it now, so a
+        // tainted re-derivation below cannot leave it behind.
+        t.cache.borrow_mut().remove(name);
         let lam = resolver(name);
         let parts = lam.as_deref().and_then(lambda_parts);
         let mut own_deps = HashMap::default();
@@ -1866,6 +1911,8 @@ impl Cx<'_> {
             // signature. Lisp-defined typed functions of the same name win
             // (they are the later, in-image definition).
             None if self.hosts.contains_key(name) => {
+                // A typed definition of this name would take precedence.
+                self.note_decl_dep(name);
                 return self.elab_host_call(&self.hosts[name].clone(), args, scope, max);
             }
             // A typed PROTOCOL (0.3): several instance schemes, selected by
