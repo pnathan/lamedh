@@ -30,7 +30,7 @@ fn n(i: i64) -> LispVal {
 }
 
 fn s(x: &str) -> LispVal {
-    LispVal::String(x.to_string())
+    LispVal::string(x)
 }
 
 /// The pre-#509 list algorithm, kept as a reference: every list is printed by

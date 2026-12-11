@@ -181,7 +181,7 @@ fn test_interactive_overflow_handling() {
     let result = eval_str(input);
     assert!(result.is_ok());
     match &result.unwrap() {
-        LispVal::String(s) => assert_eq!(s, "Overflow detected!"),
+        LispVal::String(s) => assert_eq!(s.as_str(), "Overflow detected!"),
         _ => panic!("Expected overflow message"),
     }
 }

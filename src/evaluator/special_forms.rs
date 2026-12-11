@@ -1347,14 +1347,14 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
                                     Some(v) if !matches!(v, LispVal::Nil)
                                 );
                                 if no_compile {
-                                    return Ok(TcoStep::Done(Ok(LispVal::String(format!(
+                                    return Ok(TcoStep::Done(Ok(LispVal::string(format!(
                                         "{name}: compile disabled by declaration"
                                     )))));
                                 }
                                 let status = optimize_function(&name, env);
                                 s.borrow_mut().plist.remove("pure-checked");
                                 invalidate_call_graph(&name, env);
-                                Ok(TcoStep::Done(Ok(LispVal::String(status))))
+                                Ok(TcoStep::Done(Ok(LispVal::string(status))))
                             }
                             None => Ok(TcoStep::Done(Ok(LispVal::Nil))),
                         }
@@ -1405,7 +1405,7 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
                             },
                             None => "check-type: expected an argument".to_string(),
                         };
-                        Ok(TcoStep::Done(Ok(LispVal::String(msg))))
+                        Ok(TcoStep::Done(Ok(LispVal::string(msg))))
                     }
                     SpecialForm::DefstructTyped => {
                         // Register a typed struct and install membrane entries for
@@ -2035,7 +2035,7 @@ pub(super) fn eval_defun_star(
     // --- optional docstring ---
     let mut docstring: Option<String> = None;
     if let Some(LispVal::String(s)) = items.get(i) {
-        docstring = Some(s.clone());
+        docstring = Some(s.to_string());
         i += 1;
     }
 
@@ -2095,7 +2095,7 @@ pub(super) fn eval_defun_star(
             if let Some(doc) = docstring {
                 sym.borrow_mut()
                     .plist
-                    .insert("docstring".to_string(), LispVal::String(doc));
+                    .insert("docstring".to_string(), LispVal::string(doc));
             }
             // Invalidation hooks: clear cached purity verdict and
             // stale call-graph entry so analyses stay sound (#230).
@@ -2134,7 +2134,7 @@ pub(super) fn eval_defun_star(
             if let Some(doc) = docstring {
                 sym.borrow_mut()
                     .plist
-                    .insert("docstring".to_string(), LispVal::String(doc));
+                    .insert("docstring".to_string(), LispVal::string(doc));
             }
             sym.borrow_mut().plist.remove("pure-checked");
             // Loud type inference (#134 follow-up): always record the
@@ -2145,7 +2145,7 @@ pub(super) fn eval_defun_star(
             // hinted or not).
             sym.borrow_mut().plist.insert(
                 WHY_NOT_TYPED_KEY.to_string(),
-                LispVal::String(reason.clone()),
+                LispVal::string(reason.clone()),
             );
             invalidate_call_graph(&name, env);
             if had_hints {

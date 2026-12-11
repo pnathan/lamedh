@@ -57,7 +57,7 @@ use std::time::Duration;
 
 fn expect_string(args: &[LispVal], i: usize, who: &str) -> Result<String, LispError> {
     match args.get(i) {
-        Some(LispVal::String(s)) => Ok(s.clone()),
+        Some(LispVal::String(s)) => Ok(s.to_string()),
         Some(other) => Err(LispError::Generic(format!(
             "{}: expected a string, got {}",
             who.to_uppercase(),
@@ -221,15 +221,15 @@ fn net_error(
     let sym = |s: &str| LispVal::Symbol(env.intern_symbol(s));
     let pair = |k: &str, v: LispVal| cons(sym(k), v);
     let data = cons(
-        pair(":OPERATION", LispVal::String(operation.to_string())),
+        pair(":OPERATION", LispVal::string(operation.to_string())),
         cons(
             pair(":CATEGORY", sym(&format!(":{category}"))),
             cons(
-                pair(":HOST", LispVal::String(host.to_string())),
+                pair(":HOST", LispVal::string(host.to_string())),
                 cons(
                     pair(":PORT", LispVal::Number(port)),
                     cons(
-                        pair(":OS-ERROR", LispVal::String(detail.to_string())),
+                        pair(":OS-ERROR", LispVal::string(detail.to_string())),
                         LispVal::Nil,
                     ),
                 ),
@@ -290,7 +290,7 @@ fn addr_to_triple(env: &Shared<Environment>, addr: SocketAddr) -> LispVal {
     cons(
         sym(family_keyword(&addr)),
         cons(
-            LispVal::String(addr.ip().to_string()),
+            LispVal::string(addr.ip().to_string()),
             cons(LispVal::Number(addr.port() as i64), LispVal::Nil),
         ),
     )
@@ -626,7 +626,7 @@ pub(super) fn apply_net_op(
         }
         BuiltinFunc::NetHandleName => {
             let handle = expect_net_handle(args, 0, "net-handle-name*")?;
-            Ok(LispVal::String(handle.name.clone()))
+            Ok(LispVal::string(handle.name.clone()))
         }
 
         // ── UDP ─────────────────────────────────────────────────────────

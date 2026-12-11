@@ -45,7 +45,7 @@ fn expect_port<'a>(
 
 fn expect_string(args: &[LispVal], i: usize, who: &str) -> Result<String, LispError> {
     match args.get(i) {
-        Some(LispVal::String(s)) => Ok(s.clone()),
+        Some(LispVal::String(s)) => Ok(s.to_string()),
         Some(other) => Err(LispError::Generic(format!(
             "{}: expected a string, got {}",
             who.to_uppercase(),
@@ -110,13 +110,13 @@ fn io_error(
     let sym = |s: &str| LispVal::Symbol(env.intern_symbol(s));
     let pair = |k: &str, v: LispVal| cons(sym(k), v);
     let data = cons(
-        pair(":OPERATION", LispVal::String(operation.to_string())),
+        pair(":OPERATION", LispVal::string(operation.to_string())),
         cons(
-            pair(":KIND", LispVal::String(kind.to_string())),
+            pair(":KIND", LispVal::string(kind.to_string())),
             cons(
-                pair(":NAME", LispVal::String(name.to_string())),
+                pair(":NAME", LispVal::string(name.to_string())),
                 cons(
-                    pair(":OS-ERROR", LispVal::String(detail.to_string())),
+                    pair(":OS-ERROR", LispVal::string(detail.to_string())),
                     LispVal::Nil,
                 ),
             ),
@@ -430,7 +430,7 @@ pub(super) fn apply_port_op(
         }
         BuiltinFunc::PortName => {
             let port = expect_port(args, 0, "port-name*")?;
-            Ok(LispVal::String(port.name.clone()))
+            Ok(LispVal::string(port.name.clone()))
         }
         BuiltinFunc::PortKind => {
             let port = expect_port(args, 0, "port-kind*")?;

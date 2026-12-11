@@ -164,7 +164,7 @@ pub(super) fn apply_introspection(
             match env.jit_declare_scheme(&name, &args[1]) {
                 Ok(rendered) => {
                     let form =
-                        crate::reader::read(&rendered, env).unwrap_or(LispVal::String(rendered));
+                        crate::reader::read(&rendered, env).unwrap_or(LispVal::string(rendered));
                     Ok(form)
                 }
                 Err(e) => Err(LispError::Generic(format!("declare-type!: {e}"))),

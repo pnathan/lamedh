@@ -70,7 +70,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 fn expect_string(args: &[LispVal], i: usize, who: &str) -> Result<String, LispError> {
     match args.get(i) {
-        Some(LispVal::String(s)) => Ok(s.clone()),
+        Some(LispVal::String(s)) => Ok(s.to_string()),
         Some(other) => Err(LispError::Generic(format!(
             "{}: expected a string, got {}",
             who.to_uppercase(),
@@ -90,7 +90,7 @@ fn expect_optional_string(
 ) -> Result<Option<String>, LispError> {
     match args.get(i) {
         None | Some(LispVal::Nil) => Ok(None),
-        Some(LispVal::String(s)) => Ok(Some(s.clone())),
+        Some(LispVal::String(s)) => Ok(Some(s.to_string())),
         Some(other) => Err(LispError::Generic(format!(
             "{}: expected NIL or a string, got {}",
             who.to_uppercase(),
@@ -111,7 +111,7 @@ fn expect_string_list(args: &[LispVal], i: usize, who: &str) -> Result<Vec<Strin
     items
         .into_iter()
         .map(|v| match v {
-            LispVal::String(ref s) => Ok(s.clone()),
+            LispVal::String(ref s) => Ok((**s).clone()),
             other => Err(LispError::Generic(format!(
                 "{}: expected a list of strings, got {}",
                 who.to_uppercase(),
@@ -134,7 +134,7 @@ fn expect_string_alist(
         .into_iter()
         .map(|v| match &v {
             LispVal::Cons { car, cdr } => match (car.as_ref(), cdr.as_ref()) {
-                (LispVal::String(k), LispVal::String(v)) => Ok((k.clone(), v.clone())),
+                (LispVal::String(k), LispVal::String(v)) => Ok(((**k).clone(), (**v).clone())),
                 _ => Err(LispError::Generic(format!(
                     "{}: expected an alist of (string . string), got {}",
                     who.to_uppercase(),
@@ -283,9 +283,9 @@ fn os_error(
 ) -> LispError {
     let sym = |s: &str| LispVal::Symbol(env.intern_symbol(s));
     let mut pairs = vec![
-        (":OPERATION", LispVal::String(operation.to_string())),
+        (":OPERATION", LispVal::string(operation.to_string())),
         (":CATEGORY", sym(&format!(":{category}"))),
-        (":OS-ERROR", LispVal::String(detail.to_string())),
+        (":OS-ERROR", LispVal::string(detail.to_string())),
     ];
     pairs.extend_from_slice(extra);
     let data = alist(env, &pairs);
@@ -323,7 +323,7 @@ fn check_env_name(env: &Shared<Environment>, operation: &str, name: &str) -> Res
         operation,
         "INVALID-ARGUMENT",
         why,
-        &[(":NAME", LispVal::String(name.to_string()))],
+        &[(":NAME", LispVal::string(name.to_string()))],
     ))
 }
 
@@ -333,7 +333,7 @@ fn closed_child_error(env: &Shared<Environment>, operation: &str, name: &str) ->
         operation,
         "CLOSED",
         "process handle is closed (already reaped)",
-        &[(":NAME", LispVal::String(name.to_string()))],
+        &[(":NAME", LispVal::string(name.to_string()))],
     )
 }
 
@@ -355,7 +355,7 @@ fn bytes_to_char_array(bytes: Vec<u8>) -> LispVal {
 fn strings_to_list(strings: Vec<String>) -> LispVal {
     let mut out = LispVal::Nil;
     for s in strings.into_iter().rev() {
-        out = cons(LispVal::String(s), out);
+        out = cons(LispVal::string(s), out);
     }
     out
 }
@@ -399,12 +399,12 @@ pub(super) fn apply_os_op(
             require_os_env(env)?;
             let path =
                 std::env::current_exe().map_err(|e| io_os_error(env, "executable-path", e, &[]))?;
-            Ok(LispVal::String(path.to_string_lossy().into_owned()))
+            Ok(LispVal::string(path.to_string_lossy().into_owned()))
         }
         BuiltinFunc::OsCwd => {
             require_os_env(env)?;
             let path = std::env::current_dir().map_err(|e| io_os_error(env, "cwd", e, &[]))?;
-            Ok(LispVal::String(path.to_string_lossy().into_owned()))
+            Ok(LispVal::string(path.to_string_lossy().into_owned()))
         }
         BuiltinFunc::OsEnvGet => {
             require_os_env(env)?;
@@ -415,7 +415,7 @@ pub(super) fn apply_os_op(
             }
             let name = expect_string(args, 0, "os-env-get*")?;
             match std::env::var(&name) {
-                Ok(v) => Ok(LispVal::String(v)),
+                Ok(v) => Ok(LispVal::string(v)),
                 Err(_) => Ok(LispVal::Nil),
             }
         }
@@ -426,7 +426,7 @@ pub(super) fn apply_os_op(
             let mut vars: Vec<(String, String)> = std::env::vars().collect();
             vars.sort_by(|a, b| a.0.cmp(&b.0));
             for (k, v) in vars.into_iter().rev() {
-                out = cons(cons(LispVal::String(k), LispVal::String(v)), out);
+                out = cons(cons(LispVal::string(k), LispVal::string(v)), out);
             }
             Ok(out)
         }
@@ -464,7 +464,7 @@ pub(super) fn apply_os_op(
             // std has no portable gethostname(); Linux exposes it as a
             // plain file read, avoiding any FFI for this one.
             match std::fs::read_to_string("/proc/sys/kernel/hostname") {
-                Ok(s) => Ok(LispVal::String(s.trim_end().to_string())),
+                Ok(s) => Ok(LispVal::string(s.trim_end().to_string())),
                 Err(_) => Err(unsupported_platform(env, "hostname")),
             }
         }
@@ -479,7 +479,7 @@ pub(super) fn apply_os_op(
             }
             let path = expect_string(args, 0, "os-chdir*")?;
             std::env::set_current_dir(&path).map_err(|e| {
-                io_os_error(env, "chdir", e, &[(":PATH", LispVal::String(path.clone()))])
+                io_os_error(env, "chdir", e, &[(":PATH", LispVal::string(path.clone()))])
             })?;
             Ok(t())
         }
@@ -500,7 +500,7 @@ pub(super) fn apply_os_op(
                     "env-set",
                     "INVALID-ARGUMENT",
                     "environment variable value contains NUL",
-                    &[(":NAME", LispVal::String(name))],
+                    &[(":NAME", LispVal::string(name))],
                 ));
             }
             // SAFETY: `set_var` is only unsound if another thread reads the
@@ -629,7 +629,7 @@ pub(super) fn apply_os_op(
                     "spawn",
                     "POLICY-DENIED",
                     "denied by host OS policy",
-                    &[(":PROGRAM", LispVal::String(program.clone()))],
+                    &[(":PROGRAM", LispVal::string(program.clone()))],
                 ));
             }
 
@@ -653,7 +653,7 @@ pub(super) fn apply_os_op(
                     env,
                     "spawn",
                     e,
-                    &[(":PROGRAM", LispVal::String(program.clone()))],
+                    &[(":PROGRAM", LispVal::string(program.clone()))],
                 )
             })?;
 
@@ -882,7 +882,7 @@ fn os_linux_stat(
             env,
             "stat",
             e,
-            &[(":PATH", LispVal::String(path.to_string()))],
+            &[(":PATH", LispVal::string(path.to_string()))],
         )
     })?;
     let file_type = meta.file_type();
@@ -943,10 +943,10 @@ fn os_linux_readlink(env: &Shared<Environment>, path: &str) -> Result<LispVal, L
             env,
             "readlink",
             e,
-            &[(":PATH", LispVal::String(path.to_string()))],
+            &[(":PATH", LispVal::string(path.to_string()))],
         )
     })?;
-    Ok(LispVal::String(target.to_string_lossy().into_owned()))
+    Ok(LispVal::string(target.to_string_lossy().into_owned()))
 }
 
 #[cfg(not(unix))]

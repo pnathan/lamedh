@@ -113,14 +113,8 @@ fn test_lispval_float_eq() {
 
 #[test]
 fn test_lispval_string_eq() {
-    assert_eq!(
-        LispVal::String("hello".to_string()),
-        LispVal::String("hello".to_string())
-    );
-    assert_ne!(
-        LispVal::String("a".to_string()),
-        LispVal::String("b".to_string())
-    );
+    assert_eq!(LispVal::string("hello"), LispVal::string("hello"));
+    assert_ne!(LispVal::string("a"), LispVal::string("b"));
 }
 
 #[test]
@@ -135,7 +129,7 @@ fn test_lispval_cross_type_not_eq() {
     // Number vs Nil
     assert_ne!(LispVal::Number(0), LispVal::Nil);
     // String vs Nil
-    assert_ne!(LispVal::String("".to_string()), LispVal::Nil);
+    assert_ne!(LispVal::string(""), LispVal::Nil);
     // Float vs Nil
     assert_ne!(LispVal::Float(0.0), LispVal::Nil);
     // Nil vs Number
@@ -362,8 +356,8 @@ fn test_lispval_hash_float() {
 #[test]
 fn test_lispval_hash_string() {
     let mut set: HashSet<LispVal> = HashSet::new();
-    set.insert(LispVal::String("hello".to_string()));
-    assert!(set.contains(&LispVal::String("hello".to_string())));
+    set.insert(LispVal::string("hello"));
+    assert!(set.contains(&LispVal::string("hello")));
 }
 
 #[test]

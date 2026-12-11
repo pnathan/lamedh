@@ -43,9 +43,7 @@ fn test_register_fn_name_uppercased() {
 fn test_register_fn_returns_string() {
     with_large_stack(|| {
         let env = Environment::new_with_builtins();
-        env.register_fn("GREETING", |_args, _env| {
-            Ok(LispVal::String("hello".to_string()))
-        });
+        env.register_fn("GREETING", |_args, _env| Ok(LispVal::string("hello")));
         let result = eval_line("(greeting)", &env);
         assert_eq!(result, "\"hello\"");
     });

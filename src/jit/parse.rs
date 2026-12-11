@@ -233,7 +233,7 @@ pub(super) fn value_to_lispval(v: &Value, ty: &Ty) -> LispVal {
                         _ => 0,
                     })
                     .collect();
-                LispVal::String(String::from_utf8_lossy(&bytes).into_owned())
+                LispVal::string(String::from_utf8_lossy(&bytes).into_owned())
             }
             Ty::Array(elem) => LispVal::Array(Shared::new(SharedCell::new(
                 items.iter().map(|x| value_to_lispval(x, elem)).collect(),

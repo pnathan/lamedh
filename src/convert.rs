@@ -207,13 +207,13 @@ impl FromLisp for bool {
 
 impl ToLisp for str {
     fn to_lisp(&self, _env: &Shared<Environment>) -> LispVal {
-        LispVal::String(self.to_string())
+        LispVal::string(self.to_string())
     }
 }
 
 impl ToLisp for String {
     fn to_lisp(&self, _env: &Shared<Environment>) -> LispVal {
-        LispVal::String(self.clone())
+        LispVal::string(self.clone())
     }
 }
 
@@ -229,7 +229,7 @@ impl FromLisp for String {
     }
     fn from_lisp(val: &LispVal) -> Result<Self, ConvertError> {
         match val {
-            LispVal::String(s) => Ok(s.clone()),
+            LispVal::String(s) => Ok(s.to_string()),
             _ => Err(ConvertError::new(Self::expected(), val)),
         }
     }
@@ -473,7 +473,7 @@ mod tests {
         assert_eq!(1.5f32.to_lisp(&e), LispVal::Float(1.5));
         assert_eq!(f32::from_lisp(&LispVal::Float(0.1)), Ok(0.1f64 as f32));
         assert_eq!(f64::from_lisp(&LispVal::Number(2)), Ok(2.0));
-        assert_eq!("hi".to_lisp(&e), LispVal::String("hi".into()));
+        assert_eq!("hi".to_lisp(&e), LispVal::string("hi"));
         assert_eq!(String::from_lisp(&"hi".to_lisp(&e)), Ok("hi".to_string()));
     }
 

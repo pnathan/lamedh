@@ -63,13 +63,13 @@ fn test_index_boundary_cases() {
     let result = eval_str("(INDEX \"hello\" 0)");
     assert!(result.is_ok());
     if let Ok(LispVal::String(s)) = &result {
-        assert_eq!(s, "h");
+        assert_eq!(s.as_str(), "h");
     }
 
     let result = eval_str("(INDEX \"hello\" 4)");
     assert!(result.is_ok());
     if let Ok(LispVal::String(s)) = &result {
-        assert_eq!(s, "o");
+        assert_eq!(s.as_str(), "o");
     }
 
     // Out of bounds positive
@@ -109,7 +109,7 @@ fn test_float_negative_zero_hash_key() {
     "#;
     let result = eval_str(input);
     println!("Get -0.0 after setting 0.0: {:?}", result);
-    assert_eq!(result, Ok(LispVal::String("positive zero".to_string())));
+    assert_eq!(result, Ok(LispVal::string("positive zero")));
 }
 
 #[test]
@@ -123,7 +123,7 @@ fn test_float_zero_overwrite() {
     "#;
     let result = eval_str(input);
     println!("Value after setting both zeros: {:?}", result);
-    assert_eq!(result, Ok(LispVal::String("second".to_string())));
+    assert_eq!(result, Ok(LispVal::string("second")));
 }
 
 #[test]
@@ -630,10 +630,7 @@ fn test_string_with_escaped_quote() {
     // Escape sequences are now supported
     let result = eval_str(r#""hello \"world\"""#);
     assert!(result.is_ok(), "Escaped quotes should parse: {:?}", result);
-    assert_eq!(
-        result.unwrap(),
-        LispVal::String("hello \"world\"".to_string())
-    );
+    assert_eq!(result.unwrap(), LispVal::string("hello \"world\""));
 }
 
 #[test]
@@ -779,7 +776,7 @@ fn test_putp_getp_roundtrip_on_own_symbol() {
     let result = eval_str("(PROGN (PUTP 'PUTP \"k\" \"v\") (GETP 'PUTP \"k\"))");
     assert_eq!(
         result,
-        Ok(LispVal::String("v".to_string())),
+        Ok(LispVal::string("v")),
         "putp/getp on the head symbol should round-trip"
     );
 }

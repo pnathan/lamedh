@@ -157,7 +157,7 @@ fn char_index_to_byte(s: &str, char_idx: usize) -> usize {
 
 fn expect_string(args: &[LispVal], i: usize, who: &str) -> Result<String, LispError> {
     match args.get(i) {
-        Some(LispVal::String(s)) => Ok(s.clone()),
+        Some(LispVal::String(s)) => Ok(s.to_string()),
         Some(other) => Err(LispError::Generic(format!(
             "{}: expected a string, got {}",
             who.to_uppercase(),
@@ -204,7 +204,7 @@ fn optional_limit(args: &[LispVal], i: usize, who: &str) -> Result<Option<usize>
 /// character indices, not byte offsets -- see this module's doc comment.
 fn match_triple(text: &str, start_char: i64, end_char: i64) -> LispVal {
     vec_to_list(vec![
-        LispVal::String(text.to_string()),
+        LispVal::string(text.to_string()),
         LispVal::Number(start_char),
         LispVal::Number(end_char),
     ])
@@ -263,7 +263,7 @@ pub(super) fn apply_regex_op(
                             ))
                         },
                     )?;
-                    Ok(LispVal::String(compiled.regex.as_str().to_string()))
+                    Ok(LispVal::string(compiled.regex.as_str().to_string()))
                 }
                 other => Err(LispError::Generic(format!(
                     "REGEX-PATTERN*: expected a compiled regex, got {}",
@@ -278,7 +278,7 @@ pub(super) fn apply_regex_op(
                 ));
             }
             let s = expect_string(args, 0, "regex-escape*")?;
-            Ok(LispVal::String(regex::escape(&s)))
+            Ok(LispVal::string(regex::escape(&s)))
         }
         BuiltinFunc::RegexIsMatch => {
             if args.len() != 2 {
@@ -380,7 +380,7 @@ pub(super) fn apply_regex_op(
                             None => LispVal::Nil,
                         };
                         items.push(LispVal::Cons {
-                            car: Shared::new(LispVal::String(name.to_string())),
+                            car: Shared::new(LispVal::string(name.to_string())),
                             cdr: Shared::new(value),
                         });
                     }
@@ -399,7 +399,7 @@ pub(super) fn apply_regex_op(
             let s = expect_string(args, 1, "regex-replace*")?;
             let template = expect_string(args, 2, "regex-replace*")?;
             let result = re.replacen(&s, 1, template.as_str());
-            Ok(LispVal::String(result.into_owned()))
+            Ok(LispVal::string(result.into_owned()))
         }
         BuiltinFunc::RegexReplaceAll => {
             if args.len() != 3 {
@@ -412,7 +412,7 @@ pub(super) fn apply_regex_op(
             let s = expect_string(args, 1, "regex-replace-all*")?;
             let template = expect_string(args, 2, "regex-replace-all*")?;
             let result = re.replace_all(&s, template.as_str());
-            Ok(LispVal::String(result.into_owned()))
+            Ok(LispVal::string(result.into_owned()))
         }
         BuiltinFunc::RegexSplit => {
             if args.len() < 2 || args.len() > 3 {
@@ -426,11 +426,11 @@ pub(super) fn apply_regex_op(
             let parts: Vec<LispVal> = match limit {
                 Some(n) => re
                     .splitn(&s, n)
-                    .map(|p| LispVal::String(p.to_string()))
+                    .map(|p| LispVal::string(p.to_string()))
                     .collect(),
                 None => re
                     .split(&s)
-                    .map(|p| LispVal::String(p.to_string()))
+                    .map(|p| LispVal::string(p.to_string()))
                     .collect(),
             };
             Ok(vec_to_list(parts))

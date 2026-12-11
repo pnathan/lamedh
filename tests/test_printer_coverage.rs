@@ -19,50 +19,50 @@ use std::collections::HashMap;
 
 #[test]
 fn test_print_string_with_newline() {
-    let s = LispVal::String("hello\nworld".to_string());
+    let s = LispVal::string("hello\nworld");
     assert_eq!(print(&s), "\"hello\\nworld\"");
 }
 
 #[test]
 fn test_print_string_with_tab() {
-    let s = LispVal::String("tab\there".to_string());
+    let s = LispVal::string("tab\there");
     assert_eq!(print(&s), "\"tab\\there\"");
 }
 
 #[test]
 fn test_print_string_with_carriage_return() {
-    let s = LispVal::String("cr\rend".to_string());
+    let s = LispVal::string("cr\rend");
     assert_eq!(print(&s), "\"cr\\rend\"");
 }
 
 #[test]
 fn test_print_string_with_null_byte() {
-    let s = LispVal::String("null\0byte".to_string());
+    let s = LispVal::string("null\0byte");
     assert_eq!(print(&s), "\"null\\0byte\"");
 }
 
 #[test]
 fn test_print_string_with_backslash() {
-    let s = LispVal::String("back\\slash".to_string());
+    let s = LispVal::string("back\\slash");
     assert_eq!(print(&s), "\"back\\\\slash\"");
 }
 
 #[test]
 fn test_print_string_with_double_quote() {
-    let s = LispVal::String("say \"hi\"".to_string());
+    let s = LispVal::string("say \"hi\"");
     assert_eq!(print(&s), "\"say \\\"hi\\\"\"");
 }
 
 #[test]
 fn test_print_string_all_escapes_combined() {
     // A string containing every special character in one go.
-    let s = LispVal::String("\"\\\n\t\r\0".to_string());
+    let s = LispVal::string("\"\\\n\t\r\0");
     assert_eq!(print(&s), "\"\\\"\\\\\\n\\t\\r\\0\"");
 }
 
 #[test]
 fn test_print_string_no_escapes_needed() {
-    let s = LispVal::String("plain text 123".to_string());
+    let s = LispVal::string("plain text 123");
     assert_eq!(print(&s), "\"plain text 123\"");
 }
 

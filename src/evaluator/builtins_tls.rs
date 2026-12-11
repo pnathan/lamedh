@@ -92,11 +92,11 @@ fn tls_error(
     let sym = |s: &str| LispVal::Symbol(env.intern_symbol(s));
     let pair = |k: &str, v: LispVal| cons(sym(k), v);
     let data = cons(
-        pair(":OPERATION", LispVal::String(operation.to_string())),
+        pair(":OPERATION", LispVal::string(operation.to_string())),
         cons(
             pair(":CATEGORY", sym(&format!(":{category}"))),
             cons(
-                pair(":DETAIL", LispVal::String(detail.to_string())),
+                pair(":DETAIL", LispVal::string(detail.to_string())),
                 LispVal::Nil,
             ),
         ),

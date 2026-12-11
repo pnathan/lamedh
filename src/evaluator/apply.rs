@@ -506,7 +506,7 @@ pub(super) fn apply(
                     ));
                 }
                 if let LispVal::Extension(e) = &args[0] {
-                    Ok(LispVal::String(e.type_name().to_string()))
+                    Ok(LispVal::string(e.type_name().to_string()))
                 } else {
                     Err(LispError::Generic(format!(
                         "EXTENSION-TYPE: argument must be an extension value, got {}",
@@ -591,7 +591,7 @@ pub(super) fn apply(
                 let rendered = env
                     .jit_declare_instance(&name, &args[1])
                     .map_err(LispError::Generic)?;
-                Ok(LispVal::String(rendered))
+                Ok(LispVal::string(rendered))
             }
             // (declare-protocol-dispatch! 'name idx) — which argument
             // position the protocol dispatches on (fn-first protocols
@@ -862,7 +862,7 @@ pub(super) fn apply(
                 }
                 let name = match &args[0] {
                     LispVal::String(s) => s.clone(),
-                    LispVal::Symbol(s) => s.borrow().name.clone(),
+                    LispVal::Symbol(s) => crate::Shared::new(s.borrow().name.clone()),
                     other => {
                         return Err(LispError::Generic(format!(
                             "$MODULE-SOURCE-LOOKUP: expected a string or symbol, got {}",
@@ -872,8 +872,8 @@ pub(super) fn apply(
                 };
                 match crate::module_source_lookup(&name, env) {
                     Some((src, origin)) => Ok(LispVal::Cons {
-                        car: Shared::new(LispVal::String(src)),
-                        cdr: Shared::new(LispVal::String(origin.to_string())),
+                        car: Shared::new(LispVal::string(src)),
+                        cdr: Shared::new(LispVal::string(origin.to_string())),
                     }),
                     None => Ok(LispVal::Nil),
                 }
@@ -891,7 +891,7 @@ pub(super) fn apply(
                 let mut out = LispVal::Nil;
                 for p in env.module_search_paths().into_iter().rev() {
                     out = LispVal::Cons {
-                        car: Shared::new(LispVal::String(p.display().to_string())),
+                        car: Shared::new(LispVal::string(p.display().to_string())),
                         cdr: Shared::new(out),
                     };
                 }
@@ -949,9 +949,9 @@ pub(super) fn apply(
                         )));
                     }
                 };
-                let contents = std::fs::read_to_string(&path)
+                let contents = std::fs::read_to_string(path.as_str())
                     .map_err(|e| LispError::Generic(format!("read-file: {e}")))?;
-                Ok(LispVal::String(contents))
+                Ok(LispVal::string(contents))
             }
 
             BuiltinFunc::ReadFileByte => {
@@ -980,7 +980,7 @@ pub(super) fn apply(
                     }
                 };
                 use std::io::{Read, Seek, SeekFrom};
-                let mut file = std::fs::File::open(&path)
+                let mut file = std::fs::File::open(path.as_str())
                     .map_err(|e| LispError::Generic(format!("read-file-byte: {e}")))?;
                 file.seek(SeekFrom::Start(offset))
                     .map_err(|e| LispError::Generic(format!("read-file-byte: seek: {e}")))?;
@@ -1005,7 +1005,7 @@ pub(super) fn apply(
                 require_read_fs(env)?;
                 let buf = read_file_section_bytes("READ-FILE-SECTION", args)?;
                 match String::from_utf8(buf) {
-                    Ok(s) => Ok(LispVal::String(s)),
+                    Ok(s) => Ok(LispVal::string(s)),
                     Err(e) => {
                         let ue = e.utf8_error();
                         let total = e.as_bytes().len();
@@ -1028,7 +1028,7 @@ pub(super) fn apply(
                 // mirroring TEXT:UTF8->STRING-LOSSY (issue #359).
                 require_read_fs(env)?;
                 let buf = read_file_section_bytes("READ-FILE-SECTION-LOSSY", args)?;
-                Ok(LispVal::String(String::from_utf8_lossy(&buf).into_owned()))
+                Ok(LispVal::string(String::from_utf8_lossy(&buf).into_owned()))
             }
 
             BuiltinFunc::ReadFileSectionBytes => {
@@ -1067,7 +1067,7 @@ pub(super) fn apply(
                         )));
                     }
                 };
-                std::fs::write(&path, content.as_bytes())
+                std::fs::write(path.as_str(), content.as_bytes())
                     .map_err(|e| LispError::Generic(format!("write-file: {e}")))?;
                 Ok(LispVal::Symbol(env.intern_symbol("T")))
             }
@@ -1089,7 +1089,7 @@ pub(super) fn apply(
                         )));
                     }
                 };
-                if std::path::Path::new(&path).exists() {
+                if std::path::Path::new(path.as_str()).exists() {
                     Ok(LispVal::Symbol(env.intern_symbol("T")))
                 } else {
                     Ok(LispVal::Nil)
@@ -1112,7 +1112,7 @@ pub(super) fn apply(
                         )));
                     }
                 };
-                if std::path::Path::new(&path).is_dir() {
+                if std::path::Path::new(path.as_str()).is_dir() {
                     Ok(LispVal::Symbol(env.intern_symbol("T")))
                 } else {
                     Ok(LispVal::Nil)
@@ -1135,7 +1135,7 @@ pub(super) fn apply(
                         )));
                     }
                 };
-                if std::path::Path::new(&path).is_file() {
+                if std::path::Path::new(path.as_str()).is_file() {
                     Ok(LispVal::Symbol(env.intern_symbol("T")))
                 } else {
                     Ok(LispVal::Nil)
@@ -1159,7 +1159,7 @@ pub(super) fn apply(
                     }
                 };
                 // Opening for read is the most reliable check with std-only.
-                if std::fs::File::open(&path).is_ok() {
+                if std::fs::File::open(path.as_str()).is_ok() {
                     Ok(LispVal::Symbol(env.intern_symbol("T")))
                 } else {
                     Ok(LispVal::Nil)
@@ -1182,7 +1182,7 @@ pub(super) fn apply(
                         )));
                     }
                 };
-                let writable = std::fs::metadata(&path)
+                let writable = std::fs::metadata(path.as_str())
                     .map(|m| !m.permissions().readonly())
                     .unwrap_or(false);
                 if writable {
@@ -1211,7 +1211,7 @@ pub(super) fn apply(
                 #[cfg(unix)]
                 {
                     use std::os::unix::fs::PermissionsExt;
-                    let executable = std::fs::metadata(&path)
+                    let executable = std::fs::metadata(path.as_str())
                         .map(|m| m.permissions().mode() & 0o111 != 0)
                         .unwrap_or(false);
                     Ok(if executable {
@@ -1243,7 +1243,7 @@ pub(super) fn apply(
                         )));
                     }
                 };
-                let size = std::fs::metadata(&path)
+                let size = std::fs::metadata(path.as_str())
                     .map_err(|e| LispError::Generic(format!("file-size: {e}")))?
                     .len();
                 Ok(LispVal::Number(size as i64))
@@ -1265,7 +1265,7 @@ pub(super) fn apply(
                         )));
                     }
                 };
-                let mut names: Vec<String> = std::fs::read_dir(&path)
+                let mut names: Vec<String> = std::fs::read_dir(path.as_str())
                     .map_err(|e| LispError::Generic(format!("directory-files: {e}")))?
                     .filter_map(|entry| entry.ok().and_then(|e| e.file_name().into_string().ok()))
                     .collect();
@@ -1274,7 +1274,7 @@ pub(super) fn apply(
                     .into_iter()
                     .rev()
                     .fold(LispVal::Nil, |cdr, name| LispVal::Cons {
-                        car: Shared::new(LispVal::String(name)),
+                        car: Shared::new(LispVal::string(name)),
                         cdr: Shared::new(cdr),
                     });
                 Ok(list)
@@ -1297,10 +1297,10 @@ pub(super) fn apply(
                         )));
                     }
                 };
-                let mtime1 = std::fs::metadata(&p1)
+                let mtime1 = std::fs::metadata(p1.as_str())
                     .and_then(|m| m.modified())
                     .map_err(|e| LispError::Generic(format!("file-newer-p: {p1}: {e}")))?;
-                let mtime2 = std::fs::metadata(&p2)
+                let mtime2 = std::fs::metadata(p2.as_str())
                     .and_then(|m| m.modified())
                     .map_err(|e| LispError::Generic(format!("file-newer-p: {p2}: {e}")))?;
                 if mtime1 > mtime2 {
@@ -1344,7 +1344,7 @@ pub(super) fn apply(
                 {
                     use std::os::unix::fs::PermissionsExt;
                     let perms = std::fs::Permissions::from_mode(mode);
-                    std::fs::set_permissions(&path, perms)
+                    std::fs::set_permissions(path.as_str(), perms)
                         .map_err(|e| LispError::Generic(format!("chmod: {e}")))?;
                     Ok(LispVal::Symbol(env.intern_symbol("T")))
                 }
@@ -1373,7 +1373,7 @@ pub(super) fn apply(
                         )));
                     }
                 };
-                std::fs::create_dir_all(&path)
+                std::fs::create_dir_all(path.as_str())
                     .map_err(|e| LispError::Generic(format!("create-directory: {e}")))?;
                 Ok(LispVal::Symbol(env.intern_symbol("T")))
             }
@@ -1394,7 +1394,7 @@ pub(super) fn apply(
                         )));
                     }
                 };
-                std::fs::remove_file(&path)
+                std::fs::remove_file(path.as_str())
                     .map_err(|e| LispError::Generic(format!("delete-file: {e}")))?;
                 Ok(LispVal::Symbol(env.intern_symbol("T")))
             }
@@ -1420,7 +1420,7 @@ pub(super) fn apply(
                         )));
                     }
                 };
-                std::fs::rename(&from, &to)
+                std::fs::rename(from.as_str(), to.as_str())
                     .map_err(|e| LispError::Generic(format!("rename-file: {e}")))?;
                 Ok(LispVal::Symbol(env.intern_symbol("T")))
             }
@@ -1431,7 +1431,7 @@ pub(super) fn apply(
                 super::builtins_os::require_host("MAKE-TEMP-FILE")?;
                 let prefix = match args.first() {
                     Some(LispVal::String(s)) => s.clone(),
-                    None => String::new(),
+                    None => crate::Shared::new(String::new()),
                     Some(other) => {
                         return Err(LispError::Generic(format!(
                             "MAKE-TEMP-FILE: optional prefix must be a string, got {}",
@@ -1452,7 +1452,7 @@ pub(super) fn apply(
                     .create_new(true)
                     .open(&path)
                     .map_err(|e| LispError::Generic(format!("make-temp-file: {e}")))?;
-                Ok(LispVal::String(path.to_string_lossy().into_owned()))
+                Ok(LispVal::string(path.to_string_lossy().into_owned()))
             }
 
             BuiltinFunc::MakeTempDirectory => {
@@ -1460,7 +1460,7 @@ pub(super) fn apply(
                 super::builtins_os::require_host("MAKE-TEMP-DIRECTORY")?;
                 let prefix = match args.first() {
                     Some(LispVal::String(s)) => s.clone(),
-                    None => String::new(),
+                    None => crate::Shared::new(String::new()),
                     Some(other) => {
                         return Err(LispError::Generic(format!(
                             "MAKE-TEMP-DIRECTORY: optional prefix must be a string, got {}",
@@ -1477,7 +1477,7 @@ pub(super) fn apply(
                 let path = make_temp_path(&prefix, "");
                 std::fs::create_dir(&path)
                     .map_err(|e| LispError::Generic(format!("make-temp-directory: {e}")))?;
-                Ok(LispVal::String(path.to_string_lossy().into_owned()))
+                Ok(LispVal::string(path.to_string_lossy().into_owned()))
             }
 
             // Condition flags
@@ -1489,7 +1489,7 @@ pub(super) fn apply(
                 }
                 let flag_name = match &args[0] {
                     LispVal::Symbol(s) => s.borrow().name.clone(),
-                    LispVal::String(s) => s.clone(),
+                    LispVal::String(s) => s.to_string(),
                     _ => {
                         return Err(LispError::Generic(format!(
                             "SET-FLAG: expected a symbol or string, got {}",
@@ -1509,7 +1509,7 @@ pub(super) fn apply(
                 }
                 let flag_name = match &args[0] {
                     LispVal::Symbol(s) => s.borrow().name.clone(),
-                    LispVal::String(s) => s.clone(),
+                    LispVal::String(s) => s.to_string(),
                     _ => {
                         return Err(LispError::Generic(format!(
                             "CLEAR-FLAG: expected a symbol or string, got {}",
@@ -1529,7 +1529,7 @@ pub(super) fn apply(
                 }
                 let flag_name = match &args[0] {
                     LispVal::Symbol(s) => s.borrow().name.clone(),
-                    LispVal::String(s) => s.clone(),
+                    LispVal::String(s) => s.to_string(),
                     _ => {
                         return Err(LispError::Generic(format!(
                             "FLAG-SET-P: expected a symbol or string, got {}",
@@ -1689,7 +1689,7 @@ pub(super) fn apply(
                     .into_iter()
                     .rev()
                     .fold(LispVal::Nil, |cdr, n| LispVal::Cons {
-                        car: Shared::new(LispVal::String(n)),
+                        car: Shared::new(LispVal::string(n)),
                         cdr: Shared::new(cdr),
                     });
                 Ok(list)
@@ -2751,8 +2751,8 @@ fn read_file_section_bytes(who: &str, args: &[LispVal]) -> Result<Vec<u8>, LispE
         }
     };
     use std::io::{Read, Seek, SeekFrom};
-    let mut file =
-        std::fs::File::open(&path).map_err(|e| LispError::Generic(format!("{who}: {e}")))?;
+    let mut file = std::fs::File::open(path.as_str())
+        .map_err(|e| LispError::Generic(format!("{who}: {e}")))?;
     file.seek(SeekFrom::Start(offset))
         .map_err(|e| LispError::Generic(format!("{who}: seek: {e}")))?;
     let mut buf = vec![0u8; len];

@@ -1012,7 +1012,7 @@ pub(super) fn typed_to_lispval(
                         _ => 0,
                     })
                     .collect();
-                LispVal::String(String::from_utf8_lossy(&bytes).into_owned())
+                LispVal::string(String::from_utf8_lossy(&bytes).into_owned())
             }
             Ty::Array(elem) => {
                 let lst: Vec<LispVal> = items
@@ -1105,17 +1105,17 @@ pub(super) fn explain_compile_form(name: &str, env: &Shared<Environment>) -> Lis
                 Err(e) => {
                     return report(vec![
                         pair("TIER", sym("TYPE-ERROR")),
-                        pair("BLOCKER", LispVal::String(e)),
+                        pair("BLOCKER", LispVal::string(e)),
                     ]);
                 }
             };
             let scheme_form =
-                crate::reader::read(&checked, env).unwrap_or(LispVal::String(checked.clone()));
+                crate::reader::read(&checked, env).unwrap_or(LispVal::string(checked.clone()));
             let mut items = vec![pair("TIER", sym("CHECKED")), pair("SCHEME", scheme_form)];
             if pinned {
                 items.push(pair(
                     "BLOCKER",
-                    LispVal::String(
+                    LispVal::string(
                         "pinned to the interpreter by (declare (no-compile)) / declaim".to_string(),
                     ),
                 ));
@@ -1124,20 +1124,17 @@ pub(super) fn explain_compile_form(name: &str, env: &Shared<Environment>) -> Lis
             match env.jit_compile_reason(name, &params, &body) {
                 Ok(()) => items.push(pair(
                     "BLOCKER",
-                    LispVal::String(
+                    LispVal::string(
                         "none — natively compileable; (jit-optimize name) installs it".to_string(),
                     ),
                 )),
-                Err(reason) => items.push(pair("BLOCKER", LispVal::String(reason))),
+                Err(reason) => items.push(pair("BLOCKER", LispVal::string(reason))),
             }
             report(items)
         }
         None => report(vec![
             pair("TIER", sym("DYNAMIC")),
-            pair(
-                "BLOCKER",
-                LispVal::String("variadic or not a plain lambda".to_string()),
-            ),
+            pair("BLOCKER", LispVal::string("variadic or not a plain lambda")),
         ]),
     }
 }
@@ -1164,21 +1161,21 @@ pub(super) fn see_type_form(name: &str, env: &Shared<Environment>) -> LispVal {
     // layer (e.g. a row-polymorphic concept accessor). Reported distinctly —
     // the checker trusts it at call sites but never derived it from the body.
     if let Some(rendered) = env.jit_declared_scheme(name) {
-        let form = crate::reader::read(&rendered, env).unwrap_or(LispVal::String(rendered));
+        let form = crate::reader::read(&rendered, env).unwrap_or(LispVal::string(rendered));
         return vec_to_list(vec![sym("DECLARED"), form]);
     }
     match lambda_params_body(name, env) {
         Some((params, body)) => match env.jit_check_untyped(name, &params, &body) {
             Ok(scheme) => {
                 let form =
-                    crate::reader::read(&scheme, env).unwrap_or(LispVal::String(scheme.clone()));
+                    crate::reader::read(&scheme, env).unwrap_or(LispVal::string(scheme.clone()));
                 vec_to_list(vec![sym("CHECKED"), form])
             }
-            Err(e) => vec_to_list(vec![sym("TYPE-ERROR"), LispVal::String(e)]),
+            Err(e) => vec_to_list(vec![sym("TYPE-ERROR"), LispVal::string(e)]),
         },
         None => vec_to_list(vec![
             sym("DYNAMIC"),
-            LispVal::String("variadic or not a plain lambda".to_string()),
+            LispVal::string("variadic or not a plain lambda"),
         ]),
     }
 }

@@ -117,7 +117,7 @@ pub(super) fn apply_string_symbol_ops(
                 let plist = &s.borrow().plist;
                 let mut result = Vec::new();
                 for (key, val) in plist.iter() {
-                    result.push(LispVal::String(key.clone()));
+                    result.push(LispVal::string(key.clone()));
                     result.push(val.clone());
                 }
                 Ok(vec_to_list(result))
@@ -236,7 +236,7 @@ pub(super) fn apply_plist_op(
                 ));
             }
             let prop = match &args[1] {
-                LispVal::String(s) => s.clone(),
+                LispVal::String(s) => (**s).clone(),
                 LispVal::Symbol(s) => s.borrow().name.clone(),
                 _ => {
                     return Err(LispError::Generic(format!(
@@ -267,7 +267,7 @@ pub(super) fn apply_plist_op(
             }
             let pairs = &args[0];
             let indicator = match &args[1] {
-                LispVal::String(s) => s.clone(),
+                LispVal::String(s) => (**s).clone(),
                 LispVal::Symbol(s) => s.borrow().name.clone(),
                 _ => {
                     return Err(LispError::Generic(format!(
@@ -287,7 +287,7 @@ pub(super) fn apply_plist_op(
                 {
                     s.borrow_mut()
                         .plist
-                        .insert(indicator.clone(), val.as_ref().clone());
+                        .insert(indicator.to_string(), val.as_ref().clone());
                 }
                 current = cdr;
             }

@@ -61,7 +61,7 @@ pub(super) fn apply_symbol_op(
                 ));
             }
             let prop = match &args[1] {
-                LispVal::String(s) => s.clone(),
+                LispVal::String(s) => (**s).clone(),
                 LispVal::Symbol(s) => s.borrow().name.clone(),
                 _ => {
                     return Err(LispError::Generic(format!(
@@ -90,7 +90,7 @@ pub(super) fn apply_symbol_op(
                 ));
             }
             let prop = match &args[1] {
-                LispVal::String(s) => s.clone(),
+                LispVal::String(s) => (**s).clone(),
                 LispVal::Symbol(s) => s.borrow().name.clone(),
                 _ => {
                     return Err(LispError::Generic(format!(
@@ -101,7 +101,7 @@ pub(super) fn apply_symbol_op(
             };
             if let LispVal::Symbol(s) = &args[0] {
                 let val = args[2].clone();
-                s.borrow_mut().plist.insert(prop, val);
+                s.borrow_mut().plist.insert(prop.to_string(), val);
                 Ok(LispVal::Symbol(env.intern_symbol("T")))
             } else {
                 Err(LispError::Generic(format!(
@@ -167,7 +167,7 @@ pub(super) fn apply_io_op(
                 ));
             }
             let output = match &args[0] {
-                LispVal::String(s) => s.clone(),
+                LispVal::String(s) => (**s).clone(),
                 other => crate::printer::print(other),
             };
             print!("{}", output);
@@ -231,7 +231,7 @@ pub(super) fn apply_error_op(
                 return Err(LispError::Signaled(Box::new(args[0].clone())));
             }
             let message = match &args[0] {
-                LispVal::String(s) => s.clone(),
+                LispVal::String(s) => (**s).clone(),
                 other => crate::printer::print(other),
             };
             // (error message [data]) — mirrors make-error: an optional single

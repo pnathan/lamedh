@@ -349,7 +349,7 @@ mod tests {
 
     #[test]
     fn test_print_string() {
-        let s = LispVal::String("hello world".to_string());
+        let s = LispVal::string("hello world");
         assert_eq!(print(&s), "\"hello world\"");
     }
 
@@ -381,7 +381,7 @@ mod tests {
         let s = env.intern_symbol("a");
         s.borrow_mut()
             .plist
-            .insert("key".to_string(), LispVal::String("value".to_string()));
+            .insert("key".to_string(), LispVal::string("value"));
         let lisp_val = LispVal::Symbol(s);
         // Symbols always print as just their name, regardless of plist
         assert_eq!(print(&lisp_val), "a");

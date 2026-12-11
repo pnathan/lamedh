@@ -938,7 +938,7 @@ fn parse_string(input: &str) -> ParseResult<'_> {
             )));
         }
     }
-    Ok((remaining, LispVal::String(result)))
+    Ok((remaining, LispVal::string(result)))
 }
 
 fn parse_list_contents(env: Shared<Environment>, remaining: usize) -> impl Fn(&str) -> ParseResult {
@@ -1700,7 +1700,7 @@ mod tests {
     fn test_parse_string() {
         assert_eq!(
             parse_string("\"hello world\""),
-            Ok(("", LispVal::String("hello world".to_string())))
+            Ok(("", LispVal::string("hello world")))
         );
     }
 

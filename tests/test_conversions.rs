@@ -33,15 +33,12 @@ fn test_from_bool_false() {
 
 #[test]
 fn test_from_string() {
-    assert_eq!(
-        LispVal::from("hello".to_string()),
-        LispVal::String("hello".to_string())
-    );
+    assert_eq!(LispVal::from("hello".to_string()), LispVal::string("hello"));
 }
 
 #[test]
 fn test_from_str_ref() {
-    assert_eq!(LispVal::from("world"), LispVal::String("world".to_string()));
+    assert_eq!(LispVal::from("world"), LispVal::string("world"));
 }
 
 #[test]
@@ -107,7 +104,7 @@ fn test_try_from_i64_ok() {
 
 #[test]
 fn test_try_from_i64_err() {
-    let v = LispVal::String("nope".to_string());
+    let v = LispVal::string("nope");
     assert!(i64::try_from(v).is_err());
 }
 
@@ -148,7 +145,7 @@ fn test_try_from_bool_number_is_true() {
 
 #[test]
 fn test_try_from_string_ok() {
-    let v = LispVal::String("hi".to_string());
+    let v = LispVal::string("hi");
     let s: String = v.try_into().unwrap();
     assert_eq!(s, "hi");
 }
@@ -231,7 +228,7 @@ fn test_as_float_coerces_integer() {
 
 #[test]
 fn test_as_str_val_ok() {
-    let v = LispVal::String("abc".to_string());
+    let v = LispVal::string("abc");
     assert_eq!(v.as_str_val(), Ok("abc"));
 }
 
@@ -265,7 +262,7 @@ fn test_is_truthy_number_true() {
 
 #[test]
 fn test_is_truthy_string_true() {
-    assert!(LispVal::String("".to_string()).is_truthy());
+    assert!(LispVal::string("").is_truthy());
 }
 
 // ---------------------------------------------------------------------------
@@ -286,11 +283,7 @@ fn test_round_trip_i64() {
 
 #[test]
 fn test_round_trip_vec() {
-    let original = vec![
-        LispVal::Number(1),
-        LispVal::String("x".to_string()),
-        LispVal::Nil,
-    ];
+    let original = vec![LispVal::Number(1), LispVal::string("x"), LispVal::Nil];
     let list = LispVal::from(original.clone());
     let recovered: Vec<LispVal> = list.try_into().unwrap();
     assert_eq!(original, recovered);

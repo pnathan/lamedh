@@ -1549,8 +1549,15 @@ pub enum LispVal {
     /// the whole operation to `float64` (exact widening, then `f64` math).
     /// An unqualified "float" always means `float64`.
     Float32(f32),
-    /// A UTF-8 string literal.
-    String(String),
+    /// A UTF-8 string.
+    ///
+    /// Behind a [`Shared`] pointer (a thin, one-word handle): cloning a
+    /// string value is a reference-count bump, not a heap copy, and the
+    /// variant no longer makes every `LispVal` carry an inline 24-byte
+    /// `String` (whose niche also made every discriminant test a
+    /// multi-instruction decode). Lisp strings are immutable values; every
+    /// string operation builds a new one. Construct with [`LispVal::string`].
+    String(Shared<String>),
     /// A built-in primitive function.  See [`BuiltinFunc`].
     Builtin(BuiltinFunc),
     /// A lexical closure.  See [`Lambda`].
@@ -2982,6 +2989,12 @@ impl TypedArrayObj {
 }
 
 impl LispVal {
+    /// A string value (see [`LispVal::String`]).
+    #[inline]
+    pub fn string(s: impl Into<String>) -> Self {
+        LispVal::String(Shared::new(s.into()))
+    }
+
     /// Wrap a host value implementing [`LispValExtension`] into a `LispVal`.
     pub fn ext<T: LispValExtension + 'static>(v: T) -> Self {
         LispVal::Extension(Shared::new(v))
@@ -3360,13 +3373,13 @@ impl From<bool> for LispVal {
 
 impl From<String> for LispVal {
     fn from(s: String) -> Self {
-        LispVal::String(s)
+        LispVal::string(s)
     }
 }
 
 impl From<&str> for LispVal {
     fn from(s: &str) -> Self {
-        LispVal::String(s.to_string())
+        LispVal::string(s.to_string())
     }
 }
 
@@ -3456,7 +3469,7 @@ impl TryFrom<LispVal> for String {
     type Error = LispError;
     fn try_from(val: LispVal) -> Result<Self, Self::Error> {
         match val {
-            LispVal::String(ref s) => Ok(s.clone()),
+            LispVal::String(ref s) => Ok(s.to_string()),
             other => Err(LispError::Generic(format!(
                 "expected string, got {}",
                 err_val_display(&other)
@@ -4335,7 +4348,7 @@ fn include_target(form: &LispVal) -> Result<Option<String>, LispError> {
         ));
     }
     match &args[0] {
-        LispVal::String(path) => Ok(Some(path.clone())),
+        LispVal::String(path) => Ok(Some(path.to_string())),
         other => Err(LispError::Generic(format!(
             "INCLUDE: expected a string path, got {}",
             err_val_display(other)
