@@ -10,6 +10,15 @@
   entry call runs 152 -> 131 instructions (pre-#731: 125); embedder B2.5
   8.9 -> 7.6 ns, F4 2.79 -> 2.26 ns, A3.5 26.4 -> 24.4 ns.
 
+## Performance: no arena reclaim check in loops that cannot allocate (#427)
+
+- Typed cons lists (#731) added a per-iteration arena reclaim check (load,
+  compare, branch) to every native `while` loop whose outer slots carry
+  only scalars, including loops that can never allocate. The check is now
+  emitted only when the loop's test or body contains a call, a host call,
+  a struct or array allocation, or another allocating node. A scalar typed
+  `while` drops from 36 to 30 instructions per iteration (8d7b49a: 31).
+
 ## Performance: cheaper native-to-native typed calls (#427)
 
 - Every non-tail call between native typed editions used to make two host
