@@ -2963,6 +2963,18 @@ impl Environment {
         self.shared.jit.borrow().named_signature(name)
     }
 
+    /// Auto-typed functions retired since the last call because a callee
+    /// changed (see [`crate::jit::Jit::take_retired_auto`]).
+    pub fn jit_take_retired_auto(&self) -> Vec<String> {
+        self.shared.jit.borrow_mut().take_retired_auto()
+    }
+
+    /// `name` is now bound to an auto-typed membrane that declines to its
+    /// dynamic closure (see [`crate::jit::Jit::mark_fallback`]).
+    pub fn jit_mark_fallback(&self, name: &str) {
+        self.shared.jit.borrow_mut().mark_fallback(name);
+    }
+
     /// Take `name`'s typed edition out of service after it was redefined as a
     /// function that does not type (see [`crate::jit::Jit::retire`]). Returns
     /// whether there was one.

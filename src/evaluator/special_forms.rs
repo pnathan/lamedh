@@ -1255,6 +1255,7 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
                         match env.jit_define(&form) {
                             Ok(name) => {
                                 env.set(name.clone(), make_typed_native(name.clone(), env));
+                                reanalyze_retired(env);
                                 let sym = env.intern_symbol(&name);
                                 sym.borrow_mut()
                                     .plist
@@ -2046,6 +2047,7 @@ pub(super) fn eval_defun_star(
         Ok((_id, sig)) => {
             // Typed compilation succeeded.
             env.set(name.clone(), make_typed_native(name.clone(), env));
+            reanalyze_retired(env);
             let sym = env.intern_symbol(&name);
             // Build the source form for see-source introspection.
             let source_form = LispVal::cons(
