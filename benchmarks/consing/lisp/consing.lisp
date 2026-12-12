@@ -11,6 +11,10 @@
 ;;;   RESULT <workload> <block> <ops> <elapsed-ns> <checksum>
 ;;; Plain DEFUN throughout: this measures what a user gets by default.
 
+;; The default boot no longer loads the LHT library (0.5.0); builds without
+;; REQUIRE have it built in or (0.4.0) lack it.
+(if (boundp 'require) (errorset '(require 'hashtable)) nil)
+
 ;;; ---- harness ---------------------------------------------------------------
 
 (def *target-ns* 100000000)   ; a timed block runs the thunk until >= 100 ms
