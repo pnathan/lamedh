@@ -1,5 +1,20 @@
 # v0.5.0 — unreleased
 
+## Fixed: `--check` lints against the world the file runs in (#427)
+
+- `lamedh --check` built the whole standard library, so a file that called
+  a library without requiring it passed the check and then failed at run
+  time in the core world. It now checks against the CLI's startup world
+  (the core, or `--prelude`/`--naked`, plus each `--library`) with every
+  embedded library the files name in a `(require 'name)` form (at top level
+  or inside a function body) loaded. A library call with no `require` is an
+  `unbound-function` warning naming the library: `unbound function
+  JSON:PARSE — defined by library JSON, which is not loaded; add (require
+  'json) or run with --library json`. Files are still never evaluated
+  (`require` of a disk module is not followed).
+- Rust API: `check::check_paths_in(&env, paths)`; `check::check_paths` and
+  `check::check_sources` keep the whole-stdlib world.
+
 ## Help in the core world: `help` needs a library; `help-system` loads its entries (#427)
 
 - The default CLI world (core, #723) has no help library: `(help 'car)`

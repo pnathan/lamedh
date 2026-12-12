@@ -544,3 +544,30 @@ fn game_manifest_matches_game_demo_registrations() {
     declared.sort();
     assert_eq!(registered, declared);
 }
+
+/// In a core world (the CLI's default), a library call is unbound unless the
+/// file requires the library: at top level or inside a function body.
+#[test]
+fn core_world_check_loads_the_libraries_the_file_requires() {
+    lamedh::with_large_stack(|| {
+        let src = |pre: &str| {
+            vec![(
+                "lib.lisp".to_string(),
+                format!("{pre}(defun f (x) (json:parse x))\n"),
+            )]
+        };
+        let env = Environment::with_core();
+        let f = check::check_sources_in(&env, &src(""));
+        assert_eq!(f.len(), 1, "{f:?}");
+        assert_eq!(f[0].kind, FindingKind::UnboundFunction);
+        assert!(f[0].message.contains("defined by library JSON"), "{f:?}");
+        let env = Environment::with_core();
+        assert!(check::check_sources_in(&env, &src("(require 'json)\n")).is_empty());
+        let env = Environment::with_core();
+        let lazy = vec![(
+            "lazy.lisp".to_string(),
+            "(defun f (x) (require \"json\") (json:parse x))\n".to_string(),
+        )];
+        assert!(check::check_sources_in(&env, &lazy).is_empty());
+    });
+}

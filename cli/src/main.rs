@@ -572,7 +572,10 @@ fn run_check(args: &Args) -> ! {
         eprintln!("error: --check requires one or more files to check");
         std::process::exit(2);
     }
-    let findings = check::check_paths(&args.script);
+    // Check against the world the files run in: the core (or --prelude /
+    // --naked) plus each --library, and the libraries the files REQUIRE.
+    let env = boot_environment(args);
+    let findings = check::check_paths_in(&env, &args.script);
     for f in &findings {
         if sexpr {
             println!("{}", f.to_sexpr());
