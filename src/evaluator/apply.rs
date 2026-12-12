@@ -2421,6 +2421,16 @@ pub(super) fn apply_owned(
     }
 }
 
+/// The error for a record value whose shape predates its type's current
+/// definition (`defrecord` re-run with more fields): the field the registry
+/// names is not in this instance.
+pub(crate) fn stale_record_shape(type_name: &str, field: &str) -> LispError {
+    LispError::Generic(format!(
+        "stale record shape: {type_name} has no field {} in this instance",
+        field.to_uppercase()
+    ))
+}
+
 /// `record-ref` / `record-with` (issue #308): by-name record field access
 /// over the one record representation (`LispVal::Struct`), via the
 /// registry's field table for the value's brand — this is the primitive
@@ -2472,6 +2482,12 @@ fn apply_record_field_op(
                     field.to_lowercase()
                 ))
             })?;
+            // A value built before its type was redefined with more fields
+            // keeps its old (shorter) shape: the registry's index can lie
+            // past its end. Raise, never index out of bounds.
+            if idx >= obj.fields.len() {
+                return Err(stale_record_shape(&obj.type_name, field));
+            }
             if is_ref {
                 Ok(obj.fields[idx].clone())
             } else {

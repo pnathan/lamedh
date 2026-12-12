@@ -3237,6 +3237,10 @@ impl PartialEq for LispVal {
                 lisp_float_eq(f64::from(*a), f64::from(*b))
             }
             (LispVal::String(a), LispVal::String(b)) => a == b,
+            // Identity first: conses are immutable (RPLACA/RPLACD build new
+            // cells) and every arm below is reflexive (floats compare NaN
+            // equal to itself, `lisp_float_eq`), so a cell equals itself.
+            (LispVal::Cons(cell2), LispVal::Cons(cell1)) if Shared::ptr_eq(cell2, cell1) => true,
             (LispVal::Cons(cell2), LispVal::Cons(cell1)) => {
                 let car1 = &cell2.car;
                 let cdr1 = &cell2.cdr;
