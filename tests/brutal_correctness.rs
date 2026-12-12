@@ -685,11 +685,20 @@ fn args_to_ovals(args: &[Value]) -> Vec<OVal> {
             Value::Int(n) => OVal::I(*n),
             Value::Bool(b) => OVal::B(*b),
             Value::Float(f) => OVal::F(*f),
+            // The generator emits no float32 args (issue #425 has its own
+            // differential suite, tests/test_float32.rs); widen exactly to
+            // keep this mapping total.
+            Value::Float32(f) => OVal::F(f64::from(*f)),
             // The generator never emits char args; carry the byte value if it
             // ever does, keeping this mapping total.
             Value::Char(b) => OVal::I(*b as i64),
             // The generator emits only scalar argument types.
-            Value::Array(_) | Value::Struct(_) | Value::TypedArray(_) | Value::Boxed(_) => {
+            Value::Array(_)
+            | Value::Struct(_)
+            | Value::TypedArray(_)
+            | Value::Boxed(_)
+            | Value::List { .. }
+            | Value::Pair(_, _) => {
                 unreachable!("generator emits only scalar arguments")
             }
         })
@@ -1444,9 +1453,9 @@ fn strings_differential_and_metamorphic() {
             let prog = format!("(let ({bindings}) {body})");
 
             // Differential: interpreter result == oracle string.
-            match eval_str(&prog, &env).unwrap() {
+            match &eval_str(&prog, &env).unwrap() {
                 lamedh::LispVal::String(got) => assert_eq!(
-                    got, want,
+                    &**got, &want,
                     "STRING DIFFERENTIAL mismatch for `{prog}`: got {got:?} want {want:?}"
                 ),
                 other => panic!("expected a string from `{prog}`, got {other:?}"),
@@ -1456,9 +1465,9 @@ fn strings_differential_and_metamorphic() {
             let id_r = format!("(let ({bindings}) (concat {body} \"\"))");
             let id_l = format!("(let ({bindings}) (concat \"\" {body}))");
             for p in [&id_r, &id_l] {
-                match eval_str(p, &env).unwrap() {
+                match &eval_str(p, &env).unwrap() {
                     lamedh::LispVal::String(got) => {
-                        assert_eq!(got, want, "STRING IDENTITY law broke for `{p}`")
+                        assert_eq!(&**got, &want, "STRING IDENTITY law broke for `{p}`")
                     }
                     other => panic!("expected string, got {other:?}"),
                 }
@@ -1478,10 +1487,10 @@ fn strings_differential_and_metamorphic() {
             if !chars.is_empty() {
                 let i = rng.below(chars.len());
                 let q = format!("(let ({bindings}) (index {body} {i}))");
-                match eval_str(&q, &env).unwrap() {
+                match &eval_str(&q, &env).unwrap() {
                     lamedh::LispVal::String(got) => assert_eq!(
-                        got,
-                        chars[i].to_string(),
+                        &**got,
+                        &chars[i].to_string(),
                         "STRING INDEX mismatch at {i} for `{q}`"
                     ),
                     other => panic!("expected single-char string, got {other:?}"),
@@ -1575,14 +1584,11 @@ fn rand_lispval(
         // A deliberately tiny symbol pool, so distinct draws collide often and
         // the interned-pointer equality path is actually exercised.
         4 => LispVal::Symbol(env.intern_symbol(["A", "B", "C", "NIL-ISH"][rng.below(4)])),
-        5 => LispVal::String(["", "a", "aa", "\u{00e9}"][rng.below(4)].to_string()),
+        5 => LispVal::string(["", "a", "aa", "\u{00e9}"][rng.below(4)]),
         6 => {
             let car = rand_lispval(rng, env, pool, depth - 1);
             let cdr = rand_lispval(rng, env, pool, depth - 1);
-            LispVal::Cons {
-                car: Shared::new(car),
-                cdr: Shared::new(cdr),
-            }
+            LispVal::cons(car, cdr)
         }
         _ => {
             let n = rng.below(3);

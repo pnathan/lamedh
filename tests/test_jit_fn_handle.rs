@@ -86,13 +86,98 @@ fn compound_signature_falls_back_to_full_membrane() {
         )
         .unwrap();
         let ta = eval_str("*ta2*", &env).unwrap();
-        let lamedh::LispVal::TypedArray(obj) = ta else {
+        let lamedh::LispVal::TypedArray(obj) = &ta else {
             panic!("expected typed array");
         };
         let h = env.jit_fn_handle("asum2").unwrap();
         let got = env
-            .jit_call_handle(&h, &[Value::TypedArray(obj), Value::Int(4)])
+            .jit_call_handle(&h, &[Value::TypedArray(obj.clone()), Value::Int(4)])
             .unwrap();
         assert_eq!(got, Value::Float(10.0));
+    });
+}
+
+#[test]
+fn word_call_matches_boxed_call_and_follows_redefinition() {
+    lamedh::with_large_stack(|| {
+        let env = Environment::with_stdlib();
+        eval_all(
+            "(defun* wmix (a int64) (x float64) float64 (+ (float a) (* x 2.0)))",
+            &env,
+        )
+        .unwrap();
+        let h = env.jit_fn_handle("wmix").expect("handle");
+        for (a, x) in [(1i64, 0.5f64), (-7, 3.25)] {
+            let w = env
+                .jit_call_handle_words(&h, &[a as u64, x.to_bits()])
+                .unwrap();
+            let boxed = env
+                .jit_call_handle(&h, &[Value::Int(a), Value::Float(x)])
+                .unwrap();
+            assert_eq!(Value::Float(f64::from_bits(w)), boxed);
+        }
+        eval_all(
+            "(defun* wmix (a int64) (x float64) float64 (* x 10.0))",
+            &env,
+        )
+        .unwrap();
+        let w = env
+            .jit_call_handle_words(&h, &[1, 2.0f64.to_bits()])
+            .unwrap();
+        assert_eq!(f64::from_bits(w), 20.0);
+        let err = env.jit_call_handle_words(&h, &[1]).unwrap_err();
+        assert!(err.contains("expected 2 args"), "{err}");
+    });
+}
+
+#[test]
+fn word_call_reports_div_by_zero_and_rejects_compound() {
+    lamedh::with_large_stack(|| {
+        let env = Environment::with_stdlib();
+        eval_all("(defun* wdiv (a int64) (b int64) int64 (/ a b))", &env).unwrap();
+        let h = env.jit_fn_handle("wdiv").unwrap();
+        assert_eq!(env.jit_call_handle_words(&h, &[7, 2]).unwrap(), 3);
+        let err = env.jit_call_handle_words(&h, &[7, 0]).unwrap_err();
+        assert!(err.contains("division by zero"), "{err}");
+        eval_all("(defun* wsum (a (array float64)) float64 (aref a 0))", &env).unwrap();
+        let h = env.jit_fn_handle("wsum").unwrap();
+        let err = env.jit_call_handle_words(&h, &[0]).unwrap_err();
+        assert!(err.contains("all-scalar"), "{err}");
+    });
+}
+
+#[test]
+fn float32_takes_the_scalar_fast_path_with_named_parity() {
+    // float32 (#425) is a one-word scalar like float64: a handle call must
+    // agree with the full membrane, bit for bit.
+    lamedh::with_large_stack(|| {
+        let env = Environment::with_stdlib();
+        eval_all(
+            "(defun* m32 (a int64) (x float32) float32 (+ (float32 a) (* x 1.5f0)))",
+            &env,
+        )
+        .unwrap();
+        let h = env.jit_fn_handle("m32").expect("handle");
+        for (a, x) in [(1i64, 0.1f32), (-7, 3.3), (1000, -0.125)] {
+            let via_handle = env
+                .jit_call_handle(&h, &[Value::Int(a), Value::Float32(x)])
+                .unwrap();
+            let via_name = env
+                .jit_call("M32", &[Value::Int(a), Value::Float32(x)])
+                .unwrap()
+                .unwrap();
+            assert_eq!(via_handle, via_name, "a={a} x={x}");
+            assert_eq!(via_handle, Value::Float32(a as f32 + x * 1.5));
+        }
+        // A float64 where float32 is declared is rejected on both paths.
+        assert!(
+            env.jit_call_handle(&h, &[Value::Int(1), Value::Float(0.5)])
+                .is_err()
+        );
+        assert!(
+            env.jit_call("M32", &[Value::Int(1), Value::Float(0.5)])
+                .unwrap()
+                .is_err()
+        );
     });
 }

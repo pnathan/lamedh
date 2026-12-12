@@ -62,14 +62,14 @@ fn test_index_boundary_cases() {
     // Valid indices
     let result = eval_str("(INDEX \"hello\" 0)");
     assert!(result.is_ok());
-    if let Ok(LispVal::String(s)) = result {
-        assert_eq!(s, "h");
+    if let Ok(LispVal::String(s)) = &result {
+        assert_eq!(s.as_str(), "h");
     }
 
     let result = eval_str("(INDEX \"hello\" 4)");
     assert!(result.is_ok());
-    if let Ok(LispVal::String(s)) = result {
-        assert_eq!(s, "o");
+    if let Ok(LispVal::String(s)) = &result {
+        assert_eq!(s.as_str(), "o");
     }
 
     // Out of bounds positive
@@ -109,7 +109,7 @@ fn test_float_negative_zero_hash_key() {
     "#;
     let result = eval_str(input);
     println!("Get -0.0 after setting 0.0: {:?}", result);
-    assert_eq!(result, Ok(LispVal::String("positive zero".to_string())));
+    assert_eq!(result, Ok(LispVal::string("positive zero")));
 }
 
 #[test]
@@ -123,7 +123,7 @@ fn test_float_zero_overwrite() {
     "#;
     let result = eval_str(input);
     println!("Value after setting both zeros: {:?}", result);
-    assert_eq!(result, Ok(LispVal::String("second".to_string())));
+    assert_eq!(result, Ok(LispVal::string("second")));
 }
 
 #[test]
@@ -158,7 +158,7 @@ fn test_plus_overflow_sets_flag() {
         result.is_ok(),
         "Overflow should wrap and set flag, not panic"
     );
-    match result.unwrap() {
+    match &result.unwrap() {
         LispVal::Symbol(s) => assert_eq!(s.borrow().name, "T"),
         _ => panic!("Expected OVERFLOW flag to be set"),
     }
@@ -218,7 +218,7 @@ fn test_division_min_by_neg_one_sets_flag() {
         result.is_ok(),
         "i64::MIN / -1 should wrap and set flag, not panic"
     );
-    match result.unwrap() {
+    match &result.unwrap() {
         LispVal::Symbol(s) => assert_eq!(s.borrow().name, "T"),
         _ => panic!("Expected OVERFLOW flag to be set"),
     }
@@ -236,7 +236,8 @@ fn test_division_min_by_neg_one_wraps_with_flag() {
     let result = eval_str(input);
     assert!(result.is_ok(), "i64::MIN / -1 should succeed with wrapping");
     // The flag should be set (T in CAR) and result wrapped in CDR
-    if let Ok(LispVal::Cons { car, cdr: _ }) = result {
+    if let Ok(LispVal::Cons(cell)) = &result {
+        let car = &cell.car;
         match *car {
             LispVal::Symbol(ref s) => {
                 assert_eq!(s.borrow().name, "T", "OVERFLOW flag should be set")
@@ -273,7 +274,7 @@ fn test_leftshift_64_sets_flag() {
         result.is_ok(),
         "Shift by 64 should wrap and set flag, not panic"
     );
-    match result.unwrap() {
+    match &result.unwrap() {
         LispVal::Symbol(s) => assert_eq!(s.borrow().name, "T"),
         _ => panic!("Expected OVERFLOW flag to be set"),
     }
@@ -293,7 +294,7 @@ fn test_leftshift_large_amount_sets_flag() {
         result.is_ok(),
         "Large shift should wrap and set flag, not panic"
     );
-    match result.unwrap() {
+    match &result.unwrap() {
         LispVal::Symbol(s) => assert_eq!(s.borrow().name, "T"),
         _ => panic!("Expected OVERFLOW flag to be set"),
     }
@@ -311,7 +312,8 @@ fn test_leftshift_large_amount_wraps_with_flag() {
     let result = eval_str(input);
     assert!(result.is_ok(), "Large shift should succeed with wrapping");
     // The flag should be set (T in CAR)
-    if let Ok(LispVal::Cons { car, cdr: _ }) = result {
+    if let Ok(LispVal::Cons(cell)) = &result {
+        let car = &cell.car;
         match *car {
             LispVal::Symbol(ref s) => {
                 assert_eq!(s.borrow().name, "T", "OVERFLOW flag should be set")
@@ -630,10 +632,7 @@ fn test_string_with_escaped_quote() {
     // Escape sequences are now supported
     let result = eval_str(r#""hello \"world\"""#);
     assert!(result.is_ok(), "Escaped quotes should parse: {:?}", result);
-    assert_eq!(
-        result.unwrap(),
-        LispVal::String("hello \"world\"".to_string())
-    );
+    assert_eq!(result.unwrap(), LispVal::string("hello \"world\""));
 }
 
 #[test]
@@ -779,7 +778,7 @@ fn test_putp_getp_roundtrip_on_own_symbol() {
     let result = eval_str("(PROGN (PUTP 'PUTP \"k\" \"v\") (GETP 'PUTP \"k\"))");
     assert_eq!(
         result,
-        Ok(LispVal::String("v".to_string())),
+        Ok(LispVal::string("v")),
         "putp/getp on the head symbol should round-trip"
     );
 }

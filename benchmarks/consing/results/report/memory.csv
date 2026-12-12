@@ -1,0 +1,6 @@
+impl,bytes_per_cell,measured_by
+lamedh-0.5.0,94,rss
+lamedh-0.4.1,94,rss
+sbcl,16,allocated
+chez,16,allocated
+rust,64,rss

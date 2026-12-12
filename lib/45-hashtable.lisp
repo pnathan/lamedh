@@ -538,3 +538,5 @@ value) for each entry; returns NIL."
           (list 'if (list 'hash-table-p tmp)
                 (list 'hash->alist tmp)
                 (list 'lht->alist tmp)))))
+
+(provide 'hashtable)

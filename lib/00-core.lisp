@@ -183,6 +183,12 @@
          ;; COMPILER, not from the CHECKER: it still routes through the
          ;; portable checker's hook, so `(hm-check-policy! 'eager)` sees every
          ;; definition the language makes and not merely the compilable ones.
+         ;; One-door defun's own `def` leaves a typed edition of NAME for the
+         ;; `jit-optimize` behind AUTO to swap or retire (#673); a bare `def`
+         ;; or `setq` over a typed name retires it on the spot.
+         (mark        (if has-nc
+                          nil
+                          `(putp ',name "$keep-typed-edition" 'defun)))
          (auto        (if has-nc
                           `(progn (putp ',name "no-compile" t)
                                   (if (boundp '$hm-on-defun)
@@ -194,6 +200,7 @@
                           (cons 'lambda (cons params body-forms)))))
     (if has-doc
       `(progn
+         ,mark
          (def ,name ,lambda-expr ,doc)
          (remprop ',name "pure-checked")
          (remprop ',name "source-form")
@@ -206,6 +213,7 @@
          ,auto
          ',name)
       `(progn
+         ,mark
          (def ,name ,lambda-expr)
          (remprop ',name "pure-checked")
          (remprop ',name "source-form")
@@ -227,6 +235,14 @@
             (mapcar (lambda (n) (list 'putp (list 'quote n) "no-compile" t))
                     (cdr spec)))
       (list 'error "declaim: only (no-compile name...) is supported")))
+
+;; Host-vocabulary manifest (issue #426). `(declare-host name [arity])` records
+;; that the embedding host registers a native called NAME, so `lamedh --check`
+;; treats it as bound (and, when ARITY is given, arity-checks calls). ARITY is
+;; an integer N (exactly N arguments) or (MIN MAX) with MAX = nil for "any
+;; number above MIN". Inert at run time: it never touches the host binding.
+(defmacro declare-host (name &rest arity)
+  nil)
 
 ;; Named vau operative with optional docstring as first body form.
 ;; (defvau name (operands-param env-param) ["docstring"] body...)

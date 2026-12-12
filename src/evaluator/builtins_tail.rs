@@ -48,8 +48,8 @@ pub(super) fn apply_string_symbol_ops(
             let mut result = String::new();
             for ch in chars {
                 match ch {
-                    LispVal::Symbol(s) => result.push_str(&s.borrow().name),
-                    LispVal::String(s) => result.push_str(&s),
+                    LispVal::Symbol(ref s) => result.push_str(&s.borrow().name),
+                    LispVal::String(ref s) => result.push_str(s),
                     other => {
                         return Err(LispError::Generic(format!(
                             "IMPLODE: expected a list of symbols or strings, got {}",
@@ -71,8 +71,8 @@ pub(super) fn apply_string_symbol_ops(
             let mut result = String::new();
             for ch in chars {
                 match ch {
-                    LispVal::Symbol(s) => result.push_str(&s.borrow().name),
-                    LispVal::String(s) => result.push_str(&s),
+                    LispVal::Symbol(ref s) => result.push_str(&s.borrow().name),
+                    LispVal::String(ref s) => result.push_str(s),
                     other => {
                         return Err(LispError::Generic(format!(
                             "MAKNAM: expected a list of symbols or strings, got {}",
@@ -117,7 +117,7 @@ pub(super) fn apply_string_symbol_ops(
                 let plist = &s.borrow().plist;
                 let mut result = Vec::new();
                 for (key, val) in plist.iter() {
-                    result.push(LispVal::String(key.clone()));
+                    result.push(LispVal::string(key.clone()));
                     result.push(val.clone());
                 }
                 Ok(vec_to_list(result))
@@ -236,7 +236,7 @@ pub(super) fn apply_plist_op(
                 ));
             }
             let prop = match &args[1] {
-                LispVal::String(s) => s.clone(),
+                LispVal::String(s) => (**s).clone(),
                 LispVal::Symbol(s) => s.borrow().name.clone(),
                 _ => {
                     return Err(LispError::Generic(format!(
@@ -267,7 +267,7 @@ pub(super) fn apply_plist_op(
             }
             let pairs = &args[0];
             let indicator = match &args[1] {
-                LispVal::String(s) => s.clone(),
+                LispVal::String(s) => (**s).clone(),
                 LispVal::Symbol(s) => s.borrow().name.clone(),
                 _ => {
                     return Err(LispError::Generic(format!(
@@ -277,17 +277,16 @@ pub(super) fn apply_plist_op(
                 }
             };
             let mut current = pairs;
-            while let LispVal::Cons { car, cdr } = current {
-                if let LispVal::Cons {
-                    car: sym,
-                    cdr: rest,
-                } = &**car
-                    && let LispVal::Symbol(s) = &**sym
-                    && let LispVal::Cons { car: val, cdr: _ } = &**rest
+            while let LispVal::Cons(cell) = current {
+                let car = &cell.car;
+                let cdr = &cell.cdr;
+                if let LispVal::Cons(c) = car
+                    && let LispVal::Symbol(s) = &c.car
+                    && let LispVal::Cons(rest) = &c.cdr
                 {
                     s.borrow_mut()
                         .plist
-                        .insert(indicator.clone(), val.as_ref().clone());
+                        .insert(indicator.to_string(), rest.car.clone());
                 }
                 current = cdr;
             }

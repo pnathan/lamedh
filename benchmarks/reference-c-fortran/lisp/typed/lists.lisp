@@ -1,0 +1,15 @@
+;; From ../../tri-impl/kernels-typed/lists.lisp (algorithm and size unchanged):
+;; typed cons lists (#731), cells bump-allocated in the call arena.
+(defun-typed (build (list int64)) ((n int64) (acc (list int64)))
+  (if (= n 0) acc (build (- n 1) (cons n acc))))
+(defun-typed (rev (list int64)) ((l (list int64)) (acc (list int64)))
+  (if (null l) acc (rev (cdr l) (cons (car l) acc))))
+(defun-typed (head0 int64) ((l (list int64))) (if (null l) 0 (car l)))
+(defun-typed (run int64) ((reps int64))
+  (let ((r 0) (tot 0))
+    (while (< r reps)
+      (setq tot (+ tot (head0 (rev (build 1000000 '()) '()))))
+      (setq r (+ r 1)))
+    tot))
+(if (eq (compiled-p 'run) 'native) nil (error "run: not NATIVE"))
+($bench "lists" '(build rev head0 run) (lambda () nil) (lambda () (run 3)))

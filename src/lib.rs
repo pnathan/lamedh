@@ -232,7 +232,9 @@
 //! capability, a host can configure disk directories `require` searches as a
 //! last resort (see [`environment::Environment::add_module_search_path`]).
 
+pub mod boot;
 pub mod check;
+pub mod convert;
 pub mod environment;
 pub mod evaluator;
 // Named `formatter`, not `fmt`, to avoid colliding with the bare `fmt`
@@ -240,10 +242,12 @@ pub mod evaluator;
 // `Display`/`Debug` impls) — the file itself is still `src/fmt.rs`.
 #[path = "fmt.rs"]
 pub mod formatter;
+pub(crate) mod fxhash;
 pub mod jit;
 pub mod optimizer;
 pub mod printer;
 pub mod reader;
+pub mod stack;
 pub mod teaching_errors;
 pub mod test_runner;
 
@@ -290,6 +294,37 @@ pub(crate) fn f64_reduce_by(n: usize, get: impl Fn(usize) -> f64) -> f64 {
         i += F64_REDUCE_LANES;
     }
     let mut acc = ((l[0] + l[2]) + (l[4] + l[6])) + ((l[1] + l[3]) + (l[5] + l[7]));
+    for k in body..n {
+        acc += get(k);
+    }
+    acc
+}
+
+/// Lane count of the `float32` `array-sum`/`array-dot` reduction (issue
+/// #425): four 4-lane `F32X4` accumulators. Same Fortran `SUM` contract as
+/// [`F64_REDUCE_LANES`] — addition order unspecified — and the same
+/// "every tier uses one shape" implementation property.
+pub(crate) const F32_REDUCE_LANES: usize = 16;
+
+/// Sum `get(0) .. get(n-1)` in `f32` arithmetic (every partial sum rounds to
+/// `f32`), in the shape the native backend's `F32X4` loop computes: lane `j`
+/// accumulates the elements with index `≡ j (mod 16)` over the largest
+/// multiple of 16; the lanes combine as `t[m] = (l[m]+l[4+m]) +
+/// (l[8+m]+l[12+m])` (the vector sum `(acc0+acc1)+(acc2+acc3)`), then
+/// `(t0+t2)+(t1+t3)`; the remaining `n mod 16` elements are added left to
+/// right.
+pub(crate) fn f32_reduce_by(n: usize, get: impl Fn(usize) -> f32) -> f32 {
+    let mut l = [0.0f32; F32_REDUCE_LANES];
+    let body = n - n % F32_REDUCE_LANES;
+    let mut i = 0;
+    while i < body {
+        for (j, lane) in l.iter_mut().enumerate() {
+            *lane += get(i + j);
+        }
+        i += F32_REDUCE_LANES;
+    }
+    let t: [f32; 4] = std::array::from_fn(|m| (l[m] + l[4 + m]) + (l[8 + m] + l[12 + m]));
+    let mut acc = (t[0] + t[2]) + (t[1] + t[3]);
     for k in body..n {
         acc += get(k);
     }
@@ -526,7 +561,7 @@ impl fmt::Display for LispError {
 ///
 /// You do not normally construct `BuiltinFunc` values directly — they are
 /// created by the environment initialiser and stored as [`LispVal::Builtin`].
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub enum BuiltinFunc {
     Plus,
     Minus,
@@ -590,6 +625,8 @@ pub enum BuiltinFunc {
     // Type predicates
     Fixp,
     Floatp,
+    /// `(float32p x)` (issue #425): true exactly for a `float32`.
+    Float32p,
     Charp,
     HashTablep,
     Symbolp,
@@ -666,6 +703,12 @@ pub enum BuiltinFunc {
     Signature,
     CompiledP,
     WhyNotTyped,
+    // Sealed kernels + sealed bulk ops (issue #437): `sealed-p`,
+    // `why-not-sealed`, `par-map!`, `par-fill!`.
+    SealedP,
+    WhyNotSealed,
+    ParMap,
+    ParFill,
     // Kernel fuel (issue #284 Phase 2): per-thread step budget backstop.
     KernelFuelSet,
     KernelFuelRemaining,
@@ -754,6 +797,10 @@ pub enum BuiltinFunc {
     /// `(float x)` — int→float conversion (identity on a float). The explicit
     /// crossing the strict typed island needs, since `+`/`-`/… don't coerce.
     Float,
+    /// `(float32 x)` (issue #425) — round a number to the nearest `f32`
+    /// (ties to even); identity on a `float32`. The only way into `float32`
+    /// besides a `1.5f0` literal or a `float32` typed array.
+    Float32,
     Sin,
     Cos,
     Tan,
@@ -1161,6 +1208,16 @@ pub enum Code {
     },
     /// `(if cond then else)`.  The else branch is `Const(Nil)` when absent.
     If(Shared<Code>, Shared<Code>, Shared<Code>),
+    /// `(cond (test body…) …)`: every clause test runs in ONE step, as in
+    /// the tree-walker's COND, so both tiers charge the same fuel. The
+    /// first truthy test's body runs (non-last forms non-tail, the last in
+    /// tail position). When no test is truthy, `otherwise` runs in the same
+    /// step: `Const(NIL)` for an exhausted clause list, or `Interp` of the
+    /// remaining clauses when one cannot be compiled (a `(test)` clause).
+    Cond {
+        clauses: Vec<(Shared<Code>, Vec<Shared<Code>>)>,
+        otherwise: Shared<Code>,
+    },
     /// `(progn f1 … fn)` — evaluate all, return the last.
     Seq(Vec<Shared<Code>>),
     /// `(let ((v1 e1) …) body…)` with only lexical (non-dynamic) bindings.
@@ -1181,6 +1238,33 @@ pub enum Code {
         /// Body evaluated in the child env (tail position).
         body: Shared<Code>,
     },
+    /// `(let* ((v1 e1) …) body…)` with only lexical (non-dynamic) bindings.
+    ///
+    /// Sequential binding in ONE child frame, exactly like the tree-walker's
+    /// `LET*`: each init runs in that frame (so it sees the binders before
+    /// it, and a closure it creates captures the frame), then its value is
+    /// written into the frame. With distinct binders the frame is a slot
+    /// frame whose slots fill in order (`Environment::push_slot`); a routed
+    /// id whose slot is not yet filled is unbound on that frame, so an init
+    /// never observes a later binder early. Dynamic or unbindable binders
+    /// fall back to `Code::Interp` at compile time.
+    LetStar {
+        /// `(symbol_id, init_code)` pairs, evaluated in order in the child.
+        bindings: Vec<(u32, Shared<Code>)>,
+        /// Slot routing for the child frame, present iff binders are distinct.
+        routing: Option<Shared<Vec<u32>>>,
+        /// Body evaluated in the child env (tail position).
+        body: Shared<Code>,
+    },
+    /// `(and f1 … fn)`: evaluate left to right; the first NIL returns NIL
+    /// without evaluating the rest; otherwise the last value (`T` when
+    /// empty). Every operand is a non-tail evaluation, as in the
+    /// tree-walker's `AND`.
+    And(Vec<Shared<Code>>),
+    /// `(or f1 … fn)`: evaluate left to right; the first non-NIL value is
+    /// returned without evaluating the rest; otherwise NIL. Every operand
+    /// is a non-tail evaluation, as in the tree-walker's `OR`.
+    Or(Vec<Shared<Code>>),
     /// A function call: evaluate callee and all args, then apply.
     ///
     /// `original` is the raw AST form.  It is used as a transparent fallback
@@ -1384,6 +1468,11 @@ pub struct CachedExpansion {
     pub macro_id: Shared<Macro>,
     /// The compiled expansion, ready to `ExecTail`.
     pub code: Shared<Code>,
+    /// Kernel steps the expansion took, when fuel was armed while it ran
+    /// (`None`: expanded unmetered). A metered cache hit charges exactly
+    /// this many steps, so cached and uncached evaluation — the compiled
+    /// tier and the tree-walker — reckon the same fuel (#427).
+    pub steps: Option<u64>,
 }
 
 /// The function signature for host-registered (native) Lisp callables.
@@ -1427,9 +1516,10 @@ impl PartialEq for Vau {
 ///
 /// ## Memory model
 ///
-/// - **Cons cells** use `Rc<LispVal>` (not `Box`) so sharing a list head is
-///   O(1) refcount bump.  Cons cells are immutable; `RPLACA`/`RPLACD` return
-///   new cells rather than mutating in place.
+/// - **Cons cells** are one `Rc` allocation holding both children
+///   ([`ConsCell`]), so sharing a list head is an O(1) refcount bump.  Cons
+///   cells are immutable; `RPLACA`/`RPLACD` return new cells rather than
+///   mutating in place.
 /// - **Symbols** are interned: two occurrences of `FOO` share one
 ///   `Rc<RefCell<Symbol>>`.  [`LispVal::eq`] for symbols uses pointer equality,
 ///   matching the Lisp `EQ` predicate.
@@ -1455,6 +1545,16 @@ impl PartialEq for Vau {
 /// let x: i64 = i64::try_from(n)?;                // 42
 /// let v: Vec<LispVal> = Vec::try_from(lst)?;     // [Number(1), Number(2), Number(3)]
 /// ```
+// `repr(u64)`: the tag fills the whole first word, so every variant's payload
+// sits in the second word and a `LispVal` copy is two aligned 8-byte moves.
+// With the default 1-byte tag, `Char`/`Float32`/`Builtin` payloads sat in
+// bytes 1..7, so every copy of any `LispVal` also moved those seven bytes as
+// two overlapping unaligned 4-byte loads (bytes 1..4 and 4..7) that read
+// across the narrower stores which wrote them, a store-forwarding stall on
+// x86 on nearly every value move. Instruction counts barely change; the
+// interpreter was 20-30% slower in wall time (#427). The tag's unused values
+// stay a niche, so `Option<LispVal>` is still 16 bytes.
+#[repr(u64)]
 pub enum LispVal {
     /// An interned symbol such as `FOO`, `+`, or `*MY-VAR*`.
     Symbol(Shared<SharedCell<Symbol>>),
@@ -1467,18 +1567,35 @@ pub enum LispVal {
     Char(u8),
     /// A 64-bit IEEE 754 floating-point number.
     Float(f64),
-    /// A UTF-8 string literal.
-    String(String),
+    /// A 32-bit IEEE 754 floating-point number (issue #425): `float32`.
+    /// Read as `1.5f0` (the Common Lisp single-float exponent marker),
+    /// produced by `(float32 x)` and by `aref` on a `float32` typed array.
+    /// Arithmetic between two `float32`s (or a `float32` and an integer)
+    /// rounds to `f32` after every operation; any `float64` operand widens
+    /// the whole operation to `float64` (exact widening, then `f64` math).
+    /// An unqualified "float" always means `float64`.
+    Float32(f32),
+    /// A UTF-8 string.
+    ///
+    /// Behind a [`Shared`] pointer (a thin, one-word handle): cloning a
+    /// string value is a reference-count bump, not a heap copy, and the
+    /// variant no longer makes every `LispVal` carry an inline 24-byte
+    /// `String` (whose niche also made every discriminant test a
+    /// multi-instruction decode). Lisp strings are immutable values; every
+    /// string operation builds a new one. Construct with [`LispVal::string`].
+    String(Shared<String>),
     /// A built-in primitive function.  See [`BuiltinFunc`].
     Builtin(BuiltinFunc),
     /// A lexical closure.  See [`Lambda`].
     ///
-    /// Boxed: closures are far larger than the other variants, so storing them
-    /// inline would make every `LispVal` (even a `Number`) as wide as a
-    /// `Lambda`. Boxing keeps `LispVal` small, which is a large win because the
-    /// evaluator clones and moves `LispVal`s constantly (see the perf work in
-    /// the boxing pass). The same reasoning applies to `Fexpr`/`Macro`/`Vau`.
-    Lambda(Box<Lambda>),
+    /// Behind a [`Shared`] pointer: closures are far larger than the other
+    /// variants, so storing them inline would make every `LispVal` (even a
+    /// `Number`) as wide as a `Lambda`. A closure is immutable once made, so
+    /// it is shared rather than boxed: every call site that resolves a
+    /// function name clones the `LispVal`, and a refcount bump replaces the
+    /// deep copy (params `Vec<String>`, body box, id vectors) a `Box` paid on
+    /// every call. `Fexpr`/`Macro`/`Vau` stay boxed (not on the call path).
+    Lambda(Shared<Lambda>),
     /// A fexpr (unevaluated-argument function).  See [`Fexpr`].
     Fexpr(Box<Fexpr>),
     /// A macro (code-returning function).  See [`Macro`].
@@ -1492,13 +1609,16 @@ pub enum LispVal {
     Macro(Shared<Macro>),
     /// A Kernel-style vau operative.  See [`Vau`].
     Vau(Box<Vau>),
-    /// A cons cell.  Children use [`Shared`] (not `Box`) so cloning a list is
-    /// an O(1) refcount bump instead of a deep copy — cons cells are immutable
-    /// in this implementation (`rplaca`/`rplacd` return new cells), so
-    /// structural sharing is sound.
+    /// A cons cell: one [`Shared`] allocation holding both children (a
+    /// [`ConsCell`]), so building a cell is one allocation and the handle is
+    /// one word. Cloning a list is an O(1) refcount bump instead of a deep
+    /// copy — cons cells are immutable in this implementation
+    /// (`rplaca`/`rplacd` return new cells), so structural sharing is sound.
+    /// Build with [`LispVal::cons`]; read with `LispVal::Cons(c)` and
+    /// `c.car` / `c.cdr`.
     ///
     /// **This immutability is load-bearing, not just a circular-list guard**
-    /// (issue #114). Because clones share the same `Shared<LispVal>` children,
+    /// (issue #114). Because clones share the same `Shared<ConsCell>`,
     /// any future op that mutates a cons cell *in place* (a real in-place
     /// `RPLACA`/`RPLACD`, a `SETF`-of-`CAR`, a destructured-slot setter, …)
     /// would silently mutate every value sharing that sub-structure — parser
@@ -1507,10 +1627,7 @@ pub enum LispVal {
     /// shared pointer: use copy-on-write at the mutation point (e.g.
     /// `Rc::make_mut`), rebuild the spine being mutated, or gate destructive
     /// ops behind a distinct `Rc<RefCell<…>>` cell type.
-    Cons {
-        car: Shared<LispVal>,
-        cdr: Shared<LispVal>,
-    },
+    Cons(Shared<ConsCell>),
     /// The empty list / boolean false.  `()` and `NIL` are the same object.
     Nil,
     /// A mutable hash table, used as `(make-hash-table)`.  Keys and values are
@@ -1518,7 +1635,10 @@ pub enum LispVal {
     HashTable(Shared<SharedCell<HashMap<LispVal, LispVal>>>),
     /// A host-registered Rust closure callable from Lisp.  See
     /// [`environment::Environment::register_fn`].
-    Native(Shared<NativeFn>),
+    ///
+    /// The closure is boxed inside the [`Shared`] so the handle is one word
+    /// (a `Shared<dyn Fn>` is two), which keeps every `LispVal` at 16 bytes.
+    Native(Shared<Box<NativeFn>>),
     /// A first-class environment.  Obtained via `(the-environment)` or
     /// `(make-environment)`.  Can be passed to `(eval expr env)`.
     Environment(Shared<Environment>),
@@ -1538,8 +1658,10 @@ pub enum LispVal {
     /// A typed, nominal struct value crossing the typed membrane.
     Struct(Shared<StructObj>),
     /// A host-defined extension value.  Use [`LispVal::ext`] to construct.
-    /// See [`LispValExtension`].
-    Extension(Shared<dyn LispValExtension>),
+    /// See [`LispValExtension`]. The trait object is boxed inside the
+    /// [`Shared`] so the handle is one word (a `Shared<dyn _>` is two), which
+    /// keeps every `LispVal` at 16 bytes.
+    Extension(Shared<Box<dyn LispValExtension>>),
     /// A first-class error/condition value: a message plus an optional data
     /// payload (a cons list of "irritants", or `Nil`).  Constructed with
     /// `(make-error msg data)`, signalled by `(error ...)`, and bound by the
@@ -2688,13 +2810,53 @@ pub struct ChannelObj {
     pub receiver: std::sync::Mutex<std::sync::mpsc::Receiver<String>>,
 }
 
+/// Field storage of a [`StructObj`]: up to four fields live inline in the
+/// record's own allocation, so a record of four or fewer fields is one heap
+/// block (the `Shared` box), not three.
+pub type StructFields = smallvec::SmallVec<[LispVal; 4]>;
+
+// Every `LispVal` is a tag plus one word: payloads wider than a pointer live
+// behind one (`Shared<String>`, `Shared<ConsCell>`, boxed trait objects).
+// Slots, arrays, hash entries and cons cells all scale with this size.
+#[cfg(target_pointer_width = "64")]
+const _: () = assert!(std::mem::size_of::<LispVal>() == 16);
+#[cfg(target_pointer_width = "64")]
+const _: () = assert!(std::mem::size_of::<Option<LispVal>>() == 16);
+
+/// The two children of a [`LispVal::Cons`], stored together in one
+/// allocation.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ConsCell {
+    /// The first element.
+    pub car: LispVal,
+    /// The rest.
+    pub cdr: LispVal,
+}
+
 /// The payload of a [`LispVal::Struct`].
+///
+/// One allocation per record of up to four fields: the brand name is a
+/// shared string (cloning it is a reference-count bump; constructors reuse
+/// one per type) and the fields are stored inline ([`StructFields`]).
 #[derive(Debug, Clone)]
 pub struct StructObj {
     /// Uppercased typed struct name, e.g. `POINT`.
-    pub type_name: String,
+    pub type_name: Shared<str>,
     /// Field values in declaration order.
-    pub fields: Vec<LispVal>,
+    pub fields: StructFields,
+}
+
+impl StructObj {
+    /// A record value of type `type_name` with `fields` in declaration order.
+    pub fn new(
+        type_name: impl Into<Shared<str>>,
+        fields: impl IntoIterator<Item = LispVal>,
+    ) -> Self {
+        StructObj {
+            type_name: type_name.into(),
+            fields: fields.into_iter().collect(),
+        }
+    }
 }
 
 /// Element type tag for a [`LispVal::TypedArray`] / `jit::Value::TypedArray`.
@@ -2702,6 +2864,10 @@ pub struct StructObj {
 pub enum ElemTy {
     Int64,
     Float64,
+    /// Packed IEEE `f32` elements, two per storage word (issue #425): the
+    /// element bytes are a plain `[f32]`, so a host can hand the buffer to
+    /// an `f32` consumer (a GPU upload, `glam`) without a copy.
+    Float32,
 }
 
 impl fmt::Display for ElemTy {
@@ -2709,35 +2875,56 @@ impl fmt::Display for ElemTy {
         match self {
             ElemTy::Int64 => write!(f, "int64"),
             ElemTy::Float64 => write!(f, "float64"),
+            ElemTy::Float32 => write!(f, "float32"),
         }
     }
 }
 
-/// The payload of a [`LispVal::TypedArray`]: a flat array of raw `u64`
-/// words, laid out `[len, e0, e1, …]` — identical to the typed JIT's
-/// call-arena array buffers (`jit::runtime::Ctx::alloc_buffer`) — with a
-/// declared element type. Because the layout already matches, a typed
-/// function whose parameter's array element type agrees with `elem` can take
-/// a raw pointer into `data` directly rather than copying element-by-element
-/// (see `jit::Value::TypedArray` and `jit::types::Value::to_word`).
+impl ElemTy {
+    /// Storage words (header included) for an `n`-element array: `1 + n`
+    /// for the one-word element types, `1 + ceil(n / 2)` for packed `f32`.
+    pub fn storage_words(self, n: usize) -> usize {
+        match self {
+            ElemTy::Int64 | ElemTy::Float64 => n + 1,
+            ElemTy::Float32 => n.div_ceil(2) + 1,
+        }
+    }
+}
+
+/// The payload of a [`LispVal::TypedArray`]: a header-prefixed buffer of raw
+/// `u64` words, `[len, …elements…]` — identical to the typed JIT's call-arena
+/// array buffers (`jit::runtime::Ctx::alloc_buffer`) — with a declared
+/// element type. Because the layout already matches, a typed function whose
+/// parameter's array element type agrees with `elem` can take a raw pointer
+/// into `data` directly rather than copying element-by-element (see
+/// `jit::Value::TypedArray` and `jit::types::Value::to_word`).
 #[derive(Debug, Clone, PartialEq)]
 pub struct TypedArrayObj {
     pub elem: ElemTy,
-    /// `data[0]` is the element count; `data[1..]` are the elements, each one
-    /// `u64` word wide (an `i64` reinterpreted as bits for `Int64`, or
-    /// `f64::to_bits` for `Float64`).
+    /// `data[0]` is the element count. For `Int64`/`Float64`, `data[1..]`
+    /// are the elements, one `u64` word each (an `i64` reinterpreted as
+    /// bits, or `f64::to_bits`). For `Float32` the bytes after the header
+    /// are a packed `[f32; len]` (native endianness, element `i` at byte
+    /// offset `8 + 4*i`), padded to a whole word.
     pub data: SharedCell<Vec<u64>>,
 }
 
 impl TypedArrayObj {
     /// Allocate a new zero-initialized typed array of `n` elements.
     pub fn new(elem: ElemTy, n: usize) -> Self {
-        let mut data = vec![0u64; n + 1];
+        let mut data = vec![0u64; elem.storage_words(n)];
         data[0] = n as u64;
         TypedArrayObj {
             elem,
             data: SharedCell::new(data),
         }
+    }
+
+    /// A `float32` typed array holding a copy of `xs`.
+    pub fn from_f32_slice(xs: &[f32]) -> Self {
+        let a = TypedArrayObj::new(ElemTy::Float32, xs.len());
+        a.with_f32_slice_mut(|dst| dst.copy_from_slice(xs));
+        a
     }
 
     /// Number of elements (the header word), not counting the header itself.
@@ -2749,9 +2936,45 @@ impl TypedArrayObj {
         self.len() == 0
     }
 
+    /// Borrow a `float32` array's elements as `&[f32]` — no copy. `None`
+    /// for any other element type.
+    pub fn with_f32_slice<R>(&self, f: impl FnOnce(&[f32]) -> R) -> Option<R> {
+        if self.elem != ElemTy::Float32 {
+            return None;
+        }
+        let data = self.data.borrow();
+        let len = data[0] as usize;
+        debug_assert!(data.len() >= ElemTy::Float32.storage_words(len));
+        // SAFETY: the buffer holds `1 + ceil(len/2)` words (`new`), so the
+        // `4*len` bytes after the header are in bounds; `u64` alignment
+        // exceeds `f32`'s; every bit pattern is a valid `f32`.
+        let xs = unsafe { std::slice::from_raw_parts(data.as_ptr().add(1) as *const f32, len) };
+        Some(f(xs))
+    }
+
+    /// Borrow a `float32` array's elements as `&mut [f32]` — no copy; writes
+    /// land in the Lisp-visible array. `None` for any other element type.
+    pub fn with_f32_slice_mut<R>(&self, f: impl FnOnce(&mut [f32]) -> R) -> Option<R> {
+        if self.elem != ElemTy::Float32 {
+            return None;
+        }
+        let mut data = self.data.borrow_mut();
+        let len = data[0] as usize;
+        debug_assert!(data.len() >= ElemTy::Float32.storage_words(len));
+        // SAFETY: as `with_f32_slice`; the borrow is exclusive.
+        let xs =
+            unsafe { std::slice::from_raw_parts_mut(data.as_mut_ptr().add(1) as *mut f32, len) };
+        Some(f(xs))
+    }
+
     /// Read element `idx`, boxed as a `LispVal` per `self.elem`. `None` if
     /// `idx` is out of bounds.
     pub fn get(&self, idx: usize) -> Option<LispVal> {
+        if self.elem == ElemTy::Float32 {
+            return self
+                .with_f32_slice(|xs| xs.get(idx).map(|x| LispVal::Float32(*x)))
+                .flatten();
+        }
         let data = self.data.borrow();
         let len = data[0] as usize;
         if idx >= len {
@@ -2761,40 +2984,84 @@ impl TypedArrayObj {
         Some(match self.elem {
             ElemTy::Int64 => LispVal::Number(w as i64),
             ElemTy::Float64 => LispVal::Float(f64::from_bits(w)),
+            ElemTy::Float32 => unreachable!("handled above"),
         })
     }
 
     /// Store `val` at `idx`, converting per `self.elem`. Returns `Err` if
     /// `idx` is out of bounds or `val` is not the right scalar type.
+    ///
+    /// A `float32` array stores what `(float32 val)` would produce: a
+    /// `float32` exactly, a `float64` or an integer rounded to the nearest
+    /// `f32`. A `float64` array widens a `float32` exactly.
     pub fn set(&self, idx: usize, val: &LispVal) -> Result<(), String> {
+        let len = self.len();
+        let check = |len: usize| {
+            if idx >= len {
+                Err(format!(
+                    "typed array: index {idx} out of bounds (length {len})"
+                ))
+            } else {
+                Ok(())
+            }
+        };
+        if self.elem == ElemTy::Float32 {
+            let x = match val {
+                LispVal::Float32(f) => *f,
+                LispVal::Float(f) => *f as f32,
+                LispVal::Number(n) => *n as f32,
+                _ => return Err(self.store_error(val)),
+            };
+            check(len)?;
+            self.with_f32_slice_mut(|xs| xs[idx] = x);
+            return Ok(());
+        }
         let word = match (self.elem, val) {
             (ElemTy::Int64, LispVal::Number(n)) => *n as u64,
             (ElemTy::Float64, LispVal::Float(f)) => f.to_bits(),
+            (ElemTy::Float64, LispVal::Float32(f)) => f64::from(*f).to_bits(),
             (ElemTy::Float64, LispVal::Number(n)) => (*n as f64).to_bits(),
-            _ => {
-                return Err(format!(
-                    "typed array of {}: cannot store {}",
-                    self.elem,
-                    crate::printer::print(val)
-                ));
-            }
+            _ => return Err(self.store_error(val)),
         };
-        let mut data = self.data.borrow_mut();
-        let len = data[0] as usize;
-        if idx >= len {
-            return Err(format!(
-                "typed array: index {idx} out of bounds (length {len})"
-            ));
-        }
-        data[idx + 1] = word;
+        check(len)?;
+        self.data.borrow_mut()[idx + 1] = word;
         Ok(())
+    }
+
+    fn store_error(&self, val: &LispVal) -> String {
+        format!(
+            "typed array of {}: cannot store {}",
+            self.elem,
+            crate::printer::print(val)
+        )
     }
 }
 
 impl LispVal {
+    /// A new cons cell `(car . cdr)`.
+    #[inline]
+    pub fn cons(car: LispVal, cdr: LispVal) -> Self {
+        LispVal::Cons(Shared::new(ConsCell { car, cdr }))
+    }
+
+    /// The cell of a cons, or `None` for any other value.
+    #[inline]
+    pub fn as_cons(&self) -> Option<&ConsCell> {
+        match self {
+            LispVal::Cons(c) => Some(c),
+            _ => None,
+        }
+    }
+
+    /// A string value (see [`LispVal::String`]).
+    #[inline]
+    pub fn string(s: impl Into<String>) -> Self {
+        LispVal::String(Shared::new(s.into()))
+    }
+
     /// Wrap a host value implementing [`LispValExtension`] into a `LispVal`.
     pub fn ext<T: LispValExtension + 'static>(v: T) -> Self {
-        LispVal::Extension(Shared::new(v))
+        LispVal::Extension(Shared::new(Box::new(v)))
     }
 }
 
@@ -2805,13 +3072,18 @@ impl fmt::Debug for LispVal {
             LispVal::Number(n) => write!(f, "Number({n})"),
             LispVal::Char(b) => write!(f, "Char({b})"),
             LispVal::Float(v) => write!(f, "Float({v})"),
+            LispVal::Float32(v) => write!(f, "Float32({v})"),
             LispVal::String(s) => write!(f, "String({s:?})"),
             LispVal::Builtin(b) => write!(f, "Builtin({b:?})"),
             LispVal::Lambda(_) => write!(f, "Lambda(...)"),
             LispVal::Fexpr(_) => write!(f, "Fexpr(...)"),
             LispVal::Macro(_) => write!(f, "Macro(...)"),
             LispVal::Vau(_) => write!(f, "Vau(...)"),
-            LispVal::Cons { car, cdr } => write!(f, "Cons({car:?}, {cdr:?})"),
+            LispVal::Cons(cell) => {
+                let car = &cell.car;
+                let cdr = &cell.cdr;
+                write!(f, "Cons({car:?}, {cdr:?})")
+            }
             LispVal::Nil => write!(f, "Nil"),
             LispVal::HashTable(_) => write!(f, "HashTable(...)"),
             LispVal::Native(_) => write!(f, "Native(...)"),
@@ -2835,22 +3107,37 @@ impl fmt::Debug for LispVal {
 }
 
 impl Clone for LispVal {
+    /// Scalars are copied inline at the call site; everything else takes
+    /// the out-of-line clone (issue #703: the generic clone is a call plus a
+    /// discriminant decode, paid on every variable read).
+    #[inline]
     fn clone(&self) -> Self {
+        match self {
+            LispVal::Number(n) => LispVal::Number(*n),
+            LispVal::Float(f) => LispVal::Float(*f),
+            LispVal::Nil => LispVal::Nil,
+            LispVal::Builtin(b) => LispVal::Builtin(*b),
+            _ => self.clone_slow(),
+        }
+    }
+}
+
+impl LispVal {
+    #[inline(never)]
+    fn clone_slow(&self) -> Self {
         match self {
             LispVal::Symbol(s) => LispVal::Symbol(s.clone()),
             LispVal::Number(n) => LispVal::Number(*n),
             LispVal::Char(b) => LispVal::Char(*b),
             LispVal::Float(f) => LispVal::Float(*f),
+            LispVal::Float32(f) => LispVal::Float32(*f),
             LispVal::String(s) => LispVal::String(s.clone()),
-            LispVal::Builtin(b) => LispVal::Builtin(b.clone()),
+            LispVal::Builtin(b) => LispVal::Builtin(*b),
             LispVal::Lambda(l) => LispVal::Lambda(l.clone()),
             LispVal::Fexpr(x) => LispVal::Fexpr(x.clone()),
             LispVal::Macro(m) => LispVal::Macro(m.clone()),
             LispVal::Vau(v) => LispVal::Vau(v.clone()),
-            LispVal::Cons { car, cdr } => LispVal::Cons {
-                car: car.clone(),
-                cdr: cdr.clone(),
-            },
+            LispVal::Cons(c) => LispVal::Cons(c.clone()),
             LispVal::Nil => LispVal::Nil,
             LispVal::HashTable(h) => LispVal::HashTable(h.clone()),
             LispVal::Native(f) => LispVal::Native(f.clone()),
@@ -2866,6 +3153,62 @@ impl Clone for LispVal {
             #[cfg(feature = "concurrency")]
             LispVal::Channel(c) => LispVal::Channel(std::sync::Arc::clone(c)),
         }
+    }
+}
+
+/// A child the drop loop must unlink: a cons cell this value holds the last
+/// reference to. Dropping it in place would recurse into its own children.
+#[inline]
+fn drop_unlinks(child: &LispVal) -> bool {
+    matches!(child, LispVal::Cons(c) if Shared::strong_count(c) == 1)
+}
+
+/// Dropping a cons cell takes constant native stack, whatever the shape of the
+/// structure it heads (#619). The derived drop recursed once per cell through
+/// both `car` and `cdr`, so freeing a long list or a deeply nested one used
+/// stack in proportion to its length or depth: under `wasm32`, where the host
+/// owns a stack of about 1 MiB, freeing a 10,000-element list trapped the
+/// instance, and on an 8 MiB native thread a 1,000,000-element list aborted
+/// the process. Here, cells whose last reference is being dropped are moved to
+/// a worklist and freed one at a time; the worklist holds one entry per
+/// pending branch, so a list needs no heap allocation. Other values, and cells
+/// still shared elsewhere, cost one discriminant test and one or two
+/// reference-count reads.
+impl Drop for LispVal {
+    #[inline]
+    fn drop(&mut self) {
+        if let LispVal::Cons(c) = self
+            && Shared::strong_count(c) == 1
+            && (drop_unlinks(&c.cdr) || drop_unlinks(&c.car))
+        {
+            drop_cons_iteratively(self);
+        }
+    }
+}
+
+/// The slow path of `Drop for LispVal`: `cell` is a cons this value holds the
+/// last reference to, with at least one child cons it holds the last
+/// reference to.
+#[cold]
+#[inline(never)]
+fn drop_cons_iteratively(cell: &mut LispVal) {
+    let mut pending: smallvec::SmallVec<[LispVal; 8]> = smallvec::SmallVec::new();
+    pending.push(std::mem::replace(cell, LispVal::Nil));
+    while let Some(mut next) = pending.pop() {
+        if let LispVal::Cons(c) = &mut next
+            && let Some(pair) = Shared::get_mut(c)
+        {
+            let car = std::mem::replace(&mut pair.car, LispVal::Nil);
+            let cdr = std::mem::replace(&mut pair.cdr, LispVal::Nil);
+            for child in [cdr, car] {
+                if drop_unlinks(&child) {
+                    pending.push(child);
+                }
+                // Otherwise `child` is released here: shared, or not a cons.
+            }
+        }
+        // `next` now holds `(nil . nil)`, or was shared: dropping it does
+        // not recurse.
     }
 }
 
@@ -2890,17 +3233,21 @@ impl PartialEq for LispVal {
             (LispVal::Number(a), LispVal::Number(b)) => a == b,
             (LispVal::Char(a), LispVal::Char(b)) => a == b,
             (LispVal::Float(a), LispVal::Float(b)) => lisp_float_eq(*a, *b),
+            (LispVal::Float32(a), LispVal::Float32(b)) => {
+                lisp_float_eq(f64::from(*a), f64::from(*b))
+            }
             (LispVal::String(a), LispVal::String(b)) => a == b,
-            (
-                LispVal::Cons {
-                    car: car1,
-                    cdr: cdr1,
-                },
-                LispVal::Cons {
-                    car: car2,
-                    cdr: cdr2,
-                },
-            ) => car1 == car2 && cdr1 == cdr2,
+            // Identity first: conses are immutable (RPLACA/RPLACD build new
+            // cells) and every arm below is reflexive (floats compare NaN
+            // equal to itself, `lisp_float_eq`), so a cell equals itself.
+            (LispVal::Cons(cell2), LispVal::Cons(cell1)) if Shared::ptr_eq(cell2, cell1) => true,
+            (LispVal::Cons(cell2), LispVal::Cons(cell1)) => {
+                let car1 = &cell2.car;
+                let cdr1 = &cell2.cdr;
+                let car2 = &cell1.car;
+                let cdr2 = &cell1.cdr;
+                car1 == car2 && cdr1 == cdr2
+            }
             (LispVal::Nil, LispVal::Nil) => true,
             (LispVal::HashTable(a), LispVal::HashTable(b)) => Shared::ptr_eq(a, b),
             (LispVal::Builtin(a), LispVal::Builtin(b)) => a == b,
@@ -2915,7 +3262,7 @@ impl PartialEq for LispVal {
             (LispVal::Struct(a), LispVal::Struct(b)) => {
                 a.type_name == b.type_name && a.fields == b.fields
             }
-            (LispVal::Extension(a), LispVal::Extension(b)) => a.eq_ext(b.as_ref()),
+            (LispVal::Extension(a), LispVal::Extension(b)) => a.eq_ext(b.as_ref().as_ref()),
             (LispVal::Error(a), LispVal::Error(b)) => a.message == b.message && a.data == b.data,
             // Ports are opaque and compare by identity (issue #255), like
             // Array/HashTable/Native/Environment.
@@ -2942,8 +3289,13 @@ impl Hash for LispVal {
             LispVal::Number(n) => n.hash(state),
             LispVal::Char(b) => b.hash(state),
             LispVal::Float(f) => lisp_float_hash_bits(*f).hash(state),
+            // Exact widening keeps the canonicalization (NaN, ±0.0) of the
+            // float64 arm; the tag keeps `1.5f0` and `1.5` (unequal) apart.
+            LispVal::Float32(f) => (0xF32u32, lisp_float_hash_bits(f64::from(*f))).hash(state),
             LispVal::String(s) => s.hash(state),
-            LispVal::Cons { car, cdr } => {
+            LispVal::Cons(cell) => {
+                let car = &cell.car;
+                let cdr = &cell.cdr;
                 car.hash(state);
                 cdr.hash(state);
             }
@@ -3046,6 +3398,12 @@ impl From<f64> for LispVal {
     }
 }
 
+impl From<f32> for LispVal {
+    fn from(f: f32) -> Self {
+        LispVal::Float32(f)
+    }
+}
+
 impl From<bool> for LispVal {
     fn from(b: bool) -> Self {
         if b {
@@ -3066,13 +3424,13 @@ impl From<bool> for LispVal {
 
 impl From<String> for LispVal {
     fn from(s: String) -> Self {
-        LispVal::String(s)
+        LispVal::string(s)
     }
 }
 
 impl From<&str> for LispVal {
     fn from(s: &str) -> Self {
-        LispVal::String(s.to_string())
+        LispVal::string(s.to_string())
     }
 }
 
@@ -3080,10 +3438,7 @@ impl From<Vec<LispVal>> for LispVal {
     fn from(v: Vec<LispVal>) -> Self {
         v.into_iter()
             .rev()
-            .fold(LispVal::Nil, |cdr, car| LispVal::Cons {
-                car: Shared::new(car),
-                cdr: Shared::new(cdr),
-            })
+            .fold(LispVal::Nil, |cdr, car| LispVal::cons(car, cdr))
     }
 }
 
@@ -3123,7 +3478,26 @@ impl TryFrom<LispVal> for f64 {
     fn try_from(val: LispVal) -> Result<Self, Self::Error> {
         match val {
             LispVal::Float(f) => Ok(f),
+            LispVal::Float32(f) => Ok(f64::from(f)),
             LispVal::Number(n) => Ok(n as f64),
+            other => Err(LispError::Generic(format!(
+                "expected number, got {}",
+                err_val_display(&other)
+            ))),
+        }
+    }
+}
+
+/// A host asking for an `f32` gets one: a `float32` converts exactly, a
+/// `float64` or an integer rounds to the nearest `f32` (ties to even), the
+/// same conversion as Lisp `(float32 x)`.
+impl TryFrom<LispVal> for f32 {
+    type Error = LispError;
+    fn try_from(val: LispVal) -> Result<Self, Self::Error> {
+        match val {
+            LispVal::Float32(f) => Ok(f),
+            LispVal::Float(f) => Ok(f as f32),
+            LispVal::Number(n) => Ok(n as f32),
             other => Err(LispError::Generic(format!(
                 "expected number, got {}",
                 err_val_display(&other)
@@ -3143,7 +3517,7 @@ impl TryFrom<LispVal> for String {
     type Error = LispError;
     fn try_from(val: LispVal) -> Result<Self, Self::Error> {
         match val {
-            LispVal::String(s) => Ok(s),
+            LispVal::String(ref s) => Ok(s.to_string()),
             other => Err(LispError::Generic(format!(
                 "expected string, got {}",
                 err_val_display(&other)
@@ -3189,6 +3563,7 @@ impl LispVal {
     pub fn as_float(&self) -> Result<f64, LispError> {
         match self {
             LispVal::Float(f) => Ok(*f),
+            LispVal::Float32(f) => Ok(f64::from(*f)),
             LispVal::Number(n) => Ok(*n as f64),
             other => Err(LispError::Generic(format!(
                 "expected number, got {}",
@@ -3221,8 +3596,10 @@ impl LispVal {
         loop {
             match current {
                 LispVal::Nil => break,
-                LispVal::Cons { car, cdr } => {
-                    result.push(car.as_ref().clone());
+                LispVal::Cons(cell) => {
+                    let car = &cell.car;
+                    let cdr = &cell.cdr;
+                    result.push(car.clone());
                     current = cdr;
                 }
                 other => {
@@ -3579,6 +3956,11 @@ const OPTIONAL_MODULES: &[(&str, &str, &str)] = &[
         "99-help-data.lisp",
         include_str!("../lib/99-help-data.lisp"),
     ),
+    (
+        "TYPED-ISLAND",
+        "47-typed-island.lisp",
+        include_str!("../lib/47-typed-island.lisp"),
+    ),
 ];
 
 /// (source, origin) for `name` (already uppercased) via the first two tiers
@@ -3620,6 +4002,9 @@ pub fn eval_module_source(
     src: &str,
     env: &Shared<Environment>,
 ) -> Result<(), LispError> {
+    // An embedded optional module required by name gets the same boot
+    // treatment as the eager load (see `boot`).
+    let _embedded = boot::is_embedded_source(src).then(boot::EmbeddedLoad::enter);
     let stripped = reader::strip_shebang(src);
     let mut rest = stripped;
     loop {
@@ -3646,6 +4031,16 @@ pub fn eval_module_source(
     }
 }
 
+/// Every embedded stdlib source text (the eager list, the Prelude, and the
+/// optional modules `require` can resolve).
+pub(crate) fn embedded_sources() -> impl Iterator<Item = &'static str> {
+    STDLIB_SOURCES
+        .iter()
+        .map(|(_, s)| *s)
+        .chain(PRELUDE_SOURCES.iter().map(|(_, s)| *s))
+        .chain(OPTIONAL_MODULES.iter().map(|(_, _, s)| *s))
+}
+
 /// Evaluate the embedded standard library into `env`.
 ///
 /// This is called by [`Environment::with_stdlib`]; call it directly if you want
@@ -3663,7 +4058,53 @@ pub fn eval_module_source(
 /// that `require` call would redundantly re-evaluate the dependency a
 /// second time instead of seeing it already loaded.
 pub fn load_stdlib(env: &Shared<Environment>) -> Result<(), LispError> {
-    for (filename, src) in STDLIB_SOURCES {
+    load_stdlib_files(env, |_| true)
+}
+
+/// The files of the core world ([`Environment::with_core`], the CLI's
+/// default): the Prelude, the portable checker (it wraps the declaration
+/// functions that records, variants and types call), records
+/// (`condensation`), modules, variants, the type table and protocols
+/// (protocols rebinds `length`, `map`, `for-each`, ... so it must be present
+/// before user code, never loaded later). Every other stdlib file is a
+/// library: `(require 'name)`.
+pub const CORE_FILES: &[&str] = &[
+    "00-core.lisp",
+    "01-list.lisp",
+    "02-cxr.lisp",
+    "03-meta.lisp",
+    "04-predicates.lisp",
+    "05-math.lisp",
+    "06-require.lisp",
+    "08-vau.lisp",
+    "12-control.lisp",
+    "13-functional.lisp",
+    "14-strings.lisp",
+    "15-sets-hash.lisp",
+    "16-conditions.lisp",
+    "17-arrays.lisp",
+    "18-format.lisp",
+    "21-cl-compat.lisp",
+    "46-hm-check.lisp",
+    "20-condensation.lisp",
+    "27-modules.lisp",
+    "25-variants.lisp",
+    "28-types.lisp",
+    "29-protocols.lisp",
+];
+
+/// Evaluate the core world's files (see [`CORE_FILES`]) into `env`, in the
+/// stdlib's load order, marking the requirable ones loaded.
+pub fn load_core(env: &Shared<Environment>) -> Result<(), LispError> {
+    load_stdlib_files(env, |f| CORE_FILES.contains(&f))
+}
+
+fn load_stdlib_files(
+    env: &Shared<Environment>,
+    include: impl Fn(&str) -> bool,
+) -> Result<(), LispError> {
+    let _embedded = boot::EmbeddedLoad::enter();
+    for (filename, src) in STDLIB_SOURCES.iter().filter(|(f, _)| include(f)) {
         let exprs = reader::read_all(src, env)
             .map_err(|e| LispError::Generic(format!("stdlib parse error in {filename}: {e}")))?;
         for expr in exprs {
@@ -3680,6 +4121,7 @@ pub fn load_stdlib(env: &Shared<Environment>) -> Result<(), LispError> {
             })?;
         }
     }
+    env.register_stdlib_intrinsics();
     Ok(())
 }
 
@@ -3688,6 +4130,7 @@ pub fn load_stdlib(env: &Shared<Environment>) -> Result<(), LispError> {
 /// This is called by [`Environment::with_prelude`]; call it directly if you
 /// want to load just the Prelude into an environment you already have.
 pub fn load_prelude(env: &Shared<Environment>) -> Result<(), LispError> {
+    let _embedded = boot::EmbeddedLoad::enter();
     for (filename, src) in PRELUDE_SOURCES {
         let exprs = reader::read_all(src, env)
             .map_err(|e| LispError::Generic(format!("prelude parse error in {filename}: {e}")))?;
@@ -3697,6 +4140,7 @@ pub fn load_prelude(env: &Shared<Environment>) -> Result<(), LispError> {
             })?;
         }
     }
+    env.register_stdlib_intrinsics();
     Ok(())
 }
 
@@ -3718,7 +4162,7 @@ pub fn loaded_modules(env: &Shared<Environment>) -> Vec<String> {
             .unwrap_or_default()
             .into_iter()
             .filter_map(|v| match v {
-                LispVal::Symbol(s) => Some(s.borrow().name.clone()),
+                LispVal::Symbol(ref s) => Some(s.borrow().name.clone()),
                 _ => None,
             })
             .collect(),
@@ -3880,7 +4324,7 @@ pub fn native_entry(
 /// error (`teaching_errors::teaching_suffix`) so fast-call errors read
 /// identically to the equivalent `eval_str` failure.
 fn unbound_fn_error(name: &str, env: &Shared<Environment>) -> LispError {
-    let suffix = teaching_errors::teaching_suffix(name, env.bound_symbol_names().into_iter());
+    let suffix = boot::unbound_suffix(name, env);
     LispError::Generic(format!("Unbound variable: {name}{suffix}"))
 }
 
@@ -3925,8 +4369,10 @@ pub fn format_error_with_backtrace(e: &LispError, env: &Shared<Environment>) -> 
 fn proper_list_to_vec(list: &LispVal, context: &str) -> Result<Vec<LispVal>, LispError> {
     let mut out = Vec::new();
     let mut current = list;
-    while let LispVal::Cons { car, cdr } = current {
-        out.push(car.as_ref().clone());
+    while let LispVal::Cons(cell) = current {
+        let car = &cell.car;
+        let cdr = &cell.cdr;
+        out.push(car.clone());
         current = cdr;
     }
     if *current != LispVal::Nil {
@@ -3939,10 +4385,12 @@ fn proper_list_to_vec(list: &LispVal, context: &str) -> Result<Vec<LispVal>, Lis
 }
 
 fn include_target(form: &LispVal) -> Result<Option<String>, LispError> {
-    let LispVal::Cons { car, cdr } = form else {
+    let LispVal::Cons(cell) = form else {
         return Ok(None);
     };
-    let LispVal::Symbol(sym) = car.as_ref() else {
+    let car = &cell.car;
+    let cdr = &cell.cdr;
+    let LispVal::Symbol(sym) = car else {
         return Ok(None);
     };
     if sym.borrow().name != "INCLUDE" {
@@ -3956,7 +4404,7 @@ fn include_target(form: &LispVal) -> Result<Option<String>, LispError> {
         ));
     }
     match &args[0] {
-        LispVal::String(path) => Ok(Some(path.clone())),
+        LispVal::String(path) => Ok(Some(path.to_string())),
         other => Err(LispError::Generic(format!(
             "INCLUDE: expected a string path, got {}",
             err_val_display(other)

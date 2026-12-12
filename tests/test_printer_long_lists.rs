@@ -12,10 +12,7 @@ use std::time::{Duration, Instant};
 use test_helpers::env_with_stdlib;
 
 fn cons(car: LispVal, cdr: LispVal) -> LispVal {
-    LispVal::Cons {
-        car: Shared::new(car),
-        cdr: Shared::new(cdr),
-    }
+    LispVal::cons(car, cdr)
 }
 
 fn list(items: Vec<LispVal>) -> LispVal {
@@ -30,7 +27,7 @@ fn n(i: i64) -> LispVal {
 }
 
 fn s(x: &str) -> LispVal {
-    LispVal::String(x.to_string())
+    LispVal::string(x)
 }
 
 /// The pre-#509 list algorithm, kept as a reference: every list is printed by
@@ -39,13 +36,21 @@ fn s(x: &str) -> LispVal {
 fn reference_print(val: &LispVal) -> String {
     fn contents(cdr: &LispVal) -> String {
         match cdr {
-            LispVal::Cons { car, cdr } => format!(" {}", reference_print(car)) + &contents(cdr),
+            LispVal::Cons(cell2) => {
+                let car = &cell2.car;
+                let cdr = &cell2.cdr;
+                format!(" {}", reference_print(car)) + &contents(cdr)
+            }
             LispVal::Nil => "".to_string(),
             _ => format!(" . {}", reference_print(cdr)),
         }
     }
     match val {
-        LispVal::Cons { car, cdr } => format!("({}{})", reference_print(car), contents(cdr)),
+        LispVal::Cons(cell1) => {
+            let car = &cell1.car;
+            let cdr = &cell1.cdr;
+            format!("({}{})", reference_print(car), contents(cdr))
+        }
         other => print(other),
     }
 }
@@ -121,13 +126,13 @@ fn quote_forms_print_unchanged() {
 #[test]
 fn records_and_errors_print_unchanged() {
     let rec = LispVal::Struct(Shared::new(StructObj {
-        type_name: "PT".to_string(),
-        fields: vec![n(3), list(vec![s("a\"b"), s("c")]), cons(n(1), n(2))],
+        type_name: "PT".into(),
+        fields: vec![n(3), list(vec![s("a\"b"), s("c")]), cons(n(1), n(2))].into(),
     }));
     assert_eq!(print(&rec), r#"#S(PT 3 ("a\"b" "c") (1 . 2))"#);
     let empty = LispVal::Struct(Shared::new(StructObj {
-        type_name: "EMPTY".to_string(),
-        fields: vec![],
+        type_name: "EMPTY".into(),
+        fields: vec![].into(),
     }));
     assert_eq!(print(&empty), "#S(EMPTY)");
     assert_prints(
@@ -210,17 +215,40 @@ fn long_dotted_list_prints_its_tail() {
 fn long_list_spine_does_not_consume_rust_stack() {
     // A 64 KiB thread stack cannot hold one Rust frame per cons of a
     // 100k-element spine; the loop-based printer needs only constant stack
-    // for the spine. `forget` avoids the recursive `Rc` drop on this thread.
+    // for the spine. The list is dropped on this thread too, which the
+    // iterative cons drop makes constant-stack (#619).
     let out = std::thread::Builder::new()
         .stack_size(64 * 1024)
         .spawn(|| {
             let val = long_list(100_000, LispVal::Nil);
             let out = print(&val);
-            std::mem::forget(val);
+            drop(val);
             out.len()
         })
         .expect("spawn")
         .join()
         .expect("printing a long list overflowed a small stack");
     assert_eq!(out, expected_long(100_000, "").len());
+}
+
+#[test]
+fn deeply_nested_list_does_not_consume_rust_stack() {
+    // `((((...))))`, nested through the car: the printer keeps pending tails
+    // on an explicit stack, so depth costs no Rust frames (#619).
+    const DEPTH: usize = 100_000;
+    let out = std::thread::Builder::new()
+        .stack_size(64 * 1024)
+        .spawn(|| {
+            let mut val = LispVal::Nil;
+            for _ in 0..DEPTH {
+                val = LispVal::cons(val, LispVal::Nil);
+            }
+            let out = print(&val);
+            drop(val);
+            out
+        })
+        .expect("spawn")
+        .join()
+        .expect("printing a deeply nested list overflowed a small stack");
+    assert_eq!(out, format!("{}(){}", "(".repeat(DEPTH), ")".repeat(DEPTH)));
 }

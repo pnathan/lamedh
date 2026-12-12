@@ -794,11 +794,13 @@ fn list_items(v: &LispVal) -> Vec<LispVal> {
     let mut out = Vec::new();
     let mut cur = v.clone();
     loop {
-        match cur {
+        match &cur {
             LispVal::Nil => break,
-            LispVal::Cons { car, cdr } => {
-                out.push(car.as_ref().clone());
-                cur = cdr.as_ref().clone();
+            LispVal::Cons(cell) => {
+                let car = &cell.car;
+                let cdr = &cell.cdr;
+                out.push(car.clone());
+                cur = cdr.clone();
             }
             _ => break,
         }

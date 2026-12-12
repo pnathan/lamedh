@@ -163,13 +163,14 @@ is inherited from EQ: equal strings are EQ here."
 
 (defun type-of (x)
   "CL TYPE-OF: a symbol naming X's runtime type. NULL, CONS, CHARACTER,
-FLOAT, INTEGER, STRING, SYMBOL, TYPED-ARRAY, ARRAY, HASH-TABLE, ERROR,
+FLOAT, FLOAT32, INTEGER, STRING, SYMBOL, TYPED-ARRAY, ARRAY, HASH-TABLE, ERROR,
 MACRO, FUNCTION (lambdas, builtins, fexprs and vau operatives), PORT or
 EXTENSION; a record yields its brand, e.g. POINT for a DEFRECORD POINT.
 Anything else is T."
   (cond ((null x) 'null)
         ((consp x) 'cons)
         ((charp x) 'character)
+        ((float32p x) 'float32)
         ((floatp x) 'float)
         ((numberp x) 'integer)
         ((stringp x) 'string)

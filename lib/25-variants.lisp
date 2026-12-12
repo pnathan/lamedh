@@ -22,6 +22,11 @@
 
 ;;; ---- defvariant --------------------------------------------------------
 
+;; Load-time dependency: the definitions below call CONDENSE-PUT
+;; (lib/20-condensation.lisp) while this file loads, so it must be
+;; required before them, not only via 'modules at the end.
+(require 'condensation)
+
 (defun $variant-ctor-forms (ctor field-specs variant params)
   "Definitions for one constructor: branded record, bare-name constructor,
 getters, and predicate -- every scheme declared in lockstep. PARAMS non-nil
@@ -177,16 +182,124 @@ The variant is identified from the first constructor clause's brand."
              e)))
     (t ($variant-dispatch val brand (cdr clauses) e))))
 
-(defvau variant-case (x e)
-  "(VARIANT-CASE expr (ctor (vars...) body...) ... [(else body...)])
--- dispatch on EXPR's constructor brand, binding the constructor's fields
-to VARS positionally. EXHAUSTIVE: unless an ELSE clause is present, every
-constructor of the variant must be covered or the case errors, naming the
-missing brands."
+;;; The original operative, kept verbatim as the reference semantics: the
+;;; macro below falls back to it for malformed clause shapes (so their errors
+;;; stay runtime errors with the same wording), and the differential tests
+;;; run every case through both.
+(defvau $variant-case-dynamic (x e)
+  "Reference (operative) VARIANT-CASE: re-checks exhaustiveness and builds a
+fresh binding form for EVAL on every call."
   (let ((val (eval (car x) e))
         (clauses (cdr x)))
     ($variant-check-exhaustive clauses)
     ($variant-dispatch val (record-brand val) clauses e)))
+
+(defun $variant-proper-list-p (x)
+  (cond ((null x) t)
+        ((consp x) ($variant-proper-list-p (cdr x)))
+        (t nil)))
+
+(defun $variant-clauses-well-formed-p (clauses)
+  "Every clause is a cons and every constructor clause's binding list is a
+proper list -- the shapes the macro expansion can lower statically."
+  (cond ((null clauses) t)
+        ((not (consp clauses)) nil)
+        ((not (consp (car clauses))) nil)
+        ((and (not (eq (car (car clauses)) 'else))
+              (not ($variant-proper-list-p (cadr (car clauses)))))
+         nil)
+        (t ($variant-clauses-well-formed-p (cdr clauses)))))
+
+(defun $variant-still-exhaustive (ctor variant ctors clauses)
+  "Runtime re-validation of an expansion-time exhaustiveness verdict (#687).
+The verdict depends only on the clause set (fixed at the call site), the
+variant CTOR belongs to, and that variant's constructor list; while both
+still match what the expansion saw, it stands. Otherwise (a DEFVARIANT ran
+since) the full check runs, exactly as the operative did on every call."
+  (if (and (eq (condense-get ctor "condense.variant") variant)
+           (or (null variant)
+               (equal (condense-get variant "condense.ctors") ctors)))
+      t
+      ($variant-check-exhaustive clauses)))
+
+(defun $variant-fields (val ctor n)
+  "VAL's field values, erroring like the operative when a clause binds a
+different number of variables than CTOR has fields."
+  (let ((fields (record-fields val)))
+    (if (= (length fields) n)
+        fields
+        (error (concat "variant-case: clause for " (princ-to-string ctor)
+                       " binds the wrong number of fields")))))
+
+(defun $variant-guard-form (clauses)
+  "The exhaustiveness guard for an expansion: NIL (no check needed: an ELSE
+clause, or no constructor clause), a cheap epoch-style re-validation when
+the clauses are exhaustive now, or the full (erroring) check when not."
+  (let* ((covered ($variant-clause-ctors clauses))
+         (has-else (not (null (assoc 'else clauses))))
+         (variant (if covered (condense-get (car covered) "condense.variant") nil)))
+    (cond
+      ((or has-else (null covered)) nil)
+      ((and variant
+            (filter (lambda (c) (not (member c covered)))
+                    (condense-get variant "condense.ctors")))
+       `($variant-check-exhaustive ',clauses))
+      (t `($variant-still-exhaustive ',(car covered) ',variant
+                                     ',(if variant (condense-get variant "condense.ctors") nil)
+                                     ',clauses)))))
+
+;; The expansion below names no public function: Lamedh is a Lisp-1, so a
+;; call site that binds CAR, EQ, ERROR ... (a parameter, a LET) would
+;; otherwise hijack the expansion. These private aliases hold the kernel
+;; functions themselves (a builtin value where the host has one; a host that
+;; compiles RECORD-BRAND or ERROR as a form gets a wrapper).
+(def $hyg-car car)
+(def $hyg-nth nth)
+(def $hyg-eq eq)
+(def $hyg-concat concat)
+(def $hyg-princ-to-string princ-to-string)
+(def $hyg-error (if (boundp 'error)
+                    error
+                    (lambda (msg &rest data)
+                      (if data (error msg (car data)) (error msg)))))
+(def $hyg-record-brand (if (boundp 'record-brand) record-brand (lambda (x) (record-brand x))))
+
+(defun $variant-clause-binds (vars fs i)
+  (if (null vars)
+      nil
+      (cons (list (car vars) (if (= i 0) `($hyg-car ,fs) `($hyg-nth ,i ,fs)))
+            ($variant-clause-binds (cdr vars) fs (+ i 1)))))
+
+(defun $variant-cond-clause (clause val brand)
+  (if (eq (car clause) 'else)
+      `(t (progn ,@(cdr clause)))
+      (let ((fs (gensym)))
+        `(($hyg-eq ,brand ',(car clause))
+          (let ((,fs ($variant-fields ,val ',(car clause) ,(length (cadr clause)))))
+            (let ,($variant-clause-binds (cadr clause) fs 0)
+              ,@(cddr clause)))))))
+
+(defmacro variant-case (scrutinee &rest clauses)
+  "(VARIANT-CASE expr (ctor (vars...) body...) ... [(else body...)])
+-- dispatch on EXPR's constructor brand, binding the constructor's fields
+to VARS positionally. EXHAUSTIVE: unless an ELSE clause is present, every
+constructor of the variant must be covered or the case errors, naming the
+missing brands. A macro (#687): the expansion is cached per call site, and
+a cheap guard re-validates exhaustiveness if the variant is redefined."
+  (if (not ($variant-clauses-well-formed-p clauses))
+      `($variant-case-dynamic ,scrutinee ,@clauses)
+      (let ((val (gensym))
+            (brand (gensym))
+            (guard ($variant-guard-form clauses)))
+        `(let ((,val ,scrutinee))
+           ,@(if guard (list guard) nil)
+           (let ((,brand ($hyg-record-brand ,val)))
+             (cond
+               ,@(mapcar (lambda (c) ($variant-cond-clause c val brand)) clauses)
+               ,@(if (assoc 'else clauses)
+                     nil
+                     `((t ($hyg-error ($hyg-concat "variant-case: no clause for brand "
+                                                   ($hyg-princ-to-string ,brand))))))))))))
 
 ;;; ---- Option ------------------------------------------------------------
 

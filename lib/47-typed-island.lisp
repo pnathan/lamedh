@@ -71,6 +71,12 @@
 ;;; 1. Source: what will be typed is what will run.
 ;;; ==========================================================================
 
+;; A library (`(require 'typed-island)`, `--library typed-island`). It calls
+;; OPTIMIZE-FORM (optimizer-vau, rules) and the module system.
+(require 'modules)
+(require 'optimizer-vau)
+(require 'rules)
+
 (defun island-typed-plist-source (name)
   "(PARAMS . BODY) for a NAME whose live value is the host's typed membrane.
 
@@ -173,7 +179,7 @@ GUARDED install rebound to its guard, the source that install recorded
 (defun island-annotation-p (form)
   "Is FORM a type in the simple annotation grammar (try_parse_ty_simple)?"
   (cond
-    ((symbolp form) (if (member form '(int64 float64 bool char u8 byte boxed)) t nil))
+    ((symbolp form) (if (member form '(int64 float64 float32 bool char u8 byte boxed)) t nil))
     ((and (consp form) (eq (car form) 'array) (consp (cdr form)) (null (cddr form)))
      (island-annotation-p (cadr form)))
     (t nil)))
@@ -277,7 +283,10 @@ until the first item that is not one."
 (def $island-freeze-fuel 256)
 
 (defun island-macro-head-p (head)
-  (and (symbolp head) head (boundp head)
+  ;; VARIANT-CASE became a macro for speed (#687) but stays a head form the
+  ;; elaborator types itself (hm-elab-variant-case, Rust elab_variant_case);
+  ;; freezing must not expand it into the brand/field plumbing.
+  (and (symbolp head) head (not (eq head 'variant-case)) (boundp head)
        (macrop (handler-case (eval head) (error (e) nil)))))
 
 (defun island-freeze (form)
@@ -563,14 +572,16 @@ spelled out so a host with no `eval`-time kernel can consume it offline."
 
 (defun island-arg-fits-p (ty x)
   "Would the kernel's membrane accept X for a parameter of surface type TY?
-Mirrors `lispval_to_typed`: INT64 an integer; FLOAT64 a float or an integer;
+Mirrors `lispval_to_typed`: INT64 an integer; FLOAT64 a float64 or an integer;
+FLOAT32 a float32 only;
 BOOL anything (truthiness); CHAR a char or an integer 0..255; BOXED anything;
 `(array char)` a string, a typed array, or an array of fitting elements; any
 other `(array T)` a typed array or an array of fitting elements; a struct
 name a record of that brand."
   (cond
     ((eq ty 'int64) (and (numberp x) (not (floatp x))))
-    ((eq ty 'float64) (numberp x))
+    ((eq ty 'float64) (and (numberp x) (not (float32p x))))
+    ((eq ty 'float32) (float32p x))
     ((eq ty 'bool) t)
     ((eq ty 'boxed) t)
     ((member ty '(char u8 byte))
@@ -625,6 +636,10 @@ strict membrane, and a guard built over that would fall back to an error."
                 (let* ((typed (eval (car m) e))
                        (types (mapcar #'cadr (island-typed-params m)))
                        (guard (island-guard types typed orig)))
+                  ;; The guard answers as the typed entry does: keep the
+                  ;; typed edition, so member-to-member calls stay direct
+                  ;; (#673).
+                  (putp (car m) "$keep-typed-edition" t)
                   (eval (list 'def (car m) (list 'quote guard)) e)
                   (putp (car m) $island-guard-key
                         (list guard (cadr (caddr m)) (cddr (caddr m))
@@ -709,3 +724,5 @@ agreed on, and every other entry verbatim."
           (if (assoc 'regressions island)
               (list (cons 'regressions (length (island-regressions island))))
               nil)))
+
+(provide 'typed-island)

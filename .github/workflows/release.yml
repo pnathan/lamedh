@@ -85,17 +85,17 @@ jobs:
 
       - name: Build (native)
         if: '!matrix.cross'
-        run: cargo build --release --locked --target ${{ matrix.target }} --package lamedh-cli
+        run: cargo build --profile dist --locked --target ${{ matrix.target }} --package lamedh-cli
 
       - name: Build (cross)
         if: matrix.cross
-        run: cross build --release --locked --target ${{ matrix.target }} --package lamedh-cli
+        run: cross build --profile dist --locked --target ${{ matrix.target }} --package lamedh-cli
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.asset_name }}
-          path: target/${{ matrix.target }}/release/${{ matrix.artifact_name }}
+          path: target/${{ matrix.target }}/dist/${{ matrix.artifact_name }}
           if-no-files-found: error
 
   publish:

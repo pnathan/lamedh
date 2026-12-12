@@ -303,8 +303,8 @@ fn test_float_hash_as_key() {
     let result = eval_str(input);
     println!("Float hash key result: {:?}", result);
     // Should return "pi"
-    if let Ok(LispVal::String(s)) = result {
-        assert_eq!(s, "pi");
+    if let Ok(LispVal::String(s)) = &result {
+        assert_eq!(s.as_str(), "pi");
     } else {
         panic!("Expected string, got {:?}", result);
     }

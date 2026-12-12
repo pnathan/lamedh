@@ -164,7 +164,7 @@ pub(super) fn apply_introspection(
             match env.jit_declare_scheme(&name, &args[1]) {
                 Ok(rendered) => {
                     let form =
-                        crate::reader::read(&rendered, env).unwrap_or(LispVal::String(rendered));
+                        crate::reader::read(&rendered, env).unwrap_or(LispVal::string(rendered));
                     Ok(form)
                 }
                 Err(e) => Err(LispError::Generic(format!("declare-type!: {e}"))),
@@ -268,10 +268,11 @@ pub(super) fn describe_kind(val: &LispVal) -> &'static str {
         LispVal::Native(_) => "a host-native function",
         LispVal::Number(_) => "bound to an integer",
         LispVal::Float(_) => "bound to a float",
+        LispVal::Float32(_) => "bound to a float32",
         LispVal::Char(_) => "bound to a character",
         LispVal::String(_) => "bound to a string",
         LispVal::Symbol(_) => "bound to a symbol",
-        LispVal::Cons { .. } => "bound to a list",
+        LispVal::Cons(_) => "bound to a list",
         LispVal::Nil => "bound to NIL (the empty list / false)",
         LispVal::HashTable(_) => "bound to a hash table",
         LispVal::Array(_) => "bound to an array",
@@ -322,10 +323,11 @@ pub(super) fn push_value_detail(out: &mut String, val: &LispVal) {
         // Self-representing scalars/aggregates: show the value itself.
         LispVal::Number(_)
         | LispVal::Float(_)
+        | LispVal::Float32(_)
         | LispVal::Char(_)
         | LispVal::String(_)
         | LispVal::Symbol(_)
-        | LispVal::Cons { .. } => {
+        | LispVal::Cons(_) => {
             out.push_str(&format!("  Value: {}\n", crate::printer::print(val)));
         }
         _ => {}
@@ -394,10 +396,10 @@ pub(super) fn param_list_form(
 /// Splice a closure body into its top-level forms. Multi-form bodies are stored
 /// wrapped in `(PROGN ...)`; a single-form body is returned as one element.
 pub(super) fn body_forms(body: &LispVal) -> Vec<LispVal> {
-    if let LispVal::Cons { car, cdr } = body
-        && let LispVal::Symbol(s) = &**car
+    if let LispVal::Cons(c) = body
+        && let LispVal::Symbol(s) = &c.car
         && s.borrow().name == "PROGN"
-        && let Ok(forms) = list_to_vec_ctx(cdr, "PROGN body")
+        && let Ok(forms) = list_to_vec_ctx(&c.cdr, "PROGN body")
     {
         return forms;
     }
@@ -447,9 +449,9 @@ pub(super) fn reconstruct_source(val: &LispVal, env: &Shared<Environment>) -> Op
 /// atoms are kept on one line; lists containing sub-lists are expanded.
 pub(super) fn render_form_tree(form: &LispVal, depth: usize, out: &mut String) {
     let pad = "  ".repeat(depth);
-    if let LispVal::Cons { .. } = form {
+    if let LispVal::Cons(_) = form {
         match list_to_vec_ctx(form, "form tree") {
-            Ok(items) if items.iter().any(|i| matches!(i, LispVal::Cons { .. })) => {
+            Ok(items) if items.iter().any(|i| matches!(i, LispVal::Cons(_))) => {
                 out.push_str(&format!("{pad}(\n"));
                 for it in &items {
                     render_form_tree(it, depth + 1, out);
