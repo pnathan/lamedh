@@ -1440,12 +1440,30 @@ impl Cx<'_> {
         let slot = scope.len();
         scope.push((var_name, Ty::Int64));
         *max = (*max).max(scope.len());
-        let body_core = self.elab_loop_body(&args[1..], scope, max)?;
+        let mut body_core = self.elab_loop_body(&args[1..], scope, max)?;
         scope.truncate(saved);
+
+        // The tree-walker and the closure IR drive the loop from a private
+        // counter and only *copy* it into VAR at the top of each pass, so a
+        // `setq` of VAR in the body changes the body's view but never the
+        // iteration sequence. A body that assigns VAR gets the same shape
+        // here: a hidden counter slot (past every slot the body uses) drives
+        // the loop and is copied into VAR before the body runs.
+        let counter = if core_assigns_slot(&body_core, slot) {
+            let hidden = *max;
+            *max += 1;
+            body_core = Core::Seq(vec![
+                Core::Assign(slot, Box::new(Core::Var(hidden))),
+                body_core,
+            ]);
+            hidden
+        } else {
+            slot
+        };
 
         Ok((
             Core::For {
-                slot,
+                slot: counter,
                 start: Box::new(start_core),
                 end: Box::new(end_core),
                 step: Box::new(step_core),

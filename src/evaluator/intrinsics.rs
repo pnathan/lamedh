@@ -104,12 +104,8 @@ pub(crate) fn fits_arity(lambda: &Lambda, arity: usize) -> bool {
     lambda.rest_param.is_none() && lambda.params.len() == arity
 }
 
-fn t(env: &Shared<Environment>) -> LispVal {
-    LispVal::Symbol(env.intern_symbol("T"))
-}
-
 fn bool_val(b: bool, env: &Shared<Environment>) -> LispVal {
-    if b { t(env) } else { LispVal::Nil }
+    if b { env.t_value() } else { LispVal::Nil }
 }
 
 fn car_of(v: &LispVal) -> Result<LispVal, LispError> {
@@ -157,6 +153,10 @@ pub(crate) fn lisp_equal(a: &LispVal, b: &LispVal) -> Option<bool> {
 fn equal_at(mut a: &LispVal, mut b: &LispVal, depth: usize) -> Option<bool> {
     loop {
         match (a, b) {
+            // The same cell: equal (conses are immutable, `==` is reflexive).
+            (LispVal::Cons(cell2), LispVal::Cons(cell1)) if Shared::ptr_eq(cell2, cell1) => {
+                return Some(true);
+            }
             (LispVal::Cons(cell2), LispVal::Cons(cell1)) => {
                 let car1 = &cell2.car;
                 let cdr1 = &cell2.cdr;
@@ -181,13 +181,22 @@ fn equal_at(mut a: &LispVal, mut b: &LispVal, depth: usize) -> Option<bool> {
     }
 }
 
-/// `funcall`'s function designator rule: a symbol names its value.
-fn designator(f: &LispVal, env: &Shared<Environment>) -> Result<LispVal, LispError> {
+/// The function argument of a higher-order twin (`filter`, `foldl-aux`),
+/// or `None` when the twin cannot stand for the Lisp body with it.
+///
+/// The Lisp bodies `funcall` their function argument from inside their own
+/// frame, so a symbol designator resolves there: past the body's own
+/// parameters (`fn`, `acc`, `lst`, `pred` ...), not in the caller's
+/// environment. Only a closure is taken: applying it ignores the dynamic
+/// environment entirely (its frame hangs off its own lexical env), so the
+/// result is the Lisp body's whatever env it is applied from. A symbol, a
+/// builtin (some read the environment they are applied in: `eval`,
+/// `symbol-value` ...), a fexpr or an operative declines, and the Lisp body
+/// runs.
+fn closure_arg(f: &LispVal) -> Option<LispVal> {
     match f {
-        LispVal::Symbol(s) => env
-            .get(&s.borrow().name)
-            .ok_or_else(|| LispError::Generic(format!("Function not found: {}", s.borrow().name))),
-        other => Ok(other.clone()),
+        LispVal::Lambda(_) => Some(f.clone()),
+        _ => None,
     }
 }
 
@@ -209,11 +218,19 @@ fn reverse_onto(lst: &LispVal, mut acc: LispVal) -> Result<LispVal, LispError> {
 }
 
 /// Run the native twin of `op` on `args`, or `None` to make the ordinary call.
+///
+/// A twin charges no fuel, so while a fuel budget is armed (`with-fuel`,
+/// `step-count`, a host [`super::core::set_kernel_fuel`]) every twin
+/// declines and the Lisp definition runs: both tiers then reckon exactly the
+/// steps the Lisp body takes (fuel parity, #427).
 pub(crate) fn call_intrinsic(
     op: Intrinsic,
     args: &[LispVal],
     env: &Shared<Environment>,
 ) -> Option<Result<LispVal, LispError>> {
+    if super::core::kernel_fuel_armed() {
+        return None;
+    }
     Some(match op {
         Intrinsic::Null => Ok(bool_val(matches!(args[0], LispVal::Nil), env)),
         Intrinsic::Consp => Ok(bool_val(matches!(args[0], LispVal::Cons(_)), env)),
@@ -258,10 +275,7 @@ pub(crate) fn call_intrinsic(
         Intrinsic::ReverseAux => reverse_onto(&args[0], args[1].clone()),
         Intrinsic::ProtocolLength => apply(&LispVal::Builtin(BuiltinFunc::Length), args, env),
         Intrinsic::Filter => {
-            let pred = match designator(&args[0], env) {
-                Ok(p) => p,
-                Err(e) => return Some(Err(e)),
-            };
+            let pred = closure_arg(&args[0])?;
             let mut kept: Vec<LispVal> = Vec::new();
             let mut cur = &args[1];
             loop {
@@ -283,10 +297,7 @@ pub(crate) fn call_intrinsic(
             Ok(vec_to_list(kept))
         }
         Intrinsic::FoldlAux => {
-            let f = match designator(&args[0], env) {
-                Ok(f) => f,
-                Err(e) => return Some(Err(e)),
-            };
+            let f = closure_arg(&args[0])?;
             let mut acc = args[1].clone();
             let mut cur = &args[2];
             loop {

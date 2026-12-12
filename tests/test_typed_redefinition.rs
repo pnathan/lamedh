@@ -130,3 +130,68 @@ fn rejected_typed_redefinition_falls_back_without_stale_callers() {
     eval_line("(defun* f (n) (cons n n))", &e);
     assert_eq!(eval_line("(g 1)", &e), "((1 . 1))");
 }
+
+// ---------------------------------------------------------------------------
+// Transitive callers of a changed callee (release review). An auto-typed
+// caller dropped because its callee changed must not stay registered with its
+// old signature: typed callers of *it*, and later definitions, would compile
+// native calls to a body-less edition and fail after entry, where an
+// auto-typed membrane can no longer fall back.
+// ---------------------------------------------------------------------------
+
+const CHAIN: &str = "(defun k1 () 5)\n\n(defun f (x) (+ x (k1)))\n\n(defun g (y) (* 2 (f y)))";
+
+#[test]
+fn signature_change_reaches_transitive_auto_typed_callers() {
+    let e = run(CHAIN);
+    assert_eq!(eval_line("(g 1)", &e), "12");
+    eval_line("(defun k1 () 2.5)", &e);
+    assert_eq!(eval_line("(f 1)", &e), "3.5");
+    assert_eq!(eval_line("(g 1)", &e), "7.0");
+    // The callers were re-analyzed against the new signature.
+    assert_eq!(
+        eval_line("(see-type 'g)", &e),
+        "(TYPED (-> (FLOAT64) FLOAT64) COMPILED)"
+    );
+    // A definition made after the change calls the live `f`.
+    eval_line("(defun h (y) (f y))", &e);
+    assert_eq!(eval_line("(h 1)", &e), "3.5");
+}
+
+#[test]
+fn untyped_redefinition_reaches_transitive_auto_typed_callers() {
+    let e = run(CHAIN);
+    assert_eq!(eval_line("(g 1)", &e), "12");
+    eval_line("(defun k1 () (car (list 1 2)))", &e);
+    assert_eq!(eval_line("(f 1)", &e), "2");
+    assert_eq!(eval_line("(g 1)", &e), "4");
+    eval_line("(defun h (y) (f y))", &e);
+    assert_eq!(eval_line("(h 1)", &e), "2");
+}
+
+#[test]
+fn rebinding_reaches_transitive_auto_typed_callers() {
+    let e = run(CHAIN);
+    assert_eq!(eval_line("(g 1)", &e), "12");
+    eval_line("(setq k1 (lambda () 7))", &e);
+    assert_eq!(eval_line("(f 1)", &e), "8");
+    assert_eq!(eval_line("(g 1)", &e), "16");
+    eval_line("(defun h (y) (g y))", &e);
+    assert_eq!(eval_line("(h 1)", &e), "16");
+}
+
+#[test]
+fn strict_caller_of_changed_callee_still_reports_stale() {
+    // Strict callers keep the documented behaviour: they error naming the
+    // changed callee until redefined.
+    let e = run(&format!(
+        "{}\n\n(defun* g ((n int64)) int64 (+ 1 (f n)))\n\n(defun* h ((n int64)) int64 (* 2 (g n)))",
+        big("defun* f ((n int64)) int64", 2)
+    ));
+    assert_eq!(eval_line("(h 10)", &e), "1824");
+    eval_line("(defun f (n) (if (> n 0) 'pos 'neg))", &e);
+    let out = eval_line("(h 10)", &e);
+    assert!(out.contains("stale") && out.contains('F'), "{out}");
+    eval_line("(defun* g (n) (list (f n)))", &e);
+    assert_eq!(eval_line("(g 10)", &e), "(POS)");
+}
