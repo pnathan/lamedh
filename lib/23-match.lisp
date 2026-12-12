@@ -177,15 +177,24 @@ of increasing length until the remainder matches (backtracking)."
             (t ($match-segment-try var rest-pattern datum bindings (+ n 1)))))))
 
 ;;; ------------------------------------------------------------------
-;;; Binding collection and body sealing (reuses $GUARD-SEAL from
-;;; lib/22-guard.lisp: an immediately-applied lambda whose parameters are
-;;; the pattern variables).
+;;; Binding collection and body sealing: an immediately-applied lambda whose
+;;; parameters are the pattern variables. ($GUARD-SEAL in lib/22-guard.lisp
+;;; is the same construction; this library keeps its own copy so it does not
+;;; need the guard library loaded.)
+
+(defun $match-seal (forms bindings)
+  "Build ((LAMBDA (names...) forms...) 'v1 'v2 ...) from BINDINGS, an alist
+of (NAME . VALUE): evaluating it runs FORMS with each NAME lexically bound to
+its VALUE (quoted, so closures survive the trip through EVAL)."
+  (cons (cons 'lambda
+              (cons (mapcar (lambda (b) (car b)) bindings) forms))
+        (mapcar (lambda (b) (list 'quote (cdr b))) bindings)))
 
 (defun $match-body-env-form (body bindings)
   "Body FORMS sealed so each bound pattern variable is a lexical binding."
   (if (null bindings)
       (cons 'progn body)
-      ($guard-seal body bindings)))
+      ($match-seal body bindings)))
 
 ;;; ------------------------------------------------------------------
 ;;; MATCH — the control form.

@@ -72,7 +72,11 @@ fence, or NIL when no fence is active."
 ;; kernel's grants: a custom capability gates only Lisp-level checks
 ;; (REQUIRE-CAPABILITY), is held by registration at the outermost level,
 ;; and attenuates through WITH-CAPABILITIES exactly like a built-in.
-(def $custom-capabilities ())
+;; $CUSTOM-CAPABILITIES itself is defined by lib/27-modules.lisp (core), so a
+;; DEFMODULE's (:provides CAP) registers without this library loaded.
+(require 'modules)
+;; CAPABILITIES-NEEDED walks the call graph.
+(require 'call-graph)
 
 (defun $guard-host-capabilities ()
   "The capability set effective RIGHT NOW: host-granted builtins (already

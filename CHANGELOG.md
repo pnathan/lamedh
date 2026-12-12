@@ -14,6 +14,27 @@
   `mapcar` that have no docstring. Load `help-data` (or run with
   `--library help-data`) for the full documentation.
 
+## Fixed: libraries that loaded alone but failed when called (#427)
+
+- With no autoloading (the core world), several libraries loaded on their
+  own but failed at run time because they reached into a library they never
+  required. Each now requires what it uses:
+  - `rules` requires `match` and `optimizer-vau`: `apply-rules` and
+    `optimize-form` errored on unbound `pat-match`/`opt-collapse-frames`,
+    and a `:when` guard needed the guard library's `$guard-seal` inside
+    `ignore-errors`, so a guarded rule silently never fired. Guards now seal
+    with the matcher's own `$match-seal`.
+  - `match` no longer needs `guard`: `?or` and segment (`??xs`) patterns
+    errored with `unbound variable: $GUARD-SEAL` under `--library match`.
+  - `guard` requires `call-graph` (`capabilities-needed`).
+  - `defmodule` with `(:provides CAP)` errored in the default CLI world on
+    `$custom-capabilities`, which the guard library defined; the core
+    `modules` file now defines it (the guard library no longer resets it, so
+    capabilities registered before `guard` loads are kept).
+  - `doc-renderer` loads `help-system` the first time a renderer runs.
+- `tests/test_library_require.rs` now runs one representative call for
+  every embedded library in a core world with only that library required.
+
 ## Fixed: `match`, `ematch`, `destructuring-bind` and `variant-case` are hygienic (#688, #687)
 
 - The macro expansions introduced by #718 and #707 called `car`, `cdr`,
