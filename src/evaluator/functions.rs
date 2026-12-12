@@ -695,9 +695,9 @@ pub(super) fn make_auto_typed_native(name: String, fallback: LispVal) -> LispVal
                 let mut vals = Vec::with_capacity(args.len());
                 let mut fits = true;
                 for (a, ty) in args.iter().zip(ptys.iter()) {
-                    match lispval_to_typed(a, ty) {
-                        Ok(v) => vals.push(v),
-                        Err(_) => {
+                    match lispval_to_typed_exact(a, ty) {
+                        Some(v) => vals.push(v),
+                        None => {
                             fits = false;
                             break;
                         }
@@ -760,7 +760,8 @@ const SPECIALIZING_KEY: &str = "$specializing-lambda";
 /// function: only typed arrays pin (their element type is exactly what the
 /// scheme left open). Scalars stay unpinned, so the body's own use decides
 /// them and the guarded membrane converts as it does for any auto-typed call
-/// (an integer `k` beside float arrays becomes a float64, as `*` would make it).
+/// (exactly: an integer `k` where the body made it a float64 declines to the
+/// closure rather than being coerced before the body runs).
 fn specialization_pin(arg: &LispVal) -> Option<crate::jit::Ty> {
     use crate::jit::Ty;
     match arg {
@@ -1023,9 +1024,6 @@ pub(super) fn check_function(name: &str, env: &Shared<Environment>) -> String {
     }
 }
 
-/// Coerce a `LispVal` to a typed [`crate::jit::Value`] for a parameter of type
-/// `ty`. `int64` accepts `Number`; `float64` accepts `Float` or widens `Number`;
-/// `bool` follows Lisp truthiness (`nil` is false, everything else true).
 pub(super) fn char_byte_from_number(n: i64, context: &str) -> Result<u8, String> {
     u8::try_from(n).map_err(|_| format!("{context}: {n} out of range 0-255"))
 }
@@ -1051,9 +1049,55 @@ fn array_element_error(i: usize, it: &LispVal, elem: &crate::jit::Ty, e: String)
     }
 }
 
+/// Coerce a `LispVal` to a typed [`crate::jit::Value`] for a parameter of type
+/// `ty` at the **strict** (`defun-typed`) membrane, whose documented contract
+/// (`docs/typed-jit-design.md`, "Membrane interop") converts type-directed:
+/// `int64` accepts `Number`; `float64` accepts `Float` or widens `Number`;
+/// `bool` follows Lisp truthiness (`nil` is false, everything else true);
+/// `char` accepts a `Char` or a byte-range integer. The author declared the
+/// types, so the coercion is the declared meaning of the call.
 pub(super) fn lispval_to_typed(
     lv: &LispVal,
     ty: &crate::jit::Ty,
+) -> Result<crate::jit::Value, String> {
+    convert_to_typed(lv, ty, false)
+}
+
+/// The **guarded** (auto-typed `defun`) membrane's conversion: exact, or
+/// `None` to decline so the call takes the dynamic closure. The inferred
+/// signature is an optimization the author never wrote, so a conversion may
+/// only happen when the compiled body cannot then disagree with the
+/// interpreted one: `bool` accepts only `T`/`NIL` (a generalized boolean like
+/// `"s"` would come back as `T`), `float64` only a float (an integer coerced
+/// before the body skips the integer arithmetic the interpreter does first —
+/// wrap-around, exact sums past 2^53), `char` only a character (the
+/// interpreter's `char-code` rejects an integer). Scalars decline without
+/// allocating: this runs on every auto-typed call.
+pub(super) fn lispval_to_typed_exact(
+    lv: &LispVal,
+    ty: &crate::jit::Ty,
+) -> Option<crate::jit::Value> {
+    use crate::jit::{Ty, Value};
+    match (ty, lv) {
+        (Ty::Int64, LispVal::Number(n)) => Some(Value::Int(*n)),
+        (Ty::Float64, LispVal::Float(f)) => Some(Value::Float(*f)),
+        (Ty::Float32, LispVal::Float32(f)) => Some(Value::Float32(*f)),
+        (Ty::Char, LispVal::Char(b)) => Some(Value::Char(*b)),
+        (Ty::Bool, LispVal::Nil) => Some(Value::Bool(false)),
+        (Ty::Bool, LispVal::Symbol(s)) if s.borrow().name == "T" => Some(Value::Bool(true)),
+        (Ty::Int64 | Ty::Float64 | Ty::Float32 | Ty::Char | Ty::Bool, _) => None,
+        _ => convert_to_typed(lv, ty, true).ok(),
+    }
+}
+
+/// The one conversion behind both membranes: `exact` selects the guarded
+/// membrane's no-coercion rules (see [`lispval_to_typed_exact`]), applied to
+/// array elements and struct fields too, so a write-back never turns a
+/// caller's integers into floats or its generalized booleans into `T`.
+fn convert_to_typed(
+    lv: &LispVal,
+    ty: &crate::jit::Ty,
+    exact: bool,
 ) -> Result<crate::jit::Value, String> {
     use crate::jit::{Ty, Value};
     match ty {
@@ -1063,7 +1107,7 @@ pub(super) fn lispval_to_typed(
         },
         Ty::Float64 => match lv {
             LispVal::Float(f) => Ok(Value::Float(*f)),
-            LispVal::Number(n) => Ok(Value::Float(*n as f64)),
+            LispVal::Number(n) if !exact => Ok(Value::Float(*n as f64)),
             other => Err(format!("expected float64 argument, got {}", err_val(other))),
         },
         // Only a float32 is a float32 argument (issue #425): an integer or a
@@ -1074,7 +1118,12 @@ pub(super) fn lispval_to_typed(
             LispVal::Float32(f) => Ok(Value::Float32(*f)),
             other => Err(format!("expected float32 argument, got {}", err_val(other))),
         },
-        Ty::Bool => Ok(Value::Bool(!matches!(lv, LispVal::Nil))),
+        Ty::Bool if !exact => Ok(Value::Bool(!matches!(lv, LispVal::Nil))),
+        Ty::Bool => match lv {
+            LispVal::Nil => Ok(Value::Bool(false)),
+            LispVal::Symbol(s) if s.borrow().name == "T" => Ok(Value::Bool(true)),
+            other => Err(format!("expected T or NIL, got {}", err_val(other))),
+        },
         // `boxed` (issue #476) is inert cargo: every `LispVal`, without
         // exception, is a valid `boxed` argument — that is the entire point
         // of the type. `Value::to_word` does the actual boxing (a clone into
@@ -1083,7 +1132,9 @@ pub(super) fn lispval_to_typed(
         Ty::Boxed => Ok(Value::Boxed(lv.clone())),
         Ty::Char => match lv {
             LispVal::Char(b) => Ok(Value::Char(*b)),
-            LispVal::Number(n) => Ok(Value::Char(char_byte_from_number(*n, "char argument")?)),
+            LispVal::Number(n) if !exact => {
+                Ok(Value::Char(char_byte_from_number(*n, "char argument")?))
+            }
             other => Err(format!("expected char argument, got {}", err_val(other))),
         },
         // A `(array char)` parameter accepts a string as its UTF-8 bytes (the
@@ -1109,7 +1160,7 @@ pub(super) fn lispval_to_typed(
                 let mut out = Vec::with_capacity(items.len());
                 for (i, it) in items.iter().enumerate() {
                     out.push(
-                        lispval_to_typed(it, elem)
+                        convert_to_typed(it, elem, exact)
                             .map_err(|e| array_element_error(i, it, elem, e))?,
                     );
                 }
@@ -1134,7 +1185,7 @@ pub(super) fn lispval_to_typed(
                 }
                 let mut out = Vec::with_capacity(obj.fields.len());
                 for (it, (_, ft)) in obj.fields.iter().zip(def.fields.iter()) {
-                    out.push(lispval_to_typed(it, ft)?);
+                    out.push(convert_to_typed(it, ft, exact)?);
                 }
                 Ok(Value::Struct(out))
             }

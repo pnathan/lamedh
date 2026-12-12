@@ -277,6 +277,12 @@ its `JITModule` so its code is freed only when the last in-flight caller drops i
   arguments type-directed (`nil`/non-`nil` → `bool`, `Number` widens to
   `float64`) and re-box results (`bool` → `T`/`NIL`), so a typed predicate is
   usable as an ordinary `if` condition and `(+ (fib 15) 1)` just works.
+  That coercion is the **strict** (`defun-typed`) membrane's contract. The
+  **guarded** membrane behind an auto-typed `defun` converts exactly or
+  declines to the dynamic closure: `bool` takes only `T`/`NIL`, `float64`
+  only a float, `char` only a character (array elements and struct fields
+  likewise), so a compiled call never answers differently from the
+  interpreted one.
 - **Compilable types**: `int64` (`Number`), `float64` (`Float`), `bool` (`T`/`NIL`)
   — the unboxable scalars. Non-scalar `LispVal`s (cons, string, symbol, …) are
   intentionally outside the typed core and rejected at the membrane.

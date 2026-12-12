@@ -1,5 +1,31 @@
 # v0.5.0 — unreleased
 
+## Fixed: auto-typed calls no longer coerce arguments the interpreter would not (#730 review)
+
+- The guarded membrane behind an auto-typed `defun` (and a specialized or
+  `island-install!`-guarded one) now converts arguments exactly or declines
+  to the dynamic closure. It shared the strict `defun-typed` coercions, so a
+  compiled call could answer differently from the interpreted one:
+  - a `bool` parameter took any non-`nil` value as `T`, so
+    `(defun g5 (b x) (or b (> x 1)))` returned `T` for `(g5 "s" 0)` where the
+    interpreter returns `"s"`. Only `T` and `NIL` now cross; anything else
+    runs the closure.
+  - a `float64` parameter widened an integer before the body ran, skipping
+    the integer arithmetic the interpreter does first:
+    `(defun h2 (x) (+ (+ x x) 0.5))` gave `9.22e18` for `x = 2^62` instead of
+    the wrapped `-9.22e18` with `OVERFLOW` set, and
+    `(defun h3 (x y) (* (- x y) 1.0))` lost the exact difference past 2^53.
+    Only a float now crosses as `float64`.
+  - a `char` parameter accepted a byte-range integer, so `(char-code 65)`
+    through an auto-typed function returned `65` instead of signalling.
+  - the same rules apply to array elements and struct fields, so a
+    `(array float64)` write-back no longer turns a caller's untouched integer
+    elements into floats.
+- Integer arguments to float-typed auto-typed functions now run interpreted
+  (the closure) rather than compiled. `defun-typed`, whose author declared
+  the types, keeps its documented type-directed coercions. Pinned by
+  `tests/test_guarded_membrane_exact.rs`.
+
 ## Fuel: compiled code and the tree-walker count the same steps (#427)
 
 - Kernel steps (`with-fuel`, `step-count`) are now identical for the same
