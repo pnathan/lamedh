@@ -223,3 +223,113 @@ fn equal_twin_defers_deep_car_nesting_to_the_lisp_body() {
         );
     });
 }
+
+/// The higher-order twins (`foldl-aux`, `filter`/`remove-if-not`) used to
+/// resolve a symbol function argument in the *caller's* environment, where
+/// the Lisp body resolves it from inside its own frame (falling through to
+/// the global). A symbol argument now declines the twin and the Lisp body
+/// runs.
+#[test]
+fn higher_order_twins_resolve_symbols_as_the_lisp_body_does() {
+    lamedh::with_large_stack(|| {
+        let env = env_with_stdlib();
+        // REDUCE's own &rest parameter is INIT: the caller-env lookup found
+        // the list (0) there instead of the global function.
+        assert_eq!(
+            run("(defun init (a b) (+ a b)) (reduce 'init '(1 2 3) 0)", &env),
+            "6"
+        );
+        // A caller's local named like the global function must not shadow it.
+        assert_eq!(
+            run(
+                "(defun keep (x) t) (defun t8 (keep) (remove-if-not 'keep '(1 2 3))) (t8 (lambda (x) nil))",
+                &env
+            ),
+            "(1 2 3)"
+        );
+        assert_eq!(
+            run(
+                "(funcall (lambda (keep) (filter 'keep '(1 2 3))) (lambda (x) nil))",
+                &env
+            ),
+            "(1 2 3)"
+        );
+        assert_eq!(
+            run(
+                "(defun add (a x) (+ a x)) (defun t10 (add) (reduce 'add '(1 2 3) 0)) (t10 (lambda (a x) 99))",
+                &env
+            ),
+            "6"
+        );
+        // Closures still take the twin and agree with the Lisp body.
+        assert_eq!(
+            run(
+                "(list (reduce (lambda (a x) (+ a x)) '(1 2 3) 10) (filter (lambda (x) (> x 1)) '(1 2 3)))",
+                &env
+            ),
+            "(16 (2 3))"
+        );
+    });
+}
+
+/// Twins charge no fuel, so under an armed budget they decline and the Lisp
+/// definition runs: `with-fuel` bounds `reverse` of a long list, and
+/// `step-count` of a twinned call equals the same call with the twin
+/// disabled (by redefining the leaf with its own source).
+#[test]
+fn twins_step_aside_under_fuel() {
+    lamedh::with_large_stack(|| {
+        let env = env_with_stdlib();
+        run(
+            "(setq big (let ((a nil)) (dotimes (i 200000) (setq a (cons i a))) a))",
+            &env,
+        );
+        for expr in [
+            "(length (reverse big))",
+            "(member -5 big)",
+            "(equal big big)",
+            "(length (filter (lambda (x) t) big))",
+            "(reduce (lambda (a x) a) big 0)",
+        ] {
+            let e = run_err(&format!("(with-fuel 1000 {expr})"), &env);
+            assert!(e.to_lowercase().contains("fuel"), "{expr}: {e}");
+        }
+        let forms = [
+            "(member 3 '(1 2 3))",
+            "(equal '(1 (2 3)) '(1 (2 3)))",
+            "(reverse '(1 2 3))",
+            "(cadr '(1 2 3))",
+            "(null nil)",
+            "(filter (lambda (x) (> x 1)) '(1 2 3))",
+            "(reduce (lambda (a x) (+ a x)) '(1 2 3) 0)",
+        ];
+        let steps = |env: &Env| -> Vec<String> {
+            forms
+                .iter()
+                .map(|f| run(&format!("(car (step-count {f}))"), env))
+                .collect()
+        };
+        let with_twins = steps(&env);
+        let plain = env_with_stdlib();
+        run(
+            "(defun equal (a b)
+               (if (atom a) (eq a b)
+                   (if (atom b) nil
+                       (if (equal (car a) (car b)) (equal (cdr a) (cdr b)) nil))))
+             (defun member (item list)
+               (cond ((null list) nil)
+                     ((equal item (car list)) list)
+                     (t (member item (cdr list)))))
+             (defun null (x) (eq x nil))
+             (defun cl-reverse-aux (lst acc)
+               (if (null lst) acc (cl-reverse-aux (cdr lst) (cons (car lst) acc))))
+             (defun foldl-aux (fn acc lst)
+               (if (null lst) acc (foldl-aux fn (funcall fn acc (car lst)) (cdr lst))))",
+            &plain,
+        );
+        for name in ["EQUAL", "MEMBER", "NULL", "REVERSE", "FOLDL-AUX"] {
+            assert!(!active(&plain, name), "{name} twin still active");
+        }
+        assert_eq!(with_twins, steps(&plain));
+    });
+}

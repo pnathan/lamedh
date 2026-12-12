@@ -2254,6 +2254,20 @@ impl Environment {
         self.shared.symbols.borrow_mut().intern(name)
     }
 
+    /// The symbol `T` as a value, from the symbol table's cached `T` (no
+    /// name lookup).
+    #[inline]
+    pub(crate) fn t_value(&self) -> LispVal {
+        let symbols = self.shared.symbols.borrow();
+        match &symbols.t_sym {
+            Some(t) => LispVal::Symbol(t.clone()),
+            None => {
+                drop(symbols);
+                LispVal::Symbol(self.intern_symbol("T"))
+            }
+        }
+    }
+
     /// Record the native twins of the stdlib list leaves (issue #724): for
     /// each name in `evaluator::intrinsics::STDLIB_INTRINSICS` whose global
     /// value is a closure of the expected arity, remember that closure.
