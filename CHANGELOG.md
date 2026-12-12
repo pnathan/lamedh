@@ -24,6 +24,7 @@
   `(for (i 1 10) (setq i (+ i 4)) ...)` ran 2 passes compiled and 10
   interpreted. A compiled `for` whose body assigns its variable now uses a
   hidden counter too.
+
 ## Fixed: native list twins and stale record shapes (#724, #427, PR #756)
 
 - **`reduce`/`foldl`/`filter`/`remove-if-not` with a symbol function
