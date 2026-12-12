@@ -281,6 +281,26 @@ Signals an error when the pattern does not match."
 ;;; repeated-variable EQUAL checks, ?IS predicate calls ($MATCH-APPLY-PRED,
 ;;; the same function) and error data are those of PAT-MATCH.
 
+;; The expansions name no public function: Lamedh is a Lisp-1, so a call
+;; site that binds CAR, LIST, ERROR ... (a parameter, a LET, an FLET) would
+;; otherwise hijack them. $HYG-CONSP/$HYG-NULL/$HYG-EQUAL come from
+;; lib/04-predicates.lisp (they keep the native twins); the rest hold the
+;; kernel functions (a host that compiles ERROR or RECORD-BRAND as a form
+;; gets a wrapper).
+(def $hyg-car car)
+(def $hyg-cdr cdr)
+(def $hyg-eq eq)
+(def $hyg-not not)
+(def $hyg-list list)
+(def $hyg-concat concat)
+(def $hyg-prin1-to-string prin1-to-string)
+(def $hyg-error (if (boundp 'error)
+                    error
+                    (lambda (msg &rest data)
+                      (if data (error msg (car data)) (error msg)))))
+(def $hyg-record-brand (if (boundp 'record-brand) record-brand (lambda (x) (record-brand x))))
+(def $hyg-record-fields (if (boundp 'record-fields) record-fields (lambda (x) (record-fields x))))
+
 (def $mc-temps nil)
 
 (defun $mc-temp ()
@@ -296,7 +316,7 @@ Signals an error when the pattern does not match."
 Returns (test . env)."
   (cond
     (($match-wildcard-p var) (cons t env))
-    ((assoc var env) (cons `(equal ,(cdr (assoc var env)) ,d) env))
+    ((assoc var env) (cons `($hyg-equal ,(cdr (assoc var env)) ,d) env))
     (t (let ((g ($mc-temp)))
          (cons `(progn (setq ,g ,d) t) (cons (cons var g) env))))))
 
@@ -311,11 +331,11 @@ Returns (test . env)."
 (defun $mc-elems (pats v env)
   "Record field patterns PATS, pairwise against the list expression V."
   (cond
-    ((null pats) (cons `(null ,v) env))
+    ((null pats) (cons `($hyg-null ,v) env))
     ((not (consp pats)) ($mc-give-up))
-    (t (let* ((a ($mc-pattern (car pats) `(car ,v) env))
-              (b ($mc-elems (cdr pats) `(cdr ,v) (cdr a))))
-         (cons `(and (consp ,v) ,(car a) ,(car b)) (cdr b))))))
+    (t (let* ((a ($mc-pattern (car pats) `($hyg-car ,v) env))
+              (b ($mc-elems (cdr pats) `($hyg-cdr ,v) (cdr a))))
+         (cons `(and ($hyg-consp ,v) ,(car a) ,(car b)) (cdr b))))))
 
 (defun $mc-pattern (pat d env)
   "Compile PAT against datum expression D under ENV, an alist of variables
@@ -327,12 +347,12 @@ Clause order mirrors $MATCH-RUN."
     ((not (null (record-brand pat)))
      (let* ((fs ($mc-temp))
             (r ($mc-elems (record-fields pat) fs env)))
-       (cons `(and (eq (record-brand ,d) ',(record-brand pat))
-                   (progn (setq ,fs (record-fields ,d)) t)
+       (cons `(and ($hyg-eq ($hyg-record-brand ,d) ',(record-brand pat))
+                   (progn (setq ,fs ($hyg-record-fields ,d)) t)
                    ,(car r))
              (cdr r))))
-    ((not (consp pat)) (cons `(equal ',pat ,d) env))
-    ((eq (car pat) 'quote) (cons `(equal ',(car (cdr pat)) ,d) env))
+    ((not (consp pat)) (cons `($hyg-equal ',pat ,d) env))
+    ((eq (car pat) 'quote) (cons `($hyg-equal ',(car (cdr pat)) ,d) env))
     ((eq (car pat) '?is)
      (let ((var (car (cdr pat)))
            (pred (car (cdr (cdr pat)))))
@@ -344,11 +364,11 @@ Clause order mirrors $MATCH-RUN."
     ((eq (car pat) '?or) ($mc-give-up))
     ((eq (car pat) '?not)
      ;; Bindings made inside ?NOT never escape: keep the outer ENV.
-     (cons `(not ,(car ($mc-pattern (car (cdr pat)) d env))) env))
+     (cons `($hyg-not ,(car ($mc-pattern (car (cdr pat)) d env))) env))
     (($match-segment-var-p (car pat)) ($mc-give-up))
-    (t (let* ((a ($mc-pattern (car pat) `(car ,d) env))
-              (b ($mc-pattern (cdr pat) `(cdr ,d) (cdr a))))
-         (cons `(and (consp ,d) ,(car a) ,(car b)) (cdr b))))))
+    (t (let* ((a ($mc-pattern (car pat) `($hyg-car ,d) env))
+              (b ($mc-pattern (cdr pat) `($hyg-cdr ,d) (cdr a))))
+         (cons `(and ($hyg-consp ,d) ,(car a) ,(car b)) (cdr b))))))
 
 (defun $mc-seal (forms env)
   "FORMS under the pattern variables of ENV, as $MATCH-BODY-ENV-FORM seals
@@ -395,9 +415,9 @@ is empty, so a malformed clause errors as before), or PROGN for none."
          d expr
          `(cond ,@compiled
                 ,@(if strict
-                      `((t (error (concat "ematch: no clause matches "
-                                          (prin1-to-string ,d))
-                                  (list 'match-failure ,d))))
+                      `((t ($hyg-error ($hyg-concat "ematch: no clause matches "
+                                                    ($hyg-prin1-to-string ,d))
+                                       ($hyg-list 'match-failure ,d))))
                       nil))))))
 
 (defmacro match (expr &rest clauses)
@@ -439,10 +459,10 @@ Signals an error when the pattern does not match."
          d expr
          `(if ,(car r)
               ,($mc-seal body (cdr r))
-              (error (concat "destructuring-bind: "
-                             (prin1-to-string ,d)
-                             " does not match pattern "
-                             (prin1-to-string ',pattern))))))))
+              ($hyg-error ($hyg-concat "destructuring-bind: "
+                                       ($hyg-prin1-to-string ,d)
+                                       " does not match pattern "
+                                       ($hyg-prin1-to-string ',pattern))))))))
 
 ;;; ------------------------------------------------------------------
 ;;; SGREP — structural search over any s-expression (code is data).

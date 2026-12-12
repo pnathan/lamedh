@@ -1,5 +1,24 @@
 # v0.5.0 — unreleased
 
+## Fixed: `match`, `ematch`, `destructuring-bind` and `variant-case` are hygienic (#688, #687)
+
+- The macro expansions introduced by #718 and #707 called `car`, `cdr`,
+  `consp`, `null`, `equal`, `eq`, `not`, `list`, `nth`, `record-brand`,
+  `record-fields`, `error`, `concat` and `princ-to-string`/`prin1-to-string`
+  by name. Lamedh is a Lisp-1, so a parameter, `let` or `flet` of one of
+  those names at the call site hijacked the expansion:
+  `(defun f (list) (ematch list ((?a ?b) (+ ?a ?b))))` failed with
+  `Not a function: (1 2 3)` instead of the MATCH-FAILURE error, and
+  `(defun f (car) (match '(1 2) ((?a ?b) (list car ?a ?b))))` errored.
+  The expansions now call private aliases (`$hyg-car`, `$hyg-consp`, ...)
+  that hold the same functions; `$hyg-consp`, `$hyg-null` and `$hyg-equal`
+  share the native twins of `consp`, `null` and `equal` (#724), so the
+  compiled forms run at the same speed (cachegrind on 100,000-call loops:
+  unchanged within 0.03%). `macroexpand` shows the private names.
+- `dolist` (pre-0.5.0) still expands to `car`/`cdr`/`null`/`not` by name:
+  the typed elaborator recognizes those names, and renaming them would stop
+  `dolist` loops from compiling natively.
+
 ## Fuel: compiled code and the tree-walker count the same steps (#427)
 
 - Kernel steps (`with-fuel`, `step-count`) are now identical for the same
