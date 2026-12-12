@@ -1,6 +1,6 @@
 # v0.5.0 — unreleased
 
-## Fixed: native list twins and stale record shapes (#724, #427, PR #EVALFIX)
+## Fixed: native list twins and stale record shapes (#724, #427, PR #756)
 
 - **`reduce`/`foldl`/`filter`/`remove-if-not` with a symbol function
   argument** resolve it as the Lisp definitions do. The native twins of
