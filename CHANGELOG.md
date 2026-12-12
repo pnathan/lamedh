@@ -26,6 +26,16 @@
   the types, keeps its documented type-directed coercions. Pinned by
   `tests/test_guarded_membrane_exact.rs`.
 
+## Performance: short closed-form loops skip the closed-form call (#730)
+
+- A recognized accumulator loop's native prologue now tests the trip count
+  inline and calls `jit_closed_form` only when the counter starts at least
+  32 steps from its bound; shorter loops (and exits that never benefit:
+  `<`, `<=`, `/=` over the step direction) run the loop directly. Both paths
+  are exact, so results and the `OVERFLOW` flag are unchanged. 10^7 typed
+  calls of `(ts 3 i)` from a typed driver: 392 ms → 62 ms; `(ts 10 i)`:
+  390 ms → 115 ms; `(ts 1000000 i)` × 10^6 unchanged at ~38 ms.
+
 ## Fuel: compiled code and the tree-walker count the same steps (#427)
 
 - Kernel steps (`with-fuel`, `step-count`) are now identical for the same

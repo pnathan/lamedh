@@ -26,7 +26,7 @@
 //! `if`/`and`/`or` and bounds-checked-access merges pass their result as a
 //! single block parameter on the merge block.
 
-use super::closed::{ClosedSpec, jit_closed_form};
+use super::closed::{ClosedSpec, GateBound, MIN_CLOSED_TRIPS, jit_closed_form};
 use super::types::Ty;
 use super::{ArrOp, BinOp, CmpOp, ConvOp, Core, Ctx, NumKind, allocation_escapes, bounds};
 use core::ffi::c_void;
@@ -509,7 +509,39 @@ pub fn compile_native(
         // 0.5.1 closed form: before the self-tail-loop header (so it runs
         // once per entry, not per iteration), ask `jit_closed_form`; on a
         // hit return its word, else fall through to the loop unchanged.
-        if let Some(spec) = &closed {
+        // #730: only when the inline trip-count gate (`EntryGate::far`) says
+        // the loop is long; a short loop is cheaper than the extern call and
+        // is exact too, so it goes straight to the loop.
+        if let Some(spec) = &closed
+            && let Some(gate) = spec.gate()
+        {
+            let word = |b: &mut FunctionBuilder, s: usize| {
+                b.ins().load(
+                    types::I64,
+                    MemFlagsData::trusted(),
+                    args_ptr,
+                    (s * 8) as i32,
+                )
+            };
+            let kv = word(&mut b, gate.k);
+            let bv = match gate.bound {
+                GateBound::Lit(n) => b.ins().iconst(types::I64, n),
+                GateBound::Slot(s) => word(&mut b, s),
+            };
+            let (lo, hi) = if gate.up { (kv, bv) } else { (bv, kv) };
+            let ordered = b.ins().icmp(IntCC::SignedLessThan, lo, hi);
+            let dist = b.ins().isub(hi, lo);
+            let long = b.ins().icmp_imm_u(
+                IntCC::UnsignedGreaterThanOrEqual,
+                dist,
+                MIN_CLOSED_TRIPS as i64,
+            );
+            let far = b.ins().band(ordered, long);
+            let ask_b = b.create_block();
+            let loop_b = b.create_block();
+            b.ins().brif(far, ask_b, &[], loop_b, &[]);
+            b.seal_block(ask_b);
+            b.switch_to_block(ask_b);
             let cf_ref = module.declare_func_in_func(closed_form_id, b.func);
             let slot =
                 b.create_sized_stack_slot(StackSlotData::new(StackSlotKind::ExplicitSlot, 8, 3));
@@ -519,14 +551,13 @@ pub fn compile_native(
             let call = b.ins().call(cf_ref, &[spec_v, args_ptr, n, out]);
             let hit = b.inst_results(call)[0];
             let hit_b = b.create_block();
-            let miss_b = b.create_block();
-            b.ins().brif(hit, hit_b, &[], miss_b, &[]);
+            b.ins().brif(hit, hit_b, &[], loop_b, &[]);
             b.seal_block(hit_b);
-            b.seal_block(miss_b);
+            b.seal_block(loop_b);
             b.switch_to_block(hit_b);
             let w = b.ins().stack_load(ptr, types::I64, slot, 0);
             b.ins().return_(&[w]);
-            b.switch_to_block(miss_b);
+            b.switch_to_block(loop_b);
         }
 
         // Loop header for self tail calls (issue #133 Tier 1): the prologue
