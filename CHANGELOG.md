@@ -1,5 +1,28 @@
 # v0.5.0 — unreleased
 
+## Fixed: native list twins and stale record shapes (#724, #427, PR #756)
+
+- **`reduce`/`foldl`/`filter`/`remove-if-not` with a symbol function
+  argument** resolve it as the Lisp definitions do. The native twins of
+  `foldl-aux` and `filter` (#724) looked a symbol up in the *caller's*
+  environment, so `(reduce 'init '(1 2 3) 0)` failed with
+  `Not a function: (0)` (REDUCE's own `init` parameter) and a caller's local
+  named like the global function shadowed it. A twin now runs only for a
+  closure argument; a symbol, builtin or operative argument runs the Lisp
+  body.
+- **`with-fuel` and `step-count` see the Lisp definitions' steps.** The
+  twins charged no fuel, so `(with-fuel 1000 (reverse big))` completed on a
+  200000-element list and `step-count` undercounted `member`, `equal`,
+  `reverse`, the `c[ad]r` family and the folds. While a fuel budget is armed
+  every twin declines and the Lisp body runs, so all tiers reckon fuel
+  identically.
+- **A record built before its `defrecord` was redefined with more fields**
+  no longer panics the process on `record-ref`/`record-with` or the field
+  accessor: it raises `stale record shape: P has no field B in this
+  instance`.
+- Performance: `equal` (and structural `LispVal` equality) answers the same
+  cons cell by identity before walking it.
+
 ## Fuel: compiled code and the tree-walker count the same steps (#427)
 
 - Kernel steps (`with-fuel`, `step-count`) are now identical for the same

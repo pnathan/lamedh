@@ -137,6 +137,13 @@ pub fn set_kernel_fuel(fuel: Option<u64>) -> Option<u64> {
     })
 }
 
+/// Is a kernel fuel budget armed on this thread (`with-fuel`, `step-count`,
+/// a host budget)? One thread-local load.
+#[inline]
+pub(crate) fn kernel_fuel_armed() -> bool {
+    KERNEL_FUEL.with(|f| f.get() >= 0)
+}
+
 /// The current thread's remaining kernel fuel, or `None` when unarmed.
 pub fn kernel_fuel_remaining() -> Option<u64> {
     KERNEL_FUEL.with(|f| {
