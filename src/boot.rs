@@ -194,24 +194,31 @@ pub(crate) fn unbound_suffix(
     name: &str,
     env: &crate::Shared<crate::environment::Environment>,
 ) -> String {
-    let teaching =
-        || crate::teaching_errors::teaching_suffix(name, env.bound_symbol_names().into_iter());
+    not_loaded_library_hint(name, env).unwrap_or_else(|| {
+        crate::teaching_errors::teaching_suffix(name, env.bound_symbol_names().into_iter())
+    })
+}
+
+/// The "defined by library X, which is not loaded" suffix when an embedded
+/// library that `env` has not loaded defines `name` (and `name` is not a
+/// Common Lisp-ism, whose guidance wins); `None` otherwise.
+pub(crate) fn not_loaded_library_hint(
+    name: &str,
+    env: &crate::Shared<crate::environment::Environment>,
+) -> Option<String> {
     if crate::teaching_errors::is_cl_ism(name) {
-        return teaching();
+        return None;
     }
-    match defining_library(name) {
-        Some(library)
-            if !matches!(
-                env.intern_symbol(library).borrow().plist.get("require.state"),
-                Some(crate::LispVal::Symbol(s)) if s.borrow().name == "REQUIRE-LOADED"
-            ) =>
-        {
-            let lower = library.to_ascii_lowercase();
-            format!(
-                " — defined by library {library}, which is not loaded; \
-                 add (require '{lower}) or run with --library {lower}"
-            )
-        }
-        _ => teaching(),
+    let library = defining_library(name)?;
+    if matches!(
+        env.intern_symbol(library).borrow().plist.get("require.state"),
+        Some(crate::LispVal::Symbol(s)) if s.borrow().name == "REQUIRE-LOADED"
+    ) {
+        return None;
     }
+    let lower = library.to_ascii_lowercase();
+    Some(format!(
+        " — defined by library {library}, which is not loaded; \
+         add (require '{lower}) or run with --library {lower}"
+    ))
 }

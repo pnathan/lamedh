@@ -1,5 +1,74 @@
 # v0.5.0 — unreleased
 
+## Fixed: `--check` lints against the world the file runs in (#427)
+
+- `lamedh --check` built the whole standard library, so a file that called
+  a library without requiring it passed the check and then failed at run
+  time in the core world. It now checks against the CLI's startup world
+  (the core, or `--prelude`/`--naked`, plus each `--library`) with every
+  embedded library the files name in a `(require 'name)` form (at top level
+  or inside a function body) loaded. A library call with no `require` is an
+  `unbound-function` warning naming the library: `unbound function
+  JSON:PARSE — defined by library JSON, which is not loaded; add (require
+  'json) or run with --library json`. Files are still never evaluated
+  (`require` of a disk module is not followed).
+- Rust API: `check::check_paths_in(&env, paths)`; `check::check_paths` and
+  `check::check_sources` keep the whole-stdlib world.
+
+## Help in the core world: `help` needs a library; `help-system` loads its entries (#427)
+
+- The default CLI world (core, #723) has no help library: `(help 'car)`
+  fails with an error that names `help-system`. The entries live in
+  `help-data` (which requires `help-system`), so `(require 'help-system)`
+  alone used to answer `No documentation found for: CAR`. `help-system` now
+  loads `help-data` on its first lookup (`help`, `get-doc`,
+  `list-categories`, `list-category`, `apropos`), so either
+  `(require 'help-system)` or `(require 'help-data)` gives working help.
+- `(documentation 'name)` reads docstrings and, when `help-data` is loaded,
+  its entries: in the core world it returns `()` for builtins such as
+  `mapcar` that have no docstring. Load `help-data` (or run with
+  `--library help-data`) for the full documentation.
+
+## Fixed: libraries that loaded alone but failed when called (#427)
+
+- With no autoloading (the core world), several libraries loaded on their
+  own but failed at run time because they reached into a library they never
+  required. Each now requires what it uses:
+  - `rules` requires `match` and `optimizer-vau`: `apply-rules` and
+    `optimize-form` errored on unbound `pat-match`/`opt-collapse-frames`,
+    and a `:when` guard needed the guard library's `$guard-seal` inside
+    `ignore-errors`, so a guarded rule silently never fired. Guards now seal
+    with the matcher's own `$match-seal`.
+  - `match` no longer needs `guard`: `?or` and segment (`??xs`) patterns
+    errored with `unbound variable: $GUARD-SEAL` under `--library match`.
+  - `guard` requires `call-graph` (`capabilities-needed`).
+  - `defmodule` with `(:provides CAP)` errored in the default CLI world on
+    `$custom-capabilities`, which the guard library defined; the core
+    `modules` file now defines it (the guard library no longer resets it, so
+    capabilities registered before `guard` loads are kept).
+  - `doc-renderer` loads `help-system` the first time a renderer runs.
+- `tests/test_library_require.rs` now runs one representative call for
+  every embedded library in a core world with only that library required.
+
+## Fixed: `match`, `ematch`, `destructuring-bind` and `variant-case` are hygienic (#688, #687)
+
+- The macro expansions introduced by #718 and #707 called `car`, `cdr`,
+  `consp`, `null`, `equal`, `eq`, `not`, `list`, `nth`, `record-brand`,
+  `record-fields`, `error`, `concat` and `princ-to-string`/`prin1-to-string`
+  by name. Lamedh is a Lisp-1, so a parameter, `let` or `flet` of one of
+  those names at the call site hijacked the expansion:
+  `(defun f (list) (ematch list ((?a ?b) (+ ?a ?b))))` failed with
+  `Not a function: (1 2 3)` instead of the MATCH-FAILURE error, and
+  `(defun f (car) (match '(1 2) ((?a ?b) (list car ?a ?b))))` errored.
+  The expansions now call private aliases (`$hyg-car`, `$hyg-consp`, ...)
+  that hold the same functions; `$hyg-consp`, `$hyg-null` and `$hyg-equal`
+  share the native twins of `consp`, `null` and `equal` (#724), so the
+  compiled forms run at the same speed (cachegrind on 100,000-call loops:
+  unchanged within 0.03%). `macroexpand` shows the private names.
+- `dolist` (pre-0.5.0) still expands to `car`/`cdr`/`null`/`not` by name:
+  the typed elaborator recognizes those names, and renaming them would stop
+  `dolist` loops from compiling natively.
+
 ## Fixed: auto-typed calls no longer coerce arguments the interpreter would not (#730 review)
 
 - The guarded membrane behind an auto-typed `defun` (and a specialized or
@@ -469,12 +538,17 @@ testing).
   `Environment::naked()`, `Environment::with_libraries(&["json", ...])` (the
   core plus those libraries), and `lamedh::load_core`.
 - `47-typed-island.lisp` is now the requirable library `typed-island`.
-- Every embedded library now loads on its own: `variants` and `protocols`
-  require `condensation` before using it, `regex` and `hashtable` call
-  `provide`, and `net` no longer lists its record type name as an export
-  (which made `require` warn). `tests/test_library_require.rs` checks each
-  library alone and that every name the error attributes to a library is
-  bound once that library loads.
+- Every embedded library can be required on its own without a load error:
+  `variants` and `protocols` require `condensation` before using it,
+  `regex` and `hashtable` call `provide`, and `net` no longer lists its
+  record type name as an export (which made `require` warn).
+  `tests/test_library_require.rs` checks each library alone, that every
+  name the error attributes to a library is bound once that library loads,
+  and (since the fix below) that one representative call per library runs
+  in a core world with only that library required: loading alone did not
+  mean working alone (`rules`, `match`, `guard`, `doc-renderer` and
+  `help-system` needed other libraries at call time; see "libraries that
+  loaded alone but failed when called" and "Help in the core world").
 - Examples and benchmarks that use libraries now `require` them
   (`fibonacci`, `sandbox-fuel`, `symbolic-diff`, `hashtable/bench`,
   `realistic-optjit`); the docs-generation scripts load `doc-renderer` and
@@ -528,7 +602,7 @@ testing).
   data are unchanged. Clause bodies are now in tail position. `type-of`
   and help report the three forms as macros.
 
-## The CLI ships concurrency and parallel builtins again
+## The CLI ships concurrency and parallel builtins again (#717)
 
 - `lamedh-cli` depended on the library with `default-features = false` and
   re-enabled only `jit`, so a CLI built on its own (`cargo build -p

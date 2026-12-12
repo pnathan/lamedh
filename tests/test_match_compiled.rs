@@ -187,3 +187,116 @@ fn match_bodies_are_tail_positions() {
         );
     });
 }
+
+// ─── Hygiene: a local binding of a helper name never reaches the expansion ──
+//
+// Lamedh is a Lisp-1: an expansion that called CAR, CONSP, EQUAL, LIST,
+// ERROR ... by name was hijacked by a parameter, LET or FLET of that name at
+// the call site.
+
+/// `(defun probe (NAME) FORM)` called with a non-function, so any use of the
+/// shadowed binding in the expansion fails loudly.
+fn shadowed(name: &str, form: &str) -> String {
+    WORLD.with(|e| {
+        eval_str(&format!("(defun hyg-probe ({name}) {form})"), e).unwrap();
+        match eval_str("(hyg-probe 'shadow)", e) {
+            Ok(v) => printer::print(&v),
+            Err(err) => format!("ERROR: {err}"),
+        }
+    })
+}
+
+#[test]
+fn match_expansion_ignores_local_bindings_of_helper_names() {
+    for name in [
+        "car",
+        "cdr",
+        "consp",
+        "null",
+        "equal",
+        "eq",
+        "not",
+        "list",
+        "error",
+        "concat",
+        "prin1-to-string",
+        "record-brand",
+        "record-fields",
+    ] {
+        assert_eq!(
+            shadowed(name, "(match '(1 2) ((?a ?b) (+ ?a ?b)) (?_ 'none))"),
+            "3",
+            "match under a local {name}"
+        );
+        assert_eq!(
+            shadowed(name, "(match '(1 1) ((?a ?a) 'same) (?_ 'diff))"),
+            "SAME",
+            "repeated variable under a local {name}"
+        );
+        assert_eq!(
+            shadowed(name, "(match '(1 2 3) ((?a ?b) 'two) (?_ 'other))"),
+            "OTHER",
+            "fall-through under a local {name}"
+        );
+        assert_eq!(
+            shadowed(name, "(match (circ 4) (#S(circ ?r) ?r) (?_ 'no))"),
+            "4",
+            "record pattern under a local {name}"
+        );
+        assert_eq!(
+            shadowed(name, "(match 5 ((?not (?a)) 'atom) (?_ 'list))"),
+            "ATOM",
+            "?not under a local {name}"
+        );
+        assert_eq!(
+            shadowed(
+                name,
+                "(handler-case (ematch '(1 2 3) ((?a ?b) 'two)) (error (c) (error-data c)))"
+            ),
+            "(MATCH-FAILURE (1 2 3))",
+            "ematch failure under a local {name}"
+        );
+        assert_eq!(
+            shadowed(
+                name,
+                "(handler-case (destructuring-bind (?a ?b) '(1) ?a) (error (c) (error-message c)))"
+            ),
+            "\"destructuring-bind: (1) does not match pattern (?A ?B)\"",
+            "destructuring-bind failure under a local {name}"
+        );
+    }
+}
+
+#[test]
+fn match_body_still_sees_the_local_binding() {
+    assert_eq!(
+        shadowed("car", "(match '(1 2) ((?a ?b) (list car ?a ?b)))"),
+        "(SHADOW 1 2)"
+    );
+    assert_eq!(
+        shadowed("list", "(ematch list ((?a) ?a) (?_ 'other))"),
+        "OTHER"
+    );
+    WORLD.with(|e| {
+        assert_eq!(
+            printer::print(
+                &eval_str(
+                    "(let ((consp (lambda (x) nil))) (match '(1 2) ((?a ?b) 'matched) (?_ 'fell-through)))",
+                    e
+                )
+                .unwrap()
+            ),
+            "MATCHED"
+        );
+        assert_eq!(
+            printer::print(
+                &eval_str(
+                    "(flet ((car (x) 'flet-car)) (match '(1 2) ((?a ?b) ?a)))",
+                    e
+                )
+                .unwrap()
+            ),
+            "1"
+        );
+    });
+}

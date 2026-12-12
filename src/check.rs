@@ -998,7 +998,9 @@ impl<'a> Linter<'a> {
             }
             OpClass::Unbound => {
                 let suffix =
-                    teaching_errors::teaching_suffix(&op, self.suggest_pool.iter().cloned());
+                    crate::boot::not_loaded_library_hint(&op, self.env).unwrap_or_else(|| {
+                        teaching_errors::teaching_suffix(&op, self.suggest_pool.iter().cloned())
+                    });
                 self.push(
                     line,
                     FindingKind::UnboundFunction,
@@ -1445,6 +1447,67 @@ fn read_forms(
     }
 }
 
+/// The embedded library a `(require 'name)` / `(require "name")` form names, uppercased; `None` for any other form or a non-embedded name
+/// (a disk module would run the user's own code, which `--check` never does).
+fn embedded_require_name(form: &LispVal) -> Option<String> {
+    let items = form.as_list_vec().ok()?;
+    let [head, arg] = items.as_slice() else {
+        return None;
+    };
+    match head {
+        LispVal::Symbol(s) if s.borrow().name == "REQUIRE" => {}
+        _ => return None,
+    }
+    let name = match arg {
+        LispVal::String(s) => s.to_string(),
+        _ => match arg.as_list_vec().ok()?.as_slice() {
+            [LispVal::Symbol(q), LispVal::Symbol(n)] if q.borrow().name == "QUOTE" => {
+                n.borrow().name.clone()
+            }
+            _ => return None,
+        },
+    }
+    .to_ascii_uppercase();
+    crate::boot::embedded_module_names()
+        .contains(&name.as_str())
+        .then_some(name)
+}
+
+/// Every embedded library named by a `(require 'name)` anywhere in `form`,
+/// including inside function bodies (a lazy `require` before the first use
+/// is a common pattern; loading it keeps the lint free of false positives).
+fn collect_embedded_requires(form: &LispVal, out: &mut Vec<String>, depth: usize) {
+    if depth > 256 {
+        return;
+    }
+    if let Some(name) = embedded_require_name(form) {
+        out.push(name);
+        return;
+    }
+    let mut cur = form;
+    while let LispVal::Cons(cell) = cur {
+        collect_embedded_requires(&cell.car, out, depth + 1);
+        cur = &cell.cdr;
+    }
+}
+
+fn require_embedded_libraries(
+    env: &Shared<Environment>,
+    parsed: &[(String, Vec<(LispVal, usize)>)],
+) {
+    let mut names = Vec::new();
+    for (_file, forms) in parsed {
+        for (form, _line) in forms {
+            collect_embedded_requires(form, &mut names, 0);
+        }
+    }
+    for name in names {
+        // A library that cannot load leaves its names unbound, which the
+        // lint reports where they are used.
+        let _ = crate::require_module(&name, env);
+    }
+}
+
 /// Check already-loaded source buffers. `sources` pairs each file label with
 /// its contents. This is the API the tests drive; [`check_paths`] wraps it with
 /// filesystem reads. A fresh stdlib environment is built once and shared.
@@ -1467,6 +1530,11 @@ pub fn check_sources_in(env: &Shared<Environment>, sources: &[(String, String)])
         }
         parsed.push((file.clone(), forms));
     }
+
+    // Load each embedded library a file names in a REQUIRE, so the
+    // file is checked against the world it will run in (no autoloading: a
+    // library call without its REQUIRE is an unbound function).
+    require_embedded_libraries(env, &parsed);
 
     // Pass 1: collect all definitions across all files (including qualified
     // with-module bodies and defmodule export lists).
@@ -1514,6 +1582,14 @@ pub fn check_sources_in(env: &Shared<Environment>, sources: &[(String, String)])
 /// Check each path on disk. Files that cannot be read produce a `FileError`
 /// finding. Directories are **not** expanded — pass explicit file paths.
 pub fn check_paths(paths: &[String]) -> Vec<Finding> {
+    check_paths_in(&Environment::with_stdlib_fresh(), paths)
+}
+
+/// Like [`check_paths`] but against a caller-provided startup world: the
+/// CLI's `--check` passes the world the files would run in (the core plus
+/// any `--library`), and each file's top-level embedded `(require 'name)`
+/// forms are loaded into it before linting.
+pub fn check_paths_in(env: &Shared<Environment>, paths: &[String]) -> Vec<Finding> {
     let mut sources = Vec::new();
     let mut findings = Vec::new();
     for path in paths {
@@ -1530,7 +1606,7 @@ pub fn check_paths(paths: &[String]) -> Vec<Finding> {
             }),
         }
     }
-    findings.extend(check_sources(&sources));
+    findings.extend(check_sources_in(env, &sources));
     findings
 }
 

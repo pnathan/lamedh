@@ -93,6 +93,10 @@ pub(crate) const STDLIB_INTRINSICS: &[(&str, Intrinsic, usize)] = &[
     ("FILTER", Intrinsic::Filter, 2),
     ("REMOVE-IF-NOT", Intrinsic::Filter, 2),
     ("FOLDL-AUX", Intrinsic::FoldlAux, 3),
+    // Hygienic aliases stdlib macro expansions call (lib/04-predicates.lisp).
+    ("$HYG-CONSP", Intrinsic::Consp, 1),
+    ("$HYG-NULL", Intrinsic::Null, 1),
+    ("$HYG-EQUAL", Intrinsic::Equal, 2),
 ];
 
 /// True iff `lambda` has exactly `arity` fixed parameters and no `&rest`.

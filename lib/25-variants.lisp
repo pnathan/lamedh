@@ -248,17 +248,33 @@ the clauses are exhaustive now, or the full (erroring) check when not."
                                      ',(if variant (condense-get variant "condense.ctors") nil)
                                      ',clauses)))))
 
+;; The expansion below names no public function: Lamedh is a Lisp-1, so a
+;; call site that binds CAR, EQ, ERROR ... (a parameter, a LET) would
+;; otherwise hijack the expansion. These private aliases hold the kernel
+;; functions themselves (a builtin value where the host has one; a host that
+;; compiles RECORD-BRAND or ERROR as a form gets a wrapper).
+(def $hyg-car car)
+(def $hyg-nth nth)
+(def $hyg-eq eq)
+(def $hyg-concat concat)
+(def $hyg-princ-to-string princ-to-string)
+(def $hyg-error (if (boundp 'error)
+                    error
+                    (lambda (msg &rest data)
+                      (if data (error msg (car data)) (error msg)))))
+(def $hyg-record-brand (if (boundp 'record-brand) record-brand (lambda (x) (record-brand x))))
+
 (defun $variant-clause-binds (vars fs i)
   (if (null vars)
       nil
-      (cons (list (car vars) (if (= i 0) `(car ,fs) `(nth ,i ,fs)))
+      (cons (list (car vars) (if (= i 0) `($hyg-car ,fs) `($hyg-nth ,i ,fs)))
             ($variant-clause-binds (cdr vars) fs (+ i 1)))))
 
 (defun $variant-cond-clause (clause val brand)
   (if (eq (car clause) 'else)
       `(t (progn ,@(cdr clause)))
       (let ((fs (gensym)))
-        `((eq ,brand ',(car clause))
+        `(($hyg-eq ,brand ',(car clause))
           (let ((,fs ($variant-fields ,val ',(car clause) ,(length (cadr clause)))))
             (let ,($variant-clause-binds (cadr clause) fs 0)
               ,@(cddr clause)))))))
@@ -277,13 +293,13 @@ a cheap guard re-validates exhaustiveness if the variant is redefined."
             (guard ($variant-guard-form clauses)))
         `(let ((,val ,scrutinee))
            ,@(if guard (list guard) nil)
-           (let ((,brand (record-brand ,val)))
+           (let ((,brand ($hyg-record-brand ,val)))
              (cond
                ,@(mapcar (lambda (c) ($variant-cond-clause c val brand)) clauses)
                ,@(if (assoc 'else clauses)
                      nil
-                     `((t (error (concat "variant-case: no clause for brand "
-                                         (princ-to-string ,brand))))))))))))
+                     `((t ($hyg-error ($hyg-concat "variant-case: no clause for brand "
+                                                   ($hyg-princ-to-string ,brand))))))))))))
 
 ;;; ---- Option ------------------------------------------------------------
 
