@@ -36,6 +36,54 @@
   calls of `(ts 3 i)` from a typed driver: 392 ms → 62 ms; `(ts 10 i)`:
   390 ms → 115 ms; `(ts 1000000 i)` × 10^6 unchanged at ~38 ms.
 
+## Fixed: a callee change reaches transitive auto-typed callers (#427)
+
+- When a typed function's signature changed, or it was redefined as untyped
+  or rebound with `def`/`setq`/`set`, its direct compiled callers were
+  dropped but stayed registered under their old signature. A typed function
+  calling one of them (`(defun g (y) (* 2 (f y)))` over
+  `(defun f (x) (+ x (k1)))` after `k1` changed), or a definition made
+  afterwards, still compiled a native call to the dropped body and failed
+  with "typed function `F` is stale" instead of running. A dropped caller
+  bound to an auto-typed membrane (one-door `defun`, first-call
+  specialization) is now retired like an untyped redefinition, transitively,
+  and then re-analyzed against the new world, so it is recompiled with the
+  new signature when it still types and runs dynamically otherwise.
+  Strict `defun-typed`/`defun*` callers keep erroring as stale until
+  redefined, as before.
+
+## Fixed: `setq` of a `for` variable agrees across tiers (#427)
+
+- The tree-walker and the closure IR drive `for` (and `dotimes`) from a
+  private counter, so assigning the loop variable in the body changes only
+  the body's view of it; the typed tier stepped the variable itself, so
+  `(for (i 1 10) (setq i (+ i 4)) ...)` ran 2 passes compiled and 10
+  interpreted. A compiled `for` whose body assigns its variable now uses a
+  hidden counter too.
+
+## Fixed: native list twins and stale record shapes (#724, #427, PR #756)
+
+- **`reduce`/`foldl`/`filter`/`remove-if-not` with a symbol function
+  argument** resolve it as the Lisp definitions do. The native twins of
+  `foldl-aux` and `filter` (#724) looked a symbol up in the *caller's*
+  environment, so `(reduce 'init '(1 2 3) 0)` failed with
+  `Not a function: (0)` (REDUCE's own `init` parameter) and a caller's local
+  named like the global function shadowed it. A twin now runs only for a
+  closure argument; a symbol, builtin or operative argument runs the Lisp
+  body.
+- **`with-fuel` and `step-count` see the Lisp definitions' steps.** The
+  twins charged no fuel, so `(with-fuel 1000 (reverse big))` completed on a
+  200000-element list and `step-count` undercounted `member`, `equal`,
+  `reverse`, the `c[ad]r` family and the folds. While a fuel budget is armed
+  every twin declines and the Lisp body runs, so all tiers reckon fuel
+  identically.
+- **A record built before its `defrecord` was redefined with more fields**
+  no longer panics the process on `record-ref`/`record-with` or the field
+  accessor: it raises `stale record shape: P has no field B in this
+  instance`.
+- Performance: `equal` (and structural `LispVal` equality) answers the same
+  cons cell by identity before walking it.
+
 ## Fuel: compiled code and the tree-walker count the same steps (#427)
 
 - Kernel steps (`with-fuel`, `step-count`) are now identical for the same
@@ -1279,7 +1327,6 @@ environments). The underlying `Hash` impl now also hashes closures, macros,
 fexprs and `VAU` operatives through their captured environment's pointer; they
 were unhashable by value before. Rust: `lamedh::hash_code`.
 
-
 ## New forms: `labels`, `eql`, `type-of`, `make-list`, `string-length`, `parse-integer :junk-allowed`, `ematch` (#526, #529)
 
 - `labels` (`lib/12-control.lisp`) binds local functions that recurse and
@@ -1369,7 +1416,6 @@ divisor-signed result; `mod` is Euclidean (`0 <= r < |y|`), so `(mod 7 -2)` is 1
 The manual, `docs/functions/arithmetic.md` (its `(mod 10 -3) => -2` example was
 wrong), `docs/generated-reference.md` and `llms.txt` are corrected, and tests
 evaluate each documented example.
-
 
 ## Un-annotated `defun`/`defun*` compile under the checker's monomorphic scheme (#512)
 

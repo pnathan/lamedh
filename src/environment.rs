@@ -2254,6 +2254,20 @@ impl Environment {
         self.shared.symbols.borrow_mut().intern(name)
     }
 
+    /// The symbol `T` as a value, from the symbol table's cached `T` (no
+    /// name lookup).
+    #[inline]
+    pub(crate) fn t_value(&self) -> LispVal {
+        let symbols = self.shared.symbols.borrow();
+        match &symbols.t_sym {
+            Some(t) => LispVal::Symbol(t.clone()),
+            None => {
+                drop(symbols);
+                LispVal::Symbol(self.intern_symbol("T"))
+            }
+        }
+    }
+
     /// Record the native twins of the stdlib list leaves (issue #724): for
     /// each name in `evaluator::intrinsics::STDLIB_INTRINSICS` whose global
     /// value is a closure of the expected arity, remember that closure.
@@ -2961,6 +2975,18 @@ impl Environment {
         name: &str,
     ) -> Option<(Vec<(String, crate::jit::Ty)>, crate::jit::Ty)> {
         self.shared.jit.borrow().named_signature(name)
+    }
+
+    /// Auto-typed functions retired since the last call because a callee
+    /// changed (see [`crate::jit::Jit::take_retired_auto`]).
+    pub fn jit_take_retired_auto(&self) -> Vec<String> {
+        self.shared.jit.borrow_mut().take_retired_auto()
+    }
+
+    /// `name` is now bound to an auto-typed membrane that declines to its
+    /// dynamic closure (see [`crate::jit::Jit::mark_fallback`]).
+    pub fn jit_mark_fallback(&self, name: &str) {
+        self.shared.jit.borrow_mut().mark_fallback(name);
     }
 
     /// Take `name`'s typed edition out of service after it was redefined as a
