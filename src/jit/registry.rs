@@ -57,6 +57,13 @@ pub struct TypedFn {
     /// `Jit::invalidate_callers`); `None` for every other function. Such a
     /// function has no `core`, so it reads as undefined until redefined.
     pub(super) stale: RefCell<Option<String>>,
+    /// Whether the name's live binding is an auto-typed membrane (one-door
+    /// `defun`, a first-call specialization) that declines to a dynamic
+    /// closure. Reset by every (re)definition ([`Jit::intern`]) and set by
+    /// [`Jit::mark_fallback`] once the membrane is installed. When such a
+    /// function is dropped because a callee changed, it is retired outright
+    /// (see [`Jit::invalidate_callers_because`]) instead of left stale.
+    pub(super) has_fallback: Cell<bool>,
     pub(super) compiled: RefCell<Option<Compiled>>,
     /// Native (Cranelift) edition. Like `compiled`, a call pins (`Arc`-clones)
     /// it, so a redefinition that swaps it out keeps the old code mapped until
@@ -130,6 +137,7 @@ impl TypedFn {
             leaf_assumed: RefCell::new(HashSet::default()),
             slots: Cell::new(slots),
             stale: RefCell::new(None),
+            has_fallback: Cell::new(false),
             compiled: RefCell::new(None),
             #[cfg(feature = "jit")]
             native: RefCell::new(None),
@@ -675,6 +683,13 @@ pub struct Jit {
     /// registered with a native signature, elaborated as [`Core::HostCall`].
     /// Plain data (an address + signature + word shim), so it forks freely.
     pub(super) hosts: HashMap<String, Rc<super::host::HostFn>>,
+    /// Auto-typed functions retired by [`Jit::invalidate_callers_because`]
+    /// because a callee changed under them, in cascade order (a callee before
+    /// its callers). The evaluator drains it after a definition and
+    /// re-analyzes each one against the new world, so a caller that still
+    /// types is recompiled with the new signature (see
+    /// [`Jit::take_retired_auto`]).
+    pub(super) retired_auto: Vec<String>,
 }
 
 impl Jit {
@@ -728,6 +743,7 @@ impl Jit {
                     leaf_assumed: RefCell::new(HashSet::default()),
                     slots: Cell::new(f.slots.get()),
                     stale: RefCell::new(f.stale.borrow().clone()),
+                    has_fallback: Cell::new(f.has_fallback.get()),
                     compiled: RefCell::new(f.compiled.borrow().clone()),
                     #[cfg(feature = "jit")]
                     native: RefCell::new(None),
@@ -758,6 +774,7 @@ impl Jit {
             variants: self.variants.clone(),
             declared: self.declared.clone(),
             hosts: self.hosts.clone(),
+            retired_auto: self.retired_auto.clone(),
         })
     }
 
@@ -1127,6 +1144,7 @@ impl Jit {
         self.forget_dependents(name);
         if let Some(&id) = self.by_name.get(name) {
             let f = &self.funcs[id];
+            f.has_fallback.set(false);
             let arity_changed = f.params.borrow().len() != params.len();
             *f.params.borrow_mut() = params;
             *f.ret.borrow_mut() = ret;
@@ -1211,13 +1229,25 @@ impl Jit {
     /// in are rebuilt so they stop doing so; their own calls to it then fail
     /// as stale at run time. Callers of the callee's *callers* need nothing:
     /// those signatures did not change.
-    fn invalidate_callers(&self, id: usize) {
+    fn invalidate_callers(&mut self, id: usize) {
         self.invalidate_callers_because(id, "was redefined with a different signature");
     }
 
     /// [`Self::invalidate_callers`] with the reason the callee's ABI is gone
     /// spelled out in each dropped caller's stale message.
-    fn invalidate_callers_because(&self, id: usize, why: &str) {
+    ///
+    /// A dropped caller whose name is bound to an auto-typed membrane
+    /// ([`TypedFn::has_fallback`]) is *retired*, exactly as [`Self::retire`]
+    /// retires a function redefined as untyped: its name is unbound, so its
+    /// membrane declines to the dynamic closure and later typed definitions
+    /// see it as the dynamic function it now behaves as, and its own typed
+    /// callers are dropped in turn (transitively). Left in `by_name` with its
+    /// old signature it would keep attracting native calls by id that fail
+    /// as stale only after entry, where an auto-typed caller can no longer
+    /// fall back. A strict (`defun-typed`/`defun*`) caller has no fallback:
+    /// it stays registered and stale until redefined, and its callers keep
+    /// calling it by id, so redefining it revives them.
+    fn invalidate_callers_because(&mut self, id: usize, why: &str) {
         let funcs: Vec<Rc<TypedFn>> = self.funcs.to_vec();
         let mut dropped = Vec::new();
         for f in &funcs {
@@ -1239,8 +1269,37 @@ impl Jit {
                 dropped.push(f.id);
             }
         }
-        for dropped_id in dropped {
+        let mut retired = Vec::new();
+        for &dropped_id in &dropped {
             self.recompile_inline_dependents(dropped_id);
+            let f = &funcs[dropped_id];
+            if f.has_fallback.get() && self.by_name.get(&f.name) == Some(&dropped_id) {
+                self.by_name.remove(&f.name);
+                self.forget_dependents(&f.name);
+                self.defs_generation.set(self.defs_generation.get() + 1);
+                self.retired_auto.push(f.name.clone());
+                retired.push(dropped_id);
+            }
+        }
+        for retired_id in retired {
+            self.invalidate_callers_because(
+                retired_id,
+                "was retired after one of its own callees changed",
+            );
+        }
+    }
+
+    /// Take the auto-typed functions retired since the last call, callees
+    /// before callers (see [`Jit::retired_auto`]).
+    pub fn take_retired_auto(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.retired_auto)
+    }
+
+    /// `name`'s live binding is now an auto-typed membrane with a dynamic
+    /// fallback (see [`TypedFn::has_fallback`]).
+    pub fn mark_fallback(&mut self, name: &str) {
+        if let Some(&id) = self.by_name.get(name) {
+            self.funcs[id].has_fallback.set(true);
         }
     }
 
@@ -1601,7 +1660,7 @@ impl Jit {
     /// invalidate direct callers (§3.5); otherwise only functions that inlined
     /// the old body are rebuilt.
     fn commit_definition(
-        &self,
+        &mut self,
         id: usize,
         prior: Option<(Vec<(String, Ty)>, Ty)>,
         arity_changed: bool,

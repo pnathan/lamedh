@@ -818,7 +818,8 @@ fn make_specializing_native(name: String, lam: Shared<crate::Lambda>) -> LispVal
                     None => false,
                 };
             let next = if compiled {
-                make_auto_typed_native(name.clone(), fallback.clone())
+                env.jit_mark_fallback(&name);
+                install_auto_typed(&name, lam.clone(), env)
             } else {
                 env.jit_retire(&name);
                 fallback.clone()
@@ -862,11 +863,78 @@ fn lambda_body_forms(lam: &crate::Lambda) -> Option<Vec<LispVal>> {
     (!forms.is_empty()).then_some(forms)
 }
 
+/// Plist key recording `(membrane . lambda)` for a name bound to an
+/// auto-typed membrane, so [`reanalyze_retired`] can recover the lambda.
+const AUTO_TYPED_KEY: &str = "$auto-typed-lambda";
+
+/// Build the auto-typed membrane for `name` over `lam` and record the pair
+/// under [`AUTO_TYPED_KEY`]. The caller binds the returned membrane.
+fn install_auto_typed(
+    name: &str,
+    lam: Shared<crate::Lambda>,
+    env: &Shared<Environment>,
+) -> LispVal {
+    let membrane = make_auto_typed_native(name.to_string(), LispVal::Lambda(lam.clone()));
+    env.intern_symbol(name).borrow_mut().plist.insert(
+        AUTO_TYPED_KEY.to_string(),
+        LispVal::cons(membrane.clone(), LispVal::Lambda(lam)),
+    );
+    membrane
+}
+
+/// Re-analyze the auto-typed functions the registry retired because a callee
+/// changed under them (`Jit::invalidate_callers_because`), callees first, so
+/// one that still types is recompiled against the new signatures instead of
+/// staying on its dynamic fallback. A name is touched only while it is still
+/// bound to the very membrane recorded for it and has no typed edition (a
+/// later rebinding or redefinition owns the name).
+pub(super) fn reanalyze_retired(env: &Shared<Environment>) {
+    loop {
+        let names = env.jit_take_retired_auto();
+        if names.is_empty() {
+            return;
+        }
+        for name in names {
+            if env.jit_id(&name).is_some() {
+                continue;
+            }
+            let recorded = env
+                .intern_symbol(&name)
+                .borrow()
+                .plist
+                .get(AUTO_TYPED_KEY)
+                .cloned();
+            let Some(LispVal::Cons(ref pair)) = recorded else {
+                continue;
+            };
+            let (LispVal::Native(membrane), LispVal::Lambda(lam)) = (&pair.car, &pair.cdr) else {
+                continue;
+            };
+            let live = matches!(
+                env.get(&name),
+                Some(LispVal::Native(ref cur)) if Shared::ptr_eq(cur, membrane)
+            );
+            if !live {
+                continue;
+            }
+            env.global_set(&name, LispVal::Lambda(lam.clone()));
+            optimize_function_once(&name, env);
+        }
+    }
+}
+
 /// Try to type-compile the function bound to `name` (a plain lambda) and, on
 /// success, swap its binding for an auto-typed membrane. Best-effort and silent:
 /// any reason it cannot be typed (variadic, untyped body, ambiguous types) just
-/// leaves the dynamic definition in place.
+/// leaves the dynamic definition in place. Then re-analyze any auto-typed
+/// callers the (re)definition retired ([`reanalyze_retired`]).
 pub(super) fn optimize_function(name: &str, env: &Shared<Environment>) -> String {
+    let status = optimize_function_once(name, env);
+    reanalyze_retired(env);
+    status
+}
+
+fn optimize_function_once(name: &str, env: &Shared<Environment>) -> String {
     let Some(LispVal::Lambda(ref lam)) = env.get(name) else {
         // One-door defun may already have compiled the name: report the
         // live typed signature instead of a useless "not a lambda".
@@ -923,10 +991,9 @@ pub(super) fn optimize_function(name: &str, env: &Shared<Environment>) -> String
                 .borrow_mut()
                 .plist
                 .insert("source-form".to_string(), source_form);
-            env.global_set(
-                name,
-                make_auto_typed_native(name.to_string(), LispVal::Lambda(lam.clone())),
-            );
+            let membrane = install_auto_typed(name, lam.clone(), env);
+            env.global_set(name, membrane);
+            env.jit_mark_fallback(name);
             format!("{name} : {scheme}  [native]")
         }
         // The name is now a plain function: a typed edition left over from
