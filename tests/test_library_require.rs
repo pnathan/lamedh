@@ -90,3 +90,31 @@ fn embedder_api_mirrors_the_cli() {
         assert!(Environment::with_libraries(&["no-such-lib"]).is_err());
     });
 }
+
+/// The help entries live in help-data, which requires help-system; help-system
+/// loads help-data on its first lookup, so `(require 'help-system)` followed
+/// by `(help 'car)` finds CAR's entry instead of "No documentation found".
+#[test]
+fn help_system_alone_finds_the_help_entries() {
+    lamedh::with_large_stack(|| {
+        let env = Environment::with_core();
+        lamedh::require_module("help-system", &env).unwrap();
+        assert!(
+            !lamedh::loaded_modules(&env)
+                .iter()
+                .any(|m| m == "HELP-DATA")
+        );
+        let v = lamedh::eval_str("(doc-get (get-doc 'car) 'type)", &env).unwrap();
+        assert_eq!(lamedh::printer::print(&v), "FUNCTION");
+        assert!(
+            lamedh::loaded_modules(&env)
+                .iter()
+                .any(|m| m == "HELP-DATA")
+        );
+        // help-data on its own (it requires help-system) is unchanged.
+        let env = Environment::with_core();
+        lamedh::require_module("help-data", &env).unwrap();
+        let v = lamedh::eval_str("(doc-get (get-doc 'mapcar) 'type)", &env).unwrap();
+        assert_eq!(lamedh::printer::print(&v), "FUNCTION");
+    });
+}

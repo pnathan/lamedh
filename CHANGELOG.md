@@ -1,5 +1,19 @@
 # v0.5.0 — unreleased
 
+## Help in the core world: `help` needs a library; `help-system` loads its entries (#427)
+
+- The default CLI world (core, #723) has no help library: `(help 'car)`
+  fails with an error that names `help-system`. The entries live in
+  `help-data` (which requires `help-system`), so `(require 'help-system)`
+  alone used to answer `No documentation found for: CAR`. `help-system` now
+  loads `help-data` on its first lookup (`help`, `get-doc`,
+  `list-categories`, `list-category`, `apropos`), so either
+  `(require 'help-system)` or `(require 'help-data)` gives working help.
+- `(documentation 'name)` reads docstrings and, when `help-data` is loaded,
+  its entries: in the core world it returns `()` for builtins such as
+  `mapcar` that have no docstring. Load `help-data` (or run with
+  `--library help-data`) for the full documentation.
+
 ## Fixed: `match`, `ematch`, `destructuring-bind` and `variant-case` are hygienic (#688, #687)
 
 - The macro expansions introduced by #718 and #707 called `car`, `cdr`,
