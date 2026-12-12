@@ -254,7 +254,84 @@ fn fits(v: i128) -> bool {
 /// Polynomial in `k`, coefficients `c[0] + c[1] k + c[2] k^2 + c[3] k^3`.
 type Poly = [i128; MAX_DEGREE as usize + 1];
 
+/// Trip counts below this run the loop itself: the closed form's entry
+/// (an extern call that walks boxed `Expr` trees in `i128`, ~35-40 ns) costs
+/// more than a short loop, whose crossover measured ~30 iterations (#730).
+pub const MIN_CLOSED_TRIPS: u64 = 32;
+
+/// The bound side of an [`EntryGate`].
+#[derive(Debug, Clone, Copy)]
+pub enum GateBound {
+    Lit(i64),
+    /// An unchanged `int64` parameter slot.
+    Slot(usize),
+}
+
+/// The cheap trip-count test a caller runs before [`ClosedSpec::eval`]
+/// (inline in the native prologue): the closed form is worth asking only
+/// when the counter starts strictly on the far side of the bound, at least
+/// [`MIN_CLOSED_TRIPS`] steps away. See [`ClosedSpec::gate`].
+#[derive(Debug, Clone, Copy)]
+pub struct EntryGate {
+    /// The counter slot.
+    pub k: usize,
+    pub bound: GateBound,
+    /// The counter steps up (`+1`): far means `k < bound` and
+    /// `bound - k >= MIN_CLOSED_TRIPS`; stepping down, `k > bound` and
+    /// `k - bound >= MIN_CLOSED_TRIPS` (differences taken as `u64`, which
+    /// is exact once the order test holds).
+    pub up: bool,
+}
+
+impl EntryGate {
+    /// The gate over the parameter words, as the native prologue emits it.
+    pub fn far(&self, args: &[u64]) -> bool {
+        let Some(&kw) = args.get(self.k) else {
+            return false;
+        };
+        let k = kw as i64;
+        let b = match self.bound {
+            GateBound::Lit(n) => n,
+            GateBound::Slot(s) => match args.get(s) {
+                Some(&w) => w as i64,
+                None => return false,
+            },
+        };
+        let (lo, hi) = if self.up { (k, b) } else { (b, k) };
+        lo < hi && (hi as u64).wrapping_sub(lo as u64) >= MIN_CLOSED_TRIPS
+    }
+}
+
 impl ClosedSpec {
+    /// The entry gate, or `None` when the closed form can never save a
+    /// trip, so the caller should not ask it at all.
+    ///
+    /// Exactness: both paths are exact, so the gate only routes. Restate the
+    /// exit over `s = d*(k - bound)`, which rises by one per iteration (see
+    /// [`iterations`]). An exit `<`/`<=` over `s` either holds at entry or
+    /// never does before the counter wraps, and `/=` holds within one step:
+    /// the closed form answers those only with zero or one trip (or
+    /// declines), so they always run the loop. For `>`, `>=`, `=` the loop
+    /// runs `-s0` or `1 - s0` trips when `s0 < 0` (the counter starts on the
+    /// far side), else at most one: a gate that is not far therefore routes
+    /// only loops of at most `MIN_CLOSED_TRIPS` trips, or loops the closed
+    /// form would decline anyway, to the loop itself.
+    pub fn gate(&self) -> Option<EntryGate> {
+        let up = self.step == 1;
+        let op = if up { self.exit } else { swap(self.exit) };
+        if !matches!(op, CmpOp::Gt | CmpOp::Ge | CmpOp::Eq) {
+            return None;
+        }
+        Some(EntryGate {
+            k: self.k,
+            bound: match self.bound {
+                Bound::Lit(n) => GateBound::Lit(n),
+                Bound::Inv(s) => GateBound::Slot(s),
+            },
+            up,
+        })
+    }
+
     /// The loop's result from the closed form, or `None` when the loop
     /// would wrap anywhere (or not terminate within `int64`), in which case
     /// the caller must run the loop. Never answers differently from the
@@ -737,6 +814,60 @@ mod tests {
             .unwrap();
         assert_eq!(v, Value::Int(i64::MAX));
         assert!(!f.overflow);
+    }
+
+    /// #730: the entry gate only routes. A call it keeps away from the
+    /// closed form runs at most `MIN_CLOSED_TRIPS` trips, or is one the
+    /// closed form declines anyway; a call it lets through is a long loop.
+    /// Swept across the threshold for every shape, both directions.
+    #[test]
+    fn entry_gate_routes_only_short_or_declined_loops() {
+        let env = Environment::new_with_builtins();
+        let mut j = Jit::new();
+        for sh in SHAPES {
+            j.define(&read(sh.src, &env).unwrap()).unwrap();
+        }
+        j.compile_all();
+        let cap = MIN_CLOSED_TRIPS as i64 + 8;
+        for sh in SHAPES {
+            let spec = j.get(sh.name).unwrap().closed.borrow().clone().unwrap();
+            let arity = j.get(sh.name).unwrap().params.borrow().len();
+            let Some(gate) = spec.gate() else {
+                // `<`/`<=`/`/=` exits: the closed form never saves a trip.
+                assert_eq!(sh.name, "ne-down", "{} lost its gate", sh.name);
+                continue;
+            };
+            for k0 in -cap..cap {
+                for b in -cap..cap {
+                    let mut args = vec![2i64; arity];
+                    args[sh.k] = k0;
+                    for (p, a) in args.iter_mut().enumerate() {
+                        if p != sh.k && p != spec.acc {
+                            *a = b;
+                        }
+                    }
+                    args[spec.acc] = 0;
+                    let words: Vec<u64> = args.iter().map(|&a| a as u64).collect();
+                    let trips = (0..=4 * cap as u32).find(|&t| {
+                        let k = k0 + t as i64 * sh.step;
+                        let mut at = args.clone();
+                        at[sh.k] = k;
+                        (sh.exit)(k, &at)
+                    });
+                    if gate.far(&words) {
+                        let t = trips.unwrap_or_else(|| panic!("{}{args:?}", sh.name));
+                        assert!(t as u64 >= MIN_CLOSED_TRIPS, "{}{args:?}: {t}", sh.name);
+                    } else {
+                        assert!(
+                            trips.is_some_and(|t| t as u64 <= MIN_CLOSED_TRIPS)
+                                || spec.eval(&words).is_none(),
+                            "{}{args:?}: gate kept a long answered loop",
+                            sh.name
+                        );
+                    }
+                }
+            }
+        }
     }
 
     #[test]

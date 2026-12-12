@@ -1,5 +1,41 @@
 # v0.5.0 — unreleased
 
+## Fixed: auto-typed calls no longer coerce arguments the interpreter would not (#730 review)
+
+- The guarded membrane behind an auto-typed `defun` (and a specialized or
+  `island-install!`-guarded one) now converts arguments exactly or declines
+  to the dynamic closure. It shared the strict `defun-typed` coercions, so a
+  compiled call could answer differently from the interpreted one:
+  - a `bool` parameter took any non-`nil` value as `T`, so
+    `(defun g5 (b x) (or b (> x 1)))` returned `T` for `(g5 "s" 0)` where the
+    interpreter returns `"s"`. Only `T` and `NIL` now cross; anything else
+    runs the closure.
+  - a `float64` parameter widened an integer before the body ran, skipping
+    the integer arithmetic the interpreter does first:
+    `(defun h2 (x) (+ (+ x x) 0.5))` gave `9.22e18` for `x = 2^62` instead of
+    the wrapped `-9.22e18` with `OVERFLOW` set, and
+    `(defun h3 (x y) (* (- x y) 1.0))` lost the exact difference past 2^53.
+    Only a float now crosses as `float64`.
+  - a `char` parameter accepted a byte-range integer, so `(char-code 65)`
+    through an auto-typed function returned `65` instead of signalling.
+  - the same rules apply to array elements and struct fields, so a
+    `(array float64)` write-back no longer turns a caller's untouched integer
+    elements into floats.
+- Integer arguments to float-typed auto-typed functions now run interpreted
+  (the closure) rather than compiled. `defun-typed`, whose author declared
+  the types, keeps its documented type-directed coercions. Pinned by
+  `tests/test_guarded_membrane_exact.rs`.
+
+## Performance: short closed-form loops skip the closed-form call (#730)
+
+- A recognized accumulator loop's native prologue now tests the trip count
+  inline and calls `jit_closed_form` only when the counter starts at least
+  32 steps from its bound; shorter loops (and exits that never benefit:
+  `<`, `<=`, `/=` over the step direction) run the loop directly. Both paths
+  are exact, so results and the `OVERFLOW` flag are unchanged. 10^7 typed
+  calls of `(ts 3 i)` from a typed driver: 392 ms → 62 ms; `(ts 10 i)`:
+  390 ms → 115 ms; `(ts 1000000 i)` × 10^6 unchanged at ~38 ms.
+
 ## Fixed: a callee change reaches transitive auto-typed callers (#427)
 
 - When a typed function's signature changed, or it was redefined as untyped
@@ -1291,7 +1327,6 @@ environments). The underlying `Hash` impl now also hashes closures, macros,
 fexprs and `VAU` operatives through their captured environment's pointer; they
 were unhashable by value before. Rust: `lamedh::hash_code`.
 
-
 ## New forms: `labels`, `eql`, `type-of`, `make-list`, `string-length`, `parse-integer :junk-allowed`, `ematch` (#526, #529)
 
 - `labels` (`lib/12-control.lisp`) binds local functions that recurse and
@@ -1381,7 +1416,6 @@ divisor-signed result; `mod` is Euclidean (`0 <= r < |y|`), so `(mod 7 -2)` is 1
 The manual, `docs/functions/arithmetic.md` (its `(mod 10 -3) => -2` example was
 wrong), `docs/generated-reference.md` and `llms.txt` are corrected, and tests
 evaluate each documented example.
-
 
 ## Un-annotated `defun`/`defun*` compile under the checker's monomorphic scheme (#512)
 
