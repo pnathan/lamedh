@@ -454,12 +454,17 @@ testing).
   `Environment::naked()`, `Environment::with_libraries(&["json", ...])` (the
   core plus those libraries), and `lamedh::load_core`.
 - `47-typed-island.lisp` is now the requirable library `typed-island`.
-- Every embedded library now loads on its own: `variants` and `protocols`
-  require `condensation` before using it, `regex` and `hashtable` call
-  `provide`, and `net` no longer lists its record type name as an export
-  (which made `require` warn). `tests/test_library_require.rs` checks each
-  library alone and that every name the error attributes to a library is
-  bound once that library loads.
+- Every embedded library can be required on its own without a load error:
+  `variants` and `protocols` require `condensation` before using it,
+  `regex` and `hashtable` call `provide`, and `net` no longer lists its
+  record type name as an export (which made `require` warn).
+  `tests/test_library_require.rs` checks each library alone, that every
+  name the error attributes to a library is bound once that library loads,
+  and (since the fix below) that one representative call per library runs
+  in a core world with only that library required: loading alone did not
+  mean working alone (`rules`, `match`, `guard`, `doc-renderer` and
+  `help-system` needed other libraries at call time; see "libraries that
+  loaded alone but failed when called" and "Help in the core world").
 - Examples and benchmarks that use libraries now `require` them
   (`fibonacci`, `sandbox-fuel`, `symbolic-diff`, `hashtable/bench`,
   `realistic-optjit`); the docs-generation scripts load `doc-renderer` and
@@ -513,7 +518,7 @@ testing).
   data are unchanged. Clause bodies are now in tail position. `type-of`
   and help report the three forms as macros.
 
-## The CLI ships concurrency and parallel builtins again
+## The CLI ships concurrency and parallel builtins again (#717)
 
 - `lamedh-cli` depended on the library with `default-features = false` and
   re-enabled only `jit`, so a CLI built on its own (`cargo build -p
