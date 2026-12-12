@@ -1,5 +1,54 @@
 # v0.5.0 — unreleased
 
+0.5.0 is a performance release (epic #427). Measured against 0.4.1 on one
+host (`benchmarks/benchmark-0.5.0.md`, PR #720): an empty script boots in
+207M instructions instead of 1,867M (0.029 s); the interpreter is 2.3x faster
+(geomean of 11 no-compile kernels); realistic workloads 2.6x; typed recursion
+is ahead of 0.4.0 (ack 1.45x, fib 1.62x fewer instructions); consing 2–3x;
+typed dot products match the best C/Fortran build. The sections below list
+every change; this summary only collects what can break a program.
+
+## Upgrading: breaking changes at a glance
+
+- **CLI boot (PR #723).** `lamedh` starts in a small core world.
+  Libraries outside the core never autoload: load them with
+  `--library NAME` (repeatable; `--library all` restores the whole stdlib),
+  `(require 'NAME)`, or start with `--prelude` / `--naked`. An unbound name
+  from an unloaded library says which library defines it. `help` and
+  `documentation` docstrings need the help libraries in the core world.
+- **Rust embedders.** `LispVal` is 16 bytes with a `#[repr(u64)]` tag, cons
+  cells and records are one allocation (`LispVal::cons`, `cell.car/.cdr`),
+  `LispVal` implements `Drop` (no destructuring moves out of it), natives are
+  `Shared<Box<NativeFn>>`, `Environment::new_child_with_slots` and
+  `LispVal::Lambda` changed shape, `JitFlags` gained a field, and
+  `LispVal::Float32`, `jit::Value::{List, Pair, Float32}` and related enum
+  variants break exhaustive matches.
+- **Lisp.** `FLOAT32` is a reserved type name and `floatp` is true of a
+  float32 (#425). Step counts and `with-fuel` budgets are the same in compiled
+  and interpreted code (#743), which moves some step counts from 0.4.x.
+- **Auto-typed `defun`.** The guarded membrane converts arguments exactly
+  (PR #758): an integer passed where the inferred signature wants a float64,
+  a non-`T` truthy value for a `bool`, or an integer for a `char` now runs the
+  dynamic closure instead of being coerced, so results always equal the
+  interpreter's. Such calls are no longer compiled.
+- **wasm32.** Lower default depth limits on wasm32 (eval 500, typed calls
+  200, stdlib reader nesting 512): deeper programs get a Lisp error instead
+  of a trap; raise the limits with `set_eval_depth_limit` /
+  `set_typed_call_depth_limit` (#652).
+
+## Known issues carried into 0.5.0
+
+- A world (environment) that holds any closure is never freed: the root
+  environment and its closures form an `Rc` cycle. Long-lived hosts that
+  create and drop many worlds (`with_stdlib()` forks per request) leak each
+  one. Pre-existing; tracked for 0.6.
+- On wasm32, freeing very deep non-list nesting (nested arrays, record- or
+  closure-linked chains thousands deep) still recurses and can exhaust the
+  shadow stack; lists are freed iteratively.
+- Redefining a `defrecord` so that fields are removed or reordered leaves
+  older instances read by position (adding fields raises a "stale record
+  shape" error since PR #756).
+
 ## Fixed: `--check` lints against the world the file runs in (#427)
 
 - `lamedh --check` built the whole standard library, so a file that called
