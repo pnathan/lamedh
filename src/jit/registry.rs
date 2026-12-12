@@ -591,6 +591,7 @@ impl TypedFn {
         // its own prologue). Metered calls run the loop and charge fuel.
         if !ctx.metered
             && let Some(spec) = self.closed.borrow().as_ref()
+            && spec.gate().is_some_and(|g| g.far(args))
             && let Some(w) = spec.eval(args)
         {
             return w;
