@@ -1,0 +1,17 @@
+# Lamedh Core in Lean 4 (#812). No dependencies: Mathlib and every other
+# package are excluded on purpose (build time, churn, audit surface).
+# This file is a guarded path (see lean/README.md); a PR that edits it
+# fails the guard job unless a maintainer applies the `guard-change` label.
+name = "lamedh"
+defaultTargets = ["Lamedh", "LamedhTest"]
+
+[leanOptions]
+autoImplicit = false
+relaxedAutoImplicit = false
+warningAsError = true
+
+[[lean_lib]]
+name = "Lamedh"
+
+[[lean_lib]]
+name = "LamedhTest"

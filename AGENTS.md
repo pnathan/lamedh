@@ -190,3 +190,7 @@ When changing behavior:
 - Preserve Lisp 1.5 compatibility unless a modern extension is clearly documented.
 - Prefer adding stdlib functionality in Lisp over adding Rust builtins unless performance, host integration, or representation access requires Rust.
 - Keep benchmark comparison crates excluded from the workspace.
+
+## Guarded paths and the Lean tree
+
+`.github/workflows/guards.yml` and `lean.yml` run the **base branch's** copy of `scripts/guard/` on every PR. A PR fails if it edits a guarded path (listed in `scripts/guard/protected-paths.sh` and `.github/CODEOWNERS`: workflows, the guards, build/lint config, `KERNEL.md`, `docs/core.md`, the Lean toolchain/package/statements/manifest/audit, these instruction files) without a maintainer's `guard-change` label. It also fails if it changes or removes an existing conformance case, moves one into or out of `99-*`, or adds a known-divergence entry, unless a maintainer applies the `conformance-change` label. Agents never ask for these labels to be applied, and never work around a guard. A guard that blocks a fix is reported in the PR body. Lean rules are in `lean/README.md`. In short: no `sorry`/`axiom`/`partial`/`unsafe`/`native_decide`/`#eval`/macros/`import Lean`, no dependencies, and theorem statements live in `lean/Lamedh/Spec*`, which agents do not edit. Fuel (`with-fuel`, `kernel-fuel-*`) has no settled semantics (#809): do not file or fix defects about it.
