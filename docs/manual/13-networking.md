@@ -78,6 +78,7 @@ network for `"localhost"`; it is answered locally on every platform this
 was tested on.
 
 ```lisp
+; doc-test: skip
 (net:address-family addr)   ; => :IPV4 or :IPV6
 (net:address-ip addr)       ; => "127.0.0.1"
 (net:address-port addr)     ; => 8080
@@ -230,6 +231,7 @@ A connected TCP port's ordinary `PORTS` byte operations (`read-byte!`,
 timed-out `tcp:connect` both signal `:CATEGORY :TIMEOUT`:
 
 ```lisp
+; doc-test: skip
 (handler-case (ports:read-byte! slow-tcp-port)
   (error (e) (cdr (assoc ':category (error-data e)))))
 ; => :TIMEOUT (if tcp:set-read-timeout! was set and elapsed)
@@ -331,6 +333,7 @@ environment variables are deliberately ignored.
 ### Server
 
 ```lisp
+; doc-test: skip
 (require 'http)                                   ; needs NET-LISTEN to listen
 (def listener (tcp:listen "127.0.0.1" 8080))
 (http:serve listener
@@ -374,6 +377,14 @@ the handler. An uncaught handler error becomes a generic
 `500 Internal Server Error` that never carries the condition's message or
 data to the peer; pass `:on-error` to receive the structured condition
 host-side for diagnostics.
+
+A complete server is in [`examples/http-server`](../../examples/http-server):
+a router with path captures (`/hello/:name`), query strings, JSON request
+and response bodies, `404`/`405` handling, and middleware written as
+functions from handler to handler (request logging, response headers,
+error capture). `server.lisp` listens on `127.0.0.1:8080`; `main.lisp` drives
+every route over loopback in one thread by writing a raw request, calling
+`http:serve-one!`, and reading the reply, which is how the test suite runs it.
 
 Resource-cleanup rules: the server closes each accepted connection port
 itself (via `unwind-protect`), including when the handler errors. On the
@@ -479,6 +490,7 @@ Error: tls-wrap-client-insecure*: POLICY-DENIED: tls:connect-insecure! requires 
 ALPN and peer-certificate diagnostics:
 
 ```lisp
+; doc-test: skip
 (tls:alpn-protocol port)              ; => "http/1.1", or NIL if none negotiated
 (tls:peer-certificates port)          ; => list of Array<Char> DER, leaf first, or NIL
 (tls:peer-certificate-summary port)   ; => ((:count . 1) (:leaf-der-length . 851) (:leaf-der . #<array>))
