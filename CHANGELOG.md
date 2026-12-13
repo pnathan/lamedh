@@ -46,6 +46,8 @@
   single prefix.
 - **CLI.** `-i` and `-s` now have real long names, `--load <PATH>` and
   `--eval <EXPR>`; `--i`/`--s` remain as hidden aliases (#824).
+- **CLI.** A missing `-i` path now reports `error: cannot load <path>: ...`
+  instead of "Error getting metadata" (#825).
 
 # v0.5.0 — 2026-12-12
 
