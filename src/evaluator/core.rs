@@ -597,17 +597,19 @@ pub(super) fn check_param_name(name: &str, kind: &str) -> Result<(), LispError> 
 /// different values on different paths. KERNEL.md already makes malformed
 /// parameter lists definition-time errors.
 pub(super) fn check_duplicate_params<'a>(
-    names: impl IntoIterator<Item = &'a str>,
+    params: impl IntoIterator<Item = (u32, &'a str)>,
     kind: &str,
 ) -> Result<(), LispError> {
-    let mut seen: Vec<&str> = Vec::new();
-    for name in names {
-        if seen.contains(&name) {
+    // Compare canonical binder ids, not printed names: a gensym and an
+    // interned symbol can share a name while binding separately (#285).
+    let mut seen: Vec<u32> = Vec::new();
+    for (id, name) in params {
+        if seen.contains(&id) {
             return Err(LispError::Generic(format!(
                 "duplicate parameter {name} in {kind} parameter list"
             )));
         }
-        seen.push(name);
+        seen.push(id);
     }
     Ok(())
 }

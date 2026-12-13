@@ -41,3 +41,28 @@ fn duplicate_macro_fexpr_vau_params_rejected() {
     // Distinct operative parameters still work.
     assert_eq!(eval_line("((vau (ops env) (car ops)) 42)", &env), "42");
 }
+
+#[test]
+fn gensym_and_interned_twin_are_distinct_binders() {
+    // A gensym and an interned symbol with the same printed name bind
+    // separately (#285), so pairing them is not a duplicate.
+    let env = env_with_stdlib();
+    let out = eval_line(
+        "(progn (setq dup803-g (gensym)) \
+           (setq dup803-twin (intern (princ-to-string dup803-g))) \
+           ((eval (list 'lambda (list dup803-g dup803-twin) dup803-g)) 1 2))",
+        &env,
+    );
+    assert_eq!(out, "1");
+    let out = eval_line(
+        "((eval (list 'vau (list dup803-g dup803-twin) (list 'car dup803-g))) 42)",
+        &env,
+    );
+    assert_eq!(out, "42");
+    // The same gensym twice is still a duplicate.
+    let out = eval_line(
+        "(eval (list 'lambda (list dup803-g dup803-g) dup803-g))",
+        &env,
+    );
+    assert!(out.contains("duplicate parameter"), "got {out}");
+}
