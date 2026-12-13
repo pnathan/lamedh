@@ -1,5 +1,11 @@
 # v0.5.1 — unreleased
 
+- **Optimizer: multi-form `let` bodies survive (#784).** `opt-pass-let` and
+  `opt-collapse-frames` read the body as `(caddr form)`, discarding every
+  form after the first, so `(let ((x 1)) (setq y 10) (+ x y))` optimized to
+  just the `setq`. Both passes now treat `(cddr form)` as an implicit
+  `progn` (sbcl copy synced).
+
 - **REPL: `(help)` works in the default world; banner updated (#833).** The
   REPL banner now reads `Lamedh (ל) <version> — Lisp 1.5` and points at
   `(help)`. A REPL line that begins with a `(help …)` call and fails because

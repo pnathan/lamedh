@@ -198,3 +198,25 @@ fn collapse_optimize_form_returns_collapsed_quoted() {
         "42"
     );
 }
+
+// ─── Multi-form LET body (#784) ─────────────────────────────────────────────
+
+/// Plain and optimized evaluation agree for LET bodies of 0-3 forms; the
+/// optimizer used to keep only the first body form.
+#[test]
+fn multi_form_let_body_differential() {
+    let env = env_with_stdlib();
+    for form in [
+        "(let ((x 1)))",
+        "(let ((x 1)) (+ x 1))",
+        "(let ((x 1)) (setq y 10) (+ x y))",
+        "(let ((x 1)) (setq y 10) (setq y (+ y 1)) (+ x y))",
+        "(let ((x 1) (z 2)) (setq y 10) (+ x (+ z y)))",
+    ] {
+        eval_line("(def y 1)", &env);
+        let plain = eval_line(form, &env);
+        eval_line("(def y 1)", &env);
+        let opt = eval_line(&format!("(eval (optimize-form '{form}))"), &env);
+        assert_eq!(plain, opt, "plain/opt disagree on {form}");
+    }
+}
