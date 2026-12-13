@@ -60,6 +60,7 @@
   instead of "Error getting metadata" (#825).
 - The `IF` arity error now reads `IF takes exactly three operands (test then else); for one arm use WHEN or UNLESS`, pointing one-armed uses at `WHEN`/`UNLESS` on every evaluator path (#831).
 - An unterminated string now reports `unterminated string starting at line L, column C`, pointing at the opening quote, instead of quoting the string body back as unexpected input (#832).
+- Arithmetic type errors now name the operator, e.g. `+: expected a number, got "a"` (#829).
 
 # v0.5.0 — 2026-12-12
 
