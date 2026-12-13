@@ -1,6 +1,23 @@
 # Contributing to Lamedh
 
-Participation is governed by the [Code of Conduct](CODE_OF_CONDUCT.md). Security problems go through [SECURITY.md](SECURITY.md), not the public tracker. Build, test, lint and architecture details live in [`AGENTS.md`](AGENTS.md) (the same file as `CLAUDE.md`); this file covers process. Humans and coding agents follow the same rules.
+Participation is governed by the [Code of Conduct](CODE_OF_CONDUCT.md). Security problems go through [SECURITY.md](SECURITY.md), not the public tracker. Build, test, lint and architecture details live in [`AGENTS.md`](AGENTS.md) (`CLAUDE.md` imports it); this file covers process. Humans and coding agents follow the same rules.
+
+## Build, test and lint
+
+Full commands are in [`AGENTS.md`](AGENTS.md). The short version:
+
+```bash
+cargo build                                   # default build (Cranelift JIT)
+cargo build --no-default-features             # dependency-light build
+cargo test --test NAME                        # one integration test file
+cargo test NAME                               # tests matching a name
+cargo nextest run                             # faster full run (no doctests; add `cargo test --doc`)
+cargo test --release                          # release-mode suite, as CI's DEFAULT job runs it
+cargo fmt --all
+cargo clippy --workspace --all-targets --features fuzz -- -D warnings
+```
+
+A plain debug `cargo test --workspace` is slow (about 17 minutes on 4 cores); prefer `cargo nextest run` or a targeted test while iterating. `scripts/gauntlet.sh` is the authoritative merge gate; long runs belong in the cloud. The commit-msg format is not enforced by a hook; the PR template and review enforce it.
 
 ## Filing an issue
 
