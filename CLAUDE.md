@@ -6,6 +6,10 @@ This file provides guidance to Codex and other coding agents when working with t
 
 Following the Linux kernel's AI-assistant rules: every commit you write or materially assist carries `Assisted-by: AGENT_NAME:MODEL_VERSION [TOOL1] [TOOL2]` (e.g. `Assisted-by: Codex:gpt-5 clippy`; list only specialized analysis tools, not git/cargo/editors). **Never add `Signed-off-by` or `Co-developed-by` for yourself**; only a human certifies the DCO. State in the PR body that it is AI-assisted. The PR title names the issue it addresses: `type(scope): description (#N)`. Details: `CONTRIBUTING.md`.
 
+## Choosing work
+
+Agents take issues labeled `good bot issue` (mechanical, verifiable by `cargo test` and the gauntlet, no design choice). Do not start `rfc`, `epic` or `security` issues without a maintainer's say-so; `good first issue` is reserved for newcomers. See `CONTRIBUTING.md`.
+
 ## Branch targeting
 
 `main` carries patch releases only. Defects not tied to a specific release line, and patch-suitable fixes, target `main`. Major/minor work targets its version branch. See `CONTRIBUTING.md`.

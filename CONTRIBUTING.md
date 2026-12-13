@@ -12,6 +12,24 @@ Participation is governed by the [Code of Conduct](CODE_OF_CONDUCT.md). Security
    - expected versus actual output.
 3. One defect per issue.
 
+## Choosing an issue
+
+Labels say who an issue is for:
+
+- **`good first issue`**: work a newcomer can finish in about a day without knowing the evaluator, the JIT or the type checker. The fix stays within one or two files. The issue names the file and line, gives a reproduction (`lamedh -s '…'`), and states acceptance criteria, with no design question left open.
+- **`good bot issue`**: work an automated agent can take from start to finish. The change may touch many call sites, but it is mechanical, `cargo test` and the gauntlet can verify its acceptance criteria, and it needs no choice between designs.
+- **`rfc`** and **`epic`**: neither of the above. They need a maintainer decision first; do not start them unprompted.
+- **`security`**: needs maintainer review, however small. Report new vulnerabilities privately (see [SECURITY.md](SECURITY.md)), never as public issues.
+
+Difficulty labels estimate effort:
+
+| Label | Effort |
+|---|---|
+| `difficulty: low` | under a day |
+| `difficulty: medium` | a few days |
+| `difficulty: high` | about a week |
+| `difficulty: very-high` | open-ended |
+
 ## Which branch a change targets
 
 - **`main` (trunk) carries patch releases only.** A defect that is not tied to a specific release line, and any fix suitable for a patch release, targets `main`.
