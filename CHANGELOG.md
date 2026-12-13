@@ -7,6 +7,12 @@
   is the single autoload exception: every other library, and batch mode
   (`-s`, scripts), still never autoloads.
 
+- **CLI capabilities (#822).** An unknown `-c/--capability` name now exits 2
+  before evaluation, naming the bad flag, listing the known capabilities,
+  and suggesting the nearest one, in plain, `--test` and `--mcp` modes.
+  Previously a typo was silently accepted and yielded a different sandbox
+  from the one requested.
+
 # v0.5.0 — 2026-12-12
 
 0.5.0 is a performance release (epic #427). Measured against 0.4.1 on one
