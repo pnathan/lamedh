@@ -1,7 +1,7 @@
 # Lamedh Reference Manual
 
 **Lamedh** (Hebrew: ל, "Lamed") — a Lisp 1.5 interpreter written in Rust.  
-Version 0.2.0 · License AGPL-3.0
+Version 0.5.0 · License AGPL-3.0
 
 ---
 
@@ -23,7 +23,7 @@ Version 0.2.0 · License AGPL-3.0
 14. [Hash Tables](#14-hash-tables)
 15. [Arrays](#15-arrays)
 16. [Property Lists](#16-property-lists)
-17. [Structs](#17-structs)
+17. [Records](#17-records)
 18. [Error Handling](#18-error-handling)
 19. [Condition Flags](#19-condition-flags)
 20. [Capabilities and Sandboxing](#20-capabilities-and-sandboxing)
@@ -282,12 +282,11 @@ A host-defined opaque Rust value. See [section 24](#24-embedding-lamedh-in-rust)
 ### Truthiness
 
 ```lisp
-; doc-test: skip
 ; Only NIL is false:
-(if nil "false" "true")   ; => "true"
-(if 0   "false" "true")   ; => "true"   ← 0 is truthy
-(if ""  "false" "true")   ; => "true"   ← empty string is truthy
-(if ()  "false" "true")   ; => "true"   ← () = NIL is false
+(if nil "truthy" "falsy")   ; => "falsy"
+(if 0   "truthy" "falsy")   ; => "truthy"   ← 0 is truthy
+(if ""  "truthy" "falsy")   ; => "truthy"   ← empty string is truthy
+(if ()  "truthy" "falsy")   ; => "falsy"    ← () = NIL is false
 ```
 
 ---
@@ -300,12 +299,11 @@ during interning.
 ### 5.1 Atoms
 
 ```lisp
-; doc-test: skip
 ; Integers
 42   -17   0
 
 ; Octal (Lisp 1.5 notation)
-177Q        ; = 127 decimal
+177Q        ; => 127
 
 ; Floats
 3.14   -2.5e10   1.0
@@ -313,8 +311,9 @@ during interning.
 ; Strings
 "hello"   "line\none"
 
-; Symbols
-foo   FOO   *var*   +   ->string   set!
+; Symbols (quoted here, so they are read rather than looked up)
+'foo   'FOO   '*var*   '+   'string->list   'set!
+'foo        ; => FOO
 ```
 
 ### 5.2 Lists
@@ -409,7 +408,7 @@ Returns `x` unevaluated.
 ### 7.2 QUASIQUOTE / UNQUOTE
 
 ```lisp
-; doc-test: skip
+; doc-test: skip (syntax template, not runnable code)
 (quasiquote template)
 `template   ; reader shorthand
 ,expr       ; UNQUOTE within quasiquote
@@ -426,23 +425,27 @@ Like QUOTE but holes marked with `,` are evaluated:
 ### 7.3 IF
 
 ```lisp
-; doc-test: skip
+; doc-test: skip (syntax template, not runnable code)
 (if condition then-expr else-expr)
 ```
 
 Evaluates `condition`; if truthy evaluates `then-expr`, otherwise `else-expr`.
-Both branches are in tail position.
+Both branches are in tail position. `IF` takes exactly three arguments; for a
+one-armed conditional use `WHEN` (or write `nil` as the else branch).
 
 ```lisp
-; doc-test: skip
-(if (> x 0) "positive" "non-positive")
-(if (null lst) 0 (+ 1 (length (cdr lst))))
+(def x 5)
+(if (> x 0) "positive" "non-positive")   ; => "positive"
+
+(defun len (lst)
+  (if (null lst) 0 (+ 1 (len (cdr lst)))))
+(len '(a b c))                           ; => 3
 ```
 
 ### 7.4 COND
 
 ```lisp
-; doc-test: skip
+; doc-test: skip (syntax template, not runnable code)
 (cond (pred1 expr1…)
       (pred2 expr2…)
       (t     default…))
@@ -453,16 +456,16 @@ last expression in a clause is in tail position.  If no clause matches, returns
 `NIL`.
 
 ```lisp
-; doc-test: skip
+(def n 0)
 (cond ((< n 0) "negative")
       ((= n 0) "zero")
-      (t       "positive"))
+      (t       "positive"))   ; => "zero"
 ```
 
 ### 7.5 AND
 
 ```lisp
-; doc-test: skip
+; doc-test: skip (syntax template, not runnable code)
 (and expr…)
 ```
 
@@ -472,7 +475,7 @@ Zero arguments returns `T`.
 ### 7.6 OR
 
 ```lisp
-; doc-test: skip
+; doc-test: skip (syntax template, not runnable code)
 (or expr…)
 ```
 
@@ -482,7 +485,7 @@ Zero arguments returns `NIL`.
 ### 7.7 DEF
 
 ```lisp
-; doc-test: skip
+; doc-test: skip (syntax template, not runnable code)
 (def name value)
 (def name value "docstring")
 ```
@@ -493,12 +496,13 @@ property list under key `"docstring"`.
 ```lisp
 (def pi 3.14159)
 (def greeting "Hello" "The greeting string.")
+(documentation 'greeting)   ; => "The greeting string."
 ```
 
 ### 7.8 DEFDYNAMIC / DEFVAR
 
 ```lisp
-; doc-test: skip
+; doc-test: skip (syntax template, not runnable code)
 (defdynamic *name* initial-value)
 (defvar     *name* initial-value)
 (defdynamic *name* initial-value "docstring")
@@ -515,7 +519,7 @@ naming convention as a signal to readers.
 ### 7.9 SETQ
 
 ```lisp
-; doc-test: skip
+; doc-test: skip (syntax template, not runnable code)
 (setq name value)
 (setq name1 val1 name2 val2 …)
 ```
@@ -531,7 +535,7 @@ found, creates it in the current frame. Accepts an even number of arguments.
 ### 7.10 LAMBDA
 
 ```lisp
-; doc-test: skip
+; doc-test: skip (syntax template, not runnable code)
 (lambda (param…) body…)
 (lambda (param… &rest rest-param) body…)
 ```
@@ -548,7 +552,7 @@ return value.
 ### 7.11 DEFEXPR
 
 ```lisp
-; doc-test: skip
+; doc-test: skip (syntax template, not runnable code)
 (defexpr name (args-name) body…)
 (defexpr name (args-name) "docstring" body…)
 ```
@@ -565,7 +569,7 @@ value directly (not re-evaluated).
 ### 7.12 DEFMACRO
 
 ```lisp
-; doc-test: skip
+; doc-test: skip (syntax template, not runnable code)
 (defmacro name (param… &rest rest) body…)
 (defmacro name (param… &rest rest) "docstring" body…)
 ```
@@ -580,7 +584,7 @@ Lisp form which is then evaluated in the caller's environment.
 (defmacro while (test &rest body)
   `(prog ()
      loop
-     (if (not ,test) (return nil))
+     (if (not ,test) (return nil) nil)
      ,@body
      (go loop)))
 ```
@@ -591,7 +595,7 @@ Lisp form which is then evaluated in the caller's environment.
 ### 7.13 FUNCTION
 
 ```lisp
-; doc-test: skip
+; doc-test: skip (syntax template, not runnable code)
 (function name)
 #'name         ; reader shorthand
 ```
@@ -605,7 +609,7 @@ Returns the function value of `name` (useful to pass built-ins as values).
 ### 7.14 LABEL
 
 ```lisp
-; doc-test: skip
+; doc-test: skip (syntax template, not runnable code)
 (label name (lambda ...))
 ```
 
@@ -622,50 +626,46 @@ graphs are rejected instead of being re-evaluated as delayed expressions.
 ### 7.15 DEFINE
 
 ```lisp
-; doc-test: skip
+; doc-test: skip (syntax template, not runnable code)
 (define ((name1 value1) (name2 value2) …))
 ```
 
 Batch global definition; stores values under the `EXPR` property on each
 symbol's plist (Lisp 1.5 style).
 
-### 7.16 DEFSTRUCT
+### 7.16 DEFRECORD
 
 ```lisp
-; doc-test: skip
-(defstruct struct-name field1 field2 …)
+; doc-test: skip (syntax template, not runnable code)
+(defrecord name (field type) … [(:invariant expr…)] [(:derive target…)])
 ```
 
-Generates a constructor, predicate, field accessors, and field mutators.
-Structs are implemented as arrays with the type tag at index 0.
-
-The constructor accepts either positional arguments (all fields, in order)
-or CL-style `:field value` keyword pairs (any order; omitted fields default
-to `NIL`).
+Defines a record type: a positional constructor `make-NAME`, a predicate
+`NAME-p`, one accessor `NAME-FIELD` per field, and a validator
+`validate-NAME`. A bare field name means `(field any)`. Records are values:
+there are no mutators; `record-with` returns an updated copy. `DEFRECORD` is a
+core-library operative (`lib/20-condensation.lisp`), not a kernel special form;
+see [section 17](#17-records) for the full description.
 
 ```lisp
-; doc-test: skip
-(defstruct point x y)
+(defrecord point (x int64) (y int64))
 
-(def p (make-point :x 3 :y 4))   ; keyword form
-(def q (make-point 3 4))          ; positional form — same result
-(point-p p)           ; => T
-(point-x p)           ; => 3
-(set-point-x! p 10)   ; mutate
-(point-x p)           ; => 10
-(setf (point-x p) 11) ; equivalent mutation via SETF (lib/21-cl-compat)
+(def p (make-point 3 4))
+p                        ; => #S(POINT 3 4)
+(point-p p)              ; => T
+(point-x p)              ; => 3
+(def q (record-with p 'x 10))
+(point-x q)              ; => 10
+(point-x p)              ; => 3   p is unchanged
 ```
 
-Generated names:
-- Constructor: `make-point`
-- Predicate: `point-p`
-- Accessor: `point-field`
-- Mutator: `set-point-field!`
+`DEFSTRUCT` was removed in 0.3, together with its keyword constructor and its
+`set-NAME-FIELD!` mutators; `DEFRECORD` replaces it.
 
 ### 7.17 PROGN
 
 ```lisp
-; doc-test: skip
+; doc-test: skip (syntax template, not runnable code)
 (progn expr…)
 ```
 
@@ -682,7 +682,7 @@ expression is in tail position.
 ### 7.18 LET
 
 ```lisp
-; doc-test: skip
+; doc-test: skip (syntax template, not runnable code)
 (let ((var1 val1) (var2 val2) …) body…)
 ```
 
@@ -698,7 +698,7 @@ before any variable is bound. Body is in tail position.
 ### 7.19 LET*
 
 ```lisp
-; doc-test: skip
+; doc-test: skip (syntax template, not runnable code)
 (let* ((var1 val1) (var2 val2) …) body…)
 ```
 
@@ -714,7 +714,7 @@ already bound.
 ### 7.20 PROG
 
 ```lisp
-; doc-test: skip
+; doc-test: skip (syntax template, not runnable code)
 (prog (var…) statement…)
 ```
 
@@ -724,7 +724,7 @@ for `GO`. See [section 12](#12-prog-go-and-return).
 ### 7.21 RETURN
 
 ```lisp
-; doc-test: skip
+; doc-test: skip (syntax template, not runnable code)
 (return value)
 ```
 
@@ -733,7 +733,7 @@ Exit the enclosing `PROG`, returning `value`. Only valid inside `PROG`.
 ### 7.22 GO
 
 ```lisp
-; doc-test: skip
+; doc-test: skip (syntax template, not runnable code)
 (go label)
 ```
 
@@ -743,7 +743,7 @@ directly in the `PROG` body.
 ### 7.23 FOR
 
 ```lisp
-; doc-test: skip
+; doc-test: skip (syntax template, not runnable code)
 (for (var start end) body…)
 (for (var start end step) body…)
 ```
@@ -764,7 +764,7 @@ Returns `NIL`.
 ### 7.24 WHILE
 
 ```lisp
-; doc-test: skip
+; doc-test: skip (syntax template, not runnable code)
 (while condition body…)
 ```
 
@@ -780,7 +780,7 @@ n   ; => 5
 ### 7.25 VAU / $VAU
 
 ```lisp
-; doc-test: skip
+; doc-test: skip (syntax template, not runnable code)
 (vau  (operands-param env-param) body…)
 ($vau (operands-param env-param) body…)
 ```
@@ -822,12 +822,11 @@ All arithmetic auto-promotes to float when any argument is a float.
 | `RANDOM` | `(random n)` | Random integer 0…n−1 |
 
 ```lisp
-; doc-test: skip
 (+ 1 2 3)           ; => 6
 (- 10 3)            ; => 7
 (* 2 3 4)           ; => 24
 (/ 10 3)            ; => 3  (integer division)
-(/ 10.0 3)          ; => 3.3333…
+(/ 10.0 3)          ; => 3.3333333333333335
 (expt 2 10)         ; => 1024
 (remainder 17 5)    ; => 2
 (mod -7 3)          ; => 2
@@ -866,7 +865,7 @@ set and wrapping semantics apply.
 
 | Function | Description |
 |----------|-------------|
-| `LOGOR` | Bitwise OR |
+| `LOGIOR` | Bitwise inclusive OR |
 | `LOGAND` | Bitwise AND |
 | `LOGXOR` | Bitwise XOR |
 | `LOGNOT` | Bitwise NOT |
@@ -875,8 +874,7 @@ set and wrapping semantics apply.
 | `ROT` | Rotate bits |
 
 ```lisp
-; doc-test: skip
-(logor  #b1010 #b0101)   ; => 15
+(logior #b1010 #b0101)   ; => 15
 (logand #b1111 #b1010)   ; => 10
 (leftshift 1 4)           ; => 16
 ```
@@ -924,10 +922,9 @@ set and wrapping semantics apply.
 `CAAAAR`…`CDDDDR` (4-level) — 30 functions total.
 
 ```lisp
-; doc-test: skip
 (cadr '(a b c))    ; => B   (= (car (cdr lst)))
 (caddr '(a b c))   ; => C
-(caadr '((a b) c)) ; => A
+(caadr '(a (b c))) ; => B   (= (car (car (cdr lst))))
 ```
 
 ### 8.7 Predicates
@@ -967,11 +964,10 @@ set and wrapping semantics apply.
 | `INTERN` | `(intern str)` | Intern a string as a symbol |
 
 ```lisp
-; doc-test: skip
 (concat "hello" ", " "world")   ; => "hello, world"
 (explode 'abc)                  ; => (A B C)
 (implode '(h e l l o))         ; => HELLO
-(gensym)                        ; => G0001 (unique each call)
+(symbolp (gensym))              ; => T   a fresh symbol (G0001, G0002, …) on each call
 ```
 
 ### 8.9 I/O (requires `IO` capability)
@@ -1000,11 +996,10 @@ set and wrapping semantics apply.
 | `MACROEXPAND` | `(macroexpand form)` | Expand macro one step |
 
 ```lisp
-; doc-test: skip
 (eval '(+ 1 2))                  ; => 3
 (apply #'+ '(1 2 3))             ; => 6
 (funcall #'+ 1 2 3)              ; => 6
-(macroexpand '(when t (print 1))) ; => (IF T (PROGN (PRINT 1)) NIL)
+(macroexpand '(when t (print 1))) ; => (IF T (PROGN (PRINT 1)) ())
 ```
 
 ### 8.11 Environment functions
@@ -1020,13 +1015,12 @@ set and wrapping semantics apply.
 | Function | Syntax | Description |
 |----------|--------|-------------|
 | `ERROR` | `(error msg)` | Raise a runtime error |
-| `ERRORSET` | `(errorset expr)` | Catch errors |
+| `ERRORSET` | `(errorset 'form)` | Evaluate a quoted form, catching errors |
 
 ```lisp
-; doc-test: skip
-(errorset (+ 1 2))          ; => (3)    — list wraps success value
-(errorset (error "oops"))   ; => ()     — NIL on error
-(errorset (/ 1 0))          ; => ()     — caught division by zero
+(errorset '(+ 1 2))          ; => (3)    — list wraps success value
+(errorset '(error "oops"))   ; => ()     — NIL on error
+(errorset '(/ 1 0))          ; => ()     — caught division by zero
 ```
 
 ### 8.13 Feature/capability management
@@ -1037,15 +1031,14 @@ set and wrapping semantics apply.
 | `FEATURES` | List all enabled capabilities |
 
 ```lisp
-; doc-test: skip
-(feature-enabled-p "SHELL")   ; => T if the host granted it
-(features)                    ; => enabled capability names
+(feature-enabled-p "SHELL")   ; => ()  sandboxed; T once the host or CLI grants SHELL
+(features)                    ; => ()  the list of enabled capability names
 ```
 
 ### 8.14 Shell (requires `SHELL` capability)
 
 ```lisp
-; doc-test: skip
+; doc-test: skip (needs the SHELL capability and a host shell)
 (shell "ls -la")
 ; => (0 "total 48\ndrwxr-xr-x …\n" "")
 ;     exit-code  stdout              stderr
@@ -1056,7 +1049,7 @@ See shell helpers in [section 9.7](#97-shell-helpers).
 ### 8.15 File I/O (capability-gated)
 
 ```lisp
-; doc-test: skip
+; doc-test: skip (needs filesystem capabilities and files on disk)
 (read-file "notes.txt")          ; requires READ-FS
 (write-file "out.txt" "hello")   ; requires CREATE-FS
 (make-temp-file "lamedh-")       ; requires TEMP-FS
@@ -1066,15 +1059,20 @@ See shell helpers in [section 9.7](#97-shell-helpers).
 
 ## 9. Standard Library
 
-All modules are embedded in the binary at compile time.  They are loaded in
-numbered order by `Environment::with_stdlib`.
+All modules are embedded in the binary at compile time. The CLI and
+`Environment::with_core` start with the **core** (the Prelude plus records,
+modules, variants, types and protocols). The other libraries are optional and
+never autoload: load one with `(require 'NAME)`, or start the CLI with
+`--library NAME`. Calling a function from a library that is not loaded fails
+with an error naming the library. `Environment::with_stdlib` loads every
+library.
 
 ### 9.1 `00-core.lisp` — Core macros
 
 **`DEFUN`** — the primary function definition macro:
 
 ```lisp
-; doc-test: skip
+; doc-test: skip (syntax template, not runnable code)
 (defun name (param…) body…)
 (defun name (param…) "docstring" body…)
 ```
@@ -1094,8 +1092,7 @@ symbol plist.
 **`PROG2`** — evaluate all args, return second:
 
 ```lisp
-; doc-test: skip
-(prog2 expr1 expr2 expr3…)
+(prog2 1 2 3)   ; => 2
 ```
 
 **`CSET` / `CSETQ`** — aliases for `SETQ`.
@@ -1131,10 +1128,9 @@ symbol plist.
 All 30 compositions from `CAAR` to `CDDDDR`, generated via the `DEFCXR` macro.
 
 ```lisp
-; doc-test: skip
 (cadr '(a b c))       ; => B
 (caddr '(a b c))      ; => C
-(caadr '((1 2) 3))    ; => 1
+(caadr '(1 (2 3)))    ; => 2
 (cddr '(a b c d))     ; => (C D)
 ```
 
@@ -1143,10 +1139,17 @@ All 30 compositions from `CAAR` to `CDDDDR`, generated via the `DEFCXR` macro.
 **`DOCUMENTATION`** — retrieve the docstring of a symbol:
 
 ```lisp
-; doc-test: skip
-(documentation 'car)       ; => "Return the first element…"
+; doc-test: require help-data
+(documentation 'car)
+; => "Returns the first element of a list (the car of a cons cell)."
+
+(defun square (x) "Return X squared." (* x x))
 (documentation 'square)    ; => "Return X squared."
 ```
+
+A symbol's own `"docstring"` property wins; otherwise `DOCUMENTATION` falls
+back to the help database, which is present only once `help-data` is loaded
+(`(require 'help-data)`).
 
 ### 9.5 `04-predicates.lisp` — Predicates
 
@@ -1172,7 +1175,9 @@ All 30 compositions from `CAAR` to `CDDDDR`, generated via the `DEFCXR` macro.
 
 ### 9.7 Shell helpers (`07-shell.lisp`)
 
-Requires `SHELL` feature enabled. Wraps the `SHELL` builtin:
+Requires the `SHELL` capability, and `(require 'shell)`. The helpers wrap the
+flat `SHELL` builtin and live in the `SHELL` module: call them qualified
+(`shell:sh`) or bind them flat with `(import shell)`.
 
 | Function | Description |
 |----------|-------------|
@@ -1183,10 +1188,12 @@ Requires `SHELL` feature enabled. Wraps the `SHELL` builtin:
 | `SH` | Run command; return stdout or signal error |
 
 ```lisp
-; doc-test: skip
-; Requires the host or CLI to grant SHELL first.
-(sh "echo hello")          ; => "hello\n"
-(shell-ok-p (shell "ls"))  ; => T
+; doc-test: skip (needs the SHELL capability and a host shell)
+(require 'shell)
+(shell:sh "echo hello")          ; => "hello\n"
+(shell:shell-ok-p (shell "ls"))  ; => T
+(import shell)
+(sh "echo hello")                ; => "hello\n"
 ```
 
 ### 9.8 Kernel vau forms (`08-vau.lisp`)
@@ -1220,15 +1227,16 @@ Historical Lisp 1.5 functions:
 ### 9.10 Testing framework (`10-testing.lisp`)
 
 ```lisp
-; doc-test: skip
+; doc-test: require testing
+(require 'testing)
 (deftest my-test
   (assert-equal (+ 1 2) 3)
   (assert-true  (> 5 0))
   (assert-false (= 1 2))
   (assert-nil   nil))
 
-(run-tests)    ; => runs all registered tests, prints report
-(clear-tests)  ; => clear the test registry
+(run-tests)    ; => T   runs every registered test and prints a report
+(clear-tests)  ; => ()  clears the test registry
 ```
 
 Assertion macros:
@@ -1242,13 +1250,15 @@ Assertion macros:
 
 ### 9.11 Source optimizer (`11-optimizer-vau.lisp`)
 
-Lisp-level optimizer passes that call the built-in `OPTIMIZE` constant folder:
+Lisp-level optimizer passes that call the built-in `OPTIMIZE` constant folder.
+Load them with `(require 'optimizer-vau)`:
 
 ```lisp
-; doc-test: skip
+; doc-test: require optimizer-vau
+(require 'optimizer-vau)
 (optimize-form '(+ 1 2))          ; => 3
 (optimize-form '(if t 42 99))     ; => 42
-($opt (+ 1 2 3))                  ; evaluate with optimization
+($opt (+ 1 2 3))                  ; => 6   evaluated after optimization
 ```
 
 Passes applied:
@@ -1358,15 +1368,11 @@ environment and whose dynamic parent is the caller's environment.
 (swap! x y)
 x   ; => 2
 y   ; => 1
-```
 
-Macro expansion happens at call time (not compile time). `MACROEXPAND` shows
-the expansion:
-
-```lisp
-; doc-test: skip
-(macroexpand '(swap! x y))
-; => (LET ((G0001 X)) (SETQ X Y) (SETQ Y G0001))
+; Macro expansion happens at call time (not compile time). MACROEXPAND
+; shows the expansion; the gensym's number varies from run to run:
+;   (LET ((G0001 X)) (SETQ X Y) (SETQ Y G0001))
+(car (macroexpand '(swap! x y)))   ; => LET
 ```
 
 ### Fexpr — value-returning special form
@@ -1385,12 +1391,11 @@ the expansion:
 ### Vau — full operative
 
 ```lisp
-; doc-test: skip
 (def $define
   (vau (ops e)
     (eval (list 'def (car ops) (eval (cadr ops) e)) e)))
 
-($define (answer) (* 6 7))
+($define answer (* 6 7))
 answer   ; => 42
 ```
 
@@ -1401,7 +1406,7 @@ answer   ; => 42
 `PROG` provides labeled-statement control flow (Lisp 1.5 style).
 
 ```lisp
-; doc-test: skip
+; doc-test: skip (syntax template, not runnable code)
 (prog (local-vars…)
   statement-or-label
   …)
@@ -1415,13 +1420,12 @@ answer   ; => 42
 - Returns `NIL` if control falls off the end.
 
 ```lisp
-; doc-test: skip
 ; Count to 10 with PROG/GO
 (prog (i result)
   (setq i 1)
   (setq result 0)
   loop
-  (if (> i 10) (return result))
+  (if (> i 10) (return result) nil)
   (setq result (+ result i))
   (setq i (+ i 1))
   (go loop))
@@ -1444,7 +1448,7 @@ answer   ; => 42
 ### FOR — counted integer loop
 
 ```lisp
-; doc-test: skip
+; doc-test: skip (syntax template, not runnable code)
 (for (var start end) body…)
 (for (var start end step) body…)
 ```
@@ -1471,7 +1475,7 @@ sum   ; => 110
 ### WHILE — conditional loop
 
 ```lisp
-; doc-test: skip
+; doc-test: skip (syntax template, not runnable code)
 (while condition body…)
 ```
 
@@ -1491,7 +1495,6 @@ result   ; => 3628800  (10!)
 Mutable key-value stores. Keys and values are arbitrary `LispVal`.
 
 ```lisp
-; doc-test: skip
 (def h (make-hash-table))
 
 (set-bang h 'x 42)          ; insert/update
@@ -1500,9 +1503,10 @@ Mutable key-value stores. Keys and values are arbitrary `LispVal`.
 (gethash h 'x)              ; => 42
 (get 'sym 'indicator)       ; property-list lookup, not hash-table lookup
 
-(keys h)                    ; => (X "name")  (order unspecified)
+(keys h)                    ; (X "name") or ("name" X): order unspecified
+(length (keys h))           ; => 2
 
-(delete-key-bang h 'x)      ; remove key
+(remhash h 'x)              ; remove key
 (gethash h 'x)              ; => ()  (NIL if not found)
 ```
 
@@ -1525,7 +1529,7 @@ current environment.
 (fetch a 0)                 ; => "zero"
 (fetch a 1)                 ; => 42
 
-(array-length* a)            ; => 5
+(array-length* a)           ; => 5
 (arrayp a)                  ; => T
 ```
 
@@ -1537,11 +1541,11 @@ Every interned symbol carries a **property list** (plist) — a `HashMap` of
 string keys to `LispVal` values.
 
 ```lisp
-; doc-test: skip
 (putp 'foo "color" "red")         ; set property
 (getp 'foo "color")               ; => "red"
+(plist 'foo)                      ; => ("color" "red")  all properties, flat
 (remprop 'foo "color")            ; remove property
-(plist 'foo)                      ; => (("color" . "red"))  all properties
+(getp 'foo "color")               ; => ()
 
 ; Docstrings are stored under "docstring"
 (putp 'my-fn "docstring" "Does something.")
@@ -1557,66 +1561,167 @@ string keys to `LispVal` values.
 ; (putp 'bar "MYPROP" value2)
 ```
 
-Lisp 1.5 flag operations (from `09-lisp15.lisp`):
+Lisp 1.5 flag operations (from `09-lisp15.lisp`; load it with `(require 'lisp15)`):
 
 ```lisp
-; doc-test: skip
+; doc-test: require lisp15
+(require 'lisp15)
 (flag '(foo bar baz) 'IMPORTANT)
-; sets "IMPORTANT" property to T on foo, bar, baz
+; sets the "IMPORTANT" property to T on foo, bar, baz
+(getp 'bar "IMPORTANT")      ; => T
 
 (remflag '(foo) 'IMPORTANT)
 ; removes "IMPORTANT" from foo
+(getp 'foo "IMPORTANT")      ; => ()
 ```
 
 ---
 
-## 17. Structs
+## 17. Records
 
-`DEFSTRUCT` auto-generates a complete struct interface backed by a hash table.
+`DEFRECORD` is the one record definition form (since 0.3). It is part of the
+core library (`lib/20-condensation.lisp`), so no `require` is needed.
 
 ```lisp
-; doc-test: skip
-(defstruct person name age email)
+; doc-test: skip (syntax template, not runnable code)
+(defrecord name (field type) … [(:invariant expr…)] [(:derive target…)])
+(defrecord (name param…) (field type) …)    ; parametric record
+```
 
-; Constructor (keyword arguments)
-(def p (make-person :name "Alice" :age 30 :email "alice@example.com"))
+```lisp
+(defrecord person (name string) (age int64) email)
+
+; Constructor: positional, one argument per field, in declaration order
+(def p (make-person "Alice" 30 "alice@example.com"))
+p                             ; => #S(PERSON "Alice" 30 "alice@example.com")
 
 ; Type predicate
 (person-p p)                  ; => T
 (person-p "not a person")     ; => ()
 
-; Accessors
+; Accessors, and generic read by field name
 (person-name p)               ; => "Alice"
-(person-age p)                ; => 30
+(record-ref p 'age)           ; => 30
 
-; Mutators
-(set-person-age! p 31)
-(person-age p)                ; => 31
+; Functional update: RECORD-WITH returns a new record, p is unchanged
+(def older (record-with p 'age 31))
+(person-age older)            ; => 31
+(person-age p)                ; => 30
 ```
 
-Omitted fields default to `NIL`. The internal `__type__` key holds the struct
-name as a symbol.
-
-Typed code also has nominal structs:
+Every field is required, positionally:
 
 ```lisp
-; doc-test: skip
-(defstruct-typed Foo (n int64))
-
-(deffun-typed (read-foo int64) ((x Foo))
-  (let-typed ((local Foo x))
-    (foo-n local)))
+(defrecord person (name string) (age int64) email)
+(make-person "Bob")           ; => error: wrong number of arguments
+(person-p (make-person "Bob" 40 nil))   ; => T
 ```
 
-`DEFSTRUCT-TYPED` registers `Foo` as a user-defined HM type, generates typed
-constructor/accessor functions, and keeps the type nominal: another struct with
-the same fields is still not a `Foo`. `LET-TYPED` annotations use the same type
-parser as function signatures, so scalar types, arrays, and typed structs can be
-pinned locally.
+Generated names for `(defrecord person …)`:
 
-There is no trait/typeclass system or subtyping relation in the current typed
-core. Type agreement is equality-based HM unification: same type, inferred type
-variable, or a type error.
+- Constructor: `make-person` (positional; every field is required)
+- Predicate: `person-p`
+- Accessors: `person-name`, `person-age`, `person-email`
+- Validator: `validate-person` (checks the `:invariant`; `T` when there is none)
+
+Records are values. There are no mutators and no keyword constructor:
+update a field with `(record-with record 'field value)`, one field per call.
+`RECORD-REF` and `RECORD-WITH` work on any record.
+
+**Field types.** A field is `(name type)`; a bare `name` means `(name any)`.
+Types include `int64`, `float64`, `float32`, `bool`, `char`, `string`,
+`symbol`, `(list T)`, `(array T)`, other records and `any`. When every field is
+natively storable (the scalar types and arrays of them) the record compiles to
+native constructor and accessors; otherwise it uses a dynamic representation.
+The surface is the same either way, and `RECORD-COMPILED-P` reports the tier:
+
+```lisp
+(defrecord point (x int64) (y int64))
+(record-compiled-p 'point)              ; => T
+(defrecord tagged (tag symbol) (n int64))
+(record-compiled-p 'tagged)             ; => ()
+```
+
+**Printing and reading.** Records print as `#S(NAME value…)`, and the reader
+accepts `#S(…)` literals, so a record round-trips through print and read:
+
+```lisp
+(defrecord point (x int64) (y int64))
+(def p #S(point 1 2))
+(point-p p)                             ; => T
+(equal (make-point 1 2) p)              ; => T
+```
+
+**Invariants.** An `(:invariant expr…)` section can refer to the fields by
+name. The constructor enforces it; `RECORD-WITH` and `#S` literals bypass the
+constructor, so validate explicitly after them:
+
+```lisp
+(defrecord account (owner string) (balance int64)
+  (:invariant (>= balance 0)))
+
+(account-balance (make-account "bob" 5))      ; => 5
+(make-account "bob" -1)                       ; => error: MAKE-ACCOUNT: invariant violated
+(validate-account
+  (record-with (make-account "bob" 5) 'balance -1))   ; => ()
+```
+
+**Derivations.** `(:derive target…)` generates support code from the same
+definition: `equality` defines `NAME-equal`, `printer` defines `NAME->plist`
+(an alist of field names and values), and `lens` adds the inverse
+`plist->NAME` and a round-trip law:
+
+```lisp
+(defrecord point (x int64) (y int64) (:derive equality printer lens))
+(point-equal (make-point 1 2) (make-point 1 2))   ; => T
+(point->plist (make-point 1 2))                   ; => ((X . 1) (Y . 2))
+(plist->point '((x . 4) (y . 5)))                 ; => #S(POINT 4 5)
+```
+
+**Types.** Every record is a nominal type in the checker: another record with
+the same fields is still a different type. Records are also row-subsumable: a
+function that reads fields through `RECORD-REF` accepts every record that has
+those fields.
+
+```lisp
+(defrecord item (name string) (value int64))
+(defrecord gem  (value int64) (color symbol))
+(defun worth (x) (record-ref x 'value))
+(worth (make-item "ring" 3))    ; => 3
+(worth (make-gem 9 'red))       ; => 9
+(see-type 'worth)
+; => (CHECKED (FORALL (A B) (-> ((RECORD ((VALUE A)) B)) A)))
+```
+
+A parametric record takes type parameters in its head:
+
+```lisp
+(defrecord (duo a b) (fst a) (snd b))
+(duo-snd (make-duo 1 'x))       ; => X
+(see-type 'duo-fst)             ; => (DECLARED (FORALL (A B) (-> ((DUO A B)) A)))
+```
+
+Typed code can name a record type in signatures and `LET-TYPED` annotations:
+
+```lisp
+; doc-test: skip (DEFUN-TYPED compiles, which the doc-test harness's fuel fence forbids)
+(defrecord foo (n int64))
+
+(defun-typed (read-foo int64) ((x foo))
+  (let-typed ((local foo x))
+    (foo-n local)))
+
+(read-foo (make-foo 7))         ; => 7
+(see-type 'read-foo)
+; (TYPED (-> (FOO) INT64) COMPILED) with the default JIT build
+```
+
+`LET-TYPED` annotations use the same type parser as function signatures, so
+scalar types, arrays, and records can be pinned locally.
+
+`DEFSTRUCT` was removed in 0.3, together with its keyword constructor and its
+`set-NAME-FIELD!` mutators, and so was `DEFCONCEPT`; `DEFRECORD` covers both.
+`DEFSTRUCT-TYPED` survives only as internal machinery behind the compiled tier.
 
 ---
 
@@ -1625,30 +1730,36 @@ variable, or a type error.
 ### Signalling errors
 
 ```lisp
-; doc-test: skip
-(error "something went wrong")
-(error (concat "bad value: " (prin1-to-string x)))
+(def x 7)
+(error (concat "bad value: " (prin1-to-string x)))  ; => error: bad value: 7
+(error "something went wrong")                      ; => error
+(errorset '(error "caught"))                        ; => ()
 ```
 
 ### Catching errors with ERRORSET
 
-```lisp
-; doc-test: skip
-(errorset expr)
-; => (value)  on success — a list wrapping the value
-; => ()       on any error — NIL
-```
+`ERRORSET` takes a **quoted** form (Lisp 1.5 style), evaluates it, and returns
+`(value)` (a list wrapping the value) on success, or `()` (NIL) on any error:
 
 ```lisp
-; doc-test: skip
-(def result (errorset (/ 10 2)))
+(errorset '(+ 1 2))          ; => (3)
+(errorset '(error "oops"))   ; => ()
+
+(def result (errorset '(/ 10 2)))
 (if (null result)
-    (print "error!")
-    (print (car result)))     ; => 5
+    "error!"
+    (car result))            ; => 5
 
 ; Recover from a bad call
-(def r (errorset (error "oops")))
-(null r)   ; => T
+(def r (errorset '(/ 1 0)))
+(null r)                     ; => T
+```
+
+`HANDLER-CASE` catches an error and gives the handler the condition:
+
+```lisp
+(handler-case (error "oops")
+  (error (e) (error-message e)))   ; => "oops"
 ```
 
 ### LispError variants (Rust)
@@ -1757,24 +1868,27 @@ transform with side effects.
 
 ### Lisp-level passes (`11-optimizer-vau.lisp`)
 
-`(OPTIMIZE-FORM expr)` applies all Lisp-level passes then calls the Rust folder:
+`(OPTIMIZE-FORM expr)` applies all Lisp-level passes then calls the Rust
+folder. The passes are an optional library: `(require 'optimizer-vau)`.
 
 ```lisp
-; doc-test: skip
-(optimize-form '(let ((x 1)) (+ x 0)))
-; dead-binding removal + algebraic identity → 1
+; doc-test: require optimizer-vau
+(optimize-form '(let ((x 1)) (+ x 0)))   ; => 1
+; atom inlining + algebraic identity
 
-($opt expr)    ; evaluate expr after optimization
+($opt (let ((x 1)) (+ x 0)))             ; => 1   evaluated after optimization
 ```
 
-`DEFFUN-TYPED-OPT` is the explicit optimizer-to-compiler bridge:
+`DEFUN-TYPED-OPT` is the explicit optimizer-to-compiler bridge:
 
 ```lisp
-; doc-test: skip
-(deffun-typed-opt (inc int64) ((x int64))
+; doc-test: skip (DEFUN-TYPED compiles, which the doc-test harness's fuel fence forbids)
+(require 'optimizer-vau)
+(defun-typed-opt (inc int64) ((x int64))
   (+ x 0))
-; optimizer rewrites the source, then the normal DEFFUN-TYPED path runs
+; optimizer rewrites the source, then the normal DEFUN-TYPED path runs
 ; HM checking and installs the compiled typed edition.
+(inc 41)                                 ; => 41
 ```
 
 Passes:
@@ -1787,8 +1901,11 @@ Passes:
 
 ## 22. Testing Framework
 
+Load the framework with `(require 'testing)` (the CLI's `--test` flag also
+loads it).
+
 ```lisp
-; doc-test: skip
+; doc-test: require testing
 ; Define a test
 (deftest addition-works
   (assert-equal (+ 1 2) 3)
@@ -1800,13 +1917,11 @@ Passes:
   (assert-equal (length '(a b c)) 3)
   (assert-nil   (cdr '(x))))
 
-; Run all registered tests
-(run-tests)
+; Run all registered tests; T when every assertion passed
+(run-tests)   ; => T
 ; Output:
-;   Running 2 tests...
-;   addition-works ... OK
-;   list-operations ... OK
-;   2/2 tests passed.
+;   (ASSERTIONS-PASSED 6 FAILED 0)
+;   ALL-TESTS-PASSED
 
 ; Clear test registry
 (clear-tests)
@@ -1839,8 +1954,11 @@ The help system is implemented entirely in Lisp (`98-help-system.lisp`,
 
 ### Extending the help system
 
+`REGISTER-DOC` lives in the `help-system` library; load it with
+`(require 'help-system)` (the REPL loads it on the first `(help …)`).
+
 ```lisp
-; doc-test: skip
+; doc-test: require help-system
 (register-doc 'my-function
   (list
     (cons 'NAME        'my-function)
@@ -1849,6 +1967,7 @@ The help system is implemented entirely in Lisp (`98-help-system.lisp`,
     (cons 'DESCRIPTION "Does something useful.")
     (cons 'EXAMPLES    '(((my-function 1) 2)))
     (cons 'SEE-ALSO    '(other-function))))
+(documentation 'my-function)   ; => "Does something useful."
 ```
 
 ---
@@ -2261,7 +2380,6 @@ clone — creating a child frame is one refcount bump, not four.
 ### Defining things
 
 ```lisp
-; doc-test: skip
 (def x 42)                            ; global variable
 (def x 42 "docstring")               ; with documentation
 (defun f (x y) (+ x y))              ; function
@@ -2269,7 +2387,7 @@ clone — creating a child frame is one refcount bump, not four.
 (defmacro m (a &rest b) `(,a ,@b))   ; macro
 (defexpr e (args) (car args))         ; fexpr
 (defdynamic *var* 0)                  ; dynamic variable
-(defstruct point x y)                 ; struct
+(defrecord point (x int64) (y int64)) ; record: make-point, point-p, point-x
 ```
 
 ### Calling things
@@ -2284,7 +2402,7 @@ clone — creating a child frame is one refcount bump, not four.
 ### Control flow
 
 ```lisp
-; doc-test: skip
+; doc-test: skip (syntax template, not runnable code)
 (if test then else)
 (cond (t1 e1) (t2 e2) (t default))
 (and a b c)
@@ -2316,7 +2434,7 @@ clone — creating a child frame is one refcount bump, not four.
 ### Predicates
 
 ```lisp
-; doc-test: skip
+; doc-test: skip (syntax template, not runnable code)
 (null x)     (atom x)    (consp x)    (listp x)
 (numberp x)  (fixp x)    (floatp x)   (stringp x)
 (symbolp x)  (functionp x) (macrop x)
@@ -2327,7 +2445,7 @@ clone — creating a child frame is one refcount bump, not four.
 ### Quoting and quasiquoting
 
 ```lisp
-; doc-test: skip
+; doc-test: skip (syntax template, not runnable code)
 'foo            ; (quote foo)
 `(a ,b ,c)      ; (quasiquote (a (unquote b) (unquote c)))
 #'fn            ; (function fn)
@@ -2336,35 +2454,36 @@ clone — creating a child frame is one refcount bump, not four.
 ### Error handling
 
 ```lisp
-; doc-test: skip
+; doc-test: skip (syntax template, not runnable code)
 (error "message")
-(errorset expr)    ; => (val) or ()
+(errorset 'form)   ; (value) on success, () on error
 ```
 
 ### Hash tables
 
 ```lisp
-; doc-test: skip
+; doc-test: skip (syntax template, not runnable code)
 (make-hash-table)
 (set-bang h key val)
 (gethash h key)
 (keys h)
-(delete-key-bang h key)
+(remhash h key)
 ```
 
 ### Arrays
 
 ```lisp
-; doc-test: skip
+; doc-test: skip (syntax template, not runnable code)
 (array n)          ; create
 (store a i val)    ; set
 (fetch a i)        ; get
-(array-length* a)   ; length
+(array-length* a)  ; length
 ```
 
 ### Property lists
 
 ```lisp
+; doc-test: skip (syntax template, not runnable code)
 (putp 'sym "key" val)
 (getp 'sym "key")
 (remprop 'sym "key")
@@ -2374,7 +2493,7 @@ clone — creating a child frame is one refcount bump, not four.
 ### Capabilities
 
 ```lisp
-; doc-test: skip
+; doc-test: skip (needs host capabilities, files on disk and stdin)
 (feature-enabled-p "SHELL")
 (feature-enabled-p "READ-FS")
 (features)
