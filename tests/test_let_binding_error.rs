@@ -26,7 +26,10 @@ fn a_dotted_binding_elsewhere_keeps_the_old_message() {
     let env = env_with_stdlib();
     // APPLY has its own message and must keep it.
     let out = lamedh::eval_line("(apply '+ (cons 1 2))", &env);
-    assert!(out.contains("APPLY: last argument must be a proper list"), "{out}");
+    assert!(
+        out.contains("APPLY: last argument must be a proper list"),
+        "{out}"
+    );
     // A dotted binding list is still a dotted list, not a LET binding.
     let out = lamedh::eval_line("(let ((x 1) . 2) x)", &env);
     assert!(!out.contains("each binding must be"), "{out}");
