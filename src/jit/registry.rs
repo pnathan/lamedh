@@ -2422,11 +2422,11 @@ impl Jit {
         {
             let params = f.params.borrow();
             if args.len() != params.len() {
-                return Err(format!(
-                    "{}: expected {} args, got {}",
-                    f.name,
+                return Err(crate::arity_message(
+                    &f.name,
                     params.len(),
-                    args.len()
+                    false,
+                    args.len(),
                 ));
             }
             let all_scalar = args.len() <= Self::FAST_ARGS
@@ -2478,11 +2478,11 @@ impl Jit {
             let params = f.params.borrow();
             let raw = |t: &Ty| matches!(t, Ty::Int64 | Ty::Float64 | Ty::Float32 | Ty::Bool);
             if args.len() != params.len() {
-                return Err(format!(
-                    "{}: expected {} args, got {}",
-                    f.name,
+                return Err(crate::arity_message(
+                    &f.name,
                     params.len(),
-                    args.len()
+                    false,
+                    args.len(),
                 ));
             }
             if args.len() > Self::FAST_ARGS
@@ -2604,11 +2604,7 @@ impl Jit {
         }
         let params = f.params.borrow();
         if args.len() != params.len() {
-            return JitEntry::Declined(format!(
-                "{name}: expected {} args, got {}",
-                params.len(),
-                args.len()
-            ));
+            return JitEntry::Declined(crate::arity_message(name, params.len(), false, args.len()));
         }
         // The arena (in `ctx`) must outlive both arg lowering (which allocates
         // compound buffers into it) and result/write-back reading (which
@@ -2786,11 +2782,7 @@ impl Jit {
             .ok_or_else(|| format!("{name}: declared but not defined"))?;
         let params = f.params.borrow().clone();
         if args.len() != params.len() {
-            return Err(format!(
-                "{name}: expected {} args, got {}",
-                params.len(),
-                args.len()
-            ));
+            return Err(crate::arity_message(name, params.len(), false, args.len()));
         }
         let ctx = self.ctx();
         let mut frame = vec![0u64; f.slots.get()];

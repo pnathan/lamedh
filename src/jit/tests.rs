@@ -1447,7 +1447,7 @@ fn membrane_rejects_wrong_value_type() {
 fn membrane_rejects_wrong_arity() {
     let j = build(&["(defun-typed (add int64) ((x int64) (y int64)) (+ x y))"]);
     let err = j.call("ADD", &[i(1)]).unwrap_err();
-    assert!(err.contains("expected 2 args"), "got: {err}");
+    assert!(err.contains("expected 2 arguments"), "got: {err}");
 }
 
 // --- type rejection (pre-runtime) ------------------------------------------

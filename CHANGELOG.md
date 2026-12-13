@@ -1,5 +1,10 @@
 # v0.5.1 — unreleased
 
+- **Arity errors name the callee (#842).** They read
+  `F: expected 1 argument, got 0` instead of
+  `lambda expected 1 arguments, got 0`; `lambda`, `macro` and `fexpr` are
+  left for calls that have no name.
+
 - **Optimizer: `$opt` works on repeat evaluation (#785).** The `$opt`
   cache-hit path called `(gethash form $opt-cache)` with the arguments
   reversed (`gethash` takes the table first), so any `$opt` site evaluated
