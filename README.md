@@ -88,14 +88,8 @@ variants, types and protocols). Everything else in `lib/` is a library:
 `(require 'name)` or `--library name`. See
 [the standard library overview](docs/standard_library.md).
 
-The default build enables the typed native backend:
-
-```bash
-cargo build
-cargo test --workspace
-```
-
-The dependency-light build keeps the typed checker and closure backend but omits
+The default build (above) enables the typed native backend. The
+dependency-light build keeps the typed checker and closure backend but omits
 Cranelift:
 
 ```bash
@@ -337,7 +331,7 @@ lamedh/
 
 ```bash
 cargo fmt --all
-cargo clippy --workspace --all-targets -- -D warnings
+cargo clippy --workspace --all-targets --features fuzz -- -D warnings
 cargo test --workspace
 cargo test -p lamedh --no-default-features
 cargo doc --workspace --no-deps
