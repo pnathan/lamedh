@@ -707,7 +707,8 @@ fn run(args: Args) {
         let _ = rl.load_history(path);
     }
 
-    println!("Lamed (ל) Lisp 1.5");
+    println!("Lamedh (ל) {} — Lisp 1.5", env!("CARGO_PKG_VERSION"));
+    println!("Type (help) for help (it loads the help library on first use)");
     println!("Press Ctrl+D or type (exit) to quit; Ctrl+C cancels the current input");
 
     // Multi-line input: lines accumulate in `buffer` until the form is
@@ -746,7 +747,17 @@ fn run(args: Args) {
                 // Each accepted REPL line is one execution unit.
                 arm_fuel(args.fuel);
                 let had_overflow = env.flag_set("OVERFLOW");
-                match eval_all(&input, &env) {
+                let mut outcome = eval_all(&input, &env);
+                // The one autoload: a newcomer's first `(help)` loads the
+                // help library instead of reporting it unloaded (#833).
+                if let Err(e) = &outcome
+                    && is_unloaded_help_call(&input, e)
+                    && eval_all("(require 'help-system)", &env).is_ok()
+                {
+                    println!("; loaded library HELP-SYSTEM");
+                    outcome = eval_all(&input, &env);
+                }
+                match outcome {
                     Ok(results) => {
                         for r in results {
                             println!("{}", printer::print(&r));
@@ -780,9 +791,40 @@ fn run(args: Args) {
     }
 }
 
+/// True when `input` is a call to `help` (the whole REPL line starts with
+/// `(help`, so re-evaluating it repeats no earlier side effect) and `err` is
+/// the unbound-variable error for `HELP`: the help library is not loaded yet.
+fn is_unloaded_help_call(input: &str, err: &lamedh::LispError) -> bool {
+    let lower = input.trim_start().to_ascii_lowercase();
+    let is_call = lower.strip_prefix("(help").is_some_and(|rest| {
+        rest.chars()
+            .next()
+            .is_none_or(|c| c.is_whitespace() || c == ')')
+    });
+    is_call
+        && matches!(err, lamedh::LispError::Generic(m)
+            if m.strip_prefix("Unbound variable: HELP")
+                .is_some_and(|rest| rest.is_empty() || rest.starts_with(' ')))
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{symbol_completions, token_start};
+    use super::{is_unloaded_help_call, symbol_completions, token_start};
+
+    #[test]
+    fn help_autoload_matches_only_a_leading_unbound_help_call() {
+        let unbound = |m: &str| lamedh::LispError::Generic(m.to_string());
+        let e =
+            unbound("Unbound variable: HELP — defined by library HELP-SYSTEM, which is not loaded");
+        assert!(is_unloaded_help_call("(help)", &e));
+        assert!(is_unloaded_help_call("  (HELP 'car)", &e));
+        assert!(!is_unloaded_help_call("(helper)", &e));
+        assert!(!is_unloaded_help_call("(progn (print 1) (help))", &e));
+        assert!(!is_unloaded_help_call(
+            "(help)",
+            &unbound("Unbound variable: HELPER")
+        ));
+    }
 
     #[test]
     fn token_start_finds_identifier_boundary() {

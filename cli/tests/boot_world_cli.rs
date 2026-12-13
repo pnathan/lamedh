@@ -116,3 +116,43 @@ fn bad_library_or_flags_are_usage_errors() {
     let (code, _, _) = run(&["--naked", "--prelude", "-s", "1"]);
     assert_eq!(code, Some(2), "--naked and --prelude conflict");
 }
+
+/// #833: the REPL banner names the version and `(help)`; a first `(help)`
+/// loads the help library (the one autoload), while batch mode and every
+/// other library still never autoload.
+#[test]
+fn repl_help_autoloads_help_system_and_banner_names_version() {
+    use std::io::Write;
+    use std::process::Stdio;
+    let mut child = Command::new(env!("CARGO_BIN_EXE_lamedh"))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(b"(help)\n(json:parse \"[1]\")\n")
+        .unwrap();
+    let out = child.wait_with_output().unwrap();
+    let out = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        out.contains(&format!(
+            "Lamedh (ל) {} — Lisp 1.5",
+            env!("CARGO_PKG_VERSION")
+        )),
+        "{out}"
+    );
+    assert!(out.contains("; loaded library HELP-SYSTEM"), "{out}");
+    assert!(out.contains("LAMEDH HELP SYSTEM"), "{out}");
+    assert!(
+        out.contains("defined by library JSON, which is not loaded"),
+        "{out}"
+    );
+    // Batch mode never autoloads, `help` included.
+    let (code, _, err) = run(&["-s", "(help)"]);
+    assert_ne!(code, Some(0));
+    assert!(err.contains("defined by library HELP-SYSTEM"), "{err}");
+}

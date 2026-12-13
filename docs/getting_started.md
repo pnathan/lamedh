@@ -26,8 +26,10 @@ cargo run
 You'll see:
 
 ```
-Lamedh Lisp 1.5
->
+Lamedh (ל) 0.5.0 — Lisp 1.5
+Type (help) for help (it loads the help library on first use)
+Press Ctrl+D or type (exit) to quit; Ctrl+C cancels the current input
+(ל)>
 ```
 
 Try some expressions:
