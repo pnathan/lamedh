@@ -1,4 +1,4 @@
-# v0.5.0 — unreleased
+# v0.5.0 — 2026-12-12
 
 0.5.0 is a performance release (epic #427). Measured against 0.4.1 on one
 host (`benchmarks/benchmark-0.5.0.md`, PR #720): an empty script boots in
