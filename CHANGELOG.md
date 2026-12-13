@@ -17,6 +17,13 @@
   granting every host capability. Key presence is now tested separately
   from the value, so the empty list is the empty set.
 
+- **Three stdlib defects (#797).** `cset`/`csetq` now set the global
+  binding (via value-level `set`) instead of assigning the innermost
+  lexical binding, and accept the Lisp 1.5 quoted spelling `(cset 'x 5)`.
+  `alist-get` finds a `NIL` key in Elisp order. `(setf (gethash key
+  table) v)` accepts the Common Lisp argument order as the cl-compat
+  header promised, alongside collection-first. sbcl copies synced.
+
 - **Optimizer: multi-form `let` bodies survive (#784).** `opt-pass-let` and
   `opt-collapse-frames` read the body as `(caddr form)`, discarding every
   form after the first, so `(let ((x 1)) (setq y 10) (+ x y))` optimized to

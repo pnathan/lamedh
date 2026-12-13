@@ -18,10 +18,15 @@
 
 ;; --- setf and places --------------------------------------------------------
 
-(defun setf-hash-store (table key value)
-  "Write VALUE under KEY for a (gethash table key) place — collection
-first, one order (0.3 regularity)."
-  (set-bang table key value)
+(defun setf-hash-store (a b value)
+  "Write VALUE into a (gethash ...) place. Either argument order is
+accepted, as the header promises: collection-first (gethash table key),
+this dialect's order, or Common Lisp's (gethash key table) -- whichever
+argument is the hash table is the table (issue #797). If both are hash
+tables the collection-first reading wins."
+  (if (hash-table-p a)
+      (set-bang a b value)
+      (set-bang b a value))
   value)
 
 (defun setf-expand-1 (place value)

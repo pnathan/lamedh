@@ -43,8 +43,12 @@ Accepts (alist-get alist key) or Elisp-style (alist-get key alist) —
 whichever argument is the list is treated as the alist (issue #246).
 When both are lists (a list-valued key), the historical (alist key)
 order applies."
-  (let* ((alist (if (listp a) a b))
-         (key (if (listp a) b a))
+  ;; NIL is both the empty alist and a legitimate key: (alist-get nil
+  ;; '((nil . 1))) is the Elisp order with a NIL key, not an empty alist
+  ;; searched for the pair list (issue #797).
+  (let* ((key-first (or (not (listp a)) (and (null a) (consp b))))
+         (alist (if key-first b a))
+         (key (if key-first a b))
          (cell (assoc key alist)))
     (if cell (cdr cell) nil)))
 

@@ -1,0 +1,54 @@
+//! Three stdlib defects from issue #797 (`--library all` world).
+mod test_helpers;
+use lamedh::eval_line;
+use test_helpers::env_with_stdlib;
+
+#[test]
+fn cset_sets_the_global_not_the_lexical_binding() {
+    let env = env_with_stdlib();
+    eval_line("(def cset797-x 1)", &env);
+    eval_line(
+        "(defun cset797-f () (let ((cset797-x 2)) (cset cset797-x 5) cset797-x))",
+        &env,
+    );
+    // Lexical binding untouched, global assigned.
+    assert_eq!(eval_line("(list (cset797-f) cset797-x)", &env), "(2 5)");
+    // The Lisp 1.5 quoted spelling works too.
+    assert_eq!(eval_line("(cset 'cset797-x 7)", &env), "7");
+    assert_eq!(eval_line("cset797-x", &env), "7");
+    // csetq is the same global assignment.
+    eval_line("(defun cset797-g () (let ((cset797-x 3)) (csetq cset797-x 9) cset797-x))", &env);
+    assert_eq!(eval_line("(list (cset797-g) cset797-x)", &env), "(3 9)");
+}
+
+#[test]
+fn alist_get_finds_a_nil_key() {
+    let env = env_with_stdlib();
+    assert_eq!(eval_line("(alist-get nil '((nil . 1)))", &env), "1");
+    // Historical order with a NIL key keeps working.
+    assert_eq!(eval_line("(alist-get '((nil . 1) (a . 2)) nil)", &env), "1");
+    assert_eq!(eval_line("(alist-get '((a . 1) (b . 2)) 'b)", &env), "2");
+    assert_eq!(eval_line("(alist-get 'b '((a . 1) (b . 2)))", &env), "2");
+    assert_eq!(eval_line("(alist-get '((a . 1)) 'z)", &env), "()");
+}
+
+#[test]
+fn setf_gethash_accepts_either_argument_order() {
+    let env = env_with_stdlib();
+    // Collection-first (this dialect's order).
+    assert_eq!(
+        eval_line(
+            "(let ((h (make-hash-table))) (setf (gethash h 'k) 42) (gethash h 'k))",
+            &env
+        ),
+        "42"
+    );
+    // Common Lisp order: key first.
+    assert_eq!(
+        eval_line(
+            "(let ((h (make-hash-table))) (setf (gethash 'k h) 7) (gethash h 'k))",
+            &env
+        ),
+        "7"
+    );
+}
