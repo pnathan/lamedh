@@ -36,12 +36,22 @@ fn run_example(name: &str) {
         // Parity with the documented run commands: file-reading examples
         // are run with --capability READ-FS, and scripts always see *ARGV*.
         env.enable_feature("READ-FS");
+        // Loopback-only network examples drive a real listener (the CLI
+        // grants every capability by default).
+        if NETWORK_EXAMPLES.contains(&name.as_str()) {
+            env.enable_feature("NET-LISTEN");
+            env.enable_feature("NET-CONNECT");
+        }
         lamedh::eval_line("(def *ARGV* ())", &env);
         if let Err(e) = lamedh::load_file(&main, &env) {
             panic!("example {name} failed: {e:?}");
         }
     });
 }
+
+/// Examples that listen and connect on 127.0.0.1 (ephemeral ports only).
+#[cfg(all(feature = "jit", feature = "concurrency"))]
+const NETWORK_EXAMPLES: &[&str] = &["http-server"];
 
 /// One `#[test]` per example, expanding to a call into `run_example`.
 macro_rules! example_tests {
@@ -78,6 +88,7 @@ example_tests! {
     fibonacci => "fibonacci",
     fizzbuzz => "fizzbuzz",
     game_of_life => "game-of-life",
+    http_server => "http-server",
     huffman => "huffman",
     knapsack => "knapsack",
     lamed_nebula => "lamed-nebula",
