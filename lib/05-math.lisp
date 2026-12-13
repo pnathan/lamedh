@@ -63,13 +63,23 @@
   (if (null rest) acc ($min-fold ($min2 acc (car rest)) (cdr rest))))
 
 (defun $any-float-p (xs)
-  "True if any element of the list XS is a float."
-  (if (null xs) nil (if (floatp (car xs)) t ($any-float-p (cdr xs)))))
+  "True if any element of the list XS is a float64."
+  (if (null xs) nil
+      (if (and (floatp (car xs)) (not (float32p (car xs)))) t ($any-float-p (cdr xs)))))
+
+(defun $any-float32-p (xs)
+  "True if any element of the list XS is a float32."
+  (if (null xs) nil (if (float32p (car xs)) t ($any-float32-p (cdr xs)))))
 
 (defun $promote-float (r numbers)
-  "R, the value selected from NUMBERS, as a float when any of them is one.
-A float R is returned untouched: `(+ -0.0 0.0)` would turn -0.0 into 0.0."
-  (if (floatp r) r (if ($any-float-p numbers) (+ r 0.0) r)))
+  "R, the value selected from NUMBERS, as a float when any of them is one:
+float64 when any is a float64, else float32 when any is a float32 (the
+arithmetic contagion of #425). A float R is returned untouched: `(+ -0.0
+0.0)` would turn -0.0 into 0.0."
+  (cond ((floatp r) r)
+        (($any-float-p numbers) (+ r 0.0))
+        (($any-float32-p numbers) (float32 r))
+        (t r)))
 
 (defun max (&rest numbers)
   "Return maximum of numbers"

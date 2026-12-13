@@ -1,0 +1,12 @@
+[package]
+name = "consing_bench"
+version = "0.1.0"
+edition = "2024"
+
+# Standalone: its own workspace root, so the repo workspace is untouched.
+[workspace]
+
+[dependencies]
+
+[profile.release]
+debug = 1

@@ -1,0 +1,42 @@
+fold: 4,185,294,280 Ir total, 20,926 Ir/op, 41.00 malloc/op, 41.00 free/op
+self Ir      %    function
+ 538,809,678  12.9  _int_free
+ 475,010,032  11.3  lamedh::evaluator::compile::exec_step'2
+ 466,010,890  11.1  lamedh::evaluator::functions::run_trampoline'2
+ 370,607,016   8.9  malloc
+ 319,806,123   7.6  free
+ 254,806,658   6.1  <lamedh::environment::Environment>::resolve
+ 249,804,826   6.0  <lamedh::LispVal as core::clone::Clone>::clone
+ 180,403,854   4.3  lamedh::evaluator::functions::exec_entry'2
+ 150,401,874   3.6  _int_malloc
+ 144,602,915   3.5  core::ptr::drop_glue::<lamedh::LispVal>
+ 134,403,156   3.2  <std::thread::local::LocalKey<core::cell::Cell<u64>>>::with::<lamedh::evaluator::core::bt_exit::{closure#0}, ()>
+  79,000,169   1.9  lamedh::evaluator::apply::apply'2
+  74,000,841   1.8  <alloc::vec::Vec<alloc::string::String> as core::clone::Clone>::clone
+  73,801,413   1.8  __rustc::__rdl_alloc
+  66,001,485   1.6  <alloc::string::String as core::clone::Clone>::clone
+  57,401,425   1.4  <alloc::raw_vec::RawVecInner>::try_allocate_in
+  46,601,268   1.1  __memcpy_avx_unaligned_erms
+  46,000,762   1.1  <alloc::rc::Rc<lamedh::environment::Environment>>::drop_slow
+  45,000,703   1.1  core::ptr::drop_glue::<lamedh::Lambda>
+  42,600,972   1.0  core::ptr::drop_glue::<alloc::vec::Vec<lamedh::LispVal>>
+  39,000,507   0.9  <lamedh::LispVal as core::clone::Clone>::clone'2
+  35,400,190   0.8  <hashbrown::map::HashMap<u32, lamedh::LispVal, core::hash::BuildHasherDefault<lamedh::environment::FxHasher>>>::insert
+  28,400,430   0.7  core::ptr::drop_glue::<lamedh::LispVal>'2
+  28,000,595   0.7  <lamedh::environment::Environment>::symbol_id_is_dynamic
+  24,000,560   0.6  <lamedh::evaluator::core::BT_CTL::{K#0}::{closure#1} as core::ops::function::FnOnce<(core::option::Option<&mut core::option::Option<core::cell::Cell<u64>>>,)>>:
+  22,000,505   0.5  <lamedh::evaluator::core::EVAL_DEPTH::{K#0}::{closure#1} as core::ops::function::FnOnce<(core::option::Option<&mut core::option::Option<core::cell::Cell<usize>>
+  19,600,426   0.5  lamedh::evaluator::compile::lambda_params_dynamic
+  19,000,496   0.5  <std::thread::local::LocalKey<core::cell::Cell<u64>>>::with::<lamedh::evaluator::core::bt_note_tail::{closure#0}, ()>
+  18,800,470   0.4  <lamedh::environment::Environment>::new_child_with_slots
+  16,600,000   0.4  lamedh::evaluator::builtins_core::apply_math_op
+  14,600,146   0.3  <hashbrown::raw::RawTableInner>::fallible_with_capacity::<alloc::alloc::Global>
+  14,200,352   0.3  lamedh::evaluator::builtins_core::apply_list_op
+  12,400,082   0.3  <lamedh::environment::Environment>::set_id
+  11,400,114   0.3  <hashbrown::raw::RawTable<(u32, lamedh::LispVal)>>::reserve_rehash::<hashbrown::map::make_hasher<u32, lamedh::LispVal, core::hash::BuildHasherDefault<lamedh::en
+   9,200,092   0.2  <lamedh::environment::Environment>::new_child
+   8,400,000   0.2  lamedh::evaluator::builtins_extra::apply_function_ops'2
+   8,200,157   0.2  __rustc::__rust_alloc
+   8,200,157   0.2  __rustc::__rdl_dealloc
+   8,200,157   0.2  __rustc::__rust_no_alloc_shim_is_unstable_v2
+   8,200,157   0.2  __rustc::__rust_dealloc

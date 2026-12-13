@@ -386,12 +386,12 @@ fn tool_run_tests(
         Ok(v) => {
             let text = match &v {
                 lamedh::LispVal::String(s) => s.clone(),
-                other => printer::print(other),
+                other => crate::Shared::new(printer::print(other)),
             };
             let text = if captured.is_empty() {
                 text
             } else {
-                format!("{captured}{text}")
+                crate::Shared::new(format!("{captured}{text}"))
             };
             // Any failure line means the tool call surfaces isError=false (the
             // call succeeded); failures are content, matching `--test`.

@@ -1,5 +1,5 @@
 /// Tests for From/TryFrom conversions and LispVal helpers (issue #56).
-use lamedh::{LispError, LispVal, Shared};
+use lamedh::{LispError, LispVal};
 
 // ---------------------------------------------------------------------------
 // From<T> for LispVal
@@ -33,15 +33,12 @@ fn test_from_bool_false() {
 
 #[test]
 fn test_from_string() {
-    assert_eq!(
-        LispVal::from("hello".to_string()),
-        LispVal::String("hello".to_string())
-    );
+    assert_eq!(LispVal::from("hello".to_string()), LispVal::string("hello"));
 }
 
 #[test]
 fn test_from_str_ref() {
-    assert_eq!(LispVal::from("world"), LispVal::String("world".to_string()));
+    assert_eq!(LispVal::from("world"), LispVal::string("world"));
 }
 
 #[test]
@@ -54,13 +51,7 @@ fn test_from_vec_empty() {
 fn test_from_vec_one() {
     let v = vec![LispVal::Number(1)];
     let list = LispVal::from(v);
-    assert_eq!(
-        list,
-        LispVal::Cons {
-            car: Shared::new(LispVal::Number(1)),
-            cdr: Shared::new(LispVal::Nil),
-        }
-    );
+    assert_eq!(list, LispVal::cons(LispVal::Number(1), LispVal::Nil));
 }
 
 #[test]
@@ -69,21 +60,21 @@ fn test_from_vec_multiple() {
     let list = LispVal::from(v);
     // Should produce (1 2 3) as a proper list
     match &list {
-        LispVal::Cons { car, cdr } => {
-            assert_eq!(**car, LispVal::Number(1));
-            match cdr.as_ref() {
-                LispVal::Cons {
-                    car: car2,
-                    cdr: cdr2,
-                } => {
-                    assert_eq!(**car2, LispVal::Number(2));
-                    match cdr2.as_ref() {
-                        LispVal::Cons {
-                            car: car3,
-                            cdr: tail,
-                        } => {
-                            assert_eq!(**car3, LispVal::Number(3));
-                            assert_eq!(**tail, LispVal::Nil);
+        LispVal::Cons(cell3) => {
+            let car = &cell3.car;
+            let cdr = &cell3.cdr;
+            assert_eq!(*car, LispVal::Number(1));
+            match cdr {
+                LispVal::Cons(cell2) => {
+                    let car2 = &cell2.car;
+                    let cdr2 = &cell2.cdr;
+                    assert_eq!(*car2, LispVal::Number(2));
+                    match cdr2 {
+                        LispVal::Cons(cell1) => {
+                            let car3 = &cell1.car;
+                            let tail = &cell1.cdr;
+                            assert_eq!(*car3, LispVal::Number(3));
+                            assert_eq!(*tail, LispVal::Nil);
                         }
                         other => panic!("unexpected tail: {other:?}"),
                     }
@@ -107,7 +98,7 @@ fn test_try_from_i64_ok() {
 
 #[test]
 fn test_try_from_i64_err() {
-    let v = LispVal::String("nope".to_string());
+    let v = LispVal::string("nope");
     assert!(i64::try_from(v).is_err());
 }
 
@@ -148,7 +139,7 @@ fn test_try_from_bool_number_is_true() {
 
 #[test]
 fn test_try_from_string_ok() {
-    let v = LispVal::String("hi".to_string());
+    let v = LispVal::string("hi");
     let s: String = v.try_into().unwrap();
     assert_eq!(s, "hi");
 }
@@ -175,10 +166,8 @@ fn test_try_from_vec_nil_is_empty() {
 
 #[test]
 fn test_try_from_vec_dotted_pair_err() {
-    let dotted = LispVal::Cons {
-        car: Shared::new(LispVal::Number(1)),
-        cdr: Shared::new(LispVal::Number(2)), // not a proper list
-    };
+    // not a proper list
+    let dotted = LispVal::cons(LispVal::Number(1), LispVal::Number(2));
     let r: Result<Vec<LispVal>, LispError> = dotted.try_into();
     assert!(r.is_err());
 }
@@ -231,7 +220,7 @@ fn test_as_float_coerces_integer() {
 
 #[test]
 fn test_as_str_val_ok() {
-    let v = LispVal::String("abc".to_string());
+    let v = LispVal::string("abc");
     assert_eq!(v.as_str_val(), Ok("abc"));
 }
 
@@ -265,7 +254,7 @@ fn test_is_truthy_number_true() {
 
 #[test]
 fn test_is_truthy_string_true() {
-    assert!(LispVal::String("".to_string()).is_truthy());
+    assert!(LispVal::string("").is_truthy());
 }
 
 // ---------------------------------------------------------------------------
@@ -286,11 +275,7 @@ fn test_round_trip_i64() {
 
 #[test]
 fn test_round_trip_vec() {
-    let original = vec![
-        LispVal::Number(1),
-        LispVal::String("x".to_string()),
-        LispVal::Nil,
-    ];
+    let original = vec![LispVal::Number(1), LispVal::string("x"), LispVal::Nil];
     let list = LispVal::from(original.clone());
     let recovered: Vec<LispVal> = list.try_into().unwrap();
     assert_eq!(original, recovered);

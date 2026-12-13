@@ -1,0 +1,11 @@
+;; Dot product over two float64 arrays of 65536 elements, 100 passes, one accumulator.
+(defun dot (a b n reps)
+  (let ((s 0.0) (r 0) (i 0))
+    (while (< r reps)
+      (setq i 0)
+      (while (< i n) (setq s (+ s (* (aref a i) (aref b i)))) (setq i (+ i 1)))
+      (setq r (+ r 1)))
+    s))
+(defvar *a* (typed-array *vec-n* 'float64))
+(defvar *b* (typed-array *vec-n* 'float64))
+($bench "dot64" '(dot) (lambda () ($vec-fill *a* *b* 'float64)) (lambda () (dot *a* *b* *vec-n* *vec-reps*)))

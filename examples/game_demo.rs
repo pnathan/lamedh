@@ -247,7 +247,7 @@ fn register_game_api(env: &Shared<Environment>) {
         let line: Vec<String> = args
             .iter()
             .map(|a| match a {
-                LispVal::String(s) => s.clone(),
+                LispVal::String(s) => (**s).clone(),
                 other => printer::print(other),
             })
             .collect();

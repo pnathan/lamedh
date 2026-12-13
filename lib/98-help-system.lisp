@@ -49,17 +49,31 @@
               HELP-CATEGORIES)))
 
 ;;; Lookup Functions
+;;;
+;;; The entries themselves live in the help-data library, which requires
+;;; this one (it calls REGISTER-DOC), so this file cannot require it at
+;;; load time without a cycle. Every lookup loads it on first use instead:
+;;; (require 'help-system) then (help 'car) finds CAR's entry.
+
+(defun $help-ensure-data ()
+  "Load the help-data library unless it is loaded or loading."
+  (if (member (module-state 'help-data) '(require-loaded require-loading))
+      nil
+      (require 'help-data)))
 
 (defun get-doc (name)
   "Get documentation for a symbol."
+  ($help-ensure-data)
   (gethash HELP-DB name))
 
 (defun list-categories ()
   "List all documentation categories."
+  ($help-ensure-data)
   HELP-CATEGORIES)
 
 (defun list-category (cat-name)
   "List symbols in a category."
+  ($help-ensure-data)
   (let ((cat (assoc cat-name HELP-CATEGORIES)))
     (if cat (caddr cat) nil)))
 
@@ -168,6 +182,7 @@
 
 (defun help (&rest args)
   "Interactive help system. Use (help 'symbol) for symbol help, (help 'CATEGORIES) to list categories, (help 'CATEGORY 'name) for category contents."
+  ($help-ensure-data)
   (cond
     ;; No args - show overview
     ((null args)
@@ -329,6 +344,7 @@
   (princ "':")
   (terpri)
   ;; For now just iterate through what we have
+  ($help-ensure-data)
   (mapcar (lambda (name)
             (princ "  ")
             (princ name)

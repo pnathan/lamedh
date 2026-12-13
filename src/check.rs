@@ -415,7 +415,8 @@ fn param_names(params: &[LispVal]) -> Vec<String> {
                     out.push(n);
                 }
             }
-            LispVal::Cons { car, .. } => {
+            LispVal::Cons(cell) => {
+                let car = &cell.car;
                 if let Some(n) = sym_name(car) {
                     out.push(n);
                 }
@@ -434,19 +435,48 @@ fn param_names(params: &[LispVal]) -> Vec<String> {
 fn field_name(spec: &LispVal) -> Option<String> {
     match spec {
         LispVal::Symbol(_) => sym_name(spec),
-        LispVal::Cons { car, .. } => sym_name(car),
+        LispVal::Cons(cell) => {
+            let car = &cell.car;
+            sym_name(car)
+        }
         _ => None,
     }
 }
 
 /// `true` for a record section keyword clause like `(:invariant …)`.
 fn is_record_section(part: &LispVal) -> bool {
-    if let LispVal::Cons { car, .. } = part
-        && let Some(head) = sym_name(car)
+    if let LispVal::Cons(c) = part
+        && let Some(head) = sym_name(&c.car)
     {
         return head.starts_with(':');
     }
     false
+}
+
+/// The arity spelled by a `declare-host` second operand: `N`, or `(MIN MAX)`
+/// where `MAX` is an integer or `nil` (unbounded). Anything else is ignored
+/// (the name is still declared bound; calls are just not arity-checked).
+fn host_arity(v: &LispVal) -> Option<FnArity> {
+    match v {
+        LispVal::Number(n) if *n >= 0 => Some(FnArity {
+            min: *n as usize,
+            max: Some(*n as usize),
+        }),
+        LispVal::Cons(_) => {
+            let parts = as_vec(v)?;
+            let min = match parts.first()? {
+                LispVal::Number(n) if *n >= 0 => *n as usize,
+                _ => return None,
+            };
+            let max = match parts.get(1) {
+                Some(LispVal::Number(m)) if *m >= min as i64 => Some(*m as usize),
+                Some(LispVal::Nil) | None => None,
+                _ => return None,
+            };
+            Some(FnArity { min, max })
+        }
+        _ => None,
+    }
 }
 
 /// Collect the names one top-level `form` introduces into `defs`.
@@ -463,7 +493,10 @@ fn collect_defs(form: &LispVal, defs: &mut Definitions) {
     let head_name = |v: &LispVal| -> Option<String> {
         match v {
             LispVal::Symbol(_) => sym_name(v),
-            LispVal::Cons { car, .. } => sym_name(car),
+            LispVal::Cons(cell) => {
+                let car = &cell.car;
+                sym_name(car)
+            }
             _ => None,
         }
     };
@@ -489,6 +522,20 @@ fn collect_defs(form: &LispVal, defs: &mut Definitions) {
                 defs.names.insert(name.clone());
                 if let Some((pnames, _)) = defun_star_shape(&items) {
                     defs.functions.insert(name, star_arity(&pnames));
+                }
+            }
+        }
+        // `(declare-host NAME [ARITY])` (#426): a host-registered native the
+        // checker cannot see. Bound and callable; with an ARITY (an integer
+        // N, or `(MIN MAX)` with `nil` for no upper bound) calls are
+        // arity-checked like a file-defined function.
+        "DECLARE-HOST" => {
+            if items.len() >= 2
+                && let Some(name) = head_name(&items[1])
+            {
+                defs.names.insert(name.clone());
+                if let Some(arity) = items.get(2).and_then(host_arity) {
+                    defs.functions.insert(name, arity);
                 }
             }
         }
@@ -656,7 +703,10 @@ fn collect_module_form_defs(module: &str, form: &LispVal, defs: &mut Definitions
     let head_name = |v: &LispVal| -> Option<String> {
         match v {
             LispVal::Symbol(_) => sym_name(v),
-            LispVal::Cons { car, .. } => sym_name(car),
+            LispVal::Cons(cell) => {
+                let car = &cell.car;
+                sym_name(car)
+            }
             _ => None,
         }
     };
@@ -873,7 +923,7 @@ impl<'a> Linter<'a> {
 
     /// Walk an expression in evaluated position.
     fn walk_expr(&mut self, form: &LispVal, locals: &HashSet<String>, line: usize) {
-        let LispVal::Cons { .. } = form else {
+        let LispVal::Cons(_) = form else {
             // Atoms (symbols, numbers, strings, …) in argument position are not
             // checked — see the module docs on unbound-variable suppression.
             return;
@@ -948,7 +998,9 @@ impl<'a> Linter<'a> {
             }
             OpClass::Unbound => {
                 let suffix =
-                    teaching_errors::teaching_suffix(&op, self.suggest_pool.iter().cloned());
+                    crate::boot::not_loaded_library_hint(&op, self.env).unwrap_or_else(|| {
+                        teaching_errors::teaching_suffix(&op, self.suggest_pool.iter().cloned())
+                    });
                 self.push(
                     line,
                     FindingKind::UnboundFunction,
@@ -1043,7 +1095,7 @@ impl<'a> Linter<'a> {
             Some(LispVal::Macro(_)) | Some(LispVal::Vau(_)) | Some(LispVal::Fexpr(_)) => {
                 OpClass::Opaque
             }
-            Some(LispVal::Lambda(bx)) => {
+            Some(LispVal::Lambda(ref bx)) => {
                 let arity = FnArity {
                     min: bx.params.len(),
                     max: if bx.rest_param.is_some() {
@@ -1169,7 +1221,8 @@ impl<'a> Linter<'a> {
                     if let Some(params) = as_vec(&items[1]) {
                         // Descend `&optional (x default)` default exprs too.
                         for p in &params {
-                            if let LispVal::Cons { cdr, .. } = p {
+                            if let LispVal::Cons(cell3) = p {
+                                let cdr = &cell3.cdr;
                                 for d in as_vec(cdr).unwrap_or_default() {
                                     self.walk_expr(&d, &inner, line);
                                 }
@@ -1217,7 +1270,9 @@ impl<'a> Linter<'a> {
                             LispVal::Symbol(s) => {
                                 inner.insert(s.borrow().name.clone());
                             }
-                            LispVal::Cons { car, cdr } => {
+                            LispVal::Cons(cell2) => {
+                                let car = &cell2.car;
+                                let cdr = &cell2.cdr;
                                 if let Some(v) = as_vec(cdr).and_then(|v| v.into_iter().next()) {
                                     self.walk_expr(&v, locals, line);
                                 }
@@ -1244,7 +1299,9 @@ impl<'a> Linter<'a> {
                             LispVal::Symbol(s) => {
                                 inner.insert(s.borrow().name.clone());
                             }
-                            LispVal::Cons { car, cdr } => {
+                            LispVal::Cons(cell1) => {
+                                let car = &cell1.car;
+                                let cdr = &cell1.cdr;
                                 if let Some(v) = as_vec(cdr).and_then(|v| v.into_iter().next()) {
                                     self.walk_expr(&v, &inner, line);
                                 }
@@ -1390,6 +1447,67 @@ fn read_forms(
     }
 }
 
+/// The embedded library a `(require 'name)` / `(require "name")` form names, uppercased; `None` for any other form or a non-embedded name
+/// (a disk module would run the user's own code, which `--check` never does).
+fn embedded_require_name(form: &LispVal) -> Option<String> {
+    let items = form.as_list_vec().ok()?;
+    let [head, arg] = items.as_slice() else {
+        return None;
+    };
+    match head {
+        LispVal::Symbol(s) if s.borrow().name == "REQUIRE" => {}
+        _ => return None,
+    }
+    let name = match arg {
+        LispVal::String(s) => s.to_string(),
+        _ => match arg.as_list_vec().ok()?.as_slice() {
+            [LispVal::Symbol(q), LispVal::Symbol(n)] if q.borrow().name == "QUOTE" => {
+                n.borrow().name.clone()
+            }
+            _ => return None,
+        },
+    }
+    .to_ascii_uppercase();
+    crate::boot::embedded_module_names()
+        .contains(&name.as_str())
+        .then_some(name)
+}
+
+/// Every embedded library named by a `(require 'name)` anywhere in `form`,
+/// including inside function bodies (a lazy `require` before the first use
+/// is a common pattern; loading it keeps the lint free of false positives).
+fn collect_embedded_requires(form: &LispVal, out: &mut Vec<String>, depth: usize) {
+    if depth > 256 {
+        return;
+    }
+    if let Some(name) = embedded_require_name(form) {
+        out.push(name);
+        return;
+    }
+    let mut cur = form;
+    while let LispVal::Cons(cell) = cur {
+        collect_embedded_requires(&cell.car, out, depth + 1);
+        cur = &cell.cdr;
+    }
+}
+
+fn require_embedded_libraries(
+    env: &Shared<Environment>,
+    parsed: &[(String, Vec<(LispVal, usize)>)],
+) {
+    let mut names = Vec::new();
+    for (_file, forms) in parsed {
+        for (form, _line) in forms {
+            collect_embedded_requires(form, &mut names, 0);
+        }
+    }
+    for name in names {
+        // A library that cannot load leaves its names unbound, which the
+        // lint reports where they are used.
+        let _ = crate::require_module(&name, env);
+    }
+}
+
 /// Check already-loaded source buffers. `sources` pairs each file label with
 /// its contents. This is the API the tests drive; [`check_paths`] wraps it with
 /// filesystem reads. A fresh stdlib environment is built once and shared.
@@ -1412,6 +1530,11 @@ pub fn check_sources_in(env: &Shared<Environment>, sources: &[(String, String)])
         }
         parsed.push((file.clone(), forms));
     }
+
+    // Load each embedded library a file names in a REQUIRE, so the
+    // file is checked against the world it will run in (no autoloading: a
+    // library call without its REQUIRE is an unbound function).
+    require_embedded_libraries(env, &parsed);
 
     // Pass 1: collect all definitions across all files (including qualified
     // with-module bodies and defmodule export lists).
@@ -1459,6 +1582,14 @@ pub fn check_sources_in(env: &Shared<Environment>, sources: &[(String, String)])
 /// Check each path on disk. Files that cannot be read produce a `FileError`
 /// finding. Directories are **not** expanded — pass explicit file paths.
 pub fn check_paths(paths: &[String]) -> Vec<Finding> {
+    check_paths_in(&Environment::with_stdlib_fresh(), paths)
+}
+
+/// Like [`check_paths`] but against a caller-provided startup world: the
+/// CLI's `--check` passes the world the files would run in (the core plus
+/// any `--library`), and each file's top-level embedded `(require 'name)`
+/// forms are loaded into it before linting.
+pub fn check_paths_in(env: &Shared<Environment>, paths: &[String]) -> Vec<Finding> {
     let mut sources = Vec::new();
     let mut findings = Vec::new();
     for path in paths {
@@ -1475,7 +1606,7 @@ pub fn check_paths(paths: &[String]) -> Vec<Finding> {
             }),
         }
     }
-    findings.extend(check_sources(&sources));
+    findings.extend(check_sources_in(env, &sources));
     findings
 }
 

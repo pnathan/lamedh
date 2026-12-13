@@ -313,3 +313,50 @@ fn while_and_for_compose() {
         "18"
     );
 }
+
+// ---------------------------------------------------------------------------
+// FOR — assigning the loop variable: every tier agrees (release review)
+// ---------------------------------------------------------------------------
+
+/// A `setq` of the `for` variable changes the body's view only; the loop is
+/// driven by a private counter in the tree-walker and closure IR, and the
+/// typed tier must match. Each body is run compiled (one-door `defun`),
+/// with `(declare (no-compile))`, and at top level.
+#[test]
+fn for_setq_of_loop_variable_agrees_across_tiers() {
+    let bodies = [
+        // count passes: 10 regardless of the setq
+        "(let ((s 0)) (for (i 1 10) (setq i (+ i 4)) (setq s (+ s 1))) s)",
+        // read the assigned value: sum of (i+4) for i in 1..10 = 95
+        "(let ((s 0)) (for (i 1 10) (setq i (+ i 4)) (setq s (+ s i))) s)",
+        // a descending loop with a step
+        "(let ((s 0)) (for (i 10 1 -2) (setq i (- i 100)) (setq s (+ s 1))) s)",
+        // dotimes desugars to for
+        "(let ((s 0)) (dotimes (i 10) (setq i (+ i 4)) (setq s (+ s 1))) s)",
+        // assignment inside a nested let and conditional
+        "(let ((s 0)) (for (i 1 6) (let ((t2 i)) (if (> t2 2) (setq i 100) (setq i (+ i 0))) (setq s (+ s i)))) s)",
+    ];
+    for (n, body) in bodies.iter().enumerate() {
+        let env = env_with_stdlib();
+        let reference = eval_line(body, &env);
+        eval_line(&format!("(defun fc{n} () {body})"), &env);
+        eval_line(
+            &format!("(defun fd{n} () (declare (no-compile)) {body})"),
+            &env,
+        );
+        assert!(
+            eval_line(&format!("(see-type 'fc{n})"), &env).contains("COMPILED"),
+            "{body} should compile"
+        );
+        assert_eq!(
+            eval_line(&format!("(fc{n})"), &env),
+            reference,
+            "compiled: {body}"
+        );
+        assert_eq!(
+            eval_line(&format!("(fd{n})"), &env),
+            reference,
+            "dynamic: {body}"
+        );
+    }
+}

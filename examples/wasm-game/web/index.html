@@ -1,0 +1,52 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Lamedh wasm-game</title>
+<style>
+  body { margin: 0; background: #111; color: #ddd; font: 13px system-ui, sans-serif; }
+  canvas { display: block; }
+  #hud { position: fixed; top: 8px; left: 10px; }
+</style>
+<canvas id="c" width="960" height="540"></canvas>
+<div id="hud">loading the Lisp world…</div>
+<script type="module">
+  // Build first: see docs/web-game.md. Serve this directory's parent over HTTP.
+  import init, { WebGame } from '../pkg-web/wasm_game.js';
+
+  await init();
+  const t0 = performance.now();
+  const game = new WebGame(4000, 24, 200);
+  const startup = performance.now() - t0;
+  const ctx = document.getElementById('c').getContext('2d');
+  const hud = document.getElementById('hud');
+  const dt = Math.fround(1 / 60);
+  let frames = 0, lisp = 0;
+
+  function draw() {
+    const t = performance.now();
+    game.frame(dt);                      // game logic + skeleton + particles, in Lisp
+    lisp += performance.now() - t;
+    frames += 1;
+
+    ctx.fillStyle = '#111';
+    ctx.fillRect(0, 0, 960, 540);
+    ctx.fillStyle = '#6cf';
+    game.with_positions((xs, ys) => {    // zero-copy views into wasm memory
+      for (let i = 0; i < xs.length; i++) {
+        ctx.fillRect((xs[i] * 20) % 960, 520 - ys[i] * 40, 2, 2);
+      }
+    });
+    ctx.strokeStyle = '#fc6';
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.moveTo(480, 120);
+    game.with_bone_matrices((m) => {     // column-major 4x4 per bone; origin = (m[12], m[13])
+      for (let b = 0; b < m.length / 16; b++) {
+        ctx.lineTo(480 + m[b * 16 + 12] * 14, 120 + m[b * 16 + 13] * 14);
+      }
+    });
+    ctx.stroke();
+    hud.textContent = `startup ${startup.toFixed(0)} ms · Lisp ${(lisp / frames).toFixed(2)} ms/frame · frame ${frames}`;
+    requestAnimationFrame(draw);
+  }
+  requestAnimationFrame(draw);
+</script>

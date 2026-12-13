@@ -1,0 +1,42 @@
+append: 229,583,524 Ir total, 1,148 Ir/op, 2.00 malloc/op, 2.00 free/op
+self Ir      %    function
+  53,868,321  23.5  _int_malloc
+  33,605,004  14.6  _int_free
+  28,003,120  12.2  malloc
+  23,198,815  10.1  malloc_consolidate
+  17,200,216   7.5  lamedh::drop_cons_iteratively
+  15,603,159   6.8  free
+  11,400,960   5.0  lamedh::evaluator::apply::apply'2
+  10,800,054   4.7  core::ptr::drop_glue::<lamedh::LispVal>'2
+   9,000,129   3.9  unlink_chunk.isra.0
+   6,406,450   2.8  <lamedh::LispVal as core::clone::Clone>::clone
+   4,000,034   1.7  <alloc::vec::Vec<lamedh::LispVal>>::push_mut
+   4,000,000   1.7  alloc::boxed::box_new_uninit
+   3,600,729   1.6  __rustc::__rdl_alloc
+   3,400,017   1.5  <alloc::rc::Rc<lamedh::LispVal>>::drop_slow
+   2,200,138   1.0  lamedh::evaluator::core::proper_list_len
+   1,599,596   0.7  alloc_perturb
+     400,081   0.2  __rustc::__rust_no_alloc_shim_is_unstable_v2
+     400,081   0.2  __rustc::__rust_dealloc
+     400,081   0.2  __rustc::__rust_alloc
+     400,081   0.2  __rustc::__rdl_dealloc
+      12,940   0.0  lamedh::evaluator::compile::exec_step'2
+      11,936   0.0  <lamedh::environment::Environment>::resolve
+       9,216   0.0  mprotect
+       7,200   0.0  lamedh::evaluator::functions::run_trampoline'2
+       6,808   0.0  lamedh::evaluator::compile::exec'2
+       6,055   0.0  core::ptr::drop_glue::<lamedh::LispVal>
+       1,944   0.0  <std::thread::local::LocalKey<core::cell::Cell<u64>>>::with::<lamedh::evaluator::core::bt_exit::{closure#0}, ()>
+       1,696   0.0  realloc
+       1,436   0.0  <smallvec::SmallVec<[lamedh::LispVal; 4]> as core::ops::drop::Drop>::drop
+       1,313   0.0  lamedh::evaluator::special_forms::eval_step'2
+       1,271   0.0  lamedh::evaluator::functions::exec_entry'2
+       1,259   0.0  _int_realloc
+       1,200   0.0  <alloc::raw_vec::RawVecInner>::finish_grow
+       1,115   0.0  __memcpy_avx_unaligned_erms
+       1,081   0.0  <alloc::rc::Rc<lamedh::environment::Environment>>::drop_slow
+       1,037   0.0  _int_free_merge_chunk
+       1,024   0.0  lamedh::evaluator::special_forms::eval_application
+       1,016   0.0  <smallvec::SmallVec<[lamedh::LispVal; 4]>>::with_capacity
+         999   0.0  lamedh::evaluator::apply::apply
+         993   0.0  <hashbrown::map::HashMap<u32, lamedh::LispVal, core::hash::BuildHasherDefault<lamedh::environment::FxHasher>>>::insert

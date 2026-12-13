@@ -36,6 +36,15 @@ This repository is a Cargo workspace with two primary crates:
 
 Run `cargo fmt --all` and `cargo clippy --workspace --all-targets --features fuzz -- -D warnings` before every commit; clippy warnings are errors — CI and the gauntlet both enforce `-D warnings`.
 
+## CI (GitHub Actions)
+
+CI runs on PRs into `main` and into version branches (`[0-9]+.[0-9]+.[0-9]+`, e.g. `0.5.0`), and on pushes to both.
+
+- **Fast set, every PR** (`rust.yml`): `LINT` (fmt + clippy), `wasm32`, and `DEFAULT` (release test suite). `sbcl.yml` and `lamedh-asm.yml` run only when their paths (or `lib/`, `conformance/`) change.
+- **On demand, PRs only** (`rust.yml`): `NDF` (`--no-default-features`) and `FUZZ` (the `brutal_correctness` battery). Trigger by adding the **`full-ci`** label to the PR, or by running the CI workflow manually (Actions tab → CI → Run workflow, or `gh workflow run CI --ref <branch>`), which runs every job.
+- **Always full:** pushes to `main` / version branches and release tags (`release.yml` gates on the whole workflow).
+- Run the full gauntlet (`full-ci`) on a PR before a version branch merges to trunk.
+
 ## Architecture
 
 ### Core Rust Modules (`src/`)
@@ -70,10 +79,11 @@ The tree-walking evaluator uses large Rust stack frames for non-tail calls. Entr
 
 ## CLI Behavior
 
-`cli/src/main.rs` starts with `Environment::with_stdlib_fresh()` (one environment per process, so the per-thread prototype cache would only add overhead; identical result), enables all capabilities by default (use `--sandbox` for none), grants any additional `--capability/-c` flags, binds script arguments as `*ARGV*`, loads each `-i` path, then chooses script mode, `-s` batch mode, or the REPL.
+`cli/src/main.rs` starts with `Environment::with_core_fresh()` (one environment per process, so the per-thread prototype cache would only add overhead; identical result), enables all capabilities by default (use `--sandbox` for none), grants any additional `--capability/-c` flags, binds script arguments as `*ARGV*`, loads each `-i` path, then chooses script mode, `-s` batch mode, or the REPL.
 
 Important CLI semantics:
 
+- Startup world: the core (`Environment::with_core_fresh()`, `CORE_FILES` in `src/lib.rs`: Prelude + hm-check + condensation + modules + variants + types + protocols) by default; `--prelude`, `--naked` (builtins only), `--library NAME` (repeatable; `all` = `with_stdlib_fresh()`). Libraries never autoload (Paul's decision); an unbound name from an unloaded library names it in the error (`boot::defining_library`). `--test` also loads `testing`. `--mcp` keeps the full stdlib.
 - `-i` accepts files or directories; directories load sorted `*.lisp` files.
 - Batch modes (`script.lisp` or `-s`) exit non-zero on `-i` load failures.
 - REPL mode reports `-i` load failures and continues.
@@ -127,6 +137,15 @@ Notable modules:
 Prefer the Lisp layer; keep the Rust kernel small. If an optimization can be expressed as a Lisp-to-Lisp transform, implement it as an optimizer pass in `lib/11-optimizer-vau.lisp` rather than growing the Rust evaluator.
 
 Kernel/Rust changes are appropriate for hot-path evaluation mechanics that have no Lisp-layer expression, such as argument collection, environment-frame allocation, value representation, stack behavior, or native-code backend integration.
+
+## Release Process
+
+- **Trunk (`main`) carries patch versions only.** Patch releases (`x.y.Z`) are cut from trunk.
+- **Major/minor work happens on a version branch** named for the version (e.g. `0.5.0`). PRs for that work target the version branch, never trunk.
+- **PR flow:** when a PR is ready it gets an Opus review, then auto-merges into the version branch.
+- **Branch readiness:** before the version branch merges to trunk, evaluate its readiness and reliability (`scripts/gauntlet.sh` green: `DEFAULT`/`NDF`/`FUZZ`/`CLIPPY`-GREEN, plus a `CHANGELOG.md` entry check for every commit since the previous tag).
+- Always push branches. Every PR body starts with the project attribution header.
+- Long runs (gauntlet, full test suite, benchmarks) go to the cloud, not a local machine.
 
 ## Changelog Requirement
 

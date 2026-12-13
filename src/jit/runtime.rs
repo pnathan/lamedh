@@ -19,6 +19,13 @@ pub struct Ctx<'a> {
     /// returns, so tests can observe — and bound — per-call arena growth.
     pub(super) arena_live: Cell<usize>,
     pub(super) arena_peak: Cell<usize>,
+    /// Mirror of `arena.borrow().len()` as a plain word, so native code can
+    /// take an arena mark, and test whether anything was rooted since one,
+    /// with a single load instead of a host call (the #212 self-tail-call
+    /// reclaim edge). Written only by [`Ctx::root_buffer`] and
+    /// [`Ctx::arena_reclaim`], the arena's only mutators; native code reads it
+    /// at [`Ctx::ARENA_LEN_OFFSET`].
+    pub(super) arena_len: Cell<u64>,
     /// Set by a compiled/interpreted body, instead of performing the call
     /// itself, when it reaches a *cross-function* tail call (issue #133
     /// Tier 2a). `TypedFn::invoke`'s dispatch loop checks this immediately
@@ -32,6 +39,12 @@ pub struct Ctx<'a> {
     /// tail call (Tier 1) never touches this: it loops within the callee's
     /// own edition instead.
     pub(super) pending_tail: RefCell<Option<(usize, Vec<u64>)>>,
+    /// Mirror of `pending_tail.is_some()` as a plain word (1 = parked), so
+    /// native code can test it with one load instead of calling out to
+    /// `jit_resolve_pending_tail` after every direct call. Written only by
+    /// [`Ctx::set_pending_tail`] / [`Ctx::take_pending_tail`]; its byte
+    /// offset is taken with `offset_of!` (see `Emitter::emit_call`).
+    pub(super) pending_flag: Cell<u64>,
     /// Set by `int_bin` when a checked integer operation overflows (issue #228).
     /// The membrane reads this after the call returns and sets the evaluator's
     /// `OVERFLOW` condition flag.
@@ -43,9 +56,9 @@ pub struct Ctx<'a> {
     /// [`Ctx::enter_call`]/[`Ctx::exit_call`] around every non-tail call
     /// reached through [`Ctx::call`] — the interpreter and closure editions'
     /// own `Core::Call` arms, and any native call that falls through to the
-    /// host trampoline — *and*, via the imported `jit_enter_call`/
-    /// `jit_exit_call` trampolines a native edition calls directly (see
-    /// `native::compile_native`'s `emit_call`), around the direct
+    /// host trampoline — *and*, via native code's inlined copy of the same
+    /// compare-and-bump (falling back to the imported `jit_enter_call` only
+    /// to refuse; see `native::compile_native`'s `emit_call`), around the direct
     /// native-to-native `call_indirect` fast path that otherwise never
     /// touches `Ctx::call` at all. See [`typed_call_depth_limit`] for the limit
     /// and [`DEFAULT_TYPED_CALL_DEPTH_LIMIT`] for how its default was derived.
@@ -54,6 +67,12 @@ pub struct Ctx<'a> {
     /// from [`typed_call_depth_limit`] when the `Ctx` is built so the guard
     /// on the call fast path reads a plain field, not a thread-local.
     pub(super) max_depth: usize,
+    /// [`Ctx::max_depth`] while no error is pending, 0 once one is (it moves
+    /// in lockstep with [`Ctx::aborted`]). Native code's inlined
+    /// `enter_call` tests `depth < call_gate` alone: one compare covers both
+    /// refusal causes, and only a refusal candidate reaches the host's
+    /// [`Ctx::enter_call`], which decides exactly as before.
+    pub(super) call_gate: Cell<usize>,
     /// First reachable-error condition recorded during a call that has no
     /// sensible "keep computing, flag it" resolution the way overflow/div-by-
     /// zero do (issue #271): an oversized array/struct allocation, the
@@ -76,6 +95,28 @@ pub struct Ctx<'a> {
     /// and aliasing contract. Dropped with the rest of `Ctx` when the
     /// top-level membrane call returns.
     pub(super) boxed: RefCell<Vec<LispVal>>,
+    /// Typed-list argument buffers and the caller lists they were copied
+    /// from (issue: typed cons transform): `(first cell word, cell count,
+    /// original list)`. `Value::from_word` maps a result cell found in one of
+    /// these buffers back to the caller's own suffix, preserving `eq`.
+    ///
+    /// Held with the other typed-list bookkeeping in [`ListSide`], which is
+    /// allocated on first use (a raw `Box` pointer, freed by [`ListSideCell`]'s `Drop`):
+    /// a call that never touches a typed list pays one word to build and an
+    /// inline null test to drop (#731 regression: three
+    /// inline `Vec`s made every raw entry and membrane call dearer).
+    pub(super) lists: ListSideCell,
+    /// Bump region for 2-field cells — typed cons cells and 2-field structs
+    /// (issue: typed cons transform). A cell is 3 words `[2, f0, f1]`, the
+    /// exact layout `alloc_buffer(2)` gives, carved out of a chunk rooted in
+    /// the arena like any other buffer. `cell_top`/`cell_end` are byte
+    /// addresses read and bumped inline by native code
+    /// ([`Ctx::CELL_TOP_OFFSET`]); `0`/`0` means no chunk (the first cell
+    /// takes the slow path). [`ListSide::chunk`] is the current chunk's arena index
+    /// plus one, so [`Ctx::arena_reclaim`] can drop the bump pointer when it
+    /// frees that chunk.
+    pub(super) cell_top: Cell<u64>,
+    pub(super) cell_end: Cell<u64>,
     /// Whether this call runs under an armed kernel fuel budget (issue
     /// #502), sampled when the `Ctx` is built. A metered call never enters
     /// a native or closure edition — their internal loops never return to
@@ -88,6 +129,19 @@ pub struct Ctx<'a> {
     /// then unwinds promptly, and the membrane reports
     /// [`FUEL_EXHAUSTED`] in place of the result.
     pub(super) fuel_out: Cell<bool>,
+    /// Set together with [`pending_error`](Ctx::pending_error) (#709): the
+    /// call has already failed, so every typed tier stops at once instead of
+    /// running on with a substituted value. Native code reads it at
+    /// [`Ctx::ABORTED_OFFSET`] after each call; the interpreting tiers check
+    /// it between statements and loop iterations. Without it a loop whose
+    /// test reads an out-of-range element (`(while (< (aref a i) 100) ...)`)
+    /// saw 0 forever where the interpreter raises the index error.
+    pub(super) aborted: Cell<bool>,
+    /// A sealed bulk worker's pinned editions (issue #437), standing in for
+    /// `funcs` when a cross-function tail call parked on this context must
+    /// be resolved (see `sealed::resolve_tail`). `None` everywhere else.
+    #[cfg(feature = "jit")]
+    pub(super) sealed: Option<&'a super::sealed::HopTable>,
 }
 
 /// The pending-error message a metered typed call records when the kernel
@@ -95,6 +149,65 @@ pub struct Ctx<'a> {
 /// back to `LispError::FuelExhausted`, so the owning `WITH-FUEL` fence (or
 /// the `--fuel`/`--mcp` toplevel) sees exactly the signal the tree-walker
 /// raises.
+/// The pending-error message a table-less context (`Ctx::leaf`/`Ctx::worker`)
+/// records if native code ever reaches the host trampoline — which sealed
+/// and leaf code, by construction, never does (issue #437 safety net).
+/// Typed-list bookkeeping of one call, boxed on first use (see
+/// [`Ctx::lists`]).
+#[derive(Default)]
+pub(super) struct ListSide {
+    /// `(first cell word, cell count, original list)` per copied-in list.
+    pub(super) origins: Vec<(u64, usize, LispVal)>,
+    /// Arena indices of every live cell chunk, and chunks a reclaim freed,
+    /// kept for reuse: a loop that reclaims every iteration then refills
+    /// from memory it already touched instead of faulting in fresh pages.
+    pub(super) chunks: Vec<usize>,
+    pub(super) spare: Vec<Box<[u64]>>,
+    /// The current cell chunk's arena index plus one (0 = none).
+    pub(super) chunk: usize,
+    /// Cells in the most recent chunk (0 = none yet), so chunks double.
+    pub(super) chunk_cells: usize,
+}
+
+/// The lazily boxed [`ListSide`] of a [`Ctx`]: null until first use. Its own
+/// `Drop` keeps the common (never used) case to one inline null test.
+pub(super) struct ListSideCell(Cell<*mut ListSide>);
+
+impl ListSideCell {
+    pub(super) const fn new() -> Self {
+        ListSideCell(Cell::new(std::ptr::null_mut()))
+    }
+    #[inline]
+    fn get(&self) -> *mut ListSide {
+        self.0.get()
+    }
+    #[inline]
+    fn set(&self, p: *mut ListSide) {
+        self.0.set(p)
+    }
+}
+
+impl Drop for ListSideCell {
+    #[inline(always)]
+    fn drop(&mut self) {
+        let p = self.0.get();
+        if !p.is_null() {
+            free_list_side(p);
+        }
+    }
+}
+
+#[cold]
+#[inline(never)]
+fn free_list_side(p: *mut ListSide) {
+    // SAFETY: `p` came from `Box::into_raw` in `Ctx::list_side` and is freed
+    // exactly once, by `ListSideCell`'s `Drop`.
+    drop(unsafe { Box::from_raw(p) });
+}
+
+pub(super) const UNSEALED_CALL: &str =
+    "internal: native code without a function table reached the interpreter trampoline";
+
 pub const FUEL_EXHAUSTED: &str = "fuel exhausted (kernel step budget)";
 
 /// Default non-tail call depth for typed (compiled) code, per thread.
@@ -103,7 +216,8 @@ pub const FUEL_EXHAUSTED: &str = "fuel exhausted (kernel step budget)";
 /// closure frame, about 100 MiB at the limit; derivation below). A `wasm32`
 /// host runs on a stack it does not own (V8's, roughly 1 MiB), where 50,000
 /// frames overflow it long before the cap can fire and the instance traps, so
-/// the default there is far smaller.
+/// the default there is 200: a Chromium Worker's stack, the smallest measured,
+/// trapped at about 460 typed calls (`docs/wasm.md`, #619).
 ///
 /// Arithmetic: the evaluator thread runs under [`crate::with_large_stack`],
 /// a 512 MiB stack (`INTERPRETER_STACK_SIZE`). The interpreter/closure
@@ -114,7 +228,7 @@ pub const FUEL_EXHAUSTED: &str = "fuel exhausted (kernel step budget)";
 /// as, the tree-walker's own per-`eval`-frame budget behind
 /// `DEFAULT_EVAL_DEPTH_LIMIT`, since typed-core frames do far less
 /// per-node bookkeeping). A native frame guarded via
-/// `jit_enter_call`/`jit_exit_call` is far smaller still (a handful of
+/// by the inlined depth check is far smaller still (a handful of
 /// 8-byte stack slots), so the same cap is comfortably conservative
 /// there too. `DEFAULT_TYPED_CALL_DEPTH_LIMIT * 2 KiB` ≈ 100 MiB, leaving well over
 /// 400 MiB of headroom in the 512 MiB budget for the rest of the call
@@ -126,7 +240,7 @@ pub const FUEL_EXHAUSTED: &str = "fuel exhausted (kernel step budget)";
 pub const DEFAULT_TYPED_CALL_DEPTH_LIMIT: usize = 50_000;
 /// See the non-wasm32 constant of the same name.
 #[cfg(target_arch = "wasm32")]
-pub const DEFAULT_TYPED_CALL_DEPTH_LIMIT: usize = 400;
+pub const DEFAULT_TYPED_CALL_DEPTH_LIMIT: usize = 200;
 
 thread_local! {
     static TYPED_CALL_DEPTH_LIMIT: Cell<usize> =
@@ -150,6 +264,24 @@ pub fn typed_call_depth_limit() -> usize {
     TYPED_CALL_DEPTH_LIMIT.with(|l| l.get())
 }
 
+impl<'a> Ctx<'a> {
+    /// A per-worker context for a sealed bulk op (issue #437): a leaf
+    /// context (no function table — sealed code never needs one) whose
+    /// non-tail depth cap is the calling thread's, sampled there and passed
+    /// in, since [`typed_call_depth_limit`] is thread-local and a worker's
+    /// own copy would be the default. A sealed kernel may still recurse
+    /// directly native-to-native, so the cap matters here.
+    #[cfg(feature = "jit")]
+    pub(super) fn worker(max_depth: usize, hops: &'a super::sealed::HopTable) -> Ctx<'a> {
+        Ctx {
+            max_depth,
+            call_gate: Cell::new(max_depth),
+            sealed: Some(hops),
+            ..Ctx::leaf()
+        }
+    }
+}
+
 impl Ctx<'_> {
     /// Byte offset of the `overflow` field from the start of `Ctx`.
     /// Used by native codegen to store the flag without branches — hence
@@ -159,6 +291,32 @@ impl Ctx<'_> {
     /// Byte offset of the `div_by_zero` field from the start of `Ctx`.
     #[cfg(feature = "jit")]
     pub(super) const DIV_BY_ZERO_OFFSET: usize = std::mem::offset_of!(Ctx<'_>, div_by_zero);
+    /// Byte offset of the `aborted` flag (#709), read by native code.
+    #[cfg(feature = "jit")]
+    pub(super) const ABORTED_OFFSET: usize = std::mem::offset_of!(Ctx<'_>, aborted);
+    /// Byte offsets of the non-tail call depth counter and the call gate,
+    /// read and written by native code's inlined `enter_call`/`exit_call`.
+    #[cfg(feature = "jit")]
+    pub(super) const DEPTH_OFFSET: usize = std::mem::offset_of!(Ctx<'_>, depth);
+    #[cfg(feature = "jit")]
+    pub(super) const CALL_GATE_OFFSET: usize = std::mem::offset_of!(Ctx<'_>, call_gate);
+    /// Byte offset of the `arena_len` mirror, read by native code.
+    #[cfg(feature = "jit")]
+    pub(super) const ARENA_LEN_OFFSET: usize = std::mem::offset_of!(Ctx<'_>, arena_len);
+    /// Byte offsets of the cell bump pointer and its limit, read and bumped
+    /// by native code's inline cell allocation.
+    #[cfg(feature = "jit")]
+    pub(super) const CELL_TOP_OFFSET: usize = std::mem::offset_of!(Ctx<'_>, cell_top);
+    #[cfg(feature = "jit")]
+    pub(super) const CELL_END_OFFSET: usize = std::mem::offset_of!(Ctx<'_>, cell_end);
+    /// Words per bump-allocated cell: header + two fields.
+    pub(super) const CELL_WORDS: usize = 3;
+
+    /// Whether this call has already failed (#709): see [`Ctx::aborted`].
+    #[inline]
+    pub(super) fn is_aborted(&self) -> bool {
+        self.aborted.get()
+    }
 
     /// Record `msg` as the pending error for this call, unless one is already
     /// recorded — first error wins, matching the tree-walker's left-to-right
@@ -169,6 +327,8 @@ impl Ctx<'_> {
         if slot.is_none() {
             *slot = Some(msg);
         }
+        self.aborted.set(true);
+        self.call_gate.set(0);
     }
 
     /// Enter a non-tail call: bump the depth counter, or refuse — recording a
@@ -182,8 +342,31 @@ impl Ctx<'_> {
     /// skips write-back), and the tree-walker would have stopped at the first
     /// error. Without this, frames below the cap keep calling — naive `fib`
     /// past the cap is exponential work that never finishes (#512).
+    ///
+    /// Split into an inlined fast path and a cold refusal path so the
+    /// `jit_enter_call` trampoline stays one call deep: under fat LTO with
+    /// one codegen unit (tried for `[profile.dist]`, #734) the body was no longer
+    /// inlined into the trampoline, adding a second call per typed
+    /// non-tail call (+5% instructions on typed `fib`/`ack`).
+    #[inline]
     pub(super) fn enter_call(&self) -> bool {
         let d = self.depth.get();
+        if d < self.max_depth && self.pending_error.borrow().is_none() && !crate::stack::exhausted()
+        {
+            self.depth.set(d + 1);
+            true
+        } else {
+            self.enter_call_refused(d)
+        }
+    }
+
+    /// The refusal half of [`Ctx::enter_call`]: records why (unless an
+    /// error is already pending) and returns `false`. Check order matches
+    /// the original single-function version: a pending error wins, then
+    /// the depth cap, then native stack exhaustion.
+    #[cold]
+    #[inline(never)]
+    fn enter_call_refused(&self, d: usize) -> bool {
         if self.pending_error.borrow().is_some() {
             false
         } else if d >= self.max_depth {
@@ -191,6 +374,9 @@ impl Ctx<'_> {
                 "recursion limit exceeded ({} non-tail typed calls); rewrite as a tail call or iteratively",
                 self.max_depth
             ));
+            false
+        } else if crate::stack::exhausted() {
+            self.set_pending_error(crate::stack::EXHAUSTED_MESSAGE.to_string());
             false
         } else {
             self.depth.set(d + 1);
@@ -215,12 +401,15 @@ impl Ctx<'_> {
         if crate::evaluator::core::charge_kernel_fuel().is_err() {
             self.fuel_out.set(true);
             *self.pending_error.borrow_mut() = Some(FUEL_EXHAUSTED.to_string());
+            self.aborted.set(true);
+            self.call_gate.set(0);
             return false;
         }
         true
     }
 
     /// Leave a non-tail call entered via [`Ctx::enter_call`].
+    #[inline]
     pub(super) fn exit_call(&self) {
         self.depth.set(self.depth.get().saturating_sub(1));
     }
@@ -234,7 +423,18 @@ impl Ctx<'_> {
             // membrane discards it once it sees `pending_error` set.
             return self.alloc_buffer(0) as u64;
         }
-        let r = self.funcs[id].invoke(args, self);
+        // A worker context (`Ctx::worker`, issue #437) and a raw-entry leaf
+        // context (`Ctx::leaf`) carry no function table: they run sealed /
+        // leaf native code only, which never reaches this trampoline. Should
+        // that static classification ever be wrong, record an error instead
+        // of indexing out of bounds — the bulk op then discards the parallel
+        // result and replays the whole op on the calling thread.
+        let Some(f) = self.funcs.get(id) else {
+            self.set_pending_error(UNSEALED_CALL.to_string());
+            self.exit_call();
+            return self.alloc_buffer(0) as u64;
+        };
+        let r = f.invoke(args, self);
         self.exit_call();
         r
     }
@@ -246,7 +446,14 @@ impl Ctx<'_> {
         if live > self.arena_peak.get() {
             self.arena_peak.set(live);
         }
-        self.arena.borrow_mut().push(buf);
+        let mut arena = self.arena.borrow_mut();
+        debug_assert_eq!(
+            self.arena_len.get() as usize,
+            arena.len(),
+            "Ctx::arena_len out of step with the arena (native reclaim edges trust it)"
+        );
+        arena.push(buf);
+        self.arena_len.set(arena.len() as u64);
     }
 
     /// The arena's current length: a *mark* to hand back to
@@ -268,7 +475,22 @@ impl Ctx<'_> {
     /// older buffer a fresh buffer could be stored into.
     pub(super) fn arena_reclaim(&self, mark: usize) {
         let mut arena = self.arena.borrow_mut();
+        debug_assert_eq!(
+            self.arena_len.get() as usize,
+            arena.len(),
+            "Ctx::arena_len out of step with the arena (native reclaim edges trust it)"
+        );
         if arena.len() > mark {
+            // Freeing the current cell chunk leaves no bump region.
+            // SAFETY: as in `list_side`.
+            if let Some(side) = unsafe { self.lists.get().as_mut() }
+                && side.chunk > mark
+            {
+                side.chunk = 0;
+                side.chunk_cells = 0;
+                self.cell_top.set(0);
+                self.cell_end.set(0);
+            }
             let freed: usize = arena[mark..].iter().map(|b| b.len()).sum();
             // Debug aid: poison freed words so a use-after-free in a test
             // reads 0xDEAD.. instead of plausible stale data.
@@ -276,7 +498,23 @@ impl Ctx<'_> {
             for b in arena[mark..].iter_mut() {
                 b.fill(0xDEAD_DEAD_DEAD_DEAD);
             }
+            // Keep freed cell chunks for reuse (every cell is fully written
+            // when allocated, so stale contents never show).
+            // SAFETY: `lists` is null or the live box `list_side` made; no
+            // reference into it outlives a `Ctx` method call.
+            if let Some(side) = unsafe { self.lists.get().as_mut() } {
+                let ListSide { chunks, spare, .. } = side;
+                chunks.retain(|&i| {
+                    if i >= mark {
+                        spare.push(std::mem::take(&mut arena[i]));
+                        false
+                    } else {
+                        true
+                    }
+                });
+            }
             arena.truncate(mark);
+            self.arena_len.set(mark as u64);
             self.arena_live.set(self.arena_live.get() - freed);
         }
     }
@@ -293,6 +531,86 @@ impl Ctx<'_> {
     /// back to a zero-length allocation, which keeps every bounds-checked
     /// buffer access (`buf_get`/`buf_set`) safe for the rest of the call; the
     /// membrane raises the recorded error once the call returns.
+    /// The value an aborted typed body returns in place of its result
+    /// (#709): a rooted zero-length buffer, padded with zero words so a
+    /// caller that still reads it as a struct (fields at `base + 1 + i`) or
+    /// an array header stays inside the allocation. The membrane discards it
+    /// once it sees the pending error.
+    pub(super) fn abort_sentinel(&self) -> u64 {
+        const PAD_WORDS: usize = 64;
+        let buf = vec![0u64; PAD_WORDS + 1].into_boxed_slice();
+        let ptr = buf.as_ptr() as u64;
+        self.root_buffer(buf);
+        ptr
+    }
+
+    /// Allocate a struct buffer of `n` fields: a bump-allocated cell when
+    /// `n == 2` (cons cells, pairs, 2-field structs), else [`Ctx::alloc_buffer`].
+    /// Same layout either way; fields start zeroed.
+    pub(super) fn alloc_struct(&self, n: usize) -> *mut u64 {
+        if n == 2 {
+            self.alloc_cell()
+        } else {
+            self.alloc_buffer(n)
+        }
+    }
+
+    /// One 2-field cell `[2, 0, 0]` from the bump region, refilling it with a
+    /// fresh chunk (sizes doubling from 64 cells to 64 Ki cells) when full.
+    pub(super) fn alloc_cell(&self) -> *mut u64 {
+        const BYTES: u64 = (Ctx::CELL_WORDS * 8) as u64;
+        let top = self.cell_top.get();
+        let p = if top != 0 && top + BYTES <= self.cell_end.get() {
+            self.cell_top.set(top + BYTES);
+            top as *mut u64
+        } else {
+            return self.refill_cells();
+        };
+        unsafe {
+            *p = 2;
+            *p.add(1) = 0;
+            *p.add(2) = 0;
+        }
+        p
+    }
+
+    #[cold]
+    fn refill_cells(&self) -> *mut u64 {
+        const MIN_CELLS: usize = 64;
+        const MAX_CELLS: usize = 64 * 1024;
+        let spare = self.list_side().spare.pop();
+        let mut buf = match spare {
+            Some(buf) => buf,
+            None => {
+                let last = self.list_side().chunk_cells;
+                let cells = if last == 0 {
+                    MIN_CELLS
+                } else {
+                    (last * 2).min(MAX_CELLS)
+                };
+                vec![0u64; cells * Ctx::CELL_WORDS].into_boxed_slice()
+            }
+        };
+        let cells = buf.len() / Ctx::CELL_WORDS;
+        self.list_side().chunk_cells = cells;
+        let base = buf.as_mut_ptr();
+        self.root_buffer(buf);
+        let idx = self.arena_len.get() as usize;
+        self.list_side().chunk = idx;
+        self.list_side().chunks.push(idx - 1);
+        let start = base as u64;
+        let end = start + (cells * Ctx::CELL_WORDS * 8) as u64;
+        // The first cell of the chunk is the one being allocated.
+        self.cell_top.set(start + (Ctx::CELL_WORDS * 8) as u64);
+        self.cell_end.set(end);
+        unsafe {
+            *base = 2;
+            *base.add(1) = 0;
+            *base.add(2) = 0;
+        }
+        base
+    }
+
     pub(super) fn alloc_buffer(&self, n: usize) -> *mut u64 {
         const MAX_ELEMENTS: usize = 16 * 1024 * 1024; // 16 M — same cap as interpreted (array)
         let n = if n > MAX_ELEMENTS {
@@ -429,10 +747,12 @@ impl Ctx<'_> {
     /// stack slot, or a `Vec` about to be dropped) need not outlive this call.
     pub(super) fn set_pending_tail(&self, id: usize, args: &[u64]) {
         *self.pending_tail.borrow_mut() = Some((id, args.to_vec()));
+        self.pending_flag.set(1);
     }
 
     /// Take (clear) any pending tail call recorded since the last check.
     pub(super) fn take_pending_tail(&self) -> Option<(usize, Vec<u64>)> {
+        self.pending_flag.set(0);
         self.pending_tail.borrow_mut().take()
     }
 
@@ -456,6 +776,51 @@ impl Ctx<'_> {
     /// records a [`pending_error`](Ctx::pending_error) and returns `NIL` as
     /// the memory-safe substitute, matching every other fallible `Ctx`
     /// operation's discipline.
+    /// Record that the `n` cells starting at `first` were copied from `lv`.
+    pub(super) fn note_list_origin(&self, first: u64, n: usize, lv: LispVal) {
+        self.list_side().origins.push((first, n, lv));
+    }
+
+    /// This call's typed-list bookkeeping, created on first use.
+    #[allow(clippy::mut_from_ref)]
+    fn list_side(&self) -> &mut ListSide {
+        let mut p = self.lists.get();
+        if p.is_null() {
+            p = Box::into_raw(Box::<ListSide>::default());
+            self.lists.set(p);
+        }
+        // SAFETY: `p` is the live box above, owned by this `Ctx`; callers
+        // use the reference for one statement and never hold two at once.
+        unsafe { &mut *p }
+    }
+
+    /// The caller's own list suffix a copied-in cell stands for, if `cell`
+    /// is one of the cells [`Ctx::note_list_origin`] recorded.
+    pub(super) fn list_origin(&self, cell: u64) -> Option<LispVal> {
+        // SAFETY: as in `list_side`; nothing mutates the side table while
+        // this read runs.
+        let origins = unsafe { self.lists.get().as_ref() }.map_or(&[][..], |l| &l.origins[..]);
+        for (first, n, lv) in origins.iter() {
+            if cell < *first {
+                continue;
+            }
+            let off = cell - first;
+            if !off.is_multiple_of(16) || (off / 16) as usize >= *n {
+                continue;
+            }
+            let mut cur = lv.clone();
+            for _ in 0..off / 16 {
+                let next = match &cur {
+                    LispVal::Cons(c) => c.cdr.clone(),
+                    _ => break,
+                };
+                cur = next;
+            }
+            return Some(cur);
+        }
+        None
+    }
+
     pub(super) fn unbox(&self, w: u64) -> LispVal {
         if w == 0 {
             return LispVal::Nil;
@@ -516,18 +881,41 @@ impl Ctx<'_> {
             arena: RefCell::new(Vec::new()),
             arena_live: Cell::new(0),
             arena_peak: Cell::new(0),
+            arena_len: Cell::new(0),
             pending_tail: RefCell::new(None),
+            pending_flag: Cell::new(0),
             overflow: Cell::new(false),
             div_by_zero: Cell::new(false),
             depth: Cell::new(0),
             // A leaf never calls across functions, so the cap is moot.
             max_depth: DEFAULT_TYPED_CALL_DEPTH_LIMIT,
+            call_gate: Cell::new(DEFAULT_TYPED_CALL_DEPTH_LIMIT),
             pending_error: RefCell::new(None),
             boxed: RefCell::new(Vec::new()),
+            lists: ListSideCell::new(),
+            cell_top: Cell::new(0),
+            cell_end: Cell::new(0),
             // Raw entries are documented as unmetered (see `entry.rs`).
             metered: false,
             fuel_out: Cell::new(false),
+            aborted: Cell::new(false),
+            #[cfg(feature = "jit")]
+            sealed: None,
         }
+    }
+
+    /// Whether this context recorded any condition a membrane call would
+    /// surface: a pending error, integer overflow, division by zero, or a
+    /// parked cross-function tail call (which a table-less context cannot
+    /// resolve). A sealed bulk op treats any of these as "replay on the
+    /// calling thread" (issue #437).
+    #[cfg(feature = "jit")]
+    pub(super) fn faulted(&self) -> bool {
+        self.pending_error.borrow().is_some()
+            || self.overflow.get()
+            || self.div_by_zero.get()
+            || self.pending_tail.borrow().is_some()
+            || self.fuel_out.get()
     }
 
     /// Drain this call's error state into a single message, first-match wins,
@@ -539,6 +927,8 @@ impl Ctx<'_> {
     /// membrane — does not propagate these to the Lisp condition system.
     #[cfg(feature = "jit")]
     pub(super) fn native_error(&self) -> Option<String> {
+        self.aborted.set(false);
+        self.call_gate.set(self.max_depth);
         if let Some(msg) = self.pending_error.borrow_mut().take() {
             return Some(msg);
         }
@@ -567,16 +957,10 @@ pub(super) fn publish_arena_peak(words: usize) {
     LAST_CALL_ARENA_PEAK_WORDS.with(|c| c.set(words));
 }
 
-/// Host helpers for the native self-tail-call edge (issue #212): capture the
-/// arena length at function entry, and free everything rooted after it.
+/// Host helper for the native self-tail-call edge (issue #212): free every
+/// buffer rooted after `mark`. Native code takes the mark, and skips this
+/// call when nothing was rooted since, by loading [`Ctx::arena_len`].
 ///
-/// # Safety: as [`jit_alloc`].
-#[cfg(feature = "jit")]
-pub(crate) unsafe extern "C" fn jit_arena_mark(ctx: *const core::ffi::c_void) -> u64 {
-    let ctx = unsafe { &*(ctx as *const Ctx) };
-    ctx.arena_mark() as u64
-}
-
 /// # Safety: as [`jit_alloc`]; the [`Ctx::arena_reclaim`] contract applies.
 #[cfg(feature = "jit")]
 pub(crate) unsafe extern "C" fn jit_arena_reclaim(ctx: *const core::ffi::c_void, mark: u64) {
@@ -599,6 +983,16 @@ pub(crate) unsafe extern "C" fn jit_alloc(ctx: *const core::ffi::c_void, n: u64)
     ctx.alloc_buffer_signed(n as i64)
 }
 
+/// Host trampoline for a 2-field cell when native code's inline bump
+/// allocation finds the region empty or full ([`Ctx::alloc_cell`]).
+///
+/// # Safety: as [`jit_alloc`].
+#[cfg(feature = "jit")]
+pub(crate) unsafe extern "C" fn jit_alloc_cell(ctx: *const core::ffi::c_void) -> *mut u64 {
+    let ctx = unsafe { &*(ctx as *const Ctx) };
+    ctx.alloc_cell()
+}
+
 /// [`jit_alloc`]'s counterpart for the inline (contiguous array-of-structs)
 /// layout ([`Core::ArrayNewStride`]): allocate an `n`-element buffer of
 /// `stride` words each and return its header pointer.
@@ -617,9 +1011,11 @@ pub(crate) unsafe extern "C" fn jit_alloc_stride(
 /// Host trampoline the native edition calls from the out-of-bounds arm of a
 /// guarded `FETCH`/`STORE` (issue #282): records the evaluator's own index
 /// error on `Ctx` so the membrane raises it after the call returns, mirroring
-/// the interpreter tiers' `buf_get`/`buf_set`. The native code still produces
-/// its memory-safe substitute (fetch → 0, store → no-op); only the else-arm
-/// grew this call. `is_store` is a word carrying a bool (0 = fetch, 1 = store).
+/// the interpreter tiers' `buf_get`/`buf_set`. Returns the abort sentinel
+/// ([`Ctx::abort_sentinel`]), which the native edition returns at once
+/// (#709): the function stops at the faulting access, as the interpreter
+/// does, instead of substituting 0 and running on. `is_store` is a word
+/// carrying a bool (0 = fetch, 1 = store).
 ///
 /// # Safety
 /// Called only from Cranelift-generated code with the `ctx` pointer threaded
@@ -630,9 +1026,10 @@ pub(crate) unsafe extern "C" fn jit_array_oob(
     idx: i64,
     len: i64,
     is_store: u64,
-) {
+) -> u64 {
     let ctx = unsafe { &*(ctx as *const Ctx) };
     ctx.record_index_error(idx, len, is_store != 0);
+    ctx.abort_sentinel()
 }
 
 /// Host trampoline the native edition calls from the out-of-range arm of a
@@ -708,18 +1105,6 @@ pub(crate) unsafe extern "C" fn jit_boxed_op(
 pub(crate) unsafe extern "C" fn jit_enter_call(ctx: *const core::ffi::c_void) -> u64 {
     let ctx = unsafe { &*(ctx as *const Ctx) };
     ctx.enter_call() as u64
-}
-
-/// Host trampoline a native edition calls after a non-tail call it guarded
-/// with [`jit_enter_call`] returns — the native-side counterpart of
-/// [`Ctx::exit_call`].
-///
-/// # Safety
-/// As [`jit_enter_call`].
-#[cfg(feature = "jit")]
-pub(crate) unsafe extern "C" fn jit_exit_call(ctx: *const core::ffi::c_void) {
-    let ctx = unsafe { &*(ctx as *const Ctx) };
-    ctx.exit_call();
 }
 
 /// Host trampoline the native edition calls from the zero-step arm of a
@@ -834,6 +1219,42 @@ pub(super) fn float_bin(op: BinOp, x: f64, y: f64) -> f64 {
     }
 }
 
+/// `float32` arithmetic (issue #425): IEEE `f32` operations.
+pub(super) fn float32_bin(op: BinOp, x: f32, y: f32) -> f32 {
+    match op {
+        BinOp::Add => x + y,
+        BinOp::Sub => x - y,
+        BinOp::Mul => x * y,
+        BinOp::Div => x / y,
+        BinOp::Mod | BinOp::Rem => x % y,
+        BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor | BinOp::Shl | BinOp::AShr => {
+            unreachable!("bitwise/shift ops are int64-only")
+        }
+    }
+}
+
+/// A numeric `Core::Bin` on raw words: the one dispatch the Core
+/// interpreter, the traced interpreter and the closure backend share.
+#[inline]
+pub(super) fn num_bin(k: NumKind, op: BinOp, x: u64, y: u64, ctx: &Ctx) -> u64 {
+    match k {
+        NumKind::I => from_i(int_bin(op, as_i(x), as_i(y), ctx)),
+        NumKind::F => from_f(float_bin(op, as_f(x), as_f(y))),
+        NumKind::F32 => from_f32(float32_bin(op, as_f32(x), as_f32(y))),
+    }
+}
+
+/// A numeric `Core::Cmp` on raw words (see [`num_bin`]).
+#[inline]
+pub(super) fn num_cmp(k: NumKind, op: CmpOp, x: u64, y: u64) -> bool {
+    match k {
+        NumKind::I => int_cmp(op, as_i(x), as_i(y)),
+        NumKind::F => float_cmp(op, as_f(x), as_f(y)),
+        // f32 -> f64 is exact, so the f64 comparison is the f32 one.
+        NumKind::F32 => float_cmp(op, f64::from(as_f32(x)), f64::from(as_f32(y))),
+    }
+}
+
 pub(super) fn int_cmp(op: CmpOp, x: i64, y: i64) -> bool {
     match op {
         CmpOp::Lt => x < y,
@@ -879,10 +1300,44 @@ unsafe fn buf_get(base: u64, idx: i64, ctx: &Ctx) -> u64 {
 /// # Safety: as [`buf_get`].
 #[inline]
 unsafe fn buf_set(base: u64, idx: i64, val: u64, ctx: &Ctx) {
+    // #709: a store after the call failed does not happen (the interpreter
+    // stopped before reaching it).
+    if ctx.is_aborted() {
+        return;
+    }
     let p = base as *mut u64;
     let len = unsafe { *p } as i64;
     if idx >= 0 && idx < len {
         unsafe { *p.add(idx as usize + 1) = val }
+    } else {
+        ctx.record_index_error(idx, len, true);
+    }
+}
+/// Packed `(array float32)` load (issue #425): the `float32` word of element
+/// `idx`, or `0` (`+0.0`) with the index error recorded when out of range.
+///
+/// # Safety: as [`buf_get`].
+#[inline]
+unsafe fn buf_get_f32(base: u64, idx: i64, ctx: &Ctx) -> u64 {
+    let len = unsafe { *(base as *const u64) } as i64;
+    if idx < 0 || idx >= len {
+        ctx.record_index_error(idx, len, false);
+        0
+    } else {
+        from_f32(unsafe { f32_at(base, idx as usize) })
+    }
+}
+/// Packed `(array float32)` store of a `float32` word's low half.
+///
+/// # Safety: as [`buf_get`].
+#[inline]
+unsafe fn buf_set_f32(base: u64, idx: i64, val: u64, ctx: &Ctx) {
+    if ctx.is_aborted() {
+        return;
+    }
+    let len = unsafe { *(base as *const u64) } as i64;
+    if idx >= 0 && idx < len {
+        unsafe { f32_put(base, idx as usize, as_f32(val)) }
     } else {
         ctx.record_index_error(idx, len, true);
     }
@@ -1009,6 +1464,9 @@ unsafe fn inline_field_set(
     val: u64,
     ctx: &Ctx,
 ) {
+    if ctx.is_aborted() {
+        return;
+    }
     let p = base as *mut u64;
     let len = unsafe { *p } as i64;
     if elem_idx < 0 || elem_idx >= len {
@@ -1028,6 +1486,9 @@ unsafe fn inline_field_set(
 /// # Safety: `base` must be a live buffer pointer from [`Ctx::alloc_buffer_stride`].
 #[inline]
 unsafe fn array_set_stride(base: u64, elem_idx: i64, stride: usize, vals: &[u64], ctx: &Ctx) {
+    if ctx.is_aborted() {
+        return;
+    }
     let p = base as *mut u64;
     let len = unsafe { *p } as i64;
     if elem_idx < 0 || elem_idx >= len {
@@ -1061,6 +1522,19 @@ unsafe fn array_map2(op: BinOp, kind: NumKind, base_out: u64, base_a: u64, base_
     let len_b = unsafe { *pb } as i64;
     let len_o = unsafe { *po } as i64;
     let min_len = len_a.min(len_b).min(len_o).max(0);
+    if let NumKind::F32 = kind {
+        for i in 0..min_len as usize {
+            let (x, y) = unsafe { (f32_at(base_a, i), f32_at(base_b, i)) };
+            let r = match op {
+                BinOp::Add => x + y,
+                BinOp::Sub => x - y,
+                BinOp::Mul => x * y,
+                _ => unreachable!("ArrayMap2 only ever carries Add/Sub/Mul"),
+            };
+            unsafe { f32_put(base_out, i, r) };
+        }
+        return;
+    }
     for i in 0..min_len as usize {
         let x = unsafe { *pa.add(i + 1) };
         let y = unsafe { *pb.add(i + 1) };
@@ -1085,9 +1559,29 @@ unsafe fn array_map2(op: BinOp, kind: NumKind, base_out: u64, base_a: u64, base_
                 };
                 from_f(rf)
             }
+            NumKind::F32 => unreachable!("handled above"),
         };
         unsafe { *po.add(i + 1) = r };
     }
+}
+
+/// Element `i` of a packed `(array float32)` buffer (issue #425): the `f32`
+/// at byte offset `8 + 4*i`.
+///
+/// # Safety
+/// `base` must be a live buffer pointer with more than `i` elements.
+#[inline]
+pub(super) unsafe fn f32_at(base: u64, i: usize) -> f32 {
+    unsafe { *((base as *const u64).add(1) as *const f32).add(i) }
+}
+
+/// Store into element `i` of a packed `(array float32)` buffer.
+///
+/// # Safety
+/// As [`f32_at`].
+#[inline]
+pub(super) unsafe fn f32_put(base: u64, i: usize, x: f32) {
+    unsafe { *((base as *mut u64).add(1) as *mut f32).add(i) = x }
 }
 
 /// Shared scalar reference implementation of [`Core::ArrayOp`] (#394), the
@@ -1111,6 +1605,20 @@ pub(super) unsafe fn array_op(op: ArrOp, kind: NumKind, w: &[u64]) -> u64 {
         }
     }
     let n = n.max(0) as usize;
+    if let NumKind::F32 = kind {
+        // Packed f32 lanes; `Scale`'s scalar is a float32 word.
+        let at = |p: u64, i: usize| unsafe { f32_at(p, i) };
+        for i in 0..n {
+            let r = match op {
+                ArrOp::Div => at(w[1], i) / at(w[2], i),
+                ArrOp::Scale => at(w[1], i) * as_f32(w[2]),
+                ArrOp::Fma => at(w[1], i).mul_add(at(w[2], i), at(w[3], i)),
+                ArrOp::Neg => -at(w[1], i),
+            };
+            unsafe { f32_put(w[0], i, r) };
+        }
+        return w[0];
+    }
     let at = |p: u64, i: usize| unsafe { *(p as *const u64).add(i + 1) };
     let po = w[0] as *mut u64;
     for i in 0..n {
@@ -1129,6 +1637,7 @@ pub(super) unsafe fn array_op(op: ArrOp, kind: NumKind, w: &[u64]) -> u64 {
             }
             (ArrOp::Neg, NumKind::I) => from_i(as_i(at(w[1], i)).wrapping_neg()),
             (ArrOp::Neg, NumKind::F) => from_f(-as_f(at(w[1], i))),
+            (_, NumKind::F32) => unreachable!("handled above"),
         };
         unsafe { *po.add(i + 1) = r };
     }
@@ -1158,6 +1667,9 @@ unsafe fn array_sum(kind: NumKind, base_a: u64) -> u64 {
         }
         NumKind::F => from_f(crate::f64_reduce_by(len_a, |i| {
             as_f(unsafe { *pa.add(i + 1) })
+        })),
+        NumKind::F32 => from_f32(crate::f32_reduce_by(len_a, |i| unsafe {
+            f32_at(base_a, i)
         })),
     }
 }
@@ -1189,6 +1701,9 @@ unsafe fn array_dot(kind: NumKind, base_a: u64, base_b: u64) -> u64 {
         }
         NumKind::F => from_f(crate::f64_reduce_by(min_len, |i| {
             as_f(unsafe { *pa.add(i + 1) }) * as_f(unsafe { *pb.add(i + 1) })
+        })),
+        NumKind::F32 => from_f32(crate::f32_reduce_by(min_len, |i| unsafe {
+            f32_at(base_a, i) * f32_at(base_b, i)
         })),
     }
 }
@@ -1254,6 +1769,10 @@ pub(super) fn eval_core(
                 Some((last, init)) => {
                     for f in init {
                         eval_core_nontail(f, env, ctx);
+                        // #709: stop at the first error, as the interpreter.
+                        if ctx.is_aborted() {
+                            return ctx.abort_sentinel();
+                        }
                     }
                     current = last;
                 }
@@ -1268,6 +1787,9 @@ pub(super) fn eval_core(
                     .iter()
                     .map(|a| eval_core_nontail(a, env, ctx))
                     .collect();
+                if ctx.is_aborted() {
+                    return ctx.abort_sentinel();
+                }
                 env[..vals.len()].copy_from_slice(&vals);
                 if reclaim {
                     ctx.arena_reclaim(mark);
@@ -1310,21 +1832,14 @@ fn eval_core_nontail(core: &Core, env: &mut [u64], ctx: &Ctx) -> u64 {
                 eval_core_nontail(a, env, ctx),
                 eval_core_nontail(b, env, ctx),
             );
-            match k {
-                NumKind::I => from_i(int_bin(*op, as_i(x), as_i(y), ctx)),
-                NumKind::F => from_f(float_bin(*op, as_f(x), as_f(y))),
-            }
+            num_bin(*k, *op, x, y, ctx)
         }
         Core::Cmp(k, op, a, b) => {
             let (x, y) = (
                 eval_core_nontail(a, env, ctx),
                 eval_core_nontail(b, env, ctx),
             );
-            let r = match k {
-                NumKind::I => int_cmp(*op, as_i(x), as_i(y)),
-                NumKind::F => float_cmp(*op, as_f(x), as_f(y)),
-            };
-            r as u64
+            num_cmp(*k, *op, x, y) as u64
         }
         Core::Not(a) => (eval_core_nontail(a, env, ctx) == 0) as u64,
         Core::And(a, b) => {
@@ -1367,6 +1882,19 @@ fn eval_core_nontail(core: &Core, env: &mut [u64], ctx: &Ctx) -> u64 {
             op.apply_word(x, eval_core_nontail(b, env, ctx))
         }
         Core::IntToFloat(a) => from_f(as_i(eval_core_nontail(a, env, ctx)) as f64),
+        Core::Conv(op, a) => op.apply_word(eval_core_nontail(a, env, ctx)),
+        Core::ArrayGetF32(a, i) => {
+            let base = eval_core_nontail(a, env, ctx);
+            let idx = as_i(eval_core_nontail(i, env, ctx));
+            unsafe { buf_get_f32(base, idx, ctx) }
+        }
+        Core::ArraySetF32(a, i, v) => {
+            let base = eval_core_nontail(a, env, ctx);
+            let idx = as_i(eval_core_nontail(i, env, ctx));
+            let val = eval_core_nontail(v, env, ctx);
+            unsafe { buf_set_f32(base, idx, val, ctx) };
+            val
+        }
         Core::ArrayNew(n) => {
             let len = as_i(eval_core_nontail(n, env, ctx));
             ctx.alloc_buffer_signed(len) as u64
@@ -1440,7 +1968,7 @@ fn eval_core_nontail(core: &Core, env: &mut [u64], ctx: &Ctx) -> u64 {
                 .iter()
                 .map(|c| eval_core_nontail(c, env, ctx))
                 .collect();
-            let base = ctx.alloc_buffer(vals.len());
+            let base = ctx.alloc_struct(vals.len());
             for (i, v) in vals.iter().enumerate() {
                 unsafe { *base.add(i + 1) = *v };
             }
@@ -1460,6 +1988,10 @@ fn eval_core_nontail(core: &Core, env: &mut [u64], ctx: &Ctx) -> u64 {
             let mut r = 0;
             for f in forms {
                 r = eval_core_nontail(f, env, ctx);
+                // #709: stop at the first error, as the interpreter does.
+                if ctx.is_aborted() {
+                    return ctx.abort_sentinel();
+                }
             }
             r
         }
@@ -1470,7 +2002,7 @@ fn eval_core_nontail(core: &Core, env: &mut [u64], ctx: &Ctx) -> u64 {
         }
         Core::While(test, body) => {
             while eval_core_nontail(test, env, ctx) != 0 {
-                if !ctx.charge_fuel() {
+                if !ctx.charge_fuel() || ctx.is_aborted() {
                     break;
                 }
                 eval_core_nontail(body, env, ctx);
@@ -1501,7 +2033,7 @@ fn eval_core_nontail(core: &Core, env: &mut [u64], ctx: &Ctx) -> u64 {
                 if (st > 0 && i > e) || (st < 0 && i < e) {
                     break;
                 }
-                if !ctx.charge_fuel() {
+                if !ctx.charge_fuel() || ctx.is_aborted() {
                     break;
                 }
                 env[*slot] = from_i(i);
@@ -1514,6 +2046,13 @@ fn eval_core_nontail(core: &Core, env: &mut [u64], ctx: &Ctx) -> u64 {
                 }
             }
             0
+        }
+        Core::HostCall(h, args) => {
+            let vals: Vec<u64> = args
+                .iter()
+                .map(|a| eval_core_nontail(a, env, ctx))
+                .collect();
+            h.call_words(&vals)
         }
         Core::BoxedOp(op, args) => {
             let vals: Vec<u64> = args
@@ -1591,20 +2130,12 @@ pub(super) fn eval_core_traced(
         Core::Bin(k, op, a, b) => {
             let x = eval_core_traced(a, env, ctx, depth + 1, log);
             let y = eval_core_traced(b, env, ctx, depth + 1, log);
-            let r = match k {
-                NumKind::I => from_i(int_bin(*op, as_i(x), as_i(y), ctx)),
-                NumKind::F => from_f(float_bin(*op, as_f(x), as_f(y))),
-            };
-            step!("bin", r, NO_SLOT, NO_CALLEE)
+            step!("bin", num_bin(*k, *op, x, y, ctx), NO_SLOT, NO_CALLEE)
         }
         Core::Cmp(k, op, a, b) => {
             let x = eval_core_traced(a, env, ctx, depth + 1, log);
             let y = eval_core_traced(b, env, ctx, depth + 1, log);
-            let r = match k {
-                NumKind::I => int_cmp(*op, as_i(x), as_i(y)),
-                NumKind::F => float_cmp(*op, as_f(x), as_f(y)),
-            } as u64;
-            step!("cmp", r, NO_SLOT, NO_CALLEE)
+            step!("cmp", num_cmp(*k, *op, x, y) as u64, NO_SLOT, NO_CALLEE)
         }
         Core::Not(a) => {
             let v = eval_core_traced(a, env, ctx, depth + 1, log);
@@ -1663,6 +2194,27 @@ pub(super) fn eval_core_traced(
         Core::IntToFloat(a) => {
             let v = eval_core_traced(a, env, ctx, depth + 1, log);
             step!("i2f", from_f(as_i(v) as f64), NO_SLOT, NO_CALLEE)
+        }
+        Core::Conv(op, a) => {
+            let v = eval_core_traced(a, env, ctx, depth + 1, log);
+            step!("conv", op.apply_word(v), NO_SLOT, NO_CALLEE)
+        }
+        Core::ArrayGetF32(a, i) => {
+            let base = eval_core_traced(a, env, ctx, depth + 1, log);
+            let idx = as_i(eval_core_traced(i, env, ctx, depth + 1, log));
+            step!(
+                "arrayget32",
+                unsafe { buf_get_f32(base, idx, ctx) },
+                NO_SLOT,
+                NO_CALLEE
+            )
+        }
+        Core::ArraySetF32(a, i, v) => {
+            let base = eval_core_traced(a, env, ctx, depth + 1, log);
+            let idx = as_i(eval_core_traced(i, env, ctx, depth + 1, log));
+            let val = eval_core_traced(v, env, ctx, depth + 1, log);
+            unsafe { buf_set_f32(base, idx, val, ctx) };
+            step!("arrayset32", val, NO_SLOT, NO_CALLEE)
         }
         Core::ArrayNew(n) => {
             let len = as_i(eval_core_traced(n, env, ctx, depth + 1, log));
@@ -1774,7 +2326,7 @@ pub(super) fn eval_core_traced(
                 .iter()
                 .map(|c| eval_core_traced(c, env, ctx, depth + 1, log))
                 .collect();
-            let base = ctx.alloc_buffer(vals.len());
+            let base = ctx.alloc_struct(vals.len());
             for (i, v) in vals.iter().enumerate() {
                 unsafe { *base.add(i + 1) = *v };
             }
@@ -1799,6 +2351,10 @@ pub(super) fn eval_core_traced(
             let mut r = 0;
             for f in forms {
                 r = eval_core_traced(f, env, ctx, depth + 1, log);
+                if ctx.is_aborted() {
+                    r = ctx.abort_sentinel();
+                    break;
+                }
             }
             step!("seq", r, NO_SLOT, NO_CALLEE)
         }
@@ -1808,7 +2364,7 @@ pub(super) fn eval_core_traced(
             step!("assign", v, *slot, NO_CALLEE)
         }
         Core::While(test, body) => {
-            while eval_core_traced(test, env, ctx, depth + 1, log) != 0 {
+            while eval_core_traced(test, env, ctx, depth + 1, log) != 0 && !ctx.is_aborted() {
                 eval_core_traced(body, env, ctx, depth + 1, log);
             }
             step!("while", 0, NO_SLOT, NO_CALLEE)
@@ -1828,7 +2384,7 @@ pub(super) fn eval_core_traced(
             } else {
                 let mut i = s;
                 loop {
-                    if (st > 0 && i > e) || (st < 0 && i < e) {
+                    if (st > 0 && i > e) || (st < 0 && i < e) || ctx.is_aborted() {
                         break;
                     }
                     env[*slot] = from_i(i);
@@ -1840,6 +2396,13 @@ pub(super) fn eval_core_traced(
                 }
             }
             step!("for", 0, *slot, NO_CALLEE)
+        }
+        Core::HostCall(h, args) => {
+            let vals: Vec<u64> = args
+                .iter()
+                .map(|a| eval_core_traced(a, env, ctx, depth + 1, log))
+                .collect();
+            step!("hostcall", h.call_words(&vals), NO_SLOT, NO_CALLEE)
         }
         Core::BoxedOp(op, args) => {
             let vals: Vec<u64> = args
@@ -1859,12 +2422,45 @@ pub(super) fn eval_core_traced(
 }
 
 /// Number of nodes in a typed-core tree (structural size, for invariants).
+/// Whether evaluating `core` can record a pending error (issue #709), so
+/// that a native caller must check `Ctx::aborted` after calling it.
+/// Conservative: only node kinds known never to record one answer `false`;
+/// anything else (bounds-checked access, boxed ops, `code-char` narrowing,
+/// allocation, `for`'s step check, calls) answers `true`.
+pub fn core_may_abort(core: &Core) -> bool {
+    match core {
+        Core::LitI(_) | Core::LitF(_) | Core::Var(_) => false,
+        Core::Not(a)
+        | Core::ArrayLen(a)
+        | Core::FieldGet(a, _)
+        | Core::FUnary(_, a)
+        | Core::IntToFloat(a)
+        | Core::Conv(_, a)
+        | Core::Assign(_, a) => core_may_abort(a),
+        Core::Bin(_, _, a, b)
+        | Core::Cmp(_, _, a, b)
+        | Core::And(a, b)
+        | Core::Or(a, b)
+        | Core::Let(_, a, b)
+        | Core::FieldSet(a, _, b)
+        | Core::While(a, b)
+        | Core::FBinary(_, a, b) => core_may_abort(a) || core_may_abort(b),
+        Core::If(a, b, c) => core_may_abort(a) || core_may_abort(b) || core_may_abort(c),
+        Core::Seq(xs) | Core::StructNew(xs) | Core::HostCall(_, xs) => {
+            xs.iter().any(core_may_abort)
+        }
+        _ => true,
+    }
+}
+
 pub fn core_node_count(core: &Core) -> usize {
     1 + match core {
         Core::LitI(_) | Core::LitF(_) | Core::Var(_) => 0,
-        Core::Not(a) | Core::ToChar(a) | Core::FUnary(_, a) | Core::IntToFloat(a) => {
-            core_node_count(a)
-        }
+        Core::Not(a)
+        | Core::ToChar(a)
+        | Core::FUnary(_, a)
+        | Core::IntToFloat(a)
+        | Core::Conv(_, a) => core_node_count(a),
         Core::Bin(_, _, a, b)
         | Core::FBinary(_, a, b)
         | Core::Cmp(_, _, a, b)
@@ -1878,10 +2474,11 @@ pub fn core_node_count(core: &Core) -> usize {
         Core::ArrayNew(a) | Core::ArrayLen(a) | Core::FieldGet(a, _) | Core::ArraySum(_, a) => {
             core_node_count(a)
         }
-        Core::ArrayGet(a, b) | Core::FieldSet(a, _, b) | Core::ArrayDot(_, a, b) => {
-            core_node_count(a) + core_node_count(b)
-        }
-        Core::ArraySet(a, b, c) | Core::ArrayMap2(_, _, a, b, c) => {
+        Core::ArrayGet(a, b)
+        | Core::ArrayGetF32(a, b)
+        | Core::FieldSet(a, _, b)
+        | Core::ArrayDot(_, a, b) => core_node_count(a) + core_node_count(b),
+        Core::ArraySet(a, b, c) | Core::ArraySetF32(a, b, c) | Core::ArrayMap2(_, _, a, b, c) => {
             core_node_count(a) + core_node_count(b) + core_node_count(c)
         }
         Core::Assign(_, v) => core_node_count(v),
@@ -1908,7 +2505,7 @@ pub fn core_node_count(core: &Core) -> usize {
                 + core_node_count(i)
                 + fields.iter().map(core_node_count).sum::<usize>()
         }
-        Core::BoxedOp(_, args) | Core::ArrayOp(_, _, args) => {
+        Core::BoxedOp(_, args) | Core::HostCall(_, args) | Core::ArrayOp(_, _, args) => {
             args.iter().map(core_node_count).sum()
         }
     }
@@ -1946,9 +2543,11 @@ pub fn verify_core(core: &Core, n_slots: usize, n_funcs: usize) -> Result<(), St
                 Err(format!("Var slot {i} out of bounds (n_slots={n_slots})"))
             }
         }
-        Core::Not(a) | Core::ToChar(a) | Core::FUnary(_, a) | Core::IntToFloat(a) => {
-            verify_core(a, n_slots, n_funcs)
-        }
+        Core::Not(a)
+        | Core::ToChar(a)
+        | Core::FUnary(_, a)
+        | Core::IntToFloat(a)
+        | Core::Conv(_, a) => verify_core(a, n_slots, n_funcs),
         Core::Bin(_, _, a, b)
         | Core::FBinary(_, a, b)
         | Core::Cmp(_, _, a, b)
@@ -1981,11 +2580,14 @@ pub fn verify_core(core: &Core, n_slots: usize, n_funcs: usize) -> Result<(), St
         Core::ArrayNew(a) | Core::ArrayLen(a) | Core::FieldGet(a, _) | Core::ArraySum(_, a) => {
             verify_core(a, n_slots, n_funcs)
         }
-        Core::ArrayGet(a, b) | Core::FieldSet(a, _, b) | Core::ArrayDot(_, a, b) => {
+        Core::ArrayGet(a, b)
+        | Core::ArrayGetF32(a, b)
+        | Core::FieldSet(a, _, b)
+        | Core::ArrayDot(_, a, b) => {
             verify_core(a, n_slots, n_funcs)?;
             verify_core(b, n_slots, n_funcs)
         }
-        Core::ArraySet(a, b, c) | Core::ArrayMap2(_, _, a, b, c) => {
+        Core::ArraySet(a, b, c) | Core::ArraySetF32(a, b, c) | Core::ArrayMap2(_, _, a, b, c) => {
             verify_core(a, n_slots, n_funcs)?;
             verify_core(b, n_slots, n_funcs)?;
             verify_core(c, n_slots, n_funcs)
@@ -2047,7 +2649,7 @@ pub fn verify_core(core: &Core, n_slots: usize, n_funcs: usize) -> Result<(), St
             }
             Ok(())
         }
-        Core::BoxedOp(_, args) | Core::ArrayOp(_, _, args) => {
+        Core::BoxedOp(_, args) | Core::HostCall(_, args) | Core::ArrayOp(_, _, args) => {
             for a in args {
                 verify_core(a, n_slots, n_funcs)?;
             }
@@ -2084,6 +2686,9 @@ pub fn compile(core: &Core) -> Compiled {
                 NumKind::F => {
                     Rc::new(move |e, c| from_f(float_bin(op, as_f(ca(e, c)), as_f(cb(e, c)))))
                 }
+                NumKind::F32 => Rc::new(move |e, c| {
+                    from_f32(float32_bin(op, as_f32(ca(e, c)), as_f32(cb(e, c))))
+                }),
             }
         }
         Core::Cmp(k, op, a, b) => {
@@ -2094,6 +2699,9 @@ pub fn compile(core: &Core) -> Compiled {
                 }
                 NumKind::F => {
                     Rc::new(move |e, c| (float_cmp(op, as_f(ca(e, c)), as_f(cb(e, c)))) as u64)
+                }
+                NumKind::F32 => {
+                    Rc::new(move |e, c| num_cmp(NumKind::F32, op, ca(e, c), cb(e, c)) as u64)
                 }
             }
         }
@@ -2170,6 +2778,28 @@ pub fn compile(core: &Core) -> Compiled {
         Core::IntToFloat(a) => {
             let ca = compile(a);
             Rc::new(move |e, c| from_f(as_i(ca(e, c)) as f64))
+        }
+        Core::Conv(op, a) => {
+            let (ca, op) = (compile(a), *op);
+            Rc::new(move |e, c| op.apply_word(ca(e, c)))
+        }
+        Core::ArrayGetF32(a, i) => {
+            let (ca, ci) = (compile(a), compile(i));
+            Rc::new(move |e, c| {
+                let base = ca(e, c);
+                let idx = as_i(ci(e, c));
+                unsafe { buf_get_f32(base, idx, c) }
+            })
+        }
+        Core::ArraySetF32(a, i, v) => {
+            let (ca, ci, cv) = (compile(a), compile(i), compile(v));
+            Rc::new(move |e, c| {
+                let base = ca(e, c);
+                let idx = as_i(ci(e, c));
+                let val = cv(e, c);
+                unsafe { buf_set_f32(base, idx, val, c) };
+                val
+            })
         }
         Core::ArrayNew(n) => {
             let cn = compile(n);
@@ -2276,7 +2906,7 @@ pub fn compile(core: &Core) -> Compiled {
         Core::StructNew(inits) => {
             let cinits: Vec<Compiled> = inits.iter().map(compile).collect();
             Rc::new(move |e, c| {
-                let base = c.alloc_buffer(cinits.len());
+                let base = c.alloc_struct(cinits.len());
                 for (i, ci) in cinits.iter().enumerate() {
                     let v = ci(e, c);
                     unsafe { *base.add(i + 1) = v };
@@ -2306,6 +2936,10 @@ pub fn compile(core: &Core) -> Compiled {
                 let mut r = 0;
                 for cf in &cforms {
                     r = cf(e, c);
+                    // #709: stop at the first error, as the interpreter.
+                    if c.is_aborted() {
+                        return c.abort_sentinel();
+                    }
                 }
                 r
             })
@@ -2321,7 +2955,7 @@ pub fn compile(core: &Core) -> Compiled {
         Core::While(test, body) => {
             let (ct, cb) = (compile(test), compile(body));
             Rc::new(move |e, c| {
-                while ct(e, c) != 0 {
+                while ct(e, c) != 0 && !c.is_aborted() {
                     cb(e, c);
                 }
                 0
@@ -2347,7 +2981,7 @@ pub fn compile(core: &Core) -> Compiled {
                 }
                 let mut i = s;
                 loop {
-                    if (st > 0 && i > end) || (st < 0 && i < end) {
+                    if (st > 0 && i > end) || (st < 0 && i < end) || c.is_aborted() {
                         break;
                     }
                     e[slot] = from_i(i);
@@ -2358,6 +2992,14 @@ pub fn compile(core: &Core) -> Compiled {
                     }
                 }
                 0
+            })
+        }
+        Core::HostCall(h, args) => {
+            let h = h.clone();
+            let cargs: Vec<Compiled> = args.iter().map(compile).collect();
+            Rc::new(move |e, c| {
+                let vals: Vec<u64> = cargs.iter().map(|ca| ca(e, c)).collect();
+                h.call_words(&vals)
             })
         }
         Core::BoxedOp(op, args) => {
@@ -2480,6 +3122,9 @@ fn compile_tail(core: &Core, self_id: usize) -> CompiledTail {
                 Rc::new(move |env, ctx| {
                     for f in &cinit {
                         f(env, ctx);
+                        if ctx.is_aborted() {
+                            return TailStep::Done(ctx.abort_sentinel());
+                        }
                     }
                     clast(env, ctx)
                 })
@@ -2491,6 +3136,9 @@ fn compile_tail(core: &Core, self_id: usize) -> CompiledTail {
             Rc::new(move |env, ctx| {
                 // Parallel assignment: see eval_core's identical comment.
                 let vals: Vec<u64> = cargs.iter().map(|ca| ca(env, ctx)).collect();
+                if ctx.is_aborted() {
+                    return TailStep::Done(ctx.abort_sentinel());
+                }
                 env[..vals.len()].copy_from_slice(&vals);
                 TailStep::Loop
             })

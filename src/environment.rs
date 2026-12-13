@@ -32,13 +32,14 @@
 //! to opt in.  Because `SharedState` is shared across the whole chain, a
 //! feature enabled anywhere is visible everywhere.
 
+use crate::fxhash::FxHasher;
 use crate::{
     BuiltinFunc, LispError, LispVal, NetOperation, Shared, SharedCell, SpecialForm, Symbol,
 };
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::fmt;
-use std::hash::{BuildHasherDefault, Hasher};
+use std::hash::BuildHasherDefault;
 use std::path::PathBuf;
 
 thread_local! {
@@ -53,6 +54,32 @@ thread_local! {
         const { std::cell::RefCell::new(None) };
     static PRELUDE_PROTOTYPE: std::cell::RefCell<Option<Shared<Environment>>> =
         const { std::cell::RefCell::new(None) };
+    static CORE_PROTOTYPE: std::cell::RefCell<Option<Shared<Environment>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+thread_local! {
+    static GLOBAL_WRITES: std::cell::Cell<u64> = const { std::cell::Cell::new(1) };
+}
+
+/// Record a write to a global value cell or a hash table (issue #724).
+///
+/// The native twins of stdlib functions (`evaluator::intrinsics`) stand for
+/// their Lisp definitions only while every global binding those definitions
+/// reach is unchanged; they re-check that after any write recorded here.
+/// Every write the interpreter makes (`set`, `defun`, `def`, dynamic
+/// binding, `sethash`, `remhash`, ...) calls this. An embedder that assigns
+/// [`Symbol::value`] or mutates a hash table's map directly should call it
+/// too.
+#[inline]
+pub fn note_global_write() {
+    GLOBAL_WRITES.with(|c| c.set(c.get().wrapping_add(1)));
+}
+
+/// The current write epoch (see [`note_global_write`]).
+#[inline]
+pub(crate) fn global_write_epoch() -> u64 {
+    GLOBAL_WRITES.with(|c| c.get())
 }
 
 /// RAII guard for a shallow dynamic (special) variable binding.
@@ -73,6 +100,7 @@ impl DynamicBinding {
     pub fn install(sym: Shared<SharedCell<Symbol>>, new_val: LispVal) -> Self {
         let saved = sym.borrow().value.clone();
         sym.borrow_mut().value = Some(new_val);
+        note_global_write();
         DynamicBinding { symbol: sym, saved }
     }
 
@@ -91,61 +119,7 @@ impl DynamicBinding {
 impl Drop for DynamicBinding {
     fn drop(&mut self) {
         self.symbol.borrow_mut().value = self.saved.take();
-    }
-}
-
-/// A small, fast, non-cryptographic hasher (FxHash-style) used for the
-/// per-frame variable-binding map.
-///
-/// The default `HashMap` uses SipHash, which is DoS-resistant but slow for the
-/// short symbol-name keys that dominate variable lookup — and lookup runs on
-/// every variable reference in the interpreter's hot path. Binding keys are
-/// internal interpreter data (symbol names), not attacker-controlled in a way
-/// that makes hash-flooding a concern, so trading SipHash for a multiply-rotate
-/// hash is a safe, large win on lookup-heavy code.
-#[derive(Default)]
-struct FxHasher {
-    hash: u64,
-}
-
-const FX_SEED: u64 = 0x51_7c_c1_b7_27_22_0a_95;
-
-impl FxHasher {
-    #[inline]
-    fn add(&mut self, word: u64) {
-        self.hash = (self.hash.rotate_left(5) ^ word).wrapping_mul(FX_SEED);
-    }
-}
-
-impl Hasher for FxHasher {
-    #[inline]
-    fn write(&mut self, mut bytes: &[u8]) {
-        while bytes.len() >= 8 {
-            let mut buf = [0u8; 8];
-            buf.copy_from_slice(&bytes[..8]);
-            self.add(u64::from_le_bytes(buf));
-            bytes = &bytes[8..];
-        }
-        if !bytes.is_empty() {
-            let mut buf = [0u8; 8];
-            buf[..bytes.len()].copy_from_slice(bytes);
-            self.add(u64::from_le_bytes(buf));
-        }
-    }
-
-    #[inline]
-    fn write_u32(&mut self, n: u32) {
-        self.add(n as u64);
-    }
-
-    #[inline]
-    fn write_u64(&mut self, n: u64) {
-        self.add(n);
-    }
-
-    #[inline]
-    fn finish(&self) -> u64 {
-        self.hash
+        note_global_write();
     }
 }
 
@@ -154,6 +128,53 @@ impl Hasher for FxHasher {
 /// and avoids the String clone that the old `HashMap<String, LispVal>` required
 /// on every bind operation.
 type BindingMap = HashMap<u32, LispVal, BuildHasherDefault<FxHasher>>;
+
+/// Slot storage of a compiled binder frame (issue #200 M3). Up to four
+/// values live inline in the frame itself, so a call or LET with at most
+/// four parameters allocates only the frame (issue #703); the inline size
+/// matches the argument buffer the compiled call path collects into, so the
+/// arguments move into the frame without a copy to the heap.
+pub type SlotVec = smallvec::SmallVec<[LispVal; 4]>;
+
+/// A [`SlotVec`] holding clones of `args`.
+#[inline]
+pub(crate) fn slot_vec_from(args: &[LispVal]) -> SlotVec {
+    let mut v = if args.len() <= 4 {
+        SlotVec::new()
+    } else {
+        SlotVec::with_capacity(args.len())
+    };
+    for a in args {
+        v.push(a.clone());
+    }
+    v
+}
+
+/// Plist marker that makes the next `def`/`setq`/`set` of a name keep its
+/// typed edition instead of retiring it (#673). Two values:
+///
+/// - `DEFUN`: one-door `defun` (lib/00-core.lisp) marks its own `def`; the
+///   `jit-optimize` that follows swaps the new edition into the name's slot
+///   or retires the old one. Honoured only when that `jit-optimize` will run
+///   (no `no-compile` pin, no armed fuel fence).
+/// - anything else non-nil (`T`): the new binding is a wrapper that answers
+///   exactly as the typed function does (an island guard, a `trace`
+///   wrapper), so typed callers may keep their direct link.
+pub(crate) const KEEP_TYPED_EDITION_KEY: &str = "$keep-typed-edition";
+
+/// Consume `sym`'s [`KEEP_TYPED_EDITION_KEY`] marker: whether the rebinding
+/// about to happen keeps the name's typed edition.
+pub(crate) fn take_keep_typed_edition(sym: &Shared<SharedCell<Symbol>>) -> bool {
+    let mut sb = sym.borrow_mut();
+    match &sb.plist.remove(KEEP_TYPED_EDITION_KEY) {
+        None | Some(LispVal::Nil) => false,
+        Some(LispVal::Symbol(k)) if k.borrow().name == "DEFUN" => {
+            !matches!(sb.plist.get("no-compile"), Some(v) if !matches!(v, LispVal::Nil))
+                && crate::evaluator::core::kernel_fuel_remaining().is_none()
+        }
+        Some(_) => true,
+    }
+}
 
 /// Global symbol table shared by all environments in an interpreter session.
 ///
@@ -167,13 +188,17 @@ type BindingMap = HashMap<u32, LispVal, BuildHasherDefault<FxHasher>>;
 /// not sharable by name.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SymbolTable {
-    symbols: HashMap<String, Shared<SharedCell<Symbol>>>,
+    symbols: crate::fxhash::FxHashMap<String, Shared<SharedCell<Symbol>>>,
     gensym_counter: u64,
     /// Monotonic counter for assigning symbol ids.
     next_id: u32,
     /// Reverse map: `by_id[id]` is the symbol with that id.  Includes both
     /// interned and gensym symbols.
     by_id: Vec<Shared<SharedCell<Symbol>>>,
+    /// The interned `T`, once interned: predicates return it on every true
+    /// answer, and this spares that hot path the name hash (issue #703).
+    /// Filled by [`Self::intern`]; a copied table starts empty and refills.
+    t_sym: Option<Shared<SharedCell<Symbol>>>,
 }
 
 impl Default for SymbolTable {
@@ -186,10 +211,11 @@ impl SymbolTable {
     /// Create an empty symbol table.
     pub fn new() -> Self {
         SymbolTable {
-            symbols: HashMap::new(),
+            symbols: Default::default(),
             gensym_counter: 0,
             next_id: 0,
             by_id: Vec::new(),
+            t_sym: None,
         }
     }
 
@@ -234,11 +260,42 @@ impl SymbolTable {
         self.by_id.get(id as usize).cloned()
     }
 
+    /// Whether the symbol with id `id` is a dynamic (special) variable, read
+    /// in place (no `Shared` clone).
+    #[inline]
+    pub(crate) fn id_is_dynamic(&self, id: u32) -> bool {
+        self.by_id
+            .get(id as usize)
+            .is_some_and(|s| s.borrow().is_dynamic)
+    }
+
+    /// True when `sym` is this table's canonical symbol for `id` — the
+    /// pointer comparison `symbol_by_id(id)` followed by `ptr_eq` performs,
+    /// without the reference-count round trip of cloning the `Shared`.
+    #[inline]
+    pub(crate) fn is_canonical(&self, id: u32, sym: &Shared<SharedCell<Symbol>>) -> bool {
+        self.by_id
+            .get(id as usize)
+            .is_some_and(|c| Shared::ptr_eq(c, sym))
+    }
+
     /// Return the interned [`Shared`] for `name`, creating a new `Symbol` if needed.
     ///
     /// The name must already be uppercased; callers are responsible for
     /// normalisation (the environment does this via [`Environment::intern_symbol`]).
     pub fn intern(&mut self, name: &str) -> Shared<SharedCell<Symbol>> {
+        if name == "T" {
+            if let Some(t) = &self.t_sym {
+                return t.clone();
+            }
+            let t = self.intern_by_name(name);
+            self.t_sym = Some(t.clone());
+            return t;
+        }
+        self.intern_by_name(name)
+    }
+
+    fn intern_by_name(&mut self, name: &str) -> Shared<SharedCell<Symbol>> {
         if let Some(symbol) = self.symbols.get(name) {
             return symbol.clone();
         }
@@ -319,6 +376,11 @@ impl SymbolTable {
 #[derive(Debug)]
 struct SharedState {
     symbols: SharedCell<SymbolTable>,
+    /// Native twins of stdlib list leaves (issue #724), indexed by symbol
+    /// id: the exact stdlib closure the symbol held after boot, and its
+    /// twin. A call runs the twin only while the callee is still that
+    /// closure (`Shared::ptr_eq`). See `evaluator::intrinsics`.
+    intrinsics: SharedCell<Vec<Option<crate::evaluator::IntrinsicEntry>>>,
     condition_flags: SharedCell<HashMap<String, bool, BuildHasherDefault<FxHasher>>>,
     /// Set of variable names that are marked as dynamic (special variables).
     /// Uses [`FxHasher`] (not the default SipHash): `resolve` probes this set on
@@ -367,6 +429,20 @@ struct SharedState {
     /// 512 MiB [`crate::with_large_stack`] thread. Tune with
     /// [`Environment::set_reader_depth_limit`] (issue #270).
     reader_depth_limit: Cell<usize>,
+    /// Bitset over symbol ids: bit `id` is set once ANY non-root frame of
+    /// this world has bound `id` (a slot routing entry or a map insert).
+    /// Monotonic, never cleared. While a symbol's bit is clear no frame of
+    /// any chain over this state can hold a binding for it, so
+    /// [`Environment::resolve`] reads the value cell directly instead of
+    /// probing every frame on the way to the root: a global reference costs
+    /// O(1) whatever the lexical depth, while `def` into a frame, `eval` in a
+    /// captured environment and every other binding path keep their exact
+    /// semantics (they set the bit, and that symbol takes the full walk).
+    locally_bound: SharedCell<Vec<u64>>,
+    /// One shared copy of each record brand's name, keyed by the brand
+    /// symbol's id: `record-new` stamps it on every record it builds, so
+    /// constructing a record allocates no name string.
+    brand_names: SharedCell<HashMap<u32, Shared<str>, BuildHasherDefault<FxHasher>>>,
     /// Host-registered module sources for `require` (issue #256): module name
     /// (uppercased) -> Lisp source text, set only via
     /// [`Environment::register_module`]. Checked before the compiled-in
@@ -452,9 +528,37 @@ const DEFAULT_READER_FEATURES: &[&str] = &[
 ];
 
 impl SharedState {
+    /// Record that `id` is bound in some non-root frame (see `locally_bound`).
+    #[inline]
+    fn mark_local(&self, id: u32) {
+        self.mark_local_all(&[id]);
+    }
+
+    /// Record every id of a binder (a slot routing table).
+    #[inline]
+    fn mark_local_all(&self, ids: &[u32]) {
+        let mut bits = self.locally_bound.borrow_mut();
+        for &id in ids {
+            let (w, b) = ((id >> 6) as usize, 1u64 << (id & 63));
+            if w >= bits.len() {
+                bits.resize(w + 1, 0);
+            }
+            bits[w] |= b;
+        }
+    }
+
+    /// `true` if `id` may be bound in some non-root frame.
+    #[inline]
+    fn maybe_local(&self, id: u32) -> bool {
+        let bits = self.locally_bound.borrow();
+        bits.get((id >> 6) as usize)
+            .is_some_and(|w| w & (1u64 << (id & 63)) != 0)
+    }
+
     fn new() -> Self {
         SharedState {
             symbols: SharedCell::new(SymbolTable::new()),
+            intrinsics: SharedCell::new(Vec::new()),
             condition_flags: SharedCell::new(HashMap::default()),
             dynamic_vars: SharedCell::new(HashSet::default()),
             has_dynamic: Cell::new(false),
@@ -467,6 +571,8 @@ impl SharedState {
             ),
             jit: SharedCell::new(crate::jit::Jit::new()),
             reader_depth_limit: Cell::new(crate::reader::DEFAULT_READER_DEPTH),
+            locally_bound: SharedCell::new(Vec::new()),
+            brand_names: SharedCell::new(HashMap::default()),
             module_sources: SharedCell::new(HashMap::new()),
             module_search_paths: SharedCell::new(Vec::new()),
             net_policy: SharedCell::new(None),
@@ -514,7 +620,7 @@ pub struct Environment {
     /// reverted GlobalGet was not. `None` on ordinary map-only frames.
     routing: Option<Shared<Vec<u32>>>,
     /// Slot values for `routing` (parallel array). Empty when unrouted.
-    slots: SharedCell<Vec<LispVal>>,
+    slots: SharedCell<SlotVec>,
     /// Globally-shared interpreter state (symbols, flags, dynamic vars,
     /// features). Shared across the whole environment chain via a single
     /// [`Shared`] pointer.
@@ -552,7 +658,7 @@ impl Environment {
             parent: None,
             bindings: SharedCell::new(BindingMap::default()),
             routing: None,
-            slots: SharedCell::new(Vec::new()),
+            slots: SharedCell::new(SlotVec::new()),
             shared: Shared::new(SharedState::new()),
         }
     }
@@ -563,7 +669,7 @@ impl Environment {
             parent: Some(parent.clone()),
             bindings: SharedCell::new(BindingMap::default()),
             routing: None,
-            slots: SharedCell::new(Vec::new()),
+            slots: SharedCell::new(SlotVec::new()),
             shared: parent.shared.clone(),
         })
     }
@@ -575,9 +681,10 @@ impl Environment {
     pub fn new_child_with_slots(
         parent: &Shared<Environment>,
         routing: Shared<Vec<u32>>,
-        slots: Vec<LispVal>,
+        slots: SlotVec,
     ) -> Shared<Environment> {
         debug_assert_eq!(routing.len(), slots.len());
+        parent.shared.mark_local_all(&routing);
         Shared::new(Environment {
             parent: Some(parent.clone()),
             bindings: SharedCell::new(BindingMap::default()),
@@ -585,6 +692,78 @@ impl Environment {
             slots: SharedCell::new(slots),
             shared: parent.shared.clone(),
         })
+    }
+
+    /// Reuse this slot frame for a tail call to the closure whose frames it
+    /// already has the shape of (issue #727): same parent (the closure's
+    /// environment), same routing table (the closure's parameters), no
+    /// extra bindings. The caller (the trampoline) guarantees the frame is
+    /// dead to it and nothing else references it (`Shared::strong_count ==
+    /// 1`, no weak references), so the overwrite is unobservable and the
+    /// call costs no allocation.
+    /// Returns `slots` back when the frame does not fit.
+    #[inline]
+    pub(crate) fn reuse_slot_frame(
+        &self,
+        parent: &Shared<Environment>,
+        routing: &Shared<Vec<u32>>,
+        slots: SlotVec,
+    ) -> Result<(), SlotVec> {
+        let fits = self
+            .parent
+            .as_ref()
+            .is_some_and(|p| Shared::ptr_eq(p, parent))
+            && self
+                .routing
+                .as_ref()
+                .is_some_and(|r| Shared::ptr_eq(r, routing))
+            && self.bindings.borrow().is_empty();
+        if !fits {
+            return Err(slots);
+        }
+        let old = std::mem::replace(&mut *self.slots.borrow_mut(), slots);
+        drop(old);
+        Ok(())
+    }
+
+    /// Create a child slot frame whose slots start EMPTY and fill in
+    /// routing order through [`Environment::push_slot`] — the compiled
+    /// `LET*` frame. Until slot `i` is pushed, `routing[i]` is unbound on
+    /// this frame (reads, SETQ and `set_id` treat it like an unrouted id),
+    /// which is exactly the tree-walker's sequential single-frame
+    /// semantics.
+    pub(crate) fn new_child_with_pending_slots(
+        parent: &Shared<Environment>,
+        routing: Shared<Vec<u32>>,
+    ) -> Shared<Environment> {
+        let n = routing.len();
+        parent.shared.mark_local_all(&routing);
+        Shared::new(Environment {
+            parent: Some(parent.clone()),
+            bindings: SharedCell::new(BindingMap::default()),
+            routing: Some(routing),
+            slots: SharedCell::new(SlotVec::with_capacity(n)),
+            shared: parent.shared.clone(),
+        })
+    }
+
+    /// Fill the next pending slot of a [`Environment::new_child_with_pending_slots`]
+    /// frame. Any map entry an init wrote for that id while it was still
+    /// pending (a `def` or `set_id` during initialisation) is retired, so
+    /// the slot is the id's only binding on this frame — the tree-walker
+    /// overwrites that same entry.
+    pub(crate) fn push_slot(&self, val: LispVal) {
+        let mut slots = self.slots.borrow_mut();
+        let pos = slots.len();
+        if let Some(rt) = &self.routing
+            && let Some(id) = rt.get(pos)
+        {
+            let mut map = self.bindings.borrow_mut();
+            if !map.is_empty() {
+                map.remove(id);
+            }
+        }
+        slots.push(val);
     }
 
     /// Create a new child environment for function application.
@@ -784,6 +963,10 @@ impl Environment {
         // Type predicates
         env.set("FIXP".to_string(), LispVal::Builtin(BuiltinFunc::Fixp));
         env.set("FLOATP".to_string(), LispVal::Builtin(BuiltinFunc::Floatp));
+        env.set(
+            "FLOAT32P".to_string(),
+            LispVal::Builtin(BuiltinFunc::Float32p),
+        );
         env.set("CHARP".to_string(), LispVal::Builtin(BuiltinFunc::Charp));
         env.set(
             "SYMBOLP".to_string(),
@@ -971,6 +1154,23 @@ impl Environment {
         env.set(
             "WHY-NOT-TYPED".to_string(),
             LispVal::Builtin(BuiltinFunc::WhyNotTyped),
+        );
+        // Sealed kernels + sealed bulk ops (issue #437).
+        env.set(
+            "SEALED-P".to_string(),
+            LispVal::Builtin(BuiltinFunc::SealedP),
+        );
+        env.set(
+            "WHY-NOT-SEALED".to_string(),
+            LispVal::Builtin(BuiltinFunc::WhyNotSealed),
+        );
+        env.set(
+            "PAR-MAP!".to_string(),
+            LispVal::Builtin(BuiltinFunc::ParMap),
+        );
+        env.set(
+            "PAR-FILL!".to_string(),
+            LispVal::Builtin(BuiltinFunc::ParFill),
         );
         // Kernel fuel (issue #284 Phase 2). WITH-FUEL fences shadow the
         // setter inside guarded code; hosts and top-level scripts may use it
@@ -1278,6 +1478,10 @@ impl Environment {
         // rounding, i64 integer math)
         env.set("SQRT".to_string(), LispVal::Builtin(BuiltinFunc::Sqrt));
         env.set("FLOAT".to_string(), LispVal::Builtin(BuiltinFunc::Float));
+        env.set(
+            "FLOAT32".to_string(),
+            LispVal::Builtin(BuiltinFunc::Float32),
+        );
         env.set("SIN".to_string(), LispVal::Builtin(BuiltinFunc::Sin));
         env.set("COS".to_string(), LispVal::Builtin(BuiltinFunc::Cos));
         env.set("TAN".to_string(), LispVal::Builtin(BuiltinFunc::Tan));
@@ -1859,13 +2063,13 @@ impl Environment {
         );
         env.set(
             "+HOST-TRAITS+".to_string(),
-            LispVal::Cons {
-                car: Shared::new(LispVal::Cons {
-                    car: Shared::new(LispVal::Symbol(numeric_precision_axis_sym)),
-                    cdr: Shared::new(LispVal::Symbol(numeric_precision_model_sym)),
-                }),
-                cdr: Shared::new(LispVal::Nil),
-            },
+            LispVal::cons(
+                LispVal::cons(
+                    LispVal::Symbol(numeric_precision_axis_sym),
+                    LispVal::Symbol(numeric_precision_model_sym),
+                ),
+                LispVal::Nil,
+            ),
         );
 
         env
@@ -1930,7 +2134,7 @@ impl Environment {
         // 50,000 levels is ~320 MB — inside the 512 MiB stack, and ~1.7x
         // under the empirically observed crash boundary of ~84,000-90,000
         // levels on that thread (issue #270).
-        env.set_reader_depth_limit(50_000);
+        env.set_reader_depth_limit(crate::reader::STDLIB_READER_DEPTH);
         crate::load_stdlib(&env).expect("embedded stdlib should always load cleanly");
         env
     }
@@ -1972,9 +2176,53 @@ impl Environment {
     /// [`Environment::with_stdlib_fresh`].
     pub fn with_prelude_fresh() -> Shared<Environment> {
         let env = Self::new_with_builtins();
-        env.set_reader_depth_limit(50_000);
+        env.set_reader_depth_limit(crate::reader::STDLIB_READER_DEPTH);
         crate::load_prelude(&env).expect("embedded prelude should always load cleanly");
         env
+    }
+
+    /// The core world, the CLI's default: the Prelude plus the language
+    /// layers every program may assume (records, modules, variants, types,
+    /// protocols and the portable checker; see [`crate::CORE_FILES`]). Every
+    /// other stdlib file is a library loaded by `(require 'name)`. Served as
+    /// a fork of a per-thread prototype like [`Environment::with_stdlib`].
+    pub fn with_core() -> Shared<Environment> {
+        CORE_PROTOTYPE.with(|slot| {
+            let mut proto = slot.borrow_mut();
+            if proto.is_none() {
+                *proto = Some(Self::with_core_fresh());
+            }
+            let p = proto.as_ref().expect("prototype was just installed");
+            Environment::fork_world(p).unwrap_or_else(|_| Self::with_core_fresh())
+        })
+    }
+
+    /// [`Environment::with_core`] without the per-thread prototype.
+    pub fn with_core_fresh() -> Shared<Environment> {
+        let env = Self::new_with_builtins();
+        env.set_reader_depth_limit(crate::reader::STDLIB_READER_DEPTH);
+        crate::load_core(&env).expect("embedded core should always load cleanly");
+        env
+    }
+
+    /// The `--naked` world: builtins and special forms only, no Lisp library
+    /// (no `defun`, no `require`). Same as [`Environment::new_with_builtins`]
+    /// with the stdlib reader depth limit.
+    pub fn naked() -> Shared<Environment> {
+        let env = Self::new_with_builtins();
+        env.set_reader_depth_limit(crate::reader::STDLIB_READER_DEPTH);
+        env
+    }
+
+    /// The core world plus the named libraries and their dependencies, like
+    /// the CLI's `--library a --library b`. Libraries are loaded only
+    /// here or by `(require 'name)`; nothing loads on its own.
+    pub fn with_libraries(names: &[&str]) -> Result<Shared<Environment>, crate::LispError> {
+        let env = Self::with_core();
+        for name in names {
+            crate::require_module(name, &env)?;
+        }
+        Ok(env)
     }
 
     /// Create a sandboxed environment with all builtins registered but all
@@ -2006,6 +2254,69 @@ impl Environment {
         self.shared.symbols.borrow_mut().intern(name)
     }
 
+    /// The symbol `T` as a value, from the symbol table's cached `T` (no
+    /// name lookup).
+    #[inline]
+    pub(crate) fn t_value(&self) -> LispVal {
+        let symbols = self.shared.symbols.borrow();
+        match &symbols.t_sym {
+            Some(t) => LispVal::Symbol(t.clone()),
+            None => {
+                drop(symbols);
+                LispVal::Symbol(self.intern_symbol("T"))
+            }
+        }
+    }
+
+    /// Record the native twins of the stdlib list leaves (issue #724): for
+    /// each name in `evaluator::intrinsics::STDLIB_INTRINSICS` whose global
+    /// value is a closure of the expected arity, remember that closure.
+    /// Called once the embedded stdlib (or prelude) has loaded.
+    pub fn register_stdlib_intrinsics(&self) {
+        let table = crate::evaluator::build_intrinsic_registry(&self.shared.symbols.borrow());
+        *self.shared.intrinsics.borrow_mut() = table;
+    }
+
+    /// Names whose native twin (issue #724) is registered and currently
+    /// holds, sorted. Introspection for tests and tooling.
+    #[doc(hidden)]
+    pub fn active_intrinsics(&self) -> Vec<String> {
+        let t = self.shared.intrinsics.borrow();
+        let mut names: Vec<String> = t
+            .iter()
+            .enumerate()
+            .filter_map(|(id, e)| {
+                let e = e.as_ref()?;
+                let sym = self.symbol_by_id(id as u32)?;
+                let s = sym.borrow();
+                let live =
+                    matches!(&s.value, Some(LispVal::Lambda(l)) if Shared::ptr_eq(l, &e.lambda));
+                (live && e.holds()).then(|| s.name.clone())
+            })
+            .collect();
+        names.sort();
+        names
+    }
+
+    /// The native twin for a call to symbol `sym_id` with `nargs` arguments
+    /// whose callee is `lambda`, if `lambda` is still the registered stdlib
+    /// closure and everything its Lisp definition reaches is unchanged.
+    #[inline]
+    pub(crate) fn intrinsic_for(
+        &self,
+        sym_id: u32,
+        lambda: &Shared<crate::Lambda>,
+        nargs: usize,
+    ) -> Option<crate::evaluator::Intrinsic> {
+        let t = self.shared.intrinsics.borrow();
+        match t.get(sym_id as usize) {
+            Some(Some(e)) if Shared::ptr_eq(&e.lambda, lambda) && e.arity == nargs && e.holds() => {
+                Some(e.op)
+            }
+            _ => None,
+        }
+    }
+
     /// Look up the symbol with the given id in the global symbol table.
     /// Returns `None` if the id is not registered (should not happen for
     /// ids produced by `intern`/`gensym`).
@@ -2027,11 +2338,7 @@ impl Environment {
     /// [`Environment::has_any_dynamic`] flag alone (which is permanently
     /// true once the stdlib defines its first dynamic variable).
     pub fn symbol_id_is_dynamic(&self, id: u32) -> bool {
-        self.shared
-            .symbols
-            .borrow()
-            .symbol_by_id(id)
-            .is_some_and(|s| s.borrow().is_dynamic)
+        self.shared.symbols.borrow().id_is_dynamic(id)
     }
 
     /// Generate a fresh uninterned symbol.  Equivalent to `(gensym)` in Lisp.
@@ -2092,10 +2399,23 @@ impl Environment {
         self.parent.is_none()
     }
 
+    /// `true` if this is the root (global) frame, whose bindings are the
+    /// symbols' value cells.
+    pub(crate) fn is_root_frame(&self) -> bool {
+        self.is_root()
+    }
+
+    /// The current global value-cell binding of `name`, if any (no frame walk).
+    pub(crate) fn global_value(&self, name: &str) -> Option<LispVal> {
+        let sym = self.shared.symbols.borrow().get_symbol(name)?;
+        sym.borrow().value.clone()
+    }
+
     /// Write a global binding into the symbol value cell, by name.
     pub(crate) fn global_set(&self, name: &str, val: LispVal) {
         let sym = self.shared.symbols.borrow_mut().intern(name);
         sym.borrow_mut().value = Some(val);
+        note_global_write();
     }
 
     /// Bind `id` (a symbol's numeric id) to `val` in this local environment frame.
@@ -2108,10 +2428,15 @@ impl Environment {
         debug_assert!(!self.is_root(), "set_id called on root frame");
         if let Some(rt) = &self.routing
             && let Some(pos) = rt.iter().position(|r| *r == id)
+            && let Some(slot) = self.slots.borrow_mut().get_mut(pos)
         {
-            self.slots.borrow_mut()[pos] = val;
+            // A routed id whose slot is not yet filled (a compiled LET*
+            // frame mid-initialisation) binds through the map; `push_slot`
+            // retires that entry when the slot fills.
+            *slot = val;
             return;
         }
+        self.shared.mark_local(id);
         self.bindings.borrow_mut().insert(id, val);
     }
 
@@ -2121,15 +2446,24 @@ impl Environment {
     fn frame_update_existing(&self, id: u32, val: &LispVal) -> bool {
         if let Some(rt) = &self.routing
             && let Some(pos) = rt.iter().position(|r| *r == id)
+            && let Some(slot) = self.slots.borrow_mut().get_mut(pos)
         {
-            self.slots.borrow_mut()[pos] = val.clone();
+            *slot = val.clone();
             return true;
         }
-        if self.bindings.borrow().contains_key(&id) {
-            self.bindings.borrow_mut().insert(id, val.clone());
+        if let Some(slot) = self.bindings.borrow_mut().get_mut(&id) {
+            *slot = val.clone();
             return true;
         }
         false
+    }
+
+    /// Overwrite slot `pos` of this slot frame (the compiled `FOR` counter).
+    #[inline]
+    pub(crate) fn set_slot(&self, pos: usize, val: LispVal) {
+        if let Some(slot) = self.slots.borrow_mut().get_mut(pos) {
+            *slot = val;
+        }
     }
 
     /// Direct lexical-address read for `Code::LocalGet` (issue #200 M3):
@@ -2152,10 +2486,15 @@ impl Environment {
     pub(crate) fn frame_get(&self, id: u32) -> Option<LispVal> {
         if let Some(rt) = &self.routing
             && let Some(pos) = rt.iter().position(|r| *r == id)
+            && let Some(v) = self.slots.borrow().get(pos)
         {
-            return Some(self.slots.borrow()[pos].clone());
+            return Some(v.clone());
         }
-        self.bindings.borrow().get(&id).cloned()
+        let b = self.bindings.borrow();
+        if b.is_empty() {
+            return None;
+        }
+        b.get(&id).cloned()
     }
 
     /// Hot-path variable resolution from the interned symbol the AST holds.
@@ -2180,34 +2519,47 @@ impl Environment {
         // environment's SymbolTable, but the AST body symbols retain the
         // *original* table's ids.  Detect the mismatch once here and remap to
         // the canonical id so local-frame lookups use the right key.
-        let id = {
+        //
+        // A chain's frames normally share one `SharedState`; when the root's
+        // is this frame's, its table is this table, so a symbol canonical
+        // here is canonical there and the root check need not be repeated.
+        let canonical = self.shared.symbols.borrow().is_canonical(s.id, sym);
+        let id = if canonical {
+            s.id
+        } else {
             let table = self.shared.symbols.borrow();
-            match table.symbol_by_id(s.id) {
-                Some(canon) if Shared::ptr_eq(&canon, sym) => s.id,
-                _ => match table.get_symbol(&s.name) {
-                    Some(canon) => canon.borrow().id,
-                    None => s.id,
-                },
+            match table.get_symbol(&s.name) {
+                Some(canon) => canon.borrow().id,
+                None => s.id,
             }
         };
+        // Fast path: no frame of this world has ever bound this id, so the
+        // walk below would reach the root without a hit. Every frame of a
+        // chain shares the chain's `SharedState` (each child constructor
+        // clones its parent's; `fork_world` copies a chain under one memoized
+        // state), so the bit speaks for the whole chain.
+        if canonical && !self.shared.maybe_local(id) {
+            return s.value.clone();
+        }
         let mut frame = self;
         loop {
             if frame.is_root() {
+                if canonical && Shared::ptr_eq(&frame.shared, &self.shared) {
+                    return s.value.clone();
+                }
                 let table = frame.shared.symbols.borrow();
                 // Fast path: in the common single-namespace case the AST symbol
                 // IS this table's canonical symbol (its id indexes back to the
                 // same `Rc`), so read the cell directly — O(1), no name hash.
-                match table.symbol_by_id(id) {
-                    Some(canon) if Shared::ptr_eq(&canon, sym) => return s.value.clone(),
-                    // First-class environments: `sym` was interned in a different
-                    // namespace/table, so resolve the name against THIS table's
-                    // canonical symbol and read *its* cell (not the caller's).
-                    _ => {
-                        return table
-                            .get_symbol(&s.name)
-                            .and_then(|c| c.borrow().value.clone());
-                    }
+                if table.is_canonical(id, sym) {
+                    return s.value.clone();
                 }
+                // First-class environments: `sym` was interned in a different
+                // namespace/table, so resolve the name against THIS table's
+                // canonical symbol and read *its* cell (not the caller's).
+                return table
+                    .get_symbol(&s.name)
+                    .and_then(|c| c.borrow().value.clone());
             }
             if let Some(val) = frame.frame_get(id) {
                 return Some(val);
@@ -2240,8 +2592,12 @@ impl Environment {
         if self.is_root() {
             self.global_set(&name, val);
         } else {
+            // Through `set_id`, so a name this frame routes to a slot (a
+            // compiled LET / FOR / parameter frame) is written in its slot,
+            // where the compiled `LocalGet` reads it; a direct map insert
+            // would leave a second binding the slot read never sees.
             let id = self.shared.symbols.borrow_mut().intern(&name).borrow().id;
-            self.bindings.borrow_mut().insert(id, val);
+            self.set_id(id, val);
         }
     }
 
@@ -2253,7 +2609,152 @@ impl Environment {
     where
         F: Fn(&[LispVal], &Shared<Environment>) -> Result<LispVal, LispError> + 'static,
     {
-        self.set(name.to_uppercase(), LispVal::Native(Shared::new(f)));
+        self.set(
+            name.to_uppercase(),
+            LispVal::Native(Shared::new(Box::new(f))),
+        );
+    }
+
+    /// Register a **typed host intrinsic** (issue #430): a host `extern "C"`
+    /// function with a native scalar signature (`i64`/`f64`/`bool` parameters
+    /// and result) that typed (`defun*`/`defun-typed`) code can call without
+    /// leaving native code. Without this, any host call in a typed body makes
+    /// the whole function fall back to the interpreter.
+    ///
+    /// ```
+    /// use lamedh::environment::Environment;
+    /// extern "C" fn actor_x(id: i64) -> f64 { id as f64 * 0.5 }
+    /// let env = Environment::with_stdlib();
+    /// env.register_typed_host_fn("ACTOR-X", actor_x as extern "C" fn(i64) -> f64);
+    /// ```
+    ///
+    /// The signature is read from the function-pointer type, so it cannot
+    /// disagree with the function. The name also becomes an ordinary Lisp
+    /// function (arguments/results converted at the boundary), so untyped
+    /// code can call it too. Typed callers call it directly in native code;
+    /// the closure and Core-interpreter tiers call the same function through
+    /// a shim, so all three agree.
+    ///
+    /// Host functions are opaque effects: the typed layer never reorders,
+    /// duplicates, or drops a call. Registration is host-side and needs no
+    /// capability. A function registered this way is **not** Send-marked
+    /// (see [`Environment::register_typed_host_fn_send`]). Re-registering a
+    /// name affects only typed functions elaborated afterwards.
+    pub fn register_typed_host_fn<F>(&self, name: &str, f: F)
+    where
+        F: crate::jit::HostFnPtr + Send + Sync,
+    {
+        self.register_typed_host_fn_inner(name, f, false);
+    }
+
+    /// Like [`Environment::register_typed_host_fn`], additionally marking the
+    /// function **Send**: the host guarantees it may be called concurrently
+    /// from many threads (it touches no unsynchronized host state). Parallel
+    /// kernel runners (#437) only seal kernels whose host calls are all
+    /// Send-marked.
+    ///
+    /// # Safety
+    /// The function must be sound to call from several threads at once.
+    pub unsafe fn register_typed_host_fn_send<F>(&self, name: &str, f: F)
+    where
+        F: crate::jit::HostFnPtr + Send + Sync,
+    {
+        self.register_typed_host_fn_inner(name, f, true);
+    }
+
+    fn register_typed_host_fn_inner<F>(&self, name: &str, f: F, send: bool)
+    where
+        F: crate::jit::HostFnPtr + Send + Sync,
+    {
+        let host = crate::jit::HostFn::new(name, f, send);
+        let upper = host.name().to_string();
+        let arity = host.params().len();
+        let tys = host.params().to_vec();
+        self.shared.jit.borrow_mut().register_host_fn(host);
+        // The untyped-Lisp face of the same function.
+        let display = upper.clone();
+        self.register_fn(&upper, move |args, _env| {
+            if args.len() != arity {
+                return Err(LispError::Generic(format!(
+                    "{display}: expected {arity} argument(s), got {}",
+                    args.len()
+                )));
+            }
+            f.call_lisp(args).map_err(|i| {
+                let of = if arity > 1 {
+                    format!(" (of {arity})")
+                } else {
+                    String::new()
+                };
+                LispError::Generic(format!(
+                    "{display}: argument {}{of} expects {}, got {}",
+                    i + 1,
+                    crate::jit::ty_name(&tys[i]),
+                    crate::printer::print(&args[i])
+                ))
+            })
+        });
+    }
+
+    /// The host vocabulary of this environment as a `declare-host` manifest
+    /// (#426): one `(declare-host NAME [ARITY])` line per native function
+    /// bound here that a pristine [`Environment::with_stdlib`] world does not
+    /// bind, sorted by name. Typed host intrinsics
+    /// ([`Environment::register_typed_host_fn`]) carry their exact arity;
+    /// plain natives ([`Environment::register_fn`]) carry none, so the
+    /// checker treats them as bound with unchecked arity.
+    ///
+    /// Write the result next to the host's Lisp (e.g. `host.lisp`) and pass
+    /// it to `lamedh --check` with the scripts: `lamedh --check host.lisp
+    /// ai.lisp`. The form is inert at run time.
+    pub fn host_manifest(&self) -> String {
+        let baseline: std::collections::HashSet<String> = Environment::with_stdlib()
+            .bound_symbol_names()
+            .into_iter()
+            .collect();
+        let mut names: Vec<String> = self
+            .bound_symbol_names()
+            .into_iter()
+            .filter(|n| !baseline.contains(n))
+            .filter(|n| matches!(self.get(n), Some(LispVal::Native(_))))
+            .collect();
+        names.sort();
+        let mut out = String::new();
+        for name in names {
+            let typed = self.shared.jit.borrow().host_fn(&name);
+            match typed {
+                Some(h) => out.push_str(&format!(
+                    "(declare-host {} {})\n",
+                    name.to_lowercase(),
+                    h.params().len()
+                )),
+                None => out.push_str(&format!("(declare-host {})\n", name.to_lowercase())),
+            }
+        }
+        out
+    }
+
+    /// The typed host intrinsics reachable from typed function `name` through
+    /// its static call graph (#430). Empty means the function is free of host
+    /// effects; for #437, a kernel is sealable only if all are Send-marked
+    /// (see [`Environment::typed_fn_is_send_safe`]).
+    pub fn jit_host_calls(
+        &self,
+        name: &str,
+    ) -> Result<Vec<std::rc::Rc<crate::jit::HostFn>>, String> {
+        self.shared.jit.borrow().host_calls(name)
+    }
+
+    /// `Ok(true)` when every host intrinsic reachable from typed function
+    /// `name` is Send-marked (vacuously true with none). `Err` if `name` is
+    /// not a typed function.
+    pub fn typed_fn_is_send_safe(&self, name: &str) -> Result<bool, String> {
+        Ok(self.jit_host_calls(name)?.iter().all(|h| h.is_send()))
+    }
+
+    /// The typed host intrinsic registered under `name` (#430), if any.
+    pub fn typed_host_fn(&self, name: &str) -> Option<std::rc::Rc<crate::jit::HostFn>> {
+        self.shared.jit.borrow().host_fn(name)
     }
 
     /// Type-check and compile a `(defun-typed ...)` form into the shared typed
@@ -2405,38 +2906,48 @@ impl Environment {
         self.shared.jit.borrow().struct_field_names(name)
     }
 
+    /// The shared name string of record brand `brand` (see
+    /// `SharedState::brand_names`).
+    pub(crate) fn brand_name(&self, brand: &Shared<SharedCell<Symbol>>) -> Shared<str> {
+        let b = brand.borrow();
+        // The name check covers a symbol interned in another namespace whose
+        // id collides with this world's entry.
+        if let Some(n) = self.shared.brand_names.borrow().get(&b.id)
+            && **n == *b.name
+        {
+            return n.clone();
+        }
+        let n: Shared<str> = Shared::from(b.name.as_str());
+        self.shared.brand_names.borrow_mut().insert(b.id, n.clone());
+        n
+    }
+
+    /// Field count of record/struct type `name` (see
+    /// [`crate::jit::Jit::struct_field_count`]).
+    pub(crate) fn jit_struct_field_count(&self, name: &str) -> Option<usize> {
+        self.shared.jit.borrow().struct_field_count(name)
+    }
+
+    /// Index of `field` in record/struct type `name` (see
+    /// [`crate::jit::Jit::struct_field_index`]).
+    pub(crate) fn jit_struct_field_index(&self, name: &str, field: &str) -> Option<Option<usize>> {
+        self.shared.jit.borrow().struct_field_index(name, field)
+    }
+
     /// The rendered declared scheme for `name`, if any.
     pub fn jit_declared_scheme(&self, name: &str) -> Option<String> {
         self.shared.jit.borrow().declared_scheme_name(name)
     }
 
-    /// (params, body forms) of `name` when it is bound to a plain fixed-arity
-    /// lambda — the checker's lambda source for on-demand call-site checking
-    /// (#308). Variadic lambdas and non-lambdas yield `None`.
-    fn checker_lambda_source(&self, name: &str) -> Option<(Vec<String>, Vec<LispVal>)> {
-        let LispVal::Lambda(lam) = self.get(name)? else {
-            return None;
-        };
-        if lam.rest_param.is_some() {
-            return None;
+    /// The lambda `name` is bound to, if any — the checker's lambda source
+    /// for on-demand call-site checking (#308). The checker takes its
+    /// (params, body) with `jit::elaboration::lambda_parts`, and uses the
+    /// lambda's identity to validate cached derivations (#702).
+    fn checker_lambda_source(&self, name: &str) -> Option<Shared<crate::Lambda>> {
+        match self.get(name)? {
+            LispVal::Lambda(ref lam) => Some(lam.clone()),
+            _ => None,
         }
-        let body_forms: Vec<LispVal> = match lam.body.as_ref() {
-            LispVal::Cons { car, cdr } if matches!(car.as_ref(), LispVal::Symbol(s) if s.borrow().name == "PROGN") =>
-            {
-                let mut out = Vec::new();
-                let mut cur = cdr.as_ref();
-                while let LispVal::Cons { car, cdr } = cur {
-                    out.push(car.as_ref().clone());
-                    cur = cdr.as_ref();
-                }
-                out
-            }
-            other => vec![other.clone()],
-        };
-        if body_forms.is_empty() {
-            return None;
-        }
-        Some((lam.params.clone(), body_forms))
     }
 
     /// One-pass analyze: check, then compile if compileable (#162 stage 4).
@@ -2464,6 +2975,87 @@ impl Environment {
         name: &str,
     ) -> Option<(Vec<(String, crate::jit::Ty)>, crate::jit::Ty)> {
         self.shared.jit.borrow().named_signature(name)
+    }
+
+    /// Auto-typed functions retired since the last call because a callee
+    /// changed (see [`crate::jit::Jit::take_retired_auto`]).
+    pub fn jit_take_retired_auto(&self) -> Vec<String> {
+        self.shared.jit.borrow_mut().take_retired_auto()
+    }
+
+    /// `name` is now bound to an auto-typed membrane that declines to its
+    /// dynamic closure (see [`crate::jit::Jit::mark_fallback`]).
+    pub fn jit_mark_fallback(&self, name: &str) {
+        self.shared.jit.borrow_mut().mark_fallback(name);
+    }
+
+    /// Take `name`'s typed edition out of service after it was redefined as a
+    /// function that does not type (see [`crate::jit::Jit::retire`]). Returns
+    /// whether there was one.
+    pub fn jit_retire(&self, name: &str) -> bool {
+        self.shared.jit.borrow_mut().retire(name)
+    }
+
+    /// Registry id of `name`'s typed edition, if it has one.
+    pub fn jit_id(&self, name: &str) -> Option<usize> {
+        self.shared.jit.borrow().id(name)
+    }
+
+    /// `(param types, return type)` of the typed function with registry id
+    /// `id`, named or [detached](crate::jit::Jit::detach).
+    pub fn jit_signature_by_id(&self, id: usize) -> Option<(Vec<crate::jit::Ty>, crate::jit::Ty)> {
+        self.shared.jit.borrow().signature_by_id(id)
+    }
+
+    /// [`Environment::jit_call_entry_aliased`] by registry id.
+    pub fn jit_call_entry_aliased_by_id(
+        &self,
+        id: usize,
+        args: &[crate::jit::Value],
+        alias: &[Option<usize>],
+    ) -> crate::jit::JitEntry {
+        self.shared
+            .jit
+            .borrow()
+            .call_entry_aliased_by_id(id, args, alias)
+    }
+
+    /// A global value cell that held `old` was just rebound to `new` by a
+    /// user-level rebinding form (`def`, `setq`, `set`): if `name` has a live
+    /// typed edition, take it out of service (#673). Without this, typed
+    /// callers (and `FnHandle`/`NativeFnHandle` resolved through the registry)
+    /// keep running the old typed body by id while the symbol holds the new
+    /// value. Gated on `old` being a function value, so rebinding an ordinary
+    /// global variable never touches the registry; rebinding a function cell
+    /// to the very same function object is not a redefinition.
+    pub(crate) fn retire_rebound(&self, name: &str, old: Option<&LispVal>, new: &LispVal) {
+        let Some(old) = old else { return };
+        let same = match (old, new) {
+            (LispVal::Native(a), LispVal::Native(b)) => Shared::ptr_eq(a, b),
+            (LispVal::Lambda(a), LispVal::Lambda(b)) => Shared::ptr_eq(a, b),
+            (
+                LispVal::Lambda(_)
+                | LispVal::Native(_)
+                | LispVal::Builtin(_)
+                | LispVal::Fexpr(_)
+                | LispVal::Macro(_)
+                | LispVal::Vau(_),
+                _,
+            ) => false,
+            // Not a function cell: no typed edition can answer for it.
+            _ => return,
+        };
+        if same {
+            return;
+        }
+        // A marked rebinding (an island guard, a `trace` wrapper) keeps the
+        // edition: see [`KEEP_TYPED_EDITION_KEY`].
+        if let Some(sym) = self.shared.symbols.borrow().get_symbol(name)
+            && take_keep_typed_edition(&sym)
+        {
+            return;
+        }
+        self.shared.jit.borrow_mut().detach(name);
     }
 
     /// Compile a function with **partial type hints** (the `defun*` back-end).
@@ -2551,6 +3143,23 @@ impl Environment {
         jit.call_by_id(handle.id.get(), args)
     }
 
+    /// Value-free [`Environment::jit_call_handle`] (issue #427): raw word
+    /// arguments and result (encoding as `NativeFnHandle::call_words`), for
+    /// all-scalar signatures. Skips the boxed `Value` round trip; follows
+    /// redefinition like [`Environment::jit_call_handle`].
+    pub fn jit_call_handle_words(&self, handle: &JitFnHandle, args: &[u64]) -> Result<u64, String> {
+        let jit = self.shared.jit.borrow();
+        let generation = jit.defs_generation();
+        if handle.seen_generation.get() != generation {
+            let id = jit
+                .id(&handle.name)
+                .ok_or_else(|| format!("unknown function `{}`", handle.name))?;
+            handle.id.set(id);
+            handle.seen_generation.set(generation);
+        }
+        jit.call_by_id_words(handle.id.get(), args)
+    }
+
     /// Extract a raw native entry point for a NATIVE leaf `defun*` kernel
     /// (issue #424) — see [`crate::native_entry`] and
     /// [`crate::jit::Jit::native_entry`]. The returned handle is an `Arc`
@@ -2562,6 +3171,28 @@ impl Environment {
         name: &str,
     ) -> Result<crate::jit::entry::NativeFnHandle, String> {
         self.shared.jit.borrow().native_entry(name)
+    }
+
+    /// Why the typed function `name` is not a sealed kernel (issue #437);
+    /// empty exactly when it is. See [`crate::jit::Jit::seal`].
+    #[cfg(feature = "jit")]
+    pub fn jit_sealed_blockers(&self, name: &str) -> Vec<String> {
+        self.shared.jit.borrow().sealed_blockers(name)
+    }
+
+    /// Seal `name` (issue #437) and run `f` with the pinned kernel while the
+    /// typed registry stays borrowed — so no (re)definition can happen for
+    /// the duration of the region (the bulk op's epoch guard). `Err` lists
+    /// why `name` is not sealed.
+    #[cfg(feature = "jit")]
+    pub fn jit_with_sealed<R>(
+        &self,
+        name: &str,
+        f: impl FnOnce(&crate::jit::SealedKernel) -> R,
+    ) -> Result<R, Vec<String>> {
+        let jit = self.shared.jit.borrow();
+        let k = jit.seal(name)?;
+        Ok(f(&k))
     }
 
     /// The current generation counter of the typed function `name` (bumped on
@@ -2648,33 +3279,45 @@ impl Environment {
     /// [`Environment::binder_id`], so SETQ on a gensym writes the gensym's
     /// own cell/frame entry instead of minting an interned twin (#285).
     pub fn update_sym(env: &Shared<Environment>, sym: &Shared<SharedCell<Symbol>>, val: LispVal) {
-        let (is_dynamic, name) = {
+        let (is_dynamic, own_id) = {
             let s = sym.borrow();
-            (s.is_dynamic, s.name.clone())
+            (s.is_dynamic, s.id)
         };
+        // `sym` is this namespace's canonical symbol for its id. Checked once,
+        // before any name is cloned or hashed: on the common path SETQ never
+        // touches the name.
+        let canonical_here = env.shared.symbols.borrow().is_canonical(own_id, sym);
         if env.shared.has_dynamic.get() && is_dynamic {
             // Shallow binding: the (interned) symbol cell IS the binding.
-            env.global_set(&name, val);
+            // `is_dynamic` is only ever set on a name-interned symbol
+            // (`mark_dynamic`), so a canonical-here dynamic symbol is the one
+            // `global_set` would intern by name: write its cell directly.
+            if canonical_here {
+                sym.borrow_mut().value = Some(val);
+                note_global_write();
+            } else {
+                let name = sym.borrow().name.clone();
+                env.global_set(&name, val);
+            }
             return;
         }
         // Canonical symbol + id, then the same walk as `update_lexical`.
-        let canon = {
-            let canonical_here = {
-                let table = env.shared.symbols.borrow();
-                matches!(table.symbol_by_id(sym.borrow().id), Some(c) if Shared::ptr_eq(&c, sym))
-            };
-            if canonical_here {
-                sym.clone()
-            } else {
-                env.intern_symbol(&name)
-            }
+        let canon = if canonical_here {
+            sym.clone()
+        } else {
+            let name = sym.borrow().name.clone();
+            env.intern_symbol(&name)
         };
         let id = canon.borrow().id;
-        let mut maybe_env = Some(env.clone());
-        while let Some(current_env) = maybe_env {
+        // Walk by reference: the chain is kept alive by `env` for the whole
+        // loop, so no per-frame reference-count round trip is needed.
+        let mut current_env: &Environment = env;
+        loop {
             if current_env.is_root() {
                 if canon.borrow().value.is_some() {
-                    canon.borrow_mut().value = Some(val);
+                    let old = canon.borrow_mut().value.replace(val);
+                    note_global_write();
+                    Self::retire_rebound_sym(env, &canon, old);
                     return;
                 }
                 break;
@@ -2682,13 +3325,44 @@ impl Environment {
             if current_env.frame_update_existing(id, &val) {
                 return;
             }
-            maybe_env = current_env.parent.clone();
+            match current_env.parent.as_deref() {
+                Some(p) => current_env = p,
+                None => break,
+            }
         }
         // Not found — create it in the current environment (SETQ semantics).
         if env.is_root() {
             canon.borrow_mut().value = Some(val);
+            note_global_write();
         } else {
             env.set_id(id, val);
+        }
+    }
+
+    /// [`Self::retire_rebound`] after a SETQ wrote `canon`'s global cell,
+    /// replacing `old`. Cheap unless `old` was a function value (#673).
+    #[inline]
+    fn retire_rebound_sym(
+        env: &Shared<Environment>,
+        canon: &Shared<SharedCell<Symbol>>,
+        old: Option<LispVal>,
+    ) {
+        if let Some(old) = old
+            && matches!(
+                old,
+                LispVal::Lambda(_)
+                    | LispVal::Native(_)
+                    | LispVal::Builtin(_)
+                    | LispVal::Fexpr(_)
+                    | LispVal::Macro(_)
+                    | LispVal::Vau(_)
+            )
+        {
+            let (name, new) = {
+                let c = canon.borrow();
+                (c.name.clone(), c.value.clone().unwrap_or(LispVal::Nil))
+            };
+            env.retire_rebound(&name, Some(&old), &new);
         }
     }
 
@@ -2722,6 +3396,7 @@ impl Environment {
                 // Root storage is the symbol value cell.
                 if sym.borrow().value.is_some() {
                     sym.borrow_mut().value = Some(val);
+                    note_global_write();
                     return;
                 }
                 break;
@@ -2734,6 +3409,7 @@ impl Environment {
         // Variable not found — create it in the current environment.
         if env.is_root() {
             sym.borrow_mut().value = Some(val);
+            note_global_write();
         } else {
             env.set_id(id, val);
         }
@@ -2761,8 +3437,10 @@ impl Environment {
         if let Some(rt) = &self.routing {
             let slots = self.slots.borrow();
             for (pos, id) in rt.iter().enumerate() {
-                if let Some(sym) = table.symbol_by_id(*id) {
-                    all.insert(sym.borrow().name.clone(), slots[pos].clone());
+                if let Some(sym) = table.symbol_by_id(*id)
+                    && let Some(v) = slots.get(pos)
+                {
+                    all.insert(sym.borrow().name.clone(), v.clone());
                 }
             }
         }
@@ -3191,9 +3869,9 @@ mod worldfork {
         states: PtrMap<Shared<SharedState>>,
         symbols: PtrMap<Shared<SharedCell<Symbol>>>,
         envs: PtrMap<Shared<Environment>>,
-        /// `Shared<LispVal>` cells (cons children). Also preserves structural
-        /// sharing so a DAG never blows up into a tree.
-        vals: PtrMap<Shared<LispVal>>,
+        /// Copied cons cells, keyed by the original `ConsCell` address. Preserves
+        /// structural sharing so a DAG never blows up into a tree.
+        vals: PtrMap<LispVal>,
         codes: PtrMap<Shared<Code>>,
         tables: PtrMap<Shared<SharedCell<HashMap<LispVal, LispVal>>>>,
         arrays: PtrMap<Shared<SharedCell<Vec<LispVal>>>>,
@@ -3231,6 +3909,7 @@ mod worldfork {
             })?;
             let new_state = Shared::new(SharedState {
                 symbols: SharedCell::new(SymbolTable::new()),
+                intrinsics: SharedCell::new(Vec::new()),
                 condition_flags: SharedCell::new(old.condition_flags.borrow().clone()),
                 dynamic_vars: SharedCell::new(old.dynamic_vars.borrow().clone()),
                 has_dynamic: Cell::new(old.has_dynamic.get()),
@@ -3238,6 +3917,11 @@ mod worldfork {
                 reader_features: SharedCell::new(old.reader_features.borrow().clone()),
                 jit: SharedCell::new(jit),
                 reader_depth_limit: Cell::new(old.reader_depth_limit.get()),
+                // The copy preserves every symbol id, so the bitset carries
+                // over as-is.
+                locally_bound: SharedCell::new(old.locally_bound.borrow().clone()),
+                // A cache; the copy refills it on demand.
+                brand_names: SharedCell::new(HashMap::default()),
                 module_sources: SharedCell::new(old.module_sources.borrow().clone()),
                 module_search_paths: SharedCell::new(old.module_search_paths.borrow().clone()),
                 net_policy: SharedCell::new(old.net_policy.borrow().clone()),
@@ -3268,7 +3952,10 @@ mod worldfork {
             for sym in &old_by_id {
                 new_by_id.push(self.copy_symbol(sym)?);
             }
-            let mut new_names = HashMap::with_capacity(old_names.len());
+            let mut new_names = crate::fxhash::FxHashMap::with_capacity_and_hasher(
+                old_names.len(),
+                Default::default(),
+            );
             for (name, ptr) in old_names {
                 let mapped = self
                     .symbols
@@ -3282,7 +3969,40 @@ mod worldfork {
                 gensym_counter,
                 next_id,
                 by_id: new_by_id,
+                t_sym: None,
             };
+            // Intrinsic registry (#724): an entry carries over only while it
+            // still holds in the prototype (callee closure and every binding
+            // it assumes unchanged); the copy is rebuilt against the new
+            // world's symbols, whose values are the copies of those bindings.
+            let old_valid: Vec<bool> = {
+                let old_intrinsics = old.intrinsics.borrow();
+                let old_syms = old.symbols.borrow();
+                old_intrinsics
+                    .iter()
+                    .enumerate()
+                    .map(|(id, entry)| {
+                        entry.as_ref().is_some_and(|e| {
+                            e.holds()
+                                && old_syms.symbol_by_id(id as u32).is_some_and(|s| {
+                                    matches!(&s.borrow().value,
+                                        Some(LispVal::Lambda(l)) if Shared::ptr_eq(l, &e.lambda))
+                                })
+                        })
+                    })
+                    .collect()
+            };
+            let mut new_intrinsics = if old_valid.iter().any(|v| *v) {
+                crate::evaluator::build_intrinsic_registry(&new_state.symbols.borrow())
+            } else {
+                Vec::new()
+            };
+            for (id, slot) in new_intrinsics.iter_mut().enumerate() {
+                if !old_valid.get(id).copied().unwrap_or(false) {
+                    *slot = None;
+                }
+            }
+            *new_state.intrinsics.borrow_mut() = new_intrinsics;
             Ok(new_state)
         }
 
@@ -3333,6 +4053,7 @@ mod worldfork {
             {
                 let mut s = new_sym.borrow_mut();
                 s.value = value;
+                note_global_write();
                 s.plist = plist;
             }
             Ok(new_sym)
@@ -3366,7 +4087,7 @@ mod worldfork {
                 bindings: SharedCell::new(BindingMap::default()),
                 // Slot-routing tables are immutable id lists — safe to share.
                 routing: old.routing.clone(),
-                slots: SharedCell::new(Vec::new()),
+                slots: SharedCell::new(SlotVec::new()),
                 shared,
             });
             self.envs.insert(key, new_env.clone());
@@ -3376,7 +4097,7 @@ mod worldfork {
                 .iter()
                 .map(|(k, v)| (*k, v.clone()))
                 .collect();
-            let old_slots: Vec<LispVal> = old.slots.borrow().clone();
+            let old_slots: SlotVec = old.slots.borrow().clone();
             {
                 let mut b = new_env.bindings.borrow_mut();
                 for (id, v) in old_bindings {
@@ -3393,62 +4114,57 @@ mod worldfork {
             }
             Ok(new_env)
         }
-
-        /// Copy a shared value cell (a cons child). Cons spines are walked
-        /// iteratively so list length never becomes native recursion depth.
-        fn copy_shared_val(&mut self, old: &Shared<LispVal>) -> Result<Shared<LispVal>, String> {
-            // World-free immutable scalars: share the cell itself. These
-            // contain no symbols, environments, or mutable state, and every
-            // equality on them (including the EQ builtin) is by value, so
-            // sharing is unobservable — and they are the majority of cons
-            // leaves, so this saves both allocations and memo traffic.
-            match &**old {
+        /// Copy a list element: world-free immutable scalars are shared as
+        /// they are (they contain no symbols, environments, or mutable state,
+        /// every equality on them — EQ included — is by value, so sharing is
+        /// unobservable, and they are most cons leaves); a cons goes through
+        /// the cell memo; anything else is copied.
+        fn copy_elem(&mut self, old: &LispVal) -> Result<LispVal, String> {
+            match old {
                 LispVal::Number(_)
                 | LispVal::Char(_)
                 | LispVal::Float(_)
+                | LispVal::Float32(_)
                 | LispVal::String(_)
                 | LispVal::Builtin(_)
-                | LispVal::Nil => return Ok(old.clone()),
-                _ => {}
+                | LispVal::Nil => Ok(old.clone()),
+                LispVal::Cons(cell) => self.copy_cons(cell),
+                _ => self.copy_val(old),
             }
-            let key = Shared::as_ptr(old) as usize;
-            if let Some(hit) = self.vals.get(&key) {
+        }
+
+        /// Copy a cons cell, memoized on the cell's identity so shared
+        /// structure stays shared. Walks the cdr spine iteratively, copying
+        /// cars (tree recursion is bounded by expression nesting depth, not
+        /// list length).
+        fn copy_cons(&mut self, cell: &Shared<crate::ConsCell>) -> Result<LispVal, String> {
+            if let Some(hit) = self.vals.get(&(Shared::as_ptr(cell) as usize)) {
                 return Ok(hit.clone());
             }
-            if let LispVal::Cons { .. } = &**old {
-                // Walk the cdr spine, copying cars (tree recursion is bounded
-                // by expression nesting depth, not list length).
-                let mut spine: Vec<(usize, Shared<LispVal>)> = Vec::new();
-                let mut cur: Shared<LispVal> = old.clone();
-                let tail: Shared<LispVal> = loop {
-                    let LispVal::Cons { car, cdr } = &*cur else {
-                        unreachable!("spine walk only enters Cons cells")
-                    };
-                    let copied_car = self.copy_shared_val(car)?;
-                    spine.push((Shared::as_ptr(&cur) as usize, copied_car));
-                    let next = cdr.clone();
-                    if let Some(hit) = self.vals.get(&(Shared::as_ptr(&next) as usize)) {
-                        break hit.clone();
+            let mut spine: Vec<(usize, LispVal)> = Vec::new();
+            let mut cur: Shared<crate::ConsCell> = cell.clone();
+            let tail: LispVal = loop {
+                let copied_car = self.copy_elem(&cur.car)?;
+                spine.push((Shared::as_ptr(&cur) as usize, copied_car));
+                let next = match &cur.cdr {
+                    LispVal::Cons(next) => {
+                        if let Some(hit) = self.vals.get(&(Shared::as_ptr(next) as usize)) {
+                            break hit.clone();
+                        }
+                        next.clone()
                     }
-                    if matches!(&*next, LispVal::Cons { .. }) {
-                        cur = next;
-                    } else {
-                        // Non-cons tail: scalar sharing and memoization are
-                        // both handled by the entry logic above.
-                        break self.copy_shared_val(&next)?;
-                    }
+                    // Non-cons tail: scalar sharing is handled by copy_elem.
+                    other => break self.copy_elem(other)?,
                 };
-                let mut t = tail;
-                for (cell_key, car) in spine.into_iter().rev() {
-                    let cell = Shared::new(LispVal::Cons { car, cdr: t });
-                    self.vals.insert(cell_key, cell.clone());
-                    t = cell;
-                }
-                return Ok(t);
+                cur = next;
+            };
+            let mut t = tail;
+            for (cell_key, car) in spine.into_iter().rev() {
+                let c = LispVal::cons(car, t);
+                self.vals.insert(cell_key, c.clone());
+                t = c;
             }
-            let copied = Shared::new(self.copy_val(old)?);
-            self.vals.insert(key, copied.clone());
-            Ok(copied)
+            Ok(t)
         }
 
         /// Copy one value. Exhaustive over `LispVal`: adding a variant is a
@@ -3459,14 +4175,12 @@ mod worldfork {
                 LispVal::Number(n) => LispVal::Number(*n),
                 LispVal::Char(c) => LispVal::Char(*c),
                 LispVal::Float(f) => LispVal::Float(*f),
+                LispVal::Float32(f) => LispVal::Float32(*f),
                 LispVal::String(s) => LispVal::String(s.clone()),
-                LispVal::Builtin(b) => LispVal::Builtin(b.clone()),
+                LispVal::Builtin(b) => LispVal::Builtin(*b),
                 LispVal::Nil => LispVal::Nil,
-                LispVal::Cons { car, cdr } => LispVal::Cons {
-                    car: self.copy_shared_val(car)?,
-                    cdr: self.copy_shared_val(cdr)?,
-                },
-                LispVal::Lambda(l) => LispVal::Lambda(Box::new(Lambda {
+                LispVal::Cons(cell) => self.copy_cons(cell)?,
+                LispVal::Lambda(l) => LispVal::Lambda(crate::Shared::new(Lambda {
                     params: l.params.clone(),
                     rest_param: l.rest_param.clone(),
                     body: Box::new(self.copy_val(&l.body)?),
@@ -3556,7 +4270,7 @@ mod worldfork {
                     }
                 }
                 LispVal::Struct(s) => {
-                    let mut fields = Vec::with_capacity(s.fields.len());
+                    let mut fields = crate::StructFields::with_capacity(s.fields.len());
                     for f in &s.fields {
                         fields.push(self.copy_val(f)?);
                     }
@@ -3610,6 +4324,20 @@ mod worldfork {
                 Code::If(c, t, e) => {
                     Code::If(self.copy_code(c)?, self.copy_code(t)?, self.copy_code(e)?)
                 }
+                Code::Cond { clauses, otherwise } => {
+                    let mut out = Vec::with_capacity(clauses.len());
+                    for (test, body) in clauses {
+                        let mut b = Vec::with_capacity(body.len());
+                        for f in body {
+                            b.push(self.copy_code(f)?);
+                        }
+                        out.push((self.copy_code(test)?, b));
+                    }
+                    Code::Cond {
+                        clauses: out,
+                        otherwise: self.copy_code(otherwise)?,
+                    }
+                }
                 Code::Seq(items) => {
                     let mut out = Vec::with_capacity(items.len());
                     for i in items {
@@ -3630,6 +4358,32 @@ mod worldfork {
                         bindings: bs,
                         routing: routing.clone(),
                         body: self.copy_code(body)?,
+                    }
+                }
+                Code::LetStar {
+                    bindings,
+                    routing,
+                    body,
+                } => {
+                    let mut bs = Vec::with_capacity(bindings.len());
+                    for (id, code) in bindings {
+                        bs.push((*id, self.copy_code(code)?));
+                    }
+                    Code::LetStar {
+                        bindings: bs,
+                        routing: routing.clone(),
+                        body: self.copy_code(body)?,
+                    }
+                }
+                Code::And(items) | Code::Or(items) => {
+                    let mut out = Vec::with_capacity(items.len());
+                    for i in items {
+                        out.push(self.copy_code(i)?);
+                    }
+                    if matches!(&**old, Code::And(_)) {
+                        Code::And(out)
+                    } else {
+                        Code::Or(out)
                     }
                 }
                 Code::Call {

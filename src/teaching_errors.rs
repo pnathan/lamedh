@@ -136,6 +136,11 @@ fn format_suggestions(suggestions: &[String]) -> String {
     format!(" — did you mean {}?", suggestions.join(", "))
 }
 
+/// True when `name` gets Common Lisp guidance from [`teaching_suffix`].
+pub(crate) fn is_cl_ism(name: &str) -> bool {
+    cl_ism_hint(name).is_some()
+}
+
 /// Build the full "teaching" suffix to append to an unbound-symbol /
 /// undefined-function error message for `name` (already uppercased).
 ///

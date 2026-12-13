@@ -8,9 +8,12 @@ name: CI
 
 on:
   push:
-    branches: ["main"]
+    branches: ["main", "[0-9]+.[0-9]+.[0-9]+"]
   pull_request:
-    branches: ["main"]
+    branches: ["main", "[0-9]+.[0-9]+.[0-9]+"]
+    types: [opened, synchronize, reopened, labeled]
+  # On demand: Actions tab -> CI -> Run workflow (runs every job on that ref).
+  workflow_dispatch:
   # On a tag push, release.yml calls this workflow as the gate in front of
   # `cargo publish`: a tag is published only if every job passes.
   workflow_call:
@@ -18,7 +21,12 @@ on:
 permissions:
   contents: read
 
-# A new push to a PR supersedes the run in flight; main runs always finish.
+# Fast set on every PR: LINT, wasm, DEFAULT. The heavy jobs (NDF, FUZZ) run
+# on a PR only when it carries the `full-ci` label (or via workflow_dispatch),
+# and always on pushes to main / version branches and on release tags.
+# A new push to a PR supersedes the run in flight; main and version-branch
+# (e.g. 0.5.0) runs always finish. Version branches carry major/minor work
+# before it merges to main, so PRs into them are gated the same way.
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
@@ -43,6 +51,7 @@ jobs:
       run: cargo test --release --workspace --doc
 
   ndf:
+    if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci')
     name: Gauntlet NDF (release, no default features)
     runs-on: ubuntu-latest
     steps:
@@ -58,6 +67,7 @@ jobs:
       run: cargo test --release --no-default-features --doc
 
   fuzz:
+    if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci')
     name: Gauntlet FUZZ (release)
     runs-on: ubuntu-latest
     steps:
@@ -89,7 +99,7 @@ jobs:
       run: cargo clippy --workspace --all-targets --features fuzz -- -D warnings
 
   wasm:
-    name: wasm32 build (interpreter only)
+    name: wasm32 (interpreter only, run under node)
     runs-on: ubuntu-latest
     steps:
     - uses: actions/checkout@v4
@@ -99,7 +109,69 @@ jobs:
     - uses: Swatinem/rust-cache@v2
       with:
         key: wasm
+        workspaces: |
+          . -> target
+          wasm -> target
     # The Cranelift JIT cannot target wasm; the supported configuration is the
     # interpreter without default features (#618).
     - name: Check lamedh for wasm32
       run: cargo check -p lamedh --target wasm32-unknown-unknown --no-default-features
+    # The harness in wasm/ runs the real wasm32 build under node (#652):
+    # the conformance corpus (#653), a sweep that no builtin traps the
+    # instance (#618), and the stack contract's no-trap check (#619).
+    - uses: actions/setup-node@v4
+      with:
+        node-version: 22
+    - name: Lint the wasm harness
+      working-directory: wasm
+      run: cargo clippy --release --target wasm32-unknown-unknown -- -D warnings
+    - name: Build the wasm harness
+      working-directory: wasm
+      run: cargo build --release --target wasm32-unknown-unknown
+    - name: Conformance corpus under node
+      run: node conformance/ports/run-wasm.mjs
+    - name: No builtin traps the instance
+      run: node wasm/measure/builtin-sweep.mjs
+    - name: Deep recursion errors, never traps
+      run: node wasm/measure/depth.mjs --check
+
+  wasm-game:
+    name: web-game example (native + wasm under node)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: examples/wasm-game
+    steps:
+    - uses: actions/checkout@v4
+    - uses: dtolnay/rust-toolchain@stable
+      with:
+        targets: wasm32-unknown-unknown
+        components: clippy
+    - uses: Swatinem/rust-cache@v2
+      with:
+        key: wasm-game
+        workspaces: examples/wasm-game -> target
+    # The CLI must match the crate's pinned wasm-bindgen version.
+    - uses: taiki-e/install-action@v2
+      with:
+        tool: wasm-bindgen@0.2.130
+    - uses: actions/setup-node@v4
+      with:
+        node-version: 22
+    # The guide's example (#620, docs/web-game.md): it must build, lint and
+    # run on both targets.
+    - name: Lint (native and wasm32)
+      run: |
+        cargo clippy --release --all-targets -- -D warnings
+        cargo clippy --release --features jit --all-targets -- -D warnings
+        cargo clippy --release --target wasm32-unknown-unknown --lib -- -D warnings
+    - name: Run natively (no JIT, then JIT)
+      run: |
+        cargo run --release --bin native
+        cargo run --release --bin native --features jit
+    - name: Build for the web
+      run: |
+        cargo build --release --target wasm32-unknown-unknown --lib
+        wasm-bindgen --target nodejs --out-dir pkg-node target/wasm32-unknown-unknown/release/wasm_game.wasm
+    - name: Run the web build under node
+      run: node js/node.mjs

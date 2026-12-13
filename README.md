@@ -77,7 +77,16 @@ cargo run -- -s "(mapcar (lambda (x) (* x x)) '(1 2 3 4 5))"
 
 # Load a file before evaluating or entering the REPL
 cargo run -- -i app.lisp
+
+# Libraries load only when asked for: (require 'json) in the program, or
+cargo run -- --library json -s '(json:parse "[1,2]")'
+# --library all loads the whole standard library; --naked loads none of it
 ```
+
+The default world is the core language (the Prelude plus records, modules,
+variants, types and protocols). Everything else in `lib/` is a library:
+`(require 'name)` or `--library name`. See
+[the standard library overview](docs/standard_library.md).
 
 The default build enables the typed native backend:
 
@@ -338,6 +347,13 @@ The generated reference docs come from `lib/99-help-data.lisp`:
 ```bash
 ./scripts/generate-docs.sh
 ```
+
+## Releases and Contributing
+
+- `main` (trunk) carries patch versions only.
+- Major/minor work lives on a version branch (e.g. `0.5.0`); PRs for that work target the branch.
+- A ready PR gets a review and then auto-merges into the version branch. The branch's readiness and reliability are evaluated (see `scripts/gauntlet.sh`) before it merges to trunk.
+- User-visible changes need a `CHANGELOG.md` entry in the same PR.
 
 ## Documentation
 

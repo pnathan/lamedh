@@ -1,0 +1,118 @@
+//! `--naked`, `--prelude` and `--library` select the startup world. Libraries
+//! load only when asked for; nothing autoloads.
+
+use std::process::Command;
+
+fn run(args: &[&str]) -> (Option<i32>, String, String) {
+    let out = Command::new(env!("CARGO_BIN_EXE_lamedh"))
+        .args(args)
+        .output()
+        .unwrap();
+    (
+        out.status.code(),
+        String::from_utf8_lossy(&out.stdout).into_owned(),
+        String::from_utf8_lossy(&out.stderr).into_owned(),
+    )
+}
+
+#[test]
+fn default_world_is_the_core_and_libraries_load_only_when_asked() {
+    // Core layers are present: records, variants, protocols.
+    let (code, out, err) = run(&[
+        "-s",
+        "(defrecord pt (x int64) (y int64))",
+        "-s",
+        "(pt-x (make-pt 3 4))",
+        "-s",
+        "(map (lambda (v) (* v v)) (list 1 2))",
+    ]);
+    assert_eq!(code, Some(0), "{err}");
+    assert!(out.contains('3') && out.contains("(1 4)"), "{out}");
+    // Libraries are not.
+    let (code, _, err) = run(&["-s", "(json:parse \"[1]\")"]);
+    assert_ne!(code, Some(0));
+    assert!(
+        err.contains("defined by library JSON, which is not loaded"),
+        "{err}"
+    );
+    let (code, out, err) = run(&["--library", "json", "-s", "(json:parse \"[1,2]\")"]);
+    assert_eq!(code, Some(0), "{err}");
+    assert!(out.contains('1') && out.contains('2'), "{out}");
+    // --library all is the whole standard library.
+    let (code, out, err) = run(&[
+        "--library",
+        "all",
+        "-s",
+        "(list (module-loaded-p 'http) (module-loaded-p 'help-data) (module-loaded-p 'typed-island))",
+    ]);
+    assert_eq!(code, Some(0), "{err}");
+    assert!(out.contains("(T T T)"), "{out}");
+}
+
+#[test]
+fn prelude_has_defun_and_libraries_load_only_when_asked() {
+    let (code, out, err) = run(&["--prelude", "-s", "(defun sq (x) (* x x))", "-s", "(sq 7)"]);
+    assert_eq!(code, Some(0), "{err}");
+    assert!(out.contains("49"), "{out}");
+
+    let (code, _, err) = run(&["--prelude", "-s", "(json:parse \"[1]\")"]);
+    assert_ne!(code, Some(0), "json must not load by itself");
+    assert!(
+        err.contains("defined by library JSON, which is not loaded")
+            && err.contains("--library json"),
+        "{err}"
+    );
+
+    for args in [
+        &[
+            "--prelude",
+            "-s",
+            "(require 'json)",
+            "-s",
+            "(json:parse \"[5]\")",
+        ][..],
+        &[
+            "--prelude",
+            "--library",
+            "json",
+            "-s",
+            "(json:parse \"[5]\")",
+        ][..],
+        &["--prelude", "-l", "json", "-s", "(json:parse \"[5]\")"][..],
+    ] {
+        let (code, out, err) = run(args);
+        assert_eq!(code, Some(0), "{args:?}: {err}");
+        assert!(out.contains('5'), "{args:?}: {out}");
+    }
+    // Dependencies come along: http requires json, url, tcp ...
+    let (code, out, err) = run(&[
+        "--prelude",
+        "--library",
+        "http",
+        "-s",
+        "(module-loaded-p 'json)",
+    ]);
+    assert_eq!(code, Some(0), "{err}");
+    assert!(out.trim_end().ends_with('T'), "{out}");
+}
+
+#[test]
+fn naked_has_only_builtins() {
+    let (code, out, err) = run(&["--naked", "-s", "(car (cons 3 4))"]);
+    assert_eq!(code, Some(0), "{err}");
+    assert!(out.contains('3'), "{out}");
+    let (code, _, _) = run(&["--naked", "-s", "(defun f (x) x)"]);
+    assert_ne!(code, Some(0), "defun is a library form, not a builtin");
+    let (code, _, err) = run(&["--naked", "--library", "json", "-s", "1"]);
+    assert_eq!(code, Some(2));
+    assert!(err.contains("--naked"), "{err}");
+}
+
+#[test]
+fn bad_library_or_flags_are_usage_errors() {
+    let (code, _, err) = run(&["--prelude", "--library", "no-such-lib", "-s", "1"]);
+    assert_eq!(code, Some(2));
+    assert!(err.contains("no-such-lib"), "{err}");
+    let (code, _, _) = run(&["--naked", "--prelude", "-s", "1"]);
+    assert_eq!(code, Some(2), "--naked and --prelude conflict");
+}

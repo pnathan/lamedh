@@ -23,7 +23,7 @@
 //!   ("cannot infer …"), because codegen needs a concrete representation.
 
 use super::Ty;
-use std::collections::HashMap;
+use crate::fxhash::FxHashMap as HashMap;
 
 /// A type **scheme** `∀ vars. ty` — a generalized (polymorphic) type produced by
 /// the checker (#162). `(defun id (x) x)` checks as `∀α. α → α`; the compiler
@@ -33,6 +33,16 @@ use std::collections::HashMap;
 pub(crate) struct Scheme {
     pub vars: Vec<u32>,
     pub ty: Ty,
+}
+
+impl Scheme {
+    /// Every type variable of `ty` is quantified: the scheme refers to no
+    /// variable of the inference run that produced it (#702).
+    pub(crate) fn is_closed(&self) -> bool {
+        let mut free = Vec::new();
+        Infer::free_vars(&self.ty, &mut free);
+        free.iter().all(|v| self.vars.contains(v))
+    }
 }
 
 /// The inference state threaded through one elaboration: a fresh-variable
@@ -50,6 +60,11 @@ pub(crate) struct Infer {
     /// Snapshot of the generic-nominal registry (0.3 HM generics): same
     /// re-resolution role for parametric records/variants.
     generics: Option<std::rc::Rc<HashMap<String, std::rc::Rc<super::GenericDef>>>>,
+    /// Element types of the array accesses elaborated with the one-word
+    /// element layout while the element type was still unknown (issue
+    /// #425). `(array float32)` is packed, so none of these may resolve to
+    /// `float32`; see `Cx::check_word_accesses`.
+    pub(crate) word_elems: Vec<Ty>,
 }
 
 impl Infer {
@@ -110,28 +125,42 @@ impl Infer {
         cur
     }
 
+    /// Borrowing form of [`walk`](Infer::walk): the same representative, with
+    /// no clone of the (possibly deep) type. Prefer this for inspection.
+    pub(crate) fn walk_ref<'a>(&'a self, t: &'a Ty) -> &'a Ty {
+        let mut cur = t;
+        while let Ty::Var(v) = cur {
+            match self.subst.get(v) {
+                Some(next) => cur = next,
+                None => break,
+            }
+        }
+        cur
+    }
+
     /// Does variable `v` occur anywhere in `t` (under the current
     /// substitution)? The occurs-check that keeps [`bind`](Infer::bind) from
     /// constructing a cyclic (infinite) type such as `α = (array α)`.
     pub(crate) fn occurs(&self, v: u32, t: &Ty) -> bool {
-        match self.walk(t) {
-            Ty::Var(w) => v == w,
+        match self.walk_ref(t) {
+            Ty::Var(w) => v == *w,
             // A variant is a set of brand names — no component types.
             Ty::Variant(_) => false,
             // A parametric application recurses into its arguments.
             Ty::App(_, args) => args.iter().any(|a| self.occurs(v, a)),
             // Compound types recurse into their components.
-            Ty::Array(elem) | Ty::List(elem) => self.occurs(v, &elem),
-            Ty::Pair(a, b) => self.occurs(v, &a) || self.occurs(v, &b),
-            Ty::Fn(ps, r) => ps.iter().any(|p| self.occurs(v, p)) || self.occurs(v, &r),
+            Ty::Array(elem) | Ty::List(elem) => self.occurs(v, elem),
+            Ty::Pair(a, b) => self.occurs(v, a) || self.occurs(v, b),
+            Ty::Fn(ps, r) => ps.iter().any(|p| self.occurs(v, p)) || self.occurs(v, r),
             Ty::Record(fields, rest) => {
                 fields.iter().any(|(_, ft)| self.occurs(v, ft))
-                    || rest.map(|r| self.occurs(v, &r)).unwrap_or(false)
+                    || rest.as_ref().map(|r| self.occurs(v, r)).unwrap_or(false)
             }
             Ty::Struct(def) => def.fields.iter().any(|(_, ft)| self.occurs(v, ft)),
             // Scalars and nullary checkable types contain no variables.
             Ty::Int64
             | Ty::Float64
+            | Ty::Float32
             | Ty::Bool
             | Ty::Char
             | Ty::Symbol
@@ -172,6 +201,24 @@ impl Infer {
     /// binding; equal scalars succeed; arrays/lists/pairs/arrows unify
     /// structurally; structs unify by identity; everything else is a mismatch.
     pub(crate) fn unify(&mut self, a: &Ty, b: &Ty) -> Result<(), String> {
+        // Fast path: two already-equal scalars (the overwhelmingly common
+        // case) unify with no substitution change and no type clone.
+        {
+            let (ra, rb) = (self.walk_ref(a), self.walk_ref(b));
+            if matches!(
+                (ra, rb),
+                (Ty::Int64, Ty::Int64)
+                    | (Ty::Float64, Ty::Float64)
+                    | (Ty::Float32, Ty::Float32)
+                    | (Ty::Bool, Ty::Bool)
+                    | (Ty::Char, Ty::Char)
+                    | (Ty::Symbol, Ty::Symbol)
+                    | (Ty::Str, Ty::Str)
+                    | (Ty::Boxed, Ty::Boxed)
+            ) {
+                return Ok(());
+            }
+        }
         let a = self.walk(a);
         let b = self.walk(b);
         match (a, b) {
@@ -183,6 +230,7 @@ impl Infer {
             (Ty::Var(x), t) | (t, Ty::Var(x)) => self.bind(x, t),
             (Ty::Int64, Ty::Int64)
             | (Ty::Float64, Ty::Float64)
+            | (Ty::Float32, Ty::Float32)
             | (Ty::Bool, Ty::Bool)
             | (Ty::Char, Ty::Char)
             | (Ty::Symbol, Ty::Symbol)
@@ -468,16 +516,41 @@ impl Infer {
     /// representation) *or* any checkable-but-not-compileable type (#162), so the
     /// native backend only ever sees the unboxable lattice.
     pub(crate) fn resolve(&self, t: &Ty) -> Result<Ty, String> {
-        let w = self.walk(t);
-        match &w {
+        let w = self.walk_ref(t);
+        match w {
             Ty::Var(v) => Err(format!(
                 "cannot infer type (ambiguous: type variable ?{v} is unconstrained)"
             )),
-            Ty::Int64 | Ty::Float64 | Ty::Bool | Ty::Char | Ty::Struct(_) | Ty::Boxed => Ok(w),
+            Ty::Int64
+            | Ty::Float64
+            | Ty::Float32
+            | Ty::Bool
+            | Ty::Char
+            | Ty::Struct(_)
+            | Ty::Boxed => Ok(w.clone()),
             Ty::Array(elem) => Ok(Ty::Array(Box::new(self.resolve(elem)?))),
+            // Typed cons lists: compileable only over the scalar halves
+            // `is_compileable` admits (the elaborator's `lists` flag decides
+            // whether a definition may use them at all).
+            Ty::List(elem) => {
+                let t = Ty::List(Box::new(self.resolve(elem)?));
+                if super::is_compileable(&t) {
+                    Ok(t)
+                } else {
+                    Err(format!("type {} is not compileable", super::ty_name(&t)))
+                }
+            }
+            Ty::Pair(a, b) => {
+                let t = Ty::Pair(Box::new(self.resolve(a)?), Box::new(self.resolve(b)?));
+                if super::is_compileable(&t) {
+                    Ok(t)
+                } else {
+                    Err(format!("type {} is not compileable", super::ty_name(&t)))
+                }
+            }
             Ty::Any => Err(format!(
                 "type {} is not compileable (write an explicit `boxed` annotation in a defun-typed/declare-typed signature to carry it through typed code opaquely)",
-                super::ty_name(&w)
+                super::ty_name(w)
             )),
             other => Err(format!("type {} is not compileable", super::ty_name(other))),
         }
@@ -916,14 +989,32 @@ mod tests {
     }
 
     #[test]
+    fn compileable_resolve_accepts_scalar_lists_and_pairs() {
+        let inf = Infer::new();
+        for t in [
+            Ty::List(Box::new(Ty::Int64)),
+            Ty::List(Box::new(Ty::Float64)),
+            Ty::Pair(Box::new(Ty::Int64), Box::new(Ty::Int64)),
+            Ty::Pair(
+                Box::new(Ty::List(Box::new(Ty::Int64))),
+                Box::new(Ty::List(Box::new(Ty::Int64))),
+            ),
+        ] {
+            assert_eq!(inf.resolve(&t), Ok(t.clone()));
+        }
+    }
+
+    #[test]
     fn compileable_resolve_rejects_checkable_only_types() {
         let inf = Infer::new();
         // resolve (codegen gate) rejects non-compileable types...
         for t in [
             Ty::Symbol,
             Ty::Str,
-            Ty::List(Box::new(Ty::Int64)),
-            Ty::Pair(Box::new(Ty::Int64), Box::new(Ty::Int64)),
+            // Typed cons lists compile only over scalar elements.
+            Ty::List(Box::new(Ty::Bool)),
+            Ty::List(Box::new(Ty::Symbol)),
+            Ty::Pair(Box::new(Ty::Int64), Box::new(Ty::Str)),
             Ty::Any,
         ] {
             assert!(inf.resolve(&t).is_err(), "resolve should reject {t:?}");
@@ -992,7 +1083,11 @@ mod tests {
             name: "P".into(),
             fields: vec![("X".into(), Ty::Int64)],
         }))));
-        assert!(!is_compileable(&Ty::List(Box::new(Ty::Int64))));
+        assert!(is_compileable(&Ty::List(Box::new(Ty::Int64))));
+        assert!(!is_compileable(&Ty::List(Box::new(Ty::Bool))));
+        assert!(!is_compileable(&Ty::List(Box::new(Ty::List(Box::new(
+            Ty::Int64
+        ))))));
         assert!(!is_compileable(&Ty::Symbol));
         assert!(!is_compileable(&Ty::Any));
         assert!(!is_compileable(&Ty::Var(0)));

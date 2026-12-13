@@ -57,7 +57,7 @@ use std::time::Duration;
 
 fn expect_string(args: &[LispVal], i: usize, who: &str) -> Result<String, LispError> {
     match args.get(i) {
-        Some(LispVal::String(s)) => Ok(s.clone()),
+        Some(LispVal::String(s)) => Ok(s.to_string()),
         Some(other) => Err(LispError::Generic(format!(
             "{}: expected a string, got {}",
             who.to_uppercase(),
@@ -214,22 +214,19 @@ fn net_error(
     port: i64,
     detail: &str,
 ) -> LispError {
-    let cons = |car: LispVal, cdr: LispVal| LispVal::Cons {
-        car: Shared::new(car),
-        cdr: Shared::new(cdr),
-    };
+    let cons = |car: LispVal, cdr: LispVal| LispVal::cons(car, cdr);
     let sym = |s: &str| LispVal::Symbol(env.intern_symbol(s));
     let pair = |k: &str, v: LispVal| cons(sym(k), v);
     let data = cons(
-        pair(":OPERATION", LispVal::String(operation.to_string())),
+        pair(":OPERATION", LispVal::string(operation.to_string())),
         cons(
             pair(":CATEGORY", sym(&format!(":{category}"))),
             cons(
-                pair(":HOST", LispVal::String(host.to_string())),
+                pair(":HOST", LispVal::string(host.to_string())),
                 cons(
                     pair(":PORT", LispVal::Number(port)),
                     cons(
-                        pair(":OS-ERROR", LispVal::String(detail.to_string())),
+                        pair(":OS-ERROR", LispVal::string(detail.to_string())),
                         LispVal::Nil,
                     ),
                 ),
@@ -283,14 +280,11 @@ fn family_keyword(addr: &SocketAddr) -> &'static str {
 /// without exposing platform structs").
 fn addr_to_triple(env: &Shared<Environment>, addr: SocketAddr) -> LispVal {
     let sym = |s: &str| LispVal::Symbol(env.intern_symbol(s));
-    let cons = |car: LispVal, cdr: LispVal| LispVal::Cons {
-        car: Shared::new(car),
-        cdr: Shared::new(cdr),
-    };
+    let cons = |car: LispVal, cdr: LispVal| LispVal::cons(car, cdr);
     cons(
         sym(family_keyword(&addr)),
         cons(
-            LispVal::String(addr.ip().to_string()),
+            LispVal::string(addr.ip().to_string()),
             cons(LispVal::Number(addr.port() as i64), LispVal::Nil),
         ),
     )
@@ -299,10 +293,7 @@ fn addr_to_triple(env: &Shared<Environment>, addr: SocketAddr) -> LispVal {
 fn addrs_to_list(env: &Shared<Environment>, addrs: Vec<SocketAddr>) -> LispVal {
     let mut out = LispVal::Nil;
     for addr in addrs.into_iter().rev() {
-        out = LispVal::Cons {
-            car: Shared::new(addr_to_triple(env, addr)),
-            cdr: Shared::new(out),
-        };
+        out = LispVal::cons(addr_to_triple(env, addr), out);
     }
     out
 }
@@ -527,10 +518,7 @@ pub(super) fn apply_net_op(
             })?;
             let port_val = LispVal::Port(crate::PortObj::tcp_stream(peer.to_string(), stream));
             let peer_val = addr_to_triple(env, peer);
-            Ok(LispVal::Cons {
-                car: Shared::new(port_val),
-                cdr: Shared::new(peer_val),
-            })
+            Ok(LispVal::cons(port_val, peer_val))
         }
         BuiltinFunc::TcpShutdown => {
             if args.len() != 2 {
@@ -626,7 +614,7 @@ pub(super) fn apply_net_op(
         }
         BuiltinFunc::NetHandleName => {
             let handle = expect_net_handle(args, 0, "net-handle-name*")?;
-            Ok(LispVal::String(handle.name.clone()))
+            Ok(LispVal::string(handle.name.clone()))
         }
 
         // ── UDP ─────────────────────────────────────────────────────────
@@ -780,16 +768,10 @@ pub(super) fn apply_net_op(
             } else {
                 LispVal::Nil
             };
-            Ok(LispVal::Cons {
-                car: Shared::new(bytes_val),
-                cdr: Shared::new(LispVal::Cons {
-                    car: Shared::new(peer_val),
-                    cdr: Shared::new(LispVal::Cons {
-                        car: Shared::new(trunc_val),
-                        cdr: Shared::new(LispVal::Nil),
-                    }),
-                }),
-            })
+            Ok(LispVal::cons(
+                bytes_val,
+                LispVal::cons(peer_val, LispVal::cons(trunc_val, LispVal::Nil)),
+            ))
         }
         BuiltinFunc::UdpSetTimeout => {
             if args.len() != 2 {

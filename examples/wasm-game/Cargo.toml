@@ -1,0 +1,30 @@
+[package]
+name = "wasm-game"
+version = "0.0.0"
+edition = "2024"
+publish = false
+license = "AGPL-3.0-only"
+description = "Embedding Lamedh in a Rust game that targets native and the web (#620); see docs/web-game.md"
+
+# Standalone: excluded from the root workspace, its own lockfile.
+[workspace]
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[features]
+# Native only: the Cranelift tier. A web build cannot have it (docs/wasm.md).
+jit = ["lamedh/jit"]
+
+[dependencies]
+lamedh = { path = "../..", default-features = false }
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+wasm-bindgen = "=0.2.130"
+js-sys = "0.3"
+
+# The release settings measured for wasm in benchmarks/wasm/README.md.
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1

@@ -7,7 +7,7 @@ use test_helpers::env_with_stdlib;
 fn reader_accepts_keyword_symbols() {
     let env = env_with_stdlib();
     let parsed = read(":op", &env).expect("keyword should parse");
-    match parsed {
+    match &parsed {
         LispVal::Symbol(s) => assert_eq!(s.borrow().name, ":OP"),
         other => panic!("expected keyword symbol, got {other:?}"),
     }

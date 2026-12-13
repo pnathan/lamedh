@@ -8,16 +8,20 @@ use smallvec::SmallVec;
 /// (~512 MiB). Hosts that run the interpreter on a smaller stack should lower it
 /// via [`set_eval_depth_limit`]. See issues #61 (this guard) and #62 (TCO).
 ///
-/// On `wasm32` the host owns the stack (V8's, roughly 1 MiB) and a `with_large_stack`
-/// thread cannot exist, so the default there is 2,000: measured under node, an
-/// untyped self-recursion overflowed that stack at about 2,150 calls, each of which
-/// is several `eval` frames. Raise it with [`set_eval_depth_limit`] on a host with
-/// a bigger stack. Typed code has its own cap, [`crate::set_typed_call_depth_limit`].
+/// On `wasm32` the host owns the stack and a `with_large_stack` thread cannot
+/// exist, so the default there is 500. Two stacks are in play (#619): the
+/// shadow stack in linear memory, which [`crate::stack`] guards directly, and
+/// the engine's own stack, which holds the WebAssembly frames and cannot be
+/// read from inside the module. The second is the tighter one in a Chromium
+/// Worker, where an `eval` recursion trapped at about 1,170 frames; 500 leaves
+/// more than 2x headroom there. Measurements: `docs/wasm.md`. Raise it with
+/// [`set_eval_depth_limit`] only on a host you have measured. Typed code has
+/// its own cap, [`crate::set_typed_call_depth_limit`].
 #[cfg(not(target_arch = "wasm32"))]
 pub const DEFAULT_EVAL_DEPTH_LIMIT: usize = 10_000;
 /// See the non-wasm32 constant of the same name.
 #[cfg(target_arch = "wasm32")]
-pub const DEFAULT_EVAL_DEPTH_LIMIT: usize = 2_000;
+pub const DEFAULT_EVAL_DEPTH_LIMIT: usize = 500;
 
 thread_local! {
     static EVAL_DEPTH: Cell<usize> = const { Cell::new(0) };
@@ -133,6 +137,13 @@ pub fn set_kernel_fuel(fuel: Option<u64>) -> Option<u64> {
     })
 }
 
+/// Is a kernel fuel budget armed on this thread (`with-fuel`, `step-count`,
+/// a host budget)? One thread-local load.
+#[inline]
+pub(crate) fn kernel_fuel_armed() -> bool {
+    KERNEL_FUEL.with(|f| f.get() >= 0)
+}
+
 /// The current thread's remaining kernel fuel, or `None` when unarmed.
 pub fn kernel_fuel_remaining() -> Option<u64> {
     KERNEL_FUEL.with(|f| {
@@ -184,6 +195,16 @@ pub(crate) fn charge_kernel_fuel() -> Result<(), LispError> {
             })
         }
     })
+}
+
+/// Charge `n` kernel fuel steps one at a time, with exactly the
+/// exhaustion and grace semantics of `n` calls to [`charge_kernel_fuel`]
+/// (used to replay a cached macro expansion's cost, #427).
+pub(crate) fn charge_kernel_fuel_n(n: u64) -> Result<(), LispError> {
+    for _ in 0..n {
+        charge_kernel_fuel()?;
+    }
+    Ok(())
 }
 
 // ---------------------------------------------------------------------------
@@ -247,17 +268,22 @@ pub(super) fn bt_enter() -> usize {
 /// the frames stay for the catcher.
 #[inline]
 pub(super) fn bt_exit(prev_base: usize, ok: bool) {
-    BT_CTL.with(|c| {
-        let v = c.get();
-        let here = ctl_base(v);
-        let len = ctl_len(v);
-        if ok && len > here {
-            BT_STACK.with(|s| s.borrow_mut().truncate(here));
-            c.set(ctl_pack(here, prev_base));
-        } else {
-            c.set(ctl_pack(len, prev_base));
-        }
-    });
+    let v = BT_CTL.with(|c| c.get());
+    let here = ctl_base(v);
+    let len = ctl_len(v);
+    if ok && len > here {
+        bt_exit_truncate(here, prev_base);
+    } else {
+        BT_CTL.with(|c| c.set(ctl_pack(len, prev_base)));
+    }
+}
+
+/// [`bt_exit`] on a successful exit that discards named frames (every
+/// exit of a trampoline that ran a named call).
+#[inline(never)]
+fn bt_exit_truncate(here: usize, prev_base: usize) {
+    BT_STACK.with(|s| s.borrow_mut().truncate(here));
+    BT_CTL.with(|c| c.set(ctl_pack(here, prev_base)));
 }
 
 /// A named call in tail position: write the callee's symbol id into the
@@ -381,20 +407,51 @@ pub(super) struct DepthGuard;
 
 impl DepthGuard {
     pub(super) fn enter() -> Result<DepthGuard, LispError> {
+        if crate::stack::exhausted() {
+            return Err(LispError::Generic(
+                crate::stack::EXHAUSTED_MESSAGE.to_string(),
+            ));
+        }
         EVAL_DEPTH.with(|depth| {
             let next = depth.get() + 1;
             let limit = EVAL_DEPTH_LIMIT.with(|l| l.get());
             if next > limit {
-                Err(LispError::Generic(format!(
-                    "recursion limit exceeded ({limit} eval frames); \
-                     rewrite iteratively or raise it with `lamedh --max-depth N`"
-                )))
+                Err(depth_limit_error(limit))
             } else {
                 depth.set(next);
                 Ok(DepthGuard)
             }
         })
     }
+}
+
+impl DepthGuard {
+    /// The check [`DepthGuard::enter`] makes, without taking a frame: for an
+    /// evaluation that runs no Lisp code (a leaf read), entering and
+    /// immediately leaving the guard is exactly this check.
+    #[inline]
+    pub(super) fn check() -> Result<(), LispError> {
+        if crate::stack::exhausted() {
+            return Err(LispError::Generic(
+                crate::stack::EXHAUSTED_MESSAGE.to_string(),
+            ));
+        }
+        let next = EVAL_DEPTH.with(|depth| depth.get()) + 1;
+        let limit = EVAL_DEPTH_LIMIT.with(|l| l.get());
+        if next > limit {
+            return Err(depth_limit_error(limit));
+        }
+        Ok(())
+    }
+}
+
+#[cold]
+#[inline(never)]
+fn depth_limit_error(limit: usize) -> LispError {
+    LispError::Generic(format!(
+        "recursion limit exceeded ({limit} eval frames); \
+         rewrite iteratively or raise it with `lamedh --max-depth N`"
+    ))
 }
 
 impl Drop for DepthGuard {
@@ -411,8 +468,10 @@ pub(super) fn list_to_vec(list: &LispVal) -> Result<Vec<LispVal>, LispError> {
 pub(super) fn list_to_vec_ctx(list: &LispVal, context: &str) -> Result<Vec<LispVal>, LispError> {
     let mut vec = Vec::new();
     let mut current = list;
-    while let LispVal::Cons { car, cdr } = current {
-        vec.push(car.as_ref().clone());
+    while let LispVal::Cons(cell) = current {
+        let car = &cell.car;
+        let cdr = &cell.cdr;
+        vec.push(car.clone());
         current = cdr;
     }
     if *current != LispVal::Nil {
@@ -433,10 +492,7 @@ pub(super) fn list_to_vec_ctx(list: &LispVal, context: &str) -> Result<Vec<LispV
 pub(super) fn vec_to_list(vec: Vec<LispVal>) -> LispVal {
     vec.into_iter()
         .rev()
-        .fold(LispVal::Nil, |cdr, car| LispVal::Cons {
-            car: Shared::new(car),
-            cdr: Shared::new(cdr),
-        })
+        .fold(LispVal::Nil, |cdr, car| LispVal::cons(car, cdr))
 }
 
 pub(super) fn proper_list_len(list: &LispVal) -> Result<usize, LispError> {
@@ -445,7 +501,8 @@ pub(super) fn proper_list_len(list: &LispVal) -> Result<usize, LispError> {
     loop {
         match current {
             LispVal::Nil => return Ok(len),
-            LispVal::Cons { cdr, .. } => {
+            LispVal::Cons(cell) => {
+                let cdr = &cell.cdr;
                 len += 1;
                 current = cdr;
             }
@@ -474,7 +531,9 @@ pub(super) fn eval_operands(
 ) -> Result<SmallVec<[LispVal; 4]>, LispError> {
     let mut out = SmallVec::new();
     let mut cur = rest;
-    while let LispVal::Cons { car, cdr } = cur {
+    while let LispVal::Cons(cell) = cur {
+        let car = &cell.car;
+        let cdr = &cell.cdr;
         out.push(eval(car, env)?);
         cur = cdr;
     }

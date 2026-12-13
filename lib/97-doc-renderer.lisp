@@ -124,8 +124,16 @@
 ;; PRINC-TO-STRING is now a kernel builtin (issue #150), backed by the printer;
 ;; the crude Lisp shim that used to live here has been removed.
 
+(defun $doc-renderer-ensure ()
+  "The renderers read the help database: load help-system (which loads
+help-data on first lookup) unless it is loaded. Done at call time because
+this file loads before help-system in the stdlib order."
+  (if (module-loaded-p 'help-system) nil (require 'help-system))
+  (list-categories))
+
 (defun render-category-md (cat-name)
   "Render all docs in a category as markdown."
+  ($doc-renderer-ensure)
   (let ((cat (assoc cat-name HELP-CATEGORIES)))
     (if cat
         (progn
@@ -151,6 +159,7 @@
 
 (defun render-all-docs-md ()
   "Render all documentation categories to markdown (to stdout)."
+  ($doc-renderer-ensure)
   (render-markdown-header "Lamedh Reference Manual" 1)
   (princ "Auto-generated from Lisp documentation database.")
   (terpri)
@@ -182,6 +191,7 @@
 
 (defun render-function-index-md ()
   "Render alphabetical function index."
+  ($doc-renderer-ensure)
   (render-markdown-header "Function Index" 1)
   (terpri)
   (princ "| Function | Type | Category |")
@@ -245,6 +255,7 @@ description prints on exactly one output line."
 
 (defun llms-index-line (name)
   "Print one dense reference line for NAME's HELP-DB entry."
+  ($doc-renderer-ensure)
   (let ((entry (get-doc name)))
     (if entry
         (let ((type (doc-get entry 'TYPE))
@@ -288,6 +299,7 @@ description prints on exactly one output line."
   "Dense, one-line-per-function reference of the whole HELP-DB, grouped by
 category, alphabetized. Used to generate the function-index section of
 llms.txt -- see scripts/generate-llms-txt.sh."
+  ($doc-renderer-ensure)
   (let* ((cats (sort (list-categories)
                       (lambda (a b)
                         (string-lessp (prin1-to-string (car a))
@@ -305,9 +317,8 @@ llms.txt -- see scripts/generate-llms-txt.sh."
 ;;; REQUIRE-ABLE (issue #256): `(require 'doc-renderer)` on a with_prelude()
 ;;; environment loads exactly this file. with_stdlib() still loads it
 ;;; unconditionally, unchanged. Its functions read the help database
-;;; (lib/98-help-system.lisp / lib/99-help-data.lisp) at call time, not at
-;;; load time, so it does not itself REQUIRE them -- require those yourself
-;;; before calling DUMP-DOCS/RENDER-ALL-DOCS-MD if the database is empty.
+;;; (lib/98-help-system.lisp / lib/99-help-data.lisp) at call time, and load
+;;; help-system (and through it help-data) on first call ($DOC-RENDERER-ENSURE).
 ;;; Registered as a module for introspection (issue #56). The markdown
 ;;; renderers stay FLAT (they compose with the flat help database and
 ;;; register-doc surface); this DEFMODULE only records metadata -- no

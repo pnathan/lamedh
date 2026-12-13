@@ -945,7 +945,7 @@ fn string_membrane_roundtrip_via_call_lisp() {
     )
     .unwrap();
     j.define(&f).unwrap();
-    let arg = LispVal::String("hello".to_string());
+    let arg = LispVal::string("hello");
     assert_eq!(j.call_lisp("slen", &[arg]).unwrap(), LispVal::Number(5));
 }
 
@@ -2035,7 +2035,7 @@ fn boxed_identity_round_trips_on_interpreter_tier() {
         LispVal::Float(3.5),
         LispVal::Char(b'z'),
         LispVal::Symbol(env.intern_symbol("FOO")),
-        LispVal::String("hello".to_string()),
+        LispVal::string("hello"),
         LispVal::Array(Shared::new(SharedCell::new(vec![
             LispVal::Number(1),
             LispVal::Number(2),
@@ -2253,7 +2253,7 @@ fn boxed_if_branches_without_operators_still_compile() {
 
 /// Structural pin for the doc comment on `verify_core`: `Core::Cmp`/
 /// `Core::Bin` carry a `NumKind`, not a `Ty`, and `NumKind` is exhaustively
-/// `{I, F}` — there is no boxed-flavored variant, so a boxed operand cannot
+/// `{I, F, F32}` — there is no boxed-flavored variant, so a boxed operand cannot
 /// reach a `Cmp`/`Bin` node at all; the elaborator's refusal above is the
 /// only enforcement point because it is the only place `Ty` information
 /// exists. This match has no wildcard arm: if `NumKind` ever grew a variant
@@ -2266,10 +2266,12 @@ fn num_kind_has_no_boxed_variant() {
         match k {
             NumKind::I => "int64",
             NumKind::F => "float64",
+            NumKind::F32 => "float32",
         }
     }
     assert_eq!(describe(NumKind::I), "int64");
     assert_eq!(describe(NumKind::F), "float64");
+    assert_eq!(describe(NumKind::F32), "float32");
 }
 
 // --- boxed: phase 3b/3c — the intrinsics (equal/hash-code/general-array) ---
@@ -2282,18 +2284,15 @@ fn boxed_fixture(env: &Environment) -> Vec<LispVal> {
         LispVal::Number(42),
         LispVal::Float(3.5),
         LispVal::Symbol(env.intern_symbol("FOO")),
-        LispVal::String("hello".to_string()),
-        LispVal::Cons {
-            car: Shared::new(LispVal::Number(1)),
-            cdr: Shared::new(LispVal::Number(2)),
-        },
+        LispVal::string("hello"),
+        LispVal::cons(LispVal::Number(1), LispVal::Number(2)),
         LispVal::Array(Shared::new(SharedCell::new(vec![
             LispVal::Number(1),
             LispVal::Number(2),
         ]))),
         LispVal::Struct(Shared::new(StructObj {
-            type_name: "POINT".to_string(),
-            fields: vec![LispVal::Number(1), LispVal::Number(2)],
+            type_name: "POINT".into(),
+            fields: vec![LispVal::Number(1), LispVal::Number(2)].into(),
         })),
     ]
 }
@@ -2371,12 +2370,12 @@ fn boxed_equal_implies_same_hash_for_distinct_struct_instances() {
         "(defun-typed (b-hash int64) ((x boxed)) (hash-code x))",
     ]);
     let a = LispVal::Struct(Shared::new(StructObj {
-        type_name: "POINT".to_string(),
-        fields: vec![LispVal::Number(1), LispVal::Number(2)],
+        type_name: "POINT".into(),
+        fields: vec![LispVal::Number(1), LispVal::Number(2)].into(),
     }));
     let b = LispVal::Struct(Shared::new(StructObj {
-        type_name: "POINT".to_string(),
-        fields: vec![LispVal::Number(1), LispVal::Number(2)],
+        type_name: "POINT".into(),
+        fields: vec![LispVal::Number(1), LispVal::Number(2)].into(),
     }));
     assert_eq!(
         agree(
@@ -2419,7 +2418,7 @@ fn boxed_array_fetch_store_len_agree_across_tiers() {
     ]);
     let arr = LispVal::Array(Shared::new(SharedCell::new(vec![
         LispVal::Number(10),
-        LispVal::String("mid".to_string()),
+        LispVal::string("mid"),
         LispVal::Nil,
     ])));
     assert_eq!(
@@ -2428,7 +2427,7 @@ fn boxed_array_fetch_store_len_agree_across_tiers() {
     );
     assert_eq!(
         agree(&j, "b-get", &[Value::Boxed(arr.clone()), Value::Int(1)]),
-        Value::Boxed(LispVal::String("mid".to_string()))
+        Value::Boxed(LispVal::string("mid"))
     );
     let new_val = LispVal::Symbol(env.intern_symbol("REPLACED"));
     assert_eq!(
@@ -2585,6 +2584,46 @@ fn arena_self_tail_loop_reclaims_per_iteration_buffers() {
     );
 }
 
+/// The reclaim edge is skipped when nothing was rooted since entry: native
+/// code compares `Ctx::arena_len` with the mark instead of calling out every
+/// iteration. A loop that allocates only on some iterations exercises both
+/// arms, and must still stay bounded and correct.
+#[test]
+fn arena_self_tail_loop_reclaims_on_some_iterations() {
+    let j = build(&[
+        "(defun-typed (head3 int64) ((a (array int64))) (fetch a 0))",
+        "(defun-typed (bump int64) ((n int64)) \
+           (let-typed ((tmp (array 10))) (store tmp 0 n) (head3 tmp)))",
+        "(defun-typed (sloop int64) ((n int64) (acc int64)) \
+           (if (= n 0) acc \
+               (if (= (rem n 3) 0) \
+                   (sloop (- n 1) (+ acc (bump n))) \
+                   (sloop (- n 1) (+ acc n)))))",
+    ]);
+    assert_arena_bounded(
+        &j,
+        "sloop",
+        &[i(ARENA_ITERS), i(0)],
+        i(ARENA_ITERS * (ARENA_ITERS + 1) / 2),
+    );
+}
+
+/// `Ctx::arena_len` mirrors the arena's length through root and reclaim.
+#[cfg(feature = "jit")]
+#[test]
+fn arena_len_mirror_tracks_root_and_reclaim() {
+    let ctx = Ctx::leaf();
+    assert_eq!(ctx.arena_len.get(), 0);
+    let mark = ctx.arena_mark();
+    ctx.alloc_buffer(3);
+    ctx.alloc_buffer(5);
+    assert_eq!(ctx.arena_len.get(), 2);
+    assert_eq!(ctx.arena_len.get() as usize, ctx.arena.borrow().len());
+    ctx.arena_reclaim(mark);
+    assert_eq!(ctx.arena_len.get(), 0);
+    assert_eq!(ctx.arena.borrow().len(), 0);
+}
+
 /// Tier 2a: the same shape through a mutual tail cycle.
 #[test]
 fn arena_mutual_tail_loop_reclaims_per_hop_buffers() {
@@ -2709,4 +2748,282 @@ fn arena_float_loop_reclaims_and_outer_buffer_survives() {
         fl(1.5 * ARENA_ITERS as f64),
     );
     assert_eq!(agree(&j, "outer", &[i(1000)]), fl(1500.0 + 2.0));
+}
+
+// --- typed host intrinsics (#430) -------------------------------------------
+
+mod host_intrinsics {
+    use super::*;
+    use crate::jit::HostFn;
+    use std::sync::atomic::{AtomicI64, Ordering};
+
+    static LOG: AtomicI64 = AtomicI64::new(0);
+    /// Serializes the tests that observe the shared `LOG` digest.
+    static LOG_GUARD: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    extern "C" fn actor_x(id: i64) -> f64 {
+        id as f64 * 0.5 + 0.25
+    }
+    extern "C" fn mix(a: i64, b: f64, c: bool) -> f64 {
+        if c { a as f64 + b } else { a as f64 - b }
+    }
+    extern "C" fn is_even(n: i64) -> bool {
+        n % 2 == 0
+    }
+    extern "C" fn count_to_i(n: i64) -> i64 {
+        n.wrapping_mul(3).wrapping_add(1)
+    }
+    /// Order-sensitive effect: folds its argument into a running digest.
+    extern "C" fn log_digest(n: i64) -> i64 {
+        let d = LOG.load(Ordering::SeqCst) * 10 + n;
+        LOG.store(d, Ordering::SeqCst);
+        d
+    }
+    extern "C" fn six(a: i64, b: i64, c: i64, d: i64, e: i64, f: i64) -> i64 {
+        a + 2 * b + 3 * c + 4 * d + 5 * e + 6 * f
+    }
+
+    fn with_hosts(srcs: &[&str]) -> Jit {
+        let env = Environment::new_with_builtins();
+        let mut j = Jit::new();
+        j.register_host_fn(HostFn::new(
+            "actor-x",
+            actor_x as extern "C" fn(i64) -> f64,
+            false,
+        ));
+        j.register_host_fn(HostFn::new(
+            "mix",
+            mix as extern "C" fn(i64, f64, bool) -> f64,
+            false,
+        ));
+        j.register_host_fn(HostFn::new(
+            "is-even",
+            is_even as extern "C" fn(i64) -> bool,
+            false,
+        ));
+        j.register_host_fn(HostFn::new(
+            "triple1",
+            count_to_i as extern "C" fn(i64) -> i64,
+            false,
+        ));
+        j.register_host_fn(HostFn::new(
+            "log-digest",
+            log_digest as extern "C" fn(i64) -> i64,
+            false,
+        ));
+        j.register_host_fn(HostFn::new(
+            "six",
+            six as extern "C" fn(i64, i64, i64, i64, i64, i64) -> i64,
+            true,
+        ));
+        for s in srcs {
+            let form = read(s, &env).expect("read failed");
+            j.define(&form)
+                .unwrap_or_else(|e| panic!("define `{s}` failed: {e}"));
+        }
+        j
+    }
+
+    #[test]
+    fn float_result_native_matches_interpreter() {
+        let j = with_hosts(&["(defun-typed (f float64) ((i int64)) (* 2.0 (actor-x i)))"]);
+        for n in [-3, 0, 1, 7, 1_000_000] {
+            let v = agree(&j, "f", &[i(n)]);
+            assert_eq!(v, fl(2.0 * (n as f64 * 0.5 + 0.25)));
+        }
+    }
+
+    #[test]
+    fn mixed_int_float_bool_signature() {
+        let j =
+            with_hosts(&["(defun-typed (g float64) ((a int64) (b float64) (c bool)) (mix a b c))"]);
+        assert_eq!(agree(&j, "g", &[i(5), fl(1.5), Value::Bool(true)]), fl(6.5));
+        assert_eq!(
+            agree(&j, "g", &[i(5), fl(1.5), Value::Bool(false)]),
+            fl(3.5)
+        );
+    }
+
+    #[test]
+    fn bool_result_drives_branches() {
+        let j = with_hosts(&[
+            "(defun-typed (h int64) ((n int64)) (if (is-even n) (triple1 n) (- n)))",
+            "(defun-typed (k bool) ((n int64)) (and (is-even n) (not (is-even (+ n 1)))))",
+        ]);
+        assert_eq!(agree(&j, "h", &[i(4)]), i(13));
+        assert_eq!(agree(&j, "h", &[i(5)]), i(-5));
+        assert_eq!(agree(&j, "k", &[i(4)]), Value::Bool(true));
+        assert_eq!(agree(&j, "k", &[i(5)]), Value::Bool(false));
+    }
+
+    #[test]
+    fn six_args_all_registers_and_stack() {
+        let j = with_hosts(&[
+            "(defun-typed (s int64) ((a int64)) (six a (+ a 1) (+ a 2) (+ a 3) (+ a 4) (+ a 5)))",
+        ]);
+        let expect =
+            |a: i64| a + 2 * (a + 1) + 3 * (a + 2) + 4 * (a + 3) + 5 * (a + 4) + 6 * (a + 5);
+        assert_eq!(agree(&j, "s", &[i(2)]), i(expect(2)));
+    }
+
+    #[test]
+    fn host_call_is_an_opaque_effect_evaluated_in_order_exactly_once() {
+        let _g = LOG_GUARD.lock().unwrap_or_else(|e| e.into_inner());
+        // Arguments run left to right, once each; an unused result is still
+        // called (not eliminated); a `let`-bound use is not duplicated.
+        let j = with_hosts(&["(defun-typed (order int64) ((z int64)) \
+               (let-typed ((a int64 (log-digest 1))) \
+                 (let-typed ((b int64 (log-digest 2))) \
+                   (let-typed ((ignored int64 (log-digest 3))) \
+                     (+ z (+ a b))))))"]);
+        j.compile_all();
+        for deopt in [false, true] {
+            if deopt {
+                j.deoptimize_all();
+            }
+            LOG.store(0, Ordering::SeqCst);
+            let v = j.call("order", &[i(100)]).unwrap();
+            // digests: 1, 12, 123 — in order, once each.
+            assert_eq!(LOG.load(Ordering::SeqCst), 123);
+            assert_eq!(v, i(100 + 1 + 12));
+        }
+    }
+
+    #[test]
+    fn side_effect_statement_is_not_dropped() {
+        let _g = LOG_GUARD.lock().unwrap_or_else(|e| e.into_inner());
+        let j = with_hosts(&[
+            "(defun-typed (stmt int64) ((z int64)) (progn (log-digest 7) (log-digest 8) z))",
+        ]);
+        j.compile_all();
+        for deopt in [false, true] {
+            if deopt {
+                j.deoptimize_all();
+            }
+            LOG.store(0, Ordering::SeqCst);
+            assert_eq!(j.call("stmt", &[i(9)]).unwrap(), i(9));
+            assert_eq!(LOG.load(Ordering::SeqCst), 78);
+        }
+    }
+
+    #[test]
+    fn arity_and_type_errors_name_the_callee() {
+        let env = Environment::new_with_builtins();
+        let mut j = Jit::new();
+        j.register_host_fn(HostFn::new(
+            "actor-x",
+            actor_x as extern "C" fn(i64) -> f64,
+            false,
+        ));
+        let bad_arity = read("(defun-typed (f float64) ((i int64)) (actor-x i i))", &env).unwrap();
+        let e = j.define(&bad_arity).unwrap_err();
+        assert!(
+            e.contains("ACTOR-X") && e.contains("expects 1 args, got 2"),
+            "{e}"
+        );
+        let bad_ty = read("(defun-typed (f float64) ((x float64)) (actor-x x))", &env).unwrap();
+        let e = j.define(&bad_ty).unwrap_err();
+        assert!(
+            e.contains("ACTOR-X") && e.contains("arg 0 expects int64"),
+            "{e}"
+        );
+    }
+
+    #[test]
+    fn unregistered_name_is_still_unknown() {
+        let e = def_err("(defun-typed (f int64) ((n int64)) (not-registered n))");
+        assert!(e.contains("unknown function"), "{e}");
+    }
+
+    #[test]
+    fn registration_metadata_and_fork() {
+        let j = with_hosts(&[]);
+        let h = j.host_fn("actor-x").unwrap();
+        assert_eq!(h.name(), "ACTOR-X");
+        assert_eq!(h.params(), &[Ty::Int64]);
+        assert_eq!(h.ret(), &Ty::Float64);
+        assert!(!h.is_send());
+        assert!(j.host_fn("SIX").unwrap().is_send());
+        let forked = j.clone_for_fork().unwrap();
+        assert!(forked.host_fn("mix").is_some());
+    }
+
+    #[test]
+    fn inlined_callee_keeps_host_call() {
+        // A typed wrapper around a host call, called from a loop: Core-level
+        // inlining splices the wrapper; the host call must survive intact.
+        let j = with_hosts(&[
+            "(defun-typed (w float64) ((i int64)) (actor-x (+ i 1)))",
+            "(defun-typed (sum float64) ((n int64)) \
+               (let-typed ((acc float64 0.0)) \
+                 (progn (for (i 0 n) (setq acc (+ acc (w i)))) acc)))",
+        ]);
+        let expect: f64 = (0..=4).map(|i| (i + 1) as f64 * 0.5 + 0.25).sum();
+        assert_eq!(agree(&j, "sum", &[i(4)]), fl(expect));
+    }
+}
+
+/// Typed cons lists: which `while` loops may free each iteration's buffers
+/// at the back edge (`loop_reclaimable`). Slot 0 and 1 are outer.
+#[test]
+fn loop_reclaimable_admits_only_scalar_outer_flow() {
+    let b = Box::new;
+    let var = |s| b(Core::Var(s));
+    let test = Core::Cmp(NumKind::I, CmpOp::Lt, var(0), var(1));
+    // (setq r (+ r 1)) with a call allocating inside: reclaimable.
+    let alloc_call = Core::Call(0, vec![Core::LitI(5), Core::LitI(0)]);
+    let ok_body = Core::Seq(vec![
+        Core::Assign(
+            1,
+            b(Core::Bin(
+                NumKind::I,
+                BinOp::Add,
+                var(1),
+                b(alloc_call.clone()),
+            )),
+        ),
+        Core::Assign(
+            0,
+            b(Core::Bin(NumKind::I, BinOp::Add, var(0), b(Core::LitI(1)))),
+        ),
+    ]);
+    assert!(loop_reclaimable(&test, &ok_body));
+    // An outer slot assigned a fresh cell: not reclaimable.
+    let cons = Core::StructNew(vec![Core::LitI(1), Core::Var(1)]);
+    assert!(!loop_reclaimable(&test, &Core::Assign(1, b(cons))));
+    // An outer slot passed to a call: not reclaimable (it may hold a buffer
+    // the callee stores a fresh pointer into).
+    assert!(!loop_reclaimable(&test, &Core::Call(0, vec![Core::Var(1)])));
+    // An outer slot read through a field: not reclaimable.
+    assert!(!loop_reclaimable(&test, &Core::FieldGet(var(1), 0)));
+    // A loop-local binding may hold anything.
+    let local = Core::Let(
+        2,
+        b(Core::StructNew(vec![Core::LitI(1), Core::LitI(0)])),
+        b(Core::FieldGet(var(2), 0)),
+    );
+    assert!(loop_reclaimable(&test, &local));
+}
+
+#[test]
+fn core_may_allocate_spares_scalar_loops() {
+    let b = Box::new;
+    let var = |s| b(Core::Var(s));
+    // (while (< i n) (setq s (+ s (mod (* i i) 7))) (setq i (+ i 1)))
+    let scalar = Core::Seq(vec![
+        Core::Assign(1, b(Core::Bin(NumKind::I, BinOp::Add, var(1), var(0)))),
+        Core::ArraySet(var(2), var(0), var(1)),
+    ]);
+    assert!(!core_may_allocate(&scalar));
+    // A call, a struct or an array allocation inside makes it allocate.
+    assert!(core_may_allocate(&Core::Seq(vec![
+        scalar.clone(),
+        Core::Call(0, vec![Core::LitI(1)]),
+    ])));
+    assert!(core_may_allocate(&Core::Let(
+        3,
+        b(Core::StructNew(vec![Core::LitI(1), Core::LitI(0)])),
+        var(3),
+    )));
+    assert!(core_may_allocate(&Core::ArrayNew(b(Core::LitI(4)))));
 }

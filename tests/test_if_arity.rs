@@ -71,18 +71,22 @@ fn optimizers_do_not_complete_one_armed_if() {
 fn stdlib_sources_use_only_three_operand_if() {
     use lamedh::LispVal;
     fn walk(v: &LispVal, file: &str, bad: &mut Vec<String>) {
-        let LispVal::Cons { car, cdr } = v else {
+        let LispVal::Cons(cell2) = v else {
             return;
         };
+        let car = &cell2.car;
+        let cdr = &cell2.cdr;
         let head = lamedh::printer::print(car);
         if head == "QUOTE" {
             return;
         }
-        let mut items = vec![(**car).clone()];
-        let mut rest = (**cdr).clone();
-        while let LispVal::Cons { car, cdr } = rest {
-            items.push((*car).clone());
-            rest = (*cdr).clone();
+        let mut items = vec![car.clone()];
+        let mut rest = cdr.clone();
+        while let LispVal::Cons(cell1) = &rest {
+            let car = &cell1.car;
+            let cdr = &cell1.cdr;
+            items.push(car.clone());
+            rest = cdr.clone();
         }
         if head == "IF" && items.len() != 4 {
             bad.push(format!("{file}: {}", lamedh::printer::print(v)));

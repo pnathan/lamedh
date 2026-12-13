@@ -7,12 +7,26 @@ This chapter documents the Lamedh standard library, which is loaded automaticall
 ## Overview
 
 The standard library provides essential functions and macros that extend the
-built-in functionality. Files are loaded in numeric-prefix order. The Prelude
-(the stable general-purpose vocabulary) loads unconditionally; the optional
-modules are also loaded by the CLI's `with_stdlib()`, but an embedder using
-`with_prelude()` pulls them in on demand with `require` (see
-[Modules](manual/10-modules.md)). `src/lib.rs`'s crate-level doc comment holds
-the authoritative File/Tier/Requirable-as/Key-functions table.
+built-in functionality. It comes in three layers:
+
+- **Core** (the CLI's default world, `Environment::with_core()`): the Prelude
+  (`00`-`06`, `08`, `12`-`18`, `21`) plus records (`20-condensation`),
+  modules (`27`), variants (`25`), the type table (`28`), protocols (`29`) and
+  the portable checker (`46-hm-check`). Every program can assume these.
+- **Libraries**: every other file. A library loads only when asked for, with
+  `(require 'name)` in the program or `--library name` (`-l`) on the command
+  line; nothing loads on first use. `--library all` (or
+  `Environment::with_stdlib()`) loads the whole standard library. The module
+  name is the filename without its number and extension (`json`, `http`,
+  `match`, `testing`, `instrument`, `help-data`, `typed-island`, ...).
+- **Naked** (`--naked`, `Environment::naked()`): no Lisp at all, only builtins
+  and special forms.
+
+Using a library name without loading it is an error that names the library:
+`Unbound variable: JSON:PARSE — defined by library JSON, which is not loaded;
+add (require 'json) or run with --library json`. See
+[Modules](manual/10-modules.md) and `src/lib.rs` (`CORE_FILES`,
+`OPTIONAL_MODULES`).
 
 | File | Contents |
 |------|----------|

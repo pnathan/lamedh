@@ -26,7 +26,8 @@
 //! ## Startup sequence
 //!
 //! 1. The embedded standard library is loaded via
-//!    [`lamedh::environment::Environment::with_stdlib`].
+//!    [`lamedh::environment::Environment::with_core`] (the core world;
+//!    `--library`, `--prelude`, `--naked` change it).
 //! 2. `*ARGV*` is bound to any arguments following the script path (or `()`).
 //! 3. Each `-i path` argument is processed in order.  Directories are expanded
 //!    to all `*.lisp` files sorted by name; files are loaded directly.
@@ -210,6 +211,24 @@ struct Args {
     #[arg(long)]
     sandbox: bool,
 
+    /// Start with no Lisp library at all: only the builtins and special
+    /// forms (no `defun`, no `require`). Fastest startup.
+    #[arg(long, conflicts_with = "prelude")]
+    naked: bool,
+
+    /// Start with only the Prelude (`defun`, lists, strings, math, control,
+    /// conditions, format, CL compatibility, `require`), without the core's
+    /// records, modules, variants, types and protocols.
+    #[arg(long)]
+    prelude: bool,
+
+    /// Load the named library (e.g. `json`, `http`, `match`) and its
+    /// dependencies before the script, `-s` or REPL runs. Repeatable. The
+    /// default world is the core; libraries load only when named here or by
+    /// `(require 'name)`. `--library all` gives the whole standard library.
+    #[arg(long = "library", short = 'l', value_name = "NAME", action = clap::ArgAction::Append)]
+    libraries: Vec<String>,
+
     /// Statically check the given file(s) without executing them: report
     /// parse errors, unbound function calls (with did-you-mean / CL-ism
     /// guidance), and provable arity mismatches.  Exit 0 if clean, 1 if there
@@ -286,6 +305,12 @@ struct Args {
     script: Vec<String>,
 }
 
+/// The CLI's global allocator (see the `mimalloc` dependency note in
+/// `cli/Cargo.toml`). Library embedders are unaffected.
+#[cfg(feature = "mimalloc")]
+#[global_allocator]
+static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
 fn main() {
     let args = Args::parse();
     // The tree-walking interpreter uses large stack frames; run it on a big
@@ -317,6 +342,18 @@ fn load_path(path: &str, env: &Shared<Environment>) -> bool {
         return false;
     }
     true
+}
+
+/// End a batch run without dropping the interpreter world. The process is
+/// about to exit and the OS reclaims the memory; walking and freeing every
+/// cons, symbol and closure first cost ~26M instructions (~5 ms, 3.4% of a
+/// full-stdlib boot) for nothing. No `Drop` in the world has an effect
+/// outside the process that exit would not have anyway: files and sockets
+/// are unbuffered `std` handles the OS closes, and `ChildObj`'s drop only
+/// reaps an already-exited child, which exit makes moot. `(exit n)` already
+/// skipped teardown the same way, via `std::process::exit`.
+fn skip_teardown(env: Shared<Environment>) {
+    std::mem::forget(env);
 }
 
 /// Warn when evaluation newly set the OVERFLOW condition flag (issue #244):
@@ -426,6 +463,39 @@ fn run_fmt(args: &Args, check_only: bool) -> ! {
     std::process::exit(if check_only && changed { 1 } else { 0 });
 }
 
+/// The startup world: the core by default, `--prelude` or `--naked` for
+/// less, plus each `--library` (`all` = the whole standard library, loaded in
+/// its canonical order). Uses the `_fresh` constructors: the CLI builds
+/// exactly one environment per process, so the per-thread prototype cache
+/// would only add a fork pass. Exits with status 2 if a library cannot load.
+fn boot_environment(args: &Args) -> Shared<Environment> {
+    let all = args.libraries.iter().any(|l| l.eq_ignore_ascii_case("all"));
+    if args.naked && !args.libraries.is_empty() {
+        eprintln!("error: --library needs require, which --naked does not load");
+        std::process::exit(2);
+    }
+    let env = if args.naked {
+        Environment::naked()
+    } else if all {
+        Environment::with_stdlib_fresh()
+    } else if args.prelude {
+        Environment::with_prelude_fresh()
+    } else {
+        Environment::with_core_fresh()
+    };
+    for library in args
+        .libraries
+        .iter()
+        .filter(|l| !l.eq_ignore_ascii_case("all"))
+    {
+        if let Err(e) = lamedh::require_module(library, &env) {
+            eprintln!("error: --library {library}: {e}");
+            std::process::exit(2);
+        }
+    }
+    env
+}
+
 /// `--test`: load the given files/directories, run every registered test,
 /// and report pass/fail. Never returns.
 fn run_test(args: &Args) -> ! {
@@ -442,9 +512,16 @@ fn run_test(args: &Args) -> ! {
         std::process::exit(2);
     }
 
-    // Script-mode semantics: a full stdlib world with every capability on
-    // (a test file is just another script), same as batch script/-s mode.
-    let env = Environment::with_stdlib_fresh();
+    // Script-mode semantics: the same startup world as batch script/-s mode,
+    // with every capability on (a test file is just another script), plus
+    // the testing library `--test` runs (DEFTEST, the assertions).
+    let env = boot_environment(args);
+    if !args.naked
+        && let Err(e) = lamedh::require_module("testing", &env)
+    {
+        eprintln!("error: --test could not load the testing library: {e}");
+        std::process::exit(2);
+    }
     grant_capabilities(args, &env);
 
     for path in &args.script {
@@ -495,7 +572,10 @@ fn run_check(args: &Args) -> ! {
         eprintln!("error: --check requires one or more files to check");
         std::process::exit(2);
     }
-    let findings = check::check_paths(&args.script);
+    // Check against the world the files run in: the core (or --prelude /
+    // --naked) plus each --library, and the libraries the files REQUIRE.
+    let env = boot_environment(args);
+    let findings = check::check_paths_in(&env, &args.script);
     for f in &findings {
         if sexpr {
             println!("{}", f.to_sexpr());
@@ -540,7 +620,7 @@ fn run(args: Args) {
     // process, so `with_stdlib()`'s per-thread prototype cache would only
     // add a fork pass and retain a second copy of the world for the life of
     // the process. The result is identical either way.
-    let env = Environment::with_stdlib_fresh();
+    let env = boot_environment(&args);
 
     // By default every capability is on — the CLI is a developer tool, not
     // a sandbox.  `--sandbox` reverts to all-off, and `-c` can then grant
@@ -575,6 +655,7 @@ fn run(args: Args) {
             std::process::exit(1);
         }
         warn_on_overflow(&env, had_overflow);
+        skip_teardown(env);
         return;
     }
 
@@ -598,6 +679,7 @@ fn run(args: Args) {
                 }
             }
         }
+        skip_teardown(env);
         return;
     }
 

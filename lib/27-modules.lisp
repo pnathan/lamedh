@@ -48,6 +48,11 @@
 (require 'condensation)
 
 (def $modules (make-hash-table))
+;; Custom capabilities: names REGISTERED by a module's (:provides CAP)
+;; clause. They extend the capability vocabulary that lib/22-guard.lisp's
+;; REQUIRE-CAPABILITY and WITH-CAPABILITIES check; defined here so
+;; DEFMODULE works without the guard library loaded.
+(def $custom-capabilities ())
 
 (defun $module-qualify (module name)
   "The stored symbol for NAME in MODULE: MODULE:NAME."

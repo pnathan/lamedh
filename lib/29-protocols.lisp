@@ -23,6 +23,11 @@
 ;;; instance, so protocolizing an existing builtin (like LENGTH) keeps
 ;;; everything it already handled while instances extend it to new types.
 
+;; Load-time dependency: the definitions below call CONDENSE-PUT
+;; (lib/20-condensation.lisp) while this file loads, so it must be
+;; required before them, not only via 'modules at the end.
+(require 'condensation)
+
 (def $protocol-instances (make-hash-table))
 (def $protocol-fallbacks (make-hash-table))
 ;; Which argument position each protocol dispatches on (default 0).
@@ -44,6 +49,7 @@
       ((stringp v) 'string)
       ((arrayp v) 'array)
       ((hash-table-p v) 'hash)
+      ((float32p v) 'float32)
       ((floatp v) 'float64)
       ((charp v) 'char)
       ((numberp v) 'int64)
@@ -56,6 +62,7 @@
     ((eq ty 'string) 'string)
     ((eq ty 'int64) 'int64)
     ((eq ty 'float64) 'float64)
+    ((eq ty 'float32) 'float32)
     ((eq ty 'char) 'char)
     ((eq ty 'symbol) 'symbol)
     ((eq ty 'hash) 'hash)
@@ -156,7 +163,7 @@ the instance's FORALL variables."
       (append (cdr (car tys)) (cdr tys)) acc))
     ((and (symbolp (car tys))
           (not (member (car tys)
-                       '(int64 float64 bool char string symbol any hash
+                       '(int64 float64 float32 bool char string symbol any hash
                          list array pair record ->)))
           (null (condense-get (car tys) "condense.kind"))
           (not (member (car tys) acc)))

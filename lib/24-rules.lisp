@@ -27,6 +27,12 @@
 ;;; a no-op instead of hanging. QUOTE and QUASIQUOTE subtrees are data and
 ;;; are never rewritten.
 
+;; Rules are PAT-MATCH patterns and INSTANTIATE templates whose guards run
+;; under the matcher's sealing ($MATCH-SEAL), and OPTIMIZE-FORM below wraps
+;; the optimizer-vau pipeline (the starter rules' guards call OPT-PURE-P).
+(require 'match)
+(require 'optimizer-vau)
+
 ;; The rulebook: a list of (name pattern template guard-form-or-nil defining-env),
 ;; applied in order by APPLY-RULES. Managed with DEFRULE / UNDEFRULE.
 (def *optimizer-rules* nil)
@@ -70,7 +76,7 @@ Returns the rule name."
 (as data: bindings are quoted into the sealing lambda). NIL guard passes."
   (if (null guard)
       t
-      (not (null (ignore-errors (eval ($guard-seal (list guard) bindings) env))))))
+      (not (null (ignore-errors (eval ($match-seal (list guard) bindings) env))))))
 
 (defun $rules-fire (form)
   "Try each rule at FORM, first match wins; NIL when no rule fires."

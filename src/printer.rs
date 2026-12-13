@@ -79,6 +79,20 @@ fn write_val(out: &mut String, val: &LispVal) {
                 out.push_str(".0");
             }
         }
+        // `float32` (issue #425): the shortest digits that round-trip
+        // through `f32`, then the Common Lisp single-float exponent marker
+        // `f0`, so `(float32 1.5)` prints `1.5f0` and reads back as the same
+        // `float32`. Non-finite values print like their float64 forms.
+        LispVal::Float32(f) => {
+            let s = f.to_string();
+            out.push_str(&s);
+            if f.is_finite() {
+                if !s.contains('.') {
+                    out.push_str(".0");
+                }
+                out.push_str("f0");
+            }
+        }
         LispVal::String(s) => {
             out.reserve(s.len() + 2);
             out.push('"');
@@ -155,26 +169,46 @@ fn write_val(out: &mut String, val: &LispVal) {
         #[cfg(feature = "concurrency")]
         LispVal::Channel(_) => out.push_str("<channel>"),
         LispVal::Nil => out.push_str("()"),
-        LispVal::Cons { car, cdr } => {
+        LispVal::Cons(_) => write_list(out, val),
+    }
+}
+
+// Appends the list `list`. Pending tails live on an explicit stack, so neither
+// a long list (#509) nor a deeply nested one (#619) recurses on the native
+// stack: under `wasm32` that stack is about 1 MiB and overflowing it traps the
+// instance. Only non-cons values go back through `write_val`.
+fn write_list<'a>(out: &mut String, list: &'a LispVal) {
+    let mut tails: smallvec::SmallVec<[&'a LispVal; 16]> = smallvec::SmallVec::new();
+    let mut cur = list;
+    loop {
+        while let LispVal::Cons(cell2) = cur {
+            let car = &cell2.car;
+            let cdr = &cell2.cdr;
             out.push('(');
-            write_val(out, car);
-            let mut rest: &LispVal = cdr;
-            loop {
-                match rest {
-                    LispVal::Cons { car, cdr } => {
-                        out.push(' ');
-                        write_val(out, car);
-                        rest = cdr;
-                    }
-                    LispVal::Nil => break,
-                    tail => {
-                        out.push_str(" . ");
-                        write_val(out, tail);
-                        break;
-                    }
+            tails.push(cdr);
+            cur = car;
+        }
+        write_val(out, cur);
+        loop {
+            let Some(rest) = tails.pop() else {
+                return;
+            };
+            match rest {
+                LispVal::Cons(cell1) => {
+                    let car = &cell1.car;
+                    let cdr = &cell1.cdr;
+                    out.push(' ');
+                    tails.push(cdr);
+                    cur = car;
+                    break;
+                }
+                LispVal::Nil => out.push(')'),
+                tail => {
+                    out.push_str(" . ");
+                    write_val(out, tail);
+                    out.push(')');
                 }
             }
-            out.push(')');
         }
     }
 }
@@ -280,14 +314,10 @@ fn print_typed_array(a: &crate::Shared<crate::TypedArrayObj>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::Shared;
     use crate::environment::Environment;
 
     fn cons(car: LispVal, cdr: LispVal) -> LispVal {
-        LispVal::Cons {
-            car: Shared::new(car),
-            cdr: Shared::new(cdr),
-        }
+        LispVal::cons(car, cdr)
     }
 
     fn symbol(s: &str, env: &mut Environment) -> LispVal {
@@ -319,7 +349,7 @@ mod tests {
 
     #[test]
     fn test_print_string() {
-        let s = LispVal::String("hello world".to_string());
+        let s = LispVal::string("hello world");
         assert_eq!(print(&s), "\"hello world\"");
     }
 
@@ -351,7 +381,7 @@ mod tests {
         let s = env.intern_symbol("a");
         s.borrow_mut()
             .plist
-            .insert("key".to_string(), LispVal::String("value".to_string()));
+            .insert("key".to_string(), LispVal::string("value"));
         let lisp_val = LispVal::Symbol(s);
         // Symbols always print as just their name, regardless of plist
         assert_eq!(print(&lisp_val), "a");

@@ -117,3 +117,37 @@ fn errors_are_clean() {
         "5"
     );
 }
+
+/// A record built before its type was redefined with more fields keeps its
+/// old shape: reading or updating a field it lacks raises a Lisp error
+/// instead of panicking the process on an out-of-bounds index.
+#[test]
+fn stale_record_shape_raises_instead_of_panicking() {
+    lamedh::with_large_stack(|| {
+        let e = env_with_stdlib();
+        for (decl, redecl) in [
+            ("(defrecord sp (a any))", "(defrecord sp (a any) (b any))"),
+            ("(defrecord sq (a int))", "(defrecord sq (a int) (b int))"),
+        ] {
+            let name = if decl.contains("sp") { "sp" } else { "sq" };
+            eval_line(decl, &e);
+            eval_line(&format!("(setq old (make-{name} 1))"), &e);
+            eval_line(redecl, &e);
+            for form in [
+                format!("({name}-b old)"),
+                "(record-ref old 'b)".to_string(),
+                "(record-with old 'b 2)".to_string(),
+            ] {
+                let out = eval_line(&format!("(errorset '{form})"), &e);
+                assert_eq!(out, "()", "{form}: {out}");
+                let msg = eval_line(
+                    &format!("(handler-case {form} (error (c) (error-message c)))"),
+                    &e,
+                );
+                assert!(msg.contains("stale record shape"), "{form}: {msg}");
+            }
+            // The field the old shape has still reads.
+            assert_eq!(eval_line("(record-ref old 'a)", &e), "1");
+        }
+    });
+}

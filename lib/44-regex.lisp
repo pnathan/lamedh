@@ -94,3 +94,5 @@ empty strings."
         (regex-split* re s)))
 
 ) ; end with-module
+
+(provide 'regex)
