@@ -277,17 +277,23 @@ fn eval_escape_hatch_is_metered() {
         let out = eval_line(
             "(handler-case
                (sandboxed (:capabilities ()) (shell \"echo ESCAPED\"))
-               (error (er) 'denied))",
+               (error (er) (error-message er)))",
             &e,
         );
-        assert_eq!(out, "DENIED");
+        assert!(
+            out.contains("capability denied: SHELL"),
+            "expected a capability-denied error naming SHELL, got: {out}"
+        );
         let out = eval_line(
             "(handler-case
                (sandboxed (:fuel 100000 :capabilities ()) (shell \"echo ESCAPED\"))
-               (error (er) 'denied))",
+               (error (er) (error-message er)))",
             &e,
         );
-        assert_eq!(out, "DENIED");
+        assert!(
+            out.contains("capability denied: SHELL"),
+            "expected a capability-denied error naming SHELL, got: {out}"
+        );
     });
 }
 
