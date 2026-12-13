@@ -18,6 +18,9 @@
 //! from `lib/99-help-data.lisp`, so directives cannot live in it; it is
 //! checked only for balanced, readable forms (see [`GENERATED`]), as is
 //! `docs/llms-txt-template.md`, which is spliced into `llms.txt`.
+//!
+//! Files in [`DEFERRED`] are not evaluated yet (`lamedh-manual.md`, until
+//! #841 brings it up to date and removes the entry).
 
 use lamedh::environment::Environment;
 use lamedh::{LispError, LispVal, eval_all, printer, reader, with_large_stack};
@@ -25,6 +28,10 @@ use std::fs;
 
 /// Files whose blocks are regenerated and carry no directives.
 const GENERATED: &[&str] = &["docs/generated-reference.md", "docs/llms-txt-template.md"];
+
+/// Files not evaluated yet. `lamedh-manual.md` is covered by #841, which
+/// removes this entry.
+const DEFERRED: &[&str] = &["lamedh-manual.md"];
 
 struct Block {
     file: String,
@@ -43,6 +50,7 @@ fn doc_files() -> Vec<String> {
         .collect();
     docs.sort();
     files.extend(docs);
+    files.retain(|f| !DEFERRED.contains(&f.as_str()));
     files
 }
 
