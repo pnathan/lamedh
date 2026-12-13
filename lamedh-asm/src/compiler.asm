@@ -221,7 +221,7 @@ bad_rest_err_msg: db "LAMBDA: &REST must be followed by exactly one parameter na
 bad_rest_err_msg_len: equ $ - bad_rest_err_msg
 nary_arity_err_msg: db "requires at least one operand"
 nary_arity_err_msg_len: equ $ - nary_arity_err_msg
-if_arity_err_msg: db "if takes exactly three arguments"
+if_arity_err_msg: db "IF takes exactly three operands (test then else); for one arm use WHEN or UNLESS"
 if_arity_err_msg_len: equ $ - if_arity_err_msg
 nary_t_name: db "T"
 unbound_var_err_msg: db "unbound variable"

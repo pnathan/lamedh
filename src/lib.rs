@@ -3452,7 +3452,7 @@ impl From<Vec<LispVal>> for LispVal {
 /// `evaluator::core::err_val`, which is private to the evaluator module and
 /// so not reachable from here.
 fn err_val_display(v: &LispVal) -> String {
-    let s = printer::print(v);
+    let s = printer::print_limited(v, 60);
     if s.chars().count() > 60 {
         let head: String = s.chars().take(57).collect();
         format!("{head}...")
@@ -4026,7 +4026,13 @@ pub fn eval_module_source(
     loop {
         rest = reader::skip_ws(rest);
         let form_offset = stripped.len() - rest.len();
-        match reader::read_next_with_depth_limit(rest, env, env.reader_depth_limit()) {
+        match reader::read_next_with_depth_limit_in_source(
+            stripped,
+            form_offset,
+            rest,
+            env,
+            env.reader_depth_limit(),
+        ) {
             Ok(None) => return Ok(()),
             Ok(Some((expr, rem))) => match evaluator::eval(&expr, env) {
                 Ok(_) => rest = rem,
@@ -4472,7 +4478,13 @@ fn load_file_inner(
         loop {
             rest = reader::skip_ws(rest);
             let form_offset = src.len() - rest.len();
-            match reader::read_next_with_depth_limit(rest, env, env.reader_depth_limit()) {
+            match reader::read_next_with_depth_limit_in_source(
+                src,
+                form_offset,
+                rest,
+                env,
+                env.reader_depth_limit(),
+            ) {
                 Ok(None) => return Ok(()),
                 Ok(Some((expr, rem))) => {
                     let step = if let Some(include) = include_target(&expr)? {

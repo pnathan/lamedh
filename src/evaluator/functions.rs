@@ -106,6 +106,14 @@ pub(super) fn build_lambda(
         rest_param = Some(rest_name);
         rest_param_id = Some(env.binder_id(tail_sym));
     }
+    check_duplicate_params(
+        param_ids
+            .iter()
+            .copied()
+            .zip(params_vec.iter().map(String::as_str))
+            .chain(rest_param_id.zip(rest_param.as_deref())),
+        "lambda",
+    )?;
     Ok(LispVal::Lambda(crate::Shared::new(crate::Lambda {
         params: params_vec,
         rest_param,
@@ -150,6 +158,13 @@ pub(super) fn make_fexpr(
     let pairs = pairs?;
     let params_vec: Vec<String> = pairs.iter().map(|(n, _)| n.clone()).collect();
     let param_ids: Vec<u32> = pairs.iter().map(|(_, id)| *id).collect();
+    check_duplicate_params(
+        param_ids
+            .iter()
+            .copied()
+            .zip(params_vec.iter().map(String::as_str)),
+        "fexpr",
+    )?;
     Ok(LispVal::Fexpr(Box::new(crate::Fexpr {
         params: params_vec,
         body: Box::new(body.clone()),
@@ -214,6 +229,14 @@ pub(super) fn make_macro(
         rest_param = Some(rest_name);
         rest_param_id = Some(env.binder_id(tail_sym));
     }
+    check_duplicate_params(
+        param_ids
+            .iter()
+            .copied()
+            .zip(params_vec.iter().map(String::as_str))
+            .chain(rest_param_id.zip(rest_param.as_deref())),
+        "macro",
+    )?;
     Ok(LispVal::Macro(Shared::new(crate::Macro {
         params: params_vec,
         rest_param,
@@ -1089,6 +1112,96 @@ pub(super) fn check_function(name: &str, env: &Shared<Environment>) -> String {
         },
         None => format!("{name} is not a checkable function (variadic or not a lambda)"),
     }
+}
+
+/// Type-check an inline `(defun NAME (PARAM...) BODY...)` form for
+/// `check-type`, without evaluating it: the definition is not installed and
+/// no body form runs. The scheme is inferred by the same checker
+/// [`check_function`] uses for a defined plain lambda, so
+/// `(check-type (defun id (x) x))` reports what `(check-type id)` would
+/// after defining it. `None` when `expr` is not `defun`-headed.
+pub(super) fn check_defun_form(expr: &LispVal, env: &Shared<Environment>) -> Option<String> {
+    let LispVal::Cons(c) = expr else {
+        return None;
+    };
+    if !matches!(&c.car, LispVal::Symbol(s) if s.borrow().name == "DEFUN") {
+        return None;
+    }
+    let malformed = || Some("check-type: malformed defun form".to_string());
+    let Ok(items) = list_to_vec(&c.cdr) else {
+        return malformed();
+    };
+    let [LispVal::Symbol(name_sym), params_form, body @ ..] = items.as_slice() else {
+        return malformed();
+    };
+    if body.is_empty() {
+        return malformed();
+    }
+    let name = name_sym.borrow().name.clone();
+    // Same target validation DEF applies when installing the
+    // definition: a protected name (T, a keyword) must not report an
+    // inferred scheme for a definition that would be refused.
+    if let Err(e) = check_bindable(&name, "DEF") {
+        return Some(format!("check-type: {e}"));
+    }
+    let not_checkable = || {
+        Some(format!(
+            "{name} is not a checkable function (variadic or not a lambda)"
+        ))
+    };
+    // A dotted parameter list is the rest-parameter shorthand; like
+    // `check_function`, variadic functions are not checkable.
+    let Ok(param_items) = list_to_vec(params_form) else {
+        return not_checkable();
+    };
+    let mut params = Vec::new();
+    for p in &param_items {
+        match p {
+            // Extended parameter lists (&REST/&OPTIONAL/&KEY) lower to a
+            // variadic lambda in the defun macro; like check_function,
+            // variadic functions are not checkable. Counting the markers
+            // as ordinary parameters would report a fixed-arity scheme
+            // that misstates which calls the definition accepts.
+            LispVal::Symbol(s)
+                if matches!(s.borrow().name.as_str(), "&REST" | "&OPTIONAL" | "&KEY") =>
+            {
+                return not_checkable();
+            }
+            LispVal::Symbol(s) => {
+                // Same validation build_lambda applies at definition
+                // time: T, keywords, and unsupported &-names must not
+                // reach inference and report a scheme for a definition
+                // that would be rejected.
+                let name = s.borrow().name.clone();
+                if let Err(e) = check_param_name(&name, "lambda") {
+                    return Some(format!("check-type: {e}"));
+                }
+                params.push(name);
+            }
+            _ => return malformed(),
+        }
+    }
+    // Mirror the `defun` macro: a leading docstring and leading `declare`
+    // forms are not part of the checked body.
+    let mut body: &[LispVal] = body;
+    // Strip even when it is the sole form, as the defun macro does: a
+    // lone docstring is documentation, not a string-returning body.
+    if matches!(body[0], LispVal::String(_)) {
+        body = &body[1..];
+    }
+    while !body.is_empty()
+        && matches!(&body[0], LispVal::Cons(c)
+            if matches!(&c.car, LispVal::Symbol(s) if s.borrow().name == "DECLARE"))
+    {
+        body = &body[1..];
+    }
+    if body.is_empty() {
+        return malformed();
+    }
+    Some(match env.jit_check_untyped(&name, &params, body) {
+        Ok(scheme) => format!("{name} : {scheme}"),
+        Err(e) => format!("type error in {name}: {e}"),
+    })
 }
 
 pub(super) fn char_byte_from_number(n: i64, context: &str) -> Result<u8, String> {

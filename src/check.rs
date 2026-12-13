@@ -1422,7 +1422,13 @@ fn read_forms(
     loop {
         current = reader::skip_ws(current);
         let form_offset = stripped.len() - current.len();
-        match reader::read_next(current, env) {
+        match reader::read_next_with_depth_limit_in_source(
+            src,
+            base_shift + form_offset,
+            current,
+            env,
+            reader::DEFAULT_READER_DEPTH,
+        ) {
             Ok(None) => return (forms, None),
             Ok(Some((val, rest))) => {
                 let (line, _col) = reader::position_of(src, base_shift + form_offset);
