@@ -1275,8 +1275,7 @@ false, so the IF is that boolean. Mirrors Cx::nil_meets_bool."
 (defun hm-elab-if (state tyenv args)
   "`(if c then else)`. The condition follows Lisp truthiness (any type)."
   (if (not (= (length args) 3))
-      (error (concat "`if` expects (if cond then else), got "
-                     (princ-to-string (length args)) " args"))
+      (error "IF takes exactly three operands (test then else); for one arm use WHEN or UNLESS")
       (progn
         (let ((tc (hm-elab state tyenv (car args))))
           ;; The codegen path requires a real BOOL condition.

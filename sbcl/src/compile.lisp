@@ -175,7 +175,7 @@ lambda's closed-over environment."
           ;; KERNEL: exactly three operands. Anything else is left to the
           ;; evaluator, which raises the arity error when the body runs.
           (unless (and (consp args) (consp (cdr args)) (consp (cddr args)) (null (cdddr args)))
-            (cbail "IF takes exactly three operands"))
+            (cbail "IF takes exactly three operands (test then else); for one arm use WHEN or UNLESS"))
           (destructuring-bind (c th el) args
             (list 'if (list 'lamedh-truthy-p (lc-compile-form c bound env))
                   (lc-compile-form th bound env)

@@ -58,6 +58,7 @@
   `--eval <EXPR>`; `--i`/`--s` remain as hidden aliases (#824).
 - **CLI.** A missing `-i` path now reports `error: cannot load <path>: ...`
   instead of "Error getting metadata" (#825).
+- The `IF` arity error now reads `IF takes exactly three operands (test then else); for one arm use WHEN or UNLESS`, pointing one-armed uses at `WHEN`/`UNLESS` on every evaluator path (#831).
 
 # v0.5.0 — 2026-12-12
 
