@@ -5,6 +5,8 @@
   and suggesting the nearest one, in plain, `--test` and `--mcp` modes.
   Previously a typo was silently accepted and yielded a different sandbox
   from the one requested.
+- **CLI.** `lamedh --version` now prints `lamedh <version>` instead of
+  `lamedh-cli <version>` (#823).
 
 # v0.5.0 — 2026-12-12
 

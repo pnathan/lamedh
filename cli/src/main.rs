@@ -177,7 +177,7 @@ impl Completer for LispHelper {
 ///
 /// Parsed by [`clap`] via the `#[derive(Parser)]` macro.
 #[derive(Parser, Debug)]
-#[command(author, version, about, long_about = None)]
+#[command(name = "lamedh", author, version, about, long_about = None)]
 struct Args {
     /// Load a file or directory of `.lisp` files before entering the REPL (or
     /// before `-s`).  May be specified multiple times; each path is processed
