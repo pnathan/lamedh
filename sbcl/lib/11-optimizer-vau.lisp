@@ -201,11 +201,27 @@ BOUND is an optional list of locally-bound names that shadow globals."
 
 ;;; ── LET pass ──────────────────────────────────────────────────────────────
 
+(defun opt-let-body (form)
+  "Return the LET body as a single form: an implicit PROGN when the body
+has more than one form, NIL when it has none (#784)."
+  (let ((forms (cddr form)))
+    (cond
+      ((null forms) nil)
+      ((null (cdr forms)) (car forms))
+      (t (cons 'progn forms)))))
+
 (defun opt-pass-let (form &rest bound-arg)
   "Optimize (let ((v e) ...) body) by removing dead bindings and inlining constants."
+  ;; No body form is an evaluator error; leave the form untouched so the
+  ;; error still raises instead of optimizing to NIL (#784).
+  (if (null (cddr form))
+      form
+      (opt-pass-let* form bound-arg)))
+
+(defun opt-pass-let* (form bound-arg)
   (let* ((bound    (car bound-arg))
          (bindings (cadr form))
-         (body     (caddr form))
+         (body     (opt-let-body form))
          ;; First, optimize all init expressions (in outer scope)
          (opt-bindings (mapcar (lambda (b) (list (car b) (opt-pass (cadr b) bound)))
                                bindings))
@@ -404,8 +420,11 @@ BOUND is an optional list of locally-bound names that shadow globals."
            (cons (cadr form)
                  (mapcar #'opt-collapse-frames (cddr form)))))
     ((eq (car form) 'let)
-     (let* ((bindings (cadr form))
-            (body     (opt-collapse-frames (caddr form))))
+     ;; No body form: leave untouched so the evaluator error raises (#784).
+     (if (null (cddr form))
+         form
+         (let* ((bindings (cadr form))
+            (body     (opt-collapse-frames (opt-let-body form))))
        (cond
          ;; Single-binding let: try identity / single-use inline.
          ((and (consp bindings) (null (cdr bindings)))
@@ -416,7 +435,7 @@ BOUND is an optional list of locally-bound names that shadow globals."
          ((and (consp body) (eq (car body) 'let))
           (opt-try-merge-lets bindings body))
          ;; Default: reassemble.
-         (t (list 'let bindings body)))))
+         (t (list 'let bindings body))))))
     ;; General: recurse into all sub-expressions.
     (t (mapcar #'opt-collapse-frames form))))
 
