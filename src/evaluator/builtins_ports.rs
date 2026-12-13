@@ -4,7 +4,7 @@
 //! wrapper around [`crate::PortObj`]'s methods — the actual I/O and the
 //! `PortState` representation live in `src/lib.rs` next to `ErrorObj` and
 //! `StructObj`, following the same "representation access is Rust, policy is
-//! Lisp" split as the rest of the kernel (see `CLAUDE.md`). The Lisp-facing
+//! Lisp" split as the rest of the kernel (see `AGENTS.md`). The Lisp-facing
 //! names, `with-open-port`, and the text convenience wrappers
 //! (`read-line!`/`read-string!`/`write-string!`) live in `lib/31-ports.lisp`
 //! (the `PORTS` module), mirroring how `lib/30-text.lisp` wraps the UTF-8
