@@ -1035,7 +1035,12 @@ restores it, and each SB-THREAD thread counts its own depth.")
                       (cond
                         ((lambda-obj-p fn)
                          (if (and (lambda-obj-compiled fn) (lc-arity-ok-p fn eval-args))
-                             (return (funcall (lambda-obj-compiled fn) eval-args))
+                             ;; As in LAPPLY-FN: compiled code runs with
+                             ;; its closure's environment current, so
+                             ;; env-sensitive builtins target that
+                             ;; world, not the caller's (issue #797).
+                             (return (let ((*current-env* (lambda-obj-env fn)))
+                                       (funcall (lambda-obj-compiled fn) eval-args)))
                              (let ((new-env (make-child-env (lambda-obj-env fn))))
                                (let ((dyn (bind-params new-env (lambda-obj-params fn) (lambda-obj-rest fn)
                                                         eval-args "lambda")))

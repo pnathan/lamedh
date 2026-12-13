@@ -352,3 +352,12 @@
                                 cset797-root)
                         e)
                   5)))
+
+(deftest cset-compiled-closure-environment
+  ;; A compiled closure invoked from a fresh environment must SET in
+  ;; its own (default) root, not the caller's: (5 1), not (1 5).
+  (def s797x 1)
+  (def s797f (lambda () (set 's797x 5)))
+  (let ((e (make-environment)))
+    (eval '(funcall s797f) e)
+    (assert-equal (list s797x (eval 's797x e)) '(5 1))))

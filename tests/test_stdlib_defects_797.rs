@@ -71,3 +71,40 @@ fn set_preserves_gensym_identity() {
         "5"
     );
 }
+
+#[test]
+fn alist_get_nil_key_long_alist() {
+    // The proper-pair-list validation must stay in tail position: a
+    // 10001-pair alist beginning with (nil . 1) returns 1 instead of
+    // exhausting evaluation frames in the validator.
+    let env = env_with_stdlib();
+    assert_eq!(
+        eval_line(
+            "(progn (def cset797-big nil) \
+               (dotimes (i 10000) (setq cset797-big (cons (cons i i) cset797-big))) \
+               (alist-get nil (cons '(nil . 1) cset797-big)))",
+            &env
+        ),
+        "1"
+    );
+}
+
+#[test]
+fn set_foreign_dynamic_symbol_remaps_without_dynamics() {
+    // A dynamic symbol from this namespace carried into a fresh
+    // environment (which has no dynamics registered) must write the
+    // fresh namespace's binding -- the one reads there resolve to --
+    // not the foreign cell.
+    let env = env_with_stdlib();
+    eval_line("(defdynamic *set797* 1)", &env);
+    assert_eq!(
+        eval_line(
+            "(let ((e (make-environment))) \
+               (eval '(def *set797* 2) e) \
+               (eval '(set '*set797* 5) e) \
+               (list *set797* (eval '*set797* e)))",
+            &env
+        ),
+        "(1 5)"
+    );
+}

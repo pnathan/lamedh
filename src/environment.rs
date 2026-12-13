@@ -2428,9 +2428,14 @@ impl Environment {
     /// gensym never collapses onto the interned symbol that happens to
     /// share its name. A foreign interned symbol (from another
     /// `make-environment` namespace) remaps to this namespace's canonical
-    /// symbol, matching `resolve`'s cross-namespace read. Dynamic symbols
-    /// always write their own cell (shallow binding). Returns the old
-    /// value and whether the target is this namespace's interned symbol.
+    /// symbol, matching `resolve`'s cross-namespace read. A dynamic
+    /// symbol writes its own cell (shallow binding) only under the same
+    /// condition `resolve` reads it there -- this namespace has dynamic
+    /// variables registered; a foreign dynamic symbol carried into a
+    /// namespace without them remaps like any other foreign symbol, so
+    /// the write lands in the binding reads there resolve to. Returns
+    /// the old value and whether the target is this namespace's
+    /// interned symbol.
     pub(crate) fn global_set_symbol(
         &self,
         sym: &Shared<SharedCell<Symbol>>,
@@ -2441,7 +2446,7 @@ impl Environment {
             (s.id, s.name.clone(), s.is_dynamic)
         };
         let canonical_here = self.shared.symbols.borrow().is_canonical(id, sym);
-        let target = if canonical_here || is_dynamic {
+        let target = if canonical_here || (self.shared.has_dynamic.get() && is_dynamic) {
             sym.clone()
         } else {
             self.shared.symbols.borrow_mut().intern(&name)

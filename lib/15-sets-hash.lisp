@@ -38,9 +38,17 @@
         (t (rassoc val (cdr alist)))))
 
 (defun alist-pair-list-p (x)
-  "True if X is a proper list whose every element is a pair."
-  (or (null x)
-      (and (consp x) (consp (car x)) (alist-pair-list-p (cdr x)))))
+  "True if X is a proper list whose every element is a pair. Nested IF
+keeps the recursion in tail position: AND/OR operands evaluate through
+non-tail calls, so a long alist would exhaust evaluation frames before
+ASSOC ever runs."
+  (if (null x)
+      t
+      (if (consp x)
+          (if (consp (car x))
+              (alist-pair-list-p (cdr x))
+              nil)
+          nil)))
 
 (defun alist-get (a b)
   "Return the value associated with a key in an alist (EQUAL), or NIL.

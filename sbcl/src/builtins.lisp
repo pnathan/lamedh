@@ -33,7 +33,12 @@ then fails as not a function); NIL is the empty list, never a name."
     ((functionp fn) (apply fn args))
     ((lambda-obj-p fn)
      (if (and (lambda-obj-compiled fn) (lc-arity-ok-p fn args))
-         (funcall (lambda-obj-compiled fn) args)
+         ;; Bind the closure's environment so env-sensitive builtins
+         ;; (SET's root selection, BOUNDP, EVAL) see the world the
+         ;; compiled code's globals resolve in, not the caller's
+         ;; ambient *CURRENT-ENV* (issue #797).
+         (let ((*current-env* (lambda-obj-env fn)))
+           (funcall (lambda-obj-compiled fn) args))
          (let* ((env (make-child-env (lambda-obj-env fn)))
                 (dyn (bind-params env (lambda-obj-params fn) (lambda-obj-rest fn) args "lambda")))
            (with-dyn-pairs dyn (leval (lambda-obj-body fn) env)))))
