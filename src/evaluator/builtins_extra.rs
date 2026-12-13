@@ -584,8 +584,15 @@ pub(super) fn apply_bitwise_op(
                 } else if *shift < 0 {
                     Ok(LispVal::Number(n >> (-shift)))
                 } else {
-                    // shift is in [0, 63]; wrapping_shl never panics here
-                    Ok(LispVal::Number(n.wrapping_shl(*shift as u32)))
+                    // shift is in [0, 63]; wrapping_shl never panics here.
+                    // Like `ash`, set OVERFLOW exactly when bits are lost,
+                    // i.e. the arithmetic shift back does not recover `n`
+                    // (#802).
+                    let result = n.wrapping_shl(*shift as u32);
+                    if (result >> (*shift as u32)) != *n {
+                        env.set_flag("OVERFLOW");
+                    }
+                    Ok(LispVal::Number(result))
                 }
             } else {
                 Err(LispError::Generic(format!(
@@ -810,7 +817,13 @@ pub(super) fn apply_new_numeric_ops(
                 ));
             }
             match &args[0] {
-                LispVal::Number(n) => Ok(LispVal::Number(n + 1)),
+                LispVal::Number(n) => Ok(LispVal::Number(match n.checked_add(1) {
+                    Some(v) => v,
+                    None => {
+                        env.set_flag("OVERFLOW");
+                        n.wrapping_add(1)
+                    }
+                })),
                 LispVal::Float(f) => Ok(LispVal::Float(f + 1.0)),
                 LispVal::Float32(f) => Ok(LispVal::Float32(f + 1.0)),
                 _ => Err(LispError::Generic(format!(
@@ -826,7 +839,13 @@ pub(super) fn apply_new_numeric_ops(
                 ));
             }
             match &args[0] {
-                LispVal::Number(n) => Ok(LispVal::Number(n - 1)),
+                LispVal::Number(n) => Ok(LispVal::Number(match n.checked_sub(1) {
+                    Some(v) => v,
+                    None => {
+                        env.set_flag("OVERFLOW");
+                        n.wrapping_sub(1)
+                    }
+                })),
                 LispVal::Float(f) => Ok(LispVal::Float(f - 1.0)),
                 LispVal::Float32(f) => Ok(LispVal::Float32(f - 1.0)),
                 _ => Err(LispError::Generic(format!(
