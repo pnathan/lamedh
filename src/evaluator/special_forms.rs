@@ -1363,12 +1363,12 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
                         // Type-check a function name or an arbitrary expression.
                         //
                         // `(check-type name)` / `(check-type 'name)` — function lookup.
-                        // `(check-type expr)` — first try to elaborate `expr` in
-                        //   checker mode.  If the result is the gradual top type `any`
-                        //   (meaning the elaborator hit an untyped operative and gave
-                        //   up), fall back to evaluating `expr`; if it yields a symbol,
-                        //   do a function lookup on that.  This makes
-                        //   `(check-type (defun id (x) x))` work as before.
+                        // `(check-type expr)` -- elaborate `expr` in checker
+                        //   mode and report the inferred type.  The form is
+                        //   never evaluated (#791): an opaque form reports
+                        //   the gradual top type `any`, and an inline
+                        //   `(defun id (x) x)` reports the inferred scheme
+                        //   without defining the function.
                         let cargs = list_to_vec_ctx(rest, "CHECK-TYPE")?;
                         let arg = cargs.first();
                         let msg = match arg {
@@ -1387,17 +1387,17 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
                                     "check-type: malformed quoted form".to_string()
                                 }
                             }
-                            // Any other form: try checker elaboration.
-                            // Falls back to eval→check_function when elaboration
-                            // returns the gradual `any` (opaque operative call).
-                            Some(expr) => match env.jit_check_expr(expr) {
-                                Err(e) => format!("type error: {e}"),
-                                Ok(t) if t != "any" => t,
-                                Ok(_) => match eval(expr, env) {
-                                    Ok(LispVal::Symbol(ref s)) => {
-                                        check_function(&s.borrow().name, env)
-                                    }
-                                    _ => "any".to_string(),
+                            // Any other form: an inline `defun` reports its
+                            // inferred scheme; anything else goes through
+                            // checker elaboration. Never evaluate:
+                            // check-type is a static query, so an opaque
+                            // form reports the gradual top type instead of
+                            // running its effects (#791).
+                            Some(expr) => match check_defun_form(expr, env) {
+                                Some(msg) => msg,
+                                None => match env.jit_check_expr(expr) {
+                                    Err(e) => format!("type error: {e}"),
+                                    Ok(t) => t,
                                 },
                             },
                             None => "check-type: expected an argument".to_string(),

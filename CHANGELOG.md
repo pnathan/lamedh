@@ -28,6 +28,12 @@
   existing callable and its docstring, instead of replacing the
   docstring before the construction error is signalled.
 
+- **Breaking: `check-type` no longer evaluates (#791).** When elaboration yielded
+  the gradual `any`, `check-type` fell back to evaluating the form, running
+  its effects (and inheriting non-termination) on a static query. It now
+  reports `"any"` without evaluation. An inline `(defun name (params) body)`
+  still reports the inferred scheme, inferred without defining the function.
+
 - **Optimizer: multi-form `let` bodies survive (#784).** `opt-pass-let` and
   `opt-collapse-frames` read the body as `(caddr form)`, discarding every
   form after the first, so `(let ((x 1)) (setq y 10) (+ x y))` optimized to
