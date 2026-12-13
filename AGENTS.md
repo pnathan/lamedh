@@ -4,7 +4,7 @@ This file provides guidance to Codex and other coding agents when working with t
 
 ## Attribution (mandatory for agents)
 
-Following the Linux kernel's AI-assistant rules: every commit you write or materially assist carries `Assisted-by: AGENT_NAME:MODEL_VERSION [TOOL1] [TOOL2]` (e.g. `Assisted-by: Codex:gpt-5 clippy`; list only specialized analysis tools, not git/cargo/editors). **Never add `Signed-off-by` or `Co-developed-by` for yourself**; only a human certifies the DCO. State in the PR body that it is AI-assisted. The PR title names the issue it addresses: `type(scope): description (#N)`. Details: `CONTRIBUTING.md`.
+Following the Linux kernel's AI-assistant rules: every commit you write or materially assist carries `Assisted-by: AGENT_NAME:MODEL_VERSION [TOOL1] [TOOL2]` (e.g. `Assisted-by: Codex:gpt-5 clippy`; list only specialized analysis tools, not git/cargo/editors). **Never add `Signed-off-by` or `Co-developed-by` for yourself**; only a human certifies the DCO. State in the PR body that it is AI-assisted, and end the body with the same `Assisted-by` trailer (and optional provenance trailers) as your commits; the PR description follows the commit-message attribution rules in full. The PR title names the issue it addresses: `type(scope): description (#N)`. Details: `CONTRIBUTING.md`.
 
 ## Choosing work
 
@@ -51,6 +51,8 @@ Run `cargo fmt --all` and `cargo clippy --workspace --all-targets --features fuz
 ## CI (GitHub Actions)
 
 CI runs on PRs into `main` and into version branches (`[0-9]+.[0-9]+.[0-9]+`, e.g. `0.5.0`), and on pushes to both.
+
+- **PR runs use `pull_request_target`.** GitHub runs the workflow file from the base side, never a PR's edited copy, so a workflow change takes effect only once merged (a PR cannot test its own workflow edits; run the workflow on its branch by hand). Runs need no approval. The PR's code is checked out by head SHA and is untrusted: in `rust.yml`, `sbcl.yml` and `lamedh-asm.yml`, never reference a secret, never widen `permissions` beyond `contents: read`, keep `persist-credentials: false` on every checkout, and never let a PR run save a cache (`save-if`). Release-tag runs restore no cache.
 
 - **Fast set, every PR** (`rust.yml`): `LINT` (fmt + clippy), `wasm32`, and `DEFAULT` (release test suite). `sbcl.yml` and `lamedh-asm.yml` run only when their paths (or `lib/`, `conformance/`) change.
 - **On demand, PRs only** (`rust.yml`): `NDF` (`--no-default-features`) and `FUZZ` (the `brutal_correctness` battery). Trigger by adding the **`full-ci`** label to the PR, or by running the CI workflow manually (Actions tab → CI → Run workflow, or `gh workflow run CI --ref <branch>`), which runs every job.
@@ -156,7 +158,7 @@ Kernel/Rust changes are appropriate for hot-path evaluation mechanics that have 
 - **Major/minor work happens on a version branch** named for the version (e.g. `0.5.0`). PRs for that work target the version branch, never trunk.
 - **PR flow:** when a PR is ready it gets an Opus review, then auto-merges into the version branch.
 - **Branch readiness:** before the version branch merges to trunk, evaluate its readiness and reliability (`scripts/gauntlet.sh` green: `DEFAULT`/`NDF`/`FUZZ`/`CLIPPY`-GREEN, plus a `CHANGELOG.md` entry check for every commit since the previous tag).
-- Always push branches. Commits carry the `Assisted-by` trailer when a bot wrote or assisted them (see Attribution above); bots never add `Signed-off-by`. PR bodies say when the PR is AI-assisted.
+- Always push branches. Commits carry the `Assisted-by` trailer when a bot wrote or assisted them (see Attribution above); bots never add `Signed-off-by`. PR bodies say when the PR is AI-assisted and carry the same trailers as the commits.
 - Long runs (gauntlet, full test suite, benchmarks) go to the cloud, not a local machine.
 
 ## Changelog Requirement
