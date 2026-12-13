@@ -16,6 +16,12 @@
   `(:capabilities ())` read as key-omitted and applied no attenuation,
   granting every host capability. Key presence is now tested separately
   from the value, so the empty list is the empty set.
+- **Doc-test harness: annotations on any line of a multi-line form are
+  compared (#864).** `split_annotation` ran per line and only the
+  completing line's `; => value` was checked, so an annotation on the
+  first line of a form spanning several lines was silently dropped. The
+  harness now collects annotations while a form accumulates and compares
+  each with the form's value.
 
 - **Optimizer: multi-form `let` bodies survive (#784).** `opt-pass-let` and
   `opt-collapse-frames` read the body as `(caddr form)`, discarding every

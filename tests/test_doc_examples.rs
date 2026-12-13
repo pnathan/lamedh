@@ -105,10 +105,104 @@ fn matches_expected(printed: &str, expected: &str) -> bool {
             .is_some_and(|rest| rest.starts_with(char::is_whitespace))
 }
 
+/// Count top-level forms in `src`: `(complete, trailing_incomplete)`.
+/// Annotations are already stripped, so no comments remain; strings and
+/// quoted forms are handled.
+fn count_forms(src: &str) -> (usize, bool) {
+    let mut complete = 0usize;
+    let mut depth = 0i32;
+    let mut in_string = false;
+    let mut escaped = false;
+    let mut in_atom = false;
+    // A top-level atom made only of prefix characters (' ` , #) attaches
+    // to the following form instead of counting as a form itself, so
+    // `'(a b)` and `#(1 2)` are one form each.
+    let mut atom_prefix_only = false;
+    for c in src.chars() {
+        if in_string {
+            match (escaped, c) {
+                (true, _) => escaped = false,
+                (false, '\\') => escaped = true,
+                (false, '"') => {
+                    in_string = false;
+                    if depth == 0 {
+                        complete += 1;
+                    }
+                }
+                _ => {}
+            }
+            continue;
+        }
+        match c {
+            '"' => {
+                if depth == 0 && in_atom {
+                    if !atom_prefix_only {
+                        complete += 1;
+                    }
+                    in_atom = false;
+                    atom_prefix_only = false;
+                }
+                in_string = true;
+            }
+            '(' => {
+                if depth == 0 && in_atom {
+                    if !atom_prefix_only {
+                        complete += 1;
+                    }
+                    in_atom = false;
+                    atom_prefix_only = false;
+                }
+                depth += 1;
+            }
+            ')' => {
+                depth -= 1;
+                if depth == 0 {
+                    complete += 1;
+                }
+            }
+            c if c.is_whitespace() => {
+                if depth == 0 && in_atom {
+                    if !atom_prefix_only {
+                        complete += 1;
+                    }
+                    in_atom = false;
+                    atom_prefix_only = false;
+                }
+            }
+            _ => {
+                if depth == 0 {
+                    if !in_atom {
+                        in_atom = true;
+                        atom_prefix_only = matches!(c, '\'' | '`' | ',' | '#');
+                    } else if !matches!(c, '\'' | '`' | ',' | '#') {
+                        atom_prefix_only = false;
+                    }
+                }
+            }
+        }
+    }
+    (complete, depth > 0 || in_atom || in_string)
+}
+
+/// Index of the form an annotation on this line belongs to, given the
+/// chunk accumulated so far plus this line's code: the still-incomplete
+/// form if there is one, otherwise the last complete form. This keeps
+/// `(+ ; => 3\n 1 2) 9` comparing 3 with the first form's value, not
+/// with the trailing form's.
+fn annotation_form_index(chunk_so_far: &str) -> usize {
+    let (complete, trailing) = count_forms(chunk_so_far);
+    if trailing {
+        complete
+    } else {
+        complete.saturating_sub(1)
+    }
+}
+
 fn check_value(
     result: &Result<Vec<LispVal>, LispError>,
     expected: &str,
     form: &str,
+    index: Option<usize>,
 ) -> Result<(), String> {
     let wants_error = expected.to_ascii_lowercase().starts_with("error");
     match result {
@@ -116,7 +210,11 @@ fn check_value(
         Err(e) => Err(format!("{}: signalled {e}", form.trim())),
         Ok(_) if wants_error => Err(format!("{}: expected an error", form.trim())),
         Ok(values) => {
-            let printed = values.last().map(printer::print).unwrap_or_default();
+            let value = match index {
+                Some(i) => values.get(i),
+                None => values.last(),
+            };
+            let printed = value.map(printer::print).unwrap_or_default();
             if matches_expected(&printed, expected) {
                 Ok(())
             } else {
@@ -164,6 +262,10 @@ fn run_block(block: &Block) -> Verdict {
     }
 
     let mut chunk = String::new();
+    // Annotations seen on any line of the chunk being accumulated, each
+    // with the index of the form it annotates; all are compared once
+    // the chunk completes.
+    let mut chunk_expected: Vec<(usize, String)> = Vec::new();
     // The bool records whether an annotation already checked the form,
     // so an expected error is not failed again after the loop.
     let mut last: Option<(String, Result<Vec<LispVal>, LispError>, bool)> = None;
@@ -172,12 +274,16 @@ fn run_block(block: &Block) -> Verdict {
         if code.trim().is_empty() && chunk.is_empty() {
             // A comment line. An annotation on it checks the previous form.
             if let (Some(expected), Some((form, result, checked))) = (expected, &mut last) {
-                if let Err(msg) = check_value(result, expected, form) {
+                if let Err(msg) = check_value(result, expected, form, None) {
                     return Verdict::Failed(msg);
                 }
                 *checked = true;
             }
             continue;
+        }
+        if let Some(expected) = expected {
+            let index = annotation_form_index(&format!("{chunk}{code}"));
+            chunk_expected.push((index, expected.to_string()));
         }
         chunk.push_str(code);
         chunk.push('\n');
@@ -188,11 +294,17 @@ fn run_block(block: &Block) -> Verdict {
         let result = eval_all(&form, &env);
         // An unannotated form may be followed by an annotation line; an
         // error left unannotated fails the block after the loop.
-        let checked = expected.is_some();
-        if let Some(expected) = expected
-            && let Err(msg) = check_value(&result, expected, &form)
-        {
-            return Verdict::Failed(msg);
+        let annotations = std::mem::take(&mut chunk_expected);
+        // Checked for the trailing-error rule when an annotation covered
+        // the last form, or covered the error that stopped the chunk
+        // (every annotation passed to reach here).
+        let last_index = count_forms(&form).0.saturating_sub(1);
+        let checked = result.is_err() && !annotations.is_empty()
+            || annotations.iter().any(|(i, _)| *i == last_index);
+        for (index, expected) in &annotations {
+            if let Err(msg) = check_value(&result, expected, &form, Some(*index)) {
+                return Verdict::Failed(msg);
+            }
         }
         last = Some((form, result, checked));
     }
@@ -297,5 +409,49 @@ fn trailing_annotated_error_does_not_fail_block() {
     assert!(matches!(
         run_block(&block("(+ 1 2) ; => 3\n(car 1)\n")),
         Verdict::Failed(_)
+    ));
+}
+
+#[test]
+fn annotation_on_any_line_of_multiline_form_is_compared() {
+    let block = |text: &str| Block {
+        file: "test".to_string(),
+        line: 1,
+        text: text.to_string(),
+    };
+    // Annotation on the first line of a multi-line form.
+    assert!(matches!(
+        run_block(&block("(+ ; => 3\n 1 2)\n")),
+        Verdict::Passed
+    ));
+    // A wrong first-line annotation fails: it is compared, not dropped.
+    assert!(matches!(
+        run_block(&block("(+ ; => 4\n 1 2)\n")),
+        Verdict::Failed(_)
+    ));
+    // Annotation on a middle line, and on the completing line.
+    assert!(matches!(
+        run_block(&block("(+ 1 ; => 3\n 2)\n")),
+        Verdict::Passed
+    ));
+    assert!(matches!(
+        run_block(&block("(+ 1\n 2) ; => 3\n")),
+        Verdict::Passed
+    ));
+    // Multi-form chunk: the annotation belongs to its own form, not to
+    // the chunk's last value.
+    assert!(matches!(
+        run_block(&block("(+ ; => 3\n 1 2) 9\n")),
+        Verdict::Passed
+    ));
+    assert!(matches!(
+        run_block(&block("(+ ; => 9\n 1 2) 9\n")),
+        Verdict::Failed(_)
+    ));
+    // An annotation after a trailing form on the same line checks that
+    // trailing form.
+    assert!(matches!(
+        run_block(&block("(+ 1 2) 9 ; => 9\n")),
+        Verdict::Passed
     ));
 }
