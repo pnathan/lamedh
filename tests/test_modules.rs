@@ -30,7 +30,7 @@ fn definitions_are_stored_qualified_and_cross_reference() {
     assert_eq!(eval_line("(geometry:helper 5)", &e), "15");
     // The unqualified names are NOT bound by definition alone.
     let out = eval_line("(area 2)", &e);
-    assert!(out.contains("Unbound"), "got: {out}");
+    assert!(out.contains("unbound variable"), "got: {out}");
 }
 
 #[test]
@@ -40,7 +40,7 @@ fn import_binds_exports_only() {
     assert_eq!(eval_line("(area 3)", &e), "27");
     // helper was not exported.
     let out = eval_line("(helper 3)", &e);
-    assert!(out.contains("Unbound"), "got: {out}");
+    assert!(out.contains("unbound variable"), "got: {out}");
     let out = eval_line("(import nosuchmodule)", &e);
     assert!(out.contains("unknown module"), "got: {out}");
 }
