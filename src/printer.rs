@@ -62,7 +62,9 @@ pub fn print_limited(val: &LispVal, max_chars: usize) -> String {
         if cur > max_chars {
             return;
         }
-        out.extend(s.chars().take(max_chars + 1 - cur));
+        // max_chars can be usize::MAX; the sentinel character must not overflow.
+        let room = max_chars.saturating_add(1).saturating_sub(cur);
+        out.extend(s.chars().take(room));
     }
     fn push_seq(stack: &mut Vec<Task>, seq: Vec<Task>) {
         stack.extend(seq.into_iter().rev());
@@ -555,6 +557,16 @@ mod tests {
 mod print_limited_tests {
     use super::*;
     use crate::environment::Environment;
+
+    #[test]
+    fn print_limited_takes_a_usize_max_budget_without_overflow() {
+        let env = Environment::new();
+        let val = LispVal::list(vec![
+            LispVal::Symbol(env.intern_symbol("a")),
+            LispVal::Number(42),
+        ]);
+        assert_eq!(print_limited(&val, usize::MAX), print(&val));
+    }
 
     #[test]
     fn print_limited_matches_print_under_the_limit() {
