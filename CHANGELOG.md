@@ -16,7 +16,7 @@
   `(:capabilities ())` read as key-omitted and applied no attenuation,
   granting every host capability. Key presence is now tested separately
   from the value, so the empty list is the empty set.
-- **Duplicate parameter names are definition-time errors (#803).**
+- **Breaking: duplicate parameter names are definition-time errors (#803).**
   `(lambda (x x) x)` was accepted, and the slot path and the tree-walker
   bound the two `x` slots in different orders, so the same call returned
   different values on different paths. `lambda`, `macro`, and `fexpr`
