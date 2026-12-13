@@ -1,11 +1,46 @@
 # v0.5.1 — unreleased
 
+- **Optimizer: `$opt` works on repeat evaluation (#785).** The `$opt`
+  cache-hit path called `(gethash form $opt-cache)` with the arguments
+  reversed (`gethash` takes the table first), so any `$opt` site evaluated
+  a second time — inside a function called twice, or a loop — errored, and
+  the cache never returned a hit. The arguments are swapped (sbcl copy
+  synced).
+
+- **Optimizer: multi-form `let` bodies survive (#784).** `opt-pass-let` and
+  `opt-collapse-frames` read the body as `(caddr form)`, discarding every
+  form after the first, so `(let ((x 1)) (setq y 10) (+ x y))` optimized to
+  just the `setq`. Both passes now treat `(cddr form)` as an implicit
+  `progn` (sbcl copy synced).
+
+- **Overflow flag for `1+`/`add1`, `1-`/`sub1` and `leftshift` (#802).**
+  `add1`/`1+` at `i64::MAX` and `sub1`/`1-` at `i64::MIN` wrapped without
+  setting `OVERFLOW` (and panicked in overflow-checked builds), unlike
+  `+`/`-`. They now use checked arithmetic with the same wrapping fallback
+  and flag. `(leftshift 3 63)` likewise lost bits without the flag; like
+  `ash`, `leftshift` now sets `OVERFLOW` exactly when bits are lost.
+
 - **REPL: `(help)` works in the default world; banner updated (#833).** The
   REPL banner now reads `Lamedh (ל) <version> — Lisp 1.5` and points at
   `(help)`. A REPL line that begins with a `(help …)` call and fails because
   `HELP` is unbound loads the `help-system` library and re-runs the line. This
   is the single autoload exception: every other library, and batch mode
   (`-s`, scripts), still never autoloads.
+
+- **`--version` names the binary (#823).** `lamedh --version` printed
+  `lamedh-cli <version>`, the crate name, while the binary, the docs and the
+  `--help` usage line say `lamedh`. The command now sets `name = "lamedh"`.
+
+- **CLI capabilities (#822).** An unknown `-c/--capability` name now exits 2
+  before evaluation, naming the bad flag, listing the known capabilities,
+  and suggesting the nearest one, in plain, `--test` and `--mcp` modes.
+  Previously a typo was silently accepted and yielded a different sandbox
+  from the one requested.
+- Unknown `--library` / `(require ...)` names now list the available
+  libraries with a did-you-mean suggestion, and the CLI error carries a
+  single prefix.
+- **CLI.** `-i` and `-s` now have real long names, `--load <PATH>` and
+  `--eval <EXPR>`; `--i`/`--s` remain as hidden aliases (#824).
 
 # v0.5.0 — 2026-12-12
 

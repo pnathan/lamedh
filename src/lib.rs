@@ -868,6 +868,7 @@ pub enum BuiltinFunc {
     // lib/06-require.lisp for the Lisp-layer policy these back.
     ModuleSourceLookup,
     ModuleSearchPaths,
+    AvailableModuleNames,
     EvalModuleSource,
     // Binary ports (issue #255, epic #253): kernel substrate wrapped by the
     // PORTS module in lib/31-ports.lisp. Capability-gated construction
@@ -3970,6 +3971,21 @@ const OPTIONAL_MODULES: &[(&str, &str, &str)] = &[
 /// (`$require-resolve-disk` in `lib/06-require.lisp`) since it is ordinary
 /// host-side-effecting work the existing `FILE-EXISTS-P`/`READ-FILE`
 /// builtins already do correctly.
+/// Every module name `require` can resolve without the disk tier:
+/// host-registered names plus the embedded optional modules, sorted and
+/// deduplicated. Backs the `$AVAILABLE-MODULE-NAMES` builtin, which the
+/// unknown-module error in `lib/06-require.lisp` lists for the user.
+pub(crate) fn available_module_names(env: &Shared<Environment>) -> Vec<String> {
+    let mut names: Vec<String> = OPTIONAL_MODULES
+        .iter()
+        .map(|(n, _, _)| n.to_string())
+        .collect();
+    names.extend(env.registered_module_names());
+    names.sort();
+    names.dedup();
+    names
+}
+
 pub(crate) fn module_source_lookup(
     name: &str,
     env: &Shared<Environment>,

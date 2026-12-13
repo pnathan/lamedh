@@ -1222,7 +1222,7 @@ Historical Lisp 1.5 functions:
 | `SEARCH` | Search with predicate |
 | `RECIP` | `1 / x` as float |
 | `SELECT` | Fexpr-based switch statement |
-| `TRACE` / `UNTRACE` | Mark traced functions (stubs) |
+| `TRACE` / `UNTRACE` | Print each call's arguments and result; undo (library `instrument`) |
 
 ### 9.10 Testing framework (`10-testing.lisp`)
 
@@ -2369,7 +2369,9 @@ clone — creating a child frame is one refcount bump, not four.
   interpreter is not `Send`.
 - **No incremental GC**: reference counting with `Rc` means circular structures
   leak memory.
-- **`TRACE`/`UNTRACE`** are defined but are stubs (no actual tracing output).
+- **`TRACE`/`UNTRACE`** live in the `instrument` library, not the core world:
+  `(require 'instrument)` first. `(trace 'f)` prints every call's arguments and
+  result, indented by call depth, until `(untrace 'f)`.
 - **No `READ` from files**: `READ` reads stdin only; there is no
   `WITH-INPUT-FROM-FILE`.
 

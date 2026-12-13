@@ -198,3 +198,41 @@ fn collapse_optimize_form_returns_collapsed_quoted() {
         "42"
     );
 }
+
+// ─── Multi-form LET body (#784) ─────────────────────────────────────────────
+
+/// Plain and optimized evaluation agree for LET bodies of 0-3 forms; the
+/// optimizer used to keep only the first body form.
+#[test]
+fn multi_form_let_body_differential() {
+    let env = env_with_stdlib();
+    for form in [
+        "(let ((x 1)))",
+        "(let ((x 1)) (+ x 1))",
+        "(let ((x 1)) (setq y 10) (+ x y))",
+        "(let ((x 1)) (setq y 10) (setq y (+ y 1)) (+ x y))",
+        "(let ((x 1) (z 2)) (setq y 10) (+ x (+ z y)))",
+    ] {
+        eval_line("(def y 1)", &env);
+        let plain = eval_line(form, &env);
+        eval_line("(def y 1)", &env);
+        let opt = eval_line(&format!("(eval (optimize-form '{form}))"), &env);
+        assert_eq!(plain, opt, "plain/opt disagree on {form}");
+    }
+}
+
+// ─── $opt cache (#785) ───────────────────────────────────────────────────────
+
+/// The same $opt site evaluated three times: the first call populates
+/// $opt-cache, the second and third take the cache-hit path. The gethash
+/// arguments there were reversed (table first), so the second evaluation
+/// errored. Varying the argument also checks the cached form is evaluated
+/// in the caller's environment each time, not replayed as a stale value.
+#[test]
+fn opt_same_site_evaluates_three_times() {
+    let env = env_with_stdlib();
+    eval_line("(defun opt-cache-k (n) ($opt (+ n 1)))", &env);
+    assert_eq!(eval_line("(opt-cache-k 1)", &env), "2");
+    assert_eq!(eval_line("(opt-cache-k 2)", &env), "3");
+    assert_eq!(eval_line("(opt-cache-k 3)", &env), "4");
+}

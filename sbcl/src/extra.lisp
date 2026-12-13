@@ -141,6 +141,8 @@ as a verified type."
         (cons (uiop:read-file-string path) "embedded")
         nil)))
 (defbuiltin "$MODULE-SEARCH-PATHS" () nil)
+(defbuiltin "$AVAILABLE-MODULE-NAMES" ()
+  (mapcar #'car *module-name->file*))
 (defbuiltin "$EVAL-MODULE-SOURCE" (name source)
   (declare (ignore name))
   (dolist (form (lread-all source)) (leval form *global-env*)))

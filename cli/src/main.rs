@@ -177,13 +177,15 @@ impl Completer for LispHelper {
 ///
 /// Parsed by [`clap`] via the `#[derive(Parser)]` macro.
 #[derive(Parser, Debug)]
-#[command(author, version, about, long_about = None)]
+// `name` is the binary the user typed: without it clap takes the crate name
+// and `--version` printed `lamedh-cli 0.5.0` (issue #823).
+#[command(name = "lamedh", author, version, about, long_about = None)]
 struct Args {
     /// Load a file or directory of `.lisp` files before entering the REPL (or
     /// before `-s`).  May be specified multiple times; each path is processed
     /// in order.  Directories are expanded to all `*.lisp` files sorted by
     /// filename — numeric prefixes (`00-`, `01-`, …) control load order.
-    #[arg(short, long, action = clap::ArgAction::Append)]
+    #[arg(short = 'i', long = "load", alias = "i", value_name = "PATH", action = clap::ArgAction::Append)]
     i: Vec<String>,
 
     /// Evaluate one or more s-expressions and print the results, then exit.
@@ -191,7 +193,7 @@ struct Args {
     /// REPL is not started.
     /// Repeatable: each -s string is evaluated in order, in one shared
     /// environment.
-    #[arg(short, long, action = clap::ArgAction::Append)]
+    #[arg(short = 's', long = "eval", alias = "s", value_name = "EXPR", action = clap::ArgAction::Append)]
     s: Vec<String>,
 
     /// Grant a sandbox capability to the interpreter.  May be specified
@@ -388,6 +390,47 @@ const DEFAULT_CAPABILITIES: &[&str] = &[
     "OS-SIGNAL",
 ];
 
+/// Reject unknown `-c/--capability` names before any mode evaluates
+/// anything (issue #822): a typo must not silently yield a different
+/// sandbox from the one requested. Exits 2 naming the bad flag, listing
+/// the known capabilities, and suggesting the nearest one.
+fn validate_capabilities(args: &Args) {
+    for cap in &args.capabilities {
+        let upper = cap.to_uppercase();
+        if DEFAULT_CAPABILITIES.contains(&upper.as_str()) {
+            continue;
+        }
+        let nearest = DEFAULT_CAPABILITIES
+            .iter()
+            .min_by_key(|known| levenshtein(&upper, known))
+            .copied()
+            .unwrap_or("");
+        eprintln!(
+            "error: unknown capability {cap:?} (did you mean {nearest}?); \
+             known capabilities: {}",
+            DEFAULT_CAPABILITIES.join(", ")
+        );
+        std::process::exit(2);
+    }
+}
+
+/// Levenshtein edit distance, for the nearest-capability suggestion.
+fn levenshtein(a: &str, b: &str) -> usize {
+    let a: Vec<char> = a.chars().collect();
+    let b: Vec<char> = b.chars().collect();
+    let mut prev: Vec<usize> = (0..=b.len()).collect();
+    let mut cur = vec![0; b.len() + 1];
+    for i in 1..=a.len() {
+        cur[0] = i;
+        for j in 1..=b.len() {
+            let cost = usize::from(a[i - 1] != b[j - 1]);
+            cur[j] = (prev[j] + 1).min(cur[j - 1] + 1).min(prev[j - 1] + cost);
+        }
+        std::mem::swap(&mut prev, &mut cur);
+    }
+    prev[b.len()]
+}
+
 /// Grant `args`' capabilities to `env`: every [`DEFAULT_CAPABILITIES`] unless
 /// `--sandbox` was passed, then any explicit `-c/--capability` flags on top.
 fn grant_capabilities(args: &Args, env: &Shared<Environment>) {
@@ -489,7 +532,11 @@ fn boot_environment(args: &Args) -> Shared<Environment> {
         .filter(|l| !l.eq_ignore_ascii_case("all"))
     {
         if let Err(e) = lamedh::require_module(library, &env) {
-            eprintln!("error: --library {library}: {e}");
+            // LispError's Display already carries an "Error: " prefix; strip
+            // it so the CLI message has exactly one.
+            let msg = e.to_string();
+            let msg = msg.strip_prefix("Error: ").unwrap_or(&msg);
+            eprintln!("error: --library {library}: {msg}");
             std::process::exit(2);
         }
     }
@@ -587,6 +634,10 @@ fn run_check(args: &Args) -> ! {
 }
 
 fn run(args: Args) {
+    // Before any mode evaluates anything: an unknown capability name is a
+    // usage error in plain, --test and --mcp modes alike (issue #822).
+    validate_capabilities(&args);
+
     // Before any mode builds an environment: the depth limit is per-thread,
     // and this is the interpreter thread (issue #520).
     if let Some(n) = args.max_depth {

@@ -16,6 +16,9 @@ on:
   #   - never reference a secret, and never widen `permissions` beyond
   #     `contents: read`;
   #   - every checkout keeps `persist-credentials: false`;
+  #   - PR-head checkouts set `allow-unsafe-pr-checkout: true` (checkout
+  #     refuses fork code under this event otherwise); that opt-in is sound
+  #     only while every other rule here holds;
   #   - PR runs never save a cache: they run in the base branch's cache scope,
   #     so a save would hand the PR's output to main. A PR's code can still
   #     reach the runner's cache token and write that scope directly, so the
@@ -57,6 +60,10 @@ jobs:
         # The PR's head commit; empty (the event's own ref) outside PRs.
         ref: ${{ github.event.pull_request.head.sha }}
         persist-credentials: false
+        # pull_request_target + fork head: checkout refuses unless opted in.
+        # Safe here only under this file's rules (no secrets, contents: read,
+        # no persisted credentials, no cache save on PR runs).
+        allow-unsafe-pr-checkout: true
     - uses: dtolnay/rust-toolchain@stable
     - uses: Swatinem/rust-cache@v2
       if: ${{ !startsWith(github.ref, 'refs/tags/') }}
@@ -79,6 +86,10 @@ jobs:
         # The PR's head commit; empty (the event's own ref) outside PRs.
         ref: ${{ github.event.pull_request.head.sha }}
         persist-credentials: false
+        # pull_request_target + fork head: checkout refuses unless opted in.
+        # Safe here only under this file's rules (no secrets, contents: read,
+        # no persisted credentials, no cache save on PR runs).
+        allow-unsafe-pr-checkout: true
     - uses: dtolnay/rust-toolchain@stable
     - uses: Swatinem/rust-cache@v2
       if: ${{ !startsWith(github.ref, 'refs/tags/') }}
@@ -101,6 +112,10 @@ jobs:
         # The PR's head commit; empty (the event's own ref) outside PRs.
         ref: ${{ github.event.pull_request.head.sha }}
         persist-credentials: false
+        # pull_request_target + fork head: checkout refuses unless opted in.
+        # Safe here only under this file's rules (no secrets, contents: read,
+        # no persisted credentials, no cache save on PR runs).
+        allow-unsafe-pr-checkout: true
     - uses: dtolnay/rust-toolchain@stable
     - uses: Swatinem/rust-cache@v2
       if: ${{ !startsWith(github.ref, 'refs/tags/') }}
@@ -120,6 +135,10 @@ jobs:
         # The PR's head commit; empty (the event's own ref) outside PRs.
         ref: ${{ github.event.pull_request.head.sha }}
         persist-credentials: false
+        # pull_request_target + fork head: checkout refuses unless opted in.
+        # Safe here only under this file's rules (no secrets, contents: read,
+        # no persisted credentials, no cache save on PR runs).
+        allow-unsafe-pr-checkout: true
     - uses: dtolnay/rust-toolchain@stable
       with:
         components: rustfmt, clippy
@@ -144,6 +163,10 @@ jobs:
         # The PR's head commit; empty (the event's own ref) outside PRs.
         ref: ${{ github.event.pull_request.head.sha }}
         persist-credentials: false
+        # pull_request_target + fork head: checkout refuses unless opted in.
+        # Safe here only under this file's rules (no secrets, contents: read,
+        # no persisted credentials, no cache save on PR runs).
+        allow-unsafe-pr-checkout: true
     - uses: dtolnay/rust-toolchain@stable
       with:
         targets: wasm32-unknown-unknown
@@ -190,6 +213,10 @@ jobs:
         # The PR's head commit; empty (the event's own ref) outside PRs.
         ref: ${{ github.event.pull_request.head.sha }}
         persist-credentials: false
+        # pull_request_target + fork head: checkout refuses unless opted in.
+        # Safe here only under this file's rules (no secrets, contents: read,
+        # no persisted credentials, no cache save on PR runs).
+        allow-unsafe-pr-checkout: true
     - uses: dtolnay/rust-toolchain@stable
       with:
         targets: wasm32-unknown-unknown
