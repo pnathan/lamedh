@@ -73,7 +73,10 @@ fn test_math_type_error_names_the_operator() {
         ("(/ 1 \"a\")", "/"),
     ] {
         let out = lamedh::eval_line(src, &env);
-        assert!(out.contains(&format!("{op}: expected a number")), "{src} -> {out}");
+        assert!(
+            out.contains(&format!("{op}: expected a number")),
+            "{src} -> {out}"
+        );
     }
     // The float path keeps the same wording.
     let out = lamedh::eval_line("(+ 1.0 \"a\")", &env);
