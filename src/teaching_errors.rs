@@ -153,7 +153,7 @@ pub(crate) fn is_cl_ism(name: &str) -> bool {
 pub fn teaching_suffix(name: &str, bound_names: impl Iterator<Item = String>) -> String {
     if let Some(hint) = cl_ism_hint(name) {
         // The name itself is already in the base error message (e.g.
-        // "Unbound variable: LOOP"), so the suffix reads as a continuation
+        // "unbound variable: LOOP"), so the suffix reads as a continuation
         // rather than repeating it: "...LOOP is Common Lisp, not Lamedh —
         // use DOTIMES, WHILE, or MAP".
         return format!(" is Common Lisp, not Lamedh — {hint}");

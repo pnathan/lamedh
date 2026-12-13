@@ -101,14 +101,14 @@ fn let_star_closure_captures_single_frame() {
 fn let_does_not_leak_bindings() {
     let env = env_with_stdlib();
     eval_line("(let ((leak1 1)) leak1)", &env);
-    assert_eq!(eval_line("leak1", &env), "Error: Unbound variable: LEAK1");
+    assert_eq!(eval_line("leak1", &env), "Error: unbound variable: LEAK1");
 }
 
 #[test]
 fn let_star_does_not_leak_bindings() {
     let env = env_with_stdlib();
     eval_line("(let* ((leak2 1)) leak2)", &env);
-    assert_eq!(eval_line("leak2", &env), "Error: Unbound variable: LEAK2");
+    assert_eq!(eval_line("leak2", &env), "Error: unbound variable: LEAK2");
 }
 
 // ---------------------------------------------------------------------------

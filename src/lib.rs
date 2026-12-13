@@ -4318,14 +4318,14 @@ pub fn native_entry(
     env.jit_native_entry(name)
 }
 
-/// Shared `"Unbound variable: ..."` error construction for [`call_function`]
+/// Shared `"unbound variable: ..."` error construction for [`call_function`]
 /// and [`fn_handle`]/[`FnHandle::call`], routed through the same
 /// did-you-mean/CL-ism teaching suffix as the evaluator's own unbound-symbol
 /// error (`teaching_errors::teaching_suffix`) so fast-call errors read
 /// identically to the equivalent `eval_str` failure.
 fn unbound_fn_error(name: &str, env: &Shared<Environment>) -> LispError {
     let suffix = boot::unbound_suffix(name, env);
-    LispError::Generic(format!("Unbound variable: {name}{suffix}"))
+    LispError::Generic(format!("unbound variable: {name}{suffix}"))
 }
 
 /// Evaluate a single line for REPL display, returning a printable string.

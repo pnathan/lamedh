@@ -410,7 +410,7 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
             let value = env.resolve(s).ok_or_else(|| {
                 let name = s.borrow().name.clone();
                 let suffix = crate::boot::unbound_suffix(&name, env);
-                LispError::Generic(format!("Unbound variable: {name}{suffix}"))
+                LispError::Generic(format!("unbound variable: {name}{suffix}"))
             })?;
 
             // Compatibility path for values explicitly bound to a LABEL form.

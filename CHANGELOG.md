@@ -10,6 +10,7 @@ every change; this summary only collects what can break a program.
 
 ## Upgrading: breaking changes at a glance
 
+- **Error text.** An unbound name now reads `unbound variable:` on both tiers; the tree-walker used to capitalise it (`Unbound variable:`), so programs that match the old text must change. (#770)
 - **CLI boot (PR #723).** `lamedh` starts in a small core world.
   Libraries outside the core never autoload: load them with
   `--library NAME` (repeatable; `--library all` restores the whole stdlib),

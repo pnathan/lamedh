@@ -184,19 +184,16 @@ fn error_messages_agree_across_paths() {
 }
 
 /// Known pre-existing difference, pinned so it cannot drift further: an
-/// unbound name reads "Unbound variable" on the tree-walker and "unbound
-/// variable" in compiled code. Same text otherwise.
+/// Pre-existing difference, now fixed: the tree-walker said "Unbound
+/// variable" and compiled code "unbound variable". Both say the same text.
 #[test]
-fn unbound_name_errors_differ_only_in_case() {
+fn unbound_name_errors_match_exactly() {
     with_large_stack(|| {
         for expr in ["(undefined-fn-xyz 1)", "unbound-var-xyz"] {
             let walked = run(expr);
             let compiled = run(&format!("(funcall (lambda () {expr}))"));
             assert!(walked.starts_with("ERROR: "), "{walked}");
-            assert!(
-                walked.eq_ignore_ascii_case(&compiled),
-                "{walked} vs {compiled}"
-            );
+            assert_eq!(walked, compiled);
         }
     });
 }
