@@ -1053,6 +1053,48 @@ desugar_branch in src/jit/elaboration.rs."
                  (hm-desugar-branch 'cond clauses stmt)))))
     (t (error "hm-desugar-branch"))))
 
+(defun hm-print-limited (value limit)
+  "Render VALUE for a diagnostic, stopping traversal once LIMIT characters
+have been emitted, then truncating to LIMIT with an ellipsis. The Lisp
+twin of printer::print_limited: shared structure is never expanded past
+the limit, because every nesting level emits a character before its
+children are visited. Only list structure is walked; atoms render with
+PRIN1-TO-STRING, and opaque values render as #<...> rather than
+expanding their contents."
+  (let ((out "") (stack (list (cons 'val value))))
+    (while (and stack (<= (string-length out) limit))
+      (let ((task (car stack)))
+        (setq stack (cdr stack))
+        (cond
+          ((eq (car task) 'text)
+           (setq out (concat out (cdr task))))
+          ((eq (car task) 'tail)
+           (let ((v (cdr task)))
+             (cond
+               ((null v) (setq out (concat out ")")))
+               ((consp v)
+                (setq stack (cons (cons 'text " ")
+                                  (cons (cons 'val (car v))
+                                        (cons (cons 'tail (cdr v)) stack)))))
+               (t
+                (setq stack (cons (cons 'text " . ")
+                                  (cons (cons 'val v)
+                                        (cons (cons 'text ")") stack))))))))
+          (t
+           (let ((v (cdr task)))
+             (cond
+               ((consp v)
+                (setq stack (cons (cons 'text "(")
+                                  (cons (cons 'val (car v))
+                                        (cons (cons 'tail (cdr v)) stack)))))
+               ((or (null v) (symbolp v) (stringp v) (numberp v)
+                    (characterp v))
+                (setq out (concat out (prin1-to-string v))))
+               (t (setq out (concat out "#<...>")))))))))
+    (if (> (string-length out) limit)
+        (concat (substring out 0 (- limit 3)) "...")
+        out)))
+
 (defun hm-check-let-star (args)
   "ARGS of a `let*`, unchanged, once they have the evaluator's shapes (#522): a
 binding list, a body, and every binding a `(name init)` pair -- so `let-typed`'s
@@ -1064,7 +1106,7 @@ src/jit/elaboration.rs."
     (t (let ((bad (hm-bad-let-star-binding (car args))))
          (if bad
              (error (concat "LET*: each binding must be (NAME VALUE), got "
-                            (princ-to-string (car bad))))
+                            (hm-print-limited (car bad) 60)))
              args)))))
 
 (defun hm-bad-let-star-binding (bindings)
@@ -1472,7 +1514,7 @@ LET's value is discarded, so its body is elaborated in statement mode (#513)."
                     (t (error (concat (if (eq form 'let-typed)
                                            "LET-TYPED: each binding must be (NAME TYPE VALUE) or (NAME VALUE), got "
                                            "LET: each binding must be (NAME VALUE), got ")
-                                       (princ-to-string b)))))))
+                                       (hm-print-limited b 60)))))))
               (car args))
         (hm-elab-body state inner (cdr args) stmt))))
 

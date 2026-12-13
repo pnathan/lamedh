@@ -255,7 +255,7 @@ fn malformed_binding_diagnostic_is_bounded_on_shared_structure() {
     let env = env_with_stdlib();
     eval_line("(setq d830 'x)", &env);
     for _ in 0..25 {
-        eval_line("(setq d830 (cons d830 d830))", &env);
+        eval_line("(progn (setq d830 (cons d830 d830)) nil)", &env);
     }
     // The wrong-length binding embeds 25 shared levels; printing it in
     // full would expand to 2^25 leaves before truncation.
@@ -271,4 +271,25 @@ fn malformed_binding_diagnostic_is_bounded_on_shared_structure() {
         "{out}"
     );
     assert!(out.chars().count() < 120, "{out}");
+    // The portable HM checker bounds its rendering the same way.
+    // A three-element binding is the (NAME TYPE VALUE) shape here, so use
+    // four elements to reach the shape error.
+    let out = eval_line(
+        "(hm-check-expr (list 'let (list (list 'x 1 2 d830)) 0))",
+        &env,
+    );
+    assert!(
+        out.contains("LET: each binding must be (NAME VALUE), got (X 1 2 (((("),
+        "{out}"
+    );
+    assert!(out.chars().count() < 160, "{out}");
+    let out = eval_line(
+        "(hm-check-expr (list 'let* (list (list 'x 1 d830)) 0))",
+        &env,
+    );
+    assert!(
+        out.contains("LET*: each binding must be (NAME VALUE), got (X 1 (((("),
+        "{out}"
+    );
+    assert!(out.chars().count() < 160, "{out}");
 }
