@@ -30,14 +30,15 @@ This single form generates a constructor, a predicate, and one accessor per
 field:
 
 ```lisp
-lamedh -s '(progn (defrecord point (x int64) (y int64))
-                   (list (make-point 3 4) (point-p (make-point 3 4)) (point-x (make-point 3 4))))'
+(progn (defrecord point (x int64) (y int64))
+                   (list (make-point 3 4) (point-p (make-point 3 4)) (point-x (make-point 3 4))))
 ; => (#S(POINT 3 4) T 3)
 ```
 
 The general shape is:
 
 ```lisp
+; doc-test: skip
 (defrecord Name
   (field type) (field type) ...
   (:invariant expr...)   ; optional
@@ -48,8 +49,8 @@ A field written as a bare symbol (no parentheses, no type) means
 `(field any)` — untyped, gradual storage:
 
 ```lisp
-lamedh -s '(progn (defrecord parcel contents)
-                   (parcel-contents (make-parcel (quote anything))))'
+(progn (defrecord parcel contents)
+                   (parcel-contents (make-parcel (quote anything))))
 ; => ANYTHING
 ```
 
@@ -85,16 +86,17 @@ is not a structural type system pretending to be nominal — the brand is
 part of the value, checked at the accessor:
 
 ```lisp
-lamedh -s '(progn (defrecord point (x int64) (y int64))
+; doc-test: native
+(progn (defrecord point (x int64) (y int64))
                    (defrecord vec2 (x int64) (y int64))
-                   (check-type (point-x (make-vec2 1 2))))'
+                   (check-type (point-x (make-vec2 1 2))))
 ; => "type error: `POINT-X` arg 0 expects POINT, got VEC2"
 ```
 
 ```lisp
-lamedh -s '(progn (defrecord alpha (value int64))
+(progn (defrecord alpha (value int64))
                    (defrecord beta (value int64))
-                   (alpha-p (make-beta 1)))'
+                   (alpha-p (make-beta 1)))
 ; => ()
 ```
 
@@ -110,9 +112,9 @@ that happens to have this field," reach for `record-ref` — a checker-native
 primitive that reads a field *by name* rather than by brand:
 
 ```lisp
-lamedh -s '(progn (defrecord point (x int64) (y int64))
+(progn (defrecord point (x int64) (y int64))
                    (defun worth (p) (record-ref p (quote x)))
-                   (worth (make-point 3 4)))'
+                   (worth (make-point 3 4)))
 ; => 3
 ```
 
@@ -120,10 +122,11 @@ The interesting part is what the checker infers for `worth` with zero
 annotations:
 
 ```lisp
-lamedh -s '(progn (defrecord point (x int64) (y int64))
+; doc-test: native
+(progn (defrecord point (x int64) (y int64))
                    (defrecord box (x int64) (y int64) (w int64))
                    (defun worth (p) (record-ref p (quote x)))
-                   (see-type (quote worth)))'
+                   (see-type (quote worth)))
 ; => (CHECKED (FORALL (A B) (-> ((RECORD ((X A)) B)) A)))
 ```
 
@@ -137,10 +140,10 @@ every record that has the field it asks for, differently shaped records
 included:
 
 ```lisp
-lamedh -s '(progn (defrecord coin (value int64))
+(progn (defrecord coin (value int64))
                    (defrecord chest (value int64) (items (list string)))
                    (defun worth (x) (record-ref x (quote value)))
-                   (list (worth (make-coin 5)) (worth (make-chest 9 (list "gold")))))'
+                   (list (worth (make-coin 5)) (worth (make-chest 9 (list "gold")))))
 ; => (5 9)
 ```
 
@@ -148,9 +151,9 @@ lamedh -s '(progn (defrecord coin (value int64))
 record, same brand, with one field replaced.
 
 ```lisp
-lamedh -s '(progn (defrecord point (x int64) (y int64))
+(progn (defrecord point (x int64) (y int64))
                    (list (record-with (make-point 3 4) (quote x) 99)
-                         (point-p (record-with (make-point 1 2) (quote x) 9))))'
+                         (point-p (record-with (make-point 1 2) (quote x) 9))))
 ; => (#S(POINT 99 4) T)
 ```
 
@@ -159,8 +162,9 @@ does not have — this is a genuine static/dynamic row error, not a silent
 `nil`:
 
 ```lisp
-lamedh -s '(progn (defrecord point (x int64) (y int64))
-                   (check-type (record-with (make-point 3 4) (quote z) 99)))'
+; doc-test: native
+(progn (defrecord point (x int64) (y int64))
+                   (check-type (record-with (make-point 3 4) (quote z) 99)))
 ; => "type error: `record-with`: struct POINT has no field z"
 ```
 
@@ -177,8 +181,9 @@ nothing checkable by itself and degrades *that field only* to `any`. A
 its checked types.
 
 ```lisp
-lamedh -s '(progn (defrecord widget (x list) (y (mystery-compound int64)))
-                   (list (see-type (quote widget-x)) (see-type (quote widget-y))))'
+; doc-test: native
+(progn (defrecord widget (x list) (y (mystery-compound int64)))
+                   (list (see-type (quote widget-x)) (see-type (quote widget-y))))
 ; => ((DECLARED (-> (WIDGET) ANY)) (DECLARED (-> (WIDGET) ANY)))
 ```
 
@@ -192,14 +197,16 @@ the first place the field is actually used, rather than as quietly-dropped
 checking:
 
 ```lisp
-lamedh -s '(progn (defrecord widget (x bogus-type) (y (mystery-compound int64)))
-                   (list (see-type (quote widget-x)) (see-type (quote widget-y))))'
+; doc-test: native
+(progn (defrecord widget (x bogus-type) (y (mystery-compound int64)))
+                   (list (see-type (quote widget-x)) (see-type (quote widget-y))))
 ; => ((DECLARED (-> (WIDGET) BOGUS-TYPE)) (DECLARED (-> (WIDGET) ANY)))
 ```
 
 ```lisp
-lamedh -s '(progn (defrecord widget (x bogus-type) (y (mystery-compound int64)))
-                   (check-type (+ 1 (widget-x (make-widget 1 2)))))'
+; doc-test: native
+(progn (defrecord widget (x bogus-type) (y (mystery-compound int64)))
+                   (check-type (+ 1 (widget-x (make-widget 1 2)))))
 ; => "type error: in call to `MAKE-WIDGET`: cannot unify int64 with BOGUS-TYPE"
 ```
 
@@ -207,13 +214,14 @@ Compound types the checker *does* understand ride through unchanged —
 `list`, `array`, `pair`, and `record` (including nested record brands):
 
 ```lisp
-lamedh -s '(progn (defrecord thing (x (pair int64 string))) (see-type (quote thing-x)))'
+; doc-test: native
+(progn (defrecord thing (x (pair int64 string))) (see-type (quote thing-x)))
 ; => (DECLARED (-> (THING) (PAIR INT64 STRING)))
 ```
 
 ```lisp
-lamedh -s '(progn (defrecord inner (v int64)) (defrecord outer (i inner))
-                   (outer-i (make-outer (make-inner 5))))'
+(progn (defrecord inner (v int64)) (defrecord outer (i inner))
+                   (outer-i (make-outer (make-inner 5))))
 ; => #S(INNER 5)
 ```
 
@@ -232,12 +240,13 @@ array of scalars for the compiled tier; anything else — a `list`, a
 `string`, a `symbol`, a nested record, a `pair` — runs dynamic.
 
 ```lisp
-lamedh -s '(progn (defrecord point (x int64) (y int64))
+; doc-test: native
+(progn (defrecord point (x int64) (y int64))
                    (defrecord chest (items (list string)))
                    (defrecord grid (cells (array int64)) (n int64))
                    (list (record-compiled-p (quote point))
                          (record-compiled-p (quote chest))
-                         (record-compiled-p (quote grid))))'
+                         (record-compiled-p (quote grid))))
 ; => (T () T)
 ```
 
@@ -249,8 +258,9 @@ definition, since `record-ref` is a checker-native primitive rather than a
 body the checker can re-derive a scheme from):
 
 ```lisp
-lamedh -s '(progn (defrecord point (x int64) (y int64))
-                   (condense-check-type (quote point)))'
+; doc-test: native
+(progn (defrecord point (x int64) (y int64))
+                   (condense-check-type (quote point)))
 ; => ((MAKE-POINT TYPED (TYPED (-> (INT64 INT64) POINT) COMPILED))
 ;     (POINT-P DECLARED (DECLARED (FORALL (A) (-> (A) BOOL))))
 ;     (VALIDATE-POINT DECLARED (DECLARED (-> (POINT) BOOL)))
@@ -270,8 +280,8 @@ Records print in one readable form, `#S(BRAND field...)`, whatever their
 tier:
 
 ```lisp
-lamedh -s '(progn (defrecord chest (value int64) (items (list string)))
-                   (make-chest 9 (list "gold" "gem")))'
+(progn (defrecord chest (value int64) (items (list string)))
+                   (make-chest 9 (list "gold" "gem")))
 ; => #S(CHEST 9 ("gold" "gem"))
 ```
 
@@ -279,7 +289,7 @@ The reader accepts that same syntax back as source — `#S(...)` is a
 literal, not just a printer artifact:
 
 ```lisp
-lamedh -s '(progn (defrecord point (x int64) (y int64)) (point-x #S(POINT 7 8)))'
+(progn (defrecord point (x int64) (y int64)) (point-x #S(POINT 7 8)))
 ; => 7
 ```
 
@@ -291,9 +301,9 @@ two records; that derivation exists for when you want a *named*,
 checker-declared function (§4.7):
 
 ```lisp
-lamedh -s '(progn (defrecord point (x int64) (y int64))
+(progn (defrecord point (x int64) (y int64))
                    (list (equal (make-point 3 4) (read-from-string (prin1-to-string (make-point 3 4))))
-                         (equal (make-point 1 2) (make-point 1 2))))'
+                         (equal (make-point 1 2) (make-point 1 2))))
 ; => (T T)
 ```
 
@@ -304,9 +314,9 @@ It is **enforced at construction** — `make-Name` refuses a violating
 value — and also available as the generated judgment `validate-Name`:
 
 ```lisp
-lamedh -s '(progn (defrecord acct (bal int64) (:invariant (>= bal 0)))
+(progn (defrecord acct (bal int64) (:invariant (>= bal 0)))
                    (list (validate-acct (make-acct 5))
-                         (errorset (quote (make-acct -5)))))'
+                         (errorset (quote (make-acct -5)))))
 ; => (T ())
 ```
 
@@ -318,8 +328,8 @@ constructor door — `record-with` updates and `#S` reader literals — so
 validate explicitly after either when the invariant matters:
 
 ```lisp
-lamedh -s '(progn (defrecord acct (bal int64) (:invariant (>= bal 0)))
-                   (validate-acct (record-with (make-acct 5) (quote bal) -1)))'
+(progn (defrecord acct (bal int64) (:invariant (>= bal 0)))
+                   (validate-acct (record-with (make-acct 5) (quote bal) -1)))
 ; => ()
 ```
 
@@ -333,18 +343,18 @@ Three targets exist:
 | `lens` | `Name->plist`, `plist->Name`, and a law `Name-lens-roundtrip` |
 
 ```lisp
-lamedh -s '(progn (defrecord point (x int64) (y int64))
+(progn (defrecord point (x int64) (y int64))
                    (derive point equality) (derive point printer)
                    (list (point-equal (make-point 1 2) (make-point 1 2))
                          (point-equal (make-point 1 2) (make-point 3 4))
-                         (point->plist (make-point 1 2))))'
+                         (point->plist (make-point 1 2))))
 ; => (T () ((X . 1) (Y . 2)))
 ```
 
 ```lisp
-lamedh -s '(progn (defrecord point (x int64) (y int64)) (derive point lens)
+(progn (defrecord point (x int64) (y int64)) (derive point lens)
                    (list (point-lens-roundtrip (make-point 1 2))
-                         (plist->point (point->plist (make-point 5 6)))))'
+                         (plist->point (point->plist (make-point 5 6)))))
 ; => (T #S(POINT 5 6))
 ```
 
@@ -368,13 +378,15 @@ are two builtins:
   defined function), as data.
 
 ```lisp
-lamedh -s '(list (check-type (+ 1 2)) (check-type (+ 1 "a")))'
+; doc-test: native
+(list (check-type (+ 1 2)) (check-type (+ 1 "a")))
 ; => ("int64" "type error: `+` operands disagree: Int64 vs Str")
 ```
 
 `see-type` reports one of five verdict shapes:
 
 ```lisp
+; doc-test: skip
 TYPED      (TYPED sig COMPILED|INTERPRETED)   ; registered typed/compiled function
 CHECKED    (CHECKED scheme)                    ; inferred from the body — a real guarantee,
                                                 ; unless VACUOUS (see below)
@@ -384,7 +396,8 @@ TYPE-ERROR (TYPE-ERROR msg)                    ; the checker rejects the definit
 ```
 
 ```lisp
-lamedh -s "(progn (defun inc (x) (+ x 1)) (list (see-type 'inc) (see-type 'car)))"
+; doc-test: native
+(progn (defun inc (x) (+ x 1)) (list (see-type 'inc) (see-type 'car)))
 ; => ((TYPED (-> (INT64) INT64) COMPILED) (DYNAMIC "variadic or not a plain lambda"))
 ```
 
@@ -395,12 +408,12 @@ type variable that no argument constrains proves nothing about that result
 contradiction:
 
 ```lisp
-lamedh -s "(list (condense-classify '(typed (-> (int64) int64) compiled))
+(list (condense-classify '(typed (-> (int64) int64) compiled))
                  (condense-classify '(checked (forall (a b c) (-> (a b) c))))
                  (condense-classify '(checked (-> (int64) int64)))
                  (condense-classify '(declared (-> (int64) int64)))
-                 (condense-classify '(dynamic \"reason\"))
-                 (condense-classify '(type-error \"msg\")))"
+                 (condense-classify '(dynamic "reason"))
+                 (condense-classify '(type-error "msg")))
 ; => (TYPED VACUOUS CHECKED DECLARED DYNAMIC TYPE-ERROR)
 ```
 
@@ -432,7 +445,8 @@ kept dynamic. It is what `defrecord` itself uses internally to give every
 generated dynamic-tier operation a real, checkable signature:
 
 ```lisp
-lamedh -s "(progn (declare-type! 'my-len '(-> ((list any)) int64)) (see-type 'my-len))"
+; doc-test: native
+(progn (declare-type! 'my-len '(-> ((list any)) int64)) (see-type 'my-len))
 ; => (DECLARED (-> ((LIST ANY)) INT64))
 ```
 
@@ -449,10 +463,11 @@ call to `any`. This is what lets a row type flow through an arbitrary chain
 of helpers with zero annotations anywhere:
 
 ```lisp
-lamedh -s "(progn (defun the-hp (x) (record-ref x 'hp))
+; doc-test: native
+(progn (defun the-hp (x) (record-ref x 'hp))
                    (defun half-hp (x) (/ (the-hp x) 2))
                    (defun weak-p (x) (< (half-hp x) 3))
-                   (see-type 'weak-p))"
+                   (see-type 'weak-p))
 ; => (CHECKED (FORALL (A) (-> ((RECORD ((HP INT64)) A)) BOOL)))
 ```
 
@@ -461,9 +476,10 @@ derived, no axioms. The static error at the bottom of the chain travels all
 the way up to whoever calls it wrong:
 
 ```lisp
-lamedh -s "(progn (defrecord disc (r int64))
+; doc-test: native
+(progn (defrecord disc (r int64))
                    (defun the-cost (x) (record-ref x 'cost))
-                   (check-type (the-cost (make-disc 2))))"
+                   (check-type (the-cost (make-disc 2))))
 ; => "type error: in call to `THE-COST`: struct DISC has no field cost"
 ```
 
@@ -485,7 +501,8 @@ run.
 and always compiles to native code:
 
 ```lisp
-lamedh -s "(progn (defun-typed (sq int64) ((x int64)) (* x x)) (list (sq 5) (see-type 'sq)))"
+; doc-test: native
+(progn (defun-typed (sq int64) ((x int64)) (* x x)) (list (sq 5) (see-type 'sq)))
 ; => (25 (TYPED (-> (INT64) INT64) COMPILED))
 ```
 
@@ -497,7 +514,8 @@ names, `(name type)` pairs, or a mix, and an optional return type before
 the body:
 
 ```lisp
-lamedh -s "(progn (defun* dot (x int64) (y int64) int64 (* x y)) (list (dot 3 4) (see-type 'dot)))"
+; doc-test: native
+(progn (defun* dot (x int64) (y int64) int64 (* x y)) (list (dot 3 4) (see-type 'dot)))
 ; => (12 (TYPED (-> (INT64 INT64) INT64) COMPILED))
 ```
 
@@ -507,7 +525,8 @@ in a way that stays generic — it falls back to a plain, checked (not
 compiled) function instead of erroring:
 
 ```lisp
-lamedh -s "(progn (defun* mysq (x) (* x x)) (list (mysq 5) (see-type 'mysq)))"
+; doc-test: native
+(progn (defun* mysq (x) (* x x)) (list (mysq 5) (see-type 'mysq)))
 ; => (25 (CHECKED (FORALL (A) (-> (A) A))))
 ```
 
@@ -540,8 +559,8 @@ The union predicate, `shape-p`, is true for a value built by any
 constructor of the variant and false for everything else:
 
 ```lisp
-lamedh -s '(progn (defvariant shape (circle (r int64)) (rect (w int64) (h int64)))
-                   (list (circle 3) (shape-p (circle 3)) (shape-p (rect 1 1)) (shape-p 5)))'
+(progn (defvariant shape (circle (r int64)) (rect (w int64) (h int64)))
+                   (list (circle 3) (shape-p (circle 3)) (shape-p (rect 1 1)) (shape-p 5)))
 ; => (#S(CIRCLE 3) T T ())
 ```
 
@@ -553,9 +572,9 @@ arguments — `(none)`, shown later in this section, is one.
 fields positionally, clause by clause:
 
 ```lisp
-lamedh -s "(progn (defvariant shape (circle (r int64)) (rect (w int64) (h int64)))
+(progn (defvariant shape (circle (r int64)) (rect (w int64) (h int64)))
                    (defun area (s) (variant-case s (circle (r) (* 3 (* r r))) (rect (w h) (* w h))))
-                   (list (area (circle 3)) (area (rect 2 4))))"
+                   (list (area (circle 3)) (area (rect 2 4))))
 ; => (27 8)
 ```
 
@@ -564,14 +583,14 @@ The distinguishing feature is exhaustiveness: unless the case has an
 `variant-case` errors and names exactly what is missing:
 
 ```lisp
-lamedh -s "(progn (defvariant shape (circle (r int64)) (rect (w int64) (h int64)))
-                   (variant-case (circle 3) (circle (r) r)))"
+(progn (defvariant shape (circle (r int64)) (rect (w int64) (h int64)))
+                   (variant-case (circle 3) (circle (r) r)))
 ; => Error: variant-case over SHAPE is not exhaustive; missing: (RECT)
 ```
 
 ```lisp
-lamedh -s "(progn (defvariant shape (circle (r int64)) (rect (w int64) (h int64)))
-                   (variant-case (rect 1 2) (circle (r) r) (else 'other)))"
+(progn (defvariant shape (circle (r int64)) (rect (w int64) (h int64)))
+                   (variant-case (rect 1 2) (circle (r) r) (else 'other)))
 ; => OTHER
 ```
 
@@ -590,9 +609,10 @@ and a value built by *any* of that variant's constructors — but only that
 variant's constructors — type-checks against it:
 
 ```lisp
-lamedh -s "(progn (defvariant shape (circle (r int64)) (rect (w int64) (h int64)))
+; doc-test: native
+(progn (defvariant shape (circle (r int64)) (rect (w int64) (h int64)))
                    (defun area (s) (variant-case s (circle (r) (* 3 (* r r))) (rect (w h) (* w h))))
-                   (list (see-type 'area) (check-type (area (circle 3))) (check-type (area 5))))"
+                   (list (see-type 'area) (check-type (area (circle 3))) (check-type (area 5))))
 ; => ((CHECKED (-> (SHAPE) INT64)) "int64"
 ;     "type error: in call to `AREA`: cannot unify int64 with SHAPE")
 ```
@@ -601,8 +621,9 @@ Parametric variants infer too — a consumer that never touches the payload
 stays polymorphic, and one that does pins the parameter:
 
 ```lisp
-lamedh -s "(progn (defun unwrap-or0 (o) (variant-case o (some (v) v) (none () 0)))
-                   (see-type 'unwrap-or0))"
+; doc-test: native
+(progn (defun unwrap-or0 (o) (variant-case o (some (v) v) (none () 0)))
+                   (see-type 'unwrap-or0))
 ; => (CHECKED (-> ((OPTION INT64)) INT64))
 ```
 
@@ -610,11 +631,12 @@ A constructor from a *different* variant is not a shape, however many
 fields it happens to line up with, and the checker names it by brand:
 
 ```lisp
-lamedh -s "(progn (defvariant shape (circle (r int64)) (rect (w int64) (h int64)))
+; doc-test: native
+(progn (defvariant shape (circle (r int64)) (rect (w int64) (h int64)))
                    (defun area (s) (variant-case s (circle (r) (* 3 (* r r))) (rect (w h) (* w h))))
                    (declare-type! 'area '(-> (shape) int64))
                    (defvariant coin-flip (heads) (tails))
-                   (check-type (area (heads))))"
+                   (check-type (area (heads))))
 ; => "type error: in call to `AREA`: HEADS is not a constructor of variant SHAPE"
 ```
 
@@ -622,7 +644,7 @@ Nullary constructors are ordinary values, print and round-trip like any
 other record, and compare `equal` the same way:
 
 ```lisp
-lamedh -s '(list (none) (equal (none) (none)))'
+(list (none) (equal (none) (none)))
 ; => (#S(NONE) T)
 ```
 
@@ -636,8 +658,9 @@ pattern against the corresponding field value. This is often nicer than
 conditions rather than dispatching a whole function on the brand:
 
 ```lisp
-lamedh -s "(progn (defvariant shape (circle (r int64)) (rect (w int64) (h int64)))
-                   (match (rect 2 4) (#S(CIRCLE ?r) (list 'circ ?r)) (#S(RECT ?w ?h) (list 'rect ?w ?h))))"
+; doc-test: require match
+(progn (defvariant shape (circle (r int64)) (rect (w int64) (h int64)))
+                   (match (rect 2 4) (#S(CIRCLE ?r) (list 'circ ?r)) (#S(RECT ?w ?h) (list 'rect ?w ?h))))
 ; => (RECT 2 4)
 ```
 
@@ -645,9 +668,10 @@ lamedh -s "(progn (defvariant shape (circle (r int64)) (rect (w int64) (h int64)
 record's field works the same as matching inside a list:
 
 ```lisp
-lamedh -s "(progn (defvariant shape (circle (r int64)) (rect (w int64) (h int64)))
+; doc-test: require match
+(progn (defvariant shape (circle (r int64)) (rect (w int64) (h int64)))
                    (defvariant wrap (boxed (inner any)))
-                   (match (boxed (circle 9)) (#S(BOXED #S(CIRCLE ?r)) ?r)))"
+                   (match (boxed (circle 9)) (#S(BOXED #S(CIRCLE ?r)) ?r)))
 ; => 9
 ```
 
@@ -686,22 +710,22 @@ inspection/combinator helpers come with them:
 | `try-call` | call a function, capturing a signaled condition as `(err message)` |
 
 ```lisp
-lamedh -s '(list (unwrap-or (some 5) 0) (unwrap-or (none) 0))'
+(list (unwrap-or (some 5) 0) (unwrap-or (none) 0))
 ; => (5 0)
 ```
 
 ```lisp
-lamedh -s "(list (option-map #'1+ (some 4)) (option-of ()) (option-of 3))"
+(list (option-map #'1+ (some 4)) (option-of ()) (option-of 3))
 ; => (#S(SOME 5) #S(NONE) #S(SOME 3))
 ```
 
 ```lisp
-lamedh -s '(list (result-or (ok 1) 99) (result-or (err "bad") 99))'
+(list (result-or (ok 1) 99) (result-or (err "bad") 99))
 ; => (1 99)
 ```
 
 ```lisp
-lamedh -s '(unwrap-result (result-then (lambda (v) (ok (* v 10))) (ok 2)))'
+(unwrap-result (result-then (lambda (v) (ok (* v 10))) (ok 2)))
 ; => 20
 ```
 
@@ -711,7 +735,7 @@ value instead of unwinding the stack; call it on something that actually
 works and you get `(ok result)`.
 
 ```lisp
-lamedh -s "(list (err-p (try-call #'car 5)) (try-call #'car (list 1 2)))"
+(list (err-p (try-call #'car 5)) (try-call #'car (list 1 2)))
 ; => (T #S(OK 1))
 ```
 
@@ -719,12 +743,14 @@ Typing is precise through every one of these helpers — payload and default
 have to agree, the same way any other row-typed helper chain does (§4.9):
 
 ```lisp
-lamedh -s '(check-type (+ 1 (unwrap-or (some 5) 0)))'
+; doc-test: native
+(check-type (+ 1 (unwrap-or (some 5) 0)))
 ; => "int64"
 ```
 
 ```lisp
-lamedh -s '(check-type (unwrap-or (some "s") 0))'
+; doc-test: native
+(check-type (unwrap-or (some "s") 0))
 ; => "type error: in call to `UNWRAP-OR`: cannot unify int64 with string"
 ```
 
@@ -740,8 +766,9 @@ instead of a bare name, with type-parameter symbols after it — for a
 record or variant whose field types mention type variables:
 
 ```lisp
-lamedh -s "(progn (defrecord (duo a b) (first a) (second b))
-                   (list (see-type 'make-duo) (see-type 'duo-first) (make-duo 1 \"s\") (duo-first (make-duo 1 \"s\"))))"
+; doc-test: native
+(progn (defrecord (duo a b) (first a) (second b))
+                   (list (see-type 'make-duo) (see-type 'duo-first) (make-duo 1 "s") (duo-first (make-duo 1 "s"))))
 ; => ((DECLARED (FORALL (A B) (-> (A B) (DUO A B)))) (DECLARED (FORALL (A B) (-> ((DUO A B)) A))) #S(DUO 1 "s") 1)
 ```
 
@@ -753,9 +780,10 @@ them *fresh, per call site* — two calls to `make-duo` in the same program
 can specialize to entirely different types without interfering:
 
 ```lisp
-lamedh -s "(progn (defrecord (duo a b) (first a) (second b))
-                   (list (check-type (+ 1 (duo-first (make-duo 1 \"x\"))))
-                         (check-type (+ 1 (duo-first (make-duo \"x\" 2))))))"
+; doc-test: native
+(progn (defrecord (duo a b) (first a) (second b))
+                   (list (check-type (+ 1 (duo-first (make-duo 1 "x"))))
+                         (check-type (+ 1 (duo-first (make-duo "x" 2))))))
 ; => ("int64" "type error: `+` operands disagree: Int64 vs Str")
 ```
 
@@ -765,7 +793,8 @@ built as one does not flow where the other is demanded. `Option` and
 `Result` (§4.12) are declared exactly this way — `some`'s real scheme is:
 
 ```lisp
-lamedh -s "(see-type 'some)"
+; doc-test: native
+(see-type 'some)
 ; => (DECLARED (FORALL (A) (-> (A) (SOME A))))
 ```
 
@@ -777,8 +806,9 @@ each other, even when one happens to be a record and the other a variant
 constructor:
 
 ```lisp
-lamedh -s "(progn (defrecord (duo a b) (first a) (second b))
-                   (check-type (unwrap-or (make-duo 1 2) 0)))"
+; doc-test: native
+(progn (defrecord (duo a b) (first a) (second b))
+                   (check-type (unwrap-or (make-duo 1 2) 0)))
 ; => "type error: in call to `UNWRAP-OR`: cannot unify (duo ?1 ?2) with (option ?0)"
 ```
 
@@ -787,8 +817,9 @@ all-`any` application — the gradual reading, and exactly what pre-0.3 code
 that used `option` before it was parametric still means today:
 
 ```lisp
-lamedh -s "(progn (defrecord cell (v int64) (link option))
-                   (list (see-type 'cell-link) (cell-v (make-cell 1 (some (make-cell 2 (none)))))))"
+; doc-test: native
+(progn (defrecord cell (v int64) (link option))
+                   (list (see-type 'cell-link) (cell-v (make-cell 1 (some (make-cell 2 (none)))))))
 ; => ((DECLARED (-> (CELL) (OPTION ANY))) 1)
 ```
 
@@ -797,9 +828,10 @@ that only names a subset of an instantiated generic's fields (§4.3) sees
 the instantiated field type at the call site, not `any`:
 
 ```lisp
-lamedh -s "(progn (defrecord (duo a b) (first a) (second b))
+; doc-test: native
+(progn (defrecord (duo a b) (first a) (second b))
                    (defun the-first (x) (record-ref x 'first))
-                   (check-type (+ 1 (the-first (make-duo 4 \"s\")))))"
+                   (check-type (+ 1 (the-first (make-duo 4 "s")))))
 ; => "int64"
 ```
 
@@ -808,8 +840,9 @@ instantiated application, the same way an `if`'s two branches meet at a
 common type anywhere else in the checker:
 
 ```lisp
-lamedh -s "(list (check-type (if t (some 5) (none)))
-                 (check-type (+ 1 (unwrap-or (if nil (some 5) (none)) 0))))"
+; doc-test: native
+(list (check-type (if t (some 5) (none)))
+                 (check-type (+ 1 (unwrap-or (if nil (some 5) (none)) 0))))
 ; => ("(some int64)" "int64")
 ```
 
@@ -827,12 +860,12 @@ constructors — `pair`, `list`, `array`, `record`, `->`, `forall`, and the
 scalar names — cannot name a *parametric* record or variant:
 
 ```lisp
-lamedh -s '(defrecord (pair a b) (first a) (second b))'
+(defrecord (pair a b) (first a) (second b))
 ; => Error: `pair` is a built-in type name and cannot name a record or variant
 ```
 
 ```lisp
-lamedh -s '(defvariant (list a) (lnil) (lcons (h a)))'
+(defvariant (list a) (lnil) (lcons (h a)))
 ; => Error: `list` is a built-in type name and cannot name a record or variant
 ```
 
@@ -850,8 +883,9 @@ eventually names it back. Both self- and mutual recursion resolve
 makes §4.4's "bare symbol = nominal reference" rule matter:
 
 ```lisp
-lamedh -s "(progn (defrecord node (val int64) (next node))
-                   (list (see-type 'node-next) (see-type 'make-node)))"
+; doc-test: native
+(progn (defrecord node (val int64) (next node))
+                   (list (see-type 'node-next) (see-type 'make-node)))
 ; => ((DECLARED (-> (NODE) NODE)) (DECLARED (-> (INT64 NODE) NODE)))
 ```
 
@@ -859,11 +893,12 @@ Access through the recursive field stays fully checked at every depth, and
 so does a row read through it via `record-ref`:
 
 ```lisp
-lamedh -s "(progn (defrecord node (val int64) (next node))
+; doc-test: native
+(progn (defrecord node (val int64) (next node))
                    (def chain (make-node 1 (make-node 2 (make-node 3 'end))))
                    (list (node-val (node-next (node-next chain)))
                          (check-type (node-val (node-next chain)))
-                         (check-type (record-ref (node-next chain) 'val))))"
+                         (check-type (record-ref (node-next chain) 'val))))
 ; => (3 "int64" "int64")
 ```
 
@@ -877,9 +912,10 @@ names `branch` before `branch` is defined, via the two-phase registration
 described in §4.4, and the later `defrecord branch` completes it:
 
 ```lisp
-lamedh -s "(progn (defrecord tree (left branch) (v int64))
+; doc-test: native
+(progn (defrecord tree (left branch) (v int64))
                    (defrecord branch (t1 tree))
-                   (list (see-type 'tree-left) (see-type 'branch-t1)))"
+                   (list (see-type 'tree-left) (see-type 'branch-t1)))
 ; => ((DECLARED (-> (TREE) BRANCH)) (DECLARED (-> (BRANCH) TREE)))
 ```
 
@@ -890,19 +926,20 @@ idiom is to terminate with `Option` (§4.12), whether by the pre-0.3 gradual
 bare name:
 
 ```lisp
-lamedh -s "(progn (defrecord node (val int64) (next option))
+(progn (defrecord node (val int64) (next option))
                    (defun sum-nodes (n)
                      (+ (node-val n)
                         (variant-case (node-next n)
                           (some (rest) (sum-nodes rest))
                           (none () 0))))
-                   (sum-nodes (make-node 1 (some (make-node 2 (some (make-node 3 (none))))))))"
+                   (sum-nodes (make-node 1 (some (make-node 2 (some (make-node 3 (none))))))))
 ; => 6
 ```
 
 ```lisp
-lamedh -s "(progn (defrecord node (val int64) (next option))
-                   (check-type (make-node 1 (none))))"
+; doc-test: native
+(progn (defrecord node (val int64) (next option))
+                   (check-type (make-node 1 (none))))
 ; => "NODE"
 ```
 
@@ -910,19 +947,20 @@ or, fully checked end to end, with a parametric `node` and `Option`
 instantiated to `(node a)` itself:
 
 ```lisp
-lamedh -s "(progn (defrecord (node a) (val a) (next (option (node a))))
-                   (see-type 'node-next))"
+; doc-test: native
+(progn (defrecord (node a) (val a) (next (option (node a))))
+                   (see-type 'node-next))
 ; => (DECLARED (FORALL (A) (-> ((NODE A)) (OPTION (NODE A)))))
 ```
 
 ```lisp
-lamedh -s "(progn (defrecord (node a) (val a) (next (option (node a))))
+(progn (defrecord (node a) (val a) (next (option (node a))))
                    (defun sum-nodes (n)
                      (+ (node-val n)
                         (variant-case (node-next n)
                           (some (r) (sum-nodes r))
                           (none () 0))))
-                   (sum-nodes (make-node 1 (some (make-node 2 (none))))))"
+                   (sum-nodes (make-node 1 (some (make-node 2 (none))))))
 ; => 3
 ```
 
@@ -930,8 +968,9 @@ A well-formed chain checks precisely, `a` instantiated to `int64` the whole
 way down:
 
 ```lisp
-lamedh -s "(progn (defrecord (node a) (val a) (next (option (node a))))
-                   (check-type (make-node 1 (some (make-node 2 (none))))))"
+; doc-test: native
+(progn (defrecord (node a) (val a) (next (option (node a))))
+                   (check-type (make-node 1 (some (make-node 2 (none))))))
 ; => "(node int64)"
 ```
 
@@ -940,9 +979,10 @@ was expected — is a genuine static error, not a value the checker waves
 through because the field is "just a link":
 
 ```lisp
-lamedh -s "(progn (defrecord (node a) (val a) (next (option (node a))))
+; doc-test: native
+(progn (defrecord (node a) (val a) (next (option (node a))))
                    (defrecord (duo a b) (first a) (second b))
-                   (check-type (make-node 1 (some (make-duo 1 2)))))"
+                   (check-type (make-node 1 (some (make-duo 1 2)))))
 ; => "type error: in call to `MAKE-NODE`: cannot unify (duo ?2 ?3) with (node ?0)"
 ```
 
@@ -950,9 +990,10 @@ Foreign brands are rejected the gradual, bare-`option` way too — a
 different variant's constructor does not unify with `(option any)`:
 
 ```lisp
-lamedh -s "(progn (defrecord node (val int64) (next option))
+; doc-test: native
+(progn (defrecord node (val int64) (next option))
                    (defvariant color (red) (blue))
-                   (check-type (make-node 1 (red))))"
+                   (check-type (make-node 1 (red))))
 ; => "type error: in call to `MAKE-NODE`: cannot unify RED with (option any)"
 ```
 
@@ -963,8 +1004,9 @@ typo, and the mistake surfaces the first time the field is actually used
 somewhere the real type is demanded:
 
 ```lisp
-lamedh -s "(progn (defrecord pt (x intt64) (y int64))
-                   (list (see-type 'pt-x) (check-type (+ 1 (pt-x (make-pt 1 2))))))"
+; doc-test: native
+(progn (defrecord pt (x intt64) (y int64))
+                   (list (see-type 'pt-x) (check-type (+ 1 (pt-x (make-pt 1 2))))))
 ; => ((DECLARED (-> (PT) INTT64)) "type error: in call to `MAKE-PT`: cannot unify int64 with INTT64")
 ```
 
@@ -981,15 +1023,15 @@ answers: `implements-p` (a predicate) and `implements!` (assert now,
 error loudly). A contract is nothing more than a set of protocol names.
 
 ```lisp
-lamedh -s "(progn
-  (defprotocol greet \"voice\")
-  (defprotocol damage \"hp reduction\")
+(progn
+  (defprotocol greet "voice")
+  (defprotocol damage "hp reduction")
   (defrecord goblin (name string) (hp int64))
   (definstance greet ((self goblin)) string
-    (concat (goblin-name self) \" snarls.\"))
+    (concat (goblin-name self) " snarls."))
   (definstance damage ((self goblin) (n int64)) goblin
     (record-with self 'hp (- (goblin-hp self) n)))
-  (implements! 'goblin 'greet 'damage))"
+  (implements! 'goblin 'greet 'damage))
 ; => ((GREET . INSTANCE) (DAMAGE . INSTANCE))
 ```
 
@@ -1005,9 +1047,9 @@ A `MISSING` or `MISMATCH` grade fails `implements!` with the offending
 pairs named:
 
 ```lisp
-lamedh -s "(progn (defprotocol render \"draw\")
+(progn (defprotocol render "draw")
                    (defrecord bag (item any))
-                   (implements! 'bag 'render))"
+                   (implements! 'bag 'render))
 ; => Error: implements!: BAG fails ((RENDER . MISSING))
 ```
 
@@ -1033,11 +1075,12 @@ types, because it is a **protocol**: a name with many typed instances,
 selected by inference at check time and by the value's kind at runtime.
 
 ```lisp
-lamedh -s '(progn (defrecord playlist (songs (list string)))
+; doc-test: native
+(progn (defrecord playlist (songs (list string)))
                    (definstance length ((p playlist)) int64
                      (length (playlist-songs p)))
                    (list (length (make-playlist (list "a" "b")))
-                         (check-type (length (make-playlist (list "a"))))))'
+                         (check-type (length (make-playlist (list "a"))))))
 ; => (2 "int64")
 ```
 
@@ -1068,7 +1111,7 @@ declares which argument position it dispatches on — `(:dispatch 1)` for
 the fn-first pair — and the default is 0:
 
 ```lisp
-lamedh -s '(map (lambda (x) (* x x)) (list 1 2 3))'
+(map (lambda (x) (* x x)) (list 1 2 3))
 ; => (1 4 9)
 ```
 

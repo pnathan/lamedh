@@ -13,6 +13,14 @@
 //!   that needs state from elsewhere).
 //! - `; doc-test: require NAME` — `(require 'NAME)` before the block runs
 //!   (repeatable). Libraries never autoload, so a block that uses one says so.
+//! - `; doc-test: no-fuel` — run the block without the kernel-fuel backstop
+//!   the harness otherwise arms. An armed budget changes what a block can
+//!   observe: it pins every definition to the interpreter (#284) and it is
+//!   what `step-count` and `fuel-remaining` read. Such a block must
+//!   terminate on its own.
+//! - `; doc-test: native` — the block shows the native tier (`COMPILED`,
+//!   `NATIVE`): it runs with `no-fuel`, and only in builds with the `jit`
+//!   feature (a `--no-default-features` build reports `INTERPRETED`).
 //!
 //! `docs/generated-reference.md` is rewritten by `scripts/generate-docs.sh`
 //! from `lib/99-help-data.lisp`, so directives cannot live in it; it is
@@ -34,15 +42,17 @@ struct Block {
 
 fn doc_files() -> Vec<String> {
     let mut files = vec!["README.md".to_string(), "lamedh-manual.md".to_string()];
-    let mut docs: Vec<String> = fs::read_dir("docs")
-        .expect("docs/")
-        .filter_map(|e| e.ok())
-        .map(|e| e.path())
-        .filter(|p| p.extension().is_some_and(|x| x == "md"))
-        .map(|p| p.to_string_lossy().replace('\\', "/"))
-        .collect();
-    docs.sort();
-    files.extend(docs);
+    for dir in ["docs", "docs/manual"] {
+        let mut docs: Vec<String> = fs::read_dir(dir)
+            .unwrap_or_else(|e| panic!("{dir}/: {e}"))
+            .filter_map(|e| e.ok())
+            .map(|e| e.path())
+            .filter(|p| p.extension().is_some_and(|x| x == "md"))
+            .map(|p| p.to_string_lossy().replace('\\', "/"))
+            .collect();
+        docs.sort();
+        files.extend(docs);
+    }
     files
 }
 
@@ -135,8 +145,43 @@ enum Verdict {
     Failed(String),
 }
 
+/// Join an annotation's continuation lines onto it: a `;` comment line
+/// indented two or more spaces past the `;`, right after a line carrying a
+/// `; => ...` annotation (or after another continuation), extends that
+/// annotation, so a long expected value can wrap:
+///
+/// ```text
+/// (list 1 2) ; => (1
+/// ;               2)
+/// ```
+fn join_continuations(text: &str) -> String {
+    let mut out: Vec<String> = Vec::new();
+    let mut continuing = false;
+    for line in text.lines() {
+        let trimmed = line.trim_start();
+        let tail = trimmed.strip_prefix(';').unwrap_or("");
+        let is_continuation = continuing
+            && trimmed.starts_with(';')
+            && !trimmed.starts_with(";;")
+            && tail.starts_with("  ")
+            && !tail.trim_start().starts_with("=>")
+            && !tail.trim().is_empty();
+        if is_continuation && let Some(prev) = out.last_mut() {
+            prev.push(' ');
+            prev.push_str(tail.trim());
+            continue;
+        }
+        continuing = split_annotation(line).1.is_some();
+        out.push(line.to_string());
+    }
+    let mut joined = out.join("\n");
+    joined.push('\n');
+    joined
+}
+
 fn run_block(block: &Block) -> Verdict {
     let mut requires = Vec::new();
+    let mut fuel = true;
     for line in block.text.lines() {
         let Some(directive) = line.trim().strip_prefix(';') else {
             continue;
@@ -149,13 +194,17 @@ fn run_block(block: &Block) -> Verdict {
         match (words.next(), words.next()) {
             (Some("skip"), _) => return Verdict::Skipped,
             (Some("require"), Some(name)) => requires.push(name.to_string()),
+            (Some("no-fuel"), None) => fuel = false,
+            (Some("native"), None) if cfg!(feature = "jit") => fuel = false,
+            (Some("native"), None) => return Verdict::Skipped,
             _ => return Verdict::Failed(format!("bad directive `{directive}`")),
         }
     }
 
     // A block that loops (template code such as `(while cond body)`) runs
-    // out of fuel and fails instead of hanging the suite.
-    lamedh::evaluator::set_kernel_fuel(Some(20_000_000));
+    // out of fuel and fails instead of hanging the suite, unless it opted
+    // out with `no-fuel` or `native`.
+    lamedh::evaluator::set_kernel_fuel(if fuel { Some(20_000_000) } else { None });
     let env = Environment::with_core();
     for name in &requires {
         if let Err(e) = eval_all(&format!("(require '{name})"), &env) {
@@ -167,7 +216,8 @@ fn run_block(block: &Block) -> Verdict {
     // The bool records whether an annotation already checked the form,
     // so an expected error is not failed again after the loop.
     let mut last: Option<(String, Result<Vec<LispVal>, LispError>, bool)> = None;
-    for line in block.text.lines() {
+    let text = join_continuations(&block.text);
+    for line in text.lines() {
         let (code, expected) = split_annotation(line);
         if code.trim().is_empty() && chunk.is_empty() {
             // A comment line. An annotation on it checks the previous form.
@@ -257,7 +307,7 @@ fn documentation_examples_run_and_match_their_annotations() {
     assert!(
         failures.is_empty(),
         "{} documentation block(s) failed (fix the doc, or mark the block \
-         `; doc-test: skip` / `; doc-test: require NAME`):\n{}",
+         `; doc-test: skip` / `; doc-test: require NAME` / `; doc-test: no-fuel` / `; doc-test: native`):\n{}",
         failures.len(),
         failures.join("\n")
     );
@@ -297,5 +347,48 @@ fn trailing_annotated_error_does_not_fail_block() {
     assert!(matches!(
         run_block(&block("(+ 1 2) ; => 3\n(car 1)\n")),
         Verdict::Failed(_)
+    ));
+}
+
+#[test]
+fn annotation_continuation_lines_join() {
+    assert_eq!(
+        join_continuations("(list 1 2) ; => (1\n;               2)\n(+ 1 2)\n"),
+        "(list 1 2) ; => (1 2)\n(+ 1 2)\n"
+    );
+    // A prose comment right after an annotation (one space after `;`) is
+    // not a continuation, nor is a `;;` comment.
+    assert_eq!(
+        join_continuations("(+ 1 2)\n; => 3\n; a note\n;;   aside\n"),
+        "(+ 1 2)\n; => 3\n; a note\n;;   aside\n"
+    );
+    let block = Block {
+        file: "test".to_string(),
+        line: 1,
+        text: "(list 1 2 3)\n; => (1 2\n;     3)\n".to_string(),
+    };
+    with_large_stack(move || assert!(matches!(run_block(&block), Verdict::Passed)));
+}
+
+#[test]
+fn fuel_directives() {
+    let block = |text: &str| Block {
+        file: "test".to_string(),
+        line: 1,
+        text: text.to_string(),
+    };
+    // `native` either runs without fuel (jit builds) or is skipped.
+    let native =
+        block("; doc-test: native\n(defun nf-inc (x) (+ x 1))\n(compiled-p 'nf-inc) ; => NATIVE\n");
+    let verdict = with_large_stack(move || run_block(&native));
+    if cfg!(feature = "jit") {
+        assert!(matches!(verdict, Verdict::Passed));
+    } else {
+        assert!(matches!(verdict, Verdict::Skipped));
+    }
+    let unfueled = block("; doc-test: no-fuel\n(+ 1 2) ; => 3\n");
+    assert!(matches!(
+        with_large_stack(move || run_block(&unfueled)),
+        Verdict::Passed
     ));
 }

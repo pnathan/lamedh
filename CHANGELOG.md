@@ -1,5 +1,15 @@
 # v0.5.1 — unreleased
 
+- **Documentation brought up to date; the manual's examples are tests
+  (#929).** README, `AGENTS.md`, `lamedh-manual.md`, `docs/architecture.md`,
+  `docs/standard_library.md` and the docs index now describe the typed
+  compilation tiers, the portable Hindley-Milner checker, `typed-island`, the
+  ports/codec/networking/OS libraries and the other hosts; new manual chapter
+  15 covers portable type checking. `tests/test_doc_examples.rs` now runs
+  `docs/manual/*.md` too, gains `; doc-test: no-fuel` and `; doc-test: native`
+  directives, and joins indented `;` continuation lines onto a `; =>`
+  annotation; the 110 manual blocks that failed are fixed or marked.
+
 - **Optimizer: `$opt` works on repeat evaluation (#785).** The `$opt`
   cache-hit path called `(gethash form $opt-cache)` with the arguments
   reversed (`gethash` takes the table first), so any `$opt` site evaluated

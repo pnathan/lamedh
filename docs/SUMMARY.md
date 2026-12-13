@@ -22,6 +22,7 @@
 - [Codecs](manual/12-codecs.md)
 - [Networking](manual/13-networking.md)
 - [OS Integration](manual/14-os.md)
+- [Portable Type Checking and Typed Islands](manual/15-portable-type-checking.md)
 
 # Reference
 

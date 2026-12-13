@@ -47,10 +47,30 @@ provides:
 - A tree-walking evaluator with trampolining tail-call optimisation (TCO)
 - Lexical closures, macros, fexprs, and Kernel-style vau operatives
 - Both lexical and dynamic (special) variable scoping
+- Records, sum types (variants), typed protocols, modules, and a condition
+  system with restarts
+- A Hindley-Milner type checker, in Rust (`src/jit/`) and as a portable
+  Lamedh library (`lib/46-hm-check.lisp`)
+- A typed compiler: every `defun` that infers to a monomorphic signature runs
+  as typed Rust closures or, in the default build, Cranelift machine code
+- Ports, codecs (UTF-8, Base64, hex, URL, JSON, MIME), networking
+  (DNS, TCP, UDP, HTTP/1.1, optional TLS), regular expressions and OS
+  integration, as libraries
 - An extensible type system for host-defined Rust values
-- A capability-gated sandbox (filesystem, shell, stdin — all off by default)
+- A capability-gated sandbox (filesystem, shell, stdin, network, OS — all off
+  by default in the library API)
 - A full standard library embedded in the binary (no `.lisp` files required)
-- An interactive REPL with line editing and history
+- An interactive REPL with line editing and history, and `--check`, `--fmt`,
+  `--test` and `--mcp` tooling modes
+
+This file is the single-page reference. [The Manual](docs/manual/index.md)
+covers the same language in chapters, including topics this file only
+summarizes: [records and types](docs/manual/04-records-and-types.md),
+[the typed JIT](docs/manual/09-jit-and-embedding.md),
+[modules](docs/manual/10-modules.md),
+[ports](docs/manual/11-ports-and-io.md), [codecs](docs/manual/12-codecs.md),
+[networking](docs/manual/13-networking.md), [the OS](docs/manual/14-os.md)
+and [portable type checking](docs/manual/15-portable-type-checking.md).
 
 ### Design philosophy
 
@@ -60,11 +80,10 @@ provides:
 > the Rust evaluator.  The kernel stays a minimal set of primitives; the Lisp
 > layer does the rest.
 
-Lamedh is not yet a 1.0 production Lisp. It has an experimental typed
-checker/JIT path, but it does not provide full Common Lisp or Scheme
-compatibility, a mature debugger, packages, streams, or a full condition system.
-It *is* a faithful, practical, embeddable Lisp 1.5 dialect with modern
-extensions.
+Lamedh is not yet a 1.0 production Lisp. It does not provide full Common Lisp
+or Scheme compatibility (see [Divergences from Common
+Lisp](docs/cl-divergences.md)), CLOS, or a mature debugger. It *is* a faithful,
+practical, embeddable Lisp 1.5 dialect with modern extensions.
 
 ---
 
@@ -78,17 +97,28 @@ lamedh/                  ← workspace root
   src/
     lib.rs               ← public API, LispVal, LispError, From/TryFrom impls
     reader.rs            ← nom-based s-expression parser
-    evaluator.rs         ← eval loop, special forms, 100+ builtins
+    evaluator.rs         ← eval loop entry points
+    evaluator/           ← special forms, application, builtins (core,
+                           ports, net, TLS, OS, regex, concurrency)
     environment.rs       ← variable binding, symbol table, scoping
     printer.rs           ← LispVal → String formatter
     optimizer.rs         ← constant-folding source optimizer
+    jit.rs, jit/         ← HM checker, typed Core, closure and Cranelift
+                           backends
+    check.rs, fmt.rs,
+    test_runner.rs       ← --check, --fmt, --test
   lib/                   ← Lisp standard library (embedded at compile time)
     00-core.lisp … 99-help-data.lisp
   cli/                   ← lamedh-cli crate (binary named `lamedh`)
     Cargo.toml
     src/main.rs          ← argument parsing (clap) + REPL (rustyline)
+    src/mcp.rs           ← --mcp server
   tests/                 ← integration tests
+  examples/              ← self-checking Lisp programs
+  conformance/           ← implementation-neutral conformance corpus
   benchmarks/            ← performance benchmarks (excluded from workspace)
+  wasm/, sbcl/,
+  lamedh-asm/            ← other hosts (see the README)
 ```
 
 The two workspace members are:
@@ -96,7 +126,7 @@ The two workspace members are:
 | Crate | Type | Description |
 |-------|------|-------------|
 | `lamedh` | library | Reusable interpreter. Its core dependencies are `nom` and `smallvec`; the default `jit` feature additionally enables Cranelift. |
-| `lamedh-cli` | binary (`lamedh`) | CLI/REPL driver. Depends on `lamedh`, `clap`, `rustyline`, and `dirs`. |
+| `lamedh-cli` | binary (`lamedh`) | CLI/REPL driver. Depends on `lamedh`, `clap`, `rustyline`, `dirs`, `serde_json`, and (default feature) `mimalloc`. |
 
 Benchmark crates under `benchmarks/*/rust` are **excluded** from the workspace
 and built directly by `benchmarks/run_benchmarks.sh`.
@@ -112,12 +142,13 @@ cargo run -- -i mylib/             # load directory of .lisp files
 cargo run -- -s "(+ 1 2)"          # evaluate expression and exit
 cargo test                         # run all tests
 cargo test <name>                  # run specific test
-cargo clippy --workspace --all-targets
+cargo clippy --workspace --all-targets --features fuzz -- -D warnings
 cargo fmt --all
 cargo doc --no-deps                # build rustdoc
 ```
 
-> Always run `cargo fmt --all` and `cargo clippy --workspace --all-targets`
+> Always run `cargo fmt --all` and
+> `cargo clippy --workspace --all-targets --features fuzz -- -D warnings`
 > before committing. A clean clippy run is part of "done".
 
 ---
@@ -1267,6 +1298,31 @@ Passes applied:
 - `PROGN` flattening
 - `IF` constant-condition detection
 
+### 9.12 The other libraries
+
+Every file in `lib/` is listed in [the standard library
+overview](docs/standard_library.md). The libraries beyond the Lisp 1.5 layer,
+by area:
+
+| Area | Libraries (`require` name) | Chapter |
+|------|----------------------------|---------|
+| Records, sums, protocols, types | core: `condensation`, `variants`, `protocols`, `types` | [4](docs/manual/04-records-and-types.md) |
+| Type checking and compile decisions | core: `46-hm-check.lisp` (no `require` name); library: `typed-island` | [9](docs/manual/09-jit-and-embedding.md), [15](docs/manual/15-portable-type-checking.md) |
+| Modules | core: `modules` | [10](docs/manual/10-modules.md) |
+| Patterns, rules, instrumentation | `match`, `rules`, `instrument`, `call-graph` | [8](docs/manual/08-patterns-and-metaprogramming.md), [6](docs/manual/06-conditions-and-restarts.md) |
+| Guards | `guard` | [7](docs/manual/07-sandbox-guards-concurrency.md) |
+| Ports | `text`, `ports` | [11](docs/manual/11-ports-and-io.md) |
+| Codecs | `base64`, `hex`, `url`, `json`, `mime` | [12](docs/manual/12-codecs.md) |
+| Networking | `net`, `tcp`, `udp`, `tls`, `http` | [13](docs/manual/13-networking.md) |
+| OS | `os`, `os-linux` | [14](docs/manual/14-os.md) |
+| Regular expressions; a hash table in pure Lamedh | `regex`, `hashtable` | |
+
+```lisp
+; doc-test: require url
+(url:parse-query "a=1&b=x%20y")
+; => (("a" . "1") ("b" . "x y"))
+```
+
 ---
 
 ## 10. Environments and Scoping
@@ -1812,6 +1868,17 @@ All potentially dangerous operations are gated behind **feature flags** that are
 | `CREATE-FS` | file writes and filesystem mutation |
 | `TEMP-FS` | temporary-file and temporary-directory creation |
 | `IO` | `(read)` — read s-expression from stdin |
+| `NET-DNS` | name resolution (`net:resolve`) |
+| `NET-CONNECT` | outbound TCP/UDP (`tcp:connect`, HTTP client) |
+| `NET-LISTEN` | inbound sockets (`tcp:listen`, `udp:bind`, `http:serve`) |
+| `OS-ENV` | reading environment variables |
+| `OS-ENV-WRITE` | setting and unsetting environment variables |
+| `OS-PROCESS` | spawning and controlling processes (`os:spawn`) |
+| `OS-SIGNAL` | sending signals (`os:signal!`) |
+
+The CLI grants every capability unless started with `--sandbox`; the library
+API starts with none. `with-capabilities` and `sandboxed`
+(`lib/22-guard.lisp`) narrow the set for a dynamic extent.
 
 ```lisp
 ; From Lisp, inspect capabilities:
@@ -1979,8 +2046,8 @@ The help system is implemented entirely in Lisp (`98-help-system.lisp`,
 ```toml
 [dependencies]
 lamedh = { path = "/path/to/lamedh" }
-# or, when published to crates.io:
-# lamedh = "0.2"
+# or, from crates.io:
+# lamedh = "0.5"
 ```
 
 ### Minimal embedding
@@ -2166,88 +2233,45 @@ not escape a top-level `eval_str` call under normal use.
 
 ## 25. Cargo Workspace and Dependencies
 
-### Root `Cargo.toml`
+`Cargo.toml` (the `lamedh` library and the workspace) and `cli/Cargo.toml`
+(the `lamedh-cli` binary) are the source of truth; this section summarizes
+them for 0.5.0.
 
-```toml
-[package]
-name        = "lamedh"
-version     = "0.2.0"
-edition     = "2024"
-description = "An embeddable Lisp 1.5 interpreter written in Rust"
-license     = "AGPL-3.0"
+### Features
 
-[lib]
-name = "lamedh"
-path = "src/lib.rs"
+| Feature | Crate | Default | Effect |
+|---------|-------|---------|--------|
+| `jit` | both | on | Cranelift native backend for typed functions. Off: typed functions run as typed Rust closures. |
+| `parallel` | both | on | Sealed-kernel data parallelism (`par-map!`, `par-fill!`) over rayon. Implies `jit`. |
+| `concurrency` | both | on | `spawn`, channels, `clone-interpreter`. |
+| `net-tls` | `lamedh` | off | rustls-backed `tls` module and `https://` in `http`. Off: `tls:*` calls signal `:tls-unavailable`. |
+| `arc-val` | `lamedh` | off | `Arc`/`RwLock` for shared value internals (a stepping stone, not thread safety). |
+| `fuzz` | `lamedh` | off | Enables the randomized differential battery in `tests/brutal_correctness.rs`. |
+| `mimalloc` | `lamedh-cli` | on | mimalloc as the CLI's global allocator. |
 
-[dependencies]
-nom = "=7.1.3"   # pinned parser dependency
-smallvec = "1"    # compact evaluator argument/frame storage
-
-# Native-code backend for the typed JIT. Enabled by default in 0.2.x.
-cranelift-jit      = { version = "0.133", optional = true }
-cranelift-module   = { version = "0.133", optional = true }
-cranelift-codegen  = { version = "0.133", optional = true }
-cranelift-frontend = { version = "0.133", optional = true }
-
-[features]
-default = ["jit"]
-jit = [
-    "dep:cranelift-jit",
-    "dep:cranelift-module",
-    "dep:cranelift-codegen",
-    "dep:cranelift-frontend",
-]
-
-[workspace]
-members         = ["cli"]
-default-members = [".", "cli"]
-exclude = [
-    "benchmarks/fibonacci/rust",
-    "benchmarks/loops/rust",
-    "benchmarks/levenshtein/rust",
-]
-```
-
-The library crate's dependency-light build uses `nom` for the reader and
-`smallvec` in the evaluator: `cargo build --no-default-features`. The default
-0.2.x build additionally enables the typed JIT's Cranelift backend.
-
-### `cli/Cargo.toml`
-
-```toml
-[package]
-name        = "lamedh-cli"
-version     = "0.2.0"
-edition     = "2024"
-description = "REPL and command-line driver for the Lamedh Lisp 1.5 interpreter"
-
-[[bin]]
-name = "lamedh"
-path = "src/main.rs"
-doc = false
-
-[dependencies]
-lamedh    = { path = "..", default-features = false }
-rustyline = "14.0.0"
-clap      = { version = "4.5.4", features = ["derive"] }
-dirs      = "6"
-
-[features]
-default = ["jit"]
-jit = ["lamedh/jit"]
-```
+`cargo build --no-default-features` builds the dependency-light library:
+the reader, evaluator, standard library, type checker and closure backend,
+with no Cranelift, rayon or concurrency. The WebAssembly build uses it.
 
 ### Dependency summary
 
 | Crate | Used by | Purpose |
 |-------|---------|---------|
-| `nom 7.1.3` | `lamedh` (lib) | Parser combinators for the reader |
-| `smallvec 1` | `lamedh` (lib) | Compact evaluator argument and frame storage |
-| `cranelift-* 0.133` | `lamedh` default `jit` feature | Native-code backend for typed functions |
-| `rustyline 14.0.0` | `lamedh-cli` | REPL line-editing and history |
-| `clap 4.5.4` | `lamedh-cli` | Command-line argument parsing |
-| `dirs 6` | `lamedh-cli` | Platform-specific REPL history directory |
+| `nom 8.0.0` (pinned) | `lamedh` | Parser combinators for the reader |
+| `smallvec 1` | `lamedh` | Compact evaluator argument and frame storage |
+| `regex 1` | `lamedh` | The `regex` library (RE2 semantics) |
+| `cranelift-* 0.134` | `lamedh`, `jit` | Native-code backend for typed functions |
+| `rayon 1.12` | `lamedh`, `parallel` | Sealed-kernel parallelism |
+| `rustls 0.23`, `webpki-roots 1`, `rustls-pemfile 2` | `lamedh`, `net-tls` | TLS |
+| `rustyline 19` | `lamedh-cli` | REPL line editing and history |
+| `clap 4.5` | `lamedh-cli` | Command-line argument parsing |
+| `dirs 7` | `lamedh-cli` | REPL history directory |
+| `serde_json 1` | `lamedh-cli` | JSON-RPC for `--mcp` |
+| `mimalloc 0.1` | `lamedh-cli`, `mimalloc` | Global allocator |
+
+The workspace excludes the benchmark comparison crates
+(`benchmarks/*/rust`), `wasm/` and `examples/wasm-game`; each is built
+directly.
 
 ---
 
@@ -2274,6 +2298,9 @@ evaluator.rs ── Tree-walking eval with TCO trampoline
 printer.rs ──── LispVal → String (PRIN1 semantics)
 
 optimizer.rs ── Constant-folding source rewriter (pure, no eval)
+jit/ ────────── At definition time: HM elaboration to a typed Core, then
+                typed Rust closures (runtime.rs) or Cranelift machine code
+                (native.rs); see docs/architecture.md
 lib.rs ─────── Public API: LispVal, LispError, eval_str, eval_all,
                 load_file, load_directory, with_large_stack
 ```
