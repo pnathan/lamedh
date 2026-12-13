@@ -124,10 +124,7 @@ fn stdlib_sources_use_only_three_operand_if() {
 fn typed_and_hm_paths_use_same_arity_error() {
     let env = env_with_stdlib();
     // Typed elaborator (defun-typed) returns its error directly.
-    assert_arity_error(
-        "(defun-typed (if831-f int64) ((x int64)) (if x 1))",
-        &env,
-    );
+    assert_arity_error("(defun-typed (if831-f int64) ((x int64)) (if x 1))", &env);
     // Portable HM checker mirrors the typed elaborator.
     assert_arity_error("(hm-check-expr '(if t 1))", &env);
 }
