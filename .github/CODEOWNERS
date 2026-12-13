@@ -1,0 +1,21 @@
+# Guarded paths (#812 CI). Mirrors the list in scripts/guard/protected-paths.sh.
+# Enforced as a merge requirement only when the branch ruleset requires code
+# owner review; the Guards workflow enforces it independently via labels.
+/.github/                       @pnathan
+/scripts/guard/                 @pnathan
+/scripts/gauntlet.sh            @pnathan
+/.cargo/                        @pnathan
+/.config/                       @pnathan
+/lean/lean-toolchain            @pnathan
+/lean/lakefile.toml             @pnathan
+/lean/scripts/                  @pnathan
+/lean/theorems.txt              @pnathan
+/lean/Lamedh/Spec.lean          @pnathan
+/lean/Lamedh/Spec/              @pnathan
+/conformance/cases/             @pnathan
+/conformance/ports/             @pnathan
+/KERNEL.md                      @pnathan
+/docs/core.md                   @pnathan
+/AGENTS.md                      @pnathan
+/CLAUDE.md                      @pnathan
+/CONTRIBUTING.md                @pnathan
