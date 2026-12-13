@@ -115,6 +115,18 @@ pub(super) fn apply_apply(
     }
 }
 
+/// The printed name of an arithmetic operator, for error messages of the
+/// `CAR:` shape (issue #829).
+fn math_op_symbol(op: &BuiltinFunc) -> &'static str {
+    match op {
+        BuiltinFunc::Plus => "+",
+        BuiltinFunc::Minus => "-",
+        BuiltinFunc::Multiply => "*",
+        BuiltinFunc::Divide => "/",
+        _ => "math",
+    }
+}
+
 /// `+ - * /` when some operand is a `float32` and none is a `float64`
 /// (issue #425): the float64 arm of [`apply_math_op`] with `f32` in place of
 /// `f64`, so the operation order — and therefore every rounding — is the
@@ -130,7 +142,8 @@ fn apply_math_op_f32(op: &BuiltinFunc, args: &[LispVal]) -> Result<LispVal, Lisp
             LispVal::Char(b) => Ok(*b as f32),
             LispVal::Float32(f) => Ok(*f),
             other => Err(LispError::Generic(format!(
-                "Math functions only accept numbers, got {}",
+                "{}: expected a number, got {}",
+                math_op_symbol(op),
                 err_val(other)
             ))),
         })
@@ -194,7 +207,8 @@ pub(super) fn apply_math_op(
         }
         if let Some(other) = args.iter().find(|a| as_f64(a).is_none()) {
             return Err(LispError::Generic(format!(
-                "Math functions only accept numbers, got {}",
+                "{}: expected a number, got {}",
+                math_op_symbol(op),
                 err_val(other)
             )));
         }
@@ -233,12 +247,13 @@ pub(super) fn apply_math_op(
     // intermediate `Vec<i64>`. Arithmetic runs in every loop body, so avoiding
     // a per-call allocation here is a measurable hot-path win.
     #[inline]
-    fn as_int(arg: &LispVal) -> Result<i64, LispError> {
+    fn as_int(op: &BuiltinFunc, arg: &LispVal) -> Result<i64, LispError> {
         match arg {
             LispVal::Number(n) => Ok(*n),
             LispVal::Char(b) => Ok(*b as i64),
             other => Err(LispError::Generic(format!(
-                "Math functions only accept numbers, got {}",
+                "{}: expected a number, got {}",
+                math_op_symbol(op),
                 err_val(other)
             ))),
         }
@@ -248,7 +263,7 @@ pub(super) fn apply_math_op(
         BuiltinFunc::Plus => {
             let mut result = 0i64;
             for arg in args {
-                let num = as_int(arg)?;
+                let num = as_int(op, arg)?;
                 match result.checked_add(num) {
                     Some(v) => result = v,
                     None => {
@@ -265,7 +280,7 @@ pub(super) fn apply_math_op(
                     "- requires at least one argument".to_string(),
                 ));
             }
-            let first = as_int(&args[0])?;
+            let first = as_int(op, &args[0])?;
             if args.len() == 1 {
                 match first.checked_neg() {
                     Some(v) => Ok(LispVal::Number(v)),
@@ -277,7 +292,7 @@ pub(super) fn apply_math_op(
             } else {
                 let mut result = first;
                 for arg in &args[1..] {
-                    let num = as_int(arg)?;
+                    let num = as_int(op, arg)?;
                     match result.checked_sub(num) {
                         Some(v) => result = v,
                         None => {
@@ -292,7 +307,7 @@ pub(super) fn apply_math_op(
         BuiltinFunc::Multiply => {
             let mut result = 1i64;
             for arg in args {
-                let num = as_int(arg)?;
+                let num = as_int(op, arg)?;
                 match result.checked_mul(num) {
                     Some(v) => result = v,
                     None => {
@@ -309,8 +324,8 @@ pub(super) fn apply_math_op(
                     "/ requires exactly two arguments".to_string(),
                 ));
             }
-            let x = as_int(&args[0])?;
-            let y = as_int(&args[1])?;
+            let x = as_int(op, &args[0])?;
+            let y = as_int(op, &args[1])?;
             if y == 0 {
                 return Err(LispError::Generic("Division by zero".to_string()));
             }
