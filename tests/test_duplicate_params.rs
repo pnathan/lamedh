@@ -66,3 +66,25 @@ fn gensym_and_interned_twin_are_distinct_binders() {
     );
     assert!(out.contains("duplicate parameter"), "got {out}");
 }
+
+#[test]
+fn rejected_defmacro_defexpr_keep_old_docstring_and_callable() {
+    // A duplicate-parameter replacement is refused; it must not leave its
+    // docstring attached to the symbol while the old callable stays live.
+    let env = env_with_stdlib();
+    eval_line("(defmacro dup803-m (x) \"old macro\" x)", &env);
+    assert_dup_error("(defmacro dup803-m (x x) \"new macro\" x)", &env);
+    assert_eq!(
+        eval_line("(getp 'dup803-m \"docstring\")", &env),
+        "\"old macro\""
+    );
+    assert_eq!(eval_line("(dup803-m 7)", &env), "7");
+
+    eval_line("(defexpr dup803-e (x) \"old fexpr\" x)", &env);
+    assert_dup_error("(defexpr dup803-e (x x) \"new fexpr\" x)", &env);
+    assert_eq!(
+        eval_line("(getp 'dup803-e \"docstring\")", &env),
+        "\"old fexpr\""
+    );
+    assert_eq!(eval_line("(dup803-e 7)", &env), "(7)");
+}

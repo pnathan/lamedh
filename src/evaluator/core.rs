@@ -602,14 +602,15 @@ pub(super) fn check_duplicate_params<'a>(
 ) -> Result<(), LispError> {
     // Compare canonical binder ids, not printed names: a gensym and an
     // interned symbol can share a name while binding separately (#285).
-    let mut seen: Vec<u32> = Vec::new();
+    // Hash set, not a scan of every preceding id: a long parameter list
+    // must not add quadratic work to a single (fuel-charged) step.
+    let mut seen: std::collections::HashSet<u32> = std::collections::HashSet::new();
     for (id, name) in params {
-        if seen.contains(&id) {
+        if !seen.insert(id) {
             return Err(LispError::Generic(format!(
                 "duplicate parameter {name} in {kind} parameter list"
             )));
         }
-        seen.push(id);
     }
     Ok(())
 }
