@@ -183,15 +183,12 @@ fn run_block(block: &Block) -> Verdict {
         }
         let form = std::mem::take(&mut chunk);
         let result = eval_all(&form, &env);
-        match (expected, &result) {
-            (Some(expected), _) => {
-                if let Err(msg) = check_value(&result, expected, &form) {
-                    return Verdict::Failed(msg);
-                }
-            }
-            // An unannotated form may be followed by an annotation line; an
-            // error left unannotated fails the block after the loop.
-            (None, _) => {}
+        // An unannotated form may be followed by an annotation line; an
+        // error left unannotated fails the block after the loop.
+        if let Some(expected) = expected
+            && let Err(msg) = check_value(&result, expected, &form)
+        {
+            return Verdict::Failed(msg);
         }
         last = Some((form, result));
     }
