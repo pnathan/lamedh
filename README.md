@@ -337,11 +337,15 @@ lamedh/
 
 ```bash
 cargo fmt --all
-cargo clippy --workspace --all-targets --features fuzz -- -D warnings
+cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 cargo test -p lamedh --no-default-features
 cargo doc --workspace --no-deps
 ```
+
+Before opening a PR, run `scripts/gauntlet.sh`, the merge gate. It also lints
+with `--features fuzz` (`cargo clippy --workspace --all-targets --features fuzz -- -D warnings`),
+which the quick loop above skips because the fuzz battery is slow to run.
 
 The generated reference docs come from `lib/99-help-data.lisp`:
 
