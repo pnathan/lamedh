@@ -40,13 +40,42 @@ const CL_ISMS: &[(&str, &str)] = &[
     ),
     (
         "MULTIPLE-VALUE-BIND",
-        "Lamedh has no multiple return values — return a LIST and use DESTRUCTURING-BIND",
+        "Lamedh has no multiple return values — return a LIST and use DESTRUCTURING-BIND from (require 'match)",
     ),
     (
         "VALUES",
         "Lamedh has no multiple return values — return a LIST directly",
     ),
     ("WITH-OPEN-FILE", "use WITH-OPEN-PORT"),
+    ("LOAD", "use LOAD-FILE"),
+    ("CONCATENATE", "use STRING-CONCAT"),
+    ("WRITE-LINE", "use PRINC followed by TERPRI, or PRINT"),
+    ("GETF", "use GETP for a symbol plist, or ASSOC for an alist"),
+    ("COPY-LIST", "use COPY-LIST*"),
+    ("CHAR", "use CHAR-AT to index a string"),
+    (
+        "ECASE",
+        "use CASE, with a T clause that signals ERROR on no match",
+    ),
+    (
+        "ASSERT",
+        "use CHECK from (require 'testing), or signal ERROR directly",
+    ),
+    ("DO", "use DOTIMES or WHILE"),
+    (
+        "WARN",
+        "Lamedh has no WARN \u{2014} print with PRINC and TERPRI, or signal ERROR",
+    ),
+    ("VECTOR", "use LIST->ARRAY, or MAKE-ARRAY"),
+    (
+        "COERCE",
+        "Lamedh has no general COERCE \u{2014} use a specific conversion such as STRING->LIST, LIST->STRING, LIST->ARRAY, or ARRAY->LIST",
+    ),
+    ("SYMBOL-NAME", "use PRINC-TO-STRING"),
+    (
+        "TYPEP",
+        "use TYPE-OF, or a predicate such as NUMBERP or STRINGP",
+    ),
 ];
 
 /// Look up `name` (already uppercased) in the CL-ism table.
@@ -215,6 +244,22 @@ mod tests {
         let suffix = teaching_suffix("LOOP", bound.into_iter());
         assert!(suffix.contains("Common Lisp"));
         assert!(suffix.contains("DOTIMES"));
+    }
+
+    #[test]
+    fn load_and_concatenate_get_cl_ism_hints() {
+        let load = teaching_suffix("LOAD", std::iter::empty());
+        assert!(load.contains("LOAD-FILE"), "{load}");
+        let concat = teaching_suffix("CONCATENATE", std::iter::empty());
+        assert!(concat.contains("STRING-CONCAT"), "{concat}");
+    }
+
+    #[test]
+    fn library_hints_name_the_require() {
+        let mvb = teaching_suffix("MULTIPLE-VALUE-BIND", std::iter::empty());
+        assert!(mvb.contains("(require 'match)"), "{mvb}");
+        let assert_hint = teaching_suffix("ASSERT", std::iter::empty());
+        assert!(assert_hint.contains("(require 'testing)"), "{assert_hint}");
     }
 
     #[test]

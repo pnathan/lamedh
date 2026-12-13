@@ -56,6 +56,9 @@
   single prefix.
 - **CLI.** `-i` and `-s` now have real long names, `--load <PATH>` and
   `--eval <EXPR>`; `--i`/`--s` remain as hidden aliases (#824).
+- CL-ism teaching hints now cover LOAD, CONCATENATE, WRITE-LINE, GETF,
+  COPY-LIST, CHAR, ECASE, ASSERT, DO, WARN, VECTOR, COERCE, SYMBOL-NAME,
+  and TYPEP; hints pointing into a library name the `(require ...)`.
 
 # v0.5.0 — 2026-12-12
 
