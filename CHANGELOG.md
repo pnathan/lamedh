@@ -7,6 +7,11 @@
   the cache never returned a hit. The arguments are swapped (sbcl copy
   synced).
 
+- **`sandboxed` empty capabilities deny everything (#782).** An explicit
+  `(:capabilities ())` read as key-omitted and applied no attenuation,
+  granting every host capability. Key presence is now tested separately
+  from the value, so the empty list is the empty set.
+
 - **Optimizer: multi-form `let` bodies survive (#784).** `opt-pass-let` and
   `opt-collapse-frames` read the body as `(caddr form)`, discarding every
   form after the first, so `(let ((x 1)) (setq y 10) (+ x y))` optimized to
