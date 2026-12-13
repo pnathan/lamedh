@@ -378,14 +378,6 @@ the handler. An uncaught handler error becomes a generic
 data to the peer; pass `:on-error` to receive the structured condition
 host-side for diagnostics.
 
-A complete server is in [`examples/http-server`](../../examples/http-server):
-a router with path captures (`/hello/:name`), query strings, JSON request
-and response bodies, `404`/`405` handling, and middleware written as
-functions from handler to handler (request logging, response headers,
-error capture). `server.lisp` listens on `127.0.0.1:8080`; `main.lisp` drives
-every route over loopback in one thread by writing a raw request, calling
-`http:serve-one!`, and reading the reply, which is how the test suite runs it.
-
 Resource-cleanup rules: the server closes each accepted connection port
 itself (via `unwind-protect`), including when the handler errors. On the
 client side, collecting a response body to the end leaves the connection

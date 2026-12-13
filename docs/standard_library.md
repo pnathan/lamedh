@@ -70,7 +70,7 @@ add (require 'json) or run with --library json`. See
 | `37-net.lisp` | DNS/address helpers (`NET`) |
 | `38-tcp.lisp` | TCP sockets (`TCP`) |
 | `39-udp.lisp` | UDP sockets (`UDP`) |
-| `40-http.lisp` | HTTP/1.1 client and server (`HTTP`); see [`examples/http-server`](../examples/http-server) |
+| `40-http.lisp` | HTTP/1.1 client and serial keep-alive server (`HTTP`); see `examples/http-server` |
 | `41-os.lisp` | OS/process/env integration (`OS`) |
 | `42-os-linux.lisp` | Linux-specific OS helpers |
 | `43-tls.lisp` | TLS sockets (`TLS`) |

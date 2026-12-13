@@ -368,14 +368,14 @@ Codecs (`text`, `base64`, `hex`, `url`, `json`, `mime`) and the network stack
 
 A file, socket or process is reachable only through a granted capability
 (`READ-FS`, `CREATE-FS`, `NET-DNS`, `NET-CONNECT`, `NET-LISTEN`, `OS-ENV`,
-`OS-PROCESS`, ...). [`examples/http-server`](examples/http-server) is an
-HTTP/1.1 server with routes, path captures, JSON bodies and a logging
-middleware, listening on port 8080:
+`OS-PROCESS`, ...). `examples/http-server` is an HTTP/1.1 server with
+routes, path parameters, JSON bodies and middleware (request ids, an access
+log, error recovery); with the `serve` argument it listens on
+`127.0.0.1:8080`, and with no arguments it runs its self-check:
 
 ```bash
-cargo run -- examples/http-server/server.lisp
-curl http://127.0.0.1:8080/hello/ada
-# => Hello, ada!
+cargo run -- examples/http-server/main.lisp serve
+curl -i localhost:8080/hello/world
 ```
 
 See [Ports and Binary I/O](docs/manual/11-ports-and-io.md),

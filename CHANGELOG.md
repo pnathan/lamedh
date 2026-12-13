@@ -8,10 +8,7 @@
   15 covers portable type checking. `tests/test_doc_examples.rs` now runs
   `docs/manual/*.md` too, gains `; doc-test: no-fuel` and `; doc-test: native`
   directives, and joins indented `;` continuation lines onto a `; =>`
-  annotation; the 110 manual blocks that failed are fixed or marked. New
-  example `examples/http-server`: an HTTP/1.1 server on port 8080 with routes,
-  path captures, JSON bodies and logging middleware, self-checked over
-  loopback in `tests/test_examples.rs`.
+  annotation; the 110 manual blocks that failed are fixed or marked.
 
 - **Optimizer: `$opt` works on repeat evaluation (#785).** The `$opt`
   cache-hit path called `(gethash form $opt-cache)` with the arguments
