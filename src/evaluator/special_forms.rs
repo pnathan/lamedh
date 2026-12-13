@@ -1357,9 +1357,10 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
                         // `(check-type name)` / `(check-type 'name)` — function lookup.
                         // `(check-type expr)` -- elaborate `expr` in checker
                         //   mode and report the inferred type.  The form is
-                        //   never evaluated: an opaque form reports the
-                        //   gradual top type `any` (#791).
-                        //   `(check-type (defun id (x) x))` work as before.
+                        //   never evaluated (#791): an opaque form reports
+                        //   the gradual top type `any`, and an inline
+                        //   `(defun id (x) x)` reports the inferred scheme
+                        //   without defining the function.
                         let cargs = list_to_vec_ctx(rest, "CHECK-TYPE")?;
                         let arg = cargs.first();
                         let msg = match arg {
@@ -1378,13 +1379,18 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
                                     "check-type: malformed quoted form".to_string()
                                 }
                             }
-                            // Any other form: try checker elaboration.
-                            // Never evaluate: check-type is a static query, so
-                            // an opaque form reports the gradual top type
-                            // instead of running its effects (#791).
-                            Some(expr) => match env.jit_check_expr(expr) {
-                                Err(e) => format!("type error: {e}"),
-                                Ok(t) => t,
+                            // Any other form: an inline `defun` reports its
+                            // inferred scheme; anything else goes through
+                            // checker elaboration. Never evaluate:
+                            // check-type is a static query, so an opaque
+                            // form reports the gradual top type instead of
+                            // running its effects (#791).
+                            Some(expr) => match check_defun_form(expr, env) {
+                                Some(msg) => msg,
+                                None => match env.jit_check_expr(expr) {
+                                    Err(e) => format!("type error: {e}"),
+                                    Ok(t) => t,
+                                },
                             },
                             None => "check-type: expected an argument".to_string(),
                         };

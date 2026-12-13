@@ -177,3 +177,16 @@ fn check_type_does_not_evaluate_opaque_forms() {
     assert_eq!(out, "\"any\"");
     assert_eq!(eval_line("*check-type-ran*", &env), "()");
 }
+
+#[test]
+fn check_type_inline_defun_reports_scheme_without_defining() {
+    // #791: an inline defun still reports its inferred scheme, but
+    // check-type must not evaluate the definition to get it.
+    let env = env_with_stdlib();
+    let out = eval_line("(check-type (defun check-type-inline-id (x) x))", &env);
+    assert!(
+        out.contains("forall") && out.contains("(-> (a) a)"),
+        "got: {out}"
+    );
+    assert_eq!(eval_line("(boundp 'check-type-inline-id)", &env), "()");
+}
