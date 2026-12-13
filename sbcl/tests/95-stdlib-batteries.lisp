@@ -362,3 +362,14 @@
     (eval '(def s797x 1) e)
     (eval (list 'funcall s797f) e)
     (assert-equal (list s797x (eval 's797x e)) '(5 1))))
+
+(deftest spawn-copied-closure-isolation-797
+  ;; A worker copied into a spawned child's snapshot must SET the
+  ;; child's global, not the parent's, on both the direct-call and
+  ;; FUNCALL dispatch paths.
+  (cset s797sx 1)
+  (def s797sw (lambda () (set 's797sx 5)))
+  (await (spawn () (s797sw)))
+  (assert-equal s797sx 1)
+  (await (spawn () (funcall s797sw)))
+  (assert-equal s797sx 1))

@@ -176,7 +176,12 @@ see MAKE-ENVIRONMENT's docstring for why this differs from the reference
 implementation's bare-kernel NEW_WITH_BUILTINS default)."
   (let ((new (%make-lenv nil t)))
     (when copy-from
-      (maphash (lambda (k v) (setf (gethash k (lenv-table new)) v)) (lenv-table copy-from)))
+      (maphash (lambda (k v) (setf (gethash k (lenv-table new)) v)) (lenv-table copy-from))
+      ;; Copied callables must not keep pointing at COPY-FROM: a spawned
+      ;; worker (or any fresh world) calling one would otherwise read
+      ;; and SET the parent's globals, breaking snapshot isolation
+      ;; (issue #797).
+      (rehome-snapshot-callables new copy-from))
     new))
 
 ;;; ============================================================================
@@ -197,6 +202,82 @@ argument count matches this lambda's declared arity exactly (see
 LC-ARITY-OK-P). See src/compile.lisp's header for the compiled subset and
 why leaving it NIL -- an ordinary tree-walked lambda -- is always
 correct, never merely a fallback for something broken.")
+
+(defun rehome-snapshot-callables (new-root old-root)
+  "Rehome every callable in NEW-ROOT's table whose environment chain
+ends at OLD-ROOT into the snapshot: copy the callable (and any lexical
+frames it captured, memoized so sharing is preserved) with the chain
+re-rooted at NEW-ROOT, recompiling a lambda's native edition against
+the new environment. Callables from other roots are left alone. This
+keeps SPAWN's share-nothing snapshot honest now that a compiled
+closure's SET targets its defining root: the copied worker writes the
+child's globals, not the parent's (issue #797)."
+  (let ((env-memo (make-hash-table :test 'eq))
+        (val-memo (make-hash-table :test 'eq)))
+    (labels ((rehome-env (env)
+               (cond ((null env) nil)
+                     ((eq env old-root) new-root)
+                     ((lenv-rootp env) env)
+                     ((gethash env env-memo))
+                     (t (let ((copy (%make-lenv nil nil)))
+                          (setf (gethash env env-memo) copy)
+                          (setf (lenv-parent copy)
+                                (rehome-env (lenv-parent env)))
+                          (setf (lenv-vars copy)
+                                (mapcar (lambda (cell)
+                                          (cons (car cell)
+                                                (rehome-value (cdr cell))))
+                                        (lenv-vars env)))
+                          copy))))
+             (rehome-value (v)
+               (cond ((gethash v val-memo))
+                     ((lambda-obj-p v)
+                      (let ((env (rehome-env (lambda-obj-env v))))
+                        (if (eq env (lambda-obj-env v))
+                            v
+                            (let ((copy (copy-lambda-obj v)))
+                              (setf (gethash v val-memo) copy)
+                              (setf (lambda-obj-env copy) env)
+                              (setf (lambda-obj-compiled copy)
+                                    (and *lambda-compile-hook*
+                                         (funcall *lambda-compile-hook*
+                                                  (lambda-obj-params v)
+                                                  (lambda-obj-rest v)
+                                                  (lambda-obj-body v)
+                                                  env)))
+                              copy))))
+                     ((macro-obj-p v)
+                      (let ((env (rehome-env (macro-obj-env v))))
+                        (if (eq env (macro-obj-env v))
+                            v
+                            (let ((copy (copy-macro-obj v)))
+                              (setf (gethash v val-memo) copy)
+                              (setf (macro-obj-env copy) env)
+                              copy))))
+                     ((fexpr-obj-p v)
+                      (let ((env (rehome-env (fexpr-obj-env v))))
+                        (if (eq env (fexpr-obj-env v))
+                            v
+                            (let ((copy (copy-fexpr-obj v)))
+                              (setf (gethash v val-memo) copy)
+                              (setf (fexpr-obj-env copy) env)
+                              copy))))
+                     ((vau-obj-p v)
+                      (let ((env (rehome-env (vau-obj-env v))))
+                        (if (eq env (vau-obj-env v))
+                            v
+                            (let ((copy (copy-vau-obj v)))
+                              (setf (gethash v val-memo) copy)
+                              (setf (vau-obj-env copy) env)
+                              copy))))
+                     (t v))))
+      (let ((keys nil))
+        (maphash (lambda (k v) (declare (ignore v)) (push k keys))
+                 (lenv-table new-root))
+        (dolist (k keys)
+          (setf (gethash k (lenv-table new-root))
+                (rehome-value (gethash k (lenv-table new-root))))))))
+  new-root)
 
 (defun lc-arity-ok-p (fn args)
   (let ((n (length (lambda-obj-params fn))) (m (length args)))

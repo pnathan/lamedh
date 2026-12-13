@@ -17,9 +17,13 @@
   granting every host capability. Key presence is now tested separately
   from the value, so the empty list is the empty set.
 
-- **Three stdlib defects (#797).** `cset`/`csetq` now set the global
-  binding (via value-level `set`) instead of assigning the innermost
-  lexical binding, and accept the Lisp 1.5 quoted spelling `(cset 'x 5)`.
+- **Breaking: three stdlib defects (#797).** `cset`/`csetq` now set the
+  global binding (via value-level `set`) instead of assigning the
+  innermost lexical binding, and accept the Lisp 1.5 quoted spelling
+  `(cset 'x 5)`; programs that used `csetq` to update a shadowing
+  lexical binding now update the global instead -- use `setq` for the
+  lexical assignment. Direct `set` on a gensym now writes the gensym's
+  own value cell rather than the same-named interned symbol's cell.
   `alist-get` finds a `NIL` key in Elisp order. `(setf (gethash key
   table) v)` accepts the Common Lisp argument order as the cl-compat
   header promised, alongside collection-first. sbcl copies synced.
