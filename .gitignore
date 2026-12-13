@@ -4,3 +4,4 @@ book/
 .claude/worktrees/
 .idea/
 *~
+.claude/settings.local.json
