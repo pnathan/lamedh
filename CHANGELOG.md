@@ -62,6 +62,9 @@
 - An unterminated string now reports `unterminated string starting at line L, column C`, pointing at the opening quote, instead of quoting the string body back as unexpected input (#832).
 - Arithmetic type errors now name the operator, e.g. `+: expected a number, got "a"` (#829).
 - Malformed `LET`/`LET*` bindings now say each binding must be `(NAME VALUE)` and show the offending binding (#830).
+- CL-ism teaching hints now cover LOAD, CONCATENATE, WRITE-LINE, GETF,
+  COPY-LIST, CHAR, ECASE, ASSERT, DO, WARN, VECTOR, COERCE, SYMBOL-NAME,
+  and TYPEP (#828); hints pointing into a library name the `(require ...)`.
 
 # v0.5.0 — 2026-12-12
 
