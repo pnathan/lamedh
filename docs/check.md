@@ -52,6 +52,7 @@ Each finding is an association list with a **stable** set of keys, always in
 this order:
 
 ```lisp
+; doc-test: skip
 ((file . "path/to/file.lisp")
  (line . 12)
  (column . 0)

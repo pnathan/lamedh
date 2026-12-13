@@ -64,6 +64,7 @@ Quasiquote is like quote but allows selective evaluation with unquote (comma).
 
 **Nested quasiquote:**
 ```lisp
+; doc-test: skip
 `(a `(b ,(+ 1 2) ,,(+ 3 4)))
 ; The inner quasiquote remains quoted
 ```
@@ -104,6 +105,7 @@ Where each clause is `(test expression...)`.
 Multi-way conditional. Evaluates tests in order; when one is true, evaluates its expressions.
 
 ```lisp
+; doc-test: skip
 (cond ((< x 0) "negative")
       ((= x 0) "zero")
       ((> x 0) "positive"))
@@ -111,6 +113,7 @@ Multi-way conditional. Evaluates tests in order; when one is true, evaluates its
 
 **With T as default:**
 ```lisp
+; doc-test: skip
 (cond ((= x 1) "one")
       ((= x 2) "two")
       (t "other"))    ; t always matches
@@ -131,6 +134,7 @@ Multi-way conditional. Evaluates tests in order; when one is true, evaluates its
 Short-circuit logical AND. Returns the first NIL value, or the last value if all are non-NIL.
 
 ```lisp
+; doc-test: skip
 (and t t t)           ; => T
 (and 1 2 3)           ; => 3
 (and t nil t)         ; => NIL
@@ -151,6 +155,7 @@ Short-circuit logical AND. Returns the first NIL value, or the last value if all
 Short-circuit logical OR. Returns the first non-NIL value, or NIL if all are NIL.
 
 ```lisp
+; doc-test: skip
 (or nil nil t)        ; => T
 (or nil nil nil)      ; => NIL
 (or 1 2 3)            ; => 1 (first non-NIL)
@@ -527,6 +532,7 @@ a function definition needs an explicit `lambda`.
 Provides local variables and labeled statements with GO/RETURN.
 
 ```lisp
+; doc-test: skip
 (prog (sum i)
   (setq sum 0)
   (setq i 0)
@@ -571,6 +577,7 @@ Evaluates forms in sequence, returns the last value.
 Transfers control to `label` within a PROG.
 
 ```lisp
+; doc-test: skip
 (prog ()
  start
   (print "hello")

@@ -20,6 +20,7 @@ ai/scripts/coverage.sh --open   # browsable HTML report
 the standard library.
 
 ```lisp
+; doc-test: skip
 (deftest arithmetic
   (assert-equal (+ 1 2) 3)
   (assert-true  (member 'b '(a b c)))

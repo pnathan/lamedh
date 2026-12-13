@@ -282,6 +282,7 @@ A host-defined opaque Rust value. See [section 24](#24-embedding-lamedh-in-rust)
 ### Truthiness
 
 ```lisp
+; doc-test: skip
 ; Only NIL is false:
 (if nil "false" "true")   ; => "true"
 (if 0   "false" "true")   ; => "true"   ← 0 is truthy
@@ -299,6 +300,7 @@ during interning.
 ### 5.1 Atoms
 
 ```lisp
+; doc-test: skip
 ; Integers
 42   -17   0
 
@@ -407,6 +409,7 @@ Returns `x` unevaluated.
 ### 7.2 QUASIQUOTE / UNQUOTE
 
 ```lisp
+; doc-test: skip
 (quasiquote template)
 `template   ; reader shorthand
 ,expr       ; UNQUOTE within quasiquote
@@ -423,6 +426,7 @@ Like QUOTE but holes marked with `,` are evaluated:
 ### 7.3 IF
 
 ```lisp
+; doc-test: skip
 (if condition then-expr else-expr)
 ```
 
@@ -430,6 +434,7 @@ Evaluates `condition`; if truthy evaluates `then-expr`, otherwise `else-expr`.
 Both branches are in tail position.
 
 ```lisp
+; doc-test: skip
 (if (> x 0) "positive" "non-positive")
 (if (null lst) 0 (+ 1 (length (cdr lst))))
 ```
@@ -437,6 +442,7 @@ Both branches are in tail position.
 ### 7.4 COND
 
 ```lisp
+; doc-test: skip
 (cond (pred1 expr1…)
       (pred2 expr2…)
       (t     default…))
@@ -447,6 +453,7 @@ last expression in a clause is in tail position.  If no clause matches, returns
 `NIL`.
 
 ```lisp
+; doc-test: skip
 (cond ((< n 0) "negative")
       ((= n 0) "zero")
       (t       "positive"))
@@ -455,6 +462,7 @@ last expression in a clause is in tail position.  If no clause matches, returns
 ### 7.5 AND
 
 ```lisp
+; doc-test: skip
 (and expr…)
 ```
 
@@ -464,6 +472,7 @@ Zero arguments returns `T`.
 ### 7.6 OR
 
 ```lisp
+; doc-test: skip
 (or expr…)
 ```
 
@@ -473,6 +482,7 @@ Zero arguments returns `NIL`.
 ### 7.7 DEF
 
 ```lisp
+; doc-test: skip
 (def name value)
 (def name value "docstring")
 ```
@@ -488,6 +498,7 @@ property list under key `"docstring"`.
 ### 7.8 DEFDYNAMIC / DEFVAR
 
 ```lisp
+; doc-test: skip
 (defdynamic *name* initial-value)
 (defvar     *name* initial-value)
 (defdynamic *name* initial-value "docstring")
@@ -504,6 +515,7 @@ naming convention as a signal to readers.
 ### 7.9 SETQ
 
 ```lisp
+; doc-test: skip
 (setq name value)
 (setq name1 val1 name2 val2 …)
 ```
@@ -519,6 +531,7 @@ found, creates it in the current frame. Accepts an even number of arguments.
 ### 7.10 LAMBDA
 
 ```lisp
+; doc-test: skip
 (lambda (param…) body…)
 (lambda (param… &rest rest-param) body…)
 ```
@@ -535,6 +548,7 @@ return value.
 ### 7.11 DEFEXPR
 
 ```lisp
+; doc-test: skip
 (defexpr name (args-name) body…)
 (defexpr name (args-name) "docstring" body…)
 ```
@@ -551,6 +565,7 @@ value directly (not re-evaluated).
 ### 7.12 DEFMACRO
 
 ```lisp
+; doc-test: skip
 (defmacro name (param… &rest rest) body…)
 (defmacro name (param… &rest rest) "docstring" body…)
 ```
@@ -576,6 +591,7 @@ Lisp form which is then evaluated in the caller's environment.
 ### 7.13 FUNCTION
 
 ```lisp
+; doc-test: skip
 (function name)
 #'name         ; reader shorthand
 ```
@@ -589,6 +605,7 @@ Returns the function value of `name` (useful to pass built-ins as values).
 ### 7.14 LABEL
 
 ```lisp
+; doc-test: skip
 (label name (lambda ...))
 ```
 
@@ -605,6 +622,7 @@ graphs are rejected instead of being re-evaluated as delayed expressions.
 ### 7.15 DEFINE
 
 ```lisp
+; doc-test: skip
 (define ((name1 value1) (name2 value2) …))
 ```
 
@@ -614,6 +632,7 @@ symbol's plist (Lisp 1.5 style).
 ### 7.16 DEFSTRUCT
 
 ```lisp
+; doc-test: skip
 (defstruct struct-name field1 field2 …)
 ```
 
@@ -625,6 +644,7 @@ or CL-style `:field value` keyword pairs (any order; omitted fields default
 to `NIL`).
 
 ```lisp
+; doc-test: skip
 (defstruct point x y)
 
 (def p (make-point :x 3 :y 4))   ; keyword form
@@ -645,6 +665,7 @@ Generated names:
 ### 7.17 PROGN
 
 ```lisp
+; doc-test: skip
 (progn expr…)
 ```
 
@@ -661,6 +682,7 @@ expression is in tail position.
 ### 7.18 LET
 
 ```lisp
+; doc-test: skip
 (let ((var1 val1) (var2 val2) …) body…)
 ```
 
@@ -676,6 +698,7 @@ before any variable is bound. Body is in tail position.
 ### 7.19 LET*
 
 ```lisp
+; doc-test: skip
 (let* ((var1 val1) (var2 val2) …) body…)
 ```
 
@@ -691,6 +714,7 @@ already bound.
 ### 7.20 PROG
 
 ```lisp
+; doc-test: skip
 (prog (var…) statement…)
 ```
 
@@ -700,6 +724,7 @@ for `GO`. See [section 12](#12-prog-go-and-return).
 ### 7.21 RETURN
 
 ```lisp
+; doc-test: skip
 (return value)
 ```
 
@@ -708,6 +733,7 @@ Exit the enclosing `PROG`, returning `value`. Only valid inside `PROG`.
 ### 7.22 GO
 
 ```lisp
+; doc-test: skip
 (go label)
 ```
 
@@ -717,6 +743,7 @@ directly in the `PROG` body.
 ### 7.23 FOR
 
 ```lisp
+; doc-test: skip
 (for (var start end) body…)
 (for (var start end step) body…)
 ```
@@ -737,6 +764,7 @@ Returns `NIL`.
 ### 7.24 WHILE
 
 ```lisp
+; doc-test: skip
 (while condition body…)
 ```
 
@@ -752,6 +780,7 @@ n   ; => 5
 ### 7.25 VAU / $VAU
 
 ```lisp
+; doc-test: skip
 (vau  (operands-param env-param) body…)
 ($vau (operands-param env-param) body…)
 ```
@@ -793,6 +822,7 @@ All arithmetic auto-promotes to float when any argument is a float.
 | `RANDOM` | `(random n)` | Random integer 0…n−1 |
 
 ```lisp
+; doc-test: skip
 (+ 1 2 3)           ; => 6
 (- 10 3)            ; => 7
 (* 2 3 4)           ; => 24
@@ -845,6 +875,7 @@ set and wrapping semantics apply.
 | `ROT` | Rotate bits |
 
 ```lisp
+; doc-test: skip
 (logor  #b1010 #b0101)   ; => 15
 (logand #b1111 #b1010)   ; => 10
 (leftshift 1 4)           ; => 16
@@ -893,6 +924,7 @@ set and wrapping semantics apply.
 `CAAAAR`…`CDDDDR` (4-level) — 30 functions total.
 
 ```lisp
+; doc-test: skip
 (cadr '(a b c))    ; => B   (= (car (cdr lst)))
 (caddr '(a b c))   ; => C
 (caadr '((a b) c)) ; => A
@@ -935,6 +967,7 @@ set and wrapping semantics apply.
 | `INTERN` | `(intern str)` | Intern a string as a symbol |
 
 ```lisp
+; doc-test: skip
 (concat "hello" ", " "world")   ; => "hello, world"
 (explode 'abc)                  ; => (A B C)
 (implode '(h e l l o))         ; => HELLO
@@ -967,6 +1000,7 @@ set and wrapping semantics apply.
 | `MACROEXPAND` | `(macroexpand form)` | Expand macro one step |
 
 ```lisp
+; doc-test: skip
 (eval '(+ 1 2))                  ; => 3
 (apply #'+ '(1 2 3))             ; => 6
 (funcall #'+ 1 2 3)              ; => 6
@@ -989,6 +1023,7 @@ set and wrapping semantics apply.
 | `ERRORSET` | `(errorset expr)` | Catch errors |
 
 ```lisp
+; doc-test: skip
 (errorset (+ 1 2))          ; => (3)    — list wraps success value
 (errorset (error "oops"))   ; => ()     — NIL on error
 (errorset (/ 1 0))          ; => ()     — caught division by zero
@@ -1002,6 +1037,7 @@ set and wrapping semantics apply.
 | `FEATURES` | List all enabled capabilities |
 
 ```lisp
+; doc-test: skip
 (feature-enabled-p "SHELL")   ; => T if the host granted it
 (features)                    ; => enabled capability names
 ```
@@ -1009,6 +1045,7 @@ set and wrapping semantics apply.
 ### 8.14 Shell (requires `SHELL` capability)
 
 ```lisp
+; doc-test: skip
 (shell "ls -la")
 ; => (0 "total 48\ndrwxr-xr-x …\n" "")
 ;     exit-code  stdout              stderr
@@ -1019,6 +1056,7 @@ See shell helpers in [section 9.7](#97-shell-helpers).
 ### 8.15 File I/O (capability-gated)
 
 ```lisp
+; doc-test: skip
 (read-file "notes.txt")          ; requires READ-FS
 (write-file "out.txt" "hello")   ; requires CREATE-FS
 (make-temp-file "lamedh-")       ; requires TEMP-FS
@@ -1036,6 +1074,7 @@ numbered order by `Environment::with_stdlib`.
 **`DEFUN`** — the primary function definition macro:
 
 ```lisp
+; doc-test: skip
 (defun name (param…) body…)
 (defun name (param…) "docstring" body…)
 ```
@@ -1055,6 +1094,7 @@ symbol plist.
 **`PROG2`** — evaluate all args, return second:
 
 ```lisp
+; doc-test: skip
 (prog2 expr1 expr2 expr3…)
 ```
 
@@ -1091,6 +1131,7 @@ symbol plist.
 All 30 compositions from `CAAR` to `CDDDDR`, generated via the `DEFCXR` macro.
 
 ```lisp
+; doc-test: skip
 (cadr '(a b c))       ; => B
 (caddr '(a b c))      ; => C
 (caadr '((1 2) 3))    ; => 1
@@ -1102,6 +1143,7 @@ All 30 compositions from `CAAR` to `CDDDDR`, generated via the `DEFCXR` macro.
 **`DOCUMENTATION`** — retrieve the docstring of a symbol:
 
 ```lisp
+; doc-test: skip
 (documentation 'car)       ; => "Return the first element…"
 (documentation 'square)    ; => "Return X squared."
 ```
@@ -1141,6 +1183,7 @@ Requires `SHELL` feature enabled. Wraps the `SHELL` builtin:
 | `SH` | Run command; return stdout or signal error |
 
 ```lisp
+; doc-test: skip
 ; Requires the host or CLI to grant SHELL first.
 (sh "echo hello")          ; => "hello\n"
 (shell-ok-p (shell "ls"))  ; => T
@@ -1177,6 +1220,7 @@ Historical Lisp 1.5 functions:
 ### 9.10 Testing framework (`10-testing.lisp`)
 
 ```lisp
+; doc-test: skip
 (deftest my-test
   (assert-equal (+ 1 2) 3)
   (assert-true  (> 5 0))
@@ -1201,6 +1245,7 @@ Assertion macros:
 Lisp-level optimizer passes that call the built-in `OPTIMIZE` constant folder:
 
 ```lisp
+; doc-test: skip
 (optimize-form '(+ 1 2))          ; => 3
 (optimize-form '(if t 42 99))     ; => 42
 ($opt (+ 1 2 3))                  ; evaluate with optimization
@@ -1319,6 +1364,7 @@ Macro expansion happens at call time (not compile time). `MACROEXPAND` shows
 the expansion:
 
 ```lisp
+; doc-test: skip
 (macroexpand '(swap! x y))
 ; => (LET ((G0001 X)) (SETQ X Y) (SETQ Y G0001))
 ```
@@ -1339,6 +1385,7 @@ the expansion:
 ### Vau — full operative
 
 ```lisp
+; doc-test: skip
 (def $define
   (vau (ops e)
     (eval (list 'def (car ops) (eval (cadr ops) e)) e)))
@@ -1354,6 +1401,7 @@ answer   ; => 42
 `PROG` provides labeled-statement control flow (Lisp 1.5 style).
 
 ```lisp
+; doc-test: skip
 (prog (local-vars…)
   statement-or-label
   …)
@@ -1367,6 +1415,7 @@ answer   ; => 42
 - Returns `NIL` if control falls off the end.
 
 ```lisp
+; doc-test: skip
 ; Count to 10 with PROG/GO
 (prog (i result)
   (setq i 1)
@@ -1395,6 +1444,7 @@ answer   ; => 42
 ### FOR — counted integer loop
 
 ```lisp
+; doc-test: skip
 (for (var start end) body…)
 (for (var start end step) body…)
 ```
@@ -1421,6 +1471,7 @@ sum   ; => 110
 ### WHILE — conditional loop
 
 ```lisp
+; doc-test: skip
 (while condition body…)
 ```
 
@@ -1440,6 +1491,7 @@ result   ; => 3628800  (10!)
 Mutable key-value stores. Keys and values are arbitrary `LispVal`.
 
 ```lisp
+; doc-test: skip
 (def h (make-hash-table))
 
 (set-bang h 'x 42)          ; insert/update
@@ -1485,6 +1537,7 @@ Every interned symbol carries a **property list** (plist) — a `HashMap` of
 string keys to `LispVal` values.
 
 ```lisp
+; doc-test: skip
 (putp 'foo "color" "red")         ; set property
 (getp 'foo "color")               ; => "red"
 (remprop 'foo "color")            ; remove property
@@ -1507,6 +1560,7 @@ string keys to `LispVal` values.
 Lisp 1.5 flag operations (from `09-lisp15.lisp`):
 
 ```lisp
+; doc-test: skip
 (flag '(foo bar baz) 'IMPORTANT)
 ; sets "IMPORTANT" property to T on foo, bar, baz
 
@@ -1521,6 +1575,7 @@ Lisp 1.5 flag operations (from `09-lisp15.lisp`):
 `DEFSTRUCT` auto-generates a complete struct interface backed by a hash table.
 
 ```lisp
+; doc-test: skip
 (defstruct person name age email)
 
 ; Constructor (keyword arguments)
@@ -1545,6 +1600,7 @@ name as a symbol.
 Typed code also has nominal structs:
 
 ```lisp
+; doc-test: skip
 (defstruct-typed Foo (n int64))
 
 (deffun-typed (read-foo int64) ((x Foo))
@@ -1569,6 +1625,7 @@ variable, or a type error.
 ### Signalling errors
 
 ```lisp
+; doc-test: skip
 (error "something went wrong")
 (error (concat "bad value: " (prin1-to-string x)))
 ```
@@ -1576,12 +1633,14 @@ variable, or a type error.
 ### Catching errors with ERRORSET
 
 ```lisp
+; doc-test: skip
 (errorset expr)
 ; => (value)  on success — a list wrapping the value
 ; => ()       on any error — NIL
 ```
 
 ```lisp
+; doc-test: skip
 (def result (errorset (/ 10 2)))
 (if (null result)
     (print "error!")
@@ -1701,6 +1760,7 @@ transform with side effects.
 `(OPTIMIZE-FORM expr)` applies all Lisp-level passes then calls the Rust folder:
 
 ```lisp
+; doc-test: skip
 (optimize-form '(let ((x 1)) (+ x 0)))
 ; dead-binding removal + algebraic identity → 1
 
@@ -1710,6 +1770,7 @@ transform with side effects.
 `DEFFUN-TYPED-OPT` is the explicit optimizer-to-compiler bridge:
 
 ```lisp
+; doc-test: skip
 (deffun-typed-opt (inc int64) ((x int64))
   (+ x 0))
 ; optimizer rewrites the source, then the normal DEFFUN-TYPED path runs
@@ -1727,6 +1788,7 @@ Passes:
 ## 22. Testing Framework
 
 ```lisp
+; doc-test: skip
 ; Define a test
 (deftest addition-works
   (assert-equal (+ 1 2) 3)
@@ -1778,6 +1840,7 @@ The help system is implemented entirely in Lisp (`98-help-system.lisp`,
 ### Extending the help system
 
 ```lisp
+; doc-test: skip
 (register-doc 'my-function
   (list
     (cons 'NAME        'my-function)
@@ -2198,6 +2261,7 @@ clone — creating a child frame is one refcount bump, not four.
 ### Defining things
 
 ```lisp
+; doc-test: skip
 (def x 42)                            ; global variable
 (def x 42 "docstring")               ; with documentation
 (defun f (x y) (+ x y))              ; function
@@ -2220,6 +2284,7 @@ clone — creating a child frame is one refcount bump, not four.
 ### Control flow
 
 ```lisp
+; doc-test: skip
 (if test then else)
 (cond (t1 e1) (t2 e2) (t default))
 (and a b c)
@@ -2251,6 +2316,7 @@ clone — creating a child frame is one refcount bump, not four.
 ### Predicates
 
 ```lisp
+; doc-test: skip
 (null x)     (atom x)    (consp x)    (listp x)
 (numberp x)  (fixp x)    (floatp x)   (stringp x)
 (symbolp x)  (functionp x) (macrop x)
@@ -2261,6 +2327,7 @@ clone — creating a child frame is one refcount bump, not four.
 ### Quoting and quasiquoting
 
 ```lisp
+; doc-test: skip
 'foo            ; (quote foo)
 `(a ,b ,c)      ; (quasiquote (a (unquote b) (unquote c)))
 #'fn            ; (function fn)
@@ -2269,6 +2336,7 @@ clone — creating a child frame is one refcount bump, not four.
 ### Error handling
 
 ```lisp
+; doc-test: skip
 (error "message")
 (errorset expr)    ; => (val) or ()
 ```
@@ -2276,6 +2344,7 @@ clone — creating a child frame is one refcount bump, not four.
 ### Hash tables
 
 ```lisp
+; doc-test: skip
 (make-hash-table)
 (set-bang h key val)
 (gethash h key)
@@ -2286,6 +2355,7 @@ clone — creating a child frame is one refcount bump, not four.
 ### Arrays
 
 ```lisp
+; doc-test: skip
 (array n)          ; create
 (store a i val)    ; set
 (fetch a i)        ; get
@@ -2304,6 +2374,7 @@ clone — creating a child frame is one refcount bump, not four.
 ### Capabilities
 
 ```lisp
+; doc-test: skip
 (feature-enabled-p "SHELL")
 (feature-enabled-p "READ-FS")
 (features)

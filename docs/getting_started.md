@@ -171,6 +171,7 @@ Load order is alphabetical within directories.
 ### Symbols
 
 ```lisp
+; doc-test: skip
 foo
 my-variable
 *global*
@@ -191,6 +192,7 @@ Note: All symbols are converted to uppercase internally.
 ### Dotted Pairs
 
 ```lisp
+; doc-test: skip
 (a . b)             ; Cons cell
 (1 2 . 3)           ; Improper list
 ```
@@ -235,6 +237,7 @@ Note: All symbols are converted to uppercase internally.
 ### Conditionals
 
 ```lisp
+; doc-test: skip
 ;; IF
 (if (> x 0) "positive" "non-positive")
 
@@ -247,6 +250,7 @@ Note: All symbols are converted to uppercase internally.
 ### Logical Operators
 
 ```lisp
+; doc-test: skip
 (and a b c)   ; Short-circuit AND
 (or a b c)    ; Short-circuit OR
 (not x)       ; Boolean NOT

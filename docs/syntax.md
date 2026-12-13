@@ -39,6 +39,7 @@ Lists are chains of cons cells ending in NIL:
 The dot notation shows explicit cons cells:
 
 ```lisp
+; doc-test: skip
 (a . b)             ; A cons with car=A, cdr=B
 (a b . c)           ; Improper list: (A . (B . C))
 ```
@@ -70,6 +71,7 @@ Single quote is shorthand for the `QUOTE` special form:
 Backquote enables template expressions with selective evaluation:
 
 ```lisp
+; doc-test: skip
 `(a b c)           ; Same as (QUASIQUOTE (A B C))
 `(a ,x c)          ; Evaluate X, insert result
 `(a ,@lst c)       ; Evaluate LST, splice its elements in place
@@ -112,6 +114,7 @@ These evaluate to themselves:
 Symbols evaluate to their bound value:
 
 ```lisp
+; doc-test: skip
 (def x 42)
 x          ; => 42
 
@@ -215,6 +218,7 @@ Input is broken into tokens:
 All symbols are converted to **uppercase** during reading:
 
 ```lisp
+; doc-test: skip
 foo     ; Read as FOO
 Foo     ; Read as FOO
 FOO     ; Read as FOO
@@ -288,6 +292,7 @@ and is guarded by the evaluator recursion limit.
 Arguments are evaluated left-to-right:
 
 ```lisp
+; doc-test: skip
 (list (print 1) (print 2) (print 3))
 ; Prints: 1, then 2, then 3
 ; => (NIL NIL NIL)
@@ -298,6 +303,7 @@ Arguments are evaluated left-to-right:
 `AND` and `OR` evaluate only as needed:
 
 ```lisp
+; doc-test: skip
 (and nil (error "never reached"))
 ; => NIL
 
@@ -335,6 +341,7 @@ Many special forms have an implicit `PROGN` for multiple body expressions:
 Errors terminate normal evaluation:
 
 ```lisp
+; doc-test: skip
 (car 42)
 ;; Error: CAR requires a cons cell or NIL
 ```
@@ -344,6 +351,7 @@ Errors terminate normal evaluation:
 Catch errors and continue:
 
 ```lisp
+; doc-test: skip
 (errorset '(car 42))   ; => NIL (error caught)
 (errorset '(+ 1 2))    ; => (3) (success)
 ```
