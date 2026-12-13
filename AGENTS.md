@@ -4,7 +4,7 @@ This file provides guidance to Codex and other coding agents when working with t
 
 ## Attribution (mandatory for agents)
 
-Following the Linux kernel's AI-assistant rules: every commit you write or materially assist carries `Assisted-by: AGENT_NAME:MODEL_VERSION [TOOL1] [TOOL2]` (e.g. `Assisted-by: Codex:gpt-5 clippy`; list only specialized analysis tools, not git/cargo/editors). **Never add `Signed-off-by` or `Co-developed-by` for yourself**; only a human certifies the DCO. State in the PR body that it is AI-assisted. The PR title names the issue it addresses: `type(scope): description (#N)`. Details: `CONTRIBUTING.md`.
+Following the Linux kernel's AI-assistant rules: every commit you write or materially assist carries `Assisted-by: AGENT_NAME:MODEL_VERSION [TOOL1] [TOOL2]` (e.g. `Assisted-by: Codex:gpt-5 clippy`; list only specialized analysis tools, not git/cargo/editors). **Never add `Signed-off-by` or `Co-developed-by` for yourself**; only a human certifies the DCO. State in the PR body that it is AI-assisted, and end the body with the same `Assisted-by` trailer (and optional provenance trailers) as your commits; the PR description follows the commit-message attribution rules in full. The PR title names the issue it addresses: `type(scope): description (#N)`. Details: `CONTRIBUTING.md`.
 
 ## Choosing work
 
@@ -156,7 +156,7 @@ Kernel/Rust changes are appropriate for hot-path evaluation mechanics that have 
 - **Major/minor work happens on a version branch** named for the version (e.g. `0.5.0`). PRs for that work target the version branch, never trunk.
 - **PR flow:** when a PR is ready it gets an Opus review, then auto-merges into the version branch.
 - **Branch readiness:** before the version branch merges to trunk, evaluate its readiness and reliability (`scripts/gauntlet.sh` green: `DEFAULT`/`NDF`/`FUZZ`/`CLIPPY`-GREEN, plus a `CHANGELOG.md` entry check for every commit since the previous tag).
-- Always push branches. Commits carry the `Assisted-by` trailer when a bot wrote or assisted them (see Attribution above); bots never add `Signed-off-by`. PR bodies say when the PR is AI-assisted.
+- Always push branches. Commits carry the `Assisted-by` trailer when a bot wrote or assisted them (see Attribution above); bots never add `Signed-off-by`. PR bodies say when the PR is AI-assisted and carry the same trailers as the commits.
 - Long runs (gauntlet, full test suite, benchmarks) go to the cloud, not a local machine.
 
 ## Changelog Requirement

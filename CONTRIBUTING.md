@@ -87,5 +87,5 @@ Project policy follows the Linux kernel's rules for AI coding assistants (`Docum
   ```
 
 - **Bots never add `Signed-off-by`** and never use `Co-developed-by` for themselves. Only a human can certify the [Developer Certificate of Origin](https://developercertificate.org/). The human submitter reviews every line, adds their own `Signed-off-by`, and is responsible for the contribution, its license (AGPL-3.0-only), and any defects.
-- The PR body says in one line that the PR is AI-assisted. Do not hide it.
+- **PR descriptions follow the same rules as commit messages.** The PR body says in one line that the PR is AI-assisted, and ends with the same trailer block: the `Assisted-by` trailer above, plus any optional provenance trailer such as `Claude-Session: <url>`. A bot never puts `Signed-off-by` or `Co-developed-by` for itself in a PR body either. Do not hide it.
 - Optional provenance trailers, such as `Claude-Session: <url>`, are allowed in addition, never instead.
