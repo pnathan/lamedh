@@ -6,6 +6,11 @@
   a second time — inside a function called twice, or a loop — errored, and
   the cache never returned a hit. The arguments are swapped (sbcl copy
   synced).
+- **Doc-test harness: a trailing `; => error` form no longer fails its
+  block (#865).** `run_block` failed the whole block when the last form
+  signalled, even when its annotation expected the error. It now tracks
+  whether an annotation already checked the form; an unannotated trailing
+  error still fails.
 
 - **Optimizer: multi-form `let` bodies survive (#784).** `opt-pass-let` and
   `opt-collapse-frames` read the body as `(caddr form)`, discarding every

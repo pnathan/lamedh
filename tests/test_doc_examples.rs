@@ -172,15 +172,18 @@ fn run_block(block: &Block) -> Verdict {
     }
 
     let mut chunk = String::new();
-    let mut last: Option<(String, Result<Vec<LispVal>, LispError>)> = None;
+    // The bool records whether an annotation already checked the form,
+    // so an expected error is not failed again after the loop.
+    let mut last: Option<(String, Result<Vec<LispVal>, LispError>, bool)> = None;
     for line in block.text.lines() {
         let (code, expected) = split_annotation(line);
         if code.trim().is_empty() && chunk.is_empty() {
             // A comment line. An annotation on it checks the previous form.
-            if let (Some(expected), Some((form, result))) = (expected, &last)
-                && let Err(msg) = check_value(result, expected, form)
-            {
-                return Verdict::Failed(msg);
+            if let (Some(expected), Some((form, result, checked))) = (expected, &mut last) {
+                if let Err(msg) = check_value(result, expected, form) {
+                    return Verdict::Failed(msg);
+                }
+                *checked = true;
             }
             continue;
         }
@@ -193,16 +196,17 @@ fn run_block(block: &Block) -> Verdict {
         let result = eval_all(&form, &env);
         // An unannotated form may be followed by an annotation line; an
         // error left unannotated fails the block after the loop.
+        let checked = expected.is_some();
         if let Some(expected) = expected
             && let Err(msg) = check_value(&result, expected, &form)
         {
             return Verdict::Failed(msg);
         }
-        last = Some((form, result));
+        last = Some((form, result, checked));
     }
     // An unannotated form that errored and was never given an `error`
     // annotation fails the block.
-    if let Some((form, Err(e))) = &last {
+    if let Some((form, Err(e), false)) = &last {
         return Verdict::Failed(format!("{}: signalled {e}", form.trim()));
     }
     if !chunk.trim().is_empty() {
@@ -278,4 +282,28 @@ fn directive_and_annotation_parsing() {
     assert!(matches_expected("(A . B)", "(A . B)  dotted pair"));
     assert!(!matches_expected("(A B)", "(A B C)"));
     assert!(!matches_expected("1", "10"));
+}
+
+#[test]
+fn trailing_annotated_error_does_not_fail_block() {
+    let block = |text: &str| Block {
+        file: "test".to_string(),
+        line: 1,
+        text: text.to_string(),
+    };
+    // Annotated trailing error: expected, so the block passes.
+    assert!(matches!(
+        run_block(&block("(+ 1 2) ; => 3\n(car 1) ; => error\n")),
+        Verdict::Passed
+    ));
+    // Same via an annotation line of its own after the form.
+    assert!(matches!(
+        run_block(&block("(car 1)\n; => error\n")),
+        Verdict::Passed
+    ));
+    // Unannotated trailing error still fails the block.
+    assert!(matches!(
+        run_block(&block("(+ 1 2) ; => 3\n(car 1)\n")),
+        Verdict::Failed(_)
+    ));
 }
