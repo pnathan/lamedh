@@ -3,10 +3,12 @@
 **Lamedh** is an embeddable Lisp 1.5 dialect in Rust. Its center of gravity is
 reflective Lisp: classical fexprs, Kernel-style `vau` operatives, Hindley-Milner
 type checking for typed islands, and a typed compilation path backed by
-Cranelift when the default `jit` feature is enabled.
+Cranelift when the default `jit` feature is enabled. The same language also
+runs on an SBCL port, a from-scratch x86-64 compiler, and WebAssembly, held
+together by one specification (`KERNEL.md`) and one conformance corpus.
 
 ```lisp
-; doc-test: skip
+; doc-test: native
 ;; Fexpr: operands arrive unevaluated.
 (defexpr quote-args (args) args)
 (quote-args (+ 1 2) "hello")
@@ -40,14 +42,28 @@ Cranelift when the default `jit` feature is enabled.
   receive raw operand syntax.
 - **Kernel-style `vau`**: `VAU` / `$VAU` operatives receive raw operands and the
   caller environment explicitly.
-- **HM typing**: `CHECK-TYPE` infers and reports types for ordinary functions,
-  including polymorphic and list-shaped functions that are not compileable.
-- **Typed compilation**: `DEFUN-TYPED` registers typed functions that run through
-  the typed interpreter or native Cranelift backend, depending on features and
-  compileability. The 0.4.0 native backend also compiles imperative loops
+- **HM typing**: `CHECK-TYPE` and `SEE-TYPE` infer and report types for ordinary
+  functions, including polymorphic and list-shaped functions that are not
+  compileable. Records, variants and protocols take part: nominal record types,
+  row polymorphism, and protocol instances selected by inference. A second,
+  portable checker written in Lamedh (`lib/46-hm-check.lisp`, `HM-SEE-TYPE`)
+  gives the same verdicts on hosts without the Rust checker.
+- **Typed compilation**: every `DEFUN` attempts typed compilation when it is
+  defined; a function that infers to a monomorphic scalar, array or record
+  signature runs as native Cranelift code (or as typed Rust closures without the
+  `jit` feature), and anything else stays on the tree-walker with identical
+  results. `DEFUN*` and `DEFUN-TYPED` add annotations; `EXPLAIN-COMPILE` says why
+  a function did not compile. The native backend also compiles imperative loops
   (`while`/`for`/local `setq`), records, and arrays, with Core-level inlining,
   stack allocation of non-escaping aggregates, and a zero-copy `typed-array`
-  membrane.
+  membrane. `TYPED-ISLAND` (`lib/47-typed-island.lisp`) computes, in Lamedh,
+  the largest group of functions that compiles together, for any host to lower.
+- **Ports, codecs and networking**: binary and text I/O through `PORTS`
+  (files, in-memory buffers, sockets, standard streams), UTF-8, Base64, hex,
+  URL, JSON and MIME codecs, DNS/TCP/UDP, an HTTP/1.1 client and server,
+  optional TLS (`net-tls` feature), regular expressions, and OS integration
+  (environment, clocks, processes, signals). All of it is libraries loaded with
+  `require`, and every host-facing operation is capability-gated.
 - **Agent-facing tooling**: the `lamedh` binary carries `--check` (static
   verification without execution), `--fmt`/`--fmt-check` (canonical
   formatting), `--test` (a `deftest` runner), `--mcp` (a sandboxed Model
@@ -177,26 +193,56 @@ well-typed functions can still be checked.
 Type errors are reported before the function has to fail at a later call site:
 
 ```lisp
-; doc-test: skip
 (defun bad (x)
   (list 1 x (+ x x) nil))
 
 (check-type bad)
-; => "type error ..."
+; => "type error in BAD: `list` element 3 has type List(Var(3)), expected Int64"
 ```
 
-User-defined typed structs are nominal types in the HM unifier. A function that
+`SEE-TYPE` returns the same verdict as data, for programs to inspect:
+`(TYPED signature COMPILED)`, `(CHECKED scheme)`, `(DECLARED scheme)`,
+`(TYPE-ERROR message)` or `(DYNAMIC reason)`.
+
+```lisp
+(defun id (x) x)
+(see-type 'id)
+; => (CHECKED (FORALL (A) (-> (A) A)))
+```
+
+The portable checker in `lib/46-hm-check.lisp` is a port of the Rust checker
+(`src/jit/infer.rs`, `types.rs`, `elaboration.rs`, `registry.rs`) to Lamedh,
+so the SBCL port and other hosts type-check the same way. It is part of the
+core world:
+
+```lisp
+(defun lsum (xs)
+  (if (null xs)
+      0
+      (+ (car xs) (lsum (cdr xs)))))
+
+(hm-see-type 'lsum)
+; => (CHECKED (-> ((LIST INT64)) INT64))
+
+(hm-check-expr '(+ 1 2))
+; => (CHECKED INT64)
+```
+
+Records (`defrecord`) are nominal types in the HM unifier. A function that
 takes `Foo` accepts values built by `make-foo`, not a plain integer or another
-struct with the same fields. `let-typed` annotations use the same type names as
+record with the same fields. `let-typed` annotations use the same type names as
 function signatures:
 
 ```lisp
-; doc-test: skip
+; doc-test: no-fuel
 (defrecord Foo (n int64))
 
 (defun-typed (foo-n-plus-one int64) ((x Foo))
   (let-typed ((local Foo x))
     (+ (foo-n local) 1)))
+
+(foo-n-plus-one (make-foo 4))
+; => 5
 ```
 
 Typed protocols (`defprotocol`/`definstance`, 0.3) give one name many typed
@@ -206,12 +252,41 @@ variable, row subsumption, or error.
 
 ## Compilation
 
-Typed definitions use explicit signatures and land in the typed registry. Under
-the default `jit` feature, compileable typed functions get a native Cranelift
-edition; without default features they still run through the typed closure path.
+Every function runs on one of three tiers, with the same results on each:
+
+1. **Tree-walked**: the evaluator interprets the s-expression. Macros, fexprs,
+   `vau`, `eval` and polymorphic code always run here.
+2. **Typed closures**: the body type-checks to a monomorphic signature and is
+   lowered to a tree of Rust closures (`src/jit/runtime.rs`). This is the tier a
+   `--no-default-features` build and the WebAssembly build use.
+3. **Native**: the same typed core lowered through Cranelift to machine code
+   (`src/jit/native.rs`), in the default build.
+
+A plain `defun` attempts tiers 3 and 2 when it is defined and stays on tier 1,
+silently, when it cannot. `explain-compile` names the reason:
 
 ```lisp
-; doc-test: skip
+; doc-test: native
+(defun inc2 (x) (+ x 2))
+(see-type 'inc2)
+; => (TYPED (-> (INT64) INT64) COMPILED)
+
+(defun square (x) (* x x))
+(explain-compile 'square)
+; => ((TIER . CHECKED) (SCHEME FORALL (A) (-> (A) A)) (BLOCKER . "`*`: cannot infer operand type"))
+
+(defun* square* ((x int64)) (* x x))
+(compiled-p 'square*)
+; => NATIVE
+```
+
+Typed definitions with explicit signatures (`defun-typed`) land in the typed
+registry. Under the default `jit` feature, compileable typed functions get a
+native Cranelift edition; without default features they still run through the
+typed closure path.
+
+```lisp
+; doc-test: no-fuel
 (defun-typed (fib int64) ((n int64))
   (if (< n 2)
       n
@@ -225,18 +300,20 @@ When you want the Lisp/vau source optimizer to run before typed compilation,
 use the explicit optimizer-to-compiler bridge:
 
 ```lisp
-; doc-test: skip
-(require 'optimizer-vau)
+; doc-test: require optimizer-vau
+; doc-test: native
 (defun-typed-opt (inc int64) ((x int64))
   (+ x 0))
 ; optimizer rewrites the body to X, then DEFUN-TYPED performs HM checking
 ; and installs the compiled typed edition.
+(see-type 'inc)
+; => (TYPED (-> (INT64) INT64) COMPILED)
 ```
 
 Ordinary functions can also be analyzed and optimized opportunistically:
 
 ```lisp
-; doc-test: skip
+; doc-test: native
 (jit-optimize
   (defun dbl (n) (+ n n)))
 ; => "DBL : (forall (a) (-> (a) a))  [checked, dynamic]"
@@ -245,12 +322,82 @@ Ordinary functions can also be analyzed and optimized opportunistically:
 ; => 42
 ```
 
+The decision to compile is itself portable. `typed-island` runs the
+codegen-mode gate of the portable checker over a set of functions and returns
+a manifest: the largest group that compiles together, each member with its
+monomorphic signature and macro-expanded body, and every rejected function
+with the kernel's own reason. `island-forms` writes the manifest as
+`declare-typed`/`defun-typed` forms that any host can lower, and
+`island-install!` hands it to this host and compares verdicts.
+
+```lisp
+; doc-test: require typed-island
+(defun tri (n) (if (< n 1) 0 (+ n (tri (- n 1)))))
+(defun head (xs) (car xs))
+(typed-island '(tri head))
+; => ((MEMBERS (TRI (-> (INT64) INT64) (LAMBDA (N) (IF (< N 1) 0 (+ N (TRI (- N 1))))) (-> (INT64) INT64))) (REJECTED (HEAD . "builtin `CAR` is not supported in compiled code")))
+```
+
 Introspection is available from Lisp:
 
 ```lisp
 (describe 'fib)
 (disassemble 'fib)
 ```
+
+[The typed JIT chapter](docs/manual/09-jit-and-embedding.md) and
+[type checking everywhere](docs/manual/15-portable-type-checking.md) cover the
+tiers, verdicts, annotations and the portable checker in full.
+
+## Ports, Codecs and Networking
+
+Byte and text I/O goes through one port abstraction (`PORTS`): files,
+in-memory buffers, TCP/TLS sockets and the standard streams all answer the
+same `read-bytes!`, `read-line!`, `write-string!`, `flush!` and `close!`.
+Codecs (`text`, `base64`, `hex`, `url`, `json`, `mime`) and the network stack
+(`net`, `tcp`, `udp`, `tls`, `http`) are built on it in Lisp. Each is a library:
+
+```lisp
+; doc-test: require ports
+; doc-test: require json
+(def out (ports:open-output-bytes))
+(ports:write-string! out (json:stringify (json:parse "{\"ok\": [1, 2]}")))
+(text:utf8->string (ports:output-contents out))
+; => "{\"ok\":[1,2]}"
+```
+
+A file, socket or process is reachable only through a granted capability
+(`READ-FS`, `CREATE-FS`, `NET-DNS`, `NET-CONNECT`, `NET-LISTEN`, `OS-ENV`,
+`OS-PROCESS`, ...). [`examples/http-server`](examples/http-server) is an
+HTTP/1.1 server with routes, path captures, JSON bodies and a logging
+middleware, listening on port 8080:
+
+```bash
+cargo run -- examples/http-server/server.lisp
+curl http://127.0.0.1:8080/hello/ada
+# => Hello, ada!
+```
+
+See [Ports and Binary I/O](docs/manual/11-ports-and-io.md),
+[Codecs](docs/manual/12-codecs.md), [Networking](docs/manual/13-networking.md)
+and [OS Integration](docs/manual/14-os.md).
+
+## Implementations
+
+`KERNEL.md` specifies the language precisely enough for independent hosts,
+and `conformance/` holds one implementation-neutral case corpus that each of
+them runs:
+
+| Host | Where | What it is |
+|------|-------|------------|
+| Rust reference | `src/`, `cli/` | The interpreter, typed JIT and CLI described here. |
+| WebAssembly | `wasm/` | The reference interpreter built for `wasm32-unknown-unknown`, without the native tier. See [docs/wasm.md](docs/wasm.md). |
+| SBCL | `sbcl/` | A standalone Common Lisp implementation that loads the same `lib/*.lisp` sources unmodified. See [sbcl/README.md](sbcl/README.md). |
+| lamedh-asm | `lamedh-asm/` | A freestanding x86-64 compiler written in assembly: no Rust, no libc. See [lamedh-asm/README.md](lamedh-asm/README.md). |
+
+`conformance/ports/` has the runner for each non-Rust host and its list of
+known divergences. `lean/` is the start of a Lean 4 model of the Core
+semantics (#812).
 
 ## Files
 
@@ -324,13 +471,21 @@ env.enable_feature("IO");
 
 ```text
 lamedh/
-  src/          interpreter library, typed backend, reader, printer, optimizer
-  cli/          CLI and REPL driver
-  lib/          embedded Lisp standard library
+  src/          interpreter library: reader, evaluator, printer, optimizer,
+                typed checker and JIT (src/jit/), ports/net/OS builtins
+  cli/          CLI and REPL driver, MCP server
+  lib/          embedded Lisp standard library (core and libraries)
   tests/        Rust and Lisp integration tests
-  docs/         manual and topic documentation
+  docs/         manual (docs/manual/) and topic documentation
+  examples/     Lisp programs (each self-checking) and embedding examples
   benchmarks/   benchmark harnesses and comparison programs
-  examples/     embedding and Lisp examples
+  conformance/  implementation-neutral conformance cases and host runners
+  wasm/         WebAssembly build
+  sbcl/         SBCL implementation
+  lamedh-asm/   x86-64 assembly implementation
+  lean/         Lean 4 model of the Core semantics
+  scripts/      gauntlet, doc generators, CI guards
+  KERNEL.md     language specification
 ```
 
 ## Development
@@ -360,8 +515,11 @@ The generated reference docs come from `lib/99-help-data.lisp`:
 
 ## Documentation
 
-- [Reference Manual](lamedh-manual.md)
+- [The Manual](docs/manual/index.md) (chapters on the language, records and
+  types, the typed JIT, modules, ports, codecs, networking and the OS)
+- [Reference Manual](lamedh-manual.md) (single-file reference)
 - [Topic Docs](docs/index.md)
+- [Architecture](docs/architecture.md) and [KERNEL.md](KERNEL.md)
 - [1.0 Roadmap](docs/roadmap_1_0.md)
 - [Typed JIT Design](docs/typed-jit-design.md)
 - Tooling: [`--check`](docs/check.md), [`--fmt`](docs/fmt.md),
