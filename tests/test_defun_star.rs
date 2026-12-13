@@ -236,3 +236,12 @@ fn check_type_inline_defun_validates_param_names() {
     let out = eval_line("(check-type (defun check-type-bogus (&bogus) 1))", &env);
     assert!(out.contains("not supported"), "got: {out}");
 }
+
+#[test]
+fn check_type_inline_defun_validates_function_name() {
+    let env = env_with_stdlib();
+    let out = eval_line("(check-type (defun t (x) x))", &env);
+    assert!(out.contains("cannot rebind the constant T"), "got: {out}");
+    let out = eval_line("(check-type (defun :foo (x) x))", &env);
+    assert!(out.contains("cannot bind the keyword"), "got: {out}");
+}

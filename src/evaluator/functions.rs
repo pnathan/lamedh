@@ -1115,6 +1115,12 @@ pub(super) fn check_defun_form(expr: &LispVal, env: &Shared<Environment>) -> Opt
         return malformed();
     }
     let name = name_sym.borrow().name.clone();
+    // Same target validation DEF applies when installing the
+    // definition: a protected name (T, a keyword) must not report an
+    // inferred scheme for a definition that would be refused.
+    if let Err(e) = check_bindable(&name, "DEF") {
+        return Some(format!("check-type: {e}"));
+    }
     let not_checkable = || {
         Some(format!(
             "{name} is not a checkable function (variadic or not a lambda)"
