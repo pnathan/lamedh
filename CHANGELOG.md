@@ -1,5 +1,9 @@
 # Unreleased
 
+- **`--version` names the binary (#823).** `lamedh --version` printed
+  `lamedh-cli <version>`, the crate name, while the binary, the docs and the
+  `--help` usage line say `lamedh`. The command now sets `name = "lamedh"`.
+
 - **CLI capabilities (#822).** An unknown `-c/--capability` name now exits 2
   before evaluation, naming the bad flag, listing the known capabilities,
   and suggesting the nearest one, in plain, `--test` and `--mcp` modes.
