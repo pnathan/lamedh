@@ -163,3 +163,17 @@ fn defun_star_contradicted_pin_falls_back() {
     eval_line("(defun* f (x int64) (+ x 1.0))", &env);
     assert_eq!(eval_line("(f 5)", &env), "6.0");
 }
+
+#[test]
+fn check_type_does_not_evaluate_opaque_forms() {
+    // #791: when elaboration yields the gradual `any`, check-type must
+    // report "any" without running the form's effects.
+    let env = env_with_stdlib();
+    eval_line("(defparameter *check-type-ran* nil)", &env);
+    let out = eval_line(
+        "(check-type (while (progn (setq *check-type-ran* t) nil) 1))",
+        &env,
+    );
+    assert_eq!(out, "\"any\"");
+    assert_eq!(eval_line("*check-type-ran*", &env), "()");
+}
