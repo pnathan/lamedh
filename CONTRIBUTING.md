@@ -22,7 +22,8 @@ Note: GitHub closes `Fixes #N` issues only when the PR merges into the default b
 
 ## Pull requests
 
-- Title and commits use Conventional Commits: `type(scope): description` (`feat`, `fix`, `docs`, `test`, `refactor`, `perf`, `ci`, `chore`, `revert`; `!` for breaking changes). Reference the issue or PR number.
+- **Every PR title names the issue (defect) it addresses**, in the title line: `type(scope): description (#N)`, e.g. `fix(reader): reject unterminated radix literal (#612)`. If no issue exists, file one first. The merge appends the PR's own number, giving the history's `... (#612) (#850)` form. Exempt: Dependabot PRs.
+- Titles and commits otherwise use Conventional Commits: `type(scope): description` (`feat`, `fix`, `docs`, `test`, `refactor`, `perf`, `ci`, `chore`, `revert`; `!` for breaking changes).
 - Fill in the PR template. Run `cargo fmt --all` and `cargo clippy --workspace --all-targets --features fuzz -- -D warnings` first; `scripts/gauntlet.sh` is the merge gate.
 - Add tests with the change.
 - Add the `full-ci` label before a version branch merges to trunk.

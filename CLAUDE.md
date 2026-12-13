@@ -4,7 +4,7 @@ This file provides guidance to Codex and other coding agents when working with t
 
 ## Attribution (mandatory for agents)
 
-Following the Linux kernel's AI-assistant rules: every commit you write or materially assist carries `Assisted-by: AGENT_NAME:MODEL_VERSION [TOOL1] [TOOL2]` (e.g. `Assisted-by: Codex:gpt-5 clippy`; list only specialized analysis tools, not git/cargo/editors). **Never add `Signed-off-by` or `Co-developed-by` for yourself**; only a human certifies the DCO. State in the PR body that it is AI-assisted. Details: `CONTRIBUTING.md`.
+Following the Linux kernel's AI-assistant rules: every commit you write or materially assist carries `Assisted-by: AGENT_NAME:MODEL_VERSION [TOOL1] [TOOL2]` (e.g. `Assisted-by: Codex:gpt-5 clippy`; list only specialized analysis tools, not git/cargo/editors). **Never add `Signed-off-by` or `Co-developed-by` for yourself**; only a human certifies the DCO. State in the PR body that it is AI-assisted. The PR title names the issue it addresses: `type(scope): description (#N)`. Details: `CONTRIBUTING.md`.
 
 ## Branch targeting
 
@@ -161,7 +161,7 @@ Every change that alters observable behavior goes in `CHANGELOG.md`, in the same
 
 ## Commit Messages
 
-Use Conventional Commits: `type(scope): description`, with types such as `feat`, `fix`, `docs`, `test`, `refactor`, `perf`, `ci`, `chore`, `revert`, and `!` after the type or scope for breaking changes (`feat(math)!: ...`). No commit-msg hook exists in the repo; the PR template checklist and review enforce the format. Reference the issue or PR number in the description or body.
+Use Conventional Commits: `type(scope): description`, with types such as `feat`, `fix`, `docs`, `test`, `refactor`, `perf`, `ci`, `chore`, `revert`, and `!` after the type or scope for breaking changes (`feat(math)!: ...`). No commit-msg hook exists in the repo; the PR template checklist and review enforce the format. Every PR title must end with the issue it addresses, `type(scope): description (#N)`; if no issue exists, file one first (Dependabot PRs are exempt). Reference the issue in the body too.
 
 ## Testing Guidance
 

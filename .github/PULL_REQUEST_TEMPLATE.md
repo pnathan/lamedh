@@ -9,7 +9,7 @@
 ## Checklist
 
 - [ ] Base branch is right: `main` for patch fixes and defects tied to no release line; the version branch for major/minor work
-- [ ] Title is a Conventional Commit: `type(scope): description`
+- [ ] Title is a Conventional Commit that names the issue it addresses: `type(scope): description (#N)`
 - [ ] Behavior change has a `CHANGELOG.md` entry under the topmost unreleased heading (breaking changes flagged **Breaking**), or this PR is refactor/test/CI only
 - [ ] Tests added or updated
 - [ ] `cargo fmt --all` and `cargo clippy --workspace --all-targets --features fuzz -- -D warnings` clean
