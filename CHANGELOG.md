@@ -12,6 +12,11 @@
   `+`/`-`. They now use checked arithmetic with the same wrapping fallback
   and flag. `(leftshift 3 63)` likewise lost bits without the flag; like
   `ash`, `leftshift` now sets `OVERFLOW` exactly when bits are lost.
+- **Math: n-ary float `-` folds left (#804).** `(- a b c)` is now
+  `((a - b) - c)` on the float64 and float32 paths, matching the integer
+  path and typed/native lowering; previously the remaining operands were
+  summed first, so `(- 1e16 1.0 1.0)` gave `9999999999999998.0` instead of
+  `1e16`. KERNEL.md Part V now states the association order.
 
 - **REPL: `(help)` works in the default world; banner updated (#833).** The
   REPL banner now reads `Lamedh (ל) <version> — Lisp 1.5` and points at
