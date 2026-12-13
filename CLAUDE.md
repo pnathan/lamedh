@@ -1,6 +1,14 @@
 # AGENTS.md
 
-This file provides guidance to Codex and other coding agents when working with this repository. `AGENTS.md` is Codex's preferred information file; `CLAUDE.md` is kept as a compatibility symlink target.
+This file provides guidance to Codex and other coding agents when working with this repository. `AGENTS.md` (the name Codex reads) is a symlink to `CLAUDE.md`; edit `CLAUDE.md`. Process rules (issues, target branch, PRs, changelog, attribution) are in `CONTRIBUTING.md`; agents must follow them too. Conduct: `CODE_OF_CONDUCT.md`. Security reports: `SECURITY.md`.
+
+## Attribution (mandatory for agents)
+
+Following the Linux kernel's AI-assistant rules: every commit you write or materially assist carries `Assisted-by: AGENT_NAME:MODEL_VERSION [TOOL1] [TOOL2]` (e.g. `Assisted-by: Codex:gpt-5 clippy`; list only specialized analysis tools, not git/cargo/editors). **Never add `Signed-off-by` or `Co-developed-by` for yourself**; only a human certifies the DCO. State in the PR body that it is AI-assisted. Details: `CONTRIBUTING.md`.
+
+## Branch targeting
+
+`main` carries patch releases only. Defects not tied to a specific release line, and patch-suitable fixes, target `main`. Major/minor work targets its version branch. See `CONTRIBUTING.md`.
 
 ## Project Overview
 
@@ -144,16 +152,16 @@ Kernel/Rust changes are appropriate for hot-path evaluation mechanics that have 
 - **Major/minor work happens on a version branch** named for the version (e.g. `0.5.0`). PRs for that work target the version branch, never trunk.
 - **PR flow:** when a PR is ready it gets an Opus review, then auto-merges into the version branch.
 - **Branch readiness:** before the version branch merges to trunk, evaluate its readiness and reliability (`scripts/gauntlet.sh` green: `DEFAULT`/`NDF`/`FUZZ`/`CLIPPY`-GREEN, plus a `CHANGELOG.md` entry check for every commit since the previous tag).
-- Always push branches. Every PR body starts with the project attribution header.
+- Always push branches. Commits carry the `Assisted-by` trailer when a bot wrote or assisted them (see Attribution above); bots never add `Signed-off-by`. PR bodies say when the PR is AI-assisted.
 - Long runs (gauntlet, full test suite, benchmarks) go to the cloud, not a local machine.
 
 ## Changelog Requirement
 
-Every change that alters observable behavior goes in `CHANGELOG.md`, in the same PR that makes the change. This covers Lisp semantics, printer or reader output, builtins and stdlib forms, CLI flags, the Rust embedding API, feature flags, and performance characteristics that users can measure. Add the entry under the topmost (unreleased) version heading, name the issue or PR number, and flag anything breaking for Lisp programs or Rust embedders as **Breaking**. Pure refactors, test-only changes, and CI changes may skip it. A release is cut from the diff against the previous tag: before tagging, check every commit since that tag has an entry or a stated reason to skip.
+Every change that alters observable behavior goes in `CHANGELOG.md`, in the same PR that makes the change. This covers Lisp semantics, printer or reader output, builtins and stdlib forms, CLI flags, the Rust embedding API, feature flags, and performance characteristics that users can measure. Add the entry under the topmost unreleased version heading (if the topmost heading is already released, open a new `# vX.Y.Z — unreleased` heading first), name the issue or PR number, and flag anything breaking for Lisp programs or Rust embedders as **Breaking**. Pure refactors, test-only changes, and CI changes may skip it. A release is cut from the diff against the previous tag: before tagging, check every commit since that tag has an entry or a stated reason to skip.
 
 ## Commit Messages
 
-Use Conventional Commits: `type(scope): description`, with types such as `feat`, `fix`, `docs`, `test`, `refactor`, `perf`, `ci`, `chore`, `revert`, and `!` after the type or scope for breaking changes (`feat(math)!: ...`). The commit-msg hook enforces the format. Reference the issue or PR number in the description or body.
+Use Conventional Commits: `type(scope): description`, with types such as `feat`, `fix`, `docs`, `test`, `refactor`, `perf`, `ci`, `chore`, `revert`, and `!` after the type or scope for breaking changes (`feat(math)!: ...`). No commit-msg hook exists in the repo; the PR template checklist and review enforce the format. Reference the issue or PR number in the description or body.
 
 ## Testing Guidance
 

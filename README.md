@@ -354,6 +354,8 @@ The generated reference docs come from `lib/99-help-data.lisp`:
 - Major/minor work lives on a version branch (e.g. `0.5.0`); PRs for that work target the branch.
 - A ready PR gets a review and then auto-merges into the version branch. The branch's readiness and reliability are evaluated (see `scripts/gauntlet.sh`) before it merges to trunk.
 - User-visible changes need a `CHANGELOG.md` entry in the same PR.
+- Defects not tied to a specific release line are fixed on `main`.
+- See [CONTRIBUTING.md](CONTRIBUTING.md) (issues, PRs, AI-assistance attribution), [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md) and [SECURITY.md](SECURITY.md).
 
 ## Documentation
 

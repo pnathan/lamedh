@@ -1,0 +1,55 @@
+# Contributing to Lamedh
+
+Participation is governed by the [Code of Conduct](CODE_OF_CONDUCT.md). Security problems go through [SECURITY.md](SECURITY.md), not the public tracker. Build, test, lint and architecture details live in [`AGENTS.md`](AGENTS.md) (the same file as `CLAUDE.md`); this file covers process. Humans and coding agents follow the same rules.
+
+## Filing an issue
+
+1. Search open and closed issues first.
+2. Use the issue form. A defect report needs:
+   - `lamedh --version` (or the crate version and commit);
+   - the build: default, `--no-default-features`, or `wasm32`;
+   - the smallest program that reproduces it (`lamedh -s '...'` is ideal);
+   - expected versus actual output.
+3. One defect per issue.
+
+## Which branch a change targets
+
+- **`main` (trunk) carries patch releases only.** A defect that is not tied to a specific release line, and any fix suitable for a patch release, targets `main`.
+- **Major and minor work** happens on a version branch named for the version (e.g. `0.6.0`). Its PRs target that branch, never `main`.
+- A defect specific to a version branch is filed and fixed against that branch, and its issue says so.
+
+Note: GitHub closes `Fixes #N` issues only when the PR merges into the default branch. For PRs into a version branch, close the issue by hand when the branch ships.
+
+## Pull requests
+
+- Title and commits use Conventional Commits: `type(scope): description` (`feat`, `fix`, `docs`, `test`, `refactor`, `perf`, `ci`, `chore`, `revert`; `!` for breaking changes). Reference the issue or PR number.
+- Fill in the PR template. Run `cargo fmt --all` and `cargo clippy --workspace --all-targets --features fuzz -- -D warnings` first; `scripts/gauntlet.sh` is the merge gate.
+- Add tests with the change.
+- Add the `full-ci` label before a version branch merges to trunk.
+- Open PRs as drafts until they are ready for review.
+
+### Changelog
+
+Every change that alters observable behavior (Lisp semantics, printer/reader output, builtins and stdlib, CLI flags, the Rust embedding API, feature flags, measurable performance) gets a `CHANGELOG.md` entry **in the same PR**, naming the issue or PR and flagging **Breaking** changes. Refactor-, test- and CI-only changes may skip it.
+
+The entry goes under the topmost heading that is not yet released. If the topmost heading is already dated and released, the first PR after the release opens a new `# vX.Y.Z — unreleased` heading (next patch on `main`; next minor/major on a version branch). A fix on `main` therefore lands under the next patch heading.
+
+## Attribution of AI-assisted work
+
+Project policy follows the Linux kernel's rules for AI coding assistants (`Documentation/process/coding-assistants.rst`). **Code written or materially assisted by a bot must say so.**
+
+- Add an `Assisted-by` trailer to every commit it touched:
+
+  ```
+  Assisted-by: AGENT_NAME:MODEL_VERSION [TOOL1] [TOOL2]
+  ```
+
+  `AGENT_NAME` is the agent or product, `MODEL_VERSION` the model, and the optional `TOOL` names (brackets mean optional; do not type them) are specialized analysis tools used (for example `clippy`, `cargo-nextest`). Do not list ordinary tools (git, cargo, editors). Example:
+
+  ```
+  Assisted-by: Claude:claude-sonnet-5-5 clippy cargo-nextest
+  ```
+
+- **Bots never add `Signed-off-by`** and never use `Co-developed-by` for themselves. Only a human can certify the [Developer Certificate of Origin](https://developercertificate.org/). The human submitter reviews every line, adds their own `Signed-off-by`, and is responsible for the contribution, its license (AGPL-3.0-only), and any defects.
+- The PR body says in one line that the PR is AI-assisted. Do not hide it.
+- Optional provenance trailers, such as `Claude-Session: <url>`, are allowed in addition, never instead.

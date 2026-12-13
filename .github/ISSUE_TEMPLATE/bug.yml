@@ -1,0 +1,43 @@
+name: Bug report
+description: Something behaves wrongly or crashes
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Search existing issues first. A defect not tied to a specific release line is fixed on `main`. See CONTRIBUTING.md. Security problems: use private reporting (SECURITY.md).
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: Output of `lamedh --version`, or crate version and commit.
+    validations:
+      required: true
+  - type: dropdown
+    id: build
+    attributes:
+      label: Build
+      options: [default, "--no-default-features", wasm32, embedded (Rust library)]
+    validations:
+      required: true
+  - type: dropdown
+    id: line
+    attributes:
+      label: Release line
+      description: Pick "none / any" if the defect is not specific to one line.
+      options: [none / any (fix on main), "a version branch (name it below)"]
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Smallest reproducer
+      render: lisp
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected versus actual
+    validations:
+      required: true
