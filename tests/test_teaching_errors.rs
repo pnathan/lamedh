@@ -127,3 +127,15 @@ fn nonsense_word_gets_no_suggestion_and_no_cl_ism() {
         "Error: Unbound variable: DEFINITELY-NOT-A-REAL-LAMEDH-OR-CL-SYMBOL"
     );
 }
+
+#[test]
+fn cl_ism_load_and_concatenate_hints_reach_the_user() {
+    let e = env_with_stdlib();
+    let out = eval_line("(load \"x.lisp\")", &e);
+    assert!(out.contains("LOAD-FILE"), "got: {out}");
+    let out = eval_line("(concatenate 'string \"a\" \"b\")", &e);
+    assert!(
+        out.contains("STRING-CONCAT") && out.contains("APPEND"),
+        "got: {out}"
+    );
+}

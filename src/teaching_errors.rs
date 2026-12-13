@@ -58,7 +58,10 @@ const CL_ISMS: &[(&str, &str)] = &[
         "GETP needs a symbol, not a plist; for an alist use ASSOC and take the CDR of the pair it returns",
     ),
     ("COPY-LIST", "use COPY-LIST*"),
-    ("CHAR", "use CHAR-AT to index a string"),
+    (
+        "CHAR",
+        "use CHAR-AT to index a string; it returns a one-character string, not a character",
+    ),
     (
         "ECASE",
         "use CASE, with a T clause that signals ERROR on no match",
@@ -77,7 +80,10 @@ const CL_ISMS: &[(&str, &str)] = &[
         "COERCE",
         "Lamedh has no general COERCE \u{2014} use a specific conversion such as STRING->LIST, LIST->STRING, LIST->ARRAY, or ARRAY->LIST",
     ),
-    ("SYMBOL-NAME", "use PRINC-TO-STRING"),
+    (
+        "SYMBOL-NAME",
+        "use PRINC-TO-STRING; note it keeps a keyword\u{2019}s leading colon and prints NIL as ()",
+    ),
     (
         "TYPEP",
         "use TYPE-OF, or a predicate such as NUMBERP or STRINGP",
