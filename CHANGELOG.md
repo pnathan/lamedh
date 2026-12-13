@@ -1,5 +1,9 @@
 # v0.5.1 — unreleased
 
+- **Breaking: FORMAT signals on a missing argument (#844).** A directive
+  with no argument left consumed `NIL` and printed `()`; it now signals
+  `FORMAT: directive ~a at position N needs an argument, none left`.
+
 - **Optimizer: `$opt` works on repeat evaluation (#785).** The `$opt`
   cache-hit path called `(gethash form $opt-cache)` with the arguments
   reversed (`gethash` takes the table first), so any `$opt` site evaluated
