@@ -549,7 +549,7 @@ pub(super) fn eval_operands(
 /// Render a value for inclusion in an error message, truncated so a huge
 /// list or string cannot flood the output (issue #247).
 pub(super) fn err_val(v: &LispVal) -> String {
-    let s = crate::printer::print(v);
+    let s = crate::printer::print_limited(v, 60);
     if s.chars().count() > 60 {
         let head: String = s.chars().take(57).collect();
         format!("{head}...")
