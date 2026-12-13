@@ -1038,10 +1038,10 @@ impl Cx<'_> {
         max: &mut usize,
     ) -> Result<(Core, Ty), String> {
         if args.len() != 3 {
-            return Err(format!(
-                "`if` expects (if cond then else), got {} args",
-                args.len()
-            ));
+            return Err(
+                "IF takes exactly three operands (test then else); for one arm use WHEN or UNLESS"
+                    .to_string(),
+            );
         }
         let (c, tc) = self.elab(&args[0], scope, max)?;
         // Checker mode follows Lisp truthiness: any condition is allowed. The
