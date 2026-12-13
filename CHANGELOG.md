@@ -56,6 +56,7 @@
   single prefix.
 - **CLI.** `-i` and `-s` now have real long names, `--load <PATH>` and
   `--eval <EXPR>`; `--i`/`--s` remain as hidden aliases (#824).
+- Malformed `LET`/`LET*` bindings now say each binding must be `(NAME VALUE)` and show the offending binding (#830).
 
 # v0.5.0 — 2026-12-12
 

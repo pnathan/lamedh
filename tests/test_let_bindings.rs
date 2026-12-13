@@ -138,7 +138,7 @@ fn let_binding_must_be_a_pair() {
     let env = env_with_stdlib();
     assert_eq!(
         eval_line("(let ((x 1 2)) x)", &env),
-        "Error: let binding must be a pair"
+        "Error: LET: each binding must be (NAME VALUE), got (X 1 2)"
     );
 }
 
@@ -180,5 +180,18 @@ fn optimizer_let_sibling_inits_see_outer_binding_not_local() {
             &env
         ),
         "110"
+    );
+}
+
+#[test]
+fn let_missing_binding_parens_names_the_binding() {
+    let env = env_with_stdlib();
+    assert_eq!(
+        eval_line("(let (x 1) x)", &env),
+        "Error: LET: each binding must be (NAME VALUE), got X"
+    );
+    assert_eq!(
+        eval_line("(let* (x 1) x)", &env),
+        "Error: LET*: each binding must be (NAME VALUE), got X"
     );
 }

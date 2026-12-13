@@ -1621,12 +1621,15 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
                         let mut params = vec![];
                         let mut arg_exprs = vec![];
                         for binding in bindings_vec {
-                            let pair = list_to_vec_ctx(&binding, "LET binding")?;
-                            if pair.len() != 2 {
-                                return Ok(TcoStep::Done(Err(LispError::Generic(
-                                    "let binding must be a pair".to_string(),
-                                ))));
-                            }
+                            let pair = match list_to_vec_ctx(&binding, "LET binding") {
+                                Ok(pair) if pair.len() == 2 => pair,
+                                _ => {
+                                    return Ok(TcoStep::Done(Err(LispError::Generic(format!(
+                                        "LET: each binding must be (NAME VALUE), got {}",
+                                        err_val(&binding)
+                                    )))));
+                                }
+                            };
                             params.push(pair[0].clone());
                             arg_exprs.push(pair[1].clone());
                         }
@@ -1697,12 +1700,15 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
                         let let_env = Environment::new_child(env);
                         let mut dynamic_guards: Vec<DynamicBinding> = Vec::new();
                         for binding in bindings_vec {
-                            let pair = list_to_vec_ctx(&binding, "LET* binding")?;
-                            if pair.len() != 2 {
-                                return Ok(TcoStep::Done(Err(LispError::Generic(
-                                    "let* binding must be a pair".to_string(),
-                                ))));
-                            }
+                            let pair = match list_to_vec_ctx(&binding, "LET* binding") {
+                                Ok(pair) if pair.len() == 2 => pair,
+                                _ => {
+                                    return Ok(TcoStep::Done(Err(LispError::Generic(format!(
+                                        "LET*: each binding must be (NAME VALUE), got {}",
+                                        err_val(&binding)
+                                    )))));
+                                }
+                            };
                             if let LispVal::Symbol(s) = &pair[0] {
                                 if let Err(e) = check_bindable(&s.borrow().name, "LET*") {
                                     return Ok(TcoStep::Done(Err(e)));
