@@ -594,7 +594,7 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
                             return Ok(TcoStep::TailCall(next_val, env.clone()));
                         }
                         Ok(TcoStep::Done(Err(LispError::Generic(
-                            "if takes exactly three arguments".to_string(),
+                            "IF takes exactly three operands (test then else); for one arm use WHEN or UNLESS".to_string(),
                         ))))
                     }
                     SpecialForm::And => {

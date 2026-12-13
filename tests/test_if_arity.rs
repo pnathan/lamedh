@@ -8,7 +8,8 @@ mod test_helpers;
 use lamedh::eval_line;
 use test_helpers::env_with_stdlib;
 
-const ARITY_ERROR: &str = "if takes exactly three arguments";
+const ARITY_ERROR: &str =
+    "IF takes exactly three operands (test then else); for one arm use WHEN or UNLESS";
 
 fn assert_arity_error(src: &str, env: &lamedh::Shared<lamedh::environment::Environment>) {
     let out = eval_line(src, env);
