@@ -901,7 +901,14 @@ fn parse_plus_earmuff_symbol(env: Shared<Environment>) -> impl Fn(&str) -> Parse
     }
 }
 
+/// `nom::error::ErrorKind` used as a sentinel for a string literal that
+/// reaches end of input without its closing quote, so
+/// [`read_next_with_depth_limit`] can render a dedicated message pointing
+/// at the opening quote (issue #832). Not otherwise produced by this module.
+const UNTERMINATED_STRING_KIND: nom::error::ErrorKind = nom::error::ErrorKind::Escaped;
+
 fn parse_string(input: &str) -> ParseResult<'_> {
+    let opening = input;
     let (input, _) = char('"').parse(input)?;
     let mut result = String::new();
     let mut remaining = input;
@@ -913,8 +920,8 @@ fn parse_string(input: &str) -> ParseResult<'_> {
             let after_backslash = &remaining[1..];
             if after_backslash.is_empty() {
                 return Err(nom::Err::Failure(nom::error::Error::new(
-                    remaining,
-                    nom::error::ErrorKind::Char,
+                    opening,
+                    UNTERMINATED_STRING_KIND,
                 )));
             }
             let c = after_backslash.chars().next().unwrap();
@@ -936,8 +943,8 @@ fn parse_string(input: &str) -> ParseResult<'_> {
             break;
         } else {
             return Err(nom::Err::Failure(nom::error::Error::new(
-                input,
-                nom::error::ErrorKind::Char,
+                opening,
+                UNTERMINATED_STRING_KIND,
             )));
         }
     }
@@ -1242,6 +1249,9 @@ pub fn read_next_with_depth_limit<'a>(
             nom::Err::Error(e) | nom::Err::Failure(e) => {
                 let detail = if e.code == TOO_DEEP_KIND {
                     format!("nesting too deep (limit {depth_limit})")
+                } else if e.code == UNTERMINATED_STRING_KIND {
+                    let (line, col) = position_of(input, input.len() - e.input.len());
+                    format!("unterminated string starting at line {line}, column {col}")
                 } else if e.code == BAD_NUMBER_KIND {
                     format!(
                         "number literal out of range or with an invalid digit near '{}'",
@@ -1669,6 +1679,24 @@ mod tests {
             parse_string("\"hello world\""),
             Ok(("", LispVal::string("hello world")))
         );
+    }
+
+    #[test]
+    fn test_unterminated_string_reports_opening_quote() {
+        let env = Shared::new(Environment::new());
+        // Top level: the error points at the opening quote, not past it.
+        let (offset, detail) = read_next("\"unterminated", &env).unwrap_err();
+        assert_eq!(offset, 0);
+        assert_eq!(detail, "unterminated string starting at line 1, column 1");
+        // Nested and on a later line: position follows the opening quote.
+        let src = "(quote\n  \"abc";
+        let (offset, detail) = read_next(src, &env).unwrap_err();
+        assert_eq!(offset, src.find('"').unwrap());
+        assert_eq!(detail, "unterminated string starting at line 2, column 3");
+        // Trailing backslash at end of input is the same error.
+        let (offset, detail) = read_next("\"abc\\", &env).unwrap_err();
+        assert_eq!(offset, 0);
+        assert_eq!(detail, "unterminated string starting at line 1, column 1");
     }
 
     #[test]

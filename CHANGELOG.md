@@ -56,6 +56,7 @@
   single prefix.
 - **CLI.** `-i` and `-s` now have real long names, `--load <PATH>` and
   `--eval <EXPR>`; `--i`/`--s` remain as hidden aliases (#824).
+- An unterminated string now reports `unterminated string starting at line L, column C`, pointing at the opening quote, instead of quoting the string body back as unexpected input (#832).
 
 # v0.5.0 — 2026-12-12
 
