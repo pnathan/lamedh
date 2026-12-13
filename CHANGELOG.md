@@ -6,6 +6,13 @@
   just the `setq`. Both passes now treat `(cddr form)` as an implicit
   `progn` (sbcl copy synced).
 
+- **Overflow flag for `1+`/`add1`, `1-`/`sub1` and `leftshift` (#802).**
+  `add1`/`1+` at `i64::MAX` and `sub1`/`1-` at `i64::MIN` wrapped without
+  setting `OVERFLOW` (and panicked in overflow-checked builds), unlike
+  `+`/`-`. They now use checked arithmetic with the same wrapping fallback
+  and flag. `(leftshift 3 63)` likewise lost bits without the flag; like
+  `ash`, `leftshift` now sets `OVERFLOW` exactly when bits are lost.
+
 - **REPL: `(help)` works in the default world; banner updated (#833).** The
   REPL banner now reads `Lamedh (ל) <version> — Lisp 1.5` and points at
   `(help)`. A REPL line that begins with a `(help …)` call and fails because
