@@ -901,7 +901,14 @@ fn parse_plus_earmuff_symbol(env: Shared<Environment>) -> impl Fn(&str) -> Parse
     }
 }
 
+/// `nom::error::ErrorKind` used as a sentinel for a string literal that
+/// reaches end of input without its closing quote, so
+/// [`read_next_with_depth_limit`] can render a dedicated message pointing
+/// at the opening quote (issue #832). Not otherwise produced by this module.
+const UNTERMINATED_STRING_KIND: nom::error::ErrorKind = nom::error::ErrorKind::Escaped;
+
 fn parse_string(input: &str) -> ParseResult<'_> {
+    let opening = input;
     let (input, _) = char('"').parse(input)?;
     let mut result = String::new();
     let mut remaining = input;
@@ -913,8 +920,8 @@ fn parse_string(input: &str) -> ParseResult<'_> {
             let after_backslash = &remaining[1..];
             if after_backslash.is_empty() {
                 return Err(nom::Err::Failure(nom::error::Error::new(
-                    remaining,
-                    nom::error::ErrorKind::Char,
+                    opening,
+                    UNTERMINATED_STRING_KIND,
                 )));
             }
             let c = after_backslash.chars().next().unwrap();
@@ -936,8 +943,8 @@ fn parse_string(input: &str) -> ParseResult<'_> {
             break;
         } else {
             return Err(nom::Err::Failure(nom::error::Error::new(
-                input,
-                nom::error::ErrorKind::Char,
+                opening,
+                UNTERMINATED_STRING_KIND,
             )));
         }
     }
@@ -1225,6 +1232,29 @@ pub fn read_next<'a>(
     read_next_with_depth_limit(input, env, DEFAULT_READER_DEPTH)
 }
 
+/// Detail of a failed [`read_next_raw`], kept unrendered when it embeds a
+/// position: an unterminated string's line/column must be computed against
+/// the caller's full source, not the suffix handed to the reader, or a
+/// string after earlier forms reports suffix-relative coordinates.
+enum ReadErrorDetail {
+    Message(String),
+    UnterminatedString,
+}
+
+impl ReadErrorDetail {
+    /// Render against `src`, where `offset` is the error's byte offset
+    /// within that same source.
+    fn render(self, src: &str, offset: usize) -> String {
+        match self {
+            ReadErrorDetail::Message(detail) => detail,
+            ReadErrorDetail::UnterminatedString => {
+                let (line, col) = position_of(src, offset);
+                format!("unterminated string starting at line {line}, column {col}")
+            }
+        }
+    }
+}
+
 /// Like [`read_next`], but with a caller-chosen nesting-depth limit.
 ///
 /// Pick `depth_limit` from the stack the parse runs on, at roughly 6.4 KB of
@@ -1237,22 +1267,54 @@ pub fn read_next_with_depth_limit<'a>(
     env: &Shared<Environment>,
     depth_limit: usize,
 ) -> Result<Option<(LispVal, &'a str)>, (usize, String)> {
-    let to_result = |e: nom::Err<nom::error::Error<&'a str>>| -> (usize, String) {
+    read_next_raw(input, env, depth_limit)
+        .map_err(|(offset, detail)| (offset, detail.render(input, offset)))
+}
+
+/// Like [`read_next_with_depth_limit`], for callers parsing `input` as the
+/// suffix of a larger source `src` starting at byte `form_offset` (the
+/// incremental file/module loaders): the returned offset is still relative
+/// to `input`, but a position embedded in the detail is rendered against
+/// `src`, so it names the line/column within the whole file.
+#[allow(clippy::type_complexity)]
+pub(crate) fn read_next_with_depth_limit_in_source<'a>(
+    src: &str,
+    form_offset: usize,
+    input: &'a str,
+    env: &Shared<Environment>,
+    depth_limit: usize,
+) -> Result<Option<(LispVal, &'a str)>, (usize, String)> {
+    read_next_raw(input, env, depth_limit)
+        .map_err(|(offset, detail)| (offset, detail.render(src, form_offset + offset)))
+}
+
+#[allow(clippy::type_complexity)]
+fn read_next_raw<'a>(
+    input: &'a str,
+    env: &Shared<Environment>,
+    depth_limit: usize,
+) -> Result<Option<(LispVal, &'a str)>, (usize, ReadErrorDetail)> {
+    let to_result = |e: nom::Err<nom::error::Error<&'a str>>| -> (usize, ReadErrorDetail) {
         match e {
             nom::Err::Error(e) | nom::Err::Failure(e) => {
                 let detail = if e.code == TOO_DEEP_KIND {
-                    format!("nesting too deep (limit {depth_limit})")
+                    ReadErrorDetail::Message(format!("nesting too deep (limit {depth_limit})"))
+                } else if e.code == UNTERMINATED_STRING_KIND {
+                    ReadErrorDetail::UnterminatedString
                 } else if e.code == BAD_NUMBER_KIND {
-                    format!(
+                    ReadErrorDetail::Message(format!(
                         "number literal out of range or with an invalid digit near '{}'",
                         e.input.split(is_delimiter).next().unwrap_or("")
-                    )
+                    ))
                 } else {
-                    error_detail(e.input)
+                    ReadErrorDetail::Message(error_detail(e.input))
                 };
                 (input.len() - e.input.len(), detail)
             }
-            nom::Err::Incomplete(_) => (input.len(), "incomplete input".to_string()),
+            nom::Err::Incomplete(_) => (
+                input.len(),
+                ReadErrorDetail::Message("incomplete input".to_string()),
+            ),
         }
     };
     // A source text can consist entirely of whitespace/comments and
@@ -1425,7 +1487,7 @@ pub fn read_all_with_depth_limit(
     loop {
         current = skip_ws(current);
         let form_offset = src.len() - current.len();
-        match read_next_with_depth_limit(current, env, depth_limit) {
+        match read_next_with_depth_limit_in_source(src, form_offset, current, env, depth_limit) {
             Ok(None) => return Ok(results),
             Ok(Some((val, rest))) => {
                 results.push(val);
@@ -1668,6 +1730,38 @@ mod tests {
         assert_eq!(
             parse_string("\"hello world\""),
             Ok(("", LispVal::string("hello world")))
+        );
+    }
+
+    #[test]
+    fn test_unterminated_string_reports_opening_quote() {
+        let env = Shared::new(Environment::new());
+        // Top level: the error points at the opening quote, not past it.
+        let (offset, detail) = read_next("\"unterminated", &env).unwrap_err();
+        assert_eq!(offset, 0);
+        assert_eq!(detail, "unterminated string starting at line 1, column 1");
+        // Nested and on a later line: position follows the opening quote.
+        let src = "(quote\n  \"abc";
+        let (offset, detail) = read_next(src, &env).unwrap_err();
+        assert_eq!(offset, src.find('"').unwrap());
+        assert_eq!(detail, "unterminated string starting at line 2, column 3");
+        // Trailing backslash at end of input is the same error.
+        let (offset, detail) = read_next("\"abc\\", &env).unwrap_err();
+        assert_eq!(offset, 0);
+        assert_eq!(detail, "unterminated string starting at line 1, column 1");
+        // After an earlier form, the position is within the whole source,
+        // not the suffix starting at the string.
+        let err = read_all("1\n \"abc", &env).unwrap_err();
+        assert_eq!(
+            err,
+            "parse error at line 2, column 2: \
+             unterminated string starting at line 2, column 2"
+        );
+        let err = read_all("(1)\n  (quote \"abc", &env).unwrap_err();
+        assert_eq!(
+            err,
+            "parse error at line 2, column 10: \
+             unterminated string starting at line 2, column 10"
         );
     }
 
