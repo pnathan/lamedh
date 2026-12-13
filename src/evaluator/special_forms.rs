@@ -1087,12 +1087,14 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
                             }
                             let params = &args[1];
                             let mut body_idx = 2;
+                            let mut docstring: Option<LispVal> = None;
                             if args.len() == 4 {
                                 if let LispVal::String(doc) = &args[2] {
-                                    name_sym.borrow_mut().plist.insert(
-                                        "docstring".to_string(),
-                                        LispVal::String(doc.clone()),
-                                    );
+                                    // Publish only after construction succeeds:
+                                    // a rejected definition (e.g. duplicate
+                                    // parameters, #803) must not leave its
+                                    // docstring on the still-installed callable.
+                                    docstring = Some(LispVal::String(doc.clone()));
                                     body_idx = 3;
                                 } else {
                                     return Ok(TcoStep::Done(Err(LispError::Generic(
@@ -1106,6 +1108,12 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
                             } else {
                                 make_macro(params, body, env)?
                             };
+                            if let Some(doc) = docstring {
+                                name_sym
+                                    .borrow_mut()
+                                    .plist
+                                    .insert("docstring".to_string(), doc);
+                            }
                             // Bind the name into a local first: env.set may write
                             // the symbol's global value cell, which needs a mutable
                             // borrow of this very symbol — so the read borrow must
@@ -1813,6 +1821,11 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
                                 "vau environment parameter must be a symbol".to_string(),
                             ))));
                         };
+                        if op_param_id == env_param_id {
+                            return Ok(TcoStep::Done(Err(LispError::Generic(format!(
+                                "duplicate parameter {op_param} in vau parameter list"
+                            )))));
+                        }
                         let body = if args.len() == 2 {
                             args[1].clone()
                         } else {

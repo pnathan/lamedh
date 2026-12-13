@@ -106,6 +106,14 @@ pub(super) fn build_lambda(
         rest_param = Some(rest_name);
         rest_param_id = Some(env.binder_id(tail_sym));
     }
+    check_duplicate_params(
+        param_ids
+            .iter()
+            .copied()
+            .zip(params_vec.iter().map(String::as_str))
+            .chain(rest_param_id.zip(rest_param.as_deref())),
+        "lambda",
+    )?;
     Ok(LispVal::Lambda(crate::Shared::new(crate::Lambda {
         params: params_vec,
         rest_param,
@@ -150,6 +158,13 @@ pub(super) fn make_fexpr(
     let pairs = pairs?;
     let params_vec: Vec<String> = pairs.iter().map(|(n, _)| n.clone()).collect();
     let param_ids: Vec<u32> = pairs.iter().map(|(_, id)| *id).collect();
+    check_duplicate_params(
+        param_ids
+            .iter()
+            .copied()
+            .zip(params_vec.iter().map(String::as_str)),
+        "fexpr",
+    )?;
     Ok(LispVal::Fexpr(Box::new(crate::Fexpr {
         params: params_vec,
         body: Box::new(body.clone()),
@@ -214,6 +229,14 @@ pub(super) fn make_macro(
         rest_param = Some(rest_name);
         rest_param_id = Some(env.binder_id(tail_sym));
     }
+    check_duplicate_params(
+        param_ids
+            .iter()
+            .copied()
+            .zip(params_vec.iter().map(String::as_str))
+            .chain(rest_param_id.zip(rest_param.as_deref())),
+        "macro",
+    )?;
     Ok(LispVal::Macro(Shared::new(crate::Macro {
         params: params_vec,
         rest_param,
