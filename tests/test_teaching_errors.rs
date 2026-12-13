@@ -91,7 +91,7 @@ fn cl_ism_multiple_value_bind() {
     let out = eval_line("(multiple-value-bind (a b) (values 1 2) a)", &e);
     assert_eq!(
         out,
-        "Error: Unbound variable: MULTIPLE-VALUE-BIND is Common Lisp, not Lamedh — Lamedh has no multiple return values — return a LIST and use DESTRUCTURING-BIND"
+        "Error: Unbound variable: MULTIPLE-VALUE-BIND is Common Lisp, not Lamedh — Lamedh has no multiple return values — return a LIST and use DESTRUCTURING-BIND from (require 'match)"
     );
 }
 

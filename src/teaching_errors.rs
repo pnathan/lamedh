@@ -48,9 +48,15 @@ const CL_ISMS: &[(&str, &str)] = &[
     ),
     ("WITH-OPEN-FILE", "use WITH-OPEN-PORT"),
     ("LOAD", "use LOAD-FILE"),
-    ("CONCATENATE", "use STRING-CONCAT"),
-    ("WRITE-LINE", "use PRINC followed by TERPRI, or PRINT"),
-    ("GETF", "use GETP for a symbol plist, or ASSOC for an alist"),
+    (
+        "CONCATENATE",
+        "use STRING-CONCAT for strings (it rejects lists), or APPEND for lists",
+    ),
+    ("WRITE-LINE", "use PRINC followed by TERPRI"),
+    (
+        "GETF",
+        "GETP needs a symbol, not a plist; for an alist use ASSOC and take the CDR of the pair it returns",
+    ),
     ("COPY-LIST", "use COPY-LIST*"),
     ("CHAR", "use CHAR-AT to index a string"),
     (
@@ -59,7 +65,7 @@ const CL_ISMS: &[(&str, &str)] = &[
     ),
     (
         "ASSERT",
-        "use CHECK from (require 'testing), or signal ERROR directly",
+        "signal ERROR directly, e.g. (unless TEST (error \"msg\")); CHECK from (require 'testing) is test-only and records a failure without signalling",
     ),
     ("DO", "use DOTIMES or WHILE"),
     (
@@ -252,6 +258,7 @@ mod tests {
         assert!(load.contains("LOAD-FILE"), "{load}");
         let concat = teaching_suffix("CONCATENATE", std::iter::empty());
         assert!(concat.contains("STRING-CONCAT"), "{concat}");
+        assert!(concat.contains("APPEND"), "{concat}");
     }
 
     #[test]
