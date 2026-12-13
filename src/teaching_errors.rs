@@ -112,6 +112,9 @@ fn did_you_mean(name: &str, bound_names: impl Iterator<Item = String>) -> Vec<St
     };
     let mut candidates: Vec<(usize, String)> = bound_names
         .filter(|candidate| candidate != name)
+        // $-prefixed names are private stdlib helpers; do not point users
+        // at internals unless they typed a $-name themselves (issue #827).
+        .filter(|candidate| name.starts_with('$') || !candidate.starts_with('$'))
         .filter_map(|candidate| {
             let dist = levenshtein(name, &candidate);
             if dist <= max_dist {
@@ -186,6 +189,22 @@ mod tests {
         let bound = vec!["FOO".to_string(), "FOP".to_string(), "BAZ".to_string()];
         let got = did_you_mean("FOX", bound.into_iter());
         assert_eq!(got, vec!["FOO".to_string(), "FOP".to_string()]);
+    }
+
+    #[test]
+    fn dollar_prefixed_helpers_are_not_suggested() {
+        // $COPY@LIST is a private stdlib helper; COPY-LIST must not
+        // suggest it (issue #827), but COPY-LIST* still may be suggested.
+        let bound = vec!["COPY-LIST*".to_string(), "$COPY@LIST".to_string()];
+        let got = did_you_mean("COPY-LIST", bound.into_iter());
+        assert_eq!(got, vec!["COPY-LIST*".to_string()]);
+    }
+
+    #[test]
+    fn dollar_query_may_suggest_dollar_helpers() {
+        let bound = vec!["$COPY@LIST".to_string()];
+        let got = did_you_mean("$COPY-LIST", bound.into_iter());
+        assert_eq!(got, vec!["$COPY@LIST".to_string()]);
     }
 
     #[test]
