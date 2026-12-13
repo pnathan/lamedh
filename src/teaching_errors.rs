@@ -217,7 +217,9 @@ mod tests {
     fn cl_ism_hint_names_the_replacement_for_concatenate() {
         let hint = cl_ism_hint("CONCATENATE").expect("CONCATENATE has a hint");
         assert!(hint.contains("STRING-CONCAT"), "{hint}");
-        assert!(super::teaching_suffix("CONCATENATE", std::iter::empty()).contains("STRING-CONCAT"));
+        assert!(
+            super::teaching_suffix("CONCATENATE", std::iter::empty()).contains("STRING-CONCAT")
+        );
     }
 
     #[test]
