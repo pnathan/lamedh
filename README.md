@@ -227,6 +227,7 @@ When you want the Lisp/vau source optimizer to run before typed compilation,
 use the explicit optimizer-to-compiler bridge:
 
 ```lisp
+(require 'optimizer-vau)
 (defun-typed-opt (inc int64) ((x int64))
   (+ x 0))
 ; optimizer rewrites the body to X, then DEFUN-TYPED performs HM checking
