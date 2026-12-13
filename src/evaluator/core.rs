@@ -591,6 +591,27 @@ pub(super) fn check_param_name(name: &str, kind: &str) -> Result<(), LispError> 
     check_bindable(name, kind)
 }
 
+/// Reject duplicate parameter names at definition time (issue #803).
+/// `(lambda (x x) x)` was accepted, and the slot path and the tree-walker
+/// bound the two `x` slots in different orders, so the same call returned
+/// different values on different paths. KERNEL.md already makes malformed
+/// parameter lists definition-time errors.
+pub(super) fn check_duplicate_params<'a>(
+    names: impl IntoIterator<Item = &'a str>,
+    kind: &str,
+) -> Result<(), LispError> {
+    let mut seen: Vec<&str> = Vec::new();
+    for name in names {
+        if seen.contains(&name) {
+            return Err(LispError::Generic(format!(
+                "duplicate parameter {name} in {kind} parameter list"
+            )));
+        }
+        seen.push(name);
+    }
+    Ok(())
+}
+
 /// Wrap a body of one or more forms into a single evaluable expression.
 ///
 /// A lone form is returned as-is; several forms are wrapped in `(PROGN ...)`

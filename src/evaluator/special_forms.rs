@@ -1807,6 +1807,11 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
                                 "vau environment parameter must be a symbol".to_string(),
                             ))));
                         };
+                        if op_param == env_param {
+                            return Ok(TcoStep::Done(Err(LispError::Generic(format!(
+                                "duplicate parameter {op_param} in vau parameter list"
+                            )))));
+                        }
                         let body = if args.len() == 2 {
                             args[1].clone()
                         } else {
