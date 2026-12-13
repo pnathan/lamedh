@@ -40,7 +40,7 @@ fn direct_toplevel_errors_format_unchanged() {
     );
     assert_eq!(
         eval_line("nosuchvar", &e),
-        "Error: Unbound variable: NOSUCHVAR"
+        "Error: unbound variable: NOSUCHVAR"
     );
 }
 

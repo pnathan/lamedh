@@ -291,7 +291,7 @@ fn unqualified_call_after_with_module_body_without_import_is_unbound() {
     lamedh::with_large_stack(|| {
         // Verified against the real interpreter: `(with-module geometry
         // (defun area ...))` followed by a bare `(area 2)` with no
-        // `(import geometry)` genuinely raises "Unbound variable: AREA" at
+        // `(import geometry)` genuinely raises "unbound variable: AREA" at
         // runtime (with-module only binds the qualified name). The checker
         // must agree — this is a real bug, not a false positive to suppress.
         let f = check::check_sources(&[(
