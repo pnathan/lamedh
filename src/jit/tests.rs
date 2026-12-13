@@ -715,11 +715,15 @@ fn array_out_of_bounds_is_panic_free() {
 
     // Out-of-range: every edition errors with the evaluator's exact message.
     for (name, args, expected) in [
-        ("oobget", i(5), "fetch: index 5 out of bounds (length 2)"),
+        (
+            "oobget",
+            i(5),
+            "aref/fetch: index 5 out of bounds (length 2)",
+        ),
         (
             "oobget",
             i(-1),
-            "FETCH: index must be a non-negative integer, got -1",
+            "AREF/FETCH: index must be a non-negative integer, got -1",
         ),
         ("oobset", i(9), "store: index 9 out of bounds (length 2)"),
     ] {
@@ -2519,7 +2523,7 @@ fn boxed_array_ops_on_non_array_handle_record_type_error() {
         .call("B-GET", &[Value::Boxed(LispVal::Number(5)), Value::Int(0)])
         .unwrap_err();
     assert!(
-        err.contains("FETCH: first argument must be an array"),
+        err.contains("AREF/FETCH: first argument must be an array"),
         "got: {err}"
     );
     let err = j

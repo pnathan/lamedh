@@ -1,5 +1,9 @@
 # v0.5.1 — unreleased
 
+- **AREF errors name AREF (#843).** Errors from `aref`/`fetch` now start
+  with `aref/fetch:` (or `AREF/FETCH:`) in both the evaluator and the JIT
+  runtime instead of naming only `fetch`.
+
 - **Optimizer: `$opt` works on repeat evaluation (#785).** The `$opt`
   cache-hit path called `(gethash form $opt-cache)` with the arguments
   reversed (`gethash` takes the table first), so any `$opt` site evaluated
