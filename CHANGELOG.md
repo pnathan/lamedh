@@ -1,5 +1,12 @@
 # v0.5.1 — unreleased
 
+- **Optimizer: `$opt` works on repeat evaluation (#785).** The `$opt`
+  cache-hit path called `(gethash form $opt-cache)` with the arguments
+  reversed (`gethash` takes the table first), so any `$opt` site evaluated
+  a second time — inside a function called twice, or a loop — errored, and
+  the cache never returned a hit. The arguments are swapped (sbcl copy
+  synced).
+
 - **Optimizer: multi-form `let` bodies survive (#784).** `opt-pass-let` and
   `opt-collapse-frames` read the body as `(caddr form)`, discarding every
   form after the first, so `(let ((x 1)) (setq y 10) (+ x y))` optimized to
