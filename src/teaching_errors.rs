@@ -47,6 +47,14 @@ const CL_ISMS: &[(&str, &str)] = &[
         "Lamedh has no multiple return values — return a LIST directly",
     ),
     ("WITH-OPEN-FILE", "use WITH-OPEN-PORT"),
+    (
+        "LOAD",
+        "use LOAD-FILE; the path is resolved like any other file argument",
+    ),
+    (
+        "CONCATENATE",
+        "use STRING-CONCAT for strings; arrays are built with ARRAY",
+    ),
 ];
 
 /// Look up `name` (already uppercased) in the CL-ism table.
@@ -196,6 +204,20 @@ mod tests {
         let suffix = teaching_suffix("LOOP", bound.into_iter());
         assert!(suffix.contains("Common Lisp"));
         assert!(suffix.contains("DOTIMES"));
+    }
+
+    #[test]
+    fn cl_ism_hint_names_the_replacement_for_load() {
+        let hint = cl_ism_hint("LOAD").expect("LOAD has a hint");
+        assert!(hint.contains("LOAD-FILE"), "{hint}");
+        assert!(super::teaching_suffix("LOAD", std::iter::empty()).contains("LOAD-FILE"));
+    }
+
+    #[test]
+    fn cl_ism_hint_names_the_replacement_for_concatenate() {
+        let hint = cl_ism_hint("CONCATENATE").expect("CONCATENATE has a hint");
+        assert!(hint.contains("STRING-CONCAT"), "{hint}");
+        assert!(super::teaching_suffix("CONCATENATE", std::iter::empty()).contains("STRING-CONCAT"));
     }
 
     #[test]
