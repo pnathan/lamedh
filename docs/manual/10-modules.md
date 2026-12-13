@@ -432,7 +432,7 @@ only resolve on disk is unreachable without `READ-FS`, exactly like
 
 ```console
 $ target/debug/lamedh -s "(require 'this-does-not-exist-anywhere)"
-Error: require: failed to load module THIS-DOES-NOT-EXIST-ANYWHERE: unknown module THIS-DOES-NOT-EXIST-ANYWHERE (checked host-registered and embedded sources)
+Error: require: failed to load module THIS-DOES-NOT-EXIST-ANYWHERE: unknown module THIS-DOES-NOT-EXIST-ANYWHERE (checked host-registered and embedded sources); available libraries: base64, call-graph, ..., json, ..., variants
   in: $REQUIRE-LOAD ← REQUIRE
 ```
 
