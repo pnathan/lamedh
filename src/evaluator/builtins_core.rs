@@ -142,8 +142,11 @@ fn apply_math_op_f32(op: &BuiltinFunc, args: &[LispVal]) -> Result<LispVal, Lisp
                 "- requires at least one argument".to_string(),
             )),
             1 => Ok(LispVal::Float32(-floats[0])),
+            // Left fold ((a - b) - c), matching the integer path and the
+            // typed tiers' nested binary lowering (issue #804): float
+            // addition is not associative, so a - (b + c) can differ.
             _ => Ok(LispVal::Float32(
-                floats[0] - floats[1..].iter().sum::<f32>(),
+                floats[1..].iter().fold(floats[0], |acc, x| acc - x),
             )),
         },
         BuiltinFunc::Multiply => Ok(LispVal::Float32(floats.iter().product())),
@@ -206,8 +209,11 @@ pub(super) fn apply_math_op(
                     "- requires at least one argument".to_string(),
                 )),
                 1 => Ok(LispVal::Float(-as_f64(&args[0]).unwrap_or(0.0))),
+                // Left fold ((a - b) - c), not a - (b + c) (issue #804).
                 _ => Ok(LispVal::Float(
-                    as_f64(&args[0]).unwrap_or(0.0) - floats().skip(1).sum::<f64>(),
+                    floats()
+                        .skip(1)
+                        .fold(as_f64(&args[0]).unwrap_or(0.0), |acc, x| acc - x),
                 )),
             },
             BuiltinFunc::Multiply => Ok(LispVal::Float(floats().product())),
