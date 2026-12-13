@@ -532,7 +532,11 @@ fn boot_environment(args: &Args) -> Shared<Environment> {
         .filter(|l| !l.eq_ignore_ascii_case("all"))
     {
         if let Err(e) = lamedh::require_module(library, &env) {
-            eprintln!("error: --library {library}: {e}");
+            // LispError's Display already carries an "Error: " prefix; strip
+            // it so the CLI message has exactly one.
+            let msg = e.to_string();
+            let msg = msg.strip_prefix("Error: ").unwrap_or(&msg);
+            eprintln!("error: --library {library}: {msg}");
             std::process::exit(2);
         }
     }

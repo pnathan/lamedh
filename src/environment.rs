@@ -889,6 +889,10 @@ impl Environment {
             LispVal::Builtin(BuiltinFunc::ModuleSearchPaths),
         );
         env.set(
+            "$AVAILABLE-MODULE-NAMES".to_string(),
+            LispVal::Builtin(BuiltinFunc::AvailableModuleNames),
+        );
+        env.set(
             "$EVAL-MODULE-SOURCE".to_string(),
             LispVal::Builtin(BuiltinFunc::EvalModuleSource),
         );
@@ -3650,6 +3654,17 @@ impl Environment {
     /// through `require`).
     pub fn registered_module_source(&self, name: &str) -> Option<String> {
         self.shared.module_sources.borrow().get(name).cloned()
+    }
+
+    /// The host-registered module names (already uppercased), for the
+    /// unknown-module error's available-names list.
+    pub fn registered_module_names(&self) -> Vec<String> {
+        self.shared
+            .module_sources
+            .borrow()
+            .keys()
+            .cloned()
+            .collect()
     }
 
     /// Add a directory to `require`'s disk search path list (its third,

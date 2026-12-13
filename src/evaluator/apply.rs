@@ -893,6 +893,23 @@ pub(super) fn apply(
                 Ok(out)
             }
 
+            BuiltinFunc::AvailableModuleNames => {
+                // ($available-module-names) -- every module name require
+                // can resolve without the disk tier (host-registered plus
+                // embedded), as a list of uppercase strings. Backs the
+                // unknown-module error in lib/06-require.lisp.
+                if !args.is_empty() {
+                    return Err(LispError::Generic(
+                        "$AVAILABLE-MODULE-NAMES takes no arguments".to_string(),
+                    ));
+                }
+                let mut out = LispVal::Nil;
+                for name in crate::available_module_names(env).into_iter().rev() {
+                    out = LispVal::cons(LispVal::string(name), out);
+                }
+                Ok(out)
+            }
+
             BuiltinFunc::EvalModuleSource => {
                 // ($eval-module-source "NAME" "source text...") -- parse and
                 // evaluate every top-level form in the source string at the
