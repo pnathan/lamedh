@@ -16,12 +16,17 @@
   `(:capabilities ())` read as key-omitted and applied no attenuation,
   granting every host capability. Key presence is now tested separately
   from the value, so the empty list is the empty set.
-- **Breaking: duplicate parameter names are definition-time errors (#803).**
-  `(lambda (x x) x)` was accepted, and the slot path and the tree-walker
-  bound the two `x` slots in different orders, so the same call returned
-  different values on different paths. `lambda`, `macro`, and `fexpr`
-  now reject a repeated name (including a rest parameter colliding with a
-  fixed one), and `vau` rejects equal operand/environment parameters.
+- **Breaking: duplicate parameter binders are definition-time errors
+  (#803).** `(lambda (x x) x)` was accepted, and the slot path and the
+  tree-walker bound the two `x` slots in different orders, so the same
+  call returned different values on different paths. `lambda`, `macro`,
+  and `fexpr` now reject a repeated binder identity (including a rest
+  parameter colliding with a fixed one), and `vau` rejects equal
+  operand/environment parameters; a gensym and an interned symbol that
+  merely share a printed name remain distinct, valid parameters. A
+  failed `defmacro`/`defexpr` redefinition also now preserves the
+  existing callable and its docstring, instead of replacing the
+  docstring before the construction error is signalled.
 
 - **Optimizer: multi-form `let` bodies survive (#784).** `opt-pass-let` and
   `opt-collapse-frames` read the body as `(caddr form)`, discarding every
