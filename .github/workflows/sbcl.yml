@@ -39,6 +39,10 @@ jobs:
         with:
           ref: ${{ github.event.pull_request.head.sha }}
           persist-credentials: false
+          # pull_request_target + fork head: checkout refuses unless opted in.
+          # Safe here only under this file's rules (no secrets, contents: read,
+          # no persisted credentials, no cache save on PR runs).
+          allow-unsafe-pr-checkout: true
       - name: Install sbcl
         run: sudo apt-get update && sudo apt-get install -y sbcl
       - name: run-tests
