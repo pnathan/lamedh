@@ -1667,10 +1667,7 @@ mod tests {
         );
         // A closed string is untouched, and a quote inside a comment is not a string.
         assert!(read("\"done\"", &env).is_ok());
-        assert_eq!(
-            read("; a \" in a comment\n1", &env),
-            Ok(LispVal::Number(1))
-        );
+        assert_eq!(read("; a \" in a comment\n1", &env), Ok(LispVal::Number(1)));
     }
 
     #[test]
