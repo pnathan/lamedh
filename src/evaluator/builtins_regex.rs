@@ -2,7 +2,7 @@
 //!
 //! Every `REGEX-*` primitive here is a thin argument-parsing wrapper around
 //! the `regex` crate, following the same "representation access is Rust,
-//! policy is Lisp" split as the rest of the kernel (see `CLAUDE.md`) --
+//! policy is Lisp" split as the rest of the kernel (see `AGENTS.md`) --
 //! `lib/44-regex.lisp` is expected to wrap these into the Lisp-facing
 //! `REGEX` module names, predicates, and any higher-level convenience forms.
 //!
