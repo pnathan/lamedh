@@ -87,7 +87,7 @@ guidance) over prior assumptions about "how Lisp works here."
   §4.10 below and `docs/mcp.md`.
 - `lamedh --fuel N` — kernel step budget backstop for one script/`-s`/REPL
   line; arms `WITH-FUEL`, disables native JIT for the metered unit.
-- `lamedh -i file-or-dir` (repeatable, loads before REPL/`-s`), `-s
+- `lamedh -i/--load file-or-dir` (repeatable, loads before REPL/`-s`), `-s
   '(expr)'` (repeatable, one shared env), `-c/--capability NAME`
   (repeatable), `script.lisp arg1 arg2` (batch mode, args in `*ARGV*`).
 
