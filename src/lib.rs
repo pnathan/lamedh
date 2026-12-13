@@ -3611,6 +3611,14 @@ impl LispVal {
                     } else {
                         form_str
                     };
+                    // A missing inner paren is the usual cause of a dotted
+                    // LET binding, so say what the shape should be (#830).
+                    if context == "LET binding" {
+                        return Err(LispError::Generic(format!(
+                            "LET: each binding must be (NAME VALUE), got {}",
+                            err_val_display(other)
+                        )));
+                    }
                     let ctx = if context.is_empty() {
                         format!("; form: {form_truncated}")
                     } else {

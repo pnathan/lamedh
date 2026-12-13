@@ -475,6 +475,14 @@ pub(super) fn list_to_vec_ctx(list: &LispVal, context: &str) -> Result<Vec<LispV
         current = cdr;
     }
     if *current != LispVal::Nil {
+        // A missing inner paren is the usual cause of a dotted LET binding, so
+        // say what the shape should be (issue #830).
+        if context == "LET binding" {
+            return Err(LispError::Generic(format!(
+                "LET: each binding must be (NAME VALUE), got {}",
+                err_val(current)
+            )));
+        }
         let ctx = if context.is_empty() {
             format!("; form: {}", err_val(list))
         } else {
