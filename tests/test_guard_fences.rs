@@ -271,6 +271,29 @@ fn eval_escape_hatch_is_metered() {
             &e,
         );
         assert_eq!(out, "CAUGHT");
+        // #782: an explicit empty :capabilities list denies everything;
+        // it must not read as "key omitted".
+        e.enable_feature("SHELL");
+        let out = eval_line(
+            "(handler-case
+               (sandboxed (:capabilities ()) (shell \"echo ESCAPED\"))
+               (error (er) (error-message er)))",
+            &e,
+        );
+        assert!(
+            out.contains("capability denied: SHELL"),
+            "expected a capability-denied error naming SHELL, got: {out}"
+        );
+        let out = eval_line(
+            "(handler-case
+               (sandboxed (:fuel 100000 :capabilities ()) (shell \"echo ESCAPED\"))
+               (error (er) (error-message er)))",
+            &e,
+        );
+        assert!(
+            out.contains("capability denied: SHELL"),
+            "expected a capability-denied error naming SHELL, got: {out}"
+        );
     });
 }
 
