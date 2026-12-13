@@ -33,6 +33,12 @@
   its effects (and inheriting non-termination) on a static query. It now
   reports `"any"` without evaluation. An inline `(defun name (params) body)`
   still reports the inferred scheme, inferred without defining the function.
+- **Doc-test harness: annotations on any line of a multi-line form are
+  compared (#864).** `split_annotation` ran per line and only the
+  completing line's `; => value` was checked, so an annotation on the
+  first line of a form spanning several lines was silently dropped. The
+  harness now collects annotations while a form accumulates and compares
+  each with the form's value.
 
 - **Optimizer: multi-form `let` bodies survive (#784).** `opt-pass-let` and
   `opt-collapse-frames` read the body as `(caddr form)`, discarding every
