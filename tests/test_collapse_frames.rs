@@ -220,3 +220,19 @@ fn multi_form_let_body_differential() {
         assert_eq!(plain, opt, "plain/opt disagree on {form}");
     }
 }
+
+// ─── $opt cache (#785) ───────────────────────────────────────────────────────
+
+/// The same $opt site evaluated three times: the first call populates
+/// $opt-cache, the second and third take the cache-hit path. The gethash
+/// arguments there were reversed (table first), so the second evaluation
+/// errored. Varying the argument also checks the cached form is evaluated
+/// in the caller's environment each time, not replayed as a stale value.
+#[test]
+fn opt_same_site_evaluates_three_times() {
+    let env = env_with_stdlib();
+    eval_line("(defun opt-cache-k (n) ($opt (+ n 1)))", &env);
+    assert_eq!(eval_line("(opt-cache-k 1)", &env), "2");
+    assert_eq!(eval_line("(opt-cache-k 2)", &env), "3");
+    assert_eq!(eval_line("(opt-cache-k 3)", &env), "4");
+}
