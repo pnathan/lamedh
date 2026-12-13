@@ -455,7 +455,7 @@ has more than one form, NIL when it has none (#784)."
   ($vau (x e)
     (let ((form (car x)))
       (if (has-key-p $opt-cache form)
-          (eval (gethash form $opt-cache) e)
+          (eval (gethash $opt-cache form) e)
           (let ((opt (optimize-form form)))
             (set-bang $opt-cache form opt)
             (eval opt e))))))

@@ -568,7 +568,12 @@ Any other operand type (string, symbol, `Nil`, list) is an error.
 
 - `(+ a...)` is variadic; `(+)` is `0`. `(* a...)` is variadic; `(*)` is
   `1`. `(- a)` negates; `(- a b...)` subtracts each later operand from
-  the first; `(-)` is an error. `(/ a b)` takes **exactly two**
+  the first; `(-)` is an error. N-ary `-` associates to the **left**:
+  `(- a b c)` is `((a - b) - c)`, never `a - (b + c)` — float addition
+  is not associative, so the orders can differ (`(- 1e16 1.0 1.0)` is
+  `1e16`, where summing the subtrahends first gives
+  `9999999999999998.0`). Every tier (tree-walker, typed, native) must
+  use the left fold (#804). `(/ a b)` takes **exactly two**
   operands; one or three is an error. Integer-path results are fixnums;
   float-path results are floats (`(+ 1 2.0)` is `3.0`, `(* 2 'a')` is
   `194`).

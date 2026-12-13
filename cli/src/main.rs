@@ -185,7 +185,7 @@ struct Args {
     /// before `-s`).  May be specified multiple times; each path is processed
     /// in order.  Directories are expanded to all `*.lisp` files sorted by
     /// filename — numeric prefixes (`00-`, `01-`, …) control load order.
-    #[arg(short, long, action = clap::ArgAction::Append)]
+    #[arg(short = 'i', long = "load", alias = "i", value_name = "PATH", action = clap::ArgAction::Append)]
     i: Vec<String>,
 
     /// Evaluate one or more s-expressions and print the results, then exit.
@@ -193,7 +193,7 @@ struct Args {
     /// REPL is not started.
     /// Repeatable: each -s string is evaluated in order, in one shared
     /// environment.
-    #[arg(short, long, action = clap::ArgAction::Append)]
+    #[arg(short = 's', long = "eval", alias = "s", value_name = "EXPR", action = clap::ArgAction::Append)]
     s: Vec<String>,
 
     /// Grant a sandbox capability to the interpreter.  May be specified
@@ -326,7 +326,10 @@ fn load_path(path: &str, env: &Shared<Environment>) -> bool {
     let metadata = match fs::metadata(path) {
         Ok(m) => m,
         Err(e) => {
-            eprintln!("Error getting metadata for {path}: {e}");
+            eprintln!(
+                "error: cannot load {path}: {}",
+                e.to_string().to_lowercase()
+            );
             return false;
         }
     };

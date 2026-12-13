@@ -557,7 +557,7 @@ pub(super) fn eval_operands(
 /// Render a value for inclusion in an error message, truncated so a huge
 /// list or string cannot flood the output (issue #247).
 pub(super) fn err_val(v: &LispVal) -> String {
-    let s = crate::printer::print(v);
+    let s = crate::printer::print_limited(v, 60);
     if s.chars().count() > 60 {
         let head: String = s.chars().take(57).collect();
         format!("{head}...")
@@ -597,6 +597,30 @@ pub(super) fn check_param_name(name: &str, kind: &str) -> Result<(), LispError> 
         )));
     }
     check_bindable(name, kind)
+}
+
+/// Reject duplicate parameter names at definition time (issue #803).
+/// `(lambda (x x) x)` was accepted, and the slot path and the tree-walker
+/// bound the two `x` slots in different orders, so the same call returned
+/// different values on different paths. KERNEL.md already makes malformed
+/// parameter lists definition-time errors.
+pub(super) fn check_duplicate_params<'a>(
+    params: impl IntoIterator<Item = (u32, &'a str)>,
+    kind: &str,
+) -> Result<(), LispError> {
+    // Compare canonical binder ids, not printed names: a gensym and an
+    // interned symbol can share a name while binding separately (#285).
+    // Hash set, not a scan of every preceding id: a long parameter list
+    // must not add quadratic work to a single (fuel-charged) step.
+    let mut seen: std::collections::HashSet<u32> = std::collections::HashSet::new();
+    for (id, name) in params {
+        if !seen.insert(id) {
+            return Err(LispError::Generic(format!(
+                "duplicate parameter {name} in {kind} parameter list"
+            )));
+        }
+    }
+    Ok(())
 }
 
 /// Wrap a body of one or more forms into a single evaluable expression.

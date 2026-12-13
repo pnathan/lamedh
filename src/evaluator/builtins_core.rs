@@ -115,6 +115,16 @@ pub(super) fn apply_apply(
     }
 }
 
+fn math_op_name(op: &BuiltinFunc) -> &'static str {
+    match op {
+        BuiltinFunc::Plus => "+",
+        BuiltinFunc::Minus => "-",
+        BuiltinFunc::Multiply => "*",
+        BuiltinFunc::Divide => "/",
+        _ => "math",
+    }
+}
+
 /// `+ - * /` when some operand is a `float32` and none is a `float64`
 /// (issue #425): the float64 arm of [`apply_math_op`] with `f32` in place of
 /// `f64`, so the operation order — and therefore every rounding — is the
@@ -130,7 +140,8 @@ fn apply_math_op_f32(op: &BuiltinFunc, args: &[LispVal]) -> Result<LispVal, Lisp
             LispVal::Char(b) => Ok(*b as f32),
             LispVal::Float32(f) => Ok(*f),
             other => Err(LispError::Generic(format!(
-                "Math functions only accept numbers, got {}",
+                "{}: expected a number, got {}",
+                math_op_name(op),
                 err_val(other)
             ))),
         })
@@ -142,8 +153,11 @@ fn apply_math_op_f32(op: &BuiltinFunc, args: &[LispVal]) -> Result<LispVal, Lisp
                 "- requires at least one argument".to_string(),
             )),
             1 => Ok(LispVal::Float32(-floats[0])),
+            // Left fold ((a - b) - c), matching the integer path and the
+            // typed tiers' nested binary lowering (issue #804): float
+            // addition is not associative, so a - (b + c) can differ.
             _ => Ok(LispVal::Float32(
-                floats[0] - floats[1..].iter().sum::<f32>(),
+                floats[1..].iter().fold(floats[0], |acc, x| acc - x),
             )),
         },
         BuiltinFunc::Multiply => Ok(LispVal::Float32(floats.iter().product())),
@@ -194,7 +208,8 @@ pub(super) fn apply_math_op(
         }
         if let Some(other) = args.iter().find(|a| as_f64(a).is_none()) {
             return Err(LispError::Generic(format!(
-                "Math functions only accept numbers, got {}",
+                "{}: expected a number, got {}",
+                math_op_name(op),
                 err_val(other)
             )));
         }
@@ -206,8 +221,11 @@ pub(super) fn apply_math_op(
                     "- requires at least one argument".to_string(),
                 )),
                 1 => Ok(LispVal::Float(-as_f64(&args[0]).unwrap_or(0.0))),
+                // Left fold ((a - b) - c), not a - (b + c) (issue #804).
                 _ => Ok(LispVal::Float(
-                    as_f64(&args[0]).unwrap_or(0.0) - floats().skip(1).sum::<f64>(),
+                    floats()
+                        .skip(1)
+                        .fold(as_f64(&args[0]).unwrap_or(0.0), |acc, x| acc - x),
                 )),
             },
             BuiltinFunc::Multiply => Ok(LispVal::Float(floats().product())),
@@ -232,17 +250,17 @@ pub(super) fn apply_math_op(
     // Integer path: fold directly over the arguments without materialising an
     // intermediate `Vec<i64>`. Arithmetic runs in every loop body, so avoiding
     // a per-call allocation here is a measurable hot-path win.
-    #[inline]
-    fn as_int(arg: &LispVal) -> Result<i64, LispError> {
+    let as_int = |arg: &LispVal| -> Result<i64, LispError> {
         match arg {
             LispVal::Number(n) => Ok(*n),
             LispVal::Char(b) => Ok(*b as i64),
             other => Err(LispError::Generic(format!(
-                "Math functions only accept numbers, got {}",
+                "{}: expected a number, got {}",
+                math_op_name(op),
                 err_val(other)
             ))),
         }
-    }
+    };
 
     match op {
         BuiltinFunc::Plus => {
