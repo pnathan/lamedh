@@ -1247,6 +1247,10 @@ pub fn read_next_with_depth_limit<'a>(
                         "number literal out of range or with an invalid digit near '{}'",
                         e.input.split(is_delimiter).next().unwrap_or("")
                     )
+                } else if let Some(quote) = unterminated_string_quote(input) {
+                    // Name the open quote instead of quoting the text back as
+                    // "unexpected" (issue #832).
+                    return (quote, "unterminated string".to_string());
                 } else {
                     error_detail(e.input)
                 };
@@ -1271,6 +1275,66 @@ pub fn read_next_with_depth_limit<'a>(
         Ok((rem, val)) => Ok(Some((val, rem))),
         Err(e) => Err(to_result(e)),
     }
+}
+
+/// Byte offset of a `"` that opens a string the source never closes, or `None`
+/// when every string is closed. Line and block comments and `#\\x` char
+/// literals are skipped the same way [`is_incomplete`] skips them, so a quote
+/// in a comment is not taken for a string.
+fn unterminated_string_quote(input: &str) -> Option<usize> {
+    let bytes = input.as_bytes();
+    let n = bytes.len();
+    let mut i = 0usize;
+    let mut block_depth = 0usize;
+    while i < n {
+        if block_depth > 0 {
+            if bytes[i] == b'#' && i + 1 < n && bytes[i + 1] == b'|' {
+                block_depth += 1;
+                i += 2;
+            } else if bytes[i] == b'|' && i + 1 < n && bytes[i + 1] == b'#' {
+                block_depth -= 1;
+                i += 2;
+            } else {
+                i += 1;
+            }
+            continue;
+        }
+        match bytes[i] {
+            b';' => {
+                while i < n && bytes[i] != b'\n' {
+                    i += 1;
+                }
+            }
+            b'#' if i + 1 < n && bytes[i + 1] == b'|' => {
+                block_depth = 1;
+                i += 2;
+            }
+            b'#' if i + 1 < n && bytes[i + 1] == b'\\' => {
+                i += 2 + input[i + 2..].chars().next().map_or(0, char::len_utf8);
+            }
+            b'"' => {
+                let quote = i;
+                i += 1;
+                let mut closed = false;
+                while i < n {
+                    match bytes[i] {
+                        b'\\' => i += 2,
+                        b'"' => {
+                            closed = true;
+                            i += 1;
+                            break;
+                        }
+                        _ => i += 1,
+                    }
+                }
+                if !closed {
+                    return Some(quote);
+                }
+            }
+            _ => i += 1,
+        }
+    }
+    None
 }
 
 /// Return `true` when `input` looks like a *prefix* of a valid program —
@@ -1581,6 +1645,32 @@ mod tests {
         assert!(parse_hash_char_literal("#\\Spaces").is_err());
         assert!(parse_hash_char_literal("#\\").is_err());
         assert!(parse_hash_char_literal("#\\\u{3bb}").is_err());
+    }
+
+    #[test]
+    fn test_unterminated_string_points_at_the_opening_quote() {
+        let env = Shared::new(Environment::new());
+        // Reported column is the opening quote, not the text after it.
+        assert_eq!(
+            read("\"unterminated", &env),
+            Err("parse error at line 1, column 1: unterminated string".to_string())
+        );
+        assert_eq!(
+            read("(list 1\n  \"open", &env),
+            Err("parse error at line 2, column 3: unterminated string".to_string())
+        );
+        // Unclosed forms keep their own hint.
+        let err = read("(quote", &env).unwrap_err();
+        assert!(
+            err.ends_with("unexpected end of input (unclosed '(' or unterminated string?)"),
+            "{err}"
+        );
+        // A closed string is untouched, and a quote inside a comment is not a string.
+        assert!(read("\"done\"", &env).is_ok());
+        assert_eq!(
+            read("; a \" in a comment\n1", &env),
+            Ok(LispVal::Number(1))
+        );
     }
 
     #[test]
