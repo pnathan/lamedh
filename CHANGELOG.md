@@ -56,6 +56,7 @@
   single prefix.
 - **CLI.** `-i` and `-s` now have real long names, `--load <PATH>` and
   `--eval <EXPR>`; `--i`/`--s` remain as hidden aliases (#824).
+- Arithmetic type errors now name the operator, e.g. `+: expected a number, got "a"` (#829).
 
 # v0.5.0 — 2026-12-12
 
