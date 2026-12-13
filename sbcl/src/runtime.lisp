@@ -160,6 +160,11 @@ reference implementation's SETQ, which is intentionally permissive)."
                  (when cell (return-from env-update (setf (cdr cell) val))))))
   (env-set-local env sym val))
 
+(defun env-root (env)
+  "The root (global) frame of ENV's chain."
+  (loop for e = env then (lenv-parent e)
+        when (or (lenv-rootp e) (null (lenv-parent e))) return e))
+
 (defun make-child-env (parent) (%make-lenv parent nil))
 
 (defun make-fresh-root-env (&key (copy-from *global-env*))

@@ -163,7 +163,12 @@ as a verified type."
 (defbuiltin "FEATURE-ENABLED-P" (name) (bool (feature-active-p name)))
 (defbuiltin "CAPABILITY-MASK-ALLOWS-P" (name) (bool (capability-mask-allows-p name)))
 (defbuiltin "SET" (sym val)
-  (if (dynamic-sym-p sym) (setf (symbol-value sym) val) (env-set-local *global-env* sym val)))
+  ;; Global assignment targets the root of the *current* environment, so
+  ;; code evaluated in a fresh MAKE-ENVIRONMENT world writes that world's
+  ;; globals, not the default root's (issue #797).
+  (if (dynamic-sym-p sym)
+      (setf (symbol-value sym) val)
+      (env-set-local (env-root (or *current-env* *global-env*)) sym val)))
 
 ;;; ---- SPAWN/AWAIT (lib/22-guard.lisp): real SBCL threads -------------------
 ;;;

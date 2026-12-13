@@ -37,6 +37,11 @@
         ((equal (cdr (car alist)) val) (car alist))
         (t (rassoc val (cdr alist)))))
 
+(defun alist-pair-list-p (x)
+  "True if X is a proper list whose every element is a pair."
+  (or (null x)
+      (and (consp x) (consp (car x)) (alist-pair-list-p (cdr x)))))
+
 (defun alist-get (a b)
   "Return the value associated with a key in an alist (EQUAL), or NIL.
 Accepts (alist-get alist key) or Elisp-style (alist-get key alist) —
@@ -45,8 +50,11 @@ When both are lists (a list-valued key), the historical (alist key)
 order applies."
   ;; NIL is both the empty alist and a legitimate key: (alist-get nil
   ;; '((nil . 1))) is the Elisp order with a NIL key, not an empty alist
-  ;; searched for the pair list (issue #797).
-  (let* ((key-first (or (not (listp a)) (and (null a) (consp b))))
+  ;; searched for the pair list (issue #797). The exception needs B to be
+  ;; a proper pair list; (alist-get nil '(a . b)) keeps the historical
+  ;; alist-first order and misses in the empty alist.
+  (let* ((key-first (or (not (listp a))
+                        (and (null a) (alist-pair-list-p b))))
          (alist (if key-first b a))
          (key (if key-first a b))
          (cell (assoc key alist)))
