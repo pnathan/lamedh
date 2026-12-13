@@ -190,3 +190,38 @@ fn check_type_inline_defun_reports_scheme_without_defining() {
     );
     assert_eq!(eval_line("(boundp 'check-type-inline-id)", &env), "()");
 }
+
+#[test]
+fn check_type_inline_defun_extended_params_not_checkable() {
+    // &OPTIONAL/&KEY lower to a variadic lambda; reporting a fixed-arity
+    // scheme (counting the markers as parameters) would misstate the
+    // calls the definition accepts.
+    let env = env_with_stdlib();
+    for src in [
+        "(check-type (defun check-type-opt (x &optional y) x))",
+        "(check-type (defun check-type-key (x &key y) x))",
+        "(check-type (defun check-type-rest (x &rest y) x))",
+    ] {
+        let out = eval_line(src, &env);
+        assert!(out.contains("not a checkable function"), "{src} got: {out}");
+    }
+}
+
+#[test]
+fn check_type_inline_defun_sole_docstring_is_not_a_body() {
+    // The defun macro strips a leading docstring even when it is the
+    // only form, leaving no body; check-type must not report a
+    // string-returning scheme for it.
+    let env = env_with_stdlib();
+    let out = eval_line(
+        "(check-type (defun check-type-doc-only (x) \"just docs\"))",
+        &env,
+    );
+    assert!(out.contains("malformed defun form"), "got: {out}");
+    // A docstring before a real body still reports the body's scheme.
+    let out = eval_line(
+        "(check-type (defun check-type-doc-id (x) \"identity\" x))",
+        &env,
+    );
+    assert!(out.contains("forall"), "got: {out}");
+}

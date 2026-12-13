@@ -1128,7 +1128,16 @@ pub(super) fn check_defun_form(expr: &LispVal, env: &Shared<Environment>) -> Opt
     let mut params = Vec::new();
     for p in &param_items {
         match p {
-            LispVal::Symbol(s) if s.borrow().name == "&REST" => return not_checkable(),
+            // Extended parameter lists (&REST/&OPTIONAL/&KEY) lower to a
+            // variadic lambda in the defun macro; like check_function,
+            // variadic functions are not checkable. Counting the markers
+            // as ordinary parameters would report a fixed-arity scheme
+            // that misstates which calls the definition accepts.
+            LispVal::Symbol(s)
+                if matches!(s.borrow().name.as_str(), "&REST" | "&OPTIONAL" | "&KEY") =>
+            {
+                return not_checkable();
+            }
             LispVal::Symbol(s) => params.push(s.borrow().name.clone()),
             _ => return malformed(),
         }
@@ -1136,14 +1145,19 @@ pub(super) fn check_defun_form(expr: &LispVal, env: &Shared<Environment>) -> Opt
     // Mirror the `defun` macro: a leading docstring and leading `declare`
     // forms are not part of the checked body.
     let mut body: &[LispVal] = body;
-    if body.len() > 1 && matches!(body[0], LispVal::String(_)) {
+    // Strip even when it is the sole form, as the defun macro does: a
+    // lone docstring is documentation, not a string-returning body.
+    if matches!(body[0], LispVal::String(_)) {
         body = &body[1..];
     }
-    while body.len() > 1
+    while !body.is_empty()
         && matches!(&body[0], LispVal::Cons(c)
             if matches!(&c.car, LispVal::Symbol(s) if s.borrow().name == "DECLARE"))
     {
         body = &body[1..];
+    }
+    if body.is_empty() {
+        return malformed();
     }
     Some(match env.jit_check_untyped(&name, &params, body) {
         Ok(scheme) => format!("{name} : {scheme}"),
