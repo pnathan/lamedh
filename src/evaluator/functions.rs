@@ -1138,7 +1138,17 @@ pub(super) fn check_defun_form(expr: &LispVal, env: &Shared<Environment>) -> Opt
             {
                 return not_checkable();
             }
-            LispVal::Symbol(s) => params.push(s.borrow().name.clone()),
+            LispVal::Symbol(s) => {
+                // Same validation build_lambda applies at definition
+                // time: T, keywords, and unsupported &-names must not
+                // reach inference and report a scheme for a definition
+                // that would be rejected.
+                let name = s.borrow().name.clone();
+                if let Err(e) = check_param_name(&name, "lambda") {
+                    return Some(format!("check-type: {e}"));
+                }
+                params.push(name);
+            }
             _ => return malformed(),
         }
     }

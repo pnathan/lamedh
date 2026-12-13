@@ -225,3 +225,14 @@ fn check_type_inline_defun_sole_docstring_is_not_a_body() {
     );
     assert!(out.contains("forall"), "got: {out}");
 }
+
+#[test]
+fn check_type_inline_defun_validates_param_names() {
+    // Names build_lambda rejects (T, unsupported &-names) must not
+    // report an inferred scheme.
+    let env = env_with_stdlib();
+    let out = eval_line("(check-type (defun check-type-t (t) t))", &env);
+    assert!(out.contains("cannot rebind the constant T"), "got: {out}");
+    let out = eval_line("(check-type (defun check-type-bogus (&bogus) 1))", &env);
+    assert!(out.contains("not supported"), "got: {out}");
+}
