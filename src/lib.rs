@@ -3452,7 +3452,7 @@ impl From<Vec<LispVal>> for LispVal {
 /// `evaluator::core::err_val`, which is private to the evaluator module and
 /// so not reachable from here.
 fn err_val_display(v: &LispVal) -> String {
-    let s = printer::print(v);
+    let s = printer::print_limited(v, 60);
     if s.chars().count() > 60 {
         let head: String = s.chars().take(57).collect();
         format!("{head}...")

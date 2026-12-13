@@ -195,3 +195,80 @@ fn let_missing_binding_parens_names_the_binding() {
         "Error: LET*: each binding must be (NAME VALUE), got X"
     );
 }
+
+#[test]
+fn compiled_let_binding_errors_match_interpreter() {
+    let env = env_with_stdlib();
+    // Typed elaborator: same wording as the interpreter, naming the binding.
+    let out = eval_line("(defun-typed (f830 int64) () (let (x 1) x))", &env);
+    assert!(
+        out.contains("LET: each binding must be (NAME VALUE), got X"),
+        "{out}"
+    );
+    let out = eval_line(
+        "(defun-typed (g830 int64) ((x int64)) (let* (a x) a))",
+        &env,
+    );
+    assert!(
+        out.contains("LET*: each binding must be (NAME VALUE), got A"),
+        "{out}"
+    );
+    let out = eval_line(
+        "(defun-typed (h830 int64) ((x int64)) (let* ((a int64 x)) a))",
+        &env,
+    );
+    assert!(
+        out.contains("LET*: each binding must be (NAME VALUE), got (A INT64 X)"),
+        "{out}"
+    );
+    // LET-TYPED keeps its valid three-element shape and says so on error.
+    let out = eval_line("(defun-typed (i830 int64) () (let-typed (y 1) y))", &env);
+    assert!(
+        out.contains("LET-TYPED: each binding must be (NAME TYPE VALUE) or (NAME VALUE), got Y"),
+        "{out}"
+    );
+    eval_line(
+        "(defun-typed (j830 int64) ((x int64)) (let-typed ((y int64 x)) y))",
+        &env,
+    );
+    assert_eq!(eval_line("(j830 41)", &env), "41");
+    // Portable HM checker mirrors the same diagnostics.
+    let out = eval_line("(hm-check-expr '(let (x 1) x))", &env);
+    assert!(
+        out.contains("LET: each binding must be (NAME VALUE), got X"),
+        "{out}"
+    );
+    let out = eval_line("(hm-check-expr '(let* (x 1) x))", &env);
+    assert!(
+        out.contains("LET*: each binding must be (NAME VALUE), got X"),
+        "{out}"
+    );
+    let out = eval_line("(hm-check-expr '(let-typed (y 1) y))", &env);
+    assert!(
+        out.contains("LET-TYPED: each binding must be (NAME TYPE VALUE) or (NAME VALUE), got Y"),
+        "{out}"
+    );
+}
+
+#[test]
+fn malformed_binding_diagnostic_is_bounded_on_shared_structure() {
+    let env = env_with_stdlib();
+    eval_line("(setq d830 'x)", &env);
+    for _ in 0..25 {
+        eval_line("(setq d830 (cons d830 d830))", &env);
+    }
+    // The wrong-length binding embeds 25 shared levels; printing it in
+    // full would expand to 2^25 leaves before truncation.
+    let out = eval_line("(eval (list 'let (list (list 'x 1 d830)) 0))", &env);
+    assert!(
+        out.contains("LET: each binding must be (NAME VALUE), got (X 1 (((("),
+        "{out}"
+    );
+    assert!(out.chars().count() < 120, "{out}");
+    let out = eval_line("(eval (list 'let* (list (list 'x 1 d830)) 0))", &env);
+    assert!(
+        out.contains("LET*: each binding must be (NAME VALUE), got (X 1 (((("),
+        "{out}"
+    );
+    assert!(out.chars().count() < 120, "{out}");
+}

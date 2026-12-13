@@ -923,7 +923,7 @@ NIL. One argument only. Mirrors lower_small_numeric in src/jit/elaboration.rs."
     ((member head '(and or)) (progn (hm-elab-all state tyenv args) 'any))
     ((eq head 'if) (hm-elab-if state tyenv args))
     ;; hm-elab-let binds sequentially: exactly `let*` (#513).
-    ((member head '(let let-typed)) (hm-elab-let state tyenv args))
+    ((member head '(let let-typed)) (hm-elab-let state tyenv args nil head))
     ((eq head 'let*) (hm-elab-let state tyenv (hm-check-let-star args)))
     ((eq head 'progn) (hm-elab-body state tyenv args))
     ((eq head 'char-code) (hm-elab-char-code state tyenv args))
@@ -982,7 +982,7 @@ Cx::elab_stmt."
     ((not (and (hm-codegen-p state) (consp form))) (hm-elab state tyenv form))
     ((member (car form) '(cond when unless case))
      (hm-elab state tyenv (hm-desugar-branch (car form) (cdr form) t)))
-    ((member (car form) '(let let-typed)) (hm-elab-let state tyenv (cdr form) t))
+    ((member (car form) '(let let-typed)) (hm-elab-let state tyenv (cdr form) t (car form)))
     ((eq (car form) 'let*)
      (hm-elab-let state tyenv (hm-check-let-star (cdr form)) t))
     ((eq (car form) 'progn) (hm-elab-body state tyenv (cdr form) t))
@@ -1061,11 +1061,22 @@ src/jit/elaboration.rs."
   (cond
     ((or (null (cdr args)) (not (listp (car args))))
      (error "let* requires a binding list and at least one body form"))
-    ((not (every (lambda (b) (and (consp b) (symbolp (car b))
-                                  (consp (cdr b)) (null (cddr b))))
-                 (car args)))
-     (error "let* binding must be a (name init) pair"))
-    (t args)))
+    (t (let ((bad (hm-bad-let-star-binding (car args))))
+         (if bad
+             (error (concat "LET*: each binding must be (NAME VALUE), got "
+                            (princ-to-string (car bad))))
+             args)))))
+
+(defun hm-bad-let-star-binding (bindings)
+  "A one-element list holding the first binding that is not a `(name init)`
+pair, or NIL when every binding is well-shaped. The wrapper keeps a bad
+binding that is itself NIL distinguishable from no bad binding."
+  (cond
+    ((null bindings) nil)
+    ((let ((b (car bindings)))
+       (and (consp b) (symbolp (car b)) (consp (cdr b)) (null (cddr b))))
+     (hm-bad-let-star-binding (cdr bindings)))
+    (t (list (car bindings)))))
 
 ;;; ---- arithmetic and comparison -------------------------------------------
 
@@ -1433,7 +1444,7 @@ native annotation parser accepts."
          (error "type must be a scalar, struct, `array`, or `(array T)`")))
     (t (error "bad type annotation"))))
 
-(defun hm-elab-let (state tyenv args &optional stmt)
+(defun hm-elab-let (state tyenv args &optional stmt form)
   "`(let ((name init) ...) body...)`, and LET-TYPED's `(name type init)` shape
 which pins the type explicitly. Bindings are MONOTYPES and all enter scope
 together for the body (matching the native Scope discipline). STMT: the
@@ -1458,7 +1469,10 @@ LET's value is discarded, so its body is elaborated in statement mode (#513)."
                            (v (hm-fresh state)))
                        (hm-unify! state v init-ty)
                        (setq inner (cons (cons (car parts) v) inner))))
-                    (t (error "`let-typed` binding must be (name type init) or (name init)")))))
+                    (t (error (concat (if (eq form 'let-typed)
+                                           "LET-TYPED: each binding must be (NAME TYPE VALUE) or (NAME VALUE), got "
+                                           "LET: each binding must be (NAME VALUE), got ")
+                                       (princ-to-string b)))))))
               (car args))
         (hm-elab-body state inner (cdr args) stmt))))
 
@@ -2282,7 +2296,7 @@ the portable registry)."
     ((member head '(and or)) (hm-elab-logic state tyenv head args))
     ((eq head 'if) (hm-elab-if state tyenv args))
     ;; hm-elab-let binds sequentially: exactly `let*` (#513).
-    ((member head '(let let-typed)) (hm-elab-let state tyenv args))
+    ((member head '(let let-typed)) (hm-elab-let state tyenv args nil head))
     ((eq head 'let*) (hm-elab-let state tyenv (hm-check-let-star args)))
     ((eq head 'progn) (hm-elab-body state tyenv args))
     ((eq head 'setq) (hm-elab-setq state tyenv args))
