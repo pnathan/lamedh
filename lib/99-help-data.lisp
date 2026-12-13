@@ -1178,7 +1178,7 @@
     (cons 'CATEGORY 'hash-tables)
     (cons 'DESCRIPTION "Compatibility alias for SET-BANG. Sets the value for key in hash-table and returns T.")
     (cons 'EXAMPLES '(((let ((h (make-hash-table))) (sethash h 'x 42) (gethash h 'x)) 42)))
-    (cons 'SEE-ALSO '(set-bang gethash delete-key make-hash-table))))
+    (cons 'SEE-ALSO '(set-bang gethash remhash make-hash-table))))
 
 (register-doc 'keys
   (list
@@ -2757,27 +2757,7 @@ The classic Lisp 1.5 spelling.")
     (cons 'CATEGORY 'hash-tables)
     (cons 'DESCRIPTION "Retrieves the value associated with key in hash-table. Returns NIL if the key is not present. Keys are compared by structural equality (like EQUAL). Use GET for property list lookup.")
     (cons 'EXAMPLES '(((let ((h (make-hash-table))) (set-bang h 'x 42) (gethash h 'x)) 42)))
-    (cons 'SEE-ALSO '(set-bang sethash keys delete-key delete-key-bang make-hash-table get))))
-
-(register-doc 'delete-key
-  (list
-    (cons 'NAME 'delete-key)
-    (cons 'TYPE 'function)
-    (cons 'SYNTAX "(delete-key hash-table key)")
-    (cons 'CATEGORY 'hash-tables)
-    (cons 'DESCRIPTION "Compatibility alias for DELETE-KEY-BANG. Destructively removes key and its associated value from hash-table. Returns T regardless of whether the key was present.")
-    (cons 'EXAMPLES '(((let ((h (make-hash-table))) (set-bang h 'x 1) (delete-key h 'x) (gethash h 'x)) nil)))
-    (cons 'SEE-ALSO '(delete-key-bang set-bang gethash keys make-hash-table))))
-
-(register-doc 'delete-key-bang
-  (list
-    (cons 'NAME 'delete-key-bang)
-    (cons 'TYPE 'function)
-    (cons 'SYNTAX "(delete-key-bang hash-table key)")
-    (cons 'CATEGORY 'hash-tables)
-    (cons 'DESCRIPTION "Destructively removes key and its associated value from hash-table. Returns T regardless of whether the key was present. The bang suffix signals mutation in place.")
-    (cons 'EXAMPLES '(((let ((h (make-hash-table))) (set-bang h 'x 1) (delete-key-bang h 'x) (gethash h 'x)) nil)))
-    (cons 'SEE-ALSO '(delete-key set-bang gethash keys make-hash-table))))
+    (cons 'SEE-ALSO '(set-bang sethash keys remhash make-hash-table get))))
 
 ;;; ============================================================
 ;;; ARRAYS (LISP 1.5 APPENDIX A)
@@ -4443,7 +4423,7 @@ Grant the capability: --capability SHELL on the CLI, or (env.enable_feature \"SH
 
 (register-category 'hash-tables
   "Hash tables"
-  '(make-hash-table gethash set-bang sethash keys delete-key delete-key-bang))
+  '(make-hash-table gethash set-bang sethash keys))
 
 (register-category 'bitwise
   "Bitwise operations"
