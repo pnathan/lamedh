@@ -1,0 +1,93 @@
+name: Guards
+
+# Merge guards against edits that make CI pass by changing what CI checks
+# (#812). Every check runs the BASE side's copy of scripts/guard/, never the
+# PR's: under pull_request_target this file comes from the base branch, and
+# the scripts are read from a separate checkout of the base commit
+# (`trusted/`). The PR's tree (`pr/`) is only ever read as data here.
+#
+# Same rules as rust.yml: no secrets, `contents: read` only,
+# `persist-credentials: false` on every checkout, no caches.
+#
+# Overrides are labels, which only users with triage access can apply:
+#   guard-change        a PR may edit guarded paths (protected-paths.sh)
+#   conformance-change  a PR may edit or remove existing conformance cases,
+#                       or add known-divergence entries
+
+on:
+  push:
+    branches: ["main", "[0-9]+.[0-9]+.[0-9]+"]
+  pull_request_target:
+    branches: ["main", "[0-9]+.[0-9]+.[0-9]+"]
+    types: [opened, synchronize, reopened, labeled, unlabeled]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request_target' }}
+
+jobs:
+  self-test:
+    name: Guard self-test
+    runs-on: ubuntu-latest
+    steps:
+    - uses: actions/checkout@v4
+      with:
+        # Base commit on PR runs; the pushed commit otherwise.
+        ref: ${{ github.event.pull_request.base.sha || github.sha }}
+        persist-credentials: false
+    - run: scripts/guard/self-test.sh
+
+  protected-paths:
+    name: Guard protected paths
+    if: github.event_name == 'pull_request_target'
+    runs-on: ubuntu-latest
+    steps:
+    - uses: actions/checkout@v4
+      with:
+        ref: ${{ github.event.pull_request.base.sha }}
+        path: trusted
+        persist-credentials: false
+    - uses: actions/checkout@v4
+      with:
+        ref: ${{ github.event.pull_request.head.sha }}
+        path: pr
+        fetch-depth: 0
+        persist-credentials: false
+        # Fork heads need this opt-in; sound only under this file's rules.
+        allow-unsafe-pr-checkout: true
+    - name: Guarded paths need the guard-change label
+      env:
+        PR_LABELS: ${{ toJSON(github.event.pull_request.labels.*.name) }}
+        BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+      run: trusted/scripts/guard/protected-paths.sh pr "$BASE_SHA" "$HEAD_SHA"
+
+  conformance-corpus:
+    name: Guard conformance corpus
+    if: github.event_name == 'pull_request_target'
+    runs-on: ubuntu-latest
+    steps:
+    - uses: actions/checkout@v4
+      with:
+        ref: ${{ github.event.pull_request.base.sha }}
+        path: trusted
+        persist-credentials: false
+    - uses: actions/checkout@v4
+      with:
+        ref: ${{ github.event.pull_request.head.sha }}
+        path: pr
+        fetch-depth: 0
+        persist-credentials: false
+        allow-unsafe-pr-checkout: true
+    - name: Existing cases unchanged; known-divergence lists only shrink
+      if: ${{ !contains(github.event.pull_request.labels.*.name, 'conformance-change') }}
+      env:
+        BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+      run: |
+        git -C pr worktree add --detach "$RUNNER_TEMP/merge-base" "$(git -C pr merge-base "$BASE_SHA" "$HEAD_SHA")"
+        python3 -I trusted/scripts/guard/conformance_guard.py "$RUNNER_TEMP/merge-base" pr

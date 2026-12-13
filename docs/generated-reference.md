@@ -194,6 +194,72 @@ Loud type inference: for a DEFUN* that fell back to an ordinary lambda, the conc
 
 ---
 
+### SEALED-P
+
+**Type:** `FUNCTION`
+
+**Syntax:** `(sealed-p 'sym)`
+
+T if the typed function named sym is a sealed kernel: it and every function its native code can reach run as native code that needs no interpreter - no closure-tier callee, no boxed (interpreter) values, no stale call site. A sealed kernel can run on worker threads, which is what PAR-MAP! and PAR-FILL! do with one. Recomputed on every call, so a redefinition anywhere in the call graph is reflected at once. Always NIL without the jit feature.
+
+**Arguments:**
+- `SYM` - A quoted symbol naming a function
+
+**Returns:** T or NIL
+
+**Examples:**
+```lisp
+(SEALED-P (QUOTE CAR))  ; => ()
+```
+
+**See also:** WHY-NOT-SEALED, COMPILED-P, PAR-MAP!, PAR-FILL!
+
+---
+
+### WHY-NOT-SEALED
+
+**Type:** `FUNCTION`
+
+**Syntax:** `(why-not-sealed 'sym)`
+
+The reasons the function named sym is not a sealed kernel, as a list of strings each naming the function in its call graph it concerns; NIL when it is sealed (see SEALED-P).
+
+**Arguments:**
+- `SYM` - A quoted symbol naming a function
+
+**Returns:** A list of strings, or NIL
+
+**Examples:**
+```lisp
+(LENGTH (WHY-NOT-SEALED (QUOTE CAR)))  ; => 1
+```
+
+**See also:** SEALED-P, WHY-NOT-TYPED, COMPILED-P
+
+---
+
+### TIME
+
+**Type:** `VAU`
+
+**Syntax:** `(time form...)`
+
+Evaluate FORMs, print the elapsed wall time of their normal execution as (TIME-MS ms), and return the value of the last. TIME does not arm fuel, so auto-compiled functions run their native code exactly as they would untimed; for kernel steps (the WITH-FUEL unit) use STEP-COUNT, which arms fuel and therefore forces the interpreted path. Inside an already-armed fuel fence the steps are read off the live counter and printed too: (TIME-MS ms STEPS n).
+
+**Arguments:**
+- `FORM` - Forms to evaluate, in order
+
+**Returns:** The value of the last FORM
+
+**Examples:**
+```lisp
+(TIME (+ 20 22))  ; => 42
+```
+
+**See also:** STEP-COUNT, WITH-FUEL
+
+---
+
 # REGEX Functions
 
 Regular expressions (RE2 semantics; lib/44-regex.lisp)
@@ -1197,6 +1263,54 @@ Returns T if x is a typed array (created with TYPED-ARRAY); NIL otherwise. Note 
 
 ---
 
+### PAR-MAP!
+
+**Type:** `FUNCTION`
+
+**Syntax:** `(par-map! kernel typed-array [chunk-size])`
+
+Replaces every element x of a typed array with (kernel x), and returns the array. The result is exactly that of the sequential loop: elements are computed from a snapshot of the array and committed all at once, so an error leaves the array untouched. When kernel is a symbol naming a sealed typed function (see SEALED-P) whose signature is (T) -> T for the array's element type T, and no fuel budget is armed, the kernel's native code runs across a worker pool (the parallel feature), chunk-size elements per task; any condition it records (overflow, division by zero, an index error) is replayed sequentially so it surfaces exactly as the plain loop would raise it. Any other kernel - an untyped function, a lambda, a mismatched signature - runs sequentially on the calling thread.
+
+**Arguments:**
+- `KERNEL` - A function, or a symbol naming one; a sealed typed function runs in parallel
+- `TYPED-ARRAY` - A typed array (see TYPED-ARRAY), mutated in place
+- `CHUNK-SIZE` - Optional positive integer: elements per parallel task
+
+**Returns:** The typed array
+
+**Examples:**
+```lisp
+(LET ((A (TYPED-ARRAY 3 (QUOTE INT64)))) (ASET A 1 5) (AREF (PAR-MAP! (LAMBDA (X) (* X 2)) A) 1))  ; => 10
+```
+
+**See also:** PAR-FILL!, SEALED-P, WHY-NOT-SEALED, TYPED-ARRAY, DEFUN*
+
+---
+
+### PAR-FILL!
+
+**Type:** `FUNCTION`
+
+**Syntax:** `(par-fill! kernel typed-array [chunk-size])`
+
+Sets element i of a typed array to (kernel i) for every index i, and returns the array. Same contract as PAR-MAP!: the sequential loop's result, committed all at once; parallel native execution when kernel names a sealed typed function of signature (int64) -> T for the array's element type T.
+
+**Arguments:**
+- `KERNEL` - A function of one index, or a symbol naming one
+- `TYPED-ARRAY` - A typed array (see TYPED-ARRAY), overwritten
+- `CHUNK-SIZE` - Optional positive integer: elements per parallel task
+
+**Returns:** The typed array
+
+**Examples:**
+```lisp
+(AREF (PAR-FILL! (LAMBDA (I) (* I I)) (TYPED-ARRAY 4 (QUOTE INT64))) 3)  ; => 9
+```
+
+**See also:** PAR-MAP!, SEALED-P, WHY-NOT-SEALED, TYPED-ARRAY
+
+---
+
 # BITWISE Functions
 
 Bitwise operations
@@ -1345,7 +1459,7 @@ Retrieves the value associated with key in hash-table. Returns NIL if the key is
 (LET ((H (MAKE-HASH-TABLE))) (SET-BANG H (QUOTE X) 42) (GETHASH H (QUOTE X)))  ; => 42
 ```
 
-**See also:** SET-BANG, SETHASH, KEYS, DELETE-KEY, DELETE-KEY-BANG, MAKE-HASH-TABLE, GET
+**See also:** SET-BANG, SETHASH, KEYS, REMHASH, MAKE-HASH-TABLE, GET
 
 ---
 
@@ -1374,7 +1488,7 @@ Compatibility alias for SET-BANG. Sets the value for key in hash-table and retur
 (LET ((H (MAKE-HASH-TABLE))) (SETHASH H (QUOTE X) 42) (GETHASH H (QUOTE X)))  ; => 42
 ```
 
-**See also:** SET-BANG, GETHASH, DELETE-KEY, MAKE-HASH-TABLE
+**See also:** SET-BANG, GETHASH, REMHASH, MAKE-HASH-TABLE
 
 ---
 
@@ -1387,40 +1501,6 @@ Compatibility alias for SET-BANG. Sets the value for key in hash-table and retur
 Returns a list of all keys in hash-table.
 
 **See also:** GETHASH, SET-BANG, MAKE-HASH-TABLE
-
----
-
-### DELETE-KEY
-
-**Type:** `FUNCTION`
-
-**Syntax:** `(delete-key hash-table key)`
-
-Compatibility alias for DELETE-KEY-BANG. Destructively removes key and its associated value from hash-table. Returns T regardless of whether the key was present.
-
-**Examples:**
-```lisp
-(LET ((H (MAKE-HASH-TABLE))) (SET-BANG H (QUOTE X) 1) (DELETE-KEY H (QUOTE X)) (GETHASH H (QUOTE X)))  ; => ()
-```
-
-**See also:** DELETE-KEY-BANG, SET-BANG, GETHASH, KEYS, MAKE-HASH-TABLE
-
----
-
-### DELETE-KEY-BANG
-
-**Type:** `FUNCTION`
-
-**Syntax:** `(delete-key-bang hash-table key)`
-
-Destructively removes key and its associated value from hash-table. Returns T regardless of whether the key was present. The bang suffix signals mutation in place.
-
-**Examples:**
-```lisp
-(LET ((H (MAKE-HASH-TABLE))) (SET-BANG H (QUOTE X) 1) (DELETE-KEY-BANG H (QUOTE X)) (GETHASH H (QUOTE X)))  ; => ()
-```
-
-**See also:** DELETE-KEY, SET-BANG, GETHASH, KEYS, MAKE-HASH-TABLE
 
 ---
 
@@ -2325,7 +2405,25 @@ Locally bind named functions (non-recursive) for the extent of the body. Paralle
 (FLET ((SQ (X) (* X X))) (SQ 7))  ; => 49
 ```
 
-**See also:** LET, LAMBDA, MACROLET, FEXPRLET, VAULET
+**See also:** LABELS, LET, LAMBDA, MACROLET, FEXPRLET, VAULET
+
+---
+
+### LABELS
+
+**Type:** `MACRO`
+
+**Syntax:** `(labels ((name (params...) body...) ...) body...)`
+
+Locally bind named functions that may call themselves and one another (Common Lisp LABELS) -- the recursive FLET. Expands to a LET binding each name to NIL, a SETQ of each name to its LAMBDA, then the body, so every local closure sees the finished bindings. A name cannot shadow a special form (e.g. GO).
+
+**Examples:**
+```lisp
+(LABELS ((FACT (N) (IF (= N 0) 1 (* N (FACT (- N 1)))))) (FACT 5))  ; => 120
+(LABELS ((EV (N) (IF (= N 0) T (OD (- N 1)))) (OD (N) (IF (= N 0) () (EV (- N 1))))) (EV 10))  ; => T
+```
+
+**See also:** FLET, LET, LAMBDA, DEFUN
 
 ---
 
@@ -4407,6 +4505,62 @@ Returns the number of Unicode characters in string s (not bytes). This is the ke
 
 ---
 
+### STRING-LENGTH
+
+**Type:** `FUNCTION`
+
+**Syntax:** `(string-length s)`
+
+Number of Unicode characters (not bytes) in string s. An alias of STRING-LENGTH*; the generic LENGTH also accepts strings.
+
+**Examples:**
+```lisp
+(STRING-LENGTH "hello")  ; => 5
+(STRING-LENGTH "")  ; => 0
+```
+
+**See also:** STRING-LENGTH*, LENGTH, SUBSTRING
+
+---
+
+### STRING->LIST
+
+**Type:** `FUNCTION`
+
+**Syntax:** `(string->list s)`
+
+The characters of s as a list of ONE-CHARACTER STRINGS, not char values: (string->list "ab") is ("a" "b"), never ('a' 'b'). Compare elements with EQUAL or STRING=, not against a char literal; use CHAR->CODE for a code point. LIST->STRING is the inverse.
+
+**Examples:**
+```lisp
+(STRING->LIST "abc")  ; => ("a" "b" "c")
+(STRING->LIST "")  ; => ()
+```
+
+**See also:** LIST->STRING, CHAR-AT, CHAR->CODE
+
+---
+
+### PARSE-INTEGER
+
+**Type:** `FUNCTION`
+
+**Syntax:** `(parse-integer s &key junk-allowed)`
+
+The integer denoted by string s (surrounding whitespace ignored), or NIL when s is not an integer. With :junk-allowed true, parse the leading [whitespace][sign]digits and ignore whatever follows, still NIL when there is no digit. Unlike CL, a miss returns NIL rather than signalling, and there is no second (index) value.
+
+**Examples:**
+```lisp
+(PARSE-INTEGER "42")  ; => 42
+(PARSE-INTEGER "12x")  ; => ()
+(PARSE-INTEGER "12x" :JUNK-ALLOWED T)  ; => 12
+(PARSE-INTEGER "  -7 apples" :JUNK-ALLOWED T)  ; => -7
+```
+
+**See also:** STRING->NUMBER, NUMBER->STRING
+
+---
+
 ### SUBSTRING
 
 **Type:** `FUNCTION`
@@ -5322,6 +5476,24 @@ Returns a new list with the same elements as list, sorted according to comparato
 
 ---
 
+### MAKE-LIST
+
+**Type:** `FUNCTION`
+
+**Syntax:** `(make-list n &key initial-element)`
+
+A fresh list of n elements, each initial-element (default NIL).
+
+**Examples:**
+```lisp
+(MAKE-LIST 3 :INITIAL-ELEMENT 0)  ; => (0 0 0)
+(MAKE-LIST 2)  ; => (() ())
+```
+
+**See also:** LIST, MAKE-ARRAY, MAKE-STRING
+
+---
+
 # PREDICATES Functions
 
 Type and value predicates
@@ -5572,7 +5744,7 @@ Returns T if x is a floating-point number.
 
 **Syntax:** `(charp x)`
 
-Returns T if x is a Char value (produced by a char literal like 'a'). NIL for integers, strings, and all other types. Distinct from FIXP, which is NIL for chars.
+Returns T if x is a Char value (produced by a char literal like 'a' or, CL-style, #\a, #\( or #\Space). NIL for integers, strings, and all other types. Distinct from FIXP, which is NIL for chars.
 
 **Examples:**
 ```lisp
@@ -5695,6 +5867,26 @@ Returns T if a and b are the same object (identity test).
 
 ---
 
+### EQL
+
+**Type:** `FUNCTION`
+
+**Syntax:** `(eql a b)`
+
+Common Lisp EQL, which is EQ here: EQ already compares numbers by type and value and characters by value. Conses are compared by identity. Unlike CL, equal strings are EQL, because they are EQ.
+
+**Examples:**
+```lisp
+(EQL 1 1)  ; => T
+(EQL 1 1.0)  ; => ()
+(EQL 'a' 'a')  ; => T
+(EQL (LIST 1) (LIST 1))  ; => ()
+```
+
+**See also:** EQ, EQUAL, =
+
+---
+
 ### EQUAL
 
 **Type:** `FUNCTION`
@@ -5810,6 +6002,29 @@ Returns T if x is an error condition value (created with MAKE-ERROR or captured 
 ```
 
 **See also:** MAKE-ERROR, ERROR-MESSAGE, ERROR-DATA, ERRORSET
+
+---
+
+### TYPE-OF
+
+**Type:** `FUNCTION`
+
+**Syntax:** `(type-of x)`
+
+A symbol naming the runtime type of x: NULL, CONS, CHARACTER, FLOAT, INTEGER, STRING, SYMBOL, TYPED-ARRAY, ARRAY, HASH-TABLE, ERROR, MACRO, FUNCTION (lambdas, builtins, fexprs and vau operatives), PORT or EXTENSION. A record yields its brand (a DEFRECORD POINT value gives POINT). Anything else gives T.
+
+**Examples:**
+```lisp
+(TYPE-OF 42)  ; => INTEGER
+(TYPE-OF 1.5)  ; => FLOAT
+(TYPE-OF "s")  ; => STRING
+(TYPE-OF 'a')  ; => CHARACTER
+(TYPE-OF ())  ; => NULL
+(TYPE-OF (QUOTE (1 2)))  ; => CONS
+(TYPE-OF (FUNCTION CAR))  ; => FUNCTION
+```
+
+**See also:** TYPECASE, NUMBERP, STRINGP, CHARP, CONSP, FUNCTIONP, RECORD-BRAND
 
 ---
 
@@ -6031,12 +6246,14 @@ Returns the absolute value of n.
 
 **Syntax:** `(max number...)`
 
-Returns the largest of its arguments.
+Returns the largest of its arguments. A float if any argument is a float; floats follow IEEE 754-2019 maximum (a NaN argument gives NaN, and -0.0 is below 0.0). In typed code an int literal beside a float64 is a type error.
 
 **Examples:**
 ```lisp
 (MAX 1 5 3)  ; => 5
 (MAX -1 -5)  ; => -1
+(MAX 0.5 1)  ; => 1.0
+(MAX -0.0 0.0)  ; => 0.0
 ```
 
 **See also:** MIN
@@ -6049,11 +6266,13 @@ Returns the largest of its arguments.
 
 **Syntax:** `(min number...)`
 
-Returns the smallest of its arguments.
+Returns the smallest of its arguments. A float if any argument is a float; floats follow IEEE 754-2019 minimum (a NaN argument gives NaN, and -0.0 is below 0.0). In typed code an int literal beside a float64 is a type error.
 
 **Examples:**
 ```lisp
 (MIN 1 5 3)  ; => 1
+(MIN 2.5 1)  ; => 1.0
+(MIN 0.0 -0.0)  ; => -0.0
 ```
 
 **See also:** MAX

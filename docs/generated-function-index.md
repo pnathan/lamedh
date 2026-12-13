@@ -57,8 +57,6 @@
 | `DEFUN*` | VAU | SPECIAL-FORMS |
 | `DEFUN-TYPED-OPT` | VAU | META |
 | `DELETE-FILE` | FUNCTION | FILESYSTEM |
-| `DELETE-KEY` | FUNCTION | HASH-TABLES |
-| `DELETE-KEY-BANG` | FUNCTION | HASH-TABLES |
 | `DESCRIBE` | FUNCTION | INTROSPECTION |
 | `DIFFERENCE` | FUNCTION | ARITHMETIC |
 | `DIRECTORY-FILES` | FUNCTION | FILESYSTEM |
@@ -67,6 +65,7 @@
 | `DOCUMENTATION` | FUNCTION | PLISTS |
 | `EFFACE` | FUNCTION | LISTS |
 | `EQ` | FUNCTION | PREDICATES |
+| `EQL` | FUNCTION | PREDICATES |
 | `EQUAL` | FUNCTION | PREDICATES |
 | `EQUAL-NUMBER` | FUNCTION | PREDICATES |
 | `ERROR` | FUNCTION | ERRORS |
@@ -101,6 +100,8 @@
 | `FLOAT-EQUAL` | FUNCTION | PREDICATES |
 | `FLOAT-GREATERP` | FUNCTION | PREDICATES |
 | `FLOAT-LESSP` | FUNCTION | PREDICATES |
+| `FLOAT32` | FUNCTION | ARITHMETIC |
+| `FLOAT32P` | FUNCTION | PREDICATES |
 | `FLOATP` | FUNCTION | PREDICATES |
 | `FLOOR` | FUNCTION | ARITHMETIC |
 | `FORMAT` | FUNCTION | IO |
@@ -133,6 +134,7 @@
 | `JSON:PARSE` | FUNCTION | JSON |
 | `JSON:STRINGIFY` | FUNCTION | JSON |
 | `KEYS` | FUNCTION | HASH-TABLES |
+| `LABELS` | MACRO | SPECIAL-FORMS |
 | `LAMBDA` | SPECIAL-FORM | SPECIAL-FORMS |
 | `LAST` | FUNCTION | LISTS |
 | `LCM` | FUNCTION | ARITHMETIC |
@@ -158,6 +160,7 @@
 | `MAKE-ENVIRONMENT` | FUNCTION | ENVIRONMENTS |
 | `MAKE-ERROR` | FUNCTION | ERRORS |
 | `MAKE-HASH-TABLE` | FUNCTION | HASH-TABLES |
+| `MAKE-LIST` | FUNCTION | LISTS |
 | `MAKE-STRING` | FUNCTION | STRINGS |
 | `MAKE-TEMP-DIRECTORY` | FUNCTION | FILESYSTEM |
 | `MAKE-TEMP-FILE` | FUNCTION | FILESYSTEM |
@@ -230,6 +233,9 @@
 | `OS:SLEEP` | FUNCTION | OS |
 | `OS:SLEEP-SECONDS` | FUNCTION | OS |
 | `OS:SPAWN` | FUNCTION | OS |
+| `PAR-FILL!` | FUNCTION | ARRAYS |
+| `PAR-MAP!` | FUNCTION | ARRAYS |
+| `PARSE-INTEGER` | FUNCTION | STRINGS |
 | `PLIST` | FUNCTION | PLISTS |
 | `PLUS` | FUNCTION | ARITHMETIC |
 | `PLUSP` | FUNCTION | PREDICATES |
@@ -305,6 +311,7 @@
 | `ROUND` | FUNCTION | ARITHMETIC |
 | `RPLACA` | FUNCTION | LISTS |
 | `RPLACD` | FUNCTION | LISTS |
+| `SEALED-P` | FUNCTION | INTROSPECTION |
 | `SEE-SOURCE` | FUNCTION | INTROSPECTION |
 | `SET-BANG` | FUNCTION | HASH-TABLES |
 | `SET-FLAG` | FUNCTION | FLAGS |
@@ -318,6 +325,7 @@
 | `SPACES` | FUNCTION | IO |
 | `SQRT` | FUNCTION | ARITHMETIC |
 | `STORE` | FUNCTION | ARRAYS |
+| `STRING->LIST` | FUNCTION | STRINGS |
 | `STRING->NUMBER` | FUNCTION | STRINGS |
 | `STRING-CAPITALIZE` | FUNCTION | STRINGS |
 | `STRING-CI-NE` | FUNCTION | STRINGS |
@@ -330,6 +338,7 @@
 | `STRING-COUNT` | FUNCTION | STRINGS |
 | `STRING-EMPTY-P` | FUNCTION | STRINGS |
 | `STRING-LAST-INDEX-OF` | FUNCTION | STRINGS |
+| `STRING-LENGTH` | FUNCTION | STRINGS |
 | `STRING-LENGTH*` | FUNCTION | STRINGS |
 | `STRING-NE` | FUNCTION | STRINGS |
 | `STRING-REPLACE-ALL` | FUNCTION | STRINGS |
@@ -362,6 +371,7 @@
 | `TEXT:UTF8->STRING` | FUNCTION | TEXT |
 | `TEXT:UTF8->STRING-LOSSY` | FUNCTION | TEXT |
 | `THE-ENVIRONMENT` | FUNCTION | ENVIRONMENTS |
+| `TIME` | VAU | INTROSPECTION |
 | `TIMES` | FUNCTION | ARITHMETIC |
 | `TLS:ALPN-PROTOCOL` | FUNCTION | TLS |
 | `TLS:AVAILABLE-P` | FUNCTION | TLS |
@@ -374,6 +384,7 @@
 | `TLS:WRAP-CLIENT-INSECURE!` | FUNCTION | TLS |
 | `TLS:WRAP-SERVER` | FUNCTION | TLS |
 | `TRUNCATE` | FUNCTION | ARITHMETIC |
+| `TYPE-OF` | FUNCTION | PREDICATES |
 | `TYPED-ARRAY` | FUNCTION | ARRAYS |
 | `TYPED-ARRAY-P` | FUNCTION | ARRAYS |
 | `UDP:BIND` | FUNCTION | UDP |
@@ -403,9 +414,10 @@
 | `URL:USERINFO` | FUNCTION | URL |
 | `VAU` | SPECIAL-FORM | SPECIAL-FORMS |
 | `VAULET` | MACRO | SPECIAL-FORMS |
+| `WHY-NOT-SEALED` | FUNCTION | INTROSPECTION |
 | `WHY-NOT-TYPED` | FUNCTION | INTROSPECTION |
 | `WITH-OUTPUT-TO-STRING` | MACRO | IO |
 | `WRITE-FILE` | FUNCTION | FILESYSTEM |
 | `WRITE-SEXPR-FILE` | FUNCTION | FILESYSTEM |
 | `ZEROP` | FUNCTION | PREDICATES |
-(() () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () ())
+(() () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () ())

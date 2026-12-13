@@ -558,6 +558,7 @@ env.set("MY-SINK".to_string(), sink);
 ```
 
 ```lisp
+; doc-test: skip
 (import ports)
 (array->list (read-all-bytes! my-source))  ; => (104 101 108 108 111)
 (write-string! my-sink "hi")               ; writes through to the wrapped Write

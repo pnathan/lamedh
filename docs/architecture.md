@@ -559,6 +559,7 @@ env.set("MY-FN", LispVal::Builtin(builtin_my_fn));
 3. Add a structured help record in `lib/99-help-data.lisp`:
 
 ```lisp
+; doc-test: skip
 (register-doc 'my-fn
   (list
     (cons 'NAME 'my-fn)

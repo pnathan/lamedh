@@ -14,7 +14,10 @@ on:
       - "conformance/**"
       - "lib/**"
       - ".github/workflows/lamedh-asm.yml"
-  pull_request:
+  # pull_request_target: the base side's copy of this file runs, never a
+  # PR's edited copy; the PR's code is checked out by head SHA and is
+  # untrusted. Never add secrets or widen permissions (see rust.yml).
+  pull_request_target:
     branches: ["main", "[0-9]+.[0-9]+.[0-9]+"]
     paths:
       - "lamedh-asm/**"
@@ -26,8 +29,8 @@ permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request_target' }}
 
 jobs:
   test:
@@ -35,6 +38,13 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+          # pull_request_target + fork head: checkout refuses unless opted in.
+          # Safe here only under this file's rules (no secrets, contents: read,
+          # no persisted credentials, no cache save on PR runs).
+          allow-unsafe-pr-checkout: true
       - name: Install nasm
         run: sudo apt-get update && sudo apt-get install -y nasm
       - name: Confirm no Cargo project here

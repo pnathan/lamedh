@@ -165,6 +165,47 @@ file header, or NIL if no tier has it."
                      " completed loading without calling (provide '"
                      (string-downcase (princ-to-string name)) "')"))))
 
+
+(defun $require-common-prefix (a b i)
+  "Length of the common prefix of strings A and B, counting from I."
+  (if (or (>= i (string-length a)) (>= i (string-length b))
+          (not (string= (substring a i (+ i 1)) (substring b i (+ i 1)))))
+      i
+      ($require-common-prefix a b (+ i 1))))
+
+(defun $require-closest-module (name names best best-score)
+  "The available module name closest to NAME (a string), or NIL when
+nothing is close: scored by common prefix, penalized by length
+difference, and only suggested with a prefix of at least two."
+  (if (null names)
+      best
+      (let* ((candidate (car names))
+             (prefix ($require-common-prefix name candidate 0))
+             (score (- (* 2 prefix)
+                       (abs (- (string-length name)
+                               (string-length candidate))))))
+        (if (and (>= prefix 2) (> score best-score))
+            ($require-closest-module name (cdr names) candidate score)
+            ($require-closest-module name (cdr names) best best-score)))))
+
+(defun $require-unknown-module-message (name)
+  "The unknown-module error text: what was checked, the available
+library names, and a did-you-mean suggestion when one is close."
+  (let* ((available ($available-module-names))
+         (closest ($require-closest-module (princ-to-string name)
+                                           available nil 0)))
+    (concat "unknown module " (princ-to-string name)
+            " (checked host-registered and embedded sources"
+            (if (null ($module-search-paths))
+                ""
+                " and the configured disk search path(s)")
+            "); available libraries: "
+            (string-join (mapcar #'string-downcase available) ", ")
+            (if closest
+                (concat "; did you mean '"
+                        (string-downcase closest) "'?")
+                ""))))
+
 (defun $require-load (name)
   "Resolve, evaluate, and PROVIDE-check NAME. Assumes NAME is not already
 loaded and not already on *REQUIRE-STACK* (REQUIRE checks both)."
@@ -176,12 +217,7 @@ loaded and not already on *REQUIRE-STACK* (REQUIRE checks both)."
     (handler-case
         (let ((resolved ($require-resolve name)))
           (if (null resolved)
-              (error (concat "unknown module " (princ-to-string name)
-                             " (checked host-registered and embedded sources"
-                             (if (null ($module-search-paths))
-                                 ""
-                                 " and the configured disk search path(s)")
-                             ")"))
+              (error ($require-unknown-module-message name))
               (progn
                 (putp name "require.source" (cdr resolved))
                 ($eval-module-source (princ-to-string name) (car resolved))

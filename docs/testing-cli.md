@@ -49,6 +49,7 @@ s-expression per line instead, followed by the identical summary line. The
 schema mirrors [`lamedh --check`](check.md)'s finding sexprs:
 
 ```lisp
+; doc-test: skip
 ((test . "SUB-BROKEN") (status . fail) (message . "(EXPECTED 1 GOT 2)"))
 ```
 

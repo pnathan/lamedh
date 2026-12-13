@@ -1,3 +1,94 @@
+# v0.5.1 — unreleased
+
+- **Optimizer: `$opt` works on repeat evaluation (#785).** The `$opt`
+  cache-hit path called `(gethash form $opt-cache)` with the arguments
+  reversed (`gethash` takes the table first), so any `$opt` site evaluated
+  a second time — inside a function called twice, or a loop — errored, and
+  the cache never returned a hit. The arguments are swapped (sbcl copy
+  synced).
+- **Doc-test harness: a trailing `; => error` form no longer fails its
+  block (#865).** `run_block` failed the whole block when the last form
+  signalled, even when its annotation expected the error. It now tracks
+  whether an annotation already checked the form; an unannotated trailing
+  error still fails.
+
+- **`sandboxed` empty capabilities deny everything (#782).** An explicit
+  `(:capabilities ())` read as key-omitted and applied no attenuation,
+  granting every host capability. Key presence is now tested separately
+  from the value, so the empty list is the empty set.
+- **Breaking: duplicate parameter binders are definition-time errors
+  (#803).** `(lambda (x x) x)` was accepted, and the slot path and the
+  tree-walker bound the two `x` slots in different orders, so the same
+  call returned different values on different paths. `lambda`, `macro`,
+  and `fexpr` now reject a repeated binder identity (including a rest
+  parameter colliding with a fixed one), and `vau` rejects equal
+  operand/environment parameters; a gensym and an interned symbol that
+  merely share a printed name remain distinct, valid parameters. A
+  failed `defmacro`/`defexpr` redefinition also now preserves the
+  existing callable and its docstring, instead of replacing the
+  docstring before the construction error is signalled.
+
+- **Breaking: `check-type` no longer evaluates (#791).** When elaboration yielded
+  the gradual `any`, `check-type` fell back to evaluating the form, running
+  its effects (and inheriting non-termination) on a static query. It now
+  reports `"any"` without evaluation. An inline `(defun name (params) body)`
+  still reports the inferred scheme, inferred without defining the function.
+- **Doc-test harness: annotations on any line of a multi-line form are
+  compared (#864).** `split_annotation` ran per line and only the
+  completing line's `; => value` was checked, so an annotation on the
+  first line of a form spanning several lines was silently dropped. The
+  harness now collects annotations while a form accumulates and compares
+  each with the form's value.
+
+- **Optimizer: multi-form `let` bodies survive (#784).** `opt-pass-let` and
+  `opt-collapse-frames` read the body as `(caddr form)`, discarding every
+  form after the first, so `(let ((x 1)) (setq y 10) (+ x y))` optimized to
+  just the `setq`. Both passes now treat `(cddr form)` as an implicit
+  `progn` (sbcl copy synced).
+
+- **Overflow flag for `1+`/`add1`, `1-`/`sub1` and `leftshift` (#802).**
+  `add1`/`1+` at `i64::MAX` and `sub1`/`1-` at `i64::MIN` wrapped without
+  setting `OVERFLOW` (and panicked in overflow-checked builds), unlike
+  `+`/`-`. They now use checked arithmetic with the same wrapping fallback
+  and flag. `(leftshift 3 63)` likewise lost bits without the flag; like
+  `ash`, `leftshift` now sets `OVERFLOW` exactly when bits are lost.
+- **Math: n-ary float `-` folds left (#804).** `(- a b c)` is now
+  `((a - b) - c)` on the float64 and float32 paths, matching the integer
+  path and typed/native lowering; previously the remaining operands were
+  summed first, so `(- 1e16 1.0 1.0)` gave `9999999999999998.0` instead of
+  `1e16`. KERNEL.md Part V now states the association order.
+
+- **REPL: `(help)` works in the default world; banner updated (#833).** The
+  REPL banner now reads `Lamedh (ל) <version> — Lisp 1.5` and points at
+  `(help)`. A REPL line that begins with a `(help …)` call and fails because
+  `HELP` is unbound loads the `help-system` library and re-runs the line. This
+  is the single autoload exception: every other library, and batch mode
+  (`-s`, scripts), still never autoloads.
+
+- **`--version` names the binary (#823).** `lamedh --version` printed
+  `lamedh-cli <version>`, the crate name, while the binary, the docs and the
+  `--help` usage line say `lamedh`. The command now sets `name = "lamedh"`.
+
+- **CLI capabilities (#822).** An unknown `-c/--capability` name now exits 2
+  before evaluation, naming the bad flag, listing the known capabilities,
+  and suggesting the nearest one, in plain, `--test` and `--mcp` modes.
+  Previously a typo was silently accepted and yielded a different sandbox
+  from the one requested.
+- Unknown `--library` / `(require ...)` names now list the available
+  libraries with a did-you-mean suggestion, and the CLI error carries a
+  single prefix.
+- **CLI.** `-i` and `-s` now have real long names, `--load <PATH>` and
+  `--eval <EXPR>`; `--i`/`--s` remain as hidden aliases (#824).
+- **CLI.** A missing `-i` path now reports `error: cannot load <path>: ...`
+  instead of "Error getting metadata" (#825).
+- The `IF` arity error now reads `IF takes exactly three operands (test then else); for one arm use WHEN or UNLESS`, pointing one-armed uses at `WHEN`/`UNLESS` on every evaluator path (#831).
+- An unterminated string now reports `unterminated string starting at line L, column C`, pointing at the opening quote, instead of quoting the string body back as unexpected input (#832).
+- Arithmetic type errors now name the operator, e.g. `+: expected a number, got "a"` (#829).
+- Malformed `LET`/`LET*` bindings now say each binding must be `(NAME VALUE)` and show the offending binding (#830).
+- CL-ism teaching hints now cover LOAD, CONCATENATE, WRITE-LINE, GETF,
+  COPY-LIST, CHAR, ECASE, ASSERT, DO, WARN, VECTOR, COERCE, SYMBOL-NAME,
+  and TYPEP (#828); hints pointing into a library name the `(require ...)`.
+
 # v0.5.0 — 2026-12-12
 
 0.5.0 is a performance release (epic #427). Measured against 0.4.1 on one

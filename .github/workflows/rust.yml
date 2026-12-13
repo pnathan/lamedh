@@ -9,7 +9,21 @@ name: CI
 on:
   push:
     branches: ["main", "[0-9]+.[0-9]+.[0-9]+"]
-  pull_request:
+  # pull_request_target, not pull_request: GitHub runs this file as it stands
+  # on the base side, never a PR's edited copy, so a fork cannot change what
+  # CI executes and its runs need no approval. The PR's code is still checked
+  # out (by head SHA) and built, so it is untrusted. Rules for this file:
+  #   - never reference a secret, and never widen `permissions` beyond
+  #     `contents: read`;
+  #   - every checkout keeps `persist-credentials: false`;
+  #   - PR-head checkouts set `allow-unsafe-pr-checkout: true` (checkout
+  #     refuses fork code under this event otherwise); that opt-in is sound
+  #     only while every other rule here holds;
+  #   - PR runs never save a cache: they run in the base branch's cache scope,
+  #     so a save would hand the PR's output to main. A PR's code can still
+  #     reach the runner's cache token and write that scope directly, so the
+  #     release gate (tag runs, via workflow_call) restores no cache at all.
+  pull_request_target:
     branches: ["main", "[0-9]+.[0-9]+.[0-9]+"]
     types: [opened, synchronize, reopened, labeled]
   # On demand: Actions tab -> CI -> Run workflow (runs every job on that ref).
@@ -27,9 +41,11 @@ permissions:
 # A new push to a PR supersedes the run in flight; main and version-branch
 # (e.g. 0.5.0) runs always finish. Version branches carry major/minor work
 # before it merges to main, so PRs into them are gated the same way.
+# Under pull_request_target, github.ref is the base branch, so PR runs are
+# grouped by PR number.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request_target' }}
 
 env:
   CARGO_TERM_COLOR: always
@@ -40,9 +56,19 @@ jobs:
     runs-on: ubuntu-latest
     steps:
     - uses: actions/checkout@v4
+      with:
+        # The PR's head commit; empty (the event's own ref) outside PRs.
+        ref: ${{ github.event.pull_request.head.sha }}
+        persist-credentials: false
+        # pull_request_target + fork head: checkout refuses unless opted in.
+        # Safe here only under this file's rules (no secrets, contents: read,
+        # no persisted credentials, no cache save on PR runs).
+        allow-unsafe-pr-checkout: true
     - uses: dtolnay/rust-toolchain@stable
     - uses: Swatinem/rust-cache@v2
+      if: ${{ !startsWith(github.ref, 'refs/tags/') }}
       with:
+        save-if: ${{ github.event_name != 'pull_request_target' }}
         key: default
     - uses: taiki-e/install-action@nextest
     - name: Test (release, default features)
@@ -51,14 +77,24 @@ jobs:
       run: cargo test --release --workspace --doc
 
   ndf:
-    if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci')
+    if: github.event_name != 'pull_request_target' || contains(github.event.pull_request.labels.*.name, 'full-ci')
     name: Gauntlet NDF (release, no default features)
     runs-on: ubuntu-latest
     steps:
     - uses: actions/checkout@v4
+      with:
+        # The PR's head commit; empty (the event's own ref) outside PRs.
+        ref: ${{ github.event.pull_request.head.sha }}
+        persist-credentials: false
+        # pull_request_target + fork head: checkout refuses unless opted in.
+        # Safe here only under this file's rules (no secrets, contents: read,
+        # no persisted credentials, no cache save on PR runs).
+        allow-unsafe-pr-checkout: true
     - uses: dtolnay/rust-toolchain@stable
     - uses: Swatinem/rust-cache@v2
+      if: ${{ !startsWith(github.ref, 'refs/tags/') }}
       with:
+        save-if: ${{ github.event_name != 'pull_request_target' }}
         key: ndf
     - uses: taiki-e/install-action@nextest
     - name: Test (release, --no-default-features)
@@ -67,14 +103,24 @@ jobs:
       run: cargo test --release --no-default-features --doc
 
   fuzz:
-    if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci')
+    if: github.event_name != 'pull_request_target' || contains(github.event.pull_request.labels.*.name, 'full-ci')
     name: Gauntlet FUZZ (release)
     runs-on: ubuntu-latest
     steps:
     - uses: actions/checkout@v4
+      with:
+        # The PR's head commit; empty (the event's own ref) outside PRs.
+        ref: ${{ github.event.pull_request.head.sha }}
+        persist-credentials: false
+        # pull_request_target + fork head: checkout refuses unless opted in.
+        # Safe here only under this file's rules (no secrets, contents: read,
+        # no persisted credentials, no cache save on PR runs).
+        allow-unsafe-pr-checkout: true
     - uses: dtolnay/rust-toolchain@stable
     - uses: Swatinem/rust-cache@v2
+      if: ${{ !startsWith(github.ref, 'refs/tags/') }}
       with:
+        save-if: ${{ github.event_name != 'pull_request_target' }}
         key: fuzz
     - uses: taiki-e/install-action@nextest
     - name: Fuzz battery (release, --features fuzz)
@@ -85,11 +131,21 @@ jobs:
     runs-on: ubuntu-latest
     steps:
     - uses: actions/checkout@v4
+      with:
+        # The PR's head commit; empty (the event's own ref) outside PRs.
+        ref: ${{ github.event.pull_request.head.sha }}
+        persist-credentials: false
+        # pull_request_target + fork head: checkout refuses unless opted in.
+        # Safe here only under this file's rules (no secrets, contents: read,
+        # no persisted credentials, no cache save on PR runs).
+        allow-unsafe-pr-checkout: true
     - uses: dtolnay/rust-toolchain@stable
       with:
         components: rustfmt, clippy
     - uses: Swatinem/rust-cache@v2
+      if: ${{ !startsWith(github.ref, 'refs/tags/') }}
       with:
+        save-if: ${{ github.event_name != 'pull_request_target' }}
         key: lint
     - name: Format check
       run: cargo fmt --all --check
@@ -103,11 +159,21 @@ jobs:
     runs-on: ubuntu-latest
     steps:
     - uses: actions/checkout@v4
+      with:
+        # The PR's head commit; empty (the event's own ref) outside PRs.
+        ref: ${{ github.event.pull_request.head.sha }}
+        persist-credentials: false
+        # pull_request_target + fork head: checkout refuses unless opted in.
+        # Safe here only under this file's rules (no secrets, contents: read,
+        # no persisted credentials, no cache save on PR runs).
+        allow-unsafe-pr-checkout: true
     - uses: dtolnay/rust-toolchain@stable
       with:
         targets: wasm32-unknown-unknown
     - uses: Swatinem/rust-cache@v2
+      if: ${{ !startsWith(github.ref, 'refs/tags/') }}
       with:
+        save-if: ${{ github.event_name != 'pull_request_target' }}
         key: wasm
         workspaces: |
           . -> target
@@ -143,12 +209,22 @@ jobs:
         working-directory: examples/wasm-game
     steps:
     - uses: actions/checkout@v4
+      with:
+        # The PR's head commit; empty (the event's own ref) outside PRs.
+        ref: ${{ github.event.pull_request.head.sha }}
+        persist-credentials: false
+        # pull_request_target + fork head: checkout refuses unless opted in.
+        # Safe here only under this file's rules (no secrets, contents: read,
+        # no persisted credentials, no cache save on PR runs).
+        allow-unsafe-pr-checkout: true
     - uses: dtolnay/rust-toolchain@stable
       with:
         targets: wasm32-unknown-unknown
         components: clippy
     - uses: Swatinem/rust-cache@v2
+      if: ${{ !startsWith(github.ref, 'refs/tags/') }}
       with:
+        save-if: ${{ github.event_name != 'pull_request_target' }}
         key: wasm-game
         workspaces: examples/wasm-game -> target
     # The CLI must match the crate's pinned wasm-bindgen version.

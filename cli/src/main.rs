@@ -177,13 +177,15 @@ impl Completer for LispHelper {
 ///
 /// Parsed by [`clap`] via the `#[derive(Parser)]` macro.
 #[derive(Parser, Debug)]
-#[command(author, version, about, long_about = None)]
+// `name` is the binary the user typed: without it clap takes the crate name
+// and `--version` printed `lamedh-cli 0.5.0` (issue #823).
+#[command(name = "lamedh", author, version, about, long_about = None)]
 struct Args {
     /// Load a file or directory of `.lisp` files before entering the REPL (or
     /// before `-s`).  May be specified multiple times; each path is processed
     /// in order.  Directories are expanded to all `*.lisp` files sorted by
     /// filename — numeric prefixes (`00-`, `01-`, …) control load order.
-    #[arg(short, long, action = clap::ArgAction::Append)]
+    #[arg(short = 'i', long = "load", alias = "i", value_name = "PATH", action = clap::ArgAction::Append)]
     i: Vec<String>,
 
     /// Evaluate one or more s-expressions and print the results, then exit.
@@ -191,7 +193,7 @@ struct Args {
     /// REPL is not started.
     /// Repeatable: each -s string is evaluated in order, in one shared
     /// environment.
-    #[arg(short, long, action = clap::ArgAction::Append)]
+    #[arg(short = 's', long = "eval", alias = "s", value_name = "EXPR", action = clap::ArgAction::Append)]
     s: Vec<String>,
 
     /// Grant a sandbox capability to the interpreter.  May be specified
@@ -324,7 +326,10 @@ fn load_path(path: &str, env: &Shared<Environment>) -> bool {
     let metadata = match fs::metadata(path) {
         Ok(m) => m,
         Err(e) => {
-            eprintln!("Error getting metadata for {path}: {e}");
+            eprintln!(
+                "error: cannot load {path}: {}",
+                e.to_string().to_lowercase()
+            );
             return false;
         }
     };
@@ -387,6 +392,47 @@ const DEFAULT_CAPABILITIES: &[&str] = &[
     "OS-PROCESS",
     "OS-SIGNAL",
 ];
+
+/// Reject unknown `-c/--capability` names before any mode evaluates
+/// anything (issue #822): a typo must not silently yield a different
+/// sandbox from the one requested. Exits 2 naming the bad flag, listing
+/// the known capabilities, and suggesting the nearest one.
+fn validate_capabilities(args: &Args) {
+    for cap in &args.capabilities {
+        let upper = cap.to_uppercase();
+        if DEFAULT_CAPABILITIES.contains(&upper.as_str()) {
+            continue;
+        }
+        let nearest = DEFAULT_CAPABILITIES
+            .iter()
+            .min_by_key(|known| levenshtein(&upper, known))
+            .copied()
+            .unwrap_or("");
+        eprintln!(
+            "error: unknown capability {cap:?} (did you mean {nearest}?); \
+             known capabilities: {}",
+            DEFAULT_CAPABILITIES.join(", ")
+        );
+        std::process::exit(2);
+    }
+}
+
+/// Levenshtein edit distance, for the nearest-capability suggestion.
+fn levenshtein(a: &str, b: &str) -> usize {
+    let a: Vec<char> = a.chars().collect();
+    let b: Vec<char> = b.chars().collect();
+    let mut prev: Vec<usize> = (0..=b.len()).collect();
+    let mut cur = vec![0; b.len() + 1];
+    for i in 1..=a.len() {
+        cur[0] = i;
+        for j in 1..=b.len() {
+            let cost = usize::from(a[i - 1] != b[j - 1]);
+            cur[j] = (prev[j] + 1).min(cur[j - 1] + 1).min(prev[j - 1] + cost);
+        }
+        std::mem::swap(&mut prev, &mut cur);
+    }
+    prev[b.len()]
+}
 
 /// Grant `args`' capabilities to `env`: every [`DEFAULT_CAPABILITIES`] unless
 /// `--sandbox` was passed, then any explicit `-c/--capability` flags on top.
@@ -489,7 +535,11 @@ fn boot_environment(args: &Args) -> Shared<Environment> {
         .filter(|l| !l.eq_ignore_ascii_case("all"))
     {
         if let Err(e) = lamedh::require_module(library, &env) {
-            eprintln!("error: --library {library}: {e}");
+            // LispError's Display already carries an "Error: " prefix; strip
+            // it so the CLI message has exactly one.
+            let msg = e.to_string();
+            let msg = msg.strip_prefix("Error: ").unwrap_or(&msg);
+            eprintln!("error: --library {library}: {msg}");
             std::process::exit(2);
         }
     }
@@ -587,6 +637,10 @@ fn run_check(args: &Args) -> ! {
 }
 
 fn run(args: Args) {
+    // Before any mode evaluates anything: an unknown capability name is a
+    // usage error in plain, --test and --mcp modes alike (issue #822).
+    validate_capabilities(&args);
+
     // Before any mode builds an environment: the depth limit is per-thread,
     // and this is the interpreter thread (issue #520).
     if let Some(n) = args.max_depth {
@@ -707,7 +761,8 @@ fn run(args: Args) {
         let _ = rl.load_history(path);
     }
 
-    println!("Lamed (ל) Lisp 1.5");
+    println!("Lamedh (ל) {} — Lisp 1.5", env!("CARGO_PKG_VERSION"));
+    println!("Type (help) for help (it loads the help library on first use)");
     println!("Press Ctrl+D or type (exit) to quit; Ctrl+C cancels the current input");
 
     // Multi-line input: lines accumulate in `buffer` until the form is
@@ -746,7 +801,17 @@ fn run(args: Args) {
                 // Each accepted REPL line is one execution unit.
                 arm_fuel(args.fuel);
                 let had_overflow = env.flag_set("OVERFLOW");
-                match eval_all(&input, &env) {
+                let mut outcome = eval_all(&input, &env);
+                // The one autoload: a newcomer's first `(help)` loads the
+                // help library instead of reporting it unloaded (#833).
+                if let Err(e) = &outcome
+                    && is_unloaded_help_call(&input, e)
+                    && eval_all("(require 'help-system)", &env).is_ok()
+                {
+                    println!("; loaded library HELP-SYSTEM");
+                    outcome = eval_all(&input, &env);
+                }
+                match outcome {
                     Ok(results) => {
                         for r in results {
                             println!("{}", printer::print(&r));
@@ -780,9 +845,40 @@ fn run(args: Args) {
     }
 }
 
+/// True when `input` is a call to `help` (the whole REPL line starts with
+/// `(help`, so re-evaluating it repeats no earlier side effect) and `err` is
+/// the unbound-variable error for `HELP`: the help library is not loaded yet.
+fn is_unloaded_help_call(input: &str, err: &lamedh::LispError) -> bool {
+    let lower = input.trim_start().to_ascii_lowercase();
+    let is_call = lower.strip_prefix("(help").is_some_and(|rest| {
+        rest.chars()
+            .next()
+            .is_none_or(|c| c.is_whitespace() || c == ')')
+    });
+    is_call
+        && matches!(err, lamedh::LispError::Generic(m)
+            if m.strip_prefix("Unbound variable: HELP")
+                .is_some_and(|rest| rest.is_empty() || rest.starts_with(' ')))
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{symbol_completions, token_start};
+    use super::{is_unloaded_help_call, symbol_completions, token_start};
+
+    #[test]
+    fn help_autoload_matches_only_a_leading_unbound_help_call() {
+        let unbound = |m: &str| lamedh::LispError::Generic(m.to_string());
+        let e =
+            unbound("Unbound variable: HELP — defined by library HELP-SYSTEM, which is not loaded");
+        assert!(is_unloaded_help_call("(help)", &e));
+        assert!(is_unloaded_help_call("  (HELP 'car)", &e));
+        assert!(!is_unloaded_help_call("(helper)", &e));
+        assert!(!is_unloaded_help_call("(progn (print 1) (help))", &e));
+        assert!(!is_unloaded_help_call(
+            "(help)",
+            &unbound("Unbound variable: HELPER")
+        ));
+    }
 
     #[test]
     fn token_start_finds_identifier_boundary() {

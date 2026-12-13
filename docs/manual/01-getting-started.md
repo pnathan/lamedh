@@ -92,7 +92,7 @@ from previous ones. Tab completes symbol names — it matches against every
 symbol currently interned in the environment, which includes builtins,
 every stdlib function, and anything you've defined so far in the session.
 
-## 1.4 Running a Single Expression: `-s`
+## 1.4 Running a Single Expression: `-s` / `--eval`
 
 For one-shot evaluation without entering the REPL, use `-s`:
 
@@ -171,7 +171,7 @@ $ lamedh exitcode.lisp; echo $?
 That makes `(exit (if (run-tests) 0 1))` a normal way to end a
 test-runner script for use in CI.
 
-## 1.6 Loading Files or Directories: `-i`
+## 1.6 Loading Files or Directories: `-i` / `--load`
 
 `-i` loads a file or a directory of `.lisp` files before the REPL starts
 (or before `-s`/a script runs). It's repeatable — give it as many times

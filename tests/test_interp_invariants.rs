@@ -138,6 +138,11 @@ fn fixnum_overflow_wraps_and_sets_the_flag_on_every_path() {
             "(- -9223372036854775808)",
             "(+ 1 9223372036854775807)",
             "(- 0 -9223372036854775808)",
+            "(add1 9223372036854775807)",
+            "(1+ 9223372036854775807)",
+            "(sub1 -9223372036854775808)",
+            "(1- -9223372036854775808)",
+            "(leftshift 3 63)",
         ] {
             let got = same(&format!(
                 "(progn (clear-flag 'overflow) (list {op} (flag-set-p 'overflow)))"
@@ -156,6 +161,26 @@ fn fixnum_overflow_wraps_and_sets_the_flag_on_every_path() {
             ),
             "(9223372036854775807 ()) / log ()"
         );
+        assert_eq!(
+            same(
+                "(progn (clear-flag 'overflow) (list (sub1 -9223372036854775808) (flag-set-p 'overflow)))"
+            ),
+            "(9223372036854775807 T) / log ()"
+        );
+        assert_eq!(
+            same("(progn (clear-flag 'overflow) (list (leftshift 3 63) (flag-set-p 'overflow)))"),
+            "(-9223372036854775808 T) / log ()"
+        );
+        for op in [
+            "(add1 9223372036854775806)",
+            "(sub1 -9223372036854775807)",
+            "(leftshift 1 62)",
+        ] {
+            let got = same(&format!(
+                "(progn (clear-flag 'overflow) (list {op} (flag-set-p 'overflow)))"
+            ));
+            assert!(got.ends_with(" ()) / log ()"), "{op} -> {got}");
+        }
     });
 }
 

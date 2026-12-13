@@ -42,6 +42,7 @@ Derive targets:
 Laws and examples attach as inspectable, executable contracts:
 
 ```lisp
+; doc-test: skip
 (deflaw invoice-nonnegative (:for invoice) (:assert (>= amount 0)))
 (example valid-draft (:for invoice) (:given (make-invoice 1 100 'draft))
                      (:expect (validate-invoice *it*)))
@@ -53,6 +54,7 @@ Laws and examples attach as inspectable, executable contracts:
 `see-type` (a builtin) reports the checker's verdict structurally, as data:
 
 ```lisp
+; doc-test: skip
 (see-type 'inc)       ; => (CHECKED (-> (INT64) INT64))
 (see-type 'my-typed)  ; => (TYPED (-> (INT64) INT64) COMPILED)
 (see-type 'bad)       ; => (TYPE-ERROR "`+` operands disagree: Int64 vs Str")
@@ -85,6 +87,7 @@ A change is a list of `(path old new)` triples, where a path is a list of
 positions from the root of a form:
 
 ```lisp
+; doc-test: skip
 (condense-diff '(defun f (x) (+ x 1)) '(defun f (x) (+ x 2)))
 ; => (((3 2) 1 2))
 
@@ -102,12 +105,14 @@ ambiguity are both errors). This is the ergonomic form for model authors —
 the same unique-match contract as a string-replace tool, but over sexprs:
 
 ```lisp
+; doc-test: skip
 (edit! 'price '(((* base qty) (* base (+ qty 1)))))
 ```
 
 `edit!` is the minimum-change verb over live definitions:
 
 ```lisp
+; doc-test: skip
 (defun price (base qty) (* base qty))
 (edit! 'price '(((2) (* base qty) (* base (+ qty 1)))))
 ; => ((SYMBOL . PRICE) (WAS . CHECKED) (NOW . CHECKED) (APPLIED ...))
@@ -125,6 +130,7 @@ checker statuses refreshed. One minimal edit regenerates and re-verifies the
 whole artifact:
 
 ```lisp
+; doc-test: skip
 (edit! 'invoice '(((3 1) (>= amount 0) (>= amount 1))))
 ; => ((SYMBOL . INVOICE) (LAST-DIFF ...) (DYNAMIC-FRONTIER ...)
 ;     (CHECKS T (VALID-DRAFT . T)) (APPLIED ...))
@@ -136,6 +142,7 @@ Every `defrecord` registers its name as a real, NOMINAL type in the
 checker: generated accessors carry branded declared schemes,
 
 ```lisp
+; doc-test: skip
 (see-type 'invoice-amount)
 ; => (DECLARED (-> (INVOICE) INT64))
 ```
@@ -144,6 +151,7 @@ and cross-record misuse is a **static type error** — caught by
 `check-type`, `check-file!`, and the `edit!` barrier:
 
 ```lisp
+; doc-test: skip
 (see-type (progn (defun bad (r) (receipt-total (make-invoice 1 5 'draft))) 'bad))
 ; => (TYPE-ERROR "`RECEIPT-TOTAL` arg 0 expects RECEIPT, got INVOICE")
 ```
@@ -198,6 +206,7 @@ lamedh --capability READ-FS -s '(check-file! "src.lisp")'
 ```
 
 ```lisp
+; doc-test: skip
 (check-file! "src.lisp")
 ; => ((FILE . "src.lisp")
 ;     (DEFINITIONS (INC CHECKED (CHECKED (-> (INT64) INT64)))

@@ -92,6 +92,7 @@ Throughout this manual:
 ### Example Format
 
 ```lisp
+; doc-test: skip
 (+ 1 2 3)           ; Add numbers
 => 6
 
@@ -134,6 +135,7 @@ The Lamedh documentation system has two components:
 To add documentation for a new function:
 
 ```lisp
+; doc-test: skip
 (register-doc 'my-function
   (list
     (cons 'NAME 'my-function)

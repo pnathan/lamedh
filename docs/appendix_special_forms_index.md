@@ -40,6 +40,7 @@ A complete index of all special forms in Lamedh.
 Evaluates forms left-to-right until one returns NIL.
 
 ```lisp
+; doc-test: skip
 (and t t t)       ; => T
 (and t nil t)     ; => NIL (stops at nil)
 (and 1 2 3)       ; => 3
@@ -54,6 +55,7 @@ Evaluates forms left-to-right until one returns NIL.
 Multi-way conditional.
 
 ```lisp
+; doc-test: skip
 (cond ((< x 0) "negative")
       ((= x 0) "zero")
       (t "positive"))
@@ -81,6 +83,7 @@ Define a global variable.
 Define multiple functions at once.
 
 ```lisp
+; doc-test: skip
 (define ((double (x) (* x 2))
          (triple (x) (* x 3))))
 ```
@@ -134,6 +137,7 @@ Define a named function. (Implemented as macro)
 Get function object for a name.
 
 ```lisp
+; doc-test: skip
 (function car)
 (mapcar (function square) list)
 ```
@@ -147,6 +151,7 @@ Get function object for a name.
 Jump to label in PROG.
 
 ```lisp
+; doc-test: skip
 (prog ()
  loop
   (print "hi")
@@ -162,6 +167,7 @@ Jump to label in PROG.
 Two-way conditional.
 
 ```lisp
+; doc-test: skip
 (if (> x 0) "positive" "non-positive")
 ```
 
@@ -227,6 +233,7 @@ Short-circuit logical or.
 Imperative block with labels.
 
 ```lisp
+; doc-test: skip
 (prog (sum i)
   (setq sum 0 i 0)
  loop

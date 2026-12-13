@@ -378,7 +378,7 @@ bound; the caller wraps the body evaluation in PROGV for those."
   (declare (ignore whole))
   ;; KERNEL: IF takes exactly three operands -- no implicit NIL else.
   (unless (and (consp args) (consp (cdr args)) (consp (cddr args)) (null (cdddr args)))
-    (lamedh-error "if takes exactly three arguments"))
+    (lamedh-error "IF takes exactly three operands (test then else); for one arm use WHEN or UNLESS"))
   (destructuring-bind (test then else) args
     (if (lamedh-truthy-p (leval test env))
         (tail then env)

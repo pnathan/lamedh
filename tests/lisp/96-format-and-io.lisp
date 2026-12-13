@@ -135,4 +135,4 @@
 
 ;; READ-SEXPR-FILE / WRITE-SEXPR-FILE need READ-FS/CREATE-FS, which this
 ;; suite's environment does not grant (capabilities are host-only to grant;
-;; see CLAUDE.md) -- see tests/test_format_io.rs for their coverage.
+;; see AGENTS.md) -- see tests/test_format_io.rs for their coverage.

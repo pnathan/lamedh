@@ -1,0 +1,81 @@
+name: Lean
+
+# Lamedh Core in Lean 4 (#812): build lean/ and audit it.
+#
+# Order matters. Lean runs code at build time, so the static source guard
+# (from the trusted base checkout) runs before any PR code is built, and
+# bans the constructs that run code or escape the kernel (sorry, axiom,
+# native_decide, partial, unsafe, #eval, macros, import Lean, IO outside
+# Main.lean, lakefile.lean, dependencies). After the build, the trusted
+# Audit.lean checks that no Lamedh constant depends on an axiom beyond
+# propext/Classical.choice/Quot.sound, and that every theorem in
+# lean/theorems.txt has exactly the type of its Lamedh.Spec statement.
+#
+# The toolchain is the release named in the base side's lean/lean-toolchain,
+# downloaded from releases.lean-lang.org and checked against the SHA-256 in
+# the base side's scripts/guard/lean-toolchain.sha256. No elan, no cache,
+# no packages.
+#
+# Same rules as rust.yml: no secrets, `contents: read` only,
+# `persist-credentials: false` on every checkout, no caches.
+
+on:
+  push:
+    branches: ["main", "[0-9]+.[0-9]+.[0-9]+"]
+  pull_request_target:
+    branches: ["main", "[0-9]+.[0-9]+.[0-9]+"]
+    types: [opened, synchronize, reopened, labeled, unlabeled]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request_target' }}
+
+jobs:
+  lean:
+    name: Lean build and audit
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+    - uses: actions/checkout@v4
+      with:
+        ref: ${{ github.event.pull_request.base.sha || github.sha }}
+        path: trusted
+        persist-credentials: false
+    - uses: actions/checkout@v4
+      with:
+        ref: ${{ github.event.pull_request.head.sha || github.sha }}
+        path: pr
+        persist-credentials: false
+        # Fork heads need this opt-in; sound only under this file's rules.
+        allow-unsafe-pr-checkout: true
+    - name: Static source guard (before any PR code runs)
+      run: trusted/scripts/guard/lean-source-guard.sh pr/lean
+    - name: Toolchain, package and theorem statements match base
+      if: ${{ !contains(github.event.pull_request.labels.*.name, 'guard-change') }}
+      run: |
+        for f in lean-toolchain lakefile.toml lake-manifest.json theorems.txt Lamedh/Spec.lean; do
+          cmp "trusted/lean/$f" "pr/lean/$f" || { echo "::error::lean/$f differs from base; needs the guard-change label"; exit 1; }
+        done
+        if [ -e pr/lean/Lamedh/Spec ] || [ -e trusted/lean/Lamedh/Spec ]; then
+          diff -r trusted/lean/Lamedh/Spec pr/lean/Lamedh/Spec || { echo "::error::lean/Lamedh/Spec/ differs from base; needs the guard-change label"; exit 1; }
+        fi
+    - name: Install Lean (pinned, checksummed)
+      run: |
+        ver=$(sed -n 's|^leanprover/lean4:v\([0-9][0-9.]*\)$|\1|p' trusted/lean/lean-toolchain)
+        test -n "$ver" || { echo "::error::cannot parse trusted/lean/lean-toolchain"; exit 1; }
+        cd "$RUNNER_TEMP"
+        curl -fsSL --retry 3 -o "lean-$ver-linux.tar.zst" "https://releases.lean-lang.org/lean4/v$ver/lean-$ver-linux.tar.zst"
+        sha256sum -c "$GITHUB_WORKSPACE/trusted/scripts/guard/lean-toolchain.sha256"
+        tar --zstd -xf "lean-$ver-linux.tar.zst"
+        rm "lean-$ver-linux.tar.zst"
+        echo "$RUNNER_TEMP/lean-$ver-linux/bin" >> "$GITHUB_PATH"
+    - name: Build
+      working-directory: pr/lean
+      run: lean --version && lake build
+    - name: Audit (axioms, manifest)
+      working-directory: pr/lean
+      run: lake env lean --run "$GITHUB_WORKSPACE/trusted/lean/scripts/Audit.lean" theorems.txt
