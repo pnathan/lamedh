@@ -1,0 +1,281 @@
+//! Documentation examples are tests (#840).
+//!
+//! Every ```` ```lisp ```` block in `README.md`, `lamedh-manual.md` and
+//! `docs/*.md` is evaluated in a fresh core environment. A `; => VALUE`
+//! annotation, trailing a form or on a line of its own right after it, is
+//! compared with the printed value of that form: equal, or equal followed by
+//! whitespace and prose (`; => (A . B)  a dotted pair`). `; => error ...`
+//! expects the form to signal. Any other error fails the block.
+//!
+//! Block directives, as `;` comment lines anywhere in the block:
+//!
+//! - `; doc-test: skip` — do not run the block (illustrative code, or a block
+//!   that needs state from elsewhere).
+//! - `; doc-test: require NAME` — `(require 'NAME)` before the block runs
+//!   (repeatable). Libraries never autoload, so a block that uses one says so.
+//!
+//! `docs/generated-reference.md` is rewritten by `scripts/generate-docs.sh`
+//! from `lib/99-help-data.lisp`, so directives cannot live in it; it is
+//! checked only for balanced, readable forms (see [`GENERATED`]), as is
+//! `docs/llms-txt-template.md`, which is spliced into `llms.txt`.
+//!
+//! Files in [`DEFERRED`] are not evaluated yet (`lamedh-manual.md`, until
+//! #841 brings it up to date and removes the entry).
+
+use lamedh::environment::Environment;
+use lamedh::{LispError, LispVal, eval_all, printer, reader, with_large_stack};
+use std::fs;
+
+/// Files whose blocks are regenerated and carry no directives.
+const GENERATED: &[&str] = &["docs/generated-reference.md", "docs/llms-txt-template.md"];
+
+/// Files not evaluated yet. `lamedh-manual.md` is covered by #841, which
+/// removes this entry.
+const DEFERRED: &[&str] = &["lamedh-manual.md"];
+
+struct Block {
+    file: String,
+    line: usize,
+    text: String,
+}
+
+fn doc_files() -> Vec<String> {
+    let mut files = vec!["README.md".to_string(), "lamedh-manual.md".to_string()];
+    let mut docs: Vec<String> = fs::read_dir("docs")
+        .expect("docs/")
+        .filter_map(|e| e.ok())
+        .map(|e| e.path())
+        .filter(|p| p.extension().is_some_and(|x| x == "md"))
+        .map(|p| p.to_string_lossy().replace('\\', "/"))
+        .collect();
+    docs.sort();
+    files.extend(docs);
+    files.retain(|f| !DEFERRED.contains(&f.as_str()));
+    files
+}
+
+fn extract_blocks(file: &str) -> Vec<Block> {
+    let src = fs::read_to_string(file).unwrap_or_else(|e| panic!("{file}: {e}"));
+    let mut blocks = Vec::new();
+    let mut open: Option<(usize, String)> = None;
+    for (i, line) in src.lines().enumerate() {
+        match &mut open {
+            None => {
+                if line.trim_end() == "```lisp" {
+                    open = Some((i + 2, String::new()));
+                }
+            }
+            Some((start, text)) => {
+                if line.trim_end() == "```" {
+                    blocks.push(Block {
+                        file: file.to_string(),
+                        line: *start,
+                        text: std::mem::take(text),
+                    });
+                    open = None;
+                } else {
+                    text.push_str(line);
+                    text.push('\n');
+                }
+            }
+        }
+    }
+    blocks
+}
+
+/// Split `line` into code and a trailing `; => expected` annotation.
+fn split_annotation(line: &str) -> (&str, Option<&str>) {
+    let mut in_string = false;
+    let mut escaped = false;
+    for (i, c) in line.char_indices() {
+        if in_string {
+            match (escaped, c) {
+                (true, _) => escaped = false,
+                (false, '\\') => escaped = true,
+                (false, '"') => in_string = false,
+                _ => {}
+            }
+        } else if c == '"' {
+            in_string = true;
+        } else if c == ';' {
+            let comment = line[i + 1..].trim_start_matches(';').trim_start();
+            let expected = comment.strip_prefix("=>").map(str::trim);
+            return (&line[..i], expected);
+        }
+    }
+    (line, None)
+}
+
+fn matches_expected(printed: &str, expected: &str) -> bool {
+    printed == expected
+        || expected
+            .strip_prefix(printed)
+            .is_some_and(|rest| rest.starts_with(char::is_whitespace))
+}
+
+fn check_value(
+    result: &Result<Vec<LispVal>, LispError>,
+    expected: &str,
+    form: &str,
+) -> Result<(), String> {
+    let wants_error = expected.to_ascii_lowercase().starts_with("error");
+    match result {
+        Err(_) if wants_error => Ok(()),
+        Err(e) => Err(format!("{}: signalled {e}", form.trim())),
+        Ok(_) if wants_error => Err(format!("{}: expected an error", form.trim())),
+        Ok(values) => {
+            let printed = values.last().map(printer::print).unwrap_or_default();
+            if matches_expected(&printed, expected) {
+                Ok(())
+            } else {
+                Err(format!(
+                    "{}: expected `{expected}`, got `{printed}`",
+                    form.trim()
+                ))
+            }
+        }
+    }
+}
+
+enum Verdict {
+    Skipped,
+    Passed,
+    Failed(String),
+}
+
+fn run_block(block: &Block) -> Verdict {
+    let mut requires = Vec::new();
+    for line in block.text.lines() {
+        let Some(directive) = line.trim().strip_prefix(';') else {
+            continue;
+        };
+        let directive = directive.trim_start_matches(';').trim();
+        let Some(rest) = directive.strip_prefix("doc-test:") else {
+            continue;
+        };
+        let mut words = rest.split_whitespace();
+        match (words.next(), words.next()) {
+            (Some("skip"), _) => return Verdict::Skipped,
+            (Some("require"), Some(name)) => requires.push(name.to_string()),
+            _ => return Verdict::Failed(format!("bad directive `{directive}`")),
+        }
+    }
+
+    // A block that loops (template code such as `(while cond body)`) runs
+    // out of fuel and fails instead of hanging the suite.
+    lamedh::evaluator::set_kernel_fuel(Some(20_000_000));
+    let env = Environment::with_core();
+    for name in &requires {
+        if let Err(e) = eval_all(&format!("(require '{name})"), &env) {
+            return Verdict::Failed(format!("(require '{name}): {e}"));
+        }
+    }
+
+    let mut chunk = String::new();
+    let mut last: Option<(String, Result<Vec<LispVal>, LispError>)> = None;
+    for line in block.text.lines() {
+        let (code, expected) = split_annotation(line);
+        if code.trim().is_empty() && chunk.is_empty() {
+            // A comment line. An annotation on it checks the previous form.
+            if let (Some(expected), Some((form, result))) = (expected, &last)
+                && let Err(msg) = check_value(result, expected, form)
+            {
+                return Verdict::Failed(msg);
+            }
+            continue;
+        }
+        chunk.push_str(code);
+        chunk.push('\n');
+        if reader::is_incomplete(&chunk) {
+            continue;
+        }
+        let form = std::mem::take(&mut chunk);
+        let result = eval_all(&form, &env);
+        // An unannotated form may be followed by an annotation line; an
+        // error left unannotated fails the block after the loop.
+        if let Some(expected) = expected
+            && let Err(msg) = check_value(&result, expected, &form)
+        {
+            return Verdict::Failed(msg);
+        }
+        last = Some((form, result));
+    }
+    // An unannotated form that errored and was never given an `error`
+    // annotation fails the block.
+    if let Some((form, Err(e))) = &last {
+        return Verdict::Failed(format!("{}: signalled {e}", form.trim()));
+    }
+    if !chunk.trim().is_empty() {
+        return Verdict::Failed(format!("unterminated form: {}", chunk.trim()));
+    }
+    Verdict::Passed
+}
+
+/// Every block's forms must at least read (balanced, valid syntax).
+fn reads_cleanly(block: &Block) -> Result<(), String> {
+    let code: String = block
+        .text
+        .lines()
+        .map(|l| split_annotation(l).0)
+        .collect::<Vec<_>>()
+        .join("\n");
+    if reader::is_incomplete(&code) {
+        return Err("unbalanced parentheses or unterminated string".to_string());
+    }
+    Ok(())
+}
+
+#[test]
+fn documentation_examples_run_and_match_their_annotations() {
+    let failures = with_large_stack(|| {
+        let mut failures = Vec::new();
+        let (mut ran, mut skipped) = (0usize, 0usize);
+        for file in doc_files() {
+            for block in extract_blocks(&file) {
+                if std::env::var_os("DOC_TEST_TRACE").is_some() {
+                    eprintln!("{}:{}", block.file, block.line);
+                }
+                let verdict = if GENERATED.contains(&file.as_str()) {
+                    match reads_cleanly(&block) {
+                        Ok(()) => Verdict::Passed,
+                        Err(m) => Verdict::Failed(m),
+                    }
+                } else {
+                    run_block(&block)
+                };
+                match verdict {
+                    Verdict::Skipped => skipped += 1,
+                    Verdict::Passed => ran += 1,
+                    Verdict::Failed(m) => {
+                        failures.push(format!("{}:{}: {m}", block.file, block.line))
+                    }
+                }
+            }
+        }
+        eprintln!(
+            "doc examples: {ran} passed, {skipped} skipped, {} failed",
+            failures.len()
+        );
+        failures
+    });
+    assert!(
+        failures.is_empty(),
+        "{} documentation block(s) failed (fix the doc, or mark the block \
+         `; doc-test: skip` / `; doc-test: require NAME`):\n{}",
+        failures.len(),
+        failures.join("\n")
+    );
+}
+
+#[test]
+fn directive_and_annotation_parsing() {
+    assert_eq!(split_annotation("(+ 1 2) ; => 3"), ("(+ 1 2) ", Some("3")));
+    assert_eq!(
+        split_annotation("(print \"a;b\") ;; => \"a;b\""),
+        ("(print \"a;b\") ", Some("\"a;b\""))
+    );
+    assert_eq!(split_annotation("; plain comment"), ("", None));
+    assert!(matches_expected("(A . B)", "(A . B)  dotted pair"));
+    assert!(!matches_expected("(A B)", "(A B C)"));
+    assert!(!matches_expected("1", "10"));
+}

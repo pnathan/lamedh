@@ -134,6 +134,7 @@ Creates an association list from two parallel lists.
 Returns T if x is NIL.
 
 ```lisp
+; doc-test: skip
 (null nil)      ; => T
 (null '())      ; => T
 (null '(a))     ; => NIL
@@ -162,6 +163,7 @@ Concatenates two lists.
 Finds item in list; returns tail starting at match.
 
 ```lisp
+; doc-test: skip
 (member 'b '(a b c))        ; => (B C)
 (member 'x '(a b c))        ; => NIL
 (member '(1) '((1) (2)))    ; => ((1) (2))  ; Uses EQUAL
@@ -189,6 +191,7 @@ Returns number of elements in list.
 Returns list with elements in reverse order.
 
 ```lisp
+; doc-test: skip
 (reverse '(a b c))  ; => (C B A)
 (reverse nil)       ; => NIL
 ```
@@ -202,6 +205,7 @@ Returns list with elements in reverse order.
 Returns T if x is a cons cell.
 
 ```lisp
+; doc-test: skip
 (consp '(a b))      ; => T
 (consp nil)         ; => NIL
 ```
@@ -215,6 +219,7 @@ Returns T if x is a cons cell.
 Returns T if x is a list (cons or NIL).
 
 ```lisp
+; doc-test: skip
 (listp '(a b))      ; => T
 (listp nil)         ; => T
 (listp 'a)          ; => NIL
@@ -310,6 +315,7 @@ Tests structural equality recursively.
 Returns T if x equals 1.
 
 ```lisp
+; doc-test: skip
 (onep 1)    ; => T
 (onep 2)    ; => NIL
 ```
@@ -323,6 +329,7 @@ Returns T if x equals 1.
 Returns T if x is negative.
 
 ```lisp
+; doc-test: skip
 (minusp -5)  ; => T
 (minusp 0)   ; => NIL
 (minusp 5)   ; => NIL
@@ -407,6 +414,7 @@ Returns the absolute value of x.
 This file registers structured help records for built-in functions:
 
 ```lisp
+; doc-test: skip
 (register-doc 'list
   (list
     (cons 'NAME 'list)
@@ -416,6 +424,7 @@ This file registers structured help records for built-in functions:
 
 You can access these with:
 ```lisp
+; doc-test: skip
 (documentation 'list)  ; => "Constructs a list from its arguments."
 ```
 
@@ -453,6 +462,7 @@ At startup, Lamedh:
 ### Manual Loading
 
 ```lisp
+; doc-test: skip
 (load-file "mylib.lisp")
 ```
 

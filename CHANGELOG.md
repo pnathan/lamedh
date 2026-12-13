@@ -1,4 +1,11 @@
-# Unreleased
+# v0.5.1 — unreleased
+
+- **REPL: `(help)` works in the default world; banner updated (#833).** The
+  REPL banner now reads `Lamedh (ל) <version> — Lisp 1.5` and points at
+  `(help)`. A REPL line that begins with a `(help …)` call and fails because
+  `HELP` is unbound loads the `help-system` library and re-runs the line. This
+  is the single autoload exception: every other library, and batch mode
+  (`-s`, scripts), still never autoloads.
 
 - **CLI capabilities (#822).** An unknown `-c/--capability` name now exits 2
   before evaluation, naming the bad flag, listing the known capabilities,

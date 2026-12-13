@@ -195,6 +195,7 @@ Use GENSYM to avoid:
 Only returns success/failure, not error details:
 
 ```lisp
+; doc-test: skip
 (errorset '(/ 1 0))    ; => NIL (but why?)
 (errorset '(car 42))   ; => NIL (same result)
 ```

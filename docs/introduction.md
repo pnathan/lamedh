@@ -114,6 +114,7 @@ list        - A proper list
 ### Examples
 
 ```lisp
+; doc-test: skip
 (function arg1 arg2)
 => result
 ```
@@ -125,6 +126,7 @@ The `=>` notation indicates the return value of the expression.
 Errors are shown as:
 
 ```lisp
+; doc-test: skip
 (car 42)
 ;; Error: CAR requires a cons cell or NIL
 ```

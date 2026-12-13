@@ -6,6 +6,7 @@ type checking for typed islands, and a typed compilation path backed by
 Cranelift when the default `jit` feature is enabled.
 
 ```lisp
+; doc-test: skip
 ;; Fexpr: operands arrive unevaluated.
 (defexpr quote-args (args) args)
 (quote-args (+ 1 2) "hello")
@@ -88,14 +89,8 @@ variants, types and protocols). Everything else in `lib/` is a library:
 `(require 'name)` or `--library name`. See
 [the standard library overview](docs/standard_library.md).
 
-The default build enables the typed native backend:
-
-```bash
-cargo build
-cargo test --workspace
-```
-
-The dependency-light build keeps the typed checker and closure backend but omits
+The default build (above) enables the typed native backend. The
+dependency-light build keeps the typed checker and closure backend but omits
 Cranelift:
 
 ```bash
@@ -182,6 +177,7 @@ well-typed functions can still be checked.
 Type errors are reported before the function has to fail at a later call site:
 
 ```lisp
+; doc-test: skip
 (defun bad (x)
   (list 1 x (+ x x) nil))
 
@@ -195,6 +191,7 @@ struct with the same fields. `let-typed` annotations use the same type names as
 function signatures:
 
 ```lisp
+; doc-test: skip
 (defrecord Foo (n int64))
 
 (defun-typed (foo-n-plus-one int64) ((x Foo))
@@ -214,6 +211,7 @@ the default `jit` feature, compileable typed functions get a native Cranelift
 edition; without default features they still run through the typed closure path.
 
 ```lisp
+; doc-test: skip
 (defun-typed (fib int64) ((n int64))
   (if (< n 2)
       n
@@ -227,6 +225,7 @@ When you want the Lisp/vau source optimizer to run before typed compilation,
 use the explicit optimizer-to-compiler bridge:
 
 ```lisp
+; doc-test: skip
 (require 'optimizer-vau)
 (defun-typed-opt (inc int64) ((x int64))
   (+ x 0))
@@ -237,6 +236,7 @@ use the explicit optimizer-to-compiler bridge:
 Ordinary functions can also be analyzed and optimized opportunistically:
 
 ```lisp
+; doc-test: skip
 (jit-optimize
   (defun dbl (n) (+ n n)))
 ; => "DBL : (forall (a) (-> (a) a))  [checked, dynamic]"
@@ -337,7 +337,7 @@ lamedh/
 
 ```bash
 cargo fmt --all
-cargo clippy --workspace --all-targets -- -D warnings
+cargo clippy --workspace --all-targets --features fuzz -- -D warnings
 cargo test --workspace
 cargo test -p lamedh --no-default-features
 cargo doc --workspace --no-deps
