@@ -105,11 +105,14 @@ fn matches_expected(printed: &str, expected: &str) -> bool {
             .is_some_and(|rest| rest.starts_with(char::is_whitespace))
 }
 
-/// Count top-level forms in `src`: `(complete, trailing_incomplete)`.
-/// Annotations are already stripped, so no comments remain; strings and
-/// quoted forms are handled.
-fn count_forms(src: &str) -> (usize, bool) {
-    let mut complete = 0usize;
+/// Top-level form spans in `src`: `(start, end, complete)` byte ranges.
+/// Annotations are already stripped, so no comments remain; strings,
+/// quoted forms, and `#\` character literals are handled (a delimiter
+/// inside a character literal, as in `#\(`, is not a form delimiter).
+/// A trailing atom or unterminated form is a span with `complete` false.
+fn form_spans(src: &str) -> Vec<(usize, usize, bool)> {
+    let chars: Vec<(usize, char)> = src.char_indices().collect();
+    let mut spans = Vec::new();
     let mut depth = 0i32;
     let mut in_string = false;
     let mut escaped = false;
@@ -118,7 +121,10 @@ fn count_forms(src: &str) -> (usize, bool) {
     // to the following form instead of counting as a form itself, so
     // `'(a b)` and `#(1 2)` are one form each.
     let mut atom_prefix_only = false;
-    for c in src.chars() {
+    let mut form_start: Option<usize> = None;
+    let mut i = 0;
+    while i < chars.len() {
+        let (idx, c) = chars[i];
         if in_string {
             match (escaped, c) {
                 (true, _) => escaped = false,
@@ -126,18 +132,48 @@ fn count_forms(src: &str) -> (usize, bool) {
                 (false, '"') => {
                     in_string = false;
                     if depth == 0 {
-                        complete += 1;
+                        spans.push((form_start.take().unwrap_or(idx), idx + 1, true));
+                        in_atom = false;
+                        atom_prefix_only = false;
                     }
                 }
                 _ => {}
             }
+            i += 1;
             continue;
+        }
+        // Character literal: #\x, #\(, #\Space -- the character after
+        // the backslash (and a following alphanumeric name) is data,
+        // never a delimiter.
+        if c == '#' && chars.get(i + 1).is_some_and(|&(_, n)| n == '\\') {
+            if depth == 0 {
+                if form_start.is_none() {
+                    form_start = Some(idx);
+                }
+                in_atom = true;
+                atom_prefix_only = false;
+            }
+            i += 2;
+            if i < chars.len() {
+                let literal = chars[i].1;
+                i += 1;
+                if literal.is_alphanumeric() {
+                    while i < chars.len() && chars[i].1.is_alphanumeric() {
+                        i += 1;
+                    }
+                }
+            }
+            continue;
+        }
+        if depth == 0 && form_start.is_none() && !c.is_whitespace() {
+            form_start = Some(idx);
         }
         match c {
             '"' => {
                 if depth == 0 && in_atom {
                     if !atom_prefix_only {
-                        complete += 1;
+                        spans.push((form_start.take().unwrap_or(idx), idx, true));
+                        form_start = Some(idx);
                     }
                     in_atom = false;
                     atom_prefix_only = false;
@@ -147,7 +183,8 @@ fn count_forms(src: &str) -> (usize, bool) {
             '(' => {
                 if depth == 0 && in_atom {
                     if !atom_prefix_only {
-                        complete += 1;
+                        spans.push((form_start.take().unwrap_or(idx), idx, true));
+                        form_start = Some(idx);
                     }
                     in_atom = false;
                     atom_prefix_only = false;
@@ -157,13 +194,16 @@ fn count_forms(src: &str) -> (usize, bool) {
             ')' => {
                 depth -= 1;
                 if depth == 0 {
-                    complete += 1;
+                    spans.push((form_start.take().unwrap_or(idx), idx + 1, true));
+                    in_atom = false;
+                    atom_prefix_only = false;
                 }
             }
             c if c.is_whitespace() => {
                 if depth == 0 && in_atom {
                     if !atom_prefix_only {
-                        complete += 1;
+                        spans.push((form_start.take().unwrap_or(idx), idx, true));
+                        form_start = None;
                     }
                     in_atom = false;
                     atom_prefix_only = false;
@@ -180,8 +220,20 @@ fn count_forms(src: &str) -> (usize, bool) {
                 }
             }
         }
+        i += 1;
     }
-    (complete, depth > 0 || in_atom || in_string)
+    if let Some(start) = form_start {
+        spans.push((start, src.len(), false));
+    }
+    spans
+}
+
+/// Count top-level forms in `src`: `(complete, trailing_incomplete)`.
+fn count_forms(src: &str) -> (usize, bool) {
+    let spans = form_spans(src);
+    let complete = spans.iter().filter(|s| s.2).count();
+    let trailing = spans.last().is_some_and(|s| !s.2);
+    (complete, trailing)
 }
 
 /// Index of the form an annotation on this line belongs to, given the
@@ -199,22 +251,17 @@ fn annotation_form_index(chunk_so_far: &str) -> usize {
 }
 
 fn check_value(
-    result: &Result<Vec<LispVal>, LispError>,
+    result: &Result<LispVal, LispError>,
     expected: &str,
     form: &str,
-    index: Option<usize>,
 ) -> Result<(), String> {
     let wants_error = expected.to_ascii_lowercase().starts_with("error");
     match result {
         Err(_) if wants_error => Ok(()),
         Err(e) => Err(format!("{}: signalled {e}", form.trim())),
         Ok(_) if wants_error => Err(format!("{}: expected an error", form.trim())),
-        Ok(values) => {
-            let value = match index {
-                Some(i) => values.get(i),
-                None => values.last(),
-            };
-            let printed = value.map(printer::print).unwrap_or_default();
+        Ok(value) => {
+            let printed = printer::print(value);
             if matches_expected(&printed, expected) {
                 Ok(())
             } else {
@@ -268,13 +315,13 @@ fn run_block(block: &Block) -> Verdict {
     let mut chunk_expected: Vec<(usize, String)> = Vec::new();
     // The bool records whether an annotation already checked the form,
     // so an expected error is not failed again after the loop.
-    let mut last: Option<(String, Result<Vec<LispVal>, LispError>, bool)> = None;
+    let mut last: Option<(String, Result<LispVal, LispError>, bool)> = None;
     for line in block.text.lines() {
         let (code, expected) = split_annotation(line);
         if code.trim().is_empty() && chunk.is_empty() {
             // A comment line. An annotation on it checks the previous form.
             if let (Some(expected), Some((form, result, checked))) = (expected, &mut last) {
-                if let Err(msg) = check_value(result, expected, form, None) {
+                if let Err(msg) = check_value(result, expected, form) {
                     return Verdict::Failed(msg);
                 }
                 *checked = true;
@@ -291,21 +338,54 @@ fn run_block(block: &Block) -> Verdict {
             continue;
         }
         let form = std::mem::take(&mut chunk);
-        let result = eval_all(&form, &env);
+        // Evaluate form by form, stopping at the first error (as
+        // eval_all does), so each annotation is matched with its own
+        // form's result -- an aggregate error must not satisfy an
+        // annotation on a different, succeeding form.
+        let spans = form_spans(&form);
+        let mut results: Vec<Result<LispVal, LispError>> = Vec::new();
+        if spans.is_empty() {
+            results.push(
+                eval_all(&form, &env).map(|vs| vs.into_iter().last().unwrap_or(LispVal::Nil)),
+            );
+        } else {
+            for (start, end, _) in &spans {
+                let result = eval_all(&form[*start..*end], &env)
+                    .map(|vs| vs.into_iter().last().unwrap_or(LispVal::Nil));
+                let failed = result.is_err();
+                results.push(result);
+                if failed {
+                    break;
+                }
+            }
+        }
         // An unannotated form may be followed by an annotation line; an
         // error left unannotated fails the block after the loop.
         let annotations = std::mem::take(&mut chunk_expected);
         // Checked for the trailing-error rule when an annotation covered
-        // the last form, or covered the error that stopped the chunk
-        // (every annotation passed to reach here).
-        let last_index = count_forms(&form).0.saturating_sub(1);
-        let checked = result.is_err() && !annotations.is_empty()
-            || annotations.iter().any(|(i, _)| *i == last_index);
+        // the last form or the form that signalled.
+        let last_index = spans.len().saturating_sub(1);
+        let error_index = results.iter().position(|r| r.is_err());
+        let checked = annotations
+            .iter()
+            .any(|(i, _)| *i == last_index || error_index.is_some_and(|ei| *i == ei));
         for (index, expected) in &annotations {
-            if let Err(msg) = check_value(&result, expected, &form, Some(*index)) {
-                return Verdict::Failed(msg);
+            match results.get(*index) {
+                Some(result) => {
+                    if let Err(msg) = check_value(result, expected, &form) {
+                        return Verdict::Failed(msg);
+                    }
+                }
+                None => {
+                    return Verdict::Failed(format!(
+                        "{}: expected `{expected}`, but that form was not \
+                         evaluated (an earlier form signalled)",
+                        form.trim()
+                    ));
+                }
             }
         }
+        let result = results.last().cloned().unwrap_or(Ok(LispVal::Nil));
         last = Some((form, result, checked));
     }
     // An unannotated form that errored and was never given an `error`
@@ -452,6 +532,33 @@ fn annotation_on_any_line_of_multiline_form_is_compared() {
     // trailing form.
     assert!(matches!(
         run_block(&block("(+ 1 2) 9 ; => 9\n")),
+        Verdict::Passed
+    ));
+}
+
+#[test]
+fn annotation_form_boundaries_and_error_identity() {
+    let block = |text: &str| Block {
+        file: "test".to_string(),
+        line: 1,
+        text: text.to_string(),
+    };
+    // A delimiter inside a character literal is not a form delimiter.
+    match run_block(&block("#\\( ; => '('\n")) {
+        Verdict::Passed => {}
+        Verdict::Failed(m) => panic!("char literal block failed: {m}"),
+        Verdict::Skipped => panic!("char literal block skipped"),
+    }
+    // An error annotation on a succeeding form is not satisfied by a
+    // later form's error.
+    assert!(matches!(
+        run_block(&block("(+ ; => error\n 1 2) (car 1)\n")),
+        Verdict::Failed(_)
+    ));
+    // An error annotation on the form that actually signals passes,
+    // even in a multi-form chunk.
+    assert!(matches!(
+        run_block(&block("(+ 1 2) (car ; => error\n 1)\n")),
         Verdict::Passed
     ));
 }
