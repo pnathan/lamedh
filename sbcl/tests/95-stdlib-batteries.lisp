@@ -389,3 +389,12 @@
   ;; snapshot must copy it once, so it is still EQ to what it returns.
   (cset s797idf (label self (lambda () self)))
   (assert-true (eval '(eq s797idf (s797idf)) (make-environment))))
+
+(deftest snapshot-leaves-foreign-root-closures-alone-797
+  ;; A closure made in another environment's world is not rehomed, so
+  ;; the snapshot's copy and the original share its captured counter.
+  (cset s797fc (eval '(let ((n 0)) (lambda () (setq n (+ n 1))))
+                     (make-environment)))
+  (let ((e (make-environment)))
+    (eval '(s797fc) e)
+    (assert-equal (s797fc) 2)))

@@ -223,6 +223,10 @@ child's globals, not the parent's (issue #797)."
                      ((eq env old-root) new-root)
                      ((lenv-rootp env) env)
                      ((gethash env env-memo))
+                     ;; A frame from another root keeps its own cells:
+                     ;; only OLD-ROOT's chains move into the snapshot.
+                     ((not (eq (env-root env) old-root))
+                      (setf (gethash env env-memo) env))
                      (t (let ((copy (%make-lenv nil nil)))
                           (setf (gethash env env-memo) copy)
                           (setf (lenv-parent copy)
