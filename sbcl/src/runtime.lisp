@@ -188,7 +188,11 @@ implementation's bare-kernel NEW_WITH_BUILTINS default)."
 ;;; Callable value types
 ;;; ============================================================================
 
-(defstruct lambda-obj params rest env body name (compiled nil))
+;; ORIGIN is (FACTORY . LITERALS) when COMPILED came from the compile
+;; hook: COMPILED is (apply FACTORY ENV LITERALS). Re-rooting a copy of the
+;; lambda in another environment re-applies the factory instead of
+;; compiling the body again (issue #797's spawn snapshot).
+(defstruct lambda-obj params rest env body name (compiled nil) (origin nil))
 (defstruct macro-obj params rest env body)
 (defstruct fexpr-obj params env body)
 (defstruct vau-obj operands-sym env-sym env body)
@@ -213,7 +217,7 @@ keeps SPAWN's share-nothing snapshot honest now that a compiled
 closure's SET targets its defining root: the copied worker writes the
 child's globals, not the parent's (issue #797)."
   (let ((env-memo (make-hash-table :test 'eq))
-        (val-memo (make-hash-table :test 'eq)))
+        (val-memo (make-hash-table :test 'eq :size (hash-table-count (lenv-table new-root)))))
     (labels ((rehome-env (env)
                (cond ((null env) nil)
                      ((eq env old-root) new-root)
@@ -238,13 +242,21 @@ child's globals, not the parent's (issue #797)."
                             (let ((copy (copy-lambda-obj v)))
                               (setf (gethash v val-memo) copy)
                               (setf (lambda-obj-env copy) env)
+                              ;; Re-apply the compiled factory to the new
+                              ;; root: no call to the compiler, so a spawn
+                              ;; costs a table copy, not a recompile of
+                              ;; every global closure. A lambda that did
+                              ;; not compile stays tree-walked.
                               (setf (lambda-obj-compiled copy)
-                                    (and *lambda-compile-hook*
-                                         (funcall *lambda-compile-hook*
-                                                  (lambda-obj-params v)
-                                                  (lambda-obj-rest v)
-                                                  (lambda-obj-body v)
-                                                  env)))
+                                    (let ((origin (lambda-obj-origin v)))
+                                      (cond ((null (lambda-obj-compiled v)) nil)
+                                            (origin (apply (car origin) env (cdr origin)))
+                                            (*lambda-compile-hook*
+                                             (funcall *lambda-compile-hook*
+                                                      (lambda-obj-params v)
+                                                      (lambda-obj-rest v)
+                                                      (lambda-obj-body v)
+                                                      env)))))
                               copy))))
                      ((macro-obj-p v)
                       (let ((env (rehome-env (macro-obj-env v))))
@@ -541,7 +553,10 @@ bound; the caller wraps the body evaluation in PROGV for those."
     (let* ((body (wrap-progn (cdr args)))
            (fn (make-lambda-obj :params fixed :rest rest :env env :body body)))
       (when *lambda-compile-hook*
-        (setf (lambda-obj-compiled fn) (funcall *lambda-compile-hook* fixed rest body env)))
+        (multiple-value-bind (compiled origin)
+            (funcall *lambda-compile-hook* fixed rest body env)
+          (setf (lambda-obj-compiled fn) compiled
+                (lambda-obj-origin fn) origin)))
       (done fn))))
 
 (defspecial "FUNCTION" (args env whole)
