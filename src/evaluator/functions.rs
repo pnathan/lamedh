@@ -262,6 +262,12 @@ pub(super) fn check_named_arity(
     let LispVal::Symbol(name) = head else {
         return Ok(());
     };
+    check_arity_as(&name.borrow().name, func, got)
+}
+
+/// [`check_named_arity`] for a callee already known by `name`, such as the
+/// host fast-call API's lookup name.
+pub(crate) fn check_arity_as(name: &str, func: &LispVal, got: usize) -> Result<(), LispError> {
     let (want, at_least) = match func {
         LispVal::Lambda(l) => (l.params.len(), l.rest_param_id.is_some()),
         LispVal::Macro(m) => (m.params.len(), m.rest_param_id.is_some()),
@@ -272,7 +278,7 @@ pub(super) fn check_named_arity(
     if got == want || (at_least && got > want) {
         Ok(())
     } else {
-        Err(arity_error(&name.borrow().name, want, at_least, got))
+        Err(arity_error(name, want, at_least, got))
     }
 }
 

@@ -58,7 +58,7 @@ fn arity_and_type_errors_match_named_path() {
         let err = env
             .jit_call_handle(&h, &[Value::Int(1), Value::Int(2)])
             .unwrap_err();
-        assert!(err.contains("expected 1 args"), "{err}");
+        assert!(err.contains("H2: expected 1 argument, got 2"), "{err}");
         // Unknown name never yields a handle.
         assert!(env.jit_fn_handle("no-such-fn-anywhere").is_none());
     });
@@ -126,7 +126,7 @@ fn word_call_matches_boxed_call_and_follows_redefinition() {
             .unwrap();
         assert_eq!(f64::from_bits(w), 20.0);
         let err = env.jit_call_handle_words(&h, &[1]).unwrap_err();
-        assert!(err.contains("expected 2 args"), "{err}");
+        assert!(err.contains("WMIX: expected 2 arguments, got 1"), "{err}");
     });
 }
 

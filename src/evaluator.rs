@@ -140,5 +140,6 @@ pub(crate) fn apply_evaluated(
             "{name} is {kind}; fast-call passes evaluated arguments — use eval"
         )));
     }
+    functions::check_arity_as(name, func, args.len())?;
     apply(func, args, env)
 }

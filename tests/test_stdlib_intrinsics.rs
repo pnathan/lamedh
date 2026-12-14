@@ -83,7 +83,7 @@ fn twin_errors_match_the_lisp_definitions() {
         assert!(run_err("(member 1 '(2 . 3))", &env).contains("expected a list, got 3"));
         assert!(run_err("(length 5)", &env).contains("argument must be a proper list, got tail 5"));
         assert!(run_err("(length '(1 . 2))", &env).contains("got tail 2"));
-        assert!(run_err("(length 1 2)", &env).contains("expected 1 arguments, got 2"));
+        assert!(run_err("(length 1 2)", &env).contains("LENGTH: expected 1 argument, got 2"));
     });
 }
 
