@@ -1,5 +1,8 @@
 # v0.5.1 — unreleased
 
+- **Truncated values in diagnostics mark circular arrays again (#937).**
+  `print_limited` printed a self-containing array as `#(#(#(...` instead of
+  `#<circular-array>`, and overflowed when the limit was `usize::MAX`.
 - **Optimizer: `$opt` works on repeat evaluation (#785).** The `$opt`
   cache-hit path called `(gethash form $opt-cache)` with the arguments
   reversed (`gethash` takes the table first), so any `$opt` site evaluated

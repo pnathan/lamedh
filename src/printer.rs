@@ -56,25 +56,32 @@ pub fn print_limited(val: &LispVal, max_chars: usize) -> String {
         /// The remaining cdr of a list being printed.
         Tail(LispVal),
         Text(String),
+        /// The innermost open array has been printed.
+        CloseArray,
     }
     fn push_bounded(out: &mut String, s: &str, max_chars: usize) {
         let cur = out.chars().count();
         if cur > max_chars {
             return;
         }
-        out.extend(s.chars().take(max_chars + 1 - cur));
+        out.extend(s.chars().take((max_chars - cur).saturating_add(1)));
     }
     fn push_seq(stack: &mut Vec<Task>, seq: Vec<Task>) {
         stack.extend(seq.into_iter().rev());
     }
     let mut out = String::new();
     let mut stack = vec![Task::Val(val.clone())];
+    // Arrays on the path from the root to the value being printed.
+    let mut open_arrays: Vec<usize> = Vec::new();
     while let Some(task) = stack.pop() {
         if out.chars().count() > max_chars {
             break;
         }
         match task {
             Task::Text(s) => push_bounded(&mut out, &s, max_chars),
+            Task::CloseArray => {
+                open_arrays.pop();
+            }
             Task::Tail(v) => match &v {
                 LispVal::Nil => push_bounded(&mut out, ")", max_chars),
                 LispVal::Cons(cell) => push_seq(
@@ -104,6 +111,12 @@ pub fn print_limited(val: &LispVal, max_chars: usize) -> String {
                     ],
                 ),
                 LispVal::Array(a) => {
+                    let addr = crate::Shared::as_ptr(a) as *const () as usize;
+                    if open_arrays.contains(&addr) {
+                        push_bounded(&mut out, "#<circular-array>", max_chars);
+                        continue;
+                    }
+                    open_arrays.push(addr);
                     let (elems, len) = {
                         let borrowed = a.borrow();
                         (
@@ -129,6 +142,7 @@ pub fn print_limited(val: &LispVal, max_chars: usize) -> String {
                         seq.push(Task::Text(format!("#<...{} more>", len - elems.len())));
                     }
                     seq.push(Task::Text(")".to_string()));
+                    seq.push(Task::CloseArray);
                     push_seq(&mut stack, seq);
                 }
                 LispVal::TypedArray(a) => {
@@ -584,5 +598,30 @@ mod print_limited_tests {
         let out = print_limited(&d, 60);
         assert_eq!(out.chars().count(), 61);
         assert!(out.starts_with("((((("), "{out}");
+    }
+
+    #[test]
+    fn print_limited_accepts_usize_max() {
+        let val = LispVal::list(vec![LispVal::Number(1), LispVal::string("hi")]);
+        assert_eq!(print_limited(&val, usize::MAX), print(&val));
+    }
+
+    #[test]
+    fn print_limited_marks_circular_arrays() {
+        let env = Environment::new_with_builtins();
+        let run = |code: &str| crate::eval_str(code, &env).unwrap();
+        run("(setq a (array 2))");
+        run("(store a 0 a)");
+        run("(store a 1 a)");
+        let a = run("a");
+        assert_eq!(
+            print_limited(&a, 100),
+            "#(#<circular-array> #<circular-array>)"
+        );
+        // Siblings that repeat without a cycle still print in full.
+        run("(setq b (array 1))");
+        run("(store b 0 1)");
+        let twice = LispVal::list(vec![run("b"), run("b")]);
+        assert_eq!(print_limited(&twice, 100), "(#(1) #(1))");
     }
 }
