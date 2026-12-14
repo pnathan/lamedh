@@ -419,6 +419,14 @@ ever saves calls to `compile`.
   model. The same process-wide-cache caveat as `MAKE-ENVIRONMENT` above
   applies here too: plists, record/type schemas, and the dynamic-symbol
   registry are still shared CL hash tables across every thread.
+  Callables bound directly in the parent's globals are re-rooted into the
+  snapshot (#797); a closure reachable only through a list, array, hash
+  table or record, or one made in another `MAKE-ENVIRONMENT` world, is
+  not. Such a closure still reads its original root's globals and shares
+  its captured lexical state with the parent, and if the same closure is
+  also bound directly, the direct binding and the container hold
+  different copies. A `SET` it makes from a spawned thread lands in that
+  thread's own globals: a thread writes only roots it created.
 - **Regex** (`lib/44-regex.lisp`) is backed by a Thompson-NFA byte-code
   compiler and a Pike's-VM simulator: the AST compiles to a small program
   (`:CHAR`/`:ANY`/`:CLASS`/`:BOL`/`:EOL`/`:SAVE`/`:JMP`/`:SPLIT`/`:MATCH`),

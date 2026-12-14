@@ -29,7 +29,15 @@
 ;;; variable machinery (shallow binding, correct unwind on non-local exit)
 ;;; instead of reimplementing it.
 
-(defstruct (lenv (:constructor %make-lenv (parent rootp &aux (table (and rootp (make-hash-table :test 'eq))))))
+(defvar *world-owner* nil
+  "NIL on the main thread. In a SPAWNed thread, a token unique to that
+thread: every root environment made there (its snapshot, and any
+MAKE-ENVIRONMENT world it creates) carries it as its OWNER, and SET
+redirects a write aimed at any root this thread does not own to the
+thread's own *GLOBAL-ENV* (issue #797).")
+
+(defstruct (lenv (:constructor %make-lenv (parent rootp &aux (table (and rootp (make-hash-table :test 'eq)))
+                                                            (owner (and rootp *world-owner*)))))
   "A lexical frame. A root frame keeps its (large, global) namespace in
 TABLE; every other frame keeps its (few) bindings in VARS, an alist of
 (sym . val) -- allocating and probing a hash table per LET/lambda call
@@ -37,7 +45,8 @@ frame dominated array-heavy loops (#542)."
   (table nil :type (or null hash-table))
   (vars nil :type list)
   parent
-  (rootp nil))
+  (rootp nil)
+  (owner nil))
 
 (defvar *dynamic-syms* (make-hash-table :test 'eq)
   "Process-wide: which Lamedh symbols are dynamic (DEFDYNAMIC/DEFVAR).
@@ -349,13 +358,6 @@ and the package lookup + FIND-SYMBOL showed in its profile (#542)."
 (defvar *t-sym* (lsym "T"))
 
 (defun lamedh-truthy-p (v) (not (null v)))
-
-(defvar *snapshot-ancestor-roots* nil
-  "In a SPAWNed thread, the roots its snapshot (and its ancestors'
-snapshots) were copied from. SET redirects a write aimed at one of them
-to this thread's own *GLOBAL-ENV*: a closure the snapshot did not rehome
--- one held inside a list, array or record -- still closes over the
-parent's root, and must not write the parent's globals (issue #797).")
 
 (defvar *current-env* nil
   "The Lamedh environment a native builtin is currently being called from

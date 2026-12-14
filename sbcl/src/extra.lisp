@@ -165,11 +165,14 @@ as a verified type."
 (defbuiltin "SET" (sym val)
   ;; Global assignment targets the root of the *current* environment, so
   ;; code evaluated in a fresh MAKE-ENVIRONMENT world writes that world's
-  ;; globals, not the default root's (issue #797).
+  ;; globals, not the default root's (issue #797). In a SPAWNed thread a
+  ;; closure the snapshot did not rehome -- one held in a container, or
+  ;; one made in another live world -- still closes over a root this
+  ;; thread does not own; its write lands in the thread's own globals.
   (if (dynamic-sym-p sym)
       (setf (symbol-value sym) val)
       (let ((root (env-root (or *current-env* *global-env*))))
-        (env-set-local (if (member root *snapshot-ancestor-roots* :test #'eq)
+        (env-set-local (if (and *world-owner* (not (eq (lenv-owner root) *world-owner*)))
                            *global-env*
                            root)
                        sym val))))
@@ -192,13 +195,14 @@ as a verified type."
 (defbuiltin "SPAWN-THREAD" (body-source effective-caps fuel)
   (let* ((forms (lread-all body-source))
          (child-env (make-fresh-root-env))
-         (ancestors (cons *global-env* *snapshot-ancestor-roots*)))
+         (owner (list :world)))
+    (setf (lenv-owner child-env) owner)
     (make-lchannel
      :thread (sb-thread:make-thread
               (lambda ()
                 (handler-case
                     (let ((*global-env* child-env) (*capability-mask* effective-caps) (*kernel-fuel* fuel)
-                          (*current-env* nil) (*snapshot-ancestor-roots* ancestors))
+                          (*current-env* nil) (*world-owner* owner))
                       (list (lsym ":OK") (let (result) (dolist (f forms result) (setf result (leval f child-env))))))
                   (error (c) (list (lsym ":ERROR") (princ-to-string c)))))
               :name "lamedh-spawn"))))

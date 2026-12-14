@@ -384,6 +384,24 @@
   (await (spawn () (funcall (car s797cws))))
   (assert-equal s797cx 1))
 
+(deftest spawn-cannot-set-another-live-world-797
+  ;; A closure made in another MAKE-ENVIRONMENT world is inherited by the
+  ;; snapshot unrehomed; a worker calling it must not write that world.
+  (let ((w (make-environment)))
+    (eval '(def s797wx 1) w)
+    (cset s797wset (eval '(lambda () (set 's797wx 5)) w))
+    (await (spawn () (s797wset)))
+    (assert-equal (eval 's797wx w) 1)))
+
+(deftest spawn-writes-its-own-new-worlds-797
+  ;; A world the worker makes itself is its own: SET there lands there.
+  (assert-equal
+   (await (spawn () (let ((w (make-environment)))
+                      (eval '(def s797ow 1) w)
+                      (eval '(set 's797ow 7) w)
+                      (eval 's797ow w))))
+   7))
+
 (deftest snapshot-keeps-self-referential-closure-identity-797
   ;; LABEL makes a closure whose frame holds the closure itself; the
   ;; snapshot must copy it once, so it is still EQ to what it returns.
