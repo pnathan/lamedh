@@ -3,6 +3,9 @@
 - **Truncated values in diagnostics mark circular arrays again (#937).**
   `print_limited` printed a self-containing array as `#(#(#(...` instead of
   `#<circular-array>`, and overflowed when the limit was `usize::MAX`.
+  It also ran in time quadratic in the limit (it recounted its output for
+  every piece and scanned the open-array path at every array); it is now
+  linear.
 
 - **AREF errors name AREF (#843).** Errors from `aref`/`fetch` now start
   with `aref/fetch:` (or `AREF/FETCH:`) in both the evaluator and the JIT
