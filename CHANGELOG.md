@@ -8,9 +8,11 @@
   with `aref/fetch:` (or `AREF/FETCH:`) in both the evaluator and the JIT
   runtime instead of naming only `fetch`.
 
-- **Breaking: an unbound name reads `unbound variable:` on both tiers (#770).**
-  The tree-walker capitalised it (`Unbound variable:`), so a program that matches
-  the old text must change.
+- **An unbound name reads `unbound variable:` on both tiers (#770).** The
+  tree-walker capitalised it (`Unbound variable:`) while compiled code and the
+  portable checker used lowercase; both now say `unbound variable:`, and the
+  REPL's `(help)` autoload matches the new text. Code that matches the old
+  error text must change.
 
 - **Optimizer: `$opt` works on repeat evaluation (#785).** The `$opt`
   cache-hit path called `(gethash form $opt-cache)` with the arguments

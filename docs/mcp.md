@@ -133,7 +133,7 @@ A minimal session (requests you send, responses the server returns):
 → {"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"eval","arguments":{"source":"(* x x)"}}}
 ← {"jsonrpc":"2.0","id":3,"result":{"content":[{"type":"text","text":"25"}],"isError":false}}
 → {"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"eval","arguments":{"source":"(lenght nil)"}}}
-← {"jsonrpc":"2.0","id":4,"result":{"content":[{"type":"text","text":"Error: Unbound variable: LENGHT — did you mean LENGTH?"}],"isError":true}}
+← {"jsonrpc":"2.0","id":4,"result":{"content":[{"type":"text","text":"Error: unbound variable: LENGHT — did you mean LENGTH?"}],"isError":true}}
 ```
 
 ## Example agent configuration
