@@ -32,7 +32,7 @@ The Core text form of a term (symbols uppercased, plain reader datum rules):
     clauses   ::= ((SYM SYM term)*)
 
 `(vau (o e) body)` is Lamedh's operative (KERNEL.md §VI): exactly two
-symbols, `o` bound to the whole operand list and `e` to the caller's
+distinct symbols, `o` bound to the whole operand list and `e` to the caller's
 environment. A bare symbol as a lambda parameter list is a rest-only list:
 `(lambda r body)` binds `r` to every argument.
 
@@ -74,12 +74,15 @@ inductive Term where
 
 /- Decidable equality on terms, by structural recursion. Hand-written
 because `deriving DecidableEq` has no handler for a type that recurses
-through `List`/`Prod`. Constructors are compared first by `Term.ctorIdx`;
-the match below then needs only the same-constructor cases. `==` on `Term`
+through `List`/`Prod`. Constructors are compared first by `Term.ctorIdx`
+(a `match` on `Nat.decEq`, not an `if`, so the kernel and `decide` reduce
+it); the match below then needs only the same-constructor cases. `==` on `Term`
 is the `BEq` this instance induces, so it is lawful. -/
 mutual
   def Term.decEq (a b : Term) : Decidable (a = b) :=
-    if h : a.ctorIdx = b.ctorIdx then
+    match Nat.decEq a.ctorIdx b.ctorIdx with
+    | isFalse h => isFalse (fun e => h (congrArg Term.ctorIdx e))
+    | isTrue h =>
       match a, b, h with
       | .var x, .var y, _ =>
         if h1 : x = y then isTrue (by subst h1; rfl)
@@ -183,7 +186,6 @@ mutual
           | isTrue h2 => isTrue (by subst h1 h2; rfl)
           | isFalse _ => isFalse (by intro e; injection e; contradiction)
         else isFalse (by intro e; injection e; contradiction)
-    else isFalse (fun e => h (congrArg Term.ctorIdx e))
   termination_by structural a
 
   def Term.decEqList : (as bs : List Term) → Decidable (as = bs)
@@ -413,9 +415,12 @@ mutual
                 match symOfDatum env with
                 | .error e => .error e
                 | .ok e =>
-                  match ofDatum body with
-                  | .error e => .error e
-                  | .ok b => .ok (.vau ops e b)
+                  if ops = e then
+                    .error s!"core error: duplicate parameter {e} in vau parameter list"
+                  else
+                    match ofDatum body with
+                    | .error e => .error e
+                    | .ok b => .ok (.vau ops e b)
             | _ => .error "core error: malformed (vau (SYM SYM) body)"
           | _ => .error "core error: malformed (vau (SYM SYM) body)"
         | "APP" =>

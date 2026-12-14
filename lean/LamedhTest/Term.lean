@@ -139,6 +139,7 @@ def checkTermErr (input : String) : Bool :=
 #guard checkTermErr "(vau (o . e) (quote 1))"
 #guard checkTermErr "(vau o (quote 1))"
 #guard checkTermErr "(vau (o 1) (quote 1))"
+#guard checkTermErr "(vau (o o) (quote 1))"
 #guard checkTermErr "(vau (o e) (quote 1) (quote 2))"
 #guard checkTermErr "(app)"
 #guard checkTermErr "(seq)"
@@ -193,6 +194,19 @@ def checkTermErr (input : String) : Bool :=
 #guard decide (Value.int 1 ≠ .int 2)
 #guard decide (Var.dyn "X" ≠ .global "X")
 example : LawfulBEq Term := inferInstance
+-- kernel reduction (`#guard` runs compiled code; these do not)
+example : Term.var (.lex 0 0) ≠ .quote .nil := by decide
+example : Term.seq [] ≠ .prim "X" [] := by decide
+example : Term.seq [.quote .nil] ≠ .seq [.var (.lex 0 0)] := by decide
+example : Term.let_ [("X", .quote .nil)] (.quote .nil)
+    ≠ .let_ [("X", .var (.lex 0 0))] (.quote .nil) := by decide
+example : Term.handle (.quote .nil) [("E", "X", .seq [])]
+    ≠ .handle (.quote .nil) [("E", "X", .prim "P" [])] := by decide
+example : Term.vau "O" "E" (.app (.var (.global "F")) [.quote (.int 1)])
+    = .vau "O" "E" (.app (.var (.global "F")) [.quote (.int 1)]) := by decide
+example : (Term.var (.lex 0 0) == .quote .nil) = false := rfl
+example : (Term.app (.var (.lex 0 0)) [] == .app (.var (.lex 0 0)) [.quote .nil]) = false := rfl
+example : (Term.seq [.quote .nil] == .seq [.quote .nil]) = true := rfl
 example : (Term.seq [.quote .nil] = .seq [.quote .nil]) := by decide
 
 end LamedhTest
