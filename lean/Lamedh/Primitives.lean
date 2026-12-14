@@ -54,11 +54,15 @@ def raise (msg : String) (s : Store) : Outcome :=
 /-! ## Equality
 
 Every cons and condition field of a cell built by `Store.alloc` points to an
-earlier location, and no D3 primitive mutates a cell, so a walk from a
-location never goes deeper than `s.nextFree`. The `Nat` argument below is
-that depth bound: Lean's totality measure only (D11), never Lamedh fuel. On
-a store built by `alloc` it does not run out; if it does, the answer is
-`false`. -/
+earlier location, and no D3 primitive mutates a cell, so a path through
+fields from a location visits at most `s.nextFree` locations. The `Nat`
+arguments below bound that walk: Lean's totality measure only (D11), never
+Lamedh fuel. `valueEq` spends one step per location and one on the final
+atom, so `s.nextFree + 1` suffices. `printValue`/`printTail` spend up to two
+per location (the element and the rest of the list) and one on a final
+atom, so `2 * s.nextFree + 2` suffices. On a store built by `alloc` neither
+runs out; if one does, equality answers `false` and printing writes
+`...`. -/
 
 /-- The reference's value equality (`PartialEq for LispVal`, KERNEL Part
 IV): structural on conses and on conditions (message text and data),
@@ -111,7 +115,7 @@ def eqValue (s : Store) (a b : Value) : Bool :=
 decimal, symbols by name, `NIL` as `()`, lists with ` . ` before a non-`NIL`
 tail, strings quoted with the reader's escapes, and the other kinds as
 `<builtin>`, `<lambda>`, `<vau>`, `<environment>`, `#<error "msg" [data]>`.
-The `Nat` is the same depth bound as above; `...` marks where it ran out. -/
+The `Nat` is the printing bound above; `...` marks where it ran out. -/
 
 mutual
   def printValue : Nat → Store → Value → String
@@ -155,7 +159,7 @@ def messageText (s : Store) (m : Value) : String :=
   | .loc l =>
     match s.cells l with
     | some (.str x) => x
-    | _ => printValue (s.nextFree + 1) s m
+    | _ => printValue (2 * s.nextFree + 2) s m
   | _ => printValue 1 s m
 
 /-- The integers of an operand list, or `none` if any operand is not one. -/

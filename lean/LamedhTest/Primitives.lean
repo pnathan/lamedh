@@ -216,6 +216,16 @@ def messageOf (build : Store → (Value → Store → Outcome) → Outcome) : Op
   == some ("-9223372036854775808", .nil)
 #guard errInfo (Prim.apply .error [.nil] Store.empty) == some ("()", .nil)
 #guard messageOf (fun s k => listIn s [i 1] k) == some "(1)"
+-- dotted pairs and chains in a minimal store: the printing bound does not run out
+#guard messageOf (fun s k => consIn s (i 1) (i 2) k) == some "(1 . 2)"
+#guard messageOf (fun s k => consIn s (i 2) (i 3) fun p s₁ => consIn s₁ (i 1) p k)
+  == some "(1 2 . 3)"
+#guard messageOf (fun s k => consIn s (i 3) (i 4) fun p s₁ => consIn s₁ (i 2) p fun q s₂ =>
+  consIn s₂ (i 1) q k) == some "(1 2 3 . 4)"
+#guard messageOf (fun s k => consIn s (i 1) (i 2) fun p s₁ => consIn s₁ p (i 3) k)
+  == some "((1 . 2) . 3)"
+#guard messageOf (fun s k => consIn s (i 1) (sym "B") fun p s₁ => listIn s₁ [p] k)
+  == some "((1 . B))"
 #guard messageOf (fun s k => consIn s (i 2) (i 3) fun p s₁ =>
   cellIn s₁ (.str "a\nb") fun str s₂ => listIn s₂ [i 1, str, sym "C", p] k)
   == some "(1 \"a\\nb\" C (2 . 3))"
