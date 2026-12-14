@@ -24,13 +24,31 @@ inductive Token where
   | sym : String → Token
   | str : String → Token
 
-def isGenConstituent (c : Char) : Bool :=
+/-- KERNEL.md Part II, *Symbols*, general production: a symbol starts with a
+letter, `&`, `$` or `?`. `_` and `:` never start a general symbol. -/
+def isGenStart (c : Char) : Bool :=
+  isLetterC c || c == '&' || c == '$' || c == '?'
+
+/-- KERNEL.md Part II, *Symbols*, general production: the tail is
+`letter | digit | - * ? ! + = < > : _`. `&` and `$` do not occur in a tail. -/
+def isGenTail (c : Char) : Bool :=
   isLetterC c || isDigitC c ||
   c == '-' || c == '*' || c == '?' || c == '!' || c == '+' ||
-  c == '=' || c == '<' || c == '>' || c == ':' || c == '_' ||
-  c == '&' || c == '$'
+  c == '=' || c == '<' || c == '>' || c == ':' || c == '_'
 
-def isTokenChar (c : Char) : Bool := isGenConstituent c || c == '/' || c == '~'
+/-- KERNEL.md Part II, *Symbols*, keyword production: after the `:`, the first
+character is a letter, `&` or `$` (so `:?x` is not a keyword). -/
+def isKwStart (c : Char) : Bool :=
+  isLetterC c || c == '&' || c == '$'
+
+/-- KERNEL.md Part II, *Symbols*, keyword production: the tail is
+`letter | digit | - * ? ! + = < > _`; unlike the general tail it excludes `:`,
+so `:foo:bar` reads as `:FOO` then `:BAR`. -/
+def isKwTail (c : Char) : Bool := isGenTail c && c != ':'
+
+/-- Every character that can occur in some atom production: the union of the
+general start/tail, the keyword start/tail and the operator characters. -/
+def isTokenChar (c : Char) : Bool := isGenStart c || isGenTail c || isOpChar c
 
 def digitsToNat (ds : List Char) (acc : Nat) : Nat :=
   match ds with
@@ -42,67 +60,13 @@ def boundaryOk (rest : List Char) : Bool :=
   | none => true
   | some c => isDelimiter c
 
+/-- KERNEL.md Part II, *Integer literals*: a `Number` is a 64-bit
+two's-complement integer. -/
+def inInt64Range (i : Int) : Bool :=
+  decide (-(2 ^ 63 : Int) ≤ i) && decide (i < 2 ^ 63)
+
 def isEarmuffStart (c : Char) (d : Char) : Bool :=
   (c == '*' || c == '+') && isLetterC d
-
-def spanEarmuffTail : List Char → List Char × List Char
-  | [] => ([], [])
-  | c :: rest =>
-    if isLetterC c || isDigitC c || c == '-' then
-      let (run, rem) := spanEarmuffTail rest
-      (c :: run, rem)
-    else ([], c :: rest)
-
-theorem spanEarmuffTail_spec (cs : List Char) :
-    (spanEarmuffTail cs).1 ++ (spanEarmuffTail cs).2 = cs := by
-  induction cs with
-  | nil => rfl
-  | cons c rest ih =>
-    simp only [spanEarmuffTail]
-    split
-    · next _ => simp [ih]
-    · rfl
-
-/-- If `cs` starts with an earmuff (`* letter (letter|digit|-)* *` or the `+`
-spelling), return the whole earmuff token and the remainder. -/
-def scanEarmuff : List Char → Option (List Char × List Char)
-  | c :: l :: rest =>
-    if isEarmuffStart c l then
-      match spanEarmuffTail rest with
-      | (run, '*' :: rem') => some ((c :: l :: run) ++ ['*'], rem')
-      | _ => none
-    else none
-  | _ => none
-
-theorem scanEarmuff_some_spec {cs whole rem' : List Char}
-    (h : scanEarmuff cs = some (whole, rem')) : cs = whole ++ rem' ∧ 3 ≤ whole.length := by
-  cases cs with
-  | nil => simp [scanEarmuff] at h
-  | cons c cs' =>
-    cases cs' with
-    | nil => simp [scanEarmuff] at h
-    | cons l rest =>
-      simp only [scanEarmuff] at h
-      split at h
-      · next _ =>
-        cases hspan : spanEarmuffTail rest
-        case mk run rem =>
-          rw [hspan] at h
-          split at h
-          · next hstar =>
-            simp only [Option.some.injEq, Prod.mk.injEq] at h
-            rcases h with ⟨hw, hr⟩
-            subst hw; subst hr
-            have hspec := spanEarmuffTail_spec rest
-            rw [hspan] at hspec
-            simp only at hspec
-            injection hstar with hrun hr'
-            subst hrun; subst hr'
-            constructor
-            · rw [← hspec]; simp [List.append_assoc]
-            · simp
-          · simp at h
-      · simp at h
 
 def spanWhile (p : Char → Bool) : List Char → List Char × List Char
   | [] => ([], [])
@@ -122,21 +86,169 @@ theorem spanWhile_spec (p : Char → Bool) (cs : List Char) :
     · next _ => simp [ih]
     · rfl
 
-theorem spanWhile_snd_lt (p : Char → Bool) (cs : List Char) (hne : (spanWhile p cs).1 != []) :
-    (spanWhile p cs).2.length < cs.length := by
-  have hspec := spanWhile_spec p cs
-  have hlen : cs.length = (spanWhile p cs).1.length + (spanWhile p cs).2.length := by
-    have h := congrArg List.length hspec
-    simpa [List.length_append] using h.symm
-  have hpos : 0 < (spanWhile p cs).1.length := by
-    cases h : (spanWhile p cs).1 with
-    | nil => simp [h] at hne
-    | cons _ _ => simp
-  omega
+/-- If `cs` starts with an earmuff (`* letter (letter|digit|-)* *`, or the
+`+` spelling `+ letter (letter|digit|-)* +`), return the whole earmuff token
+and the remainder. The closer is the same character as the opener: `+foo+` and
+`*foo*` close, `+foo*` and `*foo+` do not (KERNEL.md Part II, *Earmuff* and
+*Plus-earmuff*). -/
+def scanEarmuff : List Char → Option (List Char × List Char)
+  | c :: l :: rest =>
+    if isEarmuffStart c l then
+      match spanWhile (fun x => isLetterC x || isDigitC x || x == '-') rest with
+      | (run, k :: rem') => if k == c then some ((c :: l :: run) ++ [k], rem') else none
+      | _ => none
+    else none
+  | _ => none
+
+/-- Keyword: `: (letter|&|$) (letter|digit|- * ? ! + = < > _)*`. -/
+def scanKeyword : List Char → Option (List Char × List Char)
+  | ':' :: k :: rest =>
+    if isKwStart k then
+      match spanWhile isKwTail rest with
+      | (run, rem') => some ((':' :: k :: run), rem')
+    else none
+  | _ => none
+
+/-- General: `(letter|&|$|?) (letter|digit|- * ? ! + = < > : _)*`. -/
+def scanGeneral : List Char → Option (List Char × List Char)
+  | c :: rest =>
+    if isGenStart c then
+      match spanWhile isGenTail rest with
+      | (run, rem') => some (c :: run, rem')
+    else none
+  | [] => none
+
+/-- Operator: a maximal run of `+ - * / = < > ! ~`. -/
+def scanOp : List Char → Option (List Char × List Char)
+  | c :: rest =>
+    if isOpChar c then
+      match spanWhile isOpChar rest with
+      | (run, rem') => some (c :: run, rem')
+    else none
+  | [] => none
+
+/-- The symbol productions in the reference's order (earmuff and plus-earmuff,
+keyword, general, operator). -/
+def scanSymbol (cs : List Char) : Option (List Char × List Char) :=
+  match scanEarmuff cs with
+  | some r => some r
+  | none =>
+    match scanKeyword cs with
+    | some r => some r
+    | none =>
+      match scanGeneral cs with
+      | some r => some r
+      | none => scanOp cs
+
+theorem scanEarmuff_spec {cs w r : List Char}
+    (h : scanEarmuff cs = some (w, r)) : cs = w ++ r ∧ 0 < w.length := by
+  cases cs with
+  | nil => simp [scanEarmuff] at h
+  | cons c cs' =>
+    cases cs' with
+    | nil => simp [scanEarmuff] at h
+    | cons l rest =>
+      simp only [scanEarmuff] at h
+      split at h
+      · next _ =>
+        have hspec := spanWhile_spec (fun x => isLetterC x || isDigitC x || x == '-') rest
+        generalize spanWhile (fun x => isLetterC x || isDigitC x || x == '-') rest = p at h hspec
+        obtain ⟨run, rem⟩ := p
+        cases rem with
+        | nil => simp at h
+        | cons k rem' =>
+          simp only at h
+          split at h
+          · simp only [Option.some.injEq, Prod.mk.injEq] at h
+            obtain ⟨hw, hr⟩ := h
+            subst hw; subst hr
+            simp only at hspec
+            rw [← hspec]
+            simp
+          · simp at h
+      · simp at h
+
+theorem scanKeyword_spec {cs w r : List Char}
+    (h : scanKeyword cs = some (w, r)) : cs = w ++ r ∧ 0 < w.length := by
+  cases cs with
+  | nil => simp [scanKeyword] at h
+  | cons c cs' =>
+    cases cs' with
+    | nil => simp [scanKeyword] at h
+    | cons k rest =>
+      by_cases hc : c = ':'
+      · subst hc
+        simp only [scanKeyword] at h
+        split at h
+        · have hspec := spanWhile_spec isKwTail rest
+          generalize spanWhile isKwTail rest = p at h hspec
+          obtain ⟨run, rem⟩ := p
+          simp only [Option.some.injEq, Prod.mk.injEq] at h
+          obtain ⟨hw, hr⟩ := h
+          subst hw; subst hr
+          simp only at hspec
+          rw [← hspec]
+          simp
+        · simp at h
+      · simp [scanKeyword, hc] at h
+        all_goals (first | contradiction | skip)
+
+theorem scanGeneral_spec {cs w r : List Char}
+    (h : scanGeneral cs = some (w, r)) : cs = w ++ r ∧ 0 < w.length := by
+  cases cs with
+  | nil => simp [scanGeneral] at h
+  | cons c rest =>
+    simp only [scanGeneral] at h
+    split at h
+    · have hspec := spanWhile_spec isGenTail rest
+      generalize spanWhile isGenTail rest = p at h hspec
+      obtain ⟨run, rem⟩ := p
+      simp only [Option.some.injEq, Prod.mk.injEq] at h
+      obtain ⟨hw, hr⟩ := h
+      subst hw; subst hr
+      simp only at hspec
+      rw [← hspec]
+      simp
+    · simp at h
+
+theorem scanOp_spec {cs w r : List Char}
+    (h : scanOp cs = some (w, r)) : cs = w ++ r ∧ 0 < w.length := by
+  cases cs with
+  | nil => simp [scanOp] at h
+  | cons c rest =>
+    simp only [scanOp] at h
+    split at h
+    · have hspec := spanWhile_spec isOpChar rest
+      generalize spanWhile isOpChar rest = p at h hspec
+      obtain ⟨run, rem⟩ := p
+      simp only [Option.some.injEq, Prod.mk.injEq] at h
+      obtain ⟨hw, hr⟩ := h
+      subst hw; subst hr
+      simp only at hspec
+      rw [← hspec]
+      simp
+    · simp at h
+
+theorem scanSymbol_spec {cs w r : List Char}
+    (h : scanSymbol cs = some (w, r)) : cs = w ++ r ∧ 0 < w.length := by
+  unfold scanSymbol at h
+  cases h1 : scanEarmuff cs with
+  | some p => rw [h1] at h; cases h; exact scanEarmuff_spec h1
+  | none =>
+    rw [h1] at h
+    cases h2 : scanKeyword cs with
+    | some p => rw [h2] at h; cases h; exact scanKeyword_spec h2
+    | none =>
+      rw [h2] at h
+      cases h3 : scanGeneral cs with
+      | some p => rw [h3] at h; cases h; exact scanGeneral_spec h3
+      | none => rw [h3] at h; exact scanOp_spec h
 
 /-- Split a maximal run of token characters into tokens, following the
-ordered symbol productions: `1+`/`1-`, numbers, earmuffs, operator runs,
-then general-symbol runs. -/
+ordered symbol productions: `1+`/`1-`, numbers, then `scanSymbol`. A decimal
+token outside the 64-bit range is a parse error: the reference reads it as a
+float (KERNEL.md Part II, *Decimal*), and `Datum` has no float, so the Core
+reader rejects it rather than wrapping or truncating. -/
 def classifyTokens (tok : List Char) (rest : List Char) : Except String (List Token) :=
   match tok with
   | [] => .ok []
@@ -149,83 +261,37 @@ def classifyTokens (tok : List Char) (rest : List Char) : Except String (List To
   | c :: rem =>
     if isDigitC c then
       if rem.all isDigitC && boundaryOk rest then
-        .ok [.int (digitsToNat (c :: rem) 0 : Int)]
+        if inInt64Range (digitsToNat (c :: rem) 0 : Int) then
+          .ok [.int (digitsToNat (c :: rem) 0 : Int)]
+        else .error s!"parse error: integer {String.ofList (c :: rem)} is outside the 64-bit range"
       else .error s!"parse error: token {String.ofList (c :: rem)} is not a number"
     else if c == '-' && (rem.head?.any isDigitC) then
       if rem.all isDigitC && boundaryOk rest then
-        .ok [.int (-(digitsToNat rem 0 : Int))]
+        if inInt64Range (-(digitsToNat rem 0 : Int)) then
+          .ok [.int (-(digitsToNat rem 0 : Int))]
+        else .error s!"parse error: integer {String.ofList (c :: rem)} is outside the 64-bit range"
       else .error s!"parse error: token {String.ofList (c :: rem)} is not a number"
-    else if isEarmuffStart c (rem.head?.getD ' ') then
-      match h : scanEarmuff (c :: rem) with
+    else
+      match h : scanSymbol (c :: rem) with
+      | none => .error s!"parse error: unexpected character {c}"
       | some (whole, rem') =>
-        have hspec := scanEarmuff_some_spec h
+        have hspec := scanSymbol_spec h
         have hlen : rem.length + 1 = whole.length + rem'.length := by
-          rw [← List.length_cons, hspec.1, List.length_append]
-        have hpos : 3 ≤ whole.length := hspec.2
-        have hc : (c :: rem).length = rem.length + 1 := rfl
+          have := congrArg List.length hspec.1
+          simpa [List.length_append] using this
+        have hpos : 0 < whole.length := hspec.2
         match rem' with
         | [] => .ok [.sym (upperString (String.ofList whole))]
         | _ =>
           match classifyTokens rem' rest with
           | .error e => .error e
           | .ok ts => .ok (.sym (upperString (String.ofList whole)) :: ts)
-      | none =>
-        if hOp : isOpChar c then
-          match hsw : spanWhile isOpChar (c :: rem) with
-          | (run, rem') =>
-            have hlt : rem'.length < (c :: rem).length := by
-              have h := spanWhile_snd_lt isOpChar (c :: rem) (by simp [spanWhile, hOp])
-              rwa [hsw] at h
-            match rem' with
-            | [] => .ok [.sym (upperString (String.ofList run))]
-            | _ =>
-              match classifyTokens rem' rest with
-              | .error e => .error e
-              | .ok ts => .ok (.sym (upperString (String.ofList run)) :: ts)
-        else if hGen : isGenConstituent c then
-          match hsw : spanWhile isGenConstituent (c :: rem) with
-          | (run, rem') =>
-            have hlt : rem'.length < (c :: rem).length := by
-              have h := spanWhile_snd_lt isGenConstituent (c :: rem) (by simp [spanWhile, hGen])
-              rwa [hsw] at h
-            match rem' with
-            | [] => .ok [.sym (upperString (String.ofList run))]
-            | _ =>
-              match classifyTokens rem' rest with
-              | .error e => .error e
-              | .ok ts => .ok (.sym (upperString (String.ofList run)) :: ts)
-        else .error s!"parse error: unexpected character {c}"
-    else if hOp : isOpChar c then
-      match hsw : spanWhile isOpChar (c :: rem) with
-      | (run, rem') =>
-        have hlt : rem'.length < (c :: rem).length := by
-          have h := spanWhile_snd_lt isOpChar (c :: rem) (by simp [spanWhile, hOp])
-          rwa [hsw] at h
-        match rem' with
-        | [] => .ok [.sym (upperString (String.ofList run))]
-        | _ =>
-          match classifyTokens rem' rest with
-          | .error e => .error e
-          | .ok ts => .ok (.sym (upperString (String.ofList run)) :: ts)
-    else if hGen : isGenConstituent c then
-      match hsw : spanWhile isGenConstituent (c :: rem) with
-      | (run, rem') =>
-        have hlt : rem'.length < (c :: rem).length := by
-          have h := spanWhile_snd_lt isGenConstituent (c :: rem) (by simp [spanWhile, hGen])
-          rwa [hsw] at h
-        match rem' with
-        | [] => .ok [.sym (upperString (String.ofList run))]
-        | _ =>
-          match classifyTokens rem' rest with
-          | .error e => .error e
-          | .ok ts => .ok (.sym (upperString (String.ofList run)) :: ts)
-    else .error s!"parse error: unexpected character {c}"
 termination_by tok.length
 decreasing_by
   all_goals
     first
     | assumption
-    | (have _h : (c :: rem).length = rem.length + 1 := rfl; omega)
+    | (simp only [List.length_cons] at hlen ⊢; omega)
 
 inductive TMode where
   | normal
