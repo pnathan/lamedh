@@ -1,5 +1,16 @@
 # v0.5.1 — unreleased
 
+- **New opt-in library `elaborate`: `core-term-p` (#893, part of #889).**
+  `lib/48-elaborate.lisp` (`--library elaborate`, `(require 'elaborate)`;
+  never autoloaded) scaffolds the elaborator to Lamedh Core.
+  `(core-term-p x)` is the well-formedness predicate over the D4 Core term
+  syntax and accepts exactly what `Term.ofDatum` in `lean/Lamedh/Term.lean`
+  accepts; `(core-datum-p x)` is the datum predicate behind `quote`.
+  `(elaborate form)` is a stub that signals `elaborate: unsupported form`
+  for every form until the elaboration passes land. Additive; the core
+  world is unchanged, and `(length (loaded-modules))` after a full load is
+  now 35.
+
 - **Truncated values in diagnostics mark circular arrays again (#937).**
   `print_limited` printed a self-containing array as `#(#(#(...` instead of
   `#<circular-array>`, and overflowed when the limit was `usize::MAX`.
