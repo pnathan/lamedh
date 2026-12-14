@@ -326,7 +326,10 @@ fn load_path(path: &str, env: &Shared<Environment>) -> bool {
     let metadata = match fs::metadata(path) {
         Ok(m) => m,
         Err(e) => {
-            eprintln!("Error getting metadata for {path}: {e}");
+            eprintln!(
+                "error: cannot load {path}: {}",
+                e.to_string().to_lowercase()
+            );
             return false;
         }
     };

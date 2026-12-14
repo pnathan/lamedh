@@ -1643,7 +1643,9 @@ pub(super) fn apply(
                 loop {
                     rest = crate::reader::skip_ws(rest);
                     let offset = src.len() - rest.len();
-                    match crate::reader::read_next_with_depth_limit(rest, env, limit) {
+                    match crate::reader::read_next_with_depth_limit_in_source(
+                        src, offset, rest, env, limit,
+                    ) {
                         Ok(None) => break,
                         Ok(Some((form, rem))) => {
                             let (line, col) = crate::reader::position_of(src, offset);
