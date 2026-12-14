@@ -16,14 +16,14 @@ inductive Value where
   | sym : String → Value
   | nil : Value
   | loc : Nat → Value
-deriving Repr, BEq
+deriving Repr, DecidableEq
 
 inductive Cell where
   | cons : Value → Value → Cell
   | str : String → Cell
   | env : List (String × Value) → Option Nat → Cell
   | closure : List String → Option String → Term → Nat → Cell
-  | operative : List String → Option String → String → Term → Nat → Cell
+  | operative : String → String → Term → Nat → Cell
 deriving BEq
 
 structure Store where

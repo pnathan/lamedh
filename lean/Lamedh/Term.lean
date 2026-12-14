@@ -15,7 +15,7 @@ The Core text form of a term (symbols uppercased, plain reader datum rules):
 
     term    ::= (lex Nat Nat) | (global SYM) | (dyn SYM)
               | (quote datum)
-              | (lambda params body) | (vau (params env) body)
+              | (lambda params body) | (vau (SYM SYM) body)
               | (app term term*) | (opapp term datum*) | (dispatch term datum*)
               | (if term term term)
               | (let binds body) | (letrec binds body)
@@ -26,10 +26,15 @@ The Core text form of a term (symbols uppercased, plain reader datum rules):
               | (handle term clauses)
               | (fence (SYM*) body)
               | (prim SYM term*)
-    params    ::= (SYM* [. SYM])
+    params    ::= (SYM* [. SYM]) | SYM
     binds     ::= ((SYM term)*)
-    varbinds  ::= ((var term)*)
+    varbinds  ::= (((dyn SYM) term)*)
     clauses   ::= ((SYM SYM term)*)
+
+`(vau (o e) body)` is Lamedh's operative (KERNEL.md §VI): exactly two
+symbols, `o` bound to the whole operand list and `e` to the caller's
+environment. A bare symbol as a lambda parameter list is a rest-only list:
+`(lambda r body)` binds `r` to every argument.
 
 `Term.ofDatum` reads one datum in this form and rejects anything else.
 -/
@@ -43,14 +48,14 @@ inductive Var where
   | lex : Nat → Nat → Var
   | global : String → Var
   | dyn : String → Var
-deriving Repr, BEq
+deriving Repr, DecidableEq
 
 /-- The Core term language (#811, D1). -/
 inductive Term where
   | var : Var → Term
   | quote : Datum → Term
   | lambda : List String → Option String → Term → Term
-  | vau : List String → Option String → String → Term → Term
+  | vau : String → String → Term → Term
   | app : Term → List Term → Term
   | opapp : Term → List Datum → Term
   | dispatch : Term → List Datum → Term
@@ -59,7 +64,7 @@ inductive Term where
   | letrec : List (String × Term) → Term → Term
   | set : Var → Term → Term
   | seq : List Term → Term
-  | dynbind : List (Var × Term) → Term → Term
+  | dynbind : List (String × Term) → Term → Term
   | catch : Term → Term → Term
   | throw : Term → Term → Term
   | unwindProtect : Term → Term → Term
@@ -67,55 +72,160 @@ inductive Term where
   | fence : List String → Term → Term
   | prim : String → List Term → Term
 
-/- Structural equality on terms. Hand-written (not `deriving BEq`) because
-the derive handler emits a constant the trusted audit rejects for a type
-that recurses through `List`/`Prod`. -/
+/- Decidable equality on terms, by structural recursion. Hand-written
+because `deriving DecidableEq` has no handler for a type that recurses
+through `List`/`Prod`. Constructors are compared first by `Term.ctorIdx`;
+the match below then needs only the same-constructor cases. `==` on `Term`
+is the `BEq` this instance induces, so it is lawful. -/
 mutual
-  def Term.beq : Term → Term → Bool
-    | .var x, .var y => x == y
-    | .quote a, .quote b => a == b
-    | .lambda xs r b, .lambda xs' r' b' => xs == xs' && r == r' && Term.beq b b'
-    | .vau xs r e b, .vau xs' r' e' b' => xs == xs' && r == r' && e == e' && Term.beq b b'
-    | .app f as, .app f' as' => Term.beq f f' && beqTermList as as'
-    | .opapp f ds, .opapp f' ds' => Term.beq f f' && ds == ds'
-    | .dispatch f ds, .dispatch f' ds' => Term.beq f f' && ds == ds'
-    | .ite a b c, .ite a' b' c' => Term.beq a a' && Term.beq b b' && Term.beq c c'
-    | .let_ bs b, .let_ bs' b' => beqSymPairs bs bs' && Term.beq b b'
-    | .letrec bs b, .letrec bs' b' => beqSymPairs bs bs' && Term.beq b b'
-    | .set x e, .set x' e' => x == x' && Term.beq e e'
-    | .seq ts, .seq ts' => beqTermList ts ts'
-    | .dynbind bs b, .dynbind bs' b' => beqVarPairs bs bs' && Term.beq b b'
-    | .catch a b, .catch a' b' => Term.beq a a' && Term.beq b b'
-    | .throw a b, .throw a' b' => Term.beq a a' && Term.beq b b'
-    | .unwindProtect a b, .unwindProtect a' b' => Term.beq a a' && Term.beq b b'
-    | .handle e cs, .handle e' cs' => Term.beq e e' && beqClauses cs cs'
-    | .fence cs b, .fence cs' b' => cs == cs' && Term.beq b b'
-    | .prim p as, .prim p' as' => p == p' && beqTermList as as'
-    | _, _ => false
+  def Term.decEq (a b : Term) : Decidable (a = b) :=
+    if h : a.ctorIdx = b.ctorIdx then
+      match a, b, h with
+      | .var x, .var y, _ =>
+        if h1 : x = y then isTrue (by subst h1; rfl)
+        else isFalse (by intro e; injection e; contradiction)
+      | .quote x, .quote y, _ =>
+        if h1 : x = y then isTrue (by subst h1; rfl)
+        else isFalse (by intro e; injection e; contradiction)
+      | .lambda xs r b, .lambda xs' r' b', _ =>
+        if h1 : xs = xs' then
+          if h2 : r = r' then
+            match Term.decEq b b' with
+            | isTrue h3 => isTrue (by subst h1 h2 h3; rfl)
+            | isFalse _ => isFalse (by intro e; injection e; contradiction)
+          else isFalse (by intro e; injection e; contradiction)
+        else isFalse (by intro e; injection e; contradiction)
+      | .vau o e b, .vau o' e' b', _ =>
+        if h1 : o = o' then
+          if h2 : e = e' then
+            match Term.decEq b b' with
+            | isTrue h3 => isTrue (by subst h1 h2 h3; rfl)
+            | isFalse _ => isFalse (by intro e; injection e; contradiction)
+          else isFalse (by intro e; injection e; contradiction)
+        else isFalse (by intro e; injection e; contradiction)
+      | .app f as, .app f' as', _ =>
+        match Term.decEq f f', Term.decEqList as as' with
+        | isTrue h1, isTrue h2 => isTrue (by subst h1 h2; rfl)
+        | isFalse _, _ => isFalse (by intro e; injection e; contradiction)
+        | _, isFalse _ => isFalse (by intro e; injection e; contradiction)
+      | .opapp f ds, .opapp f' ds', _ =>
+        if h2 : ds = ds' then
+          match Term.decEq f f' with
+          | isTrue h1 => isTrue (by subst h1 h2; rfl)
+          | isFalse _ => isFalse (by intro e; injection e; contradiction)
+        else isFalse (by intro e; injection e; contradiction)
+      | .dispatch f ds, .dispatch f' ds', _ =>
+        if h2 : ds = ds' then
+          match Term.decEq f f' with
+          | isTrue h1 => isTrue (by subst h1 h2; rfl)
+          | isFalse _ => isFalse (by intro e; injection e; contradiction)
+        else isFalse (by intro e; injection e; contradiction)
+      | .ite a b c, .ite a' b' c', _ =>
+        match Term.decEq a a', Term.decEq b b', Term.decEq c c' with
+        | isTrue h1, isTrue h2, isTrue h3 => isTrue (by subst h1 h2 h3; rfl)
+        | isFalse _, _, _ => isFalse (by intro e; injection e; contradiction)
+        | _, isFalse _, _ => isFalse (by intro e; injection e; contradiction)
+        | _, _, isFalse _ => isFalse (by intro e; injection e; contradiction)
+      | .let_ bs b, .let_ bs' b', _ =>
+        match Term.decEqSymPairs bs bs', Term.decEq b b' with
+        | isTrue h1, isTrue h2 => isTrue (by subst h1 h2; rfl)
+        | isFalse _, _ => isFalse (by intro e; injection e; contradiction)
+        | _, isFalse _ => isFalse (by intro e; injection e; contradiction)
+      | .letrec bs b, .letrec bs' b', _ =>
+        match Term.decEqSymPairs bs bs', Term.decEq b b' with
+        | isTrue h1, isTrue h2 => isTrue (by subst h1 h2; rfl)
+        | isFalse _, _ => isFalse (by intro e; injection e; contradiction)
+        | _, isFalse _ => isFalse (by intro e; injection e; contradiction)
+      | .set x t, .set x' t', _ =>
+        if h1 : x = x' then
+          match Term.decEq t t' with
+          | isTrue h2 => isTrue (by subst h1 h2; rfl)
+          | isFalse _ => isFalse (by intro e; injection e; contradiction)
+        else isFalse (by intro e; injection e; contradiction)
+      | .seq ts, .seq ts', _ =>
+        match Term.decEqList ts ts' with
+        | isTrue h1 => isTrue (by subst h1; rfl)
+        | isFalse _ => isFalse (by intro e; injection e; contradiction)
+      | .dynbind bs b, .dynbind bs' b', _ =>
+        match Term.decEqSymPairs bs bs', Term.decEq b b' with
+        | isTrue h1, isTrue h2 => isTrue (by subst h1 h2; rfl)
+        | isFalse _, _ => isFalse (by intro e; injection e; contradiction)
+        | _, isFalse _ => isFalse (by intro e; injection e; contradiction)
+      | .catch a b, .catch a' b', _ =>
+        match Term.decEq a a', Term.decEq b b' with
+        | isTrue h1, isTrue h2 => isTrue (by subst h1 h2; rfl)
+        | isFalse _, _ => isFalse (by intro e; injection e; contradiction)
+        | _, isFalse _ => isFalse (by intro e; injection e; contradiction)
+      | .throw a b, .throw a' b', _ =>
+        match Term.decEq a a', Term.decEq b b' with
+        | isTrue h1, isTrue h2 => isTrue (by subst h1 h2; rfl)
+        | isFalse _, _ => isFalse (by intro e; injection e; contradiction)
+        | _, isFalse _ => isFalse (by intro e; injection e; contradiction)
+      | .unwindProtect a b, .unwindProtect a' b', _ =>
+        match Term.decEq a a', Term.decEq b b' with
+        | isTrue h1, isTrue h2 => isTrue (by subst h1 h2; rfl)
+        | isFalse _, _ => isFalse (by intro e; injection e; contradiction)
+        | _, isFalse _ => isFalse (by intro e; injection e; contradiction)
+      | .handle t cs, .handle t' cs', _ =>
+        match Term.decEq t t', Term.decEqClauses cs cs' with
+        | isTrue h1, isTrue h2 => isTrue (by subst h1 h2; rfl)
+        | isFalse _, _ => isFalse (by intro e; injection e; contradiction)
+        | _, isFalse _ => isFalse (by intro e; injection e; contradiction)
+      | .fence cs b, .fence cs' b', _ =>
+        if h1 : cs = cs' then
+          match Term.decEq b b' with
+          | isTrue h2 => isTrue (by subst h1 h2; rfl)
+          | isFalse _ => isFalse (by intro e; injection e; contradiction)
+        else isFalse (by intro e; injection e; contradiction)
+      | .prim p as, .prim p' as', _ =>
+        if h1 : p = p' then
+          match Term.decEqList as as' with
+          | isTrue h2 => isTrue (by subst h1 h2; rfl)
+          | isFalse _ => isFalse (by intro e; injection e; contradiction)
+        else isFalse (by intro e; injection e; contradiction)
+    else isFalse (fun e => h (congrArg Term.ctorIdx e))
+  termination_by structural a
 
-  def beqTermList : List Term → List Term → Bool
-    | [], [] => true
-    | a :: as, b :: bs => Term.beq a b && beqTermList as bs
-    | _, _ => false
+  def Term.decEqList : (as bs : List Term) → Decidable (as = bs)
+    | [], [] => isTrue rfl
+    | [], _ :: _ => isFalse (by intro e; injection e)
+    | _ :: _, [] => isFalse (by intro e; injection e)
+    | a :: as, b :: bs =>
+      match Term.decEq a b, Term.decEqList as bs with
+      | isTrue h1, isTrue h2 => isTrue (by subst h1 h2; rfl)
+      | isFalse _, _ => isFalse (by intro e; injection e; contradiction)
+      | _, isFalse _ => isFalse (by intro e; injection e; contradiction)
 
-  def beqSymPairs : List (String × Term) → List (String × Term) → Bool
-    | [], [] => true
-    | (x, a) :: xs, (y, b) :: ys => x == y && Term.beq a b && beqSymPairs xs ys
-    | _, _ => false
+  def Term.decEqSymPairs : (as bs : List (String × Term)) → Decidable (as = bs)
+    | [], [] => isTrue rfl
+    | [], _ :: _ => isFalse (by intro e; injection e)
+    | _ :: _, [] => isFalse (by intro e; injection e)
+    | (x, a) :: as, (y, b) :: bs =>
+      if h0 : x = y then
+        match Term.decEq a b, Term.decEqSymPairs as bs with
+        | isTrue h1, isTrue h2 => isTrue (by subst h0 h1 h2; rfl)
+        | isFalse _, _ => isFalse (by intro e; injection e with e1; injection e1; contradiction)
+        | _, isFalse _ => isFalse (by intro e; injection e; contradiction)
+      else isFalse (by intro e; injection e with e1; injection e1; contradiction)
 
-  def beqVarPairs : List (Var × Term) → List (Var × Term) → Bool
-    | [], [] => true
-    | (x, a) :: xs, (y, b) :: ys => x == y && Term.beq a b && beqVarPairs xs ys
-    | _, _ => false
-
-  def beqClauses : List (String × String × Term) → List (String × String × Term) → Bool
-    | [], [] => true
-    | (c, x, a) :: cs, (d, y, b) :: ds =>
-      c == d && x == y && Term.beq a b && beqClauses cs ds
-    | _, _ => false
+  def Term.decEqClauses :
+      (as bs : List (String × String × Term)) → Decidable (as = bs)
+    | [], [] => isTrue rfl
+    | [], _ :: _ => isFalse (by intro e; injection e)
+    | _ :: _, [] => isFalse (by intro e; injection e)
+    | (c, x, a) :: as, (d, y, b) :: bs =>
+      if h0 : c = d then
+        if h1 : x = y then
+          match Term.decEq a b, Term.decEqClauses as bs with
+          | isTrue h2, isTrue h3 => isTrue (by subst h0 h1 h2 h3; rfl)
+          | isFalse _, _ =>
+            isFalse (by intro e; injection e with e1; injection e1 with _ e2; injection e2; contradiction)
+          | _, isFalse _ => isFalse (by intro e; injection e; contradiction)
+        else isFalse (by intro e; injection e with e1; injection e1 with _ e2; injection e2; contradiction)
+      else isFalse (by intro e; injection e with e1; injection e1; contradiction)
 end
 
-instance : BEq Term := ⟨Term.beq⟩
+instance : DecidableEq Term := Term.decEq
 
 def symOfDatum (d : Datum) : Except String String :=
   match d with
@@ -153,8 +263,12 @@ def symsOfDatums : List Datum → Except String (List String)
       | .error e => .error e
       | .ok ss => .ok (s :: ss)
 
-/-- A parameter list `(x ... [. r])`: symbols with an optional dotted tail. -/
+/-- A lambda parameter list: `(x ... [. r])`, symbols with an optional
+dotted tail, or a bare symbol `r`, the rest-only list `([], some r)`. -/
 def paramsOfDatum (d : Datum) : Except String (List String × Option String) :=
+  match d with
+  | .sym r => .ok ([], some r)
+  | _ =>
   match datumsOfList d with
   | .error e => .error e
   | .ok (ds, tail) =>
@@ -201,23 +315,25 @@ mutual
       | _ => .error "core error: expected a (SYM term) binding"
     | _ => .error "core error: expected a list of bindings"
 
-  def varPairsOfList (d : Datum) : Except String (List (Var × Term)) :=
+  def dynPairsOfList (d : Datum) : Except String (List (String × Term)) :=
     match d with
     | .nil => .ok []
     | .cons a t =>
       match a with
       | .cons v (.cons e .nil) =>
-        match ofDatum v with
-        | .error e => .error e
-        | .ok (.var x) =>
-          match ofDatum e with
+        match v with
+        | .cons (.sym "DYN") (.cons x .nil) =>
+          match symOfDatum x with
           | .error e => .error e
-          | .ok tm =>
-            match varPairsOfList t with
+          | .ok s =>
+            match ofDatum e with
             | .error e => .error e
-            | .ok ps => .ok ((x, tm) :: ps)
-        | .ok _ => .error "core error: dynbind binding head is not a variable"
-      | _ => .error "core error: expected a (var term) binding"
+            | .ok tm =>
+              match dynPairsOfList t with
+              | .error e => .error e
+              | .ok ps => .ok ((s, tm) :: ps)
+        | _ => .error "core error: dynbind binding head is not (dyn SYM)"
+      | _ => .error "core error: expected a ((dyn SYM) term) binding"
     | _ => .error "core error: expected a list of bindings"
 
   def clauseListOfDatum (d : Datum) : Except String (List (String × String × Term)) :=
@@ -290,18 +406,18 @@ mutual
           match t with
           | .cons pe (.cons body .nil) =>
             match pe with
-            | .cons ps (.cons env .nil) =>
-              match paramsOfDatum ps with
+            | .cons o (.cons env .nil) =>
+              match symOfDatum o with
               | .error e => .error e
-              | .ok (args, rest) =>
+              | .ok ops =>
                 match symOfDatum env with
                 | .error e => .error e
                 | .ok e =>
                   match ofDatum body with
                   | .error e => .error e
-                  | .ok b => .ok (.vau args rest e b)
-            | _ => .error "core error: malformed (vau (params env) body)"
-          | _ => .error "core error: malformed (vau (params env) body)"
+                  | .ok b => .ok (.vau ops e b)
+            | _ => .error "core error: malformed (vau (SYM SYM) body)"
+          | _ => .error "core error: malformed (vau (SYM SYM) body)"
         | "APP" =>
           match t with
           | .cons op rest =>
@@ -376,7 +492,7 @@ mutual
         | "DYNBIND" =>
           match t with
           | .cons bs (.cons body .nil) =>
-            match varPairsOfList bs with
+            match dynPairsOfList bs with
             | .error e => .error e
             | .ok binds =>
               match ofDatum body with

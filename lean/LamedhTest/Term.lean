@@ -49,9 +49,14 @@ def checkTermErr (input : String) : Bool :=
 #guard checkTerm "(lambda (x y) (lex 0 0))" (.lambda ["X", "Y"] none (.var (.lex 0 0)))
 #guard checkTerm "(lambda (x . r) (lex 0 1))" (.lambda ["X"] (some "R") (.var (.lex 0 1)))
 #guard checkTerm "(lambda () (quote nil))" (.lambda [] none (.quote .nil))
--- vau: operand tree, environment parameter, body
-#guard checkTerm "(vau ((x . r) e) (lex 0 0))" (.vau ["X"] (some "R") "E" (.var (.lex 0 0)))
-#guard checkTerm "(vau (() env) (global CAR))" (.vau [] none "ENV" (.var (.global "CAR")))
+-- lambda: a bare symbol is a rest-only parameter list
+#guard checkTerm "(lambda r (lex 0 0))" (.lambda [] (some "R") (.var (.lex 0 0)))
+#guard checkTerm "(lambda args (app (global LIST) (lex 0 0)))"
+  (.lambda [] (some "ARGS") (.app (.var (.global "LIST")) [.var (.lex 0 0)]))
+-- vau: exactly (ops env), ops bound to the whole operand list (KERNEL.md §VI)
+#guard checkTerm "(vau (x e) (quote 1))" (.vau "X" "E" (.quote (.int 1)))
+#guard checkTerm "(vau (o e) (lex 0 0))" (.vau "O" "E" (.var (.lex 0 0)))
+#guard checkTerm "(vau (ops env) (global CAR))" (.vau "OPS" "ENV" (.var (.global "CAR")))
 -- app / opapp / dispatch (D1 keeps dispatch)
 #guard checkTerm "(app (global F))" (.app (.var (.global "F")) [])
 #guard checkTerm "(app (global F) (lex 0 0) (quote 1))" (.app (.var (.global "F")) [.var (.lex 0 0), .quote (.int 1)])
@@ -77,8 +82,10 @@ def checkTermErr (input : String) : Bool :=
   (.seq [.quote (.int 1), .set (.global "X") (.quote (.int 2))])
 -- dynbind
 #guard checkTerm "(dynbind (((dyn X) (quote 1))) (lex 0 0))"
-  (.dynbind [(.dyn "X", .quote (.int 1))] (.var (.lex 0 0)))
+  (.dynbind [("X", .quote (.int 1))] (.var (.lex 0 0)))
 #guard checkTerm "(dynbind () (quote nil))" (.dynbind [] (.quote .nil))
+#guard checkTerm "(dynbind (((dyn A) (quote 1)) ((dyn B) (lex 0 0))) (quote nil))"
+  (.dynbind [("A", .quote (.int 1)), ("B", .var (.lex 0 0))] (.quote .nil))
 -- catch, throw, unwind-protect
 #guard checkTerm "(catch (quote 1) (lex 0 0))" (.catch (.quote (.int 1)) (.var (.lex 0 0)))
 #guard checkTerm "(throw (quote T) (quote 1))" (.throw (.quote (.sym "T")) (.quote (.int 1)))
@@ -118,11 +125,21 @@ def checkTermErr (input : String) : Bool :=
 #guard checkTermErr "(quote)"
 #guard checkTermErr "(quote 1 2)"
 #guard checkTermErr "(lambda (1) (quote 1))"
-#guard checkTermErr "(lambda x (quote 1))"
+#guard checkTermErr "(lambda 1 (quote 1))"
+#guard checkTermErr "(lambda \"r\" (quote 1))"
+#guard checkTermErr "(lambda r)"
 #guard checkTermErr "(lambda (x))"
 #guard checkTermErr "(lambda (x) (quote 1) (quote 2))"
-#guard checkTermErr "(vau (x e) (quote 1))"
 #guard checkTermErr "(vau ((x) e))"
+#guard checkTermErr "(vau (a b c) (quote 1))"
+#guard checkTermErr "(vau ((a) e) (quote 1))"
+#guard checkTermErr "(vau ((x . r) e) (quote 1))"
+#guard checkTermErr "(vau (() e) (quote 1))"
+#guard checkTermErr "(vau (o) (quote 1))"
+#guard checkTermErr "(vau (o . e) (quote 1))"
+#guard checkTermErr "(vau o (quote 1))"
+#guard checkTermErr "(vau (o 1) (quote 1))"
+#guard checkTermErr "(vau (o e) (quote 1) (quote 2))"
 #guard checkTermErr "(app)"
 #guard checkTermErr "(seq)"
 #guard checkTermErr "(seq (quote 1) . 2)"
@@ -139,6 +156,11 @@ def checkTermErr (input : String) : Bool :=
 #guard checkTermErr "(letrec ((x (quote 1)) (y)) (quote 1))"
 #guard checkTermErr "(dynbind (((quote 1) (quote 2))) (lex 0 0))"
 #guard checkTermErr "(dynbind ((x (quote 1))) (lex 0 0))"
+#guard checkTermErr "(dynbind (((lex 0 0) (quote 1))) (lex 0 0))"
+#guard checkTermErr "(dynbind (((global X) (quote 1))) (lex 0 0))"
+#guard checkTermErr "(dynbind (((dyn 1) (quote 1))) (lex 0 0))"
+#guard checkTermErr "(dynbind (((dyn X Y) (quote 1))) (lex 0 0))"
+#guard checkTermErr "(dynbind (((dyn X))) (lex 0 0))"
 #guard checkTermErr "(catch (quote 1))"
 #guard checkTermErr "(throw (quote 1) (quote 2) (quote 3))"
 #guard checkTermErr "(unwind-protect (quote 1))"
@@ -154,5 +176,23 @@ def checkTermErr (input : String) : Bool :=
 #guard checkTermErr "(unknown-head 1)"
 #guard checkTermErr "(app nil)"
 #guard checkTermErr "((lex 0 0))"
+
+-- decidable equality: `==` and `decide` agree, both reduce in the kernel
+#guard (Term.var (.lex 0 0) == .var (.lex 0 0))
+#guard !(Term.var (.lex 0 0) == .var (.lex 0 1))
+#guard !(Term.var (.lex 0 0) == .quote (.int 0))
+#guard decide (Term.vau "O" "E" (.quote .nil) ≠ .vau "O" "F" (.quote .nil))
+#guard decide (Term.lambda [] (some "R") (.var (.lex 0 0)) ≠ .lambda ["R"] none (.var (.lex 0 0)))
+#guard decide (Term.app (.var (.global "F")) [.quote (.int 1)] = .app (.var (.global "F")) [.quote (.int 1)])
+#guard decide (Term.app (.var (.global "F")) [.quote (.int 1)] ≠ .app (.var (.global "F")) [.quote (.int 2)])
+#guard decide (Term.let_ [("X", .quote .nil)] (.quote .nil) ≠ .let_ [("Y", .quote .nil)] (.quote .nil))
+#guard decide (Term.dynbind [("X", .quote .nil)] (.quote .nil) ≠ .let_ [("X", .quote .nil)] (.quote .nil))
+#guard decide (Term.handle (.quote .nil) [("E", "X", .var (.lex 0 0))]
+  ≠ .handle (.quote .nil) [("E", "X", .var (.lex 0 1))])
+#guard decide (Value.loc 3 = .loc 3)
+#guard decide (Value.int 1 ≠ .int 2)
+#guard decide (Var.dyn "X" ≠ .global "X")
+example : LawfulBEq Term := inferInstance
+example : (Term.seq [.quote .nil] = .seq [.quote .nil]) := by decide
 
 end LamedhTest
