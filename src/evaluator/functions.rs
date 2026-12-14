@@ -262,7 +262,43 @@ pub(super) fn check_named_arity(
     let LispVal::Symbol(name) = head else {
         return Ok(());
     };
-    check_arity_as(&name.borrow().name, func, got)
+    let (id, checked) = {
+        let n = name.borrow();
+        (n.id, check_arity_as(&n.name, func, got))
+    };
+    if checked.is_err() && matches!(func, LispVal::Lambda(_)) {
+        // The rejected call still claims its backtrace frame, as it did
+        // when `apply` itself raised the (then anonymous) arity error
+        // after the caller had noted the frame.
+        super::core::bt_note_tail(id);
+    }
+    checked
+}
+
+/// [`check_named_arity`] for a call whose operands stay unevaluated
+/// (macro, fexpr, vau). Counts `operands` only when `func` has an arity
+/// to check: a vau or a one-parameter fexpr takes the operand list as
+/// is, so walking it would be wasted work.
+pub(super) fn check_named_arity_unevaluated(
+    head: &LispVal,
+    func: &LispVal,
+    operands: &LispVal,
+) -> Result<(), LispError> {
+    let counted = match func {
+        LispVal::Macro(_) => true,
+        LispVal::Fexpr(f) => f.params.len() != 1,
+        _ => false,
+    };
+    if !counted || !matches!(head, LispVal::Symbol(_)) {
+        return Ok(());
+    }
+    let mut got = 0;
+    let mut rest = operands;
+    while let LispVal::Cons(c) = rest {
+        got += 1;
+        rest = &c.cdr;
+    }
+    check_named_arity(head, func, got)
 }
 
 /// [`check_named_arity`] for a callee already known by `name`, such as the

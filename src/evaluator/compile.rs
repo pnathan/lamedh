@@ -1174,7 +1174,10 @@ fn call_step(
     // operator expression (#226).
     if matches!(func, LispVal::Fexpr(_) | LispVal::Vau(_)) {
         let rest = match original {
-            LispVal::Cons(c) => c.cdr.clone(),
+            LispVal::Cons(c) => {
+                super::functions::check_named_arity_unevaluated(&c.car, &func, &c.cdr)?;
+                c.cdr.clone()
+            }
             _ => LispVal::Nil,
         };
         return apply_unevaluated(&func, &rest, env);

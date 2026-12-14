@@ -290,13 +290,7 @@ fn eval_application(
         func,
         LispVal::Macro(_) | LispVal::Vau(_) | LispVal::Fexpr(_)
     ) {
-        let mut got = 0;
-        let mut operands = rest;
-        while let LispVal::Cons(c) = operands {
-            got += 1;
-            operands = &c.cdr;
-        }
-        check_named_arity(first, &func, got)?;
+        check_named_arity_unevaluated(first, &func, rest)?;
         return apply_unevaluated(&func, rest, env);
     }
 

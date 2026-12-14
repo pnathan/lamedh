@@ -37,3 +37,34 @@ fn compiled_and_interpreted_calls_read_the_same() {
 fn anonymous_callees_keep_their_kind() {
     check("((lambda (x) x))", "lambda: expected 1 argument, got 0");
 }
+
+#[test]
+fn compiled_fexpr_calls_are_named_too() {
+    // Direct (tree-walked) and inside a compiled body read the same.
+    check(
+        "(progn (defexpr op (x y) x) (op 1))",
+        "OP: expected 2 arguments, got 1",
+    );
+    check(
+        "(progn (defexpr op (x y) x) (def h (lambda () (op 1))) (h))",
+        "OP: expected 2 arguments, got 1",
+    );
+}
+
+#[test]
+fn a_rejected_named_call_keeps_its_backtrace_frame() {
+    lamedh::with_large_stack(|| {
+        let env = Environment::with_stdlib();
+        eval_line("(def f (lambda (x) x))", &env);
+        assert_eq!(
+            eval_line("(handler-case (f) (error (er) (last-backtrace)))", &env),
+            "(F)"
+        );
+        eval_line("(defun g (x) x)", &env);
+        eval_line("(defun h () (list (g)))", &env);
+        assert_eq!(
+            eval_line("(handler-case (h) (error (er) (last-backtrace)))", &env),
+            "(G H)"
+        );
+    });
+}
