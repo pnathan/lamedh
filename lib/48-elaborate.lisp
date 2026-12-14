@@ -7,7 +7,7 @@
 ;;;
 ;;;   term    ::= (lex Nat Nat) | (global SYM) | (dyn SYM)
 ;;;             | (quote datum)
-;;;             | (lambda params body) | (vau (params env) body)
+;;;             | (lambda params body) | (vau (SYM SYM) body)
 ;;;             | (app term term*) | (opapp term datum*) | (dispatch term datum*)
 ;;;             | (if term term term)
 ;;;             | (let binds body) | (letrec binds body)
@@ -18,16 +18,18 @@
 ;;;             | (handle term clauses)
 ;;;             | (fence (SYM*) body)
 ;;;             | (prim SYM term*)
-;;;   params    ::= (SYM* [. SYM])
+;;;   params    ::= (SYM* [. SYM]) | SYM   (a bare SYM is the rest-only list)
 ;;;   binds     ::= ((SYM term)*)
-;;;   varbinds  ::= ((var term)*)       var     ::= (lex ..) | (global ..) | (dyn ..)
+;;;   varbinds  ::= (((dyn SYM) term)*)
+;;;   var       ::= (lex Nat Nat) | (global SYM) | (dyn SYM)   (set! targets)
 ;;;   clauses   ::= ((SYM SYM term)*)
 ;;;   datum     ::= integer | SYM | string | NIL | (datum . datum)
 ;;;
 ;;; The Lean side reads the same text with `Term.ofDatum`
 ;;; (lean/Lamedh/Term.lean); CORE-TERM-P accepts exactly what it accepts, so
-;;; a bare atom is NOT a term (`1` is `(quote 1)`), `seq` needs at least one
-;;; term, every list position is a proper list, and the operands of `opapp`
+;;; a bare atom is NOT a term (`1` is `(quote 1)`), `vau` takes exactly two
+;;; distinct symbols (operands, environment; KERNEL.md Part VI), `dynbind`
+;;; binders are `(dyn SYM)` only, `seq` needs at least one term, every list position is a proper list, and the operands of `opapp`
 ;;; and `dispatch` and the body of `quote` are plain datums (unchecked beyond
 ;;; being data).  `fence` carries capabilities only; fuel is out of scope
 ;;; (D11).
@@ -87,14 +89,16 @@
                 (and (= n 2) ($elab-sym-p (cadr x))))
                (t nil)))))
 
-;; (SYM* [. SYM]): symbols with an optional symbol tail; NIL is empty.
+;; (SYM* [. SYM]) or a bare non-NIL SYM (rest-only); NIL is the empty list.
 (defun $elab-params-p (x)
-  (when (and x (not (consp x))) (setq x 0))   ; a bare symbol is not a list
-  (while (consp x)
-    (if ($elab-sym-p (car x))
-        (setq x (cdr x))
-        (setq x 0)))
-  (or (null x) ($elab-sym-p x)))
+  (if (consp x)
+      (progn
+        (while (consp x)
+          (if ($elab-sym-p (car x))
+              (setq x (cdr x))
+              (setq x 0)))
+        (or (null x) ($elab-sym-p x)))
+      (or (null x) ($elab-sym-p x))))
 
 (defun $elab-term-list-p (list)
   (and (>= ($elab-proper-length list) 0)
@@ -106,10 +110,12 @@
        ($elab-sym-p (car b))
        (core-term-p (cadr b))))
 
-;; ((var term)*)
-(defun $elab-varbinding-p (b)
+;; (((dyn SYM) term)*)
+(defun $elab-dynbinding-p (b)
   (and (= ($elab-proper-length b) 2)
-       ($elab-var-p (car b))
+       (= ($elab-proper-length (car b)) 2)
+       (eq (car (car b)) 'dyn)
+       ($elab-sym-p (cadr (car b)))
        (core-term-p (cadr b))))
 
 ;; ((SYM SYM term)*)
@@ -134,8 +140,9 @@ Accepts exactly what lean/Lamedh/Term.lean `Term.ofDatum` accepts."
                 (and (= n 3)
                      (let ((pe (cadr x)))
                        (and (= ($elab-proper-length pe) 2)
-                            ($elab-params-p (car pe))
-                            ($elab-sym-p (cadr pe))))
+                            ($elab-sym-p (car pe))
+                            ($elab-sym-p (cadr pe))
+                            (not (eq (car pe) (cadr pe)))))
                      (core-term-p (car (cddr x)))))
                ((eq h 'app)
                 (and (>= n 2) (core-term-p (cadr x)) ($elab-term-list-p (cddr x))))
@@ -151,7 +158,7 @@ Accepts exactly what lean/Lamedh/Term.lean `Term.ofDatum` accepts."
                 (and (= n 3) ($elab-var-p (cadr x)) (core-term-p (car (cddr x)))))
                ((eq h 'seq) (and (>= n 2) ($elab-term-list-p (cdr x))))
                ((eq h 'dynbind)
-                (and (= n 3) ($elab-all-p #'$elab-varbinding-p (cadr x))
+                (and (= n 3) ($elab-all-p #'$elab-dynbinding-p (cadr x))
                      (core-term-p (car (cddr x)))))
                ((or (eq h 'catch) (eq h 'throw) (eq h 'unwind-protect))
                 (and (= n 3) (core-term-p (cadr x)) (core-term-p (car (cddr x)))))
