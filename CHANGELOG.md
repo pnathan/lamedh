@@ -3,6 +3,9 @@
 - **Truncated values in diagnostics mark circular arrays again (#937).**
   `print_limited` printed a self-containing array as `#(#(#(...` instead of
   `#<circular-array>`, and overflowed when the limit was `usize::MAX`.
+- **Breaking: an unbound name reads `unbound variable:` on both tiers (#770).**
+  The tree-walker capitalised it (`Unbound variable:`), so a program that matches
+  the old text must change.
 - **Optimizer: `$opt` works on repeat evaluation (#785).** The `$opt`
   cache-hit path called `(gethash form $opt-cache)` with the arguments
   reversed (`gethash` takes the table first), so any `$opt` site evaluated
@@ -104,7 +107,6 @@ every change; this summary only collects what can break a program.
 
 ## Upgrading: breaking changes at a glance
 
-- **Error text.** An unbound name now reads `unbound variable:` on both tiers; the tree-walker used to capitalise it (`Unbound variable:`), so programs that match the old text must change. (#770)
 - **CLI boot (PR #723).** `lamedh` starts in a small core world.
   Libraries outside the core never autoload: load them with
   `--library NAME` (repeatable; `--library all` restores the whole stdlib),
