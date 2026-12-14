@@ -2679,9 +2679,11 @@ impl Environment {
         let display = upper.clone();
         self.register_fn(&upper, move |args, _env| {
             if args.len() != arity {
-                return Err(LispError::Generic(format!(
-                    "{display}: expected {arity} argument(s), got {}",
-                    args.len()
+                return Err(LispError::Generic(crate::arity_message(
+                    &display,
+                    arity,
+                    false,
+                    args.len(),
                 )));
             }
             f.call_lisp(args).map_err(|i| {

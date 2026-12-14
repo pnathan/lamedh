@@ -471,6 +471,13 @@ pub trait LispValExtension: fmt::Debug {
     fn as_any(&self) -> &dyn std::any::Any;
 }
 
+/// `NAME: expected N argument(s), got M`, the text of every arity error.
+pub(crate) fn arity_message(callee: &str, want: usize, at_least: bool, got: usize) -> String {
+    let at_least = if at_least { "at least " } else { "" };
+    let plural = if want == 1 { "" } else { "s" };
+    format!("{callee}: expected {at_least}{want} argument{plural}, got {got}")
+}
+
 /// Runtime error type for the Lisp interpreter.
 ///
 /// Most user-visible errors are [`LispError::Generic`].  The other variants are

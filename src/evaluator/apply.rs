@@ -2238,11 +2238,7 @@ pub(super) fn apply(
             let mut guards: Vec<DynamicBinding> = Vec::new();
             if let Some(rest_param_id) = lambda.rest_param_id {
                 if args.len() < lambda.params.len() {
-                    return Err(LispError::Generic(format!(
-                        "lambda expected at least {} arguments, got {}",
-                        lambda.params.len(),
-                        args.len()
-                    )));
+                    return Err(arity_error("lambda", lambda.params.len(), true, args.len()));
                 }
                 for (id, arg) in lambda.param_ids.iter().zip(args.iter()) {
                     if has_dyn
@@ -2265,11 +2261,12 @@ pub(super) fn apply(
                 }
             } else {
                 if lambda.params.len() != args.len() {
-                    return Err(LispError::Generic(format!(
-                        "lambda expected {} arguments, got {}",
+                    return Err(arity_error(
+                        "lambda",
                         lambda.params.len(),
-                        args.len()
-                    )));
+                        false,
+                        args.len(),
+                    ));
                 }
                 for (id, arg) in lambda.param_ids.iter().zip(args) {
                     if has_dyn
@@ -2374,11 +2371,7 @@ pub(super) fn apply_owned(
             let mut guards: Vec<DynamicBinding> = Vec::new();
             if let Some(rest_param_id) = lambda.rest_param_id {
                 if args.len() < lambda.params.len() {
-                    return Err(LispError::Generic(format!(
-                        "lambda expected at least {} arguments, got {}",
-                        lambda.params.len(),
-                        args.len()
-                    )));
+                    return Err(arity_error("lambda", lambda.params.len(), true, args.len()));
                 }
                 // Move fixed args into the frame, keep the rest for the &rest list.
                 let n_fixed = lambda.params.len();
@@ -2404,11 +2397,12 @@ pub(super) fn apply_owned(
                 }
             } else {
                 if lambda.params.len() != args.len() {
-                    return Err(LispError::Generic(format!(
-                        "lambda expected {} arguments, got {}",
+                    return Err(arity_error(
+                        "lambda",
                         lambda.params.len(),
-                        args.len()
-                    )));
+                        false,
+                        args.len(),
+                    ));
                 }
                 // Move every arg directly into the frame — no clone.
                 for (id, arg) in lambda.param_ids.iter().zip(args) {
