@@ -199,9 +199,15 @@ fn let_star_rejects_the_shapes_the_interpreter_rejects() {
         "(defun-typed (ls int64) ((x int64)) (let* ((a int64 x)) a))",
         &e,
     );
-    assert!(r.contains("let* binding must be a (name init) pair"), "{r}");
+    assert!(
+        r.contains("LET*: each binding must be (NAME VALUE), got (A INT64 X)"),
+        "{r}"
+    );
     let r = eval_line("(hm-compile-lambda 'ls '(x) '((let* ((a int64 x)) a)))", &e);
-    assert!(r.contains("let* binding must be a (name init) pair"), "{r}");
+    assert!(
+        r.contains("LET*: each binding must be (NAME VALUE), got (A INT64 X)"),
+        "{r}"
+    );
     let r = eval_line("(defun-typed (lb int64) ((x int64)) (let* ((a x))))", &e);
     assert!(r.contains("let* requires a binding list"), "{r}");
 }
