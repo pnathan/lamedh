@@ -8,8 +8,8 @@ The value domain of Core (D7, #889): `BitVec 64` integers (so 64-bit
 wraparound is decidable), symbols, `NIL`, and store locations. A location
 addresses a `Cell` in the `Store`: cons, string, environment, closure,
 operative, primitive (a D3 primitive as a first-class value) or condition
-(the two-field value of KERNEL Part VIII, D8). `Store` is a total function `Nat → Option Cell` plus the
-next-free counter (D7).
+(the two-field value of KERNEL Part VIII, D8). `Store` is a total
+function `Nat → Option Cell` plus the next-free counter (D7).
 -/
 namespace Lamedh
 
@@ -18,14 +18,14 @@ inductive Value where
   | sym : String → Value
   | nil : Value
   | loc : Nat → Value
-deriving Repr, BEq
+deriving Repr, DecidableEq
 
 inductive Cell where
   | cons : Value → Value → Cell
   | str : String → Cell
   | env : List (String × Value) → Option Nat → Cell
   | closure : List String → Option String → Term → Nat → Cell
-  | operative : List String → Option String → String → Term → Nat → Cell
+  | operative : String → String → Term → Nat → Cell
   /-- A primitive operation as a value; two such cells holding the same
   `Prim` are `EQ` (KERNEL Part IV, "Builtin"). -/
   | prim : Prim → Cell

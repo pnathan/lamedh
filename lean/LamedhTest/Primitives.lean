@@ -125,6 +125,14 @@ def messageOf (build : Store → (Value → Store → Outcome) → Outcome) : Op
 #guard okVal (cellIn Store.empty (.closure ["X"] none (.var (.lex 0 0)) 7) fun x s =>
   cellIn s (.closure ["X"] none (.var (.lex 0 0)) 8) fun y s' =>
   Prim.apply .eq [x, y] s') == some .nil
+-- eq: operatives likewise
+#guard okVal (cellIn Store.empty (.operative "O" "E" (.var (.lex 0 0)) 7) fun x s =>
+  cellIn s (.operative "O" "E" (.var (.lex 0 0)) 7) fun y s' =>
+  Prim.apply .eq [x, y] s') == some .t
+#guard okVal (cellIn Store.empty (.operative "O" "E" (.var (.lex 0 0)) 7) fun x s =>
+  cellIn s (.operative "O" "E" (.var (.lex 0 0)) 8) fun y s' =>
+  Prim.apply .eq [x, y] s') == some .nil
+#guard messageOf (fun s k => cellIn s (.operative "O" "E" (.var (.lex 0 0)) 0) k) == some "<vau>"
 -- eq: environments by identity
 #guard okVal (cellIn Store.empty (.env [] none) fun x s =>
   cellIn s (.env [] none) fun y s' => Prim.apply .eq [x, y] s') == some .nil
