@@ -66,6 +66,17 @@
   harness now collects annotations while a form accumulates and compares
   each with the form's value.
 
+- **Breaking: three stdlib defects (#797).** `cset`/`csetq` now set the
+  global binding (via value-level `set`) instead of assigning the
+  innermost lexical binding, and accept the Lisp 1.5 quoted spelling
+  `(cset 'x 5)`; programs that used `csetq` to update a shadowing
+  lexical binding now update the global instead -- use `setq` for the
+  lexical assignment. Direct `set` on a gensym now writes the gensym's
+  own value cell rather than the same-named interned symbol's cell.
+  `alist-get` finds a `NIL` key in Elisp order. `(setf (gethash key
+  table) v)` accepts the Common Lisp argument order as the cl-compat
+  header promised, alongside collection-first. sbcl copies synced.
+
 - **Optimizer: multi-form `let` bodies survive (#784).** `opt-pass-let` and
   `opt-collapse-frames` read the body as `(caddr form)`, discarding every
   form after the first, so `(let ((x 1)) (setq y 10) (+ x y))` optimized to

@@ -247,6 +247,10 @@
 (deftest alist-helpers
   (assert-equal (alist-get '((a . 1) (b . 2)) 'b) 2)
   (assert-nil   (alist-get '((a . 1)) 'z))
+  ;; #797: NIL key needs a proper pair list for the Elisp order.
+  (assert-equal (alist-get nil '((nil . 1))) 1)
+  (assert-nil   (alist-get nil '(a . b)))
+  (assert-nil   (alist-get nil '(a b)))
   (assert-equal (alist-put '((a . 1) (b . 2)) 'b 9) '((a . 1) (b . 9)))
   (assert-equal (rassoc 2 '((a . 1) (b . 2))) '(b . 2)))
 
@@ -338,3 +342,34 @@
   (assert-equal (format nil "~a" "hi") "hi")
   (assert-equal (format nil "100~~") "100~")
   (assert-equal (format nil "~d apples" 7) "7 apples"))
+
+;;; ---- #797 cset writes the current environment's root --------------------
+
+(deftest cset-fresh-environment-root
+  (let ((e (make-environment)))
+    (assert-equal (eval '(progn (def cset797-root 1)
+                                (cset cset797-root 5)
+                                cset797-root)
+                        e)
+                  5)))
+
+(deftest cset-compiled-closure-environment
+  ;; A compiled closure invoked from a fresh environment must SET in
+  ;; its own (default) root, not the caller's: (5 1), not (1 5).
+  (cset s797x 1)
+  (def s797f (lambda () (set 's797x 5)))
+  (let ((e (make-environment)))
+    (eval '(def s797x 1) e)
+    (eval (list 'funcall s797f) e)
+    (assert-equal (list s797x (eval 's797x e)) '(5 1))))
+
+(deftest spawn-copied-closure-isolation-797
+  ;; A worker copied into a spawned child's snapshot must SET the
+  ;; child's global, not the parent's, on both the direct-call and
+  ;; FUNCALL dispatch paths.
+  (cset s797sx 1)
+  (def s797sw (lambda () (set 's797sx 5)))
+  (await (spawn () (s797sw)))
+  (assert-equal s797sx 1)
+  (await (spawn () (funcall s797sw)))
+  (assert-equal s797sx 1))

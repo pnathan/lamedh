@@ -566,10 +566,12 @@ pub(super) fn apply(
                 };
                 let name = s.borrow().name.clone();
                 crate::evaluator::core::check_bindable(&name, "SET")?;
-                let old = env.global_value(&name);
-                env.global_set(&name, args[1].clone());
-                // Rebinding a typed name retires its typed edition (#673).
-                env.retire_rebound(&name, old.as_ref(), &args[1]);
+                let (old, interned_here) = env.global_set_symbol(s, args[1].clone());
+                // Rebinding a typed name retires its typed edition (#673);
+                // a gensym target has no typed edition to retire.
+                if interned_here {
+                    env.retire_rebound(&name, old.as_ref(), &args[1]);
+                }
                 Ok(args[1].clone())
             }
             // (declare-instance! 'name '(-> (shape ...) ret)) — register one
