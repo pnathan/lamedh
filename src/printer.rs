@@ -43,6 +43,183 @@ pub fn print(val: &LispVal) -> String {
     out
 }
 
+/// Like [`print()`], but stops once the output exceeds `max_chars`
+/// characters (the result may hold `max_chars + 1` characters, so callers
+/// can tell it was cut). Shared structure is never expanded past the
+/// limit: every level of nesting emits at least one character before its
+/// children are visited, so a value like 25 levels of `(cons d d)` --
+/// whose full printing has 2^25 leaves -- costs O(max_chars), not
+/// O(printed size). For diagnostics that embed a user value.
+pub fn print_limited(val: &LispVal, max_chars: usize) -> String {
+    enum Task {
+        Val(LispVal),
+        /// The remaining cdr of a list being printed.
+        Tail(LispVal),
+        Text(String),
+        /// The innermost open array has been printed.
+        CloseArray,
+    }
+    fn push_bounded(out: &mut String, s: &str, max_chars: usize) {
+        let cur = out.chars().count();
+        if cur > max_chars {
+            return;
+        }
+        out.extend(s.chars().take((max_chars - cur).saturating_add(1)));
+    }
+    fn push_seq(stack: &mut Vec<Task>, seq: Vec<Task>) {
+        stack.extend(seq.into_iter().rev());
+    }
+    let mut out = String::new();
+    let mut stack = vec![Task::Val(val.clone())];
+    // Arrays on the path from the root to the value being printed.
+    let mut open_arrays: Vec<usize> = Vec::new();
+    while let Some(task) = stack.pop() {
+        if out.chars().count() > max_chars {
+            break;
+        }
+        match task {
+            Task::Text(s) => push_bounded(&mut out, &s, max_chars),
+            Task::CloseArray => {
+                open_arrays.pop();
+            }
+            Task::Tail(v) => match &v {
+                LispVal::Nil => push_bounded(&mut out, ")", max_chars),
+                LispVal::Cons(cell) => push_seq(
+                    &mut stack,
+                    vec![
+                        Task::Text(" ".to_string()),
+                        Task::Val(cell.car.clone()),
+                        Task::Tail(cell.cdr.clone()),
+                    ],
+                ),
+                other => push_seq(
+                    &mut stack,
+                    vec![
+                        Task::Text(" . ".to_string()),
+                        Task::Val(other.clone()),
+                        Task::Text(")".to_string()),
+                    ],
+                ),
+            },
+            Task::Val(v) => match &v {
+                LispVal::Cons(cell) => push_seq(
+                    &mut stack,
+                    vec![
+                        Task::Text("(".to_string()),
+                        Task::Val(cell.car.clone()),
+                        Task::Tail(cell.cdr.clone()),
+                    ],
+                ),
+                LispVal::Array(a) => {
+                    let addr = crate::Shared::as_ptr(a) as *const () as usize;
+                    if open_arrays.contains(&addr) {
+                        push_bounded(&mut out, "#<circular-array>", max_chars);
+                        continue;
+                    }
+                    open_arrays.push(addr);
+                    let (elems, len) = {
+                        let borrowed = a.borrow();
+                        (
+                            borrowed
+                                .iter()
+                                .take(ARRAY_PRINT_LIMIT)
+                                .cloned()
+                                .collect::<Vec<_>>(),
+                            borrowed.len(),
+                        )
+                    };
+                    let mut seq = vec![Task::Text("#(".to_string())];
+                    for (i, e) in elems.iter().enumerate() {
+                        if i > 0 {
+                            seq.push(Task::Text(" ".to_string()));
+                        }
+                        seq.push(Task::Val(e.clone()));
+                    }
+                    if len > elems.len() {
+                        if !elems.is_empty() {
+                            seq.push(Task::Text(" ".to_string()));
+                        }
+                        seq.push(Task::Text(format!("#<...{} more>", len - elems.len())));
+                    }
+                    seq.push(Task::Text(")".to_string()));
+                    seq.push(Task::CloseArray);
+                    push_seq(&mut stack, seq);
+                }
+                LispVal::TypedArray(a) => {
+                    let len = a.len();
+                    let shown = ARRAY_LIMIT.with(|l| l.get()).map_or(len, |n| n.min(len));
+                    let open = if a.is_empty() {
+                        format!("#<typed-array:{}", a.elem)
+                    } else {
+                        format!("#<typed-array:{} ", a.elem)
+                    };
+                    let mut seq = vec![Task::Text(open)];
+                    for i in 0..shown {
+                        let Some(e) = a.get(i) else { break };
+                        if i > 0 {
+                            seq.push(Task::Text(" ".to_string()));
+                        }
+                        seq.push(Task::Val(e));
+                    }
+                    if shown < len {
+                        if shown > 0 {
+                            seq.push(Task::Text(" ".to_string()));
+                        }
+                        seq.push(Task::Text(format!("#<...{} more>", len - shown)));
+                    }
+                    seq.push(Task::Text(">".to_string()));
+                    push_seq(&mut stack, seq);
+                }
+                LispVal::Struct(s) => {
+                    let mut seq = vec![Task::Text(format!("#S({}", s.type_name))];
+                    for f in &s.fields {
+                        seq.push(Task::Text(" ".to_string()));
+                        seq.push(Task::Val(f.clone()));
+                    }
+                    seq.push(Task::Text(")".to_string()));
+                    push_seq(&mut stack, seq);
+                }
+                LispVal::Error(e) => {
+                    let mut seq = vec![Task::Text(format!("#<error {:?}", e.message))];
+                    if e.data != LispVal::Nil {
+                        seq.push(Task::Text(" ".to_string()));
+                        seq.push(Task::Val(e.data.clone()));
+                    }
+                    seq.push(Task::Text(">".to_string()));
+                    push_seq(&mut stack, seq);
+                }
+                LispVal::String(s) => {
+                    push_bounded(&mut out, "\"", max_chars);
+                    for c in s.chars() {
+                        if out.chars().count() > max_chars {
+                            break;
+                        }
+                        match c {
+                            '"' => push_bounded(&mut out, "\\\"", max_chars),
+                            '\\' => push_bounded(&mut out, "\\\\", max_chars),
+                            '\n' => push_bounded(&mut out, "\\n", max_chars),
+                            '\t' => push_bounded(&mut out, "\\t", max_chars),
+                            '\r' => push_bounded(&mut out, "\\r", max_chars),
+                            '\0' => push_bounded(&mut out, "\\0", max_chars),
+                            _ => push_bounded(&mut out, &c.to_string(), max_chars),
+                        }
+                    }
+                    push_bounded(&mut out, "\"", max_chars);
+                }
+                LispVal::Symbol(s) => {
+                    let name = s.borrow().name.clone();
+                    push_bounded(&mut out, &name, max_chars);
+                }
+                other => {
+                    let s = print(other);
+                    push_bounded(&mut out, &s, max_chars);
+                }
+            },
+        }
+    }
+    out
+}
+
 // Appends `val` to `out`.  Everything is written into the one buffer, so
 // printing is linear in the output size; a list's spine is walked in a loop
 // and only `car`s recurse, so a long list costs no Rust stack (issue #509).
@@ -385,5 +562,66 @@ mod tests {
         let lisp_val = LispVal::Symbol(s);
         // Symbols always print as just their name, regardless of plist
         assert_eq!(print(&lisp_val), "a");
+    }
+}
+
+#[cfg(test)]
+mod print_limited_tests {
+    use super::*;
+    use crate::environment::Environment;
+
+    #[test]
+    fn print_limited_matches_print_under_the_limit() {
+        let env = Environment::new();
+        let dotted = LispVal::cons(
+            LispVal::Symbol(env.intern_symbol("a")),
+            LispVal::Symbol(env.intern_symbol("b")),
+        );
+        let nested = LispVal::list(vec![
+            LispVal::Symbol(env.intern_symbol("x")),
+            LispVal::Number(1),
+            LispVal::string("hi\n"),
+            dotted,
+            LispVal::Nil,
+        ]);
+        assert_eq!(print_limited(&nested, 1000), print(&nested));
+        assert_eq!(print_limited(&nested, 1000), "(x 1 \"hi\\n\" (a . b) ())");
+    }
+
+    #[test]
+    fn print_limited_stops_at_the_limit_on_shared_structure() {
+        let env = Environment::new();
+        let mut d = LispVal::Symbol(env.intern_symbol("x"));
+        for _ in 0..25 {
+            d = LispVal::cons(d.clone(), d);
+        }
+        let out = print_limited(&d, 60);
+        assert_eq!(out.chars().count(), 61);
+        assert!(out.starts_with("((((("), "{out}");
+    }
+
+    #[test]
+    fn print_limited_accepts_usize_max() {
+        let val = LispVal::list(vec![LispVal::Number(1), LispVal::string("hi")]);
+        assert_eq!(print_limited(&val, usize::MAX), print(&val));
+    }
+
+    #[test]
+    fn print_limited_marks_circular_arrays() {
+        let env = Environment::new_with_builtins();
+        let run = |code: &str| crate::eval_str(code, &env).unwrap();
+        run("(setq a (array 2))");
+        run("(store a 0 a)");
+        run("(store a 1 a)");
+        let a = run("a");
+        assert_eq!(
+            print_limited(&a, 100),
+            "#(#<circular-array> #<circular-array>)"
+        );
+        // Siblings that repeat without a cycle still print in full.
+        run("(setq b (array 1))");
+        run("(store b 0 1)");
+        let twice = LispVal::list(vec![run("b"), run("b")]);
+        assert_eq!(print_limited(&twice, 100), "(#(1) #(1))");
     }
 }

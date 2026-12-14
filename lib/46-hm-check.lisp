@@ -923,7 +923,7 @@ NIL. One argument only. Mirrors lower_small_numeric in src/jit/elaboration.rs."
     ((member head '(and or)) (progn (hm-elab-all state tyenv args) 'any))
     ((eq head 'if) (hm-elab-if state tyenv args))
     ;; hm-elab-let binds sequentially: exactly `let*` (#513).
-    ((member head '(let let-typed)) (hm-elab-let state tyenv args))
+    ((member head '(let let-typed)) (hm-elab-let state tyenv args nil head))
     ((eq head 'let*) (hm-elab-let state tyenv (hm-check-let-star args)))
     ((eq head 'progn) (hm-elab-body state tyenv args))
     ((eq head 'char-code) (hm-elab-char-code state tyenv args))
@@ -982,7 +982,7 @@ Cx::elab_stmt."
     ((not (and (hm-codegen-p state) (consp form))) (hm-elab state tyenv form))
     ((member (car form) '(cond when unless case))
      (hm-elab state tyenv (hm-desugar-branch (car form) (cdr form) t)))
-    ((member (car form) '(let let-typed)) (hm-elab-let state tyenv (cdr form) t))
+    ((member (car form) '(let let-typed)) (hm-elab-let state tyenv (cdr form) t (car form)))
     ((eq (car form) 'let*)
      (hm-elab-let state tyenv (hm-check-let-star (cdr form)) t))
     ((eq (car form) 'progn) (hm-elab-body state tyenv (cdr form) t))
@@ -1053,6 +1053,47 @@ desugar_branch in src/jit/elaboration.rs."
                  (hm-desugar-branch 'cond clauses stmt)))))
     (t (error "hm-desugar-branch"))))
 
+(defun hm-print-limited (value limit)
+  "Render VALUE for a diagnostic, stopping traversal once LIMIT characters
+have been emitted, then truncating to LIMIT with an ellipsis. The Lisp
+twin of printer::print_limited: shared structure is never expanded past
+the limit, because every nesting level emits a character before its
+children are visited. Only list structure is walked; atoms render with
+PRIN1-TO-STRING, and opaque values render as #<...> rather than
+expanding their contents."
+  (let ((out "") (stack (list (cons 'val value))))
+    (while (and stack (<= (string-length out) limit))
+      (let ((task (car stack)))
+        (setq stack (cdr stack))
+        (cond
+          ((eq (car task) 'text)
+           (setq out (concat out (cdr task))))
+          ((eq (car task) 'tail)
+           (let ((v (cdr task)))
+             (cond
+               ((null v) (setq out (concat out ")")))
+               ((consp v)
+                (setq stack (cons (cons 'text " ")
+                                  (cons (cons 'val (car v))
+                                        (cons (cons 'tail (cdr v)) stack)))))
+               (t
+                (setq stack (cons (cons 'text " . ")
+                                  (cons (cons 'val v)
+                                        (cons (cons 'text ")") stack))))))))
+          (t
+           (let ((v (cdr task)))
+             (cond
+               ((consp v)
+                (setq stack (cons (cons 'text "(")
+                                  (cons (cons 'val (car v))
+                                        (cons (cons 'tail (cdr v)) stack)))))
+               ((or (null v) (symbolp v) (stringp v) (numberp v))
+                (setq out (concat out (prin1-to-string v))))
+               (t (setq out (concat out "#<...>")))))))))
+    (if (> (string-length out) limit)
+        (concat (substring out 0 (- limit 3)) "...")
+        out)))
+
 (defun hm-check-let-star (args)
   "ARGS of a `let*`, unchanged, once they have the evaluator's shapes (#522): a
 binding list, a body, and every binding a `(name init)` pair -- so `let-typed`'s
@@ -1061,11 +1102,22 @@ src/jit/elaboration.rs."
   (cond
     ((or (null (cdr args)) (not (listp (car args))))
      (error "let* requires a binding list and at least one body form"))
-    ((not (every (lambda (b) (and (consp b) (symbolp (car b))
-                                  (consp (cdr b)) (null (cddr b))))
-                 (car args)))
-     (error "let* binding must be a (name init) pair"))
-    (t args)))
+    (t (let ((bad (hm-bad-let-star-binding (car args))))
+         (if bad
+             (error (concat "LET*: each binding must be (NAME VALUE), got "
+                            (hm-print-limited (car bad) 60)))
+             args)))))
+
+(defun hm-bad-let-star-binding (bindings)
+  "A one-element list holding the first binding that is not a `(name init)`
+pair, or NIL when every binding is well-shaped. The wrapper keeps a bad
+binding that is itself NIL distinguishable from no bad binding."
+  (cond
+    ((null bindings) nil)
+    ((let ((b (car bindings)))
+       (and (consp b) (symbolp (car b)) (consp (cdr b)) (null (cddr b))))
+     (hm-bad-let-star-binding (cdr bindings)))
+    (t (list (car bindings)))))
 
 ;;; ---- arithmetic and comparison -------------------------------------------
 
@@ -1275,8 +1327,7 @@ false, so the IF is that boolean. Mirrors Cx::nil_meets_bool."
 (defun hm-elab-if (state tyenv args)
   "`(if c then else)`. The condition follows Lisp truthiness (any type)."
   (if (not (= (length args) 3))
-      (error (concat "`if` expects (if cond then else), got "
-                     (princ-to-string (length args)) " args"))
+      (error "IF takes exactly three operands (test then else); for one arm use WHEN or UNLESS")
       (progn
         (let ((tc (hm-elab state tyenv (car args))))
           ;; The codegen path requires a real BOOL condition.
@@ -1433,7 +1484,7 @@ native annotation parser accepts."
          (error "type must be a scalar, struct, `array`, or `(array T)`")))
     (t (error "bad type annotation"))))
 
-(defun hm-elab-let (state tyenv args &optional stmt)
+(defun hm-elab-let (state tyenv args &optional stmt form)
   "`(let ((name init) ...) body...)`, and LET-TYPED's `(name type init)` shape
 which pins the type explicitly. Bindings are MONOTYPES and all enter scope
 together for the body (matching the native Scope discipline). STMT: the
@@ -1458,7 +1509,10 @@ LET's value is discarded, so its body is elaborated in statement mode (#513)."
                            (v (hm-fresh state)))
                        (hm-unify! state v init-ty)
                        (setq inner (cons (cons (car parts) v) inner))))
-                    (t (error "`let-typed` binding must be (name type init) or (name init)")))))
+                    (t (error (concat (if (eq form 'let-typed)
+                                           "LET-TYPED: each binding must be (NAME TYPE VALUE) or (NAME VALUE), got "
+                                           "LET: each binding must be (NAME VALUE), got ")
+                                       (hm-print-limited b 60)))))))
               (car args))
         (hm-elab-body state inner (cdr args) stmt))))
 
@@ -2282,7 +2336,7 @@ the portable registry)."
     ((member head '(and or)) (hm-elab-logic state tyenv head args))
     ((eq head 'if) (hm-elab-if state tyenv args))
     ;; hm-elab-let binds sequentially: exactly `let*` (#513).
-    ((member head '(let let-typed)) (hm-elab-let state tyenv args))
+    ((member head '(let let-typed)) (hm-elab-let state tyenv args nil head))
     ((eq head 'let*) (hm-elab-let state tyenv (hm-check-let-star args)))
     ((eq head 'progn) (hm-elab-body state tyenv args))
     ((eq head 'setq) (hm-elab-setq state tyenv args))

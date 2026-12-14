@@ -594,7 +594,7 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
                             return Ok(TcoStep::TailCall(next_val, env.clone()));
                         }
                         Ok(TcoStep::Done(Err(LispError::Generic(
-                            "if takes exactly three arguments".to_string(),
+                            "IF takes exactly three operands (test then else); for one arm use WHEN or UNLESS".to_string(),
                         ))))
                     }
                     SpecialForm::And => {
@@ -1087,12 +1087,14 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
                             }
                             let params = &args[1];
                             let mut body_idx = 2;
+                            let mut docstring: Option<LispVal> = None;
                             if args.len() == 4 {
                                 if let LispVal::String(doc) = &args[2] {
-                                    name_sym.borrow_mut().plist.insert(
-                                        "docstring".to_string(),
-                                        LispVal::String(doc.clone()),
-                                    );
+                                    // Publish only after construction succeeds:
+                                    // a rejected definition (e.g. duplicate
+                                    // parameters, #803) must not leave its
+                                    // docstring on the still-installed callable.
+                                    docstring = Some(LispVal::String(doc.clone()));
                                     body_idx = 3;
                                 } else {
                                     return Ok(TcoStep::Done(Err(LispError::Generic(
@@ -1106,6 +1108,12 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
                             } else {
                                 make_macro(params, body, env)?
                             };
+                            if let Some(doc) = docstring {
+                                name_sym
+                                    .borrow_mut()
+                                    .plist
+                                    .insert("docstring".to_string(), doc);
+                            }
                             // Bind the name into a local first: env.set may write
                             // the symbol's global value cell, which needs a mutable
                             // borrow of this very symbol — so the read borrow must
@@ -1355,12 +1363,12 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
                         // Type-check a function name or an arbitrary expression.
                         //
                         // `(check-type name)` / `(check-type 'name)` — function lookup.
-                        // `(check-type expr)` — first try to elaborate `expr` in
-                        //   checker mode.  If the result is the gradual top type `any`
-                        //   (meaning the elaborator hit an untyped operative and gave
-                        //   up), fall back to evaluating `expr`; if it yields a symbol,
-                        //   do a function lookup on that.  This makes
-                        //   `(check-type (defun id (x) x))` work as before.
+                        // `(check-type expr)` -- elaborate `expr` in checker
+                        //   mode and report the inferred type.  The form is
+                        //   never evaluated (#791): an opaque form reports
+                        //   the gradual top type `any`, and an inline
+                        //   `(defun id (x) x)` reports the inferred scheme
+                        //   without defining the function.
                         let cargs = list_to_vec_ctx(rest, "CHECK-TYPE")?;
                         let arg = cargs.first();
                         let msg = match arg {
@@ -1379,17 +1387,17 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
                                     "check-type: malformed quoted form".to_string()
                                 }
                             }
-                            // Any other form: try checker elaboration.
-                            // Falls back to eval→check_function when elaboration
-                            // returns the gradual `any` (opaque operative call).
-                            Some(expr) => match env.jit_check_expr(expr) {
-                                Err(e) => format!("type error: {e}"),
-                                Ok(t) if t != "any" => t,
-                                Ok(_) => match eval(expr, env) {
-                                    Ok(LispVal::Symbol(ref s)) => {
-                                        check_function(&s.borrow().name, env)
-                                    }
-                                    _ => "any".to_string(),
+                            // Any other form: an inline `defun` reports its
+                            // inferred scheme; anything else goes through
+                            // checker elaboration. Never evaluate:
+                            // check-type is a static query, so an opaque
+                            // form reports the gradual top type instead of
+                            // running its effects (#791).
+                            Some(expr) => match check_defun_form(expr, env) {
+                                Some(msg) => msg,
+                                None => match env.jit_check_expr(expr) {
+                                    Err(e) => format!("type error: {e}"),
+                                    Ok(t) => t,
                                 },
                             },
                             None => "check-type: expected an argument".to_string(),
@@ -1621,12 +1629,15 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
                         let mut params = vec![];
                         let mut arg_exprs = vec![];
                         for binding in bindings_vec {
-                            let pair = list_to_vec_ctx(&binding, "LET binding")?;
-                            if pair.len() != 2 {
-                                return Ok(TcoStep::Done(Err(LispError::Generic(
-                                    "let binding must be a pair".to_string(),
-                                ))));
-                            }
+                            let pair = match list_to_vec_ctx(&binding, "LET binding") {
+                                Ok(pair) if pair.len() == 2 => pair,
+                                _ => {
+                                    return Ok(TcoStep::Done(Err(LispError::Generic(format!(
+                                        "LET: each binding must be (NAME VALUE), got {}",
+                                        err_val(&binding)
+                                    )))));
+                                }
+                            };
                             params.push(pair[0].clone());
                             arg_exprs.push(pair[1].clone());
                         }
@@ -1697,12 +1708,15 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
                         let let_env = Environment::new_child(env);
                         let mut dynamic_guards: Vec<DynamicBinding> = Vec::new();
                         for binding in bindings_vec {
-                            let pair = list_to_vec_ctx(&binding, "LET* binding")?;
-                            if pair.len() != 2 {
-                                return Ok(TcoStep::Done(Err(LispError::Generic(
-                                    "let* binding must be a pair".to_string(),
-                                ))));
-                            }
+                            let pair = match list_to_vec_ctx(&binding, "LET* binding") {
+                                Ok(pair) if pair.len() == 2 => pair,
+                                _ => {
+                                    return Ok(TcoStep::Done(Err(LispError::Generic(format!(
+                                        "LET*: each binding must be (NAME VALUE), got {}",
+                                        err_val(&binding)
+                                    )))));
+                                }
+                            };
                             if let LispVal::Symbol(s) = &pair[0] {
                                 if let Err(e) = check_bindable(&s.borrow().name, "LET*") {
                                     return Ok(TcoStep::Done(Err(e)));
@@ -1807,6 +1821,11 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
                                 "vau environment parameter must be a symbol".to_string(),
                             ))));
                         };
+                        if op_param_id == env_param_id {
+                            return Ok(TcoStep::Done(Err(LispError::Generic(format!(
+                                "duplicate parameter {op_param} in vau parameter list"
+                            )))));
+                        }
                         let body = if args.len() == 2 {
                             args[1].clone()
                         } else {

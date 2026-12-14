@@ -109,9 +109,9 @@ next: "a\nb" rest=""
 d3: "a\nb" rest=""
 incomplete: false
 == "\"unterminated"
-all-err: parse error at line 1, column 2: unexpected input near 'unterminated'
-next-err: 1 unexpected input near 'unterminated'
-d3-err: 1 unexpected input near 'unterminated'
+all-err: parse error at line 1, column 1: unterminated string starting at line 1, column 1
+next-err: 0 unterminated string starting at line 1, column 1
+d3-err: 0 unterminated string starting at line 1, column 1
 incomplete: true
 == "\"bad\\q\""
 all: "bad\\q"

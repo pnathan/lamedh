@@ -20,13 +20,13 @@ prelude_end:
 prelude_len: equ prelude_end - prelude_start
 
 prog_start:
-    db `(PRINT (HANDLER-CASE (EVAL (QUOTE (IF NIL 1 2 3))) (ERROR (E) (LIST (ERROR-MESSAGE E) (ERROR-DATA E)))))`, 10  ; (if takes exactly three arguments (IF () 1 2 3))
+    db `(PRINT (HANDLER-CASE (EVAL (QUOTE (IF NIL 1 2 3))) (ERROR (E) (LIST (ERROR-MESSAGE E) (ERROR-DATA E)))))`, 10  ; (IF takes exactly three operands (test then else); for one arm use WHEN or UNLESS (IF () 1 2 3))
     db "(NEWLINE)", 10
-    db `(PRINT (HANDLER-CASE (EVAL (QUOTE (IF NIL 1))) (ERROR (E) (LIST (ERROR-MESSAGE E) (ERROR-DATA E)))))`, 10  ; (if takes exactly three arguments (IF () 1))
+    db `(PRINT (HANDLER-CASE (EVAL (QUOTE (IF NIL 1))) (ERROR (E) (LIST (ERROR-MESSAGE E) (ERROR-DATA E)))))`, 10  ; (IF takes exactly three operands (test then else); for one arm use WHEN or UNLESS (IF () 1))
     db "(NEWLINE)", 10
-    db `(PRINT (HANDLER-CASE (EVAL (QUOTE (IF))) (ERROR (E) (LIST (ERROR-MESSAGE E) (ERROR-DATA E)))))`, 10  ; (if takes exactly three arguments (IF))
+    db `(PRINT (HANDLER-CASE (EVAL (QUOTE (IF))) (ERROR (E) (LIST (ERROR-MESSAGE E) (ERROR-DATA E)))))`, 10  ; (IF takes exactly three operands (test then else); for one arm use WHEN or UNLESS (IF))
     db "(NEWLINE)", 10
-    db `(PRINT (HANDLER-CASE (EVAL (QUOTE (DEFUN IF2 (X) (IF X 1)))) (ERROR (E) (LIST (ERROR-MESSAGE E) (ERROR-DATA E)))))`, 10  ; (if takes exactly three arguments (IF X 1))
+    db `(PRINT (HANDLER-CASE (EVAL (QUOTE (DEFUN IF2 (X) (IF X 1)))) (ERROR (E) (LIST (ERROR-MESSAGE E) (ERROR-DATA E)))))`, 10  ; (IF takes exactly three operands (test then else); for one arm use WHEN or UNLESS (IF X 1))
     db "(NEWLINE)", 10
     db `(PRINT (LIST (IF NIL 1 2) (IF T 1 2) (IF NIL 1 (IF T 3 4))))`, 10  ; (2 1 3)
 prog_end:
