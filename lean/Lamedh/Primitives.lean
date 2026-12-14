@@ -16,8 +16,8 @@ VIII; the Rust reference `src/evaluator/builtins_core.rs`, `apply.rs`,
   `EQ`) and on environments; value equality on integers, symbols and
   strings; equality of the operation on primitives; parameter lists, body
   and the identical captured environment on closures and operatives;
-  message and data on conditions (KERNEL Part IV). Different kinds are
-  never `EQ`.
+  message text and data, structurally and recursively, on conditions
+  (KERNEL Part IV). Different kinds are never `EQ`.
 - `+ - *` are on 64-bit two's complement integers and wrap modulo 2^64
   (KERNEL Part V); `(+)` is 0, `(*)` is 1, `(- a)` negates, `(- a b ...)`
   folds left, `(-)` is an error. Every operand is checked before the
@@ -28,9 +28,11 @@ VIII; the Rust reference `src/evaluator/builtins_core.rs`, `apply.rs`,
   `<` is signed.
 - `error` signals a condition: `(error)` has message `"Error"` and data
   `NIL`; `(error c)` with `c` a condition re-signals `c`; `(error m [d]
-  ...)` has message `m` and data `d` (or `NIL`), later arguments ignored.
-- A native failure (arity, type) signals a condition whose message is a
-  fresh string and whose data is `NIL` (KERNEL Part VIII). Message text is
+  ...)` has data `d` (or `NIL`), later arguments ignored, and message `m`
+  if `m` is a string, otherwise the printed text of `m` (always a string,
+  D8).
+- A native failure (arity, type) signals a condition with a message and
+  `NIL` data (KERNEL Part VIII). Message text is
   not part of the portable surface.
 
 Not modelled: the `OVERFLOW` flag that the reference sets on wraparound
@@ -43,52 +45,47 @@ def Value.t : Value := .sym "T"
 
 def Value.ofBool (b : Bool) : Value := if b then .t else .nil
 
-/-- Signal a native error: a condition with a fresh string message and
-`NIL` data (KERNEL Part VIII). -/
+/-- Signal a native error: a condition with message `msg` and `NIL` data
+(KERNEL Part VIII). -/
 def raise (msg : String) (s : Store) : Outcome :=
-  let (m, s₁) := s.alloc (.str msg)
-  let (c, s₂) := s₁.alloc (.condition (.loc m) .nil)
-  .err (.loc c) s₂
+  let (c, s₁) := s.alloc (.condition msg .nil)
+  .err (.loc c) s₁
 
-/-- `EQ` on two locations, given the relation to use on the fields of two
-conditions. Equal locations are the same object. Distinct locations are
-`EQ` only for the value-compared kinds: strings, primitives, closures and
-operatives (whose captured environment is a location, compared as such),
-and conditions. Distinct conses, environments and dangling locations are
-never `EQ`. -/
-def locEq (s : Store) (fieldEq : Value → Value → Bool) (m n : Nat) : Bool :=
-  if m = n then true
-  else
-    match s.cells m, s.cells n with
-    | some (.str x), some (.str y) => x == y
-    | some (.prim p), some (.prim q) => p == q
-    | some c@(.closure ..), some d@(.closure ..) => c == d
-    | some c@(.operative ..), some d@(.operative ..) => c == d
-    | some (.condition m₁ d₁), some (.condition m₂ d₂) => fieldEq m₁ m₂ && fieldEq d₁ d₂
+/-! ## Equality
+
+Every cons and condition field of a cell built by `Store.alloc` points to an
+earlier location, and no D3 primitive mutates a cell, so a walk from a
+location never goes deeper than `s.nextFree`. The `Nat` argument below is
+that depth bound: Lean's totality measure only (D11), never Lamedh fuel. On
+a store built by `alloc` it does not run out; if it does, the answer is
+`false`. -/
+
+/-- The reference's value equality (`PartialEq for LispVal`, KERNEL Part
+IV): structural on conses and on conditions (message text and data),
+value equality on integers, symbols and strings, operation on primitives,
+parameter lists, body and the identical captured environment on closures
+and operatives, identity on environments. Different kinds are never
+equal. It is `EQUAL` on Core values, and `EQ` everywhere except on two
+conses. -/
+def valueEq : Nat → Store → Value → Value → Bool
+  | 0, _, _, _ => false
+  | n + 1, s, a, b =>
+    match a, b with
+    | .int x, .int y => x == y
+    | .sym x, .sym y => x == y
+    | .nil, .nil => true
+    | .loc m, .loc k =>
+      if m = k then true
+      else
+        match s.cells m, s.cells k with
+        | some (.cons a₁ d₁), some (.cons a₂ d₂) => valueEq n s a₁ a₂ && valueEq n s d₁ d₂
+        | some (.str x), some (.str y) => x == y
+        | some (.prim p), some (.prim q) => p == q
+        | some c@(.closure ..), some d@(.closure ..) => c == d
+        | some c@(.operative ..), some d@(.operative ..) => c == d
+        | some (.condition m₁ d₁), some (.condition m₂ d₂) => m₁ == m₂ && valueEq n s d₁ d₂
+        | _, _ => false
     | _, _ => false
-
-/-- `EQ` with condition fields compared by `Value` equality (identity on
-locations). Used for the fields of a condition, so that `eqValue` is not
-recursive. -/
-def eqShallow (s : Store) : Value → Value → Bool
-  | .int x, .int y => x == y
-  | .sym x, .sym y => x == y
-  | .nil, .nil => true
-  | .loc m, .loc n => locEq s (fun a b => a == b) m n
-  | _, _ => false
-
-/-- The `EQ` relation of KERNEL Part IV on Core values. Condition fields
-are compared with `eqShallow`: a string message by its text, a cons datum
-by identity. (The reference compares condition data with its structural
-`PartialEq`, so two conditions whose data are distinct but structurally
-equal conses are `EQ` there and not here; no D3 primitive builds such a
-pair except `error` itself.) -/
-def eqValue (s : Store) : Value → Value → Bool
-  | .int x, .int y => x == y
-  | .sym x, .sym y => x == y
-  | .nil, .nil => true
-  | .loc m, .loc n => locEq s (eqShallow s) m n
-  | _, _ => false
 
 /-- Is `v` a cons in `s`? -/
 def isCons (s : Store) : Value → Bool
@@ -97,6 +94,69 @@ def isCons (s : Store) : Value → Bool
     | some (.cons ..) => true
     | _ => false
   | _ => false
+
+/-- The `EQ` relation of KERNEL Part IV on Core values: identity on two
+conses (so two separately allocated conses are never `EQ`), `valueEq`
+otherwise, so conditions compare structurally and recursively, their
+cons data by structure. -/
+def eqValue (s : Store) (a b : Value) : Bool :=
+  match a, b with
+  | .loc m, .loc k => if isCons s a && isCons s b then m = k else valueEq (s.nextFree + 1) s a b
+  | _, _ => valueEq 1 s a b
+
+/-! ## Printing a condition message
+
+`(error m ...)` with a non-string `m` takes as its message the reference's
+`printer::print` text of `m` (`src/printer.rs`): integers in signed
+decimal, symbols by name, `NIL` as `()`, lists with ` . ` before a non-`NIL`
+tail, strings quoted with the reader's escapes, and the other kinds as
+`<builtin>`, `<lambda>`, `<vau>`, `<environment>`, `#<error "msg" [data]>`.
+The `Nat` is the same depth bound as above; `...` marks where it ran out. -/
+
+mutual
+  def printValue : Nat → Store → Value → String
+    | 0, _, _ => "..."
+    | n + 1, s, v =>
+      match v with
+      | .int x => toString x.toInt
+      | .sym x => x
+      | .nil => "()"
+      | .loc l =>
+        match s.cells l with
+        | some (.cons a d) => "(" ++ printValue n s a ++ printTail n s d ++ ")"
+        | some (.str x) => "\"" ++ Datum.escapeString x ++ "\""
+        | some (.prim _) => "<builtin>"
+        | some (.closure ..) => "<lambda>"
+        | some (.operative ..) => "<vau>"
+        | some (.env ..) => "<environment>"
+        | some (.condition m .nil) => "#<error \"" ++ Datum.escapeString m ++ "\">"
+        | some (.condition m d) =>
+          "#<error \"" ++ Datum.escapeString m ++ "\" " ++ printValue n s d ++ ">"
+        | none => "<unallocated>"
+
+  /-- The rest of a list after its first element: nothing for `NIL`, each
+  further element after a space, ` . x` for a non-list tail. -/
+  def printTail : Nat → Store → Value → String
+    | 0, _, _ => " ..."
+    | n + 1, s, v =>
+      match v with
+      | .nil => ""
+      | .loc l =>
+        match s.cells l with
+        | some (.cons a d) => " " ++ printValue n s a ++ printTail n s d
+        | _ => " . " ++ printValue n s v
+      | _ => " . " ++ printValue n s v
+end
+
+/-- The message text of `(error m ...)`: a string's own text, otherwise the
+printed value. -/
+def messageText (s : Store) (m : Value) : String :=
+  match m with
+  | .loc l =>
+    match s.cells l with
+    | some (.str x) => x
+    | _ => printValue (s.nextFree + 1) s m
+  | _ => printValue 1 s m
 
 /-- The integers of an operand list, or `none` if any operand is not one. -/
 def intsOf : List Value → Option (List (BitVec 64))
@@ -198,7 +258,7 @@ def Prim.apply : Prim → List Value → Store → Outcome
           match rest with
           | d :: _ => d
           | [] => .nil
-        let (c, s₁) := s.alloc (.condition v data)
+        let (c, s₁) := s.alloc (.condition (messageText s v) data)
         .err (.loc c) s₁
 
 end Lamedh

@@ -29,11 +29,10 @@ inductive Cell where
   /-- A primitive operation as a value; two such cells holding the same
   `Prim` are `EQ` (KERNEL Part IV, "Builtin"). -/
   | prim : Prim → Cell
-  /-- A condition: message and data (KERNEL Part VIII, D8). The message is
-  the value `error` was given; a native error's message is a string cell.
-  KERNEL's conversion of a non-string message to text is the printer's
-  (L8). -/
-  | condition : Value → Value → Cell
+  /-- A condition: message text and data (KERNEL Part VIII, D8). The
+  message is always a string: `error` converts a non-string message with
+  the printer, as the reference does. -/
+  | condition : String → Value → Cell
 deriving BEq
 
 structure Store where

@@ -28,7 +28,7 @@ inductive Prim where
   | lt
   | numEq
   | error
-deriving Repr, BEq, DecidableEq
+deriving Repr, DecidableEq
 
 /-- The Core text name of a primitive (D4: symbols are uppercased). -/
 def Prim.name : Prim → String

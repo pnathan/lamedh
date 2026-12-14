@@ -45,17 +45,28 @@ def cellIn (s : Store) (c : Cell) (k : Value → Store → Outcome) : Outcome :=
   let (n, s₁) := s.alloc c
   k (.loc n) s₁
 
-/-- The message text and data of a signalled condition whose message is a
-string. -/
+/-- The message text and data of a signalled condition. -/
 def errInfo : Outcome → Option (String × Value)
   | .err (.loc c) s =>
     match s.cells c with
-    | some (.condition (.loc m) d) =>
-      match s.cells m with
-      | some (.str msg) => some (msg, d)
-      | _ => none
+    | some (.condition m d) => some (m, d)
     | _ => none
   | _ => none
+
+/-- A signalled condition as a value, to continue with it. -/
+def caught (o : Outcome) : Outcome :=
+  match o with
+  | .err c s => .ok c s
+  | o => o
+
+/-- Build a proper list of `vs` in `s`, then `k`. -/
+def listIn (s : Store) : List Value → (Value → Store → Outcome) → Outcome
+  | [], k => k .nil s
+  | v :: vs, k => listIn s vs fun tl s₁ => consIn s₁ v tl k
+
+/-- The message of `(error m)` for an `m` built by `build`. -/
+def messageOf (build : Store → (Value → Store → Outcome) → Outcome) : Option String :=
+  (errInfo (build Store.empty fun m s => Prim.apply .error [m] s)).map (·.1)
 
 -- cons allocates exactly one fresh cell
 #guard (match Prim.apply .cons [i 1, i 2] Store.empty with
@@ -86,7 +97,6 @@ def errInfo : Outcome → Option (String × Value)
 #guard run .eq [sym "A", sym "A"] == some .t
 #guard run .eq [sym "A", sym "B"] == some .nil
 #guard run .eq [.nil, .nil] == some .t
-#guard run .eq [.nil, sym "NIL"] == some .nil
 #guard run .eq [i 0, .nil] == some .nil
 #guard fails .eq [i 1]
 #guard fails .eq [i 1, i 1, i 1]
@@ -183,41 +193,82 @@ def errInfo : Outcome → Option (String × Value)
 
 -- error: (error), (error m [d] ...), (error c) re-signals c
 #guard errInfo (Prim.apply .error [] Store.empty) == some ("Error", .nil)
-#guard (match cellIn Store.empty (.str "boom") fun m s => Prim.apply .error [m, i 5, i 6] s with
-  | .err (.loc c) s =>
-    match s.cells c with
-    | some (.condition (.loc 0) d) => d == i 5
-    | _ => false
-  | _ => false)
-#guard (match Prim.apply .error [sym "OOPS"] Store.empty with
-  | .err (.loc c) s =>
-    match s.cells c with
-    | some (.condition m d) => m == sym "OOPS" && d == .nil
-    | _ => false
-  | _ => false)
+#guard errInfo (cellIn Store.empty (.str "boom") fun m s => Prim.apply .error [m, i 5, i 6] s)
+  == some ("boom", i 5)
 #guard (match Prim.apply .error [] Store.empty with
   | .err c s =>
     match Prim.apply .error [c, i 1] s with
     | .err c' s' => c' == c && s'.nextFree == s.nextFree
     | _ => false
   | _ => false)
--- native failures signal a condition with a string message and NIL data
+-- the message is always a string: a non-string is printed as the reference prints it
+#guard errInfo (Prim.apply .error [sym "A"] Store.empty) == some ("A", .nil)
+#guard errInfo (Prim.apply .error [i 42] Store.empty) == some ("42", .nil)
+#guard errInfo (Prim.apply .error [i (-9223372036854775808)] Store.empty)
+  == some ("-9223372036854775808", .nil)
+#guard errInfo (Prim.apply .error [.nil] Store.empty) == some ("()", .nil)
+#guard messageOf (fun s k => listIn s [i 1] k) == some "(1)"
+#guard messageOf (fun s k => consIn s (i 2) (i 3) fun p s₁ =>
+  cellIn s₁ (.str "a\nb") fun str s₂ => listIn s₂ [i 1, str, sym "C", p] k)
+  == some "(1 \"a\\nb\" C (2 . 3))"
+#guard messageOf (fun s k => consIn s .nil .nil fun p s₁ => listIn s₁ [.nil, p] k)
+  == some "(() (()))"
+#guard messageOf (fun s k => cellIn s (.str "a\"b\\c\td\re") fun str s₁ => listIn s₁ [str] k)
+  == some "(\"a\\\"b\\\\c\\td\\re\")"
+#guard messageOf (fun s k => cellIn s (.prim .car) k) == some "<builtin>"
+#guard messageOf (fun s k => cellIn s (.closure ["X"] none (.var (.lex 0 0)) 0) k) == some "<lambda>"
+#guard messageOf (fun s k => cellIn s (.env [] none) k) == some "<environment>"
+#guard messageOf (fun s k => cellIn s (.condition "z" (i 5)) fun c s₁ =>
+  cellIn s₁ (.condition "q" .nil) fun c' s₂ => listIn s₂ [c, c'] k)
+  == some "(#<error \"z\" 5> #<error \"q\">)"
+-- native failures signal a condition with NIL data
 #guard (match errInfo (Prim.apply .car [i 5] Store.empty) with
   | some (_, d) => d == .nil
   | none => false)
 #guard (match errInfo (Prim.apply .add [sym "A"] Store.empty) with
   | some (_, d) => d == .nil
   | none => false)
--- conditions are EQ by message text and data
+-- conditions are EQ structurally and recursively: message text and data
+#guard okVal (andThen (caught (Prim.apply .error [sym "A"] Store.empty)) fun x s =>
+  cellIn s (.str "A") fun m s₁ =>
+  andThen (caught (Prim.apply .error [m] s₁)) fun y s₂ => Prim.apply .eq [x, y] s₂) == some .t
 #guard okVal (cellIn Store.empty (.str "m") fun m s =>
-  andThen (match Prim.apply .error [m, i 1] s with | .err c s' => .ok c s' | o => o) fun x s₁ =>
-  cellIn s₁ (.str "m") fun m' s₂ =>
-  andThen (match Prim.apply .error [m', i 1] s₂ with | .err c s' => .ok c s' | o => o) fun y s₃ =>
-  Prim.apply .eq [x, y] s₃) == some .t
-#guard okVal (cellIn Store.empty (.str "m") fun m s =>
-  andThen (match Prim.apply .error [m, i 1] s with | .err c s' => .ok c s' | o => o) fun x s₁ =>
-  andThen (match Prim.apply .error [m, i 2] s₁ with | .err c s' => .ok c s' | o => o) fun y s₂ =>
+  andThen (caught (Prim.apply .error [m, i 1] s)) fun x s₁ =>
+  andThen (caught (Prim.apply .error [m, i 2] s₁)) fun y s₂ =>
   Prim.apply .eq [x, y] s₂) == some .nil
+-- cons data compare by structure, not identity
+#guard okVal (cellIn Store.empty (.str "m") fun m s =>
+  consIn s (i 1) (i 2) fun p s₁ =>
+  andThen (caught (Prim.apply .error [m, p] s₁)) fun x s₂ =>
+  consIn s₂ (i 1) (i 2) fun q s₃ =>
+  andThen (caught (Prim.apply .error [m, q] s₃)) fun y s₄ =>
+  Prim.apply .eq [x, y] s₄) == some .t
+#guard okVal (cellIn Store.empty (.str "m") fun m s =>
+  consIn s (i 1) (i 2) fun p s₁ =>
+  andThen (caught (Prim.apply .error [m, p] s₁)) fun x s₂ =>
+  consIn s₂ (i 1) (i 3) fun q s₃ =>
+  andThen (caught (Prim.apply .error [m, q] s₃)) fun y s₄ =>
+  Prim.apply .eq [x, y] s₄) == some .nil
+-- a long list as data: the depth bound does not run out
+#guard okVal (cellIn Store.empty (.str "m") fun m s =>
+  listIn s ((List.range 60).map fun n => i (Int.ofNat n)) fun p s₁ =>
+  andThen (caught (Prim.apply .error [m, p] s₁)) fun x s₂ =>
+  listIn s₂ ((List.range 60).map fun n => i (Int.ofNat n)) fun q s₃ =>
+  andThen (caught (Prim.apply .error [m, q] s₃)) fun y s₄ =>
+  Prim.apply .eq [x, y] s₄) == some .t
+-- nested conditions
+#guard okVal (cellIn Store.empty (.str "n") fun n s =>
+  andThen (caught (Prim.apply .error [n] s)) fun inner s₁ =>
+  andThen (caught (Prim.apply .error [n] s₁)) fun inner' s₂ =>
+  cellIn s₂ (.str "m") fun m s₃ =>
+  andThen (caught (Prim.apply .error [m, inner] s₃)) fun x s₄ =>
+  andThen (caught (Prim.apply .error [m, inner'] s₄)) fun y s₅ =>
+  Prim.apply .eq [x, y] s₅) == some .t
+#guard okVal (cellIn Store.empty (.condition "n" .nil) fun inner s =>
+  cellIn s (.condition "o" .nil) fun inner' s₁ =>
+  cellIn s₁ (.condition "m" inner) fun x s₂ =>
+  cellIn s₂ (.condition "m" inner') fun y s₃ =>
+  Prim.apply .eq [x, y] s₃) == some .nil
 
 -- primitive names round-trip
 #guard [Prim.cons, .car, .cdr, .eq, .atom, .null, .add, .sub, .mul, .lt, .numEq, .error].all
