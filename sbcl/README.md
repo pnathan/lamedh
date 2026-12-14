@@ -419,18 +419,15 @@ ever saves calls to `compile`.
   model. The same process-wide-cache caveat as `MAKE-ENVIRONMENT` above
   applies here too: plists, record/type schemas, and the dynamic-symbol
   registry are still shared CL hash tables across every thread.
-  The snapshot is shallow: a list, array, hash table or record bound in
-  the parent's globals is the same object in the child, so a mutation
-  in either thread is seen by the other, unsynchronized (the reference
-  implementation's `spawn` shares nothing: its child gets a fresh world
-  and the body as text). Callables bound directly in the parent's globals are re-rooted into the
-  snapshot (#797); a closure reachable only through a list, array, hash
-  table or record, or one made in another `MAKE-ENVIRONMENT` world, is
-  not. Such a closure still reads its original root's globals and shares
-  its captured lexical state with the parent, and if the same closure is
-  also bound directly, the direct binding and the container hold
-  different copies. A `SET` it makes from a spawned thread lands in that
-  thread's own globals: a thread writes only roots it created.
+  The snapshot is deep (#797): every array, hash table, record, closure
+  and lexical frame reachable from the parent's globals is copied once,
+  through one memo, so aliases and cycles survive in the child and
+  neither thread can change what the other sees. Lists and strings are
+  immutable, so a list is copied only along the cells that lead to
+  something mutable. Ports, OS handles, sockets and regexes stay shared.
+  Spawn cost grows with the mutable data held in globals. A `SET` from a
+  spawned thread lands in that thread's own globals: a thread writes only
+  roots it created.
 - **Regex** (`lib/44-regex.lisp`) is backed by a Thompson-NFA byte-code
   compiler and a Pike's-VM simulator: the AST compiles to a small program
   (`:CHAR`/`:ANY`/`:CLASS`/`:BOL`/`:EOL`/`:SAVE`/`:JMP`/`:SPLIT`/`:MATCH`),

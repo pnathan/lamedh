@@ -402,6 +402,37 @@
                       (eval 's797ow w))))
    7))
 
+(deftest spawn-copies-mutable-globals-797
+  ;; SPAWN shares nothing mutable: arrays, hash tables and records bound
+  ;; in the parent's globals, or nested in its lists, are copies.
+  (cset s797dv (make-array 1))
+  (cset s797dh (make-hash-table))
+  (sethash s797dh 'k 1)
+  (cset s797dl (list 1 (make-array 1)))
+  (await (spawn () (aset s797dv 0 9) (sethash s797dh 'k 9) (aset (cadr s797dl) 0 9)))
+  (assert-equal (list (aref s797dv 0) (gethash s797dh 'k) (aref (cadr s797dl) 0))
+                '(nil 1 nil)))
+
+(deftest spawn-copy-keeps-aliases-and-cycles-797
+  ;; One closure bound directly and held in a list is one object in the
+  ;; child, with one captured counter, and the parent's is untouched. An
+  ;; array that holds itself still does in the child.
+  (cset s797ac (let ((n 0)) (lambda () (setq n (+ n 1)))))
+  (cset s797ab (list s797ac))
+  (cset s797cy (make-array 1))
+  (aset s797cy 0 s797cy)
+  (assert-equal (await (spawn () (list (s797ac) (funcall (car s797ab))
+                                       (eq s797ac (car s797ab))
+                                       (eq s797cy (aref s797cy 0)))))
+                '(1 2 t t))
+  (assert-equal (s797ac) 1))
+
+(deftest spawn-copies-pure-lists-by-sharing-797
+  ;; A list that reaches nothing mutable is immutable data: the child may
+  ;; share it, and must still see it unchanged.
+  (cset s797pl (list 1 (list 2 "three")))
+  (assert-equal (await (spawn () s797pl)) '(1 (2 "three"))))
+
 (deftest snapshot-keeps-self-referential-closure-identity-797
   ;; LABEL makes a closure whose frame holds the closure itself; the
   ;; snapshot must copy it once, so it is still EQ to what it returns.

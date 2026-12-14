@@ -36,7 +36,11 @@
   `alist-get` finds a `NIL` key in Elisp order. The cl-compat header no
   longer promises that `(setf (gethash key table) v)` takes either
   argument order: like `gethash` since 0.3, it is collection-first only.
-  sbcl copies synced.
+  sbcl copies synced. In the sbcl port, `spawn`'s snapshot of the
+  parent's globals is now a deep copy: arrays, hash tables, records and
+  closures (with their captured variables) are the child's own, with
+  aliases and cycles preserved, where before the child shared them with
+  the parent and could mutate them under it.
 
 - **Optimizer: `$opt` works on repeat evaluation (#785).** The `$opt`
   cache-hit path called `(gethash form $opt-cache)` with the arguments

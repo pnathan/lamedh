@@ -166,9 +166,9 @@ as a verified type."
   ;; Global assignment targets the root of the *current* environment, so
   ;; code evaluated in a fresh MAKE-ENVIRONMENT world writes that world's
   ;; globals, not the default root's (issue #797). In a SPAWNed thread a
-  ;; closure the snapshot did not rehome -- one held in a container, or
-  ;; one made in another live world -- still closes over a root this
-  ;; thread does not own; its write lands in the thread's own globals.
+  ;; closure that did not come through the deep snapshot -- one read from
+  ;; a process-wide symbol plist -- can close over a root this thread
+  ;; does not own; its write lands in the thread's own globals.
   (if (dynamic-sym-p sym)
       (setf (symbol-value sym) val)
       (let ((root (env-root (or *current-env* *global-env*))))
@@ -194,9 +194,8 @@ as a verified type."
 
 (defbuiltin "SPAWN-THREAD" (body-source effective-caps fuel)
   (let* ((forms (lread-all body-source))
-         (child-env (make-fresh-root-env))
-         (owner (list :world)))
-    (setf (lenv-owner child-env) owner)
+         (owner (list :world))
+         (child-env (make-fresh-root-env :deep-for owner)))
     (make-lchannel
      :thread (sb-thread:make-thread
               (lambda ()
