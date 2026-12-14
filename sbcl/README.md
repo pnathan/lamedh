@@ -419,7 +419,11 @@ ever saves calls to `compile`.
   model. The same process-wide-cache caveat as `MAKE-ENVIRONMENT` above
   applies here too: plists, record/type schemas, and the dynamic-symbol
   registry are still shared CL hash tables across every thread.
-  Callables bound directly in the parent's globals are re-rooted into the
+  The snapshot is shallow: a list, array, hash table or record bound in
+  the parent's globals is the same object in the child, so a mutation
+  in either thread is seen by the other, unsynchronized (the reference
+  implementation's `spawn` shares nothing: its child gets a fresh world
+  and the body as text). Callables bound directly in the parent's globals are re-rooted into the
   snapshot (#797); a closure reachable only through a list, array, hash
   table or record, or one made in another `MAKE-ENVIRONMENT` world, is
   not. Such a closure still reads its original root's globals and shares
