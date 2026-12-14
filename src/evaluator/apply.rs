@@ -1758,7 +1758,7 @@ pub(super) fn apply(
             BuiltinFunc::ArrayFetch => {
                 if args.len() != 2 {
                     return Err(LispError::Generic(
-                        "fetch takes exactly two arguments".to_string(),
+                        "aref/fetch takes exactly two arguments".to_string(),
                     ));
                 }
                 match &args[0] {
@@ -1767,7 +1767,7 @@ pub(super) fn apply(
                             LispVal::Number(n) if *n >= 0 => *n as usize,
                             _ => {
                                 return Err(LispError::Generic(format!(
-                                    "FETCH: index must be a non-negative integer, got {}",
+                                    "AREF/FETCH: index must be a non-negative integer, got {}",
                                     err_val(&args[1])
                                 )));
                             }
@@ -1775,7 +1775,7 @@ pub(super) fn apply(
                         let v = a.borrow();
                         if idx >= v.len() {
                             return Err(LispError::Generic(format!(
-                                "fetch: index {idx} out of bounds (length {})",
+                                "aref/fetch: index {idx} out of bounds (length {})",
                                 v.len()
                             )));
                         }
@@ -1786,20 +1786,20 @@ pub(super) fn apply(
                             LispVal::Number(n) if *n >= 0 => *n as usize,
                             _ => {
                                 return Err(LispError::Generic(format!(
-                                    "FETCH: index must be a non-negative integer, got {}",
+                                    "AREF/FETCH: index must be a non-negative integer, got {}",
                                     err_val(&args[1])
                                 )));
                             }
                         };
                         a.get(idx).ok_or_else(|| {
                             LispError::Generic(format!(
-                                "fetch: index {idx} out of bounds (length {})",
+                                "aref/fetch: index {idx} out of bounds (length {})",
                                 a.len()
                             ))
                         })
                     }
                     _ => Err(LispError::Generic(format!(
-                        "FETCH: first argument must be an array, got {}",
+                        "AREF/FETCH: first argument must be an array, got {}",
                         err_val(&args[0])
                     ))),
                 }

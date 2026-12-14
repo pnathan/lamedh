@@ -3,6 +3,11 @@
 - **Truncated values in diagnostics mark circular arrays again (#937).**
   `print_limited` printed a self-containing array as `#(#(#(...` instead of
   `#<circular-array>`, and overflowed when the limit was `usize::MAX`.
+
+- **AREF errors name AREF (#843).** Errors from `aref`/`fetch` now start
+  with `aref/fetch:` (or `AREF/FETCH:`) in both the evaluator and the JIT
+  runtime instead of naming only `fetch`.
+
 - **Optimizer: `$opt` works on repeat evaluation (#785).** The `$opt`
   cache-hit path called `(gethash form $opt-cache)` with the arguments
   reversed (`gethash` takes the table first), so any `$opt` site evaluated
