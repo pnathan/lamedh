@@ -13,7 +13,7 @@ inductive Datum where
   | str : String → Datum
   | cons : Datum → Datum → Datum
   | nil : Datum
-deriving Repr, BEq
+deriving Repr, DecidableEq
 
 def isSpaceChar (c : Char) : Bool :=
   c == ' ' || c == '\t' || c == '\r' || c == '\n'
