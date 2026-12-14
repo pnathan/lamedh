@@ -9,7 +9,8 @@ Fails (exit 1) when
     `propext`, `Classical.choice`, `Quot.sound` (this catches `sorry`, which
     is the axiom `sorryAx`, `native_decide`, which is `Lean.ofReduceBool`,
     and any user `axiom`);
-  * any such constant is an axiom, an opaque constant, or unsafe;
+  * any such constant is an axiom, an opaque constant, or unsafe (one
+    compiler-generated shape excepted, see `isGeneratedCtorIdxImpl`);
   * a manifest line names a missing constant, or a proof whose type is not
     exactly its statement constant.
 -/
@@ -24,6 +25,22 @@ def ownModule (env : Environment) (n : Name) : Bool :=
     let m := env.header.moduleNames[idx.toNat]!
     m.getRoot == `Lamedh || m.getRoot == `LamedhTest
   | none => false
+
+/-- `T.ctorIdx._impl`, the one unsafe constant Lean itself emits for user
+code: for every inductive `T` with more than one constructor, Lean v4.36
+generates an `unsafe def T.ctorIdx._impl` and attaches it to the safe,
+axiom-free `T.ctorIdx` with `@[implemented_by]`. It is used only by compiled
+code and never by the kernel. The source guard bans `unsafe` and
+`implemented_by`, so Lamedh source cannot write this pair; the shape is
+still checked exactly: `T` is an inductive of the same module, and
+`T.ctorIdx` is implemented by this very constant. -/
+def isGeneratedCtorIdxImpl (env : Environment) (n : Name) : Bool :=
+  match n with
+  | .str (.str t "ctorIdx") "_impl" =>
+    (env.find? t matches some (.inductInfo _)) &&
+    env.getModuleIdxFor? t == env.getModuleIdxFor? n &&
+    Compiler.getImplementedBy? env (t ++ `ctorIdx) == some n
+  | _ => false
 
 def axiomsOf (env : Environment) (n : Name) : IO (Array Name) := do
   let ctx : Core.Context := { fileName := "<audit>", fileMap := default }
@@ -52,7 +69,7 @@ unsafe def main (args : List String) : IO UInt32 := do
     | .axiomInfo _ => errors := errors.push s!"{n}: is an axiom"
     | .opaqueInfo _ => errors := errors.push s!"{n}: is opaque (partial/opaque/implemented_by)"
     | _ => pure ()
-    if ci.isUnsafe then errors := errors.push s!"{n}: is unsafe"
+    if ci.isUnsafe && !isGeneratedCtorIdxImpl env n then errors := errors.push s!"{n}: is unsafe"
     for ax in (← axiomsOf env n) do
       unless allowedAxioms.contains ax do
         errors := errors.push s!"{n}: depends on axiom {ax}"
