@@ -366,9 +366,11 @@
 (deftest spawn-copied-closure-isolation-797
   ;; A worker copied into a spawned child's snapshot must SET the
   ;; child's global, not the parent's, on both the direct-call and
-  ;; FUNCALL dispatch paths.
+  ;; FUNCALL dispatch paths. CSET, not DEF: a DEF inside this test's
+  ;; LAMBDA body binds in the test's own frame, which the spawned
+  ;; child's snapshot of the global table never sees.
   (cset s797sx 1)
-  (def s797sw (lambda () (set 's797sx 5)))
+  (cset s797sw (lambda () (set 's797sx 5)))
   (await (spawn () (s797sw)))
   (assert-equal s797sx 1)
   (await (spawn () (funcall s797sw)))
