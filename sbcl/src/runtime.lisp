@@ -237,8 +237,12 @@ child's globals, not the parent's (issue #797)."
                (cond ((gethash v val-memo))
                      ((lambda-obj-p v)
                       (let ((env (rehome-env (lambda-obj-env v))))
-                        (if (eq env (lambda-obj-env v))
-                            v
+                        ;; RECURSION through the captured frames may
+                        ;; already have copied V (a closure that sees
+                        ;; itself, as LABEL makes): reuse that copy so
+                        ;; the snapshot keeps one object, not two.
+                        (if (or (eq env (lambda-obj-env v)) (gethash v val-memo))
+                            (or (gethash v val-memo) v)
                             (let ((copy (copy-lambda-obj v)))
                               (setf (gethash v val-memo) copy)
                               (setf (lambda-obj-env copy) env)
@@ -260,24 +264,36 @@ child's globals, not the parent's (issue #797)."
                               copy))))
                      ((macro-obj-p v)
                       (let ((env (rehome-env (macro-obj-env v))))
-                        (if (eq env (macro-obj-env v))
-                            v
+                        ;; RECURSION through the captured frames may
+                        ;; already have copied V (a closure that sees
+                        ;; itself, as LABEL makes): reuse that copy so
+                        ;; the snapshot keeps one object, not two.
+                        (if (or (eq env (macro-obj-env v)) (gethash v val-memo))
+                            (or (gethash v val-memo) v)
                             (let ((copy (copy-macro-obj v)))
                               (setf (gethash v val-memo) copy)
                               (setf (macro-obj-env copy) env)
                               copy))))
                      ((fexpr-obj-p v)
                       (let ((env (rehome-env (fexpr-obj-env v))))
-                        (if (eq env (fexpr-obj-env v))
-                            v
+                        ;; RECURSION through the captured frames may
+                        ;; already have copied V (a closure that sees
+                        ;; itself, as LABEL makes): reuse that copy so
+                        ;; the snapshot keeps one object, not two.
+                        (if (or (eq env (fexpr-obj-env v)) (gethash v val-memo))
+                            (or (gethash v val-memo) v)
                             (let ((copy (copy-fexpr-obj v)))
                               (setf (gethash v val-memo) copy)
                               (setf (fexpr-obj-env copy) env)
                               copy))))
                      ((vau-obj-p v)
                       (let ((env (rehome-env (vau-obj-env v))))
-                        (if (eq env (vau-obj-env v))
-                            v
+                        ;; RECURSION through the captured frames may
+                        ;; already have copied V (a closure that sees
+                        ;; itself, as LABEL makes): reuse that copy so
+                        ;; the snapshot keeps one object, not two.
+                        (if (or (eq env (vau-obj-env v)) (gethash v val-memo))
+                            (or (gethash v val-memo) v)
                             (let ((copy (copy-vau-obj v)))
                               (setf (gethash v val-memo) copy)
                               (setf (vau-obj-env copy) env)
@@ -329,6 +345,13 @@ and the package lookup + FIND-SYMBOL showed in its profile (#542)."
 (defvar *t-sym* (lsym "T"))
 
 (defun lamedh-truthy-p (v) (not (null v)))
+
+(defvar *snapshot-ancestor-roots* nil
+  "In a SPAWNed thread, the roots its snapshot (and its ancestors'
+snapshots) were copied from. SET redirects a write aimed at one of them
+to this thread's own *GLOBAL-ENV*: a closure the snapshot did not rehome
+-- one held inside a list, array or record -- still closes over the
+parent's root, and must not write the parent's globals (issue #797).")
 
 (defvar *current-env* nil
   "The Lamedh environment a native builtin is currently being called from

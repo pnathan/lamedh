@@ -168,7 +168,11 @@ as a verified type."
   ;; globals, not the default root's (issue #797).
   (if (dynamic-sym-p sym)
       (setf (symbol-value sym) val)
-      (env-set-local (env-root (or *current-env* *global-env*)) sym val)))
+      (let ((root (env-root (or *current-env* *global-env*))))
+        (env-set-local (if (member root *snapshot-ancestor-roots* :test #'eq)
+                           *global-env*
+                           root)
+                       sym val))))
 
 ;;; ---- SPAWN/AWAIT (lib/22-guard.lisp): real SBCL threads -------------------
 ;;;
@@ -187,13 +191,14 @@ as a verified type."
 
 (defbuiltin "SPAWN-THREAD" (body-source effective-caps fuel)
   (let* ((forms (lread-all body-source))
-         (child-env (make-fresh-root-env)))
+         (child-env (make-fresh-root-env))
+         (ancestors (cons *global-env* *snapshot-ancestor-roots*)))
     (make-lchannel
      :thread (sb-thread:make-thread
               (lambda ()
                 (handler-case
                     (let ((*global-env* child-env) (*capability-mask* effective-caps) (*kernel-fuel* fuel)
-                          (*current-env* nil))
+                          (*current-env* nil) (*snapshot-ancestor-roots* ancestors))
                       (list (lsym ":OK") (let (result) (dolist (f forms result) (setf result (leval f child-env))))))
                   (error (c) (list (lsym ":ERROR") (princ-to-string c)))))
               :name "lamedh-spawn"))))

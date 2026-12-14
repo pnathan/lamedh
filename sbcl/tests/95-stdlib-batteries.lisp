@@ -375,3 +375,17 @@
   (assert-equal s797sx 1)
   (await (spawn () (funcall s797sw)))
   (assert-equal s797sx 1))
+
+(deftest spawn-container-closure-isolation-797
+  ;; A worker held inside a list is not rehomed into the snapshot, but
+  ;; its SET must still land in the child's globals, not the parent's.
+  (cset s797cx 1)
+  (cset s797cws (list (lambda () (set 's797cx 5))))
+  (await (spawn () (funcall (car s797cws))))
+  (assert-equal s797cx 1))
+
+(deftest snapshot-keeps-self-referential-closure-identity-797
+  ;; LABEL makes a closure whose frame holds the closure itself; the
+  ;; snapshot must copy it once, so it is still EQ to what it returns.
+  (cset s797idf (label self (lambda () self)))
+  (assert-true (eval '(eq s797idf (s797idf)) (make-environment))))
