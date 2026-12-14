@@ -26,6 +26,18 @@
   with no argument left consumed `NIL` and printed `()`; it now signals
   `FORMAT: directive ~a at position N needs an argument, none left`.
 
+- **Breaking: three stdlib defects (#797).** `cset`/`csetq` now set the
+  global binding (via value-level `set`) instead of assigning the
+  innermost lexical binding, and accept the Lisp 1.5 quoted spelling
+  `(cset 'x 5)`; programs that used `csetq` to update a shadowing
+  lexical binding now update the global instead -- use `setq` for the
+  lexical assignment. Direct `set` on a gensym now writes the gensym's
+  own value cell rather than the same-named interned symbol's cell.
+  `alist-get` finds a `NIL` key in Elisp order. The cl-compat header no
+  longer promises that `(setf (gethash key table) v)` takes either
+  argument order: like `gethash` since 0.3, it is collection-first only.
+  sbcl copies synced.
+
 - **Optimizer: `$opt` works on repeat evaluation (#785).** The `$opt`
   cache-hit path called `(gethash form $opt-cache)` with the arguments
   reversed (`gethash` takes the table first), so any `$opt` site evaluated
@@ -65,17 +77,6 @@
   first line of a form spanning several lines was silently dropped. The
   harness now collects annotations while a form accumulates and compares
   each with the form's value.
-
-- **Breaking: three stdlib defects (#797).** `cset`/`csetq` now set the
-  global binding (via value-level `set`) instead of assigning the
-  innermost lexical binding, and accept the Lisp 1.5 quoted spelling
-  `(cset 'x 5)`; programs that used `csetq` to update a shadowing
-  lexical binding now update the global instead -- use `setq` for the
-  lexical assignment. Direct `set` on a gensym now writes the gensym's
-  own value cell rather than the same-named interned symbol's cell.
-  `alist-get` finds a `NIL` key in Elisp order. `(setf (gethash key
-  table) v)` accepts the Common Lisp argument order as the cl-compat
-  header promised, alongside collection-first. sbcl copies synced.
 
 - **Optimizer: multi-form `let` bodies survive (#784).** `opt-pass-let` and
   `opt-collapse-frames` read the body as `(caddr form)`, discarding every

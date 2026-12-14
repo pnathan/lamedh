@@ -40,9 +40,8 @@ fn alist_get_finds_a_nil_key() {
 }
 
 #[test]
-fn setf_gethash_accepts_either_argument_order() {
+fn setf_gethash_is_collection_first_like_gethash() {
     let env = env_with_stdlib();
-    // Collection-first (this dialect's order).
     assert_eq!(
         eval_line(
             "(let ((h (make-hash-table))) (setf (gethash h 'k) 42) (gethash h 'k))",
@@ -50,14 +49,13 @@ fn setf_gethash_accepts_either_argument_order() {
         ),
         "42"
     );
-    // Common Lisp order: key first.
-    assert_eq!(
-        eval_line(
-            "(let ((h (make-hash-table))) (setf (gethash 'k h) 7) (gethash h 'k))",
-            &env
-        ),
-        "7"
+    // The Common Lisp order is rejected, as GETHASH rejects it (0.3
+    // regularity): SETF does not write a place GETHASH cannot read.
+    let out = eval_line(
+        "(let ((h (make-hash-table))) (setf (gethash 'k h) 7) (gethash h 'k))",
+        &env,
     );
+    assert!(out.starts_with("Error"), "got: {out}");
 }
 
 #[test]
