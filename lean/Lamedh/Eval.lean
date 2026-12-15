@@ -105,9 +105,11 @@ current environment and the mask both allow it.
   elaborator emits `letrec` for `label` (#899), whose initializer is a
   lambda, so no Core-subset program observes the difference.
 - `set!` returns the value assigned, as `SETQ` does.
-- `quote` allocates a fresh cell for each cons and string of the datum
-  on every evaluation; the identity of a quoted literal across
-  evaluations is not modelled (see the PR for #914).
+- `quote` is evaluated by `eval` only on a term that has not been loaded:
+  it allocates a fresh cell for each cons and string of the datum. A
+  loaded term (`evalTop`, `Term.allocLits`) has no `quote`: its literals
+  were allocated once, so a quoted list or string is the same value at
+  every evaluation, as in the reference (#957).
 
 ## Operatives and run-time evaluation (L7)
 
@@ -115,8 +117,8 @@ current environment and the mask both allow it.
 - `(opapp f d…)` evaluates `f`, which must be an operative (the
   elaborator's claim; a non-operative is an error, with no reference
   counterpart), and calls it (`callOperative`): a fresh child of its
-  definition environment binds `o` to a fresh list of the operand data
-  and `e` to the caller's environment, a full first-class environment
+  definition environment binds `o` to the site's operand list (allocated
+  once at load, `Term.opappV`, #957) and `e` to the caller's environment, a full first-class environment
   (D9; attenuation is #777), and the body runs there.
 - `(dispatch f d…)` evaluates `f` and tests its kind at run time (D1,
   `dispatchOn`): an operative is called as by `opapp`; anything else is
@@ -132,8 +134,9 @@ current environment and the mask both allow it.
   `unwind-protect`, `and`, `or` and `cond` are translated; any other
   special form, and any library form such as `when`, needs the
   elaborator (the Lisp layer, #811) and is outside the Core subset here.
-- `Term.lit`, `Term.dispatchV` and `Term.orElse` are internal: Core text never contains
-  them (`Term.ofDatum` does not produce them); only `formTerm` does.
+- `Term.lit`, `Term.dispatchV`, `Term.opappV` and `Term.orElse` are internal:
+  Core text never contains them (`Term.ofDatum` does not produce them);
+  only `formTerm` and `Term.allocLits` do.
 - `wrap` and `unwrap` are not modelled: D10 makes them primitives once
   #776 settles their semantics, and #776 is open.
 
@@ -891,9 +894,10 @@ definition environment `cenv` binds `o` (position 0) to the operand list
 `ops` and `e` (position 1) to the caller's environment `ρ` as a
 first-class value (D9: the full environment, no attenuation, #777); the
 body runs there, through `ev`. From `opapp` and `dispatch`, `ops` is a
-fresh list built from the operand data on every call, like `quote`: the
-identity of literal operands across calls is not modelled (see the PR
-for #914). From a form evaluated at run time (`dispatchV`), `ops` is the
+fresh list built from the operand data on every call when `eval` is given
+an unloaded `opapp`/`dispatch`; a loaded term (`Term.allocLits`) carries one
+operand list per site (`opappV`, `dispatchV`), the same at every call
+(#957). From a form evaluated at run time (`dispatchV`), `ops` is the
 form's own operand list. -/
 def callOperative (ev : Store → Env → Term → Outcome) (ρ : Env) (o e : String) (body : Term)
     (cenv : Env) (ops : Value) (s : Store) : Outcome :=
@@ -916,6 +920,127 @@ def dispatchOn (ev : Store → Env → Term → Outcome) (ρ : Env) (fv ops : Va
       | .ok vs s₁ => applyFn ev ρ fv vs s₁
       | .stop o => o
     | (_, t) => raise s!"function call arguments must be a proper list, got tail {errVal s t}" s
+
+/-! ## Literals are allocated once (#957)
+
+The reference reads a quoted datum once, when the form is loaded, so every
+evaluation of that `quote` yields the same value: `(progn (defun f () '(a))
+(eq (f) (f)))` is `T`, for conses and strings alike, and an operative
+called from one site receives the same operand list at each call.
+`Term.allocLits s t` is the load step: it allocates, left to right and in
+term order, the datum of every `quote` and the operand list of every
+`opapp` and `dispatch`, and returns the term with those sites replaced by
+`Term.lit v`, `Term.opappV f ops` and `Term.dispatchV f ops`. `evalTop`
+runs it before `eval`, so evaluation of a loaded term never allocates a
+literal. It runs once, before any bound is chosen, so it does not touch
+the bound's monotonicity (T1, #922). -/
+
+mutual
+  /-- Allocate the literals of `t` in `s`; see "Literals are allocated
+  once". -/
+  def Term.allocLits (s : Store) : Term → Store × Term
+    | .var x => (s, .var x)
+    | .quote d =>
+      let (v, s₁) := quoteDatum s d
+      (s₁, .lit v)
+    | .lambda ps r b =>
+      let (s₁, b') := Term.allocLits s b
+      (s₁, .lambda ps r b')
+    | .vau o e b =>
+      let (s₁, b') := Term.allocLits s b
+      (s₁, .vau o e b')
+    | .app f as =>
+      let (s₁, f') := Term.allocLits s f
+      let (s₂, as') := Term.allocLitsList s₁ as
+      (s₂, .app f' as')
+    | .opapp f ds =>
+      let (s₁, f') := Term.allocLits s f
+      let (ops, s₂) := quoteDatum s₁ (datumOfList ds)
+      (s₂, .opappV f' ops)
+    | .dispatch f ds =>
+      let (s₁, f') := Term.allocLits s f
+      let (ops, s₂) := quoteDatum s₁ (datumOfList ds)
+      (s₂, .dispatchV f' ops)
+    | .ite c a b =>
+      let (s₁, c') := Term.allocLits s c
+      let (s₂, a') := Term.allocLits s₁ a
+      let (s₃, b') := Term.allocLits s₂ b
+      (s₃, .ite c' a' b')
+    | .let_ bs b =>
+      let (s₁, bs') := Term.allocLitsPairs s bs
+      let (s₂, b') := Term.allocLits s₁ b
+      (s₂, .let_ bs' b')
+    | .letrec bs b =>
+      let (s₁, bs') := Term.allocLitsPairs s bs
+      let (s₂, b') := Term.allocLits s₁ b
+      (s₂, .letrec bs' b')
+    | .set x e =>
+      let (s₁, e') := Term.allocLits s e
+      (s₁, .set x e')
+    | .seq ts =>
+      let (s₁, ts') := Term.allocLitsList s ts
+      (s₁, .seq ts')
+    | .dynbind bs b =>
+      let (s₁, bs') := Term.allocLitsPairs s bs
+      let (s₂, b') := Term.allocLits s₁ b
+      (s₂, .dynbind bs' b')
+    | .catch a b =>
+      let (s₁, a') := Term.allocLits s a
+      let (s₂, b') := Term.allocLits s₁ b
+      (s₂, .catch a' b')
+    | .throw a b =>
+      let (s₁, a') := Term.allocLits s a
+      let (s₂, b') := Term.allocLits s₁ b
+      (s₂, .throw a' b')
+    | .unwindProtect a b =>
+      let (s₁, a') := Term.allocLits s a
+      let (s₂, b') := Term.allocLits s₁ b
+      (s₂, .unwindProtect a' b')
+    | .handle b cs =>
+      let (s₁, b') := Term.allocLits s b
+      let (s₂, cs') := Term.allocLitsClauses s₁ cs
+      (s₂, .handle b' cs')
+    | .fence caps b =>
+      let (s₁, b') := Term.allocLits s b
+      (s₁, .fence caps b')
+    | .prim p as =>
+      let (s₁, as') := Term.allocLitsList s as
+      (s₁, .prim p as')
+    | .lit v => (s, .lit v)
+    | .dispatchV f ops =>
+      let (s₁, f') := Term.allocLits s f
+      (s₁, .dispatchV f' ops)
+    | .opappV f ops =>
+      let (s₁, f') := Term.allocLits s f
+      (s₁, .opappV f' ops)
+    | .orElse a b =>
+      let (s₁, a') := Term.allocLits s a
+      let (s₂, b') := Term.allocLits s₁ b
+      (s₂, .orElse a' b')
+  termination_by structural t => t
+
+  def Term.allocLitsList (s : Store) : List Term → Store × List Term
+    | [] => (s, [])
+    | t :: ts =>
+      let (s₁, t') := Term.allocLits s t
+      let (s₂, ts') := Term.allocLitsList s₁ ts
+      (s₂, t' :: ts')
+
+  def Term.allocLitsPairs (s : Store) : List (String × Term) → Store × List (String × Term)
+    | [] => (s, [])
+    | (x, t) :: bs =>
+      let (s₁, t') := Term.allocLits s t
+      let (s₂, bs') := Term.allocLitsPairs s₁ bs
+      (s₂, (x, t') :: bs')
+
+  def Term.allocLitsClauses (s : Store) :
+      List (String × String × Term) → Store × List (String × String × Term)
+    | [] => (s, [])
+    | (c, x, t) :: bs =>
+      let (s₁, t') := Term.allocLits s t
+      let (s₂, bs') := Term.allocLitsClauses s₁ bs
+      (s₂, (c, x, t') :: bs')
+end
 
 /-! ## The evaluator -/
 
@@ -1045,6 +1170,14 @@ def eval : Nat → Store → Env → Term → Outcome
         let (ops, s₂) := quoteDatum s₁ (datumOfList ds)
         dispatchOn (fun s ρ t => eval n s ρ t) ρ fv ops s₂
       | o => o
+    | .opappV f ops =>
+      match eval n s ρ f with
+      | .ok fv s₁ =>
+        match operativeOf s₁ fv with
+        | some (o, e, body, cenv) =>
+          callOperative (fun s ρ t => eval n s ρ t) ρ o e body cenv ops s₁
+        | none => raise s!"core error: opapp operator is not an operative: {errVal s₁ fv}" s₁
+      | o => o
     | .dispatchV f ops =>
       match eval n s ρ f with
       | .ok fv s₁ => dispatchOn (fun s ρ t => eval n s ρ t) ρ fv ops s₁
@@ -1105,6 +1238,7 @@ def World.init : Store × Env :=
 
 /-- Evaluate a closed term in the initial world within bound `n`. -/
 def evalTop (n : Nat) (t : Term) : Outcome :=
-  eval n World.init.1 World.init.2 t
+  let p := t.allocLits World.init.1
+  eval n p.1 World.init.2 p.2
 
 end Lamedh
