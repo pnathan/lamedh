@@ -193,18 +193,20 @@ as a verified type."
 (defstruct lchannel thread (joined nil) cached)
 
 (defbuiltin "SPAWN-THREAD" (body-source effective-caps fuel)
-  (let* ((forms (lread-all body-source))
-         (owner (list :world))
-         (child-env (make-fresh-root-env :deep-for owner)))
+  (multiple-value-bind (child-env dyn-syms dyn-vals)
+      (make-fresh-root-env :deep-for (list :world))
+   (let* ((forms (lread-all body-source))
+          (owner (lenv-owner child-env)))
     (make-lchannel
      :thread (sb-thread:make-thread
               (lambda ()
                 (handler-case
                     (let ((*global-env* child-env) (*capability-mask* effective-caps) (*kernel-fuel* fuel)
-                          (*current-env* nil) (*world-owner* owner))
-                      (list (lsym ":OK") (let (result) (dolist (f forms result) (setf result (leval f child-env))))))
+                          (*current-env* nil) (*world-owner* owner) (*list-reaches-mutable* nil))
+                      (progv dyn-syms dyn-vals
+                        (list (lsym ":OK") (let (result) (dolist (f forms result) (setf result (leval f child-env)))))))
                   (error (c) (list (lsym ":ERROR") (princ-to-string c)))))
-              :name "lamedh-spawn"))))
+              :name "lamedh-spawn")))))
 
 (defbuiltin "CHANNEL-RECV" (handle)
   (if (lchannel-joined handle)

@@ -37,10 +37,14 @@
   longer promises that `(setf (gethash key table) v)` takes either
   argument order: like `gethash` since 0.3, it is collection-first only.
   sbcl copies synced. In the sbcl port, `spawn`'s snapshot of the
-  parent's globals is now a deep copy: arrays, hash tables, records and
-  closures (with their captured variables) are the child's own, with
-  aliases and cycles preserved, where before the child shared them with
-  the parent and could mutate them under it.
+  parent's globals, and of dynamic globals' current values, is now a deep
+  copy: arrays, hash tables, records and closures (with their captured
+  variables and quoted literals) are the child's own, with aliases and
+  cycles preserved, where before the child shared them with the parent
+  and could mutate them under it. Values reached only through a symbol's
+  plist, and dynamic globals a child defines for the first time, are
+  still process-wide. sbcl's `aset` and `store` now refuse a string, as
+  the reference implementation does (strings are immutable).
 
 - **Optimizer: `$opt` works on repeat evaluation (#785).** The `$opt`
   cache-hit path called `(gethash form $opt-cache)` with the arguments

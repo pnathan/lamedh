@@ -433,6 +433,27 @@
   (cset s797pl (list 1 (list 2 "three")))
   (assert-equal (await (spawn () s797pl)) '(1 (2 "three"))))
 
+(deftest spawn-copies-literals-a-callable-hands-out-797
+  ;; A quoted array in a callable's body is the object the callable
+  ;; returns: the child's copy of the callable and of a value it returned
+  ;; are one array, and the parent's stays untouched.
+  (cset s797lm (lambda () '#(0)))
+  (cset s797lb (s797lm))
+  (assert-equal (await (spawn () (aset (s797lm) 0 9) (aref s797lb 0))) 9)
+  (assert-equal (aref s797lb 0) 0))
+
+(deftest spawn-copies-dynamic-globals-797
+  ;; A dynamic global's value lives outside the root table; the child
+  ;; still gets its own copy, and its writes stay its own.
+  (defdynamic *s797dyn* (make-array 1))
+  (assert-equal (await (spawn () (aset *s797dyn* 0 9) (set '*s797dyn* 5) *s797dyn*)) 5)
+  (assert-equal (aref *s797dyn* 0) nil))
+
+(deftest store-rejects-strings-797
+  ;; Strings are immutable, as in the reference implementation.
+  (assert-nil (ignore-errors (aset (concat "x") 0 #\A)))
+  (assert-nil (ignore-errors (store (concat "x") 0 #\A))))
+
 (deftest snapshot-keeps-self-referential-closure-identity-797
   ;; LABEL makes a closure whose frame holds the closure itself; the
   ;; snapshot must copy it once, so it is still EQ to what it returns.

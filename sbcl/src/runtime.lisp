@@ -191,11 +191,11 @@ implementation's bare-kernel NEW_WITH_BUILTINS default)."
       ;; Copied callables must not keep pointing at COPY-FROM: a fresh
       ;; world calling one would otherwise read and SET the source's
       ;; globals (issue #797). A spawned thread gets a deep copy.
-      (if deep-for
-          ;; SPAWN: a deep, share-nothing copy owned by the new thread.
-          (progn (setf (lenv-owner new) deep-for)
-                 (deep-snapshot-root new copy-from deep-for))
-          (rehome-snapshot-callables new copy-from)))
+      (when deep-for
+        ;; SPAWN: a deep, share-nothing copy owned by the new thread.
+        (setf (lenv-owner new) deep-for)
+        (return-from make-fresh-root-env (deep-snapshot-root new copy-from deep-for)))
+      (rehome-snapshot-callables new copy-from))
     new))
 
 ;;; ============================================================================
@@ -206,10 +206,13 @@ implementation's bare-kernel NEW_WITH_BUILTINS default)."
 ;; hook: COMPILED is (apply FACTORY ENV LITERALS). Re-rooting a copy of the
 ;; lambda in another environment re-applies the factory instead of
 ;; compiling the body again (issue #797's spawn snapshot).
-(defstruct lambda-obj params rest env body name (compiled nil) (origin nil))
-(defstruct macro-obj params rest env body)
-(defstruct fexpr-obj params env body)
-(defstruct vau-obj operands-sym env-sym env body)
+;; CODE-PURE caches, for SPAWN's deep snapshot, whether BODY (and a
+;; lambda's ORIGIN literals) reach anything mutable: NIL = not yet known,
+;; :PURE or :IMPURE. Code never changes, so the answer is fixed.
+(defstruct lambda-obj params rest env body name (compiled nil) (origin nil) (code-pure nil))
+(defstruct macro-obj params rest env body (code-pure nil))
+(defstruct fexpr-obj params env body (code-pure nil))
+(defstruct vau-obj operands-sym env-sym env body (code-pure nil))
 (defstruct lamedh-error-obj message data)
 
 (defvar *lambda-compile-hook* nil
@@ -332,21 +335,19 @@ uses DEEP-SNAPSHOT-ROOT instead."
 ;;; hash table, record, closure, lexical frame and root environment
 ;;; reachable from the parent's globals is copied once, through one memo,
 ;;; so aliases and cycles survive in the copy. Lists and strings are
-;;; immutable in Lamedh (RPLACA/RPLACD do not mutate), so a list is copied
-;;; only along the cells that lead to something mutable; pure data is
-;;; shared as is. Ports, OS handles, sockets, channels and regexes are
+;;; immutable in Lamedh (RPLACA/RPLACD do not mutate; ASET/STORE refuse a
+;;; string), so a list is copied only along the cells that lead to
+;;; something mutable; pure data is shared as is. Ports, OS handles, sockets, channels and regexes are
 ;;; shared: they are handles to things outside the Lamedh heap.
 
-(defun relink-lambda-compiled (v env)
+(defun relink-lambda-compiled (v env &optional (origin (lambda-obj-origin v)) (body (lambda-obj-body v)))
   "The native edition of lambda V re-rooted at ENV: re-apply its compiled
-factory (no call to the compiler); a lambda that did not compile stays
-tree-walked."
-  (let ((origin (lambda-obj-origin v)))
-    (cond ((null (lambda-obj-compiled v)) nil)
-          (origin (apply (car origin) env (cdr origin)))
-          (*lambda-compile-hook*
-           (funcall *lambda-compile-hook* (lambda-obj-params v) (lambda-obj-rest v)
-                    (lambda-obj-body v) env)))))
+factory to ORIGIN's literals (no call to the compiler); a lambda that did
+not compile stays tree-walked."
+  (cond ((null (lambda-obj-compiled v)) nil)
+        (origin (apply (car origin) env (cdr origin)))
+        (*lambda-compile-hook*
+         (funcall *lambda-compile-hook* (lambda-obj-params v) (lambda-obj-rest v) body env))))
 
 (defun deep-snapshot-mutable-p (v)
   "True for a value whose copy must be distinct: it can be changed in
@@ -355,18 +356,26 @@ place, or it closes over an environment that can."
       (hash-table-p v) (lamedh-struct-p v) (lamedh-error-obj-p v)
       (and (arrayp v) (not (stringp v)))))
 
-(defvar *list-reaches-mutable*
-  (make-hash-table :test 'eq :weakness :key :synchronized t)
-  "Process-wide memo for DEEP-SNAPSHOT-ROOT: does this cons reach anything
-mutable? Lamedh conses never change (RPLACA/RPLACD copy), so the answer
-for a cell is fixed when the cell is made, and one walk serves every
-later SPAWN. Weak on the key: a cell no one holds drops out.")
+(defvar *list-reaches-mutable* nil
+  "This thread's memo for DEEP-SNAPSHOT-ROOT: does a cons reach anything
+mutable? Lamedh conses never change, so a cell's answer is fixed when it
+is made and one walk serves every later SPAWN from this thread. Each
+thread keeps its own table (SPAWN-THREAD binds this to NIL), so lookups
+take no lock; it is cleared when it passes *LIST-MEMO-LIMIT* entries, so
+it holds at most that many dead cells alive.")
+
+(defparameter *list-memo-limit* 262144)
 
 (defun deep-snapshot-root (new-root old-root owner)
   "Fill NEW-ROOT (already holding OLD-ROOT's bindings) with a deep copy of
 every value, as SPAWN's share-nothing snapshot. Every root environment
-the copy creates is owned by OWNER."
-  (let ((needs *list-reaches-mutable*)
+the copy creates is owned by OWNER. Returns NEW-ROOT, then the bound
+dynamic symbols and copies of their current values, through the same
+memo, for the new thread to PROGV."
+  (let ((needs (let ((tab (or *list-reaches-mutable*
+                              (setf *list-reaches-mutable* (make-hash-table :test 'eq)))))
+                 (when (> (hash-table-count tab) *list-memo-limit*) (clrhash tab))
+                 tab))
         (memo (make-hash-table :test 'eq :size (* 2 (hash-table-count (lenv-table new-root))))))
     (setf (gethash old-root memo) new-root)
     (labels ((needs-copy-p (v)
@@ -388,6 +397,14 @@ the copy creates is owned by OWNER."
                                   (dolist (c cells acc)
                                     (setf acc (or (needs-copy-p (car c)) acc))
                                     (setf (gethash c needs) acc)))))))))
+             (code-pure-p (callable known body literals)
+               ;; Cached on the callable: its code never changes.
+               (case known
+                 (:pure t)
+                 (:impure nil)
+                 (t (let ((pure (not (or (needs-copy-p body) (needs-copy-p literals)))))
+                      (setf (slot-value callable 'code-pure) (if pure :pure :impure))
+                      pure))))
              (copy-env (env)
                (cond ((null env) nil)
                      ((gethash env memo))
@@ -434,27 +451,54 @@ the copy creates is owned by OWNER."
                (cond ((consp v) (copy-list-cells v))
                      ((not (deep-snapshot-mutable-p v)) v)
                      ((lenv-p v) (copy-env v))
+                     ;; A callable's body is code, but a quoted literal in
+                     ;; it (an array, say) is a live object the callable
+                     ;; hands out: the body and a compiled lambda's literal
+                     ;; vector go through the memo too, so the copy and any
+                     ;; value it returned stay one object. A body that
+                     ;; reaches nothing mutable is shared as is.
                      ((lambda-obj-p v)
                       (let ((new (copy-lambda-obj v)))
                         (setf (gethash v memo) new)
-                        (let ((env (copy-env (lambda-obj-env v))))
+                        (let* ((env (copy-env (lambda-obj-env v)))
+                               (pure (code-pure-p v (lambda-obj-code-pure v)
+                                                  (lambda-obj-body v) (cdr (lambda-obj-origin v))))
+                               (body (if pure (lambda-obj-body v) (copy (lambda-obj-body v))))
+                               (origin (lambda-obj-origin v))
+                               (origin (if (or pure (null origin))
+                                           origin
+                                           (cons (car origin) (copy (cdr origin))))))
                           (setf (lambda-obj-env new) env
-                                (lambda-obj-compiled new) (relink-lambda-compiled v env)))
+                                (lambda-obj-body new) body
+                                (lambda-obj-origin new) origin
+                                (lambda-obj-compiled new) (relink-lambda-compiled v env origin body)))
                         new))
                      ((macro-obj-p v)
                       (let ((new (copy-macro-obj v)))
                         (setf (gethash v memo) new)
-                        (setf (macro-obj-env new) (copy-env (macro-obj-env v)))
+                        (setf (macro-obj-env new) (copy-env (macro-obj-env v))
+                              (macro-obj-body new)
+                              (if (code-pure-p v (macro-obj-code-pure v) (macro-obj-body v) nil)
+                                  (macro-obj-body v)
+                                  (copy (macro-obj-body v))))
                         new))
                      ((fexpr-obj-p v)
                       (let ((new (copy-fexpr-obj v)))
                         (setf (gethash v memo) new)
-                        (setf (fexpr-obj-env new) (copy-env (fexpr-obj-env v)))
+                        (setf (fexpr-obj-env new) (copy-env (fexpr-obj-env v))
+                              (fexpr-obj-body new)
+                              (if (code-pure-p v (fexpr-obj-code-pure v) (fexpr-obj-body v) nil)
+                                  (fexpr-obj-body v)
+                                  (copy (fexpr-obj-body v))))
                         new))
                      ((vau-obj-p v)
                       (let ((new (copy-vau-obj v)))
                         (setf (gethash v memo) new)
-                        (setf (vau-obj-env new) (copy-env (vau-obj-env v)))
+                        (setf (vau-obj-env new) (copy-env (vau-obj-env v))
+                              (vau-obj-body new)
+                              (if (code-pure-p v (vau-obj-code-pure v) (vau-obj-body v) nil)
+                                  (vau-obj-body v)
+                                  (copy (vau-obj-body v))))
                         new))
                      ((hash-table-p v)
                       (let ((new (make-hash-table :test (hash-table-test v)
@@ -488,8 +532,18 @@ the copy creates is owned by OWNER."
       (let ((keys nil))
         (maphash (lambda (k v) (declare (ignore v)) (push k keys)) (lenv-table new-root))
         (dolist (k keys)
-          (setf (gethash k (lenv-table new-root)) (copy (gethash k (lenv-table new-root))))))))
-  new-root)
+          (setf (gethash k (lenv-table new-root)) (copy (gethash k (lenv-table new-root))))))
+      ;; Dynamic globals live in the process-wide SYMBOL-VALUE, not the
+      ;; root table: copy their current values too, for the new thread to
+      ;; bind (PROGV) so its reads and writes stay its own.
+      (let ((dyn-syms nil) (dyn-vals nil))
+        (maphash (lambda (sym flag)
+                   (declare (ignore flag))
+                   (when (boundp sym)
+                     (push sym dyn-syms)
+                     (push (copy (symbol-value sym)) dyn-vals)))
+                 *dynamic-syms*)
+        (values new-root dyn-syms dyn-vals)))))
 
 (defun lc-arity-ok-p (fn args)
   (let ((n (length (lambda-obj-params fn))) (m (length args)))

@@ -420,14 +420,19 @@ ever saves calls to `compile`.
   applies here too: plists, record/type schemas, and the dynamic-symbol
   registry are still shared CL hash tables across every thread.
   The snapshot is deep (#797): every array, hash table, record, closure
-  and lexical frame reachable from the parent's globals is copied once,
-  through one memo, so aliases and cycles survive in the child and
-  neither thread can change what the other sees. Lists and strings are
-  immutable, so a list is copied only along the cells that lead to
-  something mutable. Ports, OS handles, sockets and regexes stay shared.
-  Spawn cost grows with the mutable data held in globals. A `SET` from a
-  spawned thread lands in that thread's own globals: a thread writes only
-  roots it created.
+  (with its captured variables and any literal its code hands out) and
+  lexical frame reachable from the parent's globals, including the
+  current values of dynamic globals, is copied once, through one memo, so
+  aliases and cycles survive in the child and neither thread can change
+  what the other sees. Lists and strings are immutable (`aset`/`store`
+  refuse a string, as in the reference implementation), so a list is
+  copied only along the cells that lead to something mutable. Ports, OS
+  handles, sockets and regexes stay shared, and so do the process-wide
+  caches named above: a value stored in a symbol's plist, and a dynamic
+  global a child defines for the first time, are visible to every
+  thread. Spawn cost grows with the mutable data held in globals. A
+  `SET` from a spawned thread lands in that thread's own globals: a
+  thread writes only roots it created.
 - **Regex** (`lib/44-regex.lisp`) is backed by a Thompson-NFA byte-code
   compiler and a Pike's-VM simulator: the AST compiles to a small program
   (`:CHAR`/`:ANY`/`:CLASS`/`:BOL`/`:EOL`/`:SAVE`/`:JMP`/`:SPLIT`/`:MATCH`),
