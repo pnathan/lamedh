@@ -82,6 +82,11 @@ inductive Term where
   of an application inside a form evaluated at run time, so that an
   operative receives the form's own operand list (L7, #917). -/
   | dispatchV : Term → Value → Term
+  /-- `opapp` whose operand list is an already allocated value: internal,
+  never read from Core text. It is the image of `opapp` under the literal
+  pre-pass (`Term.allocLits`), so that the operand list of a site is one
+  value however often the site runs (#957). -/
+  | opappV : Term → Value → Term
   /-- `(or a b)` on two forms: the value of `a` unless it is `NIL`, else
 the value of `b`, both in the current environment, with no frame between
 (internal, never read from Core text; the image of `or` and of a
@@ -200,6 +205,12 @@ mutual
         if h1 : v = w then isTrue (by subst h1; rfl)
         else isFalse (by intro e; injection e; contradiction)
       | .dispatchV f v, .dispatchV f' v', _ =>
+        if h2 : v = v' then
+          match Term.decEq f f' with
+          | isTrue h1 => isTrue (by subst h1 h2; rfl)
+          | isFalse _ => isFalse (by intro e; injection e; contradiction)
+        else isFalse (by intro e; injection e; contradiction)
+      | .opappV f v, .opappV f' v', _ =>
         if h2 : v = v' then
           match Term.decEq f f' with
           | isTrue h1 => isTrue (by subst h1 h2; rfl)
