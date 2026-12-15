@@ -34,10 +34,12 @@
 ;;; being data).  `fence` carries capabilities only; fuel is out of scope
 ;;; (D11).
 ;;;
-;;; ELABORATE (E1, #894; E2, #895; E3, #896; E5, #898; E6, #899) handles atoms, QUOTE, IF,
-;;; PROGN, SETQ, LAMBDA, LET, LET*, LABEL, DEF, DEFINE and DEFDYNAMIC/DEFVAR; every other form signals `elaborate:
-;;; unsupported form` until E4..E13 land.  ELABORATE is `($elab form nil)'; $ELAB threads a SCOPE (a
-;;; list of frames, innermost first, each the names one lambda or let binds) through
+;;; ELABORATE (E1, #894; E2, #895; E3, #896; E4, #897; E5, #898; E6, #899) handles
+;;; atoms, QUOTE, IF, PROGN, SETQ, LAMBDA, LET, LET*, COND, AND, OR, LABEL, DEF,
+;;; DEFINE and DEFDYNAMIC/DEFVAR; every other form signals
+;;; `elaborate: unsupported form` until E7..E13 land.  ELABORATE is
+;;; `($elab form nil)'; $ELAB threads a SCOPE (a list of frames, innermost first,
+;;; each the names one lambda or let binds) through
 ;;; every recursive call, and $ELAB-VAR is the one function that turns a bare
 ;;; symbol into a variable (E5, #898).
 ;;;
@@ -82,10 +84,11 @@
 ;;;     with the frame (`(let ((x 1)) (setq y 2) y)` is 2 and Y is unbound
 ;;;     afterwards), whereas Core writes the global cell.  Whether X is bound
 ;;;     is a run-time fact (it may be defined later in the program), so the
-;;;     elaborator cannot tell the cases apart and does NOT reject them: the Core
-;;;     subset is the programs whose nested SETQ targets are lexically, dynamically
-;;;     or globally bound when the SETQ runs.  Outside it only the after-state
-;;;     differs (the value of the form is the same); unmodelled by design.
+;;;     elaborator cannot tell the cases apart and does NOT reject them.  The
+;;;     Core subset is defined by D5 (#889): a program whose elaborated term
+;;;     references a global cell outside D3 is already excluded, and a nested SETQ
+;;;     of an unbound global is such a reference.  Only the after-state differs
+;;;     (the value of the form is the same); unmodelled by design.
 ;;;   * `(lambda PARAMS body...)` is `(lambda CPARAMS BODY)`: zero body forms
 ;;;     give `(quote nil)`, one is itself, several a SEQ (KERNEL.md Part VI;
 ;;;     the operand list must be proper and PARAMS present).  PARAMS is a
@@ -111,10 +114,34 @@
 ;;;     `(let* ((x 1) (f (lambda () x)) (x 2)) (funcall f))` is 2 there and 1 as
 ;;;     nested lets (see the LET* row of docs/core-inventory.md).  Not resolved
 ;;;     here; the nested derivation is the one the #889 decision table settles.
-
+;;;   * COND, AND, OR (E4, #897) are derived to IF and LET; there is no Core
+;;;     COND, AND or OR term.  (and) is T, (and E) is E, (and E1 E2 ...) is
+;;;     (if E1 (and E2 ...) NIL); the value of a falsy operand is NIL, the only
+;;;     false value.  (or) is NIL, (or E) is E, (or E1 E2 ...) is (let ((T E1))
+;;;     (if T T (or E2 ...))), where T is a fresh uninterned name, so the first
+;;;     operand is tested and returned from one evaluation.  (cond) is NIL; a
+;;;     clause (TEST BODY...) is (if TEST BODY REST), its body a sequence; a
+;;;     clause (TEST) is (let ((T TEST)) (if T T REST)), REST elaborated with T's
+;;;     frame pushed.  Each test is elaborated once, so evaluated at most once.
+;;;     Two deliberate departures from the reference, both on the operand list:
+;;;       - Tail position.  The derivation puts the last operand of AND and OR,
+;;;         and the last form of a cond body, in the tail position of IF.
+;;;         KERNEL.md states that no AND/OR position is tail and that a cond
+;;;         body's last form is.  The values agree; only stack depth can differ.
+;;;         Core's tail-position rules are C1's (docs/core.md) and D13's split,
+;;;         so this stays open for the maintainer rather than settled here.
+;;;       - Eager shape errors.  A cond operand list that is not proper, or a
+;;;         malformed clause anywhere in the list, is an error here.  The
+;;;         reference reaches a clause only when the earlier tests fall through,
+;;;         and it accepts an improper tail after a clause it never needs:
+;;;         `(cond (1) . 2)` is 1 there.  AND and OR check their operand lists
+;;;         eagerly, as the reference does.
 ;;;   * (E6, #899) `(label f (lambda ..))` is `(letrec ((f LAMBDA)) (lex 0 0))`:
 ;;;     the lambda and its body see F as one frame out.  The second operand must
 ;;;     syntactically be a `(lambda ..)` form, as in the reference.
+;;;     The elaborator must be unwound cleanly: ELABORATE saves, clears and restores
+;;;     $ELAB-PENDING around the call (unwind-protect), so a failed or re-entrant
+;;;     call neither leaks nor loses the marks of an outer call.
 ;;;   * `def`, `define`: Core has no definition term, and the reference binds in
 ;;;     the CURRENT frame.  At the root (SCOPE is NIL) that is the global cell, so
 ;;;     `(def x v)` is `(seq (set! (global X) V) (quote X))` (the target is
@@ -138,9 +165,17 @@
 ;;;     dynamic symbol); EARLIER references were already resolved `(global S)`
 ;;;     (the reference decides per reference at run time; cross-cutting 1).  The
 ;;;     mark is made when the `defdynamic` is elaborated, whether or not it runs.
-;;;     A frame that bound S lexically BEFORE the mark keeps its slot (a known
-;;;     divergence: `(let ((*q* 1)) (defdynamic *q* 2) *q*)` is 2 there).  The
-;;;     stderr warning for a name that is not `*earmuffed*` is not reproduced.
+;;;     A `defdynamic` of a name bound lexically in the current SCOPE is outside the
+;;;     Core subset (the reference gives 2 for `(let ((*q* 1)) (defdynamic *q* 2)
+;;;     *q*)`, a lexical slot would give 1) and signals `elaborate: unsupported
+;;;     form`.  The stderr warning for a name that is not `*earmuffed*` is not
+;;;     reproduced.
+;;;     A fresh frame from COND, AND or OR (E4: the temporary of a body-less COND
+;;;     clause or an OR operand is bound by a LET) makes SCOPE non-NIL for what it
+;;;     encloses, so a `def`/`define` as a later OR operand or as a clause after a
+;;;     body-less COND clause is non-root and is REJECTED, while one that follows
+;;;     the whole form (`(progn (or a b) (def x 1))`) or sits in an AND operand is
+;;;     at the root and fine.
 
 ;; Length of a proper list, or -1 when X is not one.
 (defun $elab-proper-length (x)
@@ -608,11 +643,74 @@ or by a defdynamic form already elaborated in this call."
           (t (let ((name ($elab-def-name (cadr form) "defdynamic")))
                (when (and (= n 4) (not (stringp (cadddr form))))
                  (error "elaborate: defdynamic docstring must be a string"))
+               (when ($elab-lex name scope)
+                 (error "elaborate: unsupported form (defdynamic of a name bound lexically in scope, #901)"))
                (unless (member name $elab-pending)
                  (setq $elab-pending (cons name $elab-pending)))
                (list 'seq
                      (list 'set! (list 'dyn name) ($elab (caddr form) scope))
                      (list 'quote name)))))))
+
+;; ---- COND, AND, OR (E4, #897) ----
+;; Derived to IF and LET, with no Core term of their own.  A value that must be
+;; both tested and returned (the test of a body-less COND clause, an OR operand)
+;; is bound once by a LET over a fresh variable ($ELAB-FRESH), so no user name
+;; can capture it and each test is elaborated, and so evaluated, exactly once.
+
+;; AND over OPERANDS (a proper list): (and) is T; one operand is itself; several
+;; are (if A REST NIL), so the first NIL stops the chain and the last value is
+;; REST's.
+(defun $elab-and-operands (operands scope)
+  (cond ((null operands) (list 'quote t))
+        ((null (cdr operands)) ($elab (car operands) scope))
+        (t (list 'if ($elab (car operands) scope)
+                 ($elab-and-operands (cdr operands) scope)
+                 (list 'quote nil)))))
+
+;; OR over OPERANDS: (or) is NIL; one operand is itself; several are
+;; (let ((TMP A)) (if TMP TMP REST)), where REST is elaborated with TMP's frame
+;; pushed, so its lex depths count that frame.
+(defun $elab-or-operands (operands scope)
+  (cond ((null operands) (list 'quote nil))
+        ((null (cdr operands)) ($elab (car operands) scope))
+        (t (let ((tmp ($elab-fresh)))
+             (list 'let (list (list tmp ($elab (car operands) scope)))
+                   (list 'if '(lex 0 0) '(lex 0 0)
+                         ($elab-or-operands (cdr operands) (cons (list tmp) scope))))))))
+
+(defun $elab-and (form scope)
+  (if (< ($elab-proper-length (cdr form)) 0)
+      (error "elaborate: and operands must be a proper list")
+      ($elab-and-operands (cdr form) scope)))
+
+(defun $elab-or (form scope)
+  (if (< ($elab-proper-length (cdr form)) 0)
+      (error "elaborate: or operands must be a proper list")
+      ($elab-or-operands (cdr form) scope)))
+
+;; COND over CLAUSES (a proper list, checked by the caller).  Each clause is a
+;; non-empty proper list.  (TEST) is TEST's value when truthy, else the rest, so
+;; it is LET-bound to a fresh variable; (TEST BODY...) is (if TEST BODY REST),
+;; its body a BODY-style sequence.  No clause left is NIL.
+(defun $elab-cond-clauses (clauses scope)
+  (if (null clauses)
+      (list 'quote nil)
+      (let* ((c (car clauses))
+             (n ($elab-proper-length c)))
+        (cond ((< n 1) (error "elaborate: cond clause must be a non-empty proper list"))
+              ((= n 1)
+               (let ((tmp ($elab-fresh)))
+                 (list 'let (list (list tmp ($elab (car c) scope)))
+                       (list 'if '(lex 0 0) '(lex 0 0)
+                             ($elab-cond-clauses (cdr clauses) (cons (list tmp) scope))))))
+              (t (list 'if ($elab (car c) scope)
+                       ($elab-body (cdr c) scope)
+                       ($elab-cond-clauses (cdr clauses) scope)))))))
+
+(defun $elab-cond (form scope)
+  (if (< ($elab-proper-length (cdr form)) 0)
+      (error "elaborate: cond operands must be a proper list")
+      ($elab-cond-clauses (cdr form) scope)))
 
 (defun $elab (form scope)
   (cond ((null form) (list 'quote nil))
@@ -653,11 +751,17 @@ or by a defdynamic form already elaborated in this call."
                  ((eq h 'def) ($elab-def form scope))
                  ((eq h 'define) ($elab-define form scope))
                  ((or (eq h 'defdynamic) (eq h 'defvar)) ($elab-defdynamic form scope))
+
+                 ((eq h 'cond) ($elab-cond form scope))
+                 ((eq h 'and) ($elab-and form scope))
+                 ((eq h 'or) ($elab-or form scope))
                  (t (error "elaborate: unsupported form")))))))
 
 (defun elaborate (form)
   "Elaborate surface FORM to Core (atoms, quote, if, progn, setq, lambda, let, let*, label, def, define, defdynamic)."
-  (setq $elab-pending nil)
-  ($elab form nil))
+  (let ((saved $elab-pending))
+    (setq $elab-pending nil)
+    (unwind-protect ($elab form nil)
+      (setq $elab-pending saved))))
 
 (provide 'elaborate)
