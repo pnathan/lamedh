@@ -1031,3 +1031,82 @@
   (assert-equal (elaborate '(and e6a (def e6b 1)))
                 '(if (global e6a) (seq (set! (global e6b) (quote 1)) (quote e6b)) (quote nil)))
   (assert-true (core-term-p (elaborate '(progn (or e6a e6c) (def e6b 1))))))
+
+;; ---- HANDLER-CASE (E9, #902) ----
+;; (handler-case EXPR (HEAD (VAR) BODY...)) => (handle EXPR ((error VAR BODY))).
+;; The reference ignores HEAD, so every head is elaborated to ERROR (D8).
+
+(defun $hc-clause (r) (car (caddr r)))
+
+(deftest elaborate-handler-case-one-clause
+  (assert-nil ($elab-check
+    '(((handler-case 1 (error (e) e)) . (handle (quote 1) ((error e (lex 0 0)))))
+      ((handler-case x (error (e) e)) . (handle (global x) ((error e (lex 0 0)))))
+      ;; the clause head is ignored by the reference, so it is ERROR here
+      ((handler-case 1 (foo (e) e)) . (handle (quote 1) ((error e (lex 0 0)))))
+      ((handler-case 1 (1 (e) e)) . (handle (quote 1) ((error e (lex 0 0)))))
+      ;; several body forms are a seq; the last is the value
+      ((handler-case 1 (error (e) 2 e)) . (handle (quote 1) ((error e (seq (quote 2) (lex 0 0))))))
+      ;; no body forms is NIL, as in the reference
+      ((handler-case 1 (error (e))) . (handle (quote 1) ((error e (quote nil)))))
+      ;; only the first variable is bound; extra variables are ignored
+      ((handler-case 1 (error (e a) e)) . (handle (quote 1) ((error e (lex 0 0)))))
+      ((handler-case 1 (error (e) (setq e 5) e))
+       . (handle (quote 1) ((error e (seq (set! (lex 0 0) (quote 5)) (lex 0 0))))))
+      ;; the body sees the handler frame one level out; the expression does not
+      ((lambda (x) (handler-case x (error (e) x)))
+       . (lambda (x) (handle (lex 0 0) ((error e (lex 1 0))))))
+      ;; the handler variable shadows an outer lambda parameter inside the body
+      ((lambda (e) (handler-case 1 (error (e) e)))
+       . (lambda (e) (handle (quote 1) ((error e (lex 0 0))))))
+      ((let ((x 1)) (handler-case x (error (e) x)))
+       . (let ((x (quote 1))) (handle (lex 0 0) ((error e (lex 1 0))))))
+      ;; a nested handler-case in the expression is elaborated in the outer scope
+      ((handler-case (handler-case 1 (error (e) e)) (error (f) f))
+       . (handle (handle (quote 1) ((error e (lex 0 0)))) ((error f (lex 0 0)))))
+      ((handler-case 1 (error (e) (handler-case 2 (error (f) f))))
+       . (handle (quote 1) ((error e (handle (quote 2) ((error f (lex 0 0))))))))
+      ;; the inner handler's body sees E one frame further out
+      ((handler-case 1 (error (e) (handler-case 2 (error (f) e))))
+       . (handle (quote 1) ((error e (handle (quote 2) ((error f (lex 1 0)))))))))))
+  (assert-true (core-term-p (elaborate '(handler-case 1 (error (e) (lambda () e)))))))
+
+(deftest elaborate-handler-case-empty-vars-binds-nothing
+  ;; an empty variable list, or a NIL first element, gets a fresh name the body
+  ;; cannot name, but the frame still counts: X is one level out.
+  (let* ((r (elaborate '(let ((x 1)) (handler-case 2 (error () x)))))
+         (h (caddr r))
+         (clause ($hc-clause h)))
+    (assert-equal (car r) 'let)
+    (assert-equal (cadr h) '(quote 2))
+    (assert-eq (car clause) 'error)
+    (assert-true (symbolp (cadr clause)))
+    (assert-nil (member (cadr clause) '(x e)))
+    (assert-equal (caddr clause) '(lex 1 0))
+    (assert-true (core-term-p r)))
+  (let* ((r (elaborate '(handler-case 1 (error (nil) 2))))
+         (clause ($hc-clause r)))
+    (assert-equal (caddr clause) '(quote 2))
+    (assert-true (core-term-p r))))
+
+(deftest elaborate-handler-case-rejects-several-clauses
+  (assert-equal ($elab-err '(handler-case 1 (error (e) 2) (error (f) 3))) "elaborate: handler-case takes an expression and one (error (var) ...) clause")
+  (assert-equal ($elab-err '(handler-case 1 (error (e) 2) 3)) "elaborate: handler-case takes an expression and one (error (var) ...) clause")
+  (assert-equal ($elab-err '(handler-case 1 (error (e) 2) (foo (f) 3) (error (g) 4))) "elaborate: handler-case takes an expression and one (error (var) ...) clause")
+  (assert-equal ($elab-err '(handler-case 1)) "elaborate: handler-case takes an expression and one (error (var) ...) clause")
+  (assert-equal ($elab-err '(handler-case)) "elaborate: handler-case takes an expression and one (error (var) ...) clause")
+  (assert-equal ($elab-err '(handler-case 1 error)) "elaborate: handler-case takes an expression and one (error (var) ...) clause")
+  (assert-equal ($elab-err '(handler-case 1 ())) "elaborate: handler-case takes an expression and one (error (var) ...) clause")
+  (assert-equal ($elab-err '(handler-case 1 (error))) "elaborate: handler-case takes an expression and one (error (var) ...) clause")
+  (assert-equal ($elab-err '(handler-case 1 . 2)) "elaborate: handler-case operands must be a proper list")
+  (assert-equal ($elab-err '(handler-case 1 (error e 1))) "elaborate: handler-case variables must be a proper list")
+  (assert-equal ($elab-err '(handler-case 1 (error (e) . 2))) "elaborate: handler-case takes an expression and one (error (var) ...) clause"))
+
+(deftest elaborate-handler-case-rejects-bad-binders
+  (assert-equal ($elab-err '(handler-case 1 (error (1) 2))) "elaborate: handler-case variable must be a symbol")
+  (assert-equal ($elab-err '(handler-case 1 (error ("s") 2))) "elaborate: handler-case variable must be a symbol")
+  (assert-equal ($elab-err '(handler-case 1 (error (t) 2))) "elaborate: handler-case variable cannot be T or a keyword")
+  (assert-equal ($elab-err '(handler-case 1 (error (:k) 2))) "elaborate: handler-case variable cannot be T or a keyword")
+  ;; a dynamic symbol cannot be bound until dynbind (#901) lands
+  (assert-equal ($elab-err '(progn (defdynamic *hc-dyn* 1) (handler-case 1 (error (*hc-dyn*) 2))))
+                "elaborate: unsupported form (binding a dynamic variable needs dynbind, #901)"))

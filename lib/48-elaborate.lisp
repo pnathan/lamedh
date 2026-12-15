@@ -34,9 +34,9 @@
 ;;; being data).  `fence` carries capabilities only; fuel is out of scope
 ;;; (D11).
 ;;;
-;;; ELABORATE (E1, #894; E2, #895; E3, #896; E4, #897; E5, #898; E6, #899) handles
-;;; atoms, QUOTE, IF, PROGN, SETQ, LAMBDA, LET, LET*, COND, AND, OR, LABEL, DEF,
-;;; DEFINE and DEFDYNAMIC/DEFVAR; every other form signals
+;;; ELABORATE (E1, #894; E2, #895; E3, #896; E4, #897; E5, #898; E6, #899; E9,
+;;; #902) handles atoms, QUOTE, IF, PROGN, SETQ, LAMBDA, LET, LET*, COND, AND,
+;;; OR, LABEL, DEF, DEFINE, DEFDYNAMIC/DEFVAR and HANDLER-CASE; every other form signals
 ;;; `elaborate: unsupported form` until E7..E13 land.  ELABORATE is
 ;;; `($elab form nil)'; $ELAB threads a SCOPE (a list of frames, innermost first,
 ;;; each the names one lambda or let binds) through
@@ -966,7 +966,65 @@ or by a defdynamic form already elaborated in this call."
                  ((eq h 'cond) ($elab-cond form scope))
                  ((eq h 'and) ($elab-and form scope))
                  ((eq h 'or) ($elab-or form scope))
+                 ((eq h 'handler-case) ($elab-handler-case form scope))
                  (t (error "elaborate: unsupported form")))))))
+
+;; ---- handler-case (E9, #902) ----
+;; (handler-case EXPR (HEAD (VAR...) BODY...)) => (handle EXPR ((error NAME BODY)))
+;;
+;; The reference takes exactly one clause, and it does not inspect the clause
+;; head: `(handler-case e (foo (x) b))` catches (checked on the built binary).
+;; Core `handle` matches class ERROR only (D8, settled for stage 2), and a clause
+;; of another class never matches.  So EVERY head is elaborated to `error`.  That
+;; is the same behaviour as the reference, not a second decision: stage 2 has one
+;; error class, and the reference catches every error.
+;;
+;; The clause variable is the FIRST element of VAR...; the reference binds only
+;; that one (`(error (a b) a)` is the condition, and `b` is unbound).  The body
+;; runs in a fresh one-slot frame whose parent is SCOPE (Eval.lean, `handle`),
+;; so the body is elaborated with `(list NAME)` pushed.  The reference's frame
+;; is fresh per clause, and so is this one.
+;;
+;; Binder policy (eager, as for lambda and let):
+;;   - an empty VAR list, or a NIL first element, binds nothing in the reference.
+;;     Here it gets a fresh uninterned name, which the body cannot name, so the
+;;     frame still counts for depth.
+;;   - any other first element must be a symbol, and not T or a keyword.  The
+;;     reference accepts `(error (1) ..)`, `(error (:k) ..)` and `(error (t) ..)`
+;;     (for T it binds the condition): these are REJECTED here, as lambda
+;;     rejects non-symbol and T parameters.  A dynamic symbol is refused by
+;;     $ELAB-BINDER until dynbind (#901) lands.
+;;   - VAR... must be a proper list, and the clause must be a proper list of at
+;;     least two elements (head and vars).  Extra vars are ignored, as in the
+;;     reference.
+;; Several clauses, or a missing clause, are rejected with the reference's own
+;; message, eagerly.  The reference reports a malformed clause only when an
+;; error is caught; this elaborator reports it at elaboration time, as the
+;; other shape checks do (KERNEL.md Part VI permits this).
+(defun $elab-handler-shape-error ()
+  (error "elaborate: handler-case takes an expression and one (error (var) ...) clause"))
+
+(defun $elab-handler-var (vars)
+  (let ((v (car vars)))
+    (cond ((or (null vars) (null v)) ($elab-fresh))
+          ((not (symbolp v)) (error "elaborate: handler-case variable must be a symbol"))
+          ((or (eq v t) ($elab-keyword-p v))
+           (error "elaborate: handler-case variable cannot be T or a keyword"))
+          (t ($elab-binder v)))))
+
+(defun $elab-handler-case (form scope)
+  (let ((n ($elab-proper-length form)))
+    (when (< n 0) (error "elaborate: handler-case operands must be a proper list"))
+    (unless (= n 3) ($elab-handler-shape-error))
+    (let ((clause (car (cddr form))))
+      (when (< ($elab-proper-length clause) 2) ($elab-handler-shape-error))
+      (let* ((vars (cadr clause))
+             (nv ($elab-proper-length vars)))
+        (when (< nv 0) (error "elaborate: handler-case variables must be a proper list"))
+        (let* ((name ($elab-handler-var vars))
+               (body ($elab-body (cddr clause) (cons (list name) scope))))
+          (list 'handle ($elab (cadr form) scope)
+                (list (list 'error name body))))))))
 
 (defun elaborate (form)
   "Elaborate surface FORM to Core (atoms, quote, if, progn, setq, lambda, let, let*, label, def, define, defdynamic)."
