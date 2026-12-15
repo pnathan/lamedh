@@ -24,6 +24,19 @@
   `elaborate: unsupported form`. Opt-in library only; the core world is
   unchanged.
 
+- **`elaborate` handles `lambda` (#895, part of #889).** `(lambda PARAMS body...)`
+  elaborates to `(lambda CPARAMS BODY)` in the D4 syntax: PARAMS may be a proper
+  list, a dotted list, a bare symbol (rest-only) or end in `&rest r`, which maps
+  to the dotted/bare rest form (`(a &rest r)` is `(a . r)`, `(&rest r)` is `r`).
+  Zero body forms give `(quote nil)`, several give `(seq ...)`. As in the
+  reference, a duplicate name, a non-symbol, `NIL`, `T`, a keyword, any other
+  `&`-name or `&rest` mixed with a dotted tail is an error. `elaborate` is now
+  `($elab form nil)`: the internal `$elab` threads a scope through every
+  recursive call and `$elab-var` is the single bare-symbol clause E5 (#898)
+  will replace; parameters are not resolved yet (still `(global SYM)`).
+  Arity and shape errors are raised at elaboration time, where the tree-walker
+  raises them lazily (KERNEL Part VI permits this). Opt-in library only.
+
 - **Truncated values in diagnostics mark circular arrays again (#937).**
   `print_limited` printed a self-containing array as `#(#(#(...` instead of
   `#<circular-array>`, and overflowed when the limit was `usize::MAX`.
