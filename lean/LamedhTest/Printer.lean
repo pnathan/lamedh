@@ -98,6 +98,50 @@ the message is written as Rust's `{:?}`. -/
 #guard show' (mk (.condition "q\x01r\x7f" .nil)) == "#<error \"q\\u{1}r\\u{7f}\">"
 #guard show' (mk (.condition "a\x00b" (.sym "D"))) == "#<error \"a\\0b\" D>"
 
+/-! `{:?}` on non-ASCII characters (#957). Expected text is the reference's
+`(print (handler-case (error "x<C>y") (error (e) e)))` for each code point
+`C`: grapheme-extending marks, format and bidi controls, spaces, private use
+and unassigned code points are `\u{hex}`; printable text (accents, emoji,
+regional indicators, the apostrophe) is raw. -/
+def ch (n : Nat) : String := String.singleton (Char.ofNat n)
+
+def unicodeCase (n : Nat) : String :=
+  show' (mk (.condition ("x" ++ ch n ++ "y") .nil))
+
+def escaped (n : Nat) (hex : String) : Bool :=
+  unicodeCase n == "#<error \"x\\u{" ++ hex ++ "}y\">"
+
+def rawChar (n : Nat) : Bool :=
+  unicodeCase n == "#<error \"x" ++ ch n ++ "y\">"
+
+#guard escaped 0x301 "301"
+#guard escaped 0x36f "36f"
+#guard escaped 0x61c "61c"
+#guard escaped 0x180e "180e"
+#guard escaped 0xfff9 "fff9"
+#guard escaped 0xfffb "fffb"
+#guard escaped 0x200b "200b"
+#guard escaped 0xe000 "e000"
+#guard escaped 0x378 "378"
+#guard escaped 0xa0 "a0"
+#guard escaped 0x2028 "2028"
+#guard escaped 0x3000 "3000"
+#guard escaped 0xad "ad"
+#guard escaped 0x7f "7f"
+#guard escaped 0x85 "85"
+#guard escaped 0xfeff "feff"
+#guard escaped 0x10ffff "10ffff"
+#guard rawChar 0xe9
+#guard rawChar 0xff
+#guard rawChar 0x1f600
+#guard rawChar 0x1f1e6
+#guard rawChar 0x27
+#guard rawChar 0x20
+#guard rawChar 0x370
+-- the characters `debugChar` names itself
+#guard unicodeCase 0 == "#<error \"x\\0y\">"
+#guard unicodeCase 9 == "#<error \"x\\ty\">"
+
 /-! An unallocated location and the bound. -/
 #guard prin1 Store.empty (.loc 7) == "<unallocated>"
 #guard printValue 0 Store.empty .nil == "..."

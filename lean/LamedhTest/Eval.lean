@@ -107,7 +107,7 @@ def run (input : String) : String := runN 100 input
   "ERR: Not a function: the symbol F (pass the function it names with #'F)"
 #guard run "(let ((f (quote 1))) (app (quote f) (quote 2)))" ==
   "ERR: Not a function: the symbol F"
-#guard run "(app (global car) (quote 1) (quote 2))" == "ERR: CAR requires exactly one argument"
+#guard run "(app (global car) (quote 1) (quote 2))" == "ERR: car requires exactly one argument"
 
 /-! ## Operator first, then operands left to right (KERNEL Part VI)
 
@@ -128,7 +128,7 @@ Each operand assigns `x` and reads it back; the result records the order.
     "(lambda (a) (lex 0 0))) (set! (lex 0 0) (prim + (lex 0 0) (quote 1)))))") == "11"
 -- An error in an operand stops evaluation: later operands do not run.
 #guard run ("(let ((x (quote 0))) (seq (app (global cons) (prim car (quote 1)) " ++
-    "(set! (lex 0 0) (quote 9))) (lex 0 0)))") == "ERR: CAR: expected a list"
+    "(set! (lex 0 0) (quote 9))) (lex 0 0)))") == "ERR: CAR: expected a list, got 1"
 
 /-! ## if -/
 
@@ -194,7 +194,7 @@ initializer is evaluated in the outer environment. -/
 /-! ## seq -/
 
 #guard run "(seq (quote 1) (quote 2) (quote 3))" == "3"
-#guard run "(seq (prim car (quote 1)) (quote 2))" == "ERR: CAR: expected a list"
+#guard run "(seq (prim car (quote 1)) (quote 2))" == "ERR: CAR: expected a list, got 1"
 
 /-! ## prim -/
 
