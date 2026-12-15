@@ -6,8 +6,9 @@ import Lamedh.Primitives
 
 `eval : Nat → Store → Env → Term → Outcome` gives the meaning of the Core
 terms `var`, `quote`, `lambda`, `app`, `if`, `let`, `letrec`, `set!`, `seq`
-and `prim` (#811, D1, D3, D4). The other constructors evaluate to an error
-for now; L5–L7 (#915–#917) give them their meaning by extending this same
+and `prim` (#811, D1, D3, D4), and, from L5 (#915), `catch`, `throw` and
+`unwind-protect`. The other constructors evaluate to an error for now;
+L6–L7 (#916–#917) give them their meaning by extending this same
 function.
 
 ## The bound
@@ -336,9 +337,46 @@ def evalInits (ev : Store → Term → Outcome) (f : Env) (j : Nat) (s : Store) 
       | o => .stop o
     | o => .stop o
 
+/-! ## Non-local exits -/
+
+/-- The outcome of `unwind-protect` once its cleanup has produced `c`:
+the body's outcome `k`, completed with the store the cleanup left. The
+cleanup's own value, condition or throw is discarded; only its effects on
+the store remain. A cleanup that runs out of the bound makes the whole
+form run out (see `eval`). -/
+def afterCleanup (k : Store → Outcome) : Outcome → Outcome
+  | .ok _ s | .err _ s | .throw _ _ s => k s
+  | .outOfFuel => .outOfFuel
+
 /-! ## The evaluator -/
 
-/-- Evaluate `t` in environment `ρ` and store `s`, within bound `n`. -/
+/-- Evaluate `t` in environment `ρ` and store `s`, within bound `n`.
+
+`catch`, `throw` and `unwind-protect` (L5, #915) evaluate every subterm at
+`n`, like the rest:
+
+- `(catch tag e)` evaluates `tag`, then `e`. A throw out of `e` whose tag
+  is `valueEq` (`EQUAL`, KERNEL Part VI) to the catch's tag value yields
+  the thrown value; any other throw, and every error, passes on. An error
+  or throw while evaluating `tag` passes on and `e` is not evaluated.
+- `(throw tag e)` evaluates `tag`, then `e`, and delivers
+  `.throw tagValue value`. An unmatched throw reaches the top level as a
+  `.throw` outcome, not a condition (KERNEL Part VIII).
+- `(unwind-protect e cleanup)` evaluates `e`; if that delivers a value, an
+  error or a throw, it evaluates `cleanup` in the store `e` left, discards
+  the cleanup's value, error or throw, and delivers `e`'s outcome with the
+  store the cleanup left (`afterCleanup`). A throw or error out of the
+  cleanup does not replace the pending outcome (KERNEL Part VI; the
+  reference discards it, `let _ =`).
+
+**Running out of the bound.** If `e` runs out, the cleanup is not run and
+the form runs out: an `outOfFuel` outcome carries no store to run it in.
+If the cleanup runs out, the form runs out too, rather than discarding
+that outcome like the others: discarding it would make the delivered
+store depend on the bound (a larger bound would complete the cleanup's
+effects), which would break bound monotonicity (T1, #922). `outOfFuel` is
+Lean's totality measure, not a Lamedh outcome (D11), so neither choice is
+observable in Lamedh. -/
 def eval : Nat → Store → Env → Term → Outcome
   | 0, _, _, _ => .outOfFuel
   | n + 1, s, ρ, t =>
@@ -397,9 +435,28 @@ def eval : Nat → Store → Env → Term → Outcome
           | _ => raise (notAFunction s₂ ρ fv) s₂
         | .stop o => o
       | o => o
-    | .vau .. | .opapp .. | .dispatch .. | .dynbind .. | .catch ..
-    | .throw .. | .unwindProtect .. | .handle .. | .fence .. =>
-      raise "core error: term not in the pure fragment (L5-L7)" s
+    | .catch tag body =>
+      match eval n s ρ tag with
+      | .ok tv s₁ =>
+        match eval n s₁ ρ body with
+        | .throw t v s₂ => if valueEq (s₂.nextFree + 1) s₂ tv t then .ok v s₂ else .throw t v s₂
+        | o => o
+      | o => o
+    | .throw tag val =>
+      match eval n s ρ tag with
+      | .ok tv s₁ =>
+        match eval n s₁ ρ val with
+        | .ok v s₂ => .throw tv v s₂
+        | o => o
+      | o => o
+    | .unwindProtect body cleanup =>
+      match eval n s ρ body with
+      | .ok v s₁ => afterCleanup (.ok v) (eval n s₁ ρ cleanup)
+      | .err c s₁ => afterCleanup (.err c) (eval n s₁ ρ cleanup)
+      | .throw t v s₁ => afterCleanup (.throw t v) (eval n s₁ ρ cleanup)
+      | .outOfFuel => .outOfFuel
+    | .vau .. | .opapp .. | .dispatch .. | .dynbind .. | .handle .. | .fence .. =>
+      raise "core error: term not in the evaluated fragment (L6-L7)" s
 
 /-! ## The initial world -/
 
