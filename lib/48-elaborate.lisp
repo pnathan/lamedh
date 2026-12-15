@@ -980,8 +980,16 @@ or by a defdynamic form already elaborated in this call."
 ;; The surface special forms of lean/Lamedh/Eval.lean `surfaceSpecialForms`.  A
 ;; call headed by one that this file does not elaborate (yet) must NOT become a
 ;; dispatch of `(global WHILE)`: the reference has no such function, so that
-;; would be silently wrong, not unsupported.  A lexically bound name is a
-;; variable and never one of these.
+;; would be silently wrong, not unsupported.  Lexical shadowing does NOT exempt
+;; a name: the reference and Lean (`formTerm`/`specialTerm`) recognise special
+;; forms by name, so `(lambda (while) (while a b))` is still the special form.
+;;
+;; Operands of OPAPP/DISPATCH are data, so a macro call inside one is not
+;; expanded here; the Lean model has no macros and signals an explicit error
+;; at run time (R3, #909).  Also, D1's rationale (no symbol is classified by
+;; what it names now) is in tension with #903/#972's static PRIM class for
+;; global D3 names; whichever lands second must reconcile them or the
+;; maintainer must confirm D3 names are not redefinable.
 (def $elab-special-form-names
   '(quote quasiquote cond if and or unwind-protect catch throw block return-from
     handler-case def defdynamic defvar lambda function label define defexpr
@@ -1015,8 +1023,7 @@ or by a defdynamic form already elaborated in this call."
   (let ((h (car form)) (ops (cdr form)))
     (when (< ($elab-proper-length form) 0)
       (error "elaborate: call operands must be a proper list"))
-    (when (and h (symbolp h) (member h $elab-special-form-names)
-               (null ($elab-lex h scope)))
+    (when (and h (symbolp h) (member h $elab-special-form-names))
       (error "elaborate: unsupported form"))
     (let ((kind ($elab-op-kind h)))
       (cond ((eq kind 'app)

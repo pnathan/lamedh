@@ -14,7 +14,10 @@
   operative passed through a variable, a global fexpr and `funcall` are
   `dispatch`. A call headed by a surface special form that is not yet
   elaborated (`while`, `for`, `function`, ...) still signals `elaborate:
-  unsupported form` rather than becoming a `dispatch` of an unbound global.
+  unsupported form` rather than becoming a `dispatch` of an unbound global,
+  even if the name is lexically shadowed (the reference recognises special forms
+  by name). Macro calls inside `dispatch`/`opapp` operands are not expanded;
+  the Lean model signals an explicit run-time error for them (#909).
   `(vau (O E) body..)` elaborates to `(vau (O E) BODY)` with the frame `(O E)`.
   The D3 `prim` class stays with #903. Stdlib macros such as `defun` now
   elaborate (their applications are dispatches). Additive.

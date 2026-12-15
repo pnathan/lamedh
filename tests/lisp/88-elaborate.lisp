@@ -1170,12 +1170,12 @@
 
 (defexpr e12-known (a) a)
 
-;; A lexically shadowed special-form or macro name is a variable.
+;; A lexically shadowed non-special name is a variable; a special-form name is not.
 (deftest elaborate-dispatch-shadowed-names
   (assert-equal (elaborate '(let ((car (lambda (x) 9))) (car 1)))
                 '(let ((car (lambda (x) (quote 9)))) (dispatch (lex 0 0) 1)))
-  (assert-equal (elaborate '(lambda (while) (while a b)))
-                '(lambda (while) (dispatch (lex 0 0) a b))))
+  ;; special forms are recognised by name even when shadowed (reference, Lean)
+  (assert-equal ($elab-err '(lambda (while) (while a b))) "elaborate: unsupported form"))
 
 ;; Every elaborated application is a well-formed Core term.
 (deftest elaborate-applications-are-core-terms
