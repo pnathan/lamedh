@@ -1,5 +1,18 @@
 # v0.5.1 — unreleased
 
+- **`elaborate` expands macros at elaboration time (#904, part of #889).**
+  A form whose head is a symbol naming a macro visible in the global
+  environment, and not lexically bound in the elaboration scope, is expanded
+  repeatedly and the expansion elaborated in the same scope; `(when a b)`
+  elaborates to `(if (global a) (global b) (quote nil))`. A lexically bound
+  name is a variable, never a macro. This is expansion with the macros of the
+  given environment, not #814's definition-time semantics. Stdlib macros whose
+  expansions use forms not yet elaborated (`defun`, `dolist`: applications,
+  `while`) still signal `elaborate: unsupported form` until #905 lands (`defun`'s
+  `def` part already elaborates). Errors from a macro itself pass through
+  unwrapped, and a macro that expands to itself does not terminate, as in the
+  reference. Additive; the core world is unchanged.
+
 - **`elaborate` handles `label`, `def`, `define` and `defdynamic`/`defvar` (#899, part of #889).**
   `(label f (lambda ..))` is `(letrec ((f LAMBDA)) (lex 0 0))`. At the root
   frame (no enclosing lambda/let), `(def x v)` is `(seq (set! (global X) V)

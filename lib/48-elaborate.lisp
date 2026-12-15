@@ -34,10 +34,10 @@
 ;;; being data).  `fence` carries capabilities only; fuel is out of scope
 ;;; (D11).
 ;;;
-;;; ELABORATE (E1, #894; E2, #895; E3, #896; E4, #897; E5, #898; E6, #899) handles
-;;; atoms, QUOTE, IF, PROGN, SETQ, LAMBDA, LET, LET*, COND, AND, OR, LABEL, DEF,
-;;; DEFINE and DEFDYNAMIC/DEFVAR; every other form signals
-;;; `elaborate: unsupported form` until E7..E13 land.  ELABORATE is
+;;; ELABORATE (E1, #894; E2, #895; E3, #896; E4, #897; E5, #898; E6, #899; E11, #904)
+;;; handles atoms, QUOTE, IF, PROGN, SETQ, LAMBDA, LET, LET*, COND, AND, OR, LABEL,
+;;; DEF, DEFINE, DEFDYNAMIC/DEFVAR and macro calls (expanded, then elaborated);
+;;; every other form signals `elaborate: unsupported form` until the rest land.  ELABORATE is
 ;;; `($elab form nil)'; $ELAB threads a SCOPE (a list of frames, innermost first,
 ;;; each the names one lambda or let binds) through
 ;;; every recursive call, and $ELAB-VAR is the one function that turns a bare
@@ -915,6 +915,28 @@ or by a defdynamic form already elaborated in this call."
       (error "elaborate: cond operands must be a proper list")
       ($elab-cond-clauses (cdr form) scope)))
 
+;; Macro expansion (E11, #904).  A form whose head is a symbol naming a macro
+;; visible in the global environment, and not lexically bound in SCOPE, is
+;; expanded (one step per visit, so the expansion is itself dispatched again:
+;; repeated expansion) and the expansion is elaborated in the same SCOPE.  This
+;; is expansion at ELABORATION time with the macros of the given environment;
+;; it is not #814's definition-time semantics.  A lexically bound name is a
+;; variable, not a macro (`(let ((m 1)) (m))` never expands M).  The macro is
+;; looked up and run in $ELAB-GENV, the same environment the reference's
+;; `macroexpand` uses when called at top level.  A macro body may call ELABORATE
+;; re-entrantly: ELABORATE saves, clears and restores $ELAB-PENDING (#899), so
+;; the dynamic marks of the outer call survive the inner one.  An error from the
+;; macro itself (arity, `error` in its body) passes through unwrapped, as in the
+;; reference, and a macro that expands to itself does not terminate, in both.
+(defun $elab-macro-head-p ($h scope)
+  (and $h (symbolp $h)
+       (null ($elab-lex $h scope))
+       (handler-case (eval (list 'macrop $h) $elab-genv)
+         (error (c) nil))))
+
+(defun $elab-macro-expand ($form)
+  (eval (list 'macroexpand (list 'quote $form)) $elab-genv))
+
 (defun $elab (form scope)
   (cond ((null form) (list 'quote nil))
         ((eq form t) (list 'quote t))
@@ -966,6 +988,8 @@ or by a defdynamic form already elaborated in this call."
                  ((eq h 'cond) ($elab-cond form scope))
                  ((eq h 'and) ($elab-and form scope))
                  ((eq h 'or) ($elab-or form scope))
+                 (($elab-macro-head-p h scope)
+                  ($elab ($elab-macro-expand form) scope))
                  (t (error "elaborate: unsupported form")))))))
 
 (defun elaborate (form)

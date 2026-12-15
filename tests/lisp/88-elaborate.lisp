@@ -1022,6 +1022,97 @@
       ((let ((and 1)) (and and)) . (let ((and (quote 1))) (lex 0 0))))))
   (assert-nil ($elab-check '(((let ((cond 1)) cond) . (let ((cond (quote 1))) (lex 0 0)))))))
 
+;; ---- E11 (#904): macros expand at elaboration time ----------------------
+;; A form whose head names a macro visible in the global environment, and is
+;; not lexically bound, is expanded (repeatedly) and the expansion elaborated.
+;; Stdlib macros whose expansions use forms E6..E13 have not handled yet
+;; (DEFUN expands to applications such as PUTP, DOLIST to WHILE) still signal
+;; `unsupported form`: that error comes from the expansion, so it is checked
+;; against the elaboration of the expansion.
+
+(defmacro $e11-quote (x) (list 'quote x))
+(defmacro $e11-when-one (c) (list 'when c 1))
+(defmacro $e11-twice (c) (list '$e11-when-one (list '$e11-when-one c)))
+(defmacro $e11-reenter (x) (list 'quote (elaborate x)))
+
+(deftest elaborate-macro-when
+  (assert-nil ($elab-check
+    '(((when a b) . (if (global a) (global b) (quote nil)))
+      ((when a b c) . (if (global a) (seq (global b) (global c)) (quote nil)))))))
+
+(deftest elaborate-macro-user-defmacro
+  (assert-nil ($elab-check
+    '((($e11-quote (1 2)) . (quote (1 2)))
+      (($e11-quote x) . (quote x))
+      (($e11-when-one a) . (if (global a) (quote 1) (quote nil)))
+      ;; repeated expansion: the expansion's head is itself a macro, twice
+      (($e11-twice a) . (if (if (global a) (quote 1) (quote nil))
+                            (quote 1)
+                            (quote nil)))
+      ((unless a b) . (if (global a) (quote nil) (global b)))))))
+
+(deftest elaborate-macro-keeps-scope
+  (assert-nil ($elab-check
+    '(((lambda (x) (when x x)) . (lambda (x) (if (lex 0 0) (lex 0 0) (quote nil))))
+      ((let ((y 1)) ($e11-when-one y)) . (let ((y (quote 1)))
+                                             (if (lex 0 0) (quote 1) (quote nil))))))))
+
+;; A lexically bound name is a variable, not a macro: the reference calls the
+;; let-bound function, it does not expand.
+(deftest elaborate-macro-shadowed-by-lexical-binding
+  (assert-nil ($elab-check
+    '(((let (($e11-quote (lambda (x) x))) $e11-quote)
+       . (let (($e11-quote (lambda (x) (lex 0 0)))) (lex 0 0))))))
+  ;; the head is a variable, so this is an application, which is #905's
+  (assert-equal ($elab-err '(let (($e11-quote 1)) ($e11-quote 5)))
+                "elaborate: unsupported form")
+  (assert-equal ($elab-err '(lambda (when) (when a b)))
+                "elaborate: unsupported form"))
+
+;; The macro body may call ELABORATE: no state is shared across calls.
+(deftest elaborate-macro-reentrant
+  (assert-equal (elaborate '($e11-reenter (when a 1)))
+                '(quote (if (global a) (quote 1) (quote nil))))
+  (assert-nil ($elab-check
+    '(((lambda (x) (when x ($e11-reenter (lambda (y) y))))
+       . (lambda (x) (if (lex 0 0) (quote (lambda (y) (lex 0 0))) (quote nil))))))))
+
+(defmacro $e11-def (n v) (list 'def n v))
+(deftest elaborate-macro-expands-to-definitions
+  ;; the DEF is reached only through expansion (E11 + E6)
+  (assert-equal (elaborate '($e11-def e11g 1))
+                '(seq (set! (global e11g) (quote 1)) (quote e11g))))
+
+(deftest elaborate-macro-stdlib-expansions-are-observed
+  ;; DEFUN: the whole form needs applications (PUTP, #905), but the DEF that the
+  ;; expansion contains elaborates, and is exactly what expansion produced.
+  (let ((exp (macroexpand '(defun e11f (x) x))))
+    (assert-equal (car exp) 'progn)
+    (assert-equal (elaborate (car (cddr exp)))
+                  '(seq (set! (global e11f) (lambda (x) (lex 0 0))) (quote e11f)))
+    (assert-equal ($elab-err '(defun e11f (x) x)) "elaborate: unsupported form"))
+  ;; DOLIST: expands to (LET ((G INIT)) (WHILE ...) ()); the LET frame is entered
+  ;; (the bound init is elaborated in the outer scope) and the WHILE is the
+  ;; unsupported part.
+  (let* ((exp (macroexpand '(dolist (e11x e11l) e11x)))
+         (g (car (car (cadr exp)))))
+    (assert-equal (car exp) 'let)
+    (assert-equal (elaborate (list 'let (cadr exp) (list 'quote nil)))
+                  (list 'let (list (list g '(global e11l))) '(quote nil)))
+    (assert-equal ($elab-err '(dolist (e11x e11l) e11x)) "elaborate: unsupported form"))
+  (assert-equal ($elab-err '(nosuchmacro 1)) "elaborate: unsupported form"))
+
+;; A macro body calls ELABORATE while the outer call holds a pending dynamic
+;; mark: the outer (dyn *p*) survives (#967's save/restore).
+(defmacro $e11-inner (x) (list 'quote (elaborate x)))
+(deftest elaborate-macro-reentrant-keeps-pending-dynamic-marks
+  (assert-equal (elaborate '(progn (defdynamic e11-p 1) ($e11-inner (defdynamic e11-q 2)) e11-p))
+                '(seq (seq (set! (dyn e11-p) (quote 1)) (quote e11-p))
+                      (quote (seq (set! (dyn e11-q) (quote 2)) (quote e11-q)))
+                      (dyn e11-p)))
+  ;; and the inner call's marks do not leak outward
+  (assert-equal (elaborate '(progn ($e11-inner (defdynamic e11-q 2)) e11-q))
+                '(seq (quote (seq (set! (dyn e11-q) (quote 2)) (quote e11-q))) (global e11-q))))
 ;; COND/AND/OR temporaries (E4) make SCOPE non-NIL for what they enclose.
 (deftest elaborate-def-after-cond-or-frames
   (let ((msg "elaborate: unsupported form (def binds in the current frame; only the root frame is Core, #899)"))
