@@ -34,18 +34,29 @@
 ;;; being data).  `fence` carries capabilities only; fuel is out of scope
 ;;; (D11).
 ;;;
-;;; ELABORATE (E1, #894) handles atoms, QUOTE, IF, PROGN and SETQ; every other
-;;; form signals `elaborate: unsupported form` until E2..E13 land.  Decisions:
+;;; ELABORATE (E1, #894; E2, #895) handles atoms, QUOTE, IF, PROGN, SETQ and
+;;; LAMBDA; every other form signals `elaborate: unsupported form` until
+;;; E3..E13 land.  ELABORATE is `($elab form nil)'; $ELAB threads a SCOPE (a
+;;; list of frames, innermost first, each the names one lambda binds) through
+;;; every recursive call, and $ELAB-VAR is the one function that turns a bare
+;;; symbol into a variable.
+;;;
+;;; Arity and shape errors (if, quote, lambda parameter lists, ...) are raised
+;;; at ELABORATION time, whereas the tree-walker raises them lazily, when the
+;;; offending form is reached (`(if t 1 (if 2 3))` is 1 there and an error
+;;; here).  KERNEL.md Part VI permits the eager behaviour.  Decisions:
 ;;;
 ;;;   * Self-evaluating atoms (KERNEL.md Part VI): an integer, a string, NIL,
 ;;;     T and a keyword each elaborate to `(quote ATOM)`.  T is a constant
 ;;;     (`(setq t 1)` is an error), so it is never a variable.  Floats, chars
 ;;;     and every opaque value are self-evaluating in the reference but are
 ;;;     not Core datums (D4), so they signal.
-;;;   * A bare symbol elaborates to `(global SYM)`: E1 has no scope
-;;;     information, so every free symbol is global.  E5 (#898) replaces this
-;;;     one clause (and the SETQ target) with lex/global/dyn resolution; no
-;;;     other clause depends on it.  Special-form names are not reserved as
+;;;   * A bare symbol elaborates to `(global SYM)`: no resolution exists yet, so
+;;;     every symbol is global.  E5 (#898) replaces the one function $ELAB-VAR
+;;;     (used for bare symbols and the SETQ target) with lex/global/dyn
+;;;     resolution against SCOPE; no other clause depends on it.  E2 pushes
+;;;     each lambda's parameters onto SCOPE but resolves nothing: a parameter
+;;;     reference is still `(global SYM)`.  Special-form names are not reserved as
 ;;;     variables (`(let ((if 3)) if)` is 3), so a bare `IF` is `(global IF)`.
 ;;;   * `(quote d)` is kept as `(quote d)`; d must be a Core datum.
 ;;;   * `(if a b c)` needs exactly three operands in every position.
@@ -55,6 +66,14 @@
 ;;;     joined by SEQ when there are several (value: the last assignment's).
 ;;;     The target is `(global V)` until E5.  The reference creates a binding
 ;;;     when none exists (KERNEL.md Part VI); that run-time rule is E5/E6's.
+;;;   * `(lambda PARAMS body...)` is `(lambda CPARAMS BODY)`: zero body forms
+;;;     give `(quote nil)`, one is itself, several a SEQ (KERNEL.md Part VI;
+;;;     the operand list must be proper and PARAMS present).  PARAMS is a
+;;;     proper list, a dotted list, a bare symbol (rest-only), or has a
+;;;     trailing `&rest r' (never both `&rest' and a dotted tail); `&rest r'
+;;;     and `. r' elaborate to the same D4 rest tail, and `(&rest r)` to the
+;;;     bare symbol `r`.  Any other &-name (`&optional`, ...), a non-symbol,
+;;;     NIL, a keyword, T, or a duplicate name is an error, as in the reference.
 
 ;; Length of a proper list, or -1 when X is not one.
 (defun $elab-proper-length (x)
@@ -197,25 +216,41 @@ Accepts exactly what lean/Lamedh/Term.lean `Term.ofDatum` accepts."
 
 (defun $elab-quoted (x) (list 'quote x))
 
+;; The scope is a list of frames, innermost first; a frame is the list of the
+;; names a lambda binds (fixed parameters in order, then the rest parameter).
+;; E2 only pushes frames; nothing reads them until E5 (#898).
+
+;; The ONE place a bare symbol becomes a Core variable.  E5 replaces this
+;; function (and nothing else) with lex/global/dyn resolution against SCOPE.
+(defun $elab-var (sym scope)
+  (list 'global sym))
+
 ;; Elaborate each form of the proper list FORMS.
-(defun $elab-each (forms)
+(defun $elab-each (forms scope)
   (let ((out nil))
     (while (consp forms)
-      (setq out (cons (elaborate (car forms)) out))
+      (setq out (cons ($elab (car forms) scope) out))
       (setq forms (cdr forms)))
     (reverse out)))
 
-(defun $elab-setq-target (v)
+;; A body: zero forms is NIL, one form is itself, several are a SEQ.
+(defun $elab-body (forms scope)
+  (let ((n ($elab-proper-length forms)))
+    (cond ((= n 0) (list 'quote nil))
+          ((= n 1) ($elab (car forms) scope))
+          (t (cons 'seq ($elab-each forms scope))))))
+
+(defun $elab-setq-target (v scope)
   (if (and v (symbolp v) (not ($elab-keyword-p v)) (not (eq v t)))
-      (list 'global v)
+      ($elab-var v scope)
       (error "elaborate: setq variable must be a non-keyword symbol other than T")))
 
-(defun $elab-setq (pairs)
+(defun $elab-setq (pairs scope)
   (let ((out nil))
     (while (consp pairs)
       (if (consp (cdr pairs))
-          (setq out (cons (list 'set! ($elab-setq-target (car pairs))
-                                (elaborate (cadr pairs)))
+          (setq out (cons (list 'set! ($elab-setq-target (car pairs) scope)
+                                ($elab (cadr pairs) scope))
                           out))
           (error "elaborate: setq requires an even number of operands"))
       (setq pairs (cddr pairs)))
@@ -223,13 +258,82 @@ Accepts exactly what lean/Lamedh/Term.lean `Term.ofDatum` accepts."
           ((null (cdr out)) (car out))
           (t (cons 'seq (reverse out))))))
 
-(defun elaborate (form)
-  "Elaborate surface FORM to Core (E1: atoms, quote, if, progn, setq)."
+(defun $elab-amp-p (x)
+  (and (symbolp x) x (equal (char-at (princ-to-string x) 0) "&")))
+
+;; A binder name: a non-NIL, non-keyword symbol other than T, not &-prefixed.
+(defun $elab-param-name (x)
+  (cond ((not (and x (symbolp x))) (error "elaborate: lambda parameters must be symbols"))
+        ((eq x t) (error "elaborate: lambda cannot rebind the constant T"))
+        (($elab-keyword-p x) (error "elaborate: lambda cannot bind a keyword"))
+        (($elab-amp-p x)
+         (error "elaborate: only &REST is supported in lambda parameter lists"))
+        (t x)))
+
+(defun $elab-dup (names)
+  (let ((dup nil))
+    (while (and (consp names) (null dup))
+      (when (member (car names) (cdr names)) (setq dup (car names)))
+      (setq names (cdr names)))
+    dup))
+
+;; Parse a surface parameter list: proper, dotted, `&rest r' or a bare
+;; symbol.  Returns (FIXED REST): FIXED the fixed names in order, REST the
+;; rest name or NIL.  Rejects what the reference rejects at definition time.
+(defun $elab-parse-params (params)
+  (let ((fixed nil) (rest nil) (x params) (done nil))
+    (when (and (not (consp x)) x)
+      (cond ((eq x '&rest) (error "elaborate: &rest must follow a parameter list"))
+            ((symbolp x) (setq rest ($elab-param-name x) x nil))
+            (t (error "elaborate: lambda parameter list must be a proper list or end in a rest symbol"))))
+    (while (and (consp x) (not done))
+      (if (eq (car x) '&rest)
+          (progn
+            (if (and (consp (cdr x)) (null (cddr x)) (symbolp (cadr x)) (cadr x))
+                (setq rest ($elab-param-name (cadr x)))
+                (if (and (consp (cdr x)) (consp (cddr x)))
+                    (error "elaborate: only one symbol can follow &rest")
+                    (if (and (consp (cdr x)) (null (cddr x)))
+                        (error "elaborate: &rest must be followed by a symbol")
+                        (if (null (cdr x))
+                            (error "elaborate: &rest must be followed by a symbol")
+                            (error "elaborate: parameter list has both &rest and a dotted tail")))))
+            (setq done t x nil))
+          (progn
+            (setq fixed (cons ($elab-param-name (car x)) fixed))
+            (setq x (cdr x)))))
+    (when x
+      (if (and (symbolp x) (null rest))
+          (setq rest ($elab-param-name x))
+          (error "elaborate: lambda parameter list must be a proper list or end in a rest symbol")))
+    (setq fixed (reverse fixed))
+    (let ((dup ($elab-dup (if rest (append fixed (list rest)) fixed))))
+      (when dup (error "elaborate: duplicate parameter in lambda parameter list")))
+    (list fixed rest)))
+
+;; (FIXED REST) to the D4 params: (SYM* [. SYM]) | SYM.
+(defun $elab-core-params (fixed rest)
+  (let ((acc rest))
+    (dolist (p (reverse fixed)) (setq acc (cons p acc)))
+    acc))
+
+(defun $elab-lambda (form scope)
+  (let ((n ($elab-proper-length form)))
+    (cond ((< n 0) (error "elaborate: lambda operands must be a proper list"))
+          ((< n 2) (error "elaborate: lambda requires a parameter list"))
+          (t (let* ((parsed ($elab-parse-params (cadr form)))
+                    (fixed (car parsed))
+                    (rest (cadr parsed))
+                    (frame (if rest (append fixed (list rest)) fixed)))
+               (list 'lambda ($elab-core-params fixed rest)
+                     ($elab-body (cddr form) (cons frame scope))))))))
+
+(defun $elab (form scope)
   (cond ((null form) (list 'quote nil))
         ((eq form t) (list 'quote t))
         ((symbolp form) (if ($elab-keyword-p form)
                             ($elab-quoted form)
-                            (list 'global form)))
+                            ($elab-var form scope)))
         ((stringp form) ($elab-quoted form))
         ((numberp form)
          (if (floatp form)
@@ -244,19 +348,23 @@ Accepts exactly what lean/Lamedh/Term.lean `Term.ofDatum` accepts."
                       (error "elaborate: quote takes exactly one datum operand")))
                  ((eq h 'if)
                   (if (= n 4)
-                      (list 'if (elaborate (cadr form))
-                            (elaborate (car (cddr form)))
-                            (elaborate (cadr (cddr form))))
+                      (list 'if ($elab (cadr form) scope)
+                            ($elab (car (cddr form)) scope)
+                            ($elab (cadr (cddr form)) scope))
                       (error "elaborate: if takes exactly three operands")))
                  ((eq h 'progn)
-                  (cond ((< n 0) (error "elaborate: progn operands must be a proper list"))
-                        ((= n 1) (list 'quote nil))
-                        ((= n 2) (elaborate (cadr form)))
-                        (t (cons 'seq ($elab-each (cdr form))))))
+                  (if (< n 0)
+                      (error "elaborate: progn operands must be a proper list")
+                      ($elab-body (cdr form) scope)))
                  ((eq h 'setq)
                   (if (>= n 0)
-                      ($elab-setq (cdr form))
+                      ($elab-setq (cdr form) scope)
                       (error "elaborate: setq operands must be a proper list")))
+                 ((eq h 'lambda) ($elab-lambda form scope))
                  (t (error "elaborate: unsupported form")))))))
+
+(defun elaborate (form)
+  "Elaborate surface FORM to Core (E2: atoms, quote, if, progn, setq, lambda)."
+  ($elab form nil))
 
 (provide 'elaborate)

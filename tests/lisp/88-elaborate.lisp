@@ -251,6 +251,72 @@
 
 (deftest elaborate-unsupported-forms-still-signal
   (assert-equal ($elab-err '(f 1)) "elaborate: unsupported form")
-  (assert-equal ($elab-err '(lambda (x) x)) "elaborate: unsupported form")
   (assert-equal ($elab-err '(if 1 (f) 3)) "elaborate: unsupported form")
   (assert-equal ($elab-err '((a) 1)) "elaborate: unsupported form"))
+
+(defun $elab-lam-err (params)
+  ($elab-err (list 'lambda params 1)))
+
+(deftest elaborate-lambda-proper
+  (assert-nil ($elab-check
+    '(((lambda () 1) . (lambda nil (quote 1)))
+      ((lambda nil 1) . (lambda nil (quote 1)))
+      ((lambda (a) a) . (lambda (a) (global a)))
+      ((lambda (a b) a b) . (lambda (a b) (seq (global a) (global b))))
+      ((lambda (a b) (if a b 1)) . (lambda (a b) (if (global a) (global b) (quote 1))))
+      ((lambda (a) (lambda (b) a)) . (lambda (a) (lambda (b) (global a)))))))
+  (assert-true (core-term-p (elaborate '(lambda (a b) a)))))
+
+(deftest elaborate-lambda-dotted-and-rest
+  (assert-nil ($elab-check
+    '(((lambda (a . r) r) . (lambda (a . r) (global r)))
+      ((lambda (a b . r) a) . (lambda (a b . r) (global a)))
+      ((lambda (a &rest r) r) . (lambda (a . r) (global r)))
+      ((lambda (&rest r) r) . (lambda r (global r)))
+      ((lambda r r) . (lambda r (global r)))
+      ((lambda r) . (lambda r (quote nil)))))))
+
+(deftest elaborate-lambda-bodies
+  (assert-equal (elaborate '(lambda (a))) '(lambda (a) (quote nil)))
+  (assert-equal (elaborate '(lambda ())) '(lambda nil (quote nil)))
+  (assert-equal (elaborate '(lambda (a) 1 2 3))
+                '(lambda (a) (seq (quote 1) (quote 2) (quote 3))))
+  (assert-equal (elaborate '(lambda (a) (progn 1 2))) '(lambda (a) (seq (quote 1) (quote 2)))))
+
+(deftest elaborate-lambda-scope-is-pushed-not-resolved
+  ;; E2 resolves nothing: parameters are still (global SYM) until E5.
+  (assert-equal (elaborate '(lambda (x) (lambda (y) (setq x y))))
+                '(lambda (x) (lambda (y) (set! (global x) (global y))))))
+
+(deftest elaborate-lambda-errors
+  (assert-equal ($elab-err '(lambda)) "elaborate: lambda requires a parameter list")
+  (assert-equal ($elab-err '(lambda . 1)) "elaborate: lambda operands must be a proper list")
+  (assert-equal ($elab-err '(lambda (a) . 1)) "elaborate: lambda operands must be a proper list")
+  (dolist (ps '((a a) (a b a) (a . a) (a &rest a) (a b &rest b)))
+    (assert-equal ($elab-lam-err ps) "elaborate: duplicate parameter in lambda parameter list"))
+  (assert-equal ($elab-lam-err '(1)) "elaborate: lambda parameters must be symbols")
+  (assert-equal ($elab-lam-err '("s")) "elaborate: lambda parameters must be symbols")
+  (assert-equal ($elab-lam-err '((a))) "elaborate: lambda parameters must be symbols")
+  (assert-equal ($elab-lam-err '(nil)) "elaborate: lambda parameters must be symbols")
+  (assert-equal ($elab-lam-err '(t)) "elaborate: lambda cannot rebind the constant T")
+  (assert-equal ($elab-lam-err t) "elaborate: lambda cannot rebind the constant T")
+  (assert-equal ($elab-lam-err :k) "elaborate: lambda cannot bind a keyword")
+  (assert-equal ($elab-lam-err '(a . :k)) "elaborate: lambda cannot bind a keyword")
+  (assert-equal ($elab-lam-err 5)
+                "elaborate: lambda parameter list must be a proper list or end in a rest symbol")
+  (assert-equal ($elab-lam-err '(a . 5))
+                "elaborate: lambda parameter list must be a proper list or end in a rest symbol")
+  (dolist (ps '((&optional a) (a &key b) &optional (a . &foo)))
+    (assert-equal ($elab-lam-err ps)
+                  "elaborate: only &REST is supported in lambda parameter lists"))
+  (assert-equal ($elab-lam-err '(a &rest)) "elaborate: &rest must be followed by a symbol")
+  (assert-equal ($elab-lam-err '(a &rest nil)) "elaborate: &rest must be followed by a symbol")
+  (assert-equal ($elab-lam-err '(a &rest b c)) "elaborate: only one symbol can follow &rest")
+  (assert-equal ($elab-lam-err '(a &rest r . q))
+                "elaborate: parameter list has both &rest and a dotted tail")
+  (assert-equal ($elab-lam-err '&rest) "elaborate: &rest must follow a parameter list")
+  ;; errors are eager and reach nested lambdas
+  (assert-equal ($elab-err '(if 1 2 (lambda (a a) 1)))
+                "elaborate: duplicate parameter in lambda parameter list")
+  (assert-equal ($elab-err '(lambda (a) (if 1)))
+                "elaborate: if takes exactly three operands"))
