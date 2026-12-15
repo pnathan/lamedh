@@ -4,9 +4,9 @@ import Lamedh.Term
 /-!
 # Values, cells and the store
 
-The value domain of Core (D7, #889): `BitVec 64` integers (so 64-bit
-wraparound is decidable), symbols, `NIL`, and store locations. A location
-addresses a `Cell` in the `Store`: cons, string, environment, closure,
+The value domain of Core (D7, #889) is `Value` (`Lamedh.Atom`): `BitVec 64`
+integers (so 64-bit wraparound is decidable), symbols, `NIL`, and store
+locations. A location addresses a `Cell` in the `Store`: cons, string, environment, closure,
 operative, primitive (a D3 primitive as a first-class value) or condition
 (the two-field value of KERNEL Part VIII, D8). `Store` is a total
 function `Nat → Option Cell` plus the next-free counter (D7), and the
@@ -15,13 +15,6 @@ capability grant is not in the store's own fields: it belongs to an
 environment's root frame (`Link.root`, L7, #917).
 -/
 namespace Lamedh
-
-inductive Value where
-  | int : BitVec 64 → Value
-  | sym : String → Value
-  | nil : Value
-  | loc : Nat → Value
-deriving Repr, DecidableEq
 
 /-- Where a frame sits in its environment (L7, #917). A root frame holds
 the global cells and the **standing capability grant** of its world

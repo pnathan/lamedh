@@ -118,16 +118,22 @@ current environment and the mask both allow it.
   definition environment binds `o` to a fresh list of the operand data
   and `e` to the caller's environment, a full first-class environment
   (D9; attenuation is #777), and the body runs there.
-- `(dispatch f d…)` evaluates `f` and tests its kind at run time (D1): an
-  operative is called as by `opapp`; anything else is applied as by `app`
-  to the operands evaluated left to right in the current environment,
-  each as the form it is (`formTerm`).
+- `(dispatch f d…)` evaluates `f` and tests its kind at run time (D1,
+  `dispatchOn`): an operative is called as by `opapp`; anything else is
+  applied as by `app` to the operands evaluated left to right in the
+  current environment, each as the form it is (`formTerm`).
 - A form given as data, the argument of `eval` or an operand of an
   applicative reached by `dispatch`, is evaluated as `formTerm` of it: a
-  Core term that reads its symbols by name in the environment it runs in
-  and applies by `dispatch`. Special forms other than `quote` and `if` in
-  such a form need the elaborator (the Lisp layer, #811) and are outside
-  the Core subset here.
+  Core term translated from the value itself, which reads its symbols by
+  name in the environment it runs in, keeps quoted data and
+  self-evaluating atoms as the very values in the form (`Term.lit`), and
+  applies by `dispatchV` with the form's own operand list. `quote`, `if`,
+  `progn`, `lambda`, `vau`, `let`, `let*`, `catch`, `throw`,
+  `unwind-protect`, `and`, `or` and `cond` are translated; any other
+  special form, and any library form such as `when`, needs the
+  elaborator (the Lisp layer, #811) and is outside the Core subset here.
+- `Term.lit` and `Term.dispatchV` are internal: Core text never contains
+  them (`Term.ofDatum` does not produce them); only `formTerm` does.
 - `wrap` and `unwrap` are not modelled: D10 makes them primitives once
   #776 settles their semantics, and #776 is open.
 
@@ -558,34 +564,55 @@ def datumOfList : List Datum.Datum → Datum.Datum
   | [] => .nil
   | d :: ds => .cons d (datumOfList ds)
 
-/-- The elements of a proper list datum, or the tail that is not `NIL`. -/
-def datumList : Datum.Datum → Except Datum.Datum (List Datum.Datum)
-  | .nil => .ok []
-  | .cons a d =>
-    match datumList d with
-    | .ok ds => .ok (a :: ds)
-    | .error t => .error t
-  | t => .error t
-
-/-- The datum a value denotes as a form, within `k` steps: an integer, a
-symbol, `NIL`, a string, or a cons of these. A closure, operative,
-primitive, environment or condition has none. Every cons field points to
-an earlier location (see `valueEq`), so `s.nextFree + 1` steps suffice. -/
-def valueDatum (s : Store) : Nat → Value → Option Datum.Datum
-  | 0, _ => none
+/-- The elements of a list value, within `k` links, and its tail: the tail
+is `NIL` exactly for a proper list. Every cons field points to an earlier
+location (see `valueEq`), so `s.nextFree + 1` links suffice. -/
+def listParts (s : Store) : Nat → Value → List Value × Value
+  | 0, v => ([], v)
   | k + 1, v =>
     match v with
-    | .int x => some (.int x.toInt)
-    | .sym x => some (.sym x)
-    | .nil => some .nil
     | .loc l =>
       match s.cells l with
-      | some (.str x) => some (.str x)
       | some (.cons a d) =>
-        match valueDatum s k a, valueDatum s k d with
-        | some a', some d' => some (.cons a' d')
-        | _, _ => none
-      | _ => none
+        let (vs, t) := listParts s k d
+        (a :: vs, t)
+      | _ => ([], v)
+    | _ => ([], v)
+
+/-- The elements of a proper list value. -/
+def properList (s : Store) (v : Value) : Option (List Value) :=
+  match listParts s (s.nextFree + 1) v with
+  | (vs, .nil) => some vs
+  | _ => none
+
+/-- The names of a list of symbol values. -/
+def symsOf : List Value → Option (List String)
+  | [] => some []
+  | .sym x :: vs => (symsOf vs).map (x :: ·)
+  | _ => none
+
+/-- A parameter list written `(a b &rest r)`: the fixed names and the rest
+name, if any (KERNEL Part VI: `&REST` followed by exactly one symbol). -/
+def restSplit : List String → Option (List String × Option String)
+  | [] => some ([], none)
+  | ["&REST", r] => if r = "&REST" then none else some ([], some r)
+  | "&REST" :: _ => none
+  | x :: xs => (restSplit xs).map fun (ps, r) => (x :: ps, r)
+
+/-- A lambda parameter list given as a value: a bare symbol (rest only),
+a proper list of symbols with at most one `&REST`, or a dotted list of
+symbols. -/
+def paramsOf (s : Store) (v : Value) : Option (List String × Option String) :=
+  match v with
+  | .sym x => some ([], some x)
+  | _ =>
+    match listParts s (s.nextFree + 1) v with
+    | (es, .nil) => (symsOf es).bind restSplit
+    | (es, .sym r) =>
+      match symsOf es with
+      | some xs => if xs.contains "&REST" then none else some (xs, some r)
+      | none => none
+    | _ => none
 
 /-- The reference's special forms (`SymbolTable::intern`,
 `src/environment.rs`; `docs/core-inventory.md`). -/
@@ -605,69 +632,169 @@ term runs: `(prim ENVIRONMENT-LOOKUP (quote x) (prim THE-ENVIRONMENT))`. -/
 def lookupTerm (x : String) : Term :=
   .prim "ENVIRONMENT-LOOKUP" [.quote (.sym x), .prim "THE-ENVIRONMENT" []]
 
-/-- The Core term that evaluates a form given as data: the meaning of
-`eval` on a form, and of an operand of `dispatch` whose operator turns out
-to be applicative. It is the run-time counterpart of the elaborator for
-the forms that need no static context:
+/-- The error for a special form of the wrong shape in an evaluated form. -/
+def malformed (x : String) : Term :=
+  errTerm s!"core error: malformed {x} in an evaluated form"
 
-- an integer, a string or `NIL` evaluates to itself, `(quote d)` to `d`;
+/-- The name of the temporary that `or` and a body-less `cond` clause bind:
+a string no reader produces as a symbol, so no form can name it. -/
+def tmpName : String := " tmp"
+
+/-- `(and f…)`, the forms already translated. -/
+def andTerm : List Term → Term
+  | [] => .lit Value.t
+  | [t] => t
+  | t :: ts => .ite t (andTerm ts) (.lit .nil)
+
+/-- `(or f…)`, the forms already translated: each value is kept in a
+temporary so that it is evaluated once. -/
+def orTerm : List Term → Term
+  | [] => .lit .nil
+  | [t] => t
+  | t :: ts => .let_ [(tmpName, t)] (.ite (lookupTerm tmpName) (lookupTerm tmpName) (orTerm ts))
+
+/-- `(cond clause…)`, each clause already split into its test and body
+(`none` for a clause that is not a non-empty proper list). -/
+def condTerm : List (Option (Term × List Term)) → Term
+  | [] => .lit .nil
+  | none :: _ => malformed "COND"
+  | some (t, []) :: cs =>
+    .let_ [(tmpName, t)] (.ite (lookupTerm tmpName) (lookupTerm tmpName) (condTerm cs))
+  | some (t, body) :: cs => .ite t (.seq body) (condTerm cs)
+
+/-- `(let* ((x e)…) body)`: one `let` per binding. -/
+def letStarTerm (body : Term) : List (String × Term) → Term
+  | [] => .let_ [] body
+  | [b] => .let_ [b] body
+  | b :: bs => .let_ [b] (letStarTerm body bs)
+
+/-- The bindings of `let`/`let*`, each a two-element list `(name init)`,
+the inits translated by `tr`. -/
+def bindingsOf (s : Store) (tr : Value → Term) (bs : List Value) :
+    Option (List (String × Term)) :=
+  match bs with
+  | [] => some []
+  | b :: rest =>
+    match properList s b with
+    | some [.sym x, init] => (bindingsOf s tr rest).map ((x, tr init) :: ·)
+    | _ => none
+
+/-- The term of a special form `x` applied to the operands `args` (a proper
+list), sub-forms translated by `tr`; `none` if `x` is not a special form.
+Translated: `quote`, `if`, `progn`, `lambda`, `vau`, `let`, `let*`,
+`catch`, `throw`, `unwind-protect`, `and`, `or`, `cond`. Any other special
+form needs the elaborator and is outside the Core subset. -/
+def specialTerm (s : Store) (tr : Value → Term) (x : String) (args : List Value) :
+    Option Term :=
+  match x with
+  | "QUOTE" =>
+    match args with
+    | [d] => some (.lit d)
+    | _ => some (errTerm "quote takes exactly one argument")
+  | "IF" =>
+    match args with
+    | [c, a, b] => some (.ite (tr c) (tr a) (tr b))
+    | _ => some (errTerm
+        "IF takes exactly three operands (test then else); for one arm use WHEN or UNLESS")
+  | "PROGN" => some (.seq (args.map tr))
+  | "LAMBDA" =>
+    match args with
+    | ps :: body =>
+      match paramsOf s ps with
+      | some (xs, r) => some (.lambda xs r (.seq (body.map tr)))
+      | none => some (malformed "LAMBDA")
+    | [] => some (malformed "LAMBDA")
+  | "VAU" | "$VAU" =>
+    match args with
+    | ps :: body =>
+      match properList s ps with
+      | some [.sym o, .sym e] =>
+        if o = e then some (malformed x) else some (.vau o e (.seq (body.map tr)))
+      | _ => some (malformed x)
+    | [] => some (malformed x)
+  | "LET" | "LET*" =>
+    match args with
+    | bs :: b :: body =>
+      match (properList s bs).bind (bindingsOf s tr) with
+      | some binds =>
+        let bodyT := Term.seq ((b :: body).map tr)
+        if x = "LET" then some (.let_ binds bodyT) else some (letStarTerm bodyT binds)
+      | none => some (malformed x)
+    | _ => some (malformed x)
+  | "CATCH" =>
+    match args with
+    | tag :: body => some (.catch (tr tag) (.seq (body.map tr)))
+    | [] => some (malformed "CATCH")
+  | "THROW" =>
+    match args with
+    | [tag, v] => some (.throw (tr tag) (tr v))
+    | _ => some (malformed "THROW")
+  | "UNWIND-PROTECT" =>
+    match args with
+    | e :: cleanup => some (.unwindProtect (tr e) (.seq (cleanup.map tr)))
+    | [] => some (malformed "UNWIND-PROTECT")
+  | "AND" => some (andTerm (args.map tr))
+  | "OR" => some (orTerm (args.map tr))
+  | "COND" =>
+    some (condTerm (args.map fun c =>
+      match properList s c with
+      | some (t :: body) => some (tr t, body.map tr)
+      | _ => none))
+  | _ =>
+    if surfaceSpecialForms.contains x then
+      some (errTerm s!"core error: special form {x} in an evaluated form is outside the Core subset")
+    else none
+
+/-- The Core term that evaluates the form `v`, a value, within depth `k`:
+the meaning of `eval` on a form, and of each operand of an applicative
+reached by `dispatch`. It is the run-time counterpart of the elaborator,
+for the forms that need no static context, and it is translated from the
+value itself, so a quoted datum or a self-evaluating atom in the form is
+that very value (`Term.lit`), not a copy:
+
 - a symbol is read **by name** in the environment the term runs in
   (`lookupTerm`), along the frame chain to the root, where the globals
-  are; this is why frames keep their names;
-- `(if c a b)` is `ite` of the three forms;
+  are; this is why frames keep their names. A keyword (a symbol whose name
+  starts with `:`) evaluates to itself (KERNEL Part VI);
+- every other atom (an integer, `NIL`, a string, and a closure, operative,
+  primitive, environment or condition) evaluates to itself;
+- a cons whose head is a special form is translated by `specialTerm`;
 - any other cons is an application whose operator kind is unknown:
-  `dispatch` of the operator form and the operands, as data;
-- a dotted operand list, `quote` or `if` with the wrong number of
-  operands, and every other special form signal an error when reached.
+  `dispatchV` of the operator's form and the form's own operand list.
 
-The other special forms (`lambda`, `let`, `setq`, …) need the elaborator,
-which is the Lisp layer (#811, `lib/48-elaborate.lisp`), not this
-definition: in a form evaluated at run time they are outside the Core
-subset. `formTerm` is total and structural, and allocates nothing, so a
-form's errors are signalled in evaluation order. -/
-def formTerm : Datum.Datum → Term
-  | .int i => .quote (.int i)
-  | .str x => .quote (.str x)
-  | .nil => .quote .nil
-  | .sym x => lookupTerm x
-  | .cons (.sym "QUOTE") (.cons d .nil) => .quote d
-  | .cons (.sym "IF") (.cons c (.cons a (.cons b .nil))) =>
-    .ite (formTerm c) (formTerm a) (formTerm b)
-  | .cons h rest =>
-    match h with
-    | .sym x =>
-      if x = "QUOTE" then errTerm "quote takes exactly one argument"
-      else if x = "IF" then
-        errTerm "IF takes exactly three operands (test then else); for one arm use WHEN or UNLESS"
-      else if surfaceSpecialForms.contains x then
-        errTerm s!"core error: special form {x} in an evaluated form is outside the Core subset"
-      else
-        match datumList rest with
-        | .ok ds => .dispatch (lookupTerm x) ds
-        | .error t =>
-          errTerm s!"function call arguments must be a proper list, got tail {Datum.printDatum t}"
-    | _ =>
-      match datumList rest with
-      | .ok ds => .dispatch (formTerm h) ds
-      | .error t =>
-        errTerm s!"function call arguments must be a proper list, got tail {Datum.printDatum t}"
-
-/-- `eval` of the value `x` in `ρ`, through `ev`: a value that is a form is
-evaluated as `formTerm` of its datum; a closure, operative, primitive,
-environment or condition is self-evaluating (KERNEL Part VI). A cons that
-contains such a value has no datum and is outside the Core subset. -/
-def evalValue (ev : Store → Env → Term → Outcome) (ρ : Env) (x : Value) (s : Store) :
-    Outcome :=
-  match valueDatum s (s.nextFree + 1) x with
-  | some d => ev s ρ (formTerm d)
-  | none =>
-    match x with
+Variables in a translated `lambda`, `vau` or `let` are read by name too,
+so their frames' names (`Cell.env`) are what binds them. `or` and a
+body-less `cond` clause bind a temporary in an extra frame, which
+`the-environment` inside the form can observe. `formTerm` is total and
+allocates nothing, so a form's errors are signalled in evaluation order.
+Every cons field points to an earlier location, so depth
+`s.nextFree + 1` suffices. -/
+def formTerm (s : Store) : Nat → Value → Term
+  | 0, _ => errTerm "core error: form nested too deeply"
+  | k + 1, v =>
+    match v with
+    | .sym x => if x.startsWith ":" then .lit v else lookupTerm x
     | .loc l =>
       match s.cells l with
-      | some (.cons ..) =>
-        raise s!"core error: EVAL of a form holding a non-datum value is outside the Core subset: {errVal s x}" s
-      | _ => .ok x s
-    | _ => .ok x s
+      | some (.cons h rest) =>
+        match h with
+        | .sym x =>
+          match properList s rest with
+          | some args =>
+            match specialTerm s (formTerm s k) x args with
+            | some t => t
+            | none => .dispatchV (formTerm s k h) rest
+          | none =>
+            if surfaceSpecialForms.contains x then malformed x
+            else .dispatchV (formTerm s k h) rest
+        | _ => .dispatchV (formTerm s k h) rest
+      | _ => .lit v
+    | _ => .lit v
+
+/-- `eval` of the value `x` in `ρ`, through `ev`: the term `formTerm` of it. -/
+def evalValue (ev : Store → Env → Term → Outcome) (ρ : Env) (x : Value) (s : Store) :
+    Outcome :=
+  ev s ρ (formTerm s (s.nextFree + 1) x)
 
 /-- Apply a D3 primitive in `ρ`, through `ev` for `eval` (KERNEL Part VI,
 Part XI; `src/evaluator/apply.rs`). The environment primitives are given
@@ -762,15 +889,35 @@ def applyFn (ev : Store → Env → Term → Outcome) (ρ : Env) (fv : Value) (v
   | _ => raise (notAFunction s ρ fv) s
 
 /-- Call an operative (KERNEL Part VI, `vau`): a fresh child of its
-definition environment `cenv` binds `o` (position 0) to a fresh list of
-the unevaluated operands and `e` (position 1) to the caller's environment
-`ρ` as a first-class value (D9: the full environment, no attenuation,
-#777); the body runs there, through `ev`. -/
+definition environment `cenv` binds `o` (position 0) to the operand list
+`ops` and `e` (position 1) to the caller's environment `ρ` as a
+first-class value (D9: the full environment, no attenuation, #777); the
+body runs there, through `ev`. From `opapp` and `dispatch`, `ops` is a
+fresh list built from the operand data on every call, like `quote`: the
+identity of literal operands across calls is not modelled (see the PR
+for #914). From a form evaluated at run time (`dispatchV`), `ops` is the
+form's own operand list. -/
 def callOperative (ev : Store → Env → Term → Outcome) (ρ : Env) (o e : String) (body : Term)
-    (cenv : Env) (ds : List Datum.Datum) (s : Store) : Outcome :=
-  let (ops, s₁) := quoteDatum s (datumOfList ds)
-  let (fr, s₂) := s₁.alloc (.env [(o, ops), (e, .loc ρ)] (childOf s₁ cenv))
-  ev s₂ fr body
+    (cenv : Env) (ops : Value) (s : Store) : Outcome :=
+  let (fr, s₁) := s.alloc (.env [(o, ops), (e, .loc ρ)] (childOf s cenv))
+  ev s₁ fr body
+
+/-- Apply the operator value `fv` to the operand list `ops`, called from
+`ρ`, the kind tested at run time (D1): an operative receives `ops`
+unevaluated (`callOperative`); anything else is applied (`applyFn`) to the
+operands evaluated left to right in `ρ`, each as the form it is
+(`formTerm`). The operand list of an applicative must be proper. -/
+def dispatchOn (ev : Store → Env → Term → Outcome) (ρ : Env) (fv ops : Value) (s : Store) :
+    Outcome :=
+  match operativeOf s fv with
+  | some (o, e, body, cenv) => callOperative ev ρ o e body cenv ops s
+  | none =>
+    match listParts s (s.nextFree + 1) ops with
+    | (args, .nil) =>
+      match evalArgs (fun s t => ev s ρ t) s (args.map (formTerm s (s.nextFree + 1))) with
+      | .ok vs s₁ => applyFn ev ρ fv vs s₁
+      | .stop o => o
+    | (_, t) => raise s!"function call arguments must be a proper list, got tail {errVal s t}" s
 
 /-! ## The evaluator -/
 
@@ -889,19 +1036,22 @@ def eval : Nat → Store → Env → Term → Outcome
       match eval n s ρ f with
       | .ok fv s₁ =>
         match operativeOf s₁ fv with
-        | some (o, e, body, cenv) => callOperative (fun s ρ t => eval n s ρ t) ρ o e body cenv ds s₁
+        | some (o, e, body, cenv) =>
+          let (ops, s₂) := quoteDatum s₁ (datumOfList ds)
+          callOperative (fun s ρ t => eval n s ρ t) ρ o e body cenv ops s₂
         | none => raise s!"core error: opapp operator is not an operative: {errVal s₁ fv}" s₁
       | o => o
     | .dispatch f ds =>
       match eval n s ρ f with
       | .ok fv s₁ =>
-        match operativeOf s₁ fv with
-        | some (o, e, body, cenv) => callOperative (fun s ρ t => eval n s ρ t) ρ o e body cenv ds s₁
-        | none =>
-          match evalArgs (fun s t => eval n s ρ t) s₁ (ds.map formTerm) with
-          | .ok vs s₂ => applyFn (fun s ρ t => eval n s ρ t) ρ fv vs s₂
-          | .stop o => o
+        let (ops, s₂) := quoteDatum s₁ (datumOfList ds)
+        dispatchOn (fun s ρ t => eval n s ρ t) ρ fv ops s₂
       | o => o
+    | .dispatchV f ops =>
+      match eval n s ρ f with
+      | .ok fv s₁ => dispatchOn (fun s ρ t => eval n s ρ t) ρ fv ops s₁
+      | o => o
+    | .lit v => .ok v s
     | .catch tag body =>
       match eval n s ρ tag with
       | .ok tv s₁ =>

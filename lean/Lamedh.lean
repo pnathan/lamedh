@@ -1,3 +1,4 @@
+import Lamedh.Atom
 import Lamedh.Core
 import Lamedh.Datum
 import Lamedh.Eval

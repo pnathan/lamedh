@@ -113,9 +113,7 @@ open LamedhTest.Eval
 #guard run "(let ((x (quote 3))) (app (global EVAL) (quote x)))" == "3"
 -- Nested: (eval '(eval '(car '(1 2)))) => 1
 #guard run "(prim eval (quote (eval (quote (car (quote (1 2)))))))" == "1"
--- A vau in data is a special form, outside the Core subset; one reached as
--- a value works: (eval (list f 1 2)) with f an operative is outside too
--- (a form holding a non-datum value), but dispatch through a name is not:
+-- An operative reached by name from an evaluated form:
 -- (let ((f (vau (o e) o))) (eval '(f 1 2))) => (1 2)
 #guard run "(let ((f (vau (o e) (lex 0 0)))) (prim eval (quote (f 1 2))))" == "(1 2)"
 
@@ -137,12 +135,85 @@ open LamedhTest.Eval
 #guard run "(prim eval (quote (1 2)))" == "ERR: Not a function: 1"
 -- (eval '(nosuch 1)) => Error: Unbound variable: NOSUCH
 #guard run "(prim eval (quote (nosuch 1)))" == "ERR: Unbound variable: NOSUCH"
--- Special forms other than quote and if need the elaborator. The reference
--- gives 1 for (eval '(let ((x 1)) x)); here it is outside the Core subset.
-#guard run "(prim eval (quote (let ((x 1)) x)))" ==
-  "ERR: core error: special form LET in an evaluated form is outside the Core subset"
-#guard run "(prim eval (prim cons (quote car) (prim cons (global CAR) (quote nil))))" ==
-  "ERR: core error: EVAL of a form holding a non-datum value is outside the Core subset: (CAR <builtin>)"
+-- A head that is a keyword: (eval '(:k 1)) => Error: Not a function: the symbol :K
+#guard run "(prim eval (quote (:k 1)))" == "ERR: Not a function: the symbol :K"
+-- A non-datum value inside a form: (eval (list car ''(1 2))) => 1
+#guard run "(prim eval (prim cons (global CAR) (quote ((quote (1 2))))))" == "1"
+
+/-! ### Keywords evaluate to themselves -/
+
+-- (eval :foo) => :FOO
+#guard run "(prim eval (quote :foo))" == ":FOO"
+-- (defun g (f) (f :k)) (g (lambda (x) x)) => :K
+#guard run "(app (lambda (f) (dispatch (lex 0 0) :k)) (lambda (x) (lex 0 0)))" == ":K"
+
+/-! ### eval does not copy its argument
+
+The form is translated from the value itself: a quoted datum and a
+self-evaluating atom are the very values in the form. -/
+
+-- (let ((d '(quote (1 2)))) (eq (eval d) (car (cdr d)))) => T
+#guard run "(let ((d (quote (quote (1 2)))))
+  (prim eq (prim eval (lex 0 0)) (prim car (prim cdr (lex 0 0)))))" == "T"
+-- (let ((s "ab")) (eq (eval s) s)) => T
+#guard run "(let ((s (quote \"ab\"))) (prim eq (prim eval (lex 0 0)) (lex 0 0)))" == "T"
+-- An operative reached from an evaluated form receives the form's own operand list:
+-- (let ((f (vau (o e) o)) (ops '(a b))) (eq (eval (cons f ops)) ops)) => T
+#guard run "(let ((f (vau (o e) (lex 0 0))) (ops (quote (a b))))
+  (prim eq (prim eval (prim cons (lex 0 0) (lex 0 1))) (lex 0 1)))" == "T"
+
+/-! ### Special forms in an evaluated form
+
+`quote`, `if`, `progn`, `lambda`, `vau`, `let`, `let*`, `catch`, `throw`,
+`unwind-protect`, `and`, `or` and `cond` are translated; their variables
+are read by name. -/
+
+-- (eval '(let ((x 1)) x)) => 1
+#guard run "(prim eval (quote (let ((x 1)) x)))" == "1"
+-- (eval '(let ((x 1)) (let ((y 2)) (cons x y)))) => (1 . 2)
+#guard run "(prim eval (quote (let ((x 1)) (let ((y 2)) (cons x y)))))" == "(1 . 2)"
+-- (eval '(let* ((a 1) (b (cons a a))) b)) => (1 . 1)
+#guard run "(prim eval (quote (let* ((a 1) (b (cons a a))) b)))" == "(1 . 1)"
+-- (eval '((lambda (a &rest r) (cons a r)) 1 2 3)) => (1 2 3)
+#guard run "(prim eval (quote ((lambda (a &rest r) (cons a r)) 1 2 3)))" == "(1 2 3)"
+-- (eval '((lambda (a . r) r) 1 2 3)) => (2 3)
+#guard run "(prim eval (quote ((lambda (a . r) r) 1 2 3)))" == "(2 3)"
+-- (eval '((lambda r r) 1 2)) => (1 2)
+#guard run "(prim eval (quote ((lambda r r) 1 2)))" == "(1 2)"
+-- (eval '((vau (o e) o) a b)) => (A B)
+#guard run "(prim eval (quote ((vau (o e) o) a b)))" == "(A B)"
+-- (eval '(progn 1 2)) => 2;  (eval '(progn)) => ()
+#guard run "(prim eval (quote (progn 1 2)))" == "2"
+#guard run "(prim eval (quote (progn)))" == "()"
+-- (eval '(catch 'k (throw 'k 5))) => 5;  (eval '(unwind-protect 1 2)) => 1
+#guard run "(prim eval (quote (catch (quote k) (throw (quote k) 5))))" == "5"
+#guard run "(prim eval (quote (unwind-protect 1 2)))" == "1"
+-- (eval '(and)) => T;  (eval '(and 1 2)) => 2;  (eval '(and 1 nil 2)) => ()
+#guard run "(prim eval (quote (and)))" == "T"
+#guard run "(prim eval (quote (and 1 2)))" == "2"
+#guard run "(prim eval (quote (and 1 nil 2)))" == "()"
+-- (eval '(or)) => ();  (eval '(or nil 3)) => 3
+#guard run "(prim eval (quote (or)))" == "()"
+#guard run "(prim eval (quote (or nil 3)))" == "3"
+-- (eval '(cond (nil 1) (2))) => 2;  (eval '(cond (nil 1) (t 2 3))) => 3;
+-- (eval '(cond (nil 1))) => ()
+#guard run "(prim eval (quote (cond (nil 1) (2))))" == "2"
+#guard run "(prim eval (quote (cond (nil 1) (t 2 3))))" == "3"
+#guard run "(prim eval (quote (cond (nil 1))))" == "()"
+-- setq needs the elaborator (which cell it writes); the reference gives 1 for
+-- (eval '(setq x 1)): outside the Core subset here.
+#guard run "(prim eval (quote (setq x 1)))" ==
+  "ERR: core error: special form SETQ in an evaluated form is outside the Core subset"
+-- A library form (WHEN) needs the elaborator too. The reference gives 1 for (eval '(when t 1));
+-- here WHEN is an unbound name. The X1 subset rule excludes such cases (PR #963).
+#guard run "(prim eval (quote (when t 1)))" == "ERR: Unbound variable: WHEN"
+-- So does a library form as an operand of an applicative reached by dispatch:
+-- ((lambda (f) (f (when t 1))) car) => 1 in the reference.
+#guard run "(app (lambda (f) (dispatch (lex 0 0) (when t 1))) (global CAR))" ==
+  "ERR: Unbound variable: WHEN"
+#guard run "(prim eval (quote (lambda)))" ==
+  "ERR: core error: malformed LAMBDA in an evaluated form"
+#guard run "(prim eval (quote (let ())))" == "ERR: core error: malformed LET in an evaluated form"
 
 /-! ## First-class environments -/
 
@@ -276,13 +347,13 @@ example (n : Nat) (s : Store) (ρ : Env) (o e : String) (b : Term) :
   rfl
 
 example (n : Nat) (s : Store) (ρ : Env) (f : Term) (ds : List Datum.Datum) :
-    eval (n + 1) s ρ (.opapp f ds) =
+    eval (n + 1) s ρ (.dispatch f ds) =
       match eval n s ρ f with
       | .ok fv s₁ =>
-        match operativeOf s₁ fv with
-        | some (o, e, body, cenv) =>
-          callOperative (fun s ρ t => eval n s ρ t) ρ o e body cenv ds s₁
-        | none => raise s!"core error: opapp operator is not an operative: {errVal s₁ fv}" s₁
+        let (ops, s₂) := quoteDatum s₁ (datumOfList ds)
+        dispatchOn (fun s ρ t => eval n s ρ t) ρ fv ops s₂
       | o => o := rfl
+
+example (n : Nat) (s : Store) (ρ : Env) (v : Value) : eval (n + 1) s ρ (.lit v) = .ok v s := rfl
 
 end LamedhTest.Operative
