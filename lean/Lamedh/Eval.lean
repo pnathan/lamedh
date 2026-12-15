@@ -257,9 +257,44 @@ def arityMessage (ps : List String) (r : Option String) (vs : List Value) : Stri
   | none => s!"lambda expected {ps.length} arguments, got {vs.length}"
   | some _ => s!"lambda expected at least {ps.length} arguments, got {vs.length}"
 
-/-- The reference's message for applying a non-function. -/
-def notAFunction (s : Store) (v : Value) : String :=
-  "Not a function: " ++ printValue (2 * s.nextFree + 2) s v
+/-- The first binding of `x` along the frame chain from `ρ`, within `k`
+links. -/
+def nameLookup (s : Store) (x : String) : Nat → Env → Option Value
+  | 0, _ => none
+  | k + 1, ρ =>
+    match s.cells ρ with
+    | some (.env bs p) =>
+      match nameGet x bs with
+      | some v => some v
+      | none =>
+        match p with
+        | some q => nameLookup s x k q
+        | none => none
+    | _ => none
+
+/-- The reference's message for applying a non-function in `ρ`
+(`not_a_function`, `src/evaluator/apply.rs`): an operative says why it
+cannot be applied, and a symbol operator says what its name is bound to
+along the frame chain, so the fix (`#'NAME`) is visible. -/
+def notAFunction (s : Store) (ρ : Env) (v : Value) : String :=
+  match v with
+  | .sym x =>
+    let bound :=
+      match nameLookup s x (s.nextFree + 1) ρ with
+      | some (.loc l) => s.cells l
+      | _ => none
+    match bound with
+    | some (.closure ..) | some (.prim _) =>
+      s!"Not a function: the symbol {x} (pass the function it names with #'{x})"
+    | some (.operative ..) =>
+      s!"Not a function: the symbol {x}, which names an operative; an operative cannot be applied"
+    | _ => s!"Not a function: the symbol {x}"
+  | .loc l =>
+    match s.cells l with
+    | some (.operative ..) =>
+      "Not a function: <vau> (an operative receives unevaluated operands and cannot be applied)"
+    | _ => "Not a function: " ++ printValue (2 * s.nextFree + 2) s v
+  | _ => "Not a function: " ++ printValue (2 * s.nextFree + 2) s v
 
 /-! ## Lists of terms
 
@@ -358,8 +393,8 @@ def eval : Nat → Store → Env → Term → Outcome
                 eval n s₄ fr body
               | none => raise (arityMessage ps r vs) s₂
             | some (.prim p) => p.apply vs s₂
-            | _ => raise (notAFunction s₂ fv) s₂
-          | _ => raise (notAFunction s₂ fv) s₂
+            | _ => raise (notAFunction s₂ ρ fv) s₂
+          | _ => raise (notAFunction s₂ ρ fv) s₂
         | .stop o => o
       | o => o
     | .vau .. | .opapp .. | .dispatch .. | .dynbind .. | .catch ..
@@ -381,11 +416,12 @@ def allocPrims (s : Store) : List Prim → List (String × Value) × Store
     ((p.name, .loc l) :: bs, s₂)
 
 /-- The initial world: one primitive cell per D3 primitive of `Prim.apply`
-(locations `0` to `11`), and a root frame binding each primitive's name to
-its cell (location `12`). -/
+(locations `0` to `11`), and a root frame (location `12`) binding each
+primitive's name to its cell and `T` to the symbol `T`, as the reference
+does. -/
 def World.init : Store × Env :=
   let (bs, s₁) := allocPrims Store.empty Prim.all
-  let (r, s₂) := s₁.alloc (.env bs none)
+  let (r, s₂) := s₁.alloc (.env (bs ++ [("T", Value.t)]) none)
   (s₂, r)
 
 /-- Evaluate a closed term in the initial world within bound `n`. -/

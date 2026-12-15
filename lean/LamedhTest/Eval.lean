@@ -63,6 +63,8 @@ def run (input : String) : String := runN 100 input
 /-! ## var: lex, global, dyn -/
 
 #guard run "(global car)" == "<builtin>"
+-- t  =>  T: the root frame binds T to itself.
+#guard run "(global t)" == "T"
 #guard run "(global zzz)" == "ERR: Unbound variable: ZZZ"           -- zzz
 #guard run "(dyn *zzz*)" == "ERR: Unbound variable: *ZZZ*"
 #guard run "(let ((x (quote 1)) (y (quote 2))) (lex 0 1))" == "2"
@@ -92,6 +94,17 @@ def run (input : String) : String := runN 100 input
   "ERR: lambda expected at least 1 arguments, got 0"
 -- (1 2)  =>  Error: Not a function: 1
 #guard run "(app (quote 1) (quote 2))" == "ERR: Not a function: 1"
+-- A symbol operator: ((quote zzz) 1)  =>  Error: Not a function: the symbol ZZZ
+#guard run "(app (quote zzz) (quote 1))" == "ERR: Not a function: the symbol ZZZ"
+-- ((quote car) 1)  =>  ... (pass the function it names with #'CAR)
+#guard run "(app (quote car) (quote 1))" ==
+  "ERR: Not a function: the symbol CAR (pass the function it names with #'CAR)"
+-- The name is looked up along the frame chain, as the reference's env.get:
+-- (let ((f (lambda (x) x))) ((quote f) 2)) hints; (let ((f 1)) ((quote f) 2)) does not.
+#guard run "(let ((f (lambda (x) (lex 0 0)))) (app (quote f) (quote 2)))" ==
+  "ERR: Not a function: the symbol F (pass the function it names with #'F)"
+#guard run "(let ((f (quote 1))) (app (quote f) (quote 2)))" ==
+  "ERR: Not a function: the symbol F"
 #guard run "(app (global car) (quote 1) (quote 2))" == "ERR: CAR requires exactly one argument"
 
 /-! ## Operator first, then operands left to right (KERNEL Part VI)
