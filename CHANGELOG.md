@@ -1,5 +1,17 @@
 # v0.5.1 — unreleased
 
+- **`elaborate` handles `cond`, `and` and `or` (#897, part of #889).**
+  `(elaborate form)` derives `cond`, `and` and `or` to `if` and `let`; Core has
+  no term of its own for them. `(and)` is `T`, `(or)` is `NIL`, and a single
+  operand is itself. A body-less `cond` clause and an `or` operand are bound once
+  to a fresh uninterned name, so no user variable is captured and every test is
+  elaborated, and so evaluated, once. Shape errors (an improper operand list, a
+  malformed clause) are raised at elaboration, not when reached: `(cond (1) . 2)`
+  is `1` in the reference and an error here. The last operand of `and`/`or` is in
+  the tail position of `if`, which the reference does not treat as tail; the
+  values agree (see the header of `lib/48-elaborate.lisp`). Additive; the core
+  world is unchanged.
+
 - **New opt-in library `elaborate`: `core-term-p` (#893, part of #889).**
   `lib/48-elaborate.lisp` (`--library elaborate`, `(require 'elaborate)`;
   never autoloaded) scaffolds the elaborator to Lamedh Core.
