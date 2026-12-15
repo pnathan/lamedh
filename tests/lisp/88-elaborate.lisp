@@ -250,9 +250,10 @@
                   "elaborate: setq variable must be a non-keyword symbol other than T")))
 
 (deftest elaborate-unsupported-forms-still-signal
-  (assert-equal ($elab-err '(f 1)) "elaborate: unsupported form")
-  (assert-equal ($elab-err '(if 1 (f) 3)) "elaborate: unsupported form")
-  (assert-equal ($elab-err '((a) 1)) "elaborate: unsupported form"))
+  ;; special forms this file does not elaborate yet are NOT dispatched (#905)
+  (assert-equal ($elab-err '(while a b)) "elaborate: unsupported form")
+  (assert-equal ($elab-err '(if 1 (for (i 1 2) i) 3)) "elaborate: unsupported form")
+  (assert-equal ($elab-err '(function f)) "elaborate: unsupported form"))
 
 (defun $elab-lam-err (params)
   ($elab-err (list 'lambda params 1)))
@@ -1063,11 +1064,11 @@
   (assert-nil ($elab-check
     '(((let (($e11-quote (lambda (x) x))) $e11-quote)
        . (let (($e11-quote (lambda (x) (lex 0 0)))) (lex 0 0))))))
-  ;; the head is a variable, so this is an application, which is #905's
-  (assert-equal ($elab-err '(let (($e11-quote 1)) ($e11-quote 5)))
-                "elaborate: unsupported form")
-  (assert-equal ($elab-err '(lambda (when) (when a b)))
-                "elaborate: unsupported form"))
+  ;; the head is a variable, so this is an application: a DISPATCH (#905)
+  (assert-equal (elaborate '(let (($e11-quote 1)) ($e11-quote 5)))
+                '(let (($e11-quote (quote 1))) (dispatch (lex 0 0) 5)))
+  (assert-equal (elaborate '(lambda (when) (when a b)))
+                '(lambda (when) (dispatch (lex 0 0) a b))))
 
 ;; The macro body may call ELABORATE: no state is shared across calls.
 (deftest elaborate-macro-reentrant
@@ -1090,7 +1091,8 @@
     (assert-equal (car exp) 'progn)
     (assert-equal (elaborate (car (cddr exp)))
                   '(seq (set! (global e11f) (lambda (x) (lex 0 0))) (quote e11f)))
-    (assert-equal ($elab-err '(defun e11f (x) x)) "elaborate: unsupported form"))
+    ;; the whole DEFUN now elaborates: its applications are dispatches
+    (assert-true (core-term-p (elaborate '(defun e11f (x) x)))))
   ;; DOLIST: expands to (LET ((G INIT)) (WHILE ...) ()); the LET frame is entered
   ;; (the bound init is elaborated in the outer scope) and the WHILE is the
   ;; unsupported part.
@@ -1099,8 +1101,9 @@
     (assert-equal (car exp) 'let)
     (assert-equal (elaborate (list 'let (cadr exp) (list 'quote nil)))
                   (list 'let (list (list g '(global e11l))) '(quote nil)))
+    ;; WHILE is an unelaborated special form: unsupported, never a dispatch
     (assert-equal ($elab-err '(dolist (e11x e11l) e11x)) "elaborate: unsupported form"))
-  (assert-equal ($elab-err '(nosuchmacro 1)) "elaborate: unsupported form"))
+  (assert-equal (elaborate '(nosuchmacro 1)) '(dispatch (global nosuchmacro) 1)))
 
 ;; A macro body calls ELABORATE while the outer call holds a pending dynamic
 ;; mark: the outer (dyn *p*) survives (#967's save/restore).
@@ -1122,3 +1125,70 @@
   (assert-equal (elaborate '(and e6a (def e6b 1)))
                 '(if (global e6a) (seq (set! (global e6b) (quote 1)) (quote e6b)) (quote nil)))
   (assert-true (core-term-p (elaborate '(progn (or e6a e6c) (def e6b 1))))))
+
+;; ---- E12 (#905): app / opapp / dispatch ------------------------------------
+
+;; A literal (lambda ...) operator is statically an applicative: APP, operands
+;; elaborated (left to right) like any other term.
+(deftest elaborate-app-literal-lambda
+  (assert-nil ($elab-check
+    '((((lambda (x) x) 1) . (app (lambda (x) (lex 0 0)) (quote 1)))
+      (((lambda (x y) y) 1 2) . (app (lambda (x y) (lex 0 1)) (quote 1) (quote 2)))
+      (((lambda () 7)) . (app (lambda () (quote 7))))
+      ;; operands are TERMS: variables resolve, nested calls classify
+      ((lambda (z) ((lambda (x) x) z)) . (lambda (z) (app (lambda (x) (lex 0 0)) (lex 0 0))))
+      (((lambda (x) x) ((lambda (y) y) 3))
+       . (app (lambda (x) (lex 0 0)) (app (lambda (y) (lex 0 0)) (quote 3))))))))
+
+;; A literal (vau ...) / ($vau ...) operator is statically an operative: OPAPP,
+;; its operands plain data (D4), unelaborated.
+(deftest elaborate-opapp-literal-vau
+  (assert-nil ($elab-check
+    '((((vau (a e) a) (+ 1 2)) . (opapp (vau (a e) (lex 0 0)) (+ 1 2)))
+      ((($vau (a e) e) x "s" 4) . (opapp (vau (a e) (lex 0 1)) x "s" 4))
+      (((vau (a e) a)) . (opapp (vau (a e) (lex 0 0))))
+      ;; operands are data even when they are special forms or macro calls
+      (((vau (a e) a) (when t 1) (if)) . (opapp (vau (a e) (lex 0 0)) (when t 1) (if)))))))
+
+;; Anything else is unknown at elaboration time: DISPATCH, operands as data.
+(deftest elaborate-dispatch-unknown-operator
+  (assert-nil ($elab-check
+    '(((e12g 1 (car x)) . (dispatch (global e12g) 1 (car x)))
+      ((e12g) . (dispatch (global e12g)))
+      ;; a lexical variable, whatever it is bound to
+      ((lambda (f) (f 1 2)) . (lambda (f) (dispatch (lex 0 0) 1 2)))
+      ;; an operative passed through a variable is a DISPATCH, not an OPAPP
+      ((let ((o (vau (a e) a))) (o (+ 1 2)))
+       . (let ((o (vau (a e) (lex 0 0)))) (dispatch (lex 0 0) (+ 1 2))))
+      ;; an operator that is itself a call, or a non-symbol atom
+      (((e12g 1) 2) . (dispatch (dispatch (global e12g) 1) 2))
+      ((1 2) . (dispatch (quote 1) 2))
+      ;; funcall is an ordinary global function
+      ((funcall e12g 1) . (dispatch (global funcall) e12g 1))
+      ;; a global fexpr/function known NOW is still DISPATCH: it can be redefined
+      ((e12-known 5) . (dispatch (global e12-known) 5))))))
+
+(defexpr e12-known (a) a)
+
+;; A lexically shadowed non-special name is a variable; a special-form name is not.
+(deftest elaborate-dispatch-shadowed-names
+  (assert-equal (elaborate '(let ((car (lambda (x) 9))) (car 1)))
+                '(let ((car (lambda (x) (quote 9)))) (dispatch (lex 0 0) 1)))
+  ;; special forms are recognised by name even when shadowed (reference, Lean)
+  (assert-equal ($elab-err '(lambda (while) (while a b))) "elaborate: unsupported form"))
+
+;; Every elaborated application is a well-formed Core term.
+(deftest elaborate-applications-are-core-terms
+  (dolist (f '(((lambda (x) x) 1) ((vau (a e) a) q) (g 1 2) (let ((o (vau (a e) a))) (o 1))
+               (lambda (f) (f (f 1))) ((lambda (x) (g x)) (h)) ((vau (a e) ((vau (b d) b) a)) z)))
+    (assert-true (core-term-p (elaborate f)))))
+
+(deftest elaborate-call-errors
+  (assert-equal ($elab-err '(g 1 . 2)) "elaborate: call operands must be a proper list")
+  (assert-equal ($elab-err '(g 1.5)) "elaborate: operand is not a Core datum")
+  ;; the operator of an APP is elaborated: a bad lambda is an error
+  (assert-equal ($elab-err '((lambda) 1)) "elaborate: lambda requires a parameter list")
+  ;; vau shape errors
+  (assert-equal ($elab-err '(vau (a) 1)) "elaborate: vau parameter list must have exactly two symbols (operands env)")
+  (assert-equal ($elab-err '(vau (a a) 1)) "elaborate: duplicate parameter in vau parameter list")
+  (assert-equal ($elab-err '(vau (a e))) "no error"))

@@ -1,5 +1,27 @@
 # v0.5.1 — unreleased
 
+- **`elaborate` classifies applications as `app` / `opapp` / `dispatch`, and elaborates `vau` (#905, part of #889).**
+  A call `(op arg...)` that is not a special form or a visible macro becomes
+  `(app OP' ARG'...)` when the operator form is a literal `(lambda ..)` (operands
+  elaborated left to right), `(opapp OP' DATUM...)` when it is a literal
+  `(vau ..)`/`($vau ..)`, and `(dispatch OP' DATUM...)` otherwise (D1 of #889:
+  `dispatch` is kept for an unknown operator). The operands of `opapp` and
+  `dispatch` are the surface forms as plain datums, unelaborated (D4). "Statically
+  known" means a literal operator form only: no symbol, lexical or global, is
+  ever classified by what it names at elaboration time, because a global can be
+  redefined (to an operative, macro or other value) and a lexical can be `set!`
+  before the call, while the reference decides by the value at call time. So an
+  operative passed through a variable, a global fexpr and `funcall` are
+  `dispatch`. A call headed by a surface special form that is not yet
+  elaborated (`while`, `for`, `function`, ...) still signals `elaborate:
+  unsupported form` rather than becoming a `dispatch` of an unbound global,
+  even if the name is lexically shadowed (the reference recognises special forms
+  by name). Macro calls inside `dispatch`/`opapp` operands are not expanded;
+  the Lean model signals an explicit run-time error for them (#909).
+  `(vau (O E) body..)` elaborates to `(vau (O E) BODY)` with the frame `(O E)`.
+  The D3 `prim` class stays with #903. Stdlib macros such as `defun` now
+  elaborate (their applications are dispatches). Additive.
+
 - **`elaborate` expands macros at elaboration time (#904, part of #889).**
   A form whose head is a symbol naming a macro visible in the global
   environment, and not lexically bound in the elaboration scope, is expanded
