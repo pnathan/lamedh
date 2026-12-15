@@ -1,6 +1,6 @@
 ;; Lisp-level coverage for the elaborator scaffold (lib/48-elaborate.lisp,
 ;; #893): CORE-TERM-P, the well-formedness predicate over the D4 Core term
-;; syntax read by lean/Lamedh/Term.lean `Term.ofDatum`, and the ELABORATE stub.
+;; syntax read by lean/Lamedh/Term.lean `Term.ofDatum`, and ELABORATE (E1).
 
 (defun $core-all-accepted (terms)
   (let ((bad nil))
@@ -159,10 +159,98 @@
   (assert-eq (core-term-p 5) nil)
   (assert-eq (core-term-p '(lex 0 0)) t))
 
-(deftest elaborate-is-an-unsupported-stub
-  (assert-equal (handler-case (elaborate '(quote 1)) (error (e) (error-message e)))
-                "elaborate: unsupported form")
-  (assert-equal (handler-case (elaborate 1) (error (e) (error-message e)))
-                "elaborate: unsupported form")
-  (assert-equal (handler-case (elaborate nil) (error (e) (error-message e)))
-                "elaborate: unsupported form"))
+;; ---- ELABORATE, E1 (#894): atoms, quote, if, progn, setq ----
+
+(defun $elab-err (form)
+  (handler-case (progn (elaborate form) "no error") (error (e) (error-message e))))
+
+;; Every pair is (SURFACE . CORE): ELABORATE gives CORE, which CORE-TERM-P accepts.
+(defun $elab-check (pairs)
+  (let ((bad nil))
+    (dolist (p pairs)
+      (let ((got (elaborate (car p))))
+        (if (and (equal got (cdr p)) (core-term-p got))
+            nil
+            (setq bad (cons (list (car p) got) bad)))))
+    bad))
+
+(deftest elaborate-atoms
+  (assert-equal (elaborate 1) '(quote 1))
+  (assert-equal (elaborate -7) '(quote -7))
+  (assert-equal (elaborate "s") '(quote "s"))
+  (assert-equal (elaborate nil) '(quote nil))
+  (assert-equal (elaborate t) '(quote t))
+  (assert-equal (elaborate :k) '(quote :k))
+  (assert-nil ($elab-check '((1 . (quote 1)) ("s" . (quote "s")) (nil . (quote nil))
+                             (t . (quote t)) (:k . (quote :k))))))
+
+(deftest elaborate-bare-symbol-is-global
+  (assert-equal (elaborate 'x) '(global x))
+  (assert-equal (elaborate 'car) '(global car))
+  ;; special-form names are not reserved as variables
+  (assert-equal (elaborate 'if) '(global if))
+  (assert-true (core-term-p (elaborate 'x))))
+
+(deftest elaborate-rejects-non-datum-atoms
+  (assert-equal ($elab-err 1.5) "elaborate: float is not a Core datum")
+  (assert-equal ($elab-err (make-array 2)) "elaborate: atom is not a Core datum"))
+
+(deftest elaborate-quote
+  (assert-nil ($elab-check
+    '(((quote x) . (quote x))
+      ((quote 1) . (quote 1))
+      ((quote nil) . (quote nil))
+      ((quote (a "s" (1 . 2))) . (quote (a "s" (1 . 2))))
+      ((quote (if x)) . (quote (if x))))))
+  (assert-equal ($elab-err '(quote)) "elaborate: quote takes exactly one datum operand")
+  (assert-equal ($elab-err '(quote 1 2)) "elaborate: quote takes exactly one datum operand")
+  (assert-equal ($elab-err '(quote . 1)) "elaborate: quote takes exactly one datum operand")
+  (assert-equal ($elab-err (list 'quote 1.5)) "elaborate: quote takes exactly one datum operand")
+  (assert-equal ($elab-err (list 'quote (list 1 2.5))) "elaborate: quote takes exactly one datum operand"))
+
+(deftest elaborate-if
+  (assert-nil ($elab-check
+    '(((if 1 2 3) . (if (quote 1) (quote 2) (quote 3)))
+      ((if x y z) . (if (global x) (global y) (global z)))
+      ((if nil (quote a) t) . (if (quote nil) (quote a) (quote t)))
+      ((if (if 1 2 3) 4 5) . (if (if (quote 1) (quote 2) (quote 3)) (quote 4) (quote 5))))))
+  (assert-equal ($elab-err '(if)) "elaborate: if takes exactly three operands")
+  (assert-equal ($elab-err '(if 1)) "elaborate: if takes exactly three operands")
+  (assert-equal ($elab-err '(if 1 2)) "elaborate: if takes exactly three operands")
+  (assert-equal ($elab-err '(if 1 2 3 4)) "elaborate: if takes exactly three operands")
+  (assert-equal ($elab-err '(if . 1)) "elaborate: if takes exactly three operands")
+  (assert-equal ($elab-err '(if 1 2 . 3)) "elaborate: if takes exactly three operands")
+  ;; the arity rule holds in every position
+  (assert-equal ($elab-err '(if 1 (if 2 3) 4)) "elaborate: if takes exactly three operands")
+  (assert-equal ($elab-err '(progn (if 1 2))) "elaborate: if takes exactly three operands"))
+
+(deftest elaborate-progn
+  (assert-nil ($elab-check
+    '(((progn) . (quote nil))
+      ((progn 1) . (quote 1))
+      ((progn x) . (global x))
+      ((progn 1 2) . (seq (quote 1) (quote 2)))
+      ((progn 1 2 3) . (seq (quote 1) (quote 2) (quote 3)))
+      ((progn (progn) (progn 1 2)) . (seq (quote nil) (seq (quote 1) (quote 2)))))))
+  (assert-equal ($elab-err '(progn . 1)) "elaborate: progn operands must be a proper list")
+  (assert-equal ($elab-err '(progn 1 . 2)) "elaborate: progn operands must be a proper list"))
+
+(deftest elaborate-setq
+  (assert-nil ($elab-check
+    '(((setq) . (quote nil))
+      ((setq x 1) . (set! (global x) (quote 1)))
+      ((setq x y) . (set! (global x) (global y)))
+      ((setq x 1 y 2) . (seq (set! (global x) (quote 1)) (set! (global y) (quote 2))))
+      ((setq x (setq y 1)) . (set! (global x) (set! (global y) (quote 1)))))))
+  (assert-equal ($elab-err '(setq x)) "elaborate: setq requires an even number of operands")
+  (assert-equal ($elab-err '(setq x 1 y)) "elaborate: setq requires an even number of operands")
+  (assert-equal ($elab-err '(setq . x)) "elaborate: setq operands must be a proper list")
+  (dolist (v (list 1 "s" :k t nil '(a)))
+    (assert-equal ($elab-err (list 'setq v 1))
+                  "elaborate: setq variable must be a non-keyword symbol other than T")))
+
+(deftest elaborate-unsupported-forms-still-signal
+  (assert-equal ($elab-err '(f 1)) "elaborate: unsupported form")
+  (assert-equal ($elab-err '(lambda (x) x)) "elaborate: unsupported form")
+  (assert-equal ($elab-err '(if 1 (f) 3)) "elaborate: unsupported form")
+  (assert-equal ($elab-err '((a) 1)) "elaborate: unsupported form"))

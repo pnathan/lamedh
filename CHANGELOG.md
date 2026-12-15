@@ -11,6 +11,19 @@
   world is unchanged, and `(length (loaded-modules))` after a full load is
   now 35.
 
+- **`elaborate` handles atoms, `quote`, `if`, `progn` and `setq` (#894, part of #889).**
+  `(elaborate form)` now returns Core (D4 syntax; every result satisfies
+  `core-term-p`) for: integers, strings, `NIL`, `T` and keywords, which
+  become `(quote ATOM)`; `(quote d)`; `(if a b c)` (exactly three operands,
+  else an error, KERNEL.md Part VI); `(progn)` as `(quote nil)`, `(progn e)`
+  as `e` and `(progn e...)` as `(seq ...)`; `(setq)` as `(quote nil)` and
+  `(setq v e ...)` as `(set! V E)` per pair, joined by `seq`. **A bare symbol
+  elaborates to `(global SYM)`** (no scope information exists yet; E5 / #898
+  replaces this one clause with lex/global/dyn resolution). Floats, chars and
+  opaque atoms are not Core datums and signal. Every other form still signals
+  `elaborate: unsupported form`. Opt-in library only; the core world is
+  unchanged.
+
 - **Truncated values in diagnostics mark circular arrays again (#937).**
   `print_limited` printed a self-containing array as `#(#(#(...` instead of
   `#<circular-array>`, and overflowed when the limit was `usize::MAX`.
