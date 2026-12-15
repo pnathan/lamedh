@@ -776,3 +776,205 @@
   (assert-equal (elaborate '(and e6a (def e6b 1)))
                 '(if (global e6a) (seq (set! (global e6b) (quote 1)) (quote e6b)) (quote nil)))
   (assert-true (core-term-p (elaborate '(progn (or e6a e6c) (def e6b 1))))))
+
+;; ---------------------------------------------------------------------------
+;; CORE-EVAL (R1, #907): (core-eval (elaborate F)) agrees with (eval F).
+
+;; The forms that touch a global are run twice (reference, then Core); each
+;; run starts from a reset cell, so the two see the same state.
+(defun $ce-reset ()
+  (set '$ce-g 10)
+  (set '$ce-h 20))
+
+(defun $ce-both (form)
+  "(REFERENCE-VALUE CORE-VALUE G-AFTER-REFERENCE G-AFTER-CORE)."
+  ($ce-reset)
+  (let* ((r (eval form)) (rg $ce-g))
+    ($ce-reset)
+    (let* ((c (core-eval (elaborate form))) (cg $ce-g))
+      (list r c rg cg))))
+
+(defun $ce-agree-p (form)
+  (let ((v ($ce-both form)))
+    (and (equal (car v) (cadr v))
+         (equal (car (cddr v)) (cadr (cddr v))))))
+
+(defun $ce-disagreeing (forms)
+  (let ((bad nil))
+    (dolist (f forms) (if ($ce-agree-p f) nil (setq bad (cons f bad))))
+    (reverse bad)))
+
+(deftest core-eval-agrees-with-eval-on-elaborated-forms
+  (assert-nil ($ce-disagreeing
+    '(;; E1 atoms, E1 quote
+      1 -7 "str" nil t :kw (quote nil) (quote x) (quote (a "b" (1 . 2)))
+      ;; if, progn
+      (if 1 2 3) (if nil 2 3) (if t (if nil 1 2) 3) (if "" 1 2) (if (quote ()) 1 2)
+      (progn) (progn 1) (progn 1 2 3)
+      ;; setq: globals, returning the last value, several pairs
+      (setq) (setq $ce-g 5) (progn (setq $ce-g 1 $ce-h 2) $ce-g) (setq $ce-g (setq $ce-h 7))
+      $ce-g (progn (setq $ce-g 3) $ce-g)
+      ;; let: parallel, nested, shadowing, repeated name, names that are special forms
+      (let ((x 1) (y 2)) x) (let ((x 1) (y 2)) y) (let () 5)
+      (let ((x 1)) (let ((x 2) (y x)) y))
+      (let ((x 1)) (let ((y x)) (let ((x 9)) y)))
+      (let ((x 1) (x 2)) x)
+      (let ((if 3)) if)
+      (let ((x 1)) (setq x 2) x)
+      (let ((x 1)) (let ((y 2)) (setq x 3) (setq y x) y))
+      (let ((x 1) (y 2)) (setq x y y 7) x)
+      (let ((x $ce-g)) (setq $ce-g 99) x)
+      ;; let*
+      (let* () 4) (let* ((x 1) (y x)) y) (let* ((x 1) (x (if x 5 6))) x)
+      (let* ((a 1) (b a) (c b)) (progn (setq a 9) c))
+      ;; cond, and, or
+      (cond) (cond (1)) (cond (nil) (2)) (cond (nil 1) (t 2 3)) (cond (nil 1) (nil 2))
+      (cond (5 1 2)) (cond ((setq $ce-g 4)) (t 9))
+      (and) (and 1) (and 1 2 3) (and 1 nil 3) (and nil (setq $ce-g 0))
+      (or) (or 1) (or nil nil) (or nil 2 3) (or 1 (setq $ce-g 0)) (or (cond (nil)) 7)
+      (let ((x nil)) (or x (and 1 2)))
+      ;; label, def, define, defdynamic: the form's value, then the cell
+      (def $ce-d1 3) (progn (def $ce-d2 4) $ce-d2)
+      (define (($ce-d3 1) ($ce-d4 2))) (progn (define (($ce-d5 6))) $ce-d5)
+      (defdynamic *ce-dyn1* 8) (progn (defdynamic *ce-dyn2* 9) *ce-dyn2*)
+      (let ((x 1)) (defdynamic *ce-dyn3* x) *ce-dyn3*))))
+  ;; the definitions took effect in the global cells, in both runs
+  (assert-equal (progn (eval '(progn (def $ce-d2 4) $ce-d2)) $ce-d2) 4))
+
+;; A closure compares by what it does: apply the reference lambda and the Core
+;; closure to the same arguments.
+(defun $ce-lambda-agrees (form argss)
+  (let ((f (eval form))
+        (c (core-eval (elaborate form)))
+        (ok t))
+    (assert-true (core-closure-p c))
+    (assert-nil (core-closure-p f))
+    (dolist (args argss)
+      (if (equal (apply f args) (core-apply c args)) nil (setq ok nil)))
+    ok))
+
+(deftest core-eval-lambda-closures-agree-with-eval
+  (assert-true ($ce-lambda-agrees '(lambda () 5) '(nil)))
+  (assert-true ($ce-lambda-agrees '(lambda (x) x) '((1) ("s") (nil))))
+  (assert-true ($ce-lambda-agrees '(lambda (x y) y) '((1 2))))
+  (assert-true ($ce-lambda-agrees '(lambda (x . r) r) '((1) (1 2 3))))
+  (assert-true ($ce-lambda-agrees '(lambda (x &rest r) (if r r x)) '((1) (1 2 3))))
+  (assert-true ($ce-lambda-agrees '(lambda r r) '(nil (1) (1 2))))
+  (assert-true ($ce-lambda-agrees '(lambda (a b . r) (let ((a b) (b a)) b)) '((1 2) (1 2 3))))
+  ;; a closure over a parameter: the inner closure sees the outer frame
+  (assert-equal (core-apply (core-apply (core-eval (elaborate '(lambda (x) (lambda (y) x)))) '(1)) '(2)) 1)
+  (assert-equal (core-apply (core-apply (core-eval (elaborate '(lambda (x) (lambda (y) (setq x y))))) '(1)) '(2)) 2)
+  (assert-true ($ce-lambda-agrees '(lambda (x) (setq x 5) x) '((1))))
+  (assert-true ($ce-lambda-agrees '(lambda (x) (let ((x 2)) x)) '((1))))
+  (assert-true ($ce-lambda-agrees '(lambda (x) (cond ((if x nil 5)) (x 7))) '((1) (nil))))
+  (assert-true ($ce-lambda-agrees '(lambda (x y) (or x y)) '((1 2) (nil 2) (nil nil))))
+  (assert-true ($ce-lambda-agrees '(lambda (x y) (and x y)) '((1 2) (nil 2) (3 nil))))
+  (assert-true ($ce-lambda-agrees '(label f (lambda (x) x)) '((4))))
+  ;; the label closure sees itself one frame out
+  (assert-equal (elaborate '(label f (lambda (n) f)))
+                '(letrec ((f (lambda (n) (lex 1 0)))) (lex 0 0)))
+  (let ((c (core-eval (elaborate '(label f (lambda (n) f))))))
+    (assert-true (core-closure-p c))
+    (assert-true (eq c (core-apply c '(1))))))
+
+;; Applications are not elaborated yet (E12, #905): these are hand-written.
+(deftest core-eval-app-and-closures
+  ;; app: operator then operands; a closure called with fresh frames each time
+  (assert-equal (core-eval '(app (lambda (x y) (lex 0 1)) (quote 1) (quote 2))) 2)
+  (assert-equal (core-eval '(app (lambda (x . r) (lex 0 1)) (quote 1) (quote 2) (quote 3))) '(2 3))
+  (assert-equal (core-eval '(app (lambda r (lex 0 0)))) nil)
+  ;; a closure captures its frame and set! on it is seen by every closure sharing it
+  (let ((counter (core-eval '(let ((n (quote 0)))
+                               (lambda () (set! (lex 1 0) (prim + (lex 1 0) (quote 1))))))))
+    (assert-equal (core-apply counter nil) 1)
+    (assert-equal (core-apply counter nil) 2)
+    (assert-equal (core-apply counter nil) 3))
+  (let ((pair (core-eval '(let ((n (quote 0)))
+                            (prim list
+                                  (lambda () (set! (lex 1 0) (prim + (lex 1 0) (quote 10))))
+                                  (lambda () (lex 1 0)))))))
+    (core-apply (car pair) nil)
+    (core-apply (car pair) nil)
+    (assert-equal (core-apply (cadr pair) nil) 20))
+  ;; separate calls get separate frames
+  (let ((mk (core-eval '(lambda (n) (lambda () (set! (lex 1 0) (prim + (lex 1 0) (quote 1))))))))
+    (let ((a (core-apply mk '(0))) (b (core-apply mk '(100))))
+      (core-apply a nil)
+      (assert-equal (core-apply a nil) 2)
+      (assert-equal (core-apply b nil) 101)))
+  ;; letrec recursion through a hand-written app
+  (let ((fact '(letrec ((f (lambda (n)
+                             (if (prim = (lex 0 0) (quote 0))
+                                 (quote 1)
+                                 (prim * (lex 0 0)
+                                       (app (lex 1 0) (prim - (lex 0 0) (quote 1))))))))
+                 (app (lex 0 0) (quote 10)))))
+    (assert-equal (core-eval fact) 3628800))
+  ;; mutual recursion: the frame is filled in order, all names visible to every initializer
+  (assert-equal
+    (core-eval '(letrec ((ev (lambda (n) (if (prim = (lex 0 0) (quote 0)) (quote t)
+                                              (app (lex 1 1) (prim - (lex 0 0) (quote 1))))))
+                         (od (lambda (n) (if (prim = (lex 0 0) (quote 0)) (quote nil)
+                                              (app (lex 1 0) (prim - (lex 0 0) (quote 1)))))))
+                  (app (lex 0 0) (quote 7))))
+    nil)
+  ;; a letrec name read before its initializer has run is NIL
+  (assert-equal (core-eval '(letrec ((a (quote 1)) (b (lex 0 0))) (lex 0 1))) 1)
+  (assert-equal (core-eval '(letrec ((b (lex 0 1)) (a (quote 1))) (lex 0 0))) nil)
+  ;; the closure that escapes still sees its letrec frame
+  (let ((g (core-eval '(letrec ((f (lambda (n) (if (prim = (lex 0 0) (quote 0)) (quote done)
+                                                  (app (lex 1 0) (prim - (lex 0 0) (quote 1)))))))
+                         (lex 0 0)))))
+    (assert-equal (core-apply g '(5)) 'done))
+  ;; prim hands a closure to a host higher-order builtin
+  (assert-equal (core-eval '(prim mapcar (lambda (x) (prim * (lex 0 0) (lex 0 0))) (quote (1 2 3))))
+                '(1 4 9))
+  ;; app of a host function value
+  (assert-equal (core-eval '(app (global car) (quote (7 8)))) 7))
+
+(deftest core-eval-globals
+  (set '$ce-g 1)
+  (assert-equal (core-eval '(global $ce-g)) 1)
+  (assert-equal (core-eval '(dyn $ce-g)) 1)
+  ;; set! returns the value assigned; (dyn X) and (global X) are the same cell
+  (assert-equal (core-eval '(set! (global $ce-g) (quote 2))) 2)
+  (assert-equal (core-eval '(dyn $ce-g)) 2)
+  (assert-equal (core-eval '(seq (set! (dyn $ce-g) (quote 3)) (global $ce-g))) 3)
+  ;; set! of an absent global creates it
+  (assert-nil (boundp '$ce-fresh))
+  (assert-equal (core-eval '(set! (global $ce-fresh) (quote 8))) 8)
+  (assert-equal $ce-fresh 8)
+  ;; seq evaluates in order and yields the last value
+  (assert-equal (core-eval '(seq (set! (global $ce-g) (quote 1)) (set! (global $ce-g) (quote 2)) (global $ce-g))) 2)
+  ;; operand order is left to right, once each
+  (set '$ce-g 0)
+  (assert-equal (core-eval '(prim list (set! (global $ce-g) (prim + (global $ce-g) (quote 1)))
+                                       (set! (global $ce-g) (prim * (global $ce-g) (quote 10)))))
+                '(1 10)))
+
+(deftest core-eval-errors
+  (assert-equal (handler-case (core-eval '(global $ce-never-bound)) (error (e) (error-message e)))
+                "Unbound variable: $CE-NEVER-BOUND")
+  (assert-equal (handler-case (core-eval '(app (lambda (x) (lex 0 0)))) (error (e) (error-message e)))
+                "lambda expected 1 arguments, got 0")
+  (assert-equal (handler-case (core-eval '(app (lambda (x) (lex 0 0)) (quote 1) (quote 2))) (error (e) (error-message e)))
+                "lambda expected 1 arguments, got 2")
+  (assert-equal (handler-case (core-eval '(app (lambda (x . r) (lex 0 0)))) (error (e) (error-message e)))
+                "lambda expected at least 1 arguments, got 0")
+  (assert-equal (handler-case (core-eval '(app (quote 3) (quote 1))) (error (e) (error-message e)))
+                (handler-case (funcall 3 1) (error (e) (error-message e))))
+  (assert-equal (handler-case (core-eval '(app (quote nil))) (error (e) (error-message e)))
+                (handler-case (funcall nil 1) (error (e) (error-message e))))
+  (assert-equal (handler-case (core-eval '(prim car (quote 1))) (error (e) (error-message e)))
+                (handler-case (car 1) (error (e) (error-message e))))
+  (assert-equal (handler-case (core-eval '(quote 1 2)) (error (e) (error-message e)))
+                "core-eval: not a Core term")
+  (assert-equal (handler-case (core-eval 1) (error (e) (error-message e)))
+                "core-eval: not a Core term")
+  ;; the terms of #908 and #909 are not in this fragment yet
+  (dolist (tm '((catch (quote a) (quote 1)) (throw (quote a) (quote 1))
+                (unwind-protect (quote 1) (quote 2)) (dynbind () (quote 1))
+                (handle (quote 1) ()) (fence () (quote 1))
+                (vau (o e) (quote 1)) (opapp (quote 1)) (dispatch (quote 1))))
+    (assert-true (starts-with-p (handler-case (core-eval tm) (error (e) (error-message e)))
+                                "core-eval: unsupported term"))))

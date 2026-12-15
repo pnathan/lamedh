@@ -1,5 +1,19 @@
 # v0.5.1 — unreleased
 
+- **`core-eval`: a reference interpreter for the pure fragment of Core (#907, part of #889).**
+  `(core-eval TERM)` runs a Core term (`quote`, `lex`/`global`/`dyn`, `lambda`,
+  `app`, `prim`, `if`, `let`, `letrec`, `set!`, `seq`) so that `(core-eval
+  (elaborate F))` agrees with `(eval F)`; the semantics are those of
+  `lean/Lamedh/Eval.lean` (frames addressed by depth and index, parallel `let`,
+  `letrec` frame first, `(global X)` and `(dyn X)` one cell, `set!` of an absent
+  global creates it, operands left to right). Terms of #908/#909 (`catch`,
+  `throw`, `unwind-protect`, `dynbind`, `handle`, `fence`, `vau`, `opapp`,
+  `dispatch`) signal `core-eval: unsupported term`. Also `core-apply`,
+  `core-closure-p` (a Core closure is never a host lambda) and
+  `core-closure-function` (host-callable bridge; `prim` operands that are
+  closures are bridged automatically). Errors are the host's, with the
+  reference's wording for arity, unbound variables and non-functions. Opt-in
+  library only.
 - **`elaborate` handles `label`, `def`, `define` and `defdynamic`/`defvar` (#899, part of #889).**
   `(label f (lambda ..))` is `(letrec ((f LAMBDA)) (lex 0 0))`. At the root
   frame (no enclosing lambda/let), `(def x v)` is `(seq (set! (global X) V)
