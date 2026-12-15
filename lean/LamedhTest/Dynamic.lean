@@ -116,6 +116,13 @@ open LamedhTest.Eval
 -- D8: only class ERROR matches. The reference ignores the clause head
 -- ((handler-case (error "a") (foo (e) 'x)) => X); the elaborator emits ERROR.
 #guard run "(handle (prim error (quote \"a\")) ((foo e (quote x))))" == "ERR: a"
+-- A throw passes a non-ERROR clause as it passes any clause:
+-- (handler-case (throw 'k 1) (foo (e) 'x)) => THROW with no matching CATCH
+#guard run "(handle (throw (quote k) (quote 1)) ((foo e (quote x))))" == "THROW K 1"
+-- Core-only: the reference accepts exactly one clause
+-- ((handler-case (error "a") (foo (e) 'x) (error (e) 'y))
+--   => Error: handler-case takes an expression and one (error (var) ...) clause),
+-- so a Core term with several clauses has no surface counterpart.
 #guard run "(handle (prim error (quote \"a\")) ((foo e (quote x)) (error e (quote y))))" == "Y"
 #guard run "(handle (prim error (quote \"a\")) ())" == "ERR: a"
 -- Nested: the inner handler takes the error; the outer sees the inner's.

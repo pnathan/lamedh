@@ -44,8 +44,9 @@ structure Store where
   operation may still use. It lives in the store, not in an environment,
   because it follows the call, not the lexical scope: a closure created
   inside a fence and called outside it runs unmasked. Only `fence` (L6,
-  #916) changes it, and only by narrowing. -/
-  mask : Option (List String) := none
+  #916) changes it, and only by narrowing. It has no default, so every
+  construction of a store names it and none can drop a fence silently. -/
+  mask : Option (List String)
 
 def Store.empty : Store := ⟨fun _ => none, 0, none⟩
 
