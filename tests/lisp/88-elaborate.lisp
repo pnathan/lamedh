@@ -542,6 +542,374 @@
   (assert-equal (elaborate '$sym) '(global $sym))
   (assert-equal (elaborate 'funcall) '(global funcall)))
 
+;; ---- catch/throw/unwind-protect, block/return-from, prog/go/return (E7, #900) ----
+;; Fresh and mark symbols are uninterned, so their print names are unstable:
+;; $E7-NORM renames each distinct uninterned symbol to $elab-exit-mark, $u1, ... in order of
+;; first appearance (preorder); no gensym name is ever asserted.
+(defun $e7-uninterned-p (x)
+  (and x (symbolp x) (not (eq x (intern (princ-to-string x))))))
+
+(defun $e7-norm (x)
+  (let ((table nil))
+    (labels ((walk (y)
+               (cond ((consp y) (cons (walk (car y)) (walk (cdr y))))
+                     (($e7-uninterned-p y)
+                      (let ((hit (assoc y table)))
+                        (if hit
+                            (cdr hit)
+                            (let ((new (intern (string-concat "$u" (princ-to-string (+ 1 (length table)))))))
+                              (setq table (cons (cons y new) table))
+                              new))))
+                     (t y))))
+      (walk x))))
+
+;; `catch` terms in TREE whose tag is TAG.
+(defun $e7-count-catch (tag tree)
+  (cond ((and (consp tree) (eq (car tree) 'catch) (consp (cdr tree)) (equal (cadr tree) tag))
+         (+ 1 ($e7-count-catch tag (cddr tree))))
+        ((consp tree) (+ ($e7-count-catch tag (car tree)) ($e7-count-catch tag (cdr tree))))
+        (t 0)))
+
+;; Occurrences of the subtree PAT in TREE (EQUAL).
+(defun $e7-count (pat tree)
+  (cond ((equal pat tree) 1)
+        ((consp tree) (+ ($e7-count pat (car tree)) ($e7-count pat (cdr tree))))
+        (t 0)))
+
+(defun $e7-check (pairs)
+  (let ((bad nil))
+    (dolist (p pairs)
+      (let ((got (elaborate (car p))))
+        (if (and (equal ($e7-norm got) (cdr p)) (core-term-p got))
+            nil
+            (setq bad (cons (list (car p) ($e7-norm got)) bad)))))
+    bad))
+
+(defun $e7-go-error () '(prim error (quote "GO: label not found in PROG")))
+
+(deftest elaborate-catch-throw
+  (assert-nil ($e7-check
+    '(((catch 'x 1) . (catch (quote x) (quote 1)))
+      ((catch 'x) . (catch (quote x) (quote nil)))
+      ((catch 'x 1 2) . (catch (quote x) (seq (quote 1) (quote 2))))
+      ((throw 'x 5) . (throw (quote x) (quote 5)))
+      ((lambda (t1) (catch t1 t1)) . (lambda (t1) (catch (lex 0 0) (lex 0 0))))
+      ((lambda (v) (throw 'x v)) . (lambda (v) (throw (quote x) (lex 0 0)))))))
+  (assert-equal ($elab-err '(catch)) "elaborate: catch requires a tag")
+  (assert-equal ($elab-err '(throw 'a)) "elaborate: throw takes exactly two operands: (throw tag value)")
+  (assert-equal ($elab-err '(throw 'a 1 2)) "elaborate: throw takes exactly two operands: (throw tag value)")
+  (assert-equal ($elab-err '(throw)) "elaborate: throw takes exactly two operands: (throw tag value)")
+  (assert-equal ($elab-err '(catch 'a . 1)) "elaborate: catch operands must be a proper list")
+  ;; shape errors are eager, even in a branch never reached
+  (assert-equal ($elab-err '(if t 1 (throw 1))) "elaborate: throw takes exactly two operands: (throw tag value)"))
+
+(deftest elaborate-unwind-protect
+  (assert-nil ($e7-check
+    '(((unwind-protect 1) . (quote 1))
+      ((unwind-protect 1 2) . (unwind-protect (quote 1) (quote 2)))
+      ;; every cleanup runs even if an earlier one fails: nested, first innermost
+      ((unwind-protect 1 2 3) . (unwind-protect (unwind-protect (quote 1) (quote 2)) (quote 3)))
+      ((unwind-protect 1 2 3 4)
+       . (unwind-protect (unwind-protect (unwind-protect (quote 1) (quote 2)) (quote 3)) (quote 4)))
+      ((lambda (a) (unwind-protect a (setq a 0)))
+       . (lambda (a) (unwind-protect (lex 0 0) (set! (lex 0 0) (quote 0))))))))
+  (assert-equal ($elab-err '(unwind-protect)) "elaborate: unwind-protect requires a body form")
+  (assert-equal ($elab-err '(unwind-protect 1 . 2)) "elaborate: unwind-protect operands must be a proper list"))
+
+(deftest elaborate-block-return-from
+  (assert-nil ($e7-check
+    '(((block b) . (catch (quote ($elab-exit-mark block b)) (quote nil)))
+      ((block b 1 2) . (catch (quote ($elab-exit-mark block b)) (seq (quote 1) (quote 2))))
+      ((block b (return-from b 7)) . (catch (quote ($elab-exit-mark block b)) (throw (quote ($elab-exit-mark block b)) (quote 7))))
+      ((block b (return-from b)) . (catch (quote ($elab-exit-mark block b)) (throw (quote ($elab-exit-mark block b)) (quote nil))))
+      ;; operands after the value are ignored, as in the reference
+      ((block b (return-from b 1 (error "no")))
+       . (catch (quote ($elab-exit-mark block b)) (throw (quote ($elab-exit-mark block b)) (quote 1))))
+      ;; the value is elaborated in the enclosing scope (catch pushes no frame)
+      ((lambda (v) (block b (return-from b v)))
+       . (lambda (v) (catch (quote ($elab-exit-mark block b)) (throw (quote ($elab-exit-mark block b)) (lex 0 0)))))
+      ;; T and keywords are legal names
+      ((block t 1) . (catch (quote ($elab-exit-mark block t)) (quote 1)))
+      ((block :k (return-from :k 2))
+       . (catch (quote ($elab-exit-mark block :k)) (throw (quote ($elab-exit-mark block :k)) (quote 2)))))))
+  (assert-equal ($elab-err '(block)) "elaborate: block requires a name")
+  (assert-equal ($elab-err '(block nil 1)) "elaborate: block name must be a symbol")
+  (assert-equal ($elab-err '(block 1 1)) "elaborate: block name must be a symbol")
+  (assert-equal ($elab-err '(return-from)) "elaborate: return-from requires a block name")
+  (assert-equal ($elab-err '(return-from 1 2)) "elaborate: return-from name must be a symbol"))
+
+;; Nested blocks with the same name: both blocks and the return-from carry the
+;; SAME tag (a tag per name), so Core `catch` makes the innermost dynamically
+;; enclosing block win, as the reference does.  A different name differs.
+(deftest elaborate-nested-blocks-same-name
+  (let ((got (elaborate '(block b (block b (return-from b 1)) (return-from b 2)))))
+    (assert-true (core-term-p got))
+    (assert-equal ($e7-norm got)
+      '(catch (quote ($elab-exit-mark block b))
+         (seq (catch (quote ($elab-exit-mark block b)) (throw (quote ($elab-exit-mark block b)) (quote 1)))
+              (throw (quote ($elab-exit-mark block b)) (quote 2))))))
+  (let ((got (elaborate '(block a (block b (return-from a 1))))))
+    (assert-true (core-term-p got))
+    (assert-equal ($e7-norm got)
+      '(catch (quote ($elab-exit-mark block a))
+         (catch (quote ($elab-exit-mark block b)) (throw (quote ($elab-exit-mark block a)) (quote 1)))))))
+
+;; The printed Core text is read BY NAME (D4), so the derived tags are separated
+;; from user tags by a RESERVED name, $ELAB-EXIT-MARK, not by identity: the mark
+;; is one fixed interned symbol (the same in every world) and `elaborate`
+;; rejects any user datum or symbol that contains that name.
+(deftest elaborate-exit-tags-cannot-collide-with-user-tags
+  (let ((blk (cadr (elaborate '(block b 1))))        ; (quote (MARK block b))
+        (rt (cadr (elaborate '(return 1))))
+        (gt (cadr (elaborate '(go l))))
+        (msg "elaborate: the symbol $ELAB-EXIT-MARK is reserved for derived exit tags"))
+    ;; same name => same tag; the mark is the fixed reserved symbol, interned
+    (assert-equal blk (cadr (elaborate '(block b 2))))
+    (assert-false (equal blk (cadr (elaborate '(block c 2)))))
+    (assert-eq (car (cadr blk)) '$elab-exit-mark)
+    (assert-eq (car (cadr rt)) '$elab-exit-mark)
+    (assert-eq (car (cadr gt)) '$elab-exit-mark)
+    (assert-false (equal rt gt))
+    (assert-false (equal rt blk))
+    ;; the PRINTED text carries the fixed name, so it is world-independent
+    (assert-equal (princ-to-string (elaborate '(block b 1)))
+                  "(CATCH (QUOTE ($ELAB-EXIT-MARK BLOCK B)) (QUOTE 1))")
+    (assert-equal (princ-to-string (elaborate '(go l)))
+                  "(THROW (QUOTE ($ELAB-EXIT-MARK GO)) (QUOTE L))")
+    ;; ordinary user tags are untouched
+    (assert-equal (elaborate '(catch 'block 1)) '(catch (quote block) (quote 1)))
+    (assert-equal (elaborate '(catch '(block b) 1)) '(catch (quote (block b)) (quote 1)))
+    ;; the forgery: a user datum spelling a derived tag is rejected, wherever it is
+    (assert-equal ($elab-err '(block b (throw '($elab-exit-mark block b) 5))) msg)
+    (assert-equal ($elab-err '(catch '($elab-exit-mark return) 1)) msg)
+    (assert-equal ($elab-err '(quote $elab-exit-mark)) msg)
+    (assert-equal ($elab-err '(quote (a (b $elab-exit-mark)))) msg)
+    (assert-equal ($elab-err '$elab-exit-mark) msg)
+    (assert-equal ($elab-err '(lambda ($elab-exit-mark) 1)) msg)
+    (assert-equal ($elab-err '(let (($elab-exit-mark 1)) 1)) msg)
+    (assert-equal ($elab-err '(block $elab-exit-mark 1)) msg)
+    (assert-equal ($elab-err '(return-from $elab-exit-mark 1)) msg)
+    (assert-equal ($elab-err '(go $elab-exit-mark)) msg)
+    (assert-equal ($elab-err '(prog ($elab-exit-mark) 1)) msg)
+    (assert-equal ($elab-err '(prog () $elab-exit-mark)) msg)))
+
+(deftest elaborate-return-and-go
+  (assert-equal ($e7-norm (elaborate '(return 3))) '(throw (quote ($elab-exit-mark return)) (quote 3)))
+  (assert-equal ($e7-norm (elaborate '(go l))) '(throw (quote ($elab-exit-mark go)) (quote l)))
+  (assert-equal ($e7-norm (elaborate '(lambda (x) (return x))))
+                '(lambda (x) (throw (quote ($elab-exit-mark return)) (lex 0 0))))
+  (assert-equal ($elab-err '(return)) "elaborate: return takes exactly one operand")
+  (assert-equal ($elab-err '(return 1 2)) "elaborate: return takes exactly one operand")
+  (assert-equal ($elab-err '(go)) "elaborate: go takes exactly one symbol operand")
+  (assert-equal ($elab-err '(go a b)) "elaborate: go takes exactly one symbol operand")
+  (assert-equal ($elab-err '(go 1)) "elaborate: go takes exactly one symbol operand")
+  (assert-equal ($elab-err '(go nil)) "elaborate: go takes exactly one symbol operand"))
+
+(deftest elaborate-prog-shape
+  ;; no labels, no vars: one entry segment and the driver
+  (assert-equal ($e7-norm (elaborate '(prog ())))
+    `(let ()
+       (catch (quote ($elab-exit-mark return))
+         (letrec (($u1 (lambda () (quote nil)))
+                  ($u2 (lambda (k)
+                        (let ((r (catch (quote ($elab-exit-mark go)) (seq (app (lex 0 0)) (quote nil)))))
+                          (if (prim null (lex 0 0)) (quote nil) ,($e7-go-error))))))
+           (app (lex 0 1) (lex 0 0))))))
+  ;; vars are let-bound to NIL; items resolve through [segment lambda][letrec][vars]
+  (assert-equal ($e7-norm (elaborate '(prog (a) (setq a 1) (return a))))
+    `(let ((a (quote nil)))
+       (catch (quote ($elab-exit-mark return))
+         (letrec (($u1 (lambda ()
+                        (seq (set! (lex 2 0) (quote 1))
+                             (throw (quote ($elab-exit-mark return)) (lex 2 0))
+                             (quote nil))))
+                  ($u2 (lambda (k)
+                        (let ((r (catch (quote ($elab-exit-mark go)) (seq (app (lex 0 0)) (quote nil)))))
+                          (if (prim null (lex 0 0)) (quote nil) ,($e7-go-error))))))
+           (app (lex 0 1) (lex 0 0))))))
+  ;; labels: a segment per label, fall-through is a tail call, go dispatches by name
+  (assert-equal ($e7-norm (elaborate '(prog () (setq x 0) top (setq x 1) (go top))))
+    `(let ()
+       (catch (quote ($elab-exit-mark return))
+         (letrec (($u1 (lambda () (seq (set! (global x) (quote 0)) (app (lex 1 1)))))
+                  ($u2 (lambda () (seq (set! (global x) (quote 1))
+                                      (throw (quote ($elab-exit-mark go)) (quote top))
+                                      (quote nil))))
+                  ($u3 (lambda (k)
+                        (let ((r (catch (quote ($elab-exit-mark go)) (seq (app (lex 0 0)) (quote nil)))))
+                          (if (prim null (lex 0 0)) (quote nil)
+                              (if (prim eq (lex 0 0) (quote top))
+                                  (app (lex 2 2) (lex 2 1))
+                                  ,($e7-go-error)))))))
+           (app (lex 0 2) (lex 0 0)))))))
+
+(deftest elaborate-prog-labels
+  ;; adjacent labels: an empty segment that just falls through
+  (assert-equal ($e7-count '(lambda () (app (lex 1 2))) ($e7-norm (elaborate '(prog () a b 1)))) 1)
+  ;; duplicate labels: the LAST is the go target (reference: later wins).
+  ;; segments: 0 entry, 1 first l, 2 second l; the dispatch jumps to segment 2.
+  (let ((got (elaborate '(prog () l 1 l 2 (go l)))))
+    (assert-true (core-term-p got))
+    (assert-equal ($e7-count '(prim eq (lex 0 0) (quote l)) got) 1)
+    (assert-equal ($e7-count '(app (lex 2 3) (lex 2 2)) ($e7-norm got)) 1)
+    (assert-equal ($e7-count '(app (lex 2 3) (lex 2 1)) ($e7-norm got)) 0))
+  ;; labels may be keywords or T; NIL and other non-symbols are forms
+  (assert-true (core-term-p (elaborate '(prog () :k (go :k) t (go t)))))
+  (assert-equal ($e7-count '(prim eq (lex 0 0) (quote t)) (elaborate '(prog () t (go t)))) 1)
+  (assert-equal ($e7-norm (elaborate '(prog () nil)))
+                ($e7-norm (elaborate '(prog () (quote nil)))))
+  ;; variable list errors
+  (assert-equal ($elab-err '(prog)) "elaborate: prog requires a variable list")
+  (assert-equal ($elab-err '(prog x 1)) "elaborate: prog variable list must be a proper list")
+  (assert-equal ($elab-err '(prog (a . b) 1)) "elaborate: prog variable list must be a proper list")
+  (assert-equal ($elab-err '(prog (1) 1)) "elaborate: prog variable list must contain only symbols")
+  (assert-equal ($elab-err '(prog (nil) 1)) "elaborate: prog variable list must contain only symbols")
+  (assert-equal ($elab-err '(prog (t) 1)) "elaborate: prog cannot rebind the constant T")
+  (assert-equal ($elab-err '(prog (:k) 1)) "elaborate: prog cannot bind a keyword")
+  (assert-equal ($elab-err '(prog (*e5-dyn*) 1))
+                "elaborate: unsupported form (binding a dynamic variable needs dynbind, #901)")
+  ;; item errors are eager
+  (assert-equal ($elab-err '(prog () (return))) "elaborate: return takes exactly one operand")
+  (assert-equal ($elab-err '(prog () 1 (go))) "elaborate: go takes exactly one symbol operand"))
+
+;; `go` is resolved by the innermost dynamically enclosing prog at run time,
+;; never at elaboration: a label of an outer prog is invisible to an inner one,
+;; as in the reference, where (prog (a) (prog () (go L)) L (return 5)) is an
+;; error.  Each prog has its own driver; the inner one has no `l` arm, so its
+;; dispatch is the error arm alone.  Both throw the same GO tag.
+(deftest elaborate-prog-nested-go
+  (let ((got (elaborate '(prog (a) (prog () (go l)) l (return 5)))))
+    (assert-true (core-term-p got))
+    (assert-equal ($e7-count ($e7-go-error) got) 2)                       ; both drivers end in the error
+    (assert-equal ($e7-count '(prim eq (lex 0 0) (quote l)) got) 1)       ; only the outer has an l arm
+    (assert-equal ($e7-count '(throw (quote ($elab-exit-mark go)) (quote l)) ($e7-norm got)) 1))
+  ;; return in an inner prog leaves only the inner prog: each prog catches the
+  ;; RETURN tag itself (two catches), and each return throws to its own
+  (let ((got (elaborate '(prog () (prog () (return 1)) (return 2)))))
+    (assert-equal ($e7-count-catch '(quote ($elab-exit-mark return)) got) 2)
+    (assert-equal ($e7-count '(throw (quote ($elab-exit-mark return)) (quote 1)) got) 1)
+    (assert-equal ($e7-count '(throw (quote ($elab-exit-mark return)) (quote 2)) got) 1)))
+
+(deftest elaborate-e7-composes-with-earlier-forms
+  ;; a block, a lambda and a let around each other keep lexical indices straight
+  (assert-equal ($e7-norm (elaborate '(lambda (x) (block b (let ((y x)) (return-from b y))))))
+    '(lambda (x)
+       (catch (quote ($elab-exit-mark block b))
+         (let ((y (lex 0 0))) (throw (quote ($elab-exit-mark block b)) (lex 0 0))))))
+  (assert-true (core-term-p (elaborate '(lambda (x) (prog (a b) l (setq a x) (if a (return a) (go l))))))))
+;; ---- LABEL, DEF, DEFINE, DEFDYNAMIC (E6, #899) ----
+
+(deftest elaborate-label
+  (assert-nil ($elab-check
+    '(((label f (lambda (n) n)) . (letrec ((f (lambda (n) (lex 0 0)))) (lex 0 0)))
+      ((label f (lambda () f)) . (letrec ((f (lambda nil (lex 1 0)))) (lex 0 0)))
+      ((lambda (a) (label f (lambda (b) (if a b f))))
+       . (lambda (a) (letrec ((f (lambda (b) (if (lex 2 0) (lex 0 0) (lex 1 0))))) (lex 0 0))))
+      ((label a (lambda (a) a)) . (letrec ((a (lambda (a) (lex 0 0)))) (lex 0 0))))))
+  (assert-equal ($elab-err '(label f 3)) "elaborate: label expression must be a lambda expression")
+  (assert-equal ($elab-err '(label f)) "elaborate: label takes a name and a lambda expression")
+  (assert-equal ($elab-err '(label f (lambda () 1) 2)) "elaborate: label takes a name and a lambda expression")
+  (assert-equal ($elab-err '(label 5 (lambda ()))) "elaborate: label requires a symbol name")
+  (assert-equal ($elab-err '(label t (lambda () 1))) "elaborate: label cannot rebind the constant T")
+  (assert-equal ($elab-err '(label :k (lambda () 1))) "elaborate: label cannot bind a keyword")
+  (assert-equal ($elab-err '(label f (lambda))) "elaborate: lambda requires a parameter list"))
+
+(deftest elaborate-def-define-root
+  (assert-nil ($elab-check
+    '(((def e6a 1) . (seq (set! (global e6a) (quote 1)) (quote e6a)))
+      ((def e6a 1 "doc") . (seq (set! (global e6a) (quote 1)) (quote e6a)))
+      ((def e6a (if e6b 1 2))
+       . (seq (set! (global e6a) (if (global e6b) (quote 1) (quote 2))) (quote e6a)))
+      ((progn (def e6a 1) e6a) . (seq (seq (set! (global e6a) (quote 1)) (quote e6a)) (global e6a)))
+      ((define ((e6a 1) (e6b e6a)))
+       . (seq (set! (global e6a) (quote 1)) (set! (global e6b) (global e6a)) (quote (e6a e6b))))
+      ((define (quote ((e6a 1)))) . (seq (set! (global e6a) (quote 1)) (quote (e6a))))
+      ((define ()) . (quote nil))
+      ((define (quote ())) . (quote nil))
+      ((def e6a (lambda (x) x)) . (seq (set! (global e6a) (lambda (x) (lex 0 0))) (quote e6a))))))
+  ;; a dynamic symbol is written through (dyn S): the same cell
+  (defdynamic *e6-d* 0)
+  (assert-nil ($elab-check
+    '(((def *e6-d* 1) . (seq (set! (dyn *e6-d*) (quote 1)) (quote *e6-d*)))
+      ((define ((*e6-d* 1))) . (seq (set! (dyn *e6-d*) (quote 1)) (quote (*e6-d*))))))))
+
+(deftest elaborate-def-define-nested-unsupported
+  (let ((msg (lambda (w) (string-concat "elaborate: unsupported form (" w
+                                        " binds in the current frame; only the root frame is Core, #899)"))))
+    (assert-equal ($elab-err '(let ((q 1)) (def e6a 2))) (funcall msg "def"))
+    (assert-equal ($elab-err '(lambda () (def e6a 2))) (funcall msg "def"))
+    (assert-equal ($elab-err '(let* ((q 1)) (define ((e6a 2))))) (funcall msg "define"))
+    (assert-equal ($elab-err '(progn (def e6a 2) (lambda () (def e6b 3)))) (funcall msg "def"))
+    ;; an empty define binds nothing, so it is fine anywhere
+    (assert-equal (elaborate '(lambda () (define ()))) '(lambda nil (quote nil)))))
+
+(deftest elaborate-def-define-errors
+  (assert-equal ($elab-err '(def e6a)) "elaborate: def takes two or three operands")
+  (assert-equal ($elab-err '(def e6a 1 2 3)) "elaborate: def takes two or three operands")
+  (assert-equal ($elab-err '(def e6a 1 2)) "elaborate: def docstring must be a string")
+  (assert-equal ($elab-err '(def 5 1)) "elaborate: def requires a symbol name")
+  (assert-equal ($elab-err '(def nil 1)) "elaborate: def requires a symbol name")
+  (assert-equal ($elab-err '(def t 1)) "elaborate: def cannot rebind the constant T")
+  (assert-equal ($elab-err '(def :k 1)) "elaborate: def cannot bind a keyword")
+  (assert-equal ($elab-err '(define)) "elaborate: define takes one list of definitions")
+  (assert-equal ($elab-err '(define () ())) "elaborate: define takes one list of definitions")
+  (assert-equal ($elab-err '(define e6a)) "elaborate: define takes a proper list of (name value) pairs")
+  (assert-equal ($elab-err '(define ((e6a 1) . 3))) "elaborate: define takes a proper list of (name value) pairs")
+  (assert-equal ($elab-err '(define ((e6a)))) "elaborate: each definition must be a (name value) pair")
+  (assert-equal ($elab-err '(define ((e6a 1 2)))) "elaborate: each definition must be a (name value) pair")
+  (assert-equal ($elab-err '(define (e6a 1))) "elaborate: each definition must be a (name value) pair")
+  (assert-equal ($elab-err '(define ((5 1)))) "elaborate: define requires a symbol name")
+  (assert-equal ($elab-err '(define ((t 1)))) "elaborate: define cannot rebind the constant T"))
+
+(deftest elaborate-defdynamic
+  (assert-nil ($elab-check
+    '(((defdynamic *e6-a* 1) . (seq (set! (dyn *e6-a*) (quote 1)) (quote *e6-a*)))
+      ((defvar *e6-a* 1 "doc") . (seq (set! (dyn *e6-a*) (quote 1)) (quote *e6-a*)))
+      ;; the mark precedes the init: the init's own reference is already dynamic
+      ((defdynamic *e6-b* *e6-b*) . (seq (set! (dyn *e6-b*) (dyn *e6-b*)) (quote *e6-b*)))
+      ;; later references in the same call resolve to (dyn S); earlier ones stay global
+      ((progn *e6-c* (defdynamic *e6-c* 1) *e6-c*)
+       . (seq (global *e6-c*) (seq (set! (dyn *e6-c*) (quote 1)) (quote *e6-c*)) (dyn *e6-c*)))
+      ((progn (defdynamic *e6-e* 1) (lambda () *e6-e*))
+       . (seq (seq (set! (dyn *e6-e*) (quote 1)) (quote *e6-e*)) (lambda nil (dyn *e6-e*))))
+      ;; any depth, and it writes the global cell even under a lexical binder of the same name
+      ((lambda (a) (defdynamic *e6-f* a))
+       . (lambda (a) (seq (set! (dyn *e6-f*) (lex 0 0)) (quote *e6-f*))))
+      ((lambda (a) (defdynamic *e6-g* a))
+       . (lambda (a) (seq (set! (dyn *e6-g*) (lex 0 0)) (quote *e6-g*)))))))
+  ;; the pending mark lives for one ELABORATE call; the registry itself is untouched
+  (assert-equal (elaborate '*e6-c*) '(global *e6-c*))
+  (assert-equal (elaborate '(progn (defdynamic *e6-c* 1) *e6-c*))
+                '(seq (seq (set! (dyn *e6-c*) (quote 1)) (quote *e6-c*)) (dyn *e6-c*)))
+  ;; the mark does not outlive the call, even when it fails, and an inner call
+  ;; restores an outer call's marks
+  (elaborate '(defdynamic *e6-leak* 1))
+  (assert-nil $elab-pending)
+  ($elab-err '(progn (defdynamic *e6-leak2* 1) (lambda (x x) 1)))
+  (assert-nil $elab-pending)
+  (setq $elab-pending (list '*e6-outer*))
+  (elaborate '(defdynamic *e6-inner* 1))
+  (assert-equal $elab-pending (list '*e6-outer*))
+  (setq $elab-pending nil)
+  ;; a name bound lexically in scope is outside the subset
+  (let ((msg "elaborate: unsupported form (defdynamic of a name bound lexically in scope, #901)"))
+    (assert-equal ($elab-err '(let ((*e6-g* 1)) (defdynamic *e6-g* 2) *e6-g*)) msg)
+    (assert-equal ($elab-err '(lambda (*e6-g*) (defdynamic *e6-g* 2))) msg))
+  ;; once marked, binding the symbol is refused (dynbind is #901)
+  (assert-equal ($elab-err '(progn (defdynamic *e6-h* 1) (let ((*e6-h* 2)) 3)))
+                "elaborate: unsupported form (binding a dynamic variable needs dynbind, #901)")
+  (assert-equal ($elab-err '(defdynamic *e6-a*)) "elaborate: defdynamic takes two or three operands")
+  (assert-equal ($elab-err '(defdynamic *e6-a* 1 2)) "elaborate: defdynamic docstring must be a string")
+  (assert-equal ($elab-err '(defdynamic 5 1)) "elaborate: defdynamic requires a symbol name")
+  (assert-equal ($elab-err '(defdynamic t 1)) "elaborate: defdynamic cannot rebind the constant T"))
+
+;; SETQ of an unbound name (E6): the root case equals the reference; the nested
+;; case differs only in the after-state, which the elaborator cannot see.
+(deftest elaborate-setq-unbound-global
+  (assert-equal (elaborate '(setq e6-un 5)) '(set! (global e6-un) (quote 5)))
+  (assert-equal (elaborate '(lambda () (setq e6-un 5)))
+                '(lambda nil (set! (global e6-un) (quote 5)))))
+
 ;; ---- COND, AND, OR (E4, #897) ----
 ;; A temporary is a fresh (uninterned) name: the tests read it off the output
 ;; and check that it is a symbol, never assert a gensym's print name.
@@ -709,10 +1077,48 @@
     '(((lambda (x) (when x ($e11-reenter (lambda (y) y))))
        . (lambda (x) (if (lex 0 0) (quote (lambda (y) (lex 0 0))) (quote nil))))))))
 
-(deftest elaborate-macro-stdlib-expansions-reach-unsupported-forms
-  (dolist (form '((dolist (x l) (f x)) (defun f (x) x)))
-    (assert-equal ($elab-err form) "elaborate: unsupported form")
-    (assert-equal ($elab-err (macroexpand form)) "elaborate: unsupported form"))
-  ;; the expansions contain forms (WHILE, PUTP application) that are not E11's
-  (assert-equal (car (macroexpand '(defun f (x) x))) 'progn)
+(defmacro $e11-def (n v) (list 'def n v))
+(deftest elaborate-macro-expands-to-definitions
+  ;; the DEF is reached only through expansion (E11 + E6)
+  (assert-equal (elaborate '($e11-def e11g 1))
+                '(seq (set! (global e11g) (quote 1)) (quote e11g))))
+
+(deftest elaborate-macro-stdlib-expansions-are-observed
+  ;; DEFUN: the whole form needs applications (PUTP, #905), but the DEF that the
+  ;; expansion contains elaborates, and is exactly what expansion produced.
+  (let ((exp (macroexpand '(defun e11f (x) x))))
+    (assert-equal (car exp) 'progn)
+    (assert-equal (elaborate (car (cddr exp)))
+                  '(seq (set! (global e11f) (lambda (x) (lex 0 0))) (quote e11f)))
+    (assert-equal ($elab-err '(defun e11f (x) x)) "elaborate: unsupported form"))
+  ;; DOLIST: expands to (LET ((G INIT)) (WHILE ...) ()); the LET frame is entered
+  ;; (the bound init is elaborated in the outer scope) and the WHILE is the
+  ;; unsupported part.
+  (let* ((exp (macroexpand '(dolist (e11x e11l) e11x)))
+         (g (car (car (cadr exp)))))
+    (assert-equal (car exp) 'let)
+    (assert-equal (elaborate (list 'let (cadr exp) (list 'quote nil)))
+                  (list 'let (list (list g '(global e11l))) '(quote nil)))
+    (assert-equal ($elab-err '(dolist (e11x e11l) e11x)) "elaborate: unsupported form"))
   (assert-equal ($elab-err '(nosuchmacro 1)) "elaborate: unsupported form"))
+
+;; A macro body calls ELABORATE while the outer call holds a pending dynamic
+;; mark: the outer (dyn *p*) survives (#967's save/restore).
+(defmacro $e11-inner (x) (list 'quote (elaborate x)))
+(deftest elaborate-macro-reentrant-keeps-pending-dynamic-marks
+  (assert-equal (elaborate '(progn (defdynamic e11-p 1) ($e11-inner (defdynamic e11-q 2)) e11-p))
+                '(seq (seq (set! (dyn e11-p) (quote 1)) (quote e11-p))
+                      (quote (seq (set! (dyn e11-q) (quote 2)) (quote e11-q)))
+                      (dyn e11-p)))
+  ;; and the inner call's marks do not leak outward
+  (assert-equal (elaborate '(progn ($e11-inner (defdynamic e11-q 2)) e11-q))
+                '(seq (quote (seq (set! (dyn e11-q) (quote 2)) (quote e11-q))) (global e11-q))))
+;; COND/AND/OR temporaries (E4) make SCOPE non-NIL for what they enclose.
+(deftest elaborate-def-after-cond-or-frames
+  (let ((msg "elaborate: unsupported form (def binds in the current frame; only the root frame is Core, #899)"))
+    (assert-equal ($elab-err '(or e6a (def e6b 1))) msg)
+    (assert-equal ($elab-err '(cond (e6a) ((def e6b 1)))) msg))
+  ;; after the whole form, or in an AND operand, the root is intact
+  (assert-equal (elaborate '(and e6a (def e6b 1)))
+                '(if (global e6a) (seq (set! (global e6b) (quote 1)) (quote e6b)) (quote nil)))
+  (assert-true (core-term-p (elaborate '(progn (or e6a e6c) (def e6b 1))))))

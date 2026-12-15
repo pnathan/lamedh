@@ -8,9 +8,31 @@
   name is a variable, never a macro. This is expansion with the macros of the
   given environment, not #814's definition-time semantics. Stdlib macros whose
   expansions use forms not yet elaborated (`defun`, `dolist`: applications,
-  `while`) still signal `elaborate: unsupported form` until #905/#899 land.
-  Additive; the core world is unchanged.
+  `while`) still signal `elaborate: unsupported form` until #905 lands (`defun`'s
+  `def` part already elaborates). Errors from a macro itself pass through
+  unwrapped, and a macro that expands to itself does not terminate, as in the
+  reference. Additive; the core world is unchanged.
 
+- **`elaborate` handles `label`, `def`, `define` and `defdynamic`/`defvar` (#899, part of #889).**
+  `(label f (lambda ..))` is `(letrec ((f LAMBDA)) (lex 0 0))`. At the root
+  frame (no enclosing lambda/let), `(def x v)` is `(seq (set! (global X) V)
+  (quote X))` and `(define ((a v)..))` is one `set!` per pair then `(quote
+  (A ..))`; docstrings and `define`'s `EXPR` property are dropped (no Core
+  counterpart). Core has no "bind in the current frame", so a non-root `def`
+  or `define` is outside the Core subset and signals `elaborate: unsupported
+  form`. `(defdynamic S init [doc])` is `(seq (set! (dyn S) INIT) (quote S))` at
+  any depth; the elaborator records S as dynamic from that point of the same
+  `elaborate` call, so later references are `(dyn S)` (earlier ones stay
+  `(global S)`). `setq` of an unbound name: at the root it matches the
+  reference (the global cell); in a non-root frame the reference binds a
+  frame-local that dies with the frame while Core writes the global cell, and
+  the elaborator cannot tell (boundness is a run-time fact), so only the
+  after-state differs; the Core subset is D5's (#889), which already excludes
+  a term that references a global cell outside D3. `defdynamic` of a name bound
+  lexically in scope is refused, and a `def`/`define` as a later `or` operand
+  or clause after a body-less `cond` clause is non-root and refused. `elaborate`
+  saves and restores its dynamic-mark state with `unwind-protect`. Documented
+  in the file header. Opt-in library only.
 - **`elaborate` handles `cond`, `and` and `or` (#897, part of #889).**
   `(elaborate form)` derives `cond`, `and` and `or` to `if` and `let`; Core has
   no term of its own for them. `(and)` is `T`, `(or)` is `NIL`, and a single
@@ -96,6 +118,26 @@
   time, so a closure built before a later `defdynamic` is resolved differently.
   New internal `$elab-fresh` makes the uninterned temporaries E4 (#897) needs,
   which no user symbol can capture. Opt-in library only.
+
+- **`elaborate` handles `catch`, `throw`, `unwind-protect`, `block`, `return-from`, `prog`, `go` and `return` (#900, part of #889).**
+  `catch`/`throw`/`unwind-protect` map to the Core terms (several body forms
+  become a `seq`; several cleanups nest so that every one runs even if an
+  earlier one fails, as in the reference). `block`/`return-from`, and
+  `prog`/`go`/`return` per D2, are DERIVED from `catch` and `throw` (no Core
+  labels): a block is a `catch` on the quoted tag `(MARK block NAME)`, one
+  tag per name, so the innermost dynamically enclosing block of that name wins
+  and nested same-name blocks work; MARK is the one fixed symbol `$ELAB-EXIT-MARK` (the same in every
+  world; Core text is read by name, D4, so separation rests on the reserved
+  name), and `elaborate` rejects any user datum or symbol containing it. A `prog` binds its variables with a `let`,
+  catches `return` on `(MARK return)`, and turns each label into a local
+  function (segment) in a `letrec`, fall-through being a tail call; `go L`
+  throws `L` to a per-prog driver that dispatches by name (last duplicate label
+  wins) and, for a label the innermost prog lacks, raises an error there and
+  never passes it outward, as the reference does. Known divergences: the
+  error reads `GO: label not found in PROG` without the `: LABEL` suffix (Core
+  has no string concatenation, D3), and the reference's duplicate-label
+  stderr warning is not reproduced. Operands after the value of `return-from`
+  are ignored, as there. Shape errors are eager. Opt-in library only.
 
 - **Truncated values in diagnostics mark circular arrays again (#937).**
   `print_limited` printed a self-containing array as `#(#(#(...` instead of
@@ -188,6 +230,7 @@
 - CL-ism teaching hints now cover LOAD, CONCATENATE, WRITE-LINE, GETF,
   COPY-LIST, CHAR, ECASE, ASSERT, DO, WARN, VECTOR, COERCE, SYMBOL-NAME,
   and TYPEP (#828); hints pointing into a library name the `(require ...)`.
+
 
 # v0.5.0 — 2026-12-12
 
