@@ -984,45 +984,181 @@ or by a defdynamic form already elaborated in this call."
 ;;; letrec, set!, seq.  The rest of the term language (catch, throw,
 ;;; unwind-protect, dynbind, handle, fence: #908; vau, opapp, dispatch: #909)
 ;;; signals `core-eval: unsupported term` until those tasks extend $CORE-EV;
-;;; each is one more clause there, nothing here needs to change shape for them.
+;;; each is one more clause there.
 ;;;
 ;;; Semantics settled by lean/Lamedh/Eval.lean:
-;;;   * An environment is a list of FRAMES, innermost first; a frame is a
-;;;     mutable array.  `(lex D I)` is slot I of the D-th frame out.  A closure
-;;;     frame holds the fixed parameters in order, then the rest parameter; a
-;;;     `let` pushes one frame of its bindings in order; `letrec` allocates its
-;;;     frame first (every slot NIL) and fills it in order, each initializer
-;;;     run in that frame.  Closures and `set!` share frames, so a mutation is
-;;;     seen by every closure over the frame.
+;;;   * `(lex D I)` is slot I of the frame D parents out.  A closure frame holds
+;;;     the fixed parameters in order, then the rest parameter; a `let` pushes
+;;;     one frame of its bindings in order; `letrec` allocates its frame first
+;;;     (every slot NIL) and fills it in order, each initializer run in that
+;;;     frame.  Frames are shared and mutable, so a `set!` is seen by every
+;;;     closure over the frame.
 ;;;   * `let` is parallel: every initializer runs in the outer environment,
 ;;;     left to right, then the frame is allocated.
-;;;   * `(global S)` and `(dyn S)` name the SAME cell, the symbol's host value
-;;;     cell: reading an unbound one is the host's `Unbound variable` error,
-;;;     `set!` of an absent one creates it.  `set!` returns the value assigned.
-;;;   * `app` evaluates the operator, then the operands left to right, once each.
+;;;   * `(global S)` and `(dyn S)` name the SAME cell in the ROOT of the
+;;;     environment.  Reading an unbound one is an `Unbound variable` error;
+;;;     `set!` of an absent one creates it; `set!` returns the value assigned.
+;;;   * `app` evaluates the operator, then the operands left to right, once each;
+;;;     a value that is not a function (a macro, an operative, a number) is
+;;;     `Not a function`.
 ;;;   * `(prim S t*)` applies the host function bound to S to the evaluated
-;;;     operands (the reference's builtin, found by name at call time).  A Core
-;;;     closure operand is handed over as a host function (CORE-CLOSURE-FUNCTION)
-;;;     so higher-order builtins such as MAPCAR can call it.
+;;;     operands, unchanged (operands are never wrapped, so `eq` sees the very
+;;;     values).  S is resolved at call time in the host, whatever the root;
+;;;     fixing the set of primitives is E10 (#903).
 ;;;
-;;; A Core closure is an array tagged with the uninterned $CORE-CLOSURE-TAG,
-;;; so it is never a host lambda and CORE-CLOSURE-P tells them apart.  It is
-;;; called through CORE-APPLY, which also applies host functions, so `app` is
-;;; uniform over both; CORE-CLOSURE-FUNCTION is the bridge in the other
-;;; direction (host code calling a closure).  Closures are circular through
-;;; their frames when a `letrec` binds them, so do not print one.
+;;; ENVIRONMENTS (laid out for R3, #909: the-environment, environment-lookup /
+;;; -define, run-time eval, vau's environment parameter, make-environment).
+;;;   root   #(ROOT-TAG KIND TABLE): the global cells.  KIND HOST is the host's
+;;;          own value cells (the default, so `car` and every `def`ined name
+;;;          are visible and `eval` and core-eval agree); KIND OWN is a private
+;;;          table, made by CORE-MAKE-ROOT, that shares nothing with the host.
+;;;   frame  #(FRAME-TAG NAMES VALS): the binding names, in slot order, and a
+;;;          value array.  Names are kept (Lean's frames keep them) so a frame
+;;;          can be searched by name; it can GROW (CORE-FRAME-DEFINE!).
+;;;   env    #(ENV-TAG FRAME PARENT ROOT): a frame, its parent env (NIL at the
+;;;          outermost) and the root.  An env with no frame is the top of a
+;;;          root: CORE-TOP-ENV.
+;;; CORE-ENV-LOOKUP and CORE-ENV-DEFINE! search / bind by name, the frames
+;;; innermost first and then the root.  CORE-EVAL-IN runs a term in an env.
+;;;
+;;; A Core closure is a HOST lambda (host code, MAPCAR and `eq` all treat it as
+;;; any function; calling it is calling CORE-APPLY).  The data behind it, #(PARAMS
+;;; BODY ENV), is kept in the eq-keyed table $CORE-CLOSURES, which is how
+;;; CORE-CLOSURE-P tells a Core closure from any other host lambda.  The table
+;;; keeps every closure ever made alive for the life of the process (a reference
+;;; interpreter, not a production one).  Closures are circular through their
+;;; frames when a `letrec` binds them, so do not print one.
 ;;;
 ;;; Errors are the host's, with the reference's wording where the reference
 ;;; errors: arity (`lambda expected N arguments, got M`, `at least N` with a
 ;;; rest parameter), `Unbound variable: X`, `Not a function: V`.
 
-(def $core-closure-tag (gensym))
+(def $core-genv $elab-genv)
+(def $core-root-tag (gensym))
+(def $core-frame-tag (gensym))
+(def $core-env-tag (gensym))
+(def $core-closures (make-hash-table))
+(def $core-closure-count 0)
 
-(defun core-closure-p (x)
-  "True iff X is a Core closure made by CORE-EVAL (not a host lambda)."
-  (and (arrayp x) (> (array-length* x) 0) (eq (aref x 0) $core-closure-tag)))
+(defun $core-tagged-p (x tag)
+  (and (arrayp x) (> (array-length* x) 0) (eq (aref x 0) tag)))
 
-;; A closure is #(TAG NFIXED RESTP BODY ENV).
+;; ---- roots -----------------------------------------------------------------
+
+(def $core-host-root
+  (let ((r (make-array 3)))
+    (aset r 0 $core-root-tag)
+    (aset r 1 'host)
+    r))
+
+(defun core-make-root ()
+  "A fresh root with its own global cells, sharing nothing with the host."
+  (let ((r (make-array 3)))
+    (aset r 0 $core-root-tag)
+    (aset r 1 'own)
+    (aset r 2 (make-hash-table))
+    r))
+
+(defun $core-unbound (sym)
+  (error (string-concat "Unbound variable: " (princ-to-string sym))))
+
+(defun $core-root-ref (root sym)
+  (if (eq (aref root 1) 'host)
+      (eval sym $core-genv)
+      (let ((cell (gethash (aref root 2) sym)))
+        (if cell (car cell) ($core-unbound sym)))))
+
+(defun $core-root-set (root sym v)
+  (if (eq (aref root 1) 'host)
+      (set sym v)
+      (sethash (aref root 2) sym (list v)))
+  v)
+
+(defun $core-root-bound-p (root sym)
+  (if (eq (aref root 1) 'host)
+      (boundp sym)
+      (if (gethash (aref root 2) sym) t nil)))
+
+;; ---- frames ----------------------------------------------------------------
+
+(defun $core-make-frame (names vals)
+  "A frame binding NAMES (a list) to the array VALS."
+  (let ((f (make-array 3)))
+    (aset f 0 $core-frame-tag)
+    (aset f 1 names)
+    (aset f 2 vals)
+    f))
+
+(defun $core-frame-index (frame name)
+  "The LAST slot of FRAME named NAME, or NIL."
+  (let ((i 0) (found nil) (ns (aref frame 1)))
+    (while (consp ns)
+      (if (eq (car ns) name) (setq found i) nil)
+      (setq i (+ i 1))
+      (setq ns (cdr ns)))
+    found))
+
+(defun core-frame-define! (frame name v)
+  "Bind NAME to V in FRAME: assign the existing slot, else grow the frame by one."
+  (let ((i ($core-frame-index frame name)))
+    (if i
+        (aset (aref frame 2) i v)
+        (let* ((old (aref frame 2))
+               (n (array-length* old))
+               (new (make-array (+ n 1)))
+               (k 0))
+          (while (< k n)
+            (aset new k (aref old k))
+            (setq k (+ k 1)))
+          (aset new n v)
+          (aset frame 1 (append (aref frame 1) (list name)))
+          (aset frame 2 new)))
+    v))
+
+;; ---- environments ----------------------------------------------------------
+
+(defun $core-make-env (frame parent root)
+  (let ((e (make-array 4)))
+    (aset e 0 $core-env-tag)
+    (aset e 1 frame)
+    (aset e 2 parent)
+    (aset e 3 root)
+    e))
+
+(defun core-top-env (root)
+  "The env at the top of ROOT: no frame, so name lookup and definition reach the root."
+  ($core-make-env nil nil root))
+
+(defun core-env-root (env) (aref env 3))
+
+(defun $core-push (env names vals)
+  ($core-make-env ($core-make-frame names vals) env (aref env 3)))
+
+(defun $core-env-up (env depth)
+  (let ((e env))
+    (while (> depth 0)
+      (setq e (aref e 2))
+      (setq depth (- depth 1)))
+    e))
+
+(defun core-env-lookup (env name)
+  "The value of NAME: the innermost frame binding it, else the root's global cell."
+  (let ((e env) (found nil) (v nil))
+    (while (and e (not found))
+      (let ((i (if (aref e 1) ($core-frame-index (aref e 1) name) nil)))
+        (if i
+            (progn (setq found t) (setq v (aref (aref (aref e 1) 2) i)))
+            (setq e (aref e 2)))))
+    (if found v ($core-root-ref (aref env 3) name))))
+
+(defun core-env-define! (env name v)
+  "Bind NAME in the innermost frame of ENV (growing it); at the top of a root, the global cell."
+  (if (aref env 1)
+      (core-frame-define! (aref env 1) name v)
+      ($core-root-set (aref env 3) name v)))
+
+;; ---- closures --------------------------------------------------------------
+
 (defun $core-params-shape (params)
   "(NFIXED . RESTP) of a Core parameter list."
   (let ((n 0))
@@ -1031,15 +1167,13 @@ or by a defdynamic form already elaborated in this call."
       (setq params (cdr params)))
     (cons n (if params t nil))))
 
-(defun $core-make-closure (params body env)
-  (let ((shape ($core-params-shape params))
-        (c (make-array 5)))
-    (aset c 0 $core-closure-tag)
-    (aset c 1 (car shape))
-    (aset c 2 (cdr shape))
-    (aset c 3 body)
-    (aset c 4 env)
-    c))
+(defun $core-param-names (params)
+  "The frame names of a Core parameter list: fixed parameters, then the rest."
+  (let ((out nil))
+    (while (consp params)
+      (setq out (cons (car params) out))
+      (setq params (cdr params)))
+    (reverse (if params (cons params out) out))))
 
 (defun $core-arity-error (nfixed restp got)
   (error (string-concat "lambda expected "
@@ -1047,49 +1181,60 @@ or by a defdynamic form already elaborated in this call."
                         (princ-to-string nfixed) " arguments, got "
                         (princ-to-string got))))
 
-(defun $core-bind-args (nfixed restp args)
-  "The frame a call with ARGS makes: fixed parameters in order, then the rest list."
-  (let* ((got (length args))
-         (frame (make-array (if restp (+ nfixed 1) nfixed)))
+(defun $core-bind-args (params args)
+  "The frame values a call with ARGS makes: fixed parameters, then the rest list."
+  (let* ((shape ($core-params-shape params))
+         (nfixed (car shape))
+         (restp (cdr shape))
+         (got (length args))
+         (vals (make-array (if restp (+ nfixed 1) nfixed)))
          (i 0))
     (if (or (< got nfixed) (and (not restp) (> got nfixed)))
         ($core-arity-error nfixed restp got)
         nil)
     (while (< i nfixed)
-      (aset frame i (car args))
+      (aset vals i (car args))
       (setq args (cdr args))
       (setq i (+ i 1)))
-    (if restp (aset frame nfixed args) nil)
-    frame))
+    (if restp (aset vals nfixed args) nil)
+    vals))
 
-(defun core-apply (f args)
-  "Apply F (a Core closure or a host function) to the list ARGS."
-  (if (core-closure-p f)
-      ($core-ev (aref f 3)
-                (cons ($core-bind-args (aref f 1) (aref f 2) args) (aref f 4)))
-      (apply f args)))
+(defun $core-call-closure (data args)
+  (let ((params (aref data 0)))
+    ($core-ev (aref data 1)
+              ($core-push (aref data 2) ($core-param-names params)
+                          ($core-bind-args params args)))))
+
+(defun $core-make-closure (params body env)
+  "A host lambda that runs the Core closure (PARAMS BODY ENV), registered in $CORE-CLOSURES."
+  (let ((data (make-array 3)))
+    (aset data 0 params)
+    (aset data 1 body)
+    (aset data 2 env)
+    (setq $core-closure-count (+ $core-closure-count 1))
+    (let* ((id $core-closure-count)
+           (f (lambda (&rest args) id ($core-call-closure data args))))
+      (sethash $core-closures f data)
+      f)))
+
+(defun core-closure-p (x)
+  "True iff X is a Core closure made by CORE-EVAL (not any other host lambda)."
+  (if (and x (functionp x) (gethash $core-closures x)) t nil))
 
 (defun core-closure-function (c)
-  "A host function that calls the Core closure C."
-  (lambda (&rest args) (core-apply c args)))
+  "C itself: a Core closure already is a host function (kept for callers of the old bridge)."
+  c)
 
-(defun $core-host-arg (v)
-  (if (core-closure-p v) (core-closure-function v) v))
+(defun core-apply (f args)
+  "Apply F, a function (a Core closure is one), to the list ARGS; anything else is `Not a function`."
+  (if (functionp f)
+      (apply f args)
+      (error (string-concat "Not a function: "
+                            (if (macrop f)
+                                "<macro> (a macro transforms unevaluated code and cannot be applied)"
+                                (prin1-to-string f))))))
 
-(def $core-genv $elab-genv)
-
-(defun $core-global-ref (sym) (eval sym $core-genv))
-
-(defun $core-global-set (sym v)
-  (set sym v)
-  v)
-
-(defun $core-frame (depth env)
-  (let ((e env))
-    (while (> depth 0)
-      (setq e (cdr e))
-      (setq depth (- depth 1)))
-    (car e)))
+;; ---- the evaluator ---------------------------------------------------------
 
 (defun $core-ev-list (terms env)
   "The values of TERMS, evaluated left to right in ENV."
@@ -1108,15 +1253,16 @@ or by a defdynamic form already elaborated in this call."
 
 (defun $core-ev-set (var v env)
   (if (eq (car var) 'lex)
-      (aset ($core-frame (cadr var) env) (car (cddr var)) v)
-      ($core-global-set (cadr var) v))
+      (aset (aref (aref ($core-env-up env (cadr var)) 1) 2) (car (cddr var)) v)
+      ($core-root-set (aref env 3) (cadr var) v))
   v)
 
 (defun $core-ev (tm env)
   (let ((h (car tm)))
     (cond ((eq h 'quote) (cadr tm))
-          ((eq h 'lex) (aref ($core-frame (cadr tm) env) (car (cddr tm))))
-          ((or (eq h 'global) (eq h 'dyn)) ($core-global-ref (cadr tm)))
+          ((eq h 'lex)
+           (aref (aref (aref ($core-env-up env (cadr tm)) 1) 2) (car (cddr tm))))
+          ((or (eq h 'global) (eq h 'dyn)) ($core-root-ref (aref env 3) (cadr tm)))
           ((eq h 'if)
            (if ($core-ev (cadr tm) env)
                ($core-ev (car (cddr tm)) env)
@@ -1129,31 +1275,34 @@ or by a defdynamic form already elaborated in this call."
                   (args ($core-ev-list (cddr tm) env)))
              (core-apply f args)))
           ((eq h 'prim)
-           (let ((args (mapcar #'$core-host-arg ($core-ev-list (cddr tm) env))))
-             (apply ($core-global-ref (cadr tm)) args)))
+           (apply (eval (cadr tm) $core-genv) ($core-ev-list (cddr tm) env)))
           ((eq h 'let)
            (let* ((binds (cadr tm))
-                  (frame (make-array (length binds)))
+                  (vals (make-array (length binds)))
                   (i 0))
              (dolist (b binds)
-               (aset frame i ($core-ev (cadr b) env))
+               (aset vals i ($core-ev (cadr b) env))
                (setq i (+ i 1)))
-             ($core-ev (car (cddr tm)) (cons frame env))))
+             ($core-ev (car (cddr tm)) ($core-push env (mapcar #'car binds) vals))))
           ((eq h 'letrec)
            (let* ((binds (cadr tm))
-                  (frame (make-array (length binds)))
-                  (env2 (cons frame env))
+                  (env2 ($core-push env (mapcar #'car binds) (make-array (length binds))))
+                  (vals (aref (aref env2 1) 2))
                   (i 0))
              (dolist (b binds)
-               (aset frame i ($core-ev (cadr b) env2))
+               (aset vals i ($core-ev (cadr b) env2))
                (setq i (+ i 1)))
              ($core-ev (car (cddr tm)) env2)))
           (t (error "core-eval: unsupported term (catch/throw/unwind-protect/dynbind/handle/fence: #908; vau/opapp/dispatch: #909)")))))
 
-(defun core-eval (term)
-  "Evaluate the Core TERM (the pure fragment) in the global environment."
+(defun core-eval-in (term env)
+  "Evaluate the Core TERM (the pure fragment) in the Core environment ENV."
   (if (core-term-p term)
-      ($core-ev term nil)
+      ($core-ev term env)
       (error "core-eval: not a Core term")))
+
+(defun core-eval (term)
+  "Evaluate the Core TERM (the pure fragment) at the top of the host's global cells."
+  (core-eval-in term (core-top-env $core-host-root)))
 
 (provide 'elaborate)

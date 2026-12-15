@@ -8,11 +8,15 @@
   `letrec` frame first, `(global X)` and `(dyn X)` one cell, `set!` of an absent
   global creates it, operands left to right). Terms of #908/#909 (`catch`,
   `throw`, `unwind-protect`, `dynbind`, `handle`, `fence`, `vau`, `opapp`,
-  `dispatch`) signal `core-eval: unsupported term`. Also `core-apply`,
-  `core-closure-p` (a Core closure is never a host lambda) and
-  `core-closure-function` (host-callable bridge; `prim` operands that are
-  closures are bridged automatically). Errors are the host's, with the
-  reference's wording for arity, unbound variables and non-functions. Opt-in
+  `dispatch`) signal `core-eval: unsupported term`. A Core closure is a host
+  lambda (host code, `mapcar` and `eq` treat it as any function), recognised by
+  `core-closure-p` through an eq-keyed table; `prim` operands pass unchanged.
+  Environments are explicit for #909: a root (the host's cells by default, or a
+  private one from `core-make-root`), frames that keep their binding names and
+  can grow, and `core-top-env`, `core-eval-in`, `core-env-lookup`,
+  `core-env-define!`. `app` of a macro or other non-function is `Not a
+  function`; errors otherwise are the host's, with the reference's wording for
+  arity and unbound variables. Opt-in
   library only.
 - **`elaborate` handles `label`, `def`, `define` and `defdynamic`/`defvar` (#899, part of #889).**
   `(label f (lambda ..))` is `(letrec ((f LAMBDA)) (lex 0 0))`. At the root

@@ -1037,17 +1037,24 @@
 
 ;; The forms that touch a global are run twice (reference, then Core); each
 ;; run starts from a reset cell, so the two see the same state.
+(def $ce-cells '($ce-g $ce-h $ce-d1 $ce-d2 $ce-d3 $ce-d4 $ce-d5
+                 *ce-dyn1* *ce-dyn2* *ce-dyn3*))
+
 (defun $ce-reset ()
+  (dolist (c $ce-cells) (set c 'unset))
   (set '$ce-g 10)
   (set '$ce-h 20))
 
+(defun $ce-snapshot ()
+  (mapcar (lambda (c) (eval c)) $ce-cells))
+
 (defun $ce-both (form)
-  "(REFERENCE-VALUE CORE-VALUE G-AFTER-REFERENCE G-AFTER-CORE)."
+  "(REFERENCE-VALUE CORE-VALUE CELLS-AFTER-REFERENCE CELLS-AFTER-CORE)."
   ($ce-reset)
-  (let* ((r (eval form)) (rg $ce-g))
+  (let* ((r (eval form $core-genv)) (rc ($ce-snapshot)))
     ($ce-reset)
-    (let* ((c (core-eval (elaborate form))) (cg $ce-g))
-      (list r c rg cg))))
+    (let* ((c (core-eval (elaborate form))) (cc ($ce-snapshot)))
+      (list r c rc cc))))
 
 (defun $ce-agree-p (form)
   (let ((v ($ce-both form)))
@@ -1206,6 +1213,77 @@
   (assert-equal (core-eval '(prim list (set! (global $ce-g) (prim + (global $ce-g) (quote 1)))
                                        (set! (global $ce-g) (prim * (global $ce-g) (quote 10)))))
                 '(1 10)))
+
+(deftest core-eval-closure-identity-and-host-calls
+  ;; a Core closure is a host function: eq sees one value, host code can call it
+  (assert-true (core-eval '(let ((f (lambda (x) (lex 0 0)))) (prim eq (lex 0 0) (lex 0 0)))))
+  (assert-nil (core-eval '(prim eq (lambda (x) (lex 0 0)) (lambda (x) (lex 0 0)))))
+  (let ((c (core-eval '(lambda (x) (prim + (lex 0 0) (quote 1))))))
+    (assert-true (functionp c))
+    (assert-true (core-closure-p c))
+    (assert-equal (funcall c 4) 5)
+    (assert-equal (mapcar c '(1 2)) '(2 3))
+    (assert-true (eq c (core-closure-function c))))
+  (assert-nil (core-closure-p (lambda (x) x)))
+  (assert-nil (core-closure-p car))
+  (assert-nil (core-closure-p 3))
+  (assert-nil (core-closure-p nil))
+  ;; two closures with the same code are different closures
+  (let ((a (core-eval '(lambda () (quote 1)))) (b (core-eval '(lambda () (quote 1)))))
+    (assert-nil (eq a b))
+    (assert-true (core-closure-p a))
+    (assert-true (core-closure-p b))))
+
+(deftest core-eval-app-rejects-non-functions
+  (let ((msg (lambda (tm) (handler-case (core-eval tm) (error (e) (error-message e))))))
+    (assert-true (starts-with-p (funcall msg '(app (global when) (quote t) (quote 5)))
+                                "Not a function: <macro>"))
+    (assert-equal (funcall msg '(app (quote car) (quote (1)))) "Not a function: CAR")))
+
+;; Environments carry names, can grow, and have an explicit root (R3, #909).
+(deftest core-eval-environments
+  (let* ((root (core-make-root))
+         (top (core-top-env root)))
+    ;; a private root shares nothing with the host
+    (assert-nil (boundp '$ce-private))
+    (assert-equal (core-eval-in '(set! (global $ce-private) (quote 4)) top) 4)
+    (assert-equal (core-eval-in '(dyn $ce-private) top) 4)
+    (assert-nil (boundp '$ce-private))
+    (assert-equal (core-env-lookup top '$ce-private) 4)
+    (assert-equal (handler-case (core-eval-in '(global $ce-other) top) (error (e) (error-message e)))
+                  "Unbound variable: $CE-OTHER")
+    ;; primitives are still the host's
+    (assert-equal (core-eval-in '(prim + (quote 1) (quote 2)) top) 3)
+    ;; define at the top of a root writes its cell; lookup finds frames by name first
+    (core-env-define! top '$ce-d 9)
+    (assert-equal (core-eval-in '(global $ce-d) top) 9)
+    (assert-nil (boundp '$ce-d))
+    ;; a closure made in one root sees that root
+    (let ((f (core-eval-in '(lambda () (global $ce-private)) top)))
+      (assert-equal (funcall f) 4)
+      (core-eval-in '(set! (global $ce-private) (quote 5)) top)
+      (assert-equal (funcall f) 5))
+    ;; a frame keeps its names and grows
+    (let ((frame ($core-make-frame '(a b) (make-array 2))))
+      (aset (aref frame 2) 0 1)
+      (aset (aref frame 2) 1 2)
+      (let ((env ($core-make-env frame nil root)))
+        (assert-equal (core-env-lookup env 'a) 1)
+        (assert-equal (core-env-lookup env 'b) 2)
+        (assert-equal (core-env-lookup env '$ce-private) 5)
+        (core-env-define! env 'c 3)
+        (assert-equal (core-env-lookup env 'c) 3)
+        (assert-equal (core-eval-in '(lex 0 2) env) 3)
+        (core-env-define! env 'a 10)
+        (assert-equal (core-eval-in '(lex 0 0) env) 10)
+        (assert-equal (aref frame 1) '(a b c))))
+    ;; lookup is innermost-first across frames
+    (let* ((outer ($core-push top '(x) (make-array 1)))
+           (inner ($core-push outer '(x) (make-array 1))))
+      (aset (aref (aref outer 1) 2) 0 'outer)
+      (aset (aref (aref inner 1) 2) 0 'inner)
+      (assert-equal (core-env-lookup inner 'x) 'inner)
+      (assert-equal (core-eval-in '(lex 1 0) inner) 'outer))))
 
 (deftest core-eval-errors
   (assert-equal (handler-case (core-eval '(global $ce-never-bound)) (error (e) (error-message e)))
