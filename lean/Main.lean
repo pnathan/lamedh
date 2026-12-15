@@ -25,6 +25,12 @@ outcome is a value, and otherwise its FIRST line is `status: <kind>`.
 Everything after the first stderr line is diagnostic and not part of the
 contract. stdout is one line, newline-terminated.
 
+`bound` counts evaluator DEPTH, tail calls included: the Rust evaluator runs
+a tail-recursive loop in constant depth, but here a 5000-iteration loop
+already exhausts `bound` and prints `OUT-OF-FUEL` where Rust returns a
+value. A consumer must treat `OUT-OF-FUEL` as INCONCLUSIVE (neither a pass
+nor a mismatch), never as agreement or disagreement with Rust.
+
 `bound` is Lean's totality measure (the evaluator's fuel argument), not
 Lamedh's `with-fuel` (D11, #809).
 -/

@@ -6,7 +6,10 @@
   `err` and an uncaught `throw` print `ERROR`, `outOfFuel` prints
   `OUT-OF-FUEL`, all exit 0 with `status: err|throw|out-of-fuel` as the first
   stderr line (stderr is empty exactly for a value); a parse or Core-syntax
-  failure prints `status: parse-error` on stderr and exits 2. Build with
+  failure prints `status: parse-error` on stderr and exits 2. The bound
+  counts evaluator depth, tail calls included, so a 5000-iteration loop gives
+  `OUT-OF-FUEL` where Rust returns a value: consumers must treat
+  `OUT-OF-FUEL` as inconclusive. Build with
   `lake build lamedh-core-ref` in `lean/`. Additive; the Rust CLI and the
   core world are unchanged.
 
