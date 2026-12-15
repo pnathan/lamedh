@@ -34,10 +34,11 @@
 ;;; being data).  `fence` carries capabilities only; fuel is out of scope
 ;;; (D11).
 ;;;
-;;; ELABORATE (E1, #894; E2, #895; E3, #896; E5, #898) handles atoms, QUOTE, IF, PROGN,
-;;; SETQ, LAMBDA, LET and LET*; every other form signals `elaborate:
-;;; unsupported form` until E4..E13 land.  ELABORATE is `($elab form nil)'; $ELAB threads a SCOPE (a
-;;; list of frames, innermost first, each the names one lambda or let binds) through
+;;; ELABORATE (E1, #894; E2, #895; E3, #896; E4, #897; E5, #898) handles atoms, QUOTE,
+;;; IF, PROGN, SETQ, LAMBDA, LET, LET*, COND, AND and OR; every other form signals
+;;; `elaborate: unsupported form` until E6..E13 land.  ELABORATE is
+;;; `($elab form nil)'; $ELAB threads a SCOPE (a list of frames, innermost first,
+;;; each the names one lambda or let binds) through
 ;;; every recursive call, and $ELAB-VAR is the one function that turns a bare
 ;;; symbol into a variable (E5, #898).
 ;;;
@@ -101,6 +102,28 @@
 ;;;     `(let* ((x 1) (f (lambda () x)) (x 2)) (funcall f))` is 2 there and 1 as
 ;;;     nested lets (see the LET* row of docs/core-inventory.md).  Not resolved
 ;;;     here; the nested derivation is the one the #889 decision table settles.
+;;;   * COND, AND, OR (E4, #897) are derived to IF and LET; there is no Core
+;;;     COND, AND or OR term.  (and) is T, (and E) is E, (and E1 E2 ...) is
+;;;     (if E1 (and E2 ...) NIL); the value of a falsy operand is NIL, the only
+;;;     false value.  (or) is NIL, (or E) is E, (or E1 E2 ...) is (let ((T E1))
+;;;     (if T T (or E2 ...))), where T is a fresh uninterned name, so the first
+;;;     operand is tested and returned from one evaluation.  (cond) is NIL; a
+;;;     clause (TEST BODY...) is (if TEST BODY REST), its body a sequence; a
+;;;     clause (TEST) is (let ((T TEST)) (if T T REST)), REST elaborated with T's
+;;;     frame pushed.  Each test is elaborated once, so evaluated at most once.
+;;;     Two deliberate departures from the reference, both on the operand list:
+;;;       - Tail position.  The derivation puts the last operand of AND and OR,
+;;;         and the last form of a cond body, in the tail position of IF.
+;;;         KERNEL.md states that no AND/OR position is tail and that a cond
+;;;         body's last form is.  The values agree; only stack depth can differ.
+;;;         Core's tail-position rules are C1's (docs/core.md) and D13's split,
+;;;         so this stays open for the maintainer rather than settled here.
+;;;       - Eager shape errors.  A cond operand list that is not proper, or a
+;;;         malformed clause anywhere in the list, is an error here.  The
+;;;         reference reaches a clause only when the earlier tests fall through,
+;;;         and it accepts an improper tail after a clause it never needs:
+;;;         `(cond (1) . 2)` is 1 there.  AND and OR check their operand lists
+;;;         eagerly, as the reference does.
 
 ;; Length of a proper list, or -1 when X is not one.
 (defun $elab-proper-length (x)
@@ -488,6 +511,67 @@ Accepts exactly what lean/Lamedh/Term.lean `Term.ofDatum` accepts."
         (list 'let nil ($elab-body (cddr form) (cons nil scope)))
         ($elab-let-star-chain binds (cddr form) scope))))
 
+;; ---- COND, AND, OR (E4, #897) ----
+;; Derived to IF and LET, with no Core term of their own.  A value that must be
+;; both tested and returned (the test of a body-less COND clause, an OR operand)
+;; is bound once by a LET over a fresh variable ($ELAB-FRESH), so no user name
+;; can capture it and each test is elaborated, and so evaluated, exactly once.
+
+;; AND over OPERANDS (a proper list): (and) is T; one operand is itself; several
+;; are (if A REST NIL), so the first NIL stops the chain and the last value is
+;; REST's.
+(defun $elab-and-operands (operands scope)
+  (cond ((null operands) (list 'quote t))
+        ((null (cdr operands)) ($elab (car operands) scope))
+        (t (list 'if ($elab (car operands) scope)
+                 ($elab-and-operands (cdr operands) scope)
+                 (list 'quote nil)))))
+
+;; OR over OPERANDS: (or) is NIL; one operand is itself; several are
+;; (let ((TMP A)) (if TMP TMP REST)), where REST is elaborated with TMP's frame
+;; pushed, so its lex depths count that frame.
+(defun $elab-or-operands (operands scope)
+  (cond ((null operands) (list 'quote nil))
+        ((null (cdr operands)) ($elab (car operands) scope))
+        (t (let ((tmp ($elab-fresh)))
+             (list 'let (list (list tmp ($elab (car operands) scope)))
+                   (list 'if '(lex 0 0) '(lex 0 0)
+                         ($elab-or-operands (cdr operands) (cons (list tmp) scope))))))))
+
+(defun $elab-and (form scope)
+  (if (< ($elab-proper-length (cdr form)) 0)
+      (error "elaborate: and operands must be a proper list")
+      ($elab-and-operands (cdr form) scope)))
+
+(defun $elab-or (form scope)
+  (if (< ($elab-proper-length (cdr form)) 0)
+      (error "elaborate: or operands must be a proper list")
+      ($elab-or-operands (cdr form) scope)))
+
+;; COND over CLAUSES (a proper list, checked by the caller).  Each clause is a
+;; non-empty proper list.  (TEST) is TEST's value when truthy, else the rest, so
+;; it is LET-bound to a fresh variable; (TEST BODY...) is (if TEST BODY REST),
+;; its body a BODY-style sequence.  No clause left is NIL.
+(defun $elab-cond-clauses (clauses scope)
+  (if (null clauses)
+      (list 'quote nil)
+      (let* ((c (car clauses))
+             (n ($elab-proper-length c)))
+        (cond ((< n 1) (error "elaborate: cond clause must be a non-empty proper list"))
+              ((= n 1)
+               (let ((tmp ($elab-fresh)))
+                 (list 'let (list (list tmp ($elab (car c) scope)))
+                       (list 'if '(lex 0 0) '(lex 0 0)
+                             ($elab-cond-clauses (cdr clauses) (cons (list tmp) scope))))))
+              (t (list 'if ($elab (car c) scope)
+                       ($elab-body (cdr c) scope)
+                       ($elab-cond-clauses (cdr clauses) scope)))))))
+
+(defun $elab-cond (form scope)
+  (if (< ($elab-proper-length (cdr form)) 0)
+      (error "elaborate: cond operands must be a proper list")
+      ($elab-cond-clauses (cdr form) scope)))
+
 (defun $elab (form scope)
   (cond ((null form) (list 'quote nil))
         ((eq form t) (list 'quote t))
@@ -523,6 +607,9 @@ Accepts exactly what lean/Lamedh/Term.lean `Term.ofDatum` accepts."
                  ((eq h 'lambda) ($elab-lambda form scope))
                  ((eq h 'let) ($elab-let form scope))
                  ((eq h 'let*) ($elab-let-star form scope))
+                 ((eq h 'cond) ($elab-cond form scope))
+                 ((eq h 'and) ($elab-and form scope))
+                 ((eq h 'or) ($elab-or form scope))
                  (t (error "elaborate: unsupported form")))))))
 
 (defun elaborate (form)

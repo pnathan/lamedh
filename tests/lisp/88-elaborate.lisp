@@ -283,8 +283,7 @@
       ((lambda (a) 1 2 3) . (lambda (a) (seq (quote 1) (quote 2) (quote 3))))
       ((lambda (a) (progn 1 2)) . (lambda (a) (seq (quote 1) (quote 2))))))))
 
-(deftest elaborate-lambda-scope-is-pushed-not-resolved
-  
+(deftest elaborate-setq-through-closure-frame
   (assert-nil ($elab-check
     '(((lambda (x) (lambda (y) (setq x y)))
        . (lambda (x) (lambda (y) (set! (lex 1 0) (lex 0 0)))))))))
@@ -542,3 +541,115 @@
   (assert-equal (elaborate '$e) '(global $e))
   (assert-equal (elaborate '$sym) '(global $sym))
   (assert-equal (elaborate 'funcall) '(global funcall)))
+
+;; ---- COND, AND, OR (E4, #897) ----
+;; A temporary is a fresh (uninterned) name: the tests read it off the output
+;; and check that it is a symbol, never assert a gensym's print name.
+
+;; The name LET-bound by an elaborated temporary (the first binding of CORE).
+(defun $e4-tmp (core)
+  (let ((name (car (car (cadr core)))))
+    (assert-equal (symbolp name) t)
+    name))
+
+;; How many subtrees of TREE are equal to X.
+(defun $e4-count (x tree)
+  (cond ((equal tree x) 1)
+        ((consp tree) (+ ($e4-count x (car tree)) ($e4-count x (cdr tree))))
+        (t 0)))
+
+(deftest elaborate-cond-shapes
+  (assert-nil ($elab-check
+    '(((cond) . (quote nil))
+      ((cond (nil 1)) . (if (quote nil) (quote 1) (quote nil)))
+      ((cond (t 2)) . (if (quote t) (quote 2) (quote nil)))
+      ((cond (1 2 3)) . (if (quote 1) (seq (quote 2) (quote 3)) (quote nil)))
+      ((cond (nil 1) (2 3))
+       . (if (quote nil) (quote 1) (if (quote 2) (quote 3) (quote nil))))
+      ((cond (nil 1) (nil 2) (3 4))
+       . (if (quote nil) (quote 1)
+             (if (quote nil) (quote 2) (if (quote 3) (quote 4) (quote nil)))))
+      ((cond (x y)) . (if (global x) (global y) (quote nil)))
+      ((lambda (x) (cond (x x))) . (lambda (x) (if (lex 0 0) (lex 0 0) (quote nil))))))))
+
+(deftest elaborate-cond-body-less-clause
+  ;; (TEST) returns the test's value: the test is bound once, to a fresh name.
+  (let* ((out (elaborate '(cond (x))))
+         (tmp ($e4-tmp out)))
+    (assert-equal out (list 'let (list (list tmp '(global x)))
+                            (list 'if '(lex 0 0) '(lex 0 0) '(quote nil)))))
+  ;; (cond (nil) (2 3)): a falsy body-less test falls through to the next clause.
+  (let* ((out (elaborate '(cond (nil) (2 3))))
+         (tmp ($e4-tmp out)))
+    (assert-equal out (list 'let (list (list tmp '(quote nil)))
+                            (list 'if '(lex 0 0) '(lex 0 0)
+                                  '(if (quote 2) (quote 3) (quote nil))))))
+  ;; (cond (x) (y)): the second temporary is one frame further in, inside the
+  ;; else branch of the first.
+  (let* ((out (elaborate '(cond (x) (y))))
+         (t1 ($e4-tmp out))
+         (else (car (cdr (cdr (cdr (caddr out))))))
+         (t2 ($e4-tmp else)))
+    (assert-equal out (list 'let (list (list t1 '(global x)))
+                            (list 'if '(lex 0 0) '(lex 0 0)
+                                  (list 'let (list (list t2 '(global y)))
+                                        (list 'if '(lex 0 0) '(lex 0 0) '(quote nil))))))))
+
+(deftest elaborate-and-shapes
+  (assert-nil ($elab-check
+    '(((and) . (quote t))
+      ((and 1) . (quote 1))
+      ((and nil) . (quote nil))
+      ((and 1 2) . (if (quote 1) (quote 2) (quote nil)))
+      ((and 1 2 3) . (if (quote 1) (if (quote 2) (quote 3) (quote nil)) (quote nil)))
+      ((lambda (x) (and x x)) . (lambda (x) (if (lex 0 0) (lex 0 0) (quote nil)))))))
+  ;; the operands after the first are reached only when it is truthy
+  (assert-equal (elaborate '(and x y)) '(if (global x) (global y) (quote nil))))
+
+(deftest elaborate-or-shapes
+  (assert-nil ($elab-check '(((or) . (quote nil)) ((or 1) . (quote 1)))))
+  ;; (or 1 2): the first operand is bound once and both tested and returned
+  (let* ((out (elaborate '(or 1 2)))
+         (tmp ($e4-tmp out)))
+    (assert-equal out (list 'let (list (list tmp '(quote 1)))
+                            (list 'if '(lex 0 0) '(lex 0 0) '(quote 2)))))
+  ;; (or 1 2 3): the second temporary sits in the else branch of the first
+  (let* ((out (elaborate '(or 1 2 3)))
+         (t1 ($e4-tmp out))
+         (else (car (cdr (cdr (cdr (caddr out))))))
+         (t2 ($e4-tmp else)))
+    (assert-equal out (list 'let (list (list t1 '(quote 1)))
+                            (list 'if '(lex 0 0) '(lex 0 0)
+                                  (list 'let (list (list t2 '(quote 2)))
+                                        (list 'if '(lex 0 0) '(lex 0 0) '(quote 3)))))))
+  ;; a user variable U, referenced inside the temporary's frame, is (lex 1 0)
+  (let* ((out (elaborate '(lambda (u) (or nil u))))
+         (tmp ($e4-tmp (caddr out))))
+    (assert-equal out (list 'lambda '(u)
+                            (list 'let (list (list tmp '(quote nil)))
+                                  (list 'if '(lex 0 0) '(lex 0 0) '(lex 1 0)))))))
+
+;; Each test (and each operand) appears exactly once in the output, so it is
+;; evaluated exactly once: the count of (global S) equals S's count in the form.
+(deftest elaborate-cond-and-or-evaluate-each-test-once
+  (dolist (form '((cond (a)) (cond (a 1) (b)) (cond (nil) (a 1)) (cond (a b) (c))
+                  (cond (a (or b c)) (c))
+                  (and a b c) (or a b c) (or a (and b c)) (or (cond (a)) b)))
+    (let ((out (elaborate form)))
+      (dolist (s '(a b c))
+        (assert-equal ($e4-count (list 'global s) out) ($e4-count s form))))))
+
+(deftest elaborate-cond-and-or-errors
+  (assert-equal ($elab-err '(and . 1)) "elaborate: and operands must be a proper list")
+  (assert-equal ($elab-err '(or nil . 2)) "elaborate: or operands must be a proper list")
+  (assert-equal ($elab-err '(cond . 1)) "elaborate: cond operands must be a proper list")
+  (dolist (form '((cond nil) (cond ()) (cond (1 . 2)) (cond (nil 1) (2 . 3))))
+    (assert-equal ($elab-err form) "elaborate: cond clause must be a non-empty proper list")))
+
+;; COND, AND and OR are special forms by head only: their operand names are
+;; ordinary variables, so (let ((or 1)) (or or)) is 1 in the reference.
+(deftest elaborate-cond-and-or-names-are-variables
+  (assert-nil ($elab-check
+    '(((let ((or 1)) (or or)) . (let ((or (quote 1))) (lex 0 0)))
+      ((let ((and 1)) (and and)) . (let ((and (quote 1))) (lex 0 0))))))
+  (assert-nil ($elab-check '(((let ((cond 1)) cond) . (let ((cond (quote 1))) (lex 0 0)))))))
