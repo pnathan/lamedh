@@ -1,0 +1,395 @@
+import Lamedh.Outcome
+import Lamedh.Primitives
+
+/-!
+# The bounded evaluator for the pure fragment (L4, #914)
+
+`eval : Nat → Store → Env → Term → Outcome` gives the meaning of the Core
+terms `var`, `quote`, `lambda`, `app`, `if`, `let`, `letrec`, `set!`, `seq`
+and `prim` (#811, D1, D3, D4). The other constructors evaluate to an error
+for now; L5–L7 (#915–#917) give them their meaning by extending this same
+function.
+
+## The bound
+
+The `Nat` is Lean's totality measure only. It asserts nothing about
+Lamedh's `with-fuel` step budget, which is out of scope (D11, #809).
+`eval 0 … = .outOfFuel`, and that is the only place the bound is inspected:
+`eval (n + 1)` evaluates every subterm, and every closure body it enters,
+at `n`. No other branch looks at the bound's value, so the evaluator-bound
+monotonicity of T1 (#922) is a plain induction on `n`.
+
+The helpers `evalArgs`, `evalSeq` and `evalInits` take the evaluator one
+level down as a function argument (`ev = eval n · ρ`) and recurse on the
+list. `eval` itself is structurally recursive on the bound alone, with no
+mutual block and no well-founded recursion, so it unfolds by `simp [eval]`
+or `rfl` on concrete inputs.
+
+## Environments, globals and dynamic cells
+
+An environment `Env` is a store location holding a frame, a
+`Cell.env bindings parent` (`Lamedh.Value`). Frames live in the store, not
+in the term or the argument, for three reasons:
+
+- a closure captures its environment as a location (`Cell.closure`), and
+  `set!` on a captured variable must be seen by every closure sharing the
+  frame, so frames are mutable cells;
+- an environment is a first-class value (D9): `the-environment`,
+  `make-environment`, environment lookup and definition (L7, #917) need an
+  environment to be a `Value`, and here it already is one, `.loc ρ`;
+- `letrec` needs a frame that exists before its initializers run.
+
+A `(lex depth index)` variable walks `depth` parent links from the current
+frame and selects the binding at position `index` of that frame. Frames
+keep their names (`List (String × Value)`), which `lex` does not use, so
+that first-class environments can be searched and extended by name (L7).
+Positions are the parameters in order, then the rest parameter, for a
+closure frame, and the bindings in order for `let` and `letrec`.
+
+The **root frame** of an environment is the frame reached by following
+parent links until there is none. It holds the global cells: `(global X)`
+reads and writes the binding of `X` in the root frame of the current
+environment, as the reference's root frame *is* the symbol's value cell
+(KERNEL Part VI, "Variable resolution"). Reading an absent global is an
+error; `set!` of an absent global creates it at the end of the root frame,
+so earlier positions do not move (KERNEL Part VI, `SETQ` rule 3).
+
+A `(dyn X)` variable denotes the **same** cell as `(global X)`: the
+reference has one value cell per symbol, and a dynamic variable is that
+cell under shallow binding (KERNEL Part VI, "Dynamic variables"). Whether
+a name is dynamic is decided by the elaborator (cross-cutting question 1
+of `docs/core-inventory.md`), so no registry is kept here. `dynbind` (L6,
+#916) is then save, write, evaluate, restore on every outcome, on this
+same cell, and needs no new component of `Env`.
+
+## Choices within the pure fragment
+
+- `app` evaluates the operator, then the operands left to right, each
+  once (KERNEL Part VI); the value applied must be a closure or a
+  primitive cell. An operative reached through `app` is "not a function"
+  here; L7 (#917) decides `opapp` and `dispatch`.
+- `let` evaluates every initializer in the outer environment, left to
+  right, then allocates one frame (parallel `let`, KERNEL Part VI).
+- `letrec` allocates its frame first, with every name bound to `NIL`,
+  then evaluates the initializers in order in that frame, assigning each
+  before the next runs. Reading a name before its initializer has run
+  yields `NIL`, not an error: a frame slot has no unbound state. The
+  elaborator emits `letrec` for `label` (#899), whose initializer is a
+  lambda, so no Core-subset program observes the difference.
+- `set!` returns the value assigned, as `SETQ` does.
+- `quote` allocates a fresh cell for each cons and string of the datum
+  on every evaluation; the identity of a quoted literal across
+  evaluations is not modelled (see the PR for #914).
+
+The walk to the root is bounded by `s.nextFree + 1`, not by the evaluator
+bound: a frame's parent is always allocated before the frame, so a chain
+visits at most `s.nextFree` locations. The bound never runs out on a store
+built by `Store.alloc`; if it did, the variable would read as unbound.
+-/
+namespace Lamedh
+
+/-- An environment: the store location of its innermost frame. -/
+abbrev Env := Nat
+
+/-- The results of evaluating a list of terms in order: every value and
+the final store, or the first outcome that was not a value. -/
+inductive Outcomes where
+  | ok : List Value → Store → Outcomes
+  | stop : Outcome → Outcomes
+
+/-! ## Store updates -/
+
+/-- Replace the cell at `l`. Every other location, and `nextFree`, is
+unchanged. -/
+def Store.set (s : Store) (l : Nat) (c : Cell) : Store :=
+  ⟨fun n => if n = l then some c else s.cells n, s.nextFree⟩
+
+/-- Allocate a fresh proper list of `vs`, last cons first. -/
+def allocList (s : Store) : List Value → Value × Store
+  | [] => (.nil, s)
+  | v :: vs =>
+    let (tl, s₁) := allocList s vs
+    let (c, s₂) := s₁.alloc (.cons v tl)
+    (.loc c, s₂)
+
+/-- The value of a quoted datum: integers as 64-bit words (the reader
+admits only the 64-bit range), symbols as symbols, `NIL` as `NIL`, and a
+fresh string or cons cell for each string or cons, allocated left to
+right. -/
+def quoteDatum (s : Store) : Datum.Datum → Value × Store
+  | .int i => (.int (BitVec.ofInt 64 i), s)
+  | .sym x => (.sym x, s)
+  | .nil => (.nil, s)
+  | .str x =>
+    let (l, s₁) := s.alloc (.str x)
+    (.loc l, s₁)
+  | .cons a d =>
+    let (va, s₁) := quoteDatum s a
+    let (vd, s₂) := quoteDatum s₁ d
+    let (l, s₃) := s₂.alloc (.cons va vd)
+    (.loc l, s₃)
+
+/-! ## Frames -/
+
+/-- The binding at position `j` of a frame. -/
+def slotGet : List (String × Value) → Nat → Option Value
+  | [], _ => none
+  | (_, v) :: _, 0 => some v
+  | _ :: bs, j + 1 => slotGet bs j
+
+/-- Replace the value at position `j` of a frame; `none` if there is no
+such position. -/
+def slotSet : List (String × Value) → Nat → Value → Option (List (String × Value))
+  | [], _, _ => none
+  | (x, _) :: bs, 0, v => some ((x, v) :: bs)
+  | b :: bs, j + 1, v =>
+    match slotSet bs j v with
+    | some bs' => some (b :: bs')
+    | none => none
+
+/-- The first binding of `x` in a frame. -/
+def nameGet (x : String) : List (String × Value) → Option Value
+  | [] => none
+  | (y, v) :: bs => if x = y then some v else nameGet x bs
+
+/-- Overwrite the first binding of `x` in a frame, or add `(x, v)` at the
+end if there is none. -/
+def nameSet (x : String) (v : Value) : List (String × Value) → List (String × Value)
+  | [] => [(x, v)]
+  | (y, w) :: bs => if x = y then (y, v) :: bs else (y, w) :: nameSet x v bs
+
+/-- The frame `d` parent links out from `ρ`. -/
+def frameAt (s : Store) : Nat → Env → Option Env
+  | 0, ρ =>
+    match s.cells ρ with
+    | some (.env ..) => some ρ
+    | _ => none
+  | d + 1, ρ =>
+    match s.cells ρ with
+    | some (.env _ (some p)) => frameAt s d p
+    | _ => none
+
+/-- The root frame of `ρ` (the one with no parent), within `k` links. -/
+def rootFrom (s : Store) : Nat → Env → Option Env
+  | 0, _ => none
+  | k + 1, ρ =>
+    match s.cells ρ with
+    | some (.env _ none) => some ρ
+    | some (.env _ (some p)) => rootFrom s k p
+    | _ => none
+
+/-- The root frame of `ρ`: it holds the global (and dynamic) cells. -/
+def rootOf (s : Store) (ρ : Env) : Option Env := rootFrom s (s.nextFree + 1) ρ
+
+/-- The name a variable refers to, for messages. -/
+def Var.name : Var → String
+  | .lex d i => s!"(LEX {d} {i})"
+  | .global x => x
+  | .dyn x => x
+
+/-- Read a variable in `ρ`. -/
+def lookup (s : Store) (ρ : Env) (x : Var) : Outcome :=
+  match x with
+  | .lex d i =>
+    match frameAt s d ρ with
+    | some f =>
+      match s.cells f with
+      | some (.env bs _) =>
+        match slotGet bs i with
+        | some v => .ok v s
+        | none => raise s!"core error: no lexical slot {x.name}" s
+      | _ => raise s!"core error: no lexical slot {x.name}" s
+    | none => raise s!"core error: no lexical slot {x.name}" s
+  | .global n | .dyn n =>
+    match rootOf s ρ with
+    | some r =>
+      match s.cells r with
+      | some (.env bs _) =>
+        match nameGet n bs with
+        | some v => .ok v s
+        | none => raise s!"Unbound variable: {n}" s
+      | _ => raise s!"Unbound variable: {n}" s
+    | none => raise s!"Unbound variable: {n}" s
+
+/-- Write `v` to a variable in `ρ` and return `v`. A global or dynamic
+cell that does not exist yet is created in the root frame. -/
+def assign (s : Store) (ρ : Env) (x : Var) (v : Value) : Outcome :=
+  match x with
+  | .lex d i =>
+    match frameAt s d ρ with
+    | some f =>
+      match s.cells f with
+      | some (.env bs p) =>
+        match slotSet bs i v with
+        | some bs' => .ok v (s.set f (.env bs' p))
+        | none => raise s!"core error: no lexical slot {x.name}" s
+      | _ => raise s!"core error: no lexical slot {x.name}" s
+    | none => raise s!"core error: no lexical slot {x.name}" s
+  | .global n | .dyn n =>
+    match rootOf s ρ with
+    | some r =>
+      match s.cells r with
+      | some (.env bs p) => .ok v (s.set r (.env (nameSet n v bs) p))
+      | _ => raise "core error: no root environment" s
+    | none => raise "core error: no root environment" s
+
+/-! ## Application -/
+
+/-- The frame of a closure call: each parameter bound to its argument and
+the rest parameter, if any, to a fresh list of the surplus; `none` on an
+arity mismatch. -/
+def bindParams (s : Store) : List String → Option String → List Value →
+    Option (List (String × Value) × Store)
+  | [], none, [] => some ([], s)
+  | [], none, _ :: _ => none
+  | [], some r, vs =>
+    let (l, s₁) := allocList s vs
+    some ([(r, l)], s₁)
+  | _ :: _, _, [] => none
+  | x :: xs, r, v :: vs =>
+    match bindParams s xs r vs with
+    | some (bs, s₁) => some ((x, v) :: bs, s₁)
+    | none => none
+
+/-- The reference's arity message (`lambda expected …`). -/
+def arityMessage (ps : List String) (r : Option String) (vs : List Value) : String :=
+  match r with
+  | none => s!"lambda expected {ps.length} arguments, got {vs.length}"
+  | some _ => s!"lambda expected at least {ps.length} arguments, got {vs.length}"
+
+/-- The reference's message for applying a non-function. -/
+def notAFunction (s : Store) (v : Value) : String :=
+  "Not a function: " ++ printValue (2 * s.nextFree + 2) s v
+
+/-! ## Lists of terms
+
+Each helper takes `ev`, the evaluator one level down with the environment
+fixed, and recurses on the list only. -/
+
+/-- Evaluate terms left to right, each in the store the previous one left. -/
+def evalArgs (ev : Store → Term → Outcome) (s : Store) : List Term → Outcomes
+  | [] => .ok [] s
+  | t :: ts =>
+    match ev s t with
+    | .ok v s₁ =>
+      match evalArgs ev s₁ ts with
+      | .ok vs s₂ => .ok (v :: vs) s₂
+      | .stop o => .stop o
+    | o => .stop o
+
+/-- Evaluate terms in order and deliver the last one's outcome; `NIL` for
+none. -/
+def evalSeq (ev : Store → Term → Outcome) (s : Store) : List Term → Outcome
+  | [] => .ok .nil s
+  | [t] => ev s t
+  | t :: ts =>
+    match ev s t with
+    | .ok _ s₁ => evalSeq ev s₁ ts
+    | o => o
+
+/-- The initializers of a `letrec` over frame `f`: each is evaluated in
+order (in `f`, through `ev`) and written to its position `j`, `j + 1`, …
+before the next one runs. -/
+def evalInits (ev : Store → Term → Outcome) (f : Env) (j : Nat) (s : Store) :
+    List (String × Term) → Outcomes
+  | [] => .ok [] s
+  | (_, t) :: bs =>
+    match ev s t with
+    | .ok v s₁ =>
+      match assign s₁ f (.lex 0 j) v with
+      | .ok _ s₂ => evalInits ev f (j + 1) s₂ bs
+      | o => .stop o
+    | o => .stop o
+
+/-! ## The evaluator -/
+
+/-- Evaluate `t` in environment `ρ` and store `s`, within bound `n`. -/
+def eval : Nat → Store → Env → Term → Outcome
+  | 0, _, _, _ => .outOfFuel
+  | n + 1, s, ρ, t =>
+    match t with
+    | .var x => lookup s ρ x
+    | .quote d =>
+      let (v, s₁) := quoteDatum s d
+      .ok v s₁
+    | .lambda ps r body =>
+      let (l, s₁) := s.alloc (.closure ps r body ρ)
+      .ok (.loc l) s₁
+    | .ite c a b =>
+      match eval n s ρ c with
+      | .ok .nil s₁ => eval n s₁ ρ b
+      | .ok _ s₁ => eval n s₁ ρ a
+      | o => o
+    | .seq ts => evalSeq (fun s t => eval n s ρ t) s ts
+    | .set x e =>
+      match eval n s ρ e with
+      | .ok v s₁ => assign s₁ ρ x v
+      | o => o
+    | .let_ bs body =>
+      match evalArgs (fun s t => eval n s ρ t) s (bs.map Prod.snd) with
+      | .ok vs s₁ =>
+        let (f, s₂) := s₁.alloc (.env (bs.map Prod.fst |>.zip vs) (some ρ))
+        eval n s₂ f body
+      | .stop o => o
+    | .letrec bs body =>
+      let (f, s₁) := s.alloc (.env (bs.map (fun b => (b.1, Value.nil))) (some ρ))
+      match evalInits (fun s t => eval n s f t) f 0 s₁ bs with
+      | .ok _ s₂ => eval n s₂ f body
+      | .stop o => o
+    | .prim name args =>
+      match Prim.ofName name with
+      | some p =>
+        match evalArgs (fun s t => eval n s ρ t) s args with
+        | .ok vs s₁ => p.apply vs s₁
+        | .stop o => o
+      | none => raise s!"core error: unknown primitive {name}" s
+    | .app f args =>
+      match eval n s ρ f with
+      | .ok fv s₁ =>
+        match evalArgs (fun s t => eval n s ρ t) s₁ args with
+        | .ok vs s₂ =>
+          match fv with
+          | .loc l =>
+            match s₂.cells l with
+            | some (.closure ps r body cenv) =>
+              match bindParams s₂ ps r vs with
+              | some (bs, s₃) =>
+                let (fr, s₄) := s₃.alloc (.env bs (some cenv))
+                eval n s₄ fr body
+              | none => raise (arityMessage ps r vs) s₂
+            | some (.prim p) => p.apply vs s₂
+            | _ => raise (notAFunction s₂ fv) s₂
+          | _ => raise (notAFunction s₂ fv) s₂
+        | .stop o => o
+      | o => o
+    | .vau .. | .opapp .. | .dispatch .. | .dynbind .. | .catch ..
+    | .throw .. | .unwindProtect .. | .handle .. | .fence .. =>
+      raise "core error: term not in the pure fragment (L5-L7)" s
+
+/-! ## The initial world -/
+
+/-- The D3 primitives of `Prim.apply`, in a fixed order. -/
+def Prim.all : List Prim :=
+  [.cons, .car, .cdr, .eq, .atom, .null, .add, .sub, .mul, .lt, .numEq, .error]
+
+/-- Allocate one primitive cell per name, returning the root bindings. -/
+def allocPrims (s : Store) : List Prim → List (String × Value) × Store
+  | [] => ([], s)
+  | p :: ps =>
+    let (l, s₁) := s.alloc (.prim p)
+    let (bs, s₂) := allocPrims s₁ ps
+    ((p.name, .loc l) :: bs, s₂)
+
+/-- The initial world: one primitive cell per D3 primitive of `Prim.apply`
+(locations `0` to `11`), and a root frame binding each primitive's name to
+its cell (location `12`). -/
+def World.init : Store × Env :=
+  let (bs, s₁) := allocPrims Store.empty Prim.all
+  let (r, s₂) := s₁.alloc (.env bs none)
+  (s₂, r)
+
+/-- Evaluate a closed term in the initial world within bound `n`. -/
+def evalTop (n : Nat) (t : Term) : Outcome :=
+  eval n World.init.1 World.init.2 t
+
+end Lamedh
