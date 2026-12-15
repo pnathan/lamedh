@@ -246,6 +246,103 @@ def messageOf (build : Store → (Value → Store → Outcome) → Outcome) : Op
 #guard (match errInfo (Prim.apply .add [sym "A"] Store.empty) with
   | some (_, d) => d == .nil
   | none => false)
+/-! Native error text is the reference's, exactly (#957): case, wording and
+the printed irritant. Expected strings are the output of
+`lamedh -s '(handler-case EXPR (error (c) (error-message c)))'`. -/
+def msg (p : Prim) (args : List Value) : Option String :=
+  (errInfo (Prim.apply p args Store.empty)).map (·.1)
+
+/-- The message of `p` applied to `args` built from a cell `c` allocated first. -/
+def msgCell (p : Prim) (c : Cell) (args : Value → List Value) : Option String :=
+  (errInfo (cellIn Store.empty c fun x s => Prim.apply p (args x) s)).map (·.1)
+
+def aRepeat (n : Nat) : String := "".pushn 'a' n
+
+-- arity: the primitive's lower-case name
+#guard msg .car [] == some "car requires exactly one argument"
+#guard msg .car [i 1, i 2] == some "car requires exactly one argument"
+#guard msg .cdr [] == some "cdr requires exactly one argument"
+#guard msg .cdr [.nil, .nil] == some "cdr requires exactly one argument"
+#guard msg .cons [i 1] == some "cons requires exactly two arguments"
+#guard msg .cons [] == some "cons requires exactly two arguments"
+#guard msg .cons [i 1, i 2, i 3] == some "cons requires exactly two arguments"
+#guard msg .eq [i 1] == some "eq requires exactly two arguments"
+#guard msg .eq [] == some "eq requires exactly two arguments"
+#guard msg .eq [i 1, i 2, i 3] == some "eq requires exactly two arguments"
+#guard msg .atom [] == some "atom requires exactly one argument"
+#guard msg .atom [i 1, i 2] == some "atom requires exactly one argument"
+-- `null` is a one-parameter lambda in the reference
+#guard msg .null [] == some "lambda expected 1 arguments, got 0"
+#guard msg .null [i 1, i 2] == some "lambda expected 1 arguments, got 2"
+#guard msg .null [i 1, i 2, i 3] == some "lambda expected 1 arguments, got 3"
+#guard msg .sub [] == some "- requires at least one argument"
+#guard msg .lt [i 1] == some "lessp requires at least 2 args"
+#guard msg .lt [] == some "lessp requires at least 2 args"
+#guard msg .numEq [i 1] == some "= requires at least two arguments"
+#guard msg .numEq [] == some "= requires at least two arguments"
+
+-- type: the upper-case name and the printed irritant
+#guard msg .car [i 1] == some "CAR: expected a list, got 1"
+#guard msg .cdr [i 1] == some "CDR: expected a list, got 1"
+#guard msg .car [i (-5)] == some "CAR: expected a list, got -5"
+#guard msg .car [sym "X"] == some "CAR: expected a list, got X"
+#guard msgCell .car (.str "ab") (fun x => [x]) == some "CAR: expected a list, got \"ab\""
+#guard msgCell .cdr (.str "a\"b\\c") (fun x => [x]) == some "CDR: expected a list, got \"a\\\"b\\\\c\""
+#guard msgCell .car (.prim .car) (fun x => [x]) == some "CAR: expected a list, got <builtin>"
+#guard msgCell .car (.env [] none) (fun x => [x]) == some "CAR: expected a list, got <environment>"
+#guard msgCell .car (.condition "m" .nil) (fun x => [x])
+  == some "CAR: expected a list, got #<error \"m\">"
+#guard msgCell .add (.condition "m" (i 5)) (fun x => [i 1, x])
+  == some "+: expected a number, got #<error \"m\" 5>"
+#guard errInfo (listIn Store.empty [i 1, i 2] fun l s => Prim.apply .add [i 1, l] s)
+  == some ("+: expected a number, got (1 2)", .nil)
+-- the irritant is cut to 57 characters and `...` when longer than 60
+#guard msgCell .car (.str (aRepeat 58)) (fun x => [x])
+  == some ("CAR: expected a list, got \"" ++ aRepeat 58 ++ "\"")
+#guard msgCell .car (.str (aRepeat 59)) (fun x => [x])
+  == some ("CAR: expected a list, got \"" ++ aRepeat 56 ++ "...")
+#guard msgCell .car (.str (aRepeat 70)) (fun x => [x])
+  == some ("CAR: expected a list, got \"" ++ aRepeat 56 ++ "...")
+#guard msg .car [sym ("".pushn 'B' 60)] == some ("CAR: expected a list, got " ++ "".pushn 'B' 60)
+#guard msg .car [sym ("".pushn 'B' 70)] == some ("CAR: expected a list, got " ++ "".pushn 'B' 57 ++ "...")
+
+-- `+ - *` report the first non-integer operand
+#guard msg .add [i 1, sym "A"] == some "+: expected a number, got A"
+#guard msg .add [sym "A"] == some "+: expected a number, got A"
+#guard msg .add [sym "A", sym "B"] == some "+: expected a number, got A"
+#guard msg .add [i 1, i 2, sym "C", sym "D"] == some "+: expected a number, got C"
+#guard msgCell .add (.str "s") (fun x => [i 1, x]) == some "+: expected a number, got \"s\""
+#guard msg .mul [i 2, sym "A"] == some "*: expected a number, got A"
+#guard msg .sub [sym "A"] == some "-: expected a number, got A"
+#guard msg .sub [sym "A", sym "B"] == some "-: expected a number, got A"
+#guard msg .sub [i 1, i 2, sym "B"] == some "-: expected a number, got B"
+
+-- `<`: LESSP, the first bad operand of the failing pair; stops at a false pair
+#guard msg .lt [i 1, sym "A"] == some "LESSP: expected a number, got A"
+#guard msg .lt [sym "A", i 1] == some "LESSP: expected a number, got A"
+#guard msg .lt [sym "A", sym "B"] == some "LESSP: expected a number, got A"
+#guard msg .lt [i 1, i 2, sym "A"] == some "LESSP: expected a number, got A"
+#guard msg .lt [i 1, sym "A", i 2] == some "LESSP: expected a number, got A"
+#guard msgCell .lt (.str "ab") (fun x => [i 1, x]) == some "LESSP: expected a number, got \"ab\""
+#guard run .lt [i 2, i 1, sym "A"] == some .nil
+
+-- `=`: two operands name both; longer chains name the failing pair's first bad one
+#guard msg .numEq [i 1, sym "A"] == some "=: expected numeric arguments, got 1 and A"
+#guard msg .numEq [sym "A", i 1] == some "=: expected numeric arguments, got A and 1"
+#guard msg .numEq [sym "A", sym "B"] == some "=: expected numeric arguments, got A and B"
+#guard msg .numEq [i 1, i 1, sym "A"] == some "=: expected a number, got A"
+#guard msg .numEq [sym "A", sym "B", sym "C"] == some "=: expected a number, got A"
+#guard msg .numEq [i 1, sym "A", i 1] == some "=: expected a number, got A"
+#guard run .numEq [i 1, i 2, sym "A"] == some .nil
+
+-- `error` itself
+#guard msg .error [] == some "Error"
+#guard msg .error [sym "A", i 1] == some "A"
+#guard msg .error [i 5] == some "5"
+#guard msgCell .error (.str "m") (fun x => [x, i 1, i 2]) == some "m"
+#guard errInfo (listIn Store.empty [i 1, i 2] fun l s => Prim.apply .error [l] s)
+  == some ("(1 2)", .nil)
+
 -- conditions are EQ structurally and recursively: message text and data
 #guard okVal (andThen (caught (Prim.apply .error [sym "A"] Store.empty)) fun x s =>
   cellIn s (.str "A") fun m s₁ =>
