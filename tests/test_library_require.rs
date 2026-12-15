@@ -246,6 +246,7 @@ const LIBRARY_PROBES: &[(&str, &str, Option<&str>)] = &[
         "(progn (defun ti-sq (x) (* x x)) (consp (typed-island '(ti-sq))))",
         Some("T"),
     ),
+    ("elaborate", "(core-term-p '(quote 1))", Some("T")),
 ];
 
 #[test]
