@@ -34,12 +34,12 @@
 ;;; being data).  `fence` carries capabilities only; fuel is out of scope
 ;;; (D11).
 ;;;
-;;; ELABORATE (E1, #894; E2, #895; E3, #896) handles atoms, QUOTE, IF, PROGN,
+;;; ELABORATE (E1, #894; E2, #895; E3, #896; E5, #898) handles atoms, QUOTE, IF, PROGN,
 ;;; SETQ, LAMBDA, LET and LET*; every other form signals `elaborate:
 ;;; unsupported form` until E4..E13 land.  ELABORATE is `($elab form nil)'; $ELAB threads a SCOPE (a
-;;; list of frames, innermost first, each the names one lambda binds) through
+;;; list of frames, innermost first, each the names one lambda or let binds) through
 ;;; every recursive call, and $ELAB-VAR is the one function that turns a bare
-;;; symbol into a variable.
+;;; symbol into a variable (E5, #898).
 ;;;
 ;;; Arity and shape errors (if, quote, lambda parameter lists, ...) are raised
 ;;; at ELABORATION time, whereas the tree-walker raises them lazily, when the
@@ -51,21 +51,31 @@
 ;;;     (`(setq t 1)` is an error), so it is never a variable.  Floats, chars
 ;;;     and every opaque value are self-evaluating in the reference but are
 ;;;     not Core datums (D4), so they signal.
-;;;   * A bare symbol elaborates to `(global SYM)`: no resolution exists yet, so
-;;;     every symbol is global.  E5 (#898) replaces the one function $ELAB-VAR
-;;;     (used for bare symbols and the SETQ target) with lex/global/dyn
-;;;     resolution against SCOPE; no other clause depends on it.  E2 pushes
-;;;     each lambda's parameters onto SCOPE but resolves nothing: a parameter
-;;;     reference is still `(global SYM)`.  Special-form names are not reserved as
-;;;     variables (`(let ((if 3)) if)` is 3), so a bare `IF` is `(global IF)`.
+;;;   * A bare symbol is resolved by $ELAB-VAR (E5, #898), by identity (`eq`),
+;;;     never by name, searching SCOPE innermost frame first: `(lex depth
+;;;     index)`, depth = frames out, index = position in that frame (fixed
+;;;     parameters in order, then the rest parameter, as Eval.lean:47; a let
+;;;     frame's bindings in order; a repeated let name is its LATER position).
+;;;     Not found: `(dyn SYM)` if SYM is currently dynamic (#819, the Common Lisp
+;;;     rule applied at elaboration time), else `(global SYM)`.  Special-form
+;;;     names are not reserved (`(let ((if 3)) if)` is 3).  A symbol with an empty
+;;;     print name has no Core text form and is rejected, as variable or binder.
+;;;   * Binding a dynamic symbol (lambda parameter, let/let* name) needs `dynbind`,
+;;;     which is #901 (E8): until then it signals `elaborate: unsupported form`,
+;;;     never a lexical binding.  Dynamic status is that of elaboration time; the
+;;;     reference decides per reference at run time, so a closure built before a
+;;;     later `defdynamic` differs (docs/core-inventory.md, cross-cutting 1).
+;;;   * `$ELAB-FRESH` makes the fresh variables E4 (#897) needs: uninterned
+;;;     (`gensym`), so by-identity resolution means no user symbol can capture them.
 ;;;   * `(quote d)` is kept as `(quote d)`; d must be a Core datum.
 ;;;   * `(if a b c)` needs exactly three operands in every position.
 ;;;   * `(progn)` is `(quote nil)`, `(progn e)` is E (a one-term SEQ is E),
 ;;;     `(progn e1 e2 ...)` is `(seq E1 E2 ...)`.
 ;;;   * `(setq)` is `(quote nil)`; `(setq v e ...)` is `(set! V E)` per pair,
 ;;;     joined by SEQ when there are several (value: the last assignment's).
-;;;     The target is `(global V)` until E5.  The reference creates a binding
-;;;     when none exists (KERNEL.md Part VI); that run-time rule is E5/E6's.
+;;;     The target is resolved like a variable (`(lex ..)`, `(dyn V)` or `(global V)`).
+;;;     The reference creates a binding when none exists (KERNEL.md Part VI); that
+;;;     run-time rule is E6's.
 ;;;   * `(lambda PARAMS body...)` is `(lambda CPARAMS BODY)`: zero body forms
 ;;;     give `(quote nil)`, one is itself, several a SEQ (KERNEL.md Part VI;
 ;;;     the operand list must be proper and PARAMS present).  PARAMS is a
@@ -82,7 +92,7 @@
 ;;;     (`(let ((x 1)))` is an error there too).  A NAME is a non-NIL symbol,
 ;;;     not T, not a keyword; a `&`-name is allowed (`(let ((&rest 1)) 1)` is 1).
 ;;;     A repeated name is kept twice: the reference resolves `(let ((x 1)
-;;;     (x 2)) x)` to 2, so E5 must pick the later position for a repeated name.
+;;;     (x 2)) x)` to 2, so a repeated name resolves to the later position.
 ;;;   * `(let* ...)` is nested single-binding Core `let`s, one per binding, each
 ;;;     init elaborated in the scope of the bindings above it.  With no bindings
 ;;;     it is `(let () body)`, so the frame count matches `let`.  KNOWN DIVERGENCE:
@@ -91,8 +101,6 @@
 ;;;     `(let* ((x 1) (f (lambda () x)) (x 2)) (funcall f))` is 2 there and 1 as
 ;;;     nested lets (see the LET* row of docs/core-inventory.md).  Not resolved
 ;;;     here; the nested derivation is the one the #889 decision table settles.
-;;;   * Dynamic variables (`defdynamic`) are not special here: a let name bound
-;;;     dynamically in the reference (#901) is an ordinary lexical let until then.
 
 ;; Length of a proper list, or -1 when X is not one.
 (defun $elab-proper-length (x)
@@ -103,8 +111,9 @@
     (if (null x) n -1)))
 
 (defun $elab-sym-p (x)
-  "A Core symbol: a non-NIL symbol."
-  (and x (symbolp x)))
+  "A Core symbol: a non-NIL symbol with a non-empty print name (the empty
+name prints as nothing, so `(GLOBAL )` would not read back)."
+  (and x (symbolp x) (> (length (princ-to-string x)) 0)))
 
 (defun $elab-nat-p (x)
   (and (numberp x) (not (floatp x)) (>= x 0)))
@@ -114,7 +123,7 @@
   "True iff X is a Core datum: an integer, symbol, string, NIL, or a cons of datums."
   (cond ((consp x) (and (core-datum-p (car x)) (core-datum-p (cdr x))))
         ((null x) t)
-        ((symbolp x) t)
+        ((symbolp x) (> (length (princ-to-string x)) 0))
         ((stringp x) t)
         ((numberp x) (not (floatp x)))
         (t nil)))
@@ -242,15 +251,85 @@ Accepts exactly what lean/Lamedh/Term.lean `Term.ofDatum` accepts."
 (defun $elab-quoted (x) (list 'quote x))
 
 ;; The scope is a list of frames, innermost first; a frame is the list of the
-;; names a lambda binds (fixed parameters in order, then the rest parameter).
-;; E2 only pushes frames; nothing reads them until E5 (#898).
+;; names a lambda or let binds (lambda: fixed parameters in order, then the
+;; rest parameter, as Eval.lean:47; let: the bindings in order).
 
-;; The ONE place a bare symbol becomes a Core variable.  E5 replaces this
-;; function (and nothing else) with lex/global/dyn resolution against SCOPE.
-;; E5: resolve by identity (EQ) on the symbol, never by its name; distinct
-;; symbols can share a print name, and the reference keeps them apart.
+;; The global, retroactive dynamic registry has no Lisp-level predicate, so it is
+;; probed by behaviour: a closure made in a child of the load-time global
+;; environment reads SYM; if SYM is dynamic, a LET of SYM around the call is a
+;; shallow binding of the one global cell and the closure sees it; if it is not,
+;; the closure reads the global cell (or fails, unbound) and never the marker.
+;; Evaluating in a fresh child of the global environment keeps the probe's own
+;; locals out of the symbol's way; the probe has no side effect.
+(def $elab-genv (the-environment))
+
+(defun $elab-dynamic-p ($sym)
+  "True iff SYM is currently marked dynamic (defdynamic/defvar) in the registry."
+  (let* (($m (cons nil nil))
+         ($e (make-environment $elab-genv))
+         ($f (eval (list 'lambda nil $sym) $e))
+         ($r (handler-case
+               (eval (list 'let (list (list $sym (list 'quote $m)))
+                           (list (list 'quote $f)))
+                     $e)
+               (error (c) nil))))
+    (eq $r $m)))
+
+;; The frame position of SYM in FRAME, by identity (EQ), or NIL.  A repeated
+;; name resolves to its LAST position, as `(let ((x 1) (x 2)) x)` is 2 in the
+;; reference.
+(defun $elab-frame-index (sym frame)
+  (let ((i 0) (found nil))
+    (while (consp frame)
+      (when (eq (car frame) sym) (setq found i))
+      (setq i (+ i 1))
+      (setq frame (cdr frame)))
+    found))
+
+;; (lex depth index) for SYM in SCOPE, innermost frame first, or NIL.
+(defun $elab-lex (sym scope)
+  (let ((depth 0) (out nil))
+    (while (and (consp scope) (null out))
+      (let ((i ($elab-frame-index sym (car scope))))
+        (when i (setq out (list 'lex depth i))))
+      (setq depth (+ depth 1))
+      (setq scope (cdr scope)))
+    out))
+
+;; The ONE place a bare symbol becomes a Core variable (E5, #898): resolve by
+;; identity (EQ), never by name, since distinct symbols can share a print name
+;; and the reference keeps them apart.  A lexical frame wins; otherwise a symbol
+;; marked dynamic is (dyn SYM); otherwise (global SYM).  Dynamic status is that
+;; of ELABORATION time (#819: the Common Lisp rule); the reference decides it
+;; per reference at run time, so a closure built before a later `defdynamic`
+;; differs (docs/core-inventory.md, cross-cutting question 1).  A dynamic symbol
+;; is never lexically bound: $ELAB-BINDER refuses to bind one.
 (defun $elab-var (sym scope)
-  (list 'global sym))
+  (unless ($elab-sym-p sym)
+    (error "elaborate: symbol with an empty name is not a Core symbol"))
+  (let ((lex ($elab-lex sym scope)))
+    (cond (lex lex)
+          (($elab-dynamic-p sym) (list 'dyn sym))
+          (t (list 'global sym)))))
+
+;; Every name a lambda or let binds passes through here.  A dynamic symbol is
+;; bound with `dynbind`, which is #901's (E8) job; until it lands, binding one
+;; is refused rather than silently made lexical (a lexical frame would shadow
+;; the `(dyn SYM)` references the body must have).
+(defun $elab-binder (name)
+  (unless ($elab-sym-p name)
+    (error "elaborate: symbol with an empty name is not a Core symbol"))
+  (when ($elab-dynamic-p name)
+    (error "elaborate: unsupported form (binding a dynamic variable needs dynbind, #901)"))
+  name)
+
+;; FRESH VARIABLES (for E4, #897, and later passes).  A desugaring that needs a
+;; temporary must not capture a user variable.  Because resolution is by
+;; identity, an UNINTERNED symbol (`gensym`) cannot be referred to by any
+;; user-written symbol, even one with the same print name.  $ELAB-FRESH makes
+;; one; bind it with a `let`/`lambda` and refer to it by that same object.
+(defun $elab-fresh ()
+  (gensym))
 
 ;; Elaborate each form of the proper list FORMS.
 (defun $elab-each (forms scope)
@@ -294,7 +373,7 @@ Accepts exactly what lean/Lamedh/Term.lean `Term.ofDatum` accepts."
         (($elab-keyword-p x) (error "elaborate: lambda cannot bind a keyword"))
         (($elab-amp-p x)
          (error "elaborate: only &REST is supported in lambda parameter lists"))
-        (t x)))
+        (t ($elab-binder x))))
 
 (defun $elab-dup (names)
   (let ((dup nil))
@@ -363,7 +442,7 @@ Accepts exactly what lean/Lamedh/Term.lean `Term.ofDatum` accepts."
   (cond ((not (and x (symbolp x))) (error "elaborate: let/let* binding name must be a symbol"))
         ((eq x t) (error "elaborate: let/let* cannot rebind the constant T"))
         (($elab-keyword-p x) (error "elaborate: let/let* cannot bind a keyword"))
-        (t x)))
+        (t ($elab-binder x))))
 
 (defun $elab-let-bindings (binds)
   (let ((out nil))
