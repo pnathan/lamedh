@@ -937,6 +937,99 @@ or by a defdynamic form already elaborated in this call."
 (defun $elab-macro-expand ($form)
   (eval (list 'macroexpand (list 'quote $form)) $elab-genv))
 
+;; ---- E12 (#905): vau, and the application classes app / opapp / dispatch ------
+
+;; (vau (O E) body...) is (vau (O E) BODY): exactly two distinct binder names
+;; (operands, caller's environment), the body elaborated with the frame (O E)
+;; pushed, so O is (lex 0 0) and E is (lex 0 1).  Zero body forms is NIL, one is
+;; itself, several a SEQ.  `&rest` is rejected as the reference rejects it.
+(defun $elab-vau (form scope)
+  (let ((n ($elab-proper-length form)))
+    (when (< n 2)
+      (error "elaborate: vau requires a parameter list and a proper body"))
+    (let ((ps (cadr form)))
+      (unless (and (= ($elab-proper-length ps) 2) (car ps) (cadr ps)
+                   (symbolp (car ps)) (symbolp (cadr ps)))
+        (error "elaborate: vau parameter list must have exactly two symbols (operands env)"))
+      (let ((o (car ps)) (e (cadr ps)))
+        (when (or (eq o t) (eq e t) ($elab-keyword-p o) ($elab-keyword-p e)
+                  (eq o '&rest) (eq e '&rest))
+          (error "elaborate: vau cannot bind T, a keyword or &rest"))
+        (when (eq o e)
+          (error "elaborate: duplicate parameter in vau parameter list"))
+        ($elab-binder o)
+        ($elab-binder e)
+        (list 'vau (list o e)
+              ($elab-body (cddr form) (cons (list o e) scope)))))))
+
+;; The kind of a call's operator that is KNOWN AT ELABORATION TIME (E12, #905):
+;;   APP      the operator form is a literal (lambda ...): a fresh closure, an
+;;            applicative whatever the environment holds;
+;;   OPAPP    the operator form is a literal (vau ...) / ($vau ...): a fresh
+;;            operative;
+;;   DISPATCH anything else.
+;; A symbol is never "known", lexical or global, whatever it names at
+;; elaboration time: a global can be redefined (`defun`, `setq`, `defmacro`)
+;; between elaboration and the call, from an applicative to an operative or
+;; macro, and the reference decides by the value the operator has WHEN the
+;; call runs; a lexical variable can be `set!` or rebound through
+;; `the-environment`/`eval`.  So `(let ((o (vau (a e) a))) (o x))` is a
+;; DISPATCH, not an OPAPP, as are a global fexpr and `funcall`'s callee.  D1
+;; (#889) keeps `dispatch` for exactly this case.  The one other static class,
+;; the D3 primitives, is PRIM (#903), decided before this function.
+;; The surface special forms of lean/Lamedh/Eval.lean `surfaceSpecialForms`.  A
+;; call headed by one that this file does not elaborate (yet) must NOT become a
+;; dispatch of `(global WHILE)`: the reference has no such function, so that
+;; would be silently wrong, not unsupported.  A lexically bound name is a
+;; variable and never one of these.
+(def $elab-special-form-names
+  '(quote quasiquote cond if and or unwind-protect catch throw block return-from
+    handler-case def defdynamic defvar lambda function label define defexpr
+    defmacro defun-typed with-fuel with-capabilities defun* jit-optimize
+    check-type defstruct-typed declare-typed progn setq prog return go for while
+    let let* macro fexpr vau $vau))
+
+(defun $elab-op-kind (h)
+  (cond ((and (consp h) (eq (car h) 'lambda)) 'app)
+        ((and (consp h) (or (eq (car h) 'vau) (eq (car h) '$vau))) 'opapp)
+        (t 'dispatch)))
+
+;; The operands of OPAPP / DISPATCH are DATA (D4): the surface forms themselves,
+;; unelaborated.  An operative receives them unevaluated; an applicative reached
+;; by `dispatch` has each evaluated at run time, in order, as the form it is
+;; (Eval.lean `formTerm`).  They must be Core datums and must not contain the
+;; reserved exit mark.
+(defun $elab-datum-operands (operands)
+  (let ((out nil))
+    (while (consp operands)
+      (unless (core-datum-p (car operands))
+        (error "elaborate: operand is not a Core datum"))
+      (setq out (cons ($elab-reserved-check (car operands)) out))
+      (setq operands (cdr operands)))
+    (reverse out)))
+
+;; Classify the call FORM = (OP operand...) that is not a special form and not a
+;; visible macro.  The operator term is elaborated first, then, for APP, the
+;; operands left to right.
+(defun $elab-app-class (form scope)
+  (let ((h (car form)) (ops (cdr form)))
+    (when (< ($elab-proper-length form) 0)
+      (error "elaborate: call operands must be a proper list"))
+    (when (and h (symbolp h) (member h $elab-special-form-names)
+               (null ($elab-lex h scope)))
+      (error "elaborate: unsupported form"))
+    (let ((kind ($elab-op-kind h)))
+      (cond ((eq kind 'app)
+             (cons 'app (cons ($elab h scope) ($elab-each ops scope))))
+            ((eq kind 'opapp)
+             (cons 'opapp (cons ($elab h scope) ($elab-datum-operands ops))))
+            (t (cons 'dispatch (cons ($elab h scope) ($elab-datum-operands ops))))))))
+
+;; The one place a call form is classified.  #903 (E10) puts the D3 `prim` case
+;; first; this is the rest.
+(defun $elab-call (form scope)
+  ($elab-app-class form scope))
+
 (defun $elab (form scope)
   (cond ((null form) (list 'quote nil))
         ((eq form t) (list 'quote t))
@@ -988,9 +1081,10 @@ or by a defdynamic form already elaborated in this call."
                  ((eq h 'cond) ($elab-cond form scope))
                  ((eq h 'and) ($elab-and form scope))
                  ((eq h 'or) ($elab-or form scope))
+                 ((or (eq h 'vau) (eq h '$vau)) ($elab-vau form scope))
                  (($elab-macro-head-p h scope)
                   ($elab ($elab-macro-expand form) scope))
-                 (t (error "elaborate: unsupported form")))))))
+                 (t ($elab-call form scope)))))))
 
 (defun elaborate (form)
   "Elaborate surface FORM to Core (atoms, quote, if, progn, setq, lambda, let, let*, label, def, define, defdynamic)."
