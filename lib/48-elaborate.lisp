@@ -34,9 +34,9 @@
 ;;; being data).  `fence` carries capabilities only; fuel is out of scope
 ;;; (D11).
 ;;;
-;;; ELABORATE (E1, #894; E2, #895) handles atoms, QUOTE, IF, PROGN, SETQ and
-;;; LAMBDA; every other form signals `elaborate: unsupported form` until
-;;; E3..E13 land.  ELABORATE is `($elab form nil)'; $ELAB threads a SCOPE (a
+;;; ELABORATE (E1, #894; E2, #895; E3, #896) handles atoms, QUOTE, IF, PROGN,
+;;; SETQ, LAMBDA, LET and LET*; every other form signals `elaborate:
+;;; unsupported form` until E4..E13 land.  ELABORATE is `($elab form nil)'; $ELAB threads a SCOPE (a
 ;;; list of frames, innermost first, each the names one lambda binds) through
 ;;; every recursive call, and $ELAB-VAR is the one function that turns a bare
 ;;; symbol into a variable.
@@ -74,6 +74,25 @@
 ;;;     and `. r' elaborate to the same D4 rest tail, and `(&rest r)` to the
 ;;;     bare symbol `r`.  Any other &-name (`&optional`, ...), a non-symbol,
 ;;;     NIL, a keyword, T, or a duplicate name is an error, as in the reference.
+;;;   * `(let ((x e)...) body...)` is one Core `let`.  Every init is elaborated
+;;;     in the outer SCOPE; the body runs in SCOPE with the names pushed, in
+;;;     order.  A binding is exactly `(NAME INIT)`: a bare NAME, `(NAME)`, a
+;;;     dotted pair or a longer list is an error, as in the reference.  The
+;;;     binding list must be proper, the body must be proper and non-empty
+;;;     (`(let ((x 1)))` is an error there too).  A NAME is a non-NIL symbol,
+;;;     not T, not a keyword; a `&`-name is allowed (`(let ((&rest 1)) 1)` is 1).
+;;;     A repeated name is kept twice: the reference resolves `(let ((x 1)
+;;;     (x 2)) x)` to 2, so E5 must pick the later position for a repeated name.
+;;;   * `(let* ...)` is nested single-binding Core `let`s, one per binding, each
+;;;     init elaborated in the scope of the bindings above it.  With no bindings
+;;;     it is `(let () body)`, so the frame count matches `let`.  KNOWN DIVERGENCE:
+;;;     the reference's `let*` is one shared frame, so a closure made before a
+;;;     repeated name is rebound keeps the earlier value:
+;;;     `(let* ((x 1) (f (lambda () x)) (x 2)) (funcall f))` is 2 there and 1 as
+;;;     nested lets (see the LET* row of docs/core-inventory.md).  Not resolved
+;;;     here; the nested derivation is the one the #889 decision table settles.
+;;;   * Dynamic variables (`defdynamic`) are not special here: a let name bound
+;;;     dynamically in the reference (#901) is an ordinary lexical let until then.
 
 ;; Length of a proper list, or -1 when X is not one.
 (defun $elab-proper-length (x)
@@ -211,8 +230,14 @@ Accepts exactly what lean/Lamedh/Term.lean `Term.ofDatum` accepts."
                 (and (>= n 2) ($elab-sym-p (cadr x)) ($elab-term-list-p (cddr x))))
                (t nil)))))
 
-(defun $elab-keyword-p (x)
-  (and (symbolp x) x (equal (char-at (princ-to-string x) 0) ":")))
+;; X is a symbol whose print name starts with the character CH.  The empty
+;; name starts with nothing, so the guard on LENGTH comes first.
+(defun $elab-first-char-p (x ch)
+  (and (symbolp x) x
+       (let ((s (princ-to-string x)))
+         (and (> (length s) 0) (equal (char-at s 0) ch)))))
+
+(defun $elab-keyword-p (x) ($elab-first-char-p x ":"))
 
 (defun $elab-quoted (x) (list 'quote x))
 
@@ -222,6 +247,8 @@ Accepts exactly what lean/Lamedh/Term.lean `Term.ofDatum` accepts."
 
 ;; The ONE place a bare symbol becomes a Core variable.  E5 replaces this
 ;; function (and nothing else) with lex/global/dyn resolution against SCOPE.
+;; E5: resolve by identity (EQ) on the symbol, never by its name; distinct
+;; symbols can share a print name, and the reference keeps them apart.
 (defun $elab-var (sym scope)
   (list 'global sym))
 
@@ -258,8 +285,7 @@ Accepts exactly what lean/Lamedh/Term.lean `Term.ofDatum` accepts."
           ((null (cdr out)) (car out))
           (t (cons 'seq (reverse out))))))
 
-(defun $elab-amp-p (x)
-  (and (symbolp x) x (equal (char-at (princ-to-string x) 0) "&")))
+(defun $elab-amp-p (x) ($elab-first-char-p x "&"))
 
 ;; A binder name: a non-NIL, non-keyword symbol other than T, not &-prefixed.
 (defun $elab-param-name (x)
@@ -328,6 +354,61 @@ Accepts exactly what lean/Lamedh/Term.lean `Term.ofDatum` accepts."
                (list 'lambda ($elab-core-params fixed rest)
                      ($elab-body (cddr form) (cons frame scope))))))))
 
+;; ---- LET and LET* (E3, #896) ----
+;; The shape shared by both: a proper operand list, a proper binding list of
+;; (NAME INIT) pairs, and at least one body form.  Returns the bindings as
+;; (NAME INIT) pairs, in order.  Shape errors come before any init is elaborated.
+
+(defun $elab-let-name (x)
+  (cond ((not (and x (symbolp x))) (error "elaborate: let/let* binding name must be a symbol"))
+        ((eq x t) (error "elaborate: let/let* cannot rebind the constant T"))
+        (($elab-keyword-p x) (error "elaborate: let/let* cannot bind a keyword"))
+        (t x)))
+
+(defun $elab-let-bindings (binds)
+  (let ((out nil))
+    (dolist (b binds)
+      (if (= ($elab-proper-length b) 2)
+          (setq out (cons (list ($elab-let-name (car b)) (cadr b)) out))
+          (error "elaborate: let/let* binding must be (NAME INIT)")))
+    (reverse out)))
+
+(defun $elab-let-parts (form)
+  (let ((n ($elab-proper-length form)))
+    (cond ((< n 0) (error "elaborate: let/let* operands must be a proper list"))
+          ((< n 3) (error "elaborate: let/let* requires a binding list and at least one body form"))
+          ((< ($elab-proper-length (cadr form)) 0)
+           (error "elaborate: let/let* binding list must be a proper list"))
+          (t ($elab-let-bindings (cadr form))))))
+
+;; LET: one Core let.  Inits see SCOPE; the body sees the names pushed.
+(defun $elab-let (form scope)
+  (let* ((binds ($elab-let-parts form))
+         (core-binds nil)
+         (names nil))
+    (dolist (b binds)
+      (setq core-binds (cons (list (car b) ($elab (cadr b) scope)) core-binds))
+      (setq names (cons (car b) names)))
+    (list 'let (reverse core-binds)
+          ($elab-body (cddr form) (cons (reverse names) scope)))))
+
+;; LET* over BINDS (non-empty): one single-binding let per binding.  The init
+;; of each binding is elaborated in the scope of the bindings above it.
+(defun $elab-let-star-chain (binds body scope)
+  (let* ((b (car binds))
+         (init ($elab (cadr b) scope))
+         (inner (cons (list (car b)) scope))
+         (below (if (cdr binds)
+                    ($elab-let-star-chain (cdr binds) body inner)
+                    ($elab-body body inner))))
+    (list 'let (list (list (car b) init)) below)))
+
+(defun $elab-let-star (form scope)
+  (let ((binds ($elab-let-parts form)))
+    (if (null binds)
+        (list 'let nil ($elab-body (cddr form) (cons nil scope)))
+        ($elab-let-star-chain binds (cddr form) scope))))
+
 (defun $elab (form scope)
   (cond ((null form) (list 'quote nil))
         ((eq form t) (list 'quote t))
@@ -361,10 +442,12 @@ Accepts exactly what lean/Lamedh/Term.lean `Term.ofDatum` accepts."
                       ($elab-setq (cdr form) scope)
                       (error "elaborate: setq operands must be a proper list")))
                  ((eq h 'lambda) ($elab-lambda form scope))
+                 ((eq h 'let) ($elab-let form scope))
+                 ((eq h 'let*) ($elab-let-star form scope))
                  (t (error "elaborate: unsupported form")))))))
 
 (defun elaborate (form)
-  "Elaborate surface FORM to Core (E2: atoms, quote, if, progn, setq, lambda)."
+  "Elaborate surface FORM to Core (E3: atoms, quote, if, progn, setq, lambda, let, let*)."
   ($elab form nil))
 
 (provide 'elaborate)
