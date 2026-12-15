@@ -34,9 +34,10 @@
 ;;; being data).  `fence` carries capabilities only; fuel is out of scope
 ;;; (D11).
 ;;;
-;;; ELABORATE (E1, #894; E2, #895; E3, #896; E4, #897; E5, #898) handles atoms, QUOTE,
-;;; IF, PROGN, SETQ, LAMBDA, LET, LET*, COND, AND and OR; every other form signals
-;;; `elaborate: unsupported form` until E6..E13 land.  ELABORATE is
+;;; ELABORATE (E1, #894; E2, #895; E3, #896; E4, #897; E5, #898; E6, #899) handles
+;;; atoms, QUOTE, IF, PROGN, SETQ, LAMBDA, LET, LET*, COND, AND, OR, LABEL, DEF,
+;;; DEFINE and DEFDYNAMIC/DEFVAR; every other form signals
+;;; `elaborate: unsupported form` until E7..E13 land.  ELABORATE is
 ;;; `($elab form nil)'; $ELAB threads a SCOPE (a list of frames, innermost first,
 ;;; each the names one lambda or let binds) through
 ;;; every recursive call, and $ELAB-VAR is the one function that turns a bare
@@ -75,8 +76,19 @@
 ;;;   * `(setq)` is `(quote nil)`; `(setq v e ...)` is `(set! V E)` per pair,
 ;;;     joined by SEQ when there are several (value: the last assignment's).
 ;;;     The target is resolved like a variable (`(lex ..)`, `(dyn V)` or `(global V)`).
-;;;     The reference creates a binding when none exists (KERNEL.md Part VI); that
-;;;     run-time rule is E6's.
+;;;     SETQ OF AN UNBOUND NAME (E6, #899): the reference creates the binding in
+;;;     the frame where the SETQ runs (KERNEL.md Part VI, SETQ rule 3).  At the
+;;;     root frame that is the global cell, which is exactly `(set! (global X) ..)`
+;;;     (`(setq x 5)` at top level leaves X bound to 5), so the root case matches.
+;;;     In a non-root frame the reference binds X in that frame, where it dies
+;;;     with the frame (`(let ((x 1)) (setq y 2) y)` is 2 and Y is unbound
+;;;     afterwards), whereas Core writes the global cell.  Whether X is bound
+;;;     is a run-time fact (it may be defined later in the program), so the
+;;;     elaborator cannot tell the cases apart and does NOT reject them.  The
+;;;     Core subset is defined by D5 (#889): a program whose elaborated term
+;;;     references a global cell outside D3 is already excluded, and a nested SETQ
+;;;     of an unbound global is such a reference.  Only the after-state differs
+;;;     (the value of the form is the same); unmodelled by design.
 ;;;   * `(lambda PARAMS body...)` is `(lambda CPARAMS BODY)`: zero body forms
 ;;;     give `(quote nil)`, one is itself, several a SEQ (KERNEL.md Part VI;
 ;;;     the operand list must be proper and PARAMS present).  PARAMS is a
@@ -124,6 +136,46 @@
 ;;;         and it accepts an improper tail after a clause it never needs:
 ;;;         `(cond (1) . 2)` is 1 there.  AND and OR check their operand lists
 ;;;         eagerly, as the reference does.
+;;;   * (E6, #899) `(label f (lambda ..))` is `(letrec ((f LAMBDA)) (lex 0 0))`:
+;;;     the lambda and its body see F as one frame out.  The second operand must
+;;;     syntactically be a `(lambda ..)` form, as in the reference.
+;;;     The elaborator must be unwound cleanly: ELABORATE saves, clears and restores
+;;;     $ELAB-PENDING around the call (unwind-protect), so a failed or re-entrant
+;;;     call neither leaks nor loses the marks of an outer call.
+;;;   * `def`, `define`: Core has no definition term, and the reference binds in
+;;;     the CURRENT frame.  At the root (SCOPE is NIL) that is the global cell, so
+;;;     `(def x v)` is `(seq (set! (global X) V) (quote X))` (the target is
+;;;     `(dyn X)` when X is dynamic) and `(define ((a v)...))` is the same per
+;;;     pair, in order, ending in `(quote (A ...))` (`(quote nil)` for none).  The
+;;;     operand of `define` may be written `(quote PAIRS)`.  The docstring of
+;;;     `def` and the EXPR property `define` writes are side effects with no Core
+;;;     counterpart and are dropped (the docstring must still be a string).  In a
+;;;     non-root frame `set!` would walk outward and `letrec` would introduce a
+;;;     frame, so neither is "bind in the current frame": a non-root `def`/`define`
+;;;     is OUTSIDE the Core subset and signals `elaborate: unsupported form`.
+;;;     Root means SCOPE is NIL: the form is assumed to run in the root frame.
+;;;   * `(defdynamic S init [doc])` (also `defvar`) is `(seq (set! (dyn S) INIT)
+;;;     (quote S))`, at any depth: it writes the global cell and never a frame
+;;;     slot.  It marks S dynamic BEFORE INIT is elaborated, as the reference does
+;;;     (`(defdynamic *q* *q*)` reads `(dyn *Q*)`, unbound at run time).  Core has
+;;;     no marker, and the probe sees only what has RUN, so the elaborator keeps
+;;;     the symbols marked by `defdynamic` forms of the current `elaborate` call
+;;;     in $ELAB-PENDING; $ELAB-DYNAMIC-P consults it.  Later references in the
+;;;     same call resolve to `(dyn S)` (and binding S is refused, as for any
+;;;     dynamic symbol); EARLIER references were already resolved `(global S)`
+;;;     (the reference decides per reference at run time; cross-cutting 1).  The
+;;;     mark is made when the `defdynamic` is elaborated, whether or not it runs.
+;;;     A `defdynamic` of a name bound lexically in the current SCOPE is outside the
+;;;     Core subset (the reference gives 2 for `(let ((*q* 1)) (defdynamic *q* 2)
+;;;     *q*)`, a lexical slot would give 1) and signals `elaborate: unsupported
+;;;     form`.  The stderr warning for a name that is not `*earmuffed*` is not
+;;;     reproduced.
+;;;     A fresh frame from COND, AND or OR (E4: the temporary of a body-less COND
+;;;     clause or an OR operand is bound by a LET) makes SCOPE non-NIL for what it
+;;;     encloses, so a `def`/`define` as a later OR operand or as a clause after a
+;;;     body-less COND clause is non-root and is REJECTED, while one that follows
+;;;     the whole form (`(progn (or a b) (def x 1))`) or sits in an AND operand is
+;;;     at the root and fine.
 
 ;; Length of a proper list, or -1 when X is not one.
 (defun $elab-proper-length (x)
@@ -286,8 +338,17 @@ Accepts exactly what lean/Lamedh/Term.lean `Term.ofDatum` accepts."
 ;; locals out of the symbol's way; the probe has no side effect.
 (def $elab-genv (the-environment))
 
+;; Symbols marked dynamic by `defdynamic` forms elaborated in the current
+;; `elaborate` call (E6, #899); those forms have not run, so the probe cannot
+;; see them.  Reset by ELABORATE.
+(def $elab-pending nil)
+
 (defun $elab-dynamic-p ($sym)
-  "True iff SYM is currently marked dynamic (defdynamic/defvar) in the registry."
+  "True iff SYM is currently marked dynamic (defdynamic/defvar) in the registry,
+or by a defdynamic form already elaborated in this call."
+  (or (member $sym $elab-pending) ($elab-probe-dynamic-p $sym)))
+
+(defun $elab-probe-dynamic-p ($sym)
   (let* (($m (cons nil nil))
          ($e (make-environment $elab-genv))
          ($f (eval (list 'lambda nil $sym) $e))
@@ -511,6 +572,85 @@ Accepts exactly what lean/Lamedh/Term.lean `Term.ofDatum` accepts."
         (list 'let nil ($elab-body (cddr form) (cons nil scope)))
         ($elab-let-star-chain binds (cddr form) scope))))
 
+;; ---- LABEL, DEF, DEFINE, DEFDYNAMIC (E6, #899) ----
+
+;; A definable name: a non-NIL symbol, not T, not a keyword.  WHO names the form.
+(defun $elab-def-name (x who)
+  (cond ((not (and x (symbolp x)))
+         (error (string-concat "elaborate: " who " requires a symbol name")))
+        ((eq x t) (error (string-concat "elaborate: " who " cannot rebind the constant T")))
+        (($elab-keyword-p x)
+         (error (string-concat "elaborate: " who " cannot bind a keyword")))
+        (($elab-sym-p x) x)
+        (t (error "elaborate: symbol with an empty name is not a Core symbol"))))
+
+;; def/define bind in the current frame, which Core cannot say off the root.
+(defun $elab-root-only (who scope)
+  (when scope
+    (error (string-concat "elaborate: unsupported form (" who
+                        " binds in the current frame; only the root frame is Core, #899)"))))
+
+(defun $elab-label (form scope)
+  (let ((n ($elab-proper-length form)))
+    (cond ((/= n 3) (error "elaborate: label takes a name and a lambda expression"))
+          ((not (and (consp (caddr form)) (eq (car (caddr form)) 'lambda)))
+           (error "elaborate: label expression must be a lambda expression"))
+          (t (let* ((name ($elab-def-name (cadr form) "label"))
+                    (inner (cons (list ($elab-binder name)) scope)))
+               (list 'letrec (list (list name ($elab-lambda (caddr form) inner)))
+                     ($elab-var name inner)))))))
+
+;; (def name value [doc])
+(defun $elab-def (form scope)
+  (let ((n ($elab-proper-length form)))
+    (cond ((or (< n 3) (> n 4)) (error "elaborate: def takes two or three operands"))
+          (t (let ((name ($elab-def-name (cadr form) "def")))
+               (when (and (= n 4) (not (stringp (cadddr form))))
+                 (error "elaborate: def docstring must be a string"))
+               ($elab-root-only "def" scope)
+               (list 'seq
+                     (list 'set! ($elab-var name nil) ($elab (caddr form) nil))
+                     (list 'quote name)))))))
+
+;; (define PAIRS) or (define (quote PAIRS)); PAIRS is ((name value)*).
+(defun $elab-define (form scope)
+  (let* ((n ($elab-proper-length form))
+         (arg (if (= n 2) (cadr form) nil))
+         (pairs (if (and (consp arg) (eq (car arg) 'quote) (= ($elab-proper-length arg) 2))
+                    (cadr arg)
+                    arg))
+         (names nil)
+         (sets nil))
+    (unless (= n 2) (error "elaborate: define takes one list of definitions"))
+    (when (< ($elab-proper-length pairs) 0)
+      (error "elaborate: define takes a proper list of (name value) pairs"))
+    (dolist (p pairs)
+      (unless (= ($elab-proper-length p) 2)
+        (error "elaborate: each definition must be a (name value) pair"))
+      ($elab-def-name (car p) "define"))
+    (when pairs ($elab-root-only "define" scope))
+    (dolist (p pairs)
+      (setq sets (cons (list 'set! ($elab-var (car p) nil) ($elab (cadr p) nil)) sets))
+      (setq names (cons (car p) names)))
+    (if (null pairs)
+        (list 'quote nil)
+        (cons 'seq (append (reverse sets) (list (list 'quote (reverse names))))))))
+
+;; (defdynamic name init [doc]) / (defvar ...)
+(defun $elab-defdynamic (form scope)
+  (let ((n ($elab-proper-length form)))
+    (cond ((or (< n 3) (> n 4)) (error "elaborate: defdynamic takes two or three operands"))
+          (t (let ((name ($elab-def-name (cadr form) "defdynamic")))
+               (when (and (= n 4) (not (stringp (cadddr form))))
+                 (error "elaborate: defdynamic docstring must be a string"))
+               (when ($elab-lex name scope)
+                 (error "elaborate: unsupported form (defdynamic of a name bound lexically in scope, #901)"))
+               (unless (member name $elab-pending)
+                 (setq $elab-pending (cons name $elab-pending)))
+               (list 'seq
+                     (list 'set! (list 'dyn name) ($elab (caddr form) scope))
+                     (list 'quote name)))))))
+
 ;; ---- COND, AND, OR (E4, #897) ----
 ;; Derived to IF and LET, with no Core term of their own.  A value that must be
 ;; both tested and returned (the test of a body-less COND clause, an OR operand)
@@ -607,13 +747,21 @@ Accepts exactly what lean/Lamedh/Term.lean `Term.ofDatum` accepts."
                  ((eq h 'lambda) ($elab-lambda form scope))
                  ((eq h 'let) ($elab-let form scope))
                  ((eq h 'let*) ($elab-let-star form scope))
+                 ((eq h 'label) ($elab-label form scope))
+                 ((eq h 'def) ($elab-def form scope))
+                 ((eq h 'define) ($elab-define form scope))
+                 ((or (eq h 'defdynamic) (eq h 'defvar)) ($elab-defdynamic form scope))
+
                  ((eq h 'cond) ($elab-cond form scope))
                  ((eq h 'and) ($elab-and form scope))
                  ((eq h 'or) ($elab-or form scope))
                  (t (error "elaborate: unsupported form")))))))
 
 (defun elaborate (form)
-  "Elaborate surface FORM to Core (E3: atoms, quote, if, progn, setq, lambda, let, let*)."
-  ($elab form nil))
+  "Elaborate surface FORM to Core (atoms, quote, if, progn, setq, lambda, let, let*, label, def, define, defdynamic)."
+  (let ((saved $elab-pending))
+    (setq $elab-pending nil)
+    (unwind-protect ($elab form nil)
+      (setq $elab-pending saved))))
 
 (provide 'elaborate)
