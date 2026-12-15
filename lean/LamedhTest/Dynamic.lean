@@ -80,10 +80,9 @@ open LamedhTest.Eval
     (handle (dynbind (((dyn X) (quote 2)) ((dyn Y) (prim car (quote 5)))) (quote 0))
       ((error e (dyn X))))
     (dyn X)))" == "(1 . 1)"
--- (let ((*x* (car 5))) 0) => Error: CAR: expected a list, got 5 (the Lean
--- primitive's message omits the operand; wording is not portable, KERNEL Part VIII)
+-- (let ((*x* (car 5))) 0) => Error: CAR: expected a list, got 5
 #guard run "(dynbind (((dyn X) (prim car (quote 5)))) (quote 0))" ==
-  "ERR: CAR: expected a list"
+  "ERR: CAR: expected a list, got 5"
 -- A cell with no contents before the binding has none after it.
 #guard run "(seq (dynbind (((dyn Z) (quote 2))) (dyn Z)) (dyn Z))" == "ERR: Unbound variable: Z"
 #guard run "(dynbind (((dyn Z) (quote 2))) (dyn Z))" == "2"
@@ -102,7 +101,7 @@ open LamedhTest.Eval
 -- parent is the handle's environment: re-signalling it delivers it unchanged.
 -- (handler-case (car 5) (error (e) (error e))) => Error: CAR: expected a list, got 5
 #guard run "(handle (prim car (quote 5)) ((error e (prim error (lex 0 0)))))" ==
-  "ERR: CAR: expected a list"
+  "ERR: CAR: expected a list, got 5"
 #guard run "(let ((A (quote 3))) (handle (prim error (quote \"x\")) ((error e (lex 1 0)))))" == "3"
 -- (handler-case (error "a") (error (e) (error "b"))) => Error: b
 #guard run "(handle (prim error (quote \"a\")) ((error e (prim error (quote \"b\")))))" == "ERR: b"
