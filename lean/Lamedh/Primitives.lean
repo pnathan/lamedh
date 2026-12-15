@@ -270,5 +270,11 @@ def Prim.apply : Prim → List Value → Store → Outcome
           | [] => .nil
         let (c, s₁) := s.alloc (.condition (messageText s v) data)
         .err (.loc c) s₁
+  -- The environment primitives (`Prim.needsEnv`) are applied by
+  -- `applyPrim` (`Lamedh.Eval`), which has the current environment and the
+  -- evaluator; the evaluator never calls `Prim.apply` on them.
+  | p@.eval, _, s | p@.theEnvironment, _, s | p@.makeEnvironment, _, s
+  | p@.envLookup, _, s | p@.envDefine, _, s =>
+    raise s!"core error: {p.name} needs the current environment" s
 
 end Lamedh

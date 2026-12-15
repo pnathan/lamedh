@@ -134,9 +134,9 @@ def messageOf (build : Store → (Value → Store → Outcome) → Outcome) : Op
   Prim.apply .eq [x, y] s') == some .nil
 #guard messageOf (fun s k => cellIn s (.operative "O" "E" (.var (.lex 0 0)) 0) k) == some "<vau>"
 -- eq: environments by identity
-#guard okVal (cellIn Store.empty (.env [] none) fun x s =>
-  cellIn s (.env [] none) fun y s' => Prim.apply .eq [x, y] s') == some .nil
-#guard okVal (cellIn Store.empty (.env [] none) fun x s => Prim.apply .eq [x, x] s) == some .t
+#guard okVal (cellIn Store.empty (.env [] (.root none)) fun x s =>
+  cellIn s (.env [] (.root none)) fun y s' => Prim.apply .eq [x, y] s') == some .nil
+#guard okVal (cellIn Store.empty (.env [] (.root none)) fun x s => Prim.apply .eq [x, x] s) == some .t
 -- eq: different kinds are never EQ
 #guard okVal (cellIn Store.empty (.str "A") fun x s => Prim.apply .eq [x, sym "A"] s) == some .nil
 #guard okVal (consIn Store.empty (i 1) (i 2) fun x s =>
@@ -235,7 +235,7 @@ def messageOf (build : Store → (Value → Store → Outcome) → Outcome) : Op
   == some "(\"a\\\"b\\\\c\\td\\re\")"
 #guard messageOf (fun s k => cellIn s (.prim .car) k) == some "<builtin>"
 #guard messageOf (fun s k => cellIn s (.closure ["X"] none (.var (.lex 0 0)) 0) k) == some "<lambda>"
-#guard messageOf (fun s k => cellIn s (.env [] none) k) == some "<environment>"
+#guard messageOf (fun s k => cellIn s (.env [] (.root none)) k) == some "<environment>"
 #guard messageOf (fun s k => cellIn s (.condition "z" (i 5)) fun c s₁ =>
   cellIn s₁ (.condition "q" .nil) fun c' s₂ => listIn s₂ [c, c'] k)
   == some "(#<error \"z\" 5> #<error \"q\">)"
@@ -289,7 +289,7 @@ def aRepeat (n : Nat) : String := "".pushn 'a' n
 #guard msgCell .car (.str "ab") (fun x => [x]) == some "CAR: expected a list, got \"ab\""
 #guard msgCell .cdr (.str "a\"b\\c") (fun x => [x]) == some "CDR: expected a list, got \"a\\\"b\\\\c\""
 #guard msgCell .car (.prim .car) (fun x => [x]) == some "CAR: expected a list, got <builtin>"
-#guard msgCell .car (.env [] none) (fun x => [x]) == some "CAR: expected a list, got <environment>"
+#guard msgCell .car (.env [] (.root none)) (fun x => [x]) == some "CAR: expected a list, got <environment>"
 #guard msgCell .car (.condition "m" .nil) (fun x => [x])
   == some "CAR: expected a list, got #<error \"m\">"
 #guard msgCell .add (.condition "m" (i 5)) (fun x => [i 1, x])
@@ -386,9 +386,12 @@ def aRepeat (n : Nat) : String := "".pushn 'a' n
   Prim.apply .eq [x, y] s₃) == some .nil
 
 -- primitive names round-trip
-#guard [Prim.cons, .car, .cdr, .eq, .atom, .null, .add, .sub, .mul, .lt, .numEq, .error].all
+#guard [Prim.cons, .car, .cdr, .eq, .atom, .null, .add, .sub, .mul, .lt, .numEq, .error,
+    .eval, .theEnvironment, .makeEnvironment, .envLookup, .envDefine].all
   fun p => Prim.ofName p.name == some p
-#guard Prim.ofName "EVAL" == none
+#guard Prim.ofName "EVAL" == some .eval
+#guard Prim.ofName "ENVIRONMENT-LOOKUP" == some .envLookup
+#guard Prim.ofName "eval" == none
 #guard Prim.ofName "car" == none
 
 end LamedhTest

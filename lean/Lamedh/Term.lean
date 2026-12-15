@@ -1,3 +1,4 @@
+import Lamedh.Atom
 import Lamedh.Datum
 import Lamedh.Reader
 
@@ -71,6 +72,21 @@ inductive Term where
   | handle : Term → List (String × String × Term) → Term
   | fence : List String → Term → Term
   | prim : String → List Term → Term
+  /-- An already computed value, evaluating to itself: internal, never
+  read from Core text. A form evaluated at run time (`formTerm`, L7, #917)
+  is translated from the value it is, and its quoted data and
+  self-evaluating atoms are these same values, not copies. -/
+  | lit : Value → Term
+  /-- `dispatch` whose operand list is an already computed value (a list,
+  possibly dotted): internal, never read from Core text. It is the image
+  of an application inside a form evaluated at run time, so that an
+  operative receives the form's own operand list (L7, #917). -/
+  | dispatchV : Term → Value → Term
+  /-- `(or a b)` on two forms: the value of `a` unless it is `NIL`, else
+the value of `b`, both in the current environment, with no frame between
+(internal, never read from Core text; the image of `or` and of a
+body-less `cond` clause in a form evaluated at run time, L7, #917). -/
+  | orElse : Term → Term → Term
 
 /- Decidable equality on terms, by structural recursion. Hand-written
 because `deriving DecidableEq` has no handler for a type that recurses
@@ -180,6 +196,20 @@ mutual
           | isTrue h2 => isTrue (by subst h1 h2; rfl)
           | isFalse _ => isFalse (by intro e; injection e; contradiction)
         else isFalse (by intro e; injection e; contradiction)
+      | .lit v, .lit w, _ =>
+        if h1 : v = w then isTrue (by subst h1; rfl)
+        else isFalse (by intro e; injection e; contradiction)
+      | .dispatchV f v, .dispatchV f' v', _ =>
+        if h2 : v = v' then
+          match Term.decEq f f' with
+          | isTrue h1 => isTrue (by subst h1 h2; rfl)
+          | isFalse _ => isFalse (by intro e; injection e; contradiction)
+        else isFalse (by intro e; injection e; contradiction)
+      | .orElse a b, .orElse a' b', _ =>
+        match Term.decEq a a', Term.decEq b b' with
+        | isTrue h1, isTrue h2 => isTrue (by subst h1 h2; rfl)
+        | isFalse _, _ => isFalse (by intro e; injection e; contradiction)
+        | _, isFalse _ => isFalse (by intro e; injection e; contradiction)
       | .prim p as, .prim p' as', _ =>
         if h1 : p = p' then
           match Term.decEqList as as' with

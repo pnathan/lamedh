@@ -85,7 +85,7 @@ float: the reference prints `(A (B . C) "s" -3)`. -/
 #guard show' (mk (.prim .car)) == "<builtin>"
 #guard show' (mk (.closure ["X"] none (.quote .nil) 0)) == "<lambda>"
 #guard show' (mk (.operative "X" "E" (.quote .nil) 0)) == "<vau>"
-#guard show' (mk (.env [] none)) == "<environment>"
+#guard show' (mk (.env [] (.root none))) == "<environment>"
 #guard show' (do let c ← mk (.prim .cons); mkList [c]) == "(<builtin>)"
 
 /-! Conditions: `#<error "msg">`, plus the printed data when it is not `NIL`;

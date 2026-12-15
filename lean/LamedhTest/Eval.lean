@@ -339,11 +339,6 @@ discarded like a cleanup's value, error or throw (see `eval`). -/
 #guard runN 200 "(unwind-protect (prim error (quote \"one\"))
   (letrec ((loop (lambda () (app (lex 1 0))))) (app (lex 0 0))))" == "OUT-OF-FUEL"
 
-/-! ## Terms of later stages -/
-
-#guard run "(opapp (vau (o e) (lex 0 0)) 1)" ==
-  "ERR: core error: term not in the evaluated fragment (L7)"
-
 /-! ## Reduction by the kernel
 
 The evaluator unfolds by `rfl` and `decide`, not only under `#guard`. -/
