@@ -34,7 +34,27 @@
 ;;; being data).  `fence` carries capabilities only; fuel is out of scope
 ;;; (D11).
 ;;;
-;;; ELABORATE itself is a stub until E1..E13 land: it signals for every form.
+;;; ELABORATE (E1, #894) handles atoms, QUOTE, IF, PROGN and SETQ; every other
+;;; form signals `elaborate: unsupported form` until E2..E13 land.  Decisions:
+;;;
+;;;   * Self-evaluating atoms (KERNEL.md Part VI): an integer, a string, NIL,
+;;;     T and a keyword each elaborate to `(quote ATOM)`.  T is a constant
+;;;     (`(setq t 1)` is an error), so it is never a variable.  Floats, chars
+;;;     and every opaque value are self-evaluating in the reference but are
+;;;     not Core datums (D4), so they signal.
+;;;   * A bare symbol elaborates to `(global SYM)`: E1 has no scope
+;;;     information, so every free symbol is global.  E5 (#898) replaces this
+;;;     one clause (and the SETQ target) with lex/global/dyn resolution; no
+;;;     other clause depends on it.  Special-form names are not reserved as
+;;;     variables (`(let ((if 3)) if)` is 3), so a bare `IF` is `(global IF)`.
+;;;   * `(quote d)` is kept as `(quote d)`; d must be a Core datum.
+;;;   * `(if a b c)` needs exactly three operands in every position.
+;;;   * `(progn)` is `(quote nil)`, `(progn e)` is E (a one-term SEQ is E),
+;;;     `(progn e1 e2 ...)` is `(seq E1 E2 ...)`.
+;;;   * `(setq)` is `(quote nil)`; `(setq v e ...)` is `(set! V E)` per pair,
+;;;     joined by SEQ when there are several (value: the last assignment's).
+;;;     The target is `(global V)` until E5.  The reference creates a binding
+;;;     when none exists (KERNEL.md Part VI); that run-time rule is E5/E6's.
 
 ;; Length of a proper list, or -1 when X is not one.
 (defun $elab-proper-length (x)
@@ -172,8 +192,71 @@ Accepts exactly what lean/Lamedh/Term.lean `Term.ofDatum` accepts."
                 (and (>= n 2) ($elab-sym-p (cadr x)) ($elab-term-list-p (cddr x))))
                (t nil)))))
 
+(defun $elab-keyword-p (x)
+  (and (symbolp x) x (equal (char-at (princ-to-string x) 0) ":")))
+
+(defun $elab-quoted (x) (list 'quote x))
+
+;; Elaborate each form of the proper list FORMS.
+(defun $elab-each (forms)
+  (let ((out nil))
+    (while (consp forms)
+      (setq out (cons (elaborate (car forms)) out))
+      (setq forms (cdr forms)))
+    (reverse out)))
+
+(defun $elab-setq-target (v)
+  (if (and v (symbolp v) (not ($elab-keyword-p v)) (not (eq v t)))
+      (list 'global v)
+      (error "elaborate: setq variable must be a non-keyword symbol other than T")))
+
+(defun $elab-setq (pairs)
+  (let ((out nil))
+    (while (consp pairs)
+      (if (consp (cdr pairs))
+          (setq out (cons (list 'set! ($elab-setq-target (car pairs))
+                                (elaborate (cadr pairs)))
+                          out))
+          (error "elaborate: setq requires an even number of operands"))
+      (setq pairs (cddr pairs)))
+    (cond ((null out) (list 'quote nil))
+          ((null (cdr out)) (car out))
+          (t (cons 'seq (reverse out))))))
+
 (defun elaborate (form)
-  "Elaborate surface FORM to Core.  Scaffold: signals for every form until E1+ land."
-  (error "elaborate: unsupported form"))
+  "Elaborate surface FORM to Core (E1: atoms, quote, if, progn, setq)."
+  (cond ((null form) (list 'quote nil))
+        ((eq form t) (list 'quote t))
+        ((symbolp form) (if ($elab-keyword-p form)
+                            ($elab-quoted form)
+                            (list 'global form)))
+        ((stringp form) ($elab-quoted form))
+        ((numberp form)
+         (if (floatp form)
+             (error "elaborate: float is not a Core datum")
+             ($elab-quoted form)))
+        ((not (consp form)) (error "elaborate: atom is not a Core datum"))
+        (t
+         (let ((h (car form)) (n ($elab-proper-length form)))
+           (cond ((eq h 'quote)
+                  (if (and (= n 2) (core-datum-p (cadr form)))
+                      ($elab-quoted (cadr form))
+                      (error "elaborate: quote takes exactly one datum operand")))
+                 ((eq h 'if)
+                  (if (= n 4)
+                      (list 'if (elaborate (cadr form))
+                            (elaborate (car (cddr form)))
+                            (elaborate (cadr (cddr form))))
+                      (error "elaborate: if takes exactly three operands")))
+                 ((eq h 'progn)
+                  (cond ((< n 0) (error "elaborate: progn operands must be a proper list"))
+                        ((= n 1) (list 'quote nil))
+                        ((= n 2) (elaborate (cadr form)))
+                        (t (cons 'seq ($elab-each (cdr form))))))
+                 ((eq h 'setq)
+                  (if (>= n 0)
+                      ($elab-setq (cdr form))
+                      (error "elaborate: setq operands must be a proper list")))
+                 (t (error "elaborate: unsupported form")))))))
 
 (provide 'elaborate)
