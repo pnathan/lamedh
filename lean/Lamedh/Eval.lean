@@ -117,8 +117,8 @@ current environment and the mask both allow it.
 - `(opapp f d…)` evaluates `f`, which must be an operative (the
   elaborator's claim; a non-operative is an error, with no reference
   counterpart), and calls it (`callOperative`): a fresh child of its
-  definition environment binds `o` to a fresh list of the operand data
-  and `e` to the caller's environment, a full first-class environment
+  definition environment binds `o` to the site's operand list (allocated
+  once at load, `Term.opappV`, #957) and `e` to the caller's environment, a full first-class environment
   (D9; attenuation is #777), and the body runs there.
 - `(dispatch f d…)` evaluates `f` and tests its kind at run time (D1,
   `dispatchOn`): an operative is called as by `opapp`; anything else is
@@ -134,8 +134,9 @@ current environment and the mask both allow it.
   `unwind-protect`, `and`, `or` and `cond` are translated; any other
   special form, and any library form such as `when`, needs the
   elaborator (the Lisp layer, #811) and is outside the Core subset here.
-- `Term.lit`, `Term.dispatchV` and `Term.orElse` are internal: Core text never contains
-  them (`Term.ofDatum` does not produce them); only `formTerm` does.
+- `Term.lit`, `Term.dispatchV`, `Term.opappV` and `Term.orElse` are internal:
+  Core text never contains them (`Term.ofDatum` does not produce them);
+  only `formTerm` and `Term.allocLits` do.
 - `wrap` and `unwrap` are not modelled: D10 makes them primitives once
   #776 settles their semantics, and #776 is open.
 

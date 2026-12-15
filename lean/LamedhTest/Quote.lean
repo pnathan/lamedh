@@ -53,9 +53,9 @@ open LamedhTest.Eval
 
 -- Quoted data is still the datum: ((vau (o e) o) a b) => (A B)
 #guard run "(opapp (vau (o e) (lex 0 0)) a b)" == "(A B)"
--- ... and is not copied by a mutation-free read: (equal (f) '(a b)) => T
+-- ... and its tail is one cons across calls: (eq (cdr (f)) (cdr (f))) => T
 #guard run "(let ((f (lambda () (opapp (vau (o e) (lex 0 0)) a b))))
-  (prim eq (prim car (app (lex 0 0))) (prim car (app (lex 0 0)))))" == "T"
+  (prim eq (prim cdr (app (lex 0 0))) (prim cdr (app (lex 0 0)))))" == "T"
 
 -- The pre-pass leaves no `quote` in a loaded term: it allocates, in order,
 -- the datum of each quote and each operand list.
