@@ -2,14 +2,15 @@ import Lamedh.Outcome
 import Lamedh.Primitives
 
 /-!
-# The bounded evaluator for the pure fragment (L4, #914)
+# The bounded evaluator (L4–L7, #914–#917)
 
 `eval : Nat → Store → Env → Term → Outcome` gives the meaning of the Core
 terms `var`, `quote`, `lambda`, `app`, `if`, `let`, `letrec`, `set!`, `seq`
 and `prim` (#811, D1, D3, D4); from L5 (#915), `catch`, `throw` and
-`unwind-protect`; and from L6 (#916), `dynbind`, `handle` and `fence`. The
-other constructors (`vau`, `opapp`, `dispatch`) evaluate to an error for
-now; L7 (#917) gives them their meaning by extending this same function.
+`unwind-protect`; from L6 (#916), `dynbind`, `handle` and `fence`; and
+from L7 (#917), `vau`, `opapp`, `dispatch` and the environment primitives
+`eval`, `the-environment`, `make-environment`, `environment-lookup` and
+`environment-define`. Every constructor of `Term` now has a meaning.
 
 ## The bound
 
@@ -22,33 +23,42 @@ monotonicity of T1 (#922) is a plain induction on `n`.
 
 The helpers `evalArgs`, `evalSeq` and `evalInits` take the evaluator one
 level down as a function argument (`ev = eval n · ρ`) and recurse on the
-list. `eval` itself is structurally recursive on the bound alone, with no
+list; `applyPrim`, `applyFn`, `evalValue` and `callOperative` take it with
+the environment still open (`ev = eval n`), because `eval` (the primitive),
+a closure body and an operative body run in another environment. `eval`
+itself is structurally recursive on the bound alone (`Nat.brecOn`), with no
 mutual block and no well-founded recursion, so it unfolds by `simp [eval]`
-or `rfl` on concrete inputs.
+or `rfl` on concrete inputs. The primitive `eval` re-enters the evaluator
+inside that same recursion: its form is evaluated at `n`, the level its
+arguments were evaluated at, exactly as a closure body is.
 
 ## Environments, globals and dynamic cells
 
 An environment `Env` is a store location holding a frame, a
-`Cell.env bindings parent` (`Lamedh.Value`). Frames live in the store, not
+`Cell.env bindings link` (`Lamedh.Value`). Frames live in the store, not
 in the term or the argument, for three reasons:
 
 - a closure captures its environment as a location (`Cell.closure`), and
   `set!` on a captured variable must be seen by every closure sharing the
   frame, so frames are mutable cells;
 - an environment is a first-class value (D9): `the-environment`,
-  `make-environment`, environment lookup and definition (L7, #917) need an
-  environment to be a `Value`, and here it already is one, `.loc ρ`;
+  `make-environment`, `environment-lookup` and `environment-define` (L7,
+  #917) need an environment to be a `Value`, and it is one, `.loc ρ`;
 - `letrec` needs a frame that exists before its initializers run.
 
 A `(lex depth index)` variable walks `depth` parent links from the current
 frame and selects the binding at position `index` of that frame. Frames
 keep their names (`List (String × Value)`), which `lex` does not use, so
-that first-class environments can be searched and extended by name (L7).
+that first-class environments can be searched and extended by name:
+`environment-lookup`, `environment-define`, and the symbols of a form
+evaluated at run time (`formTerm`), read by name.
 Positions are the parameters in order, then the rest parameter, for a
 closure frame, and the bindings in order for `let` and `letrec`.
 
 The **root frame** of an environment is the frame reached by following
-parent links until there is none. It holds the global cells: `(global X)`
+parent links until there is none. Every other frame records its root as
+well as its parent (`Link.child parent root`), so `rootOf` reads it
+without a walk. The root holds the global cells: `(global X)`
 reads and writes the binding of `X` in the root frame of the current
 environment, as the reference's root frame *is* the symbol's value cell
 (KERNEL Part VI, "Variable resolution"). Reading an absent global is an
@@ -59,11 +69,13 @@ A `(dyn X)` variable denotes the **same** cell as `(global X)`: the
 reference has one value cell per symbol, and a dynamic variable is that
 cell under shallow binding (KERNEL Part VI, "Dynamic variables"). Whether
 a name is dynamic is decided by the elaborator (cross-cutting question 1
-of `docs/core-inventory.md`), so no registry is kept here. `dynbind` (L6,
+of `docs/core-inventory.md`), so no registry is kept here. (The reference
+runs an operative's body with the caller's dynamic registry,
+`new_child_with_dynamic`; with no registry, there is nothing to pass.) `dynbind` (L6,
 #916) is then save, write, evaluate, restore on every outcome, on this
 same cell, and needs no new component of `Env`.
 
-## The capability mask
+## Capabilities
 
 `fence`'s attenuation mask (KERNEL Part IX) is `Store.mask`, not part of
 `Env`: it follows the call, not the lexical scope, so a closure created
@@ -71,12 +83,19 @@ inside a fence and called outside it runs unmasked, and a callee whose
 environment has another root is still masked. Threading it through the
 store keeps `eval`'s signature `Nat → Store → Env → Term → Outcome`.
 
+The **standing grant** (KERNEL Part IX) belongs to an environment, not to
+the dynamic extent: it is recorded in the root frame (`Link.root`), shared
+by every frame under it, `(make-environment e)` included, and is empty for
+`(make-environment)`. `World.init` grants everything, the CLI's default.
+A gated operation (`requireCap`) proceeds only when the grant of the
+current environment and the mask both allow it.
+
 ## Choices within the pure fragment
 
 - `app` evaluates the operator, then the operands left to right, each
   once (KERNEL Part VI); the value applied must be a closure or a
-  primitive cell. An operative reached through `app` is "not a function"
-  here; L7 (#917) decides `opapp` and `dispatch`.
+  primitive cell (`applyFn`). An operative reached through `app` is "not
+  a function", as the reference's `funcall` of one is.
 - `let` evaluates every initializer in the outer environment, left to
   right, then allocates one frame (parallel `let`, KERNEL Part VI).
 - `letrec` allocates its frame first, with every name bound to `NIL`,
@@ -90,10 +109,33 @@ store keeps `eval`'s signature `Nat → Store → Env → Term → Outcome`.
   on every evaluation; the identity of a quoted literal across
   evaluations is not modelled (see the PR for #914).
 
-The walk to the root is bounded by `s.nextFree + 1`, not by the evaluator
-bound: a frame's parent is always allocated before the frame, so a chain
-visits at most `s.nextFree` locations. The bound never runs out on a store
-built by `Store.alloc`; if it did, the variable would read as unbound.
+## Operatives and run-time evaluation (L7)
+
+- `(vau (o e) body)` allocates an operative over the current environment.
+- `(opapp f d…)` evaluates `f`, which must be an operative (the
+  elaborator's claim; a non-operative is an error, with no reference
+  counterpart), and calls it (`callOperative`): a fresh child of its
+  definition environment binds `o` to a fresh list of the operand data
+  and `e` to the caller's environment, a full first-class environment
+  (D9; attenuation is #777), and the body runs there.
+- `(dispatch f d…)` evaluates `f` and tests its kind at run time (D1): an
+  operative is called as by `opapp`; anything else is applied as by `app`
+  to the operands evaluated left to right in the current environment,
+  each as the form it is (`formTerm`).
+- A form given as data, the argument of `eval` or an operand of an
+  applicative reached by `dispatch`, is evaluated as `formTerm` of it: a
+  Core term that reads its symbols by name in the environment it runs in
+  and applies by `dispatch`. Special forms other than `quote` and `if` in
+  such a form need the elaborator (the Lisp layer, #811) and are outside
+  the Core subset here.
+- `wrap` and `unwrap` are not modelled: D10 makes them primitives once
+  #776 settles their semantics, and #776 is open.
+
+A walk along the frame chain by name (`nameLookup`) is bounded by
+`s.nextFree + 1`, not by the evaluator bound: a frame's parent is always
+allocated before the frame, so a chain visits at most `s.nextFree`
+locations. The bound never runs out on a store built by `Store.alloc`; if
+it did, the name would read as unbound.
 -/
 namespace Lamedh
 
@@ -175,20 +217,23 @@ def frameAt (s : Store) : Nat → Env → Option Env
     | _ => none
   | d + 1, ρ =>
     match s.cells ρ with
-    | some (.env _ (some p)) => frameAt s d p
+    | some (.env _ (.child p _)) => frameAt s d p
     | _ => none
 
-/-- The root frame of `ρ` (the one with no parent), within `k` links. -/
-def rootFrom (s : Store) : Nat → Env → Option Env
-  | 0, _ => none
-  | k + 1, ρ =>
-    match s.cells ρ with
-    | some (.env _ none) => some ρ
-    | some (.env _ (some p)) => rootFrom s k p
-    | _ => none
+/-- The root frame of `ρ`: it holds the global (and dynamic) cells and the
+standing capability grant. A frame records its root (`Link`), so no chain
+is walked. -/
+def rootOf (s : Store) (ρ : Env) : Option Env :=
+  match s.cells ρ with
+  | some (.env _ (.root _)) => some ρ
+  | some (.env _ (.child _ r)) => some r
+  | _ => none
 
-/-- The root frame of `ρ`: it holds the global (and dynamic) cells. -/
-def rootOf (s : Store) (ρ : Env) : Option Env := rootFrom s (s.nextFree + 1) ρ
+/-- The link of a new frame whose parent is `ρ`: `ρ` and `ρ`'s root. Every
+frame the evaluator allocates has an environment as its parent, so the
+fallback (`ρ` as its own root) is never taken from `World.init`. -/
+def childOf (s : Store) (ρ : Env) : Link :=
+  .child ρ ((rootOf s ρ).getD ρ)
 
 /-- The name a variable refers to, for messages. -/
 def Var.name : Var → String
@@ -277,8 +322,8 @@ def nameLookup (s : Store) (x : String) : Nat → Env → Option Value
       | some v => some v
       | none =>
         match p with
-        | some q => nameLookup s x k q
-        | none => none
+        | .child q _ => nameLookup s x k q
+        | .root _ => none
     | _ => none
 
 /-- The reference's message for applying a non-function in `ρ`
@@ -427,21 +472,305 @@ def attenuate (caps : List String) : Option (List String) → Option (List Strin
   | none => some caps
   | some m => some (caps.filter (fun c => m.contains c))
 
-/-- Whether the current mask allows capability `c`. With no fence active
-everything is allowed: the Core world stands for the CLI's default, all
-capabilities granted; the standing grant is not modelled (see `eval`). -/
-def capAllowed (s : Store) (c : String) : Bool :=
-  match s.mask with
+/-- Whether a grant or mask (`none`: everything) allows capability `c`. -/
+def capsAllow (g : Option (List String)) (c : String) : Bool :=
+  match g with
   | none => true
   | some m => m.contains c
 
+/-- The standing capability grant of `ρ`'s world (KERNEL Part IX): the
+grant recorded in its root frame. An environment without a root frame
+has no grant. -/
+def grantOf (s : Store) (ρ : Env) : Option (List String) :=
+  match rootOf s ρ with
+  | some r =>
+    match s.cells r with
+    | some (.env _ (.root g)) => g
+    | _ => some []
+  | none => some []
+
+/-- Whether capability `c` may be used in `ρ`: the standing grant of `ρ`'s
+world allows it **and** the current mask does (KERNEL Part IX: "an
+operation proceeds only when the standing grant permits it and the mask
+(if any) permits it"). `World.init` grants everything, the CLI's default;
+`(make-environment)` grants nothing. -/
+def capAllowed (s : Store) (ρ : Env) (c : String) : Bool :=
+  capsAllow (grantOf s ρ) c && capsAllow s.mask c
+
 /-- The capability gate (KERNEL Part IX) a gated primitive calls before
-acting: continue with `k` if the mask allows `c`, otherwise signal an
-ordinary error (D11: denial is `err`). No D3 primitive is gated, so no
-Core-subset program reaches the denial branch (see `eval`). -/
-def requireCap (c : String) (s : Store) (k : Store → Outcome) : Outcome :=
-  if capAllowed s c then k s
-  else raise s!"capability denied: {c} (attenuated by an enclosing fence)" s
+acting: continue with `k` if `c` is allowed in `ρ`, otherwise signal an
+ordinary error (D11: denial is `err`) with the reference's message, which
+distinguishes "never granted" from "granted but attenuated by an
+enclosing fence" (`require_*`, `src/evaluator/builtins_core.rs`). No D3
+primitive is gated, so no Core-subset program reaches a denial. -/
+def requireCap (c : String) (s : Store) (ρ : Env) (k : Store → Outcome) : Outcome :=
+  if capAllowed s ρ c then k s
+  else if capsAllow (grantOf s ρ) c then
+    raise s!"capability denied: {c} (attenuated by an enclosing fence)" s
+  else
+    raise s!"{c} capability is not enabled (grant it via --capability {c} or the host API)" s
+
+/-! ## Operatives, first-class environments and run-time evaluation (L7, #917) -/
+
+/-- The D3 primitives, in a fixed order: those of `Prim.apply`, then the
+environment primitives. -/
+def Prim.all : List Prim :=
+  [.cons, .car, .cdr, .eq, .atom, .null, .add, .sub, .mul, .lt, .numEq, .error,
+   .eval, .theEnvironment, .makeEnvironment, .envLookup, .envDefine]
+
+/-- Allocate one primitive cell per name, returning the root bindings. -/
+def allocPrims (s : Store) : List Prim → List (String × Value) × Store
+  | [] => ([], s)
+  | p :: ps =>
+    let (l, s₁) := s.alloc (.prim p)
+    let (bs, s₂) := allocPrims s₁ ps
+    ((p.name, .loc l) :: bs, s₂)
+
+/-- A fresh world: one primitive cell per D3 primitive, then a root frame
+binding each primitive's name to its cell and `T` to the symbol `T`, with
+standing capability grant `g`. This is the reference's
+`Environment::new_with_builtins` restricted to Core: a fresh root holds the
+builtins and `T` (KERNEL Part IV), and nothing of the world it was made
+from. -/
+def makeRoot (s : Store) (g : Option (List String)) : Env × Store :=
+  let (bs, s₁) := allocPrims s Prim.all
+  s₁.alloc (.env (bs ++ [("T", Value.t)]) (.root g))
+
+/-- The environment a value denotes, if it is one. -/
+def envOf (s : Store) : Value → Option Env
+  | .loc l =>
+    match s.cells l with
+    | some (.env ..) => some l
+    | _ => none
+  | _ => none
+
+/-- The operative a value denotes, if it is one: operand and environment
+parameters, body and definition environment. -/
+def operativeOf (s : Store) : Value → Option (String × String × Term × Env)
+  | .loc l =>
+    match s.cells l with
+    | some (.operative o e body cenv) => some (o, e, body, cenv)
+    | _ => none
+  | _ => none
+
+/-- The datum `ds` as one proper list. -/
+def datumOfList : List Datum.Datum → Datum.Datum
+  | [] => .nil
+  | d :: ds => .cons d (datumOfList ds)
+
+/-- The elements of a proper list datum, or the tail that is not `NIL`. -/
+def datumList : Datum.Datum → Except Datum.Datum (List Datum.Datum)
+  | .nil => .ok []
+  | .cons a d =>
+    match datumList d with
+    | .ok ds => .ok (a :: ds)
+    | .error t => .error t
+  | t => .error t
+
+/-- The datum a value denotes as a form, within `k` steps: an integer, a
+symbol, `NIL`, a string, or a cons of these. A closure, operative,
+primitive, environment or condition has none. Every cons field points to
+an earlier location (see `valueEq`), so `s.nextFree + 1` steps suffice. -/
+def valueDatum (s : Store) : Nat → Value → Option Datum.Datum
+  | 0, _ => none
+  | k + 1, v =>
+    match v with
+    | .int x => some (.int x.toInt)
+    | .sym x => some (.sym x)
+    | .nil => some .nil
+    | .loc l =>
+      match s.cells l with
+      | some (.str x) => some (.str x)
+      | some (.cons a d) =>
+        match valueDatum s k a, valueDatum s k d with
+        | some a', some d' => some (.cons a' d')
+        | _, _ => none
+      | _ => none
+
+/-- The reference's special forms (`SymbolTable::intern`,
+`src/environment.rs`; `docs/core-inventory.md`). -/
+def surfaceSpecialForms : List String :=
+  ["QUOTE", "QUASIQUOTE", "COND", "IF", "AND", "OR", "UNWIND-PROTECT", "CATCH", "THROW",
+   "BLOCK", "RETURN-FROM", "HANDLER-CASE", "DEF", "DEFDYNAMIC", "DEFVAR", "LAMBDA",
+   "FUNCTION", "LABEL", "DEFINE", "DEFEXPR", "DEFMACRO", "DEFUN-TYPED", "WITH-FUEL",
+   "WITH-CAPABILITIES", "DEFUN*", "JIT-OPTIMIZE", "CHECK-TYPE", "DEFSTRUCT-TYPED",
+   "DECLARE-TYPED", "PROGN", "SETQ", "PROG", "RETURN", "GO", "FOR", "WHILE", "LET",
+   "LET*", "MACRO", "FEXPR", "VAU", "$VAU"]
+
+/-- A term that signals `msg` when evaluated. -/
+def errTerm (msg : String) : Term := .prim "ERROR" [.quote (.str msg)]
+
+/-- The variable `x` read by name in the current environment, when the
+term runs: `(prim ENVIRONMENT-LOOKUP (quote x) (prim THE-ENVIRONMENT))`. -/
+def lookupTerm (x : String) : Term :=
+  .prim "ENVIRONMENT-LOOKUP" [.quote (.sym x), .prim "THE-ENVIRONMENT" []]
+
+/-- The Core term that evaluates a form given as data: the meaning of
+`eval` on a form, and of an operand of `dispatch` whose operator turns out
+to be applicative. It is the run-time counterpart of the elaborator for
+the forms that need no static context:
+
+- an integer, a string or `NIL` evaluates to itself, `(quote d)` to `d`;
+- a symbol is read **by name** in the environment the term runs in
+  (`lookupTerm`), along the frame chain to the root, where the globals
+  are; this is why frames keep their names;
+- `(if c a b)` is `ite` of the three forms;
+- any other cons is an application whose operator kind is unknown:
+  `dispatch` of the operator form and the operands, as data;
+- a dotted operand list, `quote` or `if` with the wrong number of
+  operands, and every other special form signal an error when reached.
+
+The other special forms (`lambda`, `let`, `setq`, …) need the elaborator,
+which is the Lisp layer (#811, `lib/48-elaborate.lisp`), not this
+definition: in a form evaluated at run time they are outside the Core
+subset. `formTerm` is total and structural, and allocates nothing, so a
+form's errors are signalled in evaluation order. -/
+def formTerm : Datum.Datum → Term
+  | .int i => .quote (.int i)
+  | .str x => .quote (.str x)
+  | .nil => .quote .nil
+  | .sym x => lookupTerm x
+  | .cons (.sym "QUOTE") (.cons d .nil) => .quote d
+  | .cons (.sym "IF") (.cons c (.cons a (.cons b .nil))) =>
+    .ite (formTerm c) (formTerm a) (formTerm b)
+  | .cons h rest =>
+    match h with
+    | .sym x =>
+      if x = "QUOTE" then errTerm "quote takes exactly one argument"
+      else if x = "IF" then
+        errTerm "IF takes exactly three operands (test then else); for one arm use WHEN or UNLESS"
+      else if surfaceSpecialForms.contains x then
+        errTerm s!"core error: special form {x} in an evaluated form is outside the Core subset"
+      else
+        match datumList rest with
+        | .ok ds => .dispatch (lookupTerm x) ds
+        | .error t =>
+          errTerm s!"function call arguments must be a proper list, got tail {Datum.printDatum t}"
+    | _ =>
+      match datumList rest with
+      | .ok ds => .dispatch (formTerm h) ds
+      | .error t =>
+        errTerm s!"function call arguments must be a proper list, got tail {Datum.printDatum t}"
+
+/-- `eval` of the value `x` in `ρ`, through `ev`: a value that is a form is
+evaluated as `formTerm` of its datum; a closure, operative, primitive,
+environment or condition is self-evaluating (KERNEL Part VI). A cons that
+contains such a value has no datum and is outside the Core subset. -/
+def evalValue (ev : Store → Env → Term → Outcome) (ρ : Env) (x : Value) (s : Store) :
+    Outcome :=
+  match valueDatum s (s.nextFree + 1) x with
+  | some d => ev s ρ (formTerm d)
+  | none =>
+    match x with
+    | .loc l =>
+      match s.cells l with
+      | some (.cons ..) =>
+        raise s!"core error: EVAL of a form holding a non-datum value is outside the Core subset: {errVal s x}" s
+      | _ => .ok x s
+    | _ => .ok x s
+
+/-- Apply a D3 primitive in `ρ`, through `ev` for `eval` (KERNEL Part VI,
+Part XI; `src/evaluator/apply.rs`). The environment primitives are given
+here, the others by `Prim.apply`:
+
+- `(eval x)` evaluates `x` in `ρ`, `(eval x e)` in `e` (`evalValue`); the
+  form is evaluated at the evaluator's current bound, as one more `eval`
+  step. Like the reference, this is not a tail call.
+- `(the-environment)` is `ρ` itself, so two calls in one frame are `EQ`.
+- `(make-environment)` is a fresh world (`makeRoot`) whose standing grant
+  is empty (KERNEL Part IX); `(make-environment e)` a fresh, empty child
+  frame of `e`, sharing `e`'s root, globals and grant.
+- `(environment-lookup sym e)` is the first binding of `sym` along `e`'s
+  frame chain, the root included: `(eval 'sym e)` in the reference.
+- `(environment-define sym v e)` binds `sym` to `v` in `e`'s own frame,
+  overwriting a binding there or adding one after the others (so lexical
+  positions do not move), and returns `sym`: `(eval '(def sym v) e)` in
+  the reference, or `(define ((sym v)))` in a child frame.
+
+Arity and type messages are the reference's for `eval`,
+`the-environment` and `make-environment`; the reference has no
+`environment-lookup`/`environment-define`, so theirs follow its wording. -/
+def applyPrim (ev : Store → Env → Term → Outcome) (ρ : Env) (p : Prim) (vs : List Value)
+    (s : Store) : Outcome :=
+  match p with
+  | .eval =>
+    match vs with
+    | [x] => evalValue ev ρ x s
+    | [x, e] =>
+      match envOf s e with
+      | some l => evalValue ev l x s
+      | none => raise s!"EVAL: second argument must be an environment, got {errVal s e}" s
+    | _ => raise "eval takes 1 or 2 arguments" s
+  | .theEnvironment =>
+    match vs with
+    | [] => .ok (.loc ρ) s
+    | _ => raise "the-environment takes no arguments" s
+  | .makeEnvironment =>
+    match vs with
+    | [] =>
+      let (r, s₁) := makeRoot s (some [])
+      .ok (.loc r) s₁
+    | [e] =>
+      match envOf s e with
+      | some l =>
+        let (f, s₁) := s.alloc (.env [] (childOf s l))
+        .ok (.loc f) s₁
+      | none => raise s!"MAKE-ENVIRONMENT: argument must be an environment, got {errVal s e}" s
+    | _ => raise "make-environment takes 0 or 1 arguments" s
+  | .envLookup =>
+    match vs with
+    | [.sym x, e] =>
+      match envOf s e with
+      | some l =>
+        match nameLookup s x (s.nextFree + 1) l with
+        | some v => .ok v s
+        | none => raise s!"Unbound variable: {x}" s
+      | none => raise s!"ENVIRONMENT-LOOKUP: expected an environment, got {errVal s e}" s
+    | [x, _] => raise s!"ENVIRONMENT-LOOKUP: expected a symbol, got {errVal s x}" s
+    | _ => raise "environment-lookup requires exactly 2 arguments" s
+  | .envDefine =>
+    match vs with
+    | [.sym x, v, e] =>
+      match envOf s e with
+      | some l =>
+        match s.cells l with
+        | some (.env bs k) => .ok (.sym x) (s.set l (.env (nameSet x v bs) k))
+        | _ => raise s!"ENVIRONMENT-DEFINE: expected an environment, got {errVal s e}" s
+      | none => raise s!"ENVIRONMENT-DEFINE: expected an environment, got {errVal s e}" s
+    | [x, _, _] => raise s!"ENVIRONMENT-DEFINE: expected a symbol, got {errVal s x}" s
+    | _ => raise "environment-define requires exactly 3 arguments" s
+  | p => p.apply vs s
+
+/-- Apply an applicative value `fv` to evaluated arguments `vs`, called
+from `ρ`, through `ev`: a closure binds its parameters in a fresh child of
+its captured environment and runs its body there; a primitive is
+`applyPrim`; anything else, an operative included, is "not a function"
+(KERNEL Part VI). -/
+def applyFn (ev : Store → Env → Term → Outcome) (ρ : Env) (fv : Value) (vs : List Value)
+    (s : Store) : Outcome :=
+  match fv with
+  | .loc l =>
+    match s.cells l with
+    | some (.closure ps r body cenv) =>
+      match bindParams s ps r vs with
+      | some (bs, s₁) =>
+        let (fr, s₂) := s₁.alloc (.env bs (childOf s₁ cenv))
+        ev s₂ fr body
+      | none => raise (arityMessage ps r vs) s
+    | some (.prim p) => applyPrim ev ρ p vs s
+    | _ => raise (notAFunction s ρ fv) s
+  | _ => raise (notAFunction s ρ fv) s
+
+/-- Call an operative (KERNEL Part VI, `vau`): a fresh child of its
+definition environment `cenv` binds `o` (position 0) to a fresh list of
+the unevaluated operands and `e` (position 1) to the caller's environment
+`ρ` as a first-class value (D9: the full environment, no attenuation,
+#777); the body runs there, through `ev`. -/
+def callOperative (ev : Store → Env → Term → Outcome) (ρ : Env) (o e : String) (body : Term)
+    (cenv : Env) (ds : List Datum.Datum) (s : Store) : Outcome :=
+  let (ops, s₁) := quoteDatum s (datumOfList ds)
+  let (fr, s₂) := s₁.alloc (.env [(o, ops), (e, .loc ρ)] (childOf s₁ cenv))
+  ev s₂ fr body
 
 /-! ## The evaluator -/
 
@@ -501,8 +830,12 @@ discarding it:
   `requireCap`, and a denial is an ordinary error (D11). No D3 primitive is
   gated, so within the Core subset a fence is transparent: the mask is
   observable only through `requireCap`, which a later gated primitive
-  calls. The standing grant of KERNEL Part IX is not modelled; with no
-  fence active, `requireCap` allows every name. -/
+  calls, and which also consults the standing grant of the current
+  environment's root.
+
+`vau`, `opapp` and `dispatch` (L7, #917) evaluate the operator at `n` and
+the operative's body, or the applicative's operands and body, at `n`; see
+"Operatives and run-time evaluation" above. -/
 def eval : Nat → Store → Env → Term → Outcome
   | 0, _, _, _ => .outOfFuel
   | n + 1, s, ρ, t =>
@@ -527,11 +860,11 @@ def eval : Nat → Store → Env → Term → Outcome
     | .let_ bs body =>
       match evalArgs (fun s t => eval n s ρ t) s (bs.map Prod.snd) with
       | .ok vs s₁ =>
-        let (f, s₂) := s₁.alloc (.env (bs.map Prod.fst |>.zip vs) (some ρ))
+        let (f, s₂) := s₁.alloc (.env (bs.map Prod.fst |>.zip vs) (childOf s₁ ρ))
         eval n s₂ f body
       | .stop o => o
     | .letrec bs body =>
-      let (f, s₁) := s.alloc (.env (bs.map (fun b => (b.1, Value.nil))) (some ρ))
+      let (f, s₁) := s.alloc (.env (bs.map (fun b => (b.1, Value.nil))) (childOf s ρ))
       match evalInits (fun s t => eval n s f t) f 0 s₁ bs with
       | .ok _ s₂ => eval n s₂ f body
       | .stop o => o
@@ -539,27 +872,35 @@ def eval : Nat → Store → Env → Term → Outcome
       match Prim.ofName name with
       | some p =>
         match evalArgs (fun s t => eval n s ρ t) s args with
-        | .ok vs s₁ => p.apply vs s₁
+        | .ok vs s₁ => applyPrim (fun s ρ t => eval n s ρ t) ρ p vs s₁
         | .stop o => o
       | none => raise s!"core error: unknown primitive {name}" s
     | .app f args =>
       match eval n s ρ f with
       | .ok fv s₁ =>
         match evalArgs (fun s t => eval n s ρ t) s₁ args with
-        | .ok vs s₂ =>
-          match fv with
-          | .loc l =>
-            match s₂.cells l with
-            | some (.closure ps r body cenv) =>
-              match bindParams s₂ ps r vs with
-              | some (bs, s₃) =>
-                let (fr, s₄) := s₃.alloc (.env bs (some cenv))
-                eval n s₄ fr body
-              | none => raise (arityMessage ps r vs) s₂
-            | some (.prim p) => p.apply vs s₂
-            | _ => raise (notAFunction s₂ ρ fv) s₂
-          | _ => raise (notAFunction s₂ ρ fv) s₂
+        | .ok vs s₂ => applyFn (fun s ρ t => eval n s ρ t) ρ fv vs s₂
         | .stop o => o
+      | o => o
+    | .vau o e body =>
+      let (l, s₁) := s.alloc (.operative o e body ρ)
+      .ok (.loc l) s₁
+    | .opapp f ds =>
+      match eval n s ρ f with
+      | .ok fv s₁ =>
+        match operativeOf s₁ fv with
+        | some (o, e, body, cenv) => callOperative (fun s ρ t => eval n s ρ t) ρ o e body cenv ds s₁
+        | none => raise s!"core error: opapp operator is not an operative: {errVal s₁ fv}" s₁
+      | o => o
+    | .dispatch f ds =>
+      match eval n s ρ f with
+      | .ok fv s₁ =>
+        match operativeOf s₁ fv with
+        | some (o, e, body, cenv) => callOperative (fun s ρ t => eval n s ρ t) ρ o e body cenv ds s₁
+        | none =>
+          match evalArgs (fun s t => eval n s ρ t) s₁ (ds.map formTerm) with
+          | .ok vs s₂ => applyFn (fun s ρ t => eval n s ρ t) ρ fv vs s₂
+          | .stop o => o
       | o => o
     | .catch tag body =>
       match eval n s ρ tag with
@@ -592,38 +933,23 @@ def eval : Nat → Store → Env → Term → Outcome
       | .err c s₁ =>
         match handlerFor cs with
         | some (x, h) =>
-          let (f, s₂) := s₁.alloc (.env [(x, c)] (some ρ))
+          let (f, s₂) := s₁.alloc (.env [(x, c)] (childOf s₁ ρ))
           eval n s₂ f h
         | none => .err c s₁
       | o => o
     | .fence caps body =>
       mapStore (fun s' => { s' with mask := s.mask })
         (eval n { s with mask := attenuate caps s.mask } ρ body)
-    | .vau .. | .opapp .. | .dispatch .. =>
-      raise "core error: term not in the evaluated fragment (L7)" s
 
 /-! ## The initial world -/
 
-/-- The D3 primitives of `Prim.apply`, in a fixed order. -/
-def Prim.all : List Prim :=
-  [.cons, .car, .cdr, .eq, .atom, .null, .add, .sub, .mul, .lt, .numEq, .error]
-
-/-- Allocate one primitive cell per name, returning the root bindings. -/
-def allocPrims (s : Store) : List Prim → List (String × Value) × Store
-  | [] => ([], s)
-  | p :: ps =>
-    let (l, s₁) := s.alloc (.prim p)
-    let (bs, s₂) := allocPrims s₁ ps
-    ((p.name, .loc l) :: bs, s₂)
-
-/-- The initial world: one primitive cell per D3 primitive of `Prim.apply`
-(locations `0` to `11`), and a root frame (location `12`) binding each
-primitive's name to its cell and `T` to the symbol `T`, as the reference
-does. -/
+/-- The initial world: one primitive cell per D3 primitive (locations `0`
+to `16`) and a root frame (location `17`) binding each primitive's name to
+its cell and `T` to the symbol `T`, as the reference does, with every
+capability granted (the CLI's default; `makeRoot`). -/
 def World.init : Store × Env :=
-  let (bs, s₁) := allocPrims Store.empty Prim.all
-  let (r, s₂) := s₁.alloc (.env (bs ++ [("T", Value.t)]) none)
-  (s₂, r)
+  let (r, s) := makeRoot Store.empty none
+  (s, r)
 
 /-- Evaluate a closed term in the initial world within bound `n`. -/
 def evalTop (n : Nat) (t : Term) : Outcome :=

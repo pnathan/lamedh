@@ -10,7 +10,9 @@ addresses a `Cell` in the `Store`: cons, string, environment, closure,
 operative, primitive (a D3 primitive as a first-class value) or condition
 (the two-field value of KERNEL Part VIII, D8). `Store` is a total
 function `Nat → Option Cell` plus the next-free counter (D7), and the
-capability mask of the current dynamic extent (L6, #916).
+capability mask of the current dynamic extent (L6, #916). The standing
+capability grant is not in the store's own fields: it belongs to an
+environment's root frame (`Link.root`, L7, #917).
 -/
 namespace Lamedh
 
@@ -21,10 +23,25 @@ inductive Value where
   | loc : Nat → Value
 deriving Repr, DecidableEq
 
+/-- Where a frame sits in its environment (L7, #917). A root frame holds
+the global cells and the **standing capability grant** of its world
+(KERNEL Part IX): `none` grants every capability (the CLI default, which
+`World.init` stands for), `some cs` exactly the names `cs`
+(`(make-environment)` with no argument has `some []`). The grant is
+shared by every frame under the root and nothing in Core widens or
+narrows it. Any other frame records its parent and its root, so the root
+(and with it the globals, the dynamic cells and the grant) is found
+without walking the chain. -/
+inductive Link where
+  | root : Option (List String) → Link
+  | child : Nat → Nat → Link
+deriving Repr, DecidableEq, BEq
+
 inductive Cell where
   | cons : Value → Value → Cell
   | str : String → Cell
-  | env : List (String × Value) → Option Nat → Cell
+  /-- A frame: its bindings, by name, in position order, and its link. -/
+  | env : List (String × Value) → Link → Cell
   | closure : List String → Option String → Term → Nat → Cell
   | operative : String → String → Term → Nat → Cell
   /-- A primitive operation as a value; two such cells holding the same

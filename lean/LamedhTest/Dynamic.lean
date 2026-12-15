@@ -183,7 +183,7 @@ def maskAfter (input : String) : Option (Option (List String)) :=
 def storeWith (m : Option (List String)) : Store := { World.init.1 with mask := m }
 
 def gateResult (c : String) (m : Option (List String)) : String :=
-  showOutcome (requireCap c (storeWith m) (fun s => .ok .t s))
+  showOutcome (requireCap c (storeWith m) World.init.2 (fun s => .ok .t s))
 
 -- With no fence everything passes the gate.
 #guard gateResult "OS-ENV" none == "T"
