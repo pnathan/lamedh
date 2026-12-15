@@ -545,7 +545,7 @@
 
 ;; ---- catch/throw/unwind-protect, block/return-from, prog/go/return (E7, #900) ----
 ;; Fresh and mark symbols are uninterned, so their print names are unstable:
-;; $E7-NORM renames each distinct uninterned symbol to $u1, $u2, ... in order of
+;; $E7-NORM renames each distinct uninterned symbol to $elab-exit-mark, $u1, ... in order of
 ;; first appearance (preorder); no gensym name is ever asserted.
 (defun $e7-uninterned-p (x)
   (and x (symbolp x) (not (eq x (intern (princ-to-string x))))))
@@ -563,6 +563,13 @@
                               new))))
                      (t y))))
       (walk x))))
+
+;; `catch` terms in TREE whose tag is TAG.
+(defun $e7-count-catch (tag tree)
+  (cond ((and (consp tree) (eq (car tree) 'catch) (consp (cdr tree)) (equal (cadr tree) tag))
+         (+ 1 ($e7-count-catch tag (cddr tree))))
+        ((consp tree) (+ ($e7-count-catch tag (car tree)) ($e7-count-catch tag (cdr tree))))
+        (t 0)))
 
 ;; Occurrences of the subtree PAT in TREE (EQUAL).
 (defun $e7-count (pat tree)
@@ -612,20 +619,20 @@
 
 (deftest elaborate-block-return-from
   (assert-nil ($e7-check
-    '(((block b) . (catch (quote ($u1 block b)) (quote nil)))
-      ((block b 1 2) . (catch (quote ($u1 block b)) (seq (quote 1) (quote 2))))
-      ((block b (return-from b 7)) . (catch (quote ($u1 block b)) (throw (quote ($u1 block b)) (quote 7))))
-      ((block b (return-from b)) . (catch (quote ($u1 block b)) (throw (quote ($u1 block b)) (quote nil))))
+    '(((block b) . (catch (quote ($elab-exit-mark block b)) (quote nil)))
+      ((block b 1 2) . (catch (quote ($elab-exit-mark block b)) (seq (quote 1) (quote 2))))
+      ((block b (return-from b 7)) . (catch (quote ($elab-exit-mark block b)) (throw (quote ($elab-exit-mark block b)) (quote 7))))
+      ((block b (return-from b)) . (catch (quote ($elab-exit-mark block b)) (throw (quote ($elab-exit-mark block b)) (quote nil))))
       ;; operands after the value are ignored, as in the reference
       ((block b (return-from b 1 (error "no")))
-       . (catch (quote ($u1 block b)) (throw (quote ($u1 block b)) (quote 1))))
+       . (catch (quote ($elab-exit-mark block b)) (throw (quote ($elab-exit-mark block b)) (quote 1))))
       ;; the value is elaborated in the enclosing scope (catch pushes no frame)
       ((lambda (v) (block b (return-from b v)))
-       . (lambda (v) (catch (quote ($u1 block b)) (throw (quote ($u1 block b)) (lex 0 0)))))
+       . (lambda (v) (catch (quote ($elab-exit-mark block b)) (throw (quote ($elab-exit-mark block b)) (lex 0 0)))))
       ;; T and keywords are legal names
-      ((block t 1) . (catch (quote ($u1 block t)) (quote 1)))
+      ((block t 1) . (catch (quote ($elab-exit-mark block t)) (quote 1)))
       ((block :k (return-from :k 2))
-       . (catch (quote ($u1 block :k)) (throw (quote ($u1 block :k)) (quote 2)))))))
+       . (catch (quote ($elab-exit-mark block :k)) (throw (quote ($elab-exit-mark block :k)) (quote 2)))))))
   (assert-equal ($elab-err '(block)) "elaborate: block requires a name")
   (assert-equal ($elab-err '(block nil 1)) "elaborate: block name must be a symbol")
   (assert-equal ($elab-err '(block 1 1)) "elaborate: block name must be a symbol")
@@ -639,41 +646,59 @@
   (let ((got (elaborate '(block b (block b (return-from b 1)) (return-from b 2)))))
     (assert-true (core-term-p got))
     (assert-equal ($e7-norm got)
-      '(catch (quote ($u1 block b))
-         (seq (catch (quote ($u1 block b)) (throw (quote ($u1 block b)) (quote 1)))
-              (throw (quote ($u1 block b)) (quote 2))))))
+      '(catch (quote ($elab-exit-mark block b))
+         (seq (catch (quote ($elab-exit-mark block b)) (throw (quote ($elab-exit-mark block b)) (quote 1)))
+              (throw (quote ($elab-exit-mark block b)) (quote 2))))))
   (let ((got (elaborate '(block a (block b (return-from a 1))))))
     (assert-true (core-term-p got))
     (assert-equal ($e7-norm got)
-      '(catch (quote ($u1 block a))
-         (catch (quote ($u1 block b)) (throw (quote ($u1 block a)) (quote 1)))))))
+      '(catch (quote ($elab-exit-mark block a))
+         (catch (quote ($elab-exit-mark block b)) (throw (quote ($elab-exit-mark block a)) (quote 1)))))))
 
-;; Derived tags cannot equal the tag of any user `catch`: the leading MARK is
-;; one uninterned symbol, the same one in every derived exit.
+;; The printed Core text is read BY NAME (D4), so the derived tags are separated
+;; from user tags by a RESERVED name, $ELAB-EXIT-MARK, not by identity: the mark
+;; is one fixed interned symbol (the same in every world) and `elaborate`
+;; rejects any user datum or symbol that contains that name.
 (deftest elaborate-exit-tags-cannot-collide-with-user-tags
   (let ((blk (cadr (elaborate '(block b 1))))        ; (quote (MARK block b))
-        (blk2 (cadr (elaborate '(block b 2))))
-        (blkc (cadr (elaborate '(block c 2))))
-        (ret (cadr (elaborate '(throw 'x 1)))))
-    (assert-true ($e7-uninterned-p (car (cadr blk))))
-    (assert-equal blk blk2)
-    (assert-false (equal blk blkc))
-    (assert-false (equal blk (cadr (elaborate '(catch '(block b) 1)))))
-    (assert-false (equal blk (cadr (elaborate '(catch '(block b) 1)))))
-    ;; the return/go tags share the mark and are distinct kinds
-    (let ((rt (cadr (elaborate '(return 1)))) (gt (cadr (elaborate '(go l)))))
-      (assert-eq (car (cadr rt)) (car (cadr blk)))
-      (assert-eq (car (cadr gt)) (car (cadr blk)))
-      (assert-false (equal rt gt))
-      (assert-false (equal rt blk)))
-    ;; user tags: a `catch` tag is elaborated as a plain quote of the user's datum
-    (assert-equal (elaborate '(catch 'block 1)) '(catch (quote block) (quote 1)))))
+        (rt (cadr (elaborate '(return 1))))
+        (gt (cadr (elaborate '(go l))))
+        (msg "elaborate: the symbol $ELAB-EXIT-MARK is reserved for derived exit tags"))
+    ;; same name => same tag; the mark is the fixed reserved symbol, interned
+    (assert-equal blk (cadr (elaborate '(block b 2))))
+    (assert-false (equal blk (cadr (elaborate '(block c 2)))))
+    (assert-eq (car (cadr blk)) '$elab-exit-mark)
+    (assert-eq (car (cadr rt)) '$elab-exit-mark)
+    (assert-eq (car (cadr gt)) '$elab-exit-mark)
+    (assert-false (equal rt gt))
+    (assert-false (equal rt blk))
+    ;; the PRINTED text carries the fixed name, so it is world-independent
+    (assert-equal (princ-to-string (elaborate '(block b 1)))
+                  "(CATCH (QUOTE ($ELAB-EXIT-MARK BLOCK B)) (QUOTE 1))")
+    (assert-equal (princ-to-string (elaborate '(go l)))
+                  "(THROW (QUOTE ($ELAB-EXIT-MARK GO)) (QUOTE L))")
+    ;; ordinary user tags are untouched
+    (assert-equal (elaborate '(catch 'block 1)) '(catch (quote block) (quote 1)))
+    (assert-equal (elaborate '(catch '(block b) 1)) '(catch (quote (block b)) (quote 1)))
+    ;; the forgery: a user datum spelling a derived tag is rejected, wherever it is
+    (assert-equal ($elab-err '(block b (throw '($elab-exit-mark block b) 5))) msg)
+    (assert-equal ($elab-err '(catch '($elab-exit-mark return) 1)) msg)
+    (assert-equal ($elab-err '(quote $elab-exit-mark)) msg)
+    (assert-equal ($elab-err '(quote (a (b $elab-exit-mark)))) msg)
+    (assert-equal ($elab-err '$elab-exit-mark) msg)
+    (assert-equal ($elab-err '(lambda ($elab-exit-mark) 1)) msg)
+    (assert-equal ($elab-err '(let (($elab-exit-mark 1)) 1)) msg)
+    (assert-equal ($elab-err '(block $elab-exit-mark 1)) msg)
+    (assert-equal ($elab-err '(return-from $elab-exit-mark 1)) msg)
+    (assert-equal ($elab-err '(go $elab-exit-mark)) msg)
+    (assert-equal ($elab-err '(prog ($elab-exit-mark) 1)) msg)
+    (assert-equal ($elab-err '(prog () $elab-exit-mark)) msg)))
 
 (deftest elaborate-return-and-go
-  (assert-equal ($e7-norm (elaborate '(return 3))) '(throw (quote ($u1 return)) (quote 3)))
-  (assert-equal ($e7-norm (elaborate '(go l))) '(throw (quote ($u1 go)) (quote l)))
+  (assert-equal ($e7-norm (elaborate '(return 3))) '(throw (quote ($elab-exit-mark return)) (quote 3)))
+  (assert-equal ($e7-norm (elaborate '(go l))) '(throw (quote ($elab-exit-mark go)) (quote l)))
   (assert-equal ($e7-norm (elaborate '(lambda (x) (return x))))
-                '(lambda (x) (throw (quote ($u1 return)) (lex 0 0))))
+                '(lambda (x) (throw (quote ($elab-exit-mark return)) (lex 0 0))))
   (assert-equal ($elab-err '(return)) "elaborate: return takes exactly one operand")
   (assert-equal ($elab-err '(return 1 2)) "elaborate: return takes exactly one operand")
   (assert-equal ($elab-err '(go)) "elaborate: go takes exactly one symbol operand")
@@ -685,34 +710,34 @@
   ;; no labels, no vars: one entry segment and the driver
   (assert-equal ($e7-norm (elaborate '(prog ())))
     `(let ()
-       (catch (quote ($u1 return))
-         (letrec (($u2 (lambda () (quote nil)))
-                  ($u3 (lambda (k)
-                        (let ((r (catch (quote ($u1 go)) (seq (app (lex 0 0)) (quote nil)))))
+       (catch (quote ($elab-exit-mark return))
+         (letrec (($u1 (lambda () (quote nil)))
+                  ($u2 (lambda (k)
+                        (let ((r (catch (quote ($elab-exit-mark go)) (seq (app (lex 0 0)) (quote nil)))))
                           (if (prim null (lex 0 0)) (quote nil) ,($e7-go-error))))))
            (app (lex 0 1) (lex 0 0))))))
   ;; vars are let-bound to NIL; items resolve through [segment lambda][letrec][vars]
   (assert-equal ($e7-norm (elaborate '(prog (a) (setq a 1) (return a))))
     `(let ((a (quote nil)))
-       (catch (quote ($u1 return))
-         (letrec (($u2 (lambda ()
+       (catch (quote ($elab-exit-mark return))
+         (letrec (($u1 (lambda ()
                         (seq (set! (lex 2 0) (quote 1))
-                             (throw (quote ($u1 return)) (lex 2 0))
+                             (throw (quote ($elab-exit-mark return)) (lex 2 0))
                              (quote nil))))
-                  ($u3 (lambda (k)
-                        (let ((r (catch (quote ($u1 go)) (seq (app (lex 0 0)) (quote nil)))))
+                  ($u2 (lambda (k)
+                        (let ((r (catch (quote ($elab-exit-mark go)) (seq (app (lex 0 0)) (quote nil)))))
                           (if (prim null (lex 0 0)) (quote nil) ,($e7-go-error))))))
            (app (lex 0 1) (lex 0 0))))))
   ;; labels: a segment per label, fall-through is a tail call, go dispatches by name
   (assert-equal ($e7-norm (elaborate '(prog () (setq x 0) top (setq x 1) (go top))))
     `(let ()
-       (catch (quote ($u1 return))
-         (letrec (($u2 (lambda () (seq (set! (global x) (quote 0)) (app (lex 1 1)))))
-                  ($u3 (lambda () (seq (set! (global x) (quote 1))
-                                      (throw (quote ($u1 go)) (quote top))
+       (catch (quote ($elab-exit-mark return))
+         (letrec (($u1 (lambda () (seq (set! (global x) (quote 0)) (app (lex 1 1)))))
+                  ($u2 (lambda () (seq (set! (global x) (quote 1))
+                                      (throw (quote ($elab-exit-mark go)) (quote top))
                                       (quote nil))))
-                  ($u4 (lambda (k)
-                        (let ((r (catch (quote ($u1 go)) (seq (app (lex 0 0)) (quote nil)))))
+                  ($u3 (lambda (k)
+                        (let ((r (catch (quote ($elab-exit-mark go)) (seq (app (lex 0 0)) (quote nil)))))
                           (if (prim null (lex 0 0)) (quote nil)
                               (if (prim eq (lex 0 0) (quote top))
                                   (app (lex 2 2) (lex 2 1))
@@ -758,17 +783,18 @@
     (assert-true (core-term-p got))
     (assert-equal ($e7-count ($e7-go-error) got) 2)                       ; both drivers end in the error
     (assert-equal ($e7-count '(prim eq (lex 0 0) (quote l)) got) 1)       ; only the outer has an l arm
-    (assert-equal ($e7-count '(throw (quote ($u1 go)) (quote l)) ($e7-norm got)) 1))
-  ;; return in an inner prog leaves only the inner prog: one RETURN catch each
-  (let ((got ($e7-norm (elaborate '(prog () (prog () (return 1)) (return 2))))))
-    (assert-equal ($e7-count '(catch (quote ($u1 return)) 0) got) 0)
-    (assert-equal ($e7-count '(throw (quote ($u1 return)) (quote 1)) got) 1)
-    (assert-equal ($e7-count '(throw (quote ($u1 return)) (quote 2)) got) 1)))
+    (assert-equal ($e7-count '(throw (quote ($elab-exit-mark go)) (quote l)) ($e7-norm got)) 1))
+  ;; return in an inner prog leaves only the inner prog: each prog catches the
+  ;; RETURN tag itself (two catches), and each return throws to its own
+  (let ((got (elaborate '(prog () (prog () (return 1)) (return 2)))))
+    (assert-equal ($e7-count-catch '(quote ($elab-exit-mark return)) got) 2)
+    (assert-equal ($e7-count '(throw (quote ($elab-exit-mark return)) (quote 1)) got) 1)
+    (assert-equal ($e7-count '(throw (quote ($elab-exit-mark return)) (quote 2)) got) 1)))
 
 (deftest elaborate-e7-composes-with-earlier-forms
   ;; a block, a lambda and a let around each other keep lexical indices straight
   (assert-equal ($e7-norm (elaborate '(lambda (x) (block b (let ((y x)) (return-from b y))))))
     '(lambda (x)
-       (catch (quote ($u1 block b))
-         (let ((y (lex 0 0))) (throw (quote ($u1 block b)) (lex 0 0))))))
+       (catch (quote ($elab-exit-mark block b))
+         (let ((y (lex 0 0))) (throw (quote ($elab-exit-mark block b)) (lex 0 0))))))
   (assert-true (core-term-p (elaborate '(lambda (x) (prog (a b) l (setq a x) (if a (return a) (go l))))))))

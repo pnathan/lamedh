@@ -307,6 +307,7 @@ Accepts exactly what lean/Lamedh/Term.lean `Term.ofDatum` accepts."
 (defun $elab-var (sym scope)
   (unless ($elab-sym-p sym)
     (error "elaborate: symbol with an empty name is not a Core symbol"))
+  ($elab-reserved-check sym)
   (let ((lex ($elab-lex sym scope)))
     (cond (lex lex)
           (($elab-dynamic-p sym) (list 'dyn sym))
@@ -319,6 +320,7 @@ Accepts exactly what lean/Lamedh/Term.lean `Term.ofDatum` accepts."
 (defun $elab-binder (name)
   (unless ($elab-sym-p name)
     (error "elaborate: symbol with an empty name is not a Core symbol"))
+  ($elab-reserved-check name)
   (when ($elab-dynamic-p name)
     (error "elaborate: unsupported form (binding a dynamic variable needs dynbind, #901)"))
   name)
@@ -493,17 +495,32 @@ Accepts exactly what lean/Lamedh/Term.lean `Term.ofDatum` accepts."
 ;; go and return are DERIVED from them (D2: no Core labels).
 ;;
 ;; Exit tags.  A derived exit is a `throw` whose tag is a quoted list
-;; (MARK KIND [NAME]), MARK being ONE uninterned symbol made when this file
-;; loads.  Core `catch` compares tags with EQUAL, so a user tag collides only
-;; if it is the same list; in Lisp no user code can name MARK (it is not
-;; interned).  In the printed Core text MARK is only a symbol with a print
-;; name, so there the separation rests on that name being reserved by
-;; convention, not on identity.  Block tags are per NAME, not per block
-;; instance: `return-from` reaches its block through function calls
-;; (dynamic extent, innermost block of that name), so it cannot see an
-;; instance tag.  All progs share one RETURN tag and one GO tag; the
-;; innermost dynamically enclosing prog catches, as in the reference.
-(def $elab-tag-mark (gensym))
+;; (MARK KIND [NAME]), where MARK is the ONE fixed, interned symbol
+;; $ELAB-EXIT-MARK.  Core `catch` compares tags with EQUAL, and the printed
+;; Core text is read BY NAME (D4), so the separation from user tags cannot rest
+;; on symbol identity: it rests on that name being RESERVED.  `elaborate`
+;; rejects any user datum or symbol containing a symbol of that print name
+;; ($ELAB-RESERVED-CHECK), so no elaborated program can build or throw a
+;; derived tag.  The name is the same in every world, so elaboration is
+;; reproducible.  (Reserving a name is a convention the elaborator enforces;
+;; a hand-written Core term could still use it.)  Block tags are per NAME, not
+;; per block instance: `return-from` reaches its block through function calls
+;; (dynamic extent, innermost block of that name), so it cannot see an instance
+;; tag.  All progs share one RETURN tag and one GO tag; the innermost
+;; dynamically enclosing prog catches, as in the reference.
+(def $elab-tag-mark '$elab-exit-mark)
+
+;; True iff X, a datum, contains a symbol whose print name is the mark's
+;; (compared by name, so an uninterned look-alike is caught too).
+(defun $elab-mark-in-p (x)
+  (cond ((consp x) (or ($elab-mark-in-p (car x)) ($elab-mark-in-p (cdr x))))
+        ((and x (symbolp x)) (equal (princ-to-string x) (princ-to-string $elab-tag-mark)))
+        (t nil)))
+
+(defun $elab-reserved-check (x)
+  (when ($elab-mark-in-p x)
+    (error "elaborate: the symbol $ELAB-EXIT-MARK is reserved for derived exit tags"))
+  x)
 
 (defun $elab-tag (kind name)
   (list 'quote (if name (list $elab-tag-mark kind name) (list $elab-tag-mark kind))))
@@ -511,7 +528,7 @@ Accepts exactly what lean/Lamedh/Term.lean `Term.ofDatum` accepts."
 (defun $elab-exit-name (x what)
   (unless (and x (symbolp x) ($elab-sym-p x))
     (error (string-concat "elaborate: " what " must be a symbol")))
-  x)
+  ($elab-reserved-check x))
 
 ;; (catch tag body...) => (catch TAG BODY); the tag is evaluated first.
 (defun $elab-catch (form scope)
@@ -566,7 +583,7 @@ Accepts exactly what lean/Lamedh/Term.lean `Term.ofDatum` accepts."
 (defun $elab-go (form)
   (if (and (= ($elab-proper-length form) 2) (cadr form) (symbolp (cadr form))
            ($elab-sym-p (cadr form)))
-      (list 'throw ($elab-tag 'go nil) (list 'quote (cadr form)))
+      (list 'throw ($elab-tag 'go nil) (list 'quote ($elab-reserved-check (cadr form))))
       (error "elaborate: go takes exactly one symbol operand")))
 
 ;; A prog item that is a non-NIL symbol is a label (T and keywords included, as
@@ -579,7 +596,8 @@ Accepts exactly what lean/Lamedh/Term.lean `Term.ofDatum` accepts."
   (let ((segs nil) (label nil) (forms nil))
     (dolist (it items)
       (if ($elab-label-p it)
-          (progn (setq segs (cons (cons label (reverse forms)) segs))
+          (progn ($elab-reserved-check it)
+                 (setq segs (cons (cons label (reverse forms)) segs))
                  (setq label it forms nil))
           (setq forms (cons it forms))))
     (reverse (cons (cons label (reverse forms)) segs))))
@@ -690,7 +708,7 @@ Accepts exactly what lean/Lamedh/Term.lean `Term.ofDatum` accepts."
          (let ((h (car form)) (n ($elab-proper-length form)))
            (cond ((eq h 'quote)
                   (if (and (= n 2) (core-datum-p (cadr form)))
-                      ($elab-quoted (cadr form))
+                      ($elab-quoted ($elab-reserved-check (cadr form)))
                       (error "elaborate: quote takes exactly one datum operand")))
                  ((eq h 'if)
                   (if (= n 4)

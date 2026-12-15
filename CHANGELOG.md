@@ -81,9 +81,9 @@
   `prog`/`go`/`return` per D2, are DERIVED from `catch` and `throw` (no Core
   labels): a block is a `catch` on the quoted tag `(MARK block NAME)`, one
   tag per name, so the innermost dynamically enclosing block of that name wins
-  and nested same-name blocks work; MARK is one uninterned symbol made at load,
-  so no Lisp-level user tag can equal a derived one (in the printed Core text it
-  is only a reserved print name). A `prog` binds its variables with a `let`,
+  and nested same-name blocks work; MARK is the one fixed symbol `$ELAB-EXIT-MARK` (the same in every
+  world; Core text is read by name, D4, so separation rests on the reserved
+  name), and `elaborate` rejects any user datum or symbol containing it. A `prog` binds its variables with a `let`,
   catches `return` on `(MARK return)`, and turns each label into a local
   function (segment) in a `letrec`, fall-through being a tail call; `go L`
   throws `L` to a per-prog driver that dispatches by name (last duplicate label
