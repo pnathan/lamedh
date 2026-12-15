@@ -1,5 +1,6 @@
 import Lamedh.Core
 import Lamedh.Datum
+import Lamedh.Eval
 import Lamedh.Outcome
 import Lamedh.Prim
 import Lamedh.Primitives
