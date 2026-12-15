@@ -283,8 +283,7 @@
       ((lambda (a) 1 2 3) . (lambda (a) (seq (quote 1) (quote 2) (quote 3))))
       ((lambda (a) (progn 1 2)) . (lambda (a) (seq (quote 1) (quote 2))))))))
 
-(deftest elaborate-lambda-scope-is-pushed-not-resolved
-  
+(deftest elaborate-lambda-scope-resolves-variables
   (assert-nil ($elab-check
     '(((lambda (x) (lambda (y) (setq x y)))
        . (lambda (x) (lambda (y) (set! (lex 1 0) (lex 0 0)))))))))
@@ -542,3 +541,102 @@
   (assert-equal (elaborate '$e) '(global $e))
   (assert-equal (elaborate '$sym) '(global $sym))
   (assert-equal (elaborate 'funcall) '(global funcall)))
+
+;; ---- LABEL, DEF, DEFINE, DEFDYNAMIC (E6, #899) ----
+
+(deftest elaborate-label
+  (assert-nil ($elab-check
+    '(((label f (lambda (n) n)) . (letrec ((f (lambda (n) (lex 0 0)))) (lex 0 0)))
+      ((label f (lambda () f)) . (letrec ((f (lambda nil (lex 1 0)))) (lex 0 0)))
+      ((lambda (a) (label f (lambda (b) (if a b f))))
+       . (lambda (a) (letrec ((f (lambda (b) (if (lex 2 0) (lex 0 0) (lex 1 0))))) (lex 0 0))))
+      ((label a (lambda (a) a)) . (letrec ((a (lambda (a) (lex 0 0)))) (lex 0 0))))))
+  (assert-equal ($elab-err '(label f 3)) "elaborate: label expression must be a lambda expression")
+  (assert-equal ($elab-err '(label f)) "elaborate: label takes a name and a lambda expression")
+  (assert-equal ($elab-err '(label f (lambda () 1) 2)) "elaborate: label takes a name and a lambda expression")
+  (assert-equal ($elab-err '(label 5 (lambda ()))) "elaborate: label requires a symbol name")
+  (assert-equal ($elab-err '(label t (lambda () 1))) "elaborate: label cannot rebind the constant T")
+  (assert-equal ($elab-err '(label :k (lambda () 1))) "elaborate: label cannot bind a keyword")
+  (assert-equal ($elab-err '(label f (lambda))) "elaborate: lambda requires a parameter list"))
+
+(deftest elaborate-def-define-root
+  (assert-nil ($elab-check
+    '(((def e6a 1) . (seq (set! (global e6a) (quote 1)) (quote e6a)))
+      ((def e6a 1 "doc") . (seq (set! (global e6a) (quote 1)) (quote e6a)))
+      ((def e6a (if e6b 1 2))
+       . (seq (set! (global e6a) (if (global e6b) (quote 1) (quote 2))) (quote e6a)))
+      ((progn (def e6a 1) e6a) . (seq (seq (set! (global e6a) (quote 1)) (quote e6a)) (global e6a)))
+      ((define ((e6a 1) (e6b e6a)))
+       . (seq (set! (global e6a) (quote 1)) (set! (global e6b) (global e6a)) (quote (e6a e6b))))
+      ((define (quote ((e6a 1)))) . (seq (set! (global e6a) (quote 1)) (quote (e6a))))
+      ((define ()) . (quote nil))
+      ((define (quote ())) . (quote nil))
+      ((def e6a (lambda (x) x)) . (seq (set! (global e6a) (lambda (x) (lex 0 0))) (quote e6a))))))
+  ;; a dynamic symbol is written through (dyn S): the same cell
+  (defdynamic *e6-d* 0)
+  (assert-nil ($elab-check
+    '(((def *e6-d* 1) . (seq (set! (dyn *e6-d*) (quote 1)) (quote *e6-d*)))
+      ((define ((*e6-d* 1))) . (seq (set! (dyn *e6-d*) (quote 1)) (quote (*e6-d*))))))))
+
+(deftest elaborate-def-define-nested-unsupported
+  (let ((msg (lambda (w) (string-concat "elaborate: unsupported form (" w
+                                        " binds in the current frame; only the root frame is Core, #899)"))))
+    (assert-equal ($elab-err '(let ((q 1)) (def e6a 2))) (funcall msg "def"))
+    (assert-equal ($elab-err '(lambda () (def e6a 2))) (funcall msg "def"))
+    (assert-equal ($elab-err '(let* ((q 1)) (define ((e6a 2))))) (funcall msg "define"))
+    (assert-equal ($elab-err '(progn (def e6a 2) (lambda () (def e6b 3)))) (funcall msg "def"))
+    ;; an empty define binds nothing, so it is fine anywhere
+    (assert-equal (elaborate '(lambda () (define ()))) '(lambda nil (quote nil)))))
+
+(deftest elaborate-def-define-errors
+  (assert-equal ($elab-err '(def e6a)) "elaborate: def takes two or three operands")
+  (assert-equal ($elab-err '(def e6a 1 2 3)) "elaborate: def takes two or three operands")
+  (assert-equal ($elab-err '(def e6a 1 2)) "elaborate: def docstring must be a string")
+  (assert-equal ($elab-err '(def 5 1)) "elaborate: def requires a symbol name")
+  (assert-equal ($elab-err '(def nil 1)) "elaborate: def requires a symbol name")
+  (assert-equal ($elab-err '(def t 1)) "elaborate: def cannot rebind the constant T")
+  (assert-equal ($elab-err '(def :k 1)) "elaborate: def cannot bind a keyword")
+  (assert-equal ($elab-err '(define)) "elaborate: define takes one list of definitions")
+  (assert-equal ($elab-err '(define () ())) "elaborate: define takes one list of definitions")
+  (assert-equal ($elab-err '(define e6a)) "elaborate: define takes a proper list of (name value) pairs")
+  (assert-equal ($elab-err '(define ((e6a 1) . 3))) "elaborate: define takes a proper list of (name value) pairs")
+  (assert-equal ($elab-err '(define ((e6a)))) "elaborate: each definition must be a (name value) pair")
+  (assert-equal ($elab-err '(define ((e6a 1 2)))) "elaborate: each definition must be a (name value) pair")
+  (assert-equal ($elab-err '(define (e6a 1))) "elaborate: each definition must be a (name value) pair")
+  (assert-equal ($elab-err '(define ((5 1)))) "elaborate: define requires a symbol name")
+  (assert-equal ($elab-err '(define ((t 1)))) "elaborate: define cannot rebind the constant T"))
+
+(deftest elaborate-defdynamic
+  (assert-nil ($elab-check
+    '(((defdynamic *e6-a* 1) . (seq (set! (dyn *e6-a*) (quote 1)) (quote *e6-a*)))
+      ((defvar *e6-a* 1 "doc") . (seq (set! (dyn *e6-a*) (quote 1)) (quote *e6-a*)))
+      ;; the mark precedes the init: the init's own reference is already dynamic
+      ((defdynamic *e6-b* *e6-b*) . (seq (set! (dyn *e6-b*) (dyn *e6-b*)) (quote *e6-b*)))
+      ;; later references in the same call resolve to (dyn S); earlier ones stay global
+      ((progn *e6-c* (defdynamic *e6-c* 1) *e6-c*)
+       . (seq (global *e6-c*) (seq (set! (dyn *e6-c*) (quote 1)) (quote *e6-c*)) (dyn *e6-c*)))
+      ((progn (defdynamic *e6-e* 1) (lambda () *e6-e*))
+       . (seq (seq (set! (dyn *e6-e*) (quote 1)) (quote *e6-e*)) (lambda nil (dyn *e6-e*))))
+      ;; any depth, and it writes the global cell even under a lexical binder of the same name
+      ((lambda (a) (defdynamic *e6-f* a))
+       . (lambda (a) (seq (set! (dyn *e6-f*) (lex 0 0)) (quote *e6-f*))))
+      ((let ((*e6-g* 1)) (defdynamic *e6-g* 2))
+       . (let ((*e6-g* (quote 1))) (seq (set! (dyn *e6-g*) (quote 2)) (quote *e6-g*)))))))
+  ;; the pending mark lives for one ELABORATE call; the registry itself is untouched
+  (assert-equal (elaborate '*e6-c*) '(global *e6-c*))
+  (assert-equal (elaborate '(progn (defdynamic *e6-c* 1) *e6-c*))
+                '(seq (seq (set! (dyn *e6-c*) (quote 1)) (quote *e6-c*)) (dyn *e6-c*)))
+  ;; once marked, binding the symbol is refused (dynbind is #901)
+  (assert-equal ($elab-err '(progn (defdynamic *e6-h* 1) (let ((*e6-h* 2)) 3)))
+                "elaborate: unsupported form (binding a dynamic variable needs dynbind, #901)")
+  (assert-equal ($elab-err '(defdynamic *e6-a*)) "elaborate: defdynamic takes two or three operands")
+  (assert-equal ($elab-err '(defdynamic *e6-a* 1 2)) "elaborate: defdynamic docstring must be a string")
+  (assert-equal ($elab-err '(defdynamic 5 1)) "elaborate: defdynamic requires a symbol name")
+  (assert-equal ($elab-err '(defdynamic t 1)) "elaborate: defdynamic cannot rebind the constant T"))
+
+;; SETQ of an unbound name (E6): the root case equals the reference; the nested
+;; case differs only in the after-state, which the elaborator cannot see.
+(deftest elaborate-setq-unbound-global
+  (assert-equal (elaborate '(setq e6-un 5)) '(set! (global e6-un) (quote 5)))
+  (assert-equal (elaborate '(lambda () (setq e6-un 5)))
+                '(lambda nil (set! (global e6-un) (quote 5)))))

@@ -166,6 +166,22 @@
   COPY-LIST, CHAR, ECASE, ASSERT, DO, WARN, VECTOR, COERCE, SYMBOL-NAME,
   and TYPEP (#828); hints pointing into a library name the `(require ...)`.
 
+- **`elaborate` handles `label`, `def`, `define` and `defdynamic`/`defvar` (#899, part of #889).**
+  `(label f (lambda ..))` is `(letrec ((f LAMBDA)) (lex 0 0))`. At the root
+  frame (no enclosing lambda/let), `(def x v)` is `(seq (set! (global X) V)
+  (quote X))` and `(define ((a v)..))` is one `set!` per pair then `(quote
+  (A ..))`; docstrings and `define`'s `EXPR` property are dropped (no Core
+  counterpart). Core has no "bind in the current frame", so a non-root `def`
+  or `define` is outside the Core subset and signals `elaborate: unsupported
+  form`. `(defdynamic S init [doc])` is `(seq (set! (dyn S) INIT) (quote S))` at
+  any depth; the elaborator records S as dynamic from that point of the same
+  `elaborate` call, so later references are `(dyn S)` (earlier ones stay
+  `(global S)`). `setq` of an unbound name: at the root it matches the
+  reference (the global cell); in a non-root frame the reference binds a
+  frame-local that dies with the frame while Core writes the global cell, and
+  the elaborator cannot tell (boundness is a run-time fact), so only the
+  after-state differs. Documented in the file header. Opt-in library only.
+
 # v0.5.0 — 2026-12-12
 
 0.5.0 is a performance release (epic #427). Measured against 0.4.1 on one
