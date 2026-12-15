@@ -132,7 +132,7 @@ current environment and the mask both allow it.
   `unwind-protect`, `and`, `or` and `cond` are translated; any other
   special form, and any library form such as `when`, needs the
   elaborator (the Lisp layer, #811) and is outside the Core subset here.
-- `Term.lit` and `Term.dispatchV` are internal: Core text never contains
+- `Term.lit`, `Term.dispatchV` and `Term.orElse` are internal: Core text never contains
   them (`Term.ofDatum` does not produce them); only `formTerm` does.
 - `wrap` and `unwrap` are not modelled: D10 makes them primitives once
   #776 settles their semantics, and #776 is open.
@@ -636,30 +636,25 @@ def lookupTerm (x : String) : Term :=
 def malformed (x : String) : Term :=
   errTerm s!"core error: malformed {x} in an evaluated form"
 
-/-- The name of the temporary that `or` and a body-less `cond` clause bind:
-a string no reader produces as a symbol, so no form can name it. -/
-def tmpName : String := " tmp"
-
 /-- `(and f…)`, the forms already translated. -/
 def andTerm : List Term → Term
   | [] => .lit Value.t
   | [t] => t
   | t :: ts => .ite t (andTerm ts) (.lit .nil)
 
-/-- `(or f…)`, the forms already translated: each value is kept in a
-temporary so that it is evaluated once. -/
+/-- `(or f…)`, the forms already translated: each is evaluated once, in
+the current environment (`Term.orElse`). -/
 def orTerm : List Term → Term
   | [] => .lit .nil
   | [t] => t
-  | t :: ts => .let_ [(tmpName, t)] (.ite (lookupTerm tmpName) (lookupTerm tmpName) (orTerm ts))
+  | t :: ts => .orElse t (orTerm ts)
 
 /-- `(cond clause…)`, each clause already split into its test and body
 (`none` for a clause that is not a non-empty proper list). -/
 def condTerm : List (Option (Term × List Term)) → Term
   | [] => .lit .nil
   | none :: _ => malformed "COND"
-  | some (t, []) :: cs =>
-    .let_ [(tmpName, t)] (.ite (lookupTerm tmpName) (lookupTerm tmpName) (condTerm cs))
+  | some (t, []) :: cs => .orElse t (condTerm cs)
   | some (t, body) :: cs => .ite t (.seq body) (condTerm cs)
 
 /-- `(let* ((x e)…) body)`: one `let` per binding. -/
@@ -763,9 +758,12 @@ that very value (`Term.lit`), not a copy:
   `dispatchV` of the operator's form and the form's own operand list.
 
 Variables in a translated `lambda`, `vau` or `let` are read by name too,
-so their frames' names (`Cell.env`) are what binds them. `or` and a
-body-less `cond` clause bind a temporary in an extra frame, which
-`the-environment` inside the form can observe. `formTerm` is total and
+so their frames' names (`Cell.env`) are what binds them. A translated
+`let` binds lexically: a `let` of a dynamic variable in an evaluated form
+would need the elaborator's `dynbind`, and the X1 subset rule excludes
+such cases (PR #963). `or` and a body-less `cond` clause use `orElse`, so
+no frame is added and `the-environment` inside them is the caller's.
+`formTerm` is total and
 allocates nothing, so a form's errors are signalled in evaluation order.
 Every cons field points to an earlier location, so depth
 `s.nextFree + 1` suffices. -/
@@ -1052,6 +1050,10 @@ def eval : Nat → Store → Env → Term → Outcome
       | .ok fv s₁ => dispatchOn (fun s ρ t => eval n s ρ t) ρ fv ops s₁
       | o => o
     | .lit v => .ok v s
+    | .orElse a b =>
+      match eval n s ρ a with
+      | .ok .nil s₁ => eval n s₁ ρ b
+      | o => o
     | .catch tag body =>
       match eval n s ρ tag with
       | .ok tv s₁ =>

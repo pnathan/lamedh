@@ -200,6 +200,16 @@ are read by name. -/
 #guard run "(prim eval (quote (cond (nil 1) (2))))" == "2"
 #guard run "(prim eval (quote (cond (nil 1) (t 2 3))))" == "3"
 #guard run "(prim eval (quote (cond (nil 1))))" == "()"
+-- or and a body-less cond clause add no frame: the remaining forms run in
+-- the caller's environment.
+-- (eq (the-environment) (eval '(or nil (the-environment)))) => T
+#guard run "(prim eq (prim the-environment) (prim eval (quote (or nil (the-environment)))))" == "T"
+-- (eq (the-environment) (eval '(cond (nil) (t (the-environment))))) => T
+#guard run "(prim eq (prim the-environment)
+  (prim eval (quote (cond (nil) (t (the-environment))))))" == "T"
+-- (eval '(or nil nil)) => ();  (eval '(or 1 (car 1))) => 1 (the rest is not evaluated)
+#guard run "(prim eval (quote (or nil nil)))" == "()"
+#guard run "(prim eval (quote (or 1 (car 1))))" == "1"
 -- setq needs the elaborator (which cell it writes); the reference gives 1 for
 -- (eval '(setq x 1)): outside the Core subset here.
 #guard run "(prim eval (quote (setq x 1)))" ==
