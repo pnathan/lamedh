@@ -106,6 +106,26 @@
   New internal `$elab-fresh` makes the uninterned temporaries E4 (#897) needs,
   which no user symbol can capture. Opt-in library only.
 
+- **`elaborate` handles `catch`, `throw`, `unwind-protect`, `block`, `return-from`, `prog`, `go` and `return` (#900, part of #889).**
+  `catch`/`throw`/`unwind-protect` map to the Core terms (several body forms
+  become a `seq`; several cleanups nest so that every one runs even if an
+  earlier one fails, as in the reference). `block`/`return-from`, and
+  `prog`/`go`/`return` per D2, are DERIVED from `catch` and `throw` (no Core
+  labels): a block is a `catch` on the quoted tag `(MARK block NAME)`, one
+  tag per name, so the innermost dynamically enclosing block of that name wins
+  and nested same-name blocks work; MARK is the one fixed symbol `$ELAB-EXIT-MARK` (the same in every
+  world; Core text is read by name, D4, so separation rests on the reserved
+  name), and `elaborate` rejects any user datum or symbol containing it. A `prog` binds its variables with a `let`,
+  catches `return` on `(MARK return)`, and turns each label into a local
+  function (segment) in a `letrec`, fall-through being a tail call; `go L`
+  throws `L` to a per-prog driver that dispatches by name (last duplicate label
+  wins) and, for a label the innermost prog lacks, raises an error there and
+  never passes it outward, as the reference does. Known divergences: the
+  error reads `GO: label not found in PROG` without the `: LABEL` suffix (Core
+  has no string concatenation, D3), and the reference's duplicate-label
+  stderr warning is not reproduced. Operands after the value of `return-from`
+  are ignored, as there. Shape errors are eager. Opt-in library only.
+
 - **Truncated values in diagnostics mark circular arrays again (#937).**
   `print_limited` printed a self-containing array as `#(#(#(...` instead of
   `#<circular-array>`, and overflowed when the limit was `usize::MAX`.

@@ -391,6 +391,7 @@ or by a defdynamic form already elaborated in this call."
 (defun $elab-var (sym scope)
   (unless ($elab-sym-p sym)
     (error "elaborate: symbol with an empty name is not a Core symbol"))
+  ($elab-reserved-check sym)
   (let ((lex ($elab-lex sym scope)))
     (cond (lex lex)
           (($elab-dynamic-p sym) (list 'dyn sym))
@@ -403,6 +404,7 @@ or by a defdynamic form already elaborated in this call."
 (defun $elab-binder (name)
   (unless ($elab-sym-p name)
     (error "elaborate: symbol with an empty name is not a Core symbol"))
+  ($elab-reserved-check name)
   (when ($elab-dynamic-p name)
     (error "elaborate: unsupported form (binding a dynamic variable needs dynbind, #901)"))
   name)
@@ -572,6 +574,207 @@ or by a defdynamic form already elaborated in this call."
         (list 'let nil ($elab-body (cddr form) (cons nil scope)))
         ($elab-let-star-chain binds (cddr form) scope))))
 
+;; ---- catch/throw/unwind-protect, block/return-from, prog/go/return (E7, #900) ----
+;; catch, throw and unwind-protect are Core terms.  block, return-from, prog,
+;; go and return are DERIVED from them (D2: no Core labels).
+;;
+;; Exit tags.  A derived exit is a `throw` whose tag is a quoted list
+;; (MARK KIND [NAME]), where MARK is the ONE fixed, interned symbol
+;; $ELAB-EXIT-MARK.  Core `catch` compares tags with EQUAL, and the printed
+;; Core text is read BY NAME (D4), so the separation from user tags cannot rest
+;; on symbol identity: it rests on that name being RESERVED.  `elaborate`
+;; rejects any user datum or symbol containing a symbol of that print name
+;; ($ELAB-RESERVED-CHECK), so no elaborated program can build or throw a
+;; derived tag.  The name is the same in every world, so elaboration is
+;; reproducible.  (Reserving a name is a convention the elaborator enforces;
+;; a hand-written Core term could still use it.)  Block tags are per NAME, not
+;; per block instance: `return-from` reaches its block through function calls
+;; (dynamic extent, innermost block of that name), so it cannot see an instance
+;; tag.  All progs share one RETURN tag and one GO tag; the innermost
+;; dynamically enclosing prog catches, as in the reference.
+(def $elab-tag-mark '$elab-exit-mark)
+
+;; True iff X, a datum, contains a symbol whose print name is the mark's
+;; (compared by name, so an uninterned look-alike is caught too).
+(defun $elab-mark-in-p (x)
+  (cond ((consp x) (or ($elab-mark-in-p (car x)) ($elab-mark-in-p (cdr x))))
+        ((and x (symbolp x)) (equal (princ-to-string x) (princ-to-string $elab-tag-mark)))
+        (t nil)))
+
+(defun $elab-reserved-check (x)
+  (when ($elab-mark-in-p x)
+    (error "elaborate: the symbol $ELAB-EXIT-MARK is reserved for derived exit tags"))
+  x)
+
+(defun $elab-tag (kind name)
+  (list 'quote (if name (list $elab-tag-mark kind name) (list $elab-tag-mark kind))))
+
+(defun $elab-exit-name (x what)
+  (unless (and x (symbolp x) ($elab-sym-p x))
+    (error (string-concat "elaborate: " what " must be a symbol")))
+  ($elab-reserved-check x))
+
+;; (catch tag body...) => (catch TAG BODY); the tag is evaluated first.
+(defun $elab-catch (form scope)
+  (let ((n ($elab-proper-length form)))
+    (cond ((< n 0) (error "elaborate: catch operands must be a proper list"))
+          ((< n 2) (error "elaborate: catch requires a tag"))
+          (t (list 'catch ($elab (cadr form) scope) ($elab-body (cddr form) scope))))))
+
+(defun $elab-throw (form scope)
+  (if (= ($elab-proper-length form) 3)
+      (list 'throw ($elab (cadr form) scope) ($elab (car (cddr form)) scope))
+      (error "elaborate: throw takes exactly two operands: (throw tag value)")))
+
+;; (unwind-protect body cleanup...).  Core takes ONE cleanup term, and the
+;; reference runs EVERY cleanup form even if an earlier one fails.  So the
+;; cleanups nest, the first innermost: each is its own Core unwind-protect,
+;; whose discarded outcome is what lets the next one run.
+(defun $elab-unwind-protect (form scope)
+  (let ((n ($elab-proper-length form)))
+    (cond ((< n 0) (error "elaborate: unwind-protect operands must be a proper list"))
+          ((< n 2) (error "elaborate: unwind-protect requires a body form"))
+          (t (let ((out ($elab (cadr form) scope)))
+               (dolist (c (cddr form))
+                 (setq out (list 'unwind-protect out ($elab c scope))))
+               out)))))
+
+;; (block name body...) => (catch (quote TAG_name) BODY).  The body is
+;; elaborated in the same scope (catch pushes no frame).
+(defun $elab-block (form scope)
+  (let ((n ($elab-proper-length form)))
+    (cond ((< n 0) (error "elaborate: block operands must be a proper list"))
+          ((< n 2) (error "elaborate: block requires a name"))
+          (t (let ((name ($elab-exit-name (cadr form) "block name")))
+               (list 'catch ($elab-tag 'block name) ($elab-body (cddr form) scope)))))))
+
+;; (return-from name [value]) => (throw (quote TAG_name) VALUE).  Value
+;; defaults to NIL; like the reference, operands after the value are ignored
+;; (and not elaborated, as they are never evaluated there).
+(defun $elab-return-from (form scope)
+  (let ((n ($elab-proper-length form)))
+    (cond ((< n 0) (error "elaborate: return-from operands must be a proper list"))
+          ((< n 2) (error "elaborate: return-from requires a block name"))
+          (t (let ((name ($elab-exit-name (cadr form) "return-from name")))
+               (list 'throw ($elab-tag 'block name)
+                     (if (>= n 3) ($elab (car (cddr form)) scope) (list 'quote nil))))))))
+
+(defun $elab-return (form scope)
+  (if (= ($elab-proper-length form) 2)
+      (list 'throw ($elab-tag 'return nil) ($elab (cadr form) scope))
+      (error "elaborate: return takes exactly one operand")))
+
+(defun $elab-go (form)
+  (if (and (= ($elab-proper-length form) 2) (cadr form) (symbolp (cadr form))
+           ($elab-sym-p (cadr form)))
+      (list 'throw ($elab-tag 'go nil) (list 'quote ($elab-reserved-check (cadr form))))
+      (error "elaborate: go takes exactly one symbol operand")))
+
+;; A prog item that is a non-NIL symbol is a label (T and keywords included, as
+;; in the reference); anything else, NIL included, is a form.
+(defun $elab-label-p (x) (and x (symbolp x)))
+
+;; Split ITEMS into segments: the list of (LABEL . FORMS), the first segment
+;; having LABEL NIL (the entry code before any label).
+(defun $elab-prog-segments (items)
+  (let ((segs nil) (label nil) (forms nil))
+    (dolist (it items)
+      (if ($elab-label-p it)
+          (progn ($elab-reserved-check it)
+                 (setq segs (cons (cons label (reverse forms)) segs))
+                 (setq label it forms nil))
+          (setq forms (cons it forms))))
+    (reverse (cons (cons label (reverse forms)) segs))))
+
+;; The DISPATCH chain over the label NAMES (symbol per distinct label; the
+;; reference matches labels by name and the LAST duplicate wins).  R is the
+;; `(lex 0 0)` of the let around it; segment/driver references are at depth 2
+;; (let frame, driver lambda frame, then the letrec frame).
+(defun $elab-prog-dispatch (segs drive-idx)
+  (let ((out (list 'prim 'error (list 'quote "GO: label not found in PROG")))
+        (i 0)
+        (seen nil)
+        (clauses nil))
+    ;; last occurrence of each label wins: collect from the end
+    (dolist (s (reverse segs))
+      (let ((idx (- (length segs) 1 i)))
+        (when (and (car s) (not (member (car s) seen)))
+          (setq seen (cons (car s) seen))
+          (setq clauses (cons (cons (car s) idx) clauses))))
+      (setq i (+ i 1)))
+    (dolist (c clauses)
+      (setq out (list 'if (list 'prim 'eq '(lex 0 0) (list 'quote (car c)))
+                      (list 'app (list 'lex 2 drive-idx) (list 'lex 2 (cdr c)))
+                      out)))
+    out))
+
+;; (prog (var...) item...)  =>
+;;   (let ((var nil)...)
+;;     (catch RETURN-TAG
+;;       (letrec ((s0 (lambda () FORMS0... (app s1)))
+;;                (s1 (lambda () FORMS1... (app s2)))     ; one per label
+;;                ...
+;;                (drive (lambda (k)
+;;                  (let ((r (catch GO-TAG (seq (app k) (quote nil)))))
+;;                    (if (prim null r) (quote nil)       ; fell off the end
+;;                        <if (prim eq r 'L) (app drive sL) ... else error>)))))
+;;         (app drive s0))))
+;; Labels are local functions; falling through to the next label is a tail
+;; call, and `go L` throws the quoted label to the innermost enclosing prog's
+;; driver, which re-enters at L in tail position.  A thrown label that the
+;; innermost prog lacks is an error there, never passed outward, as in the
+;; reference.  The error text lacks the label name: Core has no string
+;; concatenation (D3), so "GO: label not found in PROG: L" cannot be built.
+;; Duplicate labels: the last wins; the reference's stderr warning is an
+;; effect with no Core counterpart.
+(defun $elab-prog-var (v)
+  (cond ((not (and v (symbolp v))) (error "elaborate: prog variable list must contain only symbols"))
+        ((eq v t) (error "elaborate: prog cannot rebind the constant T"))
+        (($elab-keyword-p v) (error "elaborate: prog cannot bind a keyword"))
+        (t ($elab-binder v))))
+
+(defun $elab-prog (form scope)
+  (let ((n ($elab-proper-length form)))
+    (cond ((< n 0) (error "elaborate: prog operands must be a proper list"))
+          ((< n 2) (error "elaborate: prog requires a variable list"))
+          ((< ($elab-proper-length (cadr form)) 0)
+           (error "elaborate: prog variable list must be a proper list"))
+          (t
+           (let* ((vars (mapcar #'$elab-prog-var (cadr form)))
+                  (segs ($elab-prog-segments (cddr form)))
+                  (nseg (length segs))
+                  (names (let ((acc nil) (j 0))
+                           (while (<= j nseg) (setq acc (cons ($elab-fresh) acc)) (setq j (+ j 1)))
+                           (reverse acc)))   ; s0..s(n-1), drive
+                  (drive-idx nseg)
+                  (inner (cons nil (cons names (cons vars scope))))
+                  (bindings nil)
+                  (j 0))
+             (dolist (s segs)
+               (let ((forms ($elab-each (cdr s) inner))
+                     (next (if (< (+ j 1) nseg)
+                               (list 'app (list 'lex 1 (+ j 1)))
+                               (list 'quote nil))))
+                 (setq bindings
+                       (cons (list (nth j names)
+                                   (list 'lambda nil
+                                         (if forms (cons 'seq (append forms (list next))) next)))
+                             bindings)))
+               (setq j (+ j 1)))
+             (setq bindings
+                   (cons (list (nth drive-idx names)
+                               (list 'lambda '(k)
+                                     (list 'let
+                                           (list (list 'r (list 'catch ($elab-tag 'go nil)
+                                                                (list 'seq '(app (lex 0 0))
+                                                                      '(quote nil)))))
+                                           (list 'if '(prim null (lex 0 0)) '(quote nil)
+                                                 ($elab-prog-dispatch segs drive-idx)))))
+                         bindings))
+             (list 'let (mapcar (lambda (v) (list v '(quote nil))) vars)
+                   (list 'catch ($elab-tag 'return nil)
+                         (list 'letrec (reverse bindings)
+                               (list 'app (list 'lex 0 drive-idx) (list 'lex 0 0))))))))))
 ;; ---- LABEL, DEF, DEFINE, DEFDYNAMIC (E6, #899) ----
 
 ;; A definable name: a non-NIL symbol, not T, not a keyword.  WHO names the form.
@@ -728,7 +931,7 @@ or by a defdynamic form already elaborated in this call."
          (let ((h (car form)) (n ($elab-proper-length form)))
            (cond ((eq h 'quote)
                   (if (and (= n 2) (core-datum-p (cadr form)))
-                      ($elab-quoted (cadr form))
+                      ($elab-quoted ($elab-reserved-check (cadr form)))
                       (error "elaborate: quote takes exactly one datum operand")))
                  ((eq h 'if)
                   (if (= n 4)
@@ -747,6 +950,14 @@ or by a defdynamic form already elaborated in this call."
                  ((eq h 'lambda) ($elab-lambda form scope))
                  ((eq h 'let) ($elab-let form scope))
                  ((eq h 'let*) ($elab-let-star form scope))
+                 ((eq h 'catch) ($elab-catch form scope))
+                 ((eq h 'throw) ($elab-throw form scope))
+                 ((eq h 'unwind-protect) ($elab-unwind-protect form scope))
+                 ((eq h 'block) ($elab-block form scope))
+                 ((eq h 'return-from) ($elab-return-from form scope))
+                 ((eq h 'prog) ($elab-prog form scope))
+                 ((eq h 'return) ($elab-return form scope))
+                 ((eq h 'go) ($elab-go form))
                  ((eq h 'label) ($elab-label form scope))
                  ((eq h 'def) ($elab-def form scope))
                  ((eq h 'define) ($elab-define form scope))
