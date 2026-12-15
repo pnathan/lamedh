@@ -9,7 +9,8 @@ wraparound is decidable), symbols, `NIL`, and store locations. A location
 addresses a `Cell` in the `Store`: cons, string, environment, closure,
 operative, primitive (a D3 primitive as a first-class value) or condition
 (the two-field value of KERNEL Part VIII, D8). `Store` is a total
-function `Nat → Option Cell` plus the next-free counter (D7).
+function `Nat → Option Cell` plus the next-free counter (D7), and the
+capability mask of the current dynamic extent (L6, #916).
 -/
 namespace Lamedh
 
@@ -38,12 +39,19 @@ deriving BEq
 structure Store where
   cells : Nat → Option Cell
   nextFree : Nat
+  /-- The capability attenuation mask of the current dynamic extent (KERNEL
+  Part IX): `none` when no `fence` is active, otherwise the names an
+  operation may still use. It lives in the store, not in an environment,
+  because it follows the call, not the lexical scope: a closure created
+  inside a fence and called outside it runs unmasked. Only `fence` (L6,
+  #916) changes it, and only by narrowing. -/
+  mask : Option (List String) := none
 
-def Store.empty : Store := ⟨fun _ => none, 0⟩
+def Store.empty : Store := ⟨fun _ => none, 0, none⟩
 
 /-- Allocate `c` at the next free location; return the location and the
 extended store. Earlier cells are unchanged. -/
 def Store.alloc (s : Store) (c : Cell) : Nat × Store :=
-  (s.nextFree, ⟨fun n => if n = s.nextFree then some c else s.cells n, s.nextFree + 1⟩)
+  (s.nextFree, ⟨fun n => if n = s.nextFree then some c else s.cells n, s.nextFree + 1, s.mask⟩)
 
 end Lamedh

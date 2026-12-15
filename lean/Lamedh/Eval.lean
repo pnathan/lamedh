@@ -6,10 +6,10 @@ import Lamedh.Primitives
 
 `eval : Nat → Store → Env → Term → Outcome` gives the meaning of the Core
 terms `var`, `quote`, `lambda`, `app`, `if`, `let`, `letrec`, `set!`, `seq`
-and `prim` (#811, D1, D3, D4), and, from L5 (#915), `catch`, `throw` and
-`unwind-protect`. The other constructors evaluate to an error for now;
-L6–L7 (#916–#917) give them their meaning by extending this same
-function.
+and `prim` (#811, D1, D3, D4); from L5 (#915), `catch`, `throw` and
+`unwind-protect`; and from L6 (#916), `dynbind`, `handle` and `fence`. The
+other constructors (`vau`, `opapp`, `dispatch`) evaluate to an error for
+now; L7 (#917) gives them their meaning by extending this same function.
 
 ## The bound
 
@@ -63,6 +63,14 @@ of `docs/core-inventory.md`), so no registry is kept here. `dynbind` (L6,
 #916) is then save, write, evaluate, restore on every outcome, on this
 same cell, and needs no new component of `Env`.
 
+## The capability mask
+
+`fence`'s attenuation mask (KERNEL Part IX) is `Store.mask`, not part of
+`Env`: it follows the call, not the lexical scope, so a closure created
+inside a fence and called outside it runs unmasked, and a callee whose
+environment has another root is still masked. Threading it through the
+store keeps `eval`'s signature `Nat → Store → Env → Term → Outcome`.
+
 ## Choices within the pure fragment
 
 - `app` evaluates the operator, then the operands left to right, each
@@ -101,9 +109,9 @@ inductive Outcomes where
 /-! ## Store updates -/
 
 /-- Replace the cell at `l`. Every other location, and `nextFree`, is
-unchanged. -/
+unchanged, and so is the capability mask. -/
 def Store.set (s : Store) (l : Nat) (c : Cell) : Store :=
-  ⟨fun n => if n = l then some c else s.cells n, s.nextFree⟩
+  ⟨fun n => if n = l then some c else s.cells n, s.nextFree, s.mask⟩
 
 /-- Allocate a fresh proper list of `vs`, last cons first. -/
 def allocList (s : Store) : List Value → Value × Store
@@ -348,6 +356,93 @@ def afterCleanup (k : Store → Outcome) : Outcome → Outcome
   | .ok _ s | .err _ s | .throw _ _ s => k s
   | .outOfFuel => .outOfFuel
 
+/-! ## Dynamic bindings, handlers and fences (L6, #916) -/
+
+/-- Deliver `o` with its store replaced by `f` of it: a value, an error
+or a throw keeps its payload; running out stays running out (there is no
+store to change, and nothing is discarded). -/
+def mapStore (f : Store → Store) : Outcome → Outcome
+  | .ok v s => .ok v (f s)
+  | .err c s => .err c (f s)
+  | .throw t v s => .throw t v (f s)
+  | .outOfFuel => .outOfFuel
+
+/-- The contents of the dynamic cell `x` seen from `ρ`: the binding of
+`x` in the root frame, or `none` if the cell has none. -/
+def dynGet (s : Store) (ρ : Env) (x : String) : Option Value :=
+  match rootOf s ρ with
+  | some r =>
+    match s.cells r with
+    | some (.env bs _) => nameGet x bs
+    | _ => none
+  | none => none
+
+/-- Remove the first binding of `x` from a frame. -/
+def nameDel (x : String) : List (String × Value) → List (String × Value)
+  | [] => []
+  | (y, w) :: bs => if x = y then bs else (y, w) :: nameDel x bs
+
+/-- Write the dynamic cell `x` seen from `ρ`: `some v` stores `v` (as
+`assign` does for `(dyn x)`), `none` empties the cell again. Without a
+root frame the store is unchanged; a store built from `World.init` always
+has one. -/
+def dynPut (s : Store) (ρ : Env) (x : String) (v : Option Value) : Store :=
+  match rootOf s ρ with
+  | some r =>
+    match s.cells r with
+    | some (.env bs p) =>
+      match v with
+      | some v => s.set r (.env (nameSet x v bs) p)
+      | none => s.set r (.env (nameDel x bs) p)
+    | _ => s
+  | none => s
+
+/-- Install dynamic bindings in order, each by saving the cell's contents
+and then writing the new value; return what was saved, in installation
+order, and the store. -/
+def dynInstall (ρ : Env) : Store → List (String × Value) →
+    List (String × Option Value) × Store
+  | s, [] => ([], s)
+  | s, (x, v) :: bs =>
+    let old := dynGet s ρ x
+    let (saved, s₁) := dynInstall ρ (dynPut s ρ x (some v)) bs
+    ((x, old) :: saved, s₁)
+
+/-- Put back what `dynInstall` saved, the last binding installed first
+(LIFO, so a name bound twice ends with its original contents). -/
+def dynRestore (ρ : Env) : List (String × Option Value) → Store → Store
+  | [], s => s
+  | (x, old) :: saved, s => dynPut (dynRestore ρ saved s) ρ x old
+
+/-- The handler of a clause list (D8): the variable and body of the first
+clause whose class is `ERROR`. A clause of any other class never matches. -/
+def handlerFor : List (String × String × Term) → Option (String × Term)
+  | [] => none
+  | (c, x, h) :: cs => if c = "ERROR" then some (x, h) else handlerFor cs
+
+/-- The mask inside `(fence caps …)` (KERNEL Part IX): `caps` when no fence
+is active, otherwise the names of `caps` the enclosing mask also allows,
+so a fence can only narrow. -/
+def attenuate (caps : List String) : Option (List String) → Option (List String)
+  | none => some caps
+  | some m => some (caps.filter (fun c => m.contains c))
+
+/-- Whether the current mask allows capability `c`. With no fence active
+everything is allowed: the Core world stands for the CLI's default, all
+capabilities granted; the standing grant is not modelled (see `eval`). -/
+def capAllowed (s : Store) (c : String) : Bool :=
+  match s.mask with
+  | none => true
+  | some m => m.contains c
+
+/-- The capability gate (KERNEL Part IX) a gated primitive calls before
+acting: continue with `k` if the mask allows `c`, otherwise signal an
+ordinary error (D11: denial is `err`). No D3 primitive is gated, so no
+Core-subset program reaches the denial branch (see `eval`). -/
+def requireCap (c : String) (s : Store) (k : Store → Outcome) : Outcome :=
+  if capAllowed s c then k s
+  else raise s!"capability denied: {c} (attenuated by an enclosing fence)" s
+
 /-! ## The evaluator -/
 
 /-- Evaluate `t` in environment `ρ` and store `s`, within bound `n`.
@@ -376,7 +471,38 @@ that outcome like the others: discarding it would make the delivered
 store depend on the bound (a larger bound would complete the cleanup's
 effects), which would break bound monotonicity (T1, #922). `outOfFuel` is
 Lean's totality measure, not a Lamedh outcome (D11), so neither choice is
-observable in Lamedh. -/
+observable in Lamedh.
+
+`dynbind`, `handle` and `fence` (L6, #916) also evaluate every subterm at
+`n`, and pass an `outOfFuel` on unchanged (`mapStore`), never replacing or
+discarding it:
+
+- `(dynbind ((x e)…) body)` evaluates every initializer in order in `ρ`
+  (non-tail; an error or throw there installs nothing and passes on),
+  then installs the bindings in order on the dynamic cells, each by saving
+  the cell's contents and writing the new value (`dynInstall`), evaluates
+  `body` in `ρ`, and delivers its value, error or throw with the saved
+  contents put back, last binding first (`dynRestore`). A cell that had
+  no contents has none again. KERNEL Part VI: restored "when the form
+  exits by any path"; an assignment to the cell inside the body is undone
+  too. `body` is a tail position in the reference (#811); with a bound
+  instead of a stack, tail position is not observable here.
+- `(handle e clauses)` evaluates `e`. A value or throw passes on: throws
+  are not conditions (KERNEL Part VIII). An error is handled by the first
+  clause of class `ERROR` (D8; a clause of another class never matches,
+  where the reference ignores the class): its body is evaluated, non-tail,
+  in a fresh frame whose parent is `ρ` and whose one binding is the
+  clause's variable, bound to the condition value. With no such clause the
+  error passes on.
+- `(fence caps body)` evaluates `body` in `ρ` with the mask narrowed to
+  `attenuate caps` of the current one (D11: capabilities only, no step
+  budget; a fence never widens), and delivers its outcome with the
+  caller's mask put back. A gated operation consults the mask through
+  `requireCap`, and a denial is an ordinary error (D11). No D3 primitive is
+  gated, so within the Core subset a fence is transparent: the mask is
+  observable only through `requireCap`, which a later gated primitive
+  calls. The standing grant of KERNEL Part IX is not modelled; with no
+  fence active, `requireCap` allows every name. -/
 def eval : Nat → Store → Env → Term → Outcome
   | 0, _, _, _ => .outOfFuel
   | n + 1, s, ρ, t =>
@@ -455,8 +581,26 @@ def eval : Nat → Store → Env → Term → Outcome
       | .err c s₁ => afterCleanup (.err c) (eval n s₁ ρ cleanup)
       | .throw t v s₁ => afterCleanup (.throw t v) (eval n s₁ ρ cleanup)
       | .outOfFuel => .outOfFuel
-    | .vau .. | .opapp .. | .dispatch .. | .dynbind .. | .handle .. | .fence .. =>
-      raise "core error: term not in the evaluated fragment (L6-L7)" s
+    | .dynbind bs body =>
+      match evalArgs (fun s t => eval n s ρ t) s (bs.map Prod.snd) with
+      | .ok vs s₁ =>
+        let (saved, s₂) := dynInstall ρ s₁ (bs.map Prod.fst |>.zip vs)
+        mapStore (dynRestore ρ saved) (eval n s₂ ρ body)
+      | .stop o => o
+    | .handle body cs =>
+      match eval n s ρ body with
+      | .err c s₁ =>
+        match handlerFor cs with
+        | some (x, h) =>
+          let (f, s₂) := s₁.alloc (.env [(x, c)] (some ρ))
+          eval n s₂ f h
+        | none => .err c s₁
+      | o => o
+    | .fence caps body =>
+      mapStore (fun s' => { s' with mask := s.mask })
+        (eval n { s with mask := attenuate caps s.mask } ρ body)
+    | .vau .. | .opapp .. | .dispatch .. =>
+      raise "core error: term not in the evaluated fragment (L7)" s
 
 /-! ## The initial world -/
 

@@ -341,8 +341,8 @@ discarded like a cleanup's value, error or throw (see `eval`). -/
 
 /-! ## Terms of later stages -/
 
-#guard run "(dynbind (((dyn X) (quote 1))) (dyn X))" ==
-  "ERR: core error: term not in the evaluated fragment (L6-L7)"
+#guard run "(opapp (vau (o e) (lex 0 0)) 1)" ==
+  "ERR: core error: term not in the evaluated fragment (L7)"
 
 /-! ## Reduction by the kernel
 
