@@ -261,19 +261,19 @@
   (assert-nil ($elab-check
     '(((lambda () 1) . (lambda nil (quote 1)))
       ((lambda nil 1) . (lambda nil (quote 1)))
-      ((lambda (a) a) . (lambda (a) (global a)))
-      ((lambda (a b) a b) . (lambda (a b) (seq (global a) (global b))))
-      ((lambda (a b) (if a b 1)) . (lambda (a b) (if (global a) (global b) (quote 1))))
-      ((lambda (a) (lambda (b) a)) . (lambda (a) (lambda (b) (global a)))))))
+      ((lambda (a) a) . (lambda (a) (lex 0 0)))
+      ((lambda (a b) a b) . (lambda (a b) (seq (lex 0 0) (lex 0 1))))
+      ((lambda (a b) (if a b 1)) . (lambda (a b) (if (lex 0 0) (lex 0 1) (quote 1))))
+      ((lambda (a) (lambda (b) a)) . (lambda (a) (lambda (b) (lex 1 0)))))))
   (assert-true (core-term-p (elaborate '(lambda (a b) a)))))
 
 (deftest elaborate-lambda-dotted-and-rest
   (assert-nil ($elab-check
-    '(((lambda (a . r) r) . (lambda (a . r) (global r)))
-      ((lambda (a b . r) a) . (lambda (a b . r) (global a)))
-      ((lambda (a &rest r) r) . (lambda (a . r) (global r)))
-      ((lambda (&rest r) r) . (lambda r (global r)))
-      ((lambda r r) . (lambda r (global r)))
+    '(((lambda (a . r) r) . (lambda (a . r) (lex 0 1)))
+      ((lambda (a b . r) a) . (lambda (a b . r) (lex 0 0)))
+      ((lambda (a &rest r) r) . (lambda (a . r) (lex 0 1)))
+      ((lambda (&rest r) r) . (lambda r (lex 0 0)))
+      ((lambda r r) . (lambda r (lex 0 0)))
       ((lambda r) . (lambda r (quote nil)))))))
 
 (deftest elaborate-lambda-bodies
@@ -284,10 +284,10 @@
       ((lambda (a) (progn 1 2)) . (lambda (a) (seq (quote 1) (quote 2))))))))
 
 (deftest elaborate-lambda-scope-is-pushed-not-resolved
-  ;; E2 resolves nothing: parameters are still (global SYM) until E5.
+  
   (assert-nil ($elab-check
     '(((lambda (x) (lambda (y) (setq x y)))
-       . (lambda (x) (lambda (y) (set! (global x) (global y)))))))))
+       . (lambda (x) (lambda (y) (set! (lex 1 0) (lex 0 0)))))))))
 
 (deftest elaborate-lambda-errors
   (assert-equal ($elab-err '(lambda)) "elaborate: lambda requires a parameter list")
@@ -326,18 +326,18 @@
 
 (deftest elaborate-let-is-one-parallel-let
   (assert-nil ($elab-check
-    '(((let ((x 1)) x) . (let ((x (quote 1))) (global x)))
+    '(((let ((x 1)) x) . (let ((x (quote 1))) (lex 0 0)))
       ((let ((x 1) (y 2)) x y)
-       . (let ((x (quote 1)) (y (quote 2))) (seq (global x) (global y))))
+       . (let ((x (quote 1)) (y (quote 2))) (seq (lex 0 0) (lex 0 1))))
       ((let () 5) . (let nil (quote 5)))
       ((let nil 5) . (let nil (quote 5)))
       ((let ((x 1)) 1 2 3) . (let ((x (quote 1))) (seq (quote 1) (quote 2) (quote 3))))
-      ((let ((x 1) (x 2)) x) . (let ((x (quote 1)) (x (quote 2))) (global x)))
+      ((let ((x 1) (x 2)) x) . (let ((x (quote 1)) (x (quote 2))) (lex 0 1)))
       ((let ((x (let ((y 1)) y))) x)
-       . (let ((x (let ((y (quote 1))) (global y)))) (global x)))
+       . (let ((x (let ((y (quote 1))) (lex 0 0)))) (lex 0 0)))
       ((let ((x 1)) (let ((y x)) y))
-       . (let ((x (quote 1))) (let ((y (global x))) (global y))))
-      ((let ((&rest 1)) &rest) . (let ((&rest (quote 1))) (global &rest))))))
+       . (let ((x (quote 1))) (let ((y (lex 0 0))) (lex 0 0))))
+      ((let ((&rest 1)) &rest) . (let ((&rest (quote 1))) (lex 0 0))))))
   ;; a let is a single Core let, whatever the number of bindings
   (assert-eq (car (elaborate '(let ((a 1) (b 2) (c 3)) a))) 'let)
   (assert-equal (length (cadr (elaborate '(let ((a 1) (b 2) (c 3)) a)))) 3))
@@ -345,13 +345,13 @@
 (deftest elaborate-let-star-is-nested-lets
   (assert-nil ($elab-check
     '(((let* () 5) . (let nil (quote 5)))
-      ((let* ((x 1)) x) . (let ((x (quote 1))) (global x)))
+      ((let* ((x 1)) x) . (let ((x (quote 1))) (lex 0 0)))
       ((let* ((x 1) (y x)) y)
-       . (let ((x (quote 1))) (let ((y (global x))) (global y))))
+       . (let ((x (quote 1))) (let ((y (lex 0 0))) (lex 0 0))))
       ((let* ((x 1) (y 2)) x y)
-       . (let ((x (quote 1))) (let ((y (quote 2))) (seq (global x) (global y)))))
+       . (let ((x (quote 1))) (let ((y (quote 2))) (seq (lex 1 0) (lex 0 0)))))
       ((let* ((x 1) (x 2)) x)
-       . (let ((x (quote 1))) (let ((x (quote 2))) (global x))))
+       . (let ((x (quote 1))) (let ((x (quote 2))) (lex 0 0))))
       ((let* ((x 1)) 1 2) . (let ((x (quote 1))) (seq (quote 1) (quote 2)))))))
   ;; n bindings give n nested single-binding lets
   (let ((e (elaborate '(let* ((a 1) (b 2) (c 3)) a))) (depth 0))
@@ -393,17 +393,152 @@
                   "elaborate: duplicate parameter in lambda parameter list")))
 
 ;; The reference's `(let ((x 1) (x 2)) x)` is 2: a repeated name stays twice
-;; in the Core frame, for E5 to resolve to the later position.
+;; in the Core frame, and E5 resolves it to the later position.
 (deftest elaborate-let-repeated-name-kept
   (assert-equal (elaborate '(let ((x 1) (x 2)) x))
-                '(let ((x (quote 1)) (x (quote 2))) (global x))))
+                '(let ((x (quote 1)) (x (quote 2))) (lex 0 1))))
 
-;; A symbol whose print name is empty must not crash the keyword or & guards.
+;; A symbol whose print name is empty has no Core text form ((GLOBAL ) does not read
+;; back), so it is rejected as a variable and as a binder, and is no Core symbol.
 (deftest elaborate-empty-name-symbol
-  (let ((e (intern "")))
-    (assert-equal (elaborate e) (list 'global e))
-    (assert-equal (elaborate (list 'lambda (list e) e)) (list 'lambda (list e) (list 'global e)))
-    (assert-equal (elaborate (list 'let (list (list e 1)) e))
-                  (list 'let (list (list e (list 'quote 1))) (list 'global e)))
-    (assert-nil ($elab-check
-      (list (cons e (list 'global e)))))))
+  (let ((e (intern ""))
+        (msg "elaborate: symbol with an empty name is not a Core symbol"))
+    (assert-equal ($elab-err e) msg)
+    (assert-equal ($elab-err (list 'lambda (list e) 1)) msg)
+    (assert-equal ($elab-err (list 'let (list (list e 1)) 1)) msg)
+    (assert-equal ($elab-err (list 'setq e 1)) msg)
+    (assert-nil ($core-all-rejected
+      (list (list 'global e) (list 'dyn e) (list 'lambda (list e) '(quote 1))
+            (list 'quote e) (list 'let (list (list e '(quote 1))) '(quote 1)))))))
+
+;; ---- ELABORATE, E5 (#898): lex / global / dyn resolution ----
+
+;; Inits are elaborated in the OUTER scope, so depth is counted correctly: the
+;; `y` init is (lex 0 0) of the outer frame, while the body's x is the inner one.
+(deftest elaborate-let-inits-resolve-in-outer-scope
+  (assert-nil ($elab-check
+    '(((let ((x 1)) (let ((x 2) (y x)) y))
+       . (let ((x (quote 1))) (let ((x (quote 2)) (y (lex 0 0))) (lex 0 1))))
+      ((let ((x 1)) (let ((x 2) (y x)) x))
+       . (let ((x (quote 1))) (let ((x (quote 2)) (y (lex 0 0))) (lex 0 0))))
+      ;; a lambda body one frame in: the outer x is one frame out
+      ((let ((x 1)) (lambda (a) x))
+       . (let ((x (quote 1))) (lambda (a) (lex 1 0))))
+      ;; let* inits see the frames above them, one frame per binding
+      ((let* ((x 1) (y x) (z y)) z)
+       . (let ((x (quote 1))) (let ((y (lex 0 0))) (let ((z (lex 0 0))) (lex 0 0)))))
+      ((let* ((x 1) (y 2)) x)
+       . (let ((x (quote 1))) (let ((y (quote 2))) (lex 1 0)))))))
+  ;; the zero-binding let* still pushes a frame
+  (assert-nil ($elab-check
+    '(((let ((x 1)) (let* () x)) . (let ((x (quote 1))) (let nil (lex 1 0))))))))
+
+(deftest elaborate-shadowing
+  (assert-nil ($elab-check
+    '(((lambda (x) (lambda (x) x)) . (lambda (x) (lambda (x) (lex 0 0))))
+      ((lambda (x) (lambda (y) (lambda (z) (if x y z))))
+       . (lambda (x) (lambda (y) (lambda (z) (if (lex 2 0) (lex 1 0) (lex 0 0))))))
+      ;; the rest parameter follows the fixed ones
+      ((lambda (a b . r) (lambda () (if a b r)))
+       . (lambda (a b . r) (lambda nil (if (lex 1 0) (lex 1 1) (lex 1 2)))))
+      ((lambda r (lambda (r) r)) . (lambda r (lambda (r) (lex 0 0))))
+      ;; a free variable next to bound ones stays global
+      ((lambda (x) (if x y x)) . (lambda (x) (if (lex 0 0) (global y) (lex 0 0))))
+      ((let ((x 1)) (let ((y 2)) (setq x y)))
+       . (let ((x (quote 1))) (let ((y (quote 2))) (set! (lex 1 0) (lex 0 0)))))
+      ;; a repeated let name is the LATER position, as in the reference
+      ((let ((x 1) (x 2)) (setq x 3))
+       . (let ((x (quote 1)) (x (quote 2))) (set! (lex 0 1) (quote 3))))))))
+
+;; KERNEL.md Part VI: special-form names are not reserved as variables.
+(deftest elaborate-special-form-names-are-variables
+  (assert-nil ($elab-check
+    '(((let ((if 3)) if) . (let ((if (quote 3))) (lex 0 0)))
+      ((lambda (quote) quote) . (lambda (quote) (lex 0 0)))
+      ((lambda (let) (if let let let)) . (lambda (let) (if (lex 0 0) (lex 0 0) (lex 0 0))))
+      ((let ((progn 1)) (progn progn)) . (let ((progn (quote 1))) (lex 0 0))))))
+  ;; unbound, they are still globals
+  (assert-equal (elaborate 'if) '(global if)))
+
+;; Resolution is by identity (EQ), not by print name.
+(deftest elaborate-resolves-by-identity-not-name
+  (let* ((g (gensym))
+         (same (intern (princ-to-string g))))   ; interned, same print name as G
+    (assert-true (equal (princ-to-string g) (princ-to-string same)))
+    (assert-nil (eq g same))
+    ;; the gensym binds; the interned same-name symbol does not see it
+    (assert-equal (elaborate (list 'lambda (list g) same)) (list 'lambda (list g) (list 'global same)))
+    (assert-equal (elaborate (list 'lambda (list g) g)) (list 'lambda (list g) '(lex 0 0)))
+    ;; and the other way round
+    (assert-equal (elaborate (list 'lambda (list same) g)) (list 'lambda (list same) (list 'global g)))
+    (assert-equal (elaborate (list 'let (list (list g 1) (list same 2)) g))
+                  (list 'let (list (list g '(quote 1)) (list same '(quote 2))) '(lex 0 0)))
+    (assert-equal (elaborate (list 'let (list (list g 1) (list same 2)) same))
+                  (list 'let (list (list g '(quote 1)) (list same '(quote 2))) '(lex 0 1)))
+    (assert-equal (elaborate (list 'setq same 1)) (list 'set! (list 'global same) '(quote 1)))))
+
+;; E4 (#897) will introduce temporaries (cond/and/or): $ELAB-FRESH makes them.
+;; They are uninterned, so no user symbol resolves to one and a temporary
+;; cannot capture a user variable, even when the user's symbol is named alike.
+(deftest elaborate-fresh-variables-cannot-capture
+  (let* ((tmp ($elab-fresh))
+         (tmp2 ($elab-fresh))
+         (look-alike (intern (princ-to-string tmp))))
+    (assert-nil (eq tmp tmp2))
+    (assert-nil (eq tmp look-alike))
+    ;; an `or`-style desugaring of (or E U): (let ((TMP E)) (if TMP TMP U)),
+    ;; U a user form that mentions the look-alike: it stays global, never TMP.
+    (assert-equal
+      (elaborate (list 'let (list (list tmp 1)) (list 'if tmp tmp look-alike)))
+      (list 'let (list (list tmp '(quote 1)))
+            (list 'if '(lex 0 0) '(lex 0 0) (list 'global look-alike))))
+    ;; the user binds the look-alike; the temporary inside still resolves to
+    ;; its own frame, and the user's variable to the user's frame.
+    (assert-equal
+      (elaborate (list 'lambda (list look-alike)
+                       (list 'let (list (list tmp look-alike)) (list 'if tmp tmp look-alike))))
+      (list 'lambda (list look-alike)
+            (list 'let (list (list tmp '(lex 0 0)))
+                  (list 'if '(lex 0 0) '(lex 0 0) '(lex 1 0)))))
+    ;; a user variable bound OUTSIDE a temporary, referenced inside it, is not
+    ;; displaced by the temporary's frame position
+    (assert-equal
+      (elaborate (list 'lambda (list 'u) (list 'let (list (list tmp 'u)) (list 'if tmp 'u tmp))))
+      (list 'lambda (list 'u)
+            (list 'let (list (list tmp '(lex 0 0))) (list 'if '(lex 0 0) '(lex 1 0) '(lex 0 0)))))))
+
+;; Dynamic variables (#819, the Common Lisp rule at elaboration time).  Names are
+;; unique to this file: `defdynamic` is global, retroactive and irreversible.
+(defdynamic *e5-dyn* 10)
+(defdynamic *e5-dyn2* 20)
+
+(deftest elaborate-dynamic-variables
+  (assert-nil ($elab-check
+    '((*e5-dyn* . (dyn *e5-dyn*))
+      ((setq *e5-dyn* 1) . (set! (dyn *e5-dyn*) (quote 1)))
+      ((lambda (a) (setq *e5-dyn* a)) . (lambda (a) (set! (dyn *e5-dyn*) (lex 0 0))))
+      ((if *e5-dyn* *e5-dyn2* x) . (if (dyn *e5-dyn*) (dyn *e5-dyn2*) (global x)))
+      ((let ((a *e5-dyn*)) (lambda () *e5-dyn*))
+       . (let ((a (dyn *e5-dyn*))) (lambda nil (dyn *e5-dyn*)))))))
+  ;; the flag is read at elaboration time and is global and retroactive: a
+  ;; symbol is (global X) before `defdynamic`, and (dyn X) after.
+  (assert-equal (elaborate '*e5-late*) '(global *e5-late*))
+  (defdynamic *e5-late* 0)
+  (assert-equal (elaborate '*e5-late*) '(dyn *e5-late*))
+  ;; binding a dynamic symbol is #901's (dynbind): refused for now, never made lexical
+  (let ((msg "elaborate: unsupported form (binding a dynamic variable needs dynbind, #901)"))
+    (assert-equal ($elab-err '(let ((*e5-dyn* 1)) *e5-dyn*)) msg)
+    (assert-equal ($elab-err '(let* ((a 1) (*e5-dyn* 2)) a)) msg)
+    (assert-equal ($elab-err '(lambda (*e5-dyn*) 1)) msg)
+    (assert-equal ($elab-err '(lambda (a . *e5-dyn*) 1)) msg)
+    (assert-equal ($elab-err '(lambda (a &rest *e5-dyn*) 1)) msg))
+  ;; the probe has no side effect on the symbol's value
+  (assert-equal *e5-dyn* 10))
+
+;; The probe's own locals must not make a symbol look dynamic or lexical.
+(deftest elaborate-dynamic-probe-is-hygienic
+  (assert-equal (elaborate '$m) '(global $m))
+  (assert-equal (elaborate '$f) '(global $f))
+  (assert-equal (elaborate '$e) '(global $e))
+  (assert-equal (elaborate '$sym) '(global $sym))
+  (assert-equal (elaborate 'funcall) '(global funcall)))
