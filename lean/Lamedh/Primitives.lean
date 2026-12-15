@@ -1,6 +1,7 @@
 import Lamedh.Prim
 import Lamedh.Value
 import Lamedh.Outcome
+import Lamedh.Printer
 
 /-!
 # Semantics of the mechanized primitives
@@ -111,46 +112,7 @@ def eqValue (s : Store) (a b : Value) : Bool :=
 /-! ## Printing a condition message
 
 `(error m ...)` with a non-string `m` takes as its message the reference's
-`printer::print` text of `m` (`src/printer.rs`): integers in signed
-decimal, symbols by name, `NIL` as `()`, lists with ` . ` before a non-`NIL`
-tail, strings quoted with the reader's escapes, and the other kinds as
-`<builtin>`, `<lambda>`, `<vau>`, `<environment>`, `#<error "msg" [data]>`.
-The `Nat` is the printing bound above; `...` marks where it ran out. -/
-
-mutual
-  def printValue : Nat → Store → Value → String
-    | 0, _, _ => "..."
-    | n + 1, s, v =>
-      match v with
-      | .int x => toString x.toInt
-      | .sym x => x
-      | .nil => "()"
-      | .loc l =>
-        match s.cells l with
-        | some (.cons a d) => "(" ++ printValue n s a ++ printTail n s d ++ ")"
-        | some (.str x) => "\"" ++ Datum.escapeString x ++ "\""
-        | some (.prim _) => "<builtin>"
-        | some (.closure ..) => "<lambda>"
-        | some (.operative ..) => "<vau>"
-        | some (.env ..) => "<environment>"
-        | some (.condition m .nil) => "#<error \"" ++ Datum.escapeString m ++ "\">"
-        | some (.condition m d) =>
-          "#<error \"" ++ Datum.escapeString m ++ "\" " ++ printValue n s d ++ ">"
-        | none => "<unallocated>"
-
-  /-- The rest of a list after its first element: nothing for `NIL`, each
-  further element after a space, ` . x` for a non-list tail. -/
-  def printTail : Nat → Store → Value → String
-    | 0, _, _ => " ..."
-    | n + 1, s, v =>
-      match v with
-      | .nil => ""
-      | .loc l =>
-        match s.cells l with
-        | some (.cons a d) => " " ++ printValue n s a ++ printTail n s d
-        | _ => " . " ++ printValue n s v
-      | _ => " . " ++ printValue n s v
-end
+printed text of `m`: `prin1` in `Lamedh/Printer.lean`, the one printer. -/
 
 /-- The message text of `(error m ...)`: a string's own text, otherwise the
 printed value. -/
@@ -159,7 +121,7 @@ def messageText (s : Store) (m : Value) : String :=
   | .loc l =>
     match s.cells l with
     | some (.str x) => x
-    | _ => printValue (2 * s.nextFree + 2) s m
+    | _ => prin1 s m
   | _ => printValue 1 s m
 
 /-- The integers of an operand list, or `none` if any operand is not one. -/

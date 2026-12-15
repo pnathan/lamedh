@@ -3,6 +3,7 @@ import Lamedh.Datum
 import Lamedh.Outcome
 import Lamedh.Prim
 import Lamedh.Primitives
+import Lamedh.Printer
 import Lamedh.Reader
 import Lamedh.Spec
 import Lamedh.Term
