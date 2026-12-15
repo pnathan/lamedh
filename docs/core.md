@@ -30,7 +30,7 @@ e ::= x                          variable (resolved; see Concrete syntax)
     | (seq e e...)
     | (dynbind (((dyn x) e)...) e)
     | (catch e e) | (throw e e) | (unwind-protect e e)
-    | (handle e (class x e)...)
+    | (handle e ((class x e)...))
     | (fence (cap...) e)
     | (prim p e...)
 ```
@@ -102,12 +102,17 @@ clauses  ::= ((SYM SYM term)*)
 ## Tail positions
 
 A tail position is a position the evaluator must run without growing the
-host stack. The list below is by structure, one line per term. It follows
-KERNEL.md Part VI, line 742, whose closed list is: the last form of a
-`lambda` body, both branches of `if`, the last form of `seq` (`progn`),
-the body of `let`, the body of a `vau`, and macro expansion. Every position
-not listed is non-tail. A call through `eval` or `funcall`/`apply` gets no
-tail treatment (KERNEL.md:756).
+host stack. The list below is by structure, one line per term. Each row is
+derived from the surface forms that elaborate to that term, read against
+KERNEL.md Part VI, line 742. That closed list includes, among forms that are
+Core terms: the last form of a `lambda` body, both branches of `if`, the
+last form of `seq` (`progn`), the body of `let` (`let` with dynamic binders
+included, restored when the tail chain returns; KERNEL.md:747), the body of
+a `vau`, and macro expansion. Every position that the derivation does not
+make tail is non-tail. A call through `funcall`, `apply` or a host embedding
+API gets no tail treatment (KERNEL.md:755). `eval` is stated separately: the
+reference gives it none, and #776 item 1, which would add `eval`/`apply`
+tail positions, is pending.
 
 | Term | Tail positions |
 |---|---|
@@ -120,16 +125,16 @@ tail treatment (KERNEL.md:756).
 | `(dispatch e d...)` | none: as `opapp`. A macro operator's expansion is tail; an operative's body is tail |
 | `(if e1 e2 e3)` | `e2` and `e3`; `e1` is non-tail |
 | `(let ((x e)...) e0)` | `e0`; every init is non-tail |
-| `(letrec ((x e)...) e0)` | `e0`; every init is non-tail |
+| `(letrec ((x e)...) e0)` | `e0`; every init is non-tail (the image of `label`; the body behaves like a `let` body) |
 | `(set! x e)` | none |
 | `(seq e1 ... en)` | `en`; `e1`...`en-1` are non-tail |
-| `(dynbind (((dyn x) e)...) e0)` | none: the body is not on the closed list |
+| `(dynbind (((dyn x) e)...) e0)` | `e0`; every init is non-tail (the image of `let` with dynamic binders; the bindings are restored when the tail chain returns, `TailCallWithGuards`; KERNEL.md:747) |
 | `(catch e1 e2)` | none |
 | `(throw e1 e2)` | none |
 | `(unwind-protect e1 e2)` | none |
-| `(handle e (class x e')...)` | none: the protected term and every clause body are non-tail |
+| `(handle e ((class x e')...))` | none: the protected term and every clause body are non-tail |
 | `(fence (cap...) e)` | none |
-| `(prim p e...)` | none: every operand is non-tail, and a call to `eval` through `prim` gets no tail treatment |
+| `(prim p e...)` | none: every operand is non-tail, and `eval` through `prim` gets no tail treatment (pending #776 item 1) |
 
 ## Primitive table (D3)
 
@@ -157,5 +162,5 @@ exactly these, and nothing else is a primitive of the stage-2 Core:
 | `error` | raise an error |
 
 D3 names the last two operations without fixing their symbols; the symbols
-are chosen by L3 (#913). Other primitives are specified by tests only. `wrap`
+are chosen by L7 (#917). Other primitives are specified by tests only. `wrap`
 and `unwrap` enter the table only when #776 has settled their semantics (D10).
