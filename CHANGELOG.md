@@ -1,5 +1,15 @@
 # v0.5.1 — unreleased
 
+- **`lamedh-core-ref`: executable reference for Lamedh Core (#919, part of #889).**
+  `lean/Main.lean` reads one D4 Core term on stdin, runs it with a fixed
+  evaluator bound (10000) and prints the `prin1` value on stdout, exit 0.
+  `err` and an uncaught `throw` print `ERROR`, `outOfFuel` prints
+  `OUT-OF-FUEL`, all exit 0 with `status: err|throw|out-of-fuel` as the first
+  stderr line (stderr is empty exactly for a value); a parse or Core-syntax
+  failure prints `status: parse-error` on stderr and exits 2. Build with
+  `lake build lamedh-core-ref` in `lean/`. Additive; the Rust CLI and the
+  core world are unchanged.
+
 - **New opt-in library `elaborate`: `core-term-p` (#893, part of #889).**
   `lib/48-elaborate.lisp` (`--library elaborate`, `(require 'elaborate)`;
   never autoloaded) scaffolds the elaborator to Lamedh Core.
