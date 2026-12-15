@@ -1031,3 +1031,100 @@
   (assert-equal (elaborate '(and e6a (def e6b 1)))
                 '(if (global e6a) (seq (set! (global e6b) (quote 1)) (quote e6b)) (quote nil)))
   (assert-true (core-term-p (elaborate '(progn (or e6a e6c) (def e6b 1))))))
+
+;; ---- E10 (#903): with-capabilities -> fence; prim classification ----
+
+(deftest elaborate-with-capabilities-literal
+  (assert-nil ($elab-check
+    '(((with-capabilities '(shell read-fs) 1) . (fence (shell read-fs) (quote 1)))
+      ((with-capabilities '(shell)) . (fence (shell) (quote nil)))
+      ((with-capabilities '() 1 2) . (fence () (seq (quote 1) (quote 2))))
+      ((with-capabilities nil 1) . (fence () (quote 1)))
+      ((with-capabilities '(shell) (car x)) . (fence (shell) (prim car (global x))))))))
+
+(deftest elaborate-with-capabilities-nested
+  (assert-nil ($elab-check
+    '(((with-capabilities '(shell read-fs) (with-capabilities '(read-fs) 1))
+       . (fence (shell read-fs) (fence (read-fs) (quote 1))))
+      ((with-capabilities '(a) 1 (with-capabilities '(b) 2))
+       . (fence (a) (seq (quote 1) (fence (b) (quote 2)))))))))
+
+(deftest elaborate-with-capabilities-rejections
+  ;; computed list: outside the Core subset
+  (let ((msg "elaborate: unsupported form (with-capabilities needs a literal quoted list of symbols, #903)"))
+    (assert-equal ($elab-err '(with-capabilities (list 'shell) 1)) msg)
+    (assert-equal ($elab-err '(with-capabilities caps 1)) msg)
+    (assert-equal ($elab-err '(with-capabilities 'shell 1)) msg))
+  ;; non-symbol elements, as the reference
+  (assert-equal ($elab-err '(with-capabilities '("SHELL") 1))
+                "elaborate: with-capabilities capabilities must be symbols")
+  (assert-equal ($elab-err '(with-capabilities '(a . b) 1))
+                "elaborate: with-capabilities capabilities must be symbols")
+  (assert-equal ($elab-err '(with-capabilities))
+                "elaborate: with-capabilities takes a capability list and a proper body")
+  (assert-equal ($elab-err '(with-capabilities '(a) . 1))
+                "elaborate: with-capabilities takes a capability list and a proper body"))
+
+(deftest elaborate-with-fuel-rejected
+  (assert-equal ($elab-err '(with-fuel 100 1)) "elaborate: unsupported form")
+  (assert-equal ($elab-err '(with-capabilities '(a) (with-fuel 1 2))) "elaborate: unsupported form"))
+
+;; Every D3 name (Prim.ofName) that is bound globally classifies; the names
+;; are exactly those of lean/Lamedh/Prim.lean.
+(deftest elaborate-prim-names-are-the-lean-names
+  (assert-equal (length $elab-prim-names) 17)
+  (assert-equal (mapcar (lambda (s) (princ-to-string s)) $elab-prim-names)
+                '("CONS" "CAR" "CDR" "EQ" "ATOM" "NULL" "+" "-" "*" "<" "=" "EVAL"
+                  "THE-ENVIRONMENT" "MAKE-ENVIRONMENT" "ENVIRONMENT-LOOKUP"
+                  "ENVIRONMENT-DEFINE" "ERROR")))
+
+(deftest elaborate-prim-each-d3-primitive
+  (let ((bad nil) (seen 0))
+    (dolist (nm $elab-prim-names)
+      (if (assoc nm $elab-prim-snapshot)
+          (let ((got (elaborate (list nm 1 (list 'quote 'q)))))
+            (setq seen (+ seen 1))
+            (unless (and (equal got (list 'prim nm '(quote 1) '(quote q)))
+                         (core-term-p got))
+              (setq bad (cons (list nm got) bad))))
+          ;; unbound at the surface: not a prim, left to #905
+          (unless (equal ($elab-err (list nm 1)) "elaborate: unsupported form")
+            (setq bad (cons nm bad)))))
+    (assert-nil bad)
+    (assert-true (>= seen 15))))
+
+(deftest elaborate-prim-args-and-nesting
+  (assert-nil ($elab-check
+    '(((car (cons 1 2)) . (prim car (prim cons (quote 1) (quote 2))))
+      ((+ 1 2 3) . (prim + (quote 1) (quote 2) (quote 3)))
+      ((+) . (prim +))
+      ((the-environment) . (prim the-environment))
+      ((lambda (x y) (< x y)) . (lambda (x y) (prim < (lex 0 0) (lex 0 1))))
+      ((car (if a b c)) . (prim car (if (global a) (global b) (global c))))
+      ((error "boom" x) . (prim error (quote "boom") (global x)))))))
+
+;; Left to right: the operands are elaborated in order (a dynamic mark made by
+;; an earlier defdynamic operand is seen by a later one).
+(deftest elaborate-prim-args-left-to-right
+  (assert-equal (elaborate '(cons (defdynamic *e10q* 1) *e10q*))
+                '(prim cons (seq (set! (dyn *e10q*) (quote 1)) (quote *e10q*))
+                            (dyn *e10q*))))
+
+(deftest elaborate-prim-shadowing
+  ;; lexically shadowed: NOT a prim (and a call is #905's, so unsupported)
+  (assert-equal ($elab-err '(let ((car 1)) (car 2))) "elaborate: unsupported form")
+  (assert-equal ($elab-err '(lambda (cons) (cons 1 2))) "elaborate: unsupported form")
+  ;; the shadow does not leak: the same name outside the binder is a prim
+  (assert-equal (elaborate '(progn (let ((car 1)) car) (car x)))
+                '(seq (let ((car (quote 1))) (lex 0 0)) (prim car (global x))))
+  ;; a non-D3 global or a computed operator is not a prim
+  (assert-equal ($elab-err '(f 1)) "elaborate: unsupported form")
+  (assert-equal ($elab-err '(append 1 2)) "elaborate: unsupported form")
+  (assert-equal ($elab-err '((car x) 1)) "elaborate: unsupported form")
+  ;; an improper operand list
+  (assert-equal ($elab-err '(car . 1)) "elaborate: prim call operands must be a proper list"))
+
+(deftest elaborate-prim-inside-fence-passes-checker
+  (let ((got (elaborate '(with-capabilities '(read-fs) (cons (car a) (cdr a))))))
+    (assert-equal got '(fence (read-fs) (prim cons (prim car (global a)) (prim cdr (global a)))))
+    (assert-true (core-term-p got))))

@@ -1,5 +1,21 @@
 # v0.5.1 — unreleased
 
+- **`elaborate` handles `with-capabilities` and D3 primitive calls (#903, part of #889).**
+  `(with-capabilities '(S...) body...)` is `(fence (S...) BODY)`; nested forms
+  are nested fences. The reference evaluates its capability list but `fence`
+  holds a literal one, so only `(quote (S...))` or `NIL` elaborates; a computed
+  list (`(list 'shell)`) signals `elaborate: unsupported form` (outside the Core
+  subset), and a non-symbol element is the reference's error, raised eagerly.
+  `with-fuel` signals `elaborate: unsupported form` (D11: fuel is not modelled).
+  A call to a D3 primitive (`cons car cdr eq atom null + - * < = eval
+  the-environment make-environment environment-lookup environment-define
+  error`) becomes `(prim P ARG...)` with the operands elaborated left to right,
+  provided the operator resolves to its global cell (not lexically bound, not
+  dynamic) and that cell still holds the builtin it held when the library
+  loaded; every other call is still `elaborate: unsupported form` until #905.
+  `environment-lookup`/`environment-define` have no surface binding today, so
+  they classify only once one exists. Opt-in library only.
+
 - **`elaborate` handles `label`, `def`, `define` and `defdynamic`/`defvar` (#899, part of #889).**
   `(label f (lambda ..))` is `(letrec ((f LAMBDA)) (lex 0 0))`. At the root
   frame (no enclosing lambda/let), `(def x v)` is `(seq (set! (global X) V)

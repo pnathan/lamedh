@@ -34,9 +34,9 @@
 ;;; being data).  `fence` carries capabilities only; fuel is out of scope
 ;;; (D11).
 ;;;
-;;; ELABORATE (E1, #894; E2, #895; E3, #896; E4, #897; E5, #898; E6, #899) handles
+;;; ELABORATE (E1, #894; E2, #895; E3, #896; E4, #897; E5, #898; E6, #899; E10, #903) handles
 ;;; atoms, QUOTE, IF, PROGN, SETQ, LAMBDA, LET, LET*, COND, AND, OR, LABEL, DEF,
-;;; DEFINE and DEFDYNAMIC/DEFVAR; every other form signals
+;;; DEFINE, DEFDYNAMIC/DEFVAR, WITH-CAPABILITIES and calls to D3 primitives; every other form signals
 ;;; `elaborate: unsupported form` until E7..E13 land.  ELABORATE is
 ;;; `($elab form nil)'; $ELAB threads a SCOPE (a list of frames, innermost first,
 ;;; each the names one lambda or let binds) through
@@ -154,6 +154,23 @@
 ;;;     frame, so neither is "bind in the current frame": a non-root `def`/`define`
 ;;;     is OUTSIDE the Core subset and signals `elaborate: unsupported form`.
 ;;;     Root means SCOPE is NIL: the form is assumed to run in the root frame.
+;;;   * (E10, #903) `(with-capabilities CAPS body...)` is `(fence (S...) BODY)`.
+;;;     The reference EVALUATES CAPS, but `fence` holds a literal list, so CAPS
+;;;     must be `(quote (S...))` or NIL (empty); a computed list (`(list 'shell)`)
+;;;     signals `elaborate: unsupported form` (outside the Core subset).  Every
+;;;     element must be a symbol (the reference's error, raised eagerly).  Nested
+;;;     forms give nested fences; inner ones attenuate at run time.  `with-fuel`
+;;;     signals `elaborate: unsupported form`: fence carries capabilities only (D11).
+;;;   * (E10, #903) A call whose operator is one of the D3 names (cons car cdr eq
+;;;     atom null + - * < = eval the-environment make-environment
+;;;     environment-lookup environment-define error) becomes `(prim P ARG...)`,
+;;;     ARGs elaborated left to right, iff the operator resolves to `(global P)`
+;;;     (not lexically bound, not dynamic) and the global still holds the builtin
+;;;     it held when this library loaded (compared by identity), else the call is
+;;;     left to `elaborate: unsupported form` until #905 (E12).  Arity is the
+;;;     primitive's concern (variadic `+` is one prim); ENVIRONMENT-LOOKUP/-DEFINE
+;;;     have no surface binding today, so they classify only once one exists.
+;;;     $ELAB-CALL is the single dispatch point #905 extends.
 ;;;   * `(defdynamic S init [doc])` (also `defvar`) is `(seq (set! (dyn S) INIT)
 ;;;     (quote S))`, at any depth: it writes the global cell and never a frame
 ;;;     slot.  It marks S dynamic BEFORE INIT is elaborated, as the reference does
@@ -915,6 +932,67 @@ or by a defdynamic form already elaborated in this call."
       (error "elaborate: cond operands must be a proper list")
       ($elab-cond-clauses (cdr form) scope)))
 
+;; ---- E10 (#903): with-capabilities -> fence; prim classification -------------
+
+;; WITH-CAPABILITIES evaluates its first operand, so only a LITERAL capability
+;; list can be a Core `fence` (which holds symbols, not a term): `(quote (S..))`
+;; or NIL.  Anything computed is outside the Core subset.  Every element must be
+;; a symbol, as the reference demands.  Body: none is NIL, one is itself, several
+;; a SEQ.  Nested forms are nested fences (the inner one attenuates at run time).
+(defun $elab-with-capabilities (form scope)
+  (let ((n ($elab-proper-length form)))
+    (when (< n 2)
+      (error "elaborate: with-capabilities takes a capability list and a proper body"))
+    (let* ((c (cadr form))
+           (caps (cond ((null c) nil)
+                       ((and (consp c) (eq (car c) 'quote)
+                             (= ($elab-proper-length c) 2)
+                             (listp (cadr c)))
+                        (cadr c))
+                       (t (error "elaborate: unsupported form (with-capabilities needs a literal quoted list of symbols, #903)")))))
+      (unless (and (>= ($elab-proper-length caps) 0)
+                   ($elab-all-p #'$elab-sym-p caps))
+        (error "elaborate: with-capabilities capabilities must be symbols"))
+      (list 'fence caps ($elab-body (cddr form) scope)))))
+
+;; The D3 primitives (#889), named exactly as lean/Lamedh/Prim.lean `Prim.ofName`.
+(def $elab-prim-names
+  '(cons car cdr eq atom null + - * < = eval the-environment make-environment
+    environment-lookup environment-define error))
+
+;; The value each D3 name had when this library loaded, by identity.  A name with
+;; no global binding is absent (the kernel has no surface ENVIRONMENT-LOOKUP or
+;; ENVIRONMENT-DEFINE today), so it can never be classified until it exists.
+(def $elab-unbound (cons nil nil))
+
+(def $elab-prim-snapshot
+  (let ((out nil))
+    (dolist (nm $elab-prim-names)
+      (let ((v (handler-case (eval nm $elab-genv) (error (c) $elab-unbound))))
+        (unless (eq v $elab-unbound)
+          (setq out (cons (cons nm v) out)))))
+    out))
+
+;; True iff H is a D3 primitive name that resolves to its global cell (not
+;; lexically bound, not dynamic) and that cell still holds the original builtin.
+(defun $elab-prim-p (h scope)
+  (and (symbolp h) h
+       (let ((entry (assoc h $elab-prim-snapshot)))
+         (and entry
+              (eq (car ($elab-var h scope)) 'global)
+              (eq (handler-case (eval h $elab-genv) (error (c) $elab-unbound))
+                  (cdr entry))))))
+
+;; The one place a call form (OP operand...) is classified.  #905 (E12) extends
+;; the final branch with app/opapp/dispatch; the prim case stays first.
+(defun $elab-call (form scope)
+  (let ((h (car form)))
+    (cond (($elab-prim-p h scope)
+           (when (< ($elab-proper-length form) 0)
+             (error "elaborate: prim call operands must be a proper list"))
+           (cons 'prim (cons h ($elab-each (cdr form) scope))))
+          (t (error "elaborate: unsupported form")))))
+
 (defun $elab (form scope)
   (cond ((null form) (list 'quote nil))
         ((eq form t) (list 'quote t))
@@ -966,7 +1044,9 @@ or by a defdynamic form already elaborated in this call."
                  ((eq h 'cond) ($elab-cond form scope))
                  ((eq h 'and) ($elab-and form scope))
                  ((eq h 'or) ($elab-or form scope))
-                 (t (error "elaborate: unsupported form")))))))
+                 ((eq h 'with-capabilities) ($elab-with-capabilities form scope))
+                 ((eq h 'with-fuel) (error "elaborate: unsupported form"))
+                 (t ($elab-call form scope)))))))
 
 (defun elaborate (form)
   "Elaborate surface FORM to Core (atoms, quote, if, progn, setq, lambda, let, let*, label, def, define, defdynamic)."
