@@ -5,4 +5,5 @@ import LamedhTest.Eval
 import LamedhTest.Operative
 import LamedhTest.Primitives
 import LamedhTest.Printer
+import LamedhTest.Quote
 import LamedhTest.Term
