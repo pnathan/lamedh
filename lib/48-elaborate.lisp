@@ -62,11 +62,30 @@
 ;;;     rule applied at elaboration time), else `(global SYM)`.  Special-form
 ;;;     names are not reserved (`(let ((if 3)) if)` is 3).  A symbol with an empty
 ;;;     print name has no Core text form and is rejected, as variable or binder.
-;;;   * Binding a dynamic symbol (lambda parameter, let/let* name) needs `dynbind`,
-;;;     which is #901 (E8): until then it signals `elaborate: unsupported form`,
-;;;     never a lexical binding.  Dynamic status is that of elaboration time; the
-;;;     reference decides per reference at run time, so a closure built before a
-;;;     later `defdynamic` differs (docs/core-inventory.md, cross-cutting 1).
+;;;   * Binding a dynamic symbol (lambda parameter, let/let* name) is `dynbind`
+;;;     (E8, #901), never a lexical binding.  Dynamic status is that of
+;;;     elaboration time, fixed once per binder list before any init is
+;;;     elaborated; the reference decides per reference at run time, so a closure
+;;;     built before a later `defdynamic` differs (docs/core-inventory.md,
+;;;     cross-cutting 1).
+;;;       - `let`, every binder dynamic: `(dynbind (((dyn S) INIT)...) BODY)`,
+;;;         inits elaborated in SCOPE, no frame pushed.  Core's dynbind evaluates
+;;;         every init, in order, before installing any binding (Eval.lean), which
+;;;         is the parallel `let` semantics, and restores on every exit.
+;;;       - `let`, mixed lexical and dynamic: ONE Core let whose frame has a slot
+;;;         per binder, in order, the dynamic ones under a fresh uninterned name
+;;;         (so the dynamic symbol is never visible lexically), holding the init;
+;;;         its body is `(dynbind (((dyn S) (lex 0 I))...) BODY)`.  All inits run
+;;;         first, in order, before any binding is installed.
+;;;       - `let*`: one binding at a time; a lexical one is a single-binding let,
+;;;         a dynamic one is a single-binder dynbind (no frame).  Each init sees
+;;;         the bindings above it.
+;;;       - `lambda` parameter (fixed or rest): the parameter slot is a fresh
+;;;         lexical name and the body is wrapped in `(dynbind (((dyn S) (lex 0 I))
+;;;         ...) BODY)`, as the reference binds the parameter dynamically for the
+;;;         call (closures called inside see it; restored on exit).
+;;;     `prog` variables and `label` names that are dynamic are still refused:
+;;;     `unsupported form`.
 ;;;   * `$ELAB-FRESH` makes the fresh variables E4 (#897) needs: uninterned
 ;;;     (`gensym`), so by-identity resolution means no user symbol can capture them.
 ;;;   * `(quote d)` is kept as `(quote d)`; d must be a Core datum.
@@ -387,7 +406,8 @@ or by a defdynamic form already elaborated in this call."
 ;; of ELABORATION time (#819: the Common Lisp rule); the reference decides it
 ;; per reference at run time, so a closure built before a later `defdynamic`
 ;; differs (docs/core-inventory.md, cross-cutting question 1).  A dynamic symbol
-;; is never lexically bound: $ELAB-BINDER refuses to bind one.
+;; is never lexically bound: lambda/let/let* bind it with dynbind (E8, #901);
+;; $ELAB-BINDER (prog, label) refuses to.
 (defun $elab-var (sym scope)
   (unless ($elab-sym-p sym)
     (error "elaborate: symbol with an empty name is not a Core symbol"))
@@ -397,16 +417,21 @@ or by a defdynamic form already elaborated in this call."
           (($elab-dynamic-p sym) (list 'dyn sym))
           (t (list 'global sym)))))
 
-;; Every name a lambda or let binds passes through here.  A dynamic symbol is
-;; bound with `dynbind`, which is #901's (E8) job; until it lands, binding one
-;; is refused rather than silently made lexical (a lexical frame would shadow
-;; the `(dyn SYM)` references the body must have).
-(defun $elab-binder (name)
+;; Every name a lambda or let binds passes through $ELAB-BINDER-NAME, which only
+;; validates it; the caller decides lexical vs dynbind (E8, #901).
+(defun $elab-binder-name (name)
   (unless ($elab-sym-p name)
     (error "elaborate: symbol with an empty name is not a Core symbol"))
   ($elab-reserved-check name)
+  name)
+
+;; prog variables and label names: a dynamic one is refused rather than
+;; silently made lexical (a lexical frame would shadow the `(dyn SYM)`
+;; references the body must have).
+(defun $elab-binder (name)
+  ($elab-binder-name name)
   (when ($elab-dynamic-p name)
-    (error "elaborate: unsupported form (binding a dynamic variable needs dynbind, #901)"))
+    (error "elaborate: unsupported form (binding a dynamic variable in prog or label)"))
   name)
 
 ;; FRESH VARIABLES (for E4, #897, and later passes).  A desugaring that needs a
@@ -459,7 +484,7 @@ or by a defdynamic form already elaborated in this call."
         (($elab-keyword-p x) (error "elaborate: lambda cannot bind a keyword"))
         (($elab-amp-p x)
          (error "elaborate: only &REST is supported in lambda parameter lists"))
-        (t ($elab-binder x))))
+        (t ($elab-binder-name x))))
 
 (defun $elab-dup (names)
   (let ((dup nil))
@@ -515,9 +540,36 @@ or by a defdynamic form already elaborated in this call."
           (t (let* ((parsed ($elab-parse-params (cadr form)))
                     (fixed (car parsed))
                     (rest (cadr parsed))
-                    (frame (if rest (append fixed (list rest)) fixed)))
-               (list 'lambda ($elab-core-params fixed rest)
-                     ($elab-body (cddr form) (cons frame scope))))))))
+                    (names (if rest (append fixed (list rest)) fixed))
+                    (dyns (mapcar (lambda (n) (if ($elab-dynamic-p n) t nil)) names))
+                    (frame ($elab-frame-names names dyns))
+                    (nfixed (length fixed))
+                    (fframe (let ((acc nil) (i 0) (f frame))
+                              (while (< i nfixed)
+                                (setq acc (cons (car f) acc) f (cdr f) i (+ i 1)))
+                              (reverse acc)))
+                    (rframe (if rest (nth nfixed frame) nil))
+                    (body ($elab-body (cddr form) (cons frame scope)))
+                    (dynbinds ($elab-dynbinds names dyns 0)))
+               (list 'lambda ($elab-core-params fframe rframe)
+                     (if dynbinds (list 'dynbind dynbinds body) body)))))))
+
+;; The frame names for NAMES: a dynamic one is replaced by a fresh uninterned
+;; symbol, so the dynamic symbol is never visible as a lexical variable (E8, #901).
+(defun $elab-frame-names (names dyns)
+  (let ((acc nil))
+    (while names
+      (setq acc (cons (if (car dyns) ($elab-fresh) (car names)) acc))
+      (setq names (cdr names) dyns (cdr dyns)))
+    (reverse acc)))
+
+;; ((dyn S) (lex 0 I)) for each dynamic NAME at frame position I.
+(defun $elab-dynbinds (names dyns i)
+  (cond ((null names) nil)
+        ((car dyns)
+         (cons (list (list 'dyn (car names)) (list 'lex 0 i))
+               ($elab-dynbinds (cdr names) (cdr dyns) (+ i 1))))
+        (t ($elab-dynbinds (cdr names) (cdr dyns) (+ i 1)))))
 
 ;; ---- LET and LET* (E3, #896) ----
 ;; The shape shared by both: a proper operand list, a proper binding list of
@@ -528,7 +580,7 @@ or by a defdynamic form already elaborated in this call."
   (cond ((not (and x (symbolp x))) (error "elaborate: let/let* binding name must be a symbol"))
         ((eq x t) (error "elaborate: let/let* cannot rebind the constant T"))
         (($elab-keyword-p x) (error "elaborate: let/let* cannot bind a keyword"))
-        (t ($elab-binder x))))
+        (t ($elab-binder-name x))))
 
 (defun $elab-let-bindings (binds)
   (let ((out nil))
@@ -536,7 +588,10 @@ or by a defdynamic form already elaborated in this call."
       (if (= ($elab-proper-length b) 2)
           (setq out (cons (list ($elab-let-name (car b)) (cadr b)) out))
           (error "elaborate: let/let* binding must be (NAME INIT)")))
-    (reverse out)))
+    ;; dynamic status is fixed here, before any init is elaborated (a defdynamic
+    ;; inside an init does not change how this binder list binds)
+    (mapcar (lambda (b) (list (car b) (cadr b) (if ($elab-dynamic-p (car b)) t nil)))
+            (reverse out))))
 
 (defun $elab-let-parts (form)
   (let ((n ($elab-proper-length form)))
@@ -549,24 +604,33 @@ or by a defdynamic form already elaborated in this call."
 ;; LET: one Core let.  Inits see SCOPE; the body sees the names pushed.
 (defun $elab-let (form scope)
   (let* ((binds ($elab-let-parts form))
-         (core-binds nil)
-         (names nil))
-    (dolist (b binds)
-      (setq core-binds (cons (list (car b) ($elab (cadr b) scope)) core-binds))
-      (setq names (cons (car b) names)))
-    (list 'let (reverse core-binds)
-          ($elab-body (cddr form) (cons (reverse names) scope)))))
+         (dyns (mapcar #'caddr binds))
+         (names (mapcar #'car binds))
+         (inits (mapcar (lambda (b) ($elab (cadr b) scope)) binds)))
+    (cond ((null (member t dyns))
+           (list 'let (mapcar #'list names inits)
+                 ($elab-body (cddr form) (cons names scope))))
+          ((null (member nil dyns))
+           (list 'dynbind (mapcar (lambda (n i) (list (list 'dyn n) i)) names inits)
+                 ($elab-body (cddr form) scope)))
+          (t (let ((frame ($elab-frame-names names dyns)))
+               (list 'let (mapcar #'list frame inits)
+                     (list 'dynbind ($elab-dynbinds names dyns 0)
+                           ($elab-body (cddr form) (cons frame scope)))))))))
 
 ;; LET* over BINDS (non-empty): one single-binding let per binding.  The init
 ;; of each binding is elaborated in the scope of the bindings above it.
 (defun $elab-let-star-chain (binds body scope)
   (let* ((b (car binds))
          (init ($elab (cadr b) scope))
-         (inner (cons (list (car b)) scope))
+         (dynp (caddr b))
+         (inner (if dynp scope (cons (list (car b)) scope)))
          (below (if (cdr binds)
                     ($elab-let-star-chain (cdr binds) body inner)
                     ($elab-body body inner))))
-    (list 'let (list (list (car b) init)) below)))
+    (if dynp
+        (list 'dynbind (list (list (list 'dyn (car b)) init)) below)
+        (list 'let (list (list (car b) init)) below))))
 
 (defun $elab-let-star (form scope)
   (let ((binds ($elab-let-parts form)))

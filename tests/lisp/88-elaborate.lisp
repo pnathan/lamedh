@@ -524,13 +524,11 @@
   (assert-equal (elaborate '*e5-late*) '(global *e5-late*))
   (defdynamic *e5-late* 0)
   (assert-equal (elaborate '*e5-late*) '(dyn *e5-late*))
-  ;; binding a dynamic symbol is #901's (dynbind): refused for now, never made lexical
-  (let ((msg "elaborate: unsupported form (binding a dynamic variable needs dynbind, #901)"))
-    (assert-equal ($elab-err '(let ((*e5-dyn* 1)) *e5-dyn*)) msg)
-    (assert-equal ($elab-err '(let* ((a 1) (*e5-dyn* 2)) a)) msg)
-    (assert-equal ($elab-err '(lambda (*e5-dyn*) 1)) msg)
-    (assert-equal ($elab-err '(lambda (a . *e5-dyn*) 1)) msg)
-    (assert-equal ($elab-err '(lambda (a &rest *e5-dyn*) 1)) msg))
+  ;; binding a dynamic symbol is dynbind (E8, #901), never a lexical slot
+  (assert-nil ($elab-check
+    '(((let ((*e5-dyn* 1)) *e5-dyn*) . (dynbind (((dyn *e5-dyn*) (quote 1))) (dyn *e5-dyn*)))
+      ((let* ((a 1) (*e5-dyn* 2)) a)
+       . (let ((a (quote 1))) (dynbind (((dyn *e5-dyn*) (quote 2))) (lex 0 0)))))))
   ;; the probe has no side effect on the symbol's value
   (assert-equal *e5-dyn* 10))
 
@@ -767,7 +765,7 @@
   (assert-equal ($elab-err '(prog (t) 1)) "elaborate: prog cannot rebind the constant T")
   (assert-equal ($elab-err '(prog (:k) 1)) "elaborate: prog cannot bind a keyword")
   (assert-equal ($elab-err '(prog (*e5-dyn*) 1))
-                "elaborate: unsupported form (binding a dynamic variable needs dynbind, #901)")
+                "elaborate: unsupported form (binding a dynamic variable in prog or label)")
   ;; item errors are eager
   (assert-equal ($elab-err '(prog () (return))) "elaborate: return takes exactly one operand")
   (assert-equal ($elab-err '(prog () 1 (go))) "elaborate: go takes exactly one symbol operand"))
@@ -895,9 +893,12 @@
   (let ((msg "elaborate: unsupported form (defdynamic of a name bound lexically in scope, #901)"))
     (assert-equal ($elab-err '(let ((*e6-g* 1)) (defdynamic *e6-g* 2) *e6-g*)) msg)
     (assert-equal ($elab-err '(lambda (*e6-g*) (defdynamic *e6-g* 2))) msg))
-  ;; once marked, binding the symbol is refused (dynbind is #901)
-  (assert-equal ($elab-err '(progn (defdynamic *e6-h* 1) (let ((*e6-h* 2)) 3)))
-                "elaborate: unsupported form (binding a dynamic variable needs dynbind, #901)")
+  ;; once marked, binding the symbol is a dynbind (E8, #901)
+  (assert-equal (elaborate '(progn (defdynamic *e6-h* 1) (let ((*e6-h* 2)) 3)))
+                '(seq (seq (set! (dyn *e6-h*) (quote 1)) (quote *e6-h*))
+                      (dynbind (((dyn *e6-h*) (quote 2))) (quote 3))))
+  (assert-equal ($elab-err '(progn (defdynamic *e6-h2* 1) (label *e6-h2* (lambda () 1))))
+                "elaborate: unsupported form (binding a dynamic variable in prog or label)")
   (assert-equal ($elab-err '(defdynamic *e6-a*)) "elaborate: defdynamic takes two or three operands")
   (assert-equal ($elab-err '(defdynamic *e6-a* 1 2)) "elaborate: defdynamic docstring must be a string")
   (assert-equal ($elab-err '(defdynamic 5 1)) "elaborate: defdynamic requires a symbol name")
@@ -1031,3 +1032,89 @@
   (assert-equal (elaborate '(and e6a (def e6b 1)))
                 '(if (global e6a) (seq (set! (global e6b) (quote 1)) (quote e6b)) (quote nil)))
   (assert-true (core-term-p (elaborate '(progn (or e6a e6c) (def e6b 1))))))
+
+;; ---- dynamic binding -> dynbind (E8, #901) ----
+(defdynamic *e8-d* 1)
+(defdynamic *e8-e* 2)
+
+(deftest elaborate-let-dynamic-vs-lexical
+  (assert-nil ($elab-check
+    '(;; lexical let: a frame slot, body reads (lex ..)
+      ((let ((e8-x 1)) e8-x) . (let ((e8-x (quote 1))) (lex 0 0)))
+      ;; dynamic let: dynbind, no frame, body reads (dyn ..)
+      ((let ((*e8-d* 1)) *e8-d*) . (dynbind (((dyn *e8-d*) (quote 1))) (dyn *e8-d*)))
+      ;; several dynamic binders: parallel, inits in SCOPE (see the OUTER value)
+      ((let ((*e8-d* 1) (*e8-e* *e8-d*)) *e8-e*)
+       . (dynbind (((dyn *e8-d*) (quote 1)) ((dyn *e8-e*) (dyn *e8-d*))) (dyn *e8-e*)))
+      ;; dynamic inits see the enclosing lexical frame, no new frame is pushed
+      ((lambda (a) (let ((*e8-d* a)) a))
+       . (lambda (a) (dynbind (((dyn *e8-d*) (lex 0 0))) (lex 0 0))))
+      ;; a repeated dynamic name: sequential install, later wins, LIFO restore
+      ((let ((*e8-d* 1) (*e8-d* 2)) *e8-d*)
+       . (dynbind (((dyn *e8-d*) (quote 1)) ((dyn *e8-d*) (quote 2))) (dyn *e8-d*)))
+      ;; empty body-less shapes are unchanged
+      ((let () 1) . (let () (quote 1))))))
+  ;; a closure made inside sees (dyn ..) (call-time value), not a captured slot
+  (assert-equal (elaborate '(let ((*e8-d* 5)) (lambda () *e8-d*)))
+                '(dynbind (((dyn *e8-d*) (quote 5))) (lambda nil (dyn *e8-d*)))))
+
+(deftest elaborate-let-mixed-binders
+  ;; ONE let, a slot per binder in order, the dynamic ones under a fresh name;
+  ;; every init is evaluated (in order) before the dynbind installs anything.
+  (let ((got (elaborate '(let ((a 1) (*e8-d* 2) (b a) (*e8-e* *e8-d*)) b))))
+    (assert-true (core-term-p got))
+    (assert-equal (car got) 'let)
+    (assert-equal (length (cadr got)) 4)
+    (assert-equal (mapcar #'cadr (cadr got))
+                  '((quote 1) (quote 2) (global a) (dyn *e8-d*)))
+    (assert-equal (car (car (cadr got))) 'a)
+    (assert-equal (car (caddr (cadr got))) 'b)
+    ;; the dynamic symbols never appear as lexical names
+    (assert-nil (member '*e8-d* (mapcar #'car (cadr got))))
+    (assert-nil (member '*e8-e* (mapcar #'car (cadr got))))
+    (assert-equal (caddr got)
+                  '(dynbind (((dyn *e8-d*) (lex 0 1)) ((dyn *e8-e*) (lex 0 3))) (lex 0 2)))))
+
+(deftest elaborate-let-star-dynamic
+  (assert-nil ($elab-check
+    '(((let* ((*e8-d* 2) (a *e8-d*) (*e8-d* a)) a)
+       . (dynbind (((dyn *e8-d*) (quote 2)))
+           (let ((a (dyn *e8-d*)))
+             (dynbind (((dyn *e8-d*) (lex 0 0))) (lex 0 0)))))
+      ((let* ((a 1) (*e8-d* a) (b *e8-d*)) b)
+       . (let ((a (quote 1)))
+           (dynbind (((dyn *e8-d*) (lex 0 0)))
+             (let ((b (dyn *e8-d*))) (lex 0 0))))))))
+  (assert-equal (elaborate '(let* () *e8-d*))
+                '(let () (dyn *e8-d*))))
+
+(deftest elaborate-lambda-dynamic-params
+  ;; the parameter slot is a fresh lexical name; the body rebinds the dynamic
+  ;; symbol to it, so closures called in the body see it (reference: dynamic)
+  (let ((got (elaborate '(lambda (a *e8-d* &rest r) *e8-d*))))
+    (assert-true (core-term-p got))
+    (assert-equal (car got) 'lambda)
+    (assert-equal (car (cadr got)) 'a)
+    (assert-true ($e7-uninterned-p (cadr (cadr got))))
+    (assert-equal (cddr (cadr got)) 'r)
+    (assert-equal (caddr got) '(dynbind (((dyn *e8-d*) (lex 0 1))) (dyn *e8-d*))))
+  (let ((got (elaborate '(lambda (a &rest *e8-d*) a))))
+    (assert-true (core-term-p got))
+    (assert-true ($e7-uninterned-p (cdr (cadr got))))
+    (assert-equal (caddr got) '(dynbind (((dyn *e8-d*) (lex 0 1))) (lex 0 0))))
+  (let ((got (elaborate '(lambda *e8-d* *e8-d*))))
+    (assert-true (core-term-p got))
+    (assert-true ($e7-uninterned-p (cadr got)))
+    (assert-equal (caddr got) '(dynbind (((dyn *e8-d*) (lex 0 0))) (dyn *e8-d*))))
+  ;; lexical parameters are unchanged
+  (assert-equal (elaborate '(lambda (a b) b)) '(lambda (a b) (lex 0 1)))
+  (assert-equal ($elab-err '(lambda (*e8-d* *e8-d*) 1))
+                "elaborate: duplicate parameter in lambda parameter list"))
+
+;; binder status is fixed before the inits: a defdynamic in an init does not
+;; change how THIS binder list binds, but later forms see it as dynamic.
+(deftest elaborate-let-binder-status-fixed-before-inits
+  (assert-equal (elaborate '(let ((*e8-late* (defdynamic *e8-late* 1))) *e8-late*))
+                '(let ((*e8-late* (seq (set! (dyn *e8-late*) (quote 1)) (quote *e8-late*))))
+                   (lex 0 0)))
+  (setq $elab-pending nil))
