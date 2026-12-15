@@ -277,16 +277,17 @@
       ((lambda r) . (lambda r (quote nil)))))))
 
 (deftest elaborate-lambda-bodies
-  (assert-equal (elaborate '(lambda (a))) '(lambda (a) (quote nil)))
-  (assert-equal (elaborate '(lambda ())) '(lambda nil (quote nil)))
-  (assert-equal (elaborate '(lambda (a) 1 2 3))
-                '(lambda (a) (seq (quote 1) (quote 2) (quote 3))))
-  (assert-equal (elaborate '(lambda (a) (progn 1 2))) '(lambda (a) (seq (quote 1) (quote 2)))))
+  (assert-nil ($elab-check
+    '(((lambda (a)) . (lambda (a) (quote nil)))
+      ((lambda ()) . (lambda nil (quote nil)))
+      ((lambda (a) 1 2 3) . (lambda (a) (seq (quote 1) (quote 2) (quote 3))))
+      ((lambda (a) (progn 1 2)) . (lambda (a) (seq (quote 1) (quote 2))))))))
 
 (deftest elaborate-lambda-scope-is-pushed-not-resolved
   ;; E2 resolves nothing: parameters are still (global SYM) until E5.
-  (assert-equal (elaborate '(lambda (x) (lambda (y) (setq x y))))
-                '(lambda (x) (lambda (y) (set! (global x) (global y))))))
+  (assert-nil ($elab-check
+    '(((lambda (x) (lambda (y) (setq x y)))
+       . (lambda (x) (lambda (y) (set! (global x) (global y)))))))))
 
 (deftest elaborate-lambda-errors
   (assert-equal ($elab-err '(lambda)) "elaborate: lambda requires a parameter list")
@@ -320,3 +321,89 @@
                 "elaborate: duplicate parameter in lambda parameter list")
   (assert-equal ($elab-err '(lambda (a) (if 1)))
                 "elaborate: if takes exactly three operands"))
+
+;; ---- LET and LET*, E3 (#896) ----
+
+(deftest elaborate-let-is-one-parallel-let
+  (assert-nil ($elab-check
+    '(((let ((x 1)) x) . (let ((x (quote 1))) (global x)))
+      ((let ((x 1) (y 2)) x y)
+       . (let ((x (quote 1)) (y (quote 2))) (seq (global x) (global y))))
+      ((let () 5) . (let nil (quote 5)))
+      ((let nil 5) . (let nil (quote 5)))
+      ((let ((x 1)) 1 2 3) . (let ((x (quote 1))) (seq (quote 1) (quote 2) (quote 3))))
+      ((let ((x 1) (x 2)) x) . (let ((x (quote 1)) (x (quote 2))) (global x)))
+      ((let ((x (let ((y 1)) y))) x)
+       . (let ((x (let ((y (quote 1))) (global y)))) (global x)))
+      ((let ((x 1)) (let ((y x)) y))
+       . (let ((x (quote 1))) (let ((y (global x))) (global y))))
+      ((let ((&rest 1)) &rest) . (let ((&rest (quote 1))) (global &rest))))))
+  ;; a let is a single Core let, whatever the number of bindings
+  (assert-eq (car (elaborate '(let ((a 1) (b 2) (c 3)) a))) 'let)
+  (assert-equal (length (cadr (elaborate '(let ((a 1) (b 2) (c 3)) a)))) 3))
+
+(deftest elaborate-let-star-is-nested-lets
+  (assert-nil ($elab-check
+    '(((let* () 5) . (let nil (quote 5)))
+      ((let* ((x 1)) x) . (let ((x (quote 1))) (global x)))
+      ((let* ((x 1) (y x)) y)
+       . (let ((x (quote 1))) (let ((y (global x))) (global y))))
+      ((let* ((x 1) (y 2)) x y)
+       . (let ((x (quote 1))) (let ((y (quote 2))) (seq (global x) (global y)))))
+      ((let* ((x 1) (x 2)) x)
+       . (let ((x (quote 1))) (let ((x (quote 2))) (global x))))
+      ((let* ((x 1)) 1 2) . (let ((x (quote 1))) (seq (quote 1) (quote 2)))))))
+  ;; n bindings give n nested single-binding lets
+  (let ((e (elaborate '(let* ((a 1) (b 2) (c 3)) a))) (depth 0))
+    (while (and (consp e) (eq (car e) 'let))
+      (assert-equal (length (cadr e)) 1)
+      (setq depth (+ depth 1))
+      (setq e (car (cddr e))))
+    (assert-equal depth 3)))
+
+(deftest elaborate-let-errors
+  (let ((msg-shape "elaborate: let/let* requires a binding list and at least one body form")
+        (msg-binding "elaborate: let/let* binding must be (NAME INIT)"))
+    (assert-equal ($elab-err '(let)) msg-shape)
+    (assert-equal ($elab-err '(let ())) msg-shape)
+    (assert-equal ($elab-err '(let ((x 1)))) msg-shape)
+    (assert-equal ($elab-err '(let . 1)) "elaborate: let/let* operands must be a proper list")
+    (assert-equal ($elab-err '(let ((x 1)) . 3)) "elaborate: let/let* operands must be a proper list")
+    (assert-equal ($elab-err '(let x 1)) "elaborate: let/let* binding list must be a proper list")
+    (assert-equal ($elab-err '(let ((x 1) . 2) x))
+                  "elaborate: let/let* binding list must be a proper list")
+    (dolist (b '(x (x) (x 1 2) (x . 1) 1 (nil)))
+      (assert-equal ($elab-err (list 'let (list b) 1)) msg-binding))
+    (assert-equal ($elab-err '(let ((x 1) y) x)) msg-binding)
+    (assert-equal ($elab-err '(let ((1 2)) 1)) "elaborate: let/let* binding name must be a symbol")
+    (assert-equal ($elab-err '(let ((nil 1)) 1)) "elaborate: let/let* binding name must be a symbol")
+    (assert-equal ($elab-err '(let ((t 1)) 1)) "elaborate: let/let* cannot rebind the constant T")
+    (assert-equal ($elab-err '(let ((:k 1)) 1)) "elaborate: let/let* cannot bind a keyword")
+    ;; the same rules for LET*, and the shape errors come before any init
+    (assert-equal ($elab-err '(let* ())) msg-shape)
+    (assert-equal ($elab-err '(let* ((x 1)))) msg-shape)
+    (assert-equal ($elab-err '(let* . 1)) "elaborate: let/let* operands must be a proper list")
+    (assert-equal ($elab-err '(let* x 1)) "elaborate: let/let* binding list must be a proper list")
+    (dolist (b '(x (x) (x 1 2) (x . 1) 1))
+      (assert-equal ($elab-err (list 'let* (list b) 1)) msg-binding))
+    (assert-equal ($elab-err '(let* ((t 1)) 1)) "elaborate: let/let* cannot rebind the constant T")
+    ;; errors inside an init or a body reach the caller, eagerly
+    (assert-equal ($elab-err '(let ((x (if 1))) x)) "elaborate: if takes exactly three operands")
+    (assert-equal ($elab-err '(let* ((x 1)) (lambda (a a) 1)))
+                  "elaborate: duplicate parameter in lambda parameter list")))
+
+;; The reference's `(let ((x 1) (x 2)) x)` is 2: a repeated name stays twice
+;; in the Core frame, for E5 to resolve to the later position.
+(deftest elaborate-let-repeated-name-kept
+  (assert-equal (elaborate '(let ((x 1) (x 2)) x))
+                '(let ((x (quote 1)) (x (quote 2))) (global x))))
+
+;; A symbol whose print name is empty must not crash the keyword or & guards.
+(deftest elaborate-empty-name-symbol
+  (let ((e (intern "")))
+    (assert-equal (elaborate e) (list 'global e))
+    (assert-equal (elaborate (list 'lambda (list e) e)) (list 'lambda (list e) (list 'global e)))
+    (assert-equal (elaborate (list 'let (list (list e 1)) e))
+                  (list 'let (list (list e (list 'quote 1))) (list 'global e)))
+    (assert-nil ($elab-check
+      (list (cons e (list 'global e)))))))

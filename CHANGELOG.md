@@ -37,6 +37,23 @@
   Arity and shape errors are raised at elaboration time, where the tree-walker
   raises them lazily (KERNEL Part VI permits this). Opt-in library only.
 
+- **`elaborate` handles `let` and `let*` (#896, part of #889).**
+  `(let ((x e)...) body...)` elaborates to one Core `let`: the inits are
+  elaborated in the outer scope and the body sees the names pushed, in
+  order. `(let* ...)` elaborates to nested single-binding Core `let`s, one
+  per binding, and `(let* () body)` to `(let () body)`. As in the reference,
+  a binding is exactly `(NAME INIT)` (a bare name, `(NAME)` or a longer or
+  dotted binding is an error), the binding list and the body must be proper,
+  and a body is required (`(let ((x 1)))` is an error). A repeated name is
+  kept in the frame; the reference resolves it to the later binding. Known
+  divergence, recorded in `lib/48-elaborate.lisp` and not resolved here:
+  `(let* ((x 1) (f (lambda () x)) (x 2)) (funcall f))` is 2 in the reference
+  and 1 as nested lets. Dynamic variables (`defdynamic`, #901) are still
+  lexical lets. Opt-in library only.
+  Also fixed: `elaborate` of a symbol with an empty print name signalled
+  `CHAR-AT: index 0 out of bounds`; the keyword and `&` guards now check
+  the length first.
+
 - **Truncated values in diagnostics mark circular arrays again (#937).**
   `print_limited` printed a self-containing array as `#(#(#(...` instead of
   `#<circular-array>`, and overflowed when the limit was `usize::MAX`.
