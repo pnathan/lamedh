@@ -34,8 +34,9 @@
 ;;; being data).  `fence` carries capabilities only; fuel is out of scope
 ;;; (D11).
 ;;;
-;;; ELABORATE (E1, #894; E2, #895; E3, #896; E4, #897; E5, #898) handles atoms, QUOTE,
-;;; IF, PROGN, SETQ, LAMBDA, LET, LET*, COND, AND and OR; every other form signals
+;;; ELABORATE (E1, #894; E2, #895; E3, #896; E4, #897; E5, #898; E11, #904) handles atoms, QUOTE,
+;;; IF, PROGN, SETQ, LAMBDA, LET, LET*, COND, AND and OR, and macro calls (expanded,
+;;; then elaborated); every other form signals
 ;;; `elaborate: unsupported form` until E6..E13 land.  ELABORATE is
 ;;; `($elab form nil)'; $ELAB threads a SCOPE (a list of frames, innermost first,
 ;;; each the names one lambda or let binds) through
@@ -572,6 +573,25 @@ Accepts exactly what lean/Lamedh/Term.lean `Term.ofDatum` accepts."
       (error "elaborate: cond operands must be a proper list")
       ($elab-cond-clauses (cdr form) scope)))
 
+;; Macro expansion (E11, #904).  A form whose head is a symbol naming a macro
+;; visible in the global environment, and not lexically bound in SCOPE, is
+;; expanded (one step per visit, so the expansion is itself dispatched again:
+;; repeated expansion) and the expansion is elaborated in the same SCOPE.  This
+;; is expansion at ELABORATION time with the macros of the given environment;
+;; it is not #814's definition-time semantics.  A lexically bound name is a
+;; variable, not a macro (`(let ((m 1)) (m))` never expands M).  The macro is
+;; looked up and run in $ELAB-GENV, the same environment the reference's
+;; `macroexpand` uses when called at top level.  ELABORATE keeps no state in
+;; globals, so an expansion that itself calls ELABORATE re-entrantly is safe.
+(defun $elab-macro-head-p ($h scope)
+  (and $h (symbolp $h)
+       (null ($elab-lex $h scope))
+       (handler-case (eval (list 'macrop $h) $elab-genv)
+         (error (c) nil))))
+
+(defun $elab-macro-expand ($form)
+  (eval (list 'macroexpand (list 'quote $form)) $elab-genv))
+
 (defun $elab (form scope)
   (cond ((null form) (list 'quote nil))
         ((eq form t) (list 'quote t))
@@ -610,6 +630,8 @@ Accepts exactly what lean/Lamedh/Term.lean `Term.ofDatum` accepts."
                  ((eq h 'cond) ($elab-cond form scope))
                  ((eq h 'and) ($elab-and form scope))
                  ((eq h 'or) ($elab-or form scope))
+                 (($elab-macro-head-p h scope)
+                  ($elab ($elab-macro-expand form) scope))
                  (t (error "elaborate: unsupported form")))))))
 
 (defun elaborate (form)
