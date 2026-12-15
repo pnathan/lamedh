@@ -54,6 +54,26 @@
   `CHAR-AT: index 0 out of bounds`; the keyword and `&` guards now check
   the length first.
 
+- **`elaborate` resolves every identifier to `lex`, `global` or `dyn` (#898, part of #889).**
+  A bare symbol, and the target of `setq`, was always `(global SYM)`. It is now
+  searched for in the scope frames (lambda parameters, fixed then rest; let
+  and let* names, in order), innermost first and by identity (`eq`), never by
+  name: found, it is `(lex depth index)`, depth counted in frames from the
+  use, a repeated let name resolving to its later position; not found, it is
+  `(dyn SYM)` when the symbol is currently dynamic (`defdynamic`/`defvar`,
+  decided at elaboration time per #819) and `(global SYM)` otherwise.
+  Special-form names are ordinary variables (`(let ((if 3)) if)`). **Behaviour
+  change:** binding a dynamic symbol in a lambda, `let` or `let*` signals
+  `elaborate: unsupported form (binding a dynamic variable needs dynbind,
+  #901)` instead of a lexical binding; #901 turns it into `dynbind`. A symbol
+  with an empty print name is rejected by `elaborate` (as variable or
+  binder), and `core-term-p`/`core-datum-p` no longer accept one, since
+  `(GLOBAL )` does not read back. Known gap (docs/core-inventory.md,
+  cross-cutting 1): the reference decides dynamic status per reference at run
+  time, so a closure built before a later `defdynamic` is resolved differently.
+  New internal `$elab-fresh` makes the uninterned temporaries E4 (#897) needs,
+  which no user symbol can capture. Opt-in library only.
+
 - **Truncated values in diagnostics mark circular arrays again (#937).**
   `print_limited` printed a self-containing array as `#(#(#(...` instead of
   `#<circular-array>`, and overflowed when the limit was `usize::MAX`.
