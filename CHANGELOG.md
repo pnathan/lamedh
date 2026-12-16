@@ -1,5 +1,13 @@
 # v0.5.1 — unreleased
 
+- **`elaborate` handles `handler-case` (#902, part of #889).** `(handler-case EXPR (HEAD (VAR) BODY...))`
+  is `(handle EXPR ((error VAR BODY)))`, with the body in a fresh one-slot frame. The reference ignores
+  the clause head, and Core `handle` matches class `error` only (D8), so every head elaborates to
+  `error`. Several clauses are rejected with the reference's message, eagerly. Deliberate divergences
+  from the reference's binder rules: a non-symbol, T or keyword first variable is rejected (the reference
+  accepts it); an empty variable list or NIL binds nothing and gets a fresh name. A dynamic variable is
+  refused permanently: the reference never makes that binding visible (`(defdynamic *d* 0)` then
+  `(handler-case (error "x") (error (*d*) *d*))` is 0), so there is no Core form to map it to.
 - **`elaborate` binds dynamic variables with `dynbind` (#901, part of #889).**
   A `let`, `let*` or `lambda` parameter naming a symbol that is dynamic
   (`defdynamic`/`defvar`, or marked earlier in the same `elaborate` call) no
