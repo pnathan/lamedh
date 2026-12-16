@@ -277,7 +277,7 @@ fn every_embedded_library_runs_in_the_core_world() {
                 (Ok(_), None) => {}
                 (Err(e), want) => {
                     let msg = e.to_string();
-                    let missing = msg.contains("Unbound variable")
+                    let missing = msg.contains("unbound variable")
                         || msg.contains("unbound variable")
                         || msg.contains("not loaded")
                         || msg.contains("Not a function");

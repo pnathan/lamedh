@@ -566,10 +566,12 @@ pub(super) fn apply(
                 };
                 let name = s.borrow().name.clone();
                 crate::evaluator::core::check_bindable(&name, "SET")?;
-                let old = env.global_value(&name);
-                env.global_set(&name, args[1].clone());
-                // Rebinding a typed name retires its typed edition (#673).
-                env.retire_rebound(&name, old.as_ref(), &args[1]);
+                let (old, interned_here) = env.global_set_symbol(s, args[1].clone());
+                // Rebinding a typed name retires its typed edition (#673);
+                // a gensym target has no typed edition to retire.
+                if interned_here {
+                    env.retire_rebound(&name, old.as_ref(), &args[1]);
+                }
                 Ok(args[1].clone())
             }
             // (declare-instance! 'name '(-> (shape ...) ret)) — register one
@@ -1758,7 +1760,7 @@ pub(super) fn apply(
             BuiltinFunc::ArrayFetch => {
                 if args.len() != 2 {
                     return Err(LispError::Generic(
-                        "fetch takes exactly two arguments".to_string(),
+                        "aref/fetch takes exactly two arguments".to_string(),
                     ));
                 }
                 match &args[0] {
@@ -1767,7 +1769,7 @@ pub(super) fn apply(
                             LispVal::Number(n) if *n >= 0 => *n as usize,
                             _ => {
                                 return Err(LispError::Generic(format!(
-                                    "FETCH: index must be a non-negative integer, got {}",
+                                    "AREF/FETCH: index must be a non-negative integer, got {}",
                                     err_val(&args[1])
                                 )));
                             }
@@ -1775,7 +1777,7 @@ pub(super) fn apply(
                         let v = a.borrow();
                         if idx >= v.len() {
                             return Err(LispError::Generic(format!(
-                                "fetch: index {idx} out of bounds (length {})",
+                                "aref/fetch: index {idx} out of bounds (length {})",
                                 v.len()
                             )));
                         }
@@ -1786,20 +1788,20 @@ pub(super) fn apply(
                             LispVal::Number(n) if *n >= 0 => *n as usize,
                             _ => {
                                 return Err(LispError::Generic(format!(
-                                    "FETCH: index must be a non-negative integer, got {}",
+                                    "AREF/FETCH: index must be a non-negative integer, got {}",
                                     err_val(&args[1])
                                 )));
                             }
                         };
                         a.get(idx).ok_or_else(|| {
                             LispError::Generic(format!(
-                                "fetch: index {idx} out of bounds (length {})",
+                                "aref/fetch: index {idx} out of bounds (length {})",
                                 a.len()
                             ))
                         })
                     }
                     _ => Err(LispError::Generic(format!(
-                        "FETCH: first argument must be an array, got {}",
+                        "AREF/FETCH: first argument must be an array, got {}",
                         err_val(&args[0])
                     ))),
                 }
@@ -2238,11 +2240,7 @@ pub(super) fn apply(
             let mut guards: Vec<DynamicBinding> = Vec::new();
             if let Some(rest_param_id) = lambda.rest_param_id {
                 if args.len() < lambda.params.len() {
-                    return Err(LispError::Generic(format!(
-                        "lambda expected at least {} arguments, got {}",
-                        lambda.params.len(),
-                        args.len()
-                    )));
+                    return Err(arity_error("lambda", lambda.params.len(), true, args.len()));
                 }
                 for (id, arg) in lambda.param_ids.iter().zip(args.iter()) {
                     if has_dyn
@@ -2265,11 +2263,12 @@ pub(super) fn apply(
                 }
             } else {
                 if lambda.params.len() != args.len() {
-                    return Err(LispError::Generic(format!(
-                        "lambda expected {} arguments, got {}",
+                    return Err(arity_error(
+                        "lambda",
                         lambda.params.len(),
-                        args.len()
-                    )));
+                        false,
+                        args.len(),
+                    ));
                 }
                 for (id, arg) in lambda.param_ids.iter().zip(args) {
                     if has_dyn
@@ -2374,11 +2373,7 @@ pub(super) fn apply_owned(
             let mut guards: Vec<DynamicBinding> = Vec::new();
             if let Some(rest_param_id) = lambda.rest_param_id {
                 if args.len() < lambda.params.len() {
-                    return Err(LispError::Generic(format!(
-                        "lambda expected at least {} arguments, got {}",
-                        lambda.params.len(),
-                        args.len()
-                    )));
+                    return Err(arity_error("lambda", lambda.params.len(), true, args.len()));
                 }
                 // Move fixed args into the frame, keep the rest for the &rest list.
                 let n_fixed = lambda.params.len();
@@ -2404,11 +2399,12 @@ pub(super) fn apply_owned(
                 }
             } else {
                 if lambda.params.len() != args.len() {
-                    return Err(LispError::Generic(format!(
-                        "lambda expected {} arguments, got {}",
+                    return Err(arity_error(
+                        "lambda",
                         lambda.params.len(),
-                        args.len()
-                    )));
+                        false,
+                        args.len(),
+                    ));
                 }
                 // Move every arg directly into the frame — no clone.
                 for (id, arg) in lambda.param_ids.iter().zip(args) {

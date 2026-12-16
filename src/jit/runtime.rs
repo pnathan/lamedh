@@ -693,12 +693,12 @@ impl Ctx<'_> {
     /// the call returns.
     pub(super) fn record_index_error(&self, idx: i64, len: i64, is_store: bool) {
         if idx < 0 {
-            let who = if is_store { "STORE" } else { "FETCH" };
+            let who = if is_store { "STORE" } else { "AREF/FETCH" };
             self.set_pending_error(format!(
                 "{who}: index must be a non-negative integer, got {idx}"
             ));
         } else {
-            let who = if is_store { "store" } else { "fetch" };
+            let who = if is_store { "store" } else { "aref/fetch" };
             self.set_pending_error(format!("{who}: index {idx} out of bounds (length {len})"));
         }
     }
@@ -848,7 +848,7 @@ impl Ctx<'_> {
     /// receiver that turned out not to be a `LispVal::Array` when a
     /// [`BoxedOp::Aref`]/[`BoxedOp::Aset`]/[`BoxedOp::Len`] tried to look
     /// inside it (issue #476). `who` is the operation's own spelling
-    /// (`"FETCH"`/`"STORE"`/`"ARRAY-LENGTH*"`), and the message must match the
+    /// (`"AREF/FETCH"`/`"STORE"`/`"ARRAY-LENGTH*"`), and the message must match the
     /// tree-walker's own wording for the same misuse verbatim: `FETCH`/`STORE`
     /// (`apply.rs:1713,1761`) say "first argument", but `ARRAY-LENGTH*`
     /// (`apply.rs:1776`) says just "argument" — no "first", since it takes
@@ -1388,7 +1388,7 @@ pub(super) fn boxed_op(op: BoxedOp, a: u64, b: u64, c: u64, ctx: &Ctx) -> u64 {
                     ctx.box_value(v[idx as usize].clone())
                 }
                 other => {
-                    ctx.record_boxed_not_array("FETCH", other);
+                    ctx.record_boxed_not_array("AREF/FETCH", other);
                     0
                 }
             }

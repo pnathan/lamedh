@@ -56,34 +56,56 @@ pub fn print_limited(val: &LispVal, max_chars: usize) -> String {
         /// The remaining cdr of a list being printed.
         Tail(LispVal),
         Text(String),
-        /// The innermost open array has been printed.
-        CloseArray,
+        /// The open array at this address has been printed.
+        CloseArray(usize),
     }
-    fn push_bounded(out: &mut String, s: &str, max_chars: usize) {
-        let cur = out.chars().count();
-        if cur > max_chars {
-            return;
+    /// `out` plus its length in characters, kept as a running count so the
+    /// limit check is O(1) rather than a rescan of `out` per piece (which
+    /// made a print O(max_chars^2)).
+    struct Bounded {
+        out: String,
+        chars: usize,
+        max_chars: usize,
+    }
+    impl Bounded {
+        fn full(&self) -> bool {
+            self.chars > self.max_chars
         }
-        out.extend(s.chars().take((max_chars - cur).saturating_add(1)));
+        fn push(&mut self, s: &str) {
+            if self.full() {
+                return;
+            }
+            let room = (self.max_chars - self.chars).saturating_add(1);
+            for c in s.chars().take(room) {
+                self.out.push(c);
+                self.chars += 1;
+            }
+        }
     }
     fn push_seq(stack: &mut Vec<Task>, seq: Vec<Task>) {
         stack.extend(seq.into_iter().rev());
     }
-    let mut out = String::new();
+    let mut out = Bounded {
+        out: String::new(),
+        chars: 0,
+        max_chars,
+    };
     let mut stack = vec![Task::Val(val.clone())];
-    // Arrays on the path from the root to the value being printed.
-    let mut open_arrays: Vec<usize> = Vec::new();
+    // Arrays on the path from the root to the value being printed. A set,
+    // not a list: a path of nested arrays can be O(max_chars) deep, and a
+    // linear membership test per level would be quadratic again.
+    let mut open_arrays: std::collections::HashSet<usize> = std::collections::HashSet::new();
     while let Some(task) = stack.pop() {
-        if out.chars().count() > max_chars {
+        if out.full() {
             break;
         }
         match task {
-            Task::Text(s) => push_bounded(&mut out, &s, max_chars),
-            Task::CloseArray => {
-                open_arrays.pop();
+            Task::Text(s) => out.push(&s),
+            Task::CloseArray(addr) => {
+                open_arrays.remove(&addr);
             }
             Task::Tail(v) => match &v {
-                LispVal::Nil => push_bounded(&mut out, ")", max_chars),
+                LispVal::Nil => out.push(")"),
                 LispVal::Cons(cell) => push_seq(
                     &mut stack,
                     vec![
@@ -112,11 +134,10 @@ pub fn print_limited(val: &LispVal, max_chars: usize) -> String {
                 ),
                 LispVal::Array(a) => {
                     let addr = crate::Shared::as_ptr(a) as *const () as usize;
-                    if open_arrays.contains(&addr) {
-                        push_bounded(&mut out, "#<circular-array>", max_chars);
+                    if !open_arrays.insert(addr) {
+                        out.push("#<circular-array>");
                         continue;
                     }
-                    open_arrays.push(addr);
                     let (elems, len) = {
                         let borrowed = a.borrow();
                         (
@@ -142,7 +163,7 @@ pub fn print_limited(val: &LispVal, max_chars: usize) -> String {
                         seq.push(Task::Text(format!("#<...{} more>", len - elems.len())));
                     }
                     seq.push(Task::Text(")".to_string()));
-                    seq.push(Task::CloseArray);
+                    seq.push(Task::CloseArray(addr));
                     push_seq(&mut stack, seq);
                 }
                 LispVal::TypedArray(a) => {
@@ -189,35 +210,35 @@ pub fn print_limited(val: &LispVal, max_chars: usize) -> String {
                     push_seq(&mut stack, seq);
                 }
                 LispVal::String(s) => {
-                    push_bounded(&mut out, "\"", max_chars);
+                    out.push("\"");
                     for c in s.chars() {
-                        if out.chars().count() > max_chars {
+                        if out.full() {
                             break;
                         }
                         match c {
-                            '"' => push_bounded(&mut out, "\\\"", max_chars),
-                            '\\' => push_bounded(&mut out, "\\\\", max_chars),
-                            '\n' => push_bounded(&mut out, "\\n", max_chars),
-                            '\t' => push_bounded(&mut out, "\\t", max_chars),
-                            '\r' => push_bounded(&mut out, "\\r", max_chars),
-                            '\0' => push_bounded(&mut out, "\\0", max_chars),
-                            _ => push_bounded(&mut out, &c.to_string(), max_chars),
+                            '"' => out.push("\\\""),
+                            '\\' => out.push("\\\\"),
+                            '\n' => out.push("\\n"),
+                            '\t' => out.push("\\t"),
+                            '\r' => out.push("\\r"),
+                            '\0' => out.push("\\0"),
+                            _ => out.push(&c.to_string()),
                         }
                     }
-                    push_bounded(&mut out, "\"", max_chars);
+                    out.push("\"");
                 }
                 LispVal::Symbol(s) => {
                     let name = s.borrow().name.clone();
-                    push_bounded(&mut out, &name, max_chars);
+                    out.push(&name);
                 }
                 other => {
                     let s = print(other);
-                    push_bounded(&mut out, &s, max_chars);
+                    out.push(&s);
                 }
             },
         }
     }
-    out
+    out.out
 }
 
 // Appends `val` to `out`.  Everything is written into the one buffer, so
@@ -623,5 +644,37 @@ mod print_limited_tests {
         run("(store b 0 1)");
         let twice = LispVal::list(vec![run("b"), run("b")]);
         assert_eq!(print_limited(&twice, 100), "(#(1) #(1))");
+    }
+
+    /// A large limit costs time linear in the output. Before the running
+    /// count, every piece rescanned the output (`chars().count()`) and
+    /// every array level scanned the open-array path, so these prints were
+    /// O(max_chars^2): ~10^11 steps for the string below.
+    #[test]
+    fn print_limited_is_linear_in_a_large_limit() {
+        let long = LispVal::string("x".repeat(1_000_000));
+        let out = print_limited(&long, 500_000);
+        assert_eq!(out.chars().count(), 500_001);
+        assert!(out.starts_with("\"xxx"), "{}", &out[..10]);
+
+        let nums = LispVal::list((0..200_000).map(LispVal::Number));
+        assert_eq!(print_limited(&nums, usize::MAX), print(&nums));
+
+        // Arrays nested 20,000 deep: the circular-array check runs at every
+        // level, so it has to be O(1) per level.
+        let mut nested = LispVal::Nil;
+        for _ in 0..20_000 {
+            nested = LispVal::Array(crate::Shared::new(crate::SharedCell::new(vec![nested])));
+        }
+        let out = print_limited(&nested, usize::MAX);
+        let expected = format!("{}(){}", "#(".repeat(20_000), ")".repeat(20_000));
+        assert!(out == expected, "{}", &out[..10]);
+        assert!(!out.contains("circular"));
+        // Unwind the nesting iteratively so the drop does not recurse 20,000
+        // frames deep on the test thread.
+        while let LispVal::Array(a) = &nested {
+            let inner = std::mem::replace(&mut a.borrow_mut()[0], LispVal::Nil);
+            nested = inner;
+        }
     }
 }
