@@ -1,5 +1,29 @@
 # v0.5.1 — unreleased
 
+- **`core-eval`: a reference interpreter for the pure fragment of Core (#907, part of #889).**
+  `(core-eval TERM)` runs a Core term (`quote`, `lex`/`global`/`dyn`, `lambda`,
+  `app`, `dispatch`, `prim`, `if`, `let`, `letrec`, `set!`, `seq`) so that
+  `(core-eval (elaborate F))` agrees with `(eval F)` for the programs this
+  covers; the semantics are those of `lean/Lamedh/Eval.lean` (frames addressed
+  by depth and index, parallel `let`, `letrec` frame first, `(global X)` and
+  `(dyn X)` one cell, `set!` of an absent global creates it, operands left to
+  right). Every surface call elaborates to `dispatch` (#905): when its
+  operator's value is a function or a Core closure, `core-eval` evaluates each
+  operand form in the current environment (by elaborating it against the names
+  the frames bind) and applies. Not covered, and signalling `core-eval:
+  unsupported term`: `catch`, `throw`, `unwind-protect`, `dynbind`, `handle`,
+  `fence` (#908), and `vau`, `opapp` and `dispatch` of an operative, i.e. a
+  fexpr or `vau` value (#909; macros are expanded by `elaborate`). A Core
+  closure is a host lambda (host code, `mapcar` and `eq` treat it as any
+  function), recognised by `core-closure-p` through an eq-keyed table; `prim`
+  operands pass unchanged. Environments are explicit for #909: a root (the
+  host's cells by default, or a private one from `core-make-root`), frames
+  that keep their binding names and can grow, and `core-top-env`,
+  `core-eval-in`, `core-env-lookup`, `core-env-define!`. Applying a macro,
+  operative or other non-function is `Not a function`, with the reference's
+  message; other errors are the host's, with the reference's wording for arity
+  and unbound variables. Opt-in
+  library only.
 - **`elaborate` handles `handler-case` (#902, part of #889).** `(handler-case EXPR (HEAD (VAR) BODY...))`
   is `(handle EXPR ((error VAR BODY)))`, with the body in a fresh one-slot frame. The reference ignores
   the clause head, and Core `handle` matches class `error` only (D8), so every head elaborates to
