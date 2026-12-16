@@ -3,7 +3,7 @@
 - **Truncated values in diagnostics mark circular arrays again (#937).**
   `print_limited` printed a self-containing array as `#(#(#(...` instead of
   `#<circular-array>`, and overflowed when the limit was `usize::MAX`.
-- **Breaking: an unbound name reads `unbound variable:` on both tiers (#770).**
+- **Breaking: an unbound variable reads `unbound variable:` on both tiers (#770).**
   The tree-walker capitalised it (`Unbound variable:`), so a program that matches
   the old text must change.
 - **Optimizer: `$opt` works on repeat evaluation (#785).** The `$opt`
