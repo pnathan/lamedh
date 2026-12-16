@@ -2,6 +2,7 @@ import LamedhTest.Basic
 import LamedhTest.Datum
 import LamedhTest.Dynamic
 import LamedhTest.Eval
+import LamedhTest.Mono
 import LamedhTest.Operative
 import LamedhTest.Primitives
 import LamedhTest.Printer

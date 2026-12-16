@@ -1,4 +1,4 @@
 # Required theorems: one per line, "<proof> <statement>".
 # <statement> is a `def ... : Prop` in Lamedh/Spec/; <proof> is a theorem
 # whose type must be exactly that constant. Guarded path.
-LamedhTest.auditSelfTest Lamedh.Spec.AuditSelfTest
+LamedhTest.Mono.evalBoundMonotone Lamedh.Spec.EvalBoundMonotone
