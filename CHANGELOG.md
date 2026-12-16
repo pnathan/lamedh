@@ -1,5 +1,22 @@
 # v0.5.1 — unreleased
 
+- **`elaborate` binds dynamic variables with `dynbind` (#901, part of #889).**
+  A `let`, `let*` or `lambda` parameter naming a symbol that is dynamic
+  (`defdynamic`/`defvar`, or marked earlier in the same `elaborate` call) no
+  longer signals `unsupported form`. A `let` whose binders are all dynamic is
+  `(dynbind (((dyn S) INIT)..) BODY)` (no frame); a mixed `let` is one Core
+  `let` (a slot per binder, dynamic ones under a fresh uninterned name) around
+  `(dynbind (((dyn S) (lex 0 I))..) BODY)`, so every init runs, in order,
+  before any binding is installed; `let*` nests a `let` or a single-binder
+  `dynbind` per binder; a dynamic `lambda` parameter (fixed or rest) is a fresh
+  lexical slot rebound by a `dynbind` around the body. Dynamic status of a
+  binder list is fixed before its inits are elaborated. Still refused with
+  `unsupported form`: a dynamic `prog` variable or `label` name (message `binding a dynamic variable in this binder position`), and `defdynamic` of a name
+  bound lexically in scope (the reference makes later reads global, which a
+  lexical slot cannot express). A binder that becomes dynamic while its own
+  binding form is elaborated (`(let ((*z* (progn (defdynamic *z* 1) 7))) ..)`)
+  is refused too (`unsupported form`): the reference decides at bind time.
+
 - **`elaborate` handles `with-capabilities` (#903, part of #889).**
   `(with-capabilities '(S...) body...)` is `(fence (S...) BODY)`; nested forms
   are nested fences. The reference evaluates its capability list but `fence`
