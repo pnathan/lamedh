@@ -1192,3 +1192,88 @@
   (assert-equal ($elab-err '(vau (a) 1)) "elaborate: vau parameter list must have exactly two symbols (operands env)")
   (assert-equal ($elab-err '(vau (a a) 1)) "elaborate: duplicate parameter in vau parameter list")
   (assert-equal ($elab-err '(vau (a e))) "no error"))
+
+;; ---- E13 (#906): typed definition forms elaborate to untyped Core ----------
+;; The typed forms add annotations, not terms (#889).  DEFUN-TYPED and DEFUN*
+;; elaborate as the untyped DEFUN they name, so the test that matters is the
+;; equality of the two elaborations; the stripping is tested separately.
+
+(deftest e13-strip-defun-typed-drops-annotations
+  (assert-equal ($elab-strip-defun-typed '(defun-typed (f int64) ((x int64) (y int64)) (+ x y)))
+                '(defun f (x y) (progn (+ x y))))
+  (assert-equal ($elab-strip-defun-typed '(defun-typed (g int64) () (quote 1)))
+                '(defun g () (progn (quote 1)))))
+
+;; The reference's reading of a defun* head (eval_defun_star, parse_star_params):
+;; a docstring only directly after the name; classic, flat and typed parameter
+;; styles; a simple type keyword as the return type; `integer` is no type.
+(deftest e13-strip-defun-star-reference-reading
+  (dolist (p '(((defun* f (x) (+ x 1)) (defun f (x) (progn (+ x 1))))
+               ((defun* f ((x int64)) (if x 1 2)) (defun f (x) (progn (if x 1 2))))
+               ((defun* f ((x int64)) int64 (+ x 1)) (defun f (x) (progn (+ x 1))))
+               ((defun* f x (y int64) (if x y x)) (defun f (x y) (progn (if x y x))))
+               ((defun* f x int64 (+ x 1)) (defun f (x) (progn (+ x 1))))
+               ((defun* f "doc" (x) (+ x 1)) (defun f (x) "doc" (progn (+ x 1))))
+               ((defun* f () 1) (defun f () (progn 1)))
+               ;; `integer` is not a type: the classic arglist (x integer) has two parameters
+               ((defun* f (x integer) (if x 1 2)) (defun f (x integer) (progn (if x 1 2))))))
+    (assert-equal ($elab-strip-defun-star (car p)) (cadr p))))
+
+(deftest e13-defun-star-reference-errors
+  ;; a single parameter followed by a bare symbol: the reference reads the symbol
+  ;; as a second parameter and finds no body
+  (assert-equal ($elab-err '(defun* f (x) x)) "elaborate: defun*: F has no body forms")
+  (assert-equal ($elab-err '(defun* f (x) int64)) "elaborate: defun*: F has no body forms")
+  (assert-equal ($elab-err '(defun* f (x &rest y) (+ x y)))
+                "elaborate: unsupported form (defun*: lambda-list markers are not reproduced)")
+  (assert-equal ($elab-err '(defun* 1 (x) (+ x 1))) "elaborate: defun* requires a symbol name"))
+
+(deftest e13-typed-definitions-elaborate-as-untyped
+  ;; same Core term as the untyped counterpart (both sides go through DEFUN)
+  (dolist (p '(((defun-typed (f int64) ((x int64)) (if x 1 2)) (defun f (x) (if x 1 2)))
+               ((defun-typed (g int64) ((x int64) (y int64)) (if x y x)) (defun g (x y) (if x y x)))
+               ((defun* f (x) (if x 1 2)) (defun f (x) (if x 1 2)))
+               ((defun* f ((x int64)) int64 (if x 1 2)) (defun f (x) (if x 1 2)))
+               ((defun* f "doc" (x) (if x 1 2)) (defun f (x) "doc" (if x 1 2)))
+               ((defun* f x (y int64) (if x y x)) (defun f (x y) (if x y x)))
+               ((defun* f () 1) (defun f () 1))))
+    (assert-equal (elaborate (car p)) (elaborate (cadr p)))
+    (assert-true (core-term-p (elaborate (car p))))))
+
+(deftest e13-typed-definition-nested-matches-untyped
+  ;; below the root frame DEFUN is unsupported for the same reason in both
+  (assert-equal ($elab-err '(lambda (z) (defun-typed (f int64) ((x int64)) (if x 1 2))))
+                ($elab-err '(lambda (z) (defun f (x) (if x 1 2)))))
+  (assert-equal ($elab-err '(lambda (z) (defun* f (x) (if x 1 2))))
+                ($elab-err '(lambda (z) (defun f (x) (if x 1 2))))))
+
+(deftest e13-typed-definition-errors
+  (assert-equal ($elab-err '(defun-typed f ((x int64)) x))
+                "elaborate: defun-typed: typed signature must be (name return-type)")
+  (assert-equal ($elab-err '(defun-typed (f int64) (x) x))
+                "elaborate: defun-typed: each parameter must be (name type)")
+  (assert-equal ($elab-err '(defun-typed (f int64) ((x int64))))
+                "elaborate: defun-typed: no body forms")
+  (assert-equal ($elab-err '(defun-typed (f int64)))
+                "elaborate: defun-typed takes a typed signature, a parameter list and a body"))
+
+(deftest e13-declare-typed-unsupported
+  ;; The reference's declare-typed is a checker-registry effect: it keeps an
+  ;; existing typed body (`(defun-typed (f int64) ((x int64)) x)`, then
+  ;; `(declare-typed (f int64) ((x int64)))`, then `(f 1)` is 1) and binds a
+  ;; membrane only when none exists.  No Core term reproduces both.
+  (assert-equal ($elab-err '(declare-typed (f int64) ((x int64))))
+                "elaborate: unsupported form (declare-typed is a checker-registry effect: it keeps an existing typed body and binds a membrane only when none exists; not a Core term)")
+  (assert-equal ($elab-err '(lambda (z) (declare-typed (f int64) ((x int64)))))
+                "elaborate: unsupported form (declare-typed is a checker-registry effect: it keeps an existing typed body and binds a membrane only when none exists; not a Core term)"))
+
+;; Forms that have no Core term signal, with the reason.
+(deftest e13-check-type-jit-optimize-defstruct-typed-unsupported
+  (assert-equal ($elab-err '(check-type f int64))
+                "elaborate: unsupported form (check-type is a static query: its operand is not evaluated and its result is a checker string, not a Core value, #791)")
+  (assert-equal ($elab-err '(jit-optimize f))
+                "elaborate: unsupported form (jit-optimize rebinds a function to a typed membrane and returns a status string, not a Core term)")
+  (assert-equal ($elab-err '(declare-typed (f int64) ((x int64))))
+                "elaborate: unsupported form (declare-typed is a checker-registry effect: it keeps an existing typed body and binds a membrane only when none exists; not a Core term)")
+  (assert-equal ($elab-err '(defstruct-typed s (x int64)))
+                "elaborate: unsupported form (defstruct-typed registers a struct in the checker's registry, not a Core term)"))

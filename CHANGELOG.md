@@ -1,5 +1,24 @@
 # v0.5.1 — unreleased
 
+- **`elaborate` elaborates `defun-typed` and `defun*` to untyped Core (#906, part of #889).**
+  `defun-typed` and `defun*` elaborate as the untyped `defun` they name: the
+  annotations are dropped, so `(defun-typed (f int64) ((x int64)) x)` and
+  `(defun f (x) x)` have the same Core term. The `defun*` reading (docstring only
+  directly after the name, classic, flat and typed parameter styles, a simple
+  type keyword as the return type, `integer` is not a type) mirrors the
+  reference's `eval_defun_star`. The elaborated term also carries `defun`'s own
+  plist side effects (`$keep-typed-edition`, the auto-compile hook), which the
+  reference's `defun-typed` does not perform; it records `source-form` and
+  call-graph info instead. `declare-typed`, `check-type`, `jit-optimize` and
+  `defstruct-typed` signal `elaborate: unsupported form` with the reason: each is
+  a checker-registry or static-query effect, not a Core term. (`declare-typed`
+  keeps an existing typed body, and `check-type` returns a checker string.)
+  **Not reproduced:** the reference checks every annotation (an ill-typed
+  definition is rejected, and a call whose argument mismatches a declared type
+  signals at the typed membrane); the elaborated term drops the annotations
+  unchecked, so it agrees with the reference only on programs the checker accepts.
+  Lambda-list markers in `defun*` and `defun-typed` parameters are unsupported.
+
 - **`elaborate` classifies applications as `app` / `opapp` / `dispatch`, and elaborates `vau` (#905, part of #889).**
   A call `(op arg...)` that is not a special form or a visible macro becomes
   `(app OP' ARG'...)` when the operator form is a literal `(lambda ..)` (operands
