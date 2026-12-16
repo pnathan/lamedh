@@ -1,0 +1,429 @@
+/*
+ * Lamedh house style for the mdBook site.
+ *
+ * The palette is drawn from the dyes of the Arts and Crafts workshops:
+ * woad (indigo), madder (red), weld (yellow ochre), willow (green), on
+ * vellum. Two of mdBook's built-in themes are re-dressed rather than new ones
+ * added, because mdBook 0.4's theme list is fixed in its page template:
+ * "rust" becomes Vellum (the default) and "coal" becomes Woad (the default
+ * for readers whose system prefers dark). The other themes stay stock.
+ *
+ * Text is set in EB Garamond (SIL OFL 1.1, docs/assets/fonts/OFL.txt),
+ * self-hosted so the site makes no third-party requests.
+ */
+
+@font-face {
+    font-family: "EB Garamond";
+    font-style: normal;
+    font-weight: 400 800;
+    font-display: swap;
+    src: url("../assets/fonts/EBGaramond-latin.woff2") format("woff2");
+}
+@font-face {
+    font-family: "EB Garamond";
+    font-style: italic;
+    font-weight: 400 800;
+    font-display: swap;
+    src: url("../assets/fonts/EBGaramond-Italic-latin.woff2") format("woff2");
+}
+
+:root {
+    --lm-serif: "EB Garamond", "Iowan Old Style", "Palatino Linotype", Palatino, "Book Antiqua", Georgia, serif;
+
+    --lm-woad: #1E2D4A;
+    --lm-woad-deep: #141E33;
+    --lm-woad-night: #0F1728;
+    --lm-vellum: #F3ECDD;
+    --lm-vellum-deep: #E8DEC8;
+    --lm-weld: #C4973F;
+    --lm-weld-dark: #8A6420;
+    --lm-madder: #9C3B28;
+    --lm-madder-light: #E08A6E;
+    --lm-willow: #56603F;
+    --lm-willow-light: #A7B486;
+    --lm-ink: #27231D;
+}
+
+/* ---------------------------------------------------------------- Vellum */
+
+.rust {
+    --bg: var(--lm-vellum);
+    --fg: var(--lm-ink);
+
+    --sidebar-bg: var(--lm-woad-deep);
+    --sidebar-fg: #D9CFBA;
+    --sidebar-non-existant: #6B7289;
+    --sidebar-active: var(--lm-weld);
+    --sidebar-spacer: #24324F;
+
+    --scrollbar: #9C927E;
+
+    --icons: #7C725F;
+    --icons-hover: var(--lm-madder);
+
+    --links: var(--lm-madder);
+
+    --inline-code-color: #4B3F2C;
+
+    --theme-popup-bg: var(--lm-vellum);
+    --theme-popup-border: var(--lm-weld);
+    --theme-hover: var(--lm-vellum-deep);
+
+    --quote-bg: #EDE3CF;
+    --quote-border: var(--lm-weld);
+
+    --warning-border: var(--lm-madder);
+
+    --table-border-color: #D8CBB0;
+    --table-header-bg: #E2D5B9;
+    --table-alternate-bg: #EEE6D4;
+
+    --searchbar-border-color: #B9AA8B;
+    --searchbar-bg: #FBF7EE;
+    --searchbar-fg: var(--lm-ink);
+    --searchbar-shadow-color: #B9AA8B;
+    --searchresults-header-fg: #6D6350;
+    --searchresults-border-color: #B9AA8B;
+    --searchresults-li-bg: #E8DCC2;
+    --search-mark-bg: #E7C98A;
+
+    --lm-rule: var(--lm-weld-dark);
+    --lm-accent: var(--lm-madder);
+    --lm-muted: #6D6350;
+    --lm-code-bg: #ECE3CF;
+    --lm-glyph: var(--lm-woad);
+    --lm-leg: var(--lm-madder);
+}
+
+/* ------------------------------------------------------------------ Woad */
+
+.coal {
+    --bg: var(--lm-woad-deep);
+    --fg: #E5DCC8;
+
+    --sidebar-bg: var(--lm-woad-night);
+    --sidebar-fg: #B9B19F;
+    --sidebar-non-existant: #4D5670;
+    --sidebar-active: var(--lm-weld);
+    --sidebar-spacer: #1C2740;
+
+    --scrollbar: #3A4766;
+
+    --icons: #8D8A80;
+    --icons-hover: var(--lm-weld);
+
+    --links: #D9A95B;
+
+    --inline-code-color: #E9D6AE;
+
+    --theme-popup-bg: var(--lm-woad-night);
+    --theme-popup-border: #3A4766;
+    --theme-hover: var(--lm-woad);
+
+    --quote-bg: #18243C;
+    --quote-border: var(--lm-weld-dark);
+
+    --warning-border: var(--lm-madder-light);
+
+    --table-border-color: #28365A;
+    --table-header-bg: #22304F;
+    --table-alternate-bg: #172238;
+
+    --searchbar-border-color: #3A4766;
+    --searchbar-bg: #1B2741;
+    --searchbar-fg: #E5DCC8;
+    --searchbar-shadow-color: #0A0F1A;
+    --searchresults-header-fg: #9D9786;
+    --searchresults-border-color: #3A4766;
+    --searchresults-li-bg: #1B2741;
+    --search-mark-bg: #8A6420;
+
+    --lm-rule: var(--lm-weld);
+    --lm-accent: #D9A95B;
+    --lm-muted: #A39C8A;
+    --lm-code-bg: #1A2640;
+    --lm-glyph: #F2E8D2;
+    --lm-leg: var(--lm-weld);
+}
+
+/* ------------------------------------------------------------ Typography */
+
+.rust .content, .coal .content,
+.rust .sidebar, .coal .sidebar,
+.rust .menu-title, .coal .menu-title {
+    font-family: var(--lm-serif);
+}
+
+.rust .content main, .coal .content main {
+    font-size: 1.9rem;
+    line-height: 1.55;
+    font-variant-numeric: oldstyle-nums proportional-nums;
+}
+
+.rust .content main :is(table, td, th), .coal .content main :is(table, td, th) {
+    font-variant-numeric: lining-nums tabular-nums;
+}
+
+.rust .content :is(h1, h2, h3, h4), .coal .content :is(h1, h2, h3, h4) {
+    font-weight: 500;
+    line-height: 1.2;
+}
+
+.rust .content h1, .coal .content h1 {
+    font-size: 3.6rem;
+    letter-spacing: 0.005em;
+}
+
+.rust .content h2, .coal .content h2 {
+    font-size: 2.2rem;
+    font-weight: 600;
+    font-variant-caps: all-small-caps;
+    letter-spacing: 0.09em;
+    color: var(--lm-accent);
+    margin-top: 2.4em;
+}
+
+.rust .content h3, .coal .content h3 {
+    font-size: 2.2rem;
+    font-style: italic;
+}
+
+.rust .content :is(code, pre), .coal .content :is(code, pre) {
+    font-variant-numeric: normal;
+}
+
+.rust .content pre > code, .coal .content pre > code {
+    font-size: 0.8em;
+    background: var(--lm-code-bg);
+    border-left: 3px solid var(--lm-rule);
+    border-radius: 0;
+}
+
+.rust .content :not(pre) > code, .coal .content :not(pre) > code {
+    background: var(--lm-code-bg);
+    border-radius: 2px;
+    padding: 0.05em 0.3em;
+    font-size: 0.82em;
+}
+
+.rust .content :is(h1, h2, h3, h4) > code, .coal .content :is(h1, h2, h3, h4) > code,
+.rust .content :is(h1, h2, h3, h4) a > code, .coal .content :is(h1, h2, h3, h4) a > code {
+    font-variant-caps: normal;
+    letter-spacing: 0;
+    background: none;
+    padding: 0;
+    font-size: 0.8em;
+}
+
+.rust .content hr, .coal .content hr {
+    --lm-q: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 30 30'%3E%3Cpath d='M0 0h8v8H0zM22 0h8v8h-8zM11 11h8v8h-8zM0 22h8v8H0zM22 22h8v8h-8z'/%3E%3C/svg%3E");
+    border: 0;
+    width: 60%;
+    height: 13px;
+    margin: 3em auto;
+    background: var(--lm-rule);
+    -webkit-mask:
+        linear-gradient(#000, #000) left center / calc(50% - 22px) 1px no-repeat,
+        linear-gradient(#000, #000) right center / calc(50% - 22px) 1px no-repeat,
+        var(--lm-q) center / 13px 13px no-repeat;
+    mask:
+        linear-gradient(#000, #000) left center / calc(50% - 22px) 1px no-repeat,
+        linear-gradient(#000, #000) right center / calc(50% - 22px) 1px no-repeat,
+        var(--lm-q) center / 13px 13px no-repeat;
+}
+
+.rust .content blockquote, .coal .content blockquote {
+    border-block: 0;
+    border-left: 3px solid var(--quote-border);
+    font-style: italic;
+}
+
+.rust .content a:hover, .coal .content a:hover {
+    text-decoration-thickness: 1px;
+    text-underline-offset: 0.18em;
+}
+
+/* Sidebar: the spine of the book. */
+.rust .chapter li.part-title, .coal .chapter li.part-title {
+    font-variant-caps: all-small-caps;
+    letter-spacing: 0.1em;
+    color: var(--lm-weld);
+}
+
+/* Top bar lockup, inserted by lamedh.js. */
+.menu-title .lm-lockup {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.55em;
+    color: inherit;
+    text-decoration: none;
+}
+.menu-title .lm-lockup svg {
+    height: 1.25em;
+    width: auto;
+    flex: none;
+}
+.menu-title .lm-lockup .lm-glyph { fill: var(--lm-glyph, currentColor); }
+.menu-title .lm-lockup .lm-leg { fill: var(--lm-leg, currentColor); }
+.rust .menu-title, .coal .menu-title {
+    font-weight: 500;
+    font-size: 2.3rem;
+    letter-spacing: 0.02em;
+}
+.menu-title .lm-sub {
+    font-style: italic;
+    font-weight: 400;
+    font-size: 0.72em;
+    color: var(--lm-muted, inherit);
+}
+@media (max-width: 620px) {
+    .menu-title .lm-sub { display: none; }
+}
+
+/* ------------------------------------------------------- The front page */
+
+.lm-frontis {
+    --lm-corner: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 30 30'%3E%3Cpath fill='%238A6420' d='M0 0h8v8H0zM22 0h8v8h-8zM11 11h8v8h-8zM0 22h8v8H0zM22 22h8v8h-8z'/%3E%3C/svg%3E");
+    position: relative;
+    border: 3px solid var(--lm-rule);
+    padding: 6px;
+    margin: 1.2em 0 2.4em;
+}
+.coal .lm-frontis {
+    --lm-corner: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 30 30'%3E%3Cpath fill='%23C4973F' d='M0 0h8v8H0zM22 0h8v8h-8zM11 11h8v8h-8zM0 22h8v8H0zM22 22h8v8h-8z'/%3E%3C/svg%3E");
+}
+.lm-frontis::before, .lm-frontis::after,
+.lm-frontis > .lm-plate::before, .lm-frontis > .lm-plate::after {
+    content: "";
+    position: absolute;
+    width: 13px;
+    height: 13px;
+    background: var(--lm-corner) center / contain no-repeat;
+}
+.lm-frontis::before { top: 14px; left: 14px; }
+.lm-frontis::after { top: 14px; right: 14px; transform: scaleX(-1); }
+.lm-frontis > .lm-plate::before { bottom: 14px; left: 14px; transform: scaleY(-1); }
+.lm-frontis > .lm-plate::after { bottom: 14px; right: 14px; transform: scale(-1, -1); }
+
+.lm-plate {
+    border: 1px solid var(--lm-rule);
+    padding: 3.4rem 3.6rem 3rem;
+    display: grid;
+    grid-template-columns: 15.5rem 1fr;
+    gap: 3.4rem;
+    align-items: center;
+}
+.lm-plate .lm-mark {
+    width: 100%;
+    height: auto;
+    display: block;
+}
+.lm-kicker {
+    margin: 0 0 0.3em;
+    font-variant-caps: all-small-caps;
+    letter-spacing: 0.14em;
+    font-size: 1.05em;
+    color: var(--lm-muted);
+}
+.rust .content .lm-plate h1, .coal .content .lm-plate h1 {
+    margin: 0;
+    font-size: 6.4rem;
+    font-weight: 500;
+    line-height: 1;
+    letter-spacing: 0.01em;
+}
+.lm-plate h1 a.header { color: inherit; }
+.lm-lede {
+    margin: 0.7em 0 1.1em;
+    font-size: 1.12em;
+    max-width: 34em;
+}
+.lm-ways {
+    margin: 0;
+    font-size: 0.96em;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 0.3em 1.1em;
+}
+.lm-ways a { white-space: nowrap; }
+.lm-ways a.lm-begin {
+    display: inline-block;
+    padding: 0.35em 0.95em 0.42em;
+    background: var(--lm-accent);
+    color: var(--bg);
+    font-variant-caps: all-small-caps;
+    letter-spacing: 0.12em;
+    font-weight: 600;
+    text-decoration: none;
+}
+.coal .lm-ways a.lm-begin { color: var(--lm-woad-deep); }
+.lm-ways a.lm-begin:hover { background: var(--fg); color: var(--bg); }
+
+/* The articles: a numbered contents, set as a printed page would set it. */
+.lm-articles {
+    list-style: none;
+    padding: 0;
+    margin: 1.4em 0 0;
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    column-gap: 3.2rem;
+    counter-reset: lm-art;
+}
+.lm-articles > li {
+    counter-increment: lm-art;
+    position: relative;
+    padding: 0.9em 0 1em 2.6em;
+    border-top: 1px solid var(--table-border-color);
+}
+.lm-articles > li::before {
+    content: counter(lm-art, upper-roman) ".";
+    position: absolute;
+    left: 0;
+    top: 0.95em;
+    color: var(--lm-accent);
+    font-variant-caps: all-small-caps;
+    letter-spacing: 0.04em;
+}
+.lm-articles strong {
+    font-weight: 600;
+    display: block;
+    margin-bottom: 0.15em;
+}
+.lm-articles p { margin: 0; }
+.lm-articles code { white-space: nowrap; }
+
+.lm-colophon {
+    margin: 3.6em auto 1em;
+    max-width: 32em;
+    text-align: center;
+    font-size: 0.92em;
+    color: var(--lm-muted);
+}
+.lm-colophon img {
+    width: 4.4rem;
+    height: auto;
+    display: block;
+    margin: 0 auto 1rem;
+}
+.lm-colophon .lm-colophon-head {
+    font-variant-caps: all-small-caps;
+    letter-spacing: 0.16em;
+    color: var(--fg);
+    margin-bottom: 0.4em;
+}
+
+/* Outside the two house themes, keep the page legible with stock colours. */
+:is(.light, .navy, .ayu) .lm-frontis { --lm-rule: currentColor; --lm-accent: var(--links); }
+
+@media (max-width: 760px) {
+    .lm-plate {
+        grid-template-columns: 1fr;
+        padding: 2.6rem 2rem 2.2rem;
+        gap: 1.8rem;
+    }
+    .lm-plate .lm-mark { width: 9.6rem; }
+    .rust .content .lm-plate h1, .coal .content .lm-plate h1 { font-size: 4.8rem; }
+    .lm-articles { grid-template-columns: 1fr; }
+    .lm-kicker { letter-spacing: 0.08em; }
+}
