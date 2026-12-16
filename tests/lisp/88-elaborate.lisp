@@ -1257,19 +1257,15 @@
   (assert-equal ($elab-err '(defun-typed (f int64)))
                 "elaborate: defun-typed takes a typed signature, a parameter list and a body"))
 
-;; DECLARE-TYPED binds NAME to a membrane that signals `NAME: declared but not
-;; defined` until a definition replaces it, and returns NAME (probed against the
-;; reference: boundp is T, the call signals).
-(deftest e13-declare-typed-binds-the-membrane
-  (assert-equal (elaborate '(declare-typed (f int64) ((x int64))))
-                '(seq (set! (global f) (lambda $dt-args
-                                         (prim error (quote "F: declared but not defined"))))
-                      (quote f)))
-  (assert-true (core-term-p (elaborate '(declare-typed (f int64) ((x int64))))))
+(deftest e13-declare-typed-unsupported
+  ;; The reference's declare-typed is a checker-registry effect: it keeps an
+  ;; existing typed body (`(defun-typed (f int64) ((x int64)) x)`, then
+  ;; `(declare-typed (f int64) ((x int64)))`, then `(f 1)` is 1) and binds a
+  ;; membrane only when none exists.  No Core term reproduces both.
+  (assert-equal ($elab-err '(declare-typed (f int64) ((x int64))))
+                "elaborate: unsupported form (declare-typed is a checker-registry effect: it keeps an existing typed body and binds a membrane only when none exists; not a Core term)")
   (assert-equal ($elab-err '(lambda (z) (declare-typed (f int64) ((x int64)))))
-                "elaborate: unsupported form (declare-typed binds in the current frame; only the root frame is Core, #899)")
-  (assert-equal ($elab-err '(declare-typed (f int64)))
-                "elaborate: declare-typed takes a typed signature and a parameter list"))
+                "elaborate: unsupported form (declare-typed is a checker-registry effect: it keeps an existing typed body and binds a membrane only when none exists; not a Core term)"))
 
 ;; Forms that have no Core term signal, with the reason.
 (deftest e13-check-type-jit-optimize-defstruct-typed-unsupported
@@ -1277,5 +1273,7 @@
                 "elaborate: unsupported form (check-type is a static query: its operand is not evaluated and its result is a checker string, not a Core value, #791)")
   (assert-equal ($elab-err '(jit-optimize f))
                 "elaborate: unsupported form (jit-optimize rebinds a function to a typed membrane and returns a status string, not a Core term)")
+  (assert-equal ($elab-err '(declare-typed (f int64) ((x int64))))
+                "elaborate: unsupported form (declare-typed is a checker-registry effect: it keeps an existing typed body and binds a membrane only when none exists; not a Core term)")
   (assert-equal ($elab-err '(defstruct-typed s (x int64)))
                 "elaborate: unsupported form (defstruct-typed registers a struct in the checker's registry, not a Core term)"))

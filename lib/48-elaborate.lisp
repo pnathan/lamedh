@@ -921,11 +921,11 @@ or by a defdynamic form already elaborated in this call."
 ;; and the body is wrapped in a PROGN, so a string that is a body form is never
 ;; read as a docstring.  The reference's docstring, parameter and return-type
 ;; reading is mirrored from eval_defun_star and parse_star_params
-;; (src/evaluator/special_forms.rs).  DECLARE-TYPED is the forward declaration:
-;; the name is bound to a membrane that signals `NAME: declared but not defined`
-;; until a definition replaces it (the membrane is an artifact of the typed
-;; representation; the Core term reproduces its binding and its error).
-;; CHECK-TYPE, JIT-OPTIMIZE and DEFSTRUCT-TYPED have no Core term (see below).
+;; (src/evaluator/special_forms.rs).  The untyped DEFUN also performs its own
+;; plist side effects ($keep-typed-edition, the auto-compile hook), which the
+;; reference's defun-typed does not; the elaborated term includes them.
+;; DECLARE-TYPED, CHECK-TYPE, JIT-OPTIMIZE and DEFSTRUCT-TYPED have no Core term:
+;; each is a checker-registry or static-query effect (see their errors below).
 ;;
 ;; NOT reproduced: the reference checks every annotation, so an ill-typed
 ;; definition is rejected at definition time, and a call whose argument does not
@@ -1052,23 +1052,6 @@ or by a defdynamic form already elaborated in this call."
         (error (string-concat "elaborate: defun*: " (princ-to-string name) " has no body forms")))
       (append (list 'defun name names) doc (list (cons 'progn after))))))
 
-;; (declare-typed (NAME RET) ((ARG TY)*)): binds NAME, globally, to the membrane
-;; that signals `NAME: declared but not defined` when called, and returns NAME.
-;; The membrane is a Core lambda over one ignored rest argument.  As DEF, it binds
-;; in the root frame only.
-(defun $elab-declare-typed (form scope)
-  (unless (= ($elab-proper-length form) 3)
-    (error "elaborate: declare-typed takes a typed signature and a parameter list"))
-  (let ((name ($elab-typed-name (cadr form) "declare-typed")))
-    ($elab-typed-params (caddr form) "declare-typed")
-    ($elab-root-only "declare-typed" scope)
-    (list 'seq
-          (list 'set! ($elab-var name nil)
-                (list 'lambda '$dt-args
-                      (list 'prim 'error
-                            (list 'quote (string-concat (princ-to-string name)
-                                                        ": declared but not defined")))))
-          (list 'quote name))))
 
 ;; Macro expansion (E11, #904).  A form whose head is a symbol naming a macro
 ;; visible in the global environment, and not lexically bound in SCOPE, is
@@ -1248,7 +1231,8 @@ or by a defdynamic form already elaborated in this call."
                   ($elab ($elab-macro-expand ($elab-strip-defun-typed form)) scope))
                  ((eq h 'defun*)
                   ($elab ($elab-macro-expand ($elab-strip-defun-star form)) scope))
-                 ((eq h 'declare-typed) ($elab-declare-typed form scope))
+                 ((eq h 'declare-typed)
+                  (error "elaborate: unsupported form (declare-typed is a checker-registry effect: it keeps an existing typed body and binds a membrane only when none exists; not a Core term)"))
                  ((eq h 'check-type)
                   (error "elaborate: unsupported form (check-type is a static query: its operand is not evaluated and its result is a checker string, not a Core value, #791)"))
                  ((eq h 'jit-optimize)
