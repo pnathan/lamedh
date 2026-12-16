@@ -34,10 +34,10 @@
 ;;; being data).  `fence` carries capabilities only; fuel is out of scope
 ;;; (D11).
 ;;;
-;;; ELABORATE (E1, #894; E2, #895; E3, #896; E4, #897; E5, #898; E6, #899; E9,
-;;; #902) handles atoms, QUOTE, IF, PROGN, SETQ, LAMBDA, LET, LET*, COND, AND,
-;;; OR, LABEL, DEF, DEFINE, DEFDYNAMIC/DEFVAR and HANDLER-CASE; every other form signals
-;;; `elaborate: unsupported form` until E7..E13 land.  ELABORATE is
+;;; ELABORATE (E1, #894; E2, #895; E3, #896; E4, #897; E5, #898; E6, #899; E9, #902; E10, #903; E11, #904)
+;;; handles atoms, QUOTE, IF, PROGN, SETQ, LAMBDA, LET, LET*, COND, AND, OR, LABEL,
+;;; DEF, DEFINE, DEFDYNAMIC/DEFVAR, HANDLER-CASE, WITH-CAPABILITIES and macro calls (expanded, then elaborated);
+;;; every other form signals `elaborate: unsupported form` until the rest land.  ELABORATE is
 ;;; `($elab form nil)'; $ELAB threads a SCOPE (a list of frames, innermost first,
 ;;; each the names one lambda or let binds) through
 ;;; every recursive call, and $ELAB-VAR is the one function that turns a bare
@@ -62,11 +62,35 @@
 ;;;     rule applied at elaboration time), else `(global SYM)`.  Special-form
 ;;;     names are not reserved (`(let ((if 3)) if)` is 3).  A symbol with an empty
 ;;;     print name has no Core text form and is rejected, as variable or binder.
-;;;   * Binding a dynamic symbol (lambda parameter, let/let* name) needs `dynbind`,
-;;;     which is #901 (E8): until then it signals `elaborate: unsupported form`,
-;;;     never a lexical binding.  Dynamic status is that of elaboration time; the
-;;;     reference decides per reference at run time, so a closure built before a
-;;;     later `defdynamic` differs (docs/core-inventory.md, cross-cutting 1).
+;;;   * Binding a dynamic symbol (lambda parameter, let/let* name) is `dynbind`
+;;;     (E8, #901), never a lexical binding.  Dynamic status is that of
+;;;     elaboration time, fixed once per binder list before any init is
+;;;     elaborated; the reference decides per reference at run time, so a closure
+;;;     built before a later `defdynamic` differs (docs/core-inventory.md,
+;;;     cross-cutting 1).
+;;;       - `let`, every binder dynamic: `(dynbind (((dyn S) INIT)...) BODY)`,
+;;;         inits elaborated in SCOPE, no frame pushed.  Core's dynbind evaluates
+;;;         every init, in order, before installing any binding (Eval.lean), which
+;;;         is the parallel `let` semantics, and restores on every exit.
+;;;       - `let`, mixed lexical and dynamic: ONE Core let whose frame has a slot
+;;;         per binder, in order, the dynamic ones under a fresh uninterned name
+;;;         (so the dynamic symbol is never visible lexically), holding the init;
+;;;         its body is `(dynbind (((dyn S) (lex 0 I))...) BODY)`.  All inits run
+;;;         first, in order, before any binding is installed.
+;;;       - `let*`: one binding at a time; a lexical one is a single-binding let,
+;;;         a dynamic one is a single-binder dynbind (no frame).  Each init sees
+;;;         the bindings above it.
+;;;       - `lambda` parameter (fixed or rest): the parameter slot is a fresh
+;;;         lexical name and the body is wrapped in `(dynbind (((dyn S) (lex 0 I))
+;;;         ...) BODY)`, as the reference binds the parameter dynamically for the
+;;;         call (closures called inside see it; restored on exit).
+;;;     Binder positions other than lambda/let/let* (prog variables, label names,
+;;;     vau/fexpr operand and environment names) that are dynamic are still
+;;;     refused: `unsupported form`.
+;;;     A binder whose status CHANGES while its own binding form is elaborated
+;;;     (`(let ((*z* (progn (defdynamic *z* 1) 7))) ..)`, or an earlier let* init
+;;;     marking a later binder) is refused too: the reference decides at bind
+;;;     time, which a status fixed beforehand cannot follow.
 ;;;   * `$ELAB-FRESH` makes the fresh variables E4 (#897) needs: uninterned
 ;;;     (`gensym`), so by-identity resolution means no user symbol can capture them.
 ;;;   * `(quote d)` is kept as `(quote d)`; d must be a Core datum.
@@ -154,6 +178,20 @@
 ;;;     frame, so neither is "bind in the current frame": a non-root `def`/`define`
 ;;;     is OUTSIDE the Core subset and signals `elaborate: unsupported form`.
 ;;;     Root means SCOPE is NIL: the form is assumed to run in the root frame.
+;;;   * (E10, #903) `(with-capabilities CAPS body...)` is `(fence (S...) BODY)`.
+;;;     The reference EVALUATES CAPS, but `fence` holds a literal list, so CAPS
+;;;     must be `(quote (S...))` or NIL (empty); a computed list (`(list 'shell)`)
+;;;     signals `elaborate: unsupported form` (outside the Core subset).  Every
+;;;     element must be a symbol (the reference's error, raised eagerly).  Nested
+;;;     forms give nested fences; inner ones attenuate at run time.  `with-fuel`
+;;;     signals `elaborate: unsupported form`: fence carries capabilities only (D11).
+;;;   * (E10, #903, maintainer decision) A surface call never becomes `(prim ..)`,
+;;;     even to a D3 name (`car`, `+`, ...): the program may redefine the name
+;;;     (`(def car ..)`, `setq`) between elaboration and the call, which a static
+;;;     `prim` could not see, while the call classes of E12 (#905: app, opapp,
+;;;     dispatch) read the operator's cell when the call runs, and Lean's root
+;;;     binds every D3 name to its primitive.  `prim` is reserved for terms the
+;;;     elaborator generates itself (the PROG/GO machinery, for example).
 ;;;   * `(defdynamic S init [doc])` (also `defvar`) is `(seq (set! (dyn S) INIT)
 ;;;     (quote S))`, at any depth: it writes the global cell and never a frame
 ;;;     slot.  It marks S dynamic BEFORE INIT is elaborated, as the reference does
@@ -387,7 +425,8 @@ or by a defdynamic form already elaborated in this call."
 ;; of ELABORATION time (#819: the Common Lisp rule); the reference decides it
 ;; per reference at run time, so a closure built before a later `defdynamic`
 ;; differs (docs/core-inventory.md, cross-cutting question 1).  A dynamic symbol
-;; is never lexically bound: $ELAB-BINDER refuses to bind one.
+;; is never lexically bound: lambda/let/let* bind it with dynbind (E8, #901);
+;; $ELAB-BINDER (prog, label) refuses to.
 (defun $elab-var (sym scope)
   (unless ($elab-sym-p sym)
     (error "elaborate: symbol with an empty name is not a Core symbol"))
@@ -397,16 +436,21 @@ or by a defdynamic form already elaborated in this call."
           (($elab-dynamic-p sym) (list 'dyn sym))
           (t (list 'global sym)))))
 
-;; Every name a lambda or let binds passes through here.  A dynamic symbol is
-;; bound with `dynbind`, which is #901's (E8) job; until it lands, binding one
-;; is refused rather than silently made lexical (a lexical frame would shadow
-;; the `(dyn SYM)` references the body must have).
-(defun $elab-binder (name)
+;; Every name a lambda or let binds passes through $ELAB-BINDER-NAME, which only
+;; validates it; the caller decides lexical vs dynbind (E8, #901).
+(defun $elab-binder-name (name)
   (unless ($elab-sym-p name)
     (error "elaborate: symbol with an empty name is not a Core symbol"))
   ($elab-reserved-check name)
+  name)
+
+;; prog variables, label names, vau/fexpr names: a dynamic one is refused rather than
+;; silently made lexical (a lexical frame would shadow the `(dyn SYM)`
+;; references the body must have).
+(defun $elab-binder (name)
+  ($elab-binder-name name)
   (when ($elab-dynamic-p name)
-    (error "elaborate: unsupported form (binding a dynamic variable needs dynbind, #901)"))
+    (error "elaborate: unsupported form (binding a dynamic variable in this binder position)"))
   name)
 
 ;; FRESH VARIABLES (for E4, #897, and later passes).  A desugaring that needs a
@@ -459,7 +503,7 @@ or by a defdynamic form already elaborated in this call."
         (($elab-keyword-p x) (error "elaborate: lambda cannot bind a keyword"))
         (($elab-amp-p x)
          (error "elaborate: only &REST is supported in lambda parameter lists"))
-        (t ($elab-binder x))))
+        (t ($elab-binder-name x))))
 
 (defun $elab-dup (names)
   (let ((dup nil))
@@ -515,9 +559,36 @@ or by a defdynamic form already elaborated in this call."
           (t (let* ((parsed ($elab-parse-params (cadr form)))
                     (fixed (car parsed))
                     (rest (cadr parsed))
-                    (frame (if rest (append fixed (list rest)) fixed)))
-               (list 'lambda ($elab-core-params fixed rest)
-                     ($elab-body (cddr form) (cons frame scope))))))))
+                    (names (if rest (append fixed (list rest)) fixed))
+                    (dyns (mapcar (lambda (n) (if ($elab-dynamic-p n) t nil)) names))
+                    (frame ($elab-frame-names names dyns))
+                    (nfixed (length fixed))
+                    (fframe (let ((acc nil) (i 0) (f frame))
+                              (while (< i nfixed)
+                                (setq acc (cons (car f) acc) f (cdr f) i (+ i 1)))
+                              (reverse acc)))
+                    (rframe (if rest (nth nfixed frame) nil))
+                    (body ($elab-body (cddr form) (cons frame scope)))
+                    (dynbinds ($elab-dynbinds names dyns 0)))
+               (list 'lambda ($elab-core-params fframe rframe)
+                     (if dynbinds (list 'dynbind dynbinds body) body)))))))
+
+;; The frame names for NAMES: a dynamic one is replaced by a fresh uninterned
+;; symbol, so the dynamic symbol is never visible as a lexical variable (E8, #901).
+(defun $elab-frame-names (names dyns)
+  (let ((acc nil))
+    (while names
+      (setq acc (cons (if (car dyns) ($elab-fresh) (car names)) acc))
+      (setq names (cdr names) dyns (cdr dyns)))
+    (reverse acc)))
+
+;; ((dyn S) (lex 0 I)) for each dynamic NAME at frame position I.
+(defun $elab-dynbinds (names dyns i)
+  (cond ((null names) nil)
+        ((car dyns)
+         (cons (list (list 'dyn (car names)) (list 'lex 0 i))
+               ($elab-dynbinds (cdr names) (cdr dyns) (+ i 1))))
+        (t ($elab-dynbinds (cdr names) (cdr dyns) (+ i 1)))))
 
 ;; ---- LET and LET* (E3, #896) ----
 ;; The shape shared by both: a proper operand list, a proper binding list of
@@ -528,7 +599,7 @@ or by a defdynamic form already elaborated in this call."
   (cond ((not (and x (symbolp x))) (error "elaborate: let/let* binding name must be a symbol"))
         ((eq x t) (error "elaborate: let/let* cannot rebind the constant T"))
         (($elab-keyword-p x) (error "elaborate: let/let* cannot bind a keyword"))
-        (t ($elab-binder x))))
+        (t ($elab-binder-name x))))
 
 (defun $elab-let-bindings (binds)
   (let ((out nil))
@@ -536,7 +607,10 @@ or by a defdynamic form already elaborated in this call."
       (if (= ($elab-proper-length b) 2)
           (setq out (cons (list ($elab-let-name (car b)) (cadr b)) out))
           (error "elaborate: let/let* binding must be (NAME INIT)")))
-    (reverse out)))
+    ;; dynamic status is fixed here, before any init is elaborated (a defdynamic
+    ;; inside an init does not change how this binder list binds)
+    (mapcar (lambda (b) (list (car b) (cadr b) (if ($elab-dynamic-p (car b)) t nil)))
+            (reverse out))))
 
 (defun $elab-let-parts (form)
   (let ((n ($elab-proper-length form)))
@@ -547,32 +621,52 @@ or by a defdynamic form already elaborated in this call."
           (t ($elab-let-bindings (cadr form))))))
 
 ;; LET: one Core let.  Inits see SCOPE; the body sees the names pushed.
+;; Re-check the dynamic status of every binder of BINDS (NAME INIT DYNP) after the
+;; inits were elaborated: an init that marks a binder dynamic (defdynamic) would
+;; make the status fixed beforehand wrong (the reference decides at bind time).
+(defun $elab-recheck-binders (binds)
+  (dolist (b binds)
+    (unless (eq (caddr b) (if ($elab-dynamic-p (car b)) t nil))
+      (error "elaborate: unsupported form (a binder became dynamic while its binding form was elaborated)"))))
+
 (defun $elab-let (form scope)
   (let* ((binds ($elab-let-parts form))
-         (core-binds nil)
-         (names nil))
-    (dolist (b binds)
-      (setq core-binds (cons (list (car b) ($elab (cadr b) scope)) core-binds))
-      (setq names (cons (car b) names)))
-    (list 'let (reverse core-binds)
-          ($elab-body (cddr form) (cons (reverse names) scope)))))
+         (dyns (mapcar #'caddr binds))
+         (names (mapcar #'car binds))
+         (inits (mapcar (lambda (b) ($elab (cadr b) scope)) binds)))
+    ($elab-recheck-binders binds)
+    (cond ((null (member t dyns))
+           (list 'let (mapcar #'list names inits)
+                 ($elab-body (cddr form) (cons names scope))))
+          ((null (member nil dyns))
+           (list 'dynbind (mapcar (lambda (n i) (list (list 'dyn n) i)) names inits)
+                 ($elab-body (cddr form) scope)))
+          (t (let ((frame ($elab-frame-names names dyns)))
+               (list 'let (mapcar #'list frame inits)
+                     (list 'dynbind ($elab-dynbinds names dyns 0)
+                           ($elab-body (cddr form) (cons frame scope)))))))))
 
 ;; LET* over BINDS (non-empty): one single-binding let per binding.  The init
 ;; of each binding is elaborated in the scope of the bindings above it.
 (defun $elab-let-star-chain (binds body scope)
   (let* ((b (car binds))
          (init ($elab (cadr b) scope))
-         (inner (cons (list (car b)) scope))
+         (dynp (caddr b))
+         (inner (if dynp scope (cons (list (car b)) scope)))
          (below (if (cdr binds)
                     ($elab-let-star-chain (cdr binds) body inner)
                     ($elab-body body inner))))
-    (list 'let (list (list (car b) init)) below)))
+    (if dynp
+        (list 'dynbind (list (list (list 'dyn (car b)) init)) below)
+        (list 'let (list (list (car b) init)) below))))
 
 (defun $elab-let-star (form scope)
   (let ((binds ($elab-let-parts form)))
     (if (null binds)
         (list 'let nil ($elab-body (cddr form) (cons nil scope)))
-        ($elab-let-star-chain binds (cddr form) scope))))
+        (let ((out ($elab-let-star-chain binds (cddr form) scope)))
+          ($elab-recheck-binders binds)
+          out))))
 
 ;; ---- catch/throw/unwind-protect, block/return-from, prog/go/return (E7, #900) ----
 ;; catch, throw and unwind-protect are Core terms.  block, return-from, prog,
@@ -915,6 +1009,289 @@ or by a defdynamic form already elaborated in this call."
       (error "elaborate: cond operands must be a proper list")
       ($elab-cond-clauses (cdr form) scope)))
 
+;; ---- E10 (#903): with-capabilities -> fence --------------------------------
+
+;; WITH-CAPABILITIES evaluates its first operand, so only a LITERAL capability
+;; list can be a Core `fence` (which holds symbols, not a term): `(quote (S..))`
+;; or NIL.  Anything computed is outside the Core subset.  Every element must be
+;; a symbol, as the reference demands.  Body: none is NIL, one is itself, several
+;; a SEQ.  Nested forms are nested fences (the inner one attenuates at run time).
+(defun $elab-with-capabilities (form scope)
+  (let ((n ($elab-proper-length form)))
+    (when (< n 2)
+      (error "elaborate: with-capabilities takes a capability list and a proper body"))
+    (let* ((c (cadr form))
+           (caps (cond ((null c) nil)
+                       ((and (consp c) (eq (car c) 'quote)
+                             (= ($elab-proper-length c) 2)
+                             (listp (cadr c)))
+                        (cadr c))
+                       (t (error "elaborate: unsupported form (with-capabilities needs a literal quoted list of symbols, #903)")))))
+      (unless (and (>= ($elab-proper-length caps) 0)
+                   ($elab-all-p #'$elab-sym-p caps))
+        (error "elaborate: with-capabilities capabilities must be symbols"))
+      (list 'fence caps ($elab-body (cddr form) scope)))))
+
+;; ---- E13 (#906): typed definition forms elaborate to untyped Core ----------
+;; The typed forms add ANNOTATIONS, not terms (#889, #811).  DEFUN-TYPED and
+;; DEFUN* elaborate as the untyped DEFUN they name: the annotations are dropped
+;; and the body is wrapped in a PROGN, so a string that is a body form is never
+;; read as a docstring.  The reference's docstring, parameter and return-type
+;; reading is mirrored from eval_defun_star and parse_star_params
+;; (src/evaluator/special_forms.rs).  The untyped DEFUN also performs its own
+;; plist side effects ($keep-typed-edition, the auto-compile hook), which the
+;; reference's defun-typed does not; the elaborated term includes them.
+;; DECLARE-TYPED, CHECK-TYPE, JIT-OPTIMIZE and DEFSTRUCT-TYPED have no Core term:
+;; each is a checker-registry or static-query effect (see their errors below).
+;;
+;; NOT reproduced: the reference checks every annotation, so an ill-typed
+;; definition is rejected at definition time, and a call whose argument does not
+;; match a declared parameter type signals at the typed membrane.  The
+;; annotations are dropped unchecked, so the Core term agrees with the reference
+;; only on the programs the checker accepts.
+
+;; A simple type keyword, as try_parse_ty_simple accepts it: one of the scalar
+;; names of Ty::parse, or (array T) with T simple.  Other names are not types
+;; here (`integer` is not one), so `(x integer)` is not a typed parameter.
+(defun $elab-simple-ty-p (x)
+  (cond ((and x (symbolp x))
+         (if (member x '(int64 float64 float32 bool char u8 byte boxed)) t nil))
+        ((and (consp x) (eq (car x) 'array) (= ($elab-proper-length x) 2))
+         ($elab-simple-ty-p (cadr x)))
+        (t nil)))
+
+;; (NAME RET): the name a typed definition binds.  RET is not checked here.
+(defun $elab-typed-name (sig who)
+  (unless (and (consp sig) (= ($elab-proper-length sig) 2))
+    (error (string-concat "elaborate: " who ": typed signature must be (name return-type)")))
+  ($elab-def-name (car sig) who))
+
+;; ((NAME TYPE)*): the names, in order.  Each entry must be a pair.
+(defun $elab-typed-params (params who)
+  (when (< ($elab-proper-length params) 0)
+    (error (string-concat "elaborate: " who ": parameters must be a proper list")))
+  (let ((names nil))
+    (dolist (p params)
+      (unless (and (consp p) (= ($elab-proper-length p) 2) (car p) (symbolp (car p)))
+        (error (string-concat "elaborate: " who ": each parameter must be (name type)")))
+      (setq names (cons (car p) names)))
+    (reverse names)))
+
+;; Lambda-list markers are not reproduced: the reference reads `&rest` as an
+;; ordinary parameter name here, while the defun macro reads it as a marker.
+(defun $elab-no-amp (names who)
+  (dolist (n names)
+    (when ($elab-amp-p n)
+      (error (string-concat "elaborate: unsupported form (" who
+                            ": lambda-list markers are not reproduced)")))))
+
+;; (defun-typed (NAME RET) ((ARG TY)*) BODY+)  ->  (defun NAME (ARG*) (progn BODY+))
+(defun $elab-strip-defun-typed (form)
+  (when (< ($elab-proper-length form) 3)
+    (error "elaborate: defun-typed takes a typed signature, a parameter list and a body"))
+  (let* ((name ($elab-typed-name (cadr form) "defun-typed"))
+         (names ($elab-typed-params (caddr form) "defun-typed"))
+         (body (cdddr form)))
+    ($elab-no-amp names "defun-typed")
+    (when (null body) (error "elaborate: defun-typed: no body forms"))
+    (list 'defun name names (cons 'progn body))))
+
+;; Is X a flat single parameter, (SYM) or (SYM TY) with TY simple?  Mirrors
+;; is_single_flat_param in parse_star_params.
+(defun $elab-star-flat-single-p (x)
+  (and (car x) (symbolp (car x))
+       (let ((tl (cdr x)))
+         (or (null tl)
+             (and (consp tl) (null (cdr tl)) ($elab-simple-ty-p (car tl)))))))
+
+;; A classic arglist: each element is a symbol or a list headed by a symbol; the
+;; type after a name is ignored, as classic_arglist_param ignores it.
+(defun $elab-classic-names (l)
+  (when (< ($elab-proper-length l) 0)
+    (error "elaborate: defun* arglist must be a proper list"))
+  (let ((out nil))
+    (dolist (e l)
+      (cond ((and e (symbolp e)) (setq out (cons e out)))
+            ((and (consp e) (car e) (symbolp (car e))) (setq out (cons (car e) out)))
+            (t (error "elaborate: defun*: malformed parameter"))))
+    (reverse out)))
+
+;; The flat style: consecutive NAME / (NAME) / (NAME TY) items, stopping at a
+;; simple type keyword (the return type) or at any other item (the body).
+;; Returns (NAMES . REST), REST starting at the first unconsumed item.
+(defun $elab-star-flat (items)
+  (let ((names nil) (l items) (more t))
+    (while (and more l)
+      (let ((x (car l)))
+        (cond ((and x (symbolp x))
+               (if ($elab-simple-ty-p x)
+                   (setq more nil)
+                   (progn (setq names (cons x names)) (setq l (cdr l)))))
+              ((and (consp x) (car x) (symbolp (car x))
+                    (or (null (cdr x))
+                        (and (consp (cdr x)) (null (cddr x))
+                             ($elab-simple-ty-p (cadr x)))))
+               (setq names (cons (car x) names))
+               (setq l (cdr l)))
+              (t (setq more nil)))))
+    (cons (reverse names) l)))
+
+;; (NAMES . REST) for the parameter section of a defun*, as parse_star_params:
+;; an empty arglist, a classic arglist (one list of every parameter), or flat.
+(defun $elab-star-params (items)
+  (when (< ($elab-proper-length items) 0)
+    (error "elaborate: defun* operands must be a proper list"))
+  (let ((first (car items)))
+    (cond ((null items) (cons nil nil))
+          ((null first) (cons nil (cdr items)))
+          ((and (consp first) (not ($elab-star-flat-single-p first)))
+           (cons ($elab-classic-names first) (cdr items)))
+          (t ($elab-star-flat items)))))
+
+;; (defun* NAME [DOC] PARAMS [RET] BODY+)  ->  (defun NAME (ARG*) [DOC] (progn BODY+)).
+;; The docstring is taken only directly after the name, as eval_defun_star does.
+(defun $elab-strip-defun-star (form)
+  (when (< ($elab-proper-length form) 2)
+    (error "elaborate: defun*: missing name"))
+  (let ((name ($elab-def-name (cadr form) "defun*"))
+        (items (cddr form))
+        (doc nil))
+    (when (stringp (car items))
+      (setq doc (list (car items)))
+      (setq items (cdr items)))
+    (let* ((pr ($elab-star-params items))
+           (names (car pr))
+           (after (cdr pr)))
+      (when (and after ($elab-simple-ty-p (car after)))
+        (setq after (cdr after)))
+      ($elab-no-amp names "defun*")
+      (when (null after)
+        (error (string-concat "elaborate: defun*: " (princ-to-string name) " has no body forms")))
+      (append (list 'defun name names) doc (list (cons 'progn after))))))
+
+
+;; Macro expansion (E11, #904).  A form whose head is a symbol naming a macro
+;; visible in the global environment, and not lexically bound in SCOPE, is
+;; expanded (one step per visit, so the expansion is itself dispatched again:
+;; repeated expansion) and the expansion is elaborated in the same SCOPE.  This
+;; is expansion at ELABORATION time with the macros of the given environment;
+;; it is not #814's definition-time semantics.  A lexically bound name is a
+;; variable, not a macro (`(let ((m 1)) (m))` never expands M).  The macro is
+;; looked up and run in $ELAB-GENV, the same environment the reference's
+;; `macroexpand` uses when called at top level.  A macro body may call ELABORATE
+;; re-entrantly: ELABORATE saves, clears and restores $ELAB-PENDING (#899), so
+;; the dynamic marks of the outer call survive the inner one.  An error from the
+;; macro itself (arity, `error` in its body) passes through unwrapped, as in the
+;; reference, and a macro that expands to itself does not terminate, in both.
+(defun $elab-macro-head-p ($h scope)
+  (and $h (symbolp $h)
+       (null ($elab-lex $h scope))
+       (handler-case (eval (list 'macrop $h) $elab-genv)
+         (error (c) nil))))
+
+(defun $elab-macro-expand ($form)
+  (eval (list 'macroexpand (list 'quote $form)) $elab-genv))
+
+;; ---- E12 (#905): vau, and the application classes app / opapp / dispatch ------
+
+;; (vau (O E) body...) is (vau (O E) BODY): exactly two distinct binder names
+;; (operands, caller's environment), the body elaborated with the frame (O E)
+;; pushed, so O is (lex 0 0) and E is (lex 0 1).  Zero body forms is NIL, one is
+;; itself, several a SEQ.  `&rest` is rejected as the reference rejects it.
+(defun $elab-vau (form scope)
+  (let ((n ($elab-proper-length form)))
+    (when (< n 2)
+      (error "elaborate: vau requires a parameter list and a proper body"))
+    (let ((ps (cadr form)))
+      (unless (and (= ($elab-proper-length ps) 2) (car ps) (cadr ps)
+                   (symbolp (car ps)) (symbolp (cadr ps)))
+        (error "elaborate: vau parameter list must have exactly two symbols (operands env)"))
+      (let ((o (car ps)) (e (cadr ps)))
+        (when (or (eq o t) (eq e t) ($elab-keyword-p o) ($elab-keyword-p e)
+                  (eq o '&rest) (eq e '&rest))
+          (error "elaborate: vau cannot bind T, a keyword or &rest"))
+        (when (eq o e)
+          (error "elaborate: duplicate parameter in vau parameter list"))
+        ($elab-binder o)
+        ($elab-binder e)
+        (list 'vau (list o e)
+              ($elab-body (cddr form) (cons (list o e) scope)))))))
+
+;; The kind of a call's operator that is KNOWN AT ELABORATION TIME (E12, #905):
+;;   APP      the operator form is a literal (lambda ...): a fresh closure, an
+;;            applicative whatever the environment holds;
+;;   OPAPP    the operator form is a literal (vau ...) / ($vau ...): a fresh
+;;            operative;
+;;   DISPATCH anything else.
+;; A symbol is never "known", lexical or global, whatever it names at
+;; elaboration time: a global can be redefined (`defun`, `setq`, `defmacro`)
+;; between elaboration and the call, from an applicative to an operative or
+;; macro, and the reference decides by the value the operator has WHEN the
+;; call runs; a lexical variable can be `set!` or rebound through
+;; `the-environment`/`eval`.  So `(let ((o (vau (a e) a))) (o x))` is a
+;; DISPATCH, not an OPAPP, as are a global fexpr and `funcall`'s callee.  D1
+;; (#889) keeps `dispatch` for exactly this case.  The one other static class,
+;; (D3 primitives included: a surface call never becomes PRIM, #903.)
+;; The surface special forms of lean/Lamedh/Eval.lean `surfaceSpecialForms`.  A
+;; call headed by one that this file does not elaborate (yet) must NOT become a
+;; dispatch of `(global WHILE)`: the reference has no such function, so that
+;; would be silently wrong, not unsupported.  Lexical shadowing does NOT exempt
+;; a name: the reference and Lean (`formTerm`/`specialTerm`) recognise special
+;; forms by name, so `(lambda (while) (while a b))` is still the special form.
+;;
+;; Operands of OPAPP/DISPATCH are data, so a macro call inside one is not
+;; expanded here; the Lean model has no macros and signals an explicit error
+;; at run time (R3, #909).  Also, D1's rationale (no symbol is classified by
+;; what it names now) is in tension with #903/#972's static PRIM class for
+;; global D3 names; whichever lands second must reconcile them or the
+;; maintainer must confirm D3 names are not redefinable.
+(def $elab-special-form-names
+  '(quote quasiquote cond if and or unwind-protect catch throw block return-from
+    handler-case def defdynamic defvar lambda function label define defexpr
+    defmacro defun-typed with-fuel with-capabilities defun* jit-optimize
+    check-type defstruct-typed declare-typed progn setq prog return go for while
+    let let* macro fexpr vau $vau))
+
+(defun $elab-op-kind (h)
+  (cond ((and (consp h) (eq (car h) 'lambda)) 'app)
+        ((and (consp h) (or (eq (car h) 'vau) (eq (car h) '$vau))) 'opapp)
+        (t 'dispatch)))
+
+;; The operands of OPAPP / DISPATCH are DATA (D4): the surface forms themselves,
+;; unelaborated.  An operative receives them unevaluated; an applicative reached
+;; by `dispatch` has each evaluated at run time, in order, as the form it is
+;; (Eval.lean `formTerm`).  They must be Core datums and must not contain the
+;; reserved exit mark.
+(defun $elab-datum-operands (operands)
+  (let ((out nil))
+    (while (consp operands)
+      (unless (core-datum-p (car operands))
+        (error "elaborate: operand is not a Core datum"))
+      (setq out (cons ($elab-reserved-check (car operands)) out))
+      (setq operands (cdr operands)))
+    (reverse out)))
+
+;; Classify the call FORM = (OP operand...) that is not a special form and not a
+;; visible macro.  The operator term is elaborated first, then, for APP, the
+;; operands left to right.
+(defun $elab-app-class (form scope)
+  (let ((h (car form)) (ops (cdr form)))
+    (when (< ($elab-proper-length form) 0)
+      (error "elaborate: call operands must be a proper list"))
+    (when (and h (symbolp h) (member h $elab-special-form-names))
+      (error "elaborate: unsupported form"))
+    (let ((kind ($elab-op-kind h)))
+      (cond ((eq kind 'app)
+             (cons 'app (cons ($elab h scope) ($elab-each ops scope))))
+            ((eq kind 'opapp)
+             (cons 'opapp (cons ($elab h scope) ($elab-datum-operands ops))))
+            (t (cons 'dispatch (cons ($elab h scope) ($elab-datum-operands ops))))))))
+
+;; The one place a call form is classified (E12, #905).  No surface call is a
+;; `prim`, whatever its operator (#903 decision).
+(defun $elab-call (form scope)
+  ($elab-app-class form scope))
+
 (defun $elab (form scope)
   (cond ((null form) (list 'quote nil))
         ((eq form t) (list 'quote t))
@@ -966,8 +1343,25 @@ or by a defdynamic form already elaborated in this call."
                  ((eq h 'cond) ($elab-cond form scope))
                  ((eq h 'and) ($elab-and form scope))
                  ((eq h 'or) ($elab-or form scope))
+                 ((eq h 'with-capabilities) ($elab-with-capabilities form scope))
+                 ((eq h 'with-fuel) (error "elaborate: unsupported form"))
+                 ((or (eq h 'vau) (eq h '$vau)) ($elab-vau form scope))
+                 ((eq h 'defun-typed)
+                  ($elab ($elab-macro-expand ($elab-strip-defun-typed form)) scope))
+                 ((eq h 'defun*)
+                  ($elab ($elab-macro-expand ($elab-strip-defun-star form)) scope))
+                 ((eq h 'declare-typed)
+                  (error "elaborate: unsupported form (declare-typed is a checker-registry effect: it keeps an existing typed body and binds a membrane only when none exists; not a Core term)"))
+                 ((eq h 'check-type)
+                  (error "elaborate: unsupported form (check-type is a static query: its operand is not evaluated and its result is a checker string, not a Core value, #791)"))
+                 ((eq h 'jit-optimize)
+                  (error "elaborate: unsupported form (jit-optimize rebinds a function to a typed membrane and returns a status string, not a Core term)"))
+                 ((eq h 'defstruct-typed)
+                  (error "elaborate: unsupported form (defstruct-typed registers a struct in the checker's registry, not a Core term)"))
                  ((eq h 'handler-case) ($elab-handler-case form scope))
-                 (t (error "elaborate: unsupported form")))))))
+                 (($elab-macro-head-p h scope)
+                  ($elab ($elab-macro-expand form) scope))
+                 (t ($elab-call form scope)))))))
 
 ;; ---- handler-case (E9, #902) ----
 ;; (handler-case EXPR (HEAD (VAR...) BODY...)) => (handle EXPR ((error NAME BODY)))
@@ -993,7 +1387,11 @@ or by a defdynamic form already elaborated in this call."
 ;;     reference accepts `(error (1) ..)`, `(error (:k) ..)` and `(error (t) ..)`
 ;;     (for T it binds the condition): these are REJECTED here, as lambda
 ;;     rejects non-symbol and T parameters.  A dynamic symbol is refused by
-;;     $ELAB-BINDER until dynbind (#901) lands.
+;;     $ELAB-BINDER, PERMANENTLY: the reference never makes the binding visible
+;;     (`(progn (defdynamic *d* 0) (handler-case (error "x") (error (*d*) *d*)))`
+;;     is 0), so there is no Core form for it to map onto.  Unlike let/lambda,
+;;     which bind dynamic names with dynbind (E8, #901), this binder has no
+;;     dynbind translation.
 ;;   - VAR... must be a proper list, and the clause must be a proper list of at
 ;;     least two elements (head and vars).  Extra vars are ignored, as in the
 ;;     reference.
@@ -1027,7 +1425,7 @@ or by a defdynamic form already elaborated in this call."
                 (list (list 'error name body))))))))
 
 (defun elaborate (form)
-  "Elaborate surface FORM to Core (atoms, quote, if, progn, setq, lambda, let, let*, label, def, define, defdynamic)."
+  "Elaborate surface FORM to Core (atoms, quote, if, progn, setq, lambda, let, let*, label, def, define, defdynamic, handler-case, and the macro and call forms of later tasks)."
   (let ((saved $elab-pending))
     (setq $elab-pending nil)
     (unwind-protect ($elab form nil)
