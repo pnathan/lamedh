@@ -915,6 +915,161 @@ or by a defdynamic form already elaborated in this call."
       (error "elaborate: cond operands must be a proper list")
       ($elab-cond-clauses (cdr form) scope)))
 
+;; ---- E13 (#906): typed definition forms elaborate to untyped Core ----------
+;; The typed forms add ANNOTATIONS, not terms (#889, #811).  DEFUN-TYPED and
+;; DEFUN* elaborate as the untyped DEFUN they name: the annotations are dropped
+;; and the body is wrapped in a PROGN, so a string that is a body form is never
+;; read as a docstring.  The reference's docstring, parameter and return-type
+;; reading is mirrored from eval_defun_star and parse_star_params
+;; (src/evaluator/special_forms.rs).  DECLARE-TYPED is the forward declaration:
+;; the name is bound to a membrane that signals `NAME: declared but not defined`
+;; until a definition replaces it (the membrane is an artifact of the typed
+;; representation; the Core term reproduces its binding and its error).
+;; CHECK-TYPE, JIT-OPTIMIZE and DEFSTRUCT-TYPED have no Core term (see below).
+;;
+;; NOT reproduced: the reference checks every annotation, so an ill-typed
+;; definition is rejected at definition time, and a call whose argument does not
+;; match a declared parameter type signals at the typed membrane.  The
+;; annotations are dropped unchecked, so the Core term agrees with the reference
+;; only on the programs the checker accepts.
+
+;; A simple type keyword, as try_parse_ty_simple accepts it: one of the scalar
+;; names of Ty::parse, or (array T) with T simple.  Other names are not types
+;; here (`integer` is not one), so `(x integer)` is not a typed parameter.
+(defun $elab-simple-ty-p (x)
+  (cond ((and x (symbolp x))
+         (if (member x '(int64 float64 float32 bool char u8 byte boxed)) t nil))
+        ((and (consp x) (eq (car x) 'array) (= ($elab-proper-length x) 2))
+         ($elab-simple-ty-p (cadr x)))
+        (t nil)))
+
+;; (NAME RET): the name a typed definition binds.  RET is not checked here.
+(defun $elab-typed-name (sig who)
+  (unless (and (consp sig) (= ($elab-proper-length sig) 2))
+    (error (string-concat "elaborate: " who ": typed signature must be (name return-type)")))
+  ($elab-def-name (car sig) who))
+
+;; ((NAME TYPE)*): the names, in order.  Each entry must be a pair.
+(defun $elab-typed-params (params who)
+  (when (< ($elab-proper-length params) 0)
+    (error (string-concat "elaborate: " who ": parameters must be a proper list")))
+  (let ((names nil))
+    (dolist (p params)
+      (unless (and (consp p) (= ($elab-proper-length p) 2) (car p) (symbolp (car p)))
+        (error (string-concat "elaborate: " who ": each parameter must be (name type)")))
+      (setq names (cons (car p) names)))
+    (reverse names)))
+
+;; Lambda-list markers are not reproduced: the reference reads `&rest` as an
+;; ordinary parameter name here, while the defun macro reads it as a marker.
+(defun $elab-no-amp (names who)
+  (dolist (n names)
+    (when ($elab-amp-p n)
+      (error (string-concat "elaborate: unsupported form (" who
+                            ": lambda-list markers are not reproduced)")))))
+
+;; (defun-typed (NAME RET) ((ARG TY)*) BODY+)  ->  (defun NAME (ARG*) (progn BODY+))
+(defun $elab-strip-defun-typed (form)
+  (when (< ($elab-proper-length form) 3)
+    (error "elaborate: defun-typed takes a typed signature, a parameter list and a body"))
+  (let* ((name ($elab-typed-name (cadr form) "defun-typed"))
+         (names ($elab-typed-params (caddr form) "defun-typed"))
+         (body (cdddr form)))
+    ($elab-no-amp names "defun-typed")
+    (when (null body) (error "elaborate: defun-typed: no body forms"))
+    (list 'defun name names (cons 'progn body))))
+
+;; Is X a flat single parameter, (SYM) or (SYM TY) with TY simple?  Mirrors
+;; is_single_flat_param in parse_star_params.
+(defun $elab-star-flat-single-p (x)
+  (and (car x) (symbolp (car x))
+       (let ((tl (cdr x)))
+         (or (null tl)
+             (and (consp tl) (null (cdr tl)) ($elab-simple-ty-p (car tl)))))))
+
+;; A classic arglist: each element is a symbol or a list headed by a symbol; the
+;; type after a name is ignored, as classic_arglist_param ignores it.
+(defun $elab-classic-names (l)
+  (when (< ($elab-proper-length l) 0)
+    (error "elaborate: defun* arglist must be a proper list"))
+  (let ((out nil))
+    (dolist (e l)
+      (cond ((and e (symbolp e)) (setq out (cons e out)))
+            ((and (consp e) (car e) (symbolp (car e))) (setq out (cons (car e) out)))
+            (t (error "elaborate: defun*: malformed parameter"))))
+    (reverse out)))
+
+;; The flat style: consecutive NAME / (NAME) / (NAME TY) items, stopping at a
+;; simple type keyword (the return type) or at any other item (the body).
+;; Returns (NAMES . REST), REST starting at the first unconsumed item.
+(defun $elab-star-flat (items)
+  (let ((names nil) (l items) (more t))
+    (while (and more l)
+      (let ((x (car l)))
+        (cond ((and x (symbolp x))
+               (if ($elab-simple-ty-p x)
+                   (setq more nil)
+                   (progn (setq names (cons x names)) (setq l (cdr l)))))
+              ((and (consp x) (car x) (symbolp (car x))
+                    (or (null (cdr x))
+                        (and (consp (cdr x)) (null (cddr x))
+                             ($elab-simple-ty-p (cadr x)))))
+               (setq names (cons (car x) names))
+               (setq l (cdr l)))
+              (t (setq more nil)))))
+    (cons (reverse names) l)))
+
+;; (NAMES . REST) for the parameter section of a defun*, as parse_star_params:
+;; an empty arglist, a classic arglist (one list of every parameter), or flat.
+(defun $elab-star-params (items)
+  (when (< ($elab-proper-length items) 0)
+    (error "elaborate: defun* operands must be a proper list"))
+  (let ((first (car items)))
+    (cond ((null items) (cons nil nil))
+          ((null first) (cons nil (cdr items)))
+          ((and (consp first) (not ($elab-star-flat-single-p first)))
+           (cons ($elab-classic-names first) (cdr items)))
+          (t ($elab-star-flat items)))))
+
+;; (defun* NAME [DOC] PARAMS [RET] BODY+)  ->  (defun NAME (ARG*) [DOC] (progn BODY+)).
+;; The docstring is taken only directly after the name, as eval_defun_star does.
+(defun $elab-strip-defun-star (form)
+  (when (< ($elab-proper-length form) 2)
+    (error "elaborate: defun*: missing name"))
+  (let ((name ($elab-def-name (cadr form) "defun*"))
+        (items (cddr form))
+        (doc nil))
+    (when (stringp (car items))
+      (setq doc (list (car items)))
+      (setq items (cdr items)))
+    (let* ((pr ($elab-star-params items))
+           (names (car pr))
+           (after (cdr pr)))
+      (when (and after ($elab-simple-ty-p (car after)))
+        (setq after (cdr after)))
+      ($elab-no-amp names "defun*")
+      (when (null after)
+        (error (string-concat "elaborate: defun*: " (princ-to-string name) " has no body forms")))
+      (append (list 'defun name names) doc (list (cons 'progn after))))))
+
+;; (declare-typed (NAME RET) ((ARG TY)*)): binds NAME, globally, to the membrane
+;; that signals `NAME: declared but not defined` when called, and returns NAME.
+;; The membrane is a Core lambda over one ignored rest argument.  As DEF, it binds
+;; in the root frame only.
+(defun $elab-declare-typed (form scope)
+  (unless (= ($elab-proper-length form) 3)
+    (error "elaborate: declare-typed takes a typed signature and a parameter list"))
+  (let ((name ($elab-typed-name (cadr form) "declare-typed")))
+    ($elab-typed-params (caddr form) "declare-typed")
+    ($elab-root-only "declare-typed" scope)
+    (list 'seq
+          (list 'set! ($elab-var name nil)
+                (list 'lambda '$dt-args
+                      (list 'prim 'error
+                            (list 'quote (string-concat (princ-to-string name)
+                                                        ": declared but not defined")))))
+          (list 'quote name))))
+
 ;; Macro expansion (E11, #904).  A form whose head is a symbol naming a macro
 ;; visible in the global environment, and not lexically bound in SCOPE, is
 ;; expanded (one step per visit, so the expansion is itself dispatched again:
@@ -1089,6 +1244,17 @@ or by a defdynamic form already elaborated in this call."
                  ((eq h 'and) ($elab-and form scope))
                  ((eq h 'or) ($elab-or form scope))
                  ((or (eq h 'vau) (eq h '$vau)) ($elab-vau form scope))
+                 ((eq h 'defun-typed)
+                  ($elab ($elab-macro-expand ($elab-strip-defun-typed form)) scope))
+                 ((eq h 'defun*)
+                  ($elab ($elab-macro-expand ($elab-strip-defun-star form)) scope))
+                 ((eq h 'declare-typed) ($elab-declare-typed form scope))
+                 ((eq h 'check-type)
+                  (error "elaborate: unsupported form (check-type is a static query: its operand is not evaluated and its result is a checker string, not a Core value, #791)"))
+                 ((eq h 'jit-optimize)
+                  (error "elaborate: unsupported form (jit-optimize rebinds a function to a typed membrane and returns a status string, not a Core term)"))
+                 ((eq h 'defstruct-typed)
+                  (error "elaborate: unsupported form (defstruct-typed registers a struct in the checker's registry, not a Core term)"))
                  (($elab-macro-head-p h scope)
                   ($elab ($elab-macro-expand form) scope))
                  (t ($elab-call form scope)))))))
