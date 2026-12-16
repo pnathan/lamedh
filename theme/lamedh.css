@@ -199,6 +199,16 @@
     border-radius: 0;
 }
 
+/* mdBook's light highlight colours fall below 4.5:1 on the vellum code
+   ground (#008200 is 3.92:1, #d70025 is 4.20:1); darken those two groups. */
+.rust .hljs-string, .rust .hljs-symbol, .rust .hljs-bullet {
+    color: #3F6B1F; /* willow, 4.94:1 */
+}
+.rust .hljs-link, .rust .hljs-name,
+.rust .hljs-selector-id, .rust .hljs-selector-class {
+    color: var(--lm-madder); /* 5.36:1 */
+}
+
 .rust .content :not(pre) > code, .coal .content :not(pre) > code {
     background: var(--lm-code-bg);
     border-radius: 2px;
