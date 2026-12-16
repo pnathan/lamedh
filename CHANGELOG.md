@@ -1,5 +1,18 @@
 # v0.5.1 — unreleased
 
+- **`lamedh-core-ref`: executable reference for Lamedh Core (#919, part of #889).**
+  `lean/Main.lean` reads one D4 Core term on stdin, runs it with a fixed
+  evaluator bound (10000) and prints the `prin1` value on stdout, exit 0.
+  `err` and an uncaught `throw` print `ERROR`, `outOfFuel` prints
+  `OUT-OF-FUEL`, all exit 0 with `status: err|throw|out-of-fuel` as the first
+  stderr line (stderr is empty exactly for a value); a parse or Core-syntax
+  failure prints `status: parse-error` on stderr and exits 2. The bound
+  counts evaluator depth, tail calls included, so a 5000-iteration loop gives
+  `OUT-OF-FUEL` where Rust returns a value: consumers must treat
+  `OUT-OF-FUEL` as inconclusive. Build with
+  `lake build lamedh-core-ref` in `lean/`. Additive; the Rust CLI and the
+  core world are unchanged.
+
 - **`core-eval`: a reference interpreter for the pure fragment of Core (#907, part of #889).**
   `(core-eval TERM)` runs a Core term (`quote`, `lex`/`global`/`dyn`, `lambda`,
   `app`, `dispatch`, `prim`, `if`, `let`, `letrec`, `set!`, `seq`) so that
