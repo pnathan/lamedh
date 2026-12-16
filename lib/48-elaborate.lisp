@@ -34,9 +34,9 @@
 ;;; being data).  `fence` carries capabilities only; fuel is out of scope
 ;;; (D11).
 ;;;
-;;; ELABORATE (E1, #894; E2, #895; E3, #896; E4, #897; E5, #898; E6, #899; E11, #904)
+;;; ELABORATE (E1, #894; E2, #895; E3, #896; E4, #897; E5, #898; E6, #899; E10, #903; E11, #904)
 ;;; handles atoms, QUOTE, IF, PROGN, SETQ, LAMBDA, LET, LET*, COND, AND, OR, LABEL,
-;;; DEF, DEFINE, DEFDYNAMIC/DEFVAR and macro calls (expanded, then elaborated);
+;;; DEF, DEFINE, DEFDYNAMIC/DEFVAR, WITH-CAPABILITIES and macro calls (expanded, then elaborated);
 ;;; every other form signals `elaborate: unsupported form` until the rest land.  ELABORATE is
 ;;; `($elab form nil)'; $ELAB threads a SCOPE (a list of frames, innermost first,
 ;;; each the names one lambda or let binds) through
@@ -154,6 +154,20 @@
 ;;;     frame, so neither is "bind in the current frame": a non-root `def`/`define`
 ;;;     is OUTSIDE the Core subset and signals `elaborate: unsupported form`.
 ;;;     Root means SCOPE is NIL: the form is assumed to run in the root frame.
+;;;   * (E10, #903) `(with-capabilities CAPS body...)` is `(fence (S...) BODY)`.
+;;;     The reference EVALUATES CAPS, but `fence` holds a literal list, so CAPS
+;;;     must be `(quote (S...))` or NIL (empty); a computed list (`(list 'shell)`)
+;;;     signals `elaborate: unsupported form` (outside the Core subset).  Every
+;;;     element must be a symbol (the reference's error, raised eagerly).  Nested
+;;;     forms give nested fences; inner ones attenuate at run time.  `with-fuel`
+;;;     signals `elaborate: unsupported form`: fence carries capabilities only (D11).
+;;;   * (E10, #903, maintainer decision) A surface call never becomes `(prim ..)`,
+;;;     even to a D3 name (`car`, `+`, ...): the program may redefine the name
+;;;     (`(def car ..)`, `setq`) between elaboration and the call, which a static
+;;;     `prim` could not see, while the call classes of E12 (#905: app, opapp,
+;;;     dispatch) read the operator's cell when the call runs, and Lean's root
+;;;     binds every D3 name to its primitive.  `prim` is reserved for terms the
+;;;     elaborator generates itself (the PROG/GO machinery, for example).
 ;;;   * `(defdynamic S init [doc])` (also `defvar`) is `(seq (set! (dyn S) INIT)
 ;;;     (quote S))`, at any depth: it writes the global cell and never a frame
 ;;;     slot.  It marks S dynamic BEFORE INIT is elaborated, as the reference does
@@ -915,6 +929,29 @@ or by a defdynamic form already elaborated in this call."
       (error "elaborate: cond operands must be a proper list")
       ($elab-cond-clauses (cdr form) scope)))
 
+;; ---- E10 (#903): with-capabilities -> fence --------------------------------
+
+;; WITH-CAPABILITIES evaluates its first operand, so only a LITERAL capability
+;; list can be a Core `fence` (which holds symbols, not a term): `(quote (S..))`
+;; or NIL.  Anything computed is outside the Core subset.  Every element must be
+;; a symbol, as the reference demands.  Body: none is NIL, one is itself, several
+;; a SEQ.  Nested forms are nested fences (the inner one attenuates at run time).
+(defun $elab-with-capabilities (form scope)
+  (let ((n ($elab-proper-length form)))
+    (when (< n 2)
+      (error "elaborate: with-capabilities takes a capability list and a proper body"))
+    (let* ((c (cadr form))
+           (caps (cond ((null c) nil)
+                       ((and (consp c) (eq (car c) 'quote)
+                             (= ($elab-proper-length c) 2)
+                             (listp (cadr c)))
+                        (cadr c))
+                       (t (error "elaborate: unsupported form (with-capabilities needs a literal quoted list of symbols, #903)")))))
+      (unless (and (>= ($elab-proper-length caps) 0)
+                   ($elab-all-p #'$elab-sym-p caps))
+        (error "elaborate: with-capabilities capabilities must be symbols"))
+      (list 'fence caps ($elab-body (cddr form) scope)))))
+
 ;; ---- E13 (#906): typed definition forms elaborate to untyped Core ----------
 ;; The typed forms add ANNOTATIONS, not terms (#889, #811).  DEFUN-TYPED and
 ;; DEFUN* elaborate as the untyped DEFUN they name: the annotations are dropped
@@ -1114,7 +1151,7 @@ or by a defdynamic form already elaborated in this call."
 ;; `the-environment`/`eval`.  So `(let ((o (vau (a e) a))) (o x))` is a
 ;; DISPATCH, not an OPAPP, as are a global fexpr and `funcall`'s callee.  D1
 ;; (#889) keeps `dispatch` for exactly this case.  The one other static class,
-;; the D3 primitives, is PRIM (#903), decided before this function.
+;; (D3 primitives included: a surface call never becomes PRIM, #903.)
 ;; The surface special forms of lean/Lamedh/Eval.lean `surfaceSpecialForms`.  A
 ;; call headed by one that this file does not elaborate (yet) must NOT become a
 ;; dispatch of `(global WHILE)`: the reference has no such function, so that
@@ -1170,8 +1207,8 @@ or by a defdynamic form already elaborated in this call."
              (cons 'opapp (cons ($elab h scope) ($elab-datum-operands ops))))
             (t (cons 'dispatch (cons ($elab h scope) ($elab-datum-operands ops))))))))
 
-;; The one place a call form is classified.  #903 (E10) puts the D3 `prim` case
-;; first; this is the rest.
+;; The one place a call form is classified (E12, #905).  No surface call is a
+;; `prim`, whatever its operator (#903 decision).
 (defun $elab-call (form scope)
   ($elab-app-class form scope))
 
@@ -1226,6 +1263,8 @@ or by a defdynamic form already elaborated in this call."
                  ((eq h 'cond) ($elab-cond form scope))
                  ((eq h 'and) ($elab-and form scope))
                  ((eq h 'or) ($elab-or form scope))
+                 ((eq h 'with-capabilities) ($elab-with-capabilities form scope))
+                 ((eq h 'with-fuel) (error "elaborate: unsupported form"))
                  ((or (eq h 'vau) (eq h '$vau)) ($elab-vau form scope))
                  ((eq h 'defun-typed)
                   ($elab ($elab-macro-expand ($elab-strip-defun-typed form)) scope))

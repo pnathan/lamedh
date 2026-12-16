@@ -1277,3 +1277,74 @@
                 "elaborate: unsupported form (declare-typed is a checker-registry effect: it keeps an existing typed body and binds a membrane only when none exists; not a Core term)")
   (assert-equal ($elab-err '(defstruct-typed s (x int64)))
                 "elaborate: unsupported form (defstruct-typed registers a struct in the checker's registry, not a Core term)"))
+
+;; ---- E10 (#903): with-capabilities -> fence ----
+
+(deftest elaborate-with-capabilities-literal
+  (assert-nil ($elab-check
+    '(((with-capabilities '(shell read-fs) 1) . (fence (shell read-fs) (quote 1)))
+      ((with-capabilities '(shell)) . (fence (shell) (quote nil)))
+      ((with-capabilities '() 1 2) . (fence () (seq (quote 1) (quote 2))))
+      ((with-capabilities nil 1) . (fence () (quote 1)))
+      ((with-capabilities '(shell) (car x)) . (fence (shell) (dispatch (global car) x)))))))
+
+(deftest elaborate-with-capabilities-nested
+  (assert-nil ($elab-check
+    '(((with-capabilities '(shell read-fs) (with-capabilities '(read-fs) 1))
+       . (fence (shell read-fs) (fence (read-fs) (quote 1))))
+      ((with-capabilities '(a) 1 (with-capabilities '(b) 2))
+       . (fence (a) (seq (quote 1) (fence (b) (quote 2)))))))))
+
+(deftest elaborate-with-capabilities-rejections
+  ;; computed list: outside the Core subset
+  (let ((msg "elaborate: unsupported form (with-capabilities needs a literal quoted list of symbols, #903)"))
+    (assert-equal ($elab-err '(with-capabilities (list 'shell) 1)) msg)
+    (assert-equal ($elab-err '(with-capabilities caps 1)) msg)
+    (assert-equal ($elab-err '(with-capabilities 'shell 1)) msg))
+  ;; non-symbol elements, as the reference
+  (assert-equal ($elab-err '(with-capabilities '("SHELL") 1))
+                "elaborate: with-capabilities capabilities must be symbols")
+  (assert-equal ($elab-err '(with-capabilities '(a . b) 1))
+                "elaborate: with-capabilities capabilities must be symbols")
+  (assert-equal ($elab-err '(with-capabilities))
+                "elaborate: with-capabilities takes a capability list and a proper body")
+  (assert-equal ($elab-err '(with-capabilities '(a) . 1))
+                "elaborate: with-capabilities takes a capability list and a proper body"))
+
+(deftest elaborate-with-fuel-rejected
+  (assert-equal ($elab-err '(with-fuel 100 1)) "elaborate: unsupported form")
+  (assert-equal ($elab-err '(with-capabilities '(a) (with-fuel 1 2))) "elaborate: unsupported form"))
+
+;; Maintainer decision (#903): a surface call never becomes PRIM, so a program
+;; that redefines a D3 name still gets the redefinition.  Each D3 name is
+;; classified by #905's rule (a global operator is a DISPATCH of its cell).
+(defun $e10-has-prim (x)
+  (cond ((atom x) nil)
+        ((eq (car x) 'prim) t)
+        ((eq (car x) 'quote) nil)
+        (t (or ($e10-has-prim (car x)) ($e10-has-prim (cdr x))))))
+
+(deftest elaborate-surface-d3-calls-are-never-prim
+  (let ((bad nil))
+    (dolist (nm '(cons car cdr eq atom null + - * < = eval the-environment
+                  make-environment environment-lookup environment-define error))
+      (let ((got (elaborate (list nm 1 (list 'quote 'q)))))
+        (unless (and (equal got (list 'dispatch (list 'global nm) 1 '(quote q)))
+                     (core-term-p got) (not ($e10-has-prim got)))
+          (setq bad (cons (list nm got) bad)))))
+    (assert-nil bad)))
+
+(deftest elaborate-redefined-d3-name-is-not-prim
+  (let ((got (elaborate '(progn (def car (lambda (x) 'mine)) (car '(1 2))))))
+    (assert-nil ($e10-has-prim got))
+    (assert-true (core-term-p got))
+    (assert-equal (car (cdr (cdr got)))
+                  '(dispatch (global car) (quote (1 2)))))
+  (let ((got (elaborate '(progn (setq car cdr) (car '(1 2))))))
+    (assert-nil ($e10-has-prim got))))
+
+(deftest elaborate-d3-call-in-fence-and-shadowing
+  (assert-equal (elaborate '(with-capabilities '(read-fs) (car a)))
+                '(fence (read-fs) (dispatch (global car) a)))
+  ;; a lexically shadowed D3 name is a variable call, never a prim
+  (assert-nil ($e10-has-prim (elaborate '(let ((car (lambda (x) x))) (car 2))))))

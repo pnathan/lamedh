@@ -1,5 +1,16 @@
 # v0.5.1 — unreleased
 
+- **`elaborate` handles `with-capabilities` (#903, part of #889).**
+  `(with-capabilities '(S...) body...)` is `(fence (S...) BODY)`; nested forms
+  are nested fences. The reference evaluates its capability list but `fence`
+  holds a literal one, so only `(quote (S...))` or `NIL` elaborates; a computed
+  list (`(list 'shell)`) signals `elaborate: unsupported form` (outside the Core
+  subset), and a non-symbol element is the reference's error, raised eagerly.
+  `with-fuel` signals `elaborate: unsupported form` (D11: fuel is not modelled).
+  Maintainer decision: a surface call to a D3 name (`car`, `+`, ...) is never
+  classified `(prim ..)`; it goes through the call classes of #905, so a program
+  that redefines the name keeps its redefinition. `prim` stays reserved for
+  terms the elaborator generates itself. Opt-in library only.
 - **`elaborate` elaborates `defun-typed` and `defun*` to untyped Core (#906, part of #889).**
   `defun-typed` and `defun*` elaborate as the untyped `defun` they name: the
   annotations are dropped, so `(defun-typed (f int64) ((x int64)) x)` and
