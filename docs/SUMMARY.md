@@ -29,6 +29,8 @@
 - [Syntax and Evaluation](syntax.md)
 - [Environments and Scope](environments.md)
 - [Special Forms](special_forms.md)
+- [Lamedh Core](core.md)
+- [Core Inventory](core-inventory.md)
 - [Standard Library](standard_library.md)
 
 # Tooling

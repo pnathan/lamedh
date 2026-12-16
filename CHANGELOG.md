@@ -13,6 +13,152 @@
   `lake build lamedh-core-ref` in `lean/`. Additive; the Rust CLI and the
   core world are unchanged.
 
+- **`core-eval`: a reference interpreter for the pure fragment of Core (#907, part of #889).**
+  `(core-eval TERM)` runs a Core term (`quote`, `lex`/`global`/`dyn`, `lambda`,
+  `app`, `dispatch`, `prim`, `if`, `let`, `letrec`, `set!`, `seq`) so that
+  `(core-eval (elaborate F))` agrees with `(eval F)` for the programs this
+  covers; the semantics are those of `lean/Lamedh/Eval.lean` (frames addressed
+  by depth and index, parallel `let`, `letrec` frame first, `(global X)` and
+  `(dyn X)` one cell, `set!` of an absent global creates it, operands left to
+  right). Every surface call elaborates to `dispatch` (#905): when its
+  operator's value is a function or a Core closure, `core-eval` evaluates each
+  operand form in the current environment (by elaborating it against the names
+  the frames bind) and applies. Not covered, and signalling `core-eval:
+  unsupported term`: `catch`, `throw`, `unwind-protect`, `dynbind`, `handle`,
+  `fence` (#908), and `vau`, `opapp` and `dispatch` of an operative, i.e. a
+  fexpr or `vau` value (#909; macros are expanded by `elaborate`). A Core
+  closure is a host lambda (host code, `mapcar` and `eq` treat it as any
+  function), recognised by `core-closure-p` through an eq-keyed table; `prim`
+  operands pass unchanged. Environments are explicit for #909: a root (the
+  host's cells by default, or a private one from `core-make-root`), frames
+  that keep their binding names and can grow, and `core-top-env`,
+  `core-eval-in`, `core-env-lookup`, `core-env-define!`. Applying a macro,
+  operative or other non-function is `Not a function`, with the reference's
+  message; other errors are the host's, with the reference's wording for arity
+  and unbound variables. Opt-in
+  library only.
+- **`elaborate` handles `handler-case` (#902, part of #889).** `(handler-case EXPR (HEAD (VAR) BODY...))`
+  is `(handle EXPR ((error VAR BODY)))`, with the body in a fresh one-slot frame. The reference ignores
+  the clause head, and Core `handle` matches class `error` only (D8), so every head elaborates to
+  `error`. Several clauses are rejected with the reference's message, eagerly. Deliberate divergences
+  from the reference's binder rules: a non-symbol, T or keyword first variable is rejected (the reference
+  accepts it); an empty variable list or NIL binds nothing and gets a fresh name. A dynamic variable is
+  refused permanently: the reference never makes that binding visible (`(defdynamic *d* 0)` then
+  `(handler-case (error "x") (error (*d*) *d*))` is 0), so there is no Core form to map it to.
+- **`elaborate` binds dynamic variables with `dynbind` (#901, part of #889).**
+  A `let`, `let*` or `lambda` parameter naming a symbol that is dynamic
+  (`defdynamic`/`defvar`, or marked earlier in the same `elaborate` call) no
+  longer signals `unsupported form`. A `let` whose binders are all dynamic is
+  `(dynbind (((dyn S) INIT)..) BODY)` (no frame); a mixed `let` is one Core
+  `let` (a slot per binder, dynamic ones under a fresh uninterned name) around
+  `(dynbind (((dyn S) (lex 0 I))..) BODY)`, so every init runs, in order,
+  before any binding is installed; `let*` nests a `let` or a single-binder
+  `dynbind` per binder; a dynamic `lambda` parameter (fixed or rest) is a fresh
+  lexical slot rebound by a `dynbind` around the body. Dynamic status of a
+  binder list is fixed before its inits are elaborated. Still refused with
+  `unsupported form`: a dynamic `prog` variable or `label` name (message `binding a dynamic variable in this binder position`), and `defdynamic` of a name
+  bound lexically in scope (the reference makes later reads global, which a
+  lexical slot cannot express). A binder that becomes dynamic while its own
+  binding form is elaborated (`(let ((*z* (progn (defdynamic *z* 1) 7))) ..)`)
+  is refused too (`unsupported form`): the reference decides at bind time.
+
+- **`elaborate` handles `with-capabilities` (#903, part of #889).**
+  `(with-capabilities '(S...) body...)` is `(fence (S...) BODY)`; nested forms
+  are nested fences. The reference evaluates its capability list but `fence`
+  holds a literal one, so only `(quote (S...))` or `NIL` elaborates; a computed
+  list (`(list 'shell)`) signals `elaborate: unsupported form` (outside the Core
+  subset), and a non-symbol element is the reference's error, raised eagerly.
+  `with-fuel` signals `elaborate: unsupported form` (D11: fuel is not modelled).
+  Maintainer decision: a surface call to a D3 name (`car`, `+`, ...) is never
+  classified `(prim ..)`; it goes through the call classes of #905, so a program
+  that redefines the name keeps its redefinition. `prim` stays reserved for
+  terms the elaborator generates itself. Opt-in library only.
+- **`elaborate` elaborates `defun-typed` and `defun*` to untyped Core (#906, part of #889).**
+  `defun-typed` and `defun*` elaborate as the untyped `defun` they name: the
+  annotations are dropped, so `(defun-typed (f int64) ((x int64)) x)` and
+  `(defun f (x) x)` have the same Core term. The `defun*` reading (docstring only
+  directly after the name, classic, flat and typed parameter styles, a simple
+  type keyword as the return type, `integer` is not a type) mirrors the
+  reference's `eval_defun_star`. The elaborated term also carries `defun`'s own
+  plist side effects (`$keep-typed-edition`, the auto-compile hook), which the
+  reference's `defun-typed` does not perform; it records `source-form` and
+  call-graph info instead. `declare-typed`, `check-type`, `jit-optimize` and
+  `defstruct-typed` signal `elaborate: unsupported form` with the reason: each is
+  a checker-registry or static-query effect, not a Core term. (`declare-typed`
+  keeps an existing typed body, and `check-type` returns a checker string.)
+  **Not reproduced:** the reference checks every annotation (an ill-typed
+  definition is rejected, and a call whose argument mismatches a declared type
+  signals at the typed membrane); the elaborated term drops the annotations
+  unchecked, so it agrees with the reference only on programs the checker accepts.
+  Lambda-list markers in `defun*` and `defun-typed` parameters are unsupported.
+
+- **`elaborate` classifies applications as `app` / `opapp` / `dispatch`, and elaborates `vau` (#905, part of #889).**
+  A call `(op arg...)` that is not a special form or a visible macro becomes
+  `(app OP' ARG'...)` when the operator form is a literal `(lambda ..)` (operands
+  elaborated left to right), `(opapp OP' DATUM...)` when it is a literal
+  `(vau ..)`/`($vau ..)`, and `(dispatch OP' DATUM...)` otherwise (D1 of #889:
+  `dispatch` is kept for an unknown operator). The operands of `opapp` and
+  `dispatch` are the surface forms as plain datums, unelaborated (D4). "Statically
+  known" means a literal operator form only: no symbol, lexical or global, is
+  ever classified by what it names at elaboration time, because a global can be
+  redefined (to an operative, macro or other value) and a lexical can be `set!`
+  before the call, while the reference decides by the value at call time. So an
+  operative passed through a variable, a global fexpr and `funcall` are
+  `dispatch`. A call headed by a surface special form that is not yet
+  elaborated (`while`, `for`, `function`, ...) still signals `elaborate:
+  unsupported form` rather than becoming a `dispatch` of an unbound global,
+  even if the name is lexically shadowed (the reference recognises special forms
+  by name). Macro calls inside `dispatch`/`opapp` operands are not expanded;
+  the Lean model signals an explicit run-time error for them (#909).
+  `(vau (O E) body..)` elaborates to `(vau (O E) BODY)` with the frame `(O E)`.
+  The D3 `prim` class stays with #903. Stdlib macros such as `defun` now
+  elaborate (their applications are dispatches). Additive.
+
+- **`elaborate` expands macros at elaboration time (#904, part of #889).**
+  A form whose head is a symbol naming a macro visible in the global
+  environment, and not lexically bound in the elaboration scope, is expanded
+  repeatedly and the expansion elaborated in the same scope; `(when a b)`
+  elaborates to `(if (global a) (global b) (quote nil))`. A lexically bound
+  name is a variable, never a macro. This is expansion with the macros of the
+  given environment, not #814's definition-time semantics. Stdlib macros whose
+  expansions use forms not yet elaborated (`defun`, `dolist`: applications,
+  `while`) still signal `elaborate: unsupported form` until #905 lands (`defun`'s
+  `def` part already elaborates). Errors from a macro itself pass through
+  unwrapped, and a macro that expands to itself does not terminate, as in the
+  reference. Additive; the core world is unchanged.
+
+- **`elaborate` handles `label`, `def`, `define` and `defdynamic`/`defvar` (#899, part of #889).**
+  `(label f (lambda ..))` is `(letrec ((f LAMBDA)) (lex 0 0))`. At the root
+  frame (no enclosing lambda/let), `(def x v)` is `(seq (set! (global X) V)
+  (quote X))` and `(define ((a v)..))` is one `set!` per pair then `(quote
+  (A ..))`; docstrings and `define`'s `EXPR` property are dropped (no Core
+  counterpart). Core has no "bind in the current frame", so a non-root `def`
+  or `define` is outside the Core subset and signals `elaborate: unsupported
+  form`. `(defdynamic S init [doc])` is `(seq (set! (dyn S) INIT) (quote S))` at
+  any depth; the elaborator records S as dynamic from that point of the same
+  `elaborate` call, so later references are `(dyn S)` (earlier ones stay
+  `(global S)`). `setq` of an unbound name: at the root it matches the
+  reference (the global cell); in a non-root frame the reference binds a
+  frame-local that dies with the frame while Core writes the global cell, and
+  the elaborator cannot tell (boundness is a run-time fact), so only the
+  after-state differs; the Core subset is D5's (#889), which already excludes
+  a term that references a global cell outside D3. `defdynamic` of a name bound
+  lexically in scope is refused, and a `def`/`define` as a later `or` operand
+  or clause after a body-less `cond` clause is non-root and refused. `elaborate`
+  saves and restores its dynamic-mark state with `unwind-protect`. Documented
+  in the file header. Opt-in library only.
+- **`elaborate` handles `cond`, `and` and `or` (#897, part of #889).**
+  `(elaborate form)` derives `cond`, `and` and `or` to `if` and `let`; Core has
+  no term of its own for them. `(and)` is `T`, `(or)` is `NIL`, and a single
+  operand is itself. A body-less `cond` clause and an `or` operand are bound once
+  to a fresh uninterned name, so no user variable is captured and every test is
+  elaborated, and so evaluated, once. Shape errors (an improper operand list, a
+  malformed clause) are raised at elaboration, not when reached: `(cond (1) . 2)`
+  is `1` in the reference and an error here. The last operand of `and`/`or` is in
+  the tail position of `if`, which the reference does not treat as tail; the
+  values agree (see the header of `lib/48-elaborate.lisp`). Additive; the core
+  world is unchanged.
+
 - **New opt-in library `elaborate`: `core-term-p` (#893, part of #889).**
   `lib/48-elaborate.lisp` (`--library elaborate`, `(require 'elaborate)`;
   never autoloaded) scaffolds the elaborator to Lamedh Core.
@@ -86,6 +232,26 @@
   time, so a closure built before a later `defdynamic` is resolved differently.
   New internal `$elab-fresh` makes the uninterned temporaries E4 (#897) needs,
   which no user symbol can capture. Opt-in library only.
+
+- **`elaborate` handles `catch`, `throw`, `unwind-protect`, `block`, `return-from`, `prog`, `go` and `return` (#900, part of #889).**
+  `catch`/`throw`/`unwind-protect` map to the Core terms (several body forms
+  become a `seq`; several cleanups nest so that every one runs even if an
+  earlier one fails, as in the reference). `block`/`return-from`, and
+  `prog`/`go`/`return` per D2, are DERIVED from `catch` and `throw` (no Core
+  labels): a block is a `catch` on the quoted tag `(MARK block NAME)`, one
+  tag per name, so the innermost dynamically enclosing block of that name wins
+  and nested same-name blocks work; MARK is the one fixed symbol `$ELAB-EXIT-MARK` (the same in every
+  world; Core text is read by name, D4, so separation rests on the reserved
+  name), and `elaborate` rejects any user datum or symbol containing it. A `prog` binds its variables with a `let`,
+  catches `return` on `(MARK return)`, and turns each label into a local
+  function (segment) in a `letrec`, fall-through being a tail call; `go L`
+  throws `L` to a per-prog driver that dispatches by name (last duplicate label
+  wins) and, for a label the innermost prog lacks, raises an error there and
+  never passes it outward, as the reference does. Known divergences: the
+  error reads `GO: label not found in PROG` without the `: LABEL` suffix (Core
+  has no string concatenation, D3), and the reference's duplicate-label
+  stderr warning is not reproduced. Operands after the value of `return-from`
+  are ignored, as there. Shape errors are eager. Opt-in library only.
 
 - **Truncated values in diagnostics mark circular arrays again (#937).**
   `print_limited` printed a self-containing array as `#(#(#(...` instead of
@@ -178,6 +344,7 @@
 - CL-ism teaching hints now cover LOAD, CONCATENATE, WRITE-LINE, GETF,
   COPY-LIST, CHAR, ECASE, ASSERT, DO, WARN, VECTOR, COERCE, SYMBOL-NAME,
   and TYPEP (#828); hints pointing into a library name the `(require ...)`.
+
 
 # v0.5.0 — 2026-12-12
 
