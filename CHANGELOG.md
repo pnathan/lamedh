@@ -11,10 +11,76 @@
   `dynbind` per binder; a dynamic `lambda` parameter (fixed or rest) is a fresh
   lexical slot rebound by a `dynbind` around the body. Dynamic status of a
   binder list is fixed before its inits are elaborated. Still refused with
-  `unsupported form`: a dynamic `prog` variable or `label` name (message is now
-  `binding a dynamic variable in prog or label`), and `defdynamic` of a name
+  `unsupported form`: a dynamic `prog` variable or `label` name (message `binding a dynamic variable in this binder position`), and `defdynamic` of a name
   bound lexically in scope (the reference makes later reads global, which a
-  lexical slot cannot express).
+  lexical slot cannot express). A binder that becomes dynamic while its own
+  binding form is elaborated (`(let ((*z* (progn (defdynamic *z* 1) 7))) ..)`)
+  is refused too (`unsupported form`): the reference decides at bind time.
+
+- **`elaborate` handles `with-capabilities` (#903, part of #889).**
+  `(with-capabilities '(S...) body...)` is `(fence (S...) BODY)`; nested forms
+  are nested fences. The reference evaluates its capability list but `fence`
+  holds a literal one, so only `(quote (S...))` or `NIL` elaborates; a computed
+  list (`(list 'shell)`) signals `elaborate: unsupported form` (outside the Core
+  subset), and a non-symbol element is the reference's error, raised eagerly.
+  `with-fuel` signals `elaborate: unsupported form` (D11: fuel is not modelled).
+  Maintainer decision: a surface call to a D3 name (`car`, `+`, ...) is never
+  classified `(prim ..)`; it goes through the call classes of #905, so a program
+  that redefines the name keeps its redefinition. `prim` stays reserved for
+  terms the elaborator generates itself. Opt-in library only.
+- **`elaborate` elaborates `defun-typed` and `defun*` to untyped Core (#906, part of #889).**
+  `defun-typed` and `defun*` elaborate as the untyped `defun` they name: the
+  annotations are dropped, so `(defun-typed (f int64) ((x int64)) x)` and
+  `(defun f (x) x)` have the same Core term. The `defun*` reading (docstring only
+  directly after the name, classic, flat and typed parameter styles, a simple
+  type keyword as the return type, `integer` is not a type) mirrors the
+  reference's `eval_defun_star`. The elaborated term also carries `defun`'s own
+  plist side effects (`$keep-typed-edition`, the auto-compile hook), which the
+  reference's `defun-typed` does not perform; it records `source-form` and
+  call-graph info instead. `declare-typed`, `check-type`, `jit-optimize` and
+  `defstruct-typed` signal `elaborate: unsupported form` with the reason: each is
+  a checker-registry or static-query effect, not a Core term. (`declare-typed`
+  keeps an existing typed body, and `check-type` returns a checker string.)
+  **Not reproduced:** the reference checks every annotation (an ill-typed
+  definition is rejected, and a call whose argument mismatches a declared type
+  signals at the typed membrane); the elaborated term drops the annotations
+  unchecked, so it agrees with the reference only on programs the checker accepts.
+  Lambda-list markers in `defun*` and `defun-typed` parameters are unsupported.
+
+- **`elaborate` classifies applications as `app` / `opapp` / `dispatch`, and elaborates `vau` (#905, part of #889).**
+  A call `(op arg...)` that is not a special form or a visible macro becomes
+  `(app OP' ARG'...)` when the operator form is a literal `(lambda ..)` (operands
+  elaborated left to right), `(opapp OP' DATUM...)` when it is a literal
+  `(vau ..)`/`($vau ..)`, and `(dispatch OP' DATUM...)` otherwise (D1 of #889:
+  `dispatch` is kept for an unknown operator). The operands of `opapp` and
+  `dispatch` are the surface forms as plain datums, unelaborated (D4). "Statically
+  known" means a literal operator form only: no symbol, lexical or global, is
+  ever classified by what it names at elaboration time, because a global can be
+  redefined (to an operative, macro or other value) and a lexical can be `set!`
+  before the call, while the reference decides by the value at call time. So an
+  operative passed through a variable, a global fexpr and `funcall` are
+  `dispatch`. A call headed by a surface special form that is not yet
+  elaborated (`while`, `for`, `function`, ...) still signals `elaborate:
+  unsupported form` rather than becoming a `dispatch` of an unbound global,
+  even if the name is lexically shadowed (the reference recognises special forms
+  by name). Macro calls inside `dispatch`/`opapp` operands are not expanded;
+  the Lean model signals an explicit run-time error for them (#909).
+  `(vau (O E) body..)` elaborates to `(vau (O E) BODY)` with the frame `(O E)`.
+  The D3 `prim` class stays with #903. Stdlib macros such as `defun` now
+  elaborate (their applications are dispatches). Additive.
+
+- **`elaborate` expands macros at elaboration time (#904, part of #889).**
+  A form whose head is a symbol naming a macro visible in the global
+  environment, and not lexically bound in the elaboration scope, is expanded
+  repeatedly and the expansion elaborated in the same scope; `(when a b)`
+  elaborates to `(if (global a) (global b) (quote nil))`. A lexically bound
+  name is a variable, never a macro. This is expansion with the macros of the
+  given environment, not #814's definition-time semantics. Stdlib macros whose
+  expansions use forms not yet elaborated (`defun`, `dolist`: applications,
+  `while`) still signal `elaborate: unsupported form` until #905 lands (`defun`'s
+  `def` part already elaborates). Errors from a macro itself pass through
+  unwrapped, and a macro that expands to itself does not terminate, as in the
+  reference. Additive; the core world is unchanged.
 
 - **`elaborate` handles `label`, `def`, `define` and `defdynamic`/`defvar` (#899, part of #889).**
   `(label f (lambda ..))` is `(letrec ((f LAMBDA)) (lex 0 0))`. At the root

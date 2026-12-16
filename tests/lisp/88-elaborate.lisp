@@ -250,9 +250,10 @@
                   "elaborate: setq variable must be a non-keyword symbol other than T")))
 
 (deftest elaborate-unsupported-forms-still-signal
-  (assert-equal ($elab-err '(f 1)) "elaborate: unsupported form")
-  (assert-equal ($elab-err '(if 1 (f) 3)) "elaborate: unsupported form")
-  (assert-equal ($elab-err '((a) 1)) "elaborate: unsupported form"))
+  ;; special forms this file does not elaborate yet are NOT dispatched (#905)
+  (assert-equal ($elab-err '(while a b)) "elaborate: unsupported form")
+  (assert-equal ($elab-err '(if 1 (for (i 1 2) i) 3)) "elaborate: unsupported form")
+  (assert-equal ($elab-err '(function f)) "elaborate: unsupported form"))
 
 (defun $elab-lam-err (params)
   ($elab-err (list 'lambda params 1)))
@@ -765,7 +766,7 @@
   (assert-equal ($elab-err '(prog (t) 1)) "elaborate: prog cannot rebind the constant T")
   (assert-equal ($elab-err '(prog (:k) 1)) "elaborate: prog cannot bind a keyword")
   (assert-equal ($elab-err '(prog (*e5-dyn*) 1))
-                "elaborate: unsupported form (binding a dynamic variable in prog or label)")
+                "elaborate: unsupported form (binding a dynamic variable in this binder position)")
   ;; item errors are eager
   (assert-equal ($elab-err '(prog () (return))) "elaborate: return takes exactly one operand")
   (assert-equal ($elab-err '(prog () 1 (go))) "elaborate: go takes exactly one symbol operand"))
@@ -898,7 +899,7 @@
                 '(seq (seq (set! (dyn *e6-h*) (quote 1)) (quote *e6-h*))
                       (dynbind (((dyn *e6-h*) (quote 2))) (quote 3))))
   (assert-equal ($elab-err '(progn (defdynamic *e6-h2* 1) (label *e6-h2* (lambda () 1))))
-                "elaborate: unsupported form (binding a dynamic variable in prog or label)")
+                "elaborate: unsupported form (binding a dynamic variable in this binder position)")
   (assert-equal ($elab-err '(defdynamic *e6-a*)) "elaborate: defdynamic takes two or three operands")
   (assert-equal ($elab-err '(defdynamic *e6-a* 1 2)) "elaborate: defdynamic docstring must be a string")
   (assert-equal ($elab-err '(defdynamic 5 1)) "elaborate: defdynamic requires a symbol name")
@@ -1023,6 +1024,99 @@
       ((let ((and 1)) (and and)) . (let ((and (quote 1))) (lex 0 0))))))
   (assert-nil ($elab-check '(((let ((cond 1)) cond) . (let ((cond (quote 1))) (lex 0 0)))))))
 
+;; ---- E11 (#904): macros expand at elaboration time ----------------------
+;; A form whose head names a macro visible in the global environment, and is
+;; not lexically bound, is expanded (repeatedly) and the expansion elaborated.
+;; Stdlib macros whose expansions use forms E6..E13 have not handled yet
+;; (DEFUN expands to applications such as PUTP, DOLIST to WHILE) still signal
+;; `unsupported form`: that error comes from the expansion, so it is checked
+;; against the elaboration of the expansion.
+
+(defmacro $e11-quote (x) (list 'quote x))
+(defmacro $e11-when-one (c) (list 'when c 1))
+(defmacro $e11-twice (c) (list '$e11-when-one (list '$e11-when-one c)))
+(defmacro $e11-reenter (x) (list 'quote (elaborate x)))
+
+(deftest elaborate-macro-when
+  (assert-nil ($elab-check
+    '(((when a b) . (if (global a) (global b) (quote nil)))
+      ((when a b c) . (if (global a) (seq (global b) (global c)) (quote nil)))))))
+
+(deftest elaborate-macro-user-defmacro
+  (assert-nil ($elab-check
+    '((($e11-quote (1 2)) . (quote (1 2)))
+      (($e11-quote x) . (quote x))
+      (($e11-when-one a) . (if (global a) (quote 1) (quote nil)))
+      ;; repeated expansion: the expansion's head is itself a macro, twice
+      (($e11-twice a) . (if (if (global a) (quote 1) (quote nil))
+                            (quote 1)
+                            (quote nil)))
+      ((unless a b) . (if (global a) (quote nil) (global b)))))))
+
+(deftest elaborate-macro-keeps-scope
+  (assert-nil ($elab-check
+    '(((lambda (x) (when x x)) . (lambda (x) (if (lex 0 0) (lex 0 0) (quote nil))))
+      ((let ((y 1)) ($e11-when-one y)) . (let ((y (quote 1)))
+                                             (if (lex 0 0) (quote 1) (quote nil))))))))
+
+;; A lexically bound name is a variable, not a macro: the reference calls the
+;; let-bound function, it does not expand.
+(deftest elaborate-macro-shadowed-by-lexical-binding
+  (assert-nil ($elab-check
+    '(((let (($e11-quote (lambda (x) x))) $e11-quote)
+       . (let (($e11-quote (lambda (x) (lex 0 0)))) (lex 0 0))))))
+  ;; the head is a variable, so this is an application: a DISPATCH (#905)
+  (assert-equal (elaborate '(let (($e11-quote 1)) ($e11-quote 5)))
+                '(let (($e11-quote (quote 1))) (dispatch (lex 0 0) 5)))
+  (assert-equal (elaborate '(lambda (when) (when a b)))
+                '(lambda (when) (dispatch (lex 0 0) a b))))
+
+;; The macro body may call ELABORATE: no state is shared across calls.
+(deftest elaborate-macro-reentrant
+  (assert-equal (elaborate '($e11-reenter (when a 1)))
+                '(quote (if (global a) (quote 1) (quote nil))))
+  (assert-nil ($elab-check
+    '(((lambda (x) (when x ($e11-reenter (lambda (y) y))))
+       . (lambda (x) (if (lex 0 0) (quote (lambda (y) (lex 0 0))) (quote nil))))))))
+
+(defmacro $e11-def (n v) (list 'def n v))
+(deftest elaborate-macro-expands-to-definitions
+  ;; the DEF is reached only through expansion (E11 + E6)
+  (assert-equal (elaborate '($e11-def e11g 1))
+                '(seq (set! (global e11g) (quote 1)) (quote e11g))))
+
+(deftest elaborate-macro-stdlib-expansions-are-observed
+  ;; DEFUN: the whole form needs applications (PUTP, #905), but the DEF that the
+  ;; expansion contains elaborates, and is exactly what expansion produced.
+  (let ((exp (macroexpand '(defun e11f (x) x))))
+    (assert-equal (car exp) 'progn)
+    (assert-equal (elaborate (car (cddr exp)))
+                  '(seq (set! (global e11f) (lambda (x) (lex 0 0))) (quote e11f)))
+    ;; the whole DEFUN now elaborates: its applications are dispatches
+    (assert-true (core-term-p (elaborate '(defun e11f (x) x)))))
+  ;; DOLIST: expands to (LET ((G INIT)) (WHILE ...) ()); the LET frame is entered
+  ;; (the bound init is elaborated in the outer scope) and the WHILE is the
+  ;; unsupported part.
+  (let* ((exp (macroexpand '(dolist (e11x e11l) e11x)))
+         (g (car (car (cadr exp)))))
+    (assert-equal (car exp) 'let)
+    (assert-equal (elaborate (list 'let (cadr exp) (list 'quote nil)))
+                  (list 'let (list (list g '(global e11l))) '(quote nil)))
+    ;; WHILE is an unelaborated special form: unsupported, never a dispatch
+    (assert-equal ($elab-err '(dolist (e11x e11l) e11x)) "elaborate: unsupported form"))
+  (assert-equal (elaborate '(nosuchmacro 1)) '(dispatch (global nosuchmacro) 1)))
+
+;; A macro body calls ELABORATE while the outer call holds a pending dynamic
+;; mark: the outer (dyn *p*) survives (#967's save/restore).
+(defmacro $e11-inner (x) (list 'quote (elaborate x)))
+(deftest elaborate-macro-reentrant-keeps-pending-dynamic-marks
+  (assert-equal (elaborate '(progn (defdynamic e11-p 1) ($e11-inner (defdynamic e11-q 2)) e11-p))
+                '(seq (seq (set! (dyn e11-p) (quote 1)) (quote e11-p))
+                      (quote (seq (set! (dyn e11-q) (quote 2)) (quote e11-q)))
+                      (dyn e11-p)))
+  ;; and the inner call's marks do not leak outward
+  (assert-equal (elaborate '(progn ($e11-inner (defdynamic e11-q 2)) e11-q))
+                '(seq (quote (seq (set! (dyn e11-q) (quote 2)) (quote e11-q))) (global e11-q))))
 ;; COND/AND/OR temporaries (E4) make SCOPE non-NIL for what they enclose.
 (deftest elaborate-def-after-cond-or-frames
   (let ((msg "elaborate: unsupported form (def binds in the current frame; only the root frame is Core, #899)"))
@@ -1113,8 +1207,257 @@
 
 ;; binder status is fixed before the inits: a defdynamic in an init does not
 ;; change how THIS binder list binds, but later forms see it as dynamic.
-(deftest elaborate-let-binder-status-fixed-before-inits
-  (assert-equal (elaborate '(let ((*e8-late* (defdynamic *e8-late* 1))) *e8-late*))
-                '(let ((*e8-late* (seq (set! (dyn *e8-late*) (quote 1)) (quote *e8-late*))))
-                   (lex 0 0)))
+(deftest elaborate-let-binder-status-changing-in-init-refused
+  (let ((msg "elaborate: unsupported form (a binder became dynamic while its binding form was elaborated)"))
+    ;; the reference decides at bind time: (let ((*z* (progn (defdynamic *z* 1) 7))) (rdz))
+    ;; reads 7; a status fixed before the init would read 1.  Refused instead.
+    (assert-equal ($elab-err '(let ((*e8-late* (progn (defdynamic *e8-late* 1) 7))) *e8-late*)) msg)
+    (assert-equal ($elab-err '(let ((a 1) (*e8-late2* (defdynamic *e8-late2* 1))) a)) msg)
+    ;; an init marking a LATER binder, and the let* forms
+    (assert-equal ($elab-err '(let ((a (defdynamic *e8-late3* 1)) (*e8-late3* 2)) a)) msg)
+    (assert-equal ($elab-err '(let* ((a (defdynamic *e8-late4* 1)) (*e8-late4* 2)) a)) msg)
+    (assert-equal ($elab-err '(let* ((*e8-late5* (defdynamic *e8-late5* 1))) 1)) msg))
+  ;; a defdynamic in an init of an unrelated name is fine
+  (assert-true (core-term-p (elaborate '(let ((a (defdynamic *e8-other* 1))) a))))
   (setq $elab-pending nil))
+
+;; A mixed let whose init CALLS a function that reads the dynamic variable: the
+;; init runs before any binding is installed, the body after.  Reference result
+;; first, then the shape that realises it.
+(defdynamic *e8-rd* 1)
+(defun $e8-rd () *e8-rd*)
+
+(deftest elaborate-let-mixed-init-reads-dynamic-end-to-end
+  (assert-equal (let ((a ($e8-rd)) (*e8-rd* 2) (b ($e8-rd))) (list a b ($e8-rd)))
+                '(1 1 2))
+  (let ((got (elaborate '(let ((a ($e8-rd)) (*e8-rd* 2) (b ($e8-rd))) (list a b ($e8-rd))))))
+    (assert-true (core-term-p got))
+    (assert-equal (car got) 'let)
+    ;; the inits (slots 0 and 2) are calls evaluated by the let, outside the dynbind
+    (assert-equal (car (cadr (car (cadr got)))) 'dispatch)
+    (assert-equal (car (cadr (caddr (cadr got)))) 'dispatch)
+    (assert-equal (car (caddr got)) 'dynbind)
+    (assert-equal (cadr (caddr got)) '(((dyn *e8-rd*) (lex 0 1))))))
+
+;; ---- E12 (#905): app / opapp / dispatch ------------------------------------
+
+;; A literal (lambda ...) operator is statically an applicative: APP, operands
+;; elaborated (left to right) like any other term.
+(deftest elaborate-app-literal-lambda
+  (assert-nil ($elab-check
+    '((((lambda (x) x) 1) . (app (lambda (x) (lex 0 0)) (quote 1)))
+      (((lambda (x y) y) 1 2) . (app (lambda (x y) (lex 0 1)) (quote 1) (quote 2)))
+      (((lambda () 7)) . (app (lambda () (quote 7))))
+      ;; operands are TERMS: variables resolve, nested calls classify
+      ((lambda (z) ((lambda (x) x) z)) . (lambda (z) (app (lambda (x) (lex 0 0)) (lex 0 0))))
+      (((lambda (x) x) ((lambda (y) y) 3))
+       . (app (lambda (x) (lex 0 0)) (app (lambda (y) (lex 0 0)) (quote 3))))))))
+
+;; A literal (vau ...) / ($vau ...) operator is statically an operative: OPAPP,
+;; its operands plain data (D4), unelaborated.
+(deftest elaborate-opapp-literal-vau
+  (assert-nil ($elab-check
+    '((((vau (a e) a) (+ 1 2)) . (opapp (vau (a e) (lex 0 0)) (+ 1 2)))
+      ((($vau (a e) e) x "s" 4) . (opapp (vau (a e) (lex 0 1)) x "s" 4))
+      (((vau (a e) a)) . (opapp (vau (a e) (lex 0 0))))
+      ;; operands are data even when they are special forms or macro calls
+      (((vau (a e) a) (when t 1) (if)) . (opapp (vau (a e) (lex 0 0)) (when t 1) (if)))))))
+
+;; Anything else is unknown at elaboration time: DISPATCH, operands as data.
+(deftest elaborate-dispatch-unknown-operator
+  (assert-nil ($elab-check
+    '(((e12g 1 (car x)) . (dispatch (global e12g) 1 (car x)))
+      ((e12g) . (dispatch (global e12g)))
+      ;; a lexical variable, whatever it is bound to
+      ((lambda (f) (f 1 2)) . (lambda (f) (dispatch (lex 0 0) 1 2)))
+      ;; an operative passed through a variable is a DISPATCH, not an OPAPP
+      ((let ((o (vau (a e) a))) (o (+ 1 2)))
+       . (let ((o (vau (a e) (lex 0 0)))) (dispatch (lex 0 0) (+ 1 2))))
+      ;; an operator that is itself a call, or a non-symbol atom
+      (((e12g 1) 2) . (dispatch (dispatch (global e12g) 1) 2))
+      ((1 2) . (dispatch (quote 1) 2))
+      ;; funcall is an ordinary global function
+      ((funcall e12g 1) . (dispatch (global funcall) e12g 1))
+      ;; a global fexpr/function known NOW is still DISPATCH: it can be redefined
+      ((e12-known 5) . (dispatch (global e12-known) 5))))))
+
+(defexpr e12-known (a) a)
+
+;; A lexically shadowed non-special name is a variable; a special-form name is not.
+(deftest elaborate-dispatch-shadowed-names
+  (assert-equal (elaborate '(let ((car (lambda (x) 9))) (car 1)))
+                '(let ((car (lambda (x) (quote 9)))) (dispatch (lex 0 0) 1)))
+  ;; special forms are recognised by name even when shadowed (reference, Lean)
+  (assert-equal ($elab-err '(lambda (while) (while a b))) "elaborate: unsupported form"))
+
+;; Every elaborated application is a well-formed Core term.
+(deftest elaborate-applications-are-core-terms
+  (dolist (f '(((lambda (x) x) 1) ((vau (a e) a) q) (g 1 2) (let ((o (vau (a e) a))) (o 1))
+               (lambda (f) (f (f 1))) ((lambda (x) (g x)) (h)) ((vau (a e) ((vau (b d) b) a)) z)))
+    (assert-true (core-term-p (elaborate f)))))
+
+(deftest elaborate-call-errors
+  (assert-equal ($elab-err '(g 1 . 2)) "elaborate: call operands must be a proper list")
+  (assert-equal ($elab-err '(g 1.5)) "elaborate: operand is not a Core datum")
+  ;; the operator of an APP is elaborated: a bad lambda is an error
+  (assert-equal ($elab-err '((lambda) 1)) "elaborate: lambda requires a parameter list")
+  ;; vau shape errors
+  (assert-equal ($elab-err '(vau (a) 1)) "elaborate: vau parameter list must have exactly two symbols (operands env)")
+  (assert-equal ($elab-err '(vau (a a) 1)) "elaborate: duplicate parameter in vau parameter list")
+  (assert-equal ($elab-err '(vau (a e))) "no error"))
+
+;; ---- E13 (#906): typed definition forms elaborate to untyped Core ----------
+;; The typed forms add annotations, not terms (#889).  DEFUN-TYPED and DEFUN*
+;; elaborate as the untyped DEFUN they name, so the test that matters is the
+;; equality of the two elaborations; the stripping is tested separately.
+
+(deftest e13-strip-defun-typed-drops-annotations
+  (assert-equal ($elab-strip-defun-typed '(defun-typed (f int64) ((x int64) (y int64)) (+ x y)))
+                '(defun f (x y) (progn (+ x y))))
+  (assert-equal ($elab-strip-defun-typed '(defun-typed (g int64) () (quote 1)))
+                '(defun g () (progn (quote 1)))))
+
+;; The reference's reading of a defun* head (eval_defun_star, parse_star_params):
+;; a docstring only directly after the name; classic, flat and typed parameter
+;; styles; a simple type keyword as the return type; `integer` is no type.
+(deftest e13-strip-defun-star-reference-reading
+  (dolist (p '(((defun* f (x) (+ x 1)) (defun f (x) (progn (+ x 1))))
+               ((defun* f ((x int64)) (if x 1 2)) (defun f (x) (progn (if x 1 2))))
+               ((defun* f ((x int64)) int64 (+ x 1)) (defun f (x) (progn (+ x 1))))
+               ((defun* f x (y int64) (if x y x)) (defun f (x y) (progn (if x y x))))
+               ((defun* f x int64 (+ x 1)) (defun f (x) (progn (+ x 1))))
+               ((defun* f "doc" (x) (+ x 1)) (defun f (x) "doc" (progn (+ x 1))))
+               ((defun* f () 1) (defun f () (progn 1)))
+               ;; `integer` is not a type: the classic arglist (x integer) has two parameters
+               ((defun* f (x integer) (if x 1 2)) (defun f (x integer) (progn (if x 1 2))))))
+    (assert-equal ($elab-strip-defun-star (car p)) (cadr p))))
+
+(deftest e13-defun-star-reference-errors
+  ;; a single parameter followed by a bare symbol: the reference reads the symbol
+  ;; as a second parameter and finds no body
+  (assert-equal ($elab-err '(defun* f (x) x)) "elaborate: defun*: F has no body forms")
+  (assert-equal ($elab-err '(defun* f (x) int64)) "elaborate: defun*: F has no body forms")
+  (assert-equal ($elab-err '(defun* f (x &rest y) (+ x y)))
+                "elaborate: unsupported form (defun*: lambda-list markers are not reproduced)")
+  (assert-equal ($elab-err '(defun* 1 (x) (+ x 1))) "elaborate: defun* requires a symbol name"))
+
+(deftest e13-typed-definitions-elaborate-as-untyped
+  ;; same Core term as the untyped counterpart (both sides go through DEFUN)
+  (dolist (p '(((defun-typed (f int64) ((x int64)) (if x 1 2)) (defun f (x) (if x 1 2)))
+               ((defun-typed (g int64) ((x int64) (y int64)) (if x y x)) (defun g (x y) (if x y x)))
+               ((defun* f (x) (if x 1 2)) (defun f (x) (if x 1 2)))
+               ((defun* f ((x int64)) int64 (if x 1 2)) (defun f (x) (if x 1 2)))
+               ((defun* f "doc" (x) (if x 1 2)) (defun f (x) "doc" (if x 1 2)))
+               ((defun* f x (y int64) (if x y x)) (defun f (x y) (if x y x)))
+               ((defun* f () 1) (defun f () 1))))
+    (assert-equal (elaborate (car p)) (elaborate (cadr p)))
+    (assert-true (core-term-p (elaborate (car p))))))
+
+(deftest e13-typed-definition-nested-matches-untyped
+  ;; below the root frame DEFUN is unsupported for the same reason in both
+  (assert-equal ($elab-err '(lambda (z) (defun-typed (f int64) ((x int64)) (if x 1 2))))
+                ($elab-err '(lambda (z) (defun f (x) (if x 1 2)))))
+  (assert-equal ($elab-err '(lambda (z) (defun* f (x) (if x 1 2))))
+                ($elab-err '(lambda (z) (defun f (x) (if x 1 2))))))
+
+(deftest e13-typed-definition-errors
+  (assert-equal ($elab-err '(defun-typed f ((x int64)) x))
+                "elaborate: defun-typed: typed signature must be (name return-type)")
+  (assert-equal ($elab-err '(defun-typed (f int64) (x) x))
+                "elaborate: defun-typed: each parameter must be (name type)")
+  (assert-equal ($elab-err '(defun-typed (f int64) ((x int64))))
+                "elaborate: defun-typed: no body forms")
+  (assert-equal ($elab-err '(defun-typed (f int64)))
+                "elaborate: defun-typed takes a typed signature, a parameter list and a body"))
+
+(deftest e13-declare-typed-unsupported
+  ;; The reference's declare-typed is a checker-registry effect: it keeps an
+  ;; existing typed body (`(defun-typed (f int64) ((x int64)) x)`, then
+  ;; `(declare-typed (f int64) ((x int64)))`, then `(f 1)` is 1) and binds a
+  ;; membrane only when none exists.  No Core term reproduces both.
+  (assert-equal ($elab-err '(declare-typed (f int64) ((x int64))))
+                "elaborate: unsupported form (declare-typed is a checker-registry effect: it keeps an existing typed body and binds a membrane only when none exists; not a Core term)")
+  (assert-equal ($elab-err '(lambda (z) (declare-typed (f int64) ((x int64)))))
+                "elaborate: unsupported form (declare-typed is a checker-registry effect: it keeps an existing typed body and binds a membrane only when none exists; not a Core term)"))
+
+;; Forms that have no Core term signal, with the reason.
+(deftest e13-check-type-jit-optimize-defstruct-typed-unsupported
+  (assert-equal ($elab-err '(check-type f int64))
+                "elaborate: unsupported form (check-type is a static query: its operand is not evaluated and its result is a checker string, not a Core value, #791)")
+  (assert-equal ($elab-err '(jit-optimize f))
+                "elaborate: unsupported form (jit-optimize rebinds a function to a typed membrane and returns a status string, not a Core term)")
+  (assert-equal ($elab-err '(declare-typed (f int64) ((x int64))))
+                "elaborate: unsupported form (declare-typed is a checker-registry effect: it keeps an existing typed body and binds a membrane only when none exists; not a Core term)")
+  (assert-equal ($elab-err '(defstruct-typed s (x int64)))
+                "elaborate: unsupported form (defstruct-typed registers a struct in the checker's registry, not a Core term)"))
+
+;; ---- E10 (#903): with-capabilities -> fence ----
+
+(deftest elaborate-with-capabilities-literal
+  (assert-nil ($elab-check
+    '(((with-capabilities '(shell read-fs) 1) . (fence (shell read-fs) (quote 1)))
+      ((with-capabilities '(shell)) . (fence (shell) (quote nil)))
+      ((with-capabilities '() 1 2) . (fence () (seq (quote 1) (quote 2))))
+      ((with-capabilities nil 1) . (fence () (quote 1)))
+      ((with-capabilities '(shell) (car x)) . (fence (shell) (dispatch (global car) x)))))))
+
+(deftest elaborate-with-capabilities-nested
+  (assert-nil ($elab-check
+    '(((with-capabilities '(shell read-fs) (with-capabilities '(read-fs) 1))
+       . (fence (shell read-fs) (fence (read-fs) (quote 1))))
+      ((with-capabilities '(a) 1 (with-capabilities '(b) 2))
+       . (fence (a) (seq (quote 1) (fence (b) (quote 2)))))))))
+
+(deftest elaborate-with-capabilities-rejections
+  ;; computed list: outside the Core subset
+  (let ((msg "elaborate: unsupported form (with-capabilities needs a literal quoted list of symbols, #903)"))
+    (assert-equal ($elab-err '(with-capabilities (list 'shell) 1)) msg)
+    (assert-equal ($elab-err '(with-capabilities caps 1)) msg)
+    (assert-equal ($elab-err '(with-capabilities 'shell 1)) msg))
+  ;; non-symbol elements, as the reference
+  (assert-equal ($elab-err '(with-capabilities '("SHELL") 1))
+                "elaborate: with-capabilities capabilities must be symbols")
+  (assert-equal ($elab-err '(with-capabilities '(a . b) 1))
+                "elaborate: with-capabilities capabilities must be symbols")
+  (assert-equal ($elab-err '(with-capabilities))
+                "elaborate: with-capabilities takes a capability list and a proper body")
+  (assert-equal ($elab-err '(with-capabilities '(a) . 1))
+                "elaborate: with-capabilities takes a capability list and a proper body"))
+
+(deftest elaborate-with-fuel-rejected
+  (assert-equal ($elab-err '(with-fuel 100 1)) "elaborate: unsupported form")
+  (assert-equal ($elab-err '(with-capabilities '(a) (with-fuel 1 2))) "elaborate: unsupported form"))
+
+;; Maintainer decision (#903): a surface call never becomes PRIM, so a program
+;; that redefines a D3 name still gets the redefinition.  Each D3 name is
+;; classified by #905's rule (a global operator is a DISPATCH of its cell).
+(defun $e10-has-prim (x)
+  (cond ((atom x) nil)
+        ((eq (car x) 'prim) t)
+        ((eq (car x) 'quote) nil)
+        (t (or ($e10-has-prim (car x)) ($e10-has-prim (cdr x))))))
+
+(deftest elaborate-surface-d3-calls-are-never-prim
+  (let ((bad nil))
+    (dolist (nm '(cons car cdr eq atom null + - * < = eval the-environment
+                  make-environment environment-lookup environment-define error))
+      (let ((got (elaborate (list nm 1 (list 'quote 'q)))))
+        (unless (and (equal got (list 'dispatch (list 'global nm) 1 '(quote q)))
+                     (core-term-p got) (not ($e10-has-prim got)))
+          (setq bad (cons (list nm got) bad)))))
+    (assert-nil bad)))
+
+(deftest elaborate-redefined-d3-name-is-not-prim
+  (let ((got (elaborate '(progn (def car (lambda (x) 'mine)) (car '(1 2))))))
+    (assert-nil ($e10-has-prim got))
+    (assert-true (core-term-p got))
+    (assert-equal (car (cdr (cdr got)))
+                  '(dispatch (global car) (quote (1 2)))))
+  (let ((got (elaborate '(progn (setq car cdr) (car '(1 2))))))
+    (assert-nil ($e10-has-prim got))))
+
+(deftest elaborate-d3-call-in-fence-and-shadowing
+  (assert-equal (elaborate '(with-capabilities '(read-fs) (car a)))
+                '(fence (read-fs) (dispatch (global car) a)))
+  ;; a lexically shadowed D3 name is a variable call, never a prim
+  (assert-nil ($e10-has-prim (elaborate '(let ((car (lambda (x) x))) (car 2))))))
