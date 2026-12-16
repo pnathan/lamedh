@@ -1,47 +1,57 @@
-# Background: ACM TOPLAS, 2020–2026
+# Background: ACM TOPLAS and PACMPL, 2020–2026
 
-An index of every item in *ACM Transactions on Programming Languages and
-Systems* (TOPLAS), volumes 42 (2020) through 48 (2026): title, authors, DOI,
-volume, issue and abstract. It exists so we can choose papers to pull in
-full from the ACM Digital Library. It is reading material, not part of the
+Indexes of two ACM programming-language venues, so we can choose papers to
+pull in full from the ACM Digital Library. Reading material, not part of the
 language: nothing here is normative and nothing here is loaded or built.
 
-| Volume | Year | File |
-|---|---|---|
-| 42 | 2020 | [toplas/2020.md](toplas/2020.md) |
-| 43 | 2021 | [toplas/2021.md](toplas/2021.md) |
-| 44 | 2022 | [toplas/2022.md](toplas/2022.md) |
-| 45 | 2023 | [toplas/2023.md](toplas/2023.md) |
-| 46 | 2024 | [toplas/2024.md](toplas/2024.md) |
-| 47 | 2025 | [toplas/2025.md](toplas/2025.md) |
-| 48 | 2026 | [toplas/2026.md](toplas/2026.md) |
+- **TOPLAS** (*ACM Transactions on Programming Languages and Systems*),
+  volumes 42 (2020) through 48 (2026): 144 items, 137 with abstracts.
+- **PACMPL** (*Proceedings of the ACM on Programming Languages*: POPL, ICFP,
+  OOPSLA, PLDI from 2023, and HOPL IV in 2020), volumes 4 (2020) through
+  10 (2026): 2,089 papers, 2,088 with abstracts.
 
-Machine-readable records: [toplas.json](toplas.json).
+Each entry gives title, authors, DOI, article number, date and abstract.
+
+| Year | TOPLAS | PACMPL issues | PACMPL records |
+|---|---|---|---|
+| 2020 | [vol. 42](toplas/2020.md) | [POPL](pacmpl/2020-POPL.md) · [ICFP](pacmpl/2020-ICFP.md) · [OOPSLA](pacmpl/2020-OOPSLA.md) · [HOPL](pacmpl/2020-HOPL.md) | [2020.json](pacmpl/2020.json) |
+| 2021 | [vol. 43](toplas/2021.md) | [POPL](pacmpl/2021-POPL.md) · [ICFP](pacmpl/2021-ICFP.md) · [OOPSLA](pacmpl/2021-OOPSLA.md) | [2021.json](pacmpl/2021.json) |
+| 2022 | [vol. 44](toplas/2022.md) | [POPL](pacmpl/2022-POPL.md) · [ICFP](pacmpl/2022-ICFP.md) · [OOPSLA1](pacmpl/2022-OOPSLA1.md) · [OOPSLA2](pacmpl/2022-OOPSLA2.md) | [2022.json](pacmpl/2022.json) |
+| 2023 | [vol. 45](toplas/2023.md) | [POPL](pacmpl/2023-POPL.md) · [PLDI](pacmpl/2023-PLDI.md) · [ICFP](pacmpl/2023-ICFP.md) · [OOPSLA1](pacmpl/2023-OOPSLA1.md) · [OOPSLA2](pacmpl/2023-OOPSLA2.md) | [2023.json](pacmpl/2023.json) |
+| 2024 | [vol. 46](toplas/2024.md) | [POPL](pacmpl/2024-POPL.md) · [PLDI](pacmpl/2024-PLDI.md) · [ICFP](pacmpl/2024-ICFP.md) · [OOPSLA1](pacmpl/2024-OOPSLA1.md) · [OOPSLA2](pacmpl/2024-OOPSLA2.md) | [2024.json](pacmpl/2024.json) |
+| 2025 | [vol. 47](toplas/2025.md) | [POPL](pacmpl/2025-POPL.md) · [PLDI](pacmpl/2025-PLDI.md) · [ICFP](pacmpl/2025-ICFP.md) · [OOPSLA1](pacmpl/2025-OOPSLA1.md) · [OOPSLA2](pacmpl/2025-OOPSLA2.md) | [2025.json](pacmpl/2025.json) |
+| 2026 | [vol. 48](toplas/2026.md) | [POPL](pacmpl/2026-POPL.md) · [PLDI](pacmpl/2026-PLDI.md) · [ICFP](pacmpl/2026-ICFP.md) · [OOPSLA1](pacmpl/2026-OOPSLA1.md) · [OOPSLA2](pacmpl/2026-OOPSLA2.md) | [2026.json](pacmpl/2026.json) |
+
+TOPLAS records in one file: [toplas.json](toplas.json).
 
 ## Scope and sources
 
-- **Unit is the volume, not the calendar date.** Volume 42 issue 1 appeared
-  online in November and December 2019; it is included. Online-first articles
-  with no volume yet are filed under their issue year.
-- **144 items; 137 have abstracts.** The seven without are editorials and
-  special-section introductions.
-- **Source:** the public Crossref REST API (journal ISSN 1558-4593). Abstracts
-  Crossref lacks are filled from OpenAlex when it has them. The Crossref
-  selection agrees with OpenAlex's TOPLAS listing (source `S41449414`) for
-  2020–2026: no article in one is missing from the other, apart from the five
-  volume 42 issue 1 items dated 2019. As of 2026-12-16.
+- **Unit is the volume, not the calendar date.** The first issue of each
+  volume can appear online the previous year (TOPLAS 42(1) in late 2019;
+  PACMPL 4 POPL in December 2019); those are included under the volume's
+  year. TOPLAS online-first articles with no volume yet are filed under
+  their issue year.
+- **Missing abstracts.** The seven TOPLAS items without abstracts are
+  editorials and special-section introductions; one PACMPL paper has none
+  in either source.
+- **Source:** the public Crossref REST API (TOPLAS ISSN 1558-4593, PACMPL
+  2475-1421). Abstracts Crossref lacks are filled from OpenAlex when it has
+  them. As of 2026-12-16.
+- **Cross-check against OpenAlex.** TOPLAS 2020–2026: no article in one
+  listing is missing from the other, apart from the five volume 42 issue 1
+  items dated 2019. PACMPL by publication year, Crossref vs OpenAlex
+  (source `S4210216081`): 2020 166/166, 2021 167/167, 2022 192/191,
+  2023 300/298, 2024 365/365, 2025 420/419, 2026 410/409. Crossref is the
+  larger in every year, so it is used.
 - **Rights.** Titles and abstracts are bibliographic metadata as deposited by
   the publisher with Crossref; the abstracts remain © ACM and their authors and
   are reproduced here only to index the literature. Full texts are in the ACM
   Digital Library and are not reproduced.
-- **Regenerate:** `python3 background/topl/fetch_toplas.py [FIRST_VOL [LAST_VOL]]`
-  (standard library only; rewrites `toplas.json` and `toplas/*.md`).
+- **Regenerate:** `python3 background/topl/fetch.py toplas` and
+  `python3 background/topl/fetch.py pacmpl` (optional volume range as two
+  more arguments; standard library only).
 
-Not covered: *PACMPL* (the POPL, ICFP, OOPSLA proceedings), which carries most
-of the field's output and is several times larger. The same script can be
-pointed at its ISSN (2475-1421) if we want it.
-
-## Shortlist for Lamedh
+## Shortlist for Lamedh: TOPLAS
 
 Papers whose abstracts bear on open Lamedh RFCs. The issue numbers say why. A
 first pass by title and abstract only; nothing here has been read in full.
@@ -165,3 +175,143 @@ first pass by title and abstract only; nothing here has been read in full.
 - **Guiding LLM-Based Loop Invariant Synthesis via Feedback on Local Reasoning
   Errors** — Li, Yan, Liu, Di, Zhang (vol. 48). Guess-and-check with a verifier.
   [10.1145/3806652](https://doi.org/10.1145/3806652)
+
+## Shortlist for Lamedh: PACMPL
+
+Found by a keyword pass over all 2,089 titles, then kept on reading the
+abstract. Not exhaustive; the per-issue files are the full record.
+
+### Metaprogramming over open code, operatives, `eval` (#776–#780, #808)
+
+- **Mœbius: Metaprogramming Using Contextual Types: The Stage Where System F
+  Can Pattern Match on Itself** — Jang, Gélineau, Monnier, Pientka (POPL 2022).
+  Contextual modal types for open code that can be both generated and
+  analysed by pattern matching. Prior art for #778's `Code ρ τ` and for
+  operands that are inspected as well as evaluated.
+  [10.1145/3498700](https://doi.org/10.1145/3498700)
+- **A Dependent Type Theory for Meta-programming with Intensional Analysis**
+  — Hu, Pientka (POPL 2025). DeLaM: layered modal types with recursion on
+  open code. [10.1145/3704851](https://doi.org/10.1145/3704851)
+- **A Case for First-Class Environments** — Tan, Oliveira (OOPSLA 2024),
+  cited by #778. [10.1145/3689800](https://doi.org/10.1145/3689800)
+- **Contextual Modal Types for Algebraic Effects and Handlers** — Zyuzin,
+  Nanevski (ICFP 2021). Effects tracked by a contextual `□`.
+  [10.1145/3473580](https://doi.org/10.1145/3473580)
+- **World Age in Julia: Optimizing Method Dispatch in the Presence of eval** —
+  Belyakova, Chung, Gelinas, Nash, Tate, Vitek (OOPSLA 2020). Insulating
+  optimized code from redefinition by `eval`: #808 consequence 2, the open
+  world. [10.1145/3428275](https://doi.org/10.1145/3428275)
+- **What We Eval in the Shadows: A Large-Scale Study of eval in R Programs** —
+  Goel, Donat-Bouillud, Křikava, Kirsch, Vitek (OOPSLA 2021). How `eval` is used in practice; evidence for #753's classes.
+  [10.1145/3485502](https://doi.org/10.1145/3485502)
+- **Hygienic Macro Technology** — Clinger, Wand (HOPL IV, 2020). [10.1145/3386330](https://doi.org/10.1145/3386330);
+  **Evolution of Emacs Lisp** — Monnier, Sperber (HOPL IV, 2020). [10.1145/3386324](https://doi.org/10.1145/3386324)
+- **Dependent Type Systems as Macros** — Chang, Ballantyne, Turner, Bowman
+  (POPL 2020). Type rules written as macros (Turnstile+): the Racket answer to
+  user-declared typing rules. [10.1145/3371071](https://doi.org/10.1145/3371071)
+- **MacoCaml: Staging Composable and Compilable Macros** (ICFP 2023)
+  [10.1145/3607851](https://doi.org/10.1145/3607851); **Staged Compilation with
+  Two-Level Type Theory** (ICFP 2022) [10.1145/3547641](https://doi.org/10.1145/3547641);
+  **When Do Staging Annotations Preserve Semantics?** (OOPSLA 2026)
+  [10.1145/3839477](https://doi.org/10.1145/3839477). Staging as the typed
+  route to #691/#692.
+- **Partial Evaluation, Whole-Program Compilation** — Fallin, Bernstein
+  (PLDI 2025). Deriving a compiler for a dynamic-language runtime by partial
+  evaluation of its interpreter; relevant to #446.
+  [10.1145/3729259](https://doi.org/10.1145/3729259)
+
+### Effects, handlers and capabilities (#808 §3, #779, #777)
+
+- **Effects as Capabilities: Effect Handlers and Lightweight Effect
+  Polymorphism** (OOPSLA 2020) [10.1145/3428194](https://doi.org/10.1145/3428194);
+  **From Capabilities to Regions: Enabling Efficient Compilation of Lexical
+  Effect Handlers** (OOPSLA 2023) [10.1145/3622831](https://doi.org/10.1145/3622831);
+  **Lexical Effect Handlers, Directly** (OOPSLA 2024)
+  [10.1145/3689770](https://doi.org/10.1145/3689770); **Zero-Overhead Lexical
+  Effect Handlers** (OOPSLA 2025) [10.1145/3763177](https://doi.org/10.1145/3763177).
+  Lamedh's capabilities as effect labels.
+- **Effect Handlers, Evidently** (ICFP 2020) [10.1145/3408981](https://doi.org/10.1145/3408981);
+  **Generalized Evidence Passing for Effect Handlers** (ICFP 2021)
+  [10.1145/3473576](https://doi.org/10.1145/3473576);
+  **Tracing Just-in-Time Compilation for Effects and Handlers** (OOPSLA 2025)
+  [10.1145/3763085](https://doi.org/10.1145/3763085). Compiling handlers; the
+  typed-tier cost raised on #779.
+- **Compiling Symbolic Execution with Staging and Algebraic Effects** — Wei,
+  Bračevac, Tan, Rompf (OOPSLA 2020). #779's `$symbolic` built from handlers
+  plus staging. [10.1145/3428232](https://doi.org/10.1145/3428232)
+- **Programming Backpropagation with Reverse Handlers for Arrows** (ICFP 2026).
+  [10.1145/3828704](https://doi.org/10.1145/3828704)
+- **Gradual Typing for Effect Handlers** (OOPSLA 2023)
+  [10.1145/3622860](https://doi.org/10.1145/3622860); **Fast and Efficient
+  Boolean Unification for Hindley-Milner-Style Type and Effect Systems**
+  (OOPSLA 2023) [10.1145/3622816](https://doi.org/10.1145/3622816);
+  **Affect: An Affine Type and Effect System** (POPL 2025)
+  [10.1145/3704841](https://doi.org/10.1145/3704841).
+- **Type, Ability, and Effect Systems: Perspectives on Purity, Semantics, and
+  Expressiveness** — Bao, Rompf (OOPSLA 2026). Monads vs effect systems vs
+  capabilities. [10.1145/3839518](https://doi.org/10.1145/3839518)
+- **Gradient: Gradual Compartmentalization via Object Capabilities Tracked in
+  Types** (OOPSLA 2024) [10.1145/3689751](https://doi.org/10.1145/3689751);
+  **Fighting Supply Chain Attacks with Effect Systems** (OOPSLA 2026)
+  [10.1145/3839494](https://doi.org/10.1145/3839494). Intra-language
+  authority, the axis #777 says is unguarded.
+
+### Grades and linearity (#693, #777)
+
+- **A Graded Dependent Type System with a Usage-Aware Semantics** (POPL 2021)
+  [10.1145/3434331](https://doi.org/10.1145/3434331); **A Graded Modal
+  Dependent Type Theory with a Universe and Erasure, Formalized** (ICFP 2023)
+  [10.1145/3607862](https://doi.org/10.1145/3607862); **Same Coeffect,
+  Different Base: Connecting Two Dominant Approaches to Graded Types**
+  (ICFP 2026) [10.1145/3828697](https://doi.org/10.1145/3828697); **On
+  Recursion in Graded Modal Type Theory** (ICFP 2026)
+  [10.1145/3828677](https://doi.org/10.1145/3828677); **Linear Types with
+  Dynamic Multiplicities in Dependent Type Theory** (ICFP 2025)
+  [10.1145/3747531](https://doi.org/10.1145/3747531).
+- **Linearly Qualified Types: Generic Inference for Capabilities and
+  Uniqueness** (ICFP 2022) [10.1145/3547626](https://doi.org/10.1145/3547626).
+
+### Inference for dynamic languages and rows (`46-hm-check`)
+
+- **Polymorphic Type Inference for Dynamic Languages** (POPL 2024)
+  [10.1145/3632882](https://doi.org/10.1145/3632882); **Type Inference for
+  Functional and Imperative Dynamic Languages** (OOPSLA 2026)
+  [10.1145/3798220](https://doi.org/10.1145/3798220); **Revisiting Row
+  Polymorphism for Set-Theoretic Types** (OOPSLA 2026)
+  [10.1145/3839505](https://doi.org/10.1145/3839505); **The Simple Essence of
+  Algebraic Subtyping** (ICFP 2020) [10.1145/3409006](https://doi.org/10.1145/3409006);
+  **Practical Type Inference with Levels** (PLDI 2025)
+  [10.1145/3729338](https://doi.org/10.1145/3729338).
+
+### Gradual typing and blame (#799)
+
+- **How to Evaluate Blame for Gradual Types** (ICFP 2021)
+  [10.1145/3473573](https://doi.org/10.1145/3473573) and **Part 2** (ICFP 2023)
+  [10.1145/3607836](https://doi.org/10.1145/3607836); **Graduality and
+  Parametricity: Together Again for the First Time** (POPL 2020)
+  [10.1145/3371114](https://doi.org/10.1145/3371114); **Space-Efficient
+  Polymorphic Gradual Typing, Mostly Parametric** (PLDI 2024)
+  [10.1145/3656441](https://doi.org/10.1145/3656441).
+
+### Logic programming (the Prolog line)
+
+- **The Verse Calculus: A Core Calculus for Deterministic Functional Logic
+  Programming** (ICFP 2023) [10.1145/3607845](https://doi.org/10.1145/3607845);
+  **Finite-Choice Logic Programming** (POPL 2025)
+  [10.1145/3704849](https://doi.org/10.1145/3704849); **Domain-Theoretic
+  Semantics for Functional Logic Programming** (POPL 2026)
+  [10.1145/3776699](https://doi.org/10.1145/3776699); **Flix: A Design for
+  Language-Integrated Datalog** (OOPSLA 2025) [10.1145/3763126](https://doi.org/10.1145/3763126).
+
+### Agents, synthesis and the REPL
+
+- **Statically Contextualizing Large Language Models with Typed Holes** —
+  Blinn, Li, Kim, Omar (OOPSLA 2024). [10.1145/3689728](https://doi.org/10.1145/3689728)
+- **Programming with a Read-Eval-Synth Loop** — Peleg, Gabay, Itzhaky, Yahav
+  (OOPSLA 2020). Synthesis inside the REPL. [10.1145/3428227](https://doi.org/10.1145/3428227)
+- **Automated Program Refinement: Guide and Verify Code Large Language Model
+  with Refinement Calculus** (POPL 2025) [10.1145/3704905](https://doi.org/10.1145/3704905);
+  **SAIL: Sound Abstract Interpreters with LLMs** (PLDI 2026)
+  [10.1145/3808308](https://doi.org/10.1145/3808308);
+  **RunbookFX: Type- and Effect-Safe LLM Synthesis** (ICFP 2026)
+  [10.1145/3828675](https://doi.org/10.1145/3828675).
