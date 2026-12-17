@@ -22,6 +22,7 @@
 - [Codecs](manual/12-codecs.md)
 - [Networking](manual/13-networking.md)
 - [OS Integration](manual/14-os.md)
+- [The Language as Specified by Core](manual/15-lamedh-core.md)
 
 # Reference
 

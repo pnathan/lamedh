@@ -21,6 +21,7 @@ is closed by default. This manual covers the language as of version 0.4.0.
 | [12. Codecs](12-codecs.md) | `JSON`, `URL`, `BASE64`, `HEX`, `MIME`: parse/stringify, percent-encoding, Base64/Hex byte codecs, headers and Content-Type — capability-free pure-data transforms |
 | [13. Networking](13-networking.md) | `NET`, `TCP`, `UDP`: addresses, DNS resolution, TCP connect/listen/accept, UDP bind/send-to/receive-from, `NET-DNS`/`NET-CONNECT`/`NET-LISTEN` capabilities, structured error categories (TLS deferred) |
 | [14. OS Integration](14-os.md) | `OS`, `OS-LINUX`: process identity/environment, time, randomness, process spawn/wait/kill/terminate, signals, Linux file metadata — opaque owned handles, no raw syscall numbers |
+| [15. The Language as Specified by Core](15-lamedh-core.md) | Lamedh Core, the surface-to-Core mapping, the semantics a program may rely on, the Core subset, and how Core is checked (`core-eval`, the Lean reference, theorems T1 and T2) |
 
 Conventions used throughout: REPL results are shown as `; => result`
 comments; commands that need sandbox capabilities show the full command
