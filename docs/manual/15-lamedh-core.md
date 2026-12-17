@@ -333,7 +333,7 @@ interpreter.
    each through `lamedh-core-ref` and compares with `EXPECT`. An uncaught
    `throw` in Lean agrees with a host error; Lean's out-of-fuel is
    inconclusive and must be listed. At the time of writing the subset is
-   36 of the 144 runnable cases and all 36 agree.
+   37 of the 145 runnable cases and all 37 agree.
 3. **Theorems about the Lean semantics**, stated in `lean/Lamedh/Spec.lean`
    and checked by `.github/workflows/lean.yml` with no `sorry`, no axiom
    beyond `propext`, `Classical.choice`, `Quot.sound`:
@@ -348,7 +348,7 @@ interpreter.
 
 What is **not** established. The elaborator is not verified; the agreement
 checks are tests on a finite corpus. The theorems concern the Lean
-semantics, not the Rust evaluator. The subset is small (36 cases) and
+semantics, not the Rust evaluator. The subset is small (37 cases) and
 excludes what §15.4 lists; the selector's own comment in
 `lib/48-elaborate.lisp` is the complete list. A disagreement outside the subset is not a
 Core defect.
