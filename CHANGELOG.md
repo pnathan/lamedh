@@ -8,9 +8,9 @@
   enclosing binder names it; only the special forms of Lean's `specialTerm`
   are allowed; no let/lambda/vau binder of a dynamic symbol), the exclusion of
   `the-environment`, `eval` and `vau` under an elaborator frame (`or`,
-  test-only `cond`, `let*` of two bindings or more), of a `let*` that captures
-  a closure or environment before a later rebinding of a name, of a repeated
-  frame name with environment lookup, and of `defun-typed`/`defun*` (registry
+  test-only `cond`, `let*` of two bindings or more), of a `let*` (also inside a datum) that captures
+  a closure or environment while a later binding rebinds a name the init sees, of a repeated
+  frame name with environment lookup or in a datum, of `(make-environment)` with no argument, and of `defun-typed`/`defun*` (registry
   effects). `(core-corpus-emit CASES OUT)` and `scripts/emit-core-corpus.sh`
   write `STEM.core`, `STEM.expect`, `MANIFEST` and `EXCLUDED` under
   `target/core-corpus/` (36 of the 144 runnable cases at this commit; the count is

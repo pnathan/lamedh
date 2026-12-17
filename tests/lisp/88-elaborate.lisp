@@ -2698,3 +2698,39 @@
   (assert-true ($x1-in '(block b (return-from b (car (quote (1)))))))
   ;; user data beside it still counts
   (assert-equal (core-subset-reason '(block b (car (quote (zz)))))  '(datum-global zz)))
+
+;; ---- review findings on PR 991 ---------------------------------------------
+
+(deftest subset-let-star-rebinding-of-visible-names
+  ;; an outer lexical name, a D3 global, the binding's own name
+  (let ((f '((lambda (f) (let* ((g (lambda () f)) (f 2)) (g))) 1)))
+    (assert-equal (eval f) 2)
+    (assert-equal (core-eval (elaborate f)) 1)
+    (assert-equal ($x1-why f) 'hazard))
+  (assert-equal ($x1-why '(let* ((g (lambda () car)) (car 2)) (g))) 'hazard)
+  (assert-equal ($x1-why '(let* ((x 1) (x (lambda () x))) (x))) 'hazard)
+  ;; a rebinding of a name nobody sees stays in
+  (assert-true ($x1-in '(let* ((g (lambda () 1)) (zz 2)) (g)))))
+
+(deftest subset-datum-let-star-capture-and-repeated-names
+  (assert-equal ($x1-why '((lambda (g) (g (let* ((x 1) (f (lambda () x)) (x 2)) (f)))) (lambda (y) y)))
+                'datum-let*-repeated-name-captured)
+  (assert-true ($x1-in '((lambda (g) (g (let* ((x 1) (f (lambda () x))) (f)))) (lambda (y) y))))
+  (assert-equal ($x1-why '((lambda (f) (f (let ((x 1) (x 2)) x))) (lambda (y) y))) 'datum-repeated-name)
+  (assert-equal ($x1-why '((lambda (f) (let ((x 1) (x 2)) (f x))) (lambda (y) y))) 'repeated-name-lookup)
+  (assert-true ($x1-in '((lambda (f) (let ((x 1) (y 2)) (f x))) (lambda (y) y)))))
+
+(deftest subset-empty-make-environment
+  (assert-equal ($x1-why '((lambda (list) (eval (quote list) (make-environment))) 1)) 'make-environment-empty)
+  (assert-true ($x1-in '((lambda (x) (eval (quote x) (make-environment (the-environment)))) 1))))
+
+(deftest subset-datum-mode-gate-and-vau-body
+  ;; only the term-level quote check excludes this
+  (assert-equal ($x1-why '((lambda (x) (eval x (the-environment))) (quote list))) 'datum-global)
+  ;; a datum vau body is under an environment frame
+  (assert-equal ($x1-why '((lambda (f) (f (vau (a e) (eval a e)))) (lambda (x) x))) 'env-under-frame))
+
+(deftest subset-normalised-names-avoid-user-symbols
+  (let ((tm (core-normalize-term (elaborate '((lambda ($t1 f) (or nil (f $t1))) 5 (lambda (y) y))))))
+    ;; the or-frame gets a name distinct from the user's $T1
+    (assert-true ($elab-mentions-p tm '($t1_)))))

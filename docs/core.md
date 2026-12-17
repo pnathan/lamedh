@@ -427,7 +427,7 @@ deliberately; each is recorded in the header of `lib/48-elaborate.lisp` or in `c
   in the reference and `1` in Core, as in Scheme, Haskell, Common Lisp and
   Kernel. Core keeps the nesting; the Core-subset selector excludes a `let*`
   whose init makes a `lambda`, `vau` or `the-environment` while a later
-  binding rebinds a name bound before that init (#920). Repeats without a
+  binding rebinds a name that init can see: bound above it, outside the `let*`, read as a global, or its own (#920). Repeats without a
   capture agree and stay: `(let* ((x 1) (x (+ x 10))) x)` is `11` in both.
 - **Tail position of `and`, `or`.** See the rows above.
 - **Dynamic status is fixed at elaboration time.** The reference decides per

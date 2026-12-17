@@ -680,9 +680,15 @@ or by a defdynamic form already elaborated in this call."
                     ($elab-let-star-chain (cdr binds) body inner (cons (car b) done))
                     ($elab-body body inner))))
     (when (and ($elab-mentions-p init '(lambda vau $vau the-environment))
-               (let ((rebound nil))
+               (let ((rebound (if (member (car b) done) t nil)) (outer nil))
+                 (dolist (fr scope) (setq outer (append fr outer)))
                  (dolist (later (cdr binds))
-                   (when (member (car later) done) (setq rebound t)))
+                   ;; a later binding of a name that init J can see: bound above,
+                   ;; its own name, bound outside the let*, or read free (a global)
+                   (when (or (member (car later) done) (eq (car later) (car b))
+                             (member (car later) outer)
+                             ($elab-mentions-p init (list (car later))))
+                     (setq rebound t)))
                  rebound))
       ($elab-note 'let*-repeated-name-captured))
     (if dynp
@@ -2312,20 +2318,41 @@ elaborate it against the names ENV binds, then run the Core term in ENV."
 (defun $sub-bind-name (b) (if (consp b) (car b) b))
 (defun $sub-bind-init (b) (if (and (consp b) (consp (cdr b))) (cadr b) nil))
 
+(defun $sub-captures-p (f) ($elab-mentions-p f '(lambda vau $vau the-environment)))
+
+;; the datum twin of the let* rule: an init that makes a closure or environment
+;; while a later binding rebinds a name that init can see
+(defun $sub-star-capture-p (binds bound)
+  (let ((r nil) (seen nil) (rest binds))
+    (while (consp rest)
+      (let* ((b (car rest)) (init ($sub-bind-init b)))
+        (when ($sub-captures-p init)
+          (dolist (later (cdr rest))
+            (let ((n ($sub-bind-name later)))
+              (when (or (member n seen) (eq n ($sub-bind-name b)) (member n bound)
+                        ($elab-mentions-p init (list n)))
+                (setq r t)))))
+        (setq seen (cons ($sub-bind-name b) seen))
+        (setq rest (cdr rest))))
+    r))
+
 (defun $sub-let-form (star args bound under)
   (let* ((binds (car args))
          (names (mapcar #'$sub-bind-name binds))
          (under2 (or under (and star (consp (cdr binds))))))
-    (or ($sub-dynamic-binder names)
-        (if star
-            (let ((b2 bound) (r nil))
-              (dolist (b binds)
-                (when (null r)
-                  (setq r ($sub-form ($sub-bind-init b) b2 under2))
-                  (setq b2 (cons ($sub-bind-name b) b2))))
-              (or r ($sub-forms (cdr args) b2 under2)))
-            (or ($sub-first (lambda (b) ($sub-form ($sub-bind-init b) bound under)) binds)
-                ($sub-forms (cdr args) (append names bound) under))))))
+    (cond (($sub-dynamic-binder names))
+          ;; Lean reads a datum name by the FIRST slot of a frame
+          ((and (not star) ($sub-dup-p names)) (list 'datum-repeated-name ($elab-dup names)))
+          ((and star ($sub-star-capture-p binds bound)) (list 'datum-let*-repeated-name-captured))
+          (star
+           (let ((b2 bound) (r nil))
+             (dolist (b binds)
+               (when (null r)
+                 (setq r ($sub-form ($sub-bind-init b) b2 under2))
+                 (setq b2 (cons ($sub-bind-name b) b2))))
+             (or r ($sub-forms (cdr args) b2 under2))))
+          (t (or ($sub-first (lambda (b) ($sub-form ($sub-bind-init b) bound under)) binds)
+                 ($sub-forms (cdr args) (append names bound) under))))))
 
 (defun $sub-form (f bound under)
   "A datum F read as a form, in the lexical names BOUND; UNDER when it lies under an elaborator frame."
@@ -2348,6 +2375,8 @@ elaborate it against the names ENV binds, then run the Core term in ENV."
                       ($sub-first (lambda (c) ($sub-forms c bound under2)) args)))
                    ((eq h 'lambda)
                     (or ($sub-dynamic-binder ($sub-names (car args)))
+                        (and ($sub-dup-p ($sub-names (car args)))
+                             (list 'datum-repeated-name ($elab-dup ($sub-names (car args)))))
                         ($sub-forms (cdr args) (append ($sub-names (car args)) bound) under)))
                    ((eq h 'vau)
                     (or ($sub-dynamic-binder ($sub-names (car args)))
@@ -2423,14 +2452,23 @@ elaborate it against the names ENV binds, then run the Core term in ENV."
                          (let ((u nil)) (dolist (n names) (when ($sub-uninterned-p n) (setq u t))) u)
                          ($elab-mentions-p tm $sub-env-syms))
                     (list 'env-under-frame h))
-                   ((and names ($sub-dup-p names) ($elab-mentions-p tm $sub-lookup-syms))
+                   ((and names ($sub-dup-p names)
+                         (or $sub-datum-mode ($elab-mentions-p tm $sub-lookup-syms)))
                     (list 'repeated-name-lookup ($elab-dup names)))
                    (t (or ($sub-frames (car tm)) ($sub-frames (cdr tm)))))))))
+
+;; `(make-environment)` with no argument: Lean and core-eval give a world of D3
+;; only, the host every builtin (R3 finding 2, #920).
+(defun $sub-empty-world-p (x)
+  (cond ((consp x) (or (and (eq (car x) 'make-environment) (null (cdr x)))
+                       ($sub-empty-world-p (car x)) ($sub-empty-world-p (cdr x))))
+        (t nil)))
 
 (defun core-term-subset-reason (tm)
   "NIL iff the Core term TM is in the Core subset (D5 and the datum rule), else a list naming why not."
   (setq $sub-datum-mode (if ($elab-mentions-p tm '(dispatch eval)) t nil))
-  (or ($sub-term tm nil) ($sub-frames tm)))
+  (or ($sub-term tm nil) ($sub-frames tm)
+      (and ($sub-empty-world-p tm) (list 'make-environment-empty))))
 
 (defun core-subset-reason (form)
   "NIL iff the surface FORM is in the Core subset, else a list naming why not."
@@ -2455,6 +2493,7 @@ elaborate it against the names ENV binds, then run the Core term in ENV."
 ;; emitted text renames each to $T1, $T2, ... in order of first appearance, so it
 ;; is the same on every run.  (The table is a global, which keeps the walk simple.)
 (def $sub-renames nil)
+(def $sub-rename-root nil)
 
 (defun $sub-rename (x)
   (cond ((consp x) (cons ($sub-rename (car x)) ($sub-rename (cdr x))))
@@ -2462,7 +2501,13 @@ elaborate it against the names ENV binds, then run the Core term in ENV."
          (let ((hit (assoc x $sub-renames)))
            (if hit
                (cdr hit)
-               (let ((new (intern (concat "$T" (princ-to-string (+ 1 (length $sub-renames)))))))
+               (let* ((n (princ-to-string (+ 1 (length $sub-renames))))
+                      (suffix "")
+                      (new (intern (concat "$T" n))))
+                 ;; never take a name the term already uses
+                 (while ($elab-mentions-p $sub-rename-root (list new))
+                   (setq suffix (concat suffix "_"))
+                   (setq new (intern (concat "$T" n suffix))))
                  (setq $sub-renames (append $sub-renames (list (cons x new))))
                  new))))
         (t x)))
@@ -2470,6 +2515,7 @@ elaborate it against the names ENV binds, then run the Core term in ENV."
 (defun core-normalize-term (tm)
   "TM with its uninterned symbols renamed deterministically."
   (setq $sub-renames nil)
+  (setq $sub-rename-root tm)
   ($sub-rename tm))
 
 (defun $sub-file-stem (id)
@@ -2505,6 +2551,10 @@ elaborate it against the names ENV binds, then run the Core term in ENV."
          (ex (cadr sel))
          (manifest "") (excluded "") (seen nil))
     (unless (directory-p out) (create-directory out))
+    ;; drop the output of an earlier run
+    (dolist (f (directory-files out))
+      (when (or (ends-with-p f ".core") (ends-with-p f ".expect"))
+        (delete-file (concat out "/" f))))
     (dolist (c in)
       (let ((stem ($sub-file-stem (car c))))
         (when (member stem seen)
