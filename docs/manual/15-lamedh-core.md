@@ -130,10 +130,12 @@ every clause is class `error` (D8).
 ; => (FENCE (SHELL) (DISPATCH (GLOBAL F)))
 ```
 
-**Definitions.** `def`, `define`, `defun` and `defdynamic` write the global
-cell with `set!` (root frame only), then run the host bookkeeping calls that
-`defun` performs (property lists, call graph, auto-compilation) as ordinary
-`dispatch` terms. The expansion is printed in full in
+**Definitions.** `def` and `define` write the global cell with `set!`, at
+the root frame only; docstrings and host bookkeeping are dropped.
+`defdynamic` writes the dynamic cell, `(set! (dyn S) ...)`, at any depth.
+`defun` expands to `def` of a `lambda` plus the host bookkeeping calls
+(property lists, call graph, auto-compilation) as ordinary `dispatch`
+terms. The expansion is printed in full in
 [Lamedh Core](../core.md#the-defun-expansion).
 
 **Not yet elaborated:** `quasiquote`, `function` (`#'`), `defexpr`,
@@ -153,8 +155,9 @@ and the members of a `seq` are evaluated left to right.
 (The call prints `ab` before its value.)
 
 **2. `let` is parallel.** No init sees a sibling binder. This is theorem T2
-(§15.6): `((lambda (x y) b) e1 e2)` means the parallel `let` of `x`, `y`
-over `e1`, `e2`.
+(§15.6): a literal `lambda` with no rest parameter, applied to as many
+operands as it has parameters, means the parallel `let` of those
+parameters over the operands, in the store after the closure is allocated.
 
 ```lisp
 (let ((x 1)) (let ((x 2) (y x)) y))
@@ -258,6 +261,13 @@ naming why not.
   the subset only if every `(global S)`, `(dyn S)` and `(prim S ...)` in it,
   including symbols that `eval` may read from a datum, names a primitive of
   D3. `(f 1)` for a user `f` is outside; `(cons 1 2)` is inside.
+- **Data read as forms.** A datum that run time reads as a form may use
+  only the special forms the Lean reference translates: `quote if progn
+  lambda vau let let* catch throw unwind-protect and or cond`.
+- **A repeated name in one frame, with environment lookup.** If a frame
+  repeats a name and the term can look names up (`eval`,
+  `the-environment`, `environment-lookup`, `environment-define`), the host
+  takes the last slot and Lean the first.
 - **Environment capture across frames Core adds.** `or`, a `cond` clause
   with only a test, `prog`, a mixed `let` and a `let*` of two bindings or
   more push frames the host does not. `(the-environment)`, `eval` or `vau`
@@ -331,12 +341,14 @@ interpreter.
      out-of-fuel at bound `n`, it reaches the same result at every larger
      bound. With determinism, every completed result is independent of the
      bound.
-   - **T2, `let` is parallel (#923).** Applying a literal `lambda` to as
-     many operands as it has parameters is the parallel `let` of those
-     parameters over the operands.
+   - **T2, `let` is parallel (#923).** Applying a literal `lambda` without
+     a rest parameter to as many operands as it has parameters equals the
+     parallel `let` of those parameters over the operands, in the store
+     after the closure allocation.
 
 What is **not** established. The elaborator is not verified; the agreement
 checks are tests on a finite corpus. The theorems concern the Lean
 semantics, not the Rust evaluator. The subset is small (36 cases) and
-excludes whatever §15.4 lists. A disagreement outside the subset is not a
+excludes what §15.4 lists; the selector's own comment in
+`lib/48-elaborate.lisp` is the complete list. A disagreement outside the subset is not a
 Core defect.
