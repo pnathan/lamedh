@@ -27,10 +27,13 @@
   reached by `dispatch` signals `core-eval: unsupported term`; by `opapp`,
   `core error: opapp operator is not an operative`. Reached through a host
   higher-order function (`funcall`, `apply`) `eval` sees the host's
-  environment. `eval` uses the full elaborator (host macros included, even in a
-  made world); a closure, builtin or float inside an evaluated form is refused.
-  An environment is a tagged host array, so host builtins such as `arrayp` see
-  it; `or`, `let*` and `let` of a dynamic push frames the host does not, so
+  environment. `eval` uses the full elaborator, but a host macro in a form
+  evaluated in a made environment is refused (`core-eval: unsupported term`).
+  An environment, or an environment primitive, passed to a host function other
+  than `eq`, `atom`, `null`, `cons` or a Core closure is refused too (`funcall`,
+  `mapcar`, `arrayp`, `length`, the printer would see a host array or the host
+  environment). A closure, builtin or float inside an evaluated form is
+  refused. `or`, `let*` and `let` of a dynamic push frames the host does not, so
   `eq` on `the-environment` differs there. `elaborate` now keeps the form's own operand list in
   `opapp`/`dispatch` (it was a copy), so an operative receives the very list
   the reference gives it.

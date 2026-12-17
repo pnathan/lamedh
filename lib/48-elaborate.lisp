@@ -1189,7 +1189,14 @@ or by a defdynamic form already elaborated in this call."
        (handler-case (eval (list 'macrop $h) $elab-genv)
          (error (c) nil))))
 
+;; Set by CORE-EVAL while it elaborates a form for run-time `eval` in a world
+;; of its own (a made environment): that world has no host macros, in Lean
+;; (`formTerm` expands none) and in the host (`WHEN` is unbound there).
+(def $elab-no-macros nil)
+
 (defun $elab-macro-expand ($form)
+  (when $elab-no-macros
+    (error "core-eval: unsupported term (a host macro in a form evaluated in a made environment)"))
   (eval (list 'macroexpand (list 'quote $form)) $elab-genv))
 
 ;; ---- E12 (#905): vau, and the application classes app / opapp / dispatch ------
@@ -1764,6 +1771,10 @@ or by a defdynamic form already elaborated in this call."
 
 (defun core-env-p (x) ($core-tagged-p x $core-env-tag))
 
+(def $core-fn-eq (eval 'eq $core-genv))
+(def $core-fn-atom (eval 'atom $core-genv))
+(def $core-fn-null (eval 'null $core-genv))
+(def $core-fn-cons (eval 'cons $core-genv))
 (def $core-fn-eval (eval 'eval $core-genv))
 (def $core-fn-the-environment (eval 'the-environment $core-genv))
 (def $core-fn-make-environment (eval 'make-environment $core-genv))
@@ -1848,11 +1859,29 @@ or by a defdynamic form already elaborated in this call."
   (let ((k ($core-env-prim-kind f)))
     (if k ($core-env-prim k args env) (core-apply f args))))
 
+;; A host function must not see what is not a host value: an environment is a
+;; tagged host array (`arrayp`, `length` and the printer would answer for the
+;; array), and an environment primitive handed to a host higher-order function
+;; (`funcall`, `mapcar`) would run in the host's environment.  Both are refused
+;; explicitly.  Core closures and the primitives that are right on any value
+;; (eq atom null cons) and on environments (the environment primitives) pass.
+(defun $core-host-fn-ok-p (f)
+  (or (core-closure-p f)
+      (and ($core-env-prim-kind f) t)
+      (eq f $core-fn-eq) (eq f $core-fn-atom) (eq f $core-fn-null) (eq f $core-fn-cons)))
+
+(defun $core-check-host-args (f args)
+  (unless ($core-host-fn-ok-p f)
+    (dolist (a args)
+      (when (or (core-env-p a) ($core-env-prim-kind a))
+        (error (string-concat "core-eval: unsupported term (an environment or an environment "
+                              "primitive passed to a host function)"))))))
+
 (defun core-apply (f args)
   "Apply F, a function (a Core closure is one), to the list ARGS.  An operative
 or any other value is `Not a function`, with the host's own message."
   (cond (($core-operative-p f) (funcall f))
-        ((functionp f) (apply f args))
+        ((functionp f) ($core-check-host-args f args) (apply f args))
         ((and f (symbolp f))
          (error (string-concat "Not a function: the symbol " (prin1-to-string f)
                                (if (boundp f)
@@ -1896,10 +1925,12 @@ or any other value is `Not a function`, with the host's own message."
 (defun $core-eval-form (form env)
   "Evaluate the surface FORM, given as data, in ENV (Eval.lean `formTerm`):
 elaborate it against the names ENV binds, then run the Core term in ENV."
-  (let ((saved $elab-pending) (tm nil))
+  (let ((saved $elab-pending) (saved-nm $elab-no-macros) (tm nil))
     (setq $elab-pending nil)
+    (setq $elab-no-macros (eq (aref (aref env 3) 1) 'own))
     (unwind-protect (setq tm ($elab form ($core-env-scope env)))
-      (setq $elab-pending saved))
+      (setq $elab-pending saved)
+      (setq $elab-no-macros saved-nm))
     ($core-ev tm env)))
 
 (defun $core-eval-forms (forms env)
@@ -1950,7 +1981,9 @@ elaborate it against the names ENV binds, then run the Core term in ENV."
              (if (member (cadr tm) '(eval the-environment make-environment
                                      environment-lookup environment-define))
                  ($core-env-prim (cadr tm) args env)
-                 (apply (eval (cadr tm) $core-genv) args))))
+                 (let ((f (eval (cadr tm) $core-genv)))
+                   ($core-check-host-args f args)
+                   (apply f args)))))
           ((eq h 'let)
            (let* ((binds (cadr tm))
                   (vals (make-array (length binds)))

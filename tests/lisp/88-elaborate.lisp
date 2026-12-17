@@ -2400,3 +2400,41 @@
                                              (quote 5))))
                               (lex 0 0)))
                 5))
+
+;; Final review of #989: what the host would answer differently is refused.
+(def $ce4-x 9)
+
+(defun $ce4-refused-p (form)
+  (starts-with-p ($ce3-form-err form) "core-eval: unsupported term"))
+
+(deftest core-eval-refuses-environment-leaks
+  ;; B1, B2: an environment primitive handed to a host higher-order function
+  (assert-true ($ce4-refused-p '(let ((x 1)) (funcall eval 'x))))
+  (assert-true ($ce4-refused-p '(let ((x 1)) (car (mapcar eval '(x))))))
+  (assert-true ($ce4-refused-p '(apply the-environment nil)))
+  (assert-true ($ce4-refused-p '(funcall make-environment)))
+  ;; B5-B8: an environment handed to a host function that would read the array
+  (assert-true ($ce4-refused-p '(arrayp (the-environment))))
+  (assert-true ($ce4-refused-p '(type-of (the-environment))))
+  (assert-true ($ce4-refused-p '(let ((e (the-environment))) (length e))))
+  (assert-true ($ce4-refused-p '(prin1-to-string (the-environment))))
+  (assert-true ($ce4-refused-p '(list (the-environment))))
+  ;; hand-written Core goes through the same check
+  (assert-true (starts-with-p ($ce3-err '(prim arrayp (prim the-environment))) "core-eval: unsupported term"))
+  ;; what stays allowed: identity and structure tests, closures, the primitives
+  (assert-true (core-eval (elaborate '(let ((e (the-environment))) (eq e e)))))
+  (assert-nil (core-eval (elaborate '(let ((e (the-environment))) (null e)))))
+  (assert-true (core-eval (elaborate '(let ((e (the-environment))) (atom e)))))
+  (assert-equal (core-eval (elaborate '(let ((e (the-environment)) (f (lambda (z) 4))) (f e)))) 4)
+  (assert-equal (core-eval (elaborate '(let ((x 3) (ev eval)) (ev 'x)))) 3))
+
+(deftest core-eval-refuses-macros-in-a-made-environment
+  ;; B3, B4: the host and Lean expand none there (WHEN is unbound)
+  (assert-true ($ce4-refused-p '(eval '(when t 5) (make-environment))))
+  (assert-true ($ce4-refused-p '(let ((v (vau (o e) (eval (car o) (make-environment))))) (v (when t 3)))))
+  ;; no macro, no refusal: the world answers as the reference does
+  (assert-equal ($ce3-form-err '(eval '(car '(7 8)) (make-environment))) 7)
+  ;; the host's own environment still expands macros
+  (assert-equal (core-eval (elaborate '(eval '(when t 5)))) 5)
+  ;; and the flag is restored after a refusal
+  (assert-equal (core-eval (elaborate '(eval '(when t 6)))) 6))
