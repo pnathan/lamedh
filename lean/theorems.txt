@@ -2,3 +2,4 @@
 # <statement> is a `def ... : Prop` in Lamedh/Spec/; <proof> is a theorem
 # whose type must be exactly that constant. Guarded path.
 LamedhTest.Mono.evalBoundMonotone Lamedh.Spec.EvalBoundMonotone
+LamedhTest.LetParallel.letIsParallel Lamedh.Spec.LetIsParallel
