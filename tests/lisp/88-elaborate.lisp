@@ -2494,3 +2494,17 @@
   (assert-true ($ce4-refused-p '(error (the-environment))))
   ;; car and cdr take the environment itself shallowly
   (assert-true ($ce4-refused-p '(car (the-environment)))))
+
+;; Fourth review of #989: arithmetic prints a bad operand in its error.
+(deftest core-eval-arithmetic-does-not-leak-environments
+  (assert-true ($ce4-refused-p '(+ 1 (list (the-environment)))))
+  (assert-true ($ce4-refused-p '(* 2 (cons (the-environment) nil))))
+  (assert-true ($ce4-refused-p '(< 1 (list (the-environment)))))
+  ;; a handler does not see the array: the refusal passes it
+  (let ((m ($ce3-form-err '(handler-case (+ 1 (list (the-environment)))
+                             (error (c) (prin1-to-string c))))))
+    (assert-true (starts-with-p m "core-eval: unsupported term"))
+    (assert-nil (string-index-of m "#("))
+    (assert-nil (string-index-of m "HOST")))
+  ;; numbers stay fast and correct
+  (assert-equal (core-eval (elaborate '(+ 1 2 3))) 6))

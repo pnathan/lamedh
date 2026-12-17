@@ -1866,9 +1866,9 @@ or by a defdynamic form already elaborated in this call."
 ;; (`funcall`, `mapcar`) would run in the host's environment.  Both are refused
 ;; explicitly.  Core closures and the functions that neither call nor inspect
 ;; what they are given (eq atom null cons list) and the environment primitives
-;; pass unchecked.  `car`, `cdr` and arithmetic only select a component or read
-;; numbers: they get the SHALLOW check (an environment as the argument itself),
-;; so a loop over a long list stays linear; what they return is checked at its
+;; pass unchecked.  `car` and `cdr` only select a component: they get the SHALLOW check (an environment as the argument itself),
+;; so a loop over a long list stays linear (arithmetic prints a non-number in its
+;; error, so it gets the deep scan, which is O(1) on a number); what they return is checked at its
 ;; next host call.  Every other host function gets the DEEP scan.
 (defun $core-host-fn-ok-p (f)
   (or (core-closure-p f)
@@ -1899,7 +1899,7 @@ or by a defdynamic form already elaborated in this call."
 
 (def $core-scan-budget 200000)
 
-(def $core-shallow-names '(car cdr + - * < = > <= >= /))
+(def $core-shallow-names '(car cdr))
 (def $core-shallow-fns
   (let ((out nil))
     (dolist (n $core-shallow-names)

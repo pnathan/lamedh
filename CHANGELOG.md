@@ -31,7 +31,7 @@
   evaluated in a made environment is refused (`core-eval: unsupported term`).
   An environment, or an environment primitive, passed to a host function other
   than `eq`, `atom`, `null`, `cons`, `list` or a Core closure is refused too:
-  `car`, `cdr` and arithmetic look at the argument itself, every other host
+  `car` and `cdr` look at the argument itself, every other host
   function at the car and cdr of its arguments (bounded walk). The symbol
   `eval`, `the-environment` or `make-environment` found there by a host
   higher-order function such as `funcall` or `apply` is refused (`funcall`,
