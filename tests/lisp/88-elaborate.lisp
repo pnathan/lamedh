@@ -1864,11 +1864,7 @@
   (assert-equal (handler-case (core-eval '(quote 1 2)) (error (e) (error-message e)))
                 "core-eval: not a Core term")
   (assert-equal (handler-case (core-eval 1) (error (e) (error-message e)))
-                "core-eval: not a Core term")
-  ;; the terms of #909 are not in this fragment yet
-  (dolist (tm '((vau (o e) (quote 1)) (opapp (quote 1))))
-    (assert-true (starts-with-p (handler-case (core-eval tm) (error (e) (error-message e)))
-                                "core-eval: unsupported term"))))
+                "core-eval: not a Core term"))
 ;; ---------------------------------------------------------------------------
 ;; CORE-EVAL (R2, #908): catch, throw, unwind-protect, dynbind, handle, fence.
 
@@ -2128,3 +2124,387 @@
                            (file-exists-p "/"))
                     (error (e) 'no))
       (catch 'a (with-capabilities '() (throw 'a 1)))))))
+
+;; ---------------------------------------------------------------------------
+;; CORE-EVAL (R3, #909): vau, opapp, dispatch of an operative, eval and
+;; first-class environments.  Each assertion fails if its clause of $CORE-EV or
+;; of $CORE-ENV-PRIM is removed: without it core-eval signals `unsupported term`.
+
+(defun $ce3-err (tm)
+  (handler-case (core-eval tm) (error (e) (error-message e))))
+
+(defun $ce3-form-err (form)
+  (handler-case (core-eval (elaborate form)) (error (e) (error-message e))))
+
+;; Agreement with the reference, forms that return plain data.
+(deftest core-eval-operatives-agree-with-eval
+  (assert-nil ($ce-disagreeing
+    '(;; opapp: the operands arrive as data, unevaluated
+      ((vau (o e) o) a b c) ((vau (o e) (car o)) x y) ((vau (o e) (length o)) (car 1) (zzz) 3)
+      ((vau (o e) o)) ((vau (o e) (quote k)) (car 1))
+      ;; the body is a sequence, in its own frame (o e)
+      ((vau (o e) (setq o 5) o) 1)
+      ;; the operative's body sees its definition env, not the caller's
+      (let ((x 1)) (let ((f (vau (o e) x))) (let ((x 2)) (f))))
+      (let ((x 1)) ((vau (o e) (setq x 2)) ) x)
+      (let ((x 1)) ((vau (o e) (setq x (+ x 10)) x)))
+      ;; the environment parameter is the caller's env
+      (let ((x 5)) ((vau (o e) (eval (car o) e)) x))
+      (let ((x 5) (y 6)) ((vau (o e) (eval (list (quote +) (car o) (cadr o)) e)) x y))
+      (let ((x 1)) ((vau (o e) (eval (quote (setq x 9)) e))) x)
+      (let ((x 3)) (eval (quote x) ((vau (o e) e))))
+      ;; through a variable, a parameter, a returned value, an argument
+      (let ((op (vau (o e) (cdr o)))) (op 1 2 3))
+      (let ((op (vau (o e) (eval (car o) e))) (x 7)) (op x))
+      ((lambda (op) (op 4 5)) (vau (o e) (car (cdr o))))
+      (let ((mk (lambda (n) (vau (o e) (cons n o))))) ((mk 1) a b))
+      (let ((op (vau (o e) (car o)))) (let ((op2 op)) (op2 z)))
+      ;; a user `if` that evaluates only the arm it needs
+      (let ((my-if (vau (o e) (if (eval (car o) e) (eval (cadr o) e) (eval (car (cddr o)) e)))))
+        (my-if (car (quote (1))) 10 (car 5)))
+      (let ((my-if (vau (o e) (if (eval (car o) e) (eval (cadr o) e) (eval (car (cddr o)) e)))))
+        (my-if nil (car 5) 20))
+      ;; an operative calling an operative
+      (let ((a (vau (o e) (car o))))
+        (let ((b (vau (o e) (cons (quote b) (cdr o))))) (b 1 2)))
+      ((vau (o e) ((vau (o2 e2) (list (car o) (car o2))) inner)) outer)
+      ;; operatives are not applicable
+      (let ((op (vau (o e) o))) (funcall op 1))
+      (let ((op (vau (o e) o))) (mapcar op (quote (1))))
+      ;; eval: forms as data, in the current env, in a given env
+      (eval (quote (+ 1 2))) (eval (list (quote +) 1 2)) (eval 5) (eval "s") (eval :k)
+      (eval (quote (quote a))) (eval nil) (eval (quote nil))
+      (let ((x 4)) (eval (quote x)))
+      (let ((x 4)) (eval (quote (let ((y 1)) (+ x y)))))
+      (let ((f (lambda (n) (* n 2)))) (eval (quote (f 21))))
+      (let ((x 4)) (eval (quote (setq x 5))) x)
+      (let ((x 1)) (let ((e (the-environment))) (let ((x 2)) (eval (quote x) e))))
+      (let ((x 1)) (eval (quote x) (the-environment)))
+      (let ((x 1)) (eval (quote ((lambda (y) (+ x y)) 2))))
+      (let ((x 1)) (eval (quote (lambda (y) (+ x y)))) 0)
+      (eval (quote (eval (quote (+ 1 2)))))
+      (let ((x 1)) (eval (quote (eval (quote x)))))
+      ;; the-environment: one frame, one env
+      (let ((x 1)) (eq (the-environment) (the-environment)))
+      (let ((x 1)) (eq (the-environment) (let ((y 2)) (the-environment))))
+      ;; make-environment: a child sees its parent, a fresh world sees only the primitives
+      (let ((x 1)) (let ((e (make-environment (the-environment)))) (eval (quote x) e)))
+      (let ((e (make-environment))) (eval (quote (cons 1 2)) e))
+      (let ((e (make-environment))) (eval (quote (car (quote (1 2)))) e))
+      (let ((e (make-environment))) (eval (quote (eq 1 2)) e))
+      (let ((e (make-environment))) (eval (quote x) e))
+      (let ((e (make-environment))) (eval (quote $ce-g) e))
+      (let ((x 1)) (eq (make-environment (the-environment)) (make-environment (the-environment))))
+      ;; errors are the reference's
+      (eval 1 2) (eval) (eval 1 2 3) (make-environment 1) (make-environment 1 2)
+      (the-environment 1) (eval (quote (car 1)))
+      (eval (quote zzq-unbound)) (eval (quote (zzq-undefined 1)))))))
+
+;; Hand-written Core, so the test does not depend on the elaborator.
+(deftest core-eval-vau-and-opapp
+  (assert-equal (core-eval '(opapp (vau (o e) (lex 0 0)) a b)) '(a b))
+  (assert-equal (core-eval '(opapp (vau (o e) (lex 0 0)))) nil)
+  ;; the operands are data: a form that would fail is never run
+  (assert-equal (core-eval '(opapp (vau (o e) (quote ok)) (prim car (quote 1)))) 'ok)
+  (assert-equal (core-eval '(opapp (vau (o e) (lex 0 0)) (prim car (quote 1)))) '((prim car (quote 1))))
+  ;; E is the caller's env, a first-class value
+  (assert-true (core-env-p (core-eval '(opapp (vau (o e) (lex 0 1)) x))))
+  ;; the caller's env is the frame the call runs in: (lex 0 0) there is X
+  (assert-equal (core-eval '(let ((x (quote 5)))
+                              (prim environment-lookup (quote x) (opapp (vau (o e) (lex 0 1))))))
+                5)
+  ;; the body's frame parents the DEFINITION env, not the caller's
+  (assert-equal (core-eval '(let ((x (quote 1)))
+                              (let ((f (vau (o e) (lex 1 0))))
+                                (let ((x (quote 2))) (dispatch (lex 1 0))))))
+                1)
+  ;; the operative is a value of its own kind
+  (let ((op (core-eval '(vau (o e) (quote 1))))
+        (op2 (core-eval '(vau (o e) (quote 1)))))
+    (assert-true (core-operative-p op))
+    (assert-nil (core-closure-p op))
+    (assert-nil (core-operative-p (core-eval '(lambda () (quote 1)))))
+    (assert-nil (core-operative-p car))
+    (assert-nil (core-operative-p nil))
+    (assert-nil (eq op op2))
+    (assert-nil (equal op op2))
+    (assert-true (eq op op)))
+  ;; not applicable: the host's message
+  (assert-equal ($ce3-err '(app (vau (o e) (quote 1))))
+                (handler-case (funcall (core-eval '(vau (o e) (quote 1)))) (error (e) (error-message e))))
+  (assert-true (starts-with-p ($ce3-err '(app (vau (o e) (quote 1)))) "Not a function: <vau>"))
+  ;; opapp wants an operative
+  (assert-equal ($ce3-err '(opapp (quote 5) x)) "core error: opapp operator is not an operative: 5")
+  (assert-equal ($ce3-err '(opapp (lambda () (quote 1)) x))
+                (string-concat "core error: opapp operator is not an operative: "
+                               (prin1-to-string (core-eval '(lambda () (quote 1))))))
+  ;; a host fexpr is not run here
+  (assert-true (starts-with-p ($ce3-err '(opapp (global $ce-fx) a)) "core error: opapp operator is not an operative")))
+
+(deftest core-eval-operand-list-is-the-sites-own
+  ;; the same list at every call of one site (Lean `opappV`/`dispatchV`), a
+  ;; different one at another site
+  (assert-true (core-eval '(let ((op (vau (o e) (lex 0 0))))
+                             (let ((site (lambda () (dispatch (lex 1 0) x y))))
+                               (prim eq (app (lex 0 0)) (app (lex 0 0)))))))
+  (assert-nil (core-eval '(let ((op (vau (o e) (lex 0 0))))
+                            (prim eq (dispatch (lex 0 0) x y) (dispatch (lex 0 0) x y)))))
+  (assert-true (core-eval '(let ((op (vau (o e) (lex 0 0))))
+                             (let ((site (lambda () (opapp (lex 1 0) x y))))
+                               (prim eq (app (lex 0 0)) (app (lex 0 0)))))))
+  ;; as in the reference, an operative gets the form's own operand list
+  (let* ((form '(op a b))
+         (tm (elaborate form)))
+    (assert-true (eq (cddr tm) (cdr form)))))
+
+(deftest core-eval-dispatch-decides-by-the-value
+  ;; one site, an applicative and then an operative, as the reference does at run time
+  (assert-equal (core-eval '(let ((f (lambda (a) (lex 0 0))))
+                              (seq (set! (lex 0 0) (vau (o e) (lex 0 0)))
+                                   (dispatch (lex 0 0) (car 1)))))
+                '((car 1)))
+  (assert-equal (core-eval '(let ((f (lambda (a) (lex 0 0))))
+                              (dispatch (lex 0 0) (quote 7))))
+                7)
+  (assert-equal (core-eval '(dispatch (vau (o e) (lex 0 0)) a b)) '(a b))
+  ;; an applicative's operands are forms, evaluated left to right in the caller's env
+  (assert-equal (core-eval '(let ((x (quote 3))) (dispatch (global list) x (quote x) (+ x 1))))
+                '(3 x 4)))
+
+(deftest core-eval-environment-primitives
+  ;; Core: a made world holds the primitives and nothing of the host
+  (assert-equal (core-eval '(let ((e (prim make-environment)))
+                              (prim eval (quote (car (quote (1 2)))) (lex 0 0))))
+                1)
+  (assert-equal ($ce3-err '(prim eval (quote $ce-g) (prim make-environment))) "Unbound variable: $CE-G")
+  (assert-true (core-eval '(let ((e (prim make-environment)))
+                             (prim eq (prim environment-lookup (quote car) (lex 0 0)) (global car)))))
+  (assert-true (core-eval '(let ((e (prim make-environment)))
+                             (prim eq (prim environment-lookup (quote t) (lex 0 0)) (quote t)))))
+  ;; define in a world, read it back, evaluate in it
+  (assert-equal (core-eval '(let ((e (prim make-environment)))
+                              (seq (prim environment-define (quote x) (quote 5) (lex 0 0))
+                                   (prim list (prim environment-lookup (quote x) (lex 0 0))
+                                         (prim eval (quote x) (lex 0 0))
+                                         (prim eval (quote (+ x 1)) (lex 0 0))))))
+                '(5 5 6))
+  (assert-equal (core-eval '(let ((e (prim make-environment)))
+                              (prim environment-define (quote x) (quote 5) (lex 0 0))))
+                'x)
+  ;; the world's environment-lookup is reachable by name, from a form
+  (assert-equal (core-eval '(let ((e (prim make-environment)))
+                              (seq (prim environment-define (quote x) (quote 5) (lex 0 0))
+                                   (prim eval (quote (environment-lookup (quote x) (the-environment))) (lex 0 0)))))
+                5)
+  ;; worlds do not share
+  (assert-equal ($ce3-err '(let ((a (prim make-environment)) (b (prim make-environment)))
+                             (seq (prim environment-define (quote x) (quote 5) (lex 0 0))
+                                  (prim environment-lookup (quote x) (lex 0 1)))))
+                "Unbound variable: X")
+  ;; define in a frame grows it after the existing slots; lexical positions do not move
+  (assert-equal (core-eval '(let ((x (quote 1)))
+                              (seq (prim environment-define (quote y) (quote 2) (prim the-environment))
+                                   (prim list (lex 0 0) (lex 0 1)))))
+                '(1 2))
+  (assert-equal (core-eval '(let ((x (quote 1)))
+                              (seq (prim environment-define (quote x) (quote 9) (prim the-environment))
+                                   (lex 0 0))))
+                9)
+  ;; a child env: reads its parent, defines in its own frame only
+  (assert-equal (core-eval '(let ((x (quote 1)))
+                              (let ((c (prim make-environment (prim the-environment))))
+                                (seq (prim environment-define (quote y) (quote 2) (lex 0 0))
+                                     (prim list (prim environment-lookup (quote x) (lex 0 0))
+                                           (prim eval (quote (list x y)) (lex 0 0))
+                                           (prim eval (quote (quote y)) (lex 0 0)))))))
+                '(1 (1 2) y))
+  (assert-equal ($ce3-err '(let ((x (quote 1)))
+                             (seq (prim environment-define (quote y) (quote 2)
+                                        (prim make-environment (prim the-environment)))
+                                  (prim environment-lookup (quote y) (prim the-environment)))))
+                "Unbound variable: Y")
+  ;; one frame, one env
+  (assert-true (core-eval '(prim eq (prim the-environment) (prim the-environment))))
+  (assert-nil (core-eval '(let ((x (quote 1))) (prim eq (prim the-environment) (app (lambda () (prim the-environment)))))))
+  ;; errors
+  (assert-equal ($ce3-err '(prim eval (quote 1) (quote 2))) "EVAL: second argument must be an environment, got 2")
+  (assert-equal ($ce3-err '(prim eval)) "eval takes 1 or 2 arguments")
+  (assert-equal ($ce3-err '(prim the-environment (quote 1))) "the-environment takes no arguments")
+  (assert-equal ($ce3-err '(prim make-environment (quote 1)))
+                "MAKE-ENVIRONMENT: argument must be an environment, got 1")
+  (assert-equal ($ce3-err '(prim make-environment (quote 1) (quote 2))) "make-environment takes 0 or 1 arguments")
+  (assert-equal ($ce3-err '(prim environment-lookup (quote x))) "environment-lookup requires exactly 2 arguments")
+  (assert-equal ($ce3-err '(prim environment-lookup (quote 1) (prim the-environment)))
+                "ENVIRONMENT-LOOKUP: expected a symbol, got 1")
+  (assert-equal ($ce3-err '(prim environment-lookup (quote x) (quote 3)))
+                "ENVIRONMENT-LOOKUP: expected an environment, got 3")
+  (assert-equal ($ce3-err '(prim environment-lookup (quote zzq-nope) (prim the-environment)))
+                "Unbound variable: ZZQ-NOPE")
+  (assert-equal ($ce3-err '(prim environment-define (quote x) (quote 1)))
+                "environment-define requires exactly 3 arguments")
+  (assert-equal ($ce3-err '(prim environment-define (quote 1) (quote 1) (prim the-environment)))
+                "ENVIRONMENT-DEFINE: expected a symbol, got 1")
+  (assert-equal ($ce3-err '(prim environment-define (quote x) (quote 1) (quote 3)))
+                "ENVIRONMENT-DEFINE: expected an environment, got 3")
+  ;; an environment value that is not a Core env is refused, not misread
+  (assert-equal ($ce3-form-err '(eval (quote 1) (quote (a b))))
+                "EVAL: second argument must be an environment, got (A B)"))
+
+(def $ce3-alias-cell nil)
+
+(deftest core-eval-environment-primitives-by-value
+  ;; a host builtin applied from Core sees the Core caller's env, aliased or not
+  (assert-equal (core-eval (elaborate '(let ((x 1) (ev eval)) (ev (quote x))))) 1)
+  (assert-equal (core-eval (elaborate '(let ((x 2) (te the-environment)) (eval (quote x) (te))))) 2)
+  (assert-equal (core-eval (elaborate '(let ((x 3) (mk make-environment))
+                                         (eval (quote x) (mk (the-environment))))))
+                3)
+  ;; late binding: a rebound name is the new value, not the primitive
+  (assert-equal (core-eval (elaborate '(let ((eval car)) (eval (quote (7 8)))))) 7)
+  ;; in a made world the names are bound to the very primitives
+  (assert-equal ($ce3-form-err '(let ((e (make-environment)))
+                                  (eval (quote (let ((f eval)) (f (quote (list 1))))) e)))
+                "Unbound variable: LIST")
+  ;; a form given to eval can define and use operatives
+  (assert-equal (core-eval (elaborate '(let ((e (make-environment)))
+                                         (eval (quote (let ((q (vau (o e) (car o)))) (q zz))) e))))
+                'zz)
+  ;; a form with a macro the elaborator expands: beyond Lean's subset, still the reference's value
+  (assert-equal (core-eval (elaborate '(eval (quote (when t 5))))) 5))
+
+(deftest core-eval-operative-environment-writes
+  ;; (environment-define) through an operative's caller env changes the caller
+  (assert-equal (core-eval '(let ((x (quote 1)))
+                              (seq (opapp (vau (o e) (prim environment-define (quote x) (quote 8) (lex 0 1))) q)
+                                   (lex 0 0))))
+                8)
+  ;; the operative sees the caller's later growth
+  (assert-equal (core-eval '(let ((x (quote 1)))
+                              (let ((op (vau (o e) (prim environment-lookup (quote y) (lex 0 1)))))
+                                (seq (prim environment-define (quote y) (quote 6) (prim the-environment))
+                                     (dispatch (lex 0 0))))))
+                6)
+  ;; a closure made by eval in an env keeps that env
+  (assert-equal (core-eval (elaborate '(let ((x 5))
+                                         (let ((f (eval (quote (lambda (y) (+ x y))))))
+                                           (setq x 100)
+                                           (f 1)))))
+                101))
+
+(deftest core-eval-r3-review-fixes
+  ;; an elaborator refusal inside an evaluated form is not a program error
+  (assert-true (starts-with-p ($ce3-form-err '(handler-case (eval '(defmacro mm () 1)) (error (c) 'caught)))
+                              "elaborate:"))
+  ;; a frame that grows while letrec fills it keeps later writes
+  (assert-equal (core-eval '(letrec ((a (seq (prim environment-define (quote z) (quote 1) (prim the-environment))
+                                             (quote 5))))
+                              (lex 0 0)))
+                5))
+
+;; Final review of #989: what the host would answer differently is refused.
+(def $ce4-x 9)
+
+(defun $ce4-refused-p (form)
+  (starts-with-p ($ce3-form-err form) "core-eval: unsupported term"))
+
+(deftest core-eval-refuses-environment-leaks
+  ;; B1, B2: an environment primitive handed to a host higher-order function
+  (assert-true ($ce4-refused-p '(let ((x 1)) (funcall eval 'x))))
+  (assert-true ($ce4-refused-p '(let ((x 1)) (car (mapcar eval '(x))))))
+  (assert-true ($ce4-refused-p '(apply the-environment nil)))
+  (assert-true ($ce4-refused-p '(funcall make-environment)))
+  ;; B5-B8: an environment handed to a host function that would read the array
+  (assert-true ($ce4-refused-p '(arrayp (the-environment))))
+  (assert-true ($ce4-refused-p '(type-of (the-environment))))
+  (assert-true ($ce4-refused-p '(let ((e (the-environment))) (length e))))
+  (assert-true ($ce4-refused-p '(prin1-to-string (the-environment))))
+  ;; list neither calls nor inspects: allowed; the printer still refuses what it holds
+  (assert-true ($ce4-refused-p '(prin1-to-string (list (the-environment)))))
+  ;; hand-written Core goes through the same check
+  (assert-true (starts-with-p ($ce3-err '(prim arrayp (prim the-environment))) "core-eval: unsupported term"))
+  ;; what stays allowed: identity and structure tests, closures, the primitives
+  (assert-true (core-eval (elaborate '(let ((e (the-environment))) (eq e e)))))
+  (assert-nil (core-eval (elaborate '(let ((e (the-environment))) (null e)))))
+  (assert-true (core-eval (elaborate '(let ((e (the-environment))) (atom e)))))
+  (assert-equal (core-eval (elaborate '(let ((e (the-environment)) (f (lambda (z) 4))) (f e)))) 4)
+  (assert-equal (core-eval (elaborate '(let ((x 3) (ev eval)) (ev 'x)))) 3))
+
+(deftest core-eval-refuses-macros-in-a-made-environment
+  ;; B3, B4: the host and Lean expand none there (WHEN is unbound)
+  (assert-true ($ce4-refused-p '(eval '(when t 5) (make-environment))))
+  (assert-true ($ce4-refused-p '(let ((v (vau (o e) (eval (car o) (make-environment))))) (v (when t 3)))))
+  ;; no macro, no refusal: the world answers as the reference does
+  (assert-equal ($ce3-form-err '(eval '(car '(7 8)) (make-environment))) 7)
+  ;; the host's own environment still expands macros
+  (assert-equal (core-eval (elaborate '(eval '(when t 5)))) 5)
+  ;; and the flag is restored after a refusal
+  (assert-equal (core-eval (elaborate '(eval '(when t 6)))) 6))
+
+;; Second review of #989: leaks through data and through function designators.
+(deftest core-eval-refuses-environment-leaks-in-data
+  ;; C1: a primitive inside a list given to a host higher-order function
+  (assert-true ($ce4-refused-p '(let ((x 1)) (car (mapcar funcall (cons eval nil) '(x))))))
+  ;; C2: an environment inside a cons given to the printer
+  (assert-true ($ce4-refused-p '(prin1-to-string (cons (the-environment) nil))))
+  ;; C3: an environment in a &rest list
+  (assert-true ($ce4-refused-p '((lambda (&rest a) (prin1-to-string a)) (the-environment))))
+  ;; C4, C5, C6: a symbol naming a primitive as a function designator
+  (assert-true ($ce4-refused-p '(let ((x 1)) (funcall 'eval 'x))))
+  (assert-true ($ce4-refused-p '(let ((x 1)) (apply 'eval '(x)))))
+  (assert-true ($ce4-refused-p '(let ((x 1)) (eq (funcall 'the-environment) (the-environment)))))
+  ;; the same symbols as plain data are not refused
+  (assert-equal (core-eval (elaborate '(list 'eval 'the-environment))) '(eval the-environment))
+  (assert-equal (core-eval (elaborate '(length (list 'eval)))) 1)
+  ;; the walk is bounded: data that exhausts the budget (a cycle would) is refused
+  (let ((saved $core-scan-budget))
+    (setq $core-scan-budget 5)
+    (let ((r ($ce4-refused-p '(length (list 1 2 3 4 5 6)))))
+      (setq $core-scan-budget saved)
+      (assert-true r)))
+  ;; ordinary lists pass
+  (assert-equal (core-eval (elaborate '(reverse (list 1 2 3)))) '(3 2 1)))
+
+;; Third review of #989.
+(deftest core-eval-refuses-nested-designators
+  ;; D1: apply spreads a list that holds the designator
+  (assert-true ($ce4-refused-p '(let ((x 1)) (apply 'funcall '(eval x)))))
+  (assert-true ($ce4-refused-p '(let ((x 1)) (apply 'apply (list 'eval '(x))))))
+  ;; quoted data to a function that calls nothing stays legal
+  (assert-equal (core-eval (elaborate '(car (list 'eval 'x)))) 'eval)
+  (assert-equal (core-eval (elaborate '(length '(eval the-environment)))) 2))
+
+(defun $ce4-sum-loop (n)
+  "Sum the numbers of an N-element list with car/cdr/+ in a Core closure."
+  (core-eval (elaborate
+    (list 'let (list (list 'f nil) (list 'big (list 'quote (let ((l nil) (i n))
+                                                              (while (> i 0) (setq l (cons i l)) (setq i (- i 1)))
+                                                              l))))
+          '(progn (setq f (lambda (l s) (if (null l) s (f (cdr l) (+ s (car l))))))
+                  (f big 0))))))
+
+(deftest core-eval-host-call-check-is-linear-for-car-cdr-arithmetic
+  ;; the deep scan on car/cdr made this loop quadratic (47 s for 4000 elements)
+  (let ((t0 (monotonic-micros)))
+    (assert-equal ($ce4-sum-loop 4000) 8002000)
+    (assert-true (< (- (monotonic-micros) t0) 10000000))))
+
+(deftest core-eval-deep-scan-still-covers-other-host-functions
+  (assert-true ($ce4-refused-p '(equal (the-environment) 1)))
+  (assert-true ($ce4-refused-p '(length (list (the-environment)))))
+  (assert-true ($ce4-refused-p '(error (the-environment))))
+  ;; car and cdr take the environment itself shallowly
+  (assert-true ($ce4-refused-p '(car (the-environment)))))
+
+;; Fourth review of #989: arithmetic prints a bad operand in its error.
+(deftest core-eval-arithmetic-does-not-leak-environments
+  (assert-true ($ce4-refused-p '(+ 1 (list (the-environment)))))
+  (assert-true ($ce4-refused-p '(* 2 (cons (the-environment) nil))))
+  (assert-true ($ce4-refused-p '(< 1 (list (the-environment)))))
+  ;; a handler does not see the array: the refusal passes it
+  (let ((m ($ce3-form-err '(handler-case (+ 1 (list (the-environment)))
+                             (error (c) (prin1-to-string c))))))
+    (assert-true (starts-with-p m "core-eval: unsupported term"))
+    (assert-nil (string-index-of m "#("))
+    (assert-nil (string-index-of m "HOST")))
+  ;; numbers stay fast and correct
+  (assert-equal (core-eval (elaborate '(+ 1 2 3))) 6))
