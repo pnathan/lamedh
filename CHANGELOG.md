@@ -24,9 +24,14 @@
   and bind by name. `(make-environment)` is a world holding the D3
   primitives and `T`, as in `lean/Lamedh/Eval.lean` (the host's holds every
   builtin). Environments are values (`core-env-p`). A host macro, fexpr or vau
-  still signals `core-eval: unsupported term`. Reached through a host
+  reached by `dispatch` signals `core-eval: unsupported term`; by `opapp`,
+  `core error: opapp operator is not an operative`. Reached through a host
   higher-order function (`funcall`, `apply`) `eval` sees the host's
-  environment. `elaborate` now keeps the form's own operand list in
+  environment. `eval` uses the full elaborator (host macros included, even in a
+  made world); a closure, builtin or float inside an evaluated form is refused.
+  An environment is a tagged host array, so host builtins such as `arrayp` see
+  it; `or`, `let*` and `let` of a dynamic push frames the host does not, so
+  `eq` on `the-environment` differs there. `elaborate` now keeps the form's own operand list in
   `opapp`/`dispatch` (it was a copy), so an operative receives the very list
   the reference gives it.
 - **`core-eval` runs `catch`, `throw`, `unwind-protect`, `dynbind`, `handle` and `fence` (#908, part of #889).**

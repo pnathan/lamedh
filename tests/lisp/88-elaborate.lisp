@@ -2362,10 +2362,9 @@
   ;; late binding: a rebound name is the new value, not the primitive
   (assert-equal (core-eval (elaborate '(let ((eval car)) (eval (quote (7 8)))))) 7)
   ;; in a made world the names are bound to the very primitives
-  (assert-equal (core-eval (elaborate '(let ((e (make-environment)))
-                                         (eval (quote (let ((f eval)) (f (quote (car (quote (4 5)))))))
-                                               e))))
-                4)
+  (assert-equal ($ce3-form-err '(let ((e (make-environment)))
+                                  (eval (quote (let ((f eval)) (f (quote (list 1))))) e)))
+                "Unbound variable: LIST")
   ;; a form given to eval can define and use operatives
   (assert-equal (core-eval (elaborate '(let ((e (make-environment)))
                                          (eval (quote (let ((q (vau (o e) (car o)))) (q zz))) e))))
@@ -2391,3 +2390,13 @@
                                            (setq x 100)
                                            (f 1)))))
                 101))
+
+(deftest core-eval-r3-review-fixes
+  ;; an elaborator refusal inside an evaluated form is not a program error
+  (assert-true (starts-with-p ($ce3-form-err '(handler-case (eval '(defmacro mm () 1)) (error (c) 'caught)))
+                              "elaborate:"))
+  ;; a frame that grows while letrec fills it keeps later writes
+  (assert-equal (core-eval '(letrec ((a (seq (prim environment-define (quote z) (quote 1) (prim the-environment))
+                                             (quote 5))))
+                              (lex 0 0)))
+                5))

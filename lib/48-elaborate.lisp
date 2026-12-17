@@ -889,7 +889,7 @@ or by a defdynamic form already elaborated in this call."
 
 (defun $elab-label (form scope)
   (let ((n ($elab-proper-length form)))
-    (cond ((not (= n 3)) (error "elaborate: label takes a name and a lambda expression"))
+    (cond ((/= n 3) (error "elaborate: label takes a name and a lambda expression"))
           ((not (and (consp (caddr form)) (eq (car (caddr form)) 'lambda)))
            (error "elaborate: label expression must be a lambda expression"))
           (t (let* ((name ($elab-def-name (cadr form) "label"))
@@ -1962,10 +1962,11 @@ elaborate it against the names ENV binds, then run the Core term in ENV."
           ((eq h 'letrec)
            (let* ((binds (cadr tm))
                   (env2 ($core-push env (mapcar #'car binds) (make-array (length binds))))
-                  (vals (aref (aref env2 1) 2))
                   (i 0))
              (dolist (b binds)
-               (aset vals i ($core-ev (cadr b) env2))
+               ;; re-read the array: a frame that grows swaps it
+               (let ((v ($core-ev (cadr b) env2)))
+                 (aset (aref (aref env2 1) 2) i v))
                (setq i (+ i 1)))
              ($core-ev (car (cddr tm)) env2)))
           ;; R2 (#908): non-local exits, dynamic binding, handlers, fences
@@ -2005,7 +2006,8 @@ elaborate it against the names ENV binds, then run the Core term in ENV."
           (error (c)
             ;; core-eval's own refusals are not conditions of the program run:
             ;; they pass every handle, never become the handler's value
-            (if (starts-with-p (error-message c) "core-eval: unsupported term")
+            (if (or (starts-with-p (error-message c) "core-eval: unsupported term")
+                    (starts-with-p (error-message c) "elaborate:"))
                 (error (error-message c))
                 nil)
             (let ((vals (make-array 1)))
