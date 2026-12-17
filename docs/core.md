@@ -424,7 +424,11 @@ deliberately; each is recorded in the header of `lib/48-elaborate.lisp` or in `c
   elaborated, where the reference raises them when the form is reached.
 - **`let*` with a repeated name.** The reference uses one shared frame; Core
   nests `let`s. `(let* ((x 1) (f (lambda () x)) (x 2)) (funcall f))` is `2`
-  in the reference and `1` in Core (#889, pending decision on #920).
+  in the reference and `1` in Core, as in Scheme, Haskell, Common Lisp and
+  Kernel. Core keeps the nesting; the Core-subset selector excludes a `let*`
+  whose init makes a `lambda`, `vau` or `the-environment` while a later
+  binding rebinds a name bound before that init (#920). Repeats without a
+  capture agree and stay: `(let* ((x 1) (x (+ x 10))) x)` is `11` in both.
 - **Tail position of `and`, `or`.** See the rows above.
 - **Dynamic status is fixed at elaboration time.** The reference decides per
   reference at run time; a closure built before a later `defdynamic` differs

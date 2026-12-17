@@ -2508,3 +2508,193 @@
     (assert-nil (string-index-of m "HOST")))
   ;; numbers stay fast and correct
   (assert-equal (core-eval (elaborate '(+ 1 2 3))) 6))
+
+;; ---------------------------------------------------------------------------
+;; X1 (#920): the Core-subset selector.  Each exclusion has an include twin that
+;; differs in the one feature, so a rule that is deleted or over-widened fails.
+
+(defdynamic *x1-dyn* 0)
+
+(defun $x1-in (form) (core-subset-p form))
+(defun $x1-why (form) (car (core-subset-reason form)))
+
+(deftest subset-d3-only-terms-are-members
+  (assert-true ($x1-in '(car (quote (1 2)))))
+  (assert-true ($x1-in '(+ 1 2)))
+  (assert-true ($x1-in '(quote (a b))))
+  (assert-true ($x1-in '(with-capabilities (quote ()) 1))))
+
+(deftest subset-global-outside-d3-is-excluded
+  (assert-equal (core-subset-reason '(list 1 2)) '(global list))
+  (assert-equal (core-subset-reason '(setq zz 1)) '(global zz))
+  (assert-equal (core-subset-reason '(funcall car 1)) '(global funcall))
+  ;; a term-level helper agrees on a hand-written term
+  (assert-nil (core-term-subset-reason '(dispatch (global car) (quote (1)))))
+  (assert-equal (core-term-subset-reason '(app (global list) (quote 1))) '(global list))
+  (assert-equal (core-term-subset-reason '(prim file-exists-p (quote "/"))) '(prim file-exists-p))
+  (assert-nil (core-term-subset-reason '(prim car (quote (1))))))
+
+;; datum rule, worked examples of the decisions comment on #920
+(deftest subset-datum-rule-eval-of-a-global-symbol
+  (assert-equal (core-subset-reason '(eval (quote list) (the-environment)))
+                '(datum-global list))
+  (assert-true ($x1-in '(eval (quote (car (quote (1 2)))) (the-environment)))))
+
+(deftest subset-datum-rule-is-scope-aware
+  ;; X is a lexical variable: the blanket rule would exclude this
+  (assert-true ($x1-in '((lambda (f x) (f x)) car (quote (1)))))
+  ;; Y is global
+  (assert-equal (core-subset-reason '((lambda (f) (f y)) car)) '(datum-global y))
+  ;; a binder inside the datum names it
+  (assert-true ($x1-in '((lambda (f) (f ((lambda (y) y) 1))) car)))
+  (assert-true ($x1-in '((lambda (f) (f (let ((y 1)) y))) (lambda (x) x))))
+  (assert-true ($x1-in '((lambda (f) (f (let* ((y 1) (z y)) z))) (lambda (x) x)))))
+
+(deftest subset-datum-rule-macro-and-special-form-heads
+  (assert-equal (core-subset-reason '((lambda (f) (f (when t 1))) (lambda (x) x)))
+                '(datum-global when))
+  (assert-true ($x1-in '((lambda (f) (f (if t 1 2))) (lambda (x) x))))
+  (assert-true ($x1-in '((lambda (f) (f (cond (t 1)))) (lambda (x) x))))
+  (assert-true ($x1-in '((lambda (f) (f (and t 1) (or nil 2) (progn 3))) (lambda (x y z) z))))
+  ;; a special form outside Lean's specialTerm set
+  (assert-equal (core-subset-reason '((lambda (f) (f (setq q 1))) (lambda (x) x)))
+                '(datum-special-form setq))
+  (assert-equal (core-subset-reason '((lambda (f) (f (block b 1))) (lambda (x) x)))
+                '(datum-special-form block)))
+
+(deftest subset-datum-rule-dynamic-binder
+  ;; *x1-dyn* is dynamic: Lean's formTerm binds it lexically, the host dynamically
+  (assert-equal (core-subset-reason
+                 '((lambda (g f) (f (let ((*x1-dyn* 2)) (g)))) (lambda () 1) (lambda (x) x)))
+                '(datum-dynamic-binder *x1-dyn*))
+  (assert-equal (core-subset-reason
+                 '((lambda (g f) (f (let* ((*x1-dyn* 2)) (g)))) (lambda () 1) (lambda (x) x)))
+                '(datum-dynamic-binder *x1-dyn*))
+  (assert-equal (core-subset-reason
+                 '((lambda (f) (f ((lambda (*x1-dyn*) 1) 2))) (lambda (x) x)))
+                '(datum-dynamic-binder *x1-dyn*))
+  ;; the same shape with an ordinary name stays in
+  (assert-true ($x1-in
+                '((lambda (g f) (f (let ((x1-plain 2)) (g)))) (lambda () 1) (lambda (x) x)))))
+
+(deftest subset-datum-rule-only-applies-with-dispatch-or-eval
+  ;; no dispatch, no EVAL: a quoted symbol is inert data
+  (assert-true ($x1-in '(quote (list when))))
+  (assert-true ($x1-in '((lambda (x) x) (quote when))))
+  ;; with a dispatch present the same quote counts
+  (assert-equal (core-subset-reason '(car (quote (list when)))) '(datum-global list)))
+
+;; let* with a repeated name (decision 2, narrow predicate)
+(deftest subset-let-star-repeat-captured-by-a-closure
+  (let ((captured '(let* ((x 1) (f (lambda () x)) (x 2)) ((lambda (h) (h)) f))))
+    ;; the program differs: host shared frame 2, Core nested lets 1
+    (assert-equal (eval captured) 2)
+    (assert-equal (core-eval (elaborate captured)) 1)
+    (assert-equal (core-subset-reason captured) '(hazard let*-repeated-name-captured)))
+  ;; the environment is captured the same way
+  (assert-equal ($x1-why '(let* ((x 1) (e (the-environment)) (x 2)) 3)) 'hazard)
+  ;; a vau, too
+  (assert-equal ($x1-why '(let* ((x 1) (o (vau (a b) x)) (x 2)) 3)) 'hazard))
+
+(deftest subset-let-star-benign-repeats-stay-in
+  ;; no closure: host and Core agree (11)
+  (let ((f '(let* ((x 1) (x (+ x 10))) x)))
+    (assert-equal (eval f) 11)
+    (assert-equal (core-eval (elaborate f)) 11)
+    (assert-true ($x1-in f)))
+  ;; a closure in the BODY, after the last binding, sees the same frame
+  (assert-true ($x1-in '(let* ((x 1) (x 2)) ((lambda () x)))))
+  ;; a closure, but no rebinding
+  (assert-true ($x1-in '(let* ((x 1) (f (lambda () x)) (y 2)) ((lambda (h) (h)) f))))
+  ;; a rebinding of a name that is NOT in scope at the closure: the closure
+  ;; init names y, which is bound only later (a global reference, D5's business)
+  (assert-true ($x1-in '(let* ((x 1) (y 2) (g (lambda () x)) (z 3)) ((lambda (h) (h)) g)))))
+
+;; the-environment under a frame the elaborator pushes
+(deftest subset-environment-under-elaborator-frames
+  (let ((f '(eq (the-environment) (or nil (the-environment)))))
+    (assert-equal (eval f) t)
+    (assert-nil (core-eval (elaborate f)))
+    (assert-equal (core-subset-reason f) '(env-under-frame the-environment)))
+  (assert-true ($x1-in '(eq (the-environment) (the-environment)))))
+
+(deftest subset-environment-under-frames-at-term-level
+  ;; or, test-only cond: a frame with an uninterned name, which the host lacks
+  (assert-equal (core-subset-reason '(or nil (the-environment))) '(env-under-frame let))
+  (assert-equal (core-subset-reason '(cond (nil) (t (the-environment)))) '(env-under-frame let))
+  (assert-equal (core-subset-reason '(or nil (eval 1 (the-environment)))) '(env-under-frame let))
+  (assert-equal (core-subset-reason '(or nil (vau (a e) a))) '(env-under-frame let))
+  ;; the frame rule on a hand-written term: an uninterned name is the elaborator's
+  (assert-equal (core-term-subset-reason
+                 (list 'let (list (list (gensym) '(quote 1))) '(dispatch (global the-environment))))
+                '(env-under-frame let))
+  (assert-nil (core-term-subset-reason
+               '(let ((x (quote 1))) (dispatch (global the-environment)))))
+  ;; the same bodies without the frame stay in
+  (assert-true ($x1-in '(the-environment)))
+  (assert-true ($x1-in '(if nil 1 (the-environment))))
+  (assert-true ($x1-in '(and nil (the-environment))))
+  ;; an or that never mentions the environment stays in
+  (assert-true ($x1-in '(or nil (car (quote (1))))))
+  ;; let*: two bindings are two nested frames, one is the host's single frame
+  (assert-equal (core-subset-reason '(let* ((a 1) (b 2)) (the-environment))) '(hazard env-under-let*))
+  (assert-true ($x1-in '(let* ((a 1)) (the-environment))))
+  (assert-true ($x1-in '(let ((a 1) (b 2)) (the-environment))))
+  ;; a mixed let binds a dynamic symbol, a cell outside D3 (D5 excludes it first)
+  (assert-equal (core-subset-reason '(let ((a 1) (*x1-dyn* 2)) (the-environment)))
+                '(dyn *x1-dyn*)))
+
+(deftest subset-environment-under-frames-inside-datums
+  (assert-equal ($x1-why '((lambda (f) (f (or nil (the-environment)))) (lambda (x) x))) 'env-under-frame)
+  (assert-equal ($x1-why '((lambda (f) (f (let* ((a 1) (b 2)) (the-environment)))) (lambda (x) x)))
+                'env-under-frame)
+  (assert-equal ($x1-why '((lambda (f) (f (cond (nil) (t (the-environment))))) (lambda (x) x)))
+                'env-under-frame)
+  (assert-true ($x1-in '((lambda (f) (f (let* ((a 1)) (the-environment)))) (lambda (x) x))))
+  (assert-true ($x1-in '((lambda (f) (f (or nil 1))) (lambda (x) x)))))
+
+(deftest subset-repeated-frame-name-with-lookup
+  ;; host and Core take the last slot, Lean the first
+  (assert-equal (core-subset-reason '(let ((x 1) (x 2)) (eval (quote x) (the-environment))))
+                '(repeated-name-lookup x))
+  (assert-true ($x1-in '(let ((x 1) (x 2)) x)))
+  (assert-true ($x1-in '(let ((x 1) (y 2)) (eval (quote x) (the-environment))))))
+
+(deftest subset-registry-effects-and-capability-lists
+  (assert-equal ($x1-why '(declare-typed f (int64) int64)) 'elaborate)
+  (assert-equal ($x1-why '(defstruct-typed pt (x int64))) 'elaborate)
+  (assert-equal ($x1-why '(check-type 1 int64)) 'elaborate)
+  (assert-equal ($x1-why '(jit-optimize f)) 'elaborate)
+  (assert-equal (core-subset-reason '(defun-typed (f int64) ((x int64)) x)) '(hazard typed-registry))
+  (assert-equal (core-subset-reason '(defun* f ((x int64)) x)) '(hazard typed-registry))
+  ;; a computed capability list is not a Core fence
+  (assert-equal ($x1-why '(with-capabilities (list 1) 1)) 'elaborate)
+  (assert-true ($x1-in '(with-capabilities (quote (read-fs)) (quote 1)))))
+
+(defmacro $x1-m () (progn (elaborate '(let* ((x 1) (f (lambda () x)) (x 2)) f)) 1))
+
+(deftest subset-hazards-do-not-leak-between-elaborations
+  (assert-equal ($x1-why '(or nil (the-environment))) 'env-under-frame)
+  (assert-nil (core-subset-reason '(+ 1 2)))
+  (assert-nil $elab-last-hazards)
+  ;; a macro that elaborates re-entrantly does not clear or leak the outer notes
+  (assert-nil (core-subset-reason '($x1-m)))
+  (assert-equal ($x1-why '(let* ((x 1) (f (lambda () x)) (x 2)) (progn ($x1-m) 1))) 'hazard))
+
+(deftest subset-case-forms-and-normalised-terms
+  (assert-equal (core-case-form "1 2") '(progn 1 2))
+  (assert-equal (core-case-form "") '(progn))
+  (let ((tm (core-normalize-term (elaborate '(or nil (or nil 0))))))
+    (assert-equal tm
+                  '(let (($t1 (quote nil)))
+                     (if (lex 0 0) (lex 0 0)
+                         (let (($t2 (quote nil))) (if (lex 0 0) (lex 0 0) (quote 0)))))))
+  ;; normalising is repeatable
+  (assert-equal (core-normalize-term (elaborate '(or 1 2))) (core-normalize-term (elaborate '(or 1 2)))))
+
+(deftest subset-derived-exit-tags-are-not-datum-globals
+  ;; the block's catch tag is the elaborator's own quote body
+  (assert-true ($x1-in '(block b (car (quote (1))))))
+  (assert-true ($x1-in '(block b (return-from b (car (quote (1)))))))
+  ;; user data beside it still counts
+  (assert-equal (core-subset-reason '(block b (car (quote (zz)))))  '(datum-global zz)))
