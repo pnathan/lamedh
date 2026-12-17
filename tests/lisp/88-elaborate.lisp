@@ -1865,10 +1865,266 @@
                 "core-eval: not a Core term")
   (assert-equal (handler-case (core-eval 1) (error (e) (error-message e)))
                 "core-eval: not a Core term")
-  ;; the terms of #908 and #909 are not in this fragment yet
-  (dolist (tm '((catch (quote a) (quote 1)) (throw (quote a) (quote 1))
-                (unwind-protect (quote 1) (quote 2)) (dynbind () (quote 1))
-                (handle (quote 1) ()) (fence () (quote 1))
-                (vau (o e) (quote 1)) (opapp (quote 1))))
+  ;; the terms of #909 are not in this fragment yet
+  (dolist (tm '((vau (o e) (quote 1)) (opapp (quote 1))))
     (assert-true (starts-with-p (handler-case (core-eval tm) (error (e) (error-message e)))
                                 "core-eval: unsupported term"))))
+;; ---------------------------------------------------------------------------
+;; CORE-EVAL (R2, #908): catch, throw, unwind-protect, dynbind, handle, fence.
+
+(defdynamic *ce2-d* 1)
+(defdynamic *ce2-e* 2)
+(def $ce2-log nil)
+(defun $ce2-note (x) (setq $ce2-log (cons x $ce2-log)) x)
+
+(defun $ce2-err (tm)
+  (handler-case (core-eval tm) (error (e) (error-message e))))
+
+;; Hand-written Core: each assertion fails if its clause of $CORE-EV is removed.
+(deftest core-eval-catch-throw
+  (assert-equal (core-eval '(catch (quote a) (throw (quote a) (quote 5)))) 5)
+  ;; no throw: the body's value
+  (assert-equal (core-eval '(catch (quote a) (quote 7))) 7)
+  ;; the throw leaves the pending computation: the + never runs
+  (assert-equal (core-eval '(catch (quote a) (prim + (quote 1) (throw (quote a) (quote 5))))) 5)
+  ;; the innermost matching catch takes it; a non-matching one lets it pass
+  (assert-equal (core-eval '(catch (quote a) (prim + (quote 10) (catch (quote b) (throw (quote a) (quote 1)))))) 1)
+  (assert-equal (core-eval '(catch (quote a) (prim + (quote 10) (catch (quote a) (throw (quote a) (quote 1)))))) 11)
+  ;; tags are compared with EQUAL, not EQ
+  (assert-equal (core-eval '(catch (quote "s") (throw (quote "s") (quote 3)))) 3)
+  (assert-equal (core-eval '(catch (quote (1 2)) (throw (quote (1 2)) (quote 4)))) 4)
+  ;; tag and value are evaluated, the tag first, once each
+  (set '$ce2-log nil)
+  (assert-equal (core-eval '(catch (prim $ce2-note (quote a))
+                              (throw (prim $ce2-note (quote a)) (prim $ce2-note (quote v)))))
+                'v)
+  (assert-equal (reverse $ce2-log) '(a a v))
+  ;; a throw out of a closure called inside the catch
+  (assert-equal (core-eval '(catch (quote k)
+                              (app (lambda (f) (app (lex 0 0) (quote 9)))
+                                   (lambda (x) (throw (quote k) (prim list (lex 0 0)))))))
+                '(9))
+  ;; an error in the tag form passes on and the body is not run
+  (set '$ce2-log nil)
+  (assert-equal ($ce2-err '(catch (prim car (quote 1)) (prim $ce2-note (quote ran))))
+                (handler-case (car 1) (error (e) (error-message e))))
+  (assert-nil $ce2-log)
+  ;; an error in the body passes through a catch
+  (assert-equal ($ce2-err '(catch (quote a) (global $ce2-never-bound)))
+                "Unbound variable: $CE2-NEVER-BOUND"))
+
+(deftest core-eval-unwind-protect
+  (set '$ce2-log nil)
+  (assert-equal (core-eval '(unwind-protect (prim $ce2-note (quote body)) (prim $ce2-note (quote clean)))) 'body)
+  (assert-equal (reverse $ce2-log) '(body clean))
+  ;; the cleanup runs on a throw, and the throw is still delivered
+  (set '$ce2-log nil)
+  (assert-equal (core-eval '(catch (quote a)
+                              (unwind-protect (throw (quote a) (quote 1)) (prim $ce2-note (quote clean)))))
+                1)
+  (assert-equal $ce2-log '(clean))
+  ;; ... and on an error, which is still signalled
+  (set '$ce2-log nil)
+  (assert-equal ($ce2-err '(unwind-protect (prim car (quote 1)) (prim $ce2-note (quote clean))))
+                (handler-case (car 1) (error (e) (error-message e))))
+  (assert-equal $ce2-log '(clean))
+  ;; the cleanup's own value, error or throw never replaces the body's outcome
+  (assert-equal (core-eval '(unwind-protect (quote 1) (quote 2))) 1)
+  (assert-equal ($ce2-err '(unwind-protect (prim error (quote "a")) (prim error (quote "b")))) "a")
+  (assert-equal (core-eval '(catch (quote a) (unwind-protect (throw (quote a) (quote 1)) (throw (quote a) (quote 2))))) 1)
+  ;; the cleanup's store effects stay
+  (assert-equal (core-eval '(let ((n (quote 0)))
+                              (seq (unwind-protect (quote 1) (set! (lex 0 0) (quote 5))) (lex 0 0))))
+                5)
+  ;; the cleanup does not run when the body is never started: an error in the
+  ;; enclosing tag form precedes the whole term
+  (set '$ce2-log nil)
+  ($ce2-err '(catch (prim car (quote 1)) (unwind-protect (quote 1) (prim $ce2-note (quote clean)))))
+  (assert-nil $ce2-log))
+
+(deftest core-eval-handle
+  (assert-equal (core-eval '(handle (quote 1) ((error e (quote 2))))) 1)
+  ;; the handler body sees the condition in a fresh frame over the env
+  (assert-equal (core-eval '(handle (prim car (quote 1)) ((error e (prim error-message (lex 0 0))))))
+                (handler-case (car 1) (error (e) (error-message e))))
+  (assert-equal (core-eval '(let ((z (quote 8)))
+                              (handle (prim error (quote "boom")) ((error e (prim list (prim error-message (lex 0 0)) (lex 1 0)))))))
+                '("boom" 8))
+  ;; the handler runs after the body's effects
+  (assert-equal (core-eval '(let ((n (quote 0)))
+                              (handle (seq (set! (lex 0 0) (quote 1)) (prim error (quote "x")))
+                                      ((error e (lex 1 0))))))
+                1)
+  ;; a throw is not a condition: it passes through handle
+  (assert-equal (core-eval '(catch (quote a) (handle (throw (quote a) (quote 3)) ((error e (quote 4)))))) 3)
+  ;; the first clause of class ERROR; a clause of another class never matches
+  (assert-equal (core-eval '(handle (prim error (quote "x")) ((error e (quote 1)) (error e (quote 2))))) 1)
+  (assert-equal (core-eval '(handle (prim error (quote "x")) ((warning e (quote 1)) (error e (quote 2))))) 2)
+  (assert-equal ($ce2-err '(handle (prim error (quote "x")) ((warning e (quote 1)))))  "x")
+  (assert-equal ($ce2-err '(handle (prim error (quote "x")) ())) "x")
+  ;; an error inside the handler is not handled by the same handle
+  (assert-equal ($ce2-err '(handle (prim error (quote "x")) ((error e (prim error (quote "y")))))) "y")
+  ;; an error from a nested closure
+  (assert-equal (core-eval '(handle (app (lambda (x) (prim car (lex 0 0))) (quote 1)) ((error e (quote caught)))))
+                'caught))
+
+(deftest core-eval-dynbind-host
+  (set '*ce2-d* 1)
+  (assert-equal (core-eval '(dynbind (((dyn *ce2-d*) (quote 2))) (dyn *ce2-d*))) 2)
+  (assert-equal *ce2-d* 1)
+  ;; global and dyn name the same cell, so (global S) sees the binding too
+  (assert-equal (core-eval '(dynbind (((dyn *ce2-d*) (quote 2))) (global *ce2-d*))) 2)
+  ;; a closure called inside sees it, and one called outside does not
+  (assert-equal (core-eval '(let ((f (lambda () (dyn *ce2-d*))))
+                              (prim list (dynbind (((dyn *ce2-d*) (quote 2))) (app (lex 0 0))) (app (lex 0 0)))))
+                '(2 1))
+  ;; every init runs first, in order, in the OUTER binding
+  (assert-equal (core-eval '(dynbind (((dyn *ce2-d*) (quote 5)) ((dyn *ce2-e*) (dyn *ce2-d*))) (prim list (dyn *ce2-d*) (dyn *ce2-e*))))
+                '(5 1))
+  ;; nested, the inner shadows and is undone first
+  (assert-equal (core-eval '(dynbind (((dyn *ce2-d*) (quote 2)))
+                              (prim list (dynbind (((dyn *ce2-d*) (quote 3))) (dyn *ce2-d*)) (dyn *ce2-d*))))
+                '(3 2))
+  ;; an assignment inside is undone on exit
+  (assert-equal (core-eval '(seq (dynbind (((dyn *ce2-d*) (quote 2))) (set! (dyn *ce2-d*) (quote 9))) (dyn *ce2-d*))) 1)
+  (assert-equal (core-eval '(dynbind () (quote 6))) 6)
+  ;; restored on an error and on a throw
+  (assert-equal ($ce2-err '(dynbind (((dyn *ce2-d*) (quote 2))) (prim error (quote "x")))) "x")
+  (assert-equal *ce2-d* 1)
+  (assert-equal (core-eval '(catch (quote a) (dynbind (((dyn *ce2-d*) (quote 2))) (throw (quote a) (quote 0))))) 0)
+  (assert-equal *ce2-d* 1)
+  ;; an error in an init installs nothing, and the later inits do not run
+  (set '$ce2-log nil)
+  ($ce2-err '(dynbind (((dyn *ce2-d*) (prim car (quote 1))) ((dyn *ce2-e*) (prim $ce2-note (quote ran)))) (quote 1)))
+  (assert-nil $ce2-log)
+  (assert-equal *ce2-d* 1)
+  ;; a repeated symbol: the last binding wins, both are undone
+  (assert-equal (core-eval '(dynbind (((dyn *ce2-d*) (quote 2)) ((dyn *ce2-d*) (quote 3))) (dyn *ce2-d*))) 3)
+  (assert-equal *ce2-d* 1)
+  ;; a bound symbol the host does not know as dynamic: saved, written, restored
+  (set '$ce2-plain 1)
+  (assert-equal (core-eval '(dynbind (((dyn $ce2-plain) (quote 2))) (prim list (dyn $ce2-plain) (prim eval (quote $ce2-plain)))))
+                '(2 2))
+  (assert-equal $ce2-plain 1)
+  (assert-equal ($ce2-err '(catch (quote a) (dynbind (((dyn $ce2-plain) (quote 2))) (prim error (quote "x"))))) "x")
+  (assert-equal $ce2-plain 1)
+  ;; an unbound one is refused, never bound lexically
+  (assert-true (starts-with-p ($ce2-err '(dynbind (((dyn $ce2-unbound-plain) (quote 2))) (quote 1)))
+                              "core-eval: unsupported term (dynbind of $CE2-UNBOUND-PLAIN")))
+
+;; core-eval's own refusal is not a program error: no handle takes it
+(deftest core-eval-handle-passes-unsupported
+  (assert-true (starts-with-p
+                ($ce2-err '(handle (dynbind (((dyn $ce2-unbound-plain) (quote 2))) (quote 1))
+                                   ((error e (quote caught)))))
+                "core-eval: unsupported term"))
+  (assert-true (starts-with-p
+                ($ce2-err '(handle (handle (dynbind (((dyn $ce2-unbound-plain) (quote 2))) (quote 1))
+                                           ((error e (quote a))))
+                                   ((error e (quote b)))))
+                "core-eval: unsupported term")))
+
+;; defdynamic then a binding in ONE run, core-eval FIRST (the host has never
+;; seen the symbol as dynamic)
+(deftest core-eval-defdynamic-then-dynbind
+  (assert-equal (core-eval (elaborate '(progn (defdynamic *ce2-fresh1* 1) (let ((*ce2-fresh1* 2)) *ce2-fresh1*)))) 2)
+  (assert-equal (core-eval (elaborate '(progn (defdynamic *ce2-fresh2* 1)
+                                              (list (let ((*ce2-fresh2* 2)) *ce2-fresh2*) *ce2-fresh2*))))
+                '(2 1)))
+
+(deftest core-eval-dynbind-own-root
+  (let ((top (core-top-env (core-make-root))))
+    (core-eval-in '(set! (dyn $ce2-o) (quote 1)) top)
+    (assert-equal (core-eval-in '(dynbind (((dyn $ce2-o) (quote 2))) (dyn $ce2-o)) top) 2)
+    (assert-equal (core-eval-in '(dyn $ce2-o) top) 1)
+    (assert-equal (core-eval-in '(seq (dynbind (((dyn $ce2-o) (quote 2))) (set! (dyn $ce2-o) (quote 9))) (dyn $ce2-o)) top) 1)
+    ;; a cell with no contents has none again
+    (assert-equal (handler-case (core-eval-in '(seq (dynbind (((dyn $ce2-fresh) (quote 2))) (dyn $ce2-fresh))
+                                                    (dyn $ce2-fresh))
+                                              top)
+                    (error (e) (error-message e)))
+                  "Unbound variable: $CE2-FRESH")
+    (assert-equal (core-eval-in '(catch (quote a) (dynbind (((dyn $ce2-o) (quote 3))) (throw (quote a) (dyn $ce2-o)))) top) 3)
+    (assert-equal (core-eval-in '(dyn $ce2-o) top) 1)
+    ;; the host's cell is untouched
+    (assert-equal (core-eval-in '(dynbind (((dyn $ce2-o) (quote 4))) (prim boundp (quote $ce2-o))) top) nil)))
+
+;; The suite's host grants no capability, so a fence cannot be told from the
+;; host's own denial here; tests/test_core_eval_fence.rs runs these terms with
+;; READ-FS granted.  Each expectation is the reference's own outcome
+;; (`with-capabilities`), with the unfenced outcome as the baseline.
+(defun $ce2-ref (form)
+  (handler-case (eval form $core-genv) (error (e) (error-message e))))
+
+(deftest core-eval-fence
+  (let ((base ($ce2-ref '(file-exists-p "/")))
+        (fenced ($ce2-ref '(with-capabilities '() (file-exists-p "/")))))
+    (assert-equal (core-eval '(fence () (quote 1))) 1)
+    ;; the fence denies, and with the reference's wording
+    (assert-equal ($ce2-err '(fence () (prim file-exists-p (quote "/")))) fenced)
+    (assert-true (stringp fenced))
+    ;; granting what the host grants is transparent
+    (assert-equal ($ce2-err '(fence (read-fs) (prim file-exists-p (quote "/"))))
+                  ($ce2-ref '(with-capabilities '(read-fs) (file-exists-p "/"))))
+    ;; the mask is back after the fence, on a value, an error and a throw
+    (assert-equal ($ce2-err '(seq (fence () (quote 1)) (prim file-exists-p (quote "/")))) base)
+    (assert-equal ($ce2-err '(seq (handle (fence () (prim file-exists-p (quote "/"))) ((error e (quote 1))))
+                                  (prim file-exists-p (quote "/"))))
+                  base)
+    (assert-equal ($ce2-err '(seq (catch (quote a) (fence () (throw (quote a) (quote 1))))
+                                  (prim file-exists-p (quote "/"))))
+                  base)
+    ;; a fence only narrows
+    (assert-equal ($ce2-err '(fence () (fence (read-fs) (prim file-exists-p (quote "/"))))) fenced)
+    ;; the denial is an ordinary error, handled by handle
+    (assert-equal (core-eval '(handle (fence () (prim file-exists-p (quote "/"))) ((error e (quote denied))))) 'denied)))
+
+;; Surface forms: (core-eval (elaborate F)) agrees with (eval F), values and cells.
+(deftest core-eval-effects-agree-with-eval
+  (assert-nil ($ce-disagreeing
+    '((catch 'a (throw 'a 1)) (catch 'a 5) (catch 'a (+ 1 (throw 'a 2)))
+      (catch 'a (catch 'b (throw 'a 1)))
+      (catch 'a (+ 10 (catch 'a (throw 'a 1))))
+      (catch "s" (throw "s" 3)) (catch '(1 2) (throw '(1 2) 4))
+      (catch 'a (unwind-protect (throw 'a 1) (setq $ce-g 77)))
+      (unwind-protect 1 2) (unwind-protect 1 (setq $ce-g 5) (setq $ce-h 6))
+      (unwind-protect (setq $ce-g 2) (setq $ce-g 3))
+      (unwind-protect (car 1) (setq $ce-g 4))
+      (unwind-protect (error "a") (error "b"))
+      (catch 'a (unwind-protect (throw 'a 1) (throw 'a 2)))
+      (catch (car 1) 2) (catch 'a (car 1)) (catch 'a (throw (car 1) 2))
+      (block b 1) (block b (return-from b 3) 4) (block b (block c (return-from b 5)) 6)
+      (let ((f (lambda (x) (return-from-nowhere x)))) 1)
+      (block b ((lambda (x) (return-from b x)) 7) 8)
+      (prog (x) (setq x 1) loop (setq x (+ x 1)) (if (< x 5) (go loop) nil) (return x))
+      (prog () (return 3))
+      (handler-case (car 1) (error (e) 1))
+      (handler-case 5 (error (e) 1))
+      (handler-case (error "boom") (error (e) (error-message e)))
+      (handler-case (error "boom") (error () 7))
+      (handler-case (handler-case (car 1) (error (e) (cdr 1))) (error (e2) 'outer))
+      (handler-case (catch 'a (throw 'a 1)) (error (e) 2))
+      (catch 'a (handler-case (throw 'a 3) (error (e) 4)))
+      (let ((x 1)) (handler-case (error "q") (error (e) (list x (error-message e)))))
+      (let ((n 0)) (handler-case (progn (setq n 1) (error "q")) (error (e) n)))
+      (let ((*ce-dyn1* 2)) *ce-dyn1*)
+      (progn (defdynamic *ce-dyn1* 1) (let ((*ce-dyn1* 2)) (list *ce-dyn1* (setq *ce-dyn1* 3) *ce-dyn1*)))
+      (progn (defdynamic *ce-dyn1* 1) (let ((*ce-dyn1* 2)) (setq *ce-dyn1* 7)) *ce-dyn1*)
+      (progn (defdynamic *ce-dyn1* 1) (let ((f (lambda () *ce-dyn1*))) (list (let ((*ce-dyn1* 2)) (f)) (f))))
+      (progn (defdynamic *ce-dyn1* 1) (defdynamic *ce-dyn2* 2)
+             (let ((*ce-dyn1* 10) (*ce-dyn2* *ce-dyn1*)) (list *ce-dyn1* *ce-dyn2*)))
+      (progn (defdynamic *ce-dyn1* 1) (let* ((*ce-dyn1* 10) (*ce-dyn2* *ce-dyn1*)) (list *ce-dyn1* *ce-dyn2*)))
+      (progn (defdynamic *ce-dyn1* 1) (handler-case (let ((*ce-dyn1* 2)) (error "x")) (error (e) *ce-dyn1*)))
+      (progn (defdynamic *ce-dyn1* 1) (catch 'a (let ((*ce-dyn1* 2)) (throw 'a 0))) *ce-dyn1*)
+      (progn (defdynamic *ce-dyn1* 1) ((lambda (*ce-dyn1*) *ce-dyn1*) 5))
+      (progn (defdynamic *ce-dyn1* 1) (unwind-protect (let ((*ce-dyn1* 2)) *ce-dyn1*) (setq $ce-g *ce-dyn1*)))
+      (with-capabilities '() 1)
+      (with-capabilities '(read-fs) (file-exists-p "/"))
+      (with-capabilities '() (file-exists-p "/"))
+      (with-capabilities '() (with-capabilities '(read-fs) (file-exists-p "/")))
+      (progn (with-capabilities '() 1) (file-exists-p "/"))
+      (handler-case (with-capabilities '() (file-exists-p "/")) (error (e) (error-message e)))
+      (handler-case (progn (handler-case (with-capabilities '() (file-exists-p "/")) (error (e) 1))
+                           (file-exists-p "/"))
+                    (error (e) 'no))
+      (catch 'a (with-capabilities '() (throw 'a 1)))))))
