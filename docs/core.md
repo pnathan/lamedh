@@ -8,8 +8,8 @@ syntax is `Term.ofDatum` in `lean/Lamedh/Term.lean`, and this page agrees
 with it production by production.
 
 Core is a small term language onto which every surface form elaborates. The
-elaboration of each surface form is given in the
-[elaboration table](#elaboration-table) (task C2 of #889).
+elaboration of each surface form, as the elaborator performs it today, is given
+in the [elaboration table](#elaboration-table) (task C2 of #889).
 
 ## Grammar (D1)
 
@@ -190,6 +190,10 @@ How to read the tables:
   elaboration time and to `(global S)` otherwise; a bound one resolves to
   `(lex depth index)`: depth counts frames outward, index is the position
   in that frame.
+- "Derived forms" above is the design (D1, D2); this section is the current
+  state. `quasiquote`, `function`, `defexpr`, `defmacro`, `macro`, `fexpr`,
+  `for` and `while` are derived there but not yet elaborated, and signal
+  `elaborate: unsupported form`.
 - Tag rows are keyed by the 40 `SpecialForm` tags of
   [`core-inventory.md`](core-inventory.md); the test requires the tag set
   here to equal the enum and the inventory table. A tag may have several
@@ -229,7 +233,7 @@ How to read the tables:
 | `HandlerCase` | `(handler-case a)` | `error: elaborate: handler-case takes an expression and one (error (var) ...) clause` | Exactly one clause. |
 | `Def` | `(def x 1)` | `(seq (set! (global x) (quote 1)) (quote x))` | Root frame only: the global cell is the root frame's binding. The docstring (`(def x 1 "doc")` gives the same term) and the host bookkeeping are dropped. |
 | `Def` | `(let ((x 1)) (def y 2))` | `error: elaborate: unsupported form (def binds in the current frame` | A non-root `def` binds in the current frame, for which Core has no term (`set!` walks outward, `letrec` adds a frame). |
-| `Defdynamic` | `(defdynamic *q* 1)` | `(seq (set! (dyn *q*) (quote 1)) (quote *q*))` | At any depth. `defvar` is the same tag and the same term. Marks `*q*` dynamic for the rest of the same `elaborate` call. |
+| `Defdynamic` | `(defdynamic *q* 1)` | `(seq (set! (dyn *q*) (quote 1)) (quote *q*))` | At any depth. `defvar` is the same tag and the same term. Marks `*q*` dynamic for the rest of the same `elaborate` call. A name bound lexically in the current scope is refused (`unsupported form`). |
 | `Lambda` | `(lambda (x y) x y)` | `(lambda (x y) (seq (lex 0 0) (lex 0 1)))` | The body is one term: no form is `(quote nil)`, one form is itself, several a `seq`. |
 | `Lambda` | `(lambda (a . r) r)` | `(lambda (a . r) (lex 0 1))` | The rest parameter follows the fixed ones in the frame. `&rest r` is the same: `(lambda (a &rest r) r)`. |
 | `Lambda` | `(lambda r r)` | `(lambda r (lex 0 0))` | Rest-only. |
@@ -345,6 +349,24 @@ elaborate to the same term: the annotations are dropped.
   (quote f))
 ```
 
+```elab
+(defun* f ((x int64)) int64 x)
+=>
+(seq
+  (dispatch (global putp) (quote f) "$keep-typed-edition" (quote defun))
+  (seq (set! (global f) (lambda (x) (lex 0 0))) (quote f))
+  (dispatch (global remprop) (quote f) "pure-checked")
+  (dispatch (global remprop) (quote f) "source-form")
+  (if (dispatch (global boundp) (quote $cg-pending))
+      (set! (global $cg-pending) (dispatch (global cons) (quote f) $cg-pending))
+      (quote nil))
+  (if (dispatch (global boundp) (quote $call-graph))
+      (dispatch (global remhash) $call-graph (quote f))
+      (quote nil))
+  (dispatch (global $defun-auto-compile) (quote f))
+  (quote f))
+```
+
 #### The `prog` expansion
 
 `prog` has no Core label (D2). Variables bind to `nil` in a `let`. Each
@@ -396,7 +418,7 @@ generated `(prim ...)` terms are the only `prim`s the elaborator emits.
 ### Departures from the reference
 
 The elaborator keeps these differences from the reference interpreter
-deliberately; each is recorded in the header of `lib/48-elaborate.lisp`.
+deliberately; each is recorded in the header of `lib/48-elaborate.lisp` or in `core-inventory.md`.
 
 - **Eager shape errors.** Arity and shape errors are raised when the form is
   elaborated, where the reference raises them when the form is reached.
@@ -410,5 +432,8 @@ deliberately; each is recorded in the header of `lib/48-elaborate.lisp`.
 - **`setq` of an unbound name inside a frame.** The reference binds the name
   in that frame; Core writes the global cell. Only the state after the form
   differs.
-- **Dropped host effects.** Docstrings, the `EXPR` property of `define`,
-  stderr warnings and backtrace capture have no Core term and are dropped.
+- **Dropped host effects.** Docstrings, the `EXPR` property of `define` and
+  stderr warnings have no Core term and are dropped; so is the backtrace
+  capture of `handler-case` (inventory, cross-cutting 5).
+- **`go` to an unknown label.** The error text is `GO: label not found in
+  PROG` in Core; the reference appends the label.

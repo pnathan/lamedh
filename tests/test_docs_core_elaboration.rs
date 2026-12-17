@@ -254,6 +254,10 @@ fn elaboration_table_examples_match_the_elaborator() {
     with_large_stack(|| {
         let doc = read("docs/core.md");
         let env = world();
+        let block_surfaces: Vec<String> = elab_blocks(&doc)
+            .into_iter()
+            .map(|(s, _)| tokens(&s).join(" "))
+            .collect();
         let mut checked = 0;
         for (header, name) in [
             (SPECIAL_HEADER, "special forms"),
@@ -274,6 +278,10 @@ fn elaboration_table_examples_match_the_elaborator() {
                         "{who}: Core cell is neither a code span nor a pointer: {}",
                         r[2]
                     );
+                    assert!(
+                        block_surfaces.contains(&tokens(surface).join(" ")),
+                        "{who}: pointer row `{surface}` has no elab block with that surface"
+                    );
                 }
             }
         }
@@ -281,31 +289,39 @@ fn elaboration_table_examples_match_the_elaborator() {
     });
 }
 
+/// (surface, core) pairs of the ```` ```elab ```` blocks.
+fn elab_blocks(doc: &str) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    let mut in_block = false;
+    let mut text = String::new();
+    for line in doc.lines() {
+        if !in_block {
+            in_block = line.trim_end() == "```elab";
+            text.clear();
+        } else if line.trim_end() == "```" {
+            in_block = false;
+            let (surface, core) = text
+                .split_once("\n=>\n")
+                .unwrap_or_else(|| panic!("elab block without `=>` line: {text}"));
+            out.push((surface.trim().to_string(), core.trim().to_string()));
+        } else {
+            text.push_str(line);
+            text.push('\n');
+        }
+    }
+    assert!(!in_block, "unterminated elab block");
+    out
+}
+
 #[test]
 fn elaboration_blocks_match_the_elaborator() {
     with_large_stack(|| {
         let doc = read("docs/core.md");
         let env = world();
-        let mut blocks = 0;
-        let mut in_block = false;
-        let mut text = String::new();
-        for line in doc.lines() {
-            if !in_block {
-                in_block = line.trim_end() == "```elab";
-                text.clear();
-            } else if line.trim_end() == "```" {
-                in_block = false;
-                let (surface, core) = text
-                    .split_once("\n=>\n")
-                    .unwrap_or_else(|| panic!("elab block without `=>` line: {text}"));
-                check(&env, "elab block", surface.trim(), core.trim());
-                blocks += 1;
-            } else {
-                text.push_str(line);
-                text.push('\n');
-            }
+        let blocks = elab_blocks(&doc);
+        for (surface, core) in &blocks {
+            check(&env, "elab block", surface, core);
         }
-        assert!(!in_block, "unterminated elab block");
-        assert!(blocks >= 4, "only {blocks} elab blocks were checked");
+        assert!(blocks.len() >= 5, "only {} elab blocks", blocks.len());
     });
 }
