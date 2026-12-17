@@ -16,7 +16,8 @@ Outcome of lamedh-core-ref (contract: lean/Main.lean). The first stderr line,
 not stdout, decides the kind:
   stderr empty, exit 0      value: stdout is the printed value
   status: err | throw       stdout `ERROR`. An uncaught throw is a host error in
-                            Rust, so it agrees with EXPECT `ERROR`.
+                            Rust, so it agrees with EXPECT `ERROR`. Any other
+                            stdout is FAIL (contract breach, never allowlistable).
   status: out-of-fuel       INCONCLUSIVE. The Lean bound counts depth, tail
                             calls included; neither pass nor mismatch.
   status: parse-error       FAIL (also a crash or timeout): Lean refused a term the
@@ -84,6 +85,8 @@ def run_case(binary, corpus, stem):
     if r.returncode == 0 and r.stderr == '':
         return 'value', out
     if r.returncode == 0 and first in ('status: err', 'status: throw'):
+        if out != 'ERROR':  # the contract prints ERROR on stdout with these statuses
+            return 'refused', f'{first} without ERROR on stdout: {out!r}'
         return 'error', 'ERROR'
     if r.returncode == 0 and first == 'status: out-of-fuel':
         return 'fuel', 'OUT-OF-FUEL'
