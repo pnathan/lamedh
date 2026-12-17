@@ -1432,7 +1432,8 @@ or by a defdynamic form already elaborated in this call."
       (setq $elab-pending saved))))
 
 ;;; ---------------------------------------------------------------------------
-;;; CORE-EVAL (R1, #907): a reference interpreter for the PURE FRAGMENT of Core.
+;;; CORE-EVAL (R1, #907; R2, #908): a reference interpreter for Core, less the
+;;; operatives (vau, opapp, dispatch of an operative: #909).
 ;;;
 ;;; `(core-eval TERM)` runs a Core term (the D4 syntax CORE-TERM-P accepts) so
 ;;; that `(core-eval (elaborate F))` agrees with `(eval F)`.  It runs terms in
@@ -1441,9 +1442,16 @@ or by a defdynamic form already elaborated in this call."
 ;;; call elaborates to `dispatch`; core-eval runs it when the operator's value
 ;;; is a function or a Core closure: it evaluates each operand FORM (data, D4)
 ;;; as `eval` would, in the current environment, left to right, and applies.
-;;; The rest of the term language (catch, throw, unwind-protect, dynbind, handle,
-;;; fence: #908; vau, opapp, and dispatch of an operative: #909) signals
-;;; `core-eval: unsupported term` until those tasks extend $CORE-EV; each is one
+;;; R2 adds catch, throw, unwind-protect, dynbind, handle and fence, each as in
+;;; Eval.lean: a throw whose tag is EQUAL to a catch's tag is that catch's value
+;;; (an unmatched one is the host's `no catch` error here, a `.throw` outcome in
+;;; Lean); the cleanup of an unwind-protect runs however the body exits and never
+;;; replaces its outcome; `handle` takes an error, never a throw, through its
+;;; first ERROR clause; `dynbind` evaluates every init, installs the cells in
+;;; order and restores them last first; `fence` narrows capabilities
+;;; (`with-capabilities`) and nothing else (D11).  The rest of the term language
+;;; (vau, opapp, and dispatch of an operative: #909) signals
+;;; `core-eval: unsupported term` until that task extends $CORE-EV; it is one
 ;;; more clause there.  An operative is a macro, fexpr or vau value (host
 ;;; macros and fexprs are not expanded or called here).
 ;;;
@@ -1800,7 +1808,86 @@ elaborate it against the names ENV binds, then run the Core term in ENV."
                (aset vals i ($core-ev (cadr b) env2))
                (setq i (+ i 1)))
              ($core-ev (car (cddr tm)) env2)))
-          (t (error "core-eval: unsupported term (catch/throw/unwind-protect/dynbind/handle/fence: #908; vau/opapp/dispatch of an operative: #909)")))))
+          ;; R2 (#908): non-local exits, dynamic binding, handlers, fences
+          ((eq h 'catch)
+           (let ((tag ($core-ev (cadr tm) env)))
+             (catch tag ($core-ev (car (cddr tm)) env))))
+          ((eq h 'throw)
+           (let* ((tag ($core-ev (cadr tm) env))
+                  (v ($core-ev (car (cddr tm)) env)))
+             (throw tag v)))
+          ((eq h 'unwind-protect)
+           ;; the cleanup's value, error or throw never replaces the body's outcome
+           (unwind-protect ($core-ev (cadr tm) env)
+             ($core-ev (car (cddr tm)) env)))
+          ((eq h 'dynbind) ($core-ev-dynbind (cadr tm) (car (cddr tm)) env))
+          ((eq h 'handle) ($core-ev-handle (cadr tm) (car (cddr tm)) env))
+          ((eq h 'fence)
+           (let ((caps (cadr tm)))
+             (with-capabilities caps ($core-ev (car (cddr tm)) env))))
+          (t (error "core-eval: unsupported term (vau/opapp/dispatch of an operative: #909)")))))
+
+;; (handle BODY ((CLASS X H)...)): an error out of BODY is handled by the FIRST
+;; clause of class ERROR (D8; a clause of another class never matches): H runs,
+;; non-tail, in a fresh frame (X = the condition) whose parent is ENV.  A throw
+;; is not a condition and passes through; with no ERROR clause so does an error.
+(defun $core-handler-for (clauses)
+  (let ((found nil))
+    (while (and (consp clauses) (null found))
+      (if (eq (car (car clauses)) 'error) (setq found (car clauses)) nil)
+      (setq clauses (cdr clauses)))
+    found))
+
+(defun $core-ev-handle (body clauses env)
+  (let ((clause ($core-handler-for clauses)))
+    (if clause
+        (handler-case ($core-ev body env)
+          (error (c)
+            (let ((vals (make-array 1)))
+              (aset vals 0 c)
+              ($core-ev (car (cddr clause))
+                        ($core-push env (list (cadr clause)) vals)))))
+        ($core-ev body env))))
+
+;; (dynbind (((dyn S) INIT)...) BODY): every INIT runs first, in order, in ENV;
+;; then the cells are written in order, BODY runs, and each cell gets its saved
+;; contents back (a cell with none has none again) however BODY exits, last
+;; binding first; an assignment to the cell inside BODY is undone too.
+;; In the host root the binding is the host's own shallow binding, which needs
+;; a symbol the host knows as dynamic: any other is unsupported, never a
+;; silent lexical binding.
+(defun $core-ev-dynbind (binds body env)
+  (let ((syms (mapcar (lambda (b) (cadr (car b))) binds))
+        (vals ($core-ev-list (mapcar #'cadr binds) env))
+        (root (aref env 3)))
+    (if (eq (aref root 1) 'host)
+        ($core-dynbind-host syms vals (lambda () ($core-ev body env)))
+        ($core-dynbind-own root syms vals (lambda () ($core-ev body env))))))
+
+(defun $core-dynbind-host (syms vals thunk)
+  (if (null syms)
+      (funcall thunk)
+      (progn
+        (if ($elab-probe-dynamic-p (car syms))
+            nil
+            (error (string-concat "core-eval: unsupported term (dynbind of "
+                                  (princ-to-string (car syms))
+                                  ", which the host does not know as dynamic)")))
+        (eval (list 'let (list (list (car syms) (list 'quote (car vals))))
+                    (list 'funcall (list 'quote
+                                         (lambda ()
+                                           ($core-dynbind-host (cdr syms) (cdr vals) thunk)))))
+              $core-genv))))
+
+(defun $core-dynbind-own (root syms vals thunk)
+  (if (null syms)
+      (funcall thunk)
+      (let* ((tab (aref root 2))
+             (sym (car syms))
+             (old (gethash tab sym)))
+        (sethash tab sym (list (car vals)))
+        (unwind-protect ($core-dynbind-own root (cdr syms) (cdr vals) thunk)
+          (if old (sethash tab sym old) (remhash tab sym))))))
 
 (defun core-eval-in (term env)
   "Evaluate the Core TERM (the pure fragment) in the Core environment ENV."

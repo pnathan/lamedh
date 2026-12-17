@@ -13,6 +13,19 @@
   `lake build lamedh-core-ref` in `lean/`. Additive; the Rust CLI and the
   core world are unchanged.
 
+- **`core-eval` runs `catch`, `throw`, `unwind-protect`, `dynbind`, `handle` and `fence` (#908, part of #889).**
+  Semantics as in `lean/Lamedh/Eval.lean`. A throw with an `equal` tag leaves
+  to its `catch`; the cleanup of `unwind-protect` runs on every exit and never
+  replaces the body's outcome; `handle` takes an error (never a throw) through
+  its first `error` clause, in a fresh one-slot frame; `dynbind` evaluates all
+  initializers, installs the cells in order and restores them last first,
+  undoing assignments made inside; `fence` narrows capabilities
+  (`with-capabilities`) only (D11). A `dynbind` of a symbol the host does not
+  know as dynamic signals `core-eval: unsupported term`, never a lexical
+  binding. An unmatched throw is the host's `THROW with no matching CATCH`.
+  `vau`, `opapp` and `dispatch` of an operative remain unsupported (#909).
+  Additive.
+
 - **`core-eval`: a reference interpreter for the pure fragment of Core (#907, part of #889).**
   `(core-eval TERM)` runs a Core term (`quote`, `lex`/`global`/`dyn`, `lambda`,
   `app`, `dispatch`, `prim`, `if`, `let`, `letrec`, `set!`, `seq`) so that
