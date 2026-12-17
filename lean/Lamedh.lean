@@ -10,3 +10,4 @@ import Lamedh.Reader
 import Lamedh.Spec
 import Lamedh.Term
 import Lamedh.Value
+import Lamedh.Wrap

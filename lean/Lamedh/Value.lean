@@ -37,6 +37,13 @@ inductive Cell where
   | env : List (String × Value) → Link → Cell
   | closure : List String → Option String → Term → Nat → Cell
   | operative : String → String → Term → Nat → Cell
+  /-- An applicative made of an operative: `wrap` of an operative value
+  (D10, #776). Single wrapping only: the field is always an operative
+  cell. Not produced by the evaluator yet (see `Lamedh.Wrap`). -/
+  | wrapped : Value → Cell
+  /-- The operative form of an applicative: `unwrap` of a closure or a
+  primitive (D10, #776). The field is always a closure or primitive cell. -/
+  | unwrapped : Value → Cell
   /-- A primitive operation as a value; two such cells holding the same
   `Prim` are `EQ` (KERNEL Part IV, "Builtin"). -/
   | prim : Prim → Cell

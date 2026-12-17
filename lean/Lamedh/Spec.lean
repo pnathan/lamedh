@@ -1,4 +1,5 @@
 import Lamedh.Eval
+import Lamedh.Wrap
 
 /-!
 # Theorem statements
@@ -38,5 +39,82 @@ def LetIsParallel : Prop :=
     xs.length = es.length →
     eval n s ρ (.app (.lambda xs none b) es) =
       eval n (s.alloc (.closure xs none b ρ)).2 ρ (.let_ (xs.zip es) b)
+
+/-! ### `wrap` and `unwrap` (D10, #776)
+
+Over `Lamedh.Wrap`, the specified semantics under Paul's decisions of
+2026-12-17: `wrap` and `unwrap` are inverse on the values they accept, and
+a bare operative applied to evaluated values is not an error (`applyW`
+stands for `apply`, `funcall` and `mapcar` alike). Each statement that reads the operative again after
+`wrap` allocates assumes `s.Wf` (no cell at or above `nextFree`, true of
+every store built by `Store.alloc` from `Store.empty`); without it an
+allocation could overwrite the operative.
+Decision 1's condition
+on the environment an operative receives under `wrap` (view `#ignore` by
+default) is not stated: Core has no `#ignore` yet. `wrapValue` is where it
+enters; every statement below is hypothetical in a successful `wrapValue`,
+so each survives that restriction. -/
+
+/-- T3 (#924), law 1: `unwrap` undoes `wrap`. For an operative `v` that
+`wrap` accepts, `(unwrap (wrap v))` is `v` itself (hence `eq` to it) and
+allocates nothing. -/
+def UnwrapWrap : Prop :=
+  ∀ (s : Store) (v w : Value) (s₁ : Store),
+    (operativeOf s v).isSome → wrapValue s v = some (w, s₁) →
+      ∃ s₂, unwrapValue s₁ w = some (v, s₂) ∧ s₂ = s₁
+
+/-- T3 (#924), law 2: `wrap` undoes `unwrap`. For a closure or primitive
+`f`, `(wrap (unwrap f))` is `f` itself and allocates nothing. -/
+def WrapUnwrap : Prop :=
+  ∀ (s : Store) (f u : Value) (s₁ : Store),
+    isLambdaValue s f = true → unwrapValue s f = some (u, s₁) →
+      ∃ s₂, wrapValue s₁ u = some (f, s₂) ∧ s₂ = s₁
+
+/-- T3 (#924), decision 2: a bare operative applied to evaluated values
+`vs` is called, not rejected. It receives the values as one fresh operand
+list and the caller's environment `ρ`, as `callOperative` does for an
+unevaluated call. -/
+def BareOperativeApplies : Prop :=
+  ∀ (ev : Store → Env → Term → Outcome) (ρ : Env) (fv : Value) (vs : List Value) (s : Store)
+    (o e : String) (body : Term) (cenv : Env),
+    operativeOf s fv = some (o, e, body, cenv) →
+      applyW ev ρ fv vs s =
+        callOperative ev ρ o e body cenv (allocList s vs).1 (allocList s vs).2
+
+/-- T3 (#924), coherence: a wrapped operative applied to values behaves as
+the operative applied to them. `apply`, `funcall` and `mapcar` agree on
+both. -/
+def WrappedApplyIsOperativeApply : Prop :=
+  ∀ (ev : Store → Env → Term → Outcome) (ρ : Env) (q w : Value) (vs : List Value)
+    (s s₁ : Store),
+    s.Wf → (operativeOf s q).isSome → wrapValue s q = some (w, s₁) →
+      applyW ev ρ w vs s₁ = applyW ev ρ q vs s₁
+
+/-- T3 (#924), the Kernel equation: `(apply f args)` is
+`(eval (cons (unwrap f) args) e)`. For a wrapped operative `f` and values
+`vs` (an operand list `ops` of the same elements, allocated after the
+unwrap), evaluating the call form of `(unwrap f)` with operands `ops` is
+applying `f` to `vs`. -/
+def ApplyIsEvalUnwrap : Prop :=
+  ∀ (ev : Store → Env → Term → Outcome) (ρ : Env) (q f u : Value) (vs : List Value)
+    (s s₁ : Store),
+    s.Wf → (operativeOf s q).isSome → wrapValue s q = some (f, s₁) →
+    unwrapValue s₁ f = some (u, s₁) →
+      dispatchW ev ρ u (allocList s₁ vs).1 (allocList s₁ vs).2 = applyW ev ρ f vs s₁
+
+/-- T3 (#924): what makes a wrap differ from its operative. Called with
+operands `ops` that form a proper list, a wrapped operative evaluates them
+left to right, each as the form it is, and then calls the operative with
+the values as its operand list. -/
+def WrappedDispatchEvaluates : Prop :=
+  ∀ (ev : Store → Env → Term → Outcome) (ρ : Env) (q f : Value) (ops : Value)
+    (args : List Value) (s s₁ : Store),
+    s.Wf → (operativeOf s q).isSome → wrapValue s q = some (f, s₁) →
+    properList s₁ ops = some args →
+      dispatchW ev ρ f ops s₁ =
+        match evalArgs (fun s t => ev s ρ t) s₁
+            (args.map (formTerm s₁ (s₁.nextFree + 1))) with
+        | .ok vs s₂ => callWithValues ev ρ q vs s₂
+        | .stop o => o
 
 end Lamedh.Spec
