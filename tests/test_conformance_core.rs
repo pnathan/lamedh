@@ -71,12 +71,26 @@ fn lisp_string(s: &str) -> String {
     format!("\"{}\"", s.replace('\\', "\\\\").replace('"', "\\\""))
 }
 
-/// The host result: the printed last value, or "ERROR".
+/// The host outcome: the printed last value, or `ERROR: message`.
 fn host(source: &str) -> String {
     let env = env_with_stdlib();
     match eval_all(source, &env) {
         Ok(v) => v.last().map_or_else(|| "NIL".into(), printer::print),
-        Err(_) => "ERROR".into(),
+        Err(e) => format!("ERROR: {}", message_of(&e.to_string())),
+    }
+}
+
+/// The condition message without the `Error: ` the host adds when it renders an error.
+fn message_of(rendered: &str) -> &str {
+    rendered.strip_prefix("Error: ").unwrap_or(rendered)
+}
+
+/// Whether an outcome matches an EXPECT (`ERROR` matches any error outcome).
+fn meets(outcome: &str, expect: &str) -> bool {
+    if expect == "ERROR" {
+        outcome.starts_with("ERROR: ")
+    } else {
+        outcome == expect
     }
 }
 
@@ -86,54 +100,79 @@ const MUTATE: &str = "(defun $mut (x) (cond ((atom x) x) \
      (list 'if ($mut (cadr x)) ($mut (cadddr x)) ($mut (caddr x)))) \
     (t (cons ($mut (car x)) ($mut (cdr x))))))";
 
-enum Core {
-    NotInSubset,
-    /// printed value, "ERROR", or "REFUSED: message"
-    Ran(String),
+#[derive(Clone, Copy, PartialEq)]
+enum Mode {
+    Plain,
+    /// swap the branches of every `if` in the elaborated term
+    SwapIf,
+    /// replace the elaborated term by a constant
+    Constant,
 }
 
-fn core(source: &str, mutate: bool) -> Core {
+/// The outcomes of the core run: value text, `ERROR: message`, or
+/// `REFUSED: message` for any message from core-eval or the elaborator itself.
+fn core(source: &str, mode: Mode) -> String {
     let env = env_with_stdlib();
     eval_all("(require 'elaborate)", &env).expect("elaborate loads");
     eval_all(MUTATE, &env).expect("mutator defines");
     let form = format!("(core-case-form {})", lisp_string(source));
-    let reason = eval_all(
-        &format!(
-            "(core-subset-reason (core-case-form {}))",
-            lisp_string(source)
-        ),
-        &env,
-    );
-    match reason {
-        Ok(v) if v.last().is_some_and(|r| matches!(r, LispVal::Nil)) => {}
-        _ => return Core::NotInSubset,
-    }
-    let term = if mutate {
-        format!("($mut (elaborate {form}))")
-    } else {
-        format!("(elaborate {form})")
+    let term = match mode {
+        Mode::Plain => format!("(elaborate {form})"),
+        Mode::SwapIf => format!("($mut (elaborate {form}))"),
+        Mode::Constant => format!("(progn (elaborate {form}) '(quote $mutant))"),
     };
-    // A refusal is a condition; capture its message so it is not read as ERROR.
+    // A condition is captured with its message, so a refusal is not read as ERROR.
     let program = format!(
         "(handler-case (core-eval {term}) (error (e) (list '$core-error (error-message e))))"
     );
     match eval_all(&program, &env) {
         Ok(v) => {
             let last = v.last().cloned().unwrap_or(LispVal::Nil);
-            let text = printer::print(&last);
-            if let Some(rest) = text.strip_prefix("($CORE-ERROR ") {
-                if rest.contains("core-eval: unsupported term") || rest.contains("elaborate:") {
-                    Core::Ran(format!("REFUSED: {rest}"))
-                } else {
-                    Core::Ran("ERROR".into())
+            match &last {
+                LispVal::Cons(_) => {
+                    let items = last.as_list_vec().unwrap_or_default();
+                    match (items.first(), items.get(1)) {
+                        (Some(LispVal::Symbol(h)), Some(LispVal::String(m)))
+                            if h.borrow().name == "$CORE-ERROR" && items.len() == 2 =>
+                        {
+                            if m.starts_with("core-eval:") || m.starts_with("elaborate:") {
+                                format!("REFUSED: {m}")
+                            } else {
+                                format!("ERROR: {m}")
+                            }
+                        }
+                        _ => printer::print(&last),
+                    }
                 }
-            } else {
-                Core::Ran(text)
+                _ => printer::print(&last),
             }
         }
         // an unmatched throw and the like escape the handler as host errors
-        Err(_) => Core::Ran("ERROR".into()),
+        Err(e) => format!("ERROR: {}", message_of(&e.to_string())),
     }
+}
+
+/// The ids of the Core-subset cases, from the X1 selector itself.
+fn subset_ids() -> Vec<String> {
+    let env = env_with_stdlib();
+    eval_all("(require 'elaborate)", &env).expect("elaborate loads");
+    env.enable_feature("READ-FS");
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("conformance/cases");
+    let v = eval_all(
+        &format!(
+            "(mapcar #'car (car (core-corpus-select {})))",
+            lisp_string(&dir.to_string_lossy())
+        ),
+        &env,
+    )
+    .expect("core-corpus-select runs");
+    v.last()
+        .expect("a value")
+        .as_list_vec()
+        .expect("a list of ids")
+        .iter()
+        .map(string_arg)
+        .collect()
 }
 
 fn known() -> BTreeMap<String, String> {
@@ -164,8 +203,9 @@ struct Report {
     stale: Vec<String>,
 }
 
-fn run(mutate: bool) -> Report {
+fn run(mode: Mode) -> Report {
     let known = known();
+    let ids = subset_ids();
     let mut r = Report {
         subset: 0,
         pass: 0,
@@ -173,14 +213,16 @@ fn run(mutate: bool) -> Report {
         fail: vec![],
         stale: vec![],
     };
-    for c in cases() {
-        let got = match core(&c.source, mutate) {
-            Core::NotInSubset => continue,
-            Core::Ran(s) => s,
-        };
+    for c in cases().into_iter().filter(|c| ids.contains(&c.id)) {
         r.subset += 1;
         let want = host(&c.source);
-        assert_eq!(want, c.expect, "{}: the host disagrees with EXPECT", c.id);
+        assert!(
+            meets(&want, &c.expect),
+            "{}: the host outcome {want} does not meet EXPECT {}",
+            c.id,
+            c.expect
+        );
+        let got = core(&c.source, mode);
         let agrees = got == want;
         match (agrees, known.contains_key(&c.id)) {
             (true, false) => r.pass += 1,
@@ -191,13 +233,18 @@ fn run(mutate: bool) -> Report {
             (true, true) => r.stale.push(c.id.clone()),
         }
     }
+    assert_eq!(
+        r.subset,
+        ids.len(),
+        "a selected case is missing from cases()"
+    );
     r
 }
 
 #[test]
 fn core_eval_agrees_with_eval_on_the_corpus() {
     with_large_stack(|| {
-        let r = run(false);
+        let r = run(Mode::Plain);
         println!(
             "core conformance: subset {}, PASS {}, KNOWN-FAIL {}, FAIL {}, STALE {}",
             r.subset,
@@ -219,28 +266,30 @@ fn core_eval_agrees_with_eval_on_the_corpus() {
 #[test]
 fn perturbed_core_eval_disagrees() {
     with_large_stack(|| {
-        let r = run(true);
-        println!(
-            "perturbed: {} of {} disagree",
-            r.fail.len() + r.known_fail,
-            r.subset
-        );
+        let swapped = run(Mode::SwapIf);
+        let n = swapped.fail.len() + swapped.known_fail;
+        println!("if-swap: {n} of {} disagree", swapped.subset);
         assert!(
-            r.fail.len() + r.known_fail >= 3,
-            "swapping `if` branches changed {} results; the agreement check is vacuous",
-            r.fail.len() + r.known_fail
+            n >= 3,
+            "swapping `if` branches changed {n} results; vacuous"
+        );
+        // a constant term must disagree everywhere, ERROR cases included
+        let constant = run(Mode::Constant);
+        assert_eq!(
+            constant.fail.len() + constant.known_fail,
+            constant.subset,
+            "a constant term still agrees with eval on some case: {:?}",
+            constant.pass
         );
     });
 }
 
 #[test]
-fn unmatched_throw_counts_as_error_not_abort() {
+fn unmatched_throw_is_a_host_error_not_an_abort() {
     with_large_stack(|| {
         let src = "(throw 'nobody 1)";
-        assert_eq!(host(src), "ERROR");
-        match core(src, false) {
-            Core::Ran(s) => assert_eq!(s, "ERROR"),
-            Core::NotInSubset => panic!("the probe left the Core subset"),
-        }
+        let h = host(src);
+        assert!(h.starts_with("ERROR: ") && h.contains("THROW"), "{h}");
+        assert_eq!(core(src, Mode::Plain), h);
     });
 }
