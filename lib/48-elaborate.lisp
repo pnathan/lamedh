@@ -889,7 +889,7 @@ or by a defdynamic form already elaborated in this call."
 
 (defun $elab-label (form scope)
   (let ((n ($elab-proper-length form)))
-    (cond ((/= n 3) (error "elaborate: label takes a name and a lambda expression"))
+    (cond ((not (= n 3)) (error "elaborate: label takes a name and a lambda expression"))
           ((not (and (consp (caddr form)) (eq (car (caddr form)) 'lambda)))
            (error "elaborate: label expression must be a lambda expression"))
           (t (let* ((name ($elab-def-name (cadr form) "label"))
@@ -1263,13 +1263,15 @@ or by a defdynamic form already elaborated in this call."
 ;; (Eval.lean `formTerm`).  They must be Core datums and must not contain the
 ;; reserved exit mark.
 (defun $elab-datum-operands (operands)
-  (let ((out nil))
+  (let ((all operands))
     (while (consp operands)
       (unless (core-datum-p (car operands))
         (error "elaborate: operand is not a Core datum"))
-      (setq out (cons ($elab-reserved-check (car operands)) out))
+      ($elab-reserved-check (car operands))
       (setq operands (cdr operands)))
-    (reverse out)))
+    ;; the form's own operand list, not a copy: an operative receives the very
+    ;; list the reference gives it (R3, #909: `(eq ops (cdr form))`)
+    all))
 
 ;; Classify the call FORM = (OP operand...) that is not a special form and not a
 ;; visible macro.  The operator term is elaborated first, then, for APP, the
@@ -1432,8 +1434,7 @@ or by a defdynamic form already elaborated in this call."
       (setq $elab-pending saved))))
 
 ;;; ---------------------------------------------------------------------------
-;;; CORE-EVAL (R1, #907; R2, #908): a reference interpreter for Core, less the
-;;; operatives (vau, opapp, dispatch of an operative: #909).
+;;; CORE-EVAL (R1, #907; R2, #908; R3, #909): a reference interpreter for Core.
 ;;;
 ;;; `(core-eval TERM)` runs a Core term (the D4 syntax CORE-TERM-P accepts) so
 ;;; that `(core-eval (elaborate F))` agrees with `(eval F)`.  It runs terms in
@@ -1450,10 +1451,35 @@ or by a defdynamic form already elaborated in this call."
 ;;; first ERROR clause; `dynbind` evaluates every init, installs the cells in
 ;;; order and restores them last first; `fence` narrows capabilities
 ;;; (`with-capabilities`) and nothing else (D11).  The rest of the term language
-;;; (vau, opapp, and dispatch of an operative: #909) signals
-;;; `core-eval: unsupported term` until that task extends $CORE-EV; it is one
-;;; more clause there.  An operative is a macro, fexpr or vau value (host
-;;; macros and fexprs are not expanded or called here).
+;;; R3 (#909) adds the operatives, as in Eval.lean (L7):
+;;;   * `(vau (O E) BODY)` makes an operative over the current env.  It is a HOST
+;;;     vau value (so `eq`, the printer and the host's `Not a function: <vau>`
+;;;     message treat it as any operative) registered in $CORE-OPERATIVES, the
+;;;     way a closure is in $CORE-CLOSURES.  Its host body only refuses: a Core
+;;;     operative is called by core-eval, never by host code.
+;;;   * `(opapp F D...)` evaluates F, which must be a Core operative (anything
+;;;     else is `core error: opapp operator is not an operative: V`), and calls
+;;;     it; `(dispatch F D...)` tests the VALUE of F when the call runs: a Core
+;;;     operative is called as by opapp, anything else is applied to the operand
+;;;     forms evaluated left to right in the current env.
+;;;   * a call pushes a frame (O E) on the operative's definition env: O is the
+;;;     operand list (the term's own list, one per site, the same at every call,
+;;;     as Lean's `opappV`/`dispatchV` after `Term.allocLits`), E the caller's
+;;;     env, a full first-class environment (D9, attenuation is #777).
+;;;   * environments are values.  The D3 environment primitives take the CALLER's
+;;;     env: `(eval X [E])` evaluates the form X (as `formTerm` does: the
+;;;     elaborator, against the names of E) in E; `(the-environment)` is the
+;;;     caller's env itself (two calls in one frame are EQ); `(make-environment)`
+;;;     is a fresh world holding only the D3 primitives and T, `(make-environment
+;;;     E)` a fresh empty child of E; `ENVIRONMENT-LOOKUP SYM E` and
+;;;     `ENVIRONMENT-DEFINE SYM V E` search and bind by name.  They are reached
+;;;     as `(prim NAME ...)` and, for the three the host has, by applying the
+;;;     host builtin (an `app` or `dispatch` whose operator VALUE is that builtin,
+;;;     however it got there: an alias works, a rebinding of the name does not).
+;;;     Reached through a HOST higher-order function (`funcall`, `apply`,
+;;;     `mapcar` of `eval`) they see the host's environment, not the Core one.
+;;;   * a host macro, fexpr or vau is still not run here: `core-eval: unsupported
+;;;     term`.
 ;;;
 ;;; Semantics settled by lean/Lamedh/Eval.lean:
 ;;;   * `(lex D I)` is slot I of the frame D parents out.  A closure frame holds
@@ -1703,6 +1729,125 @@ or by a defdynamic form already elaborated in this call."
                 (let ((p (prin1-to-string v)))
                   (or (equal p "<fexpr>") (equal p "<vau>")))))))
 
+;; ---- operatives (R3, #909) --------------------------------------------------
+
+(def $core-operatives (make-hash-table))
+(def $core-operative-count 0)
+
+(defun $core-make-operative (o e body env)
+  "A host vau value standing for the Core operative (vau (O E) BODY) over ENV."
+  (setq $core-operative-count (+ $core-operative-count 1))
+  (let* ((data (make-array 4))
+         ;; the id makes each host vau distinct: host values compare structurally
+         (v (eval (list '$vau (list '$o '$e) (list 'quote $core-operative-count)
+                        '(error "core-eval: unsupported term (a Core operative called by host code)"))
+                  $core-genv)))
+    (aset data 0 o)
+    (aset data 1 e)
+    (aset data 2 body)
+    (aset data 3 env)
+    (sethash $core-operatives v data)
+    v))
+
+(defun core-operative-p (x)
+  "True iff X is an operative made by CORE-EVAL's `vau` (not a host macro, fexpr or vau)."
+  (if (and x (functionp x) (gethash $core-operatives x)) t nil))
+
+(defun $core-call-operative (data ops env)
+  (let ((vals (make-array 2)))
+    (aset vals 0 ops)
+    (aset vals 1 env)
+    ($core-ev (aref data 2)
+              ($core-push (aref data 3) (list (aref data 0) (aref data 1)) vals))))
+
+;; ---- the environment primitives (R3, #909) ----------------------------------
+
+(defun core-env-p (x) ($core-tagged-p x $core-env-tag))
+
+(def $core-fn-eval (eval 'eval $core-genv))
+(def $core-fn-the-environment (eval 'the-environment $core-genv))
+(def $core-fn-make-environment (eval 'make-environment $core-genv))
+;; the host has no environment-lookup / environment-define: these two stand for
+;; the primitives in the cells of a world, and are recognised, never called
+(def $core-fn-environment-lookup
+  (lambda (&rest args) args (error "core-eval: environment-lookup is a Core primitive")))
+(def $core-fn-environment-define
+  (lambda (&rest args) args args (error "core-eval: environment-define is a Core primitive")))
+
+(defun $core-env-prim-kind (f)
+  (and f (functionp f)
+       (cond ((eq f $core-fn-eval) 'eval)
+             ((eq f $core-fn-the-environment) 'the-environment)
+             ((eq f $core-fn-make-environment) 'make-environment)
+             ((eq f $core-fn-environment-lookup) 'environment-lookup)
+             ((eq f $core-fn-environment-define) 'environment-define)
+             (t nil))))
+
+;; the D3 primitives and T: what a world made by `(make-environment)` holds
+(def $core-world-prims
+  (mapcar (lambda (s) (cons s (eval s $core-genv)))
+          '(cons car cdr eq atom null + - * < = error eval the-environment make-environment)))
+
+(defun $core-make-world ()
+  "A fresh root holding the D3 primitives and T and nothing of the host's world."
+  (let ((r (core-make-root)))
+    (dolist (b $core-world-prims)
+      (sethash (aref r 2) (car b) (list (cdr b))))
+    (sethash (aref r 2) 'environment-lookup (list $core-fn-environment-lookup))
+    (sethash (aref r 2) 'environment-define (list $core-fn-environment-define))
+    (sethash (aref r 2) 't (list t))
+    r))
+
+(defun $core-err-val (v)
+  (let ((p (prin1-to-string v)))
+    (if (> (length p) 60) (string-concat (substring p 0 57) "...") p)))
+
+(defun $core-env-prim (kind args env)
+  "Apply the environment primitive KIND to the evaluated ARGS, called from ENV."
+  (let ((n (length args)))
+    (cond ((eq kind 'eval)
+           (cond ((= n 1) ($core-eval-form (car args) env))
+                 ((= n 2)
+                  (unless (core-env-p (cadr args))
+                    (error (string-concat "EVAL: second argument must be an environment, got "
+                                          ($core-err-val (cadr args)))))
+                  ($core-eval-form (car args) (cadr args)))
+                 (t (error "eval takes 1 or 2 arguments"))))
+          ((eq kind 'the-environment)
+           (if (= n 0) env (error "the-environment takes no arguments")))
+          ((eq kind 'make-environment)
+           (cond ((= n 0) (core-top-env ($core-make-world)))
+                 ((= n 1)
+                  (unless (core-env-p (car args))
+                    (error (string-concat "MAKE-ENVIRONMENT: argument must be an environment, got "
+                                          ($core-err-val (car args)))))
+                  ($core-push (car args) nil (make-array 0)))
+                 (t (error "make-environment takes 0 or 1 arguments"))))
+          ((eq kind 'environment-lookup)
+           (cond ((not (= n 2)) (error "environment-lookup requires exactly 2 arguments"))
+                 ((not (and (car args) (symbolp (car args))))
+                  (error (string-concat "ENVIRONMENT-LOOKUP: expected a symbol, got "
+                                        ($core-err-val (car args)))))
+                 ((not (core-env-p (cadr args)))
+                  (error (string-concat "ENVIRONMENT-LOOKUP: expected an environment, got "
+                                        ($core-err-val (cadr args)))))
+                 (t (core-env-lookup (cadr args) (car args)))))
+          (t ; environment-define
+           (cond ((not (= n 3)) (error "environment-define requires exactly 3 arguments"))
+                 ((not (and (car args) (symbolp (car args))))
+                  (error (string-concat "ENVIRONMENT-DEFINE: expected a symbol, got "
+                                        ($core-err-val (car args)))))
+                 ((not (core-env-p (car (cddr args))))
+                  (error (string-concat "ENVIRONMENT-DEFINE: expected an environment, got "
+                                        ($core-err-val (car (cddr args))))))
+                 (t (core-env-define! (car (cddr args)) (car args) (cadr args))
+                    (car args)))))))
+
+(defun $core-apply-in (f args env)
+  "Apply F to ARGS called from ENV: the environment primitives see ENV, anything else is CORE-APPLY."
+  (let ((k ($core-env-prim-kind f)))
+    (if k ($core-env-prim k args env) (core-apply f args))))
+
 (defun core-apply (f args)
   "Apply F, a function (a Core closure is one), to the list ARGS.  An operative
 or any other value is `Not a function`, with the host's own message."
@@ -1780,17 +1925,32 @@ elaborate it against the names ENV binds, then run the Core term in ENV."
           ((eq h 'app)
            (let* ((f ($core-ev (cadr tm) env))
                   (args ($core-ev-list (cddr tm) env)))
-             (core-apply f args)))
-          ((eq h 'dispatch)
-           ;; the operator's value decides, as at run time in the reference: an
-           ;; operative is #909's; anything else is applied to the operands,
-           ;; each evaluated as the form it is, left to right
+             ($core-apply-in f args env)))
+          ((eq h 'vau)
+           ($core-make-operative (car (cadr tm)) (cadr (cadr tm)) (car (cddr tm)) env))
+          ((eq h 'opapp)
            (let ((f ($core-ev (cadr tm) env)))
-             (if ($core-operative-p f)
-                 (error "core-eval: unsupported term (dispatch of an operative: #909)")
-                 (core-apply f ($core-eval-forms (cddr tm) env)))))
+             (if (core-operative-p f)
+                 ($core-call-operative (gethash $core-operatives f) (cddr tm) env)
+                 (error (string-concat "core error: opapp operator is not an operative: "
+                                       ($core-err-val f))))))
+          ((eq h 'dispatch)
+           ;; the operator's value decides, as at run time in the reference: a
+           ;; Core operative gets the operand data (the site's own list), anything
+           ;; else is applied to the operands, each evaluated as the form it is,
+           ;; left to right
+           (let ((f ($core-ev (cadr tm) env)))
+             (cond ((core-operative-p f)
+                    ($core-call-operative (gethash $core-operatives f) (cddr tm) env))
+                   (($core-operative-p f)
+                    (error "core-eval: unsupported term (dispatch of a host macro, fexpr or vau)"))
+                   (t ($core-apply-in f ($core-eval-forms (cddr tm) env) env)))))
           ((eq h 'prim)
-           (apply (eval (cadr tm) $core-genv) ($core-ev-list (cddr tm) env)))
+           (let ((args ($core-ev-list (cddr tm) env)))
+             (if (member (cadr tm) '(eval the-environment make-environment
+                                     environment-lookup environment-define))
+                 ($core-env-prim (cadr tm) args env)
+                 (apply (eval (cadr tm) $core-genv) args))))
           ((eq h 'let)
            (let* ((binds (cadr tm))
                   (vals (make-array (length binds)))
@@ -1825,7 +1985,7 @@ elaborate it against the names ENV binds, then run the Core term in ENV."
           ((eq h 'fence)
            (let ((caps (cadr tm)))
              (with-capabilities caps ($core-ev (car (cddr tm)) env))))
-          (t (error "core-eval: unsupported term (vau/opapp/dispatch of an operative: #909)")))))
+          (t (error "core-eval: unsupported term")))))
 
 ;; (handle BODY ((CLASS X H)...)): an error out of BODY is handled by the FIRST
 ;; clause of class ERROR (D8; a clause of another class never matches): H runs,

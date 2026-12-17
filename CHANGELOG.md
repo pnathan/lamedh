@@ -13,6 +13,22 @@
   `lake build lamedh-core-ref` in `lean/`. Additive; the Rust CLI and the
   core world are unchanged.
 
+- **`core-eval` runs `vau`, `opapp`, operative `dispatch`, `eval` and first-class environments (#909, part of #889).**
+  `(vau (o e) body)` makes an operative (a host vau value registered like a
+  closure; `core-operative-p` tells it from a host macro, fexpr or vau).
+  `opapp` and `dispatch` call it with the site's own operand list, one per
+  site, and the caller's environment; `dispatch` decides by the operator's
+  value when the call runs. `eval`, `the-environment` and `make-environment`
+  applied from Core see the Core caller's environment; `(prim
+  ENVIRONMENT-LOOKUP sym env)` and `(prim ENVIRONMENT-DEFINE sym v env)` search
+  and bind by name. `(make-environment)` is a world holding the D3
+  primitives and `T`, as in `lean/Lamedh/Eval.lean` (the host's holds every
+  builtin). Environments are values (`core-env-p`). A host macro, fexpr or vau
+  still signals `core-eval: unsupported term`. Reached through a host
+  higher-order function (`funcall`, `apply`) `eval` sees the host's
+  environment. `elaborate` now keeps the form's own operand list in
+  `opapp`/`dispatch` (it was a copy), so an operative receives the very list
+  the reference gives it.
 - **`core-eval` runs `catch`, `throw`, `unwind-protect`, `dynbind`, `handle` and `fence` (#908, part of #889).**
   Semantics as in `lean/Lamedh/Eval.lean`. A throw with an `equal` tag leaves
   to its `catch`; the cleanup of `unwind-protect` runs on every exit and never
