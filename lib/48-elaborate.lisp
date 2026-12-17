@@ -1870,10 +1870,49 @@ or by a defdynamic form already elaborated in this call."
       (and ($core-env-prim-kind f) t)
       (eq f $core-fn-eq) (eq f $core-fn-atom) (eq f $core-fn-null) (eq f $core-fn-cons)))
 
+;; The host higher-order functions that call a function designator: a symbol
+;; naming an environment primitive given to one of them runs the primitive in the
+;; host's environment.
+(def $core-hof-names
+  '(funcall apply mapcar mapc mapcan maplist mapl mapcon reduce filter remove-if
+    remove-if-not find-if position-if some every sort member-if count-if))
+(def $core-hofs
+  (let ((out nil))
+    (dolist (n $core-hof-names)
+      (if (and (boundp n) (functionp (eval n $core-genv)))
+          (setq out (cons (eval n $core-genv) out))
+          nil))
+    out))
+
+(defun $core-hof-p (f)
+  (let ((found nil))
+    (dolist (h $core-hofs) (if (eq h f) (setq found t) nil))
+    found))
+
+(defun $core-env-prim-symbol-p (x)
+  (or (eq x 'eval) (eq x 'the-environment) (eq x 'make-environment)))
+
+(def $core-scan-budget 200000)
+
+(defun $core-leaks-p (x)
+  "True iff the value X is, or holds in a car or cdr, an environment or an
+environment primitive.  A walk of at most $CORE-SCAN-BUDGET cells: cyclic or huge
+data that exhausts it counts as a leak (an explicit refusal, never a wrong answer)."
+  (let ((stack (list x)) (budget $core-scan-budget) (leak nil))
+    (while (and stack (not leak))
+      (let ((v (car stack)))
+        (setq stack (cdr stack))
+        (setq budget (- budget 1))
+        (cond ((< budget 0) (setq leak t))
+              ((or (core-env-p v) ($core-env-prim-kind v)) (setq leak t))
+              ((consp v) (setq stack (cons (car v) (cons (cdr v) stack)))))))
+    leak))
+
 (defun $core-check-host-args (f args)
   (unless ($core-host-fn-ok-p f)
     (dolist (a args)
-      (when (or (core-env-p a) ($core-env-prim-kind a))
+      (when (or ($core-leaks-p a)
+                (and ($core-hof-p f) ($core-env-prim-symbol-p a)))
         (error (string-concat "core-eval: unsupported term (an environment or an environment "
                               "primitive passed to a host function)"))))))
 

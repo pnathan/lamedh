@@ -2438,3 +2438,27 @@
   (assert-equal (core-eval (elaborate '(eval '(when t 5)))) 5)
   ;; and the flag is restored after a refusal
   (assert-equal (core-eval (elaborate '(eval '(when t 6)))) 6))
+
+;; Second review of #989: leaks through data and through function designators.
+(deftest core-eval-refuses-environment-leaks-in-data
+  ;; C1: a primitive inside a list given to a host higher-order function
+  (assert-true ($ce4-refused-p '(let ((x 1)) (car (mapcar funcall (cons eval nil) '(x))))))
+  ;; C2: an environment inside a cons given to the printer
+  (assert-true ($ce4-refused-p '(prin1-to-string (cons (the-environment) nil))))
+  ;; C3: an environment in a &rest list
+  (assert-true ($ce4-refused-p '((lambda (&rest a) (prin1-to-string a)) (the-environment))))
+  ;; C4, C5, C6: a symbol naming a primitive as a function designator
+  (assert-true ($ce4-refused-p '(let ((x 1)) (funcall 'eval 'x))))
+  (assert-true ($ce4-refused-p '(let ((x 1)) (apply 'eval '(x)))))
+  (assert-true ($ce4-refused-p '(let ((x 1)) (eq (funcall 'the-environment) (the-environment)))))
+  ;; the same symbols as plain data are not refused
+  (assert-equal (core-eval (elaborate '(list 'eval 'the-environment))) '(eval the-environment))
+  (assert-equal (core-eval (elaborate '(length (list 'eval)))) 1)
+  ;; the walk is bounded: data that exhausts the budget (a cycle would) is refused
+  (let ((saved $core-scan-budget))
+    (setq $core-scan-budget 5)
+    (let ((r ($ce4-refused-p '(length (list 1 2 3 4 5 6)))))
+      (setq $core-scan-budget saved)
+      (assert-true r)))
+  ;; ordinary lists pass
+  (assert-equal (core-eval (elaborate '(reverse (list 1 2 3)))) '(3 2 1)))
