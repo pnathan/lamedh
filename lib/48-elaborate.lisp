@@ -1843,6 +1843,11 @@ elaborate it against the names ENV binds, then run the Core term in ENV."
     (if clause
         (handler-case ($core-ev body env)
           (error (c)
+            ;; core-eval's own refusals are not conditions of the program run:
+            ;; they pass every handle, never become the handler's value
+            (if (starts-with-p (error-message c) "core-eval: unsupported term")
+                (error (error-message c))
+                nil)
             (let ((vals (make-array 1)))
               (aset vals 0 c)
               ($core-ev (car (cddr clause))
@@ -1853,8 +1858,9 @@ elaborate it against the names ENV binds, then run the Core term in ENV."
 ;; then the cells are written in order, BODY runs, and each cell gets its saved
 ;; contents back (a cell with none has none again) however BODY exits, last
 ;; binding first; an assignment to the cell inside BODY is undone too.
-;; In the host root the binding is the host's own shallow binding, which needs
-;; a symbol the host knows as dynamic: any other is unsupported, never a
+;; In the host root a symbol the host knows as dynamic gets the host's own
+;; shallow binding; any other bound cell is saved, written and restored; an
+;; unbound one cannot be made unbound again, so it is unsupported, never a
 ;; silent lexical binding.
 (defun $core-ev-dynbind (binds body env)
   (let ((syms (mapcar (lambda (b) (cadr (car b))) binds))
@@ -1865,19 +1871,23 @@ elaborate it against the names ENV binds, then run the Core term in ENV."
         ($core-dynbind-own root syms vals (lambda () ($core-ev body env))))))
 
 (defun $core-dynbind-host (syms vals thunk)
-  (if (null syms)
-      (funcall thunk)
-      (progn
-        (if ($elab-probe-dynamic-p (car syms))
-            nil
-            (error (string-concat "core-eval: unsupported term (dynbind of "
-                                  (princ-to-string (car syms))
-                                  ", which the host does not know as dynamic)")))
-        (eval (list 'let (list (list (car syms) (list 'quote (car vals))))
-                    (list 'funcall (list 'quote
-                                         (lambda ()
-                                           ($core-dynbind-host (cdr syms) (cdr vals) thunk)))))
-              $core-genv))))
+  (cond ((null syms) (funcall thunk))
+        (($elab-probe-dynamic-p (car syms))
+         (eval (list 'let (list (list (car syms) (list 'quote (car vals))))
+                     (list 'funcall (list 'quote
+                                          (lambda ()
+                                            ($core-dynbind-host (cdr syms) (cdr vals) thunk)))))
+               $core-genv))
+        ;; not (yet) dynamic in the host, e.g. made by a `set!` of (dyn S) in
+        ;; this very run: Eval.lean's save, write, restore on the one cell
+        ((boundp (car syms))
+         (let ((old (eval (car syms) $core-genv)))
+           (set (car syms) (car vals))
+           (unwind-protect ($core-dynbind-host (cdr syms) (cdr vals) thunk)
+             (set (car syms) old))))
+        (t (error (string-concat "core-eval: unsupported term (dynbind of "
+                                 (princ-to-string (car syms))
+                                 ", unbound and not known to the host as dynamic)")))))
 
 (defun $core-dynbind-own (root syms vals thunk)
   (if (null syms)

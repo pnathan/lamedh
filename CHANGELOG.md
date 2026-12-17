@@ -20,9 +20,10 @@
   its first `error` clause, in a fresh one-slot frame; `dynbind` evaluates all
   initializers, installs the cells in order and restores them last first,
   undoing assignments made inside; `fence` narrows capabilities
-  (`with-capabilities`) only (D11). A `dynbind` of a symbol the host does not
-  know as dynamic signals `core-eval: unsupported term`, never a lexical
-  binding. An unmatched throw is the host's `THROW with no matching CATCH`.
+  (`with-capabilities`) only (D11). A `dynbind` of a bound symbol the host does
+  not know as dynamic saves, writes and restores its cell; of an unbound one it
+  signals `core-eval: unsupported term`, never a lexical binding. `core-eval`'s
+  own `unsupported term` errors pass every `handle`. An unmatched throw is the host's `THROW with no matching CATCH`.
   `vau`, `opapp` and `dispatch` of an operative remain unsupported (#909).
   Additive.
 
@@ -36,9 +37,8 @@
   right). Every surface call elaborates to `dispatch` (#905): when its
   operator's value is a function or a Core closure, `core-eval` evaluates each
   operand form in the current environment (by elaborating it against the names
-  the frames bind) and applies. Not covered, and signalling `core-eval:
-  unsupported term`: `catch`, `throw`, `unwind-protect`, `dynbind`, `handle`,
-  `fence` (#908), and `vau`, `opapp` and `dispatch` of an operative, i.e. a
+  the frames bind) and applies. Not covered here, and signalling `core-eval:
+  unsupported term`: `vau`, `opapp` and `dispatch` of an operative, i.e. a
   fexpr or `vau` value (#909; macros are expanded by `elaborate`). A Core
   closure is a host lambda (host code, `mapcar` and `eq` treat it as any
   function), recognised by `core-closure-p` through an eq-keyed table; `prim`

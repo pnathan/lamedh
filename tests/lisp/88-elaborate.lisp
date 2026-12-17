@@ -2001,11 +2001,36 @@
   ;; a repeated symbol: the last binding wins, both are undone
   (assert-equal (core-eval '(dynbind (((dyn *ce2-d*) (quote 2)) ((dyn *ce2-d*) (quote 3))) (dyn *ce2-d*))) 3)
   (assert-equal *ce2-d* 1)
-  ;; a symbol the host does not know as dynamic is refused, never bound lexically
+  ;; a bound symbol the host does not know as dynamic: saved, written, restored
   (set '$ce2-plain 1)
-  (assert-true (starts-with-p ($ce2-err '(dynbind (((dyn $ce2-plain) (quote 2))) (dyn $ce2-plain)))
-                              "core-eval: unsupported term (dynbind of $CE2-PLAIN"))
-  (assert-equal $ce2-plain 1))
+  (assert-equal (core-eval '(dynbind (((dyn $ce2-plain) (quote 2))) (prim list (dyn $ce2-plain) (prim eval (quote $ce2-plain)))))
+                '(2 2))
+  (assert-equal $ce2-plain 1)
+  (assert-equal ($ce2-err '(catch (quote a) (dynbind (((dyn $ce2-plain) (quote 2))) (prim error (quote "x"))))) "x")
+  (assert-equal $ce2-plain 1)
+  ;; an unbound one is refused, never bound lexically
+  (assert-true (starts-with-p ($ce2-err '(dynbind (((dyn $ce2-unbound-plain) (quote 2))) (quote 1)))
+                              "core-eval: unsupported term (dynbind of $CE2-UNBOUND-PLAIN")))
+
+;; core-eval's own refusal is not a program error: no handle takes it
+(deftest core-eval-handle-passes-unsupported
+  (assert-true (starts-with-p
+                ($ce2-err '(handle (dynbind (((dyn $ce2-unbound-plain) (quote 2))) (quote 1))
+                                   ((error e (quote caught)))))
+                "core-eval: unsupported term"))
+  (assert-true (starts-with-p
+                ($ce2-err '(handle (handle (dynbind (((dyn $ce2-unbound-plain) (quote 2))) (quote 1))
+                                           ((error e (quote a))))
+                                   ((error e (quote b)))))
+                "core-eval: unsupported term")))
+
+;; defdynamic then a binding in ONE run, core-eval FIRST (the host has never
+;; seen the symbol as dynamic)
+(deftest core-eval-defdynamic-then-dynbind
+  (assert-equal (core-eval (elaborate '(progn (defdynamic *ce2-fresh1* 1) (let ((*ce2-fresh1* 2)) *ce2-fresh1*)))) 2)
+  (assert-equal (core-eval (elaborate '(progn (defdynamic *ce2-fresh2* 1)
+                                              (list (let ((*ce2-fresh2* 2)) *ce2-fresh2*) *ce2-fresh2*))))
+                '(2 1)))
 
 (deftest core-eval-dynbind-own-root
   (let ((top (core-top-env (core-make-root))))
