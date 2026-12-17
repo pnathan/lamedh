@@ -45,11 +45,15 @@ def LetIsParallel : Prop :=
 Over `Lamedh.Wrap`, the specified semantics under Paul's decisions of
 2026-12-17: `wrap` and `unwrap` are inverse on the values they accept, and
 a bare operative applied to evaluated values is not an error (`applyW`
-stands for `apply`, `funcall` and `mapcar` alike). Each statement that reads the operative again after
-`wrap` allocates assumes `s.Wf` (no cell at or above `nextFree`, true of
-every store built by `Store.alloc` from `Store.empty`); without it an
-allocation could overwrite the operative.
-Decision 1's condition
+stands for `apply`, `funcall` and `mapcar` alike). `WrappedApplyIsOperativeApply`, `ApplyIsEvalUnwrap` and
+`WrappedDispatchEvaluates` read the operative again after `wrap` allocates
+and so assume `s.Wf` (no cell at or above `nextFree`, true of every store
+built by `Store.alloc` from `Store.empty`); without it an allocation could
+overwrite the operative. The inverse laws cover a plain operative and a
+plain closure or primitive. They do not cover `wrap` of an unwrapped value
+followed by `unwrap`, or the converse: each returns a fresh cell, equal in
+behavior but not `eq`. None of the statements has a proof yet (#924), so
+none is in `theorems.txt`. Decision 1's condition
 on the environment an operative receives under `wrap` (view `#ignore` by
 default) is not stated: Core has no `#ignore` yet. `wrapValue` is where it
 enters; every statement below is hypothetical in a successful `wrapValue`,
