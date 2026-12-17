@@ -8,7 +8,8 @@ syntax is `Term.ofDatum` in `lean/Lamedh/Term.lean`, and this page agrees
 with it production by production.
 
 Core is a small term language onto which every surface form elaborates. The
-elaboration of each surface form is task C2 and is not given here.
+elaboration of each surface form is given in the
+[elaboration table](#elaboration-table) (task C2 of #889).
 
 ## Grammar (D1)
 
@@ -164,3 +165,250 @@ exactly these, and nothing else is a primitive of the stage-2 Core:
 D3 names the last two operations without fixing their symbols; the symbols
 are chosen by L7 (#917). Other primitives are specified by tests only. `wrap`
 and `unwrap` enter the table only when #776 has settled their semantics (D10).
+
+## Elaboration table
+
+Task C2 of #889. This section records what `elaborate` in
+`lib/48-elaborate.lisp` (`--library elaborate`, `(require 'elaborate)`) does
+today. It is descriptive and adds no decision: D1 to D13 of #889 stand. Every
+example below is run against the elaborator by
+`tests/test_docs_core_elaboration.rs`, so a row cannot drift from the code.
+
+How to read the tables:
+
+- **Surface** is a form handed to `(elaborate 'FORM)`. **Core term** is the
+  printed result. Case is not significant. `g1`, `g2` stand for the
+  uninterned temporaries the elaborator generates (they print as `G0019` and
+  so on); the same number is the same temporary within one row.
+- A Core cell that begins `error:` is an elaboration error. The text after
+  `error:` is the start of the message. A form the elaborator does not
+  handle yet signals `elaborate: unsupported form`; it is never silently
+  mis-elaborated.
+- `*d*` is a dynamic variable (`defdynamic`) in the test world. A symbol
+  that is not bound by an enclosing `lambda`, `let`, `vau`, `label`,
+  `prog` or `handler-case` resolves to `(dyn S)` if it is dynamic at
+  elaboration time and to `(global S)` otherwise; a bound one resolves to
+  `(lex depth index)`: depth counts frames outward, index is the position
+  in that frame.
+- Tag rows are keyed by the 40 `SpecialForm` tags of
+  [`core-inventory.md`](core-inventory.md); the test requires the tag set
+  here to equal the enum and the inventory table. A tag may have several
+  rows.
+- Special-form names are recognised by name in operator position, whatever
+  the lexical bindings, as the reference does (inventory, cross-cutting 4).
+
+### Special forms
+
+| Tag | Surface | Core term | Notes |
+|---|---|---|---|
+| `Quote` | `(quote (1 "s" . 2))` | `(quote (1 "s" . 2))` | The operand must be a Core datum. |
+| `Quote` | `(quote 1.5)` | `error: elaborate: quote takes exactly one datum operand` | Floats are not Core datums (D4); nor are chars and opaque values. |
+| `Quasiquote` | `(quasiquote (a (unquote b)))` | `error: elaborate: unsupported form` | Not yet elaborated. |
+| `Cond` | `(cond)` | `(quote nil)` | No clause: `nil`. |
+| `Cond` | `(cond (a b) (c d))` | `(if (global a) (global b) (if (global c) (global d) (quote nil)))` | One `if` per clause; each test is elaborated once. |
+| `Cond` | `(cond (a b c))` | `(if (global a) (seq (global b) (global c)) (quote nil))` | A clause body is a `seq`. |
+| `Cond` | `(cond (a) (b c))` | `(let ((g1 (global a))) (if (lex 0 0) (lex 0 0) (if (global b) (global c) (quote nil))))` | A bodiless clause binds its test value once, in a fresh `let`. |
+| `Cond` | `(cond 1)` | `error: elaborate: cond clause must be a non-empty proper list` | Raised at elaboration, where the reference raises it only when the clause is reached. |
+| `If` | `(if a b c)` | `(if (global a) (global b) (global c))` | Exactly three operands. |
+| `If` | `(if)` | `error: elaborate: if takes exactly three operands` | Eager: `(if t 1 (if 2 3))` is `1` in the reference and an error here. |
+| `And` | `(and)` | `(quote t)` | `and` of no operands is `t`. |
+| `And` | `(and a b c)` | `(if (global a) (if (global b) (global c) (quote nil)) (quote nil))` | `(and a)` is `a`. The last operand is in tail position of the `if`; the reference gives `and` no tail position (inventory, `And`). |
+| `Or` | `(or)` | `(quote nil)` | `or` of no operands is `nil`. |
+| `Or` | `(or a b)` | `(let ((g1 (global a))) (if (lex 0 0) (lex 0 0) (global b)))` | The first operand is bound once, then tested and returned. `(or a)` is `a`. Tail position as for `and`. |
+| `UnwindProtect` | `(unwind-protect a b c)` | `(unwind-protect (unwind-protect (global a) (global b)) (global c))` | Several cleanup forms nest to the left, so the cleanups run in source order. |
+| `UnwindProtect` | `(unwind-protect)` | `error: elaborate: unwind-protect requires a body form` | A body form is required. |
+| `Catch` | `(catch 1 2 3)` | `(catch (quote 1) (seq (quote 2) (quote 3)))` | The body forms form a `seq`. The tag is elaborated as an expression. |
+| `Catch` | `(catch 1)` | `(catch (quote 1) (quote nil))` | Empty body: `nil`. |
+| `Throw` | `(throw 1 2)` | `(throw (quote 1) (quote 2))` | Both operands are elaborated as expressions. |
+| `Block` | `(block b 1 2)` | `(catch (quote ($elab-exit-mark block b)) (seq (quote 1) (quote 2)))` | The tag is the datum `($ELAB-EXIT-MARK BLOCK B)`, built from the reserved symbol `$ELAB-EXIT-MARK` and the block name, so no user `throw` tag collides with it. A user datum containing the reserved symbol is rejected. |
+| `ReturnFrom` | `(return-from b 1)` | `(throw (quote ($elab-exit-mark block b)) (quote 1))` | Dynamic extent, as the reference: it reaches its `block` through function calls. |
+| `ReturnFrom` | `(return-from b)` | `(throw (quote ($elab-exit-mark block b)) (quote nil))` | Value defaults to `nil`. |
+| `HandlerCase` | `(handler-case a (error (e) e))` | `(handle (global a) ((error e (lex 0 0))))` | The clause body runs in a fresh one-slot frame (`e` is `(lex 0 0)`). |
+| `HandlerCase` | `(handler-case a (foo (e) 1 2))` | `(handle (global a) ((error e (seq (quote 1) (quote 2)))))` | Every clause head becomes `error` (D8); the reference ignores the head too. |
+| `HandlerCase` | `(handler-case a (error () 1))` | `(handle (global a) ((error g1 (quote 1))))` | An empty variable list binds a fresh name the body cannot name. |
+| `HandlerCase` | `(handler-case a)` | `error: elaborate: handler-case takes an expression and one (error (var) ...) clause` | Exactly one clause. |
+| `Def` | `(def x 1)` | `(seq (set! (global x) (quote 1)) (quote x))` | Root frame only: the global cell is the root frame's binding. The docstring (`(def x 1 "doc")` gives the same term) and the host bookkeeping are dropped. |
+| `Def` | `(let ((x 1)) (def y 2))` | `error: elaborate: unsupported form (def binds in the current frame` | A non-root `def` binds in the current frame, for which Core has no term (`set!` walks outward, `letrec` adds a frame). |
+| `Defdynamic` | `(defdynamic *q* 1)` | `(seq (set! (dyn *q*) (quote 1)) (quote *q*))` | At any depth. `defvar` is the same tag and the same term. Marks `*q*` dynamic for the rest of the same `elaborate` call. |
+| `Lambda` | `(lambda (x y) x y)` | `(lambda (x y) (seq (lex 0 0) (lex 0 1)))` | The body is one term: no form is `(quote nil)`, one form is itself, several a `seq`. |
+| `Lambda` | `(lambda (a . r) r)` | `(lambda (a . r) (lex 0 1))` | The rest parameter follows the fixed ones in the frame. `&rest r` is the same: `(lambda (a &rest r) r)`. |
+| `Lambda` | `(lambda r r)` | `(lambda r (lex 0 0))` | Rest-only. |
+| `Lambda` | `(lambda (x) (setq x 2))` | `(lambda (x) (set! (lex 0 0) (quote 2)))` | A parameter assignment resolves to the lexical slot. |
+| `Lambda` | `(lambda (*d*) *d*)` | `(lambda (g1) (dynbind (((dyn *d*) (lex 0 0))) (dyn *d*)))` | A dynamic parameter is a fresh lexical slot and a `dynbind` around the body. |
+| `Lambda` | `(lambda (a &optional b) a)` | `error: elaborate: only &REST` | Any `&` name other than `&rest` is an error, as are duplicates, non-symbols, `nil`, `t` and keywords. |
+| `Function` | `(function car)` | `error: elaborate: unsupported form` | Not yet elaborated; `#'car` reads as this form. |
+| `Label` | `(label f (lambda (n) (f n)))` | `(letrec ((f (lambda (n) (dispatch (lex 1 0) n)))) (lex 0 0))` | The lambda sees `f` one frame out. The second operand must be a literal `(lambda ...)`. The call is a `dispatch` (see below). |
+| `Label` | `(label f 1)` | `error: elaborate: label expression must be a lambda expression` | The reference rejects it too. |
+| `Define` | `(define ((a 1) (b 2)))` | `(seq (set! (global a) (quote 1)) (set! (global b) (quote 2)) (quote (a b)))` | Root frame only, as `def`. The `EXPR` property write is dropped. |
+| `Define` | `(define (quote ((a 1))))` | `(seq (set! (global a) (quote 1)) (quote (a)))` | The pair list may be quoted. |
+| `Define` | `(define ())` | `(quote nil)` | No pairs: `nil`. |
+| `Define` | `(lambda () (define ((a 1))))` | `error: elaborate: unsupported form (define binds in the current frame` | Non-root, as `def`. |
+| `Defexpr` | `(defexpr f (a) a)` | `error: elaborate: unsupported form` | Not yet elaborated. |
+| `Defmacro` | `(defmacro m (a) a)` | `error: elaborate: unsupported form` | Not yet elaborated. A call to an existing macro is expanded; see the second table. |
+| `DefunTyped` | `(defun-typed (f int64) ((x int64)) x)` | see [the `defun` expansion](#the-defun-expansion) | The annotations are dropped; the term is that of `(defun f (x) x)`. |
+| `WithFuel` | `(with-fuel 1 2)` | `error: elaborate: unsupported form` | Out of scope (D11): fence carries capabilities only. |
+| `WithCapabilities` | `(with-capabilities (quote (a b)) 1 2)` | `(fence (a b) (seq (quote 1) (quote 2)))` | The list must be a quoted list of symbols. |
+| `WithCapabilities` | `(with-capabilities nil 1)` | `(fence () (quote 1))` | An empty capability list is a fence with no capability. |
+| `WithCapabilities` | `(with-capabilities (list (quote shell)) 1)` | `error: elaborate: unsupported form (with-capabilities needs a literal quoted list` | The reference evaluates the list; `fence` holds a literal one. Outside the Core subset. |
+| `DefunStar` | `(defun* f ((x int64)) int64 x)` | see [the `defun` expansion](#the-defun-expansion) | As `defun-typed`: type annotations are dropped. A `&` marker in the parameters is `error: elaborate: unsupported form (defun*: lambda-list markers`. |
+| `JitOptimize` | `(jit-optimize f)` | `error: elaborate: unsupported form (jit-optimize` | A host-side rebinding to a typed membrane; not a Core term. |
+| `CheckType` | `(check-type 1)` | `error: elaborate: unsupported form (check-type` | A static query whose operand is not evaluated. |
+| `DefstructTyped` | `(defstruct-typed s (a int))` | `error: elaborate: unsupported form (defstruct-typed` | A checker-registry effect. |
+| `DeclareTyped` | `(declare-typed f (int) int)` | `error: elaborate: unsupported form (declare-typed` | A checker-registry effect. |
+| `Progn` | `(progn)` | `(quote nil)` | No form: `nil`. |
+| `Progn` | `(progn 1)` | `(quote 1)` | One form is itself. |
+| `Progn` | `(progn 1 2)` | `(seq (quote 1) (quote 2))` | Several forms: a `seq`. |
+| `Setq` | `(setq)` | `(quote nil)` | No pair: `nil`. |
+| `Setq` | `(setq x 1 y 2)` | `(seq (set! (global x) (quote 1)) (set! (global y) (quote 2)))` | One `set!` per pair, left to right. The target resolves like a variable: `(lex ..)`, `(dyn ..)` or `(global ..)`. |
+| `Setq` | `(setq *d* 1)` | `(set! (dyn *d*) (quote 1))` | A dynamic target is `(dyn ..)`. |
+| `Setq` | `(setq x)` | `error: elaborate: setq requires an even number of operands` | A `setq` of an unbound name inside a frame creates a binding in that frame in the reference and writes the global cell in Core (see the departures below). |
+| `Prog` | `(prog () (return 1))` | see [the `prog` expansion](#the-prog-expansion) | Bare symbols in the body are labels. |
+| `Return` | `(return 1)` | `(throw (quote ($elab-exit-mark return)) (quote 1))` | Thrown to the nearest dynamically enclosing `prog`. |
+| `Go` | `(go l)` | `(throw (quote ($elab-exit-mark go)) (quote l))` | The label is data. |
+| `Go` | `(go)` | `error: elaborate: go takes exactly one symbol operand` | Exactly one symbol. |
+| `For` | `(for (i 1 2) i)` | `error: elaborate: unsupported form` | Not yet elaborated. |
+| `While` | `(while 1 2)` | `error: elaborate: unsupported form` | Not yet elaborated. |
+| `Let` | `(let ((x 1) (y 2)) x)` | `(let ((x (quote 1)) (y (quote 2))) (lex 0 0))` | Every init is elaborated in the outer scope. |
+| `Let` | `(let ((x 1) (x 2)) x)` | `(let ((x (quote 1)) (x (quote 2))) (lex 0 1))` | A repeated name resolves to the later slot, as the reference does. |
+| `Let` | `(let ((*d* 1)) *d*)` | `(dynbind (((dyn *d*) (quote 1))) (dyn *d*))` | All binders dynamic: no frame. |
+| `Let` | `(let ((*d* 1) (y 2)) y)` | `(let ((g1 (quote 1)) (y (quote 2))) (dynbind (((dyn *d*) (lex 0 0))) (lex 0 1)))` | Mixed: one `let` frame with a slot per binder, then a `dynbind` in its body. |
+| `Let` | `(let ((x 1)))` | `error: elaborate: let/let* requires a binding list and at least one body form` | A body form is required, as in the reference. |
+| `LetStar` | `(let* ((x 1) (y x)) y)` | `(let ((x (quote 1))) (let ((y (lex 0 0))) (lex 0 0)))` | Nested single-binding `let`s. `(let* () 1)` is `(let () (quote 1))`. See the departures below. |
+| `LetStar` | `(let* ((*d* 1) (y 2)) y)` | `(dynbind (((dyn *d*) (quote 1))) (let ((y (quote 2))) (lex 0 0)))` | A dynamic binder is a single-binder `dynbind`; no frame. |
+| `Macro` | `(macro (a) a)` | `error: elaborate: unsupported form` | Not yet elaborated. |
+| `Fexpr` | `(fexpr (a) a)` | `error: elaborate: unsupported form` | Not yet elaborated. |
+| `Vau` | `(vau (o e) o)` | `(vau (o e) (lex 0 0))` | `o` is `(lex 0 0)` and `e` is `(lex 0 1)`. `$vau` is the same tag and term. |
+| `Vau` | `(vau (o e) 1 2)` | `(vau (o e) (seq (quote 1) (quote 2)))` | Body as for `lambda`. |
+| `Vau` | `(vau (o) o)` | `error: elaborate: vau parameter list must have exactly two symbols` | Exactly two distinct symbols: operands and environment. |
+
+### Forms that are not special-form tags
+
+| Form | Surface | Core term | Notes |
+|---|---|---|---|
+| integer | `42` | `(quote 42)` | Self-evaluating atoms become `(quote ATOM)`. |
+| string | `"str"` | `(quote "str")` | As integers. |
+| `nil`, `t`, keyword | `:kw` | `(quote :kw)` | `nil` and `t` likewise; neither is ever a variable. |
+| float | `1.5` | `error: elaborate: float is not a Core datum` | Floats, chars and opaque values are not Core datums (D4). |
+| global variable | `x` | `(global x)` | Not bound by any enclosing binder and not dynamic. |
+| dynamic variable | `*d*` | `(dyn *d*)` | Dynamic at elaboration time. |
+| call, operator not a literal lambda or vau | `(f 1 2)` | `(dispatch (global f) 1 2)` | No surface call is `(prim ...)`, even `(car x)`: the name may be redefined before the call runs (maintainer decision on #903). The operands are the surface forms themselves, as data. |
+| call | `(car x)` | `(dispatch (global car) x)` | Not `(prim car x)`. |
+| call | `((f 1) 2)` | `(dispatch (dispatch (global f) 1) 2)` | The operator is elaborated; the operands stay data. |
+| call through a lexical | `(let ((f (lambda (x) x))) (f 1))` | `(let ((f (lambda (x) (lex 0 0)))) (dispatch (lex 0 0) 1))` | A variable is never a known operator kind, lexical or not. |
+| literal lambda operator | `((lambda (x y) x) 1 (f 2))` | `(app (lambda (x y) (lex 0 0)) (quote 1) (dispatch (global f) 2))` | Only here are the operands elaborated, left to right. |
+| literal vau operator | `((vau (o e) o) a b)` | `(opapp (vau (o e) (lex 0 0)) a b)` | Operands are data. |
+| macro call | `(when a b)` | `(if (global a) (global b) (quote nil))` | A visible, not lexically shadowed, macro is expanded one step at a time at elaboration time, with the macros of the world that runs `elaborate`. Operands of `dispatch` and `opapp` are data and are not expanded. |
+| macro call | `(when 1 2 3)` | `(if (quote 1) (seq (quote 2) (quote 3)) (quote nil))` | Several body forms form a `seq`. |
+
+### Long expansions
+
+#### The `defun` expansion
+
+`defun` is a macro over `def`, `lambda` and bookkeeping calls that
+survive as `dispatch` terms. `(defun f (x) x)` elaborates to the term below.
+`(defun-typed (f int64) ((x int64)) x)` and `(defun* f ((x int64)) int64 x)`
+elaborate to the same term: the annotations are dropped.
+
+```elab
+(defun f (x) x)
+=>
+(seq
+  (dispatch (global putp) (quote f) "$keep-typed-edition" (quote defun))
+  (seq (set! (global f) (lambda (x) (lex 0 0))) (quote f))
+  (dispatch (global remprop) (quote f) "pure-checked")
+  (dispatch (global remprop) (quote f) "source-form")
+  (if (dispatch (global boundp) (quote $cg-pending))
+      (set! (global $cg-pending) (dispatch (global cons) (quote f) $cg-pending))
+      (quote nil))
+  (if (dispatch (global boundp) (quote $call-graph))
+      (dispatch (global remhash) $call-graph (quote f))
+      (quote nil))
+  (dispatch (global $defun-auto-compile) (quote f))
+  (quote f))
+```
+
+```elab
+(defun-typed (f int64) ((x int64)) x)
+=>
+(seq
+  (dispatch (global putp) (quote f) "$keep-typed-edition" (quote defun))
+  (seq (set! (global f) (lambda (x) (lex 0 0))) (quote f))
+  (dispatch (global remprop) (quote f) "pure-checked")
+  (dispatch (global remprop) (quote f) "source-form")
+  (if (dispatch (global boundp) (quote $cg-pending))
+      (set! (global $cg-pending) (dispatch (global cons) (quote f) $cg-pending))
+      (quote nil))
+  (if (dispatch (global boundp) (quote $call-graph))
+      (dispatch (global remhash) $call-graph (quote f))
+      (quote nil))
+  (dispatch (global $defun-auto-compile) (quote f))
+  (quote f))
+```
+
+#### The `prog` expansion
+
+`prog` has no Core label (D2). Variables bind to `nil` in a `let`. Each
+maximal run of items between bare-symbol labels becomes a thunk of a
+`letrec`; a thunk runs its items and then tail-calls the next one, and the
+last returns `nil`. A final driver takes a thunk, runs it under a `catch` for
+`go`, and on a `go` whose label it knows calls itself with that label's thunk;
+a label it does not know is `(prim error "GO: label not found in PROG")`.
+`return` is a `throw` to the `catch` that surrounds the `letrec`. The
+generated `(prim ...)` terms are the only `prim`s the elaborator emits.
+
+```elab
+(prog () (return 1))
+=>
+(let ()
+  (catch (quote ($elab-exit-mark return))
+    (letrec ((g1 (lambda ()
+                   (seq (throw (quote ($elab-exit-mark return)) (quote 1))
+                        (quote nil))))
+             (g2 (lambda (k)
+                   (let ((r (catch (quote ($elab-exit-mark go))
+                              (seq (app (lex 0 0)) (quote nil)))))
+                     (if (prim null (lex 0 0))
+                         (quote nil)
+                         (prim error (quote "GO: label not found in PROG")))))))
+      (app (lex 0 1) (lex 0 0)))))
+```
+
+```elab
+(prog (x) 1 l 2 (go l))
+=>
+(let ((x (quote nil)))
+  (catch (quote ($elab-exit-mark return))
+    (letrec ((g1 (lambda () (seq (quote 1) (app (lex 1 1)))))
+             (g2 (lambda () (seq (quote 2)
+                                 (throw (quote ($elab-exit-mark go)) (quote l))
+                                 (quote nil))))
+             (g3 (lambda (k)
+                   (let ((r (catch (quote ($elab-exit-mark go))
+                              (seq (app (lex 0 0)) (quote nil)))))
+                     (if (prim null (lex 0 0))
+                         (quote nil)
+                         (if (prim eq (lex 0 0) (quote l))
+                             (app (lex 2 2) (lex 2 1))
+                             (prim error (quote "GO: label not found in PROG"))))))))
+      (app (lex 0 2) (lex 0 0)))))
+```
+
+### Departures from the reference
+
+The elaborator keeps these differences from the reference interpreter
+deliberately; each is recorded in the header of `lib/48-elaborate.lisp`.
+
+- **Eager shape errors.** Arity and shape errors are raised when the form is
+  elaborated, where the reference raises them when the form is reached.
+- **`let*` with a repeated name.** The reference uses one shared frame; Core
+  nests `let`s. `(let* ((x 1) (f (lambda () x)) (x 2)) (funcall f))` is `2`
+  in the reference and `1` in Core (#889, pending decision on #920).
+- **Tail position of `and`, `or`.** See the rows above.
+- **Dynamic status is fixed at elaboration time.** The reference decides per
+  reference at run time; a closure built before a later `defdynamic` differs
+  (inventory, cross-cutting 1).
+- **`setq` of an unbound name inside a frame.** The reference binds the name
+  in that frame; Core writes the global cell. Only the state after the form
+  differs.
+- **Dropped host effects.** Docstrings, the `EXPR` property of `define`,
+  stderr warnings and backtrace capture have no Core term and are dropped.
