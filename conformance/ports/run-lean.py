@@ -19,7 +19,8 @@ not stdout, decides the kind:
                             Rust, so it agrees with EXPECT `ERROR`.
   status: out-of-fuel       INCONCLUSIVE. The Lean bound counts depth, tail
                             calls included; neither pass nor mismatch.
-  status: parse-error       FAIL: Lean refused a term the elaborator emitted.
+  status: parse-error       FAIL (also a crash or timeout): Lean refused a term the
+                            elaborator emitted. Never allowlistable.
 
 Per case: PASS / KNOWN-FAIL / INCONCLUSIVE / FAIL / STALE. Exit status:
   0  every case passes, or is listed in lean-known-divergences.txt
@@ -51,6 +52,8 @@ def read_allowlist(path):
         if not line or line.startswith('#'):
             continue
         parts = line.split(None, 1)
+        if parts[0] in out:
+            bad.append('duplicate ID: ' + line)
         if len(parts) < 2 or not re.search(r'#\d+', parts[1]):
             bad.append(line)
         out[parts[0]] = parts[1] if len(parts) > 1 else ''
@@ -113,7 +116,11 @@ def main():
         want = open(os.path.join(args.corpus, stem + '.expect')).read().rstrip('\n')
         listed = cid in allow
         fuel = kind == 'fuel'
-        ok = (not fuel) and kind in ('value', 'error') and g == want
+        # An EXPECT of ERROR means an error outcome (the corpus convention);
+        # stdout `ERROR` alone also prints the symbol ERROR as a value, so the
+        # kind must match as well as the text.
+        ok = kind == ('error' if want == 'ERROR' else 'value') and g == want
+        hard = kind in ('refused', 'timeout')  # never allowlistable
         if ok and listed:
             stale.append(cid)
             print(f"STALE {cid} (allowlisted but now passes)")
@@ -122,14 +129,14 @@ def main():
             pass_n += 1
             print(f"PASS {cid}")
             continue
-        if listed:
+        if listed and not hard:
             known += 1
             inconclusive += fuel
             print(f"{'INCONCLUSIVE' if fuel else 'KNOWN-FAIL'} {cid}")
         else:
             regress.append(cid)
             print(f"{'UNEXPECTED-FUEL' if fuel else 'FAIL'} {cid}")
-        if not listed or args.verbose:
+        if not listed or hard or args.verbose:
             print(f"  term: {open(os.path.join(args.corpus, stem + '.core')).read().strip()}\n"
                   f"  want: {want}\n  got:  {g}")
     for cid in allow:
