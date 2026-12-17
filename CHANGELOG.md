@@ -1,5 +1,26 @@
 # v0.5.1 — unreleased
 
+- **Core-subset selector and corpus emitter in `--library elaborate` (#920, part of #889).**
+  `(core-subset-reason FORM)` / `(core-subset-p FORM)` decide D5 by machine:
+  a case is in the subset iff `elaborate` succeeds and its term references no
+  global cell outside D3, plus the datum rule for terms with `dispatch` or
+  `EVAL` (a symbol in a `quote` body or an operand datum is a global unless an
+  enclosing binder names it; only the special forms of Lean's `specialTerm`
+  are allowed; no let/lambda/vau binder of a dynamic symbol), the exclusion of
+  `the-environment`, `eval` and `vau` under an elaborator frame (`or`,
+  test-only `cond`, `let*` of two bindings or more), of a `let*` (also inside a datum) that captures
+  a closure or environment while a later binding rebinds a name the init sees, of a repeated
+  frame name with environment lookup or in a datum, of `(make-environment)` with no argument, of a term with an operative or
+  environment construct and any elaborator frame anywhere, of quoted symbols
+  read outside their binders (a quote body ignores enclosing binders except in
+  `(eval 'D (the-environment))`; operand datums keep them only when the program
+  has no `vau`), and of `defun-typed`/`defun*` (registry effects). `(core-corpus-emit CASES OUT)` and `scripts/emit-core-corpus.sh`
+  write `STEM.core`, `STEM.expect`, `MANIFEST` and `EXCLUDED` under
+  `target/core-corpus/` (36 of the 144 runnable cases at this commit; the count is
+  pinned in `tests/test_core_corpus.rs`). `elaborate` also leaves its surface
+  hazards in `$elab-last-hazards`; no elaborated term changes. The `docs/core.md`
+  departure for `let*` with a repeated name records the decision. Additive.
+
 - **`lamedh-core-ref`: executable reference for Lamedh Core (#919, part of #889).**
   `lean/Main.lean` reads one D4 Core term on stdin, runs it with a fixed
   evaluator bound (10000) and prints the `prin1` value on stdout, exit 0.
