@@ -9,3 +9,4 @@ import LamedhTest.Primitives
 import LamedhTest.Printer
 import LamedhTest.Quote
 import LamedhTest.Term
+import LamedhTest.Wrap

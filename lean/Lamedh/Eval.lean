@@ -137,8 +137,11 @@ current environment and the mask both allow it.
 - `Term.lit`, `Term.dispatchV`, `Term.opappV` and `Term.orElse` are internal:
   Core text never contains them (`Term.ofDatum` does not produce them);
   only `formTerm` and `Term.allocLits` do.
-- `wrap` and `unwrap` are not modelled: D10 makes them primitives once
-  #776 settles their semantics, and #776 is open.
+- `wrap` and `unwrap` are not in `eval`: D10 makes them primitives, and the
+  reference does not implement them yet. #776 has settled their semantics;
+  `Lamedh.Wrap` defines them over the store, unwired, and `Lamedh.Spec`
+  states their laws. `applyFn` keeps the reference's behaviour (a bare
+  operative is "not a function") until the reference changes.
 
 A walk along the frame chain by name (`nameLookup`) is bounded by
 `s.nextFree + 1`, not by the evaluator bound: a frame's parent is always

@@ -47,7 +47,7 @@ e ::= x                          variable (resolved; see Concrete syntax)
 - `handle` matches class `error` only, carrying the two-field value of
   KERNEL.md Part VIII (D8; stated here because the `class` position of the
   grammar depends on it).
-- `wrap` and `unwrap` are not terms. They are primitives (D10), pending #776.
+- `wrap` and `unwrap` are not terms. They are primitives (D10). #776 settled their semantics (2026-12-17): inverse on the values they accept; a bare operative applied to evaluated values is called with them as operands, not rejected. The Lean statements are in `lean/Lamedh/Spec.lean`; the reference does not implement them yet, so they are not in the table below.
 
 ### Derived forms (D1, D2)
 
@@ -164,7 +164,7 @@ exactly these, and nothing else is a primitive of the stage-2 Core:
 
 D3 names the last two operations without fixing their symbols; the symbols
 are chosen by L7 (#917). Other primitives are specified by tests only. `wrap`
-and `unwrap` enter the table only when #776 has settled their semantics (D10).
+and `unwrap` enter the table when the reference implements them (D10, #776).
 
 ## Elaboration table
 
