@@ -30,10 +30,11 @@
   environment. `eval` uses the full elaborator, but a host macro in a form
   evaluated in a made environment is refused (`core-eval: unsupported term`).
   An environment, or an environment primitive, passed to a host function other
-  than `eq`, `atom`, `null`, `cons` or a Core closure, alone or inside the car
-  and cdr of an argument (bounded walk), is refused too; so is the symbol
-  `eval`, `the-environment` or `make-environment` given to a host higher-order
-  function such as `funcall` (`funcall`,
+  than `eq`, `atom`, `null`, `cons`, `list` or a Core closure is refused too:
+  `car`, `cdr` and arithmetic look at the argument itself, every other host
+  function at the car and cdr of its arguments (bounded walk). The symbol
+  `eval`, `the-environment` or `make-environment` found there by a host
+  higher-order function such as `funcall` or `apply` is refused (`funcall`,
   `mapcar`, `arrayp`, `length`, the printer would see a host array or the host
   environment). A closure, builtin or float inside an evaluated form is
   refused. `or`, `let*` and `let` of a dynamic push frames the host does not, so

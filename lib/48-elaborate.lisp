@@ -1775,6 +1775,7 @@ or by a defdynamic form already elaborated in this call."
 (def $core-fn-atom (eval 'atom $core-genv))
 (def $core-fn-null (eval 'null $core-genv))
 (def $core-fn-cons (eval 'cons $core-genv))
+(def $core-fn-list (eval 'list $core-genv))
 (def $core-fn-eval (eval 'eval $core-genv))
 (def $core-fn-the-environment (eval 'the-environment $core-genv))
 (def $core-fn-make-environment (eval 'make-environment $core-genv))
@@ -1863,12 +1864,16 @@ or by a defdynamic form already elaborated in this call."
 ;; tagged host array (`arrayp`, `length` and the printer would answer for the
 ;; array), and an environment primitive handed to a host higher-order function
 ;; (`funcall`, `mapcar`) would run in the host's environment.  Both are refused
-;; explicitly.  Core closures and the primitives that are right on any value
-;; (eq atom null cons) and on environments (the environment primitives) pass.
+;; explicitly.  Core closures and the functions that neither call nor inspect
+;; what they are given (eq atom null cons list) and the environment primitives
+;; pass unchecked.  `car`, `cdr` and arithmetic only select a component or read
+;; numbers: they get the SHALLOW check (an environment as the argument itself),
+;; so a loop over a long list stays linear; what they return is checked at its
+;; next host call.  Every other host function gets the DEEP scan.
 (defun $core-host-fn-ok-p (f)
   (or (core-closure-p f)
       (and ($core-env-prim-kind f) t)
-      (eq f $core-fn-eq) (eq f $core-fn-atom) (eq f $core-fn-null) (eq f $core-fn-cons)))
+      (eq f $core-fn-eq) (eq f $core-fn-atom) (eq f $core-fn-null) (eq f $core-fn-cons) (eq f $core-fn-list)))
 
 ;; The host higher-order functions that call a function designator: a symbol
 ;; naming an environment primitive given to one of them runs the primitive in the
@@ -1894,10 +1899,26 @@ or by a defdynamic form already elaborated in this call."
 
 (def $core-scan-budget 200000)
 
-(defun $core-leaks-p (x)
+(def $core-shallow-names '(car cdr + - * < = > <= >= /))
+(def $core-shallow-fns
+  (let ((out nil))
+    (dolist (n $core-shallow-names)
+      (if (and (boundp n) (functionp (eval n $core-genv)))
+          (setq out (cons (eval n $core-genv) out))
+          nil))
+    out))
+
+(defun $core-shallow-fn-p (f)
+  (let ((found nil))
+    (dolist (h $core-shallow-fns) (if (eq h f) (setq found t) nil))
+    found))
+
+(defun $core-leaks-p (x hof)
   "True iff the value X is, or holds in a car or cdr, an environment or an
-environment primitive.  A walk of at most $CORE-SCAN-BUDGET cells: cyclic or huge
-data that exhausts it counts as a leak (an explicit refusal, never a wrong answer)."
+environment primitive, or (HOF true: F calls function designators) one of the
+symbols EVAL, THE-ENVIRONMENT, MAKE-ENVIRONMENT.  A walk of at most
+$CORE-SCAN-BUDGET cells: cyclic or huge data that exhausts it counts as a leak
+(an explicit refusal, never a wrong answer)."
   (let ((stack (list x)) (budget $core-scan-budget) (leak nil))
     (while (and stack (not leak))
       (let ((v (car stack)))
@@ -1905,16 +1926,20 @@ data that exhausts it counts as a leak (an explicit refusal, never a wrong answe
         (setq budget (- budget 1))
         (cond ((< budget 0) (setq leak t))
               ((or (core-env-p v) ($core-env-prim-kind v)) (setq leak t))
+              ((and hof ($core-env-prim-symbol-p v)) (setq leak t))
               ((consp v) (setq stack (cons (car v) (cons (cdr v) stack)))))))
     leak))
 
 (defun $core-check-host-args (f args)
   (unless ($core-host-fn-ok-p f)
-    (dolist (a args)
-      (when (or ($core-leaks-p a)
-                (and ($core-hof-p f) ($core-env-prim-symbol-p a)))
-        (error (string-concat "core-eval: unsupported term (an environment or an environment "
-                              "primitive passed to a host function)"))))))
+    (let ((shallow ($core-shallow-fn-p f))
+          (hof ($core-hof-p f)))
+      (dolist (a args)
+        (when (if shallow
+                  (or (core-env-p a) ($core-env-prim-kind a))
+                  ($core-leaks-p a hof))
+          (error (string-concat "core-eval: unsupported term (an environment or an environment "
+                                "primitive passed to a host function)")))))))
 
 (defun core-apply (f args)
   "Apply F, a function (a Core closure is one), to the list ARGS.  An operative

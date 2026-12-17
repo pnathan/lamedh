@@ -2418,7 +2418,8 @@
   (assert-true ($ce4-refused-p '(type-of (the-environment))))
   (assert-true ($ce4-refused-p '(let ((e (the-environment))) (length e))))
   (assert-true ($ce4-refused-p '(prin1-to-string (the-environment))))
-  (assert-true ($ce4-refused-p '(list (the-environment))))
+  ;; list neither calls nor inspects: allowed; the printer still refuses what it holds
+  (assert-true ($ce4-refused-p '(prin1-to-string (list (the-environment)))))
   ;; hand-written Core goes through the same check
   (assert-true (starts-with-p ($ce3-err '(prim arrayp (prim the-environment))) "core-eval: unsupported term"))
   ;; what stays allowed: identity and structure tests, closures, the primitives
@@ -2462,3 +2463,34 @@
       (assert-true r)))
   ;; ordinary lists pass
   (assert-equal (core-eval (elaborate '(reverse (list 1 2 3)))) '(3 2 1)))
+
+;; Third review of #989.
+(deftest core-eval-refuses-nested-designators
+  ;; D1: apply spreads a list that holds the designator
+  (assert-true ($ce4-refused-p '(let ((x 1)) (apply 'funcall '(eval x)))))
+  (assert-true ($ce4-refused-p '(let ((x 1)) (apply 'apply (list 'eval '(x))))))
+  ;; quoted data to a function that calls nothing stays legal
+  (assert-equal (core-eval (elaborate '(car (list 'eval 'x)))) 'eval)
+  (assert-equal (core-eval (elaborate '(length '(eval the-environment)))) 2))
+
+(defun $ce4-sum-loop (n)
+  "Sum the numbers of an N-element list with car/cdr/+ in a Core closure."
+  (core-eval (elaborate
+    (list 'let (list (list 'f nil) (list 'big (list 'quote (let ((l nil) (i n))
+                                                              (while (> i 0) (setq l (cons i l)) (setq i (- i 1)))
+                                                              l))))
+          '(progn (setq f (lambda (l s) (if (null l) s (f (cdr l) (+ s (car l))))))
+                  (f big 0))))))
+
+(deftest core-eval-host-call-check-is-linear-for-car-cdr-arithmetic
+  ;; the deep scan on car/cdr made this loop quadratic (47 s for 4000 elements)
+  (let ((t0 (monotonic-micros)))
+    (assert-equal ($ce4-sum-loop 4000) 8002000)
+    (assert-true (< (- (monotonic-micros) t0) 10000000))))
+
+(deftest core-eval-deep-scan-still-covers-other-host-functions
+  (assert-true ($ce4-refused-p '(equal (the-environment) 1)))
+  (assert-true ($ce4-refused-p '(length (list (the-environment)))))
+  (assert-true ($ce4-refused-p '(error (the-environment))))
+  ;; car and cdr take the environment itself shallowly
+  (assert-true ($ce4-refused-p '(car (the-environment)))))
