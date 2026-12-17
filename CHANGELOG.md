@@ -10,8 +10,11 @@
   `the-environment`, `eval` and `vau` under an elaborator frame (`or`,
   test-only `cond`, `let*` of two bindings or more), of a `let*` (also inside a datum) that captures
   a closure or environment while a later binding rebinds a name the init sees, of a repeated
-  frame name with environment lookup or in a datum, of `(make-environment)` with no argument, and of `defun-typed`/`defun*` (registry
-  effects). `(core-corpus-emit CASES OUT)` and `scripts/emit-core-corpus.sh`
+  frame name with environment lookup or in a datum, of `(make-environment)` with no argument, of a term with an operative or
+  environment construct and any elaborator frame anywhere, of quoted symbols
+  read outside their binders (a quote body ignores enclosing binders except in
+  `(eval 'D (the-environment))`; operand datums keep them only when the program
+  has no `vau`), and of `defun-typed`/`defun*` (registry effects). `(core-corpus-emit CASES OUT)` and `scripts/emit-core-corpus.sh`
   write `STEM.core`, `STEM.expect`, `MANIFEST` and `EXCLUDED` under
   `target/core-corpus/` (36 of the 144 runnable cases at this commit; the count is
   pinned in `tests/test_core_corpus.rs`). `elaborate` also leaves its surface

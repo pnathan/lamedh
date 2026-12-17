@@ -2721,7 +2721,7 @@
   (assert-true ($x1-in '((lambda (f) (let ((x 1) (y 2)) (f x))) (lambda (y) y)))))
 
 (deftest subset-empty-make-environment
-  (assert-equal ($x1-why '((lambda (list) (eval (quote list) (make-environment))) 1)) 'make-environment-empty)
+  (assert-equal ($x1-why '(eval (quote (car (quote (1)))) (make-environment))) 'make-environment-empty)
   (assert-true ($x1-in '((lambda (x) (eval (quote x) (make-environment (the-environment)))) 1))))
 
 (deftest subset-datum-mode-gate-and-vau-body
@@ -2734,3 +2734,46 @@
   (let ((tm (core-normalize-term (elaborate '((lambda ($t1 f) (or nil (f $t1))) 5 (lambda (y) y))))))
     ;; the or-frame gets a name distinct from the user's $T1
     (assert-true ($elab-mentions-p tm '($t1_)))))
+
+;; ---- final review of PR 991: H1 and H2 -------------------------------------
+
+(deftest subset-h1-operative-environment-with-elaborator-frame
+  (let ((a '(let ((getenv (vau (a e) e))) (eq (the-environment) (or nil (getenv)))))
+        (b '((lambda (f) (eq (the-environment) (or nil (f)))) (vau (a e) e))))
+    (assert-equal (eval b) t)
+    (assert-nil (core-eval (elaborate b)))
+    (assert-true (core-subset-reason a))
+    (assert-true (core-subset-reason b)))
+  ;; datum-free forms of the same hazard isolate the H1 clause
+  (assert-equal (core-subset-reason '((lambda (f) (or nil (f))) (vau (a e) e)))
+                '(env-construct-with-frame))
+  (assert-equal (core-subset-reason '(let ((g (vau (a e) e))) (cond (nil) (t (g)))))
+                '(env-construct-with-frame))
+  ;; a let* of two bindings is a frame the term does not show
+  (assert-equal ($x1-why '((lambda (ge) (let* ((a 1) (b (ge))) (ge))) (vau (o e) e)))
+                'env-construct-with-frame)
+  ;; twins: the construct without a frame, and the frame without a construct
+  (assert-true ($x1-in '((lambda (f) (f)) (vau (a e) e))))
+  (assert-true ($x1-in '((lambda (f) (or nil (f))) (lambda () 1))))
+  (assert-true ($x1-in '((lambda (f) (let* ((a 1) (b 2)) (f))) (lambda () 1))))
+  ;; a one-binding let* is no frame
+  (assert-true ($x1-in '(let* ((a 1)) ((lambda (f) (f)) (vau (a e) e))))))
+
+(deftest subset-h2-quoted-symbols-ignore-binders-elsewhere
+  ;; each flows to another scope: the host finds the builtin LIST, Lean's D3 world does not
+  (assert-equal ($x1-why '(let ((e (the-environment))) (let ((list 1)) (eval (quote list) e))))
+                'datum-global)
+  (assert-equal ($x1-why '((lambda (f) ((lambda (list) (f (quote list))) 1))
+                           (lambda (d) (eval d (the-environment)))))
+                'datum-global)
+  (assert-equal ($x1-why '(let ((op (vau (a e) (eval (car a) (the-environment)))))
+                            ((lambda (list) (op list)) 1)))
+                'datum-global)
+  ;; twins kept by the review: the decision-1 case and a direct own-site eval
+  (assert-true ($x1-in '((lambda (f x) (f x)) car (quote (1)))))
+  (assert-true ($x1-in '((lambda (x) (eval (quote x) (the-environment))) 5)))
+  (assert-true ($x1-in '((lambda (x) (eval (quote x) (make-environment (the-environment)))) 5)))
+  ;; an operand datum keeps its binder when the program has no vau, loses it with one
+  (assert-true ($x1-in '((lambda (g) ((lambda (list) (g list)) 1)) (lambda (x) x))))
+  (assert-equal ($x1-why '((lambda (g) ((lambda (list) (g list)) 1)) (vau (a e) 1)))
+                'datum-global))

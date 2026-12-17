@@ -702,6 +702,7 @@ or by a defdynamic form already elaborated in this call."
         (let ((out ($elab-let-star-chain binds (cddr form) scope nil)))
           ($elab-recheck-binders binds)
           ;; the nested lets are frames the host does not push (X1, #920)
+          (when (cdr binds) ($elab-note 'multi-let*))
           (when (and (cdr binds)
                      ($elab-mentions-p out '(the-environment eval vau $vau)))
             ($elab-note 'env-under-let*))
@@ -2354,6 +2355,19 @@ elaborate it against the names ENV binds, then run the Core term in ENV."
           (t (or ($sub-first (lambda (b) ($sub-form ($sub-bind-init b) bound under)) binds)
                  ($sub-forms (cdr args) (append names bound) under))))))
 
+(def $sub-has-vau nil)
+
+;; (eval 'D ENV) with ENV syntactically the site's own environment: D is read
+;; where its binders are in scope (H2 of the final review of #920).
+(defun $sub-own-env-p (e)
+  (or (equal e '(the-environment))
+      (equal e '(make-environment (the-environment)))))
+
+(defun $sub-eval-here-p (args)
+  (and (consp args) (consp (car args)) (eq (car (car args)) 'quote)
+       (consp (cdr (car args))) (null (cdr (cdr (car args))))
+       (consp (cdr args)) ($sub-own-env-p (cadr args))))
+
 (defun $sub-form (f bound under)
   "A datum F read as a form, in the lexical names BOUND; UNDER when it lies under an elaborator frame."
   (cond ((and under (and f (symbolp f)) (member f $sub-env-syms))
@@ -2365,7 +2379,10 @@ elaborate it against the names ENV binds, then run the Core term in ENV."
         (t (let ((h (car f)) (args (cdr f)))
              (cond ((not (symbolp h)) ($sub-forms f bound under))
                    ((null h) nil)
-                   ((eq h 'quote) ($sub-forms args bound under))
+                   ((eq h 'quote) ($sub-forms args nil under))
+                   ((and (eq h 'eval) ($sub-eval-here-p args))
+                    (or ($sub-form (cadr (car args)) bound under)
+                        ($sub-forms (cdr args) bound under)))
                    ((member h '(if progn and throw catch unwind-protect))
                     ($sub-forms args bound under))
                    ((eq h 'or) ($sub-forms args bound (or under (consp (cdr args)))))
@@ -2402,7 +2419,7 @@ elaborate it against the names ENV binds, then run the Core term in ENV."
                ;; elaborator's own, reserved: no program can read one as a form
                (if (and $sub-datum-mode (not (and (consp (cadr tm))
                                                   (eq (car (cadr tm)) $elab-tag-mark))))
-                   ($sub-form (cadr tm) bound nil)
+                   ($sub-form (cadr tm) nil nil)
                    nil))
               ((eq h 'lambda)
                ($sub-term (caddr tm) (append ($sub-names (cadr tm)) bound)))
@@ -2415,8 +2432,15 @@ elaborate it against the names ENV binds, then run the Core term in ENV."
                  (or ($sub-first (lambda (b) ($sub-term (cadr b) b2)) (cadr tm))
                      ($sub-term (caddr tm) b2))))
               ((or (eq h 'dispatch) (eq h 'opapp))
-               (or ($sub-term (cadr tm) bound)
-                   ($sub-first (lambda (d) ($sub-form d bound nil)) (cddr tm))))
+               ;; operand datums keep the binders only when no operative can carry
+               ;; them to another scope; (eval 'D (the-environment)) reads D here
+               (let ((b (if $sub-has-vau nil bound))
+                     (ops (cddr tm)))
+                 (or ($sub-term (cadr tm) bound)
+                     (if (and (equal (cadr tm) '(global eval)) ($sub-eval-here-p ops))
+                         (or ($sub-form (cadr (car ops)) bound nil)
+                             ($sub-forms (cdr ops) b nil))
+                         ($sub-forms ops b nil)))))
               ((eq h 'dynbind)
                (or ($sub-first (lambda (b) (or ($sub-term (car b) bound)
                                                ($sub-term (cadr b) bound)))
@@ -2467,16 +2491,35 @@ elaborate it against the names ENV binds, then run the Core term in ENV."
 (defun core-term-subset-reason (tm)
   "NIL iff the Core term TM is in the Core subset (D5 and the datum rule), else a list naming why not."
   (setq $sub-datum-mode (if ($elab-mentions-p tm '(dispatch eval)) t nil))
+  (setq $sub-has-vau (if ($elab-mentions-p tm '(vau $vau)) t nil))
   (or ($sub-term tm nil) ($sub-frames tm)
       (and ($sub-empty-world-p tm) (list 'make-environment-empty))))
+
+;; H1 of the final review: an operative hands out its caller's environment, so
+;; a term with any environment construct and any elaborator frame is excluded
+;; wherever they lie.
+(defun $sub-uninterned-frame-p (x)
+  (cond ((not (consp x)) nil)
+        ((and (member (car x) '(let letrec)) (consp (cdr x)) (listp (cadr x))
+              (let ((u nil))
+                (dolist (b (cadr x)) (when (and (consp b) ($sub-uninterned-p (car b))) (setq u t)))
+                u))
+         t)
+        (t (or ($sub-uninterned-frame-p (car x)) ($sub-uninterned-frame-p (cdr x))))))
 
 (defun core-subset-reason (form)
   "NIL iff the surface FORM is in the Core subset, else a list naming why not."
   (handler-case
       (let* ((tm (elaborate form))
-             (hz $elab-last-hazards))
-        (or (and hz (list 'hazard (car hz)))
-            (core-term-subset-reason tm)))
+             (hz $elab-last-hazards)
+             (hard (let ((r nil))
+                     (dolist (h hz) (unless (eq h 'multi-let*) (setq r h)))
+                     r)))
+        (or (and hard (list 'hazard hard))
+            (core-term-subset-reason tm)
+            (and ($elab-mentions-p tm '(vau $vau the-environment eval))
+                 (or (member 'multi-let* hz) ($sub-uninterned-frame-p tm))
+                 (list 'env-construct-with-frame))))
     (error (c) (list 'elaborate (error-message c)))))
 
 (defun core-subset-p (form)
