@@ -37,8 +37,8 @@ import subprocess
 import sys
 from concurrent.futures import ThreadPoolExecutor
 
-EXPECTED_SUBSET = 36
-EXPECTED_TOTAL = 144
+EXPECTED_SUBSET = 37
+EXPECTED_TOTAL = 145
 TIMEOUT_S = 120
 
 HERE = os.path.dirname(os.path.abspath(__file__))

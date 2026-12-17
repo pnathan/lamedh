@@ -11,9 +11,9 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 /// Cases in the Core subset.
-const SUBSET_COUNT: usize = 36;
+const SUBSET_COUNT: usize = 37;
 /// Runnable cases (every non-`99-*` file of conformance/cases).
-const TOTAL_COUNT: usize = 144;
+const TOTAL_COUNT: usize = 145;
 
 fn world() -> Shared<Environment> {
     let env = Environment::with_stdlib();

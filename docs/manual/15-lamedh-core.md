@@ -72,8 +72,9 @@ Each row is an instance of the elaboration table in
 ; => (LET ((X (QUOTE 1))) (LET ((Y (LEX 0 0))) (LEX 0 0)))
 ```
 
-**Choice.** `cond`, `and`, `or` become `if`. `or` binds its first operand
-once, so it is evaluated once:
+**Choice.** `cond`, `and`, `or` become `if`. `and` is a plain `if`; `or`
+binds its first operand to a fresh name in a `let` and tests that name, so
+the operand is evaluated once. `and`:
 
 ```lisp
 (elaborate '(and a b))
@@ -276,18 +277,23 @@ naming why not.
   one frame; Core nests. They differ only when a closure or environment
   captured in an init sees a name that a later binding repeats (#920):
 
-```lisp
-(let* ((x 1) (f (lambda () x)) (x 2)) (funcall f))
-; => 2
-(core-eval (elaborate '(let* ((x 1) (f (lambda () x)) (x 2)) (funcall f))))
-; => 1
-(core-subset-reason '(let* ((x 1) (f (lambda () x)) (x 2)) (funcall f)))
-; => (HAZARD LET*-REPEATED-NAME-CAPTURED)
-```
+  ```lisp
+  (let* ((x 1) (f (lambda () x)) (x 2)) (funcall f))
+  ; => 2
+  (core-eval (elaborate '(let* ((x 1) (f (lambda () x)) (x 2)) (funcall f))))
+  ; => 1
+  (core-subset-reason '(let* ((x 1) (f (lambda () x)) (x 2)) (funcall f)))
+  ; => (HAZARD LET*-REPEATED-NAME-CAPTURED)
+  ```
 
-Core gives 1, as do Scheme, Haskell, Common Lisp and Kernel. A repeat
-without a capture agrees and stays in the subset:
-`(let* ((x 1) (x (+ x 10))) x)` is 11 in both.
+  Core gives 1, as do Scheme, Haskell, Common Lisp and Kernel. A repeat
+  without a capture agrees and stays in the subset:
+  `(let* ((x 1) (x (+ x 10))) x)` is 11 in both.
+
+- **`(make-environment)` with no argument.** Lean and Core give a world of
+  the D3 primitives and `T`; the host gives every builtin. The selector
+  returns `(MAKE-ENVIRONMENT-EMPTY)`; `(make-environment E)` with an
+  argument is unaffected.
 
 - **A planned warning.** When a rebinding changes the type of a function
   that other definitions depend on, the system is to emit a WARN (maintainer
@@ -333,7 +339,7 @@ interpreter.
    each through `lamedh-core-ref` and compares with `EXPECT`. An uncaught
    `throw` in Lean agrees with a host error; Lean's out-of-fuel is
    inconclusive and must be listed. At the time of writing the subset is
-   36 of the 144 runnable cases and all 36 agree.
+   37 of the 145 runnable cases and all 37 agree.
 3. **Theorems about the Lean semantics**, stated in `lean/Lamedh/Spec.lean`
    and checked by `.github/workflows/lean.yml` with no `sorry`, no axiom
    beyond `propext`, `Classical.choice`, `Quot.sound`:
@@ -348,7 +354,7 @@ interpreter.
 
 What is **not** established. The elaborator is not verified; the agreement
 checks are tests on a finite corpus. The theorems concern the Lean
-semantics, not the Rust evaluator. The subset is small (36 cases) and
-excludes what §15.4 lists; the selector's own comment in
-`lib/48-elaborate.lisp` is the complete list. A disagreement outside the subset is not a
+semantics, not the Rust evaluator. The subset is small (37 cases) and
+excludes what §15.4 lists, which is the complete list; it matches the
+selector's own comment in `lib/48-elaborate.lisp`. A disagreement outside the subset is not a
 Core defect.

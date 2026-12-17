@@ -10,3 +10,4 @@
 (case "unwind/cleanup-runs-on-throw" "KERNEL.md Part VI: UNWIND-PROTECT cleanup runs on a non-local exit" "(let ((log 0)) (catch 'c (unwind-protect (throw 'c 1) (setq log 1))) log)" "1")
 (case "unwind/cleanup-error-discarded" "KERNEL.md Part VI: An error in a cleanup form is discarded" "(unwind-protect 1 (car 5))" "1")
 (case "unwind/cleanup-runs-before-handler" "KERNEL.md Part VI: UNWIND-PROTECT cleanup runs when an error passes through" "(let ((log 0)) (handler-case (unwind-protect (car 5) (setq log 1)) (error (e) log)))" "1")
+(case "progn/value-is-last" "KERNEL.md Part VI: PROGN returns the value of its last form" "(progn (cons 1 2) 3 4)" "4")

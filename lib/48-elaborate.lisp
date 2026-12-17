@@ -2255,7 +2255,9 @@ elaborate it against the names ENV binds, then run the Core term in ENV."
 ;;;      `(let* ((x 1) (x (+ x 10))) x)` stays;
 ;;;   6. one frame repeats a name and the term can look names up (`eval`,
 ;;;      `the-environment`, `environment-lookup`, `environment-define`): the host
-;;;      takes the last slot, Lean the first.
+;;;      takes the last slot, Lean the first;
+;;;   7. `(make-environment)` with no argument occurs: Lean and core-eval give a
+;;;      world of D3 only, the host every builtin (reason MAKE-ENVIRONMENT-EMPTY).
 
 (def $sub-d3
   '(cons car cdr eq atom null + - * < = eval the-environment make-environment
