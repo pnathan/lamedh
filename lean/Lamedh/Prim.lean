@@ -3,9 +3,10 @@
 
 The D3 primitives (#889). Two groups:
 
-- `cons car cdr eq atom null + - * < =` and `error`, whose meaning is a
-  function of their argument values and the store alone: `Prim.apply`
-  (`Lamedh.Primitives`).
+- `cons car cdr eq atom null + - * < =` and `error`, and the flag
+  primitives `set-flag clear-flag flag-set-p clear-all-flags` (#1001),
+  whose meaning is a function of their argument values and the store
+  alone: `Prim.apply` (`Lamedh.Primitives`).
 - `eval`, `the-environment`, `make-environment`, `environment-lookup` and
   `environment-define` (L7, #917), which read the current environment or
   re-enter the evaluator. Their meaning is `applyPrim` in `Lamedh.Eval`;
@@ -42,6 +43,10 @@ inductive Prim where
   | makeEnvironment
   | envLookup
   | envDefine
+  | setFlag
+  | clearFlag
+  | flagSetP
+  | clearAllFlags
 deriving Repr, DecidableEq
 
 /-- The Core text name of a primitive (D4: symbols are uppercased). -/
@@ -63,6 +68,10 @@ def Prim.name : Prim → String
   | .makeEnvironment => "MAKE-ENVIRONMENT"
   | .envLookup => "ENVIRONMENT-LOOKUP"
   | .envDefine => "ENVIRONMENT-DEFINE"
+  | .setFlag => "SET-FLAG"
+  | .clearFlag => "CLEAR-FLAG"
+  | .flagSetP => "FLAG-SET-P"
+  | .clearAllFlags => "CLEAR-ALL-FLAGS"
 
 /-- The primitives that need the current environment or the evaluator,
 applied by `applyPrim` (`Lamedh.Eval`) rather than `Prim.apply`. -/
@@ -89,6 +98,10 @@ def Prim.ofName : String → Option Prim
   | "MAKE-ENVIRONMENT" => some .makeEnvironment
   | "ENVIRONMENT-LOOKUP" => some .envLookup
   | "ENVIRONMENT-DEFINE" => some .envDefine
+  | "SET-FLAG" => some .setFlag
+  | "CLEAR-FLAG" => some .clearFlag
+  | "FLAG-SET-P" => some .flagSetP
+  | "CLEAR-ALL-FLAGS" => some .clearAllFlags
   | _ => none
 
 end Lamedh

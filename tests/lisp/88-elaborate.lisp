@@ -2524,6 +2524,23 @@
   (assert-true ($x1-in '(quote (a b))))
   (assert-true ($x1-in '(with-capabilities (quote ()) 1))))
 
+(deftest subset-flag-primitives-are-members
+  ;; #1001: the flag primitives are in D3
+  (assert-true ($x1-in '(flag-set-p "OVERFLOW")))
+  (assert-true ($x1-in '(progn (set-flag "X") (clear-flag "X") (clear-all-flags))))
+  (assert-true ($x1-in '(progn (+ 9223372036854775807 1) (flag-set-p "OVERFLOW"))))
+  ;; the datum rule still reads a quoted symbol under DISPATCH as a global
+  (assert-equal (core-subset-reason '(flag-set-p 'overflow)) '(datum-global overflow)))
+
+(deftest core-eval-flags-agree-with-eval
+  ;; core-eval runs the host's flag builtins, so the flags are the host's
+  (clear-all-flags)
+  (assert-equal (core-eval (elaborate '(progn (+ 9223372036854775807 1) (flag-set-p "OVERFLOW"))))
+                t)
+  (clear-all-flags)
+  (assert-nil (core-eval (elaborate '(progn (+ 1 2) (flag-set-p "OVERFLOW")))))
+  (clear-all-flags))
+
 (deftest subset-global-outside-d3-is-excluded
   (assert-equal (core-subset-reason '(list 1 2)) '(global list))
   (assert-equal (core-subset-reason '(setq zz 1)) '(global zz))

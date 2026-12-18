@@ -1844,7 +1844,8 @@ or by a defdynamic form already elaborated in this call."
 ;; the D3 primitives and T: what a world made by `(make-environment)` holds
 (def $core-world-prims
   (mapcar (lambda (s) (cons s (eval s $core-genv)))
-          '(cons car cdr eq atom null + - * < = error eval the-environment make-environment)))
+          '(cons car cdr eq atom null + - * < = error eval the-environment make-environment
+            set-flag clear-flag flag-set-p clear-all-flags)))
 
 (defun $core-make-world ()
   "A fresh root holding the D3 primitives and T and nothing of the host's world."
@@ -2261,7 +2262,8 @@ elaborate it against the names ENV binds, then run the Core term in ENV."
 
 (def $sub-d3
   '(cons car cdr eq atom null + - * < = eval the-environment make-environment
-    environment-lookup environment-define error))
+    environment-lookup environment-define error
+    set-flag clear-flag flag-set-p clear-all-flags))
 
 (def $sub-datum-forms
   '(quote if progn lambda vau let let* catch throw unwind-protect and or cond))

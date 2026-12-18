@@ -165,7 +165,7 @@ inductive Outcomes where
 /-- Replace the cell at `l`. Every other location, and `nextFree`, is
 unchanged, and so is the capability mask. -/
 def Store.set (s : Store) (l : Nat) (c : Cell) : Store :=
-  ⟨fun n => if n = l then some c else s.cells n, s.nextFree, s.mask⟩
+  ⟨fun n => if n = l then some c else s.cells n, s.nextFree, s.mask, s.flags⟩
 
 /-- Allocate a fresh proper list of `vs`, last cons first. -/
 def allocList (s : Store) : List Value → Value × Store
@@ -525,10 +525,11 @@ def requireCap (c : String) (s : Store) (ρ : Env) (k : Store → Outcome) : Out
 /-! ## Operatives, first-class environments and run-time evaluation (L7, #917) -/
 
 /-- The D3 primitives, in a fixed order: those of `Prim.apply`, then the
-environment primitives. -/
+environment primitives, then the flag primitives (#1001). -/
 def Prim.all : List Prim :=
   [.cons, .car, .cdr, .eq, .atom, .null, .add, .sub, .mul, .lt, .numEq, .error,
-   .eval, .theEnvironment, .makeEnvironment, .envLookup, .envDefine]
+   .eval, .theEnvironment, .makeEnvironment, .envLookup, .envDefine,
+   .setFlag, .clearFlag, .flagSetP, .clearAllFlags]
 
 /-- Allocate one primitive cell per name, returning the root bindings. -/
 def allocPrims (s : Store) : List Prim → List (String × Value) × Store

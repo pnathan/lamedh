@@ -1,5 +1,15 @@
 # v0.5.1 — unreleased
 
+- **The Lean Core models the condition flags (#1001, decision on #813).**
+  The `OVERFLOW` flag is observable, so the Lean store holds the set of flags
+  that are set. Integer `+`, `-` and `*` set `OVERFLOW` at each step that
+  wraps, as the reference does; unary `-` of the minimum sets it. D3 gets the
+  primitives `set-flag`, `clear-flag`, `flag-set-p` and `clear-all-flags`; a
+  `fence` does not save or restore flags. In `--library elaborate`, the
+  Core-subset selector accepts the four flag primitives, and the world of
+  `(make-environment)` under `core-eval` binds them. The corpus subset is
+  unchanged at 37 of 145.
+
 - **Core-subset selector and corpus emitter in `--library elaborate` (#920, part of #889).**
   `(core-subset-reason FORM)` / `(core-subset-p FORM)` decide D5 by machine:
   a case is in the subset iff `elaborate` succeeds and its term references no
