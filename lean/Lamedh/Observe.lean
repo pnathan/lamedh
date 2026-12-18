@@ -89,6 +89,54 @@ mutual
     | (c, x, t) :: bs => (c, x, Term.relabel f t) :: Term.relabelClauses f bs
 end
 
+/-- The location of a value, if it is one. -/
+def Value.locs : Value → List Nat
+  | .loc n => [n]
+  | _ => []
+
+mutual
+  /-- The locations a term names in its literals (`lit`, `dispatchV`,
+  `opappV`): the cells only the term reaches. A closure that carries the
+  term reaches them, so the relation must compare them. -/
+  def Term.lits : Term → List Nat
+    | .var _ => []
+    | .quote _ => []
+    | .lambda _ _ b => Term.lits b
+    | .vau _ _ b => Term.lits b
+    | .app g as => Term.lits g ++ Term.litsList as
+    | .opapp g _ => Term.lits g
+    | .dispatch g _ => Term.lits g
+    | .ite c a b => Term.lits c ++ Term.lits a ++ Term.lits b
+    | .let_ bs b => Term.litsPairs bs ++ Term.lits b
+    | .letrec bs b => Term.litsPairs bs ++ Term.lits b
+    | .set _ e => Term.lits e
+    | .seq ts => Term.litsList ts
+    | .dynbind bs b => Term.litsPairs bs ++ Term.lits b
+    | .catch a b => Term.lits a ++ Term.lits b
+    | .throw a b => Term.lits a ++ Term.lits b
+    | .unwindProtect a b => Term.lits a ++ Term.lits b
+    | .handle b cs => Term.lits b ++ Term.litsClauses cs
+    | .fence _ b => Term.lits b
+    | .prim _ as => Term.litsList as
+    | .lit v => v.locs
+    | .dispatchV g ops => Term.lits g ++ ops.locs
+    | .opappV g ops => Term.lits g ++ ops.locs
+    | .orElse a b => Term.lits a ++ Term.lits b
+  termination_by structural t => t
+
+  def Term.litsList : List Term → List Nat
+    | [] => []
+    | t :: ts => Term.lits t ++ Term.litsList ts
+
+  def Term.litsPairs : List (String × Term) → List Nat
+    | [] => []
+    | (_, t) :: bs => Term.lits t ++ Term.litsPairs bs
+
+  def Term.litsClauses : List (String × String × Term) → List Nat
+    | [] => []
+    | (_, _, t) :: bs => Term.lits t ++ Term.litsClauses bs
+end
+
 /-- A correspondence between the locations of two stores: `f` sends each
 location of `dom` (the locations in play in the first store) to its image
 in the second, and is one-to-one on `dom`. -/
@@ -121,16 +169,17 @@ def LocMap.link (m : LocMap) : Link → Link → Prop
   | _, _ => False
 
 /-- Cells correspond: the same shape, equal text and names, parameter
-lists and operations, bodies equal after renaming their literals, and
+lists and operations, bodies equal after renaming their literals, every
+literal location of a body in play (so the literal cells are compared), and
 fields that correspond. -/
 def LocMap.cell (m : LocMap) : Cell → Cell → Prop
   | .cons a d, .cons a' d' => m.val a a' ∧ m.val d d'
   | .str x, .str y => x = y
   | .env bs l, .env cs k => m.binds bs cs ∧ m.link l k
   | .closure ps r b e, .closure ps' r' b' e' =>
-    ps = ps' ∧ r = r' ∧ b.relabel m.f = b' ∧ m.dom e ∧ m.f e = e'
+    ps = ps' ∧ r = r' ∧ b.relabel m.f = b' ∧ (∀ l ∈ b.lits, m.dom l) ∧ m.dom e ∧ m.f e = e'
   | .operative o x b e, .operative o' x' b' e' =>
-    o = o' ∧ x = x' ∧ b.relabel m.f = b' ∧ m.dom e ∧ m.f e = e'
+    o = o' ∧ x = x' ∧ b.relabel m.f = b' ∧ (∀ l ∈ b.lits, m.dom l) ∧ m.dom e ∧ m.f e = e'
   | .wrapped v, .wrapped w => m.val v w
   | .unwrapped v, .unwrapped w => m.val v w
   | .prim p, .prim q => p = q

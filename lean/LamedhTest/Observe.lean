@@ -80,8 +80,8 @@ theorem cell_refl (c : Cell) : idMap.cell c c := by
     cases l with
     | root _ => rfl
     | child p r => exact ⟨trivial, rfl, trivial, rfl⟩
-  | closure ps r b e => exact ⟨rfl, rfl, Term.relabel_id b, trivial, rfl⟩
-  | operative o x b e => exact ⟨rfl, rfl, Term.relabel_id b, trivial, rfl⟩
+  | closure ps r b e => exact ⟨rfl, rfl, Term.relabel_id b, fun _ _ => trivial, trivial, rfl⟩
+  | operative o x b e => exact ⟨rfl, rfl, Term.relabel_id b, fun _ _ => trivial, trivial, rfl⟩
   | wrapped v => exact val_refl v
   | unwrapped v => exact val_refl v
   | prim _ => rfl
@@ -122,5 +122,43 @@ theorem outcomeEqInt : Spec.OutcomeEqInt := by
 theorem outcomeEqKind : Spec.OutcomeEqKind := by
   intro ρ v w s t h
   exact h
+
+theorem outcomeEqEq : Spec.OutcomeEqEq := by
+  intro ρ a a' x y x' y' s t ⟨m, ⟨_, _, hs, _⟩, ⟨hd, hf⟩⟩ hc hc'
+  have h := hs a hd
+  rw [hc, hf, hc'] at h
+  obtain ⟨⟨hx, hx'⟩, hy, hy'⟩ := h
+  refine ⟨fun e => ?_, fun e => ?_⟩
+  · subst e; exact hx'.symm.trans hy'
+  · exact m.inj x y hx hy (hx'.trans (e.trans hy'.symm))
+
+/-! ### Regression: a quoted literal is compared (review of #1005)
+
+Two stores that differ only in the cell a closure body quotes (`(1)` and
+`(2)`) are not related: the body's literal location is in play, so the cells
+there are compared. -/
+
+def litCells (k : Int) : Nat → Option Cell
+  | 0 => some (.env [] (.root none))
+  | 1 => some (.cons (.int (BitVec.ofInt 64 k)) .nil)
+  | 2 => some (.closure [] none (.lit (.loc 1)) 0)
+  | _ => none
+
+def litS₁ : Store := ⟨litCells 1, 3, none, []⟩
+def litS₂ : Store := ⟨litCells 2, 3, none, []⟩
+
+theorem literalCellsDiffer :
+    ¬ OutcomeEq 0 (.ok (.loc 2) litS₁) (.ok (.loc 2) litS₂) := by
+  intro ⟨m, ⟨_, _, hs, _⟩, ⟨hd, hf⟩⟩
+  have h2 := hs 2 hd
+  rw [hf] at h2
+  obtain ⟨_, _, hb, hl, _⟩ := h2
+  have h1 := hl 1 (by simp [Term.lits, Value.locs])
+  have hf1 : m.f 1 = 1 := by simpa [Term.relabel, Value.relabel] using hb
+  have c := hs 1 h1
+  rw [hf1] at c
+  obtain ⟨hv, _⟩ := c
+  have : (BitVec.ofInt 64 1 : BitVec 64) = BitVec.ofInt 64 2 := hv
+  exact absurd this (by decide)
 
 end LamedhTest.Observe

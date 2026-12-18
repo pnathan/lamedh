@@ -178,4 +178,14 @@ a signalled condition. -/
 def OutcomeEqKind : Prop :=
   ∀ (ρ : Env) (v w : Value) (s t : Store), ¬ OutcomeEq ρ (.ok v s) (.err w t)
 
+/-- T4 (#813): `eq` agrees. If two delivered locations are conses, the
+sharing of their fields is the same in both runs: the car and the cdr are
+the same object in one exactly when they are in the other. -/
+def OutcomeEqEq : Prop :=
+  ∀ (ρ : Env) (a a' x y x' y' : Nat) (s t : Store),
+    OutcomeEq ρ (.ok (.loc a) s) (.ok (.loc a') t) →
+    s.cells a = some (.cons (.loc x) (.loc y)) →
+    t.cells a' = some (.cons (.loc x') (.loc y')) →
+    (x = y ↔ x' = y')
+
 end Lamedh.Spec

@@ -8,3 +8,4 @@ LamedhTest.Observe.progEquivRefl Lamedh.Spec.ProgEquivRefl
 LamedhTest.Observe.outcomeEqFlags Lamedh.Spec.OutcomeEqFlags
 LamedhTest.Observe.outcomeEqInt Lamedh.Spec.OutcomeEqInt
 LamedhTest.Observe.outcomeEqKind Lamedh.Spec.OutcomeEqKind
+LamedhTest.Observe.outcomeEqEq Lamedh.Spec.OutcomeEqEq
