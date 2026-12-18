@@ -168,8 +168,9 @@ exactly these, and nothing else is a primitive of the stage-2 Core:
 
 The four flag primitives amend D3 by the decision of 2026-12-17 on #813:
 the `OVERFLOW` flag is observable, so the Core models the condition flags
-of the world as a set of names. The flags are global to the world: a
-`fence` does not save or restore them. Core has no world fork; a forked
+of the world as a set of names. A `fence` puts the caller's flags back on
+every exit (value, error, throw), as it puts the caller's mask back: the
+body sees the caller's flags, and no flag change inside it leaks out. Core has no world fork; a forked
 or spawned world starts with every flag clear (KERNEL.md Part V).
 
 D3 names the env lookup and env define operations without fixing their symbols; the symbols

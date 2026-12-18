@@ -3491,6 +3491,32 @@ impl Environment {
         self.shared.condition_flags.borrow_mut().clear();
     }
 
+    /// The names of the condition flags that are set, sorted. A
+    /// `WITH-CAPABILITIES` fence saves this set on entry (#1001).
+    pub fn flags_snapshot(&self) -> Vec<String> {
+        let mut v: Vec<String> = self
+            .shared
+            .condition_flags
+            .borrow()
+            .iter()
+            .filter(|(_, on)| **on)
+            .map(|(k, _)| k.clone())
+            .collect();
+        v.sort();
+        v
+    }
+
+    /// Replace the condition flags with exactly the flags in `set`. A
+    /// `WITH-CAPABILITIES` fence restores its saved set on every exit, so no
+    /// flag change inside the fence reaches the code outside it (#1001).
+    pub fn flags_restore(&self, set: &[String]) {
+        let mut flags = self.shared.condition_flags.borrow_mut();
+        flags.clear();
+        for f in set {
+            flags.insert(f.clone(), true);
+        }
+    }
+
     // Dynamic variable operations
 
     /// Check if a variable is marked as dynamic (special variable)

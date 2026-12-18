@@ -67,11 +67,30 @@ open LamedhTest.Eval
 #guard run "(prim clear-all-flags (quote 1))" == "ERR: clear-all-flags takes no arguments"
 #guard run "(prim flag-set-p)" == "ERR: flag-set-p requires exactly one argument"
 
-/-! ## A fence does not hide the flags -/
+/-! ## A fence puts the caller's flags back on every exit -/
 
 -- (clear-all-flags) (with-capabilities () (+ 9223372036854775807 1))
--- (flag-set-p 'OVERFLOW) => T
+-- (flag-set-p 'OVERFLOW) => ()
 #guard run "(seq (fence () (prim + (quote 9223372036854775807) (quote 1)))
-  (prim flag-set-p (quote OVERFLOW)))" == "T"
+  (prim flag-set-p (quote OVERFLOW)))" == "()"
+-- (clear-all-flags) (with-capabilities () (+ 9223372036854775807 1)
+--   (flag-set-p 'OVERFLOW)) => T: inside the fence the flag is set.
+#guard run "(fence () (seq (prim + (quote 9223372036854775807) (quote 1))
+  (prim flag-set-p (quote OVERFLOW))))" == "T"
+-- (clear-all-flags) (set-flag 'mark) (with-capabilities () (flag-set-p 'mark)) => T:
+-- the body sees the caller's flags.
+#guard run "(seq (prim set-flag (quote MARK)) (fence () (prim flag-set-p (quote MARK))))" == "T"
+-- (clear-all-flags) (set-flag 'mark) (with-capabilities () (clear-flag 'mark))
+-- (flag-set-p 'mark) => T
+#guard run "(seq (prim set-flag (quote MARK)) (fence () (prim clear-flag (quote MARK)))
+  (prim flag-set-p (quote MARK)))" == "T"
+-- (clear-all-flags) (handler-case (with-capabilities () (+ 9223372036854775807 1)
+--   (error "x")) (error (e) (flag-set-p 'OVERFLOW))) => (): restored on an error.
+#guard run "(handle (fence () (seq (prim + (quote 9223372036854775807) (quote 1))
+  (prim error (quote \"x\")))) ((error e (prim flag-set-p (quote OVERFLOW)))))" == "()"
+-- (clear-all-flags) (catch 'k (with-capabilities () (+ 9223372036854775807 1)
+--   (throw 'k 1))) (flag-set-p 'OVERFLOW) => (): restored on a throw.
+#guard run "(seq (catch (quote K) (fence () (seq (prim + (quote 9223372036854775807) (quote 1))
+  (throw (quote K) (quote 1))))) (prim flag-set-p (quote OVERFLOW)))" == "()"
 
 end LamedhTest.Flags

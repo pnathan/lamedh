@@ -67,9 +67,9 @@ structure Store where
   mask : Option (List String)
   /-- The condition flags of the world (KERNEL Part V; #1001): the names of
   the flags that are set, each name once. A flag is named by a symbol's
-  name or a string's text. The flags are global to the world, like a CPU
-  FLAGS word: no `fence` saves or restores them, and every program can
-  read them (decision of 2026-12-17 on #813). Integer `+`, `-` and `*` set
+  name or a string's text. Every program can read them, like a CPU FLAGS
+  word (decision of 2026-12-17 on #813). A `fence` puts the caller's flags
+  back on every exit, so no flag change inside it leaks out (#1001). Integer `+`, `-` and `*` set
   `OVERFLOW` when they wrap; `set-flag`, `clear-flag`, `flag-set-p` and
   `clear-all-flags` write and read them. No default, as for `mask`. -/
   flags : List String

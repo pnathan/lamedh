@@ -206,7 +206,7 @@ def gateResult (c : String) (m : Option (List String)) : String :=
 -- caller's mask comes back afterwards: the rule itself, by `rfl`.
 example (n : Nat) (s : Store) (ρ : Env) (caps : List String) (b : Term) :
     eval (n + 1) s ρ (.fence caps b) =
-      mapStore (fun s' => { s' with mask := s.mask })
+      mapStore (fun s' => { s' with mask := s.mask, flags := s.flags })
         (eval n { s with mask := attenuate caps s.mask } ρ b) := rfl
 
 /-! ## Running out of the bound -/

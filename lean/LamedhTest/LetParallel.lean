@@ -40,6 +40,9 @@ theorem PresL.set (l : Nat) (s : Store) (f : Nat) (c : Cell)
 theorem PresL.mask (l : Nat) (s : Store) (m : Option (List String)) :
     PresL l s { s with mask := m } := fun _ _ h hl => ⟨h, hl⟩
 
+theorem PresL.maskFlags (l : Nat) (s : Store) (m : Option (List String)) (fs : List String) :
+    PresL l s { s with mask := m, flags := fs } := fun _ _ h hl => ⟨h, hl⟩
+
 /-- A store that differs only in its flags (#1001). -/
 theorem PresL.flags (l : Nat) (s : Store) (fs : List String) :
     PresL l s { s with flags := fs } := fun _ _ h hl => ⟨h, hl⟩
@@ -509,7 +512,7 @@ theorem eval_pres (l : Nat) : ∀ n s ρ t, OP l s (eval n s ρ t) := by
       · trivial
     | fence caps body =>
       simp only [eval]
-      exact mapStore_pres (OP.trans (PresL.mask l s _) (ih _ _ _)) (fun s' => PresL.mask l s' _)
+      exact mapStore_pres (OP.trans (PresL.mask l s _) (ih _ _ _)) (fun s' => PresL.maskFlags l s' _ _)
     | vau o e body => simp only [eval]; exact PresL.alloc l s _
     | lit v => simp only [eval]; exact PresL.refl l s
     | opapp f ds =>

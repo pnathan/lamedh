@@ -1100,7 +1100,9 @@ discarding it:
 - `(fence caps body)` evaluates `body` in `ρ` with the mask narrowed to
   `attenuate caps` of the current one (D11: capabilities only, no step
   budget; a fence never widens), and delivers its outcome with the
-  caller's mask put back. A gated operation consults the mask through
+  caller's mask and the caller's condition flags put back (#1001: no flag
+  change inside a fence leaks out, whether the body returns, errors or
+  throws; the body sees the caller's flags). A gated operation consults the mask through
   `requireCap`, and a denial is an ordinary error (D11). No D3 primitive is
   gated, so within the Core subset a fence is transparent: the mask is
   observable only through `requireCap`, which a later gated primitive
@@ -1227,7 +1229,7 @@ def eval : Nat → Store → Env → Term → Outcome
         | none => .err c s₁
       | o => o
     | .fence caps body =>
-      mapStore (fun s' => { s' with mask := s.mask })
+      mapStore (fun s' => { s' with mask := s.mask, flags := s.flags })
         (eval n { s with mask := attenuate caps s.mask } ρ body)
 
 /-! ## The initial world -/

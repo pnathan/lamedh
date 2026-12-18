@@ -5,10 +5,17 @@
   that are set. Integer `+`, `-` and `*` set `OVERFLOW` at each step that
   wraps, as the reference does; unary `-` of the minimum sets it. D3 gets the
   primitives `set-flag`, `clear-flag`, `flag-set-p` and `clear-all-flags`; a
-  `fence` does not save or restore flags. In `--library elaborate`, the
+  `fence` puts the caller's flags back on every exit. In `--library elaborate`, the
   Core-subset selector accepts the four flag primitives, and the world of
   `(make-environment)` under `core-eval` binds them. The corpus subset is
   unchanged at 37 of 145.
+- **Breaking: `with-capabilities` saves and restores the condition flags
+  (#1001).** The fence saves the flag set on entry and restores it on every
+  exit (value, error, `throw`). Its body sees the caller's flags, but a flag
+  set or cleared inside no longer reaches the caller:
+  `(with-capabilities () (+ 9223372036854775807 1))` leaves `OVERFLOW` as it
+  was. A program that reads a flag after a fence that set it now sees `NIL`.
+  `sandboxed` expands to `with-capabilities` and inherits the rule.
 - **`Environment::fork_world` no longer copies condition flags (#1001).** A
   fork, and so every `Environment::with_stdlib()`/`with_prelude()` after the
   first on a thread, starts with every flag clear; a flag set in a fork does
