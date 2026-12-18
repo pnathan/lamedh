@@ -36,6 +36,12 @@ fn run_example(name: &str) {
         // Parity with the documented run commands: file-reading examples
         // are run with --capability READ-FS, and scripts always see *ARGV*.
         env.enable_feature("READ-FS");
+        // http-server's self-check also runs over a real loopback socket
+        // (ephemeral port on 127.0.0.1) when it can listen and connect.
+        if name == "http-server" {
+            env.enable_feature("NET-LISTEN");
+            env.enable_feature("NET-CONNECT");
+        }
         lamedh::eval_line("(def *ARGV* ())", &env);
         if let Err(e) = lamedh::load_file(&main, &env) {
             panic!("example {name} failed: {e:?}");
@@ -78,6 +84,7 @@ example_tests! {
     fibonacci => "fibonacci",
     fizzbuzz => "fizzbuzz",
     game_of_life => "game-of-life",
+    http_server => "http-server",
     huffman => "huffman",
     knapsack => "knapsack",
     lamed_nebula => "lamed-nebula",
