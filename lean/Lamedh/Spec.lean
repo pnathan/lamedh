@@ -53,26 +53,27 @@ overwrite the operative. The inverse laws cover a plain operative and a
 plain closure or primitive. They do not cover `wrap` of an unwrapped value
 followed by `unwrap`, or the converse: each returns a fresh cell, equal in
 behavior but not `eq`. None of the statements has a proof yet (#924), so
-none is in `theorems.txt`. Decision 1's condition
-on the environment an operative receives under `wrap` (view `#ignore` by
-default) is not stated: Core has no `#ignore` yet. `wrapValue` is where it
-enters; every statement below is hypothetical in a successful `wrapValue`,
-so each survives that restriction. -/
+none is in `theorems.txt`. Decision 1 (final, 2026-12-18): `wrapValue`
+takes an `EnvView`; `ignore`, the default, admits only an operative whose
+environment parameter is `ignoreName`, and `read` admits any. The laws
+below hold for every view: each is hypothetical in a successful `wrapValue`,
+so the view restricts which operatives they cover and changes none of them.
+The last four statements state the condition itself. -/
 
 /-- T3 (#924), law 1: `unwrap` undoes `wrap`. For an operative `v` that
 `wrap` accepts, `(unwrap (wrap v))` is `v` itself (hence `eq` to it) and
 allocates nothing. -/
 def UnwrapWrap : Prop :=
-  ∀ (s : Store) (v w : Value) (s₁ : Store),
-    (operativeOf s v).isSome → wrapValue s v = some (w, s₁) →
+  ∀ (s : Store) (view : EnvView) (v w : Value) (s₁ : Store),
+    (operativeOf s v).isSome → wrapValue s view v = some (w, s₁) →
       ∃ s₂, unwrapValue s₁ w = some (v, s₂) ∧ s₂ = s₁
 
 /-- T3 (#924), law 2: `wrap` undoes `unwrap`. For a closure or primitive
 `f`, `(wrap (unwrap f))` is `f` itself and allocates nothing. -/
 def WrapUnwrap : Prop :=
-  ∀ (s : Store) (f u : Value) (s₁ : Store),
+  ∀ (s : Store) (view : EnvView) (f u : Value) (s₁ : Store),
     isLambdaValue s f = true → unwrapValue s f = some (u, s₁) →
-      ∃ s₂, wrapValue s₁ u = some (f, s₂) ∧ s₂ = s₁
+      ∃ s₂, wrapValue s₁ view u = some (f, s₂) ∧ s₂ = s₁
 
 /-- T3 (#924), decision 2: a bare operative applied to evaluated values
 `vs` is called, not rejected. It receives the values as one fresh operand
@@ -89,9 +90,9 @@ def BareOperativeApplies : Prop :=
 the operative applied to them. `apply`, `funcall` and `mapcar` agree on
 both. -/
 def WrappedApplyIsOperativeApply : Prop :=
-  ∀ (ev : Store → Env → Term → Outcome) (ρ : Env) (q w : Value) (vs : List Value)
-    (s s₁ : Store),
-    s.Wf → (operativeOf s q).isSome → wrapValue s q = some (w, s₁) →
+  ∀ (ev : Store → Env → Term → Outcome) (ρ : Env) (view : EnvView) (q w : Value)
+    (vs : List Value) (s s₁ : Store),
+    s.Wf → (operativeOf s q).isSome → wrapValue s view q = some (w, s₁) →
       applyW ev ρ w vs s₁ = applyW ev ρ q vs s₁
 
 /-- T3 (#924), the Kernel equation: `(apply f args)` is
@@ -100,9 +101,9 @@ def WrappedApplyIsOperativeApply : Prop :=
 unwrap), evaluating the call form of `(unwrap f)` with operands `ops` is
 applying `f` to `vs`. -/
 def ApplyIsEvalUnwrap : Prop :=
-  ∀ (ev : Store → Env → Term → Outcome) (ρ : Env) (q f u : Value) (vs : List Value)
-    (s s₁ : Store),
-    s.Wf → (operativeOf s q).isSome → wrapValue s q = some (f, s₁) →
+  ∀ (ev : Store → Env → Term → Outcome) (ρ : Env) (view : EnvView) (q f u : Value)
+    (vs : List Value) (s s₁ : Store),
+    s.Wf → (operativeOf s q).isSome → wrapValue s view q = some (f, s₁) →
     unwrapValue s₁ f = some (u, s₁) →
       dispatchW ev ρ u (allocList s₁ vs).1 (allocList s₁ vs).2 = applyW ev ρ f vs s₁
 
@@ -111,14 +112,39 @@ operands `ops` that form a proper list, a wrapped operative evaluates them
 left to right, each as the form it is, and then calls the operative with
 the values as its operand list. -/
 def WrappedDispatchEvaluates : Prop :=
-  ∀ (ev : Store → Env → Term → Outcome) (ρ : Env) (q f : Value) (ops : Value)
-    (args : List Value) (s s₁ : Store),
-    s.Wf → (operativeOf s q).isSome → wrapValue s q = some (f, s₁) →
+  ∀ (ev : Store → Env → Term → Outcome) (ρ : Env) (view : EnvView) (q f : Value)
+    (ops : Value) (args : List Value) (s s₁ : Store),
+    s.Wf → (operativeOf s q).isSome → wrapValue s view q = some (f, s₁) →
     properList s₁ ops = some args →
       dispatchW ev ρ f ops s₁ =
         match evalArgs (fun s t => ev s ρ t) s₁
             (args.map (formTerm s₁ (s₁.nextFree + 1))) with
         | .ok vs s₂ => callWithValues ev ρ q vs s₂
         | .stop o => o
+
+/-- T3 (#924), decision 1: under the default view, an operative whose
+environment parameter is `ignoreName` is wrapped. -/
+def WrapIgnoreAdmits : Prop :=
+  ∀ (s : Store) (v : Value) (o : String) (body : Term) (cenv : Env),
+    operativeOf s v = some (o, ignoreName, body, cenv) →
+      ∃ w s₁, wrapValue s .ignore v = some (w, s₁)
+
+/-- T3 (#924), decision 1: under the default view, an operative whose
+environment parameter is any other name is refused. -/
+def WrapIgnoreRefuses : Prop :=
+  ∀ (s : Store) (v : Value) (o e : String) (body : Term) (cenv : Env),
+    operativeOf s v = some (o, e, body, cenv) → e ≠ ignoreName →
+      wrapValue s .ignore v = none
+
+/-- T3 (#924), decision 1: the explicit `:read` view wraps every operative. -/
+def WrapReadAdmits : Prop :=
+  ∀ (s : Store) (v : Value),
+    (operativeOf s v).isSome → ∃ w s₁, wrapValue s .read v = some (w, s₁)
+
+/-- T3 (#924), decision 1: `:read` only widens. Whatever the default view
+wraps, `:read` wraps the same way (same applicative, same store). -/
+def WrapReadWidens : Prop :=
+  ∀ (s : Store) (v w : Value) (s₁ : Store),
+    wrapValue s .ignore v = some (w, s₁) → wrapValue s .read v = some (w, s₁)
 
 end Lamedh.Spec

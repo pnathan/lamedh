@@ -62,7 +62,7 @@ def dispatchOn' (pick : Value → Value → Store → Option (Value × Store)) (
 
 def bare (q _c : Value) (s : Store) : Option (Value × Store) := some (q, s)
 def closure (_q c : Value) (s : Store) : Option (Value × Store) := some (c, s)
-def wrapped (q _c : Value) (s : Store) : Option (Value × Store) := wrapValue s q
+def wrapped (q _c : Value) (s : Store) : Option (Value × Store) := wrapValue s .read q
 def unwrappedC (_q c : Value) (s : Store) : Option (Value × Store) := unwrapValue s c
 
 /-! ## The laws on values -/
@@ -70,7 +70,7 @@ def unwrappedC (_q c : Value) (s : Store) : Option (Value × Store) := unwrapVal
 -- unwrap (wrap q) is q itself (`eq`)
 #guard match setup with
   | some (q, _, s) =>
-    match wrapValue s q with
+    match wrapValue s .read q with
     | some (w, s₁) => (unwrapValue s₁ w).map (·.1) == some q
     | none => false
   | none => false
@@ -78,24 +78,68 @@ def unwrappedC (_q c : Value) (s : Store) : Option (Value × Store) := unwrapVal
 #guard match setup with
   | some (_, c, s) =>
     match unwrapValue s c with
-    | some (u, s₁) => (wrapValue s₁ u).map (·.1) == some c
+    | some (u, s₁) => (wrapValue s₁ .read u).map (·.1) == some c
     | none => false
   | none => false
 -- single wrapping: wrap of a closure, of a wrapped value, unwrap of an operative
 #guard match setup with
   | some (q, c, s) =>
-    (wrapValue s c).isNone && (unwrapValue s q).isNone &&
-      match wrapValue s q with
-      | some (w, s₁) => (wrapValue s₁ w).isNone
+    (wrapValue s .read c).isNone && (unwrapValue s q).isNone &&
+      match wrapValue s .read q with
+      | some (w, s₁) => (wrapValue s₁ .read w).isNone
       | none => false
   | none => false
 -- a wrapped value prints as an applicative, an unwrapped one as an operative
 #guard match setup with
   | some (q, c, s) =>
-    match wrapValue s q, unwrapValue s c with
+    match wrapValue s .read q, unwrapValue s c with
     | some (w, s₁), some (u, s₂) =>
       printValue 10 s₁ w == "<lambda>" && printValue 10 s₂ u == "<vau>"
     | _, _ => false
+  | none => false
+
+/-! ## Decision 1: the environment view
+
+`setup`'s operative names its environment parameter `E`, so the default
+view refuses it and `:read` admits it. An operative whose environment
+parameter is `ignoreName` is allocated directly: Core source cannot write
+it. -/
+
+def withIgnoring : Option (Value × Value × Store) :=
+  match setup with
+  | some (q, _, s) =>
+    match operativeOf s q with
+    | some (o, _, body, cenv) =>
+      let (l, s₁) := s.alloc (.operative o ignoreName body cenv)
+      some (q, .loc l, s₁)
+    | none => none
+  | none => none
+
+#guard match setup with
+  | some (q, _, s) => (wrapValue s .ignore q).isNone && (wrapValue s .read q).isSome
+  | none => false
+#guard match withIgnoring with
+  | some (_, i, s) => (wrapValue s .ignore i).isSome && (wrapValue s .read i).isSome
+  | none => false
+-- `:read` widens: what the default view wraps, `:read` wraps identically
+#guard match withIgnoring with
+  | some (_, i, s) =>
+    (wrapValue s .ignore i).map (fun r => (r.1, r.2.nextFree)) ==
+      (wrapValue s .read i).map (fun r => (r.1, r.2.nextFree))
+  | none => false
+-- a wrapped ignoring operative behaves as the operative, as any wrap does
+#guard match withIgnoring with
+  | some (_, i, s) =>
+    match wrapValue s .ignore i with
+    | some (w, s₁) => showOutcome (applyW ev root w [] s₁) == showOutcome (applyW ev root i [] s₁)
+    | none => false
+  | none => false
+-- no view blocks an unwrapped applicative: `wrap` returns the original
+#guard match setup with
+  | some (_, c, s) =>
+    match unwrapValue s c with
+    | some (u, s₁) => (wrapValue s₁ .ignore u).map (·.1) == some c
+    | none => false
   | none => false
 
 /-! ## Decision 2: a bare operative applied to values does not error -/
