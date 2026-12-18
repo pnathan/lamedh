@@ -1,4 +1,5 @@
 import Lamedh.Eval
+import Lamedh.Observe
 import Lamedh.Wrap
 
 /-!
@@ -146,5 +147,35 @@ wraps, `:read` wraps the same way (same applicative, same store). -/
 def WrapReadWidens : Prop :=
   ∀ (s : Store) (v w : Value) (s₁ : Store),
     wrapValue s .ignore v = some (w, s₁) → wrapValue s .read v = some (w, s₁)
+
+/-! ### The observational relation (#813, `Lamedh.Observe`)
+
+`OutcomeEq` relates two completed outcomes that no program can tell apart:
+the same kind of outcome, values and reachable cells that correspond under
+one bijection of locations (so `equal` and the `eq` relation agree), and
+the same flags. `ProgEquiv` lifts it to closed programs. -/
+
+/-- T4 (#813): `OutcomeEq` is reflexive on completed outcomes. -/
+def OutcomeEqRefl : Prop :=
+  ∀ (ρ : Env) (r : Outcome), r ≠ .outOfFuel → OutcomeEq ρ r r
+
+/-- T4 (#813): `ProgEquiv` is reflexive. -/
+def ProgEquivRefl : Prop := ∀ t : Term, ProgEquiv t t
+
+/-- T4 (#813): the condition flags are observable. Two values delivered
+with `OutcomeEq` leave the same flags set. -/
+def OutcomeEqFlags : Prop :=
+  ∀ (ρ : Env) (v w : Value) (s t : Store),
+    OutcomeEq ρ (.ok v s) (.ok w t) → ∀ f, f ∈ s.flags ↔ f ∈ t.flags
+
+/-- T4 (#813): an integer result is observed exactly. -/
+def OutcomeEqInt : Prop :=
+  ∀ (ρ : Env) (x : BitVec 64) (w : Value) (s t : Store),
+    OutcomeEq ρ (.ok (.int x) s) (.ok w t) → w = .int x
+
+/-- T4 (#813): outcomes of different kinds are never related: a value is not
+a signalled condition. -/
+def OutcomeEqKind : Prop :=
+  ∀ (ρ : Env) (v w : Value) (s t : Store), ¬ OutcomeEq ρ (.ok v s) (.err w t)
 
 end Lamedh.Spec
