@@ -5,6 +5,7 @@ import LamedhTest.Eval
 import LamedhTest.Flags
 import LamedhTest.LetParallel
 import LamedhTest.Mono
+import LamedhTest.Observe
 import LamedhTest.Operative
 import LamedhTest.Primitives
 import LamedhTest.Printer
