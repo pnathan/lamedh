@@ -25,12 +25,19 @@ definitions are what the evaluator becomes when the reference implements
 - An unwrapped applicative called through `dispatchW` receives its
   operands unevaluated and applies the closure or primitive to them.
 
-Not modelled: decision 1's condition on the environment an operative
-receives under `wrap` (view `#ignore` by default, `:read` explicit). It
-needs the `#ignore` marker (RFC #776, item 4), which Core does not have.
-`wrapValue` is where that condition will enter, as a further reason to
-answer `none`; the laws in `Lamedh.Spec` are stated for the values it
-accepts and survive that restriction.
+- Decision 1 (Paul, 2026-12-18, final): `wrap` accepts an operative that
+  receives the caller's environment only under a condition. The condition
+  is an `EnvView` passed to `wrapValue`, standing for the view the
+  applicative's type declares. `EnvView.ignore`, the default, admits an
+  operative whose environment parameter is the marker `ignoreName` (RFC
+  #776, item 4: the operative declares that it takes no caller
+  environment) and refuses every other. `EnvView.read`, the explicit
+  `:read`, admits any operative. The marker `#IGNORE` cannot be written as
+  a Core symbol (the Core reader rejects a symbol that starts with `#`), so
+  no operative body can name the parameter it binds. Core's `vau` form
+  still takes two symbols; an operative with the marker is built by the
+  host or by a later elaboration of `#ignore`, not by source today.
+  Unwrapping needs no view: it returns what `wrap` accepted.
 -/
 namespace Lamedh
 
@@ -39,15 +46,37 @@ by `Store.alloc` from `Store.empty`, and kept by it. Without it an
 allocation could overwrite a live cell. -/
 def Store.Wf (s : Store) : Prop := ∀ n, s.nextFree ≤ n → s.cells n = none
 
-/-- `wrap v`: a fresh applicative over the operative `v`, or `v`'s original
-applicative when `v` is an unwrapped one. `none` for any other value. -/
-def wrapValue (s : Store) (v : Value) : Option (Value × Store) :=
+/-- The reserved name of an environment parameter that receives no caller
+environment (`#ignore`, RFC #776 item 4). No Core symbol has this name. -/
+def ignoreName : String := "#IGNORE"
+
+/-- The environment view an applicative made by `wrap` declares (#776,
+decision 1): `ignore` (the default) sees no caller environment; `read` (the
+explicit `:read`) may see it. -/
+inductive EnvView where
+  | ignore
+  | read
+deriving Repr, DecidableEq
+
+/-- Whether `view` admits an operative whose environment parameter is `e`. -/
+def EnvView.admits : EnvView → String → Bool
+  | .ignore, e => e == ignoreName
+  | .read, _ => true
+
+/-- `wrap v` under `view`: a fresh applicative over the operative `v` when
+`view` admits its environment parameter, or `v`'s original applicative when
+`v` is an unwrapped one (an applicative takes no caller environment, so
+every view admits it). `none` for any other value, and for an operative the
+view refuses. -/
+def wrapValue (s : Store) (view : EnvView) (v : Value) : Option (Value × Store) :=
   match v with
   | .loc l =>
     match s.cells l with
-    | some (.operative ..) =>
-      let (w, s₁) := s.alloc (.wrapped v)
-      some (.loc w, s₁)
+    | some (.operative _ e _ _) =>
+      if view.admits e then
+        let (w, s₁) := s.alloc (.wrapped v)
+        some (.loc w, s₁)
+      else none
     | some (.unwrapped f) => some (f, s)
     | _ => none
   | _ => none
