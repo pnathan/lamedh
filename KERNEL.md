@@ -589,7 +589,11 @@ Any other operand type (string, symbol, `Nil`, list) is an error.
   applies to `(- i64::MIN)`, `*`, `(/ i64::MIN -1)`, `(remainder i64::MIN
   -1)`, `gcd`, and `lcm`. This is the fixed-width model of Part XII,
   axis 1; a host on the arbitrary-precision model returns the exact
-  result and never sets the flag.
+  result and never sets the flag. Condition flags belong to one world. Every
+  program can read them; a `WITH-CAPABILITIES` fence does not save or
+  restore them. A forked world (`fork_world`) and a spawned child start
+  with every flag clear, and a flag set there does not reach the parent
+  (#1001).
 
 **Remainder and modulus — two operators, two sign conventions, and both
 accept only fixnums** (`REMAINDER`: `builtins_core.rs`; `MOD`:

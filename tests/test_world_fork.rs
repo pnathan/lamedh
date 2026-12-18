@@ -223,3 +223,23 @@ fn fresh_and_forked_worlds_agree() {
         }
     });
 }
+
+/// Condition flags are not copied by a fork, and a flag set in the fork does
+/// not reach the source world (#1001).
+#[test]
+fn fork_does_not_copy_condition_flags() {
+    lamedh::with_large_stack(|| {
+        let src = Environment::with_stdlib_fresh();
+        eval_line("(set-flag 'fork-mark)", &src);
+        eval_line("(+ 9223372036854775807 1)", &src);
+        assert_eq!(eval_line("(flag-set-p 'OVERFLOW)", &src), "T");
+
+        let fork = Environment::fork_world(&src).expect("fork");
+        assert_eq!(eval_line("(flag-set-p 'OVERFLOW)", &fork), "()");
+        assert_eq!(eval_line("(flag-set-p 'fork-mark)", &fork), "()");
+
+        eval_line("(clear-all-flags)", &src);
+        eval_line("(set-flag 'only-in-fork)", &fork);
+        assert_eq!(eval_line("(flag-set-p 'only-in-fork)", &src), "()");
+    });
+}

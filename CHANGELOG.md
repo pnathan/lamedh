@@ -9,6 +9,11 @@
   Core-subset selector accepts the four flag primitives, and the world of
   `(make-environment)` under `core-eval` binds them. The corpus subset is
   unchanged at 37 of 145.
+- **`Environment::fork_world` no longer copies condition flags (#1001).** A
+  fork, and so every `Environment::with_stdlib()`/`with_prelude()` after the
+  first on a thread, starts with every flag clear; a flag set in a fork does
+  not reach its source. A spawned child already started clear. KERNEL.md
+  Part V states the rule.
 
 - **Core-subset selector and corpus emitter in `--library elaborate` (#920, part of #889).**
   `(core-subset-reason FORM)` / `(core-subset-p FORM)` decide D5 by machine:
