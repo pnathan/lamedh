@@ -150,9 +150,9 @@ exactly these, and nothing else is a primitive of the stage-2 Core:
 | `eq` | identity |
 | `atom` | non-pair test |
 | `null` | empty-list test |
-| `+` | 64-bit wrapping addition |
-| `-` | 64-bit wrapping subtraction |
-| `*` | 64-bit wrapping multiplication |
+| `+` | 64-bit wrapping addition; a wrap sets `OVERFLOW` |
+| `-` | 64-bit wrapping subtraction; a wrap sets `OVERFLOW` |
+| `*` | 64-bit wrapping multiplication; a wrap sets `OVERFLOW` |
 | `<` | 64-bit comparison |
 | `=` | 64-bit equality |
 | `eval` | evaluate a form in an environment |
@@ -161,8 +161,19 @@ exactly these, and nothing else is a primitive of the stage-2 Core:
 | env lookup | look a name up in an environment |
 | env define | bind a name in an environment |
 | `error` | raise an error |
+| `set-flag` | set a condition flag (#1001) |
+| `clear-flag` | clear a condition flag (#1001) |
+| `flag-set-p` | read a condition flag (#1001) |
+| `clear-all-flags` | clear every condition flag (#1001) |
 
-D3 names the last two operations without fixing their symbols; the symbols
+The four flag primitives amend D3 by the decision of 2026-12-17 on #813:
+the `OVERFLOW` flag is observable, so the Core models the condition flags
+of the world as a set of names. A `fence` puts the caller's flags back on
+every exit (value, error, throw), as it puts the caller's mask back: the
+body sees the caller's flags, and no flag change inside it leaks out. Core has no world fork; a forked
+or spawned world starts with every flag clear (KERNEL.md Part V).
+
+D3 names the env lookup and env define operations without fixing their symbols; the symbols
 are chosen by L7 (#917). Other primitives are specified by tests only. `wrap`
 and `unwrap` enter the table when the reference implements them (D10, #776).
 

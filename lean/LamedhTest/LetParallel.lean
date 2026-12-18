@@ -40,6 +40,21 @@ theorem PresL.set (l : Nat) (s : Store) (f : Nat) (c : Cell)
 theorem PresL.mask (l : Nat) (s : Store) (m : Option (List String)) :
     PresL l s { s with mask := m } := fun _ _ h hl => ⟨h, hl⟩
 
+theorem PresL.maskFlags (l : Nat) (s : Store) (m : Option (List String)) (fs : List String) :
+    PresL l s { s with mask := m, flags := fs } := fun _ _ h hl => ⟨h, hl⟩
+
+/-- A store that differs only in its flags (#1001). -/
+theorem PresL.flags (l : Nat) (s : Store) (fs : List String) :
+    PresL l s { s with flags := fs } := fun _ _ h hl => ⟨h, hl⟩
+
+theorem PresL.setFlag (l : Nat) (s : Store) (f : String) : PresL l s (s.setFlag f) := by
+  unfold Store.setFlag; split
+  · exact PresL.refl l s
+  · exact PresL.flags l s _
+
+theorem PresL.clearFlag (l : Nat) (s : Store) (f : String) : PresL l s (s.clearFlag f) :=
+  PresL.flags l s _
+
 /-- Outcomes. -/
 def OP (l : Nat) (s : Store) : Outcome → Prop
   | .ok _ s' => PresL l s s'
@@ -86,6 +101,32 @@ theorem assign_pres (l : Nat) (s : Store) (ρ : Env) (x : Var) (v : Value) :
     | exact OP.raise _ _ _
     | exact PresL.set l s _ _ ⟨_, _, by assumption⟩
 
+theorem arithFold_pres (l : Nat) (name : String) (op : BitVec 64 → BitVec 64 → BitVec 64)
+    (exact : Int → Int → Int) : ∀ (vs : List Value) (acc : BitVec 64) (s : Store),
+    OP l s (arithFold name op exact acc vs s) := by
+  intro vs
+  induction vs with
+  | nil => intro acc s; exact OP.ok l _ s
+  | cons v vs ih =>
+    intro acc s
+    cases v with
+    | int x =>
+      simp only [arithFold]
+      split
+      · exact OP_trans_flag (PresL.setFlag l s _) (ih _ _)
+      · exact ih _ _
+    | _ => exact OP.raise _ _ _
+where
+  OP_trans_flag {s s₁ : Store} {o : Outcome} (h : PresL l s s₁) (h' : OP l s₁ o) : OP l s o := by
+    cases o <;> first | exact h.trans h' | trivial
+
+theorem flagOp_pres (l : Nat) (lower upper : String) (k : Store → String → Outcome)
+    (hk : ∀ s f, OP l s (k s f)) (vs : List Value) (s : Store) :
+    OP l s (flagOp lower upper k vs s) := by
+  unfold flagOp
+  repeat' split
+  all_goals first | exact hk _ _ | exact OP.raise _ _ _
+
 theorem apply_pres (l : Nat) (p : Prim) (vs : List Value) (s : Store) :
     OP l s (p.apply vs s) := by
   cases p <;> simp only [Prim.apply, carCdr, lessChain, numEqChain] <;>
@@ -95,6 +136,11 @@ theorem apply_pres (l : Nat) (p : Prim) (vs : List Value) (s : Store) :
     | exact OP.ok _ _ _
     | exact PresL.alloc _ _ _
     | exact PresL.refl _ _
+    | exact PresL.setFlag _ _ _
+    | exact PresL.flags _ _ _
+    | exact arithFold_pres _ _ _ _ _ _ _
+    | (apply flagOp_pres; intro s f
+       first | exact PresL.setFlag l s f | exact PresL.clearFlag l s f | exact OP.ok l _ s)
 
 theorem OP.trans {l : Nat} {s s₁ : Store} {o : Outcome} (h : PresL l s s₁) (h' : OP l s₁ o) :
     OP l s o := by
@@ -466,7 +512,7 @@ theorem eval_pres (l : Nat) : ∀ n s ρ t, OP l s (eval n s ρ t) := by
       · trivial
     | fence caps body =>
       simp only [eval]
-      exact mapStore_pres (OP.trans (PresL.mask l s _) (ih _ _ _)) (fun s' => PresL.mask l s' _)
+      exact mapStore_pres (OP.trans (PresL.mask l s _) (ih _ _ _)) (fun s' => PresL.maskFlags l s' _ _)
     | vau o e body => simp only [eval]; exact PresL.alloc l s _
     | lit v => simp only [eval]; exact PresL.refl l s
     | opapp f ds =>

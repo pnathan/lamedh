@@ -165,7 +165,7 @@ inductive Outcomes where
 /-- Replace the cell at `l`. Every other location, and `nextFree`, is
 unchanged, and so is the capability mask. -/
 def Store.set (s : Store) (l : Nat) (c : Cell) : Store :=
-  ⟨fun n => if n = l then some c else s.cells n, s.nextFree, s.mask⟩
+  ⟨fun n => if n = l then some c else s.cells n, s.nextFree, s.mask, s.flags⟩
 
 /-- Allocate a fresh proper list of `vs`, last cons first. -/
 def allocList (s : Store) : List Value → Value × Store
@@ -525,10 +525,11 @@ def requireCap (c : String) (s : Store) (ρ : Env) (k : Store → Outcome) : Out
 /-! ## Operatives, first-class environments and run-time evaluation (L7, #917) -/
 
 /-- The D3 primitives, in a fixed order: those of `Prim.apply`, then the
-environment primitives. -/
+environment primitives, then the flag primitives (#1001). -/
 def Prim.all : List Prim :=
   [.cons, .car, .cdr, .eq, .atom, .null, .add, .sub, .mul, .lt, .numEq, .error,
-   .eval, .theEnvironment, .makeEnvironment, .envLookup, .envDefine]
+   .eval, .theEnvironment, .makeEnvironment, .envLookup, .envDefine,
+   .setFlag, .clearFlag, .flagSetP, .clearAllFlags]
 
 /-- Allocate one primitive cell per name, returning the root bindings. -/
 def allocPrims (s : Store) : List Prim → List (String × Value) × Store
@@ -1099,7 +1100,9 @@ discarding it:
 - `(fence caps body)` evaluates `body` in `ρ` with the mask narrowed to
   `attenuate caps` of the current one (D11: capabilities only, no step
   budget; a fence never widens), and delivers its outcome with the
-  caller's mask put back. A gated operation consults the mask through
+  caller's mask and the caller's condition flags put back (#1001: no flag
+  change inside a fence leaks out, whether the body returns, errors or
+  throws; the body sees the caller's flags). A gated operation consults the mask through
   `requireCap`, and a denial is an ordinary error (D11). No D3 primitive is
   gated, so within the Core subset a fence is transparent: the mask is
   observable only through `requireCap`, which a later gated primitive
@@ -1226,7 +1229,7 @@ def eval : Nat → Store → Env → Term → Outcome
         | none => .err c s₁
       | o => o
     | .fence caps body =>
-      mapStore (fun s' => { s' with mask := s.mask })
+      mapStore (fun s' => { s' with mask := s.mask, flags := s.flags })
         (eval n { s with mask := attenuate caps s.mask } ρ body)
 
 /-! ## The initial world -/

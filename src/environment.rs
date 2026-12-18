@@ -3491,6 +3491,32 @@ impl Environment {
         self.shared.condition_flags.borrow_mut().clear();
     }
 
+    /// The names of the condition flags that are set, sorted. A
+    /// `WITH-CAPABILITIES` fence saves this set on entry (#1001).
+    pub fn flags_snapshot(&self) -> Vec<String> {
+        let mut v: Vec<String> = self
+            .shared
+            .condition_flags
+            .borrow()
+            .iter()
+            .filter(|(_, on)| **on)
+            .map(|(k, _)| k.clone())
+            .collect();
+        v.sort();
+        v
+    }
+
+    /// Replace the condition flags with exactly the flags in `set`. A
+    /// `WITH-CAPABILITIES` fence restores its saved set on every exit, so no
+    /// flag change inside the fence reaches the code outside it (#1001).
+    pub fn flags_restore(&self, set: &[String]) {
+        let mut flags = self.shared.condition_flags.borrow_mut();
+        flags.clear();
+        for f in set {
+            flags.insert(f.clone(), true);
+        }
+    }
+
     // Dynamic variable operations
 
     /// Check if a variable is marked as dynamic (special variable)
@@ -3910,8 +3936,8 @@ mod worldfork {
             }
         }
 
-        /// Copy the globally shared interpreter state (symbol table, flags,
-        /// dynamic set, features, typed registry, module registry, policies).
+        /// Copy the globally shared interpreter state (symbol table, dynamic
+        /// set, features, typed registry, module registry, policies).
         fn copy_state(&mut self, old: &Shared<SharedState>) -> Result<Shared<SharedState>, String> {
             let key = Shared::as_ptr(old) as usize;
             if let Some(hit) = self.states.get(&key) {
@@ -3925,7 +3951,11 @@ mod worldfork {
             let new_state = Shared::new(SharedState {
                 symbols: SharedCell::new(SymbolTable::new()),
                 intrinsics: SharedCell::new(Vec::new()),
-                condition_flags: SharedCell::new(old.condition_flags.borrow().clone()),
+                // A fork starts with every condition flag clear: flags are not
+                // copied (decision on #1001), so no flag of the source world
+                // is visible in the fork, and no flag the fork sets reaches
+                // the source.
+                condition_flags: SharedCell::new(HashMap::default()),
                 dynamic_vars: SharedCell::new(old.dynamic_vars.borrow().clone()),
                 has_dynamic: Cell::new(old.has_dynamic.get()),
                 features: SharedCell::new(old.features.borrow().clone()),

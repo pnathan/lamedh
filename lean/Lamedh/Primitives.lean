@@ -46,9 +46,15 @@ VIII; the Rust reference `src/evaluator/builtins_core.rs`, `apply.rs`,
   arguments, got X and Y`, on more it names the first bad operand of the
   failing pair as `=: expected a number, got X`.
 
-Not modelled: the `OVERFLOW` flag that the reference sets on wraparound
-(no D3 primitive reads it), and floats and characters (not in the D7 value
-domain). Truth is "not `NIL`"; the true value returned is the symbol `T`.
+Integer `+`, `-` and `*` fold left over their operands. A step whose exact
+result is outside the signed 64-bit range wraps and sets the `OVERFLOW`
+flag (`Store.flags`, #1001), as the reference's `checked_*`/`wrapping_*`
+fold does; unary `-` of the minimum sets it too. A non-integer operand
+signals at its position, so a flag set by an earlier step stays set in the
+error's store. The flag primitives take one symbol or string (none for
+`clear-all-flags`) and return `T`, or `T`/`NIL` for `flag-set-p`.
+
+Not modelled: floats and characters (not in the D7 value domain). Truth is "not `NIL`"; the true value returned is the symbol `T`.
 -/
 namespace Lamedh
 
@@ -140,21 +146,6 @@ def errVal (s : Store) (v : Value) : String :=
   let t := prin1 s v
   if t.length > 60 then String.ofList (t.toList.take 57) ++ "..." else t
 
-/-- The first operand that is not an integer, if any. -/
-def firstNonInt : List Value → Option Value
-  | [] => none
-  | .int _ :: vs => firstNonInt vs
-  | v :: _ => some v
-
-/-- The integers of an operand list, or `none` if any operand is not one. -/
-def intsOf : List Value → Option (List (BitVec 64))
-  | [] => some []
-  | .int x :: vs =>
-    match intsOf vs with
-    | some xs => some (x :: xs)
-    | none => none
-  | _ :: _ => none
-
 /-- A comparison chain from `prev` over the remaining operands: `ok b`
 with the chain's truth, or `error (x, y)` with the first compared pair that
 has a non-integer operand. Stops at the first pair that fails. -/
@@ -194,6 +185,45 @@ def numEqChain (args : List Value) (s : Store) : Outcome :=
       | [] => raise s!"=: expected numeric arguments, got {errVal s p.1} and {errVal s p.2}" s
       | _ => raise s!"=: expected a number, got {errVal s (badOf p)}" s
   | _ => raise "= requires at least two arguments" s
+
+/-- Does the step `op x y` overflow? Its exact result `exact x y`, over
+`Int`, is not the signed value of the wrapped result. -/
+def stepOverflows (op : BitVec 64 → BitVec 64 → BitVec 64)
+    (exact : Int → Int → Int) (x y : BitVec 64) : Bool :=
+  exact x.toInt y.toInt != (op x y).toInt
+
+/-- An integer fold from `acc` over the remaining operands: each step
+applies `op`, and sets `OVERFLOW` when it overflows; a non-integer operand
+signals `NAME: expected a number, got X` in the store reached so far. -/
+def arithFold (name : String) (op : BitVec 64 → BitVec 64 → BitVec 64)
+    (exact : Int → Int → Int) (acc : BitVec 64) : List Value → Store → Outcome
+  | [], s => .ok (.int acc) s
+  | .int x :: vs, s =>
+    let s₁ := if stepOverflows op exact acc x then s.setFlag "OVERFLOW" else s
+    arithFold name op exact (op acc x) vs s₁
+  | v :: _, s => raise s!"{name}: expected a number, got {errVal s v}" s
+
+/-- The flag name an argument denotes: a symbol's name or a string's text.
+`NAME: expected a symbol or string, got X` otherwise. -/
+def flagName (upper : String) (s : Store) (v : Value) : Except String String :=
+  match v with
+  | .sym x => .ok x
+  | .loc l =>
+    match s.cells l with
+    | some (.str x) => .ok x
+    | _ => .error s!"{upper}: expected a symbol or string, got {errVal s v}"
+  | _ => .error s!"{upper}: expected a symbol or string, got {errVal s v}"
+
+/-- A flag primitive of one argument: `lower` names it in the arity text,
+`upper` in the type text; `k` acts on the flag name. -/
+def flagOp (lower upper : String) (k : Store → String → Outcome)
+    (args : List Value) (s : Store) : Outcome :=
+  match args with
+  | [v] =>
+    match flagName upper s v with
+    | .ok f => k s f
+    | .error m => raise m s
+  | _ => raise s!"{lower} requires exactly one argument" s
 
 /-- `car` or `cdr` of one argument: `NIL` of `NIL`, the field of a cons,
 an error otherwise. `lower` names the primitive in the arity text, `upper`
@@ -242,20 +272,16 @@ def Prim.apply : Prim → List Value → Store → Outcome
     | [.nil] => .ok .t s
     | [_] => .ok .nil s
     | _ => raise s!"lambda expected 1 arguments, got {args.length}" s
-  | .add, args, s =>
-    match intsOf args with
-    | some xs => .ok (.int (xs.foldl (· + ·) 0)) s
-    | none => raise s!"+: expected a number, got {errVal s ((firstNonInt args).getD .nil)}" s
-  | .mul, args, s =>
-    match intsOf args with
-    | some xs => .ok (.int (xs.foldl (· * ·) 1)) s
-    | none => raise s!"*: expected a number, got {errVal s ((firstNonInt args).getD .nil)}" s
+  | .add, args, s => arithFold "+" (· + ·) (· + ·) 0 args s
+  | .mul, args, s => arithFold "*" (· * ·) (· * ·) 1 args s
   | .sub, args, s =>
-    match intsOf args with
-    | some [] => raise "- requires at least one argument" s
-    | some [x] => .ok (.int (0 - x)) s
-    | some (x :: xs) => .ok (.int (xs.foldl (· - ·) x)) s
-    | none => raise s!"-: expected a number, got {errVal s ((firstNonInt args).getD .nil)}" s
+    match args with
+    | [] => raise "- requires at least one argument" s
+    | [.int x] =>
+      let s₁ := if stepOverflows (· - ·) (· - ·) 0 x then s.setFlag "OVERFLOW" else s
+      .ok (.int (0 - x)) s₁
+    | .int x :: vs => arithFold "-" (· - ·) (· - ·) x vs s
+    | v :: _ => raise s!"-: expected a number, got {errVal s v}" s
   | .lt, args, s => lessChain args s
   | .numEq, args, s => numEqChain args s
   | .error, args, s =>
@@ -270,6 +296,15 @@ def Prim.apply : Prim → List Value → Store → Outcome
           | [] => .nil
         let (c, s₁) := s.alloc (.condition (messageText s v) data)
         .err (.loc c) s₁
+  | .setFlag, args, s => flagOp "set-flag" "SET-FLAG" (fun s f => .ok .t (s.setFlag f)) args s
+  | .clearFlag, args, s =>
+    flagOp "clear-flag" "CLEAR-FLAG" (fun s f => .ok .t (s.clearFlag f)) args s
+  | .flagSetP, args, s =>
+    flagOp "flag-set-p" "FLAG-SET-P" (fun s f => .ok (.ofBool (s.flagSet f)) s) args s
+  | .clearAllFlags, args, s =>
+    match args with
+    | [] => .ok .t { s with flags := [] }
+    | _ => raise "clear-all-flags takes no arguments" s
   -- The environment primitives (`Prim.needsEnv`) are applied by
   -- `applyPrim` (`Lamedh.Eval`), which has the current environment and the
   -- evaluator; the evaluator never calls `Prim.apply` on them.
