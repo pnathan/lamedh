@@ -22,6 +22,7 @@
 - [Codecs](manual/12-codecs.md)
 - [Networking](manual/13-networking.md)
 - [OS Integration](manual/14-os.md)
+- [The Language as Specified by Core](manual/15-lamedh-core.md)
 
 # Reference
 
@@ -29,6 +30,8 @@
 - [Syntax and Evaluation](syntax.md)
 - [Environments and Scope](environments.md)
 - [Special Forms](special_forms.md)
+- [Lamedh Core](core.md)
+- [Core Inventory](core-inventory.md)
 - [Standard Library](standard_library.md)
 
 # Tooling

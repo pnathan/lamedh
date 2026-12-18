@@ -16,6 +16,12 @@ name: Lean
 # the base side's scripts/guard/lean-toolchain.sha256. No elan, no cache,
 # no packages.
 #
+# Last, the Lean reference is checked against the Rust one (#921): the Core
+# subset of conformance/cases is emitted by the Rust interpreter built from
+# the PR, run through lamedh-core-ref, and compared with each case's EXPECT by
+# conformance/ports/run-lean.py. The Rust build runs PR code after the guard,
+# as rust.yml does, under the same rules.
+#
 # Same rules as rust.yml: no secrets, `contents: read` only,
 # `persist-credentials: false` on every checkout, no caches.
 
@@ -38,7 +44,7 @@ jobs:
   lean:
     name: Lean build and audit
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
     - uses: actions/checkout@v4
       with:
@@ -79,3 +85,10 @@ jobs:
     - name: Audit (axioms, manifest)
       working-directory: pr/lean
       run: lake env lean --run "$GITHUB_WORKSPACE/trusted/lean/scripts/Audit.lean" theorems.txt
+    - uses: dtolnay/rust-toolchain@stable
+    - name: Emit the Core corpus (Rust reference)
+      working-directory: pr
+      run: scripts/emit-core-corpus.sh target/core-corpus
+    - name: Lean reference agrees with Rust on the corpus
+      working-directory: pr
+      run: python3 conformance/ports/run-lean.py --bin lean/.lake/build/bin/lamedh-core-ref --corpus target/core-corpus

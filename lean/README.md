@@ -40,7 +40,9 @@ After the build, from the base branch's copy of `scripts/Audit.lean`:
 
 - no constant in a `Lamedh*` module depends on an axiom other than
   `propext`, `Classical.choice` and `Quot.sound`;
-- no such constant is an axiom, opaque or unsafe;
+- no such constant is an axiom, opaque or unsafe, except the
+  `T.ctorIdx._impl` that Lean generates for every multi-constructor
+  inductive `T` (checked to be exactly that shape);
 - every proof listed in `theorems.txt` has exactly the type of its statement.
 
 Lean termination is by structural recursion on an explicit fuel argument.

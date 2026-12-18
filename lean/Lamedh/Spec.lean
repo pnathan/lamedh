@@ -1,3 +1,6 @@
+import Lamedh.Eval
+import Lamedh.Wrap
+
 /-!
 # Theorem statements
 
@@ -7,12 +10,141 @@ Each required theorem is stated here as a `def NAME : Prop`, and listed in
 statement, so a proof cannot pass by weakening the statement.
 
 This directory is a guarded path: statements are written or changed only
-with a maintainer's `guard-change` label. Proofs live elsewhere in `Lamedh/`.
+with a maintainer's `guard-change` label. Proofs live elsewhere.
+
+The evaluator's `Nat` argument is Lean's totality measure (an evaluation
+depth bound), not Lamedh's `with-fuel` budget (D11, #809).
 -/
 namespace Lamedh.Spec
 
-/-- Placeholder statement that keeps the audit pipeline exercised until
-the first real theorem lands. Remove when the first stage-2 theorem is added. -/
-def AuditSelfTest : Prop := ∀ n : Nat, n + 0 = n
+open Lamedh
+
+/-- T1 (#922): the evaluator bound is monotone. A result reached at bound
+`n` that is not `outOfFuel` is reached unchanged at every larger bound.
+Determinism is immediate (`eval` is a function); with this, every
+completed result is independent of the bound. -/
+def EvalBoundMonotone : Prop :=
+  ∀ (n m : Nat) (s : Store) (ρ : Env) (e : Term) (r : Outcome),
+    eval n s ρ e = r → r ≠ .outOfFuel → n ≤ m → eval m s ρ e = r
+
+/-- T2 (#923): `let` is parallel. Applying a literal `lambda` (no rest
+parameter) to as many operands as it has parameters is the parallel `let`
+of those parameters over the operands, in the store after the closure
+`app` allocates for the operator (the only observable difference: `app`
+evaluates its operator first). The bound does not shift: operator,
+operands and body are all evaluated at the same `n`. Stated here; its
+proof is listed in `theorems.txt` when it lands. -/
+def LetIsParallel : Prop :=
+  ∀ (n : Nat) (s : Store) (ρ : Env) (xs : List String) (es : List Term) (b : Term),
+    xs.length = es.length →
+    eval n s ρ (.app (.lambda xs none b) es) =
+      eval n (s.alloc (.closure xs none b ρ)).2 ρ (.let_ (xs.zip es) b)
+
+/-! ### `wrap` and `unwrap` (D10, #776)
+
+Over `Lamedh.Wrap`, the specified semantics under Paul's decisions of
+2026-12-17: `wrap` and `unwrap` are inverse on the values they accept, and
+a bare operative applied to evaluated values is not an error (`applyW`
+stands for `apply`, `funcall` and `mapcar` alike). `WrappedApplyIsOperativeApply`, `ApplyIsEvalUnwrap` and
+`WrappedDispatchEvaluates` read the operative again after `wrap` allocates
+and so assume `s.Wf` (no cell at or above `nextFree`, true of every store
+built by `Store.alloc` from `Store.empty`); without it an allocation could
+overwrite the operative. The inverse laws cover a plain operative and a
+plain closure or primitive. They do not cover `wrap` of an unwrapped value
+followed by `unwrap`, or the converse: each returns a fresh cell, equal in
+behavior but not `eq`. None of the statements has a proof yet (#924), so
+none is in `theorems.txt`. Decision 1 (final, 2026-12-18): `wrapValue`
+takes an `EnvView`; `ignore`, the default, admits only an operative whose
+environment parameter is `ignoreName`, and `read` admits any. The laws
+below hold for every view: each is hypothetical in a successful `wrapValue`,
+so the view restricts which operatives they cover and changes none of them.
+The last four statements state the condition itself. -/
+
+/-- T3 (#924), law 1: `unwrap` undoes `wrap`. For an operative `v` that
+`wrap` accepts, `(unwrap (wrap v))` is `v` itself (hence `eq` to it) and
+allocates nothing. -/
+def UnwrapWrap : Prop :=
+  ∀ (s : Store) (view : EnvView) (v w : Value) (s₁ : Store),
+    (operativeOf s v).isSome → wrapValue s view v = some (w, s₁) →
+      ∃ s₂, unwrapValue s₁ w = some (v, s₂) ∧ s₂ = s₁
+
+/-- T3 (#924), law 2: `wrap` undoes `unwrap`. For a closure or primitive
+`f`, `(wrap (unwrap f))` is `f` itself and allocates nothing. -/
+def WrapUnwrap : Prop :=
+  ∀ (s : Store) (view : EnvView) (f u : Value) (s₁ : Store),
+    isLambdaValue s f = true → unwrapValue s f = some (u, s₁) →
+      ∃ s₂, wrapValue s₁ view u = some (f, s₂) ∧ s₂ = s₁
+
+/-- T3 (#924), decision 2: a bare operative applied to evaluated values
+`vs` is called, not rejected. It receives the values as one fresh operand
+list and the caller's environment `ρ`, as `callOperative` does for an
+unevaluated call. -/
+def BareOperativeApplies : Prop :=
+  ∀ (ev : Store → Env → Term → Outcome) (ρ : Env) (fv : Value) (vs : List Value) (s : Store)
+    (o e : String) (body : Term) (cenv : Env),
+    operativeOf s fv = some (o, e, body, cenv) →
+      applyW ev ρ fv vs s =
+        callOperative ev ρ o e body cenv (allocList s vs).1 (allocList s vs).2
+
+/-- T3 (#924), coherence: a wrapped operative applied to values behaves as
+the operative applied to them. `apply`, `funcall` and `mapcar` agree on
+both. -/
+def WrappedApplyIsOperativeApply : Prop :=
+  ∀ (ev : Store → Env → Term → Outcome) (ρ : Env) (view : EnvView) (q w : Value)
+    (vs : List Value) (s s₁ : Store),
+    s.Wf → (operativeOf s q).isSome → wrapValue s view q = some (w, s₁) →
+      applyW ev ρ w vs s₁ = applyW ev ρ q vs s₁
+
+/-- T3 (#924), the Kernel equation: `(apply f args)` is
+`(eval (cons (unwrap f) args) e)`. For a wrapped operative `f` and values
+`vs` (an operand list `ops` of the same elements, allocated after the
+unwrap), evaluating the call form of `(unwrap f)` with operands `ops` is
+applying `f` to `vs`. -/
+def ApplyIsEvalUnwrap : Prop :=
+  ∀ (ev : Store → Env → Term → Outcome) (ρ : Env) (view : EnvView) (q f u : Value)
+    (vs : List Value) (s s₁ : Store),
+    s.Wf → (operativeOf s q).isSome → wrapValue s view q = some (f, s₁) →
+    unwrapValue s₁ f = some (u, s₁) →
+      dispatchW ev ρ u (allocList s₁ vs).1 (allocList s₁ vs).2 = applyW ev ρ f vs s₁
+
+/-- T3 (#924): what makes a wrap differ from its operative. Called with
+operands `ops` that form a proper list, a wrapped operative evaluates them
+left to right, each as the form it is, and then calls the operative with
+the values as its operand list. -/
+def WrappedDispatchEvaluates : Prop :=
+  ∀ (ev : Store → Env → Term → Outcome) (ρ : Env) (view : EnvView) (q f : Value)
+    (ops : Value) (args : List Value) (s s₁ : Store),
+    s.Wf → (operativeOf s q).isSome → wrapValue s view q = some (f, s₁) →
+    properList s₁ ops = some args →
+      dispatchW ev ρ f ops s₁ =
+        match evalArgs (fun s t => ev s ρ t) s₁
+            (args.map (formTerm s₁ (s₁.nextFree + 1))) with
+        | .ok vs s₂ => callWithValues ev ρ q vs s₂
+        | .stop o => o
+
+/-- T3 (#924), decision 1: under the default view, an operative whose
+environment parameter is `ignoreName` is wrapped. -/
+def WrapIgnoreAdmits : Prop :=
+  ∀ (s : Store) (v : Value) (o : String) (body : Term) (cenv : Env),
+    operativeOf s v = some (o, ignoreName, body, cenv) →
+      ∃ w s₁, wrapValue s .ignore v = some (w, s₁)
+
+/-- T3 (#924), decision 1: under the default view, an operative whose
+environment parameter is any other name is refused. -/
+def WrapIgnoreRefuses : Prop :=
+  ∀ (s : Store) (v : Value) (o e : String) (body : Term) (cenv : Env),
+    operativeOf s v = some (o, e, body, cenv) → e ≠ ignoreName →
+      wrapValue s .ignore v = none
+
+/-- T3 (#924), decision 1: the explicit `:read` view wraps every operative. -/
+def WrapReadAdmits : Prop :=
+  ∀ (s : Store) (v : Value),
+    (operativeOf s v).isSome → ∃ w s₁, wrapValue s .read v = some (w, s₁)
+
+/-- T3 (#924), decision 1: `:read` only widens. Whatever the default view
+wraps, `:read` wraps the same way (same applicative, same store). -/
+def WrapReadWidens : Prop :=
+  ∀ (s : Store) (v w : Value) (s₁ : Store),
+    wrapValue s .ignore v = some (w, s₁) → wrapValue s .read v = some (w, s₁)
 
 end Lamedh.Spec

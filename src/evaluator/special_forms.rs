@@ -1241,6 +1241,11 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
                             Some(p) => names.into_iter().filter(|n| p.contains(n)).collect(),
                         };
                         let saved = crate::evaluator::core::cap_mask_set(Some(new_mask));
+                        // The fence saves the condition flags and restores them
+                        // on every exit (value, error, throw): code inside sees
+                        // the outer flags, and no flag change inside leaks out
+                        // (#1001).
+                        let saved_flags = env.flags_snapshot();
                         let mut result = Ok(LispVal::Nil);
                         for f in &forms[1..] {
                             result = eval(f, env);
@@ -1248,6 +1253,7 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
                                 break;
                             }
                         }
+                        env.flags_restore(&saved_flags);
                         crate::evaluator::core::cap_mask_set(saved);
                         Ok(TcoStep::Done(result))
                     }

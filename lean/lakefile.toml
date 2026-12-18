@@ -3,7 +3,7 @@
 # This file is a guarded path (see lean/README.md); a PR that edits it
 # fails the guard job unless a maintainer applies the `guard-change` label.
 name = "lamedh"
-defaultTargets = ["Lamedh", "LamedhTest"]
+defaultTargets = ["Lamedh", "LamedhTest", "lamedh-core-ref"]
 
 [leanOptions]
 autoImplicit = false
@@ -15,3 +15,7 @@ name = "Lamedh"
 
 [[lean_lib]]
 name = "LamedhTest"
+
+[[lean_exe]]
+name = "lamedh-core-ref"
+root = "Main"
