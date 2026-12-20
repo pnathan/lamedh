@@ -3,3 +3,9 @@
 # whose type must be exactly that constant. Guarded path.
 LamedhTest.Mono.evalBoundMonotone Lamedh.Spec.EvalBoundMonotone
 LamedhTest.LetParallel.letIsParallel Lamedh.Spec.LetIsParallel
+LamedhTest.Observe.outcomeEqRefl Lamedh.Spec.OutcomeEqRefl
+LamedhTest.Observe.progEquivRefl Lamedh.Spec.ProgEquivRefl
+LamedhTest.Observe.outcomeEqFlags Lamedh.Spec.OutcomeEqFlags
+LamedhTest.Observe.outcomeEqInt Lamedh.Spec.OutcomeEqInt
+LamedhTest.Observe.outcomeEqKind Lamedh.Spec.OutcomeEqKind
+LamedhTest.Observe.outcomeEqEq Lamedh.Spec.OutcomeEqEq
