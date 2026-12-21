@@ -222,3 +222,89 @@ fn test_duplicate_dynamic_params_restore_global_lifo() {
     eval_line("(apply (lambda (*dupx* *dupx*) *dupx*) '(3 4))", &env);
     assert_eq!(eval_line("*dupx*", &env), "0");
 }
+
+#[test]
+fn test_late_defdynamic_keeps_earlier_compiled_let_lexical() {
+    // #800/#819: specialness is consulted when a form is elaborated. A
+    // function defined before a proclamation keeps its lexical binding AND
+    // its lexical references; the late proclamation changes nothing already
+    // elaborated.
+    let env = env_with_stdlib();
+    eval_line("(def f (lambda () (let ((x 5)) x)))", &env);
+    eval_line("(defdynamic x 1)", &env);
+    // The compiled function reads its lexical binding...
+    assert_eq!(eval_line("(f)", &env), "5");
+    // ...while a reference elaborated after the proclamation reads the
+    // dynamic cell.
+    assert_eq!(eval_line("(list (f) x)", &env), "(5 1)");
+    // A LET elaborated after the proclamation binds dynamically, as before.
+    assert_eq!(eval_line("(let ((x 5)) x)", &env), "5");
+    assert_eq!(eval_line("(list (f) (let ((x 5)) x))", &env), "(5 5)");
+}
+
+#[test]
+fn test_late_defvar_does_not_break_stdlib_compiled_earlier() {
+    // #800: (defvar n 0) must not break char-at — its let-bound n was
+    // compiled lexically when the library loaded, so the user declaration
+    // cannot redirect the library's references to the dynamic cell.
+    let env = env_with_stdlib();
+    eval_line("(defvar n 0)", &env);
+    assert_eq!(eval_line("(char-at \"hello\" 2)", &env), "\"l\"");
+}
+
+#[test]
+fn test_late_defdynamic_setq_writes_the_lexical_binding() {
+    // #800/#819: setq inside a function defined before the proclamation
+    // writes the lexical binding, so writes and reads agree and the global
+    // dynamic cell is left alone.
+    let env = env_with_stdlib();
+    eval_line("(def f (lambda () (let ((x 5)) (setq x 6) x)))", &env);
+    eval_line("(defdynamic x 1)", &env);
+    assert_eq!(eval_line("(list (f) x)", &env), "(6 1)");
+}
+
+#[test]
+fn test_late_defdynamic_letstar_and_for_stay_lexical() {
+    let env = env_with_stdlib();
+    eval_line("(def f (lambda () (let* ((x 5) (y (+ x 1))) y)))", &env);
+    eval_line("(defdynamic x 1)", &env);
+    assert_eq!(eval_line("(f)", &env), "6");
+
+    let env = env_with_stdlib();
+    eval_line(
+        "(def g (lambda () (let ((acc 0)) (for (i 0 3) (setq acc (+ acc i))) acc)))",
+        &env,
+    );
+    eval_line("(defdynamic i 100)", &env);
+    assert_eq!(eval_line("(g)", &env), "6");
+}
+
+#[test]
+fn test_late_defdynamic_closure_keeps_captured_lexical_binding() {
+    // #800/#819: a closure whose reference was elaborated before the
+    // proclamation keeps reading its captured lexical binding, on every
+    // call path; only references elaborated after the proclamation see the
+    // dynamic cell.
+    let env = env_with_stdlib();
+    eval_line("(defun outer (x) (lambda () x))", &env);
+    eval_line("(def c (outer 5))", &env);
+    eval_line("(defdynamic x 100)", &env);
+    assert_eq!(eval_line("(list (funcall c) x)", &env), "(5 100)");
+    // The same from a compiled caller (slot-frame call path).
+    eval_line("(defun call-c () (funcall c))", &env);
+    assert_eq!(eval_line("(call-c)", &env), "5");
+}
+
+#[test]
+fn test_dynamic_semantics_unchanged_when_proclaimed_before_definition() {
+    // #819: code elaborated while the name is special stays dynamic —
+    // proclamation-before-definition behaviour is untouched by #800.
+    let env = env_with_stdlib();
+    eval_line("(defvar *y* 1)", &env);
+    eval_line("(defun rd () *y*)", &env);
+    assert_eq!(eval_line("(let ((*y* 2)) (rd))", &env), "2");
+    assert_eq!(eval_line("((lambda (*y*) (rd)) 3)", &env), "3");
+    assert_eq!(eval_line("((lambda (*y*) *y*) 7)", &env), "7");
+    assert_eq!(eval_line("((lambda (*y*) (setq *y* 8) *y*) 7)", &env), "8");
+    assert_eq!(eval_line("*y*", &env), "1");
+}

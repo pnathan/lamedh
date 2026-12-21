@@ -2526,6 +2526,88 @@ impl Environment {
         frame.slots.borrow().get(slot as usize).cloned()
     }
 
+    /// Direct lexical-address write for a compile-time-resolved `setq`
+    /// target (issue #800): `depth` frames up the parent chain, then
+    /// `slots[slot] = val`. When that frame keeps the binding in its map
+    /// instead of slots (no routing — a tree-walker `apply` call path), the
+    /// map entry is written, so the write lands on the same binding the
+    /// function's compiled reads read. Returns `false` when the chain is
+    /// shorter than `depth` or that frame does not bind the symbol at all
+    /// (a run-time dynamic guard binding, or a structure mismatch) — the
+    /// executor then falls back to [`Environment::update_sym`], the write
+    /// twin of the read fallback chain (`local_get` → `local_get_frame` →
+    /// full resolution).
+    #[inline]
+    pub(crate) fn local_set(
+        &self,
+        depth: u16,
+        slot: u16,
+        sym: &Shared<SharedCell<Symbol>>,
+        val: LispVal,
+    ) -> bool {
+        let mut frame = self;
+        for _ in 0..depth {
+            let Some(parent) = frame.parent.as_deref() else {
+                return false;
+            };
+            frame = parent;
+        }
+        if frame.routing.is_some()
+            && let Some(slot) = frame.slots.borrow_mut().get_mut(slot as usize)
+        {
+            *slot = val;
+            return true;
+        }
+        if frame.is_root() {
+            return false;
+        }
+        let id = self.canonical_id(sym);
+        if frame.frame_get(id).is_some() {
+            frame.set_id(id, val);
+            return true;
+        }
+        false
+    }
+
+    /// The canonical id `sym` resolves to in this environment's symbol
+    /// table — the same remap [`Environment::resolve`] performs for
+    /// foreign-namespace symbols (issue #223). The common case (a symbol
+    /// canonical here) never touches the name.
+    fn canonical_id(&self, sym: &Shared<SharedCell<Symbol>>) -> u32 {
+        let own_id = sym.borrow().id;
+        if self.shared.symbols.borrow().is_canonical(own_id, sym) {
+            return own_id;
+        }
+        let name = sym.borrow().name.clone();
+        let table = self.shared.symbols.borrow();
+        match table.get_symbol(&name) {
+            Some(canon) => canon.borrow().id,
+            None => own_id,
+        }
+    }
+
+    /// Read the binding `sym` has on the frame exactly `depth` steps up
+    /// (slot or map storage) — the [`Code::LocalGet`] fallback when that
+    /// frame's direct slot read misses (issue #800). Only THAT frame is
+    /// consulted, never outer frames: the reference was elaborated together
+    /// with the binding on that frame, so it reads that binding even when
+    /// the name has been proclaimed dynamic since (#819). A run-time
+    /// dynamic binding (a shallow-binding guard) never lands in a frame, so
+    /// when the frame does not bind the symbol the executor falls back to
+    /// full resolution, which reads the symbol cell.
+    pub(crate) fn local_get_frame(
+        &self,
+        depth: u16,
+        sym: &Shared<SharedCell<Symbol>>,
+    ) -> Option<LispVal> {
+        let id = self.canonical_id(sym);
+        let mut frame = self;
+        for _ in 0..depth {
+            frame = frame.parent.as_deref()?;
+        }
+        frame.frame_get(id)
+    }
+
     /// Read `id` from THIS frame only (slot or map), cloning the value.
     #[inline]
     pub(crate) fn frame_get(&self, id: u32) -> Option<LispVal> {
@@ -4469,8 +4551,14 @@ mod worldfork {
                 }
                 Code::SetVar(pairs) => {
                     let mut out = Vec::with_capacity(pairs.len());
-                    for (sym, code) in pairs {
-                        out.push((self.copy_symbol(sym)?, self.copy_code(code)?));
+                    for (target, code) in pairs {
+                        out.push((
+                            crate::SetTarget {
+                                sym: self.copy_symbol(&target.sym)?,
+                                slot: target.slot,
+                            },
+                            self.copy_code(code)?,
+                        ));
                     }
                     Code::SetVar(out)
                 }

@@ -1,5 +1,26 @@
 # v0.5.1 — unreleased
 
+- **Breaking: dynamic declarations are consulted at elaboration time (#800).**
+  Per the decision recorded in #819, a `defdynamic`/`defvar` no longer
+  reaches back into code that was already elaborated. Compiled code keeping
+  a lexical binding while redirecting that binding's references to the
+  dynamic cell was the defect: `(defun f () (let ((x 5)) x))` followed by
+  `(defdynamic x 1)` returned `1` from `(f)`, and a user `(defvar n 0)`
+  broke stdlib functions compiled earlier, such as `char-at`, that
+  `let`-bind `n`. A function defined before a proclamation now keeps its
+  lexical binding *and* its lexical references on every call path —
+  including closures, so `(defun mkx (x) (lambda () x))`, `(setq g (mkx 10))`,
+  `(defdynamic x 99)` now returns `10` from `(funcall g)`, matching the asm
+  port's long-documented behaviour — and a `setq` inside such a
+  function writes the lexical binding instead of the global cell: `(f)`
+  returns `5` and `char-at` is unaffected. Code elaborated *after*
+  the proclamation is unchanged and stays dynamic, and lambda parameters
+  are still tested per call. Programs that relied on a late proclamation
+  changing earlier definitions must proclaim before defining. KERNEL.md
+  Part VI's retroactivity text and the conformance case
+  `dynamic/declaration-is-retroactive` are superseded by #819 (guarded
+  paths; their update is tracked there).
+
 - **Truncated values in diagnostics mark circular arrays again (#937).**
   `print_limited` printed a self-containing array as `#(#(#(...` instead of
   `#<circular-array>`, and overflowed when the limit was `usize::MAX`.

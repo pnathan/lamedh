@@ -1166,6 +1166,17 @@ pub struct Symbol {
     pub special_form: Option<SpecialForm>,
 }
 
+/// A `setq` target in compiled code: the symbol, plus its compile-time
+/// resolution when the compiler resolved the reference to a slot frame
+/// (issue #800, #819 — see [`Code::SetVar`]).
+#[derive(Debug)]
+pub struct SetTarget {
+    pub sym: Shared<SharedCell<Symbol>>,
+    /// `(depth, slot)` when the target resolved to a slot frame at compile
+    /// time; `None` for free or opaquely bound targets.
+    pub slot: Option<(u16, u16)>,
+}
+
 /// Compiled intermediate representation for a lambda body (Milestone 1).
 ///
 /// [`Code`] is produced by `evaluator::compile::compile` at lambda-creation
@@ -1206,9 +1217,21 @@ pub enum Code {
     /// `depth` frames up the parent chain, then `slots[slot]` — no symbol
     /// resolution, no hashing. `sym` is the soundness fallback: when the
     /// frame at `depth` carries no routing (a binding path not yet
-    /// slot-converted, e.g. a tree-walker `apply`), or the symbol has been
-    /// made dynamic mid-flight, execution falls back to full resolution —
-    /// coverage affects speed, never correctness.
+    /// slot-converted, e.g. a tree-walker `apply`), execution falls back to
+    /// reading that frame's map, then to full resolution — coverage affects
+    /// speed, never correctness.
+    ///
+    /// The slot read itself is final: the binding was resolved lexically at
+    /// compile time, and under the elaboration-time rule for special
+    /// declarations (#800, #819) a later `defdynamic`/`defvar` of the same
+    /// name does not redirect an already-elaborated reference to the dynamic
+    /// cell. When the frame at `depth` keeps the binding in its map instead
+    /// of slots (a tree-walker `apply` call path), the fallback reads that
+    /// same frame's map entry — still the elaborated binding. Only when that
+    /// frame does not bind the symbol at all does execution fall back to
+    /// full resolution: a run-time dynamic binding (a shallow-binding guard,
+    /// e.g. a call-time-dynamic parameter) never lands in a frame, so full
+    /// resolution reads the symbol cell, which is where that binding lives.
     LocalGet {
         depth: u16,
         slot: u16,
@@ -1306,7 +1329,17 @@ pub enum Code {
     /// `(setq v1 e1 v2 e2 …)` — evaluate each `ei` in order and store it into
     /// `vi` (created in the current environment if not already bound,
     /// matching the tree-walker). Returns the last value assigned.
-    SetVar(Vec<(Shared<SharedCell<Symbol>>, Shared<Code>)>),
+    ///
+    /// Each target carries its compile-time resolution (#800, #819): a
+    /// target the compiler resolved to a slot frame writes that slot
+    /// directly — or the map entry on that same frame when it keeps no
+    /// routing at run time — so a later proclamation of the name does not
+    /// divert the write to the dynamic cell while the function's reads stay
+    /// lexical. Targets left unresolved (free or opaquely bound), and
+    /// resolved targets whose frame does not bind the symbol at all (a
+    /// run-time dynamic guard binding), go through
+    /// [`Environment::update_sym`], exactly as before.
+    SetVar(Vec<(SetTarget, Shared<Code>)>),
     /// `(unwind-protect body cleanup…)` — evaluate `body`, then always
     /// evaluate every `cleanup` form (even if `body` errored or performed a
     /// non-local exit), then propagate `body`'s result.

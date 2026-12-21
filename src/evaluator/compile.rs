@@ -517,10 +517,18 @@ fn compile_let_star(rest: &LispVal, form: &LispVal) -> crate::Code {
 ///
 /// Each `vi` must be a bare symbol; a malformed (odd-length, or non-symbol
 /// variable) form falls back so the tree-walker reports the right error.
-/// `Environment::update` already handles dynamic vs. lexical resolution (and
-/// creates the variable in the current environment if unbound), matching the
-/// tree-walker's `SETQ` semantics exactly — no dynamic-binding RAII is needed
-/// here because `setq` mutates an existing cell rather than installing one.
+/// A target the compile-time scope stack resolves to a slot frame is
+/// recorded in the [`crate::SetTarget`]: the write goes to that slot, so it
+/// stays with the lexical binding the way the function's reads do under the
+/// elaboration-time rule (#800, #819) — a later proclamation of the name
+/// must not divert the write to the dynamic cell while reads stay lexical.
+/// Unresolved targets (free or opaquely bound) and slot writes whose frame
+/// carries no routing at run time go through [`Environment::update_sym`],
+/// which already handles dynamic vs. lexical resolution (and creates the
+/// variable in the current environment if unbound), matching the
+/// tree-walker's `SETQ` semantics exactly — no dynamic-binding RAII is
+/// needed because `setq` mutates an existing cell rather than installing
+/// one.
 fn compile_setq(rest: &LispVal, form: &LispVal) -> crate::Code {
     use crate::Code;
     let forms = match safe_list_to_vec(rest) {
@@ -534,7 +542,14 @@ fn compile_setq(rest: &LispVal, form: &LispVal) -> crate::Code {
             // Constant/keyword targets (T, :FOO) fall back to the tree-walker
             // so the SETQ arm raises its "cannot rebind" error (issue #237).
             LispVal::Symbol(s) if check_bindable(&s.borrow().name, "SETQ").is_ok() => {
-                pairs.push((s.clone(), compile(&pair[1])))
+                let slot = scope_lookup(s.borrow().id);
+                pairs.push((
+                    crate::SetTarget {
+                        sym: s.clone(),
+                        slot,
+                    },
+                    compile(&pair[1]),
+                ))
             }
             _ => return Code::Interp(form.clone()),
         }
@@ -775,8 +790,9 @@ fn exec_call(
     }
 }
 
-/// Value of a `Code::LocalGet`: the direct slot read, or full resolution
-/// on the rare fallbacks (see the variant's docs).
+/// Value of a `Code::LocalGet`: the direct slot read, or the binding on
+/// the frame the compiler resolved, or full resolution on the rare
+/// fallbacks (see the variant's docs).
 #[inline]
 fn local_get_value(
     depth: u16,
@@ -784,15 +800,23 @@ fn local_get_value(
     sym: &Shared<SharedCell<crate::Symbol>>,
     env: &Shared<Environment>,
 ) -> Result<LispVal, LispError> {
-    // Fast path: direct slot read, no symbol resolution, no hashing.
-    // Fallbacks (each rare, each preserving exact tree-walker
-    // semantics): the symbol was made dynamic after compilation
-    // (shallow cell wins over lexical storage), or some binding
-    // path bound this frame through the map instead of slots.
-    let dynamic_now = env.has_any_dynamic() && sym.borrow().is_dynamic;
-    if !dynamic_now && let Some(v) = env.local_get(depth, slot) {
+    // Fast path: direct slot read, no symbol resolution, no hashing. The
+    // read is final even when the symbol has been proclaimed dynamic since
+    // compilation: the binding was elaborated lexically and, per the
+    // elaboration-time rule (#800, #819), the reference stays lexical with
+    // it — a late proclamation redirects nothing already elaborated.
+    if let Some(v) = env.local_get(depth, slot) {
         return Ok(v);
     }
+    // The frame at `depth` keeps the binding in its map (a tree-walker
+    // `apply` call path builds no routing): read the binding the compiler
+    // resolved there, still lexical.
+    if let Some(v) = env.local_get_frame(depth, sym) {
+        return Ok(v);
+    }
+    // That frame does not bind the symbol at all: a run-time dynamic
+    // binding (a shallow-binding guard never lands in a frame) or a
+    // structure mismatch — full resolution, dynamic-aware, reads the cell.
     var_value(sym, env)
 }
 
@@ -1005,13 +1029,24 @@ pub(super) fn exec_step(
             // Not a tail position: SETQ's result is the last assigned value,
             // an ordinary (non-tail) expression result.
             let mut last = None;
-            for (sym, init) in pairs {
+            for (target, init) in pairs {
                 let val = exec(init, env)?;
-                // Symbol-aware update (issue #285): a gensym target writes
-                // its own cell/frame entry, not an interned twin. update_sym
-                // takes only short-lived borrows of `sym` internally, so the
-                // issue #156 borrow-discipline concern does not apply.
-                Environment::update_sym(env, sym, val.clone());
+                // A compile-time-resolved target writes its slot directly
+                // (#800, #819), or the map entry on the frame the compiler
+                // resolved when that frame keeps no routing at run time;
+                // when the frame does not bind the symbol at all (a
+                // run-time dynamic guard binding), fall back to the
+                // symbol-aware update, which handles dynamic vs. lexical
+                // resolution. Symbol-aware update (issue #285): a gensym
+                // target writes its own cell/frame entry, not an interned
+                // twin. update_sym takes only short-lived borrows of `sym`
+                // internally, so the issue #156 borrow-discipline concern
+                // does not apply.
+                match target.slot {
+                    Some((depth, slot)) if env.local_set(depth, slot, &target.sym, val.clone()) => {
+                    }
+                    _ => Environment::update_sym(env, &target.sym, val.clone()),
+                }
                 last = Some(val);
             }
             Ok(TcoStep::Done(Ok(last.unwrap_or(LispVal::Nil))))
