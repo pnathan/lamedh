@@ -1451,6 +1451,12 @@ pub struct Fexpr {
     pub env: Shared<Environment>,
     /// Symbol ids for the parameters (parallel to `params`).
     pub param_ids: Vec<u32>,
+    /// Pre-compiled body, set by `make_fexpr` at definition time so the
+    /// body keeps the bindings and references resolved then (#800, #819)
+    /// instead of re-deciding them from the live dynamic flags at call
+    /// time. `None` for fexprs constructed outside the evaluator.
+    /// Excluded from `PartialEq`.
+    pub compiled: Option<Shared<Code>>,
 }
 
 impl PartialEq for Fexpr {
@@ -1483,6 +1489,12 @@ pub struct Macro {
     pub param_ids: Vec<u32>,
     /// Symbol id for the `&REST` parameter, if any.
     pub rest_param_id: Option<u32>,
+    /// Pre-compiled body, set by `make_macro` at definition time so the
+    /// body keeps the bindings and references resolved then (#800, #819)
+    /// instead of re-deciding them from the live dynamic flags at expansion
+    /// time. `None` for macros constructed outside the evaluator.
+    /// Excluded from `PartialEq`.
+    pub compiled: Option<Shared<Code>>,
 }
 
 impl PartialEq for Macro {
@@ -1535,6 +1547,12 @@ pub struct Vau {
     pub operands_param_id: u32,
     /// Symbol id for the environment parameter.
     pub env_param_id: u32,
+    /// Pre-compiled body, set at definition time so the body keeps the
+    /// bindings and references resolved then (#800, #819) instead of
+    /// re-deciding them from the live dynamic flags at call time. `None`
+    /// for vaus constructed outside the evaluator. Excluded from
+    /// `PartialEq`.
+    pub compiled: Option<Shared<Code>>,
 }
 
 impl PartialEq for Vau {

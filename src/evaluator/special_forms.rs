@@ -195,6 +195,19 @@ pub(super) fn apply_unevaluated(
         } else {
             new_env.set_id(vau.env_param_id, LispVal::Environment(env.clone()));
         }
+        // Run the compiled body when one exists so it keeps the bindings
+        // and references resolved at definition time (#800, #819); vaus
+        // constructed without one keep the raw-body path.
+        if let Some(compiled) = &vau.compiled {
+            if guards.is_empty() {
+                return Ok(TcoStep::ExecTail(compiled.clone(), new_env));
+            }
+            return Ok(TcoStep::ExecTailWithGuards(
+                compiled.clone(),
+                new_env,
+                guards,
+            ));
+        }
         if guards.is_empty() {
             return Ok(TcoStep::TailCall(*vau.body.clone(), new_env));
         } else {
@@ -245,6 +258,19 @@ pub(super) fn apply_unevaluated(
                 }
                 new_env.set_id(*id, arg);
             }
+        }
+        // Run the compiled body when one exists so it keeps the bindings
+        // and references resolved at definition time (#800, #819); fexprs
+        // constructed without one keep the raw-body path.
+        if let Some(compiled) = &fexpr.compiled {
+            if guards.is_empty() {
+                return Ok(TcoStep::ExecTail(compiled.clone(), new_env));
+            }
+            return Ok(TcoStep::ExecTailWithGuards(
+                compiled.clone(),
+                new_env,
+                guards,
+            ));
         }
         if guards.is_empty() {
             return Ok(TcoStep::TailCall(*fexpr.body.clone(), new_env));
@@ -383,8 +409,20 @@ fn eval_application(
             }
             return Ok(TcoStep::TailCall(*lambda.body.clone(), new_env));
         }
-        // Dynamic params present: fall back to tree-walker so TailCallWithGuards
-        // can carry the guards into the trampoline's DynamicGuardStack.
+        // Dynamic params present: carry the guards into the trampoline's
+        // DynamicGuardStack. Run the COMPILED body when one exists so the
+        // body keeps the bindings and references resolved at definition
+        // time (#800, #819) — the raw AST would re-test each name's dynamic
+        // flag at call time and redirect previously-elaborated code to the
+        // dynamic cell after a late proclamation. Lambdas constructed
+        // without a compiled body keep the raw-body path.
+        if let Some(compiled) = &lambda.compiled {
+            return Ok(TcoStep::ExecTailWithGuards(
+                compiled.clone(),
+                new_env,
+                guards,
+            ));
+        }
         return Ok(TcoStep::TailCallWithGuards(
             *lambda.body.clone(),
             new_env,
@@ -1842,6 +1880,10 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
                             }
                             LispVal::cons(progn_sym, progn)
                         };
+                        // Compile the body once at definition time so it
+                        // keeps the bindings and references resolved then
+                        // (#800, #819).
+                        let compiled_body = super::compile::compile_lambda_body(&args[0], &body);
                         Ok(TcoStep::Done(Ok(LispVal::Vau(Box::new(crate::Vau {
                             operands_param: op_param,
                             env_param,
@@ -1849,6 +1891,7 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
                             env: env.clone(),
                             operands_param_id: op_param_id,
                             env_param_id,
+                            compiled: Some(compiled_body),
                         })))))
                     }
                 }

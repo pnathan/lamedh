@@ -308,3 +308,96 @@ fn test_dynamic_semantics_unchanged_when_proclaimed_before_definition() {
     assert_eq!(eval_line("((lambda (*y*) (setq *y* 8) *y*) 7)", &env), "8");
     assert_eq!(eval_line("*y*", &env), "1");
 }
+
+#[test]
+fn test_dynamic_param_call_keeps_elaborated_body_lexical() {
+    // #800/#819, tree-walker tier: a call binding dynamic parameters used
+    // to hand the RAW body to the tree-walker, which re-tested every name's
+    // dynamic flag at call time. The body now runs compiled (carrying its
+    // guards on the trampoline), so bindings and references elaborated
+    // before a proclamation stay lexical.
+    let env = env_with_stdlib();
+    eval_line("(defun g () z)", &env);
+    eval_line("(defun f (*y*) (let ((z *y*)) (setq z 10) (g)))", &env);
+    eval_line("(defdynamic z 99)", &env);
+    eval_line("(defdynamic *y* 1)", &env);
+    // f's let-bound z was elaborated before z's proclamation, so it stays
+    // lexical and g's free reference reads the global cell, not a
+    // call-time dynamic binding.
+    assert_eq!(eval_line("(f 5)", &env), "99");
+}
+
+#[test]
+fn test_dynamic_param_tail_recursion_restores_guards() {
+    // ExecTailWithGuards: guards accumulate across compiled tail calls and
+    // restore LIFO when the trampoline returns.
+    let env = env_with_stdlib();
+    eval_line("(defvar *acc* 0)", &env);
+    eval_line(
+        "(defun loop (*acc* n) (if (= n 0) *acc* (loop (+ *acc* 1) (- n 1))))",
+        &env,
+    );
+    assert_eq!(eval_line("(list (loop 0 500) *acc*)", &env), "(500 0)");
+}
+
+#[test]
+fn test_macro_body_keeps_elaborated_bindings_lexical() {
+    // #800/#819: macro bodies are elaborated at definition time; they used
+    // to be tree-walked raw at expansion time, re-deciding every name from
+    // the live dynamic flags.
+    let env = env_with_stdlib();
+    eval_line("(defun g () x)", &env);
+    eval_line("(defmacro m () (let ((x 5)) (setq x 6) (g)))", &env);
+    eval_line("(defdynamic x 99)", &env);
+    assert_eq!(eval_line("(m)", &env), "99");
+}
+
+#[test]
+fn test_compiled_macro_body_expands_correctly() {
+    // Compiling macro bodies must not change expansion semantics,
+    // including &rest parameter lists.
+    let env = env_with_stdlib();
+    eval_line(
+        "(defmacro unless (c &rest body) (list 'if c nil (cons 'progn body)))",
+        &env,
+    );
+    assert_eq!(eval_line("(unless nil (list 1 2 3))", &env), "(1 2 3)");
+    assert_eq!(eval_line("(unless t (list 1 2 3))", &env), "()");
+    eval_line("(defmacro m2 (a b) (list '+ a b))", &env);
+    assert_eq!(eval_line("(m2 3 4)", &env), "7");
+}
+
+#[test]
+fn test_fexpr_body_keeps_elaborated_bindings_lexical() {
+    let env = env_with_stdlib();
+    eval_line("(defun g () x)", &env);
+    eval_line("(defexpr f (args) (let ((x 5)) (setq x 6) (g)))", &env);
+    eval_line("(defdynamic x 99)", &env);
+    assert_eq!(eval_line("(f)", &env), "99");
+}
+
+#[test]
+fn test_compiled_fexpr_receives_unevaluated_operands() {
+    let env = env_with_stdlib();
+    eval_line("(defexpr f (args) (car args))", &env);
+    assert_eq!(eval_line("(f (+ 1 2))", &env), "(+ 1 2)");
+}
+
+#[test]
+fn test_vau_body_keeps_elaborated_bindings_lexical() {
+    let env = env_with_stdlib();
+    eval_line("(defun g () x)", &env);
+    eval_line(
+        "(def v ($vau (ops env) () (let ((x 5)) (setq x 6) (g))))",
+        &env,
+    );
+    eval_line("(defdynamic x 99)", &env);
+    assert_eq!(eval_line("(v)", &env), "99");
+}
+
+#[test]
+fn test_compiled_vau_receives_unevaluated_operands() {
+    let env = env_with_stdlib();
+    eval_line("(def v ($vau (ops env) () (car ops)))", &env);
+    assert_eq!(eval_line("(v (+ 1 2))", &env), "(+ 1 2)");
+}

@@ -281,12 +281,14 @@ fn test_fexpr_partialeq_same_env() {
         body: Box::new(LispVal::Nil),
         env: env.clone(),
         param_ids: vec![0],
+        compiled: None,
     };
     let f2 = lamedh::Fexpr {
         params: vec!["ARGS".to_string()],
         body: Box::new(LispVal::Nil),
         env: env.clone(),
         param_ids: vec![0],
+        compiled: None,
     };
     assert_eq!(LispVal::Fexpr(Box::new(f1)), LispVal::Fexpr(Box::new(f2)));
 }
@@ -301,6 +303,7 @@ fn test_macro_partialeq_same_env() {
         env: env.clone(),
         param_ids: vec![0],
         rest_param_id: Some(1),
+        compiled: None,
     };
     let m2 = lamedh::Macro {
         params: vec!["X".to_string()],
@@ -309,6 +312,7 @@ fn test_macro_partialeq_same_env() {
         env: env.clone(),
         param_ids: vec![0],
         rest_param_id: Some(1),
+        compiled: None,
     };
     assert_eq!(
         LispVal::Macro(Shared::new(m1)),

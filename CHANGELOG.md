@@ -13,9 +13,17 @@
   `(defdynamic x 99)` now returns `10` from `(funcall g)`, matching the asm
   port's long-documented behaviour — and a `setq` inside such a
   function writes the lexical binding instead of the global cell: `(f)`
-  returns `5` and `char-at` is unaffected. Code elaborated *after*
+  returns `5` and `char-at` is unaffected. Every callable body now runs
+  its compiled code — including calls that bind dynamic parameters (which
+  used to fall back to the raw tree-walked body) and macro, fexpr and vau
+  bodies (previously always tree-walked raw) — so no previously-elaborated
+  function body re-decides specialness from the live flags at call time.
+  Code elaborated *after*
   the proclamation is unchanged and stays dynamic, and lambda parameters
-  are still tested per call. Programs that relied on a late proclamation
+  are still tested per call. Forms the compiler does not handle still
+  fall back to the tree-walker at run time and decide from the live flags
+  then; compiling those remaining special forms is separate work.
+  Programs that relied on a late proclamation
   changing earlier definitions must proclaim before defining. KERNEL.md
   Part VI's retroactivity text and the conformance case
   `dynamic/declaration-is-retroactive` are superseded by #819 (guarded

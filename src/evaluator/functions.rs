@@ -165,11 +165,15 @@ pub(super) fn make_fexpr(
             .zip(params_vec.iter().map(String::as_str)),
         "fexpr",
     )?;
+    // Compile the body once at definition time so it keeps the bindings
+    // and references resolved then (#800, #819).
+    let compiled_body = super::compile::compile_lambda_body(params, body);
     Ok(LispVal::Fexpr(Box::new(crate::Fexpr {
         params: params_vec,
         body: Box::new(body.clone()),
         env: env.clone(),
         param_ids,
+        compiled: Some(compiled_body),
     })))
 }
 
@@ -237,6 +241,9 @@ pub(super) fn make_macro(
             .chain(rest_param_id.zip(rest_param.as_deref())),
         "macro",
     )?;
+    // Compile the body once at definition time so it keeps the bindings
+    // and references resolved then (#800, #819).
+    let compiled_body = super::compile::compile_lambda_body(params, body);
     Ok(LispVal::Macro(Shared::new(crate::Macro {
         params: params_vec,
         rest_param,
@@ -244,6 +251,7 @@ pub(super) fn make_macro(
         env: env.clone(),
         param_ids,
         rest_param_id,
+        compiled: Some(compiled_body),
     })))
 }
 
@@ -367,7 +375,13 @@ pub(super) fn expand_macro(
         }
     }
 
-    eval(&m.body, &macro_env)
+    // Run the compiled body when one exists so the expansion keeps the
+    // bindings and references resolved at definition time (#800, #819);
+    // macros constructed without one keep the tree-walker path.
+    match &m.compiled {
+        Some(compiled) => super::compile::exec(compiled, &macro_env),
+        None => eval(&m.body, &macro_env),
+    }
     // guards drops here, restoring any dynamic bindings
 }
 
@@ -430,6 +444,18 @@ pub(super) enum TcoStep {
     /// tail-calling an uncompiled form (and back) grows the native stack and
     /// the eval-depth counter by one per iteration — see issue #200.
     ExecTail(Shared<crate::Code>, Shared<Environment>),
+    /// [`TcoStep::ExecTail`] that also transfers dynamic-binding RAII guards
+    /// to the trampoline loop, for a compiled lambda body whose call bound
+    /// dynamic parameters. Running the compiled body (rather than the raw
+    /// AST) keeps the bindings and references resolved at definition time
+    /// (#800, #819): the tree-walker would re-test each name's dynamic flag
+    /// at call time and redirect previously-elaborated code to the dynamic
+    /// cell after a late proclamation.
+    ExecTailWithGuards(
+        Shared<crate::Code>,
+        Shared<Environment>,
+        Vec<DynamicBinding>,
+    ),
     /// [`TcoStep::ExecTail`] into a closure's compiled body whose slot
     /// frame is not built yet: (body, closure environment, parameter
     /// routing, argument values). The trampoline builds the frame, or, when
@@ -522,6 +548,10 @@ pub(super) fn trampoline_loop(first: TcoStep) -> Result<LispVal, LispError> {
             (Stepping::Val(v), e)
         }
         TcoStep::ExecTail(c, e) => (Stepping::Code(c), e),
+        TcoStep::ExecTailWithGuards(c, e, g) => {
+            first_guards = g;
+            (Stepping::Code(c), e)
+        }
         TcoStep::ExecSlots(c, parent, routing, slots) => (
             Stepping::Code(c),
             Environment::new_child_with_slots(&parent, routing, slots),
@@ -549,6 +579,11 @@ pub(super) fn trampoline_loop(first: TcoStep) -> Result<LispVal, LispError> {
             TcoStep::ExecTail(new_code, new_env) => {
                 current = Stepping::Code(new_code);
                 current_env = new_env;
+            }
+            TcoStep::ExecTailWithGuards(new_code, new_env, new_guards) => {
+                current = Stepping::Code(new_code);
+                current_env = new_env;
+                guards.absorb(new_guards);
             }
             TcoStep::ExecSlots(new_code, parent, routing, slots) => {
                 current = Stepping::Code(new_code);

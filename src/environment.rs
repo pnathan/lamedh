@@ -4338,6 +4338,10 @@ mod worldfork {
                     body: Box::new(self.copy_val(&f.body)?),
                     env: self.copy_env(&f.env)?,
                     param_ids: f.param_ids.clone(),
+                    compiled: match &f.compiled {
+                        Some(c) => Some(self.copy_code(c)?),
+                        None => None,
+                    },
                 })),
                 LispVal::Macro(m) => LispVal::Macro(Shared::new(Macro {
                     params: m.params.clone(),
@@ -4346,6 +4350,10 @@ mod worldfork {
                     env: self.copy_env(&m.env)?,
                     param_ids: m.param_ids.clone(),
                     rest_param_id: m.rest_param_id,
+                    compiled: match &m.compiled {
+                        Some(c) => Some(self.copy_code(c)?),
+                        None => None,
+                    },
                 })),
                 LispVal::Vau(v) => LispVal::Vau(Box::new(Vau {
                     operands_param: v.operands_param.clone(),
@@ -4354,6 +4362,10 @@ mod worldfork {
                     env: self.copy_env(&v.env)?,
                     operands_param_id: v.operands_param_id,
                     env_param_id: v.env_param_id,
+                    compiled: match &v.compiled {
+                        Some(c) => Some(self.copy_code(c)?),
+                        None => None,
+                    },
                 })),
                 LispVal::HashTable(h) => {
                     let key = Shared::as_ptr(h) as usize;
