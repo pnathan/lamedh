@@ -77,6 +77,7 @@ fn test_print_fexpr() {
         env: env.clone(),
         param_ids: vec![0],
         compiled: None,
+        dynamic_params: Default::default(),
     }));
     assert_eq!(print(&fexpr), "<fexpr>");
 }
@@ -94,6 +95,7 @@ fn test_print_macro() {
         param_ids: vec![0],
         rest_param_id: None,
         compiled: None,
+        dynamic_params: Default::default(),
     }));
     assert_eq!(print(&mac), "<macro>");
 }
@@ -109,6 +111,7 @@ fn test_print_macro_with_rest_param() {
         param_ids: vec![],
         rest_param_id: Some(0),
         compiled: None,
+        dynamic_params: Default::default(),
     }));
     assert_eq!(print(&mac), "<macro>");
 }
@@ -145,6 +148,7 @@ fn test_print_lambda() {
         param_ids: vec![0],
         rest_param_id: None,
         compiled: None,
+        dynamic_params: Default::default(),
     }));
     assert_eq!(print(&lam), "<lambda>");
 }

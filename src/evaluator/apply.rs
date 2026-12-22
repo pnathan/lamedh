@@ -2223,7 +2223,7 @@ pub(super) fn apply(
             if let Some(compiled) = &lambda.compiled
                 && lambda.rest_param_id.is_none()
                 && lambda.params.len() == args.len()
-                && !super::compile::lambda_params_dynamic(lambda, env)
+                && !super::compile::lambda_params_dynamic(lambda)
             {
                 let new_env = Environment::new_child_with_slots(
                     &lambda.env,
@@ -2236,16 +2236,14 @@ pub(super) fn apply(
             // - Lexical parent: lambda.env (captured closure environment)
             // - Dynamic parent: env (caller's environment for dynamic variable lookup)
             let new_env = Environment::new_child_with_dynamic(&lambda.env, env);
-            let has_dyn = new_env.has_any_dynamic();
             let mut guards: Vec<DynamicBinding> = Vec::new();
             if let Some(rest_param_id) = lambda.rest_param_id {
                 if args.len() < lambda.params.len() {
                     return Err(arity_error("lambda", lambda.params.len(), true, args.len()));
                 }
                 for (id, arg) in lambda.param_ids.iter().zip(args.iter()) {
-                    if has_dyn
+                    if lambda.dynamic_params.contains(id)
                         && let Some(sym) = new_env.symbol_by_id(*id)
-                        && sym.borrow().is_dynamic
                     {
                         guards.push(DynamicBinding::install(sym, arg.clone()));
                         continue;
@@ -2253,9 +2251,8 @@ pub(super) fn apply(
                     new_env.set_id(*id, arg.clone());
                 }
                 let rest_args = vec_to_list(args[lambda.params.len()..].to_vec());
-                if has_dyn
+                if lambda.dynamic_params.contains(&rest_param_id)
                     && let Some(sym) = new_env.symbol_by_id(rest_param_id)
-                    && sym.borrow().is_dynamic
                 {
                     guards.push(DynamicBinding::install(sym, rest_args));
                 } else {
@@ -2271,9 +2268,8 @@ pub(super) fn apply(
                     ));
                 }
                 for (id, arg) in lambda.param_ids.iter().zip(args) {
-                    if has_dyn
+                    if lambda.dynamic_params.contains(id)
                         && let Some(sym) = new_env.symbol_by_id(*id)
-                        && sym.borrow().is_dynamic
                     {
                         guards.push(DynamicBinding::install(sym, arg.clone()));
                         continue;
@@ -2356,7 +2352,7 @@ pub(super) fn apply_owned(
             if let Some(compiled) = &lambda.compiled
                 && lambda.rest_param_id.is_none()
                 && lambda.params.len() == args.len()
-                && !super::compile::lambda_params_dynamic(lambda, env)
+                && !super::compile::lambda_params_dynamic(lambda)
             {
                 let new_env = Environment::new_child_with_slots(
                     &lambda.env,
@@ -2369,7 +2365,6 @@ pub(super) fn apply_owned(
             // - Lexical parent: lambda.env (captured closure environment)
             // - Dynamic parent: env (caller's environment for dynamic variable lookup)
             let new_env = Environment::new_child_with_dynamic(&lambda.env, env);
-            let has_dyn = new_env.has_any_dynamic();
             let mut guards: Vec<DynamicBinding> = Vec::new();
             if let Some(rest_param_id) = lambda.rest_param_id {
                 if args.len() < lambda.params.len() {
@@ -2379,9 +2374,8 @@ pub(super) fn apply_owned(
                 let n_fixed = lambda.params.len();
                 let mut args = args;
                 for (id, arg) in lambda.param_ids.iter().zip(args.drain(..n_fixed)) {
-                    if has_dyn
+                    if lambda.dynamic_params.contains(id)
                         && let Some(sym) = new_env.symbol_by_id(*id)
-                        && sym.borrow().is_dynamic
                     {
                         guards.push(DynamicBinding::install(sym, arg));
                         continue;
@@ -2389,9 +2383,8 @@ pub(super) fn apply_owned(
                     new_env.set_id(*id, arg);
                 }
                 let rest_args = vec_to_list(args.into_vec());
-                if has_dyn
+                if lambda.dynamic_params.contains(&rest_param_id)
                     && let Some(sym) = new_env.symbol_by_id(rest_param_id)
-                    && sym.borrow().is_dynamic
                 {
                     guards.push(DynamicBinding::install(sym, rest_args));
                 } else {
@@ -2408,9 +2401,8 @@ pub(super) fn apply_owned(
                 }
                 // Move every arg directly into the frame — no clone.
                 for (id, arg) in lambda.param_ids.iter().zip(args) {
-                    if has_dyn
+                    if lambda.dynamic_params.contains(id)
                         && let Some(sym) = new_env.symbol_by_id(*id)
-                        && sym.borrow().is_dynamic
                     {
                         guards.push(DynamicBinding::install(sym, arg));
                         continue;

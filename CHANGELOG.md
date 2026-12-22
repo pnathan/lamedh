@@ -1,33 +1,18 @@
 # v0.5.1 — unreleased
 
-- **Breaking: dynamic declarations are consulted at elaboration time (#800).**
-  Per the decision recorded in #819, a `defdynamic`/`defvar` no longer
-  reaches back into code that was already elaborated. Compiled code keeping
-  a lexical binding while redirecting that binding's references to the
-  dynamic cell was the defect: `(defun f () (let ((x 5)) x))` followed by
-  `(defdynamic x 1)` returned `1` from `(f)`, and a user `(defvar n 0)`
-  broke stdlib functions compiled earlier, such as `char-at`, that
-  `let`-bind `n`. A function defined before a proclamation now keeps its
-  lexical binding *and* its lexical references on every call path —
-  including closures, so `(defun mkx (x) (lambda () x))`, `(setq g (mkx 10))`,
-  `(defdynamic x 99)` now returns `10` from `(funcall g)`, matching the asm
-  port's long-documented behaviour — and a `setq` inside such a
-  function writes the lexical binding instead of the global cell: `(f)`
-  returns `5` and `char-at` is unaffected. Every callable body now runs
-  its compiled code — including calls that bind dynamic parameters (which
-  used to fall back to the raw tree-walked body) and macro, fexpr and vau
-  bodies (previously always tree-walked raw) — so no previously-elaborated
-  function body re-decides specialness from the live flags at call time.
-  Code elaborated *after*
-  the proclamation is unchanged and stays dynamic, and lambda parameters
-  are still tested per call. Forms the compiler does not handle still
-  fall back to the tree-walker at run time and decide from the live flags
-  then; compiling those remaining special forms is separate work.
-  Programs that relied on a late proclamation
-  changing earlier definitions must proclaim before defining. KERNEL.md
-  Part VI's retroactivity text and the conformance case
-  `dynamic/declaration-is-retroactive` are superseded by #819 (guarded
-  paths; their update is tracked there).
+- **Breaking: a dynamic declaration governs only code elaborated after it
+  (#800, #819).** `defdynamic`/`defvar` no longer changes definitions that
+  already exist. Their `let` bindings, parameters and references stay
+  lexical on every call path, closures included:
+  `(defun mkx (x) (lambda () x))`, `(setq g (mkx 10))`,
+  `(defdynamic x 99)`, `(funcall g)` returns `10` (was `99`). This fixes
+  compiled code that bound a name lexically and read it dynamically, so a
+  user `(defvar n 0)` broke `char-at`. Macro, fexpr and vau bodies are now
+  compiled at definition. Define-before-proclaim programs that expect the
+  old behaviour must proclaim first. Forms the compiler does not handle
+  (`catch`, `block`, `prog`, ...) still read the flag at run time (#1007).
+  The SBCL port keeps the old rule (#1009). Rust embedders: `Lambda`, `Fexpr`,
+  `Macro` and `Vau` gain public `compiled`/`dynamic_params` fields.
 
 - **Truncated values in diagnostics mark circular arrays again (#937).**
   `print_limited` printed a self-containing array as `#(#(#(...` instead of

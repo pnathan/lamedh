@@ -1377,6 +1377,8 @@ pub enum Code {
         body_forms: Vec<LispVal>,
         /// The body pre-compiled once at enclosing-compile time.
         compiled_body: Shared<Code>,
+        /// Symbol ids of the parameters that were dynamic then.
+        dynamic_params: Vec<u32>,
     },
     /// Fallback: call the tree-walking `eval` on the original AST form.
     Interp(LispVal),
@@ -1418,6 +1420,10 @@ pub struct Lambda {
     /// [`PartialEq`] and hash so that two otherwise-identical lambdas are
     /// still considered equal regardless of whether they carry a compiled body.
     pub compiled: Option<Shared<Code>>,
+    /// Ids of the parameters that were dynamic when this closure was
+    /// elaborated. Only these bind dynamically; a later proclamation changes
+    /// nothing here (#800, #819). Excluded from [`PartialEq`].
+    pub dynamic_params: Shared<Vec<u32>>,
 }
 
 impl PartialEq for Lambda {
@@ -1457,6 +1463,10 @@ pub struct Fexpr {
     /// time. `None` for fexprs constructed outside the evaluator.
     /// Excluded from `PartialEq`.
     pub compiled: Option<Shared<Code>>,
+    /// Ids of the parameters that were dynamic when this fexpr was
+    /// elaborated. Only these bind dynamically; a later proclamation changes
+    /// nothing here (#800, #819). Excluded from [`PartialEq`].
+    pub dynamic_params: Shared<Vec<u32>>,
 }
 
 impl PartialEq for Fexpr {
@@ -1495,6 +1505,10 @@ pub struct Macro {
     /// time. `None` for macros constructed outside the evaluator.
     /// Excluded from `PartialEq`.
     pub compiled: Option<Shared<Code>>,
+    /// Ids of the parameters that were dynamic when this macro was
+    /// elaborated. Only these bind dynamically; a later proclamation changes
+    /// nothing here (#800, #819). Excluded from [`PartialEq`].
+    pub dynamic_params: Shared<Vec<u32>>,
 }
 
 impl PartialEq for Macro {
@@ -1553,6 +1567,10 @@ pub struct Vau {
     /// for vaus constructed outside the evaluator. Excluded from
     /// `PartialEq`.
     pub compiled: Option<Shared<Code>>,
+    /// Ids of the parameters that were dynamic when this operative was
+    /// elaborated. Only these bind dynamically; a later proclamation changes
+    /// nothing here (#800, #819). Excluded from [`PartialEq`].
+    pub dynamic_params: Shared<Vec<u32>>,
 }
 
 impl PartialEq for Vau {

@@ -4321,6 +4321,7 @@ mod worldfork {
                 LispVal::Nil => LispVal::Nil,
                 LispVal::Cons(cell) => self.copy_cons(cell)?,
                 LispVal::Lambda(l) => LispVal::Lambda(crate::Shared::new(Lambda {
+                    dynamic_params: l.dynamic_params.clone(),
                     params: l.params.clone(),
                     rest_param: l.rest_param.clone(),
                     body: Box::new(self.copy_val(&l.body)?),
@@ -4334,6 +4335,7 @@ mod worldfork {
                     },
                 })),
                 LispVal::Fexpr(f) => LispVal::Fexpr(Box::new(Fexpr {
+                    dynamic_params: f.dynamic_params.clone(),
                     params: f.params.clone(),
                     body: Box::new(self.copy_val(&f.body)?),
                     env: self.copy_env(&f.env)?,
@@ -4344,6 +4346,7 @@ mod worldfork {
                     },
                 })),
                 LispVal::Macro(m) => LispVal::Macro(Shared::new(Macro {
+                    dynamic_params: m.dynamic_params.clone(),
                     params: m.params.clone(),
                     rest_param: m.rest_param.clone(),
                     body: Box::new(self.copy_val(&m.body)?),
@@ -4356,6 +4359,7 @@ mod worldfork {
                     },
                 })),
                 LispVal::Vau(v) => LispVal::Vau(Box::new(Vau {
+                    dynamic_params: v.dynamic_params.clone(),
                     operands_param: v.operands_param.clone(),
                     env_param: v.env_param.clone(),
                     body: Box::new(self.copy_val(&v.body)?),
@@ -4620,6 +4624,7 @@ mod worldfork {
                     params,
                     body_forms,
                     compiled_body,
+                    dynamic_params,
                 } => {
                     let mut bf = Vec::with_capacity(body_forms.len());
                     for f in body_forms {
@@ -4629,6 +4634,7 @@ mod worldfork {
                         params: self.copy_val(params)?,
                         body_forms: bf,
                         compiled_body: self.copy_code(compiled_body)?,
+                        dynamic_params: dynamic_params.clone(),
                     }
                 }
                 Code::Interp(v) => Code::Interp(self.copy_val(v)?),

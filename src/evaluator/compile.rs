@@ -30,9 +30,8 @@ fn safe_list_to_vec(list: &LispVal) -> Option<Vec<LispVal>> {
 /// the compiled code will create at run time, innermost last:
 /// - `Slot(ids)` — a lambda call frame with slot storage; a variable
 ///   resolving here becomes `Code::LocalGet`.
-/// - `Opaque(ids)` — a frame without slots (compiled LET in v1); a
-///   variable resolving here stays `Code::Var`, but the level still
-///   counts toward the depth of outer LocalGets.
+/// - `Opaque(ids)` — a frame without slots (`&rest` lambdas, duplicate
+///   `let` binders); a variable resolving here reads that frame's map.
 ///
 /// Thread-local because `compile` is a pure single-threaded recursion; the
 /// guard restores the stack on every exit path.
@@ -71,22 +70,29 @@ impl Drop for ScopeGuard {
 }
 
 /// Resolve a variable use against the compile-time scope stack: `Some`
-/// with (depth, slot) when the nearest binder is a slot frame, `None` when
-/// it is opaque, unbound (global/free), or out of u16 range.
+/// with (depth, slot) when the nearest binder is addressable, `None` when
+/// it is not yet filled, unbound (global/free), or out of u16 range.
 fn scope_lookup(id: u32) -> Option<(u16, u16)> {
     COMPILE_SCOPE.with(|s| {
         let stack = s.borrow();
         for (depth, level) in stack.iter().rev().enumerate() {
             let (ids, filled) = match level {
                 ScopeLevel::Slot(ids) => (ids, usize::MAX),
-                ScopeLevel::Opaque(ids) => (ids, 0),
+                // A map frame has no slot to address. `u16::MAX` makes
+                // the slot read miss, so the reference reads this frame's
+                // map entry and stays lexical after a late proclamation.
+                ScopeLevel::Opaque(ids) if ids.contains(&id) => {
+                    let depth = u16::try_from(depth).ok()?;
+                    return Some((depth, u16::MAX));
+                }
+                ScopeLevel::Opaque(_) => continue,
                 ScopeLevel::SlotPrefix(ids, filled) => (ids, *filled),
             };
             if let Some(pos) = ids.iter().position(|p| *p == id) {
                 if pos < filled && depth <= u16::MAX as usize && pos <= u16::MAX as usize {
                     return Some((depth as u16, pos as u16));
                 }
-                return None; // nearest binder shadows; opaque stays Var
+                return None; // nearest binder shadows; unfilled stays Var
             }
         }
         None
@@ -110,6 +116,25 @@ fn param_scope_ids(params: &LispVal) -> Option<Vec<u32>> {
     Some(ids)
 }
 
+/// Every parameter symbol of a proper or dotted parameter list, without the
+/// `&REST` marker.
+fn param_symbols(params: &LispVal) -> Vec<&Shared<SharedCell<crate::Symbol>>> {
+    let mut out = Vec::new();
+    let mut rest = params;
+    while let LispVal::Cons(cell) = rest {
+        if let LispVal::Symbol(s) = &cell.car
+            && s.borrow().name != "&REST"
+        {
+            out.push(s);
+        }
+        rest = &cell.cdr;
+    }
+    if let LispVal::Symbol(s) = rest {
+        out.push(s);
+    }
+    out
+}
+
 /// The scope level a lambda's call frame contributes. Simple parameter
 /// lists get a `Slot` level (direct slot addressing). `&REST` (and other
 /// non-simple) lists still create ONE runtime frame per call — apply binds
@@ -123,16 +148,10 @@ fn param_scope_level(params: &LispVal) -> ScopeLevel {
     if let Some(ids) = param_scope_ids(params) {
         return ScopeLevel::Slot(ids);
     }
-    let mut ids = Vec::new();
-    if let Some(list) = safe_list_to_vec(params) {
-        for p in &list {
-            if let LispVal::Symbol(s) = p
-                && s.borrow().name != "&REST"
-            {
-                ids.push(s.borrow().id);
-            }
-        }
-    }
+    let ids = param_symbols(params)
+        .iter()
+        .map(|s| s.borrow().id)
+        .collect();
     ScopeLevel::Opaque(ids)
 }
 
@@ -670,7 +689,15 @@ fn compile_lambda(rest: &LispVal, form: &LispVal) -> crate::Code {
             Shared::new(Code::Seq(body_forms.iter().map(compile).collect()))
         }
     };
+    // Parameter specialness is fixed now, when the enclosing body is
+    // elaborated, not when the closure is later constructed (#800, #819).
+    let dynamic_params = param_symbols(params)
+        .iter()
+        .filter(|s| s.borrow().is_dynamic)
+        .map(|s| s.borrow().id)
+        .collect();
     Code::MakeLambda {
+        dynamic_params,
         params: params.clone(),
         body_forms,
         compiled_body,
@@ -862,6 +889,7 @@ pub(super) fn exec_step(
             params,
             body_forms,
             compiled_body,
+            dynamic_params,
         } => {
             // Reconstruct the same raw body form `make_lambda` would build (a
             // lone expression, or a PROGN wrapper for several) so the closure's
@@ -877,6 +905,7 @@ pub(super) fn exec_step(
                 params,
                 &final_body,
                 compiled_body.clone(),
+                Some(dynamic_params),
                 env,
             )))
         }
@@ -1245,7 +1274,7 @@ fn call_step(
     // the cheap first check.)
     if let LispVal::Lambda(ref lambda) = func
         && let Some(ref compiled_body) = lambda.compiled
-        && !lambda_params_dynamic(lambda, env)
+        && !lambda_params_dynamic(lambda)
     {
         // Backtrace frame for the compiled fast path (see
         // eval_application for the tree-walker twin).
@@ -1299,18 +1328,9 @@ fn call_step(
     Ok(TcoStep::Done(apply(&func, &eval_args, env)))
 }
 
-/// True when any of `lambda`'s parameters (fixed or `&rest`) is a dynamic
-/// symbol — the case the compiled TCO fast path must leave to `apply`'s
-/// DynamicBinding guards. The world-global `has_any_dynamic()` flag is the
-/// cheap first check; only when some dynamic variable exists anywhere do we
-/// pay the per-param flag lookups.
-pub(super) fn lambda_params_dynamic(lambda: &crate::Lambda, env: &Shared<Environment>) -> bool {
-    if !env.has_any_dynamic() {
-        return false;
-    }
-    lambda
-        .param_ids
-        .iter()
-        .chain(lambda.rest_param_id.iter())
-        .any(|id| env.symbol_id_is_dynamic(*id))
+/// True when any of `lambda`'s parameters (fixed or `&rest`) was dynamic when
+/// the closure was elaborated — the case the compiled TCO fast path must
+/// leave to `apply`'s DynamicBinding guards.
+pub(super) fn lambda_params_dynamic(lambda: &crate::Lambda) -> bool {
+    !lambda.dynamic_params.is_empty()
 }

@@ -49,10 +49,6 @@ env/child-sees-parent-binding
 # (let ()) is accepted and returns () instead of an error.
 let/empty-body-error
 
-# defdynamic is not retroactive: a closure made before (defdynamic x 99) still
-# returns 10.
-dynamic/declaration-is-retroactive
-
 # vau: operand-list parameter is unbound ("unbound variable: O") with a
 # two-parameter vau.
 vau/operand-list-and-caller-env

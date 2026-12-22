@@ -401,3 +401,46 @@ fn test_compiled_vau_receives_unevaluated_operands() {
     eval_line("(def v ($vau (ops env) () (car ops)))", &env);
     assert_eq!(eval_line("(v (+ 1 2))", &env), "(+ 1 2)");
 }
+
+#[test]
+fn test_late_proclamation_keeps_parameters_lexical() {
+    let env = env_with_stdlib();
+    eval_line("(defun g () x)", &env);
+    eval_line("(defun f (x) (list x (lambda () x) (g)))", &env);
+    eval_line("(defun r (&rest x) (list x (g)))", &env);
+    eval_line("(defun mk () (lambda (x) (list x (g))))", &env);
+    eval_line("(defmacro m (x) (list 'list x '(g)))", &env);
+    eval_line("(defdynamic x 99)", &env);
+
+    assert_eq!(
+        eval_line(
+            "(let ((v (f 5))) (list (car v) (funcall (cadr v)) (caddr v)))",
+            &env
+        ),
+        "(5 5 99)"
+    );
+    assert_eq!(eval_line("(apply #'r (list 5))", &env), "((5) 99)");
+    assert_eq!(eval_line("(mapcar #'r (list 5))", &env), "(((5) 99))");
+    // The nested lambda was elaborated with `mk`, before the proclamation.
+    assert_eq!(eval_line("(funcall (mk) 5)", &env), "(5 99)");
+    assert_eq!(eval_line("(m 5)", &env), "(5 99)");
+    // Elaborated after the proclamation: dynamic.
+    eval_line("(defun h (x) (list x (g)))", &env);
+    assert_eq!(eval_line("(h 5)", &env), "(5 5)");
+}
+
+#[test]
+fn test_late_proclamation_keeps_dotted_and_duplicate_binders_lexical() {
+    let env = env_with_stdlib();
+    eval_line("(defun g () x)", &env);
+    eval_line("(defun d (a . x) (list x (g)))", &env);
+    eval_line("(defun dup () (let ((x 1) (x 2)) (list x (g))))", &env);
+    eval_line("(defun r (&rest x) (setq x 6) (list x (g)))", &env);
+    eval_line("(defdynamic x 99)", &env);
+    assert_eq!(eval_line("(d 1 5)", &env), "((5) 99)");
+    assert_eq!(eval_line("(dup)", &env), "(2 99)");
+    assert_eq!(eval_line("(list (r 1) x)", &env), "((6 99) 99)");
+    // Elaborated after the proclamation: dynamic.
+    eval_line("(defun d2 (a . x) (list x (g)))", &env);
+    assert_eq!(eval_line("(d2 1 5)", &env), "((5) (5))");
+}

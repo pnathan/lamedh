@@ -174,19 +174,16 @@ pub(super) fn apply_unevaluated(
 
     if let LispVal::Vau(vau) = func {
         let new_env = Environment::new_child_with_dynamic(&vau.env, env);
-        let has_dyn = new_env.has_any_dynamic();
         let mut guards: Vec<DynamicBinding> = Vec::new();
-        if has_dyn
+        if vau.dynamic_params.contains(&vau.operands_param_id)
             && let Some(sym) = new_env.symbol_by_id(vau.operands_param_id)
-            && sym.borrow().is_dynamic
         {
             guards.push(DynamicBinding::install(sym, rest.clone()));
         } else {
             new_env.set_id(vau.operands_param_id, rest.clone());
         }
-        if has_dyn
+        if vau.dynamic_params.contains(&vau.env_param_id)
             && let Some(sym) = new_env.symbol_by_id(vau.env_param_id)
-            && sym.borrow().is_dynamic
         {
             guards.push(DynamicBinding::install(
                 sym,
@@ -221,20 +218,13 @@ pub(super) fn apply_unevaluated(
 
     if let LispVal::Fexpr(fexpr) = func {
         let new_env = Environment::new_child_with_dynamic(&fexpr.env, env);
-        let has_dyn = new_env.has_any_dynamic();
         let mut guards: Vec<DynamicBinding> = Vec::new();
         if fexpr.param_ids.len() == 1 {
             let id = fexpr.param_ids[0];
-            if has_dyn {
-                if let Some(sym) = new_env.symbol_by_id(id) {
-                    if sym.borrow().is_dynamic {
-                        guards.push(DynamicBinding::install(sym, rest.clone()));
-                    } else {
-                        new_env.set_id(id, rest.clone());
-                    }
-                } else {
-                    new_env.set_id(id, rest.clone());
-                }
+            if fexpr.dynamic_params.contains(&id)
+                && let Some(sym) = new_env.symbol_by_id(id)
+            {
+                guards.push(DynamicBinding::install(sym, rest.clone()));
             } else {
                 new_env.set_id(id, rest.clone());
             }
@@ -249,9 +239,8 @@ pub(super) fn apply_unevaluated(
                 ))));
             }
             for (id, arg) in fexpr.param_ids.iter().zip(unevaluated_args) {
-                if has_dyn
+                if fexpr.dynamic_params.contains(id)
                     && let Some(sym) = new_env.symbol_by_id(*id)
-                    && sym.borrow().is_dynamic
                 {
                     guards.push(DynamicBinding::install(sym, arg));
                     continue;
@@ -342,7 +331,6 @@ fn eval_application(
             crate::evaluator::core::bt_note_tail(id);
         }
         let new_env = Environment::new_child_with_dynamic(&lambda.env, env);
-        let has_dyn = new_env.has_any_dynamic();
         let mut guards: Vec<DynamicBinding> = Vec::new();
         if let Some(rest_param_id) = lambda.rest_param_id {
             if eval_args.len() < lambda.params.len() {
@@ -357,9 +345,8 @@ fn eval_application(
             let n_fixed = lambda.params.len();
             let mut eval_args = eval_args;
             for (id, arg) in lambda.param_ids.iter().zip(eval_args.drain(..n_fixed)) {
-                if has_dyn
+                if lambda.dynamic_params.contains(id)
                     && let Some(sym) = new_env.symbol_by_id(*id)
-                    && sym.borrow().is_dynamic
                 {
                     guards.push(DynamicBinding::install(sym, arg));
                     continue;
@@ -367,9 +354,8 @@ fn eval_application(
                 new_env.set_id(*id, arg);
             }
             let rest_args = vec_to_list(eval_args.into_vec());
-            if has_dyn
+            if lambda.dynamic_params.contains(&rest_param_id)
                 && let Some(sym) = new_env.symbol_by_id(rest_param_id)
-                && sym.borrow().is_dynamic
             {
                 guards.push(DynamicBinding::install(sym, rest_args));
             } else {
@@ -386,9 +372,8 @@ fn eval_application(
             }
             // Move every arg directly into the frame — no clone.
             for (id, arg) in lambda.param_ids.iter().zip(eval_args) {
-                if has_dyn
+                if lambda.dynamic_params.contains(id)
                     && let Some(sym) = new_env.symbol_by_id(*id)
-                    && sym.borrow().is_dynamic
                 {
                     guards.push(DynamicBinding::install(sym, arg));
                     continue;
@@ -1884,7 +1869,10 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
                         // keeps the bindings and references resolved then
                         // (#800, #819).
                         let compiled_body = super::compile::compile_lambda_body(&args[0], &body);
+                        let dynamic_params =
+                            super::functions::dynamic_ids([op_param_id, env_param_id], env);
                         Ok(TcoStep::Done(Ok(LispVal::Vau(Box::new(crate::Vau {
+                            dynamic_params,
                             operands_param: op_param,
                             env_param,
                             body: Box::new(body),

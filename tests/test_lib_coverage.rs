@@ -223,6 +223,7 @@ fn test_lambda_partialeq_same_env() {
         param_ids: vec![0],
         rest_param_id: None,
         compiled: None,
+        dynamic_params: Default::default(),
     };
     let lam2 = lamedh::Lambda {
         params: vec!["X".to_string()],
@@ -233,6 +234,7 @@ fn test_lambda_partialeq_same_env() {
         param_ids: vec![0],
         rest_param_id: None,
         compiled: None,
+        dynamic_params: Default::default(),
     };
     assert_eq!(
         LispVal::Lambda(lamedh::Shared::new(lam1)),
@@ -256,6 +258,7 @@ fn test_lambda_partialeq_different_env() {
         param_ids: vec![],
         rest_param_id: None,
         compiled: None,
+        dynamic_params: Default::default(),
     };
     let lam2 = lamedh::Lambda {
         params: vec![],
@@ -266,6 +269,7 @@ fn test_lambda_partialeq_different_env() {
         param_ids: vec![],
         rest_param_id: None,
         compiled: None,
+        dynamic_params: Default::default(),
     };
     assert_ne!(
         LispVal::Lambda(lamedh::Shared::new(lam1)),
@@ -282,6 +286,7 @@ fn test_fexpr_partialeq_same_env() {
         env: env.clone(),
         param_ids: vec![0],
         compiled: None,
+        dynamic_params: Default::default(),
     };
     let f2 = lamedh::Fexpr {
         params: vec!["ARGS".to_string()],
@@ -289,6 +294,7 @@ fn test_fexpr_partialeq_same_env() {
         env: env.clone(),
         param_ids: vec![0],
         compiled: None,
+        dynamic_params: Default::default(),
     };
     assert_eq!(LispVal::Fexpr(Box::new(f1)), LispVal::Fexpr(Box::new(f2)));
 }
@@ -304,6 +310,7 @@ fn test_macro_partialeq_same_env() {
         param_ids: vec![0],
         rest_param_id: Some(1),
         compiled: None,
+        dynamic_params: Default::default(),
     };
     let m2 = lamedh::Macro {
         params: vec!["X".to_string()],
@@ -313,6 +320,7 @@ fn test_macro_partialeq_same_env() {
         param_ids: vec![0],
         rest_param_id: Some(1),
         compiled: None,
+        dynamic_params: Default::default(),
     };
     assert_eq!(
         LispVal::Macro(Shared::new(m1)),
@@ -410,6 +418,7 @@ fn test_lispval_hash_lambda_no_panic() {
         param_ids: vec![],
         rest_param_id: None,
         compiled: None,
+        dynamic_params: Default::default(),
     }));
     let mut set: HashSet<LispVal> = HashSet::new();
     set.insert(lam);

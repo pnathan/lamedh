@@ -8,7 +8,7 @@ pub(super) fn make_lambda(
 ) -> Result<LispVal, LispError> {
     // Compile the body once at definition time for the fast execute path.
     let compiled_body = super::compile::compile_lambda_body(params, body);
-    build_lambda(params, body, compiled_body, env)
+    build_lambda(params, body, compiled_body, None, env)
 }
 
 /// Construct a [`crate::Lambda`] from `params`/`body` and an already-compiled
@@ -51,6 +51,9 @@ pub(super) fn build_lambda(
     params: &LispVal,
     body: &LispVal,
     compiled_body: Shared<crate::Code>,
+    // Symbol ids of the parameters that were dynamic when an enclosing body
+    // was compiled; `None` when this construction is itself the elaboration.
+    elaborated_dynamic: Option<&[u32]>,
     env: &Shared<Environment>,
 ) -> Result<LispVal, LispError> {
     let (p_list, dotted_tail) = param_list_to_vec(params, "lambda")?;
@@ -62,6 +65,16 @@ pub(super) fn build_lambda(
     let mut param_ids: Vec<u32> = Vec::new();
     let mut rest_param = None;
     let mut rest_param_id: Option<u32> = None;
+    let mut dynamic_params: Vec<u32> = Vec::new();
+    let mut note_dynamic = |s: &Shared<SharedCell<crate::Symbol>>, id: u32| {
+        let dynamic = match elaborated_dynamic {
+            Some(ids) => ids.contains(&s.borrow().id),
+            None => env.symbol_id_is_dynamic(id),
+        };
+        if dynamic {
+            dynamic_params.push(id);
+        }
+    };
     let mut iter = p_list.iter();
 
     while let Some(p) = iter.next() {
@@ -76,7 +89,9 @@ pub(super) fn build_lambda(
                     let rest_name = rest_p_sym.borrow().name.clone();
                     check_param_name(&rest_name, "lambda")?;
                     rest_param = Some(rest_name);
-                    rest_param_id = Some(env.binder_id(rest_p_sym));
+                    let id = env.binder_id(rest_p_sym);
+                    note_dynamic(rest_p_sym, id);
+                    rest_param_id = Some(id);
                     break; // No more params after &rest
                 } else {
                     return Err(LispError::Generic(
@@ -87,7 +102,9 @@ pub(super) fn build_lambda(
                 let name = s.borrow().name.clone();
                 check_param_name(&name, "lambda")?;
                 params_vec.push(name);
-                param_ids.push(env.binder_id(s));
+                let id = env.binder_id(s);
+                note_dynamic(s, id);
+                param_ids.push(id);
             }
         } else {
             return Err(LispError::Generic(
@@ -104,7 +121,9 @@ pub(super) fn build_lambda(
         let rest_name = tail_sym.borrow().name.clone();
         check_param_name(&rest_name, "lambda")?;
         rest_param = Some(rest_name);
-        rest_param_id = Some(env.binder_id(tail_sym));
+        let id = env.binder_id(tail_sym);
+        note_dynamic(tail_sym, id);
+        rest_param_id = Some(id);
     }
     check_duplicate_params(
         param_ids
@@ -123,7 +142,21 @@ pub(super) fn build_lambda(
         param_ids,
         rest_param_id,
         compiled: Some(compiled_body),
+        dynamic_params: crate::Shared::new(dynamic_params),
     })))
+}
+
+/// The ids among `ids` that are dynamic now. An operative's construction is
+/// its elaboration, so this set never changes afterwards (#800, #819).
+pub(super) fn dynamic_ids(
+    ids: impl IntoIterator<Item = u32>,
+    env: &Shared<Environment>,
+) -> Shared<Vec<u32>> {
+    Shared::new(
+        ids.into_iter()
+            .filter(|id| env.symbol_id_is_dynamic(*id))
+            .collect(),
+    )
 }
 
 #[inline(never)]
@@ -168,7 +201,9 @@ pub(super) fn make_fexpr(
     // Compile the body once at definition time so it keeps the bindings
     // and references resolved then (#800, #819).
     let compiled_body = super::compile::compile_lambda_body(params, body);
+    let dynamic_params = dynamic_ids(param_ids.iter().copied(), env);
     Ok(LispVal::Fexpr(Box::new(crate::Fexpr {
+        dynamic_params,
         params: params_vec,
         body: Box::new(body.clone()),
         env: env.clone(),
@@ -244,7 +279,9 @@ pub(super) fn make_macro(
     // Compile the body once at definition time so it keeps the bindings
     // and references resolved then (#800, #819).
     let compiled_body = super::compile::compile_lambda_body(params, body);
+    let dynamic_params = dynamic_ids(param_ids.iter().copied().chain(rest_param_id), env);
     Ok(LispVal::Macro(Shared::new(crate::Macro {
+        dynamic_params,
         params: params_vec,
         rest_param,
         body: Box::new(body.clone()),
@@ -333,7 +370,6 @@ pub(super) fn expand_macro(
     _env: &Shared<Environment>,
 ) -> Result<LispVal, LispError> {
     let macro_env = Environment::new_child(&m.env);
-    let has_dyn = macro_env.has_any_dynamic();
     let mut guards: Vec<DynamicBinding> = Vec::new();
 
     if let Some(rest_param_id) = m.rest_param_id {
@@ -341,9 +377,8 @@ pub(super) fn expand_macro(
             return Err(arity_error("macro", m.params.len(), true, args.len()));
         }
         for (id, arg) in m.param_ids.iter().zip(args.iter()) {
-            if has_dyn
+            if m.dynamic_params.contains(id)
                 && let Some(sym) = macro_env.symbol_by_id(*id)
-                && sym.borrow().is_dynamic
             {
                 guards.push(DynamicBinding::install(sym, arg.clone()));
                 continue;
@@ -351,9 +386,8 @@ pub(super) fn expand_macro(
             macro_env.set_id(*id, arg.clone());
         }
         let rest_args = vec_to_list(args[m.params.len()..].to_vec());
-        if has_dyn
+        if m.dynamic_params.contains(&rest_param_id)
             && let Some(sym) = macro_env.symbol_by_id(rest_param_id)
-            && sym.borrow().is_dynamic
         {
             guards.push(DynamicBinding::install(sym, rest_args));
         } else {
@@ -364,9 +398,8 @@ pub(super) fn expand_macro(
             return Err(arity_error("macro", m.params.len(), false, args.len()));
         }
         for (id, arg) in m.param_ids.iter().zip(args) {
-            if has_dyn
+            if m.dynamic_params.contains(id)
                 && let Some(sym) = macro_env.symbol_by_id(*id)
-                && sym.borrow().is_dynamic
             {
                 guards.push(DynamicBinding::install(sym, arg.clone()));
                 continue;
