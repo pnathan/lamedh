@@ -4,6 +4,7 @@ import LamedhTest.Dynamic
 import LamedhTest.Eval
 import LamedhTest.Flags
 import LamedhTest.LetParallel
+import LamedhTest.Merge
 import LamedhTest.Mono
 import LamedhTest.Observe
 import LamedhTest.Operative
