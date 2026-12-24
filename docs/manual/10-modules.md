@@ -234,7 +234,7 @@ $ target/debug/lamedh -s "(progn
       (defmodule geometry (:export area perimeter))
       (with-module geometry (defun area (r) (* 3 (* r r))))
       (import geometry))"
-Error: Unbound variable: GEOMETRY:PERIMETER
+Error: unbound variable: GEOMETRY:PERIMETER
   in: MAPC ← MAPC
 ```
 

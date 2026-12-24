@@ -228,11 +228,12 @@ pub(super) fn apply_unevaluated(
         } else {
             let unevaluated_args = list_to_vec_ctx(rest, "FEXPR")?;
             if unevaluated_args.len() != fexpr.params.len() {
-                return Ok(TcoStep::Done(Err(LispError::Generic(format!(
-                    "fexpr expected {} arguments, got {}",
+                return Ok(TcoStep::Done(Err(arity_error(
+                    "fexpr",
                     fexpr.params.len(),
-                    unevaluated_args.len()
-                )))));
+                    false,
+                    unevaluated_args.len(),
+                ))));
             }
             for (id, arg) in fexpr.param_ids.iter().zip(unevaluated_args) {
                 if has_dyn
@@ -289,12 +290,14 @@ fn eval_application(
         func,
         LispVal::Macro(_) | LispVal::Vau(_) | LispVal::Fexpr(_)
     ) {
+        check_named_arity_unevaluated(first, &func, rest)?;
         return apply_unevaluated(&func, rest, env);
     }
 
     // Evaluated-argument callables (lambda/builtin/native): evaluate operands
     // straight off the cons chain — one allocation, no intermediate clones.
     let eval_args = eval_operands(rest, env)?;
+    check_named_arity(first, &func, eval_args.len())?;
 
     // Lambda application: TCO — set up new env and continue with body.
     if let LispVal::Lambda(lambda) = &func {
@@ -317,11 +320,12 @@ fn eval_application(
         let mut guards: Vec<DynamicBinding> = Vec::new();
         if let Some(rest_param_id) = lambda.rest_param_id {
             if eval_args.len() < lambda.params.len() {
-                return Ok(TcoStep::Done(Err(LispError::Generic(format!(
-                    "lambda expected at least {} arguments, got {}",
+                return Ok(TcoStep::Done(Err(arity_error(
+                    "lambda",
                     lambda.params.len(),
-                    eval_args.len()
-                )))));
+                    true,
+                    eval_args.len(),
+                ))));
             }
             // Move fixed args into the frame; remaining go to the rest list.
             let n_fixed = lambda.params.len();
@@ -347,11 +351,12 @@ fn eval_application(
             }
         } else {
             if lambda.params.len() != eval_args.len() {
-                return Ok(TcoStep::Done(Err(LispError::Generic(format!(
-                    "lambda expected {} arguments, got {}",
+                return Ok(TcoStep::Done(Err(arity_error(
+                    "lambda",
                     lambda.params.len(),
-                    eval_args.len()
-                )))));
+                    false,
+                    eval_args.len(),
+                ))));
             }
             // Move every arg directly into the frame — no clone.
             for (id, arg) in lambda.param_ids.iter().zip(eval_args) {
@@ -410,7 +415,7 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
             let value = env.resolve(s).ok_or_else(|| {
                 let name = s.borrow().name.clone();
                 let suffix = crate::boot::unbound_suffix(&name, env);
-                LispError::Generic(format!("Unbound variable: {name}{suffix}"))
+                LispError::Generic(format!("unbound variable: {name}{suffix}"))
             })?;
 
             // Compatibility path for values explicitly bound to a LABEL form.

@@ -1544,7 +1544,7 @@ or by a defdynamic form already elaborated in this call."
 ;;;   * `let` is parallel: every initializer runs in the outer environment,
 ;;;     left to right, then the frame is allocated.
 ;;;   * `(global S)` and `(dyn S)` name the SAME cell in the ROOT of the
-;;;     environment.  Reading an unbound one is an `Unbound variable` error;
+;;;     environment.  Reading an unbound one is an `unbound variable` error;
 ;;;     `set!` of an absent one creates it; `set!` returns the value assigned.
 ;;;   * `app` evaluates the operator, then the operands left to right, once each;
 ;;;     a value that is not a function (a macro, an operative, a number) is
@@ -1578,8 +1578,8 @@ or by a defdynamic form already elaborated in this call."
 ;;; frames when a `letrec` binds them, so do not print one.
 ;;;
 ;;; Errors are the host's, with the reference's wording where the reference
-;;; errors: arity (`lambda expected N arguments, got M`, `at least N` with a
-;;; rest parameter), `Unbound variable: X`, `Not a function: V`.
+;;; errors: arity (`lambda: expected N arguments, got M`, `at least N` with a
+;;; rest parameter), `unbound variable: X`, `Not a function: V`.
 
 (def $core-genv $elab-genv)
 (def $core-root-tag (gensym))
@@ -1608,7 +1608,7 @@ or by a defdynamic form already elaborated in this call."
     r))
 
 (defun $core-unbound (sym)
-  (error (string-concat "Unbound variable: " (princ-to-string sym))))
+  (error (string-concat "unbound variable: " (princ-to-string sym))))
 
 (defun $core-root-ref (root sym)
   (if (eq (aref root 1) 'host)
@@ -1724,9 +1724,10 @@ or by a defdynamic form already elaborated in this call."
     (reverse (if params (cons params out) out))))
 
 (defun $core-arity-error (nfixed restp got)
-  (error (string-concat "lambda expected "
+  (error (string-concat "lambda: expected "
                         (if restp "at least " "")
-                        (princ-to-string nfixed) " arguments, got "
+                        (princ-to-string nfixed)
+                        (if (= nfixed 1) " argument, got " " arguments, got ")
                         (princ-to-string got))))
 
 (defun $core-bind-args (params args)

@@ -60,11 +60,12 @@ pub(super) fn apply_apply(
                 }
             } else {
                 if unpacked_args.len() != f.params.len() {
-                    return Err(LispError::Generic(format!(
-                        "APPLY: fexpr expected {} arguments, got {}",
+                    return Err(arity_error(
+                        "fexpr",
                         f.params.len(),
-                        unpacked_args.len()
-                    )));
+                        false,
+                        unpacked_args.len(),
+                    ));
                 }
                 for (id, arg) in f.param_ids.iter().zip(unpacked_args) {
                     if has_dyn

@@ -403,7 +403,7 @@ fexpr does not receive the caller's environment as a value the way a
 (showenv y)
 ; => 5
 (let ((y 5)) (showenv y))
-; Error: Unbound variable: Y
+; Error: unbound variable: Y
 ```
 
 That's exactly why fexprs "compose poorly": code that only sees a fexpr

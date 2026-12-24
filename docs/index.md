@@ -1,8 +1,50 @@
-# Lamedh Reference Manual
+<div class="lm-frontis"><div class="lm-plate">
+<img class="lm-mark" src="assets/lamedh-mark.svg" alt="The Lamedh mark: a serif lamed whose long stroke, with an added hairline leg, also reads as a lambda.">
+<div>
+<p class="lm-kicker">An embeddable Lisp 1.5, in Rust</p>
+<h1>Lamedh</h1>
+<p class="lm-lede">The reflective core of Lisp, kept whole: fexprs, Kernel-style operatives, environments you can hold. Where you ask for it, Hindley–Milner inference and a Cranelift backend take a function to native code.</p>
+<p class="lm-ways">
+<a class="lm-begin" href="getting_started.html">Begin</a>
+<a href="manual/index.html">The manual</a>
+<a href="generated-reference.html">Reference</a>
+<a href="llms.html">llms.txt</a>
+<a href="https://github.com/pnathan/lamedh">Source</a>
+</p>
+</div>
+</div></div>
 
-**A Lisp 1.5 Implementation in Rust**
+<ol class="lm-articles">
+<li><strong>Fexprs, as in 1962</strong><p><code>defexpr</code> defines special forms in user code. Operands arrive unevaluated; the form decides what to evaluate, and when.</p></li>
+<li><strong>Kernel-style operatives</strong><p><code>vau</code> receives its operands and the caller's environment, explicitly, after Shutt's Kernel.</p></li>
+<li><strong>Types where you ask for them</strong><p><code>check-type</code> infers Hindley–Milner types for ordinary functions; <code>defun-typed</code> islands compile through Cranelift.</p></li>
+<li><strong>Capabilities, not trust</strong><p>Filesystem, shell, temporary files, stdin and network are each gated. The library API grants none of them by default.</p></li>
+<li><strong>Made to be embedded</strong><p>The <code>lamedh</code> crate exposes <code>Environment</code>, <code>eval_str</code>, <code>load_file</code> and <code>LispValExtension</code>.</p></li>
+<li><strong>Tooling for agents</strong><p><code>--check</code>, <code>--fmt</code>, <code>--test</code>, an MCP server with <code>--mcp</code>, and the whole language in one <a href="llms.html"><code>llms.txt</code></a>.</p></li>
+</ol>
+
+<div class="lm-specimen">
+
+```lisp
+;; A fexpr receives its operands unevaluated.
+(defexpr quote-args (args) args)
+(quote-args (+ 1 2) "hello")
+; => ((+ 1 2) "hello")
+
+;; A vau operative also receives the caller's environment.
+(def inspect (vau (ops env) (list ops (eval (car ops) env))))
+(let ((x 10)) (inspect (+ x 5)))
+; => (((+ X 5)) 15)
+```
+
+</div>
 
 ---
+
+## The Reference Manual
+
+This is the reference for Lamedh 0.4.x. Start with [the overview](introduction.md)
+or [Quick Start](getting_started.md); the parts below cover the language form by form.
 
 ## Interactive Help
 
@@ -162,3 +204,9 @@ To add documentation for a new function:
 ```
 
 ---
+
+<div class="lm-colophon">
+<img src="assets/lamedh-glyph.svg" alt="">
+<p class="lm-colophon-head">Colophon</p>
+<p>The mark is a lamed, ל, drawn for this project. Its hairline is the short leg of a lambda: with it, the lamed's long stroke reads as a λ written right to left. Both letters descend from the Phoenician <em>lamedh</em>, the ox-goad. Text is set in EB Garamond. The colours are the dyes of the Arts and Crafts workshops: woad, madder and weld, on vellum.</p>
+</div>

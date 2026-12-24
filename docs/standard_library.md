@@ -23,7 +23,7 @@ built-in functionality. It comes in three layers:
   and special forms.
 
 Using a library name without loading it is an error that names the library:
-`Unbound variable: JSON:PARSE — defined by library JSON, which is not loaded;
+`unbound variable: JSON:PARSE — defined by library JSON, which is not loaded;
 add (require 'json) or run with --library json`. See
 [Modules](manual/10-modules.md) and `src/lib.rs` (`CORE_FILES`,
 `OPTIONAL_MODULES`).

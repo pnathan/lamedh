@@ -1,3 +1,5 @@
+<p align="center"><img src="docs/assets/lamedh-mark.svg" width="132" alt="The Lamedh mark: a serif lamed whose long stroke, with a hairline leg, also reads as a lambda."></p>
+
 # Lamedh ל
 
 **Lamedh** is an embeddable Lisp 1.5 dialect in Rust. Its center of gravity is

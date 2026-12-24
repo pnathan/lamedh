@@ -407,7 +407,7 @@ they always have, with no second line at all:
 
 ```lisp
 (car 5)      ; => Error: CAR: expected a list, got 5
-nosuchvar    ; => Error: Unbound variable: NOSUCHVAR
+nosuchvar    ; => Error: unbound variable: NOSUCHVAR
 ```
 
 A handler can read the frames of the error it just caught with

@@ -715,11 +715,15 @@ fn array_out_of_bounds_is_panic_free() {
 
     // Out-of-range: every edition errors with the evaluator's exact message.
     for (name, args, expected) in [
-        ("oobget", i(5), "fetch: index 5 out of bounds (length 2)"),
+        (
+            "oobget",
+            i(5),
+            "aref/fetch: index 5 out of bounds (length 2)",
+        ),
         (
             "oobget",
             i(-1),
-            "FETCH: index must be a non-negative integer, got -1",
+            "AREF/FETCH: index must be a non-negative integer, got -1",
         ),
         ("oobset", i(9), "store: index 9 out of bounds (length 2)"),
     ] {
@@ -1447,7 +1451,7 @@ fn membrane_rejects_wrong_value_type() {
 fn membrane_rejects_wrong_arity() {
     let j = build(&["(defun-typed (add int64) ((x int64) (y int64)) (+ x y))"]);
     let err = j.call("ADD", &[i(1)]).unwrap_err();
-    assert!(err.contains("expected 2 args"), "got: {err}");
+    assert!(err.contains("expected 2 arguments"), "got: {err}");
 }
 
 // --- type rejection (pre-runtime) ------------------------------------------
@@ -2519,7 +2523,7 @@ fn boxed_array_ops_on_non_array_handle_record_type_error() {
         .call("B-GET", &[Value::Boxed(LispVal::Number(5)), Value::Int(0)])
         .unwrap_err();
     assert!(
-        err.contains("FETCH: first argument must be an array"),
+        err.contains("AREF/FETCH: first argument must be an array"),
         "got: {err}"
     );
     let err = j

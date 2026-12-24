@@ -33,7 +33,12 @@ then fails as not a function); NIL is the empty list, never a name."
     ((functionp fn) (apply fn args))
     ((lambda-obj-p fn)
      (if (and (lambda-obj-compiled fn) (lc-arity-ok-p fn args))
-         (funcall (lambda-obj-compiled fn) args)
+         ;; Bind the closure's environment so env-sensitive builtins
+         ;; (SET's root selection, BOUNDP, EVAL) see the world the
+         ;; compiled code's globals resolve in, not the caller's
+         ;; ambient *CURRENT-ENV* (issue #797).
+         (let ((*current-env* (lambda-obj-env fn)))
+           (funcall (lambda-obj-compiled fn) args))
          (let* ((env (make-child-env (lambda-obj-env fn)))
                 (dyn (bind-params env (lambda-obj-params fn) (lambda-obj-rest fn) args "lambda")))
            (with-dyn-pairs dyn (leval (lambda-obj-body fn) env)))))
@@ -666,6 +671,10 @@ as int64; a plain array mixing integers and floats reduces as float64."
 (defbuiltin "STORE" (arr i val)
   (cond ((and (simple-vector-p arr) (typep i 'fixnum) (< -1 i (length arr))) (setf (svref arr i) val))
         ((typed-array-p arr) (typed-array-store arr i val))
+        ((or (stringp arr) (not (vectorp arr)))
+         ;; Strings are immutable, as in the reference implementation;
+         ;; SPAWN's snapshot shares them on that basis (#797).
+         (lamedh-error (format nil "STORE: first argument must be an array, got ~A" (lprint-to-string arr))))
         ((and (>= i 0) (< i (length arr))) (setf (aref arr i) val))
         (t (lamedh-error (format nil "STORE: index ~D out of bounds for array of length ~D" i (length arr))))))
 (defbuiltin "ARRAY-LENGTH*" (arr) (length arr))
@@ -675,6 +684,8 @@ as int64; a plain array mixing integers and floats reduces as float64."
 (defbuiltin "ASET" (arr i val)
   (cond
     ((typed-array-p arr) (typed-array-store arr i val))
+    ((or (stringp arr) (not (vectorp arr)))
+     (lamedh-error (format nil "ASET: first argument must be an array, got ~A" (lprint-to-string arr))))
     ((and (>= i 0) (< i (length arr)))
      (setf (aref arr i) val))
     (t (lamedh-error (format nil "ASET: index ~D out of bounds for array of length ~D" i (length arr))))))
