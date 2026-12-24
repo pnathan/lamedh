@@ -111,7 +111,7 @@ fn for_var_does_not_leak_into_outer_scope() {
     eval_line("(for (zzz 1 3) zzz)", &env);
     assert_eq!(
         eval_line("zzz", &env),
-        "Error: Unbound variable: ZZZ",
+        "Error: unbound variable: ZZZ",
         "loop variable must stay confined to the loop frame"
     );
 }

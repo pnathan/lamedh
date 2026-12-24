@@ -1143,6 +1143,9 @@ fn call_step(
             _ => LispVal::Nil,
         };
         let arg_forms = list_to_vec_ctx(&rest, "MACRO")?;
+        if let LispVal::Cons(c) = original {
+            super::functions::check_named_arity(&c.car, &func, arg_forms.len())?;
+        }
         let before = super::core::kernel_fuel_remaining();
         let expanded = expand_macro(m, &arg_forms, env)?;
         // Steps the expansion took. Inside the post-exhaustion grace
@@ -1171,7 +1174,10 @@ fn call_step(
     // operator expression (#226).
     if matches!(func, LispVal::Fexpr(_) | LispVal::Vau(_)) {
         let rest = match original {
-            LispVal::Cons(c) => c.cdr.clone(),
+            LispVal::Cons(c) => {
+                super::functions::check_named_arity_unevaluated(&c.car, &func, &c.cdr)?;
+                c.cdr.clone()
+            }
             _ => LispVal::Nil,
         };
         return apply_unevaluated(&func, &rest, env);
@@ -1188,6 +1194,9 @@ fn call_step(
     };
     for a in args {
         eval_args.push(exec(a, env)?);
+    }
+    if let LispVal::Cons(c) = original {
+        super::functions::check_named_arity(&c.car, &func, eval_args.len())?;
     }
 
     // TCO for compiled lambdas (fixed-arity or `&rest`): skip the Rust

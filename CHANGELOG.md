@@ -340,6 +340,49 @@
 - **Truncated values in diagnostics mark circular arrays again (#937).**
   `print_limited` printed a self-containing array as `#(#(#(...` instead of
   `#<circular-array>`, and overflowed when the limit was `usize::MAX`.
+  It also ran in time quadratic in the limit (it recounted its output for
+  every piece and scanned the open-array path at every array); it is now
+  linear.
+
+- **AREF errors name AREF (#843).** Errors from `aref`/`fetch` now start
+  with `aref/fetch:` (or `AREF/FETCH:`) in both the evaluator and the JIT
+  runtime instead of naming only `fetch`.
+
+- **An unbound name reads `unbound variable:` on both tiers (#770).** The
+  tree-walker capitalised it (`Unbound variable:`) while compiled code and the
+  portable checker used lowercase; both now say `unbound variable:`, and the
+  REPL's `(help)` autoload matches the new text. Code that matches the old
+  error text must change.
+
+- **Arity errors name the callee (#842).** They read
+  `F: expected 1 argument, got 0` instead of
+  `lambda expected 1 arguments, got 0`; `lambda`, `macro` and `fexpr` are
+  left for calls that have no name.
+
+- **Breaking: FORMAT signals on a missing argument (#844).** A directive
+  with no argument left consumed `NIL` and printed `()`; it now signals
+  `FORMAT: directive ~a at position N needs an argument, none left`.
+
+- **Breaking: three stdlib defects (#797).** `cset`/`csetq` now set the
+  global binding (via value-level `set`) instead of assigning the
+  innermost lexical binding, and accept the Lisp 1.5 quoted spelling
+  `(cset 'x 5)`; programs that used `csetq` to update a shadowing
+  lexical binding now update the global instead -- use `setq` for the
+  lexical assignment. Direct `set` on a gensym now writes the gensym's
+  own value cell rather than the same-named interned symbol's cell.
+  `alist-get` finds a `NIL` key in Elisp order. The cl-compat header no
+  longer promises that `(setf (gethash key table) v)` takes either
+  argument order: like `gethash` since 0.3, it is collection-first only.
+  sbcl copies synced. In the sbcl port, `spawn`'s snapshot of the
+  parent's globals, and of dynamic globals' current values, is now a deep
+  copy: arrays, hash tables, records and closures (with their captured
+  variables and quoted literals) are the child's own, with aliases and
+  cycles preserved, where before the child shared them with the parent
+  and could mutate them under it. Values reached only through a symbol's
+  plist, and dynamic globals a child defines for the first time, are
+  still process-wide. sbcl's `aset` and `store` now refuse a string, as
+  the reference implementation does (strings are immutable).
+
 - **Optimizer: `$opt` works on repeat evaluation (#785).** The `$opt`
   cache-hit path called `(gethash form $opt-cache)` with the arguments
   reversed (`gethash` takes the table first), so any `$opt` site evaluated
