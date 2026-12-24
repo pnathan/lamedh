@@ -40,10 +40,10 @@ enum ScopeLevel {
     Opaque(Vec<u32>),
     /// A compiled `LET*` slot frame part-way through initialisation: ids
     /// before `filled` are bound (slot reads); later ids are binders of
-    /// this frame that are not yet bound, so they shadow outer frames
-    /// without being addressable — they resolve as plain `Var`, which
-    /// finds the slot once filled (e.g. from a closure an earlier init
-    /// created) and the outer binding before.
+    /// this frame that are not yet bound and have no slot address. The
+    /// executor searches the frames from this one outward, which finds the
+    /// slot once filled (e.g. from a closure an earlier init created) and
+    /// the outer binding before.
     SlotPrefix(Vec<u32>, usize),
 }
 
@@ -69,30 +69,36 @@ impl Drop for ScopeGuard {
     }
 }
 
-/// Resolve a variable use against the compile-time scope stack: `Some`
-/// with (depth, slot) when the nearest binder is addressable, `None` when
-/// it is not yet filled, unbound (global/free), or out of u16 range.
-fn scope_lookup(id: u32) -> Option<(u16, u16)> {
+/// Slot of a binding that has no compile-time slot address: the slot read
+/// misses and the executor looks the symbol up in the frames themselves.
+const NO_SLOT: u16 = u16::MAX;
+
+/// Resolve a variable use against the compile-time scope stack: `Some` with
+/// (depth, slot) when an enclosing form binds it lexically, `None` when it
+/// is dynamic now, unbound (global/free), or out of u16 range. The slot is
+/// [`NO_SLOT`] when the nearest binder is a map frame or a `LET*` variable
+/// that is not yet bound.
+fn scope_lookup(sym: &crate::Symbol) -> Option<(u16, u16)> {
+    // A parameter that is dynamic now is bound in the symbol cell, never in
+    // a frame.
+    if sym.is_dynamic {
+        return None;
+    }
     COMPILE_SCOPE.with(|s| {
         let stack = s.borrow();
         for (depth, level) in stack.iter().rev().enumerate() {
             let (ids, filled) = match level {
                 ScopeLevel::Slot(ids) => (ids, usize::MAX),
-                // A map frame has no slot to address. `u16::MAX` makes
-                // the slot read miss, so the reference reads this frame's
-                // map entry and stays lexical after a late proclamation.
-                ScopeLevel::Opaque(ids) if ids.contains(&id) => {
-                    let depth = u16::try_from(depth).ok()?;
-                    return Some((depth, u16::MAX));
-                }
-                ScopeLevel::Opaque(_) => continue,
+                ScopeLevel::Opaque(ids) => (ids, 0),
                 ScopeLevel::SlotPrefix(ids, filled) => (ids, *filled),
             };
-            if let Some(pos) = ids.iter().position(|p| *p == id) {
-                if pos < filled && depth <= u16::MAX as usize && pos <= u16::MAX as usize {
-                    return Some((depth as u16, pos as u16));
-                }
-                return None; // nearest binder shadows; unfilled stays Var
+            if let Some(pos) = ids.iter().position(|p| *p == sym.id) {
+                let slot = if pos < filled {
+                    u16::try_from(pos).ok()?
+                } else {
+                    NO_SLOT
+                };
+                return Some((u16::try_from(depth).ok()?, slot));
             }
         }
         None
@@ -139,7 +145,7 @@ fn param_symbols(params: &LispVal) -> Vec<&Shared<SharedCell<crate::Symbol>>> {
 /// lists get a `Slot` level (direct slot addressing). `&REST` (and other
 /// non-simple) lists still create ONE runtime frame per call — apply binds
 /// through the map — so the body must compile under an `Opaque` level:
-/// its own params resolve as plain `Var`, while references to ENCLOSING
+/// its own params resolve through that frame's map, while references to ENCLOSING
 /// slot frames count this frame in their `LocalGet` depth. Compiling such
 /// a body scopeless made every outer `LocalGet` one frame short — a
 /// closure with `&rest` under an intervening `LET` read the let's slots
@@ -189,7 +195,7 @@ fn compile_inner(form: &LispVal) -> crate::Code {
             } else if has_special {
                 // A bare special-form name used as a value — very rare, fall back.
                 Code::Interp(form.clone())
-            } else if let Some((depth, slot)) = scope_lookup(s.borrow().id) {
+            } else if let Some((depth, slot)) = scope_lookup(&s.borrow()) {
                 // Compile-time-resolved lexical parameter (issue #200 M3).
                 Code::LocalGet {
                     depth,
@@ -541,9 +547,8 @@ fn compile_let_star(rest: &LispVal, form: &LispVal) -> crate::Code {
 /// stays with the lexical binding the way the function's reads do under the
 /// elaboration-time rule (#800, #819) — a later proclamation of the name
 /// must not divert the write to the dynamic cell while reads stay lexical.
-/// Unresolved targets (free or opaquely bound) and slot writes whose frame
-/// carries no routing at run time go through [`Environment::update_sym`],
-/// which already handles dynamic vs. lexical resolution (and creates the
+/// Unresolved targets (free, or dynamic now) go through
+/// [`Environment::update_sym`], which already handles dynamic vs. lexical resolution (and creates the
 /// variable in the current environment if unbound), matching the
 /// tree-walker's `SETQ` semantics exactly — no dynamic-binding RAII is
 /// needed because `setq` mutates an existing cell rather than installing
@@ -561,7 +566,7 @@ fn compile_setq(rest: &LispVal, form: &LispVal) -> crate::Code {
             // Constant/keyword targets (T, :FOO) fall back to the tree-walker
             // so the SETQ arm raises its "cannot rebind" error (issue #237).
             LispVal::Symbol(s) if check_bindable(&s.borrow().name, "SETQ").is_ok() => {
-                let slot = scope_lookup(s.borrow().id);
+                let slot = scope_lookup(&s.borrow());
                 pairs.push((
                     crate::SetTarget {
                         sym: s.clone(),
@@ -817,9 +822,9 @@ fn exec_call(
     }
 }
 
-/// Value of a `Code::LocalGet`: the direct slot read, or the binding on
-/// the frame the compiler resolved, or full resolution on the rare
-/// fallbacks (see the variant's docs).
+/// Value of a `Code::LocalGet`: the direct slot read, or the nearest frame
+/// binding, or full resolution on the rare fallbacks (see the variant's
+/// docs).
 #[inline]
 fn local_get_value(
     depth: u16,
@@ -836,14 +841,13 @@ fn local_get_value(
         return Ok(v);
     }
     // The frame at `depth` keeps the binding in its map (a tree-walker
-    // `apply` call path builds no routing): read the binding the compiler
-    // resolved there, still lexical.
-    if let Some(v) = env.local_get_frame(depth, sym) {
+    // `apply` call path builds no routing), or is a `LET*` frame that has
+    // not bound it yet: search the frames, still lexically.
+    if let Some(v) = env.local_get_lexical(depth, sym) {
         return Ok(v);
     }
-    // That frame does not bind the symbol at all: a run-time dynamic
-    // binding (a shallow-binding guard never lands in a frame) or a
-    // structure mismatch — full resolution, dynamic-aware, reads the cell.
+    // No frame binds the symbol (a `LET*` init that reads a global of the
+    // same name): full resolution reads the symbol cell.
     var_value(sym, env)
 }
 
@@ -1061,19 +1065,16 @@ pub(super) fn exec_step(
             for (target, init) in pairs {
                 let val = exec(init, env)?;
                 // A compile-time-resolved target writes its slot directly
-                // (#800, #819), or the map entry on the frame the compiler
-                // resolved when that frame keeps no routing at run time;
-                // when the frame does not bind the symbol at all (a
-                // run-time dynamic guard binding), fall back to the
-                // symbol-aware update, which handles dynamic vs. lexical
-                // resolution. Symbol-aware update (issue #285): a gensym
+                // (#800, #819), or the nearest frame binding when that slot
+                // does not exist at run time; when no frame binds the
+                // symbol, fall back to the symbol-aware update, which
+                // handles dynamic vs. lexical resolution. Symbol-aware update (issue #285): a gensym
                 // target writes its own cell/frame entry, not an interned
                 // twin. update_sym takes only short-lived borrows of `sym`
                 // internally, so the issue #156 borrow-discipline concern
                 // does not apply.
                 match target.slot {
-                    Some((depth, slot)) if env.local_set(depth, slot, &target.sym, val.clone()) => {
-                    }
+                    Some((depth, slot)) if env.local_set(depth, slot, &target.sym, &val) => {}
                     _ => Environment::update_sym(env, &target.sym, val.clone()),
                 }
                 last = Some(val);

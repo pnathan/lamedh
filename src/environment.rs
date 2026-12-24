@@ -2528,22 +2528,18 @@ impl Environment {
 
     /// Direct lexical-address write for a compile-time-resolved `setq`
     /// target (issue #800): `depth` frames up the parent chain, then
-    /// `slots[slot] = val`. When that frame keeps the binding in its map
-    /// instead of slots (no routing — a tree-walker `apply` call path), the
-    /// map entry is written, so the write lands on the same binding the
-    /// function's compiled reads read. Returns `false` when the chain is
-    /// shorter than `depth` or that frame does not bind the symbol at all
-    /// (a run-time dynamic guard binding, or a structure mismatch) — the
-    /// executor then falls back to [`Environment::update_sym`], the write
-    /// twin of the read fallback chain (`local_get` → `local_get_frame` →
-    /// full resolution).
+    /// `slots[slot] = val`. When that slot does not exist, the write goes to
+    /// the nearest frame from there outward that binds the symbol, so it
+    /// lands on the binding the function's compiled reads read (see
+    /// [`Environment::local_get_lexical`]). Returns `false` when no frame
+    /// binds the symbol; the executor then uses [`Environment::update_sym`].
     #[inline]
     pub(crate) fn local_set(
         &self,
         depth: u16,
         slot: u16,
         sym: &Shared<SharedCell<Symbol>>,
-        val: LispVal,
+        val: &LispVal,
     ) -> bool {
         let mut frame = self;
         for _ in 0..depth {
@@ -2555,16 +2551,15 @@ impl Environment {
         if frame.routing.is_some()
             && let Some(slot) = frame.slots.borrow_mut().get_mut(slot as usize)
         {
-            *slot = val;
+            *slot = val.clone();
             return true;
-        }
-        if frame.is_root() {
-            return false;
         }
         let id = self.canonical_id(sym);
-        if frame.frame_get(id).is_some() {
-            frame.set_id(id, val);
-            return true;
+        while let Some(parent) = frame.parent.as_deref() {
+            if frame.frame_update_existing(id, val) {
+                return true;
+            }
+            frame = parent;
         }
         false
     }
@@ -2586,16 +2581,15 @@ impl Environment {
         }
     }
 
-    /// Read the binding `sym` has on the frame exactly `depth` steps up
-    /// (slot or map storage) — the [`Code::LocalGet`] fallback when that
-    /// frame's direct slot read misses (issue #800). Only THAT frame is
-    /// consulted, never outer frames: the reference was elaborated together
-    /// with the binding on that frame, so it reads that binding even when
-    /// the name has been proclaimed dynamic since (#819). A run-time
-    /// dynamic binding (a shallow-binding guard) never lands in a frame, so
-    /// when the frame does not bind the symbol the executor falls back to
-    /// full resolution, which reads the symbol cell.
-    pub(crate) fn local_get_frame(
+    /// Read the nearest frame binding of `sym`, from the frame `depth` steps
+    /// up outward: the [`Code::LocalGet`] fallback when the direct slot read
+    /// misses (issue #800). The compiler emits a `LocalGet` only for a
+    /// reference elaborated while the symbol was not dynamic, so the dynamic
+    /// flag is not consulted (#819). The walk goes past the frame at `depth`
+    /// because a `LET*` init runs before that frame binds the later
+    /// variables: `(let* ((x (+ x 1))) x)` reads the outer `x`. `None` when
+    /// no frame binds the symbol; the root is not consulted.
+    pub(crate) fn local_get_lexical(
         &self,
         depth: u16,
         sym: &Shared<SharedCell<Symbol>>,
@@ -2605,7 +2599,13 @@ impl Environment {
         for _ in 0..depth {
             frame = frame.parent.as_deref()?;
         }
-        frame.frame_get(id)
+        while let Some(parent) = frame.parent.as_deref() {
+            if let Some(v) = frame.frame_get(id) {
+                return Some(v);
+            }
+            frame = parent;
+        }
+        None
     }
 
     /// Read `id` from THIS frame only (slot or map), cloning the value.

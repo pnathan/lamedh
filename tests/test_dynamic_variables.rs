@@ -444,3 +444,39 @@ fn test_late_proclamation_keeps_dotted_and_duplicate_binders_lexical() {
     eval_line("(defun d2 (a . x) (list x (g)))", &env);
     assert_eq!(eval_line("(d2 1 5)", &env), "((5) (5))");
 }
+
+#[test]
+fn test_late_proclamation_keeps_let_star_inits_lexical() {
+    // A LET* init runs before its frame binds the variable, so a rebinding
+    // init refers to the outer binding (#800).
+    let env = env_with_stdlib();
+    eval_line("(defun g () x)", &env);
+    eval_line(
+        "(defun f (x) (let* ((x (+ x 1)) (y x)) (list x y (g))))",
+        &env,
+    );
+    eval_line(
+        "(defun dup (x) (let* ((x (+ x 1)) (x (* x 2))) (list x (g))))",
+        &env,
+    );
+    eval_line(
+        "(defun s (x) (list (let* ((x (progn (setq x 7) x))) x) x (g)))",
+        &env,
+    );
+    // A closure made by an earlier init sees the variable once it is bound.
+    eval_line(
+        "(defun c (x) (let* ((k (lambda () x)) (x (+ x 1))) (list (funcall k) x)))",
+        &env,
+    );
+    let expect = |x: &str| {
+        assert_eq!(eval_line("(f 5)", &env), format!("(6 6 {x})"));
+        assert_eq!(eval_line("(dup 5)", &env), format!("(12 {x})"));
+        assert_eq!(eval_line("(s 5)", &env), format!("(7 7 {x})"));
+        assert_eq!(eval_line("(c 5)", &env), "(6 6)");
+        assert_eq!(eval_line("x", &env), x);
+    };
+    eval_line("(def x 98)", &env);
+    expect("98");
+    eval_line("(defdynamic x 99)", &env);
+    expect("99");
+}
