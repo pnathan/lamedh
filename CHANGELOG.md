@@ -1,5 +1,22 @@
 # v0.5.1 — unreleased
 
+- **Breaking: a dynamic declaration governs only code elaborated after it
+  (#800, #819, #1007).** `defdynamic`/`defvar` no longer changes definitions
+  that already exist. Their `let` bindings, parameters and references stay
+  lexical on every call path, closures included:
+  `(defun mkx (x) (lambda () x))`, `(setq g (mkx 10))`,
+  `(defdynamic x 99)`, `(funcall g)` returns `10` (was `99`). This fixes
+  compiled code that bound a name lexically and read it dynamically, so a
+  user `(defvar n 0)` broke `char-at`. The rule also holds inside forms the
+  compiler does not handle (`quasiquote`, `catch`, `prog`, ...). `eval` with
+  an explicit environment keeps that environment's view. `eval` and `evlis`
+  with one argument, and `load-file`, see every declaration made when they
+  run. Macro, fexpr and vau bodies are now
+  compiled at definition. A program that expects the old behaviour must
+  proclaim before it defines. The SBCL port keeps the old rule (#1009).
+  Rust embedders: `Symbol` gains `proclaimed_at`; `Lambda`, `Fexpr`, `Macro`
+  and `Vau` gain `compiled`, `dynamic_params` and `elaborated_at`.
+
 - **Truncated values in diagnostics mark circular arrays again (#937).**
   `print_limited` printed a self-containing array as `#(#(#(...` instead of
   `#<circular-array>`, and overflowed when the limit was `usize::MAX`.

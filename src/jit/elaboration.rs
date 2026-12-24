@@ -4026,6 +4026,7 @@ fn synth_symbol(name: &str) -> LispVal {
         id: 0,
         is_keyword: false,
         is_dynamic: false,
+        proclaimed_at: 0,
         special_form: None,
     })))
 }

@@ -237,6 +237,7 @@ impl SymbolTable {
             id,
             is_keyword: false, // gensym names never start with ':'
             is_dynamic: false,
+            proclaimed_at: 0,
             special_form: None, // gensym names are never special forms
         }));
         self.by_id.push(symbol.clone());
@@ -352,6 +353,7 @@ impl SymbolTable {
         let symbol = Shared::new(SharedCell::new(Symbol {
             is_keyword: name.starts_with(':'),
             is_dynamic: false,
+            proclaimed_at: 0,
             special_form,
             id,
             name: name.to_string(),
@@ -393,6 +395,8 @@ struct SharedState {
     /// reference would otherwise pay). Most programs register zero dynamic
     /// variables, so this keeps the common case to a single `Cell` read.
     has_dynamic: Cell<bool>,
+    /// The number of dynamic proclamations made so far (#819).
+    proclamations: Cell<u32>,
     /// Set of enabled capabilities/features (e.g. "SHELL"). Off by default; the
     /// host or a Lisp program must opt in. This is the foundation for
     /// sandboxing (see issue #64).
@@ -562,6 +566,7 @@ impl SharedState {
             condition_flags: SharedCell::new(HashMap::default()),
             dynamic_vars: SharedCell::new(HashSet::default()),
             has_dynamic: Cell::new(false),
+            proclamations: Cell::new(0),
             features: SharedCell::new(HashSet::new()),
             reader_features: SharedCell::new(
                 DEFAULT_READER_FEATURES
@@ -601,6 +606,18 @@ pub struct JitFnHandle {
     seen_generation: Cell<u64>,
 }
 
+/// Restores a frame's horizon on drop, on every exit path.
+pub(crate) struct HorizonGuard<'a> {
+    frame: &'a Environment,
+    number: u32,
+}
+
+impl Drop for HorizonGuard<'_> {
+    fn drop(&mut self) {
+        self.frame.horizon.set(self.number);
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct Environment {
     parent: Option<Shared<Environment>>,
@@ -625,6 +642,10 @@ pub struct Environment {
     /// features). Shared across the whole environment chain via a single
     /// [`Shared`] pointer.
     shared: Shared<SharedState>,
+    /// The last proclamation that code running in this frame sees (#819):
+    /// `u32::MAX` at top level, so every one; in a call frame, the callee's
+    /// elaboration number. Child frames inherit it.
+    horizon: Cell<u32>,
 }
 
 impl PartialEq for Environment {
@@ -660,6 +681,7 @@ impl Environment {
             routing: None,
             slots: SharedCell::new(SlotVec::new()),
             shared: Shared::new(SharedState::new()),
+            horizon: Cell::new(u32::MAX),
         }
     }
 
@@ -671,6 +693,7 @@ impl Environment {
             routing: None,
             slots: SharedCell::new(SlotVec::new()),
             shared: parent.shared.clone(),
+            horizon: parent.horizon.clone(),
         })
     }
 
@@ -691,6 +714,7 @@ impl Environment {
             routing: Some(routing),
             slots: SharedCell::new(slots),
             shared: parent.shared.clone(),
+            horizon: parent.horizon.clone(),
         })
     }
 
@@ -744,6 +768,7 @@ impl Environment {
             routing: Some(routing),
             slots: SharedCell::new(SlotVec::with_capacity(n)),
             shared: parent.shared.clone(),
+            horizon: parent.horizon.clone(),
         })
     }
 
@@ -2443,7 +2468,7 @@ impl Environment {
     ) -> (Option<LispVal>, bool) {
         let (id, name, is_dynamic) = {
             let s = sym.borrow();
-            (s.id, s.name.clone(), s.is_dynamic)
+            (s.id, s.name.clone(), self.is_special(&s))
         };
         let canonical_here = self.shared.symbols.borrow().is_canonical(id, sym);
         let target = if canonical_here || (self.shared.has_dynamic.get() && is_dynamic) {
@@ -2526,6 +2551,88 @@ impl Environment {
         frame.slots.borrow().get(slot as usize).cloned()
     }
 
+    /// Direct lexical-address write for a compile-time-resolved `setq`
+    /// target (issue #800): `depth` frames up the parent chain, then
+    /// `slots[slot] = val`. When that slot does not exist, the write goes to
+    /// the nearest frame from there outward that binds the symbol, so it
+    /// lands on the binding the function's compiled reads read (see
+    /// [`Environment::local_get_lexical`]). Returns `false` when no frame
+    /// binds the symbol; the executor then uses [`Environment::update_sym`].
+    #[inline]
+    pub(crate) fn local_set(
+        &self,
+        depth: u16,
+        slot: u16,
+        sym: &Shared<SharedCell<Symbol>>,
+        val: &LispVal,
+    ) -> bool {
+        let mut frame = self;
+        for _ in 0..depth {
+            let Some(parent) = frame.parent.as_deref() else {
+                return false;
+            };
+            // A runtime `DEF` in a nearer frame shadows the compiled target.
+            if !frame.bindings.borrow().is_empty()
+                && frame.frame_update_existing(self.canonical_id(sym), val)
+            {
+                return true;
+            }
+            frame = parent;
+        }
+        if frame.routing.is_some()
+            && let Some(slot) = frame.slots.borrow_mut().get_mut(slot as usize)
+        {
+            *slot = val.clone();
+            return true;
+        }
+        let id = self.canonical_id(sym);
+        while let Some(parent) = frame.parent.as_deref() {
+            if frame.frame_update_existing(id, val) {
+                return true;
+            }
+            frame = parent;
+        }
+        false
+    }
+
+    /// The canonical id `sym` resolves to in this environment's symbol
+    /// table — the same remap [`Environment::resolve`] performs for
+    /// foreign-namespace symbols (issue #223). The common case (a symbol
+    /// canonical here) never touches the name.
+    fn canonical_id(&self, sym: &Shared<SharedCell<Symbol>>) -> u32 {
+        let own_id = sym.borrow().id;
+        if self.shared.symbols.borrow().is_canonical(own_id, sym) {
+            return own_id;
+        }
+        let name = sym.borrow().name.clone();
+        let table = self.shared.symbols.borrow();
+        match table.get_symbol(&name) {
+            Some(canon) => canon.borrow().id,
+            None => own_id,
+        }
+    }
+
+    /// Read the nearest frame binding of `sym`: the [`Code::LocalGet`]
+    /// fallback when the direct slot read misses (issue #800). The compiler
+    /// emits a `LocalGet` only for a reference elaborated while the symbol
+    /// was not dynamic, so the dynamic flag is not consulted (#819). The walk
+    /// starts here, not at the compiled depth, because a runtime `DEF` can
+    /// bind the symbol in a nearer frame, and ends past it, because a `LET*`
+    /// init runs before that frame binds the later variables:
+    /// `(let* ((x (+ x 1))) x)` reads the outer `x`. `None` when no frame
+    /// binds the symbol; the root is not consulted.
+    pub(crate) fn local_get_lexical(&self, sym: &Shared<SharedCell<Symbol>>) -> Option<LispVal> {
+        let id = self.canonical_id(sym);
+        let mut frame = self;
+        while let Some(parent) = frame.parent.as_deref() {
+            if let Some(v) = frame.frame_get(id) {
+                return Some(v);
+            }
+            frame = parent;
+        }
+        None
+    }
+
     /// Read `id` from THIS frame only (slot or map), cloning the value.
     #[inline]
     pub(crate) fn frame_get(&self, id: u32) -> Option<LispVal> {
@@ -2549,7 +2656,7 @@ impl Environment {
     /// Respects dynamic scoping when any dynamic variable exists.
     pub fn resolve(&self, sym: &Shared<SharedCell<Symbol>>) -> Option<LispVal> {
         let s = sym.borrow();
-        if self.shared.has_dynamic.get() && s.is_dynamic {
+        if self.shared.has_dynamic.get() && self.is_special(&s) {
             // Shallow binding: the current dynamic value is always in the symbol's
             // value cell — O(1), no dynamic-parent chain walk required.
             // is_dynamic is a cached flag set by mark_dynamic(), so this avoids
@@ -3328,7 +3435,7 @@ impl Environment {
     pub fn update_sym(env: &Shared<Environment>, sym: &Shared<SharedCell<Symbol>>, val: LispVal) {
         let (is_dynamic, own_id) = {
             let s = sym.borrow();
-            (s.is_dynamic, s.id)
+            (env.is_special(&s), s.id)
         };
         // `sym` is this namespace's canonical symbol for its id. Checked once,
         // before any name is cloned or hashed: on the common path SETQ never
@@ -3420,7 +3527,7 @@ impl Environment {
     /// the current environment. This supports dynamic variable creation via
     /// SETQ and is intentional behavior for interactive development.
     pub fn update(env: &Shared<Environment>, name: &str, val: LispVal) {
-        if env.shared.has_dynamic.get() && env.is_dynamic(name) {
+        if env.shared.has_dynamic.get() && env.is_special_name(name) {
             // Shallow binding: the symbol cell IS the current binding — write
             // there directly so the change is visible to all frames that read
             // the same cell (O(1), no dynamic-parent chain walk).
@@ -3546,10 +3653,52 @@ impl Environment {
         // Set is_dynamic on the interned symbol so resolve() can use a plain
         // bool field read instead of a HashSet probe on the hot path.
         let sym = self.shared.symbols.borrow_mut().intern(&name);
-        sym.borrow_mut().is_dynamic = true;
+        if !sym.borrow().is_dynamic {
+            let number = self.shared.proclamations.get() + 1;
+            self.shared.proclamations.set(number);
+            let mut s = sym.borrow_mut();
+            s.is_dynamic = true;
+            s.proclaimed_at = number;
+        }
         self.shared.dynamic_vars.borrow_mut().insert(name);
         // Flip the fast-path flag so future lookups take the dynamic-aware path.
         self.shared.has_dynamic.set(true);
+    }
+
+    /// `true` when `sym` is dynamic for code running in this frame: it was
+    /// proclaimed before that code was elaborated (#819).
+    #[inline]
+    pub(crate) fn is_special(&self, sym: &Symbol) -> bool {
+        sym.is_dynamic && sym.proclaimed_at <= self.horizon.get()
+    }
+
+    fn is_special_name(&self, name: &str) -> bool {
+        self.shared
+            .symbols
+            .borrow()
+            .get_symbol(name)
+            .is_some_and(|s| self.is_special(&s.borrow()))
+    }
+
+    /// The number to record on code elaborated in this frame now.
+    pub(crate) fn elaboration_number(&self) -> u32 {
+        self.horizon.get().min(self.shared.proclamations.get())
+    }
+
+    /// Make this new call frame see the proclamations its callee saw.
+    #[inline]
+    pub(crate) fn set_horizon(&self, number: u32) {
+        self.horizon.set(number);
+    }
+
+    /// Let this frame see every proclamation until the guard drops. `EVAL`
+    /// with one argument, `EVLIS` with one, and `LOAD-FILE` use it: they
+    /// elaborate a form when they run it (#819).
+    pub(crate) fn see_all_proclamations(&self) -> HorizonGuard<'_> {
+        HorizonGuard {
+            frame: self,
+            number: self.horizon.replace(u32::MAX),
+        }
     }
 
     /// Get variable value, handling both dynamic and lexical scoping.
@@ -3564,7 +3713,7 @@ impl Environment {
         if !self.shared.has_dynamic.get() {
             return self.get(name);
         }
-        if self.is_dynamic(name) {
+        if self.is_special_name(name) {
             // Shallow binding: the symbol cell holds the current dynamic value — O(1).
             self.shared
                 .symbols
@@ -3971,6 +4120,7 @@ mod worldfork {
                 condition_flags: SharedCell::new(old.condition_flags.borrow().clone()),
                 dynamic_vars: SharedCell::new(old.dynamic_vars.borrow().clone()),
                 has_dynamic: Cell::new(old.has_dynamic.get()),
+                proclamations: Cell::new(old.proclamations.get()),
                 features: SharedCell::new(old.features.borrow().clone()),
                 reader_features: SharedCell::new(old.reader_features.borrow().clone()),
                 jit: SharedCell::new(jit),
@@ -4074,13 +4224,14 @@ mod worldfork {
             if let Some(hit) = self.symbols.get(&key) {
                 return Ok(hit.clone());
             }
-            let (name, id, is_keyword, is_dynamic, special_form) = {
+            let (name, id, is_keyword, is_dynamic, proclaimed_at, special_form) = {
                 let s = old.borrow();
                 (
                     s.name.clone(),
                     s.id,
                     s.is_keyword,
                     s.is_dynamic,
+                    s.proclaimed_at,
                     s.special_form,
                 )
             };
@@ -4091,6 +4242,7 @@ mod worldfork {
                 id,
                 is_keyword,
                 is_dynamic,
+                proclaimed_at,
                 special_form,
             }));
             // Memoize BEFORE filling value/plist: the value can contain a
@@ -4147,6 +4299,7 @@ mod worldfork {
                 routing: old.routing.clone(),
                 slots: SharedCell::new(SlotVec::new()),
                 shared,
+                horizon: old.horizon.clone(),
             });
             self.envs.insert(key, new_env.clone());
             let old_bindings: Vec<(u32, LispVal)> = old
@@ -4239,6 +4392,8 @@ mod worldfork {
                 LispVal::Nil => LispVal::Nil,
                 LispVal::Cons(cell) => self.copy_cons(cell)?,
                 LispVal::Lambda(l) => LispVal::Lambda(crate::Shared::new(Lambda {
+                    dynamic_params: l.dynamic_params.clone(),
+                    elaborated_at: l.elaborated_at,
                     params: l.params.clone(),
                     rest_param: l.rest_param.clone(),
                     body: Box::new(self.copy_val(&l.body)?),
@@ -4252,26 +4407,44 @@ mod worldfork {
                     },
                 })),
                 LispVal::Fexpr(f) => LispVal::Fexpr(Box::new(Fexpr {
+                    dynamic_params: f.dynamic_params.clone(),
+                    elaborated_at: f.elaborated_at,
                     params: f.params.clone(),
                     body: Box::new(self.copy_val(&f.body)?),
                     env: self.copy_env(&f.env)?,
                     param_ids: f.param_ids.clone(),
+                    compiled: match &f.compiled {
+                        Some(c) => Some(self.copy_code(c)?),
+                        None => None,
+                    },
                 })),
                 LispVal::Macro(m) => LispVal::Macro(Shared::new(Macro {
+                    dynamic_params: m.dynamic_params.clone(),
+                    elaborated_at: m.elaborated_at,
                     params: m.params.clone(),
                     rest_param: m.rest_param.clone(),
                     body: Box::new(self.copy_val(&m.body)?),
                     env: self.copy_env(&m.env)?,
                     param_ids: m.param_ids.clone(),
                     rest_param_id: m.rest_param_id,
+                    compiled: match &m.compiled {
+                        Some(c) => Some(self.copy_code(c)?),
+                        None => None,
+                    },
                 })),
                 LispVal::Vau(v) => LispVal::Vau(Box::new(Vau {
+                    dynamic_params: v.dynamic_params.clone(),
+                    elaborated_at: v.elaborated_at,
                     operands_param: v.operands_param.clone(),
                     env_param: v.env_param.clone(),
                     body: Box::new(self.copy_val(&v.body)?),
                     env: self.copy_env(&v.env)?,
                     operands_param_id: v.operands_param_id,
                     env_param_id: v.env_param_id,
+                    compiled: match &v.compiled {
+                        Some(c) => Some(self.copy_code(c)?),
+                        None => None,
+                    },
                 })),
                 LispVal::HashTable(h) => {
                     let key = Shared::as_ptr(h) as usize;
@@ -4469,8 +4642,14 @@ mod worldfork {
                 }
                 Code::SetVar(pairs) => {
                     let mut out = Vec::with_capacity(pairs.len());
-                    for (sym, code) in pairs {
-                        out.push((self.copy_symbol(sym)?, self.copy_code(code)?));
+                    for (target, code) in pairs {
+                        out.push((
+                            crate::SetTarget {
+                                sym: self.copy_symbol(&target.sym)?,
+                                slot: target.slot,
+                            },
+                            self.copy_code(code)?,
+                        ));
                     }
                     Code::SetVar(out)
                 }
@@ -4520,6 +4699,7 @@ mod worldfork {
                     params,
                     body_forms,
                     compiled_body,
+                    elaborated_at,
                 } => {
                     let mut bf = Vec::with_capacity(body_forms.len());
                     for f in body_forms {
@@ -4529,6 +4709,7 @@ mod worldfork {
                         params: self.copy_val(params)?,
                         body_forms: bf,
                         compiled_body: self.copy_code(compiled_body)?,
+                        elaborated_at: *elaborated_at,
                     }
                 }
                 Code::Interp(v) => Code::Interp(self.copy_val(v)?),

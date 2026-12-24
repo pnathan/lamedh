@@ -797,8 +797,8 @@ is an error; each `var` must be a non-keyword symbol other than `T`; each
 the next `val` is evaluated) and the last value is returned. Each
 assignment resolves its target as follows (`Environment::update_sym`):
 1. If the symbol is dynamic, write its global value cell. Read together
-   with the dynamic-variables paragraph, this is coherent: once a symbol
-   is dynamic, `LET`, lambda parameters, and every other binding form
+   with the dynamic-variables paragraph, this is coherent: where a symbol
+   was dynamic at elaboration, `LET`, lambda parameters, and every other binding form
    install a *dynamic* binding for it (saving and later restoring the
    same cell) rather than a frame slot, so `(let ((x 1)) (setq x 2) x)`
    is `2` whether or not `x` is dynamic.
@@ -810,18 +810,21 @@ assignment resolves its target as follows (`Environment::update_sym`):
    ((x 1)) (setq y 2) y)` is `2` and `y` is unbound afterwards. `SETQ` of
    an unknown name is never an error.
 
-**Dynamic variables use shallow binding, and declaring a symbol dynamic
-is global, retroactive, and irreversible.** `(defdynamic name init
-[docstring])` — also spelled `(defvar ...)`, the same special form —
-requires an `init` form (a one-operand `(defdynamic *x*)` is an error),
-marks the symbol dynamic in the environment's shared registry, then
-evaluates `init` and stores it in the symbol's global value cell, and
-returns the symbol. (The reference prints a warning to stderr when the
-name lacks `*earmuffs*`; that is not normative.) From that moment:
-- resolution of that symbol, in **every** frame and every already-created
-  closure, reads the global cell (`resolve` checks the flag on each
-  reference, not at binding time): `(defun f (x) (lambda () x))`, `(setq g
-  (f 10))`, `(defdynamic x 99)`, `(funcall g)` yields `99`;
+**Dynamic variables use shallow binding. Specialness is fixed at
+elaboration.** `(defdynamic name init [docstring])` — also spelled
+`(defvar ...)`, the same special form — requires an `init` form (a
+one-operand `(defdynamic *x*)` is an error), marks the symbol dynamic in
+the environment's shared registry, then evaluates `init` and stores it in
+the symbol's global value cell, and returns the symbol. (The reference
+prints a warning to stderr when the name lacks `*earmuffs*`; that is not
+normative.) A definition (`LAMBDA`, `DEFUN`, a macro, fexpr or `VAU`
+operative) is *elaborated* when it is read into its callable form; a form
+nested in it is elaborated with it. The declaration governs forms
+elaborated after it, and no others:
+- a binding or reference elaborated before the declaration stays lexical:
+  `(defun f (x) (lambda () x))`, `(setq g (f 10))`, `(defdynamic x 99)`,
+  `(funcall g)` yields `10`, and `(f 5)` still binds `x` lexically;
+- a free reference reads the global cell unless a lexical frame binds it;
 - every binding form (`LET`, `LET*`, lambda and macro parameters, `PROG`
   variables, `FOR`) binds it by saving the cell's current contents,
   installing the new value, and **restoring the saved contents when the
@@ -833,10 +836,15 @@ name lacks `*earmuffs*`; that is not normative.) From that moment:
 - `SETQ` writes the cell (rule 1 above), so an assignment inside a
   dynamic binding is visible to callers until the binding exits and is
   then undone by the restore;
-- there is no undeclare. This matches CL's `(proclaim '(special x))`
-  and a host must reproduce it exactly; scoping the declaration to a
-  file or module, or letting live closures keep their lexical slots, is
-  a conformance failure.
+- there is no undeclare. Scoping the declaration to a file or module, or
+  letting a later declaration change already elaborated code, is a
+  conformance failure.
+
+A call frame sees the declarations that its callee's definition saw, so
+the rule holds for every form in the body. `EVAL` with an explicit
+environment keeps the number of that environment. `EVAL` with one
+argument, `EVLIS` with one argument and `LOAD-FILE` elaborate each form
+when they evaluate it, so they see every declaration made by then.
 Symbols in the registry are shared by an environment and all its lexical
 children (and copied by a world fork); `(make-environment)` with no
 arguments starts with an empty registry (Part IV).

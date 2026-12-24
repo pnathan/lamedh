@@ -40,13 +40,12 @@ pub(super) fn apply_apply(
         }
         LispVal::Fexpr(f) => {
             let new_env = Environment::new_child_with_dynamic(&f.env, env);
-            let has_dyn = new_env.has_any_dynamic();
+            new_env.set_horizon(f.elaborated_at);
             let mut _guards: Vec<DynamicBinding> = Vec::new();
             if f.params.len() == 1 {
                 let fexpr_arg_list = vec_to_list(unpacked_args);
-                if has_dyn
+                if f.dynamic_params.contains(&f.param_ids[0])
                     && let Some(sym) = new_env.symbol_by_id(f.param_ids[0])
-                    && sym.borrow().is_dynamic
                 {
                     _guards.push(DynamicBinding::install(sym, fexpr_arg_list));
                 } else {
@@ -68,9 +67,8 @@ pub(super) fn apply_apply(
                     ));
                 }
                 for (id, arg) in f.param_ids.iter().zip(unpacked_args) {
-                    if has_dyn
+                    if f.dynamic_params.contains(id)
                         && let Some(sym) = new_env.symbol_by_id(*id)
-                        && sym.borrow().is_dynamic
                     {
                         _guards.push(DynamicBinding::install(sym, arg));
                         continue;
@@ -78,7 +76,12 @@ pub(super) fn apply_apply(
                     new_env.set_id(*id, arg);
                 }
             }
-            eval(&f.body, &new_env)
+            // Run the compiled body, as a direct call does, so both agree on
+            // the bindings (#800). The guards live until it returns.
+            match &f.compiled {
+                Some(compiled) => super::compile::exec(compiled, &new_env),
+                None => eval(&f.body, &new_env),
+            }
         }
         LispVal::Vau(v) => {
             // Via APPLY, args are already evaluated; treat them as the operand list.
@@ -89,19 +92,17 @@ pub(super) fn apply_apply(
             // VAU construction time -- while also guarding dynamic
             // parameter names (issue #461) instead of a dead lexical write.
             let new_env = Environment::new_child_with_dynamic(&v.env, env);
-            let has_dyn = new_env.has_any_dynamic();
+            new_env.set_horizon(v.elaborated_at);
             let mut _guards: Vec<DynamicBinding> = Vec::new();
-            if has_dyn
+            if v.dynamic_params.contains(&v.operands_param_id)
                 && let Some(sym) = new_env.symbol_by_id(v.operands_param_id)
-                && sym.borrow().is_dynamic
             {
                 _guards.push(DynamicBinding::install(sym, arg_list));
             } else {
                 new_env.set_id(v.operands_param_id, arg_list);
             }
-            if has_dyn
+            if v.dynamic_params.contains(&v.env_param_id)
                 && let Some(sym) = new_env.symbol_by_id(v.env_param_id)
-                && sym.borrow().is_dynamic
             {
                 _guards.push(DynamicBinding::install(
                     sym,
@@ -110,7 +111,12 @@ pub(super) fn apply_apply(
             } else {
                 new_env.set_id(v.env_param_id, LispVal::Environment(env.clone()));
             }
-            eval(&v.body, &new_env)
+            // Run the compiled body, as a direct call does, so both agree on
+            // the bindings (#800). The guards live until it returns.
+            match &v.compiled {
+                Some(compiled) => super::compile::exec(compiled, &new_env),
+                None => eval(&v.body, &new_env),
+            }
         }
         _ => apply(&func, &unpacked_args, env),
     }
