@@ -40,6 +40,7 @@ pub(super) fn apply_apply(
         }
         LispVal::Fexpr(f) => {
             let new_env = Environment::new_child_with_dynamic(&f.env, env);
+            new_env.set_horizon(f.elaborated_at);
             let mut _guards: Vec<DynamicBinding> = Vec::new();
             if f.params.len() == 1 {
                 let fexpr_arg_list = vec_to_list(unpacked_args);
@@ -91,6 +92,7 @@ pub(super) fn apply_apply(
             // VAU construction time -- while also guarding dynamic
             // parameter names (issue #461) instead of a dead lexical write.
             let new_env = Environment::new_child_with_dynamic(&v.env, env);
+            new_env.set_horizon(v.elaborated_at);
             let mut _guards: Vec<DynamicBinding> = Vec::new();
             if v.dynamic_params.contains(&v.operands_param_id)
                 && let Some(sym) = new_env.symbol_by_id(v.operands_param_id)

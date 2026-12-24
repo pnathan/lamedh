@@ -78,6 +78,7 @@ fn test_print_fexpr() {
         param_ids: vec![0],
         compiled: None,
         dynamic_params: Default::default(),
+        elaborated_at: 0,
     }));
     assert_eq!(print(&fexpr), "<fexpr>");
 }
@@ -96,6 +97,7 @@ fn test_print_macro() {
         rest_param_id: None,
         compiled: None,
         dynamic_params: Default::default(),
+        elaborated_at: 0,
     }));
     assert_eq!(print(&mac), "<macro>");
 }
@@ -112,6 +114,7 @@ fn test_print_macro_with_rest_param() {
         rest_param_id: Some(0),
         compiled: None,
         dynamic_params: Default::default(),
+        elaborated_at: 0,
     }));
     assert_eq!(print(&mac), "<macro>");
 }
@@ -149,6 +152,7 @@ fn test_print_lambda() {
         rest_param_id: None,
         compiled: None,
         dynamic_params: Default::default(),
+        elaborated_at: 0,
     }));
     assert_eq!(print(&lam), "<lambda>");
 }

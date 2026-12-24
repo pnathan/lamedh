@@ -48,6 +48,8 @@ enum ScopeLevel {
 }
 
 thread_local! {
+    /// The proclamation number of the elaboration in progress (#819).
+    static COMPILE_NUMBER: std::cell::Cell<u32> = const { std::cell::Cell::new(u32::MAX) };
     static COMPILE_SCOPE: std::cell::RefCell<Vec<ScopeLevel>> =
         const { std::cell::RefCell::new(Vec::new()) };
 }
@@ -81,7 +83,7 @@ const NO_SLOT: u16 = u16::MAX;
 fn scope_lookup(sym: &crate::Symbol) -> Option<(u16, u16)> {
     // A parameter that is dynamic now is bound in the symbol cell, never in
     // a frame.
-    if sym.is_dynamic {
+    if is_special(sym) {
         return None;
     }
     COMPILE_SCOPE.with(|s| {
@@ -164,9 +166,28 @@ fn param_scope_level(params: &LispVal) -> ScopeLevel {
 /// Compile a lambda body under its parameter scope (issue #200 M3): the
 /// raw-`(lambda …)` path in `make_lambda` enters here so its body gets the
 /// same lexical addressing as bodies compiled via `MakeLambda`.
-pub(super) fn compile_lambda_body(params: &LispVal, body: &LispVal) -> Shared<crate::Code> {
-    let _g = ScopeGuard::push(param_scope_level(params));
-    compile(body)
+pub(super) fn compile_lambda_body(
+    params: &LispVal,
+    body: &LispVal,
+    number: u32,
+) -> Shared<crate::Code> {
+    with_compile_number(number, || {
+        let _g = ScopeGuard::push(param_scope_level(params));
+        compile(body)
+    })
+}
+
+/// Compile as of proclamation `number`.
+fn with_compile_number<T>(number: u32, f: impl FnOnce() -> T) -> T {
+    let outer = COMPILE_NUMBER.replace(number);
+    let out = f();
+    COMPILE_NUMBER.set(outer);
+    out
+}
+
+/// `true` when `sym` is dynamic for the code being compiled.
+fn is_special(sym: &crate::Symbol) -> bool {
+    sym.is_dynamic && sym.proclaimed_at <= COMPILE_NUMBER.get()
 }
 
 pub(super) fn compile(form: &LispVal) -> Shared<crate::Code> {
@@ -402,7 +423,7 @@ fn compile_let(rest: &LispVal, form: &LispVal) -> crate::Code {
         };
         if let LispVal::Symbol(s) = &pair[0] {
             let sb = s.borrow();
-            if sb.is_dynamic || check_bindable(&sb.name, "LET").is_err() {
+            if is_special(&sb) || check_bindable(&sb.name, "LET").is_err() {
                 // Dynamic bindings require RAII guards; constant/keyword
                 // targets must error via the tree-walker (#237) — fall back.
                 return Code::Interp(form.clone());
@@ -485,7 +506,7 @@ fn compile_let_star(rest: &LispVal, form: &LispVal) -> crate::Code {
             return Code::Interp(form.clone());
         };
         let sb = s.borrow();
-        if sb.is_dynamic || check_bindable(&sb.name, "LET*").is_err() {
+        if is_special(&sb) || check_bindable(&sb.name, "LET*").is_err() {
             return Code::Interp(form.clone());
         }
         pairs.push((sb.id, pair[1].clone()));
@@ -619,7 +640,7 @@ fn compile_for(rest: &LispVal, form: &LispVal) -> crate::Code {
     let var_id = match &spec[0] {
         LispVal::Symbol(s) => {
             let sb = s.borrow();
-            if sb.is_dynamic || check_bindable(&sb.name, "FOR").is_err() {
+            if is_special(&sb) || check_bindable(&sb.name, "FOR").is_err() {
                 return Code::Interp(form.clone());
             }
             sb.id
@@ -696,13 +717,9 @@ fn compile_lambda(rest: &LispVal, form: &LispVal) -> crate::Code {
     };
     // Parameter specialness is fixed now, when the enclosing body is
     // elaborated, not when the closure is later constructed (#800, #819).
-    let dynamic_params = param_symbols(params)
-        .iter()
-        .filter(|s| s.borrow().is_dynamic)
-        .map(|s| s.borrow().id)
-        .collect();
+    let elaborated_at = COMPILE_NUMBER.get();
     Code::MakeLambda {
-        dynamic_params,
+        elaborated_at,
         params: params.clone(),
         body_forms,
         compiled_body,
@@ -893,7 +910,7 @@ pub(super) fn exec_step(
             params,
             body_forms,
             compiled_body,
-            dynamic_params,
+            elaborated_at,
         } => {
             // Reconstruct the same raw body form `make_lambda` would build (a
             // lone expression, or a PROGN wrapper for several) so the closure's
@@ -909,7 +926,7 @@ pub(super) fn exec_step(
                 params,
                 &final_body,
                 compiled_body.clone(),
-                Some(dynamic_params),
+                *elaborated_at,
                 env,
             )))
         }
@@ -1223,7 +1240,7 @@ fn call_step(
         };
         // Only a successful expansion is cached — an expansion that
         // errors must be retried on the next call, never memoized.
-        let compiled = compile(&expanded);
+        let compiled = with_compile_number(env.elaboration_number(), || compile(&expanded));
         *expansion.borrow_mut() = Some(CachedExpansion {
             macro_id: m.clone(),
             code: compiled.clone(),
@@ -1324,6 +1341,7 @@ fn call_step(
                     lambda.env.clone(),
                     lambda.param_routing.clone(),
                     eval_args,
+                    lambda.elaborated_at,
                 ));
             }
             Some(rest_param_id) if eval_args.len() >= lambda.params.len() => {
@@ -1338,6 +1356,7 @@ fn call_step(
                     eval_args,
                 );
                 new_env.set_id(rest_param_id, vec_to_list(rest));
+                new_env.set_horizon(lambda.elaborated_at);
                 return Ok(TcoStep::ExecTail(compiled_body.clone(), new_env));
             }
             // Arity mismatch — fall through to `apply` for the error.

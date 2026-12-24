@@ -522,3 +522,48 @@ fn test_runtime_def_in_a_nearer_frame_shadows_compiled_targets() {
     assert_eq!(eval_line("(r 1)", &env), "3");
     assert_eq!(eval_line("(call-r)", &env), "3");
 }
+
+// Forms the compiler leaves to the tree-walker see the proclamations that
+// their definition saw.
+#[test]
+fn test_late_proclamation_does_not_reach_uncompiled_forms() {
+    let env = env_with_stdlib();
+    eval_line("(defmacro m (x) `(list ,x))", &env);
+    eval_line("(defun q (x) `(a ,x))", &env);
+    eval_line("(defun c (x) (catch 'c x))", &env);
+    eval_line("(defun k (x) (case x (5 'five) (t x)))", &env);
+    eval_line("(defun s (x) (catch 'c (setq x 6)) x)", &env);
+    eval_line("(defun l (x) (catch 'c (let ((x 6)) x)))", &env);
+    eval_line("(defun g () x)", &env);
+    eval_line("(defun b () (catch 'c (let ((x 6)) (setq x 7) (g))))", &env);
+    eval_line("(defun p (x) (prog (y) (setq y x) (return y)))", &env);
+    eval_line("(defun e (x) (eval 'x))", &env);
+    eval_line(
+        "(defun n (x) (catch 'c (funcall (lambda () (list x (g))))))",
+        &env,
+    );
+    eval_line("(defdynamic x 99)", &env);
+
+    assert_eq!(eval_line("(m 5)", &env), "(5)");
+    assert_eq!(eval_line("(q 5)", &env), "(A 5)");
+    assert_eq!(eval_line("(c 5)", &env), "5");
+    assert_eq!(eval_line("(k 5)", &env), "FIVE");
+    assert_eq!(eval_line("(list (s 5) x)", &env), "(6 99)");
+    assert_eq!(eval_line("(l 5)", &env), "6");
+    assert_eq!(eval_line("(b)", &env), "99");
+    assert_eq!(eval_line("(p 5)", &env), "5");
+    assert_eq!(eval_line("(e 5)", &env), "5");
+    assert_eq!(eval_line("(n 5)", &env), "(5 99)");
+    // Top-level code is elaborated after the proclamation.
+    assert_eq!(eval_line("(catch 'c (let ((x 1)) (g)))", &env), "1");
+    eval_line("(defun c2 (x) (catch 'c (g)))", &env);
+    assert_eq!(eval_line("(c2 5)", &env), "5");
+}
+
+#[test]
+fn test_late_proclamation_does_not_break_library_macros() {
+    let env = env_with_stdlib();
+    eval_line("(defdynamic fields 99)", &env);
+    eval_line("(defrecord P (a int64))", &env);
+    assert_eq!(eval_line("(P-a (make-P 3))", &env), "3");
+}

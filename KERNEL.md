@@ -840,10 +840,9 @@ elaborated after it, and no others:
   letting a later declaration change already elaborated code, is a
   conformance failure.
 
-Known divergences of the reference: references, `SETQ` and binding forms
-inside `QUASIQUOTE`, `CATCH`, `BLOCK`, `CASE`, `PROG`, `HANDLER-CASE`,
-`FLET`, `LABELS` and other forms it does not compile still read the
-declaration at run time (#1007 covers the binding forms).
+A call frame sees the declarations that its callee's definition saw, so
+the rule holds for every form in the body, and for `EVAL` in that
+environment.
 Symbols in the registry are shared by an environment and all its lexical
 children (and copied by a world fork); `(make-environment)` with no
 arguments starts with an empty registry (Part IV).

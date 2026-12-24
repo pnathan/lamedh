@@ -1159,6 +1159,10 @@ pub struct Symbol {
     /// `Environment::resolve`, replacing the `dynamic_vars` set probe on the
     /// hot evaluation path.
     pub is_dynamic: bool,
+    /// The proclamation number that made this symbol dynamic, counted from 1;
+    /// 0 while it is lexical. Code elaborated before that number treats the
+    /// symbol as lexical (#819).
+    pub proclaimed_at: u32,
     /// Precomputed special-form tag.  `None` for ordinary symbols (the
     /// overwhelmingly common case — every user-defined function call pays zero
     /// cost for this field).  Set once at [`environment::SymbolTable::intern`]
@@ -1375,8 +1379,8 @@ pub enum Code {
         body_forms: Vec<LispVal>,
         /// The body pre-compiled once at enclosing-compile time.
         compiled_body: Shared<Code>,
-        /// Symbol ids of the parameters that were dynamic then.
-        dynamic_params: Vec<u32>,
+        /// The proclamation number at enclosing-compile time.
+        elaborated_at: u32,
     },
     /// Fallback: call the tree-walking `eval` on the original AST form.
     Interp(LispVal),
@@ -1422,6 +1426,10 @@ pub struct Lambda {
     /// elaborated. Only these bind dynamically; a later proclamation changes
     /// nothing here (#800, #819). Excluded from [`PartialEq`].
     pub dynamic_params: Shared<Vec<u32>>,
+    /// The proclamation number when the body was elaborated: a symbol
+    /// proclaimed after it is lexical in this body. Excluded from
+    /// [`PartialEq`].
+    pub elaborated_at: u32,
 }
 
 impl PartialEq for Lambda {
@@ -1465,6 +1473,10 @@ pub struct Fexpr {
     /// elaborated. Only these bind dynamically; a later proclamation changes
     /// nothing here (#800, #819). Excluded from [`PartialEq`].
     pub dynamic_params: Shared<Vec<u32>>,
+    /// The proclamation number when the body was elaborated: a symbol
+    /// proclaimed after it is lexical in this body. Excluded from
+    /// [`PartialEq`].
+    pub elaborated_at: u32,
 }
 
 impl PartialEq for Fexpr {
@@ -1507,6 +1519,10 @@ pub struct Macro {
     /// elaborated. Only these bind dynamically; a later proclamation changes
     /// nothing here (#800, #819). Excluded from [`PartialEq`].
     pub dynamic_params: Shared<Vec<u32>>,
+    /// The proclamation number when the body was elaborated: a symbol
+    /// proclaimed after it is lexical in this body. Excluded from
+    /// [`PartialEq`].
+    pub elaborated_at: u32,
 }
 
 impl PartialEq for Macro {
@@ -1569,6 +1585,10 @@ pub struct Vau {
     /// elaborated. Only these bind dynamically; a later proclamation changes
     /// nothing here (#800, #819). Excluded from [`PartialEq`].
     pub dynamic_params: Shared<Vec<u32>>,
+    /// The proclamation number when the body was elaborated: a symbol
+    /// proclaimed after it is lexical in this body. Excluded from
+    /// [`PartialEq`].
+    pub elaborated_at: u32,
 }
 
 impl PartialEq for Vau {
@@ -3489,6 +3509,7 @@ impl From<bool> for LispVal {
                 id: 0, // un-interned; never used as a binding key
                 is_keyword: false,
                 is_dynamic: false,
+                proclaimed_at: 0,
                 special_form: None,
             })))
         } else {

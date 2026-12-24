@@ -88,7 +88,7 @@ pub(super) fn eval_for(rest: &LispVal, env: &Shared<Environment>) -> Result<TcoS
 
     let body = &args[1..];
     let loop_env = Environment::new_child(env);
-    let is_dyn = var_sym.borrow().is_dynamic;
+    let is_dyn = env.is_special(&var_sym.borrow());
     let _dyn_guard = if is_dyn {
         Some(DynamicBinding::install(
             var_sym.clone(),
@@ -174,6 +174,7 @@ pub(super) fn apply_unevaluated(
 
     if let LispVal::Vau(vau) = func {
         let new_env = Environment::new_child_with_dynamic(&vau.env, env);
+        new_env.set_horizon(vau.elaborated_at);
         let mut guards: Vec<DynamicBinding> = Vec::new();
         if vau.dynamic_params.contains(&vau.operands_param_id)
             && let Some(sym) = new_env.symbol_by_id(vau.operands_param_id)
@@ -218,6 +219,7 @@ pub(super) fn apply_unevaluated(
 
     if let LispVal::Fexpr(fexpr) = func {
         let new_env = Environment::new_child_with_dynamic(&fexpr.env, env);
+        new_env.set_horizon(fexpr.elaborated_at);
         let mut guards: Vec<DynamicBinding> = Vec::new();
         if fexpr.param_ids.len() == 1 {
             let id = fexpr.param_ids[0];
@@ -348,6 +350,7 @@ pub(super) fn enter_lambda(
     env: &Shared<Environment>,
 ) -> Result<TcoStep, LispError> {
     let new_env = Environment::new_child_with_dynamic(&lambda.env, env);
+    new_env.set_horizon(lambda.elaborated_at);
     let mut guards: Vec<DynamicBinding> = Vec::new();
     if let Some(rest_param_id) = lambda.rest_param_id {
         if eval_args.len() < lambda.params.len() {
@@ -1559,7 +1562,7 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
                                     return Ok(TcoStep::Done(Err(e)));
                                 }
                                 let sb = s.borrow();
-                                if has_dyn && sb.is_dynamic {
+                                if has_dyn && env.is_special(&sb) {
                                     drop(sb);
                                     prog_guards
                                         .push(DynamicBinding::install(s.clone(), LispVal::Nil));
@@ -1709,7 +1712,7 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
                         }
                         for (s, v) in bound {
                             let sb = s.borrow();
-                            if sb.is_dynamic {
+                            if env.is_special(&sb) {
                                 // Shallow binding: install value in the symbol cell.
                                 drop(sb);
                                 dynamic_guards.push(DynamicBinding::install(s.clone(), v));
@@ -1761,7 +1764,7 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
                                 }
                                 let v = eval(&pair[1], &let_env)?;
                                 let sb = s.borrow();
-                                if sb.is_dynamic {
+                                if env.is_special(&sb) {
                                     drop(sb);
                                     dynamic_guards.push(DynamicBinding::install(s.clone(), v));
                                 } else {
@@ -1878,11 +1881,14 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
                         // Compile the body once at definition time so it
                         // keeps the bindings and references resolved then
                         // (#800, #819).
-                        let compiled_body = super::compile::compile_lambda_body(&args[0], &body);
+                        let elaborated_at = env.elaboration_number();
+                        let compiled_body =
+                            super::compile::compile_lambda_body(&args[0], &body, elaborated_at);
                         let dynamic_params =
                             super::functions::dynamic_ids([op_param_id, env_param_id], env);
                         Ok(TcoStep::Done(Ok(LispVal::Vau(Box::new(crate::Vau {
                             dynamic_params,
+                            elaborated_at,
                             operands_param: op_param,
                             env_param,
                             body: Box::new(body),

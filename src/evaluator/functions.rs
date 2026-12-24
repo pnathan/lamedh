@@ -7,8 +7,9 @@ pub(super) fn make_lambda(
     env: &Shared<Environment>,
 ) -> Result<LispVal, LispError> {
     // Compile the body once at definition time for the fast execute path.
-    let compiled_body = super::compile::compile_lambda_body(params, body);
-    build_lambda(params, body, compiled_body, None, env)
+    let number = env.elaboration_number();
+    let compiled_body = super::compile::compile_lambda_body(params, body, number);
+    build_lambda(params, body, compiled_body, number, env)
 }
 
 /// Construct a [`crate::Lambda`] from `params`/`body` and an already-compiled
@@ -51,9 +52,8 @@ pub(super) fn build_lambda(
     params: &LispVal,
     body: &LispVal,
     compiled_body: Shared<crate::Code>,
-    // Symbol ids of the parameters that were dynamic when an enclosing body
-    // was compiled; `None` when this construction is itself the elaboration.
-    elaborated_dynamic: Option<&[u32]>,
+    // The proclamation number at which `compiled_body` was elaborated.
+    elaborated_at: u32,
     env: &Shared<Environment>,
 ) -> Result<LispVal, LispError> {
     let (p_list, dotted_tail) = param_list_to_vec(params, "lambda")?;
@@ -67,11 +67,8 @@ pub(super) fn build_lambda(
     let mut rest_param_id: Option<u32> = None;
     let mut dynamic_params: Vec<u32> = Vec::new();
     let mut note_dynamic = |s: &Shared<SharedCell<crate::Symbol>>, id: u32| {
-        let dynamic = match elaborated_dynamic {
-            Some(ids) => ids.contains(&s.borrow().id),
-            None => env.symbol_id_is_dynamic(id),
-        };
-        if dynamic {
+        let s = s.borrow();
+        if s.is_dynamic && s.proclaimed_at <= elaborated_at {
             dynamic_params.push(id);
         }
     };
@@ -143,18 +140,21 @@ pub(super) fn build_lambda(
         rest_param_id,
         compiled: Some(compiled_body),
         dynamic_params: crate::Shared::new(dynamic_params),
+        elaborated_at,
     })))
 }
 
-/// The ids among `ids` that are dynamic now. An operative's construction is
-/// its elaboration, so this set never changes afterwards (#800, #819).
+/// The ids among `ids` that are dynamic for code elaborated in `env` now.
 pub(super) fn dynamic_ids(
     ids: impl IntoIterator<Item = u32>,
     env: &Shared<Environment>,
 ) -> Shared<Vec<u32>> {
     Shared::new(
         ids.into_iter()
-            .filter(|id| env.symbol_id_is_dynamic(*id))
+            .filter(|id| {
+                env.symbol_by_id(*id)
+                    .is_some_and(|s| env.is_special(&s.borrow()))
+            })
             .collect(),
     )
 }
@@ -200,10 +200,12 @@ pub(super) fn make_fexpr(
     )?;
     // Compile the body once at definition time so it keeps the bindings
     // and references resolved then (#800, #819).
-    let compiled_body = super::compile::compile_lambda_body(params, body);
+    let elaborated_at = env.elaboration_number();
+    let compiled_body = super::compile::compile_lambda_body(params, body, elaborated_at);
     let dynamic_params = dynamic_ids(param_ids.iter().copied(), env);
     Ok(LispVal::Fexpr(Box::new(crate::Fexpr {
         dynamic_params,
+        elaborated_at,
         params: params_vec,
         body: Box::new(body.clone()),
         env: env.clone(),
@@ -278,10 +280,12 @@ pub(super) fn make_macro(
     )?;
     // Compile the body once at definition time so it keeps the bindings
     // and references resolved then (#800, #819).
-    let compiled_body = super::compile::compile_lambda_body(params, body);
+    let elaborated_at = env.elaboration_number();
+    let compiled_body = super::compile::compile_lambda_body(params, body, elaborated_at);
     let dynamic_params = dynamic_ids(param_ids.iter().copied().chain(rest_param_id), env);
     Ok(LispVal::Macro(Shared::new(crate::Macro {
         dynamic_params,
+        elaborated_at,
         params: params_vec,
         rest_param,
         body: Box::new(body.clone()),
@@ -370,6 +374,7 @@ pub(super) fn expand_macro(
     _env: &Shared<Environment>,
 ) -> Result<LispVal, LispError> {
     let macro_env = Environment::new_child(&m.env);
+    macro_env.set_horizon(m.elaborated_at);
     let mut guards: Vec<DynamicBinding> = Vec::new();
 
     if let Some(rest_param_id) = m.rest_param_id {
@@ -500,6 +505,7 @@ pub(super) enum TcoStep {
         Shared<Environment>,
         Shared<Vec<u32>>,
         crate::environment::SlotVec,
+        u32,
     ),
 }
 
@@ -585,10 +591,11 @@ pub(super) fn trampoline_loop(first: TcoStep) -> Result<LispVal, LispError> {
             first_guards = g;
             (Stepping::Code(c), e)
         }
-        TcoStep::ExecSlots(c, parent, routing, slots) => (
-            Stepping::Code(c),
-            Environment::new_child_with_slots(&parent, routing, slots),
-        ),
+        TcoStep::ExecSlots(c, parent, routing, slots, number) => {
+            let env = Environment::new_child_with_slots(&parent, routing, slots);
+            env.set_horizon(number);
+            (Stepping::Code(c), env)
+        }
     };
     let mut guards = DynamicGuardStack(Vec::new());
     guards.absorb(first_guards);
@@ -618,7 +625,7 @@ pub(super) fn trampoline_loop(first: TcoStep) -> Result<LispVal, LispError> {
                 current_env = new_env;
                 guards.absorb(new_guards);
             }
-            TcoStep::ExecSlots(new_code, parent, routing, slots) => {
+            TcoStep::ExecSlots(new_code, parent, routing, slots, number) => {
                 current = Stepping::Code(new_code);
                 // Every step this loop takes is the tail of the code running
                 // in `current_env`, so once nothing else holds that frame it
@@ -634,6 +641,7 @@ pub(super) fn trampoline_loop(first: TcoStep) -> Result<LispVal, LispError> {
                 if let Err(slots) = slots {
                     current_env = Environment::new_child_with_slots(&parent, routing, slots);
                 }
+                current_env.set_horizon(number);
             }
         }
     }

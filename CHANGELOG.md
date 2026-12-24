@@ -1,20 +1,19 @@
 # v0.5.1 — unreleased
 
 - **Breaking: a dynamic declaration governs only code elaborated after it
-  (#800, #819).** `defdynamic`/`defvar` no longer changes definitions that
-  already exist. Their `let` bindings, parameters and references stay
+  (#800, #819, #1007).** `defdynamic`/`defvar` no longer changes definitions
+  that already exist. Their `let` bindings, parameters and references stay
   lexical on every call path, closures included:
   `(defun mkx (x) (lambda () x))`, `(setq g (mkx 10))`,
   `(defdynamic x 99)`, `(funcall g)` returns `10` (was `99`). This fixes
   compiled code that bound a name lexically and read it dynamically, so a
-  user `(defvar n 0)` broke `char-at`. Macro, fexpr and vau bodies are now
-  compiled at definition. Define-before-proclaim programs that expect the
-  old behaviour must proclaim first. References, `setq` and
-  binding forms inside forms the compiler does not handle (`quasiquote`,
-  `catch`, `block`, `case`, `prog`, `handler-case`, `flet`, `labels`, ...)
-  still read the flag at run time.
-  The SBCL port keeps the old rule (#1009). Rust embedders: `Lambda`, `Fexpr`,
-  `Macro` and `Vau` gain public `compiled`/`dynamic_params` fields.
+  user `(defvar n 0)` broke `char-at`. The rule also holds inside forms the
+  compiler does not handle (`quasiquote`, `catch`, `prog`, ...) and for
+  `eval` in a function's environment. Macro, fexpr and vau bodies are now
+  compiled at definition. A program that expects the old behaviour must
+  proclaim before it defines. The SBCL port keeps the old rule (#1009).
+  Rust embedders: `Symbol` gains `proclaimed_at`; `Lambda`, `Fexpr`, `Macro`
+  and `Vau` gain `compiled`, `dynamic_params` and `elaborated_at`.
 
 - **Truncated values in diagnostics mark circular arrays again (#937).**
   `print_limited` printed a self-containing array as `#(#(#(...` instead of

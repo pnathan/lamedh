@@ -2230,12 +2230,14 @@ pub(super) fn apply(
                     lambda.param_routing.clone(),
                     crate::environment::slot_vec_from(args),
                 );
+                new_env.set_horizon(lambda.elaborated_at);
                 return exec(compiled, &new_env);
             }
             // Create new environment with:
             // - Lexical parent: lambda.env (captured closure environment)
             // - Dynamic parent: env (caller's environment for dynamic variable lookup)
             let new_env = Environment::new_child_with_dynamic(&lambda.env, env);
+            new_env.set_horizon(lambda.elaborated_at);
             let mut guards: Vec<DynamicBinding> = Vec::new();
             if let Some(rest_param_id) = lambda.rest_param_id {
                 if args.len() < lambda.params.len() {
@@ -2359,12 +2361,14 @@ pub(super) fn apply_owned(
                     lambda.param_routing.clone(),
                     args,
                 );
+                new_env.set_horizon(lambda.elaborated_at);
                 return exec(compiled, &new_env);
             }
             // Create new environment with:
             // - Lexical parent: lambda.env (captured closure environment)
             // - Dynamic parent: env (caller's environment for dynamic variable lookup)
             let new_env = Environment::new_child_with_dynamic(&lambda.env, env);
+            new_env.set_horizon(lambda.elaborated_at);
             let mut guards: Vec<DynamicBinding> = Vec::new();
             if let Some(rest_param_id) = lambda.rest_param_id {
                 if args.len() < lambda.params.len() {
