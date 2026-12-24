@@ -1,9 +1,13 @@
 import LamedhTest.Basic
+import LamedhTest.CEK
+import LamedhTest.CEKSim
+import LamedhTest.CEKTail
 import LamedhTest.Datum
 import LamedhTest.Dynamic
 import LamedhTest.Eval
 import LamedhTest.Flags
 import LamedhTest.LetParallel
+import LamedhTest.Machine
 import LamedhTest.Merge
 import LamedhTest.Mono
 import LamedhTest.Observe

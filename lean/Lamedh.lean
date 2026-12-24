@@ -1,4 +1,5 @@
 import Lamedh.Atom
+import Lamedh.CEK
 import Lamedh.Core
 import Lamedh.Datum
 import Lamedh.Eval
