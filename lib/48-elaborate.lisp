@@ -65,9 +65,8 @@
 ;;;   * Binding a dynamic symbol (lambda parameter, let/let* name) is `dynbind`
 ;;;     (E8, #901), never a lexical binding.  Dynamic status is that of
 ;;;     elaboration time, fixed once per binder list before any init is
-;;;     elaborated; the reference decides per reference at run time, so a closure
-;;;     built before a later `defdynamic` differs (docs/core-inventory.md,
-;;;     cross-cutting 1).
+;;;     elaborated.  The reference also fixes it at elaboration (#1010), so a
+;;;     closure built before a later `defdynamic` stays lexical in both.
 ;;;       - `let`, every binder dynamic: `(dynbind (((dyn S) INIT)...) BODY)`,
 ;;;         inits elaborated in SCOPE, no frame pushed.  Core's dynbind evaluates
 ;;;         every init, in order, before installing any binding (Eval.lean), which
@@ -367,7 +366,7 @@ Accepts exactly what lean/Lamedh/Term.lean `Term.ofDatum` accepts."
 ;; names a lambda or let binds (lambda: fixed parameters in order, then the
 ;; rest parameter, as Eval.lean:47; let: the bindings in order).
 
-;; The global, retroactive dynamic registry has no Lisp-level predicate, so it is
+;; The global dynamic registry has no Lisp-level predicate, so it is
 ;; probed by behaviour: a closure made in a child of the load-time global
 ;; environment reads SYM; if SYM is dynamic, a LET of SYM around the call is a
 ;; shallow binding of the one global cell and the closure sees it; if it is not,
@@ -441,9 +440,8 @@ or by a defdynamic form already elaborated in this call."
 ;; identity (EQ), never by name, since distinct symbols can share a print name
 ;; and the reference keeps them apart.  A lexical frame wins; otherwise a symbol
 ;; marked dynamic is (dyn SYM); otherwise (global SYM).  Dynamic status is that
-;; of ELABORATION time (#819: the Common Lisp rule); the reference decides it
-;; per reference at run time, so a closure built before a later `defdynamic`
-;; differs (docs/core-inventory.md, cross-cutting question 1).  A dynamic symbol
+;; of ELABORATION time (#819: the Common Lisp rule), as in the reference since
+;; #1010: a closure built before a later `defdynamic` stays lexical.  A dynamic symbol
 ;; is never lexically bound: lambda/let/let* bind it with dynbind (E8, #901);
 ;; $ELAB-BINDER (prog, label) refuses to.
 (defun $elab-var (sym scope)

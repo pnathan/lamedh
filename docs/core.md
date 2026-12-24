@@ -441,9 +441,9 @@ deliberately; each is recorded in the header of `lib/48-elaborate.lisp` or in `c
   binding rebinds a name that init can see: bound above it, outside the `let*`, read as a global, or its own (#920). Repeats without a
   capture agree and stay: `(let* ((x 1) (x (+ x 10))) x)` is `11` in both.
 - **Tail position of `and`, `or`.** See the rows above.
-- **Dynamic status is fixed at elaboration time.** The reference decides per
-  reference at run time; a closure built before a later `defdynamic` differs
-  (inventory, cross-cutting 1).
+- **Dynamic status is fixed at elaboration time.** Since #1010 the reference
+  does the same, so a closure built before a later `defdynamic` stays lexical
+  in both (KERNEL.md Part VI).
 - **`setq` of an unbound name inside a frame.** The reference binds the name
   in that frame; Core writes the global cell. Only the state after the form
   differs.

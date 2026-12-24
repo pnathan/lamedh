@@ -57,3 +57,6 @@ error/throw-not-caught-by-handler
 
 # Fuel fences: exhaustion is caught by an inner handler-case.
 fuel/exhaustion-not-caught-inside-fence
+
+# A late defdynamic still changes already-defined code (#1009).
+dynamic/declaration-is-not-retroactive

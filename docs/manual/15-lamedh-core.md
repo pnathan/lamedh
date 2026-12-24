@@ -264,9 +264,9 @@ naming why not.
 - **Run-time binding of a dynamic symbol.** Data that run time reads as a
   form (an operand of `dispatch`, an argument of `eval`) may not `let`,
   `let*`, `lambda` or `vau`-bind a dynamic symbol: Lean binds lexically, so
-  the two would differ. Dynamic status is also fixed at elaboration time in
-  Core and decided per reference in the host, so a closure built before a
-  later `defdynamic` can differ.
+  the two would differ. Core and the host both fix dynamic status at
+  elaboration time, so a closure built before a later `defdynamic` stays
+  lexical in both.
 - **References to global cells outside the primitive table.** A term is in
   the subset only if every `(global S)`, `(dyn S)` and `(prim S ...)` in it,
   including symbols that `eval` may read from a datum, names a primitive of
