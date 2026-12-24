@@ -6,7 +6,9 @@ This document describes the internal architecture of Lamedh for contributors and
 
 ## Overview
 
-Lamedh is a tree-walking interpreter organized into five core modules:
+Lamedh's evaluator is a tree-walking interpreter organized into five core
+modules, with a typed compiler beside it (see [The Type Checker and
+Compiler](#the-type-checker-and-compiler-srcjit)):
 
 ```
 Source text
@@ -27,10 +29,10 @@ lib.rs ────────── Public API: types, constants, embed-facing
 
 The CLI crate (`cli/src/main.rs`) sits on top of the library and adds argument parsing (clap) and line editing (rustyline).
 
-Beyond the five core modules, the library carries the typed JIT under
-`src/jit/` (`elaboration.rs`, `native.rs`, `registry.rs`, `runtime.rs`,
-`types.rs`, `infer.rs`, `parse.rs`) and a set of agent-facing and
-diagnostic modules added since v0.3.0:
+Beyond the five core modules, the library carries the type checker and typed
+compiler under `src/jit/`, the builtin families under `src/evaluator/`
+(ports, networking, TLS, OS, regex, concurrency), and a set of agent-facing
+and diagnostic modules added since v0.3.0:
 
 | Module | Purpose |
 |--------|---------|
@@ -39,6 +41,9 @@ diagnostic modules added since v0.3.0:
 | `src/fmt.rs` | The canonical formatter for `lamedh --fmt`/`--fmt-check` — indentation/whitespace only, meaning-preserving. |
 | `src/test_runner.rs` | The `deftest` runner behind `lamedh --test`, producing human or sexpr findings. |
 | `cli/src/mcp.rs` | The `lamedh --mcp` Model Context Protocol server (JSON-RPC 2.0 over stdio) driving one persistent, sandboxed interpreter. |
+| `src/boot.rs` | Boot-cost controls for loading the embedded stdlib, and the library-of-origin lookup behind "defined by library X, which is not loaded". |
+| `src/convert.rs` | Rust/Lisp conversion traits for embedders. |
+| `src/stack.rs` | Native-stack headroom checks for `wasm32`. |
 
 ---
 
@@ -275,16 +280,16 @@ Macros, vaus, fexprs, and lambdas all return `TailCall` from `apply()`, so their
 
 This is the only use of `LispError` for control flow rather than errors.
 
-### DEFSTRUCT expansion
+### Records
 
-`(DEFSTRUCT name field1 field2 ...)` generates at evaluation time:
-
-- `make-name` — constructor: `(make-name :field1 val1 :field2 val2 ...)`
-- `name-p` — type predicate: `(name-p x)` → T if x is a `name` struct
-- `name-field` — accessor: `(name-field x)` → value of field
-- `set-name-field!` — mutator: `(set-name-field! x val)` → sets field
-
-Structs are implemented as hash tables with a special `__type__` key storing the struct name.
+`DEFSTRUCT` was removed in 0.3. `DEFRECORD` (`lib/20-condensation.lisp`) is
+the one record form. It is a Lisp macro, not a special form: a record whose
+fields all have compileable types expands to the internal `DEFSTRUCT-TYPED`
+special form, so the typed compiler can lay it out unboxed; any other record
+gets dynamic constructor and accessors with declared type schemes. Both tiers
+produce the same runtime representation (`StructObj`) and the same
+`make-NAME`, `NAME-p`, `NAME-FIELD` and `validate-NAME` functions. See
+[Records and Types](manual/04-records-and-types.md).
 
 ### Quasiquote implementation
 
@@ -296,8 +301,8 @@ Quasiquote is processed recursively in `eval_step`:
 ```
 
 - Traverses the quoted structure
-- When `(UNQUOTE x)` is encountered, evaluates `x` and splices the result
-- Handles splicing (`@` in some Lisps, not yet in Lamedh)
+- When `(UNQUOTE x)` is encountered, evaluates `x` and inserts the result
+- `,@x` (`UNQUOTE-SPLICING`) splices a list into the surrounding one
 - Nested quasiquotes increment a nesting level counter
 
 ---
@@ -419,19 +424,23 @@ Cons printing detects proper lists (cdr chains ending in Nil) and omits dotted-p
 
 ## Standard Library Loading
 
-The standard library Lisp files are embedded in the binary at compile time using `include_str!()`:
+The standard library Lisp files are embedded in the binary at compile time
+with `include_str!()` in the `STDLIB_SOURCES` table of `src/lib.rs`. The
+table's order is the load order, and it is explicit, not numeric:
+`46-hm-check.lisp` loads before `20-condensation.lisp` because it wraps the
+declaration functions records and variants call.
 
-```rust
-const LIB_00_CORE: &str = include_str!("../lib/00-core.lisp");
-// ...
+Three worlds are built from it:
 
-pub fn load_stdlib(env: &Rc<Environment>) {
-    for (name, source) in STDLIB_FILES {
-        eval_all(source, env)
-            .unwrap_or_else(|e| panic!("stdlib {} failed: {}", name, e));
-    }
-}
-```
+| World | Constructor | Contents |
+|-------|-------------|----------|
+| Naked | `Environment::naked()` | builtins and special forms only |
+| Core (CLI default) | `Environment::with_core()` | `CORE_FILES`: the Prelude, the portable checker, records, modules, variants, the type table, protocols |
+| Full | `Environment::with_stdlib()` | every file |
+
+Every other file is a library: `OPTIONAL_MODULES` maps a name to its file, and
+`(require 'name)` loads it (and its own `require`s) once. Libraries never load
+on first use.
 
 `Environment::with_stdlib()` serves a **deep-copy fork of a per-thread
 prototype**: the first call on a thread runs `new_with_builtins()` +
@@ -446,6 +455,97 @@ exactly one environment per process). `with_prelude()` /
 `with_prelude_fresh()` mirror the same split.
 
 **Consequence:** The stdlib is always exactly what was compiled in. Users cannot replace stdlib files at runtime unless they call `load_file()` explicitly afterward (which can shadow definitions).
+
+---
+
+## The Type Checker and Compiler (`src/jit/`)
+
+Every `defun` goes through `$defun-auto-compile` (`lib/00-core.lisp`), which
+calls the kernel's `jit-optimize` path. A function then runs on one of three
+tiers, with the same observable results on each:
+
+| Tier | What runs | Where |
+|------|-----------|-------|
+| 1. Tree-walked | the evaluator over the s-expression | `src/evaluator/` |
+| 2. Typed closures | the typed Core as a tree of Rust closures over unboxed words | `src/jit/runtime.rs` |
+| 3. Native | the typed Core lowered to machine code by Cranelift | `src/jit/native.rs` (`jit` feature) |
+
+The pipeline from source to tier 2 or 3:
+
+```
+lambda source
+    │
+    ▼
+elaboration.rs ── one pass: lower the surface syntax to the typed Core and
+    │              type-check it (bidirectional, over infer.rs's
+    │              unification substrate and types.rs's vocabulary)
+    │   ▲
+    │   └── registry.rs  function cells; struct, variant, declared-scheme
+    │                    and protocol tables; the typed registry
+    ▼
+typed Core ──┬── runtime.rs   tier 2 (every build)
+             └── native.rs    tier 3; with bounds.rs (bounds-check hoisting),
+                              closed.rs (closed-form accumulator loops),
+                              sealed.rs (sealed kernels, `parallel` feature)
+```
+
+The elaborator has two modes. **Checking** mode is permissive: it admits
+polymorphism, lists, pairs, strings, declared schemes and protocols, and it
+produces the `see-type`/`check-type` verdicts. **Codegen** mode admits only
+the compileable sub-lattice (`int64`, `float64`, `bool`, `char`, `(array T)`,
+records) with every operand kind resolved eagerly and every callee known; a
+function it rejects stays on tier 1. A plain `defun` that compiles is installed
+behind a membrane that converts arguments and keeps the interpreted edition to
+fall back on; `defun-typed` and a successfully inferred `defun*` bind the native
+entry directly. Compiled code does not count fuel steps, so while a fuel budget
+is armed `jit-optimize` and `defun-typed` refuse to compile and membranes take
+the interpreted edition ([§9.7](manual/09-jit-and-embedding.md)).
+
+`lib/46-hm-check.lisp` is a port of the checking mode, and of the typing half
+of codegen mode, to Lamedh, so that hosts without `src/jit/` type-check the
+same way. `lib/47-typed-island.lisp` uses its gate to compute which functions
+compile together and hands the result to a host as `declare-typed` and
+`defun-typed` forms. See [the typed JIT
+chapter](manual/09-jit-and-embedding.md), [portable type
+checking](manual/16-portable-type-checking.md), and the design notes
+([typed checker](typed-checker-design.md), [typed JIT](typed-jit-design.md),
+[typed regions](typed-region-design.md), [typed
+islands](typed-island-frontend.md)).
+
+---
+
+## Ports, Networking, and OS (`src/evaluator/builtins_*.rs`)
+
+The Rust side of I/O is a small substrate of capability-checked primitives;
+the protocols are Lisp:
+
+| Rust file | Primitives | Lisp layers |
+|-----------|------------|-------------|
+| `builtins_ports.rs` | `PORT-*` over `PortObj`: files, in-memory buffers, standard streams | `lib/31-ports.lisp` (`ports`) |
+| `builtins_net.rs` | `NET-*`, `TCP-*`, `UDP-*`: addresses, DNS, sockets | `lib/37-net.lisp`, `38-tcp.lisp`, `39-udp.lisp`, and `40-http.lisp` (HTTP/1.1 framing, client and server, in Lisp) |
+| `builtins_tls.rs` | `TLS-*`: client/server wrap of a TCP port (`net-tls` feature; otherwise each signals `:tls-unavailable`) | `lib/43-tls.lisp` |
+| `builtins_os.rs` | `OS-*`: environment, time, randomness, processes, signals | `lib/41-os.lisp`, `42-os-linux.lisp` |
+| `builtins_regex.rs` | `REGEX-*` over the `regex` crate | `lib/44-regex.lisp` |
+
+A socket is a port, so the codecs (`lib/30`, `32`-`36`) and HTTP work on
+files, buffers and connections alike. Each primitive checks its capability
+(`READ-FS`, `NET-CONNECT`, `NET-LISTEN`, `OS-PROCESS`, ...) at the call, and
+`with-capabilities` fences attenuate them for a dynamic extent.
+
+---
+
+## Other Hosts
+
+`KERNEL.md` is the language specification and the primitive surface a host
+must provide to run `lib/*.lisp`. Besides this crate, `sbcl/` (a Common Lisp
+implementation that loads the same library files) and `lamedh-asm/` (an
+x86-64 compiler written in assembly) implement it, and `wasm/` builds this
+crate for `wasm32-unknown-unknown`. `conformance/cases/` is the shared corpus;
+`tests/test_conformance.rs` runs it here and `conformance/ports/` holds the
+runner and known-divergence list for each other host. Lamedh Core
+([core.md](core.md)) is the term language under the surface forms:
+`lib/48-elaborate.lisp` elaborates to it and evaluates it (`core-eval`), and
+`lean/` defines it in Lean 4 (`lamedh-core-ref`) with theorems about it.
 
 ---
 

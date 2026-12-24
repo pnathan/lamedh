@@ -32,6 +32,7 @@ $ target/debug/lamedh -s "(progn
 The general shape is:
 
 ```lisp
+; doc-test: skip
 (defmodule name
   (:export sym...)             ; names bound by IMPORT
   (:requires CAP...)           ; optional, introspection only (see §10.4)

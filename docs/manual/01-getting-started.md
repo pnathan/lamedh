@@ -143,6 +143,7 @@ ignored, so scripts can be made directly executable:
 
 ```lisp
 #!/usr/bin/env lamedh
+; doc-test: skip
 ;; hello.lisp
 (princ "Hello, ")
 (princ (car *ARGV*))
@@ -160,6 +161,7 @@ Hello, World!
 including from inside a script:
 
 ```lisp
+; doc-test: skip
 (exit 3)
 ```
 
@@ -281,10 +283,16 @@ Deep *non-tail* recursion is bounded separately, by a depth limit:
 a catchable error whose backtrace collapses the repeated frames:
 
 ```bash
-$ lamedh -s "(dolist (x (iota 20000)) x)"
+$ lamedh -s "(defun deep (n) (declare (no-compile)) (if (= n 0) 0 (+ 1 (deep (- n 1)))))" -s "(deep 20000)"
+DEEP
 Error: recursion limit exceeded (10000 eval frames); rewrite iteratively or raise it with `lamedh --max-depth N`
-  in: MAPC (×9997)
+  in: DEEP (×9998)
 ```
+
+`(declare (no-compile))` keeps `deep` on the tree-walking interpreter for
+the demonstration. Without it, `deep` type-checks as `(-> (INT64) INT64)`,
+compiles to native code, and `(deep 20000)` returns `20000`: the native tier
+runs under its own, higher limit.
 
 `--max-depth N` raises (or lowers) that limit for the whole process.
 Compiled code has its own, higher limit; section 9.5 covers both and the

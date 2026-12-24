@@ -50,6 +50,7 @@ every consumer.
 upper case; `nil` prints `()`:
 
 ```lisp
+; doc-test: require elaborate
 (elaborate '(lambda (x) (if x 1 2)))
 ; => (LAMBDA (X) (IF (LEX 0 0) (QUOTE 1) (QUOTE 2)))
 ```
@@ -66,6 +67,7 @@ Each row is an instance of the elaboration table in
 `let*` is a nest of single-binding `let`s.
 
 ```lisp
+; doc-test: require elaborate
 (elaborate '(let ((x 1) (y 2)) (cons x y)))
 ; => (LET ((X (QUOTE 1)) (Y (QUOTE 2))) (DISPATCH (GLOBAL CONS) X Y))
 (elaborate '(let* ((x 1) (y x)) y))
@@ -77,6 +79,7 @@ binds its first operand to a fresh name in a `let` and tests that name, so
 the operand is evaluated once. `and`:
 
 ```lisp
+; doc-test: require elaborate
 (elaborate '(and a b))
 ; => (IF (GLOBAL A) (GLOBAL B) (QUOTE ()))
 ```
@@ -89,6 +92,7 @@ whether the operands are evaluated. The operands of `opapp` and `dispatch`
 stay data, exactly as written.
 
 ```lisp
+; doc-test: require elaborate
 (elaborate '((lambda (x) x) (f 2)))
 ; => (APP (LAMBDA (X) (LEX 0 0)) (DISPATCH (GLOBAL F) 2))
 (elaborate '(f 1 2))
@@ -99,6 +103,7 @@ A macro whose name is visible and not shadowed is expanded at elaboration
 time, one step at a time:
 
 ```lisp
+; doc-test: require elaborate
 (elaborate '(when a b))
 ; => (IF (GLOBAL A) (GLOBAL B) (QUOTE ()))
 ```
@@ -108,6 +113,7 @@ a `catch`/`throw` on a reserved tag no user tag can equal; `prog`/`go` are
 derived from `catch`, `letrec` and tail calls. Core has no label term (D2).
 
 ```lisp
+; doc-test: require elaborate
 (elaborate '(block b (return-from b 1)))
 ; => (CATCH (QUOTE ($ELAB-EXIT-MARK BLOCK B)) (THROW (QUOTE ($ELAB-EXIT-MARK BLOCK B)) (QUOTE 1)))
 ```
@@ -119,6 +125,7 @@ derived from `catch`, `letrec` and tail calls. Core has no label term (D2).
 every clause is class `error` (D8).
 
 ```lisp
+; doc-test: require elaborate
 (elaborate '(handler-case (f) (error (e) e)))
 ; => (HANDLE (DISPATCH (GLOBAL F)) ((ERROR E (LEX 0 0))))
 ```
@@ -127,6 +134,7 @@ every clause is class `error` (D8).
 `fence`:
 
 ```lisp
+; doc-test: require elaborate
 (elaborate '(with-capabilities '(shell) (f)))
 ; => (FENCE (SHELL) (DISPATCH (GLOBAL F)))
 ```
@@ -161,6 +169,7 @@ operands as it has parameters, means the parallel `let` of those
 parameters over the operands, in the store after the closure is allocated.
 
 ```lisp
+; doc-test: require elaborate
 (let ((x 1)) (let ((x 2) (y x)) y))
 ; => 1
 (core-eval (elaborate '(let ((x 1)) (let ((x 2) (y x)) y))))
@@ -311,6 +320,7 @@ property of `define` and backtrace capture have no Core term.
 reading of the semantics:
 
 ```lisp
+; doc-test: require elaborate
 (core-eval (elaborate '(handler-case (car 1) (error (e) 'caught))))
 ; => CAUGHT
 (core-eval (elaborate '(catch 'k (progn (throw 'k 1) 2))))

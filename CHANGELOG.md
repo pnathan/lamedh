@@ -1,5 +1,15 @@
 # v0.5.1 — unreleased
 
+- **Documentation brought up to date; the manual's examples are tests
+  (#929).** README, `AGENTS.md`, `lamedh-manual.md`, `docs/architecture.md`,
+  `docs/standard_library.md` and the docs index now describe the typed
+  compilation tiers, the portable Hindley-Milner checker, `typed-island`, the
+  ports/codec/networking/OS libraries and the other hosts; new manual chapter
+  16 covers portable type checking. `tests/test_doc_examples.rs` now runs
+  `docs/manual/*.md` too, gains `; doc-test: no-fuel` and `; doc-test: native`
+  directives, and joins indented `;` continuation lines onto a `; =>`
+  annotation; the 110 manual blocks that failed are fixed or marked.
+
 - **The Lean Core models the condition flags (#1001, decision on #813).**
   The `OVERFLOW` flag is observable, so the Lean store holds the set of flags
   that are set. Integer `+`, `-` and `*` set `OVERFLOW` at each step that

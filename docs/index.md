@@ -97,7 +97,22 @@ Individual category pages (hand-written with additional context):
 - [Metaprogramming](functions/meta.md) - `EVAL`, `APPLY`, `FUNCALL`, `MACROEXPAND`
 
 ### Part V: Standard Library
-7. [Standard Library](standard_library.md) - Functions defined in `lib/`
+7. [Standard Library](standard_library.md) - Every file in `lib/`: the core world and the libraries
+
+### The Manual (by chapter)
+
+[The Manual](manual/index.md) covers the language and its libraries in
+sixteen chapters, among them:
+- [Records and Types](manual/04-records-and-types.md) - `defrecord`, variants, protocols, `see-type`
+- [The Typed JIT and Embedding](manual/09-jit-and-embedding.md) - execution tiers, `explain-compile`, `defun*`, `defun-typed`, hosting from Rust
+- [Modules](manual/10-modules.md), [Ports and Binary I/O](manual/11-ports-and-io.md), [Codecs](manual/12-codecs.md), [Networking](manual/13-networking.md) (TCP, UDP, HTTP, TLS), [OS Integration](manual/14-os.md)
+- [The Language as Specified by Core](manual/15-lamedh-core.md) - Lamedh Core, elaboration, `core-eval`, the Lean reference
+- [Portable Type Checking and Typed Islands](manual/16-portable-type-checking.md) - the HM checker in Lamedh, `typed-island`
+
+### Design Notes
+- [Architecture](architecture.md) - the evaluator, the type checker and compiler, the I/O substrate, other hosts
+- [Typed Checker](typed-checker-design.md), [Typed JIT](typed-jit-design.md), [Typed Regions](typed-region-design.md), [Typed Island Front End](typed-island-frontend.md)
+- [WebAssembly](wasm.md), [Embedding](embedding.md)
 
 ### Part VI: Tooling
 
@@ -156,7 +171,7 @@ The manual is organized in the style of the [Common Lisp HyperSpec](http://www.l
 
 ### Version
 
-This documentation covers Lamedh 0.4.x as of July 2026.
+This documentation covers Lamedh 0.5.x as of December 2026.
 
 ---
 
