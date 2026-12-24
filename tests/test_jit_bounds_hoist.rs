@@ -98,7 +98,7 @@ fn while_bound_past_length_still_reports() {
         &j,
         "sumw",
         &[ints(&[1, 2, 3]), Value::Int(0), Value::Int(4)],
-        "error fetch: index 3 out of bounds (length 3)",
+        "error aref/fetch: index 3 out of bounds (length 3)",
     );
 }
 
@@ -109,7 +109,7 @@ fn while_negative_start_still_reports() {
         &j,
         "sumw",
         &[ints(&[1, 2, 3]), Value::Int(-1), Value::Int(2)],
-        "error FETCH: index must be a non-negative integer, got -1",
+        "error AREF/FETCH: index must be a non-negative integer, got -1",
     );
 }
 
@@ -126,7 +126,7 @@ fn while_access_after_increment_is_not_hoisted() {
         &j,
         "late",
         &[ints(&[1, 2, 3]), Value::Int(3)],
-        "error fetch: index 3 out of bounds (length 3)",
+        "error aref/fetch: index 3 out of bounds (length 3)",
     );
     assert_tiers(&j, "late", &[ints(&[1, 2, 3]), Value::Int(2)], "Int(5)");
 }
@@ -170,7 +170,7 @@ fn while_step_two_and_reversed_test() {
         &j,
         "evens",
         &[ints(&[1, 2, 3, 4, 5]), Value::Int(7)],
-        "error fetch: index 6 out of bounds (length 5)",
+        "error aref/fetch: index 6 out of bounds (length 5)",
     );
 }
 
@@ -200,13 +200,13 @@ fn for_in_bounds_and_out() {
         &j,
         "sumf",
         &[a.clone(), Value::Int(0), Value::Int(4)],
-        "error fetch: index 4 out of bounds (length 4)",
+        "error aref/fetch: index 4 out of bounds (length 4)",
     );
     assert_tiers(
         &j,
         "sumf",
         &[a, Value::Int(-2), Value::Int(1)],
-        "error FETCH: index must be a non-negative integer, got -2",
+        "error AREF/FETCH: index must be a non-negative integer, got -2",
     );
 }
 
@@ -232,7 +232,7 @@ fn nested_loops_beyond_version_depth() {
         &j,
         "cube",
         &[ints(&[1, 2, 3]), Value::Int(4)],
-        "error fetch: index 3 out of bounds (length 3)",
+        "error aref/fetch: index 3 out of bounds (length 3)",
     );
 }
 
@@ -325,13 +325,13 @@ fn f32_while_out_of_bounds_still_reports() {
         &j,
         "dot32w",
         &[a.clone(), a.clone(), Value::Int(0), Value::Int(4)],
-        "error fetch: index 3 out of bounds (length 3)",
+        "error aref/fetch: index 3 out of bounds (length 3)",
     );
     assert_tiers32(
         &j,
         "dot32w",
         &[a.clone(), a, Value::Int(-1), Value::Int(2)],
-        "error FETCH: index must be a non-negative integer, got -1",
+        "error AREF/FETCH: index must be a non-negative integer, got -1",
     );
     // Second array shorter than the bound: the guard fails on it alone.
     assert_tiers32(
@@ -343,7 +343,7 @@ fn f32_while_out_of_bounds_still_reports() {
             Value::Int(0),
             Value::Int(3),
         ],
-        "error fetch: index 2 out of bounds (length 2)",
+        "error aref/fetch: index 2 out of bounds (length 2)",
     );
 }
 
@@ -363,7 +363,7 @@ fn f32_for_store_in_and_out_of_bounds() {
         "scale32",
         &[f32s(&xs), Value::Float32(1.5), Value::Int(4)],
         // `(fetch a i)` in the stored value runs before the store.
-        "error fetch: index 4 out of bounds (length 4)",
+        "error aref/fetch: index 4 out of bounds (length 4)",
     );
 }
 

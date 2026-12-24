@@ -118,7 +118,7 @@ Symbols evaluate to their bound value:
 (def x 42)
 x          ; => 42
 
-y          ; Error: Unbound variable Y
+y          ; Error: unbound variable: Y
 ```
 
 Keyword symbols begin with `:` and evaluate to themselves:

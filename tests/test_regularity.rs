@@ -143,7 +143,7 @@ fn variadic_operators_census_batch() {
     // logior is the canonical CL name (logor removed).
     assert_eq!(eval_line("(logior 1 2 4)", &e), "7");
     let out = eval_line("(logor 1 2)", &e);
-    assert!(out.contains("Unbound"), "got: {out}");
+    assert!(out.contains("unbound variable"), "got: {out}");
     // mapcar zips N lists, stopping at the shortest.
     assert_eq!(
         eval_line("(mapcar #'+ (list 1 2 3) (list 10 20 30))", &e),

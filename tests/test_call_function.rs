@@ -93,7 +93,7 @@ fn call_function_unbound_name_suggests_close_match() {
     // within the did-you-mean threshold for a 6-character name.
     let err = call_function("LENGHT", &[], &env).unwrap_err();
     let msg = format!("{err}");
-    assert!(msg.contains("Unbound variable"), "message was: {msg}");
+    assert!(msg.contains("unbound variable"), "message was: {msg}");
     assert!(msg.contains("LENGTH"), "message was: {msg}");
 }
 
@@ -180,7 +180,7 @@ fn fn_handle_picks_up_redefinition() {
 fn fn_handle_unbound_name_errors_at_creation() {
     let env = env_with_stdlib();
     let err = fn_handle("no-such-function-anywhere", &env).unwrap_err();
-    assert!(format!("{err}").contains("Unbound variable"));
+    assert!(format!("{err}").contains("unbound variable"));
 }
 
 #[test]

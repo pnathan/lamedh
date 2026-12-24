@@ -865,7 +865,7 @@ A minimal session:
 → {"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"eval","arguments":{"source":"(setq x 5)"}}}
 ← {"jsonrpc":"2.0","id":2,"result":{"content":[{"type":"text","text":"5"}],"isError":false}}
 → {"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"eval","arguments":{"source":"(lenght nil)"}}}
-← {"jsonrpc":"2.0","id":3,"result":{"content":[{"type":"text","text":"Error: Unbound variable: LENGHT — did you mean LENGTH?"}],"isError":true}}
+← {"jsonrpc":"2.0","id":3,"result":{"content":[{"type":"text","text":"Error: unbound variable: LENGHT — did you mean LENGTH?"}],"isError":true}}
 ```
 
 Six tools: `eval` (fuel-fenced, persistent env), `check` (static, same
