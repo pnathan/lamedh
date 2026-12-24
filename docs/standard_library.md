@@ -78,6 +78,7 @@ add (require 'json) or run with --library json`. See
 | `45-hashtable.lisp` | A hash table written in pure Lamedh over `KERNEL.md` primitives (`HASHTABLE`) |
 | `46-hm-check.lisp` | The portable Hindley-Milner checker (`HM-SEE-TYPE`, `HM-AUDIT`, the compile gate); core, loaded before `20-condensation.lisp` |
 | `47-typed-island.lisp` | `TYPED-ISLAND`: which functions compile together, as a manifest for any host |
+| `48-elaborate.lisp` | `ELABORATE` (surface Lamedh to Lamedh Core terms), `CORE-EVAL`, the Core-subset selector; see [chapter 15](manual/15-lamedh-core.md) and [Lamedh Core](core.md) |
 | `97-doc-renderer.lisp` | Help renderer |
 | `98-help-system.lisp` | `(HELP ...)` interface |
 | `99-help-data.lisp` | Structured help database |
@@ -485,4 +486,4 @@ of an unknown name is an error that lists the available libraries.
 - [List Functions](functions/lists.md)
 - [Arithmetic Functions](functions/arithmetic.md)
 - [Predicates](functions/predicates.md)
-- [The Manual](manual/index.md), chapters 4 and 8–15, for the libraries after `05`
+- [The Manual](manual/index.md), chapters 4, 8–14 and 16, for the libraries after `05`

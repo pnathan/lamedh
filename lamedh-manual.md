@@ -70,7 +70,7 @@ summarizes: [records and types](docs/manual/04-records-and-types.md),
 [modules](docs/manual/10-modules.md),
 [ports](docs/manual/11-ports-and-io.md), [codecs](docs/manual/12-codecs.md),
 [networking](docs/manual/13-networking.md), [the OS](docs/manual/14-os.md)
-and [portable type checking](docs/manual/15-portable-type-checking.md).
+and [portable type checking](docs/manual/16-portable-type-checking.md).
 
 ### Design philosophy
 
@@ -1307,8 +1307,9 @@ by area:
 | Area | Libraries (`require` name) | Chapter |
 |------|----------------------------|---------|
 | Records, sums, protocols, types | core: `condensation`, `variants`, `protocols`, `types` | [4](docs/manual/04-records-and-types.md) |
-| Type checking and compile decisions | core: `46-hm-check.lisp` (no `require` name); library: `typed-island` | [9](docs/manual/09-jit-and-embedding.md), [15](docs/manual/15-portable-type-checking.md) |
+| Type checking and compile decisions | core: `46-hm-check.lisp` (no `require` name); library: `typed-island` | [9](docs/manual/09-jit-and-embedding.md), [16](docs/manual/16-portable-type-checking.md) |
 | Modules | core: `modules` | [10](docs/manual/10-modules.md) |
+| Lamedh Core: elaboration and `core-eval` | `elaborate` | [15](docs/manual/15-lamedh-core.md) |
 | Patterns, rules, instrumentation | `match`, `rules`, `instrument`, `call-graph` | [8](docs/manual/08-patterns-and-metaprogramming.md), [6](docs/manual/06-conditions-and-restarts.md) |
 | Guards | `guard` | [7](docs/manual/07-sandbox-guards-concurrency.md) |
 | Ports | `text`, `ports` | [11](docs/manual/11-ports-and-io.md) |

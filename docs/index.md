@@ -60,11 +60,12 @@ Individual category pages (hand-written with additional context):
 ### The Manual (by chapter)
 
 [The Manual](manual/index.md) covers the language and its libraries in
-fifteen chapters, among them:
+sixteen chapters, among them:
 - [Records and Types](manual/04-records-and-types.md) - `defrecord`, variants, protocols, `see-type`
 - [The Typed JIT and Embedding](manual/09-jit-and-embedding.md) - execution tiers, `explain-compile`, `defun*`, `defun-typed`, hosting from Rust
 - [Modules](manual/10-modules.md), [Ports and Binary I/O](manual/11-ports-and-io.md), [Codecs](manual/12-codecs.md), [Networking](manual/13-networking.md) (TCP, UDP, HTTP, TLS), [OS Integration](manual/14-os.md)
-- [Portable Type Checking and Typed Islands](manual/15-portable-type-checking.md) - the HM checker in Lamedh, `typed-island`
+- [The Language as Specified by Core](manual/15-lamedh-core.md) - Lamedh Core, elaboration, `core-eval`, the Lean reference
+- [Portable Type Checking and Typed Islands](manual/16-portable-type-checking.md) - the HM checker in Lamedh, `typed-island`
 
 ### Design Notes
 - [Architecture](architecture.md) - the evaluator, the type checker and compiler, the I/O substrate, other hosts

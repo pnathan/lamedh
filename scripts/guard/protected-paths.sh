@@ -12,7 +12,7 @@
 set -euo pipefail
 repo=${1:?repo}; base=${2:?base}; head=${3:?head}
 label=guard-change
-guarded='^(\.github/|scripts/guard/|scripts/gauntlet\.sh$|\.cargo/|\.config/|rustfmt\.toml$|clippy\.toml$|rust-toolchain(\.toml)?$|lean/lean-toolchain$|lean/lakefile\.|lean/lake-manifest\.json$|conformance/ports/run-|tests/test_conformance\.rs$|lean/scripts/|lean/theorems\.txt$|lean/Lamedh/Spec(\.lean$|/)|KERNEL\.md$|docs/core\.md$|AGENTS\.md$|CLAUDE\.md$|CONTRIBUTING\.md$)'
+guarded='^(\.github/|scripts/guard/|scripts/gauntlet\.sh$|\.cargo/|\.config/|rustfmt\.toml$|clippy\.toml$|rust-toolchain(\.toml)?$|lean/lean-toolchain$|lean/lakefile\.|lean/lake-manifest\.json$|conformance/ports/run-|tests/test_conformance\.rs$|tests/test_conformance_core\.rs$|conformance/ports/core-known-divergences\.txt$|lean/scripts/|lean/theorems\.txt$|lean/Lamedh/Spec(\.lean$|/)|KERNEL\.md$|docs/core\.md$|AGENTS\.md$|CLAUDE\.md$|CONTRIBUTING\.md$)'
 mb=$(git -C "$repo" merge-base "$base" "$head")
 hits=$(git -C "$repo" diff --name-only "$mb" "$head" | grep -E "$guarded" || true)
 if [ -z "$hits" ]; then echo "protected-paths: no guarded path changed"; exit 0; fi

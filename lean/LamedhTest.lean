@@ -1,1 +1,15 @@
 import LamedhTest.Basic
+import LamedhTest.Datum
+import LamedhTest.Dynamic
+import LamedhTest.Eval
+import LamedhTest.Flags
+import LamedhTest.LetParallel
+import LamedhTest.Merge
+import LamedhTest.Mono
+import LamedhTest.Observe
+import LamedhTest.Operative
+import LamedhTest.Primitives
+import LamedhTest.Printer
+import LamedhTest.Quote
+import LamedhTest.Term
+import LamedhTest.Wrap

@@ -1,4 +1,4 @@
-# 15. Portable Type Checking and Typed Islands
+# 16. Portable Type Checking and Typed Islands
 
 Chapter 9 describes the type checker and compiler of the Rust host: every
 `defun` is checked by the native Hindley-Milner elaborator in `src/jit/` and,
@@ -17,7 +17,7 @@ decision to compile host-independent, because they are written in Lamedh:
 The design documents are [Typed Checker Design](../typed-checker-design.md)
 and [Typed Island Front End](../typed-island-frontend.md).
 
-## 15.1 Two Checkers, One Verdict Shape
+## 16.1 Two Checkers, One Verdict Shape
 
 The portable checker answers in the verdict shape of `see-type` (§9.2):
 `(CHECKED scheme)`, `(DECLARED scheme)`, `(TYPE-ERROR message)` or
@@ -60,7 +60,7 @@ this host. To check code that is not bound to a name, use `hm-check-expr`
 ; => (CHECKED (FORALL (A) (-> (A INT64) INT64)))
 ```
 
-## 15.2 Auditing and Policy
+## 16.2 Auditing and Policy
 
 `hm-audit` checks a list of names and returns each verdict head;
 `hm-audit-summary` tallies them:
@@ -94,7 +94,7 @@ the declared type table (`declare-type!`) feed the portable checker's
 registry at the same call sites that feed the native one, so both see the same
 declarations.
 
-## 15.3 The Compile Gate
+## 16.3 The Compile Gate
 
 Checking and compiling are different questions. `(defun sq (x) (* x x))`
 type-checks with the scheme `(FORALL (A) (-> (A) A))`, but the native backend
@@ -119,7 +119,7 @@ A function is compileable when it is monomorphic over
 a function with a known monomorphic signature, and no operative, list or
 string survives in its body.
 
-## 15.4 Typed Islands
+## 16.4 Typed Islands
 
 `typed-island` takes a list of names and returns a manifest: the largest
 group of those functions that compiles together under the gate, and the
@@ -169,7 +169,7 @@ fit the signature falls back to the dynamic closure. `(island-install! m
 optimized body only if it still compiles under the member's signature;
 a change that would alter a type is reported under `REGRESSIONS` instead.
 
-## 15.5 What Each Host Does
+## 16.5 What Each Host Does
 
 | | Rust (default build) | Rust `--no-default-features`, WebAssembly | SBCL port | lamedh-asm |
 |---|---|---|---|---|

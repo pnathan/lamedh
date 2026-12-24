@@ -346,7 +346,7 @@ Introspection is available from Lisp:
 ```
 
 [The typed JIT chapter](docs/manual/09-jit-and-embedding.md) and
-[type checking everywhere](docs/manual/15-portable-type-checking.md) cover the
+[type checking everywhere](docs/manual/16-portable-type-checking.md) cover the
 tiers, verdicts, annotations and the portable checker in full.
 
 ## Ports, Codecs and Networking
@@ -396,8 +396,12 @@ them runs:
 | lamedh-asm | `lamedh-asm/` | A freestanding x86-64 compiler written in assembly: no Rust, no libc. See [lamedh-asm/README.md](lamedh-asm/README.md). |
 
 `conformance/ports/` has the runner for each non-Rust host and its list of
-known divergences. `lean/` is the start of a Lean 4 model of the Core
-semantics (#812).
+known divergences. Below the surface language sits **Lamedh Core**, a
+nineteen-term language every surface form elaborates to
+([docs/core.md](docs/core.md), [manual chapter
+15](docs/manual/15-lamedh-core.md)). It has two executable readings that are
+checked against each other on the Core subset of the corpus: `core-eval` in the
+`elaborate` library and `lamedh-core-ref`, the Lean 4 model in `lean/` (#812).
 
 ## Files
 

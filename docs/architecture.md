@@ -507,7 +507,7 @@ same way. `lib/47-typed-island.lisp` uses its gate to compute which functions
 compile together and hands the result to a host as `declare-typed` and
 `defun-typed` forms. See [the typed JIT
 chapter](manual/09-jit-and-embedding.md), [portable type
-checking](manual/15-portable-type-checking.md), and the design notes
+checking](manual/16-portable-type-checking.md), and the design notes
 ([typed checker](typed-checker-design.md), [typed JIT](typed-jit-design.md),
 [typed regions](typed-region-design.md), [typed
 islands](typed-island-frontend.md)).
@@ -542,7 +542,10 @@ implementation that loads the same library files) and `lamedh-asm/` (an
 x86-64 compiler written in assembly) implement it, and `wasm/` builds this
 crate for `wasm32-unknown-unknown`. `conformance/cases/` is the shared corpus;
 `tests/test_conformance.rs` runs it here and `conformance/ports/` holds the
-runner and known-divergence list for each other host.
+runner and known-divergence list for each other host. Lamedh Core
+([core.md](core.md)) is the term language under the surface forms:
+`lib/48-elaborate.lisp` elaborates to it and evaluates it (`core-eval`), and
+`lean/` defines it in Lean 4 (`lamedh-core-ref`) with theorems about it.
 
 ---
 

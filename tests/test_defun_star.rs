@@ -163,3 +163,85 @@ fn defun_star_contradicted_pin_falls_back() {
     eval_line("(defun* f (x int64) (+ x 1.0))", &env);
     assert_eq!(eval_line("(f 5)", &env), "6.0");
 }
+
+#[test]
+fn check_type_does_not_evaluate_opaque_forms() {
+    // #791: when elaboration yields the gradual `any`, check-type must
+    // report "any" without running the form's effects.
+    let env = env_with_stdlib();
+    eval_line("(defparameter *check-type-ran* nil)", &env);
+    let out = eval_line(
+        "(check-type (while (progn (setq *check-type-ran* t) nil) 1))",
+        &env,
+    );
+    assert_eq!(out, "\"any\"");
+    assert_eq!(eval_line("*check-type-ran*", &env), "()");
+}
+
+#[test]
+fn check_type_inline_defun_reports_scheme_without_defining() {
+    // #791: an inline defun still reports its inferred scheme, but
+    // check-type must not evaluate the definition to get it.
+    let env = env_with_stdlib();
+    let out = eval_line("(check-type (defun check-type-inline-id (x) x))", &env);
+    assert!(
+        out.contains("forall") && out.contains("(-> (a) a)"),
+        "got: {out}"
+    );
+    assert_eq!(eval_line("(boundp 'check-type-inline-id)", &env), "()");
+}
+
+#[test]
+fn check_type_inline_defun_extended_params_not_checkable() {
+    // &OPTIONAL/&KEY lower to a variadic lambda; reporting a fixed-arity
+    // scheme (counting the markers as parameters) would misstate the
+    // calls the definition accepts.
+    let env = env_with_stdlib();
+    for src in [
+        "(check-type (defun check-type-opt (x &optional y) x))",
+        "(check-type (defun check-type-key (x &key y) x))",
+        "(check-type (defun check-type-rest (x &rest y) x))",
+    ] {
+        let out = eval_line(src, &env);
+        assert!(out.contains("not a checkable function"), "{src} got: {out}");
+    }
+}
+
+#[test]
+fn check_type_inline_defun_sole_docstring_is_not_a_body() {
+    // The defun macro strips a leading docstring even when it is the
+    // only form, leaving no body; check-type must not report a
+    // string-returning scheme for it.
+    let env = env_with_stdlib();
+    let out = eval_line(
+        "(check-type (defun check-type-doc-only (x) \"just docs\"))",
+        &env,
+    );
+    assert!(out.contains("malformed defun form"), "got: {out}");
+    // A docstring before a real body still reports the body's scheme.
+    let out = eval_line(
+        "(check-type (defun check-type-doc-id (x) \"identity\" x))",
+        &env,
+    );
+    assert!(out.contains("forall"), "got: {out}");
+}
+
+#[test]
+fn check_type_inline_defun_validates_param_names() {
+    // Names build_lambda rejects (T, unsupported &-names) must not
+    // report an inferred scheme.
+    let env = env_with_stdlib();
+    let out = eval_line("(check-type (defun check-type-t (t) t))", &env);
+    assert!(out.contains("cannot rebind the constant T"), "got: {out}");
+    let out = eval_line("(check-type (defun check-type-bogus (&bogus) 1))", &env);
+    assert!(out.contains("not supported"), "got: {out}");
+}
+
+#[test]
+fn check_type_inline_defun_validates_function_name() {
+    let env = env_with_stdlib();
+    let out = eval_line("(check-type (defun t (x) x))", &env);
+    assert!(out.contains("cannot rebind the constant T"), "got: {out}");
+    let out = eval_line("(check-type (defun :foo (x) x))", &env);
+    assert!(out.contains("cannot bind the keyword"), "got: {out}");
+}
