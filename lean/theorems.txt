@@ -9,6 +9,7 @@ LamedhTest.Observe.outcomeEqFlags Lamedh.Spec.OutcomeEqFlags
 LamedhTest.Observe.outcomeEqInt Lamedh.Spec.OutcomeEqInt
 LamedhTest.Observe.outcomeEqKind Lamedh.Spec.OutcomeEqKind
 LamedhTest.Observe.outcomeEqEq Lamedh.Spec.OutcomeEqEq
+LamedhTest.Merge.allocationNotMerged Lamedh.Spec.AllocationNotMerged
 LamedhTest.Wrap.unwrapWrap Lamedh.Spec.UnwrapWrap
 LamedhTest.Wrap.wrapUnwrap Lamedh.Spec.WrapUnwrap
 LamedhTest.Wrap.bareOperativeApplies Lamedh.Spec.BareOperativeApplies
