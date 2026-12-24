@@ -1,3 +1,4 @@
+import Lamedh.CEK
 import Lamedh.Eval
 import Lamedh.Observe
 import Lamedh.Wrap
@@ -213,5 +214,49 @@ def mergedAllocation : Term :=
 allocations of equal conses is observable: `twoAllocations` and
 `mergedAllocation` are not `ProgEquiv`. -/
 def AllocationNotMerged : Prop := ¬ ProgEquiv twoAllocations mergedAllocation
+
+/-! ### Tail positions do not consume depth (#925)
+
+`eval` spends its bound on tail positions too, so the theorem is about the
+machine of `Lamedh.CEK`, whose continuation is a value. The first three
+statements say that the machine is `eval`: from a closed store
+(`Config.Ok`, true of every loaded program in `World.init`) it finishes with
+an outcome exactly when `eval` has that outcome at some bound. The fourth is
+the theorem (the form of Clinger, "Proper tail recursion and space
+efficiency", PLDI 1998). -/
+
+/-- #925: what `eval` computes within some bound, the machine computes. -/
+def MachineComplete : Prop :=
+  ∀ (n : Nat) (s : Store) (ρ : Env) (e : Term) (r : Outcome),
+    Config.Ok ⟨e, ρ, s⟩ → eval n s ρ e = r → r ≠ .outOfFuel →
+      ∃ i, steps i (.eval ⟨e, ρ, s⟩ []) = .ret r []
+
+/-- #925: what the machine computes in `i` steps, `eval` computes within
+the bound `i`. With `MachineComplete`, the machine runs forever exactly when
+`eval` runs out at every bound. -/
+def MachineSound : Prop :=
+  ∀ (i : Nat) (s : Store) (ρ : Env) (e : Term) (r : Outcome),
+    Config.Ok ⟨e, ρ, s⟩ → steps i (.eval ⟨e, ρ, s⟩ []) = .ret r [] → eval i s ρ e = r
+
+/-- #925: the machine and `evalTop` give every closed program the same
+outcomes. -/
+def MachineTop : Prop :=
+  ∀ (t : Term) (r : Outcome), r ≠ .outOfFuel →
+    ((∃ n, evalTop n t = r) ↔ ∃ i, steps i (startTop t) = .ret r [])
+
+/-- #925: tail positions do not consume depth. If evaluating `a` comes to
+`b` through tail positions and tail calls only (`TailChain`), the machine
+goes from `a` under any continuation `K` to `b` under a continuation that
+has the same frames below a restore frame on top, and is larger by at most
+one restore frame and one save for each dynamic cell of `D`, the cells the
+chain may bind. If the chain binds none, the continuation is `K` itself. The
+bound does not mention the length of the chain, so a loop made of tail calls
+runs in a continuation of bounded size, through `dynbind` too. The bound is
+on the continuation at `b`, not on its peak while an operand of the chain is
+evaluated: an operand is not a tail position. -/
+def TailChainBounded : Prop :=
+  ∀ (D : List (Env × String)) (a b : Config) (K : Kont), a.Ok → TailChain D a b →
+    ∃ i K', steps i (.eval a K) = .eval b K' ∧ Kont.base K' = Kont.base K ∧
+      Kont.size K' ≤ Kont.size K + D.length + 1 ∧ (D = [] → K' = K)
 
 end Lamedh.Spec
