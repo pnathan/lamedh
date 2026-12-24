@@ -1,3 +1,4 @@
+import Lamedh.Spec
 import Lamedh.Wrap
 import LamedhTest.Eval
 
@@ -166,5 +167,162 @@ def withIgnoring : Option (Value × Value × Store) :=
 -- its unwrap receives them as written and applies the closure to them
 #guard dispatchOn' unwrappedC "(1 2)" == "(2 . 1)"
 #guard dispatchOn' unwrappedC "((+ 1 2) 4)" == "(4 + 1 2)"
+
+/-! ## Proofs of the laws (T3, #924)
+
+Each theorem's type is the statement in `Lamedh.Spec`. `wrapValue_operative`
+and `unwrapValue_lambda` give the exact result of a successful `wrapValue`
+or `unwrapValue`; the rest is reading back the cell just allocated, or, for
+the laws that read the operative again, an older cell that allocation left
+alone (`Store.Wf`). -/
+
+theorem alloc_new (s : Store) (c : Cell) : (s.alloc c).2.cells s.nextFree = some c := by
+  simp [Store.alloc]
+
+/-- Allocation in a well-formed store keeps every live cell. -/
+theorem alloc_old {s : Store} (hs : s.Wf) {l : Nat} {d : Cell} (c : Cell)
+    (h : s.cells l = some d) : (s.alloc c).2.cells l = some d := by
+  have hl : l ≠ s.nextFree := by
+    intro he
+    rw [hs l (by omega)] at h
+    cases h
+  simp [Store.alloc, hl, h]
+
+theorem alloc_wf {s : Store} (hs : s.Wf) (c : Cell) : (s.alloc c).2.Wf := by
+  intro n hn
+  simp only [Store.alloc] at hn ⊢
+  have hne : n ≠ s.nextFree := by omega
+  simp only [hne, ↓reduceIte]
+  exact hs n (by omega)
+
+theorem allocList_wf {s : Store} (hs : s.Wf) (vs : List Value) : (allocList s vs).2.Wf := by
+  induction vs with
+  | nil => exact hs
+  | cons v vs ih => exact alloc_wf ih _
+
+theorem allocList_old {s : Store} (hs : s.Wf) {l : Nat} {d : Cell} (vs : List Value)
+    (h : s.cells l = some d) : (allocList s vs).2.cells l = some d := by
+  induction vs with
+  | nil => exact h
+  | cons v vs ih => exact alloc_old (allocList_wf hs vs) _ ih
+
+/-- An operative value is a location that holds an operative cell. -/
+theorem operativeOf_some {s : Store} {v : Value} {o e : String} {body : Term} {cenv : Env}
+    (h : operativeOf s v = some (o, e, body, cenv)) :
+    ∃ l, v = .loc l ∧ s.cells l = some (.operative o e body cenv) := by
+  unfold operativeOf at h
+  split at h
+  · rename_i l
+    split at h
+    · rename_i hc
+      cases h
+      exact ⟨l, rfl, hc⟩
+    · cases h
+  · cases h
+
+/-- `wrapValue` on an operative: admitted, it allocates one `wrapped` cell. -/
+theorem wrapValue_operative {s : Store} {view : EnvView} {l : Nat} {o e : String} {body : Term}
+    {cenv : Env} (hc : s.cells l = some (.operative o e body cenv)) :
+    wrapValue s view (.loc l) =
+      if view.admits e then some (.loc s.nextFree, (s.alloc (.wrapped (.loc l))).2) else none := by
+  simp only [wrapValue, hc]
+  rfl
+
+/-- Everything a successful `wrap` of an operative tells. -/
+theorem wrapValue_inv {s : Store} {view : EnvView} {q w : Value} {s₁ : Store}
+    (hq : (operativeOf s q).isSome) (hw : wrapValue s view q = some (w, s₁)) :
+    ∃ l o e body cenv, q = .loc l ∧ s.cells l = some (.operative o e body cenv) ∧
+      w = .loc s.nextFree ∧ s₁ = (s.alloc (.wrapped q)).2 := by
+  obtain ⟨⟨o, e, body, cenv⟩, ho⟩ := Option.isSome_iff_exists.mp hq
+  obtain ⟨l, rfl, hc⟩ := operativeOf_some ho
+  rw [wrapValue_operative hc] at hw
+  split at hw
+  · cases hw
+    exact ⟨l, o, e, body, cenv, rfl, hc, rfl, rfl⟩
+  · cases hw
+
+/-- `unwrapValue` on a closure or primitive allocates one `unwrapped` cell. -/
+theorem unwrapValue_lambda {s : Store} {f : Value} (hf : isLambdaValue s f = true) :
+    unwrapValue s f = some (.loc s.nextFree, (s.alloc (.unwrapped f)).2) := by
+  unfold isLambdaValue at hf
+  split at hf
+  · split at hf
+    · rename_i hc; simp only [unwrapValue, hc]; rfl
+    · rename_i hc; simp only [unwrapValue, hc]; rfl
+    · cases hf
+  · cases hf
+
+theorem unwrapWrap : Lamedh.Spec.UnwrapWrap := by
+  intro s view v w s₁ hv hw
+  obtain ⟨l, o, e, body, cenv, _, _, rfl, rfl⟩ := wrapValue_inv hv hw
+  exact ⟨_, by simp only [unwrapValue, alloc_new], rfl⟩
+
+theorem wrapUnwrap : Lamedh.Spec.WrapUnwrap := by
+  intro s view f u s₁ hf hu
+  rw [unwrapValue_lambda hf] at hu
+  cases hu
+  exact ⟨_, by simp only [wrapValue, alloc_new], rfl⟩
+
+theorem bareOperativeApplies : Lamedh.Spec.BareOperativeApplies := by
+  intro ev ρ fv vs s o e body cenv h
+  obtain ⟨l, rfl, hc⟩ := operativeOf_some h
+  simp only [applyW, hc, callWithValues, h]
+
+theorem wrappedApplyIsOperativeApply : Lamedh.Spec.WrappedApplyIsOperativeApply := by
+  intro ev ρ view q w vs s s₁ hs hq hw
+  obtain ⟨l, o, e, body, cenv, rfl, hc, rfl, rfl⟩ := wrapValue_inv hq hw
+  simp only [applyW, alloc_new, alloc_old hs _ hc]
+
+theorem applyIsEvalUnwrap : Lamedh.Spec.ApplyIsEvalUnwrap := by
+  intro ev ρ view q f u vs s s₁ hs hq hw hu
+  obtain ⟨l, o, e, body, cenv, rfl, hc, rfl, rfl⟩ := wrapValue_inv hq hw
+  simp only [unwrapValue, alloc_new] at hu
+  cases hu
+  have h₁ := alloc_old hs (.wrapped (.loc l)) hc
+  have h₂ := allocList_old (alloc_wf hs (.wrapped (.loc l))) vs h₁
+  simp only [dispatchW, h₂, dispatchOn, operativeOf, applyW, alloc_new, callWithValues, h₁]
+
+theorem wrappedDispatchEvaluates : Lamedh.Spec.WrappedDispatchEvaluates := by
+  intro ev ρ view q f ops args s s₁ _ hq hw ha
+  obtain ⟨l, o, e, body, cenv, rfl, _, rfl, rfl⟩ := wrapValue_inv hq hw
+  simp only [dispatchW, alloc_new, ha]
+  rfl
+
+theorem wrapIgnoreAdmits : Lamedh.Spec.WrapIgnoreAdmits := by
+  intro s v o body cenv h
+  obtain ⟨l, rfl, hc⟩ := operativeOf_some h
+  exact ⟨.loc s.nextFree, (s.alloc (.wrapped (.loc l))).2,
+    by simp only [wrapValue_operative hc, EnvView.admits, beq_self_eq_true, ↓reduceIte]⟩
+
+theorem wrapIgnoreRefuses : Lamedh.Spec.WrapIgnoreRefuses := by
+  intro s v o e body cenv h he
+  obtain ⟨l, rfl, hc⟩ := operativeOf_some h
+  simp [wrapValue_operative hc, EnvView.admits, he]
+
+theorem wrapReadAdmits : Lamedh.Spec.WrapReadAdmits := by
+  intro s v h
+  obtain ⟨⟨o, e, body, cenv⟩, ho⟩ := Option.isSome_iff_exists.mp h
+  obtain ⟨l, rfl, hc⟩ := operativeOf_some ho
+  exact ⟨.loc s.nextFree, (s.alloc (.wrapped (.loc l))).2,
+    by simp only [wrapValue_operative hc, EnvView.admits, ↓reduceIte]⟩
+
+theorem wrapReadWidens : Lamedh.Spec.WrapReadWidens := by
+  intro s v w s₁ h
+  cases ho : operativeOf s v with
+  | some p =>
+    obtain ⟨o, e, body, cenv⟩ := p
+    obtain ⟨l, rfl, hc⟩ := operativeOf_some ho
+    rw [wrapValue_operative hc] at h ⊢
+    split at h
+    · simpa only [EnvView.admits, ↓reduceIte] using h
+    · cases h
+  | none =>
+    -- not an operative: `wrapValue` does not look at the view
+    cases v with
+    | loc l =>
+      cases hc : s.cells l with
+      | none => simp only [wrapValue, hc] at h; cases h
+      | some c => cases c <;> simp_all [wrapValue, operativeOf]
+    | _ => cases h
 
 end LamedhTest.Wrap
