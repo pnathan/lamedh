@@ -358,6 +358,8 @@
   `F: expected 1 argument, got 0` instead of
   `lambda expected 1 arguments, got 0`; `lambda`, `macro` and `fexpr` are
   left for calls that have no name.
+  `core-eval` (`--library elaborate`) uses the new anonymous wording, and
+  the `unbound variable:` text of #770.
 
 - **Breaking: FORMAT signals on a missing argument (#844).** A directive
   with no argument left consumed `NIL` and printed `()`; it now signals
