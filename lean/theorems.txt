@@ -10,6 +10,10 @@ LamedhTest.Observe.outcomeEqInt Lamedh.Spec.OutcomeEqInt
 LamedhTest.Observe.outcomeEqKind Lamedh.Spec.OutcomeEqKind
 LamedhTest.Observe.outcomeEqEq Lamedh.Spec.OutcomeEqEq
 LamedhTest.Merge.allocationNotMerged Lamedh.Spec.AllocationNotMerged
+LamedhTest.CEK.machineComplete Lamedh.Spec.MachineComplete
+LamedhTest.CEK.machineSound Lamedh.Spec.MachineSound
+LamedhTest.CEK.machineTop Lamedh.Spec.MachineTop
+LamedhTest.CEK.tailChainBounded Lamedh.Spec.TailChainBounded
 LamedhTest.Wrap.unwrapWrap Lamedh.Spec.UnwrapWrap
 LamedhTest.Wrap.wrapUnwrap Lamedh.Spec.WrapUnwrap
 LamedhTest.Wrap.bareOperativeApplies Lamedh.Spec.BareOperativeApplies
