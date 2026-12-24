@@ -330,89 +330,7 @@ fn eval_application(
             }
             crate::evaluator::core::bt_note_tail(id);
         }
-        let new_env = Environment::new_child_with_dynamic(&lambda.env, env);
-        let mut guards: Vec<DynamicBinding> = Vec::new();
-        if let Some(rest_param_id) = lambda.rest_param_id {
-            if eval_args.len() < lambda.params.len() {
-                return Ok(TcoStep::Done(Err(arity_error(
-                    "lambda",
-                    lambda.params.len(),
-                    true,
-                    eval_args.len(),
-                ))));
-            }
-            // Move fixed args into the frame; remaining go to the rest list.
-            let n_fixed = lambda.params.len();
-            let mut eval_args = eval_args;
-            for (id, arg) in lambda.param_ids.iter().zip(eval_args.drain(..n_fixed)) {
-                if lambda.dynamic_params.contains(id)
-                    && let Some(sym) = new_env.symbol_by_id(*id)
-                {
-                    guards.push(DynamicBinding::install(sym, arg));
-                    continue;
-                }
-                new_env.set_id(*id, arg);
-            }
-            let rest_args = vec_to_list(eval_args.into_vec());
-            if lambda.dynamic_params.contains(&rest_param_id)
-                && let Some(sym) = new_env.symbol_by_id(rest_param_id)
-            {
-                guards.push(DynamicBinding::install(sym, rest_args));
-            } else {
-                new_env.set_id(rest_param_id, rest_args);
-            }
-        } else {
-            if lambda.params.len() != eval_args.len() {
-                return Ok(TcoStep::Done(Err(arity_error(
-                    "lambda",
-                    lambda.params.len(),
-                    false,
-                    eval_args.len(),
-                ))));
-            }
-            // Move every arg directly into the frame — no clone.
-            for (id, arg) in lambda.param_ids.iter().zip(eval_args) {
-                if lambda.dynamic_params.contains(id)
-                    && let Some(sym) = new_env.symbol_by_id(*id)
-                {
-                    guards.push(DynamicBinding::install(sym, arg));
-                    continue;
-                }
-                new_env.set_id(*id, arg);
-            }
-        }
-        if guards.is_empty() {
-            // If a compiled body is available, hand off to it as a tail call on
-            // the *same* trampoline (`TcoStep::ExecTail`) rather than invoking a
-            // fresh `exec()` — that used to be a separate, non-tail Rust call
-            // that grew the native stack and eval-depth counter on every
-            // tree-walker → compiled crossing (issue #200 M1' regression).
-            // Otherwise fall back to the standard TailCall so the outer
-            // trampoline handles TCO for the tree-walking path.
-            if let Some(compiled) = &lambda.compiled {
-                return Ok(TcoStep::ExecTail(compiled.clone(), new_env));
-            }
-            return Ok(TcoStep::TailCall(*lambda.body.clone(), new_env));
-        }
-        // Dynamic params present: carry the guards into the trampoline's
-        // DynamicGuardStack. Run the COMPILED body when one exists so the
-        // body keeps the bindings and references resolved at definition
-        // time (#800, #819) — the raw AST would re-test each name's dynamic
-        // flag at call time and redirect previously-elaborated code to the
-        // dynamic cell after a late proclamation. Lambdas constructed
-        // without a compiled body keep the raw-body path.
-        if let Some(compiled) = &lambda.compiled {
-            return Ok(TcoStep::ExecTailWithGuards(
-                compiled.clone(),
-                new_env,
-                guards,
-            ));
-        }
-        return Ok(TcoStep::TailCallWithGuards(
-            *lambda.body.clone(),
-            new_env,
-            guards,
-        ));
+        return enter_lambda(lambda, eval_args, env);
     }
 
     // All other callables (builtins, natives): apply inline.
@@ -420,6 +338,98 @@ fn eval_application(
     // can safely call borrow_mut() if the head symbol appears as an argument
     // (issue #156 is resolved by the early borrow-drop in eval_step).
     Ok(TcoStep::Done(apply_owned(&func, eval_args, env)))
+}
+
+/// Bind `lambda`'s parameters to the evaluated arguments in a new frame and
+/// return the step that runs its body on the current trampoline.
+pub(super) fn enter_lambda(
+    lambda: &crate::Lambda,
+    eval_args: crate::environment::SlotVec,
+    env: &Shared<Environment>,
+) -> Result<TcoStep, LispError> {
+    let new_env = Environment::new_child_with_dynamic(&lambda.env, env);
+    let mut guards: Vec<DynamicBinding> = Vec::new();
+    if let Some(rest_param_id) = lambda.rest_param_id {
+        if eval_args.len() < lambda.params.len() {
+            return Ok(TcoStep::Done(Err(arity_error(
+                "lambda",
+                lambda.params.len(),
+                true,
+                eval_args.len(),
+            ))));
+        }
+        // Move fixed args into the frame; remaining go to the rest list.
+        let n_fixed = lambda.params.len();
+        let mut eval_args = eval_args;
+        for (id, arg) in lambda.param_ids.iter().zip(eval_args.drain(..n_fixed)) {
+            if lambda.dynamic_params.contains(id)
+                && let Some(sym) = new_env.symbol_by_id(*id)
+            {
+                guards.push(DynamicBinding::install(sym, arg));
+                continue;
+            }
+            new_env.set_id(*id, arg);
+        }
+        let rest_args = vec_to_list(eval_args.into_vec());
+        if lambda.dynamic_params.contains(&rest_param_id)
+            && let Some(sym) = new_env.symbol_by_id(rest_param_id)
+        {
+            guards.push(DynamicBinding::install(sym, rest_args));
+        } else {
+            new_env.set_id(rest_param_id, rest_args);
+        }
+    } else {
+        if lambda.params.len() != eval_args.len() {
+            return Ok(TcoStep::Done(Err(arity_error(
+                "lambda",
+                lambda.params.len(),
+                false,
+                eval_args.len(),
+            ))));
+        }
+        // Move every arg directly into the frame — no clone.
+        for (id, arg) in lambda.param_ids.iter().zip(eval_args) {
+            if lambda.dynamic_params.contains(id)
+                && let Some(sym) = new_env.symbol_by_id(*id)
+            {
+                guards.push(DynamicBinding::install(sym, arg));
+                continue;
+            }
+            new_env.set_id(*id, arg);
+        }
+    }
+    if guards.is_empty() {
+        // If a compiled body is available, hand off to it as a tail call on
+        // the *same* trampoline (`TcoStep::ExecTail`) rather than invoking a
+        // fresh `exec()` — that used to be a separate, non-tail Rust call
+        // that grew the native stack and eval-depth counter on every
+        // tree-walker → compiled crossing (issue #200 M1' regression).
+        // Otherwise fall back to the standard TailCall so the outer
+        // trampoline handles TCO for the tree-walking path.
+        if let Some(compiled) = &lambda.compiled {
+            return Ok(TcoStep::ExecTail(compiled.clone(), new_env));
+        }
+        return Ok(TcoStep::TailCall(*lambda.body.clone(), new_env));
+    }
+    // Dynamic params present: carry the guards into the trampoline's
+    // DynamicGuardStack. Run the COMPILED body when one exists so the
+    // body keeps the bindings and references resolved at definition
+    // time (#800, #819) — the raw AST would re-test each name's dynamic
+    // flag at call time and redirect previously-elaborated code to the
+    // dynamic cell after a late proclamation. Lambdas constructed
+    // without a compiled body keep the raw-body path.
+    if let Some(compiled) = &lambda.compiled {
+        return Ok(TcoStep::ExecTailWithGuards(
+            compiled.clone(),
+            new_env,
+            guards,
+        ));
+    }
+    Ok(TcoStep::TailCallWithGuards(
+        *lambda.body.clone(),
+        new_env,
+        guards,
+    ))
 }
 
 /// Perform one evaluation step. Returns `TcoStep::Done` for final results

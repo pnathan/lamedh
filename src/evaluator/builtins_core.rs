@@ -75,7 +75,12 @@ pub(super) fn apply_apply(
                     new_env.set_id(*id, arg);
                 }
             }
-            eval(&f.body, &new_env)
+            // Run the compiled body, as a direct call does, so both agree on
+            // the bindings (#800). The guards live until it returns.
+            match &f.compiled {
+                Some(compiled) => super::compile::exec(compiled, &new_env),
+                None => eval(&f.body, &new_env),
+            }
         }
         LispVal::Vau(v) => {
             // Via APPLY, args are already evaluated; treat them as the operand list.
@@ -104,7 +109,12 @@ pub(super) fn apply_apply(
             } else {
                 new_env.set_id(v.env_param_id, LispVal::Environment(env.clone()));
             }
-            eval(&v.body, &new_env)
+            // Run the compiled body, as a direct call does, so both agree on
+            // the bindings (#800). The guards live until it returns.
+            match &v.compiled {
+                Some(compiled) => super::compile::exec(compiled, &new_env),
+                None => eval(&v.body, &new_env),
+            }
         }
         _ => apply(&func, &unpacked_args, env),
     }

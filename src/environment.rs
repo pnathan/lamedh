@@ -2546,6 +2546,12 @@ impl Environment {
             let Some(parent) = frame.parent.as_deref() else {
                 return false;
             };
+            // A runtime `DEF` in a nearer frame shadows the compiled target.
+            if !frame.bindings.borrow().is_empty()
+                && frame.frame_update_existing(self.canonical_id(sym), val)
+            {
+                return true;
+            }
             frame = parent;
         }
         if frame.routing.is_some()
@@ -2581,24 +2587,18 @@ impl Environment {
         }
     }
 
-    /// Read the nearest frame binding of `sym`, from the frame `depth` steps
-    /// up outward: the [`Code::LocalGet`] fallback when the direct slot read
-    /// misses (issue #800). The compiler emits a `LocalGet` only for a
-    /// reference elaborated while the symbol was not dynamic, so the dynamic
-    /// flag is not consulted (#819). The walk goes past the frame at `depth`
-    /// because a `LET*` init runs before that frame binds the later
-    /// variables: `(let* ((x (+ x 1))) x)` reads the outer `x`. `None` when
-    /// no frame binds the symbol; the root is not consulted.
-    pub(crate) fn local_get_lexical(
-        &self,
-        depth: u16,
-        sym: &Shared<SharedCell<Symbol>>,
-    ) -> Option<LispVal> {
+    /// Read the nearest frame binding of `sym`: the [`Code::LocalGet`]
+    /// fallback when the direct slot read misses (issue #800). The compiler
+    /// emits a `LocalGet` only for a reference elaborated while the symbol
+    /// was not dynamic, so the dynamic flag is not consulted (#819). The walk
+    /// starts here, not at the compiled depth, because a runtime `DEF` can
+    /// bind the symbol in a nearer frame, and ends past it, because a `LET*`
+    /// init runs before that frame binds the later variables:
+    /// `(let* ((x (+ x 1))) x)` reads the outer `x`. `None` when no frame
+    /// binds the symbol; the root is not consulted.
+    pub(crate) fn local_get_lexical(&self, sym: &Shared<SharedCell<Symbol>>) -> Option<LispVal> {
         let id = self.canonical_id(sym);
         let mut frame = self;
-        for _ in 0..depth {
-            frame = frame.parent.as_deref()?;
-        }
         while let Some(parent) = frame.parent.as_deref() {
             if let Some(v) = frame.frame_get(id) {
                 return Some(v);

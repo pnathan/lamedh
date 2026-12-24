@@ -840,9 +840,10 @@ elaborated after it, and no others:
   letting a later declaration change already elaborated code, is a
   conformance failure.
 
-Known divergences of the reference: binding forms inside `CATCH`,
-`BLOCK`, `QUASIQUOTE`, `PROG`, `HANDLER-CASE` and other forms it does not
-compile still read the declaration at run time (#1007).
+Known divergences of the reference: references, `SETQ` and binding forms
+inside `QUASIQUOTE`, `CATCH`, `BLOCK`, `CASE`, `PROG`, `HANDLER-CASE`,
+`FLET`, `LABELS` and other forms it does not compile still read the
+declaration at run time (#1007 covers the binding forms).
 Symbols in the registry are shared by an environment and all its lexical
 children (and copied by a world fork); `(make-environment)` with no
 arguments starts with an empty registry (Part IV).

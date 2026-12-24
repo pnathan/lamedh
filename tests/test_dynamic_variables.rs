@@ -480,3 +480,45 @@ fn test_late_proclamation_keeps_let_star_inits_lexical() {
     eval_line("(defdynamic x 99)", &env);
     expect("99");
 }
+
+// The iteration count exceeds the 10000-frame depth limit.
+#[test]
+fn test_dynamic_param_tail_calls_are_eliminated() {
+    let env = env_with_stdlib();
+    eval_line("(defdynamic *x* 0)", &env);
+    eval_line(
+        "(def lp (lambda (*x* n) (if (= n 0) *x* (lp (+ *x* 1) (- n 1)))))",
+        &env,
+    );
+    assert_eq!(eval_line("(lp 0 100000)", &env), "100000");
+    eval_line("(defun call-lp () (lp 0 100000))", &env);
+    assert_eq!(eval_line("(call-lp)", &env), "100000");
+    assert_eq!(eval_line("*x*", &env), "0");
+}
+
+#[test]
+fn test_apply_runs_compiled_operative_bodies() {
+    let env = env_with_stdlib();
+    eval_line("(defexpr f (x) x)", &env);
+    eval_line("(def v ($vau (ops env) () ops))", &env);
+    eval_line("(defdynamic x 99)", &env);
+    eval_line("(defdynamic ops 98)", &env);
+    assert_eq!(eval_line("(apply #'f '(5))", &env), "(5)");
+    assert_eq!(eval_line("(apply v '(5))", &env), "(5)");
+}
+
+#[test]
+fn test_runtime_def_in_a_nearer_frame_shadows_compiled_targets() {
+    let env = env_with_stdlib();
+    eval_line(
+        "(def f (lambda (x) (let ((y 0)) (def x 3) (setq x 4) (eval 'x))))",
+        &env,
+    );
+    eval_line("(def r (lambda (&rest x) (let ((y 0)) (def x 3) x)))", &env);
+    eval_line("(defun call-f () (f 1))", &env);
+    eval_line("(defun call-r () (r 1))", &env);
+    assert_eq!(eval_line("(f 1)", &env), "4");
+    assert_eq!(eval_line("(call-f)", &env), "4");
+    assert_eq!(eval_line("(r 1)", &env), "3");
+    assert_eq!(eval_line("(call-r)", &env), "3");
+}

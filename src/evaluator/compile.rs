@@ -843,7 +843,7 @@ fn local_get_value(
     // The frame at `depth` keeps the binding in its map (a tree-walker
     // `apply` call path builds no routing), or is a `LET*` frame that has
     // not bound it yet: search the frames, still lexically.
-    if let Some(v) = env.local_get_lexical(depth, sym) {
+    if let Some(v) = env.local_get_lexical(sym) {
         return Ok(v);
     }
     // No frame binds the symbol (a `LET*` init that reads a global of the
@@ -1262,6 +1262,27 @@ fn call_step(
     }
     if let LispVal::Cons(c) = original {
         super::functions::check_named_arity(&c.car, &func, eval_args.len())?;
+    }
+
+    // A compiled lambda with a dynamic parameter: bind with guards and hand
+    // body and guards to the running trampoline, so tail calls stay tail
+    // calls. `apply` would start a nested `exec` for each iteration.
+    if let LispVal::Lambda(ref lambda) = func
+        && lambda.compiled.is_some()
+        && lambda_params_dynamic(lambda)
+    {
+        if let LispVal::Cons(c) = original
+            && let LispVal::Symbol(name) = &c.car
+        {
+            let id = name.borrow().id;
+            if let Some(op) = env.intrinsic_for(id, lambda, eval_args.len())
+                && let Some(r) = super::intrinsics::call_intrinsic(op, &eval_args, env)
+            {
+                return Ok(TcoStep::Done(r));
+            }
+            crate::evaluator::core::bt_note_tail(id);
+        }
+        return super::special_forms::enter_lambda(lambda, eval_args, env);
     }
 
     // TCO for compiled lambdas (fixed-arity or `&rest`): skip the Rust

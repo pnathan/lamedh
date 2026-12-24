@@ -9,8 +9,10 @@
   compiled code that bound a name lexically and read it dynamically, so a
   user `(defvar n 0)` broke `char-at`. Macro, fexpr and vau bodies are now
   compiled at definition. Define-before-proclaim programs that expect the
-  old behaviour must proclaim first. Forms the compiler does not handle
-  (`catch`, `block`, `prog`, ...) still read the flag at run time (#1007).
+  old behaviour must proclaim first. References, `setq` and
+  binding forms inside forms the compiler does not handle (`quasiquote`,
+  `catch`, `block`, `case`, `prog`, `handler-case`, `flet`, `labels`, ...)
+  still read the flag at run time.
   The SBCL port keeps the old rule (#1009). Rust embedders: `Lambda`, `Fexpr`,
   `Macro` and `Vau` gain public `compiled`/`dynamic_params` fields.
 
