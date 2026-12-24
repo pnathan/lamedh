@@ -188,4 +188,30 @@ def OutcomeEqEq : Prop :=
     t.cells a' = some (.cons (.loc x') (.loc y')) →
     (x = y ↔ x' = y')
 
+/-! ### Allocation may not be merged (#925)
+
+Decision of 2026-12-18 on #925: the theorem "allocation may be deleted, not
+merged" is split. The non-merge half is a counterexample on two closed
+terms and needs only pointer `eq` (#808 decision 1). The deletion half waits
+for the optimizer to run on Core. -/
+
+/-- The term `(let ((a (cons 1 2)) (b (cons 1 2))) (eq a b))`: two
+allocations, compared by `eq`. -/
+def twoAllocations : Term :=
+  .let_ [("A", .prim "CONS" [.quote (.int 1), .quote (.int 2)]),
+         ("B", .prim "CONS" [.quote (.int 1), .quote (.int 2)])]
+    (.prim "EQ" [.var (.lex 0 0), .var (.lex 0 1)])
+
+/-- The term `(let ((a (cons 1 2))) (let ((b a)) (eq a b)))`: the two
+allocations of `twoAllocations` merged into one. -/
+def mergedAllocation : Term :=
+  .let_ [("A", .prim "CONS" [.quote (.int 1), .quote (.int 2)])]
+    (.let_ [("B", .var (.lex 0 0))]
+      (.prim "EQ" [.var (.lex 1 0), .var (.lex 0 0)]))
+
+/-- #925: allocation may not be merged. A rewrite that merges two
+allocations of equal conses is observable: `twoAllocations` and
+`mergedAllocation` are not `ProgEquiv`. -/
+def AllocationNotMerged : Prop := ¬ ProgEquiv twoAllocations mergedAllocation
+
 end Lamedh.Spec
