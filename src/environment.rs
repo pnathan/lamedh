@@ -606,6 +606,18 @@ pub struct JitFnHandle {
     seen_generation: Cell<u64>,
 }
 
+/// Restores a frame's horizon on drop, on every exit path.
+pub(crate) struct HorizonGuard<'a> {
+    frame: &'a Environment,
+    number: u32,
+}
+
+impl Drop for HorizonGuard<'_> {
+    fn drop(&mut self) {
+        self.frame.horizon.set(self.number);
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct Environment {
     parent: Option<Shared<Environment>>,
@@ -3677,6 +3689,16 @@ impl Environment {
     #[inline]
     pub(crate) fn set_horizon(&self, number: u32) {
         self.horizon.set(number);
+    }
+
+    /// Let this frame see every proclamation until the guard drops. `EVAL`
+    /// with one argument, `EVLIS` with one, and `LOAD-FILE` use it: they
+    /// elaborate a form when they run it (#819).
+    pub(crate) fn see_all_proclamations(&self) -> HorizonGuard<'_> {
+        HorizonGuard {
+            frame: self,
+            number: self.horizon.replace(u32::MAX),
+        }
     }
 
     /// Get variable value, handling both dynamic and lexical scoping.

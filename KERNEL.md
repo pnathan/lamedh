@@ -841,8 +841,10 @@ elaborated after it, and no others:
   conformance failure.
 
 A call frame sees the declarations that its callee's definition saw, so
-the rule holds for every form in the body, and for `EVAL` in that
-environment.
+the rule holds for every form in the body. `EVAL` with an explicit
+environment keeps the number of that environment. `EVAL` with one
+argument, `EVLIS` with one argument and `LOAD-FILE` elaborate each form
+when they evaluate it, so they see every declaration made by then.
 Symbols in the registry are shared by an environment and all its lexical
 children (and copied by a world fork); `(make-environment)` with no
 arguments starts with an empty registry (Part IV).

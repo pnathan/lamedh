@@ -552,7 +552,8 @@ fn test_late_proclamation_does_not_reach_uncompiled_forms() {
     assert_eq!(eval_line("(l 5)", &env), "6");
     assert_eq!(eval_line("(b)", &env), "99");
     assert_eq!(eval_line("(p 5)", &env), "5");
-    assert_eq!(eval_line("(e 5)", &env), "5");
+    // One-argument `eval` elaborates `x` now.
+    assert_eq!(eval_line("(e 5)", &env), "99");
     assert_eq!(eval_line("(n 5)", &env), "(5 99)");
     // Top-level code is elaborated after the proclamation.
     assert_eq!(eval_line("(catch 'c (let ((x 1)) (g)))", &env), "1");
@@ -566,4 +567,41 @@ fn test_late_proclamation_does_not_break_library_macros() {
     eval_line("(defdynamic fields 99)", &env);
     eval_line("(defrecord P (a int64))", &env);
     assert_eq!(eval_line("(P-a (make-P 3))", &env), "3");
+}
+
+#[test]
+fn test_eval_and_load_see_proclamations_made_before_they_run() {
+    let env = env_with_stdlib();
+    let path = std::env::temp_dir().join(format!("lamedh-800-{}.lisp", std::process::id()));
+    std::fs::write(
+        &path,
+        "(defdynamic *level* 1) (defun show () *level*) \
+         (defdynamic seen (list (let ((*level* 2)) (show)) ((lambda (*level*) (show)) 3)))",
+    )
+    .unwrap();
+    env.enable_feature("READ-FS");
+    eval_line("(defun main (p) (load-file p))", &env);
+    eval_line("(defun ev (f) (eval f))", &env);
+    eval_line("(defmacro late (b) (eval b))", &env);
+    eval_line("(defun own (x) (list (eval 'x) x))", &env);
+    eval_line(
+        "(defun own2 (x) (list (catch 'c (eval '(throw 'c 1))) x (errorset '(eval '(car 1))) x))",
+        &env,
+    );
+    eval_line("(defun pick (x) ($if t x 0))", &env);
+
+    eval_line(&format!("(main \"{}\")", path.display()), &env);
+    std::fs::remove_file(&path).unwrap();
+    assert_eq!(eval_line("seen", &env), "(2 3)");
+
+    eval_line("(defdynamic *a* 1)", &env);
+    eval_line("(defun ga () *a*)", &env);
+    assert_eq!(eval_line("(ev '(let ((*a* 2)) (ga)))", &env), "2");
+    assert_eq!(eval_line("(late (let ((*a* 2)) (ga)))", &env), "2");
+
+    eval_line("(defdynamic x 99)", &env);
+    // The caller keeps its own view after `eval` returns or unwinds.
+    assert_eq!(eval_line("(own 5)", &env), "(99 5)");
+    assert_eq!(eval_line("(own2 5)", &env), "(1 5 () 5)");
+    assert_eq!(eval_line("(pick 5)", &env), "5");
 }

@@ -228,6 +228,7 @@ pub(super) fn apply(
                         ));
                     }
                 };
+                let _live = (args.len() == 1).then(|| eval_env.see_all_proclamations());
                 let mut result = vec![];
                 for form in list_to_vec(list)? {
                     result.push(eval(&form, &eval_env)?);
@@ -289,7 +290,10 @@ pub(super) fn apply(
                 }
             }
             BuiltinFunc::Eval => match args.len() {
-                1 => eval(&args[0], env),
+                1 => {
+                    let _live = env.see_all_proclamations();
+                    eval(&args[0], env)
+                }
                 2 => {
                     if let LispVal::Environment(eval_env) = &args[1] {
                         eval(&args[0], eval_env)
@@ -846,6 +850,7 @@ pub(super) fn apply(
                     )));
                 };
 
+                let _live = env.see_all_proclamations();
                 crate::load_file(&filename, env)?;
                 Ok(LispVal::Symbol(env.intern_symbol("T")))
             }

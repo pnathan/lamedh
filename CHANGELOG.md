@@ -8,8 +8,10 @@
   `(defdynamic x 99)`, `(funcall g)` returns `10` (was `99`). This fixes
   compiled code that bound a name lexically and read it dynamically, so a
   user `(defvar n 0)` broke `char-at`. The rule also holds inside forms the
-  compiler does not handle (`quasiquote`, `catch`, `prog`, ...) and for
-  `eval` in a function's environment. Macro, fexpr and vau bodies are now
+  compiler does not handle (`quasiquote`, `catch`, `prog`, ...). `eval` with
+  an explicit environment keeps that environment's view. `eval` and `evlis`
+  with one argument, and `load-file`, see every declaration made when they
+  run. Macro, fexpr and vau bodies are now
   compiled at definition. A program that expects the old behaviour must
   proclaim before it defines. The SBCL port keeps the old rule (#1009).
   Rust embedders: `Symbol` gains `proclaimed_at`; `Lambda`, `Fexpr`, `Macro`
