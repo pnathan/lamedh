@@ -163,7 +163,19 @@ as a verified type."
 (defbuiltin "FEATURE-ENABLED-P" (name) (bool (feature-active-p name)))
 (defbuiltin "CAPABILITY-MASK-ALLOWS-P" (name) (bool (capability-mask-allows-p name)))
 (defbuiltin "SET" (sym val)
-  (if (dynamic-sym-p sym) (setf (symbol-value sym) val) (env-set-local *global-env* sym val)))
+  ;; Global assignment targets the root of the *current* environment, so
+  ;; code evaluated in a fresh MAKE-ENVIRONMENT world writes that world's
+  ;; globals, not the default root's (issue #797). In a SPAWNed thread a
+  ;; closure that did not come through the deep snapshot -- one read from
+  ;; a process-wide symbol plist -- can close over a root this thread
+  ;; does not own; its write lands in the thread's own globals.
+  (if (dynamic-sym-p sym)
+      (setf (symbol-value sym) val)
+      (let ((root (env-root (or *current-env* *global-env*))))
+        (env-set-local (if (and *world-owner* (not (eq (lenv-owner root) *world-owner*)))
+                           *global-env*
+                           root)
+                       sym val))))
 
 ;;; ---- SPAWN/AWAIT (lib/22-guard.lisp): real SBCL threads -------------------
 ;;;
@@ -181,17 +193,20 @@ as a verified type."
 (defstruct lchannel thread (joined nil) cached)
 
 (defbuiltin "SPAWN-THREAD" (body-source effective-caps fuel)
-  (let* ((forms (lread-all body-source))
-         (child-env (make-fresh-root-env)))
+  (multiple-value-bind (child-env dyn-syms dyn-vals)
+      (make-fresh-root-env :deep-for (list :world))
+   (let* ((forms (lread-all body-source))
+          (owner (lenv-owner child-env)))
     (make-lchannel
      :thread (sb-thread:make-thread
               (lambda ()
                 (handler-case
                     (let ((*global-env* child-env) (*capability-mask* effective-caps) (*kernel-fuel* fuel)
-                          (*current-env* nil))
-                      (list (lsym ":OK") (let (result) (dolist (f forms result) (setf result (leval f child-env))))))
+                          (*current-env* nil) (*world-owner* owner) (*list-reaches-mutable* nil))
+                      (progv dyn-syms dyn-vals
+                        (list (lsym ":OK") (let (result) (dolist (f forms result) (setf result (leval f child-env)))))))
                   (error (c) (list (lsym ":ERROR") (princ-to-string c)))))
-              :name "lamedh-spawn"))))
+              :name "lamedh-spawn")))))
 
 (defbuiltin "CHANNEL-RECV" (handle)
   (if (lchannel-joined handle)

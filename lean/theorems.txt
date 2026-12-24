@@ -14,3 +14,13 @@ LamedhTest.CEK.machineComplete Lamedh.Spec.MachineComplete
 LamedhTest.CEK.machineSound Lamedh.Spec.MachineSound
 LamedhTest.CEK.machineTop Lamedh.Spec.MachineTop
 LamedhTest.CEK.tailChainBounded Lamedh.Spec.TailChainBounded
+LamedhTest.Wrap.unwrapWrap Lamedh.Spec.UnwrapWrap
+LamedhTest.Wrap.wrapUnwrap Lamedh.Spec.WrapUnwrap
+LamedhTest.Wrap.bareOperativeApplies Lamedh.Spec.BareOperativeApplies
+LamedhTest.Wrap.wrappedApplyIsOperativeApply Lamedh.Spec.WrappedApplyIsOperativeApply
+LamedhTest.Wrap.applyIsEvalUnwrap Lamedh.Spec.ApplyIsEvalUnwrap
+LamedhTest.Wrap.wrappedDispatchEvaluates Lamedh.Spec.WrappedDispatchEvaluates
+LamedhTest.Wrap.wrapIgnoreAdmits Lamedh.Spec.WrapIgnoreAdmits
+LamedhTest.Wrap.wrapIgnoreRefuses Lamedh.Spec.WrapIgnoreRefuses
+LamedhTest.Wrap.wrapReadAdmits Lamedh.Spec.WrapReadAdmits
+LamedhTest.Wrap.wrapReadWidens Lamedh.Spec.WrapReadWidens

@@ -11,3 +11,7 @@ build-dir = "book"
 default-theme = "rust"
 preferred-dark-theme = "coal"
 git-repository-url = "https://github.com/pnathan/lamedh"
+# House style: "rust" is re-dressed as Vellum and "coal" as Woad; the logo,
+# favicon and front-page plate live in theme/ and docs/assets/.
+additional-css = ["theme/lamedh.css"]
+additional-js = ["theme/lamedh.js"]

@@ -472,6 +472,13 @@ pub trait LispValExtension: fmt::Debug {
     fn as_any(&self) -> &dyn std::any::Any;
 }
 
+/// `NAME: expected N argument(s), got M`, the text of every arity error.
+pub(crate) fn arity_message(callee: &str, want: usize, at_least: bool, got: usize) -> String {
+    let at_least = if at_least { "at least " } else { "" };
+    let plural = if want == 1 { "" } else { "s" };
+    format!("{callee}: expected {at_least}{want} argument{plural}, got {got}")
+}
+
 /// Runtime error type for the Lisp interpreter.
 ///
 /// Most user-visible errors are [`LispError::Generic`].  The other variants are
@@ -4352,14 +4359,14 @@ pub fn native_entry(
     env.jit_native_entry(name)
 }
 
-/// Shared `"Unbound variable: ..."` error construction for [`call_function`]
+/// Shared `"unbound variable: ..."` error construction for [`call_function`]
 /// and [`fn_handle`]/[`FnHandle::call`], routed through the same
 /// did-you-mean/CL-ism teaching suffix as the evaluator's own unbound-symbol
 /// error (`teaching_errors::teaching_suffix`) so fast-call errors read
 /// identically to the equivalent `eval_str` failure.
 fn unbound_fn_error(name: &str, env: &Shared<Environment>) -> LispError {
     let suffix = boot::unbound_suffix(name, env);
-    LispError::Generic(format!("Unbound variable: {name}{suffix}"))
+    LispError::Generic(format!("unbound variable: {name}{suffix}"))
 }
 
 /// Evaluate a single line for REPL display, returning a printable string.

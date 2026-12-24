@@ -1764,7 +1764,7 @@
     (assert-nil (boundp '$ce-private))
     (assert-equal (core-env-lookup top '$ce-private) 4)
     (assert-equal (handler-case (core-eval-in '(global $ce-other) top) (error (e) (error-message e)))
-                  "Unbound variable: $CE-OTHER")
+                  "unbound variable: $CE-OTHER")
     ;; primitives are still the host's
     (assert-equal (core-eval-in '(prim + (quote 1) (quote 2)) top) 3)
     ;; define at the top of a root writes its cell; lookup finds frames by name first
@@ -1848,13 +1848,13 @@
 
 (deftest core-eval-errors
   (assert-equal (handler-case (core-eval '(global $ce-never-bound)) (error (e) (error-message e)))
-                "Unbound variable: $CE-NEVER-BOUND")
+                "unbound variable: $CE-NEVER-BOUND")
   (assert-equal (handler-case (core-eval '(app (lambda (x) (lex 0 0)))) (error (e) (error-message e)))
-                "lambda expected 1 arguments, got 0")
+                "lambda: expected 1 argument, got 0")
   (assert-equal (handler-case (core-eval '(app (lambda (x) (lex 0 0)) (quote 1) (quote 2))) (error (e) (error-message e)))
-                "lambda expected 1 arguments, got 2")
+                "lambda: expected 1 argument, got 2")
   (assert-equal (handler-case (core-eval '(app (lambda (x . r) (lex 0 0)))) (error (e) (error-message e)))
-                "lambda expected at least 1 arguments, got 0")
+                "lambda: expected at least 1 argument, got 0")
   (assert-equal (handler-case (core-eval '(app (quote 3) (quote 1))) (error (e) (error-message e)))
                 (handler-case (funcall 3 1) (error (e) (error-message e))))
   (assert-equal (handler-case (core-eval '(app (quote nil))) (error (e) (error-message e)))
@@ -1907,7 +1907,7 @@
   (assert-nil $ce2-log)
   ;; an error in the body passes through a catch
   (assert-equal ($ce2-err '(catch (quote a) (global $ce2-never-bound)))
-                "Unbound variable: $CE2-NEVER-BOUND"))
+                "unbound variable: $CE2-NEVER-BOUND"))
 
 (deftest core-eval-unwind-protect
   (set '$ce2-log nil)
@@ -2039,7 +2039,7 @@
                                                     (dyn $ce2-fresh))
                                               top)
                     (error (e) (error-message e)))
-                  "Unbound variable: $CE2-FRESH")
+                  "unbound variable: $CE2-FRESH")
     (assert-equal (core-eval-in '(catch (quote a) (dynbind (((dyn $ce2-o) (quote 3))) (throw (quote a) (dyn $ce2-o)))) top) 3)
     (assert-equal (core-eval-in '(dyn $ce2-o) top) 1)
     ;; the host's cell is untouched
@@ -2276,7 +2276,7 @@
   (assert-equal (core-eval '(let ((e (prim make-environment)))
                               (prim eval (quote (car (quote (1 2)))) (lex 0 0))))
                 1)
-  (assert-equal ($ce3-err '(prim eval (quote $ce-g) (prim make-environment))) "Unbound variable: $CE-G")
+  (assert-equal ($ce3-err '(prim eval (quote $ce-g) (prim make-environment))) "unbound variable: $CE-G")
   (assert-true (core-eval '(let ((e (prim make-environment)))
                              (prim eq (prim environment-lookup (quote car) (lex 0 0)) (global car)))))
   (assert-true (core-eval '(let ((e (prim make-environment)))
@@ -2300,7 +2300,7 @@
   (assert-equal ($ce3-err '(let ((a (prim make-environment)) (b (prim make-environment)))
                              (seq (prim environment-define (quote x) (quote 5) (lex 0 0))
                                   (prim environment-lookup (quote x) (lex 0 1)))))
-                "Unbound variable: X")
+                "unbound variable: X")
   ;; define in a frame grows it after the existing slots; lexical positions do not move
   (assert-equal (core-eval '(let ((x (quote 1)))
                               (seq (prim environment-define (quote y) (quote 2) (prim the-environment))
@@ -2322,7 +2322,7 @@
                              (seq (prim environment-define (quote y) (quote 2)
                                         (prim make-environment (prim the-environment)))
                                   (prim environment-lookup (quote y) (prim the-environment)))))
-                "Unbound variable: Y")
+                "unbound variable: Y")
   ;; one frame, one env
   (assert-true (core-eval '(prim eq (prim the-environment) (prim the-environment))))
   (assert-nil (core-eval '(let ((x (quote 1))) (prim eq (prim the-environment) (app (lambda () (prim the-environment)))))))
@@ -2339,7 +2339,7 @@
   (assert-equal ($ce3-err '(prim environment-lookup (quote x) (quote 3)))
                 "ENVIRONMENT-LOOKUP: expected an environment, got 3")
   (assert-equal ($ce3-err '(prim environment-lookup (quote zzq-nope) (prim the-environment)))
-                "Unbound variable: ZZQ-NOPE")
+                "unbound variable: ZZQ-NOPE")
   (assert-equal ($ce3-err '(prim environment-define (quote x) (quote 1)))
                 "environment-define requires exactly 3 arguments")
   (assert-equal ($ce3-err '(prim environment-define (quote 1) (quote 1) (prim the-environment)))
@@ -2364,7 +2364,7 @@
   ;; in a made world the names are bound to the very primitives
   (assert-equal ($ce3-form-err '(let ((e (make-environment)))
                                   (eval (quote (let ((f eval)) (f (quote (list 1))))) e)))
-                "Unbound variable: LIST")
+                "unbound variable: LIST")
   ;; a form given to eval can define and use operatives
   (assert-equal (core-eval (elaborate '(let ((e (make-environment)))
                                          (eval (quote (let ((q (vau (o e) (car o)))) (q zz))) e))))

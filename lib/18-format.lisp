@@ -198,6 +198,14 @@ consumes no arguments -- e.g. `~{no-directives-here~}`)."
             (concat acc piece)
             ($format-iterate body remaining (concat acc piece))))))
 
+(defun $format-arg (args d i)
+  "The argument directive ~D at index I of the control string consumes; an
+error when none are left (NIL is a value, a missing argument is not)."
+  (if (null args)
+      (error (concat "FORMAT: directive ~" d " at position " (princ-to-string i)
+                     " needs an argument, none left"))
+      (car args)))
+
 ;; ---- the control-string walker ----------------------------------------------
 
 (defun format-build (ctrl args i n acc)
@@ -250,33 +258,33 @@ $FORMAT-ITERATE know how much of an iteration list a ~{...~} pass consumed."
                  (if (null args) (cons acc args) (format-build ctrl args next n acc)))
                 ((or (equal d "a") (equal d "A"))
                  (format-build ctrl (cdr args) next n
-                               (concat acc (princ-to-string (car args)))))
+                               (concat acc (princ-to-string ($format-arg args d i)))))
                 ((or (equal d "s") (equal d "S"))
                  (format-build ctrl (cdr args) next n
-                               (concat acc (prin1-to-string (car args)))))
+                               (concat acc (prin1-to-string ($format-arg args d i)))))
                 ((or (equal d "d") (equal d "D"))
                  (format-build ctrl (cdr args) next n
-                               (concat acc (princ-to-string (car args)))))
+                               (concat acc (princ-to-string ($format-arg args d i)))))
                 ((or (equal d "f") (equal d "F"))
                  (format-build ctrl (cdr args) next n
-                               (concat acc ($format-fixed (car args) numarg))))
+                               (concat acc ($format-fixed ($format-arg args d i) numarg))))
                 ((or (equal d "x") (equal d "X"))
                  (format-build ctrl (cdr args) next n
-                               (concat acc ($format-radix (car args) 16))))
+                               (concat acc ($format-radix ($format-arg args d i) 16))))
                 ((or (equal d "o") (equal d "O"))
                  (format-build ctrl (cdr args) next n
-                               (concat acc ($format-radix (car args) 8))))
+                               (concat acc ($format-radix ($format-arg args d i) 8))))
                 ((or (equal d "b") (equal d "B"))
                  (format-build ctrl (cdr args) next n
-                               (concat acc ($format-radix (car args) 2))))
+                               (concat acc ($format-radix ($format-arg args d i) 2))))
                 ((or (equal d "c") (equal d "C"))
                  (format-build ctrl (cdr args) next n
-                               (concat acc ($format-char (car args)))))
+                               (concat acc ($format-char ($format-arg args d i)))))
                 ((equal d "{")
                  (let* ((body-start next)
                         (close-idx ($format-find-close ctrl body-start n))
                         (body (substring ctrl body-start close-idx))
-                        (iter-list (car args)))
+                        (iter-list ($format-arg args d i)))
                    (if (not (listp iter-list))
                        (error (concat "FORMAT: ~{ requires a list argument, got "
                                        (prin1-to-string iter-list)))

@@ -247,6 +247,77 @@ pub(super) fn make_macro(
     })))
 }
 
+pub(super) fn arity_error(callee: &str, want: usize, at_least: bool, got: usize) -> LispError {
+    LispError::Generic(crate::arity_message(callee, want, at_least, got))
+}
+
+/// Reject a call through the symbol `head` that doesn't fit `func`, naming
+/// it. Anything else that receives the wrong number of arguments is applied
+/// without a name and reports itself as `lambda`, `macro` or `fexpr`.
+pub(super) fn check_named_arity(
+    head: &LispVal,
+    func: &LispVal,
+    got: usize,
+) -> Result<(), LispError> {
+    let LispVal::Symbol(name) = head else {
+        return Ok(());
+    };
+    let (id, checked) = {
+        let n = name.borrow();
+        (n.id, check_arity_as(&n.name, func, got))
+    };
+    if checked.is_err() && matches!(func, LispVal::Lambda(_)) {
+        // The rejected call still claims its backtrace frame, as it did
+        // when `apply` itself raised the (then anonymous) arity error
+        // after the caller had noted the frame.
+        super::core::bt_note_tail(id);
+    }
+    checked
+}
+
+/// [`check_named_arity`] for a call whose operands stay unevaluated
+/// (macro, fexpr, vau). Counts `operands` only when `func` has an arity
+/// to check: a vau or a one-parameter fexpr takes the operand list as
+/// is, so walking it would be wasted work.
+pub(super) fn check_named_arity_unevaluated(
+    head: &LispVal,
+    func: &LispVal,
+    operands: &LispVal,
+) -> Result<(), LispError> {
+    let counted = match func {
+        LispVal::Macro(_) => true,
+        LispVal::Fexpr(f) => f.params.len() != 1,
+        _ => false,
+    };
+    if !counted || !matches!(head, LispVal::Symbol(_)) {
+        return Ok(());
+    }
+    let mut got = 0;
+    let mut rest = operands;
+    while let LispVal::Cons(c) = rest {
+        got += 1;
+        rest = &c.cdr;
+    }
+    check_named_arity(head, func, got)
+}
+
+/// [`check_named_arity`] for a callee already known by `name`, such as the
+/// host fast-call API's lookup name.
+pub(crate) fn check_arity_as(name: &str, func: &LispVal, got: usize) -> Result<(), LispError> {
+    let (want, at_least) = match func {
+        LispVal::Lambda(l) => (l.params.len(), l.rest_param_id.is_some()),
+        LispVal::Macro(m) => (m.params.len(), m.rest_param_id.is_some()),
+        // A one-parameter fexpr takes the whole operand list.
+        LispVal::Fexpr(f) if f.params.len() != 1 => (f.params.len(), false),
+        _ => return Ok(()),
+    };
+    if got == want || (at_least && got > want) {
+        Ok(())
+    } else {
+        Err(arity_error(name, want, at_least, got))
+    }
+}
+
 #[inline(never)]
 pub(super) fn expand_macro(
     m: &crate::Macro,
@@ -259,11 +330,7 @@ pub(super) fn expand_macro(
 
     if let Some(rest_param_id) = m.rest_param_id {
         if args.len() < m.params.len() {
-            return Err(LispError::Generic(format!(
-                "macro expected at least {} arguments, got {}",
-                m.params.len(),
-                args.len()
-            )));
+            return Err(arity_error("macro", m.params.len(), true, args.len()));
         }
         for (id, arg) in m.param_ids.iter().zip(args.iter()) {
             if has_dyn
@@ -286,11 +353,7 @@ pub(super) fn expand_macro(
         }
     } else {
         if m.params.len() != args.len() {
-            return Err(LispError::Generic(format!(
-                "macro expected {} arguments, got {}",
-                m.params.len(),
-                args.len()
-            )));
+            return Err(arity_error("macro", m.params.len(), false, args.len()));
         }
         for (id, arg) in m.param_ids.iter().zip(args) {
             if has_dyn
@@ -652,11 +715,7 @@ pub(super) fn make_typed_native(name: String, env: &Shared<Environment>) -> Lisp
                 LispError::Generic(format!("typed function {name} is not defined"))
             })?;
             if args.len() != ptys.len() {
-                return Err(LispError::Generic(format!(
-                    "{name}: expected {} args, got {}",
-                    ptys.len(),
-                    args.len()
-                )));
+                return Err(arity_error(&name, ptys.len(), false, args.len()));
             }
             let mut vals = Vec::with_capacity(args.len());
             for (a, ty) in args.iter().zip(ptys.iter()) {
