@@ -2032,6 +2032,13 @@ pub(super) fn apply_shell(
     ))
 }
 
+/// A non-negative `n` as a size, or a catchable error where this host's sizes
+/// are too narrow for it; `as usize` would drop the high bits on 32 bits (#801).
+pub(super) fn size_from(who: &str, n: i64) -> Result<usize, LispError> {
+    usize::try_from(n)
+        .map_err(|_| LispError::Generic(format!("{who}: {n} is out of range for a size")))
+}
+
 /// `n` as a size, or a catchable error when it is above the ceiling every
 /// size-parameterized builtin shares (#801).
 pub(super) fn checked_size(who: &str, n: u64) -> Result<usize, LispError> {

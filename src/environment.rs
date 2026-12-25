@@ -2794,6 +2794,10 @@ impl Environment {
     /// frame it writes the frame's local map using the symbol id as the key.
     /// Use [`Environment::update`] to modify an existing binding that may live
     /// in a parent frame.
+    ///
+    /// While a `with-fuel` or `with-capabilities` fence is active, a global
+    /// write to `REQUIRE-CAPABILITY` is ignored (#783); the same holds for
+    /// [`Environment::update`] and [`Environment::register_fn`].
     pub fn set(&self, name: String, val: LispVal) {
         if self.is_root() {
             self.global_set(&name, val);
