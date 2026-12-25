@@ -44,13 +44,15 @@ protocol JSON is ever written to stdout; diagnostics go to stderr.
 
 ## Fuel semantics
 
-Each `eval` and `run-tests` call runs inside a `WITH-FUEL` fence (the same
+Each `eval`, `run-tests`, `doc` and `introspect` call runs inside a `WITH-FUEL` fence (the same
 kernel step budget documented in Chapter 7 and behind `--fuel`; see
 [Getting Started §1.8](manual/01-getting-started.md)):
 
 * `--fuel N` sets the per-call budget. **Without the flag it defaults to a
-  generous `100000000` steps**, so the server can never hang on ordinary
-  runaway code even if the operator forgets to set it.
+  generous `100000000` steps**, so a runaway loop ends even if
+  the operator forgets to set it. A call that blocks without taking steps,
+  such as `(os-sleep* n)` or `channel-recv` on an empty channel, is not bounded
+  and holds the server.
 * The budget is **re-armed fresh for every call** — it is not shared across
   calls.
 * `WITH-FUEL` is a **narrow-only** fence: untrusted code inside it cannot widen
@@ -60,9 +62,10 @@ kernel step budget documented in Chapter 7 and behind `--fuel`; see
   with `isError: true`, and the server stays responsive for the next request.
 * Arming fuel disables the native JIT for the metered call (a documented
   no-compile consequence of the fuel machinery). This affects speed only.
-* The `doc`, `apropos`, `check`, and `introspect` tools are bounded, trusted
-  operations and are **not** fenced — in particular `introspect` must run
-  unmetered so `why-not-typed`'s compile probe reports accurately.
+* `doc` and `introspect` call Lisp functions that an earlier request may have
+  redefined, so they are fenced too. They accept exactly one symbol. `apropos`
+  and `check` run no code that a request supplies and need no fence.
+* `(exit n)` signals an error, because every request runs inside a fence.
 
 **Exhaustion cannot be caught from inside the fence that exhausts.** The
 `fuel exhausted` signal is not an ordinary `HANDLER-CASE`-catchable condition:
@@ -113,7 +116,7 @@ All six tools take a single string argument. Schemas are `{"type":"object",
 | `doc`        | `symbol`  | The built-in help text for `symbol` — the same output the REPL's `help` prints (syntax, description, arguments, examples, see-also). |
 | `apropos`    | `pattern` | Bound symbol names containing `pattern` (case-insensitive), one per line. |
 | `run-tests`  | `source`  | Evaluate `source` in a **fresh scratch environment** (isolated from the persistent one and from testing bookkeeping), run every `deftest` it registered, and return the `test result: N passed; M failed` summary plus one `FAIL <name>: <message>` line per failure. Fenced by the per-call fuel budget. |
-| `introspect` | `symbol`  | Combined report: the symbol's inferred `signature`, whether it compiled to native code (`compiled-p`), and why it did not type-check (`why-not-typed`). Runs unmetered. |
+| `introspect` | `symbol`  | Combined report: the symbol's inferred `signature`, whether it compiled to native code (`compiled-p`), and why it did not type-check (`why-not-typed`). Fenced by the per-call fuel budget. |
 
 `run-tests` deliberately uses a throwaway world so a test file's definitions do
 not leak into the persistent `eval` session, and so its `deftest` registrations
