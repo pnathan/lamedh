@@ -1,16 +1,17 @@
 import Lamedh
 
 /-! Proof of `Lamedh.Spec.LetIsParallel` (T2, #923). The one invariant:
-evaluation never rewrites a cell that is not a frame, so the closure cell
+evaluation never rewrites a cell that is not a frame, an array or a hash
+table (`Cell.isMutable`), so the closure cell
 that `app` allocates for its `lambda` operator survives the evaluation of
 the operands. `PresL l s s'` says the cell at `l < nextFree` survives from
-`s` to `s'` whenever it is not a frame. -/
+`s` to `s'` whenever it is immutable. -/
 namespace LamedhTest.LetParallel
 
 open Lamedh
 
 def PresL (l : Nat) (s s' : Store) : Prop :=
-  ∀ c, (∀ bs p, c ≠ .env bs p) → s.cells l = some c → l < s.nextFree →
+  ∀ c, c.isMutable = false → s.cells l = some c → l < s.nextFree →
     s'.cells l = some c ∧ l < s'.nextFree
 
 theorem PresL.refl (l : Nat) (s : Store) : PresL l s s := fun _ _ h hl => ⟨h, hl⟩
@@ -25,17 +26,16 @@ theorem PresL.alloc (l : Nat) (s : Store) (c : Cell) : PresL l s (s.alloc c).2 :
   intro d _ h hl
   refine ⟨?_, ?_⟩
   · have hne : l ≠ s.nextFree := by omega
-    simp [Store.alloc, hne, h]
-  · simp only [Store.alloc]; omega
+    simp [Store.alloc_cells, hne, h]
+  · rw [Store.alloc_nextFree]; omega
 
 theorem PresL.set (l : Nat) (s : Store) (f : Nat) (c : Cell)
-    (hf : ∃ bs p, s.cells f = some (.env bs p)) : PresL l s (s.set f c) := by
+    (hf : ∃ d, s.cells f = some d ∧ d.isMutable = true) : PresL l s (s.set f c) := by
   intro d hd h hl
-  obtain ⟨bs, p, hf⟩ := hf
+  obtain ⟨b, hf, hb⟩ := hf
   have hne : l ≠ f := by
-    intro e; subst e; rw [hf] at h; exact hd bs p (Option.some.inj h).symm
-  refine ⟨?_, hl⟩
-  simp [Store.set, hne, h]
+    intro e; subst e; rw [hf] at h; cases h; rw [hd] at hb; cases hb
+  exact ⟨by rw [s.set_cells_ne _ hne, h], by rw [Store.set_nextFree]; exact hl⟩
 
 theorem PresL.mask (l : Nat) (s : Store) (m : Option (List String)) :
     PresL l s { s with mask := m } := fun _ _ h hl => ⟨h, hl⟩
@@ -90,6 +90,15 @@ theorem quoteDatum_pres (l : Nat) : ∀ d s, PresL l s (quoteDatum s d).2 := by
     intro s
     simp only [quoteDatum]
     exact (iha s).trans ((ihd _).trans (PresL.alloc l _ _))
+  | char c => intro s; exact PresL.refl l s
+  | float x wide =>
+    intro s
+    simp only [quoteDatum]
+    split
+    · exact PresL.setFlag l s _
+    · exact PresL.refl l s
+  | array d ih => intro s; exact (ih s).trans (PresL.alloc l _ _)
+  | record b d ih => intro s; exact (ih s).trans (PresL.alloc l _ _)
 
 /-! ## Frame access -/
 
@@ -99,7 +108,7 @@ theorem assign_pres (l : Nat) (s : Store) (ρ : Env) (x : Var) (v : Value) :
   split <;> repeat' split
   all_goals first
     | exact OP.raise _ _ _
-    | exact PresL.set l s _ _ ⟨_, _, by assumption⟩
+    | exact PresL.set l s _ _ ⟨_, by assumption, rfl⟩
 
 theorem arithFold_pres (l : Nat) (name : String) (op : BitVec 64 → BitVec 64 → BitVec 64)
     (exact : Int → Int → Int) : ∀ (vs : List Value) (acc : BitVec 64) (s : Store),
@@ -120,6 +129,24 @@ where
   OP_trans_flag {s s₁ : Store} {o : Outcome} (h : PresL l s s₁) (h' : OP l s₁ o) : OP l s o := by
     cases o <;> first | exact h.trans h' | trivial
 
+theorem arith_pres (l : Nat) (name : String) (k) {i : List Value → Store → Outcome}
+    (hi : ∀ vs s, OP l s (i vs s)) (vs : List Value) (s : Store) :
+    OP l s (arith name k i vs s) := by
+  unfold arith
+  repeat' split
+  · exact OP.ok l _ s
+  · exact OP.raise _ _ _
+  · exact hi _ _
+
+theorem subInts_pres (l : Nat) (vs : List Value) (s : Store) : OP l s (subInts vs s) := by
+  unfold subInts
+  repeat' split
+  all_goals first
+    | exact OP.raise _ _ _
+    | exact arithFold_pres _ _ _ _ _ _ _
+    | exact PresL.setFlag _ _ _
+    | exact PresL.refl _ _
+
 theorem flagOp_pres (l : Nat) (lower upper : String) (k : Store → String → Outcome)
     (hk : ∀ s f, OP l s (k s f)) (vs : List Value) (s : Store) :
     OP l s (flagOp lower upper k vs s) := by
@@ -127,10 +154,31 @@ theorem flagOp_pres (l : Nat) (lower upper : String) (k : Store → String → O
   repeat' split
   all_goals first | exact hk _ _ | exact OP.raise _ _ _
 
+theorem kapply_pres (l : Nat) (p : KPrim) (vs : List Value) (s : Store) :
+    OP l s (p.apply vs s) := by
+  unfold KPrim.apply
+  generalize p.out vs s = r
+  cases r <;> simp only [KOut.run]
+  case val => exact PresL.refl l s
+  case wrapped => exact PresL.setFlag l s _
+  case write => exact fun _ _ h hl => ⟨h, hl⟩
+  case fail => exact OP.raise _ _ _
+  case list vs => exact allocList_pres l s vs
+  case datum d => exact quoteDatum_pres l d s
+  case setArray | setTable =>
+    split
+    · exact PresL.set l s _ _ ⟨_, by assumption, rfl⟩
+    · exact OP.raise _ _ _
+  all_goals exact PresL.alloc _ _ _
+
 theorem apply_pres (l : Nat) (p : Prim) (vs : List Value) (s : Store) :
     OP l s (p.apply vs s) := by
-  cases p <;> simp only [Prim.apply, carCdr, lessChain, numEqChain] <;>
-    repeat' split
+  cases p
+  case k => exact kapply_pres _ _ _ _
+  case add | mul => exact arith_pres _ _ _ (fun _ _ => arithFold_pres _ _ _ _ _ _ _) _ _
+  case sub => exact arith_pres _ _ _ (subInts_pres _) _ _
+  all_goals simp only [Prim.apply, carCdr, lessChain, numEqChain]
+  all_goals repeat' split
   all_goals first
     | exact OP.raise _ _ _
     | exact OP.ok _ _ _
@@ -138,7 +186,6 @@ theorem apply_pres (l : Nat) (p : Prim) (vs : List Value) (s : Store) :
     | exact PresL.refl _ _
     | exact PresL.setFlag _ _ _
     | exact PresL.flags _ _ _
-    | exact arithFold_pres _ _ _ _ _ _ _
     | (apply flagOp_pres; intro s f
        first | exact PresL.setFlag l s f | exact PresL.clearFlag l s f | exact OP.ok l _ s)
 
@@ -173,7 +220,7 @@ theorem dynPut_pres (l : Nat) (s : Store) (ρ : Env) (x : String) (v : Option Va
   repeat' split
   all_goals first
     | exact PresL.refl _ _
-    | exact PresL.set l s _ _ ⟨_, _, by assumption⟩
+    | exact PresL.set l s _ _ ⟨_, by assumption, rfl⟩
 
 theorem dynInstall_pres (l : Nat) (ρ : Env) : ∀ bs (s : Store), PresL l s (dynInstall ρ s bs).2 := by
   intro bs
@@ -308,20 +355,35 @@ theorem bindParams_pres (l : Nat) :
         simp only [Option.some.injEq, Prod.mk.injEq] at h
         rw [← h.2]; exact ih r vs s bs' s' hb
 
+theorem assignByName_pres (l : Nat) (s : Store) (x : String) (v : Value) (ρ : Env) :
+    OP l s (assignByName s x v ρ) := by
+  unfold assignByName
+  repeat' split
+  all_goals first
+    | exact OP.raise _ _ _
+    | exact assign_pres _ _ _ _ _
+    | exact PresL.set l s _ _ ⟨_, by assumption, rfl⟩
+
 section ev
 variable {l : Nat} {ev : Store → Env → Term → Outcome} (hev : ∀ s ρ t, OP l s (ev s ρ t))
 include hev
 
+-- `allocPrims` of the 55 primitives must not be unfolded.
+seal makeRoot in
 theorem applyPrim_pres (ρ : Env) (p : Prim) (vs : List Value) (s : Store) :
     OP l s (applyPrim ev ρ p vs s) := by
-  cases p <;> simp only [applyPrim] <;> repeat' split
+  cases p
+  case k => simp only [applyPrim]; exact apply_pres _ _ _ _
+  all_goals simp only [applyPrim]
+  all_goals repeat' split
   all_goals first
     | exact OP.raise _ _ _
+    | exact makeRoot_pres l s (some [])
     | exact PresL.refl _ _
     | exact hev _ _ _
     | exact apply_pres _ _ _ _
-    | exact PresL.set l s _ _ ⟨_, _, by assumption⟩
-    | exact makeRoot_pres l s (some [])
+    | exact assignByName_pres _ _ _ _ _
+    | exact PresL.set l s _ _ ⟨_, by assumption, rfl⟩
     | exact PresL.alloc l s _
 
 theorem applyFn_pres (ρ : Env) (fv : Value) (vs : List Value) (s : Store) :
@@ -626,18 +688,18 @@ theorem letIsParallel : Lamedh.Spec.LetIsParallel := by
           .ok (.loc s.nextFree) (s.alloc (.closure xs none b ρ)).2 := by
         cases k with
         | zero => exact absurd rfl hk
-        | succ k => simp [eval, Store.alloc]
+        | succ k => simp [eval, Store.alloc_fst]
       have hcl : (s.alloc (.closure xs none b ρ)).2.cells s.nextFree
-          = some (.closure xs none b ρ) := by simp [Store.alloc]
+          = some (.closure xs none b ρ) := by simp [Store.alloc_cells]
       have hlt : s.nextFree < (s.alloc (.closure xs none b ρ)).2.nextFree := by
-        simp [Store.alloc]
+        simp [Store.alloc_nextFree]
       simp only [eval, hm, hf, hlam]
       have h1 := evalArgs_pres s.nextFree (ev := fun s t => eval k s ρ t)
         (fun s t => eval_pres _ k s ρ t) es (s.alloc (.closure xs none b ρ)).2
       generalize hg : evalArgs (fun s t => eval k s ρ t) (s.alloc (.closure xs none b ρ)).2 es = o
       rw [hg] at h1
       rcases o with ⟨vs, s₂⟩ | o
-      · obtain ⟨hc2, _⟩ := h1 (.closure xs none b ρ) (fun _ _ => Cell.noConfusion) hcl hlt
+      · obtain ⟨hc2, _⟩ := h1 (.closure xs none b ρ) rfl hcl hlt
         have hl := evalArgs_length _ _ _ _ hg
         simp only [applyFn, hc2, bindParams_zip s₂ xs vs (by omega)]
       · rfl

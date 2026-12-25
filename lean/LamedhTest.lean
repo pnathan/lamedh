@@ -6,6 +6,7 @@ import LamedhTest.Datum
 import LamedhTest.Dynamic
 import LamedhTest.Eval
 import LamedhTest.Flags
+import LamedhTest.KPrim
 import LamedhTest.LetParallel
 import LamedhTest.Machine
 import LamedhTest.Merge
@@ -17,3 +18,4 @@ import LamedhTest.Printer
 import LamedhTest.Quote
 import LamedhTest.Term
 import LamedhTest.Wrap
+import LamedhTest.Skin

@@ -162,36 +162,6 @@ inductive Outcomes where
 
 /-! ## Store updates -/
 
-/-- Replace the cell at `l`. Every other location, and `nextFree`, is
-unchanged, and so is the capability mask. -/
-def Store.set (s : Store) (l : Nat) (c : Cell) : Store :=
-  ⟨fun n => if n = l then some c else s.cells n, s.nextFree, s.mask, s.flags⟩
-
-/-- Allocate a fresh proper list of `vs`, last cons first. -/
-def allocList (s : Store) : List Value → Value × Store
-  | [] => (.nil, s)
-  | v :: vs =>
-    let (tl, s₁) := allocList s vs
-    let (c, s₂) := s₁.alloc (.cons v tl)
-    (.loc c, s₂)
-
-/-- The value of a quoted datum: integers as 64-bit words (the reader
-admits only the 64-bit range), symbols as symbols, `NIL` as `NIL`, and a
-fresh string or cons cell for each string or cons, allocated left to
-right. -/
-def quoteDatum (s : Store) : Datum.Datum → Value × Store
-  | .int i => (.int (BitVec.ofInt 64 i), s)
-  | .sym x => (.sym x, s)
-  | .nil => (.nil, s)
-  | .str x =>
-    let (l, s₁) := s.alloc (.str x)
-    (.loc l, s₁)
-  | .cons a d =>
-    let (va, s₁) := quoteDatum s a
-    let (vd, s₂) := quoteDatum s₁ d
-    let (l, s₃) := s₂.alloc (.cons va vd)
-    (.loc l, s₃)
-
 /-! ## Frames -/
 
 /-- The binding at position `j` of a frame. -/
@@ -273,9 +243,9 @@ def lookup (s : Store) (ρ : Env) (x : Var) : Outcome :=
       | some (.env bs _) =>
         match nameGet n bs with
         | some v => .ok v s
-        | none => raise s!"Unbound variable: {n}" s
-      | _ => raise s!"Unbound variable: {n}" s
-    | none => raise s!"Unbound variable: {n}" s
+        | none => raise s!"unbound variable: {n}" s
+      | _ => raise s!"unbound variable: {n}" s
+    | none => raise s!"unbound variable: {n}" s
 
 /-- Write `v` to a variable in `ρ` and return `v`. A global or dynamic
 cell that does not exist yet is created in the root frame. -/
@@ -317,11 +287,14 @@ def bindParams (s : Store) : List String → Option String → List Value →
     | some (bs, s₁) => some ((x, v) :: bs, s₁)
     | none => none
 
-/-- The reference's arity message (`lambda expected …`). -/
+/-- `n` arguments, in words. -/
+def argumentCount (n : Nat) : String := s!"{n} argument{if n = 1 then "" else "s"}"
+
+/-- The reference's arity message (`lambda: expected …`). -/
 def arityMessage (ps : List String) (r : Option String) (vs : List Value) : String :=
   match r with
-  | none => s!"lambda expected {ps.length} arguments, got {vs.length}"
-  | some _ => s!"lambda expected at least {ps.length} arguments, got {vs.length}"
+  | none => s!"lambda: expected {argumentCount ps.length}, got {vs.length}"
+  | some _ => s!"lambda: expected at least {argumentCount ps.length}, got {vs.length}"
 
 /-- The first binding of `x` along the frame chain from `ρ`, within `k`
 links. -/
@@ -337,6 +310,34 @@ def nameLookup (s : Store) (x : String) : Nat → Env → Option Value
         | .child q _ => nameLookup s x k q
         | .root _ => none
     | _ => none
+
+/-- The first frame along the chain from `ρ` that binds `x`, within `k`
+links. -/
+def frameOf (s : Store) (x : String) : Nat → Env → Option Env
+  | 0, _ => none
+  | k + 1, ρ =>
+    match s.cells ρ with
+    | some (.env bs p) =>
+      match nameGet x bs with
+      | some _ => some ρ
+      | none =>
+        match p with
+        | .child q _ => frameOf s x k q
+        | .root _ => none
+    | _ => none
+
+/-- Write `v` to the variable `x` seen from `ρ` by name and return `v`; a
+name bound nowhere is bound in `ρ` itself. -/
+def assignByName (s : Store) (x : String) (v : Value) (ρ : Env) : Outcome :=
+  match frameOf s x (s.nextFree + 1) ρ with
+  | some f =>
+    match s.cells f with
+    | some (.env bs p) => .ok v (s.set f (.env (nameSet x v bs) p))
+    | _ => raise "core error: no such frame" s
+  | none =>
+    match s.cells ρ with
+    | some (.env bs p) => .ok v (s.set ρ (.env (nameSet x v bs) p))
+    | _ => raise "core error: no such frame" s
 
 /-- The reference's message for applying a non-function in `ρ`
 (`not_a_function`, `src/evaluator/apply.rs`): an operative says why it
@@ -513,8 +514,9 @@ def capAllowed (s : Store) (ρ : Env) (c : String) : Bool :=
 acting: continue with `k` if `c` is allowed in `ρ`, otherwise signal an
 ordinary error (D11: denial is `err`) with the reference's message, which
 distinguishes "never granted" from "granted but attenuated by an
-enclosing fence" (`require_*`, `src/evaluator/builtins_core.rs`). No D3
-primitive is gated, so no Core-subset program reaches a denial. -/
+enclosing fence" (`require_*`, `src/evaluator/builtins_core.rs`). No
+primitive is gated, so no Core-subset program reaches a denial;
+`feature-enabled-p` only asks. -/
 def requireCap (c : String) (s : Store) (ρ : Env) (k : Store → Outcome) : Outcome :=
   if capAllowed s ρ c then k s
   else if capsAllow (grantOf s ρ) c then
@@ -525,11 +527,13 @@ def requireCap (c : String) (s : Store) (ρ : Env) (k : Store → Outcome) : Out
 /-! ## Operatives, first-class environments and run-time evaluation (L7, #917) -/
 
 /-- The D3 primitives, in a fixed order: those of `Prim.apply`, then the
-environment primitives, then the flag primitives (#1001). -/
+environment primitives, then the flag primitives (#1001), then
+`environment-set!` and the library primitives (#1018). -/
 def Prim.all : List Prim :=
   [.cons, .car, .cdr, .eq, .atom, .null, .add, .sub, .mul, .lt, .numEq, .error,
    .eval, .theEnvironment, .makeEnvironment, .envLookup, .envDefine,
-   .setFlag, .clearFlag, .flagSetP, .clearAllFlags]
+   .setFlag, .clearFlag, .flagSetP, .clearAllFlags, .envSet,
+   .featureEnabledP] ++ KPrim.all.map .k
 
 /-- Allocate one primitive cell per name, returning the root bindings. -/
 def allocPrims (s : Store) : List Prim → List (String × Value) × Store
@@ -571,21 +575,6 @@ def datumOfList : List Datum.Datum → Datum.Datum
   | [] => .nil
   | d :: ds => .cons d (datumOfList ds)
 
-/-- The elements of a list value, within `k` links, and its tail: the tail
-is `NIL` exactly for a proper list. Every cons field points to an earlier
-location (see `valueEq`), so `s.nextFree + 1` links suffice. -/
-def listParts (s : Store) : Nat → Value → List Value × Value
-  | 0, v => ([], v)
-  | k + 1, v =>
-    match v with
-    | .loc l =>
-      match s.cells l with
-      | some (.cons a d) =>
-        let (vs, t) := listParts s k d
-        (a :: vs, t)
-      | _ => ([], v)
-    | _ => ([], v)
-
 /-- The elements of a proper list value. -/
 def properList (s : Store) (v : Value) : Option (List Value) :=
   match listParts s (s.nextFree + 1) v with
@@ -599,12 +588,14 @@ def symsOf : List Value → Option (List String)
   | _ => none
 
 /-- A parameter list written `(a b &rest r)`: the fixed names and the rest
-name, if any (KERNEL Part VI: `&REST` followed by exactly one symbol). -/
+name, if any (KERNEL Part VI: `&REST` followed by exactly one symbol, and no
+other `&` marker). -/
 def restSplit : List String → Option (List String × Option String)
   | [] => some ([], none)
   | ["&REST", r] => if r = "&REST" then none else some ([], some r)
   | "&REST" :: _ => none
-  | x :: xs => (restSplit xs).map fun (ps, r) => (x :: ps, r)
+  | x :: xs =>
+    if x.startsWith "&" then none else (restSplit xs).map fun (ps, r) => (x :: ps, r)
 
 /-- A lambda parameter list given as a value: a bare symbol (rest only),
 a proper list of symbols with at most one `&REST`, or a dotted list of
@@ -620,16 +611,6 @@ def paramsOf (s : Store) (v : Value) : Option (List String × Option String) :=
       | some xs => if xs.contains "&REST" then none else some (xs, some r)
       | none => none
     | _ => none
-
-/-- The reference's special forms (`SymbolTable::intern`,
-`src/environment.rs`; `docs/core-inventory.md`). -/
-def surfaceSpecialForms : List String :=
-  ["QUOTE", "QUASIQUOTE", "COND", "IF", "AND", "OR", "UNWIND-PROTECT", "CATCH", "THROW",
-   "BLOCK", "RETURN-FROM", "HANDLER-CASE", "DEF", "DEFDYNAMIC", "DEFVAR", "LAMBDA",
-   "FUNCTION", "LABEL", "DEFINE", "DEFEXPR", "DEFMACRO", "DEFUN-TYPED", "WITH-FUEL",
-   "WITH-CAPABILITIES", "DEFUN*", "JIT-OPTIMIZE", "CHECK-TYPE", "DEFSTRUCT-TYPED",
-   "DECLARE-TYPED", "PROGN", "SETQ", "PROG", "RETURN", "GO", "FOR", "WHILE", "LET",
-   "LET*", "MACRO", "FEXPR", "VAU", "$VAU"]
 
 /-- A term that signals `msg` when evaluated. -/
 def errTerm (msg : String) : Term := .prim "ERROR" [.quote (.str msg)]
@@ -681,11 +662,25 @@ def bindingsOf (s : Store) (tr : Value → Term) (bs : List Value) :
     | some [.sym x, init] => (bindingsOf s tr rest).map ((x, tr init) :: ·)
     | _ => none
 
+/-- `(setq x e …)`: one assignment by name for each pair, left to right. -/
+def setqTerm (x : String) (tr : Value → Term) (args : List Value) : Term :=
+  match args with
+  | [] => .lit .nil
+  | [.sym y, e] => assignTerm y (tr e)
+  | .sym y :: e :: rest => .seq [assignTerm y (tr e), setqTerm x tr rest]
+  | _ => malformed x
+where
+  assignTerm (y : String) (e : Term) : Term :=
+    .prim "ENVIRONMENT-SET!" [.lit (.sym y), e, .prim "THE-ENVIRONMENT" []]
+
 /-- The term of a special form `x` applied to the operands `args` (a proper
 list), sub-forms translated by `tr`; `none` if `x` is not a special form.
 Translated: `quote`, `if`, `progn`, `lambda`, `vau`, `let`, `let*`,
-`catch`, `throw`, `unwind-protect`, `and`, `or`, `cond`. Any other special
-form needs the elaborator and is outside the Core subset. -/
+`catch`, `throw`, `unwind-protect`, `and`, `or`, `cond`, `setq`, `function`,
+`handler-case`, and `with-capabilities` of a quoted list (the names of
+Core's `fence` are part of the term): the forms with a direct Core term. Any other name is an
+ordinary operator, so the Skin can bind a surface form (`def`, `while`,
+`defmacro`, …) to an operative (#1017). -/
 def specialTerm (s : Store) (tr : Value → Term) (x : String) (args : List Value) :
     Option Term :=
   match x with
@@ -742,10 +737,35 @@ def specialTerm (s : Store) (tr : Value → Term) (x : String) (args : List Valu
       match properList s c with
       | some (t :: body) => some (tr t, body.map tr)
       | _ => none))
-  | _ =>
-    if surfaceSpecialForms.contains x then
-      some (errTerm s!"core error: special form {x} in an evaluated form is outside the Core subset")
-    else none
+  | "SETQ" =>
+    if args.length % 2 = 1 then some (errTerm "SETQ requires an even number of arguments")
+    else some (setqTerm x tr args)
+  | "FUNCTION" =>
+    match args with
+    | [f] => some (tr f)
+    | _ => some (errTerm "function takes exactly one argument")
+  | "HANDLER-CASE" =>
+    match args with
+    | [e, clause] =>
+      match properList s clause with
+      | some (_ :: vars :: body) =>
+        match properList s vars with
+        | some [.sym y] => some (.handle (tr e) [("ERROR", y, .seq (body.map tr))])
+        | some [] => some (.handle (tr e) [("ERROR", "", .seq (body.map tr))])
+        | _ => some (malformed x)
+      | _ => some (malformed x)
+    | _ => some (malformed x)
+  | "WITH-CAPABILITIES" =>
+    match args with
+    | caps :: body =>
+      match (properList s caps).getD [] with
+      | [.sym "QUOTE", names] =>
+        match (properList s names).bind symsOf with
+        | some cs => some (.fence cs (.seq (body.map tr)))
+        | none => some (malformed x)
+      | _ => some (errTerm "core error: WITH-CAPABILITIES needs a quoted list of names")
+    | [] => some (malformed x)
+  | _ => none
 
 /-- The Core term that evaluates the form `v`, a value, within depth `k`:
 the meaning of `eval` on a form, and of each operand of an applicative
@@ -790,8 +810,7 @@ def formTerm (s : Store) : Nat → Value → Term
             | some t => t
             | none => .dispatchV (formTerm s k h) rest
           | none =>
-            if surfaceSpecialForms.contains x then malformed x
-            else .dispatchV (formTerm s k h) rest
+            .dispatchV (formTerm s k h) rest
         | _ => .dispatchV (formTerm s k h) rest
       | _ => .lit v
     | _ => .lit v
@@ -814,6 +833,12 @@ here, the others by `Prim.apply`:
   frame of `e`, sharing `e`'s root, globals and grant.
 - `(environment-lookup sym e)` is the first binding of `sym` along `e`'s
   frame chain, the root included: `(eval 'sym e)` in the reference.
+- `(environment-set! sym v e)` assigns `v` to the first binding of `sym`
+  along `e`'s frame chain, or binds it in `e`'s own frame when there is
+  none, and returns `v`: `(eval '(setq sym v) e)` in the reference.
+- `(feature-enabled-p name)` is whether `ρ`'s standing grant and the fences
+  in force both allow the capability `name`. Core has no list of capability
+  names; the Skin restricts it to the reference's.
 - `(environment-define sym v e)` binds `sym` to `v` in `e`'s own frame,
   overwriting a binding there or adding one after the others (so lexical
   positions do not move), and returns `sym`: `(eval '(def sym v) e)` in
@@ -856,7 +881,7 @@ def applyPrim (ev : Store → Env → Term → Outcome) (ρ : Env) (p : Prim) (v
       | some l =>
         match nameLookup s x (s.nextFree + 1) l with
         | some v => .ok v s
-        | none => raise s!"Unbound variable: {x}" s
+        | none => raise s!"unbound variable: {x}" s
       | none => raise s!"ENVIRONMENT-LOOKUP: expected an environment, got {errVal s e}" s
     | [x, _] => raise s!"ENVIRONMENT-LOOKUP: expected a symbol, got {errVal s x}" s
     | _ => raise "environment-lookup requires exactly 2 arguments" s
@@ -871,6 +896,22 @@ def applyPrim (ev : Store → Env → Term → Outcome) (ρ : Env) (p : Prim) (v
       | none => raise s!"ENVIRONMENT-DEFINE: expected an environment, got {errVal s e}" s
     | [x, _, _] => raise s!"ENVIRONMENT-DEFINE: expected a symbol, got {errVal s x}" s
     | _ => raise "environment-define requires exactly 3 arguments" s
+  | .envSet =>
+    match vs with
+    | [.sym x, v, e] =>
+      match envOf s e with
+      | some l => assignByName s x v l
+      | none => raise s!"ENVIRONMENT-SET!: expected an environment, got {errVal s e}" s
+    | [x, _, _] => raise s!"ENVIRONMENT-SET!: expected a symbol, got {errVal s x}" s
+    | _ => raise "environment-set! requires exactly 3 arguments" s
+  | .featureEnabledP =>
+    match vs with
+    | [v] =>
+      match flagName "FEATURE-ENABLED-P" s v with
+      | .ok c =>
+        .ok (.ofBool (capAllowed s ρ (Datum.upperString c))) s
+      | .error m => raise m s
+    | _ => raise "feature-enabled-p requires exactly one argument" s
   | p => p.apply vs s
 
 /-- Apply an applicative value `fv` to evaluated arguments `vs`, called

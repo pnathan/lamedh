@@ -1,7 +1,45 @@
 # lean/ — Lamedh Core in Lean 4 (#812)
 
 The Core semantics (#811) as an executable, fuel-indexed Lean 4 definition,
-and theorems about it. Status: scaffold only.
+and theorems about it. With the Skin (`skin/`, #1017) it also runs surface
+Lamedh programs.
+
+## What is proved, tested and missing
+
+- **Proved** (`theorems.txt`, checked by the audit): the 23 statements of
+  `Lamedh/Spec.lean` about the Core evaluator, among them that the abstract
+  machine that runs programs gives exactly the outcomes of `eval`
+  (`MachineSound`, `MachineComplete`). `runForm_sound` in
+  `LamedhTest/Skin.lean` applies that to each top-level form of a program.
+- **Tested** against the Rust reference: the primitives, the surface reader
+  and the Skin. `conformance/ports/run-lean.py` runs the 37 conformance cases
+  that elaborate to Core; `conformance/ports/run-skin.py` runs the 54 programs
+  of `examples/` and the 145 conformance cases from source.
+- **Missing**: every program or case on which Lean and Rust differ is a line
+  of `conformance/ports/skin-known-divergences.txt` with its issue: dynamic
+  variables (#1020), optional library modules, files and typed definitions
+  (#1021), fuel (#809), sockets, an optional layer (#1024).
+- **Differences that no case shows**: `float32` and the transcendental
+  functions, `expt` with a float exponent, and case mapping outside ASCII
+  (#1019); there is no recursion limit, so a runaway recursion that Rust
+  reports as an error runs until memory ends; an error message names `lambda`
+  where Rust names the function, and has no "did you mean"; `let`, `setq` and
+  parameters can rebind `t`; `funcall` of a symbol sees global definitions
+  only. Names of the reference that are unbound here: `exit`, `explode`,
+  `implode`, `maknam`, `plist`, `index`, `evlis`, `evcon`, `hash-code`,
+  `describe`, `features`, `float-equal`, `float-lessp`, `float-greaterp`, the
+  `array-` arithmetic, and what introspects the compiler.
+- **Slow**: this is a definition that runs, not an implementation. Loading
+  the world takes about 3 s, and a program can take some hundred times as
+  long as in Rust (`examples/n-queens`: 35 s against 0.5 s, #1022).
+
+## Running a program
+
+    skin/lamedh examples/quicksort/main.lisp
+
+`skin/world.txt` lists what is loaded first: `skin/skin.lisp`, which defines
+the surface forms and builtins over Core, then the files of the default Rust
+world (`CORE_FILES`) unmodified.
 
 ## Build
 
@@ -23,8 +61,10 @@ No dependencies: no Mathlib, no other package (`lakefile.toml` has no
 - `LamedhTest/`: `#guard` checks and proofs.
 - `theorems.txt`: the required theorems, `<proof> <statement>`. Guarded.
 - `scripts/Audit.lean`: the post-build audit. Guarded.
-- `Main.lean` (later): the `lamedh-core-ref` executable; the only file that
-  may use `IO`.
+- `Lamedh/KPrim.lean`, `Lamedh/Primitives.lean`: the primitives.
+- `Lamedh/Skin/`: the surface reader and the runner of top-level forms.
+- `Main.lean`: the `lamedh-core-ref` executable; the only file that may use
+  `IO`.
 
 ## Rules CI enforces (`.github/workflows/lean.yml`)
 

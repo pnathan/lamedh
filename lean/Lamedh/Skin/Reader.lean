@@ -1,0 +1,342 @@
+import Lamedh.Reader
+
+/-!
+# The surface reader (#1018)
+
+Reads a whole source file of surface Lamedh into datums (KERNEL.md Part II).
+`Lamedh.Reader` reads the Core text form, which has no quotes and one datum;
+this module adds what surface programs need on top of its token classes:
+
+- `'x`, `` `x ``, `,x`, `,@x` and `#'x`, read as `(QUOTE x)`,
+  `(QUASIQUOTE x)`, `(UNQUOTE x)`, `(UNQUOTE-SPLICING x)`, `(FUNCTION x)`;
+- the radix integers `#x1F`, `#b101`, `#o17`, and the suffixed `17Q` (octal)
+  and `1FH` (hexadecimal);
+- several top-level datums, and a leading `#!` line;
+- the literals of values that the Core text form lacks (#1019): decimal
+  floats, an integer outside the 64-bit range (a float too), characters
+  `'a'` and `#\a`, arrays `#(a b)` and records `#S(BRAND a b)`. Their
+  elements are data, not evaluated, as in the reference.
+
+Not read, and an error: `#+` and `#-` (#1021), and binary32 literals (`1.5f0`).
+
+The reader is a loop over the characters with a stack of open frames. Its
+bound, one more than the number of characters, is never reached: each round
+consumes a character.
+-/
+namespace Lamedh.Skin
+
+open Lamedh.Datum
+
+/-- An open form. -/
+inductive Open where
+  /-- `(` and the elements read so far, last first. -/
+  | list : List Datum → Open
+  /-- As `list`, after the dot; the tail once it is read. -/
+  | dotted : List Datum → Option Datum → Open
+  /-- A prefix that waits for its operand. -/
+  | wrap : String → Open
+  /-- `#(` and the elements read so far, last first. -/
+  | array : List Datum → Open
+  /-- `#S(`, likewise. -/
+  | record : List Datum → Open
+
+/-- `(name d)`. -/
+def form1 (name : String) (d : Datum) : Datum := .cons (.sym name) (.cons d .nil)
+
+/-- The list of `xs` reversed, ended by `tail`. -/
+def closeList (xs : List Datum) (tail : Datum) : Datum :=
+  xs.foldl (fun t x => .cons x t) tail
+
+/-- Give the complete datum `d` to the innermost open form, or to the
+top-level datums. -/
+def deliver (d : Datum) : List Open → List Datum → Except String (List Open × List Datum)
+  | [], top => .ok ([], d :: top)
+  | .wrap name :: st, top => deliver (form1 name d) st top
+  | .list xs :: st, top => .ok (.list (d :: xs) :: st, top)
+  | .array xs :: st, top => .ok (.array (d :: xs) :: st, top)
+  | .record xs :: st, top => .ok (.record (d :: xs) :: st, top)
+  | .dotted xs none :: st, top => .ok (.dotted xs (some d) :: st, top)
+  | .dotted _ (some _) :: _, _ => .error "parse error: malformed dotted tail"
+
+def deliverAll (ds : List Datum) (st : List Open) (top : List Datum) :
+    Except String (List Open × List Datum) :=
+  match ds with
+  | [] => .ok (st, top)
+  | d :: ds =>
+    match deliver d st top with
+    | .error e => .error e
+    | .ok (st, top) => deliverAll ds st top
+
+/-- `digit+`, and what follows. -/
+def digits1 (cs : List Char) : Option (List Char) :=
+  match spanWhile isDigitC cs with
+  | ([], _) => none
+  | (_, rest) => some rest
+
+/-- The exponent that all of `cs` spells: `e±digits`, or 0 if it is empty. -/
+def exponentOf : List Char → Option Int
+  | [] => some 0
+  | c :: cs =>
+    if c == 'e' || c == 'E' then
+      let (neg, cs) := match cs with
+        | '+' :: r => (false, r)
+        | '-' :: r => (true, r)
+        | r => (false, r)
+      if digits1 cs == some [] then
+        let n : Int := digitsToNat cs 0
+        some (if neg then -n else n)
+      else none
+    else none
+
+/-- The float that `digit+ (. digit+)? (e ±? digit+)?` spells, with sign
+`neg`. If `loose`, as for `string->number`, the digits on one side of the
+point may be missing. -/
+def decimalOf (loose neg : Bool) (cs : List Char) : Option (BitVec 64) :=
+  let (whole, rest) := spanWhile isDigitC cs
+  let (frac, rest, point) := match rest with
+    | '.' :: r => let (f, r) := spanWhile isDigitC r; (f, r, true)
+    | r => ([], r, false)
+  let shaped :=
+    if loose then !(whole.isEmpty && frac.isEmpty)
+    else !whole.isEmpty && (!point || !frac.isEmpty)
+  if shaped then
+    (exponentOf rest).map fun e =>
+      F64.ofDecimal neg (digitsToNat (whole ++ frac) 0) (e - frac.length)
+  else none
+
+/-- The number a string spells, as the reference's `string->number` reads
+it: a sign, then a decimal integer (a float outside the 64-bit range), a
+decimal, or `inf`, `infinity` or `nan` in any case. -/
+def numberOfText (cs : List Char) : Option Datum :=
+  let (neg, cs) := match cs with
+    | '-' :: r => (true, r)
+    | '+' :: r => (false, r)
+    | r => (false, r)
+  let name := upperString (String.ofList cs)
+  if name = "INF" ∨ name = "INFINITY" then some (.float (F64.inf neg) false)
+  else if name = "NAN" then some (.float F64.nan false)
+  else
+    let i : Int := digitsToNat cs 0
+    let i := if neg then -i else i
+    if !cs.isEmpty && cs.all isDigitC && inInt64Range i then some (.int i)
+    else (decimalOf true neg cs).map (.float · false)
+
+/-- Does an atom at `cs` start like a number? -/
+def startsNumber : List Char → Bool
+  | '-' :: c :: _ => isDigitC c
+  | c :: _ => isDigitC c
+  | [] => false
+
+/-- The value of digit `c` in base `r`. -/
+def digitIn (r : Nat) (c : Char) : Option Nat :=
+  let n :=
+    if isDigitC c then some (c.toNat - '0'.toNat)
+    else if 'a' ≤ c ∧ c ≤ 'f' then some (c.toNat - 'a'.toNat + 10)
+    else if 'A' ≤ c ∧ c ≤ 'F' then some (c.toNat - 'A'.toNat + 10)
+    else none
+  match n with
+  | some d => if d < r then some d else none
+  | none => none
+
+def radixNat (r : Nat) : List Char → Nat → Option Nat
+  | [], acc => some acc
+  | c :: cs, acc =>
+    match digitIn r c with
+    | some d => radixNat r cs (acc * r + d)
+    | none => none
+
+/-- The integer written `cs` in base `r`. -/
+def radixToken (r : Nat) (cs : List Char) : Except String Datum :=
+  let (neg, ds) := match cs with
+    | '-' :: t => (true, t)
+    | t => (false, t)
+  match ds, radixNat r ds 0 with
+  | _ :: _, some m =>
+    let i : Int := if neg then -(m : Int) else m
+    if inInt64Range i then .ok (.int i)
+    else .error "parse error: a radix literal is outside the 64-bit range"
+  | _, _ => .error "parse error: malformed radix literal"
+
+/-- The datum of a token that starts like a number. `1+` and `1-` are
+symbols. -/
+def numberToken (cs : List Char) : Except String Datum :=
+  if cs = ['1', '+'] then .ok (.sym "1+")
+  else if cs = ['1', '-'] then .ok (.sym "1-")
+  else
+    let (neg, ds) := match cs with
+      | '-' :: r => (true, r)
+      | r => (false, r)
+    if ds.all isDigitC then
+      let m : Int := digitsToNat ds 0
+      let i := if neg then -m else m
+      if inInt64Range i then .ok (.int i)
+      else .ok (.float (F64.ofInt i) true)
+    else if cs.getLast? == some 'q' || cs.getLast? == some 'Q' then radixToken 8 cs.dropLast
+    else if cs.getLast? == some 'h' || cs.getLast? == some 'H' then radixToken 16 cs.dropLast
+    else
+      match decimalOf false neg ds with
+      | some x => .ok (.float x false)
+      | none => .error s!"parse error: token {String.ofList cs} is not a number"
+
+/-- The datums of the symbol characters `cs`, by the symbol productions of
+the Core reader; one run may hold several symbols (`:foo:bar`). -/
+def symbolTokens (cs rest : List Char) : Except String (List Datum) :=
+  match classifyTokens cs rest with
+  | .error e => .error e
+  | .ok ts => .ok (ts.filterMap fun
+    | .sym x => some (datumOfSym x)
+    | .int i => some (.int i)
+    | _ => none)
+
+/-- The escapes of a string. An unknown one keeps its backslash; the result
+is reversed. -/
+def escape : Char → List Char
+  | 'n' => ['\n']
+  | 't' => ['\t']
+  | 'r' => ['\r']
+  | '0' => ['\x00']
+  | '\\' => ['\\']
+  | '"' => ['"']
+  | c => [c, '\\']
+
+/-- The names of characters after `#\`. -/
+def charNames : List (String × Nat) :=
+  [("SPACE", 32), ("NEWLINE", 10), ("LINEFEED", 10), ("TAB", 9), ("RETURN", 13), ("PAGE", 12),
+   ("BACKSPACE", 8), ("ESCAPE", 27), ("RUBOUT", 127), ("NUL", 0), ("NULL", 0)]
+
+/-- A character literal; characters are bytes. -/
+def charDatum (n : Nat) : Datum := .char (BitVec.ofNat 8 n)
+
+/-- `'c'` or `'\c'` after the opening quote: the character and the rest. -/
+def quotedChar : List Char → Option (Nat × List Char)
+  | '\\' :: c :: '\'' :: rest =>
+    let c := match c with
+      | 'n' => '\n'
+      | 't' => '\t'
+      | 'r' => '\r'
+      | '0' => '\x00'
+      | c => c
+    if c.toNat < 256 then some (c.toNat, rest) else none
+  | c :: '\'' :: rest =>
+    if c ≠ '\'' ∧ c ≠ '\\' ∧ c.toNat < 256 then some (c.toNat, rest) else none
+  | _ => none
+
+/-- The character after `#\` and the rest. -/
+def hashChar : List Char → Option (Nat × List Char)
+  | [] => none
+  | c :: cs =>
+    if isLetterC c || isDigitC c then
+      match spanWhile (fun x => isLetterC x || isDigitC x) (c :: cs) with
+      | ([c], rest) => some (c.toNat, rest)
+      | (name, rest) =>
+        match charNames.find? fun p => p.1 == upperString (String.ofList name) with
+        | some p => some (p.2, rest)
+        | none => none
+    else if c.toNat < 256 then some (c.toNat, cs) else none
+
+inductive Mode where
+  | normal
+  | block : Nat → Mode
+  | str : List Char → Mode
+
+/-- Read all datums of `cs`. -/
+def read : Nat → Mode → List Char → List Open → List Datum → Except String (List Datum)
+  | 0, _, _, _, _ => .error "parse error: reader bound"
+  | n + 1, .block depth, cs, st, top =>
+    match cs with
+    | '#' :: '|' :: r => read n (.block (depth + 1)) r st top
+    | '|' :: '#' :: r =>
+      if depth ≤ 1 then read n .normal r st top else read n (.block (depth - 1)) r st top
+    | _ :: r => read n (.block depth) r st top
+    | [] => .error "parse error: unterminated block comment"
+  | n + 1, .str acc, cs, st, top =>
+    match cs with
+    | '"' :: r =>
+      match deliver (.str (String.ofList acc.reverse)) st top with
+      | .error e => .error e
+      | .ok (st, top) => read n .normal r st top
+    | '\\' :: c :: r => read n (.str (escape c ++ acc)) r st top
+    | c :: r => read n (.str (c :: acc)) r st top
+    | [] => .error "parse error: unterminated string"
+  | n + 1, .normal, cs, st, top =>
+    let put (ds : List Datum) (rest : List Char) : Except String (List Datum) :=
+      match deliverAll ds st top with
+      | .error e => .error e
+      | .ok (st, top) => read n .normal rest st top
+    let one (d : Except String Datum) (rest : List Char) : Except String (List Datum) :=
+      match d with
+      | .error e => .error e
+      | .ok d => put [d] rest
+    match cs with
+    | [] =>
+      match st with
+      | [] => .ok top.reverse
+      | _ => .error "parse error: unexpected end of input"
+    | ';' :: r => read n .normal (r.dropWhile fun c => c != '\n' && c != '\r') st top
+    | '(' :: r => read n .normal r (.list [] :: st) top
+    | ')' :: r =>
+      let close (d : Datum) (st : List Open) : Except String (List Datum) :=
+        match deliver d st top with
+        | .error e => .error e
+        | .ok (st, top) => read n .normal r st top
+      match st with
+      | .list xs :: st => close (closeList xs .nil) st
+      | .dotted xs (some d) :: st => close (closeList xs d) st
+      | .array xs :: st => close (.array (closeList xs .nil)) st
+      | .record xs :: st =>
+        match xs.reverse with
+        | .sym b :: _ => close (.record b (closeList xs.dropLast .nil)) st
+        | _ => .error "parse error: #S needs a record name"
+      | .dotted _ none :: _ => .error "parse error: malformed dotted tail"
+      | .wrap _ :: _ => .error "parse error: a quote has no operand"
+      | [] => .error "parse error: unmatched )"
+    | '"' :: r => read n (.str []) r st top
+    | '\'' :: r =>
+      match quotedChar r with
+      | some (c, rest) => put [charDatum c] rest
+      | none => read n .normal r (.wrap "QUOTE" :: st) top
+    | '`' :: r => read n .normal r (.wrap "QUASIQUOTE" :: st) top
+    | ',' :: '@' :: r => read n .normal r (.wrap "UNQUOTE-SPLICING" :: st) top
+    | ',' :: r => read n .normal r (.wrap "UNQUOTE" :: st) top
+    | '.' :: r =>
+      match st with
+      | .list (x :: xs) :: st => read n .normal r (.dotted (x :: xs) none :: st) top
+      | _ => .error "parse error: misplaced dot"
+    | '#' :: c :: r =>
+      let radix (b : Nat) : Except String (List Datum) :=
+        let (t, rest) := spanWhile (fun x => !isDelimiter x) r
+        one (radixToken b t) rest
+      if c == '|' then read n (.block 1) r st top
+      else if c == '\'' then read n .normal r (.wrap "FUNCTION" :: st) top
+      else if c == '(' then read n .normal r (.array [] :: st) top
+      else if (c == 'S' || c == 's') && r.head? == some '(' then
+        read n .normal r.tail (.record [] :: st) top
+      else if c == '\\' then
+        match hashChar r with
+        | some (c, rest) => put [charDatum c] rest
+        | none => .error "parse error: unknown character name"
+      else if c == 'x' || c == 'X' then radix 16
+      else if c == 'b' || c == 'B' then radix 2
+      else if c == 'o' || c == 'O' then radix 8
+      else .error s!"parse error: unexpected character #{c}"
+    | c :: r =>
+      if isSpaceChar c then read n .normal r st top
+      else if startsNumber cs then
+        let (t, rest) := spanWhile (fun x => !isDelimiter x) cs
+        one (numberToken t) rest
+      else
+        match spanWhile isTokenChar cs with
+        | ([], _) => .error s!"parse error: unexpected character {c}"
+        | (t, rest) =>
+          match symbolTokens t rest with
+          | .error e => .error e
+          | .ok ds => put ds rest
+
+/-- All datums of a source text, in order. -/
+def readAll (src : String) : Except String (List Datum) :=
+  let cs := match src.toList with
+    | '#' :: '!' :: r => r.dropWhile fun c => c != '\n'
+    | cs => cs
+  read (cs.length + 1) .normal cs [] []
+
+end Lamedh.Skin

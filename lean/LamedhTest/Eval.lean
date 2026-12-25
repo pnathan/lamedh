@@ -67,8 +67,8 @@ def run (input : String) : String := runN 100 input
 #guard run "(global car)" == "<builtin>"
 -- t  =>  T: the root frame binds T to itself.
 #guard run "(global t)" == "T"
-#guard run "(global zzz)" == "ERR: Unbound variable: ZZZ"           -- zzz
-#guard run "(dyn *zzz*)" == "ERR: Unbound variable: *ZZZ*"
+#guard run "(global zzz)" == "ERR: unbound variable: ZZZ"           -- zzz
+#guard run "(dyn *zzz*)" == "ERR: unbound variable: *ZZZ*"
 #guard run "(let ((x (quote 1)) (y (quote 2))) (lex 0 1))" == "2"
 #guard run "(let ((x (quote 1))) (let ((y (quote 2))) (lex 1 0)))" == "1"
 #guard run "(let ((x (quote 1))) (lex 0 5))" == "ERR: core error: no lexical slot (LEX 0 5)"
@@ -88,12 +88,12 @@ def run (input : String) : String := runN 100 input
     "(let ((x (quote 2))) (app (lex 1 0)))))") == "1"
 -- A primitive is a first-class value.
 #guard run "(app (global cons) (quote 1) (quote 2))" == "(1 . 2)"
--- ((lambda (x) x))  =>  Error: lambda expected 1 arguments, got 0
-#guard run "(app (lambda (x) (lex 0 0)))" == "ERR: lambda expected 1 arguments, got 0"
+-- ((lambda (x) x))  =>  Error: lambda: expected 1 argument, got 0
+#guard run "(app (lambda (x) (lex 0 0)))" == "ERR: lambda: expected 1 argument, got 0"
 #guard run "(app (lambda (x) (lex 0 0)) (quote 1) (quote 2))" ==
-  "ERR: lambda expected 1 arguments, got 2"
+  "ERR: lambda: expected 1 argument, got 2"
 #guard run "(app (lambda (a . r) (lex 0 1)))" ==
-  "ERR: lambda expected at least 1 arguments, got 0"
+  "ERR: lambda: expected at least 1 argument, got 0"
 -- (1 2)  =>  Error: Not a function: 1
 #guard run "(app (quote 1) (quote 2))" == "ERR: Not a function: 1"
 -- A symbol operator: ((quote zzz) 1)  =>  Error: Not a function: the symbol ZZZ
@@ -137,7 +137,7 @@ Each operand assigns `x` and reads it back; the result records the order.
 #guard run "(if (quote 0) (quote 1) (quote 2))" == "1"
 -- Only the selected branch runs.
 #guard run "(if (quote ()) (global zzz) (quote 2))" == "2"
-#guard run "(if (global zzz) (quote 1) (quote 2))" == "ERR: Unbound variable: ZZZ"
+#guard run "(if (global zzz) (quote 1) (quote 2))" == "ERR: unbound variable: ZZZ"
 
 /-! ## let is parallel
 
