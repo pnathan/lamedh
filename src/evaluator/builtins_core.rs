@@ -1,4 +1,5 @@
 use super::*;
+use crate::ordered::OrderedMap;
 #[inline(never)]
 pub(super) fn apply_apply(
     args: &[LispVal],
@@ -1510,7 +1511,7 @@ pub(super) fn apply_hashtable_op(
                 ));
             }
             Ok(LispVal::HashTable(Shared::new(SharedCell::new(
-                HashMap::new(),
+                OrderedMap::new(),
             ))))
         }
         BuiltinFunc::Set => {
@@ -1583,11 +1584,14 @@ pub(super) fn apply_hashtable_op(
                     "current-environment takes no arguments".to_string(),
                 ));
             }
-            let bindings = env.all_bindings();
-            let mut hash_map = HashMap::new();
-            for (k, v) in bindings {
-                hash_map.insert(LispVal::Symbol(env.intern_symbol(&k)), v);
-            }
+            // By name: the order in which a host defines its builtins is
+            // no business of a program.
+            let mut bindings: Vec<_> = env.all_bindings().into_iter().collect();
+            bindings.sort_unstable_by(|(a, _), (b, _)| a.cmp(b));
+            let hash_map: OrderedMap<_, _> = bindings
+                .into_iter()
+                .map(|(k, v)| (LispVal::Symbol(env.intern_symbol(&k)), v))
+                .collect();
             Ok(LispVal::HashTable(Shared::new(SharedCell::new(hash_map))))
         }
         BuiltinFunc::Keys => {
@@ -1659,7 +1663,7 @@ pub(super) fn apply_hashtable_op(
 /// The cdr spine is walked iteratively so list length never becomes native
 /// recursion depth; recursion is only on cars (expression nesting depth).
 struct Renaming<'a> {
-    table: &'a HashMap<LispVal, LispVal>,
+    table: &'a OrderedMap<LispVal, LispVal>,
     heads: Option<Vec<LispVal>>,
 }
 

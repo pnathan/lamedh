@@ -4711,7 +4711,7 @@ impl Cx<'_> {
 fn synth_symbol(name: &str) -> LispVal {
     LispVal::Symbol(Shared::new(SharedCell::new(crate::Symbol {
         name: name.to_string(),
-        plist: std::collections::HashMap::new(),
+        plist: crate::ordered::OrderedMap::new(),
         value: None,
         id: 0,
         is_keyword: false,

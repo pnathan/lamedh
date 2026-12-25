@@ -384,3 +384,96 @@ fn sort_compares_in_the_specified_order() {
         );
     });
 }
+
+/// `keys` and `plist` follow the order of insertion, whatever the hashes are.
+#[test]
+fn keys_and_plist_list_entries_in_the_order_they_were_added() {
+    with_large_stack(|| {
+        let env = world();
+        let numbers: Vec<String> = (0..60).map(|n| (n * 37 % 101).to_string()).collect();
+        eval_line("(def h (make-hash-table))", &env);
+        for n in &numbers {
+            eval_line(&format!("(sethash h {n} 0)"), &env);
+            eval_line(&format!("(putp 'fresh-symbol \"{n}\" 0)"), &env);
+        }
+        let keys = || eval_line("(keys h)", &env);
+        assert_eq!(keys(), format!("({})", numbers.join(" ")));
+        eval_line(&format!("(sethash h {} 1)", numbers[7]), &env);
+        assert_eq!(keys(), format!("({})", numbers.join(" ")));
+        eval_line(&format!("(remhash h {})", numbers[7]), &env);
+        eval_line(&format!("(sethash h {} 1)", numbers[7]), &env);
+        let mut moved = numbers.clone();
+        let again = moved.remove(7);
+        moved.push(again);
+        assert_eq!(keys(), format!("({})", moved.join(" ")));
+
+        let pairs: Vec<String> = numbers.iter().map(|n| format!("\"{n}\" 0")).collect();
+        assert_eq!(
+            eval_line("(plist 'fresh-symbol)", &env),
+            format!("({})", pairs.join(" "))
+        );
+        assert_eq!(
+            eval_line(
+                "(let ((names (mapcar #'princ-to-string (keys (current-environment)))))
+                   (equal names (sort names #'string<)))",
+                &env
+            ),
+            "T"
+        );
+    });
+}
+
+/// A lookup pays for each made environment it passes, in the tree-walker, in
+/// compiled code and for `setq`; the one that holds the binding is not passed.
+#[test]
+fn a_lookup_pays_for_the_made_environments_it_passes() {
+    with_large_stack(|| {
+        let env = world();
+        for setup in [
+            "(def g 1)",
+            "(def e0 (the-environment))",
+            "(def e1 (make-environment (the-environment)))",
+            "(eval '(def in-e1 5) e1)",
+            "(def e2 (make-environment e1))",
+            "(def e3 (make-environment e2))",
+            "(def compiled (eval '(lambda (own) (setq g own) g) e3))",
+            "(def plain (lambda (own) (setq g own) g))",
+            "(def bare (make-environment))",
+            "(eval '(def z 1) bare)",
+        ] {
+            let out = eval_line(setup, &env);
+            assert!(!out.starts_with("Error"), "{setup}: {out}");
+        }
+        let spent = |src: &str| {
+            let form = reader::read(src, &env).expect(src);
+            set_kernel_fuel(Some(BUDGET));
+            let result = eval(&form, &env);
+            let left = kernel_fuel_remaining().expect("still armed");
+            set_kernel_fuel(None);
+            result.unwrap_or_else(|e| panic!("{src}: {e:?}"));
+            BUDGET - left
+        };
+        let here = spent("(eval 'g e0)");
+        assert_eq!(spent("(eval 'g e1)"), here + 1);
+        assert_eq!(spent("(eval 'g e3)"), here + 3);
+        assert_eq!(spent("(eval 'in-e1 e3)"), here + 2);
+        assert_eq!(spent("(eval 'in-e1 e1)"), here);
+        assert_eq!(spent("(eval 'z bare)"), here);
+        // SETQ and the read of G pass three each; OWN passes none.
+        assert_eq!(spent("(compiled 2)"), spent("(plain 2)") + 6);
+        // A LET* init that reads or sets a name the same LET* binds later
+        // searches outward, and pays like any other search.
+        for init in ["in-e1", "(setq in-e1 5)"] {
+            let cost = |later: &str| {
+                spent(&format!(
+                    "(eval '((lambda () (let* ((a {init}) ({later} 1)) a))) e3)"
+                ))
+            };
+            assert_eq!(cost("in-e1"), cost("other"), "{init}");
+        }
+        assert_eq!(
+            spent("(eval '(setq g 1) e3)"),
+            spent("(eval '(setq g 1) e2)") + 1
+        );
+    });
+}

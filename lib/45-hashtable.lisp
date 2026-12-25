@@ -383,7 +383,7 @@ indistinguishable from absence)."
                        (if (>= b 0) (cons (fetch keys b) acc) acc)))))
 
 (defun lht-keys (ht)
-  "Return HT's keys as a list, in unspecified order (matches native KEYS)."
+  "Return HT's keys as a list, in unspecified order (the native KEYS uses insertion order)."
   (lht-keys-loop (lht--buckets ht) (lht--keys ht) (lht--capacity ht) 0 nil))
 
 (defun lht-each (ht fn)

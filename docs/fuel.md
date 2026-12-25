@@ -244,11 +244,13 @@ In every other case it is 0. `eq` does not look inside conses, so it costs 0 on
 them.
 
 **Variables.** Finding a variable costs nothing beyond its step, except that
-each environment made by `make-environment` that is passed on the way costs 1.
+each environment made by `(make-environment parent)` that is passed on the way
+costs 1. `setq` pays it before it stores. A dynamic variable is not searched for,
+so it costs 0.
 
-**Order.** `keys`, `plist` and the table that `current-environment` returns list
-their entries in the order they were first added. `features` is sorted by name.
-In the first three, an entry that is removed and added again goes to the end.
+**Order.** `keys` and `plist` list their entries in the order they were first
+added. An entry that is removed and added again goes to the end. `features`, and
+the table that `current-environment` returns, are sorted by name.
 Without a fixed order, a later loop that stops early would cost a different
 amount on each run.
 
@@ -452,12 +454,10 @@ effects and no other way to fail.
 | Today | Under these rules |
 | --- | --- |
 | A typed function is charged per call and per round, about 1/14 of its source cost for the loop above | Source cost (F1) |
-| `keys` returns a different order on each run | The order entries were added |
 | `or`, `and`, `progn` and others copy all their parts before running | Not allowed (F10) |
 | Macro expansion is replayed at every run of a call | Paid once (F9) |
 | `eval` pays only for steps | The form's size too (F9) |
 | `defun-typed` and `jit-optimize` are refused inside a fence | Allowed (F10) |
-| A lookup does not pay for the `make-environment` environments it passes | 1 each |
 
 ## Prices to confirm by measurement
 
