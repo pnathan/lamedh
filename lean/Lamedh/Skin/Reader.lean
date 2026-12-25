@@ -11,6 +11,7 @@ this module adds what surface programs need on top of its token classes:
   `(QUASIQUOTE x)`, `(UNQUOTE x)`, `(UNQUOTE-SPLICING x)`, `(FUNCTION x)`;
 - the radix integers `#x1F`, `#b101`, `#o17`, and the suffixed `17Q` (octal)
   and `1FH` (hexadecimal);
+- `#ignore`, the marker of `vau` for an environment it does not take (#776);
 - several top-level datums, and a leading `#!` line;
 - the literals of values that the Core text form lacks (#1019): decimal
   floats, an integer outside the 64-bit range (a float too), characters
@@ -315,6 +316,10 @@ def read : Nat → Mode → List Char → List Open → List Datum → Except St
         match hashChar r with
         | some (c, rest) => put [charDatum c] rest
         | none => .error "parse error: unknown character name"
+      else if c == 'i' || c == 'I' then
+        let (t, rest) := spanWhile (fun x => !isDelimiter x) r
+        if upperString (String.ofList t) == "GNORE" then put [.sym "#IGNORE"] rest
+        else .error s!"parse error: unexpected character #{c}"
       else if c == 'x' || c == 'X' then radix 16
       else if c == 'b' || c == 'B' then radix 2
       else if c == 'o' || c == 'O' then radix 8

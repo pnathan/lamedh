@@ -261,18 +261,86 @@ theorem quote_of {s s₁ : Store} {d ops} (h : s.Closed) (hd : quoteDatum s d = 
   have g := quoteDatum_good d h
   rw [hd] at g; exact g
 
-theorem apply_run {s fv vs b} (he : enterClosure s fv vs = some b) (ρ K) :
-    applyStep ρ fv vs s K = .eval b K := by simp only [applyStep_eq, he]
+theorem values_ok {s : Store} (h : s.Closed) {fv q} (hq : operativeOf s fv = some q) (ρ vs) :
+    Good s (enterOperative (allocList s vs).2 ρ q (allocList s vs).1).store ∧
+      (enterOperative (allocList s vs).2 ρ q (allocList s vs).1).Ok := by
+  have g₀ := allocList_good vs h
+  obtain ⟨g, hc⟩ := enterOperative_ok h g₀ hq ρ (allocList s vs).1
+  exact ⟨g₀.trans g, hc⟩
+
+theorem enterApply_ok {s : Store} (h : s.Closed) {ρ fv vs b} (hρ : s.IsEnv ρ)
+    (he : enterApply s ρ fv vs = some b) : Good s b.store ∧ b.Ok := by
+  unfold enterApply at he
+  cases hq : valuesOperative s fv with
+  | some q =>
+    simp only [hq] at he
+    cases he
+    obtain ⟨w, hw⟩ := valuesOperative_some hq
+    exact values_ok h hw ρ vs
+  | none =>
+    simp only [hq] at he
+    unfold enterPlain at he
+    split at he
+    · rename_i hb
+      cases he
+      obtain ⟨g, hc, _⟩ := enterClosure_ok h hb
+      exact ⟨g, hc⟩
+    · split at he
+      · split at he
+        · obtain ⟨_, h₂, h₃⟩ := applyPrim_eval h hρ he noEval
+          exact ⟨by rw [h₂]; exact .refl h, h₃⟩
+        · cases he
+      · cases he
+
+theorem enterDispatched_ok {s s' : Store} (h : s'.Closed) {ρ fv vs b} (hρ : s'.IsEnv ρ)
+    (he : enterDispatched s s' ρ fv vs = some b) : Good s' b.store ∧ b.Ok := by
+  unfold enterDispatched at he
+  cases hw : wrappedOf s fv with
+  | some q =>
+    simp only [hw, Option.map_eq_some_iff] at he
+    obtain ⟨p, hp, rfl⟩ := he
+    exact values_ok h hp ρ vs
+  | none => simp only [hw] at he; exact enterApply_ok h hρ he
+
+/-- What the machine does with the operands' values enters the body. -/
+theorem dispatched_run {s s' : Store} {ρ fv vs b}
+    (he : enterDispatched s s' ρ fv vs = some b) (K) :
+    ((wrappedOf s fv).elim (ArgsThen.app fv) ArgsThen.values).run ρ vs s' K = .eval b K := by
+  unfold enterDispatched at he
+  cases hw : wrappedOf s fv with
+  | some q =>
+    simp only [hw, Option.map_eq_some_iff] at he
+    obtain ⟨p, hp, rfl⟩ := he
+    simp only [Option.elim, ArgsThen.run, hp]
+  | none =>
+    simp only [hw] at he
+    simp only [Option.elim, ArgsThen.run, applyStep_enter he]
+
+theorem unwrapped_operative {s : Store} {fv} (h : isUnwrapped s fv = true) :
+    operativeOf s fv = none := by
+  unfold isUnwrapped at h
+  split at h
+  · split at h
+    · rename_i hc; simp only [operativeOf, hc]
+    · cases h
+  · cases h
 
 theorem call_enters {D a b} (hc : TailCall a b) (ha : a.Ok) : Enters D a b := by
   cases hc with
   | app he hv hb =>
     obtain ⟨g, R⟩ := value_of ha.1 ha.2 he
     obtain ⟨g₁, R₁⟩ := args_of g.1 (g.2.isEnv ha.2) hv
-    obtain ⟨g₂, hc, _⟩ := enterClosure_ok g₁.1 hb
+    obtain ⟨g₂, hc⟩ := enterApply_ok g₁.1 (g₁.2.isEnv (g.2.isEnv ha.2)) hb
     refine .same ((g.trans g₁).trans g₂) hc fun K =>
       (Reach.step _).trans ((R (.appOp ..) K trivial).trans ((R₁ (.app _) K).trans ?_))
-    simp only [ArgsThen.run, apply_run hb]; exact .refl _
+    simp only [ArgsThen.run, applyStep_enter hb]; exact .refl _
+  | evalIn hp hv hl hb =>
+    obtain ⟨g, R⟩ := args_of ha.1 ha.2 hv
+    obtain ⟨_, h₂, h₃⟩ := applyPrim_eval g.1 (g.2.isEnv ha.2) hb noEval
+    refine .same (by rw [h₂]; exact g) h₃ fun K => (Reach.step _).trans ?_
+    simp only [step, evalStep, hp]
+    refine (R (.prim _) K).trans ?_
+    simp only [ArgsThen.run, primStep, hb, evalKont, hl, ↓reduceIte]; exact .refl _
   | opapp he hq hd =>
     obtain ⟨g, R⟩ := value_of ha.1 ha.2 he
     have g₁ := quote_of g.1 hd
@@ -299,26 +367,43 @@ theorem call_enters {D a b} (hc : TailCall a b) (ha : a.Ok) : Enters D a b := by
     refine .same (g.trans g₂) hc fun K =>
       (Reach.step _).trans ((R (.dispatchVOp ..) K trivial).trans ?_)
     simp only [Frame.resume, dispatchStep, hq]; exact .refl _
-  | dispatchClosure he hd hq hl hv hb =>
+  | dispatchClosure he hd hq hu hl hv hb =>
     obtain ⟨g, R⟩ := value_of ha.1 ha.2 he
     have g₁ := quote_of g.1 hd
     have g₂ := g.trans g₁
     obtain ⟨g₃, R₃⟩ := args_of g₂.1 (g₂.2.isEnv ha.2) hv
-    obtain ⟨g₄, hc, _⟩ := enterClosure_ok g₃.1 hb
+    obtain ⟨g₄, hc⟩ := enterDispatched_ok g₃.1 (g₃.2.isEnv (g₂.2.isEnv ha.2)) hb
     refine .same ((g₂.trans g₃).trans g₄) hc fun K =>
       (Reach.step _).trans ((R (.dispatchOp ..) K trivial).trans ?_)
-    simp only [Frame.resume, dispatchStep, hq, hd, hl]
-    refine (R₃ (.app _) K).trans ?_
-    simp only [ArgsThen.run, apply_run hb]; exact .refl _
-  | dispatchVClosure he hq hl hv hb =>
+    simp only [Frame.resume, dispatchStep, hq, hd, hl, hu, Bool.false_eq_true, ↓reduceIte]
+    refine (R₃ _ K).trans ?_
+    rw [dispatched_run hb]; exact .refl _
+  | dispatchVClosure he hq hu hl hv hb =>
     obtain ⟨g, R⟩ := value_of ha.1 ha.2 he
     obtain ⟨g₃, R₃⟩ := args_of g.1 (g.2.isEnv ha.2) hv
-    obtain ⟨g₄, hc, _⟩ := enterClosure_ok g₃.1 hb
+    obtain ⟨g₄, hc⟩ := enterDispatched_ok g₃.1 (g₃.2.isEnv (g.2.isEnv ha.2)) hb
     refine .same ((g.trans g₃).trans g₄) hc fun K =>
       (Reach.step _).trans ((R (.dispatchVOp ..) K trivial).trans ?_)
-    simp only [Frame.resume, dispatchStep, hq, hl]
-    refine (R₃ (.app _) K).trans ?_
-    simp only [ArgsThen.run, apply_run hb]; exact .refl _
+    simp only [Frame.resume, dispatchStep, hq, hl, hu, Bool.false_eq_true, ↓reduceIte]
+    refine (R₃ _ K).trans ?_
+    rw [dispatched_run hb]; exact .refl _
+  | dispatchUnwrapped he hd hu hl hb =>
+    obtain ⟨g, R⟩ := value_of ha.1 ha.2 he
+    have g₁ := quote_of g.1 hd
+    obtain ⟨g₂, hc⟩ := enterApply_ok g₁.1 (g₁.2.isEnv (g.2.isEnv ha.2)) hb
+    refine .same ((g.trans g₁).trans g₂) hc fun K =>
+      (Reach.step _).trans ((R (.dispatchOp ..) K trivial).trans ?_)
+    simp only [Frame.resume, dispatchStep, unwrapped_operative hu, hd, hl, hu, ↓reduceIte,
+      applyStep_enter hb]
+    exact .refl _
+  | dispatchVUnwrapped he hu hl hb =>
+    obtain ⟨g, R⟩ := value_of ha.1 ha.2 he
+    obtain ⟨g₂, hc⟩ := enterApply_ok g.1 (g.2.isEnv ha.2) hb
+    refine .same (g.trans g₂) hc fun K =>
+      (Reach.step _).trans ((R (.dispatchVOp ..) K trivial).trans ?_)
+    simp only [Frame.resume, dispatchStep, unwrapped_operative hu, hl, hu, ↓reduceIte,
+      applyStep_enter hb]
+    exact .refl _
 
 /-! ## The bound -/
 

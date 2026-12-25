@@ -4,7 +4,8 @@
 The primitives that the Skin (`skin/skin.lisp`, #1017) calls and cannot
 derive from the D3 ones: strings, integer division and bits, hash tables,
 arrays, records, condition access and output (#1018), and the rounding,
-square root, character and reading operations of #1019. They are the kernel
+square root, character and reading operations of #1019, and `wrap` and
+`unwrap` (#776). They are the kernel
 tier of the inventory in #608. `$KIND-OF`, `STRING->CODES`,
 `CODES->STRING`, `$RECORD-NEW`, `$WRITE-STRING` and `$ROUND` have no counterpart of
 that name in the reference: each is the smaller operation from which the
@@ -57,6 +58,8 @@ inductive KPrim where
   | readString
   | typedArray
   | internExact
+  | wrap
+  | unwrap
 deriving Repr, DecidableEq
 
 /-- Every library primitive, in a fixed order. -/
@@ -68,7 +71,7 @@ def KPrim.all : List KPrim :=
    .store, .arrayLength, .recordNew, .recordBrand, .recordFields, .makeError,
    .errorMessage, .errorData, .write, .round, .sqrt, .makeChar,
    .stringNumber, .readString, .typedArray,
-   .internExact]
+   .internExact, .wrap, .unwrap]
 
 /-- The Core text name of a library primitive. -/
 def KPrim.name : KPrim → String
@@ -112,6 +115,8 @@ def KPrim.name : KPrim → String
   | .readString => "READ-FROM-STRING"
   | .internExact => "$INTERN-EXACT"
   | .typedArray => "TYPED-ARRAY"
+  | .wrap => "WRAP"
+  | .unwrap => "UNWRAP"
 
 /-- The library primitive a name denotes, if it is one of these. -/
 def KPrim.ofName : String → Option KPrim
@@ -155,6 +160,8 @@ def KPrim.ofName : String → Option KPrim
   | "READ-FROM-STRING" => some .readString
   | "$INTERN-EXACT" => some .internExact
   | "TYPED-ARRAY" => some .typedArray
+  | "WRAP" => some .wrap
+  | "UNWRAP" => some .unwrap
   | _ => none
 
 end Lamedh

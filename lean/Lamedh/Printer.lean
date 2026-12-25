@@ -305,9 +305,8 @@ mutual
         | some (.prim _) => "<builtin>"
         | some (.closure ..) => "<lambda>"
         | some (.operative ..) => "<vau>"
-        -- `wrap`/`unwrap` (#776): provisional; the reference has no such values yet.
-        | some (.wrapped _) => "<lambda>"
-        | some (.unwrapped _) => "<vau>"
+        | some (.wrapped v) => "<wrapped " ++ printValue n s v ++ ">"
+        | some (.unwrapped v) => "<unwrapped " ++ printValue n s v ++ ">"
         | some (.env ..) => "<environment>"
         | some (.condition m .nil) => "#<error " ++ debugString m ++ ">"
         | some (.condition m d) => "#<error " ++ debugString m ++ " " ++ printValue n s d ++ ">"

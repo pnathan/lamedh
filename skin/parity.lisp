@@ -151,14 +151,14 @@
       (error (concat "PLIST: expected a symbol, got " (prin1-to-string s))))))
 
 ;; The clauses and the forms are evaluated in the given environment, or else
-;; where EVCON and EVLIS are written.
+;; in that of the caller, which a wrapped operative receives (#776).
 (def $k-env-arg (lambda (who ops e)
   (let ((n ($k-len ops 0)))
     (if (if (eq n 1) t (eq n 2)) ()
         (error (concat (string-downcase* who) " takes 1 or 2 arguments")))
-    (let ((value (eval (car ops) e)))
+    (let ((value (car ops)))
       (if (eq n 1) (cons value e)
-          (let ((env (eval (car (cdr ops)) e)))
+          (let ((env (car (cdr ops))))
             (if (eq ($kind-of env) 'environment) (cons value env)
                 (error (concat who ": second argument must be an environment, got "
                                (prin1-to-string env))))))))))
@@ -175,15 +175,17 @@
                 ($k-evcon (cdr clauses) env)))
           (error (concat "EVCON: clauses must be a proper list, got tail "
                          (prin1-to-string clauses)))))))
-(def evcon (vau (ops e)
-  (let ((a ($k-env-arg "EVCON" ops e))) ($k-evcon (car a) (cdr a)))))
+(def evcon (wrap (vau (ops e)
+  (let ((a ($k-env-arg "EVCON" ops e))) ($k-evcon (car a) (cdr a))))
+  :read))
 (def $k-evlis (lambda (forms env acc)
   (if (null forms) ($k-rev acc ())
       ($k-evlis (cdr forms) env (cons (eval (car forms) env) acc)))))
-(def evlis (vau (ops e)
+(def evlis (wrap (vau (ops e)
   (let ((a ($k-env-arg "EVLIS" ops e)))
     ($k-proper () (car a))
-    ($k-evlis (car a) (cdr a) ()))))
+    ($k-evlis (car a) (cdr a) ())))
+  :read))
 
 ;;; Hashing. EQUAL values hash alike; the numbers are not those of the
 ;;; reference, which hashes addresses and so promises none.

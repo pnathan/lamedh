@@ -139,19 +139,50 @@ theorem takesArgs_eq (s : Store) (fv : Value) (vs : List Value) :
     · rfl
   | _ => rfl
 
-/-- `applyStep` enters the closure when it can, and otherwise applies the
+/-- `plainStep` enters the closure when it can, and otherwise applies the
 primitive or raises. -/
-theorem applyStep_eq (ρ : Env) (fv : Value) (vs : List Value) (s : Store) (K : Kont) :
-    applyStep ρ fv vs s K =
+theorem plainStep_eq (ρ : Env) (fv : Value) (vs : List Value) (s : Store) (K : Kont) :
+    plainStep ρ fv vs s K =
       match enterClosure s fv vs with
       | some c => .eval c K
       | none =>
         match primOf s fv with
         | some p => primStep ρ p vs s K
-        | none => .ret (applyFn noEval ρ fv vs s) K := by
-  unfold applyStep
+        | none => .ret (applyPlain noEval ρ fv vs s) K := by
+  unfold plainStep
   rw [takesArgs_eq]
   cases enterClosure s fv vs <;> rfl
+
+theorem valuesOperative_some {s : Store} {fv q} (h : valuesOperative s fv = some q) :
+    ∃ w, operativeOf s w = some q := by
+  unfold valuesOperative at h
+  split at h <;> try cases h
+  split at h
+  · exact ⟨_, h⟩
+  · exact ⟨_, h⟩
+
+/-- `applyStep` enters whatever body there is to enter. -/
+theorem applyStep_enter {ρ : Env} {fv : Value} {vs : List Value} {s : Store} {b : Config}
+    (h : enterApply s ρ fv vs = some b) (K : Kont) : applyStep ρ fv vs s K = .eval b K := by
+  unfold enterApply at h
+  unfold applyStep
+  cases hq : valuesOperative s fv with
+  | some q => simp only [hq] at h ⊢; cases h; rfl
+  | none =>
+    simp only [hq] at h ⊢
+    unfold enterPlain at h
+    rw [plainStep_eq]
+    cases hc : enterClosure s (underlying s fv) vs with
+    | some c => simp only [hc] at h ⊢; cases h; rfl
+    | none =>
+      simp only [hc] at h ⊢
+      cases hp : primOf s (underlying s fv) with
+      | none => simp only [hp] at h; cases h
+      | some p =>
+        simp only [hp] at h ⊢
+        split at h
+        · rename_i hl; simp only [primStep, h, evalKont, hl, ↓reduceIte]
+        · cases h
 
 section
 variable {n : Nat} (ih : SimAt n)
@@ -273,7 +304,7 @@ theorem frame_ok {s : Store} (h : s.Closed) {ρ : Env} (hρ : s.IsEnv ρ) (bs) (
 
 theorem enterClosure_ok {s : Store} (h : s.Closed) {fv vs c}
     (he : enterClosure s fv vs = some c) :
-    Good s c.store ∧ c.Ok ∧ ∀ ev ρ, applyFn ev ρ fv vs s = ev c.store c.env c.term := by
+    Good s c.store ∧ c.Ok ∧ ∀ ev ρ, applyPlain ev ρ fv vs s = ev c.store c.env c.term := by
   unfold enterClosure at he
   split at he <;> try cases he
   split at he <;> try cases he
@@ -282,7 +313,7 @@ theorem enterClosure_ok {s : Store} (h : s.Closed) {fv vs c}
   rename_i hb
   have g := bindParams_good h hb
   have f := frame_ok g.1 (g.2.isEnv (h.closure _ _ _ _ _ hc)) ‹_› ‹Term›
-  exact ⟨g.trans f.1, f.2, fun ev ρ => by simp only [applyFn, hc, hb]; rfl⟩
+  exact ⟨g.trans f.1, f.2, fun ev ρ => by simp only [applyPlain, hc, hb]; rfl⟩
 
 theorem enterOperative_ok {s₀ s : Store} (h : s₀.Closed) (g : Good s₀ s) {fv q}
     (hq : operativeOf s₀ fv = some q) (ρ ops) :
@@ -307,16 +338,22 @@ theorem prim_sim {s : Store} (h : s.Closed) {ρ : Env} (hρ : s.IsEnv ρ) (p vs 
   | some c =>
     obtain ⟨h₁, h₂, h₃⟩ := applyPrim_eval h hρ he (fun s ρ t => eval n s ρ t)
     rw [h₁]
-    have := config_sim ih h₃ (.pass :: K)
-    rw [h₂] at this ⊢
-    exact this.bind trivial id (fun g => .ret g)
+    simp only [evalKont]
+    by_cases hl : vs.length = 2
+    · have := config_sim ih h₃ K
+      rw [h₂] at this ⊢
+      simpa only [hl, ↓reduceIte] using this
+    · have := config_sim ih h₃ (.pass :: K)
+      rw [h₂] at this ⊢
+      simp only [hl, ↓reduceIte]
+      exact this.bind trivial id (fun g => .ret g)
   | none =>
     obtain ⟨h₁, h₂⟩ := applyPrim_good h he (fun s ρ t => eval n s ρ t)
     rw [h₁]; exact .ret h₂
 
-theorem apply_sim {s : Store} (h : s.Closed) {ρ : Env} (hρ : s.IsEnv ρ) (fv vs K) :
-    Sim n s (applyStep ρ fv vs s K) (applyFn (fun s ρ t => eval n s ρ t) ρ fv vs s) K := by
-  rw [applyStep_eq]
+theorem plain_sim {s : Store} (h : s.Closed) {ρ : Env} (hρ : s.IsEnv ρ) (fv vs K) :
+    Sim n s (plainStep ρ fv vs s K) (applyPlain (fun s ρ t => eval n s ρ t) ρ fv vs s) K := by
+  rw [plainStep_eq]
   cases he : enterClosure s fv vs with
   | some c =>
     obtain ⟨g, hc, h₁⟩ := enterClosure_ok h he
@@ -326,20 +363,20 @@ theorem apply_sim {s : Store} (h : s.Closed) {ρ : Env} (hρ : s.IsEnv ρ) (fv v
   | none =>
     cases hp : primOf s fv with
     | some p =>
-      have : applyFn (fun s ρ t => eval n s ρ t) ρ fv vs s =
+      have : applyPlain (fun s ρ t => eval n s ρ t) ρ fv vs s =
           applyPrim (fun s ρ t => eval n s ρ t) ρ p vs s := by
         unfold primOf at hp
         split at hp <;> try cases hp
         split at hp <;> try cases hp
         rename_i hc
-        simp only [applyFn, hc]
+        simp only [applyPlain, hc]
       rw [this]; exact prim_sim ih h hρ p vs K
     | none =>
-      have : applyFn (fun s ρ t => eval n s ρ t) ρ fv vs s = applyFn noEval ρ fv vs s ∧
-          GoodO s (applyFn noEval ρ fv vs s) := by
+      have : applyPlain (fun s ρ t => eval n s ρ t) ρ fv vs s = applyPlain noEval ρ fv vs s ∧
+          GoodO s (applyPlain noEval ρ fv vs s) := by
         cases fv with
         | loc l =>
-          simp only [applyFn]
+          simp only [applyPlain]
           simp only [enterClosure] at he
           simp only [primOf] at hp
           split
@@ -352,6 +389,35 @@ theorem apply_sim {s : Store} (h : s.Closed) {ρ : Env} (hρ : s.IsEnv ρ) (fv v
           · exact ⟨rfl, raise_good h _⟩
         | _ => exact ⟨rfl, raise_good h _⟩
       rw [this.1]; exact .ret this.2
+
+/-- Calling an operative with a list of values. -/
+theorem values_sim {s : Store} (h : s.Closed) {ρ : Env} {fv q} (hq : operativeOf s fv = some q)
+    (vs K) :
+    Sim n s (.eval (enterOperative (allocList s vs).2 ρ q (allocList s vs).1) K)
+      (callOperative (fun s ρ t => eval n s ρ t) ρ q.1 q.2.1 q.2.2.1 q.2.2.2
+        (allocList s vs).1 (allocList s vs).2) K := by
+  have g₀ := allocList_good vs h
+  obtain ⟨g, hc⟩ := enterOperative_ok h g₀ hq ρ (allocList s vs).1
+  exact (config_sim ih hc K).good (g₀.trans g)
+
+theorem apply_sim {s : Store} (h : s.Closed) {ρ : Env} (hρ : s.IsEnv ρ) (fv vs K) :
+    Sim n s (applyStep ρ fv vs s K) (applyFn (fun s ρ t => eval n s ρ t) ρ fv vs s) K := by
+  unfold applyStep applyFn
+  cases hq : valuesOperative s fv with
+  | some q =>
+    obtain ⟨w, hw⟩ := valuesOperative_some hq
+    exact values_sim ih h hw vs K
+  | none => exact plain_sim ih h hρ _ vs K
+
+/-- Calling the operative that an operator wraps. -/
+theorem wrapped_sim {s : Store} (h : s.Closed) {ρ : Env} (q vs K) :
+    Sim n s ((ArgsThen.values q).run ρ vs s K)
+      (callWithValues (fun s ρ t => eval n s ρ t) ρ q vs s) K := by
+  simp only [ArgsThen.run]
+  unfold callWithValues
+  cases hq : operativeOf s q with
+  | some p => exact values_sim ih h hq vs K
+  | none => exact .ret (raise_good h _)
 
 theorem dispatch_sim {s : Store} (h : s.Closed) {ρ : Env} (hρ : s.IsEnv ρ) (fv ops K) :
     Sim n s (dispatchStep ρ fv ops s K) (dispatchOn (fun s ρ t => eval n s ρ t) ρ fv ops s) K := by
@@ -367,11 +433,25 @@ theorem dispatch_sim {s : Store} (h : s.Closed) {ρ : Env} (hρ : s.IsEnv ρ) (f
     cases t with
     | nil =>
       simp only
-      rcases args_cases ih (.app fv) ρ K (as.map (formTerm s (s.nextFree + 1))) [] h hρ with
-        ⟨vs, s', he, g, R⟩ | ⟨o, he, S⟩
-      · simp only [he]
-        exact ((apply_sim ih g.1 (g.2.isEnv hρ) fv vs K).good g).back R
-      · simp only [he]; exact S
+      cases hu : isUnwrapped s fv with
+      | true => simp only [↓reduceIte]; exact apply_sim ih h hρ fv as K
+      | false =>
+        simp only [Bool.false_eq_true, ↓reduceIte]
+        cases hw : wrappedOf s fv with
+        | some q =>
+          simp only [Option.elim]
+          rcases args_cases ih (.values q) ρ K (as.map (formTerm s (s.nextFree + 1))) [] h hρ with
+            ⟨vs, s', he, g, R⟩ | ⟨o, he, S⟩
+          · simp only [he]
+            exact ((wrapped_sim ih g.1 q vs K).good g).back R
+          · simp only [he]; exact S
+        | none =>
+          simp only [Option.elim]
+          rcases args_cases ih (.app fv) ρ K (as.map (formTerm s (s.nextFree + 1))) [] h hρ with
+            ⟨vs, s', he, g, R⟩ | ⟨o, he, S⟩
+          · simp only [he]
+            exact ((apply_sim ih g.1 (g.2.isEnv hρ) fv vs K).good g).back R
+          · simp only [he]; exact S
     | _ => exact .ret (raise_good h _)
 
 /-! ## `dynbind` -/
