@@ -386,6 +386,7 @@ fn symbol_tools_evaluate_nothing_and_stay_fenced() {
             call(5, "doc", "car"),
             call(6, "introspect", "car"),
             eval_req(7, "(+ 1 2)"),
+            call(8, "introspect", "car ; comment"),
         ],
     );
     for id in [1, 2, 3] {
@@ -395,4 +396,5 @@ fn symbol_tools_evaluate_nothing_and_stay_fenced() {
     assert!(call_text(by_id(&responses, 5)).contains("fuel exhausted"));
     assert!(call_text(by_id(&responses, 6)).contains("exit: not allowed inside"));
     assert_eq!(call_text(by_id(&responses, 7)), "3");
+    assert!(!call_text(by_id(&responses, 8)).contains("parse error"));
 }

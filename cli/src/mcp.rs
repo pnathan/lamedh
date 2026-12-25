@@ -327,7 +327,7 @@ fn tool_doc(env: &Shared<Environment>, fuel: u64, io: &mut StdoutRedirect, symbo
     if !is_symbol(symbol, env) {
         return tool_result(&format!("doc: not a symbol: {symbol}"), true);
     }
-    let src = format!("(with-fuel {fuel} (help-symbol '{symbol}))");
+    let src = format!("(with-fuel {fuel} (help-symbol '{symbol}\n))");
     io.mark();
     let outcome = lamedh::eval_str(&src, env);
     let captured = io.take();
@@ -414,8 +414,7 @@ fn tool_run_tests(
 }
 
 /// `introspect`: one combined signature / compiled-p / why-not-typed report.
-/// Runs unmetered (bounded, trusted introspection) so that arming fuel does not
-/// perturb why-not-typed's compile probe.
+/// Fenced like `eval`: an earlier request may have redefined these functions.
 fn tool_introspect(env: &Shared<Environment>, fuel: u64, symbol: &str) -> Value {
     if symbol.trim().is_empty() {
         return tool_result("introspect: missing symbol", true);
@@ -423,14 +422,13 @@ fn tool_introspect(env: &Shared<Environment>, fuel: u64, symbol: &str) -> Value 
     if !is_symbol(symbol, env) {
         return tool_result(&format!("introspect: not a symbol: {symbol}"), true);
     }
-    // Fenced like `eval`: an earlier request may have redefined these functions.
     let probe = |form: String| match lamedh::eval_str(&format!("(with-fuel {fuel} {form})"), env) {
         Ok(v) => printer::print(&v),
         Err(e) => format!("error: {e}"),
     };
-    let signature = probe(format!("(signature '{symbol})"));
-    let compiled = probe(format!("(compiled-p '{symbol})"));
-    let why_not = probe(format!("(why-not-typed '{symbol})"));
+    let signature = probe(format!("(signature '{symbol}\n)"));
+    let compiled = probe(format!("(compiled-p '{symbol}\n)"));
+    let why_not = probe(format!("(why-not-typed '{symbol}\n)"));
     let text = format!(
         "symbol:      {symbol}\nsignature:   {signature}\ncompiled-p:  {compiled}\nwhy-not-typed: {why_not}"
     );
