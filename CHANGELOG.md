@@ -1,5 +1,12 @@
 # v0.5.1 — unreleased
 
+- **Lean Lamedh has regular expressions (#1017).** The twelve `regex-*`
+  builtins are written in Lamedh (`skin/regex.lisp`), a parser and a Pike VM,
+  so matching stays linear in the text. The syntax is a subset of Rust's: POSIX
+  and Unicode classes, class set operations, the `x` flag, and `\d`, `\w`,
+  `\b` or `(?i)` on a character outside ASCII are errors, never different
+  answers. Rust behavior is unchanged.
+
 - **Lean Lamedh gains builtins that Rust has (#1017).** `define`, `defun*`,
   `explode`, `implode`, `maknam`, `index`, `plist`, `evlis`, `evcon`,
   `hash-code`, `set-bang`, `extension-type`, `features`, `sexpr-rename`,
