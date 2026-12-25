@@ -29,7 +29,7 @@ a maintainer's decision (conformance/README.md).
 Left out on purpose: fuel (#809), random numbers, and RPLACA, RPLACD, NREVERSE
 and NCONC (#817), float32, transcendental functions, EXPT with a float exponent,
 non-ASCII case mapping and COMPILED-P. Feature groups that Lean is known not to
-have are off unless named: --with dynamic,defun-star.
+have are off unless named: --with defun-star.
 
 An error on both sides is agreement only if Lean's reason is not a missing
 feature that Rust has.
@@ -57,7 +57,7 @@ _spec = importlib.util.spec_from_file_location('run_skin', os.path.join(HERE, 'r
 run_skin = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(run_skin)
 
-OPTIONAL = ('dynamic', 'defun-star')
+OPTIONAL = ('defun-star',)
 BATCH = 25   # programs per Lean process
 INT_MAX = 2**63 - 1
 INT_MIN = -2**63
@@ -132,6 +132,7 @@ class Gen:
         self.macros = []    # names
         self.records = []   # (name, field names)
         self.counter = 0
+        self.dynamic = None   # (variable, function reading it)
         self.output = self.r.random() < 0.12
 
     def fresh(self, stem):
@@ -436,6 +437,19 @@ class Gen:
             ])()
             return ['let', [[r, make]], ['car', ['list', e(), read]]]
 
+        def rebind():
+            if not self.dynamic:
+                return ['when', b(), e()]
+            g, f = self.dynamic
+            read = ['list', [f], g]
+            body = self.pick([
+                lambda: read,
+                lambda: ['progn', ['setq', g, self.expr('int', env, d)], read],
+                lambda: ['handler-case', ['progn', ['error', Str('x')], 0], ['error', ['c'], read]],
+            ])()
+            return ['let', [[g, self.expr('int', env, d)]],
+                    ['car', ['list', e(), ['prin1-to-string', body]]]]
+
         def multi():
             clauses = [[b(), e()] for _ in range(self.r.randrange(1, 3))]
             if self.chance(0.7):
@@ -472,6 +486,7 @@ class Gen:
             (2, macro_use),
             (1, literal_array),
             (1, record_ops),
+            (1.5, rebind),
             (1, lambda: ['progn', e(self.anytype()), e()]),
             (0.3, error_form),
         ]
@@ -608,12 +623,13 @@ class Gen:
             self.records.append((name, fields))
             forms.append(['defrecord', name] + [[f, 'int64'] for f in fields])
         globals_ = []
-        if 'dynamic' in self.features and self.chance(0.3):
+        if self.chance(0.12):   # a dynamic variable and a function that reads it
             g, f = '*g*', self.fresh('f')
             forms.append(['defdynamic', g, self.r.randrange(10)])
             forms.append(['defun', f, [], g])
             self.helpers.append((f, [], 'int'))
             globals_.append((g, 'int'))
+            self.dynamic = (g, f)
         elif self.chance(0.25):
             g = self.fresh('g')
             forms.append(['def', g, self.expr('int', [], 2)])
