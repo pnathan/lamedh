@@ -41,7 +41,9 @@ Lamedh programs.
   Regular expressions are a subset: POSIX and Unicode classes, class set
   operations, the `x` flag, and `\d`, `\w`, `\b` or `(?i)` on a character
   outside ASCII are errors; a compiled regex prints as a record, and the
-  message for a bad pattern differs after its first colon.
+  message for a bad pattern differs after its first colon. Two compiled from one
+  pattern are not `equal`, `{0}` over a group is refused, and matching takes
+  about a millisecond a character.
 - **Slow**: this is a definition that runs, not an implementation. Loading
   the world takes about 3 s, and a program can take some hundred times as
   long as in Rust (`examples/n-queens`: 35 s against 0.5 s, #1022).

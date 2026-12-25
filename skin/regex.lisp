@@ -2,10 +2,10 @@
 ;;; parser and a Pike VM, so matching takes time linear in the text and gives
 ;;; the leftmost-first match of the reference.
 ;;;
-;;; The syntax is a subset of the reference's. What is outside it is an error
-;;; and never a different answer: POSIX and Unicode classes, class set
-;;; operations, the x flag, and \d, \w, \b or (?i) applied to a character
-;;; outside ASCII.
+;;; The syntax is a subset of the reference's, and what is outside it is meant
+;;; to be an error rather than a different answer: POSIX and Unicode classes,
+;;; class set operations, flags other than i, m and s, the less common escapes,
+;;; and \d, \w, \b or (?i) applied to a character outside ASCII.
 
 (def $re-unsupported (lambda (what)
   (error (concat "core error: regex " what " is not supported"))))
@@ -34,11 +34,17 @@
   (if ($re-digit-p c) (- c 48)
       (if (if (< c 65) () (< c 71)) (- c 55)
           (if (if (< c 97) () (< c 103)) (- c 87) ($re-bad "invalid hexadecimal digit"))))))
+(def $re-braced-hex (lambda (s)
+  (if (if (consp s) (eq (car s) 125) ()) ($re-bad "empty hexadecimal literal") ())
+  (let ((h ($re-hex-run s 0 0)))
+    (if (if (< 55295 (car h)) (< (car h) 57344) ()) ($re-bad "invalid hexadecimal literal") h))))
 (def $re-hex-run (lambda (s n acc)
   (if (null s) ($re-bad "unfinished escape")
       (if (eq n 0)
           (if (eq (car s) 125) (cons acc (cdr s))
-              ($re-hex-run (cdr s) 0 (+ (* acc 16) ($re-hex (car s)))))
+              (if (< 1114111 (+ (* acc 16) ($re-hex (car s))))
+                  ($re-bad "invalid hexadecimal literal")
+                  ($re-hex-run (cdr s) 0 (+ (* acc 16) ($re-hex (car s))))))
           (let ((v (+ (* acc 16) ($re-hex (car s)))))
             (if (eq n 1) (cons v (cdr s)) ($re-hex-run (cdr s) (- n 1) v)))))))
 
@@ -65,10 +71,10 @@
       ((eq c 97) (cons '(lit 7) rest))
       ((eq c 120)
        (let ((h (if (if (consp rest) (eq (car rest) 123) ())
-                    ($re-hex-run (cdr rest) 0 0)
+                    ($re-braced-hex (cdr rest))
                     ($re-hex-run rest 2 0))))
          (cons (list 'lit (car h)) (cdr h))))
-      ((if ($re-word-p c) t (< 126 c))
+      ((if ($re-word-p c) t (if (< 126 c) t (if (eq c 60) t (eq c 62))))
        ($re-unsupported (concat "escape \\" (codes->string (list c)))))
       (t (cons (list 'lit c) rest))))))
 
@@ -93,7 +99,7 @@
             (if (if (eq (car node) 'lit)
                     (if (consp rest)
                         (if (eq (car rest) 45)
-                            (if (consp (cdr rest)) (not (eq (car (cdr rest)) 93)) ())
+                            (if (consp (cdr rest)) (not ($k-memq (car (cdr rest)) '(93 45))) ())
                             ())
                         ())
                     ())
@@ -102,9 +108,18 @@
                   (if (eq (car (car b)) 'lit) () ($re-bad "invalid character class range"))
                   (if (< (car (cdr (car b))) lo) ($re-bad "invalid character class range") ())
                   ($re-class-items (cdr b) () (cons (cons lo (car (cdr (car b)))) acc)))
-                ($re-class-items rest ()
-                  (cons (if (eq (car node) 'lit) (cons (car (cdr node)) (car (cdr node))) node)
-                        acc))))))))
+                (progn
+                  (if (if (eq (car node) 'class)
+                          (if (consp rest)
+                              (if (eq (car rest) 45)
+                                  (if (consp (cdr rest)) (not (eq (car (cdr rest)) 93)) ())
+                                  ())
+                              ())
+                          ())
+                      ($re-bad "invalid character class range") ())
+                  ($re-class-items rest ()
+                    (cons (if (eq (car node) 'lit) (cons (car (cdr node)) (car (cdr node))) node)
+                          acc)))))))))
 
 (def $re-number (lambda (s acc seen)
   (if (if (consp s) ($re-digit-p (car s)) ())
@@ -123,6 +138,28 @@
               (list lo hi (cdr r2)))
             ($re-bad "unclosed counted repetition"))))))
 
+(def $re-has-group (lambda (node)
+  (let ((kind (car node)))
+    (cond
+      ((eq kind 'group) t)
+      ((eq kind 'cat) ($re-some-group (nth 1 node)))
+      ((eq kind 'alt) ($re-some-group (nth 1 node)))
+      ((eq kind 'rep) ($re-has-group (nth 4 node)))
+      (t ())))))
+(def $re-some-group (lambda (nodes)
+  (if (null nodes) () (if ($re-has-group (car nodes)) t ($re-some-group (cdr nodes))))))
+(def $re-depth (lambda (node)
+  (let ((kind (car node)))
+    (cond
+      ((eq kind 'group) (+ 1 ($re-depth (nth 2 node))))
+      ((eq kind 'rep) (+ 1 ($re-depth (nth 4 node))))
+      ((eq kind 'cat) ($re-deepest (nth 1 node) 0))
+      ((eq kind 'alt) (+ 1 ($re-deepest (nth 1 node) 0)))
+      (t 0)))))
+(def $re-deepest (lambda (nodes d)
+  (if (null nodes) d
+      (let ((e ($re-depth (car nodes))))
+        ($re-deepest (cdr nodes) (if (< d e) e d))))))
 (def $re-quantify (lambda (node s)
   (if (null s) (cons node s)
       (let ((c (car s)))
@@ -134,6 +171,8 @@
                    (rest (nth 2 q))
                    (lazy (if (consp rest) (eq (car rest) 63) ())))
               (if (eq (car node) 'assert) ($re-unsupported "repeated assertion") ())
+              (if (if (eq (nth 1 q) 0) ($re-has-group node) ())
+                  ($re-unsupported "a group repeated zero times") ())
               ($re-quantify (list 'rep (nth 0 q) (nth 1 q) (not lazy) node)
                             (if lazy (cdr rest) rest)))
             (cons node s))))))
@@ -146,6 +185,10 @@
               (cons (codes->string ($k-rev acc ())) (cdr s)))
           (if ($re-word-p (car s)) ($re-name (cdr s) (cons (car s) acc))
               ($re-unsupported "character in a group name"))))))
+(def $re-name! (lambda (s)
+  (if (if (consp s) ($re-digit-p (car s)) ())
+      ($re-bad "a group name cannot begin with a digit")
+      ($re-name s ()))))
 (def $re-new-group (lambda (count name)
   (let ((n (+ 1 (fetch count 0))))
     (store count 0 n)
@@ -163,29 +206,36 @@
   (let* ((n ($re-new-group count name))
          (r ($re-closed ($re-alt s flags count))))
     (cons (list 'group n (car r)) (cdr r)))))
-;; After (?: flags, then : for a group or ) for the rest of this group.
-(def $re-flags (lambda (s flags on count)
+;; After (?: flags, then : for a group or ) for the rest of this group. seen
+;; holds the flags read and, once read, the -.
+(def $re-flags (lambda (s flags seen count)
   (if (null s) ($re-bad "unclosed group")
       (let ((c (car s)))
-        (cond
-          ((eq c 45) ($re-flags (cdr s) flags () count))
-          ((eq c 58)
-           (let ((r ($re-closed ($re-alt (cdr s) flags count))))
-             (cons (car r) (cdr r))))
-          ((eq c 41) (cons 'flags (cons flags (cdr s))))
-          (t ($re-flags (cdr s) ($re-set-flag flags c on) on count)))))))
+        (if (if (eq c 58) t (eq c 41))
+            (progn
+              (if (if (consp seen) (eq (car seen) 45) ()) ($re-bad "dangling flag negation") ())
+              (if (eq c 41)
+                  (progn
+                    (if (null seen) ($re-bad "missing flags") ())
+                    (cons 'flags (cons flags (cdr s))))
+                  ($re-closed ($re-alt (cdr s) flags count))))
+            (progn
+              (if ($k-memq c seen) ($re-bad "duplicate flag") ())
+              ($re-flags (cdr s)
+                (if (eq c 45) flags ($re-set-flag flags c (not ($k-memq 45 seen))))
+                (cons c seen) count)))))))
 (def $re-group (lambda (s flags count)
   (if (if (consp s) (eq (car s) 63) ())
       (let ((s (cdr s)))
         (if (null s) ($re-bad "unclosed group") ())
         (cond
           ((eq (car s) 60)
-           (let ((n ($re-name (cdr s) ())))
+           (let ((n ($re-name! (cdr s))))
              ($re-capture (cdr n) flags count (car n))))
           ((if (eq (car s) 80) (if (consp (cdr s)) (eq (car (cdr s)) 60) ()) ())
-           (let ((n ($re-name (cdr (cdr s)) ())))
+           (let ((n ($re-name! (cdr (cdr s)))))
              ($re-capture (cdr n) flags count (car n))))
-          (t ($re-flags s flags t count))))
+          (t ($re-flags s flags () count))))
       ($re-capture s flags count ()))))
 
 ;; One atom: (node . rest), or (flags new-flags . rest) after (?i).
@@ -229,14 +279,26 @@
 ;;; of its continuation. An instruction is (op . operands), with targets as
 ;;; indexes; box holds (count . instructions) in reverse.
 
+(def $re-weight (lambda (ins)
+  (if (eq (car ins) 'one)
+      (let ((node (nth 1 ins)))
+        (if (eq (car node) 'set) ($re-set-weight (nth 2 node)) 0))
+      0)))
+(def $re-set-weight (lambda (items)
+  (if (null items) 0
+      (let ((item (car items)))
+        (+ (if (eq (car item) 'class) (if (eq (nth 1 item) 'word) 80 4) 0)
+           ($re-set-weight (cdr items)))))))
+;; box also holds the weight of the program.
 (def $re-emit (lambda (box ins)
   (let ((n (fetch box 0)))
+    (store box 2 (+ (fetch box 2) ($re-weight ins) 1))
+    (if (< 20000 (fetch box 2)) ($re-unsupported "a pattern this large") ())
     (store box 1 (cons ins (fetch box 1)))
     (store box 0 (+ n 1))
     n)))
 ;; -> the index of the code for node, which continues at next.
 (def $re-gen (lambda (node next box)
-  (if (> (fetch box 0) 20000) ($re-unsupported "a pattern this large") ())
   (let ((kind (car node)))
     (cond
       ((eq kind 'cat) ($re-gen-seq ($k-rev (nth 1 node) ()) next box))
@@ -313,8 +375,9 @@
   (handler-case
     (let* ((count (let ((a (array 2))) (store a 0 0) (store a 1 ()) a))
            (r ($re-alt (string->codes pattern) '(() () ()) count))
-           (box (let ((a (array 2))) (store a 0 0) (store a 1 ()) a)))
+           (box (let ((a (array 3))) (store a 0 0) (store a 1 ()) (store a 2 0) a)))
       (if (null (cdr r)) () ($re-bad "unopened group"))
+      (if (< 200 ($re-depth (car r))) ($re-unsupported "nesting this deep") ())
       (let* ((done ($re-emit box (list 'match)))
              (close ($re-emit box (list 'save 1 done)))
              (body ($re-gen (car r) close box))
@@ -508,7 +571,9 @@
 ;; $1, ${name} and $name take a capture, $$ is a dollar.
 (def $re-ref (lambda (s caps names ref)
   (let* ((codes (string->codes ref))
-         (g (if ($re-all-digits codes) ($re-decimal codes 0)
+         (digits (if (if (consp codes) (if (eq (car codes) 43) (consp (cdr codes)) ()) ())
+                     (cdr codes) codes))
+         (g (if (if (consp digits) ($re-all-digits digits) ()) ($re-decimal digits 0)
                 (let ((hit (assoc ref names))) (if hit (cdr hit) ()))))
          (triple (if g ($re-triple s caps g) ())))
     (if triple (car triple) ""))))

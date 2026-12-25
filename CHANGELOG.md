@@ -1,5 +1,8 @@
 # v0.5.1 — unreleased
 
+- **Lean `substring` clamps both bounds before it compares them (#1017)**, as
+  Rust does: `(substring "" 1 0)` is `""`, not an error.
+
 - **Lean Lamedh has regular expressions (#1017).** The twelve `regex-*`
   builtins are written in Lamedh (`skin/regex.lisp`), a parser and a Pike VM,
   so matching stays linear in the text. The syntax is a subset of Rust's: POSIX
