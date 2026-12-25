@@ -1,5 +1,15 @@
 # v0.5.1 — unreleased
 
+- **Lean `substring` clamps both bounds before it compares them (#1017)**, as
+  Rust does: `(substring "" 1 0)` is `""`, not an error.
+
+- **Lean Lamedh has regular expressions (#1017).** The twelve `regex-*`
+  builtins are written in Lamedh (`skin/regex.lisp`), a parser and a Pike VM,
+  so matching stays linear in the text. The syntax is a subset of Rust's: POSIX
+  and Unicode classes, class set operations, the `x` flag, and `\d`, `\w`,
+  `\b` or `(?i)` on a character outside ASCII are errors, never different
+  answers. Rust behavior is unchanged.
+
 - **Lean Lamedh is faster (#1022).** The runner copied the whole store at each
   top-level form; it no longer does, and the primitives that evaluated forms
   use most are looked up first. Loading the world takes 1.7 s instead of 2.6 s.
@@ -57,7 +67,6 @@
   `(unwrap-option opt)`; `unwrap-or` and `unwrap-result` are unchanged. Rust
   embedders: `LispVal::Vau` holds a `Shared<Vau>` (was `Box<Vau>`), and
   `LispVal` gains `Wrapped` and `Unwrapped`.
-
 
 - **Breaking: `let` binds in parallel in compiled code (#789).** The typed
   elaborator bound `let` like `let*`, so in a compiled function an initializer
@@ -673,7 +682,6 @@
 - CL-ism teaching hints now cover LOAD, CONCATENATE, WRITE-LINE, GETF,
   COPY-LIST, CHAR, ECASE, ASSERT, DO, WARN, VECTOR, COERCE, SYMBOL-NAME,
   and TYPEP (#828); hints pointing into a library name the `(require ...)`.
-
 
 # v0.5.0 — 2026-12-12
 
