@@ -70,8 +70,15 @@ applied to each top-level form first: a **definition head** — `defun`,
 `defvariant` — has the name it defines qualified to `NAME:SYMBOL`, and
 every **reference** to a name defined anywhere in this module (this call's
 forms, plus every name collected by earlier `with-module` calls for the
-same module) is qualified the same way. `quote` and `quasiquote` subtrees
-are left untouched, so quoted data keeps its plain, unqualified symbols.
+same module) is qualified the same way. Quoted data keeps its plain,
+unqualified symbols. In a `quasiquote`, what is unquoted (`,x`, `,@x`) is code
+and is qualified. The rest of the template is data and is left alone, except
+in the body of a macro or operative (`defmacro`, `defexpr`, `defvau` and their
+anonymous forms), where the template becomes code: its symbols are qualified
+too, so an expansion can call the module's own functions. A name under a
+`quote` stays plain there as well. So a symbol that a template uses as data
+(a `case` key, a `match` literal) must not be a name the module defines, unless
+it is quoted.
 
 ```console
 $ target/debug/lamedh -s "(progn

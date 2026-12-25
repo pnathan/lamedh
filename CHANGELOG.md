@@ -166,6 +166,14 @@
   native compiler (`explain-compile`), fuel, sockets, and the host builtins
   that write, list or load files, run a shell or call the operating system. 48 of the 54
   programs in `examples/` now give Rust's stdout and exit status.
+- **`with-module` qualifies names inside `quasiquote` (#795).** A call under
+  `,` or `,@` now reaches the module's own function; before, it was unbound, or
+  silently took a global of the same name. In the body of a macro or operative
+  the template's own symbols are qualified too, so an expansion can call the
+  module's private functions. Quoted data is unchanged. **Breaking:** in such a
+  template a symbol used as data, such as a `case` key or a `match` literal, is
+  qualified too if the module defines that name; write it under `'`, or unquote
+  a quoted value. `sexpr-rename` takes an optional list of template heads.
 - **Lean Lamedh has dynamic variables, so restarts work (#1020).**
   `defdynamic`/`defvar` names are bound dynamically by `let`, `let*`,
   parameters, `prog` and `for`, and `lib/16-conditions.lisp` restarts run. A

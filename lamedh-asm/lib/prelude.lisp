@@ -668,18 +668,43 @@
 ; project already relies on (a global call resolves through the
 ; self-patching inline cache at actual call time, not at the calling
 ; function's own compile time).
-(DEFUN SEXPR-RENAME (FORM TABLE)
+; The optional third argument, a list of heads, is that of the reference:
+; quasiquotes are rewritten, and the templates of the forms so headed.
+(DEFUN SEXPR-RENAME-SYM (FORM TABLE)
+  (IF (AND (SYMBOLP FORM)
+           (GETHASH TABLE FORM)
+           (NULL (STRING-INDEX-OF (PRINC-TO-STRING FORM) ":")))
+      (GETHASH TABLE FORM)
+      FORM))
+(DEFUN SEXPR-RENAME-CODE (FORM TABLE HEADS TEMPLATE)
   (IF (ATOM FORM)
-      (IF (AND (SYMBOLP FORM)
-               (GETHASH TABLE FORM)
-               (NULL (STRING-INDEX-OF (PRINC-TO-STRING FORM) ":")))
-          (GETHASH TABLE FORM)
-          FORM)
-      (IF (IF (SYMBOLP (CAR FORM))
-              (OR (EQ (CAR FORM) (QUOTE QUOTE)) (EQ (CAR FORM) (QUOTE QUASIQUOTE)))
-              ())
+      (SEXPR-RENAME-SYM FORM TABLE)
+      (IF (EQ (CAR FORM) (QUOTE QUOTE))
           FORM
-          (CONS (SEXPR-RENAME (CAR FORM) TABLE) (SEXPR-RENAME (CDR FORM) TABLE)))))
+          (IF (EQ (CAR FORM) (QUOTE QUASIQUOTE))
+              (IF HEADS
+                  (CONS (CAR FORM) (SEXPR-RENAME-DATA (CDR FORM) TABLE HEADS TEMPLATE TEMPLATE))
+                  FORM)
+              (SEXPR-RENAME-SPINE FORM TABLE HEADS
+                                  (IF TEMPLATE T (IF (MEMBER (CAR FORM) HEADS) T ())))))))
+(DEFUN SEXPR-RENAME-SPINE (FORM TABLE HEADS TEMPLATE)
+  (IF (ATOM FORM)
+      (SEXPR-RENAME-SYM FORM TABLE)
+      (IF (OR (EQ (CAR FORM) (QUOTE QUOTE)) (EQ (CAR FORM) (QUOTE QUASIQUOTE)))
+          (SEXPR-RENAME-CODE FORM TABLE HEADS TEMPLATE)
+          (CONS (SEXPR-RENAME-CODE (CAR FORM) TABLE HEADS TEMPLATE)
+                (SEXPR-RENAME-SPINE (CDR FORM) TABLE HEADS TEMPLATE)))))
+(DEFUN SEXPR-RENAME-DATA (FORM TABLE HEADS TEMPLATE RENAME)
+  (IF (ATOM FORM)
+      (IF RENAME (SEXPR-RENAME-SYM FORM TABLE) FORM)
+      (IF (OR (EQ (CAR FORM) (QUOTE UNQUOTE)) (EQ (CAR FORM) (QUOTE UNQUOTE-SPLICING)))
+          (CONS (CAR FORM) (SEXPR-RENAME-CODE (CDR FORM) TABLE HEADS TEMPLATE))
+          (IF (EQ (CAR FORM) (QUOTE QUOTE))
+              (CONS (CAR FORM) (SEXPR-RENAME-DATA (CDR FORM) TABLE HEADS TEMPLATE ()))
+              (CONS (SEXPR-RENAME-DATA (CAR FORM) TABLE HEADS TEMPLATE RENAME)
+                    (SEXPR-RENAME-DATA (CDR FORM) TABLE HEADS TEMPLATE RENAME))))))
+(DEFUN SEXPR-RENAME (FORM TABLE &REST HEADS)
+  (SEXPR-RENAME-CODE FORM TABLE (IF HEADS (CAR HEADS) ()) ()))
 
 ; FUNCALL — needs no new kernel mechanism beyond APPLY (compiler.asm,
 ; a thin wrapper over invoke_macro, the same host routine DEFMACRO's

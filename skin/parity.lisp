@@ -215,22 +215,47 @@
                 os-process os-signal read-fs shell temp-fs))))
 
 ;;; SEXPR-RENAME: every symbol that is a key of the table and has no colon is
-;;; replaced; a list headed by QUOTE or QUASIQUOTE, at any cons, is kept.
+;;; replaced; a list headed by QUOTE, at any cons, is kept. So is one headed
+;;; by QUASIQUOTE, unless a list of template heads is given: then what is
+;;; unquoted is renamed, and in a form so headed the template's symbols too.
 
 (def $k-colon-p (lambda (codes)
   (if (null codes) () (if (eq (car codes) 58) t ($k-colon-p (cdr codes))))))
-(def $k-rename (lambda (x table)
+(def $k-rename-symbol (lambda (x table)
   (if (symbolp x)
       (let ((hit (gethash table x)))
         (if (if hit t ($k-memq x (keys table)))
             (if ($k-colon-p (string->codes (princ-to-string x))) x hit)
             x))
-      (if (consp x)
-          (if (if (eq (car x) 'quote) t (eq (car x) 'quasiquote)) x
-              (cons ($k-rename (car x) table) ($k-rename (cdr x) table)))
-          x))))
-(def sexpr-rename (lambda (form table)
-  (if (hash-table-p table) ($k-rename form table)
+      x)))
+(def $k-quoting-p (lambda (x) (if (eq x 'quote) t (eq x 'quasiquote))))
+(def $k-rename-code (lambda (x table heads template)
+  (if (consp x)
+      (if (eq (car x) 'quote) x
+          (if (eq (car x) 'quasiquote)
+              (if heads
+                  (cons (car x) ($k-rename-data (cdr x) table heads template template))
+                  x)
+              ($k-rename-spine x table heads
+                (if template t (if ($k-memq (car x) heads) t ())))))
+      ($k-rename-symbol x table))))
+(def $k-rename-spine (lambda (x table heads template)
+  (if (consp x)
+      (if ($k-quoting-p (car x)) ($k-rename-code x table heads template)
+          (cons ($k-rename-code (car x) table heads template)
+                ($k-rename-spine (cdr x) table heads template)))
+      ($k-rename-symbol x table))))
+(def $k-rename-data (lambda (x table heads template rename)
+  (if (consp x)
+      (if (if (eq (car x) 'unquote) t (eq (car x) 'unquote-splicing))
+          (cons (car x) ($k-rename-code (cdr x) table heads template))
+          (if (eq (car x) 'quote)
+              (cons (car x) ($k-rename-data (cdr x) table heads template ()))
+              (cons ($k-rename-data (car x) table heads template rename)
+                    ($k-rename-data (cdr x) table heads template rename))))
+      (if rename ($k-rename-symbol x table) x))))
+(def sexpr-rename (lambda (form table &rest heads)
+  (if (hash-table-p table) ($k-rename-code form table (car heads) ())
       (error (concat "SEXPR-RENAME: expected a hash table as its second argument, got "
                      (prin1-to-string table))))))
 
