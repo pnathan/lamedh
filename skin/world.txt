@@ -6,6 +6,7 @@ skin/skin.lisp
 skin/parity.lisp
 skin/regex.lisp
 skin/expand.lisp
+skin/builtins.lisp
 lib/00-core.lisp
 lib/01-list.lisp
 lib/02-cxr.lisp

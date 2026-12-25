@@ -500,6 +500,36 @@ def quoteDatum (s : Store) : Datum.Datum → Value × Store
     let (l, s₂) := s₁.alloc (.record b (listParts s₁ (s₁.nextFree + 1) v).1)
     (.loc l, s₂)
 
+/-- What a function value is made of, as a flat list that starts with its
+kind: `CLOSURE`, the rest parameter or `NIL`, then the parameters;
+`OPERATIVE`, the operand and environment parameters; `WRAPPED` or
+`UNWRAPPED` and what is inside; `PRIM`. Empty for any other value. -/
+def hostFunctionInfo (s : Store) : Value → List Value
+  | .loc l =>
+    match s.cells l with
+    | some (.closure ps r _ _) =>
+      .sym "CLOSURE" :: ((r.map Value.sym).getD .nil) :: ps.map .sym
+    | some (.operative o e _ _) => [.sym "OPERATIVE", .sym o, .sym e]
+    | some (.wrapped v) => [.sym "WRAPPED", v]
+    | some (.unwrapped v) => [.sym "UNWRAPPED", v]
+    | some (.prim _) => [.sym "PRIM"]
+    | _ => []
+  | _ => []
+
+/-- The bindings of the frame at `l` and of its ancestors, innermost first, as
+names and values in turn. A name may occur in several frames. The bound is
+never reached: a parent is older than its child. -/
+def hostEnvBindings (s : Store) : Nat → Nat → List Value
+  | 0, _ => []
+  | n + 1, l =>
+    match s.cells l with
+    | some (.env bs link) =>
+      let here := bs.flatMap fun (x, v) => [.sym x, v]
+      match link with
+      | .root _ => here
+      | .child p _ => here ++ hostEnvBindings s n p
+    | _ => []
+
 /-- Carry out what a library primitive does. A replacement is refused where
 the location holds no array or hash table; `KPrim.out` asks for none. -/
 def KOut.run (r : KOut) (s : Store) : Outcome :=
@@ -935,6 +965,13 @@ def KPrim.out (p : KPrim) (args : List Value) (s : Store) : KOut :=
       if op == "EXPT" || op == "SAME-BITS" then run op v w
       else .fail s!"$LIBM: {op} takes one number"
     | _ => .fail "$libm requires a name and numbers"
+  | .functionInfo =>
+    one "$function-info" fun v => .list (hostFunctionInfo s v)
+  | .envBindings =>
+    one "$env-bindings" fun v =>
+      match v with
+      | .loc l => .list (hostEnvBindings s s.nextFree l)
+      | _ => .fail s!"$ENV-BINDINGS: expected an environment, got {errVal s v}"
   | .makeChar =>
     one "make-char" fun v =>
       match v with
