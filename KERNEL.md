@@ -83,9 +83,10 @@ protocols. `with_stdlib` loads every file, so what is visible without
 
 **Where the reference stands today.** It does not yet keep to the layers. The
 Rust host implements the Skin natively, not over Core. The library files call
-many builtins that Core does not specify. The exact set of Core primitives is
-also open: [`docs/core.md`](docs/core.md) lists the set adopted for stage 2
-of #812, and Lean Lamedh has since added more.
+many builtins that Core does not specify. Which primitives
+belong to Standard Lamedh's Core is also not decided:
+[`docs/core.md`](docs/core.md) lists the set adopted for stage 2 of #812 and
+the library primitives added since (#1018).
 
 ## Part II — Lexical grammar (the reader)
 
@@ -1048,8 +1049,10 @@ Fuel is not settled. Part X describes what the reference does today;
 implemented. Until it is, this relation says nothing about how much fuel a
 program spends.
 
-`lean/Lamedh/Observe.lean` states this relation for Core (`OutcomeEq`,
-`ProgEquiv`).
+`lean/Lamedh/Observe.lean` states a relation for Core (`OutcomeEq`,
+`ProgEquiv`). It is stricter than this one in two places: it compares
+condition messages, and it observes the sharing of immutable strings. Core
+has no capability-gated effect, so the only effect there is written text.
 
 Reflection (`see-source`, environments) observes the program as written, not
 a compiled or optimized form of it.
@@ -1073,8 +1076,6 @@ The reference does not yet meet this everywhere:
 - A compiled call site caches its macro expansion (above), so a macro body
   that reads changing state shows whether the code was compiled. This is
   specified behavior until #814 is implemented.
-- The optimizer changes evaluation count, order and scope in some `let`
-  rewrites (#787), and some of its identities are unsound (#788).
 - The typed tier compiles `let` as `let*` (#789) and can convert an integer
   argument to a float (#790).
 - The recursion depth limit differs between tiers (#820).
