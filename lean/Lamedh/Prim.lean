@@ -93,8 +93,14 @@ def Prim.needsEnv : Prim → Bool
   | .featureEnabledP => true
   | _ => false
 
-/-- The primitive a `(prim SYM ...)` name denotes, if it is one of these. -/
+/-- The primitive a `(prim SYM ...)` name denotes, if it is one of these. The
+names are compared in order, so those that translated forms use most (variable
+reads and writes) come first. -/
 def Prim.ofName : String → Option Prim
+  | "ENVIRONMENT-LOOKUP" => some .envLookup
+  | "THE-ENVIRONMENT" => some .theEnvironment
+  | "ENVIRONMENT-SET!" => some .envSet
+  | "ERROR" => some .error
   | "CONS" => some .cons
   | "CAR" => some .car
   | "CDR" => some .cdr
@@ -106,17 +112,13 @@ def Prim.ofName : String → Option Prim
   | "*" => some .mul
   | "<" => some .lt
   | "=" => some .numEq
-  | "ERROR" => some .error
   | "EVAL" => some .eval
-  | "THE-ENVIRONMENT" => some .theEnvironment
   | "MAKE-ENVIRONMENT" => some .makeEnvironment
-  | "ENVIRONMENT-LOOKUP" => some .envLookup
   | "ENVIRONMENT-DEFINE" => some .envDefine
   | "SET-FLAG" => some .setFlag
   | "CLEAR-FLAG" => some .clearFlag
   | "FLAG-SET-P" => some .flagSetP
   | "CLEAR-ALL-FLAGS" => some .clearAllFlags
-  | "ENVIRONMENT-SET!" => some .envSet
   | "FEATURE-ENABLED-P" => some .featureEnabledP
   | x => (KPrim.ofName x).map .k
 
