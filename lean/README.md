@@ -18,7 +18,9 @@ Lamedh programs.
 - **Missing**: every program or case on which Lean and Rust differ is a line
   of `conformance/ports/skin-known-divergences.txt` with its issue: dynamic
   variables (#1020), the native compiler (#1021), fuel (#809), sockets, an
-  optional layer (#1024).
+  optional layer (#1024). Of the host builtins only `read-file` and
+  `file-exists-p` exist: nothing writes, lists or loads a file, runs a shell
+  or calls the operating system.
 - **Differences that no case shows**: `float32` and the transcendental
   functions, `expt` with a float exponent, and case mapping outside ASCII
   (#1019); there is no recursion limit, so a runaway recursion that Rust

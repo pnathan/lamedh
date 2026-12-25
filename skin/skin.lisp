@@ -615,10 +615,13 @@
 ;; checker writes type names in lower case; these are as the portable one
 ;; writes them. A function name is not supported.
 (def check-type (vau (ops e)
-  (let ((verdict (hm-check-expr (car ops))))
-    (if (eq (car verdict) 'checked)
-        (string-downcase (princ-to-string (car (cdr verdict))))
-        (concat "type error: " (car (cdr verdict)))))))
+  (let ((form (car ops)))
+    (if (if (symbolp form) t (if (consp form) (eq (car form) 'quote) ()))
+        (error "core error: CHECK-TYPE of a function name is not supported")
+        (let ((verdict (hm-check-expr form)))
+          (if (eq (car verdict) 'checked)
+              (string-downcase (princ-to-string (car (cdr verdict))))
+              (concat "type error: " (car (cdr verdict)))))))))
 ;; Core answers for any name; these are the ones that exist.
 (def $k-capabilities
   '(read-fs create-fs temp-fs shell io net-dns net-connect net-listen
@@ -661,30 +664,54 @@
     (eval (cons 'with-capabilities (cons (list 'quote names) (cdr ops))) e))))
 
 ;;; Files are an input of the run (lean/Main.lean, #1021). $HOST-FILES maps a
-;;; path to its text, or to ABSENT when the host has no such file. A path that
-;;; is not there is marked WANTED and the form fails; the runner then supplies
-;;; the file and evaluates that form again from the world it started in, so
-;;; the result is that of a run that had the file from the start. A path that
-;;; begins "lib:" names an embedded library file and needs no capability.
+;;; path to its text, to ABSENT when the host has no such file, or to
+;;; UNREADABLE when it has one that is not text. A path that is not there is
+;;; marked WANTED and the form is left by a throw, which no handler takes; the
+;;; runner then supplies the file and evaluates that form again from the store
+;;; it started in, so the result is that of a run that had the file from the
+;;; start. A path that begins "lib:" names an embedded library file and needs
+;;; no capability.
+;;;
+;;; A program must not reach the table or get round the capability check, so
+;;; the functions below take all they use as arguments of one lambda, out of
+;;; reach of a redefinition, and the runner removes the global binding of the
+;;; table before a program runs.
 
 (def $host-files (make-hash-table))
-(def $k-host-file (lambda (path)
-  (let ((text (gethash $host-files path)))
-    (if (stringp text) text
-        (if (eq text 'absent) ()
-            (progn (sethash $host-files path 'wanted)
-                   (error (concat "core error: the host has not supplied " path))))))))
-(def $k-read-allowed (lambda ()
-  (if (feature-enabled-p "READ-FS") t
-      (error "READ-FS capability is not enabled (grant it via --capability READ-FS or the host API)"))))
-(def file-exists-p (lambda (path)
-  ($k-read-allowed)
-  (if ($k-host-file ($k-string! "FILE-EXISTS-P" path)) t ())))
-(def read-file (lambda (path)
-  ($k-read-allowed)
-  (let ((text ($k-host-file ($k-string! "READ-FILE" path))))
-    (if text text
-        (error (concat "read-file: cannot read " path))))))
+(def $k-file-functions
+  ((lambda (table allowed gethash sethash stringp eq error concat)
+     ((lambda (host-file)
+        ((lambda (check)
+           (list
+             (lambda (path)
+               (check)
+               (if (stringp path)
+                   (if (host-file path) t ())
+                   (error "FILE-EXISTS-P: expected a string")))
+             (lambda (path)
+               (check)
+               (if (stringp path)
+                   ((lambda (text)
+                      (if (stringp text) text
+                          (error (concat "read-file: cannot read " path))))
+                    (host-file path))
+                   (error "READ-FILE: expected a string")))
+             (lambda (file) (host-file (concat "lib:" file)))))
+         (lambda ()
+           (if (allowed "READ-FS") t
+               (error "READ-FS capability is not enabled (grant it via --capability READ-FS or the host API)")))))
+      (lambda (path)
+        ((lambda (text)
+           (if (stringp text) text
+               (if (eq text 'absent) ()
+                   (if (eq text 'unreadable) 'unreadable
+                       (progn (sethash table path 'wanted)
+                              (throw '$k-want-file ()))))))
+         (gethash table path)))))
+   $host-files $k-allowed-p gethash sethash stringp eq error concat))
+(def file-exists-p (car $k-file-functions))
+(def read-file (car (cdr $k-file-functions)))
+(def $k-library-file (car (cdr (cdr $k-file-functions))))
 (def read-string (lambda (s) ($read-all s)))
 
 ;;; The arguments of the script, which the runner sets.
@@ -734,7 +761,7 @@
 (def $module-source-lookup (lambda (name)
   (let ((entry (assoc name $k-modules)))
     (if entry
-        (cons ($k-host-file (concat "lib:" (cdr entry))) "embedded")
+        (cons ($k-library-file (cdr entry)) "embedded")
         ()))))
 (def $available-module-names (lambda ()
   '("BASE64" "CALL-GRAPH" "CONDENSATION" "DOC-RENDERER" "ELABORATE" "GUARD" "HASHTABLE" "HELP-DATA" "HELP-SYSTEM" "HEX" "HTTP" "INSTRUMENT" "JSON" "LISP15" "MATCH" "MIME" "MODULES" "NET" "OPTIMIZER-VAU" "OS" "OS-LINUX" "PORTS" "PROTOCOLS" "REGEX" "RULES" "SHELL" "TCP" "TESTING" "TEXT" "TLS" "TYPED-ISLAND" "TYPES" "UDP" "URL" "VARIANTS")))

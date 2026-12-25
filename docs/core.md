@@ -235,13 +235,13 @@ how the Skin defines `def`, `defmacro`, `while`, `prog` and the rest.
 Core has no primitive that reads a file. The files of a run are part of its
 initial store: a hash table bound to `$host-files` in the global frame, from
 path to text, which the Skin's `read-file` and `file-exists-p` read after
-asking `feature-enabled-p` for `read-fs`. The embedded library files that
+asking `feature-enabled-p` for `read-fs`. The runner removes the name before
+a program runs, so only those functions and `require` reach the table. The embedded library files that
 `require` loads are entered in the same table, under `lib:`, and need no
 capability. The runner (`lean/Main.lean`) fills the table as forms ask: a
 form that asks for a path that is not there is evaluated again from the store
-it started in, with the path added. The capability is checked by the Skin, not
-by Core, so a program that reads the table directly sees what the run was
-given; the runner gives a program without capabilities no file.
+it started in, with the path added, so a form that asks for many files is
+evaluated once for each. The capability is checked by the Skin, not by Core.
 
 ## Elaboration table
 

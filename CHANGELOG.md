@@ -8,7 +8,8 @@
   defined.
   `skin/lamedh FILE [ARG...]` now passes the arguments after the program as
   `*ARGV*` instead of loading them as further files. Still unsupported: the
-  native compiler (`explain-compile`), fuel and sockets. 46 of the 54
+  native compiler (`explain-compile`), fuel, sockets, and the host builtins
+  that write, list or load files, run a shell or call the operating system. 46 of the 54
   programs in `examples/` now give Rust's stdout and exit status.
 
 - **Lean Lamedh runs real programs (#1017, #1018, #1019).** `lamedh-core-ref
