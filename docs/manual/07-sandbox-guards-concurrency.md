@@ -546,6 +546,12 @@ $ target/debug/lamedh \
 ; => (:OK (READ-FS))
 ```
 
+The kernel enforces this, in the `spawn-thread` builtin that `spawn` calls, so
+calling the builtin directly gains nothing. The child also inherits the
+parent's fence on custom capabilities. While a host has scoped a capability
+with `set_net_policy` or `set_os_policy`, children do not receive that
+capability at all, because the policy callback cannot cross threads.
+
 ### Fuel budgets
 
 `:fuel n` arms the same kernel step backstop `with-fuel` uses, scoped to
@@ -559,6 +565,11 @@ $ target/debug/lamedh -s "(handler-case
       (error (er) 'child-fuel-caught))"
 ; => CHILD-FUEL-CAUGHT
 ```
+
+Inside a `with-fuel` fence, the child's budget is at most what the parent has
+left, whether or not `:fuel` asks for more. The child can lower its own budget
+but not raise or disarm it. Each child is bounded separately: the parent is not
+yet charged for what its children spend (#809).
 
 ### `spawn*`: splicing runtime values
 

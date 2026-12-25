@@ -120,6 +120,28 @@ pub(crate) fn cap_mask_get() -> Option<Vec<String>> {
     CAP_MASK.with(|m| m.borrow().clone())
 }
 
+/// Run `f`, which builds a new world from the embedded library, outside the
+/// caller's fuel budget and recursion depth, and restore both afterwards.
+///
+/// Library boot code treats any failure as a broken build and panics, so a
+/// caller who is short of fuel or deep in recursion must not be able to make
+/// it fail: `(with-fuel 2000 (clone-interpreter))` ended the process (#783).
+/// The grace state is restored too, so the call grants no new grace. `f` must
+/// evaluate no code of the caller's.
+#[cfg(feature = "concurrency")]
+pub(crate) fn with_limits_suspended<T>(f: impl FnOnce() -> T) -> T {
+    let fuel = KERNEL_FUEL.with(|c| c.replace(-1));
+    let grace = FUEL_GRACE.with(|c| c.take());
+    let depth = EVAL_DEPTH.with(|c| c.replace(0));
+    let limit = EVAL_DEPTH_LIMIT.with(|c| c.replace(DEFAULT_EVAL_DEPTH_LIMIT));
+    let out = f();
+    EVAL_DEPTH_LIMIT.with(|c| c.set(limit));
+    EVAL_DEPTH.with(|c| c.set(depth));
+    FUEL_GRACE.with(|c| c.set(grace));
+    KERNEL_FUEL.with(|c| c.set(fuel));
+    out
+}
+
 /// Arm (Some) or disarm (None) the current thread's kernel fuel budget,
 /// returning the previous state so callers can restore it on scope exit.
 pub fn set_kernel_fuel(fuel: Option<u64>) -> Option<u64> {
