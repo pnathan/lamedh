@@ -1667,6 +1667,40 @@ Calls function with the given arguments.
 
 ---
 
+### WRAP
+
+**Type:** `FUNCTION`
+
+**Syntax:** `(wrap operative [view])`
+
+Makes a function of an operative: a call evaluates the operands and gives the operative the list of the values. View is :ignore (default: the operative must name its environment parameter #ignore) or :read (the operative receives the caller's environment).
+
+**Examples:**
+```lisp
+((WRAP (VAU (X #IGNORE) X)) (+ 1 2) 4)  ; => (3 4)
+```
+
+**See also:** UNWRAP, VAU, APPLY
+
+---
+
+### UNWRAP
+
+**Type:** `FUNCTION`
+
+**Syntax:** `(unwrap function)`
+
+The operative under a function: applies the function to its operands as they are, unevaluated. The inverse of wrap. (The value inside an option is unwrap-option.)
+
+**Examples:**
+```lisp
+((UNWRAP CAR) (1 2))  ; => 1
+```
+
+**See also:** WRAP, VAU, UNWRAP-OPTION
+
+---
+
 ### HELP
 
 **Type:** `FUNCTION`
@@ -1731,12 +1765,12 @@ Classic Lisp 1.5 evaluator for COND-style clauses. Walks the list of (test value
 
 **Syntax:** `(optimize form)`
 
-Runs the source-level optimizer on form and returns the optimized Lisp expression without evaluating it. The optimizer performs constant folding, dead binding elimination, and other algebraic simplifications. The result is a structurally equivalent but potentially faster form. Used by the REPL and compiler pipeline; also useful for inspecting optimizer output during development.
+Runs the source-level optimizer on form and returns the optimized Lisp expression without evaluating it. It folds integer arithmetic on literals, resolves IF on a literal condition and drops PROGN forms that cannot matter, only in evaluation positions. The result is a structurally equivalent but potentially faster form. Used by the REPL and compiler pipeline; also useful for inspecting optimizer output during development.
 
 **Examples:**
 ```lisp
 (OPTIMIZE (QUOTE (+ 1 2)))  ; => 3
-(OPTIMIZE (QUOTE (LET ((X 1)) X)))  ; => 1
+(OPTIMIZE (QUOTE (PROGN 1 2)))  ; => 2
 ```
 
 **See also:** EVAL, MACROEXPAND, DEFUN-TYPED-OPT
@@ -2338,7 +2372,7 @@ Creates an anonymous VAU operative (also written $VAU following Kernel conventio
 
 The parameter list must contain exactly two symbols:
   operands-param — bound to the unevaluated operand list (a Lisp list of the literal source forms)
-  env-param      — bound to the caller's environment as a first-class Environment object
+  env-param      — bound to the caller's environment as a first-class Environment object; the marker #ignore in its place binds nothing
 
 Inside the body you can call (eval form env-param) to evaluate any form in the caller's scope, inspect bindings via environment operations, or build derived control structures.
 

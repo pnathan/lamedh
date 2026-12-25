@@ -878,6 +878,8 @@ pub(super) fn apply_type_predicates(
                 | LispVal::Fexpr(_)
                 | LispVal::Native(_)
                 | LispVal::Vau(_)
+                | LispVal::Wrapped(_)
+                | LispVal::Unwrapped(_)
         ),
         BuiltinFunc::Macrop => matches!(arg, LispVal::Macro(_)),
         BuiltinFunc::Arrayp => matches!(arg, LispVal::Array(_) | LispVal::TypedArray(_)),
@@ -889,6 +891,87 @@ pub(super) fn apply_type_predicates(
         Ok(LispVal::Symbol(env.intern_symbol("T")))
     } else {
         Ok(LispVal::Nil)
+    }
+}
+
+/// The function that the first argument of `FUNCALL` or `APPLY` names: a
+/// symbol is looked up, anything else is itself.
+pub(super) fn function_designator(
+    f: &LispVal,
+    env: &Shared<Environment>,
+) -> Result<LispVal, LispError> {
+    match f {
+        LispVal::Symbol(s) => env.get(&s.borrow().name).ok_or_else(|| {
+            let name = &s.borrow().name;
+            let suffix = crate::teaching_errors::removed_mutator_suffix(name);
+            LispError::Generic(format!("Function not found: {name}{suffix}"))
+        }),
+        other => Ok(other.clone()),
+    }
+}
+
+/// `(wrap operative [view])`: the applicative that evaluates its operands and
+/// hands the values to `operative` (#776). An operative that receives its
+/// caller's environment is accepted only under the view `:read`, so a form
+/// that reads as a function call cannot reach the caller's variables unless
+/// its definition says so. `wrap` undoes `unwrap`.
+fn wrap(args: &[LispVal]) -> Result<LispVal, LispError> {
+    let read = match args {
+        [_] => false,
+        [_, LispVal::Symbol(s)] if s.borrow().name == ":IGNORE" => false,
+        [_, LispVal::Symbol(s)] if s.borrow().name == ":READ" => true,
+        [_, view] => {
+            return Err(LispError::Generic(format!(
+                "WRAP: the environment view must be :ignore or :read, got {}",
+                err_val(view)
+            )));
+        }
+        _ => {
+            return Err(LispError::Generic(
+                "wrap takes an operative and an optional environment view".to_string(),
+            ));
+        }
+    };
+    match &args[0] {
+        LispVal::Unwrapped(func) => Ok((**func).clone()),
+        LispVal::Vau(v) if v.receives_environment() && !read => Err(LispError::Generic(
+            "WRAP: this operative receives its caller's environment; name its environment \
+             parameter #ignore, or allow it with (wrap operative :read)"
+                .to_string(),
+        )),
+        LispVal::Vau(_) | LispVal::Fexpr(_) => Ok(LispVal::Wrapped(Shared::new(args[0].clone()))),
+        other => Err(LispError::Generic(format!(
+            "WRAP: expected an operative, got {}",
+            err_val(other)
+        ))),
+    }
+}
+
+/// `(unwrap applicative)`: the operative that a wrapped applicative was made
+/// from, or an operative that applies a function to its operands unevaluated
+/// (#776).
+fn unwrap(args: &[LispVal]) -> Result<LispVal, LispError> {
+    let [func] = args else {
+        return Err(LispError::Generic(
+            "unwrap requires exactly one argument".to_string(),
+        ));
+    };
+    match func {
+        LispVal::Wrapped(op) => Ok((**op).clone()),
+        LispVal::Lambda(_) | LispVal::Builtin(_) | LispVal::Native(_) => {
+            Ok(LispVal::Unwrapped(Shared::new(func.clone())))
+        }
+        LispVal::Struct(s) if matches!(&*s.type_name, "SOME" | "NONE") => {
+            Err(LispError::Generic(format!(
+                "UNWRAP: expected an applicative, got {} (use unwrap-option for the value in \
+                 an Option)",
+                err_val(func)
+            )))
+        }
+        other => Err(LispError::Generic(format!(
+            "UNWRAP: expected an applicative, got {}",
+            err_val(other)
+        ))),
     }
 }
 
@@ -906,18 +989,11 @@ pub(super) fn apply_function_ops(
                     "funcall requires at least one argument".to_string(),
                 ));
             }
-            // If the first arg is a symbol, look it up to get the function
-            let func = match &args[0] {
-                LispVal::Symbol(s) => env.get(&s.borrow().name).ok_or_else(|| {
-                    let name = &s.borrow().name;
-                    let suffix = crate::teaching_errors::removed_mutator_suffix(name);
-                    LispError::Generic(format!("Function not found: {name}{suffix}"))
-                })?,
-                other => other.clone(),
-            };
-            let func_args = &args[1..];
-            apply(&func, func_args, env)
+            let func = function_designator(&args[0], env)?;
+            apply(&func, &args[1..], env)
         }
+        BuiltinFunc::Wrap => wrap(args),
+        BuiltinFunc::Unwrap => unwrap(args),
         BuiltinFunc::Macroexpand => {
             if args.len() != 1 {
                 return Err(LispError::Generic(
