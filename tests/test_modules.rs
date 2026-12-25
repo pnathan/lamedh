@@ -135,3 +135,68 @@ fn records_and_variants_define_inside_modules() {
         "24"
     );
 }
+
+/// #795: what is unquoted in a quasiquote is code; a macro's template
+/// becomes code, so both reach the module's own functions.
+#[test]
+fn quasiquote_reaches_module_functions() {
+    let e = env();
+    eval_line(
+        "(with-module geometry
+           (defun unquoted (r) `(a ,(helper r)))
+           (defun spliced () `(b ,@(list (helper 1)) helper ',(helper 2) 'helper))
+           (defmacro tripled (y) `(helper ,y))
+           (defvau tripled-v (x env) (eval `(helper ,(car x)) env))
+           (defmacro quoting () `(list 'helper ',(helper 3))))",
+        &e,
+    );
+    assert_eq!(eval_line("(geometry:unquoted 1)", &e), "(A 3)");
+    assert_eq!(
+        eval_line("(geometry:spliced)", &e),
+        "(B 3 HELPER (QUOTE 6) (QUOTE HELPER))"
+    );
+    assert_eq!(eval_line("(geometry:tripled 4)", &e), "12");
+    assert_eq!(eval_line("(geometry:tripled-v 5)", &e), "15");
+    assert_eq!(eval_line("(geometry:quoting)", &e), "(HELPER 9)");
+}
+
+/// An unquoted call takes the module's function, not a global of that name.
+#[test]
+fn unquoted_call_prefers_the_module_function() {
+    let e = env();
+    eval_line("(defun helper (x) 'global)", &e);
+    eval_line("(with-module geometry (defun which () `(,(helper 1))))", &e);
+    assert_eq!(eval_line("(geometry:which)", &e), "(3)");
+}
+
+/// #795: the walk does not recurse along a list, and only a form's head
+/// makes a template.
+#[test]
+fn long_forms_and_stray_head_names() {
+    let e = env();
+    let numbers = vec!["1"; 20000].join(" ");
+    eval_line(
+        &format!("(with-module m (def big (length (list {numbers}))) (def q `({numbers})))"),
+        &e,
+    );
+    assert_eq!(eval_line("m:big", &e), "20000");
+    assert_eq!(eval_line("(length m:q)", &e), "20000");
+    eval_line(
+        "(with-module n (def area 1) (defun k (macro) (list 'macro macro `(area))))",
+        &e,
+    );
+    assert_eq!(eval_line("(n:k 2)", &e), "(MACRO 2 (AREA))");
+}
+
+/// An empty list of template heads is the two-argument form, as on the
+/// other hosts.
+#[test]
+fn sexpr_rename_without_heads_leaves_quasiquote() {
+    let e = env();
+    eval_line("(def tb (make-hash-table))", &e);
+    eval_line("(sethash tb 'x 'm:x)", &e);
+    assert_eq!(
+        eval_line("(sexpr-rename '`(,x) tb ())", &e),
+        eval_line("(sexpr-rename '`(,x) tb)", &e)
+    );
+}
