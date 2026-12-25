@@ -2759,7 +2759,7 @@ fn read_file_section_bytes(who: &str, args: &[LispVal]) -> Result<Vec<u8>, LispE
         }
     };
     let len = match &args[2] {
-        LispVal::Number(n) if *n >= 0 => *n as usize,
+        LispVal::Number(n) if *n >= 0 => size_from(who, *n)?,
         _ => {
             return Err(LispError::Generic(format!(
                 "{who}: len must be a non-negative integer, got {}",

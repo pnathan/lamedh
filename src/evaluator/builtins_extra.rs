@@ -192,8 +192,11 @@ pub(super) fn apply_io_op(
             }
             if let LispVal::Number(n) = &args[0] {
                 let n = checked_size("spaces", (*n).max(0) as u64)?;
-                print!("{}", " ".repeat(n));
+                let mut blanks = crate::zeroed_buffer(n)
+                    .map_err(|e| LispError::Generic(format!("spaces: {e}")))?;
+                blanks.fill(b' ');
                 use std::io::Write;
+                print!("{}", String::from_utf8_lossy(&blanks));
                 let _ = std::io::stdout().flush();
                 Ok(LispVal::Nil)
             } else {
