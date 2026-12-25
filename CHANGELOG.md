@@ -10,6 +10,24 @@
   not buffered: nothing needs a flush that did not need one before. A program
   that makes many small writes now sends many small packets; join them first
   if that matters.
+- **`wrap`, `unwrap` and `#ignore`; tail calls through `eval`, `funcall` and
+  `apply` (#776).** `(wrap operative)` makes a function that evaluates its
+  operands and gives the operative the list of the values; `(unwrap f)` makes
+  the operative that applies `f` to its operands as they are; each undoes the
+  other. The second parameter of a `vau` may be the marker `#ignore`, which
+  binds nothing. `wrap` accepts an operative that receives its caller's
+  environment only as `(wrap operative :read)`. `funcall`, `mapcar` and the
+  other functions that call their argument accept a fexpr or `vau` and give it
+  the values as its operands, as `apply` did; `funcall` of one was an error.
+  `(eval form env)`, `(funcall f ...)` and `(apply f args)` in a tail position
+  are now tail calls, so a loop through `$if` or `funcall` no longer reaches
+  the recursion limit. `eval` of one argument stays a non-tail call. The SBCL
+  and assembly hosts and the Lean evaluator do not have these yet.
+- **Breaking: the option helper `unwrap` is now `unwrap-option` (#776).** The
+  name `unwrap` belongs to the inverse of `wrap`. Replace `(unwrap opt)` with
+  `(unwrap-option opt)`; `unwrap-or` and `unwrap-result` are unchanged. Rust
+  embedders: `LispVal::Vau` holds a `Shared<Vau>` (was `Box<Vau>`), and
+  `LispVal` gains `Wrapped` and `Unwrapped`.
 
 
 - **Breaking: `let` binds in parallel in compiled code (#789).** The typed
@@ -23,6 +41,21 @@
   binds sequentially. The type checkers, native and portable (`hm-check-*`,
   typed islands), follow the same rule, so some inferred types change:
   `(defun f (x) (let ((x 1) (y x)) (+ y 1)))` is now `(-> (INT64) INT64)`.
+- **Breaking: the type checkers read an operand as code only where it is code
+  (#775, #793).** `see-type`, `check-type`, `defun*` and the portable
+  `hm-check-*` checked every operand of every call as if it were evaluated once
+  in the caller's scope. Correct programs were rejected, and a macro that binds
+  a variable could get a false `CHECKED`. Now a call to a macro, fexpr or `vau`
+  operative without a rule of its own, and a call through a computed operator
+  such as `((lambda (x) x) 1)` or a local variable (unless it is named like a
+  form the checkers have a rule for), has type `any`; operands of
+  the first group are not checked at all, because macros are not expanded.
+  `lambda`, `for`, `dotimes`, `dolist`, `prog` and `handler-case` bind their
+  variables, and only the unquoted parts of a quasiquote are checked.
+  `(list 1 "s")` is `(list any)` instead of a type error, and `(min 1 2.0)` is
+  `float64`. So some verdicts change from `TYPE-ERROR` to `CHECKED`, and some
+  types become `any`. `hm-verdict` on a compiled function says so instead of
+  "variadic". Compiled code and `defun-typed` are unaffected.
 - **Breaking: the source optimizer no longer changes what a program does
   (#786, #787, #788).** `optimize` and `optimize-form` rewrite only forms in
   evaluation positions: operands of macros, fexprs, operatives and unknown or

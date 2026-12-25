@@ -48,8 +48,7 @@
 #![allow(clippy::mutable_key_type)]
 use crate::{
     BuiltinFunc, CachedExpansion, ElemTy, LispError, LispVal, PortObj, Shared, SharedCell,
-    SpecialForm, StructObj, TypedArrayObj,
-    environment::{DynamicBinding, Environment},
+    SpecialForm, StructObj, TypedArrayObj, environment::Environment,
 };
 use std::cell::Cell;
 use std::collections::HashMap;
@@ -133,6 +132,7 @@ pub(crate) fn apply_evaluated(
         LispVal::Macro(_) => Some("a macro"),
         LispVal::Vau(_) => Some("an operative (VAU)"),
         LispVal::Fexpr(_) => Some("a fexpr"),
+        LispVal::Unwrapped(_) => Some("an operative (UNWRAP)"),
         _ => None,
     };
     if let Some(kind) = kind {

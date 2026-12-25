@@ -662,6 +662,8 @@ pub enum BuiltinFunc {
     Rot,
     // Function operations
     Funcall,
+    Wrap,
+    Unwrap,
     Macroexpand,
     // String/Symbol functions
     Explode,
@@ -1592,6 +1594,18 @@ pub struct Vau {
     pub elaborated_at: u32,
 }
 
+/// The name that an environment parameter written `#ignore` has. An operative
+/// with it does not receive its caller's environment (#776).
+pub const IGNORE_MARKER: &str = "#IGNORE";
+
+impl Vau {
+    /// Does this operative receive its caller's environment? Not when its
+    /// environment parameter is `#ignore`.
+    pub fn receives_environment(&self) -> bool {
+        self.env_param != IGNORE_MARKER
+    }
+}
+
 impl PartialEq for Vau {
     fn eq(&self, other: &Self) -> bool {
         self.operands_param == other.operands_param
@@ -1704,7 +1718,20 @@ pub enum LispVal {
     /// macros is unaffected by this change.
     Macro(Shared<Macro>),
     /// A Kernel-style vau operative.  See [`Vau`].
-    Vau(Box<Vau>),
+    ///
+    /// `Shared`, so that [`LispVal::Wrapped`] and the operative it was made
+    /// from are one object: `(unwrap (wrap v))` is `v` (#776).
+    Vau(Shared<Vau>),
+    /// An applicative made from an operative by `WRAP` (#776): a call
+    /// evaluates the operands and hands the list of values to the operative.
+    /// Holds a [`LispVal::Vau`] or a [`LispVal::Fexpr`]; never another
+    /// `Wrapped`.
+    Wrapped(Shared<LispVal>),
+    /// The operative form of an applicative, made by `UNWRAP` (#776): a call
+    /// applies the applicative to the operands as they are, unevaluated.
+    /// Holds a [`LispVal::Lambda`], [`LispVal::Builtin`] or
+    /// [`LispVal::Native`].
+    Unwrapped(Shared<LispVal>),
     /// A cons cell: one [`Shared`] allocation holding both children (a
     /// [`ConsCell`]), so building a cell is one allocation and the handle is
     /// one word. Cloning a list is an O(1) refcount bump instead of a deep
@@ -3221,6 +3248,8 @@ impl fmt::Debug for LispVal {
             LispVal::Fexpr(_) => write!(f, "Fexpr(...)"),
             LispVal::Macro(_) => write!(f, "Macro(...)"),
             LispVal::Vau(_) => write!(f, "Vau(...)"),
+            LispVal::Wrapped(op) => write!(f, "Wrapped({op:?})"),
+            LispVal::Unwrapped(func) => write!(f, "Unwrapped({func:?})"),
             LispVal::Cons(cell) => {
                 let car = &cell.car;
                 let cdr = &cell.cdr;
@@ -3279,6 +3308,8 @@ impl LispVal {
             LispVal::Fexpr(x) => LispVal::Fexpr(x.clone()),
             LispVal::Macro(m) => LispVal::Macro(m.clone()),
             LispVal::Vau(v) => LispVal::Vau(v.clone()),
+            LispVal::Wrapped(op) => LispVal::Wrapped(op.clone()),
+            LispVal::Unwrapped(func) => LispVal::Unwrapped(func.clone()),
             LispVal::Cons(c) => LispVal::Cons(c.clone()),
             LispVal::Nil => LispVal::Nil,
             LispVal::HashTable(h) => LispVal::HashTable(h.clone()),
@@ -3396,6 +3427,8 @@ impl PartialEq for LispVal {
             (LispVal::Fexpr(a), LispVal::Fexpr(b)) => a == b,
             (LispVal::Macro(a), LispVal::Macro(b)) => a == b,
             (LispVal::Vau(a), LispVal::Vau(b)) => a == b,
+            (LispVal::Wrapped(a), LispVal::Wrapped(b)) => a == b,
+            (LispVal::Unwrapped(a), LispVal::Unwrapped(b)) => a == b,
             (LispVal::Native(a), LispVal::Native(b)) => Shared::ptr_eq(a, b),
             (LispVal::Environment(a), LispVal::Environment(b)) => Shared::ptr_eq(a, b),
             (LispVal::Array(a), LispVal::Array(b)) => Shared::ptr_eq(a, b),
@@ -3501,6 +3534,9 @@ impl Hash for LispVal {
             }
             LispVal::Vau(v) => {
                 Shared::as_ptr(&v.env).hash(state);
+            }
+            LispVal::Wrapped(inner) | LispVal::Unwrapped(inner) => {
+                inner.hash(state);
             }
             #[cfg(feature = "concurrency")]
             LispVal::Channel(c) => std::sync::Arc::as_ptr(c).hash(state),
