@@ -7,8 +7,9 @@ pub(super) fn make_lambda(
     env: &Shared<Environment>,
 ) -> Result<LispVal, LispError> {
     // Compile the body once at definition time for the fast execute path.
-    let compiled_body = super::compile::compile_lambda_body(params, body);
-    build_lambda(params, body, compiled_body, env)
+    let number = env.elaboration_number();
+    let compiled_body = super::compile::compile_lambda_body(params, body, number);
+    build_lambda(params, body, compiled_body, number, env)
 }
 
 /// Construct a [`crate::Lambda`] from `params`/`body` and an already-compiled
@@ -51,6 +52,8 @@ pub(super) fn build_lambda(
     params: &LispVal,
     body: &LispVal,
     compiled_body: Shared<crate::Code>,
+    // The proclamation number at which `compiled_body` was elaborated.
+    elaborated_at: u32,
     env: &Shared<Environment>,
 ) -> Result<LispVal, LispError> {
     let (p_list, dotted_tail) = param_list_to_vec(params, "lambda")?;
@@ -62,6 +65,13 @@ pub(super) fn build_lambda(
     let mut param_ids: Vec<u32> = Vec::new();
     let mut rest_param = None;
     let mut rest_param_id: Option<u32> = None;
+    let mut dynamic_params: Vec<u32> = Vec::new();
+    let mut note_dynamic = |s: &Shared<SharedCell<crate::Symbol>>, id: u32| {
+        let s = s.borrow();
+        if s.is_dynamic && s.proclaimed_at <= elaborated_at {
+            dynamic_params.push(id);
+        }
+    };
     let mut iter = p_list.iter();
 
     while let Some(p) = iter.next() {
@@ -76,7 +86,9 @@ pub(super) fn build_lambda(
                     let rest_name = rest_p_sym.borrow().name.clone();
                     check_param_name(&rest_name, "lambda")?;
                     rest_param = Some(rest_name);
-                    rest_param_id = Some(env.binder_id(rest_p_sym));
+                    let id = env.binder_id(rest_p_sym);
+                    note_dynamic(rest_p_sym, id);
+                    rest_param_id = Some(id);
                     break; // No more params after &rest
                 } else {
                     return Err(LispError::Generic(
@@ -87,7 +99,9 @@ pub(super) fn build_lambda(
                 let name = s.borrow().name.clone();
                 check_param_name(&name, "lambda")?;
                 params_vec.push(name);
-                param_ids.push(env.binder_id(s));
+                let id = env.binder_id(s);
+                note_dynamic(s, id);
+                param_ids.push(id);
             }
         } else {
             return Err(LispError::Generic(
@@ -104,8 +118,18 @@ pub(super) fn build_lambda(
         let rest_name = tail_sym.borrow().name.clone();
         check_param_name(&rest_name, "lambda")?;
         rest_param = Some(rest_name);
-        rest_param_id = Some(env.binder_id(tail_sym));
+        let id = env.binder_id(tail_sym);
+        note_dynamic(tail_sym, id);
+        rest_param_id = Some(id);
     }
+    check_duplicate_params(
+        param_ids
+            .iter()
+            .copied()
+            .zip(params_vec.iter().map(String::as_str))
+            .chain(rest_param_id.zip(rest_param.as_deref())),
+        "lambda",
+    )?;
     Ok(LispVal::Lambda(crate::Shared::new(crate::Lambda {
         params: params_vec,
         rest_param,
@@ -115,7 +139,24 @@ pub(super) fn build_lambda(
         param_ids,
         rest_param_id,
         compiled: Some(compiled_body),
+        dynamic_params: crate::Shared::new(dynamic_params),
+        elaborated_at,
     })))
+}
+
+/// The ids among `ids` that are dynamic for code elaborated in `env` now.
+pub(super) fn dynamic_ids(
+    ids: impl IntoIterator<Item = u32>,
+    env: &Shared<Environment>,
+) -> Shared<Vec<u32>> {
+    Shared::new(
+        ids.into_iter()
+            .filter(|id| {
+                env.symbol_by_id(*id)
+                    .is_some_and(|s| env.is_special(&s.borrow()))
+            })
+            .collect(),
+    )
 }
 
 #[inline(never)]
@@ -150,11 +191,26 @@ pub(super) fn make_fexpr(
     let pairs = pairs?;
     let params_vec: Vec<String> = pairs.iter().map(|(n, _)| n.clone()).collect();
     let param_ids: Vec<u32> = pairs.iter().map(|(_, id)| *id).collect();
+    check_duplicate_params(
+        param_ids
+            .iter()
+            .copied()
+            .zip(params_vec.iter().map(String::as_str)),
+        "fexpr",
+    )?;
+    // Compile the body once at definition time so it keeps the bindings
+    // and references resolved then (#800, #819).
+    let elaborated_at = env.elaboration_number();
+    let compiled_body = super::compile::compile_lambda_body(params, body, elaborated_at);
+    let dynamic_params = dynamic_ids(param_ids.iter().copied(), env);
     Ok(LispVal::Fexpr(Box::new(crate::Fexpr {
+        dynamic_params,
+        elaborated_at,
         params: params_vec,
         body: Box::new(body.clone()),
         env: env.clone(),
         param_ids,
+        compiled: Some(compiled_body),
     })))
 }
 
@@ -214,14 +270,101 @@ pub(super) fn make_macro(
         rest_param = Some(rest_name);
         rest_param_id = Some(env.binder_id(tail_sym));
     }
+    check_duplicate_params(
+        param_ids
+            .iter()
+            .copied()
+            .zip(params_vec.iter().map(String::as_str))
+            .chain(rest_param_id.zip(rest_param.as_deref())),
+        "macro",
+    )?;
+    // Compile the body once at definition time so it keeps the bindings
+    // and references resolved then (#800, #819).
+    let elaborated_at = env.elaboration_number();
+    let compiled_body = super::compile::compile_lambda_body(params, body, elaborated_at);
+    let dynamic_params = dynamic_ids(param_ids.iter().copied().chain(rest_param_id), env);
     Ok(LispVal::Macro(Shared::new(crate::Macro {
+        dynamic_params,
+        elaborated_at,
         params: params_vec,
         rest_param,
         body: Box::new(body.clone()),
         env: env.clone(),
         param_ids,
         rest_param_id,
+        compiled: Some(compiled_body),
     })))
+}
+
+pub(super) fn arity_error(callee: &str, want: usize, at_least: bool, got: usize) -> LispError {
+    LispError::Generic(crate::arity_message(callee, want, at_least, got))
+}
+
+/// Reject a call through the symbol `head` that doesn't fit `func`, naming
+/// it. Anything else that receives the wrong number of arguments is applied
+/// without a name and reports itself as `lambda`, `macro` or `fexpr`.
+pub(super) fn check_named_arity(
+    head: &LispVal,
+    func: &LispVal,
+    got: usize,
+) -> Result<(), LispError> {
+    let LispVal::Symbol(name) = head else {
+        return Ok(());
+    };
+    let (id, checked) = {
+        let n = name.borrow();
+        (n.id, check_arity_as(&n.name, func, got))
+    };
+    if checked.is_err() && matches!(func, LispVal::Lambda(_)) {
+        // The rejected call still claims its backtrace frame, as it did
+        // when `apply` itself raised the (then anonymous) arity error
+        // after the caller had noted the frame.
+        super::core::bt_note_tail(id);
+    }
+    checked
+}
+
+/// [`check_named_arity`] for a call whose operands stay unevaluated
+/// (macro, fexpr, vau). Counts `operands` only when `func` has an arity
+/// to check: a vau or a one-parameter fexpr takes the operand list as
+/// is, so walking it would be wasted work.
+pub(super) fn check_named_arity_unevaluated(
+    head: &LispVal,
+    func: &LispVal,
+    operands: &LispVal,
+) -> Result<(), LispError> {
+    let counted = match func {
+        LispVal::Macro(_) => true,
+        LispVal::Fexpr(f) => f.params.len() != 1,
+        _ => false,
+    };
+    if !counted || !matches!(head, LispVal::Symbol(_)) {
+        return Ok(());
+    }
+    let mut got = 0;
+    let mut rest = operands;
+    while let LispVal::Cons(c) = rest {
+        got += 1;
+        rest = &c.cdr;
+    }
+    check_named_arity(head, func, got)
+}
+
+/// [`check_named_arity`] for a callee already known by `name`, such as the
+/// host fast-call API's lookup name.
+pub(crate) fn check_arity_as(name: &str, func: &LispVal, got: usize) -> Result<(), LispError> {
+    let (want, at_least) = match func {
+        LispVal::Lambda(l) => (l.params.len(), l.rest_param_id.is_some()),
+        LispVal::Macro(m) => (m.params.len(), m.rest_param_id.is_some()),
+        // A one-parameter fexpr takes the whole operand list.
+        LispVal::Fexpr(f) if f.params.len() != 1 => (f.params.len(), false),
+        _ => return Ok(()),
+    };
+    if got == want || (at_least && got > want) {
+        Ok(())
+    } else {
+        Err(arity_error(name, want, at_least, got))
+    }
 }
 
 #[inline(never)]
@@ -231,21 +374,16 @@ pub(super) fn expand_macro(
     _env: &Shared<Environment>,
 ) -> Result<LispVal, LispError> {
     let macro_env = Environment::new_child(&m.env);
-    let has_dyn = macro_env.has_any_dynamic();
+    macro_env.set_horizon(m.elaborated_at);
     let mut guards: Vec<DynamicBinding> = Vec::new();
 
     if let Some(rest_param_id) = m.rest_param_id {
         if args.len() < m.params.len() {
-            return Err(LispError::Generic(format!(
-                "macro expected at least {} arguments, got {}",
-                m.params.len(),
-                args.len()
-            )));
+            return Err(arity_error("macro", m.params.len(), true, args.len()));
         }
         for (id, arg) in m.param_ids.iter().zip(args.iter()) {
-            if has_dyn
+            if m.dynamic_params.contains(id)
                 && let Some(sym) = macro_env.symbol_by_id(*id)
-                && sym.borrow().is_dynamic
             {
                 guards.push(DynamicBinding::install(sym, arg.clone()));
                 continue;
@@ -253,9 +391,8 @@ pub(super) fn expand_macro(
             macro_env.set_id(*id, arg.clone());
         }
         let rest_args = vec_to_list(args[m.params.len()..].to_vec());
-        if has_dyn
+        if m.dynamic_params.contains(&rest_param_id)
             && let Some(sym) = macro_env.symbol_by_id(rest_param_id)
-            && sym.borrow().is_dynamic
         {
             guards.push(DynamicBinding::install(sym, rest_args));
         } else {
@@ -263,16 +400,11 @@ pub(super) fn expand_macro(
         }
     } else {
         if m.params.len() != args.len() {
-            return Err(LispError::Generic(format!(
-                "macro expected {} arguments, got {}",
-                m.params.len(),
-                args.len()
-            )));
+            return Err(arity_error("macro", m.params.len(), false, args.len()));
         }
         for (id, arg) in m.param_ids.iter().zip(args) {
-            if has_dyn
+            if m.dynamic_params.contains(id)
                 && let Some(sym) = macro_env.symbol_by_id(*id)
-                && sym.borrow().is_dynamic
             {
                 guards.push(DynamicBinding::install(sym, arg.clone()));
                 continue;
@@ -281,7 +413,13 @@ pub(super) fn expand_macro(
         }
     }
 
-    eval(&m.body, &macro_env)
+    // Run the compiled body when one exists so the expansion keeps the
+    // bindings and references resolved at definition time (#800, #819);
+    // macros constructed without one keep the tree-walker path.
+    match &m.compiled {
+        Some(compiled) => super::compile::exec(compiled, &macro_env),
+        None => eval(&m.body, &macro_env),
+    }
     // guards drops here, restoring any dynamic bindings
 }
 
@@ -344,6 +482,18 @@ pub(super) enum TcoStep {
     /// tail-calling an uncompiled form (and back) grows the native stack and
     /// the eval-depth counter by one per iteration — see issue #200.
     ExecTail(Shared<crate::Code>, Shared<Environment>),
+    /// [`TcoStep::ExecTail`] that also transfers dynamic-binding RAII guards
+    /// to the trampoline loop, for a compiled lambda body whose call bound
+    /// dynamic parameters. Running the compiled body (rather than the raw
+    /// AST) keeps the bindings and references resolved at definition time
+    /// (#800, #819): the tree-walker would re-test each name's dynamic flag
+    /// at call time and redirect previously-elaborated code to the dynamic
+    /// cell after a late proclamation.
+    ExecTailWithGuards(
+        Shared<crate::Code>,
+        Shared<Environment>,
+        Vec<DynamicBinding>,
+    ),
     /// [`TcoStep::ExecTail`] into a closure's compiled body whose slot
     /// frame is not built yet: (body, closure environment, parameter
     /// routing, argument values). The trampoline builds the frame, or, when
@@ -355,6 +505,7 @@ pub(super) enum TcoStep {
         Shared<Environment>,
         Shared<Vec<u32>>,
         crate::environment::SlotVec,
+        u32,
     ),
 }
 
@@ -436,10 +587,15 @@ pub(super) fn trampoline_loop(first: TcoStep) -> Result<LispVal, LispError> {
             (Stepping::Val(v), e)
         }
         TcoStep::ExecTail(c, e) => (Stepping::Code(c), e),
-        TcoStep::ExecSlots(c, parent, routing, slots) => (
-            Stepping::Code(c),
-            Environment::new_child_with_slots(&parent, routing, slots),
-        ),
+        TcoStep::ExecTailWithGuards(c, e, g) => {
+            first_guards = g;
+            (Stepping::Code(c), e)
+        }
+        TcoStep::ExecSlots(c, parent, routing, slots, number) => {
+            let env = Environment::new_child_with_slots(&parent, routing, slots);
+            env.set_horizon(number);
+            (Stepping::Code(c), env)
+        }
     };
     let mut guards = DynamicGuardStack(Vec::new());
     guards.absorb(first_guards);
@@ -464,7 +620,12 @@ pub(super) fn trampoline_loop(first: TcoStep) -> Result<LispVal, LispError> {
                 current = Stepping::Code(new_code);
                 current_env = new_env;
             }
-            TcoStep::ExecSlots(new_code, parent, routing, slots) => {
+            TcoStep::ExecTailWithGuards(new_code, new_env, new_guards) => {
+                current = Stepping::Code(new_code);
+                current_env = new_env;
+                guards.absorb(new_guards);
+            }
+            TcoStep::ExecSlots(new_code, parent, routing, slots, number) => {
                 current = Stepping::Code(new_code);
                 // Every step this loop takes is the tail of the code running
                 // in `current_env`, so once nothing else holds that frame it
@@ -480,6 +641,7 @@ pub(super) fn trampoline_loop(first: TcoStep) -> Result<LispVal, LispError> {
                 if let Err(slots) = slots {
                     current_env = Environment::new_child_with_slots(&parent, routing, slots);
                 }
+                current_env.set_horizon(number);
             }
         }
     }
@@ -629,11 +791,7 @@ pub(super) fn make_typed_native(name: String, env: &Shared<Environment>) -> Lisp
                 LispError::Generic(format!("typed function {name} is not defined"))
             })?;
             if args.len() != ptys.len() {
-                return Err(LispError::Generic(format!(
-                    "{name}: expected {} args, got {}",
-                    ptys.len(),
-                    args.len()
-                )));
+                return Err(arity_error(&name, ptys.len(), false, args.len()));
             }
             let mut vals = Vec::with_capacity(args.len());
             for (a, ty) in args.iter().zip(ptys.iter()) {
@@ -1089,6 +1247,96 @@ pub(super) fn check_function(name: &str, env: &Shared<Environment>) -> String {
         },
         None => format!("{name} is not a checkable function (variadic or not a lambda)"),
     }
+}
+
+/// Type-check an inline `(defun NAME (PARAM...) BODY...)` form for
+/// `check-type`, without evaluating it: the definition is not installed and
+/// no body form runs. The scheme is inferred by the same checker
+/// [`check_function`] uses for a defined plain lambda, so
+/// `(check-type (defun id (x) x))` reports what `(check-type id)` would
+/// after defining it. `None` when `expr` is not `defun`-headed.
+pub(super) fn check_defun_form(expr: &LispVal, env: &Shared<Environment>) -> Option<String> {
+    let LispVal::Cons(c) = expr else {
+        return None;
+    };
+    if !matches!(&c.car, LispVal::Symbol(s) if s.borrow().name == "DEFUN") {
+        return None;
+    }
+    let malformed = || Some("check-type: malformed defun form".to_string());
+    let Ok(items) = list_to_vec(&c.cdr) else {
+        return malformed();
+    };
+    let [LispVal::Symbol(name_sym), params_form, body @ ..] = items.as_slice() else {
+        return malformed();
+    };
+    if body.is_empty() {
+        return malformed();
+    }
+    let name = name_sym.borrow().name.clone();
+    // Same target validation DEF applies when installing the
+    // definition: a protected name (T, a keyword) must not report an
+    // inferred scheme for a definition that would be refused.
+    if let Err(e) = check_bindable(&name, "DEF") {
+        return Some(format!("check-type: {e}"));
+    }
+    let not_checkable = || {
+        Some(format!(
+            "{name} is not a checkable function (variadic or not a lambda)"
+        ))
+    };
+    // A dotted parameter list is the rest-parameter shorthand; like
+    // `check_function`, variadic functions are not checkable.
+    let Ok(param_items) = list_to_vec(params_form) else {
+        return not_checkable();
+    };
+    let mut params = Vec::new();
+    for p in &param_items {
+        match p {
+            // Extended parameter lists (&REST/&OPTIONAL/&KEY) lower to a
+            // variadic lambda in the defun macro; like check_function,
+            // variadic functions are not checkable. Counting the markers
+            // as ordinary parameters would report a fixed-arity scheme
+            // that misstates which calls the definition accepts.
+            LispVal::Symbol(s)
+                if matches!(s.borrow().name.as_str(), "&REST" | "&OPTIONAL" | "&KEY") =>
+            {
+                return not_checkable();
+            }
+            LispVal::Symbol(s) => {
+                // Same validation build_lambda applies at definition
+                // time: T, keywords, and unsupported &-names must not
+                // reach inference and report a scheme for a definition
+                // that would be rejected.
+                let name = s.borrow().name.clone();
+                if let Err(e) = check_param_name(&name, "lambda") {
+                    return Some(format!("check-type: {e}"));
+                }
+                params.push(name);
+            }
+            _ => return malformed(),
+        }
+    }
+    // Mirror the `defun` macro: a leading docstring and leading `declare`
+    // forms are not part of the checked body.
+    let mut body: &[LispVal] = body;
+    // Strip even when it is the sole form, as the defun macro does: a
+    // lone docstring is documentation, not a string-returning body.
+    if matches!(body[0], LispVal::String(_)) {
+        body = &body[1..];
+    }
+    while !body.is_empty()
+        && matches!(&body[0], LispVal::Cons(c)
+            if matches!(&c.car, LispVal::Symbol(s) if s.borrow().name == "DECLARE"))
+    {
+        body = &body[1..];
+    }
+    if body.is_empty() {
+        return malformed();
+    }
+    Some(match env.jit_check_untyped(&name, &params, body) {
+        Ok(scheme) => format!("{name} : {scheme}"),
+        Err(e) => format!("type error in {name}: {e}"),
+    })
 }
 
 pub(super) fn char_byte_from_number(n: i64, context: &str) -> Result<u8, String> {

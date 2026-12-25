@@ -1,8 +1,50 @@
-# Lamedh Reference Manual
+<div class="lm-frontis"><div class="lm-plate">
+<img class="lm-mark" src="assets/lamedh-mark.svg" alt="The Lamedh mark: a serif lamed whose long stroke, with an added hairline leg, also reads as a lambda.">
+<div>
+<p class="lm-kicker">An embeddable Lisp 1.5, in Rust</p>
+<h1>Lamedh</h1>
+<p class="lm-lede">The reflective core of Lisp, kept whole: fexprs, Kernel-style operatives, environments you can hold. Where you ask for it, Hindley–Milner inference and a Cranelift backend take a function to native code.</p>
+<p class="lm-ways">
+<a class="lm-begin" href="getting_started.html">Begin</a>
+<a href="manual/index.html">The manual</a>
+<a href="generated-reference.html">Reference</a>
+<a href="llms.html">llms.txt</a>
+<a href="https://github.com/pnathan/lamedh">Source</a>
+</p>
+</div>
+</div></div>
 
-**A Lisp 1.5 Implementation in Rust**
+<ol class="lm-articles">
+<li><strong>Fexprs, as in 1962</strong><p><code>defexpr</code> defines special forms in user code. Operands arrive unevaluated; the form decides what to evaluate, and when.</p></li>
+<li><strong>Kernel-style operatives</strong><p><code>vau</code> receives its operands and the caller's environment, explicitly, after Shutt's Kernel.</p></li>
+<li><strong>Types where you ask for them</strong><p><code>check-type</code> infers Hindley–Milner types for ordinary functions; <code>defun-typed</code> islands compile through Cranelift.</p></li>
+<li><strong>Capabilities, not trust</strong><p>Filesystem, shell, temporary files, stdin and network are each gated. The library API grants none of them by default.</p></li>
+<li><strong>Made to be embedded</strong><p>The <code>lamedh</code> crate exposes <code>Environment</code>, <code>eval_str</code>, <code>load_file</code> and <code>LispValExtension</code>.</p></li>
+<li><strong>Tooling for agents</strong><p><code>--check</code>, <code>--fmt</code>, <code>--test</code>, an MCP server with <code>--mcp</code>, and the whole language in one <a href="llms.html"><code>llms.txt</code></a>.</p></li>
+</ol>
+
+<div class="lm-specimen">
+
+```lisp
+;; A fexpr receives its operands unevaluated.
+(defexpr quote-args (args) args)
+(quote-args (+ 1 2) "hello")
+; => ((+ 1 2) "hello")
+
+;; A vau operative also receives the caller's environment.
+(def inspect (vau (ops env) (list ops (eval (car ops) env))))
+(let ((x 10)) (inspect (+ x 5)))
+; => (((+ X 5)) 15)
+```
+
+</div>
 
 ---
+
+## The Reference Manual
+
+This is the reference for Lamedh 0.4.x. Start with [the overview](introduction.md)
+or [Quick Start](getting_started.md); the parts below cover the language form by form.
 
 ## Interactive Help
 
@@ -55,7 +97,22 @@ Individual category pages (hand-written with additional context):
 - [Metaprogramming](functions/meta.md) - `EVAL`, `APPLY`, `FUNCALL`, `MACROEXPAND`
 
 ### Part V: Standard Library
-7. [Standard Library](standard_library.md) - Functions defined in `lib/`
+7. [Standard Library](standard_library.md) - Every file in `lib/`: the core world and the libraries
+
+### The Manual (by chapter)
+
+[The Manual](manual/index.md) covers the language and its libraries in
+sixteen chapters, among them:
+- [Records and Types](manual/04-records-and-types.md) - `defrecord`, variants, protocols, `see-type`
+- [The Typed JIT and Embedding](manual/09-jit-and-embedding.md) - execution tiers, `explain-compile`, `defun*`, `defun-typed`, hosting from Rust
+- [Modules](manual/10-modules.md), [Ports and Binary I/O](manual/11-ports-and-io.md), [Codecs](manual/12-codecs.md), [Networking](manual/13-networking.md) (TCP, UDP, HTTP, TLS), [OS Integration](manual/14-os.md)
+- [The Language as Specified by Core](manual/15-lamedh-core.md) - Lamedh Core, elaboration, `core-eval`, the Lean reference
+- [Portable Type Checking and Typed Islands](manual/16-portable-type-checking.md) - the HM checker in Lamedh, `typed-island`
+
+### Design Notes
+- [Architecture](architecture.md) - the evaluator, the type checker and compiler, the I/O substrate, other hosts
+- [Typed Checker](typed-checker-design.md), [Typed JIT](typed-jit-design.md), [Typed Regions](typed-region-design.md), [Typed Island Front End](typed-island-frontend.md)
+- [WebAssembly](wasm.md), [Embedding](embedding.md)
 
 ### Part VI: Tooling
 
@@ -114,7 +171,7 @@ The manual is organized in the style of the [Common Lisp HyperSpec](http://www.l
 
 ### Version
 
-This documentation covers Lamedh 0.4.x as of July 2026.
+This documentation covers Lamedh 0.5.x as of December 2026.
 
 ---
 
@@ -147,3 +204,9 @@ To add documentation for a new function:
 ```
 
 ---
+
+<div class="lm-colophon">
+<img src="assets/lamedh-glyph.svg" alt="">
+<p class="lm-colophon-head">Colophon</p>
+<p>The mark is a lamed, ל, drawn for this project. Its hairline is the short leg of a lambda: with it, the lamed's long stroke reads as a λ written right to left. Both letters descend from the Phoenician <em>lamedh</em>, the ox-goad. Text is set in EB Garamond. The colours are the dyes of the Arts and Crafts workshops: woad, madder and weld, on vellum.</p>
+</div>

@@ -1,6 +1,6 @@
 # Standard Library
 
-This chapter documents the Lamedh standard library, which is loaded automatically at startup from the `lib/` directory.
+This chapter documents the Lamedh standard library: the Lisp files in `lib/`, embedded in the binary at compile time.
 
 ---
 
@@ -23,7 +23,7 @@ built-in functionality. It comes in three layers:
   and special forms.
 
 Using a library name without loading it is an error that names the library:
-`Unbound variable: JSON:PARSE — defined by library JSON, which is not loaded;
+`unbound variable: JSON:PARSE — defined by library JSON, which is not loaded;
 add (require 'json) or run with --library json`. See
 [Modules](manual/10-modules.md) and `src/lib.rs` (`CORE_FILES`,
 `OPTIONAL_MODULES`).
@@ -70,11 +70,15 @@ add (require 'json) or run with --library json`. See
 | `37-net.lisp` | DNS/address helpers (`NET`) |
 | `38-tcp.lisp` | TCP sockets (`TCP`) |
 | `39-udp.lisp` | UDP sockets (`UDP`) |
-| `40-http.lisp` | HTTP client (`HTTP`) |
+| `40-http.lisp` | HTTP/1.1 client and serial keep-alive server (`HTTP`); see `examples/http-server` |
 | `41-os.lisp` | OS/process/env integration (`OS`) |
 | `42-os-linux.lisp` | Linux-specific OS helpers |
 | `43-tls.lisp` | TLS sockets (`TLS`) |
 | `44-regex.lisp` | Regular expressions, RE2 semantics (`REGEX`) |
+| `45-hashtable.lisp` | A hash table written in pure Lamedh over `KERNEL.md` primitives (`HASHTABLE`) |
+| `46-hm-check.lisp` | The portable Hindley-Milner checker (`HM-SEE-TYPE`, `HM-AUDIT`, the compile gate); core, loaded before `20-condensation.lisp` |
+| `47-typed-island.lisp` | `TYPED-ISLAND`: which functions compile together, as a manifest for any host |
+| `48-elaborate.lisp` | `ELABORATE` (surface Lamedh to Lamedh Core terms), `CORE-EVAL`, the Core-subset selector; see [chapter 15](manual/15-lamedh-core.md) and [Lamedh Core](core.md) |
 | `97-doc-renderer.lisp` | Help renderer |
 | `98-help-system.lisp` | `(HELP ...)` interface |
 | `99-help-data.lisp` | Structured help database |
@@ -432,47 +436,40 @@ You can access these with:
 
 ## Extending the Standard Library
 
-Add your own library files to `lib/`:
+The standard library is compiled into the binary, so a new file in `lib/`
+takes effect only when it is listed in `STDLIB_SOURCES` in `src/lib.rs` (and,
+for a library, in `OPTIONAL_MODULES`; for the core, in `CORE_FILES`). The
+order of `STDLIB_SOURCES` is the load order. A library file ends with
+`(provide 'name ...)` and starts with a `(require ...)` for each library it
+uses.
 
-```lisp
-;; lib/07-myutils.lisp
-(defun double (x)
-  "Double X."
-  (* x 2))
-
-(defun square (x)
-  "Square X."
-  (* x x))
-```
-
-Files are loaded in alphabetical order, so use numeric prefixes to control dependencies.
-
----
-
-## Library Loading Details
-
-### Automatic Loading
-
-At startup, Lamedh:
-1. Creates the global environment with builtins
-2. Loads `prologue.lisp` (if present)
-3. Loads all `.lisp` files in `lib/` alphabetically
-4. Loads any files specified with `-i`
-
-### Manual Loading
+Your own code does not need any of that. Load a file with `-i`, `load-file`
+or `include`, or register a Rust host source so that `(require 'name)` finds
+it:
 
 ```lisp
 ; doc-test: skip
 (load-file "mylib.lisp")
 ```
 
-### Load Order Matters
+---
 
-If `02-cxr.lisp` depends on functions from `01-list.lisp`, the numbering ensures correct order.
+## Library Loading Details
+
+At startup the CLI:
+1. Creates the global environment with builtins
+2. Loads the core world (`CORE_FILES`), or the Prelude only with `--prelude`,
+   or nothing with `--naked`
+3. Loads each `--library NAME` and its dependencies (`--library all` loads
+   everything)
+4. Loads any files given with `-i`, in order
+
+A library is loaded once: a second `(require 'name)` does nothing. `require`
+of an unknown name is an error that lists the available libraries.
 
 ---
 
-## Summary
+## Summary of `00`–`05`
 
 | Category | Functions |
 |----------|-----------|
@@ -489,3 +486,4 @@ If `02-cxr.lisp` depends on functions from `01-list.lisp`, the numbering ensures
 - [List Functions](functions/lists.md)
 - [Arithmetic Functions](functions/arithmetic.md)
 - [Predicates](functions/predicates.md)
+- [The Manual](manual/index.md), chapters 4, 8–14 and 16, for the libraries after `05`

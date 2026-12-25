@@ -56,7 +56,7 @@ Out-of-bounds access is a runtime error rather than `nil` or a crash:
 
 ```
 (let ((a (array 3))) (fetch a 5))
-; => Error: fetch: index 5 out of bounds (length 3)
+; => Error: aref/fetch: index 5 out of bounds (length 3)
 
 (let ((a (array 3))) (store a 5 'x))
 ; => Error: store: index 5 out of bounds (length 3)

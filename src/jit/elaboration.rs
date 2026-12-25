@@ -466,10 +466,10 @@ impl Cx<'_> {
                     // `elab_let` binds sequentially, each init seeing the
                     // bindings before it: exactly `let*` (#513). `let*` takes
                     // only the evaluator's shapes (#522); see `check_let_star`.
-                    "LET" | "LET-TYPED" => self.elab_let(args, false, scope, max),
+                    "LET" | "LET-TYPED" => self.elab_let(&head, args, false, scope, max),
                     "LET*" => {
                         check_let_star(args)?;
-                        self.elab_let(args, false, scope, max)
+                        self.elab_let("LET*", args, false, scope, max)
                     }
                     "PROGN" => self.elab_body(args, scope, max),
                     // `setq`/`while`/`for` compile natively when they only touch
@@ -1038,10 +1038,10 @@ impl Cx<'_> {
         max: &mut usize,
     ) -> Result<(Core, Ty), String> {
         if args.len() != 3 {
-            return Err(format!(
-                "`if` expects (if cond then else), got {} args",
-                args.len()
-            ));
+            return Err(
+                "IF takes exactly three operands (test then else); for one arm use WHEN or UNLESS"
+                    .to_string(),
+            );
         }
         let (c, tc) = self.elab(&args[0], scope, max)?;
         // Checker mode follows Lisp truthiness: any condition is allowed. The
@@ -1164,6 +1164,7 @@ impl Cx<'_> {
     /// elaborated in statement mode too (#513) — see [`Self::elab_stmt`].
     fn elab_let(
         &self,
+        form: &str,
         args: &[LispVal],
         stmt: bool,
         scope: &mut Scope,
@@ -1193,9 +1194,7 @@ impl Cx<'_> {
                 }
                 [LispVal::Symbol(n), init] => (n.borrow().name.clone(), None, init),
                 _ => {
-                    return Err(
-                        "`let-typed` binding must be (name type init) or (name init)".to_string(),
-                    );
+                    return Err(binding_shape_error(form, b));
                 }
             };
             let (init_core, init_ty) = self.elab(init, scope, max)?;
@@ -3929,7 +3928,7 @@ impl Cx<'_> {
                         if head == "LET*" {
                             check_let_star(&items[1..])?;
                         }
-                        return self.elab_let(&items[1..], true, scope, max);
+                        return self.elab_let(&head, &items[1..], true, scope, max);
                     }
                     "PROGN" => return self.elab_body_mode(&items[1..], true, scope, max),
                     // A discarded `if` need not join its branch types (#427):
@@ -4027,6 +4026,7 @@ fn synth_symbol(name: &str) -> LispVal {
         id: 0,
         is_keyword: false,
         is_dynamic: false,
+        proclaimed_at: 0,
         special_form: None,
     })))
 }
@@ -4215,6 +4215,25 @@ pub(super) fn checking_only_builtin(name: &str) -> bool {
     )
 }
 
+/// The malformed-binding diagnostic, matching the interpreter's wording
+/// (#830) and naming the offending binding. `LET-TYPED` also accepts the
+/// three-element `(NAME TYPE VALUE)` shape, so its message says so. The
+/// binding is rendered with the bounded printer: a shared structure must
+/// not expand in full before truncation.
+fn binding_shape_error(form: &str, binding: &LispVal) -> String {
+    let s = crate::printer::print_limited(binding, 60);
+    let shown = if s.chars().count() > 60 {
+        format!("{}...", s.chars().take(57).collect::<String>())
+    } else {
+        s
+    };
+    if form == "LET-TYPED" {
+        format!("LET-TYPED: each binding must be (NAME TYPE VALUE) or (NAME VALUE), got {shown}")
+    } else {
+        format!("{form}: each binding must be (NAME VALUE), got {shown}")
+    }
+}
+
 /// Rejects `let*` shapes the evaluator's LET* does not accept (#522): it
 /// needs a binding list and a body, and every binding is a `(name init)` pair,
 /// so the typed `(name type init)` shape of `let-typed` does not leak into
@@ -4226,7 +4245,7 @@ fn check_let_star(args: &[LispVal]) -> Result<(), String> {
     }
     for b in list_to_vec(&args[0]) {
         if !matches!(list_to_vec(&b).as_slice(), [LispVal::Symbol(_), _]) {
-            return Err("let* binding must be a (name init) pair".to_string());
+            return Err(binding_shape_error("LET*", &b));
         }
     }
     Ok(())

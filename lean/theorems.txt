@@ -1,4 +1,26 @@
 # Required theorems: one per line, "<proof> <statement>".
 # <statement> is a `def ... : Prop` in Lamedh/Spec/; <proof> is a theorem
 # whose type must be exactly that constant. Guarded path.
-LamedhTest.auditSelfTest Lamedh.Spec.AuditSelfTest
+LamedhTest.Mono.evalBoundMonotone Lamedh.Spec.EvalBoundMonotone
+LamedhTest.LetParallel.letIsParallel Lamedh.Spec.LetIsParallel
+LamedhTest.Observe.outcomeEqRefl Lamedh.Spec.OutcomeEqRefl
+LamedhTest.Observe.progEquivRefl Lamedh.Spec.ProgEquivRefl
+LamedhTest.Observe.outcomeEqFlags Lamedh.Spec.OutcomeEqFlags
+LamedhTest.Observe.outcomeEqInt Lamedh.Spec.OutcomeEqInt
+LamedhTest.Observe.outcomeEqKind Lamedh.Spec.OutcomeEqKind
+LamedhTest.Observe.outcomeEqEq Lamedh.Spec.OutcomeEqEq
+LamedhTest.Merge.allocationNotMerged Lamedh.Spec.AllocationNotMerged
+LamedhTest.CEK.machineComplete Lamedh.Spec.MachineComplete
+LamedhTest.CEK.machineSound Lamedh.Spec.MachineSound
+LamedhTest.CEK.machineTop Lamedh.Spec.MachineTop
+LamedhTest.CEK.tailChainBounded Lamedh.Spec.TailChainBounded
+LamedhTest.Wrap.unwrapWrap Lamedh.Spec.UnwrapWrap
+LamedhTest.Wrap.wrapUnwrap Lamedh.Spec.WrapUnwrap
+LamedhTest.Wrap.bareOperativeApplies Lamedh.Spec.BareOperativeApplies
+LamedhTest.Wrap.wrappedApplyIsOperativeApply Lamedh.Spec.WrappedApplyIsOperativeApply
+LamedhTest.Wrap.applyIsEvalUnwrap Lamedh.Spec.ApplyIsEvalUnwrap
+LamedhTest.Wrap.wrappedDispatchEvaluates Lamedh.Spec.WrappedDispatchEvaluates
+LamedhTest.Wrap.wrapIgnoreAdmits Lamedh.Spec.WrapIgnoreAdmits
+LamedhTest.Wrap.wrapIgnoreRefuses Lamedh.Spec.WrapIgnoreRefuses
+LamedhTest.Wrap.wrapReadAdmits Lamedh.Spec.WrapReadAdmits
+LamedhTest.Wrap.wrapReadWidens Lamedh.Spec.WrapReadWidens

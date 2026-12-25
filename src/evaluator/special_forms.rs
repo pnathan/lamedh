@@ -88,7 +88,7 @@ pub(super) fn eval_for(rest: &LispVal, env: &Shared<Environment>) -> Result<TcoS
 
     let body = &args[1..];
     let loop_env = Environment::new_child(env);
-    let is_dyn = var_sym.borrow().is_dynamic;
+    let is_dyn = env.is_special(&var_sym.borrow());
     let _dyn_guard = if is_dyn {
         Some(DynamicBinding::install(
             var_sym.clone(),
@@ -174,19 +174,17 @@ pub(super) fn apply_unevaluated(
 
     if let LispVal::Vau(vau) = func {
         let new_env = Environment::new_child_with_dynamic(&vau.env, env);
-        let has_dyn = new_env.has_any_dynamic();
+        new_env.set_horizon(vau.elaborated_at);
         let mut guards: Vec<DynamicBinding> = Vec::new();
-        if has_dyn
+        if vau.dynamic_params.contains(&vau.operands_param_id)
             && let Some(sym) = new_env.symbol_by_id(vau.operands_param_id)
-            && sym.borrow().is_dynamic
         {
             guards.push(DynamicBinding::install(sym, rest.clone()));
         } else {
             new_env.set_id(vau.operands_param_id, rest.clone());
         }
-        if has_dyn
+        if vau.dynamic_params.contains(&vau.env_param_id)
             && let Some(sym) = new_env.symbol_by_id(vau.env_param_id)
-            && sym.borrow().is_dynamic
         {
             guards.push(DynamicBinding::install(
                 sym,
@@ -194,6 +192,19 @@ pub(super) fn apply_unevaluated(
             ));
         } else {
             new_env.set_id(vau.env_param_id, LispVal::Environment(env.clone()));
+        }
+        // Run the compiled body when one exists so it keeps the bindings
+        // and references resolved at definition time (#800, #819); vaus
+        // constructed without one keep the raw-body path.
+        if let Some(compiled) = &vau.compiled {
+            if guards.is_empty() {
+                return Ok(TcoStep::ExecTail(compiled.clone(), new_env));
+            }
+            return Ok(TcoStep::ExecTailWithGuards(
+                compiled.clone(),
+                new_env,
+                guards,
+            ));
         }
         if guards.is_empty() {
             return Ok(TcoStep::TailCall(*vau.body.clone(), new_env));
@@ -208,42 +219,49 @@ pub(super) fn apply_unevaluated(
 
     if let LispVal::Fexpr(fexpr) = func {
         let new_env = Environment::new_child_with_dynamic(&fexpr.env, env);
-        let has_dyn = new_env.has_any_dynamic();
+        new_env.set_horizon(fexpr.elaborated_at);
         let mut guards: Vec<DynamicBinding> = Vec::new();
         if fexpr.param_ids.len() == 1 {
             let id = fexpr.param_ids[0];
-            if has_dyn {
-                if let Some(sym) = new_env.symbol_by_id(id) {
-                    if sym.borrow().is_dynamic {
-                        guards.push(DynamicBinding::install(sym, rest.clone()));
-                    } else {
-                        new_env.set_id(id, rest.clone());
-                    }
-                } else {
-                    new_env.set_id(id, rest.clone());
-                }
+            if fexpr.dynamic_params.contains(&id)
+                && let Some(sym) = new_env.symbol_by_id(id)
+            {
+                guards.push(DynamicBinding::install(sym, rest.clone()));
             } else {
                 new_env.set_id(id, rest.clone());
             }
         } else {
             let unevaluated_args = list_to_vec_ctx(rest, "FEXPR")?;
             if unevaluated_args.len() != fexpr.params.len() {
-                return Ok(TcoStep::Done(Err(LispError::Generic(format!(
-                    "fexpr expected {} arguments, got {}",
+                return Ok(TcoStep::Done(Err(arity_error(
+                    "fexpr",
                     fexpr.params.len(),
-                    unevaluated_args.len()
-                )))));
+                    false,
+                    unevaluated_args.len(),
+                ))));
             }
             for (id, arg) in fexpr.param_ids.iter().zip(unevaluated_args) {
-                if has_dyn
+                if fexpr.dynamic_params.contains(id)
                     && let Some(sym) = new_env.symbol_by_id(*id)
-                    && sym.borrow().is_dynamic
                 {
                     guards.push(DynamicBinding::install(sym, arg));
                     continue;
                 }
                 new_env.set_id(*id, arg);
             }
+        }
+        // Run the compiled body when one exists so it keeps the bindings
+        // and references resolved at definition time (#800, #819); fexprs
+        // constructed without one keep the raw-body path.
+        if let Some(compiled) = &fexpr.compiled {
+            if guards.is_empty() {
+                return Ok(TcoStep::ExecTail(compiled.clone(), new_env));
+            }
+            return Ok(TcoStep::ExecTailWithGuards(
+                compiled.clone(),
+                new_env,
+                guards,
+            ));
         }
         if guards.is_empty() {
             return Ok(TcoStep::TailCall(*fexpr.body.clone(), new_env));
@@ -289,12 +307,14 @@ fn eval_application(
         func,
         LispVal::Macro(_) | LispVal::Vau(_) | LispVal::Fexpr(_)
     ) {
+        check_named_arity_unevaluated(first, &func, rest)?;
         return apply_unevaluated(&func, rest, env);
     }
 
     // Evaluated-argument callables (lambda/builtin/native): evaluate operands
     // straight off the cons chain — one allocation, no intermediate clones.
     let eval_args = eval_operands(rest, env)?;
+    check_named_arity(first, &func, eval_args.len())?;
 
     // Lambda application: TCO — set up new env and continue with body.
     if let LispVal::Lambda(lambda) = &func {
@@ -312,79 +332,7 @@ fn eval_application(
             }
             crate::evaluator::core::bt_note_tail(id);
         }
-        let new_env = Environment::new_child_with_dynamic(&lambda.env, env);
-        let has_dyn = new_env.has_any_dynamic();
-        let mut guards: Vec<DynamicBinding> = Vec::new();
-        if let Some(rest_param_id) = lambda.rest_param_id {
-            if eval_args.len() < lambda.params.len() {
-                return Ok(TcoStep::Done(Err(LispError::Generic(format!(
-                    "lambda expected at least {} arguments, got {}",
-                    lambda.params.len(),
-                    eval_args.len()
-                )))));
-            }
-            // Move fixed args into the frame; remaining go to the rest list.
-            let n_fixed = lambda.params.len();
-            let mut eval_args = eval_args;
-            for (id, arg) in lambda.param_ids.iter().zip(eval_args.drain(..n_fixed)) {
-                if has_dyn
-                    && let Some(sym) = new_env.symbol_by_id(*id)
-                    && sym.borrow().is_dynamic
-                {
-                    guards.push(DynamicBinding::install(sym, arg));
-                    continue;
-                }
-                new_env.set_id(*id, arg);
-            }
-            let rest_args = vec_to_list(eval_args.into_vec());
-            if has_dyn
-                && let Some(sym) = new_env.symbol_by_id(rest_param_id)
-                && sym.borrow().is_dynamic
-            {
-                guards.push(DynamicBinding::install(sym, rest_args));
-            } else {
-                new_env.set_id(rest_param_id, rest_args);
-            }
-        } else {
-            if lambda.params.len() != eval_args.len() {
-                return Ok(TcoStep::Done(Err(LispError::Generic(format!(
-                    "lambda expected {} arguments, got {}",
-                    lambda.params.len(),
-                    eval_args.len()
-                )))));
-            }
-            // Move every arg directly into the frame — no clone.
-            for (id, arg) in lambda.param_ids.iter().zip(eval_args) {
-                if has_dyn
-                    && let Some(sym) = new_env.symbol_by_id(*id)
-                    && sym.borrow().is_dynamic
-                {
-                    guards.push(DynamicBinding::install(sym, arg));
-                    continue;
-                }
-                new_env.set_id(*id, arg);
-            }
-        }
-        if guards.is_empty() {
-            // If a compiled body is available, hand off to it as a tail call on
-            // the *same* trampoline (`TcoStep::ExecTail`) rather than invoking a
-            // fresh `exec()` — that used to be a separate, non-tail Rust call
-            // that grew the native stack and eval-depth counter on every
-            // tree-walker → compiled crossing (issue #200 M1' regression).
-            // Otherwise fall back to the standard TailCall so the outer
-            // trampoline handles TCO for the tree-walking path.
-            if let Some(compiled) = &lambda.compiled {
-                return Ok(TcoStep::ExecTail(compiled.clone(), new_env));
-            }
-            return Ok(TcoStep::TailCall(*lambda.body.clone(), new_env));
-        }
-        // Dynamic params present: fall back to tree-walker so TailCallWithGuards
-        // can carry the guards into the trampoline's DynamicGuardStack.
-        return Ok(TcoStep::TailCallWithGuards(
-            *lambda.body.clone(),
-            new_env,
-            guards,
-        ));
+        return enter_lambda(lambda, eval_args, env);
     }
 
     // All other callables (builtins, natives): apply inline.
@@ -392,6 +340,99 @@ fn eval_application(
     // can safely call borrow_mut() if the head symbol appears as an argument
     // (issue #156 is resolved by the early borrow-drop in eval_step).
     Ok(TcoStep::Done(apply_owned(&func, eval_args, env)))
+}
+
+/// Bind `lambda`'s parameters to the evaluated arguments in a new frame and
+/// return the step that runs its body on the current trampoline.
+pub(super) fn enter_lambda(
+    lambda: &crate::Lambda,
+    eval_args: crate::environment::SlotVec,
+    env: &Shared<Environment>,
+) -> Result<TcoStep, LispError> {
+    let new_env = Environment::new_child_with_dynamic(&lambda.env, env);
+    new_env.set_horizon(lambda.elaborated_at);
+    let mut guards: Vec<DynamicBinding> = Vec::new();
+    if let Some(rest_param_id) = lambda.rest_param_id {
+        if eval_args.len() < lambda.params.len() {
+            return Ok(TcoStep::Done(Err(arity_error(
+                "lambda",
+                lambda.params.len(),
+                true,
+                eval_args.len(),
+            ))));
+        }
+        // Move fixed args into the frame; remaining go to the rest list.
+        let n_fixed = lambda.params.len();
+        let mut eval_args = eval_args;
+        for (id, arg) in lambda.param_ids.iter().zip(eval_args.drain(..n_fixed)) {
+            if lambda.dynamic_params.contains(id)
+                && let Some(sym) = new_env.symbol_by_id(*id)
+            {
+                guards.push(DynamicBinding::install(sym, arg));
+                continue;
+            }
+            new_env.set_id(*id, arg);
+        }
+        let rest_args = vec_to_list(eval_args.into_vec());
+        if lambda.dynamic_params.contains(&rest_param_id)
+            && let Some(sym) = new_env.symbol_by_id(rest_param_id)
+        {
+            guards.push(DynamicBinding::install(sym, rest_args));
+        } else {
+            new_env.set_id(rest_param_id, rest_args);
+        }
+    } else {
+        if lambda.params.len() != eval_args.len() {
+            return Ok(TcoStep::Done(Err(arity_error(
+                "lambda",
+                lambda.params.len(),
+                false,
+                eval_args.len(),
+            ))));
+        }
+        // Move every arg directly into the frame — no clone.
+        for (id, arg) in lambda.param_ids.iter().zip(eval_args) {
+            if lambda.dynamic_params.contains(id)
+                && let Some(sym) = new_env.symbol_by_id(*id)
+            {
+                guards.push(DynamicBinding::install(sym, arg));
+                continue;
+            }
+            new_env.set_id(*id, arg);
+        }
+    }
+    if guards.is_empty() {
+        // If a compiled body is available, hand off to it as a tail call on
+        // the *same* trampoline (`TcoStep::ExecTail`) rather than invoking a
+        // fresh `exec()` — that used to be a separate, non-tail Rust call
+        // that grew the native stack and eval-depth counter on every
+        // tree-walker → compiled crossing (issue #200 M1' regression).
+        // Otherwise fall back to the standard TailCall so the outer
+        // trampoline handles TCO for the tree-walking path.
+        if let Some(compiled) = &lambda.compiled {
+            return Ok(TcoStep::ExecTail(compiled.clone(), new_env));
+        }
+        return Ok(TcoStep::TailCall(*lambda.body.clone(), new_env));
+    }
+    // Dynamic params present: carry the guards into the trampoline's
+    // DynamicGuardStack. Run the COMPILED body when one exists so the
+    // body keeps the bindings and references resolved at definition
+    // time (#800, #819) — the raw AST would re-test each name's dynamic
+    // flag at call time and redirect previously-elaborated code to the
+    // dynamic cell after a late proclamation. Lambdas constructed
+    // without a compiled body keep the raw-body path.
+    if let Some(compiled) = &lambda.compiled {
+        return Ok(TcoStep::ExecTailWithGuards(
+            compiled.clone(),
+            new_env,
+            guards,
+        ));
+    }
+    Ok(TcoStep::TailCallWithGuards(
+        *lambda.body.clone(),
+        new_env,
+        guards,
+    ))
 }
 
 /// Perform one evaluation step. Returns `TcoStep::Done` for final results
@@ -410,7 +451,7 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
             let value = env.resolve(s).ok_or_else(|| {
                 let name = s.borrow().name.clone();
                 let suffix = crate::boot::unbound_suffix(&name, env);
-                LispError::Generic(format!("Unbound variable: {name}{suffix}"))
+                LispError::Generic(format!("unbound variable: {name}{suffix}"))
             })?;
 
             // Compatibility path for values explicitly bound to a LABEL form.
@@ -594,7 +635,7 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
                             return Ok(TcoStep::TailCall(next_val, env.clone()));
                         }
                         Ok(TcoStep::Done(Err(LispError::Generic(
-                            "if takes exactly three arguments".to_string(),
+                            "IF takes exactly three operands (test then else); for one arm use WHEN or UNLESS".to_string(),
                         ))))
                     }
                     SpecialForm::And => {
@@ -1087,12 +1128,14 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
                             }
                             let params = &args[1];
                             let mut body_idx = 2;
+                            let mut docstring: Option<LispVal> = None;
                             if args.len() == 4 {
                                 if let LispVal::String(doc) = &args[2] {
-                                    name_sym.borrow_mut().plist.insert(
-                                        "docstring".to_string(),
-                                        LispVal::String(doc.clone()),
-                                    );
+                                    // Publish only after construction succeeds:
+                                    // a rejected definition (e.g. duplicate
+                                    // parameters, #803) must not leave its
+                                    // docstring on the still-installed callable.
+                                    docstring = Some(LispVal::String(doc.clone()));
                                     body_idx = 3;
                                 } else {
                                     return Ok(TcoStep::Done(Err(LispError::Generic(
@@ -1106,6 +1149,12 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
                             } else {
                                 make_macro(params, body, env)?
                             };
+                            if let Some(doc) = docstring {
+                                name_sym
+                                    .borrow_mut()
+                                    .plist
+                                    .insert("docstring".to_string(), doc);
+                            }
                             // Bind the name into a local first: env.set may write
                             // the symbol's global value cell, which needs a mutable
                             // borrow of this very symbol — so the read borrow must
@@ -1228,6 +1277,11 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
                             Some(p) => names.into_iter().filter(|n| p.contains(n)).collect(),
                         };
                         let saved = crate::evaluator::core::cap_mask_set(Some(new_mask));
+                        // The fence saves the condition flags and restores them
+                        // on every exit (value, error, throw): code inside sees
+                        // the outer flags, and no flag change inside leaks out
+                        // (#1001).
+                        let saved_flags = env.flags_snapshot();
                         let mut result = Ok(LispVal::Nil);
                         for f in &forms[1..] {
                             result = eval(f, env);
@@ -1235,6 +1289,7 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
                                 break;
                             }
                         }
+                        env.flags_restore(&saved_flags);
                         crate::evaluator::core::cap_mask_set(saved);
                         Ok(TcoStep::Done(result))
                     }
@@ -1355,12 +1410,12 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
                         // Type-check a function name or an arbitrary expression.
                         //
                         // `(check-type name)` / `(check-type 'name)` — function lookup.
-                        // `(check-type expr)` — first try to elaborate `expr` in
-                        //   checker mode.  If the result is the gradual top type `any`
-                        //   (meaning the elaborator hit an untyped operative and gave
-                        //   up), fall back to evaluating `expr`; if it yields a symbol,
-                        //   do a function lookup on that.  This makes
-                        //   `(check-type (defun id (x) x))` work as before.
+                        // `(check-type expr)` -- elaborate `expr` in checker
+                        //   mode and report the inferred type.  The form is
+                        //   never evaluated (#791): an opaque form reports
+                        //   the gradual top type `any`, and an inline
+                        //   `(defun id (x) x)` reports the inferred scheme
+                        //   without defining the function.
                         let cargs = list_to_vec_ctx(rest, "CHECK-TYPE")?;
                         let arg = cargs.first();
                         let msg = match arg {
@@ -1379,17 +1434,17 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
                                     "check-type: malformed quoted form".to_string()
                                 }
                             }
-                            // Any other form: try checker elaboration.
-                            // Falls back to eval→check_function when elaboration
-                            // returns the gradual `any` (opaque operative call).
-                            Some(expr) => match env.jit_check_expr(expr) {
-                                Err(e) => format!("type error: {e}"),
-                                Ok(t) if t != "any" => t,
-                                Ok(_) => match eval(expr, env) {
-                                    Ok(LispVal::Symbol(ref s)) => {
-                                        check_function(&s.borrow().name, env)
-                                    }
-                                    _ => "any".to_string(),
+                            // Any other form: an inline `defun` reports its
+                            // inferred scheme; anything else goes through
+                            // checker elaboration. Never evaluate:
+                            // check-type is a static query, so an opaque
+                            // form reports the gradual top type instead of
+                            // running its effects (#791).
+                            Some(expr) => match check_defun_form(expr, env) {
+                                Some(msg) => msg,
+                                None => match env.jit_check_expr(expr) {
+                                    Err(e) => format!("type error: {e}"),
+                                    Ok(t) => t,
                                 },
                             },
                             None => "check-type: expected an argument".to_string(),
@@ -1513,7 +1568,7 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
                                     return Ok(TcoStep::Done(Err(e)));
                                 }
                                 let sb = s.borrow();
-                                if has_dyn && sb.is_dynamic {
+                                if has_dyn && env.is_special(&sb) {
                                     drop(sb);
                                     prog_guards
                                         .push(DynamicBinding::install(s.clone(), LispVal::Nil));
@@ -1621,12 +1676,15 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
                         let mut params = vec![];
                         let mut arg_exprs = vec![];
                         for binding in bindings_vec {
-                            let pair = list_to_vec_ctx(&binding, "LET binding")?;
-                            if pair.len() != 2 {
-                                return Ok(TcoStep::Done(Err(LispError::Generic(
-                                    "let binding must be a pair".to_string(),
-                                ))));
-                            }
+                            let pair = match list_to_vec_ctx(&binding, "LET binding") {
+                                Ok(pair) if pair.len() == 2 => pair,
+                                _ => {
+                                    return Ok(TcoStep::Done(Err(LispError::Generic(format!(
+                                        "LET: each binding must be (NAME VALUE), got {}",
+                                        err_val(&binding)
+                                    )))));
+                                }
+                            };
                             params.push(pair[0].clone());
                             arg_exprs.push(pair[1].clone());
                         }
@@ -1660,7 +1718,7 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
                         }
                         for (s, v) in bound {
                             let sb = s.borrow();
-                            if sb.is_dynamic {
+                            if env.is_special(&sb) {
                                 // Shallow binding: install value in the symbol cell.
                                 drop(sb);
                                 dynamic_guards.push(DynamicBinding::install(s.clone(), v));
@@ -1697,19 +1755,22 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
                         let let_env = Environment::new_child(env);
                         let mut dynamic_guards: Vec<DynamicBinding> = Vec::new();
                         for binding in bindings_vec {
-                            let pair = list_to_vec_ctx(&binding, "LET* binding")?;
-                            if pair.len() != 2 {
-                                return Ok(TcoStep::Done(Err(LispError::Generic(
-                                    "let* binding must be a pair".to_string(),
-                                ))));
-                            }
+                            let pair = match list_to_vec_ctx(&binding, "LET* binding") {
+                                Ok(pair) if pair.len() == 2 => pair,
+                                _ => {
+                                    return Ok(TcoStep::Done(Err(LispError::Generic(format!(
+                                        "LET*: each binding must be (NAME VALUE), got {}",
+                                        err_val(&binding)
+                                    )))));
+                                }
+                            };
                             if let LispVal::Symbol(s) = &pair[0] {
                                 if let Err(e) = check_bindable(&s.borrow().name, "LET*") {
                                     return Ok(TcoStep::Done(Err(e)));
                                 }
                                 let v = eval(&pair[1], &let_env)?;
                                 let sb = s.borrow();
-                                if sb.is_dynamic {
+                                if env.is_special(&sb) {
                                     drop(sb);
                                     dynamic_guards.push(DynamicBinding::install(s.clone(), v));
                                 } else {
@@ -1807,6 +1868,11 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
                                 "vau environment parameter must be a symbol".to_string(),
                             ))));
                         };
+                        if op_param_id == env_param_id {
+                            return Ok(TcoStep::Done(Err(LispError::Generic(format!(
+                                "duplicate parameter {op_param} in vau parameter list"
+                            )))));
+                        }
                         let body = if args.len() == 2 {
                             args[1].clone()
                         } else {
@@ -1818,13 +1884,24 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
                             }
                             LispVal::cons(progn_sym, progn)
                         };
+                        // Compile the body once at definition time so it
+                        // keeps the bindings and references resolved then
+                        // (#800, #819).
+                        let elaborated_at = env.elaboration_number();
+                        let compiled_body =
+                            super::compile::compile_lambda_body(&args[0], &body, elaborated_at);
+                        let dynamic_params =
+                            super::functions::dynamic_ids([op_param_id, env_param_id], env);
                         Ok(TcoStep::Done(Ok(LispVal::Vau(Box::new(crate::Vau {
+                            dynamic_params,
+                            elaborated_at,
                             operands_param: op_param,
                             env_param,
                             body: Box::new(body),
                             env: env.clone(),
                             operands_param_id: op_param_id,
                             env_param_id,
+                            compiled: Some(compiled_body),
                         })))))
                     }
                 }

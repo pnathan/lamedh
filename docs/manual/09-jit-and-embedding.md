@@ -39,6 +39,7 @@ architecture": they inform how fast your code runs, not whether it runs.
 `(see-type 'name)` reports exactly what happened to a function, as data:
 
 ```lisp
+; doc-test: native
 (defun od-sq (x) (* x (* x 1)))
 (see-type 'od-sq)
 ; => (TYPED (-> (INT64) INT64) COMPILED)
@@ -53,6 +54,7 @@ A function whose body genuinely can't be pinned to one numeric kind stays
 tier 1, reported as `CHECKED`:
 
 ```lisp
+; doc-test: native
 (defun od-first (l) (car l))
 (see-type 'od-first)
 ; => (CHECKED (FORALL (A) (-> ((LIST A)) A)))
@@ -97,6 +99,7 @@ compile fine."
 A function that already compiled reports its tier and signature:
 
 ```lisp
+; doc-test: native
 (defun inc (x) (+ x 1))
 (explain-compile 'inc)
 ; => ((TIER . COMPILED) (SIGNATURE -> (INT64) INT64))
@@ -107,6 +110,7 @@ reports `CHECKED` plus the inferred scheme plus a blocker naming the
 operator the codegen path actually choked on:
 
 ```lisp
+; doc-test: native
 (defun sq (x) (* x x))
 (explain-compile 'sq)
 ; => ((TIER . CHECKED) (SCHEME FORALL (A) (-> (A) A)) (BLOCKER . "`*`: cannot infer operand type"))
@@ -117,6 +121,7 @@ sound polymorphic scheme, it's just not compileable to a fixed unboxed
 layout:
 
 ```lisp
+; doc-test: native
 (defun hd (xs) (car xs))
 (explain-compile 'hd)
 ; => ((TIER . CHECKED) (SCHEME FORALL (A) (-> ((LIST A)) A)) (BLOCKER . "builtin `CAR` is not supported in compiled code"))
@@ -126,6 +131,7 @@ A `(declare (no-compile))` pin shows up as its own blocker text, so
 "can't compile" and "chose not to" are never confused for each other:
 
 ```lisp
+; doc-test: native
 (defun pinned (x) (declare (no-compile)) (+ x 1))
 (explain-compile 'pinned)
 ; => ((TIER . CHECKED) (SCHEME -> (INT64) INT64) (BLOCKER . "pinned to the interpreter by (declare (no-compile)) / declaim"))
@@ -135,6 +141,7 @@ Variadic functions, macros, fexprs, and anything else that isn't a plain
 lambda are `DYNAMIC` — they never entered the typed island to begin with:
 
 ```lisp
+; doc-test: native
 (defun vary (&rest xs) xs)
 (explain-compile 'vary)
 ; => ((TIER . DYNAMIC) (BLOCKER . "variadic or not a plain lambda"))
@@ -146,6 +153,7 @@ checker's own message as the blocker. The checker got stricter in 0.3 —
 verdict is easier to hit by accident than it used to be:
 
 ```lisp
+; doc-test: native
 (defun broken (x) (car (+ x 1)))
 (explain-compile 'broken)
 ; => ((TIER . TYPE-ERROR) (BLOCKER . "`car` expects a list, got Int64"))
@@ -158,6 +166,7 @@ still runs the checker and codegen path far enough to answer, without
 installing a typed edition or touching the binding:
 
 ```lisp
+; doc-test: native
 (def plain (lambda (x) (+ x 1)))
 (explain-compile 'plain)
 ; => ((TIER . CHECKED) (SCHEME -> (INT64) INT64) (BLOCKER . "none — natively compileable; (jit-optimize name) installs it"))
@@ -190,6 +199,7 @@ The workflow: define with `defun*`, check `compiled-p`, and if it came back
 at.
 
 ```lisp
+; doc-test: native
 (defun* add ((x int64) (y int64)) (+ x y))
 (compiled-p 'add)
 ; => NATIVE
@@ -260,6 +270,7 @@ return type to be given (or inferred) as a monomorphic type up front and
 errors if the body doesn't check:
 
 ```lisp
+; doc-test: native
 (defun-typed (dtsq int64) ((x int64)) (* x x))
 (see-type 'dtsq)
 ; => (TYPED (-> (INT64) INT64) COMPILED)
@@ -271,6 +282,7 @@ like `defun-typed` it accepts explicit type annotations and prints a
 compilation note on success:
 
 ```lisp
+; doc-test: native
 (defun* add ((x int64) (y int64)) (+ x y))
 ; stderr: ; defun* ADD : (X int64) (Y int64) -> int64  [compiled]
 (see-type 'add)
@@ -288,6 +300,7 @@ internally and is safe to call redundantly — it never errors, it just
 reports what happened:
 
 ```lisp
+; doc-test: native
 (defun od-first (l) (car l))
 (jit-optimize od-first)
 ; => "OD-FIRST : (forall (a) (-> ((list a)) a))  [checked, dynamic]"
@@ -358,7 +371,7 @@ host knows how large the native stack is:
 (set-eval-depth-limit! 500)
 ; => 10000
 (set-eval-depth-limit! 20000)
-; Error: SET-EVAL-DEPTH-LIMIT!: limit must be between 1 and 10000 ...
+; => error SET-EVAL-DEPTH-LIMIT!: limit must be between 1 and 10000 ...
 ```
 
 The interpreter thread has a 512 MiB stack. Raising `--max-depth` far
@@ -380,6 +393,7 @@ needs every call instrumented (§9.7). Two ways to declare that:
 one function:
 
 ```lisp
+; doc-test: native
 (defun od-pin (x) (declare (no-compile)) (* x 2))
 (od-pin 21)
 ; => 42
@@ -393,6 +407,8 @@ compiled — and an explicit `jit-optimize` on it is refused rather than
 silently compiling anyway:
 
 ```lisp
+; doc-test: native
+(defun od-pin (x) (declare (no-compile)) (* x 2))
 (jit-optimize od-pin)
 ; => "OD-PIN: compile disabled by declaration"
 ```
@@ -401,6 +417,7 @@ silently compiling anyway:
 they're defined — the form to reach for at the top of a file:
 
 ```lisp
+; doc-test: native
 (declaim (no-compile od-later))
 (defun od-later (x) (+ x 1))
 (see-type 'od-later)
@@ -424,6 +441,7 @@ budget is armed:
 symbol `COMPILE-DISABLED-BY-GUARD`:
 
 ```lisp
+; doc-test: native
 (defun od-first (l) (car l))
 (with-fuel 1000 (jit-optimize od-first))
 ; => COMPILE-DISABLED-BY-GUARD
@@ -433,8 +451,9 @@ symbol `COMPILE-DISABLED-BY-GUARD`:
 definition:
 
 ```lisp
+; doc-test: native
 (with-fuel 1000 (defun-typed (dtsq int64) ((x int64)) (* x x)))
-; Error: defun-typed is disabled under an active fuel fence (no-compile, issue #284)
+; => error defun-typed is disabled under an active fuel fence (no-compile, issue #284)
 ```
 
 And a **one-door membrane** — a plain `defun` that already compiled —
@@ -442,17 +461,20 @@ takes its interpreted fallback for the duration of the fence instead of
 jumping into native code, so the call still ticks like everything else:
 
 ```lisp
+; doc-test: native
 (defun cnt (n) (if (< n 1) 0 (cnt (- n 1))))
 (see-type 'cnt)
 ; => (TYPED (-> (INT64) INT64) COMPILED)
 (with-fuel 100 (cnt 5000000))
-; Error: fuel exhausted (kernel step budget)
+; => error fuel exhausted (kernel step budget)
 ```
 
 The same call outside any fence runs the compiled loop straight through —
 no budget to protect, no ticks charged:
 
 ```lisp
+; doc-test: native
+(defun cnt (n) (if (< n 1) 0 (cnt (- n 1))))
 (cnt 5000000)
 ; => 0
 ```
@@ -597,6 +619,7 @@ env.register_fn("greet", |args, _env| {
 ```
 
 ```lisp
+; doc-test: skip
 (greet "world")
 ; => "Hello, world!"
 ```

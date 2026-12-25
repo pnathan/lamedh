@@ -8,7 +8,8 @@ mod test_helpers;
 use lamedh::eval_line;
 use test_helpers::env_with_stdlib;
 
-const ARITY_ERROR: &str = "if takes exactly three arguments";
+const ARITY_ERROR: &str =
+    "IF takes exactly three operands (test then else); for one arm use WHEN or UNLESS";
 
 fn assert_arity_error(src: &str, env: &lamedh::Shared<lamedh::environment::Environment>) {
     let out = eval_line(src, env);
@@ -117,4 +118,13 @@ fn stdlib_sources_use_only_three_operand_if() {
         "non-three-operand IF in stdlib:\n{}",
         bad.join("\n")
     );
+}
+
+#[test]
+fn typed_and_hm_paths_use_same_arity_error() {
+    let env = env_with_stdlib();
+    // Typed elaborator (defun-typed) returns its error directly.
+    assert_arity_error("(defun-typed (if831-f int64) ((x int64)) (if x 1))", &env);
+    // Portable HM checker mirrors the typed elaborator.
+    assert_arity_error("(hm-check-expr '(if t 1))", &env);
 }

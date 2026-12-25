@@ -86,6 +86,7 @@ variable to the actual first-class condition value, which a macro over
 `errorset` cannot do. Its shape:
 
 ```lisp
+; doc-test: skip
 (handler-case expr
   (error (var) handler-body...))
 ```
@@ -137,6 +138,7 @@ its side effects — typically to invoke a restart — instead of replacing the
 protected expression's value:
 
 ```lisp
+; doc-test: skip
 (handler-bind ((error handler-fn) ...) body...)
 ```
 
@@ -196,6 +198,7 @@ A restart is a named recovery, established with `restart-case` for the
 dynamic extent of an expression:
 
 ```lisp
+; doc-test: skip
 (restart-case expr
   (name (params...) body...)
   ...)
@@ -288,8 +291,8 @@ tries two different repairs before giving up:
 
 (defun parse-line (s)
   "Drive PARSE-STRICT with USE-VALUE and RETRY restarts established
-around a handler: blank input uses 0; a leading '#' is stripped and
-the parse is retried; anything else falls back to 0."
+around a handler: blank input uses 0, a leading '#' is stripped and
+the parse is retried, and anything else falls back to 0."
   (restart-case
       (handler-bind
           ((error (lambda (e)
@@ -300,9 +303,7 @@ the parse is retried; anything else falls back to 0."
         (parse-strict s))
     (use-value (v) v)
     (retry (new-s) (parse-strict new-s))))
-```
 
-```lisp
 (list (parse-line "42") (parse-line "#42") (parse-line "") (parse-line "abc"))
 ; => (42 42 0 0)
 ```
@@ -353,6 +354,7 @@ body runs, so what `fuel-remaining` reports is a few less than what you
 asked for:
 
 ```lisp
+; doc-test: skip
 (with-fuel 1000 (fuel-remaining))    ; => 996
 (fuel-remaining)                      ; => ()
 ```
@@ -375,6 +377,7 @@ function — a second line, `in: ` followed by the chain of frame names,
 (defun middle (x) (+ 1 (inner x)))
 (defun outer () (* 2 (middle 41)))
 (outer)
+; => error boom
 ```
 ```
 Error: boom
@@ -392,6 +395,7 @@ trace entry, not a hundred thousand:
 ```lisp
 (defun f (n) (if (< n 1) (car 5) (f (- n 1))))
 (f 100000)
+; => error CAR: expected a list, got 5
 ```
 ```
 Error: CAR: expected a list, got 5
@@ -403,7 +407,7 @@ they always have, with no second line at all:
 
 ```lisp
 (car 5)      ; => Error: CAR: expected a list, got 5
-nosuchvar    ; => Error: Unbound variable: NOSUCHVAR
+nosuchvar    ; => Error: unbound variable: NOSUCHVAR
 ```
 
 A handler can read the frames of the error it just caught with
@@ -516,6 +520,8 @@ takes. `(step-count form...)` evaluates `form...` and returns `(steps
 . value)`:
 
 ```lisp
+; doc-test: require instrument
+; doc-test: no-fuel
 (step-count (+ 1 2))
 ; => (11 . 3)
 ```
@@ -525,6 +531,7 @@ just the value. The millisecond figure is wall-clock and will vary run to
 run and machine to machine:
 
 ```lisp
+; doc-test: require instrument
 (defun spin (n) (if (< n 1) 'done (spin (- n 1))))
 (time (spin 1000))
 ```
@@ -554,6 +561,7 @@ steps, then run it under a budget ten steps over and ten steps under that
 exact number:
 
 ```lisp
+; doc-test: skip
 (defun spin (n) (if (< n 1) 'done (spin (- n 1))))
 (let ((s (car (step-count (spin 1000)))))
   (list s

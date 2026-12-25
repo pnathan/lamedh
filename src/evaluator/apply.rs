@@ -228,6 +228,7 @@ pub(super) fn apply(
                         ));
                     }
                 };
+                let _live = (args.len() == 1).then(|| eval_env.see_all_proclamations());
                 let mut result = vec![];
                 for form in list_to_vec(list)? {
                     result.push(eval(&form, &eval_env)?);
@@ -289,7 +290,10 @@ pub(super) fn apply(
                 }
             }
             BuiltinFunc::Eval => match args.len() {
-                1 => eval(&args[0], env),
+                1 => {
+                    let _live = env.see_all_proclamations();
+                    eval(&args[0], env)
+                }
                 2 => {
                     if let LispVal::Environment(eval_env) = &args[1] {
                         eval(&args[0], eval_env)
@@ -566,10 +570,12 @@ pub(super) fn apply(
                 };
                 let name = s.borrow().name.clone();
                 crate::evaluator::core::check_bindable(&name, "SET")?;
-                let old = env.global_value(&name);
-                env.global_set(&name, args[1].clone());
-                // Rebinding a typed name retires its typed edition (#673).
-                env.retire_rebound(&name, old.as_ref(), &args[1]);
+                let (old, interned_here) = env.global_set_symbol(s, args[1].clone());
+                // Rebinding a typed name retires its typed edition (#673);
+                // a gensym target has no typed edition to retire.
+                if interned_here {
+                    env.retire_rebound(&name, old.as_ref(), &args[1]);
+                }
                 Ok(args[1].clone())
             }
             // (declare-instance! 'name '(-> (shape ...) ret)) — register one
@@ -844,6 +850,7 @@ pub(super) fn apply(
                     )));
                 };
 
+                let _live = env.see_all_proclamations();
                 crate::load_file(&filename, env)?;
                 Ok(LispVal::Symbol(env.intern_symbol("T")))
             }
@@ -1643,7 +1650,9 @@ pub(super) fn apply(
                 loop {
                     rest = crate::reader::skip_ws(rest);
                     let offset = src.len() - rest.len();
-                    match crate::reader::read_next_with_depth_limit(rest, env, limit) {
+                    match crate::reader::read_next_with_depth_limit_in_source(
+                        src, offset, rest, env, limit,
+                    ) {
                         Ok(None) => break,
                         Ok(Some((form, rem))) => {
                             let (line, col) = crate::reader::position_of(src, offset);
@@ -1756,7 +1765,7 @@ pub(super) fn apply(
             BuiltinFunc::ArrayFetch => {
                 if args.len() != 2 {
                     return Err(LispError::Generic(
-                        "fetch takes exactly two arguments".to_string(),
+                        "aref/fetch takes exactly two arguments".to_string(),
                     ));
                 }
                 match &args[0] {
@@ -1765,7 +1774,7 @@ pub(super) fn apply(
                             LispVal::Number(n) if *n >= 0 => *n as usize,
                             _ => {
                                 return Err(LispError::Generic(format!(
-                                    "FETCH: index must be a non-negative integer, got {}",
+                                    "AREF/FETCH: index must be a non-negative integer, got {}",
                                     err_val(&args[1])
                                 )));
                             }
@@ -1773,7 +1782,7 @@ pub(super) fn apply(
                         let v = a.borrow();
                         if idx >= v.len() {
                             return Err(LispError::Generic(format!(
-                                "fetch: index {idx} out of bounds (length {})",
+                                "aref/fetch: index {idx} out of bounds (length {})",
                                 v.len()
                             )));
                         }
@@ -1784,20 +1793,20 @@ pub(super) fn apply(
                             LispVal::Number(n) if *n >= 0 => *n as usize,
                             _ => {
                                 return Err(LispError::Generic(format!(
-                                    "FETCH: index must be a non-negative integer, got {}",
+                                    "AREF/FETCH: index must be a non-negative integer, got {}",
                                     err_val(&args[1])
                                 )));
                             }
                         };
                         a.get(idx).ok_or_else(|| {
                             LispError::Generic(format!(
-                                "fetch: index {idx} out of bounds (length {})",
+                                "aref/fetch: index {idx} out of bounds (length {})",
                                 a.len()
                             ))
                         })
                     }
                     _ => Err(LispError::Generic(format!(
-                        "FETCH: first argument must be an array, got {}",
+                        "AREF/FETCH: first argument must be an array, got {}",
                         err_val(&args[0])
                     ))),
                 }
@@ -2219,33 +2228,29 @@ pub(super) fn apply(
             if let Some(compiled) = &lambda.compiled
                 && lambda.rest_param_id.is_none()
                 && lambda.params.len() == args.len()
-                && !super::compile::lambda_params_dynamic(lambda, env)
+                && !super::compile::lambda_params_dynamic(lambda)
             {
                 let new_env = Environment::new_child_with_slots(
                     &lambda.env,
                     lambda.param_routing.clone(),
                     crate::environment::slot_vec_from(args),
                 );
+                new_env.set_horizon(lambda.elaborated_at);
                 return exec(compiled, &new_env);
             }
             // Create new environment with:
             // - Lexical parent: lambda.env (captured closure environment)
             // - Dynamic parent: env (caller's environment for dynamic variable lookup)
             let new_env = Environment::new_child_with_dynamic(&lambda.env, env);
-            let has_dyn = new_env.has_any_dynamic();
+            new_env.set_horizon(lambda.elaborated_at);
             let mut guards: Vec<DynamicBinding> = Vec::new();
             if let Some(rest_param_id) = lambda.rest_param_id {
                 if args.len() < lambda.params.len() {
-                    return Err(LispError::Generic(format!(
-                        "lambda expected at least {} arguments, got {}",
-                        lambda.params.len(),
-                        args.len()
-                    )));
+                    return Err(arity_error("lambda", lambda.params.len(), true, args.len()));
                 }
                 for (id, arg) in lambda.param_ids.iter().zip(args.iter()) {
-                    if has_dyn
+                    if lambda.dynamic_params.contains(id)
                         && let Some(sym) = new_env.symbol_by_id(*id)
-                        && sym.borrow().is_dynamic
                     {
                         guards.push(DynamicBinding::install(sym, arg.clone()));
                         continue;
@@ -2253,9 +2258,8 @@ pub(super) fn apply(
                     new_env.set_id(*id, arg.clone());
                 }
                 let rest_args = vec_to_list(args[lambda.params.len()..].to_vec());
-                if has_dyn
+                if lambda.dynamic_params.contains(&rest_param_id)
                     && let Some(sym) = new_env.symbol_by_id(rest_param_id)
-                    && sym.borrow().is_dynamic
                 {
                     guards.push(DynamicBinding::install(sym, rest_args));
                 } else {
@@ -2263,16 +2267,16 @@ pub(super) fn apply(
                 }
             } else {
                 if lambda.params.len() != args.len() {
-                    return Err(LispError::Generic(format!(
-                        "lambda expected {} arguments, got {}",
+                    return Err(arity_error(
+                        "lambda",
                         lambda.params.len(),
-                        args.len()
-                    )));
+                        false,
+                        args.len(),
+                    ));
                 }
                 for (id, arg) in lambda.param_ids.iter().zip(args) {
-                    if has_dyn
+                    if lambda.dynamic_params.contains(id)
                         && let Some(sym) = new_env.symbol_by_id(*id)
-                        && sym.borrow().is_dynamic
                     {
                         guards.push(DynamicBinding::install(sym, arg.clone()));
                         continue;
@@ -2355,36 +2359,32 @@ pub(super) fn apply_owned(
             if let Some(compiled) = &lambda.compiled
                 && lambda.rest_param_id.is_none()
                 && lambda.params.len() == args.len()
-                && !super::compile::lambda_params_dynamic(lambda, env)
+                && !super::compile::lambda_params_dynamic(lambda)
             {
                 let new_env = Environment::new_child_with_slots(
                     &lambda.env,
                     lambda.param_routing.clone(),
                     args,
                 );
+                new_env.set_horizon(lambda.elaborated_at);
                 return exec(compiled, &new_env);
             }
             // Create new environment with:
             // - Lexical parent: lambda.env (captured closure environment)
             // - Dynamic parent: env (caller's environment for dynamic variable lookup)
             let new_env = Environment::new_child_with_dynamic(&lambda.env, env);
-            let has_dyn = new_env.has_any_dynamic();
+            new_env.set_horizon(lambda.elaborated_at);
             let mut guards: Vec<DynamicBinding> = Vec::new();
             if let Some(rest_param_id) = lambda.rest_param_id {
                 if args.len() < lambda.params.len() {
-                    return Err(LispError::Generic(format!(
-                        "lambda expected at least {} arguments, got {}",
-                        lambda.params.len(),
-                        args.len()
-                    )));
+                    return Err(arity_error("lambda", lambda.params.len(), true, args.len()));
                 }
                 // Move fixed args into the frame, keep the rest for the &rest list.
                 let n_fixed = lambda.params.len();
                 let mut args = args;
                 for (id, arg) in lambda.param_ids.iter().zip(args.drain(..n_fixed)) {
-                    if has_dyn
+                    if lambda.dynamic_params.contains(id)
                         && let Some(sym) = new_env.symbol_by_id(*id)
-                        && sym.borrow().is_dynamic
                     {
                         guards.push(DynamicBinding::install(sym, arg));
                         continue;
@@ -2392,9 +2392,8 @@ pub(super) fn apply_owned(
                     new_env.set_id(*id, arg);
                 }
                 let rest_args = vec_to_list(args.into_vec());
-                if has_dyn
+                if lambda.dynamic_params.contains(&rest_param_id)
                     && let Some(sym) = new_env.symbol_by_id(rest_param_id)
-                    && sym.borrow().is_dynamic
                 {
                     guards.push(DynamicBinding::install(sym, rest_args));
                 } else {
@@ -2402,17 +2401,17 @@ pub(super) fn apply_owned(
                 }
             } else {
                 if lambda.params.len() != args.len() {
-                    return Err(LispError::Generic(format!(
-                        "lambda expected {} arguments, got {}",
+                    return Err(arity_error(
+                        "lambda",
                         lambda.params.len(),
-                        args.len()
-                    )));
+                        false,
+                        args.len(),
+                    ));
                 }
                 // Move every arg directly into the frame — no clone.
                 for (id, arg) in lambda.param_ids.iter().zip(args) {
-                    if has_dyn
+                    if lambda.dynamic_params.contains(id)
                         && let Some(sym) = new_env.symbol_by_id(*id)
-                        && sym.borrow().is_dynamic
                     {
                         guards.push(DynamicBinding::install(sym, arg));
                         continue;

@@ -216,6 +216,7 @@
 //! | `45-hashtable.lisp` | optional | `hashtable` | A hash table built from scratch in pure Lamedh (issue #458): open addressing over `TYPED-ARRAY`/`ARRAY`, not the native `HASH-TABLE` builtin -- `MAKE-LHT`/`LHT-GET`/`LHT-PUT!`/`LHT-REMOVE!`/`LHT-KEYS`/`LHT-EACH` |
 //! | `46-hm-check.lisp` | core | — | The portable Hindley-Milner checker (issue #451): the type vocabulary, unification with row polymorphism and nominal subsumption, the declaration registry, and the bidirectional elaborator over real Lamedh surface syntax — `HM-SEE-TYPE`, `HM-CHECK-LAMBDA`, `HM-CHECK-EXPR`, `HM-VERDICT`, `HM-AUDIT`. Loads before `20-condensation.lisp` so its declaration-plane wrappers see every `declare-type!`/`record-declare`/`variant-declare`/`declare-instance!` the stdlib makes |
 //! | `47-typed-island.lisp` | core | — | The typed-island front end: freeze (global macros expanded to a fixpoint), the portable compileable-type gate run over a GROUP, and the hand-off to the host kernel with read-back — `TYPED-ISLAND`, `ISLAND-OPTIMIZE`, `ISLAND-FORMS`, `ISLAND-INSTALL!`, `ISLAND-AGREEMENT` |
+//! | `48-elaborate.lisp` | optional | `elaborate` | The elaborator to Lamedh Core (#889): `CORE-TERM-P`, the well-formedness predicate over the D4 Core term syntax (the same language `lean/Lamedh/Term.lean` reads), and `ELABORATE`, a stub that signals `elaborate: unsupported form` until the elaboration passes land |
 //! | `97-doc-renderer.lisp` | optional | `doc-renderer` | REPL documentation renderer |
 //! | `98-help-system.lisp` | optional | `help-system` | `(HELP)`, `(HELP 'fn)`, `(HELP 'categories)` |
 //! | `99-help-data.lisp` | optional | `help-data` | Structured documentation database for all built-ins |
@@ -469,6 +470,13 @@ pub trait LispValExtension: fmt::Debug {
     fn hash_ext(&self, state: &mut dyn Hasher);
     /// Downcast support — return `self` as `Any`.
     fn as_any(&self) -> &dyn std::any::Any;
+}
+
+/// `NAME: expected N argument(s), got M`, the text of every arity error.
+pub(crate) fn arity_message(callee: &str, want: usize, at_least: bool, got: usize) -> String {
+    let at_least = if at_least { "at least " } else { "" };
+    let plural = if want == 1 { "" } else { "s" };
+    format!("{callee}: expected {at_least}{want} argument{plural}, got {got}")
 }
 
 /// Runtime error type for the Lisp interpreter.
@@ -1152,11 +1160,26 @@ pub struct Symbol {
     /// `Environment::resolve`, replacing the `dynamic_vars` set probe on the
     /// hot evaluation path.
     pub is_dynamic: bool,
+    /// The proclamation number that made this symbol dynamic, counted from 1;
+    /// 0 while it is lexical. Code elaborated before that number treats the
+    /// symbol as lexical (#819).
+    pub proclaimed_at: u32,
     /// Precomputed special-form tag.  `None` for ordinary symbols (the
     /// overwhelmingly common case — every user-defined function call pays zero
     /// cost for this field).  Set once at [`environment::SymbolTable::intern`]
     /// time; never changes afterwards.
     pub special_form: Option<SpecialForm>,
+}
+
+/// A `setq` target in compiled code: the symbol, plus its compile-time
+/// resolution when the compiler resolved the reference to a slot frame
+/// (issue #800, #819 — see [`Code::SetVar`]).
+#[derive(Debug)]
+pub struct SetTarget {
+    pub sym: Shared<SharedCell<Symbol>>,
+    /// `(depth, slot)` when an enclosing form binds the target lexically;
+    /// `None` for targets that are free, or dynamic at elaboration.
+    pub slot: Option<(u16, u16)>,
 }
 
 /// Compiled intermediate representation for a lambda body (Milestone 1).
@@ -1199,9 +1222,20 @@ pub enum Code {
     /// `depth` frames up the parent chain, then `slots[slot]` — no symbol
     /// resolution, no hashing. `sym` is the soundness fallback: when the
     /// frame at `depth` carries no routing (a binding path not yet
-    /// slot-converted, e.g. a tree-walker `apply`), or the symbol has been
-    /// made dynamic mid-flight, execution falls back to full resolution —
-    /// coverage affects speed, never correctness.
+    /// slot-converted, e.g. a tree-walker `apply`), execution falls back to
+    /// reading the frames' maps, then to full resolution — coverage affects
+    /// speed, never correctness.
+    ///
+    /// The slot read itself is final: the binding was resolved lexically at
+    /// compile time, and under the elaboration-time rule for special
+    /// declarations (#800, #819) a later `defdynamic`/`defvar` of the same
+    /// name does not redirect an already-elaborated reference to the dynamic
+    /// cell. When that slot does not exist, the nearest frame binding from
+    /// `depth` outward is read: the frame may keep the binding in its map (a
+    /// tree-walker `apply` call path), or be a `LET*` frame that has not
+    /// bound the variable yet. Only when no frame binds the symbol does
+    /// execution fall back to full resolution, which reads the symbol cell.
+    /// A reference elaborated while the symbol is dynamic is a [`Code::Var`].
     LocalGet {
         depth: u16,
         slot: u16,
@@ -1299,7 +1333,16 @@ pub enum Code {
     /// `(setq v1 e1 v2 e2 …)` — evaluate each `ei` in order and store it into
     /// `vi` (created in the current environment if not already bound,
     /// matching the tree-walker). Returns the last value assigned.
-    SetVar(Vec<(Shared<SharedCell<Symbol>>, Shared<Code>)>),
+    ///
+    /// Each target carries its compile-time resolution (#800, #819): a
+    /// target the compiler resolved to a slot frame writes that slot
+    /// directly — or the nearest frame binding when that slot does not exist
+    /// at run time — so a later proclamation of the name does not
+    /// divert the write to the dynamic cell while the function's reads stay
+    /// lexical. Targets left unresolved (free, or dynamic at elaboration),
+    /// and resolved targets that no frame binds, go through
+    /// [`Environment::update_sym`], exactly as before.
+    SetVar(Vec<(SetTarget, Shared<Code>)>),
     /// `(unwind-protect body cleanup…)` — evaluate `body`, then always
     /// evaluate every `cleanup` form (even if `body` errored or performed a
     /// non-local exit), then propagate `body`'s result.
@@ -1337,6 +1380,8 @@ pub enum Code {
         body_forms: Vec<LispVal>,
         /// The body pre-compiled once at enclosing-compile time.
         compiled_body: Shared<Code>,
+        /// The proclamation number at enclosing-compile time.
+        elaborated_at: u32,
     },
     /// Fallback: call the tree-walking `eval` on the original AST form.
     Interp(LispVal),
@@ -1378,6 +1423,14 @@ pub struct Lambda {
     /// [`PartialEq`] and hash so that two otherwise-identical lambdas are
     /// still considered equal regardless of whether they carry a compiled body.
     pub compiled: Option<Shared<Code>>,
+    /// Ids of the parameters that were dynamic when this closure was
+    /// elaborated. Only these bind dynamically; a later proclamation changes
+    /// nothing here (#800, #819). Excluded from [`PartialEq`].
+    pub dynamic_params: Shared<Vec<u32>>,
+    /// The proclamation number when the body was elaborated: a symbol
+    /// proclaimed after it is lexical in this body. Excluded from
+    /// [`PartialEq`].
+    pub elaborated_at: u32,
 }
 
 impl PartialEq for Lambda {
@@ -1411,6 +1464,20 @@ pub struct Fexpr {
     pub env: Shared<Environment>,
     /// Symbol ids for the parameters (parallel to `params`).
     pub param_ids: Vec<u32>,
+    /// Pre-compiled body, set by `make_fexpr` at definition time so the
+    /// body keeps the bindings and references resolved then (#800, #819)
+    /// instead of re-deciding them from the live dynamic flags at call
+    /// time. `None` for fexprs constructed outside the evaluator.
+    /// Excluded from `PartialEq`.
+    pub compiled: Option<Shared<Code>>,
+    /// Ids of the parameters that were dynamic when this fexpr was
+    /// elaborated. Only these bind dynamically; a later proclamation changes
+    /// nothing here (#800, #819). Excluded from [`PartialEq`].
+    pub dynamic_params: Shared<Vec<u32>>,
+    /// The proclamation number when the body was elaborated: a symbol
+    /// proclaimed after it is lexical in this body. Excluded from
+    /// [`PartialEq`].
+    pub elaborated_at: u32,
 }
 
 impl PartialEq for Fexpr {
@@ -1443,6 +1510,20 @@ pub struct Macro {
     pub param_ids: Vec<u32>,
     /// Symbol id for the `&REST` parameter, if any.
     pub rest_param_id: Option<u32>,
+    /// Pre-compiled body, set by `make_macro` at definition time so the
+    /// body keeps the bindings and references resolved then (#800, #819)
+    /// instead of re-deciding them from the live dynamic flags at expansion
+    /// time. `None` for macros constructed outside the evaluator.
+    /// Excluded from `PartialEq`.
+    pub compiled: Option<Shared<Code>>,
+    /// Ids of the parameters that were dynamic when this macro was
+    /// elaborated. Only these bind dynamically; a later proclamation changes
+    /// nothing here (#800, #819). Excluded from [`PartialEq`].
+    pub dynamic_params: Shared<Vec<u32>>,
+    /// The proclamation number when the body was elaborated: a symbol
+    /// proclaimed after it is lexical in this body. Excluded from
+    /// [`PartialEq`].
+    pub elaborated_at: u32,
 }
 
 impl PartialEq for Macro {
@@ -1495,6 +1576,20 @@ pub struct Vau {
     pub operands_param_id: u32,
     /// Symbol id for the environment parameter.
     pub env_param_id: u32,
+    /// Pre-compiled body, set at definition time so the body keeps the
+    /// bindings and references resolved then (#800, #819) instead of
+    /// re-deciding them from the live dynamic flags at call time. `None`
+    /// for vaus constructed outside the evaluator. Excluded from
+    /// `PartialEq`.
+    pub compiled: Option<Shared<Code>>,
+    /// Ids of the parameters that were dynamic when this operative was
+    /// elaborated. Only these bind dynamically; a later proclamation changes
+    /// nothing here (#800, #819). Excluded from [`PartialEq`].
+    pub dynamic_params: Shared<Vec<u32>>,
+    /// The proclamation number when the body was elaborated: a symbol
+    /// proclaimed after it is lexical in this body. Excluded from
+    /// [`PartialEq`].
+    pub elaborated_at: u32,
 }
 
 impl PartialEq for Vau {
@@ -3415,6 +3510,7 @@ impl From<bool> for LispVal {
                 id: 0, // un-interned; never used as a binding key
                 is_keyword: false,
                 is_dynamic: false,
+                proclaimed_at: 0,
                 special_form: None,
             })))
         } else {
@@ -3452,7 +3548,7 @@ impl From<Vec<LispVal>> for LispVal {
 /// `evaluator::core::err_val`, which is private to the evaluator module and
 /// so not reachable from here.
 fn err_val_display(v: &LispVal) -> String {
-    let s = printer::print(v);
+    let s = printer::print_limited(v, 60);
     if s.chars().count() > 60 {
         let head: String = s.chars().take(57).collect();
         format!("{head}...")
@@ -3758,6 +3854,12 @@ const STDLIB_SOURCES: &[(&str, &str)] = &[
         "47-typed-island.lisp",
         include_str!("../lib/47-typed-island.lisp"),
     ),
+    // ---- The elaborator to Lamedh Core (#893) ----
+    // Opt-in; never autoloaded (D12). Pure Lisp over reader data.
+    (
+        "48-elaborate.lisp",
+        include_str!("../lib/48-elaborate.lisp"),
+    ),
     (
         "97-doc-renderer.lisp",
         include_str!("../lib/97-doc-renderer.lisp"),
@@ -3962,6 +4064,11 @@ const OPTIONAL_MODULES: &[(&str, &str, &str)] = &[
         "47-typed-island.lisp",
         include_str!("../lib/47-typed-island.lisp"),
     ),
+    (
+        "ELABORATE",
+        "48-elaborate.lisp",
+        include_str!("../lib/48-elaborate.lisp"),
+    ),
 ];
 
 /// (source, origin) for `name` (already uppercased) via the first two tiers
@@ -4026,7 +4133,13 @@ pub fn eval_module_source(
     loop {
         rest = reader::skip_ws(rest);
         let form_offset = stripped.len() - rest.len();
-        match reader::read_next_with_depth_limit(rest, env, env.reader_depth_limit()) {
+        match reader::read_next_with_depth_limit_in_source(
+            stripped,
+            form_offset,
+            rest,
+            env,
+            env.reader_depth_limit(),
+        ) {
             Ok(None) => return Ok(()),
             Ok(Some((expr, rem))) => match evaluator::eval(&expr, env) {
                 Ok(_) => rest = rem,
@@ -4334,14 +4447,14 @@ pub fn native_entry(
     env.jit_native_entry(name)
 }
 
-/// Shared `"Unbound variable: ..."` error construction for [`call_function`]
+/// Shared `"unbound variable: ..."` error construction for [`call_function`]
 /// and [`fn_handle`]/[`FnHandle::call`], routed through the same
 /// did-you-mean/CL-ism teaching suffix as the evaluator's own unbound-symbol
 /// error (`teaching_errors::teaching_suffix`) so fast-call errors read
 /// identically to the equivalent `eval_str` failure.
 fn unbound_fn_error(name: &str, env: &Shared<Environment>) -> LispError {
     let suffix = boot::unbound_suffix(name, env);
-    LispError::Generic(format!("Unbound variable: {name}{suffix}"))
+    LispError::Generic(format!("unbound variable: {name}{suffix}"))
 }
 
 /// Evaluate a single line for REPL display, returning a printable string.
@@ -4472,7 +4585,13 @@ fn load_file_inner(
         loop {
             rest = reader::skip_ws(rest);
             let form_offset = src.len() - rest.len();
-            match reader::read_next_with_depth_limit(rest, env, env.reader_depth_limit()) {
+            match reader::read_next_with_depth_limit_in_source(
+                src,
+                form_offset,
+                rest,
+                env,
+                env.reader_depth_limit(),
+            ) {
                 Ok(None) => return Ok(()),
                 Ok(Some((expr, rem))) => {
                     let step = if let Some(include) = include_target(&expr)? {

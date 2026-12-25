@@ -326,7 +326,10 @@ fn load_path(path: &str, env: &Shared<Environment>) -> bool {
     let metadata = match fs::metadata(path) {
         Ok(m) => m,
         Err(e) => {
-            eprintln!("Error getting metadata for {path}: {e}");
+            eprintln!(
+                "error: cannot load {path}: {}",
+                e.to_string().to_lowercase()
+            );
             return false;
         }
     };
@@ -854,7 +857,7 @@ fn is_unloaded_help_call(input: &str, err: &lamedh::LispError) -> bool {
     });
     is_call
         && matches!(err, lamedh::LispError::Generic(m)
-            if m.strip_prefix("Unbound variable: HELP")
+            if m.strip_prefix("unbound variable: HELP")
                 .is_some_and(|rest| rest.is_empty() || rest.starts_with(' ')))
 }
 
@@ -866,14 +869,14 @@ mod tests {
     fn help_autoload_matches_only_a_leading_unbound_help_call() {
         let unbound = |m: &str| lamedh::LispError::Generic(m.to_string());
         let e =
-            unbound("Unbound variable: HELP — defined by library HELP-SYSTEM, which is not loaded");
+            unbound("unbound variable: HELP — defined by library HELP-SYSTEM, which is not loaded");
         assert!(is_unloaded_help_call("(help)", &e));
         assert!(is_unloaded_help_call("  (HELP 'car)", &e));
         assert!(!is_unloaded_help_call("(helper)", &e));
         assert!(!is_unloaded_help_call("(progn (print 1) (help))", &e));
         assert!(!is_unloaded_help_call(
             "(help)",
-            &unbound("Unbound variable: HELPER")
+            &unbound("unbound variable: HELPER")
         ));
     }
 

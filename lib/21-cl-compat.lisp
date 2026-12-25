@@ -6,7 +6,7 @@
 ;;;
 ;;; SETF places supported:
 ;;;   (setf sym v)                  -> (setq sym v)
-;;;   (setf (gethash table k) v)    -> hash write   (either gethash arg order)
+;;;   (setf (gethash table k) v)    -> hash write   (collection first, as GETHASH)
 ;;;   (setf (fetch a i) v)          -> (store a i v)      (also aref)
 ;;;   (setf (elt seq i) v)          -> array/hash-aware store
 ;;;   (setf (name obj) v)           -> (set-name! obj v)  (struct accessors)
@@ -20,7 +20,9 @@
 
 (defun setf-hash-store (table key value)
   "Write VALUE under KEY for a (gethash table key) place — collection
-first, one order (0.3 regularity)."
+first, one order, like GETHASH itself (0.3 regularity). The Common Lisp
+order (gethash key table) is not guessed at here either: a place that
+GETHASH cannot read is not one SETF should write (issue #797)."
   (set-bang table key value)
   value)
 

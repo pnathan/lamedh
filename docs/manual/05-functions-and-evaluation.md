@@ -155,7 +155,7 @@ Extended parameter lists are `defun`-only sugar: a bare `lambda` and
 
 ```lisp
 ((lambda (x &optional y) x) 1 2)
-; Error: &OPTIONAL is not supported in lambda parameter lists (only &REST is)
+; => error &OPTIONAL is not supported in lambda parameter lists (only &REST is)
 ```
 
 And because the expansion is variadic, a `defun` using `&optional` or
@@ -163,6 +163,7 @@ And because the expansion is variadic, a `defun` using `&optional` or
 doesn't try to type it:
 
 ```lisp
+; doc-test: native
 (see-type 'greet)
 ; => (DYNAMIC "variadic or not a plain lambda")
 ```
@@ -243,6 +244,7 @@ original closure otherwise. If inference fails, `defun` silently keeps
 the plain closure — no error:
 
 ```lisp
+; doc-test: native
 (defun sq (x) (* x x))
 (see-type 'sq)
 ; => (CHECKED (FORALL (A) (-> (A) A)))
@@ -253,6 +255,7 @@ attempted and want the syntax to say so. It accepts bare parameters,
 `(param type)` pairs, and an optional return type before the body:
 
 ```lisp
+; doc-test: native
 (defun* scale (x int64) (y int64) (* x y))
 (scale 6 7)
 ; => 42
@@ -269,6 +272,7 @@ ordinary lambda transparently; the function still runs correctly, it
 just doesn't compile:
 
 ```lisp
+; doc-test: native
 (defun* mk (a b) (cons a b))
 (mk 1 2)
 ; => (1 . 2)
@@ -287,17 +291,19 @@ To opt a single `defun` out of the quiet compile attempt, put
 docstring):
 
 ```lisp
+; doc-test: native
 (defun pinned (x)
   (declare (no-compile))
   (+ x 1))
 (see-type 'pinned)
-; => (CHECKED (-> () INT64))
+; => (CHECKED (-> (INT64) INT64))
 ```
 
 To opt out globally for names defined after the declaration, use
 `declaim`:
 
 ```lisp
+; doc-test: native
 (declaim (no-compile pinned2))
 (defun pinned2 (x) (+ x 1))
 (see-type 'pinned2)
@@ -352,12 +358,12 @@ the classic macro hygiene problem:
   (let ((g (gensym)))
     `(let ((,g ,a)) (if ,g ,g ,b))))
 (macroexpand '(my-or 1 2))
-; => (LET ((G0000 1)) (IF G0000 G0000 2))
+; expands to (LET ((G0011 1)) (IF G0011 G0011 2)); the counter varies
 (my-or nil 5)
 ; => 5
 ```
 
-`gensym` returns a fresh, uninterned symbol on every call, so `G0000`
+`gensym` returns a fresh, uninterned symbol on every call, so `G0011`
 here can never collide with a symbol either the macro or the caller wrote
 literally.
 
@@ -380,6 +386,7 @@ a real fexpr: it evaluates a key expression and each candidate left to
 right, unevaluated until it chooses which branch to run:
 
 ```lisp
+; doc-test: require lisp15
 (def x 2)
 (select x (1 'one) (2 'two) (3 'three) 'other)
 ; => TWO
@@ -396,7 +403,7 @@ fexpr does not receive the caller's environment as a value the way a
 (showenv y)
 ; => 5
 (let ((y 5)) (showenv y))
-; Error: Unbound variable: Y
+; Error: unbound variable: Y
 ```
 
 That's exactly why fexprs "compose poorly": code that only sees a fexpr

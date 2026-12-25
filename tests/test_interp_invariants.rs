@@ -209,19 +209,16 @@ fn error_messages_agree_across_paths() {
 }
 
 /// Known pre-existing difference, pinned so it cannot drift further: an
-/// unbound name reads "Unbound variable" on the tree-walker and "unbound
-/// variable" in compiled code. Same text otherwise.
+/// Pre-existing difference, now fixed: the tree-walker said "Unbound
+/// variable" and compiled code "unbound variable". Both say the same text.
 #[test]
-fn unbound_name_errors_differ_only_in_case() {
+fn unbound_name_errors_match_exactly() {
     with_large_stack(|| {
         for expr in ["(undefined-fn-xyz 1)", "unbound-var-xyz"] {
             let walked = run(expr);
             let compiled = run(&format!("(funcall (lambda () {expr}))"));
             assert!(walked.starts_with("ERROR: "), "{walked}");
-            assert!(
-                walked.eq_ignore_ascii_case(&compiled),
-                "{walked} vs {compiled}"
-            );
+            assert_eq!(walked, compiled);
         }
     });
 }
@@ -269,6 +266,60 @@ fn shadowing_builtins_and_globals_agree() {
                 "(progn (setq myop +) (defun use-op () (myop 2 3)) (list (use-op) (progn (setq myop *) (use-op))))"
             ),
             "(5 6) / log ()"
+        );
+    });
+}
+
+#[test]
+fn late_defdynamic_agrees_across_paths() {
+    // #800/#819: specialness is consulted when a form is elaborated. A
+    // function defined before a proclamation keeps its lexical binding AND
+    // its lexical references, so a late defdynamic/defvar changes nothing
+    // already elaborated — identically at toplevel, in a compiled lambda
+    // body, and in a spilled slot frame.
+    with_large_stack(|| {
+        // The #800 reproduction: the compiled LET keeps its lexical binding
+        // and reads it back lexically.
+        assert_eq!(
+            same("(progn (defun ld-f () (let ((ld-x 5)) ld-x)) (defdynamic ld-x 1) (ld-f))"),
+            "5 / log ()"
+        );
+        // A setq inside the early-defined function writes the lexical
+        // binding, not the global dynamic cell.
+        assert_eq!(
+            same(
+                "(progn (defun ld-g () (let ((ld-y 5)) (setq ld-y 6) ld-y)) (defdynamic ld-y 1) (list (ld-g) ld-y))"
+            ),
+            "(6 1) / log ()"
+        );
+        // LET* and FOR binders behave the same.
+        assert_eq!(
+            same(
+                "(progn (defun ld-h () (let* ((ld-z 5) (ld-w (+ ld-z 1))) ld-w)) (defdynamic ld-z 1) (ld-h))"
+            ),
+            "6 / log ()"
+        );
+        assert_eq!(
+            same(
+                "(progn (defun ld-k () (let ((acc 0)) (for (i 0 3) (setq acc (+ acc i))) acc)) (defdynamic i 100) (ld-k))"
+            ),
+            "6 / log ()"
+        );
+        // The stdlib scenario: a user defvar must not break a library
+        // function compiled before it.
+        assert_eq!(
+            same("(progn (defvar n 0) (char-at \"hello\" 2))"),
+            "\"l\" / log ()"
+        );
+        // A closure whose reference was elaborated before the proclamation
+        // keeps its captured lexical binding on every path — the behaviour
+        // the asm port already documents in
+        // conformance/ports/asm-known-divergences.txt.
+        assert_eq!(
+            same(
+                "(progn (defun ld-m (ld-v) (lambda () ld-v)) (setq ld-g2 (ld-m 10)) (defdynamic ld-v 99) (funcall ld-g2))"
+            ),
+            "10 / log ()"
         );
     });
 }

@@ -246,6 +246,7 @@ const LIBRARY_PROBES: &[(&str, &str, Option<&str>)] = &[
         "(progn (defun ti-sq (x) (* x x)) (consp (typed-island '(ti-sq))))",
         Some("T"),
     ),
+    ("elaborate", "(core-term-p '(quote 1))", Some("T")),
 ];
 
 #[test]
@@ -277,7 +278,7 @@ fn every_embedded_library_runs_in_the_core_world() {
                 (Ok(_), None) => {}
                 (Err(e), want) => {
                     let msg = e.to_string();
-                    let missing = msg.contains("Unbound variable")
+                    let missing = msg.contains("unbound variable")
                         || msg.contains("unbound variable")
                         || msg.contains("not loaded")
                         || msg.contains("Not a function");

@@ -30,9 +30,8 @@ fn safe_list_to_vec(list: &LispVal) -> Option<Vec<LispVal>> {
 /// the compiled code will create at run time, innermost last:
 /// - `Slot(ids)` — a lambda call frame with slot storage; a variable
 ///   resolving here becomes `Code::LocalGet`.
-/// - `Opaque(ids)` — a frame without slots (compiled LET in v1); a
-///   variable resolving here stays `Code::Var`, but the level still
-///   counts toward the depth of outer LocalGets.
+/// - `Opaque(ids)` — a frame without slots (`&rest` lambdas, duplicate
+///   `let` binders); a variable resolving here reads that frame's map.
 ///
 /// Thread-local because `compile` is a pure single-threaded recursion; the
 /// guard restores the stack on every exit path.
@@ -41,14 +40,16 @@ enum ScopeLevel {
     Opaque(Vec<u32>),
     /// A compiled `LET*` slot frame part-way through initialisation: ids
     /// before `filled` are bound (slot reads); later ids are binders of
-    /// this frame that are not yet bound, so they shadow outer frames
-    /// without being addressable — they resolve as plain `Var`, which
-    /// finds the slot once filled (e.g. from a closure an earlier init
-    /// created) and the outer binding before.
+    /// this frame that are not yet bound and have no slot address. The
+    /// executor searches the frames from this one outward, which finds the
+    /// slot once filled (e.g. from a closure an earlier init created) and
+    /// the outer binding before.
     SlotPrefix(Vec<u32>, usize),
 }
 
 thread_local! {
+    /// The proclamation number of the elaboration in progress (#819).
+    static COMPILE_NUMBER: std::cell::Cell<u32> = const { std::cell::Cell::new(u32::MAX) };
     static COMPILE_SCOPE: std::cell::RefCell<Vec<ScopeLevel>> =
         const { std::cell::RefCell::new(Vec::new()) };
 }
@@ -70,10 +71,21 @@ impl Drop for ScopeGuard {
     }
 }
 
-/// Resolve a variable use against the compile-time scope stack: `Some`
-/// with (depth, slot) when the nearest binder is a slot frame, `None` when
-/// it is opaque, unbound (global/free), or out of u16 range.
-fn scope_lookup(id: u32) -> Option<(u16, u16)> {
+/// Slot of a binding that has no compile-time slot address: the slot read
+/// misses and the executor looks the symbol up in the frames themselves.
+const NO_SLOT: u16 = u16::MAX;
+
+/// Resolve a variable use against the compile-time scope stack: `Some` with
+/// (depth, slot) when an enclosing form binds it lexically, `None` when it
+/// is dynamic now, unbound (global/free), or out of u16 range. The slot is
+/// [`NO_SLOT`] when the nearest binder is a map frame or a `LET*` variable
+/// that is not yet bound.
+fn scope_lookup(sym: &crate::Symbol) -> Option<(u16, u16)> {
+    // A parameter that is dynamic now is bound in the symbol cell, never in
+    // a frame.
+    if is_special(sym) {
+        return None;
+    }
     COMPILE_SCOPE.with(|s| {
         let stack = s.borrow();
         for (depth, level) in stack.iter().rev().enumerate() {
@@ -82,11 +94,13 @@ fn scope_lookup(id: u32) -> Option<(u16, u16)> {
                 ScopeLevel::Opaque(ids) => (ids, 0),
                 ScopeLevel::SlotPrefix(ids, filled) => (ids, *filled),
             };
-            if let Some(pos) = ids.iter().position(|p| *p == id) {
-                if pos < filled && depth <= u16::MAX as usize && pos <= u16::MAX as usize {
-                    return Some((depth as u16, pos as u16));
-                }
-                return None; // nearest binder shadows; opaque stays Var
+            if let Some(pos) = ids.iter().position(|p| *p == sym.id) {
+                let slot = if pos < filled {
+                    u16::try_from(pos).ok()?
+                } else {
+                    NO_SLOT
+                };
+                return Some((u16::try_from(depth).ok()?, slot));
             }
         }
         None
@@ -110,11 +124,30 @@ fn param_scope_ids(params: &LispVal) -> Option<Vec<u32>> {
     Some(ids)
 }
 
+/// Every parameter symbol of a proper or dotted parameter list, without the
+/// `&REST` marker.
+fn param_symbols(params: &LispVal) -> Vec<&Shared<SharedCell<crate::Symbol>>> {
+    let mut out = Vec::new();
+    let mut rest = params;
+    while let LispVal::Cons(cell) = rest {
+        if let LispVal::Symbol(s) = &cell.car
+            && s.borrow().name != "&REST"
+        {
+            out.push(s);
+        }
+        rest = &cell.cdr;
+    }
+    if let LispVal::Symbol(s) = rest {
+        out.push(s);
+    }
+    out
+}
+
 /// The scope level a lambda's call frame contributes. Simple parameter
 /// lists get a `Slot` level (direct slot addressing). `&REST` (and other
 /// non-simple) lists still create ONE runtime frame per call — apply binds
 /// through the map — so the body must compile under an `Opaque` level:
-/// its own params resolve as plain `Var`, while references to ENCLOSING
+/// its own params resolve through that frame's map, while references to ENCLOSING
 /// slot frames count this frame in their `LocalGet` depth. Compiling such
 /// a body scopeless made every outer `LocalGet` one frame short — a
 /// closure with `&rest` under an intervening `LET` read the let's slots
@@ -123,25 +156,38 @@ fn param_scope_level(params: &LispVal) -> ScopeLevel {
     if let Some(ids) = param_scope_ids(params) {
         return ScopeLevel::Slot(ids);
     }
-    let mut ids = Vec::new();
-    if let Some(list) = safe_list_to_vec(params) {
-        for p in &list {
-            if let LispVal::Symbol(s) = p
-                && s.borrow().name != "&REST"
-            {
-                ids.push(s.borrow().id);
-            }
-        }
-    }
+    let ids = param_symbols(params)
+        .iter()
+        .map(|s| s.borrow().id)
+        .collect();
     ScopeLevel::Opaque(ids)
 }
 
 /// Compile a lambda body under its parameter scope (issue #200 M3): the
 /// raw-`(lambda …)` path in `make_lambda` enters here so its body gets the
 /// same lexical addressing as bodies compiled via `MakeLambda`.
-pub(super) fn compile_lambda_body(params: &LispVal, body: &LispVal) -> Shared<crate::Code> {
-    let _g = ScopeGuard::push(param_scope_level(params));
-    compile(body)
+pub(super) fn compile_lambda_body(
+    params: &LispVal,
+    body: &LispVal,
+    number: u32,
+) -> Shared<crate::Code> {
+    with_compile_number(number, || {
+        let _g = ScopeGuard::push(param_scope_level(params));
+        compile(body)
+    })
+}
+
+/// Compile as of proclamation `number`.
+fn with_compile_number<T>(number: u32, f: impl FnOnce() -> T) -> T {
+    let outer = COMPILE_NUMBER.replace(number);
+    let out = f();
+    COMPILE_NUMBER.set(outer);
+    out
+}
+
+/// `true` when `sym` is dynamic for the code being compiled.
+fn is_special(sym: &crate::Symbol) -> bool {
+    sym.is_dynamic && sym.proclaimed_at <= COMPILE_NUMBER.get()
 }
 
 pub(super) fn compile(form: &LispVal) -> Shared<crate::Code> {
@@ -170,7 +216,7 @@ fn compile_inner(form: &LispVal) -> crate::Code {
             } else if has_special {
                 // A bare special-form name used as a value — very rare, fall back.
                 Code::Interp(form.clone())
-            } else if let Some((depth, slot)) = scope_lookup(s.borrow().id) {
+            } else if let Some((depth, slot)) = scope_lookup(&s.borrow()) {
                 // Compile-time-resolved lexical parameter (issue #200 M3).
                 Code::LocalGet {
                     depth,
@@ -377,7 +423,7 @@ fn compile_let(rest: &LispVal, form: &LispVal) -> crate::Code {
         };
         if let LispVal::Symbol(s) = &pair[0] {
             let sb = s.borrow();
-            if sb.is_dynamic || check_bindable(&sb.name, "LET").is_err() {
+            if is_special(&sb) || check_bindable(&sb.name, "LET").is_err() {
                 // Dynamic bindings require RAII guards; constant/keyword
                 // targets must error via the tree-walker (#237) — fall back.
                 return Code::Interp(form.clone());
@@ -460,7 +506,7 @@ fn compile_let_star(rest: &LispVal, form: &LispVal) -> crate::Code {
             return Code::Interp(form.clone());
         };
         let sb = s.borrow();
-        if sb.is_dynamic || check_bindable(&sb.name, "LET*").is_err() {
+        if is_special(&sb) || check_bindable(&sb.name, "LET*").is_err() {
             return Code::Interp(form.clone());
         }
         pairs.push((sb.id, pair[1].clone()));
@@ -517,10 +563,17 @@ fn compile_let_star(rest: &LispVal, form: &LispVal) -> crate::Code {
 ///
 /// Each `vi` must be a bare symbol; a malformed (odd-length, or non-symbol
 /// variable) form falls back so the tree-walker reports the right error.
-/// `Environment::update` already handles dynamic vs. lexical resolution (and
-/// creates the variable in the current environment if unbound), matching the
-/// tree-walker's `SETQ` semantics exactly — no dynamic-binding RAII is needed
-/// here because `setq` mutates an existing cell rather than installing one.
+/// A target the compile-time scope stack resolves to a slot frame is
+/// recorded in the [`crate::SetTarget`]: the write goes to that slot, so it
+/// stays with the lexical binding the way the function's reads do under the
+/// elaboration-time rule (#800, #819) — a later proclamation of the name
+/// must not divert the write to the dynamic cell while reads stay lexical.
+/// Unresolved targets (free, or dynamic now) go through
+/// [`Environment::update_sym`], which already handles dynamic vs. lexical resolution (and creates the
+/// variable in the current environment if unbound), matching the
+/// tree-walker's `SETQ` semantics exactly — no dynamic-binding RAII is
+/// needed because `setq` mutates an existing cell rather than installing
+/// one.
 fn compile_setq(rest: &LispVal, form: &LispVal) -> crate::Code {
     use crate::Code;
     let forms = match safe_list_to_vec(rest) {
@@ -534,7 +587,14 @@ fn compile_setq(rest: &LispVal, form: &LispVal) -> crate::Code {
             // Constant/keyword targets (T, :FOO) fall back to the tree-walker
             // so the SETQ arm raises its "cannot rebind" error (issue #237).
             LispVal::Symbol(s) if check_bindable(&s.borrow().name, "SETQ").is_ok() => {
-                pairs.push((s.clone(), compile(&pair[1])))
+                let slot = scope_lookup(&s.borrow());
+                pairs.push((
+                    crate::SetTarget {
+                        sym: s.clone(),
+                        slot,
+                    },
+                    compile(&pair[1]),
+                ))
             }
             _ => return Code::Interp(form.clone()),
         }
@@ -580,7 +640,7 @@ fn compile_for(rest: &LispVal, form: &LispVal) -> crate::Code {
     let var_id = match &spec[0] {
         LispVal::Symbol(s) => {
             let sb = s.borrow();
-            if sb.is_dynamic || check_bindable(&sb.name, "FOR").is_err() {
+            if is_special(&sb) || check_bindable(&sb.name, "FOR").is_err() {
                 return Code::Interp(form.clone());
             }
             sb.id
@@ -655,7 +715,11 @@ fn compile_lambda(rest: &LispVal, form: &LispVal) -> crate::Code {
             Shared::new(Code::Seq(body_forms.iter().map(compile).collect()))
         }
     };
+    // Parameter specialness is fixed now, when the enclosing body is
+    // elaborated, not when the closure is later constructed (#800, #819).
+    let elaborated_at = COMPILE_NUMBER.get();
     Code::MakeLambda {
+        elaborated_at,
         params: params.clone(),
         body_forms,
         compiled_body,
@@ -775,8 +839,9 @@ fn exec_call(
     }
 }
 
-/// Value of a `Code::LocalGet`: the direct slot read, or full resolution
-/// on the rare fallbacks (see the variant's docs).
+/// Value of a `Code::LocalGet`: the direct slot read, or the nearest frame
+/// binding, or full resolution on the rare fallbacks (see the variant's
+/// docs).
 #[inline]
 fn local_get_value(
     depth: u16,
@@ -784,15 +849,22 @@ fn local_get_value(
     sym: &Shared<SharedCell<crate::Symbol>>,
     env: &Shared<Environment>,
 ) -> Result<LispVal, LispError> {
-    // Fast path: direct slot read, no symbol resolution, no hashing.
-    // Fallbacks (each rare, each preserving exact tree-walker
-    // semantics): the symbol was made dynamic after compilation
-    // (shallow cell wins over lexical storage), or some binding
-    // path bound this frame through the map instead of slots.
-    let dynamic_now = env.has_any_dynamic() && sym.borrow().is_dynamic;
-    if !dynamic_now && let Some(v) = env.local_get(depth, slot) {
+    // Fast path: direct slot read, no symbol resolution, no hashing. The
+    // read is final even when the symbol has been proclaimed dynamic since
+    // compilation: the binding was elaborated lexically and, per the
+    // elaboration-time rule (#800, #819), the reference stays lexical with
+    // it — a late proclamation redirects nothing already elaborated.
+    if let Some(v) = env.local_get(depth, slot) {
         return Ok(v);
     }
+    // The frame at `depth` keeps the binding in its map (a tree-walker
+    // `apply` call path builds no routing), or is a `LET*` frame that has
+    // not bound it yet: search the frames, still lexically.
+    if let Some(v) = env.local_get_lexical(sym) {
+        return Ok(v);
+    }
+    // No frame binds the symbol (a `LET*` init that reads a global of the
+    // same name): full resolution reads the symbol cell.
     var_value(sym, env)
 }
 
@@ -838,6 +910,7 @@ pub(super) fn exec_step(
             params,
             body_forms,
             compiled_body,
+            elaborated_at,
         } => {
             // Reconstruct the same raw body form `make_lambda` would build (a
             // lone expression, or a PROGN wrapper for several) so the closure's
@@ -853,6 +926,7 @@ pub(super) fn exec_step(
                 params,
                 &final_body,
                 compiled_body.clone(),
+                *elaborated_at,
                 env,
             )))
         }
@@ -1005,13 +1079,21 @@ pub(super) fn exec_step(
             // Not a tail position: SETQ's result is the last assigned value,
             // an ordinary (non-tail) expression result.
             let mut last = None;
-            for (sym, init) in pairs {
+            for (target, init) in pairs {
                 let val = exec(init, env)?;
-                // Symbol-aware update (issue #285): a gensym target writes
-                // its own cell/frame entry, not an interned twin. update_sym
-                // takes only short-lived borrows of `sym` internally, so the
-                // issue #156 borrow-discipline concern does not apply.
-                Environment::update_sym(env, sym, val.clone());
+                // A compile-time-resolved target writes its slot directly
+                // (#800, #819), or the nearest frame binding when that slot
+                // does not exist at run time; when no frame binds the
+                // symbol, fall back to the symbol-aware update, which
+                // handles dynamic vs. lexical resolution. Symbol-aware update (issue #285): a gensym
+                // target writes its own cell/frame entry, not an interned
+                // twin. update_sym takes only short-lived borrows of `sym`
+                // internally, so the issue #156 borrow-discipline concern
+                // does not apply.
+                match target.slot {
+                    Some((depth, slot)) if env.local_set(depth, slot, &target.sym, &val) => {}
+                    _ => Environment::update_sym(env, &target.sym, val.clone()),
+                }
                 last = Some(val);
             }
             Ok(TcoStep::Done(Ok(last.unwrap_or(LispVal::Nil))))
@@ -1143,6 +1225,9 @@ fn call_step(
             _ => LispVal::Nil,
         };
         let arg_forms = list_to_vec_ctx(&rest, "MACRO")?;
+        if let LispVal::Cons(c) = original {
+            super::functions::check_named_arity(&c.car, &func, arg_forms.len())?;
+        }
         let before = super::core::kernel_fuel_remaining();
         let expanded = expand_macro(m, &arg_forms, env)?;
         // Steps the expansion took. Inside the post-exhaustion grace
@@ -1155,7 +1240,7 @@ fn call_step(
         };
         // Only a successful expansion is cached — an expansion that
         // errors must be retried on the next call, never memoized.
-        let compiled = compile(&expanded);
+        let compiled = with_compile_number(env.elaboration_number(), || compile(&expanded));
         *expansion.borrow_mut() = Some(CachedExpansion {
             macro_id: m.clone(),
             code: compiled.clone(),
@@ -1171,7 +1256,10 @@ fn call_step(
     // operator expression (#226).
     if matches!(func, LispVal::Fexpr(_) | LispVal::Vau(_)) {
         let rest = match original {
-            LispVal::Cons(c) => c.cdr.clone(),
+            LispVal::Cons(c) => {
+                super::functions::check_named_arity_unevaluated(&c.car, &func, &c.cdr)?;
+                c.cdr.clone()
+            }
             _ => LispVal::Nil,
         };
         return apply_unevaluated(&func, &rest, env);
@@ -1189,6 +1277,30 @@ fn call_step(
     for a in args {
         eval_args.push(exec(a, env)?);
     }
+    if let LispVal::Cons(c) = original {
+        super::functions::check_named_arity(&c.car, &func, eval_args.len())?;
+    }
+
+    // A compiled lambda with a dynamic parameter: bind with guards and hand
+    // body and guards to the running trampoline, so tail calls stay tail
+    // calls. `apply` would start a nested `exec` for each iteration.
+    if let LispVal::Lambda(ref lambda) = func
+        && lambda.compiled.is_some()
+        && lambda_params_dynamic(lambda)
+    {
+        if let LispVal::Cons(c) = original
+            && let LispVal::Symbol(name) = &c.car
+        {
+            let id = name.borrow().id;
+            if let Some(op) = env.intrinsic_for(id, lambda, eval_args.len())
+                && let Some(r) = super::intrinsics::call_intrinsic(op, &eval_args, env)
+            {
+                return Ok(TcoStep::Done(r));
+            }
+            crate::evaluator::core::bt_note_tail(id);
+        }
+        return super::special_forms::enter_lambda(lambda, eval_args, env);
+    }
 
     // TCO for compiled lambdas (fixed-arity or `&rest`): skip the Rust
     // frame entirely by setting up the child env and looping.
@@ -1201,7 +1313,7 @@ fn call_step(
     // the cheap first check.)
     if let LispVal::Lambda(ref lambda) = func
         && let Some(ref compiled_body) = lambda.compiled
-        && !lambda_params_dynamic(lambda, env)
+        && !lambda_params_dynamic(lambda)
     {
         // Backtrace frame for the compiled fast path (see
         // eval_application for the tree-walker twin).
@@ -1229,6 +1341,7 @@ fn call_step(
                     lambda.env.clone(),
                     lambda.param_routing.clone(),
                     eval_args,
+                    lambda.elaborated_at,
                 ));
             }
             Some(rest_param_id) if eval_args.len() >= lambda.params.len() => {
@@ -1243,6 +1356,7 @@ fn call_step(
                     eval_args,
                 );
                 new_env.set_id(rest_param_id, vec_to_list(rest));
+                new_env.set_horizon(lambda.elaborated_at);
                 return Ok(TcoStep::ExecTail(compiled_body.clone(), new_env));
             }
             // Arity mismatch — fall through to `apply` for the error.
@@ -1255,18 +1369,9 @@ fn call_step(
     Ok(TcoStep::Done(apply(&func, &eval_args, env)))
 }
 
-/// True when any of `lambda`'s parameters (fixed or `&rest`) is a dynamic
-/// symbol — the case the compiled TCO fast path must leave to `apply`'s
-/// DynamicBinding guards. The world-global `has_any_dynamic()` flag is the
-/// cheap first check; only when some dynamic variable exists anywhere do we
-/// pay the per-param flag lookups.
-pub(super) fn lambda_params_dynamic(lambda: &crate::Lambda, env: &Shared<Environment>) -> bool {
-    if !env.has_any_dynamic() {
-        return false;
-    }
-    lambda
-        .param_ids
-        .iter()
-        .chain(lambda.rest_param_id.iter())
-        .any(|id| env.symbol_id_is_dynamic(*id))
+/// True when any of `lambda`'s parameters (fixed or `&rest`) was dynamic when
+/// the closure was elaborated — the case the compiled TCO fast path must
+/// leave to `apply`'s DynamicBinding guards.
+pub(super) fn lambda_params_dynamic(lambda: &crate::Lambda) -> bool {
+    !lambda.dynamic_params.is_empty()
 }

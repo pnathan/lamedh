@@ -22,7 +22,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { LamedhWasm } from '../../wasm/lamedh.mjs';
 
-const EXPECTED_TOTAL = 144;
+const EXPECTED_TOTAL = 145;
 const HERE = dirname(fileURLToPath(import.meta.url));
 const ROOT = join(HERE, '..', '..');
 
