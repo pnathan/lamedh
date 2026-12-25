@@ -517,13 +517,15 @@ FACT2 => 6
 The unit underneath both is the **kernel step**: one trampoline iteration
 — every `eval`/`exec` entry, and every tail step a loop or tail call
 takes. `(step-count form...)` evaluates `form...` and returns `(steps
-. value)`:
+. value)`. It counts what a fuel budget would be charged
+([fuel.md](../fuel.md)), so it also counts the size of the form and the
+size prices of builtins:
 
 ```lisp
 ; doc-test: require instrument
 ; doc-test: no-fuel
 (step-count (+ 1 2))
-; => (11 . 3)
+; => (14 . 3)
 ```
 
 `(time form...)` evaluates `form...`, prints `(TIME-MS ms)`, and returns

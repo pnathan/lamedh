@@ -5,8 +5,8 @@ operation, and a fence stops the program when its budget cannot pay for the
 next one. The model is Ethereum's gas.
 
 > **Status: adopted, partly implemented.** Paul adopted these rules on #809
-> (2026-12-25). The Rust host implements F1 to F7 and every price
-> below except the entry price of F9. The other hosts follow `KERNEL.md` Part X.
+> (2026-12-25). The Rust host implements F1 to F9 and every price
+> below. The other hosts follow `KERNEL.md` Part X.
 > [What changes](#what-changes-from-today) lists what is left.
 
 This is **price list version 1**. A change to any price, or to a rule that
@@ -129,7 +129,9 @@ The definition forms are the exception. `defun`, `defun*`, `defun-typed`,
 `defmacro` and `defexpr` cost 2 units each time they are evaluated, the same as
 `(def f (lambda ...))`, although some of them are library macros that also call
 the compiler. The 2 units replace every charge for expanding them. The entry
-price of the written form (F9) is still paid. `defun*`, `defun-typed`,
+price of the written form (F9) is still paid, and so are the macros that the
+body calls. If a program redefines a function that the library's `defun` calls,
+a host charges the extra work. `defun*`, `defun-typed`,
 `declare-typed` and `defstruct-typed` also cost `T` of the form at each
 evaluation, because each evaluation checks its types, and a failed check is an
 error that the program sees.
@@ -138,11 +140,15 @@ error that the program sees.
 
 Before it is evaluated, code costs `T` of its text (see [Size](#size)). This is
 charged once for each top-level form, each form given to `eval`, and each result
-of expanding a macro. Running the code afterwards costs only its steps.
+of expanding a macro. Running the code afterwards costs only its steps. An atom
+costs 0, except a string or a very long symbol.
 
 Whoever causes a macro to be expanded pays for the expander's work, once per
 expansion. When expansion happens is set by #814: at the definition that
-contains the call, or just before evaluation for a top-level or `eval` form.
+contains the call, or just before evaluation for a top-level or `eval` form. A
+macro call inside a `with-fuel` form that is itself read as code is therefore
+expanded, and paid for, outside that fence. To limit the expansion of code that
+is not trusted, pass it as data: `(with-fuel n (eval form))`.
 
 ### F10. The host's own work is not charged
 
@@ -171,6 +177,8 @@ A function, operative, `let` or `let*` body of two or more forms counts as a
 `progn` form, so it costs 1 more than its parts. The bodies of `while`, `for`,
 `cond`, `block`, `catch`, `unwind-protect`, `handler-case`, `with-fuel` and
 `with-capabilities` do not.
+
+A macro call costs 1 each time it is evaluated, plus the steps of its expansion.
 
 These counts are checked against the interpreter by
 `tests/test_fuel_price_list.rs`. They leave out the entry price of F9.
@@ -471,8 +479,6 @@ effects and no other way to fail.
 | Today | Under these rules |
 | --- | --- |
 | `or`, `and`, `progn` and others copy all their parts before running | Not allowed (F10) |
-| Macro expansion is replayed at every run of a call | Paid once (F9) |
-| `eval` pays only for steps | The form's size too (F9) |
 
 ## Prices to confirm by measurement
 

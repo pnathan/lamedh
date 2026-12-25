@@ -44,6 +44,10 @@ use std::fmt;
 use std::hash::BuildHasherDefault;
 use std::path::PathBuf;
 
+/// The definition forms that are macros of the library. Each evaluation of one
+/// has a fixed price (docs/fuel.md F8).
+const DEFINITION_MACROS: &[&str] = &["DEFUN"];
+
 thread_local! {
     /// Per-thread prototype worlds behind [`Environment::with_stdlib`] /
     /// [`Environment::with_prelude`]: built once per thread by the real
@@ -3328,9 +3332,19 @@ impl Environment {
     pub(crate) fn fix_operators(&self) {
         let fixed = crate::jit::FIXED_OPERATORS
             .iter()
+            .chain(DEFINITION_MACROS)
             .filter_map(|name| Some((name.to_string(), self.get(name)?)))
             .collect();
         *self.shared.fixed_operators.borrow_mut() = fixed;
+    }
+
+    /// Is `m` the library's own `defun`, which has a price of its own
+    /// (docs/fuel.md F8)?
+    pub(crate) fn is_definition_macro(&self, m: &Shared<crate::Macro>) -> bool {
+        let fixed = self.shared.fixed_operators.borrow();
+        DEFINITION_MACROS.iter().any(
+            |name| matches!(fixed.get(*name), Some(LispVal::Macro(own)) if Shared::ptr_eq(own, m)),
+        )
     }
 
     /// The meaning of the operator `name` in typed code: what the library bound

@@ -89,11 +89,15 @@
 (def $param-keyword
   (lambda (sym) (intern (concat ":" (princ-to-string sym)))))
 
+(def $rev
+  (lambda (l out) (if (atom l) out ($rev (cdr l) (cons (car l) out)))))
+
 (def $split-params
-  ;; -> (fixed optionals rest-sym keys), each spec normalized to (sym default)
+  ;; -> (fixed optionals rest-sym keys), each spec normalized to (sym default).
+  ;; The lists are built in reverse, so the work grows with the parameters.
   (lambda (ps mode fixed opts rest keys)
     (if (atom ps)
-        (cons fixed (cons opts (cons rest (cons keys ()))))
+        (cons ($rev fixed ()) (cons ($rev opts ()) (cons rest (cons ($rev keys ()) ()))))
         (if (eq (car ps) '&optional)
             ($split-params (cdr ps) 'opt fixed opts rest keys)
             (if (eq (car ps) '&key)
@@ -103,19 +107,19 @@
                                    (car (cdr ps)) keys)
                     (if (eq mode 'fix)
                         ($split-params (cdr ps) mode
-                                       (append fixed (cons (car ps) ())) opts rest keys)
+                                       (cons (car ps) fixed) opts rest keys)
                         (if (eq mode 'opt)
                             ($split-params (cdr ps) mode fixed
-                                           (append opts (cons (if (atom (car ps))
-                                                                  (cons (car ps) (cons () ()))
-                                                                  (car ps))
-                                                              ()))
+                                           (cons (if (atom (car ps))
+                                                     (cons (car ps) (cons () ()))
+                                                     (car ps))
+                                                 opts)
                                            rest keys)
                             ($split-params (cdr ps) mode fixed opts rest
-                                           (append keys (cons (if (atom (car ps))
-                                                                  (cons (car ps) (cons () ()))
-                                                                  (car ps))
-                                                              ()))))))))))) 
+                                           (cons (if (atom (car ps))
+                                                     (cons (car ps) (cons () ()))
+                                                     (car ps))
+                                                 keys)))))))))) 
 
 (def $opt-bindings
   (lambda (opts g)

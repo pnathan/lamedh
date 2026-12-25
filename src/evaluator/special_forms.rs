@@ -230,7 +230,7 @@ fn apply_indirect_step(
                 let (f, values) = spread_apply(&args, env)?;
                 if let LispVal::Macro(m) = &f {
                     let expanded = expand_macro(m, &values, env)?;
-                    return whole_form_step(&expanded, env);
+                    return whole_form_step(&entered(expanded)?, env);
                 }
                 args = crate::environment::SlotVec::from_vec(values);
                 f
@@ -238,7 +238,7 @@ fn apply_indirect_step(
             LispVal::Builtin(BuiltinFunc::Eval)
                 if let [form, LispVal::Environment(e)] = &args[..] =>
             {
-                return whole_form_step(form, e);
+                return whole_form_step(&entered(form.clone())?, e);
             }
             LispVal::Builtin(BuiltinFunc::Funcall | BuiltinFunc::Eval) => {
                 return Ok(TcoStep::Done(apply_owned(&func, args, env)));
@@ -265,7 +265,7 @@ pub(super) fn apply_unevaluated(
     if let LispVal::Macro(m) = func {
         let args_list = list_to_vec_ctx(rest, "MACRO")?;
         let expanded = expand_macro(m, &args_list, env)?;
-        return whole_form_step(&expanded, env);
+        return whole_form_step(&entered(expanded)?, env);
     }
 
     if let LispVal::Vau(vau) = func {
@@ -1225,7 +1225,7 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
                                 }
                                 // Quoted definitions are data: not expanded yet.
                                 let v = if quoted {
-                                    super::expand::eval(&def_pair[1], env)?
+                                    super::expand::eval_entered(&def_pair[1], env)?
                                 } else {
                                     interp(&def_pair[1], env)?
                                 };
@@ -1244,6 +1244,7 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
                     SpecialForm::Defexpr | SpecialForm::Defmacro => {
                         let is_defexpr = matches!(sf_tag, Some(SpecialForm::Defexpr));
                         let form_name = if is_defexpr { "DEFEXPR" } else { "DEFMACRO" };
+                        charge_kernel_fuel_n(DEFINITION_PRICE)?;
                         let args = list_to_vec_ctx(rest, form_name)?;
                         if args.len() < 3 || args.len() > 4 {
                             return Ok(TcoStep::Done(Err(LispError::Generic(format!(
@@ -1417,6 +1418,7 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
                         // running language.
                         let form = LispVal::cons(first.clone(), rest.clone());
                         check_definable_head(rest, "DEFUN-TYPED")?;
+                        charge_kernel_fuel_n(DEFINITION_PRICE)?;
                         // The types are checked at every evaluation.
                         prices::charge_tree(&form)?;
                         match env.jit_define(&form) {
@@ -1505,7 +1507,7 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
                         let args = list_to_vec_ctx(rest, "JIT-OPTIMIZE")?;
                         let sym = match args.first() {
                             Some(LispVal::Symbol(s)) => Some(s.clone()),
-                            Some(form) => match super::expand::eval(form, env)? {
+                            Some(form) => match super::expand::eval_entered(form, env)? {
                                 LispVal::Symbol(ref s) => Some(s.clone()),
                                 _ => None,
                             },
@@ -2244,6 +2246,9 @@ pub(super) fn eval_defun_star(
     };
     let name = name_sym.borrow().name.clone();
     check_definable(&name, "DEFUN*")?;
+    // One more for the cons of the operator, and the size of the rest, as the
+    // types are checked at every evaluation.
+    charge_kernel_fuel_n(DEFINITION_PRICE + 1)?;
     prices::charge_tree(rest)?;
 
     let mut i = 1usize;

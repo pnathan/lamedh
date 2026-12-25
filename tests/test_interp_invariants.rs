@@ -435,19 +435,19 @@ fn min_fuel(call: &str) -> u64 {
 #[test]
 fn kernel_step_counts_are_pinned() {
     with_large_stack(|| {
-        assert_eq!(pin("(step-count (sumsq 10))"), "(190 . 285)");
-        assert_eq!(pin("(step-count (kern 3))"), "(140 . -1.3229445447513668)");
-        assert_eq!(pin("(step-count (tc 20 0))"), "(317 . 20)");
-        assert_eq!(pin("(step-count (fact 10))"), "(142 . 3628800)");
+        assert_eq!(pin("(step-count (sumsq 10))"), "(192 . 285)");
+        assert_eq!(pin("(step-count (kern 3))"), "(142 . -1.3229445447513668)");
+        assert_eq!(pin("(step-count (tc 20 0))"), "(320 . 20)");
+        assert_eq!(pin("(step-count (fact 10))"), "(144 . 3628800)");
         assert_eq!(
             pin("(step-count (rev5 1 'a' 1.5f0 car -0.0))"),
-            "(21 -0.0 <builtin> 1.5f0 'a' 1)"
+            "(27 -0.0 <builtin> 1.5f0 'a' 1)"
         );
         assert_eq!(
             pin("(step-count (let ((c (mk-counter))) (funcall c) (funcall c)))"),
-            "(30 . 2)"
+            "(42 . 2)"
         );
-        assert_eq!(pin("(step-count (+ 1 (* 2 3) (- 4 5)))"), "(18 . 6)");
+        assert_eq!(pin("(step-count (+ 1 (* 2 3) (- 4 5)))"), "(28 . 6)");
     });
 }
 

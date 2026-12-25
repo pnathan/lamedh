@@ -339,25 +339,93 @@ pub fn set_kernel_fuel(fuel: Option<u64>) -> Option<u64> {
     })
 }
 
-/// Work of the host that was paid for as a whole: while this lives, an armed
-/// budget stays armed and is not charged.
-pub(crate) struct PaidWork(i64);
+/// Work of the host with a price of its own (docs/fuel.md F8, F10): while this
+/// lives, the budget stays armed and the first `allowance` units used are not
+/// charged. A program can redefine the library functions that such work calls,
+/// so what goes past the allowance is charged as usual.
+pub(crate) struct PaidWork {
+    entered: bool,
+}
+
+/// The paid work in progress.
+#[derive(Clone, Copy)]
+struct Paid {
+    /// The budget, by [`Budget::id`].
+    budget: u64,
+    /// The counter when it began, with the allowance added.
+    start: i64,
+    allowance: i64,
+}
+
+thread_local! {
+    static PAID: Cell<Option<Paid>> = const { Cell::new(None) };
+}
 
 impl PaidWork {
-    pub(crate) fn enter() -> PaidWork {
-        PaidWork(KERNEL_FUEL.with(|f| {
-            let left = f.get();
-            if left >= 0 {
-                f.set(i64::MAX);
-            }
-            left
-        }))
+    /// An allowance that is never used up.
+    pub(crate) const UNLIMITED: u64 = 1 << 61;
+
+    pub(crate) fn enter(allowance: u64) -> PaidWork {
+        let entered = kernel_fuel_armed() && PAID.get().is_none() && !BUDGET.get().exhausted;
+        if entered {
+            let left = KERNEL_FUEL.get();
+            let start = left.saturating_add_unsigned(allowance);
+            KERNEL_FUEL.set(start);
+            PAID.set(Some(Paid {
+                budget: BUDGET.get().id,
+                start,
+                allowance: start - left,
+            }));
+        }
+        PaidWork { entered }
     }
+}
+
+/// The paid work `p`, if its budget is still the current one and not spent.
+fn still_paid(p: &Option<Paid>) -> Option<Paid> {
+    let budget = BUDGET.get();
+    p.filter(|p| kernel_fuel_armed() && !budget.exhausted && budget.id == p.budget)
 }
 
 impl Drop for PaidWork {
     fn drop(&mut self) {
-        KERNEL_FUEL.with(|f| f.set(self.0));
+        if self.entered
+            && let Some(p) = still_paid(&PAID.take())
+        {
+            let used = p.start - KERNEL_FUEL.get();
+            KERNEL_FUEL.set(p.start - used.max(p.allowance));
+        }
+    }
+}
+
+/// A part of paid work that is charged all the same: the program's own code.
+pub(crate) struct ChargedPart {
+    outer: Option<Paid>,
+    /// The part of the allowance not used when this began.
+    unused: i64,
+}
+
+impl ChargedPart {
+    pub(crate) fn enter() -> ChargedPart {
+        let outer = still_paid(&PAID.take());
+        let unused = outer.map_or(0, |p| (p.allowance - (p.start - KERNEL_FUEL.get())).max(0));
+        if outer.is_some() {
+            KERNEL_FUEL.set(KERNEL_FUEL.get() - unused);
+        }
+        ChargedPart { outer, unused }
+    }
+}
+
+impl Drop for ChargedPart {
+    fn drop(&mut self) {
+        PAID.set(still_paid(&self.outer).map(|p| {
+            let left = KERNEL_FUEL.get() + self.unused;
+            KERNEL_FUEL.set(left);
+            Paid {
+                start: left + (p.allowance - self.unused),
+                ..p
+            }
+        }));
     }
 }
 
