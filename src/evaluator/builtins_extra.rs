@@ -191,7 +191,7 @@ pub(super) fn apply_io_op(
                 ));
             }
             if let LispVal::Number(n) = &args[0] {
-                let n = (*n).max(0) as usize;
+                let n = checked_size("spaces", (*n).max(0) as u64)?;
                 print!("{}", " ".repeat(n));
                 use std::io::Write;
                 let _ = std::io::stdout().flush();

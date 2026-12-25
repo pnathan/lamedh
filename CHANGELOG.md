@@ -1,5 +1,26 @@
 # v0.5.1 — unreleased
 
+- **Security: a spawned thread can no longer hold authority its parent lacks
+  (#781, #783).** The `spawn-thread` builtin granted whatever capabilities it
+  was asked for; only the `spawn` operative that usually calls it checked the
+  parent. One direct call ran a shell command under `--sandbox`, inside
+  `with-capabilities '()` and in the MCP server. Versions 0.3.0 to 0.5.0 are
+  affected. The builtin now intersects the request with what the parent
+  effectively holds, and the child inherits the parent's fence on custom
+  capabilities. A child's fuel is at most what its parent has left, and the
+  child can no longer lift it with `(kernel-fuel-set! nil)`.
+  **Breaking for embedders:** while a `set_net_policy` or `set_os_policy`
+  callback is installed, the capabilities it scopes are withheld from
+  children, because the callback cannot cross threads; before, a child ran
+  without the policy. The SBCL port has the same fixes.
+- **`(clone-interpreter)` under a small fuel budget no longer ends the process
+  (#783).** Loading the library no longer spends the caller's fuel.
+- **A size a program asks for is an error when it cannot be had, not an abort
+  (#801).** `(spaces n)` and `(os-random-bytes* n)` signal an error above
+  16,777,216, the ceiling of `array`. `read-file-section`, `port-read-bytes*`
+  and `udp-receive-from*` signal an error when a buffer of the requested size
+  cannot be allocated.
+
 - **Lean Lamedh runs real programs (#1017, #1018, #1019).** `lamedh-core-ref
   --run FILE...` evaluates surface source, and `skin/lamedh FILE` runs a
   program in the default world: `skin/skin.lisp` defines the surface forms and

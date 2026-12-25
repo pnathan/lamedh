@@ -1974,7 +1974,7 @@ impl PortObj {
         if !self.readable {
             return Err(std::io::Error::other("port is not readable"));
         }
-        let mut buf = vec![0u8; max];
+        let mut buf = zeroed_buffer(max)?;
         let n = self.read_into(&mut buf)?;
         buf.truncate(n);
         Ok(buf)
@@ -2811,6 +2811,38 @@ pub enum OsOperation<'a> {
     /// Sending a signal to a PID not held as an owned child handle
     /// (`OS-SIGNAL*`).
     Signal { pid: i64, signal: i32 },
+}
+
+/// Largest size a program may ask a builtin to produce in one call: the
+/// ceiling of `array` and `typed-array`.
+pub(crate) const MAX_REQUESTED_SIZE: usize = 16 * 1024 * 1024;
+
+/// A zeroed read buffer of `n` bytes, or an error when the allocator refuses.
+///
+/// `vec![0; n]` ends the process when it cannot allocate, and programs choose
+/// `n` (#801). The pages are zeroed by the operating system on first use, so
+/// a large `n` costs only what the read fills.
+pub(crate) fn zeroed_buffer(n: usize) -> std::io::Result<Vec<u8>> {
+    let refused = || {
+        std::io::Error::new(
+            std::io::ErrorKind::OutOfMemory,
+            format!("cannot allocate a buffer of {n} bytes"),
+        )
+    };
+    if n == 0 {
+        return Ok(Vec::new());
+    }
+    let layout = std::alloc::Layout::array::<u8>(n).map_err(|_| refused())?;
+    // SAFETY: `layout` is not zero-sized. A non-null result is a block of `n`
+    // initialized bytes from the global allocator with exactly the layout
+    // `Vec<u8>` uses for capacity `n`.
+    unsafe {
+        let ptr = std::alloc::alloc_zeroed(layout);
+        if ptr.is_null() {
+            return Err(refused());
+        }
+        Ok(Vec::from_raw_parts(ptr, n, n))
+    }
 }
 
 /// A host-installed policy callback consulted by `builtins_os.rs` before

@@ -2775,7 +2775,8 @@ fn read_file_section_bytes(who: &str, args: &[LispVal]) -> Result<Vec<u8>, LispE
         .map_err(|e| LispError::Generic(format!("{who}: {e}")))?;
     file.seek(SeekFrom::Start(offset))
         .map_err(|e| LispError::Generic(format!("{who}: seek: {e}")))?;
-    let mut buf = vec![0u8; len];
+    let mut buf =
+        crate::zeroed_buffer(len).map_err(|e| LispError::Generic(format!("{who}: {e}")))?;
     let n = file
         .read(&mut buf)
         .map_err(|e| LispError::Generic(format!("{who}: {e}")))?;

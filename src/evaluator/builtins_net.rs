@@ -739,7 +739,8 @@ pub(super) fn apply_net_op(
             if !handle.is_open() {
                 return Err(closed_handle_error(env, "receive-from", &handle.name));
             }
-            let mut buf = vec![0u8; maxlen];
+            let mut buf = crate::zeroed_buffer(maxlen)
+                .map_err(|e| LispError::Generic(format!("udp-receive-from*: {e}")))?;
             let (n, peer) = handle
                 .with_udp_socket(|s| s.recv_from(&mut buf))
                 .map_err(|e| {

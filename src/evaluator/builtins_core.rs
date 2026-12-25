@@ -2054,6 +2054,18 @@ pub(super) fn apply_shell(
     ))
 }
 
+/// `n` as a size, or a catchable error when it is above the ceiling every
+/// size-parameterized builtin shares (#801).
+pub(super) fn checked_size(who: &str, n: u64) -> Result<usize, LispError> {
+    match usize::try_from(n) {
+        Ok(n) if n <= crate::MAX_REQUESTED_SIZE => Ok(n),
+        _ => Err(LispError::Generic(format!(
+            "{who}: size {n} exceeds maximum of {}",
+            crate::MAX_REQUESTED_SIZE
+        ))),
+    }
+}
+
 /// `1.5f0`-style float32 token (the reader's syntax), for `string->number`.
 fn parse_float32_token(t: &str) -> Option<f32> {
     let (mantissa, exp) = t.split_once(['f', 'F'])?;

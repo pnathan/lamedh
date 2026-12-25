@@ -590,7 +590,10 @@ pub(super) fn apply_os_op(
                     "os-random-bytes* requires exactly one argument: n".to_string(),
                 ));
             }
-            let n = expect_nonneg(args, 0, "os-random-bytes*")?;
+            let n = checked_size(
+                "os-random-bytes*",
+                expect_nonneg(args, 0, "os-random-bytes*")? as u64,
+            )?;
             let mut buf = vec![0u8; n];
             if n > 0 {
                 use std::io::Read;
