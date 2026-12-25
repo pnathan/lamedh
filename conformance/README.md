@@ -128,8 +128,9 @@ status, and shrinks each disagreement:
     python3 conformance/ports/diff-skin.py --show 157     # the program of a seed
     python3 conformance/ports/diff-skin.py --self-test    # a planted fault
 
-`DIR` receives one file per finding and `cases.lisp`, the same findings in the
-case format with Rust's result as `EXPECT`. To add one to the corpus, follow
+`DIR` receives `raw/`, every differing program as found; one file per shrunk
+finding; and `cases.lisp`, the findings that print nothing and on which the two
+Rust engines agree, in the case format with Rust's result as `EXPECT`. To add one to the corpus, follow
 "Adding a case"; a port that fails it needs a known-divergence line, which is a
 maintainer's decision. The script's header lists what it leaves out. It is not
 run by CI.

@@ -31,8 +31,9 @@ and NCONC (#817), float32, transcendental functions, EXPT with a float exponent,
 non-ASCII case mapping and COMPILED-P. Feature groups that Lean is known not to
 have are off unless named: --with defun-star.
 
-An error on both sides is agreement only if Lean's reason is not a missing
-feature that Rust has.
+An uncaught error on both sides is agreement only if Lean's reason is not a
+missing feature that Rust has. A probe that catches its own error hides the
+reason.
 
 Exit status: 0 when all agree, 1 when any program disagrees.
 
@@ -91,7 +92,8 @@ def render(x):
 
 def defined_names(forms):
     return [f[1] for f in forms
-            if isinstance(f, list) and len(f) > 2 and f[0] == 'defun' and isinstance(f[1], str)]
+            if isinstance(f, list) and len(f) > 2 and f[0] in ('defun', 'defun*')
+            and isinstance(f[1], str)]
 
 
 def source(forms, interp=False):
@@ -101,13 +103,16 @@ def source(forms, interp=False):
     lines = []
     if interp and defined_names(forms):
         lines.append(render(['declaim', ['no-compile'] + defined_names(forms)]))
+    if interp:   # DEFUN* compiles even under NO-COMPILE
+        forms = [['defun'] + f[1:] if isinstance(f, list) and f and f[0] == 'defun*' else f
+                 for f in forms]
     lines += [render(f) for f in forms[:-1]]
     lines.append(render(['prin1', forms[-1]]))
     return '\n'.join(lines) + '\n'
 
 
 def writes_output(forms):
-    return re.search(r'\((?:princ|prin1|print|terpri)\b', '\n'.join(map(render, forms))) is not None
+    return re.search(r'\((?:princ|prin1|print|terpri)(?=[ )])', '\n'.join(map(render, forms))) is not None
 
 
 # ---------------------------------------------------------------------------
@@ -543,8 +548,13 @@ class Gen:
             x = self.fresh('x')
             return [self.pick(['let', 'let*']), [[x, num(vs, d)]], num(vs + [x], d)]
 
+        # Every parameter is used as a number: an unused one leaves its type
+        # open and the function uncompiled.
+        def using(x):
+            return ['+', x] + params
+
         if not rec:
-            body = num(params, 3)
+            body = using(num(params, 3))
         else:
             rest = [num(params, 2) for _ in params[1:]]
             again = Frozen([name, Frozen(['-', 'n', 1])] + rest)
@@ -552,7 +562,7 @@ class Gen:
                 step = again
             else:
                 step = [self.pick(['+', '-', '*', 'logxor']), num(params, 2), again]
-            body = Frozen(['if', Frozen(['<', 'n', 1]), num(params[1:], 2), step])
+            body = Frozen(['if', Frozen(['<', 'n', 1]), using(num(params[1:], 2)), step])
         head = 'defun*' if 'defun-star' in self.features and self.chance(0.3) else 'defun'
         self.kernels.append((name, arity, rec))
         return [head, name, params, body]
@@ -746,11 +756,17 @@ def lacks(res):
     of Rust, if any, does not share."""
     reason = message(res['lean'][2]).strip()
     m = re.match(r'(unbound variable: |Function not found: |core error: )(.*)', reason, re.I)
-    if res['lean'][1] != 1 or not m:
+    if res['lean'][1] != 1 or not m or m.group(2).startswith('malformed'):
         return None
     if m.group(1) != 'core error: ' and m.group(2).lower() in res['interp'][2].lower():
         return None
     return reason
+
+
+def limited(r):
+    """The engine ran out of a resource: time, or a documented depth limit."""
+    return r[1] == 'timeout' or (r[1] == 1 and re.search(r'recursion limit|step limit', r[2])
+                                 is not None)
 
 
 def signature(res):
@@ -758,19 +774,24 @@ def signature(res):
     interp, jit, lean = res['interp'], res['jit'], res['lean']
     sig = []
     for name, a, b in (('interp/jit', interp, jit), ('rust/lean', interp, lean)):
-        crashed = 'crash' in (kind(a[1]), kind(b[1]))
+        ka, kb = kind(a[1]), kind(b[1])
+        if name == 'interp/jit':
+            # A compiled function that hangs or dies where the interpreter
+            # finishes is a finding. The two have their own depth limits.
+            if (limited(a) and limited(b)) or any(limited(r) and r[1] == 1 for r in (a, b)):
+                continue
+        elif limited(a) or limited(b):
+            continue   # Lean has no depth limit and is slow
         missing = lacks(res) if name == 'rust/lean' else None
-        if crashed or missing or differs(a, b):
-            ka, kb = kind(a[1]), kind(b[1])
+        if 'crash' in (ka, kb) or missing or differs(a, b):
             msg = message(b[2]) if kb == 'error' else (message(a[2]) if ka == 'error' else '')
             sig.append((name, ka, kb, missing or msg))
     return tuple(sig) or None
 
 
 def inconclusive(res):
-    """A resource limit on either side says nothing about the semantics."""
-    return any(r[1] == 'timeout' for r in res.values()) or any(
-        re.search(r'recursion limit|step limit|stack overflow', r[2]) for r in res.values())
+    """A resource limit stopped the comparison, and nothing else differs."""
+    return signature(res) is None and any(limited(r) for r in res.values())
 
 
 # ---------------------------------------------------------------------------
@@ -886,7 +907,7 @@ def shrink(engines, forms, want, budget):
             chunk = todo[start:start + batch]
             tried += len(chunk)
             for c, res in zip(chunk, engines.run_all(chunk)):
-                if not inconclusive(res) and signature(res) == want:
+                if signature(res) == want:
                     better = c
                     break
             if better is not None or tried >= budget:
@@ -922,19 +943,26 @@ def describe(res):
     return '\n'.join(lines) + '\n'
 
 
-def report(engines, out_dir, seed, forms, res, args, n):
-    text = (f';; seed {seed}, features {",".join(sorted(args.features)) or "core"}\n'
+def header(seed, args):
+    return f';; seed {seed}, features {",".join(sorted(args.features)) or "core"}\n'
+
+
+def report(out_dir, seed, forms, res, sig, args, n):
+    flaky = '' if signature(res) == sig else ';; FLAKY: did not repeat\n'
+    text = (header(seed, args) + flaky
             + describe(res) + source(forms))
     os.makedirs(out_dir, exist_ok=True)
     with open(os.path.join(out_dir, f'{n:03}-seed{seed}.lisp'), 'w') as f:
         f.write(text)
     interp = res['interp']
-    expect = interp[0] if interp[1] == 0 else 'ERROR'
-    with open(os.path.join(out_dir, 'cases.lisp'), 'a') as f:
-        if len(forms) and not writes_output(forms):
+    # A case only where the expected result is not itself in question.
+    if (not flaky and not writes_output(forms) and interp[1] in (0, 1)
+            and not differs(interp, res['jit'])):
+        expect = interp[0] if interp[1] == 0 else 'ERROR'
+        with open(os.path.join(out_dir, 'cases.lisp'), 'a') as f:
             f.write(conformance_case(f'diff/seed-{seed}', forms, expect))
     print(f'\n--- disagreement {n}: seed {seed}: '
-          + '; '.join(f'{a} {b}->{c} {m}' for a, b, c, m in signature(res)))
+          + '; '.join(f'{a} {b}->{c} {m}' for a, b, c, m in sig) + (' FLAKY' if flaky else ''))
     print(describe(res) + source(forms), end='', flush=True)
 
 
@@ -943,6 +971,10 @@ def fuzz(engines, args):
     groups = {}
     counts = {'agree': 0, 'differ': 0, 'inconclusive': 0, 'error-everywhere': 0}
     step = 200
+    raw = os.path.join(args.out, 'raw')   # every differing program, as found
+    os.makedirs(raw, exist_ok=True)
+    if os.path.exists(os.path.join(args.out, 'cases.lisp')):
+        os.remove(os.path.join(args.out, 'cases.lisp'))
     for first in range(args.seed, args.seed + args.count, step):
         seeds = list(range(first, min(first + step, args.seed + args.count)))
         programs = [generate(s, args.features) for s in seeds]
@@ -959,6 +991,8 @@ def fuzz(engines, args):
                 counts['differ'] += 1
                 # Group before shrinking, to shrink only a few of each.
                 groups.setdefault(sig, []).append((s, p))
+                with open(os.path.join(raw, f'seed{s}.lisp'), 'w') as f:
+                    f.write(header(s, args) + describe(res) + source(p))
         print(f'[{seeds[-1] - args.seed + 1}/{args.count}] '
               + ' '.join(f'{k}={v}' for k, v in counts.items()), file=sys.stderr, flush=True)
 
@@ -976,7 +1010,7 @@ def fuzz(engines, args):
                 continue
             distinct[key] = 1
             n += 1
-            report(engines, args.out, s, small, engines.run_all([small])[0], args, n)
+            report(args.out, s, small, engines.run_all([small])[0], sig, args, n)
     return counts, groups, n
 
 
@@ -1022,7 +1056,7 @@ def main():
     ap.add_argument('--out', default='diff-skin-out')
     ap.add_argument('--jobs', type=int, default=os.cpu_count() or 1)
     ap.add_argument('--timeout', type=int, default=20, help='seconds per program')
-    ap.add_argument('--per-group', type=int, default=4, help='programs shrunk per kind of difference')
+    ap.add_argument('--per-group', type=int, default=8, help='programs shrunk per kind of difference')
     ap.add_argument('--max-reports', type=int, default=40)
     ap.add_argument('--budget', type=int, default=1500, help='candidates per shrink')
     ap.add_argument('--inject', action='append', default=[],
@@ -1030,6 +1064,8 @@ def main():
     ap.add_argument('--show', type=int, help='print the program of a seed and exit')
     ap.add_argument('--self-test', action='store_true')
     args = ap.parse_args()
+    if args.seed < 0:   # Random(-n) is Random(n)
+        sys.exit('--seed must not be negative')
     args.features = {f for f in args.features.split(',') if f}
     unknown = args.features - set(OPTIONAL)
     if unknown:
@@ -1054,7 +1090,7 @@ def main():
           + (f' under {args.out}' if n else ''))
     for sig, found in sorted(groups.items(), key=lambda g: -len(g[1])):
         desc = '; '.join(f'{a} {b}->{c} {m}' for a, b, c, m in sig)
-        print(f'{len(found):6}  {desc}  (e.g. seed {found[0][0]})')
+        print(f'{len(found):6}  {desc}  (seeds {" ".join(str(s) for s, _ in found[:12])})')
     sys.exit(1 if groups else 0)
 
 
