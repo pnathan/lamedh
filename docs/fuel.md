@@ -142,7 +142,8 @@ error that the program sees.
 ### F9. Code is paid for once, when it enters
 
 Before it is evaluated, code costs `T` of its text (see [Size](#size)). This is
-charged once for each top-level form, each form given to `eval`, and each result
+charged once for each top-level form, each form given to `eval`,
+each value in a quoted `(define (quote ...))`, and each result
 of expanding a macro. Running the code afterwards costs only its steps. An atom
 costs 0, except a string or a very long symbol.
 

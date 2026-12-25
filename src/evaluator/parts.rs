@@ -46,8 +46,8 @@ struct Table {
     forms: HashMap<usize, Kept>,
     /// How many parts were added since the dead forms were last dropped, and
     /// how many may be: as many as the forms left then had. So dropping them
-    /// takes no longer than splitting did, and the dead forms are never larger
-    /// than that and the living ones together.
+    /// takes no longer than splitting did, and the dead forms never have more
+    /// parts than the living ones, or than [`SWEEP`].
     added: usize,
     allowed: usize,
 }
@@ -73,8 +73,9 @@ impl Table {
     }
 }
 
-/// The dead forms are not looked for before this many parts are added.
-const SWEEP: usize = 10_000;
+/// The dead forms are not looked for before this many parts are added. Small,
+/// because a part can hold a large value.
+const SWEEP: usize = 256;
 
 thread_local! {
     static KEPT: RefCell<Table> = RefCell::default();

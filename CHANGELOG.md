@@ -11,8 +11,8 @@
   not reach (#809).** `or`, `catch`, `let` and others split the whole form each
   time, and `macro`, `fexpr`, `vau`, `defmacro` and a `lambda` in a tree-walked
   form compiled their body each time, for no charge. The parts and the compiled
-  body are now kept. Each eight parameters or `prog` variables cost a unit. A
-  `prog` of more than eight parts that runs under a budget reports a duplicate
+  body are now kept. Each eight parameters or `prog` variables cost a unit, and
+  each value in a quoted `define` costs its size, as `eval` of it does. A `prog` of more than eight parts that runs under a budget reports a duplicate
   label once. **Breaking** for Rust embedders: `Code::MakeLambda` has `body` in
   place of `body_forms`, and `Code::MakeOperative` and `Code::Deferred` are new.
 - **Breaking: a top-level form, and the form given to `eval`, is always

@@ -663,3 +663,23 @@ fn a_deeply_nested_form_is_compiled_in_pieces() {
         }
     });
 }
+
+/// The values of a quoted `DEFINE` are data that it evaluates, as `EVAL` does.
+#[test]
+fn a_quoted_define_pays_for_its_values() {
+    with_large_stack(|| {
+        let env = Environment::with_stdlib();
+        eval_line(
+            &format!(
+                "(defun g () (define '((h (lambda (x) {})))))",
+                unreached(1_000)
+            ),
+            &env,
+        );
+        set_kernel_fuel(Some(BUDGET));
+        eval_line("(g)", &env);
+        let left = kernel_fuel_remaining().expect("still armed");
+        set_kernel_fuel(None);
+        assert!(BUDGET - left > 1_000, "{}", BUDGET - left);
+    });
+}

@@ -1207,9 +1207,10 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
                                 if let Err(e) = check_definable(&name, "DEFINE") {
                                     return Ok(TcoStep::Done(Err(e)));
                                 }
-                                // Quoted definitions are data: not expanded yet.
+                                // Quoted definitions are data, so new code
+                                // each time: not expanded, not paid for.
                                 let v = if quoted {
-                                    super::expand::eval_entered(&def_pair[1], env)?
+                                    super::expand::eval(&def_pair[1], env)?
                                 } else {
                                     interp(&def_pair[1], env)?
                                 };
