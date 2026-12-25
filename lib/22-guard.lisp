@@ -17,11 +17,11 @@
 ;;; ambient authority belongs to the execution, not the definition site
 ;;; (the same law SPAWN applies at thread boundaries).
 ;;;
-;;; No-compile (#284 + #168): while a fuel budget is armed, JIT-OPTIMIZE
-;;; returns COMPILE-DISABLED-BY-GUARD, DEFUN-TYPED errors, and one-door
-;;; membranes take their interpreted fallback — a native edition's internal
-;;; loops never return to the metered trampoline. (Pre-existing DEFUN-TYPED
-;;; natives lack an interpreted fallback and remain a documented hole.)
+;;; Compiled code (#284, #809): while a fuel budget is armed, a compiled
+;;; function runs the Lisp source it was compiled from, so it costs what its
+;;; source costs (docs/fuel.md F1). Nothing is compiled meanwhile:
+;;; JIT-OPTIMIZE returns COMPILE-DISABLED-BY-GUARD, and what DEFUN-TYPED and
+;;; DEFUN* define is compiled at its first call after the fence.
 
 ;;; ------------------------------------------------------------------
 ;;; Small helpers (kept dependency-light on purpose).

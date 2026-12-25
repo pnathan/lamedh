@@ -502,8 +502,8 @@ function it rejects stays on tier 1. A plain `defun` that compiles is installed
 behind a membrane that converts arguments and keeps the interpreted edition to
 fall back on; `defun-typed` and a successfully inferred `defun*` bind the native
 entry directly. Compiled code does not count fuel steps, so while a fuel budget
-is armed `jit-optimize` and `defun-typed` refuse to compile and membranes take
-the interpreted edition ([§9.7](manual/09-jit-and-embedding.md)).
+is armed every membrane runs the function's Lisp source
+(`src/evaluator/metered.rs`), and nothing is compiled ([§9.7](manual/09-jit-and-embedding.md)).
 
 `lib/46-hm-check.lisp` is a port of the checking mode, and of the typing half
 of codegen mode, to Lamedh, so that hosts without `src/jit/` type-check the

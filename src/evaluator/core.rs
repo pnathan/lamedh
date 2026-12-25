@@ -339,6 +339,28 @@ pub fn set_kernel_fuel(fuel: Option<u64>) -> Option<u64> {
     })
 }
 
+/// Work of the host that was paid for as a whole: while this lives, an armed
+/// budget stays armed and is not charged.
+pub(crate) struct PaidWork(i64);
+
+impl PaidWork {
+    pub(crate) fn enter() -> PaidWork {
+        PaidWork(KERNEL_FUEL.with(|f| {
+            let left = f.get();
+            if left >= 0 {
+                f.set(i64::MAX);
+            }
+            left
+        }))
+    }
+}
+
+impl Drop for PaidWork {
+    fn drop(&mut self) {
+        KERNEL_FUEL.with(|f| f.set(self.0));
+    }
+}
+
 /// Is a kernel fuel budget armed on this thread (`with-fuel`, `step-count`,
 /// a host budget)? One thread-local load.
 #[inline]

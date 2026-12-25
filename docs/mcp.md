@@ -60,8 +60,8 @@ kernel step budget documented in Chapter 7 and behind `--fuel`; see
   simply turn the guard off and loop forever.
 * On exhaustion the call returns a `fuel exhausted (kernel step budget)` error
   with `isError: true`, and the server stays responsive for the next request.
-* Arming fuel disables the native JIT for the metered call (a documented
-  no-compile consequence of the fuel machinery). This affects speed only.
+* A metered call runs no compiled code: a compiled function runs its Lisp
+  source, so that every step is counted. This affects speed only.
 * `doc` and `introspect` call Lisp functions that an earlier request may have
   redefined, so they are fenced too. They accept exactly one symbol. `apropos`
   and `check` run no code that a request supplies and need no fence.

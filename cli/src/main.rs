@@ -109,8 +109,8 @@ mod mcp;
 /// or disarm it. Reuses the existing `WITH-FUEL` kernel counter (issue #284):
 /// every trampoline step charges one unit and exhaustion raises a catchable
 /// `fuel exhausted` error. Called before each script run / `-s` expression /
-/// REPL line when `--fuel` is set. Arming fuel disables the native JIT for the
-/// metered unit (a documented no-compile-under-fuel consequence of #284).
+/// REPL line when `--fuel` is set. A metered unit runs no compiled code:
+/// a compiled function runs its Lisp source, so that every step counts.
 fn arm_fuel(fuel: Option<u64>) {
     lamedh::evaluator::set_kernel_fuel(fuel);
 }

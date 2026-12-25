@@ -335,8 +335,8 @@ pub(super) fn charge_text(text: &str) -> Result<(), LispError> {
     charge_kernel_fuel_n(blocks(text.len() as u64))
 }
 
-/// Charge `T(value)`: a value sent to another interpreter.
-#[cfg(feature = "concurrency")]
+/// Charge `T(value)`: a value sent to another interpreter, or converted for typed
+/// code.
 pub(super) fn charge_tree(value: &LispVal) -> Result<(), LispError> {
     if super::core::kernel_fuel_armed() {
         let mut m = Meter::new();

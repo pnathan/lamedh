@@ -5,9 +5,8 @@ operation, and a fence stops the program when its budget cannot pay for the
 next one. The model is Ethereum's gas.
 
 > **Status: adopted, partly implemented.** Paul adopted these rules on #809
-> (2026-12-25). The Rust host implements F2 to F7 and every price
-> below except the entry price of F9. Typed code still charges less than its
-> source costs (F1). The other hosts follow `KERNEL.md` Part X.
+> (2026-12-25). The Rust host implements F1 to F7 and every price
+> below except the entry price of F9. The other hosts follow `KERNEL.md` Part X.
 > [What changes](#what-changes-from-today) lists what is left.
 
 This is **price list version 1**. A change to any price, or to a rule that
@@ -26,7 +25,7 @@ a program does with them:
 
 - a run that reaches the recursion limit;
 - the text of an error that the host raises;
-- the results of `compiled-p`, `record-compiled-p`, `see-type`, `why-not-typed`,
+- the results of `jit-optimize`, `compiled-p`, `record-compiled-p`, `see-type`, `why-not-typed`,
   `why-not-sealed`, `disassemble` and `explain-compile`, which describe the host.
 
 Optimization saves time. It never saves fuel: compiled code charges what the
@@ -130,7 +129,10 @@ The definition forms are the exception. `defun`, `defun*`, `defun-typed`,
 `defmacro` and `defexpr` cost 2 units each time they are evaluated, the same as
 `(def f (lambda ...))`, although some of them are library macros that also call
 the compiler. The 2 units replace every charge for expanding them. The entry
-price of the written form (F9) is still paid.
+price of the written form (F9) is still paid. `defun*`, `defun-typed`,
+`declare-typed` and `defstruct-typed` also cost `T` of the form at each
+evaluation, because each evaluation checks its types, and a failed check is an
+error that the program sees.
 
 ### F9. Code is paid for once, when it enters
 
@@ -155,7 +157,9 @@ it. In exchange, two bounds hold.
   reaches, such as the later arms of an `or`.
 
 Whether code is compiled never changes a count, so `defun-typed` and
-`jit-optimize` are allowed inside a fence.
+`jit-optimize` are allowed inside a fence. `jit-optimize` may decline. The Rust
+host compiles nothing while a budget is armed: a metered call runs the source,
+and a function defined in a fence is compiled at its first call after it.
 
 ## Step price
 
@@ -247,6 +251,19 @@ them.
 each environment made by `(make-environment parent)` that is passed on the way
 costs 1. `setq` pays it before it stores. A dynamic variable is not searched for,
 so it costs 0.
+
+**Typed calls.** A typed function converts its arguments when code that is not
+typed calls it. An argument for an array, list or record parameter costs `T` of
+the argument, unless it is a numeric typed array. A result that contains an
+`(array char)`, which becomes a string, costs `T` of the result. Calls between
+typed functions convert nothing. An operator that the compiler has built in,
+such as `max` or `dotimes`, keeps its library meaning in typed code when a
+program binds the name to something else, and costs what the library definition
+costs. The accessors of a record whose fields are all
+numbers, truth values, characters or arrays of them cost what
+`(record-new 'name field...)` and `(record-ref self 'field)` cost as a body, plus
+`T` of each array put in or taken out. A typed function cannot set a record field
+under a budget: that has no price, and signals an error.
 
 **Order.** `keys` and `plist` list their entries in the order they were first
 added. An entry that is removed and added again goes to the end. `features`, and
@@ -453,11 +470,9 @@ effects and no other way to fail.
 
 | Today | Under these rules |
 | --- | --- |
-| A typed function is charged per call and per round, about 1/14 of its source cost for the loop above | Source cost (F1) |
 | `or`, `and`, `progn` and others copy all their parts before running | Not allowed (F10) |
 | Macro expansion is replayed at every run of a call | Paid once (F9) |
 | `eval` pays only for steps | The form's size too (F9) |
-| `defun-typed` and `jit-optimize` are refused inside a fence | Allowed (F10) |
 
 ## Prices to confirm by measurement
 

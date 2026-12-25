@@ -339,13 +339,12 @@ fn no_compile_inside_fuel_fence() {
             ),
             "COMPILE-DISABLED-BY-GUARD"
         );
+        // DEFUN-TYPED defines the function, to be compiled after the fence.
         let out = eval_line(
-            "(handler-case
-               (with-fuel 1000 (defun-typed (guard-t int64) ((x int64)) x))
-               (error (er) 'blocked))",
+            "(with-fuel 1000 (defun-typed (guard-t int64) ((x int64)) x) (guard-t 5))",
             &e,
         );
-        assert_eq!(out, "BLOCKED");
+        assert_eq!(out, "5");
     });
 }
 
