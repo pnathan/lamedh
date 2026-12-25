@@ -79,64 +79,56 @@ theorem alloc_ext {s : Store} (h : s.Closed) (c : Cell) : Ext s (s.alloc c).2 :=
   have : l ≠ s.nextFree := by
     intro he
     rw [h.fresh l (by omega)] at hl; cases hl
-  simp [Store.alloc, this, hl]
+  simp [Store.alloc_cells, this, hl]
 
 theorem alloc_good {s : Store} (h : s.Closed) (c : Cell) (hc : CellOk s c) :
     Good s (s.alloc c).2 := by
   have hx := alloc_ext h c
   refine ⟨⟨?_, ?_, ?_, ?_⟩, hx⟩
-  · intro n hn
-    simp only [Store.alloc] at hn ⊢
-    rw [ite_eq_right (by omega)]
-    exact h.fresh n (by omega)
+  · exact fun n hn => Store.cells_ge _ hn
   · intro l bs p r hl
-    simp only [Store.alloc] at hl
+    simp only [Store.alloc_cells] at hl
     split at hl
     · cases hl; exact hx.isEnv hc
     · exact hx.isEnv (h.root l bs p r hl)
   · intro l ps r body ρ hl
-    simp only [Store.alloc] at hl
+    simp only [Store.alloc_cells] at hl
     split at hl
     · cases hl; exact hx.isEnv hc
     · exact hx.isEnv (h.closure l ps r body ρ hl)
   · intro l o e body ρ hl
-    simp only [Store.alloc] at hl
+    simp only [Store.alloc_cells] at hl
     split at hl
     · cases hl; exact hx.isEnv hc
     · exact hx.isEnv (h.operative l o e body ρ hl)
 
 theorem alloc_isEnv (s : Store) (bs k) :
-    (s.alloc (.env bs k)).2.IsEnv (s.alloc (.env bs k)).1 := ⟨bs, k, by simp [Store.alloc]⟩
+    (s.alloc (.env bs k)).2.IsEnv (s.alloc (.env bs k)).1 := ⟨bs, k, by simp [Store.alloc_cells, Store.alloc_fst]⟩
 
 theorem set_isEnv {s : Store} {l : Nat} {bs' k}
     {ρ : Env} (h : s.IsEnv ρ) : (s.set l (.env bs' k)).IsEnv ρ := by
   obtain ⟨cs, j, hc⟩ := h
   by_cases he : ρ = l
-  · exact ⟨bs', k, by simp [Store.set, he]⟩
-  · exact ⟨cs, j, by simp [Store.set, he, hc]⟩
+  · subst he; exact ⟨bs', k, Store.set_cells_self hc _⟩
+  · exact ⟨cs, j, by rw [s.set_cells_ne _ he, hc]⟩
 
 /-- A frame may be given any bindings. -/
 theorem set_closed {s : Store} (h : s.Closed) {l : Nat} {bs bs' k}
     (hl : s.cells l = some (.env bs k)) : (s.set l (.env bs' k)).Closed := by
   refine ⟨?_, ?_, ?_, ?_⟩
-  · intro n hge
-    have hne : n ≠ l := by
-      intro he; subst he
-      rw [h.fresh n hge] at hl; cases hl
-    simp only [Store.set, ite_eq_right hne]
-    exact h.fresh n hge
+  · exact fun n hge => Store.cells_ge _ hge
   · intro m cs p r hm
-    simp only [Store.set] at hm
+    rw [s.set_cells _ _ (Store.lt_of_cells hl)] at hm
     split at hm
     · cases hm; exact set_isEnv (h.root l bs p r hl)
     · exact set_isEnv (h.root m cs p r hm)
   · intro m ps r body ρ hm
-    simp only [Store.set] at hm
+    rw [s.set_cells _ _ (Store.lt_of_cells hl)] at hm
     split at hm
     · cases hm
     · exact set_isEnv (h.closure m ps r body ρ hm)
   · intro m o e body ρ hm
-    simp only [Store.set] at hm
+    rw [s.set_cells _ _ (Store.lt_of_cells hl)] at hm
     split at hm
     · cases hm
     · exact set_isEnv (h.operative m o e body ρ hm)
@@ -148,8 +140,37 @@ theorem set_good {s : Store} (h : s.Closed) {l : Nat} {bs bs' k}
   intro m cs j hm
   by_cases he : m = l
   · subst he; rw [hl] at hm; cases hm
-    exact ⟨bs', by simp [Store.set], hn⟩
-  · exact ⟨cs, by simp [Store.set, he, hm], fun _ h => h⟩
+    exact ⟨bs', Store.set_cells_self hl _, hn⟩
+  · exact ⟨cs, by rw [s.set_cells_ne _ he, hm], fun _ h => h⟩
+
+/-- The contents of an array or a hash table may change. -/
+theorem box_good {s : Store} (h : s.Closed) {l : Nat} {c d : Cell} (hl : s.cells l = some d)
+    (hd : ∀ bs k, d ≠ .env bs k)
+    (hc : (∃ vs, c = .array vs) ∨ ∃ t, c = .table t) : Good s (s.set l c) := by
+  have hx : Ext s (s.set l c) := by
+    intro m cs j hm
+    have he : m ≠ l := by
+      intro he; subst he; rw [hl] at hm; exact hd cs j (Option.some.inj hm)
+    exact ⟨cs, by rw [s.set_cells_ne _ he, hm], fun _ h => h⟩
+  have key : ∀ m c', (s.set l c).cells m = some c' → c' = c ∨ s.cells m = some c' := by
+    intro m c' hm
+    rw [s.set_cells _ _ (Store.lt_of_cells hl)] at hm
+    split at hm
+    · exact .inl (Option.some.inj hm).symm
+    · exact .inr hm
+  refine ⟨⟨fun n hge => Store.cells_ge _ hge, ?_, ?_, ?_⟩, hx⟩
+  · intro m bs p r hm
+    rcases key _ _ hm with he | hm
+    · rcases hc with ⟨_, rfl⟩ | ⟨_, rfl⟩ <;> cases he
+    · exact hx.isEnv (h.root m bs p r hm)
+  · intro m ps r body ρ hm
+    rcases key _ _ hm with he | hm
+    · rcases hc with ⟨_, rfl⟩ | ⟨_, rfl⟩ <;> cases he
+    · exact hx.isEnv (h.closure m ps r body ρ hm)
+  · intro m o e body ρ hm
+    rcases key _ _ hm with he | hm
+    · rcases hc with ⟨_, rfl⟩ | ⟨_, rfl⟩ <;> cases he
+    · exact hx.isEnv (h.operative m o e body ρ hm)
 
 /-- An environment has a root, which is an environment. -/
 theorem rootOf_env {s : Store} (h : s.Closed) {ρ : Env} (hρ : s.IsEnv ρ) :
@@ -299,9 +320,30 @@ theorem setFlag_good {s : Store} (h : s.Closed) (f : String) : Good s (s.setFlag
   · exact Good.refl h
   · exact (Good.refl h).congr rfl rfl
 
+theorem kapply_good (p : KPrim) (vs : List Value) {s : Store} (h : s.Closed) :
+    GoodO s (p.apply vs s) := by
+  unfold KPrim.apply
+  generalize p.out vs s = r
+  cases r <;> simp only [KOut.run]
+  case val => exact Good.refl h
+  case wrapped => exact setFlag_good h _
+  case write => exact (Good.refl h).congr rfl rfl
+  case fail => exact raise_good h _
+  case list vs => exact allocList_good vs h
+  case setArray =>
+    split
+    · exact box_good h (by assumption) (fun _ _ => Cell.noConfusion) (.inl ⟨_, rfl⟩)
+    · exact raise_good h _
+  case setTable =>
+    split
+    · exact box_good h (by assumption) (fun _ _ => Cell.noConfusion) (.inr ⟨_, rfl⟩)
+    · exact raise_good h _
+  all_goals exact alloc_good h _ trivial
+
 theorem primApply_good (p : Prim) (vs : List Value) {s : Store} (h : s.Closed) :
     GoodO s (p.apply vs s) := by
   cases p <;> simp only [Prim.apply]
+  case k => exact kapply_good _ _ h
   case add | mul => exact arithFold_good _ _ _ _ _ h
   case setFlag => apply flagOp_good _ _ h; intro f; exact setFlag_good h f
   case clearFlag => apply flagOp_good _ _ h; intro f; exact (Good.refl h).congr rfl rfl
@@ -333,15 +375,41 @@ theorem allocPrims_good (ps : List Prim) : ∀ {s : Store}, s.Closed → Good s 
     exact h₁.trans (ih h₁.1)
 
 theorem makeRoot_good {s : Store} (h : s.Closed) (g) :
-    Good s (makeRoot s g).2 ∧ (makeRoot s g).2.IsEnv (makeRoot s g).1 :=
-  ⟨(allocPrims_good Prim.all h).trans
-    (alloc_good (allocPrims_good Prim.all h).1 (.env _ (.root g)) trivial), alloc_isEnv ..⟩
+    Good s (makeRoot s g).2 ∧ (makeRoot s g).2.IsEnv (makeRoot s g).1 := by
+  have h₁ := allocPrims_good Prim.all h
+  unfold makeRoot
+  revert h₁
+  generalize allocPrims s Prim.all = p
+  obtain ⟨bs, s₁⟩ := p
+  intro h₁
+  exact ⟨h₁.trans (alloc_good h₁.1 (.env _ (.root g)) trivial), alloc_isEnv ..⟩
 
 theorem envOf_env {s : Store} {v : Value} {l : Env} (h : envOf s v = some l) : s.IsEnv l := by
   unfold envOf at h
   repeat' split at h
   all_goals first | (cases h; done) | (cases h; exact ⟨_, _, by assumption⟩)
 
+theorem frameOf_env {s : Store} {x : String} : ∀ {n ρ f}, frameOf s x n ρ = some f → s.IsEnv f := by
+  intro n
+  induction n with
+  | zero => intro ρ f h; cases h
+  | succ n ih =>
+    intro ρ f h
+    simp only [frameOf] at h
+    repeat' split at h
+    all_goals first | (cases h; done) | exact ih h | (cases h; exact ⟨_, _, by assumption⟩)
+
+theorem assignByName_good {s : Store} (h : s.Closed) (x : String) (v : Value) (ρ : Env) :
+    GoodO s (assignByName s x v ρ) := by
+  unfold assignByName
+  repeat' split
+  all_goals first
+    | exact raise_good h _
+    | exact assign_good h _ _ _
+    | exact set_good h (by assumption) (fun x hx => (has_nameSet ..).2 (.inr hx))
+
+-- `allocPrims` of the 55 primitives must not be unfolded.
+seal makeRoot in
 /-- A primitive that evaluates nothing. -/
 theorem applyPrim_good {s : Store} (h : s.Closed) {ρ : Env} {p : Prim} {vs : List Value}
     (he : enterEval s ρ p vs = none) (ev) :
@@ -356,6 +424,7 @@ theorem applyPrim_good {s : Store} (h : s.Closed) {ρ : Env} {p : Prim} {vs : Li
       · rename_i hl; rw [hl] at he; cases he
       · exact ⟨rfl, raise_good h _⟩
     · exact ⟨rfl, raise_good h _⟩
+  case k p => simp only [applyPrim]; exact ⟨trivial, primApply_good _ _ h⟩
   all_goals refine ⟨rfl, ?_⟩
   all_goals simp only [applyPrim]
   all_goals first
@@ -363,8 +432,9 @@ theorem applyPrim_good {s : Store} (h : s.Closed) {ρ : Env} {p : Prim} {vs : Li
     | (repeat' split
        all_goals first
         | exact raise_good h _
-        | exact Good.refl h
         | exact (makeRoot_good h _).1
+        | exact Good.refl h
+        | exact assignByName_good h _ _ _
         | exact alloc_good h _ (childOk h (envOf_env (by assumption)) _)
         | exact set_good h (by assumption) (fun x hx => (has_nameSet ..).2 (.inr hx)))
 
@@ -433,25 +503,6 @@ theorem nameDel_nameSet (x : String) (v : Value) {bs} (hx : Has x bs) :
     · have : Has x bs := by simpa [Has, nameGet, h₁] using hx
       simp [nameSet, nameDel, h₁, ih this]
 
-theorem store_ext {a b : Store} (h₁ : ∀ n, a.cells n = b.cells n) (h₂ : a.nextFree = b.nextFree)
-    (h₃ : a.mask = b.mask) (h₄ : a.flags = b.flags) : a = b := by
-  cases a; cases b
-  simp only at h₁ h₂ h₃ h₄
-  have := funext h₁
-  subst this h₂ h₃ h₄; rfl
-
-theorem set_set (s : Store) (l c d) : (s.set l c).set l d = s.set l d := by
-  apply store_ext <;> intros <;> simp only [Store.set]
-  split <;> rfl
-
-theorem set_comm (s : Store) {l m : Nat} (h : l ≠ m) (c d) :
-    (s.set l c).set m d = (s.set m d).set l c := by
-  apply store_ext <;> intros <;> simp only [Store.set]
-  rename_i n
-  by_cases h₁ : n = m
-  · subst h₁; simp [Ne.symm h]
-  · simp [h₁]
-
 /-- What putting a save back does to the bindings of its frame. -/
 def Save.act (e : Save) (bs : List (String × Value)) : List (String × Value) :=
   match e.old with
@@ -475,8 +526,8 @@ theorem put_collapse {d e : Save} {s : Store} (hc : d.cell = e.cell) {v} (he : e
   obtain ⟨hr, hn⟩ := Prod.mk.inj hc
   simp only [Save.cell] at h₁ h₂
   have h₃ : (s.set e.root (.env (Save.act e bs) k)).cells d.root = some (.env (Save.act e bs) k) := by
-    simp [Store.set, hr]
-  rw [put_env h₁, put_env h₃, put_env (by rw [hr]; exact h₁), hr, set_set]
+    rw [hr]; exact Store.set_cells_self h₁ _
+  rw [put_env h₁, put_env h₃, put_env (by rw [hr]; exact h₁), hr, Store.set_set]
   congr 2
   unfold Save.act; rw [he, hn]
   cases d.old with
@@ -493,11 +544,11 @@ theorem put_comm {d e : Save} {s : Store} (hc : d.cell ≠ e.cell) {v} (he : e.o
   · have hn : e.name ≠ d.name := by
       intro hn; exact hc (by simp [Save.cell, hr, hn])
     have h₃ : (s.set e.root (.env (Save.act e bs) k)).cells d.root =
-        some (.env (Save.act e bs) k) := by simp [Store.set, hr]
+        some (.env (Save.act e bs) k) := by rw [hr]; exact Store.set_cells_self h₁ _
     have h₄ : (s.set d.root (.env (Save.act d bs) k)).cells e.root =
-        some (.env (Save.act d bs) k) := by simp [Store.set, hr]
+        some (.env (Save.act d bs) k) := by rw [hr]; exact Store.set_cells_self h₁ _
     have h₅ : d.put s = s.set d.root (.env (Save.act d bs) k) := put_env (by rw [hr]; exact h₁)
-    rw [put_env h₃, h₅, put_env h₄, hr, set_set, set_set]
+    rw [put_env h₃, h₅, put_env h₄, hr, Store.set_set, Store.set_set]
     congr 2
     unfold Save.act; rw [he]
     cases d.old with
@@ -506,14 +557,14 @@ theorem put_comm {d e : Save} {s : Store} (hc : d.cell ≠ e.cell) {v} (he : e.o
   · by_cases hd : ∃ cs j, s.cells d.root = some (.env cs j)
     · obtain ⟨cs, j, hd⟩ := hd
       have h₃ : (s.set e.root (.env (Save.act e bs) k)).cells d.root = some (.env cs j) := by
-        simp [Store.set, hr, hd]
+        rw [Store.set_cells_ne _ _ hr, hd]
       have h₄ : (s.set d.root (.env (Save.act d cs) j)).cells e.root = some (.env bs k) := by
-        simp [Store.set, Ne.symm hr, h₁]
-      rw [put_env h₃, put_env hd, put_env h₄, set_comm s (Ne.symm hr)]
+        rw [Store.set_cells_ne _ _ (Ne.symm hr), h₁]
+      rw [put_env h₃, put_env hd, put_env h₄, Store.set_comm s (Ne.symm hr)]
     · have hd' : ∀ cs j, s.cells d.root ≠ some (.env cs j) := fun cs j h => hd ⟨cs, j, h⟩
       rw [put_other hd', put_env h₁]
       apply put_other
-      intro cs j; simp only [Store.set, ite_eq_right hr]; exact hd' cs j
+      intro cs j; rw [Store.set_cells_ne _ _ hr]; exact hd' cs j
 
 /-- A frame survives a restore with its link and every name not deleted. -/
 theorem restoreAll_env (E : List Save) {s : Store} {l bs k} (h : s.cells l = some (.env bs k)) :
@@ -526,7 +577,7 @@ theorem restoreAll_env (E : List Save) {s : Store} {l bs k} (h : s.cells l = som
     simp only [restoreAll]
     by_cases hr : e.root = l
     · subst hr
-      refine ⟨Save.act e bs₁, by rw [put_env h₁]; simp [Store.set], ?_⟩
+      refine ⟨Save.act e bs₁, by rw [put_env h₁]; exact Store.set_cells_self h₁ _, ?_⟩
       intro x hx hb
       have h₃ := h₂ x (fun e he => hx e (List.mem_cons_of_mem _ he)) hb
       have h₄ := hx e List.mem_cons_self
@@ -540,7 +591,7 @@ theorem restoreAll_env (E : List Save) {s : Store} {l bs k} (h : s.cells l = som
     · refine ⟨bs₁, ?_, fun x hx hb => h₂ x (fun e he => hx e (List.mem_cons_of_mem _ he)) hb⟩
       by_cases he : ∃ cs j, (restoreAll E s).cells e.root = some (.env cs j)
       · obtain ⟨cs, j, he⟩ := he
-        rw [put_env he]; simp [Store.set, Ne.symm hr, h₁]
+        rw [put_env he, Store.set_cells_ne _ _ (Ne.symm hr), h₁]
       · rw [put_other (fun cs j h => he ⟨cs, j, h⟩)]; exact h₁
 
 theorem restoreAll_pres {E : List Save} {s : Store} {c} (hp : Pres s c)
@@ -641,7 +692,7 @@ theorem dynPut_good {s : Store} (h : s.Closed) {ρ r : Env} (hr : rootOf s ρ = 
   obtain ⟨bs, k, hc⟩ := he
   simp only [dynPut, hr, hc]
   exact ⟨set_good h hc (fun y hy => (has_nameSet ..).2 (.inr hy)),
-    nameSet x v bs, k, by simp only [Store.set, ite_true], (has_nameSet ..).2 (.inl rfl)⟩
+    nameSet x v bs, k, Store.set_cells_self hc _, (has_nameSet ..).2 (.inl rfl)⟩
 
 /-- The saves of a `dynbind`: see the four parts. -/
 theorem dynInstall_spec (bs : List (String × Value)) : ∀ {s : Store} {ρ r : Env}, s.Closed →

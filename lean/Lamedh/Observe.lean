@@ -19,14 +19,15 @@ two completed outcomes are equivalent when
 3. the cells reachable from the root frame correspond the same way, so every
    assignment the continuation can read (globals, dynamic cells, any
    environment or cons reached from either) is the same;
-4. the same condition flags are set (#1001: flags are observable).
+4. the same condition flags are set (#1001: flags are observable);
+5. the same text was written (#1018: `$write-string` is Core's one output).
 
 Not observable: which location an allocation received, the order of
 allocation, cells reachable from nothing, the capability mask (a fence
 restores it), and the bound `n`, which is Lean's totality measure and not
-Lamedh's `with-fuel` (D11, #809). Core has no capability-gated effect, so
-the effect sequence of #813 is empty here; it joins the relation when such
-an effect enters Core.
+Lamedh's `with-fuel` (D11, #809). The effect sequence of #813 is the text
+written, in order. Core has no capability-gated effect; one joins the
+relation when it enters Core.
 
 The bijection is strict: it distinguishes the sharing of an immutable cell
 (a string, a primitive) that `eq` does not. A rewrite that merges two equal
@@ -161,6 +162,19 @@ def LocMap.binds (m : LocMap) : List (String × Value) → List (String × Value
   | (x, v) :: bs, (y, w) :: cs => x = y ∧ m.val v w ∧ LocMap.binds m bs cs
   | _, _ => False
 
+/-- Value lists correspond: the same length, values that correspond. -/
+def LocMap.vals (m : LocMap) : List Value → List Value → Prop
+  | [], [] => True
+  | v :: vs, w :: ws => m.val v w ∧ LocMap.vals m vs ws
+  | _, _ => False
+
+/-- Hash-table entries correspond: in the same order (`keys` shows it), keys
+and values that correspond. -/
+def LocMap.entries (m : LocMap) : List (Value × Value) → List (Value × Value) → Prop
+  | [], [] => True
+  | (k, v) :: es, (k', w) :: fs => m.val k k' ∧ m.val v w ∧ LocMap.entries m es fs
+  | _, _ => False
+
 /-- Frame links correspond: equal grants at a root, corresponding
 locations for the parent and the root of a child frame. -/
 def LocMap.link (m : LocMap) : Link → Link → Prop
@@ -184,6 +198,9 @@ def LocMap.cell (m : LocMap) : Cell → Cell → Prop
   | .unwrapped v, .unwrapped w => m.val v w
   | .prim p, .prim q => p = q
   | .condition x d, .condition y e => x = y ∧ m.val d e
+  | .array vs, .array ws => m.vals vs.toList ws.toList
+  | .table es, .table fs => m.entries es fs
+  | .record b vs, .record c ws => b = c ∧ m.vals vs ws
   | _, _ => False
 
 /-- Optional cells correspond: both absent, or both present and
@@ -203,9 +220,9 @@ def sameFlags (s₁ s₂ : Store) : Prop := ∀ x, x ∈ s₁.flags ↔ x ∈ s�
 
 /-- Two final stores agree, seen from the root frame `ρ` of the world both
 runs started in: the root is in play and keeps its location, the stores
-correspond under `m`, and the flags agree. -/
+correspond under `m`, the flags agree, and the runs wrote the same text. -/
 def LocMap.observes (m : LocMap) (ρ : Env) (s₁ s₂ : Store) : Prop :=
-  m.dom ρ ∧ m.f ρ = ρ ∧ m.stores s₁ s₂ ∧ sameFlags s₁ s₂
+  m.dom ρ ∧ m.f ρ = ρ ∧ m.stores s₁ s₂ ∧ sameFlags s₁ s₂ ∧ s₁.out = s₂.out
 
 /-- The observational relation on completed outcomes, for runs started in
 a world whose root frame is `ρ`. An `outOfFuel` outcome is no

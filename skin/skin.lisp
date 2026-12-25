@@ -1,0 +1,436 @@
+;;; The Skin: surface Lamedh over Lamedh Core (#1017, #1018).
+;;;
+;;; Lean Core (lean/) evaluates a small language: lexical functions,
+;;; operatives, first-class environments, exits, conditions and the primitives
+;;; of lean/Lamedh/Prim.lean. This file defines the rest of the kernel that
+;;; the standard library (lib/*.lisp) expects of a host: the surface forms are
+;;; operatives, the other builtins are functions. skin/world.txt loads this
+;;; file first and then the library files, unmodified.
+;;;
+;;; What Rust prints is the test (conformance/ports/run-skin.py). A name that
+;;; begins with $k- is internal. Not here yet: floats and characters (#1019),
+;;; dynamic binding (#1020), modules, files and typed definitions (#1021).
+
+(environment-define 'def
+  (vau (ops e) (environment-define (car ops) (eval (car (cdr ops)) e) e))
+  (the-environment))
+
+(def $k-global (the-environment))
+(def defdynamic def)
+
+;;; Lists
+
+(def list (lambda xs xs))
+(def not null)
+(def $k-rev (lambda (xs acc) (if (null xs) acc ($k-rev (cdr xs) (cons (car xs) acc)))))
+(def $k-append2 (lambda (xs tail) ($k-rev ($k-rev xs ()) tail)))
+(def $k-len (lambda (xs n) (if (null xs) n ($k-len (cdr xs) (+ n 1)))))
+(def $k-improper (lambda (who xs)
+  (if (null xs) ()
+      (if (eq ($kind-of xs) 'cons) ($k-improper who (cdr xs))
+          (error (concat who (prin1-to-string xs)))))))
+(def $k-take (lambda (n xs) (if (eq n 0) () (cons (car xs) ($k-take (- n 1) (cdr xs))))))
+(def $k-drop (lambda (n xs) (if (eq n 0) xs ($k-drop (- n 1) (cdr xs)))))
+
+;;; Kinds
+
+(def $k-operative-p (lambda (x) (eq ($kind-of x) 'operative)))
+(def consp (lambda (x) (eq ($kind-of x) 'cons)))
+(def symbolp (lambda (x) (eq ($kind-of x) 'symbol)))
+(def stringp (lambda (x) (eq ($kind-of x) 'string)))
+(def fixp (lambda (x) (eq ($kind-of x) 'integer)))
+(def numberp fixp)
+(def error-p (lambda (x) (eq ($kind-of x) 'condition)))
+(def hash-table-p (lambda (x) (eq ($kind-of x) 'hash-table)))
+(def arrayp (lambda (x) (eq ($kind-of x) 'array)))
+(def floatp (lambda (x) ()))
+(def charp floatp)
+(def port-p* floatp)
+(def extension-p floatp)
+(def typed-array-p floatp)
+(def $k-string! (lambda (who x)
+  (if (stringp x) x (error (concat who ": expected a string, got " (prin1-to-string x))))))
+
+;;; Application. An operative receives the arguments as its operands.
+
+(def $k-quote-each (lambda (xs)
+  (if (null xs) () (cons (list 'quote (car xs)) ($k-quote-each (cdr xs))))))
+(def $k-apply (lambda (f args)
+  (eval (cons f (if ($k-operative-p f) args ($k-quote-each args))) $k-global)))
+(def $k-spread (lambda (xs)
+  (if (null (cdr xs))
+      (progn
+        (if (null (car xs)) ()
+            (if (consp (car xs)) ()
+                (error (concat "APPLY: last argument must be a proper list, got "
+                               (prin1-to-string (car xs))))))
+        (car xs))
+      (cons (car xs) ($k-spread (cdr xs))))))
+(def apply (lambda (f . args) ($k-apply f ($k-spread args))))
+;; One and two arguments to a function need no form to be built.
+(def funcall (lambda (f . args)
+  (if (eq ($kind-of f) 'function)
+      (if (null args) (f)
+          (if (null (cdr args)) (f (car args))
+              (if (null (cdr (cdr args))) (f (car args) (car (cdr args)))
+                  ($k-apply f args))))
+      ($k-apply f args))))
+
+(def append (lambda xs
+  (if (null xs) ()
+      (if (null (cdr xs)) (car xs)
+          (progn
+            ($k-improper "APPEND: expected a proper list, got tail " (car xs))
+            ($k-append2 (car xs) (apply append (cdr xs))))))))
+
+(def $k-any-null (lambda (ls)
+  (if (null ls) () (if (null (car ls)) t ($k-any-null (cdr ls))))))
+(def $k-map1 (lambda (f xs acc)
+  (if (null xs) ($k-rev acc ())
+      (progn
+        (if (consp xs) ()
+            (error (concat "MAPCAR: expected a proper list, got tail " (prin1-to-string xs))))
+        ($k-map1 f (cdr xs) (cons (funcall f (car xs)) acc))))))
+(def $k-map (lambda (f ls acc)
+  (if ($k-any-null ls) ($k-rev acc ())
+      ($k-map f ($k-map1 cdr ls ()) (cons ($k-apply f ($k-map1 car ls ())) acc)))))
+(def mapcar (lambda (f xs . more)
+  (if (null more) ($k-map1 f xs ()) ($k-map f (cons xs more) ()))))
+
+(def $k-nth (lambda (n xs) (if (null xs) () (if (eq n 0) (car xs) ($k-nth (- n 1) (cdr xs))))))
+(def nth (lambda (n xs)
+  (if (fixp n) (if (< n 0) () ($k-nth n xs))
+      (error (concat "NTH: expected a number as first argument, got " (prin1-to-string n))))))
+(def last (lambda (xs) (if (consp xs) (if (consp (cdr xs)) (last (cdr xs)) xs) xs)))
+(def assoc (lambda (key al)
+  (if (null al) ()
+      (if (consp (car al))
+          (if ($k-equal key (car (car al))) (car al) (assoc key (cdr al)))
+          (assoc key (cdr al))))))
+;; EQUAL is a library function; EQ of Core compares conses by identity.
+(def $k-equal (lambda (a b)
+  (if (eq a b) t
+      (if (consp a)
+          (if (consp b)
+              (if ($k-equal (car a) (car b)) ($k-equal (cdr a) (cdr b)) ())
+              ())
+          ()))))
+(def $length (lambda (x)
+  (if (stringp x) (string-length* x)
+      (if (hash-table-p x) ($k-len (keys x) 0)
+          (if (arrayp x) (array-length* x)
+              (progn
+                ($k-improper "length: argument must be a proper list, got tail " x)
+                ($k-len x 0)))))))
+
+;; A stable merge sort.
+(def $k-merge (lambda (a b lt acc)
+  (if (null a) ($k-rev acc b)
+      (if (null b) ($k-rev acc a)
+          (if (funcall lt (car b) (car a))
+              ($k-merge a (cdr b) lt (cons (car b) acc))
+              ($k-merge (cdr a) b lt (cons (car a) acc)))))))
+(def sort (lambda (xs lt)
+  (let ((n ($k-len xs 0)))
+    (if (< n 2) xs
+        (let ((h (/ n 2)))
+          ($k-merge (sort ($k-take h xs) lt) (sort ($k-drop h xs) lt) lt ()))))))
+
+;;; Macros: a macro is an operative that expands its operands and evaluates
+;;; the expansion in the caller's environment. $k-macros pairs each with its
+;;; expander.
+
+(def $k-macros ())
+(def $k-assq (lambda (key al)
+  (if (null al) () (if (eq key (car (car al))) (car al) ($k-assq key (cdr al))))))
+(def macro (vau (ops e)
+  (let* ((expander (eval (cons 'lambda ops) e))
+         (m (vau (args env) (eval ($k-apply expander args) env))))
+    (setq $k-macros (cons (cons m expander) $k-macros))
+    m)))
+(def macrop (lambda (x)
+  (if ($k-operative-p x) (if ($k-assq x $k-macros) t ()) ())))
+(def functionp (lambda (x)
+  (if (eq ($kind-of x) 'function) t (if ($k-operative-p x) (not (macrop x)) ()))))
+(def defmacro (vau (ops e)
+  (environment-define (car ops) (eval (cons 'macro (cdr ops)) e) e)))
+(def $k-value (lambda (s)
+  (handler-case (environment-lookup s $k-global) (error (c) ()))))
+(def macroexpand (lambda (form)
+  (if (consp form)
+      (if (symbolp (car form))
+          (let ((m ($k-value (car form))))
+            (if (macrop m)
+                (macroexpand ($k-apply (cdr ($k-assq m $k-macros)) (cdr form)))
+                form))
+          form)
+      form)))
+
+;; (fexpr (args) body...) and (fexpr (args env) body...): the operand list and
+;; the caller's environment.
+(def fexpr (vau (ops e)
+  (let ((f (eval (cons 'lambda ops) e)))
+    (if (cdr (car ops))
+        (vau (args env) (f args env))
+        (vau (args env) (f args))))))
+(def defexpr (vau (ops e)
+  (environment-define (car ops) (eval (cons 'fexpr (cdr ops)) e) e)))
+
+;; There is no nesting level: an unquote inside an inner quasiquote belongs to
+;; the outer one too (KERNEL.md Part VI).
+(def $k-qq (lambda (x e)
+  (if (consp x)
+      (if (eq (car x) 'unquote) (eval (car (cdr x)) e)
+          (if (if (consp (car x)) (eq (car (car x)) 'unquote-splicing) ())
+              (append (eval (car (cdr (car x))) e) ($k-qq (cdr x) e))
+              (cons ($k-qq (car x) e) ($k-qq (cdr x) e))))
+      x)))
+(def quasiquote (vau (ops e) ($k-qq (car ops) e)))
+
+;;; Loops and exits
+
+(def $k-while (lambda (test body e)
+  (if (eval test e) (progn (eval body e) ($k-while test body e)) ())))
+(def while (vau (ops e) ($k-while (car ops) (cons 'progn (cdr ops)) e)))
+(def $k-for (lambda (var i end step body e)
+  (if (if (< 0 step) (> i end) (< i end)) ()
+      (progn
+        (environment-define var i e)
+        (eval body e)
+        ($k-for var (+ i step) end step body e)))))
+(def for (vau (ops e)
+  (let ((spec (car ops)))
+    ($k-for (car spec)
+            (eval (car (cdr spec)) e)
+            (eval (car (cdr (cdr spec))) e)
+            (if (cdr (cdr (cdr spec))) (eval (car (cdr (cdr (cdr spec)))) e) 1)
+            (cons 'progn (cdr ops))
+            (make-environment e)))))
+
+(def block (vau (ops e)
+  (catch (list '$k-block (car ops)) (eval (cons 'progn (cdr ops)) e))))
+(def return-from (vau (ops e)
+  (throw (list '$k-block (car ops)) (eval (car (cdr ops)) e))))
+(def return (vau (ops e) (throw '$k-return (eval (car ops) e))))
+(def go (vau (ops e) (throw '$k-go (list (car ops)))))
+(def $k-label (lambda (label body)
+  (if (null body)
+      (error (concat "GO: label not found in PROG: " (prin1-to-string label)))
+      (if (eq label (car body)) body ($k-label label (cdr body))))))
+(def $k-prog (lambda (items body e)
+  (if (null items) ()
+      (if (symbolp (car items)) ($k-prog (cdr items) body e)
+          (let ((jump (catch '$k-go (progn (eval (car items) e) ()))))
+            ($k-prog (if jump ($k-label (car jump) body) (cdr items)) body e))))))
+(def prog (vau (ops e)
+  (let ((frame (make-environment e)))
+    (mapcar (lambda (v)
+              (if (symbolp v) (environment-define v () frame)
+                  (error "PROG variable list must contain only symbols")))
+            (car ops))
+    (catch '$k-return ($k-prog (cdr ops) (cdr ops) frame)))))
+(def errorset (vau (ops e)
+  (let ((form (eval (car ops) e)))
+    (handler-case (list (eval form e)) (error (c) ())))))
+(def label (vau (ops e)
+  (let ((frame (make-environment e)))
+    (environment-define (car ops) (eval (car (cdr ops)) frame) frame)
+    (eval (car ops) frame))))
+
+;;; Numbers
+
+(def 1+ (lambda (x) (+ x 1)))
+(def 1- (lambda (x) (- x 1)))
+(def zerop (lambda (x) (= x 0)))
+(def evenp (lambda (n) (= 0 (mod n 2))))
+(def quotient /)
+(def $k-gcd2 (lambda (a b) (if (eq b 0) (if (< a 0) (- 0 a) a) ($k-gcd2 b (remainder a b)))))
+(def $k-gcd (lambda (xs acc)
+  (if (null xs) acc
+      (if (fixp (car xs)) ($k-gcd (cdr xs) ($k-gcd2 acc (car xs)))
+          (error (concat "GCD: expected integers, got " (prin1-to-string (car xs))))))))
+(def gcd (lambda xs ($k-gcd xs 0)))
+
+;; SplitMix64, as the reference; wrapping here is not an overflow of the
+;; program, so the flag is put back.
+(def $k-seed 1)
+(def random-seed! (lambda (n) (progn (setq $k-seed (logior n 1)) n)))
+(def $k-shr (lambda (z k) (logand (ash z (- 0 k)) (- (ash 1 (- 64 k)) 1))))
+(def $k-random (lambda ()
+  (let ((flagged (flag-set-p 'overflow)))
+    (setq $k-seed (+ $k-seed -7046029254386353131))
+    (let* ((a (* (logxor $k-seed ($k-shr $k-seed 30)) -4658895280553007687))
+           (b (* (logxor a ($k-shr a 27)) -7723592293110705685)))
+      (if flagged () (clear-flag 'overflow))
+      (logxor b ($k-shr b 31))))))
+;; The remainder of an unsigned 64-bit word.
+(def random (lambda (n)
+  (if (if (fixp n) (> n 0) ())
+      (let ((z ($k-random)))
+        (mod (+ (* 2 (mod ($k-shr z 1) n)) (logand z 1)) n))
+      (error (concat "RANDOM: expected a positive integer, got " (prin1-to-string n))))))
+
+;; A literal of a kind that Core has no value for: an error when evaluated.
+(def $float-literal (vau (ops e)
+  (error (concat "core error: floats are not supported: " (car ops)))))
+(def $char-literal (vau (ops e)
+  (error "core error: character literals are not supported" (car ops))))
+
+;;; Symbols
+
+(def set (lambda (s v)
+  (if (symbolp s) (progn (environment-define s v $k-global) v)
+      (error (concat "SET: first argument must be a symbol, got " (prin1-to-string s))))))
+(def boundp (lambda (s)
+  (if (symbolp s)
+      (handler-case (progn (environment-lookup s $k-global) t) (error (c) ()))
+      (error (concat "BOUNDP: expected a symbol, got " (prin1-to-string s))))))
+(def $k-plists (make-hash-table))
+(def $k-plist (lambda (s)
+  (let ((p (gethash $k-plists s)))
+    (if p p
+        (let ((new (make-hash-table)))
+          (sethash $k-plists s new)
+          new)))))
+(def $k-indicator (lambda (x) (if (stringp x) (intern x) x)))
+(def putp (lambda (s key v) (progn (sethash ($k-plist s) ($k-indicator key) v) t)))
+(def getp (lambda (s key) (gethash ($k-plist s) ($k-indicator key))))
+(def remprop (lambda (s key)
+  (let* ((p ($k-plist s)) (key ($k-indicator key)) (old (gethash p key)))
+    (remhash p key)
+    old)))
+(def $k-gensyms 0)
+(def $k-pad (lambda (s) (if (< (string-length* s) 4) ($k-pad (concat "0" s)) s)))
+(def gensym (lambda ()
+  (let ((n $k-gensyms))
+    (setq $k-gensyms (+ n 1))
+    (intern (concat "G" ($k-pad (princ-to-string n)))))))
+
+;;; Strings. A character is an integer code, or a string of length 1.
+
+(def char-code (lambda (c)
+  (let ((codes (string->codes ($k-string! "CHAR-CODE" c))))
+    (if (null codes) (error "CHAR-CODE: expected a non-empty string, got \"\"") (car codes)))))
+(def code-char (lambda (n)
+  (if (if (fixp n) (not (< n 0)) ()) (codes->string (list n))
+      (error (concat "CODE-CHAR: expected a non-negative integer, got " (prin1-to-string n))))))
+(def number->string princ-to-string)
+(def $k-blank-p (lambda (c) (if (eq c 32) t (if (< 8 c) (< c 14) ()))))
+(def $k-trim (lambda (cs) (if (null cs) () (if ($k-blank-p (car cs)) ($k-trim (cdr cs)) cs))))
+(def $k-digits (lambda (cs n)
+  (if (null cs) n
+      (if (if (< 47 (car cs)) (< (car cs) 58) ())
+          ($k-digits (cdr cs) (+ (* n 10) (- (car cs) 48)))
+          (if (eq (car cs) 46) (error "core error: floats are not supported") ())))))
+(def string->number (lambda (s)
+  (let ((cs ($k-rev ($k-trim ($k-rev ($k-trim (string->codes s)) ())) ())))
+    (if (null cs) ()
+        (let ((sign (if (eq (car cs) 45) -1 (if (eq (car cs) 43) 1 ()))))
+          (if sign
+              (if (null (cdr cs)) ()
+                  (let ((n ($k-digits (cdr cs) 0))) (if n (* sign n) ())))
+              ($k-digits cs 0)))))))
+(def string->list* (lambda (s)
+  (mapcar code-char (string->codes ($k-string! "STRING->LIST*" s)))))
+(def $k-join (lambda (sep xs)
+  (if (null xs) ()
+      (progn
+        (if (stringp (car xs)) ()
+            (error (concat "STRING-JOIN*: expected a list of strings, got element "
+                           (prin1-to-string (car xs)))))
+        (if (null (cdr xs)) xs
+            (cons (car xs) (cons sep ($k-join sep (cdr xs)))))))))
+(def string-join* (lambda (xs sep) (apply concat ($k-join sep xs))))
+(def $k-split (lambda (s sep i start n m acc)
+  (if (> (+ i m) n) ($k-rev (cons (substring s start n) acc) ())
+      (if (eq (substring s i (+ i m)) sep)
+          ($k-split s sep (+ i m) (+ i m) n m (cons (substring s start i) acc))
+          ($k-split s sep (+ i 1) start n m acc)))))
+(def string-split* (lambda (s sep)
+  (if (eq 0 (string-length* sep)) (list s)
+      ($k-split s sep 0 0 (string-length* s) (string-length* sep) ()))))
+;; Letters are ASCII (the reference maps all of Unicode).
+(def char-numeric-p* (lambda (c) (if (< 47 c) (< c 58) ())))
+(def char-uppercase-p* (lambda (c) (if (< 64 c) (< c 91) ())))
+(def char-lowercase-p* (lambda (c) (if (< 96 c) (< c 123) ())))
+(def char-alphabetic-p* (lambda (c) (if (char-uppercase-p* c) t (char-lowercase-p* c))))
+(def $k-map-codes (lambda (f s) (codes->string (mapcar f (string->codes s)))))
+(def string-downcase* (lambda (s)
+  ($k-map-codes (lambda (c) (if (char-uppercase-p* c) (+ c 32) c)) s)))
+(def string-upcase* (lambda (s)
+  ($k-map-codes (lambda (c) (if (char-lowercase-p* c) (- c 32) c)) s)))
+(def string-casefold* string-downcase*)
+
+;;; Output
+
+(def princ (lambda (x) (progn ($write-string (princ-to-string x)) x)))
+(def prin1 (lambda (x) (progn ($write-string (prin1-to-string x)) x)))
+(def terpri (lambda () ($write-string "\n")))
+(def print (lambda xs (progn (mapcar prin1 xs) (terpri))))
+
+;;; Arrays
+
+(def make-array array)
+(def aref fetch)
+(def aset store)
+(def $k-array->list (lambda (a i acc)
+  (if (< i 0) acc ($k-array->list a (- i 1) (cons (fetch a i) acc)))))
+(def $array->list (lambda (a) ($k-array->list a (- (array-length* a) 1) ())))
+(def $k-fill (lambda (a i xs)
+  (if (null xs) a (progn (store a i (car xs)) ($k-fill a (+ i 1) (cdr xs))))))
+(def $list->array (lambda (xs) ($k-fill (array ($k-len xs 0)) 0 xs)))
+(def $array-literal (vau (ops e) ($list->array ops)))
+
+;;; Records: the brand names the fields; a value holds them in order.
+
+(def $k-fields (make-hash-table))
+(def $k-head (lambda (head) (if (consp head) (car head) head)))
+(def record-declare (lambda (head specs)
+  (progn (sethash $k-fields ($k-head head) (mapcar car specs)) ($k-head head))))
+;; The position of a field, or an error in the name of the caller.
+(def $k-field (lambda (who r field)
+  (if (record-brand r)
+      ($k-position who r field (gethash $k-fields (record-brand r)) 0)
+      (error (concat (string-upcase* who) ": not a record value, got " (prin1-to-string r))))))
+(def $k-position (lambda (who r field names i)
+  (if (null names)
+      (error (concat who ": record " (princ-to-string (record-brand r)) " has no field "
+                     (string-downcase* (princ-to-string field))))
+      (if (eq (car names) field) i ($k-position who r field (cdr names) (+ i 1))))))
+(def record-ref (lambda (r field)
+  ($k-nth ($k-field "record-ref" r field) (record-fields r))))
+(def record-with (lambda (r field v)
+  (let ((i ($k-field "record-with" r field)) (vals (record-fields r)))
+    (apply $record-new
+      (cons (record-brand r)
+            ($k-append2 ($k-take i vals) (cons v ($k-drop (+ i 1) vals))))))))
+(def record-new (lambda (brand . vals) (apply $record-new (cons brand vals))))
+(def defstruct-typed (vau (ops e)
+  (let* ((name (car ops))
+         (fields (mapcar car (cdr ops)))
+         (named (lambda parts (intern (apply concat parts))))
+         (text (princ-to-string name)))
+    (record-declare name (cdr ops))
+    (set (named "MAKE-" text)
+         (lambda vals
+           (if (eq ($k-len vals 0) ($k-len fields 0))
+               (apply $record-new (cons name vals))
+               (error (concat "MAKE-" text ": expected " (princ-to-string ($k-len fields 0))
+                              " arguments, got " (princ-to-string ($k-len vals 0)))))))
+    (mapcar (lambda (field)
+              (set (named text "-" (princ-to-string field)) (lambda (r) (record-ref r field))))
+            fields)
+    name)))
+
+;;; What the library asks of a host about its compiler, modules and files:
+;;; there is none of these here.
+
+(def jit-optimize (vau (ops e) (car ops)))
+(def compiled-p (lambda (s) ()))
+(def see-type (lambda (s) (list 'unknown)))
+(def see-source (lambda (s) ()))
+(def feature-enabled-p (lambda (name) ()))
+(def file-exists-p (lambda (path) ()))
+(def $module-source-lookup (lambda (name) ()))
+(def $available-module-names (lambda () ()))
+(def $module-search-paths (lambda () ()))

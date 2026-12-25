@@ -1,0 +1,152 @@
+import LamedhTest.Eval
+
+/-! The library primitives and the forms of `formTerm` added with them
+(#1018). Each expected text is what the reference prints for the form
+(`lamedh --naked -s FORM`); an error is `ERR: ` and its message. -/
+namespace LamedhTest.KPrim
+
+open Lamedh LamedhTest.Eval
+
+/-- Evaluate a form by name in the initial world. -/
+def form (src : String) : String := run ("(prim eval (quote " ++ src ++ "))")
+
+#guard form "(concat \"a\" \"b\")" == "\"ab\""
+#guard form "(concat \"a\" 5)" == "ERR: CONCAT: expected strings, got 5"
+#guard form "(concat)" == "\"\""
+#guard form "(substring \"hello\" 1 3)" == "\"el\""
+#guard form "(substring \"abc\" 1)" == "\"bc\""
+#guard form "(substring \"abc\" 5 9)" == "\"\""
+#guard form "(substring \"abc\" 2 1)" == "ERR: substring start must not exceed end"
+#guard form "(substring \"abc\" -1 2)" ==
+  "ERR: SUBSTRING: start must be a non-negative integer, got -1"
+#guard form "(substring 5 0 1)" == "ERR: SUBSTRING: expected a string, got 5"
+#guard form "(substring)" == "ERR: substring takes 2 or 3 arguments: (substring s start [end])"
+#guard form "(string-length* \"aλ\")" == "2"
+#guard form "(string-length* 5)" == "ERR: STRING-LENGTH*: expected a string, got 5"
+#guard form "(intern \"foo\")" == "FOO"
+#guard form "(intern \"nil\")" == "NIL"
+#guard form "(intern (quote a))" == "A"
+#guard form "(intern 5)" == "ERR: INTERN: expected a string or symbol, got 5"
+#guard form "(princ-to-string (quote (\"a\" \"b\")))" == "\"(\\\"a\\\" \\\"b\\\")\""
+#guard form "(princ-to-string \"a\")" == "\"a\""
+#guard form "(princ-to-string)" == "ERR: princ-to-string requires exactly one argument"
+#guard form "(prin1-to-string \"a\")" == "\"\\\"a\\\"\""
+#guard form "(/ 7 2)" == "3"
+#guard form "(/ -7 2)" == "-3"
+#guard form "(/ 1 0)" == "ERR: Division by zero"
+#guard form "(/ (quote a) 1)" == "ERR: /: expected a number, got A"
+#guard form "(/ 1 (quote a))" == "ERR: /: expected a number, got A"
+#guard form "(/ 1 2 3)" == "ERR: / requires exactly two arguments"
+#guard form "(mod -7 2)" == "1"
+#guard form "(mod 7 -2)" == "1"
+#guard form "(mod 1 0)" == "ERR: Division by zero"
+#guard form "(mod (quote a) 1)" == "ERR: MOD: expected integer arguments, got A and 1"
+#guard form "(mod 1)" == "ERR: mod requires exactly two arguments"
+#guard form "(remainder -7 2)" == "-1"
+#guard form "(remainder 1 0)" == "ERR: Division by zero"
+#guard form "(remainder (quote a) 2)" == "ERR: REMAINDER: expected numbers, got A and 2"
+#guard form "(> 3 2 1)" == "T"
+#guard form "(> 3 1 2)" == "()"
+#guard form "(> 1)" == "ERR: greaterp requires at least 2 args"
+#guard form "(> (quote a) 1)" == "ERR: GREATERP: expected a number, got A"
+#guard form "(> 3 (quote a))" == "ERR: GREATERP: expected a number, got A"
+#guard form "(logand 12 10)" == "8"
+#guard form "(logand)" == "-1"
+#guard form "(logand (quote a))" == "ERR: LOGAND: expected integer arguments, got A"
+#guard form "(logior 12 10)" == "14"
+#guard form "(logxor 12 10)" == "6"
+#guard form "(ash 1 63)" == "-9223372036854775808"
+#guard form "(ash 3 63)" == "-9223372036854775808"
+#guard form "(ash 1 64)" == "0"
+#guard form "(ash -1 -200)" == "-1"
+#guard form "(ash 1 -70)" == "0"
+#guard form "(ash 5 -1)" == "2"
+#guard form "(ash (quote a) 1)" == "ERR: ASH: expected integer arguments, got A and 1"
+#guard form "(ash 1)" == "ERR: ash requires exactly two arguments"
+#guard form "(progn (/ -9223372036854775808 -1) (flag-set-p (quote overflow)))" == "T"
+#guard form "(progn (remainder -9223372036854775808 -1) (flag-set-p (quote overflow)))" == "T"
+#guard form "(progn (mod -9223372036854775808 -1) (flag-set-p (quote overflow)))" == "()"
+#guard form "(progn (ash 1 64) (flag-set-p (quote overflow)))" == "T"
+#guard form "(progn (ash 1 -64) (flag-set-p (quote overflow)))" == "()"
+#guard form "(array 2)" == "#(() ())"
+#guard form "(array -1)" == "ERR: ARRAY: size must be a non-negative integer, got -1"
+#guard form "(array (quote a))" == "ERR: ARRAY: size must be a non-negative integer, got A"
+#guard form "(array 1 2)" == "ERR: array takes exactly one argument"
+#guard form "(fetch (array 2) 1)" == "()"
+#guard form "(fetch (array 2) 5)" == "ERR: aref/fetch: index 5 out of bounds (length 2)"
+#guard form "(fetch (array 2) -1)" ==
+  "ERR: AREF/FETCH: index must be a non-negative integer, got -1"
+#guard form "(fetch 5 0)" == "ERR: AREF/FETCH: first argument must be an array, got 5"
+#guard form "(store (array 2) 5 1)" == "ERR: store: index 5 out of bounds (length 2)"
+#guard form "(store (array 2) 1 7)" == "7"
+#guard form "(store 5 0 1)" == "ERR: STORE: first argument must be an array, got 5"
+#guard form "(let ((a (array 2))) (store a 0 7) a)" == "#(7 ())"
+#guard form "(let ((a (array 2))) (eq a a))" == "T"
+#guard form "(eq (array 1) (array 1))" == "()"
+#guard form "(array-length* (array 3))" == "3"
+#guard form "(array-length* 5)" == "ERR: ARRAY-LENGTH*: argument must be an array, got 5"
+#guard form "(make-hash-table)" == "<hash-table>"
+#guard form "(let ((h (make-hash-table))) (sethash h (quote (1)) 2) (gethash h (quote (1))))" == "2"
+#guard form "(let ((h (make-hash-table))) (sethash h (quote a) 1) (sethash h (quote a) 2) (gethash h (quote a)))" ==
+  "2"
+#guard form "(let ((h (make-hash-table))) (gethash h (quote a)))" == "()"
+#guard form "(let ((h (make-hash-table))) (sethash h (quote a) 1) (sethash h (quote b) 2) (keys h))" ==
+  "(A B)"
+#guard form "(let ((h (make-hash-table))) (sethash h (quote a) 1) (remhash h (quote a)) (keys h))" ==
+  "()"
+#guard form "(sethash (make-hash-table) (quote a) 1)" == "T"
+#guard form "(gethash 5 1)" ==
+  "ERR: GETHASH: first argument must be the hash table (collection first), got 5"
+#guard form "(gethash 5)" == "ERR: gethash takes exactly two arguments: table key"
+#guard form "(sethash 5 1 1)" ==
+  "ERR: SETHASH/SET-BANG: expected a hash table as its first argument, got 5"
+#guard form "(keys 5)" == "ERR: KEYS: expected a hash table as its first argument, got 5"
+#guard form "(remhash 5 1)" ==
+  "ERR: REMHASH: first argument must be the hash table (collection first), got 5"
+#guard form "(make-error \"m\" 5)" == "#<error \"m\" 5>"
+#guard form "(make-error)" == "ERR: make-error requires a message"
+#guard form "(error-message (make-error \"m\" 5))" == "\"m\""
+#guard form "(error-message 5)" == "ERR: ERROR-MESSAGE: expected an error value, got 5"
+#guard form "(error-data (make-error \"m\" 5))" == "5"
+#guard form "(error-data (make-error \"m\"))" == "()"
+#guard form "(error-data 5)" == "ERR: ERROR-DATA: expected an error value, got 5"
+#guard form "(record-brand 5)" == "()"
+#guard form "(record-fields 5)" == "ERR: RECORD-FIELDS: not a record value, got 5"
+#guard form "(handler-case (car 1) (error (e) (error-message e)))" ==
+  "\"CAR: expected a list, got 1\""
+#guard form "(let ((x 1)) (setq x 2) x)" == "2"
+#guard form "(setq x 1 y)" == "ERR: SETQ requires an even number of arguments"
+#guard form "((function car) (quote (1 2)))" == "1"
+-- The reference: &OPTIONAL is not supported in lambda parameter lists (only &REST is)
+#guard form "(lambda (&optional x) x)" == "ERR: core error: malformed LAMBDA in an evaluated form"
+
+/-! The primitives that the Skin alone uses, which the reference does not have. -/
+
+#guard form "($kind-of (quote (1)))" == "CONS"
+#guard form "($kind-of ())" == "NULL"
+#guard form "($kind-of (vau (o e) o))" == "OPERATIVE"
+#guard form "(string->codes \"aλ\")" == "(97 955)"
+#guard form "(codes->string (cons 97 (cons 955 ())))" == "\"aλ\""
+#guard form "(codes->string (quote (55296)))" ==
+  "ERR: CODES->STRING: expected a list of code points, got (55296)"
+#guard form "($record-new (quote p) 1 \"a\")" == "#S(P 1 \"a\")"
+#guard form "(record-fields ($record-new (quote p) 1 2))" == "(1 2)"
+#guard form "(record-brand ($record-new (quote p) 1 2))" == "P"
+#guard form "(eq ($record-new (quote p) 1 \"a\") ($record-new (quote p) 1 \"a\"))" == "T"
+#guard form "(eq ($record-new (quote p) 1) ($record-new (quote q) 1))" == "()"
+#guard form "($write-string 5)" == "ERR: $WRITE-STRING: expected a string, got 5"
+
+/-- The text a term writes. -/
+def written (src : String) : String :=
+  match (Datum.parse src).bind Term.ofDatum with
+  | .ok t =>
+    match evalTop 1000 t with
+    | .ok _ s | .err _ s | .throw _ _ s => s.out
+    | .outOfFuel => "OUT-OF-FUEL"
+  | .error e => e
+
+-- What was written before an error stays written.
+#guard written "(seq (prim $write-string (quote \"a\")) (prim $write-string (quote \"b\"))
+  (prim car (quote 1)))" == "ab"
+
+end LamedhTest.KPrim

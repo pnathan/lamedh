@@ -1,5 +1,18 @@
 # v0.5.1 — unreleased
 
+- **Lean Lamedh runs real programs (#1017, #1018).** `lamedh-core-ref --run
+  FILE...` evaluates surface source, and `skin/lamedh FILE` runs a program in
+  the default world: `skin/skin.lisp` defines the surface forms and builtins
+  over Lamedh Core, and the 22 core library files load unmodified. 39 of the
+  54 programs in `examples/` give Rust's stdout and exit status, and 103 of
+  the 145 conformance cases pass from source; the others are listed with an
+  issue in `conformance/ports/skin-known-divergences.txt`, and CI fails on any
+  new difference. Core gains 34 primitives (strings, hash tables, arrays,
+  records, integer division and bits, output) and `eval` of `setq`,
+  `function` and `handler-case`. Not supported: floats and characters
+  (#1019), dynamic variables (#1020), optional modules, files and typed
+  definitions (#1021). Rust behavior is unchanged.
+
 - **Breaking: a dynamic declaration governs only code elaborated after it
   (#800, #819, #1007).** `defdynamic`/`defvar` no longer changes definitions
   that already exist. Their `let` bindings, parameters and references stay

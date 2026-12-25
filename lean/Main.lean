@@ -3,7 +3,12 @@ import Lamedh
 /-!
 # `lamedh-core-ref`: the executable reference for the Core (#919)
 
-Reads ONE Core term in the D4 text form from stdin, runs it in the initial
+`lamedh-core-ref --run FILE…` runs surface programs: it loads the files in
+order into one world and exits 0, or stops at the first error with exit
+status 1 and `Error: …` on stderr, as the `lamedh` CLI does. The files
+usually begin with those of `skin/world.txt`; `skin/lamedh` passes them.
+
+With no argument it reads ONE Core term in the D4 text form from stdin, runs it in the initial
 world with the fixed bound `bound`, and reports the outcome.
 
 I/O contract (what `conformance/ports/run-lean.py`, #921, relies on):
@@ -37,11 +42,68 @@ Lamedh's `with-fuel` (D11, #809).
 
 open Lamedh
 
-/-- The fixed evaluator bound. Not larger because the evaluator's store is a
-function chain, so a diverging term costs roughly cubic time in the bound:
-10000 is ~1.4 s, 30000 is ~14 s (measured; revisit when the store gets a
-flatter representation). -/
+/-- The fixed evaluator bound. It bounds the recursion depth of
+`eval`, so it is kept small enough for the C stack. -/
 def bound : Nat := 10000
+
+/-- The step limit of a run: far more than any run reaches. -/
+def stepLimit : Nat := 1000000000000000
+
+/-- Evaluate the forms of a file in order, writing the output of each as it
+completes. `none` after an error, which is reported on stderr. -/
+def runFile (path : String) (ρ : Env) (s : Store) : IO (Option Store) := do
+  let fail (s : Store) (m : String) : IO (Option Store) := do
+    IO.print s.out
+    (← IO.getStdout).flush
+    IO.eprintln s!"Error: {m} ({path})"
+    return none
+  match Skin.readAll (← IO.FS.readFile path) with
+  | .error e => fail (Skin.takeOutput s).2 e
+  | .ok ds =>
+    let mut s := s
+    for d in ds do
+      match Skin.runForm stepLimit s ρ d with
+      | some (.ok _ s₁) =>
+        let (out, s₂) := Skin.takeOutput s₁
+        IO.print out
+        s := s₂
+      | some (.err c s₁) =>
+        let text := match KPrim.errorMessage.out [c] s₁ with
+          | .newStr m => m
+          | _ => prin1 s₁ c
+        return ← fail s₁ text
+      | some (.throw tag v s₁) =>
+        return ← fail s₁ s!"no catch for tag {prin1 s₁ tag} (value {prin1 s₁ v})"
+      | some .outOfFuel | none => return ← fail (Skin.takeOutput s).2 "step limit"
+    return some s
+
+/-- The value of the last of the forms `ds`, printed, or `ERROR`. What they
+write is dropped. -/
+def valueText (s : Store) (ρ : Env) (ds : List Datum.Datum) : String :=
+  let rec go (s : Store) (text : String) : List Datum.Datum → String
+    | [] => text
+    | d :: ds =>
+      match Skin.runForm stepLimit s ρ d with
+      | some (.ok v s₁) => go s₁ (if ds.isEmpty then prin1 s₁ v else text) ds
+      | _ => "ERROR"
+  go s "" ds
+
+/-- `--run FILE… [--each FILE…]`: load the files before `--each` in order
+into one world. Then evaluate each file after it in its own copy of that
+world, and write the printed value of its last form, or `ERROR`, and the
+character U+001E. -/
+def runFiles (paths : List String) : IO UInt32 := do
+  let mut s := World.init.1
+  for p in paths.takeWhile (· != "--each") do
+    match ← runFile p World.init.2 s with
+    | some s₁ => s := s₁
+    | none => return 1
+  for p in (paths.dropWhile (· != "--each")).drop 1 do
+    let text := match Skin.readAll (← IO.FS.readFile p) with
+      | .ok ds => valueText s World.init.2 ds
+      | .error _ => "ERROR"
+    IO.print s!"{text}\x1e"
+  return 0
 
 /-- Read all of stdin. -/
 def readAll (h : IO.FS.Stream) : IO String := do
@@ -55,7 +117,7 @@ def readAll (h : IO.FS.Stream) : IO String := do
 def report (kind : String) (detail : String) : IO Unit :=
   IO.eprintln s!"status: {kind}\n{detail}"
 
-def main : IO UInt32 := do
+def runTerm : IO UInt32 := do
   let src ← readAll (← IO.getStdin)
   match Datum.parse src with
   | .error e =>
@@ -83,3 +145,11 @@ def main : IO UInt32 := do
         IO.println "OUT-OF-FUEL"
         report "out-of-fuel" s!"bound {bound}"
         return 0
+
+def main (args : List String) : IO UInt32 := do
+  match args with
+  | [] => runTerm
+  | "--run" :: paths => runFiles paths
+  | _ =>
+    IO.eprintln "usage: lamedh-core-ref < TERM | lamedh-core-ref --run FILE... [--each FILE...]"
+    return 2

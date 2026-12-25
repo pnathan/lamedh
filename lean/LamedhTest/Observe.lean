@@ -71,6 +71,14 @@ theorem binds_refl : ∀ bs : List (String × Value), idMap.binds bs bs
   | [] => trivial
   | (_, v) :: bs => ⟨rfl, val_refl v, binds_refl bs⟩
 
+theorem vals_refl : ∀ vs : List Value, idMap.vals vs vs
+  | [] => trivial
+  | v :: vs => ⟨val_refl v, vals_refl vs⟩
+
+theorem entries_refl : ∀ es : List (Value × Value), idMap.entries es es
+  | [] => trivial
+  | (k, v) :: es => ⟨val_refl k, val_refl v, entries_refl es⟩
+
 theorem cell_refl (c : Cell) : idMap.cell c c := by
   cases c with
   | cons a d => exact ⟨val_refl a, val_refl d⟩
@@ -86,9 +94,12 @@ theorem cell_refl (c : Cell) : idMap.cell c c := by
   | unwrapped v => exact val_refl v
   | prim _ => rfl
   | condition _ d => exact ⟨rfl, val_refl d⟩
+  | array vs => exact vals_refl vs.toList
+  | table es => exact entries_refl es
+  | record _ vs => exact ⟨rfl, vals_refl vs⟩
 
 theorem observes_refl (ρ : Env) (s : Store) : idMap.observes ρ s s := by
-  refine ⟨trivial, rfl, ?_, fun _ => Iff.rfl⟩
+  refine ⟨trivial, rfl, ?_, fun _ => Iff.rfl, rfl⟩
   intro a _
   show idMap.cellOpt (s.cells a) (s.cells a)
   cases s.cells a with
@@ -108,7 +119,7 @@ theorem progEquivRefl : Spec.ProgEquivRefl := by
   exact ⟨fun n h => ⟨n, outcomeEqRefl _ _ h⟩, fun n h => ⟨n, outcomeEqRefl _ _ h⟩⟩
 
 theorem outcomeEqFlags : Spec.OutcomeEqFlags := by
-  intro ρ v w s t ⟨m, ⟨_, _, _, hf⟩, _⟩
+  intro ρ v w s t ⟨m, ⟨_, _, _, hf, _⟩, _⟩
   exact hf
 
 theorem outcomeEqInt : Spec.OutcomeEqInt := by
@@ -138,14 +149,12 @@ Two stores that differ only in the cell a closure body quotes (`(1)` and
 `(2)`) are not related: the body's literal location is in play, so the cells
 there are compared. -/
 
-def litCells (k : Int) : Nat → Option Cell
-  | 0 => some (.env [] (.root none))
-  | 1 => some (.cons (.int (BitVec.ofInt 64 k)) .nil)
-  | 2 => some (.closure [] none (.lit (.loc 1)) 0)
-  | _ => none
+def litCells (k : Int) : Array Cell :=
+  #[.env [] (.root none), .cons (.int (BitVec.ofInt 64 k)) .nil,
+    .closure [] none (.lit (.loc 1)) 0]
 
-def litS₁ : Store := ⟨litCells 1, 3, none, []⟩
-def litS₂ : Store := ⟨litCells 2, 3, none, []⟩
+def litS₁ : Store := ⟨litCells 1, none, [], ""⟩
+def litS₂ : Store := ⟨litCells 2, none, [], ""⟩
 
 theorem literalCellsDiffer :
     ¬ OutcomeEq 0 (.ok (.loc 2) litS₁) (.ok (.loc 2) litS₂) := by
@@ -160,5 +169,11 @@ theorem literalCellsDiffer :
   obtain ⟨hv, _⟩ := c
   have : (BitVec.ofInt 64 1 : BitVec 64) = BitVec.ofInt 64 2 := hv
   exact absurd this (by decide)
+
+/-- Two runs that wrote different text are not related (#1018). -/
+theorem outputDiffers (ρ : Env) (v w : Value) (s t : Store) (h : s.out ≠ t.out) :
+    ¬ OutcomeEq ρ (.ok v s) (.ok w t) := by
+  intro ⟨m, ⟨_, _, _, _, ho⟩, _⟩
+  exact h ho
 
 end LamedhTest.Observe

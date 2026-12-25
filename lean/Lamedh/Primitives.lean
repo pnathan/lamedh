@@ -85,7 +85,8 @@ runs out; if one does, equality answers `false` and printing writes
 IV): structural on conses and on conditions (message text and data),
 value equality on integers, symbols and strings, operation on primitives,
 parameter lists, body and the identical captured environment on closures
-and operatives, identity on environments. Different kinds are never
+and operatives, brand and fields on records, identity on environments,
+arrays and hash tables. Different kinds are never
 equal. It is `EQUAL` on Core values, and `EQ` everywhere except on two
 conses. -/
 def valueEq : Nat → Store → Value → Value → Bool
@@ -105,6 +106,9 @@ def valueEq : Nat → Store → Value → Value → Bool
         | some c@(.closure ..), some d@(.closure ..) => c == d
         | some c@(.operative ..), some d@(.operative ..) => c == d
         | some (.condition m₁ d₁), some (.condition m₂ d₂) => m₁ == m₂ && valueEq n s d₁ d₂
+        | some (.record b₁ vs₁), some (.record b₂ vs₂) =>
+          b₁ == b₂ && vs₁.length == vs₂.length &&
+            (vs₁.zip vs₂).all fun p => valueEq n s p.1 p.2
         | _, _ => false
     | _, _ => false
 
@@ -249,7 +253,418 @@ def isCondition (s : Store) : Value → Bool
     | _ => false
   | _ => false
 
-/-- Apply a primitive to its evaluated arguments (D3). -/
+/-! ## The library primitives (#1018)
+
+A library primitive reads the store and answers with a `KOut`, one of the few
+ways it may act; `KOut.run` is the only place that acts. So what holds of
+every such action (it adds no frame, it changes no frame and no immutable
+cell) is proved once, for `KOut.run`, not once for each primitive.
+
+Arities and messages are the reference's, checked against it by
+`conformance/ports/run-skin.py` and the `#guard`s of `LamedhTest/KPrim.lean`. -/
+
+/-- What a library primitive does. -/
+inductive KOut where
+  /-- Return a value; the store is unchanged. -/
+  | val : Value → KOut
+  /-- Return a value and set the `OVERFLOW` flag. -/
+  | wrapped : Value → KOut
+  /-- Allocate an array, a hash table, a string, a record or a condition. -/
+  | newArray : Array Value → KOut
+  | newTable : KOut
+  | newStr : String → KOut
+  | newRecord : String → List Value → KOut
+  | newCondition : String → Value → KOut
+  /-- Allocate a proper list. -/
+  | list : List Value → KOut
+  /-- Replace the contents of the array or hash table at a location, and
+  return the value. -/
+  | setArray : Nat → Array Value → Value → KOut
+  | setTable : Nat → List (Value × Value) → Value → KOut
+  /-- Append to the output, and return `NIL`. -/
+  | write : String → KOut
+  /-- Signal an error. -/
+  | fail : String → KOut
+
+/-- Replace the cell at `l`. Every other location, and `nextFree`, is
+unchanged, and so is the capability mask. -/
+def Store.set (s : Store) (l : Nat) (c : Cell) : Store :=
+  let ⟨a, m, f, o⟩ := s
+  ⟨a.setIfInBounds l c, m, f, o⟩
+
+theorem Store.set_nextFree (s : Store) (l : Nat) (c : Cell) :
+    (s.set l c).nextFree = s.nextFree := by
+  simp [Store.set, Store.nextFree]
+
+theorem Store.set_cells (s : Store) {l : Nat} (c : Cell) (n : Nat) (h : l < s.nextFree) :
+    (s.set l c).cells n = if n = l then some c else s.cells n := by
+  simp only [Store.nextFree] at h
+  simp only [Store.set, Store.cells, Array.getElem?_setIfInBounds]
+  by_cases he : n = l
+  · subst he; simp [h]
+  · simp [he, Ne.symm he]
+
+theorem Store.lt_of_cells {s : Store} {l : Nat} {d : Cell} (h : s.cells l = some d) :
+    l < s.nextFree := by
+  refine Nat.lt_of_not_le fun hge => ?_
+  rw [s.cells_ge hge] at h; cases h
+
+theorem Store.set_cells_ne (s : Store) {l n : Nat} (c : Cell) (h : n ≠ l) :
+    (s.set l c).cells n = s.cells n := by
+  simp [Store.set, Store.cells, Ne.symm h]
+
+theorem Store.set_cells_self {s : Store} {l : Nat} {d : Cell} (h : s.cells l = some d)
+    (c : Cell) : (s.set l c).cells l = some c := by
+  rw [s.set_cells c l (Store.lt_of_cells h)]; simp
+
+theorem Store.set_set (s : Store) (l : Nat) (c d : Cell) :
+    (s.set l c).set l d = s.set l d := by
+  simp [Store.set]
+
+theorem Store.set_comm (s : Store) {l m : Nat} (h : l ≠ m) (c d : Cell) :
+    (s.set l c).set m d = (s.set m d).set l c := by
+  simp [Store.set, Array.setIfInBounds_comm _ _ h]
+
+/-- Allocate a fresh proper list of `vs`, last cons first. -/
+def allocList (s : Store) : List Value → Value × Store
+  | [] => (.nil, s)
+  | v :: vs =>
+    let (tl, s₁) := allocList s vs
+    let (c, s₂) := s₁.alloc (.cons v tl)
+    (.loc c, s₂)
+
+/-- Carry out what a library primitive does. A replacement is refused where
+the location holds no array or hash table; `KPrim.out` asks for none. -/
+def KOut.run (r : KOut) (s : Store) : Outcome :=
+  match r with
+  | .val v => .ok v s
+  | .wrapped v => .ok v (s.setFlag "OVERFLOW")
+  | .newArray vs => let (l, s₁) := s.alloc (.array vs); .ok (.loc l) s₁
+  | .newTable => let (l, s₁) := s.alloc (.table []); .ok (.loc l) s₁
+  | .newStr x => let (l, s₁) := s.alloc (.str x); .ok (.loc l) s₁
+  | .newRecord b vs => let (l, s₁) := s.alloc (.record b vs); .ok (.loc l) s₁
+  | .newCondition m d => let (l, s₁) := s.alloc (.condition m d); .ok (.loc l) s₁
+  | .list vs => let (v, s₁) := allocList s vs; .ok v s₁
+  | .setArray l vs v =>
+    match s.cells l with
+    | some (.array _) => .ok v (s.set l (.array vs))
+    | _ => raise "core error: not an array" s
+  | .setTable l t v =>
+    match s.cells l with
+    | some (.table _) => .ok v (s.set l (.table t))
+    | _ => raise "core error: not a hash table" s
+  | .write x => .ok .nil (s.write x)
+  | .fail m => raise m s
+
+/-- The text of a string value. -/
+def strOf (s : Store) : Value → Option String
+  | .loc l =>
+    match s.cells l with
+    | some (.str x) => some x
+    | _ => none
+  | _ => none
+
+def tableOf (s : Store) : Value → Option (Nat × List (Value × Value))
+  | .loc l =>
+    match s.cells l with
+    | some (.table t) => some (l, t)
+    | _ => none
+  | _ => none
+
+def arrayOf (s : Store) : Value → Option (Nat × Array Value)
+  | .loc l =>
+    match s.cells l with
+    | some (.array vs) => some (l, vs)
+    | _ => none
+  | _ => none
+
+/-- The kind of a value, as a symbol's name. The Skin defines the type
+predicates from it. -/
+def kindOf (s : Store) : Value → String
+  | .int _ => "INTEGER"
+  | .sym _ => "SYMBOL"
+  | .nil => "NULL"
+  | .loc l =>
+    match s.cells l with
+    | some (.cons ..) => "CONS"
+    | some (.str _) => "STRING"
+    | some (.env ..) => "ENVIRONMENT"
+    | some (.closure ..) | some (.prim _) | some (.wrapped _) => "FUNCTION"
+    | some (.operative ..) | some (.unwrapped _) => "OPERATIVE"
+    | some (.condition ..) => "CONDITION"
+    | some (.array _) => "ARRAY"
+    | some (.table _) => "HASH-TABLE"
+    | some (.record ..) => "RECORD"
+    | none => "UNALLOCATED"
+
+/-- The value of key `k`: keys are compared by `valueEq`, so two equal lists
+are one key, as in the reference. -/
+def tableGet (s : Store) (k : Value) : List (Value × Value) → Option Value
+  | [] => none
+  | (a, v) :: t => if valueEq (s.nextFree + 1) s a k then some v else tableGet s k t
+
+def tablePut (s : Store) (k v : Value) : List (Value × Value) → List (Value × Value)
+  | [] => [(k, v)]
+  | (a, w) :: t => if valueEq (s.nextFree + 1) s a k then (a, v) :: t else (a, w) :: tablePut s k v t
+
+/-- The characters of a list of code points, within `n` links; `none` if it
+is not a proper list of Unicode scalar values. -/
+def charsOf (s : Store) : Nat → Value → Option (List Char)
+  | _, .nil => some []
+  | n + 1, .loc l =>
+    match s.cells l with
+    | some (.cons (.int c) d) =>
+      if c.toNat.isValidChar then (charsOf s n d).map (Char.ofNat c.toNat :: ·) else none
+    | _ => none
+  | _, _ => none
+
+/-- An integer result of exact value `i`: wrapped to 64 bits, with
+`OVERFLOW` set when that changes it. -/
+def KOut.ofInt (i : Int) : KOut :=
+  let w := BitVec.ofInt 64 i
+  if w.toInt = i then .val (.int w) else .wrapped (.int w)
+
+/-- A primitive of two integers; `kind` is what its message asks for. -/
+def int2 (name kind : String) (s : Store) (k : BitVec 64 → BitVec 64 → KOut) :
+    List Value → KOut
+  | [.int x, .int y] => k x y
+  | [x, y] => .fail s!"{name}: expected {kind}, got {errVal s x} and {errVal s y}"
+  | _ => .fail s!"{name.map Char.toLower} requires exactly two arguments"
+
+/-- An integer division; `f` is the exact operation. -/
+def division (name kind : String) (s : Store) (f : Int → Int → Int) : List Value → KOut :=
+  int2 name kind s fun x y => if y = 0 then .fail "Division by zero" else .ofInt (f x.toInt y.toInt)
+
+/-- A bitwise fold. -/
+def bitFold (name : String) (s : Store) (op : BitVec 64 → BitVec 64 → BitVec 64)
+    (acc : BitVec 64) : List Value → KOut
+  | [] => .val (.int acc)
+  | .int x :: vs => bitFold name s op (op acc x) vs
+  | v :: _ => .fail s!"{name}: expected integer arguments, got {errVal s v}"
+
+/-- `(ash x k)`: `x * 2^k` for `k ≥ 0`, exact value wrapped; the arithmetic
+right shift otherwise. A shift of 64 or more is computed at 64, which has
+the same wrapped result and the same overflow. -/
+def ashOut (x k : BitVec 64) : KOut :=
+  let i := k.toInt
+  if 0 ≤ i then .ofInt (x.toInt * 2 ^ min i.toNat 64)
+  else .val (.int (x.sshiftRight (min (-i).toNat 64)))
+
+/-- `(substring str start [end])`, by character; an `end` past the string is
+its length. -/
+def substringOut (s : Store) (str start : Value) (stop : Option Value) : KOut :=
+  match strOf s str with
+  | none => .fail s!"SUBSTRING: expected a string, got {errVal s str}"
+  | some x =>
+    match start with
+    | .int a =>
+      if a.toInt < 0 then
+        .fail s!"SUBSTRING: start must be a non-negative integer, got {errVal s start}"
+      else
+        match stop with
+        | none => .newStr (String.ofList (x.toList.drop a.toNat))
+        | some (.int b) =>
+          if b.toInt < 0 then
+            .fail s!"SUBSTRING: end must be a non-negative integer, got {errVal s (.int b)}"
+          else if b.toNat < a.toNat then .fail "substring start must not exceed end"
+          else .newStr (String.ofList ((x.toList.drop a.toNat).take (b.toNat - a.toNat)))
+        | some v => .fail s!"SUBSTRING: end must be a non-negative integer, got {errVal s v}"
+    | v => .fail s!"SUBSTRING: start must be a non-negative integer, got {errVal s v}"
+
+/-- What library primitive `p` does on the evaluated `args`. -/
+def KPrim.out (p : KPrim) (args : List Value) (s : Store) : KOut :=
+  let one (name : String) (k : Value → KOut) : KOut :=
+    match args with
+    | [v] => k v
+    | _ => .fail s!"{name} requires exactly one argument"
+  match p with
+  | .intern =>
+    one "intern" fun v =>
+      match v, strOf s v with
+      | .sym x, _ => .val (.sym x)
+      | _, some x =>
+        -- `(intern "nil")` is a symbol, not the empty list, as in the reference.
+        .val (.sym (Datum.upperString x))
+      | _, none => .fail s!"INTERN: expected a string or symbol, got {errVal s v}"
+  | .kindOf => one "$kind-of" fun v => .val (.sym (Lamedh.kindOf s v))
+  | .concat =>
+    match args.find? (fun v => (strOf s v).isNone) with
+    | some v => .fail s!"CONCAT: expected strings, got {errVal s v}"
+    | none => .newStr (String.join (args.filterMap (strOf s)))
+  | .substring =>
+    match args with
+    | [x, a] => substringOut s x a none
+    | [x, a, b] => substringOut s x a (some b)
+    | _ => .fail "substring takes 2 or 3 arguments: (substring s start [end])"
+  | .stringLength =>
+    one "string-length*" fun v =>
+      match strOf s v with
+      | some x => .val (.int (BitVec.ofNat 64 x.length))
+      | none => .fail s!"STRING-LENGTH*: expected a string, got {errVal s v}"
+  | .stringCodes =>
+    one "string->codes" fun v =>
+      match strOf s v with
+      | some x => .list (x.toList.map fun c => .int (BitVec.ofNat 64 c.toNat))
+      | none => .fail s!"STRING->CODES: expected a string, got {errVal s v}"
+  | .codesString =>
+    one "codes->string" fun v =>
+      match charsOf s (s.nextFree + 1) v with
+      | some cs => .newStr (String.ofList cs)
+      | none => .fail s!"CODES->STRING: expected a list of code points, got {errVal s v}"
+  | .princText => one "princ-to-string" fun v => .newStr (messageText s v)
+  | .prin1Text => one "prin1-to-string" fun v => .newStr (prin1 s v)
+  | .quotient =>
+    match args with
+    | [.int _, y] | [y, _] =>
+      match args, y with
+      | [.int _, .int _], _ => division "/" "" s Int.tdiv args
+      | _, _ => .fail s!"/: expected a number, got {errVal s y}"
+    | _ => .fail "/ requires exactly two arguments"
+  | .mod => division "MOD" "integer arguments" s Int.emod args
+  | .remainder =>
+    -- The reference sets the flag for the one quotient that overflows.
+    match args with
+    | [.int x, .int y] =>
+      if x = BitVec.intMin 64 ∧ y = -1 then .wrapped (.int 0)
+      else division "REMAINDER" "numbers" s Int.tmod args
+    | _ => division "REMAINDER" "numbers" s Int.tmod args
+  | .gt =>
+    match args with
+    | a :: b :: rest =>
+      match chainFrom (fun x y => BitVec.slt y x) a (b :: rest) with
+      | .ok r => .val (.ofBool r)
+      | .error q => .fail s!"GREATERP: expected a number, got {errVal s (badOf q)}"
+    | _ => .fail "greaterp requires at least 2 args"
+  | .logand => bitFold "LOGAND" s (· &&& ·) (BitVec.allOnes 64) args
+  | .logior => bitFold "LOGIOR" s (· ||| ·) 0 args
+  | .logxor => bitFold "LOGXOR" s (· ^^^ ·) 0 args
+  | .ash => int2 "ASH" "integer arguments" s ashOut args
+  | .makeTable =>
+    match args with
+    | [] => .newTable
+    | _ => .fail "make-hash-table takes no arguments"
+  | .gethash =>
+    match args with
+    | [h, key] =>
+      match tableOf s h with
+      | some (_, t) => .val ((tableGet s key t).getD .nil)
+      | none =>
+        .fail s!"GETHASH: first argument must be the hash table (collection first), got {errVal s h}"
+    | _ => .fail "gethash takes exactly two arguments: table key"
+  | .sethash =>
+    match args with
+    | [h, key, v] =>
+      match tableOf s h with
+      | some (l, t) => .setTable l (tablePut s key v t) .t
+      | none =>
+        .fail s!"SETHASH/SET-BANG: expected a hash table as its first argument, got {errVal s h}"
+    | _ => .fail "sethash/set-bang takes exactly three arguments"
+  | .remhash =>
+    match args with
+    | [h, key] =>
+      match tableOf s h with
+      | some (l, t) =>
+        .setTable l (t.filter fun e => !valueEq (s.nextFree + 1) s e.1 key) .t
+      | none =>
+        .fail s!"REMHASH: first argument must be the hash table (collection first), got {errVal s h}"
+    | _ => .fail "remhash takes exactly two arguments: table key"
+  | .keys =>
+    one "keys" fun h =>
+      match tableOf s h with
+      | some (_, t) => .list (t.map Prod.fst)
+      | none => .fail s!"KEYS: expected a hash table as its first argument, got {errVal s h}"
+  | .array =>
+    match args with
+    | [.int n] =>
+      if n.toInt < 0 then
+        .fail s!"ARRAY: size must be a non-negative integer, got {errVal s (.int n)}"
+      else .newArray (Array.replicate n.toNat .nil)
+    | [v] => .fail s!"ARRAY: size must be a non-negative integer, got {errVal s v}"
+    | _ => .fail "array takes exactly one argument"
+  | .fetch =>
+    match args with
+    | [a, i] =>
+      match arrayOf s a, i with
+      | none, _ => .fail s!"AREF/FETCH: first argument must be an array, got {errVal s a}"
+      | some (_, vs), .int j =>
+        if j.toInt < 0 then
+          .fail s!"AREF/FETCH: index must be a non-negative integer, got {errVal s i}"
+        else
+          match vs[j.toNat]? with
+          | some v => .val v
+          | none => .fail s!"aref/fetch: index {j.toNat} out of bounds (length {vs.size})"
+      | some _, _ => .fail s!"AREF/FETCH: index must be a non-negative integer, got {errVal s i}"
+    | _ => .fail "aref/fetch requires exactly two arguments"
+  | .store =>
+    match args with
+    | [a, i, v] =>
+      match arrayOf s a, i with
+      | none, _ => .fail s!"STORE: first argument must be an array, got {errVal s a}"
+      | some (l, vs), .int j =>
+        if j.toInt < 0 then
+          .fail s!"STORE: index must be a non-negative integer, got {errVal s i}"
+        else if j.toNat < vs.size then .setArray l (vs.setIfInBounds j.toNat v) v
+        else .fail s!"store: index {j.toNat} out of bounds (length {vs.size})"
+      | some _, _ => .fail s!"STORE: index must be a non-negative integer, got {errVal s i}"
+    | _ => .fail "store requires exactly three arguments"
+  | .arrayLength =>
+    one "array-length*" fun a =>
+      match arrayOf s a with
+      | some (_, vs) => .val (.int (BitVec.ofNat 64 vs.size))
+      | none => .fail s!"ARRAY-LENGTH*: argument must be an array, got {errVal s a}"
+  | .recordNew =>
+    match args with
+    | .sym b :: vs => .newRecord b vs
+    | _ => .fail "$record-new requires a brand"
+  | .recordBrand =>
+    one "record-brand" fun v =>
+      match v with
+      | .loc l =>
+        match s.cells l with
+        | some (.record b _) => .val (.sym b)
+        | _ => .val .nil
+      | _ => .val .nil
+  | .recordFields =>
+    one "record-fields" fun v =>
+      match v with
+      | .loc l =>
+        match s.cells l with
+        | some (.record _ vs) => .list vs
+        | _ => .fail s!"RECORD-FIELDS: not a record value, got {errVal s v}"
+      | _ => .fail s!"RECORD-FIELDS: not a record value, got {errVal s v}"
+  | .makeError =>
+    match args with
+    | m :: rest => .newCondition (messageText s m) (rest.headD .nil)
+    | [] => .fail "make-error requires a message"
+  | .errorMessage =>
+    one "error-message" fun v =>
+      match v with
+      | .loc l =>
+        match s.cells l with
+        | some (.condition m _) => .newStr m
+        | _ => .fail s!"ERROR-MESSAGE: expected an error value, got {errVal s v}"
+      | _ => .fail s!"ERROR-MESSAGE: expected an error value, got {errVal s v}"
+  | .errorData =>
+    one "error-data" fun v =>
+      match v with
+      | .loc l =>
+        match s.cells l with
+        | some (.condition _ d) => .val d
+        | _ => .fail s!"ERROR-DATA: expected an error value, got {errVal s v}"
+      | _ => .fail s!"ERROR-DATA: expected an error value, got {errVal s v}"
+  | .write =>
+    one "$write-string" fun v =>
+      match strOf s v with
+      | some x => .write x
+      | none => .fail s!"$WRITE-STRING: expected a string, got {errVal s v}"
+
+/-- Apply library primitive `p` to its evaluated arguments. The store is read
+first and then acted on, so that the action owns it (no copy). -/
+def KPrim.apply (p : KPrim) (args : List Value) (s : Store) : Outcome :=
+  let r := p.out args s
+  r.run s
+
+/-- Apply a primitive to its evaluated arguments (D3; the library primitives, #1018). -/
 def Prim.apply : Prim → List Value → Store → Outcome
   | .cons, args, s =>
     match args with
@@ -309,7 +724,8 @@ def Prim.apply : Prim → List Value → Store → Outcome
   -- `applyPrim` (`Lamedh.Eval`), which has the current environment and the
   -- evaluator; the evaluator never calls `Prim.apply` on them.
   | p@.eval, _, s | p@.theEnvironment, _, s | p@.makeEnvironment, _, s
-  | p@.envLookup, _, s | p@.envDefine, _, s =>
+  | p@.envLookup, _, s | p@.envDefine, _, s | p@.envSet, _, s =>
     raise s!"core error: {p.name} needs the current environment" s
+  | .k p, args, s => p.apply args s
 
 end Lamedh

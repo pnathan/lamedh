@@ -210,10 +210,16 @@ are read by name. -/
 -- (eval '(or nil nil)) => ();  (eval '(or 1 (car 1))) => 1 (the rest is not evaluated)
 #guard run "(prim eval (quote (or nil nil)))" == "()"
 #guard run "(prim eval (quote (or 1 (car 1))))" == "1"
--- setq needs the elaborator (which cell it writes); the reference gives 1 for
--- (eval '(setq x 1)): outside the Core subset here.
-#guard run "(prim eval (quote (setq x 1)))" ==
-  "ERR: core error: special form SETQ in an evaluated form is outside the Core subset"
+-- (eval '(setq x 1)) => 1: by name, since the form is not elaborated (#1018)
+#guard run "(prim eval (quote (setq x 1)))" == "1"
+-- (eval '(progn (setq x 1 y 2) (cons x y))) => (1 . 2)
+#guard run "(prim eval (quote (progn (setq x 1 y 2) (cons x y))))" == "(1 . 2)"
+-- (eval '(progn (let ((x 1)) (setq x 2) x))) => 2: the nearest binding is written
+#guard run "(prim eval (quote (let ((x 1)) (setq x 2) x)))" == "2"
+#guard run "(prim eval (quote (progn (setq x 1) (let ((x 5)) (setq x 2)) x)))" == "1"
+-- a name that is no special form of Core is an ordinary operator, so the
+-- Skin can bind it (#1017)
+#guard run "(prim eval (quote (while t 1)))" == "ERR: Unbound variable: WHILE"
 -- A library form (WHEN) needs the elaborator too. The reference gives 1 for (eval '(when t 1));
 -- here WHEN is an unbound name. The X1 subset rule excludes such cases (PR #963).
 #guard run "(prim eval (quote (when t 1)))" == "ERR: Unbound variable: WHEN"
