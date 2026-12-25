@@ -21,3 +21,5 @@
 (def $later (let ((*depth* 5)) (lambda () (current))))
 (print (list 'closure-called-after (funcall $later)))
 (print (list 'declared-after (funcall $before)))
+(let ((*depth* 6)) (def $local 7))
+(print (list 'def-stays-local (boundp '$local)))

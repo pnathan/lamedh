@@ -16,15 +16,17 @@ Lamedh programs.
   that elaborate to Core; `conformance/ports/run-skin.py` runs the 55 programs
   of `examples/` and the 145 conformance cases from source.
 - **Missing**: every program or case on which Lean and Rust differ is a line
-  of `conformance/ports/skin-known-divergences.txt` with its issue: dynamic
-  library modules, files and typed definitions (#1021), fuel (#809), sockets, an optional layer (#1024).
+  of `conformance/ports/skin-known-divergences.txt` with its issue: optional
+  library modules, files and typed definitions (#1021), fuel (#809), sockets,
+  an optional layer (#1024).
 - **Differences that no case shows**: `float32` and the transcendental
   functions, `expt` with a float exponent, and case mapping outside ASCII
   (#1019); there is no recursion limit, so a runaway recursion that Rust
   reports as an error runs until memory ends; an error message names `lambda`
   where Rust names the function, and has no "did you mean"; `let`, `setq` and
   parameters can rebind `t`; `funcall` of a symbol sees global definitions
-  only. A form is translated when it runs, so a `let` outside a call argument
+  only; a `vau` operand name is never bound dynamically, and a `def` of a
+  dynamic name inside a form shadows it there. A form is translated when it runs, so a `let` outside a call argument
   does not see a `defdynamic` in the same top-level form, and a binding form
   inside a call argument of older code does see a later one (#1020). Names of
   the reference that are unbound here: `exit`, `explode`,

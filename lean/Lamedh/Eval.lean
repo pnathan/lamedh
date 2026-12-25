@@ -684,12 +684,13 @@ def frameNames (dyns : List String) (i : Nat) : List String → List String
     (if dyns.contains x then shadowName i else x) :: frameNames dyns (i + 1) xs
 
 /-- A parallel `let` (#1020): `let` when no binder is dynamic; `dynbind` when
-all are; otherwise one frame for every initializer, then `dynbind` of the
-dynamic ones. Either way all initializers run before any name is bound. -/
+all are, around an empty frame so that a `def` in the body stays local;
+otherwise one frame for every initializer, then `dynbind` of the dynamic
+ones. Either way all initializers run before any name is bound. -/
 def bindTerm (dyns : List String) (binds : List (String × Term)) (body : Term) : Term :=
   let names := binds.map Prod.fst
   if names.all (fun x => !dyns.contains x) then .let_ binds body
-  else if names.all dyns.contains then .dynbind binds body
+  else if names.all dyns.contains then .dynbind binds (.let_ [] body)
   else .let_ ((frameNames dyns 0 names).zip (binds.map Prod.snd))
     (.dynbind (dynBinds dyns 0 names) body)
 
