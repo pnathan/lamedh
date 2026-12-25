@@ -18,6 +18,10 @@ affects a count, is a new version.
 
 The same program, input, budget and price-list version give the same result,
 the same effects and the same remaining fuel on every host and in every tier.
+"Input" includes everything read from outside: time, random numbers, files.
+A run that reaches the recursion limit is excepted, because that limit still
+differs between hosts and tiers.
+
 Optimization saves time. It never saves fuel: compiled code charges what the
 source costs.
 
@@ -29,6 +33,11 @@ is exhausted. No effect happens without being paid for.
 
 A price that depends on work whose amount is not known in advance, such as how
 far `assoc` looks, is charged piece by piece, before each piece.
+
+An operation that brings in data of unknown size, such as `shell` or
+`channel-recv`, is charged twice: its fixed price before it runs, and the price
+of the data when it arrives. If the second charge cannot be paid, the effect
+stands, the data is lost and the fence is exhausted.
 
 ### F3. Running out does not undo effects
 
@@ -49,28 +58,38 @@ the enclosing fence then has left. The nested fence is granted
 min(B, R - floor(R / 64))
 ```
 
-so its caller always keeps at least 1/64 of what it had. With no enclosing
-fence, the grant is `B`. When the nested fence ends, by any path, what it spent
-is subtracted from the enclosing fence. An exhausted fence has spent its whole
-grant.
+so its caller keeps at least `floor(R / 64)`. That is 0 when `R` is below 64.
+With no enclosing fence, the grant is `B`. When the nested fence ends, by any
+path, what it spent is subtracted from the enclosing fence. An exhausted fence
+has spent its whole grant.
 
-`kernel-fuel-set!` inside a fence can lower the remaining fuel. Raising or
-disarming it is an error.
+`kernel-fuel-set!` inside a fence can lower the remaining fuel. The fuel given
+up counts as spent. Raising or disarming it is an error.
 
 ### F6. Cleanup after exhaustion
 
-`unwind-protect` cleanup forms run after exhaustion on an allowance of
-`min(256, what the enclosing fence has left)` units, or 256 with no enclosing
-fence. There is one allowance per exhausted fence, and it is not renewed. What
-cleanup uses is subtracted from the enclosing fence.
+`unwind-protect` cleanup forms run after exhaustion on an allowance. First the
+exhausted grant is subtracted from the enclosing fence, which leaves it `K`
+units. The allowance is then
+
+```text
+min(256, floor(K / 2))
+```
+
+or 256 with no enclosing fence. What cleanup uses is subtracted from `K`, so the
+caller keeps at least half of `K` to handle the failure. There is one allowance
+per exhausted fence, and it is not renewed. When it runs out, the remaining
+cleanup forms do not run.
 
 ### F7. Spawned children
 
-A child's fuel comes from its parent. Inside a fence, `spawn` charges its price,
-then takes `min(requested, R - floor(R / 64))` from the parent as the child's
-budget; with no `:fuel`, the request counts as unlimited. When the parent first
-awaits the child, the unused part returns to the fence that paid. If that fence
-has already ended, or the child is never awaited, the unused part is lost.
+A child's fuel comes from its parent. Inside a fence, `spawn-thread` charges its
+price, then takes `min(requested, R - floor(R / 64))` from the parent as the child's
+budget; with no `:fuel`, the request counts as unlimited. When the child's result
+is first received, by `await`, `spawn-value` or `channel-recv` on its handle,
+the unused part returns to the fence that paid. A receive that times out returns
+nothing. If the paying fence has already ended, or the result is never received,
+the unused part is lost.
 Outside every fence, `:fuel` limits the child and nothing is subtracted.
 
 ### F8. Library functions cost what their Lisp costs
@@ -80,17 +99,30 @@ evaluating its definition costs. A host may run it natively, but must charge the
 Lisp cost. The Lisp definition is therefore part of the price list: a change
 that alters its cost is a new version.
 
-### F9. Macros are paid for once
+The definition forms are the exception. `defun`, `defun*`, `defun-typed`,
+`defmacro` and `defexpr` cost 2 units each time they are evaluated, the same as
+`(def f (lambda ...))`, although some of them are library macros that also call
+the compiler.
 
-Macros are expanded once, when the enclosing definition is evaluated (#814).
-Whoever evaluates the definition pays for the expansion. Running the code
-afterwards costs only the expanded code.
+### F9. Code is paid for once, when it enters
 
-### F10. The compiler's own work is not charged
+Before it is evaluated, code costs `T` of its text (see [Size](#size)). This is
+charged once for each top-level form, each form given to `eval`, and each result
+of expanding a macro. Running the code afterwards costs only its steps.
+
+Whoever causes a macro to be expanded pays for the expander's work, once per
+expansion. When expansion happens is set by #814: at the definition that
+contains the call, or just before evaluation for a top-level or `eval` form.
+
+### F10. The host's own work is not charged
 
 Type checking and compiling for speed differ between hosts, so they cost
-nothing. In exchange, a definition is charged for its size (see `lambda` below).
-A host must bound its compiler's work by that size, or give up and interpret.
+nothing. In exchange, two bounds hold.
+
+- A host must bound its compiler's work by the size paid for under F9, or give up
+  and interpret.
+- Evaluating a form must not take host time that grows with parts it never
+  reaches, such as the later arms of an `or`.
 
 Whether code is compiled never changes a count, so `defun-typed` and
 `jit-optimize` are allowed inside a fence.
@@ -101,13 +133,13 @@ Whether code is compiled never changes a count, so `defun-typed` and
 `quote`, operators and operands. Applying a closure adds the cost of its body.
 Applying a primitive adds its size price from the tables below.
 
-A `lambda`, `let` or `let*` body of two or more forms counts as a `progn` form,
-so it costs 1 more than its parts. The bodies of `while`, `for`, `cond`, `block`,
+A function, operative, `let` or `let*` body of two or more forms counts as a
+`progn` form, so it costs 1 more than its parts. The bodies of `while`, `for`, `cond`, `block`,
 `catch`, `unwind-protect`, `handler-case`, `with-fuel` and `with-capabilities`
 do not.
 
 These counts are checked against the interpreter by
-`tests/test_fuel_price_list.rs`:
+`tests/test_fuel_price_list.rs`. They leave out the entry price of F9.
 
 <!-- fuel-examples -->
 
@@ -136,7 +168,10 @@ These counts are checked against the interpreter by
 | `(handler-case 1 (error (e) 2))` | 2 | form, body |
 | `(prog () (return 1))` | 3 | form, form, value |
 | `(with-fuel 100 1)` | 3 | form, budget, body |
-| `(eval '(+ 1 2))` | 7 | form, operator, operand, then 4 |
+| `((lambda (x) 1 x) 2)` | 6 | form, operator, operand, two parts and the implicit `progn` |
+| `((vau (o e) 1 2) 3)` | 5 | form, operator, two parts and the implicit `progn` |
+| `(cond (t 1 2))` | 4 | form, test, two parts |
+| `(handler-case (error "x") (error (e) 1 2))` | 6 | form, then 3 for the error, two parts |
 
 <!-- /fuel-examples -->
 
@@ -146,7 +181,7 @@ These counts are checked against the interpreter by
 | --- | --- |
 | `quasiquote` | 1 per cons built |
 | a call with a `&rest` parameter | 1 per element of the rest list |
-| evaluating a definition: `defun`, `defun*`, `defun-typed`, `defmacro`, `defexpr` and a top-level `lambda`, `macro`, `fexpr` or `vau` | 1 per cons of the definition, before expansion |
+| `catch`, when a `throw` reaches it | `C(tag, thrown tag)` |
 
 ## Size
 
@@ -155,15 +190,30 @@ These counts are checked against the interpreter by
 | `L(x)` | conses of list `x` that are walked or built |
 | `N(x)` | elements of array or table `x` |
 | `B(x)` | bytes of `x` divided by 32, rounded up; text is measured in UTF-8, numeric arrays at their element size |
-| `T(x)` | conses and array elements in `x`, at any depth, plus `B` of each string in it |
+| `T(x)` | conses, array elements, record fields and error fields in `x`, at any depth, plus `B` of each string in it. A part that is reached twice counts twice. |
+| `D(x)` | data moved in or out: `B(x)` for text, 1 per element for an array of bytes |
+| `C(a, b)` | the cost of comparing `a` with `b`, defined next |
 
-A budget therefore also limits memory: one unit buys at most one list cell or
-array element, or 32 bytes of text.
+A budget therefore also limits memory: one unit buys at most one list cell,
+array element or field, or 32 bytes of text.
+
+**Comparing.** `C(a, b)` is 0 if `a` and `b` are the same object, are of
+different types, or are atoms other than strings. For two strings it is `B(a)`
+if they have the same length and 0 if not, even when they are the same object.
+For two conses, records or errors it is 1 for the pair, plus `C` of their parts
+from left to right, stopping at the first difference. `eq` does not look inside
+conses, so it costs 0 on them.
+
+**Order.** `keys`, `plist`, `features` and the table that `current-environment`
+returns list their entries in the order they were first added. An entry that is
+removed and added again goes to the end. Without a fixed order, a later loop
+that stops early would cost a different amount on each run.
 
 ## Primitives
 
 Every builtin of the Rust host appears exactly once below. The test fails if one
 is added without a price. A host that has more primitives must price them.
+`wrap` and `unwrap` (#776) are listed ahead of their arrival.
 
 <!-- fuel-prices -->
 
@@ -173,16 +223,16 @@ These do a fixed amount of work. They cost only the step price of the call.
 
 | Primitive | Added price |
 | --- | --- |
-| `cons` `car` `cdr` `eq` `atom` `not` `list` `funcall` `wrap` `unwrap` `rplaca` `rplacd` | 0 |
+| `cons` `car` `cdr` `atom` `not` `list` `funcall` `wrap` `unwrap` `rplaca` `rplacd` | 0 |
 | `plus` `+` `difference` `-` `times` `*` `quotient` `/` `remainder` `mod` `expt` `add1` `1+` `sub1` `1-` `=` `equal-number` `<` `lessp` `>` `greaterp` `zerop` `plusp` `evenp` `oddp` `float-equal` `float-lessp` `float-greaterp` | 0 |
 | `sqrt` `float` `float32` `sin` `cos` `tan` `log` `exp` `floor` `ceiling` `round` `truncate` `gcd` `lcm` `isqrt` `signum` `random` `random-seed!` `logior` `logand` `logxor` `lognot` `leftshift` `ash` `rot` | 0 |
 | `stringp` `numberp` `fixp` `floatp` `float32p` `charp` `symbolp` `boundp` `functionp` `macrop` `hash-table-p` `arrayp` `typed-array-p` `extension-p` `extension-type` `error-p` | 0 |
 | `char-code` `code-char` `make-char` `char-alphabetic-p*` `char-numeric-p*` `char-uppercase-p*` `char-lowercase-p*` | 0 |
 | `fetch` `array-fetch*` `aref` `store` `array-store*` `aset` `array-length*` `make-hash-table` | 0 |
 | `get` `getp` `put` `putp` `remprop` `set` `gensym` `set-flag` `clear-flag` `flag-set-p` `clear-all-flags` | 0 |
-| `record-ref` `record-brand` `record-compiled-p` `make-error` `error` `error-message` `error-data` | 0 |
-| `current-environment` `the-environment` `make-environment` `eval-depth-limit` `set-eval-depth-limit!` `capability-mask-allows-p` `feature-enabled-p` `kernel-fuel-set!` `kernel-fuel-remaining` `exit` `terpri` `monotonic-micros` | 0 |
-| `compiled-p` `sealed-p` `why-not-sealed` `why-not-typed` `signature` `see-type` | 0 |
+| `record-ref` `record-brand` `record-compiled-p` `error-message` `error-data` | 0 |
+| `the-environment` `eval-depth-limit` `set-eval-depth-limit!` `capability-mask-allows-p` `feature-enabled-p` `kernel-fuel-set!` `kernel-fuel-remaining` `exit` `terpri` `monotonic-micros` | 0 |
+| `compiled-p` `sealed-p` `signature` | 0 |
 | `port-p*` `port-name*` `port-kind*` `port-open-p*` `port-input-p*` `port-output-p*` `port-seekable-p*` `port-position*` `port-stdin*` `port-stdout*` `port-stderr*` `net-handle-p*` `net-handle-kind*` `net-handle-name*` `net-handle-open-p*` `os-process-p*` `os-process-open-p*` `os-process-id*` `tls-available-p*` `regex-p*` `regex-pattern*` `os-prng-step*` `make-channel` | 0 |
 
 ### Lists and arrays
@@ -190,13 +240,16 @@ These do a fixed amount of work. They cost only the step price of the call.
 | Primitive | Added price |
 | --- | --- |
 | `$length` | `L(x)` for a list, `B(x)` for a string, 0 for an array |
+| `eq` | `C(a, b)` |
 | `last` `nth` `nthcdr` | `L` of the part walked |
 | `append` | `L` of every argument but the last |
-| `assoc` | for each pair examined, 1 plus `T` of the parts compared |
-| `efface` `delete` `subst` `sublis` | `T` of the parts compared, plus 1 per cons built |
+| `assoc` | for each pair examined, 1 plus `C(key, its car)` |
+| `efface` `delete` | for each element examined, 1 plus `C`; plus 1 per cons built |
+| `subst` | for each part of the tree visited, 1 plus `C`; plus 1 per cons built |
+| `sublis` | 1 for each part of the tree visited; for each pair examined, 1 plus `C`; plus 1 per cons built |
 | `hash-code` | `T(x)` |
-| `gethash` `sethash` `set-bang` `remhash` | `T(key)` |
-| `keys` | `N(table)` |
+| `gethash` `sethash` `set-bang` `remhash` | `T(key)`, plus `C(key, stored key)` if the key is present |
+| `keys` `current-environment` | 1 per entry returned |
 | `array` `make-array` | 1 per element |
 | `typed-array` | `B(result)` |
 | `$list->array` `$array->list` | 1 per element |
@@ -212,7 +265,9 @@ These do a fixed amount of work. They cost only the step price of the call.
 | `concat` | `B(result)` |
 | `substring` `index` `string-length*` `string->number` | `B(text)` |
 | `number->string` `intern` `maknam` | `B(result)` |
-| `string-casefold*` `string-upcase*` `string-downcase*` `string->utf8*` `utf8->string*` `utf8->string-lossy*` `regex-escape*` | `B(text) + B(result)` |
+| `make-error` `error` | 0 for a string message, else `T(message)` plus `B` of the text produced |
+| `string->utf8*` `utf8->string*` `utf8->string-lossy*` | 1 per byte |
+| `string-casefold*` `string-upcase*` `string-downcase*` `regex-escape*` | `B(text) + B(result)` |
 | `string->list*` `explode` `implode` `string-split*` `string-join*` | `B` of the text read, plus `T(result)` |
 | `print` `prin1` `princ` `prin1-to-string` `princ-to-string` | `T(x)` plus `B` of the text produced |
 | `read` `read-string` `read-from-string` `read-all-positioned` | `B` of the text read, plus `T(result)` |
@@ -225,8 +280,8 @@ Each callback costs what applying the function costs: the body of a closure, or 
 
 | Primitive | Added price |
 | --- | --- |
-| `eval` `errorset` | the evaluation of the form |
-| `evlis` `evcon` | the evaluation of each form |
+| `eval` `errorset` | the entry price of the form (F9), plus its evaluation |
+| `evlis` `evcon` | the entry price and the evaluation of each form |
 | `apply` | 1 per element of the argument list, plus the callback |
 | `mapcar` `maplist` | 1 per element, plus the callbacks |
 | `sort` | 1 per element, plus 1 and the callback per comparison |
@@ -239,9 +294,10 @@ Each callback costs what applying the function costs: the body of a closure, or 
 | `macroexpand` | the evaluation of the expander |
 | `optimize` `sexpr-rename` | `T(form) + T(result)` |
 | `see-source` | `T(result)` |
-| `describe` `disassemble` `explain-compile` | `T(result)` of a list, `B(result)` of a string |
+| `see-type` `why-not-typed` `why-not-sealed` | `T` of the source of the function asked about |
+| `describe` `disassemble` `explain-compile` | `T` of the source, plus `T(result)` |
 | `record-declare` `variant-declare` `declare-type!` `declare-instance!` `declare-protocol-dispatch!` | `T` of the declaration |
-| `load-file` `$eval-module-source` | `B` of the source, plus its evaluation; `load-file` also pays for a system call |
+| `load-file` `$eval-module-source` | `B` of the source, plus the entry price and evaluation of each form; `load-file` also pays for a system call |
 | `$module-source-lookup` `$module-search-paths` `$available-module-names` | `T(result)` |
 
 ### Ports and channels
@@ -251,35 +307,36 @@ Reading charges for the number of bytes requested and gives back the part not re
 | Primitive | Added price |
 | --- | --- |
 | `port-read-byte*` `port-write-byte*` | 1 |
-| `port-read-bytes*` `port-write-bytes*` `port-output-contents*` `port-open-input-bytes*` `port-open-output-bytes*` | `B(data)` |
+| `port-read-bytes*` `port-write-bytes*` `port-output-contents*` `port-open-input-bytes*` `port-open-output-bytes*` | `D(data)` |
 | `channel-send` `channel-recv` `channel-recv-timeout` | `T(value)` |
 
 ### System calls
 
-100 units, plus `B` of the bytes moved in either direction. Time spent waiting costs nothing.
+100 units, plus `D` of the data moved in either direction. Time spent waiting costs nothing.
 
 | Primitive | Added price |
 | --- | --- |
-| `read-file` `read-file-byte` `read-file-section` `read-file-section-lossy` `read-file-section-bytes` `write-file` | 100 + `B(data)` |
-| `file-exists-p` `directory-p` `file-p` `file-readable-p` `file-writable-p` `file-executable-p` `file-size` `directory-files` `file-newer-p` `chmod` `create-directory` `delete-file` `rename-file` `make-temp-file` `make-temp-directory` `os-linux-stat*` `os-linux-readlink*` | 100 + `B(data)` |
+| `read-file` `read-file-byte` `read-file-section` `read-file-section-lossy` `read-file-section-bytes` `write-file` | 100 + `D(data)` |
+| `file-exists-p` `directory-p` `file-p` `file-readable-p` `file-writable-p` `file-executable-p` `file-size` `directory-files` `file-newer-p` `chmod` `create-directory` `delete-file` `rename-file` `make-temp-file` `make-temp-directory` `os-linux-stat*` `os-linux-readlink*` | 100 + `D(data)` |
 | `port-open-input-file*` `port-open-output-file*` `port-open-append-file*` `port-flush*` `port-close*` `port-seek*` | 100 |
-| `net-resolve*` `net-local-addr*` `net-peer-addr*` `net-handle-close*` `tcp-connect*` `tcp-listen*` `tcp-accept*` `tcp-shutdown*` `tcp-set-read-timeout*` `tcp-set-write-timeout*` `udp-bind*` `udp-connect*` `udp-send-to*` `udp-send*` `udp-receive-from*` `udp-set-timeout*` | 100 + `B(data)` |
-| `tls-wrap-client*` `tls-wrap-client-insecure*` `tls-wrap-server*` `tls-alpn-protocol*` `tls-peer-certificates*` `tls-peer-certificate-summary*` `tls-sni-hostname*` | 100 + `B(data)` |
-| `os-args*` `os-executable-path*` `os-cwd*` `os-chdir*` `os-env-get*` `os-env-list*` `os-env-set*` `os-env-unset*` `os-pid*` `os-ppid*` `os-hostname*` `os-now*` `os-monotonic-nanos*` `os-sleep*` `os-random-bytes*` `os-signal*` | 100 + `B(data)` |
-| `shell` `os-spawn*` `os-process-wait*` `os-process-try-wait*` `os-process-kill*` `os-process-terminate*` | 100 + `B(data)`; the other program is not metered |
+| `net-resolve*` `net-local-addr*` `net-peer-addr*` `net-handle-close*` `tcp-connect*` `tcp-listen*` `tcp-accept*` `tcp-shutdown*` `tcp-set-read-timeout*` `tcp-set-write-timeout*` `udp-bind*` `udp-connect*` `udp-send-to*` `udp-send*` `udp-receive-from*` `udp-set-timeout*` | 100 + `D(data)` |
+| `tls-wrap-client*` `tls-wrap-client-insecure*` `tls-wrap-server*` `tls-alpn-protocol*` `tls-peer-certificates*` `tls-peer-certificate-summary*` `tls-sni-hostname*` | 100 + `D(data)` |
+| `os-args*` `os-executable-path*` `os-cwd*` `os-chdir*` `os-env-get*` `os-env-list*` `os-env-set*` `os-env-unset*` `os-pid*` `os-ppid*` `os-hostname*` `os-now*` `os-monotonic-nanos*` `os-sleep*` `os-random-bytes*` `os-signal*` | 100 + `D(data)` |
+| `shell` `os-spawn*` `os-process-wait*` `os-process-try-wait*` `os-process-kill*` `os-process-terminate*` | 100 + `D(data)`; the other program is not metered |
 
 ### New interpreters
 
 | Primitive | Added price |
 | --- | --- |
 | `spawn-thread` `clone-interpreter` | 100,000, plus the child's budget for `spawn-thread` (F7) |
+| `make-environment` | 100,000 with no argument, 0 with a parent |
 
 <!-- /fuel-prices -->
 
 ### How `sort` compares
 
 The number and order of comparisons is visible when the comparator is a closure,
-so it is fixed. `sort` is a merge sort. It splits a list of `n` items after the
+so it is fixed. `sort` is a stable merge sort. It splits a list of `n` items after the
 first `floor(n / 2)`, sorts the left part and then the right part, and merges.
 Each merge step calls `(less right left)` on the two heads and takes `right` if
 that is true, else `left`. When one side is empty, the rest is taken without
@@ -287,7 +344,7 @@ comparing.
 
 ## What a program may rely on
 
-- F1 to F8.
+- F1 to F9.
 - A fence spends at most its budget, plus the cleanup allowance.
 - `(kernel-fuel-remaining)` gives the fuel left after paying for that call.
 
@@ -342,10 +399,15 @@ effects and no other way to fail.
 | --- | --- |
 | A typed function is charged per call and per round, about 1/14 of its source cost for the loop above | Source cost (F1) |
 | Size is free: `(spaces 50000000)` runs under a budget of 20 | Size prices |
+| Comparing or hashing a deeply shared record is free and can take exponential time | Paid per part visited |
+| Comparing a record with itself visits every part | Stops at once, because it is the same object |
+| `keys` returns a different order on each run | The order entries were added |
+| `or`, `and`, `progn` and others copy all their parts before running | Not allowed (F10) |
 | Macro expansion is replayed at every run of a call | Paid once (F9) |
 | A nested fence may take everything | The caller keeps 1/64 (F5) |
 | The 256-unit cleanup allowance is not subtracted from anything | Subtracted from the enclosing fence (F6) |
 | A child is outside its parent's budget | Taken from the parent (F7) |
+| `eval` pays only for steps | The form's size too (F9) |
 | `defun-typed` and `jit-optimize` are refused inside a fence | Allowed (F10) |
 | `sort` compares in an order that Rust's library chooses | Fixed order |
 
@@ -355,7 +417,7 @@ These are judgments, not measurements. They can change before version 1 is
 implemented.
 
 - **System calls, 100.** A guess at the cost of a call into the operating system.
-- **`spawn-thread`, 100,000.** A child took about 70 ms to start with the full
+- **`spawn-thread`, `clone-interpreter` and a bare `make-environment`, 100,000.** A child took about 70 ms to start with the full
   library, on one machine. At about 20 ns per interpreted step that is closer to
   3,500,000 units, which would make small budgets unusable.
 - **Regular expressions, pattern bytes times `B(text)`.** This follows the

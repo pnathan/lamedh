@@ -10,6 +10,11 @@ use std::collections::{BTreeMap, BTreeSet};
 
 const PAGE: &str = include_str!("../docs/fuel.md");
 const BUDGET: u64 = 1_000_000_000;
+const EXAMPLES: usize = 27;
+
+/// Priced names that may be absent from the host: `wrap` and `unwrap` are
+/// being added (#776), `rplaca` and `rplacd` are being removed (#817).
+const MAY_BE_ABSENT: [&str; 4] = ["WRAP", "UNWRAP", "RPLACA", "RPLACD"];
 
 fn section(name: &str) -> &'static str {
     let (open, close) = (format!("<!-- {name} -->"), format!("<!-- /{name} -->"));
@@ -59,14 +64,27 @@ fn every_builtin_has_exactly_one_price() {
     assert!(twice.is_empty(), "priced more than once: {twice:?}");
 
     let env = Environment::new_with_builtins();
-    let missing: BTreeSet<String> = env
+    let builtins: BTreeSet<String> = env
         .bound_symbol_names()
         .into_iter()
-        .filter(|n| matches!(env.get(n), Some(LispVal::Builtin(_))) && !priced.contains_key(n))
+        .filter(|n| matches!(env.get(n), Some(LispVal::Builtin(_))))
+        .collect();
+    assert!(builtins.len() > 300, "only {} builtins", builtins.len());
+    let missing: Vec<_> = builtins
+        .iter()
+        .filter(|n| !priced.contains_key(*n))
         .collect();
     assert!(
         missing.is_empty(),
         "give these builtins a price in docs/fuel.md: {missing:?}"
+    );
+    let stale: Vec<_> = priced
+        .keys()
+        .filter(|n| !builtins.contains(*n) && !MAY_BE_ABSENT.contains(&n.as_str()))
+        .collect();
+    assert!(
+        stale.is_empty(),
+        "docs/fuel.md prices names that are not builtins: {stale:?}"
     );
 }
 
@@ -75,7 +93,7 @@ fn step_examples_match_the_evaluator() {
     with_large_stack(|| {
         let env = Environment::with_stdlib();
         let examples = rows(section("fuel-examples"));
-        assert!(examples.len() > 20, "examples table not found");
+        assert_eq!(examples.len(), EXAMPLES, "rows in the examples table");
         for row in examples {
             let form = row[0].trim_matches('`');
             let want: u64 = row[1].parse().expect("a unit count");
