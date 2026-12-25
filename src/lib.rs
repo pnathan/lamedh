@@ -217,6 +217,7 @@
 //! | `46-hm-check.lisp` | core | — | The portable Hindley-Milner checker (issue #451): the type vocabulary, unification with row polymorphism and nominal subsumption, the declaration registry, and the bidirectional elaborator over real Lamedh surface syntax — `HM-SEE-TYPE`, `HM-CHECK-LAMBDA`, `HM-CHECK-EXPR`, `HM-VERDICT`, `HM-AUDIT`. Loads before `20-condensation.lisp` so its declaration-plane wrappers see every `declare-type!`/`record-declare`/`variant-declare`/`declare-instance!` the stdlib makes |
 //! | `47-typed-island.lisp` | core | — | The typed-island front end: freeze (global macros expanded to a fixpoint), the portable compileable-type gate run over a GROUP, and the hand-off to the host kernel with read-back — `TYPED-ISLAND`, `ISLAND-OPTIMIZE`, `ISLAND-FORMS`, `ISLAND-INSTALL!`, `ISLAND-AGREEMENT` |
 //! | `48-elaborate.lisp` | optional | `elaborate` | The elaborator to Lamedh Core (#889): `CORE-TERM-P`, the well-formedness predicate over the D4 Core term syntax (the same language `lean/Lamedh/Term.lean` reads), and `ELABORATE`, a stub that signals `elaborate: unsupported form` until the elaboration passes land |
+//! | `49-host.lisp` | optional | `host` | Choosing code by host (#1049): `HOST-CASE`, `HOST-FEATURE-P` over `(HOST-FEATURES)` |
 //! | `97-doc-renderer.lisp` | optional | `doc-renderer` | REPL documentation renderer |
 //! | `98-help-system.lisp` | optional | `help-system` | `(HELP)`, `(HELP 'fn)`, `(HELP 'categories)` |
 //! | `99-help-data.lisp` | optional | `help-data` | Structured documentation database for all built-ins |
@@ -727,6 +728,8 @@ pub enum BuiltinFunc {
     ReadAllPositioned,
     // Capabilities / features (read-only from Lisp; grant/revoke only from the host)
     FeatureEnabledP,
+    /// `(host-features)`: the names `#+`/`#-` test (#1049).
+    HostFeatures,
     Features,
     // Shell (gated behind the SHELL feature)
     Shell,
@@ -3926,6 +3929,7 @@ const STDLIB_SOURCES: &[(&str, &str)] = &[
         "48-elaborate.lisp",
         include_str!("../lib/48-elaborate.lisp"),
     ),
+    ("49-host.lisp", include_str!("../lib/49-host.lisp")),
     (
         "97-doc-renderer.lisp",
         include_str!("../lib/97-doc-renderer.lisp"),
@@ -4135,6 +4139,7 @@ const OPTIONAL_MODULES: &[(&str, &str, &str)] = &[
         "48-elaborate.lisp",
         include_str!("../lib/48-elaborate.lisp"),
     ),
+    ("HOST", "49-host.lisp", include_str!("../lib/49-host.lisp")),
 ];
 
 /// (source, origin) for `name` (already uppercased) via the first two tiers
