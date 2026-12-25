@@ -1,6 +1,7 @@
 import Lamedh.Prim
 import Lamedh.Value
 import Lamedh.Outcome
+import Lamedh.Expand
 import Lamedh.Printer
 import Lamedh.Skin.Reader
 
@@ -384,6 +385,8 @@ inductive KOut where
   | setTable : Nat → List (Value × Value) → Value → KOut
   /-- Allocate a datum. -/
   | datum : Datum.Datum → KOut
+  /-- Allocate the cells of a scanned form (`Lamedh.Expand`). -/
+  | code : List CodeCell → Value → KOut
   /-- Append to the output, and return `NIL`. -/
   | write : String → KOut
   /-- Signal an error. -/
@@ -504,6 +507,7 @@ def KOut.run (r : KOut) (s : Store) : Outcome :=
     | some (.table _) => .ok v (s.set l (.table t))
     | _ => raise "core error: not a hash table" s
   | .datum d => let (v, s₁) := quoteDatum s d; .ok v s₁
+  | .code cs v => .ok v (allocCode s cs)
   | .write x => .ok .nil (s.write x)
   | .fail m => raise m s
 
@@ -544,12 +548,13 @@ def kindOf (s : Store) : Value → String
     | some (.env ..) => "ENVIRONMENT"
     | some (.closure ..) | some (.prim _) => "FUNCTION"
     | some (.wrapped _) => "WRAPPED"
-    | some (.operative ..) | some (.unwrapped _) => "OPERATIVE"
+    | some (.operative _ e _ _) => if e == macroEnvName then "MACRO" else "OPERATIVE"
+    | some (.unwrapped _) => "OPERATIVE"
     | some (.condition ..) => "CONDITION"
     | some (.array .any _) => "ARRAY"
     | some (.array ..) => "TYPED-ARRAY"
     | some (.table _) => "HASH-TABLE"
-    | some (.record ..) => "RECORD"
+    | some (.record b _) => if b == siteBrand then "SITE" else "RECORD"
     | none => "UNALLOCATED"
 
 /-- The value of key `k`: keys are compared by `valueEq`, so two equal lists
@@ -690,6 +695,18 @@ def KPrim.out (p : KPrim) (args : List Value) (s : Store) : KOut :=
     | [_, w] => .fail s!"WRAP: the environment view must be :ignore or :read, got {errVal s w}"
     | _ => .fail "wrap takes an operative and an optional environment view"
   | .unwrap => one "unwrap" (unwrapOut s)
+  | .scan =>
+    match args with
+    | [form, names, env, root, shapes, skin] =>
+      let (cs, v) := Scan.run s form names env root shapes skin
+      .code cs v
+    | _ => .fail "$scan takes 6 arguments"
+  | .late =>
+    match args with
+    | [.sym x, v, root] => .val (.ofBool (isMacro s v && Scan.valueIn s x root == some v))
+    | _ => .fail "$late-p takes 3 arguments"
+  | .takesForms =>
+    one "$takes-forms-p" fun v => .val (.ofBool (Scan.isOperative s v))
   | .concat =>
     match args.find? (fun v => (strOf s v).isNone) with
     | some v => .fail s!"CONCAT: expected strings, got {errVal s v}"

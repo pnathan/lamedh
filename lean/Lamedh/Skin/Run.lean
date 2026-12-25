@@ -34,6 +34,17 @@ def formConfig (s : Store) (ρ : Env) (d : Datum) : Config :=
 def runForm (n : Nat) (s : Store) (ρ : Env) (d : Datum) : Option Outcome :=
   runState n (.eval (formConfig s ρ d) [])
 
+/-- The form that runs `d` as a top-level form: `d` itself until the Skin
+defines `$k-top`, and then `($k-top 'd)`, which expands the macros in `d`
+before it runs (#814). -/
+def topForm (s : Store) (ρ : Env) (d : Datum) : Datum :=
+  match s.cells ρ with
+  | some (.env bs _) =>
+    if bs.any (·.1 == "$K-TOP") then
+      .cons (.sym "$K-TOP") (.cons (.cons (.sym "QUOTE") (.cons d .nil)) .nil)
+    else d
+  | _ => d
+
 /-- The text written so far, and the store with none. -/
 def takeOutput (s : Store) : String × Store :=
   let ⟨a, m, f, o⟩ := s
