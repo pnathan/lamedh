@@ -74,6 +74,10 @@ theorem mapStore_ne {f : Store → Store} {o : Outcome} (h : mapStore f o ≠ .o
     o ≠ .outOfFuel := by
   cases o <;> simp_all [mapStore]
 
+theorem leaveFence_ne {b : Budget} {g : Nat} {o : Outcome} (h : leaveFence b g o ≠ .outOfFuel) :
+    o ≠ .outOfFuel := by
+  cases o <;> simp_all [leaveFence, mapStore]
+
 /-- The environment-open extension relation, for helpers that take `ev = eval n`. -/
 def Ext2 (ev ev' : Store → Env → Term → Outcome) : Prop :=
   ∀ s ρ t, ev s ρ t ≠ .outOfFuel → ev' s ρ t = ev s ρ t
@@ -208,6 +212,23 @@ theorem eval_mono : ∀ n m, n ≤ m → ∀ s ρ t,
         | ok v s₁ =>
           rw [hev] at hne
           cases v <;> (simp only at hne ⊢; try exact ih m hnm _ _ _ hne)
+        | _ => rfl
+    | step a =>
+      simp only [eval] at hne ⊢
+      split
+      · rename_i hc; rw [hc] at hne; exact ih m hnm _ _ _ hne
+      · rfl
+    | withFuel a b =>
+      simp only [eval] at hne ⊢
+      by_cases ha : eval n s ρ a = .outOfFuel
+      · rw [ha] at hne; exact absurd rfl hne
+      · rw [ih m hnm s ρ a ha]
+        cases hev : eval n s ρ a with
+        | ok v s₁ =>
+          rw [hev] at hne; simp only at hne ⊢
+          split
+          · rename_i hb; rw [hb] at hne; rw [ih m hnm _ _ _ (leaveFence_ne hne)]
+          · rfl
         | _ => rfl
     | seq ts =>
       simp only [eval] at hne ⊢
@@ -373,7 +394,7 @@ theorem eval_mono : ∀ n m, n ≤ m → ∀ s ρ t,
             exact callOperative_ext IH2 _ _ _ _ _ _ _ hne
           · rfl
         | _ => rfl
-    | dispatchV f ops =>
+    | dispatchV p f ops =>
       simp only [eval] at hne ⊢
       by_cases hf : eval n s ρ f = .outOfFuel
       · rw [hf] at hne; exact absurd rfl hne

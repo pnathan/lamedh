@@ -6,6 +6,7 @@ import LamedhTest.Datum
 import LamedhTest.Dynamic
 import LamedhTest.Eval
 import LamedhTest.Flags
+import LamedhTest.Fuel
 import LamedhTest.KPrim
 import LamedhTest.LetParallel
 import LamedhTest.Machine

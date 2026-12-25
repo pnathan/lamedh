@@ -8,7 +8,9 @@ next one. The model is Ethereum's gas.
 > (2026-12-25). The Rust host implements F1 to F10 and every
 > price below. The SBCL host implements F1 to F9, but it pays for the expansion of
 > a macro at each evaluation, not once; `sbcl/README.md` lists what else differs.
-> The other hosts follow `KERNEL.md` Part X.
+> The Lean host implements F2 to F6 and the price of each step; prices that
+> depend on a size, the entry price (F9) and the fixed prices of definitions are
+> missing. The assembly host has no fuel.
 
 This is **price list version 1**. A change to any price, or to a rule that
 affects a count, is a new version.

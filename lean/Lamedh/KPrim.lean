@@ -4,8 +4,8 @@
 The primitives that the Skin (`skin/skin.lisp`, #1017) calls and cannot
 derive from the D3 ones: strings, integer division and bits, hash tables,
 arrays, records, condition access and output (#1018), and the rounding,
-square root, character and reading operations of #1019, and `wrap` and
-`unwrap` (#776). They are the kernel
+square root, character and reading operations of #1019, `wrap` and
+`unwrap` (#776), and the step budget (#809). They are the kernel
 tier of the inventory in #608. `$KIND-OF`, `STRING->CODES`,
 `CODES->STRING`, `$RECORD-NEW`, `$WRITE-STRING` and `$ROUND` have no counterpart of
 that name in the reference: each is the smaller operation from which the
@@ -64,12 +64,17 @@ inductive KPrim where
   | envBindings
   | envTable
   | fencedP
+  | maskAllows
   | internExact
   | wrap
   | unwrap
   | scan
   | late
   | takesForms
+  | fuelSet
+  | fuelRemaining
+  | payer
+  | charge
 deriving Repr, DecidableEq
 
 /-- Every library primitive, in a fixed order. -/
@@ -80,8 +85,9 @@ def KPrim.all : List KPrim :=
    .gethash, .sethash, .remhash, .keys, .array, .fetch,
    .store, .arrayLength, .recordNew, .recordBrand, .recordFields, .makeError,
    .errorMessage, .errorData, .write, .round, .sqrt, .makeChar,
-   .stringNumber, .readString, .typedArray, .readAll, .readPositioned, .libm, .functionInfo, .envBindings, .envTable,
-   .fencedP, .internExact, .wrap, .unwrap, .scan, .late, .takesForms]
+   .stringNumber, .readString, .typedArray, .readAll, .readPositioned, .libm,
+   .functionInfo, .envBindings, .envTable, .fencedP, .maskAllows, .internExact,
+   .wrap, .unwrap, .scan, .late, .takesForms, .fuelSet, .fuelRemaining, .payer, .charge]
 
 /-- The Core text name of a library primitive. -/
 def KPrim.name : KPrim → String
@@ -132,11 +138,16 @@ def KPrim.name : KPrim → String
   | .envBindings => "$ENV-BINDINGS"
   | .envTable => "$ENV-TABLE"
   | .fencedP => "$FENCED-P"
+  | .maskAllows => "CAPABILITY-MASK-ALLOWS-P"
   | .wrap => "WRAP"
   | .unwrap => "UNWRAP"
   | .scan => "$SCAN"
   | .late => "$LATE-P"
   | .takesForms => "$TAKES-FORMS-P"
+  | .fuelSet => "KERNEL-FUEL-SET!"
+  | .fuelRemaining => "KERNEL-FUEL-REMAINING"
+  | .payer => "$PAY-AS"
+  | .charge => "$CHARGE"
 
 /-- The library primitive a name denotes, if it is one of these. -/
 def KPrim.ofName : String → Option KPrim
@@ -187,11 +198,16 @@ def KPrim.ofName : String → Option KPrim
   | "$ENV-BINDINGS" => some .envBindings
   | "$ENV-TABLE" => some .envTable
   | "$FENCED-P" => some .fencedP
+  | "CAPABILITY-MASK-ALLOWS-P" => some .maskAllows
   | "WRAP" => some .wrap
   | "UNWRAP" => some .unwrap
   | "$SCAN" => some .scan
   | "$LATE-P" => some .late
   | "$TAKES-FORMS-P" => some .takesForms
+  | "KERNEL-FUEL-SET!" => some .fuelSet
+  | "KERNEL-FUEL-REMAINING" => some .fuelRemaining
+  | "$PAY-AS" => some .payer
+  | "$CHARGE" => some .charge
   | _ => none
 
 end Lamedh

@@ -29,8 +29,7 @@ lower-case letters, and no value of a program contains them unless it is code.
 - `call`: a head that is a symbol, the operands as written, and the operands
   with sites. The head decides at run time which it receives.
 - `computed`: one of the Skin's operatives and its operand list. It stands for
-  a call whose head is computed, and for a `vau` whose body contains calls of
-  macros, which are expanded when the `vau` is evaluated.
+  a call whose head is computed.
 - `callee`: the name of a head that had no value when the form was scanned,
   and the Skin's operative that signals an error if the head is one of the
   global macros when the call runs.
@@ -85,8 +84,6 @@ structure Ctx where
   /-- The Skin's operative for a call whose head is computed: its operands are
   the head, the operands as written, and the operands with sites. -/
   computed : Value
-  /-- The Skin's operative for a `vau` with calls of macros in its body. -/
-  vau : Value
 
 /-- The cells allocated so far, the location of the next one, and the sites
 found, last first. -/
@@ -213,10 +210,13 @@ def special (s : Store) (k : Nat) (f : List String → Value → M (Option Value
   match shape with
   | "QUOTE" | "GO" => some (pure none)
   | "IF" | "PROGN" | "CATCH" | "THROW" | "UNWIND-PROTECT" | "AND" | "OR" | "FUNCTION"
-  | "WITH-CAPABILITIES" | "ALL" => some (from_ 0 bound)
+  | "WITH-CAPABILITIES" | "WITH-FUEL" | "ALL" => some (from_ 0 bound)
   | "REST" | "DEF" => some (from_ 1 bound)
   | "SETQ" => some (walk s (fun i v => if i % 2 = 0 then pure none else f bound v) k 0 rest)
   | "LAMBDA" | "VAU" | "$VAU" => some (from_ 1 (symbols s k first ++ bound))
+  | "DEFMACRO" =>
+    let params : Value := ((consOf s rest).bind fun p => (consOf s p.2).map Prod.fst).getD .nil
+    some (from_ 2 (symbols s k params ++ bound))
   | "LABEL" => some (from_ 1 (symbols s k first ++ bound))
   | "LET" =>
     some (walk s (fun i v =>
@@ -265,18 +265,11 @@ def defined (c : Ctx) (shape : String) (rest : Value) : List String :=
   | "DEF", some (.sym x, _) => if (valueIn c.s x c.env).isNone then [x] else []
   | _, _ => []
 
-/-- Run `m` and forget what it allocated: does it change the form? -/
-def changes (m : M (Option Value)) : M Bool := do
-  let st ← get
-  let r ← m
-  set st
-  pure r.isSome
-
 /-- The names that `formTerm` translates itself, whatever they are bound to. -/
 def coreForms : List String :=
   ["QUOTE", "IF", "PROGN", "LAMBDA", "VAU", "$VAU", "LET", "LET*", "CATCH", "THROW",
    "UNWIND-PROTECT", "AND", "OR", "COND", "SETQ", "FUNCTION", "HANDLER-CASE",
-   "WITH-CAPABILITIES"]
+   "WITH-CAPABILITIES", "WITH-FUEL"]
 
 def isOperative (s : Store) : Value → Bool
   | .loc l =>
@@ -307,14 +300,7 @@ def scan (c : Ctx) : Nat → List String → Value → M (Option Value)
           | none => pure none
       match h with
       | .sym x =>
-        if x = "VAU" || x = "$VAU" then
-          match special s (s.nextFree + 1) (scan c k) bound x rest with
-          | some m =>
-            if ← changes m then
-              some <$> mk (.record computedBrand [c.vau, rest])
-            else pure none
-          | none => pure none
-        else if coreForms.contains x then
+        if coreForms.contains x then
           match special s (s.nextFree + 1) (scan c k) bound x rest with
           | some m => withHead h (← m)
           | none => pure none
@@ -372,7 +358,7 @@ def shapesOf (s : Store) : Nat → Value → List (Nat × String)
     | none => []
 
 /-- `($scan form names env root shapes skin)`, where `skin` is the list of the
-Skin's operatives `runner`, `late`, `computed` and `vau` (`Ctx`): the list of the scanned form
+Skin's operatives `runner`, `late` and `computed` (`Ctx`): the list of the scanned form
 and the slots of its sites, first site first. -/
 def run (s : Store) (form names env root shapes skin : Value) : List CodeCell × Value :=
   let c : Ctx := {
@@ -380,8 +366,7 @@ def run (s : Store) (form names env root shapes skin : Value) : List CodeCell ×
     shapes := shapesOf s (s.nextFree + 1) shapes
     runner := nth s 0 skin
     late := nth s 1 skin
-    computed := nth s 2 skin
-    vau := nth s 3 skin }
+    computed := nth s 2 skin }
   let m : M Value := do
     let r ← scan c (s.nextFree + 1) (symbols s (s.nextFree + 1) names) form
     let sites := (← get).sites.reverse

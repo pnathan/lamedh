@@ -405,14 +405,21 @@ inductive KOut where
   | code : List CodeCell → Value → KOut
   /-- Append to the output, and return `NIL`. -/
   | write : String → KOut
+  /-- Set the budget in force to `n` units, or disarm it, and return the value.
+  A budget the program armed itself is a new one. -/
+  | fuel : Option Nat → Value → KOut
+  /-- Say whose code is translated next, and return the value. -/
+  | payer : Payer → Value → KOut
+  /-- Charge a number of units, and return `NIL`. -/
+  | charge : Nat → KOut
   /-- Signal an error. -/
   | fail : String → KOut
 
 /-- Replace the cell at `l`. Every other location, and `nextFree`, is
 unchanged, and so is the capability mask. -/
 def Store.set (s : Store) (l : Nat) (c : Cell) : Store :=
-  let ⟨a, m, f, o⟩ := s
-  ⟨a.setIfInBounds l c, m, f, o⟩
+  let ⟨a, m, f, o, b, p⟩ := s
+  ⟨a.setIfInBounds l c, m, f, o, b, p⟩
 
 theorem Store.set_nextFree (s : Store) (l : Nat) (c : Cell) :
     (s.set l c).nextFree = s.nextFree := by
@@ -579,6 +586,18 @@ def KOut.run (r : KOut) (s : Store) : Outcome :=
   | .datum d => let (v, s₁) := quoteDatum s d; .ok v s₁
   | .code cs v => .ok v (allocCode s cs)
   | .write x => .ok .nil (s.write x)
+  | .fuel .none v => .ok v (s.withBudget .none)
+  | .fuel (some n) v =>
+    let b := s.budget
+    if b.own then
+      let (l, s₁) := s.alloc .exhaustion
+      .ok v (s₁.withBudget { Budget.nested .none n (.loc l) with own := true })
+    else .ok v (s.withBudget { b with left := some n })
+  | .payer p v => .ok v (s.payAs p)
+  | .charge n =>
+    match s.charge n with
+    | (s₁, true) => .ok .nil s₁
+    | (s₁, false) => .throw s₁.budget.tag .nil s₁
   | .fail m => raise m s
 
 /-- The text of a string value. -/
@@ -1052,8 +1071,54 @@ def KPrim.out (p : KPrim) (args : List Value) (s : Store) : KOut :=
         | .error e => .fail e
   | .fencedP =>
     match args with
-    | [] => .val (.ofBool s.mask.isSome)
+    | [] => .val (.ofBool (s.mask.isSome || !s.budget.own))
     | _ => .fail "$fenced-p takes no arguments"
+  | .maskAllows =>
+    match args with
+    | [.sym c] =>
+      .val (.ofBool (match s.mask with
+        | none => true
+        | some m => m.contains (Datum.upperString c)))
+    | [_] => .fail "CAPABILITY-MASK-ALLOWS-P: argument must be a symbol"
+    | _ => .fail "capability-mask-allows-p takes exactly one argument"
+  | .fuelSet =>
+    match args with
+    | [v] =>
+      let old := match s.budget.left with
+        | none => Value.nil
+        | some n => .int (BitVec.ofNat 64 n)
+      let set (n : Option Nat) : KOut :=
+        let ok := s.budget.own || match n, s.budget.left with
+          | some n, some r => n ≤ r
+          | _, _ => false
+        if ok then .fuel n old
+        else .fail "kernel-fuel-set!: cannot widen or disarm inside a fuel fence"
+      match v with
+      | .nil => set none
+      | .int n =>
+        if n.toInt < 0 then
+          .fail s!"KERNEL-FUEL-SET!: expected a non-negative integer or nil, got {errVal s v}"
+        else set (some n.toNat)
+      | _ => .fail s!"KERNEL-FUEL-SET!: expected a non-negative integer or nil, got {errVal s v}"
+    | _ =>
+      .fail "kernel-fuel-set! takes exactly one argument (a non-negative integer or nil)"
+  | .fuelRemaining =>
+    match args with
+    | [] =>
+      .val (match s.budget.left with
+        | none => .nil
+        | some n => .int (BitVec.ofNat 64 n))
+    | _ => .fail "kernel-fuel-remaining takes no arguments"
+  | .payer =>
+    match args with
+    | [.sym "PROGRAM", v] => .payer .program v
+    | [.sym "PARTS", v] => .payer .parts v
+    | [.sym "OPERANDS", v] => .payer .operands v
+    | _ => .fail "$pay-as: expected PROGRAM, PARTS or OPERANDS, and a value"
+  | .charge =>
+    match args with
+    | [.int n] => .charge n.toInt.toNat
+    | _ => .fail "$charge: expected an integer"
   | .internExact =>
     -- The name as it is, for EXPLODE and IMPLODE, which keep its case.
     one "$intern-exact" fun v =>

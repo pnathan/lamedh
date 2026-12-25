@@ -2,7 +2,7 @@
 ;;; to DESCRIBE.
 
 (def $k-note-builtins (lambda (bs)
-  (if (null bs) ()
+  (if ($k-null bs) ()
       (progn
         (if (functionp (car (cdr bs))) (sethash $k-builtins (car (cdr bs)) t) ())
         ($k-note-builtins (cdr (cdr bs)))))))
@@ -12,7 +12,7 @@
   (let ((s (princ-to-string name)))
     (and (< 1 (string-length* s)) (eq (substring s 0 2) "$K")))))
 (def $k-note-omitted (lambda (bs)
-  (if (null bs) ()
+  (if ($k-null bs) ()
       (let ((name (car bs)))
         (cond (($k-own-name-p name) (sethash $k-omitted name $k-omitted))
               (($k-memq name $k-special-names)

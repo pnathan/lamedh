@@ -15,7 +15,7 @@ from L7 (#917), `vau`, `opapp`, `dispatch` and the environment primitives
 ## The bound
 
 The `Nat` is Lean's totality measure only. It asserts nothing about
-Lamedh's `with-fuel` step budget, which is out of scope (D11, #809).
+Lamedh's `with-fuel` step budget, which the store holds (#809).
 `eval 0 … = .outOfFuel`, and that is the only place the bound is inspected:
 `eval (n + 1)` evaluates every subterm, and every closure body it enters,
 at `n`. No other branch looks at the bound's value, so the evaluator-bound
@@ -132,7 +132,8 @@ current environment and the mask both allow it.
   `unwind-protect`, `and`, `or` and `cond` are translated; any other
   special form, and any library form such as `when`, needs the
   elaborator (the Lisp layer, #811) and is outside the Core subset here.
-- `Term.lit`, `Term.dispatchV`, `Term.opappV` and `Term.orElse` are internal:
+- `Term.lit`, `Term.dispatchV`, `Term.opappV`, `Term.orElse`, `Term.step` and
+  `Term.withFuel` are internal:
   Core text never contains them (`Term.ofDatum` does not produce them);
   only `formTerm` and `Term.allocLits` do.
 - `wrap` and `unwrap` (D10, #776) are primitives. `applyFn` gives an
@@ -514,6 +515,43 @@ def requireCap (c : String) (s : Store) (ρ : Env) (k : Store → Outcome) : Out
   else
     raise s!"{c} capability is not enabled (grant it via --capability {c} or the host API)" s
 
+/-! ## The step budget (`docs/fuel.md`, F4 to F6; #809) -/
+
+/-- The number of units a budget form asks for. -/
+def budgetOf : Value → Option Nat
+  | .int u => if u.toInt < 0 then none else some u.toNat
+  | _ => none
+
+/-- The store inside a fence that asks for `u` units: its budget is new, with
+a new tag. -/
+def Store.enterFence (s : Store) (u : Nat) : Store :=
+  let b := s.budget
+  let (l, s₁) := s.alloc .exhaustion
+  s₁.withBudget (b.nested (b.grant u) (.loc l))
+
+/-- The store after the fence that `b` granted `g` units. -/
+def Store.leaveFence (s : Store) (b : Budget) (g : Nat) : Store :=
+  let inner := s.budget
+  s.withBudget (b.resume g inner)
+
+/-- Is a throw to `t` the exhaustion of a budget, in force or not? -/
+def Store.isExhaustion (s : Store) (t : Value) : Bool :=
+  match t with
+  | .loc l => s.cells l == some .exhaustion
+  | _ => false
+
+/-- The message of exhaustion. -/
+def exhaustedText : String := "fuel exhausted (kernel step budget)"
+
+/-- Leave the fence that `b` granted `g` units with the outcome of its body.
+Exhaustion becomes an error for the code outside (F4). -/
+def leaveFence (b : Budget) (g : Nat) : Outcome → Outcome
+  | .throw t v s =>
+    if s.budget.spent && t == s.budget.tag then
+      raise "fuel exhausted (kernel step budget)" (s.leaveFence b g)
+    else .throw t v (s.leaveFence b g)
+  | o => mapStore (·.leaveFence b g) o
+
 /-! ## Operatives, first-class environments and run-time evaluation (L7, #917) -/
 
 /-- The D3 primitives, in a fixed order: those of `Prim.apply`, then the
@@ -759,18 +797,41 @@ where
   assignTerm (y : String) (e : Term) : Term :=
     .prim "ENVIRONMENT-SET!" [.lit (.sym y), e, .prim "THE-ENVIRONMENT" []]
 
+/-- Who pays for the forms in a form that `p` pays for. -/
+def Payer.inner : Payer → Payer
+  | .host => .host
+  | _ => .program
+
+/-- As `p`, but the form itself costs nothing. -/
+def Payer.free : Payer → Payer
+  | .host => .host
+  | _ => .parts
+
+/-- The term `t` of a form that `p` pays for: 1 unit if it is a program's. -/
+def Payer.pay (p : Payer) (t : Term) : Term :=
+  match p with
+  | .program => .step t
+  | _ => t
+
+/-- The term `t` of a form that `p` pays for and that binds `n` names without
+evaluating anything for them: 1 unit for each 8. -/
+def Payer.names (p : Payer) (n : Nat) (t : Term) : Term := (n / 8).repeat p.pay t
+
 /-- The term of a special form `x` applied to the operands `args` (a proper
-list), sub-forms translated by `tr`; `none` if `x` is not a special form.
+list), sub-forms translated by `tr`, or by `free` where a form costs nothing;
+`none` if `x` is not a special form.
 Translated: `quote`, `if`, `progn`, `lambda`, `vau`, `let`, `let*`,
 `catch`, `throw`, `unwind-protect`, `and`, `or`, `cond`, `setq`, `function`,
-`handler-case`, and `with-capabilities` of a quoted list (the names of
+`handler-case`, `with-fuel`, and `with-capabilities` of a quoted list (the names of
 Core's `fence` are part of the term): the forms with a direct Core term.
 `with-capabilities` of a computed list is an ordinary operator, which the
 Skin defines. Any other name is an
 ordinary operator, so the Skin can bind a surface form (`def`, `while`,
 `defmacro`, …) to an operative (#1017). -/
-def specialTerm (s : Store) (tr : Value → Term) (x : String) (args : List Value) :
-    Option Term :=
+def specialTerm (s : Store) (p : Payer) (tr free : Value → Term) (x : String)
+    (args : List Value) : Option Term :=
+  let body (forms : List Value) : Term :=
+    if forms.length < 2 then .seq (forms.map tr) else p.pay (.seq (forms.map tr))
   match x with
   | "QUOTE" =>
     match args with
@@ -784,26 +845,27 @@ def specialTerm (s : Store) (tr : Value → Term) (x : String) (args : List Valu
   | "PROGN" => some (.seq (args.map tr))
   | "LAMBDA" =>
     match args with
-    | ps :: body =>
+    | ps :: forms =>
       match paramsOf s ps with
-      | some (xs, r) => some (lambdaTerm (dynamicNames s) xs r (.seq (body.map tr)))
+      | some (xs, r) =>
+        some (p.names (listParts s (s.nextFree + 1) ps).1.length (lambdaTerm (dynamicNames s) xs r (body forms)))
       | none => some (malformed "LAMBDA")
     | [] => some (malformed "LAMBDA")
   | "VAU" | "$VAU" =>
     match args with
-    | ps :: body =>
+    | ps :: forms =>
       match properList s ps with
       | some [.sym o, .sym e] =>
         if o = e ∧ e ≠ ignoreName then
-          some (errTerm s!"duplicate parameter {o} in vau parameter list") else some (.vau o e (.seq (body.map tr)))
+          some (errTerm s!"duplicate parameter {o} in vau parameter list") else some (.vau o e (body forms))
       | _ => some (malformed x)
     | [] => some (malformed x)
   | "LET" | "LET*" =>
     match args with
-    | bs :: b :: body =>
+    | bs :: b :: forms =>
       match (properList s bs).bind (bindingsOf s tr) with
       | some binds =>
-        let bodyT := Term.seq ((b :: body).map tr)
+        let bodyT := body (b :: forms)
         if x = "LET" then some (bindTerm (dynamicNames s) binds bodyT)
         else some (letStarTerm (dynamicNames s) bodyT binds)
       | none => some (malformed x)
@@ -818,7 +880,9 @@ def specialTerm (s : Store) (tr : Value → Term) (x : String) (args : List Valu
     | _ => some (malformed "THROW")
   | "UNWIND-PROTECT" =>
     match args with
-    | e :: cleanup => some (.unwindProtect (tr e) (.seq (cleanup.map tr)))
+    | [e] => some (.unwindProtect (tr e) (.seq []))
+    -- One term for each cleanup form: an error in one does not stop the next.
+    | e :: cleanup => some ((cleanup.map tr).foldl .unwindProtect (tr e))
     | [] => some (malformed "UNWIND-PROTECT")
   | "AND" => some (andTerm (args.map tr))
   | "OR" => some (orTerm (args.map tr))
@@ -832,7 +896,7 @@ def specialTerm (s : Store) (tr : Value → Term) (x : String) (args : List Valu
     else some (setqTerm x tr args)
   | "FUNCTION" =>
     match args with
-    | [f] => some (tr f)
+    | [f] => some (free f)
     | _ => some (errTerm "function takes exactly one argument")
   | "HANDLER-CASE" =>
     match args with
@@ -845,20 +909,42 @@ def specialTerm (s : Store) (tr : Value → Term) (x : String) (args : List Valu
         | _ => some (malformed x)
       | _ => some (malformed x)
     | _ => some (malformed x)
+  | "WITH-FUEL" =>
+    match args with
+    | budget :: body => some (.withFuel (tr budget) (.seq (body.map tr)))
+    | _ => some (errTerm "with-fuel requires a budget and body")
   | "WITH-CAPABILITIES" =>
     match args with
     | caps :: body =>
       match (properList s caps).getD [] with
       | [.sym "QUOTE", names] =>
         match (properList s names).bind symsOf with
-        | some cs => some (.fence cs (.seq (body.map tr)))
+        | some cs => some (p.pay (.fence cs (.seq (body.map tr))))
         | none => some (malformed x)
       | _ => none
     | [] => some (malformed x)
   | _ => none
 
+/-- The special forms of the reference (`is_special_form`, `src/environment.rs`)
+that the Skin defines as operatives. A form begins with such a name, and does
+not evaluate it. -/
+def skinForms : List String :=
+  ["DEF", "WHILE", "FOR", "QUASIQUOTE", "BLOCK", "RETURN-FROM", "RETURN", "GO", "PROG",
+   "LABEL", "DEFINE", "DEFMACRO", "MACRO", "FEXPR", "DEFEXPR", "DEFDYNAMIC", "DEFVAR", "DEFUN*",
+   "DEFUN-TYPED", "DEFSTRUCT-TYPED", "DECLARE-TYPED", "JIT-OPTIMIZE", "CHECK-TYPE",
+   "WITH-CAPABILITIES"]
+
+/-- The operator `h` of a call that `p` pays for: a form like any other
+(translated by `tr`), but the name of a special form costs nothing (`free`). -/
+def operator (p : Payer) (tr free : Value → Term) (h : Value) : Term :=
+  match p, h with
+  | .host, _ => tr h
+  | _, .sym x => if skinForms.contains x then free h else tr h
+  | _, _ => tr h
+
 /-- The term of a record that marks code (#814, `Lamedh.Expand`), its forms
-translated by `tr`; `none` for any other record.
+translated by `tr`, or by `free` where a form costs nothing; `none` for any other
+record. The calls in it are `p`'s.
 
 - A site whose expansion is there is that expansion, as long as the name still
   has the value that was expanded; otherwise the Skin's operative in the site
@@ -869,13 +955,14 @@ translated by `tr`; `none` for any other record.
 - A computed call, or a `vau`, is handed to one of the Skin's operatives.
 - A callee is its variable, unless `$LATE-P` finds that it names one of the
   global macros: then the Skin's operative in the record signals the error. -/
-def codeTerm (s : Store) (tr : Value → Term) (b : String) (vs : List Value) : Option Term :=
+def codeTerm (s : Store) (p : Payer) (tr free : Value → Term) (b : String) (vs : List Value) :
+    Option Term :=
   if b = siteBrand then
     match vs with
     | [.loc a] =>
       match s.cells a with
       | some (.array _ #[.sym x, m, form, valid, _, _, runner]) =>
-        let run := Term.dispatchV (.lit runner) (.loc a)
+        let run := Term.dispatchV p (.lit runner) (.loc a)
         some (match valid with
           | .nil => run
           | _ =>
@@ -886,22 +973,23 @@ def codeTerm (s : Store) (tr : Value → Term) (b : String) (vs : List Value) : 
   else if b = callBrand then
     match vs with
     | [h, written, scanned] =>
-      some (.ite (.prim "$TAKES-FORMS-P" [tr h]) (.dispatchV (tr h) written)
-        (.dispatchV (tr h) scanned))
+      some (.ite (.prim "$TAKES-FORMS-P" [free h]) (.dispatchV p (operator p tr free h) written)
+        (.dispatchV p (operator p tr free h) scanned))
     | _ => none
   else if b = computedBrand then
     match vs with
-    | [op, ops] => some (.dispatchV (.lit op) ops)
+    | [op, ops] => some (.dispatchV p (.lit op) ops)
     | _ => none
   else if b = calleeBrand then
     match vs with
     | [.sym x, late] =>
       some (.ite (.prim "$LATE-P" [.lit (.sym x), lookupTerm x, .lit (.loc mainRoot)])
-        (.dispatchV (.lit late) (.sym x)) (lookupTerm x))
+        (.dispatchV p (.lit late) (.sym x)) (lookupTerm x))
     | _ => none
   else none
 
-/-- The Core term that evaluates the form `v`, a value, within depth `k`:
+/-- The Core term that evaluates the form `v`, a value, within depth `k`, paid
+for by `p` (`docs/fuel.md`, "Step price"; #809):
 the meaning of `eval` on a form, and of each operand of an applicative
 reached by `dispatch`. It is the run-time counterpart of the elaborator,
 for the forms that need no static context, and it is translated from the
@@ -930,10 +1018,13 @@ no frame is added and `the-environment` inside them is the caller's.
 allocates nothing, so a form's errors are signalled in evaluation order.
 Every cons field points to an earlier location, so depth
 `s.nextFree + 1` suffices. -/
-def formTerm (s : Store) : Nat → Value → Term
-  | 0, _ => errTerm "core error: form nested too deeply"
-  | k + 1, v =>
-    match v with
+def formTermFor (s : Store) : Nat → Payer → Value → Term
+  | 0, _, _ => errTerm "core error: form nested too deeply"
+  | k + 1, p, v =>
+    let inner := p.inner
+    let tr := formTermFor s k inner
+    let free := formTermFor s k p.free
+    p.pay <| match v with
     | .sym x => if x.startsWith ":" then .lit v else lookupTerm x
     | .loc l =>
       match s.cells l with
@@ -942,15 +1033,18 @@ def formTerm (s : Store) : Nat → Value → Term
         | .sym x =>
           match properList s rest with
           | some args =>
-            match specialTerm s (formTerm s k) x args with
+            match specialTerm s inner tr free x args with
             | some t => t
-            | none => .dispatchV (formTerm s k h) rest
+            | none => .dispatchV inner (operator inner tr free h) rest
           | none =>
-            .dispatchV (formTerm s k h) rest
-        | _ => .dispatchV (formTerm s k h) rest
-      | some (.record b vs) => (codeTerm s (formTerm s k) b vs).getD (.lit v)
+            .dispatchV inner (operator inner tr free h) rest
+        | _ => .dispatchV inner (if p = .operands then free h else tr h) rest
+      | some (.record b vs) => (codeTerm s inner tr free b vs).getD (.lit v)
       | _ => .lit v
     | _ => .lit v
+
+/-- `formTermFor` whoever the store says pays (`Store.payer`). -/
+def formTerm (s : Store) (k : Nat) (v : Value) : Term := formTermFor s k s.payer v
 
 /-- `eval` of the value `x` in `ρ`, through `ev`: the term `formTerm` of it. -/
 def evalValue (ev : Store → Env → Term → Outcome) (ρ : Env) (x : Value) (s : Store) :
@@ -1171,7 +1265,7 @@ mutual
     | .dispatch f ds =>
       let (s₁, f') := Term.allocLits s f
       let (ops, s₂) := quoteDatum s₁ (datumOfList ds)
-      (s₂, .dispatchV f' ops)
+      (s₂, .dispatchV .host f' ops)
     | .ite c a b =>
       let (s₁, c') := Term.allocLits s c
       let (s₂, a') := Term.allocLits s₁ a
@@ -1218,9 +1312,9 @@ mutual
       let (s₁, as') := Term.allocLitsList s as
       (s₁, .prim p as')
     | .lit v => (s, .lit v)
-    | .dispatchV f ops =>
+    | .dispatchV p f ops =>
       let (s₁, f') := Term.allocLits s f
-      (s₁, .dispatchV f' ops)
+      (s₁, .dispatchV p f' ops)
     | .opappV f ops =>
       let (s₁, f') := Term.allocLits s f
       (s₁, .opappV f' ops)
@@ -1228,6 +1322,13 @@ mutual
       let (s₁, a') := Term.allocLits s a
       let (s₂, b') := Term.allocLits s₁ b
       (s₂, .orElse a' b')
+    | .step a =>
+      let (s₁, a') := Term.allocLits s a
+      (s₁, .step a')
+    | .withFuel a b =>
+      let (s₁, a') := Term.allocLits s a
+      let (s₂, b') := Term.allocLits s₁ b
+      (s₂, .withFuel a' b')
   termination_by structural t => t
 
   def Term.allocLitsList (s : Store) : List Term → Store × List Term
@@ -1316,6 +1417,12 @@ discarding it:
   calls, and which also consults the standing grant of the current
   environment's root.
 
+`step` and `withFuel` (#809) are internal, the images of the forms of a program
+and of `with-fuel`. A step is charged before its form runs; if the budget cannot
+pay, the form does not run and the outcome is a throw to the budget's tag, which
+the cleanup forms of `unwind-protect` see and no `handle` does. The body of
+`withFuel` is not a tail position.
+
 `vau`, `opapp` and `dispatch` (L7, #917) evaluate the operator at `n` and
 the operative's body, or the applicative's operands and body, at `n`; see
 "Operatives and run-time evaluation" above. -/
@@ -1391,14 +1498,25 @@ def eval : Nat → Store → Env → Term → Outcome
           callOperative (fun s ρ t => eval n s ρ t) ρ o e body cenv ops s₁
         | none => raise s!"core error: opapp operator is not an operative: {errVal s₁ fv}" s₁
       | o => o
-    | .dispatchV f ops =>
+    | .dispatchV p f ops =>
       match eval n s ρ f with
-      | .ok fv s₁ => dispatchOn (fun s ρ t => eval n s ρ t) ρ fv ops s₁
+      | .ok fv s₁ => dispatchOn (fun s ρ t => eval n s ρ t) ρ fv ops (s₁.payAs p)
       | o => o
     | .lit v => .ok v s
     | .orElse a b =>
       match eval n s ρ a with
       | .ok .nil s₁ => eval n s₁ ρ b
+      | o => o
+    | .step a =>
+      match s.charge 1 with
+      | (s₁, true) => eval n s₁ ρ a
+      | (s₁, false) => .throw s₁.budget.tag .nil s₁
+    | .withFuel a b =>
+      match eval n s ρ a with
+      | .ok v s₁ =>
+        match budgetOf v with
+        | some u => leaveFence s₁.budget (s₁.budget.grant u) (eval n (s₁.enterFence u) ρ b)
+        | none => raise s!"with-fuel: budget must be a non-negative integer, got {errVal s₁ v}" s₁
       | o => o
     | .catch tag body =>
       match eval n s ρ tag with

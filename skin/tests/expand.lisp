@@ -179,7 +179,7 @@
 (defmacro five () 5)
 ($t (sp (five)))
 
-;; The body of a VAU, MACRO or FEXPR is expanded when that form runs.
+;; The body of a VAU, MACRO or FEXPR is expanded with the code around it.
 (defmacro cnt (x) (progn (print (list "expanding" x)) x))
 (defun a5 () (def a5f (vau (a e) (cnt 5))) (list (a5f) (a5f)))
 (print "call")

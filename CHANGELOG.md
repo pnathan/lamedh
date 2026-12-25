@@ -27,6 +27,13 @@
   small budgets there. Macros are still expanded, and paid for, at each evaluation.
   An integer over 64 bits, which only this host has, costs its size. An error
   message there shows at most 60 characters of a value, as in the Rust host.
+- **Lean Lamedh has fuel (#809).** `with-fuel`, `kernel-fuel-set!`,
+  `kernel-fuel-remaining` and the budget rules F2 to F6 of `docs/fuel.md` work there,
+  and a step costs what it costs in the Rust host. Prices that depend on a size,
+  and those of new code and definitions, are still missing. `capability-mask-allows-p` is new there, and the body of a
+  `vau` is expanded once, with the code around it.
+- **In Lean Lamedh, an error in a cleanup form of `unwind-protect` does not stop the
+  cleanup forms after it (#809).**
 - **Under a fuel budget, running a form again takes no time for the parts it does
   not reach (#809).** `or`, `catch`, `let` and others split the whole form each
   time, and `macro`, `fexpr`, `vau`, `defmacro` and a `lambda` in a tree-walked

@@ -12,14 +12,14 @@
 (def $k-fetch fetch)
 (def $k-store store)
 
-;; What each operative that stands for a special form evaluates. MACRO, FEXPR
-;; and the forms that define one are not here: they expand their body when they
-;; run.
+;; What each operative that stands for a special form evaluates.
 (def $k-shapes
   (list (cons while 'all) (cons return 'all) (cons errorset 'all)
-        (cons block 'rest) (cons return-from 'rest) (cons def 'def)
+        (cons block 'rest) (cons return-from 'rest) (cons $k-def 'def)
         (cons defdynamic 'rest) (cons label 'label) (cons define 'pairs)
-        (cons prog 'prog) (cons for 'for) (cons quasiquote 'template)))
+        (cons prog 'prog) (cons for 'for) (cons quasiquote 'template)
+        (cons macro 'lambda) (cons fexpr 'lambda)
+        (cons defmacro 'defmacro) (cons defexpr 'defmacro)))
 
 
 ;; The limits of the reference (src/evaluator/expand.rs) for a macro whose
@@ -38,16 +38,10 @@
 ;; A call whose head is computed: the head decides whether the operands are the
 ;; written ones or those with sites.
 (def $k-computed (vau (call e)
-  (let ((f ($k-eval (car call) e)))
+  (let ((f ($k-eval (car call) ($pay-as 'program e))))
     ($k-eval (cons (list 'quote f)
                    (car (if ($k-operative-p f) (cdr call) (cdr (cdr call)))))
-             e))))
-;; (vau . FORM), with the macro calls of its body expanded now.
-(def $k-vau (vau (form e)
-  (let ((r ($scan (cons 'lambda form) () e $k-global $k-shapes $k-operatives)))
-    (setq $k-inside 0)
-    ($k-expand-sites (cdr r) e 0)
-    ($k-eval (cons 'vau (cdr (car r))) e))))
+             ($pay-as 'operands e)))))
 
 ;; Expand the call of a site that will run in E, and the calls in the expansion.
 ;; A name that is no macro any more makes the call a function call.
@@ -62,7 +56,7 @@
     ($k-expand-sites (cdr r) e (+ nesting 1)))))
 ;; A call whose macro signals an error keeps it for when the call runs.
 (def $k-expand-sites (lambda (sites e nesting)
-  (if (null sites) ()
+  (if ($k-null sites) ()
       (progn
         (if (if (< nesting $k-max-nesting) (< $k-inside $k-max-inside) ())
             (progn
@@ -79,38 +73,41 @@
           ())
       ()
       (progn (setq $k-inside 0) ($k-expand-site site e 0)))
-  ($k-eval ($k-fetch site 2) e)))
+  ($k-eval ($k-fetch site 2) ($pay-as 'program e))))
 
-(def $k-operatives (list $k-site-run $k-late $k-computed $k-vau))
+(def $k-operatives (list $k-site-run $k-late $k-computed))
 
 ;; Expand FORM and evaluate it in E. The forms of a PROGN are taken in turn, so
 ;; that one may use a macro that an earlier one defines.
 ;; What every call uses is held in the closure: a global is found by a search.
-(def $k-expand-eval
-  (let ((scan $scan) (run $k-eval) (global $k-global) (shapes $k-shapes)
-        (operatives $k-operatives))
+(def $k-expand-for (lambda (run)
+  (let ((scan $scan) (global $k-global) (shapes $k-shapes) (operatives $k-operatives))
     (lambda (form e)
       (if (atom form) (run form e)
           (if (eq (car form) 'progn) ($k-expand-progn (cdr form) e)
               (let ((r (scan form () e global shapes operatives)))
-                (if (null (cdr r)) (run (car r) e)
+                (if ($k-null (cdr r)) (run (car r) e)
                     (if (eq ($kind-of (car r)) 'site)
                         ($k-expand-eval
                           ($k-expansion (environment-lookup (car form) e) form) e)
                         (progn
                           (setq $k-inside 0)
                           ($k-expand-sites (cdr r) e 0)
-                          (run (car r) e))))))))))
+                          (run (car r) e)))))))))))
+(def $k-expand-parts
+  ($k-expand-for (lambda (form e) ($k-eval form ($pay-as 'parts e)))))
+(def $k-expand-eval
+  ($k-expand-for (lambda (form e) ($k-eval form ($pay-as 'program e)))))
 (def $k-expand-progn (lambda (forms e)
-  (if (null (cdr forms)) ($k-expand-eval (car forms) e)
+  (if ($k-null (cdr forms)) ($k-expand-eval (car forms) e)
       (progn ($k-expand-eval (car forms) e) ($k-expand-progn (cdr forms) e)))))
 
 (def eval
   (let ((run $k-expand-eval) (kind $kind-of))
     (wrap (vau (args e)
-      (if (null args) ($k-eval-badly args)
-          (if (null (cdr args)) (run (car args) e)
-              (if (if (null (cdr (cdr args))) (eq (kind (car (cdr args))) 'environment) ())
+      (if ($k-null args) ($k-eval-badly args)
+          (if ($k-null (cdr args)) (run (car args) e)
+              (if (if ($k-null (cdr (cdr args))) (eq (kind (car (cdr args))) 'environment) ())
                   (run (car args) (car (cdr args)))
                   ($k-eval-badly args)))))
       :read)))
@@ -119,3 +116,4 @@
 
 ;; Every top-level form after this one is run by this function.
 (def $k-top (lambda (form) ($k-expand-eval form $k-global)))
+(environment-define 'def $k-def $k-global)

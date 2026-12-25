@@ -354,6 +354,9 @@ theorem flagOp_good (a b : String) {k : Store → String → Outcome} {s : Store
   repeat' split
   all_goals first | exact raise_good h _ | exact hk _
 
+theorem charge_good {s : Store} (h : s.Closed) (n : Nat) : Good s (s.charge n).1 :=
+  (Good.refl h).congr rfl rfl
+
 theorem kapply_good (p : KPrim) (vs : List Value) {s : Store} (h : s.Closed) :
     GoodO s (p.apply vs s) := by
   unfold KPrim.apply
@@ -361,7 +364,23 @@ theorem kapply_good (p : KPrim) (vs : List Value) {s : Store} (h : s.Closed) :
   cases r <;> simp only [KOut.run]
   case val => exact Good.refl h
   case wrapped => exact setFlag_good h _
-  case write => exact (Good.refl h).congr rfl rfl
+  case write | payer => exact (Good.refl h).congr rfl rfl
+  case charge n =>
+    split
+    all_goals
+      rename_i s₁ hc
+      have g : Good s s₁ := by
+        have : s₁ = (s.charge n).1 := by rw [hc]
+        subst this; exact charge_good h n
+      exact g
+  case fuel n v =>
+    cases n with
+    | none => exact (Good.refl h).congr rfl rfl
+    | some n =>
+      simp only
+      split
+      · exact (alloc_good h .exhaustion trivial).congr rfl rfl
+      · exact (Good.refl h).congr rfl rfl
   case fail => exact raise_good h _
   case list vs => exact allocList_good vs h
   case datum d => exact quoteDatum_good d h
@@ -375,6 +394,22 @@ theorem kapply_good (p : KPrim) (vs : List Value) {s : Store} (h : s.Closed) :
     · exact box_good h (by assumption) (fun _ _ => Cell.noConfusion) (.inr ⟨_, rfl⟩)
     · exact raise_good h _
   all_goals exact alloc_good h _ trivial
+
+theorem enterFence_good {s : Store} (h : s.Closed) (u : Nat) : Good s (s.enterFence u) :=
+  (alloc_good h .exhaustion trivial).congr rfl rfl
+
+theorem leaveFence_good {s₀ : Store} {b : Budget} {g : Nat} {o : Outcome} (h : GoodO s₀ o) :
+    GoodO s₀ (leaveFence b g o) := by
+  cases o with
+  | throw t v s =>
+    have h : Good s₀ s := h
+    have h' : Good s₀ (s.leaveFence b g) := h.congr rfl rfl
+    simp only [leaveFence]
+    split
+    · exact GoodO.trans h' (raise_good h'.1 _)
+    · exact h'
+  | outOfFuel => exact h
+  | _ => exact Good.congr h rfl rfl
 
 theorem primApply_good (p : Prim) (vs : List Value) {s : Store} (h : s.Closed) :
     GoodO s (p.apply vs s) := by

@@ -17,7 +17,10 @@ Lamedh programs.
   of `examples/` and the 145 conformance cases from source.
 - **Missing**: every program or case on which Lean and Rust differ is a line
   of `conformance/ports/skin-known-divergences.txt` with its issue: the native
-  compiler (#1021), fuel (#809), sockets, an optional layer (#1024). Of the
+  compiler (#1021), sockets and threads, an optional layer (#1024). Of the
+  prices of `docs/fuel.md` only the steps are charged: those that depend on a
+  size, and what new code and definitions cost, are missing (#809); `check-type`
+  pays for each step of the checker, which is library code here. Of the
   host builtins only `read-file` and `file-exists-p` exist: nothing writes,
   lists or loads a file, runs a shell or calls the operating system.
 - **Differences that no case shows**: `float32` and the transcendental
@@ -37,6 +40,8 @@ Lamedh programs.
   operative, bare or wrapped, and prints as one: `funcall` is
   `<wrapped <vau>>`, so `(wrap (unwrap funcall))` needs `:read`, and `def` and
   `defexpr` have values, which `funcall` accepts. A fexpr prints as `<vau>`.
+  A program that redefines a primitive that the Skin calls, such as `atom` or
+  `not`, changes what the Skin does and pays for it (#1080).
   Two closures made by separate `lambda` forms with equal text
   are not `equal`. `hash-code` gives other numbers than Rust (equal values still hash
   alike); `array-fma!` rounds twice on floats; `defun*` is always an
@@ -126,7 +131,17 @@ After the build, from the base branch's copy of `scripts/Audit.lean`:
 
 Lean termination is by structural recursion on an explicit fuel argument.
 That fuel is the evaluator's totality measure. It is **not** Lamedh's
-`with-fuel` step budget, which has no settled semantics yet (see #809).
+`with-fuel` step budget (`docs/fuel.md`, #809), which is a counter in the store:
+`Term.step` takes a unit from it, `Term.withFuel` is the fence, and exhaustion is
+a throw to a cell that no program can name.
+
+A program pays for its own code, not for the Skin's. `Store.payer` says whose
+code is translated next: the translation of a program's forms has a `Term.step`
+around each, that of a Skin function none. An operative of the Skin that
+evaluates its caller's forms says who pays with `$pay-as`, so a new one must do
+so too: `($k-eval form ($pay-as 'program e))`. A Skin function must not call a
+global that a library redefines, such as `null` or `consp`; it uses `$k-null` and
+`$k-consp`.
 
 Guarded paths (`scripts/guard/protected-paths.sh`, `.github/CODEOWNERS`)
 change only with a maintainer's `guard-change` label: the toolchain, the
