@@ -47,8 +47,12 @@ Lamedh programs.
   refused inside a fence, but a program that throws the runner's own tag
   `$k-exit` still ends the run from there. Names of the reference that are
   unbound here include `current-environment`,
-  `describe`, `float-equal`, `float-lessp`, `float-greaterp`, and
-  what introspects the compiler.
+  `describe`, and what introspects the compiler. There is no binary32
+  float: `float32` and literals such as `1.5f0` are missing, as they need a
+  value type that Core lacks. `sin`, `cos`, `tan`, `exp`, `log` and `expt`
+  with a float exponent call the host's C library, as Rust does; Lean cannot
+  reduce them in proofs. A NaN here has no sign or payload of its own, so
+  `float-equal` says `t` for NaNs that Rust tells apart.
   Regular expressions are a subset: POSIX and Unicode classes, class set
   operations, the `x` flag, and `\d`, `\w`, `\b` or `(?i)` on a character
   outside ASCII are errors; a compiled regex prints as a record, and the

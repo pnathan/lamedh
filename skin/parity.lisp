@@ -653,3 +653,48 @@
   (if (eq ($k-len args 0) 1)
       ($read-positioned (car args))
       (error "read-all-positioned takes exactly one argument (a string)"))))
+
+;;; SIN, COS, TAN, EXP and LOG are the host's C library, as in the reference.
+
+(def $k-math1 (lambda (op shown)
+  (lambda args
+    (if (eq ($k-len args 0) 1) ($libm op (car args))
+        (error (concat shown " requires exactly 1 argument(s)"))))))
+(def sin ($k-math1 'sin "sin"))
+(def cos ($k-math1 'cos "cos"))
+(def tan ($k-math1 'tan "tan"))
+(def exp ($k-math1 'exp "exp"))
+(def log (lambda args
+  (let ((n ($k-len args 0)))
+    (cond ((eq n 1) ($libm 'log (car args)))
+          ((eq n 2) (let* ((x ($libm 'log (car args)))
+                           (b ($libm 'log (car (cdr args)))))
+                      (/ x b)))
+          (t (error "log takes 1 or 2 arguments"))))))
+
+;;; FLOAT-EQUAL compares bits, so it tells -0.0 from 0.0 and one NaN from
+;;; another. These use no function a program may redefine to mean something else
+;;; by it, FLOAT among them.
+
+;; A value as the reference's messages show it: at most 60 characters.
+(def $k-err-text (lambda (x)
+  (let ((s (prin1-to-string x)))
+    (if (< 60 (string-length* s)) (concat (substring s 0 57) "...") s))))
+(def $k-float-arg (lambda (who x)
+  (if (or (fixp x) (floatp x)) (* 1.0 x)
+      (error (concat who ": expected numeric arguments, got " ($k-err-text x))))))
+(def $k-float2 (lambda (shown who args)
+  (if (eq ($k-len args 0) 2) ()
+      (error (concat shown " requires exactly two arguments")))
+  (let* ((a ($k-float-arg who (car args)))
+         (b ($k-float-arg who (car (cdr args)))))
+    (cons a b))))
+(def float-equal (lambda args
+  (let ((p ($k-float2 "float=" "FLOAT=" args)))
+    (eq ($libm 'same-bits (car p) (cdr p)) 1.0))))
+(def float-lessp (lambda args
+  (let ((p ($k-float2 "float<" "FLOAT<" args)))
+    (< (car p) (cdr p)))))
+(def float-greaterp (lambda args
+  (let ((p ($k-float2 "float>" "FLOAT>" args)))
+    (< (cdr p) (car p)))))
