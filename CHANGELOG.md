@@ -10,6 +10,21 @@
   `\b` or `(?i)` on a character outside ASCII are errors, never different
   answers. Rust behavior is unchanged.
 
+- **Lean Lamedh is faster (#1022).** The runner copied the whole store at each
+  top-level form; it no longer does, and the primitives that evaluated forms
+  use most are looked up first. Loading the world takes 1.7 s instead of 2.6 s.
+  Every example that runs finishes within 30 s except `n-queens` (35 to 50 s,
+  depending on the machine).
+- **The `net-tls` cargo feature compiles again (#1032).**
+
+- **Performance: a request on a reused HTTP connection no longer takes an
+  extra 40 ms or so (#984).** TCP streams now set `TCP_NODELAY`, so a second
+  small write goes out at once instead of waiting for the peer to acknowledge
+  the first, and `http` writes each message head in one piece. TCP reads are
+  buffered, so reading a line no longer costs a syscall per byte. Writes are
+  not buffered: nothing needs a flush that did not need one before. A program
+  that makes many small writes now sends many small packets; join them first
+  if that matters.
 - **Lean Lamedh gains builtins that Rust has (#1017).** `define`, `defun*`,
   `explode`, `implode`, `maknam`, `index`, `plist`, `evlis`, `evcon`,
   `hash-code`, `set-bang`, `extension-type`, `features`, `sexpr-rename`,
@@ -19,6 +34,14 @@
   `$intern-exact`, a symbol whose name keeps its case. With `sexpr-rename` the
   `shell`, `match`, `text`, `mime` and `regex` library files load. A property
   list now keeps a string indicator as written. Rust behavior is unchanged.
+
+- **A program can read the host's feature list, and `host-case` chooses code
+  by it (#1049).** `(host-features)` returns the names that `#+` and `#-`
+  test. The Rust host now names the implementation, operating system,
+  architecture and compiled-in facilities (`lamedh`, `linux`, `unix`,
+  `x86-64`, `threads`, `sockets`, ...), so a `#+linux` form that was skipped
+  before is now read. `(require 'host)` adds `host-case` and
+  `host-feature-p`, for programs and the optional library. Rust only.
 
 - **The Core elaborator takes `while`, `for`, `function`, quasiquote and
   `defmacro` (#811).** `(require 'elaborate)` turns them into Core terms that
@@ -44,7 +67,6 @@
   `(unwrap-option opt)`; `unwrap-or` and `unwrap-result` are unchanged. Rust
   embedders: `LispVal::Vau` holds a `Shared<Vau>` (was `Box<Vau>`), and
   `LispVal` gains `Wrapped` and `Unwrapped`.
-
 
 - **Breaking: `let` binds in parallel in compiled code (#789).** The typed
   elaborator bound `let` like `let*`, so in a compiled function an initializer
@@ -660,7 +682,6 @@
 - CL-ism teaching hints now cover LOAD, CONCATENATE, WRITE-LINE, GETF,
   COPY-LIST, CHAR, ECASE, ASSERT, DO, WARN, VECTOR, COERCE, SYMBOL-NAME,
   and TYPEP (#828); hints pointing into a library name the `(require ...)`.
-
 
 # v0.5.0 — 2026-12-12
 

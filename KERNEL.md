@@ -88,6 +88,52 @@ belong to Standard Lamedh's Core is also not decided:
 [`docs/core.md`](docs/core.md) lists the set adopted for stage 2 of #812 and
 the library primitives added since (#1018).
 
+### Host features
+
+A host keeps one **feature list**: names that describe itself. The optional
+library and programs choose code by it. The Skin, the Prelude and the
+standard library do not, because they behave the same on every host.
+
+A *feature expression* is a name, `(and e...)`, `(or e...)` or `(not e)`.
+Names compare without regard to case, and a leading `:` is ignored. Two
+things test one, against the same list:
+
+- The reader's `#+e form` and `#-e form` keep or discard `form` while it is
+  read. A discarded form is never built.
+- `(require 'host)` gives `(host-feature-p 'e)` and `(host-case (e body...)...
+  (else body...))`. `host-case` evaluates the body of the first clause whose
+  expression holds, and `NIL` when none does; `t` may stand for `else`. It is a
+  macro: the choice is made when the form is expanded. The other bodies are
+  never evaluated, but they must still be readable.
+
+`(host-features)` returns the list, as symbols sorted by name.
+
+**The list describes the build, not the running machine.** It names what the
+host was compiled for and with, and what an embedder added. It does not probe
+the processor or the operating system at run time. Nor does it report
+permission: `SOCKETS` means the host has sockets, not that this environment
+may open one. `(features)` lists the capabilities granted (Part IX).
+
+The names the reference uses:
+
+| Name | Holds when |
+|---|---|
+| `LAMEDH` | always |
+| `RUST` | the host is the Rust reference |
+| the target's operating system and architecture, such as `LINUX`, `MACOS`, `WINDOWS`, `X86-64`, `AARCH64`, `WASM32` | built for it |
+| `UNIX` | the target is a Unix |
+| `THREADS` | built with concurrency |
+| `SOCKETS` | the target is not `wasm32` |
+| `TLS` | built with TLS |
+| `JIT` | built with the native compiler |
+| `READER-FLOATS`, `READER-RADIX`, `READER-BLOCK-COMMENTS` | the reader accepts that syntax |
+
+A host names itself and uses these names for the same facilities. It may add
+names of its own, for hardware such as vector units among other things.
+
+**Status: the reference only.** SBCL, `lamedh-asm` and Lean Lamedh have
+neither the list nor the two tests.
+
 ## Part II — Lexical grammar (the reader)
 
 The reader (`src/reader.rs`) is a recursive-descent parser over UTF-8
@@ -1631,7 +1677,8 @@ than smoothed over:
 - ~~Add reader-level feature-conditional dispatch~~ (issue #459): **done in
   the reference only.** The Rust reader accepts `#+feature form` and
   `#-feature form`, with `and`, `or` and `not`. The other hosts do not, so no
-  shared `lib/*.lisp` file may use them.
+  shared `lib/*.lisp` file may use them. What the features are is stated in
+  Part I, [Host features](#host-features) (issue #1049).
 - ~~Cache macro expansion per call site~~ (issue #460) — **done**: every
   compiled call site now caches its macro expansion, keyed on the macro
   binding's identity; `VAU`/fexpr dispatch is unaffected and stays
