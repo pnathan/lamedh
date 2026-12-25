@@ -353,3 +353,48 @@ fn capability_can_be_granted_explicitly() {
     let resp = by_id(&responses, 1);
     assert!(!is_error(resp), "expected success, got {resp:?}");
 }
+
+/// `exit` in a request must not stop the server (#783).
+#[test]
+fn exit_in_a_request_does_not_stop_the_server() {
+    let responses = mcp_session(&[], &[eval_req(1, "(exit 7)"), eval_req(2, "(+ 1 2)")]);
+    assert!(is_error(by_id(&responses, 1)));
+    assert!(call_text(by_id(&responses, 1)).contains("exit: not allowed inside"));
+    assert_eq!(call_text(by_id(&responses, 2)), "3");
+}
+
+/// `doc` and `introspect` take a symbol. They once evaluated whatever followed
+/// it, outside the fuel fence that `eval` applies (#783).
+#[test]
+fn symbol_tools_evaluate_nothing_and_stay_fenced() {
+    let call = |id: i64, tool: &str, symbol: &str| {
+        json!({
+            "jsonrpc": "2.0", "id": id, "method": "tools/call",
+            "params": { "name": tool, "arguments": { "symbol": symbol } }
+        })
+    };
+    let responses = mcp_session(
+        &["--fuel", "100000"],
+        &[
+            call(1, "doc", "car (exit 7)"),
+            call(2, "introspect", "car (exit 7)"),
+            call(3, "doc", "car ; comment\n (while t 1)"),
+            eval_req(
+                4,
+                "(progn (defun help-symbol (s) (while t 1)) (defun why-not-typed (s) (exit 7)))",
+            ),
+            call(5, "doc", "car"),
+            call(6, "introspect", "car"),
+            eval_req(7, "(+ 1 2)"),
+            call(8, "introspect", "car ; comment"),
+        ],
+    );
+    for id in [1, 2, 3] {
+        let r = by_id(&responses, id);
+        assert!(is_error(r) && call_text(r).contains("not a symbol"), "{r}");
+    }
+    assert!(call_text(by_id(&responses, 5)).contains("fuel exhausted"));
+    assert!(call_text(by_id(&responses, 6)).contains("exit: not allowed inside"));
+    assert_eq!(call_text(by_id(&responses, 7)), "3");
+    assert!(!call_text(by_id(&responses, 8)).contains("parse error"));
+}

@@ -100,6 +100,11 @@ pub(crate) fn fuel_fenced() -> bool {
     FUEL_FENCE_DEPTH.with(|d| d.get() > 0)
 }
 
+/// Is any guard fence active: a `WITH-FUEL` extent or a capability mask?
+pub(crate) fn inside_fence() -> bool {
+    fuel_fenced() || CAP_MASK.with(|m| m.borrow().is_some())
+}
+
 /// Does the current mask allow capability `name`? Unmasked = yes.
 pub fn cap_mask_allows(name: &str) -> bool {
     CAP_MASK.with(|m| match &*m.borrow() {
