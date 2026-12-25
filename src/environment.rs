@@ -2954,7 +2954,7 @@ impl Environment {
         params: &[String],
         body: &[LispVal],
     ) -> Result<(), String> {
-        let resolver = |n: &str| self.checker_lambda_source(n);
+        let resolver = |n: &str| self.checker_callee(n);
         self.shared
             .jit
             .borrow_mut()
@@ -2967,7 +2967,7 @@ impl Environment {
         params: &[String],
         body: &[LispVal],
     ) -> Result<String, String> {
-        let resolver = |n: &str| self.checker_lambda_source(n);
+        let resolver = |n: &str| self.checker_callee(n);
         self.shared
             .jit
             .borrow_mut()
@@ -2976,7 +2976,7 @@ impl Environment {
 
     /// Type-check a single expression and return its inferred type as a string.
     pub fn jit_check_expr(&self, expr: &LispVal) -> Result<String, String> {
-        let resolver = |n: &str| self.checker_lambda_source(n);
+        let resolver = |n: &str| self.checker_callee(n);
         self.shared
             .jit
             .borrow_mut()
@@ -3091,14 +3091,16 @@ impl Environment {
         self.shared.jit.borrow().declared_scheme_name(name)
     }
 
-    /// The lambda `name` is bound to, if any — the checker's lambda source
-    /// for on-demand call-site checking (#308). The checker takes its
-    /// (params, body) with `jit::elaboration::lambda_parts`, and uses the
-    /// lambda's identity to validate cached derivations (#702).
-    fn checker_lambda_source(&self, name: &str) -> Option<Shared<crate::Lambda>> {
-        match self.get(name)? {
-            LispVal::Lambda(ref lam) => Some(lam.clone()),
-            _ => None,
+    /// What `name` is bound to, as far as the checker is concerned: the
+    /// callee source for on-demand call-site checking (#308). The checker
+    /// takes a lambda's (params, body) with `jit::elaboration::lambda_parts`,
+    /// and uses its identity to validate cached derivations (#702).
+    fn checker_callee(&self, name: &str) -> crate::jit::Callee {
+        use crate::jit::Callee;
+        match self.get(name) {
+            Some(LispVal::Lambda(ref lam)) => Callee::Lambda(lam.clone()),
+            Some(LispVal::Macro(_) | LispVal::Fexpr(_) | LispVal::Vau(_)) => Callee::Operative,
+            _ => Callee::Other,
         }
     }
 
@@ -3109,7 +3111,7 @@ impl Environment {
         params: &[String],
         body: &[LispVal],
     ) -> crate::jit::Analysis {
-        let resolver = |n: &str| self.checker_lambda_source(n);
+        let resolver = |n: &str| self.checker_callee(n);
         self.shared
             .jit
             .borrow_mut()
@@ -3220,7 +3222,7 @@ impl Environment {
         ret_hint: Option<crate::jit::Ty>,
         body: &[LispVal],
     ) -> Result<(usize, String), String> {
-        let resolver = |n: &str| self.checker_lambda_source(n);
+        let resolver = |n: &str| self.checker_callee(n);
         self.shared
             .jit
             .borrow_mut()
