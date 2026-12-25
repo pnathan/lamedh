@@ -845,6 +845,18 @@ def KPrim.out (p : KPrim) (args : List Value) (s : Store) : KOut :=
         | .ok [] => .fail "empty input"
         | .ok _ => .fail "parse error: unexpected trailing input"
         | .error e => .fail e
+  | .readAll =>
+    one "$read-all" fun v =>
+      match strOf s v with
+      | none => .fail s!"READ-STRING: expected a string, got {errVal s v}"
+      | some x =>
+        match Skin.readAll x with
+        | .ok ds => .datum (ds.foldr .cons .nil)
+        | .error e => .fail e
+  | .fencedP =>
+    match args with
+    | [] => .val (.ofBool s.mask.isSome)
+    | _ => .fail "$fenced-p takes no arguments"
   | .internExact =>
     -- The name as it is, for EXPLODE and IMPLODE, which keep its case.
     one "$intern-exact" fun v =>
