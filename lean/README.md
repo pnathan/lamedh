@@ -26,7 +26,7 @@ Lamedh programs.
   where Rust names the function, and has no "did you mean"; `let`, `setq` and
   parameters can rebind `t`; `funcall` of a symbol sees global definitions
   only; `evcon` and `evlis` without an environment use the one they are written
-  in, and cannot be passed to `apply`; `hash-code` gives other numbers than
+  in, and cannot be passed to `apply`, `funcall` or `mapcar`; `hash-code` gives other numbers than
   Rust (equal values still hash alike); `array-fma!` rounds twice on floats;
   `defun*` is always an interpreted lambda; a `read-string` parse error has no
   position. Names of the reference that are unbound here include `exit`,

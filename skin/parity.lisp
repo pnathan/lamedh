@@ -9,18 +9,25 @@
 
 ;;; DEFINE and DEFUN*
 
-(def $k-proper (lambda (who x)
+(def $k-proper-tail (lambda (who x form)
   (if (null x) ()
-      (if (consp x) ($k-proper who (cdr x))
+      (if (consp x) ($k-proper-tail who (cdr x) form)
           (error (concat "not a proper list: dotted pair ending in " (prin1-to-string x)
-                         " (in " who "); form: " (prin1-to-string x)))))))
+                         (if who (concat " (in " who ")") "")
+                         "; form: " (prin1-to-string form)))))))
+(def $k-proper (lambda (who x) ($k-proper-tail who x x)))
+(def $k-bindable (lambda (who name)
+  (if (eq name 't) (error (concat who ": cannot rebind the constant T"))
+      (if (eq (substring (princ-to-string name) 0 1) ":")
+          (error (concat who ": cannot bind the keyword " (princ-to-string name)))
+          ()))))
 (def $k-define-one (lambda (pair e)
   ($k-proper "DEFINE pair" pair)
   (if (eq ($k-len pair 0) 2) ()
       (error "Each definition must be a pair of name and value"))
   (let ((name (car pair)))
     (if (symbolp name) () (error "Definition name must be a symbol"))
-    (if (eq name 't) (error "DEFINE: cannot rebind the constant T") ())
+    ($k-bindable "DEFINE" name)
     (let ((v (eval (car (cdr pair)) e)))
       (environment-define name v e)
       (putp name "EXPR" v)
@@ -93,6 +100,9 @@
                      after)))
       (if (null body)
           (error (concat "defun*: " (princ-to-string name) ": no body forms")) ())
+      (mapcar (lambda (p)
+                ($k-bindable (concat "defun* " (princ-to-string name) ": Error: lambda") p))
+              (car split))
       (environment-define name (eval (cons 'lambda (cons (car split) body)) e) e)
       (if doc (putp name "docstring" doc) ())
       name))))
@@ -114,10 +124,10 @@
             (error (concat who ": expected a list of symbols or strings, got "
                            (prin1-to-string x))))))))
 (def implode (lambda (xs)
-  ($k-proper "IMPLODE" xs)
+  ($k-proper () xs)
   ($intern-exact (apply concat ($k-names "IMPLODE" xs)))))
 (def maknam (lambda (xs)
-  ($k-proper "MAKNAM" xs)
+  ($k-proper () xs)
   ($intern-exact (apply concat ($k-names "MAKNAM" xs)))))
 (def index (lambda (s i)
   (if (stringp s) ()
@@ -132,7 +142,8 @@
 
 (def $k-pairs (lambda (table ks)
   (if (null ks) ()
-      (cons (car ks) (cons (gethash table (car ks)) ($k-pairs table (cdr ks)))))))
+      (if (eq (car ks) "$keep-typed-edition") ($k-pairs table (cdr ks))
+          (cons (car ks) (cons (gethash table (car ks)) ($k-pairs table (cdr ks))))))))
 (def plist (lambda (s)
   (if (symbolp s)
       (let ((table (gethash $k-plists s)))
@@ -155,7 +166,7 @@
   (if (null clauses) ()
       (if (consp clauses)
           (let ((clause (car clauses)))
-            ($k-proper "EVCON" clause)
+            ($k-proper () clause)
             (if (eq ($k-len clause 0) 2) ()
                 (error (concat "EVCON: each clause must be (test value), got "
                                (prin1-to-string clause))))
@@ -171,7 +182,7 @@
       ($k-evlis (cdr forms) env (cons (eval (car forms) env) acc)))))
 (def evlis (vau (ops e)
   (let ((a ($k-env-arg "EVLIS" ops e)))
-    ($k-proper "EVLIS" (car a))
+    ($k-proper () (car a))
     ($k-evlis (car a) (cdr a) ()))))
 
 ;;; Hashing. EQUAL values hash alike; the numbers are not those of the
@@ -230,7 +241,7 @@
       (error (concat "read-string requires a string, got " (prin1-to-string s))))
   (let ((forms (handler-case (read-from-string (concat "(" s "\n)"))
                  (error (c) (error (concat "read-string: " (error-message c)))))))
-    ($k-proper "read-string" forms)
+    ($k-proper () forms)
     forms)))
 
 ;;; Array arithmetic: OUT receives element by element, over the shortest of
@@ -316,7 +327,8 @@
 (def $k-any-float (lambda (xs)
   (if (null xs) () (if (floatp (car xs)) t ($k-any-float (cdr xs))))))
 (def $k-operand (lambda (name a)
-  (if (arrayp a) () (error (concat name ": expected an array, got " (prin1-to-string a))))
+  (if (arrayp a) ()
+      (error (concat name ": argument must be an array, got " (prin1-to-string a))))
   (let ((xs ($array->list a)))
     (mapcar (lambda (x)
               (if (if (fixp x) t (floatp x)) ()
@@ -362,11 +374,15 @@
 (def $k-bytes (lambda (who a)
   (if (eq ($kind-of a) 'array) ()
       (error (concat who ": expected an array of Char, got " (prin1-to-string a))))
-  (mapcar (lambda (x)
-            (if (charp x) (+ x 0)
-                (error (concat who ": expected an array of Char, got element "
-                               (prin1-to-string x)))))
-          ($array->list a))))
+  ($k-byte-list who ($array->list a) 0)))
+(def $k-byte-list (lambda (who xs i)
+  (if (null xs) ()
+      (let ((x (car xs)))
+        (if (if (charp x) t (if (fixp x) (if (< x 0) () (< x 256)) ()))
+            (cons (+ x 0) ($k-byte-list who (cdr xs) (+ i 1)))
+            (error (concat who ": element " (princ-to-string i)
+                           " is not a byte (Char or integer 0-255), got "
+                           (prin1-to-string x))))))))
 (def $k-between (lambda (x lo hi) (if (< x lo) () (not (< hi x)))))
 ;; The bounds of the bytes that follow the lead byte B, or () if B leads none.
 (def $k-tail (lambda (b)
@@ -381,7 +397,7 @@
                                   ()))))))))))
 ;; -> (ok code rest), or (bad length rest), or (cut) at the end of input.
 (def $k-follow (lambda (bounds xs code used)
-  (if (null bounds) (list 'ok code xs)
+  (if (null bounds) (list 'ok code xs used)
       (if (null xs) (list 'cut)
           (if ($k-between (car xs) (car (car bounds)) (car (cdr (car bounds))))
               ($k-follow (cdr bounds) (cdr xs) (+ (* code 64) (- (car xs) 128)) (+ used 1))
@@ -398,9 +414,8 @@
   (if (null xs) (codes->string ($k-rev acc ()))
       (let* ((r ($k-step xs)) (kind (car r)))
         (if (eq kind 'ok)
-            (let ((rest (car (cdr (cdr r)))))
-              ($k-strict rest (+ offset (- ($k-len xs 0) ($k-len rest 0))) total
-                         (cons (car (cdr r)) acc)))
+            ($k-strict (car (cdr (cdr r))) (+ offset (car (cdr (cdr (cdr r))))) total
+                       (cons (car (cdr r)) acc))
             (error (concat "UTF8->STRING: invalid UTF-8 at byte offset " (princ-to-string offset)
                            " of " (princ-to-string total) " ("
                            (if (eq kind 'cut) "truncated sequence at end of input"
