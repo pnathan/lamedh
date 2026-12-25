@@ -116,7 +116,11 @@ inductive Frame where
   | opappOp : List Datum.Datum → Env → Frame
   | opappVOp : Value → Env → Frame
   | dispatchOp : List Datum.Datum → Env → Frame
-  | dispatchVOp : Value → Env → Frame
+  | dispatchVOp : Payer → Value → Env → Frame
+  /-- The budget of `withFuel`: its body. -/
+  | fuelBudget : Term → Env → Frame
+  /-- The body of `withFuel`: the budget outside, and what it granted. -/
+  | fuelBody : Budget → Nat → Frame
   | catchTag : Term → Env → Frame
   | catchBody : Value → Frame
   | throwTag : Term → Env → Frame
@@ -387,7 +391,12 @@ def evalStep (c : Config) (K : Kont) : State :=
   | .opapp f ds => .eval ⟨f, ρ, s⟩ (.opappOp ds ρ :: K)
   | .opappV f ops => .eval ⟨f, ρ, s⟩ (.opappVOp ops ρ :: K)
   | .dispatch f ds => .eval ⟨f, ρ, s⟩ (.dispatchOp ds ρ :: K)
-  | .dispatchV f ops => .eval ⟨f, ρ, s⟩ (.dispatchVOp ops ρ :: K)
+  | .dispatchV p f ops => .eval ⟨f, ρ, s⟩ (.dispatchVOp p ops ρ :: K)
+  | .step t =>
+    match s.charge 1 with
+    | (s₁, true) => .eval ⟨t, ρ, s₁⟩ K
+    | (s₁, false) => .ret (.throw s₁.budget.tag .nil s₁) K
+  | .withFuel b body => .eval ⟨b, ρ, s⟩ (.fuelBudget body ρ :: K)
   | .catch tag body => .eval ⟨tag, ρ, s⟩ (.catchTag body ρ :: K)
   | .throw tag val => .eval ⟨tag, ρ, s⟩ (.throwTag val ρ :: K)
   | .unwindProtect body cleanup => .eval ⟨body, ρ, s⟩ (.unwindBody cleanup ρ :: K)
@@ -453,10 +462,21 @@ def Frame.resume (f : Frame) (o : Outcome) (K : Kont) : State :=
       let (ops, s₁) := quoteDatum s (datumOfList ds)
       dispatchStep ρ fv ops s₁ K
     | o => .ret o K
-  | .dispatchVOp ops ρ =>
+  | .dispatchVOp p ops ρ =>
     match o with
-    | .ok fv s => dispatchStep ρ fv ops s K
+    | .ok fv s => dispatchStep ρ fv ops (s.payAs p) K
     | o => .ret o K
+  | .fuelBudget body ρ =>
+    match o with
+    | .ok v s =>
+      match budgetOf v with
+      | some u =>
+        let b := s.budget
+        .eval ⟨body, ρ, s.enterFence u⟩ (.fuelBody b (b.grant u) :: K)
+      | none =>
+        .ret (raise s!"with-fuel: budget must be a non-negative integer, got {errVal s v}" s) K
+    | o => .ret o K
+  | .fuelBody b g => .ret (leaveFence b g o) K
   | .catchTag body ρ =>
     match o with
     | .ok tv s => .eval ⟨body, ρ, s⟩ (.catchBody tv :: K)
@@ -540,6 +560,7 @@ inductive TailSub : Term → Term → Prop where
   | seq (ts : List Term) (t : Term) : TailSub t (.seq (ts ++ [t]))
   | dynbind (bs : List (String × Term)) (body : Term) : TailSub body (.dynbind bs body)
   | orElse (a b : Term) : TailSub b (.orElse a b)
+  | step (t : Term) : TailSub t (.step t)
 
 /-- `TailInto D a b`: evaluating `a` comes to its immediate tail subterm, in
 the environment and store of `b`. The premises evaluate what comes before it.
@@ -551,6 +572,7 @@ inductive TailInto (D : List (Env × String)) : Config → Config → Prop where
       TailInto D ⟨.ite c a b, ρ, s⟩ ⟨b, ρ, s₁⟩
   | orElse {n s s₁ ρ a b} : eval n s ρ a = .ok .nil s₁ →
       TailInto D ⟨.orElse a b, ρ, s⟩ ⟨b, ρ, s₁⟩
+  | step {s s₁ ρ t} : s.charge 1 = (s₁, true) → TailInto D ⟨.step t, ρ, s⟩ ⟨t, ρ, s₁⟩
   | seq {n s s₁ ρ ts t vs} : evalArgs (fun s t => eval n s ρ t) s ts = .ok vs s₁ →
       TailInto D ⟨.seq (ts ++ [t]), ρ, s⟩ ⟨t, ρ, s₁⟩
   | let_ {n s s₁ ρ bs body vs} :
@@ -589,9 +611,9 @@ inductive TailCall : Config → Config → Prop where
   | dispatchOperative {n s s₁ s₂ ρ f ds fv q ops} : eval n s ρ f = .ok fv s₁ →
       quoteDatum s₁ (datumOfList ds) = (ops, s₂) → operativeOf s₂ fv = some q →
       TailCall ⟨.dispatch f ds, ρ, s⟩ (enterOperative s₂ ρ q ops)
-  | dispatchVOperative {n s s₁ ρ f ops fv q} : eval n s ρ f = .ok fv s₁ →
-      operativeOf s₁ fv = some q →
-      TailCall ⟨.dispatchV f ops, ρ, s⟩ (enterOperative s₁ ρ q ops)
+  | dispatchVOperative {n s s₀ s₁ ρ p f ops fv q} : eval n s ρ f = .ok fv s₀ →
+      s₀.payAs p = s₁ → operativeOf s₁ fv = some q →
+      TailCall ⟨.dispatchV p f ops, ρ, s⟩ (enterOperative s₁ ρ q ops)
   | dispatchClosure {n s s₁ s₂ s₃ ρ f ds fv ops args vs b} : eval n s ρ f = .ok fv s₁ →
       quoteDatum s₁ (datumOfList ds) = (ops, s₂) →
       operativeOf s₂ fv = none → isUnwrapped s₂ fv = false → properList s₂ ops = some args →
@@ -599,21 +621,22 @@ inductive TailCall : Config → Config → Prop where
         .ok vs s₃ →
       enterDispatched s₂ s₃ ρ fv vs = some b →
       TailCall ⟨.dispatch f ds, ρ, s⟩ b
-  | dispatchVClosure {n s s₁ s₂ ρ f ops fv args vs b} : eval n s ρ f = .ok fv s₁ →
+  | dispatchVClosure {n s s₀ s₁ s₂ ρ p f ops fv args vs b} : eval n s ρ f = .ok fv s₀ →
+      s₀.payAs p = s₁ →
       operativeOf s₁ fv = none → isUnwrapped s₁ fv = false → properList s₁ ops = some args →
       evalArgs (fun s t => eval n s ρ t) s₁ (args.map (formTerm s₁ (s₁.nextFree + 1))) =
         .ok vs s₂ →
       enterDispatched s₁ s₂ ρ fv vs = some b →
-      TailCall ⟨.dispatchV f ops, ρ, s⟩ b
+      TailCall ⟨.dispatchV p f ops, ρ, s⟩ b
   | dispatchUnwrapped {n s s₁ s₂ ρ f ds fv ops args b} : eval n s ρ f = .ok fv s₁ →
       quoteDatum s₁ (datumOfList ds) = (ops, s₂) →
       isUnwrapped s₂ fv = true → properList s₂ ops = some args →
       enterApply s₂ ρ fv args = some b →
       TailCall ⟨.dispatch f ds, ρ, s⟩ b
-  | dispatchVUnwrapped {n s s₁ ρ f ops fv args b} : eval n s ρ f = .ok fv s₁ →
-      isUnwrapped s₁ fv = true → properList s₁ ops = some args →
+  | dispatchVUnwrapped {n s s₀ s₁ ρ p f ops fv args b} : eval n s ρ f = .ok fv s₀ →
+      s₀.payAs p = s₁ → isUnwrapped s₁ fv = true → properList s₁ ops = some args →
       enterApply s₁ ρ fv args = some b →
-      TailCall ⟨.dispatchV f ops, ρ, s⟩ b
+      TailCall ⟨.dispatchV p f ops, ρ, s⟩ b
 
 /-- `TailChain D a b`: evaluating `a` comes to `b` through tail positions
 only, by any number of steps into a tail subterm or into the body of a

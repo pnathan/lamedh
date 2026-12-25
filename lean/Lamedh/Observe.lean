@@ -20,7 +20,8 @@ two completed outcomes are equivalent when
    assignment the continuation can read (globals, dynamic cells, any
    environment or cons reached from either) is the same;
 4. the same condition flags are set (#1001: flags are observable);
-5. the same text was written (#1018: `$write-string` is Core's one output).
+5. the same text was written (#1018: `$write-string` is Core's one output);
+6. the same number of units is left of the step budget, if one is armed (#809).
 
 Not observable: which location an allocation received, the order of
 allocation, cells reachable from nothing, the capability mask (a fence
@@ -71,9 +72,11 @@ mutual
     | .fence caps b => .fence caps (Term.relabel f b)
     | .prim p as => .prim p (Term.relabelList f as)
     | .lit v => .lit (v.relabel f)
-    | .dispatchV g ops => .dispatchV (Term.relabel f g) (ops.relabel f)
+    | .dispatchV p g ops => .dispatchV p (Term.relabel f g) (ops.relabel f)
     | .opappV g ops => .opappV (Term.relabel f g) (ops.relabel f)
     | .orElse a b => .orElse (Term.relabel f a) (Term.relabel f b)
+    | .step a => .step (Term.relabel f a)
+    | .withFuel a b => .withFuel (Term.relabel f a) (Term.relabel f b)
   termination_by structural t => t
 
   def Term.relabelList (f : Nat → Nat) : List Term → List Term
@@ -120,9 +123,11 @@ mutual
     | .fence _ b => Term.lits b
     | .prim _ as => Term.litsList as
     | .lit v => v.locs
-    | .dispatchV g ops => Term.lits g ++ ops.locs
+    | .dispatchV _ g ops => Term.lits g ++ ops.locs
     | .opappV g ops => Term.lits g ++ ops.locs
     | .orElse a b => Term.lits a ++ Term.lits b
+    | .step a => Term.lits a
+    | .withFuel a b => Term.lits a ++ Term.lits b
   termination_by structural t => t
 
   def Term.litsList : List Term → List Nat
@@ -224,7 +229,8 @@ def sameFlags (s₁ s₂ : Store) : Prop := ∀ x, x ∈ s₁.flags ↔ x ∈ s�
 runs started in: the root is in play and keeps its location, the stores
 correspond under `m`, the flags agree, and the runs wrote the same text. -/
 def LocMap.observes (m : LocMap) (ρ : Env) (s₁ s₂ : Store) : Prop :=
-  m.dom ρ ∧ m.f ρ = ρ ∧ m.stores s₁ s₂ ∧ sameFlags s₁ s₂ ∧ s₁.out = s₂.out
+  m.dom ρ ∧ m.f ρ = ρ ∧ m.stores s₁ s₂ ∧ sameFlags s₁ s₂ ∧ s₁.out = s₂.out ∧
+    s₁.budget.left = s₂.budget.left
 
 /-- The observational relation on completed outcomes, for runs started in
 a world whose root frame is `ρ`. An `outOfFuel` outcome is no

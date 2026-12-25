@@ -20,4 +20,15 @@ inductive Value where
   | loc : Nat → Value
 deriving Repr, DecidableEq
 
+/-- Whose code a form is, for the step price (`docs/fuel.md`, #809). A form of
+the `program` costs 1 when it is evaluated, and so does each form in it. The
+Skin (`skin/`) does the host's own work, so a form of the `host` costs nothing.
+The Skin evaluates an operator's body for a program as `parts`: the form, which
+the Skin built, costs nothing, and each form in it costs 1. A call whose
+operator the Skin has already evaluated runs as `operands`: the form and its
+operator cost nothing. -/
+inductive Payer where
+  | host | program | parts | operands
+deriving Repr, DecidableEq
+
 end Lamedh

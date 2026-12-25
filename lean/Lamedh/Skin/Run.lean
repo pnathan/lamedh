@@ -47,7 +47,7 @@ def topForm (s : Store) (ρ : Env) (d : Datum) : Datum :=
 
 /-- The text written so far, and the store with none. -/
 def takeOutput (s : Store) : String × Store :=
-  let ⟨a, m, f, o⟩ := s
-  (o, ⟨a, m, f, ""⟩)
+  let ⟨a, m, f, o, b, p⟩ := s
+  (o, ⟨a, m, f, "", b, p⟩)
 
 end Lamedh.Skin

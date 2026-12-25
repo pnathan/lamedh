@@ -167,7 +167,23 @@ theorem kapply_pres (l : Nat) (p : KPrim) (vs : List Value) (s : Store) :
   cases r <;> simp only [KOut.run]
   case val => exact PresL.refl l s
   case wrapped => exact PresL.setFlag l s _
-  case write => exact fun _ _ h hl => ⟨h, hl⟩
+  case write | payer => exact fun _ _ h hl => ⟨h, hl⟩
+  case charge n =>
+    split
+    all_goals
+      rename_i s₁ hc
+      have g : PresL l s s₁ := by
+        have : s₁ = (s.charge n).1 := by rw [hc]
+        subst this; exact fun _ _ h hl => ⟨h, hl⟩
+      exact g
+  case fuel n v =>
+    cases n with
+    | none => exact fun _ _ h hl => ⟨h, hl⟩
+    | some n =>
+      simp only
+      split
+      · exact PresL.alloc l s (.cons .nil .nil)
+      · exact fun _ _ h hl => ⟨h, hl⟩
   case fail => exact OP.raise _ _ _
   case list vs => exact allocList_pres l s vs
   case datum d => exact quoteDatum_pres l d s
@@ -257,6 +273,16 @@ theorem mapStore_pres {l : Nat} {s : Store} {f : Store → Store} {o : Outcome}
   | err v s₁ => exact PresL.trans (show PresL l s s₁ from h) (hf s₁)
   | throw a b s₁ => exact PresL.trans (show PresL l s s₁ from h) (hf s₁)
   | outOfFuel => trivial
+
+theorem leaveFence_pres {l : Nat} {s : Store} {b : Budget} {g : Nat} {o : Outcome}
+    (h : OP l s o) : OP l s (leaveFence b g o) := by
+  cases o with
+  | throw t v s₁ =>
+    simp only [leaveFence]
+    split
+    · exact OP.trans (s₁ := s₁.leaveFence b g) h (OP.raise _ _ _)
+    · exact h
+  | _ => exact h
 
 theorem evalArgs_pres (l : Nat) {ev : Store → Term → Outcome} (h : ∀ s t, OP l s (ev s t)) :
     ∀ ts s, OPs l s (evalArgs ev s ts) := by
@@ -638,13 +664,37 @@ theorem eval_pres (l : Nat) : ∀ n s ρ t, OP l s (eval n s ρ t) := by
       · exact h1
       · exact h1
       · trivial
-    | dispatchV f ops =>
+    | step a =>
+      simp only [eval]
+      split
+      · rename_i s₁ hc
+        have hs : PresL l s s₁ := by
+          have : s₁ = (s.charge 1).1 := by rw [hc]
+          subst this; exact fun _ _ h hl => ⟨h, hl⟩
+        exact OP.trans hs (ih _ _ _)
+      · rename_i s₁ hc
+        have : s₁ = (s.charge 1).1 := by rw [hc]
+        subst this; exact fun _ _ h hl => ⟨h, hl⟩
+    | withFuel a b =>
+      simp only [eval]
+      have h1 := ih s ρ a
+      generalize eval n s ρ a = o at h1 ⊢
+      rcases o with ⟨v, s₁⟩ | ⟨v, s₁⟩ | ⟨a', b', s₁⟩ | _
+      · simp only
+        split
+        · exact leaveFence_pres (OP.trans h1 (OP.trans
+            (show PresL l s₁ (s₁.enterFence _) from PresL.alloc l s₁ (.cons .nil .nil)) (ih _ _ _)))
+        · exact OP.trans h1 (OP.raise _ _ _)
+      · exact h1
+      · exact h1
+      · trivial
+    | dispatchV p f ops =>
       simp only [eval]
       have h1 := ih s ρ f
       generalize eval n s ρ f = o at h1 ⊢
       rcases o with ⟨fv, s₁⟩ | ⟨v, s₁⟩ | ⟨a', b', s₁⟩ | _
       · simp only
-        exact OP.trans h1 (dispatchOn_pres (fun s ρ t => ih s ρ t) _ _ _ _)
+        exact OP.trans (s₁ := s₁.payAs p) h1 (dispatchOn_pres (fun s ρ t => ih s ρ t) _ _ _ _)
       · exact h1
       · exact h1
       · trivial

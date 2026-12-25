@@ -652,14 +652,43 @@ theorem sim : ∀ n, SimAt n := by
           have g₁ := g.trans (quoteDatum_good (datumOfList ds) g.1)
           exact (dispatch_sim ih g₁.1 (g₁.2.isEnv hρ) fv _ K).good g₁
         | _ => rw [hr] at g; exact .ret g
-    | dispatchV f ops =>
-      refine (ih s ρ f (.dispatchVOp ops ρ :: K) h hρ).bind trivial ?_ ?_ <;> simp only [eval]
+    | step a =>
+      cases hc : s.charge 1 with
+      | mk s₁ ok =>
+        have g : Good s s₁ := by
+          have : s₁ = (s.charge 1).1 := by rw [hc]
+          subst this; exact charge_good h 1
+        cases ok <;> simp only [step, evalStep, eval, hc]
+        · exact .ret g
+        · exact (ih s₁ ρ a K g.1 (g.2.isEnv hρ)).good g
+    | withFuel a b =>
+      refine (ih s ρ a (.fuelBudget b ρ :: K) h hρ).bind trivial ?_ ?_ <;> simp only [eval]
+      · intro hr; simp only [hr]
+      · intro g
+        cases hr : eval n s ρ a with
+        | ok v s₁ =>
+          rw [hr] at g
+          have g : Good s s₁ := g
+          simp only [Frame.resume]
+          cases hb : budgetOf v with
+          | none => exact .ret (GoodO.trans g (raise_good g.1 _))
+          | some u =>
+            have g₁ := g.trans (enterFence_good g.1 u)
+            refine ((ih (s₁.enterFence u) ρ b (.fuelBody s₁.budget (s₁.budget.grant u) :: K)
+              g₁.1 (g₁.2.isEnv hρ)).good g₁).bind trivial ?_ ?_
+            · intro hr; simp only [hr, leaveFence, mapStore]
+            · intro g₂
+              exact .ret (leaveFence_good g₂)
+        | _ => rw [hr] at g; exact .ret g
+    | dispatchV p f ops =>
+      refine (ih s ρ f (.dispatchVOp p ops ρ :: K) h hρ).bind trivial ?_ ?_ <;> simp only [eval]
       · intro hr; simp only [hr]
       · intro g
         cases hr : eval n s ρ f with
         | ok fv s₁ =>
           rw [hr] at g
           have g : Good s s₁ := g
+          have g : Good s (s₁.payAs p) := g.congr rfl rfl
           exact (dispatch_sim ih g.1 (g.2.isEnv hρ) fv _ K).good g
         | _ => rw [hr] at g; exact .ret g
     | «catch» tag body =>

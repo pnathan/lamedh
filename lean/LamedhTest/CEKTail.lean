@@ -98,7 +98,11 @@ mutual
       have h₁ := allocLits_good b h
       h₁.trans (allocLitsClauses_good cs h₁.1)
     | .fence _ b, _, h => allocLits_good b h
-    | .dispatchV f _, _, h => allocLits_good f h
+    | .dispatchV _ f _, _, h => allocLits_good f h
+    | .step a, _, h => allocLits_good a h
+    | .withFuel a b, _, h =>
+      have h₁ := allocLits_good a h
+      h₁.trans (allocLits_good b h₁.1)
     | .opappV f _, _, h => allocLits_good f h
   termination_by structural t => t
 
@@ -215,6 +219,15 @@ theorem into_enters {D a b} (hi : TailInto D a b) (ha : a.Ok) : Enters D a b := 
   | orElse he =>
     obtain ⟨g, R⟩ := value_of ha.1 ha.2 he
     exact .same g ⟨g.1, g.2.isEnv ha.2⟩ fun K => (Reach.step _).trans (R (.orElse ..) K trivial)
+  | step hc =>
+    rename_i s s₁ ρ t
+    have g : Good s s₁ := by
+      have : s₁ = (s.charge 1).1 := by rw [hc]
+      subst this; exact charge_good ha.1 1
+    refine .same g ⟨g.1, g.2.isEnv ha.2⟩ fun K => ?_
+    have : step (.eval ⟨.step t, ρ, s⟩ K) = .eval ⟨t, ρ, s₁⟩ K := by
+      simp only [step, evalStep, hc]
+    rw [← this]; exact .step _
   | seq he =>
     rename_i t _
     have key := fun K => seq_last (sim _) _ K t _ ha.1 ha.2 he
@@ -361,8 +374,11 @@ theorem call_enters {D a b} (hc : TailCall a b) (ha : a.Ok) : Enters D a b := by
     refine .same ((g.trans g₁).trans g₂) hc fun K =>
       (Reach.step _).trans ((R (.dispatchOp ..) K trivial).trans ?_)
     simp only [Frame.resume, dispatchStep, hq, hd]; exact .refl _
-  | dispatchVOperative he hq =>
+  | dispatchVOperative he hp hq =>
+    subst hp
+    rename_i s₀ _ p _ _ _ _
     obtain ⟨g, R⟩ := value_of ha.1 ha.2 he
+    have g : Good _ (s₀.payAs p) := g.congr rfl rfl
     obtain ⟨g₂, hc⟩ := enterOperative_ok g.1 (.refl g.1) hq _ _
     refine .same (g.trans g₂) hc fun K =>
       (Reach.step _).trans ((R (.dispatchVOp ..) K trivial).trans ?_)
@@ -378,8 +394,11 @@ theorem call_enters {D a b} (hc : TailCall a b) (ha : a.Ok) : Enters D a b := by
     simp only [Frame.resume, dispatchStep, hq, hd, hl, hu, Bool.false_eq_true, ↓reduceIte]
     refine (R₃ _ K).trans ?_
     rw [dispatched_run hb]; exact .refl _
-  | dispatchVClosure he hq hu hl hv hb =>
+  | dispatchVClosure he hp hq hu hl hv hb =>
+    subst hp
+    rename_i s₀ _ _ p _ _ _ _ _
     obtain ⟨g, R⟩ := value_of ha.1 ha.2 he
+    have g : Good _ (s₀.payAs p) := g.congr rfl rfl
     obtain ⟨g₃, R₃⟩ := args_of g.1 (g.2.isEnv ha.2) hv
     obtain ⟨g₄, hc⟩ := enterDispatched_ok g₃.1 (g₃.2.isEnv (g.2.isEnv ha.2)) hb
     refine .same ((g.trans g₃).trans g₄) hc fun K =>
@@ -396,8 +415,11 @@ theorem call_enters {D a b} (hc : TailCall a b) (ha : a.Ok) : Enters D a b := by
     simp only [Frame.resume, dispatchStep, unwrapped_operative hu, hd, hl, hu, ↓reduceIte,
       applyStep_enter hb]
     exact .refl _
-  | dispatchVUnwrapped he hu hl hb =>
+  | dispatchVUnwrapped he hp hu hl hb =>
+    subst hp
+    rename_i s₀ _ p _ _ _ _
     obtain ⟨g, R⟩ := value_of ha.1 ha.2 he
+    have g : Good _ (s₀.payAs p) := g.congr rfl rfl
     obtain ⟨g₂, hc⟩ := enterApply_ok g.1 (g.2.isEnv ha.2) hb
     refine .same (g.trans g₂) hc fun K =>
       (Reach.step _).trans ((R (.dispatchVOp ..) K trivial).trans ?_)

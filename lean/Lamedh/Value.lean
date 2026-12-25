@@ -80,6 +80,26 @@ def Cell.isMutable : Cell → Bool
   | .env .. | .array .. | .table _ => true
   | _ => false
 
+/-- The step budget in force (`docs/fuel.md`, F4 to F6; #809). -/
+structure Budget where
+  /-- The units left; after exhaustion, what is left of the cleanup allowance.
+  `none` when nothing is metered. -/
+  left : Option Nat
+  /-- The program armed it with `kernel-fuel-set!` where nothing else had, so it
+  may also raise or disarm it. -/
+  own : Bool
+  /-- What cleanup forms may use once the budget is spent (F6). -/
+  allowance : Nat
+  /-- The budget is spent. -/
+  spent : Bool
+  /-- What exhaustion throws to: a cell made with the budget, which no program
+  can reach, so that no `catch` inside takes it. -/
+  tag : Value
+deriving Repr, DecidableEq
+
+/-- No budget. -/
+def Budget.none : Budget := ⟨Option.none, true, 0, false, .nil⟩
+
 /-- The cells are an array, so that a read takes constant time however many
 writes came before; `Store.cells` reads it as the function `Nat → Option Cell`
 of D7, and the semantics uses only that. -/
@@ -106,6 +126,11 @@ structure Store where
   observable (`Lamedh.Observe`). Nothing puts it back: not a `fence`, not an
   error or a throw. No default, as for `mask`. -/
   out : String
+  /-- The step budget in force. No default, as for `mask`. -/
+  budget : Budget
+  /-- Whose code is translated next: `formTerm` reads it, and only it. Each call
+  sets it for its own operands (`Term.dispatchV`). No default, as for `mask`. -/
+  payer : Payer
 
 /-- The cell at location `n`, if one was allocated. -/
 def Store.cells (s : Store) (n : Nat) : Option Cell := s.arr[n]?
@@ -113,18 +138,70 @@ def Store.cells (s : Store) (n : Nat) : Option Cell := s.arr[n]?
 /-- The next free location: the number of cells allocated. -/
 def Store.nextFree (s : Store) : Nat := s.arr.size
 
-def Store.empty : Store := ⟨#[], none, [], ""⟩
+def Store.empty : Store := ⟨#[], none, [], "", .none, .host⟩
 
 /-- Allocate `c` at the next free location; return the location and the
 extended store. Earlier cells are unchanged. -/
 def Store.alloc (s : Store) (c : Cell) : Nat × Store :=
-  let ⟨a, m, f, o⟩ := s
-  (a.size, ⟨a.push c, m, f, o⟩)
+  let ⟨a, m, f, o, b, p⟩ := s
+  (a.size, ⟨a.push c, m, f, o, b, p⟩)
 
 /-- Append `x` to the output. -/
 def Store.write (s : Store) (x : String) : Store :=
-  let ⟨a, m, f, o⟩ := s
-  ⟨a, m, f, o ++ x⟩
+  let ⟨a, m, f, o, b, p⟩ := s
+  ⟨a, m, f, o ++ x, b, p⟩
+
+/-- Say whose code is translated next. -/
+def Store.payAs (s : Store) (p : Payer) : Store :=
+  let ⟨a, m, f, o, b, _⟩ := s
+  ⟨a, m, f, o, b, p⟩
+
+/-- Replace the budget. -/
+def Store.withBudget (s : Store) (b : Budget) : Store :=
+  let ⟨a, m, f, o, _, p⟩ := s
+  ⟨a, m, f, o, b, p⟩
+
+/-- The budget after a charge of `n` units, and whether it could pay (F2). If it
+cannot, it is spent: it then holds its cleanup allowance, granted once. -/
+def Budget.charge (b : Budget) (n : Nat) : Budget × Bool :=
+  match b.left with
+  | .none => (b, true)
+  | some r =>
+    if n ≤ r then ({ b with left := some (r - n) }, true)
+    else if b.spent then ({ b with left := some 0 }, false)
+    else ({ b with left := some b.allowance, spent := true }, false)
+
+/-- The store after a charge of `n` units, and whether the budget could pay. -/
+def Store.charge (s : Store) (n : Nat) : Store × Bool :=
+  let ⟨a, m, f, o, b, p⟩ := s
+  let (b', ok) := b.charge n
+  (⟨a, m, f, o, b', p⟩, ok)
+
+/-- What a nested fence that asks for `n` units is granted: at most all but
+1/64 of what is left here (F5). -/
+def Budget.grant (b : Budget) (n : Nat) : Nat :=
+  match b.left with
+  | .none => n
+  | some r => min n (r - r / 64)
+
+/-- The budget of a fence inside `b` with the grant `g` and the tag `t`. What
+`b` keeps limits the cleanup allowance (F6). -/
+def Budget.nested (b : Budget) (g : Nat) (t : Value) : Budget :=
+  let allowance := match b.left with
+    | .none => 256
+    | some r => min 256 ((r - g) / 2)
+  ⟨some g, false, allowance, false, t⟩
+
+/-- The budget `b` again, after the fence that it granted `g` units ended with
+the budget `inner`. A spent fence has used its grant and what cleanup used of
+the allowance. -/
+def Budget.resume (b : Budget) (g : Nat) (inner : Budget) : Budget :=
+  match b.left with
+  | .none => b
+  | some r =>
+    let left := inner.left.getD 0
+    let kept := r - g
+    { b with left := some (if inner.spent then kept - (inner.allowance - left) else kept + left) }
 
 theorem Store.alloc_fst (s : Store) (c : Cell) : (s.alloc c).1 = s.nextFree := rfl
 

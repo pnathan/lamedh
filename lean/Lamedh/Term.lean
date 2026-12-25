@@ -81,7 +81,7 @@ inductive Term where
   possibly dotted): internal, never read from Core text. It is the image
   of an application inside a form evaluated at run time, so that an
   operative receives the form's own operand list (L7, #917). -/
-  | dispatchV : Term → Value → Term
+  | dispatchV : Payer → Term → Value → Term
   /-- `opapp` whose operand list is an already allocated value: internal,
   never read from Core text. It is the image of `opapp` under the literal
   pre-pass (`Term.allocLits`), so that the operand list of a site is one
@@ -92,6 +92,13 @@ the value of `b`, both in the current environment, with no frame between
 (internal, never read from Core text; the image of `or` and of a
 body-less `cond` clause in a form evaluated at run time, L7, #917). -/
   | orElse : Term → Term → Term
+  /-- A form that costs 1 unit of the budget in force, if there is one, before
+  it is evaluated (internal, never read from Core text; `docs/fuel.md`, #809).
+  `formTerm` puts one around each form of a program. -/
+  | step : Term → Term
+  /-- `(with-fuel budget body)`: evaluate `body` under a budget of its own
+  (internal, never read from Core text; `docs/fuel.md`, F5). -/
+  | withFuel : Term → Term → Term
 
 /- Decidable equality on terms, by structural recursion. Hand-written
 because `deriving DecidableEq` has no handler for a type that recurses
@@ -204,11 +211,13 @@ mutual
       | .lit v, .lit w, _ =>
         if h1 : v = w then isTrue (by subst h1; rfl)
         else isFalse (by intro e; injection e; contradiction)
-      | .dispatchV f v, .dispatchV f' v', _ =>
+      | .dispatchV p f v, .dispatchV p' f' v', _ =>
         if h2 : v = v' then
-          match Term.decEq f f' with
-          | isTrue h1 => isTrue (by subst h1 h2; rfl)
-          | isFalse _ => isFalse (by intro e; injection e; contradiction)
+          if h3 : p = p' then
+            match Term.decEq f f' with
+            | isTrue h1 => isTrue (by subst h1 h2 h3; rfl)
+            | isFalse _ => isFalse (by intro e; injection e; contradiction)
+          else isFalse (by intro e; injection e; contradiction)
         else isFalse (by intro e; injection e; contradiction)
       | .opappV f v, .opappV f' v', _ =>
         if h2 : v = v' then
@@ -217,6 +226,15 @@ mutual
           | isFalse _ => isFalse (by intro e; injection e; contradiction)
         else isFalse (by intro e; injection e; contradiction)
       | .orElse a b, .orElse a' b', _ =>
+        match Term.decEq a a', Term.decEq b b' with
+        | isTrue h1, isTrue h2 => isTrue (by subst h1 h2; rfl)
+        | isFalse _, _ => isFalse (by intro e; injection e; contradiction)
+        | _, isFalse _ => isFalse (by intro e; injection e; contradiction)
+      | .step a, .step a', _ =>
+        match Term.decEq a a' with
+        | isTrue h1 => isTrue (by subst h1; rfl)
+        | isFalse _ => isFalse (by intro e; injection e; contradiction)
+      | .withFuel a b, .withFuel a' b', _ =>
         match Term.decEq a a', Term.decEq b b' with
         | isTrue h1, isTrue h2 => isTrue (by subst h1 h2; rfl)
         | isFalse _, _ => isFalse (by intro e; injection e; contradiction)

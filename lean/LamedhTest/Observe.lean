@@ -37,9 +37,11 @@ mutual
     | .fence _ b => by simp [Term.relabel, Term.relabel_id b]
     | .prim _ as => by simp [Term.relabel, Term.relabelList_id as]
     | .lit v => by simp [Term.relabel, Value.relabel_id v]
-    | .dispatchV g ops => by simp [Term.relabel, Term.relabel_id g, Value.relabel_id ops]
+    | .dispatchV _ g ops => by simp [Term.relabel, Term.relabel_id g, Value.relabel_id ops]
     | .opappV g ops => by simp [Term.relabel, Term.relabel_id g, Value.relabel_id ops]
     | .orElse a b => by simp [Term.relabel, Term.relabel_id a, Term.relabel_id b]
+    | .step a => by simp [Term.relabel, Term.relabel_id a]
+    | .withFuel a b => by simp [Term.relabel, Term.relabel_id a, Term.relabel_id b]
 
   theorem Term.relabelList_id : ∀ ts : List Term, Term.relabelList id ts = ts
     | [] => rfl
@@ -99,7 +101,7 @@ theorem cell_refl (c : Cell) : idMap.cell c c := by
   | record _ vs => exact ⟨rfl, vals_refl vs⟩
 
 theorem observes_refl (ρ : Env) (s : Store) : idMap.observes ρ s s := by
-  refine ⟨trivial, rfl, ?_, fun _ => Iff.rfl, rfl⟩
+  refine ⟨trivial, rfl, ?_, fun _ => Iff.rfl, rfl, rfl⟩
   intro a _
   show idMap.cellOpt (s.cells a) (s.cells a)
   cases s.cells a with
@@ -155,8 +157,8 @@ def litCells (k : Int) : Array Cell :=
   #[.env [] (.root none), .cons (.int (BitVec.ofInt 64 k)) .nil,
     .closure [] none (.lit (.loc 1)) 0]
 
-def litS₁ : Store := ⟨litCells 1, none, [], ""⟩
-def litS₂ : Store := ⟨litCells 2, none, [], ""⟩
+def litS₁ : Store := ⟨litCells 1, none, [], "", .none, .host⟩
+def litS₂ : Store := ⟨litCells 2, none, [], "", .none, .host⟩
 
 theorem literalCellsDiffer :
     ¬ OutcomeEq 0 (.ok (.loc 2) litS₁) (.ok (.loc 2) litS₂) := by
@@ -175,7 +177,13 @@ theorem literalCellsDiffer :
 /-- Two runs that wrote different text are not related (#1018). -/
 theorem outputDiffers (ρ : Env) (v w : Value) (s t : Store) (h : s.out ≠ t.out) :
     ¬ OutcomeEq ρ (.ok v s) (.ok w t) := by
-  intro ⟨m, ⟨_, _, _, _, ho⟩, _⟩
+  intro ⟨m, ⟨_, _, _, _, ho, _⟩, _⟩
   exact h ho
+
+/-- Two runs that left a different number of units are not related (#809). -/
+theorem fuelDiffers (ρ : Env) (v w : Value) (s t : Store) (h : s.budget.left ≠ t.budget.left) :
+    ¬ OutcomeEq ρ (.ok v s) (.ok w t) := by
+  intro ⟨m, ⟨_, _, _, _, _, hb⟩, _⟩
+  exact h hb
 
 end LamedhTest.Observe

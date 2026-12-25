@@ -62,6 +62,6 @@ open LamedhTest.Eval
 #guard (Term.allocLits Store.empty (.quote (.str "s"))).2 == .lit (.loc 0)
 #guard (Term.allocLits Store.empty (.opapp (.quote .nil) [.sym "A"])).2 ==
   .opappV (.lit .nil) (.loc 0)
-#guard (Term.allocLits Store.empty (.dispatch (.quote .nil) [])).2 == .dispatchV (.lit .nil) .nil
+#guard (Term.allocLits Store.empty (.dispatch (.quote .nil) [])).2 == .dispatchV .host (.lit .nil) .nil
 
 end LamedhTest.Quote
