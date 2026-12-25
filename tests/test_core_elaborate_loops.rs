@@ -112,6 +112,8 @@ fn quasiquote_forms() {
 fn defmacro_forms() {
     agree("(defmacro twice (a) (list '+ a a)) (twice 4)");
     agree("(defmacro ls (&rest a) \"doc\" `(list ,@a)) (ls 1 2 3)");
+    // a macro made by one run-time `eval` is usable by the next
+    agree("(progn (eval '(defmacro m1 () 1)) (eval '(m1)))");
 }
 
 /// A use in the same form as the definition would be elaborated before the

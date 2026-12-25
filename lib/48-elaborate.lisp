@@ -2257,11 +2257,14 @@ or any other value is `Not a function`, with the host's own message."
 (defun $core-eval-form (form env)
   "Evaluate the surface FORM, given as data, in ENV (Eval.lean `formTerm`):
 elaborate it against the names ENV binds, then run the Core term in ENV."
-  (let ((saved $elab-pending) (saved-nm $elab-no-macros) (tm nil))
+  (let ((saved $elab-pending) (saved-nm $elab-no-macros)
+        (saved-macros $elab-pending-macros) (tm nil))
     (setq $elab-pending nil)
+    (setq $elab-pending-macros nil)
     (setq $elab-no-macros (eq (aref (aref env 3) 1) 'own))
     (unwind-protect (setq tm ($elab form ($core-env-scope env)))
       (setq $elab-pending saved)
+      (setq $elab-pending-macros saved-macros)
       (setq $elab-no-macros saved-nm))
     ($core-ev tm env)))
 

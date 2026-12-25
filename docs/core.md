@@ -530,6 +530,12 @@ generated `(prim ...)` terms are the only `prim`s the elaborator emits.
 The elaborator keeps these differences from the reference interpreter
 deliberately; each is recorded in the header of `lib/48-elaborate.lisp` or in `core-inventory.md`.
 
+- **Redefined primitives.** `core-eval` resolves `(prim ...)` in the global
+  cell, so redefining a D3 name (`cons`, `*`) changes what `for`, quasiquote
+  and `prog` do in `core-eval`; the reference is unaffected.
+- **`for` and splice error messages.** The derived checks signal where the
+  reference does, with a message that does not name the offending value.
+  Message text is not part of the portable surface (KERNEL.md Part VIII).
 - **Eager shape errors.** Arity and shape errors are raised when the form is
   elaborated, where the reference raises them when the form is reached.
 - **`let*` with a repeated name.** The reference uses one shared frame; Core
