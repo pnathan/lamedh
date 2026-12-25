@@ -13,16 +13,17 @@ fn env() -> Shared<Environment> {
 fn starter_rules_fold_pure_structural_identities() {
     let e = env();
     assert_eq!(
-        eval_line("(apply-rules '(car (cons (+ 1 2) unused)))", &e),
+        eval_line("(apply-rules '(car (cons (+ 1 2) 'unused)))", &e),
         "(+ 1 2)"
     );
     assert_eq!(
-        eval_line("(apply-rules '(cdr (cons unused (list a b))))", &e),
+        eval_line("(apply-rules '(cdr (cons 'unused (list a b))))", &e),
         "(LIST A B)"
     );
+    // (append x nil) is not x: it rejects a non-list and copies the spine.
     assert_eq!(
-        eval_line("(apply-rules '(f (append (g x) nil)))", &e),
-        "(F (G X))"
+        eval_line("(apply-rules '(append x nil))", &e),
+        "(APPEND X ())"
     );
 }
 
@@ -98,9 +99,9 @@ fn cyclic_rulebooks_terminate_bounded() {
 #[test]
 fn optimize_form_runs_the_rulebook_before_constant_folding() {
     let e = env();
-    // rulebook: (car (cons (+ 1 2) dead)) -> (+ 1 2); builtin folder -> 3.
+    // rulebook: (car (cons (+ 1 2) 'dead)) -> (+ 1 2); builtin folder -> 3.
     assert_eq!(
-        eval_line("(optimize-form '(car (cons (+ 1 2) dead)))", &e),
+        eval_line("(optimize-form '(car (cons (+ 1 2) 'dead)))", &e),
         "3"
     );
 }
@@ -109,7 +110,7 @@ fn optimize_form_runs_the_rulebook_before_constant_folding() {
 fn list_rules_exposes_the_book_as_data() {
     let e = env();
     let out = eval_line("(mapcar (lambda (r) (car r)) (list-rules))", &e);
-    for name in ["CAR-OF-CONS", "CDR-OF-CONS", "APPEND-NIL"] {
+    for name in ["CAR-OF-CONS", "CDR-OF-CONS"] {
         assert!(out.contains(name), "rulebook missing {name}: {out}");
     }
     // And the rules themselves are inspectable patterns.
@@ -123,5 +124,5 @@ fn list_rules_exposes_the_book_as_data() {
 #[test]
 fn dollar_opt_still_evaluates_correctly_through_the_new_pipeline() {
     let e = env();
-    assert_eq!(eval_line("($opt (+ (car (cons 20 dead)) 22))", &e), "42");
+    assert_eq!(eval_line("($opt (+ (car (cons 20 'dead)) 22))", &e), "42");
 }
