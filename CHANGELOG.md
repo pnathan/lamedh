@@ -1,5 +1,8 @@
 # v0.5.1 — unreleased
 
+- **Lean Lamedh has `read` (#1017)**: a datum from a line of standard input,
+  under the `IO` capability. Rust behavior is unchanged.
+
 - **Lean Lamedh has `read-all-positioned` (#1017)**, so `sgrep-file` can find
   lines. Rust behavior is unchanged.
 

@@ -76,11 +76,32 @@ def hideTable (s : Store) (ρ : Env) : Store :=
     s.set ρ (.env (bs.map fun (x, v) => if x == filesName then (x, .nil) else (x, v)) link)
   | _ => s
 
-/-- The paths that are marked `WANTED`. -/
-def wanted (s : Store) (table : Option Nat) : List String :=
+/-- What a form asks the runner for. -/
+inductive Want where
+  /-- The file at a path. -/
+  | file (path : String)
+  /-- Line `n` of standard input, which `read` takes. -/
+  | line (n : BitVec 64)
+
+/-- The entries that are marked `WANTED`: a string key is a path, an integer
+key a line of standard input. -/
+def wanted (s : Store) (table : Option Nat) : List Want :=
   match table.bind fun l => tableOf s (.loc l) with
-  | some (_, t) => t.filterMap fun (k, v) => if v == .sym "WANTED" then strOf s k else none
+  | some (_, t) => t.filterMap fun (k, v) =>
+    if v != .sym "WANTED" then none
+    else match k with
+      | .int n => some (.line n)
+      | _ => (strOf s k).map .file
   | none => []
+
+/-- Enter the next line of standard input, line `n`, in the table; `""` at its
+end. -/
+def supplyLine (table : Nat) (s : Store) (n : BitVec 64) : IO Store := do
+  let line ← try (← IO.getStdin).getLine catch _ => pure ""
+  let (v, s) := s.alloc (.str line)
+  match tableOf s (.loc table) with
+  | some (l, t) => return s.set l (.table (tablePut s (.int n) (.loc v) t))
+  | none => return s
 
 /-- Enter the file at `path` in the table. `lib:NAME` is the library file
 `NAME` in `lib`; `NAME` is a file name, not a path. -/
@@ -112,12 +133,16 @@ def runSupplied (give : String → Bool) (lib : String) (table : Option Nat) (s 
     let paths := match r with
       | some (.ok _ s₁) | some (.err _ s₁) | some (.throw _ _ s₁) => wanted s₁ table
       | _ => []
-    let paths := paths.filter give
+    let paths := paths.filter fun
+      | .file p => give p
+      | .line _ => true
     match table with
     | some l =>
       if paths.isEmpty then return r
       for p in paths do
-        s ← supply lib l s p
+        s ← match p with
+          | .file p => supply lib l s p
+          | .line n => supplyLine l s n
     | none => return r
   return none
 

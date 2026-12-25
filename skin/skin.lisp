@@ -769,6 +769,25 @@
 (def file-exists-p (car $k-file-functions))
 (def read-file (car (cdr $k-file-functions)))
 (def $k-library-file (car (cdr (cdr $k-file-functions))))
+;; READ: the datum on the next line of standard input. The line comes through
+;; the file table, under its number, so that a form that is evaluated again
+;; reads the line it read before.
+(def read
+  ((lambda (table allowed gethash sethash stringp null eq error concat plus parse next)
+     (lambda args
+       (if (allowed "IO") ()
+           (error "IO capability is not enabled (grant it via --capability IO or the host API)"))
+       (if (null args) () (error "read takes no arguments"))
+       ((lambda (text)
+          (if (stringp text)
+              (progn (setq next (plus next 1)) (parse text))
+              (progn (sethash table next 'wanted) (throw '$k-want-file ()))))
+        (gethash table next))))
+   $host-files $k-allowed-p gethash sethash stringp null eq error concat +
+   (lambda (text)
+     (handler-case (read-from-string text)
+       (error (c) (error (concat "Failed to parse input: " (error-message c))))))
+   0))
 (def read-string (lambda (s)
   (if (stringp s) ($read-all s)
       (error (concat "read-string requires a string, got " (prin1-to-string s))))))

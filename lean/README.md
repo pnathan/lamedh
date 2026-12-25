@@ -43,7 +43,7 @@ Lamedh programs.
   interpreted lambda; a `read-string` or `read-all-positioned` parse error has no position. `exit` is
   refused inside a fence, but a program that throws the runner's own tag
   `$k-exit` still ends the run from there. Names of the reference that are
-  unbound here include `read`, `current-environment`,
+  unbound here include `current-environment`,
   `describe`, `float-equal`, `float-lessp`, `float-greaterp`, and
   what introspects the compiler.
   Regular expressions are a subset: POSIX and Unicode classes, class set
