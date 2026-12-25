@@ -1,5 +1,22 @@
 # v0.5.1 — unreleased
 
+- **Typed functions cost what their source costs under a fuel budget (#809).**
+  A call of a compiled `defun`, `defun*` or `defun-typed` function now runs its
+  Lisp source while a budget is armed. Before, a typed function was charged once
+  per call and per loop round, about 1/14 of that, and its array operations were
+  free. **Breaking:** a budget that was tuned for a `defun-typed` or `defun*`
+  function may now run out.
+  - `defun-typed` works inside a fence. It used to signal an error. Nothing is
+    compiled while a budget is armed; the first call after it compiles.
+  - `defun-typed`, `defun*`, `declare-typed` and `defstruct-typed` cost the size
+    of the form at each evaluation, for checking its types.
+  - An array, list or record passed from untyped code to a typed function costs
+    its size.
+  - A tail call of a compiled function is a tail call under a budget too. A long
+    recursion used to reach the recursion limit there.
+  - A typed function that calls a `defstruct-typed` setter signals an error under
+    a budget.
+
 - **`keys` and `plist` return entries in the order they were added (#809).**
   The order used to differ from run to run. Replacing a value keeps the key's
   place; a key that is removed and added again goes to the end. The table that

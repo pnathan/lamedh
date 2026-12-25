@@ -20,14 +20,12 @@
 //! Each `eval`/`run-tests` tool call arms a fresh kernel-fuel budget via the
 //! `WITH-FUEL` special form (issue #284): a narrow-only dynamic fence that
 //! untrusted code cannot widen or disarm. `--fuel N` sets the budget; without
-//! the flag it defaults to a generous 100_000_000 steps. Arming fuel disables
-//! the native JIT for the metered call (a documented no-compile consequence of
-//! #284), which is irrelevant to correctness.
+//! the flag it defaults to a generous 100_000_000 steps. A metered call runs no
+//! compiled code, which affects its speed only.
 //!
 //! Known limitation: code that explicitly catches the `fuel exhausted`
 //! condition and re-enters a loop can evade the budget (the exhaustion signal
-//! disarms the counter so handlers can run). This is the same class of
-//! documented hole noted for pre-compiled natives in `lib/22-guard.lisp`.
+//! disarms the counter so handlers can run).
 //! Ordinary runaway code — unbounded recursion, `(while t ...)`, the omega
 //! combinator — always terminates.
 //!

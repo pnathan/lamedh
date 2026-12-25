@@ -311,6 +311,7 @@ impl Jit {
     /// (see the module docs for the rules) and pin every native edition in
     /// it. `Err` lists every reason it is not sealed.
     pub fn seal(&self, name: &str) -> Result<SealedKernel, Vec<String>> {
+        self.finish_deferred();
         let Some(root) = self.id(name) else {
             return Err(vec![format!(
                 "`{}` is not a typed function",

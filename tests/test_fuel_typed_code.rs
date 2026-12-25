@@ -1,0 +1,282 @@
+//! Typed functions under a fuel budget (`docs/fuel.md` F1, F10): they cost what
+//! their source costs, and they give the results they give without a budget.
+
+use lamedh::environment::Environment;
+use lamedh::evaluator::{eval, kernel_fuel_remaining, set_kernel_fuel};
+use lamedh::{Shared, eval_line, eval_str, reader, with_large_stack};
+
+const BUDGET: u64 = 1_000_000_000;
+
+fn world(setup: &[&str]) -> Shared<Environment> {
+    let env = Environment::with_stdlib();
+    for form in setup {
+        run(form, &env);
+    }
+    env
+}
+
+fn run(src: &str, env: &Shared<Environment>) -> String {
+    let out = eval_line(src, env);
+    assert!(!out.starts_with("Error"), "{src}: {out}");
+    out
+}
+
+/// The printed result of `src` under a budget, and the units it cost.
+fn metered(src: &str, env: &Shared<Environment>) -> (String, u64) {
+    let form = reader::read(src, env).expect(src);
+    set_kernel_fuel(Some(BUDGET));
+    let result = eval(&form, env);
+    let left = kernel_fuel_remaining().expect("still armed");
+    set_kernel_fuel(None);
+    let value = result.unwrap_or_else(|e| panic!("{src}: {e:?}"));
+    (lamedh::printer::print(&value), BUDGET - left)
+}
+
+#[test]
+fn a_typed_function_costs_what_its_source_costs() {
+    with_large_stack(|| {
+        // (typed definition, the same without types, call)
+        let cases = [
+            (
+                "(defun-typed (f int64) ((n int64)) (* n (+ n 1)))",
+                "(defun g (n) (declare (no-compile)) (* n (+ n 1)))",
+                "(F 5)",
+            ),
+            (
+                "(defun-typed (f int64) ((n int64) (acc int64))
+                   (if (= n 0) acc (f (- n 1) (+ acc n))))",
+                "(defun g (n acc) (declare (no-compile))
+                   (if (= n 0) acc (g (- n 1) (+ acc n))))",
+                "(F 200 0)",
+            ),
+            (
+                "(defun-typed (f int64) ((n int64))
+                   (let ((s 0) (i 0))
+                     (while (< i n) (progn (setq s (+ s i)) (setq i (+ i 1))))
+                     s))",
+                "(defun g (n) (declare (no-compile))
+                   (let ((s 0) (i 0))
+                     (while (< i n) (progn (setq s (+ s i)) (setq i (+ i 1))))
+                     s))",
+                "(F 50)",
+            ),
+            (
+                "(defun-typed (f int64) ((n int64))
+                   (let-typed ((a int64 (+ n 1)) (b (* a 2))) (+ a b)))",
+                "(defun g (n) (declare (no-compile))
+                   (let* ((a (+ n 1)) (b (* a 2))) (+ a b)))",
+                "(F 5)",
+            ),
+            (
+                "(defun-typed (f int64) ((n int64))
+                   (let ((a (make-array n)) (s 0))
+                     (dotimes (i n) (store a i (* i i)))
+                     (dotimes (i n) (setq s (+ s (fetch a i))))
+                     s))",
+                "(defun g (n) (declare (no-compile))
+                   (let ((a (make-array n)) (s 0))
+                     (dotimes (i n) (store a i (* i i)))
+                     (dotimes (i n) (setq s (+ s (fetch a i))))
+                     s))",
+                "(F 20)",
+            ),
+            (
+                "(defun-typed (f int64) ((k int64))
+                   (cond ((< k 0) (- 0 k)) ((and (> k 5) (< k 9)) (case k (7 70) (t 1))) (t k)))",
+                "(defun g (k) (declare (no-compile))
+                   (cond ((< k 0) (- 0 k)) ((and (> k 5) (< k 9)) (case k (7 70) (t 1))) (t k)))",
+                "(F 7)",
+            ),
+        ];
+        for (typed, plain, call) in cases {
+            let env = world(&[typed, plain]);
+            let (value, units) = metered(call, &env);
+            assert_eq!(value, run(call, &env), "{typed}");
+            let expected = metered(&call.replace("(F ", "(g "), &env);
+            assert_eq!((value, units), expected, "{typed}");
+        }
+    });
+}
+
+#[test]
+fn array_operations_in_typed_code_are_priced_by_size() {
+    with_large_stack(|| {
+        let env = world(&[
+            "(defun-typed (total float64) ((a (array float64))) (array-sum a))",
+            "(def small (typed-array 32 'float64))",
+            "(def large (typed-array 32000 'float64))",
+        ]);
+        let (_, small) = metered("(total small)", &env);
+        let (_, large) = metered("(total large)", &env);
+        assert_eq!(large - small, (32_000 - 32) * 8 / 32);
+    });
+}
+
+/// Arguments and results are converted as they are without a budget.
+#[test]
+fn a_budget_does_not_change_results() {
+    with_large_stack(|| {
+        let setup = [
+            "(defun-typed (half float64) ((x float64)) (/ x 2))",
+            "(defun-typed (second-of int64) ((n int64)) (fetch (make-array n) 1))",
+            "(defun-typed (second-float float64) ((n int64)) (fetch (make-array n) 1))",
+            "(defun-typed (char-at char) ((s (array char)) (i int64)) (fetch s i))",
+            "(defun-typed (same-text (array char)) ((s (array char))) s)",
+            "(defun-typed (copy-text (array char)) ((s (array char)))
+               (let ((out (make-array (array-length* s))))
+                 (dotimes (i (array-length* s)) (store out i (fetch s i)))
+                 out))",
+            "(defun-typed (fill! (array float64)) ((a (array float64)) (x float64))
+               (progn (dotimes (i (array-length* a)) (store a i x)) a))",
+            "(defun-typed (first-half float64) ((a (array float64))) (/ (fetch a 0) 2))",
+            "(defun-typed (two int64) ((a (array int64)) (b (array int64)))
+               (progn (store a 0 9) (fetch b 0)))",
+            "(defun-typed (truth bool) ((b bool)) (not b))",
+            "(defun-typed (sum-list int64) ((xs (list int64)))
+               (if (null xs) 0 (+ (car xs) (sum-list (cdr xs)))))",
+            "(defrecord pt (x float64) (n int64))",
+            "(defun-typed (stretch pt) ((p pt)) (make-pt (* (pt-x p) 2) (pt-n p)))",
+            "(defrecord line (text (array char)))",
+            "(defun-typed (initial char) ((l line)) (fetch (line-text l) 0))",
+            "(defun-typed (relabel line) ((s (array char))) (make-line s))",
+            "(def ints (list->array '(1 2 3)))",
+        ];
+        let calls = [
+            "(half 5)",
+            "(second-of 3)",
+            "(second-float 3)",
+            "(char-at \"abc\" 1)",
+            "(same-text \"abc\")",
+            "(copy-text \"abc\")",
+            // The caller's array is written through, and is the result.
+            "(let ((a (list->array '(1 2 3)))) (list (eq (fill! a 7) a) (array->list a)))",
+            "(let ((a (typed-array 2 'float64))) (list (eq (fill! a 7) a) (fetch a 1)))",
+            // An array that is only read keeps its integers.
+            "(list (first-half ints) (array->list ints))",
+            // One array passed twice is one array.
+            "(let ((a (list->array '(1 2 3)))) (list (two a a) (array->list a)))",
+            "(truth \"any\")",
+            "(sum-list '(1 2 3))",
+            "(make-pt 1 2)",
+            "(stretch (make-pt 1 2))",
+            "(pt-x (make-pt 1 2))",
+            "(initial (make-line \"xyz\"))",
+            "(line-text (relabel \"xyz\"))",
+        ];
+        let env = world(&setup);
+        for call in calls {
+            let plain = run(call, &env);
+            assert_eq!(metered(call, &env).0, plain, "{call}");
+        }
+        for wrong in [
+            "(half \"x\")",
+            "(half 1 2)",
+            "(sum-list '(1 a))",
+            "(pt-x '(1))",
+            "(stretch 3)",
+        ] {
+            let plain = eval_str(wrong, &env).expect_err(wrong).to_string();
+            set_kernel_fuel(Some(BUDGET));
+            let under = eval_str(wrong, &env).expect_err(wrong).to_string();
+            set_kernel_fuel(None);
+            assert_eq!(under, plain, "{wrong}");
+        }
+    });
+}
+
+#[test]
+fn tail_calls_of_compiled_functions_stay_tail_calls() {
+    with_large_stack(|| {
+        let env = world(&[
+            "(defun down (n) (if (= n 0) 'done (down (- n 1))))",
+            "(defun-typed (count int64) ((n int64)) (if (= n 0) 7 (count (- n 1))))",
+            "(declare-typed (odd-p2 bool) ((n int64)))",
+            "(defun-typed (even-p2 bool) ((n int64)) (if (= n 0) true (odd-p2 (- n 1))))",
+            "(defun-typed (odd-p2 bool) ((n int64)) (if (= n 0) false (even-p2 (- n 1))))",
+        ]);
+        assert_eq!(metered("(down 50000)", &env).0, "DONE");
+        assert_eq!(metered("(count 50000)", &env).0, "7");
+        assert_eq!(metered("(even-p2 50001)", &env).0, "()");
+    });
+}
+
+/// A fence may define typed functions. They are compiled once it is over, and
+/// a redefinition in a fence reaches the callers compiled before it.
+#[test]
+fn typed_definitions_work_inside_a_fence() {
+    with_large_stack(|| {
+        let env = world(&[
+            "(defun-typed (inner int64) ((x int64)) (+ x 1))",
+            "(defun-typed (outer int64) ((x int64)) (* 2 (inner x)))",
+        ]);
+        assert_eq!(run("(outer 1)", &env), "4");
+        let (value, _) = metered(
+            "(progn (defun-typed (inner int64) ((x int64)) (+ x 10))
+                    (defun-typed (fresh int64) ((x int64)) (outer (* x x)))
+                    (list (outer 1) (fresh 3)))",
+            &env,
+        );
+        assert_eq!(value, "(22 38)");
+        assert_eq!(run("(list (outer 1) (fresh 3))", &env), "(22 38)");
+        #[cfg(feature = "jit")]
+        assert_eq!(
+            run("(mapcar #'compiled-p '(inner outer fresh))", &env),
+            "(NATIVE NATIVE NATIVE)"
+        );
+        // The types are checked, and the check is paid for.
+        let out = eval_line(
+            "(with-fuel 1000 (defun-typed (bad int64) ((x float64)) x))",
+            &env,
+        );
+        assert!(out.contains("declared return"), "{out}");
+        let small = metered("(defun-typed (p int64) ((x int64)) x)", &env).1;
+        let large = metered("(defun-typed (p int64) ((x int64)) (+ x (+ x x)))", &env).1;
+        assert_eq!(large - small, 6);
+    });
+}
+
+/// A copy of an interpreter runs its own functions, not the original's.
+#[test]
+fn a_copied_world_uses_its_own_globals() {
+    with_large_stack(|| {
+        let env = world(&[
+            "(def scale 2)",
+            "(defun-typed (twice int64) ((x int64)) (* 2 x))",
+        ]);
+        let copy = Environment::fork_world(&env).expect("a world without live handles");
+        run("(defun-typed (twice int64) ((x int64)) (* 3 x))", &copy);
+        assert_eq!(metered("(twice 5)", &copy).0, "15");
+        assert_eq!(metered("(twice 5)", &env).0, "10");
+    });
+}
+
+#[test]
+fn a_typed_field_setter_has_no_price() {
+    with_large_stack(|| {
+        let env = world(&[
+            "(defstruct-typed cell (n int64))",
+            "(defun-typed (bump int64) ((c cell)) (progn (set-cell-n c 9) (cell-n c)))",
+        ]);
+        assert_eq!(run("(bump (make-cell 1))", &env), "9");
+        let out = eval_line("(with-fuel 1000 (bump (make-cell 1)))", &env);
+        assert!(out.contains("no fuel price"), "{out}");
+    });
+}
+
+#[test]
+fn a_host_test_is_a_truth_value_in_metered_typed_code() {
+    with_large_stack(|| {
+        let env = world(&[]);
+        extern "C" fn big(n: i64) -> bool {
+            n > 10
+        }
+        env.register_typed_host_fn("big-p", big as extern "C" fn(i64) -> bool);
+        run(
+            "(defun-typed (pick int64) ((n int64)) (if (big-p n) 1 0))",
+            &env,
+        );
+        for call in ["(pick 3)", "(pick 30)"] {
+            assert_eq!(metered(call, &env).0, run(call, &env), "{call}");
+        }
+    });
+}

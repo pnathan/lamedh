@@ -315,6 +315,8 @@ pub(super) struct Cx<'a> {
     /// (`eval`, an operative). The form that binds the slot is then checked
     /// again with the variable as `any` ([`Cx::widening`]).
     pub(super) reassigned: RefCell<Vec<usize>>,
+    /// The address of each `(make-array n)` form, with its element type.
+    pub(super) new_arrays: RefCell<Vec<(usize, Ty)>>,
     /// Checking mode: what earlier attempts at the same code found.
     pub(super) attempts: RefCell<Attempts>,
 }
@@ -637,7 +639,11 @@ impl Cx<'_> {
                     "DOTIMES" if !self.checking => self.elab_dotimes(args, scope, max),
                     "CHAR-CODE" => self.elab_char_code(args, scope, max),
                     "CODE-CHAR" => self.elab_code_char(args, scope, max),
-                    "ARRAY" | "MAKE-ARRAY" => self.elab_array_new(args, false, scope, max),
+                    "ARRAY" | "MAKE-ARRAY" => {
+                        let made = self.elab_array_new(args, false, scope, max)?;
+                        self.note_new_array(form, &made.1);
+                        Ok(made)
+                    }
                     "FETCH" | "AREF" => self.elab_fetch(args, scope, max),
                     "STORE" | "ASET" => self.elab_store(args, scope, max),
                     "ARRAY-LENGTH*" => self.elab_array_len(args, scope, max),
@@ -2272,6 +2278,7 @@ impl Cx<'_> {
                     lists: false,
                     nonempty: RefCell::new(Vec::new()),
                     reassigned: RefCell::new(Vec::new()),
+                    new_arrays: RefCell::new(Vec::new()),
                     attempts: RefCell::default(),
                 };
                 let fresh = resolver(name)
@@ -2850,6 +2857,23 @@ impl Cx<'_> {
     /// interpreted, rather than of the typed dialect of `defun-typed`?
     fn compiles_defun(&self) -> bool {
         !self.checking && !self.lists
+    }
+
+    /// Record the element type of the array that `form` makes.
+    fn note_new_array(&self, form: &LispVal, ty: &Ty) {
+        if let (false, LispVal::Cons(cell), Ty::Array(elem)) = (self.checking, form, ty) {
+            let at = crate::Shared::as_ptr(cell) as usize;
+            self.new_arrays.borrow_mut().push((at, (**elem).clone()));
+        }
+    }
+
+    /// The `(make-array n)` forms met, with their element types resolved.
+    pub(super) fn resolved_arrays(&self) -> Vec<(usize, Ty)> {
+        self.new_arrays
+            .borrow()
+            .iter()
+            .filter_map(|(at, elem)| Some((*at, self.resolve(elem).ok()?)))
+            .collect()
     }
 
     /// `(array n)` / `(make-array n)` : int64 -> (array α). The element type is a

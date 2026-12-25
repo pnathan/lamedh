@@ -271,9 +271,9 @@ $ echo $?
 
 In the batch modes (`-s` and script) an exhausted budget exits nonzero,
 so CI and agent pipelines can trust the exit code. Without the flag no
-budget is armed and code runs unmetered. Arming fuel disables the native
-JIT for the metered unit (a documented no-compile consequence of the
-fuel machinery); this affects speed, never results. `--fuel` is a
+budget is armed and code runs unmetered. A metered unit
+runs no compiled code: a compiled function runs its Lisp source, so that
+every step is counted. This affects speed, never results. `--fuel` is a
 runaway-code backstop, not a security boundary — see Chapter 7 for the
 narrow-only `WITH-FUEL` fence and the MCP server (below) for the
 hardened, per-tool-call variant.

@@ -2332,6 +2332,15 @@ fn apply_unpriced(
             }
             result
         }
+        LispVal::Native(f) if super::core::kernel_fuel_armed() => {
+            match super::metered::call(f, crate::environment::slot_vec_from(args), env)? {
+                Ok(step) => {
+                    let _depth_guard = super::core::DepthGuard::enter()?;
+                    super::functions::trampoline_loop(step)
+                }
+                Err(args) => f(&args, env),
+            }
+        }
         LispVal::Native(f) => f(args, env),
         LispVal::Unwrapped(f) => apply(f, args, env),
         // An operative applied to values receives them as its operands, and

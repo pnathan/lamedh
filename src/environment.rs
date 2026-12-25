@@ -32,6 +32,7 @@
 //! to opt in.  Because `SharedState` is shared across the whole chain, a
 //! feature enabled anywhere is visible everywhere.
 
+use crate::evaluator::{MeteredCall, TypedSource};
 use crate::fxhash::FxHasher;
 use crate::ordered::OrderedMap;
 use crate::{
@@ -148,6 +149,7 @@ impl Drop for DynamicBinding {
 /// Keys are symbol ids (`u32`) — integer hashing is faster than string hashing
 /// and avoids the String clone that the old `HashMap<String, LispVal>` required
 /// on every bind operation.
+type WeakNative = crate::SharedWeak<Box<crate::NativeFn>>;
 type BindingMap = HashMap<u32, LispVal, BuildHasherDefault<FxHasher>>;
 
 /// Slot storage of a compiled binder frame (issue #200 M3). Up to four
@@ -446,6 +448,12 @@ struct SharedState {
     /// environment chain so a typed definition made at the REPL is visible
     /// everywhere and its compiled edition persists across calls.
     jit: SharedCell<crate::jit::Jit>,
+    /// What each typed function runs under a fuel budget, by registry id.
+    typed_sources: SharedCell<HashMap<usize, TypedSource>>,
+    /// What a call of each typed membrane runs under a fuel budget, by the
+    /// address of the native. The weak handle keeps the address from being
+    /// used again.
+    metered_calls: SharedCell<HashMap<usize, (WeakNative, MeteredCall)>>,
     /// Maximum s-expression nesting depth the evaluator-facing reader entry
     /// points (`load_file`, `eval_str`/`eval_all`, `read-from-string`) will
     /// parse. Defaults to the conservative [`crate::reader::DEFAULT_READER_DEPTH`]
@@ -615,6 +623,8 @@ impl SharedState {
             features: SharedCell::new(HashSet::new()),
             reader_features: SharedCell::new(default_reader_features()),
             jit: SharedCell::new(crate::jit::Jit::new()),
+            typed_sources: SharedCell::new(HashMap::new()),
+            metered_calls: SharedCell::new(HashMap::new()),
             reader_depth_limit: Cell::new(crate::reader::DEFAULT_READER_DEPTH),
             locally_bound: SharedCell::new(Vec::new()),
             brand_names: SharedCell::new(HashMap::default()),
@@ -3275,6 +3285,78 @@ impl Environment {
         self.shared.jit.borrow().signature_by_id(id)
     }
 
+    /// The name of the typed function with registry id `id`.
+    pub(crate) fn jit_name_of(&self, id: usize) -> Option<String> {
+        self.shared.jit.borrow().name_of(id)
+    }
+
+    /// Whether the typed function `id` has a body to run, or the error that a
+    /// call of it gives.
+    pub(crate) fn jit_callable(&self, id: usize) -> Result<(), String> {
+        self.shared.jit.borrow().callable(id)
+    }
+
+    /// Which parameters of the typed function `id` its body may write through.
+    pub(crate) fn jit_may_mutate(&self, id: usize) -> Vec<bool> {
+        self.shared.jit.borrow().may_mutate(id)
+    }
+
+    /// The address of each `(make-array n)` form in the body that defined
+    /// `id`, with its element type.
+    pub(crate) fn jit_new_arrays(&self, id: usize) -> Vec<(usize, crate::jit::Ty)> {
+        self.shared.jit.borrow().new_arrays(id)
+    }
+
+    /// What the typed function `id` runs under a fuel budget.
+    pub(crate) fn typed_source(&self, id: usize) -> Option<TypedSource> {
+        self.shared.typed_sources.borrow().get(&id).cloned()
+    }
+
+    pub(crate) fn set_typed_source(&self, id: usize, source: TypedSource) {
+        // The old closure is dropped after the borrow ends.
+        let old = self.shared.typed_sources.borrow_mut().insert(id, source);
+        drop(old);
+    }
+
+    /// What a call of the membrane `f` runs under a fuel budget.
+    pub(crate) fn metered_call(&self, f: &Shared<Box<crate::NativeFn>>) -> Option<MeteredCall> {
+        let key = Shared::as_ptr(f) as *const () as usize;
+        let calls = self.shared.metered_calls.borrow();
+        calls.get(&key).map(|(_, call)| call.clone())
+    }
+
+    /// Record what a call of the membrane `f` runs under a fuel budget.
+    pub(crate) fn set_metered_call(&self, f: &Shared<Box<crate::NativeFn>>, call: MeteredCall) {
+        let key = Shared::as_ptr(f) as *const () as usize;
+        let mut dead = Vec::new();
+        {
+            let mut calls = self.shared.metered_calls.borrow_mut();
+            // Drop the entries of dead membranes whenever the table is full.
+            if calls.len() == calls.capacity() {
+                let keys: Vec<usize> = calls
+                    .iter()
+                    .filter(|(_, (native, _))| native.strong_count() == 0)
+                    .map(|(key, _)| *key)
+                    .collect();
+                dead.extend(keys.iter().filter_map(|key| calls.remove(key)));
+            }
+            dead.extend(calls.insert(key, (Shared::downgrade(f), call)));
+        }
+        drop(dead);
+    }
+
+    /// A callable that runs the typed function `id` as a typed body calls it:
+    /// without converting the arguments. It only works under a fuel budget.
+    pub(crate) fn inner_call(&self, id: usize) -> LispVal {
+        let f: Shared<Box<crate::NativeFn>> = Shared::new(Box::new(|_, _| {
+            Err(LispError::Generic(
+                "a typed call was run without a fuel budget".to_string(),
+            ))
+        }));
+        self.set_metered_call(&f, MeteredCall::Inner(id));
+        LispVal::Native(f)
+    }
+
     /// [`Environment::jit_call_entry_aliased`] by registry id.
     pub fn jit_call_entry_aliased_by_id(
         &self,
@@ -4367,6 +4449,8 @@ mod worldfork {
                 features: SharedCell::new(old.features.borrow().clone()),
                 reader_features: SharedCell::new(old.reader_features.borrow().clone()),
                 jit: SharedCell::new(jit),
+                typed_sources: SharedCell::new(HashMap::new()),
+                metered_calls: SharedCell::new(HashMap::new()),
                 reader_depth_limit: Cell::new(old.reader_depth_limit.get()),
                 // The copy preserves every symbol id, so the bitset carries
                 // over as-is.
@@ -4422,6 +4506,26 @@ mod worldfork {
                 by_id: new_by_id,
                 t_sym: None,
             };
+            // The Lisp source of the typed functions, for fuel budgets.
+            let old_sources = old.typed_sources.borrow().clone();
+            for (id, source) in old_sources {
+                let copied = match source {
+                    TypedSource::Closure(f) => TypedSource::Closure(self.copy_val(&f)?),
+                    other => other,
+                };
+                new_state.typed_sources.borrow_mut().insert(id, copied);
+            }
+            let old_calls = old.metered_calls.borrow().clone();
+            for (key, (native, call)) in old_calls {
+                let copied = match call {
+                    MeteredCall::Closure(f) => MeteredCall::Closure(self.copy_val(&f)?),
+                    other => other,
+                };
+                new_state
+                    .metered_calls
+                    .borrow_mut()
+                    .insert(key, (native, copied));
+            }
             // Intrinsic registry (#724): an entry carries over only while it
             // still holds in the prototype (callee closure and every binding
             // it assumes unchanged); the copy is rebuilt against the new

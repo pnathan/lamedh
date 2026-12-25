@@ -376,8 +376,12 @@ use std::path::{Path, PathBuf};
 /// the same code compiles under both builds.
 #[cfg(not(feature = "arc-val"))]
 pub type Shared<T> = std::rc::Rc<T>;
+#[cfg(not(feature = "arc-val"))]
+pub(crate) type SharedWeak<T> = std::rc::Weak<T>;
 #[cfg(feature = "arc-val")]
 pub type Shared<T> = std::sync::Arc<T>;
+#[cfg(feature = "arc-val")]
+pub(crate) type SharedWeak<T> = std::sync::Weak<T>;
 
 /// An interior-mutable cell with a `RefCell`-compatible API.
 ///
