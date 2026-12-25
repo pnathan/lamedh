@@ -386,9 +386,9 @@ theorem applyPrim_pres (ρ : Env) (p : Prim) (vs : List Value) (s : Store) :
     | exact PresL.set l s _ _ ⟨_, by assumption, rfl⟩
     | exact PresL.alloc l s _
 
-theorem applyFn_pres (ρ : Env) (fv : Value) (vs : List Value) (s : Store) :
-    OP l s (applyFn ev ρ fv vs s) := by
-  unfold applyFn
+theorem applyPlain_pres (ρ : Env) (fv : Value) (vs : List Value) (s : Store) :
+    OP l s (applyPlain ev ρ fv vs s) := by
+  unfold applyPlain
   split
   · split
     · split
@@ -405,6 +405,20 @@ theorem callOperative_pres (ρ : Env) (o e : String) (body : Term) (cenv : Env) 
   unfold callOperative
   exact OP.trans (PresL.alloc l s _) (hev _ _ _)
 
+theorem callWithValues_pres (ρ : Env) (q : Value) (vs : List Value) (s : Store) :
+    OP l s (callWithValues ev ρ q vs s) := by
+  unfold callWithValues
+  split
+  · exact OP.trans (allocList_pres l s vs) (callOperative_pres hev _ _ _ _ _ _ _)
+  · exact OP.raise _ _ _
+
+theorem applyFn_pres (ρ : Env) (fv : Value) (vs : List Value) (s : Store) :
+    OP l s (applyFn ev ρ fv vs s) := by
+  unfold applyFn
+  split
+  · exact OP.trans (allocList_pres l s vs) (callOperative_pres hev _ _ _ _ _ _ _)
+  · exact applyPlain_pres hev _ _ _ _
+
 theorem dispatchOn_pres (ρ : Env) (fv ops : Value) (s : Store) :
     OP l s (dispatchOn ev ρ fv ops s) := by
   unfold dispatchOn
@@ -415,11 +429,15 @@ theorem dispatchOn_pres (ρ : Env) (fv ops : Value) (s : Store) :
       have h2 := evalArgs_pres l (ev := fun s t => ev s ρ t) (fun s t => hev s ρ t)
         (args.map (formTerm s (s.nextFree + 1))) s
       split
-      · rename_i vs s₁ heq
-        rw [heq] at h2
-        exact OP.trans h2 (applyFn_pres hev _ _ _ _)
-      · rename_i o heq
-        rw [heq] at h2; exact h2
+      · exact applyFn_pres hev _ _ _ _
+      · split
+        · rename_i vs s₁ heq
+          rw [heq] at h2
+          split
+          · exact OP.trans h2 (callWithValues_pres hev _ _ _ _)
+          · exact OP.trans h2 (applyFn_pres hev _ _ _ _)
+        · rename_i o heq
+          rw [heq] at h2; exact h2
     · exact OP.raise _ _ _
 
 end ev
@@ -701,7 +719,7 @@ theorem letIsParallel : Lamedh.Spec.LetIsParallel := by
       rcases o with ⟨vs, s₂⟩ | o
       · obtain ⟨hc2, _⟩ := h1 (.closure xs none b ρ) rfl hcl hlt
         have hl := evalArgs_length _ _ _ _ hg
-        simp only [applyFn, hc2, bindParams_zip s₂ xs vs (by omega)]
+        simp only [applyFn, applyPlain, valuesOperative, operativeOf, underlying, hc2, bindParams_zip s₂ xs vs (by omega)]
       · rfl
 
 end LamedhTest.LetParallel

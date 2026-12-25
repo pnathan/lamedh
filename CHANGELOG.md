@@ -14,6 +14,9 @@
   again, for every code point, and the type checkers say `string`.
   `defun-typed` keeps its own rules: an unset slot is 0, and `code-char` gives
   a `char`.
+- **Lean Lamedh has host features (#1049).** It reads `#+` and `#-`, has
+  `(host-features)`, and `(require 'host)` gives `host-case`. It names itself
+  `lean`.
 
 - **Library macros no longer pick up the caller's local names (#794, #774).**
   A parameter called `member`, `cons` or `car` used to break `case`,
@@ -86,7 +89,15 @@
   `(eval form env)`, `(funcall f ...)` and `(apply f args)` in a tail position
   are now tail calls, so a loop through `$if` or `funcall` no longer reaches
   the recursion limit. `eval` of one argument stays a non-tail call. The SBCL
-  and assembly hosts and the Lean evaluator do not have these yet.
+  and assembly hosts do not have these yet.
+- **Lean Lamedh has `wrap`, `unwrap` and `#ignore` (#776).** They answer as in
+  Rust, with the same messages. `funcall`, `apply`, `mapcar`, `maplist` and
+  `sort` accept an operative there too and give it the caller's environment.
+  `evcon` and `evlis` are functions, so they can be passed to those. The laws of `wrap` and `unwrap` are now proved of the
+  evaluator itself, and the proof that tail calls take no stack covers
+  operatives applied to values and `eval` in a given environment. Rust behavior
+  is unchanged, except that the `elaborate` library puts programs with
+  `#ignore` in the Core subset.
 - **Breaking: the option helper `unwrap` is now `unwrap-option` (#776).** The
   name `unwrap` belongs to the inverse of `wrap`. Replace `(unwrap opt)` with
   `(unwrap-option opt)`; `unwrap-or` and `unwrap-result` are unchanged. Rust
@@ -205,6 +216,14 @@
   native compiler (`explain-compile`), fuel, sockets, and the host builtins
   that write, list or load files, run a shell or call the operating system. 48 of the 54
   programs in `examples/` now give Rust's stdout and exit status.
+- **`with-module` qualifies names inside `quasiquote` (#795).** A call under
+  `,` or `,@` now reaches the module's own function; before, it was unbound, or
+  silently took a global of the same name. In the body of a macro or operative
+  the template's own symbols are qualified too, so an expansion can call the
+  module's private functions. Quoted data is unchanged. **Breaking:** in such a
+  template a symbol used as data, such as a `case` key or a `match` literal, is
+  qualified too if the module defines that name; write it under `'`, or unquote
+  a quoted value. `sexpr-rename` takes an optional list of template heads.
 - **Lean Lamedh has dynamic variables, so restarts work (#1020).**
   `defdynamic`/`defvar` names are bound dynamically by `let`, `let*`,
   parameters, `prog` and `for`, and `lib/16-conditions.lisp` restarts run. A

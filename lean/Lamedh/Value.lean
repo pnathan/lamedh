@@ -50,7 +50,7 @@ inductive Cell where
   | operative : String → String → Term → Nat → Cell
   /-- An applicative made of an operative: `wrap` of an operative value
   (D10, #776). Single wrapping only: the field is always an operative
-  cell. Not produced by the evaluator yet (see `Lamedh.Wrap`). -/
+  cell. -/
   | wrapped : Value → Cell
   /-- The operative form of an applicative: `unwrap` of a closure or a
   primitive (D10, #776). The field is always a closure or primitive cell. -/

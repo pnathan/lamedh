@@ -131,8 +131,13 @@ The names the reference uses:
 A host names itself and uses these names for the same facilities. It may add
 names of its own, for hardware such as vector units among other things.
 
-**Status: the reference only.** SBCL, `lamedh-asm` and Lean Lamedh have
-neither the list nor the two tests.
+Lean Lamedh names itself `LEAN`. Its operating system names are `LINUX`,
+`MACOS`, `FREEBSD`, `WINDOWS` and `UNIX`, and its architecture names `X86-64`,
+`AARCH64` and `RISCV64`; on another target it reports none. It has no threads,
+sockets, TLS or native compiler.
+
+**Status:** the reference and Lean Lamedh. SBCL and `lamedh-asm` have neither
+the list nor the two tests.
 
 ## Part II — Lexical grammar (the reader)
 
@@ -1668,8 +1673,9 @@ than smoothed over:
   budget instead of an unconditional disarm. Part X now states this as a
   MUST-match rule.
 - ~~Add reader-level feature-conditional dispatch~~ (issue #459): **done in
-  the reference only.** The Rust reader accepts `#+feature form` and
-  `#-feature form`, with `and`, `or` and `not`. The other hosts do not, so no
+  the reference and Lean Lamedh.** Their readers accept `#+feature form` and
+  `#-feature form`, with `and`, `or` and `not`. SBCL's and `lamedh-asm`'s do
+  not, so no
   shared `lib/*.lisp` file may use them. What the features are is stated in
   Part I, [Host features](#host-features) (issue #1049).
 - ~~Cache macro expansion per call site~~ (issue #460) — **replaced** by

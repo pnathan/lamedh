@@ -30,9 +30,15 @@ Lamedh programs.
   dynamic name inside a form shadows it there. A form is translated when it
   runs, so a `let` outside a call argument does not see a `defdynamic` in the
   same top-level form, and a binding form inside a call argument of older code
-  does see a later one (#1020). `evcon` and `evlis` without an environment use
-  the one they are written in, and cannot be passed to `apply`, `funcall` or
-  `mapcar`; `hash-code` gives other numbers than Rust (equal values still hash
+  does see a later one (#1020). A macro call is expanded each time it runs, not when the code around it is
+  defined (#814), so a macro body that reads changing state shows the
+  difference, and a macro may be defined after the code that calls it. A
+  library function or special form written in the Skin is a closure or an
+  operative, bare or wrapped, and prints as one: `funcall` is
+  `<wrapped <vau>>`, so `(wrap (unwrap funcall))` needs `:read`, and `def` and
+  `defexpr` have values, which `funcall` accepts. A fexpr prints as `<vau>`.
+  Two closures made by separate `lambda` forms with equal text
+  are not `equal`. `hash-code` gives other numbers than Rust (equal values still hash
   alike); `array-fma!` rounds twice on floats; `defun*` is always an
   interpreted lambda; a `read-string` parse error has no position. `exit` is
   refused inside a fence, but a program that throws the runner's own tag

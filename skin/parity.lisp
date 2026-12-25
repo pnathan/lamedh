@@ -151,14 +151,14 @@
       (error (concat "PLIST: expected a symbol, got " (prin1-to-string s))))))
 
 ;; The clauses and the forms are evaluated in the given environment, or else
-;; where EVCON and EVLIS are written.
+;; in that of the caller, which a wrapped operative receives (#776).
 (def $k-env-arg (lambda (who ops e)
   (let ((n ($k-len ops 0)))
     (if (if (eq n 1) t (eq n 2)) ()
         (error (concat (string-downcase* who) " takes 1 or 2 arguments")))
-    (let ((value (eval (car ops) e)))
+    (let ((value (car ops)))
       (if (eq n 1) (cons value e)
-          (let ((env (eval (car (cdr ops)) e)))
+          (let ((env (car (cdr ops))))
             (if (eq ($kind-of env) 'environment) (cons value env)
                 (error (concat who ": second argument must be an environment, got "
                                (prin1-to-string env))))))))))
@@ -175,15 +175,17 @@
                 ($k-evcon (cdr clauses) env)))
           (error (concat "EVCON: clauses must be a proper list, got tail "
                          (prin1-to-string clauses)))))))
-(def evcon (vau (ops e)
-  (let ((a ($k-env-arg "EVCON" ops e))) ($k-evcon (car a) (cdr a)))))
+(def evcon (wrap (vau (ops e)
+  (let ((a ($k-env-arg "EVCON" ops e))) ($k-evcon (car a) (cdr a))))
+  :read))
 (def $k-evlis (lambda (forms env acc)
   (if (null forms) ($k-rev acc ())
       ($k-evlis (cdr forms) env (cons (eval (car forms) env) acc)))))
-(def evlis (vau (ops e)
+(def evlis (wrap (vau (ops e)
   (let ((a ($k-env-arg "EVLIS" ops e)))
     ($k-proper () (car a))
-    ($k-evlis (car a) (cdr a) ()))))
+    ($k-evlis (car a) (cdr a) ())))
+  :read))
 
 ;;; Hashing. EQUAL values hash alike; the numbers are not those of the
 ;;; reference, which hashes addresses and so promises none.
@@ -215,22 +217,47 @@
                 os-process os-signal read-fs shell temp-fs))))
 
 ;;; SEXPR-RENAME: every symbol that is a key of the table and has no colon is
-;;; replaced; a list headed by QUOTE or QUASIQUOTE, at any cons, is kept.
+;;; replaced; a list headed by QUOTE, at any cons, is kept. So is one headed
+;;; by QUASIQUOTE, unless a list of template heads is given: then what is
+;;; unquoted is renamed, and in a form so headed the template's symbols too.
 
 (def $k-colon-p (lambda (codes)
   (if (null codes) () (if (eq (car codes) 58) t ($k-colon-p (cdr codes))))))
-(def $k-rename (lambda (x table)
+(def $k-rename-symbol (lambda (x table)
   (if (symbolp x)
       (let ((hit (gethash table x)))
         (if (if hit t ($k-memq x (keys table)))
             (if ($k-colon-p (string->codes (princ-to-string x))) x hit)
             x))
-      (if (consp x)
-          (if (if (eq (car x) 'quote) t (eq (car x) 'quasiquote)) x
-              (cons ($k-rename (car x) table) ($k-rename (cdr x) table)))
-          x))))
-(def sexpr-rename (lambda (form table)
-  (if (hash-table-p table) ($k-rename form table)
+      x)))
+(def $k-quoting-p (lambda (x) (if (eq x 'quote) t (eq x 'quasiquote))))
+(def $k-rename-code (lambda (x table heads template)
+  (if (consp x)
+      (if (eq (car x) 'quote) x
+          (if (eq (car x) 'quasiquote)
+              (if heads
+                  (cons (car x) ($k-rename-data (cdr x) table heads template template))
+                  x)
+              ($k-rename-spine x table heads
+                (if template t (if ($k-memq (car x) heads) t ())))))
+      ($k-rename-symbol x table))))
+(def $k-rename-spine (lambda (x table heads template)
+  (if (consp x)
+      (if ($k-quoting-p (car x)) ($k-rename-code x table heads template)
+          (cons ($k-rename-code (car x) table heads template)
+                ($k-rename-spine (cdr x) table heads template)))
+      ($k-rename-symbol x table))))
+(def $k-rename-data (lambda (x table heads template rename)
+  (if (consp x)
+      (if (if (eq (car x) 'unquote) t (eq (car x) 'unquote-splicing))
+          (cons (car x) ($k-rename-code (cdr x) table heads template))
+          (if (eq (car x) 'quote)
+              (cons (car x) ($k-rename-data (cdr x) table heads template ()))
+              (cons ($k-rename-data (car x) table heads template rename)
+                    ($k-rename-data (cdr x) table heads template rename))))
+      (if rename ($k-rename-symbol x table) x))))
+(def sexpr-rename (lambda (form table &rest heads)
+  (if (hash-table-p table) ($k-rename-code form table (car heads) ())
       (error (concat "SEXPR-RENAME: expected a hash table as its second argument, got "
                      (prin1-to-string table))))))
 

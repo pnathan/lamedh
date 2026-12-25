@@ -107,19 +107,45 @@ as a verified type."
 
 ;;; ---- module system (lib/06-require.lisp, lib/27-modules.lisp) -----------
 
-(defun sexpr-rename-tail (tail rmap)
-  (cond ((null tail) nil)
-        ((consp tail) (cons (sexpr-rename* (car tail) rmap) (sexpr-rename-tail (cdr tail) rmap)))
-        (t (sexpr-rename* tail rmap))))
+;; HEADS nil: the two-argument builtin, which leaves quasiquote alone.
+(defun sexpr-head-p (x name)
+  (and (symbolp x) (eq x (lsym name))))
 
-(defun sexpr-rename* (form rmap)
+(defun sexpr-rename-tail (tail rmap heads template)
+  (cond ((null tail) nil)
+        ((and (consp tail) (or (sexpr-head-p (car tail) "QUOTE")
+                               (sexpr-head-p (car tail) "QUASIQUOTE")))
+         (sexpr-rename* tail rmap heads template))
+        ((consp tail) (cons (sexpr-rename* (car tail) rmap heads template)
+                            (sexpr-rename-tail (cdr tail) rmap heads template)))
+        (t (sexpr-rename* tail rmap heads template))))
+
+(defun sexpr-rename* (form rmap heads template)
   (cond
     ((symbolp form) (multiple-value-bind (v p) (gethash form rmap) (if p v form)))
     ((not (consp form)) form)
-    ((and (symbolp (car form)) (member (car form) (list (lsym "QUOTE") (lsym "QUASIQUOTE")))) form)
-    (t (cons (sexpr-rename* (car form) rmap) (sexpr-rename-tail (cdr form) rmap)))))
+    ((sexpr-head-p (car form) "QUOTE") form)
+    ((sexpr-head-p (car form) "QUASIQUOTE")
+     (if heads
+         (cons (car form) (sexpr-rename-data (cdr form) rmap heads template template))
+         form))
+    (t (let ((inside (or template (and (member (car form) heads) t))))
+         (cons (sexpr-rename* (car form) rmap heads inside)
+               (sexpr-rename-tail (cdr form) rmap heads inside))))))
 
-(defbuiltin "SEXPR-RENAME" (form rmap) (sexpr-rename* form rmap))
+(defun sexpr-rename-data (form rmap heads template rename)
+  (cond
+    ((not (consp form))
+     (if rename (sexpr-rename* form rmap heads template) form))
+    ((or (sexpr-head-p (car form) "UNQUOTE") (sexpr-head-p (car form) "UNQUOTE-SPLICING"))
+     (cons (car form) (sexpr-rename* (cdr form) rmap heads template)))
+    ((sexpr-head-p (car form) "QUOTE")
+     (cons (car form) (sexpr-rename-data (cdr form) rmap heads template nil)))
+    (t (cons (sexpr-rename-data (car form) rmap heads template rename)
+             (sexpr-rename-data (cdr form) rmap heads template rename)))))
+
+(defbuiltin "SEXPR-RENAME" (form rmap &optional heads)
+  (sexpr-rename* form rmap heads nil))
 
 (defparameter *module-name->file*
   '(("SHELL" . "07-shell") ("LISP15" . "09-lisp15") ("TESTING" . "10-testing")
