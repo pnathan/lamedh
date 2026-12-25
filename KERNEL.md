@@ -1076,8 +1076,7 @@ The reference does not yet meet this everywhere:
 - A compiled call site caches its macro expansion (above), so a macro body
   that reads changing state shows whether the code was compiled. This is
   specified behavior until #814 is implemented.
-- The typed tier compiles `let` as `let*` (#789) and can convert an integer
-  argument to a float (#790).
+- The typed tier can convert an integer argument to a float (#790).
 - The recursion depth limit differs between tiers (#820).
 
 ## Part VII — Special forms reference
