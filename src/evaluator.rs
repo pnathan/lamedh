@@ -73,6 +73,7 @@ mod expand;
 mod functions;
 mod introspection;
 mod metered;
+mod parts;
 mod prices;
 mod quasiquote;
 mod special_forms;

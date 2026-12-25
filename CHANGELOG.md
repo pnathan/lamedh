@@ -7,6 +7,25 @@
   cover `eval` or a whole top-level form may run out, and `step-count` gives
   larger counts. `defun`, `defmacro` and `defexpr` now cost 2 units at each
   evaluation; `defun` cost about 70.
+- **Under a fuel budget, running a form again takes no time for the parts it does
+  not reach (#809).** `or`, `catch`, `let` and others split the whole form each
+  time, and `macro`, `fexpr`, `vau`, `defmacro` and a `lambda` in a tree-walked
+  form compiled their body each time, for no charge. The parts and the compiled
+  body are now kept. Each eight parameters or `prog` variables cost a unit, and
+  each value in a quoted `define` costs its size, as `eval` of it does. A `prog` of more than eight parts that runs under a budget reports a duplicate
+  label once. **Breaking** for Rust embedders: `Code::MakeLambda` has `body` in
+  place of `body_forms`, and `Code::MakeOperative` and `Code::Deferred` are new.
+- **Breaking: a top-level form, and the form given to `eval`, is always
+  elaborated as a whole before it runs (#809).** `KERNEL.md` says so (#814), but
+  parts of a form without a macro call were elaborated one by one as they ran.
+  In `(catch 'a (defdynamic *u* 1) (let ((*u* 2)) (f)))` the `let` now binds
+  `*u*` lexically, as it did inside a `defun`; put the `defdynamic` in a form of
+  its own. The forms of a top-level `progn` still count as separate forms.
+  `(quote a b)` and `(define (...) x)` are errors inside a `defun` too.
+- **Breaking: the body of a `macro`, `fexpr`, `vau`, `defmacro` or `defexpr` form
+  is elaborated once, with the code around it, as that of a `lambda` is (#809).**
+  It was elaborated again each time the form ran, so a macro call in it could
+  expand differently each time.
 
 - **A typed function redefined with another number of parameters makes its
   callers stale (#1070).** They used to run on, with 0 for the missing arguments,

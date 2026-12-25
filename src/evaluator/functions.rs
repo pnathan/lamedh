@@ -57,6 +57,7 @@ pub(super) fn build_lambda(
     env: &Shared<Environment>,
 ) -> Result<LispVal, LispError> {
     let (p_list, dotted_tail) = param_list_to_vec(params, "lambda")?;
+    super::prices::charge_names(p_list.len())?;
     let mut params_vec = Vec::new();
     // Ids come from the parameter symbol objects themselves (via
     // `binder_id`), not from re-interning the names — re-interning minted a
@@ -144,16 +145,20 @@ pub(super) fn build_lambda(
     })))
 }
 
-/// The ids among `ids` that are dynamic for code elaborated in `env` now.
+/// The ids among `ids` that are dynamic for code elaborated at proclamation
+/// `number`.
 pub(super) fn dynamic_ids(
     ids: impl IntoIterator<Item = u32>,
+    number: u32,
     env: &Shared<Environment>,
 ) -> Shared<Vec<u32>> {
     Shared::new(
         ids.into_iter()
             .filter(|id| {
-                env.symbol_by_id(*id)
-                    .is_some_and(|s| env.is_special(&s.borrow()))
+                env.symbol_by_id(*id).is_some_and(|s| {
+                    let s = s.borrow();
+                    s.is_dynamic && s.proclaimed_at <= number
+                })
             })
             .collect(),
     )
@@ -166,6 +171,7 @@ pub(super) fn make_fexpr(
     env: &Shared<Environment>,
 ) -> Result<LispVal, LispError> {
     let (p_list, dotted_tail) = param_list_to_vec(params, "fexpr")?;
+    super::prices::charge_names(p_list.len())?;
     if dotted_tail.is_some() {
         return Err(LispError::Generic(
             "fexpr parameter list is (args env) — it takes no rest tail".to_string(),
@@ -200,9 +206,8 @@ pub(super) fn make_fexpr(
     )?;
     // Compile the body once at definition time so it keeps the bindings
     // and references resolved then (#800, #819).
-    let elaborated_at = env.elaboration_number();
-    let compiled_body = super::compile::compile_lambda_body(params, body, elaborated_at, env)?;
-    let dynamic_params = dynamic_ids(param_ids.iter().copied(), env);
+    let (compiled_body, elaborated_at) = super::compile::operative_body(params, body, env)?;
+    let dynamic_params = dynamic_ids(param_ids.iter().copied(), elaborated_at, env);
     Ok(LispVal::Fexpr(Box::new(crate::Fexpr {
         dynamic_params,
         elaborated_at,
@@ -221,6 +226,7 @@ pub(super) fn make_macro(
     env: &Shared<Environment>,
 ) -> Result<LispVal, LispError> {
     let (p_list, dotted_tail) = param_list_to_vec(params, "macro")?;
+    super::prices::charge_names(p_list.len())?;
     let mut params_vec = Vec::new();
     // Ids from the symbol objects via `binder_id` — see build_lambda (#285).
     let mut param_ids: Vec<u32> = Vec::new();
@@ -280,9 +286,12 @@ pub(super) fn make_macro(
     )?;
     // Compile the body once at definition time so it keeps the bindings
     // and references resolved then (#800, #819).
-    let elaborated_at = env.elaboration_number();
-    let compiled_body = super::compile::compile_lambda_body(params, body, elaborated_at, env)?;
-    let dynamic_params = dynamic_ids(param_ids.iter().copied().chain(rest_param_id), env);
+    let (compiled_body, elaborated_at) = super::compile::operative_body(params, body, env)?;
+    let dynamic_params = dynamic_ids(
+        param_ids.iter().copied().chain(rest_param_id),
+        elaborated_at,
+        env,
+    );
     Ok(LispVal::Macro(Shared::new(crate::Macro {
         dynamic_params,
         elaborated_at,

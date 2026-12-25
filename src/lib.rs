@@ -1379,8 +1379,8 @@ pub enum Code {
         /// Raw parameter list form (e.g. `(x y &REST z)`), parsed at
         /// construction time against the running environment.
         params: LispVal,
-        /// The lambda body expressions (the form's cdr after the params).
-        body_forms: Vec<LispVal>,
+        /// The lambda body as one form: the expression, or a `PROGN` of them.
+        body: LispVal,
         /// The body pre-compiled once at enclosing-compile time.
         compiled_body: Shared<Code>,
         /// The proclamation number at enclosing-compile time.
@@ -1388,6 +1388,24 @@ pub enum Code {
     },
     /// Fallback: call the tree-walking `eval` on the original AST form.
     Interp(LispVal),
+    /// A form that makes or defines a macro, a fexpr or a vau. The tree-walker
+    /// runs it, with the body that was compiled with the code around it.
+    MakeOperative {
+        /// The form as written.
+        form: LispVal,
+        /// The body pre-compiled once at enclosing-compile time.
+        compiled_body: Shared<Code>,
+        /// The proclamation number at enclosing-compile time.
+        elaborated_at: u32,
+    },
+    /// A form nested too deeply to be compiled with the code around it. It is
+    /// compiled when it first runs.
+    Deferred {
+        /// The form as written.
+        form: LispVal,
+        /// Its code, once it has run.
+        code: SharedCell<Option<Shared<Code>>>,
+    },
 }
 
 /// A lexical closure created by `(lambda (params…) body…)` or `defun`.

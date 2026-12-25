@@ -157,7 +157,10 @@ pub(crate) fn fuel_fence_leave() {
     KERNEL_FUEL.with(|f| {
         let left = f.get().max(0) as u64;
         f.set(match inner.enclosing_left {
-            None => -1,
+            None => {
+                super::parts::forget();
+                -1
+            }
             Some(k) if inner.exhausted => (k + left).saturating_sub(inner.allowance) as i64,
             Some(k) => (k + left) as i64,
         });
@@ -322,6 +325,7 @@ pub(crate) fn with_limits_suspended<T>(f: impl FnOnce() -> T) -> T {
 /// `kernel-fuel-set!` can lower it, not raise or disarm it (docs/fuel.md F5).
 pub fn set_kernel_fuel(fuel: Option<u64>) -> Option<u64> {
     end_paid_work();
+    super::parts::forget();
     BUDGET.with(|b| {
         let mut budget = b.get();
         // Inside a `with-fuel` the fence stays, with a new count.

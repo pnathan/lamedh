@@ -318,7 +318,10 @@ pub(super) fn check_macro_head(head: &LispVal, env: &Shared<Environment>) -> Res
 }
 
 /// Compile `form`, to run in `env`, with every macro call expanded.
-fn compile_form(form: &LispVal, env: &Shared<Environment>) -> Result<Shared<Code>, LispError> {
+pub(super) fn compile_form(
+    form: &LispVal,
+    env: &Shared<Environment>,
+) -> Result<Shared<Code>, LispError> {
     elaborate(env, || {
         with_compile_number(env.elaboration_number(), || compile(form))
     })
@@ -389,45 +392,22 @@ pub(super) fn whole_form_step(
         }
         break;
     }
-    if !mentions_macro(&form, env) {
-        return Ok(TcoStep::TailCall(form, env.clone()));
-    }
     Ok(TcoStep::ExecTail(compile_form(&form, env)?, env.clone()))
-}
-
-/// Could `form` contain a macro call? True for a list anywhere in it, quoted
-/// or not, whose first element names a global macro.
-fn mentions_macro(form: &LispVal, env: &Shared<Environment>) -> bool {
-    let mut stack = vec![form];
-    while let Some(v) = stack.pop() {
-        let LispVal::Cons(cell) = v else { continue };
-        if let LispVal::Symbol(s) = &cell.car
-            && global_macro(s, env).is_some()
-        {
-            return true;
-        }
-        let mut cur = v;
-        while let LispVal::Cons(c) = cur {
-            if matches!(c.car, LispVal::Cons(_)) {
-                stack.push(&c.car);
-            }
-            cur = &c.cdr;
-        }
-    }
-    false
 }
 
 // ─── sealing forms for the tree-walker ───────────────────────────────────────
 
+/// The symbol `name` in the environment of the elaboration in progress.
+pub(super) fn elaborated_symbol(name: &str) -> Option<LispVal> {
+    CONTEXT.with_borrow(|c| Some(LispVal::Symbol(c.as_ref()?.env.intern_symbol(name))))
+}
+
 /// `form`, which the compiler leaves to the tree-walker, with every evaluated
-/// subform that contains a macro call replaced by its code. A malformed form
+/// subform replaced by its code: a macro call in it is expanded once, and
+/// running it again does not split or compile its parts again. A malformed form
 /// comes back unchanged and reports its error when it runs.
 pub(super) fn seal(form: &LispVal) -> LispVal {
-    let worth_it = CONTEXT.with_borrow(|c| {
-        c.as_ref()
-            .is_some_and(|c| c.abort.is_none() && mentions_macro(form, &c.env))
-    });
-    if !worth_it {
+    if !CONTEXT.with_borrow(|c| c.as_ref().is_some_and(|c| c.abort.is_none())) {
         return form.clone();
     }
     seal_parts(form).unwrap_or_else(|| form.clone())
@@ -435,12 +415,9 @@ pub(super) fn seal(form: &LispVal) -> LispVal {
 
 /// One evaluated subform of a sealed form.
 fn seal_expr(form: &LispVal) -> LispVal {
-    let expands = matches!(form, LispVal::Cons(_))
-        && CONTEXT.with_borrow(|c| c.as_ref().is_some_and(|c| mentions_macro(form, &c.env)));
-    if expands {
-        LispVal::Code(compile(form))
-    } else {
-        form.clone()
+    match form {
+        LispVal::Cons(_) => LispVal::Code(compile(form)),
+        _ => form.clone(),
     }
 }
 
@@ -489,15 +466,17 @@ fn seal_parts(form: &LispVal) -> Option<LispVal> {
     };
     let tag = s.borrow().special_form?;
     let args = list_to_vec(&cell.cdr).ok()?;
-    // The code of a sealed subform runs in frames that the tree-walker makes,
-    // so it addresses every variable by name.
-    outside_scope(|bound| {
-        binding_ids(bound, || {
-            let mut out = vec![head.clone()];
-            out.extend(seal_args(tag, &args)?);
-            Some(vec_to_list(out))
-        })
+    outside_frames(|| {
+        let mut out = vec![head.clone()];
+        out.extend(seal_args(tag, &args)?);
+        Some(vec_to_list(out))
     })
+}
+
+/// Compile code that runs in frames that the tree-walker makes: it addresses
+/// every variable by name.
+pub(super) fn outside_frames<T>(f: impl FnOnce() -> T) -> T {
+    outside_scope(|bound| binding_ids(bound, f))
 }
 
 fn seal_args(tag: SpecialForm, args: &[LispVal]) -> Option<Vec<LispVal>> {
@@ -541,6 +520,7 @@ fn seal_args(tag: SpecialForm, args: &[LispVal]) -> Option<Vec<LispVal>> {
         }
         Label => keep_first(binding(&args[..1], || seal_all(&args[1..]))),
         Define => {
+            let [_] = args else { return None };
             let defs = list_to_vec(first).ok()?;
             if matches!(&defs.first(), Some(LispVal::Symbol(_))) {
                 // (define '(...)): the definitions are data.
@@ -685,6 +665,8 @@ mod tests {
                 all(&body.iter().collect::<Vec<_>>());
             }
             Code::MakeLambda { compiled_body, .. } => all(&[compiled_body]),
+            Code::MakeOperative { compiled_body, .. } => all(&[compiled_body]),
+            Code::Deferred { .. } => {}
             Code::Interp(form) => {
                 let mut stack = vec![form.clone()];
                 while let Some(v) = stack.pop() {

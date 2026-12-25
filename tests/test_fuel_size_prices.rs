@@ -486,3 +486,200 @@ fn a_lookup_pays_for_the_made_environments_it_passes() {
         );
     });
 }
+
+/// `n` parts that a form never reaches.
+fn unreached(n: usize) -> String {
+    (0..n).map(|i| format!("(+ {i} x) ")).collect()
+}
+
+/// Running a form again takes no time for the parts it does not reach
+/// (docs/fuel.md F10): it neither splits the form nor compiles it again.
+#[test]
+fn unreached_parts_take_no_time_when_a_form_runs_again() {
+    with_large_stack(|| {
+        const PARTS: usize = 20_000;
+        const ROUNDS: usize = 5_000;
+        let u = unreached(PARTS);
+        let bindings: String = (0..PARTS).map(|i| format!("(v{i} {i}) ")).collect();
+        for form in [
+            format!("(or t {u})"),
+            format!("(and nil {u})"),
+            format!("(catch 'a (throw 'a 1) {u})"),
+            format!("(block b (return-from b 1) {u})"),
+            format!("(prog (y) (return 1) {u})"),
+            format!("(catch 'a (progn (throw 'a 1) {u}))"),
+            format!("(catch 'a (let ((y 1)) (throw 'a 1) {u}))"),
+            format!("(catch 'a (let ((*dd* (throw 'a 1)) {bindings}) 1))"),
+            format!("(catch 'a (let* ((*dd* (throw 'a 1)) {bindings}) 1))"),
+            format!("(while nil {u})"),
+            format!("(for (j 0 -1) {u})"),
+            format!("(case 1 (1 2) (2 {u}))"),
+            format!("(handler-case 1 (error (e) {u}))"),
+            format!("(lambda () {u})"),
+            format!("(label f (lambda () {u}))"),
+            format!("(macro (a) {u})"),
+            format!("(fexpr (a) {u})"),
+            format!("(vau (a e) {u})"),
+            format!("(defmacro mm (a) (list {u}))"),
+            format!("(defun ff (a) {u})"),
+            // One malformed binding of many elements.
+            format!("(handler-case (let (({u})) 1) (error (e) 1))"),
+            format!("(handler-case (let* (({u})) 1) (error (e) 1))"),
+            format!("(handler-case (define (({u}))) (error (e) 1))"),
+        ] {
+            let env = Environment::with_stdlib();
+            eval_line("(defdynamic *dd* 1)", &env);
+            // A top-level form is new code, but it runs all the same.
+            set_kernel_fuel(Some(BUDGET));
+            let once = eval_line(&format!("(let ((x 0)) {form})"), &env);
+            set_kernel_fuel(None);
+            let lp = format!(
+                "(defun lp () (let ((i 0) (x 0))
+                   (while (< i {ROUNDS}) (progn {form} (setq i (+ i 1))))))"
+            );
+            eval_line(&lp, &env);
+            let start = Instant::now();
+            set_kernel_fuel(Some(BUDGET));
+            let out = eval_line("(lp)", &env);
+            set_kernel_fuel(None);
+            let took = start.elapsed();
+            let name: String = form.chars().take(30).collect();
+            assert!(
+                !once.contains("Error") && out == "()",
+                "{name}: {once} {out}"
+            );
+            // Copying the parts takes 0.5 s or more, and compiling them longer.
+            assert!(took < Duration::from_millis(200), "{name}: {took:?}");
+        }
+    });
+}
+
+#[test]
+fn names_bound_without_a_value_cost_a_unit_for_each_eight() {
+    with_large_stack(|| {
+        let env = Environment::with_stdlib();
+        let names = |n: usize| (0..n).map(|i| format!("p{i} ")).collect::<String>();
+        let run = |form: &str| {
+            eval_line(&format!("(defun g () {form})"), &env);
+            set_kernel_fuel(Some(BUDGET));
+            eval_line("(g)", &env);
+            let left = kernel_fuel_remaining().expect("still armed");
+            set_kernel_fuel(None);
+            BUDGET - left
+        };
+        for form in [
+            "(lambda (NAMES) 1)",
+            "(macro (NAMES) 1)",
+            "(fexpr (NAMES) 1)",
+            "(defmacro mm (NAMES) 1)",
+            "(defexpr mm (NAMES) 1)",
+            "(defun mm (NAMES) 1)",
+            "(prog (NAMES) 1)",
+        ] {
+            let cost = |n: usize| run(&form.replace("NAMES", &names(n)));
+            let base = cost(0);
+            assert_eq!((cost(7), cost(8)), (base, base + 1), "{form}");
+            assert_eq!(cost(803), base + 100, "{form}");
+        }
+    });
+}
+
+/// Whether a form is elaborated as a whole does not depend on the budget.
+#[test]
+fn a_budget_does_not_change_when_a_form_is_elaborated() {
+    with_large_stack(|| {
+        for budget in [None, Some(BUDGET)] {
+            let env = Environment::with_stdlib();
+            eval_line("(defdynamic *k* 1)", &env);
+            eval_line("(defmacro inner () *k*)", &env);
+            eval_line("(defun mk () (vau (o e) (inner)))", &env);
+            set_kernel_fuel(budget);
+            let run = |src: &str| eval_line(src, &env);
+            // The declaration governs forms elaborated after it.
+            run("(defun gu () *u*)");
+            assert_eq!(
+                run("(catch 'a (defdynamic *u* 1) (let ((*u* 2)) (gu)))"),
+                "1"
+            );
+            assert_eq!(run("(catch 'a (let ((*u* 2)) (gu)))"), "2");
+            // Compiled forms reject what the tree-walker rejects.
+            for bad in ["(quote a b)", "(define ((x 1)) y)"] {
+                assert!(run(&format!("(list 1 {bad})")).contains("Error"), "{bad}");
+            }
+            // The body of the vau is elaborated with MK.
+            assert_eq!(run("((mk))"), "1");
+            run("(setq *k* 2)");
+            assert_eq!(run("((mk))"), "1");
+            set_kernel_fuel(None);
+        }
+    });
+}
+
+/// Making an operative costs the same each time.
+#[test]
+fn an_operative_form_costs_the_same_each_time() {
+    with_large_stack(|| {
+        let env = Environment::with_stdlib();
+        eval_line("(defmacro three () (list '+ 1 2))", &env);
+        for form in [
+            "(vau (o e) (three))",
+            "(macro (a) (three))",
+            "(fexpr (a) (three))",
+        ] {
+            eval_line(&format!("(defun mk () {form})"), &env);
+            let cost = || {
+                set_kernel_fuel(Some(BUDGET));
+                eval_line("(mk)", &env);
+                let left = kernel_fuel_remaining().expect("still armed");
+                set_kernel_fuel(None);
+                BUDGET - left
+            };
+            assert_eq!(cost(), cost(), "{form}");
+        }
+    });
+}
+
+/// The nesting of a form does not decide how much stack compiling it takes, and
+/// a part beyond the compiler's limit runs when it is reached.
+#[test]
+fn a_deeply_nested_form_is_compiled_in_pieces() {
+    with_large_stack(|| {
+        let env = Environment::with_stdlib();
+        eval_line(
+            "(defun deep (n f) (prog () l (cond ((< 0 n) (setq f (list 'if t f nil)) (setq n (- n 1)) (go l))) (return f)))",
+            &env,
+        );
+        eval_line("(defmacro two () 2)", &env);
+        eval_line("(def dead (deep 1500000 1))", &env);
+        for budget in [None, Some(BUDGET)] {
+            set_kernel_fuel(budget);
+            let out = [
+                eval_line("(let ((x 40)) (eval (deep 50000 '(+ x (two)))))", &env),
+                eval_line("(eval (list 'if nil dead 7))", &env),
+            ];
+            set_kernel_fuel(None);
+            assert_eq!(out[1], "7");
+            assert_eq!(out[0], "42");
+        }
+    });
+}
+
+/// The values of a quoted `DEFINE` are data that it evaluates, as `EVAL` does.
+#[test]
+fn a_quoted_define_pays_for_its_values() {
+    with_large_stack(|| {
+        let env = Environment::with_stdlib();
+        eval_line(
+            &format!(
+                "(defun g () (define '((h (lambda (x) {})))))",
+                unreached(1_000)
+            ),
+            &env,
+        );
+        set_kernel_fuel(Some(BUDGET));
+        eval_line("(g)", &env);
+        let left = kernel_fuel_remaining().expect("still armed");
+        set_kernel_fuel(None);
+        assert!(BUDGET - left > 1_000, "{}", BUDGET - left);
+    });
+}

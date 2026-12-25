@@ -50,6 +50,13 @@ enum ScopeLevel {
 thread_local! {
     /// The proclamation number of the elaboration in progress (#819).
     static COMPILE_NUMBER: std::cell::Cell<u32> = const { std::cell::Cell::new(u32::MAX) };
+    /// While the tree-walker runs a [`crate::Code::MakeOperative`]: its
+    /// compiled body and proclamation number, until [`operative_body`] takes
+    /// them.
+    static OPERATIVE_BODY: std::cell::RefCell<Option<(Shared<crate::Code>, u32)>> =
+        const { std::cell::RefCell::new(None) };
+    /// How many calls of [`compile`] are running.
+    static NESTING: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static COMPILE_SCOPE: std::cell::RefCell<Vec<ScopeLevel>> =
         const { std::cell::RefCell::new(Vec::new()) };
 }
@@ -180,6 +187,21 @@ pub(super) fn compile_lambda_body(
     })
 }
 
+/// The compiled body of a macro, fexpr or vau that is made in `env`, and the
+/// proclamation number it was elaborated at: what the
+/// [`crate::Code::MakeOperative`] being run holds, or compiled now.
+pub(super) fn operative_body(
+    params: &LispVal,
+    body: &LispVal,
+    env: &Shared<Environment>,
+) -> Result<(Shared<crate::Code>, u32), LispError> {
+    if let Some(made) = OPERATIVE_BODY.take() {
+        return Ok(made);
+    }
+    let number = env.elaboration_number();
+    Ok((compile_lambda_body(params, body, number, env)?, number))
+}
+
 /// Does a form around the one being compiled bind the symbol `id`?
 pub(super) fn scope_binds(id: u32) -> bool {
     COMPILE_SCOPE.with_borrow(|stack| {
@@ -229,8 +251,22 @@ fn is_special(sym: &crate::Symbol) -> bool {
     sym.is_dynamic && sym.proclaimed_at <= COMPILE_NUMBER.get()
 }
 
+/// Forms nested deeper than this are compiled when they are reached, so that
+/// the size of a form does not decide how much stack compiling it takes.
+const MAX_NESTING: usize = 10_000;
+
 pub(super) fn compile(form: &LispVal) -> Shared<crate::Code> {
-    Shared::new(compile_inner(form))
+    let depth = NESTING.get();
+    if depth >= MAX_NESTING || crate::stack::exhausted() {
+        return Shared::new(crate::Code::Deferred {
+            form: form.clone(),
+            code: SharedCell::new(None),
+        });
+    }
+    NESTING.set(depth + 1);
+    let code = compile_inner(form);
+    NESTING.set(depth);
+    Shared::new(code)
 }
 
 fn compile_inner(form: &LispVal) -> crate::Code {
@@ -291,9 +327,10 @@ fn compile_cons(car: &LispVal, rest: &LispVal, form: &LispVal) -> crate::Code {
             match sf {
                 Some(SpecialForm::Quote) => {
                     // (quote datum)
-                    if let LispVal::Cons(cell) = rest {
-                        let datum = &cell.car;
-                        Code::Const(datum.clone())
+                    if let LispVal::Cons(cell) = rest
+                        && cell.cdr == LispVal::Nil
+                    {
+                        Code::Const(cell.car.clone())
                     } else {
                         Code::Interp(seal(form))
                     }
@@ -328,6 +365,13 @@ fn compile_cons(car: &LispVal, rest: &LispVal, form: &LispVal) -> crate::Code {
                     }
                     _ => Code::Interp(form.clone()),
                 },
+                Some(
+                    tag @ (SpecialForm::Macro
+                    | SpecialForm::Fexpr
+                    | SpecialForm::Vau
+                    | SpecialForm::Defmacro
+                    | SpecialForm::Defexpr),
+                ) => compile_operative(tag, rest, form),
                 Some(_) => {
                     // All other special forms (defmacro, catch, prog, …):
                     // fall back to the tree-walker.
@@ -761,6 +805,16 @@ fn compile_lambda(rest: &LispVal, form: &LispVal) -> crate::Code {
         Some(v) if !v.is_empty() => v,
         _ => return Code::Interp(seal(form)),
     };
+    // The body as one form, which introspection shows: a lone expression, or a
+    // PROGN, as in `make_lambda`.
+    let body = match (
+        body_forms.as_slice(),
+        super::expand::elaborated_symbol("PROGN"),
+    ) {
+        ([one], _) => one.clone(),
+        (_, Some(progn)) => LispVal::cons(progn, body_list.clone()),
+        _ => return Code::Interp(seal(form)),
+    };
     // The inner body compiles under the lambda's own parameter scope,
     // stacked over the enclosing scope — a reference from the inner body to
     // an enclosing lambda's parameter becomes a LocalGet whose depth counts
@@ -781,8 +835,44 @@ fn compile_lambda(rest: &LispVal, form: &LispVal) -> crate::Code {
     Code::MakeLambda {
         elaborated_at,
         params: params.clone(),
-        body_forms,
+        body,
         compiled_body,
+    }
+}
+
+/// Compile a form that makes or defines a macro, a fexpr or a vau. The body is
+/// elaborated here, with the code around the form, as that of a `lambda` is.
+fn compile_operative(tag: SpecialForm, rest: &LispVal, form: &LispVal) -> crate::Code {
+    use crate::Code;
+    // The tree-walker reports the error of a malformed form.
+    let Some(args) = safe_list_to_vec(rest) else {
+        return Code::Interp(form.clone());
+    };
+    let (params, body) = match (tag, args.as_slice()) {
+        (SpecialForm::Defmacro | SpecialForm::Defexpr, [_, params, .., _])
+            if args.len() == 3 || args.len() == 4 =>
+        {
+            (params, &args[args.len() - 1..])
+        }
+        (SpecialForm::Macro | SpecialForm::Fexpr | SpecialForm::Vau, [params, body @ ..]) => {
+            (params, body)
+        }
+        _ => return Code::Interp(form.clone()),
+    };
+    // The frame that the operative closes over can be one that the tree-walker
+    // made, so the body addresses the variables around it by name.
+    let compiled_body = super::expand::outside_frames(|| {
+        let _g = ScopeGuard::push(param_scope_level(params));
+        match body {
+            [] => Shared::new(Code::Const(LispVal::Nil)),
+            [one] => compile(one),
+            many => Shared::new(Code::Seq(many.iter().map(compile).collect())),
+        }
+    });
+    Code::MakeOperative {
+        form: form.clone(),
+        compiled_body,
+        elaborated_at: COMPILE_NUMBER.get(),
     }
 }
 
@@ -975,27 +1065,40 @@ pub(super) fn exec_step(
 
         Code::MakeLambda {
             params,
-            body_forms,
+            body,
+            compiled_body,
+            elaborated_at,
+        } => Ok(TcoStep::Done(super::functions::build_lambda(
+            params,
+            body,
+            compiled_body.clone(),
+            *elaborated_at,
+            env,
+        ))),
+
+        Code::MakeOperative {
+            form,
             compiled_body,
             elaborated_at,
         } => {
-            // Reconstruct the same raw body form `make_lambda` would build (a
-            // lone expression, or a PROGN wrapper for several) so the closure's
-            // introspectable `body` matches the tree-walker exactly — then
-            // build it with the pre-compiled body, skipping recompilation.
-            let final_body = if body_forms.len() == 1 {
-                body_forms[0].clone()
-            } else {
-                let progn_sym = LispVal::Symbol(env.intern_symbol("PROGN"));
-                vec_to_list([vec![progn_sym], body_forms.clone()].concat())
+            OPERATIVE_BODY.set(Some((compiled_body.clone(), *elaborated_at)));
+            let step = super::special_forms::eval_step(form, env);
+            // Still there if the form is malformed.
+            OPERATIVE_BODY.take();
+            step
+        }
+
+        Code::Deferred { form, code } => {
+            let made = code.borrow().clone();
+            let made = match made {
+                Some(made) => made,
+                None => {
+                    let made = super::expand::compile_form(form, env)?;
+                    *code.borrow_mut() = Some(made.clone());
+                    made
+                }
             };
-            Ok(TcoStep::Done(super::functions::build_lambda(
-                params,
-                &final_body,
-                compiled_body.clone(),
-                *elaborated_at,
-                env,
-            )))
+            Ok(TcoStep::ExecTail(made, env.clone()))
         }
 
         // Fallback: hand the original AST form to the tree-walker side of the

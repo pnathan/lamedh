@@ -1,22 +1,6 @@
+use super::parts::{pair, parts};
 use super::*;
 use crate::environment::DynamicBinding;
-/// Wrap a slice of body forms into a single form for constructors that take one
-/// body expression (`make_macro`/`make_fexpr`). Zero forms → `NIL`, one form →
-/// itself, many → `(progn form...)`.
-fn progn_wrap(forms: &[LispVal], env: &Shared<Environment>) -> LispVal {
-    match forms {
-        [] => LispVal::Nil,
-        [single] => single.clone(),
-        many => {
-            let mut progn = LispVal::Nil;
-            for form in many.iter().rev() {
-                progn = LispVal::cons(form.clone(), progn);
-            }
-            LispVal::cons(LispVal::Symbol(env.intern_symbol("PROGN")), progn)
-        }
-    }
-}
-
 /// Handle the `FOR` special form: a fast integer-counted loop.
 ///
 /// `(for (var start end [step]) body...)`
@@ -38,14 +22,14 @@ fn progn_wrap(forms: &[LispVal], env: &Shared<Environment>) -> LispVal {
 /// overwrites the slot at the top of each pass. `FOR` always returns `NIL`.
 #[inline(never)]
 pub(super) fn eval_for(rest: &LispVal, env: &Shared<Environment>) -> Result<TcoStep, LispError> {
-    let args = list_to_vec_ctx(rest, "FOR")?;
+    let args = parts(rest, "FOR")?;
     if args.is_empty() {
         return Ok(TcoStep::Done(Err(LispError::Generic(
             "for requires a spec list (var start end [step]) and a body".to_string(),
         ))));
     }
 
-    let spec = list_to_vec_ctx(&args[0], "FOR spec")?;
+    let spec = parts(&args[0], "FOR spec")?;
     if spec.len() != 3 && spec.len() != 4 {
         return Ok(TcoStep::Done(Err(LispError::Generic(
             "for spec must be (var start end [step])".to_string(),
@@ -135,13 +119,13 @@ pub(super) fn eval_while(rest: &LispVal, env: &Shared<Environment>) -> Result<Tc
     if let LispVal::Cons(cell) = rest {
         let cond_expr = &cell.car;
         let body_list = &cell.cdr;
-        let body_forms = list_to_vec_ctx(body_list, "WHILE body")?;
+        let body_forms = parts(body_list, "WHILE body")?;
         loop {
             let test = interp(cond_expr, env)?;
             if !is_truthy(&test) {
                 break;
             }
-            for form in &body_forms {
+            for form in body_forms.iter() {
                 interp(form, env)?;
             }
         }
@@ -749,9 +733,9 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
                     }
                     SpecialForm::And => {
                         let mut last_val = LispVal::Symbol(env.intern_symbol("T"));
-                        let forms = list_to_vec_ctx(rest, "AND")?;
-                        for form in forms {
-                            last_val = interp(&form, env)?;
+                        let forms = parts(rest, "AND")?;
+                        for form in forms.iter() {
+                            last_val = interp(form, env)?;
                             if !is_truthy(&last_val) {
                                 return Ok(TcoStep::Done(Ok(LispVal::Nil)));
                             }
@@ -759,9 +743,9 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
                         Ok(TcoStep::Done(Ok(last_val)))
                     }
                     SpecialForm::Or => {
-                        let forms = list_to_vec_ctx(rest, "OR")?;
-                        for form in forms {
-                            let v = interp(&form, env)?;
+                        let forms = parts(rest, "OR")?;
+                        for form in forms.iter() {
+                            let v = interp(form, env)?;
                             if is_truthy(&v) {
                                 return Ok(TcoStep::Done(Ok(v)));
                             }
@@ -773,7 +757,7 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
                         // always evaluate the CLEANUP forms (even if BODY errors
                         // or performs a non-local exit), then propagate BODY's
                         // result or error.
-                        let forms = list_to_vec_ctx(rest, "UNWIND-PROTECT")?;
+                        let forms = parts(rest, "UNWIND-PROTECT")?;
                         if forms.is_empty() {
                             return Ok(TcoStep::Done(Err(LispError::Generic(
                                 "unwind-protect requires a body form".to_string(),
@@ -790,7 +774,7 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
                         // (catch tag body...) — establish a catch point for TAG
                         // (evaluated). A (throw TAG value) with an EQUAL tag
                         // unwinds to here and yields VALUE.
-                        let forms = list_to_vec_ctx(rest, "CATCH")?;
+                        let forms = parts(rest, "CATCH")?;
                         if forms.is_empty() {
                             return Ok(TcoStep::Done(Err(LispError::Generic(
                                 "catch requires a tag".to_string(),
@@ -820,7 +804,7 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
                     }
                     SpecialForm::Throw => {
                         // (throw tag value) — non-local exit to the matching CATCH.
-                        let forms = list_to_vec_ctx(rest, "THROW")?;
+                        let forms = parts(rest, "THROW")?;
                         if forms.len() != 2 {
                             return Ok(TcoStep::Done(Err(LispError::Generic(
                                 "throw requires exactly two arguments: (throw tag value)"
@@ -837,7 +821,7 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
                     SpecialForm::Block => {
                         // (block name body...) — NAME is an unevaluated symbol.
                         // A (return-from name value) inside BODY unwinds here.
-                        let forms = list_to_vec_ctx(rest, "BLOCK")?;
+                        let forms = parts(rest, "BLOCK")?;
                         if forms.is_empty() {
                             return Ok(TcoStep::Done(Err(LispError::Generic(
                                 "block requires a name".to_string(),
@@ -871,7 +855,7 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
                     }
                     SpecialForm::ReturnFrom => {
                         // (return-from name [value]) — NAME unevaluated.
-                        let forms = list_to_vec_ctx(rest, "RETURN-FROM")?;
+                        let forms = parts(rest, "RETURN-FROM")?;
                         if forms.is_empty() {
                             return Ok(TcoStep::Done(Err(LispError::Generic(
                                 "return-from requires a block name".to_string(),
@@ -900,7 +884,7 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
                         // Evaluate EXPR; on a trapped error bind VAR to the
                         // condition value (a LispVal::Error) and run the handler.
                         // Control-flow signals propagate untrapped.
-                        let forms = list_to_vec_ctx(rest, "HANDLER-CASE")?;
+                        let forms = parts(rest, "HANDLER-CASE")?;
                         if forms.len() != 2 {
                             return Ok(TcoStep::Done(Err(LispError::Generic(
                                 "handler-case takes an expression and one (error (var) ...) clause"
@@ -926,13 +910,13 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
                             Err(other) => return Ok(TcoStep::Done(Err(other))),
                         };
                         {
-                            let clause = list_to_vec_ctx(&forms[1], "HANDLER-CASE clause")?;
+                            let clause = parts(&forms[1], "HANDLER-CASE clause")?;
                             if clause.len() < 2 {
                                 return Ok(TcoStep::Done(Err(LispError::Generic(
                                     "handler-case clause must be (error (var) body...)".to_string(),
                                 ))));
                             }
-                            let var_list = list_to_vec_ctx(&clause[1], "HANDLER-CASE vars")?;
+                            let var_list = parts(&clause[1], "HANDLER-CASE vars")?;
                             let handler_env = Environment::new_child(env);
                             if let Some(LispVal::Symbol(s)) = var_list.first() {
                                 handler_env.set(s.borrow().name.clone(), condition);
@@ -945,7 +929,7 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
                         }
                     }
                     SpecialForm::Def => {
-                        let args = list_to_vec_ctx(rest, "DEF")?;
+                        let args = parts(rest, "DEF")?;
                         if args.len() != 2 && args.len() != 3 {
                             return Ok(TcoStep::Done(Err(LispError::Generic(
                                 "def takes two or three arguments".to_string(),
@@ -991,7 +975,7 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
                         }
                     }
                     SpecialForm::Defdynamic => {
-                        let args = list_to_vec_ctx(rest, "DEFDYNAMIC")?;
+                        let args = parts(rest, "DEFDYNAMIC")?;
                         if args.len() < 2 || args.len() > 3 {
                             return Ok(TcoStep::Done(Err(LispError::Generic(
                                 "defdynamic requires 2 or 3 arguments: (defdynamic symbol value [docstring])"
@@ -1076,7 +1060,7 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
                         ))))
                     }
                     SpecialForm::Function => {
-                        let args = list_to_vec_ctx(rest, "FUNCTION")?;
+                        let args = parts(rest, "FUNCTION")?;
                         if args.len() != 1 {
                             return Ok(TcoStep::Done(Err(LispError::Generic(
                                 "FUNCTION takes exactly one argument".to_string(),
@@ -1134,7 +1118,7 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
                         ))))
                     }
                     SpecialForm::Label => {
-                        let args = list_to_vec_ctx(rest, "LABEL")?;
+                        let args = parts(rest, "LABEL")?;
                         if args.len() != 2 {
                             return Ok(TcoStep::Done(Err(LispError::Generic(
                                 "LABEL requires a name and an expression".to_string(),
@@ -1194,7 +1178,7 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
                         }
                     }
                     SpecialForm::Define => {
-                        let defs = list_to_vec_ctx(rest, "DEFINE")?;
+                        let defs = parts(rest, "DEFINE")?;
                         if defs.len() != 1 {
                             return Ok(TcoStep::Done(Err(LispError::Generic(
                                 "DEFINE takes a list of definitions".to_string(),
@@ -1209,10 +1193,10 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
                             }
                             _ => (defs[0].clone(), false),
                         };
-                        let def_list = list_to_vec_ctx(&def_list_val, "DEFINE definitions")?;
+                        let def_list = parts(&def_list_val, "DEFINE definitions")?;
                         let mut defined_names = vec![];
-                        for def in def_list {
-                            let def_pair = list_to_vec_ctx(&def, "DEFINE pair")?;
+                        for def in def_list.iter() {
+                            let def_pair = parts(def, "DEFINE pair")?;
                             if def_pair.len() != 2 {
                                 return Ok(TcoStep::Done(Err(LispError::Generic(
                                     "Each definition must be a pair of name and value".to_string(),
@@ -1223,9 +1207,10 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
                                 if let Err(e) = check_definable(&name, "DEFINE") {
                                     return Ok(TcoStep::Done(Err(e)));
                                 }
-                                // Quoted definitions are data: not expanded yet.
+                                // Quoted definitions are data, so new code
+                                // each time: not expanded, not paid for.
                                 let v = if quoted {
-                                    super::expand::eval_entered(&def_pair[1], env)?
+                                    super::expand::eval(&def_pair[1], env)?
                                 } else {
                                     interp(&def_pair[1], env)?
                                 };
@@ -1245,7 +1230,7 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
                         let is_defexpr = matches!(sf_tag, Some(SpecialForm::Defexpr));
                         let form_name = if is_defexpr { "DEFEXPR" } else { "DEFMACRO" };
                         charge_kernel_fuel_n(DEFINITION_PRICE)?;
-                        let args = list_to_vec_ctx(rest, form_name)?;
+                        let args = parts(rest, form_name)?;
                         if args.len() < 3 || args.len() > 4 {
                             return Ok(TcoStep::Done(Err(LispError::Generic(format!(
                                 "{} takes three or four arguments",
@@ -1304,7 +1289,7 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
                     // Lisp-callable way to widen either state — the save/
                     // restore happens in this Rust frame only.
                     SpecialForm::WithFuel => {
-                        let forms = list_to_vec_ctx(rest, "WITH-FUEL")?;
+                        let forms = parts(rest, "WITH-FUEL")?;
                         if forms.is_empty() {
                             return Ok(TcoStep::Done(Err(LispError::Generic(
                                 "with-fuel requires a budget and body".to_string(),
@@ -1346,7 +1331,7 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
                         Ok(TcoStep::Done(result))
                     }
                     SpecialForm::WithCapabilities => {
-                        let forms = list_to_vec_ctx(rest, "WITH-CAPABILITIES")?;
+                        let forms = parts(rest, "WITH-CAPABILITIES")?;
                         if forms.is_empty() {
                             return Ok(TcoStep::Done(Err(LispError::Generic(
                                 "with-capabilities requires a capability list and body".to_string(),
@@ -1616,7 +1601,7 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
                         }
                     }
                     SpecialForm::Progn => {
-                        let forms = list_to_vec_ctx(rest, "PROGN")?;
+                        let forms = parts(rest, "PROGN")?;
                         if forms.is_empty() {
                             return Ok(TcoStep::Done(Ok(LispVal::Nil)));
                         }
@@ -1685,22 +1670,23 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
                         Ok(TcoStep::Done(Ok(last_val)))
                     }
                     SpecialForm::Prog => {
-                        let args = list_to_vec_ctx(rest, "PROG")?;
+                        let args = parts(rest, "PROG")?;
                         if args.is_empty() {
                             return Ok(TcoStep::Done(Err(LispError::Generic(
                                 "PROG requires at least a var list".to_string(),
                             ))));
                         }
 
-                        let var_list = list_to_vec_ctx(&args[0], "PROG variables")?;
+                        let var_list = parts(&args[0], "PROG variables")?;
                         let body = &args[1..];
 
                         let prog_env = Environment::new_child(env);
                         let has_dyn = prog_env.has_any_dynamic();
                         let mut prog_guards: Vec<DynamicBinding> = Vec::new();
 
-                        for var in var_list {
-                            if let LispVal::Symbol(ref s) = var {
+                        prices::charge_names(var_list.len())?;
+                        for var in var_list.iter() {
+                            if let LispVal::Symbol(s) = var {
                                 if let Err(e) = check_bindable(&s.borrow().name, "PROG") {
                                     return Ok(TcoStep::Done(Err(e)));
                                 }
@@ -1719,21 +1705,7 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
                             }
                         }
 
-                        // Collect labels and warn on duplicates
-                        // NOTE: Duplicate labels are allowed but the later label wins.
-                        // This may be surprising behavior, so we warn about it.
-                        let mut labels = HashMap::new();
-                        for (i, item) in body.iter().enumerate() {
-                            if let LispVal::Symbol(s) = item {
-                                let label_name = s.borrow().name.clone();
-                                if let Some(old_idx) = labels.insert(label_name.clone(), i) {
-                                    crate::host_stdout::warn(format_args!(
-                                        "Warning: PROG has duplicate label '{}' at positions {} and {}. Later label (position {}) will be used.",
-                                        label_name, old_idx, i, i
-                                    ));
-                                }
-                            }
-                        }
+                        let labels = args.labels();
 
                         let mut pc = 0;
                         let result = loop {
@@ -1773,7 +1745,7 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
                         Ok(TcoStep::Done(result))
                     }
                     SpecialForm::Return => {
-                        let args = list_to_vec_ctx(rest, "RETURN")?;
+                        let args = parts(rest, "RETURN")?;
                         if args.len() != 1 {
                             return Ok(TcoStep::Done(Err(LispError::Generic(
                                 "RETURN takes exactly one argument".to_string(),
@@ -1783,7 +1755,7 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
                         Ok(TcoStep::Done(Err(LispError::Return(Box::new(retval)))))
                     }
                     SpecialForm::Go => {
-                        let args = list_to_vec_ctx(rest, "GO")?;
+                        let args = parts(rest, "GO")?;
                         if args.len() != 1 {
                             return Ok(TcoStep::Done(Err(LispError::Generic(
                                 "GO takes exactly one argument".to_string(),
@@ -1800,31 +1772,16 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
                     SpecialForm::For => eval_for(rest, env),
                     SpecialForm::While => eval_while(rest, env),
                     SpecialForm::Let => {
-                        let args = list_to_vec_ctx(rest, "LET")?;
+                        let args = parts(rest, "LET")?;
                         if args.len() < 2 {
                             return Ok(TcoStep::Done(Err(LispError::Generic(
                                 "let requires a binding list and at least one body form"
                                     .to_string(),
                             ))));
                         }
-                        let bindings_vec = list_to_vec_ctx(&args[0], "LET bindings")?;
-                        let body = wrap_body_forms(&args[1..], env);
-
-                        let mut params = vec![];
-                        let mut arg_exprs = vec![];
-                        for binding in bindings_vec {
-                            let pair = match list_to_vec_ctx(&binding, "LET binding") {
-                                Ok(pair) if pair.len() == 2 => pair,
-                                _ => {
-                                    return Ok(TcoStep::Done(Err(LispError::Generic(format!(
-                                        "LET: each binding must be (NAME VALUE), got {}",
-                                        err_val(&binding)
-                                    )))));
-                                }
-                            };
-                            params.push(pair[0].clone());
-                            arg_exprs.push(pair[1].clone());
-                        }
+                        let bindings_vec = parts(&args[0], "LET bindings")?;
+                        let body = args.body(env);
+                        let bindings = bindings_vec.bindings("LET")?;
 
                         // TCO: Instead of calling eval on an application form, inline the
                         // binding setup and continue the loop with the body expression.
@@ -1840,8 +1797,8 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
                         // state first, then install the bindings. Installing a
                         // dynamic binding as we go would let a later init read an
                         // earlier binding's new value.
-                        let mut bound = Vec::with_capacity(params.len());
-                        for (param, arg_expr) in params.iter().zip(arg_exprs.iter()) {
+                        let mut bound = Vec::new();
+                        for (param, arg_expr) in bindings {
                             if let LispVal::Symbol(s) = param {
                                 if let Err(e) = check_bindable(&s.borrow().name, "LET") {
                                     return Ok(TcoStep::Done(Err(e)));
@@ -1879,33 +1836,30 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
                     // bindings in the same let* that reference a just-bound
                     // dynamic variable see the newly installed symbol-cell value.
                     SpecialForm::LetStar => {
-                        let args = list_to_vec_ctx(rest, "LET*")?;
+                        let args = parts(rest, "LET*")?;
                         if args.len() < 2 {
                             return Ok(TcoStep::Done(Err(LispError::Generic(
                                 "let* requires a binding list and at least one body form"
                                     .to_string(),
                             ))));
                         }
-                        let bindings_vec = list_to_vec_ctx(&args[0], "LET* bindings")?;
-                        let body = wrap_body_forms(&args[1..], env);
+                        let bindings_vec = parts(&args[0], "LET* bindings")?;
+                        let body = args.body(env);
 
                         let let_env = Environment::new_child(env);
                         let mut dynamic_guards: Vec<DynamicBinding> = Vec::new();
-                        for binding in bindings_vec {
-                            let pair = match list_to_vec_ctx(&binding, "LET* binding") {
-                                Ok(pair) if pair.len() == 2 => pair,
-                                _ => {
-                                    return Ok(TcoStep::Done(Err(LispError::Generic(format!(
-                                        "LET*: each binding must be (NAME VALUE), got {}",
-                                        err_val(&binding)
-                                    )))));
-                                }
+                        for binding in bindings_vec.iter() {
+                            let Some((name, init)) = pair(binding) else {
+                                return Ok(TcoStep::Done(Err(LispError::Generic(format!(
+                                    "LET*: each binding must be (NAME VALUE), got {}",
+                                    err_val(binding)
+                                )))));
                             };
-                            if let LispVal::Symbol(s) = &pair[0] {
+                            if let LispVal::Symbol(s) = name {
                                 if let Err(e) = check_bindable(&s.borrow().name, "LET*") {
                                     return Ok(TcoStep::Done(Err(e)));
                                 }
-                                let v = interp(&pair[1], &let_env)?;
+                                let v = interp(init, &let_env)?;
                                 let sb = s.borrow();
                                 if env.is_special(&sb) {
                                     drop(sb);
@@ -1932,39 +1886,45 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
                         // yields a Macro *value* (the symmetric completion of
                         // LAMBDA→Lambda and VAU→Vau). This is what lets `macrolet`
                         // live entirely in the Lisp layer as a let-over-constructor.
-                        let args = list_to_vec_ctx(rest, "MACRO")?;
+                        let args = parts(rest, "MACRO")?;
                         if args.is_empty() {
                             return Ok(TcoStep::Done(Err(LispError::Generic(
                                 "macro requires a parameter list".to_string(),
                             ))));
                         }
-                        let body = progn_wrap(&args[1..], env);
+                        let body = match args.len() {
+                            1 => LispVal::Nil,
+                            _ => args.body(env),
+                        };
                         Ok(TcoStep::Done(make_macro(&args[0], &body, env)))
                     }
                     SpecialForm::Fexpr => {
                         // Anonymous fexpr constructor: `(fexpr (params...) body...)`
                         // yields a Fexpr value (symmetric with MACRO/VAU). Backs the
                         // Lisp-layer `fexprlet`.
-                        let args = list_to_vec_ctx(rest, "FEXPR")?;
+                        let args = parts(rest, "FEXPR")?;
                         if args.is_empty() {
                             return Ok(TcoStep::Done(Err(LispError::Generic(
                                 "fexpr requires a parameter list".to_string(),
                             ))));
                         }
-                        let body = progn_wrap(&args[1..], env);
+                        let body = match args.len() {
+                            1 => LispVal::Nil,
+                            _ => args.body(env),
+                        };
                         Ok(TcoStep::Done(make_fexpr(&args[0], &body, env)))
                     }
                     SpecialForm::Vau => {
                         // (vau (operands-param env-param) body...)
                         // operands-param receives the unevaluated operand list;
                         // env-param receives the caller's environment.
-                        let args = list_to_vec_ctx(rest, "VAU")?;
+                        let args = parts(rest, "VAU")?;
                         if args.is_empty() {
                             return Ok(TcoStep::Done(Err(LispError::Generic(
                                 "vau requires at least a parameter list".to_string(),
                             ))));
                         }
-                        let param_list = list_to_vec_ctx(&args[0], "VAU params")?;
+                        let param_list = parts(&args[0], "VAU params")?;
                         if param_list.len() != 2 {
                             return Ok(TcoStep::Done(Err(LispError::Generic(
                                 "vau parameter list must have exactly two symbols: (operands-param env-param)".to_string(),
@@ -2010,29 +1970,17 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
                                 "duplicate parameter {op_param} in vau parameter list"
                             )))));
                         }
-                        let body = if args.len() == 2 {
-                            args[1].clone()
-                        } else {
-                            // Wrap multiple body forms in PROGN
-                            let progn_sym = LispVal::Symbol(env.intern_symbol("PROGN"));
-                            let mut progn = LispVal::Nil;
-                            for form in args[1..].iter().rev() {
-                                progn = LispVal::cons(form.clone(), progn);
-                            }
-                            LispVal::cons(progn_sym, progn)
-                        };
+                        let body = args.body(env);
                         // Compile the body once at definition time so it
                         // keeps the bindings and references resolved then
                         // (#800, #819).
-                        let elaborated_at = env.elaboration_number();
-                        let compiled_body = super::compile::compile_lambda_body(
-                            &args[0],
-                            &body,
+                        let (compiled_body, elaborated_at) =
+                            super::compile::operative_body(&args[0], &body, env)?;
+                        let dynamic_params = super::functions::dynamic_ids(
+                            [op_param_id, env_param_id],
                             elaborated_at,
                             env,
-                        )?;
-                        let dynamic_params =
-                            super::functions::dynamic_ids([op_param_id, env_param_id], env);
+                        );
                         Ok(TcoStep::Done(Ok(LispVal::Vau(Shared::new(crate::Vau {
                             dynamic_params,
                             elaborated_at,

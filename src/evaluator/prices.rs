@@ -346,6 +346,29 @@ pub(super) fn charge_tree(value: &LispVal) -> Result<(), LispError> {
     Ok(())
 }
 
+/// Charge the length of the list `value`, proper or not.
+pub(super) fn charge_length(value: &LispVal) -> Result<(), LispError> {
+    let mut n = 0;
+    let mut rest = value;
+    while let LispVal::Cons(c) = rest {
+        n += 1;
+        rest = &c.cdr;
+    }
+    charge_kernel_fuel_n(n)
+}
+
+/// Charge for the names that a form binds without evaluating anything for them:
+/// the parameters of a function that it makes, or the variables of a `PROG`.
+/// Paid work pays for them too, because their number is the program's choice.
+pub(super) fn charge_names(n: usize) -> Result<(), LispError> {
+    if n < NAMES_PER_UNIT || !kernel_fuel_armed() {
+        return Ok(());
+    }
+    charged_part(|| charge_kernel_fuel_n((n / NAMES_PER_UNIT) as u64))
+}
+
+const NAMES_PER_UNIT: usize = 8;
+
 /// The text that printing `value` produces, or enough of it to exhaust the
 /// budget.
 fn printed(m: &Meter, value: &LispVal) -> String {
