@@ -17,6 +17,12 @@
   - A typed function that calls a `defstruct-typed` setter signals an error under
     a budget.
 
+- **Lean Lamedh has `read` (#1017)**: a datum from a line of standard input,
+  under the `IO` capability. Rust behavior is unchanged.
+
+- **Lean Lamedh has `read-all-positioned` (#1017)**, so `sgrep-file` can find
+  lines. Rust behavior is unchanged.
+
 - **`keys` and `plist` return entries in the order they were added (#809).**
   The order used to differ from run to run. Replacing a value keeps the key's
   place; a key that is removed and added again goes to the end. The table that
