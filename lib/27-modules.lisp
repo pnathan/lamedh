@@ -183,7 +183,7 @@ module function's name as an inner binding inside the module body."
          (defined ($module-collect-defs module body))
          (renames ($module-merge-renames (getp module "module.locals") defined))
          (rmap ($module-renames-table renames)))
-    (if (module-p module) () (eval (list defmodule module) e))
+    (if (module-p module) () (eval (list 'defmodule module) e))
     (putp module "module.locals" renames)
     (let ((result ()))
       (mapc (lambda (form)

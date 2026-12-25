@@ -349,12 +349,12 @@ Anything not TYPED or informative CHECKED joins the unproven frontier."
                        (princ-to-string sym)))
         (let* ((patched (sexpr-patch lam edits))
                (before (condense-classify (condense-verdict sym))))
-          (eval (cons defun (cons sym (cdr patched))) e)
+          (eval (cons 'defun (cons sym (cdr patched))) e)
           (let ((verdict (condense-verdict sym)))
             (if (and (eq (condense-classify verdict) 'type-error)
                      (not (eq before 'type-error)))
                 (progn
-                  (eval (cons defun (cons sym (cdr lam))) e)
+                  (eval (cons 'defun (cons sym (cdr lam))) e)
                   (error (concat "edit!: rejected, introduces a type error: "
                                  (princ-to-string (cadr verdict)))))
                 (progn
@@ -369,7 +369,7 @@ Anything not TYPED or informative CHECKED joins the unproven frontier."
          (derivations (condense-get sym "condense.derivations")))
     (eval patched e)
     (condense-put sym "condense.laws" laws)
-    (if derivations (eval (cons derive (cons sym derivations)) e) nil)
+    (if derivations (eval (cons 'derive (cons sym derivations)) e) nil)
     (condense-check-type sym)
     (condense-fingerprint! sym)
     (condense-put sym "condense.edits"
@@ -731,7 +731,7 @@ updated with RECORD-WITH. Records the condensation trace; :derive targets
                         (if previous (condense-diff previous expansion) nil))
           (condense-fingerprint! name)
           (if derive-section
-              (eval (cons derive (cons name (cdr derive-section))) e)
+              (eval (cons 'derive (cons name (cdr derive-section))) e)
               nil)
           name)))))
 

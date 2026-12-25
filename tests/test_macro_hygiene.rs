@@ -25,6 +25,7 @@ const CASES: &[(&str, &str)] = &[
         "9",
     ),
     ("(prog1 1 2)", "1"),
+    ("(ignore-errors 1)", "1"),
 ];
 
 const SHADOWED: &[&str] = &[

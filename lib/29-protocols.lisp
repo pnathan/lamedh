@@ -136,10 +136,10 @@ becomes an ordinary (compilable) function."
          (vars ($instance-collect-vars (cons result-ty argtys) ())))
     (if (has-key-p $protocol-instances name)
         ()
-        (eval (list defprotocol name) e))
+        (eval (list 'defprotocol name) e))
     ;; The implementation: an ordinary defun (one-door compiled when
     ;; eligible), registered in the dispatch table under the shape key.
-    (eval `(,defun ,impl-name ,argnames ,@body) e)
+    (eval `(defun ,impl-name ,argnames ,@body) e)
     (sethash $protocol-instances name
              (cons (cons key (eval impl-name e))
                    (gethash $protocol-instances name)))
