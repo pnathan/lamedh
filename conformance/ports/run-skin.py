@@ -116,6 +116,13 @@ def read_cases():
     return out
 
 
+UNBOUND = 'unbound variable: '
+# How Lean says that it lacks something.
+LACKS = (UNBOUND, 'Function not found: ', 'core error: ')
+# A form that Core refuses, which is an error in Rust too.
+MALFORMED = re.compile('core error: malformed ')
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('--bin', default=os.path.join(ROOT, 'lean/.lake/build/bin/lamedh-core-ref'))
@@ -168,15 +175,29 @@ def main():
                 open(paths[-1], 'w').write(source)
             out, rc, err = run([args.bin, '--run', *world, '--each', *paths], 4 * args.timeout)
         got = out.decode('utf-8', 'replace').split('\x1e')[:-1]
-        if rc != 0:
-            got += [f'exit {rc}: {err.strip()[:200]}'] * (len(chunk) - len(got))
-        return [None if g == e else f'got {g[:200]}, want {e}'
-                for g, (_, _, e) in zip(got, chunk)]
+        why = err.split('\x1e')[:-1]
+        missing = f'no result, exit {rc}: {err.strip()[-200:]}'
+        got += [missing] * (len(chunk) - len(got))
+        why += [''] * (len(chunk) - len(why))
+
+        def judge(case, g, reason):
+            _, source, want = case
+            if g != want:
+                return f'got {g[:200]}, want {want}'
+            # An ERROR because Lean lacks a name is no agreement.
+            if g == 'ERROR' and reason.startswith(LACKS) and not MALFORMED.match(reason):
+                _, _, rust = run([args.rust, '--sandbox', '-s', source], args.timeout)
+                if UNBOUND not in rust and 'Function not found: ' not in rust:
+                    return reason
+            return None
+        return [judge(c, g, w) for c, g, w in zip(chunk, got, why)]
 
     names = sorted(os.path.basename(os.path.dirname(p))
                    for p in glob.glob(os.path.join(ROOT, 'examples/*/main.lisp')))
     all_cases = read_cases()
     ids = ['example/' + n for n in names] + [c[0] for c in all_cases]
+    if not any(map(wanted, ids)):
+        sys.exit('no program or case has such a name')
     problems += [f'skin-known-divergences.txt: no such item: {k}' for k in known if k not in ids]
 
     def skipped(cid):

@@ -1385,20 +1385,19 @@ if a rule in Parts II–XI doesn't appear here, it is not optional.
    but is a plausible registry to share with #459's feature list if and
    when that lands, per the discussion on issue #463.
 2. **Destructive cons mutation is not an axis: cons cells must be
-   immutable on every host.** `RPLACA` and `RPLACD` return a **new** cons
-   cell sharing the untouched half of the original
-   (`src/evaluator/builtins_extra.rs`, `BuiltinFunc::Rplaca`/`Rplacd`);
-   the original is never modified. This is required, not incidental: the
-   reference shares cons children structurally between parser output,
-   closure bodies, quasiquote templates, and macro inputs, so in-place
-   mutation would silently alter every value sharing the sub-structure;
-   and it is what makes circular lists impossible, which Part III's
-   printer (no cycle detection) and Part IV's equality rules (defined only
-   for finite structure) rely on. A host built on a language whose native
-   `RPLACA` mutates (CL, for the SBCL port) must not expose that
-   behavior: `RPLACA`/`RPLACD` must be the same non-destructive,
-   new-cell operation on every host, or be omitted, and no primitive may
-   mutate an existing cons cell's car or cdr in place.
+   immutable on every host.** No primitive or library function may change
+   the car or cdr of an existing cons cell. This is required, not
+   incidental: the reference shares cons children structurally between
+   parser output, closure bodies, quasiquote templates, and macro inputs,
+   so in-place mutation would silently alter every value sharing the
+   sub-structure; and it is what makes circular lists impossible, which
+   Part III's printer (no cycle detection) and Part IV's equality rules
+   (defined only for finite structure) rely on. The names that promise
+   such mutation, `RPLACA`, `RPLACD`, `NCONC`, `NREVERSE` and `ATTRIB`, are
+   therefore not part of the language (#817): a host leaves them unbound,
+   and does not bind them to a non-destructive operation or, on a host
+   language whose native `RPLACA` mutates (CL, for the SBCL port), expose
+   that one. A program may define the names itself.
 3. **Whether `BLOCK`/`RETURN-FROM`, `PROG`/`GO`/`RETURN`, `AND`, `OR`,
    `WHILE`, `FOR`, `UNWIND-PROTECT`, `HANDLER-CASE`, and
    `DEFMACRO`/`DEFEXPR` are true native primitives or are derived** from

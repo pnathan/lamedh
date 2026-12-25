@@ -5405,42 +5405,6 @@ Returns a new list with the first occurrence of item (tested by EQUAL) removed. 
 
 ---
 
-### RPLACA
-
-**Type:** `FUNCTION`
-
-**Syntax:** `(rplaca cons new-car)`
-
-Returns a NEW cons cell whose CAR is new-car and whose CDR is the CDR of cons. The argument is not modified: Lamedh cons cells are immutable, so unlike Lisp 1.5's destructive RPLACA this cannot alter shared structure. Use the return value. See the Lamedh manual (Lisp 1.5 differences).
-
-**Examples:**
-```lisp
-(RPLACA (CONS 1 2) 99)  ; => (99 . 2)
-(LET ((X (CONS 1 2))) (RPLACA X 99) X)  ; => (1 . 2)
-```
-
-**See also:** RPLACD, CAR, CONS
-
----
-
-### RPLACD
-
-**Type:** `FUNCTION`
-
-**Syntax:** `(rplacd cons new-cdr)`
-
-Returns a NEW cons cell whose CAR is the CAR of cons and whose CDR is new-cdr. The argument is not modified: Lamedh cons cells are immutable, so unlike Lisp 1.5's destructive RPLACD this cannot create circular structure. Use the return value. See the Lamedh manual (Lisp 1.5 differences).
-
-**Examples:**
-```lisp
-(RPLACD (CONS 1 2) 99)  ; => (1 . 99)
-(LET ((X (LIST 1 2))) (RPLACD X (LIST 9)) X)  ; => (1 2)
-```
-
-**See also:** RPLACA, CDR, CONS
-
----
-
 ### SUBLIS
 
 **Type:** `FUNCTION`

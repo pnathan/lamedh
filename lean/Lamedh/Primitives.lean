@@ -38,7 +38,7 @@ VIII; the Rust reference `src/evaluator/builtins_core.rs`, `apply.rs`,
   exactly, case and irritant included, checked by the `#guard`s in
   `LamedhTest/Primitives.lean`: an arity error is `car requires exactly one
   argument` (the primitive's lower-case name; `lessp requires at least 2
-  args` for `<`; `lambda expected 1 arguments, got N` for `null`, which the
+  args` for `<`; `NULL: expected 1 argument, got N` for `null`, which the
   reference defines as a one-parameter lambda); a type error is `CAR:
   expected a list, got X` and `+: expected a number, got X` (`LESSP` for
   `<`), with `X` the offending operand printed by the reference's `err_val`
@@ -894,7 +894,7 @@ def Prim.apply : Prim → List Value → Store → Outcome
     match args with
     | [.nil] => .ok .t s
     | [_] => .ok .nil s
-    | _ => raise s!"lambda expected 1 arguments, got {args.length}" s
+    | _ => raise s!"NULL: expected 1 argument, got {args.length}" s
   -- The sum of no floats is -0.0, the unit of float addition.
   | .add, args, s =>
     arith "+" (·.foldl F64.add (F64.zero true)) (arithFold "+" (· + ·) (· + ·) 0) args s

@@ -243,9 +243,9 @@ def lookup (s : Store) (ρ : Env) (x : Var) : Outcome :=
       | some (.env bs _) =>
         match nameGet n bs with
         | some v => .ok v s
-        | none => raise s!"Unbound variable: {n}" s
-      | _ => raise s!"Unbound variable: {n}" s
-    | none => raise s!"Unbound variable: {n}" s
+        | none => raise s!"unbound variable: {n}" s
+      | _ => raise s!"unbound variable: {n}" s
+    | none => raise s!"unbound variable: {n}" s
 
 /-- Write `v` to a variable in `ρ` and return `v`. A global or dynamic
 cell that does not exist yet is created in the root frame. -/
@@ -287,11 +287,14 @@ def bindParams (s : Store) : List String → Option String → List Value →
     | some (bs, s₁) => some ((x, v) :: bs, s₁)
     | none => none
 
-/-- The reference's arity message (`lambda expected …`). -/
+/-- `n` arguments, in words. -/
+def argumentCount (n : Nat) : String := s!"{n} argument{if n = 1 then "" else "s"}"
+
+/-- The reference's arity message (`lambda: expected …`). -/
 def arityMessage (ps : List String) (r : Option String) (vs : List Value) : String :=
   match r with
-  | none => s!"lambda expected {ps.length} arguments, got {vs.length}"
-  | some _ => s!"lambda expected at least {ps.length} arguments, got {vs.length}"
+  | none => s!"lambda: expected {argumentCount ps.length}, got {vs.length}"
+  | some _ => s!"lambda: expected at least {argumentCount ps.length}, got {vs.length}"
 
 /-- The first binding of `x` along the frame chain from `ρ`, within `k`
 links. -/
@@ -880,7 +883,7 @@ def applyPrim (ev : Store → Env → Term → Outcome) (ρ : Env) (p : Prim) (v
       | some l =>
         match nameLookup s x (s.nextFree + 1) l with
         | some v => .ok v s
-        | none => raise s!"Unbound variable: {x}" s
+        | none => raise s!"unbound variable: {x}" s
       | none => raise s!"ENVIRONMENT-LOOKUP: expected an environment, got {errVal s e}" s
     | [x, _] => raise s!"ENVIRONMENT-LOOKUP: expected a symbol, got {errVal s x}" s
     | _ => raise "environment-lookup requires exactly 2 arguments" s

@@ -16,9 +16,11 @@ pub(super) fn apply_apply(
     let arg_list = &args[args.len() - 1];
 
     let func = match func_arg {
-        LispVal::Symbol(s) => env
-            .get(&s.borrow().name)
-            .ok_or_else(|| LispError::Generic(format!("Function not found: {}", s.borrow().name))),
+        LispVal::Symbol(s) => env.get(&s.borrow().name).ok_or_else(|| {
+            let name = &s.borrow().name;
+            let suffix = crate::teaching_errors::removed_mutator_suffix(name);
+            LispError::Generic(format!("Function not found: {name}{suffix}"))
+        }),
         _ => Ok(func_arg.clone()),
     }?;
 

@@ -30,8 +30,9 @@ guidance) over prior assumptions about "how Lisp works here."
 - Integers are 64-bit and **wrap** (sets the `OVERFLOW` flag; no bignums).
   `(/ 7 2)` truncates to `3`; `(/ 7.0 2)` → `3.5`. No `float`/`coerce` —
   multiply by `1.0` to convert.
-- `sort`, `rplaca`, `rplacd` are **non-destructive** (return new
-  structure); `nreverse` is just `reverse`. Mutate via hash tables, arrays,
+- Cons cells are **immutable**: there is no `rplaca`, `rplacd`, `nconc` or
+  `nreverse` (use `cons`, `append`, `reverse` and keep the value), and
+  `sort` returns a new list. Mutate via hash tables, arrays,
   `setq`/`setf`/`push`/`pop`/`incf`/`decf` (all present).
 - Container access is **collection-first**: `(gethash table key)`,
   `(aref array index)` — opposite of some CL reflexes. HOFs stay
@@ -87,7 +88,7 @@ guidance) over prior assumptions about "how Lisp works here."
   §4.10 below and `docs/mcp.md`.
 - `lamedh --fuel N` — kernel step budget backstop for one script/`-s`/REPL
   line; arms `WITH-FUEL`, disables native JIT for the metered unit.
-- `lamedh -i file-or-dir` (repeatable, loads before REPL/`-s`), `-s
+- `lamedh -i/--load file-or-dir` (repeatable, loads before REPL/`-s`), `-s
   '(expr)'` (repeatable, one shared env), `-c/--capability NAME`
   (repeatable), `script.lisp arg1 arg2` (batch mode, args in `*ARGV*`).
 
@@ -123,7 +124,7 @@ llms-txt.sh` re-extracts this table on every regeneration).
 | File | Tier | Requirable as | Key functions |
 |------|------|---------------|--------------|
 | `00-core.lisp` | Prelude | — | `DEFUN`, `PROG2`, `CSET`, `CSETQ` |
-| `01-list.lisp` | Prelude | — | `APPEND`, `MEMBER`, `LENGTH`, `REVERSE`, `PAIRLIS`, `NULL`, `NCONC`, `COPY`, `SASSOC`, `MAPC`, `MAPCON` |
+| `01-list.lisp` | Prelude | — | `APPEND`, `MEMBER`, `LENGTH`, `REVERSE`, `PAIRLIS`, `NULL`, `COPY`, `SASSOC`, `MAPC`, `MAPCON` |
 | `02-cxr.lisp` | Prelude | — | All 30 CAR/CDR compositions `CAAR`…`CDDDDR` |
 | `03-meta.lisp` | Prelude | — | `DOCUMENTATION` |
 | `04-predicates.lisp` | Prelude | — | `EQUAL` (structural equality) |
@@ -131,7 +132,7 @@ llms-txt.sh` re-extracts this table on every regeneration).
 | `06-require.lisp` | Prelude | — | `REQUIRE`, `PROVIDE`, `REQUIRE-RELOAD`, `LOADED-MODULES`, `MODULE-INFO` |
 | `07-shell.lisp` | optional | `shell` | `SH`, `SHELL-STDOUT`, `SHELL-STDERR`, `SHELL-EXIT-CODE`, `SHELL-OK-P` |
 | `08-vau.lisp` | Prelude | — | Kernel-style derived forms: `$IF`, `$AND`, `$OR`, `$SEQUENCE` |
-| `09-lisp15.lisp` | optional | `lisp15` | Lisp 1.5 appendix A: `PAIR`, `ATTRIB`, `PROP`, `FLAG`, `REMFLAG`, `MAP`, `SEARCH`, `RECIP`, `SELECT`, `TRACE` |
+| `09-lisp15.lisp` | optional | `lisp15` | Lisp 1.5 appendix A: `PAIR`, `PROP`, `FLAG`, `REMFLAG`, `MAP`, `SEARCH`, `RECIP`, `SELECT`, `TRACE` |
 | `10-testing.lisp` | optional | `testing` | xUnit framework: `DEFTEST`, `ASSERT-EQUAL`, `ASSERT-TRUE`, `ASSERT-FALSE`, `ASSERT-NIL`, `RUN-TESTS`, `CLEAR-TESTS` |
 | `11-optimizer-vau.lisp` | optional | `optimizer-vau` | Source optimizer: `OPTIMIZE-FORM`, `$OPT` |
 | `12-control.lisp` … `18-format.lisp` | Prelude | — | Control flow, functional helpers, strings, sets/hash, conditions, arrays, `FORMAT` |
@@ -157,6 +158,7 @@ llms-txt.sh` re-extracts this table on every regeneration).
 | `45-hashtable.lisp` | optional | `hashtable` | A hash table built from scratch in pure Lamedh (issue #458): open addressing over `TYPED-ARRAY`/`ARRAY`, not the native `HASH-TABLE` builtin -- `MAKE-LHT`/`LHT-GET`/`LHT-PUT!`/`LHT-REMOVE!`/`LHT-KEYS`/`LHT-EACH` |
 | `46-hm-check.lisp` | core | — | The portable Hindley-Milner checker (issue #451): the type vocabulary, unification with row polymorphism and nominal subsumption, the declaration registry, and the bidirectional elaborator over real Lamedh surface syntax — `HM-SEE-TYPE`, `HM-CHECK-LAMBDA`, `HM-CHECK-EXPR`, `HM-VERDICT`, `HM-AUDIT`. Loads before `20-condensation.lisp` so its declaration-plane wrappers see every `declare-type!`/`record-declare`/`variant-declare`/`declare-instance!` the stdlib makes |
 | `47-typed-island.lisp` | core | — | The typed-island front end: freeze (global macros expanded to a fixpoint), the portable compileable-type gate run over a GROUP, and the hand-off to the host kernel with read-back — `TYPED-ISLAND`, `ISLAND-OPTIMIZE`, `ISLAND-FORMS`, `ISLAND-INSTALL!`, `ISLAND-AGREEMENT` |
+| `48-elaborate.lisp` | optional | `elaborate` | The elaborator to Lamedh Core (#889): `CORE-TERM-P`, the well-formedness predicate over the D4 Core term syntax (the same language `lean/Lamedh/Term.lean` reads), and `ELABORATE`, a stub that signals `elaborate: unsupported form` until the elaboration passes land |
 | `97-doc-renderer.lisp` | optional | `doc-renderer` | REPL documentation renderer |
 | `98-help-system.lisp` | optional | `help-system` | `(HELP)`, `(HELP 'fn)`, `(HELP 'categories)` |
 | `99-help-data.lisp` | optional | `help-data` | Structured documentation database for all built-ins |
@@ -359,8 +361,6 @@ MEMBER [f] (member item list) -- Searches for item in list using EQUAL. Returns 
 NTH [f] (nth n list) -- Returns the nth element of a list (0-indexed).
 NTHCDR [f] (nthcdr n list) -- Returns the list after n applications of CDR. (nthcdr 0 list) returns list unchanged; (nthcdr 1 list) is CD...
 REVERSE [f] (reverse list) -- Returns a list with elements in reverse order.
-RPLACA [f] (rplaca cons new-car) -- Returns a NEW cons cell whose CAR is new-car and whose CDR is the CDR of cons. The argument is not modified...
-RPLACD [f] (rplacd cons new-cdr) -- Returns a NEW cons cell whose CAR is the CAR of cons and whose CDR is new-cdr. The argument is not modified...
 SORT [f] (sort list comparator) -- Returns a new list with the same elements as list, sorted according to comparator. The comparator must be a...
 SUBLIS [f] (sublis alist tree) -- Substitutes values from an association list into a tree. For each leaf in tree that matches a key in alist ...
 SUBST [f] (subst new old tree) -- Replaces all occurrences of old with new in tree.

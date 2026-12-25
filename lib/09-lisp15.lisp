@@ -8,13 +8,6 @@
         (t (cons (cons (car x) (car y))
                  (pair (cdr x) (cdr y))))))
 
-;;; ATTRIB[x;e] - change last element of x to point to e (destructive)
-;;; Value is e (the second argument).
-(defun attrib (x e)
-  "Destructively concatenate X and E by changing the last cons of X to point to E."
-  (cond ((null (cdr x)) (rplacd x e) e)
-        (t (attrib (cdr x) e))))
-
 ;;; PROP[x;y;u] - search flat plist x for indicator y
 ;;; If found, return the rest of the list beginning at the value after y.
 ;;; Otherwise call u[] (function of no args).
@@ -94,5 +87,5 @@
 ;;; there is no WITH-MODULE body rewrite and nothing to import.
 (require 'modules)
 (defmodule lisp15
-  (:export pair attrib prop flag remflag map-tails search recip select))
+  (:export pair prop flag remflag map-tails search recip select))
 (provide 'lisp15)

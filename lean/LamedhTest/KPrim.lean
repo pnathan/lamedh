@@ -136,6 +136,36 @@ def form (src : String) : String := run ("(prim eval (quote " ++ src ++ "))")
 #guard form "(eq ($record-new (quote p) 1) ($record-new (quote q) 1))" == "()"
 #guard form "($write-string 5)" == "ERR: $WRITE-STRING: expected a string, got 5"
 
+/-! Floats, characters and typed arrays (#1019, #1021). Core terms have no
+float datum, so the reader makes the floats. -/
+
+/-- Read a surface expression and evaluate it. -/
+def read (src : String) : String := form ("(eval (read-from-string \"" ++ src ++ "\"))")
+
+#guard read "1.5" == "1.5"
+#guard read "3.0" == "3.0"
+#guard read "1e21" == "1000000000000000000000.0"
+#guard read "(+ 0.1 0.2)" == "0.30000000000000004"
+#guard read "(+ 1 0.5)" == "1.5"
+#guard read "(- 0.0 0.0)" == "0.0"
+#guard read "(* 1e200 1e200)" == "inf"
+#guard read "(/ 1.0 3)" == "0.3333333333333333"
+#guard read "(< 1 1.5 2)" == "T"
+#guard read "(= 1 1.0)" == "T"
+#guard read "(eq 1 1.0)" == "()"
+#guard read "(sqrt 2)" == "1.4142135623730951"
+#guard read "($round 'floor -1.5)" == "-2"
+#guard read "($round 'round 2.5)" == "3"
+#guard read "($round 'truncate -1.5)" == "-1"
+#guard read "($kind-of (make-char 97))" == "CHARACTER"
+#guard form "(make-char 97)" == "'a'"
+#guard form "(string->number \"2.50\")" == "2.5"
+#guard form "(string->number \"x\")" == "()"
+#guard form "(array-length* (typed-array 3 (quote int64)))" == "3"
+#guard form "(fetch (typed-array 3 (quote float64)) 0)" == "0.0"
+#guard form "(store (typed-array 3 (quote int64)) 0 (quote a))" ==
+  "ERR: typed array of int64: cannot store A"
+
 /-- The text a term writes. -/
 def written (src : String) : String :=
   match (Datum.parse src).bind Term.ofDatum with

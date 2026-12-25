@@ -97,15 +97,21 @@ def runSupplied (give : String → Bool) (lib : String) (s : Store) (ρ : Env) (
     for p in paths do
       s ← supply lib ρ s p
   return none
+/-- What a condition says. -/
+def conditionText (s : Store) (c : Value) : String :=
+  match KPrim.errorMessage.out [c] s with
+  | .newStr m => m
+  | _ => prin1 s c
 
 /-- Evaluate the forms of a file in order, writing the output of each as it
-completes. `none` after an error, which is reported on stderr. -/
-def runFile (lib path : String) (ρ : Env) (s : Store) : IO (Option Store) := do
-  let fail (s : Store) (m : String) : IO (Option Store) := do
+completes. `error n` when the run is over with exit status `n`: after `(exit
+n)`, or 1 after an error, which is reported on stderr. -/
+def runFile (lib path : String) (ρ : Env) (s : Store) : IO (Except UInt32 Store) := do
+  let fail (s : Store) (m : String) : IO (Except UInt32 Store) := do
     IO.print s.out
     (← IO.getStdout).flush
     IO.eprintln s!"Error: {m} ({path})"
-    return none
+    return .error 1
   match Skin.readAll (← IO.FS.readFile path) with
   | .error e => fail (Skin.takeOutput s).2 e
   | .ok ds =>
@@ -117,25 +123,28 @@ def runFile (lib path : String) (ρ : Env) (s : Store) : IO (Option Store) := do
         IO.print out
         s := s₂
       | some (.err c s₁) =>
-        let text := match KPrim.errorMessage.out [c] s₁ with
-          | .newStr m => m
-          | _ => prin1 s₁ c
-        return ← fail s₁ text
+        return ← fail s₁ (conditionText s₁ c)
+      | some (.throw (.sym "$K-EXIT") (.int n) s₁) =>
+        IO.print s₁.out
+        return .error (n.toNat % 256).toUInt32
       | some (.throw tag v s₁) =>
         return ← fail s₁ s!"no catch for tag {prin1 s₁ tag} (value {prin1 s₁ v})"
       | some .outOfFuel | none => return ← fail (Skin.takeOutput s).2 "step limit"
-    return some s
+    return .ok s
 
-/-- The value of the last of the forms `ds`, printed, or `ERROR`. What they
-write is dropped. -/
-def valueText (lib : String) (s : Store) (ρ : Env) (ds : List Datum.Datum) : IO String := do
+/-- The value of the last of the forms `ds`, printed, and no reason; or
+`ERROR` and the reason. What the forms write is dropped. -/
+def valueText (lib : String) (s : Store) (ρ : Env) (ds : List Datum.Datum) :
+    IO (String × String) := do
   let mut s := s
   let mut text := ""
   for d in ds do
     match ← runSupplied (·.startsWith "lib:") lib s ρ d with
     | some (.ok v s₁) => text := prin1 s₁ v; s := s₁
-    | _ => return "ERROR"
-  return text
+    | some (.err c s₁) => return ("ERROR", conditionText s₁ c)
+    | some (.throw tag _ s₁) => return ("ERROR", s!"no catch for tag {prin1 s₁ tag}")
+    | _ => return ("ERROR", "step limit")
+  return (text, "")
 
 /-- `(setq *argv* '("ARG"…))`. -/
 def argvForm (args : List String) : Datum.Datum :=
@@ -148,7 +157,8 @@ before `--each` into one world, in order. `--args` are `*ARGV*` of the last
 of them, and `--lib` is where the library files that `require` reads are
 (`lib` by default). Then evaluate each file after `--each` in its own copy of
 that world, and write the printed value of its last form, or `ERROR`, and the
-character U+001E. The copy has no capability, as the host that defines the
+character U+001E; the reason of an `ERROR` goes to stderr, with a U+001E
+after each file. The copy has no capability, as the host that defines the
 conformance cases has none (`tests/test_conformance.rs`), and it is given only
 the library files, which need none. -/
 def runFiles (argv : List String) : IO UInt32 := do
@@ -162,24 +172,25 @@ def runFiles (argv : List String) : IO UInt32 := do
   let mut s := World.init.1
   for p in paths.dropLast do
     match ← runFile lib p ρ s with
-    | some s₁ => s := s₁
-    | none => return 1
+    | .ok s₁ => s := s₁
+    | .error n => return n
   if !args.isEmpty then
     match Skin.runForm stepLimit s ρ (argvForm args) with
     | some (.ok _ s₁) => s := s₁
     | _ => IO.eprintln "Error: cannot set *ARGV*"; return 1
   if let some p := paths.getLast? then
     match ← runFile lib p ρ s with
-    | some s₁ => s := s₁
-    | none => return 1
+    | .ok s₁ => s := s₁
+    | .error n => return n
   let s₀ := match s.cells ρ with
     | some (.env bs (.root _)) => s.set ρ (.env bs (.root (some [])))
     | _ => s
   for p in (argv.dropWhile (· != "--each")).drop 1 do
-    let text ← match Skin.readAll (← IO.FS.readFile p) with
+    let (text, reason) ← match Skin.readAll (← IO.FS.readFile p) with
       | .ok ds => valueText lib s₀ ρ ds
-      | .error _ => pure "ERROR"
+      | .error e => pure ("ERROR", e)
     IO.print s!"{text}\x1e"
+    IO.eprint s!"{reason}\x1e"
   return 0
 
 /-- Read all of stdin. -/

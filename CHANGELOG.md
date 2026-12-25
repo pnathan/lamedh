@@ -4,23 +4,37 @@
   loads the optional library modules, `read-file`, `file-exists-p` and
   `read-string` work, `with-capabilities` takes a computed list,
   `sexpr-rename`, `check-type` of a form (by the portable checker) and
-  `defun-typed`/`defun*` (which define the untyped function) are defined.
+  `defun-typed`/`defun*` (which define the untyped function) and `exit` are
+  defined.
   `skin/lamedh FILE [ARG...]` now passes the arguments after the program as
   `*ARGV*` instead of loading them as further files. Still unsupported: the
-  native compiler (`explain-compile`), fuel and sockets.
+  native compiler (`explain-compile`), fuel and sockets. 46 of the 54
+  programs in `examples/` now give Rust's stdout and exit status.
 
-- **Lean Lamedh runs real programs (#1017, #1018).** `lamedh-core-ref --run
-  FILE...` evaluates surface source, and `skin/lamedh FILE` runs a program in
-  the default world: `skin/skin.lisp` defines the surface forms and builtins
-  over Lamedh Core, and the 22 core library files load unmodified. 39 of the
-  54 programs in `examples/` give Rust's stdout and exit status, and 103 of
-  the 145 conformance cases pass from source; the others are listed with an
-  issue in `conformance/ports/skin-known-divergences.txt`, and CI fails on any
-  new difference. Core gains 34 primitives (strings, hash tables, arrays,
-  records, integer division and bits, output) and `eval` of `setq`,
-  `function` and `handler-case`. Not supported: floats and characters
-  (#1019), dynamic variables (#1020), optional modules, files and typed
-  definitions (#1021). Rust behavior is unchanged.
+- **Lean Lamedh runs real programs (#1017, #1018, #1019).** `lamedh-core-ref
+  --run FILE...` evaluates surface source, and `skin/lamedh FILE` runs a
+  program in the default world: `skin/skin.lisp` defines the surface forms and
+  builtins over Lamedh Core, and the 22 core library files load unmodified.
+  41 of the 54 programs in `examples/` give Rust's stdout and exit status, and
+  138 of the 145 conformance cases pass from source; the other seven are about
+  fuel (#809). `conformance/ports/skin-known-divergences.txt` lists each
+  difference with an issue, and CI fails on any new one. Core gains
+  characters, binary64 floats (exact integer arithmetic, so results can be
+  proved), strings, hash tables, arrays, typed arrays, records, integer
+  division and bits, output, and `eval` of `setq`, `function` and
+  `handler-case`. Not supported: `float32` and transcendental functions
+  (#1019) and dynamic variables (#1020). Rust behavior is unchanged.
+- **Breaking: `rplaca`, `rplacd`, `nconc`, `nreverse` and `attrib` are removed
+  (#817).** Their names promise to change a list in place, and cons cells are
+  immutable, so none of them ever did: `(rplaca x 9)` left `x` as it was. A
+  call is now an error that names the replacement, and `lamedh --check`
+  reports a direct call. Replace `(rplaca x v)` with `(cons v (cdr x))`,
+  `(rplacd x v)` with `(cons (car x) v)`, `nconc` with `append` and `nreverse`
+  with `reverse`, and keep the value. `(attrib x e)` returned `e` and changed
+  nothing; use `append`. `mapcon` is unchanged. A program may define the names
+  itself. The SBCL and assembly hosts drop them too, and KERNEL.md Part XII no
+  longer lets a host bind them. Rust embedders: `BuiltinFunc::Rplaca` and
+  `BuiltinFunc::Rplacd` are gone.
 
 - **Breaking: a dynamic declaration governs only code elaborated after it
   (#800, #819, #1007).** `defdynamic`/`defvar` no longer changes definitions

@@ -353,34 +353,7 @@ Uses EQ for comparison.
 
 ---
 
-## Destructive Operations
-
-### RPLACA
-
-**Syntax:** `(rplaca cons new-car)`
-
-Returns a new cons with car replaced. (Non-mutating in Lamedh)
-
-```lisp
-(rplaca '(a . b) 'x)   ; => (X . B)
-```
-
-**Note:** Unlike traditional Lisp, this creates a new cons cell.
-
----
-
-### RPLACD
-
-**Syntax:** `(rplacd cons new-cdr)`
-
-Returns a new cons with cdr replaced. (Non-mutating in Lamedh)
-
-```lisp
-(rplacd '(a . b) 'x)   ; => (A . X)
-(rplacd '(a b c) '(x y)) ; => (A X Y)
-```
-
----
+## Removing Elements
 
 ### EFFACE (DELETE)
 
