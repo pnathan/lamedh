@@ -2951,6 +2951,24 @@ impl LispVal {
     }
 }
 
+/// One message on a [`LispVal::Channel`]: the printed text of a value.
+#[cfg(feature = "concurrency")]
+#[derive(Debug, Clone)]
+pub struct ChannelMessage {
+    /// The value, as the printer writes it.
+    pub text: String,
+    /// In a spawned child's result: the budget that paid for the child, and the
+    /// units the child did not use (docs/fuel.md F7).
+    pub(crate) refund: Option<(u64, u64)>,
+}
+
+#[cfg(feature = "concurrency")]
+impl From<String> for ChannelMessage {
+    fn from(text: String) -> Self {
+        ChannelMessage { text, refund: None }
+    }
+}
+
 /// The payload of a [`LispVal::Channel`] (only present under the `concurrency` feature).
 ///
 /// A channel allows single-producer / single-consumer message passing between
@@ -2965,11 +2983,11 @@ impl LispVal {
 #[derive(Debug)]
 pub struct ChannelObj {
     /// The sending half of the underlying `mpsc` channel.
-    /// `Sender<String>` is `Clone + Send`, so this can be duplicated freely.
-    pub sender: std::sync::mpsc::Sender<String>,
+    /// `Sender` is `Clone + Send`, so this can be duplicated freely.
+    pub sender: std::sync::mpsc::Sender<ChannelMessage>,
     /// The receiving half.  `mpsc::Receiver` is neither `Clone` nor `Sync`,
     /// so we wrap it in a `Mutex` to allow the `ChannelObj` to live behind `Arc`.
-    pub receiver: std::sync::Mutex<std::sync::mpsc::Receiver<String>>,
+    pub receiver: std::sync::Mutex<std::sync::mpsc::Receiver<ChannelMessage>>,
 }
 
 /// Field storage of a [`StructObj`]: up to four fields live inline in the

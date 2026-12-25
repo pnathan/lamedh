@@ -33,9 +33,10 @@ fn a_huge_read_size_is_an_error_or_a_short_read() {
         env.enable_feature("READ-FS");
         let path = std::env::temp_dir().join(format!("lamedh-801-{}", std::process::id()));
         std::fs::write(&path, "abc").unwrap();
-        let path = path.to_str().unwrap();
+        // As a Lisp string: the temporary directory may hold a quote or backslash.
+        let literal = lamedh::printer::print(&lamedh::LispVal::string(path.to_str().unwrap()));
         for n in HUGE {
-            let out = eval_line(&format!("(read-file-section \"{path}\" 0 {n})"), &env);
+            let out = eval_line(&format!("(read-file-section {literal} 0 {n})"), &env);
             assert!(
                 out == "\"abc\"" || out.contains("cannot allocate"),
                 "got: {out}"
@@ -43,12 +44,12 @@ fn a_huge_read_size_is_an_error_or_a_short_read() {
         }
         // The most any allocator can be asked for: always refused.
         let out = eval_line(
-            &format!("(read-file-section \"{path}\" 0 {})", HUGE[1]),
+            &format!("(read-file-section {literal} 0 {})", HUGE[1]),
             &env,
         );
         assert!(out.contains("cannot allocate"), "got: {out}");
         assert_eq!(
-            eval_line(&format!("(read-file-section \"{path}\" 1 1000)"), &env),
+            eval_line(&format!("(read-file-section {literal} 1 1000)"), &env),
             "\"bc\""
         );
         std::fs::remove_file(path).unwrap();

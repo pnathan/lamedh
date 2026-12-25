@@ -4,10 +4,11 @@ Fuel is a budget of computation. The language sets the price of every
 operation, and a fence stops the program when its budget cannot pay for the
 next one. The model is Ethereum's gas.
 
-> **Status: adopted, not implemented.** Paul adopted these rules on #809
-> (2026-12-25). `KERNEL.md` Part X describes what the hosts do today. The rules
-> are to be built after the Rust and Lean differential round and before the Lean
-> proofs. [What changes](#what-changes-from-today) lists the differences.
+> **Status: adopted, partly implemented.** Paul adopted these rules on #809
+> (2026-12-25). The Rust host implements F3 to F7. It does not yet charge size
+> prices, entry prices or the prices of new interpreters, so its counts are
+> lower than the ones here. The other hosts follow `KERNEL.md` Part X.
+> [What changes](#what-changes-from-today) lists what is left.
 
 This is **price list version 1**. A change to any price, or to a rule that
 affects a count, is a new version.
@@ -73,7 +74,9 @@ path, what it spent is subtracted from the enclosing fence. An exhausted fence
 has spent its whole grant.
 
 `kernel-fuel-set!` inside a fence can lower the remaining fuel. The fuel given
-up counts as spent. Raising or disarming it is an error.
+up counts as spent. Raising or disarming it is an error. The one exception is a
+budget that the program armed itself with `kernel-fuel-set!` where nothing else
+had armed one: it limits only itself, so it may raise or disarm that budget.
 
 ### F6. Cleanup after exhaustion
 
@@ -88,7 +91,8 @@ min(256, floor(K / 2))
 or 256 with no enclosing fence. What cleanup uses is subtracted from `K`, so the
 caller keeps at least half of `K` to handle the failure. There is one allowance
 per exhausted fence, and it is not renewed. A charge that the allowance cannot
-pay spends all of it, and the remaining cleanup forms do not run.
+pay spends all of it, and the remaining cleanup forms do not run. During
+cleanup, `(kernel-fuel-remaining)` gives what is left of the allowance.
 
 ### F7. Spawned children
 
@@ -99,6 +103,10 @@ child's result is first received, by `await`, `spawn-value`, `channel-recv` or
 `channel-recv-timeout` on its handle, the unused part returns to the fence that
 paid. A receive that times out returns nothing. If the paying fence has already
 ended, or the result is never received, the unused part is lost.
+
+A child that a fence paid for also pays for its own cleanup. Of its budget `G`,
+`min(256, floor(G / 64))` is held back as its allowance under F6, and it runs on
+the rest. If it is not exhausted, the part held back is unused.
 
 The child's budget pays for the entry price of its body (F9), for running it and
 for sending the result. Outside every fence, `:fuel` limits the child and
@@ -428,9 +436,6 @@ effects and no other way to fail.
 | `keys` returns a different order on each run | The order entries were added |
 | `or`, `and`, `progn` and others copy all their parts before running | Not allowed (F10) |
 | Macro expansion is replayed at every run of a call | Paid once (F9) |
-| A nested fence may take everything | The caller keeps 1/64 (F5) |
-| The 256-unit cleanup allowance is not subtracted from anything | Subtracted from the enclosing fence (F6) |
-| A child is outside its parent's budget | Taken from the parent (F7) |
 | `eval` pays only for steps | The form's size too (F9) |
 | `defun-typed` and `jit-optimize` are refused inside a fence | Allowed (F10) |
 | `sort` compares in an order that Rust's library chooses | Fixed order |

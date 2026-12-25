@@ -85,7 +85,7 @@ fn expect_port_number(args: &[LispVal], i: usize, who: &str) -> Result<u16, Lisp
 
 fn expect_nonneg(args: &[LispVal], i: usize, who: &str) -> Result<usize, LispError> {
     match args.get(i) {
-        Some(LispVal::Number(n)) if *n >= 0 => Ok(*n as usize),
+        Some(LispVal::Number(n)) if *n >= 0 => size_from(who, *n),
         Some(other) => Err(LispError::Generic(format!(
             "{}: expected a non-negative integer, got {}",
             who.to_uppercase(),

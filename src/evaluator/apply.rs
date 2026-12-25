@@ -1605,24 +1605,14 @@ pub(super) fn apply(
                         )));
                     }
                 };
-                // NARROW-ONLY when armed (#320): inside an active fuel
-                // fence a program may lower its own budget but never raise
-                // or disarm it — the only widening path is the WITH-FUEL
-                // special form's own Rust-side restore.
-                if crate::evaluator::core::fuel_fenced()
-                    && let Some(current) = crate::evaluator::kernel_fuel_remaining()
-                {
-                    match requested {
-                        Some(n) if n <= current => {}
-                        _ => {
-                            return Err(LispError::Generic(
-                                "kernel-fuel-set!: cannot widen or disarm inside a fuel fence"
-                                    .to_string(),
-                            ));
-                        }
-                    }
-                }
-                match crate::evaluator::set_kernel_fuel(requested) {
+                let previous =
+                    crate::evaluator::core::fuel_set_from_lisp(requested).map_err(|()| {
+                        LispError::Generic(
+                            "kernel-fuel-set!: cannot widen or disarm inside a fuel fence"
+                                .to_string(),
+                        )
+                    })?;
+                match previous {
                     Some(prev) => Ok(LispVal::Number(prev.min(i64::MAX as u64) as i64)),
                     None => Ok(LispVal::Nil),
                 }
@@ -2801,7 +2791,7 @@ fn read_file_section_bytes(who: &str, args: &[LispVal]) -> Result<Vec<u8>, LispE
         }
     };
     let len = match &args[2] {
-        LispVal::Number(n) if *n >= 0 => *n as usize,
+        LispVal::Number(n) if *n >= 0 => size_from(who, *n)?,
         _ => {
             return Err(LispError::Generic(format!(
                 "{who}: len must be a non-negative integer, got {}",

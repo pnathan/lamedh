@@ -188,6 +188,21 @@
   Rust embedders: `Symbol` gains `proclaimed_at`; `Lambda`, `Fexpr`, `Macro`
   and `Vau` gain `compiled`, `dynamic_params` and `elaborated_at`.
 
+- **Breaking: fuel budgets follow the adopted rules F5 to F7 (#809).** They are
+  in `docs/fuel.md`; size prices come later.
+  - A nested `with-fuel` gets at most what its caller has left less 1/64.
+  - `unwind-protect` cleanup after exhaustion is paid by the enclosing fence: at
+    most 256 units, and at most half of what that fence has left. Outside every
+    other budget it is still 256. A `with-fuel` inside a cleanup form no longer
+    gets a second allowance.
+  - A spawned child's fuel is taken from its parent's budget, and what it does
+    not use comes back when its result is received. It pays for its own cleanup
+    after exhaustion, at most 1/64 of its budget. Before, each child could
+    spend as much as the parent had left.
+  - Code cannot raise or disarm a budget that the host armed (`--fuel`,
+    `set_kernel_fuel`) with `kernel-fuel-set!`.
+  - Rust embedders: `ChannelObj` carries `ChannelMessage` values, made with
+    `ChannelMessage::from(String)`, instead of `String`.
 - **Security: a spawned thread can no longer hold authority its parent lacks
   (#781, #783).** The `spawn-thread` builtin granted whatever capabilities it
   was asked for; only the `spawn` operative that usually calls it checked the
