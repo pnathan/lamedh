@@ -351,9 +351,9 @@ pub(super) fn apply(
             }
             BuiltinFunc::Print => {
                 for arg in args {
-                    print!("{}", crate::printer::print(arg));
+                    crate::host_stdout::write(format_args!("{}", crate::printer::print(arg)))?;
                 }
-                println!();
+                crate::host_stdout::write(format_args!("\n"))?;
                 Ok(LispVal::Nil)
             }
             BuiltinFunc::GetP | BuiltinFunc::PutP => apply_symbol_op(builtin, args, env),
