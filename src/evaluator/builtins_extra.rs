@@ -153,11 +153,8 @@ pub(super) fn apply_io_op(
                     "prin1 requires exactly one argument".to_string(),
                 ));
             }
-            print!("{}", crate::printer::print(&args[0]));
-            use std::io::{self, Write};
-            io::stdout()
-                .flush()
-                .map_err(|e| LispError::Generic(format!("Failed to flush output: {}", e)))?;
+            crate::host_stdout::write(format_args!("{}", crate::printer::print(&args[0])))?;
+            crate::host_stdout::flush()?;
             Ok(args[0].clone())
         }
         BuiltinFunc::Princ => {
@@ -170,18 +167,15 @@ pub(super) fn apply_io_op(
                 LispVal::String(s) => (**s).clone(),
                 other => crate::printer::print(other),
             };
-            print!("{}", output);
-            use std::io::{self, Write};
-            io::stdout()
-                .flush()
-                .map_err(|e| LispError::Generic(format!("Failed to flush output: {}", e)))?;
+            crate::host_stdout::write(format_args!("{output}"))?;
+            crate::host_stdout::flush()?;
             Ok(args[0].clone())
         }
         BuiltinFunc::Terpri => {
             if !args.is_empty() {
                 return Err(LispError::Generic("terpri takes no arguments".to_string()));
             }
-            println!();
+            crate::host_stdout::write(format_args!("\n"))?;
             Ok(LispVal::Nil)
         }
         BuiltinFunc::Spaces => {
@@ -192,9 +186,8 @@ pub(super) fn apply_io_op(
             }
             if let LispVal::Number(n) = &args[0] {
                 let n = (*n).max(0) as usize;
-                print!("{}", " ".repeat(n));
-                use std::io::Write;
-                let _ = std::io::stdout().flush();
+                crate::host_stdout::write(format_args!("{}", " ".repeat(n)))?;
+                crate::host_stdout::flush()?;
                 Ok(LispVal::Nil)
             } else {
                 Err(LispError::Generic(format!(
@@ -370,7 +363,10 @@ pub(super) fn apply_list_processing(
                             }
                         } else {
                             // Warn about malformed alist element
-                            eprintln!("Warning: ASSOC skipping non-cons alist element: {:?}", car);
+                            crate::host_stdout::warn(format_args!(
+                                "Warning: ASSOC skipping non-cons alist element: {:?}",
+                                car
+                            ));
                         }
                         alist = cdr;
                     }

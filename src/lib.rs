@@ -244,6 +244,7 @@ pub mod evaluator;
 #[path = "fmt.rs"]
 pub mod formatter;
 pub(crate) mod fxhash;
+mod host_stdout;
 pub mod jit;
 pub mod optimizer;
 pub mod printer;
@@ -253,6 +254,7 @@ pub mod teaching_errors;
 pub mod test_runner;
 
 pub use evaluator::{DEFAULT_EVAL_DEPTH_LIMIT, eval_depth_limit, set_eval_depth_limit};
+pub use host_stdout::is_stdout_broken_pipe;
 pub use jit::{DEFAULT_TYPED_CALL_DEPTH_LIMIT, set_typed_call_depth_limit, typed_call_depth_limit};
 
 /// Stack size used by [`with_large_stack`]. The tree-walking interpreter uses
@@ -2037,7 +2039,7 @@ impl PortObj {
                 v.extend_from_slice(data);
                 Ok(data.len())
             }
-            PortState::Stdout(s) => s.lock().write(data),
+            PortState::Stdout(s) => s.lock().write(data).map_err(host_stdout::wrap),
             PortState::Stderr(s) => s.lock().write(data),
             PortState::HostWriter(w) => w.write(data),
             PortState::TcpStream(s) => s.write(data),
@@ -2056,7 +2058,7 @@ impl PortObj {
         let mut state = self.state.borrow_mut();
         match &mut *state {
             PortState::File(f) => f.flush(),
-            PortState::Stdout(s) => s.lock().flush(),
+            PortState::Stdout(s) => s.lock().flush().map_err(host_stdout::wrap),
             PortState::Stderr(s) => s.lock().flush(),
             PortState::HostWriter(w) => w.flush(),
             PortState::TcpStream(s) => s.flush(),

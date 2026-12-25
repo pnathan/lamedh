@@ -1002,10 +1002,10 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
 
                         // Check naming convention (*earmuffs*)
                         if !name.starts_with('*') || !name.ends_with('*') || name.len() < 3 {
-                            eprintln!(
+                            crate::host_stdout::warn(format_args!(
                                 "Warning: Dynamic variable '{}' does not follow naming convention *NAME*",
                                 name
-                            );
+                            ));
                         }
 
                         // Mark as dynamic
@@ -1688,10 +1688,10 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
                             if let LispVal::Symbol(s) = item {
                                 let label_name = s.borrow().name.clone();
                                 if let Some(old_idx) = labels.insert(label_name.clone(), i) {
-                                    eprintln!(
+                                    crate::host_stdout::warn(format_args!(
                                         "Warning: PROG has duplicate label '{}' at positions {} and {}. Later label (position {}) will be used.",
                                         label_name, old_idx, i, i
-                                    );
+                                    ));
                                 }
                             }
                         }
@@ -2261,7 +2261,7 @@ pub(super) fn eval_defun_star(
             sym.borrow_mut().plist.remove(WHY_NOT_TYPED_KEY);
             invalidate_call_graph(&name, env);
             if had_unspecified {
-                eprintln!("; defun* {name} : {sig}  [compiled]");
+                crate::host_stdout::warn(format_args!("; defun* {name} : {sig}  [compiled]"));
             }
             Ok(TcoStep::Done(Ok(LispVal::Symbol(sym))))
         }
@@ -2305,7 +2305,9 @@ pub(super) fn eval_defun_star(
             );
             invalidate_call_graph(&name, env);
             if had_hints {
-                eprintln!("; defun* {name}: could not compile ({reason}); using untyped lambda");
+                crate::host_stdout::warn(format_args!(
+                    "; defun* {name}: could not compile ({reason}); using untyped lambda"
+                ));
             }
             Ok(TcoStep::Done(Ok(LispVal::Symbol(sym))))
         }

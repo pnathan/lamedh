@@ -217,7 +217,8 @@ Stage 1 is built and tested (`src/jit.rs`, `src/jit/tests.rs`, `examples/typed_j
   two types — and *unresolved/ambiguous* — variable still free). Explicit
   annotations are principal-type pins; a `let-typed` binding may **omit** its type
   (`(name init)`) to have it inferred from the initializer, the one
-  surface-compatible inferable position today. This is the foundation the
+  surface-compatible inferable position today. `let-typed` binds sequentially, as
+  `let*` does; `let` binds in parallel in compiled code too (#789). This is the foundation the
   array/string element types (#137/#138) monomorphize on.
 - **Arrays & strings (#137/#138).** `(array T)` with the element type *inferred*
   (`(array n)`/`(fetch a i)`/`(store a i v)`/`(array-length* a)`); a string is
