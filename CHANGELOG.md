@@ -8,6 +8,11 @@
   away. It used to keep the old body, and a call could end the process.
 - **`case` works in a program that defines its own `member` (#1071).**
 
+- **Lean Lamedh has `sin`, `cos`, `tan`, `exp`, `log`, `float-equal`,
+  `float-lessp`, `float-greaterp` and `expt` with a float exponent (#1017).**
+  The transcendental ones are the host's C library, as in Rust. `float32` is
+  still missing. Rust behavior is unchanged.
+
 - **Typed functions cost what their source costs under a fuel budget (#809).**
   A call of a compiled `defun`, `defun*` or `defun-typed` function now runs its
   Lisp source while a budget is armed. Before, a typed function was charged once

@@ -253,6 +253,22 @@ def toFloat : Value → Option (BitVec 64)
   | .float x => some x
   | _ => none
 
+/-- The function of the host's C library that `$libm` names: what the reference
+calls, so the two agree to the last bit. Lean cannot reduce its `Float`
+in proofs, so nothing can be proved about these results. -/
+def hostLibm (op : String) (x y : BitVec 64) : Option (BitVec 64) :=
+  let f (b : BitVec 64) := Float.ofBits (UInt64.ofNat b.toNat)
+  let r : Option Float := match op with
+    | "SIN" => some (f x).sin
+    | "COS" => some (f x).cos
+    | "TAN" => some (f x).tan
+    | "EXP" => some (f x).exp
+    | "LOG" => some (f x).log
+    | "EXPT" => some ((f x).pow (f y))
+    | "SAME-BITS" => some (if x = y then 1.0 else 0.0)
+    | _ => none
+  r.map fun r => BitVec.ofNat 64 r.toBits.toNat
+
 /-- The operands as floats, or the first that is not a number. -/
 def toFloats : List Value → Except Value (List (BitVec 64))
   | [] => .ok []
@@ -900,6 +916,25 @@ def KPrim.out (p : KPrim) (args : List Value) (s : Store) : KOut :=
       match toFloat v with
       | some x => .val (.float (F64.sqrt x))
       | none => .fail s!"SQRT: expected a number, got {errVal s v}"
+  | .libm =>
+    -- `($libm 'NAME x)`; `($libm 'EXPT x y)` and `($libm 'SAME-BITS x y)`,
+    -- which answers 1.0 or 0.0, take two numbers.
+    let run (op : String) (v w : Value) :=
+      match toFloat v, toFloat w with
+      | some x, some y =>
+        match hostLibm op x y with
+        | some r => KOut.val (.float r)
+        | none => .fail s!"$LIBM: no function {op}"
+      | none, _ => .fail s!"{op}: expected a number, got {errVal s v}"
+      | _, none => .fail s!"{op}: expected a number, got {errVal s w}"
+    match args with
+    | [.sym op, v] =>
+      if op == "EXPT" || op == "SAME-BITS" then .fail s!"$LIBM: {op} takes two numbers"
+      else run op v v
+    | [.sym op, v, w] =>
+      if op == "EXPT" || op == "SAME-BITS" then run op v w
+      else .fail s!"$LIBM: {op} takes one number"
+    | _ => .fail "$libm requires a name and numbers"
   | .makeChar =>
     one "make-char" fun v =>
       match v with

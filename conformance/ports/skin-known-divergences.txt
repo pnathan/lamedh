@@ -5,9 +5,9 @@
 # Not comparable, and the native type checker
 example/monte-carlo-pi an unseeded RANDOM: Rust's output differs from run to run (#1019)
 
-# The native compiler, and a transcendental float function
+# The native compiler
 example/typed-numerics EXPLAIN-COMPILE reports the native compiler, which there is none of (#1021)
-example/lamed-nebula SIN (#1019)
+example/lamed-nebula EXPLAIN-COMPILE, as typed-numerics (#1021)
 
 # Fuel has no settled meaning (#809)
 example/fibonacci STEP-COUNT counts fuel (#809)

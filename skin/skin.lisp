@@ -458,16 +458,25 @@
     (let* ((r ($k-power b n 1)) (bad (flag-set-p 'overflow)))
       (if flagged (set-flag 'overflow) (clear-flag 'overflow))
       (if bad (error "exponentiation overflow") r)))))
+;; Repeated squaring while the exponent is a 32-bit one; past that the
+;; reference takes the C library's power of the magnitude and the sign by parity.
 (def $k-float-power (lambda (b n)
-  (if (< n 0) (/ 1.0 ($k-power b (- 0 n) 1.0)) ($k-power b n 1.0))))
-(def expt (lambda (b n)
-  (if (if (numberp b) (numberp n) ())
-      (if (floatp n)
-          (error "core error: expt with a float exponent is not supported")
-          (if (if (fixp b) (not (< n 0)) ()) ($k-int-power b n)
-              ($k-float-power (float b) n)))
-      (error (concat "EXPT: expected numbers, got " (prin1-to-string b) " and "
-                     (prin1-to-string n))))))
+  (if (if (< n -2147483648) t (< 2147483647 n))
+      (let* ((negative (eq (substring (prin1-to-string b) 0 1) "-"))
+             (m ($libm 'expt (if negative (* -1.0 b) b) (* 1.0 n))))
+        (if (if negative (eq (logand n 1) 1) ()) (* -1.0 m) m))
+      (if (< n 0) (/ 1.0 ($k-power b (- 0 n) 1.0)) ($k-power b n 1.0)))))
+(def expt (lambda args
+  (if (eq ($k-len args 0) 2) () (error "expt requires 2 args"))
+  (let ((b (car args)) (n (car (cdr args))))
+    (if (if (numberp b) (numberp n) ())
+        (if (floatp n)
+            ($libm 'expt (* 1.0 b) n)
+            (if (if (fixp b) (not (< n 0)) ())
+                (if (< 4294967295 n) (error "exponent too large") ($k-int-power b n))
+                ($k-float-power (* 1.0 b) n)))
+        (error (concat "EXPT: expected numbers, got " (prin1-to-string b) " and "
+                       (prin1-to-string n)))))))
 
 ;;; Symbols
 
