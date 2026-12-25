@@ -269,20 +269,26 @@ evaluation position. BOUND lists the lexically bound names at FORM."
                    (opt-walk-list (cdr args)
                                   (append (opt-symbols (car args)) bound)
                                   hook))))
-      ((and (eq head 'for) (consp args) (consp (car args)))
+      ((and (eq head 'for) (consp args) (consp (car args))
+            (opt-proper-list-p (car args)))
        (let ((spec (car args)))
          (cons head
                (cons (cons (car spec) (opt-walk-list (cdr spec) bound hook))
                      (opt-walk-list (cdr args) (cons (car spec) bound) hook)))))
       ((and (eq head 'defun-typed) (consp args) (consp (cdr args)))
-       (let ((inner (append (opt-symbols (car args))
-                            (opt-symbols (cadr args))
-                            bound)))
+       (let ((inner (append (opt-param-names (cadr args)) bound)))
          (cons head
                (cons (car args)
                      (cons (cadr args)
                            (opt-walk-list (cddr args) inner hook))))))
       (t form))))
+
+;;; The names a DEFUN-TYPED parameter list ((NAME TYPE) ...) binds.
+(defun opt-param-names (params)
+  (cond ((atom params) nil)
+        ((consp (car params))
+         (cons (car (car params)) (opt-param-names (cdr params))))
+        (t (cons (car params) (opt-param-names (cdr params))))))
 
 (defun opt-all-clauses-p (clauses)
   (cond ((null clauses) t)
@@ -322,6 +328,7 @@ evaluation position. BOUND lists the lexically bound names at FORM."
         ((atom form) (or (not (symbolp form)) (opt-keyword-p form)))
         (t (and (eq (car form) 'quote)
                 (consp (cdr form))
+                (null (cddr form))
                 (atom (cadr form))))))
 
 ;;; A quiet form assigns nothing, calls nothing but the primitives above,
@@ -360,6 +367,15 @@ evaluation position. BOUND lists the lexically bound names at FORM."
         (t (and (opt-all-quiet-p (car clauses) bound)
                 (opt-all-quiet-clauses-p (cdr clauses) bound)))))
 
+;;; A parameter list LAMBDA cannot reject: distinct names, no &-keywords.
+(defun opt-plain-params-p (params)
+  (and (opt-proper-list-p params)
+       (opt-all-bindable-p params)
+       (opt-distinct-p params)
+       (not (member '&rest params))
+       (not (member '&optional params))
+       (not (member '&key params))))
+
 ;;; A total form is quiet and cannot signal, so it may be deleted outright.
 (defun opt-total-p (form &rest bound-arg)
   "Return T if evaluating FORM has no effect and cannot signal an error."
@@ -369,7 +385,10 @@ evaluation position. BOUND lists the lexically bound names at FORM."
       ((atom form) (or (not (null (member form bound))) (opt-global-p form)))
       ((not (opt-proper-list-p form)) nil)
       ((eq (car form) 'quote) (= (length form) 2))
-      ((eq (car form) 'lambda) (not (null (cddr form))))
+      ((eq (car form) 'lambda)
+       (and (consp (cdr form))
+            (consp (cddr form))
+            (opt-plain-params-p (cadr form))))
       ((not (opt-std-op-p (car form) bound)) nil)
       ((or (eq (car form) 'list)
            (and (member (car form) '(cons eq)) (= (length form) 3))
@@ -612,7 +631,7 @@ has more than one form (#784)."
   (cond
     ((atom form) nil)
     ((eq (car form) 'quote) nil)
-    ((member (car form) '(let let* lambda for prog))
+    ((and (member (car form) '(let let* lambda for prog)) (consp (cdr form)))
      (or (not (null (member sym (opt-symbols (cadr form)))))
          (opt-rebound-p sym (car (cdr form)))
          (opt-rebound-p sym (cdr (cdr form)))))
@@ -633,7 +652,7 @@ has more than one form (#784)."
               (cons (cadr form)
                     (cons params
                           (opt-walk-list (cdddr form)
-                                         (opt-symbols params)
+                                         (opt-param-names params)
                                          hook)))))
       form))
 
@@ -647,9 +666,9 @@ BOUND is an optional list of locally-bound names that shadow globals."
 
 ;;; ── COLLAPSE-FRAMES pass ──────────────────────────────────────────────────
 ;;;
-;;; 1. (let ((x e)) body) → body[x←e] when the body is quiet, refers to x once
-;;;    and does so before evaluating anything else (this includes the identity
-;;;    (let ((x e)) x) → e).
+;;; 1. (let ((x e)) x) → e, and (let ((x e)) body) → body[x←e] when e and the
+;;;    body are quiet and x is referred to once, before anything else is
+;;;    evaluated.
 ;;; 2. (let outer (let inner body)) → (let merged body) when the names are
 ;;;    disjoint, and the inner inits are quiet and use no outer name.
 
@@ -658,8 +677,13 @@ BOUND is an optional list of locally-bound names that shadow globals."
     (if (and body (consp (cadr form)) (null (cdr (cadr form))))
         (let ((var (car (car (cadr form))))
               (init (cadr (car (cadr form)))))
-          (if (and (= (opt-count-refs var (car body)) 1)
-                   (opt-first-use-p var (car body)))
+          ;; The body's operator is looked up before its operands are
+          ;; evaluated, so only a quiet initializer, which cannot redefine
+          ;; it, may move into an operand position.
+          (if (or (eq (car body) var)
+                  (and (opt-quiet-p init bound)
+                       (= (opt-count-refs var (car body)) 1)
+                       (opt-first-use-p var (car body))))
               (opt-subst init var (car body))
               form))
         form)))
@@ -709,9 +733,27 @@ BOUND is an optional list of locally-bound names that shadow globals."
 
 ;;; ─── Top-level entry point ────────────────────────────────────────────────
 
+;;; The functions FORM itself redefines. Its calls to them mean something else
+;;; than they do now, so the passes treat those names as locally bound.
+(defun opt-redefined (form)
+  (cond
+    ((atom form) nil)
+    ((eq (car form) 'quote) nil)
+    (t (let ((rest (append (opt-redefined (car form))
+                           (opt-redefined (cdr form)))))
+         (if (and (member (car form) '(def define defun defun* defmacro defexpr setq))
+                  (consp (cdr form))
+                  (symbolp (cadr form))
+                  (not (null (cadr form)))
+                  (opt-global-p (cadr form))
+                  (functionp (opt-global-value (cadr form))))
+             (cons (cadr form) rest)
+             rest)))))
+
 (defun optimize-form (form)
   "Run Lisp-level passes, frame-collapse, then the builtin constant-folder on FORM."
-  (optimize (opt-collapse-frames (opt-pass form))))
+  (let ((bound (opt-redefined form)))
+    (optimize (opt-collapse-frames (opt-pass form bound) bound))))
 
 ;;; ─── $opt vau ────────────────────────────────────────────────────────────
 ;;;

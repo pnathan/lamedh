@@ -107,6 +107,35 @@ fn rules_and_identities_respect_errors_shadowing_and_types() {
     }
 }
 
+#[test]
+fn redefinitions_and_malformed_forms_keep_their_meaning() {
+    for form in [
+        "(progn (defun car (x) 99) (car (cons 1 2)))",
+        "(progn (setq + -) (+ 5 1))",
+        "(let ((x (progn (setq car cdr) '(1 2)))) (car x))",
+        "(progn (quote 1 2) 3)",
+        "(let ((u (quote 1 2))) 3)",
+        "(progn (lambda 5 1) 2)",
+        "(progn (lambda (t) 1) 2)",
+        "(for (i . 1) i)",
+    ] {
+        let env = setup();
+        let plain = observe(&env, form);
+        let env = setup();
+        let optimized = observe(&env, &format!("(eval (optimize-form '{form}))"));
+        assert_eq!(plain, optimized, "optimize-form changed {form}");
+    }
+    // The return type and function name are not variables of the body.
+    let env = setup();
+    assert_eq!(
+        eval_line(
+            "(optimize-form '(defun-typed (f int64) ((x int64)) (progn int64 x)))",
+            &env
+        ),
+        "(DEFUN-TYPED (F INT64) ((X INT64)) (PROGN INT64 X))"
+    );
+}
+
 /// Whatever is written under an operative head comes back unchanged.
 #[test]
 fn operative_operands_are_returned_as_written() {

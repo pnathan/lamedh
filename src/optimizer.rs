@@ -174,7 +174,34 @@ fn list_to_vec(v: &LispVal) -> Option<Vec<LispVal>> {
 ///
 /// Returns the original value cloned if no rewrite applies.
 pub fn optimize(expr: &LispVal) -> LispVal {
-    rewrite(expr, &mut Vec::new())
+    let mut bound = Vec::new();
+    redefined_ids(expr, &mut bound);
+    rewrite(expr, &mut bound)
+}
+
+/// The functions `expr` itself redefines: its calls to them mean something
+/// else than they do now, so they are treated as locally bound.
+fn redefined_ids(expr: &LispVal, out: &mut Vec<u32>) {
+    let LispVal::Cons(cell) = expr else {
+        return;
+    };
+    if let LispVal::Symbol(s) = &cell.car {
+        let name = s.borrow().name.clone();
+        if name == "QUOTE" {
+            return;
+        }
+        if matches!(
+            name.as_str(),
+            "DEF" | "DEFINE" | "DEFUN" | "DEFUN*" | "DEFMACRO" | "DEFEXPR" | "SETQ"
+        ) && let LispVal::Cons(rest) = &cell.cdr
+            && let LispVal::Symbol(target) = &rest.car
+            && target.borrow().value.is_some()
+        {
+            out.push(target.borrow().id);
+        }
+    }
+    redefined_ids(&cell.car, out);
+    redefined_ids(&cell.cdr, out);
 }
 
 fn symbol_id(v: &LispVal) -> Option<u32> {
@@ -184,14 +211,13 @@ fn symbol_id(v: &LispVal) -> Option<u32> {
     }
 }
 
-/// Every symbol in a parameter list.
-fn param_ids(v: &LispVal, out: &mut Vec<u32>) {
-    match v {
-        LispVal::Cons(c) => {
-            param_ids(&c.car, out);
-            param_ids(&c.cdr, out);
+/// The names a `DEFUN-TYPED` parameter list `((name type) ...)` binds.
+fn param_ids(params: &LispVal, out: &mut Vec<u32>) {
+    for p in list_to_vec(params).unwrap_or_default() {
+        match &p {
+            LispVal::Cons(c) => out.extend(symbol_id(&c.car)),
+            other => out.extend(symbol_id(other)),
         }
-        other => out.extend(symbol_id(other)),
     }
 }
 
@@ -310,7 +336,6 @@ fn rewrite(expr: &LispVal, bound: &mut Vec<u32>) -> LispVal {
             // (defun-typed spec params body...): only the body is code.
             "DEFUN-TYPED" if args.len() >= 3 => {
                 let depth = bound.len();
-                param_ids(&args[0], bound);
                 param_ids(&args[1], bound);
                 let mut parts = args[..2].to_vec();
                 parts.extend(rewrite_all(&args[2..], bound));

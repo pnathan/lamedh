@@ -128,12 +128,12 @@ Returns the rule name."
                          (setq $opt-bound outer))))
            (if ($rules-shadowed-p result bound) form result))))))
 
-(defun apply-rules (form)
+(defun apply-rules (form &rest bound-arg)
   "FORM rewritten bottom-up by the rulebook: children first, then rules
 retried at each node to a bounded fixpoint. Only forms in evaluation
 positions are visited (OPT-WALK): QUOTE/QUASIQUOTE subtrees and the operands
 of macros, fexprs, operatives and unknown operators pass through untouched."
-  (opt-walk form nil #'$rules-node))
+  (opt-walk form (car bound-arg) #'$rules-node))
 
 ;;; ------------------------------------------------------------------
 ;;; Hook into the optimizer pipeline: this redefinition upgrades
@@ -144,7 +144,9 @@ of macros, fexprs, operatives and unknown operators pass through untouched."
 (defun optimize-form (form)
   "Run Lisp-level passes, the rulebook (APPLY-RULES), frame-collapse, then
 the builtin constant-folder on FORM."
-  (optimize (opt-collapse-frames (apply-rules (opt-pass form)))))
+  (let ((bound (opt-redefined form)))
+    (optimize (opt-collapse-frames (apply-rules (opt-pass form bound) bound)
+                                   bound))))
 
 ;;; ------------------------------------------------------------------
 ;;; The starter rulebook: small, safe, and each one a worked example of
