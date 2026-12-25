@@ -2695,8 +2695,6 @@ elaborate it against the names ENV binds, then run the Core term in ENV."
                    nil))
               ((eq h 'lambda)
                ($sub-term (caddr tm) (append ($sub-names (cadr tm)) bound)))
-              ;; the Lean reader has no #ignore yet (#776)
-              ((and (eq h 'vau) (eq (cadr (cadr tm)) '#ignore)) (list 'ignore-marker))
               ((eq h 'vau) ($sub-term (caddr tm) (append (cadr tm) bound)))
               ((eq h 'let)
                (or ($sub-first (lambda (b) ($sub-term (cadr b) bound)) (cadr tm))

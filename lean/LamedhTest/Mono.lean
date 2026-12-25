@@ -96,10 +96,10 @@ theorem applyPrim_ext {ev ev'} (h : Ext2 ev ev') (ρ : Env) (p : Prim) (vs : Lis
     · rfl
   · rfl
 
-theorem applyFn_ext {ev ev'} (h : Ext2 ev ev') (ρ : Env) (fv : Value) (vs : List Value)
-    (s : Store) (hne : applyFn ev ρ fv vs s ≠ .outOfFuel) :
-    applyFn ev' ρ fv vs s = applyFn ev ρ fv vs s := by
-  unfold applyFn at hne ⊢
+theorem applyPlain_ext {ev ev'} (h : Ext2 ev ev') (ρ : Env) (fv : Value) (vs : List Value)
+    (s : Store) (hne : applyPlain ev ρ fv vs s ≠ .outOfFuel) :
+    applyPlain ev' ρ fv vs s = applyPlain ev ρ fv vs s := by
+  unfold applyPlain at hne ⊢
   split
   · rename_i l
     simp only at hne
@@ -124,6 +124,22 @@ theorem callOperative_ext {ev ev'} (h : Ext2 ev ev') (ρ : Env) (o e : String) (
   unfold callOperative at hne ⊢
   exact h _ _ _ hne
 
+theorem callWithValues_ext {ev ev'} (h : Ext2 ev ev') (ρ : Env) (q : Value) (vs : List Value)
+    (s : Store) (hne : callWithValues ev ρ q vs s ≠ .outOfFuel) :
+    callWithValues ev' ρ q vs s = callWithValues ev ρ q vs s := by
+  unfold callWithValues at hne ⊢
+  cases hq : operativeOf s q with
+  | some p => simp only [hq] at hne ⊢; exact callOperative_ext h _ _ _ _ _ _ _ hne
+  | none => rfl
+
+theorem applyFn_ext {ev ev'} (h : Ext2 ev ev') (ρ : Env) (fv : Value) (vs : List Value)
+    (s : Store) (hne : applyFn ev ρ fv vs s ≠ .outOfFuel) :
+    applyFn ev' ρ fv vs s = applyFn ev ρ fv vs s := by
+  unfold applyFn at hne ⊢
+  cases hq : valuesOperative s fv with
+  | some p => simp only [hq] at hne ⊢; exact callOperative_ext h _ _ _ _ _ _ _ hne
+  | none => simp only [hq] at hne ⊢; exact applyPlain_ext h _ _ _ _ hne
+
 theorem dispatchOn_ext {ev ev'} (h : Ext2 ev ev') (ρ : Env) (fv ops : Value) (s : Store)
     (hne : dispatchOn ev ρ fv ops s ≠ .outOfFuel) :
     dispatchOn ev' ρ fv ops s = dispatchOn ev ρ fv ops s := by
@@ -137,15 +153,23 @@ theorem dispatchOn_ext {ev ev'} (h : Ext2 ev ev') (ρ : Env) (fv ops : Value) (s
     split
     · rename_i args heq
       rw [heq] at hne; simp only at hne
-      have he : Ext (fun s t => ev s ρ t) (fun s t => ev' s ρ t) := fun s t hh => h s ρ t hh
-      by_cases ha : evalArgs (fun s t => ev s ρ t) s (args.map (formTerm s (s.nextFree + 1))) = .stop .outOfFuel
-      · rw [ha] at hne; exact absurd rfl hne
-      · rw [evalArgs_ext he s _ ha]
-        cases hargs : evalArgs (fun s t => ev s ρ t) s (args.map (formTerm s (s.nextFree + 1))) with
-        | ok vs s₂ =>
-          rw [hargs] at hne; simp only at hne ⊢
-          exact applyFn_ext h _ _ _ _ hne
-        | stop o => rfl
+      cases hu : isUnwrapped s fv with
+      | true =>
+        simp only [hu, ↓reduceIte] at hne ⊢
+        exact applyFn_ext h _ _ _ _ hne
+      | false =>
+        simp only [hu, Bool.false_eq_true, ↓reduceIte] at hne ⊢
+        have he : Ext (fun s t => ev s ρ t) (fun s t => ev' s ρ t) := fun s t hh => h s ρ t hh
+        by_cases ha : evalArgs (fun s t => ev s ρ t) s (args.map (formTerm s (s.nextFree + 1))) = .stop .outOfFuel
+        · rw [ha] at hne; exact absurd rfl hne
+        · rw [evalArgs_ext he s _ ha]
+          cases hargs : evalArgs (fun s t => ev s ρ t) s (args.map (formTerm s (s.nextFree + 1))) with
+          | ok vs s₂ =>
+            rw [hargs] at hne
+            cases hw : wrappedOf s fv with
+            | some q => simp only [hw] at hne ⊢; exact callWithValues_ext h _ _ _ _ hne
+            | none => simp only [hw] at hne ⊢; exact applyFn_ext h _ _ _ _ hne
+          | stop o => rfl
     · rfl
 
 theorem eval_mono : ∀ n m, n ≤ m → ∀ s ρ t,

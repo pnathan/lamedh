@@ -70,24 +70,31 @@
 (def $k-string! (lambda (who x)
   (if (stringp x) x (error (concat who ": expected a string, got " (prin1-to-string x))))))
 
-;;; Application. To APPLY, an operative receives the arguments as its
-;;; operands; FUNCALL and the functions that map take functions only.
+;;; Application. An operative that is applied to values receives them as its
+;;; operands, and the environment of the caller (#776). So FUNCALL, APPLY and
+;;; MAPCAR are wrapped operatives, which receive that environment.
 
 (def $k-quote-each (lambda (xs)
   (if (null xs) () (cons (list 'quote (car xs)) ($k-quote-each (cdr xs))))))
-(def $k-apply (lambda (f args)
-  (eval (cons f (if ($k-operative-p f) args ($k-quote-each args))) $k-global)))
-(def $k-function! (lambda (f)
+(def $k-apply (lambda (f args) ($k-apply-in f args $k-global)))
+(def $k-apply-in (lambda (f args env)
+  (eval (cons f (if ($k-operative-p f) args ($k-quote-each args))) env)))
+;; A function that applies F to its arguments, called from ENV: F itself unless
+;; F, bare or wrapped, is an operative, which receives that environment. A
+;; macro is refused, since it transforms code.
+(def $k-callable (lambda (f env)
   (if (eq ($kind-of f) 'function) f
-      (error
-        (if (macrop f)
-            "Not a function: <macro> (a macro transforms unevaluated code and cannot be applied)"
-            (if ($k-operative-p f)
-                "Not a function: <vau> (an operative receives unevaluated operands and cannot be applied)"
+    (if (eq ($kind-of f) 'wrapped)
+      (wrap (vau (args #ignore) (eval (cons f ($k-quote-each args)) env)))
+      (if (if ($k-operative-p f) (not (macrop f)) ())
+          (wrap (vau (args #ignore) (eval (cons f args) env)))
+          (error
+            (if (macrop f)
+                "Not a function: <macro> (a macro transforms unevaluated code and cannot be applied)"
                 (concat "Not a function: " (if (symbolp f) "the symbol " "") (prin1-to-string f)
                         (if (symbolp f)
                             (concat " (pass the function it names with #'" (prin1-to-string f) ")")
-                            ""))))))))
+                            "")))))))))
 ;; FUNCALL, APPLY and SORT take the name of a function too.
 (def $k-named (lambda (f)
   (if (symbolp f)
@@ -103,17 +110,21 @@
                                (prin1-to-string (car xs))))))
         (car xs))
       (cons (car xs) ($k-spread (cdr xs))))))
-(def apply (lambda (f . args)
-  (let ((g ($k-named f)))
-    ($k-apply (if ($k-operative-p g) g ($k-function! g)) ($k-spread args)))))
+(def apply (wrap (vau (xs env)
+  (if (null (cdr xs)) (error "APPLY requires a function and an argument list")
+      (let ((g ($k-named (car xs))))
+        ($k-apply-in (if ($k-operative-p g) g ($k-callable g env)) ($k-spread (cdr xs)) env))))
+  :read))
 ;; One and two arguments to a function need no form to be built.
-(def funcall (lambda (f . args)
-  (if (eq ($kind-of f) 'function)
-      (if (null args) (f)
-          (if (null (cdr args)) (f (car args))
-              (if (null (cdr (cdr args))) (f (car args) (car (cdr args)))
-                  ($k-apply f args))))
-      ($k-apply ($k-function! ($k-named f)) args))))
+(def funcall (wrap (vau (xs env)
+  (if (null xs) (error "funcall requires at least one argument")
+      (if (eq ($kind-of (car xs)) 'function)
+          (if (null (cdr xs)) ((car xs))
+              (if (null (cdr (cdr xs))) ((car xs) (car (cdr xs)))
+                  (if (null (cdr (cdr (cdr xs)))) ((car xs) (car (cdr xs)) (car (cdr (cdr xs))))
+                      ($k-apply-in (car xs) (cdr xs) env))))
+          ($k-apply-in ($k-callable ($k-named (car xs)) env) (cdr xs) env))))
+  :read))
 
 (def append (lambda xs
   (if (null xs) ()
@@ -126,15 +137,20 @@
   (if (null ls) () (if (null (car ls)) t ($k-any-null (cdr ls))))))
 (def $k-map1 (lambda (f xs acc)
   (if (null xs) ($k-rev acc ())
-      (progn
-        (if (consp xs) ($k-function! f)
-            (error (concat "MAPCAR: expected a proper list, got tail " (prin1-to-string xs))))
-        ($k-map1 f (cdr xs) (cons (f (car xs)) acc))))))
+      (if (consp xs) ($k-map1 f (cdr xs) (cons (f (car xs)) acc))
+          (error (concat "MAPCAR: expected a proper list, got tail " (prin1-to-string xs)))))))
 (def $k-map (lambda (f ls acc)
   (if ($k-any-null ls) ($k-rev acc ())
-      ($k-map f ($k-map1 cdr ls ()) (cons ($k-apply ($k-function! f) ($k-map1 car ls ())) acc)))))
-(def mapcar (lambda (f xs . more)
-  (if (null more) ($k-map1 f xs ()) ($k-map f (cons xs more) ()))))
+      ($k-map f ($k-map1 cdr ls ()) (cons ($k-apply f ($k-map1 car ls ())) acc)))))
+;; What is not a function is an error once there is something to apply it to.
+(def mapcar (wrap (vau (args env)
+  (if (null (cdr args)) (error "mapcar requires a function and at least one list")
+      (if ($k-any-null (cdr args)) ()
+          (if (null (cdr (cdr args)))
+              (if (consp (car (cdr args))) ($k-map1 ($k-callable (car args) env) (car (cdr args)) ())
+                  ($k-map1 car (car (cdr args)) ()))
+              ($k-map ($k-callable (car args) env) (cdr args) ())))))
+  :read))
 
 (def $k-nth (lambda (n xs) (if (null xs) () (if (eq n 0) (car xs) ($k-nth (- n 1) (cdr xs))))))
 (def nth (lambda (n xs)
@@ -144,11 +160,14 @@
   (if (fixp n) (if (< n 0) () ($k-nthcdr n xs))
       (error (concat "NTHCDR: expected a number as first argument, got " (prin1-to-string n))))))
 (def $k-nthcdr (lambda (n xs) (if (eq n 0) xs (if (consp xs) ($k-nthcdr (- n 1) (cdr xs)) ()))))
-(def $k-maplist (lambda (f xs acc)
+(def $k-maplist (lambda (f xs acc env)
   (if (null xs) ($k-rev acc ())
-      (if (consp xs) ($k-maplist f (cdr xs) (cons (($k-function! f) xs) acc))
+      (if (consp xs) ($k-maplist f (cdr xs) (cons (($k-callable f env) xs) acc) env)
           (error (concat "MAPLIST: expected a proper list, got tail " (prin1-to-string xs)))))))
-(def maplist (lambda (f xs) ($k-maplist f xs ())))
+(def maplist (wrap (vau (args env)
+  (if (eq ($k-len args 0) 2) ($k-maplist (car args) (car (cdr args)) () env)
+      (error "maplist requires exactly two arguments")))
+  :read))
 (def last (lambda (xs) (if (consp xs) (if (consp (cdr xs)) (last (cdr xs)) xs) xs)))
 (def assoc (lambda (key al)
   (if (null al) ()
@@ -189,14 +208,20 @@
 (def $k-merge (lambda (a b lt acc)
   (if (null a) ($k-rev acc b)
       (if (null b) ($k-rev acc a)
-          (if (funcall lt (car b) (car a))
+          (if (lt (car b) (car a))
               ($k-merge a (cdr b) lt (cons (car b) acc))
               ($k-merge (cdr a) b lt (cons (car a) acc)))))))
-(def sort (lambda (xs lt)
-  (let ((n ($k-len xs 0)))
-    (if (< n 2) xs
-        (let ((h (/ n 2)))
-          ($k-merge (sort ($k-take h xs) lt) (sort ($k-drop h xs) lt) lt ()))))))
+(def $k-sort (lambda (xs n lt)
+  (if (< n 2) xs
+      (let ((h (/ n 2)))
+        ($k-merge ($k-sort ($k-take h xs) h lt) ($k-sort ($k-drop h xs) (- n h) lt) lt ())))))
+(def sort (wrap (vau (args env)
+  (if (eq ($k-len args 0) 2)
+      (let ((n ($k-len (car args) 0)))
+        (if (< n 2) (car args)
+            ($k-sort (car args) n ($k-callable ($k-named (car (cdr args))) env))))
+      (error "sort requires exactly two arguments: (sort list comparator)")))
+  :read))
 
 ;;; Macros: a macro is an operative that expands its operands and evaluates
 ;;; the expansion in the caller's environment. $k-macros pairs each with its
@@ -213,7 +238,19 @@
 (def macrop (lambda (x)
   (if ($k-operative-p x) (if ($k-assq x $k-macros) t ()) ())))
 (def functionp (lambda (x)
-  (if (eq ($kind-of x) 'function) t (if ($k-operative-p x) (not (macrop x)) ()))))
+  (if (if (eq ($kind-of x) 'function) t (eq ($kind-of x) 'wrapped)) t
+      (if ($k-operative-p x) (not (macrop x)) ()))))
+;; A macro is an operative here and no operative to the program.
+(def $k-wrap wrap)
+(def wrap (lambda xs
+  (if (if (consp xs) (macrop (car xs)) ())
+      (error "WRAP: expected an operative, got <macro>")
+      ($k-apply $k-wrap xs))))
+(def $k-unwrap unwrap)
+(def unwrap (lambda xs
+  (if (if (consp xs) (macrop (car xs)) ())
+      (error "UNWRAP: expected an applicative, got <macro>")
+      ($k-apply $k-unwrap xs))))
 (def defmacro (vau (ops e)
   (environment-define (car ops) (eval (cons 'macro (cdr ops)) e) e)))
 (def $k-value (lambda (s)
@@ -237,8 +274,8 @@
     (if ($k-memq '&rest ps)
         (error "&REST is not supported in fexpr parameter lists (only &REST is)") ())
     (if (if (consp ps) (null (cdr ps)) ())
-        (vau (args env) (f args))
-        (vau (args env) ($k-apply f args))))))
+        (vau (args #ignore) (f args))
+        (vau (args #ignore) ($k-apply f args))))))
 (def $k-fexpr-tail (lambda ()
   (error "fexpr parameter list is (args env) — it takes no rest tail")))
 (def defexpr (vau (ops e)

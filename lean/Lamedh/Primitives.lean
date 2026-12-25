@@ -92,7 +92,8 @@ IV): structural on conses and on conditions (message text and data),
 value equality on integers, characters, symbols and strings, numeric equality
 on floats with NaN equal to itself (`F64.same`), operation on primitives,
 parameter lists, body and the identical captured environment on closures
-and operatives, brand and fields on records, identity on environments,
+and operatives, brand and fields on records, what they were made of on wrapped and unwrapped
+values, identity on environments,
 arrays and hash tables. Different kinds are never
 equal. It is `EQUAL` on Core values, and `EQ` everywhere except on two
 conses. -/
@@ -114,6 +115,8 @@ def valueEq : Nat → Store → Value → Value → Bool
         | some (.prim p), some (.prim q) => p == q
         | some c@(.closure ..), some d@(.closure ..) => c == d
         | some c@(.operative ..), some d@(.operative ..) => c == d
+        | some (.wrapped x), some (.wrapped y) => valueEq n s x y
+        | some (.unwrapped x), some (.unwrapped y) => valueEq n s x y
         | some (.condition m₁ d₁), some (.condition m₂ d₂) => m₁ == m₂ && valueEq n s d₁ d₂
         | some (.record b₁ vs₁), some (.record b₂ vs₂) =>
           b₁ == b₂ && vs₁.length == vs₂.length &&
@@ -340,6 +343,23 @@ cell) is proved once, for `KOut.run`, not once for each primitive.
 Arities and messages are the reference's, checked against it by
 `conformance/ports/run-skin.py` and the `#guard`s of `LamedhTest/KPrim.lean`. -/
 
+/-- The reserved name of an environment parameter that receives no caller
+environment (`#ignore`, RFC #776 item 4). No frame binds it. -/
+def ignoreName : String := "#IGNORE"
+
+/-- The environment view an applicative made by `wrap` declares (#776,
+decision 1): `ignore` (the default) sees no caller environment; `read` (the
+explicit `:read`) may see it. -/
+inductive EnvView where
+  | ignore
+  | read
+deriving Repr, DecidableEq
+
+/-- Whether `view` admits an operative whose environment parameter is `e`. -/
+def EnvView.admits : EnvView → String → Bool
+  | .ignore, e => e == ignoreName
+  | .read, _ => true
+
 /-- What a library primitive does. -/
 inductive KOut where
   /-- Return a value; the store is unchanged. -/
@@ -352,6 +372,10 @@ inductive KOut where
   | newStr : String → KOut
   | newRecord : String → List Value → KOut
   | newCondition : String → Value → KOut
+  /-- Allocate the applicative of an operative, or the operative of an
+  applicative (`wrap`, `unwrap`). -/
+  | newWrapped : Value → KOut
+  | newUnwrapped : Value → KOut
   /-- Allocate a proper list. -/
   | list : List Value → KOut
   /-- Replace the contents of the array or hash table at a location, and
@@ -468,6 +492,8 @@ def KOut.run (r : KOut) (s : Store) : Outcome :=
   | .newStr x => let (l, s₁) := s.alloc (.str x); .ok (.loc l) s₁
   | .newRecord b vs => let (l, s₁) := s.alloc (.record b vs); .ok (.loc l) s₁
   | .newCondition m d => let (l, s₁) := s.alloc (.condition m d); .ok (.loc l) s₁
+  | .newWrapped v => let (l, s₁) := s.alloc (.wrapped v); .ok (.loc l) s₁
+  | .newUnwrapped v => let (l, s₁) := s.alloc (.unwrapped v); .ok (.loc l) s₁
   | .list vs => let (v, s₁) := allocList s vs; .ok v s₁
   | .setArray l vs v =>
     match s.cells l with
@@ -516,7 +542,8 @@ def kindOf (s : Store) : Value → String
     | some (.cons ..) => "CONS"
     | some (.str _) => "STRING"
     | some (.env ..) => "ENVIRONMENT"
-    | some (.closure ..) | some (.prim _) | some (.wrapped _) => "FUNCTION"
+    | some (.closure ..) | some (.prim _) => "FUNCTION"
+    | some (.wrapped _) => "WRAPPED"
     | some (.operative ..) | some (.unwrapped _) => "OPERATIVE"
     | some (.condition ..) => "CONDITION"
     | some (.array .any _) => "ARRAY"
@@ -608,6 +635,38 @@ def elemOf : ElemTy → Value → Option Value
   | .float64, .float x => some (.float x)
   | _, _ => none
 
+/-- `(wrap v)` under `view`: `v`'s own applicative when `v` was unwrapped, else
+a new applicative over the operative `v`, if the view admits it. -/
+def wrapOut (s : Store) (view : EnvView) (v : Value) : KOut :=
+  let no := KOut.fail s!"WRAP: expected an operative, got {errVal s v}"
+  match v with
+  | .loc l =>
+    match s.cells l with
+    | some (.operative _ e _ _) =>
+      if view.admits e then .newWrapped v
+      else .fail ("WRAP: this operative receives its caller's environment; name its " ++
+        "environment parameter #ignore, or allow it with (wrap operative :read)")
+    | some (.unwrapped f) => .val f
+    | _ => no
+  | _ => no
+
+/-- `(unwrap f)`: the operative `f` was made of, or a new one that applies the
+closure or primitive `f` to its operands as they are. -/
+def unwrapOut (s : Store) (f : Value) : KOut :=
+  let no := KOut.fail s!"UNWRAP: expected an applicative, got {errVal s f}"
+  match f with
+  | .loc l =>
+    match s.cells l with
+    | some (.wrapped q) => .val q
+    | some (.closure ..) | some (.prim _) => .newUnwrapped f
+    | some (.record b _) =>
+      if b = "SOME" || b = "NONE" then
+        .fail (s!"UNWRAP: expected an applicative, got {errVal s f} (use unwrap-option for " ++
+          "the value in an Option)")
+      else no
+    | _ => no
+  | _ => no
+
 /-- What library primitive `p` does on the evaluated `args`. -/
 def KPrim.out (p : KPrim) (args : List Value) (s : Store) : KOut :=
   let one (name : String) (k : Value → KOut) : KOut :=
@@ -624,6 +683,13 @@ def KPrim.out (p : KPrim) (args : List Value) (s : Store) : KOut :=
         .val (.sym (Datum.upperString x))
       | _, none => .fail s!"INTERN: expected a string or symbol, got {errVal s v}"
   | .kindOf => one "$kind-of" fun v => .val (.sym (Lamedh.kindOf s v))
+  | .wrap =>
+    match args with
+    | [v] | [v, .sym ":IGNORE"] => wrapOut s .ignore v
+    | [v, .sym ":READ"] => wrapOut s .read v
+    | [_, w] => .fail s!"WRAP: the environment view must be :ignore or :read, got {errVal s w}"
+    | _ => .fail "wrap takes an operative and an optional environment view"
+  | .unwrap => one "unwrap" (unwrapOut s)
   | .concat =>
     match args.find? (fun v => (strOf s v).isNone) with
     | some v => .fail s!"CONCAT: expected strings, got {errVal s v}"

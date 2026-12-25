@@ -55,11 +55,15 @@ open LamedhTest.Eval
 #guard run "(opapp (global CAR) (quote (1 2)))" ==
   "ERR: core error: opapp operator is not an operative: <builtin>"
 #guard run "(opapp (quote 1))" == "ERR: core error: opapp operator is not an operative: 1"
--- An operative is not applicable through app:
--- (funcall (vau (o e) o) 1 2)
---   => Error: Not a function: <vau> (an operative receives unevaluated operands and cannot be applied)
-#guard run "(app (vau (o e) (lex 0 0)) (quote 1) (quote 2))" ==
-  "ERR: Not a function: <vau> (an operative receives unevaluated operands and cannot be applied)"
+-- Through app an operative receives the list of the values (#776):
+-- (funcall (vau (o e) o) 1 2) => (1 2)
+#guard run "(app (vau (o e) (lex 0 0)) (quote 1) (quote 2))" == "(1 2)"
+-- (funcall (unwrap (lambda (a b) (cons b a))) 1 2) => (2 . 1)
+#guard run "(app (prim unwrap (lambda (a b) (prim cons (lex 0 1) (lex 0 0)))) (quote 1) (quote 2))"
+  == "(2 . 1)"
+-- ((wrap (vau (o e) o) :read) (+ 1 2) 4) => (3 4)
+#guard run "(dispatch (prim wrap (vau (o e) (lex 0 0)) (quote :read)) (+ 1 2) 4)" == "(3 4)"
+#guard run "(dispatch (prim unwrap (global CONS)) (+ 1 2) x)" == "((+ 1 2) . X)"
 
 /-! ## dispatch: the operator kind is tested at run time (D1) -/
 

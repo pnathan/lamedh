@@ -6,10 +6,9 @@ import LamedhTest.Eval
 # Tests for `wrap`, `unwrap` and application to values (#776, #924)
 
 The values are built by evaluating a Core term in the initial world; the
-specified operations of `Lamedh.Wrap` then act on that store. Nothing
-here compares with the reference, which has no `wrap` yet; the expected
+specified operations of `Lamedh.Wrap` then act on that store. The expected
 results are those of decisions 1 and 2 of #776 and the laws of
-`Lamedh.Spec`.
+`Lamedh.Spec`; `skin/tests/wrap.lisp` is the comparison with the reference.
 -/
 
 namespace LamedhTest.Wrap
@@ -90,12 +89,12 @@ def unwrappedC (_q c : Value) (s : Store) : Option (Value × Store) := unwrapVal
       | some (w, s₁) => (wrapValue s₁ .read w).isNone
       | none => false
   | none => false
--- a wrapped value prints as an applicative, an unwrapped one as an operative
+-- each prints with what it was made of
 #guard match setup with
   | some (q, c, s) =>
     match wrapValue s .read q, unwrapValue s c with
     | some (w, s₁), some (u, s₂) =>
-      printValue 10 s₁ w == "<lambda>" && printValue 10 s₂ u == "<vau>"
+      printValue 10 s₁ w == "<wrapped <vau>>" && printValue 10 s₂ u == "<unwrapped <lambda>>"
     | _, _ => false
   | none => false
 
@@ -149,13 +148,6 @@ def withIgnoring : Option (Value × Value × Store) :=
 #guard applyOn wrapped "(1 2)" == "(1 2)"
 #guard applyOn closure "(1 2)" == "(2 . 1)"
 #guard applyOn unwrappedC "(1 2)" == "(2 . 1)"
--- the reference today: `applyFn` still rejects a bare operative
-#guard match setup with
-  | some (q, _, s) =>
-    showOutcome (applyFn ev root q [] s) ==
-      "ERR: Not a function: <vau> (an operative receives unevaluated operands and cannot be applied)"
-  | none => false
-
 /-! ## Called with unevaluated operands -/
 
 -- a bare operative receives the operands as written
@@ -167,6 +159,55 @@ def withIgnoring : Option (Value × Value × Store) :=
 -- its unwrap receives them as written and applies the closure to them
 #guard dispatchOn' unwrappedC "(1 2)" == "(2 . 1)"
 #guard dispatchOn' unwrappedC "((+ 1 2) 4)" == "(4 + 1 2)"
+
+/-! ## The primitives
+
+`wrap` and `unwrap` answer as `wrapValue` and `unwrapValue` do. -/
+
+theorem wrap_run (s : Store) (view : EnvView) (v w : Value) (s₁ : Store)
+    (h : wrapValue s view v = some (w, s₁)) : (wrapOut s view v).run s = .ok w s₁ := by
+  unfold wrapValue at h
+  unfold wrapOut
+  cases v with
+  | loc l =>
+    simp only at h ⊢
+    split at h <;> rename_i hc <;> simp only [hc]
+    · split at h <;> rename_i ha
+      · cases h; rw [ite_eq_left ha]; rfl
+      · cases h
+    · cases h; rfl
+    · cases h
+  | _ => cases h
+
+theorem unwrap_run (s : Store) (f u : Value) (s₁ : Store)
+    (h : unwrapValue s f = some (u, s₁)) : (unwrapOut s f).run s = .ok u s₁ := by
+  unfold unwrapValue at h
+  unfold unwrapOut
+  cases f with
+  | loc l =>
+    simp only at h ⊢
+    split at h <;> rename_i hc <;> try simp only [hc]
+    · cases h; rfl
+    · cases h; rfl
+    · cases h; rfl
+    · cases h
+  | _ => cases h
+
+/-- When `wrapValue` gives nothing, the primitive signals an error. -/
+theorem wrap_run_none (s : Store) (view : EnvView) (v : Value)
+    (h : wrapValue s view v = none) : ∃ m, (wrapOut s view v).run s = raise m s := by
+  unfold wrapValue at h
+  unfold wrapOut
+  cases v with
+  | loc l =>
+    simp only at h ⊢
+    split at h <;> rename_i hc <;> simp only [hc]
+    · split at h <;> rename_i ha
+      · cases h
+      · rw [ite_eq_right ha]; exact ⟨_, rfl⟩
+    · cases h
+    · exact ⟨_, rfl⟩
+  | _ => exact ⟨_, rfl⟩
 
 /-! ## Proofs of the laws (T3, #924)
 
@@ -262,12 +303,12 @@ theorem wrapUnwrap : Lamedh.Spec.WrapUnwrap := by
 theorem bareOperativeApplies : Lamedh.Spec.BareOperativeApplies := by
   intro ev ρ fv vs s o e body cenv h
   obtain ⟨l, rfl, hc⟩ := operativeOf_some h
-  simp only [applyW, hc, callWithValues, h]
+  simp only [applyW, applyFn, valuesOperative, hc, h]
 
 theorem wrappedApplyIsOperativeApply : Lamedh.Spec.WrappedApplyIsOperativeApply := by
   intro ev ρ view q w vs s s₁ hs hq hw
   obtain ⟨l, o, e, body, cenv, rfl, hc, rfl, rfl⟩ := wrapValue_inv hq hw
-  simp only [applyW, alloc_new, alloc_old hs _ hc]
+  simp only [applyW, applyFn, valuesOperative, operativeOf, alloc_new, alloc_old hs _ hc]
 
 theorem applyIsEvalUnwrap : Lamedh.Spec.ApplyIsEvalUnwrap := by
   intro ev ρ view q f u vs s s₁ hs hq hw hu
@@ -276,12 +317,19 @@ theorem applyIsEvalUnwrap : Lamedh.Spec.ApplyIsEvalUnwrap := by
   cases hu
   have h₁ := alloc_old hs (.wrapped (.loc l)) hc
   have h₂ := allocList_old (alloc_wf hs (.wrapped (.loc l))) vs h₁
-  simp only [dispatchW, h₂, dispatchOn, operativeOf, applyW, alloc_new, callWithValues, h₁]
+  simp only [dispatchW, h₂, dispatchOn, operativeOf, applyW, applyFn, valuesOperative, alloc_new, h₁]
 
 theorem wrappedDispatchEvaluates : Lamedh.Spec.WrappedDispatchEvaluates := by
   intro ev ρ view q f ops args s s₁ _ hq hw ha
   obtain ⟨l, o, e, body, cenv, rfl, _, rfl, rfl⟩ := wrapValue_inv hq hw
-  simp only [dispatchW, alloc_new, ha]
+  have hl : listParts (s.alloc (.wrapped (.loc l))).2
+      ((s.alloc (.wrapped (.loc l))).2.nextFree + 1) ops = (args, .nil) := by
+    unfold properList at ha
+    split at ha
+    · rename_i heq; cases ha; exact heq
+    · cases ha
+  simp only [dispatchW, dispatchOn, operativeOf, isUnwrapped, wrappedOf, alloc_new, hl,
+    Bool.false_eq_true, ↓reduceIte]
   rfl
 
 theorem wrapIgnoreAdmits : Lamedh.Spec.WrapIgnoreAdmits := by

@@ -38,7 +38,7 @@ both branches of `if`, the last term of `seq`, the body of `let`, `letrec`
 and `dynbind`, and, on a call, the body of the closure or operative. Three
 points:
 
-- `eval` as a primitive, and a `handle` clause body, are non-tail there
+- `eval` of one argument, and a `handle` clause body, are non-tail there
   although nothing remains to be done after them. They get the frame `pass`,
   which does nothing: it stands for the reference's nested `eval`.
 - `orElse a b` is internal and has no row there. `b` is a tail position:
@@ -93,6 +93,8 @@ inductive ArgsThen where
   | dynbind : List String → Term → ArgsThen
   | prim : Prim → ArgsThen
   | app : Value → ArgsThen
+  /-- Call the operative that the operator wraps. -/
+  | values : Value → ArgsThen
 
 /-- One non-tail position being evaluated, and what its outcome is for. -/
 inductive Frame where
@@ -204,7 +206,7 @@ def enterClosure (s : Store) (fv : Value) (vs : List Value) : Option Config :=
 with the operand list `ops`, in its new frame (as `callOperative`). -/
 def enterOperative (s : Store) (ρ : Env) (q : String × String × Term × Env) (ops : Value) :
     Config :=
-  let (fr, s₁) := s.alloc (.env [(q.1, ops), (q.2.1, .loc ρ)] (childOf s q.2.2.2))
+  let (fr, s₁) := s.alloc (.env (operativeFrame q.1 q.2.1 ops ρ) (childOf s q.2.2.2))
   ⟨q.2.2.1, fr, s₁⟩
 
 /-- The form the primitive `p` evaluates, if `p` is `eval` and `vs` suits. -/
@@ -225,10 +227,15 @@ def primOf (s : Store) : Value → Option Prim
     | _ => none
   | _ => none
 
-/-- Apply a primitive. `eval` is not a tail call (`docs/core.md`). -/
+/-- Is an evaluation by `eval` of the arguments `vs` a tail call? Only with a
+given environment (`docs/core.md`, #776). -/
+def evalKont (vs : List Value) (K : Kont) : Kont :=
+  if vs.length = 2 then K else .pass :: K
+
+/-- Apply a primitive. -/
 def primStep (ρ : Env) (p : Prim) (vs : List Value) (s : Store) (K : Kont) : State :=
   match enterEval s ρ p vs with
-  | some c => .eval c (.pass :: K)
+  | some c => .eval c (evalKont vs K)
   | none => .ret (applyPrim noEval ρ p vs s) K
 
 /-- Is `fv` a closure that takes `n` arguments? -/
@@ -240,12 +247,41 @@ def takesArgs (s : Store) (fv : Value) (n : Nat) : Bool :=
     | _ => false
   | _ => false
 
-/-- Apply `fv` to `vs`: the body of a closure runs under `K` itself. The
+/-- What applying the closure or primitive `fv` enters as a tail call: the body
+of a closure, or the form that `eval` was given with an environment. -/
+def enterPlain (s : Store) (ρ : Env) (fv : Value) (vs : List Value) : Option Config :=
+  match enterClosure s fv vs with
+  | some c => some c
+  | none =>
+    match primOf s fv with
+    | some p => if vs.length = 2 then enterEval s ρ p vs else none
+    | none => none
+
+/-- What applying `fv` to values enters as a tail call: the body of the
+operative it is or wraps, or `enterPlain` of what it is or was made of. -/
+def enterApply (s : Store) (ρ : Env) (fv : Value) (vs : List Value) : Option Config :=
+  match valuesOperative s fv with
+  | some q =>
+    let (ops, s₁) := allocList s vs
+    some (enterOperative s₁ ρ q ops)
+  | none => enterPlain s ρ (underlying s fv) vs
+
+/-- The body that calling `fv` on operands that gave `vs` enters: `s` is the
+store before the operands were evaluated, `s'` the one after. -/
+def enterDispatched (s s' : Store) (ρ : Env) (fv : Value) (vs : List Value) : Option Config :=
+  match wrappedOf s fv with
+  | some q =>
+    (operativeOf s' q).map fun p =>
+      let (ops, s₁) := allocList s' vs
+      enterOperative s₁ ρ p ops
+  | none => enterApply s' ρ fv vs
+
+/-- Apply the closure or primitive `fv` to `vs`: the body of a closure runs under `K` itself. The
 arity is tested before the call so that `enterClosure` owns the store: were
 the store still needed after it, each call would copy every cell.
-`applyStep_eq` (`LamedhTest/CEKSim.lean`) says that the last case of the
+`plainStep_eq` (`LamedhTest/CEKSim.lean`) says that the last case of the
 inner `match` is not reached. -/
-def applyStep (ρ : Env) (fv : Value) (vs : List Value) (s : Store) (K : Kont) : State :=
+def plainStep (ρ : Env) (fv : Value) (vs : List Value) (s : Store) (K : Kont) : State :=
   if takesArgs s fv vs.length then
     match enterClosure s fv vs with
     | some c => .eval c K
@@ -253,7 +289,15 @@ def applyStep (ρ : Env) (fv : Value) (vs : List Value) (s : Store) (K : Kont) :
   else
     match primOf s fv with
     | some p => primStep ρ p vs s K
-    | none => .ret (applyFn noEval ρ fv vs s) K
+    | none => .ret (applyPlain noEval ρ fv vs s) K
+
+/-- Apply `fv` to `vs`: the body it enters runs under `K` itself. -/
+def applyStep (ρ : Env) (fv : Value) (vs : List Value) (s : Store) (K : Kont) : State :=
+  match valuesOperative s fv with
+  | some q =>
+    let (ops, s₁) := allocList s vs
+    .eval (enterOperative s₁ ρ q ops) K
+  | none => plainStep ρ (underlying s fv) vs s K
 
 /-! ## Lists of terms -/
 
@@ -268,6 +312,12 @@ def ArgsThen.run (k : ArgsThen) (ρ : Env) (vs : List Value) (s : Store) (K : Ko
     .eval ⟨body, ρ, s₁⟩ (pushRestore (savesOf s ρ saved) K)
   | .prim p => primStep ρ p vs s K
   | .app fv => applyStep ρ fv vs s K
+  | .values q =>
+    match operativeOf s q with
+    | some p =>
+      let (ops, s₁) := allocList s vs
+      .eval (enterOperative s₁ ρ p ops) K
+    | none => .ret (raise "core error: not an operative" s) K
 
 /-- Evaluate the terms after those that gave `vs`, then go on with `k`. -/
 def argsStep (k : ArgsThen) (ρ : Env) (vs : List Value) (ts : List Term) (s : Store) (K : Kont) :
@@ -297,7 +347,9 @@ def dispatchStep (ρ : Env) (fv ops : Value) (s : Store) (K : Kont) : State :=
   | some q => .eval (enterOperative s ρ q ops) K
   | none =>
     match properList s ops with
-    | some args => argsStep (.app fv) ρ [] (args.map (formTerm s (s.nextFree + 1))) s K
+    | some args =>
+      if isUnwrapped s fv then applyStep ρ fv args s K
+      else argsStep ((wrappedOf s fv).elim (.app fv) .values) ρ [] (args.map (formTerm s (s.nextFree + 1))) s K
     | none => .ret (dispatchOn noEval ρ fv ops s) K
 
 /-! ## The transition function -/
@@ -516,14 +568,19 @@ inductive TailInto (D : List (Env × String)) : Config → Config → Prop where
       TailInto D ⟨.dynbind bs body, ρ, s⟩
         ⟨body, ρ, (dynInstall ρ s₁ ((bs.map Prod.fst).zip vs)).2⟩
 
-/-- `TailCall a b`: `a` is a call of a closure or an operative, and `b` is
-the callee's body in its new frame. The premises evaluate the operator and
+/-- `TailCall a b`: `a` is a call of a closure, an operative or `eval` with an
+environment, and `b` is the callee's body in its new frame, or the form in that
+environment. The premises evaluate the operator and
 the operands. -/
 inductive TailCall : Config → Config → Prop where
   | app {n s s₁ s₂ ρ f args fv vs b} : eval n s ρ f = .ok fv s₁ →
       evalArgs (fun s t => eval n s ρ t) s₁ args = .ok vs s₂ →
-      enterClosure s₂ fv vs = some b →
+      enterApply s₂ ρ fv vs = some b →
       TailCall ⟨.app f args, ρ, s⟩ b
+  | evalIn {n s s₁ ρ name p args vs b} : Prim.ofName name = some p →
+      evalArgs (fun s t => eval n s ρ t) s args = .ok vs s₁ → vs.length = 2 →
+      enterEval s₁ ρ p vs = some b →
+      TailCall ⟨.prim name args, ρ, s⟩ b
   | opapp {n s s₁ s₂ ρ f ds fv q ops} : eval n s ρ f = .ok fv s₁ →
       operativeOf s₁ fv = some q → quoteDatum s₁ (datumOfList ds) = (ops, s₂) →
       TailCall ⟨.opapp f ds, ρ, s⟩ (enterOperative s₂ ρ q ops)
@@ -537,16 +594,25 @@ inductive TailCall : Config → Config → Prop where
       TailCall ⟨.dispatchV f ops, ρ, s⟩ (enterOperative s₁ ρ q ops)
   | dispatchClosure {n s s₁ s₂ s₃ ρ f ds fv ops args vs b} : eval n s ρ f = .ok fv s₁ →
       quoteDatum s₁ (datumOfList ds) = (ops, s₂) →
-      operativeOf s₂ fv = none → properList s₂ ops = some args →
+      operativeOf s₂ fv = none → isUnwrapped s₂ fv = false → properList s₂ ops = some args →
       evalArgs (fun s t => eval n s ρ t) s₂ (args.map (formTerm s₂ (s₂.nextFree + 1))) =
         .ok vs s₃ →
-      enterClosure s₃ fv vs = some b →
+      enterDispatched s₂ s₃ ρ fv vs = some b →
       TailCall ⟨.dispatch f ds, ρ, s⟩ b
   | dispatchVClosure {n s s₁ s₂ ρ f ops fv args vs b} : eval n s ρ f = .ok fv s₁ →
-      operativeOf s₁ fv = none → properList s₁ ops = some args →
+      operativeOf s₁ fv = none → isUnwrapped s₁ fv = false → properList s₁ ops = some args →
       evalArgs (fun s t => eval n s ρ t) s₁ (args.map (formTerm s₁ (s₁.nextFree + 1))) =
         .ok vs s₂ →
-      enterClosure s₂ fv vs = some b →
+      enterDispatched s₁ s₂ ρ fv vs = some b →
+      TailCall ⟨.dispatchV f ops, ρ, s⟩ b
+  | dispatchUnwrapped {n s s₁ s₂ ρ f ds fv ops args b} : eval n s ρ f = .ok fv s₁ →
+      quoteDatum s₁ (datumOfList ds) = (ops, s₂) →
+      isUnwrapped s₂ fv = true → properList s₂ ops = some args →
+      enterApply s₂ ρ fv args = some b →
+      TailCall ⟨.dispatch f ds, ρ, s⟩ b
+  | dispatchVUnwrapped {n s s₁ ρ f ops fv args b} : eval n s ρ f = .ok fv s₁ →
+      isUnwrapped s₁ fv = true → properList s₁ ops = some args →
+      enterApply s₁ ρ fv args = some b →
       TailCall ⟨.dispatchV f ops, ρ, s⟩ b
 
 /-- `TailChain D a b`: evaluating `a` comes to `b` through tail positions
