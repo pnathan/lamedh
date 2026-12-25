@@ -215,6 +215,10 @@ implementation's bare-kernel NEW_WITH_BUILTINS default)."
 (defstruct vau-obj operands-sym env-sym env body (code-pure nil))
 (defstruct lamedh-error-obj message data)
 
+(defvar *kernel-fuel* nil
+  "The units that the current budget has left, or NIL when none is armed. After
+exhaustion it holds the cleanup allowance, so charging needs no second case.")
+
 (defvar *lambda-compile-hook* nil
   "Set by src/compile.lisp (loaded after this file) to TRY-COMPILE-LAMBDA.
 LAMBDA-OBJ construction below calls it, when set, to fill in COMPILED --
@@ -805,7 +809,9 @@ bound; the caller wraps the body evaluation in PROGV for those."
   (multiple-value-bind (fixed rest) (parse-param-list (car args) "lambda")
     (let* ((body (wrap-progn (cdr args)))
            (fn (make-lambda-obj :params fixed :rest rest :env env :body body)))
-      (when *lambda-compile-hook*
+      ;; Not under a fuel budget: the work is not counted, and the code could
+      ;; not run there (LC-USABLE-P).
+      (when (and *lambda-compile-hook* (null *kernel-fuel*))
         (multiple-value-bind (compiled origin)
             (funcall *lambda-compile-hook* fixed rest body env)
           (setf (lambda-obj-compiled fn) compiled
@@ -960,32 +966,130 @@ and not masked out). Called at the top of every gated builtin (io.lisp)."
          (format nil "capability denied: ~A (not granted -- see ENABLE-FEATURE / --capability ~A)" name name))))
   t)
 
-(defvar *kernel-fuel* nil
-  "NIL when unarmed; otherwise a non-negative integer step budget, charged
-once per LEVAL trampoline iteration -- the same unit WITH-FUEL/STEP-COUNT
-(lib/22-guard.lisp, lib/26-instrument.lisp) measure and bound.")
+;;; ---- fuel: docs/fuel.md F3 to F7 --------------------------------------------
+;;;
+;;; Mirrors src/evaluator/core.rs. The unit is still this port's own step, one
+;;; for each LEVAL trampoline iteration, not the prices of docs/fuel.md.
 
-(defvar *fuel-fenced* nil
-  "True inside the dynamic extent of a WITH-FUEL fence. Bound only by the
-WITH-FUEL special form; KERNEL-FUEL-SET! is narrow-only while it is true.")
+(defstruct fuel-budget
+  "Everything about a budget except the units left. ARMED tells who may lift
+it: :PROGRAM (KERNEL-FUEL-SET! where nothing else had armed one) or :FENCE
+(WITH-FUEL, or a spawned child's budget)."
+  armed
+  (exhausted nil)
+  ;; Granted at exhaustion.
+  (allowance 0)
+  ;; The budget around this one, and what it has left if this one is spent to 0.
+  (parent nil)
+  (enclosing-left nil)
+  ;; In a child that a budget paid for, the units held back from the start as
+  ;; its cleanup allowance.
+  (reserve nil))
+
+(defvar *fuel-budget* nil
+  "The current FUEL-BUDGET, or NIL when none is armed.")
+
+(define-condition lamedh-fuel-exhausted (condition) ()
+  (:documentation "The current budget is spent. Not an ERROR, so no handler
+inside the budget sees it; the fence turns it into a Lamedh error.")
+  (:report "fuel exhausted (kernel step budget)"))
+
+(defconstant +cleanup-allowance+ 256
+  "The most units that cleanup forms may use after exhaustion (F6).")
+
+(defun fuel-exhaust ()
+  "A charge failed: grant the cleanup allowance, once, and unwind."
+  (let ((b *fuel-budget*))
+    (cond
+      ((fuel-budget-exhausted b) (setf *kernel-fuel* 0))
+      (t (let ((k (fuel-budget-enclosing-left b)))
+           (setf (fuel-budget-exhausted b) t
+                 (fuel-budget-allowance b) (or (fuel-budget-reserve b)
+                                               (if k
+                                                   (min +cleanup-allowance+ (floor k 2))
+                                                   +cleanup-allowance+))
+                 *kernel-fuel* (fuel-budget-allowance b))))))
+  (error 'lamedh-fuel-exhausted))
+
+(defun fuel-exhausted-p ()
+  (and *fuel-budget* (fuel-budget-exhausted *fuel-budget*)))
+
+(defun fuel-grantable (left)
+  "The most that a budget with LEFT units may hand to a nested fence or a child."
+  (- left (floor left 64)))
+
+(defun fuel-amount-p (n) (and (integerp n) (>= n 0)))
 
 (defspecial "WITH-FUEL" (args env whole)
   (declare (ignore whole))
+  (when (null args) (lamedh-error "with-fuel requires a budget and body"))
   (destructuring-bind (n-form &rest body) args
-    (let* ((n (leval n-form env))
-           (prev *kernel-fuel*)
-           (armed (if prev (min n prev) n))
-           (left 0))
-      ;; The inner binding dies with the LET, so the leftover is captured
-      ;; before it does and the enclosing budget is debited by what the fence
-      ;; spent. NIL leftover = exhausted (everything armed counts as spent).
-      ;; Runs on every exit path (normal, non-local, error).
-      (done (unwind-protect
-                (let ((*kernel-fuel* armed) (*fuel-fenced* t))
-                  (unwind-protect (progn-eval body env)
-                    (setf left (min armed (or *kernel-fuel* 0)))))
-              (when prev
-                (setf *kernel-fuel* (max 0 (- prev (max 0 (- armed left)))))))))))
+    (let ((n (leval n-form env)))
+      (unless (fuel-amount-p n)
+        (lamedh-error (format nil "with-fuel: budget must be a non-negative integer, got ~A"
+                              (lprint-to-string n))))
+      (let* ((left *kernel-fuel*)
+             (grant (if left (min n (fuel-grantable left)) n))
+             (budget (make-fuel-budget :armed :fence :parent *fuel-budget*
+                                       :enclosing-left (and left (- left grant))))
+             (unused 0)
+             (exhausted nil)
+             (result nil))
+        ;; Each exit path returns the unused units; what cleanup used after
+        ;; exhaustion is taken from the enclosing budget.
+        (unwind-protect
+             (handler-case
+                 (let ((*kernel-fuel* grant) (*fuel-budget* budget))
+                   (unwind-protect (setf result (progn-eval body env))
+                     (setf unused *kernel-fuel*)))
+               (lamedh-fuel-exhausted () (setf exhausted t)))
+          (when left
+            (setf *kernel-fuel*
+                  (max 0 (- (+ (fuel-budget-enclosing-left budget) unused)
+                            (fuel-budget-allowance budget))))))
+        (when exhausted (lamedh-error "fuel exhausted (kernel step budget)"))
+        (done result)))))
+
+(defun fuel-set (n)
+  "KERNEL-FUEL-SET!: returns the previous count. A program may lower a budget
+that something else imposed, never raise or disarm it (F5)."
+  (let ((previous *kernel-fuel*))
+    (cond
+      ((and previous (eq (fuel-budget-armed *fuel-budget*) :fence))
+       (unless (and n (<= n previous))
+         (lamedh-error "kernel-fuel-set!: cannot widen or disarm inside a fuel fence"))
+       (setf *kernel-fuel* n))
+      (t (setf *fuel-budget* (and n (make-fuel-budget :armed :program))
+               *kernel-fuel* n)))
+    previous))
+
+(defun fuel-take-for-child (requested)
+  "Take a child's budget from the current one (F7); NIL asks for as much as
+possible. Returns the child's units, or NIL for no limit, and the budget that
+paid, if one is armed."
+  (if (null *kernel-fuel*)
+      (values requested nil)
+      (let* ((most (fuel-grantable *kernel-fuel*))
+             (grant (if requested (min requested most) most)))
+        (decf *kernel-fuel* grant)
+        (values grant *fuel-budget*))))
+
+(defun fuel-refund (payer units)
+  "Return UNITS that a child did not use to the budget PAYER (F7). They are lost
+if that budget has ended or is exhausted."
+  (when (and payer (not (fuel-budget-exhausted payer)))
+    (if (eq payer *fuel-budget*)
+        (incf *kernel-fuel* units)
+        ;; The payer's units are held by the next budget in.
+        (loop for b = *fuel-budget* then (fuel-budget-parent b)
+              while b
+              when (eq (fuel-budget-parent b) payer)
+                do (incf (fuel-budget-enclosing-left b) units) (return)))))
+
+(defun lc-usable-p (fn args)
+  "Can a call with ARGS run FN's compiled code? Not under a fuel budget, because
+compiled code does not count its steps."
+  (and (lambda-obj-compiled fn) (null *kernel-fuel*) (lc-arity-ok-p fn args)))
 
 (defspecial "WITH-CAPABILITIES" (args env whole)
   (declare (ignore whole))
@@ -1135,6 +1239,7 @@ elsewhere: DEFUN-TYPED genuinely cannot run in this port, and says so."
         (when (zerop step) (lamedh-error "for step must be non-zero"))
         (loop while (if (plusp step) (<= v end) (>= v end)) do
           (env-set-local for-env var v)
+          (when (null body) (charge-kernel-fuel))
           (dolist (f body) (leval f for-env))
           (incf v step))
         (done nil)))))
@@ -1193,7 +1298,17 @@ its shallow-bound value), then evaluate BODY."
 
 (defspecial "UNWIND-PROTECT" (args env whole)
   (declare (ignore whole))
-  (done (unwind-protect (leval (car args) env) (dolist (f (cdr args)) (leval f env)))))
+  (let ((normal nil))
+    (done
+     (unwind-protect (prog1 (leval (car args) env) (setf normal t))
+       (if (and (not normal) (fuel-exhausted-p))
+           ;; Cleanup after exhaustion can fail or exit, but not stop the
+           ;; exhaustion on its way to the fence (docs/fuel.md F4).
+           (let ((finished nil))
+             (unwind-protect
+                  (progn (dolist (f (cdr args)) (leval f env)) (setf finished t))
+               (unless finished (error 'lamedh-fuel-exhausted))))
+           (dolist (f (cdr args)) (leval f env)))))))
 
 (defun lamedh-condition-lisp-value (c)
   (lamedh-condition-value c))
@@ -1303,7 +1418,7 @@ its shallow-bound value), then evaluate BODY."
 (defun charge-kernel-fuel ()
   (when *kernel-fuel*
     (if (<= *kernel-fuel* 0)
-        (progn (setf *kernel-fuel* nil) (lamedh-error "fuel exhausted (kernel step budget)"))
+        (fuel-exhaust)
         (decf *kernel-fuel*))))
 
 (defun expand-macro-call (m arg-forms)
@@ -1383,7 +1498,7 @@ restores it, and each SB-THREAD thread counts its own depth.")
                     (let ((eval-args (loop for a in rest collect (leval a env))))
                       (cond
                         ((lambda-obj-p fn)
-                         (if (and (lambda-obj-compiled fn) (lc-arity-ok-p fn eval-args))
+                         (if (lc-usable-p fn eval-args)
                              ;; As in LAPPLY-FN: compiled code runs with
                              ;; its closure's environment current, so
                              ;; env-sensitive builtins target that

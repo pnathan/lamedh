@@ -94,6 +94,10 @@ pub(super) fn eval_for(rest: &LispVal, env: &Shared<Environment>) -> Result<TcoS
         } else {
             loop_env.set_id(var_id, LispVal::Number(i));
         }
+        if body.is_empty() {
+            // A round is work, so it is not free (docs/fuel.md).
+            charge_kernel_fuel()?;
+        }
         for form in body {
             interp(form, &loop_env)?;
         }

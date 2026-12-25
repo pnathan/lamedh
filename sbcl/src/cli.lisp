@@ -7,9 +7,13 @@
 Grants no capabilities of its own -- the library/embedding default (see
 ENABLE-FEATURE); the CLI entry points below grant capabilities themselves
 before calling this. Forms are read and evaluated one at a time, so a parse
-error in a late form is reported only after every earlier form has run."
-  (let ((result nil))
-    (lread-each source (lambda (form) (setf result (leval form *global-env*))))
+error in a late form is reported only after every earlier form has run. A
+fuel budget that SOURCE arms for itself ends with it, and running out of it is
+an ordinary Lamedh error for the caller."
+  (let ((result nil) (*kernel-fuel* nil) (*fuel-budget* nil))
+    (handler-case
+        (lread-each source (lambda (form) (setf result (leval form *global-env*))))
+      (lamedh-fuel-exhausted (c) (lamedh-error (princ-to-string c))))
     result))
 
 (defun run-file (path)
@@ -24,10 +28,13 @@ error in a late form is reported only after every earlier form has run."
       (when (eq line :eof) (format t "~%") (return))
       (handler-case
           (dolist (form (lread-all line))
-            (format t "~A~%" (lprint-to-string (leval form *global-env*) t)))
+            ;; A budget that a form arms for itself ends with it, as in the
+            ;; reference.
+            (let ((*kernel-fuel* nil) (*fuel-budget* nil))
+              (format t "~A~%" (lprint-to-string (leval form *global-env*) t))))
         (lamedh-unbound-variable (c) (format t "~&error: ~A~%" c))
         (lamedh-condition (c) (format t "~&error: ~A~%" (lamedh-condition-value-string c)))
-        ((or error storage-condition) (c) (format t "~&error: ~A~%" c))))))
+        ((or error storage-condition lamedh-fuel-exhausted) (c) (format t "~&error: ~A~%" c))))))
 
 ;;; ---- argv parsing: --sandbox / --capability NAME / a script path -----------
 ;;;
@@ -57,6 +64,6 @@ error in a late form is reported only after every earlier form has run."
         (t (enable-all-features)))
       (handler-case
           (if script (run-file script) (run-repl))
-        ((or error storage-condition) (c)
+        ((or error storage-condition lamedh-fuel-exhausted) (c)
           (format *error-output* "~&lamedh: ~A~%" c) (uiop:quit 1)))))
   (uiop:quit 0))

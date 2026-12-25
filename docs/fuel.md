@@ -6,7 +6,8 @@ next one. The model is Ethereum's gas.
 
 > **Status: adopted, partly implemented.** Paul adopted these rules on #809
 > (2026-12-25). The Rust host implements F1 to F10 and every
-> price below. The other hosts follow `KERNEL.md` Part X.
+> price below. The SBCL host implements F3 to F7, but counts its own steps, not
+> these prices. The other hosts follow `KERNEL.md` Part X.
 
 This is **price list version 1**. A change to any price, or to a rule that
 affects a count, is a new version.
@@ -181,7 +182,7 @@ Applying a primitive adds its size price from the tables below.
 A function, operative, `let` or `let*` body of two or more forms counts as a
 `progn` form, so it costs 1 more than its parts. The bodies of `while`, `for`,
 `cond`, `block`, `catch`, `unwind-protect`, `handler-case`, `with-fuel` and
-`with-capabilities` do not.
+`with-capabilities` do not. A round of a `for` with no body costs 1.
 
 A macro call costs 1 each time it is evaluated, plus the steps of its expansion.
 
@@ -214,6 +215,7 @@ These counts are checked against the interpreter by
 | `(while nil 1)` | 2 | form, the failing test |
 | `(for (i 0 0) 1)` | 4 | form, two bounds, one round |
 | `(for (i 0 5) 1)` | 9 | form, two bounds, six rounds |
+| `(for (i 0 5))` | 9 | form, two bounds, six rounds |
 | `(catch 'a (throw 'a 1))` | 5 | form, tag, then form, tag, value |
 | `(block b (return-from b 1))` | 3 | form, form, value |
 | `(unwind-protect 1 2)` | 3 | form, body, cleanup |
