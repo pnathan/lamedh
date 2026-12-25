@@ -780,7 +780,7 @@ pub(crate) fn returned_arg(args: &[LispVal], result_arg: Option<usize>) -> Optio
 /// constructor) keeps calling the body it was made for.
 pub(super) fn make_typed_native(name: String, env: &Shared<Environment>) -> LispVal {
     let id = env.jit_id(&name);
-    LispVal::Native(Shared::new(Box::new(
+    let f: Shared<Box<crate::NativeFn>> = Shared::new(Box::new(
         move |args: &[LispVal], env: &Shared<Environment>| -> Result<LispVal, LispError> {
             let Some(id) = id else {
                 return Err(LispError::Generic(format!(
@@ -792,6 +792,13 @@ pub(super) fn make_typed_native(name: String, env: &Shared<Environment>) -> Lisp
             })?;
             if args.len() != ptys.len() {
                 return Err(arity_error(&name, ptys.len(), false, args.len()));
+            }
+            // A metered call goes to `metered::call` instead. It comes here
+            // only when the function belongs to another interpreter.
+            if crate::evaluator::core::kernel_fuel_armed() {
+                return Err(LispError::Generic(format!(
+                    "typed function {name} was made by another interpreter and cannot run here under a fuel budget"
+                )));
             }
             let mut vals = Vec::with_capacity(args.len());
             for (a, ty) in args.iter().zip(ptys.iter()) {
@@ -828,7 +835,11 @@ pub(super) fn make_typed_native(name: String, env: &Shared<Environment>) -> Lisp
                 Err(e) => Err(LispError::Generic(e)),
             }
         },
-    )))
+    ));
+    if let Some(id) = id {
+        env.set_metered_call(&f, MeteredCall::Typed(id));
+    }
+    LispVal::Native(f)
 }
 
 /// Build an **auto-typed** membrane entry: a function that tries the typed
@@ -1037,6 +1048,14 @@ fn install_auto_typed(
     env: &Shared<Environment>,
 ) -> LispVal {
     let membrane = make_auto_typed_native(name.to_string(), LispVal::Lambda(lam.clone()));
+    let source = LispVal::Lambda(lam.clone());
+    if let LispVal::Native(f) = &membrane {
+        env.set_metered_call(f, MeteredCall::Closure(source.clone()));
+    }
+    // A typed caller reaches this function by its registry id.
+    if let Some(id) = env.jit_id(name) {
+        env.set_typed_source(id, TypedSource::Closure(source));
+    }
     env.intern_symbol(name).borrow_mut().plist.insert(
         AUTO_TYPED_KEY.to_string(),
         LispVal::cons(membrane.clone(), LispVal::Lambda(lam)),
@@ -1051,6 +1070,11 @@ fn install_auto_typed(
 /// bound to the very membrane recorded for it and has no typed edition (a
 /// later rebinding or redefinition owns the name).
 pub(super) fn reanalyze_retired(env: &Shared<Environment>) {
+    // Under a fuel budget that work is not paid for (docs/fuel.md F10). The
+    // names stay listed, and run their closures, until the next definition.
+    if crate::evaluator::core::kernel_fuel_armed() {
+        return;
+    }
     loop {
         let names = env.jit_take_retired_auto();
         if names.is_empty() {
@@ -1180,10 +1204,11 @@ fn optimize_function_once(name: &str, env: &Shared<Environment>) -> String {
             sym.borrow_mut()
                 .plist
                 .insert(SPECIALIZING_KEY.to_string(), LispVal::Lambda(lam.clone()));
-            env.global_set(
-                name,
-                make_specializing_native(name.to_string(), lam.clone()),
-            );
+            let entry = make_specializing_native(name.to_string(), lam.clone());
+            if let LispVal::Native(f) = &entry {
+                env.set_metered_call(f, MeteredCall::Closure(LispVal::Lambda(lam.clone())));
+            }
+            env.global_set(name, entry);
             format!("{name} : {scheme}  [specialized at first call]")
         }
         crate::jit::Analysis::TypeError(e) => {

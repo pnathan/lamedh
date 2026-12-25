@@ -456,21 +456,48 @@ they're defined — the form to reach for at the top of a file:
 ; => (CHECKED (-> (INT64) INT64))
 ```
 
-## 9.7 Fuel Fences Disable Compilation Automatically
+## 9.7 Compiled Code Under a Fuel Budget
 
 `with-fuel` is a **kernel special form** (chapter 7 has the full
 guard-fence story): entering it arms a step counter for its *dynamic
-extent* — charged at every function entry and loop back-edge — and
-restores the enclosing budget on exit. That's dynamic extent, not a
-lexical property of the fenced source text: a helper defined outside the
-fence but *called* from inside it is metered too, the same rule
-`with-capabilities` uses for attenuation. Compiled code — closure or
-native — has no ticks in it, so letting it run unmetered inside a fuel
-fence would silently bypass the budget. Three consequences follow while a
-budget is armed:
+extent*. A helper defined outside the fence but *called* from inside it is
+metered too. Compiled code has no counter in it, so a metered call never
+runs it. It runs the Lisp source that the function was compiled from, and
+costs what that source costs ([fuel.md](../fuel.md) F1). This holds for a
+plain `defun` that compiled, for `defun*` and for `defun-typed`:
 
-`jit-optimize` is refused — instead of compiling, it hands back the
-symbol `COMPILE-DISABLED-BY-GUARD`:
+```lisp
+; doc-test: native
+(defun-typed (cnt int64) ((n int64)) (if (< n 1) 0 (cnt (- n 1))))
+(compiled-p 'cnt)
+; => NATIVE
+(with-fuel 100 (cnt 5000000))
+; => error fuel exhausted (kernel step budget)
+(cnt 5000000)
+; => 0
+```
+
+The results are the same as without a budget: arguments are converted as
+the declared types say, a new array starts with zeros, and a call to
+another typed function goes to that function. Converting an array, list or
+record argument costs its size.
+
+A fence may define typed functions. Their types are checked at once, and
+the check costs the size of the form. Nothing is compiled while a budget
+is armed. The first call after the fence compiles what was defined in it:
+
+```lisp
+; doc-test: native
+(with-fuel 1000 (defun-typed (dtsq int64) ((x int64)) (* x x)) (dtsq 7))
+; => 49
+(dtsq 7)
+; => 49
+(compiled-p 'dtsq)
+; => NATIVE
+```
+
+`jit-optimize` declines. It returns the symbol `COMPILE-DISABLED-BY-GUARD`,
+and a plain `defun` in a fence stays a plain function:
 
 ```lisp
 ; doc-test: native
@@ -478,57 +505,6 @@ symbol `COMPILE-DISABLED-BY-GUARD`:
 (with-fuel 1000 (jit-optimize od-first))
 ; => COMPILE-DISABLED-BY-GUARD
 ```
-
-`defun-typed` signals a catchable error rather than installing a native
-definition:
-
-```lisp
-; doc-test: native
-(with-fuel 1000 (defun-typed (dtsq int64) ((x int64)) (* x x)))
-; => error defun-typed is disabled under an active fuel fence (no-compile, issue #284)
-```
-
-And a **one-door membrane** — a plain `defun` that already compiled —
-takes its interpreted fallback for the duration of the fence instead of
-jumping into native code, so the call still ticks like everything else:
-
-```lisp
-; doc-test: native
-(defun cnt (n) (if (< n 1) 0 (cnt (- n 1))))
-(see-type 'cnt)
-; => (TYPED (-> (INT64) INT64) COMPILED)
-(with-fuel 100 (cnt 5000000))
-; => error fuel exhausted (kernel step budget)
-```
-
-The same call outside any fence runs the compiled loop straight through —
-no budget to protect, no ticks charged:
-
-```lisp
-; doc-test: native
-(defun cnt (n) (if (< n 1) 0 (cnt (- n 1))))
-(cnt 5000000)
-; => 0
-```
-
-Two forms build natives with **no interpreted fallback at all**:
-`defun-typed`'s explicit signature and `defun*`'s successful inference
-both compile straight to a native call, with no separate tree-walked
-edition sitting behind the binding to fall back to. `defun-typed` closes
-the fence gap the blunt way, by refusing to compile while a fuel budget is
-armed (above). A `defun*` native has no such refusal to lean on — defined
-inside a fence or out, calling it while a budget is armed runs the native
-loop unmetered. That's a documented hole, not a bug (see the doc comment
-at the top of `lib/22-guard.lisp`); don't rely on `with-fuel` to bound a
-`defun*` function you expect to compile.
-
-```lisp
-(with-fuel 100 (+ 1 2))
-; => 3
-```
-
-This is one of the few places tier selection is *forced* rather than
-inferred — see chapter 7 for the rest of the fuel/capability guard story.
 
 ## 9.8 Building Without the Native Backend
 

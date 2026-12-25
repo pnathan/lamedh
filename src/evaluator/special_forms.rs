@@ -196,6 +196,12 @@ pub(super) fn apply_values_step(
         | LispVal::Builtin(BuiltinFunc::Eval | BuiltinFunc::Funcall | BuiltinFunc::Apply) => {
             apply_indirect_step(func, args, env)
         }
+        LispVal::Native(f) if super::core::kernel_fuel_armed() => {
+            match super::metered::call(f, args, env)? {
+                Ok(step) => Ok(step),
+                Err(args) => Ok(TcoStep::Done(f(&args, env))),
+            }
+        }
         _ => Ok(TcoStep::Done(apply_owned(func, args, env))),
     }
 }
@@ -1404,13 +1410,6 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
                         Ok(TcoStep::Done(result))
                     }
                     SpecialForm::DefunTyped => {
-                        // No-compile under an active fuel fence (#284/#320).
-                        if crate::evaluator::core::kernel_fuel_remaining().is_some() {
-                            return Ok(TcoStep::Done(Err(LispError::Generic(
-                                "defun-typed is disabled under an active fuel fence (no-compile, issue #284)"
-                                    .to_string(),
-                            ))));
-                        }
                         // Type-check + compile into the shared typed registry,
                         // then install a Native entry so the typed function is
                         // callable from ordinary (untyped) Lisp code through the
@@ -1418,8 +1417,27 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
                         // running language.
                         let form = LispVal::cons(first.clone(), rest.clone());
                         check_definable_head(rest, "DEFUN-TYPED")?;
+                        // The types are checked at every evaluation.
+                        prices::charge_tree(&form)?;
                         match env.jit_define(&form) {
                             Ok(name) => {
+                                let items = list_to_vec_ctx(rest, "DEFUN-TYPED")?;
+                                let params = list_to_vec_ctx(&items[1], "DEFUN-TYPED params")?;
+                                let names: Vec<LispVal> = params
+                                    .iter()
+                                    .map(|p| match p {
+                                        LispVal::Cons(typed) => typed.car.clone(),
+                                        other => other.clone(),
+                                    })
+                                    .collect();
+                                if let Some(id) = env.jit_id(&name) {
+                                    super::metered::record_typed(
+                                        id,
+                                        &vec_to_list(names),
+                                        &items[2..],
+                                        env,
+                                    )?;
+                                }
                                 env.set(name.clone(), make_typed_native(name.clone(), env));
                                 reanalyze_retired(env);
                                 let sym = env.intern_symbol(&name);
@@ -1465,11 +1483,10 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
                     }
                     SpecialForm::DefunStar => eval_defun_star(rest, env),
                     SpecialForm::JitOptimize => {
-                        // No-compile under an active fuel fence (#284/#320):
-                        // a native edition's internal loops never return to
-                        // the metered trampoline, so compilation is refused
-                        // while a budget is armed (dynamic extent).
-                        if crate::evaluator::core::kernel_fuel_remaining().is_some() {
+                        // Under a fuel budget nothing is compiled: metered
+                        // calls run the source, and the compiler's work is not
+                        // paid for (docs/fuel.md F10).
+                        if crate::evaluator::core::kernel_fuel_armed() {
                             return Ok(TcoStep::Done(Ok(LispVal::Symbol(
                                 env.intern_symbol("COMPILE-DISABLED-BY-GUARD"),
                             ))));
@@ -1567,8 +1584,10 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
                         // its generated accessors (make-NAME / NAME-FIELD /
                         // set-NAME-FIELD), so structs are usable from untyped Lisp.
                         let form = LispVal::cons(first.clone(), rest.clone());
+                        prices::charge_tree(&form)?;
                         match env.jit_define_struct(&form) {
                             Ok(names) => {
+                                super::metered::record_struct(&names, env);
                                 let mut installed = Vec::with_capacity(names.len());
                                 for n in names {
                                     env.set(n.clone(), make_typed_native(n.clone(), env));
@@ -1585,6 +1604,7 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
                         // before the body is defined returns a clean error.
                         let form = LispVal::cons(first.clone(), rest.clone());
                         check_definable_head(rest, "DECLARE-TYPED")?;
+                        prices::charge_tree(&form)?;
                         match env.jit_declare(&form) {
                             Ok(name) => {
                                 env.set(name.clone(), make_typed_native(name.clone(), env));
@@ -2224,6 +2244,7 @@ pub(super) fn eval_defun_star(
     };
     let name = name_sym.borrow().name.clone();
     check_definable(&name, "DEFUN*")?;
+    prices::charge_tree(rest)?;
 
     let mut i = 1usize;
 
@@ -2257,8 +2278,13 @@ pub(super) fn eval_defun_star(
 
     // ---- attempt typed compilation ----
     match env.jit_define_partial(&name, &params, ret_hint, &body_forms) {
-        Ok((_id, sig)) => {
+        Ok((id, sig)) => {
             // Typed compilation succeeded.
+            let names: Vec<LispVal> = params
+                .iter()
+                .map(|(n, _)| LispVal::Symbol(env.intern_symbol(n)))
+                .collect();
+            super::metered::record_typed(id, &vec_to_list(names), &body_forms, env)?;
             env.set(name.clone(), make_typed_native(name.clone(), env));
             reanalyze_retired(env);
             let sym = env.intern_symbol(&name);

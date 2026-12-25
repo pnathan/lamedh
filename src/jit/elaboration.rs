@@ -315,6 +315,8 @@ pub(super) struct Cx<'a> {
     /// (`eval`, an operative). The form that binds the slot is then checked
     /// again with the variable as `any` ([`Cx::widening`]).
     pub(super) reassigned: RefCell<Vec<usize>>,
+    /// The address of each `(make-array n)` form, with its element type.
+    pub(super) new_arrays: RefCell<Vec<(usize, Ty)>>,
     /// Checking mode: what earlier attempts at the same code found.
     pub(super) attempts: RefCell<Attempts>,
 }
@@ -637,7 +639,11 @@ impl Cx<'_> {
                     "DOTIMES" if !self.checking => self.elab_dotimes(args, scope, max),
                     "CHAR-CODE" => self.elab_char_code(args, scope, max),
                     "CODE-CHAR" => self.elab_code_char(args, scope, max),
-                    "ARRAY" | "MAKE-ARRAY" => self.elab_array_new(args, false, scope, max),
+                    "ARRAY" | "MAKE-ARRAY" => {
+                        let made = self.elab_array_new(args, false, scope, max)?;
+                        self.note_new_array(form, &made.1);
+                        Ok(made)
+                    }
                     "FETCH" | "AREF" => self.elab_fetch(args, scope, max),
                     "STORE" | "ASET" => self.elab_store(args, scope, max),
                     "ARRAY-LENGTH*" => self.elab_array_len(args, scope, max),
@@ -646,8 +652,8 @@ impl Cx<'_> {
                     // when an operand is boxed; otherwise they fall through
                     // to the same call path they'd have reached with no
                     // dispatch entry at all (see each `elab_*`'s doc comment).
-                    "EQUAL" => self.elab_equal(args, scope, max),
-                    "HASH-CODE" => self.elab_hash_code(args, scope, max),
+                    "EQUAL" => self.in_place(form, self.elab_equal(args, scope, max)),
+                    "HASH-CODE" => self.in_place(form, self.elab_hash_code(args, scope, max)),
                     // Unary float intrinsics ("fix the language"): compile to
                     // native. Codegen-only (`!checking`) so checking keeps the
                     // permissive declared schemes from lib/28-types.lisp (arg
@@ -769,19 +775,34 @@ impl Cx<'_> {
                     // Fortran `SUM` (addition order unspecified — see
                     // `Core::ArraySum`'s doc comment). Codegen-only, same
                     // discipline as the elementwise family above.
-                    "ARRAY-SUM" if !self.checking => self.elab_array_sum(args, scope, max),
-                    "ARRAY-DOT" if !self.checking => self.elab_array_dot(args, scope, max),
+                    "ARRAY-SUM" | "ARRAY-DOT" if !self.checking => {
+                        let reduced = if head == "ARRAY-SUM" {
+                            self.elab_array_sum(args, scope, max)?
+                        } else {
+                            self.elab_array_dot(args, scope, max)?
+                        };
+                        self.note_elem(form, &reduced.1);
+                        Ok(reduced)
+                    }
                     // Checker-only forms (#162): list/pair processing + `quote`/
                     // `cond`/`when` whose `elab_*` emit only a placeholder
                     // `Core::LitI(0)` for type purposes — they typecheck untyped
                     // `defun` bodies but must NOT reach codegen (they would
                     // miscompile to literal 0), so they stay gated on `checking`.
                     // Typed cons lists (defun-typed only): real cells.
-                    "CONS" if self.lists => self.elab_tcons(args, scope, max),
-                    "CAR" | "FIRST" if self.lists => self.elab_tcar(args, scope, max),
-                    "CDR" | "REST" if self.lists => self.elab_tcdr(args, scope, max),
-                    "NULL" | "ENDP" if self.lists => self.elab_tnull(args, CmpOp::Eq, scope, max),
-                    "CONSP" if self.lists => self.elab_tnull(args, CmpOp::Ne, scope, max),
+                    "CONS" if self.lists => self.in_place(form, self.elab_tcons(args, scope, max)),
+                    "CAR" | "FIRST" if self.lists => {
+                        self.in_place(form, self.elab_tcar(args, scope, max))
+                    }
+                    "CDR" | "REST" if self.lists => {
+                        self.in_place(form, self.elab_tcdr(args, scope, max))
+                    }
+                    "NULL" | "ENDP" if self.lists => {
+                        self.in_place(form, self.elab_tnull(args, CmpOp::Eq, scope, max))
+                    }
+                    "CONSP" if self.lists => {
+                        self.in_place(form, self.elab_tnull(args, CmpOp::Ne, scope, max))
+                    }
                     "QUOTE" if self.lists && matches!(args, [LispVal::Nil]) => {
                         Ok((Core::LitI(0), Ty::List(Box::new(self.fresh()))))
                     }
@@ -2272,6 +2293,7 @@ impl Cx<'_> {
                     lists: false,
                     nonempty: RefCell::new(Vec::new()),
                     reassigned: RefCell::new(Vec::new()),
+                    new_arrays: RefCell::new(Vec::new()),
                     attempts: RefCell::default(),
                 };
                 let fresh = resolver(name)
@@ -2850,6 +2872,43 @@ impl Cx<'_> {
     /// interpreted, rather than of the typed dialect of `defun-typed`?
     fn compiles_defun(&self) -> bool {
         !self.checking && !self.lists
+    }
+
+    /// Record the element type of the array that `form` makes.
+    fn note_new_array(&self, form: &LispVal, ty: &Ty) {
+        if let Ty::Array(elem) = ty {
+            self.note_elem(form, elem);
+        }
+    }
+
+    /// Record the element type of the array that `form` makes or reduces.
+    fn note_elem(&self, form: &LispVal, elem: &Ty) {
+        if let (false, LispVal::Cons(cell)) = (self.checking, form) {
+            let at = crate::Shared::as_ptr(cell) as usize;
+            self.new_arrays.borrow_mut().push((at, elem.clone()));
+        }
+    }
+
+    /// Note that `form`, whose head is one of [`SOMETIMES_FIXED`], was compiled
+    /// in place, unless it became a call.
+    fn in_place(
+        &self,
+        form: &LispVal,
+        compiled: Result<(Core, Ty), String>,
+    ) -> Result<(Core, Ty), String> {
+        if matches!(&compiled, Ok((core, _)) if !matches!(core, Core::Call(..))) {
+            self.note_elem(form, &Ty::Boxed);
+        }
+        compiled
+    }
+
+    /// The `(make-array n)` forms and array reductions met, with their element types resolved.
+    pub(super) fn resolved_arrays(&self) -> Vec<(usize, Ty)> {
+        self.new_arrays
+            .borrow()
+            .iter()
+            .filter_map(|(at, elem)| Some((*at, self.resolve(elem).ok()?)))
+            .collect()
     }
 
     /// `(array n)` / `(make-array n)` : int64 -> (array α). The element type is a
@@ -5169,6 +5228,109 @@ fn desugar_branch(head: &str, args: &[LispVal], stmt: bool) -> Result<LispVal, S
         _ => unreachable!("desugar_branch: {head}"),
     }
 }
+
+/// The functions and macros that [`Cx::elab`] compiles in place: in typed code
+/// their names keep the library's meaning when a program binds them to something
+/// else. Special forms are left out, as they cannot be redefined. A call of a
+/// typed function that runs as Lisp under a fuel budget uses this list.
+pub(crate) const FIXED_OPERATORS: &[&str] = &[
+    "+",
+    "-",
+    "*",
+    "/",
+    "QUOTIENT",
+    "MOD",
+    "REMAINDER",
+    "REM",
+    "<",
+    ">",
+    "<=",
+    ">=",
+    "=",
+    "/=",
+    "NOT",
+    "WHEN",
+    "UNLESS",
+    "CASE",
+    "DOTIMES",
+    "CHAR-CODE",
+    "CODE-CHAR",
+    "ARRAY",
+    "MAKE-ARRAY",
+    "FETCH",
+    "AREF",
+    "STORE",
+    "ASET",
+    "ARRAY-LENGTH*",
+    "EQUAL",
+    "HASH-CODE",
+    "SQRT",
+    "FLOOR",
+    "CEILING",
+    "TRUNCATE",
+    "SIN",
+    "COS",
+    "TAN",
+    "EXP",
+    "LOG",
+    "EXPT",
+    "ROUND",
+    "FLOAT",
+    "FLOAT32",
+    "LOGAND",
+    "LOGIOR",
+    "LOGXOR",
+    "ASH",
+    "ABS",
+    "MIN",
+    "MAX",
+    "ARRAY-ADD!",
+    "ARRAY-SUB!",
+    "ARRAY-MUL!",
+    "ARRAY-DIV!",
+    "ARRAY-SCALE!",
+    "ARRAY-FMA!",
+    "ARRAY-NEG!",
+    "ARRAY-ADD",
+    "ARRAY-SUB",
+    "ARRAY-MUL",
+    "ARRAY-SUM",
+    "ARRAY-DOT",
+    "CONS",
+    "CAR",
+    "FIRST",
+    "CDR",
+    "REST",
+    "NULL",
+    "ENDP",
+    "CONSP",
+    "ZEROP",
+    "PLUSP",
+    "MINUSP",
+    "ONEP",
+    "EVENP",
+    "ODDP",
+    "1+",
+    "ADD1",
+    "1-",
+    "SUB1",
+];
+
+/// The [`FIXED_OPERATORS`] that are compiled in place only for some operand
+/// types or in some definitions, and are calls of a typed function of that name
+/// otherwise ([`Cx::in_place`] tells which).
+pub(crate) const SOMETIMES_FIXED: &[&str] = &[
+    "EQUAL",
+    "HASH-CODE",
+    "CONS",
+    "CAR",
+    "FIRST",
+    "CDR",
+    "REST",
+    "NULL",
+    "ENDP",
+    "CONSP",
+];
 
 /// The builtins [`Cx::elab`] types only in checking mode (#162) — list/pair,
 /// record, variant and string forms with no codegen lowering. In codegen mode

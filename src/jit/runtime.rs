@@ -721,9 +721,7 @@ impl Ctx<'_> {
                 "CODE-CHAR: expected a non-negative integer, got {n}"
             ));
         } else {
-            self.set_pending_error(format!(
-                "CODE-CHAR: code point {n} is outside the typed char range 0-255"
-            ));
+            self.set_pending_error(char_range_error(n));
         }
     }
 
@@ -2656,6 +2654,11 @@ pub fn verify_core(core: &Core, n_slots: usize, n_funcs: usize) -> Result<(), St
             Ok(())
         }
     }
+}
+
+/// The error of `CODE-CHAR` for a code point that is not a byte.
+pub(crate) fn char_range_error(n: i64) -> String {
+    format!("CODE-CHAR: code point {n} is outside the typed char range 0-255")
 }
 
 /// A compiled edition: a closure over an unboxed slot vector and a call context.

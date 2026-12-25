@@ -103,6 +103,14 @@ pub struct TypedFn {
     /// by `deoptimize`. Every unmetered entry tries it first and runs the
     /// loop only when it declines (see `closed.rs`).
     pub(super) closed: RefCell<Option<std::sync::Arc<super::closed::ClosedSpec>>>,
+    /// The address of each `(make-array n)` form in the defining body, with its
+    /// element type: read once, right after the definition, to build what the
+    /// function runs under a fuel budget.
+    pub(super) new_arrays: RefCell<Vec<(usize, Ty)>>,
+    /// This function was defined, or something it was compiled against changed,
+    /// under a fuel budget: it is compiled at the next call without one
+    /// ([`Jit::finish_deferred`]).
+    pub(super) deferred: Cell<bool>,
     pub(super) generation: Cell<u64>,
 }
 
@@ -150,6 +158,8 @@ impl TypedFn {
             #[cfg(feature = "jit")]
             native_facts: RefCell::new(None),
             closed: RefCell::new(None),
+            new_arrays: RefCell::new(Vec::new()),
+            deferred: Cell::new(false),
             generation: Cell::new(0),
         }
     }
@@ -314,6 +324,7 @@ impl TypedFn {
     }
 
     pub(super) fn compile_now(&self, funcs: &[Rc<TypedFn>]) {
+        self.deferred.set(false);
         let core_owned = match self.core.borrow().as_ref() {
             Some(core) => core.clone(),
             None => return,
@@ -691,6 +702,8 @@ pub struct Jit {
     /// types is recompiled with the new signature (see
     /// [`Jit::take_retired_auto`]).
     pub(super) retired_auto: Vec<String>,
+    /// Whether some function's [`TypedFn::deferred`] is set.
+    pub(super) deferred: Cell<bool>,
 }
 
 impl Jit {
@@ -757,6 +770,8 @@ impl Jit {
                     #[cfg(feature = "jit")]
                     native_facts: RefCell::new(None),
                     closed: RefCell::new(f.closed.borrow().clone()),
+                    new_arrays: RefCell::new(Vec::new()),
+                    deferred: Cell::new(f.deferred.get()),
                     generation: Cell::new(f.generation.get()),
                 })
             })
@@ -776,6 +791,7 @@ impl Jit {
             declared: self.declared.clone(),
             hosts: self.hosts.clone(),
             retired_auto: self.retired_auto.clone(),
+            deferred: Cell::new(self.deferred.get()),
         })
     }
 
@@ -1213,7 +1229,7 @@ impl Jit {
         for (id, f) in funcs.iter().enumerate() {
             if id != skip_id && f.core.borrow().is_some() {
                 f.deoptimize();
-                f.compile_now(&funcs);
+                self.compile(f, &funcs);
             }
         }
     }
@@ -1319,7 +1335,7 @@ impl Jit {
         for f in &funcs {
             if f.id != id && f.core.borrow().is_some() && f.inlined_from.borrow().contains(&id) {
                 f.deoptimize();
-                f.compile_now(&funcs);
+                self.compile(f, &funcs);
             }
         }
     }
@@ -1422,6 +1438,33 @@ impl Jit {
 
     /// [`Self::signature`] by registry id: still answers for an edition
     /// [`Self::detach`]ed from its name.
+    /// Whether the function `id` has a body to run, or the error that a call of
+    /// it gives.
+    pub(crate) fn callable(&self, id: usize) -> Result<(), String> {
+        match self.funcs.get(id) {
+            Some(f) if f.is_defined() => Ok(()),
+            Some(f) => Err(f.undefined_message()),
+            None => Err(format!("unknown function id {id}")),
+        }
+    }
+
+    /// Which parameters of the function `id` its body may write through.
+    pub(crate) fn may_mutate(&self, id: usize) -> Vec<bool> {
+        self.funcs
+            .get(id)
+            .map(|f| f.may_mutate.borrow().clone())
+            .unwrap_or_default()
+    }
+
+    /// The `(make-array n)` forms of the body that defined `id` (see
+    /// [`TypedFn::new_arrays`]). They are given out once.
+    pub(crate) fn new_arrays(&self, id: usize) -> Vec<(usize, Ty)> {
+        self.funcs
+            .get(id)
+            .map(|f| f.new_arrays.take())
+            .unwrap_or_default()
+    }
+
     pub fn signature_by_id(&self, id: usize) -> Option<(Vec<Ty>, Ty)> {
         let f = self.funcs.get(id)?;
         let ptys = f.params.borrow().iter().map(|(_, t)| t.clone()).collect();
@@ -1440,6 +1483,7 @@ impl Jit {
     /// closure edition does, `None` if `name` is not a defined typed function
     /// (unregistered, or a forward `declare-typed` never given a body).
     pub fn tier(&self, name: &str) -> Option<Tier> {
+        self.finish_deferred();
         let id = self.id(name)?;
         let f = &self.funcs[id];
         if !f.is_defined() {
@@ -1485,6 +1529,7 @@ impl Jit {
     ///   turning a call-graph into a leaf; if not, shrink or restructure it.
     #[cfg(feature = "jit")]
     pub fn native_entry(&self, name: &str) -> Result<super::entry::NativeFnHandle, String> {
+        self.finish_deferred();
         let id = self
             .id(name)
             .ok_or_else(|| format!("native-entry: no typed function named `{name}`"))?;
@@ -1582,6 +1627,7 @@ impl Jit {
         let (id, arity_changed) = self.intern(&name, params.clone(), ret.clone());
 
         let mut max_slots = scope.len();
+        let mut arrays = Vec::new();
         let elaborated = (|| -> Result<_, String> {
             let cx = Cx {
                 declared: &self.declared,
@@ -1603,6 +1649,7 @@ impl Jit {
                 lists: true,
                 nonempty: RefCell::new(Vec::new()),
                 reassigned: RefCell::new(Vec::new()),
+                new_arrays: RefCell::new(Vec::new()),
                 attempts: RefCell::default(),
             };
             let (core, body_ty) = cx.elab_body(&items[3..], &mut scope, &mut max_slots)?;
@@ -1628,6 +1675,7 @@ impl Jit {
                 resolved_params.push((pn.clone(), rt));
             }
             cx.check_word_accesses()?;
+            arrays = cx.resolved_arrays();
             Ok((core, resolved_params, resolved_ret))
         })();
         let (core, resolved_params, resolved_ret) = match elaborated {
@@ -1645,6 +1693,7 @@ impl Jit {
             (core, resolved_params, resolved_ret),
             max_slots,
         );
+        *self.funcs[id].new_arrays.borrow_mut() = arrays;
         Ok(id)
     }
 
@@ -1688,7 +1737,7 @@ impl Jit {
         *f.core.borrow_mut() = Some(core);
         *f.stale.borrow_mut() = None;
         f.recompute_may_mutate();
-        f.compile_now(&self.funcs);
+        self.compile(&f, &self.funcs);
         // If the arity changed on redefinition, every other compiled function may
         // have baked a now-wrong argument-buffer size for calls to this one.
         // Recompile them with the updated signature visible so they produce
@@ -1741,7 +1790,7 @@ impl Jit {
         f.slots.set(slots);
         *f.core.borrow_mut() = Some(core);
         f.recompute_may_mutate();
-        f.compile_now(&self.funcs);
+        self.compile(&f, &self.funcs);
         if arity_changed {
             self.recompile_all_except(id);
         } else {
@@ -1828,6 +1877,7 @@ impl Jit {
                 lists: false,
                 nonempty: RefCell::new(Vec::new()),
                 reassigned: RefCell::new(Vec::new()),
+                new_arrays: RefCell::new(Vec::new()),
                 attempts: RefCell::default(),
             };
             let (core, body_ty) = cx.elab_body(body, &mut scope, &mut max_slots)?;
@@ -1913,6 +1963,7 @@ impl Jit {
                 lists: false,
                 nonempty: RefCell::new(Vec::new()),
                 reassigned: RefCell::new(Vec::new()),
+                new_arrays: RefCell::new(Vec::new()),
                 attempts: RefCell::default(),
             };
             let (_core, body_ty) = cx.elab_body(body, &mut scope, &mut max_slots)?;
@@ -2015,6 +2066,7 @@ impl Jit {
                 lists: false,
                 nonempty: RefCell::new(Vec::new()),
                 reassigned: RefCell::new(Vec::new()),
+                new_arrays: RefCell::new(Vec::new()),
                 attempts: RefCell::default(),
             };
             let (core, body_ty) = cx.elab_body(body, &mut scope, &mut max_slots)?;
@@ -2138,6 +2190,7 @@ impl Jit {
                 lists: false,
                 nonempty: RefCell::new(Vec::new()),
                 reassigned: RefCell::new(Vec::new()),
+                new_arrays: RefCell::new(Vec::new()),
                 attempts: RefCell::default(),
             };
             let body_ty = cx.with_widen_policies(name, || {
@@ -2239,6 +2292,7 @@ impl Jit {
             lists: false,
             nonempty: RefCell::new(Vec::new()),
             reassigned: RefCell::new(Vec::new()),
+            new_arrays: RefCell::new(Vec::new()),
             attempts: RefCell::default(),
         };
         let (_, ty) = cx.elab_body(std::slice::from_ref(expr), &mut scope, &mut max_slots)?;
@@ -2434,6 +2488,7 @@ impl Jit {
     /// handle held across a redefinition behaves exactly like calling by
     /// name.
     pub fn call_by_id(&self, id: usize, args: &[Value]) -> Result<Value, String> {
+        self.finish_deferred();
         let f = self
             .funcs
             .get(id)
@@ -2489,6 +2544,7 @@ impl Jit {
     /// integer overflow and division by zero are reported as `Err`, as the
     /// raw native entry's `last_error` does.
     pub fn call_by_id_words(&self, id: usize, args: &[u64]) -> Result<u64, String> {
+        self.finish_deferred();
         let f = self
             .funcs
             .get(id)
@@ -2615,6 +2671,7 @@ impl Jit {
         args: &[Value],
         alias: &[Option<usize>],
     ) -> JitEntry {
+        self.finish_deferred();
         let alias_of =
             |i: usize| -> Option<usize> { alias.get(i).copied().flatten().filter(|&j| j < i) };
         let Some(f) = self.funcs.get(id) else {
@@ -2829,6 +2886,49 @@ impl Jit {
             f.deoptimize();
         }
     }
+    /// Compile `f`, or put it off while a fuel budget is armed. Metered calls
+    /// do not run compiled code, and a program could otherwise make the host
+    /// compile much more than it pays for, by redefining a function that many
+    /// others were compiled against (`docs/fuel.md` F10).
+    fn compile(&self, f: &TypedFn, funcs: &[Rc<TypedFn>]) {
+        if !crate::evaluator::core::kernel_fuel_armed() {
+            f.compile_now(funcs);
+            return;
+        }
+        if f.deferred.replace(true) {
+            // It has no compiled edition since it was first put off.
+            return;
+        }
+        self.deferred.set(true);
+        f.deoptimize();
+        // Callers that relied on `f` being a leaf must not run as they are.
+        #[cfg(feature = "jit")]
+        for caller in funcs {
+            if caller.leaf_assumed.borrow().contains(&f.id) {
+                caller.deferred.set(true);
+                caller.deoptimize();
+            }
+        }
+    }
+
+    /// Compile what was put off under a fuel budget, unless one is armed now.
+    #[inline]
+    pub(crate) fn finish_deferred(&self) {
+        if self.deferred.get() && !crate::evaluator::core::kernel_fuel_armed() {
+            self.compile_deferred();
+        }
+    }
+
+    #[cold]
+    fn compile_deferred(&self) {
+        self.deferred.set(false);
+        for f in &self.funcs {
+            if f.deferred.replace(false) {
+                f.compile_now(&self.funcs);
+            }
+        }
+    }
+
     /// (Re)compile every defined function.
     pub fn compile_all(&self) {
         for f in &self.funcs {

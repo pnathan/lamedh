@@ -369,67 +369,29 @@ Error: kernel-fuel-set!: cannot widen or disarm inside a fuel fence
 narrowing to 10 above reports 97 — the count already spent entering the
 fence and evaluating the call.)
 
-**No-compile.** While a fuel budget is armed, native code generation is
-off, so nothing running under the fence can outrun the step counter by
-dropping into unmetered compiled code:
+**Compiled code.** A compiled function has no step counter, so under a
+budget it runs the Lisp source it was compiled from, and costs what that
+source costs. This holds for a plain `defun` that compiled, for `defun*` and
+for `defun-typed`. The result is the same; only the speed differs. Nothing is
+compiled while a budget is armed:
 
-- `jit-optimize` becomes a no-op returning the symbol
-  `COMPILE-DISABLED-BY-GUARD` instead of compiling.
-- `defun-typed` signals an error rather than compiling a typed native.
-- `defun*` silently downgrades to a plain (interpreted) `defun` — it still
-  defines the function, just without attempting native compilation.
-- An ordinary `defun` that would normally auto-compile to a native
-  "one-door" edition (§4.5, §4.10) takes its **interpreted fallback**
-  instead of its compiled fast path for the fence's whole dynamic extent,
-  so its own internal loops run back through the metered trampoline rather
-  than at native speed.
+- `defun-typed` and `defun*` check the types, which costs the size of the
+  form, and define the function. It is compiled at its first call after the
+  fence.
+- `jit-optimize` declines and returns the symbol `COMPILE-DISABLED-BY-GUARD`.
+  A plain `defun` in a fence therefore stays a plain function.
+- A typed function that sets a record field (a `defstruct-typed` setter)
+  signals an error, because that has no price.
 
 ```console
-$ target/debug/lamedh -s "(with-fuel 1000 (progn (defun sq (x) (* x x)) (jit-optimize 'sq)))"
-; => COMPILE-DISABLED-BY-GUARD
-
-$ target/debug/lamedh -s "(with-fuel 1000 (defun-typed sq2 ((x int64)) int64 (* x x)))"
-Error: defun-typed is disabled under an active fuel fence (no-compile, issue #284)
-
-$ target/debug/lamedh -s "(with-fuel 1000 (defun* sq3 (x) (* x x)) (sq3 5))"
+$ target/debug/lamedh -s "(with-fuel 1000 (defun-typed (sq int64) ((x int64)) (* x x)) (sq 5))"
 ; => 25
-```
 
-The one-door fallback is what makes fuel accounting airtight for ordinary
-code: define and warm up a plain `defun` outside any fence (letting it
-auto-compile), then call it from inside a small fence — it still runs
-metered and still exhausts on a runaway loop, exactly as if it had never
-compiled at all:
-
-```console
 $ target/debug/lamedh -s "(progn (defun nspin (n acc) (if (< n 1) acc (nspin (- n 1) (+ acc 1))))
       (nspin 10 0)
       (with-fuel 50 (handler-case (nspin 1000000 0) (error (er) 'exhausted))))"
 ; => EXHAUSTED
-
-$ target/debug/lamedh -s "(progn (defun nspin (n acc) (if (< n 1) acc (nspin (- n 1) (+ acc 1))))
-      (nspin 10 0)
-      (nspin 1000000 0))"
-; => 1000000
 ```
-
-Unfenced, `nspin`'s million-deep loop finishes instantly on its compiled
-fast path; fenced, the same loop is metered and a 50-step budget cannot
-possibly finish it.
-
-The one documented exception: a `defrecord` accessor or constructor
-compiled through the older `defstruct-typed` native path (pre-existing,
-not a one-door `defun`) has no interpreted fallback to fall back to, and
-keeps running unmetered even under an armed fence:
-
-```console
-$ target/debug/lamedh -s "(progn (defrecord coin (value int64)) (with-fuel 5 (coin-value (make-coin 7))))"
-; => 7
-```
-
-That succeeds under a 5-step budget specifically because `coin-value`
-never re-enters the metered trampoline — a known, documented hole (see the
-header comment in `lib/22-guard.lisp`), not something to rely on.
 
 The threat model here is accidental runaway code (an agent's generated
 loop, an off-by-one), not a determined adversary studying the fence
