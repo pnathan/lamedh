@@ -196,12 +196,22 @@ as a verified type."
   (multiple-value-bind (child-env dyn-syms dyn-vals)
       (make-fresh-root-env :deep-for (list :world))
    (let* ((forms (lread-all body-source))
-          (owner (lenv-owner child-env)))
+          (owner (lenv-owner child-env))
+          ;; Never more authority than the caller has, whoever calls this
+          ;; builtin (#781, #783): the caller's fences bind the child too.
+          (asked (mapcar (lambda (c) (string-upcase (if (symbolp c) (symbol-name c) c)))
+                         effective-caps))
+          (mask (if (eq *capability-mask* :all) asked
+                    (intersection asked *capability-mask* :test #'string=)))
+          ;; Inside a fence, NIL fuel means exhausted (see KERNEL-FUEL-SET!).
+          (left (or *kernel-fuel* (and *fuel-fenced* 0)))
+          (budget (if (and fuel left) (min fuel left) (or fuel left))))
     (make-lchannel
      :thread (sb-thread:make-thread
               (lambda ()
                 (handler-case
-                    (let ((*global-env* child-env) (*capability-mask* effective-caps) (*kernel-fuel* fuel)
+                    (let ((*global-env* child-env) (*capability-mask* mask) (*kernel-fuel* budget)
+                          (*fuel-fenced* (and budget t))
                           (*current-env* nil) (*world-owner* owner) (*list-reaches-mutable* nil))
                       (progv dyn-syms dyn-vals
                         (list (lsym ":OK") (let (result) (dolist (f forms result) (setf result (leval f child-env)))))))
