@@ -2327,7 +2327,11 @@ fn not_a_function(func: &LispVal, env: &Shared<Environment>) -> LispError {
                 Some(LispVal::Fexpr(_) | LispVal::Vau(_)) => format!(
                     "Not a function: the symbol {name}, which names an operative; an operative cannot be applied"
                 ),
-                _ => format!("Not a function: the symbol {name}"),
+                Some(_) => format!("Not a function: the symbol {name}"),
+                None => format!(
+                    "Not a function: the symbol {name}{}",
+                    crate::teaching_errors::removed_mutator_suffix(&name)
+                ),
             }
         }
         _ => format!("Not a function: {}", err_val(func)),

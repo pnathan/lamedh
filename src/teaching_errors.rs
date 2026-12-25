@@ -109,6 +109,18 @@ fn removed_mutator_hint(name: &str) -> Option<&'static str> {
         .map(|(_, hint)| *hint)
 }
 
+/// The error suffix for a removed cons-mutating name (already uppercased), or
+/// an empty string for any other name. Also appended where a quoted symbol is
+/// applied, which has no other teaching suffix.
+pub(crate) fn removed_mutator_suffix(name: &str) -> String {
+    match removed_mutator_hint(name) {
+        Some(hint) => {
+            format!(" was removed, because cons cells are immutable \u{2014} {hint}")
+        }
+        None => String::new(),
+    }
+}
+
 /// Look up `name` (already uppercased) in the CL-ism table.
 fn cl_ism_hint(name: &str) -> Option<&'static str> {
     CL_ISMS
@@ -222,8 +234,9 @@ pub fn teaching_suffix(name: &str, bound_names: impl Iterator<Item = String>) ->
         // use DOTIMES, WHILE, or MAP".
         return format!(" is Common Lisp, not Lamedh — {hint}");
     }
-    if let Some(hint) = removed_mutator_hint(name) {
-        return format!(" was removed, because cons cells are immutable \u{2014} {hint}");
+    let removed = removed_mutator_suffix(name);
+    if !removed.is_empty() {
+        return removed;
     }
     format_suggestions(&did_you_mean(name, bound_names))
 }

@@ -913,7 +913,9 @@ pub(super) fn apply_function_ops(
             // If the first arg is a symbol, look it up to get the function
             let func = match &args[0] {
                 LispVal::Symbol(s) => env.get(&s.borrow().name).ok_or_else(|| {
-                    LispError::Generic(format!("Function not found: {}", s.borrow().name))
+                    let name = &s.borrow().name;
+                    let suffix = crate::teaching_errors::removed_mutator_suffix(name);
+                    LispError::Generic(format!("Function not found: {name}{suffix}"))
                 })?,
                 other => other.clone(),
             };

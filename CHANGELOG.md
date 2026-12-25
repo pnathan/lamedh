@@ -3,8 +3,8 @@
 - **Breaking: `rplaca`, `rplacd`, `nconc`, `nreverse` and `attrib` are removed
   (#817).** Their names promise to change a list in place, and cons cells are
   immutable, so none of them ever did: `(rplaca x 9)` left `x` as it was. A
-  call is now an unbound-variable error that names the replacement, and
-  `lamedh --check` reports it. Replace `(rplaca x v)` with `(cons v (cdr x))`,
+  call is now an error that names the replacement, and `lamedh --check`
+  reports a direct call. Replace `(rplaca x v)` with `(cons v (cdr x))`,
   `(rplacd x v)` with `(cons (car x) v)`, `nconc` with `append` and `nreverse`
   with `reverse`, and keep the value. `(attrib x e)` returned `e` and changed
   nothing; use `append`. `mapcon` is unchanged. A program may define the names

@@ -40,6 +40,27 @@ fn removed_names_are_unbound_and_name_the_replacement() {
 }
 
 #[test]
+fn a_quoted_name_gets_the_replacement_too() {
+    with_large_stack(|| {
+        let env = Environment::with_stdlib();
+        for (_, name, replacement) in REMOVED {
+            for call in [
+                format!("(funcall '{name} (list 1) (list 2))"),
+                format!("(apply '{name} (list (list 1) (list 2)))"),
+                format!("(mapcar '{name} (list (list 1)))"),
+            ] {
+                let got = eval_line(&call, &env);
+                assert!(got.contains(replacement), "{call}: {got}");
+            }
+        }
+        assert_eq!(
+            eval_line("(funcall 'no-such-fn-817 1)", &env),
+            "Error: Function not found: NO-SUCH-FN-817"
+        );
+    });
+}
+
+#[test]
 fn check_reports_the_removed_names() {
     with_large_stack(|| {
         for (call, name, replacement) in REMOVED {
