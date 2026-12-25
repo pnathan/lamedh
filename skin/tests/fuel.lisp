@@ -119,3 +119,12 @@
 ;; A dotted rest name is not among the names that cost.
 ($t (cost (lambda () (lambda (a b c d e f g . h) 1))))
 ($t (cost (lambda () (lambda (a b c d e f &rest h) 1))))
+
+;; An error in a cleanup form does not stop the next one.
+(def seen nil)
+($t (progn (unwind-protect 1 (car 1) (setq seen 'second)) seen))
+($t (with-fuel 50 (unwind-protect (spin) (car 1) (setq seen 'third))))
+($t seen)
+($t (cost (lambda () (unwind-protect 1 2 3 4))))
+($t (catch 'a (unwind-protect 1 (throw 'a 2) (setq seen 'fourth))))
+($t seen)

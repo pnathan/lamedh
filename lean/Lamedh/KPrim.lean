@@ -60,6 +60,9 @@ inductive KPrim where
   | readAll
   | readPositioned
   | libm
+  | functionInfo
+  | envBindings
+  | envTable
   | fencedP
   | maskAllows
   | internExact
@@ -83,8 +86,8 @@ def KPrim.all : List KPrim :=
    .store, .arrayLength, .recordNew, .recordBrand, .recordFields, .makeError,
    .errorMessage, .errorData, .write, .round, .sqrt, .makeChar,
    .stringNumber, .readString, .typedArray, .readAll, .readPositioned, .libm,
-   .fencedP, .maskAllows, .internExact, .wrap, .unwrap, .scan, .late, .takesForms,
-   .fuelSet, .fuelRemaining, .payer, .charge]
+   .functionInfo, .envBindings, .envTable, .fencedP, .maskAllows, .internExact,
+   .wrap, .unwrap, .scan, .late, .takesForms, .fuelSet, .fuelRemaining, .payer, .charge]
 
 /-- The Core text name of a library primitive. -/
 def KPrim.name : KPrim → String
@@ -131,6 +134,9 @@ def KPrim.name : KPrim → String
   | .readAll => "$READ-ALL"
   | .readPositioned => "$READ-POSITIONED"
   | .libm => "$LIBM"
+  | .functionInfo => "$FUNCTION-INFO"
+  | .envBindings => "$ENV-BINDINGS"
+  | .envTable => "$ENV-TABLE"
   | .fencedP => "$FENCED-P"
   | .maskAllows => "CAPABILITY-MASK-ALLOWS-P"
   | .wrap => "WRAP"
@@ -188,6 +194,9 @@ def KPrim.ofName : String → Option KPrim
   | "$READ-ALL" => some .readAll
   | "$READ-POSITIONED" => some .readPositioned
   | "$LIBM" => some .libm
+  | "$FUNCTION-INFO" => some .functionInfo
+  | "$ENV-BINDINGS" => some .envBindings
+  | "$ENV-TABLE" => some .envTable
   | "$FENCED-P" => some .fencedP
   | "CAPABILITY-MASK-ALLOWS-P" => some .maskAllows
   | "WRAP" => some .wrap

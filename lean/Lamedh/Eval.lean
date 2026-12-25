@@ -880,7 +880,9 @@ def specialTerm (s : Store) (p : Payer) (tr free : Value → Term) (x : String)
     | _ => some (malformed "THROW")
   | "UNWIND-PROTECT" =>
     match args with
-    | e :: cleanup => some (.unwindProtect (tr e) (.seq (cleanup.map tr)))
+    | [e] => some (.unwindProtect (tr e) (.seq []))
+    -- One term for each cleanup form: an error in one does not stop the next.
+    | e :: cleanup => some ((cleanup.map tr).foldl .unwindProtect (tr e))
     | [] => some (malformed "UNWIND-PROTECT")
   | "AND" => some (andTerm (args.map tr))
   | "OR" => some (orTerm (args.map tr))

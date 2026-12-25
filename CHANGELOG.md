@@ -1,5 +1,8 @@
 # v0.5.1 — unreleased
 
+- **Lean Lamedh has `describe` and `current-environment` (#1017).** Core gains
+  `$function-info`, `$env-bindings` and `$env-table`. A docstring given to
+  `defmacro`, `defexpr`, `defvar` or `defdynamic` is now kept there.
 - **New code costs its size under a fuel budget (#809).** A form costs a unit for
   each cons when it enters: at the top level, through `eval`, or as the expansion
   of a macro. The expander's work and the size of the expansion are paid for
@@ -29,6 +32,8 @@
   and a step costs what it costs in the Rust host. Prices that depend on a size,
   and those of new code and definitions, are still missing. `capability-mask-allows-p` is new there, and the body of a
   `vau` is expanded once, with the code around it.
+- **In Lean Lamedh, an error in a cleanup form of `unwind-protect` does not stop the
+  cleanup forms after it (#809).**
 - **Under a fuel budget, running a form again takes no time for the parts it does
   not reach (#809).** `or`, `catch`, `let` and others split the whole form each
   time, and `macro`, `fexpr`, `vau`, `defmacro` and a `lambda` in a tree-walked

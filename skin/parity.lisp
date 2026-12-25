@@ -698,3 +698,113 @@
 (def float-greaterp (lambda args
   (let ((p ($k-float2 "float>" "FLOAT>" args)))
     (< (cdr p) (car p)))))
+
+;;; CURRENT-ENVIRONMENT: the bindings the caller sees, as a new hash table.
+;;; skin/builtins.lisp fills $k-omitted with what the reference does not bind:
+;;; the Skin's own names, and its specials while they are the Skin's.
+
+(def $k-omitted (make-hash-table))
+(def current-environment (wrap (vau (args e)
+  (if ($k-null args) () (error "current-environment takes no arguments"))
+  ($env-table e $k-omitted)) :read))
+
+;;; DESCRIBE: src/evaluator/introspection.rs, describe_text.
+
+(def $k-params-text (lambda (params rest)
+  (concat "(" (if ($k-null params) "" ($k-join-names params))
+          (if rest (concat (if ($k-null params) "" " ") "&REST " (princ-to-string rest)) "")
+          ")")))
+(def $k-join-names (lambda (names)
+  (if ($k-null (cdr names)) (princ-to-string (car names))
+      (concat (princ-to-string (car names)) " " ($k-join-names (cdr names))))))
+(def $k-closure-params (lambda (f)
+  (let ((info ($function-info f)))
+    (concat "  Parameters: " ($k-params-text (cdr (cdr info)) (car (cdr info))) "\n"))))
+
+;; The builtins of the reference are what the Skin binds; skin/builtins.lisp
+;; fills the table.
+(def $k-builtins (make-hash-table))
+(def $k-fexpr-p (lambda (v)
+  (let ((info ($function-info v)))
+    (if (eq (car info) 'operative) (eq (car (cdr info)) '$k-fexpr-args) ()))))
+(def $k-describe-kind (lambda (v)
+  (let ((kind ($kind-of v)))
+    (cond ((gethash $k-builtins v) "a built-in function")
+          ((eq kind 'function) "a lambda (function)")
+          ((eq kind 'macro) "a macro")
+          ((eq kind 'wrapped) "an applicative made by WRAP (function)")
+          ((eq kind 'operative)
+           (cond (($k-fexpr-p v) "a fexpr (unevaluated-argument operative)")
+                 ((eq (car ($function-info v)) 'unwrapped) "an operative made by UNWRAP")
+                 (t "a vau operative")))
+          ((eq kind 'integer) "bound to an integer")
+          ((eq kind 'float) "bound to a float")
+          ((eq kind 'character) "bound to a character")
+          ((eq kind 'string) "bound to a string")
+          ((eq kind 'symbol) "bound to a symbol")
+          ((eq kind 'cons) "bound to a list")
+          ((eq kind 'null) "bound to NIL (the empty list / false)")
+          ((eq kind 'hash-table) "bound to a hash table")
+          ((eq kind 'array) "bound to an array")
+          ((eq kind 'typed-array) "bound to a typed array")
+          ((eq kind 'environment) "bound to an environment")
+          ((eq kind 'condition) "bound to an error/condition object")
+          (t "bound to a typed struct")))))
+(def $k-value-detail (lambda (v)
+  (let ((kind ($kind-of v)))
+    (cond ((gethash $k-builtins v) "")
+          ((eq kind 'function) ($k-closure-params v))
+          ((eq kind 'macro)
+           ($k-closure-params
+            (car (cdr ($function-info
+                       (environment-lookup
+                        'expander (car (cdr (cdr (cdr ($function-info v)))))))))))
+          ((eq kind 'wrapped)
+           (let ((op (car (cdr ($function-info v)))))
+             (concat "  Of: " ($k-describe-kind op) ", Environment view: "
+                     (if (eq (car (cdr (cdr ($function-info op)))) '#ignore)
+                         ":IGNORE" ":READ")
+                     "\n")))
+          ((eq kind 'operative)
+           (let ((info ($function-info v)))
+             (cond (($k-fexpr-p v)
+                    (let ((ps (environment-lookup 'ps (car (cdr (cdr (cdr info)))))))
+                      (concat "  Unevaluated arg list bound to: "
+                              (if ($k-consp ps) (princ-to-string (car ps)) "?") "\n")))
+                   ((eq (car info) 'unwrapped)
+                    (concat "  Of: " ($k-describe-kind (car (cdr info))) "\n"))
+                   (t (concat "  Operands: " (princ-to-string (car (cdr info)))
+                              ", Environment: "
+                              (princ-to-string (car (cdr (cdr info)))) "\n")))))
+          ((eq kind 'condition) (concat "  Message: " (error-message v) "\n"))
+          ((eq kind 'array)
+           (concat "  Length: " (princ-to-string (array-length* v)) "\n"))
+          ((eq kind 'typed-array)
+           (concat "  Element type: "
+                   (if (floatp (fetch v 0)) "float64" "int64") "\n  Length: "
+                   (princ-to-string (array-length* v)) "\n"))
+          ((eq kind 'record)
+           (concat "  Type: " (princ-to-string (record-brand v)) "\n  Fields: "
+                   (princ-to-string ($k-len (record-fields v) 0)) "\n"))
+          (($k-memq kind '(integer float character string symbol cons)) (concat "  Value: " (prin1-to-string v) "\n"))
+          (t "")))))
+(def $k-doc-line (lambda (s)
+  (let ((doc (getp s "docstring")))
+    (if (stringp doc) (concat "  Doc: " doc "\n") ""))))
+(def $k-describe-text (lambda (arg e)
+  (if (symbolp arg)
+      (let ((name (princ-to-string arg))
+            (omitted (gethash $k-omitted arg)))
+        (if (handler-case
+                (let ((v (environment-lookup arg e)))
+                  (if (eq omitted $k-omitted) t (if omitted (eq omitted v) ())))
+              (error (c) t))
+            (concat name " is unbound.\n")
+            (let ((v (environment-lookup arg e)))
+              (concat name " is " ($k-describe-kind v) ".\n"
+                      ($k-value-detail v) ($k-doc-line arg)))))
+      (concat "This is " ($k-describe-kind arg) ".\n" ($k-value-detail arg)))))
+(def describe (wrap (vau (args e)
+  (if (eq ($k-len args 0) 1) () (error "describe requires exactly one argument"))
+  ($write-string ($k-describe-text (car args) e))
+  t) :read))

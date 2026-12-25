@@ -385,7 +385,7 @@ inductive KOut where
   | wrapped : Value → KOut
   /-- Allocate an array, a hash table, a string, a record or a condition. -/
   | newArray : ElemTy → Array Value → KOut
-  | newTable : KOut
+  | newTable : List (Value × Value) → KOut
   | newStr : String → KOut
   | newRecord : String → List Value → KOut
   | newCondition : String → Value → KOut
@@ -507,6 +507,60 @@ def quoteDatum (s : Store) : Datum.Datum → Value × Store
     let (l, s₂) := s₁.alloc (.record b (listParts s₁ (s₁.nextFree + 1) v).1)
     (.loc l, s₂)
 
+/-- What a function value is made of, as a flat list that starts with its
+kind: `CLOSURE`, the rest parameter or `NIL`, then the parameters;
+`OPERATIVE`, the operand and environment parameters and the environment; `WRAPPED` or
+`UNWRAPPED` and what is inside; `PRIM`. Empty for any other value. -/
+def hostFunctionInfo (s : Store) : Value → List Value
+  | .loc l =>
+    match s.cells l with
+    | some (.closure ps r _ _) =>
+      .sym "CLOSURE" :: ((r.map Value.sym).getD .nil) :: ps.map .sym
+    | some (.operative o e _ n) => [.sym "OPERATIVE", .sym o, .sym e, .loc n]
+    | some (.wrapped v) => [.sym "WRAPPED", v]
+    | some (.unwrapped v) => [.sym "UNWRAPPED", v]
+    | some (.prim _) => [.sym "PRIM"]
+    | _ => []
+  | _ => []
+
+/-- The bindings of the frame at `l` and of its ancestors, innermost first, as
+names and values in turn. A name may occur in several frames. The bound is
+never reached: a parent is older than its child. -/
+def hostEnvBindings (s : Store) : Nat → Nat → List Value
+  | 0, _ => []
+  | n + 1, l =>
+    match s.cells l with
+    | some (.env bs link) =>
+      let here := bs.flatMap fun (x, v) => [.sym x, v]
+      match link with
+      | .root _ => here
+      | .child p _ => here ++ hostEnvBindings s n p
+    | _ => []
+
+/-- Sorted pairs without the later ones of a run that has one name. -/
+def hostFirstOfName : List (String × Value) → List (String × Value)
+  | [] => []
+  | x :: t => x :: hostFirstOfName (t.dropWhile (·.1 == x.1))
+termination_by l => l.length
+decreasing_by exact Nat.lt_succ_of_le (List.dropWhile_sublist _).length_le
+
+/-- The entries of a table of what the frame at `l` and its ancestors bind,
+ordered by name, with the innermost value of a name. A name that `skip` maps
+to the value it has, or to `skip` itself, is left out. -/
+def hostEnvTable (s : Store) (l : Nat) (self : Value) (skip : List (Value × Value)) :
+    List (Value × Value) :=
+  let rec pairs : List Value → List (String × Value)
+    | .sym x :: v :: t => (x, v) :: pairs t
+    | _ => []
+  let sorted := (pairs (hostEnvBindings s s.nextFree l)).mergeSort
+    fun a b => decide (a.1 ≤ b.1)
+  (hostFirstOfName sorted).filterMap fun (x, v) =>
+    match skip.find? (fun e => valueEq (s.nextFree + 1) s e.1 (.sym x)) with
+    | some (_, w) =>
+      if valueEq (s.nextFree + 1) s w self || valueEq (s.nextFree + 1) s w v then none
+      else some (.sym x, v)
+    | none => some (.sym x, v)
+
 /-- Carry out what a library primitive does. A replacement is refused where
 the location holds no array or hash table; `KPrim.out` asks for none. -/
 def KOut.run (r : KOut) (s : Store) : Outcome :=
@@ -514,7 +568,7 @@ def KOut.run (r : KOut) (s : Store) : Outcome :=
   | .val v => .ok v s
   | .wrapped v => .ok v (s.setFlag "OVERFLOW")
   | .newArray t vs => let (l, s₁) := s.alloc (.array t vs); .ok (.loc l) s₁
-  | .newTable => let (l, s₁) := s.alloc (.table []); .ok (.loc l) s₁
+  | .newTable t => let (l, s₁) := s.alloc (.table t); .ok (.loc l) s₁
   | .newStr x => let (l, s₁) := s.alloc (.str x); .ok (.loc l) s₁
   | .newRecord b vs => let (l, s₁) := s.alloc (.record b vs); .ok (.loc l) s₁
   | .newCondition m d => let (l, s₁) := s.alloc (.condition m d); .ok (.loc l) s₁
@@ -795,7 +849,7 @@ def KPrim.out (p : KPrim) (args : List Value) (s : Store) : KOut :=
   | .ash => int2 "ASH" "integer arguments" s ashOut args
   | .makeTable =>
     match args with
-    | [] => .newTable
+    | [] => .newTable []
     | _ => .fail "make-hash-table takes no arguments"
   | .gethash =>
     match args with
@@ -954,6 +1008,20 @@ def KPrim.out (p : KPrim) (args : List Value) (s : Store) : KOut :=
       if op == "EXPT" || op == "SAME-BITS" then run op v w
       else .fail s!"$LIBM: {op} takes one number"
     | _ => .fail "$libm requires a name and numbers"
+  | .functionInfo =>
+    one "$function-info" fun v => .list (hostFunctionInfo s v)
+  | .envBindings =>
+    one "$env-bindings" fun v =>
+      match v with
+      | .loc l => .list (hostEnvBindings s s.nextFree l)
+      | _ => .fail s!"$ENV-BINDINGS: expected an environment, got {errVal s v}"
+  | .envTable =>
+    match args with
+    | [.loc l, skip] =>
+      match tableOf s skip with
+      | some (_, t) => .newTable (hostEnvTable s l skip t)
+      | none => .fail s!"$ENV-TABLE: expected a hash table, got {errVal s skip}"
+    | _ => .fail "$env-table takes an environment and a hash table"
   | .makeChar =>
     one "make-char" fun v =>
       match v with
