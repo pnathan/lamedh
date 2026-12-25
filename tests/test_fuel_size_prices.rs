@@ -1,0 +1,354 @@
+//! The size prices of `docs/fuel.md` (#809): what a primitive costs beyond the
+//! steps of its call, that the charge comes before the work, and that no
+//! cheap program does a large amount of it.
+
+use lamedh::environment::Environment;
+use lamedh::evaluator::{eval, kernel_fuel_remaining, set_kernel_fuel};
+use lamedh::{LispVal, Shared, eval_line, reader, with_large_stack};
+use std::time::{Duration, Instant};
+
+const BUDGET: u64 = 1_000_000_000;
+
+fn world() -> Shared<Environment> {
+    let env = Environment::with_stdlib();
+    for cap in ["READ-FS", "CREATE-FS", "TEMP-FS"] {
+        env.enable_feature(cap);
+    }
+    for setup in [
+        "(def s31 \"0123456789012345678901234567890\")",
+        "(def s33 \"012345678901234567890123456789012\")",
+        "(def l4 '(a b c d))",
+        "(def nested '((a . 1) (\"bc\" . 2) (c d)))",
+        "(def al '((a . 1) (\"xx\" . 2) (\"yy\" . 3)))",
+        "(def arr (list->array '(1 (2 3) \"x\")))",
+        "(def f64s (typed-array 100 'float64))",
+        "(def f32s (typed-array 100 'float32))",
+        "(def tab (let ((h (make-hash-table))) (sethash h 'a 1) (sethash h '(1 2) 2) h))",
+        "(def bytes (string->utf8* s33))",
+        "(def err (make-error s33 '(1 2)))",
+        "(def re (regex-compile* \"ab\"))",
+        "(defrecord pt (x any) (y any))",
+        "(def p1 (make-pt 1 '(2)))",
+        "(def p2 (make-pt 1 '(2)))",
+        "(defun three () (list 1 2 3))",
+    ] {
+        let out = eval_line(setup, &env);
+        assert!(!out.starts_with("Error"), "{setup}: {out}");
+    }
+    env
+}
+
+/// The units for one call beyond its steps. The operands must be constants,
+/// variables or quoted, so that each one is a single step.
+fn added(src: &str, env: &Shared<Environment>) -> u64 {
+    let form = reader::read(src, env).expect(src);
+    let mut steps = 1;
+    let mut cur = &form;
+    while let LispVal::Cons(cell) = cur {
+        steps += 1;
+        cur = &cell.cdr;
+    }
+    set_kernel_fuel(Some(BUDGET));
+    let result = eval(&form, env);
+    let left = kernel_fuel_remaining().expect("still armed");
+    set_kernel_fuel(None);
+    result.unwrap_or_else(|e| panic!("{src}: {e:?}"));
+    BUDGET - left - steps
+}
+
+fn check(cases: &'static [(&str, u64)]) {
+    with_large_stack(|| {
+        let env = world();
+        let wrong: Vec<String> = cases
+            .iter()
+            .map(|(src, want)| (src, want, added(src, &env)))
+            .filter(|(_, want, got)| *want != got)
+            .map(|(src, want, got)| format!("{src}: {got}, not {want}"))
+            .collect();
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    });
+}
+
+#[test]
+fn lists_and_arrays() {
+    check(&[
+        ("(cons 1 l4)", 0),
+        ("($length l4)", 4),
+        ("($length s33)", 2),
+        ("($length arr)", 0),
+        ("(last l4)", 4),
+        ("(nth 2 l4)", 2),
+        ("(nth 9 l4)", 4),
+        ("(nthcdr 2 l4)", 2),
+        ("(append l4 l4 '(1))", 8),
+        ("(append l4)", 0),
+        // `a` against `a`; then "yy" against a symbol and two strings.
+        ("(assoc 'a al)", 1),
+        ("(assoc \"yy\" al)", 1 + 2 + 2),
+        ("(assoc \"y\" al)", 3),
+        // Two examined, one of them dropped: three conses built.
+        ("(efface 'b l4)", 2 + 3),
+        ("(efface 'z l4)", 4 + 4),
+        // Nine parts of (a b c d): four conses, four symbols and nil.
+        ("(subst 'x 'q l4)", 9 + 4),
+        ("(subst 'x l4 l4)", 1),
+        // The same parts, and three pairs examined for four atoms, one for A.
+        ("(sublis al l4)", 9 + 4 + 1 + 4 * 3),
+        ("(hash-code nested)", 7 + 1),
+        ("(hash-code arr)", 0),
+        ("(gethash tab 'a)", 0),
+        ("(gethash tab '(1 2))", 2 + 2),
+        ("(gethash tab '(1 3))", 2),
+        ("(keys tab)", 2),
+        ("(array 100)", 100),
+        ("(typed-array 100 'float64)", 25),
+        ("(typed-array 100 'float32)", 13),
+        ("($list->array l4)", 4),
+        ("($array->list arr)", 3),
+        ("(array-scale! f64s f64s 2.0)", 50),
+        ("(array-neg! f32s f32s)", 26),
+        ("(record-new 'pt 1 2)", 2),
+        ("(record-with p1 'x 2)", 2),
+        ("(record-fields p1)", 2),
+        ("(record-ref p1 'x)", 0),
+        ("(putp 'sym 'key 1)", 1),
+        ("(plist 'no-such-plist)", 0),
+    ]);
+}
+
+#[test]
+fn comparing() {
+    check(&[
+        ("(eq 1 1)", 0),
+        ("(eq l4 l4)", 0),
+        ("(eq s33 s33)", 2),
+        ("(eq s33 s31)", 0),
+        ("(eq p1 p1)", 0),
+        // The pair, then the two conses in the second field.
+        ("(eq p1 p2)", 1 + 1),
+        ("(eq err err)", 0),
+    ]);
+}
+
+#[test]
+fn text() {
+    check(&[
+        ("(concat s31 s33)", 2),
+        ("(substring s33 0 1)", 2),
+        ("(index s33 1)", 2),
+        ("(string-length* s33)", 2),
+        ("(number->string 12)", 1),
+        ("(intern s33)", 2),
+        ("(make-error s33)", 0),
+        // One cons and `(12)`.
+        ("(make-error '(12))", 1 + 1),
+        ("(error-message err)", 2),
+        ("(string->utf8* s33)", 33),
+        ("(utf8->string* bytes)", 33),
+        ("(string-upcase* s33)", 4),
+        // Two blocks read, 33 conses and 33 one-character strings.
+        ("(string->list* s33)", 2 + 66),
+        ("(string-split* \"a,b\" \",\")", 1 + 4),
+        ("(string-join* '(\"ab\" \"cd\") s31)", 4),
+        ("(prin1-to-string nested)", 7 + 1 + 1),
+        ("(princ-to-string s33)", 4),
+        ("(read-from-string \"(a b)\")", 1 + 2),
+        ("(regex-compile* \"a+b\")", 3),
+        ("(regex-is-match* re s33)", 2 * 2),
+        ("(regex-is-match* \"ab\" s33)", 2 + 2 * 2),
+        // One match, `("ab" 1 3)`, in a list.
+        ("(regex-find-all* re \"xabx\")", 2 + 4 + 1),
+        ("(regex-replace-all* re \"ab\" s33)", 2 + 2),
+    ]);
+}
+
+#[test]
+fn calls_and_the_system() {
+    check(&[
+        ("(apply list l4)", 4),
+        ("(mapcar car '((1) (2)))", 2),
+        // A closure body of `x` for each of the two conses.
+        ("(sort '(1) <)", 1),
+        // Halves of 2: one comparison each; then `1 3` with `2 4` takes three.
+        ("(sort '(1 3 2 4) <)", 4 + 5),
+        ("(optimize '(f x y))", 3 + 3),
+        ("(file-exists-p \"/no/such/file\")", 100 + 1),
+        ("(make-environment)", 100_000),
+    ]);
+    with_large_stack(|| {
+        let env = world();
+        let path = std::env::temp_dir().join(format!("lamedh-prices-{}", std::process::id()));
+        std::fs::write(&path, "x".repeat(320)).unwrap();
+        let name = path.to_str().unwrap();
+        let named = name.len().div_ceil(32) as u64;
+        assert_eq!(
+            added(&format!("(read-file \"{name}\")"), &env),
+            100 + named + 10
+        );
+        // The part of the request that did not arrive is given back.
+        let read = |form: &str| added(&form.replace("FILE", &format!("\"{name}\"")), &env);
+        assert_eq!(read("(read-file-section FILE 256 640)"), 100 + named + 2);
+        assert_eq!(
+            read("(read-file-section-bytes FILE 256 640)"),
+            100 + named + 64
+        );
+        let out = eval_line(
+            &format!("(with-fuel 700 (read-file-section-bytes \"{name}\" 256 640))"),
+            &env,
+        );
+        assert!(out.contains("fuel exhausted"), "{out}");
+        std::fs::remove_file(&path).unwrap();
+    });
+}
+
+#[test]
+fn forms() {
+    with_large_stack(|| {
+        let env = world();
+        let units = |src: &str| {
+            let form = reader::read(src, &env).expect(src);
+            set_kernel_fuel(Some(BUDGET));
+            let result = eval(&form, &env);
+            let left = kernel_fuel_remaining().expect("still armed");
+            set_kernel_fuel(None);
+            result.expect(src);
+            BUDGET - left
+        };
+        for (src, want) in [
+            // Two operands collected into the rest list.
+            ("((lambda (a &rest r) a) 1 2 3)", 1 + 1 + 3 + 1 + 2),
+            ("`(a b)", 1 + 2),
+            ("`(a ,l4 ,@l4)", 1 + 2 + 2 + 4),
+            ("(catch \"ab\" (throw \"ab\" 1))", 5 + 1),
+            (
+                "(catch \"ab\" (catch \"cd\" (throw \"ab\" 1)))",
+                2 + 5 + 1 + 1,
+            ),
+        ] {
+            assert_eq!(units(src), want, "{src}");
+        }
+    });
+}
+
+/// F2: an effect that cannot be paid for does not happen.
+#[test]
+fn output_is_paid_for_before_it_is_written() {
+    with_large_stack(|| {
+        let env = world();
+        let path = std::env::temp_dir().join(format!("lamedh-unpaid-{}", std::process::id()));
+        let form = format!("(write-file {:?} \"x\")", path.to_str().unwrap());
+        let out = eval_line(&format!("(with-fuel 100 {form})"), &env);
+        assert!(out.contains("fuel exhausted"), "{out}");
+        assert!(!path.exists());
+        assert!(!eval_line(&format!("(with-fuel 200 {form})"), &env).contains("Error"));
+        std::fs::remove_file(&path).unwrap();
+    });
+}
+
+/// Each of these once did far more work, or built far more data, than its few
+/// steps suggest.
+#[test]
+fn small_budgets_stop_large_work() {
+    with_large_stack(|| {
+        let env = world();
+        for setup in [
+            // As a tree, 2^40 conses, or records.
+            "(def deep (let ((x 1)) (dotimes (i 40) (setq x (cons x x))) x))",
+            "(def deep2 (let ((x 1)) (dotimes (i 40) (setq x (cons x x))) x))",
+            "(def deep-pt (let ((x 1)) (dotimes (i 40) (setq x (make-pt x x))) x))",
+            "(def deep-pt2 (let ((x 1)) (dotimes (i 40) (setq x (make-pt x x))) x))",
+            "(def deep-arr (let ((x 1)) (dotimes (i 40) (setq x (list->array (list x x)))) x))",
+            "(def long (let ((s \"0123456789\")) (dotimes (i 14) (setq s (concat s s))) s))",
+            "(def many (let ((l nil)) (dotimes (i 5000) (setq l (cons (intern long) l))) l))",
+            "(def refs (let ((s \"$0\")) (dotimes (i 14) (setq s (concat s s))) s))",
+        ] {
+            let out = eval_line(setup, &env);
+            assert!(!out.starts_with("Error"), "{setup}: {out}");
+        }
+        for form in [
+            "(spaces 50000000)",
+            "(array 10000000)",
+            "(typed-array 10000000 'int64)",
+            "(hash-code deep)",
+            "(hash-code deep-pt)",
+            "(eq deep-pt deep-pt2)",
+            "(equal deep deep2)",
+            "(gethash tab deep)",
+            "(assoc deep (list (cons deep2 1)))",
+            "(princ-to-string deep)",
+            "(princ-to-string deep-pt)",
+            "(princ-to-string deep-arr)",
+            "(print deep)",
+            "(subst 1 2 deep)",
+            "(sublis '((1 . 2)) deep)",
+            "(make-error deep)",
+            "(princ-to-string many)",
+            "(maknam many)",
+            "(apply concat (mapcar (lambda (x) long) many))",
+            "(string-join* (list \"a\" \"b\" \"c\" \"d\" \"e\" \"f\") (concat long long long))",
+            "(regex-replace-all* \".*\" long refs)",
+            "(regex-replace-all* \".\" long long)",
+            "(catch deep (throw deep2 1))",
+            "(os-random-bytes* 1000000000)",
+        ] {
+            let start = Instant::now();
+            let out = eval_line(&format!("(with-fuel 20000 {form})"), &env);
+            let took = start.elapsed();
+            assert!(took < Duration::from_secs(5), "{form} took {took:?}");
+            let stopped = out.contains("fuel exhausted") || out.starts_with("Error");
+            assert!(stopped, "{form}: {}", &out[..out.len().min(80)]);
+        }
+    });
+}
+
+/// Under a budget the template is expanded piece by piece.
+#[test]
+fn metered_replacement_gives_the_same_text() {
+    with_large_stack(|| {
+        let env = world();
+        for template in [
+            "$0",
+            "<$2$1>",
+            "${1}x$$${2}",
+            "$1a ${1}a",
+            "${1",
+            "$",
+            "$$1",
+            "${a$1}b",
+            "é$1é",
+            "${x} $y${",
+        ] {
+            for op in ["regex-replace*", "regex-replace-all*"] {
+                let form = format!("({op} \"(a)(?P<x>b)\" \"xabyabé\" \"{template}\")");
+                assert_eq!(
+                    eval_line(&format!("(with-fuel 1000 {form})"), &env),
+                    eval_line(&form, &env),
+                    "{form}"
+                );
+            }
+        }
+    });
+}
+
+/// `sort` is a stable merge sort whose comparisons are part of the language.
+#[test]
+fn sort_compares_in_the_specified_order() {
+    with_large_stack(|| {
+        let env = Environment::with_stdlib();
+        let sorted = eval_line(
+            "(let ((seen nil)) \
+               (list (sort '(3 1 2 1) (lambda (a b) (setq seen (cons (list a b) seen)) (< a b))) \
+                     (reverse seen)))",
+            &env,
+        );
+        // (3 1), then (2 1), then the merge of (1 3) with (1 2).
+        assert_eq!(sorted, "((1 1 2 3) ((1 3) (1 2) (1 1) (1 3) (2 3)))");
+        assert_eq!(
+            eval_line(
+                "(sort '((1 . a) (0 . b) (1 . c) (0 . d)) (lambda (x y) (< (car x) (car y))))",
+                &env
+            ),
+            "((0 . B) (0 . D) (1 . A) (1 . C))"
+        );
+    });
+}

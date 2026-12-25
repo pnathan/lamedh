@@ -470,7 +470,7 @@ pub(super) fn enter_lambda(
             }
             new_env.set_id(*id, arg);
         }
-        let rest_args = vec_to_list(eval_args.into_vec());
+        let rest_args = rest_list(eval_args.into_vec())?;
         if lambda.dynamic_params.contains(&rest_param_id)
             && let Some(sym) = new_env.symbol_by_id(rest_param_id)
         {
@@ -798,7 +798,7 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
                                     tag: thrown_tag,
                                     value,
                                 }) => {
-                                    if *thrown_tag == tag {
+                                    if super::prices::equal(&tag, &thrown_tag)? {
                                         return Ok(TcoStep::Done(Ok(*value)));
                                     }
                                     return Ok(TcoStep::Done(Err(LispError::Throw {

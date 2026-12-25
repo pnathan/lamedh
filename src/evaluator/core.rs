@@ -355,6 +355,15 @@ pub fn kernel_fuel_remaining() -> Option<u64> {
     })
 }
 
+/// Return units charged for data that did not arrive.
+pub(crate) fn fuel_give_back(units: u64) {
+    KERNEL_FUEL.with(|f| {
+        if f.get() >= 0 {
+            f.set(f.get() + units as i64);
+        }
+    });
+}
+
 /// Charge one kernel fuel step; error when the armed budget is spent.
 #[inline]
 pub(crate) fn charge_kernel_fuel() -> Result<(), LispError> {
@@ -696,6 +705,12 @@ pub(super) fn vec_to_list(vec: Vec<LispVal>) -> LispVal {
     vec.into_iter()
         .rev()
         .fold(LispVal::Nil, |cdr, car| LispVal::cons(car, cdr))
+}
+
+/// The list bound to a `&rest` parameter: 1 unit per element (docs/fuel.md).
+pub(super) fn rest_list(args: Vec<LispVal>) -> Result<LispVal, LispError> {
+    charge_kernel_fuel_n(args.len() as u64)?;
+    Ok(vec_to_list(args))
 }
 
 pub(super) fn proper_list_len(list: &LispVal) -> Result<usize, LispError> {

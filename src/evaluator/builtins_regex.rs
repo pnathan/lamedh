@@ -143,6 +143,55 @@ fn byte_to_char_index(s: &str, byte_idx: usize) -> i64 {
     s[..byte_idx].chars().count() as i64
 }
 
+/// `s` with the first `limit` matches (all for 0) replaced by `template`.
+///
+/// The result can be far longer than `s` and `template` together, and its
+/// price is known only once it exists. Under a fuel budget it is therefore cut
+/// off as soon as it is longer than the budget can pay for.
+fn replace(re: &regex::Regex, s: &str, limit: usize, template: &str) -> String {
+    let Some(left) = super::core::kernel_fuel_remaining() else {
+        return re.replacen(s, limit, template).into_owned();
+    };
+    let affordable = left.saturating_mul(32);
+    let mut written = 0u64;
+    let expand = |caps: &regex::Captures<'_>| {
+        let mut out = String::new();
+        let mut pieces = template_pieces(template);
+        while written <= affordable
+            && let Some(piece) = pieces.next()
+        {
+            let before = out.len();
+            caps.expand(piece, &mut out);
+            written += (out.len() - before) as u64;
+        }
+        out
+    };
+    re.replacen(s, limit, expand).into_owned()
+}
+
+/// A replacement template cut into pieces that hold at most one group
+/// reference each, so that expanding them in turn expands the template.
+fn template_pieces(template: &str) -> impl Iterator<Item = &str> {
+    let mut rest = template;
+    std::iter::from_fn(move || {
+        if rest.is_empty() {
+            return None;
+        }
+        let end = if rest.starts_with("$$") {
+            2
+        } else if rest.starts_with("${") {
+            // Unclosed, it is text.
+            rest.find('}').map_or(1, |close| close + 1)
+        } else {
+            let from = usize::from(rest.starts_with('$'));
+            rest[from..].find('$').map_or(rest.len(), |at| from + at)
+        };
+        let (piece, tail) = rest.split_at(end);
+        rest = tail;
+        Some(piece)
+    })
+}
+
 /// The byte offset of character index `char_idx` in `s`, clamped to `s.len()`
 /// when `char_idx` is at or past the end of the string. Used to turn a
 /// caller-supplied `start-char` argument into a byte position to slice at.
@@ -322,11 +371,15 @@ pub(super) fn apply_regex_op(
             }
             let re = coerce_regex(&args[0], "regex-find-all*")?;
             let s = expect_string(args, 1, "regex-find-all*")?;
+            // Matches come in order, so each one counts characters only from
+            // the end of the one before.
+            let (mut byte, mut chars) = (0, 0);
             let items: Vec<LispVal> = re
                 .find_iter(&s)
                 .map(|m| {
-                    let start = byte_to_char_index(&s, m.start());
-                    let end = byte_to_char_index(&s, m.end());
+                    let start = chars + byte_to_char_index(&s[byte..], m.start() - byte);
+                    let end = start + byte_to_char_index(m.as_str(), m.len());
+                    (byte, chars) = (m.end(), end);
                     match_triple(m.as_str(), start, end)
                 })
                 .collect();
@@ -395,8 +448,7 @@ pub(super) fn apply_regex_op(
             let re = coerce_regex(&args[0], "regex-replace*")?;
             let s = expect_string(args, 1, "regex-replace*")?;
             let template = expect_string(args, 2, "regex-replace*")?;
-            let result = re.replacen(&s, 1, template.as_str());
-            Ok(LispVal::string(result.into_owned()))
+            Ok(LispVal::string(replace(&re, &s, 1, &template)))
         }
         BuiltinFunc::RegexReplaceAll => {
             if args.len() != 3 {
@@ -408,8 +460,7 @@ pub(super) fn apply_regex_op(
             let re = coerce_regex(&args[0], "regex-replace-all*")?;
             let s = expect_string(args, 1, "regex-replace-all*")?;
             let template = expect_string(args, 2, "regex-replace-all*")?;
-            let result = re.replace_all(&s, template.as_str());
-            Ok(LispVal::string(result.into_owned()))
+            Ok(LispVal::string(replace(&re, &s, 0, &template)))
         }
         BuiltinFunc::RegexSplit => {
             if args.len() < 2 || args.len() > 3 {

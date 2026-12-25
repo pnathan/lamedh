@@ -42,7 +42,7 @@ fn a_fenced_child_cannot_end_the_process() {
     with_large_stack(|| {
         let env = Environment::with_stdlib();
         for call in [
-            "(with-fuel 100000 (spawn-thread \"(exit 7)\" () nil))",
+            "(with-fuel 1000000 (spawn-thread \"(exit 7)\" () nil))",
             "(with-capabilities '() (spawn-thread \"(exit 7)\" () nil))",
             "(spawn-thread \"(exit 7)\" () 100000)",
         ] {

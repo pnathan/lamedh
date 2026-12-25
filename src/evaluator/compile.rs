@@ -1391,7 +1391,7 @@ fn call_step(
                     lambda.param_routing.clone(),
                     eval_args,
                 );
-                new_env.set_id(rest_param_id, vec_to_list(rest));
+                new_env.set_id(rest_param_id, rest_list(rest)?);
                 new_env.set_horizon(lambda.elaborated_at);
                 return Ok(TcoStep::ExecTail(compiled_body.clone(), new_env));
             }
