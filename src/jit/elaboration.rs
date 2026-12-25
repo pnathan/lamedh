@@ -437,7 +437,7 @@ impl Cx<'_> {
             LispVal::Cons(_) => {
                 let items = list_to_vec(form);
                 let head = match items.first() {
-                    Some(LispVal::Symbol(s)) => s.borrow().name.clone(),
+                    Some(LispVal::Symbol(s)) => unaliased_head(&s.borrow().name),
                     _ => return Err("typed core: call head must be a symbol".to_string()),
                 };
                 let args = &items[1..];
@@ -2716,7 +2716,7 @@ impl Cx<'_> {
     fn nonempty_fact(&self, cond: &LispVal, scope: &Scope) -> Option<(usize, bool)> {
         let items = list_to_vec(cond);
         let head = |v: &LispVal| match v {
-            LispVal::Symbol(s) => Some(s.borrow().name.clone()),
+            LispVal::Symbol(s) => Some(unaliased_head(&s.borrow().name)),
             _ => None,
         };
         let slot_of = |v: &LispVal| match v {
@@ -4048,6 +4048,14 @@ fn branch_body(body: &[LispVal], stmt: bool) -> LispVal {
         v.push(synth_symbol("FALSE"));
     }
     LispVal::list(v)
+}
+
+/// The name an operator head stands for. The library's macros name functions
+/// through `$HYG-` aliases so a caller's local binding cannot capture them
+/// (#794); to the checker and compiler `$HYG-CAR` is `CAR`. Mirrored by
+/// `hm-unalias`.
+fn unaliased_head(name: &str) -> String {
+    name.strip_prefix("$HYG-").unwrap_or(name).to_string()
 }
 
 /// Lowering of the stdlib's small numeric predicates and successors to forms

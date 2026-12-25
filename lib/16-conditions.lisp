@@ -172,7 +172,7 @@ re-armed on every retry."
 
 (defun $restart-retry-loop (body e)
   (let* ((again (gensym))
-         (r (eval (list 'restart-case body (list 'retry '() (list 'quote again))) e)))
+         (r (eval (list restart-case body (list 'retry '() (list 'quote again))) e)))
     (if (eq r again)
         ($restart-retry-loop body e)
         r)))

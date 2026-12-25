@@ -858,7 +858,15 @@ rejected, exactly as the native codegen path rejects it."
     (t (let ((head (car expr)) (args (cdr expr)))
          (if (not (symbolp head))
              (error "typed core: call head must be a symbol")
-             (hm-elab-form state tyenv head args))))))
+             (hm-elab-form state tyenv (hm-unalias head) args))))))
+
+(defun hm-unalias (head)
+  "The name an operator head stands for: $HYG-CAR, a hygienic library alias
+(#794), is CAR. Mirrors unaliased_head in src/jit/elaboration.rs."
+  (let ((name (prin1-to-string head)))
+    (if (and (> (string-length* name) 5) (equal (substring name 0 5) "$HYG-"))
+        (intern (substring name 5 (string-length* name)))
+        head)))
 
 (defun hm-elab-symbol (state tyenv sym)
   (cond

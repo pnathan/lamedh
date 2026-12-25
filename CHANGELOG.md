@@ -1,5 +1,14 @@
 # v0.5.1 — unreleased
 
+- **Library macros no longer pick up the caller's local names (#794, #774).**
+  A parameter called `member`, `cons` or `car` used to break `case`,
+  `typecase`, `dolist`, `dotimes`, `push`, `pop`, `incf`, `decf` and `setf`
+  inside its scope. Their expansions now name `$hyg-` aliases, which the type
+  checkers read as the plain names, so inferred types are unchanged. Redefining
+  one of those functions globally no longer changes what the macros do.
+  `$and`, `$or` and `$sequence` iterate instead of re-entering by name, so they
+  also no longer use one `eval` frame per operand.
+
 - **Breaking: the source optimizer no longer changes what a program does
   (#786, #787, #788).** `optimize` and `optimize-form` rewrite only forms in
   evaluation positions: operands of macros, fexprs, operatives and unknown or
