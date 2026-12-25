@@ -10,7 +10,46 @@ pub(super) type Scope = Vec<(String, Ty)>;
 /// itself (not a copy of its parts) is returned so its identity can
 /// fingerprint a cached derivation (#702); [`lambda_parts`] gives the
 /// (params, body forms) the checker reads.
-pub(super) type LambdaSource<'a> = &'a dyn Fn(&str) -> Option<crate::Shared<crate::Lambda>>;
+pub(super) type CalleeSource<'a> = &'a dyn Fn(&str) -> Callee;
+
+/// What the checker may know about the value a call head names.
+#[derive(Clone, Debug)]
+pub enum Callee {
+    /// A lambda: its scheme can be derived from its body.
+    Lambda(crate::Shared<crate::Lambda>),
+    /// A macro, fexpr or `vau` operative: its operands are not code evaluated
+    /// once in the caller's scope, so they say nothing about types (#775,
+    /// #793).
+    Operative,
+    /// Anything else (unbound, a builtin, a native membrane, data).
+    Other,
+}
+
+impl Callee {
+    fn lambda(&self) -> Option<&crate::Lambda> {
+        match self {
+            Callee::Lambda(l) => Some(l),
+            _ => None,
+        }
+    }
+
+    /// Identity key for the per-run memo of dependency checks.
+    fn key(&self) -> usize {
+        match self {
+            Callee::Lambda(l) => crate::Shared::as_ptr(l) as usize,
+            Callee::Operative => 1,
+            Callee::Other => 0,
+        }
+    }
+
+    fn same(&self, other: &Callee) -> bool {
+        match (self, other) {
+            (Callee::Lambda(a), Callee::Lambda(b)) => crate::Shared::ptr_eq(a, b),
+            (Callee::Operative, Callee::Operative) | (Callee::Other, Callee::Other) => true,
+            _ => false,
+        }
+    }
+}
 
 /// The (params, body forms) of `lam` the checker derives a scheme from, or
 /// `None` when it has none (a `&rest` parameter, or an empty body).
@@ -42,9 +81,8 @@ pub(super) type Dep = (String, DepFp);
 /// What a derivation read for one callee name (#702).
 #[derive(Clone, Debug)]
 pub(super) enum DepFp {
-    /// The resolver's answer: the lambda the name was bound to (`None`: not
-    /// a lambda). Revalidated by pointer identity.
-    Lambda(Option<crate::Shared<crate::Lambda>>),
+    /// The resolver's answer. A lambda is revalidated by pointer identity.
+    Callee(Callee),
     /// A typed function, declared scheme or protocol of that name. Not
     /// revalidated: the registry drops every entry naming it when any of
     /// those changes (`Jit::forget_dependents`).
@@ -206,17 +244,6 @@ impl<'a> DeriveTrack<'a> {
     }
 }
 
-fn same_lambda(
-    a: &Option<crate::Shared<crate::Lambda>>,
-    b: &Option<crate::Shared<crate::Lambda>>,
-) -> bool {
-    match (a, b) {
-        (None, None) => true,
-        (Some(x), Some(y)) => crate::Shared::ptr_eq(x, y),
-        _ => false,
-    }
-}
-
 /// Elaboration context: read-only access to the signatures of all registered
 /// functions, so call sites can be type-checked (and self/forward references
 /// resolved) while a body is being elaborated.
@@ -255,7 +282,7 @@ pub(super) struct Cx<'a> {
     /// callee that is a plain lambda to its (params, body) so its scheme can
     /// be derived on demand instead of degrading the call to `Any`. `None` in
     /// codegen mode and in contexts with no environment access.
-    pub(super) resolver: Option<LambdaSource<'a>>,
+    pub(super) resolver: Option<CalleeSource<'a>>,
     /// Per-run memo of schemes derived through `resolver`. `None` records a
     /// callee that could not be derived (variadic, failed its own check, not
     /// a lambda) so it is not re-attempted; such calls stay gradual — the
@@ -438,6 +465,14 @@ impl Cx<'_> {
                 let items = list_to_vec(form);
                 let head = match items.first() {
                     Some(LispVal::Symbol(s)) => unaliased_head(&s.borrow().name),
+                    // `((lambda (x) ...) a)` and other computed operators: the
+                    // callee's type is not tracked, so the call is gradual.
+                    Some(_) if self.checking => {
+                        for part in &items {
+                            self.elab(part, scope, max)?;
+                        }
+                        return Ok((Core::LitI(0), Ty::Any));
+                    }
                     _ => return Err("typed core: call head must be a symbol".to_string()),
                 };
                 let args = &items[1..];
@@ -677,6 +712,10 @@ impl Cx<'_> {
                     "CASE" if self.checking => self.elab_case_check(args, scope, max),
                     "VARIANT-CASE" if self.checking => self.elab_variant_case(args, scope, max),
                     "WHEN" | "UNLESS" if self.checking => self.elab_when(args, scope, max),
+                    _ if self.checking => match self.elab_scoped_form(&head, args, scope, max)? {
+                        Some(res) => Ok(res),
+                        None => self.elab_call(&head, args, scope, max),
+                    },
                     _ => self.elab_call(&head, args, scope, max),
                 }
             }
@@ -1577,11 +1616,20 @@ impl Cx<'_> {
         if args.is_empty() {
             return Err("`min`/`max` require at least one argument".to_string());
         }
+        // An integer literal beside a float is that float, as for `+` (#530).
         let (_, mut ty) = self.elab(&args[0], scope, max)?;
         self.reject_boxed_arith_cmp(&ty)?;
+        let mut literals = Self::int_literal(&args[0]).is_some();
         for a in &args[1..] {
-            let (_, tb) = self.elab(a, scope, max)?;
+            let (_, mut tb) = self.elab(a, scope, max)?;
             self.reject_boxed_arith_cmp(&tb)?;
+            let literal = Self::int_literal(a).is_some();
+            if literal && self.is_float(&ty) {
+                tb = ty.clone();
+            } else if literals && self.is_float(&tb) {
+                ty = tb.clone();
+            }
+            literals &= literal;
             self.unify(&ty, &tb)
                 .map_err(|e| format!("`min`/`max`: {e}"))?;
             ty = self.walk(&ty);
@@ -1733,7 +1781,7 @@ impl Cx<'_> {
                 };
                 let derived = match &self.track {
                     Some(t) => self.derive_tracked(t, resolver, name),
-                    None => match resolver(name).as_deref().and_then(lambda_parts) {
+                    None => match resolver(name).lambda().and_then(lambda_parts) {
                         Some((params, body)) => self.check_callee(name, &params, &body).ok(),
                         None => None,
                     },
@@ -1781,7 +1829,7 @@ impl Cx<'_> {
     fn derive_tracked(
         &self,
         t: &DeriveTrack<'_>,
-        resolver: LambdaSource<'_>,
+        resolver: CalleeSource<'_>,
         name: &str,
     ) -> Option<infer::Scheme> {
         // A cached result is valid only if a fresh derivation here would read
@@ -1793,17 +1841,14 @@ impl Cx<'_> {
                     if d == t.top || assumptions.contains_key(d) {
                         return false;
                     }
-                    let DepFp::Lambda(fp) = fp else {
+                    let DepFp::Callee(fp) = fp else {
                         return true;
                     };
-                    let key = (
-                        d.clone(),
-                        fp.as_ref().map_or(0, |l| crate::Shared::as_ptr(l) as usize),
-                    );
+                    let key = (d.clone(), fp.key());
                     if let Some(ok) = t.seen.borrow().get(&key) {
                         return *ok;
                     }
-                    let ok = same_lambda(&resolver(d), fp);
+                    let ok = resolver(d).same(fp);
                     t.seen.borrow_mut().insert(key, ok);
                     ok
                 })
@@ -1835,7 +1880,7 @@ impl Cx<'_> {
                     nonempty: RefCell::new(Vec::new()),
                 };
                 let fresh = resolver(name)
-                    .as_deref()
+                    .lambda()
                     .and_then(lambda_parts)
                     .and_then(|(params, body)| scratch.check_callee(name, &params, &body).ok());
                 assert_eq!(
@@ -1853,10 +1898,10 @@ impl Cx<'_> {
         // Whatever was cached for `name` no longer holds: drop it now, so a
         // tainted re-derivation below cannot leave it behind.
         t.cache.borrow_mut().remove(name);
-        let lam = resolver(name);
-        let parts = lam.as_deref().and_then(lambda_parts);
+        let callee = resolver(name);
+        let parts = callee.lambda().and_then(lambda_parts);
         let mut own_deps = HashMap::default();
-        own_deps.insert(name.to_string(), DepFp::Lambda(lam));
+        own_deps.insert(name.to_string(), DepFp::Callee(callee));
         t.frames.borrow_mut().push(Frame {
             own: name.to_string(),
             deps: own_deps,
@@ -1956,6 +2001,166 @@ impl Cx<'_> {
         Ok(inf.generalize_avoiding(&arrow, &self.avoid_gen.borrow()))
     }
 
+    /// Whether `name` resolves to an operative or macro, recorded as a
+    /// dependency of the derivation in flight.
+    fn operative_head(&self, name: &str) -> bool {
+        let Some(callee @ Callee::Operative) = self.resolver.map(|r| r(name)) else {
+            return false;
+        };
+        if let Some(t) = &self.track {
+            t.add_deps(&[(name.to_string(), DepFp::Callee(callee))]);
+        }
+        true
+    }
+
+    /// Elaborate `forms` in `scope` extended with `vars` as `any` (nothing is
+    /// known of them), discarding the types.
+    fn elab_under(
+        &self,
+        vars: Vec<String>,
+        forms: &[LispVal],
+        scope: &mut Scope,
+        max: &mut usize,
+    ) -> Result<(), String> {
+        let saved = scope.len();
+        scope.extend(vars.into_iter().map(|v| (v, Ty::Any)));
+        *max = (*max).max(scope.len());
+        for f in forms {
+            self.elab(f, scope, max)?;
+        }
+        scope.truncate(saved);
+        Ok(())
+    }
+
+    /// The names a list of binders introduces: a symbol, the symbol a
+    /// `(name ...)` element starts with, and a rest variable in tail position
+    /// (`(a . r)`, or `r` alone). Lambda-list markers are harmless.
+    fn binder_names(list: &LispVal) -> Vec<String> {
+        let mut names = Vec::new();
+        let mut cur = list;
+        while let LispVal::Cons(c) = cur {
+            match &c.car {
+                LispVal::Symbol(s) => names.push(s.borrow().name.clone()),
+                LispVal::Cons(b) => {
+                    if let LispVal::Symbol(s) = &b.car {
+                        names.push(s.borrow().name.clone());
+                    }
+                }
+                _ => {}
+            }
+            cur = &c.cdr;
+        }
+        if let LispVal::Symbol(s) = cur {
+            names.push(s.borrow().name.clone());
+        }
+        names
+    }
+
+    /// The evaluated parts of a quasiquote template: the operand of every
+    /// `unquote`/`unquote-splicing`. There is no nesting level (KERNEL.md
+    /// Part VI).
+    fn elab_template(
+        &self,
+        form: &LispVal,
+        scope: &mut Scope,
+        max: &mut usize,
+    ) -> Result<(), String> {
+        let mut cur = form;
+        while let LispVal::Cons(c) = cur {
+            if let LispVal::Symbol(s) = &c.car
+                && matches!(s.borrow().name.as_str(), "UNQUOTE" | "UNQUOTE-SPLICING")
+                && let LispVal::Cons(rest) = &c.cdr
+                && matches!(rest.cdr, LispVal::Nil)
+            {
+                self.elab(&rest.car, scope, max)?;
+                return Ok(());
+            }
+            self.elab_template(&c.car, scope, max)?;
+            cur = &c.cdr;
+        }
+        Ok(())
+    }
+
+    /// Checker-mode forms whose operands are not all code evaluated in the
+    /// caller's scope (#793): binders, templates and definitions. `None` for
+    /// any other head. The value is always `any`. Mirrored by
+    /// `hm-elab-scoped-form` in lib/46-hm-check.lisp.
+    fn elab_scoped_form(
+        &self,
+        head: &str,
+        args: &[LispVal],
+        scope: &mut Scope,
+        max: &mut usize,
+    ) -> Result<Option<(Core, Ty)>, String> {
+        let any = Ok(Some((Core::LitI(0), Ty::Any)));
+        let special = matches!(
+            head,
+            "LAMBDA"
+                | "QUASIQUOTE"
+                | "FOR"
+                | "PROG"
+                | "HANDLER-CASE"
+                | "VAU"
+                | "$VAU"
+                | "FEXPR"
+                | "MACRO"
+                | "LABEL"
+                | "DEFINE"
+                | "DEFEXPR"
+                | "DEFMACRO"
+                | "DEFUN*"
+                | "DEFUN-TYPED"
+                | "DECLARE-TYPED"
+                | "DEFSTRUCT-TYPED"
+        );
+        // A local variable in head position is what gets called, whatever its
+        // global namesake is, and nothing is known about its signature.
+        if !special && scope.iter().any(|(n, _)| n == head) {
+            for a in args {
+                self.elab(a, scope, max)?;
+            }
+            return any;
+        }
+        match (head, args) {
+            ("LAMBDA", [params, body @ ..]) => {
+                self.elab_under(Self::binder_names(params), body, scope, max)?;
+            }
+            ("QUASIQUOTE", [template]) => self.elab_template(template, scope, max)?,
+            // (for (var start end [step]) body...), (dotimes (var count
+            // [result]) body...), (dolist (var list [result]) body...): the
+            // variable is bound in the body only, and in the result form.
+            ("FOR" | "DOTIMES" | "DOLIST", [spec, body @ ..]) => {
+                let parts = list_to_vec(spec);
+                let [LispVal::Symbol(var), rest @ ..] = parts.as_slice() else {
+                    return any;
+                };
+                let outer = if head == "FOR" {
+                    rest.len()
+                } else {
+                    rest.len().min(1)
+                };
+                let var = var.borrow().name.clone();
+                self.elab_under(Vec::new(), &rest[..outer], scope, max)?;
+                self.elab_under(vec![var.clone()], body, scope, max)?;
+                self.elab_under(vec![var], &rest[outer..], scope, max)?;
+            }
+            ("PROG", [vars, body @ ..]) => {
+                self.elab_under(Self::binder_names(vars), body, scope, max)?;
+            }
+            ("HANDLER-CASE", [form, clauses @ ..]) => {
+                self.elab(form, scope, max)?;
+                for clause in clauses {
+                    if let [_, vars, body @ ..] = list_to_vec(clause).as_slice() {
+                        self.elab_under(Self::binder_names(vars), body, scope, max)?;
+                    }
+                }
+            }
+            _ if special => {}
+            _ => return Ok(None),
+        }
+        any
+    }
+
     fn elab_call(
         &self,
         name: &str,
@@ -2027,6 +2232,14 @@ impl Cx<'_> {
                         return Ok((Core::LitI(0), Ty::Any));
                     }
                 }
+            }
+            // A macro, fexpr or `vau` operative with no rule of its own
+            // (#775, #793): nothing says its operands are evaluated once, in
+            // this scope, or at all. They are not elaborated, and the result
+            // is unknown. A macro is not expanded here: expansion runs user
+            // code, and the registry is borrowed for the whole check.
+            None if self.checking && self.operative_head(name) => {
+                return Ok((Core::LitI(0), Ty::Any));
             }
             // Derived schemes (#308): before conceding the gradual frontier,
             // try to derive the callee's own scheme — a recursion assumption,
@@ -3040,18 +3253,13 @@ impl Cx<'_> {
         scope: &mut Scope,
         max: &mut usize,
     ) -> Result<(Core, Ty), String> {
-        let elem = self.fresh();
-        for (i, a) in args.iter().enumerate() {
-            let (_, ta) = self.elab(a, scope, max)?;
-            if self.unify(&ta, &elem).is_err() {
-                return Err(format!(
-                    "`list` element {i} has type {:?}, expected {:?}",
-                    self.walk(&ta),
-                    self.walk(&elem)
-                ));
-            }
+        let mut tys = Vec::with_capacity(args.len());
+        for a in args {
+            tys.push(self.elab(a, scope, max)?.1);
         }
-        Ok((Core::LitI(0), Ty::List(Box::new(self.walk(&elem)))))
+        let elem = self.infer.borrow_mut().unify_all(&tys);
+        let elem = elem.map_or(Ty::Any, |t| self.walk(&t));
+        Ok((Core::LitI(0), Ty::List(Box::new(elem))))
     }
 
     /// `(null xs)` : (list α) -> bool.

@@ -65,7 +65,9 @@ pub enum LispVal {
     Lambda(Lambda),
     Fexpr(Fexpr),
     Macro(Macro),
-    Vau(Vau),
+    Vau(Shared<Vau>),
+    Wrapped(Shared<LispVal>),    // (wrap operative)
+    Unwrapped(Shared<LispVal>),  // (unwrap applicative)
     HashTable(Rc<RefCell<HashMap<LispVal, LispVal>>>),
     Native(Rc<NativeFn>),
     Environment(Rc<Environment>),
@@ -411,6 +413,8 @@ pub fn print(val: &LispVal) -> String;
 | `Macro` | `<macro>` |
 | `Fexpr` | `<fexpr>` |
 | `Vau` | `<vau>` |
+| `Wrapped(v)` | `<wrapped <vau>>` |
+| `Unwrapped(f)` | `<unwrapped <lambda>>` |
 | `HashTable` | `<hash-table>` |
 | `Array(a)` | `#(e1 e2 ...)`, readable; first 100 elements then `#<...N more>` |
 | `TypedArray(a)` | `#<typed-array:int64 e1 e2 ...>` (not readable) |

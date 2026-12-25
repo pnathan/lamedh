@@ -1088,6 +1088,26 @@
     (cons 'EXAMPLES '(((apply '+ '(1 2 3)) 6)))
     (cons 'SEE-ALSO '(eval funcall mapcar))))
 
+(register-doc 'wrap
+  (list
+    (cons 'NAME 'wrap)
+    (cons 'TYPE 'function)
+    (cons 'SYNTAX "(wrap operative [view])")
+    (cons 'CATEGORY 'meta)
+    (cons 'DESCRIPTION "Makes a function of an operative: a call evaluates the operands and gives the operative the list of the values. View is :ignore (default: the operative must name its environment parameter #ignore) or :read (the operative receives the caller's environment).")
+    (cons 'EXAMPLES '((((wrap (vau (x #ignore) x)) (+ 1 2) 4) (3 4))))
+    (cons 'SEE-ALSO '(unwrap vau apply))))
+
+(register-doc 'unwrap
+  (list
+    (cons 'NAME 'unwrap)
+    (cons 'TYPE 'function)
+    (cons 'SYNTAX "(unwrap function)")
+    (cons 'CATEGORY 'meta)
+    (cons 'DESCRIPTION "The operative under a function: applies the function to its operands as they are, unevaluated. The inverse of wrap. (The value inside an option is unwrap-option.)")
+    (cons 'EXAMPLES '((((unwrap car) (1 2)) 1)))
+    (cons 'SEE-ALSO '(wrap vau unwrap-option))))
+
 (register-doc 'funcall
   (list
     (cons 'NAME 'funcall)
@@ -3100,7 +3120,7 @@ See also VAU/$VAU for the Kernel-language operative, which makes the caller's en
 
 The parameter list must contain exactly two symbols:
   operands-param — bound to the unevaluated operand list (a Lisp list of the literal source forms)
-  env-param      — bound to the caller's environment as a first-class Environment object
+  env-param      — bound to the caller's environment as a first-class Environment object; the marker #ignore in its place binds nothing
 
 Inside the body you can call (eval form env-param) to evaluate any form in the caller's scope, inspect bindings via environment operations, or build derived control structures.
 
@@ -4393,7 +4413,7 @@ Grant the capability: --capability SHELL on the CLI, or (env.enable_feature \"SH
 
 (register-category 'meta
   "Metaprogramming"
-  '(eval apply funcall help documentation evlis evcon optimize defun-typed-opt macroexpand))
+  '(eval apply funcall wrap unwrap help documentation evlis evcon optimize defun-typed-opt macroexpand))
 
 (register-category 'plists
   "Property lists"
