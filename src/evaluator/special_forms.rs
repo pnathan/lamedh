@@ -1,4 +1,4 @@
-use super::parts::parts;
+use super::parts::{pair, parts};
 use super::*;
 use crate::environment::DynamicBinding;
 /// Handle the `FOR` special form: a fast integer-counted loop.
@@ -1178,7 +1178,7 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
                         }
                     }
                     SpecialForm::Define => {
-                        let defs = list_to_vec_ctx(rest, "DEFINE")?;
+                        let defs = parts(rest, "DEFINE")?;
                         if defs.len() != 1 {
                             return Ok(TcoStep::Done(Err(LispError::Generic(
                                 "DEFINE takes a list of definitions".to_string(),
@@ -1193,10 +1193,10 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
                             }
                             _ => (defs[0].clone(), false),
                         };
-                        let def_list = list_to_vec_ctx(&def_list_val, "DEFINE definitions")?;
+                        let def_list = parts(&def_list_val, "DEFINE definitions")?;
                         let mut defined_names = vec![];
-                        for def in def_list {
-                            let def_pair = list_to_vec_ctx(&def, "DEFINE pair")?;
+                        for def in def_list.iter() {
+                            let def_pair = parts(def, "DEFINE pair")?;
                             if def_pair.len() != 2 {
                                 return Ok(TcoStep::Done(Err(LispError::Generic(
                                     "Each definition must be a pair of name and value".to_string(),
@@ -1848,20 +1848,17 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
                         let let_env = Environment::new_child(env);
                         let mut dynamic_guards: Vec<DynamicBinding> = Vec::new();
                         for binding in bindings_vec.iter() {
-                            let pair = match list_to_vec_ctx(binding, "LET* binding") {
-                                Ok(pair) if pair.len() == 2 => pair,
-                                _ => {
-                                    return Ok(TcoStep::Done(Err(LispError::Generic(format!(
-                                        "LET*: each binding must be (NAME VALUE), got {}",
-                                        err_val(binding)
-                                    )))));
-                                }
+                            let Some((name, init)) = pair(binding) else {
+                                return Ok(TcoStep::Done(Err(LispError::Generic(format!(
+                                    "LET*: each binding must be (NAME VALUE), got {}",
+                                    err_val(binding)
+                                )))));
                             };
-                            if let LispVal::Symbol(s) = &pair[0] {
+                            if let LispVal::Symbol(s) = name {
                                 if let Err(e) = check_bindable(&s.borrow().name, "LET*") {
                                     return Ok(TcoStep::Done(Err(e)));
                                 }
-                                let v = interp(&pair[1], &let_env)?;
+                                let v = interp(init, &let_env)?;
                                 let sb = s.borrow();
                                 if env.is_special(&sb) {
                                     drop(sb);
@@ -1976,15 +1973,13 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
                         // Compile the body once at definition time so it
                         // keeps the bindings and references resolved then
                         // (#800, #819).
-                        let elaborated_at = env.elaboration_number();
-                        let compiled_body = super::compile::compile_operative_body(
-                            &args[0],
-                            &body,
+                        let (compiled_body, elaborated_at) =
+                            super::compile::operative_body(&args[0], &body, env)?;
+                        let dynamic_params = super::functions::dynamic_ids(
+                            [op_param_id, env_param_id],
                             elaborated_at,
                             env,
-                        )?;
-                        let dynamic_params =
-                            super::functions::dynamic_ids([op_param_id, env_param_id], env);
+                        );
                         Ok(TcoStep::Done(Ok(LispVal::Vau(Shared::new(crate::Vau {
                             dynamic_params,
                             elaborated_at,

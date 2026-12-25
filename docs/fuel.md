@@ -164,8 +164,7 @@ it. In exchange, two bounds hold.
   and interpret.
 - Evaluating a form must not take host time that grows with parts it never
   reaches, such as the later arms of an `or`. It must not compile the body of a
-  `lambda` or a macro again either. The exception is a body evaluated again
-  after a `defdynamic`: it is compiled again, and costs `T` again.
+  `lambda` or a macro again either.
 
 Whether code is compiled never changes a count, so `defun-typed` and
 `jit-optimize` are allowed inside a fence. `jit-optimize` may decline. The Rust

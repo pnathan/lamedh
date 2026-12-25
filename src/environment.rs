@@ -5242,9 +5242,18 @@ mod worldfork {
                     compiled_body: self.copy_code(compiled_body)?,
                     elaborated_at: *elaborated_at,
                 },
-                Code::MakeOperative { form, .. } => Code::MakeOperative {
+                Code::MakeOperative {
+                    form,
+                    compiled_body,
+                    elaborated_at,
+                } => Code::MakeOperative {
                     form: self.copy_val(form)?,
-                    compiled: SharedCell::new(None),
+                    compiled_body: self.copy_code(compiled_body)?,
+                    elaborated_at: *elaborated_at,
+                },
+                Code::Deferred { form, .. } => Code::Deferred {
+                    form: self.copy_val(form)?,
+                    code: SharedCell::new(None),
                 },
                 Code::Interp(v) => Code::Interp(self.copy_val(v)?),
             };

@@ -39,10 +39,45 @@ struct Kept {
     parts: Parts,
 }
 
+/// The long forms that ran under the budget, by address. Each is held, so that
+/// no other form gets its address, until nothing else holds it.
+#[derive(Default)]
+struct Table {
+    forms: HashMap<usize, Kept>,
+    /// How many parts were added since the dead forms were last dropped, and
+    /// how many may be: as many as the forms left then had. So dropping them
+    /// takes no longer than splitting did, and the dead forms are never larger
+    /// than that and the living ones together.
+    added: usize,
+    allowed: usize,
+}
+
+impl Table {
+    /// Add a form. Returns forms to drop.
+    fn add(&mut self, key: usize, kept: Kept) -> Vec<Kept> {
+        let mut dead = Vec::new();
+        self.added += kept.parts.len();
+        if self.added > self.allowed.max(SWEEP) {
+            let keys: Vec<usize> = self
+                .forms
+                .iter()
+                .filter(|(_, kept)| Shared::strong_count(&kept.form) == 1)
+                .map(|(key, _)| *key)
+                .collect();
+            dead.extend(keys.iter().filter_map(|key| self.forms.remove(key)));
+            self.added = kept.parts.len();
+            self.allowed = self.forms.values().map(|kept| kept.parts.len()).sum();
+        }
+        self.forms.insert(key, kept);
+        dead
+    }
+}
+
+/// The dead forms are not looked for before this many parts are added.
+const SWEEP: usize = 10_000;
+
 thread_local! {
-    /// The long forms that ran under the budget, by address. Each is held, so
-    /// that no other form gets its address, until nothing else holds it.
-    static KEPT: RefCell<HashMap<usize, Kept>> = RefCell::new(HashMap::new());
+    static KEPT: RefCell<Table> = RefCell::default();
 }
 
 /// Forget the forms: no budget is armed any more.
@@ -74,10 +109,21 @@ pub(super) fn parts(form: &LispVal, context: &str) -> Result<Parts, LispError> {
     Ok(Parts::new(list_to_vec_ctx(form, context)?))
 }
 
+/// The two elements of the list `form`, or `None` for any other value.
+pub(super) fn pair(form: &LispVal) -> Option<(&LispVal, &LispVal)> {
+    let LispVal::Cons(first) = form else {
+        return None;
+    };
+    let LispVal::Cons(second) = &first.cdr else {
+        return None;
+    };
+    (second.cdr == LispVal::Nil).then_some((&first.car, &second.car))
+}
+
 #[inline(never)]
 fn long_parts(form: &LispVal, cell: &Shared<ConsCell>, context: &str) -> Result<Parts, LispError> {
     let key = Shared::as_ptr(cell) as usize;
-    if let Some(parts) = KEPT.with_borrow(|k| k.get(&key).map(|k| k.parts.clone())) {
+    if let Some(parts) = KEPT.with_borrow(|t| t.forms.get(&key).map(|k| k.parts.clone())) {
         return Ok(parts);
     }
     let parts = match list_to_vec_ctx(form, context) {
@@ -92,20 +138,7 @@ fn long_parts(form: &LispVal, cell: &Shared<ConsCell>, context: &str) -> Result<
         form: cell.clone(),
         parts: parts.clone(),
     };
-    let dead = KEPT.with_borrow_mut(|k| {
-        // Drop the forms that nothing else holds whenever the table is full.
-        let mut dead = Vec::new();
-        if k.len() == k.capacity() {
-            let keys: Vec<usize> = k
-                .iter()
-                .filter(|(_, kept)| Shared::strong_count(&kept.form) == 1)
-                .map(|(key, _)| *key)
-                .collect();
-            dead.extend(keys.iter().filter_map(|key| k.remove(key)));
-        }
-        k.insert(key, kept);
-        dead
-    });
+    let dead = KEPT.with_borrow_mut(|t| t.add(key, kept));
     drop(dead);
     Ok(parts)
 }
@@ -135,9 +168,9 @@ impl Parts {
         }
         let mut bindings = Vec::with_capacity(self.len());
         for binding in self.iter() {
-            match list_to_vec_ctx(binding, "binding") {
-                Ok(pair) if pair.len() == 2 => bindings.push((pair[0].clone(), pair[1].clone())),
-                _ => {
+            match pair(binding) {
+                Some((name, value)) => bindings.push((name.clone(), value.clone())),
+                None => {
                     if self.len() > SHORT {
                         charge_kernel_fuel_n(bindings.len() as u64)?;
                     }

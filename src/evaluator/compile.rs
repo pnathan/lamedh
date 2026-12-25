@@ -50,10 +50,13 @@ enum ScopeLevel {
 thread_local! {
     /// The proclamation number of the elaboration in progress (#819).
     static COMPILE_NUMBER: std::cell::Cell<u32> = const { std::cell::Cell::new(u32::MAX) };
-    /// While the tree-walker runs a [`crate::Code::MakeOperative`]: the body
-    /// compiled before, if any.
-    static OPERATIVE_BODY: std::cell::RefCell<Option<Option<crate::CompiledBody>>> =
+    /// While the tree-walker runs a [`crate::Code::MakeOperative`]: its
+    /// compiled body and proclamation number, until [`operative_body`] takes
+    /// them.
+    static OPERATIVE_BODY: std::cell::RefCell<Option<(Shared<crate::Code>, u32)>> =
         const { std::cell::RefCell::new(None) };
+    /// How many calls of [`compile`] are running.
+    static NESTING: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static COMPILE_SCOPE: std::cell::RefCell<Vec<ScopeLevel>> =
         const { std::cell::RefCell::new(Vec::new()) };
 }
@@ -184,30 +187,19 @@ pub(super) fn compile_lambda_body(
     })
 }
 
-/// [`compile_lambda_body`] for a macro, fexpr or vau. When the form that makes
-/// it runs again, the body is compiled again only if a name has become dynamic
-/// since, and then it costs its size, as new code does.
-pub(super) fn compile_operative_body(
+/// The compiled body of a macro, fexpr or vau that is made in `env`, and the
+/// proclamation number it was elaborated at: what the
+/// [`crate::Code::MakeOperative`] being run holds, or compiled now.
+pub(super) fn operative_body(
     params: &LispVal,
     body: &LispVal,
-    number: u32,
     env: &Shared<Environment>,
-) -> Result<Shared<crate::Code>, LispError> {
-    // Taken, so that a macro call in the body does not find it.
-    let Some(before) = OPERATIVE_BODY.take() else {
-        return compile_lambda_body(params, body, number, env);
-    };
-    let code = match before {
-        Some((n, code)) if n == number => code,
-        before => {
-            if before.is_some() {
-                super::prices::charge_tree(body)?;
-            }
-            compile_lambda_body(params, body, number, env)?
-        }
-    };
-    OPERATIVE_BODY.set(Some(Some((number, code.clone()))));
-    Ok(code)
+) -> Result<(Shared<crate::Code>, u32), LispError> {
+    if let Some(made) = OPERATIVE_BODY.take() {
+        return Ok(made);
+    }
+    let number = env.elaboration_number();
+    Ok((compile_lambda_body(params, body, number, env)?, number))
 }
 
 /// Does a form around the one being compiled bind the symbol `id`?
@@ -259,8 +251,22 @@ fn is_special(sym: &crate::Symbol) -> bool {
     sym.is_dynamic && sym.proclaimed_at <= COMPILE_NUMBER.get()
 }
 
+/// Forms nested deeper than this are compiled when they are reached, so that
+/// the size of a form does not decide how much stack compiling it takes.
+const MAX_NESTING: usize = 10_000;
+
 pub(super) fn compile(form: &LispVal) -> Shared<crate::Code> {
-    Shared::new(compile_inner(form))
+    let depth = NESTING.get();
+    if depth >= MAX_NESTING || crate::stack::exhausted() {
+        return Shared::new(crate::Code::Deferred {
+            form: form.clone(),
+            code: SharedCell::new(None),
+        });
+    }
+    NESTING.set(depth + 1);
+    let code = compile_inner(form);
+    NESTING.set(depth);
+    Shared::new(code)
 }
 
 fn compile_inner(form: &LispVal) -> crate::Code {
@@ -321,9 +327,10 @@ fn compile_cons(car: &LispVal, rest: &LispVal, form: &LispVal) -> crate::Code {
             match sf {
                 Some(SpecialForm::Quote) => {
                     // (quote datum)
-                    if let LispVal::Cons(cell) = rest {
-                        let datum = &cell.car;
-                        Code::Const(datum.clone())
+                    if let LispVal::Cons(cell) = rest
+                        && cell.cdr == LispVal::Nil
+                    {
+                        Code::Const(cell.car.clone())
                     } else {
                         Code::Interp(seal(form))
                     }
@@ -359,15 +366,12 @@ fn compile_cons(car: &LispVal, rest: &LispVal, form: &LispVal) -> crate::Code {
                     _ => Code::Interp(form.clone()),
                 },
                 Some(
-                    SpecialForm::Macro
+                    tag @ (SpecialForm::Macro
                     | SpecialForm::Fexpr
                     | SpecialForm::Vau
                     | SpecialForm::Defmacro
-                    | SpecialForm::Defexpr,
-                ) => Code::MakeOperative {
-                    form: form.clone(),
-                    compiled: SharedCell::new(None),
-                },
+                    | SpecialForm::Defexpr),
+                ) => compile_operative(tag, rest, form),
                 Some(_) => {
                     // All other special forms (defmacro, catch, prog, …):
                     // fall back to the tree-walker.
@@ -836,6 +840,42 @@ fn compile_lambda(rest: &LispVal, form: &LispVal) -> crate::Code {
     }
 }
 
+/// Compile a form that makes or defines a macro, a fexpr or a vau. The body is
+/// elaborated here, with the code around the form, as that of a `lambda` is.
+fn compile_operative(tag: SpecialForm, rest: &LispVal, form: &LispVal) -> crate::Code {
+    use crate::Code;
+    // The tree-walker reports the error of a malformed form.
+    let Some(args) = safe_list_to_vec(rest) else {
+        return Code::Interp(form.clone());
+    };
+    let (params, body) = match (tag, args.as_slice()) {
+        (SpecialForm::Defmacro | SpecialForm::Defexpr, [_, params, .., _])
+            if args.len() == 3 || args.len() == 4 =>
+        {
+            (params, &args[args.len() - 1..])
+        }
+        (SpecialForm::Macro | SpecialForm::Fexpr | SpecialForm::Vau, [params, body @ ..]) => {
+            (params, body)
+        }
+        _ => return Code::Interp(form.clone()),
+    };
+    // The frame that the operative closes over can be one that the tree-walker
+    // made, so the body addresses the variables around it by name.
+    let compiled_body = super::expand::outside_frames(|| {
+        let _g = ScopeGuard::push(param_scope_level(params));
+        match body {
+            [] => Shared::new(Code::Const(LispVal::Nil)),
+            [one] => compile(one),
+            many => Shared::new(Code::Seq(many.iter().map(compile).collect())),
+        }
+    });
+    Code::MakeOperative {
+        form: form.clone(),
+        compiled_body,
+        elaborated_at: COMPILE_NUMBER.get(),
+    }
+}
+
 /// Compile the list `form` as a call, whatever its head names.
 pub(super) fn compile_plain_call(form: &LispVal) -> crate::Code {
     match form {
@@ -1036,13 +1076,29 @@ pub(super) fn exec_step(
             env,
         ))),
 
-        Code::MakeOperative { form, compiled } => {
-            let outer = OPERATIVE_BODY.replace(Some(compiled.borrow().clone()));
+        Code::MakeOperative {
+            form,
+            compiled_body,
+            elaborated_at,
+        } => {
+            OPERATIVE_BODY.set(Some((compiled_body.clone(), *elaborated_at)));
             let step = super::special_forms::eval_step(form, env);
-            if let Some(Some(body)) = OPERATIVE_BODY.replace(outer) {
-                *compiled.borrow_mut() = Some(body);
-            }
+            // Still there if the form is malformed.
+            OPERATIVE_BODY.take();
             step
+        }
+
+        Code::Deferred { form, code } => {
+            let made = code.borrow().clone();
+            let made = match made {
+                Some(made) => made,
+                None => {
+                    let made = super::expand::compile_form(form, env)?;
+                    *code.borrow_mut() = Some(made.clone());
+                    made
+                }
+            };
+            Ok(TcoStep::ExecTail(made, env.clone()))
         }
 
         // Fallback: hand the original AST form to the tree-walker side of the

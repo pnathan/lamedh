@@ -145,16 +145,20 @@ pub(super) fn build_lambda(
     })))
 }
 
-/// The ids among `ids` that are dynamic for code elaborated in `env` now.
+/// The ids among `ids` that are dynamic for code elaborated at proclamation
+/// `number`.
 pub(super) fn dynamic_ids(
     ids: impl IntoIterator<Item = u32>,
+    number: u32,
     env: &Shared<Environment>,
 ) -> Shared<Vec<u32>> {
     Shared::new(
         ids.into_iter()
             .filter(|id| {
-                env.symbol_by_id(*id)
-                    .is_some_and(|s| env.is_special(&s.borrow()))
+                env.symbol_by_id(*id).is_some_and(|s| {
+                    let s = s.borrow();
+                    s.is_dynamic && s.proclaimed_at <= number
+                })
             })
             .collect(),
     )
@@ -202,9 +206,8 @@ pub(super) fn make_fexpr(
     )?;
     // Compile the body once at definition time so it keeps the bindings
     // and references resolved then (#800, #819).
-    let elaborated_at = env.elaboration_number();
-    let compiled_body = super::compile::compile_operative_body(params, body, elaborated_at, env)?;
-    let dynamic_params = dynamic_ids(param_ids.iter().copied(), env);
+    let (compiled_body, elaborated_at) = super::compile::operative_body(params, body, env)?;
+    let dynamic_params = dynamic_ids(param_ids.iter().copied(), elaborated_at, env);
     Ok(LispVal::Fexpr(Box::new(crate::Fexpr {
         dynamic_params,
         elaborated_at,
@@ -283,9 +286,12 @@ pub(super) fn make_macro(
     )?;
     // Compile the body once at definition time so it keeps the bindings
     // and references resolved then (#800, #819).
-    let elaborated_at = env.elaboration_number();
-    let compiled_body = super::compile::compile_operative_body(params, body, elaborated_at, env)?;
-    let dynamic_params = dynamic_ids(param_ids.iter().copied().chain(rest_param_id), env);
+    let (compiled_body, elaborated_at) = super::compile::operative_body(params, body, env)?;
+    let dynamic_params = dynamic_ids(
+        param_ids.iter().copied().chain(rest_param_id),
+        elaborated_at,
+        env,
+    );
     Ok(LispVal::Macro(Shared::new(crate::Macro {
         dynamic_params,
         elaborated_at,
