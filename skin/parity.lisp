@@ -620,7 +620,7 @@
               (t ($k-rewrite-call form head args bound)))))))
 (def $k-rewrite-call (lambda (form head args bound)
   (let ((arithmetic ($k-memq head '(+ - * /))))
-    (if (if ($k-memq head '(errorset evcon evlis apply funcall mapcar maplist sort)) t
+    (if (if ($k-memq head '(eval errorset evcon evlis apply funcall mapcar maplist sort)) t
             (if (boundp head) (eq ($kind-of ($k-value head)) 'function) arithmetic))
         (let* ((done ($k-rewrite-all args bound))
                (folded (if (and arithmetic ($k-primitive-p head))
