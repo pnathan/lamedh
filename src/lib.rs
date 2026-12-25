@@ -248,6 +248,7 @@ pub(crate) mod fxhash;
 mod host_stdout;
 pub mod jit;
 pub mod optimizer;
+pub mod ordered;
 pub mod printer;
 pub mod reader;
 pub mod stack;
@@ -349,7 +350,6 @@ where
 }
 
 use environment::Environment;
-use std::collections::HashMap;
 use std::fmt;
 use std::fs;
 use std::hash::{Hash, Hasher};
@@ -1130,7 +1130,7 @@ pub enum SpecialForm {
 /// same `Rc<RefCell<Symbol>>` allocation, making [`LispVal`] `EQ` comparison
 /// a pointer-equality test.
 ///
-/// Each symbol carries a **property list** (`plist`) — a `HashMap` of
+/// Each symbol carries a **property list** (`plist`) — an [`OrderedMap`](ordered::OrderedMap) of
 /// indicator→value pairs.  The standard library uses `"docstring"` to store
 /// documentation accessible via `(documentation 'sym)`.  You can store
 /// arbitrary metadata from Rust via [`environment::Environment::intern_symbol`]
@@ -1140,7 +1140,7 @@ pub struct Symbol {
     /// Uppercased canonical name.
     pub name: String,
     /// Arbitrary key/value metadata attached to this symbol.
-    pub plist: HashMap<String, LispVal>,
+    pub plist: ordered::OrderedMap<String, LispVal>,
     /// Global value cell (the canonical-namespace binding for this symbol).
     ///
     /// Root-level (global) bindings live here rather than in a `HashMap` on the
@@ -1747,7 +1747,7 @@ pub enum LispVal {
     Nil,
     /// A mutable hash table, used as `(make-hash-table)`.  Keys and values are
     /// arbitrary `LispVal`s.
-    HashTable(Shared<SharedCell<HashMap<LispVal, LispVal>>>),
+    HashTable(Shared<SharedCell<ordered::OrderedMap<LispVal, LispVal>>>),
     /// A host-registered Rust closure callable from Lisp.  See
     /// [`environment::Environment::register_fn`].
     ///
@@ -3603,7 +3603,7 @@ impl From<bool> for LispVal {
         if b {
             LispVal::Symbol(Shared::new(SharedCell::new(Symbol {
                 name: "T".to_string(),
-                plist: HashMap::new(),
+                plist: ordered::OrderedMap::new(),
                 value: None,
                 id: 0, // un-interned; never used as a binding key
                 is_keyword: false,

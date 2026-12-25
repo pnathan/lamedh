@@ -112,12 +112,12 @@ Returns a list of all keys in the hash table.
 (set-bang ht "a" 1)
 (set-bang ht "b" 2)
 (set-bang ht "c" 3)
-(keys ht)           ; => ("a" "b" "c") (order may vary)
+(keys ht)           ; => ("a" "b" "c")
 ```
 
 **Returns:** List of keys
 
-**Note:** Order of keys is not guaranteed.
+**Note:** The keys come in the order they were first added. A key that is removed and added again goes to the end.
 
 ---
 
@@ -229,7 +229,7 @@ Returns a list of all keys in the hash table.
 
 ## Implementation Notes
 
-- Hash tables are implemented using Rust's `HashMap`
+- Hash tables are implemented with a Rust `HashMap` that also records insertion order
 - Keys are hashed using Rust's default hasher
 - Tables are mutable (unlike most Lisp values in Lamedh)
 - Equality uses the same semantics as `EQ` for most types
@@ -244,7 +244,7 @@ Returns a list of all keys in the hash table.
 | Memory | More overhead | Minimal |
 | Immutability | Mutable | Immutable |
 | Syntax | Functions | Regular lists |
-| Ordered | No | Yes (insertion order) |
+| Ordered | Yes (insertion order) | Yes (insertion order) |
 
 **Use hash tables when:**
 - Many lookups expected

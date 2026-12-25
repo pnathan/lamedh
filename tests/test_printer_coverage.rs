@@ -1,6 +1,7 @@
 // LispVal is intentionally used as a HashMap key (interior mutability is by design).
 #![allow(clippy::mutable_key_type)]
 
+use lamedh::ordered::OrderedMap;
 /// Tests targeting uncovered lines in printer.rs to improve coverage.
 ///
 /// Uncovered lines identified from llvm-cov output:
@@ -13,7 +14,6 @@
 use lamedh::{
     Fexpr, Lambda, LispVal, Macro, Shared, SharedCell, environment::Environment, printer::print,
 };
-use std::collections::HashMap;
 
 // ── String escape characters ──────────────────────────────────────────────────
 
@@ -124,14 +124,14 @@ fn test_print_macro_with_rest_param() {
 #[test]
 fn test_print_empty_hash_table() {
     let ht = LispVal::HashTable(Shared::new(SharedCell::new(
-        HashMap::<LispVal, LispVal>::new(),
+        OrderedMap::<LispVal, LispVal>::new(),
     )));
     assert_eq!(print(&ht), "<hash-table>");
 }
 
 #[test]
 fn test_print_nonempty_hash_table() {
-    let mut map: HashMap<LispVal, LispVal> = HashMap::new();
+    let mut map: OrderedMap<LispVal, LispVal> = OrderedMap::new();
     map.insert(LispVal::Number(1), LispVal::Number(42));
     let ht = LispVal::HashTable(Shared::new(SharedCell::new(map)));
     assert_eq!(print(&ht), "<hash-table>");

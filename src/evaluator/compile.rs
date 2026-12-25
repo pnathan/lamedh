@@ -939,6 +939,7 @@ fn var_value(
     sym: &Shared<SharedCell<crate::Symbol>>,
     env: &Shared<Environment>,
 ) -> Result<LispVal, LispError> {
+    prices::variable(sym, env)?;
     match env.resolve(sym) {
         Some(v) => Ok(v),
         None => Err(unbound_variable(sym, env)),
@@ -1158,6 +1159,7 @@ pub(super) fn exec_step(
                 match target.slot {
                     Some((depth, slot)) if env.local_set(depth, slot, &target.sym, &val) => {}
                     _ => {
+                        prices::variable(&target.sym, env)?;
                         if !Environment::try_update_sym(env, &target.sym, val.clone()) {
                             return Err(locked_error("SETQ"));
                         }

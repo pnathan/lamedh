@@ -324,7 +324,7 @@ pub(crate) fn call_intrinsic(
 // ---------------------------------------------------------------------------
 
 type Cell = Shared<SharedCell<crate::Symbol>>;
-type Table = Shared<SharedCell<HashMap<LispVal, LispVal>>>;
+type Table = Shared<SharedCell<crate::ordered::OrderedMap<LispVal, LispVal>>>;
 
 /// Most global bindings one twin may depend on. A Lisp definition that
 /// reaches more than this is left to the interpreter.

@@ -439,6 +439,19 @@ fn requested(op: &BuiltinFunc, args: &[LispVal]) -> Option<u64> {
     }
 }
 
+/// Charge what finding the variable `sym` costs beyond its step: 1 for each
+/// environment made by `make-environment` that the search passes.
+#[inline]
+pub(super) fn variable(
+    sym: &Shared<SharedCell<crate::Symbol>>,
+    env: &Environment,
+) -> Result<(), LispError> {
+    if env.has_made() && kernel_fuel_armed() {
+        charge_kernel_fuel_n(u64::from(env.made_passed(sym)))?;
+    }
+    Ok(())
+}
+
 /// Charge what `op` costs before it runs. A wrong number or type of argument
 /// is priced at 0 here and reported by the builtin.
 ///

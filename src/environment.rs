@@ -33,6 +33,7 @@
 //! feature enabled anywhere is visible everywhere.
 
 use crate::fxhash::FxHasher;
+use crate::ordered::OrderedMap;
 use crate::{
     BuiltinFunc, LispError, LispVal, NetOperation, Shared, SharedCell, SpecialForm, Symbol,
 };
@@ -252,7 +253,7 @@ impl SymbolTable {
         self.next_id += 1;
         let symbol = Shared::new(SharedCell::new(Symbol {
             name,
-            plist: HashMap::new(),
+            plist: OrderedMap::new(),
             value: None,
             id,
             is_keyword: false, // gensym names never start with ':'
@@ -377,7 +378,7 @@ impl SymbolTable {
             special_form,
             id,
             name: name.to_string(),
-            plist: HashMap::new(),
+            plist: OrderedMap::new(),
             value: None,
         }));
         self.symbols.insert(name.to_string(), symbol.clone());
@@ -685,6 +686,10 @@ pub struct Environment {
     /// `u32::MAX` at top level, so every one; in a call frame, the callee's
     /// elaboration number. Child frames inherit it.
     horizon: Cell<u32>,
+    /// How many environments made by `(make-environment parent)` lie on the
+    /// chain from this frame to the root, this one included. A metered lookup
+    /// pays for those it passes ([`Environment::made_passed`]).
+    made: u32,
 }
 
 impl PartialEq for Environment {
@@ -721,6 +726,7 @@ impl Environment {
             slots: SharedCell::new(SlotVec::new()),
             shared: Shared::new(SharedState::new()),
             horizon: Cell::new(u32::MAX),
+            made: 0,
         }
     }
 
@@ -733,7 +739,53 @@ impl Environment {
             slots: SharedCell::new(SlotVec::new()),
             shared: parent.shared.clone(),
             horizon: parent.horizon.clone(),
+            made: parent.made,
         })
+    }
+
+    /// The child of `parent` that `(make-environment parent)` returns.
+    pub(crate) fn new_made_child(parent: &Shared<Environment>) -> Shared<Environment> {
+        let mut child = Self::new_child(parent);
+        Shared::get_mut(&mut child)
+            .expect("a new frame has one owner")
+            .made += 1;
+        child
+    }
+
+    /// Whether an environment made by `(make-environment parent)` lies on the
+    /// chain from this frame to the root.
+    #[inline]
+    pub(crate) fn has_made(&self) -> bool {
+        self.made > 0
+    }
+
+    /// How many environments made by `make-environment` a search for `sym`
+    /// passes before the frame that binds it, or before the root. A dynamic
+    /// variable is not searched for.
+    pub(crate) fn made_passed(&self, sym: &Shared<SharedCell<Symbol>>) -> u32 {
+        if self.made == 0 {
+            return 0;
+        }
+        {
+            let s = sym.borrow();
+            if self.shared.has_dynamic.get() && self.is_special(&s) {
+                return 0;
+            }
+        }
+        let id = self.canonical_id(sym);
+        let mut frame = self;
+        // From the first frame with no made environment above it, there is
+        // nothing left to count.
+        while frame.made > 0 {
+            if frame.frame_get(id).is_some() {
+                return self.made - frame.made;
+            }
+            match frame.parent.as_deref() {
+                Some(parent) => frame = parent,
+                None => break,
+            }
+        }
+        self.made
     }
 
     /// Create a child call frame with slot storage (issue #200 M3): the
@@ -754,6 +806,7 @@ impl Environment {
             slots: SharedCell::new(slots),
             shared: parent.shared.clone(),
             horizon: parent.horizon.clone(),
+            made: parent.made,
         })
     }
 
@@ -808,6 +861,7 @@ impl Environment {
             slots: SharedCell::new(SlotVec::with_capacity(n)),
             shared: parent.shared.clone(),
             horizon: parent.horizon.clone(),
+            made: parent.made,
         })
     }
 
@@ -4206,7 +4260,7 @@ mod worldfork {
         /// structural sharing so a DAG never blows up into a tree.
         vals: PtrMap<LispVal>,
         codes: PtrMap<Shared<Code>>,
-        tables: PtrMap<Shared<SharedCell<HashMap<LispVal, LispVal>>>>,
+        tables: PtrMap<Shared<SharedCell<OrderedMap<LispVal, LispVal>>>>,
         arrays: PtrMap<Shared<SharedCell<Vec<LispVal>>>>,
         typed_arrays: PtrMap<Shared<TypedArrayObj>>,
         /// Macros keep their identity: a [`Code::MacroCall`] compares it.
@@ -4426,7 +4480,7 @@ mod worldfork {
             };
             let new_sym = Shared::new(SharedCell::new(Symbol {
                 name,
-                plist: HashMap::new(),
+                plist: OrderedMap::new(),
                 value: None,
                 id,
                 is_keyword,
@@ -4445,7 +4499,7 @@ mod worldfork {
                 Some(v) => Some(self.copy_val(&v)?),
                 None => None,
             };
-            let mut plist = HashMap::with_capacity(old_plist.len());
+            let mut plist = OrderedMap::with_capacity(old_plist.len());
             for (k, v) in old_plist {
                 plist.insert(k, self.copy_val(&v)?);
             }
@@ -4489,6 +4543,7 @@ mod worldfork {
                 slots: SharedCell::new(SlotVec::new()),
                 shared,
                 horizon: old.horizon.clone(),
+                made: old.made,
             });
             self.envs.insert(key, new_env.clone());
             let old_bindings: Vec<(u32, LispVal)> = old
@@ -4630,7 +4685,7 @@ mod worldfork {
                     if let Some(hit) = self.tables.get(&key) {
                         LispVal::HashTable(hit.clone())
                     } else {
-                        let new_table = Shared::new(SharedCell::new(HashMap::new()));
+                        let new_table = Shared::new(SharedCell::new(OrderedMap::new()));
                         // Memoize first: a table can (via its values) reach itself.
                         self.tables.insert(key, new_table.clone());
                         let entries: Vec<(LispVal, LispVal)> = h

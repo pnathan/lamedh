@@ -1752,7 +1752,7 @@ fn apply_unpriced(
                 0 => Ok(LispVal::Environment(Environment::new_with_builtins())),
                 1 => {
                     if let LispVal::Environment(parent) = &args[0] {
-                        Ok(LispVal::Environment(Environment::new_child(parent)))
+                        Ok(LispVal::Environment(Environment::new_made_child(parent)))
                     } else {
                         Err(LispError::Generic(format!(
                             "MAKE-ENVIRONMENT: argument must be an environment, got {}",

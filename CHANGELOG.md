@@ -1,5 +1,15 @@
 # v0.5.1 — unreleased
 
+- **`keys` and `plist` return entries in the order they were added (#809).**
+  The order used to differ from run to run. Replacing a value keeps the key's
+  place; a key that is removed and added again goes to the end. The table that
+  `current-environment` returns lists its names alphabetically. Under a fuel
+  budget, a variable lookup now costs 1 for each environment made by
+  `(make-environment parent)` that it passes. **Breaking** for Rust embedders:
+  `LispVal::HashTable` and `Symbol::plist` hold a `lamedh::ordered::OrderedMap`
+  instead of a `std::collections::HashMap`, with the same method names for the
+  common operations.
+
 - **Lean Lamedh has `optimize` (#1017)**, the source rewrite of
   `src/optimizer.rs` written in Lamedh. Rust behavior is unchanged.
 
