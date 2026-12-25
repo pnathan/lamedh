@@ -181,7 +181,7 @@ def template (s : Store) (f : Value → M (Option Value)) : Nat → Value → M 
   | 0, _ => pure none
   | k + 1, v => do
     match consOf s v with
-    | some (.sym "UNQUOTE", d) => 
+    | some (.sym "UNQUOTE", d) =>
       match ← walk s (fun i e => if i = 0 then f e else pure none) k 0 d with
       | some d' => some <$> mk (.cons (.sym "UNQUOTE") d')
       | none => pure none
