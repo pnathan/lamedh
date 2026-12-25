@@ -254,7 +254,6 @@ Returns a list of all keys in the hash table.
 **Use alists when:**
 - Few entries
 - Immutability important
-- Need ordered iteration
 
 ---
 
