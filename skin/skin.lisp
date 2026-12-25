@@ -358,12 +358,15 @@
 (def prog (vau (ops e)
   (if ($k-any-dynamic-p (car ops))
       ;; A let of the variables, translated now, binds the dynamic ones.
-      ($k-eval (list 'let ($k-prog-vars (car ops))
-                  (list $k-run-prog (list 'quote (cdr ops)) (list 'the-environment)))
-            e)
+      (progn
+        ($charge (/ ($k-len (car ops) 0) 8))
+        ($k-eval (list 'let ($k-prog-vars (car ops))
+                    (list $k-run-prog (list 'quote (cdr ops)) (list 'the-environment)))
+              e))
       (let ((frame (make-environment e)))
         (mapcar (lambda (v) (environment-define (car v) () frame))
                 ($k-prog-vars (car ops)))
+        ($charge (/ ($k-len (car ops) 0) 8))
         ($k-run-prog (cdr ops) frame)))))
 (def errorset (vau (ops e)
   (let ((form ($k-eval (car ops) ($pay-as 'program e))))

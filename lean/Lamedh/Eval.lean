@@ -534,6 +534,12 @@ def Store.leaveFence (s : Store) (b : Budget) (g : Nat) : Store :=
   let inner := s.budget
   s.withBudget (b.resume g inner)
 
+/-- Is a throw to `t` the exhaustion of the budget in force? -/
+def Store.exhaustedBy (s : Store) (t : Value) : Bool := s.budget.spent && t == s.budget.tag
+
+/-- The message of exhaustion. -/
+def exhaustedText : String := "fuel exhausted (kernel step budget)"
+
 /-- Leave the fence that `b` granted `g` units with the outcome of its body.
 Exhaustion becomes an error for the code outside (F4). -/
 def leaveFence (b : Budget) (g : Nat) : Outcome → Outcome
@@ -804,8 +810,13 @@ def Payer.pay (p : Payer) (t : Term) : Term :=
   | .program => .step t
   | _ => t
 
+/-- The term `t` of a form that `p` pays for and that binds `n` names without
+evaluating anything for them: 1 unit for each 8. -/
+def Payer.names (p : Payer) (n : Nat) (t : Term) : Term := (n / 8).repeat p.pay t
+
 /-- The term of a special form `x` applied to the operands `args` (a proper
-list), sub-forms translated by `tr`; `none` if `x` is not a special form.
+list), sub-forms translated by `tr`, or by `free` where a form costs nothing;
+`none` if `x` is not a special form.
 Translated: `quote`, `if`, `progn`, `lambda`, `vau`, `let`, `let*`,
 `catch`, `throw`, `unwind-protect`, `and`, `or`, `cond`, `setq`, `function`,
 `handler-case`, `with-fuel`, and `with-capabilities` of a quoted list (the names of
@@ -814,8 +825,8 @@ Core's `fence` are part of the term): the forms with a direct Core term.
 Skin defines. Any other name is an
 ordinary operator, so the Skin can bind a surface form (`def`, `while`,
 `defmacro`, …) to an operative (#1017). -/
-def specialTerm (s : Store) (p : Payer) (tr : Value → Term) (x : String) (args : List Value) :
-    Option Term :=
+def specialTerm (s : Store) (p : Payer) (tr free : Value → Term) (x : String)
+    (args : List Value) : Option Term :=
   let body (forms : List Value) : Term :=
     if forms.length < 2 then .seq (forms.map tr) else p.pay (.seq (forms.map tr))
   match x with
@@ -833,7 +844,8 @@ def specialTerm (s : Store) (p : Payer) (tr : Value → Term) (x : String) (args
     match args with
     | ps :: forms =>
       match paramsOf s ps with
-      | some (xs, r) => some (lambdaTerm (dynamicNames s) xs r (body forms))
+      | some (xs, r) =>
+        some (p.names (xs.length + r.toList.length) (lambdaTerm (dynamicNames s) xs r (body forms)))
       | none => some (malformed "LAMBDA")
     | [] => some (malformed "LAMBDA")
   | "VAU" | "$VAU" =>
@@ -879,7 +891,7 @@ def specialTerm (s : Store) (p : Payer) (tr : Value → Term) (x : String) (args
     else some (setqTerm x tr args)
   | "FUNCTION" =>
     match args with
-    | [f] => some (tr f)
+    | [f] => some (free f)
     | _ => some (errTerm "function takes exactly one argument")
   | "HANDLER-CASE" =>
     match args with
@@ -894,7 +906,7 @@ def specialTerm (s : Store) (p : Payer) (tr : Value → Term) (x : String) (args
     | _ => some (malformed x)
   | "WITH-FUEL" =>
     match args with
-    | budget :: b :: body => some (.withFuel (tr budget) (.seq ((b :: body).map tr)))
+    | budget :: body => some (.withFuel (tr budget) (.seq (body.map tr)))
     | _ => some (errTerm "with-fuel requires a budget and body")
   | "WITH-CAPABILITIES" =>
     match args with
@@ -902,7 +914,7 @@ def specialTerm (s : Store) (p : Payer) (tr : Value → Term) (x : String) (args
       match (properList s caps).getD [] with
       | [.sym "QUOTE", names] =>
         match (properList s names).bind symsOf with
-        | some cs => some (.fence cs (.seq (body.map tr)))
+        | some cs => some (p.pay (.fence cs (.seq (body.map tr))))
         | none => some (malformed x)
       | _ => none
     | [] => some (malformed x)
@@ -1016,7 +1028,7 @@ def formTermFor (s : Store) : Nat → Payer → Value → Term
         | .sym x =>
           match properList s rest with
           | some args =>
-            match specialTerm s inner tr x args with
+            match specialTerm s inner tr free x args with
             | some t => t
             | none => .dispatchV inner (operator inner tr free h) rest
           | none =>

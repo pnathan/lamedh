@@ -41,11 +41,22 @@
 (defmacro five () 5)
 ($t (cost (lambda () (list (five) (five)))))
 
+($t (cost (lambda () #'car)))
+($t (cost (lambda () (with-capabilities '(shell) 1 2))))
+($t (cost (lambda () (with-capabilities (list) 1 2))))
+;; Eight names cost a unit.
+($t (cost (lambda () (lambda (a b c d e f g) 1))))
+($t (cost (lambda () (lambda (a b c d e f g &rest h) 1))))
+($t (cost (lambda () (fexpr (a b c d e f g h) 1))))
+($t (cost (lambda () (prog (a b c d e f g h) (return 1)))))
+
 ;; F2: what does not fit does not run.
 (def seen nil)
 ($t (with-fuel 4 (setq seen 'in) (setq seen 'out)))
 ($t seen)
 ($t (with-fuel 1 7))
+($t (with-fuel 1))
+($t (with-fuel))
 ($t (with-fuel 0 7))
 ($t (with-fuel -1 7))
 ($t (with-fuel 'a 7))
