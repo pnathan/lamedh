@@ -463,9 +463,9 @@ impl Cx<'_> {
                     // typed body using ordinary `let`/`progn` reaches the native
                     // tier instead of stalling at CHECKED. `LET-TYPED` stays as the
                     // explicit-annotation spelling; it and `LET` share `elab_let`.
-                    // `elab_let` binds sequentially, each init seeing the
-                    // bindings before it: exactly `let*` (#513). `let*` takes
-                    // only the evaluator's shapes (#522); see `check_let_star`.
+                    // `let` binds in parallel, `let*` and `let-typed`
+                    // sequentially (#789). `let*` takes only the evaluator's shapes (#522);
+                    // see `check_let_star`.
                     "LET" | "LET-TYPED" => self.elab_let(&head, args, false, scope, max),
                     "LET*" => {
                         check_let_star(args)?;
@@ -1160,6 +1160,16 @@ impl Cx<'_> {
         Ok(self.walk(lty))
     }
 
+    /// `form` is `LET`, `LET-TYPED` or `LET*`. `LET` binds in parallel: every
+    /// init is elaborated in the scope outside the form, so it never sees a
+    /// sibling (#789). The other two bind sequentially, each init seeing the
+    /// bindings before it.
+    ///
+    /// Either way each binding gets its own fresh slot and the inits run in
+    /// order, so a parallel `let` needs no temporaries: binding `a` never
+    /// overwrites the outer `a` that a later init reads. Only the *name* has to
+    /// stay hidden until every init is elaborated.
+    ///
     /// `stmt`: the `let`'s value is discarded, so its last body form is
     /// elaborated in statement mode too (#513) — see [`Self::elab_stmt`].
     fn elab_let(
@@ -1178,7 +1188,9 @@ impl Cx<'_> {
         if body.is_empty() {
             return Err("`let-typed` needs a body".to_string());
         }
+        let parallel = form == "LET";
         let saved = scope.len();
+        let mut hidden: Vec<(usize, String)> = Vec::new();
         let mut writes: Vec<(usize, Core, Ty)> = Vec::with_capacity(bindings.len());
         for b in &bindings {
             let parts = list_to_vec(b);
@@ -1223,9 +1235,19 @@ impl Cx<'_> {
                 }
             };
             let slot = scope.len();
-            scope.push((name, ty.clone()));
+            // The slot is reserved now, so a later init's temporaries go above
+            // it; a parallel binding's name is revealed after the last init.
+            if parallel {
+                hidden.push((slot, name));
+                scope.push((String::new(), ty.clone()));
+            } else {
+                scope.push((name, ty.clone()));
+            }
             *max = (*max).max(scope.len());
             writes.push((slot, init_core, ty));
+        }
+        for (slot, name) in hidden {
+            scope[slot].0 = name;
         }
         let (mut body_core, body_ty) = self.elab_body_mode(body, stmt, scope, max)?;
         // Array-of-structs inline layout (jit/core-loops follow-up): for each

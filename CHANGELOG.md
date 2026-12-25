@@ -6,6 +6,17 @@
   used in the same form that defines it is refused too. `core-eval` now runs a
   call in tail position to a Core closure in constant stack.
 
+- **Breaking: `let` binds in parallel in compiled code (#789).** The typed
+  elaborator bound `let` like `let*`, so in a compiled function an initializer
+  that read a name rebound earlier in the same `let` got the new value:
+  `(let ((a b) (b a)) (- a b))` was always 0, and a Fibonacci step returned 512
+  instead of 55. `defun` compiles by default, so no annotation was needed to
+  hit it. Every initializer now sees only the scope outside the `let`, as the
+  interpreter and KERNEL.md have it. A `defun-typed` body whose `let` relied on
+  the old order is now an unbound-variable error; use `let*`. `let-typed` still
+  binds sequentially. The type checkers, native and portable (`hm-check-*`,
+  typed islands), follow the same rule, so some inferred types change:
+  `(defun f (x) (let ((x 1) (y x)) (+ y 1)))` is now `(-> (INT64) INT64)`.
 - **Breaking: the source optimizer no longer changes what a program does
   (#786, #787, #788).** `optimize` and `optimize-form` rewrite only forms in
   evaluation positions: operands of macros, fexprs, operatives and unknown or
@@ -24,7 +35,7 @@
   --run FILE...` evaluates surface source, and `skin/lamedh FILE` runs a
   program in the default world: `skin/skin.lisp` defines the surface forms and
   builtins over Lamedh Core, and the 22 core library files load unmodified.
-  41 of the 54 programs in `examples/` give Rust's stdout and exit status, and
+  44 of the 55 programs in `examples/` give Rust's stdout and exit status, and
   138 of the 145 conformance cases pass from source; the other seven are about
   fuel (#809). `conformance/ports/skin-known-divergences.txt` lists each
   difference with an issue, and CI fails on any new one. Core gains
@@ -32,8 +43,15 @@
   proved), strings, hash tables, arrays, typed arrays, records, integer
   division and bits, output, and `eval` of `setq`, `function` and
   `handler-case`. Not supported: `float32` and transcendental functions
-  (#1019), dynamic variables (#1020), optional modules, files and typed
-  definitions (#1021). Rust behavior is unchanged.
+  (#1019), optional modules, files and typed definitions (#1021). Rust
+  behavior is unchanged.
+- **Lean Lamedh has dynamic variables, so restarts work (#1020).**
+  `defdynamic`/`defvar` names are bound dynamically by `let`, `let*`,
+  parameters, `prog` and `for`, and `lib/16-conditions.lisp` restarts run. A
+  form is translated when it runs, which differs from Rust in two cases: a
+  `let` outside a call argument does not see a `defdynamic` in the same
+  top-level form, and a binding form inside a call argument of older code does
+  see a later one.
 - **Breaking: `rplaca`, `rplacd`, `nconc`, `nreverse` and `attrib` are removed
   (#817).** Their names promise to change a list in place, and cons cells are
   immutable, so none of them ever did: `(rplaca x 9)` left `x` as it was. A
@@ -45,6 +63,13 @@
   itself. The SBCL and assembly hosts drop them too, and KERNEL.md Part XII no
   longer lets a host bind them. Rust embedders: `BuiltinFunc::Rplaca` and
   `BuiltinFunc::Rplacd` are gone.
+- **A closed stdout pipe no longer panics the interpreter (#767).** In
+  `lamedh ... | head -1`, printing forms now signal an ordinary error that
+  `handler-case` and `errorset` can trap, and the CLI ends quietly with status
+  141 when nothing does (was a Rust panic, status 101). Rust embedders get
+  `lamedh::is_stdout_broken_pipe` to recognise it. A closed stderr no longer
+  panics either. The printing builtins now write to the process's stdout
+  directly, so a Rust embedder's `cargo test` no longer captures their output.
 
 - **Breaking: a dynamic declaration governs only code elaborated after it
   (#800, #819, #1007).** `defdynamic`/`defvar` no longer changes definitions
@@ -62,6 +87,31 @@
   proclaim before it defines. The SBCL port keeps the old rule (#1009).
   Rust embedders: `Symbol` gains `proclaimed_at`; `Lambda`, `Fexpr`, `Macro`
   and `Vau` gain `compiled`, `dynamic_params` and `elaborated_at`.
+
+- **Security: a spawned thread can no longer hold authority its parent lacks
+  (#781, #783).** The `spawn-thread` builtin granted whatever capabilities it
+  was asked for; only the `spawn` operative that usually calls it checked the
+  parent. One direct call ran a shell command under `--sandbox`, inside
+  `with-capabilities '()` and in the MCP server. Versions 0.3.0 to 0.5.0 are
+  affected. The builtin now intersects the request with what the parent
+  effectively holds, and the child inherits the parent's fence on custom
+  capabilities. A child's fuel is at most what its parent has left, and the
+  child can no longer lift it with `(kernel-fuel-set! nil)`.
+  **Breaking for embedders:** while a `set_net_policy` or `set_os_policy`
+  callback is installed, the capabilities it scopes are withheld from
+  children, because the callback cannot cross threads; before, a child ran
+  without the policy. Each child is capped separately: the parent is not
+  charged for what its children spend, which is part of the fuel rules in
+  `docs/fuel.md` (#809). The SBCL port gets the same capability and fuel
+  clamp; there, code that catches its own fuel exhaustion still runs on
+  unmetered, in a child as in any fence.
+- **`(clone-interpreter)` under a small fuel budget no longer ends the process
+  (#783).** Loading the library no longer spends the caller's fuel.
+- **A size a program asks for is an error when it cannot be had, not an abort
+  (#801).** `(spaces n)` and `(os-random-bytes* n)` signal an error above
+  16,777,216, the ceiling of `array`. `read-file-section`, `port-read-bytes*`
+  and `udp-receive-from*` signal an error when the buffer or the result cannot
+  be allocated.
 
 - **Documentation brought up to date; the manual's examples are tests
   (#929).** README, `AGENTS.md`, `lamedh-manual.md`, `docs/architecture.md`,
