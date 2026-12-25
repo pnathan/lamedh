@@ -1213,6 +1213,7 @@ pub struct SetTarget {
 /// the M1' unified trampoline), and the payoff of compiling them is low
 /// relative to the correctness risk (`prog`/`go` in particular doesn't map
 /// onto this tree-shaped IR without a larger, M3-scale redesign).
+/// | `MacroCall` | a macro call and its expansion (#814) |
 /// | `Interp`| fallback to tree-walker |
 #[derive(Debug)]
 pub enum Code {
