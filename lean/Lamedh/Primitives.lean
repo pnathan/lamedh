@@ -845,6 +845,12 @@ def KPrim.out (p : KPrim) (args : List Value) (s : Store) : KOut :=
         | .ok [] => .fail "empty input"
         | .ok _ => .fail "parse error: unexpected trailing input"
         | .error e => .fail e
+  | .internExact =>
+    -- The name as it is, for EXPLODE and IMPLODE, which keep its case.
+    one "$intern-exact" fun v =>
+      match strOf s v with
+      | some x => .val (.sym x)
+      | none => .fail s!"$INTERN-EXACT: expected a string, got {errVal s v}"
   | .typedArray =>
     match args with
     | [.int n, .sym t] =>
