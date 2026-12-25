@@ -1,4 +1,5 @@
 use super::*;
+use crate::ordered::OrderedMap;
 #[inline(never)]
 pub(super) fn apply_apply(
     args: &[LispVal],
@@ -30,6 +31,7 @@ pub(super) fn spread_apply(
     }
     let arg_list = &args[args.len() - 1];
     let func = function_designator(&args[0], env)?;
+    super::prices::charge_elements(arg_list)?;
     let mut values: Vec<LispVal> = args[1..args.len() - 1].to_vec();
     match list_to_vec_ctx(arg_list, "APPLY") {
         Ok(vec) => values.extend(vec),
@@ -1116,7 +1118,9 @@ pub(super) fn apply_sort(
     // comparator would compute anyway, so sort natively instead of paying a
     // full `apply` per comparison. Stable, like the general path, and an
     // equal pair keeps its order there too (neither `a<b` nor `b<a`).
-    if let LispVal::Builtin(op @ (BuiltinFunc::Lessp | BuiltinFunc::Greaterp)) = &cmp
+    // Under a fuel budget each comparison is charged, so it takes the general path.
+    if !super::core::kernel_fuel_armed()
+        && let LispVal::Builtin(op @ (BuiltinFunc::Lessp | BuiltinFunc::Greaterp)) = &cmp
         && items.iter().all(|v| matches!(v, LispVal::Number(_)))
     {
         let key = |v: &LispVal| match v {
@@ -1130,42 +1134,46 @@ pub(super) fn apply_sort(
         }
         return Ok(vec_to_list(items));
     }
-    // sort_by needs a total order via Ordering; we derive it from the strict
-    // less-than predicate. We surface comparator errors after sorting since
-    // sort_by's closure cannot return Result.
-    let mut err: Option<LispError> = None;
-    items.sort_by(|a, b| {
-        use std::cmp::Ordering;
-        if err.is_some() {
-            return Ordering::Equal;
-        }
-        let a_lt_b = match apply(&cmp, &[a.clone(), b.clone()], env) {
-            Ok(v) => v != LispVal::Nil,
-            Err(e) => {
-                err = Some(e);
-                return Ordering::Equal;
-            }
-        };
-        if a_lt_b {
-            return Ordering::Less;
-        }
-        let b_lt_a = match apply(&cmp, &[b.clone(), a.clone()], env) {
-            Ok(v) => v != LispVal::Nil,
-            Err(e) => {
-                err = Some(e);
-                return Ordering::Equal;
-            }
-        };
-        if b_lt_a {
-            Ordering::Greater
-        } else {
-            Ordering::Equal
-        }
-    });
-    if let Some(e) = err {
-        return Err(e);
-    }
+    merge_sort(&mut items, &mut |a, b| {
+        super::core::charge_kernel_fuel()?;
+        Ok(apply(&cmp, &[a.clone(), b.clone()], env)? != LispVal::Nil)
+    })?;
     Ok(vec_to_list(items))
+}
+
+/// Sort `items`, stably, by the strict order `less`.
+///
+/// A comparator closure can observe which pairs are compared and in what
+/// order, and pays for each call, so the algorithm is part of the language
+/// (docs/fuel.md, "How `sort` compares"): the first `floor(n / 2)` items are
+/// sorted, then the rest, then a merge asks `(less right left)` for the two
+/// heads until one side is empty.
+fn merge_sort(
+    items: &mut [LispVal],
+    less: &mut dyn FnMut(&LispVal, &LispVal) -> Result<bool, LispError>,
+) -> Result<(), LispError> {
+    let n = items.len();
+    if n < 2 {
+        return Ok(());
+    }
+    merge_sort(&mut items[..n / 2], less)?;
+    merge_sort(&mut items[n / 2..], less)?;
+    let (left, right) = items.split_at(n / 2);
+    let mut merged = Vec::with_capacity(n);
+    let (mut l, mut r) = (0, 0);
+    while l < left.len() && r < right.len() {
+        if less(&right[r], &left[l])? {
+            merged.push(right[r].clone());
+            r += 1;
+        } else {
+            merged.push(left[l].clone());
+            l += 1;
+        }
+    }
+    merged.extend_from_slice(&left[l..]);
+    merged.extend_from_slice(&right[r..]);
+    items.clone_from_slice(&merged);
+    Ok(())
 }
 
 /// First-class error/condition value operations (LispVal::Error).
@@ -1503,7 +1511,7 @@ pub(super) fn apply_hashtable_op(
                 ));
             }
             Ok(LispVal::HashTable(Shared::new(SharedCell::new(
-                HashMap::new(),
+                OrderedMap::new(),
             ))))
         }
         BuiltinFunc::Set => {
@@ -1576,11 +1584,14 @@ pub(super) fn apply_hashtable_op(
                     "current-environment takes no arguments".to_string(),
                 ));
             }
-            let bindings = env.all_bindings();
-            let mut hash_map = HashMap::new();
-            for (k, v) in bindings {
-                hash_map.insert(LispVal::Symbol(env.intern_symbol(&k)), v);
-            }
+            // By name: the order in which a host defines its builtins is
+            // no business of a program.
+            let mut bindings: Vec<_> = env.all_bindings().into_iter().collect();
+            bindings.sort_unstable_by(|(a, _), (b, _)| a.cmp(b));
+            let hash_map: OrderedMap<_, _> = bindings
+                .into_iter()
+                .map(|(k, v)| (LispVal::Symbol(env.intern_symbol(&k)), v))
+                .collect();
             Ok(LispVal::HashTable(Shared::new(SharedCell::new(hash_map))))
         }
         BuiltinFunc::Keys => {
@@ -1652,7 +1663,7 @@ pub(super) fn apply_hashtable_op(
 /// The cdr spine is walked iteratively so list length never becomes native
 /// recursion depth; recursion is only on cars (expression nesting depth).
 struct Renaming<'a> {
-    table: &'a HashMap<LispVal, LispVal>,
+    table: &'a OrderedMap<LispVal, LispVal>,
     heads: Option<Vec<LispVal>>,
 }
 

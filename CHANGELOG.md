@@ -3,6 +3,16 @@
 - **Lean Lamedh has `read-all-positioned` (#1017)**, so `sgrep-file` can find
   lines. Rust behavior is unchanged.
 
+- **`keys` and `plist` return entries in the order they were added (#809).**
+  The order used to differ from run to run. Replacing a value keeps the key's
+  place; a key that is removed and added again goes to the end. The table that
+  `current-environment` returns lists its names alphabetically. Under a fuel
+  budget, a variable lookup now costs 1 for each environment made by
+  `(make-environment parent)` that it passes. **Breaking** for Rust embedders:
+  `LispVal::HashTable` and `Symbol::plist` hold a `lamedh::ordered::OrderedMap`
+  instead of a `std::collections::HashMap`, with the same method names for the
+  common operations.
+
 - **Lean Lamedh has `optimize` (#1017)**, the source rewrite of
   `src/optimizer.rs` written in Lamedh. Rust behavior is unchanged.
 
@@ -34,6 +44,21 @@
   use most are looked up first. Loading the world takes 1.7 s instead of 2.6 s.
   Every example that runs finishes within 30 s except `n-queens` (35 to 50 s,
   depending on the machine).
+- **Breaking: a plain `defun` no longer changes its answer when it compiles
+  code that makes an array or calls `code-char` (#1062).** A compiled function
+  read `0` from a slot of a new array that was never stored; it now returns
+  `()`, or signals the interpreter's error if it computes with the slot. A
+  plain `defun`, `defun*` or typed island that makes an array compiles only if
+  its first use of the array is a complete fill: a `dotimes` or `for` over the
+  size that stores at its variable in every pass, or a store at each index of a
+  literal size. Other functions that make arrays run interpreted, and are
+  slower for it; `explain-compile` says why. A `defun-typed` that calls such a
+  function no longer compiles: make the callee a `defun-typed` too.
+  Compiled `(code-char n)` returned a character; it is the one-character string
+  again, for every code point, and the type checkers say `string`.
+  `defun-typed` keeps its own rules: an unset slot is 0, and `code-char` gives
+  a `char`.
+
 - **The `net-tls` cargo feature compiles again (#1032).**
 
 - **Performance: a request on a reused HTTP connection no longer takes an
@@ -85,10 +110,10 @@
 - **Lean Lamedh has `wrap`, `unwrap` and `#ignore` (#776).** They answer as in
   Rust, with the same messages. `funcall`, `apply`, `mapcar`, `maplist` and
   `sort` accept an operative there too and give it the caller's environment.
-  `evcon` and `evlis` are functions, so they can be passed to those. The laws of `wrap` and `unwrap` are now proved of the
-  evaluator itself, and the proof that tail calls take no stack covers
-  operatives applied to values and `eval` in a given environment. Rust behavior
-  is unchanged, except that the `elaborate` library puts programs with
+  `evcon` and `evlis` are functions, so they can be passed to those. The laws
+  of `wrap` and `unwrap` are now proved of the evaluator itself, and the proof
+  that tail calls take no stack covers operatives applied to values and `eval`
+  in a given environment. Rust behavior is unchanged, except that the `elaborate` library puts programs with
   `#ignore` in the Core subset.
 - **Breaking: the option helper `unwrap` is now `unwrap-option` (#776).** The
   name `unwrap` belongs to the inverse of `wrap`. Replace `(unwrap opt)` with
@@ -117,6 +142,11 @@
   Rust embedders: `Code::Call` has no `expansion` field, `Code::MacroCall` and
   `MacroSite` replace `CachedExpansion`, and `LispVal` gains `Code`, which
   appears only inside code the evaluator has prepared.
+- **Lean Lamedh expands macros at definition too (#814).** When a call
+  expands, what a redefinition does, and the error for a macro defined after
+  its caller are as in Rust. The world loads in 1.8 s instead of 1.6 s, and
+  `eval` of a small list built at run time is up to 60% slower. The SBCL and
+  assembly hosts still expand a call when it runs.
 
 - **Breaking: `let` binds in parallel in compiled code (#789).** The typed
   elaborator bound `let` like `let*`, so in a compiled function an initializer
@@ -258,8 +288,28 @@
   Rust embedders: `Symbol` gains `proclaimed_at`; `Lambda`, `Fexpr`, `Macro`
   and `Vau` gain `compiled`, `dynamic_params` and `elaborated_at`.
 
+- **Breaking: under a fuel budget, builtins cost by the size of their data
+  (#809).** `docs/fuel.md` lists the price of each. `(spaces 50000000)`,
+  `(array 10000000)`, comparing or printing a deeply shared value, and similar
+  calls now stop at the budget; before, each cost a few units however much it
+  did. A budget that was tight before may need to be larger:
+  - system calls cost 100 units plus the data moved;
+  - `spawn-thread`, `clone-interpreter` and `(make-environment)` cost 100,000;
+  - a `&rest` list costs 1 per element, a quasiquote 1 per cons it builds, and
+    sending or receiving a value the size of the value.
+
+  A charge comes before the work, so output that cannot be paid for is not
+  written. Without a budget nothing changes.
+- **Breaking: `sort` calls its comparator in a fixed order (#809).** It is a
+  stable merge sort, described in `docs/fuel.md`, that asks `(less right left)`
+  once per step. The result is the same for a consistent comparator, with fewer
+  calls than before: sorting 20,000 integers with a closure takes about a third
+  less time. A comparator that is not a strict order can give another result.
+- Comparing a record or an error with itself no longer visits its parts (#809).
+- `regex-find-all*` no longer counts characters from the start of the text for
+  every match, which took time quadratic in the text (#809).
 - **Breaking: fuel budgets follow the adopted rules F5 to F7 (#809).** They are
-  in `docs/fuel.md`; size prices come later.
+  in `docs/fuel.md`.
   - A nested `with-fuel` gets at most what its caller has left less 1/64.
   - `unwind-protect` cleanup after exhaustion is paid by the enclosing fence: at
     most 256 units, and at most half of what that fence has left. Outside every

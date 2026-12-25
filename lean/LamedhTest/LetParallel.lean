@@ -79,6 +79,12 @@ theorem allocList_pres (l : Nat) (s : Store) : ∀ vs, PresL l s (allocList s vs
     simp only [allocList]
     exact ih.trans (PresL.alloc l _ _)
 
+theorem allocCode_pres (l : Nat) : ∀ cs s, PresL l s (allocCode s cs) := by
+  intro cs
+  induction cs with
+  | nil => intro s; exact PresL.refl l s
+  | cons c cs ih => intro s; exact (PresL.alloc l s _).trans (ih _)
+
 theorem quoteDatum_pres (l : Nat) : ∀ d s, PresL l s (quoteDatum s d).2 := by
   intro d
   induction d with
@@ -165,6 +171,7 @@ theorem kapply_pres (l : Nat) (p : KPrim) (vs : List Value) (s : Store) :
   case fail => exact OP.raise _ _ _
   case list vs => exact allocList_pres l s vs
   case datum d => exact quoteDatum_pres l d s
+  case code cs v => exact allocCode_pres l cs s
   case setArray | setTable =>
     split
     · exact PresL.set l s _ _ ⟨_, by assumption, rfl⟩

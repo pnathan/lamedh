@@ -68,7 +68,7 @@ pub enum LispVal {
     Vau(Shared<Vau>),
     Wrapped(Shared<LispVal>),    // (wrap operative)
     Unwrapped(Shared<LispVal>),  // (unwrap applicative)
-    HashTable(Rc<RefCell<HashMap<LispVal, LispVal>>>),
+    HashTable(Rc<RefCell<OrderedMap<LispVal, LispVal>>>),
     Native(Rc<NativeFn>),
     Environment(Rc<Environment>),
     Array(Rc<RefCell<Vec<LispVal>>>),
@@ -98,7 +98,7 @@ and the typed-JIT-related variants also live on this enum.)
 ```rust
 pub struct Symbol {
     pub name: String,
-    pub plist: HashMap<String, LispVal>,
+    pub plist: OrderedMap<String, LispVal>,
 }
 ```
 
@@ -624,7 +624,7 @@ The difference: `BuiltinFunc` is a function pointer (zero-size, copiable), `Nati
 | List clone | O(1) | Rc refcount bump |
 | Cons car/cdr | O(1) | Direct field access |
 | `ASSOC` | O(n) | Linear alist scan |
-| `GETHASH` | O(1) amortized | HashMap |
+| `GETHASH` | O(1) amortized | OrderedMap (a HashMap that keeps insertion order) |
 | Function call | O(params) | Bind params, extend env |
 | Macro expansion | O(body) | Once per call site, when the code is defined |
 | Tail call | O(1) stack | Trampoline reuses frame |

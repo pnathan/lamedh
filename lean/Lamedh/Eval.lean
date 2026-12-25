@@ -857,6 +857,50 @@ def specialTerm (s : Store) (tr : Value → Term) (x : String) (args : List Valu
     | [] => some (malformed x)
   | _ => none
 
+/-- The term of a record that marks code (#814, `Lamedh.Expand`), its forms
+translated by `tr`; `none` for any other record.
+
+- A site whose expansion is there is that expansion, as long as the name still
+  has the value that was expanded; otherwise the Skin's operative in the site
+  runs it, and expands again.
+- A call that contains sites gives an operator that takes forms the operands
+  as written, and any other operator those with the sites. The head is a
+  symbol, so to evaluate it twice has no effect.
+- A computed call, or a `vau`, is handed to one of the Skin's operatives.
+- A callee is its variable, unless `$LATE-P` finds that it names one of the
+  global macros: then the Skin's operative in the record signals the error. -/
+def codeTerm (s : Store) (tr : Value → Term) (b : String) (vs : List Value) : Option Term :=
+  if b = siteBrand then
+    match vs with
+    | [.loc a] =>
+      match s.cells a with
+      | some (.array _ #[.sym x, m, form, valid, _, _, runner]) =>
+        let run := Term.dispatchV (.lit runner) (.loc a)
+        some (match valid with
+          | .nil => run
+          | _ =>
+            .ite (.prim "EQ" [lookupTerm x, .lit m])
+              (tr form) run)
+      | _ => none
+    | _ => none
+  else if b = callBrand then
+    match vs with
+    | [h, written, scanned] =>
+      some (.ite (.prim "$TAKES-FORMS-P" [tr h]) (.dispatchV (tr h) written)
+        (.dispatchV (tr h) scanned))
+    | _ => none
+  else if b = computedBrand then
+    match vs with
+    | [op, ops] => some (.dispatchV (.lit op) ops)
+    | _ => none
+  else if b = calleeBrand then
+    match vs with
+    | [.sym x, late] =>
+      some (.ite (.prim "$LATE-P" [.lit (.sym x), lookupTerm x, .lit (.loc mainRoot)])
+        (.dispatchV (.lit late) (.sym x)) (lookupTerm x))
+    | _ => none
+  else none
+
 /-- The Core term that evaluates the form `v`, a value, within depth `k`:
 the meaning of `eval` on a form, and of each operand of an applicative
 reached by `dispatch`. It is the run-time counterpart of the elaborator,
@@ -870,7 +914,8 @@ that very value (`Term.lit`), not a copy:
   starts with `:`) evaluates to itself (KERNEL Part VI);
 - every other atom (an integer, `NIL`, a string, and a closure, operative,
   primitive, environment or condition) evaluates to itself;
-- a cons whose head is a special form is translated by `specialTerm`;
+- a cons whose head is a special form is translated by `specialTerm`, and a
+  record that marks code by `codeTerm`;
 - any other cons is an application whose operator kind is unknown:
   `dispatchV` of the operator's form and the form's own operand list.
 
@@ -903,6 +948,7 @@ def formTerm (s : Store) : Nat → Value → Term
           | none =>
             .dispatchV (formTerm s k h) rest
         | _ => .dispatchV (formTerm s k h) rest
+      | some (.record b vs) => (codeTerm s (formTerm s k) b vs).getD (.lit v)
       | _ => .lit v
     | _ => .lit v
 

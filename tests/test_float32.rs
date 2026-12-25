@@ -544,7 +544,7 @@ fn typed_and_dynamic_agree() {
 #[test]
 fn late_float32_element_type_is_rejected_by_kernel_and_portable_checker() {
     let text = ev(
-        "(defun k (n) (let ((a (array n))) (aref a 0) (aset a 0 1.5f0) a)) \
+        "(defun k () (let ((a (array 0))) (aref a 0) (aset a 0 1.5f0) a)) \
          (list (explain-compile 'k) (hm-compile-verdict 'k))",
     );
     let needle = "accessed before its element type is known to be float32";

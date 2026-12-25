@@ -143,6 +143,68 @@ fn byte_to_char_index(s: &str, byte_idx: usize) -> i64 {
     s[..byte_idx].chars().count() as i64
 }
 
+/// `s` with the first `limit` matches (all for 0) replaced by `template`.
+///
+/// Each replacement costs `B(template)`, and the caller pays for the result.
+/// Neither is known before the search, so under a fuel budget the work stops as
+/// soon as both together cost more than is left.
+fn replace(re: &regex::Regex, s: &str, limit: usize, template: &str) -> Result<String, LispError> {
+    let Some(left) = super::core::kernel_fuel_remaining() else {
+        return Ok(re.replacen(s, limit, template).into_owned());
+    };
+    let each = template.len().div_ceil(32) as u64;
+    let (mut templates, mut written) = (0u64, 0u64);
+    let expand = |caps: &regex::Captures<'_>| {
+        templates = templates.saturating_add(each);
+        let mut out = String::new();
+        if templates.saturating_add(written / 32) > left {
+            return out;
+        }
+        let mut pieces = template_pieces(template);
+        while templates.saturating_add(written / 32) <= left
+            && let Some(piece) = pieces.next()
+        {
+            let before = out.len();
+            caps.expand(piece, &mut out);
+            written += (out.len() - before) as u64;
+        }
+        out
+    };
+    let result = re.replacen(s, limit, expand).into_owned();
+    super::core::charge_kernel_fuel_n(templates)?;
+    Ok(result)
+}
+
+/// A replacement template cut into pieces that hold at most one group
+/// reference each, so that expanding them in turn expands the template.
+fn template_pieces(template: &str) -> impl Iterator<Item = &str> {
+    let mut rest = template;
+    // Everything up to the last `}`: past it, no `${` is closed. Knowing that
+    // keeps the scan for `}` from starting over at each one.
+    let last_close = template.rfind('}');
+    std::iter::from_fn(move || {
+        if rest.is_empty() {
+            return None;
+        }
+        let end = if rest.starts_with("$$") {
+            2
+        } else if rest.starts_with("${") {
+            let at = template.len() - rest.len();
+            if last_close.is_some_and(|close| close > at) {
+                rest.find('}').map_or(1, |close| close + 1)
+            } else {
+                1 // Unclosed, it is text.
+            }
+        } else {
+            let from = usize::from(rest.starts_with('$'));
+            rest[from..].find('$').map_or(rest.len(), |at| from + at)
+        };
+        let (piece, tail) = rest.split_at(end);
+        rest = tail;
+        Some(piece)
+    })
+}
+
 /// The byte offset of character index `char_idx` in `s`, clamped to `s.len()`
 /// when `char_idx` is at or past the end of the string. Used to turn a
 /// caller-supplied `start-char` argument into a byte position to slice at.
@@ -322,11 +384,15 @@ pub(super) fn apply_regex_op(
             }
             let re = coerce_regex(&args[0], "regex-find-all*")?;
             let s = expect_string(args, 1, "regex-find-all*")?;
+            // Matches come in order, so each one counts characters only from
+            // the end of the one before.
+            let (mut byte, mut chars) = (0, 0);
             let items: Vec<LispVal> = re
                 .find_iter(&s)
                 .map(|m| {
-                    let start = byte_to_char_index(&s, m.start());
-                    let end = byte_to_char_index(&s, m.end());
+                    let start = chars + byte_to_char_index(&s[byte..], m.start() - byte);
+                    let end = start + byte_to_char_index(m.as_str(), m.len());
+                    (byte, chars) = (m.end(), end);
                     match_triple(m.as_str(), start, end)
                 })
                 .collect();
@@ -395,8 +461,7 @@ pub(super) fn apply_regex_op(
             let re = coerce_regex(&args[0], "regex-replace*")?;
             let s = expect_string(args, 1, "regex-replace*")?;
             let template = expect_string(args, 2, "regex-replace*")?;
-            let result = re.replacen(&s, 1, template.as_str());
-            Ok(LispVal::string(result.into_owned()))
+            Ok(LispVal::string(replace(&re, &s, 1, &template)?))
         }
         BuiltinFunc::RegexReplaceAll => {
             if args.len() != 3 {
@@ -408,8 +473,7 @@ pub(super) fn apply_regex_op(
             let re = coerce_regex(&args[0], "regex-replace-all*")?;
             let s = expect_string(args, 1, "regex-replace-all*")?;
             let template = expect_string(args, 2, "regex-replace-all*")?;
-            let result = re.replace_all(&s, template.as_str());
-            Ok(LispVal::string(result.into_owned()))
+            Ok(LispVal::string(replace(&re, &s, 0, &template)?))
         }
         BuiltinFunc::RegexSplit => {
             if args.len() < 2 || args.len() > 3 {

@@ -190,14 +190,14 @@ fn cloning_an_interpreter_under_a_small_budget_is_not_fatal() {
         let env = Environment::with_stdlib_fresh();
         assert_eq!(
             eval_line(
-                "(with-capabilities '() (with-fuel 500 (progn (clone-interpreter) (numberp (kernel-fuel-remaining)))))",
+                "(with-capabilities '() (with-fuel 100500 (progn (clone-interpreter) (numberp (kernel-fuel-remaining)))))",
                 &env
             ),
             "T"
         );
         // The clone neither refunds nor lifts the budget.
         let out = eval_line(
-            &format!("(with-fuel 500 (progn (clone-interpreter) {LOOP}))"),
+            &format!("(with-fuel 100500 (progn (clone-interpreter) {LOOP}))"),
             &env,
         );
         assert!(out.contains("fuel exhausted"), "got: {out}");

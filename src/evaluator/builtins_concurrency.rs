@@ -298,13 +298,20 @@ pub(super) fn apply_spawn(
             if let Some(f) = fuel {
                 crate::evaluator::core::fuel_arm_child(f, payer.is_some());
             }
+            let error_message = |e: &LispError| {
+                format!(
+                    "(:ERROR {})",
+                    crate::printer::print(&LispVal::string(lisp_error_message(e)))
+                )
+            };
             let outcome = match crate::reader::read(&body_src, &child) {
                 Ok(form) => match crate::evaluator::eval(&form, &child) {
-                    Ok(v) => format!("(:OK {})", crate::printer::print_unabridged(&v)),
-                    Err(e) => format!(
-                        "(:ERROR {})",
-                        crate::printer::print(&LispVal::string(lisp_error_message(&e)))
-                    ),
+                    // Sending the result is the last thing the budget pays for.
+                    Ok(v) => match super::prices::charge_tree(&v) {
+                        Ok(()) => format!("(:OK {})", crate::printer::print_unabridged(&v)),
+                        Err(e) => error_message(&e),
+                    },
+                    Err(e) => error_message(&e),
                 },
                 Err(e) => format!("(:ERROR {})", crate::printer::print(&LispVal::string(e))),
             };

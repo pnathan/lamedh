@@ -1556,7 +1556,7 @@ Mutable key-value stores. Keys and values are arbitrary `LispVal`.
 (gethash h 'x)              ; => 42
 (get 'sym 'indicator)       ; property-list lookup, not hash-table lookup
 
-(keys h)                    ; (X "name") or ("name" X): order unspecified
+(keys h)                    ; insertion order
 (length (keys h))           ; => 2
 
 (remhash h 'x)              ; remove key
@@ -1590,7 +1590,7 @@ current environment.
 
 ## 16. Property Lists
 
-Every interned symbol carries a **property list** (plist) — a `HashMap` of
+Every interned symbol carries a **property list** (plist) — a map of
 string keys to `LispVal` values.
 
 ```lisp

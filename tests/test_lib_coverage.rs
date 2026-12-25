@@ -193,11 +193,11 @@ fn test_lispval_symbol_different_intern() {
 
 #[test]
 fn test_lispval_hashtable_pointer_equality() {
-    use std::collections::HashMap;
+    use lamedh::ordered::OrderedMap;
 
     // Two separately created hash tables are not equal (pointer comparison).
-    let ht1 = LispVal::HashTable(Shared::new(SharedCell::new(HashMap::new())));
-    let ht2 = LispVal::HashTable(Shared::new(SharedCell::new(HashMap::new())));
+    let ht1 = LispVal::HashTable(Shared::new(SharedCell::new(OrderedMap::new())));
+    let ht2 = LispVal::HashTable(Shared::new(SharedCell::new(OrderedMap::new())));
     assert_ne!(ht1, ht2);
 
     // A clone of the same Shared IS equal (same pointer).
@@ -393,9 +393,9 @@ fn test_lispval_hash_symbol() {
 
 #[test]
 fn test_lispval_hash_hashtable_no_panic() {
-    use std::collections::HashMap;
+    use lamedh::ordered::OrderedMap;
 
-    let ht = LispVal::HashTable(Shared::new(SharedCell::new(HashMap::new())));
+    let ht = LispVal::HashTable(Shared::new(SharedCell::new(OrderedMap::new())));
     let mut set: HashSet<LispVal> = HashSet::new();
     // Should not panic.
     set.insert(ht.clone());

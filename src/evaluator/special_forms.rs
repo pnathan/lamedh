@@ -470,7 +470,7 @@ pub(super) fn enter_lambda(
             }
             new_env.set_id(*id, arg);
         }
-        let rest_args = vec_to_list(eval_args.into_vec());
+        let rest_args = rest_list(eval_args.into_vec())?;
         if lambda.dynamic_params.contains(&rest_param_id)
             && let Some(sym) = new_env.symbol_by_id(rest_param_id)
         {
@@ -545,6 +545,7 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
             // Resolve straight from the interned symbol: global/function refs read
             // the symbol's value cell directly (no hash, no chain walk), locals
             // walk their frames. Only the cold unbound path formats the name.
+            prices::variable(s, env)?;
             let value = env.resolve(s).ok_or_else(|| {
                 let name = s.borrow().name.clone();
                 let suffix = crate::boot::unbound_suffix(&name, env);
@@ -798,7 +799,7 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
                                     tag: thrown_tag,
                                     value,
                                 }) => {
-                                    if *thrown_tag == tag {
+                                    if super::prices::equal(&tag, &thrown_tag)? {
                                         return Ok(TcoStep::Done(Ok(*value)));
                                     }
                                     return Ok(TcoStep::Done(Err(LispError::Throw {
@@ -1097,6 +1098,7 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
 
                         // Case 2: Argument is a symbol bound to a function
                         if let LispVal::Symbol(s) = arg {
+                            prices::variable(s, env)?;
                             let func = env.get(&s.borrow().name).ok_or_else(|| {
                                 let name = s.borrow().name.clone();
                                 let suffix = crate::boot::unbound_suffix(&name, env);
@@ -1646,6 +1648,7 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
                                 // Symbol-aware update: a gensym target writes
                                 // its own cell/frame entry, not an interned
                                 // twin minted from the name (issue #285).
+                                prices::variable(s, env)?;
                                 if !Environment::try_update_sym(env, s, v.clone()) {
                                     return Ok(TcoStep::Done(Err(locked_error("SETQ"))));
                                 }

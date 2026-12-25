@@ -5,9 +5,9 @@ operation, and a fence stops the program when its budget cannot pay for the
 next one. The model is Ethereum's gas.
 
 > **Status: adopted, partly implemented.** Paul adopted these rules on #809
-> (2026-12-25). The Rust host implements F3 to F7. It does not yet charge size
-> prices, entry prices or the prices of new interpreters, so its counts are
-> lower than the ones here. The other hosts follow `KERNEL.md` Part X.
+> (2026-12-25). The Rust host implements F2 to F7 and every price
+> below except the entry price of F9. Typed code still charges less than its
+> source costs (F1). The other hosts follow `KERNEL.md` Part X.
 > [What changes](#what-changes-from-today) lists what is left.
 
 This is **price list version 1**. A change to any price, or to a rule that
@@ -39,11 +39,18 @@ charge, the operation does not run, the remaining fuel becomes 0, and the fence
 is exhausted. No effect happens without being paid for.
 
 A price that depends on work whose amount is not known in advance, such as how
-far `assoc` looks, is charged piece by piece, before each piece.
+far `assoc` looks, is charged piece by piece, before each piece. Work whose
+amount is known is charged in full before it starts: `mapcar` pays for the whole
+list before the first callback.
+
+A call that fails because of its arguments is charged for the part of its price
+that those arguments determine.
 
 An operation that brings in data of unknown size, such as `shell` or
 `channel-recv`, is charged twice: its fixed price before it runs, and the price
-of the data when it arrives. If the second charge cannot be paid, the effect
+of the data when it arrives. When an argument says how much to read at most,
+that much is charged first, and the part that does not arrive is given back
+afterwards, all of it if the call fails. If the second charge cannot be paid, the effect
 stands, the data is lost and the fence is exhausted.
 
 ### F3. Running out does not undo effects
@@ -221,19 +228,29 @@ These counts are checked against the interpreter by
 A budget therefore also limits memory: one unit buys at most one list cell,
 array element or field, or 32 bytes of text.
 
-**Comparing.** For two strings, `C(a, b)` is `B(a)` if they have the same length
-and 0 if not. It does not matter whether they are the same object. For two
-different objects that are both conses, both errors, or both records of one
-type, it is 1 for the pair, plus `C` of their parts from left to right, stopping
-at the first difference. In every other case it is 0. `eq` does not look inside
-conses, so it costs 0 on them.
+In an ordinary array, `B` counts 8 bytes per element. `T` of a numeric array is 1
+per element. A symbol counts 0 in `T` if its name has at most 32 bytes, else `B` of
+the name less 1; `B` of text that is printed or joined counts the names in it.
+
+**Comparing.** For two strings, `C(a, b)` is `B(a)` if they have the same number of
+bytes and 0 if not. It does not matter whether they are the same object.
+For two different objects that are both conses, both errors, or both records of
+one type, it is 1 for the pair, plus `C` of their parts from left to right,
+stopping at the first difference. The parts of an error are its message and its
+data. In a record, each pair of fields compared costs 1 more. Two closures,
+macros or operatives, or one of them twice, that were made in one environment
+with the same parameters cost 1, plus 1 per parameter, plus `C` of their bodies.
+In every other case it is 0. `eq` does not look inside conses, so it costs 0 on
+them.
 
 **Variables.** Finding a variable costs nothing beyond its step, except that
-each environment made by `make-environment` that is passed on the way costs 1.
+each environment made by `(make-environment parent)` that is passed on the way
+costs 1. `setq` pays it before it stores. A dynamic variable is not searched for,
+so it costs 0.
 
-**Order.** `keys`, `plist` and the table that `current-environment` returns list
-their entries in the order they were first added. `features` is sorted by name.
-In the first three, an entry that is removed and added again goes to the end.
+**Order.** `keys` and `plist` list their entries in the order they were first
+added. An entry that is removed and added again goes to the end. `features`, and
+the table that `current-environment` returns, are sorted by name.
 Without a fixed order, a later loop that stops early would cost a different
 amount on each run.
 
@@ -249,6 +266,10 @@ is added without a price. A host that has more primitives must price them.
 
 These do a fixed amount of work. They cost only the step price of the call.
 
+One price applies to every primitive, also in the other tables: an argument that
+is a symbol with a name longer than 32 bytes costs `B` of the name less 1, on top
+of the listed price. Shorter names cost nothing.
+
 | Primitive | Added price |
 | --- | --- |
 | `cons` `car` `cdr` `atom` `not` `list` `funcall` `wrap` `unwrap` `rplaca` `rplacd` | 0 |
@@ -257,11 +278,11 @@ These do a fixed amount of work. They cost only the step price of the call.
 | `stringp` `numberp` `fixp` `floatp` `float32p` `charp` `symbolp` `boundp` `functionp` `macrop` `hash-table-p` `arrayp` `typed-array-p` `extension-p` `extension-type` `error-p` | 0 |
 | `char-code` `code-char` `make-char` `char-alphabetic-p*` `char-numeric-p*` `char-uppercase-p*` `char-lowercase-p*` | 0 |
 | `fetch` `array-fetch*` `aref` `store` `array-store*` `aset` `array-length*` `make-hash-table` | 0 |
-| `get` `getp` `put` `putp` `remprop` `set` `gensym` `set-flag` `clear-flag` `flag-set-p` `clear-all-flags` | 0 |
-| `record-ref` `record-brand` `record-compiled-p` `error-message` `error-data` | 0 |
+| `set` `gensym` `set-flag` `clear-flag` `flag-set-p` `clear-all-flags` | 0 |
+| `record-ref` `record-brand` `record-compiled-p` `error-data` | 0 |
 | `the-environment` `eval-depth-limit` `set-eval-depth-limit!` `capability-mask-allows-p` `feature-enabled-p` `kernel-fuel-set!` `kernel-fuel-remaining` `exit` `terpri` `monotonic-micros` | 0 |
 | `compiled-p` `sealed-p` `signature` | 0 |
-| `port-p*` `port-name*` `port-kind*` `port-open-p*` `port-input-p*` `port-output-p*` `port-seekable-p*` `port-position*` `port-stdin*` `port-stdout*` `port-stderr*` `net-handle-p*` `net-handle-kind*` `net-handle-name*` `net-handle-open-p*` `os-process-p*` `os-process-open-p*` `os-process-id*` `tls-available-p*` `regex-p*` `regex-pattern*` `os-prng-step*` `make-channel` | 0 |
+| `port-p*` `port-kind*` `port-open-p*` `port-input-p*` `port-output-p*` `port-seekable-p*` `port-position*` `port-stdin*` `port-stdout*` `port-stderr*` `net-handle-p*` `net-handle-kind*` `net-handle-open-p*` `os-process-p*` `os-process-open-p*` `os-process-id*` `tls-available-p*` `regex-p*` `os-prng-step*` `make-channel` | 0 |
 
 ### Lists and arrays
 
@@ -269,12 +290,13 @@ These do a fixed amount of work. They cost only the step price of the call.
 | --- | --- |
 | `$length` | `L(x)` for a list, `B(x)` for a string, 0 for an array |
 | `eq` | `C(a, b)` |
-| `last` `nth` `nthcdr` | `L` of the part walked |
+| `last` | `L(x)` |
+| `nth` `nthcdr` | 1 per cons passed over: `n`, or `L(x)` if that is less |
 | `append` | `L` of every argument but the last |
-| `assoc` | for each pair examined, 1 plus `C(key, its car)` |
+| `assoc` | for each element examined, 1 plus `C(key, its car)` if it is a pair |
 | `efface` `delete` | for each element examined, 1 plus `C`; plus 1 per cons built |
 | `subst` | for each part of the tree visited, 1 plus `C`; plus 1 per cons built |
-| `sublis` | 1 for each part of the tree visited; for each pair examined, 1 plus `C`; plus 1 per cons built |
+| `sublis` | 1 for each part of the tree visited; for each part that is not a cons, the price of `assoc` for it; plus 1 per cons built |
 | `hash-code` | `H(x)` |
 | `gethash` `sethash` `set-bang` `remhash` | `H(key)`, plus `C(key, stored key)` if the key is present |
 | `keys` `current-environment` | 1 per entry returned |
@@ -283,7 +305,10 @@ These do a fixed amount of work. They cost only the step price of the call.
 | `$list->array` `$array->list` | 1 per element |
 | `array-add!` `array-sub!` `array-mul!` `array-div!` `array-scale!` `array-fma!` `array-neg!` `array-sum` `array-dot` | `B` of each array argument |
 | `record-new` `record-with` `record-fields` | 1 per field |
-| `plist` `features` `host-features` `last-backtrace` `deflist` `require-capability` | 1 per element read or returned |
+| `plist` `features` `host-features` `last-backtrace` | 1 per element returned |
+| `get` `getp` `put` `putp` `remprop` | `B` of the indicator |
+| `deflist` | for each element of the list, 1 plus `B` of the indicator |
+| `require-capability` | `T` of the argument, plus 1 per capability that the program defined |
 
 ### Text
 
@@ -292,15 +317,17 @@ These do a fixed amount of work. They cost only the step price of the call.
 | `spaces` | `B(result)` |
 | `concat` | `B(result)` |
 | `substring` `index` `string-length*` `string->number` | `B(text)` |
-| `number->string` `intern` `maknam` | `B(result)` |
-| `make-error` `error` | 0 for a string message, else `T(message)` plus `B` of the text produced |
+| `number->string` `intern` `maknam` `error-message` `port-name*` `net-handle-name*` `regex-pattern*` | `B(result)` |
+| `make-error` `error` | 0 for a string message, and for `error` on an error, else `T(message)` plus `B` of the text produced |
 | `string->utf8*` `utf8->string*` `utf8->string-lossy*` | 1 per byte |
 | `string-casefold*` `string-upcase*` `string-downcase*` `regex-escape*` | `B(text) + B(result)` |
-| `string->list*` `explode` `implode` `string-split*` `string-join*` | `B` of the text read, plus `T(result)` |
+| `string->list*` `explode` `string-split*` | `B(text)`, plus `T(result)` |
+| `implode` | `B` of all the pieces together |
+| `string-join*` | twice `B(result)` |
 | `print` `prin1` `princ` `prin1-to-string` `princ-to-string` | `T(x)` plus `B` of the text produced |
 | `read` `read-string` `read-from-string` `read-all-positioned` | `B` of the text read, plus `T(result)` |
 | `regex-compile*` | bytes of the pattern |
-| `regex-is-match*` `regex-find*` `regex-find-all*` `regex-captures*` `regex-captures-named*` `regex-replace*` `regex-replace-all*` `regex-split*` | bytes of the pattern times `B(text)`, plus `T(result)` |
+| `regex-is-match*` `regex-find*` `regex-find-all*` `regex-captures*` `regex-captures-named*` `regex-replace*` `regex-replace-all*` `regex-split*` | bytes of the pattern, at least 1, times `B(text)`, plus `T(result)`; a pattern given as text also pays for `regex-compile*`; each replacement made costs `B(template)` more |
 
 ### Primitives that call back
 
@@ -312,7 +339,7 @@ the size price of a primitive.
 | `eval` `errorset` | the entry price of the form (F9), plus its evaluation |
 | `evlis` `evcon` | the entry price and the evaluation of each form |
 | `apply` | 1 per element of the argument list, plus the callback |
-| `mapcar` `maplist` | 1 per element, plus the callbacks |
+| `mapcar` `maplist` | 1 per element of the first list, plus the callbacks |
 | `sort` | 1 per element, plus 1 and the callback per comparison |
 | `par-map!` `par-fill!` | 1 per element, plus the callbacks, as if run in order |
 
@@ -322,18 +349,15 @@ the size price of a primitive.
 | --- | --- |
 | `macroexpand` | the evaluation of the expander |
 | `optimize` `sexpr-rename` | `T(form) + T(result)` |
-| `see-source` | `T(result)` |
+| `see-source` | `T(form)`, plus `B` of the text if it prints one |
 | `see-type` `why-not-typed` `why-not-sealed` | `T` of the source of the function asked about |
-| `describe` | `T` of the source, plus `T(result)` |
+| `describe` | `T(x)`, plus `T` of its value if it is a symbol, plus `T` of the source, plus `B` of the text produced |
 | `disassemble` `explain-compile` | `T` of the source |
 | `record-declare` `variant-declare` `declare-type!` `declare-instance!` `declare-protocol-dispatch!` | `T` of the declaration |
 | `load-file` `$eval-module-source` | `B` of the source, plus the entry price and evaluation of each form; `load-file` also pays for a system call |
 | `$module-source-lookup` `$module-search-paths` `$available-module-names` | `T(result)` |
 
 ### Ports and channels
-
-Reading charges for the number of bytes requested and gives back the part not
-received.
 
 | Primitive | Added price |
 | --- | --- |
@@ -350,7 +374,7 @@ costs nothing.
 | --- | --- |
 | `read-file` `read-file-byte` `read-file-section` `read-file-section-lossy` `read-file-section-bytes` `write-file` | 100 + `D(data)` |
 | `file-exists-p` `directory-p` `file-p` `file-readable-p` `file-writable-p` `file-executable-p` `file-size` `directory-files` `file-newer-p` `chmod` `create-directory` `delete-file` `rename-file` `make-temp-file` `make-temp-directory` `os-linux-stat*` `os-linux-readlink*` | 100 + `D(data)` |
-| `port-open-input-file*` `port-open-output-file*` `port-open-append-file*` `port-flush*` `port-close*` `port-seek*` | 100 |
+| `port-open-input-file*` `port-open-output-file*` `port-open-append-file*` `port-flush*` `port-close*` `port-seek*` | 100 + `D(data)` |
 | `net-resolve*` `net-local-addr*` `net-peer-addr*` `net-handle-close*` `tcp-connect*` `tcp-listen*` `tcp-accept*` `tcp-shutdown*` `tcp-set-read-timeout*` `tcp-set-write-timeout*` `udp-bind*` `udp-connect*` `udp-send-to*` `udp-send*` `udp-receive-from*` `udp-set-timeout*` | 100 + `D(data)` |
 | `tls-wrap-client*` `tls-wrap-client-insecure*` `tls-wrap-server*` `tls-alpn-protocol*` `tls-peer-certificates*` `tls-peer-certificate-summary*` `tls-sni-hostname*` | 100 + `D(data)` |
 | `os-args*` `os-executable-path*` `os-cwd*` `os-chdir*` `os-env-get*` `os-env-list*` `os-env-set*` `os-env-unset*` `os-pid*` `os-ppid*` `os-hostname*` `os-now*` `os-monotonic-nanos*` `os-sleep*` `os-random-bytes*` `os-signal*` | 100 + `D(data)` |
@@ -430,15 +454,10 @@ effects and no other way to fail.
 | Today | Under these rules |
 | --- | --- |
 | A typed function is charged per call and per round, about 1/14 of its source cost for the loop above | Source cost (F1) |
-| Size is free: `(spaces 50000000)` runs under a budget of 20 | Size prices |
-| Comparing or hashing a deeply shared record is free and can take exponential time | Paid per part visited |
-| Comparing a record with itself visits every part | Stops at once, because it is the same object |
-| `keys` returns a different order on each run | The order entries were added |
 | `or`, `and`, `progn` and others copy all their parts before running | Not allowed (F10) |
 | Macro expansion is replayed at every run of a call | Paid once (F9) |
 | `eval` pays only for steps | The form's size too (F9) |
 | `defun-typed` and `jit-optimize` are refused inside a fence | Allowed (F10) |
-| `sort` compares in an order that Rust's library chooses | Fixed order |
 
 ## Prices to confirm by measurement
 
@@ -451,4 +470,7 @@ implemented.
   3,500,000 units, which would make small budgets unusable.
 - **Regular expressions, pattern bytes times `B(text)`.** This follows the
   worst case of a linear-time matcher. A pattern with counted repetition, such
-  as `a{1000}`, does more work than its length suggests.
+  as `a{1000}`, does more work than its length suggests. So does an operation
+  that finds many matches when each search reads far past its match:
+  `(regex-find-all* "[0-9]*x|[0-9]" digits)` takes time that grows with the
+  square of the text. Its price does not yet reflect that.
