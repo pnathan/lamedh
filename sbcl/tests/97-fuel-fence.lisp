@@ -149,3 +149,15 @@
     (string-index-of
       (handler-case (await (spawn (:fuel 500) (while t nil))) (error (e) (ff-message e)))
       "fuel exhausted")))
+
+(defdynamic *ff-k* 0)
+(deftest ff-an-empty-loop-is-not-free
+  (assert-equal
+    (handler-case (with-fuel 200 (for (*ff-k* 0 1000)) 'finished) (error (e) 'stopped))
+    'stopped)
+  (assert-equal
+    (handler-case (with-fuel 200 (for (k 0 1000)) 'finished) (error (e) 'stopped))
+    'stopped)
+  (assert-equal
+    (handler-case (with-fuel 200 (dotimes (k 1000)) 'finished) (error (e) 'stopped))
+    'stopped))

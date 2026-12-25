@@ -182,7 +182,7 @@ Applying a primitive adds its size price from the tables below.
 A function, operative, `let` or `let*` body of two or more forms counts as a
 `progn` form, so it costs 1 more than its parts. The bodies of `while`, `for`,
 `cond`, `block`, `catch`, `unwind-protect`, `handler-case`, `with-fuel` and
-`with-capabilities` do not.
+`with-capabilities` do not. A round of a `for` with no body costs 1.
 
 A macro call costs 1 each time it is evaluated, plus the steps of its expansion.
 
@@ -215,6 +215,7 @@ These counts are checked against the interpreter by
 | `(while nil 1)` | 2 | form, the failing test |
 | `(for (i 0 0) 1)` | 4 | form, two bounds, one round |
 | `(for (i 0 5) 1)` | 9 | form, two bounds, six rounds |
+| `(for (i 0 5))` | 9 | form, two bounds, six rounds |
 | `(catch 'a (throw 'a 1))` | 5 | form, tag, then form, tag, value |
 | `(block b (return-from b 1))` | 3 | form, form, value |
 | `(unwind-protect 1 2)` | 3 | form, body, cleanup |

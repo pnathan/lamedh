@@ -1340,6 +1340,10 @@ pub(super) fn exec_step(
                     break;
                 }
                 loop_env.set_slot(0, LispVal::Number(i));
+                if body.is_empty() {
+                    // A round is work, so it is not free (docs/fuel.md).
+                    charge_kernel_fuel()?;
+                }
                 for f in body {
                     exec(f, &loop_env)?;
                 }

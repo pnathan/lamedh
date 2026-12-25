@@ -6,12 +6,12 @@
 
 use lamedh::environment::Environment;
 use lamedh::evaluator::{eval, kernel_fuel_remaining, set_kernel_fuel};
-use lamedh::{LispVal, Shared, reader, with_large_stack};
+use lamedh::{LispVal, Shared, eval_line, reader, with_large_stack};
 use std::collections::{BTreeMap, BTreeSet};
 
 const PAGE: &str = include_str!("../docs/fuel.md");
 const BUDGET: u64 = 1_000_000_000;
-const EXAMPLES: usize = 27;
+const EXAMPLES: usize = 28;
 
 /// Builtins that exist only with the `concurrency` feature.
 const CONCURRENCY: [&str; 6] = [
@@ -136,6 +136,26 @@ fn the_loop_formula_holds() {
                 14 * x + 13,
                 "x = {x}"
             );
+        }
+    });
+}
+
+/// A round of an empty loop costs 1, whichever way the loop runs.
+#[test]
+fn a_round_of_an_empty_loop_is_not_free() {
+    with_large_stack(|| {
+        let env = Environment::with_stdlib();
+        eval_line("(defdynamic *k* 0)", &env);
+        for form in [
+            "(for (i 0 1000))",
+            "(for (*k* 0 1000))",
+            "(dotimes (i 1000))",
+        ] {
+            let out = eval_line(
+                &format!("(handler-case (with-fuel 200 {form} 1) (error (e) 2))"),
+                &env,
+            );
+            assert_eq!(out, "2", "{form}");
         }
     });
 }

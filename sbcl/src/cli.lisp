@@ -7,9 +7,13 @@
 Grants no capabilities of its own -- the library/embedding default (see
 ENABLE-FEATURE); the CLI entry points below grant capabilities themselves
 before calling this. Forms are read and evaluated one at a time, so a parse
-error in a late form is reported only after every earlier form has run."
-  (let ((result nil))
-    (lread-each source (lambda (form) (setf result (leval form *global-env*))))
+error in a late form is reported only after every earlier form has run. A
+fuel budget that SOURCE arms for itself ends with it, and running out of it is
+an ordinary Lamedh error for the caller."
+  (let ((result nil) (*kernel-fuel* nil) (*fuel-budget* nil))
+    (handler-case
+        (lread-each source (lambda (form) (setf result (leval form *global-env*))))
+      (lamedh-fuel-exhausted (c) (lamedh-error (princ-to-string c))))
     result))
 
 (defun run-file (path)

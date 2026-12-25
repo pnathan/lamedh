@@ -7,6 +7,8 @@
   cover `eval` or a whole top-level form may run out, and `step-count` gives
   larger counts. `defun`, `defmacro` and `defexpr` now cost 2 units at each
   evaluation; `defun` cost about 70.
+- **A round of a `for` or `dotimes` loop with no body costs 1 unit (#809).** It
+  cost nothing, so such a loop ran on under any budget.
 - **The SBCL host fences fuel as the Rust host does (#809).** Exhaustion could be
   caught inside its fence, and the code then ran on without a budget. Now only
   the code outside the fence sees it. A nested fence leaves its caller 1/64,

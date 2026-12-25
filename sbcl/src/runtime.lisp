@@ -215,6 +215,10 @@ implementation's bare-kernel NEW_WITH_BUILTINS default)."
 (defstruct vau-obj operands-sym env-sym env body (code-pure nil))
 (defstruct lamedh-error-obj message data)
 
+(defvar *kernel-fuel* nil
+  "The units that the current budget has left, or NIL when none is armed. After
+exhaustion it holds the cleanup allowance, so charging needs no second case.")
+
 (defvar *lambda-compile-hook* nil
   "Set by src/compile.lisp (loaded after this file) to TRY-COMPILE-LAMBDA.
 LAMBDA-OBJ construction below calls it, when set, to fill in COMPILED --
@@ -805,7 +809,9 @@ bound; the caller wraps the body evaluation in PROGV for those."
   (multiple-value-bind (fixed rest) (parse-param-list (car args) "lambda")
     (let* ((body (wrap-progn (cdr args)))
            (fn (make-lambda-obj :params fixed :rest rest :env env :body body)))
-      (when *lambda-compile-hook*
+      ;; Not under a fuel budget: the work is not counted, and the code could
+      ;; not run there (LC-USABLE-P).
+      (when (and *lambda-compile-hook* (null *kernel-fuel*))
         (multiple-value-bind (compiled origin)
             (funcall *lambda-compile-hook* fixed rest body env)
           (setf (lambda-obj-compiled fn) compiled
@@ -964,10 +970,6 @@ and not masked out). Called at the top of every gated builtin (io.lisp)."
 ;;;
 ;;; Mirrors src/evaluator/core.rs. The unit is still this port's own step, one
 ;;; for each LEVAL trampoline iteration, not the prices of docs/fuel.md.
-
-(defvar *kernel-fuel* nil
-  "The units that the current budget has left, or NIL when none is armed. After
-exhaustion it holds the cleanup allowance, so charging needs no second case.")
 
 (defstruct fuel-budget
   "Everything about a budget except the units left. ARMED tells who may lift
@@ -1237,6 +1239,7 @@ elsewhere: DEFUN-TYPED genuinely cannot run in this port, and says so."
         (when (zerop step) (lamedh-error "for step must be non-zero"))
         (loop while (if (plusp step) (<= v end) (>= v end)) do
           (env-set-local for-env var v)
+          (when (null body) (charge-kernel-fuel))
           (dolist (f body) (leval f for-env))
           (incf v step))
         (done nil)))))
