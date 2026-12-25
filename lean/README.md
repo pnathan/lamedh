@@ -12,7 +12,7 @@ Lamedh programs.
   (`MachineSound`, `MachineComplete`). `runForm_sound` in
   `LamedhTest/Skin.lean` applies that to each top-level form of a program.
 - **Tested** against the Rust reference: the primitives, the surface reader
-  and the Skin. `conformance/ports/run-lean.py` runs the 37 conformance cases
+  and the Skin. `conformance/ports/run-lean.py` runs the 39 conformance cases
   that elaborate to Core; `conformance/ports/run-skin.py` runs the 55 programs
   of `examples/` and the 145 conformance cases from source.
 - **Missing**: every program or case on which Lean and Rust differ is a line
