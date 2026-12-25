@@ -12,7 +12,7 @@ Lamedh programs.
   (`MachineSound`, `MachineComplete`). `runForm_sound` in
   `LamedhTest/Skin.lean` applies that to each top-level form of a program.
 - **Tested** against the Rust reference: the primitives, the surface reader
-  and the Skin. `conformance/ports/run-lean.py` runs the 37 conformance cases
+  and the Skin. `conformance/ports/run-lean.py` runs the 39 conformance cases
   that elaborate to Core; `conformance/ports/run-skin.py` runs the 55 programs
   of `examples/` and the 145 conformance cases from source.
 - **Missing**: every program or case on which Lean and Rust differ is a line
@@ -39,7 +39,7 @@ Lamedh programs.
   `float-equal`, `float-lessp`, `float-greaterp`, the regular expression
   builtins, and what introspects the compiler.
 - **Slow**: this is a definition that runs, not an implementation. Loading
-  the world takes about 3 s, and a program can take some hundred times as
+  the world takes about 2 s, and a program can take some hundred times as
   long as in Rust (`examples/n-queens`: 35 s against 0.5 s, #1022).
 
 ## Running a program

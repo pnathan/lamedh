@@ -9,6 +9,11 @@
   one of those functions globally no longer changes what the macros do.
   `$and`, `$or` and `$sequence` iterate instead of re-entering by name, so they
   also no longer use one `eval` frame per operand.
+- **Lean Lamedh is faster (#1022).** The runner copied the whole store at each
+  top-level form; it no longer does, and the primitives that evaluated forms
+  use most are looked up first. Loading the world takes 1.7 s instead of 2.6 s.
+  Every example that runs finishes within 30 s except `n-queens` (35 to 50 s,
+  depending on the machine).
 - **The `net-tls` cargo feature compiles again (#1032).**
 
 - **Performance: a request on a reused HTTP connection no longer takes an
@@ -28,6 +33,14 @@
   `$intern-exact`, a symbol whose name keeps its case. With `sexpr-rename` the
   `shell`, `match`, `text`, `mime` and `regex` library files load. A property
   list now keeps a string indicator as written. Rust behavior is unchanged.
+
+- **A program can read the host's feature list, and `host-case` chooses code
+  by it (#1049).** `(host-features)` returns the names that `#+` and `#-`
+  test. The Rust host now names the implementation, operating system,
+  architecture and compiled-in facilities (`lamedh`, `linux`, `unix`,
+  `x86-64`, `threads`, `sockets`, ...), so a `#+linux` form that was skipped
+  before is now read. `(require 'host)` adds `host-case` and
+  `host-feature-p`, for programs and the optional library. Rust only.
 
 - **The Core elaborator takes `while`, `for`, `function`, quasiquote and
   `defmacro` (#811).** `(require 'elaborate)` turns them into Core terms that

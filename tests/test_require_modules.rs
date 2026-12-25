@@ -246,13 +246,13 @@ fn with_stdlib_still_loads_every_optional_module_and_marks_it_loaded() {
     // #257 codec modules (base64, hex, url, json, mime), the three #258
     // networking modules (net, tcp, udp), the #259 http module, the
     // #260 os/os-linux modules, the #365 tls module, the #408 regex
-    // module, the #458 hashtable module, the #893 elaborate library, and the typed-island front end
+    // module, the #458 hashtable module, the #893 elaborate library, the #1049 host library, and the typed-island front end
     // (47-typed-island.lisp, requirable since the core-world split; #451's
     // 46-hm-check.lisp is NOT here: it is a core file -- load-order-critical,
     // installing the declaration-plane wrappers every later library's
     // declare-type!/record-declare calls go through -- so it is never
     // requirable and registers no module.)
-    assert_eq!(line(&env, "(length (loaded-modules))"), "35");
+    assert_eq!(line(&env, "(length (loaded-modules))"), "36");
 }
 
 #[test]
