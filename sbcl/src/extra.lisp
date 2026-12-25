@@ -62,7 +62,7 @@ is typed-JIT-compiled native code. This port has no typed JIT (see
 sbcl/README.md's \"The type checker\"), so no definition ever is: the
 answer is always (), after the same symbol check the reference makes."
   (if (and name (symbolp name)) nil
-      (lamedh-error (format nil "compiled-p requires a symbol, got ~A" (lprint-to-string name)))))
+      (lamedh-error (format nil "compiled-p requires a symbol, got ~A" (err-val name)))))
 (defbuiltin "VARIANT-DECLARE" (name ctor-names) (putp name "variant-ctors" ctor-names) name)
 
 ;;; ---- the approximated type-checker surface --------------------------------
@@ -180,7 +180,7 @@ as a verified type."
 (defbuiltin "KERNEL-FUEL-SET!" (n)
   (unless (or (null n) (fuel-amount-p n))
     (lamedh-error (format nil "KERNEL-FUEL-SET!: expected a non-negative integer or nil, got ~A"
-                          (lprint-to-string n))))
+                          (err-val n))))
   (fuel-set n))
 (defbuiltin "MONOTONIC-MICROS" () (round (* (get-internal-real-time) (/ 1000000 internal-time-units-per-second))))
 (defbuiltin "FEATURE-ENABLED-P" (name) (bool (feature-active-p name)))
@@ -231,7 +231,7 @@ as a verified type."
           (channel (make-lchannel)))
     (unless (or (null fuel) (fuel-amount-p fuel))
       (lamedh-error (format nil "SPAWN-THREAD: fuel must be a non-negative integer or nil, got ~A"
-                            (lprint-to-string fuel))))
+                            (err-val fuel))))
     (multiple-value-bind (units payer) (fuel-take-for-child fuel)
       ;; A child that a budget paid for holds back its cleanup allowance (F7).
       (let* ((reserve (and payer (min +cleanup-allowance+ (floor units 64))))
@@ -256,7 +256,7 @@ as a verified type."
                                      (charge-tree result)
                                      result)))
                          ((or error lamedh-fuel-exhausted) (c)
-                           (list (lsym ":ERROR") (princ-to-string c))))
+                           (list (lsym ":ERROR") (condition-text c))))
                      (when (and payer (not (fuel-budget-exhausted budget)))
                        (setf (lchannel-unused channel) (+ *kernel-fuel* reserve))))))
                :name "lamedh-spawn"))

@@ -30,6 +30,10 @@
   "B of this many bytes."
   (ceiling bytes 32))
 
+(defun integer-blocks (x)
+  "B of an integer that takes more than 64 bits, else 0. The reference has none."
+  (if (and (integerp x) (> (integer-length x) 64)) (ceiling (integer-length x) 256) 0))
+
 (defun charge-text (s) (charge-kernel-fuel-n (blocks (utf8-length s))))
 
 (defun long-name (sym)
@@ -83,7 +87,8 @@ contents of what EQUAL compares by identity."
                (charge-kernel-fuel-n (length v))
                (push (make-array-exit :array v) pending)
                (loop for item across v do (push item pending)))))
-          (vector (when (eq measure :tree) (charge-kernel-fuel-n (length v)))))))))
+          (vector (when (eq measure :tree) (charge-kernel-fuel-n (length v))))
+          (integer (charge-kernel-fuel-n (integer-blocks v))))))))
 
 (defun charge-tree (value)
   "T(VALUE): new code (F9), or a value that is copied or sent."
@@ -133,7 +138,8 @@ contents of what EQUAL compares by identity."
                 ;; This host compares callables by identity.
                 (unless (eq a b) (paid-equal body-a body-b) (return nil))
                 (push (cons body-a body-b) pending))
-               ((not (lamedh-eq a b)) (return nil))))))))))
+               ((not (lamedh-eq a b)) (return nil))
+               (t (charge-kernel-fuel-n (integer-blocks a)))))))))))
 
 (defun compare-callables (a b)
   "For two closures, macros or operatives of one kind that were made in one
@@ -225,7 +231,7 @@ bodies. Else NIL."
 (defstruct price
   "BEFORE is a function of the arguments, charging what they determine. AFTER
 says what is charged on the result: NIL for nothing, :SIZE for T of it,
-:ELEMENTS for 1 per element, :REQUESTED for the data that arrived. BEFORE has
+:ELEMENTS for 1 per element, :ARRAY for T of it if it is an array, :REQUESTED for the data that arrived. BEFORE has
 charged for the data requested then, and returned the units."
   (before nil :type (or null function))
   (after nil :type symbol))
@@ -283,7 +289,10 @@ primitive."
                          (when *kernel-fuel* (decf *kernel-fuel* extra))))))))
             (t
              (let ((result (apply fn args)))
-               (if (eq after :size) (charge-tree result) (charge-list result))
+               (ecase after
+                 (:size (charge-tree result))
+                 (:elements (charge-list result))
+                 (:array (when (lamedh-array-p result) (charge-tree result))))
                result)))))))
 
 (defun tree-size (value)
@@ -292,15 +301,40 @@ primitive."
     (charge-value value :tree)
     (- most-positive-fixnum *kernel-fuel*)))
 
+;;; Integers have no upper bound here, and the reference has only 64 bits. A small
+;;; one is free, as there.
+(defun charge-products (args)
+  "The product of the sizes of each two operands, for the work, and the size of
+the result."
+  (when (some (lambda (a) (and (integerp a) (> (integer-length a) 31))) args)
+    (let ((bits 0))
+      (dolist (a args)
+        (when (integerp a)
+          (let ((n (integer-length a)))
+            (when (> (+ bits n) 64)
+              (charge-kernel-fuel-n (* (ceiling (max bits 1) 256) (ceiling (max n 1) 256))))
+            (incf bits n))))
+      (when (> bits 64) (charge-kernel-fuel-n (ceiling bits 256))))))
+(defprice ("PLUS" "+" "DIFFERENCE" "-" "ADD1" "1+" "SUB1" "1-" "=" "<" "LESSP" ">" "GREATERP"
+           "MAX" "MIN" "ZEROP" "PLUSP" "EVENP" "ODDP" "FLOAT" "FLOOR" "CEILING" "ROUND" "TRUNCATE"
+           "SQRT" "SIN" "COS" "TAN" "LOG" "EXP" "SIGNUM" "RANDOM" "RANDOM-SEED!"
+           "LOGIOR" "LOGAND" "LOGXOR" "LOGNOT")
+    () nil
+  (dolist (a args) (when (integerp a) (charge-kernel-fuel-n (integer-blocks a)))))
+(defprice ("TIMES" "*" "QUOTIENT" "/" "REMAINDER" "MOD" "GCD" "LCM") () nil (charge-products args))
+(defprice ("ISQRT") (n) nil (charge-kernel-fuel-n (expt (integer-blocks n) 2)))
+(defprice ("EXPT") (a b) nil
+  (when (and (integerp a) (integerp b) (plusp b) (> (abs a) 1))
+    (let ((bits (* b (integer-length a))))
+      (when (> bits 64) (charge-kernel-fuel-n (expt (ceiling bits 256) 2))))))
+(defprice ("ASH" "LEFTSHIFT") (n count) nil
+  (when (and (integerp n) (integerp count) (/= n 0))
+    (let ((bits (+ (integer-length n) (max count 0))))
+      (when (> bits 64) (charge-kernel-fuel-n (ceiling bits 256))))))
+
 ;;; No size price. Listed, so that a primitive without a price is a mistake that
 ;;; a test can find.
 (defprice ("CONS" "CAR" "CDR" "ATOM" "NOT" "LIST" "FUNCALL"
-           "PLUS" "+" "DIFFERENCE" "-" "TIMES" "*" "QUOTIENT" "/" "REMAINDER" "MOD" "EXPT"
-           "ADD1" "1+" "SUB1" "1-" "=" "<" "LESSP" ">" "GREATERP" "MAX" "MIN"
-           "ZEROP" "PLUSP" "EVENP" "ODDP"
-           "SQRT" "FLOAT" "SIN" "COS" "TAN" "LOG" "EXP" "FLOOR" "CEILING" "ROUND" "TRUNCATE"
-           "GCD" "LCM" "ISQRT" "SIGNUM" "RANDOM" "RANDOM-SEED!"
-           "LOGIOR" "LOGAND" "LOGXOR" "LOGNOT" "LEFTSHIFT" "ASH"
            "STRINGP" "NUMBERP" "FIXP" "FLOATP" "CHARP" "SYMBOLP" "BOUNDP" "FUNCTIONP" "MACROP"
            "HASH-TABLE-P" "ARRAYP" "TYPED-ARRAY-P" "EXTENSION-P" "ERROR-P" "ENVIRONMENT-P"
            "CHAR-CODE" "CODE-CHAR" "MAKE-CHAR"
@@ -373,7 +407,8 @@ primitive."
   (charge-kernel-fuel-n (blocks (loop for a in args sum (text-bytes a)))))
 (defprice ("SUBSTRING" "INDEX" "STRING-LENGTH*" "STRING->NUMBER" "INTERN") (text) nil
   (charge-kernel-fuel-n (blocks (text-bytes text))))
-(defprice ("NUMBER->STRING" "ERROR-MESSAGE" "PORT-NAME*" "NET-HANDLE-NAME*" "REGEX-PATTERN*"
+(defprice ("ERROR-MESSAGE") (x) :size (unless (lamedh-error-obj-p x) (charge-tree x)))
+(defprice ("NUMBER->STRING" "PORT-NAME*" "NET-HANDLE-NAME*" "REGEX-PATTERN*"
            "PORT-OUTPUT-CONTENTS*" "$MODULE-SOURCE-LOOKUP" "$MODULE-SEARCH-PATHS"
            "$AVAILABLE-MODULE-NAMES" "CHANNEL-RECV")
     () :size)
@@ -477,14 +512,17 @@ primitive."
   (setf (gethash fn *prices*)
         (make-price :before (lambda (args)
                               (charge-kernel-fuel-n (+ 3 (* 2 (length args))))
-                              (dolist (arg args) (when (vectorp arg) (charge-value arg :tree))))))
+                              (dolist (arg args) (when (lamedh-array-p arg) (charge-value arg :tree))))))
   fn)
 
 (defun priced-accessor (fn units)
-  "FN, at a fixed price: 4 for the body (RECORD-REF self 'field), 5 for
-(RECORD-SET! self 'field value)."
+  "FN, at the UNITS of its body: 4 for (RECORD-REF self 'field), 5 for
+(RECORD-SET! self 'field value). An array put in or taken out costs its size."
   (setf (gethash fn *prices*)
-        (make-price :before (lambda (args) (declare (ignore args)) (charge-kernel-fuel-n units))))
+        (make-price :before (lambda (args)
+                              (charge-kernel-fuel-n units)
+                              (dolist (arg args) (when (lamedh-array-p arg) (charge-tree arg))))
+                    :after :array))
   fn)
 
 ;;; ---- definitions (docs/fuel.md F8) -----------------------------------------------
@@ -542,11 +580,17 @@ library's own code?"
   "Evaluate the DEFUN FORM at its fixed price. The library's work is part of it."
   (charge-kernel-fuel-n +definition-price+)
   (charge-kernel-fuel-n (lenv-made env))
-  (when (consp (cdr form)) (charge-names (list-length* (caddr form))))
+  (when (consp (cdr form)) (charge-names (bound-names (caddr form))))
   (let ((*kernel-fuel* nil) (*fuel-budget* nil)
         ;; Code compiled here could not run under the budget.
         (*lambda-compile-hook* nil))
     (leval (expand-macro-call m (cdr form)) env)))
 
-(defun list-length* (list)
-  (loop while (consp list) count t do (pop list)))
+(defun bound-names (params)
+  "The length of the parameter list of the lambda that DEFUN makes from PARAMS.
+After &OPTIONAL or &KEY, that is one &REST parameter."
+  (let ((n 0))
+    (loop while (consp params) do
+      (when (member (pop params) (list (lsym "&OPTIONAL") (lsym "&KEY"))) (return-from bound-names (+ n 2)))
+      (incf n))
+    n))

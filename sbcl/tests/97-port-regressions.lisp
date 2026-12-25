@@ -32,3 +32,14 @@
                 ':error)
   (assert-equal (car (channel-recv (spawn-thread "(kernel-fuel-set! nil)" () 1000)))
                 ':error))
+
+(deftest port-big-integers-cost-their-size
+  ;; Integers have no upper bound here (docs/fuel.md: one unit, 32 bytes).
+  (assert-equal
+   (mapcar (lambda (f) (handler-case (with-fuel 5000 (funcall f) 'ran) (error (e) 'stopped)))
+           (list (lambda () (let ((x 3)) (for (i 1 40) (setq x (* x x)))))
+                 (lambda () (ash 1 1000000000))
+                 (lambda () (expt 3 1000000000))
+                 (lambda () (let ((v 1)) (while t (setq v (+ v v)))))
+                 (lambda () (expt 2 70))))
+   '(stopped stopped stopped stopped ran)))

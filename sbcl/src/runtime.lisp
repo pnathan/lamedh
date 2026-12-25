@@ -1081,7 +1081,7 @@ inside the budget sees it; the fence turns it into a Lamedh error.")
     (let ((n (leval n-form env)))
       (unless (fuel-amount-p n)
         (lamedh-error (format nil "with-fuel: budget must be a non-negative integer, got ~A"
-                              (lprint-to-string n))))
+                              (err-val n))))
       (let* ((left *kernel-fuel*)
              (grant (if left (min n (fuel-grantable left)) n))
              (budget (make-fuel-budget :armed :fence :parent *fuel-budget*
@@ -1304,6 +1304,7 @@ elsewhere: DEFUN-TYPED genuinely cannot run in this port, and says so."
         (loop while (if (plusp step) (<= v end) (>= v end)) do
           (env-set-local for-env var v)
           (when (null body) (charge-kernel-fuel))
+          (when *kernel-fuel* (charge-kernel-fuel-n (integer-blocks v)))
           (dolist (f body) (leval f for-env))
           (incf v step))
         (done nil)))))
@@ -1368,7 +1369,7 @@ tag. The cons is the CL catch tag, because a Lamedh tag is compared by value.")
     ;; Each CATCH that the throw reaches compares the tags, at a price.
     (dolist (frame *catch-frames*)
       (when (paid-equal (car frame) tag) (throw frame value)))
-    (lamedh-error (format nil "throw: no catch for tag ~A" (lprint-to-string tag)))))
+    (lamedh-error (format nil "throw: no catch for tag ~A" (err-val tag)))))
 
 (defspecial "UNWIND-PROTECT" (args env whole)
   (declare (ignore whole))
@@ -1414,7 +1415,7 @@ tag. The cons is the CL catch tag, because a Lamedh tag is compared by value.")
            ;; the backstop should native recursion (a compiled lambda, a
            ;; builtin) outrun the *EVAL-DEPTH-LIMIT* guard.
            (let ((henv (make-child-env env)))
-             (env-set-local henv var (make-lamedh-error-obj :message (princ-to-string c)))
+             (env-set-local henv var (make-lamedh-error-obj :message (condition-text c)))
              (progn-eval handler-body henv))))))))
 
 ;;; ============================================================================
@@ -1446,7 +1447,7 @@ tag. The cons is the CL catch tag, because a Lamedh tag is compared by value.")
   (make-lamedh-struct :type-name brand :values (coerce values 'simple-vector)))
 
 (defun record-ref* (self field)
-  (unless (lamedh-struct-p self) (lamedh-error (format nil "RECORD-REF: not a record: ~A" (lprint-to-string self))))
+  (unless (lamedh-struct-p self) (lamedh-error (format nil "RECORD-REF: not a record: ~A" (err-val self))))
   (svref (lamedh-struct-values self) (record-field-index (lamedh-struct-type-name self) field)))
 
 (defun record-set!* (self field val)
@@ -1611,4 +1612,4 @@ operator of a macro call is not evaluated, so it costs no step."
                                      (setf form (lambda-obj-body fn) env new-env))))))
                         ((functionp fn) (return (let ((*current-env* env)) (apply-native fn eval-args))))
                         (t (lamedh-error
-                            (format nil "not a function: ~A" (lprint-to-string fn))))))))))))))))
+                            (format nil "not a function: ~A" (err-val fn))))))))))))))))

@@ -20,6 +20,8 @@
 (def fp-p3 (make-fp-pt 2 '(2)))
 (defrecord fp-pair (a int64) (b int64))
 (def fp-q (make-fp-pair 1 2))
+(defrecord fp-vec (xs (array int64)))
+(def fp-v (make-fp-vec ($list->array '(1 2 3))))
 (def fp-long-name (intern fp-s33))
 (def fp-f1 (lambda (x) (car x)))
 (def fp-f2 (lambda (x) (car x)))
@@ -172,6 +174,10 @@
      ;; The body of a constructor and of an accessor.
      ((make-fp-pair 1 2) 11)
      ((fp-pair-a fp-q) 7)
+     ;; An array taken out costs its size.
+     ((fp-vec-xs fp-v) 10)
+     ;; The optional names become one `&rest` parameter.
+     ((defun fp-new (x &optional a b c d e f g h) x) 2)
      ;; The expander: the form, the operator, the quoted symbol, two variables.
      ;; Then `(progn 1 1)`: three conses and three steps. The call is a step.
      ((fp-twice 1) 12)
@@ -212,6 +218,17 @@
                    (lambda () (array 100000))
                    (lambda () (catch deep (throw other 1))))))
    '(stopped stopped stopped stopped stopped stopped stopped)))
+
+(deftest fuel-shared-parts-are-not-walked
+  ;; The same object of 2^60 conses costs nothing to compare, and takes no time.
+  (assert-equal
+   (let ((deep 1))
+     (dotimes (i 60) (setq deep (cons deep deep)))
+     (with-fuel 1000
+       (list (cdr (assoc deep (list (cons deep 'found))))
+             (subst 'new deep (list deep))
+             (handler-case (car (string-length* deep)) (error (e) 'refused)))))
+   '(found (new) refused)))
 
 (deftest fuel-definition-price-needs-the-library
   ;; A `defun` whose helper the program replaced costs what the helper does.

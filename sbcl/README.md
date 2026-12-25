@@ -240,6 +240,13 @@ except for these differences:
   so a search that stops early may cost another amount.
 - `current-environment` returns the environment, not a table of its variables, and
   costs 0.
+- An integer here can have more than 64 bits. One that has costs `B` of its size
+  in the primitives that use it, and more in those that multiply or divide.
+- `require-capability` is a Lisp function here, and costs what its steps cost.
+- `make-error` keeps a message that is not a string as it is, so
+  `error-message` returns, and charges, the value and not its text.
+- A record or an error is found as a table key only by identity, so a lookup with
+  an equal one costs less.
 - The setter of a typed record costs 5 units. The reference has no such function.
 
 `tests/97-fuel-prices.lisp` passes unmodified on both implementations.
