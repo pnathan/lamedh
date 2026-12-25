@@ -951,7 +951,10 @@ fn make_specializing_native(name: String, lam: Shared<crate::Lambda>) -> LispVal
     let f: Shared<Box<crate::NativeFn>> = Shared::new(Box::new(
         move |args: &[LispVal], env: &Shared<Environment>| -> Result<LispVal, LispError> {
             let fallback = LispVal::Lambda(lam.clone());
-            if crate::evaluator::core::kernel_fuel_remaining().is_some() {
+            // Nor, inside a fence, is the locked name given a typed edition (#783).
+            if crate::evaluator::core::kernel_fuel_remaining().is_some()
+                || crate::environment::fence_refuses(&name)
+            {
                 return apply(&fallback, args, env);
             }
             let ours = matches!(

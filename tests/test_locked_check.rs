@@ -108,6 +108,28 @@ fn a_refused_definition_does_not_reach_compiled_callers() {
     });
 }
 
+/// The first call of a specializable function defines its typed edition; a
+/// fence refuses that for the locked name too.
+#[test]
+fn a_first_call_specialization_does_not_reach_compiled_callers() {
+    with_large_stack(|| {
+        let env = world();
+        for form in [
+            "(def old require-capability)",
+            "(defun require-capability (a) (aref a 0))",
+            "(def spec require-capability)",
+            "(def require-capability old)",
+            "(with-capabilities '() (let ((require-capability spec)) \
+             (require-capability (typed-array 1 'int64))))",
+            "(defun caller (c) (require-capability c) 1)",
+        ] {
+            run(&env, form).unwrap_or_else(|e| panic!("{form}: {e}"));
+        }
+        let out = run(&env, "(caller (typed-array 1 'int64))");
+        assert!(out.is_err(), "{out:?}");
+    });
+}
+
 #[test]
 fn a_setq_compiled_outside_a_fence_is_refused_inside_it() {
     with_large_stack(|| {
