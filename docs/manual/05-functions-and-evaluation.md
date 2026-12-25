@@ -247,8 +247,10 @@ the plain closure — no error:
 ; doc-test: native
 (defun sq (x) (* x x))
 (see-type 'sq)
-; => (CHECKED (FORALL (A) (-> (A) A)))
+; => (CHECKED (FORALL (A) (-> (A) A) (NUM A)))
 ```
+
+`(NUM A)` says that `A` stands for a number: `(sq "s")` is a type error.
 
 **`defun*`** is the form to reach for when you *want* typed compilation
 attempted and want the syntax to say so. It accepts bare parameters,

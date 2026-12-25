@@ -24,6 +24,7 @@
 
 use super::Ty;
 use crate::fxhash::FxHashMap as HashMap;
+use std::collections::BTreeSet;
 
 /// A type **scheme** `∀ vars. ty` — a generalized (polymorphic) type produced by
 /// the checker (#162). `(defun id (x) x)` checks as `∀α. α → α`; the compiler
@@ -33,6 +34,8 @@ use crate::fxhash::FxHashMap as HashMap;
 pub(crate) struct Scheme {
     pub vars: Vec<u32>,
     pub ty: Ty,
+    /// The members of `vars` that stand for a numeric type only (#792).
+    pub numeric: Vec<u32>,
 }
 
 impl Scheme {
@@ -53,8 +56,16 @@ pub(crate) struct Infer {
     next: u32,
     subst: HashMap<u32, Ty>,
     /// The variables bound so far, in order, so that a trial unification can
-    /// be undone ([`unify_all`](Infer::unify_all)).
-    trail: Vec<u32>,
+    /// be undone ([`rollback`](Infer::rollback)).
+    trail: Vec<Step>,
+    /// The variables that stand for a numeric type only (#792).
+    numeric: BTreeSet<u32>,
+    /// Checking mode (#792): [`unify`](Infer::unify) reads its arguments as
+    /// "a value of the first type goes where the second is expected". Codegen
+    /// mode treats them alike.
+    directed: bool,
+    /// Snapshot of the variant registry: which variant owns a constructor.
+    variants: Option<std::rc::Rc<HashMap<String, std::rc::Rc<super::VariantDef>>>>,
     /// Snapshot of the struct registry (#308 recursive records): when set,
     /// struct-into-row expansion re-resolves a struct by NAME before reading
     /// its fields, so provisional/stale defs embedded in recursive field
@@ -70,9 +81,30 @@ pub(crate) struct Infer {
     pub(crate) word_elems: Vec<Ty>,
 }
 
+/// One undoable step of an [`Infer`].
+#[derive(Debug)]
+enum Step {
+    Bind(u32),
+    Numeric(u32),
+}
+
 impl Infer {
     pub(crate) fn new() -> Infer {
         Infer::default()
+    }
+
+    /// Checking mode (see `directed`), with snapshots of the registries that
+    /// say which variant owns a constructor.
+    pub(crate) fn checking(
+        variants: &HashMap<String, std::rc::Rc<super::VariantDef>>,
+        generics: &HashMap<String, std::rc::Rc<super::GenericDef>>,
+    ) -> Infer {
+        Infer {
+            directed: true,
+            variants: Some(std::rc::Rc::new(variants.clone())),
+            generics: Some(std::rc::Rc::new(generics.clone())),
+            ..Infer::default()
+        }
     }
 
     /// Attach a struct-registry snapshot (see the `structs` field).
@@ -178,48 +210,218 @@ impl Infer {
         if self.occurs(v, &t) {
             return Err(format!("occurs-check: type variable ?{v} occurs in itself"));
         }
+        if self.numeric.contains(&v) {
+            self.require_numeric(&t)?;
+        }
         self.subst.insert(v, t);
-        self.trail.push(v);
+        self.trail.push(Step::Bind(v));
         Ok(())
     }
 
-    /// The common type of `tys`, or `None` if they have none, in which case
-    /// no variable is bound. A position that is `any` in one of them is `any`
-    /// in the result: `(list int64)` and `(list any)` meet at `(list any)`.
-    pub(crate) fn unify_all(&mut self, tys: &[Ty]) -> Option<Ty> {
-        let mark = self.trail.len();
-        let mut acc = self.fresh();
-        for t in tys {
-            if self.unify(t, &acc).is_err() {
-                for v in self.trail.drain(mark..) {
-                    self.subst.remove(&v);
-                }
-                return None;
+    /// The current point of the binding history, for [`rollback`](Infer::rollback).
+    pub(crate) fn mark(&self) -> usize {
+        self.trail.len()
+    }
+
+    /// Undo every binding and numeric constraint made since `mark`.
+    pub(crate) fn rollback(&mut self, mark: usize) {
+        for step in self.trail.drain(mark..) {
+            match step {
+                Step::Bind(v) => self.subst.remove(&v).is_some(),
+                Step::Numeric(v) => self.numeric.remove(&v),
+            };
+        }
+    }
+
+    /// Constrain variable `v` to the numeric types.
+    fn mark_numeric(&mut self, v: u32) {
+        if self.numeric.insert(v) {
+            self.trail.push(Step::Numeric(v));
+        }
+    }
+
+    /// Demand a number (checking mode, #792): a variable becomes a numeric
+    /// one, so a polymorphic `(+ x y)` cannot be instantiated at `string`.
+    pub(crate) fn require_numeric(&mut self, t: &Ty) -> Result<(), String> {
+        match self.walk(t) {
+            Ty::Var(v) => {
+                self.mark_numeric(v);
+                Ok(())
             }
-            acc = self.with_any_of(&acc, t);
+            Ty::Int64 | Ty::Float64 | Ty::Float32 | Ty::Char | Ty::Any => Ok(()),
+            w => Err(format!("expected a number, got {}", super::ty_name(&w))),
+        }
+    }
+
+    /// An unknown value reached a place of type `t` (checking mode): every
+    /// variable the value may fill is `any`, not a type a caller could choose
+    /// (#792).
+    fn absorb_any(&mut self, t: &Ty) {
+        match self.walk(t) {
+            Ty::Var(v) => {
+                self.subst.insert(v, Ty::Any);
+                self.trail.push(Step::Bind(v));
+            }
+            Ty::List(e) | Ty::Array(e) | Ty::Fn(_, e) => self.absorb_any(&e),
+            Ty::Pair(a, b) => {
+                self.absorb_any(&a);
+                self.absorb_any(&b);
+            }
+            Ty::App(_, args) => args.iter().for_each(|a| self.absorb_any(a)),
+            Ty::Record(fields, rest) => {
+                fields.iter().for_each(|(_, f)| self.absorb_any(f));
+                if let Some(r) = rest {
+                    self.absorb_any(&r);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// The variant a constructor type belongs to, else `t` itself.
+    fn widen(&self, t: &Ty) -> Ty {
+        let owner = match t {
+            Ty::Struct(d) => self.variants.as_ref().and_then(|vs| {
+                vs.values()
+                    .find(|v| v.ctors.contains(&d.name))
+                    .map(|v| Ty::Variant(v.clone()))
+            }),
+            Ty::App(d, args) => d
+                .variant
+                .as_ref()
+                .and_then(|v| self.generics.as_ref()?.get(v))
+                .map(|v| Ty::App(v.clone(), args.clone())),
+            _ => None,
+        };
+        owner.unwrap_or_else(|| t.clone())
+    }
+
+    /// `t` with every constructor type in a covariant position widened to its
+    /// variant.
+    pub(crate) fn widen_deep(&self, t: &Ty) -> Ty {
+        match self.walk(t) {
+            Ty::List(e) => Ty::List(Box::new(self.widen_deep(&e))),
+            Ty::Pair(a, b) => {
+                Ty::Pair(Box::new(self.widen_deep(&a)), Box::new(self.widen_deep(&b)))
+            }
+            Ty::App(d, args) => self.widen(&Ty::App(
+                d,
+                args.iter().map(|a| self.widen_deep(a)).collect(),
+            )),
+            w => self.widen(&w),
+        }
+    }
+
+    /// The type of a value that has type `a` or type `b` (checking mode): the
+    /// branches of an `if`, the elements of a list. `any` in one of them is
+    /// `any` in the result, and constructors of one variant meet at it.
+    pub(crate) fn join(&mut self, a: &Ty, b: &Ty) -> Result<Ty, String> {
+        match (self.settle(a), self.settle(b)) {
+            (Ty::Any, _) | (_, Ty::Any) => Ok(Ty::Any),
+            (Ty::Var(x), Ty::Var(y)) if x == y => Ok(Ty::Var(x)),
+            (Ty::Var(v), t) | (t, Ty::Var(v)) => {
+                let t = self.widen(&t);
+                self.bind(v, t.clone())?;
+                Ok(t)
+            }
+            (Ty::List(x), Ty::List(y)) => Ok(Ty::List(Box::new(self.join(&x, &y)?))),
+            (Ty::Pair(p, q), Ty::Pair(r, s)) => Ok(Ty::Pair(
+                Box::new(self.join(&p, &r)?),
+                Box::new(self.join(&q, &s)?),
+            )),
+            (Ty::App(da, xs), Ty::App(db, ys)) => {
+                let (wa, wb) = if da.name == db.name {
+                    (Ty::App(da, xs), Ty::App(db, ys))
+                } else {
+                    (self.widen(&Ty::App(da, xs)), self.widen(&Ty::App(db, ys)))
+                };
+                match (wa, wb) {
+                    (Ty::App(da, xs), Ty::App(db, ys)) if da.name == db.name => {
+                        let args = xs
+                            .iter()
+                            .zip(&ys)
+                            .map(|(x, y)| self.join(x, y))
+                            .collect::<Result<_, _>>()?;
+                        Ok(Ty::App(da, args))
+                    }
+                    (wa, wb) => Err(Self::clash(&wa, &wb)),
+                }
+            }
+            (a @ (Ty::Struct(_) | Ty::Variant(_)), b @ (Ty::Struct(_) | Ty::Variant(_))) => {
+                if self.unify(&a, &b).is_ok() {
+                    return Ok(b);
+                }
+                let (wa, wb) = (self.widen(&a), self.widen(&b));
+                self.unify(&wa, &wb).map_err(|_| Self::clash(&a, &b))?;
+                Ok(wb)
+            }
+            (a, b) => {
+                self.unify(&a, &b)?;
+                Ok(self.settle(&b))
+            }
+        }
+    }
+
+    /// The [`join`](Infer::join) of all of `tys`, or `None` if they have none,
+    /// in which case no variable is bound.
+    pub(crate) fn join_all(&mut self, tys: &[Ty]) -> Option<Ty> {
+        let mark = self.mark();
+        let Some((first, rest)) = tys.split_first() else {
+            return Some(self.fresh());
+        };
+        let mut acc = self.settle(first);
+        for t in rest {
+            match self.join(&acc, t) {
+                Ok(t) => acc = t,
+                Err(_) => {
+                    self.rollback(mark);
+                    return None;
+                }
+            }
         }
         Some(acc)
     }
 
-    /// `a`, with `any` wherever `b`, already unified with it, has `any`.
-    fn with_any_of(&self, a: &Ty, b: &Ty) -> Ty {
-        match (self.walk(a), self.walk(b)) {
-            (Ty::Any, _) | (_, Ty::Any) => Ty::Any,
-            (Ty::List(x), Ty::List(y)) => Ty::List(Box::new(self.with_any_of(&x, &y))),
-            (Ty::Array(x), Ty::Array(y)) => Ty::Array(Box::new(self.with_any_of(&x, &y))),
-            (Ty::Pair(p, q), Ty::Pair(r, s)) => Ty::Pair(
-                Box::new(self.with_any_of(&p, &r)),
-                Box::new(self.with_any_of(&q, &s)),
-            ),
-            (Ty::App(d, xs), Ty::App(_, ys)) => Ty::App(
-                d,
-                xs.iter()
-                    .zip(&ys)
-                    .map(|(x, y)| self.with_any_of(x, y))
-                    .collect(),
-            ),
-            (w, _) => w,
+    /// Does a value of type `from` say less than `to` promises: `any` where
+    /// `to` is specific? Meaningful after `from` was unified into `to`.
+    pub(crate) fn loses_any(&self, from: &Ty, to: &Ty) -> bool {
+        match (self.settle(from), self.settle(to)) {
+            (_, Ty::Any) => false,
+            (Ty::Any, _) => true,
+            (Ty::List(x), Ty::List(y)) | (Ty::Array(x), Ty::Array(y)) => self.loses_any(&x, &y),
+            (Ty::Pair(p, q), Ty::Pair(r, s)) => self.loses_any(&p, &r) || self.loses_any(&q, &s),
+            (Ty::App(_, xs), Ty::App(_, ys)) => {
+                xs.iter().zip(&ys).any(|(x, y)| self.loses_any(x, y))
+            }
+            (Ty::Fn(_, x), Ty::Fn(_, y)) => self.loses_any(&x, &y),
+            _ => false,
         }
+    }
+
+    /// [`walk`](Infer::walk), reading a record whose row tail turned out to be
+    /// a nominal type (or `any`) as that type: the brand a row variable was
+    /// instantiated with is not forgotten (#792).
+    pub(crate) fn settle(&self, t: &Ty) -> Ty {
+        let w = self.walk(t);
+        if let Ty::Record(fields, rest) = &w {
+            let mut tail = rest.as_ref().map(|r| self.walk(r));
+            while let Some(Ty::Record(_, next)) = tail {
+                tail = next.map(|r| self.walk(&r));
+            }
+            match tail {
+                Some(brand @ (Ty::Struct(_) | Ty::App(..) | Ty::Any)) => return brand,
+                _ => return Ty::Record(fields.clone(), rest.clone()),
+            }
+        }
+        w
+    }
+
+    fn clash(a: &Ty, b: &Ty) -> String {
+        format!(
+            "cannot unify {} with {}",
+            super::ty_name(a),
+            super::ty_name(b)
+        )
     }
 
     /// Force variable `v`'s binding to `any`, OVERWRITING any existing
@@ -262,10 +464,14 @@ impl Infer {
                 return Ok(());
             }
         }
-        let a = self.walk(a);
-        let b = self.walk(b);
+        let a = self.settle(a);
+        let b = self.settle(b);
         match (a, b) {
             (Ty::Var(x), Ty::Var(y)) if x == y => Ok(()),
+            (Ty::Any, t) if self.directed => {
+                self.absorb_any(&t);
+                Ok(())
+            }
             // `Any` is absorbing — the operative/`eval` frontier makes no claim
             // and unifies with everything. Checked *before* variable binding so a
             // variable meeting `Any` is left free rather than pinned to `Any`.
@@ -279,22 +485,35 @@ impl Infer {
             | (Ty::Symbol, Ty::Symbol)
             | (Ty::Str, Ty::Str)
             | (Ty::Boxed, Ty::Boxed) => Ok(()),
-            (Ty::Array(ea), Ty::Array(eb)) | (Ty::List(ea), Ty::List(eb)) => self.unify(&ea, &eb),
+            (Ty::List(ea), Ty::List(eb)) => self.unify(&ea, &eb),
+            // An array is mutable: its element type goes both ways.
+            (Ty::Array(ea), Ty::Array(eb)) => {
+                self.unify(&ea, &eb)?;
+                if self.directed && !matches!(self.walk_ref(&eb), Ty::Any) {
+                    self.unify(&eb, &ea)?;
+                }
+                Ok(())
+            }
             (Ty::Pair(a1, a2), Ty::Pair(b1, b2)) => {
                 self.unify(&a1, &b1)?;
                 self.unify(&a2, &b2)
             }
             (Ty::Fn(pa, ra), Ty::Fn(pb, rb)) if pa.len() == pb.len() => {
                 for (x, y) in pa.iter().zip(pb.iter()) {
-                    self.unify(x, y)?;
+                    self.unify(y, x)?;
                 }
                 self.unify(&ra, &rb)
             }
             // Sum types: two variants are the same type iff same name; a
             // constructor brand is a member of its variant, so a CIRCLE
-            // unifies where a SHAPE is demanded (one-way absorption, both
-            // argument orders — mirroring struct-into-row below).
+            // unifies where a SHAPE is demanded. In checking mode the reverse
+            // is an error: a SHAPE need not be a CIRCLE (#792).
             (Ty::Variant(va), Ty::Variant(vb)) if va.name == vb.name => Ok(()),
+            (Ty::Variant(vd), Ty::Struct(sd)) if self.directed => Err(format!(
+                "a {} may not be a {}",
+                vd.name.to_lowercase(),
+                sd.name.to_lowercase()
+            )),
             (Ty::Struct(sd), Ty::Variant(vd)) | (Ty::Variant(vd), Ty::Struct(sd)) => {
                 if vd.ctors.iter().any(|c| *c == sd.name) {
                     Ok(())
@@ -313,6 +532,11 @@ impl Infer {
                     self.unify(x, y)?;
                 }
                 Ok(())
+            }
+            (Ty::App(da, aa), Ty::App(db, ab))
+                if self.directed && da.variant.as_deref() != Some(db.name.as_str()) =>
+            {
+                Err(Self::clash(&Ty::App(da, aa), &Ty::App(db, ab)))
             }
             (Ty::App(da, aa), Ty::App(db, ab)) => {
                 let (ctor, cargs, var, vargs) = if da.variant.as_deref() == Some(db.name.as_str()) {
@@ -356,7 +580,7 @@ impl Infer {
                     .iter()
                     .map(|(n, t)| (n.clone(), Self::subst_vars(t, &m)))
                     .collect();
-                self.unify_fields_row(&def.name, &sfields, &fields, &rest)
+                self.unify_fields_row(&def.name, Ty::App(d, args), &sfields, &fields, &rest)
             }
             // Nominal identity is the NAME (#308): a provisional/stale def and
             // the current def of the same record are the same type, which is
@@ -405,7 +629,7 @@ impl Infer {
         let def = &def;
         let name = def.name.clone();
         let sfields = def.fields.clone();
-        self.unify_fields_row(&name, &sfields, fields, rest)
+        self.unify_fields_row(&name, Ty::Struct(def.clone()), &sfields, fields, rest)
     }
 
     /// The shared half of nominal-into-row subsumption: `sfields` (a struct's
@@ -413,6 +637,7 @@ impl Infer {
     fn unify_fields_row(
         &mut self,
         name: &str,
+        nominal: Ty,
         sfields: &[(String, Ty)],
         fields: &[(String, Ty)],
         rest: &Option<Box<Ty>>,
@@ -449,6 +674,9 @@ impl Infer {
                 }
             }
             Some(tail) => match self.walk(&tail) {
+                // The tail keeps the nominal type itself, so the row reads as it
+                // from here on (see `settle`).
+                Ty::Var(v) if self.directed => self.bind(v, nominal),
                 Ty::Var(v) => self.bind(v, Ty::Record(remainder, None)),
                 Ty::Record(more, next) => {
                     // Tail already partially resolved: recurse against the
@@ -640,7 +868,7 @@ impl Infer {
     /// the read-back the checker uses before generalizing a still-polymorphic
     /// type.
     pub(crate) fn zonk(&self, t: &Ty) -> Ty {
-        match self.walk(t) {
+        match self.settle(t) {
             Ty::Array(e) => Ty::Array(Box::new(self.zonk(&e))),
             Ty::List(e) => Ty::List(Box::new(self.zonk(&e))),
             Ty::Pair(a, b) => Ty::Pair(Box::new(self.zonk(&a)), Box::new(self.zonk(&b))),
@@ -705,7 +933,16 @@ impl Infer {
         let z = self.zonk(t);
         let mut vars = Vec::new();
         Self::free_vars(&z, &mut vars);
-        Scheme { vars, ty: z }
+        self.scheme(vars, z)
+    }
+
+    fn scheme(&self, vars: Vec<u32>, ty: Ty) -> Scheme {
+        let numeric = vars
+            .iter()
+            .filter(|v| self.numeric.contains(v))
+            .copied()
+            .collect();
+        Scheme { vars, ty, numeric }
     }
 
     /// Like [`generalize`], but never quantifies a variable reachable from
@@ -722,13 +959,18 @@ impl Infer {
             Self::free_vars(&self.zonk(&Ty::Var(*v)), &mut blocked);
         }
         vars.retain(|v| !blocked.contains(v));
-        Scheme { vars, ty: z }
+        self.scheme(vars, z)
     }
 
     /// Instantiate a scheme with fresh variables for each bound variable.
     #[allow(dead_code)] // used by tests; call sites instantiate generalized callees (#162)
     pub(crate) fn instantiate(&mut self, s: &Scheme) -> Ty {
         let mapping: HashMap<u32, Ty> = s.vars.iter().map(|v| (*v, self.fresh())).collect();
+        for v in &s.numeric {
+            if let Ty::Var(fresh) = mapping[v] {
+                self.mark_numeric(fresh);
+            }
+        }
         Self::subst_vars(&s.ty, &mapping)
     }
 
@@ -780,7 +1022,14 @@ pub(crate) fn scheme_name(s: &Scheme) -> String {
             .map(|v| names[v].clone())
             .collect::<Vec<_>>()
             .join(" ");
-        format!("(forall ({bound}) {body})")
+        // `(forall (a) (-> (a a) a) (num a))`: `a` is a number.
+        let num = if s.numeric.is_empty() {
+            String::new()
+        } else {
+            let of: Vec<String> = s.numeric.iter().map(|v| names[v].clone()).collect();
+            format!(" (num {})", of.join(" "))
+        };
+        format!("(forall ({bound}) {body}{num})")
     }
 }
 

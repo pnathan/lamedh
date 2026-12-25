@@ -1602,6 +1602,7 @@ impl Jit {
                 track: None,
                 lists: true,
                 nonempty: RefCell::new(Vec::new()),
+                reassigned: RefCell::new(Vec::new()),
             };
             let (core, body_ty) = cx.elab_body(&items[3..], &mut scope, &mut max_slots)?;
             // The declared return type is a principal-type pin: the body's
@@ -1825,6 +1826,7 @@ impl Jit {
                 track: None,
                 lists: false,
                 nonempty: RefCell::new(Vec::new()),
+                reassigned: RefCell::new(Vec::new()),
             };
             let (core, body_ty) = cx.elab_body(body, &mut scope, &mut max_slots)?;
             cx.unify(&body_ty, &ret_var)
@@ -1908,6 +1910,7 @@ impl Jit {
                 track: None,
                 lists: false,
                 nonempty: RefCell::new(Vec::new()),
+                reassigned: RefCell::new(Vec::new()),
             };
             let (_core, body_ty) = cx.elab_body(body, &mut scope, &mut max_slots)?;
             cx.unify(&body_ty, &ret_var)
@@ -2008,6 +2011,7 @@ impl Jit {
                 track: None,
                 lists: false,
                 nonempty: RefCell::new(Vec::new()),
+                reassigned: RefCell::new(Vec::new()),
             };
             let (core, body_ty) = cx.elab_body(body, &mut scope, &mut max_slots)?;
             cx.unify(&body_ty, &ret_var)
@@ -2074,7 +2078,7 @@ impl Jit {
         if body.is_empty() {
             return Err("empty body".to_string());
         }
-        let mut infer = Infer::new();
+        let mut infer = Infer::checking(&self.variants, &self.generics);
         let param_tys: Vec<(String, Ty)> =
             params.iter().map(|p| (p.clone(), infer.fresh())).collect();
         let ret_var = infer.fresh();
@@ -2091,8 +2095,6 @@ impl Jit {
         self.defs_generation.set(self.defs_generation.get() + 1);
         let prev = self.by_name.insert(name.to_string(), new_id);
 
-        let mut scope: Scope = param_tys.clone();
-        let mut max_slots = scope.len();
         let outcome: Result<infer::Scheme, String> = (|| {
             // This function's own in-flight variables seed `avoid_gen` so a
             // callee checked on demand (via `resolver`) never quantifies them.
@@ -2131,8 +2133,9 @@ impl Jit {
                 }),
                 lists: false,
                 nonempty: RefCell::new(Vec::new()),
+                reassigned: RefCell::new(Vec::new()),
             };
-            let (_core, body_ty) = cx.elab_body(body, &mut scope, &mut max_slots)?;
+            let body_ty = cx.elab_function_body(&param_tys, body)?;
             // A gradual `any` body is an `any` return (#505): `unify(any, ret)`
             // leaves `ret` free, and generalizing it would claim `∀a. … -> a`.
             if matches!(cx.walk(&body_ty), Ty::Any) {
@@ -2146,7 +2149,7 @@ impl Jit {
             let inf = cx.infer.borrow();
             let arrow = Ty::Fn(
                 param_tys.iter().map(|(_, t)| inf.zonk(t)).collect(),
-                Box::new(inf.zonk(&ret_var)),
+                Box::new(inf.zonk(&body_ty)),
             );
             Ok(inf.generalize(&arrow))
         })();
@@ -2204,9 +2207,8 @@ impl Jit {
         expr: &LispVal,
         resolver: Option<super::elaboration::CalleeSource<'_>>,
     ) -> Result<String, String> {
-        let infer = Infer::new()
-            .with_structs(std::rc::Rc::new(self.structs.clone()))
-            .with_generics(std::rc::Rc::new(self.generics.clone()));
+        let infer = Infer::checking(&self.variants, &self.generics)
+            .with_structs(std::rc::Rc::new(self.structs.clone()));
         let mut scope = Scope::new();
         let mut max_slots = 0;
         let cx = Cx {
@@ -2228,6 +2230,7 @@ impl Jit {
             track: None,
             lists: false,
             nonempty: RefCell::new(Vec::new()),
+            reassigned: RefCell::new(Vec::new()),
         };
         let (_, ty) = cx.elab_body(std::slice::from_ref(expr), &mut scope, &mut max_slots)?;
         let resolved = cx.infer.borrow().zonk(&ty);
@@ -3438,7 +3441,18 @@ fn parse_scheme_form(
     generics: &HashMap<String, Rc<GenericDef>>,
 ) -> Result<infer::Scheme, String> {
     let parts = list_to_vec(form);
-    let (var_names, body) = match parts.as_slice() {
+    // `(num a ...)` after the type: those variables stand for a number.
+    let mut num_names = Vec::new();
+    let scheme = match parts.as_slice() {
+        [scheme @ .., num]
+            if parts.len() == 4 && matches!(num, LispVal::Cons(c) if is_num_clause(c)) =>
+        {
+            num_names = list_to_vec(num).split_off(1);
+            scheme
+        }
+        all => all,
+    };
+    let (var_names, body) = match scheme {
         [LispVal::Symbol(s), vars_form, body] if s.borrow().name == "FORALL" => {
             let mut names = Vec::new();
             for v in list_to_vec(vars_form) {
@@ -3460,10 +3474,23 @@ fn parse_scheme_form(
         }
     }
     let ty = parse_declared_ty(&body, &vars, structs, variants, generics)?;
+    let numeric = num_names
+        .iter()
+        .map(|v| match v {
+            LispVal::Symbol(s) => vars.get(&s.borrow().name).copied(),
+            _ => None,
+        })
+        .collect::<Option<_>>()
+        .ok_or("declare-type!: `num` names no type variable")?;
     Ok(infer::Scheme {
         vars: (0..var_names.len() as u32).collect(),
         ty,
+        numeric,
     })
+}
+
+fn is_num_clause(c: &crate::ConsCell) -> bool {
+    matches!(&c.car, LispVal::Symbol(s) if s.borrow().name == "NUM")
 }
 
 /// Names that are built-in type constructors or type words: a user nominal

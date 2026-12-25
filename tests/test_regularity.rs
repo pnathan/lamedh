@@ -117,11 +117,11 @@ fn checker_demands_numeric_arithmetic() {
     // Char arithmetic and comparison are evaluator-legal: allowed.
     assert_eq!(eval_line("(check-type (+ 'a' 'b'))", &e), "\"char\"");
     assert_eq!(eval_line("(check-type (< 'a' 'b'))", &e), "\"bool\"");
-    // Polymorphic code is untouched — no scheme churn.
+    // Polymorphic code stays polymorphic, over the numbers (#792).
     eval_line("(defun sq (x) (* x x))", &e);
     assert_eq!(
         eval_line("(see-type 'sq)", &e),
-        "(CHECKED (FORALL (A) (-> (A) A)))"
+        "(CHECKED (FORALL (A) (-> (A) A) (NUM A)))"
     );
 }
 

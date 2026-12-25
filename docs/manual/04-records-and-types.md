@@ -527,7 +527,7 @@ compiled) function instead of erroring:
 ```lisp
 ; doc-test: native
 (progn (defun* mysq (x) (* x x)) (list (mysq 5) (see-type 'mysq)))
-; => (25 (CHECKED (FORALL (A) (-> (A) A))))
+; => (25 (CHECKED (FORALL (A) (-> (A) A) (NUM A))))
 ```
 
 Use `defun-typed` when you want a hard guarantee (and are willing to
@@ -837,13 +837,15 @@ the instantiated field type at the call site, not `any`:
 
 Sibling constructors of the same variant meet at the variant's own
 instantiated application, the same way an `if`'s two branches meet at a
-common type anywhere else in the checker:
+common type anywhere else in the checker. The reverse does not hold: an
+`(option int64)` is not accepted where a `(some int64)` is required, because it
+may be `none`. Use `variant-case`, or an accessor such as `unwrap-or`:
 
 ```lisp
 ; doc-test: native
 (list (check-type (if t (some 5) (none)))
                  (check-type (+ 1 (unwrap-or (if nil (some 5) (none)) 0))))
-; => ("(some int64)" "int64")
+; => ("(option int64)" "int64")
 ```
 
 Runtime is completely erased: a generic record or variant constructor is

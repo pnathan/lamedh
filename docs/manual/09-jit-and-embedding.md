@@ -78,6 +78,12 @@ exactly this shape):
 | `(TYPE-ERROR msg)` | The body doesn't type-check at all; still runs (Lamedh doesn't reject ill-typed `defun`s), just never attempts compilation. |
 | `(DYNAMIC reason)` | Not a plain lambda — variadic, a macro, a fexpr, etc. — outside the typed island entirely. |
 
+In a scheme, `(NUM A)` after the type limits `A` to numbers. `ANY` marks
+what the checker does not know: `CHECKED` makes no promise about a value of
+type `ANY`, nor about an operation that uses one. A variable that is assigned
+values of different types, or that an `eval` or an operative may assign, is
+`ANY` throughout.
+
 `see-source` shows you the original, uncompiled definition regardless of
 tier — compilation never destroys the source form used for introspection:
 
@@ -113,7 +119,7 @@ operator the codegen path actually choked on:
 ; doc-test: native
 (defun sq (x) (* x x))
 (explain-compile 'sq)
-; => ((TIER . CHECKED) (SCHEME FORALL (A) (-> (A) A)) (BLOCKER . "`*`: cannot infer operand type"))
+; => ((TIER . CHECKED) (SCHEME FORALL (A) (-> (A) A) (NUM A)) (BLOCKER . "`*`: cannot infer operand type"))
 ```
 
 List-typed code is `CHECKED` for a structural reason instead — there's a
