@@ -37,7 +37,8 @@ redirects a write aimed at any root this thread does not own to the
 thread's own *GLOBAL-ENV* (issue #797).")
 
 (defstruct (lenv (:constructor %make-lenv (parent rootp &aux (table (and rootp (make-hash-table :test 'eq)))
-                                                            (owner (and rootp *world-owner*)))))
+                                                            (owner (and rootp *world-owner*))
+                                                            (made (if parent (lenv-made parent) 0)))))
   "A lexical frame. A root frame keeps its (large, global) namespace in
 TABLE; every other frame keeps its (few) bindings in VARS, an alist of
 (sym . val) -- allocating and probing a hash table per LET/lambda call
@@ -46,7 +47,10 @@ frame dominated array-heavy loops (#542)."
   (vars nil :type list)
   parent
   (rootp nil)
-  (owner nil))
+  (owner nil)
+  ;; How many environments made by (MAKE-ENVIRONMENT parent) lie on the chain
+  ;; from this frame up. A search for a variable pays for those it passes.
+  (made 0 :type fixnum))
 
 (defvar *dynamic-syms* (make-hash-table :test 'eq)
   "Process-wide: which Lamedh symbols are dynamic (DEFDYNAMIC/DEFVAR).
@@ -176,6 +180,16 @@ reference implementation's SETQ, which is intentionally permissive)."
 
 (defun make-child-env (parent) (%make-lenv parent nil))
 
+(defun charge-made-passed (env sym)
+  "1 unit for each environment made by (MAKE-ENVIRONMENT parent) that a search
+for SYM from ENV passes. A dynamic variable is not searched for."
+  (unless (or (zerop (lenv-made env)) (dynamic-sym-p sym))
+    (loop with made = (lenv-made env)
+          for e = env then (lenv-parent e)
+          while (and e (plusp (lenv-made e)))
+          when (frame-cell sym e) return (charge-kernel-fuel-n (- made (lenv-made e)))
+          finally (charge-kernel-fuel-n made))))
+
 (defun make-fresh-root-env (&key (copy-from *global-env*) deep-for)
   "A genuinely independent root environment: its own TABLE (global
 namespace), pre-populated with a snapshot of COPY-FROM's current bindings
@@ -251,6 +265,7 @@ uses DEEP-SNAPSHOT-ROOT instead."
                       (setf (gethash env env-memo) env))
                      (t (let ((copy (%make-lenv nil nil)))
                           (setf (gethash env env-memo) copy)
+                          (setf (lenv-made copy) (lenv-made env))
                           (setf (lenv-parent copy)
                                 (rehome-env (lenv-parent env)))
                           (setf (lenv-vars copy)
@@ -421,6 +436,7 @@ memo, for the new thread to PROGV."
                         root))
                      (t (let ((frame (%make-lenv nil nil)))
                           (setf (gethash env memo) frame)
+                          (setf (lenv-made frame) (lenv-made env))
                           (setf (lenv-parent frame) (copy-env (lenv-parent env)))
                           (setf (lenv-vars frame)
                                 (mapcar (lambda (cell) (cons (car cell) (copy (cdr cell))))
@@ -683,6 +699,14 @@ FIXED is a list of symbols and REST is a symbol or NIL. Accepts both
          (return (values (nreverse fixed) (cadr cur))))
         (t (push (car cur) fixed) (setf cur (cdr cur)))))))
 
+(defun charge-names (n)
+  "One eighth of a unit for each name that a form binds without evaluating
+anything for it: the parameters of a function, the variables of a PROG."
+  (when (>= n 8) (charge-kernel-fuel-n (floor n 8))))
+
+(defun charge-params (fixed rest)
+  (charge-names (+ (length fixed) (if rest 2 0))))
+
 (defun bind-params (env fixed rest args what)
   "Destructively bind FIXED/REST parameters to already-evaluated (or, for
 macros/fexprs, unevaluated) ARGS into ENV. Handles dynamic parameters via
@@ -696,6 +720,7 @@ bound; the caller wraps the body evaluation in PROGV for those."
           (push (cons p (car remaining)) dyn-pairs)
           (env-set-local env p (car remaining)))
       (setf remaining (cdr remaining)))
+    (when (and rest (equal what "lambda")) (charge-kernel-fuel-n (length remaining)))
     (if rest
         (if (dynamic-sym-p rest)
             (push (cons rest remaining) dyn-pairs)
@@ -718,12 +743,22 @@ bound; the caller wraps the body evaluation in PROGV for those."
     ((eq (car form) (lsym "UNQUOTE"))
      (if (= depth 1)
          (leval (cadr form) env)
-         (list (lsym "UNQUOTE") (qq-expand (cadr form) env (1- depth)))))
+         (let ((inner (qq-expand (cadr form) env (1- depth))))
+           (charge-kernel-fuel-n 2)
+           (list (lsym "UNQUOTE") inner))))
     ((eq (car form) (lsym "QUASIQUOTE"))
-     (list (lsym "QUASIQUOTE") (qq-expand (cadr form) env (1+ depth))))
+     (let ((inner (qq-expand (cadr form) env (1+ depth))))
+       (charge-kernel-fuel-n 2)
+       (list (lsym "QUASIQUOTE") inner)))
     ((and (consp (car form)) (eq (caar form) (lsym "UNQUOTE-SPLICING")) (= depth 1))
-     (append (leval (cadr (car form)) env) (qq-expand (cdr form) env depth)))
-    (t (cons (qq-expand (car form) env depth) (qq-expand (cdr form) env depth)))))
+     (let ((spliced (leval (cadr (car form)) env))
+           (tail (qq-expand (cdr form) env depth)))
+       (when *kernel-fuel* (charge-list spliced))
+       (append spliced tail)))
+    (t (let ((head (qq-expand (car form) env depth))
+             (tail (qq-expand (cdr form) env depth)))
+         (charge-kernel-fuel)
+         (cons head tail)))))
 
 (defspecial "QUASIQUOTE" (args env whole) (declare (ignore whole)) (done (qq-expand (car args) env 1)))
 
@@ -747,7 +782,8 @@ bound; the caller wraps the body evaluation in PROGV for those."
         (return-from sf-cond
           (if (null (cdr clause))
               (done test)
-              (tail (wrap-progn (cdr clause)) env)))))))
+              (loop for (form . more) on (cdr clause)
+                    do (if more (leval form env) (return (tail form env))))))))))
 
 (defspecial "AND" (args env whole)
   (declare (ignore whole))
@@ -782,7 +818,9 @@ bound; the caller wraps the body evaluation in PROGV for those."
   (let ((result nil))
     (loop while args do
       (let ((var (pop args)) (val-form (pop args)))
-        (setf result (env-update env var (leval val-form env)))))
+        (let ((value (leval val-form env)))
+          (when *kernel-fuel* (charge-made-passed env var))
+          (setf result (env-update env var value)))))
     (done result)))
 
 (defspecial "DEF" (args env whole)
@@ -807,6 +845,7 @@ bound; the caller wraps the body evaluation in PROGV for those."
 (defspecial "LAMBDA" (args env whole)
   (declare (ignore whole))
   (multiple-value-bind (fixed rest) (parse-param-list (car args) "lambda")
+    (charge-params fixed rest)
     (let* ((body (wrap-progn (cdr args)))
            (fn (make-lambda-obj :params fixed :rest rest :env env :body body)))
       ;; Not under a fuel budget: the work is not counted, and the code could
@@ -824,7 +863,8 @@ bound; the caller wraps the body evaluation in PROGV for those."
     (if (and (consp form) (eq (car form) (lsym "LAMBDA")))
         (multiple-value-call #'sf-lambda (cdr form) env nil)
         (if (symbolp form)
-            (let ((v (env-resolve env form)))
+            (let ((v (progn (when *kernel-fuel* (charge-made-passed env form))
+                            (env-resolve env form))))
               (if (callable-p v) (done v)
                   (lamedh-error (format nil "Symbol '~A' is not bound to a function" form))))
             (lamedh-error "FUNCTION argument must be a LAMBDA expression or a symbol")))))
@@ -835,6 +875,7 @@ bound; the caller wraps the body evaluation in PROGV for those."
     (unless (and (consp expr) (eq (car expr) (lsym "LAMBDA")))
       (lamedh-error "LABEL expression must be a LAMBDA expression"))
     (let ((new-env (make-child-env env)))
+      (charge-kernel-fuel)
       (multiple-value-bind (kind func) (sf-lambda (cdr expr) new-env nil)
         (declare (ignore kind))
         (env-set-local new-env name func)
@@ -843,13 +884,20 @@ bound; the caller wraps the body evaluation in PROGV for those."
 (defspecial "DEFINE" (args env whole)
   (declare (ignore whole))
   (let* ((raw (car args))
-         (def-list (if (and (consp raw) (eq (car raw) (lsym "QUOTE"))) (leval raw env) raw))
+         (quoted (and (consp raw) (eq (car raw) (lsym "QUOTE"))))
+         (def-list (if quoted (leval raw env) raw))
          (names nil))
     (dolist (pair def-list)
+      ;; Values in quoted data become code here (docs/fuel.md F9).
+      (when quoted (charge-tree (cadr pair)))
       (let ((name (car pair)) (v (leval (cadr pair) env)))
         (env-set-local env name v)
         (push name names)))
     (done (nreverse names))))
+
+(defconstant +definition-price+ 1
+  "What evaluating a definition form costs beyond the unit that every form costs
+(docs/fuel.md F8).")
 
 ;;; ---- DEFEXPR / DEFMACRO / anonymous MACRO / FEXPR / VAU ------------------------
 
@@ -869,6 +917,8 @@ constructors -- returns (values name params doc body)."
   (multiple-value-bind (name params doc body) (parse-macro-fexpr-args args)
     (multiple-value-bind (fixed rest) (parse-param-list params "fexpr")
       (when rest (lamedh-error "fexpr parameter list takes no &rest tail"))
+      (charge-kernel-fuel-n +definition-price+)
+      (charge-params fixed rest)
       (let ((f (make-fexpr-obj :params fixed :env env :body (wrap-progn body))))
         (when doc (putp name "docstring" doc))
         (env-set-local env name f)
@@ -878,6 +928,8 @@ constructors -- returns (values name params doc body)."
   (declare (ignore whole))
   (multiple-value-bind (name params doc body) (parse-macro-fexpr-args args)
     (multiple-value-bind (fixed rest) (parse-param-list params "macro")
+      (charge-kernel-fuel-n +definition-price+)
+      (charge-params fixed rest)
       (let ((m (make-macro-obj :params fixed :rest rest :env env :body (wrap-progn body))))
         (when doc (putp name "docstring" doc))
         (env-set-local env name m)
@@ -886,12 +938,14 @@ constructors -- returns (values name params doc body)."
 (defspecial "MACRO" (args env whole)
   (declare (ignore whole))
   (multiple-value-bind (fixed rest) (parse-param-list (car args) "macro")
+    (charge-params fixed rest)
     (done (make-macro-obj :params fixed :rest rest :env env :body (wrap-progn (cdr args))))))
 
 (defspecial "FEXPR" (args env whole)
   (declare (ignore whole))
   (multiple-value-bind (fixed rest) (parse-param-list (car args) "fexpr")
     (when rest (lamedh-error "fexpr parameter list takes no &rest tail"))
+    (charge-params fixed rest)
     (done (make-fexpr-obj :params fixed :env env :body (wrap-progn (cdr args))))))
 
 (defspecial "VAU" (args env whole)
@@ -968,8 +1022,8 @@ and not masked out). Called at the top of every gated builtin (io.lisp)."
 
 ;;; ---- fuel: docs/fuel.md F3 to F7 --------------------------------------------
 ;;;
-;;; Mirrors src/evaluator/core.rs. The unit is still this port's own step, one
-;;; for each LEVAL trampoline iteration, not the prices of docs/fuel.md.
+;;; Mirrors src/evaluator/core.rs. A LEVAL trampoline iteration costs one unit.
+;;; What primitives cost beyond that is in prices.lisp.
 
 (defstruct fuel-budget
   "Everything about a budget except the units left. ARMED tells who may lift
@@ -1027,7 +1081,7 @@ inside the budget sees it; the fence turns it into a Lamedh error.")
     (let ((n (leval n-form env)))
       (unless (fuel-amount-p n)
         (lamedh-error (format nil "with-fuel: budget must be a non-negative integer, got ~A"
-                              (lprint-to-string n))))
+                              (err-val n))))
       (let* ((left *kernel-fuel*)
              (grant (if left (min n (fuel-grantable left)) n))
              (budget (make-fuel-budget :armed :fence :parent *fuel-budget*
@@ -1107,19 +1161,22 @@ section above), so this just declares the schema and installs a
 constructor, field accessors, and mutating setters -- each given a
 DECLARED type scheme, exactly as the reference implementation's compiled
 tier does."
-  (declare (ignore whole))
   (destructuring-bind (name . field-specs) args
+    ;; The types are checked at each evaluation (docs/fuel.md F8).
+    (when *kernel-fuel* (charge-value whole :tree))
     (record-declare* name field-specs)
     (let ((ctor (lsym (concatenate 'string "MAKE-" (symbol-name name)))))
-      (env-set-local env ctor (lambda (&rest vals) (apply #'record-new* name vals)))
+      (env-set-local env ctor
+                     (priced-constructor (lambda (&rest vals) (apply #'record-new* name vals))))
       (declare-type!* ctor (list (lsym "->") (mapcar #'cadr field-specs) name)))
     (dolist (spec field-specs)
       (let* ((field (car spec))
              (getter (lsym (concatenate 'string (symbol-name name) "-" (symbol-name field))))
              (setter (lsym (concatenate 'string "SET-" (symbol-name name) "-" (symbol-name field) "!"))))
-        (env-set-local env getter (lambda (self) (record-ref* self field)))
+        (env-set-local env getter (priced-accessor (lambda (self) (record-ref* self field)) 4))
         (declare-type!* getter (list (lsym "->") (list name) (cadr spec)))
-        (env-set-local env setter (lambda (self val) (record-set!* self field val)))))
+        (env-set-local env setter
+                       (priced-accessor (lambda (self val) (record-set!* self field val)) 5))))
     (done name)))
 
 (defspecial "JIT-OPTIMIZE" (args env whole)
@@ -1162,7 +1219,6 @@ TRY-COMPILE-LAMBDA and the README's \"Ahead-of-time compilation\" section."
         (t (lamedh-error "defun*: malformed parameter"))))
 
 (defspecial "DEFUN*" (args env whole)
-  (declare (ignore whole))
   (when (null args) (lamedh-error "defun*: missing name"))
   (let ((name (car args)) (items (cdr args)) (doc nil) (params '()))
     (unless (and name (symbolp name)) (lamedh-error "defun*: name must be a symbol"))
@@ -1176,7 +1232,14 @@ TRY-COMPILE-LAMBDA and the README's \"Ahead-of-time compilation\" section."
                (setf params (nreverse params)))))
     (when (and items (defun*-type-p (car items))) (pop items))
     (when (null items) (lamedh-error (format nil "defun*: ~A: no body forms" (symbol-name name))))
-    (tail (list* (lsym "DEFUN") name params (if doc (cons doc items) items)) env)))
+    (let ((form (list* (lsym "DEFUN") name params (if doc (cons doc items) items))))
+      (cond
+        ((null *kernel-fuel*) (tail form env))
+        (t (charge-value whole :tree)
+           (done (let ((m (env-resolve *global-env* (lsym "DEFUN"))))
+                   (if (and (macro-obj-p m) (priced-definition-p m env))
+                       (run-definition m form env)
+                       (leval form env)))))))))
 
 (defspecial "DEFUN-TYPED" (args env whole)
   "DEFUN-TYPED is the reference implementation's HM-checker/typed-JIT
@@ -1199,6 +1262,7 @@ elsewhere: DEFUN-TYPED genuinely cannot run in this port, and says so."
   (let* ((var-list (car args)) (body (coerce (cdr args) 'vector))
          (prog-env (make-child-env env))
          (labels (make-hash-table :test 'eq)))
+    (charge-names (length var-list))
     (dolist (v var-list) (env-set-local prog-env v nil))
     (dotimes (i (length body)) (when (symbolp (aref body i)) (setf (gethash (aref body i) labels) i)))
     (done
@@ -1240,6 +1304,7 @@ elsewhere: DEFUN-TYPED genuinely cannot run in this port, and says so."
         (loop while (if (plusp step) (<= v end) (>= v end)) do
           (env-set-local for-env var v)
           (when (null body) (charge-kernel-fuel))
+          (when *kernel-fuel* (charge-kernel-fuel-n (integer-blocks v)))
           (dolist (f body) (leval f for-env))
           (incf v step))
         (done nil)))))
@@ -1288,13 +1353,23 @@ its shallow-bound value), then evaluate BODY."
   (declare (ignore whole))
   (throw (car args) (leval (cadr args) env)))
 
+(defvar *catch-frames* nil
+  "The CATCH forms being evaluated, innermost first, as conses whose car is the
+tag. The cons is the CL catch tag, because a Lamedh tag is compared by value.")
+
 (defspecial "CATCH" (args env whole)
   (declare (ignore whole))
-  (done (catch (leval (car args) env) (progn-eval (cdr args) env))))
+  (let ((frame (list (leval (car args) env))))
+    (done (catch frame
+            (let ((*catch-frames* (cons frame *catch-frames*))) (progn-eval (cdr args) env))))))
 
 (defspecial "THROW" (args env whole)
   (declare (ignore whole))
-  (throw (leval (car args) env) (leval (cadr args) env)))
+  (let ((tag (leval (car args) env)) (value (leval (cadr args) env)))
+    ;; Each CATCH that the throw reaches compares the tags, at a price.
+    (dolist (frame *catch-frames*)
+      (when (paid-equal (car frame) tag) (throw frame value)))
+    (lamedh-error (format nil "throw: no catch for tag ~A" (err-val tag)))))
 
 (defspecial "UNWIND-PROTECT" (args env whole)
   (declare (ignore whole))
@@ -1340,7 +1415,7 @@ its shallow-bound value), then evaluate BODY."
            ;; the backstop should native recursion (a compiled lambda, a
            ;; builtin) outrun the *EVAL-DEPTH-LIMIT* guard.
            (let ((henv (make-child-env env)))
-             (env-set-local henv var (make-lamedh-error-obj :message (princ-to-string c)))
+             (env-set-local henv var (make-lamedh-error-obj :message (condition-text c)))
              (progn-eval handler-body henv))))))))
 
 ;;; ============================================================================
@@ -1372,7 +1447,7 @@ its shallow-bound value), then evaluate BODY."
   (make-lamedh-struct :type-name brand :values (coerce values 'simple-vector)))
 
 (defun record-ref* (self field)
-  (unless (lamedh-struct-p self) (lamedh-error (format nil "RECORD-REF: not a record: ~A" (lprint-to-string self))))
+  (unless (lamedh-struct-p self) (lamedh-error (format nil "RECORD-REF: not a record: ~A" (err-val self))))
   (svref (lamedh-struct-values self) (record-field-index (lamedh-struct-type-name self) field)))
 
 (defun record-set!* (self field val)
@@ -1421,10 +1496,22 @@ its shallow-bound value), then evaluate BODY."
         (fuel-exhaust)
         (decf *kernel-fuel*))))
 
+(declaim (inline charge-kernel-fuel-n))
+(defun charge-kernel-fuel-n (n)
+  "Charge N units at once. A charge that the budget cannot pay exhausts it."
+  (when *kernel-fuel*
+    (if (> n *kernel-fuel*)
+        (fuel-exhaust)
+        (decf *kernel-fuel* n))))
+
 (defun expand-macro-call (m arg-forms)
   (let* ((menv (make-child-env (macro-obj-env m)))
          (dyn (bind-params menv (macro-obj-params m) (macro-obj-rest m) arg-forms "macro")))
-    (with-dyn-pairs dyn (leval (macro-obj-body m) menv))))
+    (let ((expansion (with-dyn-pairs dyn (leval (macro-obj-body m) menv))))
+      ;; New code (docs/fuel.md F9). This host expands a call each time that it
+      ;; is evaluated, so it is paid for each time.
+      (charge-tree expansion)
+      expansion)))
 
 (defparameter *eval-depth-limit* 10000
   "Maximum number of nested LEVAL calls before a catchable Lamedh error is
@@ -1455,13 +1542,22 @@ restores it, and each SB-THREAD thread counts its own depth.")
                    *eval-depth-limit*)))
         (leval-1 form env))))
 
+(declaim (inline macro-operator))
+(defun macro-operator (op env)
+  "Under a budget, the macro that the symbol OP names, if it names one: the
+operator of a macro call is not evaluated, so it costs no step."
+  (and *kernel-fuel* op (symbolp op) (not (self-evaluating-symbol-p op)) (env-boundp env op)
+       (let ((v (env-resolve env op))) (and (macro-obj-p v) v))))
+
 (defun leval-1 (form env)
   (loop
     (charge-kernel-fuel)
     (cond
       ((null form) (return nil))
       ((symbolp form)
-       (return (if (self-evaluating-symbol-p form) form (env-resolve env form))))
+       (return (cond ((self-evaluating-symbol-p form) form)
+                     (t (when *kernel-fuel* (charge-made-passed env form))
+                        (env-resolve env form)))))
       ((not (consp form)) (return form))
       (t
        (let ((op (car form)) (rest (cdr form)))
@@ -1471,9 +1567,12 @@ restores it, and each SB-THREAD thread counts its own depth.")
                  (if (eq kind :tail)
                      (setf form a env b)
                      (return a)))
-               (let ((fn (leval op env)))
+               (let ((fn (or (macro-operator op env) (leval op env))))
                  (cond
-                   ((macro-obj-p fn) (setf form (expand-macro-call fn rest)))
+                   ((macro-obj-p fn)
+                    (if (priced-definition-p fn env)
+                        (return (run-definition fn form env))
+                        (setf form (expand-macro-call fn rest))))
                    ((vau-obj-p fn)
                     (let ((new-env (make-child-env (vau-obj-env fn))))
                       (env-set-local new-env (vau-obj-operands-sym fn) rest)
@@ -1511,6 +1610,6 @@ restores it, and each SB-THREAD thread counts its own depth.")
                                  (if dyn
                                      (return (with-dyn-pairs dyn (leval (lambda-obj-body fn) new-env)))
                                      (setf form (lambda-obj-body fn) env new-env))))))
-                        ((functionp fn) (return (let ((*current-env* env)) (apply fn eval-args))))
+                        ((functionp fn) (return (let ((*current-env* env)) (apply-native fn eval-args))))
                         (t (lamedh-error
-                            (format nil "not a function: ~A" (lprint-to-string fn))))))))))))))))
+                            (format nil "not a function: ~A" (err-val fn))))))))))))))))

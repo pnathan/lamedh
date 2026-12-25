@@ -30,7 +30,7 @@ then fails as not a function); NIL is the empty list, never a name."
   "The one calling convention every FUNCALL/APPLY/HOF callback goes through."
   (setf fn (lresolve-fn fn))
   (cond
-    ((functionp fn) (apply fn args))
+    ((functionp fn) (apply-native fn args))
     ((lambda-obj-p fn)
      (if (lc-usable-p fn args)
          ;; Bind the closure's environment so env-sensitive builtins
@@ -45,7 +45,7 @@ then fails as not a function); NIL is the empty list, never a name."
     ((fexpr-obj-p fn) (lamedh-error "cannot FUNCALL/APPLY a fexpr: it needs unevaluated operands"))
     ((macro-obj-p fn) (lamedh-error "cannot FUNCALL/APPLY a macro"))
     ((vau-obj-p fn) (lamedh-error "cannot FUNCALL/APPLY a vau"))
-    (t (lamedh-error (format nil "not a function: ~A" (lprint-to-string fn))))))
+    (t (lamedh-error (format nil "not a function: ~A" (err-val fn))))))
 
 (defun lamedh-deep-eq (a b)
   "Structural equality mirroring the reference implementation's derived
@@ -53,6 +53,7 @@ PartialEq for LispVal -- used for record/struct FIELDS (a Vec<LispVal>
 there), which recurses through nested cons cells even though top-level
 EQ itself never does (see LAMEDH-EQ)."
   (cond
+    ((and (consp a) (eq a b)) t)
     ((and (consp a) (consp b)) (and (lamedh-deep-eq (car a) (car b)) (lamedh-deep-eq (cdr a) (cdr b))))
     ((or (consp a) (consp b)) nil)
     ((and (lamedh-struct-p a) (lamedh-struct-p b)) (lamedh-struct-deep-eq a b))
@@ -62,9 +63,10 @@ EQ itself never does (see LAMEDH-EQ)."
     (t (eq a b))))
 
 (defun lamedh-struct-deep-eq (a b)
-  (and (eq (lamedh-struct-type-name a) (lamedh-struct-type-name b))
-       (let ((va (lamedh-struct-values a)) (vb (lamedh-struct-values b)))
-         (and (= (length va) (length vb)) (every #'lamedh-deep-eq va vb)))))
+  (or (eq a b)
+      (and (eq (lamedh-struct-type-name a) (lamedh-struct-type-name b))
+           (let ((va (lamedh-struct-values a)) (vb (lamedh-struct-values b)))
+             (and (= (length va) (length vb)) (every #'lamedh-deep-eq va vb))))))
 
 (defun lamedh-eq (a b)
   "Lamedh's EQ: identity for symbols/callables, but VALUE equality for the
@@ -121,6 +123,8 @@ conses recursively by CAR then CDR."
   (loop
     (cond ((not (consp a)) (return (lamedh-eq a b)))
           ((not (consp b)) (return nil))
+          ;; Free, and so not paid for: parts shared by both, however large.
+          ((eq a b) (return t))
           ((not (native-equal (car a) (car b))) (return nil))
           (t (setf a (cdr a) b (cdr b))))))
 
@@ -131,19 +135,19 @@ conses recursively by CAR then CDR."
 (defun lamedh-equal-test ()
   "The two-argument CL predicate ASSOC/SUBST/SUBLIS compare with, chosen
 once per call. While the stdlib EQUAL and every builtin it calls are still
-the objects bound at bootstrap, and no step budget is armed (an interpreted
-call would charge fuel), that is NATIVE-EQUAL -- same answers, no
+the objects bound at bootstrap, that is NATIVE-EQUAL -- same answers, no
 interpretation; protocol dispatch reaches EQUAL through ASSOC once per
-instance on every call (#542). Otherwise it is LAMEDH-EQUAL."
-  (if (and *equal-kernel* (null *kernel-fuel*)
+instance on every call (#542). Its work is in the caller's price. Otherwise it
+is LAMEDH-EQUAL, whose steps are charged as well."
+  (if (and *equal-kernel*
            (every (lambda (cell) (eq (cdr cell) (env-resolve *global-env* (car cell)))) *equal-kernel*))
       #'native-equal
       #'lamedh-equal))
 
 ;;; ---- core kernel: cons cells, identity, predicates --------------------------
 
-(defbuiltin "CAR" (x) (if (consp x) (car x) (if (null x) nil (lamedh-error (format nil "CAR: not a list: ~A" (lprint-to-string x))))))
-(defbuiltin "CDR" (x) (if (consp x) (cdr x) (if (null x) nil (lamedh-error (format nil "CDR: not a list: ~A" (lprint-to-string x))))))
+(defbuiltin "CAR" (x) (if (consp x) (car x) (if (null x) nil (lamedh-error (format nil "CAR: not a list: ~A" (err-val x))))))
+(defbuiltin "CDR" (x) (if (consp x) (cdr x) (if (null x) nil (lamedh-error (format nil "CDR: not a list: ~A" (err-val x))))))
 (defbuiltin "CONS" (a b) (cons a b))
 (defbuiltin "ATOM" (x) (bool (not (consp x))))
 (defbuiltin "EQ" (a b) (bool (lamedh-eq a b)))
@@ -221,18 +225,20 @@ instance on every call (#542). Otherwise it is LAMEDH-EQUAL."
 
 (defbuiltin "FUNCALL" (fn &rest args) (lapply-fn fn args))
 (defbuiltin "APPLY" (fn &rest args) (lapply-fn fn (apply #'list* args)))
-(defbuiltin "EVAL" (form &rest more) (leval form (if more (car more) *global-env*)))
+(defbuiltin "EVAL" (form &rest more) (charge-tree form)
+  (leval form (if more (car more) *global-env*)))
 (defbuiltin "THE-ENVIRONMENT" () (or *current-env* *global-env*))
 (defbuiltin "CURRENT-ENVIRONMENT" () (or *current-env* *global-env*))
 (defbuiltin "MAKE-ENVIRONMENT" (&optional parent)
   (cond
     ((null parent) (make-fresh-root-env))
-    ((lenv-p parent) (make-child-env parent))
-    (t (lamedh-error (format nil "MAKE-ENVIRONMENT: argument must be an environment, got ~A" (lprint-to-string parent))))))
+    ((lenv-p parent)
+     (let ((env (make-child-env parent))) (incf (lenv-made env)) env))
+    (t (lamedh-error (format nil "MAKE-ENVIRONMENT: argument must be an environment, got ~A" (err-val parent))))))
 (defbuiltin "ENVIRONMENT-P" (v) (bool (lenv-p v)))
 (defbuiltin "FEATURES" () (sort (copy-list *enabled-features*) #'string<))
 (defbuiltin "EVLIS" (lst &rest more)
-  (let ((env (if more (car more) *global-env*))) (mapcar (lambda (f) (leval f env)) lst)))
+  (let ((env (if more (car more) *global-env*))) (mapcar (lambda (f) (charge-tree f) (leval f env)) lst)))
 (defbuiltin "OPTIMIZE" (form)
   "The builtin constant-folder the Lisp-level optimizer passes hand off
 to. A no-op here (identity): every earlier pass already preserves
@@ -334,7 +340,7 @@ compared as integers."
     (lamedh-error (format nil "~A requires at least two arguments" name)))
   (flet ((check (x)
            (unless (or (numberp x) (characterp x))
-             (lamedh-error (format nil "~A: expected a number, got ~A" name (lprint-to-string x))))))
+             (lamedh-error (format nil "~A: expected a number, got ~A" name (err-val x))))))
     (loop for tail on args while (consp (cdr tail))
           for a = (car tail) for b = (cadr tail)
           do (check a) (check b)
@@ -403,7 +409,7 @@ complex, such as (expt -8 0.5), is NaN."
 (defbuiltin "ZEROP" (x)
   ;; KERNEL: ZEROP accepts only a fixnum -- (zerop 0.0) is an error.
   (unless (integerp x)
-    (lamedh-error (format nil "ZEROP: expected a number, got ~A" (lprint-to-string x))))
+    (lamedh-error (format nil "ZEROP: expected a number, got ~A" (err-val x))))
   (bool (zerop x)))
 (defbuiltin "EVENP" (x) (bool (evenp (numify x))))
 (defbuiltin "ODDP" (x) (bool (oddp (numify x))))
@@ -423,11 +429,11 @@ CL:*RANDOM-STATE* so seeding Lamedh's RNG never perturbs unrelated CL
 code sharing this Lisp image.")
 (defbuiltin "RANDOM" (n)
   (unless (and (integerp n) (plusp n))
-    (lamedh-error (format nil "RANDOM: expected a positive integer, got ~A" (lprint-to-string n))))
+    (lamedh-error (format nil "RANDOM: expected a positive integer, got ~A" (err-val n))))
   (random n *lamedh-random-state*))
 (defbuiltin "RANDOM-SEED!" (n)
   (unless (integerp n)
-    (lamedh-error (format nil "RANDOM-SEED!: expected an integer, got ~A" (lprint-to-string n))))
+    (lamedh-error (format nil "RANDOM-SEED!: expected an integer, got ~A" (err-val n))))
   ;; Deterministic given the same seed (matching the reference implementation's
   ;; contract), but not bit-for-bit identical to its RNG -- callers rely on
   ;; statistical/structural properties (a shuffled list stays a permutation,
@@ -459,7 +465,7 @@ round-half-to-even."
 
 (defun ->str (x)
   (cond ((stringp x) x) ((characterp x) (string x))
-        (t (lamedh-error (format nil "expected a string or char, got ~A" (lprint-to-string x))))))
+        (t (lamedh-error (format nil "expected a string or char, got ~A" (err-val x))))))
 
 (defbuiltin "CONCAT" (&rest args) (apply #'concatenate 'string (mapcar #'->str args)))
 (defbuiltin "STRING-LENGTH*" (s) (length (->str s)))
@@ -484,7 +490,7 @@ round-half-to-even."
   "The character for code point N, or NIL for a surrogate or out-of-range N."
   (let ((n (numify n)))
     (unless (integerp n)
-      (lamedh-error (format nil "expected an integer code point, got ~A" (lprint-to-string n))))
+      (lamedh-error (format nil "expected an integer code point, got ~A" (err-val n))))
     (and (<= 0 n #x10FFFF) (not (<= #xD800 n #xDFFF)) (code-char n))))
 (defbuiltin "CHAR-ALPHABETIC-P*" (n)
   (let ((c (scalar-char n))) (bool (and c (sb-unicode:alphabetic-p c)))))
@@ -513,7 +519,7 @@ round-half-to-even."
       (loop for (x . more) on strs
             do (unless (stringp x)
                  (lamedh-error (format nil "STRING-JOIN*: expected a list of strings, got element ~A"
-                                       (lprint-to-string x))))
+                                       (err-val x))))
                (write-string x out)
                (when more (write-string sep out))))))
 (defbuiltin "PRIN1-TO-STRING" (x) (lprint-to-string x t))
@@ -540,15 +546,37 @@ round-half-to-even."
 
 ;;; ---- sort -----------------------------------------------------------------------
 
-(defbuiltin "SORT" (lst pred) (sort (copy-list lst) (lambda (a b) (lamedh-truthy-p (lapply-fn pred (list a b))))))
+(defun merge-sort (items less)
+  "The order of comparisons that docs/fuel.md fixes, because a closure can see
+it: split after the first floor(n / 2), sort the left part, then the right, and
+merge, taking the right head only if it is less than the left one."
+  (declare (type list items) (type function less))
+  (let ((n (length items)))
+    (if (< n 2)
+        items
+        (let* ((half (floor n 2))
+               (left (merge-sort (subseq items 0 half) less))
+               (right (merge-sort (nthcdr half items) less))
+               (merged '()))
+          (loop while (and left right) do
+            (push (if (funcall less (car right) (car left)) (pop right) (pop left)) merged))
+          (nreconc merged (or left right))))))
+
+(defbuiltin "SORT" (lst pred)
+  (merge-sort (copy-list lst)
+              (lambda (a b)
+                (charge-kernel-fuel)
+                (lamedh-truthy-p (lapply-fn pred (list a b))))))
 
 ;;; ---- hash tables --------------------------------------------------------------
 
 (defbuiltin "MAKE-HASH-TABLE" () (make-hash-table :test 'equal))
 (defbuiltin "GETHASH" (table key) (gethash key table))
-(defbuiltin "SET-BANG" (table key val) (setf (gethash key table) val))
-(defbuiltin "SETHASH" (table key val) (setf (gethash key table) val))
-(defbuiltin "REMHASH" (table key) (remhash key table) nil)
+(defbuiltin "SET-BANG" (table key val) (note-stored-key key table)
+  (setf (gethash key table) val))
+(defbuiltin "SETHASH" (table key val) (note-stored-key key table)
+  (setf (gethash key table) val))
+(defbuiltin "REMHASH" (table key) (forget-stored-key key table) (remhash key table) nil)
 (defbuiltin "KEYS" (table) (loop for k being the hash-keys of table collect k))
 
 ;;; ---- arrays ---------------------------------------------------------------------
@@ -558,7 +586,7 @@ round-half-to-even."
 
 (defun check-array-size (n what)
   (cond ((not (and (integerp n) (>= n 0)))
-         (lamedh-error (format nil "~:@(~A~): size must be a non-negative integer, got ~A" what (lprint-to-string n))))
+         (lamedh-error (format nil "~:@(~A~): size must be a non-negative integer, got ~A" what (err-val n))))
         ((> n +max-array+)
          (lamedh-error (format nil "~(~A~): size ~D exceeds maximum of ~D" what n +max-array+)))
         (t n)))
@@ -580,7 +608,7 @@ round-half-to-even."
 (defbuiltin "TYPED-ARRAY" (n elem)
   (check-array-size n "typed-array")
   (cond ((not (and elem (symbolp elem)))
-         (lamedh-error (format nil "TYPED-ARRAY: element type must be a symbol, got ~A" (lprint-to-string elem))))
+         (lamedh-error (format nil "TYPED-ARRAY: element type must be a symbol, got ~A" (err-val elem))))
         ((string= (symbol-name elem) "INT64") (make-array n :element-type '(signed-byte 64) :initial-element 0))
         ((string= (symbol-name elem) "FLOAT64") (make-array n :element-type 'double-float :initial-element 0d0))
         (t (lamedh-error (format nil "TYPED-ARRAY: unknown element type '~A, expected 'int64 or 'float64" (symbol-name elem))))))
@@ -594,9 +622,9 @@ floats or integers (widened); anything else is refused, never coerced."
                     ((floatp val) (coerce val 'double-float))
                     ((integerp val) (coerce val 'double-float)))))
     (cond ((null word)
-           (lamedh-error (format nil "typed array of ~A: cannot store ~A" (typed-array-elem-name arr) (lprint-to-string val))))
+           (lamedh-error (format nil "typed array of ~A: cannot store ~A" (typed-array-elem-name arr) (err-val val))))
           ((not (and (integerp i) (>= i 0) (< i (length arr))))
-           (lamedh-error (format nil "typed array: index ~A out of bounds (length ~D)" (lprint-to-string i) (length arr))))
+           (lamedh-error (format nil "typed array: index ~A out of bounds (length ~D)" (err-val i) (length arr))))
           (t (setf (aref arr i) word) val))))
 
 ;;; ARRAY-SUM / ARRAY-DOT: int64 reductions wrap (two's complement); float64
@@ -633,10 +661,10 @@ as int64; a plain array mixing integers and floats reduces as float64."
                           (lambda (x)
                             (if (or (integerp x) (floatp x))
                                 (coerce x 'double-float)
-                                (lamedh-error (format nil "~A: elements must be int64 or float64, got ~A" name (lprint-to-string x)))))
+                                (lamedh-error (format nil "~A: elements must be int64 or float64, got ~A" name (err-val x)))))
                           v)
                      :float)))
-        (t (lamedh-error (format nil "~A: argument must be an array, got ~A" name (lprint-to-string v))))))
+        (t (lamedh-error (format nil "~A: argument must be an array, got ~A" name (err-val v))))))
 
 (defbuiltin "ARRAY-SUM" (arr)
   (multiple-value-bind (v kind) (reduce-operand "array-sum" arr)
@@ -665,7 +693,7 @@ as int64; a plain array mixing integers and floats reduces as float64."
         ((or (stringp arr) (not (vectorp arr)))
          ;; Strings are immutable, as in the reference implementation;
          ;; SPAWN's snapshot shares them on that basis (#797).
-         (lamedh-error (format nil "STORE: first argument must be an array, got ~A" (lprint-to-string arr))))
+         (lamedh-error (format nil "STORE: first argument must be an array, got ~A" (err-val arr))))
         ((and (>= i 0) (< i (length arr))) (setf (aref arr i) val))
         (t (lamedh-error (format nil "STORE: index ~D out of bounds for array of length ~D" i (length arr))))))
 (defbuiltin "ARRAY-LENGTH*" (arr) (length arr))
@@ -676,7 +704,7 @@ as int64; a plain array mixing integers and floats reduces as float64."
   (cond
     ((typed-array-p arr) (typed-array-store arr i val))
     ((or (stringp arr) (not (vectorp arr)))
-     (lamedh-error (format nil "ASET: first argument must be an array, got ~A" (lprint-to-string arr))))
+     (lamedh-error (format nil "ASET: first argument must be an array, got ~A" (err-val arr))))
     ((and (>= i 0) (< i (length arr)))
      (setf (aref arr i) val))
     (t (lamedh-error (format nil "ASET: index ~D out of bounds for array of length ~D" i (length arr))))))

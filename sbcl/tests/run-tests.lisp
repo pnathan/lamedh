@@ -34,6 +34,7 @@
     "80-kernel-conformance" "90-bitwise" "95-stdlib-batteries"
     "96-format-and-io" "97-common-forms" "97-ieee-floats" "97-no-ratios"
     "97-port-regressions" "97-printer" "97-recursion-limit" "97-fuel-fence"
+    "97-fuel-prices"
     "97-reference-builtins"))
 
 (dolist (name *test-files*)
