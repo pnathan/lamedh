@@ -33,6 +33,7 @@
 - [Special Forms](special_forms.md)
 - [Lamedh Core](core.md)
 - [Core Inventory](core-inventory.md)
+- [Fuel](fuel.md)
 - [Standard Library](standard_library.md)
 
 # Tooling

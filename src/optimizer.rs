@@ -13,18 +13,22 @@
 //! ## Safe transforms implemented
 //!
 //! - **Constant folding**: `(+ 1 2)` → `3`, `(* 3 4)` → `12`
-//! - **Algebraic identities**: `(+ x 0)` → `x`, `(* x 1)` → `x`, `(* x 0)` → `0`
 //! - **Branch elimination**: `(if t a b)` → `a`, `(if nil a b)` → `b`
-//! - **Dead code in PROGN**: pure non-final forms are dropped; `(progn x)` → `x`
+//! - **Dead code in PROGN**: non-final forms with no effect that cannot signal
+//!   are dropped; `(progn x)` → `x`
 //!
 //! ## Intentionally not applied
 //!
-//! - Folding inside fexpr/vau operands (they see unevaluated forms)
+//! - Rewriting anything outside an evaluation position (macro, fexpr and vau
+//!   operands, quoted data, clause data)
+//! - Algebraic identities such as `(+ x 0)` → `x`: they are wrong unless `x`
+//!   is known to be a number. `OPTIMIZE-FORM` applies them to `INT64`
+//!   parameters of `DEFUN-TYPED`.
 //! - Any transform requiring side-effect evaluation
 //! - Macro expansion (done lazily at eval time so redefinition works)
 
 use crate::environment::Environment;
-use crate::{LispError, LispVal, Shared};
+use crate::{LispError, LispVal, Shared, SharedCell, Symbol};
 
 /// Fold a pure arithmetic/numeric call on literal arguments.
 /// Returns `Some(result)` if all args are literals and the op is safe.
@@ -77,109 +81,55 @@ fn try_fold_numeric(op: &str, args: &[LispVal]) -> Option<LispVal> {
     }
 }
 
-/// Apply algebraic identity reductions for arithmetic ops with one literal arg.
-/// e.g. `(+ x 0)` → `x`, `(* x 1)` → `x`
-fn try_algebraic_identity(op: &str, args: &[LispVal]) -> Option<LispVal> {
-    if args.len() != 2 {
-        return None;
-    }
-    let (a, b) = (&args[0], &args[1]);
-    match op {
-        "+" | "-" => {
-            if let LispVal::Number(0) = b {
-                return Some(a.clone());
-            }
-            if op == "+"
-                && let LispVal::Number(0) = a
-            {
-                return Some(b.clone());
-            }
-            None
-        }
-        "*" => {
-            if let LispVal::Number(1) = b {
-                return Some(a.clone());
-            }
-            if let LispVal::Number(1) = a {
-                return Some(b.clone());
-            }
-            if let LispVal::Number(0) = b {
-                return Some(LispVal::Number(0));
-            }
-            if let LispVal::Number(0) = a {
-                return Some(LispVal::Number(0));
-            }
-            None
-        }
-        "/" => {
-            if let LispVal::Number(1) = b {
-                return Some(a.clone());
-            }
-            None
-        }
-        _ => None,
-    }
+/// Value cell still holds a primitive: unbound (a bare test environment) or a
+/// builtin. A user redefinition makes the name an ordinary function (#225).
+fn is_primitive(sym: &Shared<SharedCell<Symbol>>) -> bool {
+    matches!(sym.borrow().value, Some(LispVal::Builtin(_)) | None)
 }
 
-/// Returns true if an expression is "pure" (no side effects, safe to drop).
-/// Conservative: only literals and QUOTE are unconditionally pure.
-fn is_pure(expr: &LispVal) -> bool {
+/// Returns true if evaluating `expr` has no effect and cannot signal, so it
+/// may be deleted. `bound` holds the ids of lexically bound names.
+///
+/// "Pure" is not enough: `(car 5)` has no side effect but raises (#788).
+fn is_total(expr: &LispVal, bound: &[u32]) -> bool {
     match expr {
         LispVal::Number(_)
+        | LispVal::Char(_)
         | LispVal::Float(_)
         | LispVal::Float32(_)
         | LispVal::String(_)
         | LispVal::Nil => true,
-        LispVal::Symbol(_) => true, // reading a variable is pure (no side effects)
-        LispVal::Cons(cell2) => {
-            let car = &cell2.car;
-            let cdr = &cell2.cdr;
-            // (quote ...) is always pure
-            if let LispVal::Symbol(s) = car
-                && s.borrow().name == "QUOTE"
-            {
-                return true;
-            }
-            // (+ ...) (- ...) (* ...) (/) on pure args — pure, but only
-            // when the symbol still holds its builtin binding (#225).
-            if let LispVal::Symbol(s) = car {
+        LispVal::Symbol(s) => {
+            let sym = s.borrow();
+            sym.name == "T"
+                || sym.name.starts_with(':')
+                || sym.value.is_some()
+                || bound.contains(&sym.id)
+        }
+        LispVal::Cons(cell) => {
+            let LispVal::Symbol(s) = &cell.car else {
+                return false;
+            };
+            let Some(args) = list_to_vec(&cell.cdr) else {
+                return false;
+            };
+            let (name, id) = {
                 let sym = s.borrow();
-                let name = &sym.name;
-                let still_builtin = matches!(sym.value, Some(LispVal::Builtin(_)) | None);
-                if still_builtin
-                    && matches!(
-                        name.as_str(),
-                        "+" | "-"
-                            | "*"
-                            | "/"
-                            | "CAR"
-                            | "CDR"
-                            | "CONS"
-                            | "NULL"
-                            | "ATOM"
-                            | "EQ"
-                            | "NOT"
-                    )
-                {
-                    drop(sym);
-                    let mut rest = cdr;
-                    loop {
-                        match rest {
-                            LispVal::Nil => return true,
-                            LispVal::Cons(cell1) => {
-                                let car = &cell1.car;
-                                let cdr = &cell1.cdr;
-                                if !is_pure(car) {
-                                    return false;
-                                }
-                                rest = cdr;
-                            }
-                            _ => return false,
-                        }
-                    }
-                }
+                (sym.name.clone(), sym.id)
+            };
+            if name == "QUOTE" {
+                return args.len() == 1;
             }
-            false
+            let arity_ok = match name.as_str() {
+                "LIST" => true,
+                "CONS" | "EQ" => args.len() == 2,
+                "NOT" | "NULL" | "ATOM" => args.len() == 1,
+                _ => false,
+            };
+            arity_ok
+                && !bound.contains(&id)
+                && is_primitive(s)
+                && args.iter().all(|a| is_total(a, bound))
         }
         _ => false,
     }
@@ -212,164 +162,210 @@ fn list_to_vec(v: &LispVal) -> Option<Vec<LispVal>> {
 
 /// Recursively rewrite `expr` into a semantically equivalent, cheaper form.
 ///
-/// This is a **pure** function: it does not call `eval`, does not inspect the
-/// runtime environment, and has no observable side effects.  It is safe to call
-/// on any expression before or instead of evaluating it.
+/// This is a **pure** function: it does not call `eval` and has no observable
+/// side effects. It reads only the global value cells of the symbols in
+/// `expr`, to tell which operators evaluate their operands.
 ///
-/// Atoms and quoted forms are returned unchanged.  Compound forms are walked
-/// recursively; each sub-expression is optimized before the parent form applies
-/// its own reduction rule (e.g. constant folding requires that arguments have
-/// already been reduced to literals).
+/// Only forms in *evaluation positions* are rewritten (#786): the evaluated
+/// parts of the special forms listed below, and the operands of builtins,
+/// lambdas and typed functions. Quoted data, quasiquote templates and the
+/// operands of macros, fexprs, operatives and unknown or locally bound
+/// operators are returned exactly as written.
 ///
 /// Returns the original value cloned if no rewrite applies.
 pub fn optimize(expr: &LispVal) -> LispVal {
-    match expr {
-        // Atoms and literals are already optimal
-        LispVal::Number(_)
-        | LispVal::Char(_)
-        | LispVal::Float(_)
-        | LispVal::Float32(_)
-        | LispVal::String(_)
-        | LispVal::Nil
-        | LispVal::Symbol(_)
-        | LispVal::Builtin(_)
-        | LispVal::Lambda(_)
-        | LispVal::Fexpr(_)
-        | LispVal::Macro(_)
-        | LispVal::Vau(_)
-        | LispVal::HashTable(_)
-        | LispVal::Native(_)
-        | LispVal::Environment(_)
-        | LispVal::Array(_)
-        | LispVal::TypedArray(_)
-        | LispVal::Struct(_)
-        | LispVal::Extension(_)
-        | LispVal::Error(_)
-        | LispVal::Port(_)
-        | LispVal::NetHandle(_)
-        | LispVal::OsChild(_) => expr.clone(),
-        #[cfg(feature = "concurrency")]
-        LispVal::Channel(_) => expr.clone(),
+    let mut bound = Vec::new();
+    redefined_ids(expr, &mut bound);
+    rewrite(expr, &mut bound)
+}
 
-        LispVal::Cons(cell) => {
-            let head = &cell.car;
-            let rest = &cell.cdr;
-            // Try to recognize known special forms by head symbol
-            if let LispVal::Symbol(s) = head {
-                let name = s.borrow().name.clone();
-                match name.as_str() {
-                    // QUOTE: don't recurse into the quoted form
-                    "QUOTE" => return expr.clone(),
-
-                    // QUASIQUOTE: don't recurse (may contain UNQUOTE)
-                    "QUASIQUOTE" => return expr.clone(),
-
-                    // IF: branch elimination on literal condition. Only the
-                    // three-operand form is touched: any other arity is an
-                    // error the evaluator must still raise (#506), so it is
-                    // never folded into a value.
-                    "IF" => {
-                        if let Some(args) = list_to_vec(rest)
-                            && args.len() == 3
-                        {
-                            let cond = optimize(&args[0]);
-                            match &cond {
-                                LispVal::Nil => {
-                                    // (if nil then else) -> else
-                                    return optimize(&args[2]);
-                                }
-                                LispVal::Number(_)
-                                | LispVal::String(_)
-                                | LispVal::Float(_)
-                                | LispVal::Float32(_) => {
-                                    // Truthy literal condition: (if <truthy> then else) -> then
-                                    return optimize(&args[1]);
-                                }
-                                LispVal::Symbol(sym) if sym.borrow().name == "T" => {
-                                    // (if t then else) -> then
-                                    return optimize(&args[1]);
-                                }
-                                _ => {
-                                    // Unknown condition: optimize both branches
-                                    let parts = vec![cond, optimize(&args[1]), optimize(&args[2])];
-                                    return LispVal::cons(head.clone(), vec_to_list(parts));
-                                }
-                            }
-                        }
-                    }
-
-                    // PROGN: dead-code elimination on non-final pure forms
-                    "PROGN" => {
-                        if let Some(forms) = list_to_vec(rest) {
-                            if forms.is_empty() {
-                                return LispVal::Nil;
-                            }
-                            // Optimize each form
-                            let mut opt_forms: Vec<LispVal> = forms.iter().map(optimize).collect();
-                            // Drop pure non-final forms (dead code)
-                            let last = opt_forms.pop().unwrap();
-                            let kept: Vec<LispVal> =
-                                opt_forms.into_iter().filter(|f| !is_pure(f)).collect();
-                            if kept.is_empty() {
-                                // Single effective form: unwrap the PROGN
-                                return last;
-                            }
-                            let mut all = kept;
-                            all.push(last);
-                            return LispVal::cons(head.clone(), vec_to_list(all));
-                        }
-                    }
-
-                    // Arithmetic: constant folding + algebraic identities.
-                    // Only fold when the symbol's value cell still holds the
-                    // builtin — a user redefinition (or shadowing) makes the
-                    // name impure (#225).
-                    "+" | "-" | "*" | "/" => {
-                        if let Some(args) = list_to_vec(rest) {
-                            let opt_args: Vec<LispVal> = args.iter().map(optimize).collect();
-                            let is_builtin =
-                                matches!(s.borrow().value, Some(LispVal::Builtin(_)) | None);
-                            if is_builtin {
-                                if let Some(folded) = try_fold_numeric(&name, &opt_args) {
-                                    return folded;
-                                }
-                                if let Some(simplified) = try_algebraic_identity(&name, &opt_args) {
-                                    return simplified;
-                                }
-                            }
-                            return LispVal::cons(head.clone(), vec_to_list(opt_args));
-                        }
-                    }
-
-                    // Special forms that take unevaluated arguments: don't recurse
-                    "VAU" | "$VAU" | "LAMBDA" | "DEFEXPR" | "DEFMACRO" | "FUNCTION" | "LABEL"
-                    | "DEFINE" | "DEF" | "DEFUN" | "GO" | "RETURN" | "SETQ" | "DEFDYNAMIC"
-                    | "DEFVAR" => {
-                        return expr.clone();
-                    }
-
-                    _ => {
-                        // General: optimize each subexpression
-                        let opt_head = optimize(head);
-                        if let Some(args) = list_to_vec(rest) {
-                            let opt_args: Vec<LispVal> = args.iter().map(optimize).collect();
-                            return LispVal::cons(opt_head, vec_to_list(opt_args));
-                        }
-                    }
-                }
-            }
-
-            // Non-symbol head or irregular list: optimize head and each element
-            let opt_head = optimize(head);
-            if let Some(args) = list_to_vec(rest) {
-                let opt_args: Vec<LispVal> = args.iter().map(optimize).collect();
-                LispVal::cons(opt_head, vec_to_list(opt_args))
-            } else {
-                // Improper list (dotted pair): optimize both sides
-                LispVal::cons(opt_head, optimize(rest))
-            }
+/// The functions `expr` itself redefines: its calls to them mean something
+/// else than they do now, so they are treated as locally bound.
+fn redefined_ids(expr: &LispVal, out: &mut Vec<u32>) {
+    let LispVal::Cons(cell) = expr else {
+        return;
+    };
+    if let LispVal::Symbol(s) = &cell.car {
+        let name = s.borrow().name.clone();
+        if name == "QUOTE" {
+            return;
+        }
+        if matches!(
+            name.as_str(),
+            "DEF" | "DEFINE" | "DEFUN" | "DEFUN*" | "DEFMACRO" | "DEFEXPR" | "SETQ"
+        ) && let LispVal::Cons(rest) = &cell.cdr
+            && let LispVal::Symbol(target) = &rest.car
+            && target.borrow().value.is_some()
+        {
+            out.push(target.borrow().id);
         }
     }
+    redefined_ids(&cell.car, out);
+    redefined_ids(&cell.cdr, out);
+}
+
+fn symbol_id(v: &LispVal) -> Option<u32> {
+    match v {
+        LispVal::Symbol(s) => Some(s.borrow().id),
+        _ => None,
+    }
+}
+
+/// The names a `DEFUN-TYPED` parameter list `((name type) ...)` binds.
+fn param_ids(params: &LispVal, out: &mut Vec<u32>) {
+    for p in list_to_vec(params).unwrap_or_default() {
+        match &p {
+            LispVal::Cons(c) => out.extend(symbol_id(&c.car)),
+            other => out.extend(symbol_id(other)),
+        }
+    }
+}
+
+fn rewrite_all(forms: &[LispVal], bound: &mut Vec<u32>) -> Vec<LispVal> {
+    forms.iter().map(|f| rewrite(f, bound)).collect()
+}
+
+fn rewrite(expr: &LispVal, bound: &mut Vec<u32>) -> LispVal {
+    let LispVal::Cons(cell) = expr else {
+        return expr.clone();
+    };
+    let head = &cell.car;
+    let Some(args) = list_to_vec(&cell.cdr) else {
+        return expr.clone();
+    };
+    let rebuild = |parts: Vec<LispVal>| LispVal::cons(head.clone(), vec_to_list(parts));
+
+    let LispVal::Symbol(s) = head else {
+        // ((lambda ...) args): the operands are evaluated.
+        let lambda_head = matches!(head, LispVal::Cons(c)
+            if matches!(&c.car, LispVal::Symbol(s) if s.borrow().name == "LAMBDA"));
+        return if lambda_head {
+            rebuild(rewrite_all(&args, bound))
+        } else {
+            expr.clone()
+        };
+    };
+    let (name, id, special) = {
+        let sym = s.borrow();
+        (sym.name.clone(), sym.id, sym.special_form.is_some())
+    };
+
+    if special {
+        return match name.as_str() {
+            // Branch elimination on a literal condition. Only the
+            // three-operand form is touched: any other arity is an error the
+            // evaluator must still raise (#506).
+            "IF" if args.len() == 3 => {
+                let cond = rewrite(&args[0], bound);
+                let truthy = match &cond {
+                    LispVal::Nil => Some(false),
+                    LispVal::Number(_)
+                    | LispVal::String(_)
+                    | LispVal::Float(_)
+                    | LispVal::Float32(_) => Some(true),
+                    LispVal::Symbol(sym) if sym.borrow().name == "T" => Some(true),
+                    _ => None,
+                };
+                match truthy {
+                    Some(true) => rewrite(&args[1], bound),
+                    Some(false) => rewrite(&args[2], bound),
+                    None => rebuild(vec![
+                        cond,
+                        rewrite(&args[1], bound),
+                        rewrite(&args[2], bound),
+                    ]),
+                }
+            }
+            // Dead-code elimination of non-final forms that cannot matter.
+            "PROGN" => {
+                let mut forms = rewrite_all(&args, bound);
+                let Some(last) = forms.pop() else {
+                    return LispVal::Nil;
+                };
+                forms.retain(|f| !is_total(f, bound));
+                if forms.is_empty() {
+                    return last;
+                }
+                forms.push(last);
+                rebuild(forms)
+            }
+            "AND" | "OR" | "WHILE" | "CATCH" | "THROW" | "UNWIND-PROTECT" => {
+                rebuild(rewrite_all(&args, bound))
+            }
+            "COND" => {
+                let Some(clauses) = args.iter().map(list_to_vec).collect::<Option<Vec<_>>>() else {
+                    return expr.clone();
+                };
+                rebuild(
+                    clauses
+                        .iter()
+                        .map(|c| vec_to_list(rewrite_all(c, bound)))
+                        .collect(),
+                )
+            }
+            "LET" | "LET*" if args.len() >= 2 => {
+                let Some(pairs) = list_to_vec(&args[0])
+                    .and_then(|bs| bs.iter().map(list_to_vec).collect::<Option<Vec<_>>>())
+                else {
+                    return expr.clone();
+                };
+                if pairs
+                    .iter()
+                    .any(|p| p.len() != 2 || symbol_id(&p[0]).is_none())
+                {
+                    return expr.clone();
+                }
+                let depth = bound.len();
+                let sequential = name == "LET*";
+                let mut new_pairs = Vec::new();
+                for p in &pairs {
+                    let init = rewrite(&p[1], bound);
+                    new_pairs.push(vec_to_list(vec![p[0].clone(), init]));
+                    if sequential {
+                        bound.extend(symbol_id(&p[0]));
+                    }
+                }
+                if !sequential {
+                    bound.extend(pairs.iter().filter_map(|p| symbol_id(&p[0])));
+                }
+                let mut parts = vec![vec_to_list(new_pairs)];
+                parts.extend(rewrite_all(&args[1..], bound));
+                bound.truncate(depth);
+                rebuild(parts)
+            }
+            // (defun-typed spec params body...): only the body is code.
+            "DEFUN-TYPED" if args.len() >= 3 => {
+                let depth = bound.len();
+                param_ids(&args[1], bound);
+                let mut parts = args[..2].to_vec();
+                parts.extend(rewrite_all(&args[2..], bound));
+                bound.truncate(depth);
+                rebuild(parts)
+            }
+            _ => expr.clone(),
+        };
+    }
+
+    if bound.contains(&id) {
+        return expr.clone();
+    }
+    let arithmetic = matches!(name.as_str(), "+" | "-" | "*" | "/");
+    let applicative = match &s.borrow().value {
+        Some(LispVal::Builtin(_) | LispVal::Lambda(_) | LispVal::Native(_)) => true,
+        None => arithmetic,
+        _ => false,
+    };
+    if !applicative {
+        return expr.clone();
+    }
+    let opt_args = rewrite_all(&args, bound);
+    if arithmetic
+        && is_primitive(s)
+        && let Some(folded) = try_fold_numeric(&name, &opt_args)
+    {
+        return folded;
+    }
+    rebuild(opt_args)
 }
 
 /// Optimize `expr` and then evaluate the result in `env`.
@@ -451,25 +447,12 @@ mod tests {
     }
 
     #[test]
-    fn test_algebraic_add_zero() {
+    fn test_no_identities_without_types() {
         let env = e();
-        let expr = list(vec![sym("+", &env), sym("X", &env), num(0)]);
-        // (+ X 0) -> X: the symbol should be preserved
-        assert_eq!(p(&optimize(&expr)), "X");
-    }
-
-    #[test]
-    fn test_algebraic_mul_one() {
-        let env = e();
-        let expr = list(vec![sym("*", &env), sym("X", &env), num(1)]);
-        assert_eq!(p(&optimize(&expr)), "X");
-    }
-
-    #[test]
-    fn test_algebraic_mul_zero() {
-        let env = e();
-        let expr = list(vec![sym("*", &env), sym("X", &env), num(0)]);
-        assert_eq!(optimize(&expr), num(0));
+        for (op, n) in [("+", 0), ("*", 1), ("*", 0)] {
+            let expr = list(vec![sym(op, &env), sym("X", &env), num(n)]);
+            assert_eq!(p(&optimize(&expr)), p(&expr));
+        }
     }
 
     #[test]
