@@ -37,7 +37,7 @@ import subprocess
 import sys
 from concurrent.futures import ThreadPoolExecutor
 
-EXPECTED_SUBSET = 37
+EXPECTED_SUBSET = 39
 EXPECTED_TOTAL = 145
 TIMEOUT_S = 120
 

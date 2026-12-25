@@ -1,16 +1,15 @@
 # v0.5.1 — unreleased
 
-- **Lean Lamedh: modules, files and typed definitions (#1021).** `require`
-  loads the optional library modules, `read-file`, `file-exists-p` and
-  `read-string` work, `with-capabilities` takes a computed list,
-  `check-type` of a form (by the portable checker) and
-  `defun-typed` (which defines the untyped function) and `exit`
-  (an error inside a fence, as in Rust) are defined.
-  `skin/lamedh FILE [ARG...]` now passes the arguments after the program as
-  `*ARGV*` instead of loading them as further files. Still unsupported: the
-  native compiler (`explain-compile`), fuel, sockets, and the host builtins
-  that write, list or load files, run a shell or call the operating system. 48 of the 54
-  programs in `examples/` now give Rust's stdout and exit status.
+- **The `net-tls` cargo feature compiles again (#1032).**
+
+- **Performance: a request on a reused HTTP connection no longer takes an
+  extra 40 ms or so (#984).** TCP streams now set `TCP_NODELAY`, so a second
+  small write goes out at once instead of waiting for the peer to acknowledge
+  the first, and `http` writes each message head in one piece. TCP reads are
+  buffered, so reading a line no longer costs a syscall per byte. Writes are
+  not buffered: nothing needs a flush that did not need one before. A program
+  that makes many small writes now sends many small packets; join them first
+  if that matters.
 
 - **Lean Lamedh gains builtins that Rust has (#1017).** `define`, `defun*`,
   `explode`, `implode`, `maknam`, `index`, `plist`, `evlis`, `evcon`,
@@ -103,6 +102,17 @@
   division and bits, output, and `eval` of `setq`, `function` and
   `handler-case`. Not supported: `float32` and transcendental functions
   (#1019). Rust behavior is unchanged.
+- **Lean Lamedh: modules, files and typed definitions (#1021).** `require`
+  loads the optional library modules, `read-file`, `file-exists-p` and
+  `read-string` work, `with-capabilities` takes a computed list,
+  `check-type` of a form (by the portable checker) and
+  `defun-typed` (which defines the untyped function) and `exit`
+  (an error inside a fence, as in Rust) are defined.
+  `skin/lamedh FILE [ARG...]` now passes the arguments after the program as
+  `*ARGV*` instead of loading them as further files. Still unsupported: the
+  native compiler (`explain-compile`), fuel, sockets, and the host builtins
+  that write, list or load files, run a shell or call the operating system. 48 of the 54
+  programs in `examples/` now give Rust's stdout and exit status.
 - **Lean Lamedh has dynamic variables, so restarts work (#1020).**
   `defdynamic`/`defvar` names are bound dynamically by `let`, `let*`,
   parameters, `prog` and `for`, and `lib/16-conditions.lisp` restarts run. A
