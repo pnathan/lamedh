@@ -1,5 +1,8 @@
 # v0.5.1 — unreleased
 
+- **Lean Lamedh has `describe` and `current-environment` (#1017).** Core gains
+  `$function-info`, `$env-bindings` and `$env-table`. A docstring given to
+  `defmacro`, `defexpr`, `defvar` or `defdynamic` is now kept there.
 - **New code costs its size under a fuel budget (#809).** A form costs a unit for
   each cons when it enters: at the top level, through `eval`, or as the expansion
   of a macro. The expander's work and the size of the expansion are paid for
