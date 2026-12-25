@@ -111,3 +111,11 @@
 (def null (lambda (x) (eq x nil)))
 (def consp (lambda (x) (not (atom x))))
 ($t (eq before (cost (lambda () (list 1 (car nil))))))
+
+;; No tag of a program equals the one that exhaustion is thrown to.
+($t (with-fuel 50 (catch (list nil) (while t 1)) 'escaped))
+($t (with-fuel 50 (catch (array 1) (while t 1)) 'escaped))
+
+;; A dotted rest name is not among the names that cost.
+($t (cost (lambda () (lambda (a b c d e f g . h) 1))))
+($t (cost (lambda () (lambda (a b c d e f &rest h) 1))))

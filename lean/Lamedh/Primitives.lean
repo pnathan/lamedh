@@ -536,7 +536,7 @@ def KOut.run (r : KOut) (s : Store) : Outcome :=
   | .fuel (some n) v =>
     let b := s.budget
     if b.own then
-      let (l, s₁) := s.alloc (.cons .nil .nil)
+      let (l, s₁) := s.alloc .exhaustion
       .ok v (s₁.withBudget { Budget.nested .none n (.loc l) with own := true })
     else .ok v (s.withBudget { b with left := some n })
   | .payer p v => .ok v (s.payAs p)

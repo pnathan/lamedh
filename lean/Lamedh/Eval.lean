@@ -526,7 +526,7 @@ def budgetOf : Value → Option Nat
 a new tag. -/
 def Store.enterFence (s : Store) (u : Nat) : Store :=
   let b := s.budget
-  let (l, s₁) := s.alloc (.cons .nil .nil)
+  let (l, s₁) := s.alloc .exhaustion
   s₁.withBudget (b.nested (b.grant u) (.loc l))
 
 /-- The store after the fence that `b` granted `g` units. -/
@@ -534,8 +534,11 @@ def Store.leaveFence (s : Store) (b : Budget) (g : Nat) : Store :=
   let inner := s.budget
   s.withBudget (b.resume g inner)
 
-/-- Is a throw to `t` the exhaustion of the budget in force? -/
-def Store.exhaustedBy (s : Store) (t : Value) : Bool := s.budget.spent && t == s.budget.tag
+/-- Is a throw to `t` the exhaustion of a budget, in force or not? -/
+def Store.isExhaustion (s : Store) (t : Value) : Bool :=
+  match t with
+  | .loc l => s.cells l == some .exhaustion
+  | _ => false
 
 /-- The message of exhaustion. -/
 def exhaustedText : String := "fuel exhausted (kernel step budget)"
@@ -845,7 +848,7 @@ def specialTerm (s : Store) (p : Payer) (tr free : Value → Term) (x : String)
     | ps :: forms =>
       match paramsOf s ps with
       | some (xs, r) =>
-        some (p.names (xs.length + r.toList.length) (lambdaTerm (dynamicNames s) xs r (body forms)))
+        some (p.names (listParts s (s.nextFree + 1) ps).1.length (lambdaTerm (dynamicNames s) xs r (body forms)))
       | none => some (malformed "LAMBDA")
     | [] => some (malformed "LAMBDA")
   | "VAU" | "$VAU" =>

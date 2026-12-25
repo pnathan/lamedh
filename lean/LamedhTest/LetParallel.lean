@@ -182,7 +182,7 @@ theorem kapply_pres (l : Nat) (p : KPrim) (vs : List Value) (s : Store) :
     | some n =>
       simp only
       split
-      · exact PresL.alloc l s (.cons .nil .nil)
+      · exact PresL.alloc l s .exhaustion
       · exact fun _ _ h hl => ⟨h, hl⟩
   case fail => exact OP.raise _ _ _
   case list vs => exact allocList_pres l s vs
@@ -683,7 +683,7 @@ theorem eval_pres (l : Nat) : ∀ n s ρ t, OP l s (eval n s ρ t) := by
       · simp only
         split
         · exact leaveFence_pres (OP.trans h1 (OP.trans
-            (show PresL l s₁ (s₁.enterFence _) from PresL.alloc l s₁ (.cons .nil .nil)) (ih _ _ _)))
+            (show PresL l s₁ (s₁.enterFence _) from PresL.alloc l s₁ .exhaustion) (ih _ _ _)))
         · exact OP.trans h1 (OP.raise _ _ _)
       · exact h1
       · exact h1

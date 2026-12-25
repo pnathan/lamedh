@@ -379,7 +379,7 @@ theorem kapply_good (p : KPrim) (vs : List Value) {s : Store} (h : s.Closed) :
     | some n =>
       simp only
       split
-      · exact (alloc_good h (.cons .nil .nil) trivial).congr rfl rfl
+      · exact (alloc_good h .exhaustion trivial).congr rfl rfl
       · exact (Good.refl h).congr rfl rfl
   case fail => exact raise_good h _
   case list vs => exact allocList_good vs h
@@ -396,7 +396,7 @@ theorem kapply_good (p : KPrim) (vs : List Value) {s : Store} (h : s.Closed) :
   all_goals exact alloc_good h _ trivial
 
 theorem enterFence_good {s : Store} (h : s.Closed) (u : Nat) : Good s (s.enterFence u) :=
-  (alloc_good h (.cons .nil .nil) trivial).congr rfl rfl
+  (alloc_good h .exhaustion trivial).congr rfl rfl
 
 theorem leaveFence_good {s₀ : Store} {b : Budget} {g : Nat} {o : Outcome} (h : GoodO s₀ o) :
     GoodO s₀ (leaveFence b g o) := by

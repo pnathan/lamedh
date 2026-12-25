@@ -74,6 +74,11 @@ inductive Cell where
   | record : String → List Value → Cell
 deriving BEq
 
+/-- The cell that the exhaustion of a budget is thrown to. It is an array, as
+`catch` compares two of those by identity: no tag that a program makes equals
+it. -/
+def Cell.exhaustion : Cell := .array .any #[.sym "$K-EXHAUSTION"]
+
 /-- Can the contents of this cell change? Every other cell is written once,
 when it is allocated. -/
 def Cell.isMutable : Cell → Bool

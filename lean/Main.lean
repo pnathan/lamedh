@@ -197,7 +197,7 @@ def runForms (lib path : String) (table : Option Nat) (ρ : Env) :
       IO.print s₁.out
       return .error (n.toNat % 256).toUInt32
     | some (.throw tag v s₁) =>
-      fail path s₁ (if s₁.exhaustedBy tag then exhaustedText
+      fail path s₁ (if s₁.isExhaustion tag then exhaustedText
         else s!"no catch for tag {prin1 s₁ tag} (value {prin1 s₁ v})")
     | some .outOfFuel | none => fail path Store.empty "step limit"
 
@@ -218,7 +218,7 @@ def valueText (lib : String) (table : Option Nat) (s : Store) (ρ : Env) (ds : L
     | some (.ok v s₁) => text := prin1 s₁ v; s := s₁
     | some (.err c s₁) => return ("ERROR", conditionText s₁ c)
     | some (.throw tag _ s₁) => 
-      return ("ERROR", if s₁.exhaustedBy tag then exhaustedText
+      return ("ERROR", if s₁.isExhaustion tag then exhaustedText
         else s!"no catch for tag {prin1 s₁ tag}")
     | _ => return ("ERROR", "step limit")
   return (text, "")
