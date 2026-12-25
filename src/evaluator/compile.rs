@@ -170,15 +170,54 @@ pub(super) fn compile_lambda_body(
     params: &LispVal,
     body: &LispVal,
     number: u32,
-) -> Shared<crate::Code> {
-    with_compile_number(number, || {
-        let _g = ScopeGuard::push(param_scope_level(params));
-        compile(body)
+    env: &Shared<Environment>,
+) -> Result<Shared<crate::Code>, LispError> {
+    elaborate(env, || {
+        with_compile_number(number, || {
+            let _g = ScopeGuard::push(param_scope_level(params));
+            compile(body)
+        })
     })
 }
 
+/// Does a form around the one being compiled bind the symbol `id`?
+pub(super) fn scope_binds(id: u32) -> bool {
+    COMPILE_SCOPE.with_borrow(|stack| {
+        stack.iter().any(|level| {
+            let (ScopeLevel::Slot(ids) | ScopeLevel::Opaque(ids) | ScopeLevel::SlotPrefix(ids, _)) =
+                level;
+            ids.contains(&id)
+        })
+    })
+}
+
+/// Run `f` with an empty scope stack, and give it the ids that the stack
+/// bound.
+pub(super) fn outside_scope<T>(f: impl FnOnce(Vec<u32>) -> T) -> T {
+    let saved = SavedScope(COMPILE_SCOPE.take());
+    let ids = saved
+        .0
+        .iter()
+        .flat_map(|level| {
+            let (ScopeLevel::Slot(ids) | ScopeLevel::Opaque(ids) | ScopeLevel::SlotPrefix(ids, _)) =
+                level;
+            ids.iter().copied()
+        })
+        .collect();
+    f(ids)
+}
+
+/// Puts a scope stack back.
+struct SavedScope(Vec<ScopeLevel>);
+
+impl Drop for SavedScope {
+    fn drop(&mut self) {
+        COMPILE_SCOPE.set(std::mem::take(&mut self.0));
+    }
+}
+
 /// Compile as of proclamation `number`.
-fn with_compile_number<T>(number: u32, f: impl FnOnce() -> T) -> T {
+pub(super) fn with_compile_number<T>(number: u32, f: impl FnOnce() -> T) -> T {
     let outer = COMPILE_NUMBER.replace(number);
     let out = f();
     COMPILE_NUMBER.set(outer);
@@ -215,7 +254,7 @@ fn compile_inner(form: &LispVal) -> crate::Code {
                 Code::Const(form.clone())
             } else if has_special {
                 // A bare special-form name used as a value — very rare, fall back.
-                Code::Interp(form.clone())
+                Code::Interp(seal(form))
             } else if let Some((depth, slot)) = scope_lookup(&s.borrow()) {
                 // Compile-time-resolved lexical parameter (issue #200 M3).
                 Code::LocalGet {
@@ -237,7 +276,7 @@ fn compile_inner(form: &LispVal) -> crate::Code {
 
         // Lambdas, builtins, etc. that appear as source forms are unusual;
         // the tree-walker handles them correctly so just fall back.
-        _ => crate::Code::Interp(form.clone()),
+        _ => crate::Code::Interp(seal(form)),
     }
 }
 
@@ -256,7 +295,7 @@ fn compile_cons(car: &LispVal, rest: &LispVal, form: &LispVal) -> crate::Code {
                         let datum = &cell.car;
                         Code::Const(datum.clone())
                     } else {
-                        Code::Interp(form.clone())
+                        Code::Interp(seal(form))
                     }
                 }
                 Some(SpecialForm::If) => compile_if(rest, form),
@@ -266,23 +305,38 @@ fn compile_cons(car: &LispVal, rest: &LispVal, form: &LispVal) -> crate::Code {
                 Some(SpecialForm::LetStar) => compile_let_star(rest, form),
                 Some(SpecialForm::And) => match safe_list_to_vec(rest) {
                     Some(v) => Code::And(v.iter().map(compile).collect()),
-                    None => Code::Interp(form.clone()),
+                    None => Code::Interp(seal(form)),
                 },
                 Some(SpecialForm::Or) => match safe_list_to_vec(rest) {
                     Some(v) => Code::Or(v.iter().map(compile).collect()),
-                    None => Code::Interp(form.clone()),
+                    None => Code::Interp(seal(form)),
                 },
                 Some(SpecialForm::Setq) => compile_setq(rest, form),
                 Some(SpecialForm::UnwindProtect) => compile_unwind_protect(rest, form),
                 Some(SpecialForm::While) => compile_while(rest, form),
                 Some(SpecialForm::For) => compile_for(rest, form),
                 Some(SpecialForm::Lambda) => compile_lambda(rest, form),
+                Some(SpecialForm::Function) => match rest {
+                    // `#'(lambda ...)` is the lambda.
+                    LispVal::Cons(arg)
+                        if arg.cdr == LispVal::Nil
+                            && let LispVal::Cons(l) = &arg.car
+                            && let LispVal::Symbol(s) = &l.car
+                            && s.borrow().special_form == Some(SpecialForm::Lambda) =>
+                    {
+                        compile_lambda(&l.cdr, form)
+                    }
+                    _ => Code::Interp(form.clone()),
+                },
                 Some(_) => {
                     // All other special forms (defmacro, catch, prog, …):
                     // fall back to the tree-walker.
-                    Code::Interp(form.clone())
+                    Code::Interp(seal(form))
                 }
                 None => {
+                    if let Some(m) = macro_at_compile_time(s) {
+                        return compile_macro_call(s, m, form);
+                    }
                     // Ordinary symbol in head position → function call.
                     compile_call(car, rest, form)
                 }
@@ -302,7 +356,7 @@ fn compile_if(rest: &LispVal, form: &LispVal) -> crate::Code {
     use crate::Code;
     let forms = match safe_list_to_vec(rest) {
         Some(v) => v,
-        None => return Code::Interp(form.clone()),
+        None => return Code::Interp(seal(form)),
     };
     match forms.len() {
         3 => {
@@ -312,7 +366,7 @@ fn compile_if(rest: &LispVal, form: &LispVal) -> crate::Code {
             Code::If(cond, then, els)
         }
         // Wrong number of sub-forms — tree-walker will give the right error.
-        _ => Code::Interp(form.clone()),
+        _ => Code::Interp(seal(form)),
     }
 }
 
@@ -321,7 +375,7 @@ fn compile_progn(rest: &LispVal, form: &LispVal) -> crate::Code {
     use crate::Code;
     let forms = match safe_list_to_vec(rest) {
         Some(v) => v,
-        None => return Code::Interp(form.clone()),
+        None => return Code::Interp(seal(form)),
     };
     if forms.is_empty() {
         Code::Const(LispVal::Nil)
@@ -339,7 +393,7 @@ fn compile_progn(rest: &LispVal, form: &LispVal) -> crate::Code {
 fn compile_cond(rest: &LispVal, form: &LispVal) -> crate::Code {
     let clauses = match safe_list_to_vec(rest) {
         Some(v) => v,
-        None => return crate::Code::Interp(form.clone()),
+        None => return crate::Code::Interp(seal(form)),
     };
     compile_cond_clauses(&clauses, form)
 }
@@ -383,7 +437,7 @@ fn compile_cond_clauses(clauses: &[LispVal], form: &LispVal) -> crate::Code {
         ));
     }
     let otherwise = match rest {
-        Some(remainder) => Code::Interp(remainder),
+        Some(remainder) => Code::Interp(seal(&remainder)),
         None => Code::Const(LispVal::Nil),
     };
     if compiled.is_empty() {
@@ -407,34 +461,40 @@ fn compile_let(rest: &LispVal, form: &LispVal) -> crate::Code {
     let args = match safe_list_to_vec(rest) {
         Some(v) if v.len() >= 2 => v,
         // Missing binding list or body → fall back (tree-walker gives a good error).
-        _ => return Code::Interp(form.clone()),
+        _ => return Code::Interp(seal(form)),
     };
 
     let binding_forms = match safe_list_to_vec(&args[0]) {
         Some(v) => v,
-        None => return Code::Interp(form.clone()),
+        None => return Code::Interp(seal(form)),
     };
 
-    let mut bindings: Vec<(u32, Shared<Code>)> = Vec::with_capacity(binding_forms.len());
+    // Validate every binder before compiling any init: compiling expands
+    // macros, which must happen once.
+    let mut inits: Vec<(u32, LispVal)> = Vec::with_capacity(binding_forms.len());
     for binding in &binding_forms {
         let pair = match safe_list_to_vec(binding) {
             Some(v) if v.len() == 2 => v,
-            _ => return Code::Interp(form.clone()),
+            _ => return Code::Interp(seal(form)),
         };
         if let LispVal::Symbol(s) = &pair[0] {
             let sb = s.borrow();
             if is_special(&sb) || check_bindable(&sb.name, "LET").is_err() {
                 // Dynamic bindings require RAII guards; constant/keyword
                 // targets must error via the tree-walker (#237) — fall back.
-                return Code::Interp(form.clone());
+                return Code::Interp(seal(form));
             }
             let id = sb.id;
             drop(sb);
-            bindings.push((id, compile(&pair[1])));
+            inits.push((id, pair[1].clone()));
         } else {
-            return Code::Interp(form.clone());
+            return Code::Interp(seal(form));
         }
     }
+    let bindings: Vec<(u32, Shared<Code>)> = inits
+        .iter()
+        .map(|(id, init)| (*id, compile(init)))
+        .collect();
 
     // Body: single form is compiled directly; multiple forms become a Seq
     // so the last is in tail position. The body sees one new run-time
@@ -487,11 +547,11 @@ fn compile_let_star(rest: &LispVal, form: &LispVal) -> crate::Code {
 
     let args = match safe_list_to_vec(rest) {
         Some(v) if v.len() >= 2 => v,
-        _ => return Code::Interp(form.clone()),
+        _ => return Code::Interp(seal(form)),
     };
     let binding_forms = match safe_list_to_vec(&args[0]) {
         Some(v) => v,
-        None => return Code::Interp(form.clone()),
+        None => return Code::Interp(seal(form)),
     };
 
     // Validate every binder before compiling any init, so the scope levels
@@ -500,14 +560,14 @@ fn compile_let_star(rest: &LispVal, form: &LispVal) -> crate::Code {
     for binding in &binding_forms {
         let pair = match safe_list_to_vec(binding) {
             Some(v) if v.len() == 2 => v,
-            _ => return Code::Interp(form.clone()),
+            _ => return Code::Interp(seal(form)),
         };
         let LispVal::Symbol(s) = &pair[0] else {
-            return Code::Interp(form.clone());
+            return Code::Interp(seal(form));
         };
         let sb = s.borrow();
         if is_special(&sb) || check_bindable(&sb.name, "LET*").is_err() {
-            return Code::Interp(form.clone());
+            return Code::Interp(seal(form));
         }
         pairs.push((sb.id, pair[1].clone()));
     }
@@ -579,7 +639,7 @@ fn compile_setq(rest: &LispVal, form: &LispVal) -> crate::Code {
     let forms = match safe_list_to_vec(rest) {
         Some(v) if v.len() % 2 == 0 => v,
         // Odd arg count or dotted list — tree-walker gives the right error.
-        _ => return Code::Interp(form.clone()),
+        _ => return Code::Interp(seal(form)),
     };
     let mut pairs = Vec::with_capacity(forms.len() / 2);
     for pair in forms.as_chunks::<2>().0 {
@@ -596,7 +656,7 @@ fn compile_setq(rest: &LispVal, form: &LispVal) -> crate::Code {
                     compile(&pair[1]),
                 ))
             }
-            _ => return Code::Interp(form.clone()),
+            _ => return Code::Interp(seal(form)),
         }
     }
     Code::SetVar(pairs)
@@ -607,7 +667,7 @@ fn compile_unwind_protect(rest: &LispVal, form: &LispVal) -> crate::Code {
     use crate::Code;
     let forms = match safe_list_to_vec(rest) {
         Some(v) if !v.is_empty() => v,
-        _ => return Code::Interp(form.clone()),
+        _ => return Code::Interp(seal(form)),
     };
     let body = compile(&forms[0]);
     let cleanups = forms[1..].iter().map(compile).collect();
@@ -619,7 +679,7 @@ fn compile_while(rest: &LispVal, form: &LispVal) -> crate::Code {
     use crate::Code;
     let forms = match safe_list_to_vec(rest) {
         Some(v) if !v.is_empty() => v,
-        _ => return Code::Interp(form.clone()),
+        _ => return Code::Interp(seal(form)),
     };
     let cond = compile(&forms[0]);
     let body = forms[1..].iter().map(compile).collect();
@@ -631,21 +691,21 @@ fn compile_for(rest: &LispVal, form: &LispVal) -> crate::Code {
     use crate::Code;
     let args = match safe_list_to_vec(rest) {
         Some(v) if !v.is_empty() => v,
-        _ => return Code::Interp(form.clone()),
+        _ => return Code::Interp(seal(form)),
     };
     let spec = match safe_list_to_vec(&args[0]) {
         Some(v) if v.len() == 3 || v.len() == 4 => v,
-        _ => return Code::Interp(form.clone()),
+        _ => return Code::Interp(seal(form)),
     };
     let var_id = match &spec[0] {
         LispVal::Symbol(s) => {
             let sb = s.borrow();
             if is_special(&sb) || check_bindable(&sb.name, "FOR").is_err() {
-                return Code::Interp(form.clone());
+                return Code::Interp(seal(form));
             }
             sb.id
         }
-        _ => return Code::Interp(form.clone()),
+        _ => return Code::Interp(seal(form)),
     };
     let start = compile(&spec[1]);
     let end = compile(&spec[2]);
@@ -691,7 +751,7 @@ fn compile_lambda(rest: &LispVal, form: &LispVal) -> crate::Code {
     use crate::Code;
     // rest = (params . body_list)
     let LispVal::Cons(cell) = rest else {
-        return Code::Interp(form.clone());
+        return Code::Interp(seal(form));
     };
     let params = &cell.car;
     let body_list = &cell.cdr;
@@ -699,7 +759,7 @@ fn compile_lambda(rest: &LispVal, form: &LispVal) -> crate::Code {
         // An empty or dotted body is a malformed lambda — let the tree-walker
         // produce the canonical error message.
         Some(v) if !v.is_empty() => v,
-        _ => return Code::Interp(form.clone()),
+        _ => return Code::Interp(seal(form)),
     };
     // The inner body compiles under the lambda's own parameter scope,
     // stacked over the enclosing scope — a reference from the inner body to
@@ -726,13 +786,21 @@ fn compile_lambda(rest: &LispVal, form: &LispVal) -> crate::Code {
     }
 }
 
+/// Compile the list `form` as a call, whatever its head names.
+pub(super) fn compile_plain_call(form: &LispVal) -> crate::Code {
+    match form {
+        LispVal::Cons(c) => compile_call(&c.car, &c.cdr, form),
+        _ => crate::Code::Interp(form.clone()),
+    }
+}
+
 /// Compile a generic function call `(head arg1 … argN)`.
 fn compile_call(head: &LispVal, rest: &LispVal, form: &LispVal) -> crate::Code {
     use crate::Code;
     let arg_forms = match safe_list_to_vec(rest) {
         Some(v) => v,
         // Dotted argument list — the tree-walker will signal the right error.
-        None => return Code::Interp(form.clone()),
+        None => return Code::Interp(seal(form)),
     };
     let callee = compile(head);
     let args = arg_forms.iter().map(compile).collect();
@@ -742,7 +810,6 @@ fn compile_call(head: &LispVal, rest: &LispVal, form: &LispVal) -> crate::Code {
         callee,
         args,
         original: form.clone(),
-        expansion: SharedCell::new(None),
     }
 }
 
@@ -800,11 +867,10 @@ pub(super) fn exec(
             callee,
             args,
             original,
-            expansion,
         } if matches!(**callee, Code::Var(_) | Code::LocalGet { .. }) => {
             let _depth_guard = super::core::DepthGuard::enter()?;
             let bt_prev = super::core::bt_enter();
-            let r = exec_call(callee, args, original, expansion, env);
+            let r = exec_call(callee, args, original, env);
             super::core::bt_exit(bt_prev, r.is_ok());
             r
         }
@@ -821,7 +887,6 @@ fn exec_call(
     callee: &Shared<crate::Code>,
     args: &[Shared<crate::Code>],
     original: &LispVal,
-    expansion: &SharedCell<Option<CachedExpansion>>,
     env: &Shared<Environment>,
 ) -> Result<LispVal, LispError> {
     super::core::charge_kernel_fuel()?;
@@ -833,7 +898,7 @@ fn exec_call(
         }
         return apply(&func, &eval_args, env);
     }
-    match call_step(func, args, original, expansion, env)? {
+    match call_step(func, args, original, env)? {
         TcoStep::Done(r) => r,
         step => super::functions::trampoline_loop(step),
     }
@@ -1092,7 +1157,11 @@ pub(super) fn exec_step(
                 // does not apply.
                 match target.slot {
                     Some((depth, slot)) if env.local_set(depth, slot, &target.sym, &val) => {}
-                    _ => Environment::update_sym(env, &target.sym, val.clone()),
+                    _ => {
+                        if !Environment::try_update_sym(env, &target.sym, val.clone()) {
+                            return Err(locked_error("SETQ"));
+                        }
+                    }
                 }
                 last = Some(val);
             }
@@ -1175,15 +1244,20 @@ pub(super) fn exec_step(
             Ok(TcoStep::Done(Ok(LispVal::Nil)))
         }
 
+        Code::MacroCall {
+            sym,
+            original,
+            site,
+        } => macro_call_step(sym, original, site, env),
+
         Code::Call {
             callee,
             args,
             original,
-            expansion,
         } => {
             // Evaluate callee (non-tail).
             let func = exec(callee, env)?;
-            call_step(func, args, original, expansion, env)
+            call_step(func, args, original, env)
         }
     }
 }
@@ -1194,59 +1268,21 @@ fn call_step(
     func: LispVal,
     args: &[Shared<crate::Code>],
     original: &LispVal,
-    expansion: &SharedCell<Option<CachedExpansion>>,
     env: &Shared<Environment>,
 ) -> Result<TcoStep, LispError> {
-    // Macro calls participate in the per-call-site expansion cache
-    // (issue #460): a macro's expansion is a function of its
-    // definition and the literal operand forms, so once expanded it
-    // is memoized here, keyed on the identity of the macro value
-    // (`Shared::ptr_eq`). fexpr/vau dispatch below stays uncached by
-    // design — their semantics require live execution every call.
-    if let LispVal::Macro(m) = &func {
-        let armed = super::core::kernel_fuel_remaining().is_some();
-        if let Some(cached) = expansion.borrow().as_ref()
-            && Shared::ptr_eq(&cached.macro_id, m)
-            && (!armed || cached.steps.is_some())
-        {
-            // Cache hit: skip expansion, resume straight from the
-            // compiled expansion on this trampoline. Under armed fuel
-            // the hit is charged the steps the expansion took, so the
-            // count matches a fresh expansion (the tree-walker's).
-            if armed {
-                super::core::charge_kernel_fuel_n(cached.steps.unwrap_or(0))?;
-            }
-            return Ok(TcoStep::ExecTail(cached.code.clone(), env.clone()));
-        }
-        // Cache miss (first call at this site, or the binding was
-        // redefined since the last cached hit): expand fresh.
+    // A macro value that no global name denoted when this code was
+    // elaborated: a local variable holds it, or an expression returned it. It
+    // behaves as an operative, expanded and evaluated by every call (#814).
+    if let LispVal::Macro(_) = &func {
         let rest = match original {
-            LispVal::Cons(c) => c.cdr.clone(),
+            LispVal::Cons(c) => {
+                check_macro_head(&c.car, env)?;
+                super::functions::check_named_arity_unevaluated(&c.car, &func, &c.cdr)?;
+                c.cdr.clone()
+            }
             _ => LispVal::Nil,
         };
-        let arg_forms = list_to_vec_ctx(&rest, "MACRO")?;
-        if let LispVal::Cons(c) = original {
-            super::functions::check_named_arity(&c.car, &func, arg_forms.len())?;
-        }
-        let before = super::core::kernel_fuel_remaining();
-        let expanded = expand_macro(m, &arg_forms, env)?;
-        // Steps the expansion took. Inside the post-exhaustion grace
-        // window (counter already 0) the count is not observable; such
-        // an expansion is left unmetered and re-expanded on its next
-        // metered hit.
-        let steps = match (before, super::core::kernel_fuel_remaining()) {
-            (Some(b), Some(a)) if b > 0 => Some(b - a),
-            _ => None,
-        };
-        // Only a successful expansion is cached — an expansion that
-        // errors must be retried on the next call, never memoized.
-        let compiled = with_compile_number(env.elaboration_number(), || compile(&expanded));
-        *expansion.borrow_mut() = Some(CachedExpansion {
-            macro_id: m.clone(),
-            code: compiled.clone(),
-            steps,
-        });
-        return Ok(TcoStep::ExecTail(compiled, env.clone()));
+        return apply_unevaluated(&func, &rest, env);
     }
 
     // Fexprs and vau operatives need their arguments *unevaluated*
