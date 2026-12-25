@@ -275,7 +275,7 @@ silently, when it cannot. `explain-compile` names the reason:
 
 (defun square (x) (* x x))
 (explain-compile 'square)
-; => ((TIER . CHECKED) (SCHEME FORALL (A) (-> (A) A)) (BLOCKER . "`*`: cannot infer operand type"))
+; => ((TIER . CHECKED) (SCHEME FORALL (A) (-> (A) A) (NUM A)) (BLOCKER . "`*`: cannot infer operand type"))
 
 (defun* square* ((x int64)) (* x x))
 (compiled-p 'square*)
@@ -318,7 +318,7 @@ Ordinary functions can also be analyzed and optimized opportunistically:
 ; doc-test: native
 (jit-optimize
   (defun dbl (n) (+ n n)))
-; => "DBL : (forall (a) (-> (a) a))  [checked, dynamic]"
+; => "DBL : (forall (a) (-> (a) a) (num a))  [checked, dynamic]"
 
 (dbl 21)
 ; => 42

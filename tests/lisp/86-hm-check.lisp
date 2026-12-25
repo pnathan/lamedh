@@ -33,11 +33,10 @@
   (assert-equal (hm-check-expr '(/ 6 2)) '(checked int64)))
 
 (deftest hm-check-comparison-yields-bool
-  ;; The operands unify with each other but are not forced numeric unless
-  ;; something already made them so -- the native rule rejects only the
-  ;; KNOWN non-comparable kinds, so two free parameters stay polymorphic.
+  ;; The operands unify with each other; two free parameters stay polymorphic,
+  ;; over the numbers (#792).
   (assert-equal (hm-check-lambda '(a b) '((< a b)))
-                '(checked (forall (a) (-> (a a) bool))))
+                '(checked (forall (a) (-> (a a) bool) (num a))))
   (assert-equal (car (hm-check-expr '(< "a" "b"))) 'type-error))
 
 (deftest hm-check-if-unifies-branches
@@ -159,7 +158,7 @@
   (let ((st (hm-new-state)))
     (assert-true (hm-unifies-p st '(struct HmCircle) '(variant HmShape))))
   (let ((st (hm-new-state)))
-    (assert-true (hm-unifies-p st '(variant HmShape) '(struct HmRect))))
+    (assert-nil (hm-unifies-p st '(variant HmShape) '(struct HmRect))))
   (let ((st (hm-new-state)))
     (assert-nil (hm-unifies-p st '(struct HmCircle) '(variant HmNoSuch)))))
 

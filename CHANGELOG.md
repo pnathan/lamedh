@@ -111,6 +111,30 @@
   binds sequentially. The type checkers, native and portable (`hm-check-*`,
   typed islands), follow the same rule, so some inferred types change:
   `(defun f (x) (let ((x 1) (y x)) (+ y 1)))` is now `(-> (INT64) INT64)`.
+- **Breaking: the type checkers no longer accept five kinds of ill-typed
+  program (#792).** Both checkers, native and portable, answered `CHECKED` with
+  a specific type for functions that fail with a type error when called. Now:
+  - A variant is not accepted where one of its constructors is required:
+    `(Circle-r s)` on a `shape`, or `(Some-value x)` on an `option`, is a
+    `TYPE-ERROR`. Constructors of one variant meet at the variant in `if`,
+    `cond`, `case`, `list`, `cons` and `append`, so `(if c (Square 3) (Circle 1))`
+    is a `shape`, and `(if c (some 5) (none))` is `(option int64)`, not
+    `(some int64)`. A parameter that meets one constructor takes the whole
+    variant where the body allows it.
+  - A record passed through a row-typed function keeps its brand.
+  - `setq` is checked. A variable assigned values of different types, or one
+    that an `eval` or an operative in its scope may assign, is `any`. (An
+    `eval` reached through another name is not recognized.)
+  - One unknown value makes the whole array it is stored in, or the parameter
+    of the function that calls itself with it, `any`.
+  - An unknown type stays `any` in the result instead of becoming a type
+    variable the caller may choose. More functions therefore return `any`.
+  - A type variable used in arithmetic or comparison stands for a number. The
+    scheme says so: `(defun add (x y) (+ x y))` is
+    `(FORALL (A) (-> (A A) A) (NUM A))`. `declare-type!` accepts the same form.
+    Code that reads schemes may see this fourth element.
+
+  Compiled code and `defun-typed` are unaffected.
 - **Breaking: the type checkers read an operand as code only where it is code
   (#775, #793).** `see-type`, `check-type`, `defun*` and the portable
   `hm-check-*` checked every operand of every call as if it were evaluated once

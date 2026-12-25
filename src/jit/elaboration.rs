@@ -1,3 +1,4 @@
+use super::infer::Widen;
 use super::*;
 // ---------------------------------------------------------------------------
 // Elaboration = lowering + monomorphic type checking, in one pass.
@@ -309,6 +310,65 @@ pub(super) struct Cx<'a> {
     /// only on one of these (the interpreter's `(car nil)` is `NIL`, which a
     /// typed element cannot hold).
     pub(super) nonempty: RefCell<Vec<(usize, bool)>>,
+    /// Checking mode (#792): slots found to receive a value their type does
+    /// not cover (`setq`), or that code the checker cannot read may assign
+    /// (`eval`, an operative). The form that binds the slot is then checked
+    /// again with the variable as `any` ([`Cx::widening`]).
+    pub(super) reassigned: RefCell<Vec<usize>>,
+    /// Checking mode: what earlier attempts at the same code found.
+    pub(super) attempts: RefCell<Attempts>,
+}
+
+/// Code that binds variables, as a key for what was learned about them.
+#[derive(Clone)]
+pub(super) enum Site {
+    Function(String),
+    /// A form, identified by its address; holding it keeps that unique.
+    Form(LispVal),
+}
+
+impl Site {
+    fn form(form: &LispVal) -> Option<Site> {
+        matches!(form, LispVal::Cons(_)).then(|| Site::Form(form.clone()))
+    }
+
+    fn same(&self, other: &Site) -> bool {
+        match (self, other) {
+            (Site::Function(a), Site::Function(b)) => a == b,
+            (Site::Form(LispVal::Cons(a)), Site::Form(LispVal::Cons(b))) => {
+                crate::Shared::ptr_eq(a, b)
+            }
+            _ => false,
+        }
+    }
+}
+
+/// What the checker found out by checking code more than once (#792). It
+/// outlives the attempts, or nested repeats would multiply.
+#[derive(Default)]
+pub(super) struct Attempts {
+    /// The variables that must be `any`, by the code that binds them, and the
+    /// parameters among them whose external type must be too; the last entry
+    /// for a site counts.
+    widened: Vec<(Site, Widened)>,
+    /// The policy that accepts a function the default one rejects, or the
+    /// default if none does.
+    policy: HashMap<String, Widen>,
+    /// Parameters, by function and position, that a call from within the
+    /// function gave an unknown value although their type is specific.
+    open: Vec<(String, usize)>,
+    /// The memoized schemes that depend on a check in flight, oldest first.
+    tainted: Vec<String>,
+}
+
+type Widened = (Vec<usize>, Vec<usize>);
+
+impl Attempts {
+    fn widened(&self, site: Option<&Site>) -> Widened {
+        site.and_then(|s| self.widened.iter().rev().find(|(t, _)| s.same(t)))
+            .map(|(_, w)| w.clone())
+            .unwrap_or_default()
+    }
 }
 
 /// Issue #476: a `boxed` handle is inert cargo — the only operations that
@@ -367,22 +427,6 @@ impl Cx<'_> {
         }
     }
 
-    /// A resolved operand type the EVALUATOR would reject for arithmetic /
-    /// numeric comparison (#322): known non-numerics fail the check early;
-    /// variables and Any stay gradual. Char is numeric (byte arithmetic).
-    fn known_non_numeric(w: &Ty) -> bool {
-        matches!(
-            w,
-            Ty::Str
-                | Ty::Symbol
-                | Ty::Bool
-                | Ty::List(_)
-                | Ty::Pair(_, _)
-                | Ty::Record(_, _)
-                | Ty::Struct(_)
-                | Ty::Variant(_)
-        )
-    }
     /// Ground types that can never be a list: a `cons` onto one of these
     /// is a dotted pair, not a list extension.
     fn known_non_list(w: &Ty) -> bool {
@@ -407,6 +451,65 @@ impl Cx<'_> {
     pub(super) fn unify(&self, a: &Ty, b: &Ty) -> Result<(), String> {
         self.infer.borrow_mut().unify(a, b)
     }
+    /// The type of a value that has one of two types ([`Infer::join`]).
+    fn join(&self, a: &Ty, b: &Ty) -> Result<Ty, String> {
+        self.infer.borrow_mut().join(a, b)
+    }
+
+    /// Pass arguments of types `args` to parameters of types `params`. If a
+    /// type variable met one constructor of a variant and then its sibling,
+    /// all constructors are read as their variant instead.
+    fn pass_args(&self, name: &str, args: &[Ty], params: &[Ty]) -> Result<(), String> {
+        let mut inf = self.infer.borrow_mut();
+        let Err(e) = inf.unify_args(args, params) else {
+            return Ok(());
+        };
+        let wide: Vec<Ty> = args.iter().map(|a| inf.widen_deep(a)).collect();
+        inf.unify_args(&wide, params)
+            .map_err(|_| format!("in call to `{name}`: {e}"))
+    }
+
+    /// [`Cx::pass_args`] of the argument forms `args`.
+    fn elab_args(
+        &self,
+        name: &str,
+        args: &[LispVal],
+        params: &[Ty],
+        scope: &mut Scope,
+        max: &mut usize,
+    ) -> Result<(), String> {
+        let mut tys = Vec::with_capacity(args.len());
+        for a in args {
+            tys.push(self.elab(a, scope, max)?.1);
+        }
+        self.pass_args(name, &tys, params)
+    }
+
+    /// [`Cx::elab_args`] for a call of `name`, a function that is being checked.
+    /// An unknown value passed for a parameter of a specific type makes that
+    /// parameter `any`: the function is then checked again ([`Cx::widening`]).
+    fn elab_recursive_args(
+        &self,
+        name: &str,
+        args: &[LispVal],
+        params: &[Ty],
+        scope: &mut Scope,
+        max: &mut usize,
+    ) -> Result<(), String> {
+        let mut tys = Vec::with_capacity(args.len());
+        for a in args {
+            tys.push(self.elab(a, scope, max)?.1);
+        }
+        self.pass_args(name, &tys, params)?;
+        let inf = self.infer.borrow();
+        for (i, (a, p)) in tys.iter().zip(params).enumerate() {
+            if inf.loses_any(a, p) {
+                self.attempts.borrow_mut().open.push((name.to_string(), i));
+            }
+        }
+        Ok(())
+    }
+
     /// Read a type's current representative under the substitution (for
     /// diagnostics; may still be a variable).
     pub(super) fn walk(&self, t: &Ty) -> Ty {
@@ -450,7 +553,14 @@ impl Cx<'_> {
                     None if self.checking && name == "T" => Ok((Core::LitI(1), Ty::Bool)),
                     // A free symbol in checker mode is some global we don't track
                     // — the gradual frontier (`Any`). The codegen path rejects it.
-                    None if self.checking => Ok((Core::LitI(0), Ty::Any)),
+                    None if self.checking => {
+                        // `eval` as a value may be called, and it runs in the
+                        // caller's scope (#792).
+                        if name == "EVAL" {
+                            self.may_assign_any(scope);
+                        }
+                        Ok((Core::LitI(0), Ty::Any))
+                    }
                     None => Err(format!("unbound variable: {name}")),
                 }
             }
@@ -712,6 +822,7 @@ impl Cx<'_> {
                     "CASE" if self.checking => self.elab_case_check(args, scope, max),
                     "VARIANT-CASE" if self.checking => self.elab_variant_case(args, scope, max),
                     "WHEN" | "UNLESS" if self.checking => self.elab_when(args, scope, max),
+                    "SETQ" if self.checking => self.elab_setq_check(args, scope, max),
                     _ if self.checking => match self.elab_scoped_form(&head, args, scope, max)? {
                         Some(res) => Ok(res),
                         None => self.elab_call(&head, args, scope, max),
@@ -780,7 +891,7 @@ impl Cx<'_> {
             let (a, ta) = self.elab(&args[0], scope, max)?;
             self.reject_boxed_arith_cmp(&ta)?;
             if self.checking {
-                return Ok((Core::LitI(0), self.walk(&ta)));
+                return self.numeric_result(op, &[ta], false);
             }
             if matches!(bop, BinOp::Sub) {
                 // negate: (- x) => (zero - x), where `zero` is `0` for int64
@@ -825,6 +936,8 @@ impl Cx<'_> {
         };
         let (mut acc, mut ty) = self.elab(&args[0], scope, max)?;
         self.reject_boxed_arith_cmp(&ty)?;
+        // Checking mode: some operand so far is `any`.
+        let mut unknown = false;
         // The operands so far while they are ALL int literals (else `None`):
         // a later `float64` operand re-elaborates this prefix as floats.
         let mut lit_prefix: Option<Vec<i64>> = Self::int_literal(&args[0]).map(|n| vec![n]);
@@ -857,6 +970,13 @@ impl Cx<'_> {
                 }
                 _ => None,
             };
+            if self.checking && (self.is_any(&ty) || self.is_any(&tb)) {
+                unknown = true;
+                if self.is_any(&ty) {
+                    ty = tb;
+                }
+                continue;
+            }
             if self.unify(&ty, &tb).is_err() {
                 return Err(format!(
                     "`{op}` operands disagree: {:?} vs {:?}",
@@ -886,18 +1006,36 @@ impl Cx<'_> {
             acc = Core::Bin(num.into(), bop, Box::new(acc), Box::new(b));
         }
         if self.checking {
-            let w = self.walk(&ty);
-            // #322: the evaluator rejects non-numeric operands at runtime;
-            // reject the KNOWN cases statically ((+ "a" "b") was `string`).
-            if Self::known_non_numeric(&w) {
-                return Err(format!(
-                    "`{op}` expects numeric operands, got {}",
-                    super::ty_name(&w)
-                ));
-            }
-            return Ok((Core::LitI(0), w));
+            return self.numeric_result(op, &[ty], unknown);
         }
         Ok((acc, ty))
+    }
+
+    fn is_any(&self, t: &Ty) -> bool {
+        self.walk_with(t, |w| matches!(w, Ty::Any))
+    }
+
+    /// Checking mode: the type of an arithmetic form whose operands, already
+    /// unified, have the types `tys`. The evaluator rejects anything but
+    /// numbers (#322), so a type variable among them stands for a number from
+    /// here on (#792). With an operand that is `any` (`unknown`) the result is
+    /// `any`: it may be a float, and then the result is one too.
+    fn numeric_result(&self, op: &str, tys: &[Ty], unknown: bool) -> Result<(Core, Ty), String> {
+        let wanted = match op {
+            "<" | ">" | "<=" | ">=" | "=" | "/=" => "comparable (numeric or char)",
+            _ => "numeric",
+        };
+        for t in tys {
+            let numeric = self.infer.borrow_mut().require_numeric(t);
+            numeric.map_err(|_| {
+                format!(
+                    "`{op}` expects {wanted} operands, got {}",
+                    super::ty_name(&self.walk(t))
+                )
+            })?;
+        }
+        let ty = if unknown { Ty::Any } else { self.walk(&tys[0]) };
+        Ok((Core::LitI(0), ty))
     }
 
     fn elab_cmp(
@@ -941,7 +1079,8 @@ impl Cx<'_> {
         // merely disallowed.
         self.reject_boxed_arith_cmp(&ta)?;
         self.reject_boxed_arith_cmp(&tb)?;
-        if self.unify(&ta, &tb).is_err() {
+        let unknown = self.checking && (self.is_any(&ta) || self.is_any(&tb));
+        if !unknown && self.unify(&ta, &tb).is_err() {
             return Err(format!(
                 "`{op}` operands disagree: {:?} vs {:?}",
                 self.walk(&ta),
@@ -949,15 +1088,11 @@ impl Cx<'_> {
             ));
         }
         // Checker mode: comparison is `bool`; known non-comparable operand
-        // kinds are rejected like the evaluator would at runtime (#322).
+        // kinds are rejected like the evaluator would at runtime (#322), and
+        // a type variable stands for a number or char from here on (#792).
         if self.checking {
-            let w = self.walk(&ta);
-            if Self::known_non_numeric(&w) {
-                return Err(format!(
-                    "`{op}` expects comparable (numeric or char) operands, got {}",
-                    super::ty_name(&w)
-                ));
-            }
+            let tys: &[Ty] = if unknown { &[ta, tb] } else { &[ta] };
+            self.numeric_result(op, tys, false)?;
             return Ok((Core::LitI(0), Ty::Bool));
         }
         let rt = self
@@ -1182,19 +1317,18 @@ impl Cx<'_> {
                 return Ok(Ty::Any);
             }
         }
-        if self.unify(lty, rty).is_err() {
-            return Err(format!(
+        let disagree = || {
+            format!(
                 "{disagreement}: {:?} vs {:?}",
                 self.walk(lty),
                 self.walk(rty)
-            ));
+            )
+        };
+        if self.checking {
+            return self.join(lty, rty).map_err(|_| disagree());
         }
-        // An `any` branch makes the join `any` whichever side it is on
-        // (#505): `unify` absorbs it without binding, so returning the other
-        // side would let the gradual branch vanish (`(if p nil (eval x))`
-        // typing as `(list a)`).
-        if matches!(self.walk(rty), Ty::Any) {
-            return Ok(Ty::Any);
+        if self.unify(lty, rty).is_err() {
+            return Err(disagree());
         }
         Ok(self.walk(lty))
     }
@@ -1216,6 +1350,255 @@ impl Cx<'_> {
         form: &str,
         args: &[LispVal],
         stmt: bool,
+        scope: &mut Scope,
+        max: &mut usize,
+    ) -> Result<(Core, Ty), String> {
+        let site = args.first().and_then(Site::form);
+        self.widening(site, &[], scope, |widened, scope| {
+            self.elab_let_once(form, args, stmt, widened, scope, max)
+        })
+    }
+
+    /// Run `check`, which binds slots from `scope.len()` on and gives those at
+    /// the offsets it is passed the type `any`. If the code it checks turns out
+    /// to put a value of another type in one of them ([`Cx::reassigned`]), run
+    /// it again with that one added. In codegen mode it runs once.
+    ///
+    /// The slots found are kept under `site`, so a second visit of the same
+    /// code starts with them: each variable costs one repeat, not one for every
+    /// repeat of the forms around it.
+    ///
+    /// `params` are the parameters if the slots are a function's. What the
+    /// body demands of a widened one on entry is lost, so if it demands
+    /// anything the function's type must not claim that it takes any type.
+    fn widening<R>(
+        &self,
+        site: Option<Site>,
+        params: &[(String, Ty)],
+        scope: &mut Scope,
+        mut check: impl FnMut(&[usize], &mut Scope) -> Result<R, String>,
+    ) -> Result<R, String> {
+        let base = scope.len();
+        let (mut widened, mut demanded) = self.attempts.borrow().widened(site.as_ref());
+        loop {
+            let mark = self.infer.borrow().mark();
+            let derived = self.attempts.borrow().tainted.len();
+            for i in &demanded {
+                self.infer.borrow_mut().absorb_any(&params[*i].1);
+            }
+            let out = check(&widened, scope);
+            let mut own: Vec<usize> = Vec::new();
+            self.reassigned.borrow_mut().retain(|slot| {
+                let mine = *slot >= base;
+                if mine {
+                    own.push(*slot - base);
+                }
+                !mine
+            });
+            own.retain(|i| !widened.contains(i));
+            let mut open: Vec<usize> = Vec::new();
+            if let Some(Site::Function(name)) = &site {
+                self.attempts.borrow_mut().open.retain(|(f, i)| {
+                    if f == name {
+                        open.push(*i);
+                    }
+                    f != name
+                });
+            }
+            open.retain(|i| !demanded.contains(i));
+            if own.is_empty() && open.is_empty() {
+                return out;
+            }
+            own.extend(open.iter().filter(|i| !widened.contains(i)));
+            demanded.extend(open);
+            demanded.extend(own.iter().filter(|i| {
+                params
+                    .get(**i)
+                    .is_some_and(|(_, t)| out.is_err() || !self.infer.borrow().unconstrained(t))
+            }));
+            scope.truncate(base);
+            self.forget_since(mark, derived);
+            widened.extend(own);
+            if let Some(site) = &site {
+                self.attempts
+                    .borrow_mut()
+                    .widened
+                    .push((site.clone(), (widened.clone(), demanded.clone())));
+            }
+        }
+    }
+
+    /// Undo what was learned since the inference state was at `mark` and
+    /// `derived` schemes were tainted. A scheme that depends on nothing in
+    /// flight stays good.
+    fn forget_since(&self, mark: usize, derived: usize) {
+        self.infer.borrow_mut().rollback(mark);
+        let mut memo = self.derived.borrow_mut();
+        for name in self.attempts.borrow_mut().tainted.drain(derived..) {
+            memo.remove(&name);
+        }
+    }
+
+    /// Run `check`, the check of the function `name`, under each policy for
+    /// variables that meet a lone constructor ([`Widen`]) until one accepts it.
+    /// The error is the first one's.
+    pub(super) fn with_widen_policies<R>(
+        &self,
+        name: &str,
+        check: impl Fn() -> Result<R, String>,
+    ) -> Result<R, String> {
+        let known = self.attempts.borrow().policy.get(name).copied();
+        let policies = match &known {
+            Some(p) => std::slice::from_ref(p),
+            None => &[Widen::Params, Widen::Nothing, Widen::All][..],
+        };
+        let (saved, met) = {
+            let mut inf = self.infer.borrow_mut();
+            (inf.widen_vars, std::mem::take(&mut inf.met_ctor))
+        };
+        let mark = self.infer.borrow().mark();
+        let derived = self.attempts.borrow().tainted.len();
+        let mut first = None;
+        let mut out = None;
+        for p in policies {
+            if first.is_some() {
+                self.forget_since(mark, derived);
+            }
+            self.infer.borrow_mut().widen_vars = *p;
+            match check() {
+                Ok(r) => {
+                    out = Some((r, *p));
+                    break;
+                }
+                Err(e) => {
+                    first.get_or_insert(e);
+                }
+            }
+            if !self.infer.borrow().met_ctor {
+                break;
+            }
+        }
+        let mut inf = self.infer.borrow_mut();
+        inf.widen_vars = saved;
+        inf.met_ctor = met;
+        if known.is_none() && first.is_some() {
+            let p = out.as_ref().map_or(Widen::Params, |(_, p)| *p);
+            self.attempts
+                .borrow_mut()
+                .policy
+                .insert(name.to_string(), p);
+        }
+        match out {
+            Some((r, _)) => Ok(r),
+            None => Err(first.unwrap_or_default()),
+        }
+    }
+
+    /// Checking mode: the type of `body` in `scope` extended with `vars`.
+    fn elab_with_vars(
+        &self,
+        site: Option<Site>,
+        vars: &[(String, Ty)],
+        body: &[LispVal],
+        scope: &mut Scope,
+    ) -> Result<Ty, String> {
+        let params = match site {
+            Some(Site::Function(_)) => vars,
+            _ => &[],
+        };
+        self.widening(site, params, scope, |widened, scope| {
+            let base = scope.len();
+            scope.extend(vars.iter().cloned());
+            for i in widened {
+                scope[base + i].1 = Ty::Any;
+            }
+            let mut max = scope.len();
+            let (_, ty) = self.elab_body(body, scope, &mut max)?;
+            scope.truncate(base);
+            Ok(ty)
+        })
+    }
+
+    /// The type of the body of the function `name`, whose parameters have the
+    /// given types.
+    pub(super) fn elab_function_body(
+        &self,
+        name: &str,
+        params: &[(String, Ty)],
+        body: &[LispVal],
+    ) -> Result<Ty, String> {
+        let site = Site::Function(name.to_string());
+        let outer = self.infer.borrow().params.len();
+        self.infer
+            .borrow_mut()
+            .params
+            .extend(params.iter().filter_map(|(_, t)| match t {
+                Ty::Var(v) => Some(*v),
+                _ => None,
+            }));
+        let out = self.elab_with_vars(Some(site), params, body, &mut Scope::new());
+        self.infer.borrow_mut().params.truncate(outer);
+        out
+    }
+
+    /// Any variable of `scope` may be assigned by code the checker does not
+    /// read.
+    fn may_assign_any(&self, scope: &Scope) {
+        self.reassigned
+            .borrow_mut()
+            .extend((0..scope.len()).filter(|s| !matches!(scope[*s].1, Ty::Any)));
+    }
+
+    /// Every variable of `scope` that `form` mentions may be assigned by code
+    /// the checker does not read.
+    fn may_assign(&self, form: &LispVal, scope: &Scope) {
+        let mut cur = form;
+        while let LispVal::Cons(c) = cur {
+            self.may_assign(&c.car, scope);
+            cur = &c.cdr;
+        }
+        if let LispVal::Symbol(s) = cur {
+            let name = &s.borrow().name;
+            if let Some(slot) = scope.iter().rposition(|(n, _)| n == name)
+                && !matches!(scope[slot].1, Ty::Any)
+            {
+                self.reassigned.borrow_mut().push(slot);
+            }
+        }
+    }
+
+    /// Checking-mode `(setq x e)` (#792): the value must be of the variable's
+    /// type, else the variable has no one type and is `any`.
+    fn elab_setq_check(
+        &self,
+        args: &[LispVal],
+        scope: &mut Scope,
+        max: &mut usize,
+    ) -> Result<(Core, Ty), String> {
+        let [LispVal::Symbol(s), value] = args else {
+            self.elab_under(Vec::new(), args, scope, max)?;
+            args.iter().for_each(|a| self.may_assign(a, scope));
+            return Ok((Core::LitI(0), Ty::Any));
+        };
+        let (_, tv) = self.elab(value, scope, max)?;
+        let name = &s.borrow().name;
+        if let Some(slot) = scope.iter().rposition(|(n, _)| n == name) {
+            let ty = scope[slot].1.clone();
+            if !self.infer.borrow_mut().assign(&tv, &ty) {
+                self.reassigned.borrow_mut().push(slot);
+            }
+        }
+        // The value is `any`, not `tv`: an assignment is mostly an effect, and
+        // the arms of an effect-only `if` need not agree.
+        Ok((Core::LitI(0), Ty::Any))
+    }
+
+    fn elab_let_once(
+        &self,
+        form: &str,
+        args: &[LispVal],
+        stmt: bool,
+        widened: &[usize],
         scope: &mut Scope,
         max: &mut usize,
     ) -> Result<(Core, Ty), String> {
@@ -1253,8 +1636,9 @@ impl Cx<'_> {
             // inferred initializer type (must agree). Omitting it makes a fresh
             // variable that the initializer constrains — the inference path.
             let ty = match declared {
+                _ if widened.contains(&writes.len()) => Ty::Any,
                 Some(d) => {
-                    if self.unify(&d, &init_ty).is_err() {
+                    if self.unify(&init_ty, &d).is_err() {
                         return Err(format!(
                             "binding `{name}` declared {d:?} but init is {:?}",
                             self.walk(&init_ty)
@@ -1262,6 +1646,7 @@ impl Cx<'_> {
                     }
                     d
                 }
+                None if self.checking => init_ty,
                 None => {
                     // A fresh variable constrained by the initializer. It is NOT
                     // resolved here: an array binding's element type is only fixed
@@ -1579,14 +1964,16 @@ impl Cx<'_> {
         scope: &mut Scope,
         max: &mut usize,
     ) -> Result<(Core, Ty), String> {
-        let elem = self.fresh();
-        let want = Ty::List(Box::new(elem));
+        let mut acc = Ty::List(Box::new(self.fresh()));
         for a in args {
             let (_, ta) = self.elab(a, scope, max)?;
-            self.unify(&ta, &want)
-                .map_err(|e| format!("`append`: {e}"))?;
+            acc = match self.join(&acc, &ta) {
+                Ok(Ty::Any) => Ty::List(Box::new(Ty::Any)),
+                Ok(joined) => joined,
+                Err(e) => return Err(format!("`append`: {e}")),
+            };
         }
-        Ok((Core::LitI(0), self.walk(&want)))
+        Ok((Core::LitI(0), acc))
     }
 
     /// A variadic operator whose arguments and result share one known
@@ -1619,6 +2006,7 @@ impl Cx<'_> {
         // An integer literal beside a float is that float, as for `+` (#530).
         let (_, mut ty) = self.elab(&args[0], scope, max)?;
         self.reject_boxed_arith_cmp(&ty)?;
+        let mut unknown = false;
         let mut literals = Self::int_literal(&args[0]).is_some();
         for a in &args[1..] {
             let (_, mut tb) = self.elab(a, scope, max)?;
@@ -1630,18 +2018,18 @@ impl Cx<'_> {
                 ty = tb.clone();
             }
             literals &= literal;
+            if self.is_any(&ty) || self.is_any(&tb) {
+                unknown = true;
+                if self.is_any(&ty) {
+                    ty = tb;
+                }
+                continue;
+            }
             self.unify(&ty, &tb)
                 .map_err(|e| format!("`min`/`max`: {e}"))?;
             ty = self.walk(&ty);
         }
-        let w = self.walk(&ty);
-        if Self::known_non_numeric(&w) {
-            return Err(format!(
-                "`min`/`max` expect numeric operands, got {}",
-                super::ty_name(&w)
-            ));
-        }
-        Ok((Core::LitI(0), w))
+        self.numeric_result("min`/`max", &[ty], unknown)
     }
 
     /// Does an argument's WALKED type structurally match an instance
@@ -1729,10 +2117,7 @@ impl Cx<'_> {
                     args.len()
                 ));
             }
-            for (at, p) in arg_tys.iter().zip(ps.iter()) {
-                self.unify(at, p)
-                    .map_err(|e| format!("in call to `{name}`: {e}"))?;
-            }
+            self.pass_args(name, &arg_tys, &ps)?;
             return Ok((Core::LitI(0), *ret));
         }
         Err(format!("no `{name}` instance for {}", super::ty_name(&w)))
@@ -1757,11 +2142,7 @@ impl Cx<'_> {
             if ps.len() != args.len() {
                 return Ok(None);
             }
-            for (a, p) in args.iter().zip(ps.iter()) {
-                let (_, at) = self.elab(a, scope, max)?;
-                self.unify(&at, p)
-                    .map_err(|e| format!("in call to `{name}`: {e}"))?;
-            }
+            self.elab_recursive_args(name, args, &ps, scope, max)?;
             return Ok(Some((Core::LitI(0), self.walk(&ret))));
         }
         let memo = self.derived.borrow().get(name).cloned();
@@ -1789,6 +2170,13 @@ impl Cx<'_> {
                 self.derived
                     .borrow_mut()
                     .insert(name.to_string(), derived.clone());
+                let clean = self
+                    .track
+                    .as_ref()
+                    .is_some_and(|t| matches!(t.meta.borrow().get(name), Some(Some(_))));
+                if !clean {
+                    self.attempts.borrow_mut().tainted.push(name.to_string());
+                }
                 derived
             }
         };
@@ -1805,11 +2193,7 @@ impl Cx<'_> {
                         args.len()
                     ));
                 }
-                for (a, p) in args.iter().zip(ps.iter()) {
-                    let (_, at) = self.elab(a, scope, max)?;
-                    self.unify(&at, p)
-                        .map_err(|e| format!("in call to `{name}`: {e}"))?;
-                }
+                self.elab_args(name, args, &ps, scope, max)?;
                 Ok(Some((Core::LitI(0), *ret)))
             }
             _ => Ok(None),
@@ -1869,7 +2253,7 @@ impl Cx<'_> {
                     declared: self.declared,
                     protocols: self.protocols,
                     protocol_dispatch: self.protocol_dispatch,
-                    infer: RefCell::new(Infer::new()),
+                    infer: RefCell::new(Infer::checking(self.variants, self.generics)),
                     checking: true,
                     resolver: Some(resolver),
                     derived: RefCell::new(HashMap::default()),
@@ -1878,6 +2262,8 @@ impl Cx<'_> {
                     track: None,
                     lists: false,
                     nonempty: RefCell::new(Vec::new()),
+                    reassigned: RefCell::new(Vec::new()),
+                    attempts: RefCell::default(),
                 };
                 let fresh = resolver(name)
                     .lambda()
@@ -1954,49 +2340,59 @@ impl Cx<'_> {
                 _ => None,
             })
             .collect();
-        let arrow = Ty::Fn(ptys.clone(), Box::new(ret.clone()));
+        let assumed = Ty::Fn(ptys.clone(), Box::new(ret.clone()));
         self.assumptions
             .borrow_mut()
-            .insert(name.to_string(), arrow.clone());
+            .insert(name.to_string(), assumed);
         self.avoid_gen.borrow_mut().extend(own_vars.iter().copied());
-        let mut scope: Scope = params.iter().cloned().zip(ptys).collect();
-        let mut max = scope.len();
-        let outcome = self
-            .elab_body(body, &mut scope, &mut max)
-            .and_then(|(_, bt)| {
-                let wbt = self.walk(&bt);
-                // #336: for a SELF-RECURSIVE callee, a recursive call site
-                // unifies against `ret` *while the body is still being
-                // elaborated* — an ordinary sibling clause can concretize
-                // `ret` before the body's OWN top-level honesty-rule join
-                // (an outer nil-vs-non-list `if`, see `join_branch_types`)
-                // gets to decide the honest answer is `any`. When that
-                // happens, `bt` (the body's final, authoritative type) is
-                // `any` even though `ret` already got pinned to something
-                // concrete along the way; `unify(any, ret)` alone cannot
-                // undo that (`any` only absorbs a *still-free* variable).
-                // Trust `bt` and force `ret` back to `any` rather than let
-                // the internal concretization leak into the generalized
-                // scheme.
-                // #505: the same holds when `ret` is still free — `unify(any,
-                // ret)` would leave it free and generalization would turn the
-                // gradual `any` into a `∀` any caller could instantiate.
-                if matches!(wbt, Ty::Any) {
-                    if let Ty::Var(id) = &ret {
-                        self.infer.borrow_mut().force_any(*id);
-                    }
-                    Ok(())
-                } else {
-                    self.unify(&bt, &ret)
-                        .map_err(|_| "return type mismatch across branches".to_string())
+        let vars: Scope = params.iter().cloned().zip(ptys.iter().cloned()).collect();
+        let mark = self.infer.borrow().mark();
+        let tainted = self.attempts.borrow().tainted.len();
+        // The slots of the caller's scope are not this body's.
+        let pending = self.reassigned.take();
+        let check = || {
+            let bt = self.elab_function_body(name, &vars, body)?;
+            let wbt = self.walk(&bt);
+            // #336: for a SELF-RECURSIVE callee, a recursive call site
+            // unifies against `ret` *while the body is still being
+            // elaborated* — an ordinary sibling clause can concretize
+            // `ret` before the body's OWN top-level honesty-rule join
+            // (an outer nil-vs-non-list `if`, see `join_branch_types`)
+            // gets to decide the honest answer is `any`. When that
+            // happens, `bt` (the body's final, authoritative type) is
+            // `any` even though `ret` already got pinned to something
+            // concrete along the way; `unify(any, ret)` alone cannot
+            // undo that (`any` only absorbs a *still-free* variable).
+            // Trust `bt` and force `ret` back to `any` rather than let
+            // the internal concretization leak into the generalized
+            // scheme.
+            // #505: the same holds when `ret` is still free — `unify(any,
+            // ret)` would leave it free and generalization would turn the
+            // gradual `any` into a `∀` any caller could instantiate.
+            if matches!(wbt, Ty::Any) {
+                if let Ty::Var(id) = &ret {
+                    self.infer.borrow_mut().force_any(*id);
                 }
-            });
+            } else {
+                self.unify(&bt, &ret)
+                    .map_err(|_| "return type mismatch across branches".to_string())?;
+            }
+            Ok(bt)
+        };
+        let outcome = self.with_widen_policies(name, check);
+        if outcome.is_err() {
+            // The call is gradual, so nothing half learned may remain.
+            self.forget_since(mark, tainted);
+        }
+        *self.reassigned.borrow_mut() = pending;
         self.assumptions.borrow_mut().remove(name);
         {
             let mut avoid = self.avoid_gen.borrow_mut();
             avoid.retain(|v| !own_vars.contains(v));
         }
-        outcome?;
+        // The body's own type, not `ret`: a nested `any` that met a specific
+        // assumption is in the former only.
+        let arrow = Ty::Fn(ptys, Box::new(outcome?));
         let inf = self.infer.borrow();
         Ok(inf.generalize_avoiding(&arrow, &self.avoid_gen.borrow()))
     }
@@ -2122,6 +2518,18 @@ impl Cx<'_> {
             return any;
         }
         match (head, args) {
+            // `eval` runs in the caller's scope, so it may assign any variable
+            // the code it is given names (#792).
+            ("EVAL", [code, ..]) => {
+                self.elab_under(Vec::new(), args, scope, max)?;
+                match code {
+                    LispVal::Number(_) | LispVal::Float(_) | LispVal::String(_) => {}
+                    LispVal::Cons(c) if is_sym(&c.car, "QUOTE") => {
+                        self.may_assign(&c.cdr, scope);
+                    }
+                    _ => self.may_assign_any(scope),
+                }
+            }
             ("LAMBDA", [params, body @ ..]) => {
                 self.elab_under(Self::binder_names(params), body, scope, max)?;
             }
@@ -2155,7 +2563,7 @@ impl Cx<'_> {
                     }
                 }
             }
-            _ if special => {}
+            _ if special => args.iter().for_each(|a| self.may_assign(a, scope)),
             _ => return Ok(None),
         }
         any
@@ -2216,11 +2624,7 @@ impl Cx<'_> {
                                 args.len()
                             ));
                         }
-                        for (a, p) in args.iter().zip(ps.iter()) {
-                            let (_, at) = self.elab(a, scope, max)?;
-                            self.unify(&at, p)
-                                .map_err(|e| format!("in call to `{name}`: {e}"))?;
-                        }
+                        self.elab_args(name, args, &ps, scope, max)?;
                         return Ok((Core::LitI(0), *ret));
                     }
                     // A declared non-arrow type says nothing useful about a
@@ -2239,6 +2643,7 @@ impl Cx<'_> {
             // is unknown. A macro is not expanded here: expansion runs user
             // code, and the registry is borrowed for the whole check.
             None if self.checking && self.operative_head(name) => {
+                args.iter().for_each(|a| self.may_assign(a, scope));
                 return Ok((Core::LitI(0), Ty::Any));
             }
             // Derived schemes (#308): before conceding the gradual frontier,
@@ -2301,6 +2706,12 @@ impl Cx<'_> {
                 args.len()
             ));
         }
+        // The function being checked, whose parameter types are still open.
+        if self.checking && params.iter().any(|(_, t)| matches!(t, Ty::Var(_))) {
+            let ps: Vec<Ty> = params.into_iter().map(|(_, t)| t).collect();
+            self.elab_recursive_args(name, args, &ps, scope, max)?;
+            return Ok((Core::LitI(0), ret));
+        }
         let mut arg_cores = Vec::with_capacity(args.len());
         for (i, a) in args.iter().enumerate() {
             let (ac, at) = self.elab(a, scope, max)?;
@@ -2308,7 +2719,7 @@ impl Cx<'_> {
                 return Err(format!(
                     "`{name}` arg {i} expects {}, got {}",
                     ty_name(&params[i].1),
-                    ty_name(&self.walk(&at))
+                    ty_name(&self.infer.borrow().zonk(&at))
                 ));
             }
             arg_cores.push(ac);
@@ -2341,7 +2752,7 @@ impl Cx<'_> {
                 return Err(format!(
                     "`{name}` arg {i} expects {}, got {}",
                     ty_name(pt),
-                    ty_name(&self.walk(&at))
+                    ty_name(&self.infer.borrow().zonk(&at))
                 ));
             }
             cores.push(ac);
@@ -2567,6 +2978,21 @@ impl Cx<'_> {
                 self.walk(&tv),
                 self.walk(&elem)
             ));
+        }
+        // An unknown value among specific ones: the array has no one element
+        // type, under whatever names it is known here (#792).
+        if self.checking && self.infer.borrow().loses_any(&tv, &elem) {
+            let inf = self.infer.borrow();
+            let shared = match inf.walk(&ta) {
+                Ty::Array(e) => inf.last_var(&e),
+                _ => None,
+            };
+            let mut reassigned = self.reassigned.borrow_mut();
+            for (slot, (_, t)) in scope.iter().enumerate() {
+                if shared.is_some_and(|v| inf.mentions(v, t)) {
+                    reassigned.push(slot);
+                }
+            }
         }
         let rt = self.walk(&elem);
         if rt == Ty::Float32 {
@@ -3193,13 +3619,14 @@ impl Cx<'_> {
             return Ok((Core::LitI(0), Ty::Pair(Box::new(tx), Box::new(txs))));
         }
         let lst = Ty::List(Box::new(tx));
-        if self.unify(&txs, &lst).is_err() {
-            return Err(format!(
+        match self.join(&lst, &txs) {
+            Ok(Ty::Any) => Ok((Core::LitI(0), Ty::List(Box::new(Ty::Any)))),
+            Ok(joined) => Ok((Core::LitI(0), joined)),
+            Err(_) => Err(format!(
                 "`cons`: tail {:?} is not a list of the head's type",
                 self.walk(&txs)
-            ));
+            )),
         }
-        Ok((Core::LitI(0), self.walk(&lst)))
     }
 
     /// `(car xs)` : (list α) -> α.
@@ -3257,7 +3684,7 @@ impl Cx<'_> {
         for a in args {
             tys.push(self.elab(a, scope, max)?.1);
         }
-        let elem = self.infer.borrow_mut().unify_all(&tys);
+        let elem = self.infer.borrow_mut().join_all(&tys);
         let elem = elem.map_or(Ty::Any, |t| self.walk(&t));
         Ok((Core::LitI(0), Ty::List(Box::new(elem))))
     }
@@ -3448,7 +3875,7 @@ impl Cx<'_> {
         scope: &mut Scope,
         max: &mut usize,
     ) -> Result<(Core, Ty), String> {
-        let result = self.fresh();
+        let mut result = None;
         let mut had_clause = false;
         let mut nil_bodies = Vec::new();
         for clause in clauses {
@@ -3470,17 +3897,11 @@ impl Cx<'_> {
                 nil_bodies.push(bt);
                 continue;
             }
-            if self.unify(&bt, &result).is_err() {
-                return Err(format!(
-                    "`cond` clauses disagree: {:?} vs {:?}",
-                    self.walk(&bt),
-                    self.walk(&result)
-                ));
-            }
+            self.join_clause("cond", &mut result, &bt)?;
         }
-        self.join_nil_clauses("cond", &result, nil_bodies)?;
+        self.join_nil_clauses("cond", &mut result, nil_bodies)?;
         if had_clause {
-            Ok((Core::LitI(0), self.walk(&result)))
+            Ok((Core::LitI(0), result.unwrap_or(Ty::Any)))
         } else {
             Ok((Core::LitI(0), Ty::Any))
         }
@@ -3501,7 +3922,7 @@ impl Cx<'_> {
             return Err("`case` needs a key".to_string());
         };
         self.elab(key, scope, max)?;
-        let result = self.fresh();
+        let mut result = None;
         let mut had_clause = false;
         let mut nil_bodies = Vec::new();
         for clause in &args[1..] {
@@ -3521,17 +3942,11 @@ impl Cx<'_> {
                 nil_bodies.push(bt);
                 continue;
             }
-            if self.unify(&bt, &result).is_err() {
-                return Err(format!(
-                    "`case` clauses disagree: {:?} vs {:?}",
-                    self.walk(&bt),
-                    self.walk(&result)
-                ));
-            }
+            self.join_clause("case", &mut result, &bt)?;
         }
-        self.join_nil_clauses("case", &result, nil_bodies)?;
+        self.join_nil_clauses("case", &mut result, nil_bodies)?;
         if had_clause {
-            Ok((Core::LitI(0), self.walk(&result)))
+            Ok((Core::LitI(0), result.unwrap_or(Ty::Any)))
         } else {
             Ok((Core::LitI(0), Ty::Any))
         }
@@ -3542,19 +3957,33 @@ impl Cx<'_> {
     /// other clauses settled on `bool` a nil clause is that boolean's false.
     /// Otherwise each unifies as an empty list exactly as an in-order clause
     /// would (unification order does not change the outcome).
-    fn join_nil_clauses(&self, form: &str, result: &Ty, nil_bodies: Vec<Ty>) -> Result<(), String> {
+    fn join_nil_clauses(
+        &self,
+        form: &str,
+        result: &mut Option<Ty>,
+        nil_bodies: Vec<Ty>,
+    ) -> Result<(), String> {
         for bt in nil_bodies {
-            if matches!(self.walk(result), Ty::Bool) {
-                continue;
-            }
-            if self.unify(&bt, result).is_err() {
-                return Err(format!(
-                    "`{form}` clauses disagree: {:?} vs {:?}",
-                    self.walk(&bt),
-                    self.walk(result)
-                ));
+            if !matches!(result, Some(t) if matches!(self.walk(t), Ty::Bool)) {
+                self.join_clause(form, result, &bt)?;
             }
         }
+        Ok(())
+    }
+
+    /// Join one more clause body, of type `bt`, into `result`.
+    fn join_clause(&self, form: &str, result: &mut Option<Ty>, bt: &Ty) -> Result<(), String> {
+        let joined = match result.as_ref() {
+            None => self.walk(bt),
+            Some(r) => self.join(r, bt).map_err(|_| {
+                format!(
+                    "`{form}` clauses disagree: {:?} vs {:?}",
+                    self.walk(bt),
+                    self.walk(r)
+                )
+            })?,
+        };
+        *result = Some(joined);
         Ok(())
     }
 
@@ -3576,7 +4005,7 @@ impl Cx<'_> {
             return Err("`variant-case` expects a scrutinee and clauses".to_string());
         }
         let (_, tx) = self.elab(&args[0], scope, max)?;
-        let result = self.fresh();
+        let mut result = None;
         let mut had_clause = false;
         for clause in &args[1..] {
             let parts = list_to_vec(clause);
@@ -3586,7 +4015,7 @@ impl Cx<'_> {
                 );
             };
             let ctor = s.borrow().name.clone();
-            let saved = scope.len();
+            let mut bound = Vec::new();
             let body = if ctor == "ELSE" {
                 &parts[1..]
             } else {
@@ -3646,25 +4075,20 @@ impl Cx<'_> {
                         field_tys.len()
                     ));
                 }
-                for (v, t) in vars.into_iter().zip(field_tys) {
-                    scope.push((v, t));
-                    *max = (*max).max(scope.len());
-                }
+                bound.extend(vars.into_iter().zip(field_tys));
                 &parts[2..]
             };
             // An empty clause body yields nil at runtime; its type is `Any`.
             let bt = if body.is_empty() {
                 Ty::Any
             } else {
-                self.elab_body(body, scope, max)?.1
+                self.elab_with_vars(Site::form(clause), &bound, body, scope)?
             };
-            scope.truncate(saved);
-            self.unify(&bt, &result)
-                .map_err(|e| format!("`variant-case` clauses disagree: {e}"))?;
+            self.join_clause("variant-case", &mut result, &bt)?;
             had_clause = true;
         }
         if had_clause {
-            Ok((Core::LitI(0), self.walk(&result)))
+            Ok((Core::LitI(0), result.unwrap_or(Ty::Any)))
         } else {
             Ok((Core::LitI(0), Ty::Any))
         }
