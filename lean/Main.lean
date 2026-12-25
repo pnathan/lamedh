@@ -94,34 +94,27 @@ def wanted (s : Store) (table : Option Nat) : List Want :=
       | _ => (strOf s k).map .file
   | none => []
 
-/-- Enter the next line of standard input, line `n`, in the table; `""` at its
-end. -/
-def supplyLine (table : Nat) (s : Store) (n : BitVec 64) : IO Store := do
-  let line ← try (← IO.getStdin).getLine catch _ => pure ""
-  let (v, s) := s.alloc (.str line)
-  match tableOf s (.loc table) with
-  | some (l, t) => return s.set l (.table (tablePut s (.int n) (.loc v) t))
-  | none => return s
+/-- The bytes of the next line of `h` with its newline, empty at the end. Read
+a byte at a time: `getLine` would replace bytes that are not UTF-8. The bound
+is never reached. -/
+def lineBytes (h : IO.FS.Stream) : IO ByteArray := do
+  let mut acc := ByteArray.empty
+  for _ in [0:1000000000] do
+    let b ← h.read 1
+    if b.isEmpty then break
+    acc := acc ++ b
+    if b.get! 0 == 10 then break
+  return acc
 
-/-- Enter the file at `path` in the table. `lib:NAME` is the library file
-`NAME` in `lib`; `NAME` is a file name, not a path. -/
-def supply (lib : String) (table : Nat) (s : Store) (path : String) : IO Store := do
-  let name := (path.drop 4).toString
-  let file :=
-    if path.startsWith "lib:" then
-      if name.contains '/' then none else some s!"{lib}/{name}"
-    else some path
-  let mut text : Option String := none
-  let mut there := false
-  if let some f := file then
-    there ← System.FilePath.pathExists f
-    text ← try pure (some (← IO.FS.readFile f)) catch _ => pure none
-  let (k, s) := s.alloc (.str path)
-  let (v, s) := match text with
+/-- Enter the next line of standard input, line `n`, in the table: `""` at its
+end, `UNREADABLE` if it is not text. -/
+def supplyLine (table : Nat) (s : Store) (n : BitVec 64) : IO Store := do
+  let bytes ← try lineBytes (← IO.getStdin) catch _ => pure ByteArray.empty
+  let (v, s) := match String.fromUTF8? bytes with
     | some x => let (l, s) := s.alloc (.str x); (Value.loc l, s)
-    | none => (.sym (if there then "UNREADABLE" else "ABSENT"), s)
+    | none => (.sym "UNREADABLE", s)
   match tableOf s (.loc table) with
-  | some (l, t) => return s.set l (.table (tablePut s (.loc k) v t))
+  | some (l, t) => return s.set l (.table (tablePut s (.int n) v t))
   | none => return s
 
 /-- `Skin.runForm`, with every file the form asks for that `give` allows. -/
