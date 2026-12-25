@@ -402,10 +402,10 @@ impl TypedFn {
                     // native codegen is a bug (the closure edition keeps
                     // things running, but a silent fallback hid the float
                     // bitcast regression for a full release).
-                    eprintln!(
+                    crate::host_stdout::warn(format_args!(
                         "; {}: native codegen failed ({e}); using closure edition",
                         self.name
-                    );
+                    ));
                     self.entry.set(0);
                     self.set_native(None);
                     *self.native_facts.borrow_mut() = None;

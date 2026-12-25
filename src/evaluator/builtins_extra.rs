@@ -363,7 +363,10 @@ pub(super) fn apply_list_processing(
                             }
                         } else {
                             // Warn about malformed alist element
-                            eprintln!("Warning: ASSOC skipping non-cons alist element: {:?}", car);
+                            crate::host_stdout::warn(format_args!(
+                                "Warning: ASSOC skipping non-cons alist element: {:?}",
+                                car
+                            ));
                         }
                         alist = cdr;
                     }

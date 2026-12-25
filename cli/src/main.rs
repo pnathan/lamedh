@@ -82,6 +82,14 @@ use rustyline::validate::Validator;
 use rustyline::{Context, Helper};
 use std::fs;
 
+/// `eprintln!` that does not panic when stderr's reader has gone.
+macro_rules! errln {
+    ($($arg:tt)*) => {{
+        use std::io::Write;
+        let _ = writeln!(std::io::stderr(), $($arg)*);
+    }};
+}
+
 /// `println!` that does not panic when stdout's reader has gone (issue #767).
 macro_rules! outln {
     ($($arg:tt)*) => {{
@@ -350,7 +358,7 @@ fn load_path(path: &str, env: &Shared<Environment>) -> bool {
     let metadata = match fs::metadata(path) {
         Ok(m) => m,
         Err(e) => {
-            eprintln!(
+            errln!(
                 "error: cannot load {path}: {}",
                 e.to_string().to_lowercase()
             );
@@ -362,14 +370,14 @@ fn load_path(path: &str, env: &Shared<Environment>) -> bool {
     if metadata.is_dir() {
         if let Err(e) = load_directory(path, env) {
             exit_quietly_on_broken_pipe(&e);
-            eprintln!("{e}");
+            errln!("{e}");
             return false;
         }
     } else if metadata.is_file()
         && let Err(e) = load_file(path, env)
     {
         exit_quietly_on_broken_pipe(&e);
-        eprintln!("{e}");
+        errln!("{e}");
         return false;
     }
     true
@@ -392,7 +400,7 @@ fn skip_teardown(env: Shared<Environment>) {
 /// transition once at the top level where a human (or agent) can see it.
 fn warn_on_overflow(env: &Environment, had_overflow: bool) {
     if !had_overflow && env.flag_set("OVERFLOW") {
-        eprintln!(
+        errln!(
             "warning: integer overflow — a result wrapped around or an integer \
              literal exceeded i64 and read as a float (check (flag-set-p 'overflow); reset with (clear-flag 'overflow))"
         );
@@ -434,7 +442,7 @@ fn validate_capabilities(args: &Args) {
             .min_by_key(|known| levenshtein(&upper, known))
             .copied()
             .unwrap_or("");
-        eprintln!(
+        errln!(
             "error: unknown capability {cap:?} (did you mean {nearest}?); \
              known capabilities: {}",
             DEFAULT_CAPABILITIES.join(", ")
@@ -492,9 +500,10 @@ fn sexpr_string(s: &str) -> String {
 /// `--fmt` / `--fmt-check`: rewrite (or report on) each file's canonical
 /// form. Never returns.
 fn run_fmt(args: &Args, check_only: bool) -> ! {
+    use std::io::Write;
     let flag = if check_only { "--fmt-check" } else { "--fmt" };
     if args.script.is_empty() {
-        eprintln!("error: {flag} requires one or more files");
+        errln!("error: {flag} requires one or more files");
         std::process::exit(2);
     }
     // A minimal kernel is enough: formatting only needs the reader (to
@@ -507,13 +516,13 @@ fn run_fmt(args: &Args, check_only: bool) -> ! {
         let src = match fs::read_to_string(path) {
             Ok(s) => s,
             Err(e) => {
-                eprintln!("{path}: cannot read file: {e}");
+                errln!("{path}: cannot read file: {e}");
                 hard_error = true;
                 continue;
             }
         };
         if let Err(e) = lamedh::reader::read_all(&src, &env) {
-            eprintln!("{path}: {e}");
+            errln!("{path}: {e}");
             hard_error = true;
             continue;
         }
@@ -523,11 +532,11 @@ fn run_fmt(args: &Args, check_only: bool) -> ! {
         }
         changed = true;
         if !check_only && let Err(e) = fs::write(path, &formatted) {
-            eprintln!("{path}: cannot write file: {e}");
+            errln!("{path}: cannot write file: {e}");
             hard_error = true;
             continue;
         }
-        outln!("{path}");
+        let _ = writeln!(std::io::stdout(), "{path}");
     }
     if hard_error {
         std::process::exit(2);
@@ -543,7 +552,7 @@ fn run_fmt(args: &Args, check_only: bool) -> ! {
 fn boot_environment(args: &Args) -> Shared<Environment> {
     let all = args.libraries.iter().any(|l| l.eq_ignore_ascii_case("all"));
     if args.naked && !args.libraries.is_empty() {
-        eprintln!("error: --library needs require, which --naked does not load");
+        errln!("error: --library needs require, which --naked does not load");
         std::process::exit(2);
     }
     let env = if args.naked {
@@ -565,7 +574,7 @@ fn boot_environment(args: &Args) -> Shared<Environment> {
             // it so the CLI message has exactly one.
             let msg = e.to_string();
             let msg = msg.strip_prefix("Error: ").unwrap_or(&msg);
-            eprintln!("error: --library {library}: {msg}");
+            errln!("error: --library {library}: {msg}");
             std::process::exit(2);
         }
     }
@@ -579,12 +588,12 @@ fn run_test(args: &Args) -> ! {
         "human" => false,
         "sexpr" => true,
         other => {
-            eprintln!("error: unknown --error-format '{other}' (expected 'human' or 'sexpr')");
+            errln!("error: unknown --error-format '{other}' (expected 'human' or 'sexpr')");
             std::process::exit(2);
         }
     };
     if args.script.is_empty() {
-        eprintln!("error: --test requires one or more files or directories");
+        errln!("error: --test requires one or more files or directories");
         std::process::exit(2);
     }
 
@@ -595,7 +604,7 @@ fn run_test(args: &Args) -> ! {
     if !args.naked
         && let Err(e) = lamedh::require_module("testing", &env)
     {
-        eprintln!("error: --test could not load the testing library: {e}");
+        errln!("error: --test could not load the testing library: {e}");
         std::process::exit(2);
     }
     grant_capabilities(args, &env);
@@ -609,7 +618,7 @@ fn run_test(args: &Args) -> ! {
     let outcomes = match test_runner::run_registered_tests(&env) {
         Ok(o) => o,
         Err(e) => {
-            eprintln!("{}", lamedh::format_error_with_backtrace(&e, &env));
+            errln!("{}", lamedh::format_error_with_backtrace(&e, &env));
             std::process::exit(2);
         }
     };
@@ -640,12 +649,12 @@ fn run_check(args: &Args) -> ! {
         "human" => false,
         "sexpr" => true,
         other => {
-            eprintln!("error: unknown --error-format '{other}' (expected 'human' or 'sexpr')");
+            errln!("error: unknown --error-format '{other}' (expected 'human' or 'sexpr')");
             std::process::exit(2);
         }
     };
     if args.script.is_empty() {
-        eprintln!("error: --check requires one or more files to check");
+        errln!("error: --check requires one or more files to check");
         std::process::exit(2);
     }
     // Check against the world the files run in: the core (or --prelude /
@@ -732,7 +741,7 @@ fn run(args: Args) {
         let had_overflow = env.flag_set("OVERFLOW");
         if let Err(e) = load_file(&script_path, &env) {
             exit_quietly_on_broken_pipe(&e);
-            eprintln!("{}", lamedh::format_error_with_backtrace(&e, &env));
+            errln!("{}", lamedh::format_error_with_backtrace(&e, &env));
             std::process::exit(1);
         }
         warn_on_overflow(&env, had_overflow);
@@ -756,7 +765,7 @@ fn run(args: Args) {
                 }
                 Err(e) => {
                     exit_quietly_on_broken_pipe(&e);
-                    eprintln!("{}", lamedh::format_error_with_backtrace(&e, &env));
+                    errln!("{}", lamedh::format_error_with_backtrace(&e, &env));
                     std::process::exit(1);
                 }
             }
@@ -771,14 +780,14 @@ fn run(args: Args) {
     let config = match rustyline::Config::builder().max_history_size(1000) {
         Ok(builder) => builder.build(),
         Err(e) => {
-            eprintln!("Failed to configure line editor: {e}");
+            errln!("Failed to configure line editor: {e}");
             std::process::exit(1);
         }
     };
     let mut rl = match rustyline::Editor::with_config(config) {
         Ok(editor) => editor,
         Err(e) => {
-            eprintln!("Failed to initialize line editor: {e}");
+            errln!("Failed to initialize line editor: {e}");
             std::process::exit(1);
         }
     };

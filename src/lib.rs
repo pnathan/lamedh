@@ -2012,7 +2012,7 @@ impl PortObj {
                 v.extend_from_slice(data);
                 Ok(data.len())
             }
-            PortState::Stdout(s) => s.lock().write(data).inspect_err(host_stdout::note),
+            PortState::Stdout(s) => s.lock().write(data).map_err(host_stdout::wrap),
             PortState::Stderr(s) => s.lock().write(data),
             PortState::HostWriter(w) => w.write(data),
             PortState::TcpStream(s) => s.write(data),
@@ -2031,7 +2031,7 @@ impl PortObj {
         let mut state = self.state.borrow_mut();
         match &mut *state {
             PortState::File(f) => f.flush(),
-            PortState::Stdout(s) => s.lock().flush().inspect_err(host_stdout::note),
+            PortState::Stdout(s) => s.lock().flush().map_err(host_stdout::wrap),
             PortState::Stderr(s) => s.lock().flush(),
             PortState::HostWriter(w) => w.flush(),
             PortState::TcpStream(s) => s.flush(),

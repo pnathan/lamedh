@@ -6,19 +6,23 @@ use crate::LispError;
 use std::io::{self, Write};
 use std::sync::OnceLock;
 
-/// The OS's wording for the first broken pipe seen on stdout.
+const FAILED: &str = "cannot write to standard output";
+
+/// The message of the first broken pipe seen on stdout.
 static BROKEN_PIPE: OnceLock<String> = OnceLock::new();
 
-/// Record `e` if it says stdout's reader is gone.
-pub(crate) fn note(e: &io::Error) {
-    if e.kind() == io::ErrorKind::BrokenPipe {
-        let _ = BROKEN_PIPE.set(e.to_string());
+/// Name stdout in `e`, and record it if it says the reader is gone.
+pub(crate) fn wrap(e: io::Error) -> io::Error {
+    let kind = e.kind();
+    let text = format!("{FAILED}: {e}");
+    if kind == io::ErrorKind::BrokenPipe {
+        let _ = BROKEN_PIPE.set(text.clone());
     }
+    io::Error::new(kind, text)
 }
 
 fn lisp_error(e: io::Error) -> LispError {
-    note(&e);
-    LispError::Generic(format!("cannot write to standard output: {e}"))
+    LispError::Generic(wrap(e).to_string())
 }
 
 pub(crate) fn write(args: std::fmt::Arguments<'_>) -> Result<(), LispError> {
@@ -27,6 +31,12 @@ pub(crate) fn write(args: std::fmt::Arguments<'_>) -> Result<(), LispError> {
 
 pub(crate) fn flush() -> Result<(), LispError> {
     io::stdout().flush().map_err(lisp_error)
+}
+
+/// Write a diagnostic line to stderr. Unlike `eprintln!`, a closed stderr
+/// (`2>&1 | head`) is not a panic; there is nowhere left to report it.
+pub(crate) fn warn(args: std::fmt::Arguments<'_>) {
+    let _ = writeln!(io::stderr(), "{args}");
 }
 
 /// True if `err` reports that stdout's pipe was closed by its reader. A driver
