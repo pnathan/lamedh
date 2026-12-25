@@ -20,7 +20,8 @@ this module adds what surface programs need on top of its token classes:
 `#+e form` and `#-e form` keep or discard `form` by the feature expression `e`
 (KERNEL.md, "Host features"), tested against `hostFeatures`.
 
-Not read, and an error: binary32 literals (`1.5f0`).
+Not read, and an error even in a discarded form: binary32 literals (`1.5f0`)
+and `#ignore`.
 
 The reader is a loop over the characters with a stack of open frames. Its
 bound, one more than the number of characters, is never reached: each round
@@ -101,6 +102,13 @@ def featureHolds : Nat → Datum → Except String Bool
       else .error s!"parse error: unknown feature expression operator {op}"
   | _ + 1, _ =>
     .error "parse error: a feature expression is a name or an (AND|OR|NOT …) form"
+
+/-- A kept conditional has its form once something follows it that is not
+`)` or the end of the text. A `.`, or another conditional, which may discard
+all that is left, counts, as in the reference. -/
+def settle : List Open → List Open
+  | .guard true :: st => settle st
+  | st => st
 
 /-- `(name d)`. -/
 def form1 (name : String) (d : Datum) : Datum := .cons (.sym name) (.cons d .nil)
@@ -368,7 +376,7 @@ def read : Nat → Mode → List Char → List Open → List Datum → Except St
     | ',' :: '@' :: r => read n .normal r (.wrap "UNQUOTE-SPLICING" :: st) top
     | ',' :: r => read n .normal r (.wrap "UNQUOTE" :: st) top
     | '.' :: r =>
-      match st with
+      match settle st with
       | .list (x :: xs) :: st => read n .normal r (.dotted (x :: xs) none :: st) top
       | _ => .error "parse error: misplaced dot"
     | '#' :: c :: r =>
@@ -377,7 +385,11 @@ def read : Nat → Mode → List Char → List Open → List Datum → Except St
         one (radixToken b t) rest
       if c == '|' then read n (.block 1) r st top
       else if c == '\'' then read n .normal r (.wrap "FUNCTION" :: st) top
-      else if c == '+' || c == '-' then read n .normal r (.cond (c == '+') :: st) top
+      else if c == '+' || c == '-' then
+        match settle st with
+        -- Only space and comments may stand between a dotted tail and `)`.
+        | .dotted _ (some _) :: _ => .error "parse error: malformed dotted tail"
+        | st => read n .normal r (.cond (c == '+') :: st) top
       else if c == '(' then read n .normal r (.array [] :: st) top
       else if (c == 'S' || c == 's') && r.head? == some '(' then
         read n .normal r.tail (.record [] :: st) top

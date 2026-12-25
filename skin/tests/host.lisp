@@ -15,3 +15,14 @@
 (print (handler-case (read-from-string "#+(xor a) x") (error (c) 'error)))
 (print (handler-case (read-string "#+lamedh") (error (c) 'error)))
 (print (if (member 'lamedh (host-features)) 'yes 'no))
+
+;; A kept conditional followed only by a discarded one, or by a dot.
+(print '(x #+lamedh #+sbcl a))
+(print (list #+lamedh #+sbcl a))
+(print '(a #+lamedh . b))
+(print '(q #+lamedh #+sbcl a . b))
+(print (read-string "#+lamedh #+sbcl y"))
+(print (handler-case (read-string "(a . b #+sbcl c)") (error (c) 'error)))
+(print (handler-case (read-string "(a #+lamedh )") (error (c) 'error)))
+(print (handler-case (read-string "'#+lamedh #+sbcl a") (error (c) 'error)))
+#+lamedh #+sbcl (no-such-function)
