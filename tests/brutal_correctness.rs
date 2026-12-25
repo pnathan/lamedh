@@ -204,8 +204,8 @@ enum E {
     If(Box<E>, Box<E>, Box<E>),
     Let(String, GTy, Box<E>, Box<E>),
     /// A parallel `let` of several bindings (#789): every init is evaluated in
-    /// the outer scope. `true` renders it as an annotated `let-typed`.
-    LetPar(bool, Vec<(String, GTy, E)>, Box<E>),
+    /// the outer scope.
+    LetPar(Vec<(String, GTy, E)>, Box<E>),
     Call(usize, Vec<E>), // callee index into the program's function table
 }
 
@@ -308,7 +308,7 @@ fn oracle(e: &E, scope: &mut Vec<(String, OVal)>, prog: &[FnDef]) -> OVal {
             scope.pop();
             r
         }
-        E::LetPar(_, bindings, body) => {
+        E::LetPar(bindings, body) => {
             let vals: Vec<(String, OVal)> = bindings
                 .iter()
                 .map(|(name, _, init)| (name.clone(), oracle(init, scope, prog)))
@@ -399,16 +399,12 @@ fn render(e: &E, prog: &[FnDef], out: &mut String) {
             render(body, prog, out);
             out.push(')');
         }
-        E::LetPar(typed, bindings, body) => {
-            out.push_str(if *typed { "(let-typed (" } else { "(let (" });
-            for (name, ty, init) in bindings {
+        E::LetPar(bindings, body) => {
+            out.push_str("(let (");
+            for (name, _, init) in bindings {
                 out.push('(');
                 out.push_str(name);
                 out.push(' ');
-                if *typed {
-                    out.push_str(ty.lisp());
-                    out.push(' ');
-                }
                 render(init, prog, out);
                 out.push(')');
             }
@@ -643,7 +639,7 @@ impl Gen<'_> {
         let mut inner = scope.to_vec();
         inner.extend(bindings.iter().map(|(b, t, _)| (b.clone(), *t)));
         let body = self.expr(want, &inner, prog, fuel - 1, let_ctr);
-        E::LetPar(self.rng.bool(), bindings, Box::new(body))
+        E::LetPar(bindings, Box::new(body))
     }
 
     fn gen_call(

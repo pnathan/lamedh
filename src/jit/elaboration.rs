@@ -463,8 +463,8 @@ impl Cx<'_> {
                     // typed body using ordinary `let`/`progn` reaches the native
                     // tier instead of stalling at CHECKED. `LET-TYPED` stays as the
                     // explicit-annotation spelling; it and `LET` share `elab_let`.
-                    // `let`/`let-typed` bind in parallel, `let*` sequentially
-                    // (#789). `let*` takes only the evaluator's shapes (#522);
+                    // `let` binds in parallel, `let*` and `let-typed`
+                    // sequentially (#789). `let*` takes only the evaluator's shapes (#522);
                     // see `check_let_star`.
                     "LET" | "LET-TYPED" => self.elab_let(&head, args, false, scope, max),
                     "LET*" => {
@@ -1160,9 +1160,9 @@ impl Cx<'_> {
         Ok(self.walk(lty))
     }
 
-    /// `form` is `LET`, `LET-TYPED` or `LET*`. The first two bind in parallel:
-    /// every init is elaborated in the scope outside the form, so it never sees
-    /// a sibling (#789). `LET*` binds sequentially, each init seeing the
+    /// `form` is `LET`, `LET-TYPED` or `LET*`. `LET` binds in parallel: every
+    /// init is elaborated in the scope outside the form, so it never sees a
+    /// sibling (#789). The other two bind sequentially, each init seeing the
     /// bindings before it.
     ///
     /// Either way each binding gets its own fresh slot and the inits run in
@@ -1188,7 +1188,7 @@ impl Cx<'_> {
         if body.is_empty() {
             return Err("`let-typed` needs a body".to_string());
         }
-        let parallel = form != "LET*";
+        let parallel = form == "LET";
         let saved = scope.len();
         let mut hidden: Vec<(usize, String)> = Vec::new();
         let mut writes: Vec<(usize, Core, Ty)> = Vec::with_capacity(bindings.len());

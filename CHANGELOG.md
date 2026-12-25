@@ -6,11 +6,25 @@
   `(let ((a b) (b a)) (- a b))` was always 0, and a Fibonacci step returned 512
   instead of 55. `defun` compiles by default, so no annotation was needed to
   hit it. Every initializer now sees only the scope outside the `let`, as the
-  interpreter and KERNEL.md have it. `let-typed` is parallel too; code that
-  relied on its earlier sequential binding should use `let*` or nest. The type
-  checkers, native and portable (`hm-check-*`, typed islands), follow the same
-  rule, so some inferred types change: `(defun f (x) (let ((x 1) (y x)) (+ y
-  1)))` is now `(-> (INT64) INT64)`.
+  interpreter and KERNEL.md have it. A `defun-typed` body whose `let` relied on
+  the old order is now an unbound-variable error; use `let*`. `let-typed` still
+  binds sequentially. The type checkers, native and portable (`hm-check-*`,
+  typed islands), follow the same rule, so some inferred types change:
+  `(defun f (x) (let ((x 1) (y x)) (+ y 1)))` is now `(-> (INT64) INT64)`.
+- **Breaking: the source optimizer no longer changes what a program does
+  (#786, #787, #788).** `optimize` and `optimize-form` rewrite only forms in
+  evaluation positions: operands of macros, fexprs, operatives and unknown or
+  locally bound operators, `case` data, quasiquote and quoted data are left as
+  written. `let` bindings are removed or inlined only where evaluation count,
+  order, scope, dynamic bindings and errors are preserved. The `append-nil`
+  rule is gone; the rules skip locally shadowed operators; `progn` keeps forms
+  that can signal; `(+ x 0)`, `(* x 1)` and `(* x 0)` are simplified only for
+  `INT64` parameters of `defun-typed`. Many forms that used to be rewritten now
+  come back unchanged. `apply-rules` visits only evaluation positions.
+  `opt-total-p` is new; `count-refs`, `count-refs-open`, `opt-mutated-p`,
+  `opt-pass-let`, `opt-pass-if`, `opt-pass-progn` and `opt-collapse-single-binding`
+  are removed.
+
 - **Lean Lamedh runs real programs (#1017, #1018, #1019).** `lamedh-core-ref
   --run FILE...` evaluates surface source, and `skin/lamedh FILE` runs a
   program in the default world: `skin/skin.lisp` defines the surface forms and

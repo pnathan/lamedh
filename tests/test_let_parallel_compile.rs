@@ -145,14 +145,15 @@ fn issue_789_reproductions() {
     assert_eq!(eval_line("(lp-step2-i 0 1 10)", &env), "55");
     assert_eq!(eval_line("(lp-step2 0 1 10)", &env), "55");
 
-    for head in ["let", "let-typed"] {
+    // `let-typed` is sequential, like `let*`.
+    for (head, want) in [("let", "2"), ("let-typed", "0"), ("let*", "0")] {
         eval_line(
             &format!(
                 "(defun-typed (lp-swap-t int64) ((a int64) (b int64)) ({head} ((a b) (b a)) (- a b)))"
             ),
             &env,
         );
-        assert_eq!(eval_line("(lp-swap-t 3 5)", &env), "2", "{head}");
+        assert_eq!(eval_line("(lp-swap-t 3 5)", &env), want, "{head}");
     }
 }
 

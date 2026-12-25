@@ -922,7 +922,7 @@ NIL. One argument only. Mirrors lower_small_numeric in src/jit/elaboration.rs."
     ((eq head 'not) (hm-elab-not state tyenv args))
     ((member head '(and or)) (progn (hm-elab-all state tyenv args) 'any))
     ((eq head 'if) (hm-elab-if state tyenv args))
-    ;; let/let-typed bind in parallel, let* sequentially (#789).
+    ;; let binds in parallel, let*/let-typed sequentially (#789).
     ((member head '(let let-typed)) (hm-elab-let state tyenv args nil head))
     ((eq head 'let*) (hm-elab-let state tyenv (hm-check-let-star args) nil 'let*))
     ((eq head 'progn) (hm-elab-body state tyenv args))
@@ -1487,15 +1487,15 @@ native annotation parser accepts."
 (defun hm-elab-let (state tyenv args &optional stmt form)
   "`(let ((name init) ...) body...)`, and LET-TYPED's `(name type init)` shape
 which pins the type explicitly. Bindings are MONOTYPES. FORM is the head: a
-LET* init sees the bindings before it; a LET or LET-TYPED init sees none of
-its siblings, only TYENV (#789). STMT: the LET's value is discarded, so its
+LET init sees none of its siblings, only TYENV (#789); a LET* or LET-TYPED
+init sees the bindings before it. STMT: the LET's value is discarded, so its
 body is elaborated in statement mode (#513). Mirrors Cx::elab_let."
   (if (null (cdr args))
       (error "`let-typed` needs a body")
       (let ((inner tyenv))
         (mapc (lambda (b)
                 (let ((parts (if (consp b) b (list b)))
-                      (init-env (if (eq form 'let*) inner tyenv)))
+                      (init-env (if (eq form 'let) tyenv inner)))
                   (cond
                     ((and (= (length parts) 3) (symbolp (car parts)))
                      (let ((d (hm-parse-annotation state (cadr parts)))
@@ -2337,7 +2337,7 @@ the portable registry)."
     ((eq head 'not) (hm-elab-not state tyenv args))
     ((member head '(and or)) (hm-elab-logic state tyenv head args))
     ((eq head 'if) (hm-elab-if state tyenv args))
-    ;; let/let-typed bind in parallel, let* sequentially (#789).
+    ;; let binds in parallel, let*/let-typed sequentially (#789).
     ((member head '(let let-typed)) (hm-elab-let state tyenv args nil head))
     ((eq head 'let*) (hm-elab-let state tyenv (hm-check-let-star args) nil 'let*))
     ((eq head 'progn) (hm-elab-body state tyenv args))
