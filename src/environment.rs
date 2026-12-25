@@ -966,8 +966,6 @@ impl Environment {
             LispVal::Builtin(BuiltinFunc::Maplist),
         );
         env.set("MAPCAR".to_string(), LispVal::Builtin(BuiltinFunc::Mapcar));
-        env.set("RPLACA".to_string(), LispVal::Builtin(BuiltinFunc::Rplaca));
-        env.set("RPLACD".to_string(), LispVal::Builtin(BuiltinFunc::Rplacd));
 
         // Bitwise operations
         // REGULARITY (0.3): the name every Lisp reader expects is CL's LOGIOR.

@@ -145,15 +145,6 @@ instance on every call (#542). Otherwise it is LAMEDH-EQUAL."
 (defbuiltin "CAR" (x) (if (consp x) (car x) (if (null x) nil (lamedh-error (format nil "CAR: not a list: ~A" (lprint-to-string x))))))
 (defbuiltin "CDR" (x) (if (consp x) (cdr x) (if (null x) nil (lamedh-error (format nil "CDR: not a list: ~A" (lprint-to-string x))))))
 (defbuiltin "CONS" (a b) (cons a b))
-;; RPLACA/RPLACD are NON-mutating, as in the reference implementation
-;; (#508): each returns a NEW cell sharing the untouched half, so no
-;; circular list can be built and the original cell is left intact.
-(defbuiltin "RPLACA" (x new-car)
-  (if (consp x) (cons new-car (cdr x))
-      (lamedh-error (format nil "RPLACA: expected a cons cell as its first argument, got ~A" (lprint-to-string x)))))
-(defbuiltin "RPLACD" (x new-cdr)
-  (if (consp x) (cons (car x) new-cdr)
-      (lamedh-error (format nil "RPLACD: expected a cons cell as its first argument, got ~A" (lprint-to-string x)))))
 (defbuiltin "ATOM" (x) (bool (not (consp x))))
 (defbuiltin "EQ" (a b) (bool (lamedh-eq a b)))
 (defbuiltin "NOT" (x) (bool (null x)))

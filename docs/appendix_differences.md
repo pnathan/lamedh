@@ -316,15 +316,18 @@ Features in Lisp 1.5 not in Lamedh:
 (cdr nil)  ; => NIL
 ```
 
-### RPLACA/RPLACD
+### RPLACA/RPLACD, NCONC, NREVERSE, ATTRIB
 
-**Lisp 1.5:** Mutates the cons cell
+**Lisp 1.5:** `RPLACA`, `RPLACD`, `NCONC` and `ATTRIB` change existing cons
+cells (`NREVERSE` is the Common Lisp counterpart).
 
-**Lamedh:** Returns new cons (non-destructive):
+**Lamedh:** Not provided. Cons cells are immutable, so nothing can change one
+in place; calling one of these names is an unbound-variable error that names
+the replacement. Build a new list and use the value:
 ```lisp
 (def x '(a . b))
-(rplaca x 'c)  ; => (C . B)
-x              ; => (A . B) still
+(cons 'c (cdr x))  ; => (C . B)
+x                  ; => (A . B) still
 ```
 
 ---

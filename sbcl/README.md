@@ -116,8 +116,8 @@ expected value in it is the reference implementation's own output.
 regressions where Common Lisp's numeric tower leaked through (issue #536:
 `/` takes exactly two arguments; integer `expt` with a negative exponent
 returns a float). Every assertion in it also holds on the reference.
-`97-reference-builtins.lisp` pins the builtins added for #540 (`RPLACA`/
-`RPLACD`, `MAKE-ARRAY`, `TYPED-ARRAY`, `ARRAY-SUM`/`ARRAY-DOT`, `DEFUN*`,
+`97-reference-builtins.lisp` pins the builtins added for #540
+(`MAKE-ARRAY`, `TYPED-ARRAY`, `ARRAY-SUM`/`ARRAY-DOT`, `DEFUN*`,
 `COMPILED-P`) to the reference implementation's semantics, and passes
 unmodified on both implementations.
 
@@ -347,9 +347,9 @@ ever saves calls to `compile`.
   additions is unspecified; this port happens to use the reference's
   8-lane shape, so the two agree bit for bit, but callers may not rely on
   that.
-- **`RPLACA`/`RPLACD` do not mutate**, matching the reference (#508): each
-  returns a new cell sharing the untouched half, so no circular list can be
-  built.
+- **Cons cells are immutable**, matching the reference (#817): `RPLACA`,
+  `RPLACD`, `NCONC` and `NREVERSE` are unbound, so no circular list can be
+  built. The host's own destructive functions are not exposed.
 - **Typed arrays** are SBCL specialized vectors (`(signed-byte 64)` /
   `double-float`); they print exactly as the reference does,
   `#<typed-array:int64 0 0 0>` (abridged after 100 elements). Plain arrays
