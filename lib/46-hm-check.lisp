@@ -2330,94 +2330,167 @@ for any other. Mirrors size_vars."
     ((null size) nil)
     ((hm-int-literal-p size) (list t))
     ((symbolp size) (list t size))
-    ((and (consp size) (member (car size) '(+ - * 1+ 1-)))
+    ((hm-op-p size '(+ - * 1+ 1-))
      (let ((parts (mapcar #'hm-size-vars (cdr size))))
        (if (every (lambda (p) (if p t nil)) parts)
            (cons t (mapcan #'cdr parts))
            nil)))
     (t nil)))
 
+(defun hm-op-p (form ops)
+  "Is FORM a call of one of the operators OPS, or of the library macros' alias
+of one?"
+  (and (consp form) (car form) (symbolp (car form))
+       (member (hm-unalias (car form)) ops)))
+
 (defun hm-plain-store-p (form name)
   "Is FORM `(store NAME i v)` with a V that does not read NAME?"
-  (and (consp form) (member (car form) '(store aset)) (= (length form) 4)
+  (and (hm-op-p form '(store aset)) (= (length form) 4)
        (eq (cadr form) name)
        (not (hm-mentions-name-p (cadddr form) name))))
+
+;;; What follows about the array NAME: SIZES are the forms equal to its size,
+;;; the first being the one it was made with, and VARS the variables they
+;;; consist of. Mirrors `Fill` in src/jit/elaboration.rs.
 
 (defun hm-fills-first-p (name size hidden later body)
   "Does a LET body store every slot of the array bound to NAME, of size SIZE,
 before it uses the array in any other way? HIDDEN are bindings whose names the
 size does not see but the body does, LATER those after the array's. Mirrors
 fills_first."
-  (let* ((known (hm-size-vars size)) (vars (cdr known)))
+  (let ((known (hm-size-vars size)))
     (and known
-         (every (lambda (b)
-                  (and (consp b) (not (eq (car b) name))
-                       (not (member (car b) vars))))
-                (append hidden later))
-         (not (exists (lambda (b)
-                        (or (hm-mentions-name-p b name)
-                            (hm-changes-any-p b vars)))
-                      later))
-         (hm-body-fills-p name size vars body nil))))
+         (every (lambda (b) (hm-names-free-p b name (cdr known))) hidden)
+         (let ((scope (hm-fill-bind name (list size) (cdr known) later)))
+           (and scope (hm-body-fills-p name (car scope) (cdr scope) body nil))))))
+
+(defun hm-names-free-p (b name vars)
+  (and (consp b) (not (eq (car b) name)) (not (member (car b) vars))))
 
 (defun hm-changes-any-p (form vars)
   (exists (lambda (v) (hm-assigns-name-p form v)) vars))
 
-(defun hm-body-fills-p (name size vars body stored)
+(defun hm-fill-bind (name sizes vars bindings)
+  "(SIZES . VARS) in the scope of BINDINGS, or NIL if they use the array or
+change what its size means. A variable bound to the size is another form of
+it."
+  (cond
+    ((null bindings) (cons sizes vars))
+    ((or (not (hm-names-free-p (car bindings) name vars))
+         (hm-mentions-name-p (car bindings) name)
+         (hm-changes-any-p (car bindings) vars))
+     nil)
+    ((and (= (length (car bindings)) 2) (member (cadr (car bindings)) sizes))
+     (hm-fill-bind name (append sizes (list (car (car bindings))))
+                   (cons (car (car bindings)) vars) (cdr bindings)))
+    (t (hm-fill-bind name sizes vars (cdr bindings)))))
+
+(defun hm-body-fills-p (name sizes vars body stored)
   "HM-FILLS-FIRST-P's walk of the body; STORED are the indexes stored so far."
-  (let ((form (car body)))
+  (let ((form (car body)) (size (car sizes)))
     (cond
       ((and (hm-int-literal-p size) (= size (length stored))) t)
       ((null body) nil)
       ((not (hm-mentions-name-p form name))
        (and (not (hm-changes-any-p form vars))
-            (hm-body-fills-p name size vars (cdr body) stored)))
+            (hm-body-fills-p name sizes vars (cdr body) stored)))
       ((and (hm-plain-store-p form name) (hm-int-literal-p size)
             (hm-int-literal-p (caddr form))
             (>= (caddr form) 0) (< (caddr form) size))
-       (hm-body-fills-p name size vars (cdr body)
-                        (if (member (caddr form) stored)
-                            stored
-                            (cons (caddr form) stored))))
-      (t (hm-loop-fills-p form name size)))))
+       (and (not (hm-changes-any-p form vars))
+            (hm-body-fills-p name sizes vars (cdr body)
+                             (if (member (caddr form) stored)
+                                 stored
+                                 (cons (caddr form) stored)))))
+      ((hm-op-p form '(progn))
+       (hm-body-fills-p name sizes vars (cdr form) nil))
+      ((and (hm-op-p form '(let let*)) (consp (cdr form)))
+       (let ((scope (hm-fill-bind name sizes vars (cadr form))))
+         (and scope
+              (hm-body-fills-p name (car scope) (cdr scope) (cddr form) nil))))
+      (t (hm-loop-fills-p form name sizes)))))
 
-(defun hm-loop-fills-p (form name size)
-  "Is FORM a DOTIMES or FOR over all indexes of the array NAME that stores at
-its variable before it reads the array? Mirrors loop_fills."
+(defun hm-loop-fills-p (form name sizes)
+  "Is FORM a DOTIMES or FOR over all indexes of the array NAME, each pass of
+which stores at the loop's variable and uses no other slot?"
   (and (consp form) (consp (cdr form)) (consp (cadr form))
        (consp (cdr (cadr form)))
-       (let ((head (car form)) (spec (cadr form)))
-         (and (car spec) (symbolp (car spec)) (not (eq (car spec) name))
-              (or (and (eq head 'dotimes) (hm-size-form-p (cadr spec) name size))
-                  (and (eq head 'for) (equal (cadr spec) 0) (consp (cddr spec))
-                       (hm-last-index-p (caddr spec) name size)
+       (let* ((spec (cadr form)) (var (car spec)) (body (cddr form)))
+         (and var (symbolp var) (not (eq var name))
+              (or (and (hm-op-p form '(dotimes))
+                       (hm-size-form-p (cadr spec) name sizes))
+                  (and (hm-op-p form '(for)) (equal (cadr spec) 0) (consp (cddr spec))
+                       (hm-last-index-p (caddr spec) name sizes)
                        (or (null (cdddr spec)) (equal (cdddr spec) '(1)))))
-              (hm-loop-body-fills-p (cddr form) name (car spec))))))
+              (not (exists (lambda (f)
+                             (or (hm-assigns-name-p f var) (hm-rebinds-name-p f var)))
+                           body))
+              (hm-pass-stores-p body name var)))))
 
-(defun hm-size-form-p (form name size)
-  (or (equal form size) (equal form (list 'array-length* name))))
+(defun hm-size-form-p (form name sizes)
+  (or (member form sizes)
+      (and (hm-op-p form '(array-length*)) (equal (cdr form) (list name)))))
 
-(defun hm-last-index-p (form name size)
+(defun hm-last-index-p (form name sizes)
   "Is FORM the length minus one?"
-  (cond
-    ((and (consp form) (eq (car form) '-) (= (length form) 3) (equal (caddr form) 1))
-     (hm-size-form-p (cadr form) name size))
-    ((and (consp form) (eq (car form) '1-) (= (length form) 2))
-     (hm-size-form-p (cadr form) name size))
-    ((and (hm-int-literal-p form) (hm-int-literal-p size)) (= (+ form 1) size))
-    ((and (consp size) (eq (car size) '+) (= (length size) 3) (equal (caddr size) 1))
-     (equal (cadr size) form))
-    ((and (consp size) (eq (car size) '1+) (= (length size) 2))
-     (equal (cadr size) form))
-    (t nil)))
+  (or (and (hm-op-p form '(-)) (= (length form) 3) (equal (caddr form) 1)
+           (hm-size-form-p (cadr form) name sizes))
+      (and (hm-op-p form '(1-)) (= (length form) 2)
+           (hm-size-form-p (cadr form) name sizes))
+      (exists (lambda (size)
+                (cond
+                  ((and (hm-int-literal-p form) (hm-int-literal-p size))
+                   (= (+ form 1) size))
+                  ((and (hm-op-p size '(+)) (= (length size) 3))
+                   (or (and (equal (caddr size) 1) (equal (cadr size) form))
+                       (and (equal (cadr size) 1) (equal (caddr size) form))))
+                  ((and (hm-op-p size '(1+)) (= (length size) 2))
+                   (equal (cadr size) form))
+                  (t nil)))
+              sizes)))
 
-(defun hm-loop-body-fills-p (forms name var)
+(defun hm-rebinds-name-p (form name)
+  "Does FORM contain a list element `(NAME ...)`, the shape of a binding or a
+loop's spec?"
+  (and (consp form)
+       (or (and (consp (car form))
+                (or (eq (car (car form)) name) (hm-rebinds-name-p (car form) name)))
+           (hm-rebinds-name-p (cdr form) name))))
+
+(defun hm-pass-stores-p (forms name var)
+  "Do FORMS, one pass of a loop over VAR, store at VAR before any other use of
+the array NAME, and use only that slot afterwards?"
   (cond
     ((null forms) nil)
-    ((hm-assigns-name-p (car forms) var) nil)
-    ((hm-mentions-name-p (car forms) name)
-     (and (hm-plain-store-p (car forms) name) (eq (caddr (car forms)) var)))
-    (t (hm-loop-body-fills-p (cdr forms) name var))))
+    ((not (hm-mentions-name-p (car forms) name))
+     (hm-pass-stores-p (cdr forms) name var))
+    ((hm-form-stores-p (car forms) name var)
+     (every (lambda (f) (hm-uses-only-p f name var)) (cdr forms)))
+    (t nil)))
+
+(defun hm-form-stores-p (form name var)
+  (cond
+    ((hm-plain-store-p form name) (eq (caddr form) var))
+    ((hm-op-p form '(progn)) (hm-pass-stores-p (cdr form) name var))
+    ((and (hm-op-p form '(let let*)) (consp (cdr form)))
+     (and (not (hm-mentions-name-p (cadr form) name))
+          (hm-pass-stores-p (cddr form) name var)))
+    ((and (hm-op-p form '(if)) (= (length form) 4))
+     (and (not (hm-mentions-name-p (cadr form) name))
+          (hm-pass-stores-p (list (caddr form)) name var)
+          (hm-pass-stores-p (list (cadddr form)) name var)))
+    (t nil)))
+
+(defun hm-uses-only-p (form name var)
+  "Is every use of the array NAME in FORM a FETCH or STORE at VAR?"
+  (cond
+    ((not (hm-mentions-name-p form name)) t)
+    ((not (consp form)) nil)
+    ((and (hm-op-p form '(fetch aref)) (equal (cdr form) (list name var))) t)
+    ((and (hm-op-p form '(store aset)) (= (length form) 4)
+          (eq (cadr form) name) (eq (caddr form) var))
+     (hm-uses-only-p (cadddr form) name var))
+    (t (every (lambda (f) (hm-uses-only-p f name var)) form))))
 
 (defun hm-elab-init (state tyenv form at bindings init body)
   "The type of INIT, the initializer of the binding at position AT of a LET

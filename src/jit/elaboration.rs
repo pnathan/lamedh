@@ -4786,22 +4786,27 @@ fn size_vars(size: &LispVal, out: &mut Vec<String>) -> bool {
         LispVal::Cons(c) => {
             ["+", "-", "*", "1+", "1-"]
                 .iter()
-                .any(|op| is_sym(&c.car, op))
+                .any(|op| is_op(&c.car, op))
                 && list_to_vec(&c.cdr).iter().all(|a| size_vars(a, out))
         }
         _ => false,
     }
 }
 
+/// Is `v` the operator `name`, or the library macros' alias of it?
+fn is_op(v: &LispVal, name: &str) -> bool {
+    matches!(v, LispVal::Symbol(s) if unaliased_head(&s.borrow().name) == name)
+}
+
 /// `(store name i v)` with a value that does not read `name`: its index.
-fn plain_store(form: &LispVal, name: &str) -> Option<(LispVal, LispVal)> {
+fn plain_store(form: &LispVal, name: &str) -> Option<LispVal> {
     match list_to_vec(form).as_slice() {
         [op, a, i, v]
-            if (is_sym(op, "STORE") || is_sym(op, "ASET"))
+            if (is_op(op, "STORE") || is_op(op, "ASET"))
                 && is_sym(a, name)
                 && !mentions_name(v, name) =>
         {
-            Some((i.clone(), v.clone()))
+            Some(i.clone())
         }
         _ => None,
     }
@@ -4810,8 +4815,9 @@ fn plain_store(form: &LispVal, name: &str) -> Option<(LispVal, LispVal)> {
 /// Does a `let` body store every slot of the array bound to `name`, of size
 /// `size`, before it uses the array in any other way? `hidden` are bindings
 /// whose names the size does not see but the body does, `later` those after
-/// the array's. Recognized: a leading loop over the size that stores at its
-/// variable, and stores at each index of a literal size.
+/// the array's. Recognized, also inside `progn` and `let`: a loop over the
+/// size that stores at its variable, and stores at each index of a literal
+/// size.
 fn fills_first(
     name: &str,
     size: &LispVal,
@@ -4823,87 +4829,208 @@ fn fills_first(
     if !size_vars(size, &mut vars) {
         return false;
     }
-    let changes_size = |f: &LispVal| vars.iter().any(|v| assigns_name(f, v));
-    for b in hidden.iter().chain(later) {
-        let LispVal::Cons(c) = b else { return false };
-        if is_sym(&c.car, name) || vars.iter().any(|v| is_sym(&c.car, v)) {
-            return false;
-        }
-    }
-    if later
-        .iter()
-        .any(|b| mentions_name(b, name) || changes_size(b))
-    {
-        return false;
-    }
-    let mut stored = std::collections::BTreeSet::new();
-    let all_stored = |stored: &std::collections::BTreeSet<i64>| matches!(size, LispVal::Number(n) if *n == stored.len() as i64);
-    for form in body {
-        if all_stored(&stored) {
-            return true;
-        }
-        if mentions_name(form, name) {
-            match plain_store(form, name) {
-                Some((LispVal::Number(i), _)) if matches!(size, LispVal::Number(n) if (0..*n).contains(&i)) =>
-                {
-                    stored.insert(i);
-                }
-                _ => return loop_fills(form, name, size),
-            }
-        }
-        if changes_size(form) {
-            return false;
-        }
-    }
-    all_stored(&stored)
+    let mut fill = Fill {
+        name,
+        sizes: vec![size.clone()],
+        vars,
+    };
+    // The hidden bindings' initializers run before the array exists.
+    hidden.iter().all(|b| fill.names_free(b)) && fill.bind(later) && fill.body(body)
 }
 
-/// Is `form` a `dotimes` or `for` over all indexes of the array `name` that
-/// stores at its variable before it reads the array?
-fn loop_fills(form: &LispVal, name: &str, size: &LispVal) -> bool {
-    let items = list_to_vec(form);
-    let [head, spec, body @ ..] = items.as_slice() else {
-        return false;
-    };
-    let is_length = |f: &LispVal| {
-        f == size
-            || matches!(list_to_vec(f).as_slice(), [op, a]
-                if is_sym(op, "ARRAY-LENGTH*") && is_sym(a, name))
-    };
-    // Is `f` the length minus one?
-    let is_last = |f: &LispVal| match (list_to_vec(f).as_slice(), f, size) {
-        ([op, n, LispVal::Number(1)], _, _) if is_sym(op, "-") => is_length(n),
-        ([op, n], _, _) if is_sym(op, "1-") => is_length(n),
-        (_, LispVal::Number(last), LispVal::Number(n)) => last.checked_add(1) == Some(*n),
-        _ => match list_to_vec(size).as_slice() {
-            [op, n, LispVal::Number(1)] if is_sym(op, "+") => n == f,
-            [op, n] if is_sym(op, "1+") => n == f,
+/// The array that [`fills_first`] follows.
+struct Fill<'a> {
+    name: &'a str,
+    /// Forms equal to its size.
+    sizes: Vec<LispVal>,
+    /// The variables they consist of.
+    vars: Vec<String>,
+}
+
+impl Fill<'_> {
+    /// Does the binding `b` leave the array and its size their names?
+    fn names_free(&self, b: &LispVal) -> bool {
+        let LispVal::Cons(c) = b else { return false };
+        !is_sym(&c.car, self.name) && !self.vars.iter().any(|v| is_sym(&c.car, v))
+    }
+
+    fn changes_size(&self, form: &LispVal) -> bool {
+        self.vars.iter().any(|v| assigns_name(form, v))
+    }
+
+    /// Enter the scope of `bindings`, unless they use the array or change what
+    /// its size means. A variable bound to the size is another form of it.
+    fn bind(&mut self, bindings: &[LispVal]) -> bool {
+        for b in bindings {
+            if !self.names_free(b) || mentions_name(b, self.name) || self.changes_size(b) {
+                return false;
+            }
+            if let [LispVal::Symbol(v), init] = list_to_vec(b).as_slice()
+                && self.sizes.contains(init)
+            {
+                self.sizes.push(LispVal::Symbol(v.clone()));
+                self.vars.push(v.borrow().name.clone());
+            }
+        }
+        true
+    }
+
+    fn body(&mut self, forms: &[LispVal]) -> bool {
+        let literal = match self.sizes[0] {
+            LispVal::Number(n) => Some(n),
+            _ => None,
+        };
+        let mut stored = std::collections::BTreeSet::new();
+        for form in forms {
+            if literal == Some(stored.len() as i64) {
+                return true;
+            }
+            if mentions_name(form, self.name) {
+                match (plain_store(form, self.name), literal) {
+                    (Some(LispVal::Number(i)), Some(n)) if (0..n).contains(&i) => {
+                        stored.insert(i);
+                    }
+                    _ => return self.form(form),
+                }
+            }
+            if self.changes_size(form) {
+                return false;
+            }
+        }
+        literal == Some(stored.len() as i64)
+    }
+
+    /// Does the one form `form` fill the array?
+    fn form(&mut self, form: &LispVal) -> bool {
+        match list_to_vec(form).as_slice() {
+            [op, body @ ..] if is_op(op, "PROGN") => self.body(body),
+            [op, bindings, body @ ..] if is_op(op, "LET") || is_op(op, "LET*") => {
+                self.bind(&list_to_vec(bindings)) && self.body(body)
+            }
+            [op, spec, body @ ..] => self.fill_loop(op, &list_to_vec(spec), body),
             _ => false,
-        },
-    };
-    let spec = list_to_vec(spec);
-    let var = match spec.as_slice() {
-        [LispVal::Symbol(v), count, ..] if is_sym(head, "DOTIMES") && is_length(count) => v,
-        [LispVal::Symbol(v), LispVal::Number(0), end, step @ ..]
-            if is_sym(head, "FOR") && is_last(end) && matches!(step, [] | [LispVal::Number(1)]) =>
-        {
-            v
-        }
-        _ => return false,
-    };
-    let var = var.borrow().name.clone();
-    if var == name {
-        return false;
-    }
-    for f in body {
-        if assigns_name(f, &var) {
-            return false;
-        }
-        if mentions_name(f, name) {
-            return matches!(plain_store(f, name), Some((i, _)) if is_sym(&i, &var));
         }
     }
-    false
+
+    /// Is this a `dotimes` or `for` over all indexes, each pass of which
+    /// stores at the loop's variable and uses no other slot?
+    fn fill_loop(&self, op: &LispVal, spec: &[LispVal], body: &[LispVal]) -> bool {
+        let var = match spec {
+            [LispVal::Symbol(v), count, ..] if is_op(op, "DOTIMES") && self.is_length(count) => v,
+            [LispVal::Symbol(v), LispVal::Number(0), end, step @ ..]
+                if is_op(op, "FOR")
+                    && self.is_last(end)
+                    && matches!(step, [] | [LispVal::Number(1)]) =>
+            {
+                v
+            }
+            _ => return false,
+        };
+        let var = &var.borrow().name;
+        var != self.name
+            && !body
+                .iter()
+                .any(|f| assigns_name(f, var) || rebinds_name(f, var))
+            && self.pass_stores(body, var)
+    }
+
+    fn is_length(&self, form: &LispVal) -> bool {
+        self.sizes.contains(form)
+            || matches!(list_to_vec(form).as_slice(), [op, a]
+                if is_op(op, "ARRAY-LENGTH*") && is_sym(a, self.name))
+    }
+
+    /// Is `form` the length minus one?
+    fn is_last(&self, form: &LispVal) -> bool {
+        let below = match list_to_vec(form).as_slice() {
+            [op, n, LispVal::Number(1)] if is_op(op, "-") => self.is_length(n),
+            [op, n] if is_op(op, "1-") => self.is_length(n),
+            _ => false,
+        };
+        below
+            || self
+                .sizes
+                .iter()
+                .any(|size| match (form, size, list_to_vec(size).as_slice()) {
+                    (LispVal::Number(last), LispVal::Number(n), _) => {
+                        last.checked_add(1) == Some(*n)
+                    }
+                    (_, _, [op, n, LispVal::Number(1)] | [op, LispVal::Number(1), n])
+                        if is_op(op, "+") =>
+                    {
+                        n == form
+                    }
+                    (_, _, [op, n]) if is_op(op, "1+") => n == form,
+                    _ => false,
+                })
+    }
+
+    /// Do `forms`, one pass of a loop over `var`, store at `var` before any
+    /// other use of the array, and use only that slot afterwards?
+    fn pass_stores(&self, forms: &[LispVal], var: &str) -> bool {
+        let mut stored = false;
+        for form in forms {
+            if !mentions_name(form, self.name) {
+                continue;
+            }
+            if stored {
+                if !self.uses_only(form, var) {
+                    return false;
+                }
+                continue;
+            }
+            stored = matches!(plain_store(form, self.name), Some(i) if is_sym(&i, var))
+                || match list_to_vec(form).as_slice() {
+                    [op, body @ ..] if is_op(op, "PROGN") => self.pass_stores(body, var),
+                    [op, bindings, body @ ..] if is_op(op, "LET") || is_op(op, "LET*") => {
+                        !mentions_name(bindings, self.name) && self.pass_stores(body, var)
+                    }
+                    [op, test, yes, no] if is_op(op, "IF") => {
+                        !mentions_name(test, self.name)
+                            && self.pass_stores(std::slice::from_ref(yes), var)
+                            && self.pass_stores(std::slice::from_ref(no), var)
+                    }
+                    _ => false,
+                };
+            if !stored {
+                return false;
+            }
+        }
+        stored
+    }
+
+    /// Is every use of the array in `form` a `fetch` or `store` at `var`?
+    fn uses_only(&self, form: &LispVal, var: &str) -> bool {
+        if !mentions_name(form, self.name) {
+            return true;
+        }
+        let items = list_to_vec(form);
+        match items.as_slice() {
+            [op, a, i]
+                if (is_op(op, "FETCH") || is_op(op, "AREF"))
+                    && is_sym(a, self.name)
+                    && is_sym(i, var) =>
+            {
+                true
+            }
+            [op, a, i, v]
+                if (is_op(op, "STORE") || is_op(op, "ASET"))
+                    && is_sym(a, self.name)
+                    && is_sym(i, var) =>
+            {
+                self.uses_only(v, var)
+            }
+            _ => !items.is_empty() && items.iter().all(|f| self.uses_only(f, var)),
+        }
+    }
+}
+
+/// Does `form` contain a list element `(name ...)`, the shape of a binding or
+/// a loop's spec?
+fn rebinds_name(form: &LispVal, name: &str) -> bool {
+    list_to_vec(form)
+        .iter()
+        .any(|f| matches!(f, LispVal::Cons(c) if is_sym(&c.car, name)) || rebinds_name(f, name))
 }
 
 /// Lowering of the stdlib's small numeric predicates and successors to forms

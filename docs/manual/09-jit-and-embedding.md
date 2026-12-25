@@ -353,7 +353,9 @@ bug, not an acceptable optimization artifact.
 For that reason some code is not compiled. A new array's slots are `()`, which
 a machine word cannot represent, so a plain `defun` that makes an array
 compiles only if it fills the array before it uses it in any other way, with a
-`dotimes` or `for` over its size or a store at each index of a literal size:
+`dotimes` or `for` over its size, or a store at each index of a literal size.
+Until the loop ends it may use only the slot at the loop's variable, after
+storing it. `explain-compile` gives the reason when a function is not compiled:
 
 ```lisp
 ; doc-test: no-fuel

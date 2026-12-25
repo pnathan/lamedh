@@ -98,6 +98,29 @@ fn a_filled_array_compiles() {
             "()",
             "(let ((a (array 2))) (store a 0 1) (store a 1 2) (+ (fetch a 0) (fetch a 1)))",
         ),
+        // Inside other forms, and with uses of the slot just stored.
+        (
+            "(n)",
+            "(let ((a (array n))) \
+               (dotimes (i n) (let ((v (* i i))) (store a i v) (store a i (+ 1 (fetch a i))))) \
+               (fetch a 0))",
+        ),
+        (
+            "(n)",
+            "(let ((a (array n))) \
+               (dotimes (i n) (if (< i 1) (store a i 0) (progn (store a i 1)))) (fetch a 0))",
+        ),
+        (
+            "(n)",
+            "(let ((a (array (+ 1 n)))) (let ((c 1)) (for (i 0 n) (store a i c))) (fetch a 0))",
+        ),
+        (
+            "(r c)",
+            "(let ((a (array r))) \
+               (dotimes (i r) \
+                 (let ((row (array c))) (dotimes (j c) (store row j 0)) (store a i row))) \
+               (fetch (fetch a 0) 0))",
+        ),
     ] {
         assert!(compiles(&env, params, body), "{body}");
     }
@@ -148,8 +171,53 @@ fn an_incomplete_fill_does_not_compile() {
             "(n)",
             "(let* ((a (array n)) (b a)) (dotimes (i n) (store a i (fetch b 0))) (fetch a 0))",
         ),
+        // A pass that uses another slot after it stored its own.
+        (
+            "(n)",
+            "(let ((a (array n)) (s 0)) \
+               (dotimes (i n) (store a i 1) (setq s (+ s (fetch a (- n 1))))) s)",
+        ),
+        (
+            "()",
+            "(let ((a (array 3))) \
+               (for (i 0 2) (store a i 1) (store a 2 (+ 0 (fetch a 2)))) a)",
+        ),
+        (
+            "(n)",
+            "(let ((a (array n)) (s 0)) \
+               (dotimes (i n) (store a i 1) (let ((i 1)) (setq s (fetch a i)))) s)",
+        ),
+        (
+            "(n)",
+            "(let ((a (array n))) (dotimes (i n) (store a i 1) (array-sum a)) (fetch a 0))",
+        ),
+        // One branch stores.
+        (
+            "(n)",
+            "(let ((a (array n))) (dotimes (i n) (if (= i 0) (store a i 1) 0)) (fetch a 1))",
+        ),
+        // The name of the size means something else at the loop.
+        (
+            "(n)",
+            "(let ((a (array n))) (let ((n 1)) (dotimes (i n) (store a i 1))) (fetch a 1))",
+        ),
         ("(n)", "(array n)"),
     ] {
         assert!(!compiles(&env, params, body), "{body}");
     }
+}
+
+/// The gate also reads a function whose macros are already expanded. (A
+/// `dotimes` is still rejected there, for the `()` its expansion returns.)
+#[test]
+fn a_typed_island_takes_a_for_fill() {
+    let env = env_with_stdlib();
+    eval_line(
+        "(defun sq (n) (declare (no-compile)) \
+           (let ((a (array n))) (for (i 0 (- n 1)) (store a i (* i i))) (fetch a 0)))",
+        &env,
+    );
+    let island = eval_line("(typed-island '(sq))", &env);
+    assert!(!island.contains("REJECTED (SQ"), "{island}");
+    assert!(island.contains("SQ"), "{island}");
 }
