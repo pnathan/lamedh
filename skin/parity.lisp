@@ -236,16 +236,6 @@
       (error (concat "SEXPR-RENAME: expected a hash table as its second argument, got "
                      (prin1-to-string table))))))
 
-;;; READ-STRING: all the forms of a string, as one list.
-
-(def read-string (lambda (s)
-  (if (stringp s) ()
-      (error (concat "read-string requires a string, got " (prin1-to-string s))))
-  (let ((forms (handler-case (read-from-string (concat "(" s "\n)"))
-                 (error (c) (error (concat "read-string: " (error-message c)))))))
-    ($k-proper () forms)
-    forms)))
-
 ;;; Array arithmetic: OUT receives element by element, over the shortest of
 ;;; the arrays. Integers wrap without setting OVERFLOW.
 

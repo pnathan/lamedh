@@ -764,7 +764,9 @@ list), sub-forms translated by `tr`; `none` if `x` is not a special form.
 Translated: `quote`, `if`, `progn`, `lambda`, `vau`, `let`, `let*`,
 `catch`, `throw`, `unwind-protect`, `and`, `or`, `cond`, `setq`, `function`,
 `handler-case`, and `with-capabilities` of a quoted list (the names of
-Core's `fence` are part of the term): the forms with a direct Core term. Any other name is an
+Core's `fence` are part of the term): the forms with a direct Core term.
+`with-capabilities` of a computed list is an ordinary operator, which the
+Skin defines. Any other name is an
 ordinary operator, so the Skin can bind a surface form (`def`, `while`,
 `defmacro`, …) to an operative (#1017). -/
 def specialTerm (s : Store) (tr : Value → Term) (x : String) (args : List Value) :
@@ -851,7 +853,7 @@ def specialTerm (s : Store) (tr : Value → Term) (x : String) (args : List Valu
         match (properList s names).bind symsOf with
         | some cs => some (.fence cs (.seq (body.map tr)))
         | none => some (malformed x)
-      | _ => some (errTerm "core error: WITH-CAPABILITIES needs a quoted list of names")
+      | _ => none
     | [] => some (malformed x)
   | _ => none
 

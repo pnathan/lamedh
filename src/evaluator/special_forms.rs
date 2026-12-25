@@ -1311,10 +1311,7 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
                             }
                             Err(e) => return Ok(TcoStep::Done(Err(e))),
                         };
-                        let prev = crate::evaluator::core::kernel_fuel_remaining();
-                        let karmed = prev.map_or(budget, |p| p.min(budget));
-                        crate::evaluator::core::set_kernel_fuel(Some(karmed));
-                        crate::evaluator::core::fuel_fence_enter();
+                        crate::evaluator::core::fuel_fence_enter(budget);
                         let mut result = Ok(LispVal::Nil);
                         for f in &forms[1..] {
                             result = interp(f, env);
@@ -1322,16 +1319,8 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
                                 break;
                             }
                         }
-                        // Restore the enclosing budget MINUS what this fence
-                        // spent (0 remaining = exhausted, possibly mid-grace:
-                        // everything armed to this fence counts as spent).
                         // Runs on error paths too.
                         crate::evaluator::core::fuel_fence_leave();
-                        let know = crate::evaluator::core::kernel_fuel_remaining();
-                        let spent = karmed.saturating_sub(know.unwrap_or(0));
-                        crate::evaluator::core::set_kernel_fuel(
-                            prev.map(|p| p.saturating_sub(spent)),
-                        );
                         // This is the OWNING fence for any FuelExhausted that
                         // reached here (issue #457): it rode the
                         // Return/Go/Throw/ReturnFrom-style propagation path
@@ -1339,8 +1328,6 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
                         // very fence, so it is only now — on the way back out
                         // to code OUTSIDE the fence — converted into the
                         // ordinary catchable condition guest code expects.
-                        // `set_kernel_fuel` above already cleared the grace
-                        // state for the (now restored) enclosing extent.
                         let result = match result {
                             Err(LispError::FuelExhausted) => Err(LispError::Generic(
                                 "fuel exhausted (kernel step budget)".to_string(),

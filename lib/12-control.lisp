@@ -3,6 +3,28 @@
 ;;; Pure Lisp, non-mutating. NOTE: this implementation has no unquote-splicing
 ;;; (`,@`), so macros build their expansion with explicit LIST/CONS the way the
 ;;; DEFUN macro in 00-core.lisp does.
+;;;
+;;; Hygiene (#794): Lamedh has one namespace, so an expansion that names a
+;;; function resolves it in the caller's scope, where a parameter called MEMBER
+;;; or CONS captures it. Expansions name the $HYG- aliases below instead
+;;; (special-form names need none). The type checkers read $HYG-X as X.
+(def $hyg-atom atom)
+(def $hyg-car car)
+(def $hyg-cdr cdr)
+(def $hyg-charp charp)
+(def $hyg-cons cons)
+(def $hyg-consp consp)
+(def $hyg-equal equal)
+(def $hyg-floatp floatp)
+(def $hyg-listp listp)
+(def $hyg-member member)
+(def $hyg-not not)
+(def $hyg-null null)
+(def $hyg-numberp numberp)
+(def $hyg-stringp stringp)
+(def $hyg-symbolp symbolp)
+(def $hyg-+ +)
+(def $hyg-- -)
 
 (defmacro when (test &rest body)
   "Evaluate BODY in an implicit PROGN when TEST is non-NIL; otherwise NIL."
@@ -28,9 +50,9 @@
     (cond ((or (eq sel t) (eq sel 'otherwise))
            (cons t body))
           ((consp sel)
-           (cons (list 'member k (list 'quote sel)) body))
+           (cons (list '$hyg-member k (list 'quote sel)) body))
           (t
-           (cons (list 'equal k (list 'quote sel)) body)))))
+           (cons (list '$hyg-equal k (list 'quote sel)) body)))))
 
 (defmacro case (key &rest clauses)
   "Multi-way branch on KEY (evaluated once), compared with EQUAL.
@@ -45,17 +67,17 @@ A clause is (DATUM body...) or (LIST-OF-DATA body...); T or OTHERWISE is the def
   "Return a test expression checking that the value bound to K has TYPE.
 Recognized types: NUMBER INTEGER FLOAT STRING SYMBOL CHAR CHARACTER CONS LIST
 NULL ATOM."
-  (cond ((eq type 'number)    (list 'numberp k))
-        ((eq type 'integer)   (list 'and (list 'numberp k) (list 'not (list 'floatp k))))
-        ((eq type 'float)     (list 'floatp k))
-        ((eq type 'string)    (list 'stringp k))
-        ((eq type 'symbol)    (list 'symbolp k))
-        ((eq type 'char)      (list 'charp k))
-        ((eq type 'character) (list 'charp k))
-        ((eq type 'cons)      (list 'consp k))
-        ((eq type 'list)      (list 'listp k))
-        ((eq type 'null)      (list 'null k))
-        ((eq type 'atom)      (list 'atom k))
+  (cond ((eq type 'number)    (list '$hyg-numberp k))
+        ((eq type 'integer)   (list 'and (list '$hyg-numberp k) (list '$hyg-not (list '$hyg-floatp k))))
+        ((eq type 'float)     (list '$hyg-floatp k))
+        ((eq type 'string)    (list '$hyg-stringp k))
+        ((eq type 'symbol)    (list '$hyg-symbolp k))
+        ((eq type 'char)      (list '$hyg-charp k))
+        ((eq type 'character) (list '$hyg-charp k))
+        ((eq type 'cons)      (list '$hyg-consp k))
+        ((eq type 'list)      (list '$hyg-listp k))
+        ((eq type 'null)      (list '$hyg-null k))
+        ((eq type 'atom)      (list '$hyg-atom k))
         (t (error "TYPECASE: unknown type specifier"))))
 
 (defun typecase-clause->cond-clause (k clause)
@@ -86,10 +108,10 @@ Returns RESULT (evaluated with VAR bound to NIL) or NIL."
     ;; A WHILE loop, not MAPC: constant stack, and natively compileable.
     ;; VAR gets a fresh binding per element, as the MAPC lambda gave it.
     (list 'let (list (list tail lst))
-          (list 'while (list 'not (list 'null tail))
-                (cons 'let (cons (list (list var (list 'car tail)))
+          (list 'while (list '$hyg-not (list '$hyg-null tail))
+                (cons 'let (cons (list (list var (list '$hyg-car tail)))
                                  (if body body (list nil))))
-                (list 'setq tail (list 'cdr tail)))
+                (list 'setq tail (list '$hyg-cdr tail)))
           (if result
               (list 'let (list (list var nil)) (car result))
               nil))))
@@ -130,7 +152,7 @@ the value of its own iteration. Returns RESULT (with VAR bound to COUNT) or NIL.
         (result (cdr (cdr spec)))
         (n (gensym)))
     (list 'let (list (list n count-form))
-          (cons 'for (cons (list var 0 (list '- n 1))
+          (cons 'for (cons (list var 0 (list '$hyg-- n 1))
                            ;; Rebind only when BODY can close over VAR: the
                            ;; closure-free loop keeps FOR's single reused slot.
                            (if (dotimes-forms-close-p body 64)

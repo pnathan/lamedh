@@ -1,5 +1,18 @@
 # v0.5.1 — unreleased
 
+- **Lean Lamedh has host features (#1049).** It reads `#+` and `#-`, has
+  `(host-features)`, and `(require 'host)` gives `host-case`. It names itself
+  `lean`.
+
+- **Library macros no longer pick up the caller's local names (#794, #774).**
+  A parameter called `member`, `cons` or `car` used to break `case`,
+  `typecase`, `dolist`, `dotimes`, `push`, `pop`, `incf`, `decf`, `setf` and
+  `ignore-errors`
+  inside its scope. Their expansions now name `$hyg-` aliases, which the type
+  checkers read as the plain names, so inferred types are unchanged. Redefining
+  one of those functions globally no longer changes what the macros do.
+  `$and`, `$or` and `$sequence` iterate instead of re-entering by name, so they
+  also no longer use one `eval` frame per operand.
 - **Lean `substring` clamps both bounds before it compares them (#1017)**, as
   Rust does: `(substring "" 1 0)` is `""`, not an error.
 
@@ -25,6 +38,7 @@
   not buffered: nothing needs a flush that did not need one before. A program
   that makes many small writes now sends many small packets; join them first
   if that matters.
+
 - **Lean Lamedh gains builtins that Rust has (#1017).** `define`, `defun*`,
   `explode`, `implode`, `maknam`, `index`, `plist`, `evlis`, `evcon`,
   `hash-code`, `set-bang`, `extension-type`, `features`, `sexpr-rename`,
@@ -109,6 +123,30 @@
   binds sequentially. The type checkers, native and portable (`hm-check-*`,
   typed islands), follow the same rule, so some inferred types change:
   `(defun f (x) (let ((x 1) (y x)) (+ y 1)))` is now `(-> (INT64) INT64)`.
+- **Breaking: the type checkers no longer accept five kinds of ill-typed
+  program (#792).** Both checkers, native and portable, answered `CHECKED` with
+  a specific type for functions that fail with a type error when called. Now:
+  - A variant is not accepted where one of its constructors is required:
+    `(Circle-r s)` on a `shape`, or `(Some-value x)` on an `option`, is a
+    `TYPE-ERROR`. Constructors of one variant meet at the variant in `if`,
+    `cond`, `case`, `list`, `cons` and `append`, so `(if c (Square 3) (Circle 1))`
+    is a `shape`, and `(if c (some 5) (none))` is `(option int64)`, not
+    `(some int64)`. A parameter that meets one constructor takes the whole
+    variant where the body allows it.
+  - A record passed through a row-typed function keeps its brand.
+  - `setq` is checked. A variable assigned values of different types, or one
+    that an `eval` or an operative in its scope may assign, is `any`. (An
+    `eval` reached through another name is not recognized.)
+  - One unknown value makes the whole array it is stored in, or the parameter
+    of the function that calls itself with it, `any`.
+  - An unknown type stays `any` in the result instead of becoming a type
+    variable the caller may choose. More functions therefore return `any`.
+  - A type variable used in arithmetic or comparison stands for a number. The
+    scheme says so: `(defun add (x y) (+ x y))` is
+    `(FORALL (A) (-> (A A) A) (NUM A))`. `declare-type!` accepts the same form.
+    Code that reads schemes may see this fourth element.
+
+  Compiled code and `defun-typed` are unaffected.
 - **Breaking: the type checkers read an operand as code only where it is code
   (#775, #793).** `see-type`, `check-type`, `defun*` and the portable
   `hm-check-*` checked every operand of every call as if it were evaluated once
@@ -139,6 +177,7 @@
   `opt-pass-let`, `opt-pass-if`, `opt-pass-progn` and `opt-collapse-single-binding`
   are removed.
 
+
 - **Lean Lamedh runs real programs (#1017, #1018, #1019).** `lamedh-core-ref
   --run FILE...` evaluates surface source, and `skin/lamedh FILE` runs a
   program in the default world: `skin/skin.lisp` defines the surface forms and
@@ -151,8 +190,18 @@
   proved), strings, hash tables, arrays, typed arrays, records, integer
   division and bits, output, and `eval` of `setq`, `function` and
   `handler-case`. Not supported: `float32` and transcendental functions
-  (#1019), optional modules, files and typed definitions (#1021). Rust
-  behavior is unchanged.
+  (#1019). Rust behavior is unchanged.
+- **Lean Lamedh: modules, files and typed definitions (#1021).** `require`
+  loads the optional library modules, `read-file`, `file-exists-p` and
+  `read-string` work, `with-capabilities` takes a computed list,
+  `check-type` of a form (by the portable checker) and
+  `defun-typed` (which defines the untyped function) and `exit`
+  (an error inside a fence, as in Rust) are defined.
+  `skin/lamedh FILE [ARG...]` now passes the arguments after the program as
+  `*ARGV*` instead of loading them as further files. Still unsupported: the
+  native compiler (`explain-compile`), fuel, sockets, and the host builtins
+  that write, list or load files, run a shell or call the operating system. 48 of the 54
+  programs in `examples/` now give Rust's stdout and exit status.
 - **Lean Lamedh has dynamic variables, so restarts work (#1020).**
   `defdynamic`/`defvar` names are bound dynamically by `let`, `let*`,
   parameters, `prog` and `for`, and `lib/16-conditions.lisp` restarts run. A
@@ -196,6 +245,21 @@
   Rust embedders: `Symbol` gains `proclaimed_at`; `Lambda`, `Fexpr`, `Macro`
   and `Vau` gain `compiled`, `dynamic_params` and `elaborated_at`.
 
+- **Breaking: fuel budgets follow the adopted rules F5 to F7 (#809).** They are
+  in `docs/fuel.md`; size prices come later.
+  - A nested `with-fuel` gets at most what its caller has left less 1/64.
+  - `unwind-protect` cleanup after exhaustion is paid by the enclosing fence: at
+    most 256 units, and at most half of what that fence has left. Outside every
+    other budget it is still 256. A `with-fuel` inside a cleanup form no longer
+    gets a second allowance.
+  - A spawned child's fuel is taken from its parent's budget, and what it does
+    not use comes back when its result is received. It pays for its own cleanup
+    after exhaustion, at most 1/64 of its budget. Before, each child could
+    spend as much as the parent had left.
+  - Code cannot raise or disarm a budget that the host armed (`--fuel`,
+    `set_kernel_fuel`) with `kernel-fuel-set!`.
+  - Rust embedders: `ChannelObj` carries `ChannelMessage` values, made with
+    `ChannelMessage::from(String)`, instead of `String`.
 - **Security: a spawned thread can no longer hold authority its parent lacks
   (#781, #783).** The `spawn-thread` builtin granted whatever capabilities it
   was asked for; only the `spawn` operative that usually calls it checked the

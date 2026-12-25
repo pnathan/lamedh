@@ -7,7 +7,7 @@
 ///
 /// This module is compiled only when the `concurrency` feature is enabled.
 use super::*;
-use crate::ChannelObj;
+use crate::{ChannelMessage, ChannelObj};
 use std::sync::{Arc, mpsc};
 
 /// `(make-channel)` — create a new channel and return it as a `LispVal::Channel`.
@@ -21,7 +21,7 @@ pub(super) fn apply_make_channel(args: &[LispVal]) -> Result<LispVal, LispError>
             "make-channel takes no arguments".to_string(),
         ));
     }
-    let (sender, receiver) = mpsc::channel::<String>();
+    let (sender, receiver) = mpsc::channel::<ChannelMessage>();
     Ok(LispVal::Channel(Arc::new(ChannelObj {
         sender,
         receiver: std::sync::Mutex::new(receiver),
@@ -53,7 +53,7 @@ pub(super) fn apply_channel_send(
     };
     let serialised = crate::printer::print_unabridged(&args[1]);
     ch.sender
-        .send(serialised)
+        .send(serialised.into())
         .map_err(|e| LispError::Generic(format!("channel-send: receiver disconnected: {e}")))?;
     Ok(LispVal::Symbol(env.intern_symbol("T")))
 }
@@ -85,7 +85,7 @@ pub(super) fn apply_channel_recv(
         .lock()
         .map_err(|e| LispError::Generic(format!("channel-recv: receiver mutex poisoned: {e}")))?;
     match guard.recv() {
-        Ok(s) => deserialise_value(&s, env),
+        Ok(message) => receive(message, env),
         Err(_) => Ok(LispVal::Nil), // sender dropped, channel empty
     }
 }
@@ -128,7 +128,7 @@ pub(super) fn apply_channel_recv_timeout(
         ))
     })?;
     match guard.recv_timeout(timeout) {
-        Ok(s) => deserialise_value(&s, env),
+        Ok(message) => receive(message, env),
         Err(_) => Ok(LispVal::Nil), // timeout or sender dropped
     }
 }
@@ -165,6 +165,15 @@ pub(super) fn apply_clone_interpreter(
 // ---------------------------------------------------------------------------
 // Internal helpers
 // ---------------------------------------------------------------------------
+
+/// Take a message off a channel: return a finished child's unused fuel to the
+/// budget that paid for it, then read the value.
+fn receive(message: ChannelMessage, env: &Shared<Environment>) -> Result<LispVal, LispError> {
+    if let Some((payer, units)) = message.refund {
+        crate::evaluator::core::fuel_refund(payer, units);
+    }
+    deserialise_value(&message.text, env)
+}
 
 /// Deserialise a `String` received from a channel back into a [`LispVal`].
 fn deserialise_value(s: &str, env: &Shared<Environment>) -> Result<LispVal, LispError> {
@@ -207,8 +216,10 @@ fn lisp_error_message(e: &LispError) -> String {
 /// - A capability the host has scoped with a policy callback is not passed
 ///   on: the callback cannot cross threads, and granting the capability
 ///   without it would lift the host's restriction.
-/// - Fuel is the smaller of FUEL and what the parent has left. Code in the
-///   child can lower that budget but not raise or disarm it.
+/// - Under a budget, the child's fuel is taken from it: FUEL, or as much as
+///   possible, but at most all except 1/64 (docs/fuel.md F7). What the child
+///   does not use comes back when its result is received. Code in the child can
+///   lower its budget but not raise or disarm it.
 ///
 /// Everything crossing the thread boundary is a `String`/`Vec<String>`/`u64`,
 /// so the `Rc`-based `LispVal` never needs `Send`.
@@ -260,21 +271,18 @@ pub(super) fn apply_spawn(
             )));
         }
     };
-    let fuel = match (fuel, crate::evaluator::kernel_fuel_remaining()) {
-        (Some(asked), Some(left)) => Some(asked.min(left)),
-        (asked, left) => asked.or(left),
-    };
+    let (fuel, payer) = crate::evaluator::core::fuel_take_for_child(fuel);
 
     // The result channel: the child holds the sender, the caller the whole
     // ChannelObj to `channel-recv` on.
-    let (sender, receiver) = mpsc::channel::<String>();
+    let (sender, receiver) = mpsc::channel::<ChannelMessage>();
     let handle = Arc::new(ChannelObj {
         sender: sender.clone(),
         receiver: std::sync::Mutex::new(receiver),
     });
 
     // Everything below is Send: String body, Vec<String> caps and mask,
-    // Option<u64> fuel, and the Sender. The environment is built INSIDE the thread and
+    // u64 fuel and payer, and the Sender. The environment is built INSIDE the thread and
     // never crosses the boundary.
     std::thread::Builder::new()
         .stack_size(crate::INTERPRETER_STACK_SIZE)
@@ -288,10 +296,7 @@ pub(super) fn apply_spawn(
             }
             crate::evaluator::core::cap_mask_set(mask);
             if let Some(f) = fuel {
-                crate::evaluator::set_kernel_fuel(Some(f));
-                // A fence, not only a budget: outside one, KERNEL-FUEL-SET!
-                // could disarm the counter. The thread ends with the fence.
-                crate::evaluator::core::fuel_fence_enter();
+                crate::evaluator::core::fuel_arm_child(f, payer.is_some());
             }
             let outcome = match crate::reader::read(&body_src, &child) {
                 Ok(form) => match crate::evaluator::eval(&form, &child) {
@@ -304,7 +309,11 @@ pub(super) fn apply_spawn(
                 Err(e) => format!("(:ERROR {})", crate::printer::print(&LispVal::string(e))),
             };
             // A disconnected receiver (caller dropped the handle) is fine.
-            let _ = sender.send(outcome);
+            let unused = payer.map(|p| (p, crate::evaluator::core::fuel_unused()));
+            let _ = sender.send(ChannelMessage {
+                text: outcome,
+                refund: unused,
+            });
         })
         .map_err(|e| LispError::Generic(format!("spawn-thread: failed to spawn thread: {e}")))?;
 

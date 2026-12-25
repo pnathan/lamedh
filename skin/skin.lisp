@@ -9,8 +9,7 @@
 ;;;
 ;;; What Rust prints is the test (conformance/ports/run-skin.py). A name that
 ;;; begins with $k- is internal. Not here yet: binary32 floats and the
-;;; transcendental functions (#1019), modules, files and typed definitions
-;;; (#1021). lean/README.md lists the other differences.
+;;; transcendental functions (#1019), the compiler (#1021). lean/README.md lists the other differences.
 
 (environment-define 'def
   (vau (ops e) (environment-define (car ops) (eval (car (cdr ops)) e) e))
@@ -555,14 +554,21 @@
         (if (null (cdr xs)) xs
             (cons (car xs) (cons sep ($k-join sep (cdr xs)))))))))
 (def string-join* (lambda (xs sep) (apply concat ($k-join sep xs))))
-(def $k-split (lambda (s sep i start n m acc)
-  (if (> (+ i m) n) ($k-rev (cons (substring s start n) acc) ())
-      (if (eq (substring s i (+ i m)) sep)
-          ($k-split s sep (+ i m) (+ i m) n m (cons (substring s start i) acc))
-          ($k-split s sep (+ i 1) start n m acc)))))
+;; Over code points: a substring of the whole for each position would make
+;; splitting quadratic. $K-STRIP is the list of what follows SEP in CS, or ().
+(def $k-strip (lambda (cs sep)
+  (if (null sep) (list cs)
+      (if (null cs) ()
+          (if (eq (car cs) (car sep)) ($k-strip (cdr cs) (cdr sep)) ())))))
+(def $k-split (lambda (cs sep piece acc)
+  (if (null cs) ($k-rev (cons (codes->string ($k-rev piece ())) acc) ())
+      (let ((after ($k-strip cs sep)))
+        (if after
+            ($k-split (car after) sep () (cons (codes->string ($k-rev piece ())) acc))
+            ($k-split (cdr cs) sep (cons (car cs) piece) acc))))))
 (def string-split* (lambda (s sep)
   (if (eq 0 (string-length* sep)) (list s)
-      ($k-split s sep 0 0 (string-length* s) (string-length* sep) ()))))
+      ($k-split (string->codes s) (string->codes sep) () ()))))
 ;; Letters are ASCII (the reference maps all of Unicode).
 (def char-numeric-p* (lambda (c) (if (< 47 c) (< c 58) ())))
 (def char-uppercase-p* (lambda (c) (if (< 64 c) (< c 91) ())))
@@ -669,13 +675,23 @@
             fields)
     name)))
 
-;;; What the library asks of a host about its compiler, modules and files:
-;;; there is none of these here.
+;;; What the library asks of a host about its compiler: there is none here.
 
 (def jit-optimize (vau (ops e) (car ops)))
 (def compiled-p (lambda (s) ()))
 (def see-type (lambda (s) (list 'unknown)))
 (def see-source (lambda (s) ()))
+;; CHECK-TYPE of an expression, by the portable checker. The host's own
+;; checker writes type names in lower case; these are as the portable one
+;; writes them. A function name is not supported.
+(def check-type (vau (ops e)
+  (let ((form (car ops)))
+    (if (if (symbolp form) t (if (consp form) (eq (car form) 'quote) ()))
+        (error "core error: CHECK-TYPE of a function name is not supported")
+        (let ((verdict (hm-check-expr form)))
+          (if (eq (car verdict) 'checked)
+              (string-downcase (princ-to-string (car (cdr verdict))))
+              (concat "type error: " (car (cdr verdict)))))))))
 ;; Core answers for any name; these are the ones that exist.
 (def $k-capabilities
   '(read-fs create-fs temp-fs shell io net-dns net-connect net-listen
@@ -683,12 +699,167 @@
 (def $k-allowed-p feature-enabled-p)
 (def feature-enabled-p (lambda (name)
   (if ($k-allowed-p name) ($k-memq (intern name) $k-capabilities) ())))
-(def file-exists-p (lambda (path) ()))
-;; Core has no files yet (#1021); the refusal without the capability is real.
-(def read-file (lambda (path)
-  (error (if (feature-enabled-p 'read-fs)
-             "core error: READ-FILE is not supported"
-             "READ-FS capability is not enabled (grant it via --capability READ-FS or the host API)"))))
-(def $module-source-lookup (lambda (name) ()))
-(def $available-module-names (lambda () ()))
+;;; Capabilities. Core's FENCE takes a quoted list of names; a computed list
+;;; is evaluated here and then quoted.
+
+(def $k-capability-names (lambda (names)
+  (if (null names) ()
+      (if (consp names)
+          (if (symbolp (car names)) ($k-capability-names (cdr names))
+              (error (concat "with-capabilities: capabilities must be symbols, got "
+                             (prin1-to-string (car names)))))
+          (error "with-capabilities: capability list must be a proper list")))))
+(def with-capabilities (vau (ops e)
+  (let ((names (eval (car ops) e)))
+    ($k-capability-names names)
+    (eval (cons 'with-capabilities (cons (list 'quote names) (cdr ops))) e))))
+
+;;; Files are an input of the run (lean/Main.lean, #1021). $HOST-FILES maps a
+;;; path to its text, to ABSENT when the host has no such file, or to
+;;; UNREADABLE when it has one that is not text. A path that is not there is
+;;; marked WANTED and the form is left by a throw, which no handler takes; the
+;;; runner then supplies the file and evaluates that form again from the store
+;;; it started in, so the result is that of a run that had the file from the
+;;; start. A path that begins "lib:" names an embedded library file and needs
+;;; no capability.
+;;;
+;;; A program must not reach the table or get round the capability check, so
+;;; the functions below take all they use as arguments of one lambda, out of
+;;; reach of a redefinition, and the runner removes the global binding of the
+;;; table before a program runs.
+
+(def $host-files (make-hash-table))
+(def $k-file-functions
+  ((lambda (table allowed gethash sethash stringp eq error concat)
+     ((lambda (host-file)
+        ((lambda (check)
+           (list
+             (lambda (path)
+               (check)
+               (if (stringp path)
+                   (if (host-file path) t ())
+                   (error "FILE-EXISTS-P: expected a string")))
+             (lambda (path)
+               (check)
+               (if (stringp path)
+                   ((lambda (text)
+                      (if (stringp text) text
+                          (error (concat "read-file: cannot read " path))))
+                    (host-file path))
+                   (error "READ-FILE: expected a string")))
+             (lambda (file) (host-file (concat "lib:" file)))))
+         (lambda ()
+           (if (allowed "READ-FS") t
+               (error "READ-FS capability is not enabled (grant it via --capability READ-FS or the host API)")))))
+      (lambda (path)
+        ((lambda (text)
+           (if (stringp text) text
+               (if (eq text 'absent) ()
+                   (if (eq text 'unreadable) 'unreadable
+                       (progn (sethash table path 'wanted)
+                              (throw '$k-want-file ()))))))
+         (gethash table path)))))
+   $host-files $k-allowed-p gethash sethash stringp eq error concat))
+(def file-exists-p (car $k-file-functions))
+(def read-file (car (cdr $k-file-functions)))
+(def $k-library-file (car (cdr (cdr $k-file-functions))))
+(def read-string (lambda (s)
+  (if (stringp s) ($read-all s)
+      (error (concat "read-string requires a string, got " (prin1-to-string s))))))
+
+;;; The host's features (#1049). The reader that reads this file holds the
+;;; list and drops each name that is not in it. Every name hostFeatures
+;;; (lean/Lamedh/Skin/Reader.lean) can have is here, in order.
+
+(def $k-features
+  '(#+aarch64 aarch64 #+freebsd freebsd #+lamedh lamedh #+lean lean
+    #+linux linux #+macos macos #+reader-block-comments reader-block-comments
+    #+reader-floats reader-floats #+reader-radix reader-radix
+    #+riscv64 riscv64 #+unix unix #+windows windows #+x86-64 x86-64))
+(def host-features (lambda () $k-features))
+
+;;; The arguments of the script, which the runner sets.
+
+(def *argv* ())
+
+;;; REQUIRE (lib/06-require.lisp) over the optional modules of src/lib.rs.
+;;; conformance/ports/run-skin.py checks that this is OPTIONAL_MODULES.
+
+(def $k-modules
+  '(
+    ("SHELL" . "07-shell.lisp")
+    ("LISP15" . "09-lisp15.lisp")
+    ("TESTING" . "10-testing.lisp")
+    ("OPTIMIZER-VAU" . "11-optimizer-vau.lisp")
+    ("CALL-GRAPH" . "19-call-graph.lisp")
+    ("CONDENSATION" . "20-condensation.lisp")
+    ("GUARD" . "22-guard.lisp")
+    ("MATCH" . "23-match.lisp")
+    ("RULES" . "24-rules.lisp")
+    ("VARIANTS" . "25-variants.lisp")
+    ("INSTRUMENT" . "26-instrument.lisp")
+    ("MODULES" . "27-modules.lisp")
+    ("TYPES" . "28-types.lisp")
+    ("PROTOCOLS" . "29-protocols.lisp")
+    ("TEXT" . "30-text.lisp")
+    ("PORTS" . "31-ports.lisp")
+    ("BASE64" . "32-base64.lisp")
+    ("HEX" . "33-hex.lisp")
+    ("URL" . "34-url.lisp")
+    ("JSON" . "35-json.lisp")
+    ("MIME" . "36-mime.lisp")
+    ("NET" . "37-net.lisp")
+    ("TCP" . "38-tcp.lisp")
+    ("UDP" . "39-udp.lisp")
+    ("HTTP" . "40-http.lisp")
+    ("OS" . "41-os.lisp")
+    ("OS-LINUX" . "42-os-linux.lisp")
+    ("TLS" . "43-tls.lisp")
+    ("REGEX" . "44-regex.lisp")
+    ("HASHTABLE" . "45-hashtable.lisp")
+    ("DOC-RENDERER" . "97-doc-renderer.lisp")
+    ("HELP-SYSTEM" . "98-help-system.lisp")
+    ("HELP-DATA" . "99-help-data.lisp")
+    ("TYPED-ISLAND" . "47-typed-island.lisp")
+    ("ELABORATE" . "48-elaborate.lisp")
+    ("HOST" . "49-host.lisp")))
+(def $module-source-lookup (lambda (name)
+  (let ((entry (assoc name $k-modules)))
+    (if entry
+        (cons ($k-library-file (cdr entry)) "embedded")
+        ()))))
+(def $available-module-names (lambda ()
+  '("BASE64" "CALL-GRAPH" "CONDENSATION" "DOC-RENDERER" "ELABORATE" "GUARD" "HASHTABLE" "HELP-DATA" "HELP-SYSTEM" "HEX" "HOST" "HTTP" "INSTRUMENT" "JSON" "LISP15" "MATCH" "MIME" "MODULES" "NET" "OPTIMIZER-VAU" "OS" "OS-LINUX" "PORTS" "PROTOCOLS" "REGEX" "RULES" "SHELL" "TCP" "TESTING" "TEXT" "TLS" "TYPED-ISLAND" "TYPES" "UDP" "URL" "VARIANTS")))
 (def $module-search-paths (lambda () ()))
+(def $k-load (lambda (forms)
+  (if (null forms) ()
+      (progn (eval (car forms) $k-global) ($k-load (cdr forms))))))
+(def $eval-module-source (lambda (name source) ($k-load ($read-all source))))
+
+;;; (exit [n]) leaves the program: a throw that the runner takes, so unlike the
+;;; reference it runs the cleanups of UNWIND-PROTECT on the way.
+
+;;; Fenced code may not leave the program (#783). The check is captured, so a
+;;; program that redefines $FENCED-P does not lift it.
+
+(def exit ((lambda (fenced-p error)
+  (lambda args
+    (if (fenced-p)
+        (error "exit: not allowed inside a with-fuel or with-capabilities fence")
+        (if (if (null args) t (if (null (cdr args)) (fixp (car args)) ()))
+            (throw '$k-exit (if (null args) 0 (car args)))
+            (error "exit takes an optional integer exit code")))))
+  $fenced-p error))
+
+;;; Typed definitions define the untyped function, as the elaborator does
+;;; (#906): there is no compiler here.
+
+(def $k-untyped (lambda (params)
+  (if (consp params)
+      (cons (if (consp (car params)) (car (car params)) (car params))
+            ($k-untyped (cdr params)))
+      params)))
+(def $k-defun-untyped (vau (ops e)
+  (let ((name (if (consp (car ops)) (car (car ops)) (car ops))))
+    (eval (cons 'defun (cons name (cons ($k-untyped (car (cdr ops))) (cdr (cdr ops))))) e))))
+(def defun-typed $k-defun-untyped)

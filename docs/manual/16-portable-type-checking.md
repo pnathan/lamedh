@@ -97,7 +97,7 @@ declarations.
 ## 16.3 The Compile Gate
 
 Checking and compiling are different questions. `(defun sq (x) (* x x))`
-type-checks with the scheme `(FORALL (A) (-> (A) A))`, but the native backend
+type-checks with the scheme `(FORALL (A) (-> (A) A) (NUM A))`, but the native backend
 must choose an integer or a float multiply at `*` and has nothing to choose
 with. The portable checker carries a second mode that answers the compiler's
 question, ported from the native elaborator's codegen mode:
