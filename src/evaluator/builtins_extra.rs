@@ -185,16 +185,9 @@ pub(super) fn apply_io_op(
                 ));
             }
             if let LispVal::Number(n) = &args[0] {
-<<<<<<< HEAD
                 let n = checked_size("spaces", (*n).max(0) as u64)?;
-                print!("{}", " ".repeat(n));
-                use std::io::Write;
-                let _ = std::io::stdout().flush();
-=======
-                let n = (*n).max(0) as usize;
                 crate::host_stdout::write(format_args!("{}", " ".repeat(n)))?;
                 crate::host_stdout::flush()?;
->>>>>>> origin/0.6.0
                 Ok(LispVal::Nil)
             } else {
                 Err(LispError::Generic(format!(
