@@ -1,0 +1,610 @@
+//! Macro expansion at definition time (#814).
+//!
+//! A macro call is expanded when the code that contains it is elaborated: a
+//! `lambda` body when the `lambda` form is evaluated, a top-level form or the
+//! argument of `EVAL` just before it runs. A call counts as a macro call when
+//! its head is a symbol that is then globally bound to a macro and that no
+//! enclosing form or environment frame binds.
+//!
+//! The compiler (`compile.rs`) does the expansion while it lowers a form, and
+//! leaves a [`crate::Code::MacroCall`] that remembers which macro it expanded.
+//! A form that the compiler hands to the tree-walker is *sealed* first: each
+//! evaluated subform that contains a macro call is replaced by its compiled
+//! code ([`LispVal::Code`]), so the tree-walker never expands it again.
+
+use super::*;
+use crate::{Code, MacroSite, SpecialForm, Symbol};
+
+/// Expansions nested deeper than this are left for the call to make. It bounds
+/// the native stack for a macro whose expansion never ends.
+const MAX_NESTED_EXPANSIONS: usize = 400;
+
+/// The elaboration in progress.
+struct Context {
+    /// The environment in which the code will run.
+    env: Shared<Environment>,
+    /// Names bound by enclosing forms that have no compile-time scope level.
+    shadowed: Vec<u32>,
+    /// How many expansions contain the form being compiled.
+    nesting: usize,
+    /// An exit that must not wait until the call runs: fuel exhaustion or a
+    /// non-local exit out of a macro body.
+    abort: Option<LispError>,
+}
+
+thread_local! {
+    static CONTEXT: std::cell::RefCell<Option<Context>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Restores the enclosing elaboration, which a macro body that evaluates a
+/// definition interrupts.
+struct ContextGuard(Option<Context>);
+
+impl Drop for ContextGuard {
+    fn drop(&mut self) {
+        CONTEXT.set(self.0.take());
+    }
+}
+
+/// Run the compilation `f` for code that will run in `env`.
+pub(super) fn elaborate<T>(
+    env: &Shared<Environment>,
+    f: impl FnOnce() -> T,
+) -> Result<T, LispError> {
+    let _outer = ContextGuard(CONTEXT.replace(Some(Context {
+        env: env.clone(),
+        shadowed: Vec::new(),
+        nesting: 0,
+        abort: None,
+    })));
+    let out = f();
+    match CONTEXT.with_borrow_mut(|c| c.as_mut().and_then(|c| c.abort.take())) {
+        Some(e) => Err(e),
+        None => Ok(out),
+    }
+}
+
+/// The macro that `sym` names as the head of a call in `env`, when it is a
+/// global name there.
+pub(super) fn global_macro(
+    sym: &Shared<SharedCell<Symbol>>,
+    env: &Shared<Environment>,
+) -> Option<Shared<crate::Macro>> {
+    {
+        let s = sym.borrow();
+        if s.special_form.is_some() || s.is_dynamic {
+            return None;
+        }
+    }
+    match env.resolve(sym) {
+        Some(LispVal::Macro(ref m)) if env.local_get_lexical(sym).is_none() => Some(m.clone()),
+        _ => None,
+    }
+}
+
+/// [`global_macro`] for a head met by the compiler, which also knows the names
+/// that enclosing forms bind.
+pub(super) fn macro_at_compile_time(
+    sym: &Shared<SharedCell<Symbol>>,
+) -> Option<Shared<crate::Macro>> {
+    let id = sym.borrow().id;
+    if scope_binds(id) {
+        return None;
+    }
+    CONTEXT.with_borrow(|c| {
+        let c = c.as_ref()?;
+        if c.abort.is_some() || c.shadowed.contains(&id) {
+            return None;
+        }
+        global_macro(sym, &c.env)
+    })
+}
+
+/// Lower the call `form` of the macro `m`, named by `sym`: expand it now and
+/// compile the expansion in the current scope. An expansion that signals an
+/// error is left to the call, which expands again and signals it there.
+pub(super) fn compile_macro_call(
+    sym: &Shared<SharedCell<Symbol>>,
+    m: Shared<crate::Macro>,
+    form: &LispVal,
+) -> Code {
+    let nested = CONTEXT.with_borrow_mut(|c| {
+        c.as_mut().and_then(|c| {
+            (c.nesting < MAX_NESTED_EXPANSIONS).then(|| {
+                c.nesting += 1;
+                c.env.clone()
+            })
+        })
+    });
+    let mut code = None;
+    if let Some(env) = nested {
+        match expand_call(sym, &m, form, &env) {
+            Ok(expansion) => code = Some(compile(&expansion)),
+            Err(LispError::Generic(_) | LispError::Signaled(_)) => {}
+            Err(exit) => CONTEXT.with_borrow_mut(|c| {
+                if let Some(c) = c {
+                    c.abort = Some(exit);
+                }
+            }),
+        }
+        CONTEXT.with_borrow_mut(|c| {
+            if let Some(c) = c {
+                c.nesting -= 1;
+            }
+        });
+    }
+    Code::MacroCall {
+        sym: sym.clone(),
+        original: form.clone(),
+        site: SharedCell::new(MacroSite {
+            expanded: Some(m),
+            code,
+        }),
+    }
+}
+
+/// Expand the macro call `form` once.
+fn expand_call(
+    sym: &Shared<SharedCell<Symbol>>,
+    m: &Shared<crate::Macro>,
+    form: &LispVal,
+    env: &Shared<Environment>,
+) -> Result<LispVal, LispError> {
+    let operands = match form {
+        LispVal::Cons(c) => list_to_vec_ctx(&c.cdr, "MACRO")?,
+        _ => Vec::new(),
+    };
+    check_named_arity(
+        &LispVal::Symbol(sym.clone()),
+        &LispVal::Macro(m.clone()),
+        operands.len(),
+    )?;
+    let _depth = DepthGuard::enter()?;
+    expand_macro(m, &operands, env)
+}
+
+/// Run a macro call: its expansion, made again when the name has been given
+/// another value since.
+pub(super) fn macro_call_step(
+    sym: &Shared<SharedCell<Symbol>>,
+    original: &LispVal,
+    site: &SharedCell<MacroSite>,
+    env: &Shared<Environment>,
+) -> Result<TcoStep, LispError> {
+    let now = match env.resolve(sym) {
+        Some(LispVal::Macro(ref m)) => Some(m.clone()),
+        _ => None,
+    };
+    {
+        let s = site.borrow();
+        let same = match (&s.expanded, &now) {
+            (Some(a), Some(b)) => Shared::ptr_eq(a, b),
+            (None, None) => true,
+            _ => false,
+        };
+        if same && let Some(code) = &s.code {
+            return Ok(TcoStep::ExecTail(code.clone(), env.clone()));
+        }
+    }
+    let code = match &now {
+        Some(m) => {
+            let expansion = expand_call(sym, m, original, env)?;
+            compile_form(&expansion, env)?
+        }
+        // The name is a macro no longer: the form is a call.
+        None => elaborate(env, || {
+            with_compile_number(env.elaboration_number(), || {
+                Shared::new(compile_plain_call(original))
+            })
+        })?,
+    };
+    *site.borrow_mut() = MacroSite {
+        expanded: now,
+        code: Some(code.clone()),
+    };
+    Ok(TcoStep::ExecTail(code, env.clone()))
+}
+
+/// The head of a call names a macro. An error unless a local variable holds it:
+/// a global name was no macro yet when the call was elaborated, so the call was
+/// taken for a function call.
+pub(super) fn check_macro_head(head: &LispVal, env: &Shared<Environment>) -> Result<(), LispError> {
+    if let LispVal::Symbol(s) = head
+        && global_macro(s, env).is_some()
+    {
+        let name = s.borrow().name.clone();
+        return Err(LispError::Generic(format!(
+            "{name} is a macro defined after the code that calls it was read as a function call; \
+             define {name} first, then define the caller again"
+        )));
+    }
+    Ok(())
+}
+
+/// Compile `form`, to run in `env`, with every macro call expanded.
+fn compile_form(form: &LispVal, env: &Shared<Environment>) -> Result<Shared<Code>, LispError> {
+    elaborate(env, || {
+        with_compile_number(env.elaboration_number(), || compile(form))
+    })
+}
+
+/// Evaluate a whole form, as opposed to a part of one: a top-level form, or
+/// data given to `EVAL`. Its macro calls are expanded before it runs.
+///
+/// The forms of a `PROGN`, and of an expansion that is a `PROGN`, are whole
+/// forms themselves, each expanded when the ones before it have run, so
+/// `(progn (defmacro m ...) (m))` works, as in Common Lisp.
+pub fn eval(form: &LispVal, env: &Shared<Environment>) -> Result<LispVal, LispError> {
+    let _depth_guard = DepthGuard::enter()?;
+    let bt_prev = bt_enter();
+    let r = match whole_form_step(form, env) {
+        Ok(TcoStep::Done(result)) => result,
+        Ok(step) => trampoline_loop(step),
+        Err(e) => Err(e),
+    };
+    bt_exit(bt_prev, r.is_ok());
+    r
+}
+
+/// The step that evaluates the whole form `form` ([`eval`]) on the current
+/// trampoline.
+pub(super) fn whole_form_step(
+    form: &LispVal,
+    env: &Shared<Environment>,
+) -> Result<TcoStep, LispError> {
+    let mut form = form.clone();
+    loop {
+        let LispVal::Cons(cell) = &form else {
+            return Ok(TcoStep::TailCall(form, env.clone()));
+        };
+        let LispVal::Symbol(head) = &cell.car else {
+            break;
+        };
+        if let Some(m) = global_macro(head, env) {
+            charge_kernel_fuel()?;
+            form = expand_call(head, &m, &form, env)?;
+            continue;
+        }
+        if head.borrow().special_form == Some(SpecialForm::Progn)
+            && let Ok(mut forms) = list_to_vec(&cell.cdr)
+            && let Some(last) = forms.pop()
+        {
+            charge_kernel_fuel()?;
+            for f in &forms {
+                eval(f, env)?;
+            }
+            form = last;
+            continue;
+        }
+        break;
+    }
+    if !mentions_macro(&form, env) {
+        return Ok(TcoStep::TailCall(form, env.clone()));
+    }
+    Ok(TcoStep::ExecTail(compile_form(&form, env)?, env.clone()))
+}
+
+/// Could `form` contain a macro call? True for a list anywhere in it, quoted
+/// or not, whose first element names a global macro.
+fn mentions_macro(form: &LispVal, env: &Shared<Environment>) -> bool {
+    let mut stack = vec![form];
+    while let Some(v) = stack.pop() {
+        let LispVal::Cons(cell) = v else { continue };
+        if let LispVal::Symbol(s) = &cell.car
+            && global_macro(s, env).is_some()
+        {
+            return true;
+        }
+        let mut cur = v;
+        while let LispVal::Cons(c) = cur {
+            if matches!(c.car, LispVal::Cons(_)) {
+                stack.push(&c.car);
+            }
+            cur = &c.cdr;
+        }
+    }
+    false
+}
+
+// ─── sealing forms for the tree-walker ───────────────────────────────────────
+
+/// `form`, which the compiler leaves to the tree-walker, with every evaluated
+/// subform that contains a macro call replaced by its code. A malformed form
+/// comes back unchanged and reports its error when it runs.
+pub(super) fn seal(form: &LispVal) -> LispVal {
+    let worth_it = CONTEXT.with_borrow(|c| {
+        c.as_ref()
+            .is_some_and(|c| c.abort.is_none() && mentions_macro(form, &c.env))
+    });
+    if !worth_it {
+        return form.clone();
+    }
+    seal_parts(form).unwrap_or_else(|| form.clone())
+}
+
+/// One evaluated subform of a sealed form.
+fn seal_expr(form: &LispVal) -> LispVal {
+    let expands = matches!(form, LispVal::Cons(_))
+        && CONTEXT.with_borrow(|c| c.as_ref().is_some_and(|c| mentions_macro(form, &c.env)));
+    if expands {
+        LispVal::Code(compile(form))
+    } else {
+        form.clone()
+    }
+}
+
+fn seal_all(forms: &[LispVal]) -> Vec<LispVal> {
+    forms.iter().map(seal_expr).collect()
+}
+
+/// Run `f` with the symbols in `names` bound by the form being sealed.
+fn binding<T>(names: &[LispVal], f: impl FnOnce() -> T) -> T {
+    let ids = names
+        .iter()
+        .filter_map(|n| match n {
+            LispVal::Symbol(s) => Some(s.borrow().id),
+            _ => None,
+        })
+        .collect();
+    binding_ids(ids, f)
+}
+
+fn binding_ids<T>(ids: Vec<u32>, f: impl FnOnce() -> T) -> T {
+    let mark = CONTEXT.with_borrow_mut(|c| {
+        c.as_mut().map(|c| {
+            let mark = c.shadowed.len();
+            c.shadowed.extend(ids);
+            mark
+        })
+    });
+    let out = f();
+    CONTEXT.with_borrow_mut(|c| {
+        if let (Some(c), Some(mark)) = (c.as_mut(), mark) {
+            c.shadowed.truncate(mark);
+        }
+    });
+    out
+}
+
+/// Seal the evaluated positions of a special form. `None` when the form is
+/// malformed, or evaluates nothing that is elaborated with it.
+fn seal_parts(form: &LispVal) -> Option<LispVal> {
+    let LispVal::Cons(cell) = form else {
+        return None;
+    };
+    let head = cell.car.clone();
+    let LispVal::Symbol(s) = &head else {
+        return None;
+    };
+    let tag = s.borrow().special_form?;
+    let args = list_to_vec(&cell.cdr).ok()?;
+    // The code of a sealed subform runs in frames that the tree-walker makes,
+    // so it addresses every variable by name.
+    outside_scope(|bound| {
+        binding_ids(bound, || {
+            let mut out = vec![head.clone()];
+            out.extend(seal_args(tag, &args)?);
+            Some(vec_to_list(out))
+        })
+    })
+}
+
+fn seal_args(tag: SpecialForm, args: &[LispVal]) -> Option<Vec<LispVal>> {
+    use SpecialForm::*;
+    let first = args.first()?;
+    let keep_first = |rest: Vec<LispVal>| {
+        let mut v = vec![first.clone()];
+        v.extend(rest);
+        v
+    };
+    Some(match tag {
+        And | Or | If | Progn | UnwindProtect | Catch | Throw | Return | While | WithFuel
+        | WithCapabilities => seal_all(args),
+        Block | ReturnFrom | Def | Defdynamic => keep_first(seal_all(&args[1..])),
+        Quasiquote => {
+            let mut v = vec![seal_template(first)];
+            v.extend(args[1..].iter().cloned());
+            v
+        }
+        Cond => args
+            .iter()
+            .map(|clause| match list_to_vec(clause) {
+                Ok(forms) => vec_to_list(seal_all(&forms)),
+                Err(_) => clause.clone(),
+            })
+            .collect(),
+        HandlerCase => {
+            let mut v = vec![seal_expr(first)];
+            for clause in &args[1..] {
+                v.push(match list_to_vec(clause) {
+                    Ok(parts) if parts.len() >= 2 => {
+                        let vars = list_to_vec(&parts[1]).unwrap_or_default();
+                        let mut c = parts[..2].to_vec();
+                        c.extend(binding(&vars, || seal_all(&parts[2..])));
+                        vec_to_list(c)
+                    }
+                    _ => clause.clone(),
+                });
+            }
+            v
+        }
+        Label => keep_first(binding(&args[..1], || seal_all(&args[1..]))),
+        Define => {
+            let defs = list_to_vec(first).ok()?;
+            if matches!(&defs.first(), Some(LispVal::Symbol(_))) {
+                // (define '(...)): the definitions are data.
+                return None;
+            }
+            let defs = defs
+                .iter()
+                .map(|d| match list_to_vec(d) {
+                    Ok(pair) if pair.len() == 2 => {
+                        vec_to_list(vec![pair[0].clone(), seal_expr(&pair[1])])
+                    }
+                    _ => d.clone(),
+                })
+                .collect();
+            vec![vec_to_list(defs)]
+        }
+        Setq => args
+            .iter()
+            .enumerate()
+            .map(|(i, a)| if i % 2 == 1 { seal_expr(a) } else { a.clone() })
+            .collect(),
+        Prog => {
+            let vars = list_to_vec(first).ok()?;
+            keep_first(binding(&vars, || seal_all(&args[1..])))
+        }
+        For => {
+            let spec = list_to_vec(first).ok()?;
+            let var = spec.first()?.clone();
+            let mut new_spec = vec![var.clone()];
+            new_spec.extend(seal_all(&spec[1..]));
+            let mut v = vec![vec_to_list(new_spec)];
+            v.extend(binding(&[var], || seal_all(&args[1..])));
+            v
+        }
+        Let | LetStar => {
+            let pairs = list_to_vec(first)
+                .ok()?
+                .iter()
+                .map(|b| list_to_vec(b).ok().filter(|p| p.len() == 2))
+                .collect::<Option<Vec<_>>>()?;
+            let names: Vec<LispVal> = pairs.iter().map(|p| p[0].clone()).collect();
+            let sealed = pairs
+                .iter()
+                .enumerate()
+                .map(|(i, p)| {
+                    let visible = if tag == LetStar { &names[..i] } else { &[] };
+                    let init = binding(visible, || seal_expr(&p[1]));
+                    vec_to_list(vec![p[0].clone(), init])
+                })
+                .collect();
+            let mut v = vec![vec_to_list(sealed)];
+            v.extend(binding(&names, || seal_all(&args[1..])));
+            v
+        }
+        // A definition form elaborates its own body when it runs; the rest
+        // evaluate none of their operands, or are compiled.
+        Quote | Lambda | Function | Defexpr | Defmacro | DefunTyped | DefunStar | JitOptimize
+        | CheckType | DefstructTyped | DeclareTyped | Go | Macro | Fexpr | Vau => return None,
+    })
+}
+
+/// Seal the unquoted expressions of a quasiquote template.
+fn seal_template(t: &LispVal) -> LispVal {
+    let LispVal::Cons(cell) = t else {
+        return t.clone();
+    };
+    if let LispVal::Symbol(s) = &cell.car
+        && matches!(s.borrow().name.as_str(), "UNQUOTE" | "UNQUOTE-SPLICING")
+        && let LispVal::Cons(arg) = &cell.cdr
+        && arg.cdr == LispVal::Nil
+    {
+        return vec_to_list(vec![cell.car.clone(), seal_expr(&arg.car)]);
+    }
+    LispVal::cons(seal_template(&cell.car), seal_template(&cell.cdr))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Every call in `code` that names a macro but was not expanded when it
+    /// was elaborated: the macro came later, or expanding it failed.
+    fn unexpanded(code: &Code, env: &Shared<Environment>, out: &mut Vec<String>) {
+        let mut all = |codes: &[&Shared<Code>]| codes.iter().for_each(|c| unexpanded(c, env, out));
+        match code {
+            Code::Const(_) | Code::Var(_) | Code::LocalGet { .. } => {}
+            Code::If(a, b, c) => all(&[a, b, c]),
+            Code::Cond { clauses, otherwise } => {
+                for (test, body) in clauses {
+                    all(&[test]);
+                    all(&body.iter().collect::<Vec<_>>());
+                }
+                all(&[otherwise]);
+            }
+            Code::Seq(forms) | Code::And(forms) | Code::Or(forms) => {
+                all(&forms.iter().collect::<Vec<_>>());
+            }
+            Code::Let { bindings, body, .. } | Code::LetStar { bindings, body, .. } => {
+                all(&bindings.iter().map(|(_, c)| c).collect::<Vec<_>>());
+                all(&[body]);
+            }
+            Code::Call { callee, args, .. } => {
+                all(&[callee]);
+                all(&args.iter().collect::<Vec<_>>());
+                if let Code::Var(s) = &**callee
+                    && global_macro(s, env).is_some()
+                {
+                    out.push(format!("{} (defined later)", s.borrow().name));
+                }
+            }
+            Code::MacroCall { sym, site, .. } => match &site.borrow().code {
+                Some(c) => all(&[c]),
+                None => out.push(format!("{} (failed)", sym.borrow().name)),
+            },
+            Code::SetVar(pairs) => all(&pairs.iter().map(|(_, c)| c).collect::<Vec<_>>()),
+            Code::UnwindProtect { body, cleanups } => {
+                all(&[body]);
+                all(&cleanups.iter().collect::<Vec<_>>());
+            }
+            Code::While { cond, body } => {
+                all(&[cond]);
+                all(&body.iter().collect::<Vec<_>>());
+            }
+            Code::For {
+                start,
+                end,
+                step,
+                body,
+                ..
+            } => {
+                all(&[start, end]);
+                all(&step.iter().collect::<Vec<_>>());
+                all(&body.iter().collect::<Vec<_>>());
+            }
+            Code::MakeLambda { compiled_body, .. } => all(&[compiled_body]),
+            Code::Interp(form) => {
+                let mut stack = vec![form.clone()];
+                while let Some(v) = stack.pop() {
+                    match &v {
+                        LispVal::Cons(c) => {
+                            stack.push(c.car.clone());
+                            stack.push(c.cdr.clone());
+                        }
+                        LispVal::Code(c) => unexpanded(c, env, out),
+                        _ => {}
+                    }
+                }
+            }
+        }
+    }
+
+    /// The library defines every macro before the code that calls it.
+    #[test]
+    fn library_macros_are_defined_before_use() {
+        crate::with_large_stack(|| {
+            let env = Environment::with_stdlib_fresh();
+            let mut found = Vec::new();
+            for sym in env.all_symbols() {
+                let s = sym.borrow();
+                let code = match &s.value {
+                    Some(LispVal::Lambda(l)) => l.compiled.clone(),
+                    Some(LispVal::Macro(m)) => m.compiled.clone(),
+                    Some(LispVal::Fexpr(f)) => f.compiled.clone(),
+                    Some(LispVal::Vau(v)) => v.compiled.clone(),
+                    _ => None,
+                };
+                if let Some(code) = code {
+                    let mut out = Vec::new();
+                    unexpanded(&code, &env, &mut out);
+                    found.extend(out.iter().map(|m| format!("{} calls {m}", s.name)));
+                }
+            }
+            found.sort();
+            assert!(found.is_empty(), "{}", found.join("\n"));
+        });
+    }
+}

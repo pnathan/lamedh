@@ -8,7 +8,7 @@ pub(super) fn apply_apply(
     match &func {
         LispVal::Macro(m) => {
             let expanded = expand_macro(m, &values, env)?;
-            eval(&expanded, env)
+            interp(&expanded, env)
         }
         _ => apply(&func, &values, env),
     }

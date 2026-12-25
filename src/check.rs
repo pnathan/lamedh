@@ -66,6 +66,8 @@ pub enum FindingKind {
     UnboundFunction,
     /// A call to a statically-known function cannot match its arity.
     ArityMismatch,
+    /// A call of a macro that the file defines only later.
+    MacroBeforeDefinition,
     /// The file could not be read from disk.
     FileError,
 }
@@ -77,6 +79,7 @@ impl FindingKind {
             FindingKind::ParseError => "parse-error",
             FindingKind::UnboundFunction => "unbound-function",
             FindingKind::ArityMismatch => "arity-mismatch",
+            FindingKind::MacroBeforeDefinition => "macro-before-definition",
             FindingKind::FileError => "file-error",
         }
     }
@@ -476,6 +479,22 @@ fn host_arity(v: &LispVal) -> Option<FnArity> {
             Some(FnArity { min, max })
         }
         _ => None,
+    }
+}
+
+/// The names that a top-level form defines as macros.
+fn collect_macro_names(form: &LispVal, names: &mut HashSet<String>) {
+    let Some(items) = as_vec(form) else { return };
+    match items.first().and_then(sym_name).as_deref() {
+        Some("DEFMACRO") => {
+            names.extend(items.get(1).and_then(sym_name));
+        }
+        Some("PROGN") => {
+            for sub in &items[1..] {
+                collect_macro_names(sub, names);
+            }
+        }
+        _ => {}
     }
 }
 
@@ -886,6 +905,9 @@ struct Linter<'a> {
     /// "silence when we can't enumerate definitions" contract the checker
     /// already applies elsewhere (e.g. opaque macro/operative bodies).
     permissive: bool,
+    /// Macros this file defines after the form being walked. A call of one is
+    /// not expanded: it was elaborated as a function call (#814).
+    later_macros: HashSet<String>,
 }
 
 impl<'a> Linter<'a> {
@@ -947,6 +969,15 @@ impl<'a> Linter<'a> {
             return;
         }
 
+        if self.later_macros.contains(&op) && !locals.contains(&op) {
+            let message = format!(
+                "`{op}` is a macro defined further down; this call is read as a function \
+                 call and fails when it runs. Define the macro first"
+            );
+            self.push(line, FindingKind::MacroBeforeDefinition, Some(op), message);
+            return;
+        }
+
         // Definition/binding forms handled by name (some are macros, not
         // special forms, so they must be recognised here explicitly).
         match op.as_str() {
@@ -956,6 +987,9 @@ impl<'a> Linter<'a> {
             }
             "DEFMACRO" | "DEFEXPR" | "DEFVAU" | "DEFINE-SYNTAX" => {
                 // Macro/operative body: never descend (arbitrary bindings).
+                if let Some(name) = items.get(1).and_then(sym_name) {
+                    self.later_macros.remove(&name);
+                }
                 return;
             }
             "WITH-MODULE" => {
@@ -1565,8 +1599,32 @@ pub fn check_sources_in(env: &Shared<Environment>, sources: &[(String, String)])
     let mut suggest_pool = env.bound_symbol_names();
     suggest_pool.extend(defs.names.iter().cloned());
 
+    let macros: Vec<HashSet<String>> = parsed
+        .iter()
+        .map(|(_, forms)| {
+            let mut names = HashSet::new();
+            for (form, _) in forms {
+                collect_macro_names(form, &mut names);
+            }
+            names.retain(|n| !matches!(env.get(n), Some(LispVal::Macro(_))));
+            names
+        })
+        .collect();
+
     // Pass 2: lint each file.
-    for (file, forms) in &parsed {
+    for (i, (file, forms)) in parsed.iter().enumerate() {
+        // Which of several files loads first is not known here.
+        let elsewhere = |name: &String| {
+            macros
+                .iter()
+                .enumerate()
+                .any(|(j, names)| j != i && names.contains(name))
+        };
+        let later_macros = macros[i]
+            .iter()
+            .filter(|n| !elsewhere(n))
+            .cloned()
+            .collect();
         let mut linter = Linter {
             env,
             defs: &defs,
@@ -1575,6 +1633,7 @@ pub fn check_sources_in(env: &Shared<Environment>, sources: &[(String, String)])
             findings: Vec::new(),
             module_stack: Vec::new(),
             permissive: false,
+            later_macros,
         };
         for (form, line) in forms {
             linter.walk_toplevel(form, *line);
@@ -1705,6 +1764,19 @@ mod tests {
     fn quote_body_is_not_walked() {
         let f = check_one("(defun f () '(nonexistent-fn 1 2))\n");
         assert!(f.is_empty(), "{f:?}");
+    }
+
+    #[test]
+    fn a_macro_used_before_its_definition_is_reported() {
+        let kinds = |src: &str| check_one(src).iter().map(|f| f.kind).collect::<Vec<_>>();
+        assert_eq!(
+            kinds("(defun f (x) (mm x))\n(defmacro mm (x) x)\n(defun g (x) (mm x))\n"),
+            [FindingKind::MacroBeforeDefinition]
+        );
+        assert!(kinds("(defmacro mm (x) x)\n(defun f (x) (mm x))\n").is_empty());
+        // A local function of the same name, and a macro that exists already.
+        assert!(kinds("(defun f (mm) (mm 1))\n(defmacro mm (x) x)\n").is_empty());
+        assert!(kinds("(defun f (x) (when x 1))\n(defmacro when (x y) y)\n").is_empty());
     }
 
     #[test]
