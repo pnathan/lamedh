@@ -244,6 +244,7 @@ pub mod evaluator;
 #[path = "fmt.rs"]
 pub mod formatter;
 pub(crate) mod fxhash;
+mod host_stdout;
 pub mod jit;
 pub mod optimizer;
 pub mod printer;
@@ -253,6 +254,7 @@ pub mod teaching_errors;
 pub mod test_runner;
 
 pub use evaluator::{DEFAULT_EVAL_DEPTH_LIMIT, eval_depth_limit, set_eval_depth_limit};
+pub use host_stdout::is_stdout_broken_pipe;
 pub use jit::{DEFAULT_TYPED_CALL_DEPTH_LIMIT, set_typed_call_depth_limit, typed_call_depth_limit};
 
 /// Stack size used by [`with_large_stack`]. The tree-walking interpreter uses
@@ -660,6 +662,8 @@ pub enum BuiltinFunc {
     Rot,
     // Function operations
     Funcall,
+    Wrap,
+    Unwrap,
     Macroexpand,
     // String/Symbol functions
     Explode,
@@ -1590,6 +1594,18 @@ pub struct Vau {
     pub elaborated_at: u32,
 }
 
+/// The name that an environment parameter written `#ignore` has. An operative
+/// with it does not receive its caller's environment (#776).
+pub const IGNORE_MARKER: &str = "#IGNORE";
+
+impl Vau {
+    /// Does this operative receive its caller's environment? Not when its
+    /// environment parameter is `#ignore`.
+    pub fn receives_environment(&self) -> bool {
+        self.env_param != IGNORE_MARKER
+    }
+}
+
 impl PartialEq for Vau {
     fn eq(&self, other: &Self) -> bool {
         self.operands_param == other.operands_param
@@ -1702,7 +1718,20 @@ pub enum LispVal {
     /// macros is unaffected by this change.
     Macro(Shared<Macro>),
     /// A Kernel-style vau operative.  See [`Vau`].
-    Vau(Box<Vau>),
+    ///
+    /// `Shared`, so that [`LispVal::Wrapped`] and the operative it was made
+    /// from are one object: `(unwrap (wrap v))` is `v` (#776).
+    Vau(Shared<Vau>),
+    /// An applicative made from an operative by `WRAP` (#776): a call
+    /// evaluates the operands and hands the list of values to the operative.
+    /// Holds a [`LispVal::Vau`] or a [`LispVal::Fexpr`]; never another
+    /// `Wrapped`.
+    Wrapped(Shared<LispVal>),
+    /// The operative form of an applicative, made by `UNWRAP` (#776): a call
+    /// applies the applicative to the operands as they are, unevaluated.
+    /// Holds a [`LispVal::Lambda`], [`LispVal::Builtin`] or
+    /// [`LispVal::Native`].
+    Unwrapped(Shared<LispVal>),
     /// A cons cell: one [`Shared`] allocation holding both children (a
     /// [`ConsCell`]), so building a cell is one allocation and the handle is
     /// one word. Cloning a list is an O(1) refcount bump instead of a deep
@@ -1974,7 +2003,7 @@ impl PortObj {
         if !self.readable {
             return Err(std::io::Error::other("port is not readable"));
         }
-        let mut buf = vec![0u8; max];
+        let mut buf = zeroed_buffer(max)?;
         let n = self.read_into(&mut buf)?;
         buf.truncate(n);
         Ok(buf)
@@ -2010,7 +2039,7 @@ impl PortObj {
                 v.extend_from_slice(data);
                 Ok(data.len())
             }
-            PortState::Stdout(s) => s.lock().write(data),
+            PortState::Stdout(s) => s.lock().write(data).map_err(host_stdout::wrap),
             PortState::Stderr(s) => s.lock().write(data),
             PortState::HostWriter(w) => w.write(data),
             PortState::TcpStream(s) => s.write(data),
@@ -2029,7 +2058,7 @@ impl PortObj {
         let mut state = self.state.borrow_mut();
         match &mut *state {
             PortState::File(f) => f.flush(),
-            PortState::Stdout(s) => s.lock().flush(),
+            PortState::Stdout(s) => s.lock().flush().map_err(host_stdout::wrap),
             PortState::Stderr(s) => s.lock().flush(),
             PortState::HostWriter(w) => w.flush(),
             PortState::TcpStream(s) => s.flush(),
@@ -2813,6 +2842,38 @@ pub enum OsOperation<'a> {
     Signal { pid: i64, signal: i32 },
 }
 
+/// Largest size a program may ask a builtin to produce in one call: the
+/// ceiling of `array` and `typed-array`.
+pub(crate) const MAX_REQUESTED_SIZE: usize = 16 * 1024 * 1024;
+
+/// A zeroed read buffer of `n` bytes, or an error when the allocator refuses.
+///
+/// `vec![0; n]` ends the process when it cannot allocate, and programs choose
+/// `n` (#801). The pages are zeroed by the operating system on first use, so
+/// a large `n` costs only what the read fills.
+pub(crate) fn zeroed_buffer(n: usize) -> std::io::Result<Vec<u8>> {
+    let refused = || {
+        std::io::Error::new(
+            std::io::ErrorKind::OutOfMemory,
+            format!("cannot allocate a buffer of {n} bytes"),
+        )
+    };
+    if n == 0 {
+        return Ok(Vec::new());
+    }
+    let layout = std::alloc::Layout::array::<u8>(n).map_err(|_| refused())?;
+    // SAFETY: `layout` is not zero-sized. A non-null result is a block of `n`
+    // initialized bytes from the global allocator with exactly the layout
+    // `Vec<u8>` uses for capacity `n`.
+    unsafe {
+        let ptr = std::alloc::alloc_zeroed(layout);
+        if ptr.is_null() {
+            return Err(refused());
+        }
+        Ok(Vec::from_raw_parts(ptr, n, n))
+    }
+}
+
 /// A host-installed policy callback consulted by `builtins_os.rs` before
 /// spawning or signaling, in addition to (not instead of) the
 /// `OS-PROCESS`/`OS-SIGNAL` capability checks. See
@@ -3172,6 +3233,8 @@ impl fmt::Debug for LispVal {
             LispVal::Fexpr(_) => write!(f, "Fexpr(...)"),
             LispVal::Macro(_) => write!(f, "Macro(...)"),
             LispVal::Vau(_) => write!(f, "Vau(...)"),
+            LispVal::Wrapped(op) => write!(f, "Wrapped({op:?})"),
+            LispVal::Unwrapped(func) => write!(f, "Unwrapped({func:?})"),
             LispVal::Cons(cell) => {
                 let car = &cell.car;
                 let cdr = &cell.cdr;
@@ -3230,6 +3293,8 @@ impl LispVal {
             LispVal::Fexpr(x) => LispVal::Fexpr(x.clone()),
             LispVal::Macro(m) => LispVal::Macro(m.clone()),
             LispVal::Vau(v) => LispVal::Vau(v.clone()),
+            LispVal::Wrapped(op) => LispVal::Wrapped(op.clone()),
+            LispVal::Unwrapped(func) => LispVal::Unwrapped(func.clone()),
             LispVal::Cons(c) => LispVal::Cons(c.clone()),
             LispVal::Nil => LispVal::Nil,
             LispVal::HashTable(h) => LispVal::HashTable(h.clone()),
@@ -3347,6 +3412,8 @@ impl PartialEq for LispVal {
             (LispVal::Fexpr(a), LispVal::Fexpr(b)) => a == b,
             (LispVal::Macro(a), LispVal::Macro(b)) => a == b,
             (LispVal::Vau(a), LispVal::Vau(b)) => a == b,
+            (LispVal::Wrapped(a), LispVal::Wrapped(b)) => a == b,
+            (LispVal::Unwrapped(a), LispVal::Unwrapped(b)) => a == b,
             (LispVal::Native(a), LispVal::Native(b)) => Shared::ptr_eq(a, b),
             (LispVal::Environment(a), LispVal::Environment(b)) => Shared::ptr_eq(a, b),
             (LispVal::Array(a), LispVal::Array(b)) => Shared::ptr_eq(a, b),
@@ -3452,6 +3519,9 @@ impl Hash for LispVal {
             }
             LispVal::Vau(v) => {
                 Shared::as_ptr(&v.env).hash(state);
+            }
+            LispVal::Wrapped(inner) | LispVal::Unwrapped(inner) => {
+                inner.hash(state);
             }
             #[cfg(feature = "concurrency")]
             LispVal::Channel(c) => std::sync::Arc::as_ptr(c).hash(state),

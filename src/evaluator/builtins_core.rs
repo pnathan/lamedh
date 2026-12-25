@@ -4,124 +4,43 @@ pub(super) fn apply_apply(
     args: &[LispVal],
     env: &Shared<Environment>,
 ) -> Result<LispVal, LispError> {
-    // CL-style spread: (apply f a b '(c d)) calls (f a b c d).  The last
-    // argument must be a proper list; any arguments between the function and
-    // that list are prepended to it (issue #245).
+    let (func, values) = spread_apply(args, env)?;
+    match &func {
+        LispVal::Macro(m) => {
+            let expanded = expand_macro(m, &values, env)?;
+            eval(&expanded, env)
+        }
+        _ => apply(&func, &values, env),
+    }
+}
+
+/// The function and the arguments of an `APPLY` call.
+///
+/// CL-style spread: `(apply f a b '(c d))` calls `(f a b c d)`. The last
+/// argument must be a proper list; any arguments between the function and
+/// that list are prepended to it (issue #245).
+pub(super) fn spread_apply(
+    args: &[LispVal],
+    env: &Shared<Environment>,
+) -> Result<(LispVal, Vec<LispVal>), LispError> {
     if args.len() < 2 {
         return Err(LispError::Generic(
             "APPLY requires a function and an argument list".to_string(),
         ));
     }
-    let func_arg = &args[0];
     let arg_list = &args[args.len() - 1];
-
-    let func = match func_arg {
-        LispVal::Symbol(s) => env.get(&s.borrow().name).ok_or_else(|| {
-            let name = &s.borrow().name;
-            let suffix = crate::teaching_errors::removed_mutator_suffix(name);
-            LispError::Generic(format!("Function not found: {name}{suffix}"))
-        }),
-        _ => Ok(func_arg.clone()),
-    }?;
-
-    let mut unpacked_args: Vec<LispVal> = args[1..args.len() - 1].to_vec();
+    let func = function_designator(&args[0], env)?;
+    let mut values: Vec<LispVal> = args[1..args.len() - 1].to_vec();
     match list_to_vec_ctx(arg_list, "APPLY") {
-        Ok(vec) => unpacked_args.extend(vec),
+        Ok(vec) => values.extend(vec),
         Err(_) => {
             return Err(LispError::Generic(format!(
                 "APPLY: last argument must be a proper list, got {}",
                 err_val(arg_list)
             )));
         }
-    };
-
-    match &func {
-        LispVal::Macro(m) => {
-            let expanded = expand_macro(m, &unpacked_args, env)?;
-            eval(&expanded, env)
-        }
-        LispVal::Fexpr(f) => {
-            let new_env = Environment::new_child_with_dynamic(&f.env, env);
-            new_env.set_horizon(f.elaborated_at);
-            let mut _guards: Vec<DynamicBinding> = Vec::new();
-            if f.params.len() == 1 {
-                let fexpr_arg_list = vec_to_list(unpacked_args);
-                if f.dynamic_params.contains(&f.param_ids[0])
-                    && let Some(sym) = new_env.symbol_by_id(f.param_ids[0])
-                {
-                    _guards.push(DynamicBinding::install(sym, fexpr_arg_list));
-                } else {
-                    // Bind by the parameter symbol's canonical id (issue
-                    // #462), not by re-interning its name via `env.set` --
-                    // matching apply_unevaluated's direct-call dispatch.
-                    // A gensym'd or foreign-symbol-table parameter name
-                    // must bind the id the body's references to that
-                    // symbol actually resolve to.
-                    new_env.set_id(f.param_ids[0], fexpr_arg_list);
-                }
-            } else {
-                if unpacked_args.len() != f.params.len() {
-                    return Err(arity_error(
-                        "fexpr",
-                        f.params.len(),
-                        false,
-                        unpacked_args.len(),
-                    ));
-                }
-                for (id, arg) in f.param_ids.iter().zip(unpacked_args) {
-                    if f.dynamic_params.contains(id)
-                        && let Some(sym) = new_env.symbol_by_id(*id)
-                    {
-                        _guards.push(DynamicBinding::install(sym, arg));
-                        continue;
-                    }
-                    new_env.set_id(*id, arg);
-                }
-            }
-            // Run the compiled body, as a direct call does, so both agree on
-            // the bindings (#800). The guards live until it returns.
-            match &f.compiled {
-                Some(compiled) => super::compile::exec(compiled, &new_env),
-                None => eval(&f.body, &new_env),
-            }
-        }
-        LispVal::Vau(v) => {
-            // Via APPLY, args are already evaluated; treat them as the operand list.
-            let arg_list = vec_to_list(unpacked_args);
-            // Bind by canonical id (issue #462), matching
-            // apply_unevaluated's direct-call dispatch -- `v.operands_param_id`
-            // / `v.env_param_id` are already the canonical ids captured at
-            // VAU construction time -- while also guarding dynamic
-            // parameter names (issue #461) instead of a dead lexical write.
-            let new_env = Environment::new_child_with_dynamic(&v.env, env);
-            new_env.set_horizon(v.elaborated_at);
-            let mut _guards: Vec<DynamicBinding> = Vec::new();
-            if v.dynamic_params.contains(&v.operands_param_id)
-                && let Some(sym) = new_env.symbol_by_id(v.operands_param_id)
-            {
-                _guards.push(DynamicBinding::install(sym, arg_list));
-            } else {
-                new_env.set_id(v.operands_param_id, arg_list);
-            }
-            if v.dynamic_params.contains(&v.env_param_id)
-                && let Some(sym) = new_env.symbol_by_id(v.env_param_id)
-            {
-                _guards.push(DynamicBinding::install(
-                    sym,
-                    LispVal::Environment(env.clone()),
-                ));
-            } else {
-                new_env.set_id(v.env_param_id, LispVal::Environment(env.clone()));
-            }
-            // Run the compiled body, as a direct call does, so both agree on
-            // the bindings (#800). The guards live until it returns.
-            match &v.compiled {
-                Some(compiled) => super::compile::exec(compiled, &new_env),
-                None => eval(&v.body, &new_env),
-            }
-        }
-        _ => apply(&func, &unpacked_args, env),
     }
+    Ok((func, values))
 }
 
 fn math_op_name(op: &BuiltinFunc) -> &'static str {
@@ -2052,6 +1971,29 @@ pub(super) fn apply_shell(
             LispVal::cons(LispVal::string(stderr), LispVal::Nil),
         ),
     ))
+}
+
+/// `n` as a size, or a catchable error when it is above the ceiling every
+/// size-parameterized builtin shares (#801).
+pub(super) fn checked_size(who: &str, n: u64) -> Result<usize, LispError> {
+    match usize::try_from(n) {
+        Ok(n) if n <= crate::MAX_REQUESTED_SIZE => Ok(n),
+        _ => Err(LispError::Generic(format!(
+            "{who}: size {n} exceeds maximum of {}",
+            crate::MAX_REQUESTED_SIZE
+        ))),
+    }
+}
+
+/// `bytes` as an array of characters, or a catchable error when the array
+/// cannot be allocated: it takes many times the room of the bytes (#801).
+pub(super) fn bytes_to_char_array(bytes: Vec<u8>) -> Result<LispVal, LispError> {
+    let mut items: Vec<LispVal> = Vec::new();
+    items.try_reserve_exact(bytes.len()).map_err(|_| {
+        LispError::Generic(format!("cannot allocate an array of {} bytes", bytes.len()))
+    })?;
+    items.extend(bytes.into_iter().map(LispVal::Char));
+    Ok(LispVal::Array(Shared::new(SharedCell::new(items))))
 }
 
 /// `1.5f0`-style float32 token (the reader's syntax), for `string->number`.

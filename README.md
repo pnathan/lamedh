@@ -196,10 +196,10 @@ Type errors are reported before the function has to fail at a later call site:
 
 ```lisp
 (defun bad (x)
-  (list 1 x (+ x x) nil))
+  (list (+ x 1) (concat x "!")))
 
 (check-type bad)
-; => "type error in BAD: `list` element 3 has type List(Var(3)), expected Int64"
+; => "type error in BAD: `concat`: cannot unify int64 with string"
 ```
 
 `SEE-TYPE` returns the same verdict as data, for programs to inspect:

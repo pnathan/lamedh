@@ -1039,6 +1039,8 @@ impl Environment {
             "FUNCALL".to_string(),
             LispVal::Builtin(BuiltinFunc::Funcall),
         );
+        env.set("WRAP".to_string(), LispVal::Builtin(BuiltinFunc::Wrap));
+        env.set("UNWRAP".to_string(), LispVal::Builtin(BuiltinFunc::Unwrap));
         env.set(
             "MACROEXPAND".to_string(),
             LispVal::Builtin(BuiltinFunc::Macroexpand),
@@ -2954,7 +2956,7 @@ impl Environment {
         params: &[String],
         body: &[LispVal],
     ) -> Result<(), String> {
-        let resolver = |n: &str| self.checker_lambda_source(n);
+        let resolver = |n: &str| self.checker_callee(n);
         self.shared
             .jit
             .borrow_mut()
@@ -2967,7 +2969,7 @@ impl Environment {
         params: &[String],
         body: &[LispVal],
     ) -> Result<String, String> {
-        let resolver = |n: &str| self.checker_lambda_source(n);
+        let resolver = |n: &str| self.checker_callee(n);
         self.shared
             .jit
             .borrow_mut()
@@ -2976,7 +2978,7 @@ impl Environment {
 
     /// Type-check a single expression and return its inferred type as a string.
     pub fn jit_check_expr(&self, expr: &LispVal) -> Result<String, String> {
-        let resolver = |n: &str| self.checker_lambda_source(n);
+        let resolver = |n: &str| self.checker_callee(n);
         self.shared
             .jit
             .borrow_mut()
@@ -3091,14 +3093,16 @@ impl Environment {
         self.shared.jit.borrow().declared_scheme_name(name)
     }
 
-    /// The lambda `name` is bound to, if any — the checker's lambda source
-    /// for on-demand call-site checking (#308). The checker takes its
-    /// (params, body) with `jit::elaboration::lambda_parts`, and uses the
-    /// lambda's identity to validate cached derivations (#702).
-    fn checker_lambda_source(&self, name: &str) -> Option<Shared<crate::Lambda>> {
-        match self.get(name)? {
-            LispVal::Lambda(ref lam) => Some(lam.clone()),
-            _ => None,
+    /// What `name` is bound to, as far as the checker is concerned: the
+    /// callee source for on-demand call-site checking (#308). The checker
+    /// takes a lambda's (params, body) with `jit::elaboration::lambda_parts`,
+    /// and uses its identity to validate cached derivations (#702).
+    fn checker_callee(&self, name: &str) -> crate::jit::Callee {
+        use crate::jit::Callee;
+        match self.get(name) {
+            Some(LispVal::Lambda(ref lam)) => Callee::Lambda(lam.clone()),
+            Some(LispVal::Macro(_) | LispVal::Fexpr(_) | LispVal::Vau(_)) => Callee::Operative,
+            _ => Callee::Other,
         }
     }
 
@@ -3109,7 +3113,7 @@ impl Environment {
         params: &[String],
         body: &[LispVal],
     ) -> crate::jit::Analysis {
-        let resolver = |n: &str| self.checker_lambda_source(n);
+        let resolver = |n: &str| self.checker_callee(n);
         self.shared
             .jit
             .borrow_mut()
@@ -3191,7 +3195,9 @@ impl Environment {
                 | LispVal::Builtin(_)
                 | LispVal::Fexpr(_)
                 | LispVal::Macro(_)
-                | LispVal::Vau(_),
+                | LispVal::Vau(_)
+                | LispVal::Wrapped(_)
+                | LispVal::Unwrapped(_),
                 _,
             ) => false,
             // Not a function cell: no typed edition can answer for it.
@@ -3220,7 +3226,7 @@ impl Environment {
         ret_hint: Option<crate::jit::Ty>,
         body: &[LispVal],
     ) -> Result<(usize, String), String> {
-        let resolver = |n: &str| self.checker_lambda_source(n);
+        let resolver = |n: &str| self.checker_callee(n);
         self.shared
             .jit
             .borrow_mut()
@@ -3508,6 +3514,8 @@ impl Environment {
                     | LispVal::Fexpr(_)
                     | LispVal::Macro(_)
                     | LispVal::Vau(_)
+                    | LispVal::Wrapped(_)
+                    | LispVal::Unwrapped(_)
             )
         {
             let (name, new) = {
@@ -3924,6 +3932,9 @@ impl Environment {
     /// is not unrestricted SSRF authority. Rust-only to install: Lisp code
     /// cannot install, replace, or inspect the policy.
     ///
+    /// The callback does not cross threads, so while one is installed
+    /// `spawn` withholds the capabilities it scopes from child threads.
+    ///
     /// # Example
     /// ```rust,ignore
     /// use lamedh::NetOperation;
@@ -3970,6 +3981,9 @@ impl Environment {
     /// or `OS-SIGNAL` to specific target PIDs. Rust-only to install: Lisp
     /// code cannot install, replace, or inspect the policy.
     ///
+    /// The callback does not cross threads, so while one is installed
+    /// `spawn` withholds the capabilities it scopes from child threads.
+    ///
     /// # Example
     /// ```rust,ignore
     /// use lamedh::OsOperation;
@@ -3997,6 +4011,18 @@ impl Environment {
         match &*self.shared.os_policy.borrow() {
             Some(p) => (p.0)(op),
             None => true,
+        }
+    }
+
+    /// Whether the host has scoped capability `name` (uppercase) with a policy
+    /// callback. Such a capability must not be granted to a world that does
+    /// not consult the same callback (#781).
+    #[cfg(feature = "concurrency")]
+    pub(crate) fn capability_has_policy(&self, name: &str) -> bool {
+        match name {
+            "NET-DNS" | "NET-CONNECT" | "NET-LISTEN" => self.shared.net_policy.borrow().is_some(),
+            "OS-PROCESS" | "OS-SIGNAL" => self.shared.os_policy.borrow().is_some(),
+            _ => false,
         }
     }
 
@@ -4460,7 +4486,7 @@ mod worldfork {
                         None => None,
                     },
                 })),
-                LispVal::Vau(v) => LispVal::Vau(Box::new(Vau {
+                LispVal::Vau(v) => LispVal::Vau(Shared::new(Vau {
                     dynamic_params: v.dynamic_params.clone(),
                     elaborated_at: v.elaborated_at,
                     operands_param: v.operands_param.clone(),
@@ -4474,6 +4500,8 @@ mod worldfork {
                         None => None,
                     },
                 })),
+                LispVal::Wrapped(op) => LispVal::Wrapped(Shared::new(self.copy_val(op)?)),
+                LispVal::Unwrapped(f) => LispVal::Unwrapped(Shared::new(self.copy_val(f)?)),
                 LispVal::HashTable(h) => {
                     let key = Shared::as_ptr(h) as usize;
                     if let Some(hit) = self.tables.get(&key) {

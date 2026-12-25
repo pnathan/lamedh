@@ -9,15 +9,31 @@
 ;;;
 ;;; What Rust prints is the test (conformance/ports/run-skin.py). A name that
 ;;; begins with $k- is internal. Not here yet: binary32 floats and the
-;;; transcendental functions (#1019), dynamic binding (#1020), modules, files
-;;; and typed definitions (#1021). lean/README.md lists the other differences.
+;;; transcendental functions (#1019), modules, files and typed definitions
+;;; (#1021). lean/README.md lists the other differences.
 
 (environment-define 'def
   (vau (ops e) (environment-define (car ops) (eval (car (cdr ops)) e) e))
   (the-environment))
 
 (def $k-global (the-environment))
-(def defdynamic def)
+
+;;; Dynamic variables (#1020). Core reads $k-dynamics when it translates a
+;;; form, and gives a binder or reference of a listed name the dynamic term.
+;;; A form translated earlier is not changed (#819).
+
+(def $k-dynamics ())
+(def defdynamic (vau (ops e)
+  (progn
+    (setq $k-dynamics (cons (car ops) $k-dynamics))
+    (environment-define (car ops) (eval (car (cdr ops)) e) $k-global))))
+(def defvar defdynamic)
+(def $k-dynamic-p (lambda (x)
+  (eval (list '$k-memq (list 'quote x) '$k-dynamics) $k-global)))
+(def $k-memq (lambda (x xs)
+  (if (null xs) () (if (eq x (car xs)) t ($k-memq x (cdr xs))))))
+(def $k-any-dynamic-p (lambda (xs)
+  (if (null xs) () (if ($k-dynamic-p (car xs)) t ($k-any-dynamic-p (cdr xs))))))
 
 ;;; Lists
 
@@ -250,17 +266,25 @@
 (def $k-for (lambda (var i end step body e)
   (if (if (< 0 step) (> i end) (< i end)) ()
       (progn
-        (environment-define var i e)
+        (if ($k-dynamic-p var)
+            (eval (list 'setq var i) e)
+            (environment-define var i e))
         (eval body e)
         ($k-for var (+ i step) end step body e)))))
 (def for (vau (ops e)
-  (let ((spec (car ops)))
-    ($k-for (car spec)
-            (eval (car (cdr spec)) e)
-            (eval (car (cdr (cdr spec))) e)
-            (if (cdr (cdr (cdr spec))) (eval (car (cdr (cdr (cdr spec)))) e) 1)
-            (cons 'progn (cdr ops))
-            (make-environment e)))))
+  (let* ((spec (car ops))
+         (var (car spec))
+         (start (eval (car (cdr spec)) e))
+         (end (eval (car (cdr (cdr spec))) e))
+         (step (if (cdr (cdr (cdr spec))) (eval (car (cdr (cdr (cdr spec)))) e) 1))
+         (body (cons 'progn (cdr ops))))
+    (if ($k-dynamic-p var)
+        ;; A let of var, translated now, is the dynamic binding.
+        (eval (list 'let (list (list var start))
+                    (list $k-for (list 'quote var) start end step
+                          (list 'quote body) (list 'the-environment)))
+              e)
+        ($k-for var start end step body (make-environment e))))))
 
 (def block (vau (ops e)
   (catch (list '$k-block (car ops)) (eval (cons 'progn (cdr ops)) e))))
@@ -277,13 +301,23 @@
       (if (symbolp (car items)) ($k-prog (cdr items) body e)
           (let ((jump (catch '$k-go (progn (eval (car items) e) ()))))
             ($k-prog (if jump ($k-label (car jump) body) (cdr items)) body e))))))
+(def $k-prog-vars (lambda (vars)
+  (mapcar (lambda (v)
+            (if (symbolp v) (list v ())
+                (error "PROG variable list must contain only symbols")))
+          vars)))
+(def $k-run-prog (lambda (body frame)
+  (catch '$k-return ($k-prog body body frame))))
 (def prog (vau (ops e)
-  (let ((frame (make-environment e)))
-    (mapcar (lambda (v)
-              (if (symbolp v) (environment-define v () frame)
-                  (error "PROG variable list must contain only symbols")))
-            (car ops))
-    (catch '$k-return ($k-prog (cdr ops) (cdr ops) frame)))))
+  (if ($k-any-dynamic-p (car ops))
+      ;; A let of the variables, translated now, binds the dynamic ones.
+      (eval (list 'let ($k-prog-vars (car ops))
+                  (list $k-run-prog (list 'quote (cdr ops)) (list 'the-environment)))
+            e)
+      (let ((frame (make-environment e)))
+        (mapcar (lambda (v) (environment-define (car v) () frame))
+                ($k-prog-vars (car ops)))
+        ($k-run-prog (cdr ops) frame)))))
 (def errorset (vau (ops e)
   (let ((form (eval (car ops) e)))
     (handler-case (list (eval form e)) (error (c) ())))))

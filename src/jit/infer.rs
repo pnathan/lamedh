@@ -52,6 +52,9 @@ impl Scheme {
 pub(crate) struct Infer {
     next: u32,
     subst: HashMap<u32, Ty>,
+    /// The variables bound so far, in order, so that a trial unification can
+    /// be undone ([`unify_all`](Infer::unify_all)).
+    trail: Vec<u32>,
     /// Snapshot of the struct registry (#308 recursive records): when set,
     /// struct-into-row expansion re-resolves a struct by NAME before reading
     /// its fields, so provisional/stale defs embedded in recursive field
@@ -176,7 +179,47 @@ impl Infer {
             return Err(format!("occurs-check: type variable ?{v} occurs in itself"));
         }
         self.subst.insert(v, t);
+        self.trail.push(v);
         Ok(())
+    }
+
+    /// The common type of `tys`, or `None` if they have none, in which case
+    /// no variable is bound. A position that is `any` in one of them is `any`
+    /// in the result: `(list int64)` and `(list any)` meet at `(list any)`.
+    pub(crate) fn unify_all(&mut self, tys: &[Ty]) -> Option<Ty> {
+        let mark = self.trail.len();
+        let mut acc = self.fresh();
+        for t in tys {
+            if self.unify(t, &acc).is_err() {
+                for v in self.trail.drain(mark..) {
+                    self.subst.remove(&v);
+                }
+                return None;
+            }
+            acc = self.with_any_of(&acc, t);
+        }
+        Some(acc)
+    }
+
+    /// `a`, with `any` wherever `b`, already unified with it, has `any`.
+    fn with_any_of(&self, a: &Ty, b: &Ty) -> Ty {
+        match (self.walk(a), self.walk(b)) {
+            (Ty::Any, _) | (_, Ty::Any) => Ty::Any,
+            (Ty::List(x), Ty::List(y)) => Ty::List(Box::new(self.with_any_of(&x, &y))),
+            (Ty::Array(x), Ty::Array(y)) => Ty::Array(Box::new(self.with_any_of(&x, &y))),
+            (Ty::Pair(p, q), Ty::Pair(r, s)) => Ty::Pair(
+                Box::new(self.with_any_of(&p, &r)),
+                Box::new(self.with_any_of(&q, &s)),
+            ),
+            (Ty::App(d, xs), Ty::App(_, ys)) => Ty::App(
+                d,
+                xs.iter()
+                    .zip(&ys)
+                    .map(|(x, y)| self.with_any_of(x, y))
+                    .collect(),
+            ),
+            (w, _) => w,
+        }
     }
 
     /// Force variable `v`'s binding to `any`, OVERWRITING any existing

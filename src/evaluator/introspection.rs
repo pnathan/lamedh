@@ -6,7 +6,6 @@ pub(super) fn apply_introspection(
     args: &[LispVal],
     env: &Shared<Environment>,
 ) -> Result<LispVal, LispError> {
-    use std::io::{self, Write};
     match op {
         BuiltinFunc::Describe => {
             if args.len() != 1 {
@@ -14,8 +13,8 @@ pub(super) fn apply_introspection(
                     "describe requires exactly one argument".to_string(),
                 ));
             }
-            print!("{}", describe_text(&args[0], env));
-            let _ = io::stdout().flush();
+            crate::host_stdout::write(format_args!("{}", describe_text(&args[0], env)))?;
+            crate::host_stdout::flush()?;
             Ok(LispVal::Symbol(env.intern_symbol("T")))
         }
         BuiltinFunc::SeeSource => {
@@ -29,8 +28,8 @@ pub(super) fn apply_introspection(
             if as_tree {
                 let mut s = String::new();
                 render_form_tree(&form, 0, &mut s);
-                print!("{s}");
-                let _ = io::stdout().flush();
+                crate::host_stdout::write(format_args!("{s}"))?;
+                crate::host_stdout::flush()?;
                 Ok(LispVal::Symbol(env.intern_symbol("T")))
             } else {
                 Ok(form)
@@ -186,15 +185,15 @@ pub(super) fn apply_introspection(
                 }
             };
             match env.jit_disassemble(&name) {
-                Some(text) => print!("{text}"),
+                Some(text) => crate::host_stdout::write(format_args!("{text}"))?,
                 None => {
-                    println!("{name} has no typed (JIT) edition — nothing to disassemble.");
-                    println!(
-                        "  (define one with (defun-typed (name ret) ((arg ty)...) body...) to jot it.)"
-                    );
+                    crate::host_stdout::write(format_args!(
+                        "{name} has no typed (JIT) edition — nothing to disassemble.\n  \
+                         (define one with (defun-typed (name ret) ((arg ty)...) body...) to jot it.)\n"
+                    ))?;
                 }
             }
-            let _ = io::stdout().flush();
+            crate::host_stdout::flush()?;
             Ok(LispVal::Symbol(env.intern_symbol("T")))
         }
         _ => Err(LispError::Generic(
@@ -265,6 +264,8 @@ pub(super) fn describe_kind(val: &LispVal) -> &'static str {
         LispVal::Fexpr(_) => "a fexpr (unevaluated-argument operative)",
         LispVal::Macro(_) => "a macro",
         LispVal::Vau(_) => "a vau operative",
+        LispVal::Wrapped(_) => "an applicative made by WRAP (function)",
+        LispVal::Unwrapped(_) => "an operative made by UNWRAP",
         LispVal::Native(_) => "a host-native function",
         LispVal::Number(_) => "bound to an integer",
         LispVal::Float(_) => "bound to a float",
@@ -308,6 +309,17 @@ pub(super) fn push_value_detail(out: &mut String, val: &LispVal) {
             "  Operands: {}, Environment: {}\n",
             v.operands_param, v.env_param
         )),
+        LispVal::Wrapped(op) => out.push_str(&format!(
+            "  Of: {}, Environment view: {}\n",
+            describe_kind(op),
+            match &**op {
+                LispVal::Vau(v) if v.receives_environment() => ":READ",
+                _ => ":IGNORE",
+            }
+        )),
+        LispVal::Unwrapped(func) => {
+            out.push_str(&format!("  Of: {}\n", describe_kind(func)));
+        }
         LispVal::Error(e) => out.push_str(&format!("  Message: {}\n", e.message)),
         LispVal::Array(a) => out.push_str(&format!("  Length: {}\n", a.borrow().len())),
         LispVal::TypedArray(a) => out.push_str(&format!(
