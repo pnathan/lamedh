@@ -82,6 +82,31 @@
   Rust embedders: `Symbol` gains `proclaimed_at`; `Lambda`, `Fexpr`, `Macro`
   and `Vau` gain `compiled`, `dynamic_params` and `elaborated_at`.
 
+- **Security: a spawned thread can no longer hold authority its parent lacks
+  (#781, #783).** The `spawn-thread` builtin granted whatever capabilities it
+  was asked for; only the `spawn` operative that usually calls it checked the
+  parent. One direct call ran a shell command under `--sandbox`, inside
+  `with-capabilities '()` and in the MCP server. Versions 0.3.0 to 0.5.0 are
+  affected. The builtin now intersects the request with what the parent
+  effectively holds, and the child inherits the parent's fence on custom
+  capabilities. A child's fuel is at most what its parent has left, and the
+  child can no longer lift it with `(kernel-fuel-set! nil)`.
+  **Breaking for embedders:** while a `set_net_policy` or `set_os_policy`
+  callback is installed, the capabilities it scopes are withheld from
+  children, because the callback cannot cross threads; before, a child ran
+  without the policy. Each child is capped separately: the parent is not
+  charged for what its children spend, which is part of the fuel rules in
+  `docs/fuel.md` (#809). The SBCL port gets the same capability and fuel
+  clamp; there, code that catches its own fuel exhaustion still runs on
+  unmetered, in a child as in any fence.
+- **`(clone-interpreter)` under a small fuel budget no longer ends the process
+  (#783).** Loading the library no longer spends the caller's fuel.
+- **A size a program asks for is an error when it cannot be had, not an abort
+  (#801).** `(spaces n)` and `(os-random-bytes* n)` signal an error above
+  16,777,216, the ceiling of `array`. `read-file-section`, `port-read-bytes*`
+  and `udp-receive-from*` signal an error when the buffer or the result cannot
+  be allocated.
+
 - **Documentation brought up to date; the manual's examples are tests
   (#929).** README, `AGENTS.md`, `lamedh-manual.md`, `docs/architecture.md`,
   `docs/standard_library.md` and the docs index now describe the typed
