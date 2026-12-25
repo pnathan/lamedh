@@ -322,12 +322,29 @@ def startsForm : List Char → Bool
   | ';' :: _ | '#' :: '|' :: _ | ')' :: _ => false
   | c :: _ => !isSpaceChar c
 
-/-- Read all datums of `cs`. `marks` says where top-level forms begin: the
-number of datums before one, and the characters left there; the last first.
-It gets a mark where the first thing begins, with no form open, after a given
-number of datums. Symbols written as one run share the mark of the first. -/
-def read : List (Nat × Nat) → Nat → Mode → List Char → List Open → List Datum →
-    Except String (List Datum × List (Nat × Nat))
+/-- Where top-level forms begin: the number of datums before one, and the
+characters left there; the last first. -/
+abbrev Marks := List (Nat × Nat)
+
+/-- The marks of the further datums of one run `t` of symbol characters, which
+reads as `ds`, the run having `left` characters from its start and `count`
+datums before it. A datum begins where the shortest prefix of the run that
+reads as the datums before it ends. -/
+def runMarks (count left : Nat) (t : List Char) (ds : List Datum) (ms : Marks) : Marks :=
+  (List.range (ds.length - 1)).foldl (fun ms k =>
+    let upTo (j : Nat) : Bool :=
+      match symbolTokens (t.take j) [] with
+      | .ok es => es == ds.take (k + 1)
+      | .error _ => false
+    match (List.range t.length).find? upTo with
+    | some j => (count + k + 1, left - j) :: ms
+    | none => ms) ms
+
+/-- Read all datums of `cs`. With `marks`, it gets a mark where the first thing
+begins, with no form open, after a given number of datums; without, no work is
+done for positions. -/
+def read : Option Marks → Nat → Mode → List Char → List Open → List Datum →
+    Except String (List Datum × Option Marks)
   | _, 0, _, _, _, _ => .error "parse error: reader bound"
   | marks, n + 1, .block depth, cs, st, top =>
     match cs with
@@ -347,14 +364,15 @@ def read : List (Nat × Nat) → Nat → Mode → List Char → List Open → Li
     | [] => .error "parse error: unterminated string"
   | marks, n + 1, .normal, cs, st, top =>
     -- The first mark for a datum stands: a reader conditional before it counts.
-    let marks := if st.isEmpty && startsForm cs && marks.head?.map (·.1) != some top.length
-      then (top.length, cs.length) :: marks else marks
+    let marks := marks.map fun ms =>
+      if st.isEmpty && startsForm cs && ms.head?.map (·.1) != some top.length
+      then (top.length, cs.length) :: ms else ms
     let put (ds : List Datum) (rest : List Char) :
-        Except String (List Datum × List (Nat × Nat)) :=
+        Except String (List Datum × Option Marks) :=
       match deliverAll ds st top with
       | .error e => .error e
       | .ok (st, top) => read marks n .normal rest st top
-    let one (d : Except String Datum) (rest : List Char) : Except String (List Datum × List (Nat × Nat)) :=
+    let one (d : Except String Datum) (rest : List Char) : Except String (List Datum × Option Marks) :=
       match d with
       | .error e => .error e
       | .ok d => put [d] rest
@@ -367,7 +385,7 @@ def read : List (Nat × Nat) → Nat → Mode → List Char → List Open → Li
     | '(' :: r => read marks n .normal r (.list [] :: st) top
     | ')' :: r =>
       let close (d : Datum) (st : List Open) :
-          Except String (List Datum × List (Nat × Nat)) :=
+          Except String (List Datum × Option Marks) :=
         match deliver d st top with
         | .error e => .error e
         | .ok (st, top) => read marks n .normal r st top
@@ -396,7 +414,7 @@ def read : List (Nat × Nat) → Nat → Mode → List Char → List Open → Li
       | .list (x :: xs) :: st => read marks n .normal r (.dotted (x :: xs) none :: st) top
       | _ => .error "parse error: misplaced dot"
     | '#' :: c :: r =>
-      let radix (b : Nat) : Except String (List Datum × List (Nat × Nat)) :=
+      let radix (b : Nat) : Except String (List Datum × Option Marks) :=
         let (t, rest) := spanWhile (fun x => !isDelimiter x) r
         one (radixToken b t) rest
       if c == '|' then read marks n (.block 1) r st top
@@ -432,7 +450,11 @@ def read : List (Nat × Nat) → Nat → Mode → List Char → List Open → Li
         | (t, rest) =>
           match symbolTokens t rest with
           | .error e => .error e
-          | .ok ds => put ds rest
+          | .ok ds =>
+            let marks := if st.isEmpty then marks.map (runMarks top.length cs.length t ds) else marks
+            match deliverAll ds st top with
+            | .error e => .error e
+            | .ok (st, top) => read marks n .normal rest st top
 
 /-- The characters of a source text after a leading `#!` line. -/
 def sourceChars (src : String) : List Char :=
@@ -443,18 +465,29 @@ def sourceChars (src : String) : List Char :=
 /-- All datums of a source text, in order. -/
 def readAll (src : String) : Except String (List Datum) :=
   let cs := sourceChars src
-  (read [] (cs.length + 1) .normal cs [] []).map (·.1)
+  (read none (cs.length + 1) .normal cs [] []).map (·.1)
 
-/-- The line and column, both from 1, of the character after `before`. -/
-def positionAfter (before : List Char) : Nat × Nat :=
-  before.foldl (fun (line, col) c => if c == '\n' then (line + 1, 1) else (line, col + 1)) (1, 1)
+/-- The line and column, both from 1, after `c` at `p`. -/
+def advance (p : Nat × Nat) (c : Char) : Nat × Nat :=
+  if c == '\n' then (p.1 + 1, 1) else (p.1, p.2 + 1)
+
+/-- Each datum of `ds`, numbered from `i`, with the position of the last mark
+at or before its number. `ms` are the marks to come, in order of reading;
+`cs` is what follows the position `p`, `left` characters. -/
+def place : List Datum → Nat → Marks → List Char → Nat → Nat × Nat →
+    List (Datum × Nat × Nat)
+  | [], _, _, _, _, _ => []
+  | d :: ds, i, ms, cs, left, p =>
+    let due := ms.takeWhile (·.1 ≤ i)
+    let later := ms.dropWhile (·.1 ≤ i)
+    let there := (due.getLast?.map (·.2)).getD left
+    let p := (cs.take (left - there)).foldl advance p
+    (d, p) :: place ds (i + 1) later (cs.drop (left - there)) there p
 
 /-- All datums of a source text, each with the line and column it begins at. -/
 def readPositioned (src : String) : Except String (List (Datum × Nat × Nat)) :=
   let cs := sourceChars src
-  (read [] (cs.length + 1) .normal cs [] []).map fun (ds, marks) =>
-    (ds.zip (List.range ds.length)).map fun (d, i) =>
-      let left := ((marks.find? fun m => m.1 ≤ i).map (·.2)).getD cs.length
-      (d, positionAfter (cs.take (cs.length - left)))
+  (read (some []) (cs.length + 1) .normal cs [] []).map fun (ds, marks) =>
+    place ds 0 (marks.getD []).reverse cs cs.length (1, 1)
 
 end Lamedh.Skin
