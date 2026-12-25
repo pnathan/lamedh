@@ -1608,7 +1608,7 @@ pub(super) fn apply_hashtable_op(
             }
             // With a list of template heads, quasiquotes are rewritten too.
             let heads = match args.get(2) {
-                Some(list) => {
+                Some(list @ LispVal::Cons(_)) => {
                     let mut heads = Vec::new();
                     let mut cur = list;
                     while let LispVal::Cons(c) = cur {
@@ -1617,7 +1617,7 @@ pub(super) fn apply_hashtable_op(
                     }
                     Some(heads)
                 }
-                None => None,
+                _ => None,
             };
             if let LispVal::HashTable(table) = &args[1] {
                 let renaming = Renaming {

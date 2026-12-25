@@ -187,3 +187,16 @@ fn long_forms_and_stray_head_names() {
     );
     assert_eq!(eval_line("(n:k 2)", &e), "(MACRO 2 (AREA))");
 }
+
+/// An empty list of template heads is the two-argument form, as on the
+/// other hosts.
+#[test]
+fn sexpr_rename_without_heads_leaves_quasiquote() {
+    let e = env();
+    eval_line("(def tb (make-hash-table))", &e);
+    eval_line("(sethash tb 'x 'm:x)", &e);
+    assert_eq!(
+        eval_line("(sexpr-rename '`(,x) tb ())", &e),
+        eval_line("(sexpr-rename '`(,x) tb)", &e)
+    );
+}
