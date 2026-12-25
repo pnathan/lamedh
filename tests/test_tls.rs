@@ -64,7 +64,7 @@ fn make_test_pki() -> TestPki {
     let leaf_params =
         rcgen::CertificateParams::new(vec!["localhost".to_string()]).expect("leaf params");
     let leaf_cert = leaf_params
-        .signed_by(&leaf_key, &ca_cert, &ca_key)
+        .signed_by(&leaf_key, &rcgen::Issuer::from_params(&ca_params, &ca_key))
         .expect("sign leaf with CA");
 
     let n = DIR_COUNTER.fetch_add(1, Ordering::Relaxed);

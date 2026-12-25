@@ -152,7 +152,7 @@ mod real {
 
     fn expect_string(args: &[LispVal], i: usize, who: &str) -> Result<String, LispError> {
         match args.get(i) {
-            Some(LispVal::String(s)) => Ok(s.clone()),
+            Some(LispVal::String(s)) => Ok(s.to_string()),
             Some(other) => Err(LispError::Generic(format!(
                 "{}: expected a string, got {}",
                 who.to_uppercase(),
@@ -181,7 +181,7 @@ mod real {
         match v {
             LispVal::String(path) => {
                 require_read_fs(env)?;
-                std::fs::read(path)
+                std::fs::read(path.as_str())
                     .map_err(|e| tls_error(env, who, "OTHER", &format!("reading {path:?}: {e}")))
             }
             LispVal::Array(_) => get_char_array_bytes(v, who),
@@ -198,13 +198,13 @@ mod real {
         let mut out = Vec::new();
         let mut cur = v.clone();
         loop {
-            match cur {
+            match &cur {
                 LispVal::Nil => return Ok(out),
                 LispVal::Cons(cell) => {
                     let car = &cell.car;
                     let cdr = &cell.cdr;
-                    match &*car {
-                        LispVal::String(s) => out.push(s.clone().into_bytes()),
+                    match car {
+                        LispVal::String(s) => out.push(s.as_bytes().to_vec()),
                         other => {
                             return Err(LispError::Generic(format!(
                                 "{}: ALPN list must contain strings, got {}",
@@ -219,7 +219,7 @@ mod real {
                     return Err(LispError::Generic(format!(
                         "{}: expected a proper list of strings for ALPN, got {}",
                         who.to_uppercase(),
-                        err_val(&other)
+                        err_val(other)
                     )));
                 }
             }
@@ -237,12 +237,12 @@ mod real {
         let mut out = Vec::new();
         let mut cur = v.clone();
         loop {
-            match cur {
+            match &cur {
                 LispVal::Nil => return Ok(out),
                 LispVal::Cons(cell) => {
                     let car = &cell.car;
                     let cdr = &cell.cdr;
-                    let bytes = source_bytes(env, &car, who)?;
+                    let bytes = source_bytes(env, car, who)?;
                     let certs = rustls_pemfile::certs(&mut std::io::Cursor::new(bytes.as_slice()))
                         .collect::<Result<Vec<_>, _>>()
                         .map_err(|e| {
@@ -260,7 +260,7 @@ mod real {
                     return Err(LispError::Generic(format!(
                         "{}: expected a proper list for extra-roots, got {}",
                         who.to_uppercase(),
-                        err_val(&other)
+                        err_val(other)
                     )));
                 }
             }
@@ -269,6 +269,9 @@ mod real {
 
     // ── Crypto provider / config construction ──────────────────────────────
 
+    // `ring`'s provider is deprecated for lacking post-quantum key exchange.
+    // Moving off it is a dependency decision, not made here.
+    #[allow(deprecated)]
     fn crypto_provider() -> Arc<rustls::crypto::CryptoProvider> {
         Arc::new(rustls::crypto::ring::default_provider())
     }
@@ -586,7 +589,7 @@ mod real {
             .tls_alpn_protocol()
             .map_err(|e| tls_error(env, who, "OTHER", &e.to_string()))?;
         Ok(match proto {
-            Some(bytes) => LispVal::String(String::from_utf8_lossy(&bytes).into_owned()),
+            Some(bytes) => LispVal::string(String::from_utf8_lossy(&bytes).into_owned()),
             None => LispVal::Nil,
         })
     }
@@ -663,7 +666,7 @@ mod real {
             .tls_sni_hostname()
             .map_err(|e| tls_error(env, who, "OTHER", &e.to_string()))?;
         Ok(match name {
-            Some(s) => LispVal::String(s),
+            Some(s) => LispVal::string(s),
             None => LispVal::Nil,
         })
     }
