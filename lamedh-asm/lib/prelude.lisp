@@ -681,17 +681,6 @@
           FORM
           (CONS (SEXPR-RENAME (CAR FORM) TABLE) (SEXPR-RENAME (CDR FORM) TABLE)))))
 
-; RPLACA/RPLACD — needs no new kernel primitive at all: the reference's
-; own doc comment for both (evaluator/builtins_extra.rs) is explicit
-; that "this implementation returns a NEW cons cell rather than
-; modifying the original" precisely to keep cons cells immutable and
-; circular lists impossible, which is exactly KERNEL.md Part XII axis
-; 2's own requirement — a plain CONS of the replaced half onto the
-; untouched other half already *is* that contract, character for
-; character, with no compiler change needed.
-(DEFUN RPLACA (C NEWCAR) (CONS NEWCAR (CDR C)))
-(DEFUN RPLACD (C NEWCDR) (CONS (CAR C) NEWCDR))
-
 ; FUNCALL — needs no new kernel mechanism beyond APPLY (compiler.asm,
 ; a thin wrapper over invoke_macro, the same host routine DEFMACRO's
 ; own call sites already use to invoke an already-compiled closure

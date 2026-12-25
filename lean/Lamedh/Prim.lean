@@ -1,3 +1,5 @@
+import Lamedh.KPrim
+
 /-!
 # The mechanized primitives (names)
 
@@ -19,6 +21,11 @@ The reference has no such builtins: its idioms are `(eval 'x e)` and
 `ENVIRONMENT-DEFINE`, with the argument order of `eval` (the environment
 last), and avoids `ENV-…`, which the reference uses for operating-system
 environment variables.
+
+Beyond D3, `environment-set!` (#1018) assigns a variable by name, as `set!`
+does by position, for a `setq` in an evaluated form; and `k` holds the
+library primitives (`Lamedh.KPrim`). `feature-enabled-p` (#1021) reads the
+capabilities in force, which depend on the current environment.
 
 `Prim` is kept free of other imports so that `Value` can carry a primitive
 as a first-class value (`Cell.prim`).
@@ -47,6 +54,9 @@ inductive Prim where
   | clearFlag
   | flagSetP
   | clearAllFlags
+  | envSet
+  | featureEnabledP
+  | k : KPrim → Prim
 deriving Repr, DecidableEq
 
 /-- The Core text name of a primitive (D4: symbols are uppercased). -/
@@ -72,11 +82,15 @@ def Prim.name : Prim → String
   | .clearFlag => "CLEAR-FLAG"
   | .flagSetP => "FLAG-SET-P"
   | .clearAllFlags => "CLEAR-ALL-FLAGS"
+  | .envSet => "ENVIRONMENT-SET!"
+  | .featureEnabledP => "FEATURE-ENABLED-P"
+  | .k p => p.name
 
 /-- The primitives that need the current environment or the evaluator,
 applied by `applyPrim` (`Lamedh.Eval`) rather than `Prim.apply`. -/
 def Prim.needsEnv : Prim → Bool
-  | .eval | .theEnvironment | .makeEnvironment | .envLookup | .envDefine => true
+  | .eval | .theEnvironment | .makeEnvironment | .envLookup | .envDefine | .envSet
+  | .featureEnabledP => true
   | _ => false
 
 /-- The primitive a `(prim SYM ...)` name denotes, if it is one of these. -/
@@ -102,6 +116,8 @@ def Prim.ofName : String → Option Prim
   | "CLEAR-FLAG" => some .clearFlag
   | "FLAG-SET-P" => some .flagSetP
   | "CLEAR-ALL-FLAGS" => some .clearAllFlags
-  | _ => none
+  | "ENVIRONMENT-SET!" => some .envSet
+  | "FEATURE-ENABLED-P" => some .featureEnabledP
+  | x => (KPrim.ofName x).map .k
 
 end Lamedh

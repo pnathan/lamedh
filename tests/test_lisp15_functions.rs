@@ -53,24 +53,6 @@ fn test_prog2_two_args() {
     assert_eq!(v, lamedh::LispVal::Number(20));
 }
 
-// NCONC
-
-#[test]
-fn test_nconc_two_lists() {
-    let e = env();
-    let v = eval_str("(nconc '(1 2) '(3 4))", &e).unwrap();
-    let expected = eval_str("'(1 2 3 4)", &e).unwrap();
-    assert_eq!(v, expected);
-}
-
-#[test]
-fn test_nconc_empty_first() {
-    let e = env();
-    let v = eval_str("(nconc '() '(1 2))", &e).unwrap();
-    let expected = eval_str("'(1 2)", &e).unwrap();
-    assert_eq!(v, expected);
-}
-
 // COPY
 
 #[test]

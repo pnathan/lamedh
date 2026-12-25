@@ -84,7 +84,7 @@ open LamedhTest.Eval
 #guard run "(dynbind (((dyn X) (prim car (quote 5)))) (quote 0))" ==
   "ERR: CAR: expected a list, got 5"
 -- A cell with no contents before the binding has none after it.
-#guard run "(seq (dynbind (((dyn Z) (quote 2))) (dyn Z)) (dyn Z))" == "ERR: Unbound variable: Z"
+#guard run "(seq (dynbind (((dyn Z) (quote 2))) (dyn Z)) (dyn Z))" == "ERR: unbound variable: Z"
 #guard run "(dynbind (((dyn Z) (quote 2))) (dyn Z))" == "2"
 -- The body is evaluated in the current lexical environment.
 #guard run "(let ((A (quote 7))) (dynbind (((dyn X) (quote 2))) (prim cons (lex 0 0) (dyn X))))" ==

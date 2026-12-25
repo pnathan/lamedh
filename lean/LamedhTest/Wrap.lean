@@ -177,7 +177,7 @@ the laws that read the operative again, an older cell that allocation left
 alone (`Store.Wf`). -/
 
 theorem alloc_new (s : Store) (c : Cell) : (s.alloc c).2.cells s.nextFree = some c := by
-  simp [Store.alloc]
+  simp [Store.alloc_cells]
 
 /-- Allocation in a well-formed store keeps every live cell. -/
 theorem alloc_old {s : Store} (hs : s.Wf) {l : Nat} {d : Cell} (c : Cell)
@@ -186,14 +186,10 @@ theorem alloc_old {s : Store} (hs : s.Wf) {l : Nat} {d : Cell} (c : Cell)
     intro he
     rw [hs l (by omega)] at h
     cases h
-  simp [Store.alloc, hl, h]
+  simp [Store.alloc_cells, hl, h]
 
-theorem alloc_wf {s : Store} (hs : s.Wf) (c : Cell) : (s.alloc c).2.Wf := by
-  intro n hn
-  simp only [Store.alloc] at hn ⊢
-  have hne : n ≠ s.nextFree := by omega
-  simp only [hne, ↓reduceIte]
-  exact hs n (by omega)
+theorem alloc_wf {s : Store} (_ : s.Wf) (c : Cell) : (s.alloc c).2.Wf :=
+  fun _ hn => Store.cells_ge _ hn
 
 theorem allocList_wf {s : Store} (hs : s.Wf) (vs : List Value) : (allocList s vs).2.Wf := by
   induction vs with

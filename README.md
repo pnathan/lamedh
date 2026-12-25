@@ -489,7 +489,8 @@ lamedh/
   wasm/         WebAssembly build
   sbcl/         SBCL implementation
   lamedh-asm/   x86-64 assembly implementation
-  lean/         Lean 4 model of the Core semantics
+  lean/         Lean 4 model of the Core semantics, and the evaluator that runs it
+  skin/         surface Lamedh over Lean Core (runs examples/ in Lean)
   scripts/      gauntlet, doc generators, CI guards
   KERNEL.md     language specification
 ```

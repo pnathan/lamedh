@@ -452,52 +452,6 @@ pub(super) fn apply_list_processing(
             }
             Ok(vec_to_list(result))
         }
-        BuiltinFunc::Rplaca => {
-            // RPLACA: Replace the CAR of a cons cell
-            // (RPLACA cons new-car)
-            // IMPORTANT: This implementation returns a NEW cons cell rather than
-            // modifying the original. This is a FUNCTIONAL approach that prevents
-            // circular list creation, avoiding potential infinite loops in list
-            // traversal operations. Circular lists are therefore NOT possible in
-            // this implementation, which is an intentional safety feature.
-            if args.len() != 2 {
-                return Err(LispError::Generic(
-                    "rplaca requires exactly two arguments".to_string(),
-                ));
-            }
-            if let LispVal::Cons(cell2) = &args[0] {
-                let cdr = &cell2.cdr;
-                Ok(LispVal::cons(args[1].clone(), cdr.clone()))
-            } else {
-                Err(LispError::Generic(format!(
-                    "RPLACA: expected a cons cell as its first argument, got {}",
-                    err_val(&args[0])
-                )))
-            }
-        }
-        BuiltinFunc::Rplacd => {
-            // RPLACD: Replace the CDR of a cons cell
-            // (RPLACD cons new-cdr)
-            // IMPORTANT: This implementation returns a NEW cons cell rather than
-            // modifying the original. This is a FUNCTIONAL approach that prevents
-            // circular list creation, avoiding potential infinite loops in list
-            // traversal operations. Circular lists are therefore NOT possible in
-            // this implementation, which is an intentional safety feature.
-            if args.len() != 2 {
-                return Err(LispError::Generic(
-                    "rplacd requires exactly two arguments".to_string(),
-                ));
-            }
-            if let LispVal::Cons(cell1) = &args[0] {
-                let car = &cell1.car;
-                Ok(LispVal::cons(car.clone(), args[1].clone()))
-            } else {
-                Err(LispError::Generic(format!(
-                    "RPLACD: expected a cons cell as its first argument, got {}",
-                    err_val(&args[0])
-                )))
-            }
-        }
         _ => Err(LispError::Generic(
             "Not a list processing operation".to_string(),
         )),
@@ -959,7 +913,9 @@ pub(super) fn apply_function_ops(
             // If the first arg is a symbol, look it up to get the function
             let func = match &args[0] {
                 LispVal::Symbol(s) => env.get(&s.borrow().name).ok_or_else(|| {
-                    LispError::Generic(format!("Function not found: {}", s.borrow().name))
+                    let name = &s.borrow().name;
+                    let suffix = crate::teaching_errors::removed_mutator_suffix(name);
+                    LispError::Generic(format!("Function not found: {name}{suffix}"))
                 })?,
                 other => other.clone(),
             };

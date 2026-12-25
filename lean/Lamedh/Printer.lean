@@ -18,6 +18,11 @@ subset (D5, D7):
   (`debugString`), which differs from a string's escapes: it leaves `'`
   alone but writes controls, combining marks and other non-printable
   characters as `\u{hex}`;
+- a character is `'a'`, with the escapes of the reader; a float is the
+  shortest decimal that reads back as it, in plain notation, with a point
+  (`F64.toText`);
+- an array is `#(a b c)`, a typed one `#<typed-array:int64 1 2>`, and a record `#S(BRAND a b)`; a hash table prints
+  a fixed placeholder, `<hash-table>`;
 - closures, operatives, primitives and environments print a fixed placeholder, as the reference does:
   `<builtin>`, `<lambda>`, `<vau>`, `<environment>`.
 
@@ -28,7 +33,8 @@ points to an earlier location, so a walk visits at most `s.nextFree`
 locations; `printValue`/`printTail` spend up to two steps per location (the
 element, then the rest of the list; a dotted tail costs two) and one on a
 final atom, so `2 * s.nextFree + 2` suffices. On a store built by `alloc`
-the bound is never hit; if it were, `...` marks the cut.
+that holds no array the bound is never hit; if it is, `...` marks the cut.
+An array can be made to contain itself, and its text then ends in `...`.
 
 Not modelled: nothing in the Core value domain. `debugUnicodeEscaped` is
 the reference's `{:?}` rule for every code point, table-driven from the
@@ -288,6 +294,8 @@ mutual
     | n + 1, s, v =>
       match v with
       | .int x => toString x.toInt
+      | .char c => Datum.charText c
+      | .float x => F64.toText x
       | .sym x => x
       | .nil => "()"
       | .loc l =>
@@ -303,6 +311,14 @@ mutual
         | some (.env ..) => "<environment>"
         | some (.condition m .nil) => "#<error " ++ debugString m ++ ">"
         | some (.condition m d) => "#<error " ++ debugString m ++ " " ++ printValue n s d ++ ">"
+        | some (.array .any vs) =>
+          "#(" ++ String.intercalate " " (vs.toList.map fun v => printValue n s v) ++ ")"
+        | some (.array t vs) =>
+          "#<" ++ String.intercalate " "
+            (("typed-array:" ++ t.name) :: vs.toList.map fun v => printValue n s v) ++ ">"
+        | some (.table _) => "<hash-table>"
+        | some (.record b vs) =>
+          "#S(" ++ String.intercalate " " (b :: vs.map fun v => printValue n s v) ++ ")"
         | none => "<unallocated>"
 
   /-- The rest of a list after its first element: nothing for `NIL`, each
