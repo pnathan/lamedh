@@ -578,8 +578,8 @@ def ashOut (x k : BitVec 64) : KOut :=
   if 0 ≤ i then .ofInt (x.toInt * 2 ^ min i.toNat 64)
   else .val (.int (x.sshiftRight (min (-i).toNat 64)))
 
-/-- `(substring str start [end])`, by character; an `end` past the string is
-its length. -/
+/-- `(substring str start [end])`, by character; a bound past the string is
+its length, and the bounds are compared after that. -/
 def substringOut (s : Store) (str start : Value) (stop : Option Value) : KOut :=
   match strOf s str with
   | none => .fail s!"SUBSTRING: expected a string, got {errVal s str}"
@@ -594,7 +594,7 @@ def substringOut (s : Store) (str start : Value) (stop : Option Value) : KOut :=
         | some (.int b) =>
           if b.toInt < 0 then
             .fail s!"SUBSTRING: end must be a non-negative integer, got {errVal s (.int b)}"
-          else if b.toNat < a.toNat then .fail "substring start must not exceed end"
+          else if min b.toNat x.length < min a.toNat x.length then .fail "substring start must not exceed end"
           else .newStr (String.ofList ((x.toList.drop a.toNat).take (b.toNat - a.toNat)))
         | some v => .fail s!"SUBSTRING: end must be a non-negative integer, got {errVal s v}"
     | v => .fail s!"SUBSTRING: start must be a non-negative integer, got {errVal s v}"

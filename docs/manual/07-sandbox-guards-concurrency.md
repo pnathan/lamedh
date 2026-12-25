@@ -327,24 +327,28 @@ $ target/debug/lamedh -s "(with-fuel 1000 (fuel-remaining))"
 ; => 996
 ```
 
-Nested budgets clamp to, and **spend from**, the enclosing remainder —
-asking for more than what's left just gets you what's left, every step
-still charges every enclosing fence, and the inner fence's own setup is
-itself a charge against the outer budget:
+Nested budgets are limited by, and **spend from**, the enclosing remainder.
+A nested fence gets at most what is left less 1/64 of it, so that its caller
+can still handle the failure. The inner fence's own setup is a charge against
+the outer budget:
 
 ```console
 $ target/debug/lamedh -s "(with-fuel 1000 (with-fuel 5000 (fuel-remaining)))"
-; => 994
+; => 979
 ```
 
-(1000 remaining drops to 996 on entry as above; the inner `with-fuel`
-clamps its requested 5000 down to that 996, then spends a few more steps
-on its own setup and the `fuel-remaining` call, landing at 994.)
+(The inner `with-fuel` form and its budget cost 2, which leaves 998. The caller
+keeps 998 / 64 = 15, the inner fence gets 983, and `fuel-remaining` spends 4.)
+
+An exhausted fence has spent all it was given. Its `unwind-protect` cleanup
+forms then run on at most 256 more units, which the enclosing fence pays, and
+never more than half of what that fence has left. The rules are in
+[Fuel](../fuel.md), F5 and F6.
 
 **No widening from Lisp.** `kernel-fuel-set!` lets code arm or disarm the
-budget directly, but while a fence is already active it is narrow-only —
-lowering the remaining count is allowed, raising it or disarming it is
-refused. There is no Lisp-callable capability-mask setter at all (§7.3's
+budget directly, but under a budget that something else set (a fence, a parent
+or the host's `--fuel`) it is narrow-only: lowering the remaining count is
+allowed, raising it or disarming it is refused. There is no Lisp-callable capability-mask setter at all (§7.3's
 mask only ever moves through `with-capabilities` itself):
 
 ```console
@@ -450,6 +454,44 @@ $ target/debug/lamedh \
 $ target/debug/lamedh -s "(handler-case (sandboxed (:fuel 200 :capabilities ()) (while t nil)) (error (er) 'caught))"
 ; => CAUGHT
 ```
+
+### A fence shares globals; `spawn` does not
+
+A fence limits what the code inside it can do *while it runs*. It does not
+separate that code from the rest of the world: fenced code can rebind any
+global function, and the new definition runs later with the authority of
+whoever calls it. Here the fence denies `SHELL`, but the function it replaced
+is called outside the fence, where nothing masks `SHELL`:
+
+```lisp
+(defun greet (who) (list 'hello who))
+(with-capabilities '()
+  (defun greet (who) (list 'may-use-shell? (capability-mask-allows-p 'shell))))
+(greet 'ada)            ; => (MAY-USE-SHELL? T)
+```
+
+One name is locked. Inside a `with-fuel` or `with-capabilities` fence, every
+form that would rebind `require-capability` signals an error, so the check that
+module code places in front of its own operations stays the kernel's:
+
+```lisp
+(handler-case
+    (with-capabilities '()
+      (defun require-capability (c) t))
+  (error (e) (error-message e)))
+; => "DEF: cannot rebind REQUIRE-CAPABILITY inside a with-fuel or with-capabilities fence"
+```
+
+The lock covers the check, not the functions around it. Fenced code can still
+replace the function that calls `require-capability`, and it can register a
+custom capability, as any code can. The lock is part of the Rust host; other
+hosts define `require-capability` in Lisp and do not lock it.
+
+So use a fence to limit code you trust not to attack you, such as your own
+helpers or a program with a possible infinite loop. **Run untrusted code with
+`spawn`** (§7.4): the child is a separate world with its own globals, so nothing
+it defines can run in yours, and only the data it returns comes back. Treat that
+data as untrusted too: do not `eval` it.
 
 ### Static capability manifests
 
@@ -581,10 +623,14 @@ $ target/debug/lamedh -s "(handler-case
 ; => CHILD-FUEL-CAUGHT
 ```
 
-Inside a `with-fuel` fence, the child's budget is at most what the parent has
-left, whether or not `:fuel` asks for more. The child can lower its own budget
-but not raise or disarm it. Each child is bounded separately: the parent is not
-yet charged for what its children spend (see [Fuel](../fuel.md), F7).
+Under a budget, a child's fuel is taken from its parent when it is spawned:
+what `:fuel` asks for, or as much as possible without it, but never the last
+1/64. What the child does not use comes back when its result is received, so all
+children together cannot spend more than the fence had, cleanup included. The fuel is lost if the
+result is never received, or only after the fence that paid has ended. A child
+without `:fuel` therefore leaves its parent little to work with until then: give
+each of several children a limit. The child can lower its own budget but not
+raise or disarm it. See [Fuel](../fuel.md), F7.
 
 ### `spawn*`: splicing runtime values
 

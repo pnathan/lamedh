@@ -367,6 +367,44 @@ the classic macro hygiene problem:
 here can never collide with a symbol either the macro or the caller wrote
 literally.
 
+A macro call is expanded **once, when the code around it is defined**, not
+each time it runs. A macro body that reads a global variable or prints
+something therefore does so when you evaluate the `defun`:
+
+```lisp
+(def expansions 0)
+(defmacro counted (x) (progn (setq expansions (+ expansions 1)) x))
+(defun use-counted (n) (counted (* n 2)))
+expansions
+; => 1
+(list (use-counted 3) (use-counted 4) expansions)
+; => (6 8 1)
+```
+
+Define a macro before the code that uses it. A call written earlier was read
+as a function call, and says so when it runs (`lamedh --check` reports it
+without running the file):
+
+```lisp
+(defun too-early () (not-yet 1))
+(defmacro not-yet (x) x)
+(too-early)
+; => Error: NOT-YET is a macro defined after the code that calls it was read as a function call; define NOT-YET first, then define the caller again
+```
+
+Redefining a macro is fine: functions that use it pick up the new definition
+at their next call.
+
+```lisp
+(defmacro greeting () ''hello)
+(defun greet () (greeting))
+(greet)
+; => HELLO
+(defmacro greeting () ''shalom)
+(greet)
+; => SHALOM
+```
+
 ## 5.9 Fexprs: `defexpr`
 
 A fexpr is the classic Lisp 1.5 mechanism for user-defined special forms:

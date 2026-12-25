@@ -46,25 +46,77 @@ thread_local! {
     static KERNEL_FUEL: Cell<i64> = const { Cell::new(-1) };
 }
 
-/// Small, fixed, non-renewable grace allowance (issue #457) granted the
-/// instant the kernel fuel counter first hits zero, so `UNWIND-PROTECT`
-/// cleanup forms and the owning `WITH-FUEL` frame's own bookkeeping can
-/// still take metered steps after exhaustion, without disarming the counter
-/// (`-1`, unlimited) the way the pre-#457 implementation did. It is charged
-/// against the enclosing fence's budget like any other step — see
-/// `charge_kernel_fuel` and `SpecialForm::WithFuel`.
-const KERNEL_FUEL_GRACE_ALLOWANCE: i64 = 256;
+/// The most units `UNWIND-PROTECT` cleanup forms may use after a fence is
+/// exhausted (docs/fuel.md F6).
+const CLEANUP_ALLOWANCE: u64 = 256;
+
+/// How the current budget was armed, which decides who may lift it.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Armed {
+    /// No budget.
+    Not,
+    /// By `kernel-fuel-set!` where no budget was imposed: the program limited
+    /// itself and may raise or disarm it.
+    ByProgram,
+    /// By the host, for a whole top-level unit.
+    ByHost,
+    /// By `with-fuel`, or as a spawned child's budget.
+    ByFence,
+}
+
+/// Everything about the current budget except the units left, which are in
+/// [`KERNEL_FUEL`]. After exhaustion that counter holds the cleanup allowance,
+/// so charging needs no second case.
+#[derive(Clone, Copy)]
+struct Budget {
+    armed: Armed,
+    /// Which budget this is, for returning a child's unused fuel to the one
+    /// that paid (F7). Unique in the process.
+    #[cfg_attr(not(feature = "concurrency"), allow(dead_code))]
+    id: u64,
+    exhausted: bool,
+    /// The allowance granted at exhaustion.
+    allowance: u64,
+    /// What the enclosing budget has left if this one is spent to 0; `None`
+    /// when nothing encloses it.
+    enclosing_left: Option<u64>,
+    /// In a child that a budget paid for, the units held back from the start as
+    /// its cleanup allowance (F7).
+    reserve: Option<u64>,
+}
+
+const NO_BUDGET: Budget = Budget {
+    armed: Armed::Not,
+    id: 0,
+    exhausted: false,
+    allowance: 0,
+    enclosing_left: None,
+    reserve: None,
+};
+
+fn new_budget(armed: Armed, enclosing_left: Option<u64>) -> Budget {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    Budget {
+        armed,
+        id: NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+        enclosing_left,
+        ..NO_BUDGET
+    }
+}
 
 thread_local! {
-    /// `None` outside any post-exhaustion grace window. `Some(n)` once the
-    /// main counter has hit zero: `n` counts down from
-    /// [`KERNEL_FUEL_GRACE_ALLOWANCE`] and, once it reaches zero, is never
-    /// regranted for this exhaustion (`charge_kernel_fuel` keeps re-signalling
-    /// `FuelExhausted` with no further steps). Reset to `None` by
-    /// [`set_kernel_fuel`] every time the counter is (re)armed — i.e. on
-    /// every `WITH-FUEL` entry and exit — so each dynamic extent of the
-    /// counter gets its own independent grace budget.
-    static FUEL_GRACE: Cell<Option<i64>> = const { Cell::new(None) };
+    static BUDGET: Cell<Budget> = const { Cell::new(NO_BUDGET) };
+    /// The budgets around the current one, outermost first: one entry per
+    /// active `with-fuel`. Their counters are not kept, because each is found
+    /// from `enclosing_left` of the next one in.
+    static ENCLOSING: std::cell::RefCell<Vec<Budget>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// The most an enclosing budget with `left` units may hand to a nested fence or
+/// a child: all but 1/64 (F5, F7).
+fn grantable(left: u64) -> u64 {
+    left - left / 64
 }
 
 // ---------------------------------------------------------------------------
@@ -81,23 +133,138 @@ thread_local! {
         const { std::cell::RefCell::new(None) };
 }
 
-thread_local! {
-    /// Nesting depth of active WITH-FUEL fences: KERNEL-FUEL-SET! is
-    /// narrow-only while inside one (widening from Lisp would be a fence
-    /// escape) but unrestricted at the host/top level.
-    static FUEL_FENCE_DEPTH: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+/// Open a `with-fuel` fence that asked for `requested` units (F5).
+pub(crate) fn fuel_fence_enter(requested: u64) {
+    let left = kernel_fuel_remaining();
+    let grant = left.map_or(requested, |r| requested.min(grantable(r)));
+    let grant = grant.min(i64::MAX as u64);
+    let outer = BUDGET.with(|b| b.replace(new_budget(Armed::ByFence, left.map(|r| r - grant))));
+    ENCLOSING.with(|e| e.borrow_mut().push(outer));
+    KERNEL_FUEL.with(|f| f.set(grant as i64));
 }
 
-/// Enter/leave a WITH-FUEL fence extent (special-form RAII only).
-pub(crate) fn fuel_fence_enter() {
-    FUEL_FENCE_DEPTH.with(|d| d.set(d.get() + 1));
-}
+/// Close the innermost `with-fuel` fence. Its unused units return to the
+/// enclosing budget; if it was exhausted, that budget also pays for what the
+/// cleanup forms used (F6).
 pub(crate) fn fuel_fence_leave() {
-    FUEL_FENCE_DEPTH.with(|d| d.set(d.get().saturating_sub(1)));
+    let outer = ENCLOSING
+        .with(|e| e.borrow_mut().pop())
+        .unwrap_or(NO_BUDGET);
+    let inner = BUDGET.with(|b| b.replace(outer));
+    KERNEL_FUEL.with(|f| {
+        let left = f.get().max(0) as u64;
+        f.set(match inner.enclosing_left {
+            None => -1,
+            Some(k) if inner.exhausted => (k + left).saturating_sub(inner.allowance) as i64,
+            Some(k) => (k + left) as i64,
+        });
+    });
 }
-/// Are we inside an active WITH-FUEL fence?
+
+/// Arm a spawned child's budget on its own thread. It is a fence, not only a
+/// budget: the child may not raise or disarm it. The thread ends with it.
+///
+/// When a parent `paid` for the child, `units` must cover its cleanup too, so
+/// the allowance is held back from them. Otherwise each child would bring 256
+/// units that no budget pays for.
+#[cfg(feature = "concurrency")]
+pub(crate) fn fuel_arm_child(units: u64, paid: bool) {
+    let units = units.min(i64::MAX as u64);
+    let reserve = paid.then(|| CLEANUP_ALLOWANCE.min(units / 64));
+    BUDGET.with(|b| {
+        b.set(Budget {
+            reserve,
+            ..new_budget(Armed::ByFence, None)
+        });
+    });
+    KERNEL_FUEL.with(|f| f.set((units - reserve.unwrap_or(0)) as i64));
+}
+
+/// What a child has not used, to return to its parent: 0 once exhausted.
+#[cfg(feature = "concurrency")]
+pub(crate) fn fuel_unused() -> u64 {
+    let budget = BUDGET.with(|b| b.get());
+    if budget.exhausted {
+        0
+    } else {
+        kernel_fuel_remaining().unwrap_or(0) + budget.reserve.unwrap_or(0)
+    }
+}
+
+/// Take a child's budget from the current one (F7). `None` for `requested`
+/// asks for as much as possible. Returns the child's units, `None` for an
+/// unlimited child, and the budget that paid, if one is armed.
+#[cfg(feature = "concurrency")]
+pub(crate) fn fuel_take_for_child(requested: Option<u64>) -> (Option<u64>, Option<u64>) {
+    let Some(left) = kernel_fuel_remaining() else {
+        return (requested, None);
+    };
+    let grant = requested.unwrap_or(u64::MAX).min(grantable(left));
+    KERNEL_FUEL.with(|f| f.set((left - grant) as i64));
+    (Some(grant), Some(BUDGET.with(|b| b.get().id)))
+}
+
+/// Return `units` that a child did not use to the budget `payer` (F7). They are
+/// lost if that budget has ended or is exhausted.
+#[cfg(feature = "concurrency")]
+pub(crate) fn fuel_refund(payer: u64, units: u64) {
+    let current = BUDGET.with(|b| b.get());
+    if current.id == payer {
+        if !current.exhausted {
+            KERNEL_FUEL.with(|f| f.set(f.get() + units as i64));
+        }
+        return;
+    }
+    ENCLOSING.with(|e| {
+        let mut enclosing = e.borrow_mut();
+        let Some(i) = enclosing.iter().position(|b| b.id == payer) else {
+            return;
+        };
+        if enclosing[i].exhausted {
+            return;
+        }
+        // The payer's units are held by the next budget in.
+        if let Some(next) = enclosing.get_mut(i + 1) {
+            next.enclosing_left = next.enclosing_left.map(|k| k + units);
+        } else {
+            BUDGET.with(|b| {
+                let mut inner = b.get();
+                inner.enclosing_left = inner.enclosing_left.map(|k| k + units);
+                b.set(inner);
+            });
+        }
+    });
+}
+
+/// `(kernel-fuel-set! n)`: set the current budget from Lisp. A program may
+/// lower a budget that something else imposed, never raise or disarm it (F5);
+/// what it gives up counts as spent. Returns the previous count, or `Err` when
+/// refused.
+pub(crate) fn fuel_set_from_lisp(requested: Option<u64>) -> Result<Option<u64>, ()> {
+    let previous = kernel_fuel_remaining();
+    match (BUDGET.with(|b| b.get().armed), previous) {
+        (Armed::ByHost | Armed::ByFence, Some(left)) => match requested {
+            Some(n) if n <= left => KERNEL_FUEL.with(|f| f.set(n as i64)),
+            _ => return Err(()),
+        },
+        _ => {
+            BUDGET.with(|b| {
+                b.set(match requested {
+                    Some(_) => new_budget(Armed::ByProgram, None),
+                    None => NO_BUDGET,
+                });
+            });
+            KERNEL_FUEL.with(|f| {
+                f.set(requested.map_or(-1, |n| n.min(i64::MAX as u64) as i64));
+            });
+        }
+    }
+    Ok(previous)
+}
+
+/// Are we inside a `with-fuel` fence, or in a child with a budget?
 pub(crate) fn fuel_fenced() -> bool {
-    FUEL_FENCE_DEPTH.with(|d| d.get() > 0)
+    BUDGET.with(|b| b.get().armed == Armed::ByFence)
 }
 
 /// Is any guard fence active: a `WITH-FUEL` extent or a capability mask?
@@ -131,29 +298,37 @@ pub(crate) fn cap_mask_get() -> Option<Vec<String>> {
 /// Library boot code treats any failure as a broken build and panics, so a
 /// caller who is short of fuel or deep in recursion must not be able to make
 /// it fail: `(with-fuel 2000 (clone-interpreter))` ended the process (#783).
-/// The grace state is restored too, so the call grants no new grace. `f` must
-/// evaluate no code of the caller's.
+/// `f` must evaluate no code of the caller's.
 #[cfg(feature = "concurrency")]
 pub(crate) fn with_limits_suspended<T>(f: impl FnOnce() -> T) -> T {
     let fuel = KERNEL_FUEL.with(|c| c.replace(-1));
-    let grace = FUEL_GRACE.with(|c| c.take());
     let depth = EVAL_DEPTH.with(|c| c.replace(0));
     let limit = EVAL_DEPTH_LIMIT.with(|c| c.replace(DEFAULT_EVAL_DEPTH_LIMIT));
     let out = f();
     EVAL_DEPTH_LIMIT.with(|c| c.set(limit));
     EVAL_DEPTH.with(|c| c.set(depth));
-    FUEL_GRACE.with(|c| c.set(grace));
     KERNEL_FUEL.with(|c| c.set(fuel));
     out
 }
 
-/// Arm (Some) or disarm (None) the current thread's kernel fuel budget,
-/// returning the previous state so callers can restore it on scope exit.
+/// Arm (Some) or disarm (None) the current thread's kernel fuel budget from the
+/// host, returning the previous state so callers can restore it on scope exit.
+///
+/// A budget armed here is a fence for the Lisp code that runs under it:
+/// `kernel-fuel-set!` can lower it, not raise or disarm it (docs/fuel.md F5).
 pub fn set_kernel_fuel(fuel: Option<u64>) -> Option<u64> {
-    // Every (re)arm starts a fresh dynamic extent for the counter, so any
-    // leftover post-exhaustion grace state from a previous extent must not
-    // leak into this one (issue #457).
-    FUEL_GRACE.with(|g| g.set(None));
+    BUDGET.with(|b| {
+        let mut budget = b.get();
+        // Inside a `with-fuel` the fence stays, with a new count.
+        if budget.armed != Armed::ByFence {
+            budget = match fuel {
+                Some(_) => new_budget(Armed::ByHost, None),
+                None => NO_BUDGET,
+            };
+        }
+        budget.exhausted = false;
+        b.set(budget);
+    });
     KERNEL_FUEL.with(|f| {
         let prev = f.get();
         f.set(match fuel {
@@ -171,7 +346,8 @@ pub(crate) fn kernel_fuel_armed() -> bool {
     KERNEL_FUEL.with(|f| f.get() >= 0)
 }
 
-/// The current thread's remaining kernel fuel, or `None` when unarmed.
+/// The current thread's remaining kernel fuel, or `None` when unarmed. After
+/// exhaustion, what is left of the cleanup allowance.
 pub fn kernel_fuel_remaining() -> Option<u64> {
     KERNEL_FUEL.with(|f| {
         let v = f.get();
@@ -180,6 +356,13 @@ pub fn kernel_fuel_remaining() -> Option<u64> {
 }
 
 /// Charge one kernel fuel step; error when the armed budget is spent.
+#[inline]
+pub(crate) fn charge_kernel_fuel() -> Result<(), LispError> {
+    charge_kernel_fuel_n(1)
+}
+
+/// Charge `n` units before the work they pay for (F2). If fewer are left, none
+/// of the work may run: the budget is exhausted.
 ///
 /// Exhaustion signals [`LispError::FuelExhausted`] — a control-flow signal,
 /// not an ordinary error, riding the same propagation path as `Return`/
@@ -189,49 +372,42 @@ pub fn kernel_fuel_remaining() -> Option<u64> {
 /// owning `WITH-FUEL` special form converts it back into an ordinary
 /// catchable [`LispError::Generic`] for code outside the fence.
 ///
-/// Unlike the pre-#457 implementation, exhaustion does **not** disarm the
-/// counter (`-1`, unlimited): the counter stays at `0` ("armed, exhausted"),
-/// and a small, fixed, [`KERNEL_FUEL_GRACE_ALLOWANCE`]-sized, non-renewable
-/// grace allowance is granted instead, so Rust-level `UNWIND-PROTECT`
-/// cleanup forms and `HANDLER-CASE`/`BLOCK`/`CATCH` unwinding on the way
-/// back up to the owning fence can still take metered steps. Once the grace
-/// allowance is itself spent, every further step re-signals
-/// `FuelExhausted` with no further grant — grace is charged against the
-/// enclosing fence's budget, never free, and it is not regranted until the
-/// counter is next (re)armed by [`set_kernel_fuel`].
+/// The counter stays armed. It then holds the cleanup allowance, granted once
+/// per budget, on which `UNWIND-PROTECT` cleanup forms run (F6). A charge that
+/// the allowance cannot pay spends all of it.
 #[inline]
-pub(crate) fn charge_kernel_fuel() -> Result<(), LispError> {
+pub(crate) fn charge_kernel_fuel_n(n: u64) -> Result<(), LispError> {
     KERNEL_FUEL.with(|f| {
-        let v = f.get();
-        if v < 0 {
+        let left = f.get();
+        if left < 0 {
             Ok(())
-        } else if v > 0 {
-            f.set(v - 1);
+        } else if left as u64 >= n {
+            f.set(left - n as i64);
             Ok(())
         } else {
-            FUEL_GRACE.with(|g| match g.get() {
-                None => {
-                    g.set(Some(KERNEL_FUEL_GRACE_ALLOWANCE));
-                    Err(LispError::FuelExhausted)
-                }
-                Some(remaining) if remaining > 0 => {
-                    g.set(Some(remaining - 1));
-                    Ok(())
-                }
-                Some(_) => Err(LispError::FuelExhausted),
-            })
+            f.set(exhaust());
+            Err(LispError::FuelExhausted)
         }
     })
 }
 
-/// Charge `n` kernel fuel steps one at a time, with exactly the
-/// exhaustion and grace semantics of `n` calls to [`charge_kernel_fuel`]
-/// (used to replay a cached macro expansion's cost, #427).
-pub(crate) fn charge_kernel_fuel_n(n: u64) -> Result<(), LispError> {
-    for _ in 0..n {
-        charge_kernel_fuel()?;
-    }
-    Ok(())
+/// The budget cannot pay: what the counter holds from now on.
+#[cold]
+fn exhaust() -> i64 {
+    BUDGET.with(|b| {
+        let mut budget = b.get();
+        if budget.exhausted {
+            return 0;
+        }
+        budget.exhausted = true;
+        budget.allowance = match (budget.reserve, budget.enclosing_left) {
+            (Some(reserve), _) => reserve,
+            (None, Some(k)) => CLEANUP_ALLOWANCE.min(k / 2),
+            (None, None) => CLEANUP_ALLOWANCE,
+        };
+        b.set(budget);
+        budget.allowance as i64
+    })
 }
 
 // ---------------------------------------------------------------------------
@@ -561,7 +737,7 @@ pub(super) fn eval_operands(
     while let LispVal::Cons(cell) = cur {
         let car = &cell.car;
         let cdr = &cell.cdr;
-        out.push(eval(car, env)?);
+        out.push(interp(car, env)?);
         cur = cdr;
     }
     if *cur != LispVal::Nil {
@@ -603,6 +779,25 @@ pub(super) fn check_bindable(name: &str, context: &str) -> Result<(), LispError>
     } else {
         Ok(())
     }
+}
+
+/// [`check_bindable`] for a form that writes a global binding: also reject the
+/// name a guard fence locks while one is active (#783). The write itself is
+/// refused in `environment.rs`; this turns the refusal into an error.
+pub(super) fn check_definable(name: &str, context: &str) -> Result<(), LispError> {
+    check_bindable(name, context)?;
+    if crate::environment::fence_refuses(name) {
+        return Err(locked_error(context));
+    }
+    Ok(())
+}
+
+/// The error for a refused write to the name a fence locks.
+pub(super) fn locked_error(context: &str) -> LispError {
+    LispError::Generic(format!(
+        "{context}: cannot rebind {} inside a with-fuel or with-capabilities fence",
+        crate::environment::LOCKED_CHECK
+    ))
 }
 
 /// Reject unsupported lambda-list keywords (`&OPTIONAL`, `&KEY`, ...) so they

@@ -8,7 +8,7 @@ pub(super) fn make_lambda(
 ) -> Result<LispVal, LispError> {
     // Compile the body once at definition time for the fast execute path.
     let number = env.elaboration_number();
-    let compiled_body = super::compile::compile_lambda_body(params, body, number);
+    let compiled_body = super::compile::compile_lambda_body(params, body, number, env)?;
     build_lambda(params, body, compiled_body, number, env)
 }
 
@@ -201,7 +201,7 @@ pub(super) fn make_fexpr(
     // Compile the body once at definition time so it keeps the bindings
     // and references resolved then (#800, #819).
     let elaborated_at = env.elaboration_number();
-    let compiled_body = super::compile::compile_lambda_body(params, body, elaborated_at);
+    let compiled_body = super::compile::compile_lambda_body(params, body, elaborated_at, env)?;
     let dynamic_params = dynamic_ids(param_ids.iter().copied(), env);
     Ok(LispVal::Fexpr(Box::new(crate::Fexpr {
         dynamic_params,
@@ -281,7 +281,7 @@ pub(super) fn make_macro(
     // Compile the body once at definition time so it keeps the bindings
     // and references resolved then (#800, #819).
     let elaborated_at = env.elaboration_number();
-    let compiled_body = super::compile::compile_lambda_body(params, body, elaborated_at);
+    let compiled_body = super::compile::compile_lambda_body(params, body, elaborated_at, env)?;
     let dynamic_params = dynamic_ids(param_ids.iter().copied().chain(rest_param_id), env);
     Ok(LispVal::Macro(Shared::new(crate::Macro {
         dynamic_params,
@@ -418,7 +418,7 @@ pub(super) fn expand_macro(
     // macros constructed without one keep the tree-walker path.
     match &m.compiled {
         Some(compiled) => super::compile::exec(compiled, &macro_env),
-        None => eval(&m.body, &macro_env),
+        None => interp(&m.body, &macro_env),
     }
     // guards drops here, restoring any dynamic bindings
 }
@@ -441,7 +441,7 @@ pub(super) fn expand_macro(
 /// depth exceeded.  [`LispError::Return`] and [`LispError::Go`] are internal
 /// control-flow signals for `PROG`/`RETURN`/`GO` and should not escape a
 /// top-level `eval` call under normal use.
-pub fn eval(val: &LispVal, env: &Shared<Environment>) -> Result<LispVal, LispError> {
+pub(super) fn interp(val: &LispVal, env: &Shared<Environment>) -> Result<LispVal, LispError> {
     // Bound recursion so deep/infinite recursion is a recoverable error rather
     // than a native stack overflow that aborts the whole process (issue #61).
     let _depth_guard = DepthGuard::enter()?;
@@ -951,7 +951,10 @@ fn make_specializing_native(name: String, lam: Shared<crate::Lambda>) -> LispVal
     let f: Shared<Box<crate::NativeFn>> = Shared::new(Box::new(
         move |args: &[LispVal], env: &Shared<Environment>| -> Result<LispVal, LispError> {
             let fallback = LispVal::Lambda(lam.clone());
-            if crate::evaluator::core::kernel_fuel_remaining().is_some() {
+            // Nor, inside a fence, is the locked name given a typed edition (#783).
+            if crate::evaluator::core::kernel_fuel_remaining().is_some()
+                || crate::environment::fence_refuses(&name)
+            {
                 return apply(&fallback, args, env);
             }
             let ours = matches!(
@@ -1094,6 +1097,11 @@ pub(super) fn optimize_function(name: &str, env: &Shared<Environment>) -> String
 }
 
 fn optimize_function_once(name: &str, env: &Shared<Environment>) -> String {
+    // The lambda may be a local variable of the locked name, but the typed
+    // edition would answer for the global in every compiled caller (#783).
+    if crate::environment::fence_refuses(name) {
+        return format!("{name} is not optimizable inside a fence (locked)");
+    }
     let Some(LispVal::Lambda(ref lam)) = env.get(name) else {
         // One-door defun may already have compiled the name: report the
         // live typed signature instead of a useless "not a lambda".

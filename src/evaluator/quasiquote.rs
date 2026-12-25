@@ -13,7 +13,7 @@ pub(super) fn quasiquote_eval(
             if let LispVal::Cons(c) = cdr
                 && c.cdr == LispVal::Nil
             {
-                return eval(&c.car, env);
+                return interp(&c.car, env);
             }
             return Err(LispError::Generic(
                 "unquote takes exactly one argument".to_string(),
@@ -23,7 +23,7 @@ pub(super) fn quasiquote_eval(
         // list and graft its elements into the surrounding list, ahead of the
         // result of processing the remaining elements (the cdr).
         if let Some(spliced) = unquote_splicing_arg(car) {
-            let spliced_list = eval(spliced, env)?;
+            let spliced_list = interp(spliced, env)?;
             let cdr_eval = quasiquote_eval(cdr, env)?;
             return append_lists(&spliced_list, cdr_eval);
         }

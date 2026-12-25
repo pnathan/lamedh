@@ -123,3 +123,8 @@
 ($t (utf8->string-lossy* (let ((a (array 2))) (store a 0 104) (store a 1 'q) a)))
 (defun dd (x) x)
 ($t (plist 'dd))
+($t (substring "" 1 0))
+($t (substring "abc" 9 5))
+($t (substring "abc" 2 1))
+($t (substring "abc" 1 9))
+($t (substring "abc" 9))

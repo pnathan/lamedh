@@ -186,7 +186,10 @@ pub(super) fn apply_io_op(
             }
             if let LispVal::Number(n) = &args[0] {
                 let n = checked_size("spaces", (*n).max(0) as u64)?;
-                crate::host_stdout::write(format_args!("{}", " ".repeat(n)))?;
+                let mut blanks = crate::zeroed_buffer(n)
+                    .map_err(|e| LispError::Generic(format!("spaces: {e}")))?;
+                blanks.fill(b' ');
+                crate::host_stdout::write(format_args!("{}", String::from_utf8_lossy(&blanks)))?;
                 crate::host_stdout::flush()?;
                 Ok(LispVal::Nil)
             } else {

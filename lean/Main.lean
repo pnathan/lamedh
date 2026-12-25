@@ -127,34 +127,44 @@ def conditionText (s : Store) (c : Value) : String :=
   | .newStr m => m
   | _ => prin1 s c
 
-/-- Evaluate the forms of a file in order, writing the output of each as it
+/-- Report a failed run: the output so far, then the message. -/
+def fail (path : String) (s : Store) (m : String) : IO (Except UInt32 Store) := do
+  IO.print s.out
+  (← IO.getStdout).flush
+  IO.eprintln s!"Error: {m} ({path})"
+  return .error 1
+
+/-- Evaluate the forms `ds` in order, writing the output of each as it
 completes. `error n` when the run is over with exit status `n`: after `(exit
-n)`, or 1 after an error, which is reported on stderr. -/
+n)`, or 1 after an error, which is reported on stderr. A recursion and not a
+`for` loop: a loop keeps a second reference to the store across the call, so
+that the whole store is copied at each form. Without a file table nothing else
+holds the store either; with one, `runSupplied` keeps it to run a form again. -/
+def runForms (lib path : String) (table : Option Nat) (ρ : Env) :
+    List Datum.Datum → Store → IO (Except UInt32 Store)
+  | [], s => return .ok s
+  | d :: ds, s => do
+    let r ← match table with
+      | none => pure (Skin.runForm stepLimit s ρ d)
+      | some _ => runSupplied (fun _ => true) lib table s ρ d
+    match r with
+    | some (.ok _ s₁) =>
+      let (out, s₂) := Skin.takeOutput s₁
+      IO.print out
+      runForms lib path table ρ ds s₂
+    | some (.err c s₁) => fail path s₁ (conditionText s₁ c)
+    | some (.throw (.sym "$K-EXIT") (.int n) s₁) =>
+      IO.print s₁.out
+      return .error (n.toNat % 256).toUInt32
+    | some (.throw tag v s₁) =>
+      fail path s₁ s!"no catch for tag {prin1 s₁ tag} (value {prin1 s₁ v})"
+    | some .outOfFuel | none => fail path Store.empty "step limit"
+
+/-- Evaluate the forms of a file in order; see `runForms`. -/
 def runFile (lib path : String) (table : Option Nat) (ρ : Env) (s : Store) : IO (Except UInt32 Store) := do
-  let fail (s : Store) (m : String) : IO (Except UInt32 Store) := do
-    IO.print s.out
-    (← IO.getStdout).flush
-    IO.eprintln s!"Error: {m} ({path})"
-    return .error 1
   match Skin.readAll (← IO.FS.readFile path) with
-  | .error e => fail (Skin.takeOutput s).2 e
-  | .ok ds =>
-    let mut s := s
-    for d in ds do
-      match ← runSupplied (fun _ => true) lib table s ρ d with
-      | some (.ok _ s₁) =>
-        let (out, s₂) := Skin.takeOutput s₁
-        IO.print out
-        s := s₂
-      | some (.err c s₁) =>
-        return ← fail s₁ (conditionText s₁ c)
-      | some (.throw (.sym "$K-EXIT") (.int n) s₁) =>
-        IO.print s₁.out
-        return .error (n.toNat % 256).toUInt32
-      | some (.throw tag v s₁) =>
-        return ← fail s₁ s!"no catch for tag {prin1 s₁ tag} (value {prin1 s₁ v})"
-      | some .outOfFuel | none => return ← fail (Skin.takeOutput s).2 "step limit"
-    return .ok s
+  | .error e => fail path (Skin.takeOutput s).2 e
+  | .ok ds => runForms lib path table ρ ds s
 
 /-- The value of the last of the forms `ds`, printed, and no reason; or
 `ERROR` and the reason. What the forms write is dropped. -/

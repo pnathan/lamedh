@@ -266,6 +266,7 @@ pub(super) fn describe_kind(val: &LispVal) -> &'static str {
         LispVal::Vau(_) => "a vau operative",
         LispVal::Wrapped(_) => "an applicative made by WRAP (function)",
         LispVal::Unwrapped(_) => "an operative made by UNWRAP",
+        LispVal::Code(_) => "compiled code",
         LispVal::Native(_) => "a host-native function",
         LispVal::Number(_) => "bound to an integer",
         LispVal::Float(_) => "bound to a float",
