@@ -82,6 +82,19 @@ use rustyline::validate::Validator;
 use rustyline::{Context, Helper};
 use std::fs;
 
+/// `println!` that does not panic when stdout's reader has gone (issue #767).
+macro_rules! outln {
+    ($($arg:tt)*) => {{
+        use std::io::Write;
+        if let Err(e) = writeln!(std::io::stdout(), $($arg)*) {
+            if e.kind() == std::io::ErrorKind::BrokenPipe {
+                std::process::exit(EXIT_BROKEN_PIPE);
+            }
+            panic!("failed printing to stdout: {e}");
+        }
+    }};
+}
+
 mod mcp;
 
 /// Arm this thread's kernel fuel budget for the next top-level execution unit,
@@ -321,6 +334,17 @@ fn main() {
     lamedh::with_large_stack(move || run(args));
 }
 
+/// The status a shell reports for a filter killed by SIGPIPE.
+const EXIT_BROKEN_PIPE: i32 = 141;
+
+/// Report an error that ends the run. A closed stdout (`lamedh ... | head`)
+/// is how a pipeline says "enough", so that one ends quietly (issue #767).
+fn exit_quietly_on_broken_pipe(e: &lamedh::LispError) {
+    if lamedh::is_stdout_broken_pipe(e) {
+        std::process::exit(EXIT_BROKEN_PIPE);
+    }
+}
+
 /// Load one `-i` path (file or directory).  Returns `false` on any error.
 fn load_path(path: &str, env: &Shared<Environment>) -> bool {
     let metadata = match fs::metadata(path) {
@@ -337,12 +361,14 @@ fn load_path(path: &str, env: &Shared<Environment>) -> bool {
     // without an extra prefix.
     if metadata.is_dir() {
         if let Err(e) = load_directory(path, env) {
+            exit_quietly_on_broken_pipe(&e);
             eprintln!("{e}");
             return false;
         }
     } else if metadata.is_file()
         && let Err(e) = load_file(path, env)
     {
+        exit_quietly_on_broken_pipe(&e);
         eprintln!("{e}");
         return false;
     }
@@ -501,7 +527,7 @@ fn run_fmt(args: &Args, check_only: bool) -> ! {
             hard_error = true;
             continue;
         }
-        println!("{path}");
+        outln!("{path}");
     }
     if hard_error {
         std::process::exit(2);
@@ -592,17 +618,17 @@ fn run_test(args: &Args) -> ! {
     for o in outcomes.iter().filter(|o| !o.passed) {
         let message = o.message.as_deref().unwrap_or("");
         if sexpr {
-            println!(
+            outln!(
                 "((test . {}) (status . fail) (message . {}))",
                 sexpr_string(&o.name),
                 sexpr_string(message),
             );
         } else {
-            println!("FAIL {}: {}", o.name, message);
+            outln!("FAIL {}: {}", o.name, message);
         }
     }
     let passed = outcomes.len() - failed;
-    println!("test result: {passed} passed; {failed} failed");
+    outln!("test result: {passed} passed; {failed} failed");
     std::process::exit(if failed == 0 { 0 } else { 1 });
 }
 
@@ -628,9 +654,9 @@ fn run_check(args: &Args) -> ! {
     let findings = check::check_paths_in(&env, &args.script);
     for f in &findings {
         if sexpr {
-            println!("{}", f.to_sexpr());
+            outln!("{}", f.to_sexpr());
         } else {
-            println!("{}", f.to_human());
+            outln!("{}", f.to_human());
         }
     }
     std::process::exit(check::exit_code(&findings));
@@ -705,6 +731,7 @@ fn run(args: Args) {
         arm_fuel(args.fuel);
         let had_overflow = env.flag_set("OVERFLOW");
         if let Err(e) = load_file(&script_path, &env) {
+            exit_quietly_on_broken_pipe(&e);
             eprintln!("{}", lamedh::format_error_with_backtrace(&e, &env));
             std::process::exit(1);
         }
@@ -723,11 +750,12 @@ fn run(args: Args) {
             match eval_all(sexp, &env) {
                 Ok(results) => {
                     for r in results {
-                        println!("{}", printer::print(&r));
+                        outln!("{}", printer::print(&r));
                     }
                     warn_on_overflow(&env, had_overflow);
                 }
                 Err(e) => {
+                    exit_quietly_on_broken_pipe(&e);
                     eprintln!("{}", lamedh::format_error_with_backtrace(&e, &env));
                     std::process::exit(1);
                 }
@@ -761,9 +789,9 @@ fn run(args: Args) {
         let _ = rl.load_history(path);
     }
 
-    println!("Lamedh (ל) {} — Lisp 1.5", env!("CARGO_PKG_VERSION"));
-    println!("Type (help) for help (it loads the help library on first use)");
-    println!("Press Ctrl+D or type (exit) to quit; Ctrl+C cancels the current input");
+    outln!("Lamedh (ל) {} — Lisp 1.5", env!("CARGO_PKG_VERSION"));
+    outln!("Type (help) for help (it loads the help library on first use)");
+    outln!("Press Ctrl+D or type (exit) to quit; Ctrl+C cancels the current input");
 
     // Multi-line input: lines accumulate in `buffer` until the form is
     // complete (balanced parens / closed strings), then the whole buffer is
@@ -808,33 +836,36 @@ fn run(args: Args) {
                     && is_unloaded_help_call(&input, e)
                     && eval_all("(require 'help-system)", &env).is_ok()
                 {
-                    println!("; loaded library HELP-SYSTEM");
+                    outln!("; loaded library HELP-SYSTEM");
                     outcome = eval_all(&input, &env);
                 }
                 match outcome {
                     Ok(results) => {
                         for r in results {
-                            println!("{}", printer::print(&r));
+                            outln!("{}", printer::print(&r));
                         }
                     }
-                    Err(e) => println!("{}", lamedh::format_error_with_backtrace(&e, &env)),
+                    Err(e) => {
+                        exit_quietly_on_broken_pipe(&e);
+                        outln!("{}", lamedh::format_error_with_backtrace(&e, &env));
+                    }
                 }
                 warn_on_overflow(&env, had_overflow);
             }
             Err(ReadlineError::Interrupted) => {
                 if buffer.is_empty() {
-                    println!("Ctrl-C (press Ctrl-D or type (exit) to quit)");
+                    outln!("Ctrl-C (press Ctrl-D or type (exit) to quit)");
                 } else {
                     buffer.clear();
-                    println!("(input cancelled)");
+                    outln!("(input cancelled)");
                 }
             }
             Err(ReadlineError::Eof) => {
-                println!("Ctrl-D");
+                outln!("Ctrl-D");
                 break;
             }
             Err(err) => {
-                println!("Error: {err:?}");
+                outln!("Error: {err:?}");
                 break;
             }
         }

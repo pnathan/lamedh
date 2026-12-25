@@ -25,6 +25,11 @@
   itself. The SBCL and assembly hosts drop them too, and KERNEL.md Part XII no
   longer lets a host bind them. Rust embedders: `BuiltinFunc::Rplaca` and
   `BuiltinFunc::Rplacd` are gone.
+- **A closed stdout pipe no longer panics the interpreter (#767).** In
+  `lamedh ... | head -1`, printing forms now signal an ordinary error that
+  `handler-case` and `errorset` can trap, and the CLI ends quietly with status
+  141 when nothing does (was a Rust panic, status 101). Rust embedders get
+  `lamedh::is_stdout_broken_pipe` to recognise it.
 
 - **Breaking: a dynamic declaration governs only code elaborated after it
   (#800, #819, #1007).** `defdynamic`/`defvar` no longer changes definitions
