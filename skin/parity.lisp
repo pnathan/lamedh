@@ -443,10 +443,22 @@
   (list (cons '+ +) (cons '- -) (cons '* *) (cons '/ /) (cons 'list list)
         (cons 'cons cons) (cons 'eq eq) (cons 'not not) (cons 'null null)
         (cons 'atom atom)))
+;; The special forms of the reference. They have no value there, and only the
+;; operands of those $k-rewrite-special knows are rewritten.
+(def $k-special-names
+  '(quote quasiquote cond if and or unwind-protect catch throw block return-from
+    handler-case def defdynamic defvar lambda function label define defexpr
+    defmacro defun-typed with-fuel with-capabilities defun* jit-optimize
+    check-type defstruct-typed declare-typed progn setq prog return go for while
+    let let* macro fexpr vau $vau))
+(def $k-primitive-value-p (lambda (v ps)
+  (if (null ps) ()
+      (if (eq v (cdr (car ps))) t ($k-primitive-value-p v (cdr ps))))))
+;; Any of the primitives will do, as any builtin does in the reference.
 (def $k-primitive-p (lambda (s)
   (if (boundp s)
       (let ((p ($k-assq s $k-opt-primitives)))
-        (if p (eq ($k-value s) (cdr p)) ()))
+        (if p ($k-primitive-value-p ($k-value s) $k-opt-primitives) ()))
       t)))
 (def $k-proper-p (lambda (x)
   (if (null x) t (if (consp x) ($k-proper-p (cdr x)) ()))))
@@ -455,7 +467,8 @@
 (def $k-total-p (lambda (x bound)
   (cond ((null x) t)
         ((symbolp x)
-         (or (eq x 't) (eq (substring (princ-to-string x) 0 1) ":") (boundp x)
+         (or (eq x 't) (eq (substring (princ-to-string x) 0 1) ":")
+             (and (boundp x) (not ($k-memq x $k-special-names)))
              ($k-memq x bound)))
         ((consp x) ($k-total-call-p (car x) (cdr x) bound))
         (t (or (fixp x) (floatp x) (stringp x) (charp x))))))
@@ -514,7 +527,7 @@
         (t (cons (car form) (cons c ($k-rewrite-all (cdr args) bound)))))))
 (def $k-rewrite-progn (lambda (form forms bound)
   (if (null forms) ()
-      (let* ((back (reverse forms))
+      (let* ((back ($k-rev forms ()))
              (kept ($k-rev ($k-opt-effects (cdr back) bound) (list (car back)))))
         (if (null (cdr kept)) (car kept) (cons (car form) kept))))))
 ;; The forms of XS that may do something, in the same order.
@@ -546,8 +559,8 @@
                              (if sequential next bound) next
                              (cons (list name init) done))))))
 (def $k-param-names (lambda (ps)
-  (if (consp ps)
-      (cons (if (consp (car ps)) (car (car ps)) (car ps)) ($k-param-names (cdr ps)))
+  (if ($k-proper-p ps)
+      (mapcar (lambda (p) (if (consp p) (car p) p)) ps)
       ())))
 
 (def $k-rewrite-special (lambda (form head args bound)
@@ -575,16 +588,6 @@
 (def $k-every-proper-p (lambda (xs)
   (if (null xs) t
       (if ($k-proper-p (car xs)) ($k-every-proper-p (cdr xs)) ()))))
-(def $k-special-names
-  '(if progn and or while catch throw unwind-protect cond let let* defun-typed
-    quote))
-
-;; Special forms of the reference that are functions here: their operands stay.
-(def $k-opaque-names
-  '(quasiquote block return-from def defdynamic defvar label define defexpr
-    defmacro defun* jit-optimize defstruct-typed prog return go for macro fexpr
-    environment-define))
-
 (def $k-rewrite (lambda (form bound)
   (if (not (consp form)) form
       (let ((head (car form)) (args (cdr form)))
@@ -595,7 +598,8 @@
                    form))
               (($k-memq head $k-special-names)
                ($k-rewrite-special form head args bound))
-              ((or ($k-memq head bound) ($k-memq head $k-opaque-names)) form)
+              ;; ENVIRONMENT-DEFINE takes operands in the reference.
+              ((or (eq head 'environment-define) ($k-memq head bound)) form)
               (t ($k-rewrite-call form head args bound)))))))
 (def $k-rewrite-call (lambda (form head args bound)
   (let ((arithmetic ($k-memq head '(+ - * /))))
@@ -621,4 +625,7 @@
                           (cons (car (cdr form)) acc)
                           acc)))
             ($k-redefined (cdr form) ($k-redefined (car form) here)))))))
-(def optimize (lambda (form) ($k-rewrite form ($k-redefined form ()))))
+(def optimize (lambda args
+  (if (eq ($k-len args 0) 1)
+      ($k-rewrite (car args) ($k-redefined (car args) ()))
+      (error "optimize takes exactly one argument"))))
