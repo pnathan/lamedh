@@ -5,8 +5,8 @@ import Lamedh.Term
 # Values, cells and the store
 
 The value domain of Core (D7, #889) is `Value` (`Lamedh.Atom`): `BitVec 64`
-integers (so 64-bit wraparound is decidable), symbols, `NIL`, and store
-locations. A location addresses a `Cell` in the `Store`: cons, string, environment, closure,
+integers (so 64-bit wraparound is decidable), characters, floats, symbols,
+`NIL`, and store locations. A location addresses a `Cell` in the `Store`: cons, string, environment, closure,
 operative, primitive (a primitive as a first-class value), condition
 (the two-field value of KERNEL Part VIII, D8), array, hash table or record.
 `Store` holds the cells (D7), the
@@ -31,6 +31,16 @@ inductive Link where
   | child : Nat → Nat → Link
 deriving Repr, DecidableEq, BEq
 
+/-- What an array holds: any value, or unboxed numbers of one type. -/
+inductive ElemTy where
+  | any | int64 | float64
+deriving Repr, DecidableEq
+
+def ElemTy.name : ElemTy → String
+  | .any => "any"
+  | .int64 => "int64"
+  | .float64 => "float64"
+
 inductive Cell where
   | cons : Value → Value → Cell
   | str : String → Cell
@@ -52,8 +62,9 @@ inductive Cell where
   message is always a string: `error` converts a non-string message with
   the printer, as the reference does. -/
   | condition : String → Value → Cell
-  /-- A mutable array of fixed length (KERNEL Part IV). -/
-  | array : Array Value → Cell
+  /-- A mutable array of fixed length (KERNEL Part IV); a typed array holds
+  only integers or only floats. -/
+  | array : ElemTy → Array Value → Cell
   /-- A mutable hash table: the keys, distinct under `valueEq`, with their
   values, in the order the keys were first added. The reference leaves the
   order unspecified. -/
@@ -66,7 +77,7 @@ deriving BEq
 /-- Can the contents of this cell change? Every other cell is written once,
 when it is allocated. -/
 def Cell.isMutable : Cell → Bool
-  | .env .. | .array _ | .table _ => true
+  | .env .. | .array .. | .table _ => true
   | _ => false
 
 /-- The cells are an array, so that a read takes constant time however many

@@ -2,6 +2,7 @@ import Lamedh.Prim
 import Lamedh.Value
 import Lamedh.Outcome
 import Lamedh.Printer
+import Lamedh.Skin.Reader
 
 /-!
 # Semantics of the mechanized primitives
@@ -54,7 +55,12 @@ signals at its position, so a flag set by an earlier step stays set in the
 error's store. The flag primitives take one symbol or string (none for
 `clear-all-flags`) and return `T`, or `T`/`NIL` for `flag-set-p`.
 
-Not modelled: floats and characters (not in the D7 value domain). Truth is "not `NIL`"; the true value returned is the symbol `T`.
+A character is taken as its code by the arithmetic and comparison primitives
+(#1019). If any operand of `+ - * /` is a float, all are converted to floats
+first and the operation is `Lamedh.Float64`'s; comparisons never convert, so
+`(= 9007199254740993 9007199254740992.0)` is false.
+
+Not modelled: binary32 floats and the transcendental functions. Truth is "not `NIL`"; the true value returned is the symbol `T`.
 -/
 namespace Lamedh
 
@@ -83,7 +89,8 @@ runs out; if one does, equality answers `false` and printing writes
 
 /-- The reference's value equality (`PartialEq for LispVal`, KERNEL Part
 IV): structural on conses and on conditions (message text and data),
-value equality on integers, symbols and strings, operation on primitives,
+value equality on integers, characters, symbols and strings, numeric equality
+on floats with NaN equal to itself (`F64.same`), operation on primitives,
 parameter lists, body and the identical captured environment on closures
 and operatives, brand and fields on records, identity on environments,
 arrays and hash tables. Different kinds are never
@@ -94,6 +101,8 @@ def valueEq : Nat → Store → Value → Value → Bool
   | n + 1, s, a, b =>
     match a, b with
     | .int x, .int y => x == y
+    | .char x, .char y => x == y
+    | .float x, .float y => F64.same x y
     | .sym x, .sym y => x == y
     | .nil, .nil => true
     | .loc m, .loc k =>
@@ -150,43 +159,64 @@ def errVal (s : Store) (v : Value) : String :=
   let t := prin1 s v
   if t.length > 60 then String.ofList (t.toList.take 57) ++ "..." else t
 
+/-- The number a value is, a character by its code. -/
+def numOf : Value → Option F64.Num
+  | .int x => some (.fin (x.toInt < 0) x.toInt.natAbs 0)
+  | .char c => some (.fin false c.toNat 0)
+  | .float x => some (F64.decode x)
+  | _ => none
+
+/-- The exact order of two numbers, `none` inside if one is a NaN; `none` if
+one of the values is not a number. Two integers need no conversion. -/
+def orderOf : Value → Value → Option (Option Ordering)
+  | .int x, .int y => some (some (compare x.toInt y.toInt))
+  | a, b =>
+    match numOf a, numOf b with
+    | some x, some y => some (x.cmp y)
+    | _, _ => none
+
 /-- A comparison chain from `prev` over the remaining operands: `ok b`
 with the chain's truth, or `error (x, y)` with the first compared pair that
-has a non-integer operand. Stops at the first pair that fails. -/
-def chainFrom (rel : BitVec 64 → BitVec 64 → Bool) (prev : Value) :
+has an operand that is not a number. Stops at the first pair that is not in
+the order `want`. -/
+def chainFrom (want : Ordering) (prev : Value) :
     List Value → Except (Value × Value) Bool
   | [] => .ok true
   | v :: vs =>
-    match prev, v with
-    | .int x, .int y => if rel x y then chainFrom rel v vs else .ok false
-    | _, _ => .error (prev, v)
+    match orderOf prev v with
+    | some o => if o == some want then chainFrom want v vs else .ok false
+    | none => .error (prev, v)
 
 /-- The operand of a failing pair that the reference reports: the left one
-unless it is an integer. -/
-def badOf : Value × Value → Value
-  | (.int _, y) => y
-  | (x, _) => x
+unless it is a number. -/
+def badOf (p : Value × Value) : Value := if (numOf p.1).isSome then p.2 else p.1
+
+def isFloat : Value → Bool
+  | .float _ => true
+  | _ => false
 
 /-- `<`: arity text `lessp requires at least 2 args`, type text
 `LESSP: expected a number, got X`. -/
 def lessChain (args : List Value) (s : Store) : Outcome :=
   match args with
   | a :: b :: rest =>
-    match chainFrom (fun x y => BitVec.slt x y) a (b :: rest) with
+    match chainFrom .lt a (b :: rest) with
     | .ok r => .ok (.ofBool r) s
     | .error p => raise s!"LESSP: expected a number, got {errVal s (badOf p)}" s
   | _ => raise "lessp requires at least 2 args" s
 
 /-- `=`: two operands that fail say `=: expected numeric arguments, got X
-and Y`; longer chains name the failing pair's first bad operand. -/
+and Y`; longer chains, and a pair with a float, name the failing pair's first bad operand. -/
 def numEqChain (args : List Value) (s : Store) : Outcome :=
   match args with
   | a :: b :: rest =>
-    match chainFrom (fun x y => x == y) a (b :: rest) with
+    match chainFrom .eq a (b :: rest) with
     | .ok r => .ok (.ofBool r) s
     | .error p =>
       match rest with
-      | [] => raise s!"=: expected numeric arguments, got {errVal s p.1} and {errVal s p.2}" s
+      | [] =>
+        if isFloat p.1 || isFloat p.2 then raise s!"=: expected a number, got {errVal s (badOf p)}" s
+        else raise s!"=: expected numeric arguments, got {errVal s p.1} and {errVal s p.2}" s
       | _ => raise s!"=: expected a number, got {errVal s (badOf p)}" s
   | _ => raise "= requires at least two arguments" s
 
@@ -206,6 +236,53 @@ def arithFold (name : String) (op : BitVec 64 → BitVec 64 → BitVec 64)
     let s₁ := if stepOverflows op exact acc x then s.setFlag "OVERFLOW" else s
     arithFold name op exact (op acc x) vs s₁
   | v :: _, s => raise s!"{name}: expected a number, got {errVal s v}" s
+
+/-- A character as its code; any other value as it is. -/
+def uncharacter : Value → Value
+  | .char c => .int (c.setWidth 64)
+  | v => v
+
+/-- The float a number is converted to. -/
+def toFloat : Value → Option (BitVec 64)
+  | .int x => some (F64.ofInt x.toInt)
+  | .char c => some (F64.ofInt c.toNat)
+  | .float x => some x
+  | _ => none
+
+/-- The operands as floats, or the first that is not a number. -/
+def toFloats : List Value → Except Value (List (BitVec 64))
+  | [] => .ok []
+  | v :: vs =>
+    match toFloat v, toFloats vs with
+    | none, _ => .error v
+    | some _, .error w => .error w
+    | some x, .ok xs => .ok (x :: xs)
+
+/-- An arithmetic primitive: `k` on the operands as floats if one of them is
+a float, otherwise `i` on them with characters as their codes. -/
+def arith (name : String) (k : List (BitVec 64) → BitVec 64)
+    (i : List Value → Store → Outcome) (args : List Value) (s : Store) : Outcome :=
+  if args.any isFloat then
+    match toFloats args with
+    | .ok xs => .ok (.float (k xs)) s
+    | .error v => raise s!"{name}: expected a number, got {errVal s v}" s
+  else i (args.map uncharacter) s
+
+/-- `(- a b ...)` on integers. -/
+def subInts (args : List Value) (s : Store) : Outcome :=
+  match args with
+  | [] => raise "- requires at least one argument" s
+  | [.int x] =>
+    let s₁ := if stepOverflows (· - ·) (· - ·) 0 x then s.setFlag "OVERFLOW" else s
+    .ok (.int (0 - x)) s₁
+  | .int x :: vs => arithFold "-" (· - ·) (· - ·) x vs s
+  | v :: _ => raise s!"-: expected a number, got {errVal s v}" s
+
+/-- `(- a b ...)` on floats. -/
+def subFloats : List (BitVec 64) → BitVec 64
+  | [] => F64.nan
+  | [x] => F64.neg x
+  | x :: xs => xs.foldl F64.sub x
 
 /-- The flag name an argument denotes: a symbol's name or a string's text.
 `NAME: expected a symbol or string, got X` otherwise. -/
@@ -270,7 +347,7 @@ inductive KOut where
   /-- Return a value and set the `OVERFLOW` flag. -/
   | wrapped : Value → KOut
   /-- Allocate an array, a hash table, a string, a record or a condition. -/
-  | newArray : Array Value → KOut
+  | newArray : ElemTy → Array Value → KOut
   | newTable : KOut
   | newStr : String → KOut
   | newRecord : String → List Value → KOut
@@ -281,6 +358,8 @@ inductive KOut where
   return the value. -/
   | setArray : Nat → Array Value → Value → KOut
   | setTable : Nat → List (Value × Value) → Value → KOut
+  /-- Allocate a datum. -/
+  | datum : Datum.Datum → KOut
   /-- Append to the output, and return `NIL`. -/
   | write : String → KOut
   /-- Signal an error. -/
@@ -333,13 +412,58 @@ def allocList (s : Store) : List Value → Value × Store
     let (c, s₂) := s₁.alloc (.cons v tl)
     (.loc c, s₂)
 
+/-- The elements of a list value, within `k` links, and its tail: the tail
+is `NIL` exactly for a proper list. Every cons field points to an earlier
+location (see `valueEq`), so `s.nextFree + 1` links suffice. -/
+def listParts (s : Store) : Nat → Value → List Value × Value
+  | 0, v => ([], v)
+  | k + 1, v =>
+    match v with
+    | .loc l =>
+      match s.cells l with
+      | some (.cons a d) =>
+        let (vs, t) := listParts s k d
+        (a :: vs, t)
+      | _ => ([], v)
+    | _ => ([], v)
+
+/-- The value of a quoted datum: integers as 64-bit words (the reader
+admits only the 64-bit range), symbols as symbols, `NIL` as `NIL`, and a
+fresh string, cons, array or record cell for each string, cons, array or
+record, allocated left to right. An integer literal too large for 64 bits is
+a float and sets `OVERFLOW`, as the reference's reader does. The elements of
+an array or record are first allocated as a list, which nothing reaches
+afterwards. -/
+def quoteDatum (s : Store) : Datum.Datum → Value × Store
+  | .int i => (.int (BitVec.ofInt 64 i), s)
+  | .sym x => (.sym x, s)
+  | .nil => (.nil, s)
+  | .str x =>
+    let (l, s₁) := s.alloc (.str x)
+    (.loc l, s₁)
+  | .cons a d =>
+    let (va, s₁) := quoteDatum s a
+    let (vd, s₂) := quoteDatum s₁ d
+    let (l, s₃) := s₂.alloc (.cons va vd)
+    (.loc l, s₃)
+  | .char c => (.char c, s)
+  | .float x wide => (.float x, if wide then s.setFlag "OVERFLOW" else s)
+  | .array d =>
+    let (v, s₁) := quoteDatum s d
+    let (l, s₂) := s₁.alloc (.array .any (listParts s₁ (s₁.nextFree + 1) v).1.toArray)
+    (.loc l, s₂)
+  | .record b d =>
+    let (v, s₁) := quoteDatum s d
+    let (l, s₂) := s₁.alloc (.record b (listParts s₁ (s₁.nextFree + 1) v).1)
+    (.loc l, s₂)
+
 /-- Carry out what a library primitive does. A replacement is refused where
 the location holds no array or hash table; `KPrim.out` asks for none. -/
 def KOut.run (r : KOut) (s : Store) : Outcome :=
   match r with
   | .val v => .ok v s
   | .wrapped v => .ok v (s.setFlag "OVERFLOW")
-  | .newArray vs => let (l, s₁) := s.alloc (.array vs); .ok (.loc l) s₁
+  | .newArray t vs => let (l, s₁) := s.alloc (.array t vs); .ok (.loc l) s₁
   | .newTable => let (l, s₁) := s.alloc (.table []); .ok (.loc l) s₁
   | .newStr x => let (l, s₁) := s.alloc (.str x); .ok (.loc l) s₁
   | .newRecord b vs => let (l, s₁) := s.alloc (.record b vs); .ok (.loc l) s₁
@@ -347,12 +471,13 @@ def KOut.run (r : KOut) (s : Store) : Outcome :=
   | .list vs => let (v, s₁) := allocList s vs; .ok v s₁
   | .setArray l vs v =>
     match s.cells l with
-    | some (.array _) => .ok v (s.set l (.array vs))
+    | some (.array t _) => .ok v (s.set l (.array t vs))
     | _ => raise "core error: not an array" s
   | .setTable l t v =>
     match s.cells l with
     | some (.table _) => .ok v (s.set l (.table t))
     | _ => raise "core error: not a hash table" s
+  | .datum d => let (v, s₁) := quoteDatum s d; .ok v s₁
   | .write x => .ok .nil (s.write x)
   | .fail m => raise m s
 
@@ -371,10 +496,10 @@ def tableOf (s : Store) : Value → Option (Nat × List (Value × Value))
     | _ => none
   | _ => none
 
-def arrayOf (s : Store) : Value → Option (Nat × Array Value)
+def arrayOf (s : Store) : Value → Option (Nat × ElemTy × Array Value)
   | .loc l =>
     match s.cells l with
-    | some (.array vs) => some (l, vs)
+    | some (.array t vs) => some (l, t, vs)
     | _ => none
   | _ => none
 
@@ -382,6 +507,8 @@ def arrayOf (s : Store) : Value → Option (Nat × Array Value)
 predicates from it. -/
 def kindOf (s : Store) : Value → String
   | .int _ => "INTEGER"
+  | .char _ => "CHARACTER"
+  | .float _ => "FLOAT"
   | .sym _ => "SYMBOL"
   | .nil => "NULL"
   | .loc l =>
@@ -392,7 +519,8 @@ def kindOf (s : Store) : Value → String
     | some (.closure ..) | some (.prim _) | some (.wrapped _) => "FUNCTION"
     | some (.operative ..) | some (.unwrapped _) => "OPERATIVE"
     | some (.condition ..) => "CONDITION"
-    | some (.array _) => "ARRAY"
+    | some (.array .any _) => "ARRAY"
+    | some (.array ..) => "TYPED-ARRAY"
     | some (.table _) => "HASH-TABLE"
     | some (.record ..) => "RECORD"
     | none => "UNALLOCATED"
@@ -471,6 +599,15 @@ def substringOut (s : Store) (str start : Value) (stop : Option Value) : KOut :=
         | some v => .fail s!"SUBSTRING: end must be a non-negative integer, got {errVal s v}"
     | v => .fail s!"SUBSTRING: start must be a non-negative integer, got {errVal s v}"
 
+/-- What a cell of an array of type `t` holds after `v` is stored: a float
+array takes an integer and converts it. `none` if it does not take `v`. -/
+def elemOf : ElemTy → Value → Option Value
+  | .any, v => some v
+  | .int64, .int x => some (.int x)
+  | .float64, .int x => some (.float (F64.ofInt x.toInt))
+  | .float64, .float x => some (.float x)
+  | _, _ => none
+
 /-- What library primitive `p` does on the evaluated `args`. -/
 def KPrim.out (p : KPrim) (args : List Value) (s : Store) : KOut :=
   let one (name : String) (k : Value → KOut) : KOut :=
@@ -514,12 +651,11 @@ def KPrim.out (p : KPrim) (args : List Value) (s : Store) : KOut :=
   | .princText => one "princ-to-string" fun v => .newStr (messageText s v)
   | .prin1Text => one "prin1-to-string" fun v => .newStr (prin1 s v)
   | .quotient =>
-    match args with
-    | [.int _, y] | [y, _] =>
-      match args, y with
-      | [.int _, .int _], _ => division "/" "" s Int.tdiv args
-      | _, _ => .fail s!"/: expected a number, got {errVal s y}"
-    | _ => .fail "/ requires exactly two arguments"
+    match args.map uncharacter, toFloats args with
+    | [.int x, .int y], _ => division "/" "" s Int.tdiv [.int x, .int y]
+    | [_, _], .ok [x, y] => .val (.float (F64.div x y))
+    | [_, _], .error v => .fail s!"/: expected a number, got {errVal s v}"
+    | _, _ => .fail "/ requires exactly two arguments"
   | .mod => division "MOD" "integer arguments" s Int.emod args
   | .remainder =>
     -- The reference sets the flag for the one quotient that overflows.
@@ -531,7 +667,7 @@ def KPrim.out (p : KPrim) (args : List Value) (s : Store) : KOut :=
   | .gt =>
     match args with
     | a :: b :: rest =>
-      match chainFrom (fun x y => BitVec.slt y x) a (b :: rest) with
+      match chainFrom .gt a (b :: rest) with
       | .ok r => .val (.ofBool r)
       | .error q => .fail s!"GREATERP: expected a number, got {errVal s (badOf q)}"
     | _ => .fail "greaterp requires at least 2 args"
@@ -578,7 +714,7 @@ def KPrim.out (p : KPrim) (args : List Value) (s : Store) : KOut :=
     | [.int n] =>
       if n.toInt < 0 then
         .fail s!"ARRAY: size must be a non-negative integer, got {errVal s (.int n)}"
-      else .newArray (Array.replicate n.toNat .nil)
+      else .newArray .any (Array.replicate n.toNat .nil)
     | [v] => .fail s!"ARRAY: size must be a non-negative integer, got {errVal s v}"
     | _ => .fail "array takes exactly one argument"
   | .fetch =>
@@ -586,7 +722,7 @@ def KPrim.out (p : KPrim) (args : List Value) (s : Store) : KOut :=
     | [a, i] =>
       match arrayOf s a, i with
       | none, _ => .fail s!"AREF/FETCH: first argument must be an array, got {errVal s a}"
-      | some (_, vs), .int j =>
+      | some (_, _, vs), .int j =>
         if j.toInt < 0 then
           .fail s!"AREF/FETCH: index must be a non-negative integer, got {errVal s i}"
         else
@@ -600,17 +736,22 @@ def KPrim.out (p : KPrim) (args : List Value) (s : Store) : KOut :=
     | [a, i, v] =>
       match arrayOf s a, i with
       | none, _ => .fail s!"STORE: first argument must be an array, got {errVal s a}"
-      | some (l, vs), .int j =>
+      | some (l, t, vs), .int j =>
         if j.toInt < 0 then
           .fail s!"STORE: index must be a non-negative integer, got {errVal s i}"
-        else if j.toNat < vs.size then .setArray l (vs.setIfInBounds j.toNat v) v
-        else .fail s!"store: index {j.toNat} out of bounds (length {vs.size})"
+        else if j.toNat < vs.size then
+          match elemOf t v with
+          | some w => .setArray l (vs.setIfInBounds j.toNat w) v
+          | none => .fail s!"typed array of {t.name}: cannot store {errVal s v}"
+        else
+          let who := if t = .any then "store" else "typed array"
+          .fail s!"{who}: index {j.toNat} out of bounds (length {vs.size})"
       | some _, _ => .fail s!"STORE: index must be a non-negative integer, got {errVal s i}"
     | _ => .fail "store requires exactly three arguments"
   | .arrayLength =>
     one "array-length*" fun a =>
       match arrayOf s a with
-      | some (_, vs) => .val (.int (BitVec.ofNat 64 vs.size))
+      | some (_, _, vs) => .val (.int (BitVec.ofNat 64 vs.size))
       | none => .fail s!"ARRAY-LENGTH*: argument must be an array, got {errVal s a}"
   | .recordNew =>
     match args with
@@ -657,6 +798,65 @@ def KPrim.out (p : KPrim) (args : List Value) (s : Store) : KOut :=
       match strOf s v with
       | some x => .write x
       | none => .fail s!"$WRITE-STRING: expected a string, got {errVal s v}"
+  | .round =>
+    match args with
+    | [.sym m, v] =>
+      let mode : Option F64.Mode := match m with
+        | "FLOOR" => some .floor
+        | "CEILING" => some .ceiling
+        | "ROUND" => some .round
+        | "TRUNCATE" => some .truncate
+        | _ => none
+      match mode, toFloat v with
+      | some mode, some x => .val (.int (BitVec.ofInt 64 (F64.toInt mode x)))
+      | some _, none => .fail s!"{m}: expected a number, got {errVal s v}"
+      | none, _ => .fail "$round requires a rounding mode"
+    | _ => .fail "$round requires a rounding mode and a number"
+  | .sqrt =>
+    one "sqrt" fun v =>
+      match toFloat v with
+      | some x => .val (.float (F64.sqrt x))
+      | none => .fail s!"SQRT: expected a number, got {errVal s v}"
+  | .makeChar =>
+    one "make-char" fun v =>
+      match v with
+      | .int n =>
+        if 0 ≤ n.toInt ∧ n.toInt ≤ 255 then .val (.char (n.setWidth 8))
+        else .fail s!"make-char: {n.toInt} out of range 0–255"
+      | _ => .fail s!"MAKE-CHAR: expected a non-negative integer, got {errVal s v}"
+  | .stringNumber =>
+    one "string->number" fun v =>
+      match strOf s v with
+      | none => .fail s!"STRING->NUMBER: expected a string, got {errVal s v}"
+      | some x =>
+        let blank (c : Char) : Bool := c.isWhitespace || c == '\x0b' || c == '\x0c'
+        let cs := ((x.toList.dropWhile blank).reverse.dropWhile blank).reverse
+        match Skin.numberOfText cs with
+        | some (.int i) => .val (.int (BitVec.ofInt 64 i))
+        | some (.float x _) => .val (.float x)
+        | _ => .val .nil
+  | .readString =>
+    one "read-from-string" fun v =>
+      match strOf s v with
+      | none => .fail s!"READ-FROM-STRING: expected a string, got {errVal s v}"
+      | some x =>
+        match Skin.readAll x with
+        | .ok [d] => .datum d
+        | .ok [] => .fail "empty input"
+        | .ok _ => .fail "parse error: unexpected trailing input"
+        | .error e => .fail e
+  | .typedArray =>
+    match args with
+    | [.int n, .sym t] =>
+      if n.toInt < 0 then
+        .fail s!"TYPED-ARRAY: size must be a non-negative integer, got {errVal s (.int n)}"
+      else
+        match t with
+        | "INT64" => .newArray .int64 (Array.replicate n.toNat (.int 0))
+        | "FLOAT64" => .newArray .float64 (Array.replicate n.toNat (.float (F64.zero false)))
+        | _ => .fail s!"TYPED-ARRAY: unknown element type '{t}, expected 'int64, 'float64 or 'float32"
+    | [v, _] => .fail s!"TYPED-ARRAY: size must be a non-negative integer, got {errVal s v}"
+    | _ => .fail "typed-array takes exactly two arguments (n elem-type)"
 
 /-- Apply library primitive `p` to its evaluated arguments. The store is read
 first and then acted on, so that the action owns it (no copy). -/
@@ -687,16 +887,11 @@ def Prim.apply : Prim → List Value → Store → Outcome
     | [.nil] => .ok .t s
     | [_] => .ok .nil s
     | _ => raise s!"lambda expected 1 arguments, got {args.length}" s
-  | .add, args, s => arithFold "+" (· + ·) (· + ·) 0 args s
-  | .mul, args, s => arithFold "*" (· * ·) (· * ·) 1 args s
-  | .sub, args, s =>
-    match args with
-    | [] => raise "- requires at least one argument" s
-    | [.int x] =>
-      let s₁ := if stepOverflows (· - ·) (· - ·) 0 x then s.setFlag "OVERFLOW" else s
-      .ok (.int (0 - x)) s₁
-    | .int x :: vs => arithFold "-" (· - ·) (· - ·) x vs s
-    | v :: _ => raise s!"-: expected a number, got {errVal s v}" s
+  -- The sum of no floats is -0.0, the unit of float addition.
+  | .add, args, s =>
+    arith "+" (·.foldl F64.add (F64.zero true)) (arithFold "+" (· + ·) (· + ·) 0) args s
+  | .mul, args, s => arith "*" (·.foldl F64.mul F64.one) (arithFold "*" (· * ·) (· * ·) 1) args s
+  | .sub, args, s => arith "-" subFloats subInts args s
   | .lt, args, s => lessChain args s
   | .numEq, args, s => numEqChain args s
   | .error, args, s =>
@@ -724,7 +919,8 @@ def Prim.apply : Prim → List Value → Store → Outcome
   -- `applyPrim` (`Lamedh.Eval`), which has the current environment and the
   -- evaluator; the evaluator never calls `Prim.apply` on them.
   | p@.eval, _, s | p@.theEnvironment, _, s | p@.makeEnvironment, _, s
-  | p@.envLookup, _, s | p@.envDefine, _, s | p@.envSet, _, s =>
+  | p@.envLookup, _, s | p@.envDefine, _, s | p@.envSet, _, s
+  | p@.featureEnabledP, _, s =>
     raise s!"core error: {p.name} needs the current environment" s
   | .k p, args, s => p.apply args s
 

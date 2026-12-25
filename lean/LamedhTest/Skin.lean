@@ -54,10 +54,14 @@ def shown (src : String) : String :=
 #guard shown "; c\n#| a #| b |# |# 7 ;; d" == "7"
 #guard shown "#!/usr/bin/env lamedh\n7" == "7"
 #guard shown "1.5 -2e3 9223372036854775808" ==
-  "($FLOAT-LITERAL \"1.5\") ($FLOAT-LITERAL \"-2e3\") ($FLOAT-LITERAL \"9223372036854775808\")"
+  "1.5 -2000.0 9223372036854776000.0"
 #guard shown "'a' '\\n' #\\Space #\\( " ==
-  "($CHAR-LITERAL 97) ($CHAR-LITERAL 10) ($CHAR-LITERAL 32) ($CHAR-LITERAL 40)"
-#guard shown "#(1 (2))" == "($ARRAY-LITERAL 1 (2))"
+  "'a' '\\n' ' ' '('"
+#guard shown "#(1 (2)) #()" == "#(1 (2)) #()"
+#guard shown "#S(p 1 \"x\") #s(p)" == "#S(P 1 \"x\") #S(P)"
+#guard shown "#S(1)" == "parse error: #S needs a record name"
+#guard shown "#(1 . 2)" == "parse error: misplaced dot"
+#guard shown "1. 5" == "parse error: token 1. is not a number"
 #guard shown "(a" == "parse error: unexpected end of input"
 #guard shown ")" == "parse error: unmatched )"
 #guard shown "(. 5)" == "parse error: misplaced dot"

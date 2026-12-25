@@ -10,7 +10,7 @@ two completed outcomes are equivalent when
 
 1. they are the same kind of outcome (a value, a signalled condition, or a
    `throw` in flight);
-2. the values they carry agree: integers, symbols and `NIL` are equal, and
+2. the values they carry agree: integers, characters, floats, symbols and `NIL` are equal, and
    locations correspond under one **bijection of locations** that carries
    cells to cells of the same shape, fields to corresponding fields. So the
    returned values are `equal`, and the `eq` relation among them, and
@@ -150,6 +150,8 @@ structure LocMap where
 locations that `m` pairs. -/
 def LocMap.val (m : LocMap) : Value → Value → Prop
   | .int x, .int y => x = y
+  | .char x, .char y => x = y
+  | .float x, .float y => x = y
   | .sym x, .sym y => x = y
   | .nil, .nil => True
   | .loc a, .loc b => m.dom a ∧ m.f a = b
@@ -198,7 +200,7 @@ def LocMap.cell (m : LocMap) : Cell → Cell → Prop
   | .unwrapped v, .unwrapped w => m.val v w
   | .prim p, .prim q => p = q
   | .condition x d, .condition y e => x = y ∧ m.val d e
-  | .array vs, .array ws => m.vals vs.toList ws.toList
+  | .array t vs, .array u ws => t = u ∧ m.vals vs.toList ws.toList
   | .table es, .table fs => m.entries es fs
   | .record b vs, .record c ws => b = c ∧ m.vals vs ws
   | _, _ => False

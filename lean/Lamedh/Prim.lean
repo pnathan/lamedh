@@ -24,7 +24,8 @@ environment variables.
 
 Beyond D3, `environment-set!` (#1018) assigns a variable by name, as `set!`
 does by position, for a `setq` in an evaluated form; and `k` holds the
-library primitives (`Lamedh.KPrim`).
+library primitives (`Lamedh.KPrim`). `feature-enabled-p` (#1021) reads the
+capabilities in force, which depend on the current environment.
 
 `Prim` is kept free of other imports so that `Value` can carry a primitive
 as a first-class value (`Cell.prim`).
@@ -54,6 +55,7 @@ inductive Prim where
   | flagSetP
   | clearAllFlags
   | envSet
+  | featureEnabledP
   | k : KPrim → Prim
 deriving Repr, DecidableEq
 
@@ -81,12 +83,14 @@ def Prim.name : Prim → String
   | .flagSetP => "FLAG-SET-P"
   | .clearAllFlags => "CLEAR-ALL-FLAGS"
   | .envSet => "ENVIRONMENT-SET!"
+  | .featureEnabledP => "FEATURE-ENABLED-P"
   | .k p => p.name
 
 /-- The primitives that need the current environment or the evaluator,
 applied by `applyPrim` (`Lamedh.Eval`) rather than `Prim.apply`. -/
 def Prim.needsEnv : Prim → Bool
-  | .eval | .theEnvironment | .makeEnvironment | .envLookup | .envDefine | .envSet => true
+  | .eval | .theEnvironment | .makeEnvironment | .envLookup | .envDefine | .envSet
+  | .featureEnabledP => true
   | _ => false
 
 /-- The primitive a `(prim SYM ...)` name denotes, if it is one of these. -/
@@ -113,6 +117,7 @@ def Prim.ofName : String → Option Prim
   | "FLAG-SET-P" => some .flagSetP
   | "CLEAR-ALL-FLAGS" => some .clearAllFlags
   | "ENVIRONMENT-SET!" => some .envSet
+  | "FEATURE-ENABLED-P" => some .featureEnabledP
   | x => (KPrim.ofName x).map .k
 
 end Lamedh

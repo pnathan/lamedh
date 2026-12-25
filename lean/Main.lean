@@ -91,16 +91,21 @@ def valueText (s : Store) (ρ : Env) (ds : List Datum.Datum) : String :=
 /-- `--run FILE… [--each FILE…]`: load the files before `--each` in order
 into one world. Then evaluate each file after it in its own copy of that
 world, and write the printed value of its last form, or `ERROR`, and the
-character U+001E. -/
+character U+001E. The copy has no capability, as the host that defines the
+conformance cases has none (`tests/test_conformance.rs`). -/
 def runFiles (paths : List String) : IO UInt32 := do
   let mut s := World.init.1
   for p in paths.takeWhile (· != "--each") do
     match ← runFile p World.init.2 s with
     | some s₁ => s := s₁
     | none => return 1
+  let ρ := World.init.2
+  let s₀ := match s.cells ρ with
+    | some (.env bs (.root _)) => s.set ρ (.env bs (.root (some [])))
+    | _ => s
   for p in (paths.dropWhile (· != "--each")).drop 1 do
     let text := match Skin.readAll (← IO.FS.readFile p) with
-      | .ok ds => valueText s World.init.2 ds
+      | .ok ds => valueText s₀ ρ ds
       | .error _ => "ERROR"
     IO.print s!"{text}\x1e"
   return 0

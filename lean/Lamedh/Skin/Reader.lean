@@ -12,14 +12,12 @@ this module adds what surface programs need on top of its token classes:
 - the radix integers `#x1F`, `#b101`, `#o17`, and the suffixed `17Q` (octal)
   and `1FH` (hexadecimal);
 - several top-level datums, and a leading `#!` line;
-- the literals Core has no value for. They read as a form that the Skin
-  gives a meaning, so a file that holds one still loads, and only the
-  evaluation of the literal can fail: a decimal literal `1.5` is
-  `($FLOAT-LITERAL "1.5")` (#1019), an integer outside the 64-bit range the
-  same (the reference reads a float), a character `'a'` or `#\a` is
-  `($CHAR-LITERAL 97)`, and `#(a b)` is `($ARRAY-LITERAL a b)`.
+- the literals of values that the Core text form lacks (#1019): decimal
+  floats, an integer outside the 64-bit range (a float too), characters
+  `'a'` and `#\a`, arrays `#(a b)` and records `#S(BRAND a b)`. Their
+  elements are data, not evaluated, as in the reference.
 
-Not read, and an error: `#+` and `#-` (#1021), and `#S(…)`.
+Not read, and an error: `#+` and `#-` (#1021), and binary32 literals (`1.5f0`).
 
 The reader is a loop over the characters with a stack of open frames. Its
 bound, one more than the number of characters, is never reached: each round
@@ -39,6 +37,8 @@ inductive Open where
   | wrap : String → Open
   /-- `#(` and the elements read so far, last first. -/
   | array : List Datum → Open
+  /-- `#S(`, likewise. -/
+  | record : List Datum → Open
 
 /-- `(name d)`. -/
 def form1 (name : String) (d : Datum) : Datum := .cons (.sym name) (.cons d .nil)
@@ -54,6 +54,7 @@ def deliver (d : Datum) : List Open → List Datum → Except String (List Open 
   | .wrap name :: st, top => deliver (form1 name d) st top
   | .list xs :: st, top => .ok (.list (d :: xs) :: st, top)
   | .array xs :: st, top => .ok (.array (d :: xs) :: st, top)
+  | .record xs :: st, top => .ok (.record (d :: xs) :: st, top)
   | .dotted xs none :: st, top => .ok (.dotted xs (some d) :: st, top)
   | .dotted _ (some _) :: _, _ => .error "parse error: malformed dotted tail"
 
@@ -72,30 +73,53 @@ def digits1 (cs : List Char) : Option (List Char) :=
   | ([], _) => none
   | (_, rest) => some rest
 
-/-- Is all of `cs` empty, or an exponent `e±digits`? -/
-def isExponent : List Char → Bool
-  | [] => true
+/-- The exponent that all of `cs` spells: `e±digits`, or 0 if it is empty. -/
+def exponentOf : List Char → Option Int
+  | [] => some 0
   | c :: cs =>
     if c == 'e' || c == 'E' then
-      let cs := match cs with
-        | '+' :: r => r
-        | '-' :: r => r
-        | r => r
-      digits1 cs == some []
-    else false
+      let (neg, cs) := match cs with
+        | '+' :: r => (false, r)
+        | '-' :: r => (true, r)
+        | r => (false, r)
+      if digits1 cs == some [] then
+        let n : Int := digitsToNat cs 0
+        some (if neg then -n else n)
+      else none
+    else none
 
-/-- `-? digit+ (. digit+)? (e ±? digit+)?`: a decimal literal, or an integer. -/
-def isDecimal (cs : List Char) : Bool :=
-  let cs := match cs with
-    | '-' :: r => r
-    | r => r
-  match digits1 cs with
-  | none => false
-  | some ('.' :: r) =>
-    match digits1 r with
-    | none => false
-    | some r => isExponent r
-  | some r => isExponent r
+/-- The float that `digit+ (. digit+)? (e ±? digit+)?` spells, with sign
+`neg`. If `loose`, as for `string->number`, the digits on one side of the
+point may be missing. -/
+def decimalOf (loose neg : Bool) (cs : List Char) : Option (BitVec 64) :=
+  let (whole, rest) := spanWhile isDigitC cs
+  let (frac, rest, point) := match rest with
+    | '.' :: r => let (f, r) := spanWhile isDigitC r; (f, r, true)
+    | r => ([], r, false)
+  let shaped :=
+    if loose then !(whole.isEmpty && frac.isEmpty)
+    else !whole.isEmpty && (!point || !frac.isEmpty)
+  if shaped then
+    (exponentOf rest).map fun e =>
+      F64.ofDecimal neg (digitsToNat (whole ++ frac) 0) (e - frac.length)
+  else none
+
+/-- The number a string spells, as the reference's `string->number` reads
+it: a sign, then a decimal integer (a float outside the 64-bit range), a
+decimal, or `inf`, `infinity` or `nan` in any case. -/
+def numberOfText (cs : List Char) : Option Datum :=
+  let (neg, cs) := match cs with
+    | '-' :: r => (true, r)
+    | '+' :: r => (false, r)
+    | r => (false, r)
+  let name := upperString (String.ofList cs)
+  if name = "INF" ∨ name = "INFINITY" then some (.float (F64.inf neg) false)
+  else if name = "NAN" then some (.float F64.nan false)
+  else
+    let i : Int := digitsToNat cs 0
+    let i := if neg then -i else i
+    if !cs.isEmpty && cs.all isDigitC && inInt64Range i then some (.int i)
+    else (decimalOf true neg cs).map (.float · false)
 
 /-- Does an atom at `cs` start like a number? -/
 def startsNumber : List Char → Bool
@@ -146,11 +170,13 @@ def numberToken (cs : List Char) : Except String Datum :=
       let m : Int := digitsToNat ds 0
       let i := if neg then -m else m
       if inInt64Range i then .ok (.int i)
-      else .ok (form1 "$FLOAT-LITERAL" (.str (String.ofList cs)))
+      else .ok (.float (F64.ofInt i) true)
     else if cs.getLast? == some 'q' || cs.getLast? == some 'Q' then radixToken 8 cs.dropLast
     else if cs.getLast? == some 'h' || cs.getLast? == some 'H' then radixToken 16 cs.dropLast
-    else if isDecimal cs then .ok (form1 "$FLOAT-LITERAL" (.str (String.ofList cs)))
-    else .error s!"parse error: token {String.ofList cs} is not a number"
+    else
+      match decimalOf false neg ds with
+      | some x => .ok (.float x false)
+      | none => .error s!"parse error: token {String.ofList cs} is not a number"
 
 /-- The datums of the symbol characters `cs`, by the symbol productions of
 the Core reader; one run may hold several symbols (`:foo:bar`). -/
@@ -179,7 +205,7 @@ def charNames : List (String × Nat) :=
    ("BACKSPACE", 8), ("ESCAPE", 27), ("RUBOUT", 127), ("NUL", 0), ("NULL", 0)]
 
 /-- A character literal; characters are bytes. -/
-def charDatum (n : Nat) : Datum := form1 "$CHAR-LITERAL" (.int n)
+def charDatum (n : Nat) : Datum := .char (BitVec.ofNat 8 n)
 
 /-- `'c'` or `'\c'` after the opening quote: the character and the rest. -/
 def quotedChar : List Char → Option (Nat × List Char)
@@ -256,7 +282,11 @@ def read : Nat → Mode → List Char → List Open → List Datum → Except St
       match st with
       | .list xs :: st => close (closeList xs .nil) st
       | .dotted xs (some d) :: st => close (closeList xs d) st
-      | .array xs :: st => close (.cons (.sym "$ARRAY-LITERAL") (closeList xs .nil)) st
+      | .array xs :: st => close (.array (closeList xs .nil)) st
+      | .record xs :: st =>
+        match xs.reverse with
+        | .sym b :: _ => close (.record b (closeList xs.dropLast .nil)) st
+        | _ => .error "parse error: #S needs a record name"
       | .dotted _ none :: _ => .error "parse error: malformed dotted tail"
       | .wrap _ :: _ => .error "parse error: a quote has no operand"
       | [] => .error "parse error: unmatched )"
@@ -279,6 +309,8 @@ def read : Nat → Mode → List Char → List Open → List Datum → Except St
       if c == '|' then read n (.block 1) r st top
       else if c == '\'' then read n .normal r (.wrap "FUNCTION" :: st) top
       else if c == '(' then read n .normal r (.array [] :: st) top
+      else if (c == 'S' || c == 's') && r.head? == some '(' then
+        read n .normal r.tail (.record [] :: st) top
       else if c == '\\' then
         match hashChar r with
         | some (c, rest) => put [charDatum c] rest

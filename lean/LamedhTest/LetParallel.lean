@@ -90,6 +90,15 @@ theorem quoteDatum_pres (l : Nat) : ∀ d s, PresL l s (quoteDatum s d).2 := by
     intro s
     simp only [quoteDatum]
     exact (iha s).trans ((ihd _).trans (PresL.alloc l _ _))
+  | char c => intro s; exact PresL.refl l s
+  | float x wide =>
+    intro s
+    simp only [quoteDatum]
+    split
+    · exact PresL.setFlag l s _
+    · exact PresL.refl l s
+  | array d ih => intro s; exact (ih s).trans (PresL.alloc l _ _)
+  | record b d ih => intro s; exact (ih s).trans (PresL.alloc l _ _)
 
 /-! ## Frame access -/
 
@@ -120,6 +129,24 @@ where
   OP_trans_flag {s s₁ : Store} {o : Outcome} (h : PresL l s s₁) (h' : OP l s₁ o) : OP l s o := by
     cases o <;> first | exact h.trans h' | trivial
 
+theorem arith_pres (l : Nat) (name : String) (k) {i : List Value → Store → Outcome}
+    (hi : ∀ vs s, OP l s (i vs s)) (vs : List Value) (s : Store) :
+    OP l s (arith name k i vs s) := by
+  unfold arith
+  repeat' split
+  · exact OP.ok l _ s
+  · exact OP.raise _ _ _
+  · exact hi _ _
+
+theorem subInts_pres (l : Nat) (vs : List Value) (s : Store) : OP l s (subInts vs s) := by
+  unfold subInts
+  repeat' split
+  all_goals first
+    | exact OP.raise _ _ _
+    | exact arithFold_pres _ _ _ _ _ _ _
+    | exact PresL.setFlag _ _ _
+    | exact PresL.refl _ _
+
 theorem flagOp_pres (l : Nat) (lower upper : String) (k : Store → String → Outcome)
     (hk : ∀ s f, OP l s (k s f)) (vs : List Value) (s : Store) :
     OP l s (flagOp lower upper k vs s) := by
@@ -137,6 +164,7 @@ theorem kapply_pres (l : Nat) (p : KPrim) (vs : List Value) (s : Store) :
   case write => exact fun _ _ h hl => ⟨h, hl⟩
   case fail => exact OP.raise _ _ _
   case list vs => exact allocList_pres l s vs
+  case datum d => exact quoteDatum_pres l d s
   case setArray | setTable =>
     split
     · exact PresL.set l s _ _ ⟨_, by assumption, rfl⟩
@@ -147,6 +175,8 @@ theorem apply_pres (l : Nat) (p : Prim) (vs : List Value) (s : Store) :
     OP l s (p.apply vs s) := by
   cases p
   case k => exact kapply_pres _ _ _ _
+  case add | mul => exact arith_pres _ _ _ (fun _ _ => arithFold_pres _ _ _ _ _ _ _) _ _
+  case sub => exact arith_pres _ _ _ (subInts_pres _) _ _
   all_goals simp only [Prim.apply, carCdr, lessChain, numEqChain]
   all_goals repeat' split
   all_goals first
@@ -156,7 +186,6 @@ theorem apply_pres (l : Nat) (p : Prim) (vs : List Value) (s : Store) :
     | exact PresL.refl _ _
     | exact PresL.setFlag _ _ _
     | exact PresL.flags _ _ _
-    | exact arithFold_pres _ _ _ _ _ _ _
     | (apply flagOp_pres; intro s f
        first | exact PresL.setFlag l s f | exact PresL.clearFlag l s f | exact OP.ok l _ s)
 

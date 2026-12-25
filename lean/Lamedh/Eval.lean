@@ -162,23 +162,6 @@ inductive Outcomes where
 
 /-! ## Store updates -/
 
-/-- The value of a quoted datum: integers as 64-bit words (the reader
-admits only the 64-bit range), symbols as symbols, `NIL` as `NIL`, and a
-fresh string or cons cell for each string or cons, allocated left to
-right. -/
-def quoteDatum (s : Store) : Datum.Datum → Value × Store
-  | .int i => (.int (BitVec.ofInt 64 i), s)
-  | .sym x => (.sym x, s)
-  | .nil => (.nil, s)
-  | .str x =>
-    let (l, s₁) := s.alloc (.str x)
-    (.loc l, s₁)
-  | .cons a d =>
-    let (va, s₁) := quoteDatum s a
-    let (vd, s₂) := quoteDatum s₁ d
-    let (l, s₃) := s₂.alloc (.cons va vd)
-    (.loc l, s₃)
-
 /-! ## Frames -/
 
 /-- The binding at position `j` of a frame. -/
@@ -528,8 +511,9 @@ def capAllowed (s : Store) (ρ : Env) (c : String) : Bool :=
 acting: continue with `k` if `c` is allowed in `ρ`, otherwise signal an
 ordinary error (D11: denial is `err`) with the reference's message, which
 distinguishes "never granted" from "granted but attenuated by an
-enclosing fence" (`require_*`, `src/evaluator/builtins_core.rs`). No D3
-primitive is gated, so no Core-subset program reaches a denial. -/
+enclosing fence" (`require_*`, `src/evaluator/builtins_core.rs`). No
+primitive is gated, so no Core-subset program reaches a denial;
+`feature-enabled-p` only asks. -/
 def requireCap (c : String) (s : Store) (ρ : Env) (k : Store → Outcome) : Outcome :=
   if capAllowed s ρ c then k s
   else if capsAllow (grantOf s ρ) c then
@@ -545,7 +529,8 @@ environment primitives, then the flag primitives (#1001), then
 def Prim.all : List Prim :=
   [.cons, .car, .cdr, .eq, .atom, .null, .add, .sub, .mul, .lt, .numEq, .error,
    .eval, .theEnvironment, .makeEnvironment, .envLookup, .envDefine,
-   .setFlag, .clearFlag, .flagSetP, .clearAllFlags, .envSet] ++ KPrim.all.map .k
+   .setFlag, .clearFlag, .flagSetP, .clearAllFlags, .envSet,
+   .featureEnabledP] ++ KPrim.all.map .k
 
 /-- Allocate one primitive cell per name, returning the root bindings. -/
 def allocPrims (s : Store) : List Prim → List (String × Value) × Store
@@ -586,21 +571,6 @@ def operativeOf (s : Store) : Value → Option (String × String × Term × Env)
 def datumOfList : List Datum.Datum → Datum.Datum
   | [] => .nil
   | d :: ds => .cons d (datumOfList ds)
-
-/-- The elements of a list value, within `k` links, and its tail: the tail
-is `NIL` exactly for a proper list. Every cons field points to an earlier
-location (see `valueEq`), so `s.nextFree + 1` links suffice. -/
-def listParts (s : Store) : Nat → Value → List Value × Value
-  | 0, v => ([], v)
-  | k + 1, v =>
-    match v with
-    | .loc l =>
-      match s.cells l with
-      | some (.cons a d) =>
-        let (vs, t) := listParts s k d
-        (a :: vs, t)
-      | _ => ([], v)
-    | _ => ([], v)
 
 /-- The elements of a proper list value. -/
 def properList (s : Store) (v : Value) : Option (List Value) :=
@@ -703,8 +673,9 @@ where
 /-- The term of a special form `x` applied to the operands `args` (a proper
 list), sub-forms translated by `tr`; `none` if `x` is not a special form.
 Translated: `quote`, `if`, `progn`, `lambda`, `vau`, `let`, `let*`,
-`catch`, `throw`, `unwind-protect`, `and`, `or`, `cond`, `setq`, `function`
-and `handler-case`: the forms with a direct Core term. Any other name is an
+`catch`, `throw`, `unwind-protect`, `and`, `or`, `cond`, `setq`, `function`,
+`handler-case`, and `with-capabilities` of a quoted list (the names of
+Core's `fence` are part of the term): the forms with a direct Core term. Any other name is an
 ordinary operator, so the Skin can bind a surface form (`def`, `while`,
 `defmacro`, …) to an operative (#1017). -/
 def specialTerm (s : Store) (tr : Value → Term) (x : String) (args : List Value) :
@@ -781,6 +752,16 @@ def specialTerm (s : Store) (tr : Value → Term) (x : String) (args : List Valu
         | _ => some (malformed x)
       | _ => some (malformed x)
     | _ => some (malformed x)
+  | "WITH-CAPABILITIES" =>
+    match args with
+    | caps :: body =>
+      match (properList s caps).getD [] with
+      | [.sym "QUOTE", names] =>
+        match (properList s names).bind symsOf with
+        | some cs => some (.fence cs (.seq (body.map tr)))
+        | none => some (malformed x)
+      | _ => some (errTerm "core error: WITH-CAPABILITIES needs a quoted list of names")
+    | [] => some (malformed x)
   | _ => none
 
 /-- The Core term that evaluates the form `v`, a value, within depth `k`:
@@ -852,6 +833,9 @@ here, the others by `Prim.apply`:
 - `(environment-set! sym v e)` assigns `v` to the first binding of `sym`
   along `e`'s frame chain, or binds it in `e`'s own frame when there is
   none, and returns `v`: `(eval '(setq sym v) e)` in the reference.
+- `(feature-enabled-p name)` is whether `ρ`'s standing grant and the fences
+  in force both allow the capability `name`. Core has no list of capability
+  names; the Skin restricts it to the reference's.
 - `(environment-define sym v e)` binds `sym` to `v` in `e`'s own frame,
   overwriting a binding there or adding one after the others (so lexical
   positions do not move), and returns `sym`: `(eval '(def sym v) e)` in
@@ -917,6 +901,14 @@ def applyPrim (ev : Store → Env → Term → Outcome) (ρ : Env) (p : Prim) (v
       | none => raise s!"ENVIRONMENT-SET!: expected an environment, got {errVal s e}" s
     | [x, _, _] => raise s!"ENVIRONMENT-SET!: expected a symbol, got {errVal s x}" s
     | _ => raise "environment-set! requires exactly 3 arguments" s
+  | .featureEnabledP =>
+    match vs with
+    | [v] =>
+      match flagName "FEATURE-ENABLED-P" s v with
+      | .ok c =>
+        .ok (.ofBool (capAllowed s ρ (Datum.upperString c))) s
+      | .error m => raise m s
+    | _ => raise "feature-enabled-p requires exactly one argument" s
   | p => p.apply vs s
 
 /-- Apply an applicative value `fv` to evaluated arguments `vs`, called

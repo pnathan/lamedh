@@ -8,8 +8,8 @@
 ;;; file first and then the library files, unmodified.
 ;;;
 ;;; What Rust prints is the test (conformance/ports/run-skin.py). A name that
-;;; begins with $k- is internal. Not here yet: floats and characters (#1019),
-;;; dynamic binding (#1020), modules, files and typed definitions (#1021).
+;;; begins with $k- is internal. Not here yet: binary32 floats and the
+;;; transcendental functions (#1019), dynamic binding (#1020), modules, files and typed definitions (#1021).
 
 (environment-define 'def
   (vau (ops e) (environment-define (car ops) (eval (car (cdr ops)) e) e))
@@ -39,15 +39,16 @@
 (def symbolp (lambda (x) (eq ($kind-of x) 'symbol)))
 (def stringp (lambda (x) (eq ($kind-of x) 'string)))
 (def fixp (lambda (x) (eq ($kind-of x) 'integer)))
-(def numberp fixp)
+(def floatp (lambda (x) (eq ($kind-of x) 'float)))
+(def numberp (lambda (x) (if (fixp x) t (floatp x))))
+(def charp (lambda (x) (eq ($kind-of x) 'character)))
 (def error-p (lambda (x) (eq ($kind-of x) 'condition)))
 (def hash-table-p (lambda (x) (eq ($kind-of x) 'hash-table)))
-(def arrayp (lambda (x) (eq ($kind-of x) 'array)))
-(def floatp (lambda (x) ()))
-(def charp floatp)
-(def port-p* floatp)
-(def extension-p floatp)
-(def typed-array-p floatp)
+(def typed-array-p (lambda (x) (eq ($kind-of x) 'typed-array)))
+(def arrayp (lambda (x) (if (eq ($kind-of x) 'array) t (typed-array-p x))))
+(def float32p (lambda (x) ()))
+(def port-p* float32p)
+(def extension-p float32p)
 (def $k-string! (lambda (who x)
   (if (stringp x) x (error (concat who ": expected a string, got " (prin1-to-string x))))))
 
@@ -239,10 +240,16 @@
 
 ;;; Numbers
 
-(def 1+ (lambda (x) (+ x 1)))
-(def 1- (lambda (x) (- x 1)))
-(def zerop (lambda (x) (= x 0)))
-(def evenp (lambda (n) (= 0 (mod n 2))))
+(def $k-number! (lambda (p who kind x)
+  (if (p x) x (error (concat who ": expected " kind ", got " (prin1-to-string x))))))
+(def 1+ (lambda (x) (+ ($k-number! numberp "ADD1" "a number" x) 1)))
+(def 1- (lambda (x) (- ($k-number! numberp "SUB1" "a number" x) 1)))
+(def zerop (lambda (x) (eq ($k-number! fixp "ZEROP" "a number" x) 0)))
+(def plusp (lambda (x) (< 0 ($k-number! numberp "PLUSP" "a number" x))))
+(def signum (lambda (x)
+  (let ((s (if (< ($k-number! numberp "SIGNUM" "a number" x) 0) -1 (if (= x 0) 0 1))))
+    (if (floatp x) (if (= x x) (* s 1.0) x) s))))
+(def evenp (lambda (n) (eq (logand ($k-number! fixp "EVENP" "an integer" n) 1) 0)))
 (def quotient /)
 (def $k-gcd2 (lambda (a b) (if (eq b 0) (if (< a 0) (- 0 a) a) ($k-gcd2 b (remainder a b)))))
 (def $k-gcd (lambda (xs acc)
@@ -268,13 +275,37 @@
   (if (if (fixp n) (> n 0) ())
       (let ((z ($k-random)))
         (mod (+ (* 2 (mod ($k-shr z 1) n)) (logand z 1)) n))
-      (error (concat "RANDOM: expected a positive integer, got " (prin1-to-string n))))))
+      (error (concat "RANDOM: expected a" (if (fixp n) " positive" "n") " integer, got "
+                     (prin1-to-string n))))))
 
-;; A literal of a kind that Core has no value for: an error when evaluated.
-(def $float-literal (vau (ops e)
-  (error (concat "core error: floats are not supported: " (car ops)))))
-(def $char-literal (vau (ops e)
-  (error "core error: character literals are not supported" (car ops))))
+;; A float operand makes an operation a float one (Core).
+(def float (lambda (x)
+  (if (if (numberp x) t (charp x)) (* x 1.0)
+      (error (concat "FLOAT: expected a number, got " (prin1-to-string x))))))
+(def floor (lambda (x) ($round 'floor x)))
+(def ceiling (lambda (x) ($round 'ceiling x)))
+(def round (lambda (x) ($round 'round x)))
+(def truncate (lambda (x) ($round 'truncate x)))
+(def $k-power (lambda (b n r)
+  (let ((r (if (eq (logand n 1) 1) (* r b) r)) (n (/ n 2)))
+    (if (eq n 0) r ($k-power (* b b) n r)))))
+;; An integer power that does not fit is an error; its wrapping sets no flag.
+(def $k-int-power (lambda (b n)
+  (let ((flagged (flag-set-p 'overflow)))
+    (clear-flag 'overflow)
+    (let* ((r ($k-power b n 1)) (bad (flag-set-p 'overflow)))
+      (if flagged (set-flag 'overflow) (clear-flag 'overflow))
+      (if bad (error "exponentiation overflow") r)))))
+(def $k-float-power (lambda (b n)
+  (if (< n 0) (/ 1.0 ($k-power b (- 0 n) 1.0)) ($k-power b n 1.0))))
+(def expt (lambda (b n)
+  (if (if (numberp b) (numberp n) ())
+      (if (floatp n)
+          (error "core error: expt with a float exponent is not supported")
+          (if (if (fixp b) (not (< n 0)) ()) ($k-int-power b n)
+              ($k-float-power (float b) n)))
+      (error (concat "EXPT: expected numbers, got " (prin1-to-string b) " and "
+                     (prin1-to-string n))))))
 
 ;;; Symbols
 
@@ -306,30 +337,22 @@
     (setq $k-gensyms (+ n 1))
     (intern (concat "G" ($k-pad (princ-to-string n)))))))
 
-;;; Strings. A character is an integer code, or a string of length 1.
+;;; Strings.
 
 (def char-code (lambda (c)
-  (let ((codes (string->codes ($k-string! "CHAR-CODE" c))))
-    (if (null codes) (error "CHAR-CODE: expected a non-empty string, got \"\"") (car codes)))))
+  (if (charp c) (+ c 0)
+      (let ((codes (string->codes ($k-string! "CHAR-CODE" c))))
+        (if (null codes) (error "CHAR-CODE: expected a non-empty string, got \"\"")
+            (car codes))))))
 (def code-char (lambda (n)
   (if (if (fixp n) (not (< n 0)) ()) (codes->string (list n))
       (error (concat "CODE-CHAR: expected a non-negative integer, got " (prin1-to-string n))))))
-(def number->string princ-to-string)
-(def $k-blank-p (lambda (c) (if (eq c 32) t (if (< 8 c) (< c 14) ()))))
-(def $k-trim (lambda (cs) (if (null cs) () (if ($k-blank-p (car cs)) ($k-trim (cdr cs)) cs))))
-(def $k-digits (lambda (cs n)
-  (if (null cs) n
-      (if (if (< 47 (car cs)) (< (car cs) 58) ())
-          ($k-digits (cdr cs) (+ (* n 10) (- (car cs) 48)))
-          (if (eq (car cs) 46) (error "core error: floats are not supported") ())))))
-(def string->number (lambda (s)
-  (let ((cs ($k-rev ($k-trim ($k-rev ($k-trim (string->codes s)) ())) ())))
-    (if (null cs) ()
-        (let ((sign (if (eq (car cs) 45) -1 (if (eq (car cs) 43) 1 ()))))
-          (if sign
-              (if (null (cdr cs)) ()
-                  (let ((n ($k-digits (cdr cs) 0))) (if n (* sign n) ())))
-              ($k-digits cs 0)))))))
+;; A float with no fraction has no point here: "3".
+(def number->string (lambda (x)
+  (if (numberp x)
+      (let* ((s (princ-to-string x)) (n (- (string-length* s) 2)))
+        (if (floatp x) (if (eq (substring s n) ".0") (substring s 0 n) s) s))
+      (error (concat "NUMBER->STRING: expected a number, got " (prin1-to-string x))))))
 (def string->list* (lambda (s)
   (mapcar code-char (string->codes ($k-string! "STRING->LIST*" s)))))
 (def $k-join (lambda (sep xs)
@@ -379,7 +402,6 @@
 (def $k-fill (lambda (a i xs)
   (if (null xs) a (progn (store a i (car xs)) ($k-fill a (+ i 1) (cdr xs))))))
 (def $list->array (lambda (xs) ($k-fill (array ($k-len xs 0)) 0 xs)))
-(def $array-literal (vau (ops e) ($list->array ops)))
 
 ;;; Records: the brand names the fields; a value holds them in order.
 
@@ -429,7 +451,15 @@
 (def compiled-p (lambda (s) ()))
 (def see-type (lambda (s) (list 'unknown)))
 (def see-source (lambda (s) ()))
-(def feature-enabled-p (lambda (name) ()))
+;; Core answers for any name; these are the ones that exist.
+(def $k-capabilities
+  '(read-fs create-fs temp-fs shell io net-dns net-connect net-listen
+    os-env os-env-write os-process os-signal))
+(def $k-memq (lambda (x xs)
+  (if (null xs) () (if (eq x (car xs)) t ($k-memq x (cdr xs))))))
+(def $k-allowed-p feature-enabled-p)
+(def feature-enabled-p (lambda (name)
+  (if ($k-allowed-p name) ($k-memq (intern name) $k-capabilities) ())))
 (def file-exists-p (lambda (path) ()))
 (def $module-source-lookup (lambda (name) ()))
 (def $available-module-names (lambda () ()))

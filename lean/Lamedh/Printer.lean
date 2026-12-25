@@ -18,7 +18,10 @@ subset (D5, D7):
   (`debugString`), which differs from a string's escapes: it leaves `'`
   alone but writes controls, combining marks and other non-printable
   characters as `\u{hex}`;
-- an array is `#(a b c)` and a record `#S(BRAND a b)`; a hash table prints
+- a character is `'a'`, with the escapes of the reader; a float is the
+  shortest decimal that reads back as it, in plain notation, with a point
+  (`F64.toText`);
+- an array is `#(a b c)`, a typed one `#<typed-array:int64 1 2>`, and a record `#S(BRAND a b)`; a hash table prints
   a fixed placeholder, `<hash-table>`;
 - closures, operatives, primitives and environments print a fixed placeholder, as the reference does:
   `<builtin>`, `<lambda>`, `<vau>`, `<environment>`.
@@ -291,6 +294,8 @@ mutual
     | n + 1, s, v =>
       match v with
       | .int x => toString x.toInt
+      | .char c => Datum.charText c
+      | .float x => F64.toText x
       | .sym x => x
       | .nil => "()"
       | .loc l =>
@@ -306,8 +311,11 @@ mutual
         | some (.env ..) => "<environment>"
         | some (.condition m .nil) => "#<error " ++ debugString m ++ ">"
         | some (.condition m d) => "#<error " ++ debugString m ++ " " ++ printValue n s d ++ ">"
-        | some (.array vs) =>
+        | some (.array .any vs) =>
           "#(" ++ String.intercalate " " (vs.toList.map fun v => printValue n s v) ++ ")"
+        | some (.array t vs) =>
+          "#<" ++ String.intercalate " "
+            (("typed-array:" ++ t.name) :: vs.toList.map fun v => printValue n s v) ++ ">"
         | some (.table _) => "<hash-table>"
         | some (.record b vs) =>
           "#S(" ++ String.intercalate " " (b :: vs.map fun v => printValue n s v) ++ ")"

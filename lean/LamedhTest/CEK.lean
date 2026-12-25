@@ -146,7 +146,7 @@ theorem set_good {s : Store} (h : s.Closed) {l : Nat} {bs bs' k}
 /-- The contents of an array or a hash table may change. -/
 theorem box_good {s : Store} (h : s.Closed) {l : Nat} {c d : Cell} (hl : s.cells l = some d)
     (hd : ∀ bs k, d ≠ .env bs k)
-    (hc : (∃ vs, c = .array vs) ∨ ∃ t, c = .table t) : Good s (s.set l c) := by
+    (hc : (∃ t vs, c = .array t vs) ∨ ∃ t, c = .table t) : Good s (s.set l c) := by
   have hx : Ext s (s.set l c) := by
     intro m cs j hm
     have he : m ≠ l := by
@@ -161,15 +161,15 @@ theorem box_good {s : Store} (h : s.Closed) {l : Nat} {c d : Cell} (hl : s.cells
   refine ⟨⟨fun n hge => Store.cells_ge _ hge, ?_, ?_, ?_⟩, hx⟩
   · intro m bs p r hm
     rcases key _ _ hm with he | hm
-    · rcases hc with ⟨_, rfl⟩ | ⟨_, rfl⟩ <;> cases he
+    · rcases hc with ⟨_, _, rfl⟩ | ⟨_, rfl⟩ <;> cases he
     · exact hx.isEnv (h.root m bs p r hm)
   · intro m ps r body ρ hm
     rcases key _ _ hm with he | hm
-    · rcases hc with ⟨_, rfl⟩ | ⟨_, rfl⟩ <;> cases he
+    · rcases hc with ⟨_, _, rfl⟩ | ⟨_, rfl⟩ <;> cases he
     · exact hx.isEnv (h.closure m ps r body ρ hm)
   · intro m o e body ρ hm
     rcases key _ _ hm with he | hm
-    · rcases hc with ⟨_, rfl⟩ | ⟨_, rfl⟩ <;> cases he
+    · rcases hc with ⟨_, _, rfl⟩ | ⟨_, rfl⟩ <;> cases he
     · exact hx.isEnv (h.operative m o e body ρ hm)
 
 /-- An environment has a root, which is an environment. -/
@@ -238,6 +238,11 @@ theorem has_slotSet {bs j v bs'} (h : slotSet bs j v = some bs') (x : String) :
 theorem raise_good {s : Store} (h : s.Closed) (m : String) : GoodO s (raise m s) :=
   alloc_good h _ trivial
 
+theorem setFlag_good {s : Store} (h : s.Closed) (f : String) : Good s (s.setFlag f) := by
+  unfold Store.setFlag; split
+  · exact Good.refl h
+  · exact (Good.refl h).congr rfl rfl
+
 theorem quoteDatum_good (d : Datum.Datum) : ∀ {s : Store}, s.Closed → Good s (quoteDatum s d).2 := by
   induction d with
   | cons a d iha ihd =>
@@ -246,6 +251,14 @@ theorem quoteDatum_good (d : Datum.Datum) : ∀ {s : Store}, s.Closed → Good s
     have h₂ := ihd h₁.1
     exact (h₁.trans h₂).trans (alloc_good h₂.1 _ trivial)
   | str x => intro s h; exact alloc_good h _ trivial
+  | float x wide =>
+    intro s h
+    simp only [quoteDatum]
+    split
+    · exact setFlag_good h _
+    · exact Good.refl h
+  | array d ih => intro s h; exact (ih h).trans (alloc_good (ih h).1 _ trivial)
+  | record b d ih => intro s h; exact (ih h).trans (alloc_good (ih h).1 _ trivial)
   | _ => intro s h; exact Good.refl h
 
 theorem allocList_good (vs : List Value) : ∀ {s : Store}, s.Closed → Good s (allocList s vs).2 := by
@@ -309,16 +322,28 @@ theorem arithFold_good (nm op ex) (vs : List Value) : ∀ (acc) {s : Store}, s.C
       exact GoodO.trans this (ih _ this.1)
     | _ => exact raise_good h _
 
+theorem arith_good (nm k) {i : List Value → Store → Outcome} {s : Store} (h : s.Closed)
+    (hi : ∀ vs, GoodO s (i vs s)) (vs : List Value) : GoodO s (arith nm k i vs s) := by
+  unfold arith
+  repeat' split
+  · exact Good.refl h
+  · exact raise_good h _
+  · exact hi _
+
+theorem subInts_good (vs : List Value) {s : Store} (h : s.Closed) : GoodO s (subInts vs s) := by
+  unfold subInts
+  repeat' split
+  all_goals first
+    | exact raise_good h _
+    | exact arithFold_good _ _ _ _ _ h
+    | exact setFlag_good h _
+    | exact Good.refl h
+
 theorem flagOp_good (a b : String) {k : Store → String → Outcome} {s : Store} (h : s.Closed)
     (hk : ∀ f, GoodO s (k s f)) (vs : List Value) : GoodO s (flagOp a b k vs s) := by
   unfold flagOp
   repeat' split
   all_goals first | exact raise_good h _ | exact hk _
-
-theorem setFlag_good {s : Store} (h : s.Closed) (f : String) : Good s (s.setFlag f) := by
-  unfold Store.setFlag; split
-  · exact Good.refl h
-  · exact (Good.refl h).congr rfl rfl
 
 theorem kapply_good (p : KPrim) (vs : List Value) {s : Store} (h : s.Closed) :
     GoodO s (p.apply vs s) := by
@@ -330,9 +355,10 @@ theorem kapply_good (p : KPrim) (vs : List Value) {s : Store} (h : s.Closed) :
   case write => exact (Good.refl h).congr rfl rfl
   case fail => exact raise_good h _
   case list vs => exact allocList_good vs h
+  case datum d => exact quoteDatum_good d h
   case setArray =>
     split
-    · exact box_good h (by assumption) (fun _ _ => Cell.noConfusion) (.inl ⟨_, rfl⟩)
+    · exact box_good h (by assumption) (fun _ _ => Cell.noConfusion) (.inl ⟨_, _, rfl⟩)
     · exact raise_good h _
   case setTable =>
     split
@@ -344,17 +370,11 @@ theorem primApply_good (p : Prim) (vs : List Value) {s : Store} (h : s.Closed) :
     GoodO s (p.apply vs s) := by
   cases p <;> simp only [Prim.apply]
   case k => exact kapply_good _ _ h
-  case add | mul => exact arithFold_good _ _ _ _ _ h
+  case add | mul => exact arith_good _ _ h (fun _ => arithFold_good _ _ _ _ _ h) _
+  case sub => exact arith_good _ _ h (fun _ => subInts_good _ h) _
   case setFlag => apply flagOp_good _ _ h; intro f; exact setFlag_good h f
   case clearFlag => apply flagOp_good _ _ h; intro f; exact (Good.refl h).congr rfl rfl
   case flagSetP => apply flagOp_good _ _ h; intro f; exact Good.refl h
-  case sub =>
-    repeat' split
-    all_goals first
-      | exact raise_good h _
-      | exact arithFold_good _ _ _ _ _ h
-      | exact setFlag_good h _
-      | exact Good.refl h
   all_goals
     try unfold carCdr
     try unfold lessChain

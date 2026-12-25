@@ -62,7 +62,7 @@ def idMap : LocMap := ⟨id, fun _ => True, fun _ _ _ _ h => h⟩
 
 theorem val_refl (v : Value) : idMap.val v v := by
   cases v with
-  | int _ => rfl
+  | int _ | char _ | float _ => rfl
   | sym _ => rfl
   | nil => trivial
   | loc _ => exact ⟨trivial, rfl⟩
@@ -94,7 +94,7 @@ theorem cell_refl (c : Cell) : idMap.cell c c := by
   | unwrapped v => exact val_refl v
   | prim _ => rfl
   | condition _ d => exact ⟨rfl, val_refl d⟩
-  | array vs => exact vals_refl vs.toList
+  | array _ vs => exact ⟨rfl, vals_refl vs.toList⟩
   | table es => exact entries_refl es
   | record _ vs => exact ⟨rfl, vals_refl vs⟩
 
@@ -126,6 +126,8 @@ theorem outcomeEqInt : Spec.OutcomeEqInt := by
   intro ρ x w s t ⟨m, _, hv⟩
   cases w with
   | int y => exact congrArg Value.int hv.symm
+  | char _ => exact hv.elim
+  | float _ => exact hv.elim
   | sym _ => exact hv.elim
   | nil => exact hv.elim
   | loc _ => exact hv.elim
