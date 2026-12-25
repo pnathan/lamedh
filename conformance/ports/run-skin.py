@@ -102,6 +102,10 @@ def read_cases():
 
 
 UNBOUND = 'unbound variable: '
+# How Lean says that it lacks something.
+LACKS = (UNBOUND, 'Function not found: ', 'core error: ')
+# A form that Core refuses, which is an error in Rust too.
+MALFORMED = re.compile('core error: malformed ')
 
 
 def main():
@@ -164,9 +168,9 @@ def main():
             if g != want:
                 return f'got {g[:200]}, want {want}'
             # An ERROR because Lean lacks a name is no agreement.
-            if g == 'ERROR' and reason.startswith(UNBOUND):
+            if g == 'ERROR' and reason.startswith(LACKS) and not MALFORMED.match(reason):
                 _, _, rust = run([args.rust, '--sandbox', '-s', source], args.timeout)
-                if UNBOUND not in rust:
+                if UNBOUND not in rust and 'Function not found: ' not in rust:
                     return reason
             return None
         return [judge(c, g, w) for c, g, w in zip(chunk, got, why)]
