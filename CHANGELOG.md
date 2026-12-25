@@ -4,19 +4,6 @@
   `(host-features)`, and `(require 'host)` gives `host-case`. It names itself
   `lean`.
 
-- **Lean Lamedh: modules, files and typed definitions (#1021).** `require`
-  loads the optional library modules, `read-file`, `file-exists-p` and
-  `read-string` work, `with-capabilities` takes a computed list,
-  `check-type` of a form (by the portable checker) and
-  `defun-typed` (which defines the untyped function) and `exit`
-  (an error inside a fence, as in Rust) are defined.
-  `skin/lamedh FILE [ARG...]` now passes the arguments after the program as
-  `*ARGV*` instead of loading them as further files. Still unsupported: the
-  native compiler (`explain-compile`), fuel, sockets, and the host builtins
-  that write, list or load files, run a shell or call the operating system. 48 of the 54
-  programs in `examples/` now give Rust's stdout and exit status.
-
-
 - **The `net-tls` cargo feature compiles again (#1032).**
 
 - **Performance: a request on a reused HTTP connection no longer takes an
@@ -27,6 +14,7 @@
   not buffered: nothing needs a flush that did not need one before. A program
   that makes many small writes now sends many small packets; join them first
   if that matters.
+
 - **Lean Lamedh gains builtins that Rust has (#1017).** `define`, `defun*`,
   `explode`, `implode`, `maknam`, `index`, `plist`, `evlis`, `evcon`,
   `hash-code`, `set-bang`, `extension-type`, `features`, `sexpr-rename`,
@@ -43,7 +31,7 @@
   architecture and compiled-in facilities (`lamedh`, `linux`, `unix`,
   `x86-64`, `threads`, `sockets`, ...), so a `#+linux` form that was skipped
   before is now read. `(require 'host)` adds `host-case` and
-  `host-feature-p`, for programs and the optional library.
+  `host-feature-p`, for programs and the optional library. Rust only.
 
 - **The Core elaborator takes `while`, `for`, `function`, quasiquote and
   `defmacro` (#811).** `(require 'elaborate)` turns them into Core terms that
@@ -126,6 +114,17 @@
   division and bits, output, and `eval` of `setq`, `function` and
   `handler-case`. Not supported: `float32` and transcendental functions
   (#1019). Rust behavior is unchanged.
+- **Lean Lamedh: modules, files and typed definitions (#1021).** `require`
+  loads the optional library modules, `read-file`, `file-exists-p` and
+  `read-string` work, `with-capabilities` takes a computed list,
+  `check-type` of a form (by the portable checker) and
+  `defun-typed` (which defines the untyped function) and `exit`
+  (an error inside a fence, as in Rust) are defined.
+  `skin/lamedh FILE [ARG...]` now passes the arguments after the program as
+  `*ARGV*` instead of loading them as further files. Still unsupported: the
+  native compiler (`explain-compile`), fuel, sockets, and the host builtins
+  that write, list or load files, run a shell or call the operating system. 48 of the 54
+  programs in `examples/` now give Rust's stdout and exit status.
 - **Lean Lamedh has dynamic variables, so restarts work (#1020).**
   `defdynamic`/`defvar` names are bound dynamically by `let`, `let*`,
   parameters, `prog` and `for`, and `lib/16-conditions.lisp` restarts run. A
