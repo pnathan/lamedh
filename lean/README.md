@@ -34,12 +34,18 @@ Lamedh programs.
   the one they are written in, and cannot be passed to `apply`, `funcall` or
   `mapcar`; `hash-code` gives other numbers than Rust (equal values still hash
   alike); `array-fma!` rounds twice on floats; `defun*` is always an
-  interpreted lambda. `exit` is refused inside a fence, but a program that
-  throws the runner's own tag `$k-exit` still ends the run from there. Names of
-  the reference that are unbound here include `read`, `read-all-positioned`,
-  `current-environment`, `optimize`, `describe`, `float-equal`, `float-lessp`,
-  `float-greaterp`, the regular expression builtins, and what introspects the
-  compiler.
+  interpreted lambda; a `read-string` parse error has no position. `exit` is
+  refused inside a fence, but a program that throws the runner's own tag
+  `$k-exit` still ends the run from there. Names of the reference that are
+  unbound here include `read`, `read-all-positioned`, `current-environment`,
+  `optimize`, `describe`, `float-equal`, `float-lessp`, `float-greaterp`, and
+  what introspects the compiler.
+  Regular expressions are a subset: POSIX and Unicode classes, class set
+  operations, the `x` flag, and `\d`, `\w`, `\b` or `(?i)` on a character
+  outside ASCII are errors; a compiled regex prints as a record, and the
+  message for a bad pattern differs after its first colon. Two compiled from one
+  pattern are not `equal`, `{0}` over a group is refused, and matching takes
+  about a millisecond a character.
 - **Slow**: this is a definition that runs, not an implementation. Loading
   the world takes about 2 s, and a program can take some hundred times as
   long as in Rust (`examples/n-queens`: 35 s against 0.5 s, #1022).

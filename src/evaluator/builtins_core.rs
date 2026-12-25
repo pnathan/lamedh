@@ -8,7 +8,7 @@ pub(super) fn apply_apply(
     match &func {
         LispVal::Macro(m) => {
             let expanded = expand_macro(m, &values, env)?;
-            eval(&expanded, env)
+            super::expand::eval(&expanded, env)
         }
         _ => apply(&func, &values, env),
     }
@@ -1680,6 +1680,65 @@ fn sexpr_rename(form: &LispVal, table: &HashMap<LispVal, LispVal>) -> LispVal {
 }
 
 /// Extract a feature name (symbol or string) from a single-argument builtin.
+/// The host capability names, in the order `capabilities-effective`
+/// (`lib/22-guard.lisp`) lists them.
+const HOST_CAPABILITIES: &[&str] = &[
+    "READ-FS",
+    "CREATE-FS",
+    "TEMP-FS",
+    "SHELL",
+    "IO",
+    "NET-DNS",
+    "NET-CONNECT",
+    "NET-LISTEN",
+    "OS-ENV",
+    "OS-ENV-WRITE",
+    "OS-PROCESS",
+    "OS-SIGNAL",
+];
+
+/// `(require-capability cap)`: T when `cap` is effective, otherwise a catchable
+/// "capability denied" error. Effective are the host's grants and the custom
+/// capabilities modules registered, both limited by the fences around the call.
+pub(super) fn require_capability(
+    cap: &LispVal,
+    env: &Shared<Environment>,
+) -> Result<LispVal, LispError> {
+    use crate::evaluator::core::cap_mask_allows;
+    let mut effective: Vec<LispVal> = HOST_CAPABILITIES
+        .iter()
+        .filter(|name| env.feature_enabled(name) && cap_mask_allows(name))
+        .map(|name| LispVal::Symbol(env.intern_symbol(name)))
+        .collect();
+    let mut custom = env.global_value("$CUSTOM-CAPABILITIES");
+    while let Some(LispVal::Cons(ref cell)) = custom {
+        if let LispVal::Symbol(s) = &cell.car
+            && cap_mask_allows(&s.borrow().name)
+        {
+            effective.push(cell.car.clone());
+        }
+        let rest = cell.cdr.clone();
+        custom = Some(rest);
+    }
+    if effective.contains(cap) {
+        return Ok(LispVal::Symbol(env.intern_symbol("T")));
+    }
+    let shown = match cap {
+        LispVal::String(s) => s.to_string(),
+        other => crate::printer::print(other),
+    };
+    let message = format!(
+        "capability denied: {shown} (effective: {})",
+        crate::printer::print(&vec_to_list(effective))
+    );
+    Err(LispError::Signaled(Box::new(LispVal::Error(Shared::new(
+        crate::ErrorObj {
+            message,
+            data: LispVal::Nil,
+        },
+    )))))
+}
+
 pub(super) fn feature_name_arg(args: &[LispVal], who: &str) -> Result<String, LispError> {
     if args.len() != 1 {
         return Err(LispError::Generic(format!(

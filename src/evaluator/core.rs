@@ -224,16 +224,6 @@ pub(crate) fn charge_kernel_fuel() -> Result<(), LispError> {
     })
 }
 
-/// Charge `n` kernel fuel steps one at a time, with exactly the
-/// exhaustion and grace semantics of `n` calls to [`charge_kernel_fuel`]
-/// (used to replay a cached macro expansion's cost, #427).
-pub(crate) fn charge_kernel_fuel_n(n: u64) -> Result<(), LispError> {
-    for _ in 0..n {
-        charge_kernel_fuel()?;
-    }
-    Ok(())
-}
-
 // ---------------------------------------------------------------------------
 // Backtraces (pay-mostly-on-error). A thread-local stack of NAMED call
 // frames: each `run_trampoline` entry is one potential frame slot (its base
@@ -561,7 +551,7 @@ pub(super) fn eval_operands(
     while let LispVal::Cons(cell) = cur {
         let car = &cell.car;
         let cdr = &cell.cdr;
-        out.push(eval(car, env)?);
+        out.push(interp(car, env)?);
         cur = cdr;
     }
     if *cur != LispVal::Nil {
@@ -603,6 +593,25 @@ pub(super) fn check_bindable(name: &str, context: &str) -> Result<(), LispError>
     } else {
         Ok(())
     }
+}
+
+/// [`check_bindable`] for a form that writes a global binding: also reject the
+/// name a guard fence locks while one is active (#783). The write itself is
+/// refused in `environment.rs`; this turns the refusal into an error.
+pub(super) fn check_definable(name: &str, context: &str) -> Result<(), LispError> {
+    check_bindable(name, context)?;
+    if crate::environment::fence_refuses(name) {
+        return Err(locked_error(context));
+    }
+    Ok(())
+}
+
+/// The error for a refused write to the name a fence locks.
+pub(super) fn locked_error(context: &str) -> LispError {
+    LispError::Generic(format!(
+        "{context}: cannot rebind {} inside a with-fuel or with-capabilities fence",
+        crate::environment::LOCKED_CHECK
+    ))
 }
 
 /// Reject unsupported lambda-list keywords (`&OPTIONAL`, `&KEY`, ...) so they
