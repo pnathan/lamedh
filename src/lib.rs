@@ -1217,6 +1217,7 @@ pub struct SetTarget {
 /// the M1' unified trampoline), and the payoff of compiling them is low
 /// relative to the correctness risk (`prog`/`go` in particular doesn't map
 /// onto this tree-shaped IR without a larger, M3-scale redesign).
+/// | `MacroCall` | a macro call and its expansion (#814) |
 /// | `Interp`| fallback to tree-walker |
 #[derive(Debug)]
 pub enum Code {
@@ -1317,24 +1318,16 @@ pub enum Code {
         args: Vec<Shared<Code>>,
         /// Original AST form for the macro/fexpr/vau fallback path.
         original: LispVal,
-        /// Per-call-site macro expansion cache (issue #460).
-        ///
-        /// `None` until the callee first evaluates to a `LispVal::Macro`.
-        /// On a cache hit (`Shared::ptr_eq` between the cached
-        /// `CachedExpansion::macro_id` and the freshly evaluated callee),
-        /// execution resumes straight from `code` — the macro body never
-        /// re-runs. On a miss (first expansion, or the binding was
-        /// redefined), `expand_macro` runs fresh, and only on `Ok` is the
-        /// result compiled and stored here; an expansion that errors is
-        /// never cached, so the next call retries. `fexpr`/`vau` dispatch
-        /// never touches this slot — only macros are cached, by design
-        /// (their semantics require staying fresh every call).
-        ///
-        /// Reset to `None` by `fork_world`'s `copy_code`: a cached
-        /// expansion's `code` and `macro_id` hold prototype-world symbol
-        /// cells, so carrying it into a forked world would be a
-        /// cross-world identity leak.
-        expansion: SharedCell<Option<CachedExpansion>>,
+    },
+    /// A call of a macro named by a global symbol, expanded when the code
+    /// around it was elaborated (#814).
+    MacroCall {
+        /// The macro's name.
+        sym: Shared<SharedCell<Symbol>>,
+        /// The call as written, for expanding it again.
+        original: LispVal,
+        /// The macro that was expanded and the code of its expansion.
+        site: SharedCell<MacroSite>,
     },
     /// `(setq v1 e1 v2 e2 …)` — evaluate each `ei` in order and store it into
     /// `vi` (created in the current environment if not already bound,
@@ -1541,26 +1534,19 @@ impl PartialEq for Macro {
     }
 }
 
-/// A memoized, per-call-site macro expansion (issue #460).
+/// What a [`Code::MacroCall`] was expanded to, and from which macro.
 ///
-/// Stored in `Code::Call::expansion`. `macro_id` is the exact `Shared<Macro>`
-/// whose expansion `code` (already `compile`d) was cached; a cache hit
-/// requires `Shared::ptr_eq` against the call site's freshly evaluated
-/// callee, so redefining the macro (which produces a new `Shared<Macro>`)
-/// invalidates the cache automatically on the next call — no reverse index
-/// or redefinition hook needed. Never populated from a failed expansion:
-/// an error is never cached, so the next call always re-attempts expansion.
+/// The code is valid while the name still has that macro as its value,
+/// compared by identity (`Shared::ptr_eq`). Redefining the macro makes a new
+/// `Shared<Macro>`, so the next call expands again.
 #[derive(Debug, Clone)]
-pub struct CachedExpansion {
-    /// Identity of the macro this expansion was computed from.
-    pub macro_id: Shared<Macro>,
-    /// The compiled expansion, ready to `ExecTail`.
-    pub code: Shared<Code>,
-    /// Kernel steps the expansion took, when fuel was armed while it ran
-    /// (`None`: expanded unmetered). A metered cache hit charges exactly
-    /// this many steps, so cached and uncached evaluation — the compiled
-    /// tier and the tree-walker — reckon the same fuel (#427).
-    pub steps: Option<u64>,
+pub struct MacroSite {
+    /// The macro that was expanded; `None` when the name was no macro any more
+    /// and `code` is a function call.
+    pub expanded: Option<Shared<Macro>>,
+    /// The compiled expansion. `None` when expanding signalled an error: the
+    /// call expands again and signals it.
+    pub code: Option<Shared<Code>>,
 }
 
 /// The function signature for host-registered (native) Lisp callables.
@@ -1714,8 +1700,8 @@ pub enum LispVal {
     Fexpr(Box<Fexpr>),
     /// A macro (code-returning function).  See [`Macro`].
     ///
-    /// `Shared`, not `Box` (issue #460): a compiled call site caches its
-    /// expansion keyed on the identity of the macro value it expanded
+    /// `Shared`, not `Box` (issue #460): a compiled call site keeps its
+    /// expansion for as long as the name has the macro it expanded
     /// (`Shared::ptr_eq`), so the macro binding itself needs a stable
     /// pointer identity to compare against on every call. `PartialEq`
     /// stays structural (see `impl PartialEq for Macro`) — `EQUAL` on two
@@ -1736,6 +1722,9 @@ pub enum LispVal {
     /// Holds a [`LispVal::Lambda`], [`LispVal::Builtin`] or
     /// [`LispVal::Native`].
     Unwrapped(Shared<LispVal>),
+    /// Compiled code in place of an evaluated subform, inside a form that the
+    /// compiler left to the tree-walker (#814). Never the value of a program.
+    Code(Shared<Code>),
     /// A cons cell: one [`Shared`] allocation holding both children (a
     /// [`ConsCell`]), so building a cell is one allocation and the handle is
     /// one word. Cloning a list is an O(1) refcount bump instead of a deep
@@ -3272,6 +3261,7 @@ impl fmt::Debug for LispVal {
             LispVal::Vau(_) => write!(f, "Vau(...)"),
             LispVal::Wrapped(op) => write!(f, "Wrapped({op:?})"),
             LispVal::Unwrapped(func) => write!(f, "Unwrapped({func:?})"),
+            LispVal::Code(_) => write!(f, "Code(...)"),
             LispVal::Cons(cell) => {
                 let car = &cell.car;
                 let cdr = &cell.cdr;
@@ -3332,6 +3322,7 @@ impl LispVal {
             LispVal::Vau(v) => LispVal::Vau(v.clone()),
             LispVal::Wrapped(op) => LispVal::Wrapped(op.clone()),
             LispVal::Unwrapped(func) => LispVal::Unwrapped(func.clone()),
+            LispVal::Code(c) => LispVal::Code(c.clone()),
             LispVal::Cons(c) => LispVal::Cons(c.clone()),
             LispVal::Nil => LispVal::Nil,
             LispVal::HashTable(h) => LispVal::HashTable(h.clone()),
@@ -3451,6 +3442,7 @@ impl PartialEq for LispVal {
             (LispVal::Vau(a), LispVal::Vau(b)) => a == b,
             (LispVal::Wrapped(a), LispVal::Wrapped(b)) => a == b,
             (LispVal::Unwrapped(a), LispVal::Unwrapped(b)) => a == b,
+            (LispVal::Code(a), LispVal::Code(b)) => Shared::ptr_eq(a, b),
             (LispVal::Native(a), LispVal::Native(b)) => Shared::ptr_eq(a, b),
             (LispVal::Environment(a), LispVal::Environment(b)) => Shared::ptr_eq(a, b),
             (LispVal::Array(a), LispVal::Array(b)) => Shared::ptr_eq(a, b),
@@ -3560,6 +3552,7 @@ impl Hash for LispVal {
             LispVal::Wrapped(inner) | LispVal::Unwrapped(inner) => {
                 inner.hash(state);
             }
+            LispVal::Code(c) => Shared::as_ptr(c).hash(state),
             #[cfg(feature = "concurrency")]
             LispVal::Channel(c) => std::sync::Arc::as_ptr(c).hash(state),
         }

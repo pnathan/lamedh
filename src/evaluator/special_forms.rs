@@ -73,10 +73,10 @@ pub(super) fn eval_for(rest: &LispVal, env: &Shared<Environment>) -> Result<TcoS
             ))),
         }
     };
-    let start = as_int(&eval(&spec[1], env)?, "start")?;
-    let end = as_int(&eval(&spec[2], env)?, "end")?;
+    let start = as_int(&interp(&spec[1], env)?, "start")?;
+    let end = as_int(&interp(&spec[2], env)?, "end")?;
     let step = if spec.len() == 4 {
-        as_int(&eval(&spec[3], env)?, "step")?
+        as_int(&interp(&spec[3], env)?, "step")?
     } else {
         1
     };
@@ -111,7 +111,7 @@ pub(super) fn eval_for(rest: &LispVal, env: &Shared<Environment>) -> Result<TcoS
             loop_env.set_id(var_id, LispVal::Number(i));
         }
         for form in body {
-            eval(form, &loop_env)?;
+            interp(form, &loop_env)?;
         }
         // Guard against overflow so a runaway step can't panic in release-with-checks
         // or silently wrap into an infinite loop.
@@ -137,12 +137,12 @@ pub(super) fn eval_while(rest: &LispVal, env: &Shared<Environment>) -> Result<Tc
         let body_list = &cell.cdr;
         let body_forms = list_to_vec_ctx(body_list, "WHILE body")?;
         loop {
-            let test = eval(cond_expr, env)?;
+            let test = interp(cond_expr, env)?;
             if !is_truthy(&test) {
                 break;
             }
             for form in &body_forms {
-                eval(form, env)?;
+                interp(form, env)?;
             }
         }
         Ok(TcoStep::Done(Ok(LispVal::Nil)))
@@ -224,7 +224,7 @@ fn apply_indirect_step(
                 let (f, values) = spread_apply(&args, env)?;
                 if let LispVal::Macro(m) = &f {
                     let expanded = expand_macro(m, &values, env)?;
-                    return Ok(TcoStep::TailCall(expanded, env.clone()));
+                    return whole_form_step(&expanded, env);
                 }
                 args = crate::environment::SlotVec::from_vec(values);
                 f
@@ -232,7 +232,7 @@ fn apply_indirect_step(
             LispVal::Builtin(BuiltinFunc::Eval)
                 if let [form, LispVal::Environment(e)] = &args[..] =>
             {
-                return Ok(TcoStep::TailCall(form.clone(), e.clone()));
+                return whole_form_step(form, e);
             }
             LispVal::Builtin(BuiltinFunc::Funcall | BuiltinFunc::Eval) => {
                 return Ok(TcoStep::Done(apply_owned(&func, args, env)));
@@ -259,7 +259,7 @@ pub(super) fn apply_unevaluated(
     if let LispVal::Macro(m) = func {
         let args_list = list_to_vec_ctx(rest, "MACRO")?;
         let expanded = expand_macro(m, &args_list, env)?;
-        return Ok(TcoStep::TailCall(expanded, env.clone()));
+        return whole_form_step(&expanded, env);
     }
 
     if let LispVal::Vau(vau) = func {
@@ -397,8 +397,11 @@ fn eval_application(
     rest: &LispVal,
     env: &Shared<Environment>,
 ) -> Result<TcoStep, LispError> {
-    let func = eval(first, env)?;
+    let func = interp(first, env)?;
 
+    if matches!(func, LispVal::Macro(_)) {
+        check_macro_head(first, env)?;
+    }
     // Macros and operatives: pass unevaluated args to the shared dispatcher.
     if matches!(func, LispVal::Macro(_)) || takes_operands(&func) {
         check_named_arity_unevaluated(first, &func, rest)?;
@@ -591,6 +594,9 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
         | LispVal::Port(_)
         | LispVal::NetHandle(_)
         | LispVal::OsChild(_) => Ok(TcoStep::Done(Ok(val.clone()))),
+        // An evaluated subform that was elaborated with the form around it
+        // (#814): one step, like the form it replaces.
+        LispVal::Code(code) => super::compile::exec_step(code, env),
         #[cfg(feature = "concurrency")]
         LispVal::Channel(_) => Ok(TcoStep::Done(Ok(val.clone()))),
 
@@ -667,7 +673,7 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
                                 LispVal::Cons(cell7) => {
                                     let test = &cell7.car;
                                     let body = &cell7.cdr;
-                                    let predicate_result = eval(test, env)?;
+                                    let predicate_result = interp(test, env)?;
                                     if is_truthy(&predicate_result) {
                                         // `(test)` with no body returns the test value.
                                         let mut b = body;
@@ -686,7 +692,7 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
                                                             env.clone(),
                                                         ));
                                                     }
-                                                    eval(form, env)?;
+                                                    interp(form, env)?;
                                                     b = next;
                                                 }
                                                 _ => {
@@ -722,7 +728,7 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
                             && c3.cdr == LispVal::Nil
                         {
                             // Evaluate condition normally (non-tail), then TCO into the branch.
-                            let cond_result = eval(&c1.car, env)?;
+                            let cond_result = interp(&c1.car, env)?;
                             let next_val = if is_truthy(&cond_result) {
                                 c2.car.clone()
                             } else {
@@ -738,7 +744,7 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
                         let mut last_val = LispVal::Symbol(env.intern_symbol("T"));
                         let forms = list_to_vec_ctx(rest, "AND")?;
                         for form in forms {
-                            last_val = eval(&form, env)?;
+                            last_val = interp(&form, env)?;
                             if !is_truthy(&last_val) {
                                 return Ok(TcoStep::Done(Ok(LispVal::Nil)));
                             }
@@ -748,7 +754,7 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
                     SpecialForm::Or => {
                         let forms = list_to_vec_ctx(rest, "OR")?;
                         for form in forms {
-                            let v = eval(&form, env)?;
+                            let v = interp(&form, env)?;
                             if is_truthy(&v) {
                                 return Ok(TcoStep::Done(Ok(v)));
                             }
@@ -766,10 +772,10 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
                                 "unwind-protect requires a body form".to_string(),
                             ))));
                         }
-                        let result = eval(&forms[0], env);
+                        let result = interp(&forms[0], env);
                         for cleanup in &forms[1..] {
                             // Cleanup errors shadow nothing: run them for effect.
-                            let _ = eval(cleanup, env);
+                            let _ = interp(cleanup, env);
                         }
                         Ok(TcoStep::Done(result))
                     }
@@ -783,10 +789,10 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
                                 "catch requires a tag".to_string(),
                             ))));
                         }
-                        let tag = eval(&forms[0], env)?;
+                        let tag = interp(&forms[0], env)?;
                         let mut last = LispVal::Nil;
                         for form in &forms[1..] {
-                            match eval(form, env) {
+                            match interp(form, env) {
                                 Ok(v) => last = v,
                                 Err(LispError::Throw {
                                     tag: thrown_tag,
@@ -814,8 +820,8 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
                                     .to_string(),
                             ))));
                         }
-                        let tag = eval(&forms[0], env)?;
-                        let value = eval(&forms[1], env)?;
+                        let tag = interp(&forms[0], env)?;
+                        let value = interp(&forms[1], env)?;
                         Ok(TcoStep::Done(Err(LispError::Throw {
                             tag: Box::new(tag),
                             value: Box::new(value),
@@ -840,7 +846,7 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
                         };
                         let mut last = LispVal::Nil;
                         for form in &forms[1..] {
-                            match eval(form, env) {
+                            match interp(form, env) {
                                 Ok(v) => last = v,
                                 Err(LispError::ReturnFrom { name: rname, value }) => {
                                     if rname == name {
@@ -873,7 +879,7 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
                             }
                         };
                         let value = if forms.len() >= 2 {
-                            eval(&forms[1], env)?
+                            interp(&forms[1], env)?
                         } else {
                             LispVal::Nil
                         };
@@ -895,7 +901,7 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
                             ))));
                         }
                         let bt_base = crate::evaluator::core::bt_depth();
-                        let condition = match eval(&forms[0], env) {
+                        let condition = match interp(&forms[0], env) {
                             Ok(v) => return Ok(TcoStep::Done(Ok(v))),
                             Err(LispError::Signaled(c)) => {
                                 // Catching consumes the error's frames into
@@ -926,7 +932,7 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
                             }
                             let mut last = LispVal::Nil;
                             for form in &clause[2..] {
-                                last = eval(form, &handler_env)?;
+                                last = interp(form, &handler_env)?;
                             }
                             Ok(TcoStep::Done(Ok(last)))
                         }
@@ -948,7 +954,7 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
                             // Taken before the value is evaluated so a failed
                             // def never leaves the marker set.
                             let keep_edition = take_keep_typed_edition(s);
-                            let v = eval(&args[1], env)?;
+                            let v = interp(&args[1], env)?;
                             if args.len() == 3 {
                                 if let LispVal::String(doc) = &args[2] {
                                     s.borrow_mut().plist.insert(
@@ -1020,7 +1026,7 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
                         env.mark_dynamic(name.clone());
 
                         // Evaluate initial value
-                        let value = eval(&args[1], env)?;
+                        let value = interp(&args[1], env)?;
 
                         // Install initial value directly in the symbol's global value
                         // cell. With shallow binding the cell IS the authoritative
@@ -1146,6 +1152,10 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
 
                             if !matches!(
                                 expr_val,
+                                // Elaborated with the form around it.
+                                LispVal::Code(_)
+                            ) && !matches!(
+                                expr_val,
                                 LispVal::Cons(c)
                                     if matches!(
                                         &c.car,
@@ -1159,7 +1169,7 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
                             }
 
                             let new_env = Environment::new_child(env);
-                            let func = eval(expr_val, &new_env)?;
+                            let func = interp(expr_val, &new_env)?;
                             match func {
                                 LispVal::Lambda(_) => {
                                     new_env.set(name_sym.borrow().name.clone(), func.clone());
@@ -1185,11 +1195,11 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
                         // DEFINE may be called with or without a quote:
                         //   (define '((name val) ...))  — evaluate (strips the quote)
                         //   (define  ((name val) ...))  — raw list, use directly
-                        let def_list_val = match &defs[0] {
+                        let (def_list_val, quoted) = match &defs[0] {
                             LispVal::Cons(c) if matches!(&c.car, LispVal::Symbol(s) if s.borrow().name == "QUOTE") => {
-                                eval(&defs[0], env)?
+                                (interp(&defs[0], env)?, true)
                             }
-                            _ => defs[0].clone(),
+                            _ => (defs[0].clone(), false),
                         };
                         let def_list = list_to_vec_ctx(&def_list_val, "DEFINE definitions")?;
                         let mut defined_names = vec![];
@@ -1205,7 +1215,12 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
                                 if let Err(e) = check_definable(&name, "DEFINE") {
                                     return Ok(TcoStep::Done(Err(e)));
                                 }
-                                let v = eval(&def_pair[1], env)?;
+                                // Quoted definitions are data: not expanded yet.
+                                let v = if quoted {
+                                    super::expand::eval(&def_pair[1], env)?
+                                } else {
+                                    interp(&def_pair[1], env)?
+                                };
                                 env.set(name.clone(), v.clone());
                                 // Also set EXPR on the symbol's plist (Lisp 1.5: define = deflist[x;EXPR])
                                 s.borrow_mut().plist.insert("EXPR".to_string(), v);
@@ -1286,7 +1301,7 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
                                 "with-fuel requires a budget and body".to_string(),
                             ))));
                         }
-                        let budget = match eval(&forms[0], env) {
+                        let budget = match interp(&forms[0], env) {
                             Ok(LispVal::Number(n)) if n >= 0 => n as u64,
                             Ok(other) => {
                                 return Ok(TcoStep::Done(Err(LispError::Generic(format!(
@@ -1299,7 +1314,7 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
                         crate::evaluator::core::fuel_fence_enter(budget);
                         let mut result = Ok(LispVal::Nil);
                         for f in &forms[1..] {
-                            result = eval(f, env);
+                            result = interp(f, env);
                             if result.is_err() {
                                 break;
                             }
@@ -1328,7 +1343,7 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
                                 "with-capabilities requires a capability list and body".to_string(),
                             ))));
                         }
-                        let requested = match eval(&forms[0], env) {
+                        let requested = match interp(&forms[0], env) {
                             Ok(v) => v,
                             Err(e) => return Ok(TcoStep::Done(Err(e))),
                         };
@@ -1377,7 +1392,7 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
                         let saved_flags = env.flags_snapshot();
                         let mut result = Ok(LispVal::Nil);
                         for f in &forms[1..] {
-                            result = eval(f, env);
+                            result = interp(f, env);
                             if result.is_err() {
                                 break;
                             }
@@ -1471,7 +1486,7 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
                         let args = list_to_vec_ctx(rest, "JIT-OPTIMIZE")?;
                         let sym = match args.first() {
                             Some(LispVal::Symbol(s)) => Some(s.clone()),
-                            Some(form) => match eval(form, env)? {
+                            Some(form) => match super::expand::eval(form, env)? {
                                 LispVal::Symbol(ref s) => Some(s.clone()),
                                 _ => None,
                             },
@@ -1582,7 +1597,7 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
                             return Ok(TcoStep::Done(Ok(LispVal::Nil)));
                         }
                         for form in &forms[..forms.len() - 1] {
-                            eval(form, env)?;
+                            interp(form, env)?;
                         }
                         Ok(TcoStep::TailCall(
                             forms.last().expect("PROGN body is non-empty").clone(),
@@ -1627,7 +1642,7 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
                                 if let Err(e) = check_bindable(&var_name, "SETQ") {
                                     return Ok(TcoStep::Done(Err(e)));
                                 }
-                                let v = eval(val_expr, env)?;
+                                let v = interp(val_expr, env)?;
                                 // Symbol-aware update: a gensym target writes
                                 // its own cell/frame entry, not an interned
                                 // twin minted from the name (issue #285).
@@ -1709,7 +1724,7 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
                                 continue;
                             }
 
-                            match eval(item, &prog_env) {
+                            match interp(item, &prog_env) {
                                 Ok(_) => {
                                     pc += 1;
                                 }
@@ -1739,7 +1754,7 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
                                 "RETURN takes exactly one argument".to_string(),
                             ))));
                         }
-                        let retval = eval(&args[0], env)?;
+                        let retval = interp(&args[0], env)?;
                         Ok(TcoStep::Done(Err(LispError::Return(Box::new(retval)))))
                     }
                     SpecialForm::Go => {
@@ -1806,7 +1821,7 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
                                 if let Err(e) = check_bindable(&s.borrow().name, "LET") {
                                     return Ok(TcoStep::Done(Err(e)));
                                 }
-                                bound.push((s, eval(arg_expr, env)?));
+                                bound.push((s, interp(arg_expr, env)?));
                             } else {
                                 return Ok(TcoStep::Done(Err(LispError::Generic(
                                     "let binding name must be a symbol".to_string(),
@@ -1865,7 +1880,7 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
                                 if let Err(e) = check_bindable(&s.borrow().name, "LET*") {
                                     return Ok(TcoStep::Done(Err(e)));
                                 }
-                                let v = eval(&pair[1], &let_env)?;
+                                let v = interp(&pair[1], &let_env)?;
                                 let sb = s.borrow();
                                 if env.is_special(&sb) {
                                     drop(sb);
@@ -1985,8 +2000,12 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
                         // keeps the bindings and references resolved then
                         // (#800, #819).
                         let elaborated_at = env.elaboration_number();
-                        let compiled_body =
-                            super::compile::compile_lambda_body(&args[0], &body, elaborated_at);
+                        let compiled_body = super::compile::compile_lambda_body(
+                            &args[0],
+                            &body,
+                            elaborated_at,
+                            env,
+                        )?;
                         let dynamic_params =
                             super::functions::dynamic_ids([op_param_id, env_param_id], env);
                         Ok(TcoStep::Done(Ok(LispVal::Vau(Shared::new(crate::Vau {

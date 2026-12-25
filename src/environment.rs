@@ -4178,7 +4178,7 @@ impl Environment {
     /// [`Environment::with_stdlib`] relies on; callers must fall back to a
     /// full fresh load on `Err`.
     pub fn fork_world(proto: &Shared<Environment>) -> Result<Shared<Environment>, String> {
-        worldfork::WorldCopier::new().copy_env(proto)
+        worldfork::WorldCopier::new().copy_world(proto)
     }
 }
 
@@ -4187,7 +4187,7 @@ impl Environment {
 /// so it can reach `SharedState`'s and `SymbolTable`'s private fields.
 mod worldfork {
     use super::*;
-    use crate::{Code, ErrorObj, Fexpr, Lambda, Macro, StructObj, TypedArrayObj, Vau};
+    use crate::{Code, ErrorObj, Fexpr, Lambda, Macro, MacroSite, StructObj, TypedArrayObj, Vau};
 
     /// Memo map keyed by prototype allocation address, using the crate's
     /// fast integer hasher — the copier does one lookup+insert per copied
@@ -4209,6 +4209,11 @@ mod worldfork {
         tables: PtrMap<Shared<SharedCell<HashMap<LispVal, LispVal>>>>,
         arrays: PtrMap<Shared<SharedCell<Vec<LispVal>>>>,
         typed_arrays: PtrMap<Shared<TypedArrayObj>>,
+        /// Macros keep their identity: a [`Code::MacroCall`] compares it.
+        macros: PtrMap<Shared<Macro>>,
+        /// Macro calls whose sites are still to be copied: (original, copy).
+        /// Deferred, because the code of a macro may call the macro itself.
+        sites: Vec<(Shared<Code>, Shared<Code>)>,
     }
 
     impl WorldCopier {
@@ -4225,7 +4230,61 @@ mod worldfork {
                 arrays: PtrMap::default(),
                 tables: PtrMap::default(),
                 typed_arrays: PtrMap::default(),
+                macros: PtrMap::default(),
+                sites: Vec::new(),
             }
+        }
+
+        /// Copy the world that `proto` belongs to.
+        pub(super) fn copy_world(
+            mut self,
+            proto: &Shared<Environment>,
+        ) -> Result<Shared<Environment>, String> {
+            let env = self.copy_env(proto)?;
+            while let Some((old, new)) = self.sites.pop() {
+                if let (Code::MacroCall { site: from, .. }, Code::MacroCall { site: to, .. }) =
+                    (&*old, &*new)
+                {
+                    let from = from.borrow();
+                    let expanded = match &from.expanded {
+                        Some(m) => Some(self.copy_macro(m)?),
+                        None => None,
+                    };
+                    let code = match &from.code {
+                        Some(c) => Some(self.copy_code(c)?),
+                        None => None,
+                    };
+                    *to.borrow_mut() = MacroSite { expanded, code };
+                }
+            }
+            Ok(env)
+        }
+
+        fn copy_macro(&mut self, m: &Shared<Macro>) -> Result<Shared<Macro>, String> {
+            let key = Shared::as_ptr(m) as usize;
+            if let Some(hit) = self.macros.get(&key) {
+                return Ok(hit.clone());
+            }
+            let copied = Macro {
+                dynamic_params: m.dynamic_params.clone(),
+                elaborated_at: m.elaborated_at,
+                params: m.params.clone(),
+                rest_param: m.rest_param.clone(),
+                body: Box::new(self.copy_val(&m.body)?),
+                env: self.copy_env(&m.env)?,
+                param_ids: m.param_ids.clone(),
+                rest_param_id: m.rest_param_id,
+                compiled: match &m.compiled {
+                    Some(c) => Some(self.copy_code(c)?),
+                    None => None,
+                },
+            };
+            // Copying the environment may have copied this macro too.
+            Ok(self
+                .macros
+                .entry(key)
+                .or_insert_with(|| Shared::new(copied))
+                .clone())
         }
 
         /// Copy the globally shared interpreter state (symbol table, dynamic
@@ -4548,20 +4607,8 @@ mod worldfork {
                         None => None,
                     },
                 })),
-                LispVal::Macro(m) => LispVal::Macro(Shared::new(Macro {
-                    dynamic_params: m.dynamic_params.clone(),
-                    elaborated_at: m.elaborated_at,
-                    params: m.params.clone(),
-                    rest_param: m.rest_param.clone(),
-                    body: Box::new(self.copy_val(&m.body)?),
-                    env: self.copy_env(&m.env)?,
-                    param_ids: m.param_ids.clone(),
-                    rest_param_id: m.rest_param_id,
-                    compiled: match &m.compiled {
-                        Some(c) => Some(self.copy_code(c)?),
-                        None => None,
-                    },
-                })),
+                LispVal::Macro(m) => LispVal::Macro(self.copy_macro(m)?),
+                LispVal::Code(c) => LispVal::Code(self.copy_code(c)?),
                 LispVal::Vau(v) => LispVal::Vau(Shared::new(Vau {
                     dynamic_params: v.dynamic_params.clone(),
                     elaborated_at: v.elaborated_at,
@@ -4753,13 +4800,6 @@ mod worldfork {
                     callee,
                     args,
                     original,
-                    // Deliberately not copied (issue #460): a cached
-                    // expansion's `macro_id` and `code` hold prototype-world
-                    // symbol cells, so carrying it into the forked world
-                    // would be a cross-world identity leak. The forked call
-                    // site starts cold and re-expands (and re-caches) on its
-                    // own first call, against its own copied macro binding.
-                    expansion: _,
                 } => {
                     let mut cargs = Vec::with_capacity(args.len());
                     for a in args {
@@ -4769,8 +4809,20 @@ mod worldfork {
                         callee: self.copy_code(callee)?,
                         args: cargs,
                         original: self.copy_val(original)?,
-                        expansion: SharedCell::new(None),
                     }
+                }
+                Code::MacroCall { sym, original, .. } => {
+                    let new = Shared::new(Code::MacroCall {
+                        sym: self.copy_symbol(sym)?,
+                        original: self.copy_val(original)?,
+                        site: SharedCell::new(MacroSite {
+                            expanded: None,
+                            code: None,
+                        }),
+                    });
+                    self.codes.insert(key, new.clone());
+                    self.sites.push((old.clone(), new.clone()));
+                    return Ok(new);
                 }
                 Code::SetVar(pairs) => {
                     let mut out = Vec::with_capacity(pairs.len());

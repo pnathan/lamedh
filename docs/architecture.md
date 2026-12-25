@@ -626,13 +626,12 @@ The difference: `BuiltinFunc` is a function pointer (zero-size, copiable), `Nati
 | `ASSOC` | O(n) | Linear alist scan |
 | `GETHASH` | O(1) amortized | HashMap |
 | Function call | O(params) | Bind params, extend env |
-| Macro expansion | O(body) | Eval body, re-eval result |
+| Macro expansion | O(body) | Once per call site, when the code is defined |
 | Tail call | O(1) stack | Trampoline reuses frame |
 
 **Bottlenecks:**
 1. Deep environment chains — long closure chains slow lookup
 2. Large alist scans — use hash tables for O(1) lookup when size is non-trivial
-3. Macro expansion — each call re-evaluates the macro body; no caching
 
 ---
 

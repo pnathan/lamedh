@@ -737,7 +737,7 @@ pub(super) fn eval_operands(
     while let LispVal::Cons(cell) = cur {
         let car = &cell.car;
         let cdr = &cell.cdr;
-        out.push(eval(car, env)?);
+        out.push(interp(car, env)?);
         cur = cdr;
     }
     if *cur != LispVal::Nil {

@@ -68,6 +68,28 @@
   embedders: `LispVal::Vau` holds a `Shared<Vau>` (was `Box<Vau>`), and
   `LispVal` gains `Wrapped` and `Unwrapped`.
 
+- **Breaking: a macro call is expanded when the code around it is defined
+  (#814).** Evaluating a `defun` or `lambda` expands every macro call in its
+  body, branches that never run included, and a top-level form or the argument
+  of `eval` is expanded as a whole before it runs. Until now a call expanded
+  when it first ran, and calls inside forms the compiler leaves alone, such as
+  `prog` and `handler-case`, expanded on every run. What this changes:
+  - A macro body that reads a global, prints or counts does so once, at the
+    definition.
+  - A function that calls a macro defined after it now fails with an error
+    that names the macro. Define the macro first; `lamedh --check` reports
+    such calls as `macro-before-definition`. The forms of a top-level `progn`
+    are still expanded one after the other.
+  - Redefining a macro still reaches the functions that use it: they expand
+    again at their next call.
+  - A call inside a function no longer pays for expansion, in steps or time.
+    Defining code costs more: the default world starts in about 43 ms instead
+    of 31 ms, and `eval` of a small list built at run time is up to 40% slower.
+
+  Rust embedders: `Code::Call` has no `expansion` field, `Code::MacroCall` and
+  `MacroSite` replace `CachedExpansion`, and `LispVal` gains `Code`, which
+  appears only inside code the evaluator has prepared.
+
 - **Breaking: `let` binds in parallel in compiled code (#789).** The typed
   elaborator bound `let` like `let*`, so in a compiled function an initializer
   that read a name rebound earlier in the same `let` got the new value:

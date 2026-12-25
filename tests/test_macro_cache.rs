@@ -1,15 +1,6 @@
-//! Per-call-site macro expansion caching (issue #460).
-//!
-//! Only compiled call sites (`Code::Call`) participate: a macro call inside
-//! a `defun`/`lambda` body is compiled once, and every test here therefore
-//! calls the macro *through a defined function*, calling that function
-//! repeatedly to exercise the same cached call site multiple times. A bare
-//! top-level form (evaluated once by the tree-walker) never benefits from —
-//! or is affected by — the cache, which is also exercised below to contrast
-//! the two paths. `VAU`/fexpr dispatch is untouched by this feature and
-//! stays fresh every call; that is pinned incidentally by the mixed-operative
-//! tests already in `tests/test_compiled_m2.rs` and elsewhere, not repeated
-//! here.
+//! Reuse of a macro call's expansion (issues #460, #814): each call site keeps
+//! its expansion until the macro is redefined. When expansion happens is tested
+//! in `tests/test_macro_expansion_time.rs`.
 
 mod test_helpers;
 use lamedh::environment::Environment;
@@ -39,9 +30,8 @@ fn cached_path_matches_uncached_path_output() {
 }
 
 /// The accepted semantic change from the issue, pinned directly: a macro
-/// body that reads global/dynamic state now observes it **once**, at the
-/// call site's first expansion — not on every call. This is a deliberate,
-/// documented behavior change (KERNEL.md Part VI), not a bug.
+/// body that reads global/dynamic state observes it **once**, when the
+/// function is defined (#814), not on every call (KERNEL.md Part VI).
 #[test]
 fn cached_macro_observes_global_state_once_per_call_site() {
     with_large_stack(|| {
@@ -50,11 +40,9 @@ fn cached_macro_observes_global_state_once_per_call_site() {
         eval_line("(defmacro tagged () (list 'quote *tag*))", &env);
         eval_line("(defun get-tag () (tagged))", &env);
 
-        // First call through the compiled call site expands (and caches)
-        // while *tag* is FIRST.
         assert_eq!(eval_line("(get-tag)", &env), "FIRST");
 
-        // Mutate the global *after* the call site has cached.
+        // Mutate the global after the definition.
         eval_line("(setq *tag* 'second)", &env);
 
         // A cache hit must NOT re-observe the new value: this is the whole
@@ -209,15 +197,10 @@ fn self_recursive_macro_terminates_and_caches_per_call_site() {
     });
 }
 
-/// A forked world (`Environment::fork_world`, underlying `with_stdlib`'s
-/// deep-copy fork) must NOT inherit a prototype world's already-populated
-/// call-site caches. A cached expansion's `code` and `macro_id` hold
-/// prototype-world symbol cells; carrying it into the fork would be a
-/// cross-world identity leak. `copy_code` resets the slot to `None`, so the
-/// forked call site starts cold and re-expands against its own copied
-/// macro binding on first use.
+/// A forked world gets its own copy of every expansion: it neither expands
+/// again nor sees the other world's symbols or redefinitions.
 #[test]
-fn forked_world_does_not_inherit_cached_expansion() {
+fn forked_world_has_its_own_expansions() {
     with_large_stack(|| {
         let proto = Environment::with_stdlib();
         eval_line("(defvar *label* 'from-proto)", &proto);
