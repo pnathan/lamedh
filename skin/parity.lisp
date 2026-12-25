@@ -699,27 +699,14 @@
   (let ((p ($k-float2 "float>" "FLOAT>" args)))
     (< (cdr p) (car p)))))
 
-;;; CURRENT-ENVIRONMENT: the bindings the caller sees, as a new hash table. The
-;;; Skin's own names, which start with $K, are not among them.
+;;; CURRENT-ENVIRONMENT: the bindings the caller sees, as a new hash table.
+;;; skin/builtins.lisp fills $k-omitted with what the reference does not bind:
+;;; the Skin's own names, and its specials while they are the Skin's.
 
-(def $k-own-name-p (lambda (name)
-  (let ((s (princ-to-string name)))
-    (and (< 1 (string-length* s)) (eq (substring s 0 2) "$K")))))
-(def $k-reverse-pairs (lambda (bs out)
-  (if (null bs) out
-      ($k-reverse-pairs (cdr (cdr bs)) (cons (car bs) (cons (car (cdr bs)) out))))))
-;; BS is outermost first, so an inner binding replaces an outer one. Specials
-;; are values here and are not in the reference.
-(def $k-fill-bindings (lambda (table bs)
-  (if (null bs) table
-      (let ((name (car bs)))
-        (if (if ($k-own-name-p name) t ($k-memq name $k-special-names)) ()
-            (sethash table name (car (cdr bs))))
-        ($k-fill-bindings table (cdr (cdr bs)))))))
+(def $k-omitted (make-hash-table))
 (def current-environment (wrap (vau (args e)
   (if (null args) () (error "current-environment takes no arguments"))
-  ($k-fill-bindings (make-hash-table)
-                    ($k-reverse-pairs ($env-bindings e) ()))) :read))
+  ($env-table e $k-omitted)) :read))
 
 ;;; DESCRIBE: src/evaluator/introspection.rs, describe_text.
 
@@ -737,6 +724,9 @@
 ;; The builtins of the reference are what the Skin binds; skin/builtins.lisp
 ;; fills the table.
 (def $k-builtins (make-hash-table))
+(def $k-fexpr-p (lambda (v)
+  (let ((info ($function-info v)))
+    (if (eq (car info) 'operative) (eq (car (cdr info)) '$k-fexpr-args) ()))))
 (def $k-describe-kind (lambda (v)
   (let ((kind ($kind-of v)))
     (cond ((gethash $k-builtins v) "a built-in function")
@@ -744,7 +734,7 @@
           ((eq kind 'macro) "a macro")
           ((eq kind 'wrapped) "an applicative made by WRAP (function)")
           ((eq kind 'operative)
-           (cond ((gethash $k-fexpr-names v) "a fexpr (unevaluated-argument operative)")
+           (cond (($k-fexpr-p v) "a fexpr (unevaluated-argument operative)")
                  ((eq (car ($function-info v)) 'unwrapped) "an operative made by UNWRAP")
                  (t "a vau operative")))
           ((eq kind 'integer) "bound to an integer")
@@ -764,7 +754,11 @@
   (let ((kind ($kind-of v)))
     (cond ((gethash $k-builtins v) "")
           ((eq kind 'function) ($k-closure-params v))
-          ((eq kind 'macro) ($k-closure-params (gethash $k-macro-expanders v)))
+          ((eq kind 'macro)
+           ($k-closure-params
+            (car (cdr ($function-info
+                       (environment-lookup
+                        'expander (car (cdr (cdr (cdr ($function-info v)))))))))))
           ((eq kind 'wrapped)
            (let ((op (car (cdr ($function-info v)))))
              (concat "  Of: " ($k-describe-kind op) ", Environment view: "
@@ -772,9 +766,11 @@
                          ":IGNORE" ":READ")
                      "\n")))
           ((eq kind 'operative)
-           (let ((info ($function-info v)) (arg (gethash $k-fexpr-names v)))
-             (cond (arg (concat "  Unevaluated arg list bound to: "
-                                (princ-to-string arg) "\n"))
+           (let ((info ($function-info v)))
+             (cond (($k-fexpr-p v)
+                    (let ((ps (environment-lookup 'ps (car (cdr (cdr (cdr info)))))))
+                      (concat "  Unevaluated arg list bound to: "
+                              (if (consp ps) (princ-to-string (car ps)) "?") "\n")))
                    ((eq (car info) 'unwrapped)
                     (concat "  Of: " ($k-describe-kind (car (cdr info))) "\n"))
                    (t (concat "  Operands: " (princ-to-string (car (cdr info)))
@@ -797,9 +793,12 @@
     (if (stringp doc) (concat "  Doc: " doc "\n") ""))))
 (def $k-describe-text (lambda (arg e)
   (if (symbolp arg)
-      (let ((name (princ-to-string arg)))
-        (if (if ($k-memq arg $k-special-names) t
-                (handler-case (progn (environment-lookup arg e) ()) (error (c) t)))
+      (let ((name (princ-to-string arg))
+            (omitted (gethash $k-omitted arg)))
+        (if (handler-case
+                (let ((v (environment-lookup arg e)))
+                  (if (eq omitted $k-omitted) t (if omitted (eq omitted v) ())))
+              (error (c) t))
             (concat name " is unbound.\n")
             (let ((v (environment-lookup arg e)))
               (concat name " is " ($k-describe-kind v) ".\n"

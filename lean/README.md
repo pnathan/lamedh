@@ -49,7 +49,9 @@ Lamedh programs.
   unbound here include `last-backtrace`, `eval-depth-limit`,
   `set-eval-depth-limit!`, and what introspects the compiler. `describe` calls a
   typed function a lambda, as nothing is compiled, and `current-environment`
-  also lists the Skin's own helper functions. There is no binary32
+  also lists those helper functions of the Skin whose names do not start with
+  `$K`. Redefining a function that the Skin calls, such as `concat`, breaks
+  `describe`. There is no binary32
   float: `float32` and literals such as `1.5f0` are missing, as they need a
   value type that Core lacks. `sin`, `cos`, `tan`, `exp`, `log` and `expt`
   with a float exponent call the host's C library, as Rust does; Lean cannot
