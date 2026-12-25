@@ -185,7 +185,7 @@ pub(super) fn apply_io_op(
                 ));
             }
             if let LispVal::Number(n) = &args[0] {
-                let n = (*n).max(0) as usize;
+                let n = checked_size("spaces", (*n).max(0) as u64)?;
                 crate::host_stdout::write(format_args!("{}", " ".repeat(n)))?;
                 crate::host_stdout::flush()?;
                 Ok(LispVal::Nil)
