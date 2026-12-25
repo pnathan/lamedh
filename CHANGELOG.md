@@ -1,5 +1,10 @@
 # v0.5.1 — unreleased
 
+- **Lean Lamedh has `sin`, `cos`, `tan`, `exp`, `log`, `float-equal`,
+  `float-lessp`, `float-greaterp` and `expt` with a float exponent (#1017).**
+  The transcendental ones are the host's C library, as in Rust. `float32` is
+  still missing. Rust behavior is unchanged.
+
 - **Lean Lamedh has `read` (#1017)**: a datum from a line of standard input,
   under the `IO` capability. Rust behavior is unchanged.
 

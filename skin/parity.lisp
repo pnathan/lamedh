@@ -653,3 +653,41 @@
   (if (eq ($k-len args 0) 1)
       ($read-positioned (car args))
       (error "read-all-positioned takes exactly one argument (a string)"))))
+
+;;; SIN, COS, TAN, EXP and LOG are the host's C library, as in the reference.
+
+(def $k-math1 (lambda (op shown)
+  (lambda args
+    (if (eq ($k-len args 0) 1) ($libm op (car args))
+        (error (concat shown " requires exactly 1 argument(s)"))))))
+(def sin ($k-math1 'sin "sin"))
+(def cos ($k-math1 'cos "cos"))
+(def tan ($k-math1 'tan "tan"))
+(def exp ($k-math1 'exp "exp"))
+(def log (lambda args
+  (let ((n ($k-len args 0)))
+    (cond ((eq n 1) ($libm 'log (car args)))
+          ((eq n 2) (let* ((x ($libm 'log (car args)))
+                           (b ($libm 'log (car (cdr args)))))
+                      (/ x b)))
+          (t (error "log takes 1 or 2 arguments"))))))
+
+;;; FLOAT-EQUAL compares bits, so it tells -0.0 from 0.0; the printed forms of
+;;; two floats differ just when their bits do, NaNs apart.
+
+(def $k-float2 (lambda (shown who args)
+  (if (eq ($k-len args 0) 2) ()
+      (error (concat shown " requires exactly two arguments")))
+  (mapcar (lambda (x)
+            (if (or (fixp x) (floatp x)) (float x)
+                (error (concat who ": expected numeric arguments, got " (prin1-to-string x)))))
+          args)))
+(def float-equal (lambda args
+  (let ((p ($k-float2 "float=" "FLOAT=" args)))
+    (equal (prin1-to-string (car p)) (prin1-to-string (car (cdr p)))))))
+(def float-lessp (lambda args
+  (let ((p ($k-float2 "float<" "FLOAT<" args)))
+    (< (car p) (car (cdr p))))))
+(def float-greaterp (lambda args
+  (let ((p ($k-float2 "float>" "FLOAT>" args)))
+    (< (car (cdr p)) (car p)))))

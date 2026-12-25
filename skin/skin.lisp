@@ -463,7 +463,7 @@
 (def expt (lambda (b n)
   (if (if (numberp b) (numberp n) ())
       (if (floatp n)
-          (error "core error: expt with a float exponent is not supported")
+          ($libm 'expt (float b) n)
           (if (if (fixp b) (not (< n 0)) ()) ($k-int-power b n)
               ($k-float-power (float b) n)))
       (error (concat "EXPT: expected numbers, got " (prin1-to-string b) " and "
