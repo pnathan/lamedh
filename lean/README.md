@@ -13,26 +13,31 @@ Lamedh programs.
   `LamedhTest/Skin.lean` applies that to each top-level form of a program.
 - **Tested** against the Rust reference: the primitives, the surface reader
   and the Skin. `conformance/ports/run-lean.py` runs the 37 conformance cases
-  that elaborate to Core; `conformance/ports/run-skin.py` runs the 54 programs
+  that elaborate to Core; `conformance/ports/run-skin.py` runs the 55 programs
   of `examples/` and the 145 conformance cases from source.
 - **Missing**: every program or case on which Lean and Rust differ is a line
-  of `conformance/ports/skin-known-divergences.txt` with its issue: dynamic
-  variables (#1020), optional library modules, files and typed definitions
-  (#1021), fuel (#809), sockets, an optional layer (#1024).
+  of `conformance/ports/skin-known-divergences.txt` with its issue: optional
+  library modules, files and typed definitions (#1021), fuel (#809), sockets,
+  an optional layer (#1024).
 - **Differences that no case shows**: `float32` and the transcendental
   functions, `expt` with a float exponent, and case mapping outside ASCII
   (#1019); there is no recursion limit, so a runaway recursion that Rust
   reports as an error runs until memory ends; an error message names `lambda`
   where Rust names the function, and has no "did you mean"; `let`, `setq` and
   parameters can rebind `t`; `funcall` of a symbol sees global definitions
-  only; `evcon` and `evlis` without an environment use the one they are written
-  in, and cannot be passed to `apply`, `funcall` or `mapcar`; `hash-code` gives other numbers than
-  Rust (equal values still hash alike); `array-fma!` rounds twice on floats;
-  `defun*` is always an interpreted lambda; a `read-string` parse error has no
-  position. Names of the reference that are unbound here include `exit`,
-  `read`, `read-all-positioned`, `current-environment`, `optimize`,
-  `describe`, `float-equal`, `float-lessp`, `float-greaterp`, the regular
-  expression builtins, and what introspects the compiler.
+  only; a `vau` operand name is never bound dynamically, and a `def` of a
+  dynamic name inside a form shadows it there. A form is translated when it
+  runs, so a `let` outside a call argument does not see a `defdynamic` in the
+  same top-level form, and a binding form inside a call argument of older code
+  does see a later one (#1020). `evcon` and `evlis` without an environment use
+  the one they are written in, and cannot be passed to `apply`, `funcall` or
+  `mapcar`; `hash-code` gives other numbers than Rust (equal values still hash
+  alike); `array-fma!` rounds twice on floats; `defun*` is always an
+  interpreted lambda; a `read-string` parse error has no position. Names of the
+  reference that are unbound here include `exit`, `read`,
+  `read-all-positioned`, `current-environment`, `optimize`, `describe`,
+  `float-equal`, `float-lessp`, `float-greaterp`, the regular expression
+  builtins, and what introspects the compiler.
 - **Slow**: this is a definition that runs, not an implementation. Loading
   the world takes about 3 s, and a program can take some hundred times as
   long as in Rust (`examples/n-queens`: 35 s against 0.5 s, #1022).

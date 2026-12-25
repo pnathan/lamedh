@@ -699,7 +699,7 @@ inspection/combinator helpers come with them:
 | Function | Behavior |
 |---|---|
 | `option-of` | `()` becomes `(none)`; anything else becomes `(some x)` |
-| `unwrap` | the value inside `(some v)`; errors on `(none)` |
+| `unwrap-option` | the value inside `(some v)`; errors on `(none)` |
 | `unwrap-or` | the value inside `(some v)`, or a supplied default |
 | `option-map` | apply a function inside `(some v)`; `(none)` passes through |
 | `option-then` | monadic bind: `(some v)` -> `(funcall f v)` (itself an option) |

@@ -402,10 +402,10 @@ impl TypedFn {
                     // native codegen is a bug (the closure edition keeps
                     // things running, but a silent fallback hid the float
                     // bitcast regression for a full release).
-                    eprintln!(
+                    crate::host_stdout::warn(format_args!(
                         "; {}: native codegen failed ({e}); using closure edition",
                         self.name
-                    );
+                    ));
                     self.entry.set(0);
                     self.set_native(None);
                     *self.native_facts.borrow_mut() = None;
@@ -1864,7 +1864,7 @@ impl Jit {
         name: &str,
         params: &[String],
         body: &[LispVal],
-        resolver: Option<super::elaboration::LambdaSource<'_>>,
+        resolver: Option<super::elaboration::CalleeSource<'_>>,
     ) -> Result<(), String> {
         if body.is_empty() {
             return Err("empty body".to_string());
@@ -1948,7 +1948,7 @@ impl Jit {
         params: &[(String, Option<Ty>)],
         ret_hint: Option<Ty>,
         body: &[LispVal],
-        resolver: Option<super::elaboration::LambdaSource<'_>>,
+        resolver: Option<super::elaboration::CalleeSource<'_>>,
     ) -> Result<(usize, String), String> {
         if body.is_empty() {
             return Err("empty body".to_string());
@@ -2057,7 +2057,7 @@ impl Jit {
         name: &str,
         params: &[String],
         body: &[LispVal],
-        resolver: Option<super::elaboration::LambdaSource<'_>>,
+        resolver: Option<super::elaboration::CalleeSource<'_>>,
     ) -> Result<String, String> {
         self.check_untyped_scheme(name, params, body, resolver)
             .map(|s| infer::scheme_name(&s))
@@ -2069,7 +2069,7 @@ impl Jit {
         name: &str,
         params: &[String],
         body: &[LispVal],
-        resolver: Option<super::elaboration::LambdaSource<'_>>,
+        resolver: Option<super::elaboration::CalleeSource<'_>>,
     ) -> Result<infer::Scheme, String> {
         if body.is_empty() {
             return Err("empty body".to_string());
@@ -2174,7 +2174,7 @@ impl Jit {
         name: &str,
         params: &[String],
         body: &[LispVal],
-        resolver: Option<super::elaboration::LambdaSource<'_>>,
+        resolver: Option<super::elaboration::CalleeSource<'_>>,
     ) -> Analysis {
         match self.check_untyped_scheme(name, params, body, resolver) {
             Err(e) => Analysis::TypeError(e),
@@ -2202,7 +2202,7 @@ impl Jit {
     pub fn check_expr(
         &mut self,
         expr: &LispVal,
-        resolver: Option<super::elaboration::LambdaSource<'_>>,
+        resolver: Option<super::elaboration::CalleeSource<'_>>,
     ) -> Result<String, String> {
         let infer = Infer::new()
             .with_structs(std::rc::Rc::new(self.structs.clone()))

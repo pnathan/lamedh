@@ -79,6 +79,7 @@ example_tests! {
     coin_change => "coin-change",
     collatz => "collatz",
     dijkstra => "dijkstra",
+    dynamic_scope => "dynamic-scope",
     fable => "fable",
     factorial => "factorial",
     fibonacci => "fibonacci",

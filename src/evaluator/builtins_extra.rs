@@ -153,11 +153,8 @@ pub(super) fn apply_io_op(
                     "prin1 requires exactly one argument".to_string(),
                 ));
             }
-            print!("{}", crate::printer::print(&args[0]));
-            use std::io::{self, Write};
-            io::stdout()
-                .flush()
-                .map_err(|e| LispError::Generic(format!("Failed to flush output: {}", e)))?;
+            crate::host_stdout::write(format_args!("{}", crate::printer::print(&args[0])))?;
+            crate::host_stdout::flush()?;
             Ok(args[0].clone())
         }
         BuiltinFunc::Princ => {
@@ -170,18 +167,15 @@ pub(super) fn apply_io_op(
                 LispVal::String(s) => (**s).clone(),
                 other => crate::printer::print(other),
             };
-            print!("{}", output);
-            use std::io::{self, Write};
-            io::stdout()
-                .flush()
-                .map_err(|e| LispError::Generic(format!("Failed to flush output: {}", e)))?;
+            crate::host_stdout::write(format_args!("{output}"))?;
+            crate::host_stdout::flush()?;
             Ok(args[0].clone())
         }
         BuiltinFunc::Terpri => {
             if !args.is_empty() {
                 return Err(LispError::Generic("terpri takes no arguments".to_string()));
             }
-            println!();
+            crate::host_stdout::write(format_args!("\n"))?;
             Ok(LispVal::Nil)
         }
         BuiltinFunc::Spaces => {
@@ -191,10 +185,9 @@ pub(super) fn apply_io_op(
                 ));
             }
             if let LispVal::Number(n) = &args[0] {
-                let n = (*n).max(0) as usize;
-                print!("{}", " ".repeat(n));
-                use std::io::Write;
-                let _ = std::io::stdout().flush();
+                let n = checked_size("spaces", (*n).max(0) as u64)?;
+                crate::host_stdout::write(format_args!("{}", " ".repeat(n)))?;
+                crate::host_stdout::flush()?;
                 Ok(LispVal::Nil)
             } else {
                 Err(LispError::Generic(format!(
@@ -370,7 +363,10 @@ pub(super) fn apply_list_processing(
                             }
                         } else {
                             // Warn about malformed alist element
-                            eprintln!("Warning: ASSOC skipping non-cons alist element: {:?}", car);
+                            crate::host_stdout::warn(format_args!(
+                                "Warning: ASSOC skipping non-cons alist element: {:?}",
+                                car
+                            ));
                         }
                         alist = cdr;
                     }
@@ -882,6 +878,8 @@ pub(super) fn apply_type_predicates(
                 | LispVal::Fexpr(_)
                 | LispVal::Native(_)
                 | LispVal::Vau(_)
+                | LispVal::Wrapped(_)
+                | LispVal::Unwrapped(_)
         ),
         BuiltinFunc::Macrop => matches!(arg, LispVal::Macro(_)),
         BuiltinFunc::Arrayp => matches!(arg, LispVal::Array(_) | LispVal::TypedArray(_)),
@@ -893,6 +891,87 @@ pub(super) fn apply_type_predicates(
         Ok(LispVal::Symbol(env.intern_symbol("T")))
     } else {
         Ok(LispVal::Nil)
+    }
+}
+
+/// The function that the first argument of `FUNCALL` or `APPLY` names: a
+/// symbol is looked up, anything else is itself.
+pub(super) fn function_designator(
+    f: &LispVal,
+    env: &Shared<Environment>,
+) -> Result<LispVal, LispError> {
+    match f {
+        LispVal::Symbol(s) => env.get(&s.borrow().name).ok_or_else(|| {
+            let name = &s.borrow().name;
+            let suffix = crate::teaching_errors::removed_mutator_suffix(name);
+            LispError::Generic(format!("Function not found: {name}{suffix}"))
+        }),
+        other => Ok(other.clone()),
+    }
+}
+
+/// `(wrap operative [view])`: the applicative that evaluates its operands and
+/// hands the values to `operative` (#776). An operative that receives its
+/// caller's environment is accepted only under the view `:read`, so a form
+/// that reads as a function call cannot reach the caller's variables unless
+/// its definition says so. `wrap` undoes `unwrap`.
+fn wrap(args: &[LispVal]) -> Result<LispVal, LispError> {
+    let read = match args {
+        [_] => false,
+        [_, LispVal::Symbol(s)] if s.borrow().name == ":IGNORE" => false,
+        [_, LispVal::Symbol(s)] if s.borrow().name == ":READ" => true,
+        [_, view] => {
+            return Err(LispError::Generic(format!(
+                "WRAP: the environment view must be :ignore or :read, got {}",
+                err_val(view)
+            )));
+        }
+        _ => {
+            return Err(LispError::Generic(
+                "wrap takes an operative and an optional environment view".to_string(),
+            ));
+        }
+    };
+    match &args[0] {
+        LispVal::Unwrapped(func) => Ok((**func).clone()),
+        LispVal::Vau(v) if v.receives_environment() && !read => Err(LispError::Generic(
+            "WRAP: this operative receives its caller's environment; name its environment \
+             parameter #ignore, or allow it with (wrap operative :read)"
+                .to_string(),
+        )),
+        LispVal::Vau(_) | LispVal::Fexpr(_) => Ok(LispVal::Wrapped(Shared::new(args[0].clone()))),
+        other => Err(LispError::Generic(format!(
+            "WRAP: expected an operative, got {}",
+            err_val(other)
+        ))),
+    }
+}
+
+/// `(unwrap applicative)`: the operative that a wrapped applicative was made
+/// from, or an operative that applies a function to its operands unevaluated
+/// (#776).
+fn unwrap(args: &[LispVal]) -> Result<LispVal, LispError> {
+    let [func] = args else {
+        return Err(LispError::Generic(
+            "unwrap requires exactly one argument".to_string(),
+        ));
+    };
+    match func {
+        LispVal::Wrapped(op) => Ok((**op).clone()),
+        LispVal::Lambda(_) | LispVal::Builtin(_) | LispVal::Native(_) => {
+            Ok(LispVal::Unwrapped(Shared::new(func.clone())))
+        }
+        LispVal::Struct(s) if matches!(&*s.type_name, "SOME" | "NONE") => {
+            Err(LispError::Generic(format!(
+                "UNWRAP: expected an applicative, got {} (use unwrap-option for the value in \
+                 an Option)",
+                err_val(func)
+            )))
+        }
+        other => Err(LispError::Generic(format!(
+            "UNWRAP: expected an applicative, got {}",
+            err_val(other)
+        ))),
     }
 }
 
@@ -910,18 +989,11 @@ pub(super) fn apply_function_ops(
                     "funcall requires at least one argument".to_string(),
                 ));
             }
-            // If the first arg is a symbol, look it up to get the function
-            let func = match &args[0] {
-                LispVal::Symbol(s) => env.get(&s.borrow().name).ok_or_else(|| {
-                    let name = &s.borrow().name;
-                    let suffix = crate::teaching_errors::removed_mutator_suffix(name);
-                    LispError::Generic(format!("Function not found: {name}{suffix}"))
-                })?,
-                other => other.clone(),
-            };
-            let func_args = &args[1..];
-            apply(&func, func_args, env)
+            let func = function_designator(&args[0], env)?;
+            apply(&func, &args[1..], env)
         }
+        BuiltinFunc::Wrap => wrap(args),
+        BuiltinFunc::Unwrap => unwrap(args),
         BuiltinFunc::Macroexpand => {
             if args.len() != 1 {
                 return Err(LispError::Generic(

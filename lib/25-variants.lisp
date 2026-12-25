@@ -311,12 +311,12 @@ a cheap guard re-validates exhaustiveness if the variant is redefined."
   "Bridge from nil-punning: () becomes (none), anything else (some x)."
   (if (null x) (none) (some x)))
 
-(defun unwrap (o)
+(defun unwrap-option (o)
   "The value inside (some v); error on (none)."
   (variant-case o
     (some (v) v)
-    (none () (error "unwrap: (none)"))))
-(declare-type! 'unwrap '(forall (a) (-> ((option a)) a)))
+    (none () (error "unwrap-option: (none)"))))
+(declare-type! 'unwrap-option '(forall (a) (-> ((option a)) a)))
 
 (defun unwrap-or (o default)
   (variant-case o
@@ -389,6 +389,6 @@ condition system into Result."
 (require 'modules)
 (defmodule variants
   (:export defvariant variant-ctors variant-of variant-case option-of
-           unwrap unwrap-or option-map option-then unwrap-result result-or
+           unwrap-option unwrap-or option-map option-then unwrap-result result-or
            result-map result-then try-call))
 (provide 'variants)
