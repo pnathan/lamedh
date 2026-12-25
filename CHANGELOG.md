@@ -10,6 +10,11 @@
   `shell`, `match`, `text`, `mime` and `regex` library files load. A property
   list now keeps a string indicator as written. Rust behavior is unchanged.
 
+- **The Core elaborator takes `while`, `for`, `function`, quasiquote and
+  `defmacro` (#811).** `(require 'elaborate)` turns them into Core terms that
+  `core-eval` runs. `defexpr`, `macro` and `fexpr` are still refused. A macro
+  used in the same form that defines it is refused too. `core-eval` now runs a
+  call in tail position to a Core closure in constant stack.
 
 - **`wrap`, `unwrap` and `#ignore`; tail calls through `eval`, `funcall` and
   `apply` (#776).** `(wrap operative)` makes a function that evaluates its
@@ -146,6 +151,14 @@
   `docs/fuel.md` (#809). The SBCL port gets the same capability and fuel
   clamp; there, code that catches its own fuel exhaustion still runs on
   unmetered, in a child as in any fence.
+- **Breaking: `exit` inside a `with-fuel` or `with-capabilities` fence signals
+  an error (#783).** It ended the host's process, so one MCP request could stop
+  the server. `exit` outside every fence is unchanged, under `--sandbox` and
+  `--fuel` too. A script that exits from inside a fence must return a value from
+  the fence and exit outside it.
+- **The MCP tools `doc` and `introspect` accept only a symbol and run inside the
+  fuel fence (#783).** They evaluated any form that followed the symbol, with no
+  fuel limit.
 - **`(clone-interpreter)` under a small fuel budget no longer ends the process
   (#783).** Loading the library no longer spends the caller's fuel.
 - **A size a program asks for is an error when it cannot be had, not an abort
