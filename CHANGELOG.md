@@ -188,6 +188,14 @@
   the server. `exit` outside every fence is unchanged, under `--sandbox` and
   `--fuel` too. A script that exits from inside a fence must return a value from
   the fence and exit outside it.
+- **Breaking: `require-capability` cannot be redefined inside a `with-fuel` or
+  `with-capabilities` fence (#783).** Fenced code could replace it, or a
+  function it called, and so pass a module's check inside the fence or after it.
+  It is now a builtin of the Rust host, present without the `guard` library; a
+  `def`, `defun`, `setq`, `set` or other global definition of that name inside a
+  fence is an error. Outside every fence it can still be redefined, but not made
+  dynamic with `defdynamic`. Fences still share every other global: run
+  untrusted code with `spawn` (manual §7.3).
 - **The MCP tools `doc` and `introspect` accept only a symbol and run inside the
   fuel fence (#783).** They evaluated any form that followed the symbol, with no
   fuel limit.

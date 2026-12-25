@@ -951,7 +951,10 @@ fn make_specializing_native(name: String, lam: Shared<crate::Lambda>) -> LispVal
     let f: Shared<Box<crate::NativeFn>> = Shared::new(Box::new(
         move |args: &[LispVal], env: &Shared<Environment>| -> Result<LispVal, LispError> {
             let fallback = LispVal::Lambda(lam.clone());
-            if crate::evaluator::core::kernel_fuel_remaining().is_some() {
+            // Nor, inside a fence, is the locked name given a typed edition (#783).
+            if crate::evaluator::core::kernel_fuel_remaining().is_some()
+                || crate::environment::fence_refuses(&name)
+            {
                 return apply(&fallback, args, env);
             }
             let ours = matches!(
@@ -1094,6 +1097,11 @@ pub(super) fn optimize_function(name: &str, env: &Shared<Environment>) -> String
 }
 
 fn optimize_function_once(name: &str, env: &Shared<Environment>) -> String {
+    // The lambda may be a local variable of the locked name, but the typed
+    // edition would answer for the global in every compiled caller (#783).
+    if crate::environment::fence_refuses(name) {
+        return format!("{name} is not optimizable inside a fence (locked)");
+    }
     let Some(LispVal::Lambda(ref lam)) = env.get(name) else {
         // One-door defun may already have compiled the name: report the
         // live typed signature instead of a useless "not a lambda".

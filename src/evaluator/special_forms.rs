@@ -940,7 +940,7 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
                         }
                         if let LispVal::Symbol(s) = &args[0] {
                             let name = s.borrow().name.clone();
-                            if let Err(e) = check_bindable(&name, "DEF") {
+                            if let Err(e) = check_definable(&name, "DEF") {
                                 return Ok(TcoStep::Done(Err(e)));
                             }
                             // A marked `def` (one-door `defun`, a `trace` or
@@ -998,6 +998,14 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
                         let name = symbol.borrow().name.clone();
                         if let Err(e) = check_bindable(&name, "DEFDYNAMIC") {
                             return Ok(TcoStep::Done(Err(e)));
+                        }
+
+                        // Shallow binding would let any LET replace the check
+                        // for its extent, so it is never dynamic (#783).
+                        if name == crate::environment::LOCKED_CHECK {
+                            return Ok(TcoStep::Done(Err(LispError::Generic(format!(
+                                "DEFDYNAMIC: {name} cannot be a dynamic variable"
+                            )))));
                         }
 
                         // Check naming convention (*earmuffs*)
@@ -1194,7 +1202,7 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
                             }
                             if let LispVal::Symbol(s) = &def_pair[0] {
                                 let name = s.borrow().name.clone();
-                                if let Err(e) = check_bindable(&name, "DEFINE") {
+                                if let Err(e) = check_definable(&name, "DEFINE") {
                                     return Ok(TcoStep::Done(Err(e)));
                                 }
                                 let v = eval(&def_pair[1], env)?;
@@ -1221,7 +1229,7 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
                             )))));
                         }
                         if let LispVal::Symbol(name_sym) = &args[0] {
-                            if let Err(e) = check_bindable(&name_sym.borrow().name, form_name) {
+                            if let Err(e) = check_definable(&name_sym.borrow().name, form_name) {
                                 return Ok(TcoStep::Done(Err(e)));
                             }
                             let params = &args[1];
@@ -1405,6 +1413,7 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
                         // membrane. This is how the typed subset "lands" in the
                         // running language.
                         let form = LispVal::cons(first.clone(), rest.clone());
+                        check_definable_head(rest, "DEFUN-TYPED")?;
                         match env.jit_define(&form) {
                             Ok(name) => {
                                 env.set(name.clone(), make_typed_native(name.clone(), env));
@@ -1571,6 +1580,7 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
                         // recursion). Installs the same membrane entry; calling it
                         // before the body is defined returns a clean error.
                         let form = LispVal::cons(first.clone(), rest.clone());
+                        check_definable_head(rest, "DECLARE-TYPED")?;
                         match env.jit_declare(&form) {
                             Ok(name) => {
                                 env.set(name.clone(), make_typed_native(name.clone(), env));
@@ -1634,7 +1644,9 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
                                 // Symbol-aware update: a gensym target writes
                                 // its own cell/frame entry, not an interned
                                 // twin minted from the name (issue #285).
-                                Environment::update_sym(env, s, v.clone());
+                                if !Environment::try_update_sym(env, s, v.clone()) {
+                                    return Ok(TcoStep::Done(Err(locked_error("SETQ"))));
+                                }
                                 last_val = v;
                             } else {
                                 return Ok(TcoStep::Done(Err(LispError::Generic(
@@ -2167,6 +2179,22 @@ fn invalidate_call_graph(name: &str, env: &Shared<Environment>) {
     crate::environment::note_global_write();
 }
 
+/// [`check_definable`] for the name a typed definition form starts with:
+/// `name` or `(name type)`. A malformed form is left to its own parser.
+fn check_definable_head(rest: &LispVal, context: &str) -> Result<(), LispError> {
+    let LispVal::Cons(cell) = rest else {
+        return Ok(());
+    };
+    let name = match &cell.car {
+        LispVal::Cons(typed) => &typed.car,
+        other => other,
+    };
+    match name {
+        LispVal::Symbol(s) => check_definable(&s.borrow().name, context),
+        _ => Ok(()),
+    }
+}
+
 pub(super) fn eval_defun_star(
     rest: &LispVal,
     env: &Shared<Environment>,
@@ -2186,6 +2214,7 @@ pub(super) fn eval_defun_star(
         }
     };
     let name = name_sym.borrow().name.clone();
+    check_definable(&name, "DEFUN*")?;
 
     let mut i = 1usize;
 

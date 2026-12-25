@@ -699,6 +699,7 @@ pub enum BuiltinFunc {
     ExplainCompile,
     SetValue,
     CapMaskAllowsP,
+    RequireCapability,
     Append,
     DeclareInstance,
     DeclareProtocolDispatch,

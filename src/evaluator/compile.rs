@@ -1092,7 +1092,11 @@ pub(super) fn exec_step(
                 // does not apply.
                 match target.slot {
                     Some((depth, slot)) if env.local_set(depth, slot, &target.sym, &val) => {}
-                    _ => Environment::update_sym(env, &target.sym, val.clone()),
+                    _ => {
+                        if !Environment::try_update_sym(env, &target.sym, val.clone()) {
+                            return Err(locked_error("SETQ"));
+                        }
+                    }
                 }
                 last = Some(val);
             }
