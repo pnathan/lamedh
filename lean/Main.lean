@@ -3,8 +3,8 @@ import Lamedh
 /-!
 # `lamedh-core-ref`: the executable reference for the Core (#919)
 
-`lamedh-core-ref --run FILE…` runs surface programs: it loads the files in
-order into one world and exits 0, or stops at the first error with exit
+`lamedh-core-ref --run FILE…` (see `runFiles`) runs surface programs: it loads
+the files in order into one world and exits 0, or stops at the first error with exit
 status 1 and `Error: …` on stderr, as the `lamedh` CLI does. The files
 usually begin with those of `skin/world.txt`; `skin/lamedh` passes them.
 
@@ -49,9 +49,58 @@ def bound : Nat := 10000
 /-- The step limit of a run: far more than any run reaches. -/
 def stepLimit : Nat := 1000000000000000
 
+/-! ## Files
+
+Files are an input of the run. A program sees them through the hash table
+bound to `$HOST-FILES` in the global frame, which the Skin reads: path to
+text, or `ABSENT`. A form that asks for a path that is not there marks it
+`WANTED`; the runner adds the file to the store the form started in and
+evaluates the form again. Core's semantics is unchanged: a run is a function
+of its initial store, which holds the files it reads. -/
+
+/-- The location and entries of the file table of the world `ρ`. -/
+def fileTable (s : Store) (ρ : Env) : Option (Nat × List (Value × Value)) :=
+  match s.cells ρ with
+  | some (.env bs _) => (bs.lookup "$HOST-FILES").bind (tableOf s)
+  | _ => none
+
+/-- The paths that are marked `WANTED`. -/
+def wanted (s : Store) (ρ : Env) : List String :=
+  match fileTable s ρ with
+  | some (_, t) => t.filterMap fun (k, v) => if v == .sym "WANTED" then strOf s k else none
+  | none => []
+
+/-- Enter the file at `path` in the table. `lib:NAME` is the library file
+`NAME` in `lib`. -/
+def supply (lib : String) (ρ : Env) (s : Store) (path : String) : IO Store := do
+  let file := if path.startsWith "lib:" then s!"{lib}/{path.drop 4}" else path
+  let text ← try pure (some (← IO.FS.readFile file)) catch _ => pure none
+  let (k, s) := s.alloc (.str path)
+  let (v, s) := match text with
+    | some x => let (l, s) := s.alloc (.str x); (Value.loc l, s)
+    | none => (.sym "ABSENT", s)
+  match fileTable s ρ with
+  | some (l, t) => return s.set l (.table (tablePut s (.loc k) v t))
+  | none => return s
+
+/-- `Skin.runForm`, with every file the form asks for that `give` allows. -/
+def runSupplied (give : String → Bool) (lib : String) (s : Store) (ρ : Env) (d : Datum.Datum) :
+    IO (Option Outcome) := do
+  let mut s := s
+  for _ in [0:1000] do
+    let r := Skin.runForm stepLimit s ρ d
+    let paths := match r with
+      | some (.ok _ s₁) | some (.err _ s₁) | some (.throw _ _ s₁) => wanted s₁ ρ
+      | _ => []
+    let paths := paths.filter give
+    if paths.isEmpty then return r
+    for p in paths do
+      s ← supply lib ρ s p
+  return none
+
 /-- Evaluate the forms of a file in order, writing the output of each as it
 completes. `none` after an error, which is reported on stderr. -/
-def runFile (path : String) (ρ : Env) (s : Store) : IO (Option Store) := do
+def runFile (lib path : String) (ρ : Env) (s : Store) : IO (Option Store) := do
   let fail (s : Store) (m : String) : IO (Option Store) := do
     IO.print s.out
     (← IO.getStdout).flush
@@ -62,7 +111,7 @@ def runFile (path : String) (ρ : Env) (s : Store) : IO (Option Store) := do
   | .ok ds =>
     let mut s := s
     for d in ds do
-      match Skin.runForm stepLimit s ρ d with
+      match ← runSupplied (fun _ => true) lib s ρ d with
       | some (.ok _ s₁) =>
         let (out, s₂) := Skin.takeOutput s₁
         IO.print out
@@ -79,34 +128,57 @@ def runFile (path : String) (ρ : Env) (s : Store) : IO (Option Store) := do
 
 /-- The value of the last of the forms `ds`, printed, or `ERROR`. What they
 write is dropped. -/
-def valueText (s : Store) (ρ : Env) (ds : List Datum.Datum) : String :=
-  let rec go (s : Store) (text : String) : List Datum.Datum → String
-    | [] => text
-    | d :: ds =>
-      match Skin.runForm stepLimit s ρ d with
-      | some (.ok v s₁) => go s₁ (if ds.isEmpty then prin1 s₁ v else text) ds
-      | _ => "ERROR"
-  go s "" ds
+def valueText (lib : String) (s : Store) (ρ : Env) (ds : List Datum.Datum) : IO String := do
+  let mut s := s
+  let mut text := ""
+  for d in ds do
+    match ← runSupplied (·.startsWith "lib:") lib s ρ d with
+    | some (.ok v s₁) => text := prin1 s₁ v; s := s₁
+    | _ => return "ERROR"
+  return text
 
-/-- `--run FILE… [--each FILE…]`: load the files before `--each` in order
-into one world. Then evaluate each file after it in its own copy of that
-world, and write the printed value of its last form, or `ERROR`, and the
+/-- `(setq *argv* '("ARG"…))`. -/
+def argvForm (args : List String) : Datum.Datum :=
+  let list := args.foldr (fun a ds => .cons (.str a) ds) .nil
+  .cons (.sym "SETQ") (.cons (.sym "*ARGV*")
+    (.cons (.cons (.sym "QUOTE") (.cons list .nil)) .nil))
+
+/-- `--run [--lib DIR] FILE… [--args ARG…] [--each FILE…]`: load the files
+before `--each` into one world, in order. `--args` are `*ARGV*` of the last
+of them, and `--lib` is where the library files that `require` reads are
+(`lib` by default). Then evaluate each file after `--each` in its own copy of
+that world, and write the printed value of its last form, or `ERROR`, and the
 character U+001E. The copy has no capability, as the host that defines the
-conformance cases has none (`tests/test_conformance.rs`). -/
-def runFiles (paths : List String) : IO UInt32 := do
+conformance cases has none (`tests/test_conformance.rs`), and it is given only
+the library files, which need none. -/
+def runFiles (argv : List String) : IO UInt32 := do
+  let (lib, argv) := match argv with
+    | "--lib" :: dir :: rest => (dir, rest)
+    | _ => ("lib", argv)
+  let ρ := World.init.2
+  let before := argv.takeWhile (· != "--each")
+  let paths := before.takeWhile (· != "--args")
+  let args := (before.dropWhile (· != "--args")).drop 1
   let mut s := World.init.1
-  for p in paths.takeWhile (· != "--each") do
-    match ← runFile p World.init.2 s with
+  for p in paths.dropLast do
+    match ← runFile lib p ρ s with
     | some s₁ => s := s₁
     | none => return 1
-  let ρ := World.init.2
+  if !args.isEmpty then
+    match Skin.runForm stepLimit s ρ (argvForm args) with
+    | some (.ok _ s₁) => s := s₁
+    | _ => IO.eprintln "Error: cannot set *ARGV*"; return 1
+  if let some p := paths.getLast? then
+    match ← runFile lib p ρ s with
+    | some s₁ => s := s₁
+    | none => return 1
   let s₀ := match s.cells ρ with
     | some (.env bs (.root _)) => s.set ρ (.env bs (.root (some [])))
     | _ => s
-  for p in (paths.dropWhile (· != "--each")).drop 1 do
-    let text := match Skin.readAll (← IO.FS.readFile p) with
-      | .ok ds => valueText s₀ ρ ds
-      | .error _ => "ERROR"
+  for p in (argv.dropWhile (· != "--each")).drop 1 do
+    let text ← match Skin.readAll (← IO.FS.readFile p) with
+      | .ok ds => valueText lib s₀ ρ ds
+      | .error _ => pure "ERROR"
     IO.print s!"{text}\x1e"
   return 0
 
@@ -156,5 +228,5 @@ def main (args : List String) : IO UInt32 := do
   | [] => runTerm
   | "--run" :: paths => runFiles paths
   | _ =>
-    IO.eprintln "usage: lamedh-core-ref < TERM | lamedh-core-ref --run FILE... [--each FILE...]"
+    IO.eprintln "usage: lamedh-core-ref < TERM | lamedh-core-ref --run [--lib DIR] FILE... [--args ARG...] [--each FILE...]"
     return 2

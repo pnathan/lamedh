@@ -17,9 +17,8 @@ Lamedh programs.
   of `examples/` and the 145 conformance cases from source.
 - **Missing**: every program or case on which Lean and Rust differ is a line
   of `conformance/ports/skin-known-divergences.txt` with its issue: floats
-  and characters (#1019), dynamic variables (#1020), optional library
-  modules, files and typed definitions (#1021), sockets, an
-  optional layer (#1024).
+  and characters (#1019), dynamic variables (#1020), the native compiler
+  (#1021), fuel (#809), sockets, an optional layer (#1024).
 - **Slow**: this is a definition that runs, not an implementation. Loading
   the world takes about 3 s, and a program can take some hundred times as
   long as in Rust (`examples/n-queens`: 35 s against 0.5 s, #1022).
@@ -27,6 +26,11 @@ Lamedh programs.
 ## Running a program
 
     skin/lamedh examples/quicksort/main.lisp
+    skin/lamedh examples/wordcount/main.lisp README.md 5
+
+The arguments after the program are its `*ARGV*`. The program has every
+capability; the files it reads and the library files it `require`s are
+supplied as it asks for them (`docs/core.md`, "Files").
 
 `skin/world.txt` lists what is loaded first: `skin/skin.lisp`, which defines
 the surface forms and builtins over Core, then the files of the default Rust

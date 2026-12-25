@@ -845,6 +845,14 @@ def KPrim.out (p : KPrim) (args : List Value) (s : Store) : KOut :=
         | .ok [] => .fail "empty input"
         | .ok _ => .fail "parse error: unexpected trailing input"
         | .error e => .fail e
+  | .readAll =>
+    one "$read-all" fun v =>
+      match strOf s v with
+      | none => .fail s!"READ-STRING: expected a string, got {errVal s v}"
+      | some x =>
+        match Skin.readAll x with
+        | .ok ds => .datum (ds.foldr .cons .nil)
+        | .error e => .fail e
   | .typedArray =>
     match args with
     | [.int n, .sym t] =>

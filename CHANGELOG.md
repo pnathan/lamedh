@@ -1,5 +1,14 @@
 # v0.5.1 — unreleased
 
+- **Lean Lamedh: modules, files and typed definitions (#1021).** `require`
+  loads the optional library modules, `read-file`, `file-exists-p` and
+  `read-string` work, `with-capabilities` takes a computed list,
+  `sexpr-rename`, `check-type` of a form (by the portable checker) and
+  `defun-typed`/`defun*` (which define the untyped function) are defined.
+  `skin/lamedh FILE [ARG...]` now passes the arguments after the program as
+  `*ARGV*` instead of loading them as further files. Still unsupported: the
+  native compiler (`explain-compile`), fuel and sockets.
+
 - **Lean Lamedh runs real programs (#1017, #1018).** `lamedh-core-ref --run
   FILE...` evaluates surface source, and `skin/lamedh FILE` runs a program in
   the default world: `skin/skin.lisp` defines the surface forms and builtins

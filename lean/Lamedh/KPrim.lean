@@ -56,6 +56,7 @@ inductive KPrim where
   | stringNumber
   | readString
   | typedArray
+  | readAll
 deriving Repr, DecidableEq
 
 /-- Every library primitive, in a fixed order. -/
@@ -66,7 +67,7 @@ def KPrim.all : List KPrim :=
    .gethash, .sethash, .remhash, .keys, .array, .fetch,
    .store, .arrayLength, .recordNew, .recordBrand, .recordFields, .makeError,
    .errorMessage, .errorData, .write, .round, .sqrt, .makeChar,
-   .stringNumber, .readString, .typedArray]
+   .stringNumber, .readString, .typedArray, .readAll]
 
 /-- The Core text name of a library primitive. -/
 def KPrim.name : KPrim → String
@@ -109,6 +110,7 @@ def KPrim.name : KPrim → String
   | .stringNumber => "STRING->NUMBER"
   | .readString => "READ-FROM-STRING"
   | .typedArray => "TYPED-ARRAY"
+  | .readAll => "$READ-ALL"
 
 /-- The library primitive a name denotes, if it is one of these. -/
 def KPrim.ofName : String → Option KPrim
@@ -151,6 +153,7 @@ def KPrim.ofName : String → Option KPrim
   | "STRING->NUMBER" => some .stringNumber
   | "READ-FROM-STRING" => some .readString
   | "TYPED-ARRAY" => some .typedArray
+  | "$READ-ALL" => some .readAll
   | _ => none
 
 end Lamedh
