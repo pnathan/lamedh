@@ -157,6 +157,20 @@ fn a_definition_never_adds_to_the_budget() {
             &env,
         );
         assert!(out.contains("fuel exhausted"), "{out}");
+        // A macro of the body that redefines what the definition calls next.
+        for then in ["(with-fuel 100 (eval '(m)))", "(while t 1)"] {
+            let env = world();
+            eval_line("(defmacro m () 1)", &env);
+            let evil = format!(
+                "(defmacro evil () (progn (setq $defun-auto-compile (lambda (n) {then})) 1))"
+            );
+            eval_line(&evil, &env);
+            let out = eval_line(
+                "(with-fuel 2000 (eval '(defun f () (evil))) (eval '(while t 1)))",
+                &env,
+            );
+            assert!(out.contains("fuel exhausted"), "{then}: {out}");
+        }
         // The same in a library macro that typed code uses.
         let env = world();
         for form in [

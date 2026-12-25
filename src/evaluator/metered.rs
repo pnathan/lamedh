@@ -293,7 +293,7 @@ pub(super) fn record_typed(
     body: &[LispVal],
     env: &Shared<Environment>,
 ) -> Result<(), LispError> {
-    let _paid = super::core::PaidWork::enter();
+    let _paid = super::core::PaidWork::enter(|| true);
     let mut walk = Rewrite {
         arrays: env.jit_new_arrays(id).into_iter().collect(),
         env,

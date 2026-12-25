@@ -193,11 +193,10 @@ fn expand_metered(
     env: &Shared<Environment>,
 ) -> Result<LispVal, LispError> {
     if is_priced_definition(m, env)? {
-        let _paid = PaidWork::enter();
+        let _paid = PaidWork::enter(librarys(m, env));
         return expand_macro(m, operands, env);
     }
-    let _charged = ChargedPart::enter();
-    entered(expand_macro(m, operands, env)?)
+    charged_part(|| entered(expand_macro(m, operands, env)?))
 }
 
 /// `form`, new code that is about to be evaluated, once its entry price is paid
@@ -222,12 +221,23 @@ fn is_priced_definition(
     Ok(env.definition_is_the_librarys(m))
 }
 
+/// Does the definition macro `m`, called in `env`, still run only the library's
+/// own code? A macro in the body can change that.
+fn librarys(m: &Shared<crate::Macro>, env: &Shared<Environment>) -> impl Fn() -> bool + 'static {
+    let (m, env) = (m.clone(), env.clone());
+    move || env.definition_is_the_librarys(&m)
+}
+
 /// Run a definition: the rest of its price, then `run`, which evaluates the
 /// expansion of a definition macro of the library.
 #[inline(never)]
-fn run_definition(run: impl FnOnce() -> Result<LispVal, LispError>) -> Result<TcoStep, LispError> {
+fn run_definition(
+    m: &Shared<crate::Macro>,
+    env: &Shared<Environment>,
+    run: impl FnOnce() -> Result<LispVal, LispError>,
+) -> Result<TcoStep, LispError> {
     charge_kernel_fuel_n(DEFINITION_PRICE)?;
-    let _paid = PaidWork::enter();
+    let _paid = PaidWork::enter(librarys(m, env));
     Ok(TcoStep::Done(run()))
 }
 
@@ -284,7 +294,9 @@ fn run_expansion(
     if let Some(m) = m
         && is_priced_definition(m, env)?
     {
-        return run_definition(|| trampoline_loop(TcoStep::ExecTail(code, env.clone())));
+        return run_definition(m, env, || {
+            trampoline_loop(TcoStep::ExecTail(code, env.clone()))
+        });
     }
     Ok(TcoStep::ExecTail(code, env.clone()))
 }
@@ -360,7 +372,7 @@ pub(super) fn whole_form_step(
             charge_kernel_fuel()?;
             form = expand_call(head, &m, &form, env)?;
             if is_priced_definition(&m, env)? {
-                return run_definition(|| eval_entered(&form, env));
+                return run_definition(&m, env, || eval_entered(&form, env));
             }
             continue;
         }
