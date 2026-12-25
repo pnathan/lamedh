@@ -1,0 +1,9 @@
+#!/bin/sh
+# Run a surface Lamedh program on the Lean reference: skin/lamedh FILE...
+# Build it first: (cd lean && lake build)
+root=$(cd "$(dirname "$0")/.." && pwd) || exit 1
+bin=${LAMEDH_CORE_REF:-$root/lean/.lake/build/bin/lamedh-core-ref}
+world=$(sed -e '/^#/d' -e "s|^|$root/|" "$root/skin/world.txt")
+IFS='
+'
+exec "$bin" --run $world "$@"

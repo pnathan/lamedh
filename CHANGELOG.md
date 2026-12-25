@@ -1,5 +1,19 @@
 # v0.5.1 — unreleased
 
+- **Lean Lamedh runs real programs (#1017, #1018, #1019).** `lamedh-core-ref
+  --run FILE...` evaluates surface source, and `skin/lamedh FILE` runs a
+  program in the default world: `skin/skin.lisp` defines the surface forms and
+  builtins over Lamedh Core, and the 22 core library files load unmodified.
+  41 of the 54 programs in `examples/` give Rust's stdout and exit status, and
+  138 of the 145 conformance cases pass from source; the other seven are about
+  fuel (#809). `conformance/ports/skin-known-divergences.txt` lists each
+  difference with an issue, and CI fails on any new one. Core gains
+  characters, binary64 floats (exact integer arithmetic, so results can be
+  proved), strings, hash tables, arrays, typed arrays, records, integer
+  division and bits, output, and `eval` of `setq`, `function` and
+  `handler-case`. Not supported: `float32` and transcendental functions
+  (#1019), dynamic variables (#1020), optional modules, files and typed
+  definitions (#1021). Rust behavior is unchanged.
 - **Breaking: `rplaca`, `rplacd`, `nconc`, `nreverse` and `attrib` are removed
   (#817).** Their names promise to change a list in place, and cons cells are
   immutable, so none of them ever did: `(rplaca x 9)` left `x` as it was. A

@@ -102,6 +102,20 @@ as stale. Never add a line to hide a regression; if the corpus is wrong, handle
 it as in "Adding a case". Adding a case that a port fails means adding it to
 that port's list with a reason, in the same change.
 
+### Lean
+
+`ports/run-lean.py` runs the Core subset of the corpus, elaborated by Rust, on
+the Lean reference. `ports/run-skin.py` runs every case from source, and every
+`examples/*/main.lisp`, on Lean Lamedh with the Skin (#1017), and compares the
+programs' stdout and exit status with Rust's:
+
+    cargo build --release && (cd lean && lake build)
+    python3 conformance/ports/run-skin.py [NAME...]
+
+Its list is `ports/skin-known-divergences.txt`. It also names examples, as
+`example/NAME`, and each line gives its reason and issue. A case that expects
+`ERROR` fails when Lean's error is an unbound name that Rust has.
+
 ## Status
 
 - Rust runner: `tests/test_conformance.rs`. Passes against the Rust reference.

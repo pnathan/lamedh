@@ -545,7 +545,9 @@ crate for `wasm32-unknown-unknown`. `conformance/cases/` is the shared corpus;
 runner and known-divergence list for each other host. Lamedh Core
 ([core.md](core.md)) is the term language under the surface forms:
 `lib/48-elaborate.lisp` elaborates to it and evaluates it (`core-eval`), and
-`lean/` defines it in Lean 4 (`lamedh-core-ref`) with theorems about it.
+`lean/` defines it in Lean 4 (`lamedh-core-ref`) with theorems about it. `skin/`
+defines the surface forms over it, so that Lean runs whole programs; what
+does not run yet is listed in `conformance/ports/skin-known-divergences.txt`.
 
 ---
 

@@ -231,11 +231,26 @@ def primStep (ρ : Env) (p : Prim) (vs : List Value) (s : Store) (K : Kont) : St
   | some c => .eval c (.pass :: K)
   | none => .ret (applyPrim noEval ρ p vs s) K
 
-/-- Apply `fv` to `vs`: the body of a closure runs under `K` itself. -/
+/-- Is `fv` a closure that takes `n` arguments? -/
+def takesArgs (s : Store) (fv : Value) (n : Nat) : Bool :=
+  match fv with
+  | .loc l =>
+    match s.cells l with
+    | some (.closure ps r _ _) => if r.isSome then ps.length ≤ n else ps.length = n
+    | _ => false
+  | _ => false
+
+/-- Apply `fv` to `vs`: the body of a closure runs under `K` itself. The
+arity is tested before the call so that `enterClosure` owns the store: were
+the store still needed after it, each call would copy every cell.
+`applyStep_eq` (`LamedhTest/CEKSim.lean`) says that the last case of the
+inner `match` is not reached. -/
 def applyStep (ρ : Env) (fv : Value) (vs : List Value) (s : Store) (K : Kont) : State :=
-  match enterClosure s fv vs with
-  | some c => .eval c K
-  | none =>
+  if takesArgs s fv vs.length then
+    match enterClosure s fv vs with
+    | some c => .eval c K
+    | none => .ret .outOfFuel K
+  else
     match primOf s fv with
     | some p => primStep ρ p vs s K
     | none => .ret (applyFn noEval ρ fv vs s) K

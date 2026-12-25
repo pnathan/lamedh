@@ -140,7 +140,8 @@ tail positions, is pending.
 ## Primitive table (D3)
 
 `prim` names one of the mechanized primitives of #812 stage 1. D3 lists
-exactly these, and nothing else is a primitive of the stage-2 Core:
+these for the stage-2 Core; #1018 adds the library primitives of the next
+section:
 
 | Primitive | Meaning |
 |---|---|
@@ -176,6 +177,56 @@ or spawned world starts with every flag clear (KERNEL.md Part V).
 D3 names the env lookup and env define operations without fixing their symbols; the symbols
 are chosen by L7 (#917). Other primitives are specified by tests only. `wrap`
 and `unwrap` enter the table when the reference implements them (D10, #776).
+
+### Library primitives (#1018)
+
+Real programs need a store that Core terms cannot express with the table
+above: strings by character, hash tables, arrays, records, conditions as
+data, and output. #1018 amends D3 with the primitives below. A primitive is
+added only when the Skin (`skin/skin.lisp`, #1017) cannot define it from the
+others. The names that begin with `$`, `string->codes` and `codes->string`
+have no counterpart in the reference; each other one is the reference's
+builtin of that name, with its arity and its error messages.
+
+| Group | Primitives |
+|---|---|
+| environments | `environment-set!` (`(environment-set! sym v env)`: assign the nearest binding, else bind in `env`) |
+| symbols and kinds | `intern`, `$kind-of` |
+| strings | `concat`, `substring`, `string-length*`, `string->codes`, `codes->string`, `princ-to-string`, `prin1-to-string` |
+| integers | `/`, `mod`, `remainder`, `>`, `logand`, `logior`, `logxor`, `ash` |
+| hash tables | `make-hash-table`, `gethash`, `sethash`, `remhash`, `keys` |
+| numbers | `$round` (`floor`, `ceiling`, `round` or `truncate` of a number), `sqrt`, `string->number` |
+| characters | `make-char` |
+| arrays | `array`, `typed-array`, `fetch`, `store`, `array-length*` |
+| records | `$record-new`, `record-brand`, `record-fields` |
+| conditions | `make-error`, `error-message`, `error-data` |
+| reading | `read-from-string` |
+| capabilities | `feature-enabled-p` (whether the caller's mask and the grant of the world allow a name) |
+| output | `$write-string` |
+
+They amend D7 too: a store cell may be an array, a hash table (keys in
+insertion order, compared as `equal` does) or a record (a brand and its
+fields). Arrays and hash tables are the only cells other than frames that a
+program can change; `eq` compares them by identity, and records by content.
+The store also holds the text written, which is observable.
+
+Characters and binary64 floats are values (#1019). The arithmetic of floats is
+defined on their bits by exact integer arithmetic with one rounding
+(`lean/Lamedh/Float64.lean`), not by the float type of the host, so what a
+float operation returns can be proved by computation. The text form of a Core
+term still has no float or character datum (D4). There is no binary32 float.
+
+What each primitive returns is specified by tests against the reference
+(`LamedhTest/KPrim.lean`, `conformance/ports/run-skin.py`), not by a theorem.
+What is proved is that they keep the invariants that the theorems of
+`lean/theorems.txt` rest on, so those theorems hold with them.
+
+A form evaluated at run time (`eval`, an operand of an applicative reached by
+`dispatch`) has a direct Core term for `quote`, `if`, `progn`, `lambda`,
+`vau`, `let`, `let*`, `catch`, `throw`, `unwind-protect`, `and`, `or`, `cond`,
+`setq`, `function` and `handler-case`. Any other operator is looked up by
+name, so an environment can bind a surface form to an operative. This is
+how the Skin defines `def`, `defmacro`, `while`, `prog` and the rest.
 
 ## Elaboration table
 

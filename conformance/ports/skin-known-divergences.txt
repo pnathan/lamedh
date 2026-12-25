@@ -1,0 +1,33 @@
+# Programs and cases on which Lean Lamedh (lean/ with skin/) does not agree
+# with Rust, one `ID reason (#N)` per line. Read by run-skin.py, which fails
+# when a listed item passes: this list may only shrink (#1017).
+
+# Not comparable, and the native type checker
+example/monte-carlo-pi an unseeded RANDOM: Rust's output differs from run to run (#1019)
+example/shapes CHECK-TYPE (#1021)
+
+# Dynamic binding of a surface variable, which restarts use (#1020)
+example/bank-conditions restarts (#1020)
+example/fable restarts (#1020)
+
+# Optional library modules, reading data and files, typed definitions (#1021)
+example/fibonacci requires INSTRUMENT (#1021)
+example/sandbox-fuel requires INSTRUMENT (#1021)
+example/symbolic-diff requires RULES (#1021)
+example/pretty-printer read-string (#1021)
+example/text-stats *ARGV* and files (#1021)
+example/wordcount *ARGV* and files (#1021)
+example/lamed-nebula defun-typed (#1021)
+example/typed-numerics defun-typed (#1021)
+
+# Fuel has no settled meaning (#809)
+fuel/zero-budget-exhausts fuel (#809)
+fuel/exhaustion-not-caught-inside-fence fuel (#809)
+fuel/widen-inside-fence-error fuel (#809)
+fuel/set-then-disarm fuel (#809)
+fuel/nested-fence-attenuates fuel (#809)
+fuel/nested-spend-debits-outer fuel (#809)
+fuel/lower-inside-fence-allowed fuel (#809)
+
+# Sockets belong to an optional host layer outside Core (#1024)
+example/http-server optional modules, and sockets (#1024)
