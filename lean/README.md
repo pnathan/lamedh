@@ -39,7 +39,7 @@ Lamedh programs.
   `float-equal`, `float-lessp`, `float-greaterp`, the regular expression
   builtins, and what introspects the compiler.
 - **Slow**: this is a definition that runs, not an implementation. Loading
-  the world takes about 3 s, and a program can take some hundred times as
+  the world takes about 2 s, and a program can take some hundred times as
   long as in Rust (`examples/n-queens`: 35 s against 0.5 s, #1022).
 
 ## Running a program

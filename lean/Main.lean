@@ -55,30 +55,35 @@ def conditionText (s : Store) (c : Value) : String :=
   | .newStr m => m
   | _ => prin1 s c
 
-/-- Evaluate the forms of a file in order, writing the output of each as it
-completes. `none` after an error, which is reported on stderr. -/
+/-- Report a failed run: the output so far, then the message. -/
+def fail (path : String) (s : Store) (m : String) : IO (Option Store) := do
+  IO.print s.out
+  (← IO.getStdout).flush
+  IO.eprintln s!"Error: {m} ({path})"
+  return none
+
+/-- Evaluate the forms `ds` in order, writing the output of each as it
+completes. `none` after an error, which is reported on stderr. A recursion and
+not a `for` loop: a loop keeps a second reference to the store across the
+call, so that the whole store is copied at each form. -/
+def runForms (path : String) (ρ : Env) : List Datum.Datum → Store → IO (Option Store)
+  | [], s => return some s
+  | d :: ds, s =>
+    match Skin.runForm stepLimit s ρ d with
+    | some (.ok _ s₁) => do
+      let (out, s₂) := Skin.takeOutput s₁
+      IO.print out
+      runForms path ρ ds s₂
+    | some (.err c s₁) => fail path s₁ (conditionText s₁ c)
+    | some (.throw tag v s₁) =>
+      fail path s₁ s!"no catch for tag {prin1 s₁ tag} (value {prin1 s₁ v})"
+    | some .outOfFuel | none => fail path Store.empty "step limit"
+
+/-- Evaluate the forms of a file in order; see `runForms`. -/
 def runFile (path : String) (ρ : Env) (s : Store) : IO (Option Store) := do
-  let fail (s : Store) (m : String) : IO (Option Store) := do
-    IO.print s.out
-    (← IO.getStdout).flush
-    IO.eprintln s!"Error: {m} ({path})"
-    return none
   match Skin.readAll (← IO.FS.readFile path) with
-  | .error e => fail (Skin.takeOutput s).2 e
-  | .ok ds =>
-    let mut s := s
-    for d in ds do
-      match Skin.runForm stepLimit s ρ d with
-      | some (.ok _ s₁) =>
-        let (out, s₂) := Skin.takeOutput s₁
-        IO.print out
-        s := s₂
-      | some (.err c s₁) =>
-        return ← fail s₁ (conditionText s₁ c)
-      | some (.throw tag v s₁) =>
-        return ← fail s₁ s!"no catch for tag {prin1 s₁ tag} (value {prin1 s₁ v})"
-      | some .outOfFuel | none => return ← fail (Skin.takeOutput s).2 "step limit"
-    return some s
+  | .error e => fail path (Skin.takeOutput s).2 e
+  | .ok ds => runForms path ρ ds s
 
 /-- The value of the last of the forms `ds`, printed, and no reason; or
 `ERROR` and the reason. What the forms write is dropped. -/
