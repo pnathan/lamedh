@@ -1,0 +1,17 @@
+;;; Host features (#1049), by the names both hosts have or both lack.
+;;; Every line of output must be the reference's (conformance/ports/run-skin.py).
+(require 'host)
+(print (list #+lamedh 1 #-lamedh 2 #+sbcl 3 #-sbcl 4))
+(print (list #+:LaMeDh 1 #+(and) 2 #+(or) 3 #+(not sbcl) 4))
+(print (list #+(and lamedh (or sbcl reader-floats)) 1 #+(and lamedh sbcl) 2))
+(print (list 'a #+sbcl #+lamedh 7 'b #-sbcl #+lamedh 9))
+(print '(a . #+sbcl b c))
+(print (read-from-string "#+(or sbcl lamedh) x"))
+(print (read-string "1 #+sbcl (a b) 2"))
+(print (list (host-feature-p 'lamedh) (host-feature-p :sbcl) (host-feature-p '(not sbcl))))
+(print (host-case (sbcl (no-such-function 1)) (lamedh 1 2) (else 3)))
+(print (host-case (sbcl 1) (:else 2)))
+(print (handler-case (host-feature-p '(or lamedh . 5)) (error (c) 'error)))
+(print (handler-case (read-from-string "#+(xor a) x") (error (c) 'error)))
+(print (handler-case (read-string "#+lamedh") (error (c) 'error)))
+(print (if (member 'lamedh (host-features)) 'yes 'no))

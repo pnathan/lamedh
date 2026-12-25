@@ -1,5 +1,9 @@
 # v0.5.1 — unreleased
 
+- **Lean Lamedh has host features (#1049).** It reads `#+` and `#-`, has
+  `(host-features)`, and `(require 'host)` gives `host-case`. It names itself
+  `lean`.
+
 - **Lean Lamedh: modules, files and typed definitions (#1021).** `require`
   loads the optional library modules, `read-file`, `file-exists-p` and
   `read-string` work, `with-capabilities` takes a computed list,
@@ -39,7 +43,7 @@
   architecture and compiled-in facilities (`lamedh`, `linux`, `unix`,
   `x86-64`, `threads`, `sockets`, ...), so a `#+linux` form that was skipped
   before is now read. `(require 'host)` adds `host-case` and
-  `host-feature-p`, for programs and the optional library. Rust only.
+  `host-feature-p`, for programs and the optional library.
 
 - **The Core elaborator takes `while`, `for`, `function`, quasiquote and
   `defmacro` (#811).** `(require 'elaborate)` turns them into Core terms that
