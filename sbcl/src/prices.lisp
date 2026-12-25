@@ -303,30 +303,40 @@ primitive."
 
 ;;; Integers have no upper bound here, and the reference has only 64 bits. A small
 ;;; one is free, as there.
-(defun charge-products (args)
-  "The product of the sizes of each two operands, for the work, and the size of
-the result."
-  (when (some (lambda (a) (and (integerp a) (> (integer-length a) 31))) args)
-    (let ((bits 0))
-      (dolist (a args)
-        (when (integerp a)
-          (let ((n (integer-length a)))
-            (when (> (+ bits n) 64)
-              (charge-kernel-fuel-n (* (ceiling (max bits 1) 256) (ceiling (max n 1) 256))))
-            (incf bits n))))
-      (when (> bits 64) (charge-kernel-fuel-n (ceiling bits 256))))))
+(defun product-bits (a)
+  "A lower bound of what the factor A adds to the size of a product. A product of
+63 of these bits does not fit in 64 bits with a sign."
+  (if (integerp a) (max 0 (1- (integer-length a))) 0))
+(defun charge-product (args)
+  "For each step of a product that grows past 64 bits, the product of the two
+sizes, for the work, and the size of the result."
+  (let ((bits 0))
+    (dolist (a args)
+      (let ((n (product-bits a)))
+        (when (>= (+ bits n) 63)
+          (charge-kernel-fuel-n (* (1+ (floor bits 256)) (1+ (floor n 256)))))
+        (incf bits n)))
+    (when (>= bits 63) (charge-kernel-fuel-n (1+ (floor bits 256))))))
+(defun charge-quotient (args)
+  "The product of the sizes of each two operands, if one takes more than 64 bits."
+  (when (some (lambda (a) (plusp (integer-blocks a))) args)
+    (loop for (a b) on args
+          do (charge-kernel-fuel-n (* (max 1 (integer-blocks a)) (max 1 (integer-blocks b)))))))
 (defprice ("PLUS" "+" "DIFFERENCE" "-" "ADD1" "1+" "SUB1" "1-" "=" "<" "LESSP" ">" "GREATERP"
            "MAX" "MIN" "ZEROP" "PLUSP" "EVENP" "ODDP" "FLOAT" "FLOOR" "CEILING" "ROUND" "TRUNCATE"
            "SQRT" "SIN" "COS" "TAN" "LOG" "EXP" "SIGNUM" "RANDOM" "RANDOM-SEED!"
            "LOGIOR" "LOGAND" "LOGXOR" "LOGNOT")
     () nil
   (dolist (a args) (when (integerp a) (charge-kernel-fuel-n (integer-blocks a)))))
-(defprice ("TIMES" "*" "QUOTIENT" "/" "REMAINDER" "MOD" "GCD" "LCM") () nil (charge-products args))
+(defprice ("TIMES" "*") () nil (charge-product args))
+;; The least common multiple of small integers can be as large as their product.
+(defprice ("LCM") () nil (charge-quotient args) (charge-product args))
+(defprice ("QUOTIENT" "/" "REMAINDER" "MOD" "GCD") () nil (charge-quotient args))
 (defprice ("ISQRT") (n) nil (charge-kernel-fuel-n (expt (integer-blocks n) 2)))
 (defprice ("EXPT") (a b) nil
   (when (and (integerp a) (integerp b) (plusp b) (> (abs a) 1))
-    (let ((bits (* b (integer-length a))))
-      (when (> bits 64) (charge-kernel-fuel-n (expt (ceiling bits 256) 2))))))
+    (let ((bits (* b (product-bits a))))
+      (when (>= bits 63) (charge-kernel-fuel-n (expt (1+ (floor bits 256)) 2))))))
 (defprice ("ASH" "LEFTSHIFT") (n count) nil
   (when (and (integerp n) (integerp count) (/= n 0))
     (let ((bits (+ (integer-length n) (max count 0))))

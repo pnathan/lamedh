@@ -108,7 +108,7 @@
 
 (defun abridge (v)
   "A copy of V that keeps enough for the first 60 characters of its printed form."
-  (let ((left 60) (ellipsis (intern-lamedh "...")))
+  (let ((left 60) (ellipsis (intern-lamedh "...")) (open nil))
     (labels ((copy (v)
                (cond ((not (plusp left)) ellipsis)
                      ((consp v)
@@ -135,11 +135,16 @@
                      ((lamedh-error-obj-p v)
                       (decf left)
                       (make-lamedh-error-obj :message (copy (lamedh-error-obj-message v))))
+                     ((and (simple-vector-p v) (member v open :test #'eq))
+                      (decf left)
+                      (intern-lamedh "#<circular-array>"))
                      ((simple-vector-p v)
                       (decf left)
-                      (coerce (loop for item across v while (plusp left)
-                                    collect (if (simple-vector-p item) ellipsis (copy item)))
-                              'simple-vector))
+                      (push v open)
+                      (prog1 (coerce (loop for item across v while (plusp left)
+                                           collect (copy item))
+                                     'simple-vector)
+                        (pop open)))
                      (t (decf left) v))))
       (copy v))))
 
@@ -150,9 +155,25 @@
         (concatenate 'string (subseq text 0 57) "...")
         text)))
 
+(defun plain-datum-p (v)
+  "Is V small, and made only of conses and atoms that CL prints in a few characters?"
+  (let ((left 60))
+    (labels ((plain (v)
+               (and (plusp (decf left))
+                    (typecase v
+                      (cons (and (plain (car v)) (plain (cdr v))))
+                      (string (<= (length v) 60))
+                      (integer (<= (integer-length v) 200))
+                      ((or symbol number character) t)))))
+      (plain v))))
+
 (defun condition-text (c)
-  "The report of a CL condition, which can print any value that a primitive got."
-  (let ((*print-level* 3) (*print-length* 10)) (princ-to-string c)))
+  "The report of a CL condition. It can print any value that a primitive got, so a
+large one is abridged."
+  (if (and (typep c 'type-error) (not (plain-datum-p (type-error-datum c))))
+      (format nil "The value~%  ~A~%is not of type~%  ~A"
+              (err-val (type-error-datum c)) (type-error-expected-type c))
+      (princ-to-string c)))
 
 (defun lprint (v)
   "PRINT semantics: the READABLE representation, then a newline (matches
