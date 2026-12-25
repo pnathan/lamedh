@@ -203,6 +203,9 @@ enum E {
     Or(Box<E>, Box<E>),
     If(Box<E>, Box<E>, Box<E>),
     Let(String, GTy, Box<E>, Box<E>),
+    /// A parallel `let` of several bindings (#789): every init is evaluated in
+    /// the outer scope. `true` renders it as an annotated `let-typed`.
+    LetPar(bool, Vec<(String, GTy, E)>, Box<E>),
     Call(usize, Vec<E>), // callee index into the program's function table
 }
 
@@ -305,6 +308,17 @@ fn oracle(e: &E, scope: &mut Vec<(String, OVal)>, prog: &[FnDef]) -> OVal {
             scope.pop();
             r
         }
+        E::LetPar(_, bindings, body) => {
+            let vals: Vec<(String, OVal)> = bindings
+                .iter()
+                .map(|(name, _, init)| (name.clone(), oracle(init, scope, prog)))
+                .collect();
+            let outer = scope.len();
+            scope.extend(vals);
+            let r = oracle(body, scope, prog);
+            scope.truncate(outer);
+            r
+        }
         E::Call(idx, args) => {
             let callee = &prog[*idx];
             let mut callee_scope: Vec<(String, OVal)> = Vec::new();
@@ -382,6 +396,23 @@ fn render(e: &E, prog: &[FnDef], out: &mut String) {
             out.push(' ');
             render(init, prog, out);
             out.push_str(")) ");
+            render(body, prog, out);
+            out.push(')');
+        }
+        E::LetPar(typed, bindings, body) => {
+            out.push_str(if *typed { "(let-typed (" } else { "(let (" });
+            for (name, ty, init) in bindings {
+                out.push('(');
+                out.push_str(name);
+                out.push(' ');
+                if *typed {
+                    out.push_str(ty.lisp());
+                    out.push(' ');
+                }
+                render(init, prog, out);
+                out.push(')');
+            }
+            out.push_str(") ");
             render(body, prog, out);
             out.push(')');
         }
@@ -567,6 +598,9 @@ impl Gen<'_> {
         fuel: u32,
         let_ctr: &mut usize,
     ) -> E {
+        if self.rng.bool() {
+            return self.gen_let_par(want, scope, prog, fuel, let_ctr);
+        }
         let bty = self.rand_ty();
         let init = self.expr(bty, scope, prog, fuel - 1, let_ctr);
         let name = format!("l{}", *let_ctr);
@@ -575,6 +609,41 @@ impl Gen<'_> {
         inner.push((name.clone(), bty));
         let body = self.expr(want, &inner, prog, fuel - 1, let_ctr);
         E::Let(name, bty, Box::new(init), Box::new(body))
+    }
+
+    /// A parallel `let` of 2 or 3 distinct names, most of them shadowing a
+    /// visible variable, whose inits often read a name a sibling rebinds.
+    fn gen_let_par(
+        &mut self,
+        want: GTy,
+        scope: &[(String, GTy)],
+        prog: &[FnDef],
+        fuel: u32,
+        let_ctr: &mut usize,
+    ) -> E {
+        let n = 2 + self.rng.below(2);
+        let mut bindings: Vec<(String, GTy, E)> = Vec::with_capacity(n);
+        for _ in 0..n {
+            let shadow = &scope[self.rng.below(scope.len())].0;
+            let taken = bindings.iter().any(|(b, _, _)| b == shadow);
+            let name = if taken || self.rng.below(4) == 0 {
+                *let_ctr += 1;
+                format!("l{}", *let_ctr - 1)
+            } else {
+                shadow.clone()
+            };
+            let ty = self.rand_ty();
+            let init = if self.rng.bool() {
+                self.leaf(ty, scope)
+            } else {
+                self.expr(ty, scope, prog, fuel - 1, let_ctr)
+            };
+            bindings.push((name, ty, init));
+        }
+        let mut inner = scope.to_vec();
+        inner.extend(bindings.iter().map(|(b, t, _)| (b.clone(), *t)));
+        let body = self.expr(want, &inner, prog, fuel - 1, let_ctr);
+        E::LetPar(self.rng.bool(), bindings, Box::new(body))
     }
 
     fn gen_call(
@@ -598,8 +667,9 @@ impl Gen<'_> {
     fn leaf(&mut self, want: GTy, scope: &[(String, GTy)]) -> E {
         let vars: Vec<&String> = scope
             .iter()
-            .filter(|(_, t)| *t == want)
-            .map(|(n, _)| n)
+            .enumerate()
+            .filter(|(i, (n, t))| *t == want && !scope[i + 1..].iter().any(|(m, _)| m == n))
+            .map(|(_, (n, _))| n)
             .collect();
         match want {
             GTy::Int => {

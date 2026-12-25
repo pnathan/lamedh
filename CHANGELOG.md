@@ -1,5 +1,16 @@
 # v0.5.1 — unreleased
 
+- **Breaking: `let` binds in parallel in compiled code (#789).** The typed
+  elaborator bound `let` like `let*`, so in a compiled function an initializer
+  that read a name rebound earlier in the same `let` got the new value:
+  `(let ((a b) (b a)) (- a b))` was always 0, and a Fibonacci step returned 512
+  instead of 55. `defun` compiles by default, so no annotation was needed to
+  hit it. Every initializer now sees only the scope outside the `let`, as the
+  interpreter and KERNEL.md have it. `let-typed` is parallel too; code that
+  relied on its earlier sequential binding should use `let*` or nest. The type
+  checkers, native and portable (`hm-check-*`, typed islands), follow the same
+  rule, so some inferred types change: `(defun f (x) (let ((x 1) (y x)) (+ y
+  1)))` is now `(-> (INT64) INT64)`.
 - **Lean Lamedh runs real programs (#1017, #1018, #1019).** `lamedh-core-ref
   --run FILE...` evaluates surface source, and `skin/lamedh FILE` runs a
   program in the default world: `skin/skin.lisp` defines the surface forms and
