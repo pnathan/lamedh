@@ -20,6 +20,14 @@
   `shell`, `match`, `text`, `mime` and `regex` library files load. A property
   list now keeps a string indicator as written. Rust behavior is unchanged.
 
+- **A program can read the host's feature list, and `host-case` chooses code
+  by it (#1049).** `(host-features)` returns the names that `#+` and `#-`
+  test. The Rust host now names the implementation, operating system,
+  architecture and compiled-in facilities (`lamedh`, `linux`, `unix`,
+  `x86-64`, `threads`, `sockets`, ...), so a `#+linux` form that was skipped
+  before is now read. `(require 'host)` adds `host-case` and
+  `host-feature-p`, for programs and the optional library. Rust only.
+
 - **The Core elaborator takes `while`, `for`, `function`, quasiquote and
   `defmacro` (#811).** `(require 'elaborate)` turns them into Core terms that
   `core-eval` runs. `defexpr`, `macro` and `fexpr` are still refused. A macro
