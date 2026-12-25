@@ -432,3 +432,193 @@
     ($k-strict xs 0 ($k-len xs 0) ()))))
 (def utf8->string-lossy* (lambda (a)
   ($k-lossy ($k-bytes "UTF8->STRING-LOSSY*" a) ())))
+
+;;; OPTIMIZE: src/optimizer.rs, a pure rewrite of a form. Only what is in an
+;;; evaluation position is rewritten: constant arithmetic is folded, an IF on a
+;;; literal takes its branch, and a PROGN loses the forms that do nothing.
+
+(def $k-int-min -9223372036854775808)
+;; The primitives as they are now, to tell them from a redefinition.
+(def $k-opt-primitives
+  (list (cons '+ +) (cons '- -) (cons '* *) (cons '/ /) (cons 'list list)
+        (cons 'cons cons) (cons 'eq eq) (cons 'not not) (cons 'null null)
+        (cons 'atom atom)))
+(def $k-primitive-p (lambda (s)
+  (if (boundp s)
+      (let ((p ($k-assq s $k-opt-primitives)))
+        (if p (eq ($k-value s) (cdr p)) ()))
+      t)))
+(def $k-proper-p (lambda (x)
+  (if (null x) t (if (consp x) ($k-proper-p (cdr x)) ()))))
+
+;; Whether evaluating X has no effect and cannot signal.
+(def $k-total-p (lambda (x bound)
+  (cond ((null x) t)
+        ((symbolp x)
+         (or (eq x 't) (eq (substring (princ-to-string x) 0 1) ":") (boundp x)
+             ($k-memq x bound)))
+        ((consp x) ($k-total-call-p (car x) (cdr x) bound))
+        (t (or (fixp x) (floatp x) (stringp x) (charp x))))))
+(def $k-total-call-p (lambda (f args bound)
+  (and (symbolp f) ($k-proper-p args)
+       (if (eq f 'quote) (eq ($k-len args 0) 1)
+           (and (or (eq f 'list)
+                    (and ($k-memq f '(cons eq)) (eq ($k-len args 0) 2))
+                    (and ($k-memq f '(not null atom)) (eq ($k-len args 0) 1)))
+                (not ($k-memq f bound))
+                ($k-primitive-p f)
+                ($k-all-total-p args bound))))))
+(def $k-all-total-p (lambda (xs bound)
+  (if (null xs) t
+      (if ($k-total-p (car xs) bound) ($k-all-total-p (cdr xs) bound) ()))))
+
+;; One fold step, or () where the result is not an int64.
+(def $k-fold-step (lambda (op a b)
+  (cond ((eq op '+)
+         (let ((r (+ a b)))
+           (if (and (eq (< a 0) (< b 0)) (not (eq (< r 0) (< a 0)))) () r)))
+        ((eq op '-)
+         (let ((r (- a b)))
+           (if (and (not (eq (< a 0) (< b 0))) (not (eq (< r 0) (< a 0)))) () r)))
+        ((eq a 0) 0)
+        ((and (eq a -1) (eq b $k-int-min)) ())
+        ((and (eq b -1) (eq a $k-int-min)) ())
+        (t (let ((r (* a b))) (if (eq (/ r a) b) r ()))))))
+(def $k-fold (lambda (op acc ns)
+  (if (null ns) acc
+      (let ((r ($k-fold-step op acc (car ns))))
+        (if r ($k-fold op r (cdr ns)) ())))))
+(def $k-all-fixp (lambda (xs)
+  (if (null xs) t (if (fixp (car xs)) ($k-all-fixp (cdr xs)) ()))))
+;; The folded value of (OP . NS), or () to leave the call.
+(def $k-fold-call (lambda (op ns)
+  (cond ((or (null ns) (not ($k-all-fixp ns))) ())
+        ((eq op '+) ($k-fold '+ 0 ns))
+        ((eq op '*) ($k-fold '* 1 ns))
+        ((eq op '-)
+         (if (null (cdr ns))
+             (if (eq (car ns) $k-int-min) () (- 0 (car ns)))
+             ($k-fold '- (car ns) (cdr ns))))
+        ((and (eq ($k-len ns 0) 2)
+              (not (eq (car (cdr ns)) 0))
+              (not (and (eq (car ns) $k-int-min) (eq (car (cdr ns)) -1))))
+         (/ (car ns) (car (cdr ns))))
+        (t ()))))
+
+(def $k-rewrite-all (lambda (xs bound)
+  (mapcar (lambda (x) ($k-rewrite x bound)) xs)))
+(def $k-rewrite-if (lambda (form c args bound)
+  (cond ((null c) ($k-rewrite (car (cdr (cdr args))) bound))
+        ((or (eq c 't) (fixp c) (stringp c) (floatp c))
+         ($k-rewrite (car (cdr args)) bound))
+        (t (cons (car form) (cons c ($k-rewrite-all (cdr args) bound)))))))
+(def $k-rewrite-progn (lambda (form forms bound)
+  (if (null forms) ()
+      (let* ((back (reverse forms))
+             (kept ($k-rev ($k-opt-effects (cdr back) bound) (list (car back)))))
+        (if (null (cdr kept)) (car kept) (cons (car form) kept))))))
+;; The forms of XS that may do something, in the same order.
+(def $k-opt-effects (lambda (xs bound)
+  (if (null xs) ()
+      (if ($k-total-p (car xs) bound) ($k-opt-effects (cdr xs) bound)
+          (cons (car xs) ($k-opt-effects (cdr xs) bound))))))
+(def $k-let-pairs-p (lambda (ps)
+  (if (null ps) t
+      (if (consp ps)
+          (let ((p (car ps)))
+            (if (and (consp p) (symbolp (car p)) (consp (cdr p)) (null (cdr (cdr p))))
+                ($k-let-pairs-p (cdr ps))
+                ()))
+          ()))))
+(def $k-rewrite-let (lambda (form args bound)
+  (if (not ($k-let-pairs-p (car args))) form
+      (let ((sequential (eq (car form) 'let*)))
+        ($k-rewrite-bindings form (car args) (cdr args) sequential bound bound ())))))
+;; BOUND is what the initial values see, INNER what the body sees.
+(def $k-rewrite-bindings (lambda (form ps body sequential bound inner done)
+  (if (null ps)
+      (cons (car form)
+            (cons ($k-rev done ()) ($k-rewrite-all body inner)))
+      (let* ((name (car (car ps)))
+             (init ($k-rewrite (car (cdr (car ps))) bound))
+             (next (cons name inner)))
+        ($k-rewrite-bindings form (cdr ps) body sequential
+                             (if sequential next bound) next
+                             (cons (list name init) done))))))
+(def $k-param-names (lambda (ps)
+  (if (consp ps)
+      (cons (if (consp (car ps)) (car (car ps)) (car ps)) ($k-param-names (cdr ps)))
+      ())))
+
+(def $k-rewrite-special (lambda (form head args bound)
+  (cond ((and (eq head 'if) (eq ($k-len args 0) 3))
+         ($k-rewrite-if form ($k-rewrite (car args) bound) args bound))
+        ((eq head 'progn)
+         ($k-rewrite-progn form ($k-rewrite-all args bound) bound))
+        (($k-memq head '(and or while catch throw unwind-protect))
+         (cons head ($k-rewrite-all args bound)))
+        ((eq head 'cond)
+         (if ($k-every-proper-p args)
+             (cons head (mapcar (lambda (c) ($k-rewrite-all c bound)) args))
+             form))
+        ((and ($k-memq head '(let let*)) (consp args) (consp (cdr args))
+              ($k-proper-p (car args)))
+         ($k-rewrite-let form args bound))
+        ((and (eq head 'defun-typed) (>= ($k-len args 0) 3))
+         (cons head
+               (cons (car args)
+                     (cons (car (cdr args))
+                           ($k-rewrite-all (cdr (cdr args))
+                                           (append ($k-param-names (car (cdr args)))
+                                                   bound))))))
+        (t form))))
+(def $k-every-proper-p (lambda (xs)
+  (if (null xs) t
+      (if ($k-proper-p (car xs)) ($k-every-proper-p (cdr xs)) ()))))
+(def $k-special-names
+  '(if progn and or while catch throw unwind-protect cond let let* defun-typed
+    quote))
+
+;; Special forms of the reference that are functions here: their operands stay.
+(def $k-opaque-names
+  '(quasiquote block return-from def defdynamic defvar label define defexpr
+    defmacro defun* jit-optimize defstruct-typed prog return go for macro fexpr
+    environment-define))
+
+(def $k-rewrite (lambda (form bound)
+  (if (not (consp form)) form
+      (let ((head (car form)) (args (cdr form)))
+        (cond ((not ($k-proper-p args)) form)
+              ((not (symbolp head))
+               (if (and (consp head) (eq (car head) 'lambda))
+                   (cons head ($k-rewrite-all args bound))
+                   form))
+              (($k-memq head $k-special-names)
+               ($k-rewrite-special form head args bound))
+              ((or ($k-memq head bound) ($k-memq head $k-opaque-names)) form)
+              (t ($k-rewrite-call form head args bound)))))))
+(def $k-rewrite-call (lambda (form head args bound)
+  (let ((arithmetic ($k-memq head '(+ - * /))))
+    (if (if ($k-memq head '(errorset evcon evlis)) t
+            (if (boundp head) (eq ($kind-of ($k-value head)) 'function) arithmetic))
+        (let* ((done ($k-rewrite-all args bound))
+               (folded (if (and arithmetic ($k-primitive-p head))
+                           ($k-fold-call head done)
+                           ())))
+          (if folded folded (cons head done)))
+        form))))
+
+;; The functions FORM itself redefines: its calls to them mean something else
+;; than they do now, so they are treated as locally bound.
+(def $k-redefined (lambda (form acc)
+  (if (not (consp form)) acc
+      (if (eq (car form) 'quote) acc
+          (let ((here (if (and ($k-memq (car form)
+                                        '(def define defun defun* defmacro defexpr setq))
+                               (consp (cdr form))
+                               (symbolp (car (cdr form)))
+                               (boundp (car (cdr form))))
+                          (cons (car (cdr form)) acc)
+                          acc)))
+            ($k-redefined (cdr form) ($k-redefined (car form) here)))))))
+(def optimize (lambda (form) ($k-rewrite form ($k-redefined form ()))))

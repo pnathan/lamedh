@@ -1,5 +1,8 @@
 # v0.5.1 — unreleased
 
+- **Lean Lamedh has `optimize` (#1017)**, the source rewrite of
+  `src/optimizer.rs` written in Lamedh. Rust behavior is unchanged.
+
 - **Lean `substring` clamps both bounds before it compares them (#1017)**, as
   Rust does: `(substring "" 1 0)` is `""`, not an error.
 
