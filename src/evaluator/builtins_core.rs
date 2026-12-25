@@ -1600,13 +1600,31 @@ pub(super) fn apply_hashtable_op(
             }
         }
         BuiltinFunc::SexprRename => {
-            if args.len() != 2 {
+            if !(2..=3).contains(&args.len()) {
                 return Err(LispError::Generic(
-                    "sexpr-rename takes exactly two arguments: form table".to_string(),
+                    "sexpr-rename takes two or three arguments: form table [template-heads]"
+                        .to_string(),
                 ));
             }
+            // With a list of template heads, quasiquotes are rewritten too.
+            let heads = match args.get(2) {
+                Some(list @ LispVal::Cons(_)) => {
+                    let mut heads = Vec::new();
+                    let mut cur = list;
+                    while let LispVal::Cons(c) = cur {
+                        heads.push(c.car.clone());
+                        cur = &c.cdr;
+                    }
+                    Some(heads)
+                }
+                _ => None,
+            };
             if let LispVal::HashTable(table) = &args[1] {
-                Ok(sexpr_rename(&args[0], &table.borrow()))
+                let renaming = Renaming {
+                    table: &table.borrow(),
+                    heads,
+                };
+                Ok(renaming.code(&args[0], false))
             } else {
                 Err(LispError::Generic(format!(
                     "SEXPR-RENAME: expected a hash table as its second argument, got {}",
@@ -1618,65 +1636,116 @@ pub(super) fn apply_hashtable_op(
     }
 }
 
-/// The walk under `(sexpr-rename form table)`: rebuild `form`, replacing
-/// every symbol that (a) appears as a key in `table` and (b) is not already
-/// module-qualified (contains `:` — which also exempts keywords), with its
-/// mapped value. A cons whose head is the literal symbol `QUOTE` or
-/// `QUASIQUOTE` is returned untouched (shared, not copied) — and this check
-/// is applied at *every* cons level, exactly matching the Lisp
-/// `$MODULE-REWRITE` this replaces (`lib/27-modules.lisp`), whose recursion
-/// on the cdr re-tested the head at each spine cell.
+/// The walk under `(sexpr-rename form table [template-heads])`: rebuild a
+/// form, replacing every symbol that (a) appears as a key in `table` and (b)
+/// is not already module-qualified (contains `:`, which also exempts
+/// keywords) with its mapped value. A cons headed by `QUOTE` is returned as
+/// it is, and so is one headed by `QUASIQUOTE` unless `heads` is given
+/// (`lib/27-modules.lisp`). The head is tested at every cons of a spine, so a
+/// dotted `. 'x` or `. ,x` is seen.
+///
+/// With `heads`, the expressions unquoted in a quasiquote are code and are
+/// renamed. In a form headed by one of `heads` (a macro or operative) the
+/// template becomes code, so its own symbols are renamed too, except under a
+/// `quote`.
 ///
 /// The cdr spine is walked iteratively so list length never becomes native
 /// recursion depth; recursion is only on cars (expression nesting depth).
-fn sexpr_rename(form: &LispVal, table: &HashMap<LispVal, LispVal>) -> LispVal {
-    fn head_is_quote(car: &LispVal) -> bool {
-        if let LispVal::Symbol(s) = car {
-            let name = &s.borrow().name;
-            name == "QUOTE" || name == "QUASIQUOTE"
-        } else {
-            false
+struct Renaming<'a> {
+    table: &'a HashMap<LispVal, LispVal>,
+    heads: Option<Vec<LispVal>>,
+}
+
+/// The name of the symbol `v`, if it is one of the forms the walk treats apart.
+fn rename_marker(v: &LispVal) -> Option<&'static str> {
+    let LispVal::Symbol(s) = v else {
+        return None;
+    };
+    ["QUOTE", "QUASIQUOTE", "UNQUOTE", "UNQUOTE-SPLICING"]
+        .into_iter()
+        .find(|m| s.borrow().name == *m)
+}
+
+impl Renaming<'_> {
+    fn symbol(&self, form: &LispVal) -> LispVal {
+        if let LispVal::Symbol(s) = form
+            && let Some(hit) = self.table.get(form)
+            && !s.borrow().name.contains(':')
+        {
+            return hit.clone();
         }
+        form.clone()
     }
-    match form {
-        LispVal::Symbol(s) => {
-            if let Some(hit) = table.get(form)
-                && !s.borrow().name.contains(':')
-            {
-                return hit.clone();
+
+    /// `form` is code; `template`: it is inside a macro or operative.
+    fn code(&self, form: &LispVal, template: bool) -> LispVal {
+        let LispVal::Cons(cell) = form else {
+            return self.symbol(form);
+        };
+        match rename_marker(&cell.car) {
+            Some("QUOTE") => return form.clone(),
+            Some("QUASIQUOTE") if self.heads.is_none() => return form.clone(),
+            Some("QUASIQUOTE") => {
+                let body = self.data(&cell.cdr, template, template);
+                return LispVal::cons(cell.car.clone(), body);
             }
-            form.clone()
+            _ => {}
         }
-        LispVal::Cons(cell) => {
-            let car = &cell.car;
-            let cdr = &cell.cdr;
-            if head_is_quote(car) {
-                return form.clone();
-            }
-            // Iterative spine walk: collect renamed cars until a quote-headed
-            // sub-spine (kept shared) or a non-cons tail.
-            let mut cars: Vec<LispVal> = vec![sexpr_rename(car, table)];
-            let mut cur: &LispVal = cdr;
-            let tail: LispVal = loop {
-                match cur {
-                    LispVal::Cons(c) => {
-                        if head_is_quote(&c.car) {
-                            break cur.clone();
-                        }
-                        cars.push(sexpr_rename(&c.car, table));
-                        cur = &c.cdr;
-                    }
-                    other => break sexpr_rename(other, table),
+        let template = template || self.heads.as_ref().is_some_and(|h| h.contains(&cell.car));
+        let mut cars = vec![self.code(&cell.car, template)];
+        let mut cur: &LispVal = &cell.cdr;
+        let tail = loop {
+            match cur {
+                LispVal::Cons(c)
+                    if matches!(rename_marker(&c.car), Some("QUOTE" | "QUASIQUOTE")) =>
+                {
+                    break self.code(cur, template);
                 }
-            };
-            let mut out = tail;
-            for c in cars.into_iter().rev() {
-                out = LispVal::cons(c, out);
+                LispVal::Cons(c) => {
+                    cars.push(self.code(&c.car, template));
+                    cur = &c.cdr;
+                }
+                other => break self.symbol(other),
             }
-            out
-        }
-        _ => form.clone(),
+        };
+        rebuild(cars, tail)
     }
+
+    /// `form` is part of a quasiquote; `rename`: its own symbols are renamed.
+    fn data(&self, form: &LispVal, template: bool, rename: bool) -> LispVal {
+        let mut cars = Vec::new();
+        let mut cur: &LispVal = form;
+        let tail = loop {
+            let LispVal::Cons(c) = cur else {
+                break if rename {
+                    self.symbol(cur)
+                } else {
+                    cur.clone()
+                };
+            };
+            match rename_marker(&c.car) {
+                Some("UNQUOTE" | "UNQUOTE-SPLICING") => {
+                    let body = self.code(&c.cdr, template);
+                    break LispVal::cons(c.car.clone(), body);
+                }
+                Some("QUOTE") => {
+                    let body = self.data(&c.cdr, template, false);
+                    break LispVal::cons(c.car.clone(), body);
+                }
+                _ => {
+                    cars.push(self.data(&c.car, template, rename));
+                    cur = &c.cdr;
+                }
+            }
+        };
+        rebuild(cars, tail)
+    }
+}
+
+fn rebuild(cars: Vec<LispVal>, tail: LispVal) -> LispVal {
+    cars.into_iter()
+        .rev()
+        .fold(tail, |out, car| LispVal::cons(car, out))
 }
 
 /// Extract a feature name (symbol or string) from a single-argument builtin.
