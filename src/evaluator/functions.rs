@@ -1094,6 +1094,11 @@ pub(super) fn optimize_function(name: &str, env: &Shared<Environment>) -> String
 }
 
 fn optimize_function_once(name: &str, env: &Shared<Environment>) -> String {
+    // The lambda may be a local variable of the locked name, but the typed
+    // edition would answer for the global in every compiled caller (#783).
+    if crate::environment::fence_refuses(name) {
+        return format!("{name} is not optimizable inside a fence (locked)");
+    }
     let Some(LispVal::Lambda(ref lam)) = env.get(name) else {
         // One-door defun may already have compiled the name: report the
         // live typed signature instead of a useless "not a lambda".

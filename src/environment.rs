@@ -86,13 +86,20 @@ pub(crate) fn global_write_epoch() -> u64 {
 /// front of its own operations (#783).
 pub(crate) const LOCKED_CHECK: &str = "REQUIRE-CAPABILITY";
 
+/// Must a definition of `name` be refused now? For the forms that also record
+/// a definition elsewhere, such as the typed registry that compiled callers
+/// read, and so must refuse it before they start.
+pub(crate) fn fence_refuses(name: &str) -> bool {
+    name == LOCKED_CHECK && crate::evaluator::core::inside_fence()
+}
+
 /// Is `sym`'s global binding locked now? Only an existing binding is, and only
 /// inside a fence, so a world built inside one can still install the builtin.
 /// Every write to a global value cell that a program can aim at a name of its
 /// choice asks this. (`DEFDYNAMIC` refuses the name outright, so the dynamic
 /// binding paths never see it.)
 fn fence_locks(sym: &Symbol) -> bool {
-    sym.name == LOCKED_CHECK && sym.value.is_some() && crate::evaluator::core::inside_fence()
+    sym.value.is_some() && fence_refuses(&sym.name)
 }
 
 /// RAII guard for a shallow dynamic (special) variable binding.

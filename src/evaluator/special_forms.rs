@@ -1567,7 +1567,6 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
                             Ok(names) => {
                                 let mut installed = Vec::with_capacity(names.len());
                                 for n in names {
-                                    check_definable(&n, "DEFSTRUCT-TYPED")?;
                                     env.set(n.clone(), make_typed_native(n.clone(), env));
                                     installed.push(LispVal::Symbol(env.intern_symbol(&n)));
                                 }

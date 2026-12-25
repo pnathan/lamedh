@@ -77,6 +77,37 @@ fn no_form_rebinds_the_check_inside_a_fence() {
     });
 }
 
+/// A compiled caller reads the typed registry, not the global, so a refused
+/// definition must leave nothing there either.
+#[test]
+fn a_refused_definition_does_not_reach_compiled_callers() {
+    with_large_stack(|| {
+        for form in [
+            "(defstruct-typed require (capability int64))",
+            "(defrecord require (capability int64))",
+            "(defun-typed (require-capability int64) ((c int64)) c)",
+            "(declare-typed (require-capability int64) ((c int64)))",
+            "(defun* require-capability ((c int64)) c)",
+            "(let ((require-capability (lambda (c) (+ c 1)))) (jit-optimize require-capability))",
+        ] {
+            let env = world();
+            let _ = run(&env, &format!("(with-capabilities '() {form})"));
+            assert_check_intact(&env, form);
+            run(&env, "(defun caller (n) (require-capability n) 1)").expect("caller");
+            // An accessor needs an instance to be called with.
+            for arg in ["7", "(make-require 7)"] {
+                let out = run(&env, &format!("(caller {arg})"));
+                assert!(out.is_err(), "{form}: (caller {arg}) gave {out:?}");
+            }
+            assert_eq!(
+                run(&env, "(compiled-p 'caller)"),
+                Ok("()".to_string()),
+                "{form}"
+            );
+        }
+    });
+}
+
 #[test]
 fn a_setq_compiled_outside_a_fence_is_refused_inside_it() {
     with_large_stack(|| {

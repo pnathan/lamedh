@@ -610,7 +610,7 @@ pub(super) fn check_bindable(name: &str, context: &str) -> Result<(), LispError>
 /// refused in `environment.rs`; this turns the refusal into an error.
 pub(super) fn check_definable(name: &str, context: &str) -> Result<(), LispError> {
     check_bindable(name, context)?;
-    if name == crate::environment::LOCKED_CHECK && inside_fence() {
+    if crate::environment::fence_refuses(name) {
         return Err(locked_error(context));
     }
     Ok(())
