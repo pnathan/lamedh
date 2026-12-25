@@ -31,6 +31,21 @@
   binds sequentially. The type checkers, native and portable (`hm-check-*`,
   typed islands), follow the same rule, so some inferred types change:
   `(defun f (x) (let ((x 1) (y x)) (+ y 1)))` is now `(-> (INT64) INT64)`.
+- **Breaking: the type checkers read an operand as code only where it is code
+  (#775, #793).** `see-type`, `check-type`, `defun*` and the portable
+  `hm-check-*` checked every operand of every call as if it were evaluated once
+  in the caller's scope. Correct programs were rejected, and a macro that binds
+  a variable could get a false `CHECKED`. Now a call to a macro, fexpr or `vau`
+  operative without a rule of its own, and a call through a computed operator
+  such as `((lambda (x) x) 1)` or a local variable (unless it is named like a
+  form the checkers have a rule for), has type `any`; operands of
+  the first group are not checked at all, because macros are not expanded.
+  `lambda`, `for`, `dotimes`, `dolist`, `prog` and `handler-case` bind their
+  variables, and only the unquoted parts of a quasiquote are checked.
+  `(list 1 "s")` is `(list any)` instead of a type error, and `(min 1 2.0)` is
+  `float64`. So some verdicts change from `TYPE-ERROR` to `CHECKED`, and some
+  types become `any`. `hm-verdict` on a compiled function says so instead of
+  "variadic". Compiled code and `defun-typed` are unaffected.
 - **Breaking: the source optimizer no longer changes what a program does
   (#786, #787, #788).** `optimize` and `optimize-form` rewrite only forms in
   evaluation positions: operands of macros, fexprs, operatives and unknown or

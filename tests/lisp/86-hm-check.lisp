@@ -57,7 +57,7 @@
 
 (deftest hm-check-list-rules
   (assert-equal (hm-check-expr '(list 1 2 3)) '(checked (list int64)))
-  (assert-equal (car (hm-check-expr '(list 1 "s"))) 'type-error)
+  (assert-equal (hm-check-expr '(list 1 "s")) '(checked (list any)))
   (assert-equal (hm-check-expr '(car (list 1 2))) '(checked int64))
   (assert-equal (hm-check-expr '(cdr (list 1 2))) '(checked (list int64)))
   ;; A cons onto a known non-list ground type is a dotted PAIR.
