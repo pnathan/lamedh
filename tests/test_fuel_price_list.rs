@@ -12,6 +12,16 @@ const PAGE: &str = include_str!("../docs/fuel.md");
 const BUDGET: u64 = 1_000_000_000;
 const EXAMPLES: usize = 27;
 
+/// Builtins that exist only with the `concurrency` feature.
+const CONCURRENCY: [&str; 6] = [
+    "MAKE-CHANNEL",
+    "CHANNEL-SEND",
+    "CHANNEL-RECV",
+    "CHANNEL-RECV-TIMEOUT",
+    "SPAWN-THREAD",
+    "CLONE-INTERPRETER",
+];
+
 /// Priced names that may be absent from the host: `wrap` and `unwrap` are
 /// being added (#776), `rplaca` and `rplacd` are being removed (#817).
 const MAY_BE_ABSENT: [&str; 4] = ["WRAP", "UNWRAP", "RPLACA", "RPLACD"];
@@ -81,6 +91,7 @@ fn every_builtin_has_exactly_one_price() {
     let stale: Vec<_> = priced
         .keys()
         .filter(|n| !builtins.contains(*n) && !MAY_BE_ABSENT.contains(&n.as_str()))
+        .filter(|n| cfg!(feature = "concurrency") || !CONCURRENCY.contains(&n.as_str()))
         .collect();
     assert!(
         stale.is_empty(),

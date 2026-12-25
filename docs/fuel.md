@@ -19,8 +19,14 @@ affects a count, is a new version.
 The same program, input, budget and price-list version give the same result,
 the same effects and the same remaining fuel on every host and in every tier.
 "Input" includes everything read from outside: time, random numbers, files.
-A run that reaches the recursion limit is excepted, because that limit still
-differs between hosts and tiers.
+
+Three things still differ between hosts and are excepted, together with whatever
+a program does with them:
+
+- a run that reaches the recursion limit;
+- the text of an error that the host raises;
+- the results of `compiled-p`, `record-compiled-p`, `see-type`, `why-not-typed`,
+  `why-not-sealed`, `disassemble` and `explain-compile`, which describe the host.
 
 Optimization saves time. It never saves fuel: compiled code charges what the
 source costs.
@@ -51,6 +57,9 @@ fence turns it into an ordinary error for the code outside.
 
 ### F5. Nested fences
 
+Every armed budget is a fence, however it was armed: by `with-fuel`, by
+`kernel-fuel-set!`, by the host, or as a child's budget. Only `with-fuel` nests.
+
 `(with-fuel B body...)` evaluates `B` in the enclosing fence. Let `R` be what
 the enclosing fence then has left. The nested fence is granted
 
@@ -78,19 +87,22 @@ min(256, floor(K / 2))
 
 or 256 with no enclosing fence. What cleanup uses is subtracted from `K`, so the
 caller keeps at least half of `K` to handle the failure. There is one allowance
-per exhausted fence, and it is not renewed. When it runs out, the remaining
-cleanup forms do not run.
+per exhausted fence, and it is not renewed. A charge that the allowance cannot
+pay spends all of it, and the remaining cleanup forms do not run.
 
 ### F7. Spawned children
 
 A child's fuel comes from its parent. Inside a fence, `spawn-thread` charges its
-price, then takes `min(requested, R - floor(R / 64))` from the parent as the child's
-budget; with no `:fuel`, the request counts as unlimited. When the child's result
-is first received, by `await`, `spawn-value` or `channel-recv` on its handle,
-the unused part returns to the fence that paid. A receive that times out returns
-nothing. If the paying fence has already ended, or the result is never received,
-the unused part is lost.
-Outside every fence, `:fuel` limits the child and nothing is subtracted.
+price, then takes `min(requested, R - floor(R / 64))` from the parent as the
+child's budget; with no `:fuel`, the request counts as unlimited. When the
+child's result is first received, by `await`, `spawn-value`, `channel-recv` or
+`channel-recv-timeout` on its handle, the unused part returns to the fence that
+paid. A receive that times out returns nothing. If the paying fence has already
+ended, or the result is never received, the unused part is lost.
+
+The child's budget pays for the entry price of its body (F9), for running it and
+for sending the result. Outside every fence, `:fuel` limits the child and
+nothing is subtracted.
 
 ### F8. Library functions cost what their Lisp costs
 
@@ -102,7 +114,8 @@ that alters its cost is a new version.
 The definition forms are the exception. `defun`, `defun*`, `defun-typed`,
 `defmacro` and `defexpr` cost 2 units each time they are evaluated, the same as
 `(def f (lambda ...))`, although some of them are library macros that also call
-the compiler.
+the compiler. The 2 units replace every charge for expanding them. The entry
+price of the written form (F9) is still paid.
 
 ### F9. Code is paid for once, when it enters
 
@@ -117,7 +130,9 @@ contains the call, or just before evaluation for a top-level or `eval` form.
 ### F10. The host's own work is not charged
 
 Type checking and compiling for speed differ between hosts, so they cost
-nothing. In exchange, two bounds hold.
+nothing. This includes the checker's hooks on definitions and declarations, even
+where a host runs them as Lisp: a declaration costs only the price listed for
+it. In exchange, two bounds hold.
 
 - A host must bound its compiler's work by the size paid for under F9, or give up
   and interpret.
@@ -134,9 +149,9 @@ Whether code is compiled never changes a count, so `defun-typed` and
 Applying a primitive adds its size price from the tables below.
 
 A function, operative, `let` or `let*` body of two or more forms counts as a
-`progn` form, so it costs 1 more than its parts. The bodies of `while`, `for`, `cond`, `block`,
-`catch`, `unwind-protect`, `handler-case`, `with-fuel` and `with-capabilities`
-do not.
+`progn` form, so it costs 1 more than its parts. The bodies of `while`, `for`,
+`cond`, `block`, `catch`, `unwind-protect`, `handler-case`, `with-fuel` and
+`with-capabilities` do not.
 
 These counts are checked against the interpreter by
 `tests/test_fuel_price_list.rs`. They leave out the entry price of F9.
@@ -190,24 +205,29 @@ These counts are checked against the interpreter by
 | `L(x)` | conses of list `x` that are walked or built |
 | `N(x)` | elements of array or table `x` |
 | `B(x)` | bytes of `x` divided by 32, rounded up; text is measured in UTF-8, numeric arrays at their element size |
-| `T(x)` | conses, array elements, record fields and error fields in `x`, at any depth, plus `B` of each string in it. A part that is reached twice counts twice. |
-| `D(x)` | data moved in or out: `B(x)` for text, 1 per element for an array of bytes |
+| `T(x)` | conses, array elements, record fields and error fields in `x`, at any depth, plus `B` of each string in it. A part that is reached twice counts twice, but an array found inside itself counts 0 there. |
+| `H(x)` | `T(x)`, except that anything `equal` compares by identity, such as an array, a table or a closure, counts 0 |
+| `D(x)` | data moved in or out: `B(x)` for text, 1 per element for an array of bytes, `T(x)` for anything else. Text sent to the system counts, file names included. |
 | `C(a, b)` | the cost of comparing `a` with `b`, defined next |
 
 A budget therefore also limits memory: one unit buys at most one list cell,
 array element or field, or 32 bytes of text.
 
-**Comparing.** `C(a, b)` is 0 if `a` and `b` are the same object, are of
-different types, or are atoms other than strings. For two strings it is `B(a)`
-if they have the same length and 0 if not, even when they are the same object.
-For two conses, records or errors it is 1 for the pair, plus `C` of their parts
-from left to right, stopping at the first difference. `eq` does not look inside
+**Comparing.** For two strings, `C(a, b)` is `B(a)` if they have the same length
+and 0 if not. It does not matter whether they are the same object. For two
+different objects that are both conses, both errors, or both records of one
+type, it is 1 for the pair, plus `C` of their parts from left to right, stopping
+at the first difference. In every other case it is 0. `eq` does not look inside
 conses, so it costs 0 on them.
 
-**Order.** `keys`, `plist`, `features` and the table that `current-environment`
-returns list their entries in the order they were first added. An entry that is
-removed and added again goes to the end. Without a fixed order, a later loop
-that stops early would cost a different amount on each run.
+**Variables.** Finding a variable costs nothing beyond its step, except that
+each environment made by `make-environment` that is passed on the way costs 1.
+
+**Order.** `keys`, `plist` and the table that `current-environment` returns list
+their entries in the order they were first added. `features` is sorted by name.
+In the first three, an entry that is removed and added again goes to the end.
+Without a fixed order, a later loop that stops early would cost a different
+amount on each run.
 
 ## Primitives
 
@@ -247,8 +267,8 @@ These do a fixed amount of work. They cost only the step price of the call.
 | `efface` `delete` | for each element examined, 1 plus `C`; plus 1 per cons built |
 | `subst` | for each part of the tree visited, 1 plus `C`; plus 1 per cons built |
 | `sublis` | 1 for each part of the tree visited; for each pair examined, 1 plus `C`; plus 1 per cons built |
-| `hash-code` | `T(x)` |
-| `gethash` `sethash` `set-bang` `remhash` | `T(key)`, plus `C(key, stored key)` if the key is present |
+| `hash-code` | `H(x)` |
+| `gethash` `sethash` `set-bang` `remhash` | `H(key)`, plus `C(key, stored key)` if the key is present |
 | `keys` `current-environment` | 1 per entry returned |
 | `array` `make-array` | 1 per element |
 | `typed-array` | `B(result)` |
@@ -276,7 +296,8 @@ These do a fixed amount of work. They cost only the step price of the call.
 
 ### Primitives that call back
 
-Each callback costs what applying the function costs: the body of a closure, or the size price of a primitive.
+Each callback costs what applying the function costs: the body of a closure, or
+the size price of a primitive.
 
 | Primitive | Added price |
 | --- | --- |
@@ -295,14 +316,16 @@ Each callback costs what applying the function costs: the body of a closure, or 
 | `optimize` `sexpr-rename` | `T(form) + T(result)` |
 | `see-source` | `T(result)` |
 | `see-type` `why-not-typed` `why-not-sealed` | `T` of the source of the function asked about |
-| `describe` `disassemble` `explain-compile` | `T` of the source, plus `T(result)` |
+| `describe` | `T` of the source, plus `T(result)` |
+| `disassemble` `explain-compile` | `T` of the source |
 | `record-declare` `variant-declare` `declare-type!` `declare-instance!` `declare-protocol-dispatch!` | `T` of the declaration |
 | `load-file` `$eval-module-source` | `B` of the source, plus the entry price and evaluation of each form; `load-file` also pays for a system call |
 | `$module-source-lookup` `$module-search-paths` `$available-module-names` | `T(result)` |
 
 ### Ports and channels
 
-Reading charges for the number of bytes requested and gives back the part not received.
+Reading charges for the number of bytes requested and gives back the part not
+received.
 
 | Primitive | Added price |
 | --- | --- |
@@ -312,7 +335,8 @@ Reading charges for the number of bytes requested and gives back the part not re
 
 ### System calls
 
-100 units, plus `D` of the data moved in either direction. Time spent waiting costs nothing.
+100 units, plus `D` of the data moved in either direction. Time spent waiting
+costs nothing.
 
 | Primitive | Added price |
 | --- | --- |
@@ -336,11 +360,11 @@ Reading charges for the number of bytes requested and gives back the part not re
 ### How `sort` compares
 
 The number and order of comparisons is visible when the comparator is a closure,
-so it is fixed. `sort` is a stable merge sort. It splits a list of `n` items after the
-first `floor(n / 2)`, sorts the left part and then the right part, and merges.
-Each merge step calls `(less right left)` on the two heads and takes `right` if
-that is true, else `left`. When one side is empty, the rest is taken without
-comparing.
+so it is fixed. `sort` is a stable merge sort. It splits a list of `n` items
+after the first `floor(n / 2)`, sorts the left part and then the right part, and
+merges. Each merge step calls `(less right left)` on the two heads and takes
+`right` if that is true, else `left`. When one side is empty, the rest is taken
+without comparing.
 
 ## What a program may rely on
 
