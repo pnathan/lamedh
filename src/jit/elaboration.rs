@@ -4859,14 +4859,16 @@ impl Fill<'_> {
     }
 
     /// Enter the scope of `bindings`, unless they use the array or change what
-    /// its size means. A variable bound to the size is another form of it.
+    /// its size means. A variable bound to the size is another form of it, but
+    /// not for its siblings: in a parallel `let` they do not see it.
     fn bind(&mut self, bindings: &[LispVal]) -> bool {
+        let known = self.sizes.len();
         for b in bindings {
             if !self.names_free(b) || mentions_name(b, self.name) || self.changes_size(b) {
                 return false;
             }
             if let [LispVal::Symbol(v), init] = list_to_vec(b).as_slice()
-                && self.sizes.contains(init)
+                && self.sizes[..known].contains(init)
             {
                 self.sizes.push(LispVal::Symbol(v.clone()));
                 self.vars.push(v.borrow().name.clone());

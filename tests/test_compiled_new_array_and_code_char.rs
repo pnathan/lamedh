@@ -196,6 +196,17 @@ fn an_incomplete_fill_does_not_compile() {
             "(n)",
             "(let ((a (array n))) (dotimes (i n) (if (= i 0) (store a i 1) 0)) (fetch a 1))",
         ),
+        // In a parallel `let`, `k` is the outer `m`, not the size.
+        (
+            "(n)",
+            "(let ((m 1)) (let ((a (array n))) \
+               (let ((m n) (k m)) (dotimes (i k) (store a i 1))) (fetch a 1)))",
+        ),
+        (
+            "(n)",
+            "(let ((m 1)) (let ((a (array n)) (m n) (k m)) \
+               (dotimes (i k) (store a i 1)) (fetch a 1)))",
+        ),
         // The name of the size means something else at the loop.
         (
             "(n)",

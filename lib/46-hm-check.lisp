@@ -2373,17 +2373,20 @@ fills_first."
 (defun hm-fill-bind (name sizes vars bindings)
   "(SIZES . VARS) in the scope of BINDINGS, or NIL if they use the array or
 change what its size means. A variable bound to the size is another form of
-it."
+it, but not for its siblings: in a parallel LET they do not see it."
+  (hm-fill-bind-walk name sizes sizes vars bindings))
+
+(defun hm-fill-bind-walk (name known sizes vars bindings)
   (cond
     ((null bindings) (cons sizes vars))
     ((or (not (hm-names-free-p (car bindings) name vars))
          (hm-mentions-name-p (car bindings) name)
          (hm-changes-any-p (car bindings) vars))
      nil)
-    ((and (= (length (car bindings)) 2) (member (cadr (car bindings)) sizes))
-     (hm-fill-bind name (append sizes (list (car (car bindings))))
+    ((and (= (length (car bindings)) 2) (member (cadr (car bindings)) known))
+     (hm-fill-bind-walk name known (append sizes (list (car (car bindings))))
                    (cons (car (car bindings)) vars) (cdr bindings)))
-    (t (hm-fill-bind name sizes vars (cdr bindings)))))
+    (t (hm-fill-bind-walk name known sizes vars (cdr bindings)))))
 
 (defun hm-body-fills-p (name sizes vars body stored)
   "HM-FILLS-FIRST-P's walk of the body; STORED are the indexes stored so far."
@@ -2440,7 +2443,7 @@ which stores at the loop's variable and uses no other slot?"
       (exists (lambda (size)
                 (cond
                   ((and (hm-int-literal-p form) (hm-int-literal-p size))
-                   (= (+ form 1) size))
+                   (and (< form size) (= (+ form 1) size)))
                   ((and (hm-op-p size '(+)) (= (length size) 3))
                    (or (and (equal (caddr size) 1) (equal (cadr size) form))
                        (and (equal (cadr size) 1) (equal (caddr size) form))))
