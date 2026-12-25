@@ -39,6 +39,7 @@ fn host_case_takes_the_first_matching_clause_and_drops_the_rest() {
             ("(host-case (:rust 1) (else 2))", "1"),
             ("(host-case (sbcl 1) (else 2))", "2"),
             ("(host-case (sbcl 1) (t 2))", "2"),
+            ("(host-case (sbcl 1) (:else 2))", "2"),
             ("(host-case (sbcl 1))", "()"),
             ("(host-case ((and rust (not sbcl)) 1))", "1"),
             ("(host-case ((or sbcl lean) 1) (else 2))", "2"),
@@ -70,6 +71,18 @@ fn reader_conditionals_and_host_feature_p_agree() {
             let read = eval_line(&format!("(car (list #+{expr} 't #-{expr} 'no))"), &env);
             let run = eval_line(&format!("(if (host-feature-p '{expr}) 't 'no)"), &env);
             assert_eq!(read, if run == "T" { "T" } else { "NO" }, "{expr}");
+        }
+    });
+}
+
+/// Malformed expressions are errors in both, not silently true or false.
+#[test]
+fn improper_operand_lists_are_errors() {
+    with_large_stack(|| {
+        let env = world();
+        for expr in ["(or rust . 5)", "(and sbcl . 5)", "(and . rust)"] {
+            let got = eval_line(&format!("(host-feature-p '{expr})"), &env);
+            assert!(got.contains("proper list"), "{expr}: {got}");
         }
     });
 }

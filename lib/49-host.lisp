@@ -12,6 +12,15 @@
   (let ((s (princ-to-string x)))
     (if (starts-with-p s ":") (substring s 1 (string-length s)) s)))
 
+(defun $host-operands (exprs)
+  "EXPRS, the operands of `and', `or' or `not', which must be a proper list."
+  (if ($host-proper-p exprs)
+      exprs
+      (error "host-feature-p: the operands must be a proper list")))
+
+(defun $host-proper-p (x)
+  (or (null x) (and (consp x) ($host-proper-p (cdr x)))))
+
 (defun $host-all (exprs)
   (or (null exprs)
       (and (host-feature-p (car exprs)) ($host-all (cdr exprs)))))
@@ -27,8 +36,8 @@
            ($host-any-name name (host-features))))
         ((not (consp expr))
          (error "host-feature-p: a feature expression is a name, (and ...), (or ...) or (not e)"))
-        ((eq (car expr) 'and) ($host-all (cdr expr)))
-        ((eq (car expr) 'or) ($host-any (cdr expr)))
+        ((eq (car expr) 'and) ($host-all ($host-operands (cdr expr))))
+        ((eq (car expr) 'or) ($host-any ($host-operands (cdr expr))))
         ((eq (car expr) 'not)
          (if (and (consp (cdr expr)) (null (cddr expr)))
              (not (host-feature-p (cadr expr)))
@@ -41,12 +50,16 @@
        (or (equal name (princ-to-string (car features)))
            ($host-any-name name (cdr features)))))
 
+(defun $host-else-p (x)
+  "True iff X is `else' or `:else'."
+  (and x (symbolp x) (equal ($host-feature-name x) "ELSE")))
+
 (defun $host-select (clauses)
   "The body of the first of CLAUSES whose feature expression holds."
   (cond ((null clauses) nil)
         ((not (consp (car clauses)))
          (error "host-case: each clause is (feature-expression body...)"))
-        ((or (eq (car (car clauses)) 'else)
+        ((or ($host-else-p (car (car clauses)))
              (eq (car (car clauses)) t)
              (host-feature-p (car (car clauses))))
          (cdr (car clauses)))
