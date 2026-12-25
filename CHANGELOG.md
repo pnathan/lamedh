@@ -1,5 +1,11 @@
 # v0.5.1 — unreleased
 
+- **The Core elaborator takes `while`, `for`, `function`, quasiquote and
+  `defmacro` (#811).** `(require 'elaborate)` turns them into Core terms that
+  `core-eval` runs. `defexpr`, `macro` and `fexpr` are still refused. A macro
+  used in the same form that defines it is refused too. `core-eval` now runs a
+  call in tail position to a Core closure in constant stack.
+
 - **Breaking: a dynamic declaration governs only code elaborated after it
   (#800, #819, #1007).** `defdynamic`/`defvar` no longer changes definitions
   that already exist. Their `let` bindings, parameters and references stay

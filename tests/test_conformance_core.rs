@@ -122,9 +122,14 @@ fn core(source: &str, mode: Mode) -> String {
         Mode::Constant => format!("(progn (elaborate {form}) '(quote $mutant))"),
     };
     // A condition is captured with its message, so a refusal is not read as ERROR.
-    let program = format!(
+    let mut program = format!(
         "(handler-case (core-eval {term}) (error (e) (list '$core-error (error-message e))))"
     );
+    // A mutated loop need not terminate (a swapped `if` can undo its exit test),
+    // so a mutant runs under a step budget and exhausting it is a disagreement.
+    if mode == Mode::SwapIf {
+        program = format!("(with-fuel 2000000 {program})");
+    }
     match eval_all(&program, &env) {
         Ok(v) => {
             let last = v.last().cloned().unwrap_or(LispVal::Nil);
