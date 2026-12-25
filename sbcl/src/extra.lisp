@@ -177,14 +177,10 @@ as a verified type."
 
 (defbuiltin "KERNEL-FUEL-REMAINING" () *kernel-fuel*)
 (defbuiltin "KERNEL-FUEL-SET!" (n)
-  ;; Narrow-only while armed inside a WITH-FUEL fence (as the reference's
-  ;; kernel-fuel-set!): lowering is allowed, raising or disarming is not.
-  ;; NIL inside a fence means exhausted (charge-kernel-fuel disarms it), so
-  ;; it counts as 0 remaining: only n <= 0 passes.
-  (when (and *fuel-fenced*
-             (not (and n (<= n (or *kernel-fuel* 0)))))
-    (lamedh-error "kernel-fuel-set!: cannot widen or disarm inside a fuel fence"))
-  (setf *kernel-fuel* n))
+  (unless (or (null n) (fuel-amount-p n))
+    (lamedh-error (format nil "KERNEL-FUEL-SET!: expected a non-negative integer or nil, got ~A"
+                          (lprint-to-string n))))
+  (fuel-set n))
 (defbuiltin "MONOTONIC-MICROS" () (round (* (get-internal-real-time) (/ 1000000 internal-time-units-per-second))))
 (defbuiltin "FEATURE-ENABLED-P" (name) (bool (feature-active-p name)))
 (defbuiltin "CAPABILITY-MASK-ALLOWS-P" (name) (bool (capability-mask-allows-p name)))
@@ -216,7 +212,9 @@ as a verified type."
 ;;; hash tables shared by every thread; this is a real, if narrow, gap in
 ;;; the isolation guarantee, not a full share-nothing implementation.
 
-(defstruct lchannel thread (joined nil) cached)
+(defstruct lchannel thread (joined nil) cached
+  ;; The budget that paid for the child, and what the child left of its own.
+  payer (unused 0))
 
 (defbuiltin "SPAWN-THREAD" (body-source effective-caps fuel)
   (multiple-value-bind (child-env dyn-syms dyn-vals)
@@ -229,24 +227,39 @@ as a verified type."
                          effective-caps))
           (mask (if (eq *capability-mask* :all) asked
                     (intersection asked *capability-mask* :test #'string=)))
-          ;; Inside a fence, NIL fuel means exhausted (see KERNEL-FUEL-SET!).
-          (left (or *kernel-fuel* (and *fuel-fenced* 0)))
-          (budget (if (and fuel left) (min fuel left) (or fuel left))))
-    (make-lchannel
-     :thread (sb-thread:make-thread
-              (lambda ()
-                (handler-case
-                    (let ((*global-env* child-env) (*capability-mask* mask) (*kernel-fuel* budget)
-                          (*fuel-fenced* (and budget t))
-                          (*current-env* nil) (*world-owner* owner) (*list-reaches-mutable* nil))
-                      (progv dyn-syms dyn-vals
-                        (list (lsym ":OK") (let (result) (dolist (f forms result) (setf result (leval f child-env)))))))
-                  (error (c) (list (lsym ":ERROR") (princ-to-string c)))))
-              :name "lamedh-spawn")))))
+          (channel (make-lchannel)))
+    (unless (or (null fuel) (fuel-amount-p fuel))
+      (lamedh-error (format nil "SPAWN-THREAD: fuel must be a non-negative integer or nil, got ~A"
+                            (lprint-to-string fuel))))
+    (multiple-value-bind (units payer) (fuel-take-for-child fuel)
+      ;; A child that a budget paid for holds back its cleanup allowance (F7).
+      (let* ((reserve (and payer (min +cleanup-allowance+ (floor units 64))))
+             (budget (and units (make-fuel-budget :armed :fence :reserve reserve))))
+        (setf (lchannel-payer channel) payer
+              (lchannel-thread channel)
+              (sb-thread:make-thread
+               (lambda ()
+                 (let ((*global-env* child-env) (*capability-mask* mask)
+                       (*kernel-fuel* (and units (- units (or reserve 0))))
+                       (*fuel-budget* budget)
+                       (*current-env* nil) (*world-owner* owner) (*list-reaches-mutable* nil))
+                   (prog1
+                       (handler-case
+                           (progv dyn-syms dyn-vals
+                             (list (lsym ":OK")
+                                   (let (result)
+                                     (dolist (f forms result) (setf result (leval f child-env))))))
+                         ((or error lamedh-fuel-exhausted) (c)
+                           (list (lsym ":ERROR") (princ-to-string c))))
+                     (when (and payer (not (fuel-budget-exhausted budget)))
+                       (setf (lchannel-unused channel) (+ *kernel-fuel* reserve))))))
+               :name "lamedh-spawn"))
+        channel)))))
 
 (defbuiltin "CHANNEL-RECV" (handle)
   (if (lchannel-joined handle)
       (lchannel-cached handle)
       (let ((result (sb-thread:join-thread (lchannel-thread handle) :default (list (lsym ":ERROR") "thread died"))))
         (setf (lchannel-cached handle) result (lchannel-joined handle) t)
+        (fuel-refund (lchannel-payer handle) (lchannel-unused handle))
         result)))

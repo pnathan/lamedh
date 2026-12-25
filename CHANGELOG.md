@@ -7,6 +7,13 @@
   cover `eval` or a whole top-level form may run out, and `step-count` gives
   larger counts. `defun`, `defmacro` and `defexpr` now cost 2 units at each
   evaluation; `defun` cost about 70.
+- **The SBCL host fences fuel as the Rust host does (#809).** Exhaustion could be
+  caught inside its fence, and the code then ran on without a budget. Now only
+  the code outside the fence sees it. A nested fence leaves its caller 1/64,
+  cleanup forms get at most 256 units, a child's fuel comes from its parent, and
+  compiled code no longer runs uncounted under a budget. `kernel-fuel-set!`
+  returns the previous count and rejects anything but a non-negative integer or
+  `nil`. The host still counts its own steps, not the prices of `docs/fuel.md`.
 - **Under a fuel budget, running a form again takes no time for the parts it does
   not reach (#809).** `or`, `catch`, `let` and others split the whole form each
   time, and `macro`, `fexpr`, `vau`, `defmacro` and a `lambda` in a tree-walked

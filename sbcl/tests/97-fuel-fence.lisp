@@ -6,6 +6,7 @@
 
 (defun ff-n (n) (if (< n 1) 'd (ff-n (- n 1))))
 (defun ff-spin (n) (ff-spin (+ n 1)))
+(def *ff-log* nil)
 
 (deftest ff-normal-exit-debits-enclosing-budget
   ;; 100 recursive calls cost >= 100 trampoline steps; before the fix the
@@ -61,28 +62,90 @@
                 'ok))
 
 (deftest ff-fuel-set-cannot-widen-after-exhaustion
-  ;; charge-kernel-fuel disarms (NIL) on exhaustion; a guest HANDLER-CASE
-  ;; inside the fence must not be able to re-arm with a larger budget.
+  ;; Cleanup forms run after exhaustion. They must not re-arm the fence.
+  (setq *ff-log* nil)
+  (handler-case
+      (with-fuel 5000
+        (unwind-protect (ff-spin 0)
+          (setq *ff-log*
+                (handler-case (progn (kernel-fuel-set! 1000000) 'widened)
+                  (error (e) (error-message e))))))
+    (error (e) nil))
+  (assert-equal *ff-log* "kernel-fuel-set!: cannot widen or disarm inside a fuel fence"))
+
+;; docs/fuel.md F4 to F7. The tests of this file also pass on the reference.
+
+(defun ff-message (e) (error-message e))
+
+(deftest ff-exhaustion-is-not-caught-inside-its-fence
+  (assert-equal
+    (handler-case (with-fuel 5000 (handler-case (ff-spin 0) (error (e) 'inside)))
+      (error (e) (ff-message e)))
+    "fuel exhausted (kernel step budget)")
+  (assert-equal
+    (handler-case (with-fuel 5000 (errorset '(ff-spin 0)) 'inside)
+      (error (e) (ff-message e)))
+    "fuel exhausted (kernel step budget)"))
+
+(deftest ff-cleanup-cannot-stop-exhaustion
+  (assert-equal
+    (handler-case
+        (with-fuel 5000 (handler-case (unwind-protect (ff-spin 0) (car 5)) (error (e) 'inside)))
+      (error (e) (ff-message e)))
+    "fuel exhausted (kernel step budget)")
+  (assert-equal
+    (handler-case
+        (with-fuel 5000 (catch 'ff-tag (unwind-protect (ff-spin 0) (throw 'ff-tag 'inside))))
+      (error (e) (ff-message e)))
+    "fuel exhausted (kernel step budget)"))
+
+(deftest ff-cleanup-runs-on-an-allowance
+  (setq *ff-log* nil)
+  (handler-case
+      (with-fuel 5000
+        (unwind-protect
+            (unwind-protect (ff-spin 0)
+              (setq *ff-log* (kernel-fuel-remaining))
+              (ff-spin 0))
+          (setq *ff-log* 'not-reached)))
+    (error (e) nil))
+  (assert-true (and (numberp *ff-log*) (> *ff-log* 200) (< *ff-log* 257))))
+
+(deftest ff-caller-keeps-a-64th
+  (assert-true
+    (with-fuel 6400
+      (handler-case (with-fuel 100000 (ff-spin 0)) (error (e) nil))
+      (let ((left (kernel-fuel-remaining))) (and (> left 40) (< left 100))))))
+
+(deftest ff-a-program-may-lift-its-own-budget
+  (assert-equal
+    (progn (kernel-fuel-set! 5000)
+           (kernel-fuel-set! 9000)
+           (let ((left (kernel-fuel-remaining)))
+             (kernel-fuel-set! nil)
+             (list (> left 5000) (kernel-fuel-remaining))))
+    '(t nil)))
+
+(deftest ff-budgets-are-checked
+  (assert-equal
+    (handler-case (with-fuel -1 1) (error (e) (ff-message e)))
+    "with-fuel: budget must be a non-negative integer, got -1")
+  (assert-equal
+    (handler-case (kernel-fuel-set! 'a) (error (e) (ff-message e)))
+    "KERNEL-FUEL-SET!: expected a non-negative integer or nil, got A"))
+
+(deftest ff-a-childs-fuel-comes-from-its-parent
+  (assert-true
+    (with-fuel 100000000
+      (let ((before (kernel-fuel-remaining)))
+        (let ((child (spawn (:fuel 50000000) (+ 1 2))))
+          (let ((during (kernel-fuel-remaining)))
+            (and (< during (- before 49999999))
+                 (equal (await child) 3)
+                 (> (kernel-fuel-remaining) (+ during 30000000)))))))))
+
+(deftest ff-a-childs-exhaustion-reaches-await
   (assert-true
     (string-index-of
-      (with-fuel 100000
-        (with-fuel 50
-          (handler-case (ff-spin 0)
-            (error (e)
-              (handler-case (progn (kernel-fuel-set! 1000000) 'widened)
-                (error (e2) (error-message e2)))))))
-      "cannot widen or disarm inside a fuel fence")))
-
-;; The inner fence asks for more than the outer budget, so it is clamped to
-;; 1000 and spends all of it. The debit leaves the outer budget at 0, so the
-;; next outer step must error. Reading the remainder directly would itself
-;; be a step at 0 fuel, so the error is the observable.
-(deftest ff-inner-larger-than-outer-is-clamped-and-debited
-  (assert-true
-    (handler-case
-      (progn
-        (with-fuel 1000
-          (handler-case (with-fuel 1000000 (ff-spin 0)) (error (e) nil))
-          nil)
-        nil)
-      (error (e) t))))
+      (handler-case (await (spawn (:fuel 500) (while t nil))) (error (e) (ff-message e)))
+      "fuel exhausted")))

@@ -32,7 +32,7 @@ then fails as not a function); NIL is the empty list, never a name."
   (cond
     ((functionp fn) (apply fn args))
     ((lambda-obj-p fn)
-     (if (and (lambda-obj-compiled fn) (lc-arity-ok-p fn args))
+     (if (lc-usable-p fn args)
          ;; Bind the closure's environment so env-sensitive builtins
          ;; (SET's root selection, BOUNDP, EVAL) see the world the
          ;; compiled code's globals resolve in, not the caller's
