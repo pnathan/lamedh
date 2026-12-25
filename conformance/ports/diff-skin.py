@@ -728,7 +728,7 @@ def message(err):
 def lacks(res):
     """Lean's reason, when it failed for want of a feature that the failure
     of Rust, if any, does not share."""
-    reason = message(res['lean'][2])
+    reason = message(res['lean'][2]).strip()
     m = re.match(r'(unbound variable: |Function not found: |core error: )(.*)', reason, re.I)
     if res['lean'][1] != 1 or not m:
         return None
