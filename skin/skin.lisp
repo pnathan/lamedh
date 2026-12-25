@@ -730,6 +730,17 @@
   (if (stringp s) ($read-all s)
       (error (concat "read-string requires a string, got " (prin1-to-string s))))))
 
+;;; The host's features (#1049). The reader that reads this file holds the
+;;; list and drops each name that is not in it. Every name hostFeatures
+;;; (lean/Lamedh/Skin/Reader.lean) can have is here, in order.
+
+(def $k-features
+  '(#+aarch64 aarch64 #+freebsd freebsd #+lamedh lamedh #+lean lean
+    #+linux linux #+macos macos #+reader-block-comments reader-block-comments
+    #+reader-floats reader-floats #+reader-radix reader-radix
+    #+riscv64 riscv64 #+unix unix #+windows windows #+x86-64 x86-64))
+(def host-features (lambda () $k-features))
+
 ;;; The arguments of the script, which the runner sets.
 
 (def *argv* ())

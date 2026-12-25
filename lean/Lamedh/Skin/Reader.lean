@@ -17,7 +17,11 @@ this module adds what surface programs need on top of its token classes:
   `'a'` and `#\a`, arrays `#(a b)` and records `#S(BRAND a b)`. Their
   elements are data, not evaluated, as in the reference.
 
-Not read, and an error: `#+` and `#-` (#1021), and binary32 literals (`1.5f0`).
+`#+e form` and `#-e form` keep or discard `form` by the feature expression `e`
+(KERNEL.md, "Host features"), tested against `hostFeatures`.
+
+Not read, and an error even in a discarded form: binary32 literals (`1.5f0`)
+and `#ignore`.
 
 The reader is a loop over the characters with a stack of open frames. Its
 bound, one more than the number of characters, is never reached: each round
@@ -39,6 +43,72 @@ inductive Open where
   | array : List Datum → Open
   /-- `#S(`, likewise. -/
   | record : List Datum → Open
+  /-- `#+` (`true`) or `#-`, waiting for its feature expression. -/
+  | cond : Bool → Open
+  /-- The same after the expression: keep or discard the next datum. -/
+  | guard : Bool → Open
+
+/-- The operating system and architecture of a target triple such as
+`x86_64-unknown-linux-gnu`, by the reference's names. Only these names: the
+Skin's `host-features` lists each of them. -/
+def targetFeatures (triple : String) : List String :=
+  let parts := triple.splitOn "-"
+  let arch := match parts.head? with
+    | some "x86_64" => ["X86-64"]
+    | some "aarch64" | some "arm64" => ["AARCH64"]
+    | some "riscv64" => ["RISCV64"]
+    | _ => []
+  let has (p : String) := parts.any fun q => q.startsWith p
+  let os :=
+    if has "linux" then ["LINUX", "UNIX"]
+    else if has "darwin" || has "macos" then ["MACOS", "UNIX"]
+    else if has "freebsd" then ["FREEBSD", "UNIX"]
+    else if has "windows" then ["WINDOWS"]
+    else []
+  arch ++ os
+
+/-- What this host is and was built with. It has no threads, sockets, TLS or
+native compiler. -/
+def hostFeatures : List String :=
+  ["LAMEDH", "LEAN", "READER-BLOCK-COMMENTS", "READER-FLOATS", "READER-RADIX"]
+    ++ targetFeatures System.Platform.target
+
+/-- A proper list of datums, or `none`. -/
+def properList : Datum → Option (List Datum)
+  | .nil => some []
+  | .cons a d => (properList d).map (a :: ·)
+  | _ => none
+
+/-- The truth of a feature expression: a name, `(AND e…)`, `(OR e…)` or
+`(NOT e)`. A leading `:` on a name is ignored. The bound is the depth of the
+expression. -/
+def featureHolds : Nat → Datum → Except String Bool
+  | 0, _ => .error "parse error: feature expression too deep"
+  | _ + 1, .sym x =>
+    let name := if x.startsWith ":" then (x.drop 1).toString else x
+    .ok (hostFeatures.contains name)
+  | n + 1, .cons (.sym op) rest =>
+    match properList rest with
+    | none => .error "parse error: feature expression list must be a proper list"
+    | some es =>
+      if op = "AND" then
+        es.foldlM (fun acc e => if acc then featureHolds n e else pure false) true
+      else if op = "OR" then
+        es.foldlM (fun acc e => if acc then pure true else featureHolds n e) false
+      else if op = "NOT" then
+        match es with
+        | [e] => (featureHolds n e).map (!·)
+        | _ => .error "parse error: NOT takes exactly one feature expression"
+      else .error s!"parse error: unknown feature expression operator {op}"
+  | _ + 1, _ =>
+    .error "parse error: a feature expression is a name or an (AND|OR|NOT …) form"
+
+/-- A kept conditional has its form once something follows it that is not
+`)` or the end of the text. A `.`, or another conditional, which may discard
+all that is left, counts, as in the reference. -/
+def settle : List Open → List Open
+  | .guard true :: st => settle st
+  | st => st
 
 /-- `(name d)`. -/
 def form1 (name : String) (d : Datum) : Datum := .cons (.sym name) (.cons d .nil)
@@ -57,6 +127,12 @@ def deliver (d : Datum) : List Open → List Datum → Except String (List Open 
   | .record xs :: st, top => .ok (.record (d :: xs) :: st, top)
   | .dotted xs none :: st, top => .ok (.dotted xs (some d) :: st, top)
   | .dotted _ (some _) :: _, _ => .error "parse error: malformed dotted tail"
+  | .cond positive :: st, top =>
+    match featureHolds 1000 d with
+    | .error e => .error e
+    | .ok b => .ok (.guard (b == positive) :: st, top)
+  | .guard true :: st, top => deliver d st top
+  | .guard false :: st, top => .ok (st, top)
 
 def deliverAll (ds : List Datum) (st : List Open) (top : List Datum) :
     Except String (List Open × List Datum) :=
@@ -288,6 +364,7 @@ def read : Nat → Mode → List Char → List Open → List Datum → Except St
         | .sym b :: _ => close (.record b (closeList xs.dropLast .nil)) st
         | _ => .error "parse error: #S needs a record name"
       | .dotted _ none :: _ => .error "parse error: malformed dotted tail"
+      | .cond _ :: _ | .guard _ :: _ => .error "parse error: a reader conditional has no form"
       | .wrap _ :: _ => .error "parse error: a quote has no operand"
       | [] => .error "parse error: unmatched )"
     | '"' :: r => read n (.str []) r st top
@@ -299,7 +376,7 @@ def read : Nat → Mode → List Char → List Open → List Datum → Except St
     | ',' :: '@' :: r => read n .normal r (.wrap "UNQUOTE-SPLICING" :: st) top
     | ',' :: r => read n .normal r (.wrap "UNQUOTE" :: st) top
     | '.' :: r =>
-      match st with
+      match settle st with
       | .list (x :: xs) :: st => read n .normal r (.dotted (x :: xs) none :: st) top
       | _ => .error "parse error: misplaced dot"
     | '#' :: c :: r =>
@@ -308,6 +385,11 @@ def read : Nat → Mode → List Char → List Open → List Datum → Except St
         one (radixToken b t) rest
       if c == '|' then read n (.block 1) r st top
       else if c == '\'' then read n .normal r (.wrap "FUNCTION" :: st) top
+      else if c == '+' || c == '-' then
+        match settle st with
+        -- Only space and comments may stand between a dotted tail and `)`.
+        | .dotted _ (some _) :: _ => .error "parse error: malformed dotted tail"
+        | st => read n .normal r (.cond (c == '+') :: st) top
       else if c == '(' then read n .normal r (.array [] :: st) top
       else if (c == 'S' || c == 's') && r.head? == some '(' then
         read n .normal r.tail (.record [] :: st) top

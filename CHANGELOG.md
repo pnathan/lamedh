@@ -1,5 +1,9 @@
 # v0.5.1 — unreleased
 
+- **Lean Lamedh has host features (#1049).** It reads `#+` and `#-`, has
+  `(host-features)`, and `(require 'host)` gives `host-case`. It names itself
+  `lean`.
+
 - **Library macros no longer pick up the caller's local names (#794, #774).**
   A parameter called `member`, `cons` or `car` used to break `case`,
   `typecase`, `dolist`, `dotimes`, `push`, `pop`, `incf`, `decf`, `setf` and
