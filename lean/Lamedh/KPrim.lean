@@ -56,6 +56,7 @@ inductive KPrim where
   | stringNumber
   | readString
   | typedArray
+  | internExact
 deriving Repr, DecidableEq
 
 /-- Every library primitive, in a fixed order. -/
@@ -66,7 +67,8 @@ def KPrim.all : List KPrim :=
    .gethash, .sethash, .remhash, .keys, .array, .fetch,
    .store, .arrayLength, .recordNew, .recordBrand, .recordFields, .makeError,
    .errorMessage, .errorData, .write, .round, .sqrt, .makeChar,
-   .stringNumber, .readString, .typedArray]
+   .stringNumber, .readString, .typedArray,
+   .internExact]
 
 /-- The Core text name of a library primitive. -/
 def KPrim.name : KPrim → String
@@ -108,6 +110,7 @@ def KPrim.name : KPrim → String
   | .makeChar => "MAKE-CHAR"
   | .stringNumber => "STRING->NUMBER"
   | .readString => "READ-FROM-STRING"
+  | .internExact => "$INTERN-EXACT"
   | .typedArray => "TYPED-ARRAY"
 
 /-- The library primitive a name denotes, if it is one of these. -/
@@ -150,6 +153,7 @@ def KPrim.ofName : String → Option KPrim
   | "MAKE-CHAR" => some .makeChar
   | "STRING->NUMBER" => some .stringNumber
   | "READ-FROM-STRING" => some .readString
+  | "$INTERN-EXACT" => some .internExact
   | "TYPED-ARRAY" => some .typedArray
   | _ => none
 

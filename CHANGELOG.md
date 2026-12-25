@@ -21,11 +21,22 @@
   Rust embedders: `Code::Call` has no `expansion` field, `Code::MacroCall` and
   `MacroSite` replace `CachedExpansion`, and `LispVal` gains `Code`, which
   appears only inside code the evaluator has prepared.
+- **Lean Lamedh gains builtins that Rust has (#1017).** `define`, `defun*`,
+  `explode`, `implode`, `maknam`, `index`, `plist`, `evlis`, `evcon`,
+  `hash-code`, `set-bang`, `extension-type`, `features`, `sexpr-rename`,
+  `read-string`, the `array-` arithmetic, `array-fetch*`, `array-store*`, the
+  three UTF-8 conversions, `+host-traits+` and `+numeric-precision-model+`.
+  They are written in Lamedh (`skin/parity.lisp`); Core gains only
+  `$intern-exact`, a symbol whose name keeps its case. With `sexpr-rename` the
+  `shell`, `match`, `text`, `mime` and `regex` library files load. A property
+  list now keeps a string indicator as written. Rust behavior is unchanged.
+
 - **The Core elaborator takes `while`, `for`, `function`, quasiquote and
   `defmacro` (#811).** `(require 'elaborate)` turns them into Core terms that
   `core-eval` runs. `defexpr`, `macro` and `fexpr` are still refused. A macro
   used in the same form that defines it is refused too. `core-eval` now runs a
   call in tail position to a Core closure in constant stack.
+
 - **`wrap`, `unwrap` and `#ignore`; tail calls through `eval`, `funcall` and
   `apply` (#776).** `(wrap operative)` makes a function that evaluates its
   operands and gives the operative the list of the values; `(unwrap f)` makes
@@ -72,6 +83,7 @@
   `float64`. So some verdicts change from `TYPE-ERROR` to `CHECKED`, and some
   types become `any`. `hm-verdict` on a compiled function says so instead of
   "variadic". Compiled code and `defun-typed` are unaffected.
+
 - **Breaking: the source optimizer no longer changes what a program does
   (#786, #787, #788).** `optimize` and `optimize-form` rewrite only forms in
   evaluation positions: operands of macros, fexprs, operatives and unknown or

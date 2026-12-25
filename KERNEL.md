@@ -48,6 +48,46 @@ a condition system with no type hierarchy; a two-armed-only `IF`), that is
 not an oversight — it is what the language is, and it is the language
 that the entire `lib/*.lisp` corpus already runs in production against.
 
+### Language layers
+
+Lamedh is built in layers. **Standard Lamedh is Core.** A conformant
+implementation may ship only Core and reuse the existing Skin, Prelude,
+standard library and optional library (decision of 2026-12-25).
+
+| Layer | What belongs in it | Depends on | Same behavior on every host |
+|---|---|---|---|
+| Core | the term language and its primitives ([`docs/core.md`](docs/core.md)) | nothing | yes |
+| Skin | the surface forms and builtins of Parts II to IX, defined over Core | Core | yes |
+| Prelude | see below | Skin, Core | yes |
+| Standard library | the rest of the portable `lib/` files | Prelude, Skin, Core | yes |
+| Optional library | facilities that need the machine, such as sockets and threads | any layer, and implementation-dependent functions | no |
+
+- A layer uses only the layers beneath it. Everything above Core except the
+  optional library therefore uses only what Core specifies, which is what
+  lets another implementation reuse it.
+- Any function in any layer may be implemented natively by a host. A native
+  version does not change what a program can observe
+  ([Observational equivalence](#observational-equivalence)).
+- "Core" in this table is the term language. It is not the "core world" the
+  command line loads by default (`CORE_FILES` in `src/lib.rs`), which is
+  Skin and library code.
+
+**Proposed, not decided: the Prelude is defined by visibility.** It would be
+the part of the standard library whose names are available without `require`:
+a list of names, not a separate body of code. Today the word names something
+else in the reference. `PRELUDE_SOURCES` (`--prelude`, `with_prelude`) is a
+fixed list of 16 files. The command line's default world is `CORE_FILES`,
+those files plus the checker, records, modules, variants, types and
+protocols. `with_stdlib` loads every file, so what is visible without
+`require` depends on how the host was started.
+
+**Where the reference stands today.** It does not yet keep to the layers. The
+Rust host implements the Skin natively, not over Core. The library files call
+many builtins that Core does not specify. Which primitives
+belong to Standard Lamedh's Core is also not decided:
+[`docs/core.md`](docs/core.md) lists the set adopted for stage 2 of #812 and
+the library primitives added since (#1018).
+
 ## Part II — Lexical grammar (the reader)
 
 The reader (`src/reader.rs`) is a recursive-descent parser over UTF-8
@@ -989,6 +1029,63 @@ Both may be derived from `COND`/`LET`/tail calls on a host (Part XII,
 axis 3) provided the observable behavior — including the single reused
 `FOR` frame, which every closure created in the body shares — matches.
 
+### Observational equivalence
+
+Two programs are **equivalent** when no program can tell their runs apart.
+Both must complete the same way (a value, a signalled condition, or a
+non-local exit in flight) or both not complete, and they must agree on:
+
+1. the values returned, up to `EQUAL` (Part IV);
+2. the `EQ` relation among the values returned or stored, and among
+   everything reachable from them. Pointer equality is specified (decision
+   of 2026-12-13);
+3. the sequence of effects: text written, and every capability-gated effect
+   (Part IX);
+4. whether a condition is signalled, and its class. The message is not part
+   of the portable surface (Part I);
+5. every assignment the rest of the program can read: globals, dynamic
+   cells, and the contents of any reachable environment, table, array or
+   record;
+6. the condition flags, `OVERFLOW` included (decision of 2026-12-17). An
+   integer operation that can overflow therefore writes global state, even
+   when its result is unused.
+
+Not observable: time, the tier that ran the code (tree-walker, compiled
+closure, native), where an allocation was placed and in what order, and
+storage nothing can reach.
+
+Fuel is not settled. Part X describes what the reference does today;
+[`docs/fuel.md`](docs/fuel.md) is the adopted replacement (#809), not yet
+implemented. Until it is, this relation says nothing about how much fuel a
+program spends.
+
+`lean/Lamedh/Observe.lean` states a relation for Core (`OutcomeEq`,
+`ProgEquiv`). It is stricter than this one in two places: it compares
+condition messages, and it observes the sharing of immutable strings. Core
+has no capability-gated effect, so the only effect there is written text.
+
+Reflection (`see-source`, environments) observes the program as written, not
+a compiled or optimized form of it.
+
+**What this requires of an optimizer and of every tier:**
+
+- Allocation is an effect that may be deleted, but never merged with another
+  allocation or duplicated.
+- A quoted literal is one object, in every tier.
+- A copy of a world (`fork_world`) keeps the `EQ` relation among the objects
+  inside it.
+
+### Erasure
+
+**The result of a program does not depend on whether any part of it was
+type-checked, optimized, cached or compiled.** "Result" means everything
+listed under [Observational equivalence](#observational-equivalence).
+
+The reference does not yet meet this everywhere:
+
+- The typed tier can convert an integer argument to a float (#790).
+- The recursion depth limit differs between tiers (#820).
+
 ## Part VII — Special forms reference
 
 The reference attaches a special-form tag to exactly these symbol names
@@ -1158,6 +1255,9 @@ the fence but called outside runs with the caller's authority. There is
 deliberately no primitive that installs a wider mask.
 
 ## Part X — Step-budget fencing (fuel)
+
+This Part describes what the hosts do today. The adopted replacement (#809)
+is specified in [`docs/fuel.md`](docs/fuel.md) and is not implemented.
 
 A sandboxed host needs a second axis of defense beyond capabilities: a
 ceiling on *how much computation* untrusted code can do even when it
@@ -1521,19 +1621,10 @@ than smoothed over:
   non-renewable grace allowance charged against the enclosing fence's
   budget instead of an unconditional disarm. Part X now states this as a
   MUST-match rule.
-- **Add reader-level feature-conditional dispatch** (issue #459). The
-  reader has no `#+`/`#-` (Common-Lisp `*features*`-style) syntax, or any
-  other mechanism, by which a single shared `lib/*.lisp` file can branch
-  on which host or host capability it is running under; the only `#`
-  dispatches are those listed in Part II. Nothing implementable exists yet,
-  so Part II does not describe one; when a design lands in the reference,
-  Part II gains its grammar and Part XII its declared axis (which host
-  feature names exist). Part XII axis 1's `+HOST-TRAITS+` registry (issue
-  #463, implemented) is a plausible registry to share this data with,
-  since both are "what does this host claim to support," queried at read
-  time by this issue versus at run time by #463 — not designed together
-  since #463 landed first and #459 had not landed, but not precluded
-  either.
+- ~~Add reader-level feature-conditional dispatch~~ (issue #459): **done in
+  the reference only.** The Rust reader accepts `#+feature form` and
+  `#-feature form`, with `and`, `or` and `not`. The other hosts do not, so no
+  shared `lib/*.lisp` file may use them.
 - ~~Cache macro expansion per call site~~ (issue #460) — **replaced** by
   expansion at definition time (#814, Part VI).
 - **Fix two binder-identity gaps `VAU` and `APPLY` leave open** (issues
