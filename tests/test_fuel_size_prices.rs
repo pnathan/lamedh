@@ -461,6 +461,16 @@ fn a_lookup_pays_for_the_made_environments_it_passes() {
         assert_eq!(spent("(eval 'z bare)"), here);
         // SETQ and the read of G pass three each; OWN passes none.
         assert_eq!(spent("(compiled 2)"), spent("(plain 2)") + 6);
+        // A LET* init that reads or sets a name the same LET* binds later
+        // searches outward, and pays like any other search.
+        for init in ["in-e1", "(setq in-e1 5)"] {
+            let cost = |later: &str| {
+                spent(&format!(
+                    "(eval '((lambda () (let* ((a {init}) ({later} 1)) a))) e3)"
+                ))
+            };
+            assert_eq!(cost("in-e1"), cost("other"), "{init}");
+        }
         assert_eq!(
             spent("(eval '(setq g 1) e3)"),
             spent("(eval '(setq g 1) e2)") + 1

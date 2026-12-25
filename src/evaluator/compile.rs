@@ -925,12 +925,13 @@ fn local_get_value(
     // The frame at `depth` keeps the binding in its map (a tree-walker
     // `apply` call path builds no routing), or is a `LET*` frame that has
     // not bound it yet: search the frames, still lexically.
+    prices::variable(sym, env)?;
     if let Some(v) = env.local_get_lexical(sym) {
         return Ok(v);
     }
     // No frame binds the symbol (a `LET*` init that reads a global of the
     // same name): full resolution reads the symbol cell.
-    var_value(sym, env)
+    env.resolve(sym).ok_or_else(|| unbound_variable(sym, env))
 }
 
 /// Value of a `Code::Var`: resolve the symbol, or the unbound-variable error.
@@ -1156,10 +1157,11 @@ pub(super) fn exec_step(
                 // twin. update_sym takes only short-lived borrows of `sym`
                 // internally, so the issue #156 borrow-discipline concern
                 // does not apply.
+                // A slot hit passes no made environment, so it pays nothing.
+                prices::variable(&target.sym, env)?;
                 match target.slot {
                     Some((depth, slot)) if env.local_set(depth, slot, &target.sym, &val) => {}
                     _ => {
-                        prices::variable(&target.sym, env)?;
                         if !Environment::try_update_sym(env, &target.sym, val.clone()) {
                             return Err(locked_error("SETQ"));
                         }
