@@ -405,6 +405,13 @@ pub(super) fn apply(
                         ));
                     }
                 };
+                // Fenced code may not end the host's process (#783).
+                if crate::evaluator::core::inside_fence() {
+                    return Err(LispError::Generic(
+                        "exit: not allowed inside a with-fuel or with-capabilities fence"
+                            .to_string(),
+                    ));
+                }
                 // `process::exit` traps a wasm32-unknown-unknown instance.
                 super::builtins_os::require_host("EXIT")?;
                 use std::io::Write;

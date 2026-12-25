@@ -34,10 +34,12 @@
 ;;; being data).  `fence` carries capabilities only; fuel is out of scope
 ;;; (D11).
 ;;;
-;;; ELABORATE (E1, #894; E2, #895; E3, #896; E4, #897; E5, #898; E6, #899; E9, #902; E10, #903; E11, #904)
-;;; handles atoms, QUOTE, IF, PROGN, SETQ, LAMBDA, LET, LET*, COND, AND, OR, LABEL,
-;;; DEF, DEFINE, DEFDYNAMIC/DEFVAR, HANDLER-CASE, WITH-CAPABILITIES and macro calls (expanded, then elaborated);
-;;; every other form signals `elaborate: unsupported form` until the rest land.  ELABORATE is
+;;; ELABORATE (E1, #894 and later tasks of #889; #811)
+;;; handles atoms, QUOTE, QUASIQUOTE, IF, PROGN, SETQ, LAMBDA, FUNCTION, LET, LET*,
+;;; COND, AND, OR, WHILE, FOR, the exit and binding forms, the definition forms
+;;; (DEFMACRO included), WITH-CAPABILITIES and macro calls (expanded, then elaborated).
+;;; DEFEXPR, MACRO, FEXPR, WITH-FUEL and the typed-registry forms signal
+;;; `elaborate: unsupported form`.  ELABORATE is
 ;;; `($elab form nil)'; $ELAB threads a SCOPE (a list of frames, innermost first,
 ;;; each the names one lambda or let binds) through
 ;;; every recursive call, and $ELAB-VAR is the one function that turns a bare
@@ -1347,6 +1349,217 @@ or by a defdynamic form already elaborated in this call."
 (defun $elab-call (form scope)
   ($elab-app-class form scope))
 
+;; ---- while, for, function, quasiquote, defmacro (#811) ----------------------
+
+;; (while test body...) =>
+;;   (letrec ((loop (lambda () (if TEST (seq BODY... (app loop)) (quote nil)))))
+;;     (app loop))
+;; The recursive call is in tail position, so the loop runs in constant stack.
+;; The reference runs the body in the enclosing frame; the two frames pushed
+;; here are invisible except to the environment constructs, which the Core
+;; subset excludes under an elaborator frame (rule 4).
+(defun $elab-while (form scope)
+  (let ((n ($elab-proper-length form)))
+    (when (< n 2) (error "elaborate: while requires a condition and a body"))
+    (let* ((name ($elab-fresh))
+           (inner (cons nil (cons (list name) scope)))
+           (test ($elab (cadr form) inner))
+           (body ($elab-each (cddr form) inner))
+           (again '(app (lex 1 0))))
+      (list 'letrec
+            (list (list name
+                        (list 'lambda nil
+                              (list 'if test
+                                    (if body (cons 'seq (append body (list again))) again)
+                                    '(quote nil)))))
+            '(app (lex 0 0))))))
+
+;; Signal unless the value of TERM is an integer, using D3 only: `*` rejects a
+;; non-number, and x*0 is the fixnum 0 only when x is a fixnum (never wraps).
+(defun $elab-for-check (var who)
+  (list 'if (list 'prim 'eq (list 'prim '* var '(quote 0)) '(quote 0))
+        '(quote nil)
+        (list 'prim 'error
+              (list 'quote (string-concat "for " who " must be an integer")))))
+
+;; (for (v start end [step]) body...) =>
+;;   (let ((s START)) (seq CHECK
+;;    (let ((e END)) (seq CHECK
+;;     (let ((st STEP)) (seq CHECK CHECK-NONZERO
+;;      (let ((v s))                      ; ONE frame, shared by every pass
+;;        (letrec ((loop (lambda (i)
+;;                   (if PAST-THE-END (quote nil)
+;;                       (seq (set! v i) BODY...
+;;                            (if AT-LAST-STEP (quote nil) (app loop (+ i st))))))))
+;;          (app loop s)))))))))
+;; The counter I is separate from V, so a body that assigns V does not change
+;; the iteration, as in the reference.  AT-LAST-STEP tests i > MAX - st (or
+;; i < MIN - st) before adding, so the addition never wraps and never sets
+;; OVERFLOW.  A dynamic V is bound by `dynbind` around the loop and assigned
+;; through `(dyn V)`.
+(defun $elab-for (form scope)
+  (let ((n ($elab-proper-length form)))
+    (when (< n 2)
+      (error "elaborate: for requires a spec list (var start end [step]) and a body"))
+    (let* ((spec (cadr form))
+           (k ($elab-proper-length spec)))
+      (unless (or (= k 3) (= k 4))
+        (error "elaborate: for spec must be (var start end [step])"))
+      (let ((v (car spec)))
+        (unless (and v (symbolp v)) (error "elaborate: for loop variable must be a symbol"))
+        (when (eq v t) (error "elaborate: for cannot rebind the constant T"))
+        (when ($elab-keyword-p v) (error "elaborate: for cannot bind a keyword"))
+        (unless ($elab-sym-p v)
+          (error "elaborate: symbol with an empty name is not a Core symbol"))
+        (let* ((dynp ($elab-dynamic-p v))
+               (s ($elab-fresh)) (e ($elab-fresh)) (st ($elab-fresh))
+               (i ($elab-fresh)) (loop ($elab-fresh))
+               (frame-v (if dynp ($elab-fresh) v))
+               (scope-s (cons (list s) scope))
+               (scope-e (cons (list e) scope-s))
+               (scope-v (cons (list frame-v) (cons (list st) scope-e)))
+               (inner (cons (list i) (cons (list loop) scope-v)))
+               (start ($elab (cadr spec) scope))
+               (end ($elab (car (cddr spec)) scope-s))
+               (step (if (= k 4) ($elab (cadr (cddr spec)) scope-e) '(quote 1)))
+               (body ($elab-each (cddr form) inner)))
+          (unless (eq dynp ($elab-dynamic-p v))
+            (error "elaborate: unsupported form (a binder became dynamic while its binding form was elaborated)"))
+          ;; depths inside LOOP: i 0, loop 1, v 2, st 3, e 4, s 5
+          (let* ((target (if dynp (list 'dyn v) '(lex 2 0)))
+                 (up '(prim < (quote 0) (lex 3 0)))
+                 (past (list 'if up
+                             '(prim < (lex 4 0) (lex 0 0))
+                             '(prim < (lex 0 0) (lex 4 0))))
+                 (last-step
+                  (list 'if up
+                        '(prim < (prim - (quote 9223372036854775807) (lex 3 0)) (lex 0 0))
+                        '(prim < (lex 0 0) (prim - (quote -9223372036854775808) (lex 3 0)))))
+                 (next (list 'if last-step '(quote nil)
+                             '(app (lex 1 0) (prim + (lex 0 0) (lex 3 0)))))
+                 (pass (cons 'seq (cons (list 'set! target '(lex 0 0))
+                                        (append body (list next)))))
+                 (run (list 'letrec
+                            (list (list loop (list 'lambda (list i)
+                                                   (list 'if past '(quote nil) pass))))
+                            ;; from the letrec frame: loop 0, v 1, st 2, e 3, s 4
+                            '(app (lex 0 0) (lex 4 0))))
+                 (bound (if dynp
+                            (list 'dynbind (list (list (list 'dyn v) '(lex 0 0))) run)
+                            run)))
+            (list 'let (list (list s start))
+                  (list 'seq ($elab-for-check '(lex 0 0) "start")
+                        (list 'let (list (list e end))
+                              (list 'seq ($elab-for-check '(lex 0 0) "end")
+                                    (list 'let (list (list st step))
+                                          (list 'seq
+                                                ($elab-for-check '(lex 0 0) "step")
+                                                '(if (prim = (lex 0 0) (quote 0))
+                                                     (prim error (quote "for step must be non-zero"))
+                                                     (quote nil))
+                                                (list 'let (list (list frame-v '(lex 2 0)))
+                                                      bound)))))))))))))
+
+;; (function (lambda params body...)) is that lambda.  (function SYM) is the
+;; variable plus the reference's run-time callable test; D3 has no such
+;; predicate, so the term calls the host helper $ELAB-FUNCTION-VALUE and is
+;; outside the Core subset.
+(defun $elab-function-value ($name $value)
+  "VALUE if the reference's (function NAME) accepts it under NAME; else its error."
+  (eval (list 'let (list (list $name (list 'quote $value))) (list 'function $name))
+        $elab-genv))
+
+(defun $elab-function (form scope)
+  (unless (= ($elab-proper-length form) 2)
+    (error "elaborate: FUNCTION takes exactly one argument"))
+  (let ((x (cadr form)))
+    (cond ((and (consp x) (symbolp (car x)) (car x)
+                (equal (princ-to-string (car x)) "LAMBDA") (consp (cdr x)))
+           ($elab-lambda x scope))
+          ((and x (symbolp x))
+           (list 'app '(global $elab-function-value)
+                 (list 'quote ($elab-reserved-check x))
+                 ($elab-var x scope)))
+          (t (error "elaborate: FUNCTION requires a symbol or lambda expression")))))
+
+;; Quasiquote is rebuilt with `cons`, one fresh pair per template pair, so the
+;; result is never `eq` to the template.  There is no nesting level: an inner
+;; quasiquote is data and its unquotes run at this level, as in the reference.
+;; A splice is the reference's append (the front is copied and must be a proper
+;; list), written as a closed Core lambda so that it adds no frame around the
+;; unquoted expressions.  Both loops are tail calls.
+(def $elab-splice-term
+  '(lambda (front tail)
+     (letrec ((rev (lambda (l acc)
+                     (if (prim null (lex 0 0))
+                         (lex 0 1)
+                         (if (prim atom (lex 0 0))
+                             (prim error (quote "UNQUOTE-SPLICING: expected a list argument"))
+                             (app (lex 1 0) (prim cdr (lex 0 0))
+                                  (prim cons (prim car (lex 0 0)) (lex 0 1)))))))
+              (back (lambda (l acc)
+                      (if (prim null (lex 0 0))
+                          (lex 0 1)
+                          (app (lex 1 1) (prim cdr (lex 0 0))
+                               (prim cons (prim car (lex 0 0)) (lex 0 1)))))))
+       (app (lex 0 1) (app (lex 0 0) (lex 1 0) (quote nil)) (lex 1 1)))))
+
+;; True iff X is (HEAD E), HEAD by print name as in the reference.
+(defun $elab-unary-p (x head)
+  (and (consp x) (car x) (symbolp (car x))
+       (equal (princ-to-string (car x)) head)
+       (consp (cdr x)) (null (cddr x))))
+
+(defun $elab-template (x scope)
+  (cond ((not (consp x))
+         (unless (core-datum-p x)
+           (error "elaborate: quasiquote template holds a value that is not a Core datum"))
+         (list 'quote ($elab-reserved-check x)))
+        ((and (car x) (symbolp (car x)) (equal (princ-to-string (car x)) "UNQUOTE"))
+         (unless ($elab-unary-p x "UNQUOTE")
+           (error "elaborate: unquote takes exactly one argument"))
+         ($elab (cadr x) scope))
+        (($elab-unary-p (car x) "UNQUOTE-SPLICING")
+         (let ((front ($elab (cadr (car x)) scope)))
+           (list 'app $elab-splice-term front ($elab-template (cdr x) scope))))
+        (t (let ((a ($elab-template (car x) scope)))
+             (list 'prim 'cons a ($elab-template (cdr x) scope))))))
+
+(defun $elab-quasiquote (form scope)
+  (unless (= ($elab-proper-length form) 2)
+    (error "elaborate: quasiquote takes exactly one argument"))
+  ($elab-template (cadr form) scope))
+
+;; Core has no macro value, so `defmacro` elaborates to a call that makes the
+;; host macro when the term RUNS.  A later `elaborate` call then expands it.  A
+;; use inside the same call would be elaborated before the macro exists, so it
+;; is refused ($ELAB-PENDING-MACROS).  Root frame only, as `def`.
+(def $elab-pending-macros nil)
+
+(defun $elab-define-macro ($form)
+  "Run the root DEFMACRO form $FORM in the global environment."
+  (eval $form $elab-genv))
+
+(defun $elab-defmacro (form scope)
+  (let ((n ($elab-proper-length form)))
+    (when (or (< n 4) (> n 5))
+      (error "elaborate: DEFMACRO takes three or four arguments"))
+    (let ((name ($elab-def-name (cadr form) "defmacro")))
+      (when (and (= n 5) (not (stringp (cadddr form))))
+        (error "elaborate: docstring must be a string"))
+      ($elab-root-only "defmacro" scope)
+      (when $elab-no-macros
+        (error "core-eval: unsupported term (defmacro in a form evaluated in a made environment)"))
+      (unless (core-datum-p form)
+        (error "elaborate: defmacro holds a value that is not a Core datum"))
+      (unless (member name $elab-pending-macros)
+        (setq $elab-pending-macros (cons name $elab-pending-macros)))
+      (list 'app '(global $elab-define-macro) (list 'quote ($elab-reserved-check form))))))
+
+(defun $elab-pending-macro-check (h scope)
+  (when (and h (symbolp h) (member h $elab-pending-macros) (null ($elab-lex h scope)))
+    (error "elaborate: unsupported form (a macro used in the same form that defines it)")))
+
 (defun $elab (form scope)
   (cond ((null form) (list 'quote nil))
         ((eq form t) (list 'quote t))
@@ -1399,6 +1612,11 @@ or by a defdynamic form already elaborated in this call."
                  ((eq h 'and) ($elab-and form scope))
                  ((eq h 'or) ($elab-or form scope))
                  ((eq h 'with-capabilities) ($elab-with-capabilities form scope))
+                 ((eq h 'while) ($elab-while form scope))
+                 ((eq h 'for) ($elab-for form scope))
+                 ((eq h 'function) ($elab-function form scope))
+                 ((eq h 'quasiquote) ($elab-quasiquote form scope))
+                 ((eq h 'defmacro) ($elab-defmacro form scope))
                  ((eq h 'with-fuel) (error "elaborate: unsupported form"))
                  ((or (eq h 'vau) (eq h '$vau)) ($elab-vau form scope))
                  ((eq h 'defun-typed)
@@ -1416,6 +1634,7 @@ or by a defdynamic form already elaborated in this call."
                  ((eq h 'defstruct-typed)
                   (error "elaborate: unsupported form (defstruct-typed registers a struct in the checker's registry, not a Core term)"))
                  ((eq h 'handler-case) ($elab-handler-case form scope))
+                 (($elab-pending-macro-check h scope))
                  (($elab-macro-head-p h scope)
                   ($elab ($elab-macro-expand form) scope))
                  (t ($elab-call form scope)))))))
@@ -1483,13 +1702,16 @@ or by a defdynamic form already elaborated in this call."
 
 (defun elaborate (form)
   "Elaborate surface FORM to Core (atoms, quote, if, progn, setq, lambda, let, let*, label, def, define, defdynamic, handler-case, and the macro and call forms of later tasks)."
-  (let ((saved $elab-pending) (saved-hazards $elab-hazards))
+  (let ((saved $elab-pending) (saved-hazards $elab-hazards)
+        (saved-macros $elab-pending-macros))
     (setq $elab-pending nil)
+    (setq $elab-pending-macros nil)
     (setq $elab-hazards nil)
     (unwind-protect (let ((tm ($elab form nil)))
                       (setq $elab-last-hazards $elab-hazards)
                       tm)
       (setq $elab-pending saved)
+      (setq $elab-pending-macros saved-macros)
       (setq $elab-hazards saved-hazards))))
 
 ;;; ---------------------------------------------------------------------------
@@ -2046,11 +2268,11 @@ a host fexpr or vau is outside the Core subset."
     (reverse out)))
 
 (defun $core-ev-seq (terms env)
-  (let ((v nil))
-    (while (consp terms)
-      (setq v ($core-ev (car terms) env))
-      (setq terms (cdr terms)))
-    v))
+  ;; the last term is in tail position: a host tail call
+  (while (consp (cdr terms))
+    ($core-ev (car terms) env)
+    (setq terms (cdr terms)))
+  (if (consp terms) ($core-ev (car terms) env) nil))
 
 (defun $core-ev-set (var v env)
   (if (eq (car var) 'lex)
@@ -2070,11 +2292,14 @@ a host fexpr or vau is outside the Core subset."
 (defun $core-eval-form (form env)
   "Evaluate the surface FORM, given as data, in ENV (Eval.lean `formTerm`):
 elaborate it against the names ENV binds, then run the Core term in ENV."
-  (let ((saved $elab-pending) (saved-nm $elab-no-macros) (tm nil))
+  (let ((saved $elab-pending) (saved-nm $elab-no-macros)
+        (saved-macros $elab-pending-macros) (tm nil))
     (setq $elab-pending nil)
+    (setq $elab-pending-macros nil)
     (setq $elab-no-macros (eq (aref (aref env 3) 1) 'own))
     (unwind-protect (setq tm ($elab form ($core-env-scope env)))
       (setq $elab-pending saved)
+      (setq $elab-pending-macros saved-macros)
       (setq $elab-no-macros saved-nm))
     ($core-ev tm env)))
 
@@ -2101,7 +2326,11 @@ elaborate it against the names ENV binds, then run the Core term in ENV."
           ((eq h 'app)
            (let* ((f ($core-ev (cadr tm) env))
                   (args ($core-ev-list (cddr tm) env)))
-             ($core-apply-in f args env)))
+             ;; a Core closure is entered directly, so that a call in tail
+             ;; position is a host tail call and a loop runs in constant stack
+             (if (core-closure-p f)
+                 ($core-call-closure (gethash $core-closures f) args)
+                 ($core-apply-in f args env))))
           ((eq h 'vau)
            ($core-make-operative (car (cadr tm)) (cadr (cadr tm)) (car (cddr tm)) env))
           ((eq h 'opapp)
@@ -2122,6 +2351,9 @@ elaborate it against the names ENV binds, then run the Core term in ENV."
                    (($core-unwrapped-p f) ($core-apply-in (wrap f) (cddr tm) env))
                    (($core-operative-p f)
                     (error "core-eval: unsupported term (dispatch of a host macro, fexpr or vau)"))
+                   ((core-closure-p f)
+                    ($core-call-closure (gethash $core-closures f)
+                                        ($core-eval-forms (cddr tm) env)))
                    (t ($core-apply-in f ($core-eval-forms (cddr tm) env) env)))))
           ((eq h 'prim)
            (let ((args ($core-ev-list (cddr tm) env)))

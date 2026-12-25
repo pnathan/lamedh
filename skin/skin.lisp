@@ -807,10 +807,17 @@
 ;;; (exit [n]) leaves the program: a throw that the runner takes, so unlike the
 ;;; reference it runs the cleanups of UNWIND-PROTECT on the way.
 
-(def exit (lambda args
-  (if (if (null args) t (if (null (cdr args)) (fixp (car args)) ()))
-      (throw '$k-exit (if (null args) 0 (car args)))
-      (error "exit takes an optional integer exit code"))))
+;;; Fenced code may not leave the program (#783). The check is captured, so a
+;;; program that redefines $FENCED-P does not lift it.
+
+(def exit ((lambda (fenced-p error)
+  (lambda args
+    (if (fenced-p)
+        (error "exit: not allowed inside a with-fuel or with-capabilities fence")
+        (if (if (null args) t (if (null (cdr args)) (fixp (car args)) ()))
+            (throw '$k-exit (if (null args) 0 (car args)))
+            (error "exit takes an optional integer exit code")))))
+  $fenced-p error))
 
 ;;; Typed definitions define the untyped function, as the elaborator does
 ;;; (#906): there is no compiler here.

@@ -29,8 +29,10 @@ Lamedh programs.
   only; a `vau` operand name is never bound dynamically, and a `def` of a
   dynamic name inside a form shadows it there. A form is translated when it runs, so a `let` outside a call argument
   does not see a `defdynamic` in the same top-level form, and a binding form
-  inside a call argument of older code does see a later one (#1020). Names of
-  the reference that are unbound here: `exit`, `explode`,
+  inside a call argument of older code does see a later one (#1020). `exit` is
+  refused inside a fence, but a program that throws the runner's own tag
+  `$k-exit` still ends the run from there. Names of
+  the reference that are unbound here: `explode`,
   `implode`, `maknam`, `plist`, `index`, `evlis`, `evcon`, `hash-code`,
   `describe`, `features`, `float-equal`, `float-lessp`, `float-greaterp`, the
   `array-` arithmetic, and what introspects the compiler.

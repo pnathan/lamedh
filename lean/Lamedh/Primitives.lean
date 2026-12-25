@@ -853,6 +853,10 @@ def KPrim.out (p : KPrim) (args : List Value) (s : Store) : KOut :=
         match Skin.readAll x with
         | .ok ds => .datum (ds.foldr .cons .nil)
         | .error e => .fail e
+  | .fencedP =>
+    match args with
+    | [] => .val (.ofBool s.mask.isSome)
+    | _ => .fail "$fenced-p takes no arguments"
   | .typedArray =>
     match args with
     | [.int n, .sym t] =>
