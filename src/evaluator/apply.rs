@@ -1696,6 +1696,18 @@ pub(super) fn apply(
                     Ok(LispVal::Nil)
                 }
             }
+            BuiltinFunc::HostFeatures => {
+                if !args.is_empty() {
+                    return Err(LispError::Generic(
+                        "host-features takes no arguments".to_string(),
+                    ));
+                }
+                let mut names = env.reader_features_list();
+                names.sort();
+                Ok(names.into_iter().rev().fold(LispVal::Nil, |cdr, n| {
+                    LispVal::cons(LispVal::Symbol(env.intern_symbol(&n)), cdr)
+                }))
+            }
             BuiltinFunc::Features => {
                 if !args.is_empty() {
                     return Err(LispError::Generic(

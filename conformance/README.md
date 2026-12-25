@@ -116,6 +116,25 @@ Its list is `ports/skin-known-divergences.txt`. It also names examples, as
 `example/NAME`, and each line gives its reason and issue. A case that expects
 `ERROR` fails when Lean's error is an unbound name that Rust has.
 
+## Differential testing
+
+The corpus shows agreement on its own cases only. `ports/diff-skin.py`
+generates programs from a seed, runs each on the Rust interpreter (with
+`NO-COMPILE`), on the Rust JIT and on Lean Lamedh, compares stdout and exit
+status, and shrinks each disagreement:
+
+    cargo build --release && (cd lean && lake build)
+    python3 conformance/ports/diff-skin.py --seed 0 --count 1000 --out DIR
+    python3 conformance/ports/diff-skin.py --show 157     # the program of a seed
+    python3 conformance/ports/diff-skin.py --self-test    # a planted fault
+
+`DIR` receives `raw/`, every differing program as found; one file per shrunk
+finding; and `cases.lisp`, the findings that print nothing and on which the two
+Rust engines agree, in the case format with Rust's result as `EXPECT`. To add one to the corpus, follow
+"Adding a case"; a port that fails it needs a known-divergence line, which is a
+maintainer's decision. The script's header lists what it leaves out. It is not
+run by CI.
+
 ## Status
 
 - Rust runner: `tests/test_conformance.rs`. Passes against the Rust reference.

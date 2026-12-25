@@ -207,12 +207,19 @@ EOF is still returned once, matching PORTS:READ-LINE!'s own convention."
 (defun $http-read-headers! (port max-line-bytes max-count)
   ($http-read-headers-acc! port max-line-bytes max-count () 0))
 
-(defun $http-write-headers! (port hdrs)
+;;; A message head goes out in ONE write. One write per line would put each
+;;; line in a TCP segment of its own (#984).
+
+(defun $http-format-headers-acc (hdrs acc)
   (if (null hdrs)
-      nil
-      (progn
-        (ports:write-string! port (concat (car (car hdrs)) ": " (princ-to-string (cdr (car hdrs))) "\r\n"))
-        ($http-write-headers! port (cdr hdrs)))))
+      acc
+      ($http-format-headers-acc
+        (cdr hdrs)
+        (concat acc (car (car hdrs)) ": " (princ-to-string (cdr (car hdrs))) "\r\n"))))
+
+(defun $http-write-head! (port start-line hdrs)
+  "Write START-LINE (with its CRLF), HDRS and the blank line that ends them."
+  (ports:write-string! port (concat ($http-format-headers-acc hdrs start-line) "\r\n")))
 
 ;;; ==== byte-buffer concatenation: O(total-length), tail-recursive =========
 ;;; Used by STREAM-READ-ALL! to merge accumulated read chunks into one
@@ -533,9 +540,9 @@ either way)."
     (if (or (null host) (string-empty-p host))
         (error "HTTP: URL has no host" (list (cons ':category ':bad-url)))
         (let ((tcp-port ($http-open-transport! parsed host port connect-timeout-ms extra-roots)))
-          (ports:write-string! tcp-port (concat method " " ($http-target-for parsed) " HTTP/1.1\r\n"))
-          ($http-write-headers! tcp-port hdrs)
-          (ports:write-string! tcp-port "\r\n")
+          ($http-write-head! tcp-port
+                             (concat method " " ($http-target-for parsed) " HTTP/1.1\r\n")
+                             hdrs)
           (ports:flush! tcp-port)
           ($http-write-body! tcp-port body)
           (ports:flush! tcp-port)
@@ -828,29 +835,21 @@ Transfer-Encoding unless :HEADERS already sets an explicit Content-Length),
          (status-line (concat "HTTP/1.1 " (princ-to-string status) " " reason "\r\n")))
     (cond
       (($http-no-body-status-p status)
-       (ports:write-string! port status-line)
-       ($http-write-headers! port (mime:headers-remove (mime:headers-remove hdrs1 "Content-Length") "Transfer-Encoding"))
-       (ports:write-string! port "\r\n")
+       ($http-write-head! port status-line (mime:headers-remove (mime:headers-remove hdrs1 "Content-Length") "Transfer-Encoding"))
        (ports:flush! port))
       ((null body)
-       (ports:write-string! port status-line)
-       ($http-write-headers! port (mime:headers-set hdrs1 "Content-Length" "0"))
-       (ports:write-string! port "\r\n")
+       ($http-write-head! port status-line (mime:headers-set hdrs1 "Content-Length" "0"))
        (ports:flush! port))
       ((ports:port-p body)
        (let* ((explicit-cl (mime:headers-get hdrs1 "Content-Length"))
               (hdrs2 (if explicit-cl hdrs1 (mime:headers-set hdrs1 "Transfer-Encoding" "chunked"))))
-         (ports:write-string! port status-line)
-         ($http-write-headers! port hdrs2)
-         (ports:write-string! port "\r\n")
+         ($http-write-head! port status-line hdrs2)
          (if explicit-cl ($http-write-port-body-raw! port body) ($http-write-chunked-body! port body))
          (ports:flush! port)))
       (t
        (let* ((bytes (if (stringp body) (text:string->utf8 body) body))
               (hdrs2 (mime:headers-set hdrs1 "Content-Length" (princ-to-string (array-length* bytes)))))
-         (ports:write-string! port status-line)
-         ($http-write-headers! port hdrs2)
-         (ports:write-string! port "\r\n")
+         ($http-write-head! port status-line hdrs2)
          (ports:write-bytes! port bytes)
          (ports:flush! port))))))
 
