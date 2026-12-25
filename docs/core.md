@@ -110,10 +110,10 @@ Core terms: the last form of a `lambda` body, both branches of `if`, the
 last form of `seq` (`progn`), the body of `let` (`let` with dynamic binders
 included, restored when the tail chain returns; KERNEL.md:747), the body of
 a `vau`, and macro expansion. Every position that the derivation does not
-make tail is non-tail. A call through `funcall`, `apply` or a host embedding
-API gets no tail treatment (KERNEL.md:755). `eval` is stated separately: the
-reference gives it none, and #776 item 1, which would add `eval`/`apply`
-tail positions, is pending.
+make tail is non-tail. A call through `funcall` or `apply`, and `eval` in a
+given environment, are tail calls where they stand in a tail position (#776
+item 1); `eval` of one argument and a call through a host embedding API are
+not.
 
 | Term | Tail positions |
 |---|---|
@@ -135,7 +135,7 @@ tail positions, is pending.
 | `(unwind-protect e1 e2)` | none |
 | `(handle e ((class x e')...))` | none: the protected term and every clause body are non-tail |
 | `(fence (cap...) e)` | none |
-| `(prim p e...)` | none: every operand is non-tail, and `eval` through `prim` gets no tail treatment (pending #776 item 1) |
+| `(prim p e...)` | none: every operand is non-tail. `(prim eval e env)` evaluates the form as a tail call when it stands in a tail position (#776 item 1); `(prim eval e)` does not |
 
 ## Primitive table (D3)
 

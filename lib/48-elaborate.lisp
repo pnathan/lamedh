@@ -321,7 +321,8 @@ Accepts exactly what lean/Lamedh/Term.lean `Term.ofDatum` accepts."
                        (and (= ($elab-proper-length pe) 2)
                             ($elab-sym-p (car pe))
                             ($elab-sym-p (cadr pe))
-                            (not (eq (car pe) (cadr pe)))))
+                            (or (not (eq (car pe) (cadr pe)))
+                                (eq (cadr pe) '#ignore))))
                      (core-term-p (car (cddr x)))))
                ((eq h 'app)
                 (and (>= n 2) (core-term-p (cadr x)) ($elab-term-list-p (cddr x))))
@@ -1243,6 +1244,13 @@ or by a defdynamic form already elaborated in this call."
 ;; (operands, caller's environment), the body elaborated with the frame (O E)
 ;; pushed, so O is (lex 0 0) and E is (lex 0 1).  Zero body forms is NIL, one is
 ;; itself, several a SEQ.  `&rest` is rejected as the reference rejects it.
+;; E may be the marker #ignore (#776): the frame keeps its second slot, under a
+;; name that no form can write, so the body cannot reach the environment.
+(def $core-ignored (gensym))
+(defun $core-vau-names (o e)
+  "The names of the frame of (vau (O E) ..)."
+  (list o (if (eq e '#ignore) $core-ignored e)))
+
 (defun $elab-vau (form scope)
   (let ((n ($elab-proper-length form)))
     (when (< n 2)
@@ -1255,12 +1263,12 @@ or by a defdynamic form already elaborated in this call."
         (when (or (eq o t) (eq e t) ($elab-keyword-p o) ($elab-keyword-p e)
                   (eq o '&rest) (eq e '&rest))
           (error "elaborate: vau cannot bind T, a keyword or &rest"))
-        (when (eq o e)
+        (when (and (eq o e) (not (eq e '#ignore)))
           (error "elaborate: duplicate parameter in vau parameter list"))
         ($elab-binder o)
         ($elab-binder e)
         (list 'vau (list o e)
-              ($elab-body (cddr form) (cons (list o e) scope)))))))
+              ($elab-body (cddr form) (cons ($core-vau-names o e) scope)))))))
 
 ;; The kind of a call's operator that is KNOWN AT ELABORATION TIME (E12, #905):
 ;;   APP      the operator form is a literal (lambda ...): a fresh closure, an
@@ -1774,6 +1782,10 @@ or by a defdynamic form already elaborated in this call."
   "C itself: a Core closure already is a host function (kept for callers of the old bridge)."
   c)
 
+(defun $core-unwrapped-p (v)
+  "True iff V is an unwrapped applicative."
+  (and v (functionp v) (starts-with-p (prin1-to-string v) "<unwrapped ")))
+
 (defun $core-operative-p (v)
   "True iff V is an operative: a macro, a fexpr or a vau value (they print as
 <macro>, <fexpr>, <vau>).  The host has no predicate for the last two."
@@ -1796,7 +1808,7 @@ or by a defdynamic form already elaborated in this call."
   (setq $core-operative-count (+ $core-operative-count 1))
   (let* ((data (make-array 4))
          ;; the id makes each host vau distinct: host values compare structurally
-         (v (eval (list '$vau (list '$o '$e) (list 'quote $core-operative-count)
+         (v (eval (list '$vau (list '$o (if (eq e '#ignore) e '$e)) (list 'quote $core-operative-count)
                         (list '$core-host-call-operative $core-operative-count '$o))
                   $core-genv)))
     (aset data 0 o)
@@ -1822,9 +1834,9 @@ or by a defdynamic form already elaborated in this call."
 (defun $core-call-operative (data ops env)
   (let ((vals (make-array 2)))
     (aset vals 0 ops)
-    (aset vals 1 env)
+    (aset vals 1 (if (eq (aref data 1) '#ignore) nil env))
     ($core-ev (aref data 2)
-              ($core-push (aref data 3) (list (aref data 0) (aref data 1)) vals))))
+              ($core-push (aref data 3) ($core-vau-names (aref data 0) (aref data 1)) vals))))
 
 ;; ---- the environment primitives (R3, #909) ----------------------------------
 
@@ -2106,6 +2118,8 @@ elaborate it against the names ENV binds, then run the Core term in ENV."
            (let ((f ($core-ev (cadr tm) env)))
              (cond ((core-operative-p f)
                     ($core-call-operative (gethash $core-operatives f) (cddr tm) env))
+                   ;; (unwrap G): G applied to the operands as they are (#776)
+                   (($core-unwrapped-p f) ($core-apply-in (wrap f) (cddr tm) env))
                    (($core-operative-p f)
                     (error "core-eval: unsupported term (dispatch of a host macro, fexpr or vau)"))
                    (t ($core-apply-in f ($core-eval-forms (cddr tm) env) env)))))
@@ -2449,6 +2463,8 @@ elaborate it against the names ENV binds, then run the Core term in ENV."
                    nil))
               ((eq h 'lambda)
                ($sub-term (caddr tm) (append ($sub-names (cadr tm)) bound)))
+              ;; the Lean reader has no #ignore yet (#776)
+              ((and (eq h 'vau) (eq (cadr (cadr tm)) '#ignore)) (list 'ignore-marker))
               ((eq h 'vau) ($sub-term (caddr tm) (append (cadr tm) bound)))
               ((eq h 'let)
                (or ($sub-first (lambda (b) ($sub-term (cadr b) bound)) (cadr tm))

@@ -155,6 +155,29 @@ fn eval_funcall_and_apply_are_tail_calls() {
 }
 
 #[test]
+fn a_tail_call_may_select_another_calling_function() {
+    for call in [
+        "(funcall funcall #'lp (- n 1))",
+        "(apply #'funcall (list #'lp (- n 1)))",
+        "(funcall #'apply #'lp (list (- n 1)))",
+        "(funcall #'eval (list 'lp (- n 1)) (the-environment))",
+        "(funcall (unwrap #'lp) (- n 1))",
+        "(apply apply (list apply (list funcall (list #'lp (- n 1)))))",
+    ] {
+        let src = format!("(progn (defun lp (n) (if (= n 0) 'done {call})) (lp 100000))");
+        assert_eq!(show(&src), "DONE", "{call}");
+    }
+}
+
+#[test]
+fn the_marker_is_a_whole_token() {
+    let env = world();
+    assert!(eval_str("'#ignored", &env).is_err());
+    assert!(eval_str("'#ignore.x", &env).is_err());
+    assert_eq!(show("(list '#ignore '#IGNORE)"), "(#IGNORE #IGNORE)");
+}
+
+#[test]
 fn a_dynamic_parameter_is_restored_after_a_tail_funcall_loop() {
     assert_eq!(
         show(

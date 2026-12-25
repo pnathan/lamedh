@@ -1067,7 +1067,9 @@ fn parse_ignore_marker(env: Shared<Environment>) -> impl Fn(&str) -> ParseResult
     let marker = LispVal::Symbol(env.intern_symbol(crate::IGNORE_MARKER));
     move |input: &str| {
         let (rest, _) = nom::bytes::complete::tag_no_case("#ignore").parse(input)?;
-        if rest.starts_with(|c: char| c.is_alphanumeric() || "-*!?<>=+/_:".contains(c)) {
+        if !rest.is_empty()
+            && !rest.starts_with(|c: char| c.is_whitespace() || "()'`,;\"".contains(c))
+        {
             return Err(nom::Err::Error(nom::error::Error::new(
                 input,
                 nom::error::ErrorKind::Tag,

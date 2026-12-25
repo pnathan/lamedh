@@ -861,7 +861,8 @@ arguments starts with an empty registry (Part IV).
 - **`(vau (ops env) body...)`** — the parameter list must be exactly two
   symbols, of which `env` may be the marker `#ignore`: nothing is then
   bound to the caller's environment, and the operative cannot reach it.
-  `#ignore` reads as the symbol `#IGNORE`, which no other token reads as.
+  `#ignore` reads as the symbol `#IGNORE`, which no other token reads as;
+  in any other place it is a symbol like the rest.
   On application, a fresh child of the operative's *definition*
   environment binds `ops` to the **entire unevaluated operand list** and
   `env` to the **caller's environment** as a first-class value; the body
@@ -881,7 +882,9 @@ arguments starts with an empty registry (Part IV).
 - **Applying an operative to values.** `APPLY`, `FUNCALL`, `MAPCAR` and
   every other function that calls its argument treat an operative alike:
   the values become its operands, and the environment of the call its
-  `env`. `(funcall (vau (o e) o) (+ 1 2))` is `(3)`. A macro is not
+  `env`. That environment is the caller's own for `APPLY`, `FUNCALL` and
+  `MAPCAR`; a library function written in Lamedh (`REDUCE`, `MAP`) calls
+  from its own frame, so a program must not rely on what `env` holds there. `(funcall (vau (o e) o) (+ 1 2))` is `(3)`. A macro is not
   callable this way, except by `APPLY`, which expands it and evaluates the
   expansion.
 - **`(wrap operative [view])` and `(unwrap applicative)`** (#776) convert

@@ -192,44 +192,54 @@ pub(super) fn apply_values_step(
             apply_unevaluated(func, &vec_to_list(args.into_vec()), env)
         }
         LispVal::Wrapped(op) => apply_unevaluated(op, &vec_to_list(args.into_vec()), env),
-        LispVal::Unwrapped(f) => apply_values_step(f, args, env),
+        LispVal::Unwrapped(_)
+        | LispVal::Builtin(BuiltinFunc::Eval | BuiltinFunc::Funcall | BuiltinFunc::Apply) => {
+            apply_indirect_step(func, args, env)
+        }
         _ => Ok(TcoStep::Done(apply_owned(func, args, env))),
     }
 }
 
-/// The step of a call of a builtin, a native or a wrapped operative. `EVAL`
-/// in a given environment, `FUNCALL` and `APPLY` continue on the current
-/// trampoline: what they evaluate is in tail position (KERNEL.md Part VI,
-/// #776). `EVAL` of one argument does not: it widens the declarations its
-/// frame sees until the evaluation is over (#819).
-pub(super) fn call_values_step(
+/// The step of a call through `EVAL` in a given environment, `FUNCALL`,
+/// `APPLY` or an unwrapped applicative: it continues on the current
+/// trampoline with what the call selects, which is in tail position (KERNEL.md
+/// Part VI, #776). A loop, since the function selected may be one of these
+/// again, nested as deep as the data. `EVAL` of one argument is no tail call:
+/// it widens the declarations its frame sees until the evaluation is over
+/// (#819).
+#[inline(never)]
+fn apply_indirect_step(
     func: &LispVal,
-    args: crate::environment::SlotVec,
+    mut args: crate::environment::SlotVec,
     env: &Shared<Environment>,
 ) -> Result<TcoStep, LispError> {
-    match func {
-        LispVal::Builtin(BuiltinFunc::Eval) => {
-            if let [form, LispVal::Environment(e)] = &args[..] {
+    let mut func = func.clone();
+    loop {
+        func = match &func {
+            LispVal::Unwrapped(f) => (**f).clone(),
+            LispVal::Builtin(BuiltinFunc::Funcall) if !args.is_empty() => {
+                function_designator(&args.remove(0), env)?
+            }
+            LispVal::Builtin(BuiltinFunc::Apply) => {
+                let (f, values) = spread_apply(&args, env)?;
+                if let LispVal::Macro(m) = &f {
+                    let expanded = expand_macro(m, &values, env)?;
+                    return Ok(TcoStep::TailCall(expanded, env.clone()));
+                }
+                args = crate::environment::SlotVec::from_vec(values);
+                f
+            }
+            LispVal::Builtin(BuiltinFunc::Eval)
+                if let [form, LispVal::Environment(e)] = &args[..] =>
+            {
                 return Ok(TcoStep::TailCall(form.clone(), e.clone()));
             }
-        }
-        LispVal::Builtin(BuiltinFunc::Funcall) if !args.is_empty() => {
-            let mut args = args;
-            let f = function_designator(&args.remove(0), env)?;
-            return apply_values_step(&f, args, env);
-        }
-        LispVal::Builtin(BuiltinFunc::Apply) => {
-            let (f, values) = spread_apply(&args, env)?;
-            if let LispVal::Macro(m) = &f {
-                let expanded = expand_macro(m, &values, env)?;
-                return Ok(TcoStep::TailCall(expanded, env.clone()));
+            LispVal::Builtin(BuiltinFunc::Funcall | BuiltinFunc::Eval) => {
+                return Ok(TcoStep::Done(apply_owned(&func, args, env)));
             }
-            return apply_values_step(&f, crate::environment::SlotVec::from_vec(values), env);
-        }
-        LispVal::Wrapped(_) => return apply_values_step(func, args, env),
-        _ => {}
+            _ => return apply_values_step(&func, args, env),
+        };
     }
-    Ok(TcoStep::Done(apply_owned(func, args, env)))
 }
 
 /// Dispatch an already-evaluated Macro, or operative (Vau, Fexpr, unwrapped
@@ -423,7 +433,7 @@ fn eval_application(
     // The caller guarantees no head-symbol borrow is open, so apply_owned
     // can safely call borrow_mut() if the head symbol appears as an argument
     // (issue #156 is resolved by the early borrow-drop in eval_step).
-    call_values_step(&func, eval_args, env)
+    apply_values_step(&func, eval_args, env)
 }
 
 /// Bind `lambda`'s parameters to the evaluated arguments in a new frame and

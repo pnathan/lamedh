@@ -1366,7 +1366,7 @@ fn call_step(
 
     // Builtins, natives, wrapped operatives, uncompiled lambdas, and arity
     // mismatches.
-    super::special_forms::call_values_step(&func, eval_args, env)
+    super::special_forms::apply_values_step(&func, eval_args, env)
 }
 
 /// True when any of `lambda`'s parameters (fixed or `&rest`) was dynamic when
