@@ -918,6 +918,9 @@ arguments starts with an empty registry (Part IV).
   - *Which heads.* A symbol that is at that moment globally bound to a
     macro, and that nothing around the call binds: `(let ((when f)) (when
     x))` calls `f`.
+  - *Expansion that does not end.* A host may stop expanding calls that are
+    themselves inside an expansion, after a limit of its own, and leave the
+    rest to expand when they run.
   - *Other macro values.* A call whose head is a local variable that holds
     a macro, or an expression that returns one, expands and evaluates on
     every run, and so does `(apply macro-value args)`.

@@ -231,7 +231,7 @@ pub(super) fn apply(
                 let _live = (args.len() == 1).then(|| eval_env.see_all_proclamations());
                 let mut result = vec![];
                 for form in list_to_vec(list)? {
-                    result.push(interp(&form, &eval_env)?);
+                    result.push(super::expand::eval(&form, &eval_env)?);
                 }
                 let mut out = LispVal::Nil;
                 for v in result.into_iter().rev() {
@@ -274,9 +274,9 @@ pub(super) fn apply(
                                     err_val(car)
                                 )));
                             }
-                            let test = interp(&clause[0], &eval_env)?;
+                            let test = super::expand::eval(&clause[0], &eval_env)?;
                             if test != LispVal::Nil {
-                                return interp(&clause[1], &eval_env);
+                                return super::expand::eval(&clause[1], &eval_env);
                             }
                             cur = cdr.clone();
                         }

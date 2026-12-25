@@ -237,3 +237,68 @@ fn a_fork_copies_a_macro_that_calls_itself() {
         assert_eq!(run("(f)", &fork), "1");
     });
 }
+
+/// Code that is data until it runs is expanded then. The first program expands
+/// `(tick)` at the definition as well, because `v` might hold a function.
+#[test]
+fn data_that_is_evaluated_is_expanded() {
+    for (src, want) in [
+        (
+            "(defun f () (let ((v when)) (v t (unless nil (tick))))) (list (f) (f))",
+            "(2 3)",
+        ),
+        (
+            "(defmacro outer (x) (list 'when t x)) (apply outer (list 1))",
+            "1",
+        ),
+        ("(evlis '((when t 1) (+ 1 1)) (the-environment))", "(1 2)"),
+        (
+            "(evcon '(((unless t 1) 0) (t (when t 1))) (the-environment))",
+            "1",
+        ),
+        ("(define '((x (when t 2)))) x", "2"),
+    ] {
+        assert_eq!(last(src), want, "{src}");
+    }
+}
+
+/// A macro body may evaluate code of its own while a function is compiled; the
+/// parameters of that function are not in scope there.
+#[test]
+fn code_that_a_macro_body_evaluates_does_not_see_the_function_being_defined() {
+    assert_eq!(
+        last(
+            "(def x 'global-x)
+             (defun helper (p q) (list (funcall (eval '(lambda () x))) (eval '(tick))))
+             (defmacro m () (list 'quote (helper 'p 'q)))
+             (defun f (a x tick) (m))
+             (f 1 2 3)"
+        ),
+        "(GLOBAL-X 1)"
+    );
+}
+
+#[test]
+fn quasiquoted_data_keeps_its_macro_calls() {
+    assert_eq!(last("`(a . ,@(tick))"), "(A UNQUOTE-SPLICING (TICK))");
+    assert_eq!(
+        last("`(a (tick) ,(tick) ,@(list (tick)))"),
+        "(A (TICK) 1 2)"
+    );
+}
+
+/// Two calls of itself in each expansion, with the end tested at run time.
+#[test]
+fn a_macro_that_doubles_at_every_expansion_can_be_used() {
+    assert_eq!(
+        last(
+            "(defmacro w (n)
+               (list 'if (list '> n 0)
+                     (list 'progn (list 'w (list '- n 1)) (list 'w (list '- n 2)))
+                     0))
+             (defun f (n) (w n))
+             (f 3)"
+        ),
+        "0"
+    );
+}

@@ -224,7 +224,7 @@ fn apply_indirect_step(
                 let (f, values) = spread_apply(&args, env)?;
                 if let LispVal::Macro(m) = &f {
                     let expanded = expand_macro(m, &values, env)?;
-                    return Ok(TcoStep::TailCall(expanded, env.clone()));
+                    return whole_form_step(&expanded, env);
                 }
                 args = crate::environment::SlotVec::from_vec(values);
                 f
@@ -259,7 +259,7 @@ pub(super) fn apply_unevaluated(
     if let LispVal::Macro(m) = func {
         let args_list = list_to_vec_ctx(rest, "MACRO")?;
         let expanded = expand_macro(m, &args_list, env)?;
-        return Ok(TcoStep::TailCall(expanded, env.clone()));
+        return whole_form_step(&expanded, env);
     }
 
     if let LispVal::Vau(vau) = func {
@@ -1187,11 +1187,11 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
                         // DEFINE may be called with or without a quote:
                         //   (define '((name val) ...))  — evaluate (strips the quote)
                         //   (define  ((name val) ...))  — raw list, use directly
-                        let def_list_val = match &defs[0] {
+                        let (def_list_val, quoted) = match &defs[0] {
                             LispVal::Cons(c) if matches!(&c.car, LispVal::Symbol(s) if s.borrow().name == "QUOTE") => {
-                                interp(&defs[0], env)?
+                                (interp(&defs[0], env)?, true)
                             }
-                            _ => defs[0].clone(),
+                            _ => (defs[0].clone(), false),
                         };
                         let def_list = list_to_vec_ctx(&def_list_val, "DEFINE definitions")?;
                         let mut defined_names = vec![];
@@ -1207,7 +1207,12 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
                                 if let Err(e) = check_bindable(&name, "DEFINE") {
                                     return Ok(TcoStep::Done(Err(e)));
                                 }
-                                let v = interp(&def_pair[1], env)?;
+                                // Quoted definitions are data: not expanded yet.
+                                let v = if quoted {
+                                    super::expand::eval(&def_pair[1], env)?
+                                } else {
+                                    interp(&def_pair[1], env)?
+                                };
                                 env.set(name.clone(), v.clone());
                                 // Also set EXPR on the symbol's plist (Lisp 1.5: define = deflist[x;EXPR])
                                 s.borrow_mut().plist.insert("EXPR".to_string(), v);

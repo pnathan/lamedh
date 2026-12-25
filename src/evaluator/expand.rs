@@ -19,6 +19,11 @@ use crate::{Code, MacroSite, SpecialForm, Symbol};
 /// the native stack for a macro whose expansion never ends.
 const MAX_NESTED_EXPANSIONS: usize = 400;
 
+/// One elaboration makes at most this many expansions inside other expansions;
+/// the rest are left for the calls to make. It bounds the work for a macro
+/// that expands to several calls of itself and tests the end at run time.
+const MAX_EXPANSIONS_INSIDE: usize = 4_000;
+
 /// The elaboration in progress.
 struct Context {
     /// The environment in which the code will run.
@@ -27,6 +32,8 @@ struct Context {
     shadowed: Vec<u32>,
     /// How many expansions contain the form being compiled.
     nesting: usize,
+    /// How many expansions were made inside other expansions.
+    inside: usize,
     /// An exit that must not wait until the call runs: fuel exhaustion or a
     /// non-local exit out of a macro body.
     abort: Option<LispError>,
@@ -47,7 +54,9 @@ impl Drop for ContextGuard {
     }
 }
 
-/// Run the compilation `f` for code that will run in `env`.
+/// Run the compilation `f` for code that will run in `env`. When a macro body
+/// evaluates code in the middle of another compilation, the names bound there
+/// mean nothing to that code.
 pub(super) fn elaborate<T>(
     env: &Shared<Environment>,
     f: impl FnOnce() -> T,
@@ -56,9 +65,10 @@ pub(super) fn elaborate<T>(
         env: env.clone(),
         shadowed: Vec::new(),
         nesting: 0,
+        inside: 0,
         abort: None,
     })));
-    let out = f();
+    let out = outside_scope(|_| f());
     match CONTEXT.with_borrow_mut(|c| c.as_mut().and_then(|c| c.abort.take())) {
         Some(e) => Err(e),
         None => Ok(out),
@@ -111,7 +121,9 @@ pub(super) fn compile_macro_call(
 ) -> Code {
     let nested = CONTEXT.with_borrow_mut(|c| {
         c.as_mut().and_then(|c| {
-            (c.nesting < MAX_NESTED_EXPANSIONS).then(|| {
+            let within = c.nesting < MAX_NESTED_EXPANSIONS && c.inside < MAX_EXPANSIONS_INSIDE;
+            within.then(|| {
+                c.inside += usize::from(c.nesting > 0);
                 c.nesting += 1;
                 c.env.clone()
             })
@@ -492,19 +504,28 @@ fn seal_args(tag: SpecialForm, args: &[LispVal]) -> Option<Vec<LispVal>> {
     })
 }
 
-/// Seal the unquoted expressions of a quasiquote template.
+/// Seal the unquoted expressions of a quasiquote template: the positions that
+/// [`quasiquote_eval`] evaluates, and no others, because the rest is data.
 fn seal_template(t: &LispVal) -> LispVal {
     let LispVal::Cons(cell) = t else {
         return t.clone();
     };
+    let sealed = |arg: &LispVal| vec_to_list(vec![seal_expr(arg)]);
     if let LispVal::Symbol(s) = &cell.car
-        && matches!(s.borrow().name.as_str(), "UNQUOTE" | "UNQUOTE-SPLICING")
-        && let LispVal::Cons(arg) = &cell.cdr
-        && arg.cdr == LispVal::Nil
+        && s.borrow().name == "UNQUOTE"
     {
-        return vec_to_list(vec![cell.car.clone(), seal_expr(&arg.car)]);
+        return match &cell.cdr {
+            LispVal::Cons(arg) if arg.cdr == LispVal::Nil => {
+                LispVal::cons(cell.car.clone(), sealed(&arg.car))
+            }
+            _ => t.clone(),
+        };
     }
-    LispVal::cons(seal_template(&cell.car), seal_template(&cell.cdr))
+    let car = match (unquote_splicing_arg(&cell.car), &cell.car) {
+        (Some(arg), LispVal::Cons(c)) => LispVal::cons(c.car.clone(), sealed(arg)),
+        _ => seal_template(&cell.car),
+    };
+    LispVal::cons(car, seal_template(&cell.cdr))
 }
 
 #[cfg(test)]
