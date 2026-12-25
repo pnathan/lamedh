@@ -68,5 +68,5 @@ fuel/nested-fence-attenuates fuel (#809)
 fuel/nested-spend-debits-outer fuel (#809)
 fuel/lower-inside-fence-allowed fuel (#809)
 
-# Out of scope: a server needs sockets, which Core does not have (#1017)
-example/http-server sockets (#1017)
+# Sockets belong to an optional host layer outside Core (#1024)
+example/http-server optional modules, and sockets (#1024)

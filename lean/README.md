@@ -18,7 +18,8 @@ Lamedh programs.
 - **Missing**: every program or case on which Lean and Rust differ is a line
   of `conformance/ports/skin-known-divergences.txt` with its issue: floats
   and characters (#1019), dynamic variables (#1020), optional library
-  modules, files and typed definitions (#1021), sockets (out of scope).
+  modules, files and typed definitions (#1021), sockets, an
+  optional layer (#1024).
 - **Slow**: this is a definition that runs, not an implementation. Loading
   the world takes about 3 s, and a program can take some hundred times as
   long as in Rust (`examples/n-queens`: 35 s against 0.5 s, #1022).
