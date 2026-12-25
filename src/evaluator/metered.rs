@@ -230,8 +230,12 @@ fn argument(arg: &LispVal, ty: &Ty, env: &Shared<Environment>) -> Result<LispVal
     if !is_word(ty) && !matches!(arg, LispVal::TypedArray(_)) {
         prices::charge_tree(arg)?;
     }
-    let value = lispval_to_typed(arg, ty).map_err(LispError::Generic)?;
-    Ok(inside(value, ty, env))
+    Ok(
+        match lispval_to_typed(arg, ty).map_err(LispError::Generic)? {
+            Value::TypedArray(_) => arg.clone(),
+            value => inside(value, ty, env),
+        },
+    )
 }
 
 /// A fresh copy of `value`, which has the type `ty`, as dynamic code sees it.
@@ -256,9 +260,12 @@ fn elements(value: &LispVal) -> Vec<LispVal> {
 }
 
 /// A converted value as typed code sees it: [`typed_to_lispval`], except that
-/// text stays an array of characters.
+/// text stays an array of characters, and a typed array is copied.
 fn inside(value: Value, ty: &Ty, env: &Shared<Environment>) -> LispVal {
     match (value, ty) {
+        (Value::TypedArray(items), _) => LispVal::Array(Shared::new(SharedCell::new(elements(
+            &LispVal::TypedArray(items),
+        )))),
         (Value::Array(items), Ty::Array(elem)) => LispVal::Array(Shared::new(SharedCell::new(
             items.into_iter().map(|v| inside(v, elem, env)).collect(),
         ))),
@@ -276,12 +283,17 @@ fn inside(value: Value, ty: &Ty, env: &Shared<Environment>) -> LispVal {
 
 /// Record the metered edition of the typed function `id`: a closure over
 /// `params` and `body` in `env`.
+///
+/// No fuel is charged, so it cannot stop halfway, after the function was
+/// installed. The work is in proportion to the size of the form, which the
+/// definition pays for.
 pub(super) fn record_typed(
     id: usize,
     params: &LispVal,
     body: &[LispVal],
     env: &Shared<Environment>,
 ) -> Result<(), LispError> {
+    let _paid = super::core::PaidWork::enter();
     let mut walk = Rewrite {
         arrays: env.jit_new_arrays(id).into_iter().collect(),
         failed: None,
@@ -332,7 +344,8 @@ fn symbol(name: &str, env: &Shared<Environment>) -> LispVal {
 
 /// Turns a typed body into Lisp that does the same.
 struct Rewrite<'a> {
-    /// The address of each `(make-array n)` form, with its element type.
+    /// The address of each form that the compiler noted, with its element type:
+    /// `(make-array n)`, an array reduction, or an operator compiled in place.
     arrays: HashMap<usize, Ty>,
     /// The first macro expansion that failed.
     failed: Option<LispError>,
@@ -421,19 +434,32 @@ impl Rewrite<'_> {
                 _ => LispVal::cons(head, self.forms(rest)),
             },
             _ => {
-                let operator = self.operator(name, head);
+                let noted = self.arrays.contains_key(&(Shared::as_ptr(cell) as usize));
+                let operator = self.operator(name, head, name != written, noted);
                 LispVal::cons(operator, self.forms(rest))
             }
         }
     }
 
-    /// What typed code calls by the name `name`, written `head`.
-    fn operator(&self, name: &str, head: LispVal) -> LispVal {
+    /// What typed code calls by the name `name`, written `head`: `hygienic` when
+    /// a library macro wrote it, `in_place` when the compiler noted the call.
+    fn operator(&self, name: &str, head: LispVal, hygienic: bool, in_place: bool) -> LispVal {
         if matches!(&head, LispVal::Symbol(s) if s.borrow().special_form.is_some()) {
             return head;
         }
-        if let Some(fixed) = self.env.fixed_operator(name) {
+        let callee = self
+            .env
+            .jit_id(name)
+            .filter(|_| !hygienic && !in_place && crate::jit::SOMETIMES_FIXED.contains(&name));
+        if callee.is_none()
+            && let Some(fixed) = self.env.fixed_operator(name)
+        {
             return fixed;
+        }
+        // A name out of a library macro is the library's, never a typed
+        // function of the program.
+        if hygienic {
+            return head;
         }
         if let Some(id) = self.env.jit_id(name) {
             return self.env.inner_call(id);

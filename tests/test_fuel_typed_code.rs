@@ -327,6 +327,43 @@ fn typed_code_gives_one_result_with_and_without_a_budget() {
                 ],
                 "(list (f 1) (f 2) (f 3) (f 4))",
             ),
+            // A typed function of the program that has the name of an operator is
+            // called where the compiler calls it.
+            (
+                &[
+                    "(defun-typed (equal int64) ((a int64) (b int64)) (+ a 100))",
+                    "(defun-typed (f int64) ((x int64)) (equal x x))",
+                ],
+                "(f 1)",
+            ),
+            (
+                &[
+                    "(defun-typed (car int64) ((a int64)) (+ a 100))",
+                    "(defun* f ((x int64)) (car x))",
+                ],
+                "(f 1)",
+            ),
+            (
+                &[
+                    "(defun-typed (car int64) ((a int64)) (+ a 100))",
+                    "(defun-typed (f int64) ((x (list int64))) (if (endp x) 0 (car x)))",
+                ],
+                "(list (f nil) (f '(7 8)))",
+            ),
+            // `case` uses the library's MEMBER.
+            (
+                &[
+                    "(defun-typed (member bool) ((a int64) (b int64)) (= a b))",
+                    "(defun-typed (f int64) ((x int64)) (case x ((1 2) 10) (otherwise 20)))",
+                ],
+                "(f 1)",
+            ),
+            (
+                &["(defun-typed (f (array int64)) ((a (array (array int64)))) (fetch a 0))"],
+                "(let ((i (typed-array 1 'int64)) (o (make-array 1)))
+                   (store o 0 i)
+                   (let ((r (f o))) (store r 0 9) (list r o i)))",
+            ),
             // A caller's data changes only as the typed call changes it.
             (
                 &["(defun-typed (f int64) ((a (array int64))) (progn (store a 0 1) (fetch a 5)))"],
@@ -388,5 +425,28 @@ fn a_function_defined_in_a_fence_reports_its_compiled_type_after_it() {
             run("(see-type 'q)", &env),
             "(TYPED (-> (INT64) INT64) COMPILED)"
         );
+    });
+}
+
+#[test]
+fn a_typed_definition_that_runs_out_changes_nothing() {
+    with_large_stack(|| {
+        let define = "(defun-typed (f int64) ((x int64)) (case x (4 1) (t 2)))";
+        for budget in 0..60 {
+            let env = world(&["(defun-typed (f int64) ((x int64)) (+ x 2000))"]);
+            let out = eval_line(&format!("(with-fuel {budget} {define})"), &env);
+            let expected = if out.starts_with("Error") {
+                "2004"
+            } else {
+                "1"
+            };
+            assert_eq!(run("(f 4)", &env), expected, "budget {budget}");
+            assert_eq!(metered("(f 4)", &env).0, expected, "budget {budget}");
+        }
+        // The library macros in the body are not charged apart from the form.
+        let env = world(&[]);
+        let loops = "(defun-typed (f int64) ((n int64))
+                       (let ((s 0)) (progn (dotimes (i n) (setq s (+ s i))) s)))";
+        assert!(metered(loops, &env).1 < 100);
     });
 }

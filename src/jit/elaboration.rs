@@ -652,8 +652,8 @@ impl Cx<'_> {
                     // when an operand is boxed; otherwise they fall through
                     // to the same call path they'd have reached with no
                     // dispatch entry at all (see each `elab_*`'s doc comment).
-                    "EQUAL" => self.elab_equal(args, scope, max),
-                    "HASH-CODE" => self.elab_hash_code(args, scope, max),
+                    "EQUAL" => self.in_place(form, self.elab_equal(args, scope, max)),
+                    "HASH-CODE" => self.in_place(form, self.elab_hash_code(args, scope, max)),
                     // Unary float intrinsics ("fix the language"): compile to
                     // native. Codegen-only (`!checking`) so checking keeps the
                     // permissive declared schemes from lib/28-types.lisp (arg
@@ -790,11 +790,19 @@ impl Cx<'_> {
                     // `defun` bodies but must NOT reach codegen (they would
                     // miscompile to literal 0), so they stay gated on `checking`.
                     // Typed cons lists (defun-typed only): real cells.
-                    "CONS" if self.lists => self.elab_tcons(args, scope, max),
-                    "CAR" | "FIRST" if self.lists => self.elab_tcar(args, scope, max),
-                    "CDR" | "REST" if self.lists => self.elab_tcdr(args, scope, max),
-                    "NULL" | "ENDP" if self.lists => self.elab_tnull(args, CmpOp::Eq, scope, max),
-                    "CONSP" if self.lists => self.elab_tnull(args, CmpOp::Ne, scope, max),
+                    "CONS" if self.lists => self.in_place(form, self.elab_tcons(args, scope, max)),
+                    "CAR" | "FIRST" if self.lists => {
+                        self.in_place(form, self.elab_tcar(args, scope, max))
+                    }
+                    "CDR" | "REST" if self.lists => {
+                        self.in_place(form, self.elab_tcdr(args, scope, max))
+                    }
+                    "NULL" | "ENDP" if self.lists => {
+                        self.in_place(form, self.elab_tnull(args, CmpOp::Eq, scope, max))
+                    }
+                    "CONSP" if self.lists => {
+                        self.in_place(form, self.elab_tnull(args, CmpOp::Ne, scope, max))
+                    }
                     "QUOTE" if self.lists && matches!(args, [LispVal::Nil]) => {
                         Ok((Core::LitI(0), Ty::List(Box::new(self.fresh()))))
                     }
@@ -2879,6 +2887,19 @@ impl Cx<'_> {
             let at = crate::Shared::as_ptr(cell) as usize;
             self.new_arrays.borrow_mut().push((at, elem.clone()));
         }
+    }
+
+    /// Note that `form`, whose head is one of [`SOMETIMES_FIXED`], was compiled
+    /// in place, unless it became a call.
+    fn in_place(
+        &self,
+        form: &LispVal,
+        compiled: Result<(Core, Ty), String>,
+    ) -> Result<(Core, Ty), String> {
+        if matches!(&compiled, Ok((core, _)) if !matches!(core, Core::Call(..))) {
+            self.note_elem(form, &Ty::Boxed);
+        }
+        compiled
     }
 
     /// The `(make-array n)` forms and array reductions met, with their element types resolved.
@@ -5293,6 +5314,22 @@ pub(crate) const FIXED_OPERATORS: &[&str] = &[
     "ADD1",
     "1-",
     "SUB1",
+];
+
+/// The [`FIXED_OPERATORS`] that are compiled in place only for some operand
+/// types or in some definitions, and are calls of a typed function of that name
+/// otherwise ([`Cx::in_place`] tells which).
+pub(crate) const SOMETIMES_FIXED: &[&str] = &[
+    "EQUAL",
+    "HASH-CODE",
+    "CONS",
+    "CAR",
+    "FIRST",
+    "CDR",
+    "REST",
+    "NULL",
+    "ENDP",
+    "CONSP",
 ];
 
 /// The builtins [`Cx::elab`] types only in checking mode (#162) — list/pair,

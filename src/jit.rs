@@ -85,9 +85,9 @@ use self::types::*;
 
 #[doc(hidden)]
 pub use self::closed::set_closed_form_enabled;
-pub(crate) use self::elaboration::FIXED_OPERATORS;
 #[doc(hidden)]
 pub use self::elaboration::{Callee, set_scheme_cache_off, set_verify_scheme_cache};
+pub(crate) use self::elaboration::{FIXED_OPERATORS, SOMETIMES_FIXED};
 pub use self::host::{HostFn, HostFnPtr, HostScalar, MAX_HOST_ARITY};
 pub use self::parse::{MAX_TYPED_LIST_CELLS, lisp_list_to_value, value_list_to_lisp};
 pub use self::registry::{Jit, TypedFn};

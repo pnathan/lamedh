@@ -3339,6 +3339,8 @@ impl Environment {
         if !crate::jit::FIXED_OPERATORS.contains(&name) {
             return None;
         }
+        // The library has no ENDP: typed code reads it as NULL.
+        let name = if name == "ENDP" { "NULL" } else { name };
         let fixed = self.shared.fixed_operators.borrow().get(name).cloned();
         fixed.or_else(|| self.get(name))
     }
