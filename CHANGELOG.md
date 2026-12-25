@@ -1,5 +1,18 @@
 # v0.5.1 — unreleased
 
+- **Breaking: a plain `defun` no longer changes its answer when it compiles
+  code that makes an array or calls `code-char` (#1062).** A compiled function
+  read `0` from a slot of a new array that was never stored; it now returns
+  `()`, or signals the interpreter's error if it computes with the slot. A
+  plain `defun`, `defun*` or typed island that makes an array compiles only if
+  its first use of the array is a complete fill: a `dotimes` or `for` over the
+  size, or a store at each index of a literal size. Other functions that make
+  arrays run interpreted, and are slower for it; `why-not-typed` says so.
+  Compiled `(code-char n)` returned a character; it is the one-character string
+  again, for every code point, and the type checkers say `string`.
+  `defun-typed` keeps its own rules: an unset slot is 0, and `code-char` gives
+  a `char`.
+
 - **Library macros no longer pick up the caller's local names (#794, #774).**
   A parameter called `member`, `cons` or `car` used to break `case`,
   `typecase`, `dolist`, `dotimes`, `push`, `pop`, `incf`, `decf`, `setf` and

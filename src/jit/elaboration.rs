@@ -637,7 +637,7 @@ impl Cx<'_> {
                     "DOTIMES" if !self.checking => self.elab_dotimes(args, scope, max),
                     "CHAR-CODE" => self.elab_char_code(args, scope, max),
                     "CODE-CHAR" => self.elab_code_char(args, scope, max),
-                    "ARRAY" | "MAKE-ARRAY" => self.elab_array_new(args, scope, max),
+                    "ARRAY" | "MAKE-ARRAY" => self.elab_array_new(args, false, scope, max),
                     "FETCH" | "AREF" => self.elab_fetch(args, scope, max),
                     "STORE" | "ASET" => self.elab_store(args, scope, max),
                     "ARRAY-LENGTH*" => self.elab_array_len(args, scope, max),
@@ -1614,7 +1614,7 @@ impl Cx<'_> {
         let saved = scope.len();
         let mut hidden: Vec<(usize, String)> = Vec::new();
         let mut writes: Vec<(usize, Core, Ty)> = Vec::with_capacity(bindings.len());
-        for b in &bindings {
+        for (at, b) in bindings.iter().enumerate() {
             let parts = list_to_vec(b);
             // Two binding shapes: `(name type init)` pins the type explicitly,
             // `(name init)` leaves it to be inferred from the initializer
@@ -1631,7 +1631,16 @@ impl Cx<'_> {
                     return Err(binding_shape_error(form, b));
                 }
             };
-            let (init_core, init_ty) = self.elab(init, scope, max)?;
+            let (init_core, init_ty) = match new_array_args(init) {
+                Some(size) if self.compiles_defun() => {
+                    let (before, after) = (&bindings[..at], &bindings[at + 1..]);
+                    let hidden = if parallel { before } else { &[] };
+                    let filled = matches!(size.as_slice(), [n]
+                        if fills_first(&name, n, hidden, after, body));
+                    self.elab_array_new(&size, filled, scope, max)?
+                }
+                _ => self.elab(init, scope, max)?,
+            };
             // An explicit annotation is a principal-type pin: unify it with the
             // inferred initializer type (must agree). Omitting it makes a fresh
             // variable that the initializer constrains — the inference path.
@@ -2823,15 +2832,37 @@ impl Cx<'_> {
                 self.walk(&ta)
             ));
         }
+        // The evaluator returns a one-character string. Only `defun-typed`
+        // code has the byte `char` instead.
+        if self.checking {
+            return Ok((a, Ty::Str));
+        }
+        if self.compiles_defun() {
+            return Err(
+                "`code-char` returns a string, which has no compiled form in a plain defun"
+                    .to_string(),
+            );
+        }
         Ok((Core::ToChar(Box::new(a)), Ty::Char))
+    }
+
+    /// Is this the compilation of code that must behave exactly as it does
+    /// interpreted, rather than of the typed dialect of `defun-typed`?
+    fn compiles_defun(&self) -> bool {
+        !self.checking && !self.lists
     }
 
     /// `(array n)` / `(make-array n)` : int64 -> (array α). The element type is a
     /// fresh variable, unified at each `fetch`/`store` site and resolved before
     /// codegen (#137/#138 — element types are inferred, never annotated here).
+    ///
+    /// The slots of a new array are `()`, but compiled code has a word there
+    /// that reads as 0. `filled` says that every slot is stored before the
+    /// array is used ([`fills_first`]); a plain `defun` compiles only then.
     fn elab_array_new(
         &self,
         args: &[LispVal],
+        filled: bool,
         scope: &mut Scope,
         max: &mut usize,
     ) -> Result<(Core, Ty), String> {
@@ -2844,6 +2875,11 @@ impl Cx<'_> {
                 "`array` size must be int64, got {:?}",
                 self.walk(&tn)
             ));
+        }
+        if self.compiles_defun() && !filled {
+            return Err("a new array's slots are (), which compiled code cannot \
+                        represent; fill the array first, in a loop over its size"
+                .to_string());
         }
         let elem = self.fresh();
         Ok((Core::ArrayNew(Box::new(n)), Ty::Array(Box::new(elem))))
@@ -4710,6 +4746,164 @@ fn branch_body(body: &[LispVal], stmt: bool) -> LispVal {
 /// `hm-unalias`.
 fn unaliased_head(name: &str) -> String {
     name.strip_prefix("$HYG-").unwrap_or(name).to_string()
+}
+
+/// The arguments of `(array n)` / `(make-array n)`.
+fn new_array_args(form: &LispVal) -> Option<Vec<LispVal>> {
+    let LispVal::Cons(c) = form else { return None };
+    (is_sym(&c.car, "ARRAY") || is_sym(&c.car, "MAKE-ARRAY")).then(|| list_to_vec(&c.cdr))
+}
+
+fn mentions_name(form: &LispVal, name: &str) -> bool {
+    let mut cur = form;
+    while let LispVal::Cons(c) = cur {
+        if mentions_name(&c.car, name) {
+            return true;
+        }
+        cur = &c.cdr;
+    }
+    is_sym(cur, name)
+}
+
+/// Does `form` contain `(setq name ...)`?
+fn assigns_name(form: &LispVal, name: &str) -> bool {
+    let LispVal::Cons(c) = form else { return false };
+    if is_sym(&c.car, "SETQ") && matches!(&c.cdr, LispVal::Cons(d) if is_sym(&d.car, name)) {
+        return true;
+    }
+    assigns_name(&c.car, name) || assigns_name(&c.cdr, name)
+}
+
+/// The variables of an array size that has the same value wherever they do:
+/// an integer, a variable, or a sum, difference or product of those.
+fn size_vars(size: &LispVal, out: &mut Vec<String>) -> bool {
+    match size {
+        LispVal::Number(_) => true,
+        LispVal::Symbol(s) => {
+            out.push(s.borrow().name.clone());
+            true
+        }
+        LispVal::Cons(c) => {
+            ["+", "-", "*", "1+", "1-"]
+                .iter()
+                .any(|op| is_sym(&c.car, op))
+                && list_to_vec(&c.cdr).iter().all(|a| size_vars(a, out))
+        }
+        _ => false,
+    }
+}
+
+/// `(store name i v)` with a value that does not read `name`: its index.
+fn plain_store(form: &LispVal, name: &str) -> Option<(LispVal, LispVal)> {
+    match list_to_vec(form).as_slice() {
+        [op, a, i, v]
+            if (is_sym(op, "STORE") || is_sym(op, "ASET"))
+                && is_sym(a, name)
+                && !mentions_name(v, name) =>
+        {
+            Some((i.clone(), v.clone()))
+        }
+        _ => None,
+    }
+}
+
+/// Does a `let` body store every slot of the array bound to `name`, of size
+/// `size`, before it uses the array in any other way? `hidden` are bindings
+/// whose names the size does not see but the body does, `later` those after
+/// the array's. Recognized: a leading loop over the size that stores at its
+/// variable, and stores at each index of a literal size.
+fn fills_first(
+    name: &str,
+    size: &LispVal,
+    hidden: &[LispVal],
+    later: &[LispVal],
+    body: &[LispVal],
+) -> bool {
+    let mut vars = Vec::new();
+    if !size_vars(size, &mut vars) {
+        return false;
+    }
+    let changes_size = |f: &LispVal| vars.iter().any(|v| assigns_name(f, v));
+    for b in hidden.iter().chain(later) {
+        let LispVal::Cons(c) = b else { return false };
+        if is_sym(&c.car, name) || vars.iter().any(|v| is_sym(&c.car, v)) {
+            return false;
+        }
+    }
+    if later
+        .iter()
+        .any(|b| mentions_name(b, name) || changes_size(b))
+    {
+        return false;
+    }
+    let mut stored = std::collections::BTreeSet::new();
+    let all_stored = |stored: &std::collections::BTreeSet<i64>| matches!(size, LispVal::Number(n) if *n == stored.len() as i64);
+    for form in body {
+        if all_stored(&stored) {
+            return true;
+        }
+        if mentions_name(form, name) {
+            match plain_store(form, name) {
+                Some((LispVal::Number(i), _)) if matches!(size, LispVal::Number(n) if (0..*n).contains(&i)) =>
+                {
+                    stored.insert(i);
+                }
+                _ => return loop_fills(form, name, size),
+            }
+        }
+        if changes_size(form) {
+            return false;
+        }
+    }
+    all_stored(&stored)
+}
+
+/// Is `form` a `dotimes` or `for` over all indexes of the array `name` that
+/// stores at its variable before it reads the array?
+fn loop_fills(form: &LispVal, name: &str, size: &LispVal) -> bool {
+    let items = list_to_vec(form);
+    let [head, spec, body @ ..] = items.as_slice() else {
+        return false;
+    };
+    let is_length = |f: &LispVal| {
+        f == size
+            || matches!(list_to_vec(f).as_slice(), [op, a]
+                if is_sym(op, "ARRAY-LENGTH*") && is_sym(a, name))
+    };
+    // Is `f` the length minus one?
+    let is_last = |f: &LispVal| match (list_to_vec(f).as_slice(), f, size) {
+        ([op, n, LispVal::Number(1)], _, _) if is_sym(op, "-") => is_length(n),
+        ([op, n], _, _) if is_sym(op, "1-") => is_length(n),
+        (_, LispVal::Number(last), LispVal::Number(n)) => last.checked_add(1) == Some(*n),
+        _ => match list_to_vec(size).as_slice() {
+            [op, n, LispVal::Number(1)] if is_sym(op, "+") => n == f,
+            [op, n] if is_sym(op, "1+") => n == f,
+            _ => false,
+        },
+    };
+    let spec = list_to_vec(spec);
+    let var = match spec.as_slice() {
+        [LispVal::Symbol(v), count, ..] if is_sym(head, "DOTIMES") && is_length(count) => v,
+        [LispVal::Symbol(v), LispVal::Number(0), end, step @ ..]
+            if is_sym(head, "FOR") && is_last(end) && matches!(step, [] | [LispVal::Number(1)]) =>
+        {
+            v
+        }
+        _ => return false,
+    };
+    let var = var.borrow().name.clone();
+    if var == name {
+        return false;
+    }
+    for f in body {
+        if assigns_name(f, &var) {
+            return false;
+        }
+        if mentions_name(f, name) {
+            return matches!(plain_store(f, name), Some((i, _)) if is_sym(&i, &var));
+        }
+    }
+    false
 }
 
 /// Lowering of the stdlib's small numeric predicates and successors to forms

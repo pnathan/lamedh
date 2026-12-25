@@ -350,6 +350,29 @@ function's result, flags, or error type ever diverge from what
 `(declare (no-compile))` on the same body produces, that is a compiler
 bug, not an acceptable optimization artifact.
 
+For that reason some code is not compiled. A new array's slots are `()`, which
+a machine word cannot represent, so a plain `defun` that makes an array
+compiles only if it fills the array before it uses it in any other way, with a
+`dotimes` or `for` over its size or a store at each index of a literal size:
+
+```lisp
+; doc-test: no-fuel
+(defun squares-sum (n)
+  (let ((a (make-array n)) (s 0))
+    (dotimes (i n) (store a i (* i i)))
+    (dotimes (i n) (setq s (+ s (fetch a i))))
+    s))
+(list (squares-sum 5) (car (see-type 'squares-sum)))
+; => (30 TYPED)
+(defun unset () (let ((a (make-array 3))) (store a 1 5) (fetch a 0)))
+(list (unset) (compiled-p 'unset))
+; => (() ())
+```
+
+`code-char` returns a string, so a plain `defun` that calls it stays
+interpreted too. `defun-typed` is a dialect with its own rules: there an unset
+slot reads as 0 and `code-char` gives a byte `char`.
+
 ### Recursion limits differ by tier
 
 One thing that is *not* identical across tiers is how deep non-tail

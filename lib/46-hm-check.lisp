@@ -2156,7 +2156,8 @@ body is elaborated in statement mode (#513). Mirrors Cx::elab_let."
                   (cond
                     ((and (= (length parts) 3) (symbolp (car parts)))
                      (let ((d (hm-parse-annotation state (cadr parts)))
-                           (init-ty (hm-elab state init-env (caddr parts))))
+                           (init-ty (hm-elab-init state init-env form i (car args)
+                                                  (caddr parts) (cdr args))))
                        (if (or (member i widened) (hm-unifies-p state init-ty d))
                            (setq inner (cons (cons (car parts)
                                                    (if (member i widened) 'any d))
@@ -2166,7 +2167,8 @@ body is elaborated in statement mode (#513). Mirrors Cx::elab_let."
                     ((and (= (length parts) 2) (symbolp (car parts)))
                      ;; A fresh variable constrained by the initializer -- NOT
                      ;; resolved here; the var flows to every reference.
-                     (let ((init-ty (hm-elab state init-env (cadr parts))))
+                     (let ((init-ty (hm-elab-init state init-env form i (car args)
+                                                  (cadr parts) (cdr args))))
                        (if (hm-codegen-p state)
                            (let ((v (hm-fresh state)))
                              (hm-unify! state v init-ty)
@@ -2292,15 +2294,143 @@ beside a float is that float (#530)."
 
 ;;; ---- array rules ----------------------------------------------------------
 
-(defun hm-elab-array-new (state tyenv args)
-  "`(array n)` / `(make-array n)` : int64 -> (array a)."
+(defun hm-elab-array-new (state tyenv args &optional filled)
+  "`(array n)` / `(make-array n)` : int64 -> (array a). The slots of a new
+array are (), which compiled code cannot represent, so codegen demands FILLED:
+every slot is stored before the array is used (HM-FILLS-FIRST-P). Mirrors
+Cx::elab_array_new."
   (if (not (= (length args) 1))
       (error (concat "`array` expects 1 arg (size), got "
                      (princ-to-string (length args))))
       (let ((tn (hm-elab state tyenv (car args))))
-        (if (hm-unifies-p state tn 'int64)
-            (list 'array (hm-fresh state))
-            (error "`array` size must be int64")))))
+        (cond
+          ((not (hm-unifies-p state tn 'int64))
+           (error "`array` size must be int64"))
+          ((and (hm-codegen-p state) (not filled))
+           (error "a new array's slots are (), which compiled code cannot represent; fill the array first, in a loop over its size"))
+          (t (list 'array (hm-fresh state)))))))
+
+(defun hm-mentions-name-p (form name)
+  (if (consp form)
+      (or (hm-mentions-name-p (car form) name) (hm-mentions-name-p (cdr form) name))
+      (eq form name)))
+
+(defun hm-assigns-name-p (form name)
+  "Does FORM contain `(setq NAME ...)`?"
+  (and (consp form)
+       (or (and (eq (car form) 'setq) (consp (cdr form)) (eq (cadr form) name))
+           (hm-assigns-name-p (car form) name)
+           (hm-assigns-name-p (cdr form) name))))
+
+(defun hm-size-vars (size)
+  "(T . VARS) for an array size that has the same value wherever its variables
+VARS do: an integer, a variable, or a sum, difference or product of those. NIL
+for any other. Mirrors size_vars."
+  (cond
+    ((null size) nil)
+    ((hm-int-literal-p size) (list t))
+    ((symbolp size) (list t size))
+    ((and (consp size) (member (car size) '(+ - * 1+ 1-)))
+     (let ((parts (mapcar #'hm-size-vars (cdr size))))
+       (if (every (lambda (p) (if p t nil)) parts)
+           (cons t (mapcan #'cdr parts))
+           nil)))
+    (t nil)))
+
+(defun hm-plain-store-p (form name)
+  "Is FORM `(store NAME i v)` with a V that does not read NAME?"
+  (and (consp form) (member (car form) '(store aset)) (= (length form) 4)
+       (eq (cadr form) name)
+       (not (hm-mentions-name-p (cadddr form) name))))
+
+(defun hm-fills-first-p (name size hidden later body)
+  "Does a LET body store every slot of the array bound to NAME, of size SIZE,
+before it uses the array in any other way? HIDDEN are bindings whose names the
+size does not see but the body does, LATER those after the array's. Mirrors
+fills_first."
+  (let* ((known (hm-size-vars size)) (vars (cdr known)))
+    (and known
+         (every (lambda (b)
+                  (and (consp b) (not (eq (car b) name))
+                       (not (member (car b) vars))))
+                (append hidden later))
+         (not (exists (lambda (b)
+                        (or (hm-mentions-name-p b name)
+                            (hm-changes-any-p b vars)))
+                      later))
+         (hm-body-fills-p name size vars body nil))))
+
+(defun hm-changes-any-p (form vars)
+  (exists (lambda (v) (hm-assigns-name-p form v)) vars))
+
+(defun hm-body-fills-p (name size vars body stored)
+  "HM-FILLS-FIRST-P's walk of the body; STORED are the indexes stored so far."
+  (let ((form (car body)))
+    (cond
+      ((and (hm-int-literal-p size) (= size (length stored))) t)
+      ((null body) nil)
+      ((not (hm-mentions-name-p form name))
+       (and (not (hm-changes-any-p form vars))
+            (hm-body-fills-p name size vars (cdr body) stored)))
+      ((and (hm-plain-store-p form name) (hm-int-literal-p size)
+            (hm-int-literal-p (caddr form))
+            (>= (caddr form) 0) (< (caddr form) size))
+       (hm-body-fills-p name size vars (cdr body)
+                        (if (member (caddr form) stored)
+                            stored
+                            (cons (caddr form) stored))))
+      (t (hm-loop-fills-p form name size)))))
+
+(defun hm-loop-fills-p (form name size)
+  "Is FORM a DOTIMES or FOR over all indexes of the array NAME that stores at
+its variable before it reads the array? Mirrors loop_fills."
+  (and (consp form) (consp (cdr form)) (consp (cadr form))
+       (consp (cdr (cadr form)))
+       (let ((head (car form)) (spec (cadr form)))
+         (and (car spec) (symbolp (car spec)) (not (eq (car spec) name))
+              (or (and (eq head 'dotimes) (hm-size-form-p (cadr spec) name size))
+                  (and (eq head 'for) (equal (cadr spec) 0) (consp (cddr spec))
+                       (hm-last-index-p (caddr spec) name size)
+                       (or (null (cdddr spec)) (equal (cdddr spec) '(1)))))
+              (hm-loop-body-fills-p (cddr form) name (car spec))))))
+
+(defun hm-size-form-p (form name size)
+  (or (equal form size) (equal form (list 'array-length* name))))
+
+(defun hm-last-index-p (form name size)
+  "Is FORM the length minus one?"
+  (cond
+    ((and (consp form) (eq (car form) '-) (= (length form) 3) (equal (caddr form) 1))
+     (hm-size-form-p (cadr form) name size))
+    ((and (consp form) (eq (car form) '1-) (= (length form) 2))
+     (hm-size-form-p (cadr form) name size))
+    ((and (hm-int-literal-p form) (hm-int-literal-p size)) (= (+ form 1) size))
+    ((and (consp size) (eq (car size) '+) (= (length size) 3) (equal (caddr size) 1))
+     (equal (cadr size) form))
+    ((and (consp size) (eq (car size) '1+) (= (length size) 2))
+     (equal (cadr size) form))
+    (t nil)))
+
+(defun hm-loop-body-fills-p (forms name var)
+  (cond
+    ((null forms) nil)
+    ((hm-assigns-name-p (car forms) var) nil)
+    ((hm-mentions-name-p (car forms) name)
+     (and (hm-plain-store-p (car forms) name) (eq (caddr (car forms)) var)))
+    (t (hm-loop-body-fills-p (cdr forms) name var))))
+
+(defun hm-elab-init (state tyenv form at bindings init body)
+  "The type of INIT, the initializer of the binding at position AT of a LET
+form. In codegen a new array must be filled first by BODY. Mirrors the array
+case of Cx::elab_let_once."
+  (if (and (hm-codegen-p state) (consp init) (member (car init) '(array make-array))
+           (= (length init) 2))
+      (hm-elab-array-new state tyenv (cdr init)
+                         (hm-fills-first-p (car (nth at bindings)) (cadr init)
+                                           (if (eq form 'let) (take bindings at) nil)
+                                           (drop bindings (+ at 1))
+                                           body))
+      (hm-elab state tyenv init)))
 
 (defun hm-elab-fetch (state tyenv args)
   "`(fetch a i)` : (array a) int64 -> a."
@@ -2444,13 +2574,18 @@ reject a program the interpreter would run."
         (if accepts 'int64 (error "`char-code` expects char or string")))))
 
 (defun hm-elab-code-char (state tyenv args)
-  "`(code-char n)` : int64 -> char."
+  "`(code-char n)` : int64 -> string."
   (if (not (= (length args) 1))
       (error (concat "`code-char` expects 1 arg, got " (princ-to-string (length args))))
       (let ((ta (hm-elab state tyenv (car args))))
-        (if (hm-unifies-p state ta 'int64)
-            'char
-            (error "`code-char` expects int64")))))
+        (cond
+          ((not (hm-unifies-p state ta 'int64))
+           (error "`code-char` expects int64"))
+          ;; The evaluator returns a one-character string, which has no
+          ;; compiled form in a plain defun.
+          ((hm-codegen-p state)
+           (error "`code-char` returns a string, which has no compiled form in a plain defun"))
+          (t 'string)))))
 
 ;;; ---- record rules (the row-typing core the condensation layer needs) ------
 

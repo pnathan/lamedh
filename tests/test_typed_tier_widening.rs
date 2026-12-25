@@ -90,6 +90,7 @@ fn discarded_if_may_have_disagreeing_branches() {
     ev(
         &e,
         "(defun wsieve (n) (let ((a (array (+ n 1))) (i 2) (c 0)) \
+             (dotimes (k (+ n 1)) (store a k 0)) \
            (while (< i (+ n 1)) \
              (if (= (fetch a i) 0) \
                  (let ((j (* i i))) (setq c (+ c 1)) \
