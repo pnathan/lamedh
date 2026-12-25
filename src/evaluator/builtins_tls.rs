@@ -410,6 +410,19 @@ mod real {
         tls_error(env, who, category, &e.to_string())
     }
 
+    /// Hand `conn` the bytes the plaintext port had already read off the
+    /// socket (#984).
+    fn feed_unread<D>(
+        conn: &mut rustls::ConnectionCommon<D>,
+        mut unread: &[u8],
+    ) -> std::io::Result<()> {
+        while !unread.is_empty() {
+            conn.read_tls(&mut unread)?;
+            conn.process_new_packets().map_err(std::io::Error::other)?;
+        }
+        Ok(())
+    }
+
     fn drive_client_handshake(
         env: &Shared<Environment>,
         who: &str,
@@ -418,18 +431,10 @@ mod real {
         unread: &[u8],
     ) -> Result<rustls::StreamOwned<rustls::ClientConnection, TcpStream>, LispError> {
         let mut stream = rustls::StreamOwned::new(conn, sock);
-        let mut unread = unread;
-        while !unread.is_empty() {
-            stream
-                .conn
-                .read_tls(&mut unread)
-                .and_then(|_| {
-                    stream
-                        .conn
-                        .process_new_packets()
-                        .map_err(std::io::Error::other)
-                })
-                .map_err(|e| classify_handshake_io_error(env, who, e))?;
+        if let Err(e) = feed_unread(&mut stream.conn, unread) {
+            // Send the alert rustls queued, as `complete_io` does on failure.
+            let _ = stream.conn.write_tls(&mut stream.sock);
+            return Err(classify_handshake_io_error(env, who, e));
         }
         while stream.conn.is_handshaking() {
             if let Err(e) = stream.conn.complete_io(&mut stream.sock) {
@@ -447,18 +452,10 @@ mod real {
         unread: &[u8],
     ) -> Result<rustls::StreamOwned<rustls::ServerConnection, TcpStream>, LispError> {
         let mut stream = rustls::StreamOwned::new(conn, sock);
-        let mut unread = unread;
-        while !unread.is_empty() {
-            stream
-                .conn
-                .read_tls(&mut unread)
-                .and_then(|_| {
-                    stream
-                        .conn
-                        .process_new_packets()
-                        .map_err(std::io::Error::other)
-                })
-                .map_err(|e| classify_handshake_io_error(env, who, e))?;
+        if let Err(e) = feed_unread(&mut stream.conn, unread) {
+            // Send the alert rustls queued, as `complete_io` does on failure.
+            let _ = stream.conn.write_tls(&mut stream.sock);
+            return Err(classify_handshake_io_error(env, who, e));
         }
         while stream.conn.is_handshaking() {
             if let Err(e) = stream.conn.complete_io(&mut stream.sock) {

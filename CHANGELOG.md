@@ -1,5 +1,7 @@
 # v0.5.1 — unreleased
 
+- **The `net-tls` cargo feature compiles again (#1032).**
+
 - **Performance: a request on a reused HTTP connection no longer takes an
   extra 40 ms or so (#984).** TCP streams now set `TCP_NODELAY`, so a second
   small write goes out at once instead of waiting for the peer to acknowledge
