@@ -170,7 +170,7 @@ fn expect_i64(args: &[LispVal], i: usize, who: &str) -> Result<i64, LispError> {
 
 fn expect_nonneg(args: &[LispVal], i: usize, who: &str) -> Result<usize, LispError> {
     match args.get(i) {
-        Some(LispVal::Number(n)) if *n >= 0 => Ok(*n as usize),
+        Some(LispVal::Number(n)) if *n >= 0 => size_from(who, *n),
         Some(other) => Err(LispError::Generic(format!(
             "{}: expected a non-negative integer, got {}",
             who.to_uppercase(),
@@ -346,11 +346,6 @@ fn unsupported_platform(env: &Shared<Environment>, operation: &str) -> LispError
         "not available on this platform",
         &[],
     )
-}
-
-fn bytes_to_char_array(bytes: Vec<u8>) -> LispVal {
-    let items: Vec<LispVal> = bytes.into_iter().map(LispVal::Char).collect();
-    LispVal::Array(Shared::new(SharedCell::new(items)))
 }
 
 fn strings_to_list(strings: Vec<String>) -> LispVal {
@@ -590,8 +585,12 @@ pub(super) fn apply_os_op(
                     "os-random-bytes* requires exactly one argument: n".to_string(),
                 ));
             }
-            let n = expect_nonneg(args, 0, "os-random-bytes*")?;
-            let mut buf = vec![0u8; n];
+            let n = checked_size(
+                "os-random-bytes*",
+                expect_nonneg(args, 0, "os-random-bytes*")? as u64,
+            )?;
+            let mut buf = crate::zeroed_buffer(n)
+                .map_err(|e| LispError::Generic(format!("os-random-bytes*: {e}")))?;
             if n > 0 {
                 use std::io::Read;
                 let mut f = std::fs::File::open("/dev/urandom")
@@ -599,7 +598,7 @@ pub(super) fn apply_os_op(
                 f.read_exact(&mut buf)
                     .map_err(|e| io_os_error(env, "random-bytes", e, &[]))?;
             }
-            Ok(bytes_to_char_array(buf))
+            bytes_to_char_array(buf)
         }
 
         // ── Process spawn / control ─────────────────────────────────────────

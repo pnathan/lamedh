@@ -74,7 +74,7 @@ fn expect_byte(args: &[LispVal], i: usize, who: &str) -> Result<u8, LispError> {
 
 fn expect_nonneg(args: &[LispVal], i: usize, who: &str) -> Result<usize, LispError> {
     match args.get(i) {
-        Some(LispVal::Number(n)) if *n >= 0 => Ok(*n as usize),
+        Some(LispVal::Number(n)) if *n >= 0 => size_from(who, *n),
         Some(other) => Err(LispError::Generic(format!(
             "{}: expected a non-negative integer, got {}",
             who.to_uppercase(),
@@ -84,11 +84,6 @@ fn expect_nonneg(args: &[LispVal], i: usize, who: &str) -> Result<usize, LispErr
             "{who} requires a non-negative integer argument"
         ))),
     }
-}
-
-fn bytes_to_char_array(bytes: Vec<u8>) -> LispVal {
-    let items: Vec<LispVal> = bytes.into_iter().map(LispVal::Char).collect();
-    LispVal::Array(Shared::new(SharedCell::new(items)))
 }
 
 /// Build a structured I/O error: a `LispVal::Error` whose `data` is an alist
@@ -258,7 +253,7 @@ pub(super) fn apply_port_op(
                     &e.to_string(),
                 )
             })?;
-            Ok(bytes_to_char_array(bytes))
+            bytes_to_char_array(bytes)
         }
         BuiltinFunc::PortStdin => {
             require_io(env)?;
@@ -307,7 +302,7 @@ pub(super) fn apply_port_op(
             let port = expect_port(args, 0, "port-read-bytes*")?;
             let n = expect_nonneg(args, 1, "port-read-bytes*")?;
             match port.read_bytes(n) {
-                Ok(bytes) => Ok(bytes_to_char_array(bytes)),
+                Ok(bytes) => bytes_to_char_array(bytes),
                 Err(e) => Err(port_io_error(env, "read-bytes!", port, e)),
             }
         }
