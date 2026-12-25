@@ -28,8 +28,8 @@ a maintainer's decision (conformance/README.md).
 
 Left out on purpose: fuel (#809), random numbers, and RPLACA, RPLACD, NREVERSE
 and NCONC (#817), float32, transcendental functions, EXPT with a float exponent,
-non-ASCII case mapping and COMPILED-P. Feature groups that Lean is known not to
-have are off unless named: --with defun-star.
+non-ASCII case mapping and COMPILED-P. DEFUN* is off unless named:
+--with defun-star.
 
 An uncaught error on both sides is agreement only if Lean's reason is not a
 missing feature that Rust has. A probe that catches its own error hides the
