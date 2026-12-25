@@ -39,10 +39,12 @@
     `TYPE-ERROR`. Constructors of one variant meet at the variant in `if`,
     `cond`, `case`, `list`, `cons` and `append`, so `(if c (Square 3) (Circle 1))`
     is a `shape`, and `(if c (some 5) (none))` is `(option int64)`, not
-    `(some int64)`.
+    `(some int64)`. A parameter that meets one constructor takes the whole
+    variant where the body allows it.
   - A record passed through a row-typed function keeps its brand.
   - `setq` is checked. A variable assigned values of different types, or one
-    that `eval` or an operative may assign, is `any`.
+    that an `eval` or an operative in its scope may assign, is `any`. (An
+    `eval` reached through another name is not recognized.)
   - An unknown type stays `any` in the result instead of becoming a type
     variable the caller may choose. More functions therefore return `any`.
   - A type variable used in arithmetic or comparison stands for a number. The

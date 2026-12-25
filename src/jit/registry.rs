@@ -1603,6 +1603,7 @@ impl Jit {
                 lists: true,
                 nonempty: RefCell::new(Vec::new()),
                 reassigned: RefCell::new(Vec::new()),
+                attempts: RefCell::default(),
             };
             let (core, body_ty) = cx.elab_body(&items[3..], &mut scope, &mut max_slots)?;
             // The declared return type is a principal-type pin: the body's
@@ -1827,6 +1828,7 @@ impl Jit {
                 lists: false,
                 nonempty: RefCell::new(Vec::new()),
                 reassigned: RefCell::new(Vec::new()),
+                attempts: RefCell::default(),
             };
             let (core, body_ty) = cx.elab_body(body, &mut scope, &mut max_slots)?;
             cx.unify(&body_ty, &ret_var)
@@ -1911,6 +1913,7 @@ impl Jit {
                 lists: false,
                 nonempty: RefCell::new(Vec::new()),
                 reassigned: RefCell::new(Vec::new()),
+                attempts: RefCell::default(),
             };
             let (_core, body_ty) = cx.elab_body(body, &mut scope, &mut max_slots)?;
             cx.unify(&body_ty, &ret_var)
@@ -2012,6 +2015,7 @@ impl Jit {
                 lists: false,
                 nonempty: RefCell::new(Vec::new()),
                 reassigned: RefCell::new(Vec::new()),
+                attempts: RefCell::default(),
             };
             let (core, body_ty) = cx.elab_body(body, &mut scope, &mut max_slots)?;
             cx.unify(&body_ty, &ret_var)
@@ -2134,18 +2138,22 @@ impl Jit {
                 lists: false,
                 nonempty: RefCell::new(Vec::new()),
                 reassigned: RefCell::new(Vec::new()),
+                attempts: RefCell::default(),
             };
-            let body_ty = cx.elab_function_body(&param_tys, body)?;
-            // A gradual `any` body is an `any` return (#505): `unify(any, ret)`
-            // leaves `ret` free, and generalizing it would claim `∀a. … -> a`.
-            if matches!(cx.walk(&body_ty), Ty::Any) {
-                if let Ty::Var(id) = &ret_var {
-                    cx.infer.borrow_mut().force_any(*id);
+            let body_ty = cx.with_widen_policies(name, || {
+                let body_ty = cx.elab_function_body(name, &param_tys, body)?;
+                // A gradual `any` body is an `any` return (#505): `unify(any, ret)`
+                // leaves `ret` free, and generalizing it would claim `∀a. … -> a`.
+                if matches!(cx.walk(&body_ty), Ty::Any) {
+                    if let Ty::Var(id) = &ret_var {
+                        cx.infer.borrow_mut().force_any(*id);
+                    }
+                } else {
+                    cx.unify(&body_ty, &ret_var)
+                        .map_err(|_| "return type mismatch across branches".to_string())?;
                 }
-            } else {
-                cx.unify(&body_ty, &ret_var)
-                    .map_err(|_| "return type mismatch across branches".to_string())?;
-            }
+                Ok(body_ty)
+            })?;
             let inf = cx.infer.borrow();
             let arrow = Ty::Fn(
                 param_tys.iter().map(|(_, t)| inf.zonk(t)).collect(),
@@ -2231,6 +2239,7 @@ impl Jit {
             lists: false,
             nonempty: RefCell::new(Vec::new()),
             reassigned: RefCell::new(Vec::new()),
+            attempts: RefCell::default(),
         };
         let (_, ty) = cx.elab_body(std::slice::from_ref(expr), &mut scope, &mut max_slots)?;
         let resolved = cx.infer.borrow().zonk(&ty);

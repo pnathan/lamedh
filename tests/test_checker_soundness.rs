@@ -179,7 +179,7 @@ fn an_assigned_variable_has_one_type_or_none() {
             (
                 "(x)",
                 "(progn (concat x \"a\") (setq x 1) (+ x 1))",
-                "(CHECKED (FORALL (A) (-> (A) ANY)))",
+                "(CHECKED (-> (ANY) ANY))",
             ),
             // Assignments of the variable's own type keep it.
             (
@@ -277,4 +277,122 @@ fn a_numeric_scheme_can_be_declared() {
         &env,
     );
     assert!(bad.contains("names no type variable"), "{bad}");
+}
+
+/// A lone constructor stays itself unless a sibling turns up; a parameter
+/// takes the whole variant where the body allows it.
+#[test]
+fn a_lone_constructor_keeps_its_type() {
+    let env = env_with_shape();
+    define(&env, "cs-one", "(n)", "(if (= n 0) (cs-one 1) (Circle n))");
+    define(
+        &env,
+        "cs-two",
+        "(n)",
+        "(if (= n 0) (if (= n 2) (cs-two 1) (Circle n)) (Square n))",
+    );
+    define(&env, "cs-or", "(c x)", "(if c x (Circle 2))");
+    let int = "(CHECKED (-> () INT64))";
+    check(
+        &env,
+        &[
+            ("()", "(Circle-r (car (cons (Circle 1) nil)))", int),
+            ("()", "(Some-value (car (cons (some 1) nil)))", int),
+            (
+                "()",
+                "(Circle-r (car (append (list (Circle 1)) (list (Circle 2)))))",
+                int,
+            ),
+            ("()", "(Circle-r (cs-one 0))", int),
+            ("()", "(cs-two 0)", "(CHECKED (-> () SHAPE))"),
+            ("()", "(Circle-r (cs-two 0))", "TYPE-ERROR"),
+            (
+                "(c x)",
+                "(Circle-r (if c x (Circle 2)))",
+                "(CHECKED (FORALL (A) (-> (A CIRCLE) INT64)))",
+            ),
+            ("()", "(cs-or () (Square 1))", "(CHECKED (-> () SHAPE))"),
+        ],
+    );
+}
+
+/// `any` wins whichever side of a join, or whichever argument, it is on.
+#[test]
+fn an_unknown_type_wins_in_either_order() {
+    let env = env_with_stdlib();
+    let unknown = r#"(eval "\"s\"")"#;
+    define(
+        &env,
+        "cs-anys",
+        "()",
+        &format!("(let ((a (make-array 1))) (store a 0 {unknown}) a)"),
+    );
+    define(
+        &env,
+        "cs-ints",
+        "()",
+        "(let ((a (make-array 1))) (store a 0 1) a)",
+    );
+    define(&env, "cs-pick", "(c a b)", "(if c a b)");
+    let bodies = [
+        "(+ 1 (fetch (if t (cs-anys) (cs-ints)) 0))".to_string(),
+        "(+ 1 (fetch (if t (cs-ints) (cs-anys)) 0))".to_string(),
+        "(+ 1 (fetch (car (list (cs-anys) (cs-ints))) 0))".to_string(),
+        format!("(+ 1 (cs-pick () 1 {unknown}))"),
+        format!("(+ 1 (cs-pick () {unknown} 1))"),
+        format!("(+ 1 (car (cs-pick () (list 1) (list {unknown}))))"),
+    ];
+    for body in &bodies {
+        check(&env, &[("()", body, "(CHECKED (-> () ANY))")]);
+    }
+}
+
+#[test]
+fn an_assigned_parameter_takes_any_and_eval_may_be_a_value() {
+    let env = env_with_stdlib();
+    let any = "(CHECKED (-> () ANY))";
+    check(
+        &env,
+        &[
+            (
+                "(n)",
+                "(progn (incf n) (+ n 1))",
+                "(CHECKED (-> (ANY) ANY))",
+            ),
+            (
+                "()",
+                "(let ((x 1)) (funcall eval '(setq x \"s\")) (+ x 1))",
+                any,
+            ),
+            (
+                "()",
+                "(let ((x 1)) (mapcar #'eval '((setq x \"s\"))) (+ x 1))",
+                any,
+            ),
+        ],
+    );
+}
+
+/// Checking a body again for one variable must not repeat the repeats inside
+/// it: a chain of callees, and nested `let`s, each with an assignment. Doubling
+/// at each of the 40 levels would not finish.
+#[test]
+fn repeated_checks_do_not_multiply() {
+    let env = env_with_stdlib();
+    define(&env, "cs-f0", "(n)", "n");
+    for i in 1..=40 {
+        let body = format!("(let ((k 0)) (cs-f{} n) (incf k) k)", i - 1);
+        define(&env, &format!("cs-f{i}"), "(n)", &body);
+    }
+    let mut nest = "k0".to_string();
+    for i in 0..40 {
+        nest = format!("(let ((k{i} 0)) (incf k{i}) {nest})");
+    }
+    check(
+        &env,
+        &[
+            ("(n)", "(cs-f40 n)", "(CHECKED (FORALL (A) (-> (A) ANY)))"),
+            ("()", &nest, "(CHECKED (-> () ANY))"),
+        ],
+    );
 }

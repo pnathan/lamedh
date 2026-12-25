@@ -1,3 +1,4 @@
+use super::infer::Widen;
 use super::*;
 // ---------------------------------------------------------------------------
 // Elaboration = lowering + monomorphic type checking, in one pass.
@@ -314,6 +315,57 @@ pub(super) struct Cx<'a> {
     /// (`eval`, an operative). The form that binds the slot is then checked
     /// again with the variable as `any` ([`Cx::widening`]).
     pub(super) reassigned: RefCell<Vec<usize>>,
+    /// Checking mode: what earlier attempts at the same code found.
+    pub(super) attempts: RefCell<Attempts>,
+}
+
+/// Code that binds variables, as a key for what was learned about them.
+#[derive(Clone)]
+pub(super) enum Site {
+    Function(String),
+    /// A form, identified by its address; holding it keeps that unique.
+    Form(LispVal),
+}
+
+impl Site {
+    fn form(form: &LispVal) -> Option<Site> {
+        matches!(form, LispVal::Cons(_)).then(|| Site::Form(form.clone()))
+    }
+
+    fn same(&self, other: &Site) -> bool {
+        match (self, other) {
+            (Site::Function(a), Site::Function(b)) => a == b,
+            (Site::Form(LispVal::Cons(a)), Site::Form(LispVal::Cons(b))) => {
+                crate::Shared::ptr_eq(a, b)
+            }
+            _ => false,
+        }
+    }
+}
+
+/// What the checker found out by checking code more than once (#792). It
+/// outlives the attempts, or nested repeats would multiply.
+#[derive(Default)]
+pub(super) struct Attempts {
+    /// The variables that must be `any`, by the code that binds them, and the
+    /// parameters among them whose external type must be too; the last entry
+    /// for a site counts.
+    widened: Vec<(Site, Widened)>,
+    /// The policy that accepts a function the default one rejects, or the
+    /// default if none does.
+    policy: HashMap<String, Widen>,
+    /// The memoized schemes that depend on a check in flight, oldest first.
+    tainted: Vec<String>,
+}
+
+type Widened = (Vec<usize>, Vec<usize>);
+
+impl Attempts {
+    fn widened(&self, site: Option<&Site>) -> Widened {
+        site.and_then(|s| self.widened.iter().rev().find(|(t, _)| s.same(t)))
+            .map(|(_, w)| w.clone())
+            .unwrap_or_default()
+    }
 }
 
 /// Issue #476: a `boxed` handle is inert cargo — the only operations that
@@ -406,18 +458,11 @@ impl Cx<'_> {
     /// all constructors are read as their variant instead.
     fn pass_args(&self, name: &str, args: &[Ty], params: &[Ty]) -> Result<(), String> {
         let mut inf = self.infer.borrow_mut();
-        let mark = inf.mark();
-        let mut pairs = args.iter().zip(params);
-        let Err(e) = pairs.try_for_each(|(a, p)| inf.unify(a, p)) else {
+        let Err(e) = inf.unify_args(args, params) else {
             return Ok(());
         };
-        inf.rollback(mark);
-        let mut pairs = args.iter().zip(params);
-        pairs
-            .try_for_each(|(a, p)| {
-                let a = inf.widen_deep(a);
-                inf.unify(&a, p)
-            })
+        let wide: Vec<Ty> = args.iter().map(|a| inf.widen_deep(a)).collect();
+        inf.unify_args(&wide, params)
             .map_err(|_| format!("in call to `{name}`: {e}"))
     }
 
@@ -480,7 +525,14 @@ impl Cx<'_> {
                     None if self.checking && name == "T" => Ok((Core::LitI(1), Ty::Bool)),
                     // A free symbol in checker mode is some global we don't track
                     // — the gradual frontier (`Any`). The codegen path rejects it.
-                    None if self.checking => Ok((Core::LitI(0), Ty::Any)),
+                    None if self.checking => {
+                        // `eval` as a value may be called, and it runs in the
+                        // caller's scope (#792).
+                        if name == "EVAL" {
+                            self.may_assign_any(scope);
+                        }
+                        Ok((Core::LitI(0), Ty::Any))
+                    }
                     None => Err(format!("unbound variable: {name}")),
                 }
             }
@@ -1273,7 +1325,8 @@ impl Cx<'_> {
         scope: &mut Scope,
         max: &mut usize,
     ) -> Result<(Core, Ty), String> {
-        self.widening(scope, |widened, scope| {
+        let site = args.first().and_then(Site::form);
+        self.widening(site, &[], scope, |widened, scope| {
             self.elab_let_once(form, args, stmt, widened, scope, max)
         })
     }
@@ -1282,15 +1335,29 @@ impl Cx<'_> {
     /// the offsets it is passed the type `any`. If the code it checks turns out
     /// to put a value of another type in one of them ([`Cx::reassigned`]), run
     /// it again with that one added. In codegen mode it runs once.
+    ///
+    /// The slots found are kept under `site`, so a second visit of the same
+    /// code starts with them: each variable costs one repeat, not one for every
+    /// repeat of the forms around it.
+    ///
+    /// `params` are the parameters if the slots are a function's. What the
+    /// body demands of a widened one on entry is lost, so if it demands
+    /// anything the function's type must not claim that it takes any type.
     fn widening<R>(
         &self,
+        site: Option<Site>,
+        params: &[(String, Ty)],
         scope: &mut Scope,
         mut check: impl FnMut(&[usize], &mut Scope) -> Result<R, String>,
     ) -> Result<R, String> {
         let base = scope.len();
-        let mut widened: Vec<usize> = Vec::new();
+        let (mut widened, mut demanded) = self.attempts.borrow().widened(site.as_ref());
         loop {
             let mark = self.infer.borrow().mark();
+            let derived = self.attempts.borrow().tainted.len();
+            for i in &demanded {
+                self.infer.borrow_mut().absorb_any(&params[*i].1);
+            }
             let out = check(&widened, scope);
             let mut own: Vec<usize> = Vec::new();
             self.reassigned.borrow_mut().retain(|slot| {
@@ -1304,23 +1371,102 @@ impl Cx<'_> {
             if own.is_empty() {
                 return out;
             }
-            // Nothing learned in that attempt survives it, the schemes derived
-            // meanwhile included.
+            demanded.extend(own.iter().filter(|i| {
+                params
+                    .get(**i)
+                    .is_some_and(|(_, t)| out.is_err() || !self.infer.borrow().unconstrained(t))
+            }));
             scope.truncate(base);
-            self.infer.borrow_mut().rollback(mark);
-            self.derived.borrow_mut().clear();
+            self.forget_since(mark, derived);
             widened.extend(own);
+            if let Some(site) = &site {
+                self.attempts
+                    .borrow_mut()
+                    .widened
+                    .push((site.clone(), (widened.clone(), demanded.clone())));
+            }
+        }
+    }
+
+    /// Undo what was learned since the inference state was at `mark` and
+    /// `derived` schemes were tainted. A scheme that depends on nothing in
+    /// flight stays good.
+    fn forget_since(&self, mark: usize, derived: usize) {
+        self.infer.borrow_mut().rollback(mark);
+        let mut memo = self.derived.borrow_mut();
+        for name in self.attempts.borrow_mut().tainted.drain(derived..) {
+            memo.remove(&name);
+        }
+    }
+
+    /// Run `check`, the check of the function `name`, under each policy for
+    /// variables that meet a lone constructor ([`Widen`]) until one accepts it.
+    /// The error is the first one's.
+    pub(super) fn with_widen_policies<R>(
+        &self,
+        name: &str,
+        check: impl Fn() -> Result<R, String>,
+    ) -> Result<R, String> {
+        let known = self.attempts.borrow().policy.get(name).copied();
+        let policies = match &known {
+            Some(p) => std::slice::from_ref(p),
+            None => &[Widen::Params, Widen::Nothing, Widen::All][..],
+        };
+        let (saved, met) = {
+            let mut inf = self.infer.borrow_mut();
+            (inf.widen_vars, std::mem::take(&mut inf.met_ctor))
+        };
+        let mark = self.infer.borrow().mark();
+        let derived = self.attempts.borrow().tainted.len();
+        let mut first = None;
+        let mut out = None;
+        for p in policies {
+            if first.is_some() {
+                self.forget_since(mark, derived);
+            }
+            self.infer.borrow_mut().widen_vars = *p;
+            match check() {
+                Ok(r) => {
+                    out = Some((r, *p));
+                    break;
+                }
+                Err(e) => {
+                    first.get_or_insert(e);
+                }
+            }
+            if !self.infer.borrow().met_ctor {
+                break;
+            }
+        }
+        let mut inf = self.infer.borrow_mut();
+        inf.widen_vars = saved;
+        inf.met_ctor = met;
+        if known.is_none() && first.is_some() {
+            let p = out.as_ref().map_or(Widen::Params, |(_, p)| *p);
+            self.attempts
+                .borrow_mut()
+                .policy
+                .insert(name.to_string(), p);
+        }
+        match out {
+            Some((r, _)) => Ok(r),
+            None => Err(first.unwrap_or_default()),
         }
     }
 
     /// Checking mode: the type of `body` in `scope` extended with `vars`.
     fn elab_with_vars(
         &self,
+        site: Option<Site>,
         vars: &[(String, Ty)],
         body: &[LispVal],
         scope: &mut Scope,
     ) -> Result<Ty, String> {
-        self.widening(scope, |widened, scope| {
+        let params = match site {
+            Some(Site::Function(_)) => vars,
+            _ => &[],
+        };
+        self.widening(site, params, scope, |widened, scope| {
             let base = scope.len();
             scope.extend(vars.iter().cloned());
             for i in widened {
@@ -1333,13 +1479,34 @@ impl Cx<'_> {
         })
     }
 
-    /// The type of a function body whose parameters have the given types.
+    /// The type of the body of the function `name`, whose parameters have the
+    /// given types.
     pub(super) fn elab_function_body(
         &self,
+        name: &str,
         params: &[(String, Ty)],
         body: &[LispVal],
     ) -> Result<Ty, String> {
-        self.elab_with_vars(params, body, &mut Scope::new())
+        let site = Site::Function(name.to_string());
+        let outer = self.infer.borrow().params.len();
+        self.infer
+            .borrow_mut()
+            .params
+            .extend(params.iter().filter_map(|(_, t)| match t {
+                Ty::Var(v) => Some(*v),
+                _ => None,
+            }));
+        let out = self.elab_with_vars(Some(site), params, body, &mut Scope::new());
+        self.infer.borrow_mut().params.truncate(outer);
+        out
+    }
+
+    /// Any variable of `scope` may be assigned by code the checker does not
+    /// read.
+    fn may_assign_any(&self, scope: &Scope) {
+        self.reassigned
+            .borrow_mut()
+            .extend((0..scope.len()).filter(|s| !matches!(scope[*s].1, Ty::Any)));
     }
 
     /// Every variable of `scope` that `form` mentions may be assigned by code
@@ -1966,6 +2133,13 @@ impl Cx<'_> {
                 self.derived
                     .borrow_mut()
                     .insert(name.to_string(), derived.clone());
+                let clean = self
+                    .track
+                    .as_ref()
+                    .is_some_and(|t| matches!(t.meta.borrow().get(name), Some(Some(_))));
+                if !clean {
+                    self.attempts.borrow_mut().tainted.push(name.to_string());
+                }
                 derived
             }
         };
@@ -2052,6 +2226,7 @@ impl Cx<'_> {
                     lists: false,
                     nonempty: RefCell::new(Vec::new()),
                     reassigned: RefCell::new(Vec::new()),
+                    attempts: RefCell::default(),
                 };
                 let fresh = resolver(name)
                     .lambda()
@@ -2136,7 +2311,8 @@ impl Cx<'_> {
         let vars: Scope = params.iter().cloned().zip(ptys.iter().cloned()).collect();
         // The slots of the caller's scope are not this body's.
         let pending = self.reassigned.take();
-        let outcome = self.elab_function_body(&vars, body).and_then(|bt| {
+        let check = || {
+            let bt = self.elab_function_body(name, &vars, body)?;
             let wbt = self.walk(&bt);
             // #336: for a SELF-RECURSIVE callee, a recursive call site
             // unifies against `ret` *while the body is still being
@@ -2163,7 +2339,8 @@ impl Cx<'_> {
                     .map_err(|_| "return type mismatch across branches".to_string())?;
             }
             Ok(bt)
-        });
+        };
+        let outcome = self.with_widen_policies(name, check);
         *self.reassigned.borrow_mut() = pending;
         self.assumptions.borrow_mut().remove(name);
         {
@@ -2307,10 +2484,7 @@ impl Cx<'_> {
                     LispVal::Cons(c) if is_sym(&c.car, "QUOTE") => {
                         self.may_assign(&c.cdr, scope);
                     }
-                    _ => self
-                        .reassigned
-                        .borrow_mut()
-                        .extend((0..scope.len()).filter(|s| !matches!(scope[*s].1, Ty::Any))),
+                    _ => self.may_assign_any(scope),
                 }
             }
             ("LAMBDA", [params, body @ ..]) => {
@@ -3844,7 +4018,7 @@ impl Cx<'_> {
             let bt = if body.is_empty() {
                 Ty::Any
             } else {
-                self.elab_with_vars(&bound, body, scope)?
+                self.elab_with_vars(Site::form(clause), &bound, body, scope)?
             };
             self.join_clause("variant-case", &mut result, &bt)?;
             had_clause = true;

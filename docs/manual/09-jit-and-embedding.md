@@ -81,8 +81,9 @@ exactly this shape):
 In a scheme, `(NUM A)` after the type limits `A` to numbers. `ANY` marks
 what the checker does not know: `CHECKED` makes no promise about a value of
 type `ANY`, nor about an operation that uses one. A variable that is assigned
-values of different types, or that an `eval` or an operative may assign, is
-`ANY` throughout.
+values of different types, or that an `eval` or an operative in its scope may
+assign, is `ANY` throughout; an `eval` reached through another name is not
+recognized.
 
 `see-source` shows you the original, uncompiled definition regardless of
 tier — compilation never destroys the source form used for introspection:

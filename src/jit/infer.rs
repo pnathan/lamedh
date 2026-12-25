@@ -64,6 +64,11 @@ pub(crate) struct Infer {
     /// "a value of the first type goes where the second is expected". Codegen
     /// mode treats them alike.
     directed: bool,
+    /// The policy of [`join`](Infer::join), and whether it was ever used.
+    pub(crate) widen_vars: Widen,
+    pub(crate) met_ctor: bool,
+    /// The parameter variables of the functions being checked.
+    pub(crate) params: Vec<u32>,
     /// Snapshot of the variant registry: which variant owns a constructor.
     variants: Option<std::rc::Rc<HashMap<String, std::rc::Rc<super::VariantDef>>>>,
     /// Snapshot of the struct registry (#308 recursive records): when set,
@@ -79,6 +84,17 @@ pub(crate) struct Infer {
     /// #425). `(array float32)` is packed, so none of these may resolve to
     /// `float32`; see `Cx::check_word_accesses`.
     pub(crate) word_elems: Vec<Ty>,
+}
+
+/// Which variables that meet a lone constructor in a [`join`](Infer::join)
+/// are bound to its variant rather than to the constructor itself.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) enum Widen {
+    /// Those a caller chooses: a function should accept the whole variant.
+    #[default]
+    Params,
+    All,
+    Nothing,
 }
 
 /// One undoable step of an [`Infer`].
@@ -218,6 +234,11 @@ impl Infer {
         Ok(())
     }
 
+    /// Is `t` a variable that nothing was demanded of?
+    pub(crate) fn unconstrained(&self, t: &Ty) -> bool {
+        matches!(t, Ty::Var(v) if !self.subst.contains_key(v) && !self.numeric.contains(v))
+    }
+
     /// The current point of the binding history, for [`rollback`](Infer::rollback).
     pub(crate) fn mark(&self) -> usize {
         self.trail.len()
@@ -256,7 +277,7 @@ impl Infer {
     /// An unknown value reached a place of type `t` (checking mode): every
     /// variable the value may fill is `any`, not a type a caller could choose
     /// (#792).
-    fn absorb_any(&mut self, t: &Ty) {
+    pub(crate) fn absorb_any(&mut self, t: &Ty) {
         match self.walk(t) {
             Ty::Var(v) => {
                 self.subst.insert(v, Ty::Any);
@@ -320,7 +341,21 @@ impl Infer {
             (Ty::Any, _) | (_, Ty::Any) => Ok(Ty::Any),
             (Ty::Var(x), Ty::Var(y)) if x == y => Ok(Ty::Var(x)),
             (Ty::Var(v), t) | (t, Ty::Var(v)) => {
-                let t = self.widen(&t);
+                let wide = self.widen_deep(&t);
+                let t = if wide == self.zonk(&t) {
+                    t
+                } else {
+                    self.met_ctor = true;
+                    match self.widen_vars {
+                        Widen::All => wide,
+                        Widen::Params
+                            if self.params.iter().any(|p| self.occurs(v, &Ty::Var(*p))) =>
+                        {
+                            wide
+                        }
+                        _ => t,
+                    }
+                };
                 self.bind(v, t.clone())?;
                 Ok(t)
             }
@@ -355,9 +390,15 @@ impl Infer {
                 self.unify(&wa, &wb).map_err(|_| Self::clash(&a, &b))?;
                 Ok(wb)
             }
+            // Arrays, functions, records: one of the two, whichever promises
+            // less, or `any` if each promises something the other does not.
             (a, b) => {
                 self.unify(&a, &b)?;
-                Ok(self.settle(&b))
+                Ok(match (self.loses_any(&a, &b), self.loses_any(&b, &a)) {
+                    (true, true) => Ty::Any,
+                    (true, false) => self.settle(&a),
+                    _ => self.settle(&b),
+                })
             }
         }
     }
@@ -393,8 +434,90 @@ impl Infer {
             (Ty::App(_, xs), Ty::App(_, ys)) => {
                 xs.iter().zip(&ys).any(|(x, y)| self.loses_any(x, y))
             }
-            (Ty::Fn(_, x), Ty::Fn(_, y)) => self.loses_any(&x, &y),
+            (Ty::Fn(ps, x), Ty::Fn(qs, y)) => {
+                ps.iter().zip(&qs).any(|(p, q)| self.loses_any(q, p)) || self.loses_any(&x, &y)
+            }
+            (Ty::Record(fs, _), Ty::Record(gs, _)) => fs
+                .iter()
+                .any(|(n, f)| gs.iter().any(|(m, g)| n == m && self.loses_any(f, g))),
             _ => false,
+        }
+    }
+
+    /// The variables written in the parameter type `param` that an argument of
+    /// type `arg` fills with `any` although another argument made them
+    /// specific. Meaningful after the arguments were unified.
+    fn lossy_vars(&self, arg: &Ty, param: &Ty, out: &mut Vec<u32>) {
+        if let Ty::Var(v) = param {
+            if self.loses_any(arg, param) {
+                out.push(*v);
+            }
+            return;
+        }
+        match (self.settle(arg), param) {
+            (Ty::List(a), Ty::List(p)) | (Ty::Array(a), Ty::Array(p)) => {
+                self.lossy_vars(&a, p, out)
+            }
+            (Ty::Pair(a, b), Ty::Pair(p, q)) => {
+                self.lossy_vars(&a, p, out);
+                self.lossy_vars(&b, q, out);
+            }
+            (Ty::App(_, xs), Ty::App(_, ps)) => {
+                for (x, p) in xs.iter().zip(ps) {
+                    self.lossy_vars(x, p, out);
+                }
+            }
+            (Ty::Fn(_, a), Ty::Fn(_, p)) => self.lossy_vars(&a, p, out),
+            (Ty::Record(fs, _), Ty::Record(ps, _)) => {
+                for (n, f) in &fs {
+                    for (_, p) in ps.iter().filter(|(m, _)| m == n) {
+                        self.lossy_vars(f, p, out);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Unify the argument types `args` with the parameter types `params`. A
+    /// type variable that receives `any` from one argument is `any`, whatever
+    /// the others are and whichever comes first. On failure no variable stays
+    /// bound.
+    pub(crate) fn unify_args(&mut self, args: &[Ty], params: &[Ty]) -> Result<(), String> {
+        let mark = self.mark();
+        let mut unknown: Vec<u32> = Vec::new();
+        loop {
+            for v in &unknown {
+                self.absorb_any(&Ty::Var(*v));
+            }
+            for (a, p) in args.iter().zip(params) {
+                if let Err(e) = self.unify(a, p) {
+                    self.rollback(mark);
+                    return Err(e);
+                }
+            }
+            let mut lossy = Vec::new();
+            for (a, p) in args.iter().zip(params) {
+                self.lossy_vars(a, p, &mut lossy);
+            }
+            if lossy.is_empty() {
+                return Ok(());
+            }
+            let done = self.mark();
+            let bound = self.trail[mark..done]
+                .iter()
+                .filter_map(|s| match s {
+                    Step::Bind(v) => Some(*v),
+                    Step::Numeric(_) => None,
+                })
+                .collect::<Vec<_>>();
+            // One bound before this call is some other expression's type.
+            lossy.retain(|v| bound.contains(v) && !unknown.contains(v));
+            if lossy.is_empty() {
+                return Ok(());
+            }
+            self.rollback(mark);
+            unknown.extend(lossy);
         }
     }
 
