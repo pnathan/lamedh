@@ -70,6 +70,12 @@ fn blocks(bytes: u64) -> u64 {
     bytes.div_ceil(32)
 }
 
+/// What a symbol costs for its name: nothing, unless it takes more than one
+/// block.
+fn long_name(symbol: &Shared<SharedCell<crate::Symbol>>) -> u64 {
+    blocks(symbol.borrow().name.len() as u64).saturating_sub(1)
+}
+
 /// The bytes of one element of a numeric array.
 fn elem_bytes(elem: ElemTy) -> u64 {
     match elem {
@@ -115,9 +121,7 @@ fn walk(m: &mut Meter, value: &LispVal, measure: Measure) -> Result<(), LispErro
         match v {
             LispVal::String(s) => m.text(s.len()),
             // Free, unless its name takes more than one block.
-            LispVal::Symbol(s) if measure == Measure::Tree => {
-                m.spend(blocks(s.borrow().name.len() as u64).saturating_sub(1))
-            }
+            LispVal::Symbol(s) if measure == Measure::Tree => m.spend(long_name(s)),
             LispVal::TypedArray(a) if measure == Measure::Tree => m.spend(a.len() as u64),
             LispVal::Array(_) if measure == Measure::Hash => Ok(()),
             LispVal::Cons(_) | LispVal::Array(_) | LispVal::Struct(_) | LispVal::Error(_) => {
@@ -181,30 +185,47 @@ enum Pair {
 }
 
 /// Two closures, macros or operatives as what `equal` looks at: their bodies,
-/// and whether everything else about them is the same.
-fn bodies<'a>(a: &'a LispVal, b: &'a LispVal) -> Option<(&'a LispVal, &'a LispVal, bool)> {
+/// whether everything else about them is the same, and how many parameters that
+/// compared.
+struct Bodies<'a> {
+    a: &'a LispVal,
+    b: &'a LispVal,
+    alike: bool,
+    params: usize,
+}
+
+fn bodies<'a>(a: &'a LispVal, b: &'a LispVal) -> Option<Bodies<'a>> {
+    macro_rules! pair {
+        ($a:ident, $b:ident, $params:expr, $alike:expr) => {
+            Bodies {
+                a: &$a.body,
+                b: &$b.body,
+                alike: Shared::ptr_eq(&$a.env, &$b.env) && $alike,
+                params: $params,
+            }
+        };
+    }
     Some(match (a, b) {
-        (LispVal::Lambda(a), LispVal::Lambda(b)) => (
-            &*a.body,
-            &*b.body,
-            Shared::ptr_eq(&a.env, &b.env) && a.params == b.params && a.rest_param == b.rest_param,
+        (LispVal::Lambda(a), LispVal::Lambda(b)) => pair!(
+            a,
+            b,
+            a.params.len(),
+            a.params == b.params && a.rest_param == b.rest_param
         ),
-        (LispVal::Macro(a), LispVal::Macro(b)) => (
-            &*a.body,
-            &*b.body,
-            Shared::ptr_eq(&a.env, &b.env) && a.params == b.params && a.rest_param == b.rest_param,
+        (LispVal::Macro(a), LispVal::Macro(b)) => pair!(
+            a,
+            b,
+            a.params.len(),
+            a.params == b.params && a.rest_param == b.rest_param
         ),
-        (LispVal::Fexpr(a), LispVal::Fexpr(b)) => (
-            &*a.body,
-            &*b.body,
-            Shared::ptr_eq(&a.env, &b.env) && a.params == b.params,
-        ),
-        (LispVal::Vau(a), LispVal::Vau(b)) => (
-            &*a.body,
-            &*b.body,
-            Shared::ptr_eq(&a.env, &b.env)
-                && a.operands_param == b.operands_param
-                && a.env_param == b.env_param,
+        (LispVal::Fexpr(a), LispVal::Fexpr(b)) => {
+            pair!(a, b, a.params.len(), a.params == b.params)
+        }
+        (LispVal::Vau(a), LispVal::Vau(b)) => pair!(
+            a,
+            b,
+            0,
+            a.operands_param == b.operands_param && a.env_param == b.env_param
         ),
         _ => return None,
     })
@@ -273,12 +294,12 @@ fn compare(m: &mut Meter, a: &LispVal, b: &LispVal) -> Result<bool, LispError> {
                 pending.push(Pair::Values((**a).clone(), (**b).clone()));
             }
             (a, b) => {
-                if let Some((body_a, body_b, alike)) = bodies(a, b) {
-                    if !alike {
+                if let Some(pair) = bodies(a, b) {
+                    if !pair.alike {
                         return Ok(false);
                     }
-                    m.spend(1)?;
-                    pending.push(Pair::Values(body_a.clone(), body_b.clone()));
+                    m.spend(1 + pair.params as u64)?;
+                    pending.push(Pair::Values(pair.a.clone(), pair.b.clone()));
                 } else if a != b {
                     return Ok(false);
                 }
@@ -432,6 +453,12 @@ pub(super) fn before(
     use BuiltinFunc as B;
     let first = args.first();
     let mut m = Meter::new();
+    // Many builtins look a symbol up by its name, and may copy it.
+    for arg in args {
+        if let LispVal::Symbol(s) = arg {
+            m.spend(long_name(s))?;
+        }
+    }
     let after = match op {
         // No size price.
         B::Cons

@@ -233,14 +233,15 @@ per element. A symbol counts 0 in `T` if its name has at most 32 bytes, else `B`
 the name less 1; `B` of text that is printed or joined counts the names in it.
 
 **Comparing.** For two strings, `C(a, b)` is `B(a)` if they have the same number of
-bytes and 0 if not. It does not matter whether they are the same object. For two
-different objects that are both conses, both errors, or both records of one
-type, it is 1 for the pair, plus `C` of their parts from left to right, stopping
-at the first difference. The parts of an error are its message and its data. In a
-record, each pair of fields compared costs 1 more. Two different closures, macros
-or operatives that were made in one environment with the same parameters cost 1
-plus `C` of their bodies. In every other case it is 0. `eq` does not look inside
-conses, so it costs 0 on them.
+bytes and 0 if not. It does not matter whether they are the same object.
+For two different objects that are both conses, both errors, or both records of
+one type, it is 1 for the pair, plus `C` of their parts from left to right,
+stopping at the first difference. The parts of an error are its message and its
+data. In a record, each pair of fields compared costs 1 more. Two closures,
+macros or operatives, or one of them twice, that were made in one environment
+with the same parameters cost 1, plus 1 per parameter, plus `C` of their bodies.
+In every other case it is 0. `eq` does not look inside conses, so it costs 0 on
+them.
 
 **Variables.** Finding a variable costs nothing beyond its step, except that
 each environment made by `make-environment` that is passed on the way costs 1.
@@ -262,6 +263,10 @@ is added without a price. A host that has more primitives must price them.
 ### No size price
 
 These do a fixed amount of work. They cost only the step price of the call.
+
+One price applies to every primitive, also in the other tables: an argument that
+is a symbol with a name longer than 32 bytes costs `B` of the name less 1, on top
+of the listed price. Shorter names cost nothing.
 
 | Primitive | Added price |
 | --- | --- |

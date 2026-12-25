@@ -157,6 +157,9 @@ fn replace(re: &regex::Regex, s: &str, limit: usize, template: &str) -> Result<S
     let expand = |caps: &regex::Captures<'_>| {
         templates = templates.saturating_add(each);
         let mut out = String::new();
+        if templates.saturating_add(written / 32) > left {
+            return out;
+        }
         let mut pieces = template_pieces(template);
         while templates.saturating_add(written / 32) <= left
             && let Some(piece) = pieces.next()
@@ -176,6 +179,9 @@ fn replace(re: &regex::Regex, s: &str, limit: usize, template: &str) -> Result<S
 /// reference each, so that expanding them in turn expands the template.
 fn template_pieces(template: &str) -> impl Iterator<Item = &str> {
     let mut rest = template;
+    // Everything up to the last `}`: past it, no `${` is closed. Knowing that
+    // keeps the scan for `}` from starting over at each one.
+    let last_close = template.rfind('}');
     std::iter::from_fn(move || {
         if rest.is_empty() {
             return None;
@@ -183,8 +189,12 @@ fn template_pieces(template: &str) -> impl Iterator<Item = &str> {
         let end = if rest.starts_with("$$") {
             2
         } else if rest.starts_with("${") {
-            // Unclosed, it is text.
-            rest.find('}').map_or(1, |close| close + 1)
+            let at = template.len() - rest.len();
+            if last_close.is_some_and(|close| close > at) {
+                rest.find('}').map_or(1, |close| close + 1)
+            } else {
+                1 // Unclosed, it is text.
+            }
         } else {
             let from = usize::from(rest.starts_with('$'));
             rest[from..].find('$').map_or(rest.len(), |at| from + at)

@@ -99,7 +99,8 @@ fn lists_and_arrays() {
         ("(sublis al l4)", 9 + 4 + 1 + 4 * 3),
         ("(hash-code nested)", 7 + 1),
         ("(hash-code arr)", 0),
-        ("(princ-to-string long-name)", 1 + 2),
+        ("(princ-to-string long-name)", 1 + 1 + 2),
+        ("(boundp long-name)", 1),
         ("(gethash tab 'a)", 0),
         ("(gethash tab '(1 2))", 2 + 2),
         ("(gethash tab '(1 3))", 2),
@@ -131,9 +132,9 @@ fn comparing() {
         // The pair, two fields, and the cons in the second one.
         ("(eq p1 p2)", 1 + 2 + 1),
         ("(eq p1 p3)", 1 + 1),
-        ("(eq f1 f1)", 1),
+        ("(eq f1 f1)", 1 + 1),
         // The bodies are `(car x)`, two conses each.
-        ("(eq f1 f2)", 1 + 2),
+        ("(eq f1 f2)", 1 + 1 + 2),
         ("(eq err err)", 0),
     ]);
 }
@@ -271,6 +272,7 @@ fn small_budgets_stop_large_work() {
             "(def deep-arr (let ((x 1)) (dotimes (i 40) (setq x (list->array (list x x)))) x))",
             "(def long (let ((s \"0123456789\")) (dotimes (i 14) (setq s (concat s s))) s))",
             "(def many (let ((l nil)) (dotimes (i 5000) (setq l (cons (intern long) l))) l))",
+            "(def unclosed (let ((s \"${\")) (dotimes (i 18) (setq s (concat s s))) s))",
             "(def dead (let ((s \"$9\")) (dotimes (i 15) (setq s (concat s s))) s))",
             // 2^20: making the closure visits the whole form (F9).
             "(defun twice (n) (let ((x 1)) (dotimes (i n) (setq x (cons x x))) x))",
@@ -311,6 +313,8 @@ fn small_budgets_stop_large_work() {
             "(regex-replace-all* \"\" long dead)",
             "(eq deep-f deep-g)",
             "(assoc deep-f (list (cons deep-g 1)))",
+            "(while t (signature (car many)))",
+            "(regex-replace* \"a\" \"a\" unclosed)",
             "(describe many)",
             "(describe 'many)",
             "(see-source 'show-many t)",
@@ -322,7 +326,7 @@ fn small_budgets_stop_large_work() {
             let start = Instant::now();
             let out = eval_line(&format!("(with-fuel 20000 {form})"), &env);
             let took = start.elapsed();
-            assert!(took < Duration::from_secs(5), "{form} took {took:?}");
+            assert!(took < Duration::from_secs(1), "{form} took {took:?}");
             let stopped = out.contains("fuel exhausted") || out.starts_with("Error");
             assert!(stopped, "{form}: {}", &out[..out.len().min(80)]);
         }
