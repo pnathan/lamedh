@@ -807,3 +807,30 @@ fn list_items(v: &LispVal) -> Vec<LispVal> {
     }
     out
 }
+
+// ── Buffered reads, unbuffered writes (#984) ─────────────────────────────
+
+#[test]
+fn small_writes_reach_the_peer_unflushed_and_buffered_reads_keep_every_byte() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let peer = std::thread::spawn(move || {
+        let (mut s, _) = listener.accept().unwrap();
+        s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        let mut got = [0u8; 2];
+        // Both bytes must arrive although the program never flushes.
+        s.read_exact(&mut got).unwrap();
+        // One segment holding a line and what follows it.
+        s.write_all(b"ab\ncdef").unwrap();
+        got
+    });
+    let env = env_with_net();
+    grant(&env, &["NET-CONNECT"]);
+    eval_str(&format!("(def c (tcp:connect \"127.0.0.1\" {port}))"), &env).unwrap();
+    eval_str("(ports:write-string! c \"x\")", &env).unwrap();
+    eval_str("(ports:write-string! c \"y\")", &env).unwrap();
+    assert_eq!(eval_line("(ports:read-line! c)", &env), "\"ab\"");
+    assert_eq!(&peer.join().unwrap(), b"xy");
+    // The bytes after the line come back even though the peer has closed.
+    assert_eq!(eval_line("(ports:read-line! c)", &env), "\"cdef\"");
+}
