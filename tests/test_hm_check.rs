@@ -85,9 +85,10 @@ fn list_rules_infer_element_types() {
         ev(&e, "(hm-check-expr '(list 1 2 3))"),
         "(CHECKED (LIST INT64))"
     );
+    // A list may hold values of different types; its element type is `any`.
     assert_eq!(
-        ev(&e, "(car (hm-check-expr '(list 1 \"s\")))"),
-        "TYPE-ERROR"
+        ev(&e, "(hm-check-expr '(list 1 \"s\"))"),
+        "(CHECKED (LIST ANY))"
     );
     assert_eq!(
         ev(&e, "(hm-check-expr '(car (list 1 2)))"),
