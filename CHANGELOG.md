@@ -1,5 +1,8 @@
 # v0.5.1 — unreleased
 
+- **Lean Lamedh has `read-all-positioned` (#1017)**, so `sgrep-file` can find
+  lines. Rust behavior is unchanged.
+
 - **`keys` and `plist` return entries in the order they were added (#809).**
   The order used to differ from run to run. Replacing a value keeps the key's
   place; a key that is removed and added again goes to the end. The table that

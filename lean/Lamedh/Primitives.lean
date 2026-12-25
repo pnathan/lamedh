@@ -936,6 +936,17 @@ def KPrim.out (p : KPrim) (args : List Value) (s : Store) : KOut :=
         match Skin.readAll x with
         | .ok ds => .datum (ds.foldr .cons .nil)
         | .error e => .fail e
+  | .readPositioned =>
+    one "$read-positioned" fun v =>
+      match strOf s v with
+      | none => .fail s!"READ-ALL-POSITIONED: expected a string, got {errVal s v}"
+      | some x =>
+        match Skin.readPositioned x with
+        | .ok ds =>
+          let triple := fun (d, line, col) =>
+            Datum.Datum.cons d (.cons (.int line) (.cons (.int col) .nil))
+          .datum (ds.foldr (fun t rest => .cons (triple t) rest) .nil)
+        | .error e => .fail e
   | .fencedP =>
     match args with
     | [] => .val (.ofBool s.mask.isSome)

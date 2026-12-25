@@ -58,6 +58,7 @@ inductive KPrim where
   | readString
   | typedArray
   | readAll
+  | readPositioned
   | fencedP
   | internExact
   | wrap
@@ -75,7 +76,7 @@ def KPrim.all : List KPrim :=
    .gethash, .sethash, .remhash, .keys, .array, .fetch,
    .store, .arrayLength, .recordNew, .recordBrand, .recordFields, .makeError,
    .errorMessage, .errorData, .write, .round, .sqrt, .makeChar,
-   .stringNumber, .readString, .typedArray, .readAll,
+   .stringNumber, .readString, .typedArray, .readAll, .readPositioned,
    .fencedP, .internExact, .wrap, .unwrap, .scan, .late, .takesForms]
 
 /-- The Core text name of a library primitive. -/
@@ -121,6 +122,7 @@ def KPrim.name : KPrim → String
   | .internExact => "$INTERN-EXACT"
   | .typedArray => "TYPED-ARRAY"
   | .readAll => "$READ-ALL"
+  | .readPositioned => "$READ-POSITIONED"
   | .fencedP => "$FENCED-P"
   | .wrap => "WRAP"
   | .unwrap => "UNWRAP"
@@ -171,6 +173,7 @@ def KPrim.ofName : String → Option KPrim
   | "$INTERN-EXACT" => some .internExact
   | "TYPED-ARRAY" => some .typedArray
   | "$READ-ALL" => some .readAll
+  | "$READ-POSITIONED" => some .readPositioned
   | "$FENCED-P" => some .fencedP
   | "WRAP" => some .wrap
   | "UNWRAP" => some .unwrap
