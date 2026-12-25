@@ -1,5 +1,8 @@
 # v0.5.1 — unreleased
 
+- **Lean Lamedh has `optimize` (#1017)**, the source rewrite of
+  `src/optimizer.rs` written in Lamedh. Rust behavior is unchanged.
+
 - **Lean Lamedh has host features (#1049).** It reads `#+` and `#-`, has
   `(host-features)`, and `(require 'host)` gives `host-case`. It names itself
   `lean`.
@@ -176,7 +179,6 @@
   `opt-total-p` is new; `count-refs`, `count-refs-open`, `opt-mutated-p`,
   `opt-pass-let`, `opt-pass-if`, `opt-pass-progn` and `opt-collapse-single-binding`
   are removed.
-
 
 - **Lean Lamedh runs real programs (#1017, #1018, #1019).** `lamedh-core-ref
   --run FILE...` evaluates surface source, and `skin/lamedh FILE` runs a
