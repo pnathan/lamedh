@@ -11,6 +11,20 @@
   that makes many small writes now sends many small packets; join them first
   if that matters.
 
+- **Breaking: the source optimizer no longer changes what a program does
+  (#786, #787, #788).** `optimize` and `optimize-form` rewrite only forms in
+  evaluation positions: operands of macros, fexprs, operatives and unknown or
+  locally bound operators, `case` data, quasiquote and quoted data are left as
+  written. `let` bindings are removed or inlined only where evaluation count,
+  order, scope, dynamic bindings and errors are preserved. The `append-nil`
+  rule is gone; the rules skip locally shadowed operators; `progn` keeps forms
+  that can signal; `(+ x 0)`, `(* x 1)` and `(* x 0)` are simplified only for
+  `INT64` parameters of `defun-typed`. Many forms that used to be rewritten now
+  come back unchanged. `apply-rules` visits only evaluation positions.
+  `opt-total-p` is new; `count-refs`, `count-refs-open`, `opt-mutated-p`,
+  `opt-pass-let`, `opt-pass-if`, `opt-pass-progn` and `opt-collapse-single-binding`
+  are removed.
+
 - **Lean Lamedh runs real programs (#1017, #1018, #1019).** `lamedh-core-ref
   --run FILE...` evaluates surface source, and `skin/lamedh FILE` runs a
   program in the default world: `skin/skin.lisp` defines the surface forms and
@@ -36,6 +50,13 @@
   itself. The SBCL and assembly hosts drop them too, and KERNEL.md Part XII no
   longer lets a host bind them. Rust embedders: `BuiltinFunc::Rplaca` and
   `BuiltinFunc::Rplacd` are gone.
+- **A closed stdout pipe no longer panics the interpreter (#767).** In
+  `lamedh ... | head -1`, printing forms now signal an ordinary error that
+  `handler-case` and `errorset` can trap, and the CLI ends quietly with status
+  141 when nothing does (was a Rust panic, status 101). Rust embedders get
+  `lamedh::is_stdout_broken_pipe` to recognise it. A closed stderr no longer
+  panics either. The printing builtins now write to the process's stdout
+  directly, so a Rust embedder's `cargo test` no longer captures their output.
 
 - **Breaking: a dynamic declaration governs only code elaborated after it
   (#800, #819, #1007).** `defdynamic`/`defvar` no longer changes definitions
