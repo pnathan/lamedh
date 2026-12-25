@@ -922,9 +922,9 @@ NIL. One argument only. Mirrors lower_small_numeric in src/jit/elaboration.rs."
     ((eq head 'not) (hm-elab-not state tyenv args))
     ((member head '(and or)) (progn (hm-elab-all state tyenv args) 'any))
     ((eq head 'if) (hm-elab-if state tyenv args))
-    ;; hm-elab-let binds sequentially: exactly `let*` (#513).
+    ;; let binds in parallel, let*/let-typed sequentially (#789).
     ((member head '(let let-typed)) (hm-elab-let state tyenv args nil head))
-    ((eq head 'let*) (hm-elab-let state tyenv (hm-check-let-star args)))
+    ((eq head 'let*) (hm-elab-let state tyenv (hm-check-let-star args) nil 'let*))
     ((eq head 'progn) (hm-elab-body state tyenv args))
     ((eq head 'char-code) (hm-elab-char-code state tyenv args))
     ((eq head 'code-char) (hm-elab-code-char state tyenv args))
@@ -984,7 +984,7 @@ Cx::elab_stmt."
      (hm-elab state tyenv (hm-desugar-branch (car form) (cdr form) t)))
     ((member (car form) '(let let-typed)) (hm-elab-let state tyenv (cdr form) t (car form)))
     ((eq (car form) 'let*)
-     (hm-elab-let state tyenv (hm-check-let-star (cdr form)) t))
+     (hm-elab-let state tyenv (hm-check-let-star (cdr form)) t 'let*))
     ((eq (car form) 'progn) (hm-elab-body state tyenv (cdr form) t))
     ;; A discarded IF need not join its branch types: each arm becomes
     ;; (progn arm false), so both are BOOL. Mirrors the "IF" arm of elab_stmt.
@@ -1486,18 +1486,20 @@ native annotation parser accepts."
 
 (defun hm-elab-let (state tyenv args &optional stmt form)
   "`(let ((name init) ...) body...)`, and LET-TYPED's `(name type init)` shape
-which pins the type explicitly. Bindings are MONOTYPES and all enter scope
-together for the body (matching the native Scope discipline). STMT: the
-LET's value is discarded, so its body is elaborated in statement mode (#513)."
+which pins the type explicitly. Bindings are MONOTYPES. FORM is the head: a
+LET init sees none of its siblings, only TYENV (#789); a LET* or LET-TYPED
+init sees the bindings before it. STMT: the LET's value is discarded, so its
+body is elaborated in statement mode (#513). Mirrors Cx::elab_let."
   (if (null (cdr args))
       (error "`let-typed` needs a body")
       (let ((inner tyenv))
         (mapc (lambda (b)
-                (let ((parts (if (consp b) b (list b))))
+                (let ((parts (if (consp b) b (list b)))
+                      (init-env (if (eq form 'let) tyenv inner)))
                   (cond
                     ((and (= (length parts) 3) (symbolp (car parts)))
                      (let ((d (hm-parse-annotation state (cadr parts)))
-                           (init-ty (hm-elab state inner (caddr parts))))
+                           (init-ty (hm-elab state init-env (caddr parts))))
                        (if (hm-unifies-p state d init-ty)
                            (setq inner (cons (cons (car parts) d) inner))
                            (error (concat "binding `" (princ-to-string (car parts))
@@ -1505,7 +1507,7 @@ LET's value is discarded, so its body is elaborated in statement mode (#513)."
                     ((and (= (length parts) 2) (symbolp (car parts)))
                      ;; A fresh variable constrained by the initializer -- NOT
                      ;; resolved here; the var flows to every reference.
-                     (let ((init-ty (hm-elab state inner (cadr parts)))
+                     (let ((init-ty (hm-elab state init-env (cadr parts)))
                            (v (hm-fresh state)))
                        (hm-unify! state v init-ty)
                        (setq inner (cons (cons (car parts) v) inner))))
@@ -2335,9 +2337,9 @@ the portable registry)."
     ((eq head 'not) (hm-elab-not state tyenv args))
     ((member head '(and or)) (hm-elab-logic state tyenv head args))
     ((eq head 'if) (hm-elab-if state tyenv args))
-    ;; hm-elab-let binds sequentially: exactly `let*` (#513).
+    ;; let binds in parallel, let*/let-typed sequentially (#789).
     ((member head '(let let-typed)) (hm-elab-let state tyenv args nil head))
-    ((eq head 'let*) (hm-elab-let state tyenv (hm-check-let-star args)))
+    ((eq head 'let*) (hm-elab-let state tyenv (hm-check-let-star args) nil 'let*))
     ((eq head 'progn) (hm-elab-body state tyenv args))
     ((eq head 'setq) (hm-elab-setq state tyenv args))
     ((eq head 'while) (hm-elab-while state tyenv args))

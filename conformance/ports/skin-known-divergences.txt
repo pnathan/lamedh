@@ -5,10 +5,6 @@
 # Not comparable, and the native type checker
 example/monte-carlo-pi an unseeded RANDOM: Rust's output differs from run to run (#1019)
 
-# Dynamic binding of a surface variable, which restarts use (#1020)
-example/bank-conditions restarts (#1020)
-example/fable restarts (#1020)
-
 # The native compiler, and a transcendental float function
 example/typed-numerics EXPLAIN-COMPILE reports the native compiler, which there is none of (#1021)
 example/lamed-nebula SIN (#1019)

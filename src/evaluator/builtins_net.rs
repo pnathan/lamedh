@@ -298,11 +298,6 @@ fn addrs_to_list(env: &Shared<Environment>, addrs: Vec<SocketAddr>) -> LispVal {
     out
 }
 
-fn bytes_to_char_array(bytes: Vec<u8>) -> LispVal {
-    let items: Vec<LispVal> = bytes.into_iter().map(LispVal::Char).collect();
-    LispVal::Array(Shared::new(SharedCell::new(items)))
-}
-
 #[inline(never)]
 pub(super) fn apply_net_op(
     op: &BuiltinFunc,
@@ -739,7 +734,8 @@ pub(super) fn apply_net_op(
             if !handle.is_open() {
                 return Err(closed_handle_error(env, "receive-from", &handle.name));
             }
-            let mut buf = vec![0u8; maxlen];
+            let mut buf = crate::zeroed_buffer(maxlen)
+                .map_err(|e| LispError::Generic(format!("udp-receive-from*: {e}")))?;
             let (n, peer) = handle
                 .with_udp_socket(|s| s.recv_from(&mut buf))
                 .map_err(|e| {
@@ -761,7 +757,7 @@ pub(super) fn apply_net_op(
             // "truncated" -- documented here and in lib/39-udp.lisp; pass a
             // buffer larger than the expected payload to disambiguate.
             let possibly_truncated = n == maxlen && maxlen > 0;
-            let bytes_val = bytes_to_char_array(buf);
+            let bytes_val = bytes_to_char_array(buf)?;
             let peer_val = addr_to_triple(env, peer);
             let trunc_val = if possibly_truncated {
                 t()
