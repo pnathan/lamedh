@@ -1,5 +1,16 @@
 # v0.5.1 — unreleased
 
+- **Breaking: `let` binds in parallel in compiled code (#789).** The typed
+  elaborator bound `let` like `let*`, so in a compiled function an initializer
+  that read a name rebound earlier in the same `let` got the new value:
+  `(let ((a b) (b a)) (- a b))` was always 0, and a Fibonacci step returned 512
+  instead of 55. `defun` compiles by default, so no annotation was needed to
+  hit it. Every initializer now sees only the scope outside the `let`, as the
+  interpreter and KERNEL.md have it. A `defun-typed` body whose `let` relied on
+  the old order is now an unbound-variable error; use `let*`. `let-typed` still
+  binds sequentially. The type checkers, native and portable (`hm-check-*`,
+  typed islands), follow the same rule, so some inferred types change:
+  `(defun f (x) (let ((x 1) (y x)) (+ y 1)))` is now `(-> (INT64) INT64)`.
 - **Breaking: the source optimizer no longer changes what a program does
   (#786, #787, #788).** `optimize` and `optimize-form` rewrite only forms in
   evaluation positions: operands of macros, fexprs, operatives and unknown or
