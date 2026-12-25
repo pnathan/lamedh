@@ -445,8 +445,8 @@
               new)))
       (error (concat who ": expected a symbol as its first argument, got " (prin1-to-string s))))))
 (def $k-indicator (lambda (who x)
-  (if (stringp x) (intern x)
-      (if (symbolp x) x
+  (if (stringp x) x
+      (if (symbolp x) (princ-to-string x)
           (error (concat who ": expected a symbol or string as its second argument, got "
                          (prin1-to-string x)))))))
 (def putp (lambda (s key v)
@@ -662,25 +662,6 @@
 (def $k-allowed-p feature-enabled-p)
 (def feature-enabled-p (lambda (name)
   (if ($k-allowed-p name) ($k-memq (intern name) $k-capabilities) ())))
-;;; (sexpr-rename form table): each unqualified symbol that TABLE has is
-;;; replaced, except under QUOTE and QUASIQUOTE.
-
-(def $k-rename (lambda (f table)
-  (if (symbolp f)
-      (let ((hit (gethash table f)))
-        (if hit
-            (if ($k-memq 58 (string->codes (princ-to-string f))) f hit)
-            f))
-      (if (consp f)
-          (if (eq (car f) 'quote) f
-              (if (eq (car f) 'quasiquote) f
-                  (cons ($k-rename (car f) table) ($k-rename (cdr f) table))))
-          f))))
-(def sexpr-rename (lambda (form table)
-  (if (hash-table-p table) ($k-rename form table)
-      (error (concat "SEXPR-RENAME: expected a hash table as its second argument, got "
-                     (prin1-to-string table))))))
-
 ;;; Capabilities. Core's FENCE takes a quoted list of names; a computed list
 ;;; is evaluated here and then quoted.
 
@@ -745,7 +726,9 @@
 (def file-exists-p (car $k-file-functions))
 (def read-file (car (cdr $k-file-functions)))
 (def $k-library-file (car (cdr (cdr $k-file-functions))))
-(def read-string (lambda (s) ($read-all s)))
+(def read-string (lambda (s)
+  (if (stringp s) ($read-all s)
+      (error (concat "read-string requires a string, got " (prin1-to-string s))))))
 
 ;;; The arguments of the script, which the runner sets.
 
@@ -831,4 +814,3 @@
   (let ((name (if (consp (car ops)) (car (car ops)) (car ops))))
     (eval (cons 'defun (cons name (cons ($k-untyped (car (cdr ops))) (cdr (cdr ops))))) e))))
 (def defun-typed $k-defun-untyped)
-(def defun* $k-defun-untyped)

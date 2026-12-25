@@ -27,15 +27,19 @@ Lamedh programs.
   where Rust names the function, and has no "did you mean"; `let`, `setq` and
   parameters can rebind `t`; `funcall` of a symbol sees global definitions
   only; a `vau` operand name is never bound dynamically, and a `def` of a
-  dynamic name inside a form shadows it there. A form is translated when it runs, so a `let` outside a call argument
-  does not see a `defdynamic` in the same top-level form, and a binding form
-  inside a call argument of older code does see a later one (#1020). `exit` is
-  refused inside a fence, but a program that throws the runner's own tag
-  `$k-exit` still ends the run from there. Names of
-  the reference that are unbound here: `explode`,
-  `implode`, `maknam`, `plist`, `index`, `evlis`, `evcon`, `hash-code`,
-  `describe`, `features`, `float-equal`, `float-lessp`, `float-greaterp`, the
-  `array-` arithmetic, and what introspects the compiler.
+  dynamic name inside a form shadows it there. A form is translated when it
+  runs, so a `let` outside a call argument does not see a `defdynamic` in the
+  same top-level form, and a binding form inside a call argument of older code
+  does see a later one (#1020). `evcon` and `evlis` without an environment use
+  the one they are written in, and cannot be passed to `apply`, `funcall` or
+  `mapcar`; `hash-code` gives other numbers than Rust (equal values still hash
+  alike); `array-fma!` rounds twice on floats; `defun*` is always an
+  interpreted lambda. `exit` is refused inside a fence, but a program that
+  throws the runner's own tag `$k-exit` still ends the run from there. Names of
+  the reference that are unbound here include `read`, `read-all-positioned`,
+  `current-environment`, `optimize`, `describe`, `float-equal`, `float-lessp`,
+  `float-greaterp`, the regular expression builtins, and what introspects the
+  compiler.
 - **Slow**: this is a definition that runs, not an implementation. Loading
   the world takes about 3 s, and a program can take some hundred times as
   long as in Rust (`examples/n-queens`: 35 s against 0.5 s, #1022).

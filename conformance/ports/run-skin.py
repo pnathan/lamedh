@@ -8,16 +8,18 @@ Build both sides, then run from the repo root:
     python3 conformance/ports/run-skin.py [--jobs N] [--slow] [NAME...]
 
 Lean Lamedh is lamedh-core-ref (lean/Main.lean) with the Skin and the core
-library files of skin/world.txt (#1017). Two sets are run:
+library files of skin/world.txt (#1017). Three sets are run:
 
   examples   every examples/*/main.lisp. Lean must give the stdout and the
              exit status that the Rust CLI gives.
   cases      every case of conformance/cases except 99-*. Lean must print the
              case's EXPECT for the value of the last form, or signal an error
              where EXPECT is ERROR.
+  tests      every skin/tests/*.lisp, compared as an example is (ID
+             `test/NAME`). These cover builtins that no case names.
 
 A program or case that does not agree is listed in skin-known-divergences.txt as
-`ID reason (#N)`, where ID is `example/NAME` or a case ID. An entry whose reason
+`ID reason (#N)`, where ID is `example/NAME`, `test/NAME` or a case ID. An entry whose reason
 begins with `slow` runs only under --slow (it takes longer than TIMEOUT_S).
 
 Per item: PASS / KNOWN-FAIL / SLOW / FAIL / STALE. Exit status 1 if any item
@@ -149,9 +151,8 @@ def main():
     def wanted(cid):
         return not args.names or any(n in cid for n in args.names)
 
-    def example(name):
+    def program(path):
         """-> (difference or None, seconds)."""
-        path = f'examples/{name}/main.lisp'
         want_out, want_rc, _ = run([args.rust, path], args.timeout)
         t = time.monotonic()
         out, rc, err = run([args.bin, '--run', *world, path], args.timeout)
@@ -194,8 +195,11 @@ def main():
 
     names = sorted(os.path.basename(os.path.dirname(p))
                    for p in glob.glob(os.path.join(ROOT, 'examples/*/main.lisp')))
+    programs = {'example/' + n: f'examples/{n}/main.lisp' for n in names}
+    programs.update({'test/' + os.path.basename(p)[:-5]: os.path.relpath(p, ROOT)
+                     for p in sorted(glob.glob(os.path.join(ROOT, 'skin/tests/*.lisp')))})
     all_cases = read_cases()
-    ids = ['example/' + n for n in names] + [c[0] for c in all_cases]
+    ids = list(programs) + [c[0] for c in all_cases]
     if not any(map(wanted, ids)):
         sys.exit('no program or case has such a name')
     problems += [f'skin-known-divergences.txt: no such item: {k}' for k in known if k not in ids]
@@ -222,11 +226,11 @@ def main():
         size = max(1, -(-len(todo) // args.jobs))
         chunks = [todo[i:i + size] for i in range(0, len(todo), size)]
         case_runs = [ex.submit(cases, c) for c in chunks]
-        run_names = [n for n in names if wanted('example/' + n) and not skipped('example/' + n)]
-        example_runs = [(n, ex.submit(example, n)) for n in run_names]
-        for n, f in example_runs:
+        program_runs = [(cid, ex.submit(program, path)) for cid, path in programs.items()
+                        if wanted(cid) and not skipped(cid)]
+        for cid, f in program_runs:
             diff, dt = f.result()
-            report('example/' + n, diff, f' ({dt:.1f} s)')
+            report(cid, diff, f' ({dt:.1f} s)')
         for chunk, f in zip(chunks, case_runs):
             for c, diff in zip(chunk, f.result()):
                 report(c[0], diff)
