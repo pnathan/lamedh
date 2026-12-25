@@ -543,6 +543,11 @@ def allocPrims (s : Store) : List Prim → List (String × Value) × Store
     let (bs, s₂) := allocPrims s₁ ps
     ((p.name, .loc l) :: bs, s₂)
 
+/-- The root binding that lists the dynamic names (#1020): a list of symbols.
+`defdynamic` of the Skin extends it, and `formTerm` reads it when it
+translates a form. -/
+def dynamicsName : String := "$K-DYNAMICS"
+
 /-- A fresh world: one primitive cell per D3 primitive, then a root frame
 binding each primitive's name to its cell and `T` to the symbol `T`, with
 standing capability grant `g`. This is the reference's
@@ -551,7 +556,7 @@ builtins and `T` (KERNEL Part IV), and nothing of the world it was made
 from. -/
 def makeRoot (s : Store) (g : Option (List String)) : Env × Store :=
   let (bs, s₁) := allocPrims s Prim.all
-  s₁.alloc (.env (bs ++ [("T", Value.t)]) (.root g))
+  s₁.alloc (.env ((dynamicsName, Value.nil) :: bs ++ [("T", Value.t)]) (.root g))
 
 /-- The environment a value denotes, if it is one. -/
 def envOf (s : Store) : Value → Option Env
@@ -645,11 +650,63 @@ def condTerm : List (Option (Term × List Term)) → Term
   | some (t, []) :: cs => .orElse t (condTerm cs)
   | some (t, body) :: cs => .ite t (.seq body) (condTerm cs)
 
+/-- The root frame of the program's world. The list of dynamic names is read
+from it, whichever environment a form is evaluated in. -/
+def mainRoot : Env := (makeRoot Store.empty none).1
+
+/-- The names declared dynamic so far (`dynamicsName` in `mainRoot`, its first
+binding). -/
+def dynamicNames (s : Store) : List String :=
+  match s.cells mainRoot with
+  | some (.env bs _) =>
+    match nameGet dynamicsName bs with
+    | some v => (symsOf (listParts s (s.nextFree + 1) v).1).getD []
+    | none => []
+  | _ => []
+
+/-- A frame name that no surface symbol can have, for the value of the `i`th
+binder of a list until `dynbind` installs it. -/
+def shadowName (i : Nat) : String := s!" DYN{i}"
+
+/-- The bindings of `binds` whose names are in `dyns`, each from the frame slot
+`shadowName` of its position. -/
+def dynBinds (dyns : List String) (i : Nat) : List String → List (String × Term)
+  | [] => []
+  | x :: xs =>
+    if dyns.contains x then (x, lookupTerm (shadowName i)) :: dynBinds dyns (i + 1) xs
+    else dynBinds dyns (i + 1) xs
+
+/-- The frame names for the binders `xs`: a dynamic one is hidden under
+`shadowName` of its position, so it is never visible lexically. -/
+def frameNames (dyns : List String) (i : Nat) : List String → List String
+  | [] => []
+  | x :: xs =>
+    (if dyns.contains x then shadowName i else x) :: frameNames dyns (i + 1) xs
+
+/-- A parallel `let` (#1020): `let` when no binder is dynamic; `dynbind` when
+all are; otherwise one frame for every initializer, then `dynbind` of the
+dynamic ones. Either way all initializers run before any name is bound. -/
+def bindTerm (dyns : List String) (binds : List (String × Term)) (body : Term) : Term :=
+  let names := binds.map Prod.fst
+  if names.all (fun x => !dyns.contains x) then .let_ binds body
+  else if names.all dyns.contains then .dynbind binds body
+  else .let_ ((frameNames dyns 0 names).zip (binds.map Prod.snd))
+    (.dynbind (dynBinds dyns 0 names) body)
+
+/-- A `lambda` (#1020): a dynamic parameter, rest parameter included, takes its
+argument in a hidden slot and the body runs inside `dynbind` of it. -/
+def lambdaTerm (dyns : List String) (xs : List String) (r : Option String) (body : Term) :
+    Term :=
+  let names := xs ++ r.toList
+  if names.all (fun x => !dyns.contains x) then .lambda xs r body
+  else .lambda (frameNames dyns 0 xs) (r.map fun x => (frameNames dyns xs.length [x]).headD x)
+    (.dynbind (dynBinds dyns 0 names) body)
+
 /-- `(let* ((x e)…) body)`: one `let` per binding. -/
-def letStarTerm (body : Term) : List (String × Term) → Term
+def letStarTerm (dyns : List String) (body : Term) : List (String × Term) → Term
   | [] => .let_ [] body
-  | [b] => .let_ [b] body
-  | b :: bs => .let_ [b] (letStarTerm body bs)
+  | [b] => bindTerm dyns [b] body
+  | b :: bs => bindTerm dyns [b] (letStarTerm dyns body bs)
 
 /-- The bindings of `let`/`let*`, each a two-element list `(name init)`,
 the inits translated by `tr`. -/
@@ -698,7 +755,7 @@ def specialTerm (s : Store) (tr : Value → Term) (x : String) (args : List Valu
     match args with
     | ps :: body =>
       match paramsOf s ps with
-      | some (xs, r) => some (.lambda xs r (.seq (body.map tr)))
+      | some (xs, r) => some (lambdaTerm (dynamicNames s) xs r (.seq (body.map tr)))
       | none => some (malformed "LAMBDA")
     | [] => some (malformed "LAMBDA")
   | "VAU" | "$VAU" =>
@@ -715,7 +772,8 @@ def specialTerm (s : Store) (tr : Value → Term) (x : String) (args : List Valu
       match (properList s bs).bind (bindingsOf s tr) with
       | some binds =>
         let bodyT := Term.seq ((b :: body).map tr)
-        if x = "LET" then some (.let_ binds bodyT) else some (letStarTerm bodyT binds)
+        if x = "LET" then some (bindTerm (dynamicNames s) binds bodyT)
+        else some (letStarTerm (dynamicNames s) bodyT binds)
       | none => some (malformed x)
     | _ => some (malformed x)
   | "CATCH" =>
@@ -785,10 +843,11 @@ that very value (`Term.lit`), not a copy:
   `dispatchV` of the operator's form and the form's own operand list.
 
 Variables in a translated `lambda`, `vau` or `let` are read by name too,
-so their frames' names (`Cell.env`) are what binds them. A translated
-`let` binds lexically: a `let` of a dynamic variable in an evaluated form
-would need the elaborator's `dynbind`, and the X1 subset rule excludes
-such cases (PR #963). `or` and a body-less `cond` clause use `orElse`, so
+so their frames' names (`Cell.env`) are what binds them. A `let`, `let*` or
+`lambda` whose binder was declared dynamic by the time the form is
+translated (`dynamicNames`, #1020) uses `dynbind`. No frame then holds the
+name, so reading and assigning it by name reach its root cell. A closure or
+body translated before the declaration keeps its lexical binding (#819). `or` and a body-less `cond` clause use `orElse`, so
 no frame is added and `the-environment` inside them is the caller's.
 `formTerm` is total and
 allocates nothing, so a form's errors are signalled in evaluation order.

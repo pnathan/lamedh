@@ -4,7 +4,7 @@
   --run FILE...` evaluates surface source, and `skin/lamedh FILE` runs a
   program in the default world: `skin/skin.lisp` defines the surface forms and
   builtins over Lamedh Core, and the 22 core library files load unmodified.
-  41 of the 54 programs in `examples/` give Rust's stdout and exit status, and
+  44 of the 55 programs in `examples/` give Rust's stdout and exit status, and
   138 of the 145 conformance cases pass from source; the other seven are about
   fuel (#809). `conformance/ports/skin-known-divergences.txt` lists each
   difference with an issue, and CI fails on any new one. Core gains
@@ -12,8 +12,15 @@
   proved), strings, hash tables, arrays, typed arrays, records, integer
   division and bits, output, and `eval` of `setq`, `function` and
   `handler-case`. Not supported: `float32` and transcendental functions
-  (#1019), dynamic variables (#1020), optional modules, files and typed
-  definitions (#1021). Rust behavior is unchanged.
+  (#1019), optional modules, files and typed definitions (#1021). Rust
+  behavior is unchanged.
+- **Lean Lamedh has dynamic variables, so restarts work (#1020).**
+  `defdynamic`/`defvar` names are bound dynamically by `let`, `let*`,
+  parameters, `prog` and `for`, and `lib/16-conditions.lisp` restarts run. A
+  form is translated when it runs, which differs from Rust in two cases: a
+  `let` outside a call argument does not see a `defdynamic` in the same
+  top-level form, and a binding form inside a call argument of older code does
+  see a later one.
 - **Breaking: `rplaca`, `rplacd`, `nconc`, `nreverse` and `attrib` are removed
   (#817).** Their names promise to change a list in place, and cons cells are
   immutable, so none of them ever did: `(rplaca x 9)` left `x` as it was. A

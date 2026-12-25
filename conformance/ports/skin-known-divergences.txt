@@ -6,10 +6,6 @@
 example/monte-carlo-pi an unseeded RANDOM: Rust's output differs from run to run (#1019)
 example/shapes CHECK-TYPE (#1021)
 
-# Dynamic binding of a surface variable, which restarts use (#1020)
-example/bank-conditions restarts (#1020)
-example/fable restarts (#1020)
-
 # Optional library modules, reading data and files, typed definitions (#1021)
 example/fibonacci requires INSTRUMENT (#1021)
 example/sandbox-fuel requires INSTRUMENT (#1021)
