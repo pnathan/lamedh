@@ -5233,21 +5233,19 @@ mod worldfork {
                 }
                 Code::MakeLambda {
                     params,
-                    body_forms,
+                    body,
                     compiled_body,
                     elaborated_at,
-                } => {
-                    let mut bf = Vec::with_capacity(body_forms.len());
-                    for f in body_forms {
-                        bf.push(self.copy_val(f)?);
-                    }
-                    Code::MakeLambda {
-                        params: self.copy_val(params)?,
-                        body_forms: bf,
-                        compiled_body: self.copy_code(compiled_body)?,
-                        elaborated_at: *elaborated_at,
-                    }
-                }
+                } => Code::MakeLambda {
+                    params: self.copy_val(params)?,
+                    body: self.copy_val(body)?,
+                    compiled_body: self.copy_code(compiled_body)?,
+                    elaborated_at: *elaborated_at,
+                },
+                Code::MakeOperative { form, .. } => Code::MakeOperative {
+                    form: self.copy_val(form)?,
+                    compiled: SharedCell::new(None),
+                },
                 Code::Interp(v) => Code::Interp(self.copy_val(v)?),
             };
             let copied = Shared::new(copied);

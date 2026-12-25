@@ -1380,7 +1380,7 @@ pub enum Code {
         /// construction time against the running environment.
         params: LispVal,
         /// The lambda body expressions (the form's cdr after the params).
-        body_forms: Vec<LispVal>,
+        body: LispVal,
         /// The body pre-compiled once at enclosing-compile time.
         compiled_body: Shared<Code>,
         /// The proclamation number at enclosing-compile time.
@@ -1388,7 +1388,19 @@ pub enum Code {
     },
     /// Fallback: call the tree-walking `eval` on the original AST form.
     Interp(LispVal),
+    /// A form that makes or defines a macro, a fexpr or a vau. The tree-walker
+    /// runs it, and compiles the body the first time.
+    MakeOperative {
+        /// The form as written.
+        form: LispVal,
+        /// The compiled body, and the proclamation number it was compiled at.
+        compiled: SharedCell<Option<CompiledBody>>,
+    },
 }
+
+/// The compiled body of a macro, fexpr or vau form, and the proclamation number
+/// at which it was elaborated.
+pub type CompiledBody = (u32, Shared<Code>);
 
 /// A lexical closure created by `(lambda (params…) body…)` or `defun`.
 ///

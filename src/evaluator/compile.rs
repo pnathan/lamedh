@@ -50,6 +50,10 @@ enum ScopeLevel {
 thread_local! {
     /// The proclamation number of the elaboration in progress (#819).
     static COMPILE_NUMBER: std::cell::Cell<u32> = const { std::cell::Cell::new(u32::MAX) };
+    /// While the tree-walker runs a [`crate::Code::MakeOperative`]: the body
+    /// compiled before, if any.
+    static OPERATIVE_BODY: std::cell::RefCell<Option<Option<crate::CompiledBody>>> =
+        const { std::cell::RefCell::new(None) };
     static COMPILE_SCOPE: std::cell::RefCell<Vec<ScopeLevel>> =
         const { std::cell::RefCell::new(Vec::new()) };
 }
@@ -178,6 +182,32 @@ pub(super) fn compile_lambda_body(
             compile(body)
         })
     })
+}
+
+/// [`compile_lambda_body`] for a macro, fexpr or vau. When the form that makes
+/// it runs again, the body is compiled again only if a name has become dynamic
+/// since, and then it costs its size, as new code does.
+pub(super) fn compile_operative_body(
+    params: &LispVal,
+    body: &LispVal,
+    number: u32,
+    env: &Shared<Environment>,
+) -> Result<Shared<crate::Code>, LispError> {
+    // Taken, so that a macro call in the body does not find it.
+    let Some(before) = OPERATIVE_BODY.take() else {
+        return compile_lambda_body(params, body, number, env);
+    };
+    let code = match before {
+        Some((n, code)) if n == number => code,
+        before => {
+            if before.is_some() {
+                super::prices::charge_tree(body)?;
+            }
+            compile_lambda_body(params, body, number, env)?
+        }
+    };
+    OPERATIVE_BODY.set(Some(Some((number, code.clone()))));
+    Ok(code)
 }
 
 /// Does a form around the one being compiled bind the symbol `id`?
@@ -327,6 +357,16 @@ fn compile_cons(car: &LispVal, rest: &LispVal, form: &LispVal) -> crate::Code {
                         compile_lambda(&l.cdr, form)
                     }
                     _ => Code::Interp(form.clone()),
+                },
+                Some(
+                    SpecialForm::Macro
+                    | SpecialForm::Fexpr
+                    | SpecialForm::Vau
+                    | SpecialForm::Defmacro
+                    | SpecialForm::Defexpr,
+                ) => Code::MakeOperative {
+                    form: form.clone(),
+                    compiled: SharedCell::new(None),
                 },
                 Some(_) => {
                     // All other special forms (defmacro, catch, prog, …):
@@ -761,6 +801,16 @@ fn compile_lambda(rest: &LispVal, form: &LispVal) -> crate::Code {
         Some(v) if !v.is_empty() => v,
         _ => return Code::Interp(seal(form)),
     };
+    // The body as one form, which introspection shows: a lone expression, or a
+    // PROGN, as in `make_lambda`.
+    let body = match (
+        body_forms.as_slice(),
+        super::expand::elaborated_symbol("PROGN"),
+    ) {
+        ([one], _) => one.clone(),
+        (_, Some(progn)) => LispVal::cons(progn, body_list.clone()),
+        _ => return Code::Interp(seal(form)),
+    };
     // The inner body compiles under the lambda's own parameter scope,
     // stacked over the enclosing scope — a reference from the inner body to
     // an enclosing lambda's parameter becomes a LocalGet whose depth counts
@@ -781,7 +831,7 @@ fn compile_lambda(rest: &LispVal, form: &LispVal) -> crate::Code {
     Code::MakeLambda {
         elaborated_at,
         params: params.clone(),
-        body_forms,
+        body,
         compiled_body,
     }
 }
@@ -975,27 +1025,24 @@ pub(super) fn exec_step(
 
         Code::MakeLambda {
             params,
-            body_forms,
+            body,
             compiled_body,
             elaborated_at,
-        } => {
-            // Reconstruct the same raw body form `make_lambda` would build (a
-            // lone expression, or a PROGN wrapper for several) so the closure's
-            // introspectable `body` matches the tree-walker exactly — then
-            // build it with the pre-compiled body, skipping recompilation.
-            let final_body = if body_forms.len() == 1 {
-                body_forms[0].clone()
-            } else {
-                let progn_sym = LispVal::Symbol(env.intern_symbol("PROGN"));
-                vec_to_list([vec![progn_sym], body_forms.clone()].concat())
-            };
-            Ok(TcoStep::Done(super::functions::build_lambda(
-                params,
-                &final_body,
-                compiled_body.clone(),
-                *elaborated_at,
-                env,
-            )))
+        } => Ok(TcoStep::Done(super::functions::build_lambda(
+            params,
+            body,
+            compiled_body.clone(),
+            *elaborated_at,
+            env,
+        ))),
+
+        Code::MakeOperative { form, compiled } => {
+            let outer = OPERATIVE_BODY.replace(Some(compiled.borrow().clone()));
+            let step = super::special_forms::eval_step(form, env);
+            if let Some(Some(body)) = OPERATIVE_BODY.replace(outer) {
+                *compiled.borrow_mut() = Some(body);
+            }
+            step
         }
 
         // Fallback: hand the original AST form to the tree-walker side of the

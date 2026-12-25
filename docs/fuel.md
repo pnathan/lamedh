@@ -5,9 +5,8 @@ operation, and a fence stops the program when its budget cannot pay for the
 next one. The model is Ethereum's gas.
 
 > **Status: adopted, partly implemented.** Paul adopted these rules on #809
-> (2026-12-25). The Rust host implements F1 to F9 and every price
-> below. The other hosts follow `KERNEL.md` Part X.
-> [What changes](#what-changes-from-today) lists what is left.
+> (2026-12-25). The Rust host implements F1 to F10 and every
+> price below. The other hosts follow `KERNEL.md` Part X.
 
 This is **price list version 1**. A change to any price, or to a rule that
 affects a count, is a new version.
@@ -164,7 +163,9 @@ it. In exchange, two bounds hold.
 - A host must bound its compiler's work by the size paid for under F9, or give up
   and interpret.
 - Evaluating a form must not take host time that grows with parts it never
-  reaches, such as the later arms of an `or`.
+  reaches, such as the later arms of an `or`. It must not compile the body of a
+  `lambda` or a macro again either. The exception is a body evaluated again
+  after a `defdynamic`: it is compiled again, and costs `T` again.
 
 Whether code is compiled never changes a count, so `defun-typed` and
 `jit-optimize` are allowed inside a fence. `jit-optimize` may decline. The Rust
@@ -183,6 +184,11 @@ A function, operative, `let` or `let*` body of two or more forms counts as a
 `with-capabilities` do not.
 
 A macro call costs 1 each time it is evaluated, plus the steps of its expansion.
+
+A name that a form binds without evaluating anything for it costs one eighth of
+a unit, rounded down for each form: the parameters of a `lambda`, `macro`,
+`fexpr`, `defmacro`, `defexpr` or `defun` each time the form is evaluated, and
+the variables of a `prog`.
 
 These counts are checked against the interpreter by
 `tests/test_fuel_price_list.rs`. They leave out the entry price of F9.
@@ -477,12 +483,6 @@ part not spent. Redefining a function called in the loop discards the formula.
 An upper bound allows skipping the tests for enough fuel, but not the counting.
 A lower bound allows only a warning, except where the skipped code has no
 effects and no other way to fail.
-
-## What changes from today
-
-| Today | Under these rules |
-| --- | --- |
-| `or`, `and`, `progn` and others copy all their parts before running | Not allowed (F10) |
 
 ## Prices to confirm by measurement
 

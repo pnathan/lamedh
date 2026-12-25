@@ -389,7 +389,9 @@ pub(super) fn whole_form_step(
         }
         break;
     }
-    if !mentions_macro(&form, env) {
+    // Under a budget all of the form is compiled, for the same reason as in
+    // `seal`.
+    if !kernel_fuel_armed() && !mentions_macro(&form, env) {
         return Ok(TcoStep::TailCall(form, env.clone()));
     }
     Ok(TcoStep::ExecTail(compile_form(&form, env)?, env.clone()))
@@ -419,15 +421,17 @@ fn mentions_macro(form: &LispVal, env: &Shared<Environment>) -> bool {
 
 // ─── sealing forms for the tree-walker ───────────────────────────────────────
 
+/// The symbol `name` in the environment of the elaboration in progress.
+pub(super) fn elaborated_symbol(name: &str) -> Option<LispVal> {
+    CONTEXT.with_borrow(|c| Some(LispVal::Symbol(c.as_ref()?.env.intern_symbol(name))))
+}
+
 /// `form`, which the compiler leaves to the tree-walker, with every evaluated
-/// subform that contains a macro call replaced by its code. A malformed form
+/// subform replaced by its code: a macro call in it is expanded once, and
+/// running it again does not split or compile its parts again. A malformed form
 /// comes back unchanged and reports its error when it runs.
 pub(super) fn seal(form: &LispVal) -> LispVal {
-    let worth_it = CONTEXT.with_borrow(|c| {
-        c.as_ref()
-            .is_some_and(|c| c.abort.is_none() && mentions_macro(form, &c.env))
-    });
-    if !worth_it {
+    if !CONTEXT.with_borrow(|c| c.as_ref().is_some_and(|c| c.abort.is_none())) {
         return form.clone();
     }
     seal_parts(form).unwrap_or_else(|| form.clone())
@@ -435,12 +439,9 @@ pub(super) fn seal(form: &LispVal) -> LispVal {
 
 /// One evaluated subform of a sealed form.
 fn seal_expr(form: &LispVal) -> LispVal {
-    let expands = matches!(form, LispVal::Cons(_))
-        && CONTEXT.with_borrow(|c| c.as_ref().is_some_and(|c| mentions_macro(form, &c.env)));
-    if expands {
-        LispVal::Code(compile(form))
-    } else {
-        form.clone()
+    match form {
+        LispVal::Cons(_) => LispVal::Code(compile(form)),
+        _ => form.clone(),
     }
 }
 
@@ -685,6 +686,7 @@ mod tests {
                 all(&body.iter().collect::<Vec<_>>());
             }
             Code::MakeLambda { compiled_body, .. } => all(&[compiled_body]),
+            Code::MakeOperative { .. } => {}
             Code::Interp(form) => {
                 let mut stack = vec![form.clone()];
                 while let Some(v) = stack.pop() {

@@ -7,6 +7,15 @@
   cover `eval` or a whole top-level form may run out, and `step-count` gives
   larger counts. `defun`, `defmacro` and `defexpr` now cost 2 units at each
   evaluation; `defun` cost about 70.
+- **Under a fuel budget, running a form again takes no time for the parts it does
+  not reach (#809).** `or`, `catch`, `let` and others split the whole form each
+  time, and `macro`, `fexpr`, `vau`, `defmacro` and a `lambda` in a tree-walked
+  form compiled their body each time, for no charge. The parts and the compiled
+  body are now kept. Without a budget the compiled body is kept too. Each eight
+  parameters or `prog` variables cost a unit. A duplicate `prog` label is
+  reported once for a form that runs under a budget. **Breaking** for Rust
+  embedders: `Code::MakeLambda` has `body` in place of `body_forms`, and there is
+  a new variant `Code::MakeOperative`.
 
 - **A typed function redefined with another number of parameters makes its
   callers stale (#1070).** They used to run on, with 0 for the missing arguments,
