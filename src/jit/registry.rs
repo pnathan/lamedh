@@ -2913,7 +2913,7 @@ impl Jit {
 
     /// Compile what was put off under a fuel budget, unless one is armed now.
     #[inline]
-    pub(super) fn finish_deferred(&self) {
+    pub(crate) fn finish_deferred(&self) {
         if self.deferred.get() && !crate::evaluator::core::kernel_fuel_armed() {
             self.compile_deferred();
         }

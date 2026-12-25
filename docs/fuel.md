@@ -256,7 +256,10 @@ so it costs 0.
 typed calls it. An argument for an array, list or record parameter costs `T` of
 the argument, unless it is a numeric typed array. A result that contains an
 `(array char)`, which becomes a string, costs `T` of the result. Calls between
-typed functions convert nothing. The accessors of a record whose fields are all
+typed functions convert nothing. An operator that the compiler has built in,
+such as `max` or `dotimes`, keeps its library meaning in typed code when a
+program binds the name to something else, and costs what the library definition
+costs. The accessors of a record whose fields are all
 numbers, truth values, characters or arrays of them cost what
 `(record-new 'name field...)` and `(record-ref self 'field)` cost as a body, plus
 `T` of each array put in or taken out. A typed function cannot set a record field

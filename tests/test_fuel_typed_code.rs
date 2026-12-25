@@ -280,3 +280,113 @@ fn a_host_test_is_a_truth_value_in_metered_typed_code() {
         }
     });
 }
+
+#[test]
+fn typed_code_gives_one_result_with_and_without_a_budget() {
+    with_large_stack(|| {
+        // (forms to load, call)
+        let cases: &[(&[&str], &str)] = &[
+            // The operators of typed code are fixed.
+            (
+                &[
+                    "(defun-typed (f int64) ((x int64)) (max x 1))",
+                    "(def max (lambda (a b) 99))",
+                ],
+                "(f 3)",
+            ),
+            (
+                &[
+                    "(def max (lambda (a b) 99))",
+                    "(defun-typed (f int64) ((x int64)) (max x 1))",
+                ],
+                "(f 3)",
+            ),
+            (
+                &[
+                    "(defun-typed (f int64) ((x int64)) (abs (1+ x)))",
+                    "(defun abs (x) 99)",
+                    "(defun 1+ (x) 99)",
+                ],
+                "(f -5)",
+            ),
+            (
+                &[
+                    "(defun-typed (f int64) ((x int64))
+                       (progn (dotimes (i 3) (when (zerop i) (setq x (+ x 10)))) x))",
+                    "(defmacro dotimes (spec body) 77)",
+                    "(defmacro when (test body) 77)",
+                    "(defun zerop (x) t)",
+                ],
+                "(f 3)",
+            ),
+            (
+                &[
+                    "(defun-typed (f bool) ((x int64))
+                       (case x ((1 2) (= x 1)) (3 (when (= x 3) (= 1 1))) (otherwise (= 1 2))))",
+                    "(defmacro case (key a b c) 77)",
+                ],
+                "(list (f 1) (f 2) (f 3) (f 4))",
+            ),
+            // A caller's data changes only as the typed call changes it.
+            (
+                &["(defun-typed (f int64) ((a (array int64))) (progn (store a 0 1) (fetch a 5)))"],
+                "(let ((v (make-array 1))) (store v 0 0) (list (errorset '(f v)) v))",
+            ),
+            (
+                &["(defun-typed (f int64) ((a (array int64))) (store a 0 1))"],
+                "(let ((v (make-array 1))) (store v 0 0) (list (f v) v))",
+            ),
+            (
+                &["(defun-typed (f int64) ((a (array (array int64)))) (store (fetch a 0) 0 5))"],
+                "(let ((in (make-array 1)) (out (make-array 1)))
+                   (store in 0 0) (store out 0 in) (list (f out) out in))",
+            ),
+            (
+                &[
+                    "(defstruct-typed p (a (array int64)))",
+                    "(defun-typed (f int64) ((s p)) (store (p-a s) 0 9))",
+                ],
+                "(let ((s (make-p (typed-array 1 'int64)))) (list (f s) (p-a s)))",
+            ),
+            // Characters are bytes, and an empty sum has the element type.
+            (
+                &["(defun-typed (f char) ((x int64)) (code-char x))"],
+                "(list (f 65) (f 255) (errorset '(f 256)) (errorset '(f -1)))",
+            ),
+            (
+                &["(defun-typed (f bool) ((x int64) (c char)) (= (code-char x) c))"],
+                "(list (f 65 65) (f 65 66))",
+            ),
+            (
+                &["(defun-typed (f float64) ((n int64))
+                     (let ((a (make-array n)))
+                       (progn (dotimes (i n) (store a i 1.5))
+                              (+ (array-sum a) (array-dot a a)))))"],
+                "(list (f 0) (f 2))",
+            ),
+        ];
+        for (setup, call) in cases {
+            let env = world(setup);
+            let plain = run(call, &env);
+            assert_eq!(metered(call, &env).0, plain, "{setup:?} {call}");
+        }
+        let env = world(&["(defun-typed (f char) ((x int64)) (code-char x))"]);
+        for n in ["256", "-1"] {
+            let plain = eval_line(&format!("(f {n})"), &env);
+            let fenced = eval_line(&format!("(with-fuel 1000 (f {n}))"), &env);
+            assert!(plain.contains("CODE-CHAR"), "{plain}");
+            assert_eq!(fenced, plain);
+        }
+    });
+}
+
+#[test]
+fn a_function_defined_in_a_fence_reports_its_compiled_type_after_it() {
+    with_large_stack(|| {
+        let env = world(&["(with-fuel 100000 (defun-typed (q int64) ((n int64)) (+ n 1)))"]);
+        assert_eq!(
+            run("(see-type 'q)", &env),
+            "(TYPED (-> (INT64) INT64) COMPILED)"
+        );
+    });
+}

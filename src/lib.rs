@@ -4355,6 +4355,7 @@ fn load_stdlib_files(
         }
     }
     env.register_stdlib_intrinsics();
+    env.fix_operators();
     Ok(())
 }
 
@@ -4374,6 +4375,7 @@ pub fn load_prelude(env: &Shared<Environment>) -> Result<(), LispError> {
         }
     }
     env.register_stdlib_intrinsics();
+    env.fix_operators();
     Ok(())
 }
 

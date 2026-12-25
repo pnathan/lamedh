@@ -775,8 +775,15 @@ impl Cx<'_> {
                     // Fortran `SUM` (addition order unspecified — see
                     // `Core::ArraySum`'s doc comment). Codegen-only, same
                     // discipline as the elementwise family above.
-                    "ARRAY-SUM" if !self.checking => self.elab_array_sum(args, scope, max),
-                    "ARRAY-DOT" if !self.checking => self.elab_array_dot(args, scope, max),
+                    "ARRAY-SUM" | "ARRAY-DOT" if !self.checking => {
+                        let reduced = if head == "ARRAY-SUM" {
+                            self.elab_array_sum(args, scope, max)?
+                        } else {
+                            self.elab_array_dot(args, scope, max)?
+                        };
+                        self.note_elem(form, &reduced.1);
+                        Ok(reduced)
+                    }
                     // Checker-only forms (#162): list/pair processing + `quote`/
                     // `cond`/`when` whose `elab_*` emit only a placeholder
                     // `Core::LitI(0)` for type purposes — they typecheck untyped
@@ -2861,13 +2868,20 @@ impl Cx<'_> {
 
     /// Record the element type of the array that `form` makes.
     fn note_new_array(&self, form: &LispVal, ty: &Ty) {
-        if let (false, LispVal::Cons(cell), Ty::Array(elem)) = (self.checking, form, ty) {
-            let at = crate::Shared::as_ptr(cell) as usize;
-            self.new_arrays.borrow_mut().push((at, (**elem).clone()));
+        if let Ty::Array(elem) = ty {
+            self.note_elem(form, elem);
         }
     }
 
-    /// The `(make-array n)` forms met, with their element types resolved.
+    /// Record the element type of the array that `form` makes or reduces.
+    fn note_elem(&self, form: &LispVal, elem: &Ty) {
+        if let (false, LispVal::Cons(cell)) = (self.checking, form) {
+            let at = crate::Shared::as_ptr(cell) as usize;
+            self.new_arrays.borrow_mut().push((at, elem.clone()));
+        }
+    }
+
+    /// The `(make-array n)` forms and array reductions met, with their element types resolved.
     pub(super) fn resolved_arrays(&self) -> Vec<(usize, Ty)> {
         self.new_arrays
             .borrow()
@@ -5193,6 +5207,93 @@ fn desugar_branch(head: &str, args: &[LispVal], stmt: bool) -> Result<LispVal, S
         _ => unreachable!("desugar_branch: {head}"),
     }
 }
+
+/// The functions and macros that [`Cx::elab`] compiles in place: in typed code
+/// their names keep the library's meaning when a program binds them to something
+/// else. Special forms are left out, as they cannot be redefined. A call of a
+/// typed function that runs as Lisp under a fuel budget uses this list.
+pub(crate) const FIXED_OPERATORS: &[&str] = &[
+    "+",
+    "-",
+    "*",
+    "/",
+    "QUOTIENT",
+    "MOD",
+    "REMAINDER",
+    "REM",
+    "<",
+    ">",
+    "<=",
+    ">=",
+    "=",
+    "/=",
+    "NOT",
+    "WHEN",
+    "UNLESS",
+    "CASE",
+    "DOTIMES",
+    "CHAR-CODE",
+    "CODE-CHAR",
+    "ARRAY",
+    "MAKE-ARRAY",
+    "FETCH",
+    "AREF",
+    "STORE",
+    "ASET",
+    "ARRAY-LENGTH*",
+    "EQUAL",
+    "HASH-CODE",
+    "SQRT",
+    "FLOOR",
+    "CEILING",
+    "TRUNCATE",
+    "SIN",
+    "COS",
+    "TAN",
+    "EXP",
+    "LOG",
+    "EXPT",
+    "ROUND",
+    "FLOAT",
+    "FLOAT32",
+    "LOGAND",
+    "LOGIOR",
+    "LOGXOR",
+    "ASH",
+    "ABS",
+    "MIN",
+    "MAX",
+    "ARRAY-ADD!",
+    "ARRAY-SUB!",
+    "ARRAY-MUL!",
+    "ARRAY-DIV!",
+    "ARRAY-SCALE!",
+    "ARRAY-FMA!",
+    "ARRAY-NEG!",
+    "ARRAY-ADD",
+    "ARRAY-SUB",
+    "ARRAY-MUL",
+    "ARRAY-SUM",
+    "ARRAY-DOT",
+    "CONS",
+    "CAR",
+    "FIRST",
+    "CDR",
+    "REST",
+    "NULL",
+    "ENDP",
+    "CONSP",
+    "ZEROP",
+    "PLUSP",
+    "MINUSP",
+    "ONEP",
+    "EVENP",
+    "ODDP",
+    "1+",
+    "ADD1",
+    "1-",
+    "SUB1",
+];
 
 /// The builtins [`Cx::elab`] types only in checking mode (#162) — list/pair,
 /// record, variant and string forms with no codegen lowering. In codegen mode

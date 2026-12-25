@@ -450,6 +450,10 @@ struct SharedState {
     jit: SharedCell<crate::jit::Jit>,
     /// What each typed function runs under a fuel budget, by registry id.
     typed_sources: SharedCell<HashMap<usize, TypedSource>>,
+    /// The library's own definitions of the operators whose meaning is fixed in
+    /// typed code, whatever the program binds their names to later
+    /// ([`crate::jit::FIXED_OPERATORS`]).
+    fixed_operators: SharedCell<HashMap<String, LispVal>>,
     /// What a call of each typed membrane runs under a fuel budget, by the
     /// address of the native. The weak handle keeps the address from being
     /// used again.
@@ -624,6 +628,7 @@ impl SharedState {
             reader_features: SharedCell::new(default_reader_features()),
             jit: SharedCell::new(crate::jit::Jit::new()),
             typed_sources: SharedCell::new(HashMap::new()),
+            fixed_operators: SharedCell::new(HashMap::new()),
             metered_calls: SharedCell::new(HashMap::new()),
             reader_depth_limit: Cell::new(crate::reader::DEFAULT_READER_DEPTH),
             locally_bound: SharedCell::new(Vec::new()),
@@ -3301,7 +3306,7 @@ impl Environment {
         self.shared.jit.borrow().may_mutate(id)
     }
 
-    /// The address of each `(make-array n)` form in the body that defined
+    /// The address of each `(make-array n)` form and array reduction in the body that defined
     /// `id`, with its element type.
     pub(crate) fn jit_new_arrays(&self, id: usize) -> Vec<(usize, crate::jit::Ty)> {
         self.shared.jit.borrow().new_arrays(id)
@@ -3316,6 +3321,26 @@ impl Environment {
         // The old closure is dropped after the borrow ends.
         let old = self.shared.typed_sources.borrow_mut().insert(id, source);
         drop(old);
+    }
+
+    /// Note what the operators of typed code are bound to, at the end of loading
+    /// the library.
+    pub(crate) fn fix_operators(&self) {
+        let fixed = crate::jit::FIXED_OPERATORS
+            .iter()
+            .filter_map(|name| Some((name.to_string(), self.get(name)?)))
+            .collect();
+        *self.shared.fixed_operators.borrow_mut() = fixed;
+    }
+
+    /// The meaning of the operator `name` in typed code: what the library bound
+    /// it to, or its value now in a world without the library.
+    pub(crate) fn fixed_operator(&self, name: &str) -> Option<LispVal> {
+        if !crate::jit::FIXED_OPERATORS.contains(&name) {
+            return None;
+        }
+        let fixed = self.shared.fixed_operators.borrow().get(name).cloned();
+        fixed.or_else(|| self.get(name))
     }
 
     /// What a call of the membrane `f` runs under a fuel budget.
@@ -3431,6 +3456,7 @@ impl Environment {
     /// `None` if no typed function by that name exists.
     pub fn jit_is_compiled(&self, name: &str) -> Option<bool> {
         let jit = self.shared.jit.borrow();
+        jit.finish_deferred();
         jit.get(name).map(|f| f.is_compiled())
     }
 
@@ -4450,6 +4476,7 @@ mod worldfork {
                 reader_features: SharedCell::new(old.reader_features.borrow().clone()),
                 jit: SharedCell::new(jit),
                 typed_sources: SharedCell::new(HashMap::new()),
+                fixed_operators: SharedCell::new(HashMap::new()),
                 metered_calls: SharedCell::new(HashMap::new()),
                 reader_depth_limit: Cell::new(old.reader_depth_limit.get()),
                 // The copy preserves every symbol id, so the bitset carries
@@ -4514,6 +4541,11 @@ mod worldfork {
                     other => other,
                 };
                 new_state.typed_sources.borrow_mut().insert(id, copied);
+            }
+            let old_fixed = old.fixed_operators.borrow().clone();
+            for (name, value) in old_fixed {
+                let copied = self.copy_val(&value)?;
+                new_state.fixed_operators.borrow_mut().insert(name, copied);
             }
             let old_calls = old.metered_calls.borrow().clone();
             for (key, (native, call)) in old_calls {

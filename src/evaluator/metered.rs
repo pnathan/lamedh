@@ -6,7 +6,8 @@
 //!
 //! The source runs with typed semantics: arguments are converted as the typed
 //! membrane converts them, a `(make-array n)` starts with the zero of its
-//! element type, and calls between typed functions go straight to the callee.
+//! element type, calls between typed functions go straight to the callee, and
+//! the operators of typed code keep the library's meaning.
 
 use super::*;
 use crate::NativeFn;
@@ -159,7 +160,7 @@ fn typed_call(id: usize, args: SlotVec, env: &Shared<Environment>) -> Result<Tco
     };
 
     let mut passed = SlotVec::with_capacity(args.len());
-    // Arrays of which the source gets a converted copy.
+    // Arrays of which the source gets a copy.
     let mut copied: Vec<(usize, LispVal)> = Vec::new();
     for (i, (arg, ty)) in args.iter().zip(&types).enumerate() {
         // One array passed twice is one array inside too.
@@ -223,15 +224,11 @@ fn is_word(ty: &Ty) -> bool {
     )
 }
 
-/// `arg` as the typed body sees it: the object itself when it already has the
-/// type `ty`, otherwise a converted copy. Anything but a word or a numeric
-/// typed array costs its size.
+/// `arg` as the typed body sees it: a word, a numeric typed array itself, or a
+/// converted copy of anything else, which costs its size.
 fn argument(arg: &LispVal, ty: &Ty, env: &Shared<Environment>) -> Result<LispVal, LispError> {
     if !is_word(ty) && !matches!(arg, LispVal::TypedArray(_)) {
         prices::charge_tree(arg)?;
-    }
-    if !holds_text(ty) && lispval_to_typed_exact(arg, ty).is_some() {
-        return Ok(arg.clone());
     }
     let value = lispval_to_typed(arg, ty).map_err(LispError::Generic)?;
     Ok(inside(value, ty, env))
@@ -287,9 +284,13 @@ pub(super) fn record_typed(
 ) -> Result<(), LispError> {
     let mut walk = Rewrite {
         arrays: env.jit_new_arrays(id).into_iter().collect(),
+        failed: None,
         env,
     };
     let forms: Vec<LispVal> = body.iter().map(|f| walk.form(f)).collect();
+    if let Some(e) = walk.failed {
+        return Err(e);
+    }
     let body = match forms.as_slice() {
         [one] => one.clone(),
         _ => LispVal::cons(symbol("PROGN", env), vec_to_list(forms)),
@@ -333,6 +334,8 @@ fn symbol(name: &str, env: &Shared<Environment>) -> LispVal {
 struct Rewrite<'a> {
     /// The address of each `(make-array n)` form, with its element type.
     arrays: HashMap<usize, Ty>,
+    /// The first macro expansion that failed.
+    failed: Option<LispError>,
     env: &'a Shared<Environment>,
 }
 
@@ -354,10 +357,19 @@ impl Rewrite<'_> {
         let head = cell.car.clone();
         match name {
             "QUOTE" => form.clone(),
-            "MAKE-ARRAY" | "ARRAY" => {
+            "MAKE-ARRAY" | "ARRAY" | "ARRAY-SUM" | "ARRAY-DOT" => {
                 let at = Shared::as_ptr(cell) as usize;
-                let maker = self.arrays.get(&at).map_or(head, array_maker);
-                LispVal::cons(maker, self.forms(rest))
+                let fixed = self.env.fixed_operator(name).unwrap_or(head);
+                let operator = match self.arrays.get(&at) {
+                    Some(elem) if name.starts_with("ARRAY-") => reduction(elem, fixed),
+                    Some(elem) => array_maker(elem, fixed),
+                    None => fixed,
+                };
+                LispVal::cons(operator, self.forms(rest))
+            }
+            "CODE-CHAR" => {
+                let fixed = self.env.fixed_operator(name).unwrap_or(head);
+                LispVal::cons(byte_char(fixed), self.forms(rest))
             }
             // Bindings are `(name value)`, or `(name type value)` in
             // LET-TYPED, which binds in sequence.
@@ -384,39 +396,51 @@ impl Rewrite<'_> {
                 })
             }
             // `(var form...)`
-            "DOTIMES" | "FOR" => self.with_first(head, rest, |walk, spec| match spec {
+            "FOR" => self.with_first(head, rest, |walk, spec| match spec {
                 LispVal::Cons(c) => LispVal::cons(c.car.clone(), walk.forms(&c.cdr)),
                 _ => spec.clone(),
             }),
             "COND" => LispVal::cons(head, map_list(rest, |clause| self.forms(clause))),
-            "CASE" => match rest {
-                LispVal::Cons(c) => {
-                    let key = self.form(&c.car);
-                    let clauses = map_list(&c.cdr, |clause| match clause {
-                        LispVal::Cons(c) => LispVal::cons(c.car.clone(), self.forms(&c.cdr)),
-                        _ => clause.clone(),
-                    });
-                    LispVal::cons(head, LispVal::cons(key, clauses))
+            // Macros of the library, expanded here so that a macro of the
+            // program with the same name does not take their place.
+            "WHEN" | "UNLESS" | "CASE" | "DOTIMES" => match self.env.fixed_operator(name) {
+                Some(LispVal::Macro(ref m)) => {
+                    let operands = list_to_vec(rest).unwrap_or_default();
+                    match expand_macro(m, &operands, self.env) {
+                        // The PROGN costs what running the macro call costs.
+                        Ok(expansion) => {
+                            let body = LispVal::cons(self.form(&expansion), LispVal::Nil);
+                            LispVal::cons(symbol("PROGN", self.env), body)
+                        }
+                        Err(e) => {
+                            self.failed.get_or_insert(e);
+                            form.clone()
+                        }
+                    }
                 }
-                _ => form.clone(),
+                _ => LispVal::cons(head, self.forms(rest)),
             },
             _ => {
-                // A name that is a special form is never a typed callee.
-                let callee = if matches!(&head, LispVal::Symbol(s) if s.borrow().special_form.is_some())
-                {
-                    None
-                } else {
-                    self.env.jit_id(name)
-                };
-                let head = match callee {
-                    Some(id) => self.env.inner_call(id),
-                    None => match (self.env.typed_host_fn(name), self.env.get(name)) {
-                        (Some(host), Some(face)) if *host.ret() == Ty::Bool => host_test(face),
-                        _ => head,
-                    },
-                };
-                LispVal::cons(head, self.forms(rest))
+                let operator = self.operator(name, head);
+                LispVal::cons(operator, self.forms(rest))
             }
+        }
+    }
+
+    /// What typed code calls by the name `name`, written `head`.
+    fn operator(&self, name: &str, head: LispVal) -> LispVal {
+        if matches!(&head, LispVal::Symbol(s) if s.borrow().special_form.is_some()) {
+            return head;
+        }
+        if let Some(fixed) = self.env.fixed_operator(name) {
+            return fixed;
+        }
+        if let Some(id) = self.env.jit_id(name) {
+            return self.env.inner_call(id);
+        }
+        match (self.env.typed_host_fn(name), self.env.get(name)) {
+            (Some(host), Some(face)) if *host.ret() == Ty::Bool => host_test(face),
+            _ => head,
         }
     }
 
@@ -462,23 +486,68 @@ fn host_test(face: LispVal) -> LispVal {
     )))
 }
 
-/// `make-array` for typed code: the elements start as the zero of `elem`
-/// instead of NIL. It costs what `make-array` costs.
-fn array_maker(elem: &Ty) -> LispVal {
-    let zero = match elem {
+/// The zero of the scalar type `ty`.
+fn zero_of(ty: &Ty) -> Option<LispVal> {
+    Some(match ty {
         Ty::Int64 => LispVal::Number(0),
         Ty::Float64 => LispVal::Float(0.0),
         Ty::Float32 => LispVal::Float32(0.0),
         Ty::Char => LispVal::Char(0),
-        _ => return LispVal::Builtin(BuiltinFunc::MakeArray),
-    };
+        _ => return None,
+    })
+}
+
+/// `operator`, with its result passed through `change`. It costs what
+/// `operator` costs.
+fn adapted(
+    operator: LispVal,
+    change: impl Fn(LispVal) -> Result<LispVal, LispError> + 'static,
+) -> LispVal {
     LispVal::Native(Shared::new(Box::new(
-        move |args: &[LispVal], env: &Shared<Environment>| {
-            let array = apply(&LispVal::Builtin(BuiltinFunc::MakeArray), args, env)?;
-            if let LispVal::Array(items) = &array {
-                items.borrow_mut().fill(zero.clone());
+        move |args: &[LispVal], env: &Shared<Environment>| change(apply(&operator, args, env)?),
+    )))
+}
+
+/// `make-array` for typed code: the elements start as the zero of `elem`
+/// instead of NIL.
+fn array_maker(elem: &Ty, make: LispVal) -> LispVal {
+    let Some(zero) = zero_of(elem) else {
+        return make;
+    };
+    adapted(make, move |array| {
+        if let LispVal::Array(items) = &array {
+            items.borrow_mut().fill(zero.clone());
+        }
+        Ok(array)
+    })
+}
+
+/// `array-sum` or `array-dot` for typed code: without elements the result is the
+/// zero of `elem`, where the function gives the integer 0.
+fn reduction(elem: &Ty, reduce: LispVal) -> LispVal {
+    let Some(zero) = zero_of(elem) else {
+        return reduce;
+    };
+    adapted(reduce, move |sum| {
+        Ok(match sum {
+            LispVal::Number(0) => zero.clone(),
+            sum => sum,
+        })
+    })
+}
+
+/// `code-char` for typed code: a byte character, where the function gives a
+/// string.
+fn byte_char(code_char: LispVal) -> LispVal {
+    LispVal::Native(Shared::new(Box::new(
+        move |args: &[LispVal], env: &Shared<Environment>| match args {
+            [LispVal::Number(n)] => {
+                apply(&code_char, &[LispVal::Number((*n).min(255))], env)?;
+                let byte = u8::try_from(*n)
+                    .map_err(|_| LispError::Generic(crate::jit::char_range_error(*n)))?;
+                Ok(LispVal::Char(byte))
             }
-            Ok(array)
+            _ => apply(&code_char, args, env),
         },
     )))
 }
