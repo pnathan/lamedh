@@ -493,6 +493,21 @@ $ target/debug/lamedh \
 from its manifest grants that and nothing else — a `write-file` inside the
 same fence is denied even though the host process holds `CREATE-FS`.
 
+### `exit` inside a fence
+
+`(exit n)` ends the whole process, so code inside a `with-fuel` or
+`with-capabilities` fence cannot call it. It signals an ordinary error, and the
+program around the fence carries on:
+
+```console
+$ lamedh -s "(handler-case (with-fuel 100 (exit 7)) (error (e) (error-message e)))"
+; => "exit: not allowed inside a with-fuel or with-capabilities fence"
+```
+
+This also covers the MCP server, which runs each request inside a fuel fence,
+and a spawned child whose parent is fenced or that was given `:fuel`. Outside
+every fence `exit` works as before, under `--sandbox` and `--fuel` too.
+
 ## 7.4 Concurrency: `spawn` and Share-Nothing Threads
 
 `spawn` runs Lisp code on a fresh, independent interpreter thread — its

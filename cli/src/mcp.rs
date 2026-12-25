@@ -237,10 +237,10 @@ fn tools_call(msg: &Value, env: &Shared<Environment>, fuel: u64, io: &mut Stdout
     match name {
         "eval" => tool_eval(env, fuel, io, &arg_str("source")),
         "check" => tool_check(&arg_str("source")),
-        "doc" => tool_doc(env, io, &arg_str("symbol")),
+        "doc" => tool_doc(env, fuel, io, &arg_str("symbol")),
         "apropos" => tool_apropos(env, &arg_str("pattern")),
         "run-tests" => tool_run_tests(args_capabilities(env), fuel, io, &arg_str("source")),
-        "introspect" => tool_introspect(env, &arg_str("symbol")),
+        "introspect" => tool_introspect(env, fuel, &arg_str("symbol")),
         other => tool_result(&format!("unknown tool: {other}"), true),
     }
 }
@@ -308,14 +308,26 @@ fn tool_check(source: &str) -> Value {
     tool_result(&text, is_error)
 }
 
+/// Does `text` read as exactly one symbol? The `doc` and `introspect` tools
+/// splice it into a form, where anything more would be evaluated.
+fn is_symbol(text: &str, env: &Shared<Environment>) -> bool {
+    matches!(
+        lamedh::reader::read(text, env),
+        Ok(lamedh::LispVal::Symbol(_) | lamedh::LispVal::Nil)
+    )
+}
+
 /// `doc`: capture what the help system prints for the symbol. help-symbol
 /// writes via princ/terpri (to the redirected fd 1) and returns T; the text is
 /// the captured output.
-fn tool_doc(env: &Shared<Environment>, io: &mut StdoutRedirect, symbol: &str) -> Value {
+fn tool_doc(env: &Shared<Environment>, fuel: u64, io: &mut StdoutRedirect, symbol: &str) -> Value {
     if symbol.trim().is_empty() {
         return tool_result("doc: missing symbol", true);
     }
-    let src = format!("(help-symbol '{symbol})");
+    if !is_symbol(symbol, env) {
+        return tool_result(&format!("doc: not a symbol: {symbol}"), true);
+    }
+    let src = format!("(with-fuel {fuel} (help-symbol '{symbol}))");
     io.mark();
     let outcome = lamedh::eval_str(&src, env);
     let captured = io.take();
@@ -404,11 +416,15 @@ fn tool_run_tests(
 /// `introspect`: one combined signature / compiled-p / why-not-typed report.
 /// Runs unmetered (bounded, trusted introspection) so that arming fuel does not
 /// perturb why-not-typed's compile probe.
-fn tool_introspect(env: &Shared<Environment>, symbol: &str) -> Value {
+fn tool_introspect(env: &Shared<Environment>, fuel: u64, symbol: &str) -> Value {
     if symbol.trim().is_empty() {
         return tool_result("introspect: missing symbol", true);
     }
-    let probe = |form: String| match lamedh::eval_str(&form, env) {
+    if !is_symbol(symbol, env) {
+        return tool_result(&format!("introspect: not a symbol: {symbol}"), true);
+    }
+    // Fenced like `eval`: an earlier request may have redefined these functions.
+    let probe = |form: String| match lamedh::eval_str(&format!("(with-fuel {fuel} {form})"), env) {
         Ok(v) => printer::print(&v),
         Err(e) => format!("error: {e}"),
     };
