@@ -229,15 +229,17 @@ A budget therefore also limits memory: one unit buys at most one list cell,
 array element or field, or 32 bytes of text.
 
 In an ordinary array, `B` counts 8 bytes per element. `T` of a numeric array is 1
-per element. A symbol counts 0 in `T`, however long its name is; `B` of text that
-is printed or joined counts the names in it.
+per element. A symbol counts 0 in `T` if its name has at most 32 bytes, else `B` of
+the name less 1; `B` of text that is printed or joined counts the names in it.
 
 **Comparing.** For two strings, `C(a, b)` is `B(a)` if they have the same number of
 bytes and 0 if not. It does not matter whether they are the same object. For two
 different objects that are both conses, both errors, or both records of one
 type, it is 1 for the pair, plus `C` of their parts from left to right, stopping
-at the first difference. The parts of an error are its message and its data. In
-every other case it is 0. `eq` does not look inside
+at the first difference. The parts of an error are its message and its data. In a
+record, each pair of fields compared costs 1 more. Two different closures, macros
+or operatives that were made in one environment with the same parameters cost 1
+plus `C` of their bodies. In every other case it is 0. `eq` does not look inside
 conses, so it costs 0 on them.
 
 **Variables.** Finding a variable costs nothing beyond its step, except that
@@ -318,7 +320,7 @@ These do a fixed amount of work. They cost only the step price of the call.
 | `print` `prin1` `princ` `prin1-to-string` `princ-to-string` | `T(x)` plus `B` of the text produced |
 | `read` `read-string` `read-from-string` `read-all-positioned` | `B` of the text read, plus `T(result)` |
 | `regex-compile*` | bytes of the pattern |
-| `regex-is-match*` `regex-find*` `regex-find-all*` `regex-captures*` `regex-captures-named*` `regex-replace*` `regex-replace-all*` `regex-split*` | bytes of the pattern, at least 1, times `B(text)`, plus `T(result)`; a pattern given as text also pays for `regex-compile*` |
+| `regex-is-match*` `regex-find*` `regex-find-all*` `regex-captures*` `regex-captures-named*` `regex-replace*` `regex-replace-all*` `regex-split*` | bytes of the pattern, at least 1, times `B(text)`, plus `T(result)`; a pattern given as text also pays for `regex-compile*`; each replacement made costs `B(template)` more |
 
 ### Primitives that call back
 
@@ -342,7 +344,7 @@ the size price of a primitive.
 | `optimize` `sexpr-rename` | `T(form) + T(result)` |
 | `see-source` | `T(form)`, plus `B` of the text if it prints one |
 | `see-type` `why-not-typed` `why-not-sealed` | `T` of the source of the function asked about |
-| `describe` | `T(x)`, plus `T` of the source, plus `B` of the text produced |
+| `describe` | `T(x)`, plus `T` of its value if it is a symbol, plus `T` of the source, plus `B` of the text produced |
 | `disassemble` `explain-compile` | `T` of the source |
 | `record-declare` `variant-declare` `declare-type!` `declare-instance!` `declare-protocol-dispatch!` | `T` of the declaration |
 | `load-file` `$eval-module-source` | `B` of the source, plus the entry price and evaluation of each form; `load-file` also pays for a system call |

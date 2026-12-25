@@ -30,7 +30,10 @@ fn world() -> Shared<Environment> {
         "(defrecord pt (x any) (y any))",
         "(def p1 (make-pt 1 '(2)))",
         "(def p2 (make-pt 1 '(2)))",
-        "(defun three () (list 1 2 3))",
+        "(def long-name (intern s33))",
+        "(def p3 (make-pt 2 '(2)))",
+        "(def f1 (lambda (x) (car x)))",
+        "(def f2 (lambda (x) (car x)))",
     ] {
         let out = eval_line(setup, &env);
         assert!(!out.starts_with("Error"), "{setup}: {out}");
@@ -96,6 +99,7 @@ fn lists_and_arrays() {
         ("(sublis al l4)", 9 + 4 + 1 + 4 * 3),
         ("(hash-code nested)", 7 + 1),
         ("(hash-code arr)", 0),
+        ("(princ-to-string long-name)", 1 + 2),
         ("(gethash tab 'a)", 0),
         ("(gethash tab '(1 2))", 2 + 2),
         ("(gethash tab '(1 3))", 2),
@@ -124,8 +128,12 @@ fn comparing() {
         ("(eq s33 s33)", 2),
         ("(eq s33 s31)", 0),
         ("(eq p1 p1)", 0),
-        // The pair, then the two conses in the second field.
-        ("(eq p1 p2)", 1 + 1),
+        // The pair, two fields, and the cons in the second one.
+        ("(eq p1 p2)", 1 + 2 + 1),
+        ("(eq p1 p3)", 1 + 1),
+        ("(eq f1 f1)", 1),
+        // The bodies are `(car x)`, two conses each.
+        ("(eq f1 f2)", 1 + 2),
         ("(eq err err)", 0),
     ]);
 }
@@ -158,7 +166,10 @@ fn text() {
         ("(regex-is-match* \"ab\" s33)", 2 + 2 * 2),
         // One match, `("ab" 1 3)`, in a list.
         ("(regex-find-all* re \"xabx\")", 2 + 4 + 1),
-        ("(regex-replace-all* re \"ab\" s33)", 2 + 2),
+        ("(regex-replace-all* re \"ab\" s33)", 2 + 2 + 2),
+        // Three replacements by one block each.
+        ("(regex-replace-all* \"b\" \"abbb\" \"\")", 1 + 1 + 1),
+        ("(regex-replace-all* \"b\" \"abbb\" \"x\")", 1 + 1 + 3 + 1),
     ]);
 }
 
@@ -260,6 +271,14 @@ fn small_budgets_stop_large_work() {
             "(def deep-arr (let ((x 1)) (dotimes (i 40) (setq x (list->array (list x x)))) x))",
             "(def long (let ((s \"0123456789\")) (dotimes (i 14) (setq s (concat s s))) s))",
             "(def many (let ((l nil)) (dotimes (i 5000) (setq l (cons (intern long) l))) l))",
+            "(def dead (let ((s \"$9\")) (dotimes (i 15) (setq s (concat s s))) s))",
+            // 2^20: making the closure visits the whole form (F9).
+            "(defun twice (n) (let ((x 1)) (dotimes (i n) (setq x (cons x x))) x))",
+            "(def deep-f (eval (list 'lambda () (list 'quote (twice 20)))))",
+            "(def deep-g (eval (list 'lambda () (list 'quote (twice 20)))))",
+            "(def nest (let ((l nil)) (dotimes (i 5000) (setq l (list 'a l))) l))",
+            "(def show-many (eval (list 'lambda () (list 'quote many))))",
+            "(def show-nest (eval (list 'lambda () (list 'quote nest))))",
             "(def refs (let ((s \"$0\")) (dotimes (i 14) (setq s (concat s s))) s))",
         ] {
             let out = eval_line(setup, &env);
@@ -289,6 +308,15 @@ fn small_budgets_stop_large_work() {
             "(regex-replace-all* \".*\" long refs)",
             "(regex-replace-all* \".\" long long)",
             "(catch deep (throw deep2 1))",
+            "(regex-replace-all* \"\" long dead)",
+            "(eq deep-f deep-g)",
+            "(assoc deep-f (list (cons deep-g 1)))",
+            "(describe many)",
+            "(describe 'many)",
+            "(see-source 'show-many t)",
+            "(see-source 'show-nest t)",
+            #[cfg(feature = "concurrency")]
+            "(channel-send (make-channel) many)",
             "(os-random-bytes* 1000000000)",
         ] {
             let start = Instant::now();

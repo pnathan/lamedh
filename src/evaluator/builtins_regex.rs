@@ -145,19 +145,20 @@ fn byte_to_char_index(s: &str, byte_idx: usize) -> i64 {
 
 /// `s` with the first `limit` matches (all for 0) replaced by `template`.
 ///
-/// The result can be far longer than `s` and `template` together, and its
-/// price is known only once it exists. Under a fuel budget it is therefore cut
-/// off as soon as it is longer than the budget can pay for.
-fn replace(re: &regex::Regex, s: &str, limit: usize, template: &str) -> String {
+/// Each replacement costs `B(template)`, and the caller pays for the result.
+/// Neither is known before the search, so under a fuel budget the work stops as
+/// soon as both together cost more than is left.
+fn replace(re: &regex::Regex, s: &str, limit: usize, template: &str) -> Result<String, LispError> {
     let Some(left) = super::core::kernel_fuel_remaining() else {
-        return re.replacen(s, limit, template).into_owned();
+        return Ok(re.replacen(s, limit, template).into_owned());
     };
-    let affordable = left.saturating_mul(32);
-    let mut written = 0u64;
+    let each = template.len().div_ceil(32) as u64;
+    let (mut templates, mut written) = (0u64, 0u64);
     let expand = |caps: &regex::Captures<'_>| {
+        templates = templates.saturating_add(each);
         let mut out = String::new();
         let mut pieces = template_pieces(template);
-        while written <= affordable
+        while templates.saturating_add(written / 32) <= left
             && let Some(piece) = pieces.next()
         {
             let before = out.len();
@@ -166,7 +167,9 @@ fn replace(re: &regex::Regex, s: &str, limit: usize, template: &str) -> String {
         }
         out
     };
-    re.replacen(s, limit, expand).into_owned()
+    let result = re.replacen(s, limit, expand).into_owned();
+    super::core::charge_kernel_fuel_n(templates)?;
+    Ok(result)
 }
 
 /// A replacement template cut into pieces that hold at most one group
@@ -448,7 +451,7 @@ pub(super) fn apply_regex_op(
             let re = coerce_regex(&args[0], "regex-replace*")?;
             let s = expect_string(args, 1, "regex-replace*")?;
             let template = expect_string(args, 2, "regex-replace*")?;
-            Ok(LispVal::string(replace(&re, &s, 1, &template)))
+            Ok(LispVal::string(replace(&re, &s, 1, &template)?))
         }
         BuiltinFunc::RegexReplaceAll => {
             if args.len() != 3 {
@@ -460,7 +463,7 @@ pub(super) fn apply_regex_op(
             let re = coerce_regex(&args[0], "regex-replace-all*")?;
             let s = expect_string(args, 1, "regex-replace-all*")?;
             let template = expect_string(args, 2, "regex-replace-all*")?;
-            Ok(LispVal::string(replace(&re, &s, 0, &template)))
+            Ok(LispVal::string(replace(&re, &s, 0, &template)?))
         }
         BuiltinFunc::RegexSplit => {
             if args.len() < 2 || args.len() > 3 {

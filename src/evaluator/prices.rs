@@ -114,6 +114,10 @@ fn walk(m: &mut Meter, value: &LispVal, measure: Measure) -> Result<(), LispErro
     ) -> Result<(), LispError> {
         match v {
             LispVal::String(s) => m.text(s.len()),
+            // Free, unless its name takes more than one block.
+            LispVal::Symbol(s) if measure == Measure::Tree => {
+                m.spend(blocks(s.borrow().name.len() as u64).saturating_sub(1))
+            }
             LispVal::TypedArray(a) if measure == Measure::Tree => m.spend(a.len() as u64),
             LispVal::Array(_) if measure == Measure::Hash => Ok(()),
             LispVal::Cons(_) | LispVal::Array(_) | LispVal::Struct(_) | LispVal::Error(_) => {
@@ -169,12 +173,60 @@ fn tree(m: &mut Meter, value: &LispVal) -> Result<(), LispError> {
     walk(m, value, Measure::Tree)
 }
 
+/// The next thing to compare.
+enum Pair {
+    Values(LispVal, LispVal),
+    /// The fields from this one on of two records of one type.
+    Fields(Shared<crate::StructObj>, Shared<crate::StructObj>, usize),
+}
+
+/// Two closures, macros or operatives as what `equal` looks at: their bodies,
+/// and whether everything else about them is the same.
+fn bodies<'a>(a: &'a LispVal, b: &'a LispVal) -> Option<(&'a LispVal, &'a LispVal, bool)> {
+    Some(match (a, b) {
+        (LispVal::Lambda(a), LispVal::Lambda(b)) => (
+            &*a.body,
+            &*b.body,
+            Shared::ptr_eq(&a.env, &b.env) && a.params == b.params && a.rest_param == b.rest_param,
+        ),
+        (LispVal::Macro(a), LispVal::Macro(b)) => (
+            &*a.body,
+            &*b.body,
+            Shared::ptr_eq(&a.env, &b.env) && a.params == b.params && a.rest_param == b.rest_param,
+        ),
+        (LispVal::Fexpr(a), LispVal::Fexpr(b)) => (
+            &*a.body,
+            &*b.body,
+            Shared::ptr_eq(&a.env, &b.env) && a.params == b.params,
+        ),
+        (LispVal::Vau(a), LispVal::Vau(b)) => (
+            &*a.body,
+            &*b.body,
+            Shared::ptr_eq(&a.env, &b.env)
+                && a.operands_param == b.operands_param
+                && a.env_param == b.env_param,
+        ),
+        _ => return None,
+    })
+}
+
 /// Whether `a` equals `b`, as `PartialEq for LispVal` has it, at `C(a, b)`.
 fn compare(m: &mut Meter, a: &LispVal, b: &LispVal) -> Result<bool, LispError> {
-    let mut pending: Vec<(LispVal, LispVal)> = Vec::new();
-    let mut pair = (a.clone(), b.clone());
-    loop {
-        match &pair {
+    let mut pending: Vec<Pair> = vec![Pair::Values(a.clone(), b.clone())];
+    while let Some(pair) = pending.pop() {
+        let (a, b) = match pair {
+            Pair::Values(a, b) => (a, b),
+            Pair::Fields(a, b, i) => {
+                let (Some(x), Some(y)) = (a.fields.get(i), b.fields.get(i)) else {
+                    continue;
+                };
+                m.spend(1)?;
+                let values = (x.clone(), y.clone());
+                pending.push(Pair::Fields(a, b, i + 1));
+                values
+            }
+        };
+        match (&a, &b) {
             (LispVal::String(a), LispVal::String(b)) => {
                 if a.len() != b.len() {
                     return Ok(false);
@@ -187,8 +239,8 @@ fn compare(m: &mut Meter, a: &LispVal, b: &LispVal) -> Result<bool, LispError> {
             (LispVal::Cons(a), LispVal::Cons(b)) => {
                 if !Shared::ptr_eq(a, b) {
                     m.spend(1)?;
-                    pending.push((a.cdr.clone(), b.cdr.clone()));
-                    pending.push((a.car.clone(), b.car.clone()));
+                    pending.push(Pair::Values(a.cdr.clone(), b.cdr.clone()));
+                    pending.push(Pair::Values(a.car.clone(), b.car.clone()));
                 }
             }
             (LispVal::Struct(a), LispVal::Struct(b)) => {
@@ -200,8 +252,7 @@ fn compare(m: &mut Meter, a: &LispVal, b: &LispVal) -> Result<bool, LispError> {
                     if a.fields.len() != b.fields.len() {
                         return Ok(false);
                     }
-                    let fields = a.fields.iter().cloned().zip(b.fields.iter().cloned());
-                    pending.extend(fields.rev());
+                    pending.push(Pair::Fields(a.clone(), b.clone(), 0));
                 }
             }
             (LispVal::Error(a), LispVal::Error(b)) => {
@@ -214,20 +265,27 @@ fn compare(m: &mut Meter, a: &LispVal, b: &LispVal) -> Result<bool, LispError> {
                     if a.message != b.message {
                         return Ok(false);
                     }
-                    pending.push((a.data.clone(), b.data.clone()));
+                    pending.push(Pair::Values(a.data.clone(), b.data.clone()));
                 }
             }
+            (LispVal::Wrapped(a), LispVal::Wrapped(b))
+            | (LispVal::Unwrapped(a), LispVal::Unwrapped(b)) => {
+                pending.push(Pair::Values((**a).clone(), (**b).clone()));
+            }
             (a, b) => {
-                if a != b {
+                if let Some((body_a, body_b, alike)) = bodies(a, b) {
+                    if !alike {
+                        return Ok(false);
+                    }
+                    m.spend(1)?;
+                    pending.push(Pair::Values(body_a.clone(), body_b.clone()));
+                } else if a != b {
                     return Ok(false);
                 }
             }
         }
-        match pending.pop() {
-            Some(next) => pair = next,
-            None => return Ok(true),
-        }
     }
+    Ok(true)
 }
 
 /// `a` equals `b`, paid for by `C(a, b)` under a budget.
@@ -268,11 +326,15 @@ pub(super) fn charge_tree(value: &LispVal) -> Result<(), LispError> {
 }
 
 /// The text that printing `value` produces, or enough of it to exhaust the
-/// budget: `T` does not count the names of symbols, so the text can be longer
-/// than what `T` has paid for.
+/// budget.
 fn printed(m: &Meter, value: &LispVal) -> String {
-    let affordable = m.left.saturating_sub(m.spent).saturating_mul(32);
-    crate::printer::print_limited(value, usize::try_from(affordable).unwrap_or(usize::MAX - 1))
+    crate::printer::print_limited(value, affordable(m))
+}
+
+/// The bytes of text that what is left can pay for.
+fn affordable(m: &Meter) -> usize {
+    let bytes = m.left.saturating_sub(m.spent).saturating_mul(32);
+    usize::try_from(bytes).unwrap_or(usize::MAX - 1)
 }
 
 /// `T(value)` plus `B` of its printed text.
@@ -873,8 +935,10 @@ pub(super) fn before(
                 && let Some(name) = first
                 && let Ok(form) = super::introspection::see_source_form(name, env)
             {
+                // Deep nesting indents, so the text can outgrow the form.
                 let mut text = String::new();
-                super::introspection::render_form_tree(&form, 0, &mut text);
+                let limit = affordable(&m);
+                super::introspection::render_form_tree(&form, 0, &mut text, limit);
                 m.text(text.len())?;
             }
             After::Nothing
@@ -887,6 +951,11 @@ pub(super) fn before(
             if let Some(v) = first {
                 tree(&mut m, v)?;
                 source(&mut m, first, env)?;
+                if let LispVal::Symbol(name) = v
+                    && let Some(value) = env.get(&name.borrow().name)
+                {
+                    tree(&mut m, &value)?;
+                }
                 m.text(super::introspection::describe_text(v, env).len())?;
             }
             After::Nothing
