@@ -25,10 +25,14 @@ Lamedh programs.
   reports as an error runs until memory ends; an error message names `lambda`
   where Rust names the function, and has no "did you mean"; `let`, `setq` and
   parameters can rebind `t`; `funcall` of a symbol sees global definitions
-  only. Names of the reference that are unbound here: `exit`, `explode`,
-  `implode`, `maknam`, `plist`, `index`, `evlis`, `evcon`, `hash-code`,
-  `describe`, `features`, `float-equal`, `float-lessp`, `float-greaterp`, the
-  `array-` arithmetic, and what introspects the compiler.
+  only; `evcon` and `evlis` without an environment use the one they are written
+  in, and cannot be passed to `apply`; `hash-code` gives other numbers than
+  Rust (equal values still hash alike); `array-fma!` rounds twice on floats;
+  `defun*` is always an interpreted lambda; a `read-string` parse error has no
+  position. Names of the reference that are unbound here include `exit`,
+  `read`, `read-all-positioned`, `current-environment`, `optimize`,
+  `describe`, `float-equal`, `float-lessp`, `float-greaterp`, the regular
+  expression builtins, and what introspects the compiler.
 - **Slow**: this is a definition that runs, not an implementation. Loading
   the world takes about 3 s, and a program can take some hundred times as
   long as in Rust (`examples/n-queens`: 35 s against 0.5 s, #1022).

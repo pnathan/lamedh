@@ -1,5 +1,14 @@
 # v0.5.1 — unreleased
 
+- **Lean Lamedh gains builtins that Rust has (#1017).** `define`, `defun*`,
+  `explode`, `implode`, `maknam`, `index`, `plist`, `evlis`, `evcon`,
+  `hash-code`, `set-bang`, `extension-type`, `features`, `sexpr-rename`,
+  `read-string`, the `array-` arithmetic, `array-fetch*`, `array-store*`, the
+  three UTF-8 conversions, `+host-traits+` and `+numeric-precision-model+`.
+  They are written in Lamedh (`skin/parity.lisp`); Core gains only
+  `$intern-exact`, a symbol whose name keeps its case. With `sexpr-rename` the
+  `shell`, `match`, `text`, `mime` and `regex` library files load. A property
+  list now keeps a string indicator as written. Rust behavior is unchanged.
 - **Lean Lamedh runs real programs (#1017, #1018, #1019).** `lamedh-core-ref
   --run FILE...` evaluates surface source, and `skin/lamedh FILE` runs a
   program in the default world: `skin/skin.lisp` defines the surface forms and

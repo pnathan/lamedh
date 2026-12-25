@@ -412,8 +412,8 @@
               new)))
       (error (concat who ": expected a symbol as its first argument, got " (prin1-to-string s))))))
 (def $k-indicator (lambda (who x)
-  (if (stringp x) (intern x)
-      (if (symbolp x) x
+  (if (stringp x) x
+      (if (symbolp x) (princ-to-string x)
           (error (concat who ": expected a symbol or string as its second argument, got "
                          (prin1-to-string x)))))))
 (def putp (lambda (s key v)
