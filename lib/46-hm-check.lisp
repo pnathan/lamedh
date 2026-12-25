@@ -216,6 +216,9 @@ HM-STRUCT-P (a provisional/forward-declared brand has no fields yet)."
   (let ((st (make-hash-table)))
     (sethash st 'counter 0)
     (sethash st 'subst (make-hash-table))
+    ;; The variables bound so far, newest first, so that a trial unification
+    ;; can be undone (HM-UNIFY-ALL!).
+    (sethash st 'trail nil)
     ;; Memo of schemes derived on demand through the resolver. A recorded NIL
     ;; (as the marker DYNAMIC) means "could not be derived" so it is not
     ;; re-attempted; such calls stay gradual, mirroring `Cx::derived`.
@@ -299,7 +302,9 @@ monotypes), exactly as the native arms have it."
   (if (hm-occurs-p state v ty)
       (error (concat "occurs-check: type variable ?" (princ-to-string v)
                      " occurs in itself"))
-      (progn (sethash (gethash state 'subst) v ty) nil)))
+      (progn (sethash (gethash state 'subst) v ty)
+             (sethash state 'trail (cons v (gethash state 'trail)))
+             nil)))
 
 (defun hm-force-any! (state v)
   "Force variable id V's binding to ANY, OVERWRITING any existing binding.
@@ -396,6 +401,51 @@ binding, so a variable meeting ANY is left free rather than pinned."
       ((and (eq (hm-tag wa) 'record) (eq (hm-tag wb) 'struct))
        (hm-unify-struct-row! state wb (cadr wa) (caddr wa)))
       (t (hm-clash wa wb)))))
+
+(defun hm-unify-all! (state tys)
+  "The common type of TYS, or NIL if they have none, in which case no variable
+is bound. A position that is ANY in one of them is ANY in the result:
+(list int64) and (list any) meet at (list any). Mirrors Infer::unify_all."
+  (let ((mark (gethash state 'trail))
+        (acc (hm-fresh state))
+        (ok t))
+    (mapc (lambda (ty)
+            (cond
+              ((not ok) nil)
+              ((hm-unifies-p state ty acc)
+               (setq acc (hm-with-any-of state acc ty)))
+              (t (setq ok nil))))
+          tys)
+    (if ok
+        acc
+        (let ((n (- (length (gethash state 'trail)) (length mark))))
+          (dotimes (i n)
+            (remhash (gethash state 'subst) (car (gethash state 'trail)))
+            (sethash state 'trail (cdr (gethash state 'trail))))
+          nil))))
+
+(defun hm-with-any-of (state a b)
+  "A, with ANY wherever B, already unified with it, has ANY. Mirrors
+Infer::with_any_of."
+  (let ((wa (hm-walk state a)) (wb (hm-walk state b)))
+    (cond
+      ((or (eq wa 'any) (eq wb 'any)) 'any)
+      ((not (eq (hm-tag wa) (hm-tag wb))) wa)
+      ((member (hm-tag wa) '(list array))
+       (list (car wa) (hm-with-any-of state (cadr wa) (cadr wb))))
+      ((eq (hm-tag wa) 'pair)
+       (list 'pair (hm-with-any-of state (cadr wa) (cadr wb))
+             (hm-with-any-of state (caddr wa) (caddr wb))))
+      ((eq (hm-tag wa) 'app)
+       (list 'app (cadr wa) (hm-with-any-of-all state (caddr wa) (caddr wb))))
+      (t wa))))
+
+(defun hm-with-any-of-all (state as bs)
+  "HM-WITH-ANY-OF over two argument lists, stopping at the shorter."
+  (if (or (null as) (null bs))
+      nil
+      (cons (hm-with-any-of state (car as) (car bs))
+            (hm-with-any-of-all state (cdr as) (cdr bs)))))
 
 (defun hm-clash (wa wb)
   (error (concat "cannot unify " (hm-type-name wa) " with " (hm-type-name wb))))
@@ -856,9 +906,12 @@ rejected, exactly as the native codegen path rejects it."
     ((symbolp expr) (hm-elab-symbol state tyenv expr))
     ((not (consp expr)) (if (hm-codegen-p state) (hm-unsupported-literal expr) 'any))
     (t (let ((head (car expr)) (args (cdr expr)))
-         (if (not (symbolp head))
-             (error "typed core: call head must be a symbol")
-             (hm-elab-form state tyenv head args))))))
+         (cond
+           ((symbolp head) (hm-elab-form state tyenv head args))
+           ((hm-codegen-p state) (error "typed core: call head must be a symbol"))
+           ;; `((lambda (x) ...) a)` and other computed operators: the callee's
+           ;; type is not tracked, so the call is gradual.
+           (t (hm-elab-all state tyenv expr) 'any))))))
 
 (defun hm-elab-symbol (state tyenv sym)
   (cond
@@ -958,7 +1011,91 @@ NIL. One argument only. Mirrors lower_small_numeric in src/jit/elaboration.rs."
     ((eq head 'case) (hm-elab-case-check state tyenv args))
     ((eq head 'variant-case) (hm-elab-variant-case state tyenv args))
     ((member head '(when unless)) (hm-elab-when state tyenv args))
+    ((hm-elab-scoped-form state tyenv head args) 'any)
     (t (hm-elab-call state tyenv head args))))
+
+;;; ---- forms whose operands are not all code in the caller's scope (#793) ----
+
+(def $hm-scoped-special-forms
+  '(lambda quasiquote for prog handler-case vau $vau fexpr macro label define
+    defexpr defmacro defun* defun-typed declare-typed defstruct-typed))
+
+(defun hm-elab-scoped-form (state tyenv head args)
+  "Checker-mode binders, templates and definitions, and calls of a local
+variable: elaborate the operands that are code, in their own scope, and return
+T (the form's type is ANY). NIL for any other head. Mirrors
+Cx::elab_scoped_form."
+  (cond
+    ;; A local variable in head position is what gets called, whatever its
+    ;; global namesake is, and nothing is known about its signature.
+    ((and (hm-lookup tyenv head) (not (member head $hm-scoped-special-forms)))
+     (hm-elab-all state tyenv args) t)
+    ((and (eq head 'lambda) args)
+     (hm-elab-under state tyenv (hm-binder-names (car args)) (cdr args)))
+    ((and (eq head 'quasiquote) args (null (cdr args)))
+     (hm-elab-template state tyenv (car args)))
+    ((and (member head '(for dotimes dolist)) args)
+     (hm-elab-loop-form state tyenv head (car args) (cdr args)))
+    ((and (eq head 'prog) args)
+     (hm-elab-under state tyenv (hm-binder-names (car args)) (cdr args)))
+    ((and (eq head 'handler-case) args)
+     (hm-elab state tyenv (car args))
+     (mapc (lambda (clause)
+             (if (and (consp clause) (consp (cdr clause)))
+                 (hm-elab-under state tyenv (hm-binder-names (cadr clause))
+                                (cddr clause))
+                 nil))
+           (cdr args))
+     t)
+    ((member head $hm-scoped-special-forms) t)
+    (t nil)))
+
+(defun hm-elab-under (state tyenv vars forms)
+  "Elaborate FORMS with VARS bound to ANY (nothing is known of them),
+discarding the types. Returns T."
+  (hm-elab-all state
+               (append (mapcar (lambda (v) (cons v 'any)) (reverse vars)) tyenv)
+               forms)
+  t)
+
+(defun hm-binder-names (binders)
+  "The names a list of binders introduces: a symbol, the symbol a `(name ...)`
+element starts with, and a rest variable in tail position (`(a . r)`, or `r`
+alone). Lambda-list markers are harmless."
+  (cond
+    ((null binders) nil)
+    ((symbolp binders) (list binders))
+    ((not (consp binders)) nil)
+    ((and (car binders) (symbolp (car binders)))
+     (cons (car binders) (hm-binder-names (cdr binders))))
+    ((and (consp (car binders)) (caar binders) (symbolp (caar binders)))
+     (cons (caar binders) (hm-binder-names (cdr binders))))
+    (t (hm-binder-names (cdr binders)))))
+
+(defun hm-elab-template (state tyenv form)
+  "Elaborate the operand of every UNQUOTE/UNQUOTE-SPLICING in a quasiquote
+template; the rest is data. No nesting level (KERNEL.md Part VI). Returns T."
+  (cond
+    ((not (consp form)) t)
+    ((and (member (car form) '(unquote unquote-splicing))
+          (consp (cdr form)) (null (cddr form)))
+     (hm-elab state tyenv (cadr form)) t)
+    (t (hm-elab-template state tyenv (car form))
+       (hm-elab-template state tyenv (cdr form)))))
+
+(defun hm-elab-loop-form (state tyenv head spec body)
+  "`(for (var start end [step]) body...)`, `(dotimes (var count [result])
+body...)`, `(dolist (var list [result]) body...)`: VAR is bound in the body and
+the result form only. Returns T."
+  (if (not (and (consp spec) (car spec) (symbolp (car spec))))
+      t
+      (let ((vars (list (car spec))) (rest (cdr spec)))
+        (if (or (eq head 'for) (null rest))
+            (progn (hm-elab-all state tyenv rest)
+                   (hm-elab-under state tyenv vars body))
+            (progn (hm-elab state tyenv (car rest))
+                   (hm-elab-under state tyenv vars body)
+                   (hm-elab-under state tyenv vars (cdr rest)))))))
 
 (defun hm-elab-body (state tyenv forms &optional stmt)
   "A body: every form elaborated in order, the last one's type is the result.
@@ -1218,7 +1355,7 @@ Lamedh spelling of the native `self.unify(..).is_err()` idiom. NOTE that a
 failed unification may still have extended the substitution with the bindings
 it made before the clash, exactly as the native `Infer::unify` does: neither
 implementation rolls back, and every caller that can see the difference
-reports a type error immediately afterwards."
+reports a type error immediately afterwards (HM-UNIFY-ALL! undoes it)."
   (handler-case (progn (hm-unify! state a b) t)
     (error (e) nil)))
 
@@ -1561,15 +1698,11 @@ recursion."
                   (error "`cdr` expects a list")))))))
 
 (defun hm-elab-list (state tyenv args)
-  "`(list e0 e1 ...)`: all elements unified to a -> (list a)."
-  (let ((elem (hm-fresh state)))
-    (mapc (lambda (a)
-            (let ((ta (hm-elab state tyenv a)))
-              (if (hm-unifies-p state ta elem)
-                  nil
-                  (error "`list` elements disagree"))))
-          args)
-    (list 'list (hm-walk state elem))))
+  "`(list e0 e1 ...)`: elements of one type a -> (list a); a mixed list is
+(list any)."
+  (let* ((tys (mapcar (lambda (a) (hm-elab state tyenv a)) args))
+         (elem (hm-unify-all! state tys)))
+    (list 'list (if elem (hm-walk state elem) 'any))))
 
 (defun hm-elab-null (state tyenv args)
   "`(null xs)` : (list a) -> bool."
@@ -1601,14 +1734,21 @@ recursion."
     ty))
 
 (defun hm-elab-min-max (state tyenv args)
-  "`(min a b ...)` / `(max ...)`: a numeric chain like `+`."
+  "`(min a b ...)` / `(max ...)`: a numeric chain like `+`; an integer literal
+beside a float is that float (#530)."
   (if (null args)
       (error "`min`/`max` require at least one argument")
-      (let ((ty (hm-elab state tyenv (car args))))
+      (let ((ty (hm-elab state tyenv (car args)))
+            (lits (hm-int-literal-p (car args))))
         (hm-reject-boxed! state ty)
         (mapc (lambda (a)
                 (let ((tb (hm-elab state tyenv a)))
                   (hm-reject-boxed! state tb)
+                  (cond
+                    ((and (hm-int-literal-p a) (hm-float-kind state ty))
+                     (setq tb ty))
+                    ((and lits (hm-float-kind state tb)) (setq ty tb)))
+                  (setq lits (and lits (hm-int-literal-p a)))
                   (if (hm-unifies-p state ty tb)
                       (setq ty (hm-walk state ty))
                       (error "`min`/`max`: operands disagree"))))
@@ -2018,6 +2158,10 @@ gradual frontier."
       (host (hm-apply-arrow state tyenv name host args "registered"))
       ((hm-protocol-p name) (hm-elab-protocol-call state tyenv name args))
       ((hm-declared-scheme name) (hm-elab-declared-call state tyenv name args))
+      ;; #775, #793: a macro, fexpr or VAU operative with no rule of its own.
+      ;; Nothing says its operands are evaluated once, in this scope, or at
+      ;; all, so they are not elaborated.
+      ((hm-operative-p name) 'any)
       (t (let ((derived (hm-elab-derived-call state tyenv name args)))
            (if derived
                (cdr derived)
@@ -2025,6 +2169,17 @@ gradual frontier."
                ;; arguments are still elaborated so type errors INSIDE them
                ;; surface, but left unconstrained (the callee makes no demand).
                (progn (hm-elab-all state tyenv args) 'any)))))))
+
+(defun hm-operative-p ($hm-name)
+  "Is $HM-NAME's current value a macro, a fexpr or a VAU operative? Mirrors the
+native resolver's Callee::Operative. EVAL sees this function's own parameter,
+hence a name no program uses."
+  (let ((value (handler-case (eval $hm-name) (error (e) nil))))
+    (cond
+      ((null value) nil)
+      ((macrop value) t)
+      (t (let ((src (handler-case (see-source value) (error (e) nil))))
+           (if (and (consp src) (member (car src) '(vau $vau fexpr))) t nil))))))
 
 (defun hm-apply-arrow (state tyenv name arrow args what)
   "Instantiated ARROW applied to ARGS: arity-check, then unify each argument
@@ -2771,14 +2926,15 @@ body normalization."
       (cdr (car forms))
       forms))
 
-(defun hm-lambda-source (name)
-  "(PARAMS . BODY-FORMS) for NAME's live plain lambda, or NIL.
+(defun hm-lambda-source ($hm-name)
+  "(PARAMS . BODY-FORMS) for the live plain lambda $HM-NAME names, or NIL.
+EVAL sees this function's own parameter, hence a name no program uses.
 
 Uses only SEE-SOURCE -- an existing, portable reflection primitive the
 condensation layer already depends on -- so no new host hook is needed. A
 variadic lambda, a non-lambda value and an unbound name all yield NIL: none of
 them is a plain lambda whose body this checker can see. This is exactly the
-reference host's own `checker_lambda_source` rule.
+reference host's own `checker_callee` rule.
 
 SEE-SOURCE is asked about NAME'S CURRENT VALUE, never about the symbol. That
 distinction is load-bearing, not stylistic: asked about a SYMBOL, SEE-SOURCE
@@ -2800,7 +2956,7 @@ natively compiled function's membrane, a builtin -- reports DYNAMIC rather
 than being checked through. That is the honest answer for a body this checker
 cannot see, and on such a host `condense-verdict` already asks the host, which
 reports TYPED for exactly those names."
-  (let* ((value (handler-case (eval name) (error (e) nil)))
+  (let* ((value (handler-case (eval $hm-name) (error (e) nil)))
          (src (if value
                   (handler-case (see-source value) (error (e) nil))
                   nil)))
@@ -2894,7 +3050,10 @@ DECLARED is checked first, mirroring see_type_form's own order."
         (list 'declared (hm-render-scheme declared))
         (let ((src (hm-lambda-source sym)))
           (if (null src)
-              (list 'dynamic "variadic or not a plain lambda")
+              (list 'dynamic
+                    (if (hm-host-arrow sym)
+                        "compiled by the host, so its body is not visible here"
+                        "variadic or not a plain lambda"))
               (hm-check-named sym (car src) (cdr src)))))))
 
 ;;; ==========================================================================

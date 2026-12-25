@@ -47,7 +47,7 @@ e ::= x                          variable (resolved; see Concrete syntax)
 - `handle` matches class `error` only, carrying the two-field value of
   KERNEL.md Part VIII (D8; stated here because the `class` position of the
   grammar depends on it).
-- `wrap` and `unwrap` are not terms. They are primitives (D10). #776 settled their semantics (2026-12-17): inverse on the values they accept; a bare operative applied to evaluated values is called with them as operands, not rejected; `wrap` accepts an operative that takes the caller's environment only under the explicit `:read` view, and under the default `#ignore` view only an operative whose environment parameter is `#ignore` (decision 1, final 2026-12-18). The Lean statements are in `lean/Lamedh/Spec.lean`; the reference does not implement them yet, so they are not in the table below.
+- `wrap` and `unwrap` are not terms. They are primitives (D10). #776 settled their semantics (2026-12-17): inverse on the values they accept; a bare operative applied to evaluated values is called with them as operands, not rejected; `wrap` accepts an operative that takes the caller's environment only under the explicit `:read` view, and under the default `#ignore` view only an operative whose environment parameter is `#ignore` (decision 1, final 2026-12-18). The Lean statements are in `lean/Lamedh/Spec.lean`; the reference (the Rust host) implements them as functions. They are not in the table below until the Lean evaluator is wired to them (`lean/Lamedh/Wrap.lean` defines them, unwired; its `app` still rejects an operative, where the reference and `core-eval` give it the values as operands).
 
 ### Derived forms (D1, D2)
 
@@ -110,10 +110,10 @@ Core terms: the last form of a `lambda` body, both branches of `if`, the
 last form of `seq` (`progn`), the body of `let` (`let` with dynamic binders
 included, restored when the tail chain returns; KERNEL.md:747), the body of
 a `vau`, and macro expansion. Every position that the derivation does not
-make tail is non-tail. A call through `funcall`, `apply` or a host embedding
-API gets no tail treatment (KERNEL.md:755). `eval` is stated separately: the
-reference gives it none, and #776 item 1, which would add `eval`/`apply`
-tail positions, is pending.
+make tail is non-tail. A call through `funcall` or `apply`, and `eval` in a
+given environment, are tail calls where they stand in a tail position (#776
+item 1); `eval` of one argument and a call through a host embedding API are
+not.
 
 | Term | Tail positions |
 |---|---|
@@ -135,7 +135,7 @@ tail positions, is pending.
 | `(unwind-protect e1 e2)` | none |
 | `(handle e ((class x e')...))` | none: the protected term and every clause body are non-tail |
 | `(fence (cap...) e)` | none |
-| `(prim p e...)` | none: every operand is non-tail, and `eval` through `prim` gets no tail treatment (pending #776 item 1) |
+| `(prim p e...)` | none: every operand is non-tail. `(prim eval e env)` evaluates the form as a tail call when it stands in a tail position (#776 item 1); `(prim eval e)` does not |
 
 ## Primitive table (D3)
 
@@ -176,7 +176,7 @@ or spawned world starts with every flag clear (KERNEL.md Part V).
 
 D3 names the env lookup and env define operations without fixing their symbols; the symbols
 are chosen by L7 (#917). Other primitives are specified by tests only. `wrap`
-and `unwrap` enter the table when the reference implements them (D10, #776).
+and `unwrap` enter the table when the Lean evaluator is wired to them (D10, #776).
 
 ### Library primitives (#1018)
 

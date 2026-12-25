@@ -1092,9 +1092,9 @@ impl<'a> Linter<'a> {
             return OpClass::Descend(None);
         }
         match self.env.get(op) {
-            Some(LispVal::Macro(_)) | Some(LispVal::Vau(_)) | Some(LispVal::Fexpr(_)) => {
-                OpClass::Opaque
-            }
+            Some(
+                LispVal::Macro(_) | LispVal::Vau(_) | LispVal::Fexpr(_) | LispVal::Unwrapped(_),
+            ) => OpClass::Opaque,
             Some(LispVal::Lambda(ref bx)) => {
                 let arity = FnArity {
                     min: bx.params.len(),
