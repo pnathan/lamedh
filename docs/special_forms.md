@@ -365,9 +365,11 @@ Defines a macro. Macros transform code before evaluation.
 ```
 
 **Evaluation Rule:**
-1. When macro is called, bind parameters to unevaluated arguments
-2. Evaluate macro body to produce expansion
-3. Evaluate the expansion in the caller's environment
+1. When the code around the call is defined, bind the parameters to the
+   unevaluated arguments and evaluate the macro body to produce the expansion
+2. Each time the call runs, evaluate the expansion in the caller's environment
+
+A redefined macro is expanded again at the next call (KERNEL.md Part VI).
 
 ---
 

@@ -68,7 +68,7 @@ this order:
 | `line`     | integer (1-based)   | The offending top-level form's starting line (or the parse-error line). |
 | `column`   | integer (1-based)   | Only meaningful for parse errors; otherwise `0`.           |
 | `severity` | symbol              | `warning` or `error`.                                      |
-| `kind`     | symbol              | `parse-error`, `unbound-function`, `arity-mismatch`, or `file-error`. |
+| `kind`     | symbol              | `parse-error`, `unbound-function`, `arity-mismatch`, `macro-before-definition`, or `file-error`. |
 | `symbol`   | string or `nil`     | The offending symbol, when there is one.                   |
 | `message`  | string              | A self-contained, human-readable explanation.             |
 
@@ -93,6 +93,12 @@ whose arity is statically knowable — a function defined in the checked files,
 or a plain stdlib lambda — that **cannot** match: too few required arguments,
 or too many with no `&rest`/`&key` tail. Only provable impossibilities are
 reported.
+
+**Macro used before its definition** (`macro-before-definition`, severity
+`warning`). A call of a macro that the same file defines further down. Macro
+calls are expanded when the code around them is defined, so this one was read
+as a function call and fails when it runs. Not reported when the name is a
+macro already, or when another checked file defines it too.
 
 ## The conservativeness contract (zero false positives)
 
