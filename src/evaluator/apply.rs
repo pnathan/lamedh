@@ -420,9 +420,7 @@ pub(super) fn apply(
             | BuiltinFunc::Sublis
             | BuiltinFunc::Assoc
             | BuiltinFunc::Maplist
-            | BuiltinFunc::Mapcar
-            | BuiltinFunc::Rplaca
-            | BuiltinFunc::Rplacd => apply_list_processing(builtin, args, env),
+            | BuiltinFunc::Mapcar => apply_list_processing(builtin, args, env),
 
             // Bitwise operations
             BuiltinFunc::Logor

@@ -28,10 +28,10 @@ interpreter; when in doubt, probe (`lamedh -s '<expr>'`).
    Note the reader subtlety: `'a'` is the char, `'a` is the quoted
    symbol. `string->list` yields one-character *strings*, not chars.
 
-4. **`sort`, `rplaca`, and `rplacd` do not mutate.** `sort` returns a new
-   list and leaves its argument untouched (CL's is destructive);
-   `rplaca`/`rplacd` return a new cons. `nreverse` exists but is just
-   `reverse`. State lives in hash tables, arrays, and rebinding
+4. **Cons cells are immutable.** `rplaca`, `rplacd`, `nconc` and `nreverse`
+   do not exist; calling one is an unbound-variable error that names the
+   replacement (`cons`, `append`, `reverse`). `sort` returns a new list and
+   leaves its argument untouched (CL's is destructive). State lives in hash tables, arrays, and rebinding
    (`setq`/`setf`/`push`/`pop`/`incf` all exist and work as expected).
 
 5. **Container accessors are collection-first.** `(gethash table key)` —

@@ -335,7 +335,7 @@ uses DEEP-SNAPSHOT-ROOT instead."
 ;;; hash table, record, closure, lexical frame and root environment
 ;;; reachable from the parent's globals is copied once, through one memo,
 ;;; so aliases and cycles survive in the copy. Lists and strings are
-;;; immutable in Lamedh (RPLACA/RPLACD do not mutate; ASET/STORE refuse a
+;;; immutable in Lamedh (nothing changes a cons; ASET/STORE refuse a
 ;;; string), so a list is copied only along the cells that lead to
 ;;; something mutable; pure data is shared as is. Ports, OS handles, sockets, channels and regexes are
 ;;; shared: they are handles to things outside the Lamedh heap.

@@ -34,18 +34,6 @@ fn test_pair_truncates_to_shorter() {
     });
 }
 
-// ─── ATTRIB ──────────────────────────────────────────────────────────────────
-
-#[test]
-fn test_attrib_basic() {
-    with_large_stack(|| {
-        let env = env_with_stdlib();
-        // attrib returns e (the second arg)
-        let r = eval_line("(attrib '(a b) '(c d))", &env);
-        assert_eq!(r, "(C D)");
-    });
-}
-
 // ─── PROP ────────────────────────────────────────────────────────────────────
 
 #[test]

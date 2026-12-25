@@ -90,6 +90,25 @@ const CL_ISMS: &[(&str, &str)] = &[
     ),
 ];
 
+/// List operations whose names promise to change a cons cell in place, which
+/// no Lamedh operation can do (KERNEL.md Part XII, axis 2), paired with the
+/// non-destructive replacement. Removed in 0.6 (#817).
+const REMOVED_MUTATORS: &[(&str, &str)] = &[
+    ("RPLACA", "use the value of (cons NEW (cdr X))"),
+    ("RPLACD", "use the value of (cons (car X) NEW)"),
+    ("NCONC", "use the value of APPEND"),
+    ("NREVERSE", "use the value of REVERSE"),
+    ("ATTRIB", "use the value of APPEND"),
+];
+
+/// Look up `name` (already uppercased) in the removed-mutator table.
+fn removed_mutator_hint(name: &str) -> Option<&'static str> {
+    REMOVED_MUTATORS
+        .iter()
+        .find(|(removed, _)| *removed == name)
+        .map(|(_, hint)| *hint)
+}
+
 /// Look up `name` (already uppercased) in the CL-ism table.
 fn cl_ism_hint(name: &str) -> Option<&'static str> {
     CL_ISMS
@@ -192,7 +211,8 @@ pub(crate) fn is_cl_ism(name: &str) -> bool {
 /// form Lamedh deliberately lacks, return that guidance instead of a fuzzy
 /// did-you-mean match (a targeted redirect beats a guess). Otherwise, scan
 /// `bound_names` for close matches and format up to three as a suggestion
-/// suffix. Returns an empty string when neither applies, so callers can
+/// suffix. The removed cons-mutating names (#817) get their replacement the
+/// same way. Returns an empty string when neither applies, so callers can
 /// unconditionally append the result without special-casing "no hint".
 pub fn teaching_suffix(name: &str, bound_names: impl Iterator<Item = String>) -> String {
     if let Some(hint) = cl_ism_hint(name) {
@@ -201,6 +221,9 @@ pub fn teaching_suffix(name: &str, bound_names: impl Iterator<Item = String>) ->
         // rather than repeating it: "...LOOP is Common Lisp, not Lamedh —
         // use DOTIMES, WHILE, or MAP".
         return format!(" is Common Lisp, not Lamedh — {hint}");
+    }
+    if let Some(hint) = removed_mutator_hint(name) {
+        return format!(" was removed, because cons cells are immutable \u{2014} {hint}");
     }
     format_suggestions(&did_you_mean(name, bound_names))
 }

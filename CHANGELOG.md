@@ -1,5 +1,17 @@
 # v0.5.1 — unreleased
 
+- **Breaking: `rplaca`, `rplacd`, `nconc`, `nreverse` and `attrib` are removed
+  (#817).** Their names promise to change a list in place, and cons cells are
+  immutable, so none of them ever did: `(rplaca x 9)` left `x` as it was. A
+  call is now an unbound-variable error that names the replacement, and
+  `lamedh --check` reports it. Replace `(rplaca x v)` with `(cons v (cdr x))`,
+  `(rplacd x v)` with `(cons (car x) v)`, `nconc` with `append` and `nreverse`
+  with `reverse`, and keep the value. `(attrib x e)` returned `e` and changed
+  nothing; use `append`. `mapcon` is unchanged. A program may define the names
+  itself. The SBCL and assembly hosts drop them too, and KERNEL.md Part XII no
+  longer lets a host bind them. Rust embedders: `BuiltinFunc::Rplaca` and
+  `BuiltinFunc::Rplacd` are gone.
+
 - **Breaking: a dynamic declaration governs only code elaborated after it
   (#800, #819, #1007).** `defdynamic`/`defvar` no longer changes definitions
   that already exist. Their `let` bindings, parameters and references stay

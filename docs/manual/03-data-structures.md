@@ -523,8 +523,7 @@ cons cells are immutable in Lamedh, so there is no `(setf (car x) v)`.
 ```
 
 Since Lamedh lists are immutable, `push`/`pop` work by rebinding the place
-(via `setf`), not by mutating shared structure — same caveat as `nreverse`
-below.
+(via `setf`), not by mutating shared structure.
 
 ### Sequence staples
 
@@ -549,7 +548,7 @@ Also present: `first`/`rest`/`second`/`third` (aliases for `car`/`cdr`/
 `cadr`/`caddr`), `remove`, `count`/`count-if`, `copy-list*` and
 `list-length*` (the trailing `*` marks protocol substrate — the normative
 names are `copy` and `length`; CL's bare spellings are gone),
-`reverse` (extended to strings), `nreverse` (a non-destructive alias — Lamedh
-lists can't be reversed in place), `rem` (truncating remainder, contrast
+`reverse` (extended to strings; there is no `nreverse`, because Lamedh lists
+can't be reversed in place), `rem` (truncating remainder, contrast
 `mod`), and `defparameter` (a `defdynamic` alias for defining dynamic
 variables).

@@ -794,17 +794,9 @@ into conformance incrementally, tracked honestly rather than silently:
   used one fixed literal name, so a `DOTIMES` nested inside another
   using that same name as its own loop variable would silently
   collide; it now binds a fresh `GENSYM`'d name on every expansion
-  instead. **`RPLACA`/`RPLACD` now also exist**, needing no new kernel
-  primitive at all: KERNEL.md Part XII axis 2 requires cons cells to
-  stay immutable on every host, so both must return a *new* cons cell
-  sharing the untouched half of the original rather than mutating in
-  place — precisely what a plain `CONS` of the replaced half onto the
-  untouched other half already gives, character for character, so
-  they are two one-line `lib/prelude.lisp` `DEFUN`s over existing
-  `CONS`/`CAR`/`CDR` (`file_runner_prelude` in `tests/run.sh` covers
-  both, including that `(RPLACA pair 9)` with the result discarded
-  leaves `pair` itself printing unchanged — proof it really is
-  non-destructive, not merely undocumented). The printer has no
+  instead. **`RPLACA`/`RPLACD` do not exist** (#817): KERNEL.md Part XII
+  axis 2 requires cons cells to stay immutable on every host and leaves
+  the names that promise otherwise unbound. The printer has no
   cycle detection (unreachable anyway — cons cells are immutable here).
   `PRINT` emits Part III's opaque `<lambda>` tag for a closure
   (`tests/cases/030_print_opaque.asm`); arrays are not opaque any more
@@ -1046,9 +1038,8 @@ concrete reason it landed last of the three features in its spec:
   reference-counting collector (see "Garbage collection" below), and
   the same one every early reference-counting Lisp took. In this
   kernel a cycle can only be built through `STORE` into an array or
-  record slot, or through `SET-SYMBOL-PLIST!`: `RPLACA`/`RPLACD` are
-  non-destructive `CONS`es here, so a cons cycle cannot be formed at
-  all, and closures capture by value. `tests/cases/069_rc_reclaim.asm`
+  record slot, or through `SET-SYMBOL-PLIST!`: cons cells are
+  immutable, so a cons cycle cannot be formed at all, and closures capture by value. `tests/cases/069_rc_reclaim.asm`
   pins this down as retained-not-crashed rather than leaving it
   untested.
 - **Compile-time allocations are pinned, and therefore still leak.**
@@ -1429,7 +1420,7 @@ It currently defines `DEFUN`, `NOT`, `WHEN`, `UNLESS`, `LIST`,
 `REVERSE`, `FORMAT`, `1+`/`1-`, real (variadic) global closures for
 `+`/`-`/`*`/`</`=` and `LOGAND`/`LOGIOR`/`LOGXOR`, `APPEND`, `IOTA`,
 `REDUCE`, `DOTIMES`, `EQUAL`,
-`MAPCAR`, `NUMBER->STRING`, `GETP`, `PUTP`, `RPLACA`, `RPLACD`, `DEF`,
+`MAPCAR`, `NUMBER->STRING`, `GETP`, `PUTP`, `DEF`,
 `FUNCALL`, `>`/`>=`/`<=`, `MAX`/`MIN`, `FOR-EACH`, `FILTER`, `SOME`,
 `EVERY`, `MAKE-HASH-TABLE`, `SETHASH`, `GETHASH`, `REMHASH`, `KEYS`,
 `QUASIQUOTE` (with its own `UNQUOTE`/`UNQUOTE-SPLICING` reader
