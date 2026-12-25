@@ -195,6 +195,7 @@ fn outside_every_fence_the_name_can_be_redefined() {
     });
 }
 
+#[cfg(feature = "concurrency")] // `clone-interpreter`
 #[test]
 fn a_world_built_inside_a_fence_has_the_check() {
     with_large_stack(|| {
