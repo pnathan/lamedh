@@ -279,7 +279,7 @@ The fundamental compound structure. `car` holds the head; `cdr` holds the tail
 (cons 1 '(2 3))     ; => (1 2 3)  proper list
 ```
 
-Cons cells are immutable (`RPLACA`/`RPLACD` return new cells).
+Cons cells are immutable: there is no `RPLACA` or `RPLACD`.
 
 ### 4.7 Lambda / Fexpr / Macro / Vau
 
@@ -934,8 +934,6 @@ set and wrapping semantics apply.
 | `SUBLIS` | `(sublis alist tree)` | Batch substitute |
 | `MAPCAR` | `(mapcar fn lst)` | Map function over list |
 | `MAPLIST` | `(maplist fn lst)` | Map over tails |
-| `RPLACA` | `(rplaca cons val)` | Return new cons with new car |
-| `RPLACD` | `(rplacd cons val)` | Return new cons with new cdr |
 
 ```lisp
 (car '(a b c))             ; => A
@@ -1140,7 +1138,6 @@ symbol plist.
 | `NULL` | Test for NIL |
 | `CONSP` | Test for cons cell |
 | `LISTP` | Test for list (cons or nil) |
-| `NCONC` | Alias for APPEND |
 | `COPY` | Deep copy structure |
 | `SASSOC` | Search alist with fallback thunk |
 | `MAPC` | Map for side effects (returns original list) |
@@ -1245,7 +1242,6 @@ Historical Lisp 1.5 functions:
 | Function | Description |
 |----------|-------------|
 | `PAIR` | Zip two lists (like PAIRLIS without CONS) |
-| `ATTRIB` | Append to property list |
 | `PROP` | Search property list |
 | `FLAG` | Set flag on list of symbols |
 | `REMFLAG` | Remove flag from symbols |
@@ -2376,7 +2372,7 @@ clone — creating a child frame is one refcount bump, not four.
 | Integers | Fixed-point | `i64` (64-bit signed) |
 | Strings | Limited | Full UTF-8 |
 | Hash tables | No | Yes (`make-hash-table`) |
-| `RPLACA`/`RPLACD` | Destructive | **Non-destructive** (return new cell) |
+| `RPLACA`/`RPLACD`/`NCONC`/`ATTRIB` | Destructive | Not provided: cons cells are immutable |
 | `CONS` sharing | Copy | `Rc` sharing (O(1) clone) |
 | Macros | No | Yes (`defmacro`) |
 | Fexprs | Yes (`FEXPR`) | Yes (`defexpr`) |

@@ -20,7 +20,9 @@ name: Lean
 # subset of conformance/cases is emitted by the Rust interpreter built from
 # the PR, run through lamedh-core-ref, and compared with each case's EXPECT by
 # conformance/ports/run-lean.py. The Rust build runs PR code after the guard,
-# as rust.yml does, under the same rules.
+# as rust.yml does, under the same rules. Then run-skin.py runs the programs of
+# examples/ and the whole corpus from source on Lean Lamedh with the Skin
+# (#1018), and compares them with Rust.
 #
 # Same rules as rust.yml: no secrets, `contents: read` only,
 # `persist-credentials: false` on every checkout, no caches.
@@ -92,3 +94,6 @@ jobs:
     - name: Lean reference agrees with Rust on the corpus
       working-directory: pr
       run: python3 conformance/ports/run-lean.py --bin lean/.lake/build/bin/lamedh-core-ref --corpus target/core-corpus
+    - name: Lean Lamedh agrees with Rust on real programs
+      working-directory: pr
+      run: python3 conformance/ports/run-skin.py

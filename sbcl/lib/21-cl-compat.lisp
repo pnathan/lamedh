@@ -117,11 +117,6 @@ GETHASH cannot read is not one SETF should write (issue #797)."
       (list->string (cl-reverse-aux (string->list seq) nil))
       (cl-reverse-aux seq nil)))
 
-(defun nreverse (seq)
-  "CL alias for REVERSE. Lamedh lists are immutable, so this is never
-destructive — the reversed sequence is returned and must be used."
-  (reverse seq))
-
 (defun subseq (seq start &rest maybe-end)
   "Subsequence of a list or string from START (inclusive) to END (exclusive,
 default: end of SEQ)."

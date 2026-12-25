@@ -124,16 +124,10 @@ Text APIs assume UTF-8 or lossy UTF-8 conversion.
 
 ### No Circular Structures
 
-Creating circular lists may cause infinite loops:
-
-```lisp
-;; If RPLACA/RPLACD mutated in place:
-;; (def x (cons 'a nil))
-;; (rplacd x x)  ; Circular!
-;; (length x)    ; Would hang
-```
-
-Currently RPLACA/RPLACD create new cells, avoiding this.
+Cons cells are immutable, and a cons can only refer to values that existed
+before it, so a circular list cannot be built. `RPLACA`, `RPLACD` and `NCONC`,
+which make them in other Lisps, are not provided. Use an array or a hash table
+for a structure that must refer to itself.
 
 ### Hash Table Keys
 

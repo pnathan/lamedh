@@ -84,13 +84,13 @@ open LamedhTest.Eval
 -- first error: ((lambda (f) (f (car 1) (nosuch))) cons) => Error: CAR: expected a list, got 1
 #guard run "(app (lambda (f) (dispatch (lex 0 0) (car 1) (nosuch))) (global CONS))" ==
   "ERR: CAR: expected a list, got 1"
--- An unbound operand: ((lambda (f) (f zz)) car) => Error: Unbound variable: ZZ
+-- An unbound operand: ((lambda (f) (f zz)) car) => Error: unbound variable: ZZ
 #guard run "(app (lambda (f) (dispatch (lex 0 0) zz)) (global CAR))" ==
-  "ERR: Unbound variable: ZZ"
+  "ERR: unbound variable: ZZ"
 -- Arity of a closure reached by dispatch: ((lambda (k) (k 1)) (lambda (a b) a))
---   => Error: lambda expected 2 arguments, got 1
+--   => Error: lambda: expected 2 arguments, got 1
 #guard run "(app (lambda (k) (dispatch (lex 0 0) 1)) (lambda (a b) (lex 0 0)))" ==
-  "ERR: lambda expected 2 arguments, got 1"
+  "ERR: lambda: expected 2 arguments, got 1"
 
 /-! ## eval -/
 
@@ -133,8 +133,8 @@ open LamedhTest.Eval
   "ERR: function call arguments must be a proper list, got tail 1"
 -- (eval '(1 2)) => Error: Not a function: 1
 #guard run "(prim eval (quote (1 2)))" == "ERR: Not a function: 1"
--- (eval '(nosuch 1)) => Error: Unbound variable: NOSUCH
-#guard run "(prim eval (quote (nosuch 1)))" == "ERR: Unbound variable: NOSUCH"
+-- (eval '(nosuch 1)) => Error: unbound variable: NOSUCH
+#guard run "(prim eval (quote (nosuch 1)))" == "ERR: unbound variable: NOSUCH"
 -- A head that is a keyword: (eval '(:k 1)) => Error: Not a function: the symbol :K
 #guard run "(prim eval (quote (:k 1)))" == "ERR: Not a function: the symbol :K"
 -- A non-datum value inside a form: (eval (list car ''(1 2))) => 1
@@ -210,17 +210,23 @@ are read by name. -/
 -- (eval '(or nil nil)) => ();  (eval '(or 1 (car 1))) => 1 (the rest is not evaluated)
 #guard run "(prim eval (quote (or nil nil)))" == "()"
 #guard run "(prim eval (quote (or 1 (car 1))))" == "1"
--- setq needs the elaborator (which cell it writes); the reference gives 1 for
--- (eval '(setq x 1)): outside the Core subset here.
-#guard run "(prim eval (quote (setq x 1)))" ==
-  "ERR: core error: special form SETQ in an evaluated form is outside the Core subset"
+-- (eval '(setq x 1)) => 1: by name, since the form is not elaborated (#1018)
+#guard run "(prim eval (quote (setq x 1)))" == "1"
+-- (eval '(progn (setq x 1 y 2) (cons x y))) => (1 . 2)
+#guard run "(prim eval (quote (progn (setq x 1 y 2) (cons x y))))" == "(1 . 2)"
+-- (eval '(progn (let ((x 1)) (setq x 2) x))) => 2: the nearest binding is written
+#guard run "(prim eval (quote (let ((x 1)) (setq x 2) x)))" == "2"
+#guard run "(prim eval (quote (progn (setq x 1) (let ((x 5)) (setq x 2)) x)))" == "1"
+-- a name that is no special form of Core is an ordinary operator, so the
+-- Skin can bind it (#1017)
+#guard run "(prim eval (quote (while t 1)))" == "ERR: unbound variable: WHILE"
 -- A library form (WHEN) needs the elaborator too. The reference gives 1 for (eval '(when t 1));
 -- here WHEN is an unbound name. The X1 subset rule excludes such cases (PR #963).
-#guard run "(prim eval (quote (when t 1)))" == "ERR: Unbound variable: WHEN"
+#guard run "(prim eval (quote (when t 1)))" == "ERR: unbound variable: WHEN"
 -- So does a library form as an operand of an applicative reached by dispatch:
 -- ((lambda (f) (f (when t 1))) car) => 1 in the reference.
 #guard run "(app (lambda (f) (dispatch (lex 0 0) (when t 1))) (global CAR))" ==
-  "ERR: Unbound variable: WHEN"
+  "ERR: unbound variable: WHEN"
 #guard run "(prim eval (quote (lambda)))" ==
   "ERR: core error: malformed LAMBDA in an evaluated form"
 #guard run "(prim eval (quote (let ())))" == "ERR: core error: malformed LET in an evaluated form"
@@ -250,18 +256,18 @@ are read by name. -/
 #guard run "(prim eval (quote t) (prim make-environment))" == "T"
 #guard run "(prim eval (quote car) (prim make-environment))" == "<builtin>"
 -- A fresh world sees nothing of the caller's:
--- (let ((x 1)) (eval 'x (make-environment))) => Error: Unbound variable: X
+-- (let ((x 1)) (eval 'x (make-environment))) => Error: unbound variable: X
 #guard run "(let ((x (quote 1))) (prim eval (quote x) (prim make-environment)))" ==
-  "ERR: Unbound variable: X"
+  "ERR: unbound variable: X"
 -- A definition in a fresh world does not leak:
 -- (let ((e (make-environment))) (eval '(def zz 5) e) (eval 'zz e)) => 5
--- (let ((e (make-environment))) (eval '(def zz 5) e) zz) => Error: Unbound variable: ZZ
+-- (let ((e (make-environment))) (eval '(def zz 5) e) zz) => Error: unbound variable: ZZ
 #guard run "(let ((e (prim make-environment)))
   (seq (prim environment-define (quote zz) (quote 5) (lex 0 0))
        (prim eval (quote zz) (lex 0 0))))" == "5"
 #guard run "(let ((e (prim make-environment)))
   (seq (prim environment-define (quote zz) (quote 5) (lex 0 0)) (global ZZ)))" ==
-  "ERR: Unbound variable: ZZ"
+  "ERR: unbound variable: ZZ"
 -- (eval '(def qq 3) e) returns the symbol: => QQ
 #guard run "(prim environment-define (quote qq) (quote 3) (prim make-environment))" == "QQ"
 
@@ -280,7 +286,7 @@ are read by name. -/
 #guard run "(let ((x (quote 1))) (prim environment-lookup (quote x) (prim the-environment)))" == "1"
 #guard run "(prim environment-lookup (quote car) (prim the-environment))" == "<builtin>"
 #guard run "(prim environment-lookup (quote zz) (prim the-environment))" ==
-  "ERR: Unbound variable: ZZ"
+  "ERR: unbound variable: ZZ"
 #guard run "(prim environment-lookup (quote 1) (prim the-environment))" ==
   "ERR: ENVIRONMENT-LOOKUP: expected a symbol, got 1"
 #guard run "(prim environment-lookup (quote x) (quote 1))" ==

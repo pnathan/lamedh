@@ -1,0 +1,28 @@
+# The world of a surface program in Lean Lamedh, in load order, as paths from
+# the repository root: the Skin, then CORE_FILES of src/lib.rs, unmodified.
+# conformance/ports/run-skin.py checks that the lib/ files are those of
+# CORE_FILES.
+skin/skin.lisp
+lib/00-core.lisp
+lib/01-list.lisp
+lib/02-cxr.lisp
+lib/03-meta.lisp
+lib/04-predicates.lisp
+lib/05-math.lisp
+lib/06-require.lisp
+skin/embedded.lisp
+lib/08-vau.lisp
+lib/12-control.lisp
+lib/13-functional.lisp
+lib/14-strings.lisp
+lib/15-sets-hash.lisp
+lib/16-conditions.lisp
+lib/17-arrays.lisp
+lib/18-format.lisp
+lib/21-cl-compat.lisp
+lib/46-hm-check.lisp
+lib/20-condensation.lisp
+lib/27-modules.lisp
+lib/25-variants.lisp
+lib/28-types.lisp
+lib/29-protocols.lisp

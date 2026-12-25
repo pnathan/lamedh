@@ -83,7 +83,7 @@ and the typed-JIT-related variants also live on this enum.)
 
 **Key design decisions:**
 
-- **Cons cells use `Rc<LispVal>`** (not `Box<LispVal>`), enabling O(1) structural sharing. Cloning a list head is a refcount bump, not a deep copy. This makes passing lists around cheap but also means no mutable in-place modification — `RPLACA`/`RPLACD` return new cells.
+- **Cons cells use `Rc<LispVal>`** (not `Box<LispVal>`), enabling O(1) structural sharing. Cloning a list head is a refcount bump, not a deep copy. This makes passing lists around cheap but also means no in-place modification: cons cells are immutable, and there is no `RPLACA`/`RPLACD`.
 
 - **Symbols use `Rc<RefCell<Symbol>>`** so multiple references to the same symbol share the same property list. Symbol interning ensures two occurrences of the same symbol name refer to the same `Rc`.
 
@@ -545,7 +545,9 @@ crate for `wasm32-unknown-unknown`. `conformance/cases/` is the shared corpus;
 runner and known-divergence list for each other host. Lamedh Core
 ([core.md](core.md)) is the term language under the surface forms:
 `lib/48-elaborate.lisp` elaborates to it and evaluates it (`core-eval`), and
-`lean/` defines it in Lean 4 (`lamedh-core-ref`) with theorems about it.
+`lean/` defines it in Lean 4 (`lamedh-core-ref`) with theorems about it. `skin/`
+defines the surface forms over it, so that Lean runs whole programs; what
+does not run yet is listed in `conformance/ports/skin-known-divergences.txt`.
 
 ---
 

@@ -109,6 +109,50 @@ def SimAt (n : Nat) : Prop := ∀ (s : Store) (ρ : Env) (t : Term) (K : Kont),
 
 /-! ## Lists of terms -/
 
+theorem bindParams_isSome (r : Option String) : ∀ (ps : List String) (vs : List Value) (s : Store),
+    (bindParams s ps r vs).isSome =
+      if r.isSome then decide (ps.length ≤ vs.length) else decide (ps.length = vs.length) := by
+  intro ps
+  induction ps with
+  | nil => intro vs s; cases r <;> cases vs <;> simp [bindParams]
+  | cons x ps ih =>
+    intro vs s
+    cases vs with
+    | nil => cases r <;> simp [bindParams]
+    | cons v vs =>
+      have h := ih vs s
+      simp only [bindParams]
+      split
+      · rename_i hb; rw [hb] at h; simpa using h
+      · rename_i hb; rw [hb] at h; simpa using h
+
+theorem takesArgs_eq (s : Store) (fv : Value) (vs : List Value) :
+    takesArgs s fv vs.length = (enterClosure s fv vs).isSome := by
+  unfold takesArgs enterClosure
+  cases fv with
+  | loc l =>
+    simp only
+    split
+    · rename_i ps r body cenv hc
+      rw [← bindParams_isSome r ps vs s]
+      cases bindParams s ps r vs <;> rfl
+    · rfl
+  | _ => rfl
+
+/-- `applyStep` enters the closure when it can, and otherwise applies the
+primitive or raises. -/
+theorem applyStep_eq (ρ : Env) (fv : Value) (vs : List Value) (s : Store) (K : Kont) :
+    applyStep ρ fv vs s K =
+      match enterClosure s fv vs with
+      | some c => .eval c K
+      | none =>
+        match primOf s fv with
+        | some p => primStep ρ p vs s K
+        | none => .ret (applyFn noEval ρ fv vs s) K := by
+  unfold applyStep
+  rw [takesArgs_eq]
+  cases enterClosure s fv vs <;> rfl
+
 section
 variable {n : Nat} (ih : SimAt n)
 include ih
@@ -272,7 +316,7 @@ theorem prim_sim {s : Store} (h : s.Closed) {ρ : Env} (hρ : s.IsEnv ρ) (p vs 
 
 theorem apply_sim {s : Store} (h : s.Closed) {ρ : Env} (hρ : s.IsEnv ρ) (fv vs K) :
     Sim n s (applyStep ρ fv vs s K) (applyFn (fun s ρ t => eval n s ρ t) ρ fv vs s) K := by
-  unfold applyStep
+  rw [applyStep_eq]
   cases he : enterClosure s fv vs with
   | some c =>
     obtain ⟨g, hc, h₁⟩ := enterClosure_ok h he

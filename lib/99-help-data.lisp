@@ -2652,28 +2652,6 @@ The classic Lisp 1.5 spelling.")
 ;;; ADDITIONAL LIST OPERATIONS
 ;;; ============================================================
 
-(register-doc 'rplaca
-  (list
-    (cons 'NAME 'rplaca)
-    (cons 'TYPE 'function)
-    (cons 'SYNTAX "(rplaca cons new-car)")
-    (cons 'CATEGORY 'lists)
-    (cons 'DESCRIPTION "Returns a NEW cons cell whose CAR is new-car and whose CDR is the CDR of cons. The argument is not modified: Lamedh cons cells are immutable, so unlike Lisp 1.5's destructive RPLACA this cannot alter shared structure. Use the return value. See the Lamedh manual (Lisp 1.5 differences).")
-    (cons 'EXAMPLES '(((rplaca (cons 1 2) 99) (99 . 2))
-                      ((let ((x (cons 1 2))) (rplaca x 99) x) (1 . 2))))
-    (cons 'SEE-ALSO '(rplacd car cons))))
-
-(register-doc 'rplacd
-  (list
-    (cons 'NAME 'rplacd)
-    (cons 'TYPE 'function)
-    (cons 'SYNTAX "(rplacd cons new-cdr)")
-    (cons 'CATEGORY 'lists)
-    (cons 'DESCRIPTION "Returns a NEW cons cell whose CAR is the CAR of cons and whose CDR is new-cdr. The argument is not modified: Lamedh cons cells are immutable, so unlike Lisp 1.5's destructive RPLACD this cannot create circular structure. Use the return value. See the Lamedh manual (Lisp 1.5 differences).")
-    (cons 'EXAMPLES '(((rplacd (cons 1 2) 99) (1 . 99))
-                      ((let ((x (list 1 2))) (rplacd x (list 9)) x) (1 2))))
-    (cons 'SEE-ALSO '(rplaca cdr cons))))
-
 (register-doc 'sublis
   (list
     (cons 'NAME 'sublis)
@@ -4282,7 +4260,7 @@ Grant the capability: --capability SHELL on the CLI, or (env.enable_feature \"SH
   "List manipulation"
   '(car cdr cons list append reverse length nth last member assoc
     mapcar maplist subst pairlis nthcdr efface delete
-    rplaca rplacd sublis sort make-list))
+    sublis sort make-list))
 
 (register-category 'strings
   "String operations"

@@ -262,7 +262,7 @@ theorem quote_of {s s₁ : Store} {d ops} (h : s.Closed) (hd : quoteDatum s d = 
   rw [hd] at g; exact g
 
 theorem apply_run {s fv vs b} (he : enterClosure s fv vs = some b) (ρ K) :
-    applyStep ρ fv vs s K = .eval b K := by simp only [applyStep, he]
+    applyStep ρ fv vs s K = .eval b K := by simp only [applyStep_eq, he]
 
 theorem call_enters {D a b} (hc : TailCall a b) (ha : a.Ok) : Enters D a b := by
   cases hc with

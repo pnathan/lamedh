@@ -272,9 +272,9 @@ def aRepeat (n : Nat) : String := "".pushn 'a' n
 #guard msg .atom [] == some "atom requires exactly one argument"
 #guard msg .atom [i 1, i 2] == some "atom requires exactly one argument"
 -- `null` is a one-parameter lambda in the reference
-#guard msg .null [] == some "lambda expected 1 arguments, got 0"
-#guard msg .null [i 1, i 2] == some "lambda expected 1 arguments, got 2"
-#guard msg .null [i 1, i 2, i 3] == some "lambda expected 1 arguments, got 3"
+#guard msg .null [] == some "NULL: expected 1 argument, got 0"
+#guard msg .null [i 1, i 2] == some "NULL: expected 1 argument, got 2"
+#guard msg .null [i 1, i 2, i 3] == some "NULL: expected 1 argument, got 3"
 #guard msg .sub [] == some "- requires at least one argument"
 #guard msg .lt [i 1] == some "lessp requires at least 2 args"
 #guard msg .lt [] == some "lessp requires at least 2 args"

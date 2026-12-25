@@ -39,10 +39,6 @@
 
 ;; Lisp 1.5 list functions
 
-(defun nconc (x y)
-  "Append X and Y; in this implementation equivalent to APPEND (no destructive modification)."
-  (append x y))
-
 (defun $copy-aux (x acc)
   (if (atom x)
       (reverse-aux acc x)
@@ -69,19 +65,19 @@
   ($mapc-aux fn list)
   list)
 
-;; NCONC the reversed result lists RS right to left in constant stack: the
-;; same NCONC calls, in the same order, as the nested
-;; (nconc r1 (nconc r2 ... (nconc rn nil))) form performs.
-(defun $nconc-reversed-aux (rs acc)
+;; APPEND the reversed result lists RS right to left in constant stack: the
+;; same APPEND calls, in the same order, as the nested
+;; (append r1 (append r2 ... (append rn nil))) form performs.
+(defun $append-reversed-aux (rs acc)
   (if (null rs)
       acc
-      ($nconc-reversed-aux (cdr rs) (nconc (car rs) acc))))
+      ($append-reversed-aux (cdr rs) (append (car rs) acc))))
 
 (defun $mapcon-aux (fn tail rs)
   (if (null tail)
-      ($nconc-reversed-aux rs nil)
+      ($append-reversed-aux rs nil)
       ($mapcon-aux fn (cdr tail) (cons (funcall fn tail) rs))))
 
 (defun mapcon (fn list)
-  "Apply FN to successive tails of LIST and NCONC the results."
+  "Apply FN to successive tails of LIST and APPEND the results."
   ($mapcon-aux fn list nil))

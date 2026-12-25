@@ -353,7 +353,9 @@ fn closures_tail_calls_and_recursion_agree() {
 fn cons_sharing_and_identity_agree() {
     with_large_stack(|| {
         assert_eq!(
-            same("(let* ((a (list 1 2)) (b (cons 0 a))) (list (eq (cdr b) a) (rplaca a 9) a b))"),
+            same(
+                "(let* ((a (list 1 2)) (b (cons 0 a))) (list (eq (cdr b) a) (cons 9 (cdr a)) a b))"
+            ),
             "(T (9 2) (1 2) (0 1 2)) / log ()"
         );
         assert_eq!(

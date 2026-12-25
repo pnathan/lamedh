@@ -30,8 +30,9 @@ guidance) over prior assumptions about "how Lisp works here."
 - Integers are 64-bit and **wrap** (sets the `OVERFLOW` flag; no bignums).
   `(/ 7 2)` truncates to `3`; `(/ 7.0 2)` → `3.5`. No `float`/`coerce` —
   multiply by `1.0` to convert.
-- `sort`, `rplaca`, `rplacd` are **non-destructive** (return new
-  structure); `nreverse` is just `reverse`. Mutate via hash tables, arrays,
+- Cons cells are **immutable**: there is no `rplaca`, `rplacd`, `nconc` or
+  `nreverse` (use `cons`, `append`, `reverse` and keep the value), and
+  `sort` returns a new list. Mutate via hash tables, arrays,
   `setq`/`setf`/`push`/`pop`/`incf`/`decf` (all present).
 - Container access is **collection-first**: `(gethash table key)`,
   `(aref array index)` — opposite of some CL reflexes. HOFs stay

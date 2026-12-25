@@ -420,9 +420,7 @@ pub(super) fn apply(
             | BuiltinFunc::Sublis
             | BuiltinFunc::Assoc
             | BuiltinFunc::Maplist
-            | BuiltinFunc::Mapcar
-            | BuiltinFunc::Rplaca
-            | BuiltinFunc::Rplacd => apply_list_processing(builtin, args, env),
+            | BuiltinFunc::Mapcar => apply_list_processing(builtin, args, env),
 
             // Bitwise operations
             BuiltinFunc::Logor
@@ -2329,7 +2327,11 @@ fn not_a_function(func: &LispVal, env: &Shared<Environment>) -> LispError {
                 Some(LispVal::Fexpr(_) | LispVal::Vau(_)) => format!(
                     "Not a function: the symbol {name}, which names an operative; an operative cannot be applied"
                 ),
-                _ => format!("Not a function: the symbol {name}"),
+                Some(_) => format!("Not a function: the symbol {name}"),
+                None => format!(
+                    "Not a function: the symbol {name}{}",
+                    crate::teaching_errors::removed_mutator_suffix(&name)
+                ),
             }
         }
         _ => format!("Not a function: {}", err_val(func)),
