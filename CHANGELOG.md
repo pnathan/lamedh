@@ -22,6 +22,8 @@
   each step, whatever the step did. `sort` compares in the order that `docs/fuel.md`
   fixes, and `catch` compares tags by value, as in the Rust host. **Breaking** for
   small budgets there. Macros are still expanded, and paid for, at each evaluation.
+  An integer over 64 bits, which only this host has, costs its size. An error
+  message there shows at most 60 characters of a value, as in the Rust host.
 - **Under a fuel budget, running a form again takes no time for the parts it does
   not reach (#809).** `or`, `catch`, `let` and others split the whole form each
   time, and `macro`, `fexpr`, `vau`, `defmacro` and a `lambda` in a tree-walked
