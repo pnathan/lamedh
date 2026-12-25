@@ -30,10 +30,10 @@ Lamedh programs.
   dynamic name inside a form shadows it there. A form is translated when it
   runs, so a `let` outside a call argument does not see a `defdynamic` in the
   same top-level form, and a binding form inside a call argument of older code
-  does see a later one (#1020). A macro call is expanded each time it runs, not when the code around it is
-  defined (#814), so a macro body that reads changing state shows the
-  difference, and a macro may be defined after the code that calls it. A
-  library function or special form written in the Skin is a closure or an
+  does see a later one (#1020). A name that is
+  a function when a call of it is defined, and later becomes a macro, is not
+  an error at that call, which runs the macro (#814); an expansion that never
+  ends runs until memory ends. A library function or special form written in the Skin is a closure or an
   operative, bare or wrapped, and prints as one: `funcall` is
   `<wrapped <vau>>`, so `(wrap (unwrap funcall))` needs `:read`, and `def` and
   `defexpr` have values, which `funcall` accepts. A fexpr prints as `<vau>`.

@@ -62,6 +62,9 @@ inductive KPrim where
   | internExact
   | wrap
   | unwrap
+  | scan
+  | late
+  | takesForms
 deriving Repr, DecidableEq
 
 /-- Every library primitive, in a fixed order. -/
@@ -73,7 +76,7 @@ def KPrim.all : List KPrim :=
    .store, .arrayLength, .recordNew, .recordBrand, .recordFields, .makeError,
    .errorMessage, .errorData, .write, .round, .sqrt, .makeChar,
    .stringNumber, .readString, .typedArray, .readAll,
-   .fencedP, .internExact, .wrap, .unwrap]
+   .fencedP, .internExact, .wrap, .unwrap, .scan, .late, .takesForms]
 
 /-- The Core text name of a library primitive. -/
 def KPrim.name : KPrim → String
@@ -121,6 +124,9 @@ def KPrim.name : KPrim → String
   | .fencedP => "$FENCED-P"
   | .wrap => "WRAP"
   | .unwrap => "UNWRAP"
+  | .scan => "$SCAN"
+  | .late => "$LATE-P"
+  | .takesForms => "$TAKES-FORMS-P"
 
 /-- The library primitive a name denotes, if it is one of these. -/
 def KPrim.ofName : String → Option KPrim
@@ -168,6 +174,9 @@ def KPrim.ofName : String → Option KPrim
   | "$FENCED-P" => some .fencedP
   | "WRAP" => some .wrap
   | "UNWRAP" => some .unwrap
+  | "$SCAN" => some .scan
+  | "$LATE-P" => some .late
+  | "$TAKES-FORMS-P" => some .takesForms
   | _ => none
 
 end Lamedh

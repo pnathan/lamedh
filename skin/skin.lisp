@@ -11,8 +11,9 @@
 ;;; begins with $k- is internal. Not here yet: binary32 floats and the
 ;;; transcendental functions (#1019), the compiler (#1021). lean/README.md lists the other differences.
 
+(environment-define '$k-eval eval (the-environment))
 (environment-define 'def
-  (vau (ops e) (environment-define (car ops) (eval (car (cdr ops)) e) e))
+  (vau (ops e) (environment-define (car ops) ($k-eval (car (cdr ops)) e) e))
   (the-environment))
 
 (def $k-global (the-environment))
@@ -25,10 +26,10 @@
 (def defdynamic (vau (ops e)
   (progn
     (setq $k-dynamics (cons (car ops) $k-dynamics))
-    (environment-define (car ops) (eval (car (cdr ops)) e) $k-global))))
+    (environment-define (car ops) ($k-eval (car (cdr ops)) e) $k-global))))
 (def defvar defdynamic)
 (def $k-dynamic-p (lambda (x)
-  (eval (list '$k-memq (list 'quote x) '$k-dynamics) $k-global)))
+  ($k-eval (list '$k-memq (list 'quote x) '$k-dynamics) $k-global)))
 (def $k-memq (lambda (x xs)
   (if (null xs) () (if (eq x (car xs)) t ($k-memq x (cdr xs))))))
 (def $k-any-dynamic-p (lambda (xs)
@@ -52,7 +53,7 @@
 
 ;;; Kinds
 
-(def $k-operative-p (lambda (x) (eq ($kind-of x) 'operative)))
+(def $k-operative-p $takes-forms-p)
 (def consp (lambda (x) (eq ($kind-of x) 'cons)))
 (def symbolp (lambda (x) (eq ($kind-of x) 'symbol)))
 (def stringp (lambda (x) (eq ($kind-of x) 'string)))
@@ -78,18 +79,18 @@
   (if (null xs) () (cons (list 'quote (car xs)) ($k-quote-each (cdr xs))))))
 (def $k-apply (lambda (f args) ($k-apply-in f args $k-global)))
 (def $k-apply-in (lambda (f args env)
-  (eval (cons f (if ($k-operative-p f) args ($k-quote-each args))) env)))
+  ($k-eval (cons f (if ($k-operative-p f) args ($k-quote-each args))) env)))
 ;; A function that applies F to its arguments, called from ENV: F itself unless
 ;; F, bare or wrapped, is an operative, which receives that environment. A
 ;; macro is refused, since it transforms code.
 (def $k-callable (lambda (f env)
   (if (eq ($kind-of f) 'function) f
     (if (eq ($kind-of f) 'wrapped)
-      (wrap (vau (args #ignore) (eval (cons f ($k-quote-each args)) env)))
-      (if (if ($k-operative-p f) (not (macrop f)) ())
-          (wrap (vau (args #ignore) (eval (cons f args) env)))
+      (wrap (vau (args #ignore) ($k-eval (cons f ($k-quote-each args)) env)))
+      (if (if ($k-operative-p f) (not ($k-macro-p f)) ())
+          (wrap (vau (args #ignore) ($k-eval (cons f args) env)))
           (error
-            (if (macrop f)
+            (if ($k-macro-p f)
                 "Not a function: <macro> (a macro transforms unevaluated code and cannot be applied)"
                 (concat "Not a function: " (if (symbolp f) "the symbol " "") (prin1-to-string f)
                         (if (symbolp f)
@@ -223,44 +224,49 @@
       (error "sort requires exactly two arguments: (sort list comparator)")))
   :read))
 
-;;; Macros: a macro is an operative that expands its operands and evaluates
-;;; the expansion in the caller's environment. $k-macros pairs each with its
-;;; expander.
+;;; Macros: a macro is an operative with an environment parameter named
+;;; $k-macro-env, by which Core knows it. Called from $k-expand-env it returns
+;;; the expansion; called from any other environment, it evaluates that too.
+;;; skin/expand.lisp expands the macro calls of a form before it runs (#814).
 
-(def $k-macros ())
+(def $k-expand-env (make-environment))
+(def $k-unwrap unwrap)
+(def macro (vau (ops e)
+  (let ((expander ($k-unwrap ($k-expand-eval (cons 'lambda ops) e))))
+    (vau ($k-args $k-macro-env)
+      (if (eq $k-macro-env $k-expand-env)
+          ($k-eval (cons expander $k-args))
+          ($k-expand-eval ($k-eval (cons expander $k-args)) $k-macro-env))))))
 (def $k-assq (lambda (key al)
   (if (null al) () (if (eq key (car (car al))) (car al) ($k-assq key (cdr al))))))
-(def macro (vau (ops e)
-  (let* ((expander (eval (cons 'lambda ops) e))
-         (m (vau (args env) (eval ($k-apply expander args) env))))
-    (setq $k-macros (cons (cons m expander) $k-macros))
-    m)))
-(def macrop (lambda (x)
-  (if ($k-operative-p x) (if ($k-assq x $k-macros) t ()) ())))
+(def $k-macro-p (lambda (x) (eq ($kind-of x) 'macro)))
+(def macrop $k-macro-p)
+(def $k-expansion (lambda (m form) ($k-eval (cons m (cdr form)) $k-expand-env)))
+;; Replaced by skin/expand.lisp.
+(def $k-expand-eval (lambda (form e) ($k-eval form e)))
 (def functionp (lambda (x)
   (if (if (eq ($kind-of x) 'function) t (eq ($kind-of x) 'wrapped)) t
-      (if ($k-operative-p x) (not (macrop x)) ()))))
+      (if ($k-operative-p x) (not ($k-macro-p x)) ()))))
 ;; A macro is an operative here and no operative to the program.
 (def $k-wrap wrap)
 (def wrap (lambda xs
-  (if (if (consp xs) (macrop (car xs)) ())
+  (if (if (consp xs) ($k-macro-p (car xs)) ())
       (error "WRAP: expected an operative, got <macro>")
       ($k-apply $k-wrap xs))))
-(def $k-unwrap unwrap)
 (def unwrap (lambda xs
-  (if (if (consp xs) (macrop (car xs)) ())
+  (if (if (consp xs) ($k-macro-p (car xs)) ())
       (error "UNWRAP: expected an applicative, got <macro>")
       ($k-apply $k-unwrap xs))))
 (def defmacro (vau (ops e)
-  (environment-define (car ops) (eval (cons 'macro (cdr ops)) e) e)))
+  (environment-define (car ops) ($k-eval (cons 'macro (cdr ops)) e) e)))
 (def $k-value (lambda (s)
   (handler-case (environment-lookup s $k-global) (error (c) ()))))
 (def macroexpand (lambda (form)
   (if (consp form)
       (if (symbolp (car form))
           (let ((m ($k-value (car form))))
-            (if (macrop m)
-                (macroexpand ($k-apply (cdr ($k-assq m $k-macros)) (cdr form)))
+            (if ($k-macro-p m)
+                (macroexpand ($k-expansion m form))
                 form))
           form)
       form)))
@@ -268,7 +274,7 @@
 ;; One parameter is the list of the operands; any other number of parameters
 ;; bind the operands one to one (KERNEL.md, "A fexpr").
 (def fexpr (vau (ops e)
-  (let ((f (eval (cons 'lambda ops) e)) (ps (car ops)))
+  (let ((f ($k-expand-eval (cons 'lambda ops) e)) (ps (car ops)))
     (if (consp ps) (if (consp (last ps)) (if (cdr (last ps)) ($k-fexpr-tail) ()) ())
         (if (null ps) () ($k-fexpr-tail)))
     (if ($k-memq '&rest ps)
@@ -279,15 +285,15 @@
 (def $k-fexpr-tail (lambda ()
   (error "fexpr parameter list is (args env) — it takes no rest tail")))
 (def defexpr (vau (ops e)
-  (environment-define (car ops) (eval (cons 'fexpr (cdr ops)) e) e)))
+  (environment-define (car ops) ($k-eval (cons 'fexpr (cdr ops)) e) e)))
 
 ;; There is no nesting level: an unquote inside an inner quasiquote belongs to
 ;; the outer one too (KERNEL.md Part VI).
 (def $k-qq (lambda (x e)
   (if (consp x)
-      (if (eq (car x) 'unquote) (eval (car (cdr x)) e)
+      (if (eq (car x) 'unquote) ($k-eval (car (cdr x)) e)
           (if (if (consp (car x)) (eq (car (car x)) 'unquote-splicing) ())
-              (append (eval (car (cdr (car x))) e) ($k-qq (cdr x) e))
+              (append ($k-eval (car (cdr (car x))) e) ($k-qq (cdr x) e))
               (cons ($k-qq (car x) e) ($k-qq (cdr x) e))))
       x)))
 (def quasiquote (vau (ops e) ($k-qq (car ops) e)))
@@ -295,7 +301,7 @@
 ;;; Loops and exits
 
 (def $k-while (lambda (test body e)
-  (if (eval test e) (progn (eval body e) ($k-while test body e)) ())))
+  (if ($k-eval test e) (progn ($k-eval body e) ($k-while test body e)) ())))
 (def while (vau (ops e)
   (if (consp ops) () (error "while requires a condition and a body"))
   ($k-while (car ops) (cons 'progn (cdr ops)) e)))
@@ -303,30 +309,30 @@
   (if (if (< 0 step) (> i end) (< i end)) ()
       (progn
         (if ($k-dynamic-p var)
-            (eval (list 'setq var i) e)
+            ($k-eval (list 'setq var i) e)
             (environment-define var i e))
-        (eval body e)
+        ($k-eval body e)
         ($k-for var (+ i step) end step body e)))))
 (def for (vau (ops e)
   (let* ((spec (car ops))
          (var (car spec))
-         (start (eval (car (cdr spec)) e))
-         (end (eval (car (cdr (cdr spec))) e))
-         (step (if (cdr (cdr (cdr spec))) (eval (car (cdr (cdr (cdr spec)))) e) 1))
+         (start ($k-eval (car (cdr spec)) e))
+         (end ($k-eval (car (cdr (cdr spec))) e))
+         (step (if (cdr (cdr (cdr spec))) ($k-eval (car (cdr (cdr (cdr spec)))) e) 1))
          (body (cons 'progn (cdr ops))))
     (if ($k-dynamic-p var)
         ;; A let of var, translated now, is the dynamic binding.
-        (eval (list 'let (list (list var start))
+        ($k-eval (list 'let (list (list var start))
                     (list $k-for (list 'quote var) start end step
                           (list 'quote body) (list 'the-environment)))
               e)
         ($k-for var start end step body (make-environment e))))))
 
 (def block (vau (ops e)
-  (catch (list '$k-block (car ops)) (eval (cons 'progn (cdr ops)) e))))
+  (catch (list '$k-block (car ops)) ($k-eval (cons 'progn (cdr ops)) e))))
 (def return-from (vau (ops e)
-  (throw (list '$k-block (car ops)) (eval (car (cdr ops)) e))))
-(def return (vau (ops e) (throw '$k-return (eval (car ops) e))))
+  (throw (list '$k-block (car ops)) ($k-eval (car (cdr ops)) e))))
+(def return (vau (ops e) (throw '$k-return ($k-eval (car ops) e))))
 (def go (vau (ops e) (throw '$k-go (list (car ops)))))
 (def $k-label (lambda (label body)
   (if (null body)
@@ -335,7 +341,7 @@
 (def $k-prog (lambda (items body e)
   (if (null items) ()
       (if (symbolp (car items)) ($k-prog (cdr items) body e)
-          (let ((jump (catch '$k-go (progn (eval (car items) e) ()))))
+          (let ((jump (catch '$k-go (progn ($k-eval (car items) e) ()))))
             ($k-prog (if jump ($k-label (car jump) body) (cdr items)) body e))))))
 (def $k-prog-vars (lambda (vars)
   (mapcar (lambda (v)
@@ -347,7 +353,7 @@
 (def prog (vau (ops e)
   (if ($k-any-dynamic-p (car ops))
       ;; A let of the variables, translated now, binds the dynamic ones.
-      (eval (list 'let ($k-prog-vars (car ops))
+      ($k-eval (list 'let ($k-prog-vars (car ops))
                   (list $k-run-prog (list 'quote (cdr ops)) (list 'the-environment)))
             e)
       (let ((frame (make-environment e)))
@@ -355,12 +361,12 @@
                 ($k-prog-vars (car ops)))
         ($k-run-prog (cdr ops) frame)))))
 (def errorset (vau (ops e)
-  (let ((form (eval (car ops) e)))
-    (handler-case (list (eval form e)) (error (c) ())))))
+  (let ((form ($k-eval (car ops) e)))
+    (handler-case (list ($k-expand-eval form e)) (error (c) ())))))
 (def label (vau (ops e)
   (let ((frame (make-environment e)))
-    (environment-define (car ops) (eval (car (cdr ops)) frame) frame)
-    (eval (car ops) frame))))
+    (environment-define (car ops) ($k-eval (car (cdr ops)) frame) frame)
+    ($k-eval (car ops) frame))))
 
 ;;; Numbers
 
@@ -514,7 +520,7 @@
     (if (eq name 't) (error "DEF: cannot rebind the constant T") ())
     (if (eq (substring (princ-to-string name) 0 1) ":")
         (error (concat "DEF: cannot bind the keyword " (princ-to-string name))) ())
-    (let ((value (eval (car (cdr ops)) e)) (doc (if (eq n 3) (car (cdr (cdr ops))) ())))
+    (let ((value ($k-eval (car (cdr ops)) e)) (doc (if (eq n 3) (car (cdr (cdr ops))) ())))
       (if (eq n 3)
           (if (stringp doc) (putp name "docstring" doc) (error "docstring must be a string"))
           ())
@@ -710,9 +716,9 @@
                              (prin1-to-string (car names)))))
           (error "with-capabilities: capability list must be a proper list")))))
 (def with-capabilities (vau (ops e)
-  (let ((names (eval (car ops) e)))
+  (let ((names ($k-eval (car ops) e)))
     ($k-capability-names names)
-    (eval (cons 'with-capabilities (cons (list 'quote names) (cdr ops))) e))))
+    ($k-eval (cons 'with-capabilities (cons (list 'quote names) (cdr ops))) e))))
 
 ;;; Files are an input of the run (lean/Main.lean, #1021). $HOST-FILES maps a
 ;;; path to its text, to ABSENT when the host has no such file, or to
@@ -833,7 +839,7 @@
 (def $module-search-paths (lambda () ()))
 (def $k-load (lambda (forms)
   (if (null forms) ()
-      (progn (eval (car forms) $k-global) ($k-load (cdr forms))))))
+      (progn ($k-expand-eval (car forms) $k-global) ($k-load (cdr forms))))))
 (def $eval-module-source (lambda (name source) ($k-load ($read-all source))))
 
 ;;; (exit [n]) leaves the program: a throw that the runner takes, so unlike the
@@ -861,5 +867,5 @@
       params)))
 (def $k-defun-untyped (vau (ops e)
   (let ((name (if (consp (car ops)) (car (car ops)) (car ops))))
-    (eval (cons 'defun (cons name (cons ($k-untyped (car (cdr ops))) (cdr (cdr ops))))) e))))
+    ($k-expand-eval (cons 'defun (cons name (cons ($k-untyped (car (cdr ops))) (cdr (cdr ops))))) e))))
 (def defun-typed $k-defun-untyped)

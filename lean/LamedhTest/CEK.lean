@@ -266,6 +266,15 @@ theorem allocList_good (vs : List Value) : ∀ {s : Store}, s.Closed → Good s 
   | nil => intro s h; exact Good.refl h
   | cons v vs ih => intro s h; exact (ih h).trans (alloc_good (ih h).1 _ trivial)
 
+theorem allocCode_good (cs : List CodeCell) :
+    ∀ {s : Store}, s.Closed → Good s (allocCode s cs) := by
+  induction cs with
+  | nil => intro s h; exact Good.refl h
+  | cons c cs ih =>
+    intro s h
+    have h₁ := alloc_good h c.cell (by cases c <;> trivial)
+    exact h₁.trans (ih h₁.1)
+
 theorem bindParams_good {ps r vs} : ∀ {s : Store} {bs s₁}, s.Closed →
     bindParams s ps r vs = some (bs, s₁) → Good s s₁ := by
   induction ps generalizing vs with
@@ -356,6 +365,7 @@ theorem kapply_good (p : KPrim) (vs : List Value) {s : Store} (h : s.Closed) :
   case fail => exact raise_good h _
   case list vs => exact allocList_good vs h
   case datum d => exact quoteDatum_good d h
+  case code cs v => exact allocCode_good cs h
   case setArray =>
     split
     · exact box_good h (by assumption) (fun _ _ => Cell.noConfusion) (.inl ⟨_, _, rfl⟩)

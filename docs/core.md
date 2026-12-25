@@ -193,6 +193,7 @@ builtin of that name, with its arity and its error messages.
 | environments | `environment-set!` (`(environment-set! sym v env)`: assign the nearest binding, else bind in `env`) |
 | symbols and kinds | `intern`, `$kind-of` |
 | operatives | `wrap`, `unwrap` (#776; laws in `lean/Lamedh/Spec.lean`) |
+| code | `$scan`, `$late-p`, `$takes-forms-p`: how the Skin expands macros when code is defined (#814, `lean/Lamedh/Expand.lean`) |
 | strings | `concat`, `substring`, `string-length*`, `string->codes`, `codes->string`, `princ-to-string`, `prin1-to-string` |
 | integers | `/`, `mod`, `remainder`, `>`, `logand`, `logior`, `logxor`, `ash` |
 | hash tables | `make-hash-table`, `gethash`, `sethash`, `remhash`, `keys` |

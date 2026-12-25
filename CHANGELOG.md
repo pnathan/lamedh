@@ -79,10 +79,10 @@
 - **Lean Lamedh has `wrap`, `unwrap` and `#ignore` (#776).** They answer as in
   Rust, with the same messages. `funcall`, `apply`, `mapcar`, `maplist` and
   `sort` accept an operative there too and give it the caller's environment.
-  `evcon` and `evlis` are functions, so they can be passed to those. The laws of `wrap` and `unwrap` are now proved of the
-  evaluator itself, and the proof that tail calls take no stack covers
-  operatives applied to values and `eval` in a given environment. Rust behavior
-  is unchanged, except that the `elaborate` library puts programs with
+  `evcon` and `evlis` are functions, so they can be passed to those. The laws
+  of `wrap` and `unwrap` are now proved of the evaluator itself, and the proof
+  that tail calls take no stack covers operatives applied to values and `eval`
+  in a given environment. Rust behavior is unchanged, except that the `elaborate` library puts programs with
   `#ignore` in the Core subset.
 - **Breaking: the option helper `unwrap` is now `unwrap-option` (#776).** The
   name `unwrap` belongs to the inverse of `wrap`. Replace `(unwrap opt)` with
@@ -111,6 +111,11 @@
   Rust embedders: `Code::Call` has no `expansion` field, `Code::MacroCall` and
   `MacroSite` replace `CachedExpansion`, and `LispVal` gains `Code`, which
   appears only inside code the evaluator has prepared.
+- **Lean Lamedh expands macros at definition too (#814).** When a call
+  expands, what a redefinition does, and the error for a macro defined after
+  its caller are as in Rust. The world loads in 1.8 s instead of 1.6 s, and
+  `eval` of a small list built at run time is up to 60% slower. The SBCL and
+  assembly hosts still expand a call when it runs.
 
 - **Breaking: `let` binds in parallel in compiled code (#789).** The typed
   elaborator bound `let` like `let*`, so in a compiled function an initializer

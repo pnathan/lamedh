@@ -144,6 +144,7 @@ def runForms (lib path : String) (table : Option Nat) (ρ : Env) :
     List Datum.Datum → Store → IO (Except UInt32 Store)
   | [], s => return .ok s
   | d :: ds, s => do
+    let d := Skin.topForm s ρ d
     let r ← match table with
       | none => pure (Skin.runForm stepLimit s ρ d)
       | some _ => runSupplied (fun _ => true) lib table s ρ d
@@ -173,7 +174,7 @@ def valueText (lib : String) (table : Option Nat) (s : Store) (ρ : Env) (ds : L
   let mut s := s
   let mut text := ""
   for d in ds do
-    match ← runSupplied (·.startsWith "lib:") lib table s ρ d with
+    match ← runSupplied (·.startsWith "lib:") lib table s ρ (Skin.topForm s ρ d) with
     | some (.ok v s₁) => text := prin1 s₁ v; s := s₁
     | some (.err c s₁) => return ("ERROR", conditionText s₁ c)
     | some (.throw tag _ s₁) => return ("ERROR", s!"no catch for tag {prin1 s₁ tag}")

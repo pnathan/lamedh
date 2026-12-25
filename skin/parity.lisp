@@ -28,7 +28,7 @@
   (let ((name (car pair)))
     (if (symbolp name) () (error "Definition name must be a symbol"))
     ($k-bindable "DEFINE" name)
-    (let ((v (eval (car (cdr pair)) e)))
+    (let ((v ($k-expand-eval (car (cdr pair)) e)))
       (environment-define name v e)
       (putp name "EXPR" v)
       name))))
@@ -39,7 +39,7 @@
   ($k-proper "DEFINE" ops)
   (if (eq ($k-len ops 0) 1) () (error "DEFINE takes a list of definitions"))
   (let* ((arg (car ops))
-         (pairs (if (if (consp arg) (eq (car arg) 'quote) ()) (eval arg e) arg)))
+         (pairs (if (if (consp arg) (eq (car arg) 'quote) ()) ($k-eval arg e) arg)))
     ($k-proper "DEFINE definitions" pairs)
     ($k-define-all pairs e ()))))
 
@@ -103,7 +103,7 @@
       (mapcar (lambda (p)
                 ($k-bindable (concat "defun* " (princ-to-string name) ": Error: lambda") p))
               (car split))
-      (environment-define name (eval (cons 'lambda (cons (car split) body)) e) e)
+      (environment-define name ($k-expand-eval (cons 'lambda (cons (car split) body)) e) e)
       (if doc (putp name "docstring" doc) ())
       name))))
 
@@ -170,8 +170,8 @@
             (if (eq ($k-len clause 0) 2) ()
                 (error (concat "EVCON: each clause must be (test value), got "
                                (prin1-to-string clause))))
-            (if (eval (car clause) env)
-                (eval (car (cdr clause)) env)
+            (if ($k-expand-eval (car clause) env)
+                ($k-expand-eval (car (cdr clause)) env)
                 ($k-evcon (cdr clauses) env)))
           (error (concat "EVCON: clauses must be a proper list, got tail "
                          (prin1-to-string clauses)))))))
@@ -180,7 +180,7 @@
   :read))
 (def $k-evlis (lambda (forms env acc)
   (if (null forms) ($k-rev acc ())
-      ($k-evlis (cdr forms) env (cons (eval (car forms) env) acc)))))
+      ($k-evlis (cdr forms) env (cons ($k-expand-eval (car forms) env) acc)))))
 (def evlis (wrap (vau (ops e)
   (let ((a ($k-env-arg "EVLIS" ops e)))
     ($k-proper () (car a))
