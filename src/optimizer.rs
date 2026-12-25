@@ -25,7 +25,7 @@
 //!   is known to be a number. `OPTIMIZE-FORM` applies them to `INT64`
 //!   parameters of `DEFUN-TYPED`.
 //! - Any transform requiring side-effect evaluation
-//! - Macro expansion (done lazily at eval time so redefinition works)
+//! - Macro expansion (done when a form is elaborated, `evaluator/expand.rs`)
 
 use crate::environment::Environment;
 use crate::{LispError, LispVal, Shared, SharedCell, Symbol};

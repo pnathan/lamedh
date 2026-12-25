@@ -2290,6 +2290,16 @@ impl Jit {
         if fields.is_empty() {
             return Err(format!("struct `{name}` must have at least one field"));
         }
+        // Before anything is registered: an accessor in the registry answers
+        // for its name in compiled callers, whatever the global holds (#783).
+        for (field, _) in &fields {
+            let accessor = format!("{name}-{field}");
+            if crate::environment::fence_refuses(&accessor) {
+                return Err(format!(
+                    "struct `{name}`: accessor {accessor} is locked inside a fence"
+                ));
+            }
+        }
 
         let def = Rc::new(StructDef {
             name: name.clone(),

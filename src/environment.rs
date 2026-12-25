@@ -82,6 +82,26 @@ pub(crate) fn global_write_epoch() -> u64 {
     GLOBAL_WRITES.with(|c| c.get())
 }
 
+/// The one global a guard fence locks: the check that module code places in
+/// front of its own operations (#783).
+pub(crate) const LOCKED_CHECK: &str = "REQUIRE-CAPABILITY";
+
+/// Must a definition of `name` be refused now? For the forms that also record
+/// a definition elsewhere, such as the typed registry that compiled callers
+/// read, and so must refuse it before they start.
+pub(crate) fn fence_refuses(name: &str) -> bool {
+    name == LOCKED_CHECK && crate::evaluator::core::inside_fence()
+}
+
+/// Is `sym`'s global binding locked now? Only an existing binding is, and only
+/// inside a fence, so a world built inside one can still install the builtin.
+/// Every write to a global value cell that a program can aim at a name of its
+/// choice asks this. (`DEFDYNAMIC` refuses the name outright, so the dynamic
+/// binding paths never see it.)
+fn fence_locks(sym: &Symbol) -> bool {
+    sym.value.is_some() && fence_refuses(&sym.name)
+}
+
 /// RAII guard for a shallow dynamic (special) variable binding.
 ///
 /// On construction the current value in the symbol's global value cell is saved
@@ -517,19 +537,43 @@ impl fmt::Debug for OsPolicy {
     }
 }
 
-/// Default reader `#+`/`#-` feature names for the Rust reference host
-/// (issue #459): one host-identity symbol plus a capability symbol for
-/// each Part XII reader-extension-timing axis item this reference already
-/// implements (CL-radix literals `#x`/`#b`/`#o`, float literals, nesting
-/// `#| |#` block comments). Kept as a plain slice (not a KERNEL.md-wide
-/// registry) — see the reader module doc comment for why this stays
-/// independent of the `+HOST-TRAITS+` registry #463 proposes.
-const DEFAULT_READER_FEATURES: &[&str] = &[
-    "RUST",
-    "READER-FLOATS",
-    "READER-RADIX",
-    "READER-BLOCK-COMMENTS",
-];
+/// Default host feature names of the Rust reference host (issues #459,
+/// #1049): what `#+`/`#-` test and `(host-features)` returns. They describe
+/// the build and its compilation target, never the running machine and never
+/// a capability grant (that is `features`).
+///
+/// - the implementation: `LAMEDH`, `RUST`;
+/// - the operating system: `std::env::consts::OS` (`LINUX`, `MACOS`,
+///   `WINDOWS`, ...; none on `wasm32-unknown-unknown`), plus `UNIX`;
+/// - the architecture: `X86-64`, `AARCH64`, `WASM32`, ...;
+/// - optional facilities compiled in: `THREADS`, `SOCKETS`, `TLS`, `JIT`;
+/// - reader extensions: `READER-FLOATS`, `READER-RADIX`,
+///   `READER-BLOCK-COMMENTS`.
+fn default_reader_features() -> HashSet<String> {
+    let mut names = vec![
+        "LAMEDH".to_string(),
+        "RUST".to_string(),
+        "READER-FLOATS".to_string(),
+        "READER-RADIX".to_string(),
+        "READER-BLOCK-COMMENTS".to_string(),
+    ];
+    if !std::env::consts::OS.is_empty() {
+        names.push(std::env::consts::OS.to_uppercase());
+    }
+    names.push(std::env::consts::ARCH.replace('_', "-").to_uppercase());
+    for (present, name) in [
+        (cfg!(unix), "UNIX"),
+        (cfg!(feature = "concurrency"), "THREADS"),
+        (cfg!(not(target_arch = "wasm32")), "SOCKETS"),
+        (cfg!(feature = "net-tls"), "TLS"),
+        (cfg!(feature = "jit"), "JIT"),
+    ] {
+        if present {
+            names.push(name.to_string());
+        }
+    }
+    names.into_iter().collect()
+}
 
 impl SharedState {
     /// Record that `id` is bound in some non-root frame (see `locally_bound`).
@@ -568,12 +612,7 @@ impl SharedState {
             has_dynamic: Cell::new(false),
             proclamations: Cell::new(0),
             features: SharedCell::new(HashSet::new()),
-            reader_features: SharedCell::new(
-                DEFAULT_READER_FEATURES
-                    .iter()
-                    .map(|s| s.to_string())
-                    .collect(),
-            ),
+            reader_features: SharedCell::new(default_reader_features()),
             jit: SharedCell::new(crate::jit::Jit::new()),
             reader_depth_limit: Cell::new(crate::reader::DEFAULT_READER_DEPTH),
             locally_bound: SharedCell::new(Vec::new()),
@@ -1147,6 +1186,10 @@ impl Environment {
             "CAPABILITY-MASK-ALLOWS-P".to_string(),
             LispVal::Builtin(BuiltinFunc::CapMaskAllowsP),
         );
+        env.set(
+            LOCKED_CHECK.to_string(),
+            LispVal::Builtin(BuiltinFunc::RequireCapability),
+        );
         env.set("APPEND".to_string(), LispVal::Builtin(BuiltinFunc::Append));
         env.set(
             "DECLARE-INSTANCE!".to_string(),
@@ -1225,6 +1268,10 @@ impl Environment {
         env.set(
             "FEATURE-ENABLED-P".to_string(),
             LispVal::Builtin(BuiltinFunc::FeatureEnabledP),
+        );
+        env.set(
+            "HOST-FEATURES".to_string(),
+            LispVal::Builtin(BuiltinFunc::HostFeatures),
         );
         env.set(
             "FEATURES".to_string(),
@@ -2440,9 +2487,13 @@ impl Environment {
         sym.borrow().value.clone()
     }
 
-    /// Write a global binding into the symbol value cell, by name.
+    /// Write a global binding into the symbol value cell, by name. A name the
+    /// current fence locks ([`fence_locks`]) keeps its value.
     pub(crate) fn global_set(&self, name: &str, val: LispVal) {
         let sym = self.shared.symbols.borrow_mut().intern(name);
+        if fence_locks(&sym.borrow()) {
+            return;
+        }
         sym.borrow_mut().value = Some(val);
         note_global_write();
     }
@@ -2483,6 +2534,9 @@ impl Environment {
             .get_symbol(&name)
             .is_some_and(|c| Shared::ptr_eq(&c, &target));
         let old = target.borrow().value.clone();
+        if fence_locks(&target.borrow()) {
+            return (old, interned_here);
+        }
         target.borrow_mut().value = Some(val);
         note_global_write();
         (old, interned_here)
@@ -3437,6 +3491,17 @@ impl Environment {
     /// [`Environment::binder_id`], so SETQ on a gensym writes the gensym's
     /// own cell/frame entry instead of minting an interned twin (#285).
     pub fn update_sym(env: &Shared<Environment>, sym: &Shared<SharedCell<Symbol>>, val: LispVal) {
+        Self::try_update_sym(env, sym, val);
+    }
+
+    /// [`Environment::update_sym`], returning false when the write would reach
+    /// a global binding the current fence locks ([`fence_locks`]); the binding
+    /// then keeps its value.
+    pub(crate) fn try_update_sym(
+        env: &Shared<Environment>,
+        sym: &Shared<SharedCell<Symbol>>,
+        val: LispVal,
+    ) -> bool {
         let (is_dynamic, own_id) = {
             let s = sym.borrow();
             (env.is_special(&s), s.id)
@@ -3457,7 +3522,7 @@ impl Environment {
                 let name = sym.borrow().name.clone();
                 env.global_set(&name, val);
             }
-            return;
+            return true;
         }
         // Canonical symbol + id, then the same walk as `update_lexical`.
         let canon = if canonical_here {
@@ -3473,15 +3538,18 @@ impl Environment {
         loop {
             if current_env.is_root() {
                 if canon.borrow().value.is_some() {
+                    if fence_locks(&canon.borrow()) {
+                        return false;
+                    }
                     let old = canon.borrow_mut().value.replace(val);
                     note_global_write();
                     Self::retire_rebound_sym(env, &canon, old);
-                    return;
+                    return true;
                 }
                 break;
             }
             if current_env.frame_update_existing(id, &val) {
-                return;
+                return true;
             }
             match current_env.parent.as_deref() {
                 Some(p) => current_env = p,
@@ -3495,6 +3563,7 @@ impl Environment {
         } else {
             env.set_id(id, val);
         }
+        true
     }
 
     /// [`Self::retire_rebound`] after a SETQ wrote `canon`'s global cell,
@@ -3555,6 +3624,9 @@ impl Environment {
             if current_env.is_root() {
                 // Root storage is the symbol value cell.
                 if sym.borrow().value.is_some() {
+                    if fence_locks(&sym.borrow()) {
+                        return;
+                    }
                     sym.borrow_mut().value = Some(val);
                     note_global_write();
                     return;
@@ -3797,7 +3869,7 @@ impl Environment {
     /// leading `:` stripped if present) to this environment chain. A host
     /// embedding this library calls this at startup to declare its own
     /// identity (`"sbcl"`, `"lamedh-asm"`) or capabilities beyond this
-    /// reference's [`DEFAULT_READER_FEATURES`] defaults.
+    /// reference's default names.
     pub fn enable_reader_feature(&self, name: &str) {
         self.shared
             .reader_features
@@ -4102,7 +4174,7 @@ impl Environment {
     /// [`Environment::with_stdlib`] relies on; callers must fall back to a
     /// full fresh load on `Err`.
     pub fn fork_world(proto: &Shared<Environment>) -> Result<Shared<Environment>, String> {
-        worldfork::WorldCopier::new().copy_env(proto)
+        worldfork::WorldCopier::new().copy_world(proto)
     }
 }
 
@@ -4111,7 +4183,7 @@ impl Environment {
 /// so it can reach `SharedState`'s and `SymbolTable`'s private fields.
 mod worldfork {
     use super::*;
-    use crate::{Code, ErrorObj, Fexpr, Lambda, Macro, StructObj, TypedArrayObj, Vau};
+    use crate::{Code, ErrorObj, Fexpr, Lambda, Macro, MacroSite, StructObj, TypedArrayObj, Vau};
 
     /// Memo map keyed by prototype allocation address, using the crate's
     /// fast integer hasher — the copier does one lookup+insert per copied
@@ -4133,6 +4205,11 @@ mod worldfork {
         tables: PtrMap<Shared<SharedCell<HashMap<LispVal, LispVal>>>>,
         arrays: PtrMap<Shared<SharedCell<Vec<LispVal>>>>,
         typed_arrays: PtrMap<Shared<TypedArrayObj>>,
+        /// Macros keep their identity: a [`Code::MacroCall`] compares it.
+        macros: PtrMap<Shared<Macro>>,
+        /// Macro calls whose sites are still to be copied: (original, copy).
+        /// Deferred, because the code of a macro may call the macro itself.
+        sites: Vec<(Shared<Code>, Shared<Code>)>,
     }
 
     impl WorldCopier {
@@ -4149,7 +4226,61 @@ mod worldfork {
                 arrays: PtrMap::default(),
                 tables: PtrMap::default(),
                 typed_arrays: PtrMap::default(),
+                macros: PtrMap::default(),
+                sites: Vec::new(),
             }
+        }
+
+        /// Copy the world that `proto` belongs to.
+        pub(super) fn copy_world(
+            mut self,
+            proto: &Shared<Environment>,
+        ) -> Result<Shared<Environment>, String> {
+            let env = self.copy_env(proto)?;
+            while let Some((old, new)) = self.sites.pop() {
+                if let (Code::MacroCall { site: from, .. }, Code::MacroCall { site: to, .. }) =
+                    (&*old, &*new)
+                {
+                    let from = from.borrow();
+                    let expanded = match &from.expanded {
+                        Some(m) => Some(self.copy_macro(m)?),
+                        None => None,
+                    };
+                    let code = match &from.code {
+                        Some(c) => Some(self.copy_code(c)?),
+                        None => None,
+                    };
+                    *to.borrow_mut() = MacroSite { expanded, code };
+                }
+            }
+            Ok(env)
+        }
+
+        fn copy_macro(&mut self, m: &Shared<Macro>) -> Result<Shared<Macro>, String> {
+            let key = Shared::as_ptr(m) as usize;
+            if let Some(hit) = self.macros.get(&key) {
+                return Ok(hit.clone());
+            }
+            let copied = Macro {
+                dynamic_params: m.dynamic_params.clone(),
+                elaborated_at: m.elaborated_at,
+                params: m.params.clone(),
+                rest_param: m.rest_param.clone(),
+                body: Box::new(self.copy_val(&m.body)?),
+                env: self.copy_env(&m.env)?,
+                param_ids: m.param_ids.clone(),
+                rest_param_id: m.rest_param_id,
+                compiled: match &m.compiled {
+                    Some(c) => Some(self.copy_code(c)?),
+                    None => None,
+                },
+            };
+            // Copying the environment may have copied this macro too.
+            Ok(self
+                .macros
+                .entry(key)
+                .or_insert_with(|| Shared::new(copied))
+                .clone())
         }
 
         /// Copy the globally shared interpreter state (symbol table, dynamic
@@ -4472,20 +4603,8 @@ mod worldfork {
                         None => None,
                     },
                 })),
-                LispVal::Macro(m) => LispVal::Macro(Shared::new(Macro {
-                    dynamic_params: m.dynamic_params.clone(),
-                    elaborated_at: m.elaborated_at,
-                    params: m.params.clone(),
-                    rest_param: m.rest_param.clone(),
-                    body: Box::new(self.copy_val(&m.body)?),
-                    env: self.copy_env(&m.env)?,
-                    param_ids: m.param_ids.clone(),
-                    rest_param_id: m.rest_param_id,
-                    compiled: match &m.compiled {
-                        Some(c) => Some(self.copy_code(c)?),
-                        None => None,
-                    },
-                })),
+                LispVal::Macro(m) => LispVal::Macro(self.copy_macro(m)?),
+                LispVal::Code(c) => LispVal::Code(self.copy_code(c)?),
                 LispVal::Vau(v) => LispVal::Vau(Shared::new(Vau {
                     dynamic_params: v.dynamic_params.clone(),
                     elaborated_at: v.elaborated_at,
@@ -4677,13 +4796,6 @@ mod worldfork {
                     callee,
                     args,
                     original,
-                    // Deliberately not copied (issue #460): a cached
-                    // expansion's `macro_id` and `code` hold prototype-world
-                    // symbol cells, so carrying it into the forked world
-                    // would be a cross-world identity leak. The forked call
-                    // site starts cold and re-expands (and re-caches) on its
-                    // own first call, against its own copied macro binding.
-                    expansion: _,
                 } => {
                     let mut cargs = Vec::with_capacity(args.len());
                     for a in args {
@@ -4693,8 +4805,20 @@ mod worldfork {
                         callee: self.copy_code(callee)?,
                         args: cargs,
                         original: self.copy_val(original)?,
-                        expansion: SharedCell::new(None),
                     }
+                }
+                Code::MacroCall { sym, original, .. } => {
+                    let new = Shared::new(Code::MacroCall {
+                        sym: self.copy_symbol(sym)?,
+                        original: self.copy_val(original)?,
+                        site: SharedCell::new(MacroSite {
+                            expanded: None,
+                            code: None,
+                        }),
+                    });
+                    self.codes.insert(key, new.clone());
+                    self.sites.push((old.clone(), new.clone()));
+                    return Ok(new);
                 }
                 Code::SetVar(pairs) => {
                     let mut out = Vec::with_capacity(pairs.len());

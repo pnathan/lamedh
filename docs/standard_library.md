@@ -79,6 +79,7 @@ add (require 'json) or run with --library json`. See
 | `46-hm-check.lisp` | The portable Hindley-Milner checker (`HM-SEE-TYPE`, `HM-AUDIT`, the compile gate); core, loaded before `20-condensation.lisp` |
 | `47-typed-island.lisp` | `TYPED-ISLAND`: which functions compile together, as a manifest for any host |
 | `48-elaborate.lisp` | `ELABORATE` (surface Lamedh to Lamedh Core terms), `CORE-EVAL`, the Core-subset selector; see [chapter 15](manual/15-lamedh-core.md) and [Lamedh Core](core.md) |
+| `49-host.lisp` | `HOST-CASE`, `HOST-FEATURE-P`: choosing code by host, over `(HOST-FEATURES)` |
 | `97-doc-renderer.lisp` | Help renderer |
 | `98-help-system.lisp` | `(HELP ...)` interface |
 | `99-help-data.lisp` | Structured help database |

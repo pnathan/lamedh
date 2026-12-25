@@ -451,6 +451,44 @@ $ target/debug/lamedh -s "(handler-case (sandboxed (:fuel 200 :capabilities ()) 
 ; => CAUGHT
 ```
 
+### A fence shares globals; `spawn` does not
+
+A fence limits what the code inside it can do *while it runs*. It does not
+separate that code from the rest of the world: fenced code can rebind any
+global function, and the new definition runs later with the authority of
+whoever calls it. Here the fence denies `SHELL`, but the function it replaced
+is called outside the fence, where nothing masks `SHELL`:
+
+```lisp
+(defun greet (who) (list 'hello who))
+(with-capabilities '()
+  (defun greet (who) (list 'may-use-shell? (capability-mask-allows-p 'shell))))
+(greet 'ada)            ; => (MAY-USE-SHELL? T)
+```
+
+One name is locked. Inside a `with-fuel` or `with-capabilities` fence, every
+form that would rebind `require-capability` signals an error, so the check that
+module code places in front of its own operations stays the kernel's:
+
+```lisp
+(handler-case
+    (with-capabilities '()
+      (defun require-capability (c) t))
+  (error (e) (error-message e)))
+; => "DEF: cannot rebind REQUIRE-CAPABILITY inside a with-fuel or with-capabilities fence"
+```
+
+The lock covers the check, not the functions around it. Fenced code can still
+replace the function that calls `require-capability`, and it can register a
+custom capability, as any code can. The lock is part of the Rust host; other
+hosts define `require-capability` in Lisp and do not lock it.
+
+So use a fence to limit code you trust not to attack you, such as your own
+helpers or a program with a possible infinite loop. **Run untrusted code with
+`spawn`** (§7.4): the child is a separate world with its own globals, so nothing
+it defines can run in yours, and only the data it returns comes back. Treat that
+data as untrusted too: do not `eval` it.
+
 ### Static capability manifests
 
 Rather than guessing what capabilities a function might need at runtime,
@@ -492,6 +530,21 @@ $ target/debug/lamedh \
 `probe` only needed `READ-FS` to run `file-exists-p`, so the fence built
 from its manifest grants that and nothing else — a `write-file` inside the
 same fence is denied even though the host process holds `CREATE-FS`.
+
+### `exit` inside a fence
+
+`(exit n)` ends the whole process, so code inside a `with-fuel` or
+`with-capabilities` fence cannot call it. It signals an ordinary error, and the
+program around the fence carries on:
+
+```console
+$ lamedh -s "(handler-case (with-fuel 100 (exit 7)) (error (e) (error-message e)))"
+; => "exit: not allowed inside a with-fuel or with-capabilities fence"
+```
+
+This also covers the MCP server, which runs each request inside a fuel fence,
+and a spawned child whose parent is fenced or that was given `:fuel`. Outside
+every fence `exit` works as before, under `--sandbox` and `--fuel` too.
 
 ## 7.4 Concurrency: `spawn` and Share-Nothing Threads
 

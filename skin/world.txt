@@ -3,6 +3,8 @@
 # conformance/ports/run-skin.py checks that the lib/ files are those of
 # CORE_FILES.
 skin/skin.lisp
+skin/parity.lisp
+skin/regex.lisp
 lib/00-core.lisp
 lib/01-list.lisp
 lib/02-cxr.lisp

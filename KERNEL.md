@@ -48,6 +48,92 @@ a condition system with no type hierarchy; a two-armed-only `IF`), that is
 not an oversight — it is what the language is, and it is the language
 that the entire `lib/*.lisp` corpus already runs in production against.
 
+### Language layers
+
+Lamedh is built in layers. **Standard Lamedh is Core.** A conformant
+implementation may ship only Core and reuse the existing Skin, Prelude,
+standard library and optional library (decision of 2026-12-25).
+
+| Layer | What belongs in it | Depends on | Same behavior on every host |
+|---|---|---|---|
+| Core | the term language and its primitives ([`docs/core.md`](docs/core.md)) | nothing | yes |
+| Skin | the surface forms and builtins of Parts II to IX, defined over Core | Core | yes |
+| Prelude | see below | Skin, Core | yes |
+| Standard library | the rest of the portable `lib/` files | Prelude, Skin, Core | yes |
+| Optional library | facilities that need the machine, such as sockets and threads | any layer, and implementation-dependent functions | no |
+
+- A layer uses only the layers beneath it. Everything above Core except the
+  optional library therefore uses only what Core specifies, which is what
+  lets another implementation reuse it.
+- Any function in any layer may be implemented natively by a host. A native
+  version does not change what a program can observe
+  ([Observational equivalence](#observational-equivalence)).
+- "Core" in this table is the term language. It is not the "core world" the
+  command line loads by default (`CORE_FILES` in `src/lib.rs`), which is
+  Skin and library code.
+
+**Proposed, not decided: the Prelude is defined by visibility.** It would be
+the part of the standard library whose names are available without `require`:
+a list of names, not a separate body of code. Today the word names something
+else in the reference. `PRELUDE_SOURCES` (`--prelude`, `with_prelude`) is a
+fixed list of 16 files. The command line's default world is `CORE_FILES`,
+those files plus the checker, records, modules, variants, types and
+protocols. `with_stdlib` loads every file, so what is visible without
+`require` depends on how the host was started.
+
+**Where the reference stands today.** It does not yet keep to the layers. The
+Rust host implements the Skin natively, not over Core. The library files call
+many builtins that Core does not specify. Which primitives
+belong to Standard Lamedh's Core is also not decided:
+[`docs/core.md`](docs/core.md) lists the set adopted for stage 2 of #812 and
+the library primitives added since (#1018).
+
+### Host features
+
+A host keeps one **feature list**: names that describe itself. The optional
+library and programs choose code by it. The Skin, the Prelude and the
+standard library do not, because they behave the same on every host.
+
+A *feature expression* is a name, `(and e...)`, `(or e...)` or `(not e)`.
+Names compare without regard to case, and a leading `:` is ignored. Two
+things test one, against the same list:
+
+- The reader's `#+e form` and `#-e form` keep or discard `form` while it is
+  read. A discarded form is never built.
+- `(require 'host)` gives `(host-feature-p 'e)` and `(host-case (e body...)...
+  (else body...))`. `host-case` evaluates the body of the first clause whose
+  expression holds, and `NIL` when none does; `t` may stand for `else`. It is a
+  macro: the choice is made when the form is expanded. The other bodies are
+  never evaluated, but they must still be readable.
+
+`(host-features)` returns the list, as symbols sorted by name.
+
+**The list describes the build, not the running machine.** It names what the
+host was compiled for and with, and what an embedder added. It does not probe
+the processor or the operating system at run time. Nor does it report
+permission: `SOCKETS` means the host has sockets, not that this environment
+may open one. `(features)` lists the capabilities granted (Part IX).
+
+The names the reference uses:
+
+| Name | Holds when |
+|---|---|
+| `LAMEDH` | always |
+| `RUST` | the host is the Rust reference |
+| the target's operating system and architecture, such as `LINUX`, `MACOS`, `WINDOWS`, `X86-64`, `AARCH64`, `WASM32` | built for it |
+| `UNIX` | the target is a Unix |
+| `THREADS` | built with concurrency |
+| `SOCKETS` | the target is not `wasm32` |
+| `TLS` | built with TLS |
+| `JIT` | built with the native compiler |
+| `READER-FLOATS`, `READER-RADIX`, `READER-BLOCK-COMMENTS` | the reader accepts that syntax |
+
+A host names itself and uses these names for the same facilities. It may add
+names of its own, for hardware such as vector units among other things.
+
+**Status: the reference only.** SBCL, `lamedh-asm` and Lean Lamedh have
+neither the list nor the two tests.
+
 ## Part II — Lexical grammar (the reader)
 
 The reader (`src/reader.rs`) is a recursive-descent parser over UTF-8
@@ -906,31 +992,41 @@ arguments starts with an empty registry (Part IV).
   same arity rules as lambdas. The body runs in a fresh child of the
   definition environment with the unevaluated operands bound, producing
   an *expansion*; the expansion is then evaluated in the **caller's**
-  environment, in tail position. **Expansion is cached per compiled call
-  site (issue #460), normative behavior, not host latitude**: a compiled
-  call site (a macro call appearing in a `defun`/`lambda` body) runs the
-  macro body on its first execution and memoizes the resulting expansion,
-  keyed on the identity of the macro value bound at that call site; every
-  later execution of that same call site reuses the cached expansion
-  without re-running the macro body, **provided the call site's operator
-  still resolves to the identical macro value** — redefining the macro
-  (a fresh `defmacro`/`setq` produces a new macro identity) invalidates
-  the cache and the next call re-expands. An expansion that signals an
-  error is never cached; the next call always retries. **The accepted
-  semantic consequence**: a macro body that reads global or dynamic state
-  (a mutable global, a dynamic variable, `gensym`, any other side effect)
-  observes that state **once**, at the call site's first expansion, not on
-  every call — this matches every mainstream Lisp's `DEFMACRO` contract. A
-  macro that must observe live state on every call is the wrong tool;
-  `VAU`/fexpr genuinely require live execution per call and are **never**
-  cached, by design, regardless of where they appear. Only compiled call
-  sites participate: a bare top-level form (read and evaluated once by a
-  host's REPL/loader), `(apply macro-value args)`, and the tree-walker's
-  own uncompiled dispatch path all re-expand fresh every time, with no
-  cache involved. `(macroexpand form)` likewise always performs one fresh
-  expansion step without evaluating the result and without touching any
-  call-site cache — it resolves the operator by symbol name and is not
-  itself a `Code::Call` site.
+  environment, in tail position. **A macro call is
+  expanded once, when the code that contains it is elaborated (#814)**, as
+  in Common Lisp, not when the call runs:
+  - *When.* A `LAMBDA` body, so also a `DEFUN`, is expanded when the
+    `LAMBDA` form is evaluated, together with the `LAMBDA` forms inside it.
+    A top-level form, and the form given to `EVAL`, is expanded as a whole
+    just before it runs. The forms of a top-level `PROGN`, and of a macro
+    that expands to one, count as top-level forms: each is expanded after
+    the ones before it have run.
+  - *Which heads.* A symbol that is at that moment globally bound to a
+    macro, and that nothing around the call binds: `(let ((when f)) (when
+    x))` calls `f`.
+  - *Expansion that does not end.* A host may stop expanding calls that are
+    themselves inside an expansion, after a limit of its own, and leave the
+    rest to expand when they run.
+  - *Other macro values.* A call whose head is a local variable that holds
+    a macro, or an expression that returns one, expands and evaluates on
+    every run, and so does `(apply macro-value args)`.
+  - *Use before definition.* A call whose head is no macro yet is a
+    function call. If the name is a macro when the call runs, the call is an
+    error that names the macro.
+  - *Redefinition.* When the name has been given another value since the
+    expansion, the next run of the call expands it again with the new macro,
+    or calls the new function, and keeps that. Redefining a function that
+    the macro body calls does not do this.
+  - *Errors.* An error signalled while expanding does not stop the
+    definition: the call expands again when it runs, and signals the error
+    there. A non-local exit out of a macro body, and fuel exhaustion, leave
+    the definition.
+
+  A macro body therefore observes global state, dynamic variables and
+  `gensym` once per call site, when the definition is evaluated. A form that
+  must see live state on every call is a job for `VAU` or a fexpr, which are
+  never expanded or cached. `(macroexpand form)` performs one expansion step,
+  found by the name of the head, without evaluating the result.
 - `DEFEXPR` and `DEFMACRO` take three or four operands (`name params
   [docstring] body`); the body is a single form. They bind `name` in the
   current environment (globally, at top level) and return the symbol.
@@ -978,6 +1074,63 @@ test body...)` re-evaluates `test` before each pass and returns `NIL`;
 Both may be derived from `COND`/`LET`/tail calls on a host (Part XII,
 axis 3) provided the observable behavior — including the single reused
 `FOR` frame, which every closure created in the body shares — matches.
+
+### Observational equivalence
+
+Two programs are **equivalent** when no program can tell their runs apart.
+Both must complete the same way (a value, a signalled condition, or a
+non-local exit in flight) or both not complete, and they must agree on:
+
+1. the values returned, up to `EQUAL` (Part IV);
+2. the `EQ` relation among the values returned or stored, and among
+   everything reachable from them. Pointer equality is specified (decision
+   of 2026-12-13);
+3. the sequence of effects: text written, and every capability-gated effect
+   (Part IX);
+4. whether a condition is signalled, and its class. The message is not part
+   of the portable surface (Part I);
+5. every assignment the rest of the program can read: globals, dynamic
+   cells, and the contents of any reachable environment, table, array or
+   record;
+6. the condition flags, `OVERFLOW` included (decision of 2026-12-17). An
+   integer operation that can overflow therefore writes global state, even
+   when its result is unused.
+
+Not observable: time, the tier that ran the code (tree-walker, compiled
+closure, native), where an allocation was placed and in what order, and
+storage nothing can reach.
+
+Fuel is not settled. Part X describes what the reference does today;
+[`docs/fuel.md`](docs/fuel.md) is the adopted replacement (#809), not yet
+implemented. Until it is, this relation says nothing about how much fuel a
+program spends.
+
+`lean/Lamedh/Observe.lean` states a relation for Core (`OutcomeEq`,
+`ProgEquiv`). It is stricter than this one in two places: it compares
+condition messages, and it observes the sharing of immutable strings. Core
+has no capability-gated effect, so the only effect there is written text.
+
+Reflection (`see-source`, environments) observes the program as written, not
+a compiled or optimized form of it.
+
+**What this requires of an optimizer and of every tier:**
+
+- Allocation is an effect that may be deleted, but never merged with another
+  allocation or duplicated.
+- A quoted literal is one object, in every tier.
+- A copy of a world (`fork_world`) keeps the `EQ` relation among the objects
+  inside it.
+
+### Erasure
+
+**The result of a program does not depend on whether any part of it was
+type-checked, optimized, cached or compiled.** "Result" means everything
+listed under [Observational equivalence](#observational-equivalence).
+
+The reference does not yet meet this everywhere:
+
+- The typed tier can convert an integer argument to a float (#790).
+- The recursion depth limit differs between tiers (#820).
 
 ## Part VII — Special forms reference
 
@@ -1149,6 +1302,9 @@ deliberately no primitive that installs a wider mask.
 
 ## Part X — Step-budget fencing (fuel)
 
+This Part describes what the hosts do today. The adopted replacement (#809)
+is specified in [`docs/fuel.md`](docs/fuel.md) and is not implemented.
+
 A sandboxed host needs a second axis of defense beyond capabilities: a
 ceiling on *how much computation* untrusted code can do even when it
 touches no I/O — an infinite loop in pure arithmetic is still a denial of
@@ -1173,23 +1329,9 @@ and lets compiled code run unmetered has not implemented this section;
 the reference refuses to JIT-compile while a budget is armed for exactly
 this reason.
 
-**Per-call-site macro expansion caching (Part VI, issue #460) changes fuel
-step counts between a cache hit and a cache miss, and this is expected,
-not a conformance concern.** Expanding a macro's body costs steps like any
-other evaluation; a cache miss (the call site's first execution, or its
-first execution after the cached macro was redefined) pays that cost,
-while a cache hit skips the macro body entirely and jumps straight to
-running the cached, already-compiled expansion — charging only the
-expansion's own steps, not the macro body's. A tight loop that calls the
-same compiled macro-call site repeatedly therefore consumes measurably
-less fuel than an equivalent hand-unrolled sequence of first-time
-expansions would, or than the identical loop did before this cache
-existed. Fuel's budget was never a promise of an exact step count for a
-given program (Part X's own framing throughout), only a ceiling on total
-work, so this is a sound reduction in charged work, not a divergence a
-host must reproduce bit-for-bit — but a host implementing this cache
-should expect its fuel-exhaustion tests, if any pin exact remaining
-counts across macro-heavy loops, to need updating.
+**Expanding a macro costs the steps of its body, where the expansion happens
+(Part VI, #814).** A call that runs costs the steps of its expansion only. A
+call that expands again after a redefinition or an error pays for that once.
 
 **Exhaustion does not disarm the counter, and is not an ordinary
 `HANDLER-CASE`-catchable condition (resolved by issue #457).** Earlier
@@ -1525,26 +1667,13 @@ than smoothed over:
   non-renewable grace allowance charged against the enclosing fence's
   budget instead of an unconditional disarm. Part X now states this as a
   MUST-match rule.
-- **Add reader-level feature-conditional dispatch** (issue #459). The
-  reader has no `#+`/`#-` (Common-Lisp `*features*`-style) syntax, or any
-  other mechanism, by which a single shared `lib/*.lisp` file can branch
-  on which host or host capability it is running under; the only `#`
-  dispatches are those listed in Part II. Nothing implementable exists yet,
-  so Part II does not describe one; when a design lands in the reference,
-  Part II gains its grammar and Part XII its declared axis (which host
-  feature names exist). Part XII axis 1's `+HOST-TRAITS+` registry (issue
-  #463, implemented) is a plausible registry to share this data with,
-  since both are "what does this host claim to support," queried at read
-  time by this issue versus at run time by #463 — not designed together
-  since #463 landed first and #459 had not landed, but not precluded
-  either.
-- ~~Cache macro expansion per call site~~ (issue #460) — **done**: every
-  compiled call site now caches its macro expansion, keyed on the macro
-  binding's identity; `VAU`/fexpr dispatch is unaffected and stays
-  uncached by design. Part VI states the cache's existence and its
-  one-time-global-observation semantics as a normative rule, and Part X
-  notes that fuel step counts may differ between a cache hit and a cache
-  miss.
+- ~~Add reader-level feature-conditional dispatch~~ (issue #459): **done in
+  the reference only.** The Rust reader accepts `#+feature form` and
+  `#-feature form`, with `and`, `or` and `not`. The other hosts do not, so no
+  shared `lib/*.lisp` file may use them. What the features are is stated in
+  Part I, [Host features](#host-features) (issue #1049).
+- ~~Cache macro expansion per call site~~ (issue #460) — **replaced** by
+  expansion at definition time (#814, Part VI).
 - **Fix two binder-identity gaps `VAU` and `APPLY` leave open** (issues
   #461, #462): `VAU` construction and application do not guard dynamic-
   variable parameters the way macros and fexprs do (#461), and `VAU`

@@ -12,7 +12,7 @@ Lamedh programs.
   (`MachineSound`, `MachineComplete`). `runForm_sound` in
   `LamedhTest/Skin.lean` applies that to each top-level form of a program.
 - **Tested** against the Rust reference: the primitives, the surface reader
-  and the Skin. `conformance/ports/run-lean.py` runs the 37 conformance cases
+  and the Skin. `conformance/ports/run-lean.py` runs the 39 conformance cases
   that elaborate to Core; `conformance/ports/run-skin.py` runs the 55 programs
   of `examples/` and the 145 conformance cases from source.
 - **Missing**: every program or case on which Lean and Rust differ is a line
@@ -26,15 +26,26 @@ Lamedh programs.
   where Rust names the function, and has no "did you mean"; `let`, `setq` and
   parameters can rebind `t`; `funcall` of a symbol sees global definitions
   only; a `vau` operand name is never bound dynamically, and a `def` of a
-  dynamic name inside a form shadows it there. A form is translated when it runs, so a `let` outside a call argument
-  does not see a `defdynamic` in the same top-level form, and a binding form
-  inside a call argument of older code does see a later one (#1020). Names of
-  the reference that are unbound here: `exit`, `explode`,
-  `implode`, `maknam`, `plist`, `index`, `evlis`, `evcon`, `hash-code`,
-  `describe`, `features`, `float-equal`, `float-lessp`, `float-greaterp`, the
-  `array-` arithmetic, and what introspects the compiler.
+  dynamic name inside a form shadows it there. A form is translated when it
+  runs, so a `let` outside a call argument does not see a `defdynamic` in the
+  same top-level form, and a binding form inside a call argument of older code
+  does see a later one (#1020). `evcon` and `evlis` without an environment use
+  the one they are written in, and cannot be passed to `apply`, `funcall` or
+  `mapcar`; `hash-code` gives other numbers than Rust (equal values still hash
+  alike); `array-fma!` rounds twice on floats; `defun*` is always an
+  interpreted lambda; a `read-string` parse error has no position. Names of the
+  reference that are unbound here include `exit`, `read`,
+  `read-all-positioned`, `current-environment`, `optimize`, `describe`,
+  `float-equal`, `float-lessp`, `float-greaterp`,
+  and what introspects the compiler.
+  Regular expressions are a subset: POSIX and Unicode classes, class set
+  operations, the `x` flag, and `\d`, `\w`, `\b` or `(?i)` on a character
+  outside ASCII are errors; a compiled regex prints as a record, and the
+  message for a bad pattern differs after its first colon. Two compiled from one
+  pattern are not `equal`, `{0}` over a group is refused, and matching takes
+  about a millisecond a character.
 - **Slow**: this is a definition that runs, not an implementation. Loading
-  the world takes about 3 s, and a program can take some hundred times as
+  the world takes about 2 s, and a program can take some hundred times as
   long as in Rust (`examples/n-queens`: 35 s against 0.5 s, #1022).
 
 ## Running a program

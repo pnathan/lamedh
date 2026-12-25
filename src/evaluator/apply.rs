@@ -231,7 +231,7 @@ pub(super) fn apply(
                 let _live = (args.len() == 1).then(|| eval_env.see_all_proclamations());
                 let mut result = vec![];
                 for form in list_to_vec(list)? {
-                    result.push(eval(&form, &eval_env)?);
+                    result.push(super::expand::eval(&form, &eval_env)?);
                 }
                 let mut out = LispVal::Nil;
                 for v in result.into_iter().rev() {
@@ -274,9 +274,9 @@ pub(super) fn apply(
                                     err_val(car)
                                 )));
                             }
-                            let test = eval(&clause[0], &eval_env)?;
+                            let test = super::expand::eval(&clause[0], &eval_env)?;
                             if test != LispVal::Nil {
-                                return eval(&clause[1], &eval_env);
+                                return super::expand::eval(&clause[1], &eval_env);
                             }
                             cur = cdr.clone();
                         }
@@ -292,11 +292,11 @@ pub(super) fn apply(
             BuiltinFunc::Eval => match args.len() {
                 1 => {
                     let _live = env.see_all_proclamations();
-                    eval(&args[0], env)
+                    super::expand::eval(&args[0], env)
                 }
                 2 => {
                     if let LispVal::Environment(eval_env) = &args[1] {
-                        eval(&args[0], eval_env)
+                        super::expand::eval(&args[0], eval_env)
                     } else {
                         Err(LispError::Generic(format!(
                             "EVAL: second argument must be an environment, got {}",
@@ -405,6 +405,13 @@ pub(super) fn apply(
                         ));
                     }
                 };
+                // Fenced code may not end the host's process (#783).
+                if crate::evaluator::core::inside_fence() {
+                    return Err(LispError::Generic(
+                        "exit: not allowed inside a with-fuel or with-capabilities fence"
+                            .to_string(),
+                    ));
+                }
                 // `process::exit` traps a wasm32-unknown-unknown instance.
                 super::builtins_os::require_host("EXIT")?;
                 use std::io::Write;
@@ -568,7 +575,7 @@ pub(super) fn apply(
                     )));
                 };
                 let name = s.borrow().name.clone();
-                crate::evaluator::core::check_bindable(&name, "SET")?;
+                crate::evaluator::core::check_definable(&name, "SET")?;
                 let (old, interned_here) = env.global_set_symbol(s, args[1].clone());
                 // Rebinding a typed name retires its typed edition (#673);
                 // a gensym target has no typed edition to retire.
@@ -646,6 +653,17 @@ pub(super) fn apply(
                 } else {
                     Ok(LispVal::Nil)
                 }
+            }
+            // (require-capability 'cap) — T when CAP is effective, else an
+            // error. In the kernel so that it calls no function a fenced
+            // program could have rebound (#783).
+            BuiltinFunc::RequireCapability => {
+                if args.len() != 1 {
+                    return Err(LispError::Generic(
+                        "require-capability takes exactly one argument".to_string(),
+                    ));
+                }
+                crate::evaluator::builtins_core::require_capability(&args[0], env)
             }
             // (monotonic-micros) — microseconds since an arbitrary process
             // epoch; the timing primitive under (time ...) in lib/26.
@@ -1689,6 +1707,18 @@ pub(super) fn apply(
                     Ok(LispVal::Nil)
                 }
             }
+            BuiltinFunc::HostFeatures => {
+                if !args.is_empty() {
+                    return Err(LispError::Generic(
+                        "host-features takes no arguments".to_string(),
+                    ));
+                }
+                let mut names = env.reader_features_list();
+                names.sort();
+                Ok(names.into_iter().rev().fold(LispVal::Nil, |cdr, n| {
+                    LispVal::cons(LispVal::Symbol(env.intern_symbol(&n)), cdr)
+                }))
+            }
             BuiltinFunc::Features => {
                 if !args.is_empty() {
                     return Err(LispError::Generic(
@@ -2288,7 +2318,7 @@ pub(super) fn apply(
             // dynamic parameter names end up back at the original global.
             let result = match &lambda.compiled {
                 Some(compiled) => exec(compiled, &new_env),
-                None => eval(&lambda.body, &new_env),
+                None => interp(&lambda.body, &new_env),
             };
             while let Some(g) = guards.pop() {
                 drop(g);
@@ -2435,7 +2465,7 @@ pub(super) fn apply_owned(
             // dynamic parameter names end up back at the original global.
             let result = match &lambda.compiled {
                 Some(compiled) => exec(compiled, &new_env),
-                None => eval(&lambda.body, &new_env),
+                None => interp(&lambda.body, &new_env),
             };
             while let Some(g) = guards.pop() {
                 drop(g);

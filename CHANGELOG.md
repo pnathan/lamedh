@@ -1,5 +1,54 @@
 # v0.5.1 — unreleased
 
+- **Lean `substring` clamps both bounds before it compares them (#1017)**, as
+  Rust does: `(substring "" 1 0)` is `""`, not an error.
+
+- **Lean Lamedh has regular expressions (#1017).** The twelve `regex-*`
+  builtins are written in Lamedh (`skin/regex.lisp`), a parser and a Pike VM,
+  so matching stays linear in the text. The syntax is a subset of Rust's: POSIX
+  and Unicode classes, class set operations, the `x` flag, and `\d`, `\w`,
+  `\b` or `(?i)` on a character outside ASCII are errors, never different
+  answers. Rust behavior is unchanged.
+
+- **Lean Lamedh is faster (#1022).** The runner copied the whole store at each
+  top-level form; it no longer does, and the primitives that evaluated forms
+  use most are looked up first. Loading the world takes 1.7 s instead of 2.6 s.
+  Every example that runs finishes within 30 s except `n-queens` (35 to 50 s,
+  depending on the machine).
+- **The `net-tls` cargo feature compiles again (#1032).**
+
+- **Performance: a request on a reused HTTP connection no longer takes an
+  extra 40 ms or so (#984).** TCP streams now set `TCP_NODELAY`, so a second
+  small write goes out at once instead of waiting for the peer to acknowledge
+  the first, and `http` writes each message head in one piece. TCP reads are
+  buffered, so reading a line no longer costs a syscall per byte. Writes are
+  not buffered: nothing needs a flush that did not need one before. A program
+  that makes many small writes now sends many small packets; join them first
+  if that matters.
+- **Lean Lamedh gains builtins that Rust has (#1017).** `define`, `defun*`,
+  `explode`, `implode`, `maknam`, `index`, `plist`, `evlis`, `evcon`,
+  `hash-code`, `set-bang`, `extension-type`, `features`, `sexpr-rename`,
+  `read-string`, the `array-` arithmetic, `array-fetch*`, `array-store*`, the
+  three UTF-8 conversions, `+host-traits+` and `+numeric-precision-model+`.
+  They are written in Lamedh (`skin/parity.lisp`); Core gains only
+  `$intern-exact`, a symbol whose name keeps its case. With `sexpr-rename` the
+  `shell`, `match`, `text`, `mime` and `regex` library files load. A property
+  list now keeps a string indicator as written. Rust behavior is unchanged.
+
+- **A program can read the host's feature list, and `host-case` chooses code
+  by it (#1049).** `(host-features)` returns the names that `#+` and `#-`
+  test. The Rust host now names the implementation, operating system,
+  architecture and compiled-in facilities (`lamedh`, `linux`, `unix`,
+  `x86-64`, `threads`, `sockets`, ...), so a `#+linux` form that was skipped
+  before is now read. `(require 'host)` adds `host-case` and
+  `host-feature-p`, for programs and the optional library. Rust only.
+
+- **The Core elaborator takes `while`, `for`, `function`, quasiquote and
+  `defmacro` (#811).** `(require 'elaborate)` turns them into Core terms that
+  `core-eval` runs. `defexpr`, `macro` and `fexpr` are still refused. A macro
+  used in the same form that defines it is refused too. `core-eval` now runs a
+  call in tail position to a Core closure in constant stack.
+
 - **`wrap`, `unwrap` and `#ignore`; tail calls through `eval`, `funcall` and
   `apply` (#776).** `(wrap operative)` makes a function that evaluates its
   operands and gives the operative the list of the values; `(unwrap f)` makes
@@ -19,6 +68,27 @@
   embedders: `LispVal::Vau` holds a `Shared<Vau>` (was `Box<Vau>`), and
   `LispVal` gains `Wrapped` and `Unwrapped`.
 
+- **Breaking: a macro call is expanded when the code around it is defined
+  (#814).** Evaluating a `defun` or `lambda` expands every macro call in its
+  body, branches that never run included, and a top-level form or the argument
+  of `eval` is expanded as a whole before it runs. Until now a call expanded
+  when it first ran, and calls inside forms the compiler leaves alone, such as
+  `prog` and `handler-case`, expanded on every run. What this changes:
+  - A macro body that reads a global, prints or counts does so once, at the
+    definition.
+  - A function that calls a macro defined after it now fails with an error
+    that names the macro. Define the macro first; `lamedh --check` reports
+    such calls as `macro-before-definition`. The forms of a top-level `progn`
+    are still expanded one after the other.
+  - Redefining a macro still reaches the functions that use it: they expand
+    again at their next call.
+  - A call inside a function no longer pays for expansion, in steps or time.
+    Defining code costs more: the default world starts in about 43 ms instead
+    of 31 ms, and `eval` of a small list built at run time is up to 40% slower.
+
+  Rust embedders: `Code::Call` has no `expansion` field, `Code::MacroCall` and
+  `MacroSite` replace `CachedExpansion`, and `LispVal` gains `Code`, which
+  appears only inside code the evaluator has prepared.
 
 - **Breaking: `let` binds in parallel in compiled code (#789).** The typed
   elaborator bound `let` like `let*`, so in a compiled function an initializer
@@ -68,6 +138,7 @@
   `float64`. So some verdicts change from `TYPE-ERROR` to `CHECKED`, and some
   types become `any`. `hm-verdict` on a compiled function says so instead of
   "variadic". Compiled code and `defun-typed` are unaffected.
+
 - **Breaking: the source optimizer no longer changes what a program does
   (#786, #787, #788).** `optimize` and `optimize-form` rewrite only forms in
   evaluation positions: operands of macros, fexprs, operatives and unknown or
@@ -156,6 +227,22 @@
   `docs/fuel.md` (#809). The SBCL port gets the same capability and fuel
   clamp; there, code that catches its own fuel exhaustion still runs on
   unmetered, in a child as in any fence.
+- **Breaking: `exit` inside a `with-fuel` or `with-capabilities` fence signals
+  an error (#783).** It ended the host's process, so one MCP request could stop
+  the server. `exit` outside every fence is unchanged, under `--sandbox` and
+  `--fuel` too. A script that exits from inside a fence must return a value from
+  the fence and exit outside it.
+- **Breaking: `require-capability` cannot be redefined inside a `with-fuel` or
+  `with-capabilities` fence (#783).** Fenced code could replace it, or a
+  function it called, and so pass a module's check inside the fence or after it.
+  It is now a builtin of the Rust host, present without the `guard` library; a
+  `def`, `defun`, `setq`, `set` or other global definition of that name inside a
+  fence is an error. Outside every fence it can still be redefined, but not made
+  dynamic with `defdynamic`. Fences still share every other global: run
+  untrusted code with `spawn` (manual §7.3).
+- **The MCP tools `doc` and `introspect` accept only a symbol and run inside the
+  fuel fence (#783).** They evaluated any form that followed the symbol, with no
+  fuel limit.
 - **`(clone-interpreter)` under a small fuel budget no longer ends the process
   (#783).** Loading the library no longer spends the caller's fuel.
 - **A size a program asks for is an error when it cannot be had, not an abort
@@ -647,7 +734,6 @@
 - CL-ism teaching hints now cover LOAD, CONCATENATE, WRITE-LINE, GETF,
   COPY-LIST, CHAR, ECASE, ASSERT, DO, WARN, VECTOR, COERCE, SYMBOL-NAME,
   and TYPEP (#828); hints pointing into a library name the `(require ...)`.
-
 
 # v0.5.0 — 2026-12-12
 

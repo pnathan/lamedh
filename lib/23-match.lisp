@@ -279,7 +279,7 @@ Signals an error when the pattern does not match."
 
 ;;; ------------------------------------------------------------------
 ;;; Compiled surfaces (#688). MATCH, EMATCH and DESTRUCTURING-BIND are
-;;; macros: each call site expands once (cached by #460) into straight-line
+;;; macros: each call site expands once (#814) into straight-line
 ;;; tests -- CONSP/EQUAL/CAR/CDR and RECORD-BRAND -- with pattern variables
 ;;; captured in gensym temporaries, and bodies under a LET of the variables.
 ;;; Only patterns whose set of bound variables is fixed are compiled: ?OR

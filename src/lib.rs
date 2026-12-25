@@ -217,6 +217,7 @@
 //! | `46-hm-check.lisp` | core | — | The portable Hindley-Milner checker (issue #451): the type vocabulary, unification with row polymorphism and nominal subsumption, the declaration registry, and the bidirectional elaborator over real Lamedh surface syntax — `HM-SEE-TYPE`, `HM-CHECK-LAMBDA`, `HM-CHECK-EXPR`, `HM-VERDICT`, `HM-AUDIT`. Loads before `20-condensation.lisp` so its declaration-plane wrappers see every `declare-type!`/`record-declare`/`variant-declare`/`declare-instance!` the stdlib makes |
 //! | `47-typed-island.lisp` | core | — | The typed-island front end: freeze (global macros expanded to a fixpoint), the portable compileable-type gate run over a GROUP, and the hand-off to the host kernel with read-back — `TYPED-ISLAND`, `ISLAND-OPTIMIZE`, `ISLAND-FORMS`, `ISLAND-INSTALL!`, `ISLAND-AGREEMENT` |
 //! | `48-elaborate.lisp` | optional | `elaborate` | The elaborator to Lamedh Core (#889): `CORE-TERM-P`, the well-formedness predicate over the D4 Core term syntax (the same language `lean/Lamedh/Term.lean` reads), and `ELABORATE`, a stub that signals `elaborate: unsupported form` until the elaboration passes land |
+//! | `49-host.lisp` | optional | `host` | Choosing code by host (#1049): `HOST-CASE`, `HOST-FEATURE-P` over `(HOST-FEATURES)` |
 //! | `97-doc-renderer.lisp` | optional | `doc-renderer` | REPL documentation renderer |
 //! | `98-help-system.lisp` | optional | `help-system` | `(HELP)`, `(HELP 'fn)`, `(HELP 'categories)` |
 //! | `99-help-data.lisp` | optional | `help-data` | Structured documentation database for all built-ins |
@@ -352,7 +353,7 @@ use std::collections::HashMap;
 use std::fmt;
 use std::fs;
 use std::hash::{Hash, Hasher};
-use std::io::{BufRead, Read, Seek, SeekFrom, Write};
+use std::io::{BufRead, BufReader, Read, Seek, SeekFrom, Write};
 use std::net::{TcpListener, TcpStream, UdpSocket};
 use std::path::{Path, PathBuf};
 
@@ -698,6 +699,7 @@ pub enum BuiltinFunc {
     ExplainCompile,
     SetValue,
     CapMaskAllowsP,
+    RequireCapability,
     Append,
     DeclareInstance,
     DeclareProtocolDispatch,
@@ -727,6 +729,8 @@ pub enum BuiltinFunc {
     ReadAllPositioned,
     // Capabilities / features (read-only from Lisp; grant/revoke only from the host)
     FeatureEnabledP,
+    /// `(host-features)`: the names `#+`/`#-` test (#1049).
+    HostFeatures,
     Features,
     // Shell (gated behind the SHELL feature)
     Shell,
@@ -1213,6 +1217,7 @@ pub struct SetTarget {
 /// the M1' unified trampoline), and the payoff of compiling them is low
 /// relative to the correctness risk (`prog`/`go` in particular doesn't map
 /// onto this tree-shaped IR without a larger, M3-scale redesign).
+/// | `MacroCall` | a macro call and its expansion (#814) |
 /// | `Interp`| fallback to tree-walker |
 #[derive(Debug)]
 pub enum Code {
@@ -1313,24 +1318,16 @@ pub enum Code {
         args: Vec<Shared<Code>>,
         /// Original AST form for the macro/fexpr/vau fallback path.
         original: LispVal,
-        /// Per-call-site macro expansion cache (issue #460).
-        ///
-        /// `None` until the callee first evaluates to a `LispVal::Macro`.
-        /// On a cache hit (`Shared::ptr_eq` between the cached
-        /// `CachedExpansion::macro_id` and the freshly evaluated callee),
-        /// execution resumes straight from `code` — the macro body never
-        /// re-runs. On a miss (first expansion, or the binding was
-        /// redefined), `expand_macro` runs fresh, and only on `Ok` is the
-        /// result compiled and stored here; an expansion that errors is
-        /// never cached, so the next call retries. `fexpr`/`vau` dispatch
-        /// never touches this slot — only macros are cached, by design
-        /// (their semantics require staying fresh every call).
-        ///
-        /// Reset to `None` by `fork_world`'s `copy_code`: a cached
-        /// expansion's `code` and `macro_id` hold prototype-world symbol
-        /// cells, so carrying it into a forked world would be a
-        /// cross-world identity leak.
-        expansion: SharedCell<Option<CachedExpansion>>,
+    },
+    /// A call of a macro named by a global symbol, expanded when the code
+    /// around it was elaborated (#814).
+    MacroCall {
+        /// The macro's name.
+        sym: Shared<SharedCell<Symbol>>,
+        /// The call as written, for expanding it again.
+        original: LispVal,
+        /// The macro that was expanded and the code of its expansion.
+        site: SharedCell<MacroSite>,
     },
     /// `(setq v1 e1 v2 e2 …)` — evaluate each `ei` in order and store it into
     /// `vi` (created in the current environment if not already bound,
@@ -1537,26 +1534,19 @@ impl PartialEq for Macro {
     }
 }
 
-/// A memoized, per-call-site macro expansion (issue #460).
+/// What a [`Code::MacroCall`] was expanded to, and from which macro.
 ///
-/// Stored in `Code::Call::expansion`. `macro_id` is the exact `Shared<Macro>`
-/// whose expansion `code` (already `compile`d) was cached; a cache hit
-/// requires `Shared::ptr_eq` against the call site's freshly evaluated
-/// callee, so redefining the macro (which produces a new `Shared<Macro>`)
-/// invalidates the cache automatically on the next call — no reverse index
-/// or redefinition hook needed. Never populated from a failed expansion:
-/// an error is never cached, so the next call always re-attempts expansion.
+/// The code is valid while the name still has that macro as its value,
+/// compared by identity (`Shared::ptr_eq`). Redefining the macro makes a new
+/// `Shared<Macro>`, so the next call expands again.
 #[derive(Debug, Clone)]
-pub struct CachedExpansion {
-    /// Identity of the macro this expansion was computed from.
-    pub macro_id: Shared<Macro>,
-    /// The compiled expansion, ready to `ExecTail`.
-    pub code: Shared<Code>,
-    /// Kernel steps the expansion took, when fuel was armed while it ran
-    /// (`None`: expanded unmetered). A metered cache hit charges exactly
-    /// this many steps, so cached and uncached evaluation — the compiled
-    /// tier and the tree-walker — reckon the same fuel (#427).
-    pub steps: Option<u64>,
+pub struct MacroSite {
+    /// The macro that was expanded; `None` when the name was no macro any more
+    /// and `code` is a function call.
+    pub expanded: Option<Shared<Macro>>,
+    /// The compiled expansion. `None` when expanding signalled an error: the
+    /// call expands again and signals it.
+    pub code: Option<Shared<Code>>,
 }
 
 /// The function signature for host-registered (native) Lisp callables.
@@ -1710,8 +1700,8 @@ pub enum LispVal {
     Fexpr(Box<Fexpr>),
     /// A macro (code-returning function).  See [`Macro`].
     ///
-    /// `Shared`, not `Box` (issue #460): a compiled call site caches its
-    /// expansion keyed on the identity of the macro value it expanded
+    /// `Shared`, not `Box` (issue #460): a compiled call site keeps its
+    /// expansion for as long as the name has the macro it expanded
     /// (`Shared::ptr_eq`), so the macro binding itself needs a stable
     /// pointer identity to compare against on every call. `PartialEq`
     /// stays structural (see `impl PartialEq for Macro`) — `EQUAL` on two
@@ -1732,6 +1722,9 @@ pub enum LispVal {
     /// Holds a [`LispVal::Lambda`], [`LispVal::Builtin`] or
     /// [`LispVal::Native`].
     Unwrapped(Shared<LispVal>),
+    /// Compiled code in place of an evaluated subform, inside a form that the
+    /// compiler left to the tree-walker (#814). Never the value of a program.
+    Code(Shared<Code>),
     /// A cons cell: one [`Shared`] allocation holding both children (a
     /// [`ConsCell`]), so building a cell is one allocation and the handle is
     /// one word. Cloning a list is an O(1) refcount bump instead of a deep
@@ -1871,7 +1864,12 @@ enum PortState {
     /// only `PortState` with TCP-specific out-of-band operations
     /// (`shutdown`/timeouts/peer address); see [`PortObj::tcp_peer_addr`]
     /// and friends below.
-    TcpStream(TcpStream),
+    ///
+    /// Reads are buffered, so that a line read byte by byte does not cost a
+    /// syscall per byte. Writes are NOT buffered (they go straight to the
+    /// socket, with `TCP_NODELAY` set), so a program never has to flush
+    /// before waiting for its peer's reply.
+    TcpStream(BufReader<TcpStream>),
     /// A TLS client stream wrapping a connected TCP port (issue #365, epic
     /// #253), only present with the `net-tls` cargo feature. Not seekable.
     /// Boxed because `rustls::StreamOwned` is large relative to the other
@@ -2042,7 +2040,7 @@ impl PortObj {
             PortState::Stdout(s) => s.lock().write(data).map_err(host_stdout::wrap),
             PortState::Stderr(s) => s.lock().write(data),
             PortState::HostWriter(w) => w.write(data),
-            PortState::TcpStream(s) => s.write(data),
+            PortState::TcpStream(s) => s.get_mut().write(data),
             #[cfg(feature = "net-tls")]
             PortState::TlsClient(s) => s.write(data),
             #[cfg(feature = "net-tls")]
@@ -2061,7 +2059,7 @@ impl PortObj {
             PortState::Stdout(s) => s.lock().flush().map_err(host_stdout::wrap),
             PortState::Stderr(s) => s.lock().flush(),
             PortState::HostWriter(w) => w.flush(),
-            PortState::TcpStream(s) => s.flush(),
+            PortState::TcpStream(s) => s.get_mut().flush(),
             #[cfg(feature = "net-tls")]
             PortState::TlsClient(s) => s.flush(),
             #[cfg(feature = "net-tls")]
@@ -2142,7 +2140,7 @@ impl PortObj {
     ) -> std::io::Result<T> {
         self.require_open()?;
         match &*self.state.borrow() {
-            PortState::TcpStream(s) => f(s),
+            PortState::TcpStream(s) => f(s.get_ref()),
             #[cfg(feature = "net-tls")]
             PortState::TlsClient(s) => f(&s.sock),
             #[cfg(feature = "net-tls")]
@@ -2260,13 +2258,17 @@ impl PortObj {
     /// wraps without changing the port API (`ports:*` and the TLS wrapper
     /// both take/return this same `Port` shape).
     pub(crate) fn tcp_stream(name: impl Into<String>, stream: TcpStream) -> Shared<PortObj> {
+        // Nagle's algorithm holds back a second small write until the first
+        // is acknowledged, and the peer delays that acknowledgement (#984).
+        // Best effort: a socket that refuses the option still works.
+        let _ = stream.set_nodelay(true);
         PortObj::new(
             "tcp-stream",
             name,
             true,
             true,
             false,
-            PortState::TcpStream(stream),
+            PortState::TcpStream(BufReader::new(stream)),
         )
     }
 
@@ -2279,8 +2281,11 @@ impl PortObj {
     /// silently continuing to allow plaintext reads/writes alongside the
     /// TLS session on the same fd. Errors (without consuming the state) if
     /// this port is not an open `TcpStream` port.
+    ///
+    /// Also returns the bytes already read from the socket but not yet by the
+    /// program: they belong to the TLS session and must be fed to it first.
     #[cfg(feature = "net-tls")]
-    pub(crate) fn take_tcp_stream(&self) -> std::io::Result<TcpStream> {
+    pub(crate) fn take_tcp_stream(&self) -> std::io::Result<(TcpStream, Vec<u8>)> {
         self.require_open()?;
         {
             let state = self.state.borrow();
@@ -2290,7 +2295,10 @@ impl PortObj {
         }
         let mut state = self.state.borrow_mut();
         match std::mem::replace(&mut *state, PortState::Closed) {
-            PortState::TcpStream(s) => Ok(s),
+            PortState::TcpStream(s) => {
+                let unread = s.buffer().to_vec();
+                Ok((s.into_inner(), unread))
+            }
             other => {
                 // Restore -- another borrow raced this one between the check
                 // above and here. `PortObj`'s `SharedCell` (a `RefCell`) is
@@ -3235,6 +3243,7 @@ impl fmt::Debug for LispVal {
             LispVal::Vau(_) => write!(f, "Vau(...)"),
             LispVal::Wrapped(op) => write!(f, "Wrapped({op:?})"),
             LispVal::Unwrapped(func) => write!(f, "Unwrapped({func:?})"),
+            LispVal::Code(_) => write!(f, "Code(...)"),
             LispVal::Cons(cell) => {
                 let car = &cell.car;
                 let cdr = &cell.cdr;
@@ -3295,6 +3304,7 @@ impl LispVal {
             LispVal::Vau(v) => LispVal::Vau(v.clone()),
             LispVal::Wrapped(op) => LispVal::Wrapped(op.clone()),
             LispVal::Unwrapped(func) => LispVal::Unwrapped(func.clone()),
+            LispVal::Code(c) => LispVal::Code(c.clone()),
             LispVal::Cons(c) => LispVal::Cons(c.clone()),
             LispVal::Nil => LispVal::Nil,
             LispVal::HashTable(h) => LispVal::HashTable(h.clone()),
@@ -3414,6 +3424,7 @@ impl PartialEq for LispVal {
             (LispVal::Vau(a), LispVal::Vau(b)) => a == b,
             (LispVal::Wrapped(a), LispVal::Wrapped(b)) => a == b,
             (LispVal::Unwrapped(a), LispVal::Unwrapped(b)) => a == b,
+            (LispVal::Code(a), LispVal::Code(b)) => Shared::ptr_eq(a, b),
             (LispVal::Native(a), LispVal::Native(b)) => Shared::ptr_eq(a, b),
             (LispVal::Environment(a), LispVal::Environment(b)) => Shared::ptr_eq(a, b),
             (LispVal::Array(a), LispVal::Array(b)) => Shared::ptr_eq(a, b),
@@ -3523,6 +3534,7 @@ impl Hash for LispVal {
             LispVal::Wrapped(inner) | LispVal::Unwrapped(inner) => {
                 inner.hash(state);
             }
+            LispVal::Code(c) => Shared::as_ptr(c).hash(state),
             #[cfg(feature = "concurrency")]
             LispVal::Channel(c) => std::sync::Arc::as_ptr(c).hash(state),
         }
@@ -3926,6 +3938,7 @@ const STDLIB_SOURCES: &[(&str, &str)] = &[
         "48-elaborate.lisp",
         include_str!("../lib/48-elaborate.lisp"),
     ),
+    ("49-host.lisp", include_str!("../lib/49-host.lisp")),
     (
         "97-doc-renderer.lisp",
         include_str!("../lib/97-doc-renderer.lisp"),
@@ -4135,6 +4148,7 @@ const OPTIONAL_MODULES: &[(&str, &str, &str)] = &[
         "48-elaborate.lisp",
         include_str!("../lib/48-elaborate.lisp"),
     ),
+    ("HOST", "49-host.lisp", include_str!("../lib/49-host.lisp")),
 ];
 
 /// (source, origin) for `name` (already uppercased) via the first two tiers
@@ -4764,4 +4778,18 @@ pub fn repl_loop<R: BufRead, W: Write>(
         out_stream.flush()?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tcp_port_tests {
+    use super::PortObj;
+    use std::net::{TcpListener, TcpStream};
+
+    #[test]
+    fn a_tcp_port_has_nagle_off() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let stream = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let port = PortObj::tcp_stream("test", stream);
+        assert!(port.with_tcp_stream("nodelay", |s| s.nodelay()).unwrap());
+    }
 }

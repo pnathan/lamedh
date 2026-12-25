@@ -251,9 +251,9 @@
 
 (deftest elaborate-unsupported-forms-still-signal
   ;; special forms this file does not elaborate yet are NOT dispatched (#905)
-  (assert-equal ($elab-err '(while a b)) "elaborate: unsupported form")
-  (assert-equal ($elab-err '(if 1 (for (i 1 2) i) 3)) "elaborate: unsupported form")
-  (assert-equal ($elab-err '(function f)) "elaborate: unsupported form"))
+  (assert-equal ($elab-err '(defexpr f (a) a)) "elaborate: unsupported form")
+  (assert-equal ($elab-err '(if 1 (macro (a) a) 3)) "elaborate: unsupported form")
+  (assert-equal ($elab-err '(fexpr (a) a)) "elaborate: unsupported form"))
 
 (defun $elab-lam-err (params)
   ($elab-err (list 'lambda params 1)))
@@ -1095,15 +1095,14 @@
     ;; the whole DEFUN now elaborates: its applications are dispatches
     (assert-true (core-term-p (elaborate '(defun e11f (x) x)))))
   ;; DOLIST: expands to (LET ((G INIT)) (WHILE ...) ()); the LET frame is entered
-  ;; (the bound init is elaborated in the outer scope) and the WHILE is the
-  ;; unsupported part.
+  ;; (the bound init is elaborated in the outer scope) and the WHILE is a letrec.
   (let* ((exp (macroexpand '(dolist (e11x e11l) e11x)))
          (g (car (car (cadr exp)))))
     (assert-equal (car exp) 'let)
     (assert-equal (elaborate (list 'let (cadr exp) (list 'quote nil)))
                   (list 'let (list (list g '(global e11l))) '(quote nil)))
-    ;; WHILE is an unelaborated special form: unsupported, never a dispatch
-    (assert-equal ($elab-err '(dolist (e11x e11l) e11x)) "elaborate: unsupported form"))
+    ;; WHILE is derived, never a dispatch of a function named WHILE
+    (assert-true (core-term-p (elaborate '(dolist (e11x e11l) e11x)))))
   (assert-equal (elaborate '(nosuchmacro 1)) '(dispatch (global nosuchmacro) 1)))
 
 ;; A macro body calls ELABORATE while the outer call holds a pending dynamic
@@ -1366,7 +1365,7 @@
   (assert-equal (elaborate '(let ((car (lambda (x) 9))) (car 1)))
                 '(let ((car (lambda (x) (quote 9)))) (dispatch (lex 0 0) 1)))
   ;; special forms are recognised by name even when shadowed (reference, Lean)
-  (assert-equal ($elab-err '(lambda (while) (while a b))) "elaborate: unsupported form"))
+  (assert-equal ($elab-err '(lambda (fexpr) (fexpr (a) a))) "elaborate: unsupported form"))
 
 ;; Every elaborated application is a well-formed Core term.
 (deftest elaborate-applications-are-core-terms
@@ -2410,7 +2409,7 @@
 
 (deftest core-eval-r3-review-fixes
   ;; an elaborator refusal inside an evaluated form is not a program error
-  (assert-true (starts-with-p ($ce3-form-err '(handler-case (eval '(defmacro mm () 1)) (error (c) 'caught)))
+  (assert-true (starts-with-p ($ce3-form-err '(handler-case (eval '(defexpr mm () 1)) (error (c) 'caught)))
                               "elaborate:"))
   ;; a frame that grows while letrec fills it keeps later writes
   (assert-equal (core-eval '(letrec ((a (seq (prim environment-define (quote z) (quote 1) (prim the-environment))
