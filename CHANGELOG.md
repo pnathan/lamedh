@@ -1,5 +1,10 @@
 # v0.5.1 — unreleased
 
+- **The Core elaborator takes `while`, `for`, `function`, quasiquote and
+  `defmacro` (#811).** `(require 'elaborate)` turns them into Core terms that
+  `core-eval` runs. `defexpr`, `macro` and `fexpr` are still refused. A macro
+  used in the same form that defines it is refused too. `core-eval` now runs a
+  call in tail position to a Core closure in constant stack.
 - **`wrap`, `unwrap` and `#ignore`; tail calls through `eval`, `funcall` and
   `apply` (#776).** `(wrap operative)` makes a function that evaluates its
   operands and gives the operative the list of the values; `(unwrap f)` makes
