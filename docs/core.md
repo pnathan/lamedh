@@ -253,9 +253,8 @@ How to read the tables:
   `(lex depth index)`: depth counts frames outward, index is the position
   in that frame.
 - "Derived forms" above is the design (D1, D2); this section is the current
-  state. `quasiquote`, `function`, `defexpr`, `defmacro`, `macro`, `fexpr`,
-  `for` and `while` are derived there but not yet elaborated, and signal
-  `elaborate: unsupported form`.
+  state. `defexpr`, `macro` and `fexpr` are derived there but not yet
+  elaborated, and signal `elaborate: unsupported form`.
 - Tag rows are keyed by the 40 `SpecialForm` tags of
   [`core-inventory.md`](core-inventory.md); the test requires the tag set
   here to equal the enum and the inventory table. A tag may have several
@@ -269,7 +268,8 @@ How to read the tables:
 |---|---|---|---|
 | `Quote` | `(quote (1 "s" . 2))` | `(quote (1 "s" . 2))` | The operand must be a Core datum. |
 | `Quote` | `(quote 1.5)` | `error: elaborate: quote takes exactly one datum operand` | Floats are not Core datums (D4); nor are chars and opaque values. |
-| `Quasiquote` | `(quasiquote (a (unquote b)))` | `error: elaborate: unsupported form` | Not yet elaborated. |
+| `Quasiquote` | `(quasiquote (a (unquote b)))` | `(prim cons (quote a) (prim cons (global b) (quote nil)))` | One `cons` per template pair, so the result is fresh on every evaluation. |
+| `Quasiquote` | `(quasiquote (unquote-splicing x))` | `(prim cons (quote unquote-splicing) (prim cons (quote x) (quote nil)))` | A splice that is not a list element is data, as in the reference. There is no nesting level. A splice that is an element calls a closed `lambda` that appends, all in D3 primitives. |
 | `Cond` | `(cond)` | `(quote nil)` | No clause: `nil`. |
 | `Cond` | `(cond (a b) (c d))` | `(if (global a) (global b) (if (global c) (global d) (quote nil)))` | One `if` per clause; each test is elaborated once. |
 | `Cond` | `(cond (a b c))` | `(if (global a) (seq (global b) (global c)) (quote nil))` | A clause body is a `seq`. |
@@ -302,7 +302,9 @@ How to read the tables:
 | `Lambda` | `(lambda (x) (setq x 2))` | `(lambda (x) (set! (lex 0 0) (quote 2)))` | A parameter assignment resolves to the lexical slot. |
 | `Lambda` | `(lambda (*d*) *d*)` | `(lambda (g1) (dynbind (((dyn *d*) (lex 0 0))) (dyn *d*)))` | A dynamic parameter is a fresh lexical slot and a `dynbind` around the body. |
 | `Lambda` | `(lambda (a &optional b) a)` | `error: elaborate: only &REST` | Any `&` name other than `&rest` is an error, as are duplicates, non-symbols, `nil`, `t` and keywords. |
-| `Function` | `(function car)` | `error: elaborate: unsupported form` | Not yet elaborated; `#'car` reads as this form. |
+| `Function` | `(function (lambda (x) x))` | `(lambda (x) (lex 0 0))` | A literal `lambda` is that `lambda`. |
+| `Function` | `(function car)` | `(app (global $elab-function-value) (quote car) (global car))` | The callable test has no D3 primitive, so a symbol operand calls a host helper and is outside the Core subset. For an unbound name the message is the variable's, not the reference's. |
+| `Function` | `(function 1)` | `error: elaborate: FUNCTION requires a symbol or lambda expression` | Neither a symbol nor a `lambda`. |
 | `Label` | `(label f (lambda (n) (f n)))` | `(letrec ((f (lambda (n) (dispatch (lex 1 0) n)))) (lex 0 0))` | The lambda sees `f` one frame out. The second operand must be a literal `(lambda ...)`. The call is a `dispatch` (see below). |
 | `Label` | `(label f 1)` | `error: elaborate: label expression must be a lambda expression` | The reference rejects it too. |
 | `Define` | `(define ((a 1) (b 2)))` | `(seq (set! (global a) (quote 1)) (set! (global b) (quote 2)) (quote (a b)))` | Root frame only, as `def`. The `EXPR` property write is dropped. |
@@ -310,7 +312,8 @@ How to read the tables:
 | `Define` | `(define ())` | `(quote nil)` | No pairs: `nil`. |
 | `Define` | `(lambda () (define ((a 1))))` | `error: elaborate: unsupported form (define binds in the current frame` | Non-root, as `def`. |
 | `Defexpr` | `(defexpr f (a) a)` | `error: elaborate: unsupported form` | Not yet elaborated. |
-| `Defmacro` | `(defmacro m (a) a)` | `error: elaborate: unsupported form` | Not yet elaborated. A call to an existing macro is expanded; see the second table. |
+| `Defmacro` | `(defmacro m (a) a)` | `(app (global $elab-define-macro) (quote (defmacro m (a) a)))` | Core has no macro value: the term defines the host macro when it runs, and a later `elaborate` call expands it. Root frame only. Outside the Core subset. This does not decide #814. |
+| `Defmacro` | `(progn (defmacro m (a) a) (m 1))` | `error: elaborate: unsupported form (a macro used in the same form that defines it)` | The macro does not exist yet when the use is elaborated. |
 | `DefunTyped` | `(defun-typed (f int64) ((x int64)) x)` | see [the `defun` expansion](#the-defun-expansion) | The annotations are dropped; the term is that of `(defun f (x) x)`. |
 | `WithFuel` | `(with-fuel 1 2)` | `error: elaborate: unsupported form` | Out of scope (D11): fence carries capabilities only. |
 | `WithCapabilities` | `(with-capabilities (quote (a b)) 1 2)` | `(fence (a b) (seq (quote 1) (quote 2)))` | The list must be a quoted list of symbols. |
@@ -332,8 +335,10 @@ How to read the tables:
 | `Return` | `(return 1)` | `(throw (quote ($elab-exit-mark return)) (quote 1))` | Thrown to the nearest dynamically enclosing `prog`. |
 | `Go` | `(go l)` | `(throw (quote ($elab-exit-mark go)) (quote l))` | The label is data. |
 | `Go` | `(go)` | `error: elaborate: go takes exactly one symbol operand` | Exactly one symbol. |
-| `For` | `(for (i 1 2) i)` | `error: elaborate: unsupported form` | Not yet elaborated. |
-| `While` | `(while 1 2)` | `error: elaborate: unsupported form` | Not yet elaborated. |
+| `For` | `(for (i 1 2) i)` | see [the `for` expansion](#the-for-expansion) | One frame for the loop variable, shared by every pass. A separate counter drives the loop, so assigning the variable does not change it. The addition never wraps. |
+| `For` | `(for (i 1) i)` | `error: elaborate: for spec must be (var start end [step])` | The spec has three or four items. |
+| `While` | `(while a b)` | `(letrec ((g1 (lambda () (if (global a) (seq (global b) (app (lex 1 0))) (quote nil))))) (app (lex 0 0)))` | The recursive call is in tail position. The reference pushes no frame here; the difference shows only to environment constructs. |
+| `While` | `(while)` | `error: elaborate: while requires a condition and a body` | A condition is required. |
 | `Let` | `(let ((x 1) (y 2)) x)` | `(let ((x (quote 1)) (y (quote 2))) (lex 0 0))` | Every init is elaborated in the outer scope. |
 | `Let` | `(let ((x 1) (x 2)) x)` | `(let ((x (quote 1)) (x (quote 2))) (lex 0 1))` | A repeated name resolves to the later slot, as the reference does. |
 | `Let` | `(let ((*d* 1)) *d*)` | `(dynbind (((dyn *d*) (quote 1))) (dyn *d*))` | All binders dynamic: no frame. |
@@ -429,6 +434,49 @@ elaborate to the same term: the annotations are dropped.
   (quote f))
 ```
 
+#### The `for` expansion
+
+The three bounds are bound and checked one at a time, so their errors come in
+the reference's order. The check is `(* x 0)` against `0`, which uses D3 only.
+
+```elab
+(for (i 1 2) i)
+=>
+(let ((g1 (quote 1)))
+  (seq
+    (if (prim eq (prim * (lex 0 0) (quote 0)) (quote 0))
+        (quote nil)
+        (prim error (quote "for start must be an integer")))
+    (let ((g2 (quote 2)))
+      (seq
+        (if (prim eq (prim * (lex 0 0) (quote 0)) (quote 0))
+            (quote nil)
+            (prim error (quote "for end must be an integer")))
+        (let ((g3 (quote 1)))
+          (seq
+            (if (prim eq (prim * (lex 0 0) (quote 0)) (quote 0))
+                (quote nil)
+                (prim error (quote "for step must be an integer")))
+            (if (prim = (lex 0 0) (quote 0))
+                (prim error (quote "for step must be non-zero"))
+                (quote nil))
+            (let ((i (lex 2 0)))
+              (letrec ((g4 (lambda (g5)
+                             (if (if (prim < (quote 0) (lex 3 0))
+                                     (prim < (lex 4 0) (lex 0 0))
+                                     (prim < (lex 0 0) (lex 4 0)))
+                                 (quote nil)
+                                 (seq
+                                   (set! (lex 2 0) (lex 0 0))
+                                   (lex 2 0)
+                                   (if (if (prim < (quote 0) (lex 3 0))
+                                           (prim < (prim - (quote 9223372036854775807) (lex 3 0)) (lex 0 0))
+                                           (prim < (lex 0 0) (prim - (quote -9223372036854775808) (lex 3 0))))
+                                       (quote nil)
+                                       (app (lex 1 0) (prim + (lex 0 0) (lex 3 0)))))))))
+                (app (lex 0 0) (lex 4 0))))))))))
+```
+
 #### The `prog` expansion
 
 `prog` has no Core label (D2). Variables bind to `nil` in a `let`. Each
@@ -482,6 +530,12 @@ generated `(prim ...)` terms are the only `prim`s the elaborator emits.
 The elaborator keeps these differences from the reference interpreter
 deliberately; each is recorded in the header of `lib/48-elaborate.lisp` or in `core-inventory.md`.
 
+- **Redefined primitives.** `core-eval` resolves `(prim ...)` in the global
+  cell, so redefining a D3 name (`cons`, `*`) changes what `for`, quasiquote
+  and `prog` do in `core-eval`; the reference is unaffected.
+- **`for` and splice error messages.** The derived checks signal where the
+  reference does, with a message that does not name the offending value.
+  Message text is not part of the portable surface (KERNEL.md Part VIII).
 - **Eager shape errors.** Arity and shape errors are raised when the form is
   elaborated, where the reference raises them when the form is reached.
 - **`let*` with a repeated name.** The reference uses one shared frame; Core

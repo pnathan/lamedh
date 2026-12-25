@@ -11,7 +11,7 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 /// Cases in the Core subset.
-const SUBSET_COUNT: usize = 37;
+const SUBSET_COUNT: usize = 39;
 /// Runnable cases (every non-`99-*` file of conformance/cases).
 const TOTAL_COUNT: usize = 145;
 
