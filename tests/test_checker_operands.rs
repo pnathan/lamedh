@@ -102,6 +102,8 @@ fn binders_shadow_an_outer_variable_of_another_type() {
         "(dolist (y '(1 2) (concat x \"!\")) (+ y 1))",
         "(dotimes (x 3) (+ x 1))",
         "(for (x 0 3) (+ x 1))",
+        "(lambda x (car x))",
+        "(lambda (y . x) (car x))",
         "(prog (x) (setq x 1) (return (+ x 1)))",
         "(handler-case y (error (x) (car x)))",
         "(x 1)",
@@ -144,6 +146,49 @@ fn data_and_computed_operators_are_gradual() {
         verdict(&env, "()", "(list 1 2.0 \"s\")"),
         "(CHECKED (-> () (LIST ANY)))"
     );
+}
+
+/// A mixed list says nothing about the variables among its elements, and
+/// `any` in one element is not forgotten because another is concrete.
+#[test]
+fn a_mixed_list_leaves_no_partial_constraints() {
+    let env = env_with_stdlib();
+    for body in [
+        "(list x 1 \"s\")",
+        "(list x \"s\" 1)",
+        "(list (cons x 1) (cons \"s\" \"t\") 1)",
+    ] {
+        assert_eq!(
+            verdict(&env, "(x)", body),
+            "(CHECKED (FORALL (A) (-> (A) (LIST ANY))))",
+            "{body}"
+        );
+    }
+    for body in [
+        "(list (list 1) (list \"a\" 2))",
+        "(list (list \"a\" 2) (list 1))",
+    ] {
+        assert_eq!(
+            verdict(&env, "()", body),
+            "(CHECKED (-> () (LIST (LIST ANY))))",
+            "{body}"
+        );
+    }
+    assert_eq!(
+        verdict(&env, "(x)", "(list x 1)"),
+        "(CHECKED (-> (INT64) (LIST INT64)))"
+    );
+}
+
+/// The portable checker reads a callee's value with `eval`, which must not
+/// see the checker's own parameters.
+#[test]
+fn an_operative_may_have_any_name() {
+    let env = env_with_stdlib();
+    for op in ["name", "state", "value", "e"] {
+        eval_line(&format!("(defmacro {op} (x) (list 'quote x))"), &env);
+        assert_eq!(verdict(&env, "()", &format!("({op} (+ \"s\" 1))")), GRADUAL);
+    }
 }
 
 #[test]

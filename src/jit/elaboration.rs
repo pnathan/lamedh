@@ -2032,20 +2032,28 @@ impl Cx<'_> {
         Ok(())
     }
 
-    /// The names a list of binders introduces: a symbol, or the symbol a
-    /// `(name ...)` element starts with. Lambda-list markers are harmless.
+    /// The names a list of binders introduces: a symbol, the symbol a
+    /// `(name ...)` element starts with, and a rest variable in tail position
+    /// (`(a . r)`, or `r` alone). Lambda-list markers are harmless.
     fn binder_names(list: &LispVal) -> Vec<String> {
-        list_to_vec(list)
-            .iter()
-            .filter_map(|b| match b {
-                LispVal::Symbol(s) => Some(s.borrow().name.clone()),
-                LispVal::Cons(c) => match &c.car {
-                    LispVal::Symbol(s) => Some(s.borrow().name.clone()),
-                    _ => None,
-                },
-                _ => None,
-            })
-            .collect()
+        let mut names = Vec::new();
+        let mut cur = list;
+        while let LispVal::Cons(c) = cur {
+            match &c.car {
+                LispVal::Symbol(s) => names.push(s.borrow().name.clone()),
+                LispVal::Cons(b) => {
+                    if let LispVal::Symbol(s) = &b.car {
+                        names.push(s.borrow().name.clone());
+                    }
+                }
+                _ => {}
+            }
+            cur = &c.cdr;
+        }
+        if let LispVal::Symbol(s) = cur {
+            names.push(s.borrow().name.clone());
+        }
+        names
     }
 
     /// The evaluated parts of a quasiquote template: the operand of every
@@ -3245,13 +3253,12 @@ impl Cx<'_> {
         scope: &mut Scope,
         max: &mut usize,
     ) -> Result<(Core, Ty), String> {
-        let elem = self.fresh();
-        let mut mixed = false;
+        let mut tys = Vec::with_capacity(args.len());
         for a in args {
-            let (_, ta) = self.elab(a, scope, max)?;
-            mixed |= self.unify(&ta, &elem).is_err();
+            tys.push(self.elab(a, scope, max)?.1);
         }
-        let elem = if mixed { Ty::Any } else { self.walk(&elem) };
+        let elem = self.infer.borrow_mut().unify_all(&tys);
+        let elem = elem.map_or(Ty::Any, |t| self.walk(&t));
         Ok((Core::LitI(0), Ty::List(Box::new(elem))))
     }
 

@@ -216,6 +216,9 @@ HM-STRUCT-P (a provisional/forward-declared brand has no fields yet)."
   (let ((st (make-hash-table)))
     (sethash st 'counter 0)
     (sethash st 'subst (make-hash-table))
+    ;; The variables bound so far, newest first, so that a trial unification
+    ;; can be undone (HM-UNIFY-ALL!).
+    (sethash st 'trail nil)
     ;; Memo of schemes derived on demand through the resolver. A recorded NIL
     ;; (as the marker DYNAMIC) means "could not be derived" so it is not
     ;; re-attempted; such calls stay gradual, mirroring `Cx::derived`.
@@ -299,7 +302,9 @@ monotypes), exactly as the native arms have it."
   (if (hm-occurs-p state v ty)
       (error (concat "occurs-check: type variable ?" (princ-to-string v)
                      " occurs in itself"))
-      (progn (sethash (gethash state 'subst) v ty) nil)))
+      (progn (sethash (gethash state 'subst) v ty)
+             (sethash state 'trail (cons v (gethash state 'trail)))
+             nil)))
 
 (defun hm-force-any! (state v)
   "Force variable id V's binding to ANY, OVERWRITING any existing binding.
@@ -396,6 +401,51 @@ binding, so a variable meeting ANY is left free rather than pinned."
       ((and (eq (hm-tag wa) 'record) (eq (hm-tag wb) 'struct))
        (hm-unify-struct-row! state wb (cadr wa) (caddr wa)))
       (t (hm-clash wa wb)))))
+
+(defun hm-unify-all! (state tys)
+  "The common type of TYS, or NIL if they have none, in which case no variable
+is bound. A position that is ANY in one of them is ANY in the result:
+(list int64) and (list any) meet at (list any). Mirrors Infer::unify_all."
+  (let ((mark (gethash state 'trail))
+        (acc (hm-fresh state))
+        (ok t))
+    (mapc (lambda (ty)
+            (cond
+              ((not ok) nil)
+              ((hm-unifies-p state ty acc)
+               (setq acc (hm-with-any-of state acc ty)))
+              (t (setq ok nil))))
+          tys)
+    (if ok
+        acc
+        (let ((n (- (length (gethash state 'trail)) (length mark))))
+          (dotimes (i n)
+            (remhash (gethash state 'subst) (car (gethash state 'trail)))
+            (sethash state 'trail (cdr (gethash state 'trail))))
+          nil))))
+
+(defun hm-with-any-of (state a b)
+  "A, with ANY wherever B, already unified with it, has ANY. Mirrors
+Infer::with_any_of."
+  (let ((wa (hm-walk state a)) (wb (hm-walk state b)))
+    (cond
+      ((or (eq wa 'any) (eq wb 'any)) 'any)
+      ((not (eq (hm-tag wa) (hm-tag wb))) wa)
+      ((member (hm-tag wa) '(list array))
+       (list (car wa) (hm-with-any-of state (cadr wa) (cadr wb))))
+      ((eq (hm-tag wa) 'pair)
+       (list 'pair (hm-with-any-of state (cadr wa) (cadr wb))
+             (hm-with-any-of state (caddr wa) (caddr wb))))
+      ((eq (hm-tag wa) 'app)
+       (list 'app (cadr wa) (hm-with-any-of-all state (caddr wa) (caddr wb))))
+      (t wa))))
+
+(defun hm-with-any-of-all (state as bs)
+  "HM-WITH-ANY-OF over two argument lists, stopping at the shorter."
+  (if (or (null as) (null bs))
+      nil
+      (cons (hm-with-any-of state (car as) (car bs))
+            (hm-with-any-of-all state (cdr as) (cdr bs)))))
 
 (defun hm-clash (wa wb)
   (error (concat "cannot unify " (hm-type-name wa) " with " (hm-type-name wb))))
@@ -1009,9 +1059,12 @@ discarding the types. Returns T."
   t)
 
 (defun hm-binder-names (binders)
-  "The names a list of binders introduces: a symbol, or the symbol a
-`(name ...)` element starts with. Lambda-list markers are harmless."
+  "The names a list of binders introduces: a symbol, the symbol a `(name ...)`
+element starts with, and a rest variable in tail position (`(a . r)`, or `r`
+alone). Lambda-list markers are harmless."
   (cond
+    ((null binders) nil)
+    ((symbolp binders) (list binders))
     ((not (consp binders)) nil)
     ((and (car binders) (symbolp (car binders)))
      (cons (car binders) (hm-binder-names (cdr binders))))
@@ -1302,7 +1355,7 @@ Lamedh spelling of the native `self.unify(..).is_err()` idiom. NOTE that a
 failed unification may still have extended the substitution with the bindings
 it made before the clash, exactly as the native `Infer::unify` does: neither
 implementation rolls back, and every caller that can see the difference
-reports a type error immediately afterwards."
+reports a type error immediately afterwards (HM-UNIFY-ALL! undoes it)."
   (handler-case (progn (hm-unify! state a b) t)
     (error (e) nil)))
 
@@ -1647,13 +1700,9 @@ recursion."
 (defun hm-elab-list (state tyenv args)
   "`(list e0 e1 ...)`: elements of one type a -> (list a); a mixed list is
 (list any)."
-  (let ((elem (hm-fresh state)) (mixed nil))
-    (mapc (lambda (a)
-            (if (hm-unifies-p state (hm-elab state tyenv a) elem)
-                nil
-                (setq mixed t)))
-          args)
-    (list 'list (if mixed 'any (hm-walk state elem)))))
+  (let* ((tys (mapcar (lambda (a) (hm-elab state tyenv a)) args))
+         (elem (hm-unify-all! state tys)))
+    (list 'list (if elem (hm-walk state elem) 'any))))
 
 (defun hm-elab-null (state tyenv args)
   "`(null xs)` : (list a) -> bool."
@@ -2121,10 +2170,11 @@ gradual frontier."
                ;; surface, but left unconstrained (the callee makes no demand).
                (progn (hm-elab-all state tyenv args) 'any)))))))
 
-(defun hm-operative-p (name)
-  "Is NAME's current value a macro, a fexpr or a VAU operative? Mirrors the
-native resolver's Callee::Operative."
-  (let ((value (handler-case (eval name) (error (e) nil))))
+(defun hm-operative-p ($hm-name)
+  "Is $HM-NAME's current value a macro, a fexpr or a VAU operative? Mirrors the
+native resolver's Callee::Operative. EVAL sees this function's own parameter,
+hence a name no program uses."
+  (let ((value (handler-case (eval $hm-name) (error (e) nil))))
     (cond
       ((null value) nil)
       ((macrop value) t)
@@ -2876,8 +2926,9 @@ body normalization."
       (cdr (car forms))
       forms))
 
-(defun hm-lambda-source (name)
-  "(PARAMS . BODY-FORMS) for NAME's live plain lambda, or NIL.
+(defun hm-lambda-source ($hm-name)
+  "(PARAMS . BODY-FORMS) for the live plain lambda $HM-NAME names, or NIL.
+EVAL sees this function's own parameter, hence a name no program uses.
 
 Uses only SEE-SOURCE -- an existing, portable reflection primitive the
 condensation layer already depends on -- so no new host hook is needed. A
@@ -2905,7 +2956,7 @@ natively compiled function's membrane, a builtin -- reports DYNAMIC rather
 than being checked through. That is the honest answer for a body this checker
 cannot see, and on such a host `condense-verdict` already asks the host, which
 reports TYPED for exactly those names."
-  (let* ((value (handler-case (eval name) (error (e) nil)))
+  (let* ((value (handler-case (eval $hm-name) (error (e) nil)))
          (src (if value
                   (handler-case (see-source value) (error (e) nil))
                   nil)))

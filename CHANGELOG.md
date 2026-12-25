@@ -16,8 +16,9 @@
   `hm-check-*` checked every operand of every call as if it were evaluated once
   in the caller's scope. Correct programs were rejected, and a macro that binds
   a variable could get a false `CHECKED`. Now a call to a macro, fexpr or `vau`
-  operative without a rule of its own, and a call through a local variable or a
-  computed operator such as `((lambda (x) x) 1)`, has type `any`; operands of
+  operative without a rule of its own, and a call through a computed operator
+  such as `((lambda (x) x) 1)` or a local variable (unless it is named like a
+  form the checkers have a rule for), has type `any`; operands of
   the first group are not checked at all, because macros are not expanded.
   `lambda`, `for`, `dotimes`, `dolist`, `prog` and `handler-case` bind their
   variables, and only the unquoted parts of a quasiquote are checked.
