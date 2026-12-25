@@ -33,10 +33,10 @@ fn kernel_step_counts_unchanged() {
         run(DEFS, &env);
         assert_eq!(
             run("(step-count (f3 20))", &env),
-            "(276 (((((((((((((((((((Z))))))))))))))))))))"
+            "(278 (((((((((((((((((((Z))))))))))))))))))))"
         );
-        assert_eq!(run("(step-count (count3 (f3 20)))", &env), "(523 . 20)");
-        assert_eq!(run("(step-count (lt 1 2 3 4 5))", &env), "(27 5 4 3 2 1)");
+        assert_eq!(run("(step-count (count3 (f3 20)))", &env), "(527 . 20)");
+        assert_eq!(run("(step-count (lt 1 2 3 4 5))", &env), "(33 5 4 3 2 1)");
     });
 }
 

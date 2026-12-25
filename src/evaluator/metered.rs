@@ -293,16 +293,12 @@ pub(super) fn record_typed(
     body: &[LispVal],
     env: &Shared<Environment>,
 ) -> Result<(), LispError> {
-    let _paid = super::core::PaidWork::enter();
+    let _paid = super::core::PaidWork::enter(|| true);
     let mut walk = Rewrite {
         arrays: env.jit_new_arrays(id).into_iter().collect(),
-        failed: None,
         env,
     };
     let forms: Vec<LispVal> = body.iter().map(|f| walk.form(f)).collect();
-    if let Some(e) = walk.failed {
-        return Err(e);
-    }
     let body = match forms.as_slice() {
         [one] => one.clone(),
         _ => LispVal::cons(symbol("PROGN", env), vec_to_list(forms)),
@@ -347,8 +343,6 @@ struct Rewrite<'a> {
     /// The address of each form that the compiler noted, with its element type:
     /// `(make-array n)`, an array reduction, or an operator compiled in place.
     arrays: HashMap<usize, Ty>,
-    /// The first macro expansion that failed.
-    failed: Option<LispError>,
     env: &'a Shared<Environment>,
 }
 
@@ -416,29 +410,91 @@ impl Rewrite<'_> {
             "COND" => LispVal::cons(head, map_list(rest, |clause| self.forms(clause))),
             // Macros of the library, expanded here so that a macro of the
             // program with the same name does not take their place.
-            "WHEN" | "UNLESS" | "CASE" | "DOTIMES" => match self.env.fixed_operator(name) {
-                Some(LispVal::Macro(ref m)) => {
-                    let operands = list_to_vec(rest).unwrap_or_default();
-                    match expand_macro(m, &operands, self.env) {
-                        // The PROGN costs what running the macro call costs.
-                        Ok(expansion) => {
-                            let body = LispVal::cons(self.form(&expansion), LispVal::Nil);
-                            LispVal::cons(symbol("PROGN", self.env), body)
-                        }
-                        Err(e) => {
-                            self.failed.get_or_insert(e);
-                            form.clone()
-                        }
+            "WHEN" | "UNLESS" | "CASE" | "DOTIMES" => {
+                let library = matches!(self.env.fixed_operator(name), Some(LispVal::Macro(_)));
+                match self.expansion(name, rest).filter(|_| library) {
+                    // The PROGN costs what running the macro call costs.
+                    Some(expansion) => {
+                        let body = LispVal::cons(self.form(&expansion), LispVal::Nil);
+                        LispVal::cons(symbol("PROGN", self.env), body)
                     }
+                    None => LispVal::cons(head, self.forms(rest)),
                 }
-                _ => LispVal::cons(head, self.forms(rest)),
-            },
+            }
             _ => {
                 let noted = self.arrays.contains_key(&(Shared::as_ptr(cell) as usize));
                 let operator = self.operator(name, head, name != written, noted);
                 LispVal::cons(operator, self.forms(rest))
             }
         }
+    }
+
+    /// What the library's macro `name` makes of these operands, in typed code,
+    /// which has no closures. The library's own expanders are not run: they
+    /// call functions that a program can redefine, and expand its macros.
+    fn expansion(&self, name: &str, operands: &LispVal) -> Option<LispVal> {
+        let sym = |name| symbol(name, self.env);
+        let list = |parts: Vec<LispVal>| vec_to_list(parts);
+        let LispVal::Cons(cell) = operands else {
+            return None;
+        };
+        let (first, rest) = (cell.car.clone(), cell.cdr.clone());
+        let progn = || LispVal::cons(sym("PROGN"), rest.clone());
+        Some(match name {
+            "WHEN" => list(vec![sym("IF"), first, progn(), LispVal::Nil]),
+            "UNLESS" => list(vec![sym("IF"), first, LispVal::Nil, progn()]),
+            "CASE" => {
+                let key = LispVal::Symbol(self.env.gensym());
+                let clauses = map_list(&rest, |clause| {
+                    let LispVal::Cons(clause) = clause else {
+                        return clause.clone();
+                    };
+                    let test = match &clause.car {
+                        LispVal::Symbol(s)
+                            if matches!(s.borrow().name.as_str(), "T" | "OTHERWISE") =>
+                        {
+                            sym("T")
+                        }
+                        datum => {
+                            let test = match datum {
+                                LispVal::Cons(_) => "$HYG-MEMBER",
+                                _ => "$HYG-EQUAL",
+                            };
+                            let datum = list(vec![sym("QUOTE"), datum.clone()]);
+                            list(vec![sym(test), key.clone(), datum])
+                        }
+                    };
+                    LispVal::cons(test, clause.cdr.clone())
+                });
+                let bindings = list(vec![list(vec![key.clone(), first])]);
+                list(vec![
+                    sym("LET"),
+                    bindings,
+                    LispVal::cons(sym("COND"), clauses),
+                ])
+            }
+            "DOTIMES" => {
+                let spec = list_to_vec(&first).ok()?;
+                let [var, count, result @ ..] = spec.as_slice() else {
+                    return None;
+                };
+                let n = LispVal::Symbol(self.env.gensym());
+                let one = LispVal::Number(1);
+                let last = list(vec![sym("$HYG--"), n.clone(), one]);
+                let range = list(vec![var.clone(), LispVal::Number(0), last]);
+                let result = match result {
+                    [result, ..] => {
+                        let bindings = list(vec![list(vec![var.clone(), n.clone()])]);
+                        list(vec![sym("LET"), bindings, result.clone()])
+                    }
+                    [] => LispVal::Nil,
+                };
+                let bindings = list(vec![list(vec![n, count.clone()])]);
+                let body = LispVal::cons(sym("FOR"), LispVal::cons(range, rest));
+                list(vec![sym("LET"), bindings, body, result])
+            }
+            _ => return None,
+        })
     }
 
     /// What typed code calls by the name `name`, written `head`: `hygienic` when

@@ -156,7 +156,13 @@ pub(super) fn compile_macro_call(
     }
 }
 
-/// Expand the macro call `form` once.
+/// The price of evaluating a definition form (docs/fuel.md F8), less the unit
+/// that every form costs.
+pub(super) const DEFINITION_PRICE: u64 = 1;
+
+/// Expand the macro call `form` once. Whoever causes it pays for the expander's
+/// work and for the size of the result, which is new code (docs/fuel.md F9). A
+/// definition macro of the library is part of the price of the definition.
 fn expand_call(
     sym: &Shared<SharedCell<Symbol>>,
     m: &Shared<crate::Macro>,
@@ -173,7 +179,66 @@ fn expand_call(
         operands.len(),
     )?;
     let _depth = DepthGuard::enter()?;
+    if kernel_fuel_armed() {
+        return expand_metered(m, &operands, env);
+    }
     expand_macro(m, &operands, env)
+}
+
+/// [`expand_call`] under a fuel budget.
+#[inline(never)]
+fn expand_metered(
+    m: &Shared<crate::Macro>,
+    operands: &[LispVal],
+    env: &Shared<Environment>,
+) -> Result<LispVal, LispError> {
+    if is_priced_definition(m, env)? {
+        let _paid = PaidWork::enter(librarys(m, env));
+        return expand_macro(m, operands, env);
+    }
+    charged_part(|| entered(expand_macro(m, operands, env)?))
+}
+
+/// `form`, new code that is about to be evaluated, once its entry price is paid
+/// (docs/fuel.md F9).
+pub(super) fn entered(form: LispVal) -> Result<LispVal, LispError> {
+    prices::charge_tree(&form)?;
+    Ok(form)
+}
+
+/// Is this, under a fuel budget, the call of a definition macro that runs only
+/// the library's own code? The answer takes a search for each name the macro
+/// uses, so the environments that a search passes are paid for.
+#[inline(never)]
+fn is_priced_definition(
+    m: &Shared<crate::Macro>,
+    env: &Shared<Environment>,
+) -> Result<bool, LispError> {
+    if !kernel_fuel_armed() || !env.is_definition_macro(m) {
+        return Ok(false);
+    }
+    charge_kernel_fuel_n(u64::from(env.made_above()))?;
+    Ok(env.definition_is_the_librarys(m))
+}
+
+/// Does the definition macro `m`, called in `env`, still run only the library's
+/// own code? A macro in the body can change that.
+fn librarys(m: &Shared<crate::Macro>, env: &Shared<Environment>) -> impl Fn() -> bool + 'static {
+    let (m, env) = (m.clone(), env.clone());
+    move || env.definition_is_the_librarys(&m)
+}
+
+/// Run a definition: the rest of its price, then `run`, which evaluates the
+/// expansion of a definition macro of the library.
+#[inline(never)]
+fn run_definition(
+    m: &Shared<crate::Macro>,
+    env: &Shared<Environment>,
+    run: impl FnOnce() -> Result<LispVal, LispError>,
+) -> Result<TcoStep, LispError> {
+    charge_kernel_fuel_n(DEFINITION_PRICE)?;
+    let _paid = PaidWork::enter(librarys(m, env));
+    Ok(TcoStep::Done(run()))
 }
 
 /// Run a macro call: its expansion, made again when the name has been given
@@ -196,7 +261,9 @@ pub(super) fn macro_call_step(
             _ => false,
         };
         if same && let Some(code) = &s.code {
-            return Ok(TcoStep::ExecTail(code.clone(), env.clone()));
+            let code = code.clone();
+            drop(s);
+            return run_expansion(now.as_ref(), code, env);
         }
     }
     let code = match &now {
@@ -212,9 +279,25 @@ pub(super) fn macro_call_step(
         })?,
     };
     *site.borrow_mut() = MacroSite {
-        expanded: now,
+        expanded: now.clone(),
         code: Some(code.clone()),
     };
+    run_expansion(now.as_ref(), code, env)
+}
+
+/// Run `code`, the expansion of a call of the macro `m`.
+fn run_expansion(
+    m: Option<&Shared<crate::Macro>>,
+    code: Shared<Code>,
+    env: &Shared<Environment>,
+) -> Result<TcoStep, LispError> {
+    if let Some(m) = m
+        && is_priced_definition(m, env)?
+    {
+        return run_definition(m, env, || {
+            trampoline_loop(TcoStep::ExecTail(code, env.clone()))
+        });
+    }
     Ok(TcoStep::ExecTail(code, env.clone()))
 }
 
@@ -247,7 +330,19 @@ fn compile_form(form: &LispVal, env: &Shared<Environment>) -> Result<Shared<Code
 /// The forms of a `PROGN`, and of an expansion that is a `PROGN`, are whole
 /// forms themselves, each expanded when the ones before it have run, so
 /// `(progn (defmacro m ...) (m))` works, as in Common Lisp.
+///
+/// Under a fuel budget the form costs its size first, because it is new code
+/// (docs/fuel.md F9).
 pub fn eval(form: &LispVal, env: &Shared<Environment>) -> Result<LispVal, LispError> {
+    prices::charge_tree(form)?;
+    eval_entered(form, env)
+}
+
+/// [`eval`] for a part of code whose entry price is paid.
+pub(super) fn eval_entered(
+    form: &LispVal,
+    env: &Shared<Environment>,
+) -> Result<LispVal, LispError> {
     let _depth_guard = DepthGuard::enter()?;
     let bt_prev = bt_enter();
     let r = match whole_form_step(form, env) {
@@ -259,8 +354,8 @@ pub fn eval(form: &LispVal, env: &Shared<Environment>) -> Result<LispVal, LispEr
     r
 }
 
-/// The step that evaluates the whole form `form` ([`eval`]) on the current
-/// trampoline.
+/// The step that evaluates the whole form `form` ([`eval_entered`]) on the
+/// current trampoline.
 pub(super) fn whole_form_step(
     form: &LispVal,
     env: &Shared<Environment>,
@@ -276,6 +371,9 @@ pub(super) fn whole_form_step(
         if let Some(m) = global_macro(head, env) {
             charge_kernel_fuel()?;
             form = expand_call(head, &m, &form, env)?;
+            if is_priced_definition(&m, env)? {
+                return run_definition(&m, env, || eval_entered(&form, env));
+            }
             continue;
         }
         if head.borrow().special_form == Some(SpecialForm::Progn)
@@ -284,7 +382,7 @@ pub(super) fn whole_form_step(
         {
             charge_kernel_fuel()?;
             for f in &forms {
-                eval(f, env)?;
+                eval_entered(f, env)?;
             }
             form = last;
             continue;

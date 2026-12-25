@@ -1,5 +1,7 @@
 use super::*;
 use smallvec::SmallVec;
+use std::cell::RefCell;
+use std::rc::Rc;
 /// Default maximum recursion depth (number of nested `eval` frames) before a
 /// recoverable error is returned instead of overflowing the native stack.
 ///
@@ -135,6 +137,7 @@ thread_local! {
 
 /// Open a `with-fuel` fence that asked for `requested` units (F5).
 pub(crate) fn fuel_fence_enter(requested: u64) {
+    end_paid_work();
     let left = kernel_fuel_remaining();
     let grant = left.map_or(requested, |r| requested.min(grantable(r)));
     let grant = grant.min(i64::MAX as u64);
@@ -241,6 +244,7 @@ pub(crate) fn fuel_refund(payer: u64, units: u64) {
 /// what it gives up counts as spent. Returns the previous count, or `Err` when
 /// refused.
 pub(crate) fn fuel_set_from_lisp(requested: Option<u64>) -> Result<Option<u64>, ()> {
+    end_paid_work();
     let previous = kernel_fuel_remaining();
     match (BUDGET.with(|b| b.get().armed), previous) {
         (Armed::ByHost | Armed::ByFence, Some(left)) => match requested {
@@ -317,6 +321,7 @@ pub(crate) fn with_limits_suspended<T>(f: impl FnOnce() -> T) -> T {
 /// A budget armed here is a fence for the Lisp code that runs under it:
 /// `kernel-fuel-set!` can lower it, not raise or disarm it (docs/fuel.md F5).
 pub fn set_kernel_fuel(fuel: Option<u64>) -> Option<u64> {
+    end_paid_work();
     BUDGET.with(|b| {
         let mut budget = b.get();
         // Inside a `with-fuel` the fence stays, with a new count.
@@ -339,26 +344,83 @@ pub fn set_kernel_fuel(fuel: Option<u64>) -> Option<u64> {
     })
 }
 
-/// Work of the host that was paid for as a whole: while this lives, an armed
-/// budget stays armed and is not charged.
-pub(crate) struct PaidWork(i64);
+/// Work of the host with a price of its own (docs/fuel.md F8, F10): while this
+/// lives, the budget stays armed and is not charged. Only for work that runs no
+/// code of the program, except within a [`charged_part`].
+pub(crate) struct PaidWork {
+    entered: bool,
+}
+
+/// The paid work in progress.
+struct Paid {
+    /// The budget, by [`Budget::id`].
+    budget: u64,
+    /// The units left of it.
+    left: i64,
+    /// Is the rest of the work still the library's own? Asked again whenever
+    /// code of the program has run.
+    librarys: Rc<dyn Fn() -> bool>,
+}
+
+thread_local! {
+    static PAID: RefCell<Option<Paid>> = const { RefCell::new(None) };
+}
+
+/// End the paid work in progress, if any: the budget is charged again.
+fn end_paid_work() -> Option<Paid> {
+    let budget = BUDGET.get();
+    let paid = PAID
+        .take()
+        .filter(|p| kernel_fuel_armed() && !budget.exhausted && budget.id == p.budget)?;
+    KERNEL_FUEL.set(paid.left);
+    Some(paid)
+}
 
 impl PaidWork {
-    pub(crate) fn enter() -> PaidWork {
-        PaidWork(KERNEL_FUEL.with(|f| {
-            let left = f.get();
-            if left >= 0 {
-                f.set(i64::MAX);
-            }
-            left
-        }))
+    /// `librarys` tells, after code of the program has run in a
+    /// [`charged_part`], whether the rest still has a price of its own.
+    pub(crate) fn enter(librarys: impl Fn() -> bool + 'static) -> PaidWork {
+        let entered =
+            kernel_fuel_armed() && PAID.with_borrow(|p| p.is_none()) && !BUDGET.get().exhausted;
+        if entered {
+            suspend_charges(Rc::new(librarys));
+        }
+        PaidWork { entered }
     }
+}
+
+/// Stop charging the current budget.
+fn suspend_charges(librarys: Rc<dyn Fn() -> bool>) {
+    PAID.set(Some(Paid {
+        budget: BUDGET.get().id,
+        left: KERNEL_FUEL.get(),
+        librarys,
+    }));
+    KERNEL_FUEL.set(i64::MAX);
 }
 
 impl Drop for PaidWork {
     fn drop(&mut self) {
-        KERNEL_FUEL.with(|f| f.set(self.0));
+        if self.entered {
+            end_paid_work();
+        }
     }
+}
+
+/// Run a part of paid work that is charged all the same: the program's own
+/// code. It can redefine what the rest of the work uses, and then the rest is
+/// charged too.
+pub(crate) fn charged_part<T>(f: impl FnOnce() -> T) -> T {
+    let outer = end_paid_work();
+    let out = f();
+    if let Some(p) = outer {
+        let budget = BUDGET.get();
+        let same = kernel_fuel_armed() && !budget.exhausted && budget.id == p.budget;
+        if same && (p.librarys)() {
+            suspend_charges(p.librarys);
+        }
+    }
+    out
 }
 
 /// Is a kernel fuel budget armed on this thread (`with-fuel`, `step-count`,

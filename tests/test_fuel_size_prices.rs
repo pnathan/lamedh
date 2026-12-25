@@ -41,7 +41,16 @@ fn world() -> Shared<Environment> {
     env
 }
 
-/// The units for one call beyond its steps. The operands must be constants,
+/// `T(form)`, the entry price of a form read from text (`docs/fuel.md` F9).
+fn entry_price(form: &LispVal) -> u64 {
+    match form {
+        LispVal::Cons(cell) => 1 + entry_price(&cell.car) + entry_price(&cell.cdr),
+        LispVal::String(s) => s.len().div_ceil(32) as u64,
+        _ => 0,
+    }
+}
+
+/// The units for one call beyond its steps and its entry price. The operands must be constants,
 /// variables or quoted, so that each one is a single step.
 fn added(src: &str, env: &Shared<Environment>) -> u64 {
     let form = reader::read(src, env).expect(src);
@@ -56,7 +65,7 @@ fn added(src: &str, env: &Shared<Environment>) -> u64 {
     let left = kernel_fuel_remaining().expect("still armed");
     set_kernel_fuel(None);
     result.unwrap_or_else(|e| panic!("{src}: {e:?}"));
-    BUDGET - left - steps
+    BUDGET - left - steps - entry_price(&form)
 }
 
 fn check(cases: &'static [(&str, u64)]) {
@@ -224,7 +233,7 @@ fn forms() {
             let left = kernel_fuel_remaining().expect("still armed");
             set_kernel_fuel(None);
             result.expect(src);
-            BUDGET - left
+            BUDGET - left - entry_price(&form)
         };
         for (src, want) in [
             // Two operands collected into the rest list.

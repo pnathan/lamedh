@@ -256,7 +256,7 @@ specifically, and Chapter 14 covers the four OS/process capabilities.
 
 `--fuel N` arms a per-execution step budget (kernel *fuel*, reusing the
 `WITH-FUEL` machinery from Chapter 7). Every evaluation step charges one
-unit; when the budget is spent the current execution stops with a
+unit, and the size of the code and the data it handles is charged too; when the budget is spent the current execution stops with a
 catchable `fuel exhausted` error instead of hanging. It applies per
 top-level execution unit — a whole script run, each `-s` expression, or
 each REPL line — and is re-armed fresh for each unit:

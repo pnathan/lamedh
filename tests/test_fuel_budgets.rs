@@ -173,9 +173,9 @@ mod children {
             let env = world();
             let lost = left(&env, "(spawn-thread \"(+ 1 2)\" nil 5000)");
             let back = left(&env, "(channel-recv (spawn-thread \"(+ 1 2)\" nil 5000))");
-            // Received: all but the child's 4 steps, less the receive's 2 and
-            // the 2 conses of `(:OK 3)`.
-            assert_eq!(back, lost + 5000 - 4 - 2 - 2);
+            // Received: all but the child's 4 steps and the 3 conses of its
+            // body, less the receive's 2 and the 2 conses of `(:OK 3)`.
+            assert_eq!(back, lost + 5000 - 4 - 3 - 2 - 2);
             let spent = left(
                 &env,
                 &format!("(channel-recv (spawn-thread \"{LOOP}\" nil 5000))"),
@@ -219,13 +219,13 @@ mod children {
                 "(with-fuel 1000000 (channel-recv (spawn-thread \"(kernel-fuel-remaining)\" nil 6400)))",
                 &env,
             );
-            assert_eq!(shown, format!("(:OK {})", 6400 - 100 - 2));
+            assert_eq!(shown, format!("(:OK {})", 6400 - 100 - 3));
             // Outside every budget the child's fuel is all its own.
             let shown = eval_line(
                 "(channel-recv (spawn-thread \"(kernel-fuel-remaining)\" nil 6400))",
                 &env,
             );
-            assert_eq!(shown, format!("(:OK {})", 6400 - 2));
+            assert_eq!(shown, format!("(:OK {})", 6400 - 3));
             // The cleanup form runs only if the part held back covers it.
             env.enable_feature("CREATE-FS");
             let path = std::env::temp_dir().join(format!("lamedh-fuel-{}", std::process::id()));

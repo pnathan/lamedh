@@ -1,5 +1,13 @@
 # v0.5.1 — unreleased
 
+- **New code costs its size under a fuel budget (#809).** A form costs a unit for
+  each cons when it enters: at the top level, through `eval`, or as the expansion
+  of a macro. The expander's work and the size of the expansion are paid for
+  once, by the code that contains the call. **Breaking:** small budgets that
+  cover `eval` or a whole top-level form may run out, and `step-count` gives
+  larger counts. `defun`, `defmacro` and `defexpr` now cost 2 units at each
+  evaluation; `defun` cost about 70.
+
 - **A typed function redefined with another number of parameters makes its
   callers stale (#1070).** They used to run on, with 0 for the missing arguments,
   and return a wrong value. They now signal the error that a changed parameter

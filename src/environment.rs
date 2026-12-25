@@ -44,6 +44,41 @@ use std::fmt;
 use std::hash::BuildHasherDefault;
 use std::path::PathBuf;
 
+/// The definition forms that are macros of the library. Each evaluation of one
+/// has a fixed price (docs/fuel.md F8).
+const DEFINITION_MACROS: &[&str] = &["DEFUN"];
+
+/// The type checker's hook on definitions, which runs the checker only when the
+/// policy asks for it (`lib/46-hm-check.lisp`).
+const CHECKER: &str = "$HM-ON-DEFUN";
+const CHECK_POLICY: &str = "$HM-POLICY";
+
+/// Can `value` be called?
+fn is_operator(value: &LispVal) -> bool {
+    matches!(
+        value,
+        LispVal::Builtin(_)
+            | LispVal::Native(_)
+            | LispVal::Lambda(_)
+            | LispVal::Macro(_)
+            | LispVal::Fexpr(_)
+            | LispVal::Vau(_)
+            | LispVal::Wrapped(_)
+            | LispVal::Unwrapped(_)
+    )
+}
+
+/// Are these the same operator, or the same symbol?
+fn same_operator(a: &LispVal, b: &LispVal) -> bool {
+    match (a, b) {
+        (LispVal::Builtin(a), LispVal::Builtin(b)) => a == b,
+        (LispVal::Lambda(a), LispVal::Lambda(b)) => Shared::ptr_eq(a, b),
+        (LispVal::Macro(a), LispVal::Macro(b)) => Shared::ptr_eq(a, b),
+        (LispVal::Symbol(a), LispVal::Symbol(b)) => Shared::ptr_eq(a, b),
+        _ => false,
+    }
+}
+
 thread_local! {
     /// Per-thread prototype worlds behind [`Environment::with_stdlib`] /
     /// [`Environment::with_prelude`]: built once per thread by the real
@@ -454,6 +489,9 @@ struct SharedState {
     /// typed code, whatever the program binds their names to later
     /// ([`crate::jit::FIXED_OPERATORS`]).
     fixed_operators: SharedCell<HashMap<String, LispVal>>,
+    /// The operators that the library's definition macros use, with what the
+    /// library bound them to: `None` for no function.
+    definition_operators: SharedCell<HashMap<String, Option<LispVal>>>,
     /// What a call of each typed membrane runs under a fuel budget, by the
     /// address of the native. The weak handle keeps the address from being
     /// used again.
@@ -629,6 +667,7 @@ impl SharedState {
             jit: SharedCell::new(crate::jit::Jit::new()),
             typed_sources: SharedCell::new(HashMap::new()),
             fixed_operators: SharedCell::new(HashMap::new()),
+            definition_operators: SharedCell::new(HashMap::new()),
             metered_calls: SharedCell::new(HashMap::new()),
             reader_depth_limit: Cell::new(crate::reader::DEFAULT_READER_DEPTH),
             locally_bound: SharedCell::new(Vec::new()),
@@ -772,6 +811,12 @@ impl Environment {
     #[inline]
     pub(crate) fn has_made(&self) -> bool {
         self.made > 0
+    }
+
+    /// How many environments made by `(make-environment parent)` lie on the
+    /// chain.
+    pub(crate) fn made_above(&self) -> u32 {
+        self.made
     }
 
     /// How many environments made by `make-environment` a search for `sym`
@@ -3328,9 +3373,100 @@ impl Environment {
     pub(crate) fn fix_operators(&self) {
         let fixed = crate::jit::FIXED_OPERATORS
             .iter()
+            .chain(DEFINITION_MACROS)
             .filter_map(|name| Some((name.to_string(), self.get(name)?)))
             .collect();
         *self.shared.fixed_operators.borrow_mut() = fixed;
+        let mut used = HashMap::new();
+        for name in DEFINITION_MACROS {
+            if let Some(LispVal::Macro(ref m)) = self.get(name) {
+                self.operators_of(&m.body, &mut used);
+            }
+        }
+        *self.shared.definition_operators.borrow_mut() = used;
+    }
+
+    /// Add to `used` the operators in `code`, and in the library functions it
+    /// calls, with what they are bound to. The variable [`CHECK_POLICY`] counts
+    /// as one, because it decides whether a definition runs the type checker.
+    fn operators_of(&self, code: &LispVal, used: &mut HashMap<String, Option<LispVal>>) {
+        let LispVal::Cons(pair) = code else { return };
+        let mut rest = pair.cdr.clone();
+        if let LispVal::Symbol(sym) = &pair.car {
+            let name = sym.borrow().name.clone();
+            // The second form of these holds names, or data.
+            match name.as_str() {
+                "QUOTE" => return,
+                "LAMBDA" => {
+                    if let LispVal::Cons(c) = &rest {
+                        rest = c.cdr.clone();
+                    }
+                }
+                "LET" | "LET*" => {
+                    if let LispVal::Cons(c) = &rest {
+                        let mut bindings = &c.car;
+                        while let LispVal::Cons(b) = bindings {
+                            if let LispVal::Cons(binding) = &b.car {
+                                self.operators_in(&binding.cdr, used);
+                            }
+                            bindings = &b.cdr;
+                        }
+                        rest = c.cdr.clone();
+                    }
+                }
+                _ => {}
+            }
+            if sym.borrow().special_form.is_none() && !used.contains_key(&name) {
+                let value = self.get(&name).filter(is_operator);
+                used.insert(name.clone(), value.clone());
+                match &value {
+                    Some(LispVal::Lambda(f)) if name != CHECKER => self.operators_of(&f.body, used),
+                    Some(LispVal::Macro(m)) => self.operators_of(&m.body, used),
+                    _ => {}
+                }
+                if name == CHECKER {
+                    used.insert(CHECK_POLICY.to_string(), self.get(CHECK_POLICY));
+                }
+            }
+        } else {
+            self.operators_of(&pair.car, used);
+        }
+        self.operators_in(&rest, used);
+    }
+
+    /// [`Self::operators_of`] for each form of a list.
+    fn operators_in(&self, forms: &LispVal, used: &mut HashMap<String, Option<LispVal>>) {
+        let mut rest = forms;
+        while let LispVal::Cons(c) = rest {
+            self.operators_of(&c.car, used);
+            rest = &c.cdr;
+        }
+    }
+
+    /// Does the definition macro `m`, called here, run only what the library
+    /// bound its operators to? A program can redefine them, or bind them around
+    /// the call.
+    pub(crate) fn definition_is_the_librarys(&self, m: &Shared<crate::Macro>) -> bool {
+        let used = self.shared.definition_operators.borrow();
+        let same = |env: &Environment| {
+            used.iter().all(|(name, own)| {
+                let now = env.get(name);
+                match own {
+                    Some(own) => now.is_some_and(|now| same_operator(own, &now)),
+                    None => !now.is_some_and(|now| is_operator(&now)),
+                }
+            })
+        };
+        same(&m.env) && (self.is_root() || same(self))
+    }
+
+    /// Is `m` the library's own `defun`, which has a price of its own
+    /// (docs/fuel.md F8)?
+    pub(crate) fn is_definition_macro(&self, m: &Shared<crate::Macro>) -> bool {
+        let fixed = self.shared.fixed_operators.borrow();
+        DEFINITION_MACROS.iter().any(
+            |name| matches!(fixed.get(*name), Some(LispVal::Macro(own)) if Shared::ptr_eq(own, m)),
+        )
     }
 
     /// The meaning of the operator `name` in typed code: what the library bound
@@ -4479,6 +4615,7 @@ mod worldfork {
                 jit: SharedCell::new(jit),
                 typed_sources: SharedCell::new(HashMap::new()),
                 fixed_operators: SharedCell::new(HashMap::new()),
+                definition_operators: SharedCell::new(HashMap::new()),
                 metered_calls: SharedCell::new(HashMap::new()),
                 reader_depth_limit: Cell::new(old.reader_depth_limit.get()),
                 // The copy preserves every symbol id, so the bitset carries
@@ -4548,6 +4685,28 @@ mod worldfork {
             for (name, value) in old_fixed {
                 let copied = self.copy_val(&value)?;
                 new_state.fixed_operators.borrow_mut().insert(name, copied);
+            }
+            let old_used = old.definition_operators.borrow().clone();
+            for (name, value) in old_used {
+                // A closure has no identity across the copy, so what the name
+                // still holds is read from its new cell.
+                let cell = |state: &SharedState| {
+                    let sym = state.symbols.borrow().get_symbol(&name)?;
+                    sym.borrow().value.clone()
+                };
+                let held = match (&value, cell(old)) {
+                    (Some(own), Some(now)) => same_operator(own, &now),
+                    _ => false,
+                };
+                let copied = match value {
+                    Some(_) if held => cell(&new_state),
+                    Some(own) => Some(self.copy_val(&own)?),
+                    None => None,
+                };
+                new_state
+                    .definition_operators
+                    .borrow_mut()
+                    .insert(name, copied);
             }
             let old_calls = old.metered_calls.borrow().clone();
             for (key, (native, call)) in old_calls {

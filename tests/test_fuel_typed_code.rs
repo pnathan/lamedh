@@ -231,7 +231,8 @@ fn typed_definitions_work_inside_a_fence() {
         assert!(out.contains("declared return"), "{out}");
         let small = metered("(defun-typed (p int64) ((x int64)) x)", &env).1;
         let large = metered("(defun-typed (p int64) ((x int64)) (+ x (+ x x)))", &env).1;
-        assert_eq!(large - small, 6);
+        // The form pays its size twice: when it is read and for its types.
+        assert_eq!(large - small, 2 * 6);
     });
 }
 

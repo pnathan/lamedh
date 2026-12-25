@@ -51,7 +51,16 @@ fn run(src: &str, env: &Shared<Environment>) -> LispVal {
     eval(&reader::read(src, env).expect(src), env).expect(src)
 }
 
-/// The units that evaluating `src` takes.
+/// `T(form)`, the entry price of a form read from text (`docs/fuel.md` F9).
+fn entry_price(form: &LispVal) -> u64 {
+    match form {
+        LispVal::Cons(cell) => 1 + entry_price(&cell.car) + entry_price(&cell.cdr),
+        LispVal::String(s) => s.len().div_ceil(32) as u64,
+        _ => 0,
+    }
+}
+
+/// The units that evaluating `src` takes, less its entry price.
 fn units(src: &str, env: &Shared<Environment>) -> u64 {
     let form = reader::read(src, env).expect(src);
     set_kernel_fuel(Some(BUDGET));
@@ -59,7 +68,7 @@ fn units(src: &str, env: &Shared<Environment>) -> u64 {
     let left = kernel_fuel_remaining().expect("still armed");
     set_kernel_fuel(None);
     result.expect(src);
-    BUDGET - left
+    BUDGET - left - entry_price(&form)
 }
 
 #[test]

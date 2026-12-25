@@ -293,7 +293,8 @@ Chapter 6, now charged directly by the kernel trampoline rather than by a
 Lisp-level walker: once per `eval`/`exec` entry and once per tail-call step,
 in both the tree-walking and compiled-code paths. A builtin that handles
 data also costs by its size: a list cell, an array element or 32 bytes of text
-is 1 unit, a system call is 100, and a new interpreter is 100,000
+is 1 unit, a system call is 100, and a new interpreter is 100,000. Code costs
+its own size once, when it is given to `eval` or a macro produces it
 ([Fuel](../fuel.md) has the list). Steps are much finer
 grained than counting only function entries and loop back-edges, so a
 budget that "feels small" burns through faster than intuition from other
