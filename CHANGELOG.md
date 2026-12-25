@@ -1,5 +1,14 @@
 # v0.5.1 — unreleased
 
+- **Library macros no longer pick up the caller's local names (#794, #774).**
+  A parameter called `member`, `cons` or `car` used to break `case`,
+  `typecase`, `dolist`, `dotimes`, `push`, `pop`, `incf`, `decf`, `setf` and
+  `ignore-errors`
+  inside its scope. Their expansions now name `$hyg-` aliases, which the type
+  checkers read as the plain names, so inferred types are unchanged. Redefining
+  one of those functions globally no longer changes what the macros do.
+  `$and`, `$or` and `$sequence` iterate instead of re-entering by name, so they
+  also no longer use one `eval` frame per operand.
 - **Lean `substring` clamps both bounds before it compares them (#1017)**, as
   Rust does: `(substring "" 1 0)` is `""`, not an error.
 

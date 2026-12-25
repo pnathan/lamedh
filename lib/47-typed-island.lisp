@@ -302,6 +302,10 @@ until the first item that is not one."
          (error (concat "island-freeze: macro expansion of `"
                         (princ-to-string (car form)) "` does not terminate"))
          (island-freeze-fuelled (macroexpand form) (- fuel 1))))
+    ;; A library macro's $HYG- alias (#794) freezes to the plain name, so the
+    ;; residue reads, optimizes and installs as it did before.
+    ((symbolp (car form))
+     (cons (hm-unalias (car form)) (island-freeze-list (cdr form) fuel)))
     (t (island-freeze-list form fuel))))
 
 (defun island-freeze-list (forms fuel)

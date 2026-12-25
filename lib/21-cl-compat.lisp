@@ -18,6 +18,9 @@
 
 ;; --- setf and places --------------------------------------------------------
 
+;; Hygiene (#794): see lib/12-control.lisp.
+(def $hyg-store store)
+
 (defun setf-hash-store (table key value)
   "Write VALUE under KEY for a (gethash table key) place — collection
 first, one order, like GETHASH itself (0.3 regularity). The Common Lisp
@@ -25,6 +28,8 @@ order (gethash key table) is not guessed at here either: a place that
 GETHASH cannot read is not one SETF should write (issue #797)."
   (set-bang table key value)
   value)
+
+(def $hyg-setf-hash-store setf-hash-store)
 
 (defun setf-expand-1 (place value)
   "Expand one SETF pair into an assignment form."
@@ -34,11 +39,11 @@ GETHASH cannot read is not one SETF should write (issue #797)."
      (let ((head (car place)))
        (cond
          ((eq head 'gethash)
-          (list 'setf-hash-store (cadr place) (caddr place) value))
+          (list '$hyg-setf-hash-store (cadr place) (caddr place) value))
          ((or (eq head 'fetch) (eq head 'aref))
-          (list 'store (cadr place) (caddr place) value))
+          (list '$hyg-store (cadr place) (caddr place) value))
          ((eq head 'elt)
-          (list 'store (cadr place) (caddr place) value))
+          (list '$hyg-store (cadr place) (caddr place) value))
          ;; Accessor convention: (setf (point-x p) v) -> (set-point-x! p v).
          ;; Matches the mutators defstruct generates; an unknown accessor
          ;; surfaces as an unbound SET-...! error at the call site.
@@ -60,20 +65,22 @@ GETHASH cannot read is not one SETF should write (issue #797)."
 
 (defmacro push (item place)
   "Prepend ITEM to the list stored in PLACE; returns the new list."
-  (setf-expand-1 place (list 'cons item place)))
+  (setf-expand-1 place (list '$hyg-cons item place)))
 
 (defmacro pop (place)
   "Remove and return the head of the list stored in PLACE."
-  (list 'prog1 (list 'car place)
-        (setf-expand-1 place (list 'cdr place))))
+  (let ((head (gensym)))
+    (list 'let (list (list head (list '$hyg-car place)))
+          (setf-expand-1 place (list '$hyg-cdr place))
+          head)))
 
 (defmacro incf (place &rest delta)
   "Increment PLACE by DELTA (default 1); returns the new value."
-  (setf-expand-1 place (list '+ place (if delta (car delta) 1))))
+  (setf-expand-1 place (list '$hyg-+ place (if delta (car delta) 1))))
 
 (defmacro decf (place &rest delta)
   "Decrement PLACE by DELTA (default 1); returns the new value."
-  (setf-expand-1 place (list '- place (if delta (car delta) 1))))
+  (setf-expand-1 place (list '$hyg-- place (if delta (car delta) 1))))
 
 ;; --- variable definition -----------------------------------------------------
 
