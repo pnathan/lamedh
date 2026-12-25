@@ -206,6 +206,7 @@ fn parse_expr(env: Shared<Environment>, remaining: usize) -> impl Fn(&str) -> Pa
                 // the payload list as a form.
                 parse_struct_literal(env.clone(), remaining),
                 parse_array_literal(env.clone(), remaining),
+                parse_ignore_marker(env.clone()),
                 parse_list(env.clone(), remaining),
                 // Char literal 'c' before the quote reader macro: 'a' is a char,
                 // 'a (no closing quote) stays (quote a).
@@ -1057,6 +1058,24 @@ fn parse_struct_literal(
                 fields,
             ))),
         ))
+    }
+}
+
+/// `#ignore` as an environment parameter: a symbol that no other token
+/// reads as (#776).
+fn parse_ignore_marker(env: Shared<Environment>) -> impl Fn(&str) -> ParseResult {
+    let marker = LispVal::Symbol(env.intern_symbol(crate::IGNORE_MARKER));
+    move |input: &str| {
+        let (rest, _) = nom::bytes::complete::tag_no_case("#ignore").parse(input)?;
+        if !rest.is_empty()
+            && !rest.starts_with(|c: char| c.is_whitespace() || "()'`,;\"".contains(c))
+        {
+            return Err(nom::Err::Error(nom::error::Error::new(
+                input,
+                nom::error::ErrorKind::Tag,
+            )));
+        }
+        Ok((rest, marker.clone()))
     }
 }
 
