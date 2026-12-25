@@ -106,6 +106,8 @@ Lazily computes and caches the purity verdict using the current function body."
 ;;; Is FORM side-effect free? Conservative: only known pure primitives.
 ;;; BOUND is a list of locally-bound names that shadow global definitions;
 ;;; a call through a shadowed name is not certifiably pure (#225).
+;;; Pure is not enough to DELETE a form, which may still signal: see
+;;; OPT-TOTAL-P.
 (defun opt-pure-p (form &rest bound-arg)
   "Return T if FORM has no observable side effects."
   (let ((bound (car bound-arg)))
@@ -129,315 +131,581 @@ Lazily computes and caches the purity verdict using the current function body."
           ((not (opt-pure-p (car forms) bound)) nil)
           (t (opt-all-pure-p (cdr forms) bound)))))
 
-;;; Count free occurrences of SYM in FORM.
-;;; Scope-aware: does not count into lambda/let bodies where SYM is re-bound.
-(defun count-refs (sym form)
-  "Count free occurrences of symbol SYM in FORM."
-  (cond
-    ((null form) 0)
-    ((atom form) (if (eq form sym) 1 0))
-    ;; (quote ...) - never a reference
-    ((eq (car form) 'quote) 0)
-    ;; (lambda (params...) body...) - sym is shadowed if in params
-    ((eq (car form) 'lambda)
-     (if (member sym (cadr form))
-         0
-         (opt-sum-list (mapcar (lambda (b) (count-refs sym b)) (cddr form)))))
-    ;; (let ((v e) ...) body) - count inits freely, body only if sym not bound
-    ((eq (car form) 'let)
-     (let* ((bindings (cadr form))
-            (vars     (mapcar (lambda (b) (car b)) bindings))
-            (inits    (mapcar (lambda (b) (cadr b)) bindings))
-            (init-refs (opt-sum-list (mapcar (lambda (e) (count-refs sym e)) inits)))
-            (body-refs (if (member sym vars)
-                           0
-                           (count-refs sym (caddr form)))))
-       (+ init-refs body-refs)))
-    ;; (prog (vars...) stmts...) - sym shadowed if in prog var list
-    ((eq (car form) 'prog)
-     (if (member sym (cadr form))
-         0
-         (opt-sum-list (mapcar (lambda (s) (count-refs sym s)) (cddr form)))))
-    ;; General: walk car and cdr
-    (t (+ (count-refs sym (car form))
-          (count-refs sym (cdr form))))))
+;;; ─── Evaluation positions (#786) ──────────────────────────────────────────
+;;;
+;;; A sub-form is code only if a special form evaluates that position, or its
+;;; operator is an applicative. Everything else (operands of macros, fexprs,
+;;; vau operatives and unknown or locally-bound operators, quoted data,
+;;; quasiquote templates, clause data, parameter lists) is left exactly alone.
 
-;;; Is SYM ever mutated (setq/set) in FORM?
-(defun opt-mutated-p (sym form)
-  "Return T if SYM is the target of SETQ/SET anywhere in FORM."
+(def $opt-special-heads
+  '(quote quasiquote cond if and or unwind-protect catch throw block
+    return-from handler-case def defdynamic defvar lambda function label
+    define defexpr defmacro defun-typed with-fuel with-capabilities defun*
+    jit-optimize check-type defstruct-typed declare-typed progn setq prog
+    return go for while let let* macro fexpr vau $vau))
+
+;; Lexically bound names at the node a rule guard is looking at (lib/24).
+(def $opt-bound nil)
+
+;; The parameter names are deliberately odd: BOUNDP and EVAL see them.
+(defun opt-global-p ($opt-name)
+  "Return T if $OPT-NAME has a value where the optimizer runs."
+  (boundp $opt-name))
+
+(defun opt-applicative-head-p ($opt-head)
+  "Return T if $OPT-HEAD names a function, which evaluates all its operands."
+  (and (boundp $opt-head)
+       (let (($opt-value (eval $opt-head)))
+         (and (functionp $opt-value)
+              ;; Fexprs and vau operatives are FUNCTIONP too; only the
+              ;; printed tag tells them apart.
+              (not (null (member (substring (prin1-to-string $opt-value) 0 3)
+                                 '("<bu" "<la" "<na" "#<B" "#<L"))))))))
+
+(defun opt-proper-list-p (x)
+  "Return T if X is a proper list."
+  (cond ((null x) t)
+        ((atom x) nil)
+        (t (opt-proper-list-p (cdr x)))))
+
+(defun opt-symbols (tree)
+  "Every symbol in TREE: the names a parameter list may bind."
+  (cond ((null tree) nil)
+        ((atom tree) (if (symbolp tree) (list tree) nil))
+        (t (append (opt-symbols (car tree)) (opt-symbols (cdr tree))))))
+
+(defun opt-bindings-p (bindings)
+  "Return T if BINDINGS is a list of (NAME INIT) pairs."
+  (cond ((null bindings) t)
+        ((atom bindings) nil)
+        (t (let ((b (car bindings)))
+             (and (consp b) (symbolp (car b)) (consp (cdr b)) (null (cddr b))
+                  (opt-bindings-p (cdr bindings)))))))
+
+(defun opt-walk (form bound hook)
+  "Rebuild FORM bottom-up, calling (HOOK node bound) on each form in an
+evaluation position. BOUND lists the lexically bound names at FORM."
+  (funcall hook
+           (if (and (consp form) (opt-proper-list-p form))
+               (opt-walk-parts form bound hook)
+               form)
+           bound))
+
+(defun opt-walk-list (forms bound hook)
+  (mapcar (lambda (f) (opt-walk f bound hook)) forms))
+
+(defun opt-walk-let* (bindings bound hook)
+  "Return (NEW-BINDINGS . BOUND-AFTER) for sequential LET* bindings."
+  (if (null bindings)
+      (cons nil bound)
+      (let* ((b (car bindings))
+             (new (list (car b) (opt-walk (cadr b) bound hook)))
+             (rest (opt-walk-let* (cdr bindings) (cons (car b) bound) hook)))
+        (cons (cons new (car rest)) (cdr rest)))))
+
+(defun opt-walk-setq (args bound hook)
+  (cond ((null args) nil)
+        ((null (cdr args)) args)
+        (t (cons (car args)
+                 (cons (opt-walk (cadr args) bound hook)
+                       (opt-walk-setq (cddr args) bound hook))))))
+
+(defun opt-walk-parts (form bound hook)
+  "FORM, a proper non-empty list, with its evaluated sub-forms walked."
+  (let ((head (car form))
+        (args (cdr form)))
+    (cond
+      ((consp head)
+       (if (eq (car head) 'lambda)
+           (opt-walk-list form bound hook)
+           form))
+      ((member head bound)
+       ;; A locally bound operator may be an operative. Special forms cannot
+       ;; be shadowed.
+       (if (member head $opt-special-heads)
+           (opt-walk-special form bound hook)
+           form))
+      ((member head $opt-special-heads) (opt-walk-special form bound hook))
+      ((and (symbolp head) (opt-applicative-head-p head))
+       (cons head (opt-walk-list args bound hook)))
+      (t form))))
+
+(defun opt-walk-special (form bound hook)
+  (let ((head (car form))
+        (args (cdr form)))
+    (cond
+      ;; Only the three-operand IF is rewritten; any other arity is an error
+      ;; the evaluator must still raise (#506).
+      ((eq head 'if)
+       (if (= (length form) 4)
+           (cons head (opt-walk-list args bound hook))
+           form))
+      ((member head '(progn and or catch throw unwind-protect while))
+       (cons head (opt-walk-list args bound hook)))
+      ((and (member head '(block return-from)) (consp args))
+       (cons head (cons (car args) (opt-walk-list (cdr args) bound hook))))
+      ((eq head 'cond)
+       (if (opt-all-clauses-p args)
+           (cons head (mapcar (lambda (c) (opt-walk-list c bound hook)) args))
+           form))
+      ((eq head 'setq) (cons head (opt-walk-setq args bound hook)))
+      ;; A LET with no body is an evaluator error; leave it to raise (#784).
+      ((and (eq head 'let) (consp (cdr args)) (opt-bindings-p (car args)))
+       (let ((vars (mapcar (lambda (b) (car b)) (car args))))
+         (cons head
+               (cons (mapcar (lambda (b)
+                               (list (car b) (opt-walk (cadr b) bound hook)))
+                             (car args))
+                     (opt-walk-list (cdr args) (append vars bound) hook)))))
+      ((and (eq head 'let*) (consp (cdr args)) (opt-bindings-p (car args)))
+       (let ((walked (opt-walk-let* (car args) bound hook)))
+         (cons head
+               (cons (car walked)
+                     (opt-walk-list (cdr args) (cdr walked) hook)))))
+      ((and (eq head 'lambda) (consp args))
+       (cons head
+             (cons (car args)
+                   (opt-walk-list (cdr args)
+                                  (append (opt-symbols (car args)) bound)
+                                  hook))))
+      ((and (eq head 'for) (consp args) (consp (car args)))
+       (let ((spec (car args)))
+         (cons head
+               (cons (cons (car spec) (opt-walk-list (cdr spec) bound hook))
+                     (opt-walk-list (cdr args) (cons (car spec) bound) hook)))))
+      ((and (eq head 'defun-typed) (consp args) (consp (cdr args)))
+       (let ((inner (append (opt-symbols (car args))
+                            (opt-symbols (cadr args))
+                            bound)))
+         (cons head
+               (cons (car args)
+                     (cons (cadr args)
+                           (opt-walk-list (cddr args) inner hook))))))
+      (t form))))
+
+(defun opt-all-clauses-p (clauses)
+  (cond ((null clauses) t)
+        (t (and (consp (car clauses))
+                (opt-proper-list-p (car clauses))
+                (opt-all-clauses-p (cdr clauses))))))
+
+;;; ─── Quiet and total forms (#787, #788) ───────────────────────────────────
+
+;; The library functions the optimizer may reason about, with the values they
+;; had when it loaded: a redefinition is an unknown function.
+(def $opt-std-ops
+  (mapcar (lambda (name) (cons name (eval name)))
+          '(+ - * / car cdr cons list not null atom numberp floatp symbolp
+            consp listp = < > <= >= eq equal zerop onep minusp plusp fixp)))
+
+(defun opt-std-op-p (head &rest bound-arg)
+  "Return T if HEAD is an unshadowed, unredefined side-effect free primitive."
+  (let ((bound (if bound-arg (car bound-arg) $opt-bound)))
+    (and (symbolp head)
+         (not (member head bound))
+         (let ((entry (assoc head $opt-std-ops)))
+           (and entry
+                (opt-global-p head)
+                (eq (opt-global-value head) (cdr entry)))))))
+
+(defun opt-global-value ($opt-name)
+  (eval $opt-name))
+
+(defun opt-keyword-p (sym)
+  (equal (substring (prin1-to-string sym) 0 1) ":"))
+
+(defun opt-literal-p (form)
+  "Return T if FORM evaluates to the same value anywhere, with no effect."
+  (cond ((null form) t)
+        ((eq form t) t)
+        ((atom form) (or (not (symbolp form)) (opt-keyword-p form)))
+        (t (and (eq (car form) 'quote)
+                (consp (cdr form))
+                (atom (cadr form))))))
+
+;;; A quiet form assigns nothing, calls nothing but the primitives above,
+;;; makes no closure and cannot look at the environment. A binding can only be
+;;; removed around a quiet body: any other body may observe it (a dynamic
+;;; variable, EVAL, THE-ENVIRONMENT, an operative) or change what its
+;;; initializer reads.
+(defun opt-quiet-p (form bound)
+  (cond
+    ((atom form) t)
+    ((not (opt-proper-list-p form)) nil)
+    ((eq (car form) 'quote) t)
+    ((eq (car form) 'if) (and (= (length form) 4) (opt-all-quiet-p (cdr form) bound)))
+    ((member (car form) '(progn and or)) (opt-all-quiet-p (cdr form) bound))
+    ((eq (car form) 'cond)
+     (and (opt-all-clauses-p (cdr form))
+          (opt-all-quiet-clauses-p (cdr form) bound)))
+    ((eq (car form) 'let)
+     (and (consp (cdr form))
+          (consp (cddr form))
+          (opt-bindings-p (cadr form))
+          (opt-all-quiet-p (mapcar (lambda (b) (cadr b)) (cadr form)) bound)
+          (opt-all-quiet-p (cddr form)
+                           (append (mapcar (lambda (b) (car b)) (cadr form))
+                                   bound))))
+    ((opt-std-op-p (car form) bound) (opt-all-quiet-p (cdr form) bound))
+    (t nil)))
+
+(defun opt-all-quiet-p (forms bound)
+  (cond ((null forms) t)
+        (t (and (opt-quiet-p (car forms) bound)
+                (opt-all-quiet-p (cdr forms) bound)))))
+
+(defun opt-all-quiet-clauses-p (clauses bound)
+  (cond ((null clauses) t)
+        (t (and (opt-all-quiet-p (car clauses) bound)
+                (opt-all-quiet-clauses-p (cdr clauses) bound)))))
+
+;;; A total form is quiet and cannot signal, so it may be deleted outright.
+(defun opt-total-p (form &rest bound-arg)
+  "Return T if evaluating FORM has no effect and cannot signal an error."
+  (let ((bound (if bound-arg (car bound-arg) $opt-bound)))
+    (cond
+      ((opt-literal-p form) t)
+      ((atom form) (or (not (null (member form bound))) (opt-global-p form)))
+      ((not (opt-proper-list-p form)) nil)
+      ((eq (car form) 'quote) (= (length form) 2))
+      ((eq (car form) 'lambda) (not (null (cddr form))))
+      ((not (opt-std-op-p (car form) bound)) nil)
+      ((or (eq (car form) 'list)
+           (and (member (car form) '(cons eq)) (= (length form) 3))
+           (and (member (car form) '(not null atom)) (= (length form) 2)))
+       (opt-all-total-p (cdr form) bound))
+      (t nil))))
+
+(defun opt-all-total-p (forms bound)
+  (cond ((null forms) t)
+        (t (and (opt-total-p (car forms) bound)
+                (opt-all-total-p (cdr forms) bound)))))
+
+;;; ─── Scope-aware references and substitution (quiet forms only) ───────────
+
+(defun opt-count-refs (sym form)
+  "Count free references to SYM in the quiet form FORM."
+  (cond
+    ((atom form) (if (eq form sym) 1 0))
+    ((eq (car form) 'quote) 0)
+    ((eq (car form) 'let)
+     (+ (opt-sum-list
+         (mapcar (lambda (b) (opt-count-refs sym (cadr b))) (cadr form)))
+        (if (assoc sym (cadr form))
+            0
+            (opt-sum-list
+             (mapcar (lambda (f) (opt-count-refs sym f)) (cddr form))))))
+    (t (+ (opt-count-refs sym (car form))
+          (opt-count-refs sym (cdr form))))))
+
+(defun opt-binds-p (sym form)
+  "Return T if a LET inside the quiet form FORM rebinds SYM."
   (cond
     ((atom form) nil)
     ((eq (car form) 'quote) nil)
-    ((or (eq (car form) 'setq) (eq (car form) 'set))
-     (eq (cadr form) sym))
-    (t (or (opt-mutated-p sym (car form))
-           (opt-mutated-p sym (cdr form))))))
+    ((and (eq (car form) 'let) (assoc sym (cadr form))) t)
+    (t (or (opt-binds-p sym (car form))
+           (opt-binds-p sym (cdr form))))))
+
+(defun opt-subst-all (new sym forms)
+  (mapcar (lambda (f) (opt-subst new sym f)) forms))
+
+(defun opt-subst (new sym form)
+  "Replace free references to SYM by NEW in the quiet form FORM."
+  (cond
+    ((eq form sym) new)
+    ((atom form) form)
+    ((eq (car form) 'quote) form)
+    ((eq (car form) 'cond)
+     (cons 'cond (mapcar (lambda (c) (opt-subst-all new sym c)) (cdr form))))
+    ((eq (car form) 'let)
+     (cons 'let
+           (cons (mapcar (lambda (b) (list (car b) (opt-subst new sym (cadr b))))
+                         (cadr form))
+                 (if (assoc sym (cadr form))
+                     (cddr form)
+                     (opt-subst-all new sym (cddr form))))))
+    (t (cons (car form) (opt-subst-all new sym (cdr form))))))
+
+;;; Is the reference to SYM the first thing evaluating FORM does, ignoring
+;;; literals? Only then may an arbitrary initializer move to it: same number
+;;; of evaluations, same order, same scope.
+(defun opt-first-use-p (sym form)
+  (cond
+    ((eq form sym) t)
+    ((atom form) nil)
+    ((eq (car form) 'quote) nil)
+    ((eq (car form) 'cond)
+     (and (consp (cdr form)) (opt-first-use-p sym (car (cadr form)))))
+    ((eq (car form) 'let)
+     (and (consp (cadr form)) (opt-first-use-p sym (cadr (car (cadr form))))))
+    ((member (car form) '(if progn and or))
+     (and (consp (cdr form)) (opt-first-use-p sym (cadr form))))
+    (t (opt-first-operand-p sym (cdr form)))))
+
+(defun opt-first-operand-p (sym operands)
+  (cond ((null operands) nil)
+        ((opt-literal-p (car operands))
+         (opt-first-operand-p sym (cdr operands)))
+        (t (opt-first-use-p sym (car operands)))))
+
+;;; ── LET pass ──────────────────────────────────────────────────────────────
+
+(defun opt-let-body (form)
+  "Return the LET body as a single form: an implicit PROGN when the body
+has more than one form (#784)."
+  (let ((forms (cddr form)))
+    (if (null (cdr forms))
+        (car forms)
+        (cons 'progn forms))))
+
+(defun opt-bindable-p (var)
+  (and (symbolp var)
+       (not (null var))
+       (not (eq var t))
+       (not (opt-keyword-p var))
+       (not (member var $opt-special-heads))))
+
+(defun opt-distinct-p (names)
+  (cond ((null names) t)
+        ((member (car names) (cdr names)) nil)
+        (t (opt-distinct-p (cdr names)))))
+
+;;; The body of the LET FORM if its bindings may be rewritten, else NIL.
+(defun opt-reducible-body (form bound)
+  (if (and (consp form)
+           (eq (car form) 'let)
+           (consp (cdr form))
+           (consp (cddr form))
+           (opt-bindings-p (cadr form)))
+      (let* ((vars (mapcar (lambda (b) (car b)) (cadr form)))
+             (body (opt-let-body form)))
+        (if (and (opt-distinct-p vars)
+                 (opt-all-bindable-p vars)
+                 (opt-quiet-p body (append vars bound)))
+            (list body)
+            nil))
+      nil))
+
+(defun opt-all-bindable-p (vars)
+  (cond ((null vars) t)
+        (t (and (opt-bindable-p (car vars)) (opt-all-bindable-p (cdr vars))))))
+
+;;; Return (KEPT-BINDINGS . NEW-BODY). VARS are all the names this LET binds;
+;;; OTHERS-QUIET says no initializer can assign the variable another one reads.
+(defun opt-reduce-bindings (bindings body vars others-quiet bound)
+  (if (null bindings)
+      (cons nil body)
+      (let* ((b (car bindings))
+             (var (car b))
+             (init (cadr b))
+             (rest (cdr bindings)))
+        (cond
+          ((opt-literal-p init)
+           (opt-reduce-bindings rest (opt-subst init var body)
+                                vars others-quiet bound))
+          ;; A variable copy: the source must not be captured on the way.
+          ((and (symbolp init)
+                others-quiet
+                (opt-total-p init bound)
+                (not (member init vars))
+                (not (opt-binds-p init body)))
+           (opt-reduce-bindings rest (opt-subst init var body)
+                                vars others-quiet bound))
+          ;; Unused, and dropping the initializer loses nothing.
+          ((and (= (opt-count-refs var body) 0)
+                (opt-total-p init bound))
+           (opt-reduce-bindings rest body vars others-quiet bound))
+          (t
+           (let ((tail (opt-reduce-bindings rest body vars others-quiet bound)))
+             (cons (cons b (car tail)) (cdr tail))))))))
+
+(defun opt-simplify-let (form bound)
+  "Drop or inline the bindings of the LET FORM where that changes nothing."
+  (let ((body (opt-reducible-body form bound)))
+    (if (null body)
+        form
+        (let* ((bindings (cadr form))
+               (vars (mapcar (lambda (b) (car b)) bindings))
+               (others-quiet
+                (opt-all-quiet-p (mapcar (lambda (b) (cadr b)) bindings) bound))
+               (reduced (opt-reduce-bindings bindings (car body)
+                                             vars others-quiet bound)))
+          (if (null (car reduced))
+              (cdr reduced)
+              (list 'let (car reduced) (cdr reduced)))))))
+
+;;; ── PROGN pass ────────────────────────────────────────────────────────────
+
+(defun opt-flatten-progn (forms)
+  "Flatten (progn (progn a b) c) -> (a b c)."
+  (cond
+    ((null forms) nil)
+    ((and (consp (car forms))
+          (eq (caar forms) 'progn)
+          (consp (cdar forms))
+          (opt-proper-list-p (car forms)))
+     (append (cdar forms) (opt-flatten-progn (cdr forms))))
+    (t (cons (car forms) (opt-flatten-progn (cdr forms))))))
+
+(defun opt-progn-prune (forms bound)
+  "Remove non-tail forms that cannot have any effect."
+  (cond
+    ((null (cdr forms)) forms)
+    ((opt-total-p (car forms) bound) (opt-progn-prune (cdr forms) bound))
+    (t (cons (car forms) (opt-progn-prune (cdr forms) bound)))))
+
+(defun opt-simplify-progn (form bound)
+  (let ((flat (opt-flatten-progn (cdr form))))
+    (if (null flat)
+        nil
+        (let ((kept (opt-progn-prune flat bound)))
+          (if (null (cdr kept))
+              (car kept)
+              (cons 'progn kept))))))
+
+(defun opt-pass-node (form bound)
+  (cond
+    ((atom form) form)
+    ((eq (car form) 'progn)
+     (if (opt-proper-list-p form) (opt-simplify-progn form bound) form))
+    ((eq (car form) 'let) (opt-simplify-let form bound))
+    (t form)))
+
+;;; ── Typed identities ──────────────────────────────────────────────────────
+;;;
+;;; (+ x 0) is X only if X is a number: it is an error for a string, and it
+;;; turns -0.0 into 0.0. A DEFUN-TYPED parameter declared INT64 is the one
+;;; place the source says enough.
+
+(defun opt-int-identity (form bound vars)
+  (if (and (consp form)
+           (opt-proper-list-p form)
+           (= (length form) 3)
+           (opt-std-op-p (car form) bound))
+      (let* ((op (car form))
+             (a (cadr form))
+             (b (caddr form))
+             (va (and (symbolp a) (member a vars)))
+             (vb (and (symbolp b) (member b vars))))
+        (cond
+          ((and va (equal b 0) (member op '(+ -))) a)
+          ((and vb (equal a 0) (eq op '+)) b)
+          ((and va (equal b 1) (member op '(* /))) a)
+          ((and vb (equal a 1) (eq op '*)) b)
+          ((and va (equal b 0) (eq op '*)) 0)
+          ((and vb (equal a 0) (eq op '*)) 0)
+          (t form)))
+      form))
+
+(defun opt-int64-params (params)
+  (cond ((atom params) nil)
+        ((and (consp (car params))
+              (consp (cdr (car params)))
+              (eq (cadr (car params)) 'int64))
+         (cons (car (car params)) (opt-int64-params (cdr params))))
+        (t (opt-int64-params (cdr params)))))
+
+(defun opt-rebound-p (sym form)
+  "Return T if FORM may bind SYM again (conservative: any LET-like binder)."
+  (cond
+    ((atom form) nil)
+    ((eq (car form) 'quote) nil)
+    ((member (car form) '(let let* lambda for prog))
+     (or (not (null (member sym (opt-symbols (cadr form)))))
+         (opt-rebound-p sym (car (cdr form)))
+         (opt-rebound-p sym (cdr (cdr form)))))
+    (t (or (opt-rebound-p sym (car form))
+           (opt-rebound-p sym (cdr form))))))
+
+(defun opt-typed-identities (form)
+  "Apply INT64 identities to the body of a DEFUN-TYPED form."
+  (if (and (consp form)
+           (eq (car form) 'defun-typed)
+           (opt-proper-list-p form)
+           (> (length form) 3))
+      (let* ((params (caddr form))
+             (vars (filter (lambda (v) (not (opt-rebound-p v (cdddr form))))
+                           (opt-int64-params params)))
+             (hook (lambda (node bound) (opt-int-identity node bound vars))))
+        (cons 'defun-typed
+              (cons (cadr form)
+                    (cons params
+                          (opt-walk-list (cdddr form)
+                                         (opt-symbols params)
+                                         hook)))))
+      form))
 
 ;;; ─── Main pass ────────────────────────────────────────────────────────────
 
 (defun opt-pass (form &rest bound-arg)
   "Recursively apply Lisp-level optimization passes to FORM.
 BOUND is an optional list of locally-bound names that shadow globals."
-  (let ((bound (car bound-arg)))
-    (cond
-      ((atom form) form)
-      ((eq (car form) 'quote) form)
-      ((eq (car form) 'lambda)
-       ;; Lambda params shadow outer bound names inside the body
-       (let ((inner-bound (append (cadr form) bound)))
-         (cons 'lambda
-               (cons (cadr form)
-                     (mapcar (lambda (b) (opt-pass b inner-bound)) (cddr form))))))
-      ((eq (car form) 'let)
-       (opt-pass-let form bound))
-      ((eq (car form) 'progn)
-       (opt-pass-progn (cdr form) bound))
-      ;; Only the three-operand IF is rewritten; any other arity is an error
-      ;; the evaluator must still raise (#506), so it takes the general case.
-      ((and (eq (car form) 'if) (= (length form) 4))
-       (opt-pass-if form bound))
-      ;; General: optimize all sub-expressions
-      (t (mapcar (lambda (f) (opt-pass f bound)) form)))))
-
-;;; ── LET pass ──────────────────────────────────────────────────────────────
-
-(defun opt-let-body (form)
-  "Return the LET body as a single form: an implicit PROGN when the body
-has more than one form, NIL when it has none (#784)."
-  (let ((forms (cddr form)))
-    (cond
-      ((null forms) nil)
-      ((null (cdr forms)) (car forms))
-      (t (cons 'progn forms)))))
-
-(defun opt-pass-let (form &rest bound-arg)
-  "Optimize (let ((v e) ...) body) by removing dead bindings and inlining constants."
-  ;; No body form is an evaluator error; leave the form untouched so the
-  ;; error still raises instead of optimizing to NIL (#784).
-  (if (null (cddr form))
-      form
-      (opt-pass-let* form bound-arg)))
-
-(defun opt-pass-let* (form bound-arg)
-  (let* ((bound    (car bound-arg))
-         (bindings (cadr form))
-         (body     (opt-let-body form))
-         ;; First, optimize all init expressions (in outer scope)
-         (opt-bindings (mapcar (lambda (b) (list (car b) (opt-pass (cadr b) bound)))
-                               bindings))
-         ;; Filter: remove dead pure bindings, inline atom-constant bindings
-         (reduced  (opt-reduce-bindings opt-bindings body)))
-    ;; reduced = (new-bindings . new-body)
-    (let* ((new-bindings (car reduced))
-           (new-body     (cdr reduced))
-           (inner-bound  (append (mapcar #'car new-bindings) bound)))
-      (if (null new-bindings)
-          (opt-pass new-body bound)
-          (list 'let new-bindings (opt-pass new-body inner-bound))))))
-
-(defun opt-reduce-bindings (bindings body)
-  "Return (new-bindings . body) after dead-binding removal and atom inlining."
-  (cond
-    ((null bindings) (cons nil body))
-    (t
-     (let* ((b    (car bindings))
-            (var  (car b))
-            (init (cadr b))
-            (rest (cdr bindings))
-            (uses (count-refs var body))
-            (mutated (opt-mutated-p var body)))
-       (cond
-         ;; Dead binding: pure init, 0 uses — drop it.
-         ;; Pass the full binding-name list so shadowed pure names
-         ;; are not falsely certified pure (#225).
-         ((and (= uses 0)
-               (opt-pure-p init (mapcar #'car bindings)))
-          (opt-reduce-bindings rest body))
-         ;; Inline: atom/number init, used exactly once, never mutated
-         ;; Safe because atomic inits have no side-effects and are duplicable
-         ((and (= uses 1)
-               (not mutated)
-               (atom init)
-               (not (null init)))
-          ;; Substitute init for var in body only; sibling inits are NOT
-          ;; touched because LET evaluates all inits in the enclosing
-          ;; environment — a sibling init's free reference to var always
-          ;; resolves to the outer binding, not the one being inlined.
-          (opt-reduce-bindings rest (subst init var body)))
-         ;; Keep binding, recurse on rest
-         (t
-          (let ((tail (opt-reduce-bindings rest body)))
-            (cons (cons b (car tail)) (cdr tail)))))))))
-
-;;; ── PROGN pass ────────────────────────────────────────────────────────────
-
-(defun opt-pass-progn (forms &rest bound-arg)
-  "Flatten nested PROGNs and drop dead non-tail pure forms."
-  (let ((bound (car bound-arg))
-        (flat (opt-flatten-progn forms)))
-    (cond
-      ((null flat) nil)
-      ((null (cdr flat)) (opt-pass (car flat) bound))
-      (t (cons 'progn (opt-progn-prune flat bound))))))
-
-(defun opt-flatten-progn (forms)
-  "Flatten (progn (progn a b) c) -> (a b c)."
-  (cond
-    ((null forms) nil)
-    ((and (consp (car forms)) (eq (caar forms) 'progn))
-     (append (cdar forms) (opt-flatten-progn (cdr forms))))
-    (t (cons (car forms) (opt-flatten-progn (cdr forms))))))
-
-(defun opt-progn-prune (forms &rest bound-arg)
-  "Remove pure non-tail forms from a PROGN sequence."
-  (let ((bound (car bound-arg)))
-    (cond
-      ((null forms) nil)
-      ((null (cdr forms)) (list (opt-pass (car forms) bound)))   ; tail: always keep
-      ((opt-pure-p (car forms) bound)                             ; non-tail pure: drop
-       (opt-progn-prune (cdr forms) bound))
-      (t (cons (opt-pass (car forms) bound) (opt-progn-prune (cdr forms) bound))))))
-
-;;; ── IF pass ───────────────────────────────────────────────────────────────
-
-(defun opt-pass-if (form &rest bound-arg)
-  "Optimize (if cond then else) — constant-condition cases handled by builtin later."
-  (let ((bound (car bound-arg)))
-    (list 'if
-          (opt-pass (cadr form) bound)
-          (opt-pass (caddr form) bound)
-          (opt-pass (cadddr form) bound))))
+  (opt-typed-identities
+   (opt-walk form (car bound-arg) #'opt-pass-node)))
 
 ;;; ── COLLAPSE-FRAMES pass ──────────────────────────────────────────────────
 ;;;
-;;; Three rewrites:
-;;;   1. (let ((x e)) x)       → e          — identity let elimination
-;;;   2. (let ((x e)) body)    → body[x←e]  — single-use open-position inline
-;;;      when x has exactly one free occurrence that is *not* inside a closure
-;;;      body and is not mutated.  Safe for single-binding lets regardless of
-;;;      whether e is pure, because e is evaluated exactly once in both cases.
-;;;   3. (let outer (let inner body)) → (let merged body)  — frame merge
-;;;      when outer and inner binding names are disjoint AND no inner-binding
-;;;      init references any outer-bound variable (merging would otherwise
-;;;      evaluate those inner inits in the pre-outer scope, changing semantics).
+;;; 1. (let ((x e)) body) → body[x←e] when the body is quiet, refers to x once
+;;;    and does so before evaluating anything else (this includes the identity
+;;;    (let ((x e)) x) → e).
+;;; 2. (let outer (let inner body)) → (let merged body) when the names are
+;;;    disjoint, and the inner inits are quiet and use no outer name.
 
-;;; Count free references to SYM that are in "open" (non-closure) position.
-;;; References inside lambda / macro / fexpr / vau bodies are excluded because
-;;; inlining there would change when the init expression is evaluated.
-(defun count-refs-open (sym form)
-  "Count occurrences of SYM in FORM that are outside any closure boundary."
-  (cond
-    ((null form) 0)
-    ((atom form) (if (eq form sym) 1 0))
-    ((eq (car form) 'quote) 0)
-    ;; Closure forms: do not descend — a captured reference is not open.
-    ((member (car form) '(lambda function macro fexpr vau)) 0)
-    ;; Let: inits are in outer (open) scope; body is open only if not shadowed.
-    ((eq (car form) 'let)
-     (let* ((bindings (cadr form))
-            (vars     (mapcar (lambda (b) (car b)) bindings))
-            (inits    (mapcar (lambda (b) (cadr b)) bindings))
-            (init-refs (opt-sum-list
-                         (mapcar (lambda (e) (count-refs-open sym e)) inits)))
-            (body-refs (if (member sym vars)
-                           0
-                           (count-refs-open sym (caddr form)))))
-       (+ init-refs body-refs)))
-    ;; Prog: body is open if sym not in the prog var list.
-    ((eq (car form) 'prog)
-     (if (member sym (cadr form))
-         0
-         (opt-sum-list (mapcar (lambda (s) (count-refs-open sym s)) (cddr form)))))
-    ;; General: walk car and cdr.
-    (t (+ (count-refs-open sym (car form))
-          (count-refs-open sym (cdr form))))))
+(defun opt-collapse-single (form bound)
+  (let ((body (opt-reducible-body form bound)))
+    (if (and body (consp (cadr form)) (null (cdr (cadr form))))
+        (let ((var (car (car (cadr form))))
+              (init (cadr (car (cadr form)))))
+          (if (and (= (opt-count-refs var (car body)) 1)
+                   (opt-first-use-p var (car body)))
+              (opt-subst init var (car body))
+              form))
+        form)))
 
-;;; Return T if any symbol in SYMS appears in SET.
-(defun opt-any-member-p (syms set)
-  "Return T if any element of SYMS is a member of SET."
-  (cond ((null syms) nil)
-        ((member (car syms) set) t)
-        (t (opt-any-member-p (cdr syms) set))))
+(defun opt-uses-any-p (vars forms)
+  "Return T if any of the quiet FORMS refers to any of VARS."
+  (cond ((null vars) nil)
+        ((> (opt-count-refs (car vars) forms) 0) t)
+        (t (opt-uses-any-p (cdr vars) forms))))
 
-;;; Return T if INIT references any variable in OUTER-VARS.
-(defun opt-init-uses-outer-p (init outer-vars)
-  "Return T if INIT contains a free reference to any variable in OUTER-VARS."
-  (cond ((null outer-vars) nil)
-        ((> (count-refs (car outer-vars) init) 0) t)
-        (t (opt-init-uses-outer-p init (cdr outer-vars)))))
+(defun opt-merge-lets (form bound)
+  (if (and (consp form)
+           (eq (car form) 'let)
+           (consp (cdr form))
+           (consp (cddr form))
+           (null (cdddr form))
+           (opt-bindings-p (cadr form))
+           (consp (caddr form))
+           (eq (car (caddr form)) 'let)
+           (consp (cdr (caddr form)))
+           (consp (cddr (caddr form)))
+           (opt-bindings-p (cadr (caddr form))))
+      (let* ((outer (cadr form))
+             (inner (cadr (caddr form)))
+             (outer-vars (mapcar (lambda (b) (car b)) outer))
+             (inits (mapcar (lambda (b) (cadr b)) inner))
+             (names (append outer-vars (mapcar (lambda (b) (car b)) inner))))
+        (if (and (opt-distinct-p names)
+                 (opt-all-bindable-p names)
+                 (opt-all-quiet-p inits (append outer-vars bound))
+                 (not (opt-uses-any-p outer-vars inits)))
+            (cons 'let (cons (append outer inner) (cddr (caddr form))))
+            form))
+      form))
 
-;;; Return T if any init in INNER-INITS references any variable in OUTER-VARS.
-(defun opt-inner-inits-use-outer-p (outer-vars inner-inits)
-  "Return T if any init in INNER-INITS references a variable in OUTER-VARS."
-  (cond ((null inner-inits) nil)
-        ((opt-init-uses-outer-p (car inner-inits) outer-vars) t)
-        (t (opt-inner-inits-use-outer-p outer-vars (cdr inner-inits)))))
-
-;;; Try to merge (let outer (let inner body)) → (let merged body).
-;;; Bails (returns original nested form) on any of:
-;;;   • name conflict — an inner binding name also appears in outer bindings
-;;;   • init dependency — an inner binding's init references an outer-bound var
-(defun opt-try-merge-lets (outer-bindings inner-form)
-  "Merge two non-shadowing let frames into one, or return the original nested form."
-  (let* ((inner-bindings (cadr inner-form))
-         (inner-body     (caddr inner-form))
-         (outer-vars     (mapcar (lambda (b) (car b)) outer-bindings))
-         (inner-vars     (mapcar (lambda (b) (car b)) inner-bindings))
-         (inner-inits    (mapcar (lambda (b) (cadr b)) inner-bindings))
-         (name-conflict  (opt-any-member-p inner-vars outer-vars))
-         (init-dep       (opt-inner-inits-use-outer-p outer-vars inner-inits)))
-    (if (or name-conflict init-dep)
-        (list 'let outer-bindings inner-form)
-        (list 'let (append outer-bindings inner-bindings) inner-body))))
-
-;;; Apply the single-binding collapse rules to (let ((var init)) body).
-(defun opt-collapse-single-binding (var init body)
-  "Collapse (let ((var init)) body) using identity or single-use open inline."
-  (let* ((total-refs (count-refs var body))
-         (open-refs  (count-refs-open var body)))
-    (cond
-      ;; Rule 1: identity — body is exactly the bound variable.
-      ((eq body var)
-       init)
-      ;; Rule 2: single open-position use, not mutated.
-      ;; count-refs = open-refs = 1 guarantees the occurrence is not inside a
-      ;; closure, so substituting init for var preserves evaluation order.
-      ((and (= total-refs 1)
-            (= open-refs 1)
-            (not (opt-mutated-p var body)))
-       (opt-collapse-frames (subst init var body)))
-      ;; Default: keep the binding.
-      (t (list 'let (list (list var init)) body)))))
-
-;;; Main collapse-frames recursive walk.
-(defun opt-collapse-frames (form)
-  "Recursively apply collapse-frames passes to FORM."
+(defun opt-collapse-node (form bound)
   (cond
     ((atom form) form)
-    ((eq (car form) 'quote) form)
-    ((eq (car form) 'lambda)
-     (cons 'lambda
-           (cons (cadr form)
-                 (mapcar #'opt-collapse-frames (cddr form)))))
     ((eq (car form) 'let)
-     ;; No body form: leave untouched so the evaluator error raises (#784).
-     (if (null (cddr form))
-         form
-         (let* ((bindings (cadr form))
-            (body     (opt-collapse-frames (opt-let-body form))))
-       (cond
-         ;; Single-binding let: try identity / single-use inline.
-         ((and (consp bindings) (null (cdr bindings)))
-          (opt-collapse-single-binding (car (car bindings))
-                                       (cadr (car bindings))
-                                       body))
-         ;; Multi-binding let whose body is itself a let: try frame merge.
-         ((and (consp body) (eq (car body) 'let))
-          (opt-try-merge-lets bindings body))
-         ;; Default: reassemble.
-         (t (list 'let bindings body))))))
-    ;; General: recurse into all sub-expressions.
-    (t (mapcar #'opt-collapse-frames form))))
+     (let ((simple (opt-simplify-let form bound)))
+       (opt-merge-lets (opt-collapse-single simple bound) bound)))
+    (t form)))
+
+(defun opt-collapse-frames (form &rest bound-arg)
+  "Recursively apply collapse-frames passes to FORM."
+  (opt-walk form (car bound-arg) #'opt-collapse-node))
 
 ;;; ─── Top-level entry point ────────────────────────────────────────────────
 
@@ -481,7 +749,7 @@ has more than one form, NIL when it has none (#784)."
 ;;; shared with lib/24-rules.lisp); this DEFMODULE only records metadata.
 (require 'modules)
 (defmodule optimizer-vau
-  (:export opt-pure-p opt-all-pure-p opt-pass opt-collapse-frames
+  (:export opt-pure-p opt-all-pure-p opt-total-p opt-pass opt-collapse-frames
            optimize-form defun-typed-opt))
 (provide 'optimizer-vau)
 

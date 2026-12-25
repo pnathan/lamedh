@@ -1,5 +1,19 @@
 # v0.5.1 — unreleased
 
+- **Breaking: the source optimizer no longer changes what a program does
+  (#786, #787, #788).** `optimize` and `optimize-form` rewrite only forms in
+  evaluation positions: operands of macros, fexprs, operatives and unknown or
+  locally bound operators, `case` data, quasiquote and quoted data are left as
+  written. `let` bindings are removed or inlined only where evaluation count,
+  order, scope, dynamic bindings and errors are preserved. The `append-nil`
+  rule is gone; the rules skip locally shadowed operators; `progn` keeps forms
+  that can signal; `(+ x 0)`, `(* x 1)` and `(* x 0)` are simplified only for
+  `INT64` parameters of `defun-typed`. Many forms that used to be rewritten now
+  come back unchanged. `apply-rules` visits only evaluation positions.
+  `opt-total-p` is new; `count-refs`, `count-refs-open`, `opt-mutated-p`,
+  `opt-pass-let`, `opt-pass-if`, `opt-pass-progn` and `opt-collapse-single-binding`
+  are removed.
+
 - **Breaking: a dynamic declaration governs only code elaborated after it
   (#800, #819, #1007).** `defdynamic`/`defvar` no longer changes definitions
   that already exist. Their `let` bindings, parameters and references stay

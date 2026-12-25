@@ -1918,21 +1918,23 @@ env.register_fn("my-op", |args, env| {
 ```lisp
 (optimize '(+ 1 2 3))             ; => 6
 (optimize '(* 3 4))               ; => 12
-(optimize '(+ x 0))               ; => X
-(optimize '(* y 1))               ; => Y
+(optimize '(+ x 0))               ; => (+ X 0)  (an error unless x is a number)
 (optimize '(if t 42 99))          ; => 42
 (optimize '(if nil "a" "b"))      ; => "b"
-(optimize '(progn 1 2 x))         ; => X  (pure 1, 2 dropped)
+(optimize '(progn 1 2 x))         ; => X  (literals 1, 2 dropped)
 ```
 
 Transforms applied:
 - Constant folding: `(+ 1 2)` → `3`
-- Algebraic identities: `(+ x 0)` → `x`, `(* x 1)` → `x`, `(* x 0)` → `0`
 - Branch elimination: `(if t a b)` → `a`, `(if nil a b)` → `b`
-- PROGN pruning: pure non-final forms are dropped; `(progn x)` → `x`
+- PROGN pruning: non-final forms that have no effect and cannot signal are
+  dropped; `(progn x)` → `x`
 
-Not applied: expressions inside fexpr/vau operands, macro expansion, any
-transform with side effects.
+Only forms in evaluation positions are rewritten. Quoted data, quasiquote
+templates, clause data, parameter lists and the operands of macros, fexprs,
+vau operatives and unknown or locally bound operators come back as written, so
+a `(when ...)` or `(case ...)` form is not optimized inside. Define functions
+before optimizing code that calls them.
 
 ### Lisp-level passes (`11-optimizer-vau.lisp`)
 
@@ -1942,7 +1944,7 @@ folder. The passes are an optional library: `(require 'optimizer-vau)`.
 ```lisp
 ; doc-test: require optimizer-vau
 (optimize-form '(let ((x 1)) (+ x 0)))   ; => 1
-; atom inlining + algebraic identity
+; atom inlining + constant folding
 
 ($opt (let ((x 1)) (+ x 0)))             ; => 1   evaluated after optimization
 ```
@@ -1954,16 +1956,20 @@ folder. The passes are an optional library: `(require 'optimizer-vau)`.
 (require 'optimizer-vau)
 (defun-typed-opt (inc int64) ((x int64))
   (+ x 0))
-; optimizer rewrites the source, then the normal DEFUN-TYPED path runs
+; optimizer rewrites (+ x 0) to x (x is declared INT64), then DEFUN-TYPED runs
 ; HM checking and installs the compiled typed edition.
 (inc 41)                                 ; => 41
 ```
 
 Passes:
-1. Dead-binding removal — pure binding, zero references
-2. Atom inlining — single reference, not mutated
-3. PROGN flattening
-4. IF constant-condition detection
+1. Binding removal and inlining — only around a body that assigns nothing,
+   creates no closure and calls only side-effect free primitives
+2. Any other initializer moves to its use only if that is the single use and
+   the first thing the body evaluates
+3. PROGN flattening, and pruning of forms that cannot signal
+4. The rulebook (`24-rules.lisp`, `(require 'rules)`)
+5. Identities such as `(+ x 0)` → `x`, for `INT64` parameters of
+   `DEFUN-TYPED` only
 
 ---
 
