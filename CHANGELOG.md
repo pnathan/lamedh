@@ -1,5 +1,15 @@
 # v0.5.1 — unreleased
 
+- **Lean `substring` clamps both bounds before it compares them (#1017)**, as
+  Rust does: `(substring "" 1 0)` is `""`, not an error.
+
+- **Lean Lamedh has regular expressions (#1017).** The twelve `regex-*`
+  builtins are written in Lamedh (`skin/regex.lisp`), a parser and a Pike VM,
+  so matching stays linear in the text. The syntax is a subset of Rust's: POSIX
+  and Unicode classes, class set operations, the `x` flag, and `\d`, `\w`,
+  `\b` or `(?i)` on a character outside ASCII are errors, never different
+  answers. Rust behavior is unchanged.
+
 - **Lean Lamedh is faster (#1022).** The runner copied the whole store at each
   top-level form; it no longer does, and the primitives that evaluated forms
   use most are looked up first. Loading the world takes 1.7 s instead of 2.6 s.
@@ -58,7 +68,6 @@
   embedders: `LispVal::Vau` holds a `Shared<Vau>` (was `Box<Vau>`), and
   `LispVal` gains `Wrapped` and `Unwrapped`.
 
-
 - **Breaking: a macro call is expanded when the code around it is defined
   (#814).** Evaluating a `defun` or `lambda` expands every macro call in its
   body, branches that never run included, and a top-level form or the argument
@@ -80,6 +89,7 @@
   Rust embedders: `Code::Call` has no `expansion` field, `Code::MacroCall` and
   `MacroSite` replace `CachedExpansion`, and `LispVal` gains `Code`, which
   appears only inside code the evaluator has prepared.
+
 - **Breaking: `let` binds in parallel in compiled code (#789).** The typed
   elaborator bound `let` like `let*`, so in a compiled function an initializer
   that read a name rebound earlier in the same `let` got the new value:
@@ -200,6 +210,14 @@
   the server. `exit` outside every fence is unchanged, under `--sandbox` and
   `--fuel` too. A script that exits from inside a fence must return a value from
   the fence and exit outside it.
+- **Breaking: `require-capability` cannot be redefined inside a `with-fuel` or
+  `with-capabilities` fence (#783).** Fenced code could replace it, or a
+  function it called, and so pass a module's check inside the fence or after it.
+  It is now a builtin of the Rust host, present without the `guard` library; a
+  `def`, `defun`, `setq`, `set` or other global definition of that name inside a
+  fence is an error. Outside every fence it can still be redefined, but not made
+  dynamic with `defdynamic`. Fences still share every other global: run
+  untrusted code with `spawn` (manual §7.3).
 - **The MCP tools `doc` and `introspect` accept only a symbol and run inside the
   fuel fence (#783).** They evaluated any form that followed the symbol, with no
   fuel limit.
@@ -694,7 +712,6 @@
 - CL-ism teaching hints now cover LOAD, CONCATENATE, WRITE-LINE, GETF,
   COPY-LIST, CHAR, ECASE, ASSERT, DO, WARN, VECTOR, COERCE, SYMBOL-NAME,
   and TYPEP (#828); hints pointing into a library name the `(require ...)`.
-
 
 # v0.5.0 — 2026-12-12
 

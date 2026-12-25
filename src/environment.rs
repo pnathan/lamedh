@@ -82,6 +82,26 @@ pub(crate) fn global_write_epoch() -> u64 {
     GLOBAL_WRITES.with(|c| c.get())
 }
 
+/// The one global a guard fence locks: the check that module code places in
+/// front of its own operations (#783).
+pub(crate) const LOCKED_CHECK: &str = "REQUIRE-CAPABILITY";
+
+/// Must a definition of `name` be refused now? For the forms that also record
+/// a definition elsewhere, such as the typed registry that compiled callers
+/// read, and so must refuse it before they start.
+pub(crate) fn fence_refuses(name: &str) -> bool {
+    name == LOCKED_CHECK && crate::evaluator::core::inside_fence()
+}
+
+/// Is `sym`'s global binding locked now? Only an existing binding is, and only
+/// inside a fence, so a world built inside one can still install the builtin.
+/// Every write to a global value cell that a program can aim at a name of its
+/// choice asks this. (`DEFDYNAMIC` refuses the name outright, so the dynamic
+/// binding paths never see it.)
+fn fence_locks(sym: &Symbol) -> bool {
+    sym.value.is_some() && fence_refuses(&sym.name)
+}
+
 /// RAII guard for a shallow dynamic (special) variable binding.
 ///
 /// On construction the current value in the symbol's global value cell is saved
@@ -1165,6 +1185,10 @@ impl Environment {
         env.set(
             "CAPABILITY-MASK-ALLOWS-P".to_string(),
             LispVal::Builtin(BuiltinFunc::CapMaskAllowsP),
+        );
+        env.set(
+            LOCKED_CHECK.to_string(),
+            LispVal::Builtin(BuiltinFunc::RequireCapability),
         );
         env.set("APPEND".to_string(), LispVal::Builtin(BuiltinFunc::Append));
         env.set(
@@ -2463,9 +2487,13 @@ impl Environment {
         sym.borrow().value.clone()
     }
 
-    /// Write a global binding into the symbol value cell, by name.
+    /// Write a global binding into the symbol value cell, by name. A name the
+    /// current fence locks ([`fence_locks`]) keeps its value.
     pub(crate) fn global_set(&self, name: &str, val: LispVal) {
         let sym = self.shared.symbols.borrow_mut().intern(name);
+        if fence_locks(&sym.borrow()) {
+            return;
+        }
         sym.borrow_mut().value = Some(val);
         note_global_write();
     }
@@ -2506,6 +2534,9 @@ impl Environment {
             .get_symbol(&name)
             .is_some_and(|c| Shared::ptr_eq(&c, &target));
         let old = target.borrow().value.clone();
+        if fence_locks(&target.borrow()) {
+            return (old, interned_here);
+        }
         target.borrow_mut().value = Some(val);
         note_global_write();
         (old, interned_here)
@@ -3460,6 +3491,17 @@ impl Environment {
     /// [`Environment::binder_id`], so SETQ on a gensym writes the gensym's
     /// own cell/frame entry instead of minting an interned twin (#285).
     pub fn update_sym(env: &Shared<Environment>, sym: &Shared<SharedCell<Symbol>>, val: LispVal) {
+        Self::try_update_sym(env, sym, val);
+    }
+
+    /// [`Environment::update_sym`], returning false when the write would reach
+    /// a global binding the current fence locks ([`fence_locks`]); the binding
+    /// then keeps its value.
+    pub(crate) fn try_update_sym(
+        env: &Shared<Environment>,
+        sym: &Shared<SharedCell<Symbol>>,
+        val: LispVal,
+    ) -> bool {
         let (is_dynamic, own_id) = {
             let s = sym.borrow();
             (env.is_special(&s), s.id)
@@ -3480,7 +3522,7 @@ impl Environment {
                 let name = sym.borrow().name.clone();
                 env.global_set(&name, val);
             }
-            return;
+            return true;
         }
         // Canonical symbol + id, then the same walk as `update_lexical`.
         let canon = if canonical_here {
@@ -3496,15 +3538,18 @@ impl Environment {
         loop {
             if current_env.is_root() {
                 if canon.borrow().value.is_some() {
+                    if fence_locks(&canon.borrow()) {
+                        return false;
+                    }
                     let old = canon.borrow_mut().value.replace(val);
                     note_global_write();
                     Self::retire_rebound_sym(env, &canon, old);
-                    return;
+                    return true;
                 }
                 break;
             }
             if current_env.frame_update_existing(id, &val) {
-                return;
+                return true;
             }
             match current_env.parent.as_deref() {
                 Some(p) => current_env = p,
@@ -3518,6 +3563,7 @@ impl Environment {
         } else {
             env.set_id(id, val);
         }
+        true
     }
 
     /// [`Self::retire_rebound`] after a SETQ wrote `canon`'s global cell,
@@ -3578,6 +3624,9 @@ impl Environment {
             if current_env.is_root() {
                 // Root storage is the symbol value cell.
                 if sym.borrow().value.is_some() {
+                    if fence_locks(&sym.borrow()) {
+                        return;
+                    }
                     sym.borrow_mut().value = Some(val);
                     note_global_write();
                     return;

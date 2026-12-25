@@ -575,7 +575,7 @@ pub(super) fn apply(
                     )));
                 };
                 let name = s.borrow().name.clone();
-                crate::evaluator::core::check_bindable(&name, "SET")?;
+                crate::evaluator::core::check_definable(&name, "SET")?;
                 let (old, interned_here) = env.global_set_symbol(s, args[1].clone());
                 // Rebinding a typed name retires its typed edition (#673);
                 // a gensym target has no typed edition to retire.
@@ -653,6 +653,17 @@ pub(super) fn apply(
                 } else {
                     Ok(LispVal::Nil)
                 }
+            }
+            // (require-capability 'cap) — T when CAP is effective, else an
+            // error. In the kernel so that it calls no function a fenced
+            // program could have rebound (#783).
+            BuiltinFunc::RequireCapability => {
+                if args.len() != 1 {
+                    return Err(LispError::Generic(
+                        "require-capability takes exactly one argument".to_string(),
+                    ));
+                }
+                crate::evaluator::builtins_core::require_capability(&args[0], env)
             }
             // (monotonic-micros) — microseconds since an arbitrary process
             // epoch; the timing primitive under (time ...) in lib/26.
