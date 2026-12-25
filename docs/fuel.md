@@ -275,7 +275,7 @@ These do a fixed amount of work. They cost only the step price of the call.
 | `$list->array` `$array->list` | 1 per element |
 | `array-add!` `array-sub!` `array-mul!` `array-div!` `array-scale!` `array-fma!` `array-neg!` `array-sum` `array-dot` | `B` of each array argument |
 | `record-new` `record-with` `record-fields` | 1 per field |
-| `plist` `features` `last-backtrace` `deflist` `require-capability` | 1 per element read or returned |
+| `plist` `features` `host-features` `last-backtrace` `deflist` `require-capability` | 1 per element read or returned |
 
 ### Text
 

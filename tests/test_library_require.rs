@@ -247,6 +247,7 @@ const LIBRARY_PROBES: &[(&str, &str, Option<&str>)] = &[
         Some("T"),
     ),
     ("elaborate", "(core-term-p '(quote 1))", Some("T")),
+    ("host", "(host-case (rust 1) (else 2))", Some("1")),
 ];
 
 #[test]

@@ -537,19 +537,43 @@ impl fmt::Debug for OsPolicy {
     }
 }
 
-/// Default reader `#+`/`#-` feature names for the Rust reference host
-/// (issue #459): one host-identity symbol plus a capability symbol for
-/// each Part XII reader-extension-timing axis item this reference already
-/// implements (CL-radix literals `#x`/`#b`/`#o`, float literals, nesting
-/// `#| |#` block comments). Kept as a plain slice (not a KERNEL.md-wide
-/// registry) — see the reader module doc comment for why this stays
-/// independent of the `+HOST-TRAITS+` registry #463 proposes.
-const DEFAULT_READER_FEATURES: &[&str] = &[
-    "RUST",
-    "READER-FLOATS",
-    "READER-RADIX",
-    "READER-BLOCK-COMMENTS",
-];
+/// Default host feature names of the Rust reference host (issues #459,
+/// #1049): what `#+`/`#-` test and `(host-features)` returns. They describe
+/// the build and its compilation target, never the running machine and never
+/// a capability grant (that is `features`).
+///
+/// - the implementation: `LAMEDH`, `RUST`;
+/// - the operating system: `std::env::consts::OS` (`LINUX`, `MACOS`,
+///   `WINDOWS`, ...; none on `wasm32-unknown-unknown`), plus `UNIX`;
+/// - the architecture: `X86-64`, `AARCH64`, `WASM32`, ...;
+/// - optional facilities compiled in: `THREADS`, `SOCKETS`, `TLS`, `JIT`;
+/// - reader extensions: `READER-FLOATS`, `READER-RADIX`,
+///   `READER-BLOCK-COMMENTS`.
+fn default_reader_features() -> HashSet<String> {
+    let mut names = vec![
+        "LAMEDH".to_string(),
+        "RUST".to_string(),
+        "READER-FLOATS".to_string(),
+        "READER-RADIX".to_string(),
+        "READER-BLOCK-COMMENTS".to_string(),
+    ];
+    if !std::env::consts::OS.is_empty() {
+        names.push(std::env::consts::OS.to_uppercase());
+    }
+    names.push(std::env::consts::ARCH.replace('_', "-").to_uppercase());
+    for (present, name) in [
+        (cfg!(unix), "UNIX"),
+        (cfg!(feature = "concurrency"), "THREADS"),
+        (cfg!(not(target_arch = "wasm32")), "SOCKETS"),
+        (cfg!(feature = "net-tls"), "TLS"),
+        (cfg!(feature = "jit"), "JIT"),
+    ] {
+        if present {
+            names.push(name.to_string());
+        }
+    }
+    names.into_iter().collect()
+}
 
 impl SharedState {
     /// Record that `id` is bound in some non-root frame (see `locally_bound`).
@@ -588,12 +612,7 @@ impl SharedState {
             has_dynamic: Cell::new(false),
             proclamations: Cell::new(0),
             features: SharedCell::new(HashSet::new()),
-            reader_features: SharedCell::new(
-                DEFAULT_READER_FEATURES
-                    .iter()
-                    .map(|s| s.to_string())
-                    .collect(),
-            ),
+            reader_features: SharedCell::new(default_reader_features()),
             jit: SharedCell::new(crate::jit::Jit::new()),
             reader_depth_limit: Cell::new(crate::reader::DEFAULT_READER_DEPTH),
             locally_bound: SharedCell::new(Vec::new()),
@@ -1249,6 +1268,10 @@ impl Environment {
         env.set(
             "FEATURE-ENABLED-P".to_string(),
             LispVal::Builtin(BuiltinFunc::FeatureEnabledP),
+        );
+        env.set(
+            "HOST-FEATURES".to_string(),
+            LispVal::Builtin(BuiltinFunc::HostFeatures),
         );
         env.set(
             "FEATURES".to_string(),
@@ -3846,7 +3869,7 @@ impl Environment {
     /// leading `:` stripped if present) to this environment chain. A host
     /// embedding this library calls this at startup to declare its own
     /// identity (`"sbcl"`, `"lamedh-asm"`) or capabilities beyond this
-    /// reference's [`DEFAULT_READER_FEATURES`] defaults.
+    /// reference's default names.
     pub fn enable_reader_feature(&self, name: &str) {
         self.shared
             .reader_features
