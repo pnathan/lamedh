@@ -31,6 +31,21 @@
   use most are looked up first. Loading the world takes 1.7 s instead of 2.6 s.
   Every example that runs finishes within 30 s except `n-queens` (35 to 50 s,
   depending on the machine).
+- **Breaking: a plain `defun` no longer changes its answer when it compiles
+  code that makes an array or calls `code-char` (#1062).** A compiled function
+  read `0` from a slot of a new array that was never stored; it now returns
+  `()`, or signals the interpreter's error if it computes with the slot. A
+  plain `defun`, `defun*` or typed island that makes an array compiles only if
+  its first use of the array is a complete fill: a `dotimes` or `for` over the
+  size that stores at its variable in every pass, or a store at each index of a
+  literal size. Other functions that make arrays run interpreted, and are
+  slower for it; `explain-compile` says why. A `defun-typed` that calls such a
+  function no longer compiles: make the callee a `defun-typed` too.
+  Compiled `(code-char n)` returned a character; it is the one-character string
+  again, for every code point, and the type checkers say `string`.
+  `defun-typed` keeps its own rules: an unset slot is 0, and `code-char` gives
+  a `char`.
+
 - **The `net-tls` cargo feature compiles again (#1032).**
 
 - **Performance: a request on a reused HTTP connection no longer takes an
