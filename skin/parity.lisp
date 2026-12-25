@@ -646,3 +646,10 @@
   (if (eq ($k-len args 0) 1)
       ($k-rewrite (car args) ($k-redefined (car args) ()))
       (error "optimize takes exactly one argument"))))
+
+;;; READ-ALL-POSITIONED: each form of a string with the line and column it
+;;; begins at.
+(def read-all-positioned (lambda args
+  (if (eq ($k-len args 0) 1)
+      ($read-positioned (car args))
+      (error "read-all-positioned takes exactly one argument (a string)"))))

@@ -40,11 +40,12 @@ Lamedh programs.
   Two closures made by separate `lambda` forms with equal text
   are not `equal`. `hash-code` gives other numbers than Rust (equal values still hash
   alike); `array-fma!` rounds twice on floats; `defun*` is always an
-  interpreted lambda; a `read-string` parse error has no position. `exit` is
+  interpreted lambda; a `read-string` or `read-all-positioned` parse error has no position, and
+  `read-all-positioned` gives symbols written as one run the position of the first. `exit` is
   refused inside a fence, but a program that throws the runner's own tag
   `$k-exit` still ends the run from there. Names of the reference that are
-  unbound here include `read`, `read-all-positioned`, `current-environment`,
-  `optimize`, `describe`, `float-equal`, `float-lessp`, `float-greaterp`, and
+  unbound here include `read`, `current-environment`,
+  `describe`, `float-equal`, `float-lessp`, `float-greaterp`, and
   what introspects the compiler.
   Regular expressions are a subset: POSIX and Unicode classes, class set
   operations, the `x` flag, and `\d`, `\w`, `\b` or `(?i)` on a character
