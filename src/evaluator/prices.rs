@@ -346,17 +346,6 @@ pub(super) fn charge_tree(value: &LispVal) -> Result<(), LispError> {
     Ok(())
 }
 
-/// `T(value)`, for a value that was charged for when it entered.
-pub(super) fn tree_size(value: &LispVal) -> u64 {
-    let mut m = Meter {
-        spent: 0,
-        left: u64::MAX,
-    };
-    // A meter without a limit signals nothing.
-    let _ = tree(&mut m, value);
-    m.spent
-}
-
 /// The text that printing `value` produces, or enough of it to exhaust the
 /// budget.
 fn printed(m: &Meter, value: &LispVal) -> String {

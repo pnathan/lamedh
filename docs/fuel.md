@@ -130,8 +130,12 @@ The definition forms are the exception. `defun`, `defun*`, `defun-typed`,
 `(def f (lambda ...))`, although some of them are library macros that also call
 the compiler. The 2 units replace every charge for expanding them. The entry
 price of the written form (F9) is still paid, and so are the macros that the
-body calls. If a program redefines a function that the library's `defun` calls,
-a host charges the extra work. `defun*`, `defun-typed`,
+body calls. The fixed price of `defun` is for the library's own work only. A
+`defun` costs what any other macro call costs if the program has redefined a
+function that the library's `defun` uses, or binds its name around the call, or
+has asked for a type check of each definition with `(hm-check-policy! 'eager)`.
+In environments made by `make-environment`, expanding a `defun` costs 1 more for
+each such environment on the chain, and so does each evaluation. `defun*`, `defun-typed`,
 `declare-typed` and `defstruct-typed` also cost `T` of the form at each
 evaluation, because each evaluation checks its types, and a failed check is an
 error that the program sees.

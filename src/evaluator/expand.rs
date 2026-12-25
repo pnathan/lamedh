@@ -156,12 +156,6 @@ pub(super) fn compile_macro_call(
     }
 }
 
-/// The units that expanding a call of a definition macro may take beyond the
-/// price of the definition, for each cons of the call, and one definition when
-/// it runs. The library's `defun` stays below them.
-const DEFINITION_STEPS: u64 = 256;
-const DEFINITION_STEPS_PER_CONS: u64 = 64;
-
 /// The price of evaluating a definition form (docs/fuel.md F8), less the unit
 /// that every form costs.
 pub(super) const DEFINITION_PRICE: u64 = 1;
@@ -186,7 +180,7 @@ fn expand_call(
     )?;
     let _depth = DepthGuard::enter()?;
     if kernel_fuel_armed() {
-        return expand_metered(m, form, &operands, env);
+        return expand_metered(m, &operands, env);
     }
     expand_macro(m, &operands, env)
 }
@@ -195,13 +189,11 @@ fn expand_call(
 #[inline(never)]
 fn expand_metered(
     m: &Shared<crate::Macro>,
-    form: &LispVal,
     operands: &[LispVal],
     env: &Shared<Environment>,
 ) -> Result<LispVal, LispError> {
-    if env.is_definition_macro(m) {
-        let size = prices::tree_size(form).saturating_mul(DEFINITION_STEPS_PER_CONS);
-        let _paid = PaidWork::enter(DEFINITION_STEPS + size);
+    if is_priced_definition(m, env)? {
+        let _paid = PaidWork::enter();
         return expand_macro(m, operands, env);
     }
     let _charged = ChargedPart::enter();
@@ -215,10 +207,19 @@ pub(super) fn entered(form: LispVal) -> Result<LispVal, LispError> {
     Ok(form)
 }
 
-/// Is this the call of a definition macro, under a fuel budget?
+/// Is this, under a fuel budget, the call of a definition macro that runs only
+/// the library's own code? The answer takes a search for each name the macro
+/// uses, so the environments that a search passes are paid for.
 #[inline(never)]
-fn is_priced_definition(m: &Shared<crate::Macro>, env: &Shared<Environment>) -> bool {
-    kernel_fuel_armed() && env.is_definition_macro(m)
+fn is_priced_definition(
+    m: &Shared<crate::Macro>,
+    env: &Shared<Environment>,
+) -> Result<bool, LispError> {
+    if !kernel_fuel_armed() || !env.is_definition_macro(m) {
+        return Ok(false);
+    }
+    charge_kernel_fuel_n(u64::from(env.made_above()))?;
+    Ok(env.definition_is_the_librarys(m))
 }
 
 /// Run a definition: the rest of its price, then `run`, which evaluates the
@@ -226,7 +227,7 @@ fn is_priced_definition(m: &Shared<crate::Macro>, env: &Shared<Environment>) -> 
 #[inline(never)]
 fn run_definition(run: impl FnOnce() -> Result<LispVal, LispError>) -> Result<TcoStep, LispError> {
     charge_kernel_fuel_n(DEFINITION_PRICE)?;
-    let _paid = PaidWork::enter(DEFINITION_STEPS);
+    let _paid = PaidWork::enter();
     Ok(TcoStep::Done(run()))
 }
 
@@ -280,7 +281,9 @@ fn run_expansion(
     code: Shared<Code>,
     env: &Shared<Environment>,
 ) -> Result<TcoStep, LispError> {
-    if m.is_some_and(|m| is_priced_definition(m, env)) {
+    if let Some(m) = m
+        && is_priced_definition(m, env)?
+    {
         return run_definition(|| trampoline_loop(TcoStep::ExecTail(code, env.clone())));
     }
     Ok(TcoStep::ExecTail(code, env.clone()))
@@ -356,7 +359,7 @@ pub(super) fn whole_form_step(
         if let Some(m) = global_macro(head, env) {
             charge_kernel_fuel()?;
             form = expand_call(head, &m, &form, env)?;
-            if is_priced_definition(&m, env) {
+            if is_priced_definition(&m, env)? {
                 return run_definition(|| eval_entered(&form, env));
             }
             continue;

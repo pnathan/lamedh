@@ -88,6 +88,9 @@ fn a_definition_costs_two_units() {
             ("(defun f (x) (list x x x x))", 10 + 2),
             ("(defun f (x) (declare (no-compile)) x)", 9 + 2),
             ("(defun f (x &optional (y 2) &key (z 3)) x)", 13 + 2),
+            ("(defun f (&optional a b c d e g h i j k) 1)", 15 + 2),
+            ("(defun f (&key a b c d e g h i j k) 1)", 15 + 2),
+            ("(let ((y 1)) (defun f (x) y))", 11 + 2 + 2),
             ("(defmacro m (x) x)", 5 + 2),
             ("(defexpr m (x) x)", 5 + 2),
             // The types are checked at every evaluation.
@@ -108,20 +111,65 @@ fn a_definition_costs_two_units() {
     });
 }
 
-/// `defun` runs library functions that a program can redefine. Their work is
-/// free only as far as the library's own goes.
+/// `defun` runs library functions that a program can redefine. Then it costs
+/// what any macro call costs.
 #[test]
 fn a_program_cannot_hide_work_in_a_definition() {
     with_large_stack(|| {
+        let count = "(let ((i 0)) (while (< i 1000) (setq i (+ i 1))))";
+        for change in [
+            format!("(def $defun-auto-compile (lambda (name) {count}))"),
+            format!("(def $params-extended-p (lambda (ps) (progn {count} nil)))"),
+            format!(
+                "(progn (def putp-was putp) (def putp (lambda (a b c) (progn {count} (putp-was a b c)))))"
+            ),
+        ] {
+            let env = world();
+            eval_line(&change, &env);
+            let cost = units("(defun f (x) x)", &env);
+            assert!((9_000..18_300).contains(&cost), "{change}: {cost}");
+        }
+        // A binding around the call.
         let env = world();
-        eval_line(
-            "(def $defun-auto-compile
-               (lambda (name) (let ((i 0)) (while (< i 1000) (setq i (+ i 1))))))",
+        let src = format!("(let ((putp (lambda (a b c) {count}))) (defun f (x) x))");
+        assert!(units(&src, &env) > 9_000);
+        // The checker, when the program asks for it.
+        eval_line("(hm-check-policy! 'eager)", &env);
+        assert!(units("(defun f (x) (car (cons x x)))", &env) > 5_000);
+        eval_line("(hm-check-policy! 'lazy)", &env);
+        assert_eq!(units("(defun f (x) x)", &env), 7);
+    });
+}
+
+#[test]
+fn a_definition_never_adds_to_the_budget() {
+    with_large_stack(|| {
+        // A fence, and in it a macro call, inside the work of a definition.
+        let env = world();
+        for form in [
+            "(defmacro m () 1)",
+            "(def $params-extended-p (lambda (ps) (progn (with-fuel 100 (eval '(m))) nil)))",
+        ] {
+            eval_line(form, &env);
+        }
+        let out = eval_line(
+            "(with-fuel 2000 (eval '(while t (eval '(defun f (x) x)))))",
             &env,
         );
-        let cost = units("(defun f (x) x)", &env);
-        assert!((9_000 - 256..9_200).contains(&cost), "{cost}");
-        // The budget is intact after the definition, also in a nested fence.
+        assert!(out.contains("fuel exhausted"), "{out}");
+        // The same in a library macro that typed code uses.
+        let env = world();
+        for form in [
+            "(defmacro m () 1)",
+            "(def orig case-clause->cond-clause)",
+            "(def case-clause->cond-clause
+               (lambda (k c) (progn (with-fuel 100 (eval '(m))) (orig k c))))",
+        ] {
+            eval_line(form, &env);
+        }
+        let typed = "(defun-typed (g int64) ((x int64)) (case x (1 2) (t 3)))";
+        assert_eq!(units(typed, &env), 17 + 2 + 17);
+        // The budget is intact after a fence in a macro of the body.
         let env = world();
         eval_line(
             "(defmacro fenced (x) (progn (with-fuel 50 (list 1 2)) x))",
