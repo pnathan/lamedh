@@ -197,6 +197,61 @@ fn a_declaration_with_another_signature_takes_the_body_away() {
     assert_eq!(eval_line("(a2 1)", &e), "2");
 }
 
+/// A call of a declared function that has no body is an error, whatever number
+/// of parameters it had before; it used to panic.
+#[test]
+fn a_call_of_a_redeclared_function_reports_the_missing_body() {
+    for first in [
+        "(defun-typed (g int64) ((x int64)) x)",
+        "(declare-typed (g int64) ((x int64)))",
+    ] {
+        let e = env();
+        eval_line(first, &e);
+        eval_line("(declare-typed (g int64) ((x int64) (y int64)))", &e);
+        eval_line("(defun-typed (f int64) ((x int64)) (g x x))", &e);
+        let out = eval_line("(f 4)", &e);
+        assert!(is_error(&out) && out.contains("`G`"), "{first}: {out}");
+        eval_line("(defun-typed (g int64) ((x int64) (y int64)) (* x y))", &e);
+        assert_eq!(eval_line("(f 4)", &e), "16");
+    }
+}
+
+/// A new definition that calls a function which its own change of signature
+/// makes stale is not stale itself.
+#[test]
+fn a_redefined_function_may_call_its_stale_caller() {
+    for new in [
+        "(defun-typed (f int64) ((x int64) (y int64)) (if (< x 0) (g x) y))",
+        "(defun* f ((x int64) (y int64)) (if (< x 0) (g x) y))",
+        "(defun f (x y) (if (< x 0) (g x) y))",
+    ] {
+        for caller in ["(defun g (x) (+ 0 (f x)))", "(defun* g ((x int64)) (f x))"] {
+            let e = env();
+            eval_line("(defun-typed (f int64) ((x int64)) (+ x 1))", &e);
+            eval_line(caller, &e);
+            assert_eq!(eval_line("(g 1)", &e), "2");
+            eval_line(new, &e);
+            assert_eq!(eval_line("(f 1 2)", &e), "2", "{new} {caller}");
+            assert!(is_error(&eval_line("(f -1 2)", &e)), "{new} {caller}");
+        }
+    }
+}
+
+/// A rejected redefinition of a plain `defun` leaves it its closure to fall
+/// back on.
+#[test]
+fn a_rejected_redefinition_keeps_the_fallback() {
+    let e = env();
+    eval_line("(defun-typed (f int64) ((x int64)) (+ x 1))", &e);
+    eval_line("(defun g (x) (+ 0 (f x)))", &e);
+    assert!(is_error(&eval_line(
+        "(defun-typed (g int64) ((x int64)) (car x))",
+        &e
+    )));
+    eval_line("(defun-typed (f float64) ((x int64)) 1.5)", &e);
+    assert_eq!(eval_line("(g 1)", &e), "1.5");
+}
+
 /// A redefinition that keeps the signature leaves callers valid and live.
 #[test]
 fn same_signature_redefinition_keeps_callers() {

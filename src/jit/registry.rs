@@ -607,7 +607,8 @@ impl TypedFn {
         {
             return w;
         }
-        let mut env = vec![0u64; self.slots.get()];
+        // A function that is only declared has no slots yet.
+        let mut env = vec![0u64; self.slots.get().max(args.len())];
         env[..args.len()].copy_from_slice(args);
         let edition = self.compiled.borrow().clone();
         match edition {
@@ -1159,7 +1160,6 @@ impl Jit {
         self.forget_dependents(name);
         if let Some(&id) = self.by_name.get(name) {
             let f = &self.funcs[id];
-            f.has_fallback.set(false);
             let arity_changed = f.params.borrow().len() != params.len();
             *f.params.borrow_mut() = params;
             *f.ret.borrow_mut() = ret;
@@ -1224,8 +1224,12 @@ impl Jit {
     /// in are rebuilt so they stop doing so; their own calls to it then fail
     /// as stale at run time. Callers of the callee's *callers* need nothing:
     /// those signatures did not change.
-    fn invalidate_callers(&mut self, id: usize) {
-        self.invalidate_callers_because(id, "was redefined with a different signature");
+    ///
+    /// `keep` is the function just defined, when it is strict. If it calls a
+    /// function that is retired here, only that call fails, and only when it is
+    /// reached.
+    fn invalidate_callers(&mut self, id: usize, keep: Option<usize>) {
+        self.invalidate_callers_because(id, "was redefined with a different signature", keep);
     }
 
     /// [`Self::invalidate_callers`] with the reason the callee's ABI is gone
@@ -1242,11 +1246,11 @@ impl Jit {
     /// fall back. A strict (`defun-typed`/`defun*`) caller has no fallback:
     /// it stays registered and stale until redefined, and its callers keep
     /// calling it by id, so redefining it revives them.
-    fn invalidate_callers_because(&mut self, id: usize, why: &str) {
+    fn invalidate_callers_because(&mut self, id: usize, why: &str, keep: Option<usize>) {
         let funcs: Vec<Rc<TypedFn>> = self.funcs.to_vec();
         let mut dropped = Vec::new();
         for f in &funcs {
-            if f.id == id {
+            if f.id == id || keep == Some(f.id) {
                 continue;
             }
             let calls_id = f.core.borrow().as_ref().is_some_and(|core| {
@@ -1280,6 +1284,7 @@ impl Jit {
             self.invalidate_callers_because(
                 retired_id,
                 "was retired after one of its own callees changed",
+                keep,
             );
         }
     }
@@ -1300,8 +1305,8 @@ impl Jit {
 
     /// Recompile every function whose compiled editions previously spliced
     /// `id`'s body in via Core-level inlining (jit/core-loops): after `id` is
-    /// redefined with the same signature, such a dependent's cached editions embed a now-stale copy
-    /// of `id`'s *old* core, so they must be rebuilt against the new one — or
+    /// redefined, or its body is dropped, such a dependent's cached editions
+    /// embed a now-stale copy of `id`'s *old* core, so they must be rebuilt against the new one — or
     /// simply stop inlining `id`, if it no longer qualifies (recursive, too
     /// big, ...). Cheap in practice: only functions that actually inlined
     /// `id` are recompiled, and single-level inlining means this never
@@ -1337,7 +1342,7 @@ impl Jit {
         if f.core.borrow().is_none() {
             return false;
         }
-        self.invalidate_callers_because(id, "was redefined as an untyped function");
+        self.invalidate_callers_because(id, "was redefined as an untyped function", None);
         *f.stale.borrow_mut() = Some(format!("`{name}` was redefined as an untyped function"));
         *f.core.borrow_mut() = None;
         f.deoptimize();
@@ -1363,7 +1368,7 @@ impl Jit {
         if self.funcs[id].core.borrow().is_none() {
             return false;
         }
-        self.invalidate_callers_because(id, "was rebound");
+        self.invalidate_callers_because(id, "was rebound", None);
         self.by_name.remove(name);
         self.forget_dependents(name);
         self.defs_generation.set(self.defs_generation.get() + 1);
@@ -1387,13 +1392,15 @@ impl Jit {
         let prior = self.signature_snapshot(name);
         let changed = prior.is_some_and(|old| !same_types(&old, &params, &ret));
         let (id, _) = self.intern(name, params, ret);
+        // `declare-typed` binds the name to a strict membrane.
+        self.funcs[id].has_fallback.set(false);
         if changed {
             let f = &self.funcs[id];
             *f.core.borrow_mut() = None;
             *f.stale.borrow_mut() = None;
             f.deoptimize();
             self.recompile_inline_dependents(id);
-            self.invalidate_callers(id);
+            self.invalidate_callers(id, None);
         }
         id
     }
@@ -1680,7 +1687,13 @@ impl Jit {
             }
         };
 
-        self.commit_definition(id, prior, (core, resolved_params, resolved_ret), max_slots);
+        self.commit_definition(
+            id,
+            prior,
+            (core, resolved_params, resolved_ret),
+            max_slots,
+            true,
+        );
         *self.funcs[id].new_arrays.borrow_mut() = arrays;
         Ok(id)
     }
@@ -1696,14 +1709,16 @@ impl Jit {
     ///
     /// `prior` is the signature `id` had before `intern` overwrote it (`None`
     /// for a brand-new name). A changed signature invalidates direct callers
-    /// (§3.5); otherwise only functions that inlined
-    /// the old body are rebuilt.
+    /// (§3.5); otherwise only functions that inlined the old body are rebuilt.
+    /// `strict` is false for a plain `defun`, which has its closure to fall back
+    /// on.
     fn commit_definition(
         &mut self,
         id: usize,
         prior: Option<(Vec<(String, Ty)>, Ty)>,
         (core, resolved_params, resolved_ret): (Core, Vec<(String, Ty)>, Ty),
         max_slots: usize,
+        strict: bool,
     ) {
         // Bake the resolved (concrete) signature so the membrane and callers see
         // monomorphic types, never variables.
@@ -1716,11 +1731,12 @@ impl Jit {
         self.forget_dependents(&f.name);
         *f.core.borrow_mut() = Some(core);
         *f.stale.borrow_mut() = None;
+        f.has_fallback.set(false);
         f.recompute_may_mutate();
         self.compile(&f, &self.funcs);
         // The callers were elaborated against the old signature.
         if signature_changed {
-            self.invalidate_callers(id);
+            self.invalidate_callers(id, strict.then_some(id));
         } else {
             // Only a function that had actually inlined this one's *old* body
             // needs to be rebuilt (jit/core-loops).
@@ -1764,10 +1780,11 @@ impl Jit {
         let f = self.funcs[id].clone();
         f.slots.set(slots);
         *f.core.borrow_mut() = Some(core);
+        f.has_fallback.set(false);
         f.recompute_may_mutate();
         self.compile(&f, &self.funcs);
         if signature_changed {
-            self.invalidate_callers(id);
+            self.invalidate_callers(id, None);
         } else {
             self.recompile_inline_dependents(id);
         }
@@ -1869,7 +1886,7 @@ impl Jit {
 
         match outcome {
             Ok(inferred) => {
-                self.commit_definition(new_id, prior, inferred, max_slots);
+                self.commit_definition(new_id, prior, inferred, max_slots, false);
                 Ok(new_id)
             }
             Err(e) => {
@@ -2069,6 +2086,7 @@ impl Jit {
                     prior,
                     (core, resolved_params, resolved_ret),
                     max_slots,
+                    true,
                 );
                 Ok((new_id, sig_str))
             }

@@ -3,7 +3,7 @@
 - **A typed function redefined with another number of parameters makes its
   callers stale (#1070).** They used to run on, with 0 for the missing arguments,
   and return a wrong value. They now signal the error that a changed parameter
-  type gives. The same holds for a `defstruct-typed` with other field types.
+  type gives. The same holds for a `defstruct-typed` with other fields.
   `declare-typed` with another signature for a defined function takes its body
   away. It used to keep the old body, and a call could end the process.
 - **`case` works in a program that defines its own `member` (#1071).**
