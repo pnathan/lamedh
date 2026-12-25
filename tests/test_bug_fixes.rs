@@ -134,39 +134,6 @@ fn test_assoc_mixed_list() {
     assert_eq!(result.unwrap(), LispVal::Nil);
 }
 
-// Test 4: Circular lists are prevented by functional RPLACA/RPLACD
-#[test]
-fn test_rplaca_returns_new_cons() {
-    let input = r#"
-        (PROGN
-            (DEF x '(1 2 3))
-            (DEF y (RPLACA x 10))
-            (CAR y))
-    "#;
-    let result = eval_str(input);
-    assert!(result.is_ok(), "RPLACA test failed: {:?}", result);
-    // y should have CAR of 10
-    if let Ok(LispVal::Number(n)) = result {
-        assert_eq!(n, 10);
-    }
-}
-
-#[test]
-fn test_rplacd_returns_new_cons() {
-    let input = r#"
-        (PROGN
-            (DEF x '(1 2 3))
-            (DEF y (RPLACD x '(20 30)))
-            (CAR x))
-    "#;
-    let result = eval_str(input);
-    assert!(result.is_ok(), "RPLACD test failed: {:?}", result);
-    // x's car should still be 1
-    if let Ok(LispVal::Number(n)) = result {
-        assert_eq!(n, 1);
-    }
-}
-
 // Test 5: SETQ creates variables
 #[test]
 fn test_setq_creates_variable() {

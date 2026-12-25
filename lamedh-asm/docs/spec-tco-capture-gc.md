@@ -850,8 +850,7 @@ forces one.
 build one are `STORE` into an array/record slot (a hash table bucket that
 contains the table; a closure stored into an array it captured) and
 `SET-SYMBOL-PLIST!` (rooted at a symbol anyway, so not a leak in any
-meaningful sense). `RPLACA`/`RPLACD` are non-destructive `CONS`es here
-(README), so cons cycles cannot be formed at all, and closures capture by
+meaningful sense). Cons cells are immutable (README), so cons cycles cannot be formed at all, and closures capture by
 value, so a closure cannot reference itself except through a global. **v0
 stance: cycles leak, documented**, matching every early RC Lisp. The known
 cheap upgrade — Bacon–Rajan synchronous trial deletion over "candidates"

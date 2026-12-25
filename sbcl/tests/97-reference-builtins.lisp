@@ -1,30 +1,16 @@
 ;; Builtins the reference implementation provides that the SBCL port once
-;; left unbound (#540): rplaca/rplacd, make-array, array-sum/array-dot,
+;; left unbound (#540): make-array, array-sum/array-dot,
 ;; typed-array, compiled-p, defun*. Written against the reference's own
 ;; semantics, so this file passes unmodified on both implementations.
 
 (defmacro err-msg (form)
   `(handler-case (progn ,form "no error") (error (e) (error-message e))))
 
-;; ---- rplaca / rplacd: non-mutating, a NEW cell (#508) ----------------------
+;; ---- the cons-mutating names are unbound (#817) ----------------------------
 
-(deftest ref-rplaca-new-cell
-  (assert-equal (rplaca '(1 2 3) 9) '(9 2 3))
-  (let ((c (list 1 2)))
-    (rplaca c 5)
-    (assert-equal c '(1 2))))
-
-(deftest ref-rplacd-new-cell
-  (assert-equal (rplacd '(1 2 3) 9) '(1 . 9))
-  (assert-equal (rplacd '(1 2 3) '(7)) '(1 7))
-  (let ((c (list 1 2)))
-    (rplacd c 5)
-    (assert-equal c '(1 2))))
-
-(deftest ref-rplac-errors
-  (assert-equal (err-msg (rplaca 5 1))
-                "RPLACA: expected a cons cell as its first argument, got 5")
-  (assert-true (starts-with-p (err-msg (rplacd () 1)) "RPLACD: expected a cons cell")))
+(deftest ref-no-cons-mutators
+  (dolist (name '(rplaca rplacd nconc nreverse))
+    (assert-false (boundp name))))
 
 ;; ---- make-array ---------------------------------------------------------------
 

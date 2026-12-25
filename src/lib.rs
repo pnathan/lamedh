@@ -182,7 +182,7 @@
 //! | File | Tier | Requirable as | Key functions |
 //! |------|------|---------------|--------------|
 //! | `00-core.lisp` | Prelude | — | `DEFUN`, `PROG2`, `CSET`, `CSETQ` |
-//! | `01-list.lisp` | Prelude | — | `APPEND`, `MEMBER`, `LENGTH`, `REVERSE`, `PAIRLIS`, `NULL`, `NCONC`, `COPY`, `SASSOC`, `MAPC`, `MAPCON` |
+//! | `01-list.lisp` | Prelude | — | `APPEND`, `MEMBER`, `LENGTH`, `REVERSE`, `PAIRLIS`, `NULL`, `COPY`, `SASSOC`, `MAPC`, `MAPCON` |
 //! | `02-cxr.lisp` | Prelude | — | All 30 CAR/CDR compositions `CAAR`…`CDDDDR` |
 //! | `03-meta.lisp` | Prelude | — | `DOCUMENTATION` |
 //! | `04-predicates.lisp` | Prelude | — | `EQUAL` (structural equality) |
@@ -190,7 +190,7 @@
 //! | `06-require.lisp` | Prelude | — | `REQUIRE`, `PROVIDE`, `REQUIRE-RELOAD`, `LOADED-MODULES`, `MODULE-INFO` |
 //! | `07-shell.lisp` | optional | `shell` | `SH`, `SHELL-STDOUT`, `SHELL-STDERR`, `SHELL-EXIT-CODE`, `SHELL-OK-P` |
 //! | `08-vau.lisp` | Prelude | — | Kernel-style derived forms: `$IF`, `$AND`, `$OR`, `$SEQUENCE` |
-//! | `09-lisp15.lisp` | optional | `lisp15` | Lisp 1.5 appendix A: `PAIR`, `ATTRIB`, `PROP`, `FLAG`, `REMFLAG`, `MAP`, `SEARCH`, `RECIP`, `SELECT`, `TRACE` |
+//! | `09-lisp15.lisp` | optional | `lisp15` | Lisp 1.5 appendix A: `PAIR`, `PROP`, `FLAG`, `REMFLAG`, `MAP`, `SEARCH`, `RECIP`, `SELECT`, `TRACE` |
 //! | `10-testing.lisp` | optional | `testing` | xUnit framework: `DEFTEST`, `ASSERT-EQUAL`, `ASSERT-TRUE`, `ASSERT-FALSE`, `ASSERT-NIL`, `RUN-TESTS`, `CLEAR-TESTS` |
 //! | `11-optimizer-vau.lisp` | optional | `optimizer-vau` | Source optimizer: `OPTIMIZE-FORM`, `$OPT` |
 //! | `12-control.lisp` … `18-format.lisp` | Prelude | — | Control flow, functional helpers, strings, sets/hash, conditions, arrays, `FORMAT` |
@@ -620,8 +620,6 @@ pub enum BuiltinFunc {
     Assoc,
     Maplist,
     Mapcar,
-    Rplaca,
-    Rplacd,
     // Bitwise operations
     Logor,
     Logand,
@@ -1614,8 +1612,8 @@ impl PartialEq for Vau {
 ///
 /// - **Cons cells** are one `Rc` allocation holding both children
 ///   ([`ConsCell`]), so sharing a list head is an O(1) refcount bump.  Cons
-///   cells are immutable; `RPLACA`/`RPLACD` return new cells rather than
-///   mutating in place.
+///   cells are immutable: no operation changes the car or cdr of an existing
+///   cell.
 /// - **Symbols** are interned: two occurrences of `FOO` share one
 ///   `Rc<RefCell<Symbol>>`.  [`LispVal::eq`] for symbols uses pointer equality,
 ///   matching the Lisp `EQ` predicate.
@@ -1708,15 +1706,14 @@ pub enum LispVal {
     /// A cons cell: one [`Shared`] allocation holding both children (a
     /// [`ConsCell`]), so building a cell is one allocation and the handle is
     /// one word. Cloning a list is an O(1) refcount bump instead of a deep
-    /// copy — cons cells are immutable in this implementation
-    /// (`rplaca`/`rplacd` return new cells), so structural sharing is sound.
+    /// copy — cons cells are immutable, so structural sharing is sound.
     /// Build with [`LispVal::cons`]; read with `LispVal::Cons(c)` and
     /// `c.car` / `c.cdr`.
     ///
     /// **This immutability is load-bearing, not just a circular-list guard**
     /// (issue #114). Because clones share the same `Shared<ConsCell>`,
-    /// any future op that mutates a cons cell *in place* (a real in-place
-    /// `RPLACA`/`RPLACD`, a `SETF`-of-`CAR`, a destructured-slot setter, …)
+    /// any future op that mutates a cons cell *in place* (an
+    /// in-place `RPLACA`/`RPLACD`, a `SETF`-of-`CAR`, a destructured-slot setter, …)
     /// would silently mutate every value sharing that sub-structure — parser
     /// output, captured closure bodies, quasiquote templates, macro-expansion
     /// inputs. If mutating list ops are ever added, do not mutate through the
@@ -3333,8 +3330,7 @@ impl PartialEq for LispVal {
                 lisp_float_eq(f64::from(*a), f64::from(*b))
             }
             (LispVal::String(a), LispVal::String(b)) => a == b,
-            // Identity first: conses are immutable (RPLACA/RPLACD build new
-            // cells) and every arm below is reflexive (floats compare NaN
+            // Identity first: conses are immutable and every arm below is reflexive (floats compare NaN
             // equal to itself, `lisp_float_eq`), so a cell equals itself.
             (LispVal::Cons(cell2), LispVal::Cons(cell1)) if Shared::ptr_eq(cell2, cell1) => true,
             (LispVal::Cons(cell2), LispVal::Cons(cell1)) => {
