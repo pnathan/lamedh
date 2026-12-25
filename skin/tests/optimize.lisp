@@ -185,5 +185,5 @@
 ($t (optimize 1 2))
 ($t (optimize (quote (defun-typed f ((list int64) . 1) (list (+ 1 1))))))
 ($t (progn (def reverse (lambda (x) x)) (optimize (quote (progn 1 2)))))
-($t (progn (def atom not) (optimize (quote (progn (atom 1) 2)))))
+($t (progn (def null not) (optimize (quote (progn (null 1) 2)))))
 ($t (progn (def setq (lambda (x) x)) (optimize (quote (setq (+ 1 2))))))
