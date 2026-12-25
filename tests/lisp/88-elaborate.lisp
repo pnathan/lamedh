@@ -508,7 +508,7 @@
             (list 'let (list (list tmp '(lex 0 0))) (list 'if '(lex 0 0) '(lex 1 0) '(lex 0 0)))))))
 
 ;; Dynamic variables (#819, the Common Lisp rule at elaboration time).  Names are
-;; unique to this file: `defdynamic` is global, retroactive and irreversible.
+;; unique to this file: `defdynamic` is global and irreversible.
 (defdynamic *e5-dyn* 10)
 (defdynamic *e5-dyn2* 20)
 
@@ -520,7 +520,7 @@
       ((if *e5-dyn* *e5-dyn2* x) . (if (dyn *e5-dyn*) (dyn *e5-dyn2*) (global x)))
       ((let ((a *e5-dyn*)) (lambda () *e5-dyn*))
        . (let ((a (dyn *e5-dyn*))) (lambda nil (dyn *e5-dyn*)))))))
-  ;; the flag is read at elaboration time and is global and retroactive: a
+  ;; the flag is read at elaboration time and is global: a
   ;; symbol is (global X) before `defdynamic`, and (dyn X) after.
   (assert-equal (elaborate '*e5-late*) '(global *e5-late*))
   (defdynamic *e5-late* 0)

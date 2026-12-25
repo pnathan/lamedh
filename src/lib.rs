@@ -1160,11 +1160,26 @@ pub struct Symbol {
     /// `Environment::resolve`, replacing the `dynamic_vars` set probe on the
     /// hot evaluation path.
     pub is_dynamic: bool,
+    /// The proclamation number that made this symbol dynamic, counted from 1;
+    /// 0 while it is lexical. Code elaborated before that number treats the
+    /// symbol as lexical (#819).
+    pub proclaimed_at: u32,
     /// Precomputed special-form tag.  `None` for ordinary symbols (the
     /// overwhelmingly common case — every user-defined function call pays zero
     /// cost for this field).  Set once at [`environment::SymbolTable::intern`]
     /// time; never changes afterwards.
     pub special_form: Option<SpecialForm>,
+}
+
+/// A `setq` target in compiled code: the symbol, plus its compile-time
+/// resolution when the compiler resolved the reference to a slot frame
+/// (issue #800, #819 — see [`Code::SetVar`]).
+#[derive(Debug)]
+pub struct SetTarget {
+    pub sym: Shared<SharedCell<Symbol>>,
+    /// `(depth, slot)` when an enclosing form binds the target lexically;
+    /// `None` for targets that are free, or dynamic at elaboration.
+    pub slot: Option<(u16, u16)>,
 }
 
 /// Compiled intermediate representation for a lambda body (Milestone 1).
@@ -1207,9 +1222,20 @@ pub enum Code {
     /// `depth` frames up the parent chain, then `slots[slot]` — no symbol
     /// resolution, no hashing. `sym` is the soundness fallback: when the
     /// frame at `depth` carries no routing (a binding path not yet
-    /// slot-converted, e.g. a tree-walker `apply`), or the symbol has been
-    /// made dynamic mid-flight, execution falls back to full resolution —
-    /// coverage affects speed, never correctness.
+    /// slot-converted, e.g. a tree-walker `apply`), execution falls back to
+    /// reading the frames' maps, then to full resolution — coverage affects
+    /// speed, never correctness.
+    ///
+    /// The slot read itself is final: the binding was resolved lexically at
+    /// compile time, and under the elaboration-time rule for special
+    /// declarations (#800, #819) a later `defdynamic`/`defvar` of the same
+    /// name does not redirect an already-elaborated reference to the dynamic
+    /// cell. When that slot does not exist, the nearest frame binding from
+    /// `depth` outward is read: the frame may keep the binding in its map (a
+    /// tree-walker `apply` call path), or be a `LET*` frame that has not
+    /// bound the variable yet. Only when no frame binds the symbol does
+    /// execution fall back to full resolution, which reads the symbol cell.
+    /// A reference elaborated while the symbol is dynamic is a [`Code::Var`].
     LocalGet {
         depth: u16,
         slot: u16,
@@ -1307,7 +1333,16 @@ pub enum Code {
     /// `(setq v1 e1 v2 e2 …)` — evaluate each `ei` in order and store it into
     /// `vi` (created in the current environment if not already bound,
     /// matching the tree-walker). Returns the last value assigned.
-    SetVar(Vec<(Shared<SharedCell<Symbol>>, Shared<Code>)>),
+    ///
+    /// Each target carries its compile-time resolution (#800, #819): a
+    /// target the compiler resolved to a slot frame writes that slot
+    /// directly — or the nearest frame binding when that slot does not exist
+    /// at run time — so a later proclamation of the name does not
+    /// divert the write to the dynamic cell while the function's reads stay
+    /// lexical. Targets left unresolved (free, or dynamic at elaboration),
+    /// and resolved targets that no frame binds, go through
+    /// [`Environment::update_sym`], exactly as before.
+    SetVar(Vec<(SetTarget, Shared<Code>)>),
     /// `(unwind-protect body cleanup…)` — evaluate `body`, then always
     /// evaluate every `cleanup` form (even if `body` errored or performed a
     /// non-local exit), then propagate `body`'s result.
@@ -1345,6 +1380,8 @@ pub enum Code {
         body_forms: Vec<LispVal>,
         /// The body pre-compiled once at enclosing-compile time.
         compiled_body: Shared<Code>,
+        /// The proclamation number at enclosing-compile time.
+        elaborated_at: u32,
     },
     /// Fallback: call the tree-walking `eval` on the original AST form.
     Interp(LispVal),
@@ -1386,6 +1423,14 @@ pub struct Lambda {
     /// [`PartialEq`] and hash so that two otherwise-identical lambdas are
     /// still considered equal regardless of whether they carry a compiled body.
     pub compiled: Option<Shared<Code>>,
+    /// Ids of the parameters that were dynamic when this closure was
+    /// elaborated. Only these bind dynamically; a later proclamation changes
+    /// nothing here (#800, #819). Excluded from [`PartialEq`].
+    pub dynamic_params: Shared<Vec<u32>>,
+    /// The proclamation number when the body was elaborated: a symbol
+    /// proclaimed after it is lexical in this body. Excluded from
+    /// [`PartialEq`].
+    pub elaborated_at: u32,
 }
 
 impl PartialEq for Lambda {
@@ -1419,6 +1464,20 @@ pub struct Fexpr {
     pub env: Shared<Environment>,
     /// Symbol ids for the parameters (parallel to `params`).
     pub param_ids: Vec<u32>,
+    /// Pre-compiled body, set by `make_fexpr` at definition time so the
+    /// body keeps the bindings and references resolved then (#800, #819)
+    /// instead of re-deciding them from the live dynamic flags at call
+    /// time. `None` for fexprs constructed outside the evaluator.
+    /// Excluded from `PartialEq`.
+    pub compiled: Option<Shared<Code>>,
+    /// Ids of the parameters that were dynamic when this fexpr was
+    /// elaborated. Only these bind dynamically; a later proclamation changes
+    /// nothing here (#800, #819). Excluded from [`PartialEq`].
+    pub dynamic_params: Shared<Vec<u32>>,
+    /// The proclamation number when the body was elaborated: a symbol
+    /// proclaimed after it is lexical in this body. Excluded from
+    /// [`PartialEq`].
+    pub elaborated_at: u32,
 }
 
 impl PartialEq for Fexpr {
@@ -1451,6 +1510,20 @@ pub struct Macro {
     pub param_ids: Vec<u32>,
     /// Symbol id for the `&REST` parameter, if any.
     pub rest_param_id: Option<u32>,
+    /// Pre-compiled body, set by `make_macro` at definition time so the
+    /// body keeps the bindings and references resolved then (#800, #819)
+    /// instead of re-deciding them from the live dynamic flags at expansion
+    /// time. `None` for macros constructed outside the evaluator.
+    /// Excluded from `PartialEq`.
+    pub compiled: Option<Shared<Code>>,
+    /// Ids of the parameters that were dynamic when this macro was
+    /// elaborated. Only these bind dynamically; a later proclamation changes
+    /// nothing here (#800, #819). Excluded from [`PartialEq`].
+    pub dynamic_params: Shared<Vec<u32>>,
+    /// The proclamation number when the body was elaborated: a symbol
+    /// proclaimed after it is lexical in this body. Excluded from
+    /// [`PartialEq`].
+    pub elaborated_at: u32,
 }
 
 impl PartialEq for Macro {
@@ -1503,6 +1576,20 @@ pub struct Vau {
     pub operands_param_id: u32,
     /// Symbol id for the environment parameter.
     pub env_param_id: u32,
+    /// Pre-compiled body, set at definition time so the body keeps the
+    /// bindings and references resolved then (#800, #819) instead of
+    /// re-deciding them from the live dynamic flags at call time. `None`
+    /// for vaus constructed outside the evaluator. Excluded from
+    /// `PartialEq`.
+    pub compiled: Option<Shared<Code>>,
+    /// Ids of the parameters that were dynamic when this operative was
+    /// elaborated. Only these bind dynamically; a later proclamation changes
+    /// nothing here (#800, #819). Excluded from [`PartialEq`].
+    pub dynamic_params: Shared<Vec<u32>>,
+    /// The proclamation number when the body was elaborated: a symbol
+    /// proclaimed after it is lexical in this body. Excluded from
+    /// [`PartialEq`].
+    pub elaborated_at: u32,
 }
 
 impl PartialEq for Vau {
@@ -3423,6 +3510,7 @@ impl From<bool> for LispVal {
                 id: 0, // un-interned; never used as a binding key
                 is_keyword: false,
                 is_dynamic: false,
+                proclaimed_at: 0,
                 special_form: None,
             })))
         } else {
