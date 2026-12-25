@@ -178,12 +178,13 @@ work — `sandbox-fuel` (real `SPAWN` threads, `WITH-CAPABILITIES` denial),
   record system (one runtime representation, `LAMEDH-STRUCT`, shared by
   every `DEFRECORD`/`DEFSTRUCT-TYPED` — see "Records" below) and a kernel
   step-fuel counter charged once per trampoline iteration
-  (`WITH-FUEL`/`STEP-COUNT`'s shared unit).
+  (`WITH-FUEL`/`STEP-COUNT`'s shared unit; see "Fuel" below).
 - `printer.lisp` — readable-value printing, including `#S(...)` records.
 - `builtins.lisp` — the cons-cell kernel, arithmetic (with Lisp-1.5 char
   promotion: a Char value numifies to its code point in `+`/`-`/`=`/`<`/...,
   matching `(+ 'a' 1)` => `98`), strings, hash tables, arrays,
   property lists, `eval`/`apply`/`funcall`/`gensym`/`intern`.
+- `prices.lisp` — what primitives cost beyond a step under a fuel budget.
 - `compile.lisp` — the ahead-of-time Lamedh → SBCL compiler every `LAMBDA`/
   `DEFUN` attempts unconditionally (see "Ahead-of-time compilation" below).
 - `extra.lisp` — the native hooks the condensation/records, module, guard-
@@ -219,6 +220,31 @@ typed protocols (`DEFPROTOCOL`/`DEFINSTANCE`) and conformance
 (`IMPLEMENTS!`), `TEXT`/`PORTS`/`BASE64`/`HEX`/`URL`/`JSON`/`MIME`, `SHELL`,
 `NET`/`TCP`/`UDP`/`HTTP`, `OS`/`OS-LINUX`, `TLS`, `REGEX`, and the REPL
 help/documentation system.
+
+## Fuel
+
+This port implements rules F1 to F9 of `../docs/fuel.md` and its price list. A
+form costs the same number of units here as in the reference implementation,
+except for these differences:
+
+- A macro call is expanded each time it is evaluated (#814 is not done here), so
+  its expansion is paid for each time, not once. The reference pays for it at the
+  definition that contains the call, even if the call never runs.
+- F8 makes the Lisp source of a library function its price. Several files in
+  `sbcl/lib/` are behind `../lib/`, so the functions that changed cost what the
+  older definition costs.
+- The type checker is not here, so `defrecord`, `defvariant` and `check-type`,
+  whose Lisp code asks for its verdicts, take other paths.
+- `optimize` returns its argument unchanged, so its result has another size.
+- `keys` can list an entry added after a `remhash` in the place of the removed one,
+  so a search that stops early may cost another amount.
+- `current-environment` returns the environment, not a table of its variables, and
+  costs 0.
+- The setter of a typed record costs 5 units. The reference has no such function.
+
+`tests/97-fuel-prices.lisp` passes unmodified on both implementations.
+`tests/host-regressions.lisp` checks the step prices in `docs/fuel.md`, and that
+every native primitive has a price.
 
 ## The type checker
 

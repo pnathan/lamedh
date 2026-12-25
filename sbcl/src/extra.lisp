@@ -12,6 +12,7 @@
 
 (defbuiltin "ERRORSET" (form &optional print-p)
   (declare (ignore print-p))
+  (charge-tree form)
   (handler-case (list (leval form (or *current-env* *global-env*)))
     (error () nil)))
 
@@ -171,7 +172,7 @@ as a verified type."
   (mapcar #'car *module-name->file*))
 (defbuiltin "$EVAL-MODULE-SOURCE" (name source)
   (declare (ignore name))
-  (dolist (form (lread-all source)) (leval form *global-env*)))
+  (dolist (form (lread-all source)) (charge-tree form) (leval form *global-env*)))
 
 ;;; ---- instrumentation / guard fences (lib/22,26) ---------------------------
 
@@ -248,7 +249,12 @@ as a verified type."
                            (progv dyn-syms dyn-vals
                              (list (lsym ":OK")
                                    (let (result)
-                                     (dolist (f forms result) (setf result (leval f child-env))))))
+                                     (dolist (f forms)
+                                       (charge-tree f)
+                                       (setf result (leval f child-env)))
+                                     ;; Sending it.
+                                     (charge-tree result)
+                                     result)))
                          ((or error lamedh-fuel-exhausted) (c)
                            (list (lsym ":ERROR") (princ-to-string c))))
                      (when (and payer (not (fuel-budget-exhausted budget)))

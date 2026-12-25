@@ -30,7 +30,7 @@ then fails as not a function); NIL is the empty list, never a name."
   "The one calling convention every FUNCALL/APPLY/HOF callback goes through."
   (setf fn (lresolve-fn fn))
   (cond
-    ((functionp fn) (apply fn args))
+    ((functionp fn) (apply-native fn args))
     ((lambda-obj-p fn)
      (if (lc-usable-p fn args)
          ;; Bind the closure's environment so env-sensitive builtins
@@ -131,11 +131,11 @@ conses recursively by CAR then CDR."
 (defun lamedh-equal-test ()
   "The two-argument CL predicate ASSOC/SUBST/SUBLIS compare with, chosen
 once per call. While the stdlib EQUAL and every builtin it calls are still
-the objects bound at bootstrap, and no step budget is armed (an interpreted
-call would charge fuel), that is NATIVE-EQUAL -- same answers, no
+the objects bound at bootstrap, that is NATIVE-EQUAL -- same answers, no
 interpretation; protocol dispatch reaches EQUAL through ASSOC once per
-instance on every call (#542). Otherwise it is LAMEDH-EQUAL."
-  (if (and *equal-kernel* (null *kernel-fuel*)
+instance on every call (#542). Its work is in the caller's price. Otherwise it
+is LAMEDH-EQUAL, whose steps are charged as well."
+  (if (and *equal-kernel*
            (every (lambda (cell) (eq (cdr cell) (env-resolve *global-env* (car cell)))) *equal-kernel*))
       #'native-equal
       #'lamedh-equal))
@@ -221,18 +221,20 @@ instance on every call (#542). Otherwise it is LAMEDH-EQUAL."
 
 (defbuiltin "FUNCALL" (fn &rest args) (lapply-fn fn args))
 (defbuiltin "APPLY" (fn &rest args) (lapply-fn fn (apply #'list* args)))
-(defbuiltin "EVAL" (form &rest more) (leval form (if more (car more) *global-env*)))
+(defbuiltin "EVAL" (form &rest more) (charge-tree form)
+  (leval form (if more (car more) *global-env*)))
 (defbuiltin "THE-ENVIRONMENT" () (or *current-env* *global-env*))
 (defbuiltin "CURRENT-ENVIRONMENT" () (or *current-env* *global-env*))
 (defbuiltin "MAKE-ENVIRONMENT" (&optional parent)
   (cond
     ((null parent) (make-fresh-root-env))
-    ((lenv-p parent) (make-child-env parent))
+    ((lenv-p parent)
+     (let ((env (make-child-env parent))) (incf (lenv-made env)) env))
     (t (lamedh-error (format nil "MAKE-ENVIRONMENT: argument must be an environment, got ~A" (lprint-to-string parent))))))
 (defbuiltin "ENVIRONMENT-P" (v) (bool (lenv-p v)))
 (defbuiltin "FEATURES" () (sort (copy-list *enabled-features*) #'string<))
 (defbuiltin "EVLIS" (lst &rest more)
-  (let ((env (if more (car more) *global-env*))) (mapcar (lambda (f) (leval f env)) lst)))
+  (let ((env (if more (car more) *global-env*))) (mapcar (lambda (f) (charge-tree f) (leval f env)) lst)))
 (defbuiltin "OPTIMIZE" (form)
   "The builtin constant-folder the Lisp-level optimizer passes hand off
 to. A no-op here (identity): every earlier pass already preserves
@@ -540,15 +542,37 @@ round-half-to-even."
 
 ;;; ---- sort -----------------------------------------------------------------------
 
-(defbuiltin "SORT" (lst pred) (sort (copy-list lst) (lambda (a b) (lamedh-truthy-p (lapply-fn pred (list a b))))))
+(defun merge-sort (items less)
+  "The order of comparisons that docs/fuel.md fixes, because a closure can see
+it: split after the first floor(n / 2), sort the left part, then the right, and
+merge, taking the right head only if it is less than the left one."
+  (declare (type list items) (type function less))
+  (let ((n (length items)))
+    (if (< n 2)
+        items
+        (let* ((half (floor n 2))
+               (left (merge-sort (subseq items 0 half) less))
+               (right (merge-sort (nthcdr half items) less))
+               (merged '()))
+          (loop while (and left right) do
+            (push (if (funcall less (car right) (car left)) (pop right) (pop left)) merged))
+          (nreconc merged (or left right))))))
+
+(defbuiltin "SORT" (lst pred)
+  (merge-sort (copy-list lst)
+              (lambda (a b)
+                (charge-kernel-fuel)
+                (lamedh-truthy-p (lapply-fn pred (list a b))))))
 
 ;;; ---- hash tables --------------------------------------------------------------
 
 (defbuiltin "MAKE-HASH-TABLE" () (make-hash-table :test 'equal))
 (defbuiltin "GETHASH" (table key) (gethash key table))
-(defbuiltin "SET-BANG" (table key val) (setf (gethash key table) val))
-(defbuiltin "SETHASH" (table key val) (setf (gethash key table) val))
-(defbuiltin "REMHASH" (table key) (remhash key table) nil)
+(defbuiltin "SET-BANG" (table key val) (note-stored-key key table)
+  (setf (gethash key table) val))
+(defbuiltin "SETHASH" (table key val) (note-stored-key key table)
+  (setf (gethash key table) val))
+(defbuiltin "REMHASH" (table key) (forget-stored-key key table) (remhash key table) nil)
 (defbuiltin "KEYS" (table) (loop for k being the hash-keys of table collect k))
 
 ;;; ---- arrays ---------------------------------------------------------------------

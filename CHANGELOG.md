@@ -15,7 +15,13 @@
   cleanup forms get at most 256 units, a child's fuel comes from its parent, and
   compiled code no longer runs uncounted under a budget. `kernel-fuel-set!`
   returns the previous count and rejects anything but a non-negative integer or
-  `nil`. The host still counts its own steps, not the prices of `docs/fuel.md`.
+  `nil`.
+- **The SBCL host charges the prices of `docs/fuel.md` (#809).** Primitives,
+  `quasiquote`, `&rest` lists and `catch` tags cost their size there too, new code
+  costs its size when it enters, and a definition costs 2 units. It paid 1 unit for
+  each step, whatever the step did. `sort` compares in the order that `docs/fuel.md`
+  fixes, and `catch` compares tags by value, as in the Rust host. **Breaking** for
+  small budgets there. Macros are still expanded, and paid for, at each evaluation.
 - **Under a fuel budget, running a form again takes no time for the parts it does
   not reach (#809).** `or`, `catch`, `let` and others split the whole form each
   time, and `macro`, `fexpr`, `vau`, `defmacro` and a `lambda` in a tree-walked

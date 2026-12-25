@@ -6,8 +6,9 @@ next one. The model is Ethereum's gas.
 
 > **Status: adopted, partly implemented.** Paul adopted these rules on #809
 > (2026-12-25). The Rust host implements F1 to F10 and every
-> price below. The SBCL host implements F3 to F7, but counts its own steps, not
-> these prices. The other hosts follow `KERNEL.md` Part X.
+> price below. The SBCL host implements F1 to F9, but it pays for the expansion of
+> a macro at each evaluation, not once; `sbcl/README.md` lists what else differs.
+> The other hosts follow `KERNEL.md` Part X.
 
 This is **price list version 1**. A change to any price, or to a rule that
 affects a count, is a new version.

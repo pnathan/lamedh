@@ -43,9 +43,6 @@ let/empty-body-error
 let/nil-target-error
 lambda/optional-parameter-rejected
 
-# catch compares tags with EQ, so (catch '(a b) (throw (list 'a 'b) 3)) errors.
-catch/equal-tag-match
-
 # unwind-protect lets an error in the cleanup form escape instead of discarding it.
 unwind/cleanup-error-discarded
 

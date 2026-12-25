@@ -12,7 +12,9 @@ fuel budget that SOURCE arms for itself ends with it, and running out of it is
 an ordinary Lamedh error for the caller."
   (let ((result nil) (*kernel-fuel* nil) (*fuel-budget* nil))
     (handler-case
-        (lread-each source (lambda (form) (setf result (leval form *global-env*))))
+        (lread-each source (lambda (form)
+                              (charge-tree form)
+                              (setf result (leval form *global-env*))))
       (lamedh-fuel-exhausted (c) (lamedh-error (princ-to-string c))))
     result))
 

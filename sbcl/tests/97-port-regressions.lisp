@@ -26,7 +26,7 @@
   (assert-equal (channel-recv (with-capabilities '()
                                 (spawn-thread "(capability-mask-allows-p 'shell)" '(SHELL) nil)))
                 '(:ok ()))
-  (assert-equal (car (channel-recv (with-fuel 2000
+  (assert-equal (car (channel-recv (with-fuel 102000
                                      (spawn-thread "(let ((i 0)) (while (< i 100000) (setq i (+ i 1))) i)"
                                                    () 100000000))))
                 ':error)
