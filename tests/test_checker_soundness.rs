@@ -396,3 +396,79 @@ fn repeated_checks_do_not_multiply() {
         ],
     );
 }
+
+/// What a parameter is assigned does not limit what callers may pass.
+#[test]
+fn an_assignment_to_a_parameter_leaves_callers_free() {
+    let env = env_with_stdlib();
+    define(&env, "cs-swap", "(a b)", "(progn (setq a b) b)");
+    define(&env, "cs-acc", "(acc x)", "(progn (setq acc (+ x 1)) acc)");
+    check(
+        &env,
+        &[
+            ("()", "(cs-swap \"s\" 1)", "(CHECKED (-> () INT64))"),
+            ("()", "(cs-acc () 1)", "(CHECKED (-> () ANY))"),
+            (
+                "(n)",
+                "(progn (setq n (+ n 1)) n)",
+                "(CHECKED (-> (INT64) INT64))",
+            ),
+        ],
+    );
+}
+
+/// An unknown value stored in an array, or passed in a recursive call, after a
+/// specific one.
+#[test]
+fn an_unknown_value_after_a_specific_one() {
+    let env = env_with_stdlib();
+    let any = "(CHECKED (-> () ANY))";
+    check(
+        &env,
+        &[
+            (
+                "()",
+                "(let ((q (make-array 2))) \
+                   (store q 0 1) (store q 1 (eval \"s\")) (+ 1 (fetch q 1)))",
+                any,
+            ),
+            // The same array under another name.
+            (
+                "()",
+                "(let* ((q (make-array 2)) (r q)) \
+                   (store q 0 1) (store r 1 (eval \"s\")) (+ 1 (fetch q 1)))",
+                any,
+            ),
+        ],
+    );
+    // Through the function's own name, and through another function.
+    for (name, body) in [
+        (
+            "cs-self",
+            "(if (= n 0) a (progn (cs-self 1 0) (cs-self (eval \"s\") (- n 1))))",
+        ),
+        (
+            "cs-self2",
+            "(if (= n 0) a (car (cdr (list a (cs-self2 (eval \"s\") (cs-self2 0 0))))))",
+        ),
+        (
+            "cs-one",
+            "(if (= n 0) a (progn (cs-other 1 0) (cs-other 2 n)))",
+        ),
+    ] {
+        define(
+            &env,
+            "cs-other",
+            "(a n)",
+            "(if (= n 0) (cs-one (eval \"s\") 0) a)",
+        );
+        define(&env, name, "(a n)", body);
+        for checker in ["see-type", "hm-see-type"] {
+            assert_eq!(
+                eval_line(&format!("({checker} '{name})"), &env),
+                "(CHECKED (-> (ANY INT64) ANY))",
+                "{checker} {name}"
+            );
+        }
+    }
+}

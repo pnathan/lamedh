@@ -115,6 +115,8 @@
   - `setq` is checked. A variable assigned values of different types, or one
     that an `eval` or an operative in its scope may assign, is `any`. (An
     `eval` reached through another name is not recognized.)
+  - One unknown value makes the whole array it is stored in, or the parameter
+    of the function that calls itself with it, `any`.
   - An unknown type stays `any` in the result instead of becoming a type
     variable the caller may choose. More functions therefore return `any`.
   - A type variable used in arithmetic or comparison stands for a number. The

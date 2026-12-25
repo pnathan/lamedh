@@ -234,6 +234,65 @@ impl Infer {
         Ok(())
     }
 
+    /// Is `v` part of the type of a parameter, which callers choose?
+    fn of_parameter(&self, v: u32) -> bool {
+        self.params.iter().any(|p| self.occurs(v, &Ty::Var(*p)))
+    }
+
+    /// Assign a value of type `value` to a variable of type `place` (checking
+    /// mode). False, with nothing bound, if the variable's type does not cover
+    /// it, or would only by restricting what callers may pass: the value a
+    /// parameter comes with need not be of the type it is assigned.
+    pub(crate) fn assign(&mut self, value: &Ty, place: &Ty) -> bool {
+        let mark = self.mark();
+        if self.unify(value, place).is_err() || self.loses_any(value, place) {
+            self.rollback(mark);
+            return false;
+        }
+        let touched: Vec<u32> = self.trail[mark..]
+            .iter()
+            .map(|s| match s {
+                Step::Bind(v) | Step::Numeric(v) => *v,
+            })
+            .collect();
+        if touched.is_empty() {
+            return true;
+        }
+        self.rollback(mark);
+        !touched.iter().any(|v| self.of_parameter(*v)) && self.unify(value, place).is_ok()
+    }
+
+    /// The last variable on the way to what `t` stands for: the identity of a
+    /// type that several places share.
+    pub(crate) fn last_var(&self, t: &Ty) -> Option<u32> {
+        let mut last = None;
+        let mut cur = t;
+        while let Ty::Var(v) = cur {
+            last = Some(*v);
+            match self.subst.get(v) {
+                Some(next) => cur = next,
+                None => break,
+            }
+        }
+        last
+    }
+
+    /// Is variable `v` a part of `t`, bound or not?
+    pub(crate) fn mentions(&self, v: u32, t: &Ty) -> bool {
+        match t {
+            Ty::Var(w) => v == *w || self.subst.get(w).is_some_and(|n| self.mentions(v, n)),
+            Ty::Array(e) | Ty::List(e) => self.mentions(v, e),
+            Ty::Pair(a, b) => self.mentions(v, a) || self.mentions(v, b),
+            Ty::App(_, args) => args.iter().any(|a| self.mentions(v, a)),
+            Ty::Fn(ps, r) => ps.iter().any(|p| self.mentions(v, p)) || self.mentions(v, r),
+            Ty::Record(fields, rest) => {
+                fields.iter().any(|(_, f)| self.mentions(v, f))
+                    || rest.as_ref().is_some_and(|r| self.mentions(v, r))
+            }
+            _ => false,
+        }
+    }
+
     /// Is `t` a variable that nothing was demanded of?
     pub(crate) fn unconstrained(&self, t: &Ty) -> bool {
         matches!(t, Ty::Var(v) if !self.subst.contains_key(v) && !self.numeric.contains(v))
@@ -348,11 +407,7 @@ impl Infer {
                     self.met_ctor = true;
                     match self.widen_vars {
                         Widen::All => wide,
-                        Widen::Params
-                            if self.params.iter().any(|p| self.occurs(v, &Ty::Var(*p))) =>
-                        {
-                            wide
-                        }
+                        Widen::Params if self.of_parameter(v) => wide,
                         _ => t,
                     }
                 };

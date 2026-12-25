@@ -354,6 +354,9 @@ pub(super) struct Attempts {
     /// The policy that accepts a function the default one rejects, or the
     /// default if none does.
     policy: HashMap<String, Widen>,
+    /// Parameters, by function and position, that a call from within the
+    /// function gave an unknown value although their type is specific.
+    open: Vec<(String, usize)>,
     /// The memoized schemes that depend on a check in flight, oldest first.
     tainted: Vec<String>,
 }
@@ -480,6 +483,31 @@ impl Cx<'_> {
             tys.push(self.elab(a, scope, max)?.1);
         }
         self.pass_args(name, &tys, params)
+    }
+
+    /// [`Cx::elab_args`] for a call of `name`, a function that is being checked.
+    /// An unknown value passed for a parameter of a specific type makes that
+    /// parameter `any`: the function is then checked again ([`Cx::widening`]).
+    fn elab_recursive_args(
+        &self,
+        name: &str,
+        args: &[LispVal],
+        params: &[Ty],
+        scope: &mut Scope,
+        max: &mut usize,
+    ) -> Result<(), String> {
+        let mut tys = Vec::with_capacity(args.len());
+        for a in args {
+            tys.push(self.elab(a, scope, max)?.1);
+        }
+        self.pass_args(name, &tys, params)?;
+        let inf = self.infer.borrow();
+        for (i, (a, p)) in tys.iter().zip(params).enumerate() {
+            if inf.loses_any(a, p) {
+                self.attempts.borrow_mut().open.push((name.to_string(), i));
+            }
+        }
+        Ok(())
     }
 
     /// Read a type's current representative under the substitution (for
@@ -1368,9 +1396,21 @@ impl Cx<'_> {
                 !mine
             });
             own.retain(|i| !widened.contains(i));
-            if own.is_empty() {
+            let mut open: Vec<usize> = Vec::new();
+            if let Some(Site::Function(name)) = &site {
+                self.attempts.borrow_mut().open.retain(|(f, i)| {
+                    if f == name {
+                        open.push(*i);
+                    }
+                    f != name
+                });
+            }
+            open.retain(|i| !demanded.contains(i));
+            if own.is_empty() && open.is_empty() {
                 return out;
             }
+            own.extend(open.iter().filter(|i| !widened.contains(i)));
+            demanded.extend(open);
             demanded.extend(own.iter().filter(|i| {
                 params
                     .get(**i)
@@ -1544,10 +1584,7 @@ impl Cx<'_> {
         let name = &s.borrow().name;
         if let Some(slot) = scope.iter().rposition(|(n, _)| n == name) {
             let ty = scope[slot].1.clone();
-            let mut inf = self.infer.borrow_mut();
-            let mark = inf.mark();
-            if inf.unify(&tv, &ty).is_err() || inf.loses_any(&tv, &ty) {
-                inf.rollback(mark);
+            if !self.infer.borrow_mut().assign(&tv, &ty) {
                 self.reassigned.borrow_mut().push(slot);
             }
         }
@@ -2105,7 +2142,7 @@ impl Cx<'_> {
             if ps.len() != args.len() {
                 return Ok(None);
             }
-            self.elab_args(name, args, &ps, scope, max)?;
+            self.elab_recursive_args(name, args, &ps, scope, max)?;
             return Ok(Some((Core::LitI(0), self.walk(&ret))));
         }
         let memo = self.derived.borrow().get(name).cloned();
@@ -2309,6 +2346,8 @@ impl Cx<'_> {
             .insert(name.to_string(), assumed);
         self.avoid_gen.borrow_mut().extend(own_vars.iter().copied());
         let vars: Scope = params.iter().cloned().zip(ptys.iter().cloned()).collect();
+        let mark = self.infer.borrow().mark();
+        let tainted = self.attempts.borrow().tainted.len();
         // The slots of the caller's scope are not this body's.
         let pending = self.reassigned.take();
         let check = || {
@@ -2341,6 +2380,10 @@ impl Cx<'_> {
             Ok(bt)
         };
         let outcome = self.with_widen_policies(name, check);
+        if outcome.is_err() {
+            // The call is gradual, so nothing half learned may remain.
+            self.forget_since(mark, tainted);
+        }
         *self.reassigned.borrow_mut() = pending;
         self.assumptions.borrow_mut().remove(name);
         {
@@ -2663,6 +2706,12 @@ impl Cx<'_> {
                 args.len()
             ));
         }
+        // The function being checked, whose parameter types are still open.
+        if self.checking && params.iter().any(|(_, t)| matches!(t, Ty::Var(_))) {
+            let ps: Vec<Ty> = params.into_iter().map(|(_, t)| t).collect();
+            self.elab_recursive_args(name, args, &ps, scope, max)?;
+            return Ok((Core::LitI(0), ret));
+        }
         let mut arg_cores = Vec::with_capacity(args.len());
         for (i, a) in args.iter().enumerate() {
             let (ac, at) = self.elab(a, scope, max)?;
@@ -2929,6 +2978,21 @@ impl Cx<'_> {
                 self.walk(&tv),
                 self.walk(&elem)
             ));
+        }
+        // An unknown value among specific ones: the array has no one element
+        // type, under whatever names it is known here (#792).
+        if self.checking && self.infer.borrow().loses_any(&tv, &elem) {
+            let inf = self.infer.borrow();
+            let shared = match inf.walk(&ta) {
+                Ty::Array(e) => inf.last_var(&e),
+                _ => None,
+            };
+            let mut reassigned = self.reassigned.borrow_mut();
+            for (slot, (_, t)) in scope.iter().enumerate() {
+                if shared.is_some_and(|v| inf.mentions(v, t)) {
+                    reassigned.push(slot);
+                }
+            }
         }
         let rt = self.walk(&elem);
         if rt == Ty::Float32 {

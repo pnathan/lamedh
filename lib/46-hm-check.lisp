@@ -230,6 +230,9 @@ HM-STRUCT-P (a provisional/forward-declared brand has no fields yet)."
     ;; to the WIDEN-VARS value that accepts it. Mirrors `Attempts`.
     (sethash st 'widened nil)
     (sethash st 'policy nil)
+    ;; Parameters, as (FUNCTION . POSITION), that a call from within the
+    ;; function gave an unknown value although their type is specific.
+    (sethash st 'open nil)
     ;; Which variables that meet a lone constructor in a join become its
     ;; variant: those a caller chooses (PARAMS), ALL or NOTHING; and whether
     ;; that was ever asked. Mirrors `Infer::widen_vars`.
@@ -568,6 +571,57 @@ of one variant meet at it; signals on a clash. Mirrors Infer::join."
            ((hm-loses-any-p state wb wa) 'any)
            (t (hm-settle state wa)))))))
 
+(defun hm-of-parameter-p (state v)
+  "Is V part of the type of a parameter, which callers choose? Mirrors
+Infer::of_parameter."
+  (exists (lambda (p) (hm-occurs-p state v (list 'tvar p)))
+          (gethash state 'params)))
+
+(defun hm-assign-p (state value place)
+  "Assign a value of type VALUE to a variable of type PLACE. NIL, with nothing
+bound, if the variable's type does not cover it, or would only by restricting
+what callers may pass: the value a parameter comes with need not be of the type
+it is assigned. Mirrors Infer::assign."
+  (let ((mark (gethash state 'trail)))
+    (if (or (not (hm-unifies-p state value place))
+            (hm-loses-any-p state value place))
+        (progn (hm-rollback! state mark) nil)
+        (let ((touched (mapcar (lambda (step) (if (consp step) (cdr step) step))
+                               (hm-trail-since (gethash state 'trail) mark))))
+          (if (null touched)
+              t
+              (progn (hm-rollback! state mark)
+                     (if (exists (lambda (v) (hm-of-parameter-p state v)) touched)
+                         nil
+                         (hm-unifies-p state value place))))))))
+
+(defun hm-last-var (state ty)
+  "The last variable on the way to what TY stands for, or NIL: the identity of
+a type that several places share. Mirrors Infer::last_var."
+  (if (hm-tvar-p ty)
+      (let ((next (gethash (gethash state 'subst) (cadr ty))))
+        (if (hm-tvar-p next) (hm-last-var state next) (cadr ty)))
+      nil))
+
+(defun hm-mentions-p (state v ty)
+  "Is variable id V a part of TY, bound or not? Mirrors Infer::mentions."
+  (let ((tag (hm-tag ty)))
+    (cond
+      ((eq tag 'tvar)
+       (or (= v (cadr ty))
+           (let ((next (gethash (gethash state 'subst) (cadr ty))))
+             (and next (hm-mentions-p state v next)))))
+      ((member tag '(array list)) (hm-mentions-p state v (cadr ty)))
+      ((eq tag 'pair) (or (hm-mentions-p state v (cadr ty))
+                          (hm-mentions-p state v (caddr ty))))
+      ((eq tag 'app) (exists (lambda (a) (hm-mentions-p state v a)) (caddr ty)))
+      ((eq tag '->) (or (exists (lambda (p) (hm-mentions-p state v p)) (cadr ty))
+                        (hm-mentions-p state v (caddr ty))))
+      ((eq tag 'record)
+       (or (exists (lambda (f) (hm-mentions-p state v (cdr f))) (cadr ty))
+           (and (caddr ty) (hm-mentions-p state v (caddr ty)))))
+      (t nil))))
+
 (defun hm-join-var! (state v ty)
   "Bind variable id V, met in a join, to TY or to TY with its constructors
 widened, as the state's WIDEN-VARS says; return what it was bound to."
@@ -579,8 +633,7 @@ widened, as the state's WIDEN-VARS says; return what it was bound to."
           (sethash state 'met-ctor t)
           (if (or (eq policy 'all)
                   (and (eq policy 'params)
-                       (exists (lambda (p) (hm-occurs-p state v (list 'tvar p)))
-                               (gethash state 'params))))
+                       (hm-of-parameter-p state v)))
               (setq new wide)
               nil)))
     (hm-bind! state v new)
@@ -1333,13 +1386,9 @@ agree. Mirrors Cx::elab_setq_check."
       (progn (hm-elab-all state tyenv args)
              (hm-may-assign! state tyenv args))
       (let ((tv (hm-elab state tyenv (cadr args)))
-            (hit (hm-find-slot tyenv (car args)))
-            (mark (gethash state 'trail)))
-        (if (and hit
-                 (or (not (hm-unifies-p state tv (cdr hit)))
-                     (hm-loses-any-p state tv (cdr hit))))
-            (progn (hm-rollback! state mark)
-                   (hm-reassigned! state (car hit)))
+            (hit (hm-find-slot tyenv (car args))))
+        (if (and hit (not (hm-assign-p state tv (cdr hit))))
+            (hm-reassigned! state (car hit))
             nil)))
   'any)
 
@@ -1369,12 +1418,20 @@ Mirrors Cx::widening."
              (flagged (gethash state 'reassigned))
              (own (filter (lambda (i) (not (member i widened)))
                           (mapcar (lambda (slot) (- slot base))
-                                  (filter (lambda (slot) (>= slot base)) flagged)))))
+                                  (filter (lambda (slot) (>= slot base)) flagged))))
+             (mine (lambda (entry) (and ptys (eq (car entry) site))))
+             (open (filter (lambda (i) (not (member i demanded)))
+                           (mapcar #'cdr (filter mine (gethash state 'open))))))
+        (sethash state 'open
+                 (filter (lambda (entry) (not (funcall mine entry)))
+                         (gethash state 'open)))
         (sethash state 'reassigned (filter (lambda (slot) (< slot base)) flagged))
-        (if (null own)
+        (if (and (null own) (null open))
             (setq result out)
-            (progn (setq demanded
-                         (append (filter (lambda (i)
+            (progn (setq own (append (filter (lambda (i) (not (member i widened))) open)
+                                     own))
+                   (setq demanded
+                         (append open (filter (lambda (i)
                                            (and ptys
                                                 (not (and (car out)
                                                           (hm-unconstrained-p
@@ -2298,7 +2355,22 @@ Mirrors Cx::check_word_accesses."
            (error "`store` index must be int64"))
           ((not (hm-unifies-p state tv elem))
            (error "`store` value type does not match the element type"))
-          (t (hm-note-word-access! state (hm-walk state elem)))))))
+          (t
+           (if (and (not (hm-codegen-p state)) (hm-loses-any-p state tv elem))
+               (hm-mixed-array! state tyenv ta)
+               nil)
+           (hm-note-word-access! state (hm-walk state elem)))))))
+
+(defun hm-mixed-array! (state tyenv ta)
+  "An unknown value went into an array of type TA among specific ones: the
+array has no one element type, under whatever names it is known here (#792)."
+  (let* ((w (hm-walk state ta))
+         (shared (if (eq (hm-tag w) 'array) (hm-last-var state (cadr w)) nil)))
+    (while (and shared tyenv)
+      (if (hm-mentions-p state shared (cdr (car tyenv)))
+          (hm-reassigned! state (length (cdr tyenv)))
+          nil)
+      (setq tyenv (cdr tyenv)))))
 
 (defun hm-elab-array-len (state tyenv args)
   "`(array-length* a)` : (array a) -> int64."
@@ -2673,6 +2745,20 @@ constructors are read as their variant instead. Mirrors Cx::pass_args."
       (error (concat "in call to `" (princ-to-string name)
                      "`: argument type mismatch"))))
 
+(defun hm-pass-recursive-args (state name arg-tys params)
+  "HM-PASS-ARGS for a call of NAME, a function that is being checked. An
+unknown value passed for a parameter of a specific type makes that parameter
+ANY: the function is then checked again (HM-WIDENING). Mirrors
+Cx::elab_recursive_args."
+  (hm-pass-args state name arg-tys params)
+  (let ((i -1))
+    (mapc (lambda (p)
+            (setq i (+ i 1))
+            (if (hm-loses-any-p state (nth i arg-tys) p)
+                (sethash state 'open (cons (cons name i) (gethash state 'open)))
+                nil))
+          params)))
+
 (defun hm-unify-args (state args params)
   "Unify the argument types ARGS with the parameter types PARAMS. A type
 variable that receives ANY from one argument is ANY, whatever the others are
@@ -2844,9 +2930,9 @@ Cx::derived_call."
                 nil)
             (progn
               (hm-rely-on! state (gethash (gethash state 'depths) name))
-              (hm-pass-args state name
-                            (mapcar (lambda (a) (hm-elab state tyenv a)) args)
-                            (cadr assumed))
+              (hm-pass-recursive-args state name
+                                      (mapcar (lambda (a) (hm-elab state tyenv a)) args)
+                                      (cadr assumed))
               (cons t (hm-walk state (caddr assumed)))))
         (let ((scheme (hm-derived-scheme state name)))
           (if (eq scheme 'none)
@@ -2895,6 +2981,8 @@ every ENCLOSING in-flight variable. Mirrors Cx::check_callee."
       (let* ((ptys (mapcar (lambda (p) (hm-fresh state)) params))
              (ret (hm-fresh state))
              (own-vars (mapcar #'cadr (cons ret ptys)))
+             (mark (gethash state 'trail))
+             (tainted (gethash state 'tainted))
              (pending (gethash state 'reassigned)))
         (progn
           (sethash (gethash state 'assumptions) name (list '-> ptys ret))
@@ -2918,8 +3006,10 @@ every ENCLOSING in-flight variable. Mirrors Cx::check_callee."
               (sethash state 'avoid
                        (filter (lambda (v) (not (member v own-vars)))
                                (gethash state 'avoid)))
+              ;; The call is gradual then, so nothing half learned may remain.
               (if (null outcome)
-                  (error "callee check failed")
+                  (progn (hm-forget-since! state mark tainted)
+                         (error "callee check failed"))
                   (hm-generalize-avoiding state (list '-> ptys outcome)
                                           (gethash state 'avoid)))))))))
 
