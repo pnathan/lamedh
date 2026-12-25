@@ -152,3 +152,48 @@ fn examples_manifest_is_complete() {
         on_disk.len()
     );
 }
+
+/// The single-file scripts directly under examples/ make the same promise as
+/// the classics: they load to the end with no error.
+#[cfg(all(feature = "jit", feature = "concurrency"))]
+const SCRIPT_EXAMPLES: &[&str] = &[
+    "defexpr_example.lisp",
+    "defmacro_example.lisp",
+    "dynamic_variables_examples.lisp",
+    "npcs.lisp",
+    "oo-patterns.lisp",
+    "overflow_flags.lisp",
+    "vau_and_fexpr_examples.lisp",
+];
+
+#[test]
+#[cfg(all(feature = "jit", feature = "concurrency"))]
+fn script_examples_run_to_completion() {
+    lamedh::with_large_stack(|| {
+        for name in SCRIPT_EXAMPLES {
+            let env = env_with_stdlib();
+            lamedh::eval_line("(def *ARGV* ())", &env);
+            if let Err(e) = lamedh::load_file(&format!("examples/{name}"), &env) {
+                panic!("example {name} failed: {e:?}");
+            }
+        }
+    });
+}
+
+/// Guard: every examples/*.lisp file has a row above.
+#[test]
+#[cfg(all(feature = "jit", feature = "concurrency"))]
+fn script_examples_list_is_complete() {
+    let mut on_disk: Vec<String> = std::fs::read_dir("examples")
+        .expect("examples/ exists")
+        .filter_map(|e| e.ok())
+        .map(|e| e.path())
+        .filter(|p| p.extension().is_some_and(|x| x == "lisp"))
+        .filter_map(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
+        .collect();
+    on_disk.sort();
+    assert_eq!(
+        on_disk, SCRIPT_EXAMPLES,
+        "add or remove rows in SCRIPT_EXAMPLES"
+    );
+}

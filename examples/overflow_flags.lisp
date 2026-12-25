@@ -65,7 +65,7 @@
 ;; Use the macro
 (PROGN
   (PRINT "Example 6: Macro-based overflow checking")
-  (ERRORSET (WITH-OVERFLOW-CHECK (PLUS 9223372036854775807 1))))
+  (ERRORSET '(WITH-OVERFLOW-CHECK (PLUS 9223372036854775807 1))))
 
 ;; Example 7: Multiple custom flags
 (PROGN
