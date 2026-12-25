@@ -1039,6 +1039,8 @@ impl Environment {
             "FUNCALL".to_string(),
             LispVal::Builtin(BuiltinFunc::Funcall),
         );
+        env.set("WRAP".to_string(), LispVal::Builtin(BuiltinFunc::Wrap));
+        env.set("UNWRAP".to_string(), LispVal::Builtin(BuiltinFunc::Unwrap));
         env.set(
             "MACROEXPAND".to_string(),
             LispVal::Builtin(BuiltinFunc::Macroexpand),
@@ -3191,7 +3193,9 @@ impl Environment {
                 | LispVal::Builtin(_)
                 | LispVal::Fexpr(_)
                 | LispVal::Macro(_)
-                | LispVal::Vau(_),
+                | LispVal::Vau(_)
+                | LispVal::Wrapped(_)
+                | LispVal::Unwrapped(_),
                 _,
             ) => false,
             // Not a function cell: no typed edition can answer for it.
@@ -3508,6 +3512,8 @@ impl Environment {
                     | LispVal::Fexpr(_)
                     | LispVal::Macro(_)
                     | LispVal::Vau(_)
+                    | LispVal::Wrapped(_)
+                    | LispVal::Unwrapped(_)
             )
         {
             let (name, new) = {
@@ -4478,7 +4484,7 @@ mod worldfork {
                         None => None,
                     },
                 })),
-                LispVal::Vau(v) => LispVal::Vau(Box::new(Vau {
+                LispVal::Vau(v) => LispVal::Vau(Shared::new(Vau {
                     dynamic_params: v.dynamic_params.clone(),
                     elaborated_at: v.elaborated_at,
                     operands_param: v.operands_param.clone(),
@@ -4492,6 +4498,8 @@ mod worldfork {
                         None => None,
                     },
                 })),
+                LispVal::Wrapped(op) => LispVal::Wrapped(Shared::new(self.copy_val(op)?)),
+                LispVal::Unwrapped(f) => LispVal::Unwrapped(Shared::new(self.copy_val(f)?)),
                 LispVal::HashTable(h) => {
                     let key = Shared::as_ptr(h) as usize;
                     if let Some(hit) = self.tables.get(&key) {

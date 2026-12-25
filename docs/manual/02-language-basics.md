@@ -386,6 +386,10 @@ languages without this; here it just runs:
 ; => 1000001
 ```
 
+A tail call may also go through `funcall`, `apply` or `(eval form env)`: when
+one of these is itself in tail position, the function body or form it runs
+reuses the frame too.
+
 If you rewrite the recursive call so it's no longer in tail position — say,
 wrapping it in `(1+ (helper ...))` instead of calling it last — you lose this
 guarantee and consume a native stack frame per call. For that reason, entry
