@@ -1422,7 +1422,7 @@ environment and whose dynamic parent is the caller's environment.
 x   ; => 2
 y   ; => 1
 
-; Macro expansion happens at call time (not compile time). MACROEXPAND
+; A macro call is expanded when the code around it is defined. MACROEXPAND
 ; shows the expansion; the gensym's number varies from run to run:
 ;   (LET ((G0001 X)) (SETQ X Y) (SETQ Y G0001))
 (car (macroexpand '(swap! x y)))   ; => LET

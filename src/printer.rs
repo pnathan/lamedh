@@ -322,6 +322,7 @@ fn write_val(out: &mut String, val: &LispVal) {
             write_val(out, func);
             out.push('>');
         }
+        LispVal::Code(_) => out.push_str("<code>"),
         LispVal::HashTable(_) => out.push_str("<hash-table>"),
         // Contents, not just the length (issue #527). See `print_array`.
         LispVal::Array(a) => out.push_str(&print_array(a)),

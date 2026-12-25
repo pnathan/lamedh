@@ -256,9 +256,9 @@ fn defvariant_registers_the_union_and_its_constructors() {
     assert_eq!(ev(&e, "(hm-variant-p 'Shape2)"), "T");
     assert_eq!(ev(&e, "(hm-variant-ctors 'Shape2)"), "(CIRCLE2 RECT2)");
     assert_eq!(ev(&e, "(hm-struct-def 'Circle2)"), "((R . INT64))");
-    // A constructor brand absorbs into its variant, both argument orders.
+    // A constructor's value is a value of its variant, not the reverse (#792).
     assert_eq!(unifies(&e, "'(struct Circle2)", "'(variant Shape2)"), "T");
-    assert_eq!(unifies(&e, "'(variant Shape2)", "'(struct Rect2)"), "T");
+    assert_eq!(unifies(&e, "'(variant Shape2)", "'(struct Rect2)"), "()");
 }
 
 #[test]

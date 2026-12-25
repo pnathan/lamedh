@@ -224,9 +224,24 @@ What is proved is that they keep the invariants that the theorems of
 A form evaluated at run time (`eval`, an operand of an applicative reached by
 `dispatch`) has a direct Core term for `quote`, `if`, `progn`, `lambda`,
 `vau`, `let`, `let*`, `catch`, `throw`, `unwind-protect`, `and`, `or`, `cond`,
-`setq`, `function` and `handler-case`. Any other operator is looked up by
+`setq`, `function` and `handler-case`, and for `with-capabilities` of a quoted
+list (a `fence`). Any other operator, and `with-capabilities` of a computed
+list, is looked up by
 name, so an environment can bind a surface form to an operative. This is
 how the Skin defines `def`, `defmacro`, `while`, `prog` and the rest.
+
+### Files (#1021)
+
+Core has no primitive that reads a file. The files of a run are part of its
+initial store: a hash table bound to `$host-files` in the global frame, from
+path to text, which the Skin's `read-file` and `file-exists-p` read after
+asking `feature-enabled-p` for `read-fs`. The runner removes the name before
+a program runs, so only those functions and `require` reach the table. The embedded library files that
+`require` loads are entered in the same table, under `lib:`, and need no
+capability. The runner (`lean/Main.lean`) fills the table as forms ask: a
+form that asks for a path that is not there is evaluated again from the store
+it started in, with the path added, so a form that asks for many files is
+evaluated once for each. The capability is checked by the Skin, not by Core.
 
 ## Elaboration table
 

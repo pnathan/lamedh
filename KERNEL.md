@@ -992,31 +992,41 @@ arguments starts with an empty registry (Part IV).
   same arity rules as lambdas. The body runs in a fresh child of the
   definition environment with the unevaluated operands bound, producing
   an *expansion*; the expansion is then evaluated in the **caller's**
-  environment, in tail position. **Expansion is cached per compiled call
-  site (issue #460), normative behavior, not host latitude**: a compiled
-  call site (a macro call appearing in a `defun`/`lambda` body) runs the
-  macro body on its first execution and memoizes the resulting expansion,
-  keyed on the identity of the macro value bound at that call site; every
-  later execution of that same call site reuses the cached expansion
-  without re-running the macro body, **provided the call site's operator
-  still resolves to the identical macro value** — redefining the macro
-  (a fresh `defmacro`/`setq` produces a new macro identity) invalidates
-  the cache and the next call re-expands. An expansion that signals an
-  error is never cached; the next call always retries. **The accepted
-  semantic consequence**: a macro body that reads global or dynamic state
-  (a mutable global, a dynamic variable, `gensym`, any other side effect)
-  observes that state **once**, at the call site's first expansion, not on
-  every call — this matches every mainstream Lisp's `DEFMACRO` contract. A
-  macro that must observe live state on every call is the wrong tool;
-  `VAU`/fexpr genuinely require live execution per call and are **never**
-  cached, by design, regardless of where they appear. Only compiled call
-  sites participate: a bare top-level form (read and evaluated once by a
-  host's REPL/loader), `(apply macro-value args)`, and the tree-walker's
-  own uncompiled dispatch path all re-expand fresh every time, with no
-  cache involved. `(macroexpand form)` likewise always performs one fresh
-  expansion step without evaluating the result and without touching any
-  call-site cache — it resolves the operator by symbol name and is not
-  itself a `Code::Call` site.
+  environment, in tail position. **A macro call is
+  expanded once, when the code that contains it is elaborated (#814)**, as
+  in Common Lisp, not when the call runs:
+  - *When.* A `LAMBDA` body, so also a `DEFUN`, is expanded when the
+    `LAMBDA` form is evaluated, together with the `LAMBDA` forms inside it.
+    A top-level form, and the form given to `EVAL`, is expanded as a whole
+    just before it runs. The forms of a top-level `PROGN`, and of a macro
+    that expands to one, count as top-level forms: each is expanded after
+    the ones before it have run.
+  - *Which heads.* A symbol that is at that moment globally bound to a
+    macro, and that nothing around the call binds: `(let ((when f)) (when
+    x))` calls `f`.
+  - *Expansion that does not end.* A host may stop expanding calls that are
+    themselves inside an expansion, after a limit of its own, and leave the
+    rest to expand when they run.
+  - *Other macro values.* A call whose head is a local variable that holds
+    a macro, or an expression that returns one, expands and evaluates on
+    every run, and so does `(apply macro-value args)`.
+  - *Use before definition.* A call whose head is no macro yet is a
+    function call. If the name is a macro when the call runs, the call is an
+    error that names the macro.
+  - *Redefinition.* When the name has been given another value since the
+    expansion, the next run of the call expands it again with the new macro,
+    or calls the new function, and keeps that. Redefining a function that
+    the macro body calls does not do this.
+  - *Errors.* An error signalled while expanding does not stop the
+    definition: the call expands again when it runs, and signals the error
+    there. A non-local exit out of a macro body, and fuel exhaustion, leave
+    the definition.
+
+  A macro body therefore observes global state, dynamic variables and
+  `gensym` once per call site, when the definition is evaluated. A form that
+  must see live state on every call is a job for `VAU` or a fexpr, which are
+  never expanded or cached. `(macroexpand form)` performs one expansion step,
+  found by the name of the head, without evaluating the result.
 - `DEFEXPR` and `DEFMACRO` take three or four operands (`name params
   [docstring] body`); the body is a single form. They bind `name` in the
   current environment (globally, at top level) and return the symbol.
@@ -1119,9 +1129,6 @@ listed under [Observational equivalence](#observational-equivalence).
 
 The reference does not yet meet this everywhere:
 
-- A compiled call site caches its macro expansion (above), so a macro body
-  that reads changing state shows whether the code was compiled. This is
-  specified behavior until #814 is implemented.
 - The typed tier can convert an integer argument to a float (#790).
 - The recursion depth limit differs between tiers (#820).
 
@@ -1322,23 +1329,9 @@ and lets compiled code run unmetered has not implemented this section;
 the reference refuses to JIT-compile while a budget is armed for exactly
 this reason.
 
-**Per-call-site macro expansion caching (Part VI, issue #460) changes fuel
-step counts between a cache hit and a cache miss, and this is expected,
-not a conformance concern.** Expanding a macro's body costs steps like any
-other evaluation; a cache miss (the call site's first execution, or its
-first execution after the cached macro was redefined) pays that cost,
-while a cache hit skips the macro body entirely and jumps straight to
-running the cached, already-compiled expansion — charging only the
-expansion's own steps, not the macro body's. A tight loop that calls the
-same compiled macro-call site repeatedly therefore consumes measurably
-less fuel than an equivalent hand-unrolled sequence of first-time
-expansions would, or than the identical loop did before this cache
-existed. Fuel's budget was never a promise of an exact step count for a
-given program (Part X's own framing throughout), only a ceiling on total
-work, so this is a sound reduction in charged work, not a divergence a
-host must reproduce bit-for-bit — but a host implementing this cache
-should expect its fuel-exhaustion tests, if any pin exact remaining
-counts across macro-heavy loops, to need updating.
+**Expanding a macro costs the steps of its body, where the expansion happens
+(Part VI, #814).** A call that runs costs the steps of its expansion only. A
+call that expands again after a redefinition or an error pays for that once.
 
 **Exhaustion does not disarm the counter, and is not an ordinary
 `HANDLER-CASE`-catchable condition (resolved by issue #457).** Earlier
@@ -1679,13 +1672,8 @@ than smoothed over:
   `#-feature form`, with `and`, `or` and `not`. The other hosts do not, so no
   shared `lib/*.lisp` file may use them. What the features are is stated in
   Part I, [Host features](#host-features) (issue #1049).
-- ~~Cache macro expansion per call site~~ (issue #460) — **done**: every
-  compiled call site now caches its macro expansion, keyed on the macro
-  binding's identity; `VAU`/fexpr dispatch is unaffected and stays
-  uncached by design. Part VI states the cache's existence and its
-  one-time-global-observation semantics as a normative rule, and Part X
-  notes that fuel step counts may differ between a cache hit and a cache
-  miss.
+- ~~Cache macro expansion per call site~~ (issue #460) — **replaced** by
+  expansion at definition time (#814, Part VI).
 - **Fix two binder-identity gaps `VAU` and `APPLY` leave open** (issues
   #461, #462): `VAU` construction and application do not guard dynamic-
   variable parameters the way macros and fexprs do (#461), and `VAU`

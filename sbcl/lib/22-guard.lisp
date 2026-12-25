@@ -88,15 +88,19 @@ custom capabilities filtered through the same mask."
       (when (feature-enabled-p (princ-to-string c))
         (setq held (cons c held))))))
 
-(defun require-capability (c)
-  "Signal a catchable 'capability denied' error unless C is in the
+;; The Rust host has this one in the kernel, where a fence locks it against
+;; redefinition (#783); a host without it gets the definition below.
+(if (boundp 'require-capability)
+    nil
+    (defun require-capability (c)
+      "Signal a catchable 'capability denied' error unless C is in the
 effective set. The gate module code places in front of operations guarded
 by a custom capability."
-  (if (member c (capabilities-effective))
-      t
-      (error (concat "capability denied: " (princ-to-string c)
-                     " (effective: "
-                     (princ-to-string (capabilities-effective)) ")"))))
+      (if (member c (capabilities-effective))
+          t
+          (error (concat "capability denied: " (princ-to-string c)
+                         " (effective: "
+                         (princ-to-string (capabilities-effective)) ")")))))
 
 (defun capabilities-effective ()
   "The currently effective capability set: host grants intersected with
