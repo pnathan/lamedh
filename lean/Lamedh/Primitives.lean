@@ -265,6 +265,7 @@ def hostLibm (op : String) (x y : BitVec 64) : Option (BitVec 64) :=
     | "EXP" => some (f x).exp
     | "LOG" => some (f x).log
     | "EXPT" => some ((f x).pow (f y))
+    | "SAME-BITS" => some (if x = y then 1.0 else 0.0)
     | _ => none
   r.map fun r => BitVec.ofNat 64 r.toBits.toNat
 
@@ -916,17 +917,24 @@ def KPrim.out (p : KPrim) (args : List Value) (s : Store) : KOut :=
       | some x => .val (.float (F64.sqrt x))
       | none => .fail s!"SQRT: expected a number, got {errVal s v}"
   | .libm =>
-    -- `($libm 'NAME x)`, or `($libm 'EXPT x y)`.
-    match args with
-    | .sym op :: v :: rest =>
-      match toFloat v, toFloat (rest.headD v) with
+    -- `($libm 'NAME x)`; `($libm 'EXPT x y)` and `($libm 'SAME-BITS x y)`,
+    -- which answers 1.0 or 0.0, take two numbers.
+    let run (op : String) (v w : Value) :=
+      match toFloat v, toFloat w with
       | some x, some y =>
         match hostLibm op x y with
-        | some r => .val (.float r)
+        | some r => KOut.val (.float r)
         | none => .fail s!"$LIBM: no function {op}"
       | none, _ => .fail s!"{op}: expected a number, got {errVal s v}"
-      | _, none => .fail s!"{op}: expected a number, got {errVal s (rest.headD v)}"
-    | _ => .fail "$libm requires a name and a number"
+      | _, none => .fail s!"{op}: expected a number, got {errVal s w}"
+    match args with
+    | [.sym op, v] =>
+      if op == "EXPT" || op == "SAME-BITS" then .fail s!"$LIBM: {op} takes two numbers"
+      else run op v v
+    | [.sym op, v, w] =>
+      if op == "EXPT" || op == "SAME-BITS" then run op v w
+      else .fail s!"$LIBM: {op} takes one number"
+    | _ => .fail "$libm requires a name and numbers"
   | .makeChar =>
     one "make-char" fun v =>
       match v with

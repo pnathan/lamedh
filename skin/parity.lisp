@@ -672,22 +672,29 @@
                       (/ x b)))
           (t (error "log takes 1 or 2 arguments"))))))
 
-;;; FLOAT-EQUAL compares bits, so it tells -0.0 from 0.0; the printed forms of
-;;; two floats differ just when their bits do, NaNs apart.
+;;; FLOAT-EQUAL compares bits, so it tells -0.0 from 0.0 and one NaN from
+;;; another. These use no function a program may redefine to mean something else
+;;; by it, FLOAT among them.
 
+;; A value as the reference's messages show it: at most 60 characters.
+(def $k-err-text (lambda (x)
+  (let ((s (prin1-to-string x)))
+    (if (< 60 (string-length* s)) (concat (substring s 0 57) "...") s))))
+(def $k-float-arg (lambda (who x)
+  (if (or (fixp x) (floatp x)) (* 1.0 x)
+      (error (concat who ": expected numeric arguments, got " ($k-err-text x))))))
 (def $k-float2 (lambda (shown who args)
   (if (eq ($k-len args 0) 2) ()
       (error (concat shown " requires exactly two arguments")))
-  (mapcar (lambda (x)
-            (if (or (fixp x) (floatp x)) (float x)
-                (error (concat who ": expected numeric arguments, got " (prin1-to-string x)))))
-          args)))
+  (let* ((a ($k-float-arg who (car args)))
+         (b ($k-float-arg who (car (cdr args)))))
+    (cons a b))))
 (def float-equal (lambda args
   (let ((p ($k-float2 "float=" "FLOAT=" args)))
-    (equal (prin1-to-string (car p)) (prin1-to-string (car (cdr p)))))))
+    (eq ($libm 'same-bits (car p) (cdr p)) 1.0))))
 (def float-lessp (lambda args
   (let ((p ($k-float2 "float<" "FLOAT<" args)))
-    (< (car p) (car (cdr p))))))
+    (< (car p) (cdr p)))))
 (def float-greaterp (lambda args
   (let ((p ($k-float2 "float>" "FLOAT>" args)))
-    (< (car (cdr p)) (car p)))))
+    (< (cdr p) (car p)))))
