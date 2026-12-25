@@ -348,11 +348,6 @@ fn unsupported_platform(env: &Shared<Environment>, operation: &str) -> LispError
     )
 }
 
-fn bytes_to_char_array(bytes: Vec<u8>) -> LispVal {
-    let items: Vec<LispVal> = bytes.into_iter().map(LispVal::Char).collect();
-    LispVal::Array(Shared::new(SharedCell::new(items)))
-}
-
 fn strings_to_list(strings: Vec<String>) -> LispVal {
     let mut out = LispVal::Nil;
     for s in strings.into_iter().rev() {
@@ -602,7 +597,7 @@ pub(super) fn apply_os_op(
                 f.read_exact(&mut buf)
                     .map_err(|e| io_os_error(env, "random-bytes", e, &[]))?;
             }
-            Ok(bytes_to_char_array(buf))
+            bytes_to_char_array(buf)
         }
 
         // ── Process spawn / control ─────────────────────────────────────────

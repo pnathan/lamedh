@@ -12,14 +12,18 @@
   **Breaking for embedders:** while a `set_net_policy` or `set_os_policy`
   callback is installed, the capabilities it scopes are withheld from
   children, because the callback cannot cross threads; before, a child ran
-  without the policy. The SBCL port has the same fixes.
+  without the policy. Each child is capped separately: the parent is not
+  charged for what its children spend, which is part of the fuel rules in
+  `docs/fuel.md` (#809). The SBCL port gets the same capability and fuel
+  clamp; there, code that catches its own fuel exhaustion still runs on
+  unmetered, in a child as in any fence.
 - **`(clone-interpreter)` under a small fuel budget no longer ends the process
   (#783).** Loading the library no longer spends the caller's fuel.
 - **A size a program asks for is an error when it cannot be had, not an abort
   (#801).** `(spaces n)` and `(os-random-bytes* n)` signal an error above
   16,777,216, the ceiling of `array`. `read-file-section`, `port-read-bytes*`
-  and `udp-receive-from*` signal an error when a buffer of the requested size
-  cannot be allocated.
+  and `udp-receive-from*` signal an error when the buffer or the result cannot
+  be allocated.
 
 - **Lean Lamedh runs real programs (#1017, #1018, #1019).** `lamedh-core-ref
   --run FILE...` evaluates surface source, and `skin/lamedh FILE` runs a

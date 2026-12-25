@@ -1055,8 +1055,7 @@ pub(super) fn apply(
                 // TEXT:UTF8->STRING / -LOSSY or feed a codec (issue #359).
                 require_read_fs(env)?;
                 let buf = read_file_section_bytes("READ-FILE-SECTION-BYTES", args)?;
-                let bytes: Vec<LispVal> = buf.into_iter().map(LispVal::Char).collect();
-                Ok(LispVal::Array(Shared::new(SharedCell::new(bytes))))
+                bytes_to_char_array(buf)
             }
 
             BuiltinFunc::WriteFile => {

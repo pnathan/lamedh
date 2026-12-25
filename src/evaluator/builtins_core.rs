@@ -2066,6 +2066,17 @@ pub(super) fn checked_size(who: &str, n: u64) -> Result<usize, LispError> {
     }
 }
 
+/// `bytes` as an array of characters, or a catchable error when the array
+/// cannot be allocated: it takes many times the room of the bytes (#801).
+pub(super) fn bytes_to_char_array(bytes: Vec<u8>) -> Result<LispVal, LispError> {
+    let mut items: Vec<LispVal> = Vec::new();
+    items.try_reserve_exact(bytes.len()).map_err(|_| {
+        LispError::Generic(format!("cannot allocate an array of {} bytes", bytes.len()))
+    })?;
+    items.extend(bytes.into_iter().map(LispVal::Char));
+    Ok(LispVal::Array(Shared::new(SharedCell::new(items))))
+}
+
 /// `1.5f0`-style float32 token (the reader's syntax), for `string->number`.
 fn parse_float32_token(t: &str) -> Option<f32> {
     let (mantissa, exp) = t.split_once(['f', 'F'])?;
