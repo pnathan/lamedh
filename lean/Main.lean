@@ -117,6 +117,27 @@ def supplyLine (table : Nat) (s : Store) (n : BitVec 64) : IO Store := do
   | some (l, t) => return s.set l (.table (tablePut s (.int n) v t))
   | none => return s
 
+/-- Enter the file at `path` in the table. `lib:NAME` is the library file
+`NAME` in `lib`; `NAME` is a file name, not a path. -/
+def supply (lib : String) (table : Nat) (s : Store) (path : String) : IO Store := do
+  let name := (path.drop 4).toString
+  let file :=
+    if path.startsWith "lib:" then
+      if name.contains '/' then none else some s!"{lib}/{name}"
+    else some path
+  let mut text : Option String := none
+  let mut there := false
+  if let some f := file then
+    there ← System.FilePath.pathExists f
+    text ← try pure (some (← IO.FS.readFile f)) catch _ => pure none
+  let (k, s) := s.alloc (.str path)
+  let (v, s) := match text with
+    | some x => let (l, s) := s.alloc (.str x); (Value.loc l, s)
+    | none => (.sym (if there then "UNREADABLE" else "ABSENT"), s)
+  match tableOf s (.loc table) with
+  | some (l, t) => return s.set l (.table (tablePut s (.loc k) v t))
+  | none => return s
+
 /-- `Skin.runForm`, with every file the form asks for that `give` allows. -/
 def runSupplied (give : String → Bool) (lib : String) (table : Option Nat) (s : Store) (ρ : Env)
     (d : Datum.Datum) : IO (Option Outcome) := do
