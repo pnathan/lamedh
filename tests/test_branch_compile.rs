@@ -3,7 +3,7 @@
 //! the same body, and the portable codegen gate agrees on admission.
 
 use lamedh::environment::Environment;
-use lamedh::{Shared, eval_line};
+use lamedh::{Shared, eval_line, with_large_stack};
 
 fn env() -> Shared<Environment> {
     Environment::with_stdlib()
@@ -136,4 +136,20 @@ fn cond_fallback_does_not_reevaluate_earlier_tests() {
     }
     let n = eval_line("*cfn*", &env);
     assert_eq!(n.trim(), "1");
+}
+
+/// #1071: `case` expands to the library's own `member`, which must not call the
+/// `member` of the program.
+#[test]
+fn case_does_not_depend_on_member_of_the_program() {
+    with_large_stack(|| {
+        let env = Environment::with_stdlib();
+        eval_line("(defun f (x) (case x ((1 2) 10) (otherwise 20)))", &env);
+        eval_line("(defun member (a b) 0)", &env);
+        for (x, expected) in [("1", "10"), ("2", "10"), ("5", "20"), ("'z", "20")] {
+            assert_eq!(eval_line(&format!("(f {x})"), &env), expected);
+            let direct = format!("(case {x} ((1 2) 10) (otherwise 20))");
+            assert_eq!(eval_line(&direct, &env), expected);
+        }
+    });
 }

@@ -17,13 +17,17 @@
 (def $hyg-equal equal)
 (def $hyg-floatp floatp)
 (def $hyg-listp listp)
-(def $hyg-member member)
 (def $hyg-not not)
 (def $hyg-null null)
 (def $hyg-numberp numberp)
 (def $hyg-stringp stringp)
 (def $hyg-symbolp symbolp)
 (def $hyg-+ +)
+;; Not an alias: MEMBER calls itself by that name, which a program can redefine.
+(defun $hyg-member (item list)
+  (cond (($hyg-null list) nil)
+        (($hyg-equal item ($hyg-car list)) list)
+        (t ($hyg-member item ($hyg-cdr list)))))
 (def $hyg-- -)
 
 (defmacro when (test &rest body)

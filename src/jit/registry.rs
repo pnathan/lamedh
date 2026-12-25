@@ -585,8 +585,8 @@ impl TypedFn {
         // stale-arity hazard the native path above guards against (issue
         // #271): without this, a redefinition that changed this function's
         // arity could leave an old compiled caller (native or closure) still
-        // passing the previous argument count until it is recompiled
-        // (`recompile_all_except`), and `env[..args.len()].copy_from_slice`
+        // passing the previous argument count until it is invalidated
+        // (`invalidate_callers`), and `env[..args.len()].copy_from_slice`
         // below would index out of bounds and panic.
         if args.len() != self.params.borrow().len() {
             ctx.set_pending_error(format!(
@@ -1154,9 +1154,7 @@ impl Jit {
 
     /// Register (or update) the signature for `name`.  Returns `(id, arity_changed)`.
     /// `arity_changed` is true only when this is a *redefinition* of an existing
-    /// function whose parameter count differs — the caller must then recompile all
-    /// other typed functions so they rebuild their call-site argument buffers with
-    /// the correct size (see `recompile_all_except`).
+    /// function whose parameter count differs.
     fn intern(&mut self, name: &str, params: Vec<(String, Ty)>, ret: Ty) -> (usize, bool) {
         self.forget_dependents(name);
         if let Some(&id) = self.by_name.get(name) {
@@ -1214,28 +1212,8 @@ impl Jit {
         }
     }
 
-    /// Deopt and recompile every typed function except `skip_id`.
-    ///
-    /// Called when `skip_id`'s arity changed on redefinition.  Every other compiled
-    /// function may have baked a fixed-size argument buffer sized for the old arity
-    /// into its native code (`emit_call` allocates `argc * 8` bytes on the stack);
-    /// recompiling with the updated signature visible produces correct buffers and
-    /// eliminates the out-of-bounds read that would otherwise occur.
-    ///
-    /// This is O(n_typed_fns) but redefinitions with arity changes are rare REPL
-    /// events, not hot-path operations.
-    fn recompile_all_except(&self, skip_id: usize) {
-        let funcs: Vec<Rc<TypedFn>> = self.funcs.to_vec();
-        for (id, f) in funcs.iter().enumerate() {
-            if id != skip_id && f.core.borrow().is_some() {
-                f.deoptimize();
-                self.compile(f, &funcs);
-            }
-        }
-    }
-
-    /// `id` was redefined with the same arity but different parameter or
-    /// return *types*. A compiled caller's `Core` was elaborated against the
+    /// `id` was redefined with other parameter or return types, or another
+    /// number of parameters. A compiled caller's `Core` was elaborated against the
     /// old ABI (`Bin(I, ..)` over a call that now returns a `float64` word, an
     /// `int64` argument handed to a `float64` parameter), and cannot be
     /// re-elaborated: no source is kept. Running it would reinterpret words,
@@ -1322,8 +1300,7 @@ impl Jit {
 
     /// Recompile every function whose compiled editions previously spliced
     /// `id`'s body in via Core-level inlining (jit/core-loops): after `id` is
-    /// redefined (same arity, so `recompile_all_except` was not already
-    /// triggered), such a dependent's cached editions embed a now-stale copy
+    /// redefined with the same signature, such a dependent's cached editions embed a now-stale copy
     /// of `id`'s *old* core, so they must be rebuilt against the new one — or
     /// simply stop inlining `id`, if it no longer qualifies (recursive, too
     /// big, ...). Cheap in practice: only functions that actually inlined
@@ -1400,8 +1377,25 @@ impl Jit {
             .iter()
             .map(|(n, t)| ((*n).to_string(), t.clone()))
             .collect();
-        // Declarations never compile; arity_changed is irrelevant here.
-        self.intern(name, params, ret).0
+        self.intern_declaration(name, params, ret)
+    }
+
+    /// Register a declared signature. When it differs from the one that `name` was
+    /// defined with, the body is gone: the function is only declared until it is
+    /// defined again, and its callers are stale.
+    fn intern_declaration(&mut self, name: &str, params: Vec<(String, Ty)>, ret: Ty) -> usize {
+        let prior = self.signature_snapshot(name);
+        let changed = prior.is_some_and(|old| !same_types(&old, &params, &ret));
+        let (id, _) = self.intern(name, params, ret);
+        if changed {
+            let f = &self.funcs[id];
+            *f.core.borrow_mut() = None;
+            *f.stale.borrow_mut() = None;
+            f.deoptimize();
+            self.recompile_inline_dependents(id);
+            self.invalidate_callers(id);
+        }
+        id
     }
 
     /// Forward-declare from a `(declare-typed (name ret) ((arg ty)...))` form.
@@ -1424,7 +1418,7 @@ impl Jit {
                 "{name}: a declaration needs concrete types; pin array elements as `(array T)`"
             ));
         }
-        self.intern(&name, params, ret); // arity_changed ignored — no compilation at declaration time
+        self.intern_declaration(&name, params, ret);
         Ok(name)
     }
 
@@ -1686,13 +1680,7 @@ impl Jit {
             }
         };
 
-        self.commit_definition(
-            id,
-            prior,
-            arity_changed,
-            (core, resolved_params, resolved_ret),
-            max_slots,
-        );
+        self.commit_definition(id, prior, (core, resolved_params, resolved_ret), max_slots);
         *self.funcs[id].new_arrays.borrow_mut() = arrays;
         Ok(id)
     }
@@ -1707,29 +1695,21 @@ impl Jit {
     /// `declare-typed` forward reference is filled in rather than shadowed.
     ///
     /// `prior` is the signature `id` had before `intern` overwrote it (`None`
-    /// for a brand-new name). A changed arity recompiles every other function
-    /// (their call-site argument buffers are sized by it); changed types
-    /// invalidate direct callers (§3.5); otherwise only functions that inlined
+    /// for a brand-new name). A changed signature invalidates direct callers
+    /// (§3.5); otherwise only functions that inlined
     /// the old body are rebuilt.
     fn commit_definition(
         &mut self,
         id: usize,
         prior: Option<(Vec<(String, Ty)>, Ty)>,
-        arity_changed: bool,
         (core, resolved_params, resolved_ret): (Core, Vec<(String, Ty)>, Ty),
         max_slots: usize,
     ) {
         // Bake the resolved (concrete) signature so the membrane and callers see
         // monomorphic types, never variables.
         let f = self.funcs[id].clone();
-        let types_changed = !arity_changed
-            && prior.is_some_and(|(old_params, old_ret)| {
-                old_ret != resolved_ret
-                    || old_params
-                        .iter()
-                        .zip(&resolved_params)
-                        .any(|((_, old), (_, new))| old != new)
-            });
+        let signature_changed =
+            prior.is_some_and(|old| !same_types(&old, &resolved_params, &resolved_ret));
         *f.params.borrow_mut() = resolved_params;
         *f.ret.borrow_mut() = resolved_ret;
         f.slots.set(max_slots);
@@ -1738,19 +1718,12 @@ impl Jit {
         *f.stale.borrow_mut() = None;
         f.recompute_may_mutate();
         self.compile(&f, &self.funcs);
-        // If the arity changed on redefinition, every other compiled function may
-        // have baked a now-wrong argument-buffer size for calls to this one.
-        // Recompile them with the updated signature visible so they produce
-        // correctly-sized buffers (and correct direct-native entry pointers).
-        if arity_changed {
-            self.recompile_all_except(id);
-        } else if types_changed {
+        // The callers were elaborated against the old signature.
+        if signature_changed {
             self.invalidate_callers(id);
         } else {
-            // Same-arity redefinition: `recompile_all_except` above already
-            // covers every other function in the arity-changed case, but
-            // here only a function that had actually inlined this one's
-            // *old* body needs to be rebuilt (jit/core-loops).
+            // Only a function that had actually inlined this one's *old* body
+            // needs to be rebuilt (jit/core-loops).
             self.recompile_inline_dependents(id);
         }
     }
@@ -1785,14 +1758,16 @@ impl Jit {
         core: Core,
         slots: usize,
     ) -> usize {
-        let (id, arity_changed) = self.intern(name, params, ret);
+        let prior = self.signature_snapshot(name);
+        let signature_changed = prior.is_some_and(|old| !same_types(&old, &params, &ret));
+        let (id, _) = self.intern(name, params, ret);
         let f = self.funcs[id].clone();
         f.slots.set(slots);
         *f.core.borrow_mut() = Some(core);
         f.recompute_may_mutate();
         self.compile(&f, &self.funcs);
-        if arity_changed {
-            self.recompile_all_except(id);
+        if signature_changed {
+            self.invalidate_callers(id);
         } else {
             self.recompile_inline_dependents(id);
         }
@@ -1894,7 +1869,7 @@ impl Jit {
 
         match outcome {
             Ok(inferred) => {
-                self.commit_definition(new_id, prior, arity_changed, inferred, max_slots);
+                self.commit_definition(new_id, prior, inferred, max_slots);
                 Ok(new_id)
             }
             Err(e) => {
@@ -2092,7 +2067,6 @@ impl Jit {
                 self.commit_definition(
                     new_id,
                     prior,
-                    arity_changed,
                     (core, resolved_params, resolved_ret),
                     max_slots,
                 );
@@ -3336,6 +3310,11 @@ impl Jit {
             }
         }
     }
+}
+
+/// Does the signature `old` have the parameter and return types given?
+fn same_types(old: &(Vec<(String, Ty)>, Ty), params: &[(String, Ty)], ret: &Ty) -> bool {
+    old.1 == *ret && old.0.iter().map(|p| &p.1).eq(params.iter().map(|p| &p.1))
 }
 
 // ---------------------------------------------------------------------------

@@ -1,5 +1,13 @@
 # v0.5.1 — unreleased
 
+- **A typed function redefined with another number of parameters makes its
+  callers stale (#1070).** They used to run on, with 0 for the missing arguments,
+  and return a wrong value. They now signal the error that a changed parameter
+  type gives. The same holds for a `defstruct-typed` with other field types.
+  `declare-typed` with another signature for a defined function takes its body
+  away. It used to keep the old body, and a call could end the process.
+- **`case` works in a program that defines its own `member` (#1071).**
+
 - **Typed functions cost what their source costs under a fuel budget (#809).**
   A call of a compiled `defun`, `defun*` or `defun-typed` function now runs its
   Lisp source while a budget is armed. Before, a typed function was charged once
