@@ -358,6 +358,13 @@ with `http:respond` (status, `:headers`, `:body` as `NIL`/String/
 `Array<Char>`/readable port — the port case streams out chunked;
 `Content-Length` is set automatically otherwise).
 
+`examples/http-server/main.lisp` builds a fuller service on this handler
+contract: a router with `:name` path parameters, 404 and 405 (with
+`Allow`) fallbacks, handler-to-handler middleware (request ids, an access
+log, error recovery), JSON bodies, and an in-memory resource. Run it on
+`127.0.0.1:8080` with
+`lamedh --sandbox -c NET-LISTEN examples/http-server/main.lisp serve`.
+
 Execution model: synchronous and serial — one connection is served fully
 (every keep-alive request on it, in order: `Connection: keep-alive` is
 honored, unread request-body bytes are drained between requests, and
