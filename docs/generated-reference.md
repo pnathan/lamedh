@@ -1765,12 +1765,12 @@ Classic Lisp 1.5 evaluator for COND-style clauses. Walks the list of (test value
 
 **Syntax:** `(optimize form)`
 
-Runs the source-level optimizer on form and returns the optimized Lisp expression without evaluating it. The optimizer performs constant folding, dead binding elimination, and other algebraic simplifications. The result is a structurally equivalent but potentially faster form. Used by the REPL and compiler pipeline; also useful for inspecting optimizer output during development.
+Runs the source-level optimizer on form and returns the optimized Lisp expression without evaluating it. It folds integer arithmetic on literals, resolves IF on a literal condition and drops PROGN forms that cannot matter, only in evaluation positions. The result is a structurally equivalent but potentially faster form. Used by the REPL and compiler pipeline; also useful for inspecting optimizer output during development.
 
 **Examples:**
 ```lisp
 (OPTIMIZE (QUOTE (+ 1 2)))  ; => 3
-(OPTIMIZE (QUOTE (LET ((X 1)) X)))  ; => 1
+(OPTIMIZE (QUOTE (PROGN 1 2)))  ; => 2
 ```
 
 **See also:** EVAL, MACROEXPAND, DEFUN-TYPED-OPT
