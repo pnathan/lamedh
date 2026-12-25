@@ -366,6 +366,10 @@ def tok (cs : List Char) (mode : TMode) (atom : List Char) (acc : List Token) : 
           else if c == '#' then
             match rest with
             | '|' :: r => tok r (.block 1) [] acc'
+            -- The marker `#ignore` (#776), as the printer writes it.
+            | 'I' :: 'G' :: 'N' :: 'O' :: 'R' :: 'E' :: r =>
+              if r.head?.any isTokenChar then .error s!"parse error: unexpected character {c}"
+              else tok r .normal [] (.sym "#IGNORE" :: acc')
             | _ => .error s!"parse error: unexpected character {c}"
           else if c == '(' then tok rest .normal [] (.lparen :: acc')
           else if c == ')' then tok rest .normal [] (.rparen :: acc')

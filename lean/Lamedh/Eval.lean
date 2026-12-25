@@ -93,9 +93,7 @@ current environment and the mask both allow it.
 ## Choices within the pure fragment
 
 - `app` evaluates the operator, then the operands left to right, each
-  once (KERNEL Part VI); the value applied must be a closure or a
-  primitive cell (`applyFn`). An operative reached through `app` is "not
-  a function", as the reference's `funcall` of one is.
+  once (KERNEL Part VI), and applies the value to the results (`applyFn`).
 - `let` evaluates every initializer in the outer environment, left to
   right, then allocates one frame (parallel `let`, KERNEL Part VI).
 - `letrec` allocates its frame first, with every name bound to `NIL`,
@@ -137,11 +135,10 @@ current environment and the mask both allow it.
 - `Term.lit`, `Term.dispatchV`, `Term.opappV` and `Term.orElse` are internal:
   Core text never contains them (`Term.ofDatum` does not produce them);
   only `formTerm` and `Term.allocLits` do.
-- `wrap` and `unwrap` are not in `eval`: D10 makes them primitives, and the
-  reference does not implement them yet. #776 has settled their semantics;
-  `Lamedh.Wrap` defines them over the store, unwired, and `Lamedh.Spec`
-  states their laws. `applyFn` keeps the reference's behaviour (a bare
-  operative is "not a function") until the reference changes.
+- `wrap` and `unwrap` (D10, #776) are primitives. `applyFn` gives an
+  operative, bare or wrapped, the values as its operands; `dispatchOn`
+  evaluates the operands of a wrapped operative first, and hands those of an
+  unwrapped applicative over as they are. `Lamedh.Spec` states the laws.
 
 A walk along the frame chain by name (`nameLookup`) is bounded by
 `s.nextFree + 1`, not by the evaluator bound: a frame's parent is always
@@ -340,9 +337,8 @@ def assignByName (s : Store) (x : String) (v : Value) (ρ : Env) : Outcome :=
     | _ => raise "core error: no such frame" s
 
 /-- The reference's message for applying a non-function in `ρ`
-(`not_a_function`, `src/evaluator/apply.rs`): an operative says why it
-cannot be applied, and a symbol operator says what its name is bound to
-along the frame chain, so the fix (`#'NAME`) is visible. -/
+(`not_a_function`, `src/evaluator/apply.rs`): a symbol operator says what its
+name is bound to along the frame chain, so the fix (`#'NAME`) is visible. -/
 def notAFunction (s : Store) (ρ : Env) (v : Value) : String :=
   match v with
   | .sym x =>
@@ -351,16 +347,10 @@ def notAFunction (s : Store) (ρ : Env) (v : Value) : String :=
       | some (.loc l) => s.cells l
       | _ => none
     match bound with
-    | some (.closure ..) | some (.prim _) =>
+    | some (.closure ..) | some (.prim _) | some (.operative ..) | some (.wrapped _)
+    | some (.unwrapped _) =>
       s!"Not a function: the symbol {x} (pass the function it names with #'{x})"
-    | some (.operative ..) =>
-      s!"Not a function: the symbol {x}, which names an operative; an operative cannot be applied"
     | _ => s!"Not a function: the symbol {x}"
-  | .loc l =>
-    match s.cells l with
-    | some (.operative ..) =>
-      "Not a function: <vau> (an operative receives unevaluated operands and cannot be applied)"
-    | _ => "Not a function: " ++ printValue (2 * s.nextFree + 2) s v
   | _ => "Not a function: " ++ printValue (2 * s.nextFree + 2) s v
 
 /-! ## Lists of terms
@@ -575,6 +565,44 @@ def operativeOf (s : Store) : Value → Option (String × String × Term × Env)
     | _ => none
   | _ => none
 
+/-- The operative that `fv` calls when it is applied to values: `fv` itself,
+or the one it wraps. -/
+def valuesOperative (s : Store) (fv : Value) : Option (String × String × Term × Env) :=
+  match fv with
+  | .loc l =>
+    match s.cells l with
+    | some (.wrapped q) => operativeOf s q
+    | _ => operativeOf s fv
+  | _ => none
+
+/-- The operative that a wrapped applicative was made of. -/
+def wrappedOf (s : Store) (fv : Value) : Option Value :=
+  match fv with
+  | .loc l =>
+    match s.cells l with
+    | some (.wrapped q) => some q
+    | _ => none
+  | _ => none
+
+/-- The applicative that an unwrapped value was made of; any other value is
+itself. -/
+def underlying (s : Store) (fv : Value) : Value :=
+  match fv with
+  | .loc l =>
+    match s.cells l with
+    | some (.unwrapped g) => g
+    | _ => fv
+  | _ => fv
+
+/-- Is `fv` an unwrapped applicative? -/
+def isUnwrapped (s : Store) (fv : Value) : Bool :=
+  match fv with
+  | .loc l =>
+    match s.cells l with
+    | some (.unwrapped _) => true
+    | _ => false
+  | _ => false
+
 /-- The datum `ds` as one proper list. -/
 def datumOfList : List Datum.Datum → Datum.Datum
   | [] => .nil
@@ -766,7 +794,8 @@ def specialTerm (s : Store) (tr : Value → Term) (x : String) (args : List Valu
     | ps :: body =>
       match properList s ps with
       | some [.sym o, .sym e] =>
-        if o = e then some (malformed x) else some (.vau o e (.seq (body.map tr)))
+        if o = e ∧ e ≠ ignoreName then
+          some (errTerm s!"duplicate parameter {o} in vau parameter list") else some (.vau o e (.seq (body.map tr)))
       | _ => some (malformed x)
     | [] => some (malformed x)
   | "LET" | "LET*" =>
@@ -976,12 +1005,11 @@ def applyPrim (ev : Store → Env → Term → Outcome) (ρ : Env) (p : Prim) (v
     | _ => raise "feature-enabled-p requires exactly one argument" s
   | p => p.apply vs s
 
-/-- Apply an applicative value `fv` to evaluated arguments `vs`, called
+/-- Apply the closure or primitive `fv` to evaluated arguments `vs`, called
 from `ρ`, through `ev`: a closure binds its parameters in a fresh child of
 its captured environment and runs its body there; a primitive is
-`applyPrim`; anything else, an operative included, is "not a function"
-(KERNEL Part VI). -/
-def applyFn (ev : Store → Env → Term → Outcome) (ρ : Env) (fv : Value) (vs : List Value)
+`applyPrim`; anything else is "not a function" (KERNEL Part VI). -/
+def applyPlain (ev : Store → Env → Term → Outcome) (ρ : Env) (fv : Value) (vs : List Value)
     (s : Store) : Outcome :=
   match fv with
   | .loc l =>
@@ -996,11 +1024,15 @@ def applyFn (ev : Store → Env → Term → Outcome) (ρ : Env) (fv : Value) (v
     | _ => raise (notAFunction s ρ fv) s
   | _ => raise (notAFunction s ρ fv) s
 
+/-- The bindings of an operative's frame. The marker `#ignore` binds nothing. -/
+def operativeFrame (o e : String) (ops : Value) (ρ : Env) : List (String × Value) :=
+  if e = ignoreName then [(o, ops)] else [(o, ops), (e, .loc ρ)]
+
 /-- Call an operative (KERNEL Part VI, `vau`): a fresh child of its
 definition environment `cenv` binds `o` (position 0) to the operand list
 `ops` and `e` (position 1) to the caller's environment `ρ` as a
-first-class value (D9: the full environment, no attenuation, #777); the
-body runs there, through `ev`. From `opapp` and `dispatch`, `ops` is a
+first-class value (D9: the full environment, no attenuation, #777), unless
+`e` is the marker `#ignore`; the body runs there, through `ev`. From `opapp` and `dispatch`, `ops` is a
 fresh list built from the operand data on every call when `eval` is given
 an unloaded `opapp`/`dispatch`; a loaded term (`Term.allocLits`) carries one
 operand list per site (`opappV`, `dispatchV`), the same at every call
@@ -1008,12 +1040,34 @@ operand list per site (`opappV`, `dispatchV`), the same at every call
 form's own operand list. -/
 def callOperative (ev : Store → Env → Term → Outcome) (ρ : Env) (o e : String) (body : Term)
     (cenv : Env) (ops : Value) (s : Store) : Outcome :=
-  let (fr, s₁) := s.alloc (.env [(o, ops), (e, .loc ρ)] (childOf s cenv))
+  let (fr, s₁) := s.alloc (.env (operativeFrame o e ops ρ) (childOf s cenv))
   ev s₁ fr body
+
+/-- Call the operative `q` with the evaluated values `vs` as its operand
+list, from `ρ`. -/
+def callWithValues (ev : Store → Env → Term → Outcome) (ρ : Env) (q : Value) (vs : List Value)
+    (s : Store) : Outcome :=
+  match operativeOf s q with
+  | some (o, e, body, cenv) =>
+    let (ops, s₁) := allocList s vs
+    callOperative ev ρ o e body cenv ops s₁
+  | none => raise "core error: not an operative" s
+
+/-- Apply `fv` to evaluated arguments `vs`, called from `ρ` (#776): an
+operative, bare or wrapped, is called with the values as its operand list; an
+unwrapped applicative is its closure or primitive; the rest is `applyPlain`. -/
+def applyFn (ev : Store → Env → Term → Outcome) (ρ : Env) (fv : Value) (vs : List Value)
+    (s : Store) : Outcome :=
+  match valuesOperative s fv with
+  | some (o, e, body, cenv) =>
+    let (ops, s₁) := allocList s vs
+    callOperative ev ρ o e body cenv ops s₁
+  | none => applyPlain ev ρ (underlying s fv) vs s
 
 /-- Apply the operator value `fv` to the operand list `ops`, called from
 `ρ`, the kind tested at run time (D1): an operative receives `ops`
-unevaluated (`callOperative`); anything else is applied (`applyFn`) to the
+unevaluated (`callOperative`); an unwrapped applicative applies its closure
+or primitive to the operands as they are; anything else is applied (`applyFn`) to the
 operands evaluated left to right in `ρ`, each as the form it is
 (`formTerm`). The operand list of an applicative must be proper. -/
 def dispatchOn (ev : Store → Env → Term → Outcome) (ρ : Env) (fv ops : Value) (s : Store) :
@@ -1023,8 +1077,12 @@ def dispatchOn (ev : Store → Env → Term → Outcome) (ρ : Env) (fv ops : Va
   | none =>
     match listParts s (s.nextFree + 1) ops with
     | (args, .nil) =>
-      match evalArgs (fun s t => ev s ρ t) s (args.map (formTerm s (s.nextFree + 1))) with
-      | .ok vs s₁ => applyFn ev ρ fv vs s₁
+      if isUnwrapped s fv then applyFn ev ρ fv args s
+      else match evalArgs (fun s t => ev s ρ t) s (args.map (formTerm s (s.nextFree + 1))) with
+      | .ok vs s₁ =>
+        match wrappedOf s fv with
+        | some q => callWithValues ev ρ q vs s₁
+        | none => applyFn ev ρ fv vs s₁
       | .stop o => o
     | (_, t) => raise s!"function call arguments must be a proper list, got tail {errVal s t}" s
 

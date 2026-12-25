@@ -3,6 +3,10 @@
 - **Lean Lamedh has `optimize` (#1017)**, the source rewrite of
   `src/optimizer.rs` written in Lamedh. Rust behavior is unchanged.
 
+- **Lean Lamedh has host features (#1049).** It reads `#+` and `#-`, has
+  `(host-features)`, and `(require 'host)` gives `host-case`. It names itself
+  `lean`.
+
 - **Library macros no longer pick up the caller's local names (#794, #774).**
   A parameter called `member`, `cons` or `car` used to break `case`,
   `typecase`, `dolist`, `dotimes`, `push`, `pop`, `incf`, `decf`, `setf` and
@@ -74,7 +78,15 @@
   `(eval form env)`, `(funcall f ...)` and `(apply f args)` in a tail position
   are now tail calls, so a loop through `$if` or `funcall` no longer reaches
   the recursion limit. `eval` of one argument stays a non-tail call. The SBCL
-  and assembly hosts and the Lean evaluator do not have these yet.
+  and assembly hosts do not have these yet.
+- **Lean Lamedh has `wrap`, `unwrap` and `#ignore` (#776).** They answer as in
+  Rust, with the same messages. `funcall`, `apply`, `mapcar`, `maplist` and
+  `sort` accept an operative there too and give it the caller's environment.
+  `evcon` and `evlis` are functions, so they can be passed to those. The laws of `wrap` and `unwrap` are now proved of the
+  evaluator itself, and the proof that tail calls take no stack covers
+  operatives applied to values and `eval` in a given environment. Rust behavior
+  is unchanged, except that the `elaborate` library puts programs with
+  `#ignore` in the Core subset.
 - **Breaking: the option helper `unwrap` is now `unwrap-option` (#776).** The
   name `unwrap` belongs to the inverse of `wrap`. Replace `(unwrap opt)` with
   `(unwrap-option opt)`; `unwrap-or` and `unwrap-result` are unchanged. Rust
