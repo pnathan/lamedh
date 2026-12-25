@@ -3031,9 +3031,9 @@ The classic Lisp 1.5 spelling.")
     (cons 'TYPE 'function)
     (cons 'SYNTAX "(optimize form)")
     (cons 'CATEGORY 'meta)
-    (cons 'DESCRIPTION "Runs the source-level optimizer on form and returns the optimized Lisp expression without evaluating it. The optimizer performs constant folding, dead binding elimination, and other algebraic simplifications. The result is a structurally equivalent but potentially faster form. Used by the REPL and compiler pipeline; also useful for inspecting optimizer output during development.")
+    (cons 'DESCRIPTION "Runs the source-level optimizer on form and returns the optimized Lisp expression without evaluating it. It folds integer arithmetic on literals, resolves IF on a literal condition and drops PROGN forms that cannot matter, only in evaluation positions. The result is a structurally equivalent but potentially faster form. Used by the REPL and compiler pipeline; also useful for inspecting optimizer output during development.")
     (cons 'EXAMPLES '(((optimize '(+ 1 2)) 3)
-                       ((optimize '(let ((x 1)) x)) 1)))
+                       ((optimize '(progn 1 2)) 2)))
     (cons 'SEE-ALSO '(eval macroexpand defun-typed-opt))))
 
 (register-doc 'defun-typed-opt
