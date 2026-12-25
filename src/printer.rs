@@ -312,6 +312,16 @@ fn write_val(out: &mut String, val: &LispVal) {
         LispVal::Fexpr(_) => out.push_str("<fexpr>"),
         LispVal::Macro(_) => out.push_str("<macro>"),
         LispVal::Vau(_) => out.push_str("<vau>"),
+        LispVal::Wrapped(op) => {
+            out.push_str("<wrapped ");
+            write_val(out, op);
+            out.push('>');
+        }
+        LispVal::Unwrapped(func) => {
+            out.push_str("<unwrapped ");
+            write_val(out, func);
+            out.push('>');
+        }
         LispVal::HashTable(_) => out.push_str("<hash-table>"),
         // Contents, not just the length (issue #527). See `print_array`.
         LispVal::Array(a) => out.push_str(&print_array(a)),

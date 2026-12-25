@@ -1,5 +1,23 @@
 # v0.5.1 — unreleased
 
+- **`wrap`, `unwrap` and `#ignore`; tail calls through `eval`, `funcall` and
+  `apply` (#776).** `(wrap operative)` makes a function that evaluates its
+  operands and gives the operative the list of the values; `(unwrap f)` makes
+  the operative that applies `f` to its operands as they are; each undoes the
+  other. The second parameter of a `vau` may be the marker `#ignore`, which
+  binds nothing. `wrap` accepts an operative that receives its caller's
+  environment only as `(wrap operative :read)`. `funcall`, `mapcar` and the
+  other functions that call their argument accept a fexpr or `vau` and give it
+  the values as its operands, as `apply` did; `funcall` of one was an error.
+  `(eval form env)`, `(funcall f ...)` and `(apply f args)` in a tail position
+  are now tail calls, so a loop through `$if` or `funcall` no longer reaches
+  the recursion limit. `eval` of one argument stays a non-tail call. The SBCL
+  and assembly hosts and the Lean evaluator do not have these yet.
+- **Breaking: the option helper `unwrap` is now `unwrap-option` (#776).** The
+  name `unwrap` belongs to the inverse of `wrap`. Replace `(unwrap opt)` with
+  `(unwrap-option opt)`; `unwrap-or` and `unwrap-result` are unchanged. Rust
+  embedders: `LispVal::Vau` holds a `Shared<Vau>` (was `Box<Vau>`), and
+  `LispVal` gains `Wrapped` and `Unwrapped`.
 - **Lean Lamedh runs real programs (#1017, #1018, #1019).** `lamedh-core-ref
   --run FILE...` evaluates surface source, and `skin/lamedh FILE` runs a
   program in the default world: `skin/skin.lisp` defines the surface forms and

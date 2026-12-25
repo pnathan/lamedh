@@ -538,9 +538,10 @@ pub(super) fn apply(
             }
 
             // Function operations
-            BuiltinFunc::Funcall | BuiltinFunc::Macroexpand => {
-                apply_function_ops(builtin, args, env)
-            }
+            BuiltinFunc::Funcall
+            | BuiltinFunc::Macroexpand
+            | BuiltinFunc::Wrap
+            | BuiltinFunc::Unwrap => apply_function_ops(builtin, args, env),
 
             BuiltinFunc::RecordRef | BuiltinFunc::RecordWith => {
                 apply_record_field_op(builtin, args, env)
@@ -2296,13 +2297,21 @@ pub(super) fn apply(
             result
         }
         LispVal::Native(f) => f(args, env),
+        LispVal::Unwrapped(f) => apply(f, args, env),
+        // An operative applied to values receives them as its operands, and
+        // the environment of the caller (#776).
+        LispVal::Vau(_) | LispVal::Fexpr(_) | LispVal::Wrapped(_) => {
+            let _depth_guard = super::core::DepthGuard::enter()?;
+            let args = crate::environment::slot_vec_from(args);
+            super::functions::trampoline_loop(apply_values_step(func, args, env)?)
+        }
         _ => Err(not_a_function(func, env)),
     }
 }
 
 /// The error for applying a non-callable value (issue #521). The value is
-/// rendered with the Lisp printer, never Rust `Debug`. Operatives say why
-/// they cannot be applied, and a bare symbol — a quoted name passed where a
+/// rendered with the Lisp printer, never Rust `Debug`. A macro says why it
+/// cannot be applied, and a bare symbol — a quoted name passed where a
 /// function object is needed, as in `(mapcar 'car ...)` — says what the
 /// name is bound to, so the fix (`#'car`) is visible from the message.
 fn not_a_function(func: &LispVal, env: &Shared<Environment>) -> LispError {
@@ -2311,21 +2320,22 @@ fn not_a_function(func: &LispVal, env: &Shared<Environment>) -> LispError {
             "Not a function: <macro> (a macro transforms unevaluated code and cannot be applied)"
                 .to_string()
         }
-        LispVal::Fexpr(_) | LispVal::Vau(_) => format!(
-            "Not a function: {} (an operative receives unevaluated operands and cannot be applied)",
-            err_val(func)
-        ),
         LispVal::Symbol(s) => {
             let name = s.borrow().name.clone();
             match env.get(&name) {
-                Some(LispVal::Lambda(_) | LispVal::Builtin(_) | LispVal::Native(_)) => format!(
+                Some(
+                    LispVal::Lambda(_)
+                    | LispVal::Builtin(_)
+                    | LispVal::Native(_)
+                    | LispVal::Fexpr(_)
+                    | LispVal::Vau(_)
+                    | LispVal::Wrapped(_)
+                    | LispVal::Unwrapped(_),
+                ) => format!(
                     "Not a function: the symbol {name} (pass the function it names with #'{name})"
                 ),
                 Some(LispVal::Macro(_)) => format!(
                     "Not a function: the symbol {name}, which names a macro; a macro cannot be applied"
-                ),
-                Some(LispVal::Fexpr(_) | LispVal::Vau(_)) => format!(
-                    "Not a function: the symbol {name}, which names an operative; an operative cannot be applied"
                 ),
                 Some(_) => format!("Not a function: the symbol {name}"),
                 None => format!(

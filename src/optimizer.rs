@@ -237,6 +237,8 @@ pub fn optimize(expr: &LispVal) -> LispVal {
         | LispVal::Fexpr(_)
         | LispVal::Macro(_)
         | LispVal::Vau(_)
+        | LispVal::Wrapped(_)
+        | LispVal::Unwrapped(_)
         | LispVal::HashTable(_)
         | LispVal::Native(_)
         | LispVal::Environment(_)

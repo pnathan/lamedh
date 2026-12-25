@@ -1254,7 +1254,7 @@ fn call_step(
     // (`func`) is already evaluated above; dispatch it directly with
     // the unevaluated operand tail so we don't re-evaluate the
     // operator expression (#226).
-    if matches!(func, LispVal::Fexpr(_) | LispVal::Vau(_)) {
+    if super::special_forms::takes_operands(&func) {
         let rest = match original {
             LispVal::Cons(c) => {
                 super::functions::check_named_arity_unevaluated(&c.car, &func, &c.cdr)?;
@@ -1364,9 +1364,9 @@ fn call_step(
         }
     }
 
-    // Fall back to `apply` for builtins, natives, uncompiled lambdas,
-    // and arity mismatches.
-    Ok(TcoStep::Done(apply(&func, &eval_args, env)))
+    // Builtins, natives, wrapped operatives, uncompiled lambdas, and arity
+    // mismatches.
+    super::special_forms::call_values_step(&func, eval_args, env)
 }
 
 /// True when any of `lambda`'s parameters (fixed or `&rest`) was dynamic when

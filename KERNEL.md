@@ -750,26 +750,28 @@ unbounded tail-call elimination** (the trampoline in
 `run_trampoline_inner`, `src/evaluator/functions.rs`): the last form of a
 `LAMBDA` body; both branches of `IF`; the last body form of the selected
 `COND` clause; the last form of `PROGN`; the (implicitly `PROGN`-wrapped)
-body of `LET` and `LET*`; the body of a `VAU` operative or fexpr; and the
-expansion of a macro. A call in any of these positions to another
+body of `LET` and `LET*`; the body of a `VAU` operative or fexpr; the
+expansion of a macro; and, where the call itself is in a tail position, the
+form that `EVAL` evaluates in a given environment and the body that
+`FUNCALL` or `APPLY` calls (#776). So an operative that selects one of its
+operands and ends with `(eval operand env)` keeps its caller's tail call,
+as `IF` does. A call in any of these positions to another
 function, however long the chain, must not grow the host's native stack:
 `(defun tl (n) (if (= n 0) 'done (tl (- n 1))))` runs for ten million
 iterations. **Every other position is a non-tail position**, and a
 portable program must not rely on tail behavior there — in particular the
 body of `CATCH`, `BLOCK`, `UNWIND-PROTECT`, `HANDLER-CASE`, `AND`, `OR`,
 `WITH-FUEL`, `WITH-CAPABILITIES`, `PROG`, `WHILE`, `FOR`, and every
-function-call *argument*. Nor does a call through `FUNCALL`, `APPLY`, or
-a host embedding API receive tail treatment: the reference evaluates the
-callee's body with a fresh non-tail `eval`, so `(defun f (n) (if (= n 0)
-'done (funcall 'f (- n 1))))` exhausts the recursion bound for large `n`
-while the direct call does not.
+function-call *argument*. Nor does the form that `EVAL` of one argument
+evaluates: its frame sees every declaration until the evaluation is over
+(see "Dynamic variables" below). Nor does a call that `MAPCAR` or another
+higher-order builtin makes, or one through a host embedding API.
 
 **Non-tail evaluation depth is bounded, and exceeding the bound is a
 catchable error**, not a native stack fault (`DepthGuard`,
 `src/evaluator/core.rs`; default `10_000` nested `eval` frames,
 host-adjustable). The bound counts `eval` entries, so one Lisp-level
-non-tail call may cost more than one frame (a `FUNCALL` costs two: the
-`funcall` application and the callee's body). A host must size its native
+non-tail call may cost more than one frame. A host must size its native
 stack so that this bound, not the stack, is what a program hits first;
 the reference runs the evaluator on a 512 MiB thread for exactly this
 reason.
@@ -857,13 +859,16 @@ arguments starts with an empty registry (Part IV).
 
 **`VAU`, fexprs, and macros are three distinct operative mechanisms:**
 - **`(vau (ops env) body...)`** — the parameter list must be exactly two
-  symbols. On application, a fresh child of the operative's *definition*
+  symbols, of which `env` may be the marker `#ignore`: nothing is then
+  bound to the caller's environment, and the operative cannot reach it.
+  `#ignore` reads as the symbol `#IGNORE`, which no other token reads as.
+  On application, a fresh child of the operative's *definition*
   environment binds `ops` to the **entire unevaluated operand list** and
   `env` to the **caller's environment** as a first-class value; the body
   (implicitly `PROGN`-wrapped) runs in tail position. `((vau (o e) (list o
   (eval (car o) e))) (+ 1 2))` is `(((+ 1 2)) 3)`. `$VAU` is an alias.
-  Applied via `APPLY`, the (already evaluated) argument list is what `ops`
-  receives. Anonymous `(vau ...)` and `defvau` (library) both produce
+  Applied to values (below), the operative receives the list of the values
+  as `ops`. Anonymous `(vau ...)` and `defvau` (library) both produce
   ordinary first-class values.
 - **A fexpr** — `(defexpr name (params...) body)` or the anonymous
   `(fexpr (params...) body...)` — takes a proper parameter list with no
@@ -873,6 +878,25 @@ arguments starts with an empty registry (Part IV).
   one-to-one, unevaluated. The body runs in a fresh child of the
   definition environment, in tail position, with no access to the
   caller's environment except through values it is handed.
+- **Applying an operative to values.** `APPLY`, `FUNCALL`, `MAPCAR` and
+  every other function that calls its argument treat an operative alike:
+  the values become its operands, and the environment of the call its
+  `env`. `(funcall (vau (o e) o) (+ 1 2))` is `(3)`. A macro is not
+  callable this way, except by `APPLY`, which expands it and evaluates the
+  expansion.
+- **`(wrap operative [view])` and `(unwrap applicative)`** (#776) convert
+  between the two kinds of callable. A wrapped operative is a function: a
+  call evaluates the operands left to right, each once, and gives the list
+  of the values to the operative, with the environment of the call.
+  `((wrap (vau (x #ignore) x)) (+ 1 2) 4)` is `(3 4)`. An unwrapped
+  function is an operative that applies the function to its operands as
+  they are: `((unwrap car) (1 2))` is `1`. Each undoes the other: `(unwrap
+  (wrap v))` is `EQ` to `v`, and `(wrap (unwrap f))` to `f`. There is one
+  level only: `WRAP` of an applicative and `UNWRAP` of an operative are
+  errors. `view` is `:ignore` (the default) or `:read`; an operative whose
+  `env` is not `#ignore` is accepted only under `:read`, so an applicative
+  that can reach its caller's variables says so where it is made. A fexpr
+  never receives that environment, so every view accepts it.
 - **A macro** — `(defmacro name (params...) body)` or the anonymous
   `(macro (params...) body...)` — has a lambda-style parameter list
   (fixed parameters plus optional `&REST`/dotted rest) checked with the

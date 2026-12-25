@@ -153,7 +153,87 @@ pub(super) fn eval_while(rest: &LispVal, env: &Shared<Environment>) -> Result<Tc
     }
 }
 
-/// Dispatch an already-evaluated Macro, Vau, or Fexpr with unevaluated args.
+/// Does calling `func` leave the operands unevaluated?
+#[inline]
+pub(super) fn takes_operands(func: &LispVal) -> bool {
+    matches!(
+        func,
+        LispVal::Vau(_) | LispVal::Fexpr(_) | LispVal::Unwrapped(_)
+    )
+}
+
+/// The step that applies `func` to values: the body of a lambda or an
+/// operative runs on the current trampoline, so the call is a tail call
+/// where the step is one. An operative, wrapped or not, receives the list of
+/// the values as its operands (#776).
+pub(super) fn apply_values_step(
+    func: &LispVal,
+    args: crate::environment::SlotVec,
+    env: &Shared<Environment>,
+) -> Result<TcoStep, LispError> {
+    match func {
+        LispVal::Lambda(lambda) => {
+            if let Some(body) = &lambda.compiled
+                && lambda.rest_param_id.is_none()
+                && lambda.params.len() == args.len()
+                && !super::compile::lambda_params_dynamic(lambda)
+            {
+                return Ok(TcoStep::ExecSlots(
+                    body.clone(),
+                    lambda.env.clone(),
+                    lambda.param_routing.clone(),
+                    args,
+                    lambda.elaborated_at,
+                ));
+            }
+            enter_lambda(lambda, args, env)
+        }
+        LispVal::Vau(_) | LispVal::Fexpr(_) => {
+            apply_unevaluated(func, &vec_to_list(args.into_vec()), env)
+        }
+        LispVal::Wrapped(op) => apply_unevaluated(op, &vec_to_list(args.into_vec()), env),
+        LispVal::Unwrapped(f) => apply_values_step(f, args, env),
+        _ => Ok(TcoStep::Done(apply_owned(func, args, env))),
+    }
+}
+
+/// The step of a call of a builtin, a native or a wrapped operative. `EVAL`
+/// in a given environment, `FUNCALL` and `APPLY` continue on the current
+/// trampoline: what they evaluate is in tail position (KERNEL.md Part VI,
+/// #776). `EVAL` of one argument does not: it widens the declarations its
+/// frame sees until the evaluation is over (#819).
+pub(super) fn call_values_step(
+    func: &LispVal,
+    args: crate::environment::SlotVec,
+    env: &Shared<Environment>,
+) -> Result<TcoStep, LispError> {
+    match func {
+        LispVal::Builtin(BuiltinFunc::Eval) => {
+            if let [form, LispVal::Environment(e)] = &args[..] {
+                return Ok(TcoStep::TailCall(form.clone(), e.clone()));
+            }
+        }
+        LispVal::Builtin(BuiltinFunc::Funcall) if !args.is_empty() => {
+            let mut args = args;
+            let f = function_designator(&args.remove(0), env)?;
+            return apply_values_step(&f, args, env);
+        }
+        LispVal::Builtin(BuiltinFunc::Apply) => {
+            let (f, values) = spread_apply(&args, env)?;
+            if let LispVal::Macro(m) = &f {
+                let expanded = expand_macro(m, &values, env)?;
+                return Ok(TcoStep::TailCall(expanded, env.clone()));
+            }
+            return apply_values_step(&f, crate::environment::SlotVec::from_vec(values), env);
+        }
+        LispVal::Wrapped(_) => return apply_values_step(func, args, env),
+        _ => {}
+    }
+    Ok(TcoStep::Done(apply_owned(func, args, env)))
+}
+
+/// Dispatch an already-evaluated Macro, or operative (Vau, Fexpr, unwrapped
+/// applicative), with unevaluated args.
 ///
 /// Shared by the tree-walker (`eval_application`) and the compiled-code
 /// executor (`exec_step` Code::Call).  Keeping it in one place means:
@@ -183,7 +263,9 @@ pub(super) fn apply_unevaluated(
         } else {
             new_env.set_id(vau.operands_param_id, rest.clone());
         }
-        if vau.dynamic_params.contains(&vau.env_param_id)
+        if !vau.receives_environment() {
+            // `#ignore`: nothing is bound.
+        } else if vau.dynamic_params.contains(&vau.env_param_id)
             && let Some(sym) = new_env.symbol_by_id(vau.env_param_id)
         {
             guards.push(DynamicBinding::install(
@@ -274,6 +356,11 @@ pub(super) fn apply_unevaluated(
         }
     }
 
+    if let LispVal::Unwrapped(f) = func {
+        let operands = list_to_vec_ctx(rest, "UNWRAP")?;
+        return apply_values_step(f, crate::environment::SlotVec::from_vec(operands), env);
+    }
+
     Ok(TcoStep::Done(Err(LispError::Generic(format!(
         "apply_unevaluated: not a macro/fexpr/vau: {}",
         err_val(func)
@@ -302,11 +389,8 @@ fn eval_application(
 ) -> Result<TcoStep, LispError> {
     let func = eval(first, env)?;
 
-    // Macro / Vau / Fexpr: pass unevaluated args to the shared dispatcher.
-    if matches!(
-        func,
-        LispVal::Macro(_) | LispVal::Vau(_) | LispVal::Fexpr(_)
-    ) {
+    // Macros and operatives: pass unevaluated args to the shared dispatcher.
+    if matches!(func, LispVal::Macro(_)) || takes_operands(&func) {
         check_named_arity_unevaluated(first, &func, rest)?;
         return apply_unevaluated(&func, rest, env);
     }
@@ -339,7 +423,7 @@ fn eval_application(
     // The caller guarantees no head-symbol borrow is open, so apply_owned
     // can safely call borrow_mut() if the head symbol appears as an argument
     // (issue #156 is resolved by the early borrow-drop in eval_step).
-    Ok(TcoStep::Done(apply_owned(&func, eval_args, env)))
+    call_values_step(&func, eval_args, env)
 }
 
 /// Bind `lambda`'s parameters to the evaluated arguments in a new frame and
@@ -484,6 +568,8 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
         | LispVal::Fexpr(_)
         | LispVal::Macro(_)
         | LispVal::Vau(_)
+        | LispVal::Wrapped(_)
+        | LispVal::Unwrapped(_)
         | LispVal::HashTable(_)
         | LispVal::Native(_)
         | LispVal::Environment(_)
@@ -998,6 +1084,8 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
                                 | LispVal::Builtin(_)
                                 | LispVal::Fexpr(_)
                                 | LispVal::Macro(_)
+                                | LispVal::Wrapped(_)
+                                | LispVal::Unwrapped(_)
                                 | LispVal::Native(_) => return Ok(TcoStep::Done(Ok(func))),
                                 _ => {
                                     return Ok(TcoStep::Done(Err(LispError::Generic(format!(
@@ -1868,7 +1956,7 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
                                 "vau environment parameter must be a symbol".to_string(),
                             ))));
                         };
-                        if op_param_id == env_param_id {
+                        if op_param_id == env_param_id && op_param != crate::IGNORE_MARKER {
                             return Ok(TcoStep::Done(Err(LispError::Generic(format!(
                                 "duplicate parameter {op_param} in vau parameter list"
                             )))));
@@ -1892,7 +1980,7 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
                             super::compile::compile_lambda_body(&args[0], &body, elaborated_at);
                         let dynamic_params =
                             super::functions::dynamic_ids([op_param_id, env_param_id], env);
-                        Ok(TcoStep::Done(Ok(LispVal::Vau(Box::new(crate::Vau {
+                        Ok(TcoStep::Done(Ok(LispVal::Vau(Shared::new(crate::Vau {
                             dynamic_params,
                             elaborated_at,
                             operands_param: op_param,

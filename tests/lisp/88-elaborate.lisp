@@ -2168,9 +2168,13 @@
       (let ((a (vau (o e) (car o))))
         (let ((b (vau (o e) (cons (quote b) (cdr o))))) (b 1 2)))
       ((vau (o e) ((vau (o2 e2) (list (car o) (car o2))) inner)) outer)
-      ;; operatives are not applicable
+      ;; an operative applied to values receives them as its operands (#776)
       (let ((op (vau (o e) o))) (funcall op 1))
+      (let ((op (vau (o e) o))) (funcall op (+ 1 2) (quote a)))
+      (let ((op (vau (o e) o))) (apply op 1 (quote (2 3))))
       (let ((op (vau (o e) o))) (mapcar op (quote (1))))
+      (let ((x 1)) (let ((op (vau (o e) (+ (car o) (eval (quote x) e)))))
+                     (let ((x 10)) (list (funcall op 1) (mapcar op (quote (1 2)))))))
       ;; eval: forms as data, in the current env, in a given env
       (eval (quote (+ 1 2))) (eval (list (quote +) 1 2)) (eval 5) (eval "s") (eval :k)
       (eval (quote (quote a))) (eval nil) (eval (quote nil))
@@ -2229,10 +2233,14 @@
     (assert-nil (eq op op2))
     (assert-nil (equal op op2))
     (assert-true (eq op op)))
-  ;; not applicable: the host's message
-  (assert-equal ($ce3-err '(app (vau (o e) (quote 1))))
-                (handler-case (funcall (core-eval '(vau (o e) (quote 1)))) (error (e) (error-message e))))
-  (assert-true (starts-with-p ($ce3-err '(app (vau (o e) (quote 1)))) "Not a function: <vau>"))
+  ;; applied to values, it receives them as its operands (#776)
+  (assert-equal (core-eval '(app (vau (o e) (lex 0 0)) (prim + (quote 1) (quote 2)) (quote b)))
+                '(3 b))
+  (assert-equal (core-eval '(app (vau (o e) (lex 0 0)))) nil)
+  ;; host code that calls one outside a Core call has no Core environment to give it
+  (assert-true (starts-with-p (handler-case (funcall (core-eval '(vau (o e) (quote 1))))
+                                (error (e) (error-message e)))
+                              "core-eval: unsupported term"))
   ;; opapp wants an operative
   (assert-equal ($ce3-err '(opapp (quote 5) x)) "core error: opapp operator is not an operative: 5")
   (assert-equal ($ce3-err '(opapp (lambda () (quote 1)) x))

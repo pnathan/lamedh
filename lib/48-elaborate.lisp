@@ -1506,8 +1506,10 @@ or by a defdynamic form already elaborated in this call."
 ;;;   * `(vau (O E) BODY)` makes an operative over the current env.  It is a HOST
 ;;;     vau value (so `eq`, the printer and the host's `Not a function: <vau>`
 ;;;     message treat it as any operative) registered in $CORE-OPERATIVES, the
-;;;     way a closure is in $CORE-CLOSURES.  Its host body only refuses: a Core
-;;;     operative is called by core-eval, never by host code.
+;;;     way a closure is in $CORE-CLOSURES.  Its host body runs the Core body,
+;;;     for a host function (`mapcar`, `funcall`) that calls it with values
+;;;     (#776): the caller's environment is then that of the Core call of the
+;;;     host function, held in *CORE-CALLER*.
 ;;;   * `(opapp F D...)` evaluates F, which must be a Core operative (anything
 ;;;     else is `core error: opapp operator is not an operative: V`), and calls
 ;;;     it; `(dispatch F D...)` tests the VALUE of F when the call runs: a Core
@@ -1545,8 +1547,8 @@ or by a defdynamic form already elaborated in this call."
 ;;;     environment.  Reading an unbound one is an `unbound variable` error;
 ;;;     `set!` of an absent one creates it; `set!` returns the value assigned.
 ;;;   * `app` evaluates the operator, then the operands left to right, once each;
-;;;     a value that is not a function (a macro, an operative, a number) is
-;;;     `Not a function`.
+;;;     an operative receives the list of the values as its operands (#776); a
+;;;     value that is not callable (a macro, a number) is `Not a function`.
 ;;;   * `(prim S t*)` applies the host function bound to S to the evaluated
 ;;;     operands, unchanged (operands are never wrapped, so `eq` sees the very
 ;;;     values).  S is resolved at call time in the host, whatever the root;
@@ -1785,6 +1787,9 @@ or by a defdynamic form already elaborated in this call."
 
 (def $core-operatives (make-hash-table))
 (def $core-operative-count 0)
+;; the environment of the Core call that is running a host function, for a Core
+;; operative that the host function calls; nil when no such call is running
+(defdynamic *core-caller* nil)
 
 (defun $core-make-operative (o e body env)
   "A host vau value standing for the Core operative (vau (O E) BODY) over ENV."
@@ -1792,14 +1797,23 @@ or by a defdynamic form already elaborated in this call."
   (let* ((data (make-array 4))
          ;; the id makes each host vau distinct: host values compare structurally
          (v (eval (list '$vau (list '$o '$e) (list 'quote $core-operative-count)
-                        '(error "core-eval: unsupported term (a Core operative called by host code)"))
+                        (list '$core-host-call-operative $core-operative-count '$o))
                   $core-genv)))
     (aset data 0 o)
     (aset data 1 e)
     (aset data 2 body)
     (aset data 3 env)
     (sethash $core-operatives v data)
+    ;; by its id too, for the host body: an id is no function, so it is never
+    ;; taken for an operative
+    (sethash $core-operatives $core-operative-count data)
     v))
+
+(defun $core-host-call-operative (id ops)
+  "A host function calls the Core operative numbered ID with the values OPS."
+  (if *core-caller*
+      ($core-call-operative (gethash $core-operatives id) ops *core-caller*)
+      (error "core-eval: unsupported term (a Core operative called by host code)")))
 
 (defun core-operative-p (x)
   "True iff X is an operative made by CORE-EVAL's `vau` (not a host macro, fexpr or vau)."
@@ -1902,9 +1916,15 @@ or by a defdynamic form already elaborated in this call."
                     (car args)))))))
 
 (defun $core-apply-in (f args env)
-  "Apply F to ARGS called from ENV: the environment primitives see ENV, anything else is CORE-APPLY."
+  "Apply F to ARGS called from ENV: the environment primitives see ENV, a
+Core operative receives the values as its operands and ENV as its environment
+(#776), anything else is CORE-APPLY."
   (let ((k ($core-env-prim-kind f)))
-    (if k ($core-env-prim k args env) (core-apply f args))))
+    (cond (k ($core-env-prim k args env))
+          ((core-operative-p f)
+           ($core-call-operative (gethash $core-operatives f) args env))
+          ((core-closure-p f) (core-apply f args))
+          (t (let ((*core-caller* env)) (core-apply f args))))))
 
 ;; A host function must not see what is not a host value: an environment is a
 ;; tagged host array (`arrayp`, `length` and the printer would answer for the
@@ -1988,9 +2008,12 @@ $CORE-SCAN-BUDGET cells: cyclic or huge data that exhausts it counts as a leak
                                 "primitive passed to a host function)")))))))
 
 (defun core-apply (f args)
-  "Apply F, a function (a Core closure is one), to the list ARGS.  An operative
-or any other value is `Not a function`, with the host's own message."
-  (cond (($core-operative-p f) (funcall f))
+  "Apply F, a function (a Core closure is one), to the list ARGS.  A macro or
+a value that is no function is `Not a function`, with the host's own message;
+a host fexpr or vau is outside the Core subset."
+  (cond ((macrop f) (funcall f))
+        (($core-operative-p f)
+         (error "core-eval: unsupported term (application of a host fexpr or vau)"))
         ((functionp f) ($core-check-host-args f args) (apply f args))
         ((and f (symbolp f))
          (error (string-concat "Not a function: the symbol " (prin1-to-string f)

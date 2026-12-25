@@ -453,6 +453,51 @@ captures the current environment as a value, and `make-environment`
 builds a fresh one (optionally with a parent) — the raw material `vau`
 operatives manipulate.
 
+An operative whose last step is `(eval operand env)` keeps its caller's tail
+call, so a loop through `my-if` above runs in constant stack, as it does
+through `if`.
+
+An operative that does not need the caller's environment says so with the
+marker `#ignore` in place of the second parameter. Nothing is then bound to
+the environment, and the body has no way to reach it:
+
+```lisp
+((vau (x #ignore) x) a (+ 1 2))
+; => (A (+ 1 2))
+```
+
+`wrap` makes a function of an operative: a call evaluates the operands, left
+to right, and gives the operative the list of the values. `unwrap` is the
+inverse; applied to an ordinary function, it makes an operative that applies
+the function to its operands as they stand:
+
+```lisp
+((wrap (vau (x #ignore) x)) (+ 1 2) 4)
+; => (3 4)
+((unwrap car) (1 2))
+; => 1
+(let ((v (vau (x #ignore) x))) (eq (unwrap (wrap v)) v))
+; => T
+```
+
+A function that can read its caller's variables is a surprise, so `wrap`
+accepts an operative that takes the environment only when asked with `:read`:
+
+```lisp
+(let ((y 5)) ((wrap (vau (x e) (+ (car x) (eval 'y e))) :read) 1))
+; => 6
+(wrap (vau (x e) x))
+; => Error: WRAP: this operative receives its caller's environment; name its environment parameter #ignore, or allow it with (wrap operative :read)
+```
+
+`funcall`, `apply`, `mapcar` and other functions that call their argument
+accept an operative as well. It receives the values as its operands:
+
+```lisp
+(mapcar (vau (x #ignore) x) '(1 2))
+; => ((1) (2))
+```
+
 ## 5.11 Dynamic Variables
 
 Lexical variables (from `let`, `lambda` parameters, `def`) resolve
@@ -514,7 +559,8 @@ forms before the body runs.
 | Function | `lambda`, `defun`, `defun*`, `defun-typed` | yes, all, left to right (applicative order) | no — closes over definition-time env |
 | Macro | `defmacro` | no — operands become a template's substitution values; the *expansion* is evaluated | expansion runs in caller's env |
 | Fexpr | `defexpr` | no — operands arrive as literal source in one list | no — body's `eval` defaults to the global env |
-| Vau operative | `vau`/`$vau`, `defvau` | no — operands arrive as literal source | yes — caller's env is passed explicitly |
+| Vau operative | `vau`/`$vau`, `defvau` | no — operands arrive as literal source | yes — caller's env is passed explicitly, unless the parameter is `#ignore` |
+| Wrapped operative | `(wrap operative)` | yes, all, left to right | only when made with `:read` |
 
 Ordinary function application is applicative order: every argument is
 evaluated exactly once, before the call, whether or not the body uses
