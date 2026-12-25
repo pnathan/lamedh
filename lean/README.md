@@ -16,10 +16,19 @@ Lamedh programs.
   that elaborate to Core; `conformance/ports/run-skin.py` runs the 54 programs
   of `examples/` and the 145 conformance cases from source.
 - **Missing**: every program or case on which Lean and Rust differ is a line
-  of `conformance/ports/skin-known-divergences.txt` with its issue: floats
-  and characters (#1019), dynamic variables (#1020), optional library
-  modules, files and typed definitions (#1021), sockets, an
-  optional layer (#1024).
+  of `conformance/ports/skin-known-divergences.txt` with its issue: dynamic
+  variables (#1020), optional library modules, files and typed definitions
+  (#1021), fuel (#809), sockets, an optional layer (#1024).
+- **Differences that no case shows**: `float32` and the transcendental
+  functions, `expt` with a float exponent, and case mapping outside ASCII
+  (#1019); there is no recursion limit, so a runaway recursion that Rust
+  reports as an error runs until memory ends; an error message names `lambda`
+  where Rust names the function, and has no "did you mean"; `let`, `setq` and
+  parameters can rebind `t`; `funcall` of a symbol sees global definitions
+  only. Names of the reference that are unbound here: `exit`, `explode`,
+  `implode`, `maknam`, `plist`, `index`, `evlis`, `evcon`, `hash-code`,
+  `describe`, `features`, `float-equal`, `float-lessp`, `float-greaterp`, the
+  `array-` arithmetic, and what introspects the compiler.
 - **Slow**: this is a definition that runs, not an implementation. Loading
   the world takes about 3 s, and a program can take some hundred times as
   long as in Rust (`examples/n-queens`: 35 s against 0.5 s, #1022).

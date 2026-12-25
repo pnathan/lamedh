@@ -195,17 +195,26 @@ builtin of that name, with its arity and its error messages.
 | strings | `concat`, `substring`, `string-length*`, `string->codes`, `codes->string`, `princ-to-string`, `prin1-to-string` |
 | integers | `/`, `mod`, `remainder`, `>`, `logand`, `logior`, `logxor`, `ash` |
 | hash tables | `make-hash-table`, `gethash`, `sethash`, `remhash`, `keys` |
-| arrays | `array`, `fetch`, `store`, `array-length*` |
+| numbers | `$round` (`floor`, `ceiling`, `round` or `truncate` of a number), `sqrt`, `string->number` |
+| characters | `make-char` |
+| arrays | `array`, `typed-array`, `fetch`, `store`, `array-length*` |
 | records | `$record-new`, `record-brand`, `record-fields` |
 | conditions | `make-error`, `error-message`, `error-data` |
+| reading | `read-from-string` |
+| capabilities | `feature-enabled-p` (whether the caller's mask and the grant of the world allow a name) |
 | output | `$write-string` |
 
 They amend D7 too: a store cell may be an array, a hash table (keys in
 insertion order, compared as `equal` does) or a record (a brand and its
 fields). Arrays and hash tables are the only cells other than frames that a
 program can change; `eq` compares them by identity, and records by content.
-The store also holds the text written, which is observable. Floats and
-characters are not values of Core yet (#1019).
+The store also holds the text written, which is observable.
+
+Characters and binary64 floats are values (#1019). The arithmetic of floats is
+defined on their bits by exact integer arithmetic with one rounding
+(`lean/Lamedh/Float64.lean`), not by the float type of the host, so what a
+float operation returns can be proved by computation. The text form of a Core
+term still has no float or character datum (D4). There is no binary32 float.
 
 What each primitive returns is specified by tests against the reference
 (`LamedhTest/KPrim.lean`, `conformance/ports/run-skin.py`), not by a theorem.

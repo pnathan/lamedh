@@ -49,6 +49,12 @@ def bound : Nat := 10000
 /-- The step limit of a run: far more than any run reaches. -/
 def stepLimit : Nat := 1000000000000000
 
+/-- What a condition says. -/
+def conditionText (s : Store) (c : Value) : String :=
+  match KPrim.errorMessage.out [c] s with
+  | .newStr m => m
+  | _ => prin1 s c
+
 /-- Evaluate the forms of a file in order, writing the output of each as it
 completes. `none` after an error, which is reported on stderr. -/
 def runFile (path : String) (ρ : Env) (s : Store) : IO (Option Store) := do
@@ -68,30 +74,30 @@ def runFile (path : String) (ρ : Env) (s : Store) : IO (Option Store) := do
         IO.print out
         s := s₂
       | some (.err c s₁) =>
-        let text := match KPrim.errorMessage.out [c] s₁ with
-          | .newStr m => m
-          | _ => prin1 s₁ c
-        return ← fail s₁ text
+        return ← fail s₁ (conditionText s₁ c)
       | some (.throw tag v s₁) =>
         return ← fail s₁ s!"no catch for tag {prin1 s₁ tag} (value {prin1 s₁ v})"
       | some .outOfFuel | none => return ← fail (Skin.takeOutput s).2 "step limit"
     return some s
 
-/-- The value of the last of the forms `ds`, printed, or `ERROR`. What they
-write is dropped. -/
-def valueText (s : Store) (ρ : Env) (ds : List Datum.Datum) : String :=
-  let rec go (s : Store) (text : String) : List Datum.Datum → String
-    | [] => text
+/-- The value of the last of the forms `ds`, printed, and no reason; or
+`ERROR` and the reason. What the forms write is dropped. -/
+def valueText (s : Store) (ρ : Env) (ds : List Datum.Datum) : String × String :=
+  let rec go (s : Store) (text : String) : List Datum.Datum → String × String
+    | [] => (text, "")
     | d :: ds =>
       match Skin.runForm stepLimit s ρ d with
       | some (.ok v s₁) => go s₁ (if ds.isEmpty then prin1 s₁ v else text) ds
-      | _ => "ERROR"
+      | some (.err c s₁) => ("ERROR", conditionText s₁ c)
+      | some (.throw tag _ s₁) => ("ERROR", s!"no catch for tag {prin1 s₁ tag}")
+      | _ => ("ERROR", "step limit")
   go s "" ds
 
 /-- `--run FILE… [--each FILE…]`: load the files before `--each` in order
 into one world. Then evaluate each file after it in its own copy of that
 world, and write the printed value of its last form, or `ERROR`, and the
-character U+001E. The copy has no capability, as the host that defines the
+character U+001E; the reason of an `ERROR` goes to stderr, with a U+001E
+after each file. The copy has no capability, as the host that defines the
 conformance cases has none (`tests/test_conformance.rs`). -/
 def runFiles (paths : List String) : IO UInt32 := do
   let mut s := World.init.1
@@ -104,10 +110,11 @@ def runFiles (paths : List String) : IO UInt32 := do
     | some (.env bs (.root _)) => s.set ρ (.env bs (.root (some [])))
     | _ => s
   for p in (paths.dropWhile (· != "--each")).drop 1 do
-    let text := match Skin.readAll (← IO.FS.readFile p) with
+    let (text, reason) := match Skin.readAll (← IO.FS.readFile p) with
       | .ok ds => valueText s₀ ρ ds
-      | .error _ => "ERROR"
+      | .error e => ("ERROR", e)
     IO.print s!"{text}\x1e"
+    IO.eprint s!"{reason}\x1e"
   return 0
 
 /-- Read all of stdin. -/

@@ -113,7 +113,8 @@ programs' stdout and exit status with Rust's:
     python3 conformance/ports/run-skin.py [NAME...]
 
 Its list is `ports/skin-known-divergences.txt`. It also names examples, as
-`example/NAME`, and each line gives its reason and issue.
+`example/NAME`, and each line gives its reason and issue. A case that expects
+`ERROR` fails when Lean's error is an unbound name that Rust has.
 
 ## Status
 
