@@ -3448,10 +3448,12 @@ impl PartialEq for LispVal {
             (LispVal::Array(a), LispVal::Array(b)) => Shared::ptr_eq(a, b),
             (LispVal::TypedArray(a), LispVal::TypedArray(b)) => Shared::ptr_eq(a, b),
             (LispVal::Struct(a), LispVal::Struct(b)) => {
-                a.type_name == b.type_name && a.fields == b.fields
+                Shared::ptr_eq(a, b) || (a.type_name == b.type_name && a.fields == b.fields)
             }
             (LispVal::Extension(a), LispVal::Extension(b)) => a.eq_ext(b.as_ref().as_ref()),
-            (LispVal::Error(a), LispVal::Error(b)) => a.message == b.message && a.data == b.data,
+            (LispVal::Error(a), LispVal::Error(b)) => {
+                Shared::ptr_eq(a, b) || (a.message == b.message && a.data == b.data)
+            }
             // Ports are opaque and compare by identity (issue #255), like
             // Array/HashTable/Native/Environment.
             (LispVal::Port(a), LispVal::Port(b)) => Shared::ptr_eq(a, b),
@@ -4671,6 +4673,7 @@ fn load_file_inner(
     let display_path = path.display().to_string();
     let content = fs::read_to_string(path)
         .map_err(|e| LispError::Generic(format!("Failed to read file {display_path}: {e}")))?;
+    evaluator::core::charge_kernel_fuel_n(content.len().div_ceil(32) as u64)?;
 
     // Parse and evaluate incrementally (issue #239): forms before an error
     // still take effect, and both parse and eval errors report the file,

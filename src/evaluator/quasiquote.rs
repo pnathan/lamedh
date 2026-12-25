@@ -29,6 +29,7 @@ pub(super) fn quasiquote_eval(
         }
         let car_eval = quasiquote_eval(car, env)?;
         let cdr_eval = quasiquote_eval(cdr, env)?;
+        super::core::charge_kernel_fuel()?;
         Ok(LispVal::cons(car_eval, cdr_eval))
     } else {
         Ok(val.clone())
@@ -76,6 +77,7 @@ pub(super) fn append_lists(front: &LispVal, tail: LispVal) -> Result<LispVal, Li
             }
         }
     }
+    super::core::charge_kernel_fuel_n(items.len() as u64)?;
     Ok(items
         .into_iter()
         .rev()

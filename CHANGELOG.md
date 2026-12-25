@@ -255,8 +255,28 @@
   Rust embedders: `Symbol` gains `proclaimed_at`; `Lambda`, `Fexpr`, `Macro`
   and `Vau` gain `compiled`, `dynamic_params` and `elaborated_at`.
 
+- **Breaking: under a fuel budget, builtins cost by the size of their data
+  (#809).** `docs/fuel.md` lists the price of each. `(spaces 50000000)`,
+  `(array 10000000)`, comparing or printing a deeply shared value, and similar
+  calls now stop at the budget; before, each cost a few units however much it
+  did. A budget that was tight before may need to be larger:
+  - system calls cost 100 units plus the data moved;
+  - `spawn-thread`, `clone-interpreter` and `(make-environment)` cost 100,000;
+  - a `&rest` list costs 1 per element, a quasiquote 1 per cons it builds, and
+    sending or receiving a value the size of the value.
+
+  A charge comes before the work, so output that cannot be paid for is not
+  written. Without a budget nothing changes.
+- **Breaking: `sort` calls its comparator in a fixed order (#809).** It is a
+  stable merge sort, described in `docs/fuel.md`, that asks `(less right left)`
+  once per step. The result is the same for a consistent comparator, with fewer
+  calls than before: sorting 20,000 integers with a closure takes about a third
+  less time. A comparator that is not a strict order can give another result.
+- Comparing a record or an error with itself no longer visits its parts (#809).
+- `regex-find-all*` no longer counts characters from the start of the text for
+  every match, which took time quadratic in the text (#809).
 - **Breaking: fuel budgets follow the adopted rules F5 to F7 (#809).** They are
-  in `docs/fuel.md`; size prices come later.
+  in `docs/fuel.md`.
   - A nested `with-fuel` gets at most what its caller has left less 1/64.
   - `unwind-protect` cleanup after exhaustion is paid by the enclosing fence: at
     most 256 units, and at most half of what that fence has left. Outside every

@@ -27,7 +27,7 @@ pub(super) fn apply_introspection(
             let as_tree = args.len() == 2 && args[1] != LispVal::Nil;
             if as_tree {
                 let mut s = String::new();
-                render_form_tree(&form, 0, &mut s);
+                render_form_tree(&form, 0, &mut s, usize::MAX);
                 crate::host_stdout::write(format_args!("{s}"))?;
                 crate::host_stdout::flush()?;
                 Ok(LispVal::Symbol(env.intern_symbol("T")))
@@ -460,14 +460,18 @@ pub(super) fn reconstruct_source(val: &LispVal, env: &Shared<Environment>) -> Op
 
 /// Render `form` as an indented tree of forms. Lists whose elements are all
 /// atoms are kept on one line; lists containing sub-lists are expanded.
-pub(super) fn render_form_tree(form: &LispVal, depth: usize, out: &mut String) {
+/// Rendering stops once `out` is longer than `limit` bytes.
+pub(super) fn render_form_tree(form: &LispVal, depth: usize, out: &mut String, limit: usize) {
+    if out.len() > limit {
+        return;
+    }
     let pad = "  ".repeat(depth);
     if let LispVal::Cons(_) = form {
         match list_to_vec_ctx(form, "form tree") {
             Ok(items) if items.iter().any(|i| matches!(i, LispVal::Cons(_))) => {
                 out.push_str(&format!("{pad}(\n"));
                 for it in &items {
-                    render_form_tree(it, depth + 1, out);
+                    render_form_tree(it, depth + 1, out, limit);
                 }
                 out.push_str(&format!("{pad})\n"));
             }

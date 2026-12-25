@@ -1,7 +1,8 @@
 //! `docs/fuel.md`, the fuel price list (#809), agrees with the host where the
 //! host already follows it: every builtin has exactly one price, and the step
 //! counts of the worked examples are what the evaluator charges today. The
-//! size prices and the fence rules are not implemented yet and are not tested.
+//! size prices are tested in `test_fuel_size_prices.rs`, the fence rules in
+//! `test_fuel_budgets.rs`.
 
 use lamedh::environment::Environment;
 use lamedh::evaluator::{eval, kernel_fuel_remaining, set_kernel_fuel};

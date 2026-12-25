@@ -71,6 +71,7 @@ pub(crate) mod core;
 mod expand;
 mod functions;
 mod introspection;
+mod prices;
 mod quasiquote;
 mod special_forms;
 

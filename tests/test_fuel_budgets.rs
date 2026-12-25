@@ -173,13 +173,19 @@ mod children {
             let env = world();
             let lost = left(&env, "(spawn-thread \"(+ 1 2)\" nil 5000)");
             let back = left(&env, "(channel-recv (spawn-thread \"(+ 1 2)\" nil 5000))");
-            // Received: all but the child's 4 steps, less the receive's 2.
-            assert_eq!(back, lost + 5000 - 4 - 2);
+            // Received: all but the child's 4 steps, less the receive's 2 and
+            // the 2 conses of `(:OK 3)`.
+            assert_eq!(back, lost + 5000 - 4 - 2 - 2);
             let spent = left(
                 &env,
                 &format!("(channel-recv (spawn-thread \"{LOOP}\" nil 5000))"),
             );
-            assert_eq!(spent, lost - 2, "an exhausted child returns nothing");
+            // The 2 conses and 2 blocks of `(:ERROR "fuel exhausted ...")`.
+            assert_eq!(
+                spent,
+                lost - 2 - 2 - 2,
+                "an exhausted child returns nothing"
+            );
         });
     }
 
@@ -188,7 +194,7 @@ mod children {
         with_large_stack(|| {
             let env = world();
             let out = eval_line(
-                "(with-fuel 10000 (list (channel-recv (spawn-thread \"(kernel-fuel-remaining)\" nil nil)) \
+                "(with-fuel 110000 (list (channel-recv (spawn-thread \"(kernel-fuel-remaining)\" nil nil)) \
                  (kernel-fuel-remaining)))",
                 &env,
             );
@@ -198,7 +204,7 @@ mod children {
                 .filter_map(|n| n.parse().ok())
                 .collect();
             assert!(nums[0] < 10_000 - 10_000 / 64, "{out}");
-            assert!(nums[1] > 9_900, "{out}");
+            assert!(nums[1] > 9_900 && nums[1] < 10_000, "{out}");
         });
     }
 
@@ -210,7 +216,7 @@ mod children {
             let env = world();
             // Held back from the start, and returned when unused.
             let shown = eval_line(
-                "(with-fuel 100000 (channel-recv (spawn-thread \"(kernel-fuel-remaining)\" nil 6400)))",
+                "(with-fuel 1000000 (channel-recv (spawn-thread \"(kernel-fuel-remaining)\" nil 6400)))",
                 &env,
             );
             assert_eq!(shown, format!("(:OK {})", 6400 - 100 - 2));
@@ -231,7 +237,7 @@ mod children {
                 );
                 let out = eval_line(
                     &format!(
-                        "(with-fuel 100000 (channel-recv (spawn-thread {} '(CREATE-FS) {units})))",
+                        "(with-fuel 1000000 (channel-recv (spawn-thread {} '(CREATE-FS) {units})))",
                         quote(&body)
                     ),
                     &env,
@@ -239,7 +245,7 @@ mod children {
                 assert!(out.contains("fuel exhausted"), "{out}");
                 std::fs::remove_file(&path).is_ok()
             };
-            assert!(cleaned_up(6400));
+            assert!(cleaned_up(12800));
             assert!(!cleaned_up(63));
         });
     }
@@ -266,11 +272,11 @@ mod children {
         with_large_stack(|| {
             let env = world();
             let out = eval_line(
-                "(progn (def h (with-fuel 9000 (spawn-thread \"1\" nil 5000))) \
+                "(progn (def h (with-fuel 109000 (spawn-thread \"1\" nil 5000))) \
                  (with-fuel 100 (channel-recv h) (kernel-fuel-remaining)))",
                 &env,
             );
-            assert_eq!(out, (100 - 3 - 2).to_string());
+            assert_eq!(out, (100 - 3 - 2 - 2).to_string());
         });
     }
 }

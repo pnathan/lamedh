@@ -193,7 +193,9 @@ pub fn print_limited(val: &LispVal, max_chars: usize) -> String {
                 }
                 LispVal::Struct(s) => {
                     let mut seq = vec![Task::Text(format!("#S({}", s.type_name))];
-                    for f in &s.fields {
+                    // Each field prints at least its space.
+                    let room = max_chars.saturating_sub(out.chars).saturating_add(1);
+                    for f in s.fields.iter().take(room) {
                         seq.push(Task::Text(" ".to_string()));
                         seq.push(Task::Val(f.clone()));
                     }
@@ -228,8 +230,7 @@ pub fn print_limited(val: &LispVal, max_chars: usize) -> String {
                     out.push("\"");
                 }
                 LispVal::Symbol(s) => {
-                    let name = s.borrow().name.clone();
-                    out.push(&name);
+                    out.push(&s.borrow().name);
                 }
                 other => {
                     let s = print(other);

@@ -6,6 +6,23 @@ pub(super) fn apply(
     args: &[LispVal],
     env: &Shared<Environment>,
 ) -> Result<LispVal, LispError> {
+    if let LispVal::Builtin(op) = func
+        && super::core::kernel_fuel_armed()
+    {
+        // The size price of the builtin (docs/fuel.md F2).
+        let after = super::prices::before(op, args, env)?;
+        let result = apply_unpriced(func, args, env);
+        super::prices::after(after, &result)?;
+        return result;
+    }
+    apply_unpriced(func, args, env)
+}
+
+fn apply_unpriced(
+    func: &LispVal,
+    args: &[LispVal],
+    env: &Shared<Environment>,
+) -> Result<LispVal, LispError> {
     match func {
         LispVal::Builtin(builtin) => match builtin {
             BuiltinFunc::Plus
@@ -2275,7 +2292,7 @@ pub(super) fn apply(
                     }
                     new_env.set_id(*id, arg.clone());
                 }
-                let rest_args = vec_to_list(args[lambda.params.len()..].to_vec());
+                let rest_args = rest_list(args[lambda.params.len()..].to_vec())?;
                 if lambda.dynamic_params.contains(&rest_param_id)
                     && let Some(sym) = new_env.symbol_by_id(rest_param_id)
                 {
@@ -2422,7 +2439,7 @@ pub(super) fn apply_owned(
                     }
                     new_env.set_id(*id, arg);
                 }
-                let rest_args = vec_to_list(args.into_vec());
+                let rest_args = rest_list(args.into_vec())?;
                 if lambda.dynamic_params.contains(&rest_param_id)
                     && let Some(sym) = new_env.symbol_by_id(rest_param_id)
                 {
