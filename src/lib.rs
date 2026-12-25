@@ -350,7 +350,7 @@ use std::collections::HashMap;
 use std::fmt;
 use std::fs;
 use std::hash::{Hash, Hasher};
-use std::io::{BufRead, Read, Seek, SeekFrom, Write};
+use std::io::{BufRead, BufReader, Read, Seek, SeekFrom, Write};
 use std::net::{TcpListener, TcpStream, UdpSocket};
 use std::path::{Path, PathBuf};
 
@@ -1842,7 +1842,12 @@ enum PortState {
     /// only `PortState` with TCP-specific out-of-band operations
     /// (`shutdown`/timeouts/peer address); see [`PortObj::tcp_peer_addr`]
     /// and friends below.
-    TcpStream(TcpStream),
+    ///
+    /// Reads are buffered, so that a line read byte by byte does not cost a
+    /// syscall per byte. Writes are NOT buffered (they go straight to the
+    /// socket, with `TCP_NODELAY` set), so a program never has to flush
+    /// before waiting for its peer's reply.
+    TcpStream(BufReader<TcpStream>),
     /// A TLS client stream wrapping a connected TCP port (issue #365, epic
     /// #253), only present with the `net-tls` cargo feature. Not seekable.
     /// Boxed because `rustls::StreamOwned` is large relative to the other
@@ -2013,7 +2018,7 @@ impl PortObj {
             PortState::Stdout(s) => s.lock().write(data),
             PortState::Stderr(s) => s.lock().write(data),
             PortState::HostWriter(w) => w.write(data),
-            PortState::TcpStream(s) => s.write(data),
+            PortState::TcpStream(s) => s.get_mut().write(data),
             #[cfg(feature = "net-tls")]
             PortState::TlsClient(s) => s.write(data),
             #[cfg(feature = "net-tls")]
@@ -2032,7 +2037,7 @@ impl PortObj {
             PortState::Stdout(s) => s.lock().flush(),
             PortState::Stderr(s) => s.lock().flush(),
             PortState::HostWriter(w) => w.flush(),
-            PortState::TcpStream(s) => s.flush(),
+            PortState::TcpStream(s) => s.get_mut().flush(),
             #[cfg(feature = "net-tls")]
             PortState::TlsClient(s) => s.flush(),
             #[cfg(feature = "net-tls")]
@@ -2113,7 +2118,7 @@ impl PortObj {
     ) -> std::io::Result<T> {
         self.require_open()?;
         match &*self.state.borrow() {
-            PortState::TcpStream(s) => f(s),
+            PortState::TcpStream(s) => f(s.get_ref()),
             #[cfg(feature = "net-tls")]
             PortState::TlsClient(s) => f(&s.sock),
             #[cfg(feature = "net-tls")]
@@ -2231,13 +2236,17 @@ impl PortObj {
     /// wraps without changing the port API (`ports:*` and the TLS wrapper
     /// both take/return this same `Port` shape).
     pub(crate) fn tcp_stream(name: impl Into<String>, stream: TcpStream) -> Shared<PortObj> {
+        // Nagle's algorithm holds back a second small write until the first
+        // is acknowledged, and the peer delays that acknowledgement (#984).
+        // Best effort: a socket that refuses the option still works.
+        let _ = stream.set_nodelay(true);
         PortObj::new(
             "tcp-stream",
             name,
             true,
             true,
             false,
-            PortState::TcpStream(stream),
+            PortState::TcpStream(BufReader::new(stream)),
         )
     }
 
@@ -2250,8 +2259,11 @@ impl PortObj {
     /// silently continuing to allow plaintext reads/writes alongside the
     /// TLS session on the same fd. Errors (without consuming the state) if
     /// this port is not an open `TcpStream` port.
+    ///
+    /// Also returns the bytes already read from the socket but not yet by the
+    /// program: they belong to the TLS session and must be fed to it first.
     #[cfg(feature = "net-tls")]
-    pub(crate) fn take_tcp_stream(&self) -> std::io::Result<TcpStream> {
+    pub(crate) fn take_tcp_stream(&self) -> std::io::Result<(TcpStream, Vec<u8>)> {
         self.require_open()?;
         {
             let state = self.state.borrow();
@@ -2261,7 +2273,10 @@ impl PortObj {
         }
         let mut state = self.state.borrow_mut();
         match std::mem::replace(&mut *state, PortState::Closed) {
-            PortState::TcpStream(s) => Ok(s),
+            PortState::TcpStream(s) => {
+                let unread = s.buffer().to_vec();
+                Ok((s.into_inner(), unread))
+            }
             other => {
                 // Restore -- another borrow raced this one between the check
                 // above and here. `PortObj`'s `SharedCell` (a `RefCell`) is
@@ -4694,4 +4709,18 @@ pub fn repl_loop<R: BufRead, W: Write>(
         out_stream.flush()?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tcp_port_tests {
+    use super::PortObj;
+    use std::net::{TcpListener, TcpStream};
+
+    #[test]
+    fn a_tcp_port_has_nagle_off() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let stream = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let port = PortObj::tcp_stream("test", stream);
+        assert!(port.with_tcp_stream("nodelay", |s| s.nodelay()).unwrap());
+    }
 }

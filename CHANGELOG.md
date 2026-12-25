@@ -1,5 +1,14 @@
 # v0.5.1 — unreleased
 
+- **Performance: a request on a reused HTTP connection no longer takes an
+  extra 40 ms or so (#984).** TCP streams now set `TCP_NODELAY`, so a second
+  small write goes out at once instead of waiting for the peer to acknowledge
+  the first, and `http` writes each message head in one piece. TCP reads are
+  buffered, so reading a line no longer costs a syscall per byte. Writes are
+  not buffered: nothing needs a flush that did not need one before. A program
+  that makes many small writes now sends many small packets; join them first
+  if that matters.
+
 - **Breaking: `rplaca`, `rplacd`, `nconc`, `nreverse` and `attrib` are removed
   (#817).** Their names promise to change a list in place, and cons cells are
   immutable, so none of them ever did: `(rplaca x 9)` left `x` as it was. A

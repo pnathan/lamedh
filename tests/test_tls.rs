@@ -376,3 +376,70 @@ fn https_end_to_end_through_http_request() {
     assert_eq!(out, "(200 \"hello world\")", "got: {out}");
     server.join().unwrap();
 }
+
+// ── STARTTLS with the ClientHello already read (#984) ──────────────────
+
+/// TCP reads are buffered, so reading the plaintext line that precedes a
+/// handshake can also take the ClientHello off the socket. The wrap must hand
+/// those bytes to the TLS session.
+#[test]
+#[allow(deprecated)] // the same `ring` provider the library uses
+fn wrap_server_keeps_a_client_hello_that_arrived_with_the_last_plaintext_line() {
+    use rustls::pki_types::{CertificateDer, ServerName, pem::PemObject};
+    use std::io::{Read, Write};
+
+    let pki = make_test_pki();
+    let (tx, rx) = mpsc::channel();
+    let cert = lisp_path(&pki.cert_pem);
+    let key = lisp_path(&pki.key_pem);
+    let server = std::thread::spawn(move || {
+        let env = env_with_tls();
+        grant(&env, &["NET-LISTEN", "READ-FS"]);
+        eval_str("(def $srv (tcp:listen \"127.0.0.1\" 0))", &env).unwrap();
+        let port: u16 = eval_line("(net:address-port (tcp:local-addr $srv))", &env)
+            .parse()
+            .expect("listener port");
+        tx.send(port).unwrap();
+        let code = format!(
+            "(let* ((plain (car (tcp:accept $srv))))
+               (tcp:set-read-timeout! plain 20000)
+               (ports:read-line! plain)
+               (let ((tls (tls:wrap-server plain {cert} {key})))
+                 (ports:write-bytes! tls (ports:read-bytes! tls 5))
+                 (ports:close! tls)
+                 'done))"
+        );
+        assert_eq!(eval_line(&code, &env), "DONE");
+    });
+    let port = rx.recv().expect("server did not report its port");
+
+    let mut roots = rustls::RootCertStore::empty();
+    roots
+        .add(CertificateDer::from_pem_file(&pki.ca_pem).expect("read CA"))
+        .expect("trust CA");
+    let config = rustls::ClientConfig::builder_with_provider(std::sync::Arc::new(
+        rustls::crypto::ring::default_provider(),
+    ))
+    .with_safe_default_protocol_versions()
+    .expect("protocol versions")
+    .with_root_certificates(roots)
+    .with_no_client_auth();
+    let name = ServerName::try_from("localhost").expect("server name");
+    let mut conn =
+        rustls::ClientConnection::new(std::sync::Arc::new(config), name).expect("client");
+
+    let mut first = b"STARTTLS\n".to_vec();
+    conn.write_tls(&mut first).expect("ClientHello");
+    let mut sock = std::net::TcpStream::connect(("127.0.0.1", port)).expect("connect");
+    sock.set_read_timeout(Some(std::time::Duration::from_secs(20)))
+        .unwrap();
+    sock.write_all(&first)
+        .expect("send line and ClientHello together");
+
+    let mut tls = rustls::StreamOwned::new(conn, sock);
+    tls.write_all(b"hello").expect("handshake and send");
+    let mut reply = [0u8; 5];
+    tls.read_exact(&mut reply).expect("echo");
+    assert_eq!(&reply, b"hello");
+    server.join().unwrap();
+}

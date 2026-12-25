@@ -415,8 +415,22 @@ mod real {
         who: &str,
         conn: rustls::ClientConnection,
         sock: TcpStream,
+        unread: &[u8],
     ) -> Result<rustls::StreamOwned<rustls::ClientConnection, TcpStream>, LispError> {
         let mut stream = rustls::StreamOwned::new(conn, sock);
+        let mut unread = unread;
+        while !unread.is_empty() {
+            stream
+                .conn
+                .read_tls(&mut unread)
+                .and_then(|_| {
+                    stream
+                        .conn
+                        .process_new_packets()
+                        .map_err(std::io::Error::other)
+                })
+                .map_err(|e| classify_handshake_io_error(env, who, e))?;
+        }
         while stream.conn.is_handshaking() {
             if let Err(e) = stream.conn.complete_io(&mut stream.sock) {
                 return Err(classify_handshake_io_error(env, who, e));
@@ -430,8 +444,22 @@ mod real {
         who: &str,
         conn: rustls::ServerConnection,
         sock: TcpStream,
+        unread: &[u8],
     ) -> Result<rustls::StreamOwned<rustls::ServerConnection, TcpStream>, LispError> {
         let mut stream = rustls::StreamOwned::new(conn, sock);
+        let mut unread = unread;
+        while !unread.is_empty() {
+            stream
+                .conn
+                .read_tls(&mut unread)
+                .and_then(|_| {
+                    stream
+                        .conn
+                        .process_new_packets()
+                        .map_err(std::io::Error::other)
+                })
+                .map_err(|e| classify_handshake_io_error(env, who, e))?;
+        }
         while stream.conn.is_handshaking() {
             if let Err(e) = stream.conn.complete_io(&mut stream.sock) {
                 return Err(classify_handshake_io_error(env, who, e));
@@ -498,14 +526,14 @@ mod real {
 
         let conn = rustls::ClientConnection::new(config, server_name)
             .map_err(|e| tls_error(env, who, "TLS-CONFIG", &e.to_string()))?;
-        let tcp = port
+        let (tcp, unread) = port
             .take_tcp_stream()
             .map_err(|e| tls_error(env, who, "OTHER", &e.to_string()))?;
         let name = tcp
             .peer_addr()
             .map(|a| a.to_string())
             .unwrap_or_else(|_| hostname.clone());
-        let stream = drive_client_handshake(env, who, conn, tcp)?;
+        let stream = drive_client_handshake(env, who, conn, tcp, &unread)?;
         Ok(LispVal::Port(crate::PortObj::tls_client(name, stream)))
     }
 
@@ -563,14 +591,14 @@ mod real {
 
         let conn = rustls::ServerConnection::new(Arc::new(config))
             .map_err(|e| tls_error(env, who, "TLS-CONFIG", &e.to_string()))?;
-        let tcp = port
+        let (tcp, unread) = port
             .take_tcp_stream()
             .map_err(|e| tls_error(env, who, "OTHER", &e.to_string()))?;
         let name = tcp
             .peer_addr()
             .map(|a| a.to_string())
             .unwrap_or_else(|_| "tls-server".to_string());
-        let stream = drive_server_handshake(env, who, conn, tcp)?;
+        let stream = drive_server_handshake(env, who, conn, tcp, &unread)?;
         Ok(LispVal::Port(crate::PortObj::tls_server(name, stream)))
     }
 
