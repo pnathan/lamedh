@@ -605,6 +605,25 @@ pub(super) fn check_bindable(name: &str, context: &str) -> Result<(), LispError>
     }
 }
 
+/// [`check_bindable`] for a form that writes a global binding: also reject the
+/// name a guard fence locks while one is active (#783). The write itself is
+/// refused in `environment.rs`; this turns the refusal into an error.
+pub(super) fn check_definable(name: &str, context: &str) -> Result<(), LispError> {
+    check_bindable(name, context)?;
+    if name == crate::environment::LOCKED_CHECK && inside_fence() {
+        return Err(locked_error(context));
+    }
+    Ok(())
+}
+
+/// The error for a refused write to the name a fence locks.
+pub(super) fn locked_error(context: &str) -> LispError {
+    LispError::Generic(format!(
+        "{context}: cannot rebind {} inside a with-fuel or with-capabilities fence",
+        crate::environment::LOCKED_CHECK
+    ))
+}
+
 /// Reject unsupported lambda-list keywords (`&OPTIONAL`, `&KEY`, ...) so they
 /// fail loudly at definition time instead of silently becoming parameters
 /// literally named `&OPTIONAL` (issue #242). Callers handle `&REST` before
