@@ -1371,20 +1371,31 @@ tag. The cons is the CL catch tag, because a Lamedh tag is compared by value.")
       (when (paid-equal (car frame) tag) (throw frame value)))
     (lamedh-error (format nil "throw: no catch for tag ~A" (err-val tag)))))
 
+(defun run-cleanup (form env)
+  "Evaluate a cleanup form of UNWIND-PROTECT. An error, throw or other exit out
+of it is discarded (KERNEL.md Part VI). True if it ran out of fuel, which is not
+discarded (docs/fuel.md F4)."
+  (let ((exhausted nil))
+    (block cleanup
+      (unwind-protect
+           (handler-case (leval form env)
+             (lamedh-fuel-exhausted () (setf exhausted t))
+             ((or error storage-condition) () nil))
+        ;; RETURN-FROM here stops whatever is leaving: a throw of the program,
+        ;; but not the end of the process.
+        (unless sb-sys:*exit-in-progress* (return-from cleanup))))
+    exhausted))
+
 (defspecial "UNWIND-PROTECT" (args env whole)
   (declare (ignore whole))
-  (done
-   (unwind-protect (leval (car args) env)
-     ;; Every cleanup form runs. An error or exit out of one is discarded, and
-     ;; the body's outcome stands (KERNEL.md Part VI). RETURN-FROM in a cleanup
-     ;; form of the host's own UNWIND-PROTECT stops whatever is leaving.
-     (dolist (f (cdr args))
-       (block cleanup
-         (unwind-protect (leval f env)
-           (return-from cleanup))))
-     ;; Exhaustion is not discarded, whether the body or a cleanup form ran
-     ;; out: it goes on to the fence (docs/fuel.md F4).
-     (when (fuel-exhausted-p) (error 'lamedh-fuel-exhausted)))))
+  (let ((exhausted nil))
+    (done
+     (unwind-protect (leval (car args) env)
+       ;; Every cleanup form runs, and the body's outcome stands unless one of
+       ;; them exhausts the budget.
+       (dolist (f (cdr args))
+         (when (run-cleanup f env) (setf exhausted t)))
+       (when exhausted (error 'lamedh-fuel-exhausted))))))
 
 (defun lamedh-condition-lisp-value (c)
   (lamedh-condition-value c))

@@ -294,3 +294,13 @@
 (print (outcomes (lambda () (unwind-protect (unwind-protect 1 (while t 1)) (ran! 2))) 0 40))
 (print (outcomes (lambda () (eval '(unwind-protect 1 (while t 1) (ran! 2)))) 0 40))
 (print (outcomes (lambda () (progn (with-fuel 8 (unwind-protect 1 (ran! 2) (ran! 3))) (ran! 'beyond))) 0 40))
+
+;; An unwind-protect inside a cleanup form that runs on the allowance ends normally.
+(def ran ())
+(def inner (lambda () (handler-case (with-fuel 1000 (unwind-protect (while t 1)
+  (progn (unwind-protect 1 (ran! 1)) (ran! 2)) (ran! 3))) (error (e) 'out))))
+(print (inner))
+(print ran)
+;; A cleanup form sees what the one before it did to a local variable.
+(print ((lambda (x) (unwind-protect x (setq x 5) (ran! x))) 1))
+(print ran)

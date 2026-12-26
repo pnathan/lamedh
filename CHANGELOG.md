@@ -39,9 +39,9 @@
 - **Exhaustion inside a cleanup form of `unwind-protect` ends the fence (#809).**
   If the budget ran out there after the body had ended, the Rust and Lean hosts
   discarded it as they discard an error, and the code went on, on the cleanup
-  allowance. In the SBCL and assembly hosts an error in a cleanup form no longer
-  replaces the outcome of the body, and no longer stops the forms after it, as
-  `KERNEL.md` says.
+  allowance. In the SBCL and assembly hosts an error, a `throw` or another exit out of
+  a cleanup form no longer replaces the outcome of the body, and no longer stops
+  the forms after it, as `KERNEL.md` says.
 - **The assembly host has fuel (#809).** `with-fuel`, `kernel-fuel-set!`,
   `kernel-fuel-remaining` and the price list of `docs/fuel.md` work there.
   `lamedh-asm/README.md` lists what can still differ. Without a budget, code that

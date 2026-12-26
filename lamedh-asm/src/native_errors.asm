@@ -61,6 +61,11 @@ invoke_thunk:
 ; cleanup and is discarded; the BARRIER_TAG frame stops it. Exhaustion
 ; passes the barrier, since it ends the fence (docs/fuel.md F4). The
 ; caller has removed the marker frame, so the barrier has a free slot.
+;
+; Where there are several cleanup forms, the closure runs each in a
+; GUARD_TAG frame right above the barrier ($GUARD, compiler.asm), which
+; stops exhaustion too: the forms after it run on the allowance. The
+; barrier's tag is then SPENT_TAG, and the exhaustion goes on from here.
 global run_cleanup
 run_cleanup:
     push rbx                                  ; compiled code keeps no register
@@ -81,12 +86,22 @@ run_cleanup:
     mov [rel catch_stack_top], rax
     call invoke_thunk
 .ended:                                       ; also where a barrier match lands
-    dec qword [rel catch_stack_top]
+    mov rax, [rel catch_stack_top]
+    dec rax
+    mov [rel catch_stack_top], rax
+    shl rax, 5
+    lea rcx, [rel catch_stack]
+    cmp qword [rcx+rax], SPENT_TAG
     pop rbp
     pop r13
     pop r12
     pop rbx
+    je .exhausted
     ret
+.exhausted:
+    mov rdi, FUEL_TAG
+    mov rsi, IMM_NIL
+    jmp native_throw
 
 ; native_throw(rdi=tag, rsi=value) — never returns. The exact same
 ; catch-stack search, restore, and jump compile_throw's *generated*
@@ -135,7 +150,11 @@ native_throw:
     je .match
     cmp rcx, FUEL_TAG
     je .leave_fence
+    cmp rcx, GUARD_TAG
+    je .guard
     cmp rcx, BARRIER_TAG
+    je .barrier
+    cmp rcx, SPENT_TAG
     je .barrier
 
     push rdx                                  ; frame_addr — caller-saved,
@@ -162,6 +181,11 @@ native_throw:
     mov [rel catch_stack_top], r13
     call fuel_leave
     jmp .continue_search
+.guard:
+    cmp rbx, FUEL_TAG
+    jne .match
+    mov qword [rdx-32], SPENT_TAG             ; the barrier is the frame below
+    jmp .match
 .barrier:
     ; run_cleanup's frame: only exhaustion passes.
     cmp rbx, FUEL_TAG

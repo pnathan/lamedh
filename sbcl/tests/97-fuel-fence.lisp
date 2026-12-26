@@ -175,3 +175,8 @@
   (assert-equal
     (handler-case (unwind-protect (error "body") (error "cleanup")) (error (e) (ff-message e)))
     "body"))
+(deftest ff-unwind-protect-in-a-cleanup-form-ends-normally
+  (assert-equal
+    (ff-cleanup (lambda ()
+      (unwind-protect (while t 1) (progn (unwind-protect 1 2) (setq ff-ran 'after)))))
+    '(out after)))
