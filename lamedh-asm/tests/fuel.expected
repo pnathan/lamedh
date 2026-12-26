@@ -1,0 +1,61 @@
+grant: 981
+caller keeps 1/64: 995
+exhausted inside: fuel exhausted (kernel step budget)
+errorset: OUTER
+caller goes on: 895
+throw out: 991
+error out: 991
+lowered: 506
+raise: kernel-fuel-set!: cannot widen or disarm inside a fuel fence
+disarm: kernel-fuel-set!: cannot widen or disarm inside a fuel fence
+negative: ERROR
+outside: ()
+own budget: 8993
+disarmed: ()
+effect: 3
+allowance: 253
+allowance in a fence: 45
+allowance spent: UNSET
+expansion: STOPPED
+compiler works after it: 1
+mapcar: STOPPED
+sort: STOPPED
+array: STOPPED
+iota: STOPPED
+empty for: STOPPED
+tail call: STOPPED
+capabilities: STOPPED
+internal form: UNKNOWN
+defun: 2
+defmacro: 2
+eval: 10
+eval of a macro call: 26
+for: 51
+dolist: 69
+dotimes: 14
+quasiquote: 17
+incf: 10
+rest: 12
+eq: 6
+assoc: 10
+append: 7
+apply: 7
+sort: 39
+subst: 21
+concat: 6
+princ-to-string: 8
+read-from-string: 7
+table: 16
+putp: 12
+null: 7
+equal: 114
+member: 129
+length: 86
+reverse: 77
+max: 389
+filter: 261
+every: 73
+<=: 41
+abs: 14
+plist: (3 2)
+sort asks: ((4 3) (2 3) (2 1) (4 2) (4 5) (1 3))

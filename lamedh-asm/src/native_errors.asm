@@ -11,9 +11,13 @@
 ; before being switched over to the real thing too.
 
 %include "src/tags.inc"
+%include "src/fuel.inc"
 %include "src/syscalls.inc"
 
 extern catch_stack
+extern fuel_leave
+extern fuel_cleanup
+extern fuel_report_unfenced
 extern catch_stack_top
 extern handler_case_tag
 extern make_error
@@ -103,6 +107,10 @@ native_throw:
     mov rcx, [rdx]                          ; rcx = this frame's tag
     cmp rcx, rbx
     je .match
+    cmp rcx, FUEL_TAG
+    je .leave_fence
+    cmp rcx, BARRIER_TAG
+    je .barrier
 
     push rdx                                  ; frame_addr — caller-saved,
     call unwind_protect_marker_tag              ; must survive this call
@@ -115,6 +123,8 @@ native_throw:
     ; it) before firing its cleanup — see the comment above this
     ; routine for why the ordering matters.
     mov [rel catch_stack_top], r13
+    cmp rbx, FUEL_TAG
+    je .exhausted_cleanup
     push rbx                                    ; invoke_thunk runs
     push r12                                      ; arbitrary compiled
     push r13                                        ; Lamedh code, which
@@ -129,6 +139,40 @@ native_throw:
 .continue_search:
     mov rax, r13                            ; continue searching below this one
     jmp .loop
+.leave_fence:
+    ; Any other exit through a with-fuel form closes its fence: what the
+    ; fence spent is subtracted from the enclosing budget (fuel.asm).
+    mov [rel catch_stack_top], r13
+    call fuel_leave
+    jmp .continue_search
+.barrier:
+    ; Cleanup that runs because of exhaustion cannot leave by a throw of
+    ; its own: the throw ends that cleanup and is discarded. Exhaustion
+    ; of the cleanup allowance does pass, since it ends the same fence.
+    cmp rbx, FUEL_TAG
+    je .continue_search
+    jmp .match
+.exhausted_cleanup:
+    cmp qword [rel fuel_cleanup], 2
+    je .continue_search                       ; the allowance is spent (F6)
+    mov rdi, [rdx+8]                          ; the cleanup closure
+    push rbx
+    push r12
+    push r13
+    ; The barrier frame takes the slot that the marker had.
+    mov qword [rdx], BARRIER_TAG
+    mov [rdx+8], rbp
+    mov [rdx+16], rsp
+    mov qword [rdx+24], .cleanup_done
+    lea rax, [r13+1]
+    mov [rel catch_stack_top], rax
+    call invoke_thunk
+.cleanup_done:                                ; also where a barrier match lands
+    pop r13
+    pop r12
+    pop rbx
+    mov [rel catch_stack_top], r13
+    jmp .continue_search
 .match:
     ; count = index + 1 (pre-bumped): resume lands in CATCH's shared
     ; epilogue, which always does its own "-1" on the way out, matching
@@ -143,6 +187,8 @@ native_throw:
     mov rax, r12                                    ; thrown value
     jmp rdi
 .unmatched:
+    cmp rbx, FUEL_TAG
+    je fuel_report_unfenced                 ; a budget outside every fence
     ; No CATCH/HANDLER-CASE/ERRORSET frame matched. This used to be a
     ; bare int3 — a SIGTRAP with no text at all, indistinguishable from
     ; any other trap in the binary, so a user whose program called an

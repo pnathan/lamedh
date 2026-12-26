@@ -82,15 +82,6 @@ error/make-error-data
 cap/feature-denied-in-fresh-env
 cap/with-capabilities-cannot-widen
 
-# Fuel primitives are missing ("not a function: KERNEL-FUEL-SET!"; the nested
-# with-fuel cases also error), and an infinite loop under with-fuel never
-# terminates (the runner times out).
-fuel/set-then-disarm
-fuel/nested-fence-attenuates
-fuel/nested-spend-debits-outer
-fuel/exhaustion-not-caught-inside-fence
-fuel/lower-inside-fence-allowed
-
 # Mixed int/float comparison: lamedh-asm still compares the pair as f64;
 # KERNEL.md Part V requires an exact comparison (#516).
 num/compare-mixed-pair-exact

@@ -36,6 +36,18 @@
   units, so a program under a budget stops where it stops in the Rust host.
   `lean/README.md` lists the counts that can still differ. A macro call among the
   operands of an operative is now expanded with the code around it there too.
+- **The assembly host has fuel (#809).** `with-fuel`, `kernel-fuel-set!`,
+  `kernel-fuel-remaining` and the price list of `docs/fuel.md` work there.
+  `lamedh-asm/README.md` lists what can still differ. Without a budget, code that
+  mostly calls functions runs about 6 to 13% slower.
+- **The assembly host agrees with the Rust host in more places (#809).** `delete`
+  removes only the first match, `plist` lists entries in the order they were
+  added, `sort` compares in the order that `docs/fuel.md` fixes, `dotimes` takes a
+  result form, a documentation string in a `defun` is not part of its body, and
+  `expt` with a large exponent no longer recurses once per unit. A
+  cleanup form of `unwind-protect` that signals an error is not run again.
+  **Breaking** there: names that start with `$` in its prelude, except those the
+  Rust host has too, cannot be used by a program.
 - **In Lean Lamedh, `macroexpand` expands one step, and sees the macros of its
   caller (#809).** It expanded until no macro call was left, and saw only global
   macros. `defstruct-typed` defines its functions where it is evaluated, not
