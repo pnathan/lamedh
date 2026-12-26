@@ -52,6 +52,9 @@
   of a field that does not exist signals an error, and integer division is right
   for dividends near the ends of the fixnum range; before, each of these
   could run forever.
+  `prog` variables start as `()`, a `prog` can have any number of labels, `go`s and
+  `return`s, `go` to a missing label signals an error, and 65536 handlers can be
+  open at once instead of 256.
   **Breaking** there: names that start with `$` in its prelude, except those the
   Rust host has too, cannot be used by a program.
 - **In Lean Lamedh, `macroexpand` expands one step, and sees the macros of its

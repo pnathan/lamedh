@@ -377,15 +377,16 @@ current_scope: dq IMM_NIL     ; compile-time lexical scope: a list of
 section .bss
 align 8
 ; The non-local-exit primitive CATCH/THROW is built on: a fixed-depth
-; stack of installed catch points. Each 32-byte frame is
+; stack of installed catch points (emit_catch_check). Each 32-byte frame is
 ; [0]=tag [8]=saved rbp [16]=saved rsp [24]=resume target. THROW walks
 ; it from the top for an EQ tag match, then restores rbp/rsp to that
 ; frame's saved state and jumps to its resume point with the thrown
 ; value in rax — an ordinary longjmp, expressible because nothing here
 ; answers to a C ABI's notion of what may cross a call boundary.
+%define CATCH_STACK_MAX 65536
 global catch_stack
 global catch_stack_top
-catch_stack: resb (256 * 32)
+catch_stack: resb (CATCH_STACK_MAX * 32)
 catch_stack_top: resq 1
 
 ; Host-side scratch cell for compile_lambda's &REST handling: holds the
@@ -6588,6 +6589,7 @@ compile_catch:
     lea rsi, [rel catch_stack_top]
     mov dil, REG_RAX
     call emit_load_mem64                       ; target: rax = top
+    call emit_catch_check
     mov edi, 32
     call emit_imul_rax_imm32                        ; target: rax = top*32
     lea rax, [rel catch_stack]
@@ -6782,6 +6784,26 @@ emit_pop_catch_frame:
     mov dil, REG_RAX
     jmp emit_pop_reg
 
+; emit_catch_check(): with catch_stack_top in target rax, ends the process
+; as a full native stack does when the catch stack has no free frame.
+extern catch_stack_full
+emit_catch_check:
+    mov rdi, 0x48                        ; cmp rax, imm32
+    call emit8
+    mov rdi, 0x3D
+    call emit8
+    mov edi, CATCH_STACK_MAX
+    call emit32
+    mov rdi, 0x72                        ; jb over the 12 bytes below
+    call emit8
+    mov rdi, 12
+    call emit8
+    lea rsi, [rel catch_stack_full]
+    mov dil, REG_RAX
+    call emit_mov_reg_imm64
+    mov dil, REG_RAX
+    jmp emit_call_reg
+
 ; emit_install_catch_frame(rdi = host-known tag value) -> rax =
 ; address of the resume-target placeholder's imm64 operand (patch it
 ; with patch_imm64 once the real resume label is known — same
@@ -6802,6 +6824,7 @@ emit_install_catch_frame:
     lea rsi, [rel catch_stack_top]
     mov dil, REG_RAX
     call emit_load_mem64
+    call emit_catch_check
     mov edi, 32
     call emit_imul_rax_imm32
     lea rax, [rel catch_stack]
@@ -7235,6 +7258,7 @@ compile_unwind_protect:
     lea rsi, [rel catch_stack_top]
     mov dil, REG_RAX
     call emit_load_mem64                                          ; target rax = top
+    call emit_catch_check
     mov edi, 32
     call emit_imul_rax_imm32
     lea rax, [rel catch_stack]
@@ -7390,6 +7414,8 @@ name_size_h: db "$H"
 name_size_b: db "$B"
 msg_with_fuel: db "with-fuel requires a budget and body"
 msg_with_fuel_len: equ $ - msg_with_fuel
+msg_go_label: db "GO: label not found in PROG"
+msg_go_label_len: equ $ - msg_go_label
 msg_operands: db "wrong number of arguments"
 msg_operands_len: equ $ - msg_operands
 ; Special forms: they cost 1, with no unit for the operator.
@@ -7991,29 +8017,22 @@ compile_return_from:
 ; every GO/RETURN written directly inside the PROG that owns them)
 ; without that cost, and is honestly narrower where it diverges.
 ;
-; compile_prog reserves a small host-side (compile-time only, not
-; target-runtime) scratch buffer on its own machine stack frame:
-; labels_seen (symbol -> address, filled in as each label is reached),
-; pending_gos (site -> label symbol, one per GO — resolved in one pass
-; once every label in the body has been seen), and pending_returns
-; (site only — every RETURN converges on the same exit point, patched
-; once that is known). Fixed 32-entry capacity each; PROG bodies
-; needing more silently degrade (a v0 bound, same spirit as
-; catch_stack's own fixed 256 frames) rather than growing dynamically.
-%define PROG_LABELS_CAP 32
-%define PROG_GOS_CAP 32
-%define PROG_RETURNS_CAP 32
-%define PROG_LABELS_OFF 0
-%define PROG_GOS_OFF 512
-%define PROG_RETURNS_OFF 1024
-%define PROG_LABELS_COUNT_OFF 1280
-%define PROG_GOS_COUNT_OFF 1288
-%define PROG_RETURNS_COUNT_OFF 1296
+; compile_prog keeps a small context on its own machine stack frame, at
+; compile time only: its item list, in which a GO looks its label up;
+; labels, a list of (symbol . address), filled in as each label is
+; reached; gos, a list of (label . site), resolved in one pass once every
+; label has an address; and returns, a list of sites, since every RETURN
+; converges on the same exit point. Addresses are kept as fixnums. The
+; collector finds the lists here, as it scans the host stack.
+%define PROG_ITEMS_OFF 0
+%define PROG_LABELS_OFF 8
+%define PROG_GOS_OFF 16
+%define PROG_RETURNS_OFF 24
 ; Frame slots (displacements from rbp) that hold catch_stack_top and rsp as
 ; they were where the PROG starts.
-%define PROG_CATCH_SLOT_OFF 1304
-%define PROG_RSP_SLOT_OFF 1312
-%define PROG_CTX_SIZE 1320
+%define PROG_CATCH_SLOT_OFF 32
+%define PROG_RSP_SLOT_OFF 40
+%define PROG_CTX_SIZE 48
 
 ; emit_prog_unwind(rdi = the PROG's context): emitted before the jump of a
 ; GO or RETURN. The jump can leave any number of catch frames (a handler,
@@ -8075,10 +8094,11 @@ compile_prog:
     mov rdi, rax
     mov rsi, r14
     call frame_lookup
-    mov esi, eax
-    mov rax, IMM_NIL
+    push rax                          ; its slot
+    mov rsi, IMM_NIL
     mov dil, REG_RAX
     call emit_mov_reg_imm64
+    pop rsi
     mov dil, REG_RAX
     call emit_store_local
     mov rdi, rbx
@@ -8115,9 +8135,10 @@ compile_prog:
 
     sub rsp, PROG_CTX_SIZE                               ; [buffer, old_frame_depth, old_scope, k]
     mov rax, rsp                                           ; buffer address
-    mov qword [rax+PROG_LABELS_COUNT_OFF], 0
-    mov qword [rax+PROG_GOS_COUNT_OFF], 0
-    mov qword [rax+PROG_RETURNS_COUNT_OFF], 0
+    mov [rax+PROG_ITEMS_OFF], r13
+    mov qword [rax+PROG_LABELS_OFF], IMM_NIL
+    mov qword [rax+PROG_GOS_OFF], IMM_NIL
+    mov qword [rax+PROG_RETURNS_OFF], IMM_NIL
     mov [rax+PROG_CATCH_SLOT_OFF], r14
     sub r14, 8
     mov [rax+PROG_RSP_SLOT_OFF], r14
@@ -8149,19 +8170,18 @@ compile_prog:
     cmp qword [rax], HDR_SYMBOL
     jne .ordinary_item
 
-    ; label item: record {symbol, this address} in labels_seen.
+    ; label item: record (symbol . this address). Of two labels with the
+    ; same name the later one counts, as in the reference.
     call codegen_here
-    mov r13, rax
-    mov rax, [current_prog_ctx]
-    mov rcx, [rax+PROG_LABELS_COUNT_OFF]
-    cmp rcx, PROG_LABELS_CAP
-    jae .item_loop
-    mov rdx, rcx
-    shl rdx, 4
-    mov [rax+PROG_LABELS_OFF+rdx], r12
-    mov [rax+PROG_LABELS_OFF+rdx+8], r13
-    inc rcx
-    mov [rax+PROG_LABELS_COUNT_OFF], rcx
+    lea rsi, [rax*4]
+    mov rdi, r12
+    call cons
+    mov rdi, rax
+    mov rcx, [current_prog_ctx]
+    mov rsi, [rcx+PROG_LABELS_OFF]
+    call cons
+    mov rcx, [current_prog_ctx]
+    mov [rcx+PROG_LABELS_OFF], rax
     jmp .item_loop
 
 .ordinary_item:
@@ -8171,45 +8191,33 @@ compile_prog:
     jmp .item_loop
 .items_done:
 
-    ; --- resolve every pending GO against the now-complete label table ---
+    ; --- resolve every pending GO: compile_go checked that its label is
+    ; an item, so it has an address now ---
     mov rbx, [current_prog_ctx]
-    xor r12, r12                    ; scan index over pending_gos
+    mov r12, [rbx+PROG_GOS_OFF]
 .resolve_gos_loop:
-    mov rcx, [rbx+PROG_GOS_COUNT_OFF]
-    cmp r12, rcx
-    jae .resolve_gos_done
-    mov rdx, r12
-    shl rdx, 4
-    mov r13, [rbx+PROG_GOS_OFF+rdx]           ; site
-    mov r14, [rbx+PROG_GOS_OFF+rdx+8]           ; target label symbol
-    xor r15, r15                                  ; scan index over labels_seen
-.find_label_loop:
-    mov rax, [rbx+PROG_LABELS_COUNT_OFF]
-    cmp r15, rax
-    jae .next_go                                    ; unknown label: v0
-                                                     ; leaves this GO's
-                                                     ; displacement at
-                                                     ; its 0 placeholder
-                                                     ; (falls through to
-                                                     ; the next
-                                                     ; instruction)
-                                                     ; rather than
-                                                     ; trapping — see
-                                                     ; README
-    mov rdx, r15
-    shl rdx, 4
-    cmp qword [rbx+PROG_LABELS_OFF+rdx], r14
-    je .label_found
-    inc r15
-    jmp .find_label_loop
-.label_found:
-    mov rdx, r15
-    shl rdx, 4
-    mov rsi, [rbx+PROG_LABELS_OFF+rdx+8]
+    cmp r12, IMM_NIL
+    je .resolve_gos_done
+    mov rdi, r12
+    call car
+    mov r13, rax                               ; (label . site)
     mov rdi, r13
+    call car
+    mov rdi, rax
+    mov rsi, [rbx+PROG_LABELS_OFF]
+    call frame_lookup
+    mov rsi, rax
+    UNTAG_FIXNUM rsi
+    push rsi
+    mov rdi, r13
+    call cdr
+    mov rdi, rax
+    UNTAG_FIXNUM rdi
+    pop rsi
     call patch_rel32
-.next_go:
-    inc r12
+    mov rdi, r12
+    call cdr
+    mov r12, rax
     jmp .resolve_gos_loop
 .resolve_gos_done:
 
@@ -8221,17 +8229,19 @@ compile_prog:
     mov r12, rax                       ; exit address
 
     mov rbx, [current_prog_ctx]
-    xor r13, r13
+    mov r13, [rbx+PROG_RETURNS_OFF]
 .patch_returns_loop:
-    mov rcx, [rbx+PROG_RETURNS_COUNT_OFF]
-    cmp r13, rcx
-    jae .patch_returns_done
-    mov rdx, r13
-    shl rdx, 3
-    mov rdi, [rbx+PROG_RETURNS_OFF+rdx]
+    cmp r13, IMM_NIL
+    je .patch_returns_done
+    mov rdi, r13
+    call car
+    mov rdi, rax
+    UNTAG_FIXNUM rdi
     mov rsi, r12
     call patch_rel32
-    inc r13
+    mov rdi, r13
+    call cdr
+    mov r13, rax
     jmp .patch_returns_loop
 .patch_returns_done:
 
@@ -8270,6 +8280,21 @@ compile_go:
     call cadr
     mov rbx, rax                  ; label symbol
 
+    ; The label must be an item of this PROG.
+    mov rdi, [r12+PROG_ITEMS_OFF]
+.find_label:
+    cmp rdi, IMM_NIL
+    je .no_label
+    push rdi
+    call car
+    pop rdi
+    cmp rax, rbx
+    je .label_exists
+    call cdr
+    mov rdi, rax
+    jmp .find_label
+.label_exists:
+
     ; Same reasoning as WHILE's back edge: a PROG/GO loop is this
     ; kernel's other unbounded, call-free allocation site. The label a
     ; GO targets is resolved after the fact (it may be forward or
@@ -8280,17 +8305,41 @@ compile_go:
     mov rdi, r12
     call emit_prog_unwind
     call emit_jmp32
-    mov rcx, rax                    ; site
-
-    mov rdx, [r12+PROG_GOS_COUNT_OFF]
-    cmp rdx, PROG_GOS_CAP
-    jae .out
-    mov rsi, rdx
-    shl rsi, 4
-    mov [r12+PROG_GOS_OFF+rsi], rcx
-    mov [r12+PROG_GOS_OFF+rsi+8], rbx
-    inc rdx
-    mov [r12+PROG_GOS_COUNT_OFF], rdx
+    lea rsi, [rax*4]                ; site
+    mov rdi, rbx
+    call cons
+    mov rdi, rax
+    mov rsi, [r12+PROG_GOS_OFF]
+    call cons
+    mov [r12+PROG_GOS_OFF], rax
+    jmp .out
+.no_label:
+    ; (ERROR message (QUOTE label)) when the GO runs. The PROG signals it,
+    ; so handlers inside the PROG do not see it.
+    mov rdi, r12
+    call emit_prog_unwind
+    mov rdi, kw_quote
+    mov rsi, 5
+    call intern_symbol
+    mov rdi, rax
+    mov rsi, rbx
+    call build_list2
+    mov rbx, rax
+    lea rdi, [rel msg_go_label]
+    mov rsi, msg_go_label_len
+    call make_string
+    mov rdi, rax
+    mov rsi, rbx
+    call build_list2
+    mov rbx, rax
+    mov rdi, kw_error
+    mov rsi, 5
+    call intern_symbol
+    mov rdi, rax
+    mov rsi, rbx
+    call cons
+    mov rdi, rax
+    call compile_unpaid
     jmp .out
 .no_prog:
     mov rdi, 0xCC
@@ -8337,16 +8386,10 @@ compile_return:
     mov rdi, r12
     call emit_prog_unwind
     call emit_jmp32
-    mov rcx, rax                          ; site
-
-    mov rdx, [r12+PROG_RETURNS_COUNT_OFF]
-    cmp rdx, PROG_RETURNS_CAP
-    jae .out
-    mov rsi, rdx
-    shl rsi, 3
-    mov [r12+PROG_RETURNS_OFF+rsi], rcx
-    inc rdx
-    mov [r12+PROG_RETURNS_COUNT_OFF], rdx
+    lea rdi, [rax*4]                      ; site
+    mov rsi, [r12+PROG_RETURNS_OFF]
+    call cons
+    mov [r12+PROG_RETURNS_OFF], rax
     jmp .out
 .no_prog:
     mov rdi, 0xCC

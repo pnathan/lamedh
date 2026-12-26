@@ -816,15 +816,16 @@ into conformance incrementally, tracked honestly rather than silently:
   deliberately rather than "fixed": `(PROG (X) (SETQ X 42) X)` yields
   `NIL`, not `42`, because the trailing `X` is consumed as a label, never
   compiled as an expression. `(GO label)` emits an unconditional jump
-  recorded in a compile-time-only bookkeeping buffer (`current_prog_ctx`,
-  a fixed-capacity scratch area allocated on the *compiler's own* host
+  recorded in a compile-time-only bookkeeping record (`current_prog_ctx`,
+  a few words allocated on the *compiler's own* host
   stack via `sub rsp` for the duration of `compile_prog`, not part of
   the target program's runtime state); every `GO` and `RETURN` is
   resolved in one final backpatching pass after all of a `PROG`'s own
   labels have been seen, so forward and backward jumps need no special
   cases (`(GO LOOP)` jumping backward to re-run the loop body, and
   `(GO SKIP)` jumping forward over code that must never run, are the
-  same mechanism). `(RETURN value)` (value defaults to `NIL`) and
+  same mechanism). A `GO` to a label that its innermost `PROG` does not
+  have signals an error when it runs. `(RETURN value)` (value defaults to `NIL`) and
   falling off the end of the item list both converge on the same exit
   jump target. **v0 scope, narrower than the spec on purpose**: `GO`/
   `RETURN` here are *lexical*, resolved only within the same `PROG`'s
@@ -909,7 +910,8 @@ the program's own forms, which the macro wraps in `($PAID form)`.
 
 - Arguments are evaluated from right to left here, so a program that
   reads the remaining fuel in an argument, or whose arguments have
-  effects, can see another order of charges. The total is the same.
+  effects, can see another order of charges. The total is the same unless
+  an argument leaves the call (`RETURN`, `THROW`, an error).
 - `FORMAT` and `LABELS` are other programs than the reference's, and
   `DOTIMES` does not look for closures in its body, so their expansions
   cost another amount.
@@ -925,7 +927,9 @@ the program's own forms, which the macro wraps in `($PAID form)`.
 - With the reference's `lib/*.lisp` loaded on top, its definitions replace
   the ones here and pay for their own steps.
 - Deep recursion can use up the native stack, which ends the process with
-  exit 139, before a large budget runs out ("v0 limits" below).
+  exit 139, before a large budget runs out ("v0 limits" below). So does a macro
+  whose expansion is, by a quoted constant, a call of itself, and a program
+  that has more than 65536 handlers, cleanups and `CATCH` forms open.
 
 ## Garbage collection
 

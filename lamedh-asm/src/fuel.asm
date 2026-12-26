@@ -46,7 +46,7 @@ extern fuel_outer_mode
 %define FE_COMPILE 40       ; the compiler's own state (compiler_state)
 %define COMPILER_CELLS 9
 %define FE_SIZE    (FE_COMPILE + 8 * COMPILER_CELLS)
-%define FENCE_MAX 256       ; catch_stack holds no more frames than this
+%define FENCE_MAX 256       ; more open fences than this are an error
 
 %define CLEANUP_ALLOWANCE 256
 
