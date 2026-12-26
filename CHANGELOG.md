@@ -34,7 +34,8 @@
 - **Lean Lamedh charges the prices of `docs/fuel.md` (#809).** Builtins cost their
   size there too, new code costs its size when it enters, and a definition costs 2
   units, so a program under a budget stops where it stops in the Rust host.
-  `lean/README.md` lists the counts that can still differ.
+  `lean/README.md` lists the counts that can still differ. A macro call among the
+  operands of an operative is now expanded with the code around it there too.
 - **In Lean Lamedh, `macroexpand` expands one step, and sees the macros of its
   caller (#809).** It expanded until no macro call was left, and saw only global
   macros. `defstruct-typed` defines its functions where it is evaluated, not

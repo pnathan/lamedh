@@ -1,4 +1,5 @@
-;;; The last file of the world: what skin/prices.lisp has to know of the library.
+;;; The last file of the world. From here on the price of a definition is fixed,
+;;; and the names through which a program could run without paying are gone
+;;; (skin/prices.lisp).
 
-;; The fixed price of a definition is for this DEFUN only (docs/fuel.md, F8).
-(setq $k-library-defun defun)
+($k-know-library defun)

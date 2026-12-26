@@ -708,35 +708,7 @@
         (if (arrayp x) ($list->array (mapcar ($k-as (car (cdr type))) ($array->list x)))
             (error (concat "expected array argument, got " (prin1-to-string x)))))
       (lambda (x) x))))))))
-(def defstruct-typed (vau (ops e)
-  (let* ((name (car ops))
-         (fields (mapcar car (cdr ops)))
-         (checks (mapcar (lambda (spec) ($k-as (car (cdr spec)))) (cdr ops)))
-         (named (lambda parts (intern (apply concat parts))))
-         (text (princ-to-string name)))
-    ($charge ($size 'T (cons 'defstruct-typed ops)))
-    ($k-aside (lambda () (record-declare name (cdr ops))))
-    (environment-define (named "MAKE-" text)
-      ($k-price-constructor
-        (lambda vals
-          (if (eq ($k-len vals 0) ($k-len fields 0))
-              (apply $record-new (cons name (mapcar funcall checks vals)))
-              (error (concat "MAKE-" text ": expected " (princ-to-string ($k-len fields 0))
-                             (if (eq ($k-len fields 0) 1) " argument, got " " arguments, got ")
-                             (princ-to-string ($k-len vals 0)))))))
-      e)
-    (mapcar (lambda (field)
-              (let ((i ($k-position "record-ref" () field fields 0)))
-                (environment-define (named text "-" (princ-to-string field))
-                  ($k-price-accessor
-                    (lambda (r)
-                      (if (eq (record-brand r) name)
-                          ($k-nth i (mapcar funcall checks (record-fields r)))
-                          (error (concat "expected struct " text ", got "
-                                         (prin1-to-string r))))))
-                  e)))
-            fields)
-    name)))
+;; DEFSTRUCT-TYPED is in skin/prices.lisp.
 
 ;;; What the library asks of a host about its compiler: there is none here.
 
@@ -744,18 +716,7 @@
 (def compiled-p (lambda (s) ()))
 (def see-type (lambda (s) (list 'unknown)))
 (def see-source (lambda (s) ()))
-;; CHECK-TYPE of an expression, by the portable checker. The host's own
-;; checker writes type names in lower case; these are as the portable one
-;; writes them. A function name is not supported.
-(def check-type (vau (ops e)
-  (let ((form (car ops)))
-    (if (if (symbolp form) t (if ($k-consp form) (eq (car form) 'quote) ()))
-        (error "core error: CHECK-TYPE of a function name is not supported")
-        ($k-aside (lambda ()
-          (let ((verdict (hm-check-expr form)))
-            (if (eq (car verdict) 'checked)
-                (string-downcase (princ-to-string (car (cdr verdict))))
-                (concat "type error: " (car (cdr verdict)))))))))))
+;; CHECK-TYPE is in skin/prices.lisp.
 ;; Core answers for any name; these are the ones that exist.
 (def $k-capabilities
   '(read-fs create-fs temp-fs shell io net-dns net-connect net-listen
@@ -925,7 +886,7 @@
 (def $module-search-paths (lambda () ()))
 (def $k-load (lambda (forms)
   (if ($k-null forms) ()
-      (progn ($k-expand-eval (car forms) $k-global) ($k-load (cdr forms))))))
+      (progn ($k-top (car forms)) ($k-load (cdr forms))))))
 (def $eval-module-source (lambda (name source) ($k-load ($read-all source))))
 
 ;;; (exit [n]) leaves the program: a throw that the runner takes, so unlike the
@@ -953,8 +914,7 @@
       params)))
 (def $k-defun-untyped (vau (ops e)
   (let ((name (if ($k-consp (car ops)) (car (car ops)) (car ops))))
-    ($charge ($size 'T (cons 'defun-typed ops)))
-    ($charge 1)
-    ($k-aside (lambda ()
-      ($k-expand-eval (cons 'defun (cons name (cons ($k-untyped (car (cdr ops))) (cdr (cdr ops))))) e))))))
+    ;; The step of the call below is not in the price.
+    ($charge (- ($size 'T (cons 'defun-typed ops)) 1))
+    ($k-expand-eval (cons 'defun (cons name (cons ($k-untyped (car (cdr ops))) (cdr (cdr ops))))) e))))
 (def defun-typed $k-defun-untyped)

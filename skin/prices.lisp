@@ -13,16 +13,18 @@
 ;; ORIGINAL applied to values that are not quoted, as an operative.
 (def $k-raw (lambda (f) (if ($k-operative-p f) f ($k-unwrap f))))
 ;; F costs (BEFORE ARGS), and (AFTER RESULT) once it has returned.
-(def $k-price (lambda (f before)
+(def $k-price ((lambda (prices) (lambda (f before)
   (let ((g ($k-raw f)))
-    (sethash $k-prices f
+    (sethash prices f
              (lambda args ($charge (before args)) ($k-eval (cons g args)))))))
-(def $k-price-result (lambda (f before after)
+  $k-prices))
+(def $k-price-result ((lambda (prices) (lambda (f before after)
   (let ((g ($k-raw f)))
-    (sethash $k-prices f
+    (sethash prices f
              (lambda args
                ($charge (before args))
                (let ((r ($k-eval (cons g args)))) ($charge (after r)) r))))))
+  $k-prices))
 (def $k-each (lambda (price fs)
   (if ($k-null fs) () (progn (price (car fs)) ($k-each price (cdr fs))))))
 
@@ -58,7 +60,6 @@
   (lambda (f) ($k-price f (lambda (args) ($size 'KEY (car args) ($k-second args)))))
   (list gethash sethash remhash))
 ($k-price-result keys $k-free (lambda (r) ($size 'L r)))
-($k-price-result current-environment $k-free (lambda (r) ($k-len (keys r) 0)))
 (def $k-count (lambda (n) (if (fixp n) (if (< n 0) 0 n) 0)))
 ($k-price array (lambda (args) ($k-count (car args))))
 ($k-price typed-array (lambda (args) ($k-blocks (* 8 ($k-count (car args))))))
@@ -88,12 +89,16 @@
 ;; What DEFSTRUCT-TYPED defines costs what (record-new 'name field...) and
 ;; (record-ref self 'field) cost as a body, and T of an array that is copied.
 (def $k-array-size (lambda (x) (if (arrayp x) ($size 'T x) 0)))
-(def $k-price-constructor (lambda (f)
-  ($k-price f (lambda (args) (+ (+ 3 (* 2 ($k-len args 0))) ($k-total $k-array-size args 0))))
-  f))
-(def $k-price-accessor (lambda (f)
-  ($k-price-result f (lambda (args) 4) $k-array-size)
-  f))
+(def $k-price-constructor ((lambda (price)
+  (lambda (f)
+    (price f (lambda (args) (+ (+ 3 (* 2 ($k-len args 0))) ($k-total $k-array-size args 0))))
+    f))
+  $k-price))
+(def $k-price-accessor ((lambda (price-result)
+  (lambda (f)
+    (price-result f (lambda (args) 4) $k-array-size)
+    f))
+  $k-price-result))
 
 ;;; Text
 
@@ -142,7 +147,8 @@
     ($k-price-result f
       (lambda (args)
         (let* ((text (stringp (car args)))
-               (n ($k-bytes-of (if text (car args) (regex-pattern* (car args)))))
+               (n ($k-bytes-of (if text (car args)
+                                (handler-case (regex-pattern* (car args)) (error (c) ())))))
                (pattern (if (< n 1) 1 n)))
           (+ (if text pattern 0) (* pattern ($size 'B ($k-second args))))))
       $k-result-size))
@@ -176,12 +182,14 @@
 ;;; Builtins that call back. A callback costs what a call of the function costs.
 
 ;; F as a program calls it: the operator that charges its price, if it has one.
-(def $k-priced (lambda (f)
-  (let ((g (gethash $k-prices f))) (if g g f))))
-(def $k-price-caller (lambda (f change)
+(def $k-priced ((lambda (prices)
+  (lambda (f) (let ((g (gethash prices f))) (if g g f))))
+  $k-prices))
+(def $k-price-caller ((lambda (prices) (lambda (f change)
   (let ((g ($k-unwrap f)))
-    (sethash $k-prices f
+    (sethash prices f
              (wrap (vau (args e) ($k-eval (cons g (change args e)) e)) :read)))))
+  $k-prices))
 (def $k-callee (lambda (f)
   (if (symbolp f)
       (handler-case ($k-priced (environment-lookup f $k-global)) (error (c) f))
@@ -204,11 +212,156 @@
   (if (if ($k-consp (car args)) (if ($k-consp (cdr (car args))) ($k-null (cdr args)) t) t) args
       (progn
         ($charge ($size 'L (car args)))
-        (let ((less ($k-callable ($k-callee ($k-second args)) e)))
+        (let ((less ($k-callable ($k-named ($k-callee ($k-second args))) e)))
           (cons (car args)
                 (cons (lambda (a b) ($charge 1) (less a b)) (cdr (cdr args)))))))))
+;; These read the environment of their caller.
+(sethash $k-prices current-environment
+  ((lambda (g)
+    (wrap (vau (args e)
+      (let ((r ($k-eval (cons g args) e))) ($charge ($k-len (keys r) 0)) r)) :read))
+   ($k-unwrap current-environment)))
+($k-price-caller describe (lambda (args e)
+  (if (if ($k-consp args) ($k-null (cdr args)) ())
+      (progn
+        ($charge ($size 'T (car args)))
+        (if (symbolp (car args))
+            (handler-case ($charge ($size 'T (environment-lookup (car args) e))) (error (c) ()))
+            ())
+        ($charge ($size 'B ($k-describe-text (car args) e))))
+      ())
+  args))
+($k-price $eval-module-source (lambda (args) ($size 'B ($k-second args))))
 ;; New code costs T of its text (F9).
 ($k-price-caller eval (lambda (args e) ($charge ($size 'T (car args))) args))
+
+;;; Forms that use the library's checker, whose work is not paid for (F10)
+
+(def defstruct-typed ((lambda (library-aside price-constructor price-accessor) (vau (ops e)
+  (let* ((name (car ops))
+         (fields (mapcar car (cdr ops)))
+         (checks (mapcar (lambda (spec) ($k-as (car (cdr spec)))) (cdr ops)))
+         (named (lambda parts (intern (apply concat parts))))
+         (text (princ-to-string name)))
+    ($charge ($size 'T (cons 'defstruct-typed ops)))
+    (library-aside (lambda () (record-declare name (cdr ops))))
+    (environment-define (named "MAKE-" text)
+      (price-constructor
+        (lambda vals
+          (if (eq ($k-len vals 0) ($k-len fields 0))
+              (apply $record-new (cons name (mapcar funcall checks vals)))
+              (error (concat "MAKE-" text ": expected " (princ-to-string ($k-len fields 0))
+                             (if (eq ($k-len fields 0) 1) " argument, got " " arguments, got ")
+                             (princ-to-string ($k-len vals 0)))))))
+      e)
+    (mapcar (lambda (field)
+              (let ((i ($k-position "record-ref" () field fields 0)))
+                (environment-define (named text "-" (princ-to-string field))
+                  (price-accessor
+                    (lambda (r)
+                      (if (eq (record-brand r) name)
+                          ($k-nth i (mapcar funcall checks (record-fields r)))
+                          (error (concat "expected struct " text ", got "
+                                         (prin1-to-string r))))))
+                  e)))
+            fields)
+    name)))
+  $k-library-aside $k-price-constructor $k-price-accessor))
+;; CHECK-TYPE of an expression, by the portable checker. The host's own
+;; checker writes type names in lower case; these are as the portable one
+;; writes them. A function name is not supported.
+(def check-type ((lambda (library-aside) (vau (ops e)
+  (let ((form (car ops)))
+    (if (if (symbolp form) t (if ($k-consp form) (eq (car form) 'quote) ()))
+        (error "core error: CHECK-TYPE of a function name is not supported")
+        (library-aside (lambda ()
+          (let ((verdict (hm-check-expr form)))
+            (if (eq (car verdict) 'checked)
+                (string-downcase (princ-to-string (car (cdr verdict))))
+                (concat "type error: " (car (cdr verdict)))))))))))
+  $k-library-aside))
+
+;;; What has to be known of the library, once it is loaded
+
+;; The functions that the library's DEFUN uses, also through each other, as
+;; Environment::operators_of (src/environment.rs) finds them, and the policy of
+;; the checker's hook. The fixed price of DEFUN is for these only (docs/fuel.md, F8).
+(def $k-values-in (lambda (names e)
+  (if ($k-null names) ()
+      (cons (handler-case (environment-lookup (car names) e) (error (c) ()))
+            ($k-values-in (cdr names) e)))))
+(def $k-same-values (lambda (names values e)
+  (if ($k-null names) t
+      (if (eq (car values) (handler-case (environment-lookup (car names) e) (error (c) ())))
+          ($k-same-values (cdr names) (cdr values) e)
+          ()))))
+(def $k-library-defun-intact
+  (lambda ()
+   (let* ((names '(quasiquote def remhash remprop princ-to-string concat intern append cons
+                  gensym list eval getp boundp putp eq atom cdr car stringp
+                  $param-keyword $key-bindings $opt-bindings $rev $split-params
+                  $extended-lambda $params-extended-p $defun-auto-compile $hm-on-defun
+                  $hm-policy))
+         (values ($k-values-in names $k-global))
+         (same $k-same-values)
+         (global $k-global))
+    (lambda (e)
+      (if (same names values global) (if (eq e global) t (same names values e)) ())))))
+
+;; The functions and macros of the library that its checker (the names HM-... and
+;; $HM-...) and RECORD-DECLARE use, also through each other. What they do for
+;; CHECK-TYPE and DEFSTRUCT-TYPED is not paid for unless the program has redefined
+;; one of these. Extend the list when lib/46-hm-check.lisp uses another one.
+(def $k-checker-uses
+  '($mapc-aux $mapcan-append-aux $mapcan-aux $protocol-dispatch-idx $protocol-lookup
+    $protocol-type-key $take-aux + - / < <= = > >= append apply arrayp assoc atom caar
+    cadddr caddr cadr car cdddr cddr cdr char-code charp cl-reverse-aux concat
+    condense-get cons consp dotimes dotimes-body-closes-p dotimes-closure-head-p
+    dotimes-forms-close-p drop eq equal error error-message eval every exists filter
+    float32p floatp floor foldl-aux funcall gensym gethash getp has-key-p hash-table-p
+    intern keys last length list list->string listp macroexpand macrop make-hash-table
+    mapc mapcan mapcar member mod not nth null numberp prin1-to-string princ-to-string
+    record-brand record-declare reduce remhash reverse reverse-aux sethash sort
+    string->list string->list* string-join string-join* string-length string-length*
+    string-lessp string-lessp-aux string< stringp substring symbolp take variant-of))
+(def $k-checker-table (make-hash-table))
+($k-each (lambda (name) (sethash $k-checker-table name t)) $k-checker-uses)
+(def $k-checkers-name-p (lambda (name)
+  (if (gethash $k-checker-table name) t
+      (let ((s (princ-to-string name)))
+        (if (< (string-length* s) 5) ()
+            (if (eq (substring s 0 4) "$HM-") t (eq (substring s 0 3) "HM-")))))))
+;; A list of names and values with the number of those before each that matters.
+(def $k-checkers-values (lambda (bs skipped)
+  (if ($k-null bs) ()
+      (if (if (or (functionp (car (cdr bs))) ($k-macro-p (car (cdr bs))))
+              ($k-checkers-name-p (car bs)) ())
+          (cons (cons skipped (car (cdr bs))) ($k-checkers-values (cdr (cdr bs)) 1))
+          ($k-checkers-values (cdr (cdr bs)) (+ skipped 1))))))
+;; Is each of these values still there? New names come after the old ones.
+(def $k-intact (lambda (then now)
+  (if ($k-null then) t
+      (let ((now ($k-drop (* 2 (car (car then))) now)))
+        (if (eq (cdr (car then)) (car (cdr now))) ($k-intact (cdr then) now) ())))))
+
+;; A program that reached these could run without paying.
+(def $k-hidden
+  '($k-library $k-aside $k-library-aside $k-library-defun-p $k-paid-expansion $k-define-op
+    $k-definition $k-prices $k-price $k-price-result $k-price-caller $k-price-constructor
+    $k-price-accessor $budget-enter $budget-leave $prices!))
+(def $k-hide (lambda (names)
+  (if ($k-null names) ()
+      (progn (environment-define (car names) () $k-global) ($k-hide (cdr names))))))
+;; skin/library.lisp calls this once, when the library is loaded.
+(def $k-know-library (lambda (defun)
+  (let ((library $k-library))
+    (store library 0 defun)
+    (store library 1 ($k-library-defun-intact))
+    ($k-hide $k-hidden)
+    (store library 2
+      (let ((then ($k-checkers-values ($env-bindings $k-global) 0)) (intact $k-intact) (bindings $env-bindings)
+            (global $k-global))
+        (lambda () (intact then (bindings global))))))))
 
 ($prices! $k-prices)
 

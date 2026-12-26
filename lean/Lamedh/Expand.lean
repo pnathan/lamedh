@@ -41,6 +41,15 @@ def callBrand : String := "call"
 def computedBrand : String := "computed"
 def calleeBrand : String := "callee"
 
+/-- The special forms of the reference (`is_special_form`, `src/environment.rs`)
+that the Skin defines as operatives. A form begins with such a name, and does
+not evaluate it. -/
+def skinForms : List String :=
+  ["DEF", "WHILE", "FOR", "QUASIQUOTE", "BLOCK", "RETURN-FROM", "RETURN", "GO", "PROG",
+   "LABEL", "DEFINE", "DEFMACRO", "MACRO", "FEXPR", "DEFEXPR", "DEFDYNAMIC", "DEFVAR", "DEFUN*",
+   "DEFUN-TYPED", "DEFSTRUCT-TYPED", "DECLARE-TYPED", "JIT-OPTIMIZE", "CHECK-TYPE",
+   "WITH-CAPABILITIES"]
+
 /-- The environment parameter of an operative that stands for one of the
 Skin's macros. -/
 def macroEnvName : String := "$K-MACRO-ENV"
@@ -310,7 +319,7 @@ def scan (c : Ctx) : Nat → List String → Value → M (Option Value)
                 match (c.shapes.find? (·.1 == l)).bind fun p =>
                     special s (s.nextFree + 1) (scan c k) (defined c p.2 rest ++ bound) p.2 rest with
                 | some m => withHead h (← m)
-                | none => pure none
+                | none => if skinForms.contains x then pure none else call none
               | _ => pure none
             else call none
       | _ =>

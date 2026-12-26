@@ -43,50 +43,84 @@
                    (car (if ($k-operative-p f) (cdr call) (cdr (cdr call)))))
              ($pay-as 'operands e)))))
 
-;; The value of (THUNK), which the program does not pay for (docs/fuel.md, F10).
-;; It has a large budget of its own; to use that up is to exhaust the program's.
-(def $k-aside (lambda (thunk)
-  (if (kernel-fuel-remaining)
-      (let ((old ($budget-enter 1000000)))
-        (let ((r (catch old (cons (unwind-protect (thunk) ($budget-leave old)) ()))))
-          (if r (car r) ($charge 4611686018427387904))))
-      (thunk))))
-;; The library's DEFUN, once skin/library.lisp has set it. A call of it costs 2
-;; units, whatever the library does, plus 1 for each 8 parameters.
-(def $k-library-defun ())
+;; Work that a program does not pay for (docs/fuel.md, F10) runs on a budget of
+;; its own. A program must not reach what gives that budget, so the functions
+;; here that use it hold it in their closures, and skin/library.lisp unbinds
+;; the names at the end.
+
+;; What skin/library.lisp fills in: the library's DEFUN; a function of an
+;; environment, whether a DEFUN there still runs only the library's own code; and
+;; whether the program has redefined no function of the library.
+(def $k-library (array 3))
+;; The value of (THUNK), not paid for. The budget it has is large; to use that up
+;; is to exhaust the program's.
+(def $k-aside ((lambda (enter leave)
+  (lambda (thunk)
+    (if (kernel-fuel-remaining)
+        (let ((old (enter 1000000)))
+          (let ((r (catch old (cons (unwind-protect (thunk) (leave old)) ()))))
+            (if r (car r) ($charge 4611686018427387904))))
+        (thunk))))
+  $budget-enter $budget-leave))
+;; The same for work of the library; a program that has redefined a function of
+;; the library pays.
+(def $k-library-aside ((lambda (aside library fetch)
+  (lambda (thunk)
+    (if (if (kernel-fuel-remaining) ((fetch library 2)) ()) (aside thunk) (thunk))))
+  $k-aside $k-library fetch))
+;; Is M, called in E, the library's DEFUN? A call of it costs 2 units, whatever
+;; the library does, plus 1 for each 8 parameters (F8).
+(def $k-library-defun-p ((lambda (library fetch)
+  (lambda (m e)
+    (if (eq m (fetch library 0))
+        (if (kernel-fuel-remaining) ((fetch library 1) e) t)
+        ())))
+  $k-library fetch))
 ;; The expansion of FORM by M. It is new code, which costs T of its text (F9).
-(def $k-paid-expansion (lambda (m form)
-  (if (eq m $k-library-defun) ($k-aside (lambda () ($k-expansion m form)))
-      (let ((expansion ($k-expansion m form)))
-        ($charge ($size 'T expansion))
-        expansion))))
+(def $k-paid-expansion ((lambda (aside library-defun-p)
+  (lambda (m form e)
+    (if (library-defun-p m e) (aside (lambda () ($k-expansion m form)))
+        (let ((expansion ($k-expansion m form)))
+          ($charge ($size 'T expansion))
+          expansion))))
+  $k-aside $k-library-defun-p))
 (def $k-parameters (lambda (ps n)
   (if ($k-consp ps)
       (if (if (eq (car ps) '&optional) t (eq (car ps) '&key)) (+ n 2)
           ($k-parameters (cdr ps) (+ n 1)))
       n)))
-(def $k-define-op (vau (ops e)
-  ($charge (car ops))
-  ($k-aside (lambda () ($k-eval (car (cdr ops)) ($pay-as 'parts e))))))
+;; Runs the expansion of a DEFUN. The program may have redefined a function that
+;; the expansion uses since it was made.
+(def $k-define-op ((lambda (aside library fetch)
+  (vau (ops e)
+    (if (if (kernel-fuel-remaining) ((fetch library 1) e) t)
+        (progn
+          ($charge (car ops))
+          (aside (lambda () ($k-eval (car (cdr ops)) ($pay-as 'parts e)))))
+        ($k-eval (car (cdr ops)) ($pay-as 'program e)))))
+  $k-aside $k-library fetch))
 ;; A call of an operative given as a value, which costs one step (codeTerm in
 ;; lean/Lamedh/Eval.lean).
 (def $k-computed-call (lambda (op ops) ($record-new ($intern-exact "computed") op ops)))
-(def $k-definition (lambda (form expansion)
-  ($k-computed-call $k-define-op
-    (list (/ ($k-parameters (if ($k-consp (cdr form)) (car (cdr (cdr form))) ()) 0) 8)
-          expansion))))
+(def $k-definition ((lambda (define-op)
+  (lambda (form expansion)
+    ($k-computed-call define-op
+      (list (/ ($k-parameters (if ($k-consp (cdr form)) (car (cdr (cdr form))) ()) 0) 8)
+            expansion))))
+  $k-define-op))
 
 ;; Expand the call of a site that will run in E, and the calls in the expansion.
 ;; A name that is no macro any more makes the call a function call.
-(def $k-expand-site (lambda (site e nesting)
+(def $k-expand-site ((lambda (paid-expansion library-defun-p definition) (lambda (site e nesting)
   (let* ((m (environment-lookup ($k-fetch site 0) e))
          (form ($k-fetch site 4))
-         (r ($scan (if ($k-macro-p m) ($k-paid-expansion m form) form)
+         (r ($scan (if ($k-macro-p m) (paid-expansion m form e) form)
                    ($k-fetch site 5) e $k-global $k-shapes $k-operatives)))
     ($k-store site 1 m)
-    ($k-store site 2 (if (eq m $k-library-defun) ($k-definition form (car r)) (car r)))
+    ($k-store site 2 (if (library-defun-p m e) (definition form (car r)) (car r)))
     ($k-store site 3 t)
     ($k-expand-sites (cdr r) e (+ nesting 1)))))
+  $k-paid-expansion $k-library-defun-p $k-definition))
 ;; A call whose macro signals an error keeps it for when the call runs.
 (def $k-expand-sites (lambda (sites e nesting)
   (if ($k-null sites) ()
@@ -114,7 +148,8 @@
 ;; that one may use a macro that an earlier one defines.
 ;; What every call uses is held in the closure: a global is found by a search.
 (def $k-expand-for (lambda (run)
-  (let ((scan $scan) (global $k-global) (shapes $k-shapes) (operatives $k-operatives))
+  (let ((paid-expansion $k-paid-expansion) (library-defun-p $k-library-defun-p)
+        (scan $scan) (global $k-global) (shapes $k-shapes) (operatives $k-operatives))
     (lambda (form e)
       (if (atom form) (run form e)
           (if (eq (car form) 'progn) (progn ($charge 1) ($k-expand-progn (cdr form) e))
@@ -122,14 +157,14 @@
                 (if ($k-null (cdr r)) (run (car r) e)
                     (if (eq ($kind-of (car r)) 'site)
                         (let ((m (environment-lookup (car form) e)))
-                          (if (eq m $k-library-defun)
+                          (if (library-defun-p m e)
                               (progn
                                 (setq $k-inside 0)
                                 ($k-expand-sites (cdr r) e 0)
                                 (run (car r) e))
                               (progn
                                 ($charge 1)
-                                ($k-expand-eval ($k-paid-expansion m form) e))))
+                                ($k-expand-eval (paid-expansion m form e) e))))
                         (progn
                           (setq $k-inside 0)
                           ($k-expand-sites (cdr r) e 0)

@@ -936,15 +936,6 @@ def specialTerm (s : Store) (p : Payer) (rest : Bool) (tr free : Value → Term)
     | [] => some (malformed x)
   | _ => none
 
-/-- The special forms of the reference (`is_special_form`, `src/environment.rs`)
-that the Skin defines as operatives. A form begins with such a name, and does
-not evaluate it. -/
-def skinForms : List String :=
-  ["DEF", "WHILE", "FOR", "QUASIQUOTE", "BLOCK", "RETURN-FROM", "RETURN", "GO", "PROG",
-   "LABEL", "DEFINE", "DEFMACRO", "MACRO", "FEXPR", "DEFEXPR", "DEFDYNAMIC", "DEFVAR", "DEFUN*",
-   "DEFUN-TYPED", "DEFSTRUCT-TYPED", "DECLARE-TYPED", "JIT-OPTIMIZE", "CHECK-TYPE",
-   "WITH-CAPABILITIES"]
-
 /-- The operator `h` of a call that `p` pays for: a form like any other
 (translated by `tr`), but the name of a special form costs nothing (`free`). -/
 def operator (p : Payer) (tr free : Value → Term) (h : Value) : Term :=

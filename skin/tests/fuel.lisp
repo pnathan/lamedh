@@ -104,6 +104,9 @@
 ($t (capability-mask-allows-p "shell"))
 ($t (capability-mask-allows-p))
 
+;; The checker's work is the host's (F10).
+($t (cost (lambda () (check-type (+ 1 2)))))
+
 ;; Redefining a function that the Skin has too does not make a program pay for
 ;; the work of the Skin.
 (def before (cost (lambda () (list 1 (car nil)))))
@@ -195,6 +198,11 @@
 ($c ((lambda (&rest r) r) 1 2 3 4))
 ($c `(1 ,(+ 1 1) ,@l4 (2 3)))
 
+;; A macro call among the operands of an operative is expanded, and paid for,
+;; whether the operative evaluates it or not.
+($c (con (twice 1)))
+($c (op (twice 1)))
+
 ;; Builtins that call back.
 ($c (mapcar car nested))
 ($c (mapcar (lambda (x) x) l4))
@@ -233,8 +241,27 @@
 ($c (record-with p 'x 9))
 ($c (equal p (make-pt 1 2)))
 ($c (eval '(defvariant shape (dot) (ring (r int64)))))
-($c (check-type (+ 1 2)))
 ($c (nosuch (nosuch 1)))
+
+;; The environment and the names that a builtin sees are the caller's.
+($t (with-fuel 100000 (gethash (let ((zz 1)) (current-environment)) 'zz)))
+($c ($eval-module-source "x" "(def a1 1)\n(def a2 (list 2 3))\n"))
+($c (describe nested))
+($t (with-fuel 1000 (regex-find* 5 "a")))
+($c (defun-typed (ty int64) ((a int64) (b int64)) (+ a b)))
+($c (defun-typed (ty int64) ((a int64) (b int64) (c int64) (d int64) (e int64)
+                             (f int64) (g int64) (h int64)) (+ a b)))
+
+;; F10 is for the library's own work: a program that has replaced a part of the
+;; library's DEFUN pays for what runs, at a definition made before that too.
+(defun define-later () (defun later (a) a))
+(def auto $defun-auto-compile)
+(def rounds 0)
+(def $defun-auto-compile (lambda args (while t (setq rounds (+ rounds 1)))))
+($t (with-fuel 300 (defun later (a) a)))
+($t (with-fuel 300 (define-later)))
+(def $defun-auto-compile auto)
+($c (eval '(defun later (a) a)))
 
 ;; A definition that the program makes of a priced name has the price of its own
 ;; body, and the library's use of the old one is not affected.
