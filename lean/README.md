@@ -18,9 +18,6 @@ Lamedh programs.
 - **Missing**: every program or case on which Lean and Rust differ is a line
   of `conformance/ports/skin-known-divergences.txt` with its issue: the native
   compiler (#1021), sockets and threads, an optional layer (#1024). Of the
-  prices of `docs/fuel.md` only the steps are charged: those that depend on a
-  size, and what new code and definitions cost, are missing (#809); `check-type`
-  pays for each step of the checker, which is library code here. Of the
   host builtins only `read-file` and `file-exists-p` exist: nothing writes,
   lists or loads a file, runs a shell or calls the operating system.
 - **Differences that no case shows**: `float32` and the transcendental
@@ -41,7 +38,10 @@ Lamedh programs.
   `<wrapped <vau>>`, so `(wrap (unwrap funcall))` needs `:read`, and `def` and
   `defexpr` have values, which `funcall` accepts. A fexpr prints as `<vau>`.
   A program that redefines a primitive that the Skin calls, such as `atom` or
-  `not`, changes what the Skin does and pays for it (#1080).
+  `not`, changes what the Skin does and pays for it. If it puts an operative there,
+  that receives the Skin's environment, and with it the means to run without
+  paying, so a fuel fence here does not hold a program that sets out to escape it
+  (#1080).
   Two closures made by separate `lambda` forms with equal text
   are not `equal`. `hash-code` gives other numbers than Rust (equal values still hash
   alike); `array-fma!` rounds twice on floats; `defun*` is always an
@@ -68,6 +68,19 @@ Lamedh programs.
   message for a bad pattern differs after its first colon. Two compiled from one
   pattern are not `equal`, `{0}` over a group is refused, and matching takes
   about a millisecond a character.
+  Under a fuel budget (#809), these counts can differ from Rust: a symbol of more
+  than 32 bytes given to a builtin is not charged for its name, unless the price
+  is `T`; reading a variable of an environment from `make-environment` costs only
+  the step; a call whose operands arm a budget with `kernel-fuel-set!` does not
+  pay for its sizes; `defrecord`, `defvariant`, `derive` and `describe` cost a
+  little more or less, because sources and native types are missing here;
+  `require` costs a few units more; a `defun` costs up to 20 units less than in
+  Rust once the program has redefined a function that `defun` uses. A program that has
+  redefined a function that the checker (`lib/46-hm-check.lisp`) uses, such as
+  `null` or `assoc`, pays for the work of `check-type` and `defstruct-typed`.
+  A helper function of the Skin (`$k-...`) that a program calls by name costs only
+  the call. Printing an array that contains itself does not end, with a budget or
+  without.
 - **Slow**: this is a definition that runs, not an implementation. Loading
   the world takes about 2 s, and a program can take some hundred times as
   long as in Rust (`examples/n-queens`: 35 s against 0.5 s, #1022).
@@ -142,6 +155,18 @@ evaluates its caller's forms says who pays with `$pay-as`, so a new one must do
 so too: `($k-eval form ($pay-as 'program e))`. A Skin function must not call a
 global that a library redefines, such as `null` or `consp`; it uses `$k-null` and
 `$k-consp`.
+
+What a builtin costs beyond its step is in `skin/prices.lisp`, a table from an
+operator to one that charges and then runs it. `Store.priced` reads the table
+when a program makes a call under a budget, so a call that the Skin makes, and a
+call without a budget, cost nothing. A new builtin needs a line there if
+`docs/fuel.md` gives it a price; the measures are those of `$size`
+(`Lamedh/Primitives.lean`). `$k-aside` runs what a program does not pay for,
+such as the library's `defun` and the checker, on a large budget of its own (F10).
+Code of a program must never run there. So `$k-aside` and whatever else gives
+free work is held in closures, `skin/library.lisp` unbinds the names at the end,
+and `$k-checker-uses` lists the functions that turn the free work off when a
+program redefines them.
 
 Guarded paths (`scripts/guard/protected-paths.sh`, `.github/CODEOWNERS`)
 change only with a maintainer's `guard-change` label: the toolchain, the

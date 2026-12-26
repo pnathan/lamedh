@@ -689,7 +689,7 @@ theorem sim : ∀ n, SimAt n := by
           rw [hr] at g
           have g : Good s s₁ := g
           have g : Good s (s₁.payAs p) := g.congr rfl rfl
-          exact (dispatch_sim ih g.1 (g.2.isEnv hρ) fv _ K).good g
+          exact (dispatch_sim ih g.1 (g.2.isEnv hρ) (s₁.priced p fv) _ K).good g
         | _ => rw [hr] at g; exact .ret g
     | «catch» tag body =>
       refine (ih s ρ tag (.catchTag body ρ :: K) h hρ).bind trivial ?_ ?_ <;> simp only [eval]

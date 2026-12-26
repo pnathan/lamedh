@@ -28,7 +28,7 @@
   (let ((name (car pair)))
     (if (symbolp name) () (error "Definition name must be a symbol"))
     ($k-bindable "DEFINE" name)
-    (let ((v ($k-expand-eval (car (cdr pair)) e)))
+    (let ((v ($k-expand-new (car (cdr pair)) e)))
       (environment-define name v e)
       (putp name "EXPR" v)
       name))))
@@ -39,7 +39,7 @@
   ($k-proper "DEFINE" ops)
   (if (eq ($k-len ops 0) 1) () (error "DEFINE takes a list of definitions"))
   (let* ((arg (car ops))
-         (pairs (if (if ($k-consp arg) (eq (car arg) 'quote) ()) ($k-eval arg e) arg)))
+         (pairs (if (if ($k-consp arg) (eq (car arg) 'quote) ()) ($k-eval arg ($pay-as 'program e)) arg)))
     ($k-proper "DEFINE definitions" pairs)
     ($k-define-all pairs e ()))))
 
@@ -91,6 +91,7 @@
   (if ($k-null ops) (error "defun*: missing name") ())
   (let ((name (car ops)))
     (if (symbolp name) () (error "defun*: name must be a symbol"))
+    ($charge (+ 1 ($size 'T (cons 'defun* ops))))
     (let* ((tail (cdr ops))
            (doc (if ($k-consp tail) (if (stringp (car tail)) (car tail) ()) ()))
            (split ($k-star-params (if doc (cdr tail) tail)))
@@ -170,8 +171,8 @@
             (if (eq ($k-len clause 0) 2) ()
                 (error (concat "EVCON: each clause must be (test value), got "
                                (prin1-to-string clause))))
-            (if ($k-expand-eval (car clause) env)
-                ($k-expand-eval (car (cdr clause)) env)
+            (if ($k-expand-new (car clause) env)
+                ($k-expand-new (car (cdr clause)) env)
                 ($k-evcon (cdr clauses) env)))
           (error (concat "EVCON: clauses must be a proper list, got tail "
                          (prin1-to-string clauses)))))))
@@ -180,7 +181,7 @@
   :read))
 (def $k-evlis (lambda (forms env acc)
   (if ($k-null forms) ($k-rev acc ())
-      ($k-evlis (cdr forms) env (cons ($k-expand-eval (car forms) env) acc)))))
+      ($k-evlis (cdr forms) env (cons ($k-expand-new (car forms) env) acc)))))
 (def evlis (wrap (vau (ops e)
   (let ((a ($k-env-arg "EVLIS" ops e)))
     ($k-proper () (car a))
@@ -621,7 +622,7 @@
 (def $k-rewrite-call (lambda (form head args bound)
   (let ((arithmetic ($k-memq head '(+ - * /))))
     (if (if ($k-memq head '(eval errorset evcon evlis apply funcall mapcar maplist sort)) t
-            (if (boundp head) (eq ($kind-of ($k-value head)) 'function) arithmetic))
+            (if (boundp head) (functionp ($k-value head)) arithmetic))
         (let* ((done ($k-rewrite-all args bound))
                (folded (if (and arithmetic ($k-primitive-p head))
                            ($k-fold-call head done)
@@ -756,9 +757,7 @@
           ((eq kind 'function) ($k-closure-params v))
           ((eq kind 'macro)
            ($k-closure-params
-            (car (cdr ($function-info
-                       (environment-lookup
-                        'expander (car (cdr (cdr (cdr ($function-info v)))))))))))
+            (car (cdr ($function-info (car (cdr (cdr (cdr ($function-info v))))))))))
           ((eq kind 'wrapped)
            (let ((op (car (cdr ($function-info v)))))
              (concat "  Of: " ($k-describe-kind op) ", Environment view: "
@@ -768,7 +767,7 @@
           ((eq kind 'operative)
            (let ((info ($function-info v)))
              (cond (($k-fexpr-p v)
-                    (let ((ps (environment-lookup 'ps (car (cdr (cdr (cdr info)))))))
+                    (let ((ps (car (cdr (cdr (cdr info))))))
                       (concat "  Unevaluated arg list bound to: "
                               (if ($k-consp ps) (princ-to-string (car ps)) "?") "\n")))
                    ((eq (car info) 'unwrapped)

@@ -464,7 +464,7 @@ def Frame.resume (f : Frame) (o : Outcome) (K : Kont) : State :=
     | o => .ret o K
   | .dispatchVOp p ops ρ =>
     match o with
-    | .ok fv s => dispatchStep ρ fv ops (s.payAs p) K
+    | .ok fv s => dispatchStep ρ (s.priced p fv) ops (s.payAs p) K
     | o => .ret o K
   | .fuelBudget body ρ =>
     match o with
@@ -611,8 +611,8 @@ inductive TailCall : Config → Config → Prop where
   | dispatchOperative {n s s₁ s₂ ρ f ds fv q ops} : eval n s ρ f = .ok fv s₁ →
       quoteDatum s₁ (datumOfList ds) = (ops, s₂) → operativeOf s₂ fv = some q →
       TailCall ⟨.dispatch f ds, ρ, s⟩ (enterOperative s₂ ρ q ops)
-  | dispatchVOperative {n s s₀ s₁ ρ p f ops fv q} : eval n s ρ f = .ok fv s₀ →
-      s₀.payAs p = s₁ → operativeOf s₁ fv = some q →
+  | dispatchVOperative {n s s₀ s₁ ρ p f ops gv fv q} : eval n s ρ f = .ok gv s₀ →
+      s₀.payAs p = s₁ → s₀.priced p gv = fv → operativeOf s₁ fv = some q →
       TailCall ⟨.dispatchV p f ops, ρ, s⟩ (enterOperative s₁ ρ q ops)
   | dispatchClosure {n s s₁ s₂ s₃ ρ f ds fv ops args vs b} : eval n s ρ f = .ok fv s₁ →
       quoteDatum s₁ (datumOfList ds) = (ops, s₂) →
@@ -621,8 +621,8 @@ inductive TailCall : Config → Config → Prop where
         .ok vs s₃ →
       enterDispatched s₂ s₃ ρ fv vs = some b →
       TailCall ⟨.dispatch f ds, ρ, s⟩ b
-  | dispatchVClosure {n s s₀ s₁ s₂ ρ p f ops fv args vs b} : eval n s ρ f = .ok fv s₀ →
-      s₀.payAs p = s₁ →
+  | dispatchVClosure {n s s₀ s₁ s₂ ρ p f ops gv fv args vs b} : eval n s ρ f = .ok gv s₀ →
+      s₀.payAs p = s₁ → s₀.priced p gv = fv →
       operativeOf s₁ fv = none → isUnwrapped s₁ fv = false → properList s₁ ops = some args →
       evalArgs (fun s t => eval n s ρ t) s₁ (args.map (formTerm s₁ (s₁.nextFree + 1))) =
         .ok vs s₂ →
@@ -633,8 +633,8 @@ inductive TailCall : Config → Config → Prop where
       isUnwrapped s₂ fv = true → properList s₂ ops = some args →
       enterApply s₂ ρ fv args = some b →
       TailCall ⟨.dispatch f ds, ρ, s⟩ b
-  | dispatchVUnwrapped {n s s₀ s₁ ρ p f ops fv args b} : eval n s ρ f = .ok fv s₀ →
-      s₀.payAs p = s₁ → isUnwrapped s₁ fv = true → properList s₁ ops = some args →
+  | dispatchVUnwrapped {n s s₀ s₁ ρ p f ops gv fv args b} : eval n s ρ f = .ok gv s₀ →
+      s₀.payAs p = s₁ → s₀.priced p gv = fv → isUnwrapped s₁ fv = true → properList s₁ ops = some args →
       enterApply s₁ ρ fv args = some b →
       TailCall ⟨.dispatchV p f ops, ρ, s⟩ b
 

@@ -412,6 +412,13 @@ inductive KOut where
   | payer : Payer → Value → KOut
   /-- Charge a number of units, and return `NIL`. -/
   | charge : Nat → KOut
+  /-- Set the operators that charge a price (`Budget.prices`), and return `NIL`. -/
+  | prices : Value → KOut
+  /-- Put the budget in force aside for one of `n` units. The value is the cell
+  that holds it, which is also what the exhaustion of the new one throws to. -/
+  | budgetEnter : Nat → KOut
+  /-- Put back a budget that was set aside, and return `NIL`. -/
+  | budgetLeave : Budget → KOut
   /-- Signal an error. -/
   | fail : String → KOut
 
@@ -509,14 +516,24 @@ def quoteDatum (s : Store) : Datum.Datum → Value × Store
 
 /-- What a function value is made of, as a flat list that starts with its
 kind: `CLOSURE`, the rest parameter or `NIL`, then the parameters;
-`OPERATIVE`, the operand and environment parameters and the environment; `WRAPPED` or
-`UNWRAPPED` and what is inside; `PRIM`. Empty for any other value. -/
+`OPERATIVE`, the operand and environment parameters, and what a Skin operative
+keeps for `describe`, `EXPANDER` or `PS`; `WRAPPED` or
+`UNWRAPPED` and what is inside; `PRIM`. Empty for any other value. The
+environment of a function is not given: the Skin keeps there what a program must
+not reach (`skin/library.lisp`, #809). -/
 def hostFunctionInfo (s : Store) : Value → List Value
   | .loc l =>
     match s.cells l with
     | some (.closure ps r _ _) =>
       .sym "CLOSURE" :: ((r.map Value.sym).getD .nil) :: ps.map .sym
-    | some (.operative o e _ n) => [.sym "OPERATIVE", .sym o, .sym e, .loc n]
+    | some (.operative o e _ n) =>
+      let kept (x : String) : Value :=
+        match s.cells n with
+        | some (.env bs _) => ((bs.find? (·.1 == x)).map Prod.snd).getD .nil
+        | _ => .nil
+      [.sym "OPERATIVE", .sym o, .sym e,
+        if e == macroEnvName then kept "EXPANDER"
+        else if o == "$K-FEXPR-ARGS" then kept "PS" else .nil]
     | some (.wrapped v) => [.sym "WRAPPED", v]
     | some (.unwrapped v) => [.sym "UNWRAPPED", v]
     | some (.prim _) => [.sym "PRIM"]
@@ -586,18 +603,24 @@ def KOut.run (r : KOut) (s : Store) : Outcome :=
   | .datum d => let (v, s₁) := quoteDatum s d; .ok v s₁
   | .code cs v => .ok v (allocCode s cs)
   | .write x => .ok .nil (s.write x)
-  | .fuel .none v => .ok v (s.withBudget .none)
+  | .fuel .none v => .ok v (s.withBudget { Budget.none with prices := s.budget.prices })
   | .fuel (some n) v =>
     let b := s.budget
     if b.own then
       let (l, s₁) := s.alloc .exhaustion
-      .ok v (s₁.withBudget { Budget.nested .none n (.loc l) with own := true })
+      .ok v (s₁.withBudget { b with left := some n, allowance := 256, spent := false, tag := .loc l })
     else .ok v (s.withBudget { b with left := some n })
   | .payer p v => .ok v (s.payAs p)
   | .charge n =>
     match s.charge n with
     | (s₁, true) => .ok .nil s₁
     | (s₁, false) => .throw s₁.budget.tag .nil s₁
+  | .prices v => .ok .nil (s.withBudget { s.budget with prices := v })
+  | .budgetEnter n =>
+    let b := s.budget
+    let (l, s₁) := s.alloc (.array .any b.fields.toArray)
+    .ok (.loc l) (s₁.withBudget (b.aside n (.loc l)))
+  | .budgetLeave b => .ok .nil (s.withBudget b)
   | .fail m => raise m s
 
 /-- The text of a string value. -/
@@ -760,6 +783,212 @@ def unwrapOut (s : Store) (f : Value) : KOut :=
       else no
     | _ => no
   | _ => no
+
+/-! ## Sizes (`docs/fuel.md`, "Size"; #809)
+
+Each walk stops once it has cost more than `limit`, the units that are left, so
+a value whose shared parts make it exponentially large as a tree is safe to
+measure. The first argument of each loop is a bound for Lean's termination: an
+item costs a unit or has no parts, so four for each unit are enough. -/
+
+/-- `B` of `n` bytes. -/
+def blocks (n : Nat) : Nat := (n + 31) / 32
+
+/-- What is measured: `T`, `H`, `L`, `B` of the text of a string or symbol, or
+its bytes. -/
+inductive Measure where
+  | tree | hash | list | text | bytes
+deriving DecidableEq
+
+def Measure.ofName : String → Option Measure
+  | "T" => some .tree
+  | "H" => some .hash
+  | "L" => some .list
+  | "B" => some .text
+  | "BYTES" => some .bytes
+  | _ => none
+
+/-- The bytes of the text that `v` names or holds, 0 for anything else. -/
+def textBytes (s : Store) (v : Value) : Nat :=
+  match v with
+  | .sym x => x.utf8ByteSize
+  | .loc l =>
+    match s.cells l with
+    | some (.str x) => x.utf8ByteSize
+    | _ => 0
+  | _ => 0
+
+/-- `L`: the conses of a list. -/
+def listLoop (s : Store) (limit : Nat) : Nat → Value → Nat → Nat
+  | 0, _, n => n
+  | k + 1, v, n =>
+    if limit < n then n
+    else match v with
+      | .loc l =>
+        match s.cells l with
+        | some (.cons _ d) => listLoop s limit k d (n + 1)
+        | _ => n
+      | _ => n
+
+/-- `T` of the values on the list, or `H` if not `tree`. `.inr l` marks the end of the
+parts of the array at `l`; `inside` has the arrays that are being visited. -/
+def treeLoop (s : Store) (limit : Nat) (tree : Bool) :
+    Nat → List (Value ⊕ Nat) → List Nat → Nat → Nat
+  | 0, _, _, n => n
+  | _, [], _, n => n
+  | k + 1, .inr l :: todo, inside, n => treeLoop s limit tree k todo (inside.erase l) n
+  | k + 1, .inl v :: todo, inside, n =>
+    if limit < n then n
+    else match v with
+      | .sym x =>
+        treeLoop s limit tree k todo inside (if tree then n + (blocks x.utf8ByteSize - 1) else n)
+      | .loc l =>
+        match s.cells l with
+        | some (.cons a d) => treeLoop s limit tree k (.inl a :: .inl d :: todo) inside (n + 1)
+        | some (.str x) => treeLoop s limit tree k todo inside (n + blocks x.utf8ByteSize)
+        | some (.record _ vs) =>
+          treeLoop s limit tree k (vs.map .inl ++ todo) inside (n + vs.length)
+        | some (.condition m d) =>
+          treeLoop s limit tree k (.inl d :: todo) inside (n + 2 + blocks m.utf8ByteSize)
+        | some (.array t vs) =>
+          if !tree || inside.contains l then treeLoop s limit tree k todo inside n
+          else if t == .any && n + vs.size ≤ limit then
+            treeLoop s limit tree k (vs.toList.map .inl ++ .inr l :: todo) (l :: inside)
+              (n + vs.size)
+          else treeLoop s limit tree k todo inside (n + vs.size)
+        | _ => treeLoop s limit tree k todo inside n
+      | _ => treeLoop s limit tree k todo inside n
+
+/-- `C`: what comparing the pairs on the list costs, up to the first difference.
+A pair marked `true` holds two fields of records, and costs 1 more. -/
+def compareLoop (s : Store) (limit : Nat) : Nat → List (Bool × Value × Value) → Nat → Nat
+  | 0, _, n => n
+  | _, [], n => n
+  | k + 1, (field, a, b) :: todo, n =>
+    let n := if field then n + 1 else n
+    if limit < n then n
+    else match a, b with
+      | .loc l, .loc m =>
+        match s.cells l, s.cells m with
+        | some (.str x), some (.str y) =>
+          if x.utf8ByteSize ≠ y.utf8ByteSize then n
+          else
+            let n := n + blocks x.utf8ByteSize
+            if x = y then compareLoop s limit k todo n else n
+        | some (.closure ps _ _ _), some (.closure ..) =>
+          if l = m then compareLoop s limit k todo (n + 1 + ps.length) else n
+        | some (.operative ..), some (.operative ..) =>
+          if l = m then compareLoop s limit k todo (n + 1) else n
+        | some (.wrapped x), some (.wrapped y) | some (.unwrapped x), some (.unwrapped y) =>
+          compareLoop s limit k ((false, x, y) :: todo) n
+        | some (.cons a₁ d₁), some (.cons a₂ d₂) =>
+          if l = m then compareLoop s limit k todo n
+          else compareLoop s limit k ((false, a₁, a₂) :: (false, d₁, d₂) :: todo) (n + 1)
+        | some (.record x vs), some (.record y ws) =>
+          if l = m then compareLoop s limit k todo n
+          else if x ≠ y then n
+          else if vs.length ≠ ws.length then n + 1
+          else compareLoop s limit k ((vs.zip ws).map (fun p => (true, p.1, p.2)) ++ todo) (n + 1)
+        | some (.condition x d), some (.condition y e) =>
+          if l = m then compareLoop s limit k todo n
+          else if x.utf8ByteSize ≠ y.utf8ByteSize then n + 1
+          else
+            let n := n + 1 + blocks x.utf8ByteSize
+            if x = y then compareLoop s limit k ((false, d, e) :: todo) n else n
+        | _, _ => if valueEq 1 s a b then compareLoop s limit k todo n else n
+      | _, _ => if valueEq 1 s a b then compareLoop s limit k todo n else n
+
+def comparePrice (s : Store) (limit : Nat) (a b : Value) : Nat :=
+  compareLoop s limit (4 * limit + 8) [(false, a, b)] 0
+
+/-- `C(a, b)` added to `n`, and whether they are equal. Past the limit they
+are not compared. -/
+def compared (s : Store) (limit n : Nat) (a b : Value) : Nat × Bool :=
+  let n := n + comparePrice s (limit - n) a b
+  (n, n ≤ limit && valueEq (s.nextFree + 1) s a b)
+
+/-- The price of a search in an association list: 1 for each element examined,
+and `C` for each key. -/
+def assocLoop (s : Store) (limit : Nat) (key : Value) : Nat → Value → Nat → Nat
+  | 0, _, n => n
+  | k + 1, al, n =>
+    if limit < n then n
+    else match consOf s al with
+      | some (entry, rest) =>
+        match consOf s entry with
+        | some (x, _) =>
+          let (n, same) := compared s limit (n + 1) key x
+          if same then n else assocLoop s limit key k rest n
+        | none => assocLoop s limit key k rest (n + 1)
+      | none => n
+
+/-- The price of taking the first `x` out of a list: 1 for each element
+examined, `C` for each comparison, and 1 for each cons built. -/
+def effaceLoop (s : Store) (limit : Nat) (x : Value) : Nat → Value → Bool → Nat → Nat
+  | 0, _, _, n => n
+  | k + 1, xs, found, n =>
+    if limit < n then n
+    else match consOf s xs with
+      | some (y, rest) =>
+        if found then effaceLoop s limit x k rest true (n + 1)
+        else
+          let (n, same) := compared s limit (n + 1) x y
+          effaceLoop s limit x k rest same (if same then n else n + 1)
+      | none => n
+
+/-- The price of rebuilding a tree: 1 for each part visited and 1 for each cons
+built. A part that `old` equals is not entered; without `old`, each part that is
+no cons is looked up in `al`. -/
+def substLoop (s : Store) (limit : Nat) (old : Option Value) (al : Value) :
+    Nat → List Value → Nat → Nat
+  | 0, _, n => n
+  | _, [], n => n
+  | k + 1, x :: todo, n =>
+    if limit < n then n
+    else
+      let (n, same) := match old with
+        | some o => compared s limit (n + 1) o x
+        | none => (n + 1, false)
+      if same then substLoop s limit old al k todo n
+      else match consOf s x, old with
+        | some (a, d), _ => substLoop s limit old al k (a :: d :: todo) (n + 1)
+        | none, none => substLoop s limit old al k todo (assocLoop s limit x (limit + 2) al n)
+        | none, some _ => substLoop s limit old al k todo n
+
+/-- The price of finding `key` in a hash table: `H(key)`, and `C` of the key
+with the stored one if it is there. -/
+def keyPrice (s : Store) (limit : Nat) (table key : Value) : Nat :=
+  match table with
+  | .loc l =>
+    match s.cells l with
+    | some (.table kvs) =>
+      let n := treeLoop s limit false (4 * limit + 8) [.inl key] [] 0
+      if limit < n then n
+      else match kvs.find? fun p => valueEq (s.nextFree + 1) s p.1 key with
+        | some p => (compared s limit n key p.1).1
+        | none => n
+    | _ => 0
+  | _ => 0
+
+/-- What a primitive that searches costs, from its name and arguments. -/
+def searchPrice (s : Store) (limit : Nat) (name : String) (args : List Value) : Option Nat :=
+  match name, args with
+  | "C", [a, b] => some (comparePrice s limit a b)
+  | "KEY", [table, key] => some (keyPrice s limit table key)
+  | "ASSOC", [key, al] => some (assocLoop s limit key (limit + 2) al 0)
+  | "EFFACE", [x, xs] => some (effaceLoop s limit x (limit + 2) xs false 0)
+  | "SUBST", [old, tree] => some (substLoop s limit (some old) .nil (4 * limit + 8) [tree] 0)
+  | "SUBLIS", [al, tree] => some (substLoop s limit none al (4 * limit + 8) [tree] 0)
+  | _, _ => none
+
+/-- The size `m` of `v`, or more than `limit`. -/
+def measure (s : Store) (limit : Nat) (m : Measure) (v : Value) : Nat :=
+  match m with
+  | .tree => treeLoop s limit true (4 * limit + 8) [.inl v] [] 0
+  | .hash => treeLoop s limit false (4 * limit + 8) [.inl v] [] 0
+  | .list => listLoop s limit (limit + 2) v 0
+  | .text => blocks (textBytes s v)
+  | .bytes => textBytes s v
 
 /-- What library primitive `p` does on the evaluated `args`. -/
 def KPrim.out (p : KPrim) (args : List Value) (s : Store) : KOut :=
@@ -1119,6 +1348,31 @@ def KPrim.out (p : KPrim) (args : List Value) (s : Store) : KOut :=
     match args with
     | [.int n] => .charge n.toInt.toNat
     | _ => .fail "$charge: expected an integer"
+  | .prices => one "$prices!" .prices
+  | .budgetEnter =>
+    match args with
+    | [.int n] => .budgetEnter n.toInt.toNat
+    | _ => .fail "$budget-enter: expected an integer"
+  | .budgetLeave =>
+    one "$budget-leave" fun v =>
+      match v with
+      | .loc l =>
+        match s.cells l with
+        | some (.array _ fs) => .budgetLeave (.ofFields fs.toList)
+        | _ => .fail "$budget-leave: expected a budget"
+      | _ => .fail "$budget-leave: expected a budget"
+  | .size =>
+    match s.budget.left, args with
+    | none, _ => .val (.int 0)
+    | some left, [.sym m, v] =>
+      match Measure.ofName m with
+      | some m => .val (.int (BitVec.ofNat 64 (measure s left m v)))
+      | none => .fail "$size: unknown measure"
+    | some left, .sym m :: vs =>
+      match searchPrice s left m vs with
+      | some n => .val (.int (BitVec.ofNat 64 n))
+      | none => .fail "$size: expected a measure and its values"
+    | _, _ => .fail "$size: expected a measure and its values"
   | .internExact =>
     -- The name as it is, for EXPLODE and IMPLODE, which keep its case.
     one "$intern-exact" fun v =>

@@ -1,6 +1,5 @@
 ;; The step budget (docs/fuel.md, #809). `run-skin.py` runs this file on Lean and
-;; on the Rust reference and compares the output. Forms whose price depends on a
-;; size, and code given to EVAL, are left out: Lean charges only the steps.
+;; on the Rust reference and compares the output.
 
 (defmacro $t (form)
   (list 'print (list 'list (list 'quote form) :read
@@ -105,6 +104,9 @@
 ($t (capability-mask-allows-p "shell"))
 ($t (capability-mask-allows-p))
 
+;; The checker's work is the host's (F10).
+($t (cost (lambda () (check-type (+ 1 2)))))
+
 ;; Redefining a function that the Skin has too does not make a program pay for
 ;; the work of the Skin.
 (def before (cost (lambda () (list 1 (car nil)))))
@@ -127,4 +129,149 @@
 ($t seen)
 ($t (cost (lambda () (unwind-protect 1 2 3 4))))
 ($t (catch 'a (unwind-protect 1 (throw 'a 2) (setq seen 'fourth))))
+($t seen)
+;; Prices that depend on a size. $c prints what the evaluation of a form costs.
+(defmacro $c (form)
+  (list 'print (list 'list (list 'quote form) :read
+    (list 'handler-case (list 'cost (list 'lambda () form))
+          (list 'error '(e) (list 'list ''error '(error-message e)))))))
+(def s33 "012345678901234567890123456789012")
+(def l4 '(a b c d))
+(def nested '((a . 1) ("bc" . 2) (c d)))
+(def al '((a . 1) ("xx" . 2) ("yy" . 3)))
+(def arr (list->array '(1 (2 3) "x")))
+(def f64s (typed-array 100 'float64))
+(def tab (let ((h (make-hash-table))) (sethash h 'a 1) (sethash h '(1 2) 2) h))
+
+($c (length l4))
+($c (length s33))
+($c (equal nested '((a . 1) ("bc" . 2) (c d))))
+($c (equal nested '((a . 1) ("bd" . 2) (c d))))
+($c (equal s33 s33))
+($c (last l4))
+($c (nth 2 l4))
+($c (nth 9 l4))
+($c (nthcdr 3 l4))
+($c (append l4 l4 l4))
+($c (append))
+($c (reverse l4))
+($c (member 'c l4))
+($c (assoc "yy" al))
+($c (assoc 'z al))
+($c (efface 'c l4))
+($c (subst 1 'c nested))
+($c (sublis '((a . 5) (c . 6)) nested))
+($c (hash-code nested))
+($c (gethash tab '(1 2)))
+($c (sethash tab s33 nested))
+($c (remhash tab s33))
+($c (keys tab))
+($c (array 10))
+($c (typed-array 10 'int64))
+($c (list->array l4))
+($c (array->list arr))
+($c (array-sum f64s))
+($c (putp 'zz "k" 1))
+($c (getp 'zz "k"))
+($c (plist 'zz))
+($c (remprop 'zz "k"))
+($c (concat s33 "ab" s33))
+($c (substring s33 1 2))
+($c (index s33 1))
+($c (string-upcase s33))
+($c (string->number "12"))
+($c (number->string 12345))
+($c (string-join (list s33 "ab" s33) ","))
+($c (string-split "a,b,c" ","))
+($c (explode s33))
+($c (implode '(a b)))
+($c (princ-to-string nested))
+($c (prin1-to-string nested))
+($c (prin1-to-string s33))
+($c (read-from-string "(a (b c) 1)"))
+($c (string->utf8* s33))
+($c (error-message (make-error "a" '(1 2))))
+($c (handler-case (error '(1 2 3)) (error (e) 1)))
+($c (regex-find* "[a-c]+" "xxabc" 0))
+($c (optimize '(+ 1 (* 2 3))))
+($c (list 1 2 3 4))
+($c ((lambda (&rest r) r) 1 2 3 4))
+($c `(1 ,(+ 1 1) ,@l4 (2 3)))
+
+;; A macro call among the operands of an operative is expanded, and paid for,
+;; whether the operative evaluates it or not.
+($c (con (twice 1)))
+($c (op (twice 1)))
+
+;; Builtins that call back.
+($c (mapcar car nested))
+($c (mapcar (lambda (x) x) l4))
+($c (mapcar length (list l4 l4)))
+($c (maplist length l4))
+($c (sort '(3 1 2 5 4) <))
+($c (sort '(3 1 2 5 4) (lambda (a b) (< b a))))
+($c (funcall length l4))
+($c (funcall 'length l4))
+($c (apply + '(1 2 3)))
+($c (apply length (list l4)))
+($c (reduce + '(1 2 3)))
+($c (filter consp nested))
+
+;; F9: new code pays for its size, and F8: a definition has a fixed price.
+($c (eval '(+ 1 2)))
+($c (eval '(progn (+ 1 2) (list 'a '(b c)))))
+($c (eval '(twice (car nil))))
+($c (eval '(lambda (x) (+ x 1))))
+($c (macroexpand '(twice (car nil))))
+($c (eval '(defun f1 (x) (+ x 1))))
+($c (eval '(defun f8 (a b c d e f g h) (twice a))))
+($c (eval '(defmacro m1 (x) "doc" (list '+ x 1))))
+($c (eval '(defmacro m2 (&rest x) (cons '+ x))))
+($c (eval '(progn (defmacro m3 (x) (list 'm4 x)) (macroexpand '(m3 1)))))
+($c (when t 1 2))
+($c (eval '(when t 1 2)))
+($c (eval '(def g1 (lambda (x) x))))
+($c (eval '(defrecord pt (x any) (y any))))
+(defrecord pt (x int64) (y int64))
+(def p (make-pt 1 2))
+($c (make-pt 1 2))
+($c (pt-x p))
+($c (pt-p p))
+($c (record-ref p 'y))
+($c (record-with p 'x 9))
+($c (equal p (make-pt 1 2)))
+($c (eval '(defvariant shape (dot) (ring (r int64)))))
+($c (nosuch (nosuch 1)))
+
+;; The environment and the names that a builtin sees are the caller's.
+($t (with-fuel 100000 (gethash (let ((zz 1)) (current-environment)) 'zz)))
+($c ($eval-module-source "x" "(def a1 1)\n(def a2 (list 2 3))\n"))
+($c (describe nested))
+($t (with-fuel 1000 (regex-find* 5 "a")))
+($c (defun-typed (ty int64) ((a int64) (b int64)) (+ a b)))
+($c (defun-typed (ty int64) ((a int64) (b int64) (c int64) (d int64) (e int64)
+                             (f int64) (g int64) (h int64)) (+ a b)))
+
+($c (define '((da 5) (db (lambda (x) (twice x))))))
+($c (define ((da 5) (db 6))))
+
+;; F10 is for the library's own work: a program that has replaced a part of the
+;; library's DEFUN pays for what runs, at a definition made before that too.
+(defun define-later () (defun later (a) a))
+(def auto $defun-auto-compile)
+(def rounds 0)
+(def $defun-auto-compile (lambda args (while t (setq rounds (+ rounds 1)))))
+($t (with-fuel 300 (defun later (a) a)))
+($t (with-fuel 300 (define-later)))
+(def $defun-auto-compile auto)
+($c (eval '(defun later (a) a)))
+
+;; A definition that the program makes of a priced name has the price of its own
+;; body, and the library's use of the old one is not affected.
+(def length (lambda (x) 1))
+($c (length l4))
+
+;; A size that does not fit does not run.
+($t (with-fuel 20 (array 1000)))
+($t (with-fuel 20 (setq seen 'sized) (setq seen (array 1000))))
 ($t seen)

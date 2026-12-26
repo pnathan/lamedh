@@ -6,6 +6,7 @@ skin/skin.lisp
 skin/parity.lisp
 skin/regex.lisp
 skin/expand.lisp
+skin/prices.lisp
 skin/builtins.lisp
 lib/00-core.lisp
 lib/01-list.lisp
@@ -30,3 +31,4 @@ lib/27-modules.lisp
 lib/25-variants.lisp
 lib/28-types.lisp
 lib/29-protocols.lisp
+skin/library.lisp

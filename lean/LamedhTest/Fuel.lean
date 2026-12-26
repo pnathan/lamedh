@@ -45,4 +45,24 @@ def exhausted : String := "ERR: fuel exhausted (kernel step budget)"
   .handle (.withFuel (lit 50) (.unwindProtect (steps 60 (lit 1)) (steps 10 (lit 2))))
     [("ERROR", "E", lit 1)], left])) == "6340"
 
+/-! ## Sizes: `$SIZE` measures, and costs nothing itself -/
+
+def size (measure : String) (args : List Term) : Term :=
+  .prim "$SIZE" (.lit (.sym measure) :: args)
+def list (n : Nat) : Term := n.repeat (fun t => .prim "CONS" [lit 1, t]) (.lit .nil)
+
+#guard show_ (.withFuel (lit 100) (size "L" [list 5])) == "5"
+#guard show_ (.withFuel (lit 100) (size "T" [list 5])) == "5"
+#guard show_ (.withFuel (lit 100) (size "BYTES" [.quote (.str "abc")])) == "3"
+#guard show_ (.withFuel (lit 100) (size "B" [.quote (.str "0123456789012345678901234567890123")])) == "2"
+#guard show_ (size "L" [list 5]) == "0"
+#guard show_ (.withFuel (lit 100) (.seq [size "L" [list 5], left])) == "100"
+/- A size over the budget is charged as far as the budget goes. -/
+#guard show_ (.withFuel (lit 3) (.prim "$CHARGE" [size "L" [list 5]])) == exhausted
+
+/-! ## F10: work that a program does not pay for has a budget of its own -/
+
+#guard show_ (.withFuel (lit 100) (.let_ [("OLD", .prim "$BUDGET-ENTER" [lit 1000])]
+  (.seq [steps 50 (lit 1), .prim "$BUDGET-LEAVE" [.var (.lex 0 0)], left]))) == "100"
+
 end LamedhTest.Fuel
