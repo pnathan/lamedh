@@ -38,7 +38,10 @@ Lamedh programs.
   `<wrapped <vau>>`, so `(wrap (unwrap funcall))` needs `:read`, and `def` and
   `defexpr` have values, which `funcall` accepts. A fexpr prints as `<vau>`.
   A program that redefines a primitive that the Skin calls, such as `atom` or
-  `not`, changes what the Skin does and pays for it (#1080).
+  `not`, changes what the Skin does and pays for it. If it puts an operative there,
+  that receives the Skin's environment, and with it the means to run without
+  paying, so a fuel fence here does not hold a program that sets out to escape it
+  (#1080).
   Two closures made by separate `lambda` forms with equal text
   are not `equal`. `hash-code` gives other numbers than Rust (equal values still hash
   alike); `array-fma!` rounds twice on floats; `defun*` is always an

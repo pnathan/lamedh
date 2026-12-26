@@ -39,7 +39,7 @@
   ($k-proper "DEFINE" ops)
   (if (eq ($k-len ops 0) 1) () (error "DEFINE takes a list of definitions"))
   (let* ((arg (car ops))
-         (pairs (if (if ($k-consp arg) (eq (car arg) 'quote) ()) ($k-eval arg e) arg)))
+         (pairs (if (if ($k-consp arg) (eq (car arg) 'quote) ()) ($k-eval arg ($pay-as 'program e)) arg)))
     ($k-proper "DEFINE definitions" pairs)
     ($k-define-all pairs e ()))))
 
@@ -757,9 +757,7 @@
           ((eq kind 'function) ($k-closure-params v))
           ((eq kind 'macro)
            ($k-closure-params
-            (car (cdr ($function-info
-                       (environment-lookup
-                        'expander (car (cdr (cdr (cdr ($function-info v)))))))))))
+            (car (cdr ($function-info (car (cdr (cdr (cdr ($function-info v))))))))))
           ((eq kind 'wrapped)
            (let ((op (car (cdr ($function-info v)))))
              (concat "  Of: " ($k-describe-kind op) ", Environment view: "
@@ -769,7 +767,7 @@
           ((eq kind 'operative)
            (let ((info ($function-info v)))
              (cond (($k-fexpr-p v)
-                    (let ((ps (environment-lookup 'ps (car (cdr (cdr (cdr info)))))))
+                    (let ((ps (car (cdr (cdr (cdr info))))))
                       (concat "  Unevaluated arg list bound to: "
                               (if ($k-consp ps) (princ-to-string (car ps)) "?") "\n")))
                    ((eq (car info) 'unwrapped)

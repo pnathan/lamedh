@@ -516,14 +516,24 @@ def quoteDatum (s : Store) : Datum.Datum → Value × Store
 
 /-- What a function value is made of, as a flat list that starts with its
 kind: `CLOSURE`, the rest parameter or `NIL`, then the parameters;
-`OPERATIVE`, the operand and environment parameters and the environment; `WRAPPED` or
-`UNWRAPPED` and what is inside; `PRIM`. Empty for any other value. -/
+`OPERATIVE`, the operand and environment parameters, and what a Skin operative
+keeps for `describe`, `EXPANDER` or `PS`; `WRAPPED` or
+`UNWRAPPED` and what is inside; `PRIM`. Empty for any other value. The
+environment of a function is not given: the Skin keeps there what a program must
+not reach (`skin/library.lisp`, #809). -/
 def hostFunctionInfo (s : Store) : Value → List Value
   | .loc l =>
     match s.cells l with
     | some (.closure ps r _ _) =>
       .sym "CLOSURE" :: ((r.map Value.sym).getD .nil) :: ps.map .sym
-    | some (.operative o e _ n) => [.sym "OPERATIVE", .sym o, .sym e, .loc n]
+    | some (.operative o e _ n) =>
+      let kept (x : String) : Value :=
+        match s.cells n with
+        | some (.env bs _) => ((bs.find? (·.1 == x)).map Prod.snd).getD .nil
+        | _ => .nil
+      [.sym "OPERATIVE", .sym o, .sym e,
+        if e == macroEnvName then kept "EXPANDER"
+        else if o == "$K-FEXPR-ARGS" then kept "PS" else .nil]
     | some (.wrapped v) => [.sym "WRAPPED", v]
     | some (.unwrapped v) => [.sym "UNWRAPPED", v]
     | some (.prim _) => [.sym "PRIM"]

@@ -252,6 +252,9 @@
 ($c (defun-typed (ty int64) ((a int64) (b int64) (c int64) (d int64) (e int64)
                              (f int64) (g int64) (h int64)) (+ a b)))
 
+($c (define '((da 5) (db (lambda (x) (twice x))))))
+($c (define ((da 5) (db 6))))
+
 ;; F10 is for the library's own work: a program that has replaced a part of the
 ;; library's DEFUN pays for what runs, at a definition made before that too.
 (defun define-later () (defun later (a) a))
