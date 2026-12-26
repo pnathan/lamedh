@@ -32,6 +32,7 @@ extern current_lambda_depth
 section .rodata
 prelude_start:
     incbin "lib/prelude.lisp"
+    incbin "lib/library.lisp"
 prelude_end:
 
 prog_start:

@@ -33,7 +33,7 @@
 ; below is plain-arg-or-&REST only (no &OPTIONAL/&KEY of its own), so
 ; none of them depend on the very DEFMACRO they help implement, and
 ; each is built from CONS/QUOTE templates rather than backquote, which
-; is itself only usable once QQ-EXPAND is defined much later in this
+; is itself only usable once $QQ-EXPAND is defined much later in this
 ; file (see that section's own header comment).
 
 ; $PARAMS-EXTENDED-P(ps) -> T iff ps contains &OPTIONAL or &KEY.
@@ -50,14 +50,15 @@
 ; $KEY-LOOKUP(plist key default) — a plain :KEYWORD-plist lookup, EQ on
 ; the keyword. Generated code (from $KEY-BINDINGS below) calls this at
 ; runtime once per &KEY parameter; it is not itself part of any macro
-; expansion.
+; expansion. It pays what the reference's Lisp function of this name costs
+; (see "What the prelude's functions cost" below).
 (DEFINE $KEY-LOOKUP
   (LAMBDA (PLIST KEY DEFAULT)
     (IF (ATOM PLIST)
-        DEFAULT
+        ($SEQ ($CHARGE 5) DEFAULT)
         (IF (EQ (CAR PLIST) KEY)
-            (CAR (CDR PLIST))
-            ($KEY-LOOKUP (CDR (CDR PLIST)) KEY DEFAULT)))))
+            ($SEQ ($CHARGE 16) (CAR (CDR PLIST)))
+            ($SEQ ($CHARGE 20) ($KEY-LOOKUP (CDR (CDR PLIST)) KEY DEFAULT))))))
 
 ; $PARAM-KEYWORD(sym) -> the :SYM keyword symbol a caller passes this
 ; &KEY parameter's value under. STRING-APPEND/PRINC-TO-STRING, not
@@ -95,18 +96,18 @@
                                    (CAR (CDR PS)) KEYS)
                     (IF (EQ MODE (QUOTE FIX))
                         ($SPLIT-PARAMS (CDR PS) MODE
-                                       (APPEND FIXED (CONS (CAR PS) (QUOTE ())))
+                                       ($APPEND FIXED (CONS (CAR PS) (QUOTE ())))
                                        OPTS REST KEYS)
                         (IF (EQ MODE (QUOTE OPT))
                             ($SPLIT-PARAMS (CDR PS) MODE FIXED
-                                           (APPEND OPTS
+                                           ($APPEND OPTS
                                                    (CONS (IF (ATOM (CAR PS))
                                                                   (CONS (CAR PS) (CONS (QUOTE ()) (QUOTE ())))
                                                                   ($CHECK-PARAM-SPEC (CAR PS)))
                                                          (QUOTE ())))
                                            REST KEYS)
                             ($SPLIT-PARAMS (CDR PS) MODE FIXED OPTS REST
-                                           (APPEND KEYS
+                                           ($APPEND KEYS
                                                    (CONS (IF (ATOM (CAR PS))
                                                                   (CONS (CAR PS) (CONS (QUOTE ()) (QUOTE ())))
                                                                   ($CHECK-PARAM-SPEC (CAR PS)))
@@ -118,23 +119,21 @@
 ; rebinding of g to (CDR g) or NIL. The rebinding is why this must run
 ; inside a LET* (sequential), not a LET: each later optional's own
 ; "was there an argument here" test reads the g this same list already
-; advanced. "g is still a cons" is tested as (NOT (ATOM g)), not
-; (CONSP g) — CONSP isn't a real primitive in this kernel's own small
-; prelude (ASSOC, above, makes exactly the same choice for the same
-; reason).
+; advanced. The test is (CONSP g), as in the reference, because the
+; expansion is the program's code and pays for itself.
 (DEFINE $OPT-BINDINGS
   (LAMBDA (OPTS G)
     (IF (ATOM OPTS)
         (QUOTE ())
         (CONS (CONS (CAR (CAR OPTS))
                     (CONS (CONS (QUOTE IF)
-                                (CONS (CONS (QUOTE NOT) (CONS (CONS (QUOTE ATOM) (CONS G (QUOTE ()))) (QUOTE ())))
+                                (CONS (CONS (QUOTE CONSP) (CONS G (QUOTE ())))
                                       (CONS (CONS (QUOTE CAR) (CONS G (QUOTE ())))
                                             (CONS (CAR (CDR (CAR OPTS))) (QUOTE ())))))
                           (QUOTE ())))
               (CONS (CONS G
                           (CONS (CONS (QUOTE IF)
-                                      (CONS (CONS (QUOTE NOT) (CONS (CONS (QUOTE ATOM) (CONS G (QUOTE ()))) (QUOTE ())))
+                                      (CONS (CONS (QUOTE CONSP) (CONS G (QUOTE ())))
                                             (CONS (CONS (QUOTE CDR) (CONS G (QUOTE ())))
                                                   (CONS (QUOTE ()) (QUOTE ())))))
                                 (QUOTE ())))
@@ -170,105 +169,92 @@
            (OPTS (CAR (CDR SPLIT)))
            (REST-SYM (CAR (CDR (CDR SPLIT))))
            (KEYS (CAR (CDR (CDR (CDR SPLIT)))))
-           (BINDINGS (APPEND ($OPT-BINDINGS OPTS G)
-                             (APPEND (IF REST-SYM
+           (BINDINGS ($APPEND ($OPT-BINDINGS OPTS G)
+                             ($APPEND (IF REST-SYM
                                          (CONS (CONS REST-SYM (CONS G (QUOTE ()))) (QUOTE ()))
                                          (QUOTE ()))
                                      ($KEY-BINDINGS KEYS G)))))
       (CONS (QUOTE LAMBDA)
-            (CONS (APPEND FIXED (CONS (QUOTE &REST) (CONS G (QUOTE ()))))
+            (CONS ($APPEND FIXED (CONS (QUOTE &REST) (CONS G (QUOTE ()))))
                   (CONS (CONS (QUOTE LET*) (CONS BINDINGS BODY)) (QUOTE ())))))))
+
+; $DROP-DOC — a function body without its documentation string.
+(DEFINE $DROP-DOC
+  (LAMBDA (BODY)
+    (IF (ATOM BODY)
+        BODY
+        (IF (ATOM (CDR BODY))
+            BODY
+            (IF (STRINGP (CAR BODY)) (CDR BODY) BODY)))))
 
 (DEFMACRO DEFUN (NAME PARAMS &REST BODY)
   (CONS (QUOTE DEFINE)
         (CONS NAME
-              (CONS (IF ($PARAMS-EXTENDED-P PARAMS)
-                        ($EXTENDED-LAMBDA PARAMS BODY)
-                        (CONS (QUOTE LAMBDA) (CONS PARAMS BODY)))
+              (CONS (CONS (QUOTE $PAID)
+                          (CONS (IF ($PARAMS-EXTENDED-P PARAMS)
+                                    ($EXTENDED-LAMBDA PARAMS ($DROP-DOC BODY))
+                                    (CONS (QUOTE LAMBDA) (CONS PARAMS ($DROP-DOC BODY))))
+                                (QUOTE ())))
                     (QUOTE ())))))
 
 (DEFUN NOT (X) (IF X (QUOTE ()) T))
+(DEFUN $NOT (X) (IF X (QUOTE ()) T))
 
-; WHEN/UNLESS — the one-armed IF forms KERNEL.md Part VI's own IF
-; section names as the reason IF itself stays strictly two-armed: IF
-; takes *exactly* three operands here (test/then/else), so each
-; expansion must supply an explicit NIL else-branch, not omit it, and
-; wraps its (possibly multiple) body forms in PROGN, matching COND's
-; own "last body form is in tail position" convention.
-(DEFMACRO WHEN (TEST &REST BODY)
-  (CONS (QUOTE IF)
-        (CONS TEST
-              (CONS (CONS (QUOTE PROGN) BODY)
-                    (CONS (QUOTE ()) (QUOTE ()))))))
-
-(DEFMACRO UNLESS (TEST &REST BODY)
-  (CONS (QUOTE IF)
-        (CONS TEST
-              (CONS (QUOTE ())
-                    (CONS (CONS (QUOTE PROGN) BODY) (QUOTE ()))))))
+; --- What the prelude's functions cost (docs/fuel.md) -----------------
+;
+; This file's own steps are free: a primitive that is written in Lisp here
+; must cost what a primitive costs, whatever its body does. So each
+; function whose work depends on a size pays for it, with these forms
+; (compiler.asm), which only the prelude can write:
+;
+;   ($CHARGE n)     pay n units; n is not evaluated when nothing limits
+;                   the program, so what it computes may be slow
+;   ($PRICED form)  the kernel primitives in form pay their size prices
+;   ($PAID form)    form is the program's own, in a macro expansion; it
+;                   pays as it would have outside the macro
+;   ($SEQ form...)  PROGN without the unit that PROGN costs
+;   ($UNWIND form cleanup...)  UNWIND-PROTECT whose cleanup always runs
+;   ($T x) ($H x) ($B x)   the sizes T, H and B
+;
+; The macros of this file are special forms in the price list. A call
+; costs 1 and the expansion is free, except in $PAID and $CHARGE. Such an
+; expansion must name no function or macro that a program could define: it
+; would be given the $PAID forms. After this file and library.lisp are
+; loaded, names that start with "$" are out of a program's reach
+; (symtab_hide_internal), so the helpers all have such names.
+;
+; A function that is Lisp in the reference (NULL, MEMBER, MAX) costs what
+; its Lisp there costs. The faster bodies here charge that as a formula.
+; $COUNT — the conses of a list; an improper tail ends it.
+(DEFUN $COUNT (L) ($COUNT-ONTO L 0))
+(DEFUN $COUNT-ONTO (L N) (IF (ATOM L) N ($COUNT-ONTO (CDR L) (+ N 1))))
+; $T-EACH — T of each value in a list, and not of the list.
+(DEFUN $T-EACH (L N) (IF (ATOM L) N ($T-EACH (CDR L) (+ N ($T (CAR L))))))
+; $BYTES — the length of a string, 0 for anything else.
+(DEFUN $BYTES (X) (IF (STRINGP X) (STRING-LENGTH X) 0))
+(DEFUN $BYTES-OF (L N) (IF (ATOM L) N ($BYTES-OF (CDR L) (+ N ($BYTES (CAR L))))))
+; $B-TEXT — B of a string, 0 for anything else, symbols included.
+(DEFUN $B-TEXT (X) (IF (STRINGP X) ($B X) 0))
+; $PAY-EACH — the program's forms in an expansion.
+(DEFUN $PAY-EACH (FORMS)
+  (IF (ATOM FORMS)
+      FORMS
+      (CONS (CONS (QUOTE $PAID) (CONS (CAR FORMS) (QUOTE ()))) ($PAY-EACH (CDR FORMS)))))
 
 ; LIST — an ordinary function, not a macro: every argument is already
 ; evaluated before this runs, and a &REST parameter already collects
 ; exactly that evaluated surplus into a fresh proper list, so the rest
 ; parameter itself *is* the answer.
 (DEFUN LIST (&REST ITEMS) ITEMS)
+; $LIST is what this file itself calls. A program can redefine LIST, and
+; its function would be handed the names below, which are the compiler's.
+(DEFUN $LIST (&REST ITEMS) ITEMS)
 
-(DEFUN REVERSE-ONTO (L ACC)
-  (IF (NULL L) ACC (REVERSE-ONTO (CDR L) (CONS (CAR L) ACC))))
-(DEFUN REVERSE (L) (REVERSE-ONTO L (QUOTE ())))
-
-; FORMAT — every example in ../examples/*/main.lisp uses this (README
-; Roadmap). A DEFMACRO, not a function: its control string is a literal
-; (self-evaluating) argument, so the macro transformer receives the
-; actual string value directly as unevaluated syntax and can walk its
-; bytes with STRING-REF at macro-expansion (compile) time, splitting it
-; into literal runs (each becoming a PRINT of that substring) and `~a`
-; directives (each becoming a PRINT of the corresponding, still-
-; unevaluated, argument form) — the expansion is an ordinary PROGN of
-; PRINT/NEWLINE calls, run once the expansion is itself compiled and
-; executed, not built by any runtime variadic mechanism.
-;
-; v0 scope, honestly narrow rather than silently wrong: only `~a` and
-; `~%` are recognized (every other directive's `~` and the following
-; character are copied through literally — including `~~`, which is
-; therefore not an escape for a literal tilde yet); the STREAM operand
-; is accepted but ignored — `(format t ...)` and `(format nil ...)`
-; currently behave identically, always writing to stdout, so
-; `(format nil ...)`'s "return a string instead" behavior is not yet
-; implemented (PRINC-TO-STRING/STRING-APPEND exist and could build one,
-; a natural next step); and running out of ARGS before the control
-; string's own `~a` count runs out prints `()` for the missing ones
-; (CAR of NIL is NIL, not an error, so this degrades rather than
-; crashing) instead of signaling anything.
-; NOT (< a b) rather than (>= a b): this kernel's compile_binop only
-; ever grew "+ - * < =" (see README "What's compiled") — there is no
-; native >, >=, or <=.
-(DEFUN FORMAT-FIND-TILDE (CTRL I)
-  (IF (NOT (< I (STRING-LENGTH CTRL)))
-      I
-      (IF (= (STRING-REF CTRL I) 126)
-          I
-          (FORMAT-FIND-TILDE CTRL (+ I 1)))))
-
-(DEFUN FORMAT-BUILD (CTRL IDX ARGS ACC)
-  (IF (NOT (< IDX (STRING-LENGTH CTRL)))
-      ACC
-      (IF (NOT (= (STRING-REF CTRL IDX) 126))
-          (LET ((NEXT (FORMAT-FIND-TILDE CTRL IDX)))
-            (FORMAT-BUILD CTRL NEXT ARGS
-              (CONS (LIST (QUOTE PRINT) (SUBSTRING CTRL IDX NEXT)) ACC)))
-          (IF (NOT (< (+ IDX 1) (STRING-LENGTH CTRL)))
-              ACC
-              (IF (= (STRING-REF CTRL (+ IDX 1)) 97)
-                  (FORMAT-BUILD CTRL (+ IDX 2) (CDR ARGS)
-                    (CONS (LIST (QUOTE PRINT) (CAR ARGS)) ACC))
-                  (IF (= (STRING-REF CTRL (+ IDX 1)) 37)
-                      (FORMAT-BUILD CTRL (+ IDX 2) ARGS
-                        (CONS (LIST (QUOTE NEWLINE)) ACC))
-                      (FORMAT-BUILD CTRL (+ IDX 2) ARGS ACC)))))))
-
-(DEFMACRO FORMAT (STREAM CTRL &REST ARGS)
-  (CONS (QUOTE PROGN) (REVERSE (FORMAT-BUILD CTRL 0 ARGS (QUOTE ())))))
+(DEFUN $REVERSE-ONTO (L ACC)
+  (IF (NULL L) ACC ($REVERSE-ONTO (CDR L) (CONS (CAR L) ACC))))
+(DEFUN REVERSE (L)
+  ($CHARGE (+ 17 (* 19 ($COUNT L))))
+  ($REVERSE-ONTO L (QUOTE ())))
 
 ; 1+/1- — the reader's own "1+"/"1-" two-character literal symbol
 ; production (KERNEL.md Part II) makes these ordinary names, not
@@ -339,7 +325,9 @@
 ; invokes LENGTH (lib/25-variants.lisp's DEFVARIANT does, via
 ; `(length params)`), which is why an entirely unbound $LENGTH went
 ; unnoticed until now.
-(DEFUN $LENGTH (LST) ($LENGTH-ONTO LST 0))
+(DEFUN $LENGTH (LST)
+  ($CHARGE (IF (ATOM LST) ($B LST) ($COUNT LST)))
+  ($LENGTH-ONTO LST 0))
 (DEFUN $LENGTH-ONTO (LST N) (IF (NULL LST) N ($LENGTH-ONTO (CDR LST) (+ N 1))))
 
 ; $LIST->ARRAY/$ARRAY->LIST — the reference's own Rust-level builtins
@@ -358,11 +346,14 @@
       (PROGN (STORE ARR I (CAR LST))
              ($LIST->ARRAY-FILL! ARR (CDR LST) (+ I 1)))))
 (DEFUN $LIST->ARRAY (LST)
-  ($LIST->ARRAY-FILL! (ARRAY ($LENGTH LST)) LST 0))
+  ($CHARGE ($COUNT LST))
+  ($LIST->ARRAY-FILL! (ARRAY ($LENGTH-ONTO LST 0)) LST 0))
 ;; Built from the last index down, so the loop is a tail call.
 (DEFUN $ARRAY->LIST-LOOP (ARR I ACC)
   (IF (< I 0) ACC ($ARRAY->LIST-LOOP ARR (- I 1) (CONS (FETCH ARR I) ACC))))
-(DEFUN $ARRAY->LIST (ARR) ($ARRAY->LIST-LOOP ARR (- (ARRAY-LENGTH* ARR) 1) (QUOTE ())))
+(DEFUN $ARRAY->LIST (ARR)
+  ($CHARGE (ARRAY-LENGTH* ARR))
+  ($ARRAY->LIST-LOOP ARR (- (ARRAY-LENGTH* ARR) 1) (QUOTE ())))
 
 ; STRING->UTF8*/UTF8->STRING*/UTF8->STRING-LOSSY* — the three genuine
 ; Rust-level builtins (evaluator/builtins_core.rs) lib/30-text.lisp's
@@ -395,13 +386,17 @@
       ACC
       ($STRING->UTF8-LOOP S (- I 1) (CONS (CODE-CHAR (STRING-REF S I)) ACC))))
 (DEFUN STRING->UTF8* (S)
-  ($LIST->ARRAY ($STRING->UTF8-LOOP S (- (STRING-LENGTH S) 1) (QUOTE ()))))
+  ($CHARGE (STRING-LENGTH S))
+  ($LIST->ARRAY-FILL! (ARRAY (STRING-LENGTH S))
+                      ($STRING->UTF8-LOOP S (- (STRING-LENGTH S) 1) (QUOTE ()))
+                      0))
 (DEFUN $UTF8->STRING-LOOP (ARR I N)
   (IF (NOT (< I N))
       ""
       (STRING-APPEND (CODE-CHAR ($CHAR-ARRAY-ELEM-BYTE (FETCH ARR I)))
                      ($UTF8->STRING-LOOP ARR (+ I 1) N))))
 (DEFUN UTF8->STRING* (ARR)
+  ($CHARGE (ARRAY-LENGTH* ARR))
   ($UTF8->STRING-LOOP ARR 0 (ARRAY-LENGTH* ARR)))
 (DEFUN UTF8->STRING-LOSSY* (ARR)
   (UTF8->STRING* ARR))
@@ -421,21 +416,30 @@
 (DEFUN CDR (X) (CDR X))
 (DEFUN CONS (A B) (CONS A B))
 (DEFUN ATOM (X) (ATOM X))
-(DEFUN EQ (A B) (EQ A B))
-(DEFUN NULL (X) (NULL X))
+(DEFUN EQ (A B) ($PRICED (EQ A B)))
+(DEFUN NULL (X) ($CHARGE 4) (NULL X))
 
 ;; Constant stack: A reversed, then reversed back onto B (B is shared,
-;; as before). REVERSE-ONTO rather than REVERSE, which the reference
+;; as before). $REVERSE-ONTO rather than REVERSE, which the reference
 ;; stdlib redefines (lib/21-cl-compat.lisp) in terms of functions that
 ;; may themselves use APPEND/MAPCAR.
-(DEFUN APPEND (A B) (REVERSE-ONTO (REVERSE-ONTO A (QUOTE ())) B))
+(DEFUN APPEND (A B) ($CHARGE ($COUNT A)) ($APPEND A B))
+(DEFUN $APPEND (A B) ($REVERSE-ONTO ($REVERSE-ONTO A (QUOTE ())) B))
+; The splice of a quasiquote: 1 per cons built.
+(DEFUN $SPLICE (A B) ($CHARGE ($COUNT A)) ($APPEND A B))
 
 ; IOTA — the reference's (lib/13-functional.lisp): (iota n) is (0 1 ...
 ; n-1); (iota n start) and (iota n start step) shift and scale. N below
 ; 1 is the empty list, as there, not a countdown that never reaches 0.
-(DEFUN IOTA-ONTO (N START STEP ACC)
-  (IF (< N 1) (REVERSE ACC) (IOTA-ONTO (- N 1) (+ START STEP) STEP (CONS START ACC))))
-(DEFUN IOTA (N &OPTIONAL (START 0) (STEP 1)) (IOTA-ONTO N START STEP (QUOTE ())))
+(DEFUN $IOTA-ONTO (N START STEP ACC)
+  (IF (< N 1)
+      ($REVERSE-ONTO ACC (QUOTE ()))
+      ($IOTA-ONTO (- N 1) (+ START STEP) STEP (CONS START ACC))))
+(DEFUN IOTA (N &REST OPTS)
+  ($CHARGE (+ (IF OPTS (IF (CDR OPTS) 50 45) 39) (IF (< 0 N) (* 39 N) 0)))
+  ($IOTA-ONTO N (IF OPTS (CAR OPTS) 0)
+              (IF (IF OPTS (CDR OPTS) (QUOTE ())) (CAR (CDR OPTS)) 1)
+              (QUOTE ())))
 
 ; REDUCE — a left fold: (reduce fn (a b c) init) is (fn (fn (fn init a) b) c).
 ; FN is an ordinary value here (ordinarily #'some-global), not unevaluated
@@ -443,32 +447,11 @@
 ; variable holds it — ".indirect_path" (compile_call, compiler.asm)
 ; already supports an arbitrary expression in operator position; no
 ; separate FUNCALL primitive is needed.
-(DEFUN REDUCE (FN L ACC)
-  (IF (NULL L) ACC (REDUCE FN (CDR L) (FN ACC (CAR L)))))
-
-; DOTIMES — (dotimes (var count) body...) runs body with var bound to
-; 0, 1, ..., count-1 in turn, derived from LET/WHILE/SETQ (all kernel
-; primitives — KERNEL.md Part XII axis 3 explicitly allows this).
-; COUNT is evaluated once, into a hygienic internal temporary: GENSYM
-; (symtab.asm's gensym, exposed as the GENSYM builtin) runs here at
-; macro-expansion time — the transformer body is ordinary compiled code
-; invoked once per DOTIMES call site (invoke_macro, compiler.asm), so
-; each expansion gets its own fresh, never-EQ-to-anything-else symbol
-; spliced in as an unevaluated datum (COUNT-SYM below is a bare
-; variable reference to that already-a-value symbol, not a QUOTEd
-; literal name) — a nested DOTIMES can no longer collide with an outer
-; one's own count variable the way a single fixed literal name would.
-(DEFMACRO DOTIMES (SPEC &REST BODY)
-  (LET ((COUNT-SYM (GENSYM)))
-    (LIST (QUOTE LET)
-          (LIST (LIST (CAR SPEC) 0)
-                (LIST COUNT-SYM (CAR (CDR SPEC))))
-          (LIST (QUOTE WHILE)
-                (LIST (QUOTE <) (CAR SPEC) COUNT-SYM)
-                (CONS (QUOTE PROGN)
-                      (APPEND BODY
-                              (LIST (LIST (QUOTE SETQ) (CAR SPEC)
-                                          (LIST (QUOTE +) (CAR SPEC) 1)))))))))
+(DEFUN REDUCE (FN L ACC) ($CHARGE 10) ($REDUCE FN L ACC))
+(DEFUN $REDUCE (FN L ACC)
+  (IF (NULL L)
+      ($SEQ ($CHARGE 9) ACC)
+      ($SEQ ($CHARGE 21) ($REDUCE FN (CDR L) (FN ACC (CAR L))))))
 
 ; EQUAL — deep structural equality (KERNEL.md Part IV): EQ on either
 ; side being an atom, else the recursive conjunction of car and cdr.
@@ -476,10 +459,26 @@
 ; kernel primitives here already.
 (DEFUN EQUAL (A B)
   (IF (ATOM A)
-      (EQ A B)
+      ($SEQ ($CHARGE 8) ($PRICED (EQ A B)))
+      (IF (ATOM B)
+          ($SEQ ($CHARGE 9) (QUOTE ()))
+          ($SEQ ($CHARGE 17)
+                (IF (EQUAL (CAR A) (CAR B))
+                    ($SEQ ($CHARGE 8) (EQUAL (CDR A) (CDR B)))
+                    ($SEQ ($CHARGE 1) (QUOTE ())))))))
+; $SAME-P — the comparison inside primitives such as ASSOC, which cost
+; C(a, b) and not what the library's EQUAL costs.
+(DEFUN $SAME-P (A B)
+  (IF (ATOM A)
+      ($PRICED (EQ A B))
       (IF (ATOM B)
           (QUOTE ())
-          (IF (EQUAL (CAR A) (CAR B)) (EQUAL (CDR A) (CDR B)) (QUOTE ())))))
+          (IF (EQ A B)
+              T
+              ($SEQ ($CHARGE 1)
+                    (IF ($SAME-P (CAR A) (CAR B))
+                        ($SAME-P (CDR A) (CDR B))
+                        (QUOTE ())))))))
 
 ; ASSOC — a genuine Rust-level builtin in the reference
 ; (evaluator/builtins_extra.rs), missing here until
@@ -496,23 +495,25 @@
 (DEFUN ASSOC (KEY ALIST)
   (IF (NULL ALIST)
       (QUOTE ())
-      (IF (IF (ATOM (CAR ALIST)) (QUOTE ()) (EQUAL (CAR (CAR ALIST)) KEY))
-          (CAR ALIST)
-          (ASSOC KEY (CDR ALIST)))))
+      ($SEQ ($CHARGE 1)
+            (IF (IF (ATOM (CAR ALIST)) (QUOTE ()) ($SAME-P (CAR (CAR ALIST)) KEY))
+                (CAR ALIST)
+                (ASSOC KEY (CDR ALIST))))))
 
 ; MAPCAR — apply FN to each element of L, collecting the results.
 ; examples/fizzbuzz/main.lisp's own self-check uses this. Iterative
 ; (#549): results are collected in reverse by a tail call and reversed
 ; once at the end, so a 300 000-element list runs in constant native
 ; stack. FN is still applied left to right.
-(DEFUN MAPCAR (FN L) ($MAPCAR-ONTO FN L (QUOTE ())))
+(DEFUN MAPCAR (FN L) ($CHARGE ($COUNT L)) ($MAPCAR-ONTO FN L (QUOTE ())))
 (DEFUN $MAPCAR-ONTO (FN L ACC)
-  (IF (NULL L) (REVERSE-ONTO ACC (QUOTE ())) ($MAPCAR-ONTO FN (CDR L) (CONS (FN (CAR L)) ACC))))
+  (IF (NULL L) ($REVERSE-ONTO ACC (QUOTE ())) ($MAPCAR-ONTO FN (CDR L) (CONS (FN (CAR L)) ACC))))
 
 ; NUMBER->STRING — PRINC-TO-STRING already renders a fixnum as its
 ; plain decimal text (print_value's own fixnum case); this is just
 ; that primitive under the name examples/fizzbuzz/main.lisp expects.
-(DEFUN NUMBER->STRING (N) (PRINC-TO-STRING N))
+(DEFUN NUMBER->STRING (N)
+  (LET ((TEXT (PRINC-TO-STRING N))) ($CHARGE ($B TEXT)) TEXT))
 
 ; RECORD-DECLARE/VARIANT-DECLARE/DECLARE-TYPE! — three genuine
 ; Rust-level builtins (environment.rs) that register CHECKER-ONLY
@@ -538,11 +539,12 @@
 ; params...)` for a parametric record/variant, and only the brand
 ; (the CAR, when it's a list) matters here.
 (DEFUN RECORD-DECLARE (CTOR-SPEC FIELD-SPECS)
-  (PUTP (IF (CONSP CTOR-SPEC) (CAR CTOR-SPEC) CTOR-SPEC)
+  ($CHARGE (+ ($T CTOR-SPEC) ($T FIELD-SPECS)))
+  ($PUTP (IF (ATOM CTOR-SPEC) CTOR-SPEC (CAR CTOR-SPEC))
         "RECORD-FIELD-NAMES"
-        (MAPCAR #'CAR FIELD-SPECS)))
-(DEFUN VARIANT-DECLARE (&REST IGNORED) T)
-(DEFUN DECLARE-TYPE! (&REST IGNORED) T)
+        ($MAPCAR-ONTO #'CAR FIELD-SPECS (QUOTE ()))))
+(DEFUN VARIANT-DECLARE (&REST IGNORED) ($CHARGE ($T-EACH IGNORED 0)) T)
+(DEFUN DECLARE-TYPE! (&REST IGNORED) ($CHARGE ($T-EACH IGNORED 0)) T)
 
 ; DECLARE-PROTOCOL-DISPATCH! — another genuine Rust-level checker-only
 ; builtin (registers a protocol's dispatch argument position with the
@@ -551,7 +553,7 @@
 ; runtime dispatch (DEFPROTOCOL's own generated lambda, using NTH on
 ; the already-known dispatch index) needs no registry lookup here at
 ; all.
-(DEFUN DECLARE-PROTOCOL-DISPATCH! (&REST IGNORED) T)
+(DEFUN DECLARE-PROTOCOL-DISPATCH! (&REST IGNORED) ($CHARGE ($T-EACH IGNORED 0)) T)
 
 ; DECLARE-INSTANCE! — another genuine Rust-level checker-only builtin
 ; (registers one DEFINSTANCE's scheme with the HM checker,
@@ -559,7 +561,7 @@
 ; DECLARE-PROTOCOL-DISPATCH!: this kernel's runtime dispatch table
 ; (DEFINSTANCE's own SETHASH into $PROTOCOL-INSTANCES) needs no
 ; checker registry at all.
-(DEFUN DECLARE-INSTANCE! (&REST IGNORED) T)
+(DEFUN DECLARE-INSTANCE! (&REST IGNORED) ($CHARGE ($T-EACH IGNORED 0)) T)
 
 ; RECORD-REF/RECORD-WITH (KERNEL.md condensation layer) — generic
 ; by-name field access over any record, used by every DEFRECORD/
@@ -570,7 +572,7 @@
 ; arrays.asm) — no new kernel primitive needed, same as GETP/PUTP.
 (DEFUN $RECORD-FIELD-INDEX (NAMES FIELD IDX)
   (IF (NULL NAMES)
-      -1
+      (ERROR "record-ref: the record has no such field" FIELD)
       (IF (EQ (CAR NAMES) FIELD)
           IDX
           ($RECORD-FIELD-INDEX (CDR NAMES) FIELD (+ IDX 1)))))
@@ -584,11 +586,18 @@
 ; dispatch-idx name) args)`) and never called before that file, same
 ; story as $LENGTH.
 (DEFUN NTH (N LST)
-  (IF (= N 0) (CAR LST) (NTH (- N 1) (CDR LST))))
+  (IF (< N 0)
+      ($SEQ ($CHARGE ($COUNT LST)) (QUOTE ()))
+      (IF (= N 0)
+          (CAR LST)
+          (IF (EQ LST (QUOTE ()))
+              (QUOTE ())
+              ($SEQ (IF (ATOM LST) (QUOTE ()) ($CHARGE 1))
+                    (NTH (- N 1) (CDR LST)))))))
 
 (DEFUN RECORD-REF (SELF FIELD)
   ($NTH (RECORD-FIELDS SELF)
-        ($RECORD-FIELD-INDEX (GETP (RECORD-BRAND SELF) "RECORD-FIELD-NAMES")
+        ($RECORD-FIELD-INDEX ($GETP-ONTO "RECORD-FIELD-NAMES" (SYMBOL-PLIST (RECORD-BRAND SELF)))
                               FIELD 0)))
 
 ; CONCAT — a genuine Rust-level builtin (evaluator/builtins_core.rs):
@@ -597,11 +606,14 @@
 ; string name))`, three arguments). Ordinary library code over the
 ; existing 2-argument STRING-APPEND — no new kernel primitive needed.
 (DEFUN CONCAT (&REST STRS)
+  ($CHARGE (ASH (+ ($BYTES-OF STRS 0) 31) -5))
+  ($CONCAT STRS))
+(DEFUN $CONCAT (STRS)
   (IF (NULL STRS)
       ""
       (IF (NULL (CDR STRS))
           (CAR STRS)
-          (STRING-APPEND (CAR STRS) (APPLY #'CONCAT (CDR STRS))))))
+          (STRING-APPEND (CAR STRS) ($CONCAT (CDR STRS))))))
 
 ; GETP/PUTP — symbol property lists (KERNEL.md Part XI). SYMBOL-PLIST
 ; and SET-SYMBOL-PLIST! (compiler.asm/symtab.asm) are the only new
@@ -609,11 +621,9 @@
 ; CONS-built alist of (indicator . value) pairs, read/written exactly
 ; the way DEFINE/SETQ already read/write a symbol's separate value
 ; slot. GETP walks the alist looking for an EQ indicator match; PUTP
-; always prepends a fresh (indicator . value) pair rather than
-; searching for and replacing an existing one — GETP's own
-; first-match-wins walk order means a later PUTP correctly shadows an
-; earlier one for the same indicator, and cons cells staying immutable
-; (Part XII axis 2) means there is no in-place update to do anyway.
+; writes a new alist with the pair in the place of the old one, or at the
+; end, so PLIST lists entries in the order they were first added, as in
+; the reference (docs/fuel.md, "Order").
 ;
 ; v0 scope, narrower than the reference on purpose: indicator equality
 ; here is EQ, not the reference's own name-text unification (its GETP/
@@ -628,15 +638,22 @@
 ; an honest, narrower interpretation until a SYMBOL-NAME primitive
 ; exists to extract a symbol's name as its own string for GETP/PUTP to
 ; key on the same way the reference does.
-(DEFUN GETP-ONTO (IND PL)
+(DEFUN $GETP-ONTO (IND PL)
   (IF (NULL PL)
       (QUOTE ())
       (IF (EQ (CAR (CAR PL)) IND)
           (CDR (CAR PL))
-          (GETP-ONTO IND (CDR PL)))))
-(DEFUN GETP (SYM IND) (GETP-ONTO IND (SYMBOL-PLIST SYM)))
-(DEFUN PUTP (SYM IND VAL)
-  (SET-SYMBOL-PLIST! SYM (CONS (CONS IND VAL) (SYMBOL-PLIST SYM))))
+          ($GETP-ONTO IND (CDR PL)))))
+(DEFUN GETP (SYM IND) ($CHARGE ($B IND)) ($GETP-ONTO IND (SYMBOL-PLIST SYM)))
+(DEFUN PUTP (SYM IND VAL) ($CHARGE ($B IND)) ($PUTP SYM IND VAL))
+(DEFUN $PUTP (SYM IND VAL)
+  (SET-SYMBOL-PLIST! SYM ($PUTP-ONTO IND VAL (SYMBOL-PLIST SYM) (QUOTE ()))))
+(DEFUN $PUTP-ONTO (IND VAL PL ACC)
+  (IF (NULL PL)
+      ($REVERSE-ONTO ACC (CONS (CONS IND VAL) (QUOTE ())))
+      (IF (EQ (CAR (CAR PL)) IND)
+          ($REVERSE-ONTO ACC (CONS (CONS IND VAL) (CDR PL)))
+          ($PUTP-ONTO IND VAL (CDR PL) (CONS (CAR PL) ACC)))))
 
 ; REMPROP — needs no new kernel primitive either, same as GETP/PUTP
 ; above: ordinary library code filtering SYMBOL-PLIST down and writing
@@ -646,12 +663,13 @@
 ; on every expansion, before the indicator has necessarily ever been
 ; PUTP'd at all, so this must also be silently correct (a no-op) when
 ; IND isn't present.
-(DEFUN REMPROP-ONTO (IND PL ACC)
+(DEFUN $REMPROP-ONTO (IND PL ACC)
   (IF (NULL PL)
-      (REVERSE-ONTO ACC (QUOTE ()))
-      (REMPROP-ONTO IND (CDR PL) (IF (EQ (CAR (CAR PL)) IND) ACC (CONS (CAR PL) ACC)))))
+      ($REVERSE-ONTO ACC (QUOTE ()))
+      ($REMPROP-ONTO IND (CDR PL) (IF (EQ (CAR (CAR PL)) IND) ACC (CONS (CAR PL) ACC)))))
 (DEFUN REMPROP (SYM IND)
-  (SET-SYMBOL-PLIST! SYM (REMPROP-ONTO IND (SYMBOL-PLIST SYM) (QUOTE ()))))
+  ($CHARGE ($B IND))
+  (SET-SYMBOL-PLIST! SYM ($REMPROP-ONTO IND (SYMBOL-PLIST SYM) (QUOTE ()))))
 
 ; SEXPR-RENAME — a genuine Rust-level builtin in the reference
 ; (evaluator/builtins_core.rs, backing lib/27-modules.lisp's own
@@ -661,50 +679,50 @@
 ; replaced by its mapped value; a cons headed by the literal symbol
 ; QUOTE or QUASIQUOTE is returned untouched, checked at every cons
 ; level (not just the top), matching the reference's own semantics —
-; forward-references GETHASH/STRING-INDEX-OF (this file's own GETHASH
-; already exists; STRING-INDEX-OF is reference stdlib, lib/14-
-; strings.lisp, loaded well before lib/27-modules.lisp's own first use
-; of this), the same tolerance every other forward reference in this
-; project already relies on (a global call resolves through the
-; self-patching inline cache at actual call time, not at the calling
-; function's own compile time).
+; forward-references $GETHASH and $STRING-FIND (a global call resolves
+; through the self-patching inline cache at actual call time, not at the
+; calling function's own compile time).
 ; The optional third argument, a list of heads, is that of the reference:
 ; quasiquotes are rewritten, and the templates of the forms so headed.
-(DEFUN SEXPR-RENAME-SYM (FORM TABLE)
+(DEFUN $MEMQ (X L) (IF (ATOM L) () (IF (EQ X (CAR L)) T ($MEMQ X (CDR L)))))
+(DEFUN $SEXPR-RENAME-SYM (FORM TABLE)
   (IF (AND (SYMBOLP FORM)
-           (GETHASH TABLE FORM)
-           (NULL (STRING-INDEX-OF (PRINC-TO-STRING FORM) ":")))
-      (GETHASH TABLE FORM)
+           ($GETHASH TABLE FORM)
+           (NULL ($STRING-FIND (PRINC-TO-STRING FORM) ":" 0)))
+      ($GETHASH TABLE FORM)
       FORM))
-(DEFUN SEXPR-RENAME-CODE (FORM TABLE HEADS TEMPLATE)
+(DEFUN $SEXPR-RENAME-CODE (FORM TABLE HEADS TEMPLATE)
   (IF (ATOM FORM)
-      (SEXPR-RENAME-SYM FORM TABLE)
+      ($SEXPR-RENAME-SYM FORM TABLE)
       (IF (EQ (CAR FORM) (QUOTE QUOTE))
           FORM
           (IF (EQ (CAR FORM) (QUOTE QUASIQUOTE))
               (IF HEADS
-                  (CONS (CAR FORM) (SEXPR-RENAME-DATA (CDR FORM) TABLE HEADS TEMPLATE TEMPLATE))
+                  (CONS (CAR FORM) ($SEXPR-RENAME-DATA (CDR FORM) TABLE HEADS TEMPLATE TEMPLATE))
                   FORM)
-              (SEXPR-RENAME-SPINE FORM TABLE HEADS
-                                  (IF TEMPLATE T (IF (MEMBER (CAR FORM) HEADS) T ())))))))
-(DEFUN SEXPR-RENAME-SPINE (FORM TABLE HEADS TEMPLATE)
+              ($SEXPR-RENAME-SPINE FORM TABLE HEADS
+                                  (IF TEMPLATE T ($MEMQ (CAR FORM) HEADS)))))))
+(DEFUN $SEXPR-RENAME-SPINE (FORM TABLE HEADS TEMPLATE)
   (IF (ATOM FORM)
-      (SEXPR-RENAME-SYM FORM TABLE)
+      ($SEXPR-RENAME-SYM FORM TABLE)
       (IF (OR (EQ (CAR FORM) (QUOTE QUOTE)) (EQ (CAR FORM) (QUOTE QUASIQUOTE)))
-          (SEXPR-RENAME-CODE FORM TABLE HEADS TEMPLATE)
-          (CONS (SEXPR-RENAME-CODE (CAR FORM) TABLE HEADS TEMPLATE)
-                (SEXPR-RENAME-SPINE (CDR FORM) TABLE HEADS TEMPLATE)))))
-(DEFUN SEXPR-RENAME-DATA (FORM TABLE HEADS TEMPLATE RENAME)
+          ($SEXPR-RENAME-CODE FORM TABLE HEADS TEMPLATE)
+          (CONS ($SEXPR-RENAME-CODE (CAR FORM) TABLE HEADS TEMPLATE)
+                ($SEXPR-RENAME-SPINE (CDR FORM) TABLE HEADS TEMPLATE)))))
+(DEFUN $SEXPR-RENAME-DATA (FORM TABLE HEADS TEMPLATE RENAME)
   (IF (ATOM FORM)
-      (IF RENAME (SEXPR-RENAME-SYM FORM TABLE) FORM)
+      (IF RENAME ($SEXPR-RENAME-SYM FORM TABLE) FORM)
       (IF (OR (EQ (CAR FORM) (QUOTE UNQUOTE)) (EQ (CAR FORM) (QUOTE UNQUOTE-SPLICING)))
-          (CONS (CAR FORM) (SEXPR-RENAME-CODE (CDR FORM) TABLE HEADS TEMPLATE))
+          (CONS (CAR FORM) ($SEXPR-RENAME-CODE (CDR FORM) TABLE HEADS TEMPLATE))
           (IF (EQ (CAR FORM) (QUOTE QUOTE))
-              (CONS (CAR FORM) (SEXPR-RENAME-DATA (CDR FORM) TABLE HEADS TEMPLATE ()))
-              (CONS (SEXPR-RENAME-DATA (CAR FORM) TABLE HEADS TEMPLATE RENAME)
-                    (SEXPR-RENAME-DATA (CDR FORM) TABLE HEADS TEMPLATE RENAME))))))
+              (CONS (CAR FORM) ($SEXPR-RENAME-DATA (CDR FORM) TABLE HEADS TEMPLATE ()))
+              (CONS ($SEXPR-RENAME-DATA (CAR FORM) TABLE HEADS TEMPLATE RENAME)
+                    ($SEXPR-RENAME-DATA (CDR FORM) TABLE HEADS TEMPLATE RENAME))))))
 (DEFUN SEXPR-RENAME (FORM TABLE &REST HEADS)
-  (SEXPR-RENAME-CODE FORM TABLE (IF HEADS (CAR HEADS) ()) ()))
+  ($CHARGE ($T FORM))
+  (LET ((RESULT ($SEXPR-RENAME-CODE FORM TABLE (IF HEADS (CAR HEADS) ()) ())))
+    ($CHARGE ($T RESULT))
+    RESULT))
 
 ; FUNCALL — needs no new kernel mechanism beyond APPLY (compiler.asm,
 ; a thin wrapper over invoke_macro, the same host routine DEFMACRO's
@@ -720,8 +738,14 @@
 ; special-cases, matching README's own "What's compiled" scope note
 ; that compile_binop only ever grew + - * < =.
 (DEFUN > (A B) (< B A))
-(DEFUN >= (A B) (NOT (< A B)))
-(DEFUN <= (A B) (NOT (< B A)))
+(DEFUN >= (A B)
+  (IF (< B A)
+      ($SEQ ($CHARGE 31) T)
+      (IF (= A B) ($SEQ ($CHARGE 37) T) ($SEQ ($CHARGE 23) (QUOTE ())))))
+(DEFUN <= (A B)
+  (IF (< A B)
+      ($SEQ ($CHARGE 31) T)
+      (IF (= A B) ($SEQ ($CHARGE 37) T) ($SEQ ($CHARGE 23) (QUOTE ())))))
 
 ; MAX/MIN — the reference's own MAX/MIN take any number of arguments
 ; (a variadic fold); an earlier version of these was fixed 2-argument,
@@ -741,30 +765,46 @@
 ; (this kernel has no FLOAT-SIGN). /= is not defined here, hence NOT =.
 (DEFUN $NAN-P (X) (NOT (= X X)))
 (DEFUN $NEG-ZERO-P (X)
-  (IF (FLOATP X) (IF (= X 0) (< (/ 1.0 X) 0) NIL) NIL))
+  (IF (FLOATP X)
+      (IF (= X 0) ($SEQ ($CHARGE 16) (< (/ 1.0 X) 0)) ($SEQ ($CHARGE 10) NIL))
+      ($SEQ ($CHARGE 8) NIL)))
 (DEFUN $MAX2 (A B)
-  (IF ($NAN-P A) A
-  (IF ($NAN-P B) B
-  (IF (< B A) A
-  (IF (< A B) B
-  (IF ($NEG-ZERO-P A) B A))))))
+  (IF ($NAN-P A) ($SEQ ($CHARGE 15) A)
+  (IF ($NAN-P B) ($SEQ ($CHARGE 28) B)
+  (IF (< B A) ($SEQ ($CHARGE 32) A)
+  (IF (< A B) ($SEQ ($CHARGE 36) B)
+  (IF ($NEG-ZERO-P A) ($SEQ ($CHARGE 36) B) ($SEQ ($CHARGE 37) A)))))))
 (DEFUN $MIN2 (A B)
-  (IF ($NAN-P A) A
-  (IF ($NAN-P B) B
-  (IF (< A B) A
-  (IF (< B A) B
-  (IF ($NEG-ZERO-P A) A B))))))
+  (IF ($NAN-P A) ($SEQ ($CHARGE 15) A)
+  (IF ($NAN-P B) ($SEQ ($CHARGE 28) B)
+  (IF (< A B) ($SEQ ($CHARGE 32) A)
+  (IF (< B A) ($SEQ ($CHARGE 36) B)
+  (IF ($NEG-ZERO-P A) ($SEQ ($CHARGE 36) A) ($SEQ ($CHARGE 37) B)))))))
 (DEFUN $MAX-FOLD (ACC REST)
-  (IF (NULL REST) ACC ($MAX-FOLD ($MAX2 ACC (CAR REST)) (CDR REST))))
+  (IF (NULL REST)
+      ($SEQ ($CHARGE 9) ACC)
+      ($SEQ ($CHARGE 19) ($MAX-FOLD ($MAX2 ACC (CAR REST)) (CDR REST)))))
 (DEFUN $MIN-FOLD (ACC REST)
-  (IF (NULL REST) ACC ($MIN-FOLD ($MIN2 ACC (CAR REST)) (CDR REST))))
+  (IF (NULL REST)
+      ($SEQ ($CHARGE 9) ACC)
+      ($SEQ ($CHARGE 19) ($MIN-FOLD ($MIN2 ACC (CAR REST)) (CDR REST)))))
 (DEFUN $ANY-FLOAT-P (XS)
-  (IF (NULL XS) NIL (IF (FLOATP (CAR XS)) T ($ANY-FLOAT-P (CDR XS)))))
+  (IF (NULL XS)
+      ($SEQ ($CHARGE 9) NIL)
+      (IF (FLOATP (CAR XS))
+          ($SEQ ($CHARGE 23) T)
+          ($SEQ ($CHARGE 20) ($ANY-FLOAT-P (CDR XS))))))
 (DEFUN $PROMOTE-FLOAT (R NUMBERS)
-  (IF (FLOATP R) R (IF ($ANY-FLOAT-P NUMBERS) (FLOAT R) R)))
+  (IF (FLOATP R)
+      ($SEQ ($CHARGE 5) R)
+      (IF ($ANY-FLOAT-P NUMBERS)
+          ($SEQ ($CHARGE 11) (FLOAT R))
+          ($SEQ ($CHARGE (+ 21 (* 19 ($COUNT NUMBERS)))) R))))
 (DEFUN MAX (FIRST &REST REST)
+  ($CHARGE (+ 20 ($COUNT REST)))
   ($PROMOTE-FLOAT ($MAX-FOLD FIRST REST) (CONS FIRST REST)))
 (DEFUN MIN (FIRST &REST REST)
+  ($CHARGE (+ 20 ($COUNT REST)))
   ($PROMOTE-FLOAT ($MIN-FOLD FIRST REST) (CONS FIRST REST)))
 
 ; DEF — the reference's own alternate top-level binding form
@@ -783,13 +823,13 @@
 ; whenever the DEFUN body led with a string literal.
 (DEFMACRO DEF (NAME VAL &REST DOC)
   (IF (NULL DOC)
-      (LIST (QUOTE PROGN)
-            (LIST (QUOTE DEFINE) NAME VAL)
-            (LIST (QUOTE QUOTE) NAME))
-      (LIST (QUOTE PROGN)
-            (LIST (QUOTE DEFINE) NAME VAL)
-            (LIST (QUOTE PUTP) (LIST (QUOTE QUOTE) NAME) "docstring" (CAR DOC))
-            (LIST (QUOTE QUOTE) NAME))))
+      ($LIST (QUOTE PROGN)
+            ($LIST (QUOTE DEFINE) NAME ($LIST (QUOTE $PAID) VAL))
+            ($LIST (QUOTE QUOTE) NAME))
+      ($LIST (QUOTE PROGN)
+            ($LIST (QUOTE DEFINE) NAME ($LIST (QUOTE $PAID) VAL))
+            ($LIST (QUOTE $PUTP) ($LIST (QUOTE QUOTE) NAME) "docstring" (CAR DOC))
+            ($LIST (QUOTE QUOTE) NAME))))
 
 ; FOR-EACH/FILTER/SOME/EVERY — the reference's own versions
 ; (lib/29-protocols.lisp) are fn-first *protocols*, generically
@@ -801,26 +841,33 @@
 ; generic-dispatch machinery. SOME/EVERY additionally simplify the
 ; reference's own contract of returning the *matching element* (SOME)
 ; or the last predicate result (EVERY) down to a plain T/NIL boolean.
-(DEFUN FOR-EACH (FN L)
+(DEFUN FOR-EACH (FN L) ($CHARGE (IF (NULL L) 85 93)) ($FOR-EACH FN L))
+(DEFUN $FOR-EACH (FN L)
   (IF (NULL L)
       (QUOTE ())
-      (PROGN (FN (CAR L)) (FOR-EACH FN (CDR L)))))
+      (PROGN ($CHARGE 21) (FN (CAR L)) ($FOR-EACH FN (CDR L)))))
 
-(DEFUN FILTER (PRED L) ($FILTER-ONTO PRED L (QUOTE ())))
+(DEFUN FILTER (PRED L)
+  ($CHARGE (IF (NULL L) 99 107))
+  ($FILTER-ONTO PRED L (QUOTE ())))
 (DEFUN $FILTER-ONTO (PRED L ACC)
   (IF (NULL L)
-      (REVERSE-ONTO ACC (QUOTE ()))
-      ($FILTER-ONTO PRED (CDR L) (IF (PRED (CAR L)) (CONS (CAR L) ACC) ACC))))
+      ($REVERSE-ONTO ACC (QUOTE ()))
+      ($SEQ ($CHARGE 22)
+            ($FILTER-ONTO PRED (CDR L)
+                          (IF (PRED (CAR L)) ($SEQ ($CHARGE 23) (CONS (CAR L) ACC)) ACC)))))
 
 (DEFUN SOME (PRED L)
   (IF (NULL L)
-      (QUOTE ())
-      (IF (PRED (CAR L)) T (SOME PRED (CDR L)))))
+      ($SEQ ($CHARGE 9) (QUOTE ()))
+      ($SEQ ($CHARGE 16)
+            (IF (PRED (CAR L)) T ($SEQ ($CHARGE 4) (SOME PRED (CDR L)))))))
 
 (DEFUN EVERY (PRED L)
   (IF (NULL L)
-      T
-      (IF (PRED (CAR L)) (EVERY PRED (CDR L)) (QUOTE ()))))
+      ($SEQ ($CHARGE 9) T)
+      ($SEQ ($CHARGE 16)
+            (IF (PRED (CAR L)) ($SEQ ($CHARGE 4) (EVERY PRED (CDR L))) (QUOTE ())))))
 
 ; The real hash table (KERNEL.md Part IV/XI): MAKE-HASH-TABLE/SETHASH/
 ; GETHASH/REMHASH/KEYS, the exact names and arities Part XI requires —
@@ -846,36 +893,41 @@
 ; demonstration this promotes); no bounded allocation ceiling
 ; (Part IV's array ceiling doesn't apply to a fixed-size bucket array
 ; anyway, since MAKE-HASH-TABLE takes no size argument to police).
-(DEFUN HT-INDEX (KEY) (MOD (HASH-CODE KEY) 61))
+(DEFUN $HT-INDEX (KEY) (MOD (HASH-CODE KEY) 61))
 
-(DEFUN HT-BUCKET-ASSOC (BUCKET KEY)
+(DEFUN $HT-BUCKET-ASSOC (BUCKET KEY)
   (IF (NULL BUCKET)
       (QUOTE ())
       (IF (EQ (CAR (CAR BUCKET)) KEY)
           (CAR BUCKET)
-          (HT-BUCKET-ASSOC (CDR BUCKET) KEY))))
+          ($HT-BUCKET-ASSOC (CDR BUCKET) KEY))))
 
-(DEFUN HT-BUCKET-REMOVE (BUCKET KEY)
+; H(key), and C(key, stored key) when the key is present.
+(DEFUN $HT-PRICE (TABLE KEY)
+  (+ ($H KEY)
+     (IF ($HT-BUCKET-ASSOC (FETCH TABLE ($HT-INDEX KEY)) KEY) ($B-TEXT KEY) 0)))
+
+(DEFUN $HT-BUCKET-REMOVE (BUCKET KEY)
   (IF (NULL BUCKET)
       (QUOTE ())
       (IF (EQ (CAR (CAR BUCKET)) KEY)
-          (HT-BUCKET-REMOVE (CDR BUCKET) KEY)
-          (CONS (CAR BUCKET) (HT-BUCKET-REMOVE (CDR BUCKET) KEY)))))
+          ($HT-BUCKET-REMOVE (CDR BUCKET) KEY)
+          (CONS (CAR BUCKET) ($HT-BUCKET-REMOVE (CDR BUCKET) KEY)))))
 
-(DEFUN HT-BUCKET-KEYS (BUCKET)
+(DEFUN $HT-BUCKET-KEYS (BUCKET)
   (IF (NULL BUCKET)
       (QUOTE ())
-      (CONS (CAR (CAR BUCKET)) (HT-BUCKET-KEYS (CDR BUCKET)))))
+      (CONS (CAR (CAR BUCKET)) ($HT-BUCKET-KEYS (CDR BUCKET)))))
 
-(DEFUN HT-KEYS-LOOP (TABLE I ACC)
+(DEFUN $HT-KEYS-LOOP (TABLE I ACC)
   (IF (= I 61)
       ACC
-      (HT-KEYS-LOOP TABLE (+ I 1) (APPEND (HT-BUCKET-KEYS (FETCH TABLE I)) ACC))))
+      ($HT-KEYS-LOOP TABLE (+ I 1) ($APPEND ($HT-BUCKET-KEYS (FETCH TABLE I)) ACC))))
 
 ; A hash table is a 62-slot ARRAY: 61 buckets plus a marker symbol in
 ; slot 61, which is what lets HASH-TABLE-P (a reference builtin the
 ; reference's own lib/35-json.lisp stringifier dispatches on) tell one
-; apart from an ordinary array. HT-KEYS-LOOP walks the 61 buckets only.
+; apart from an ordinary array. $HT-KEYS-LOOP walks the 61 buckets only.
 (DEFUN MAKE-HASH-TABLE ()
   (LET ((TABLE (ARRAY 62)))
     (STORE TABLE 61 (QUOTE $HASH-TABLE-MARKER))
@@ -888,8 +940,9 @@
       (QUOTE ())))
 
 (DEFUN SETHASH (TABLE KEY VALUE)
-  (STORE TABLE (HT-INDEX KEY)
-         (CONS (CONS KEY VALUE) (HT-BUCKET-REMOVE (FETCH TABLE (HT-INDEX KEY)) KEY)))
+  ($CHARGE ($HT-PRICE TABLE KEY))
+  (STORE TABLE ($HT-INDEX KEY)
+         (CONS (CONS KEY VALUE) ($HT-BUCKET-REMOVE (FETCH TABLE ($HT-INDEX KEY)) KEY)))
   T)
 
 ; SET-BANG — the reference's own name for this exact same builtin
@@ -900,14 +953,21 @@
 (DEFUN SET-BANG (TABLE KEY VALUE) (SETHASH TABLE KEY VALUE))
 
 (DEFUN GETHASH (TABLE KEY)
-  (LET ((PAIR (HT-BUCKET-ASSOC (FETCH TABLE (HT-INDEX KEY)) KEY)))
+  ($CHARGE ($HT-PRICE TABLE KEY))
+  ($GETHASH TABLE KEY))
+(DEFUN $GETHASH (TABLE KEY)
+  (LET ((PAIR ($HT-BUCKET-ASSOC (FETCH TABLE ($HT-INDEX KEY)) KEY)))
     (IF (NULL PAIR) (QUOTE ()) (CDR PAIR))))
 
 (DEFUN REMHASH (TABLE KEY)
-  (STORE TABLE (HT-INDEX KEY) (HT-BUCKET-REMOVE (FETCH TABLE (HT-INDEX KEY)) KEY))
+  ($CHARGE ($HT-PRICE TABLE KEY))
+  (STORE TABLE ($HT-INDEX KEY) ($HT-BUCKET-REMOVE (FETCH TABLE ($HT-INDEX KEY)) KEY))
   T)
 
-(DEFUN KEYS (TABLE) (HT-KEYS-LOOP TABLE 0 (QUOTE ())))
+(DEFUN KEYS (TABLE)
+  (LET ((RESULT ($HT-KEYS-LOOP TABLE 0 (QUOTE ()))))
+    ($CHARGE ($COUNT RESULT))
+    RESULT))
 
 ; QUASIQUOTE (KERNEL.md Part VII): the standard technique — a DEFMACRO
 ; whose transformer walks the (unevaluated) template at macro-expansion
@@ -920,7 +980,7 @@
 ; (QUOTE x); everything past that is this macro, over CONS/CAR/CDR/EQ/
 ; APPEND/ATOM this kernel already had.
 ;
-; QQ-EXPAND(form) mirrors the spec's own recursive rule exactly:
+; $QQ-EXPAND(form) mirrors the spec's own recursive rule exactly:
 ; - an atom rebuilds as itself: (QUOTE form).
 ; - a cons that IS (UNQUOTE e) (checked wherever this recursion reaches
 ;   a cons, not just at the top — this is what gives "no nesting-level
@@ -930,29 +990,43 @@
 ;   walk, never special-cased) rebuilds as e itself, to be evaluated
 ;   when the generated code runs.
 ; - otherwise, if this cons's CAR is itself (UNQUOTE-SPLICING e) — "a
-;   list element" position — rebuilds as (APPEND e (QQ-EXPAND cdr)):
+;   list element" position — rebuilds as (APPEND e ($QQ-EXPAND cdr)):
 ;   e's value (which must be a proper list) is spliced in, followed by
 ;   the processed rest, which works before a dotted tail too, since
 ;   the tail is just wherever this same recursion's CDR call bottoms
 ;   out.
-; - otherwise, rebuilds as (CONS (QQ-EXPAND car) (QQ-EXPAND cdr)) —
+; - otherwise, rebuilds as (CONS ($QQ-EXPAND car) ($QQ-EXPAND cdr)) —
 ;   an ordinary cons, processed structurally on both halves.
-(DEFUN QQ-UNQUOTE-FORM-P (FORM)
+(DEFUN $QQ-UNQUOTE-FORM-P (FORM)
   (IF (ATOM FORM) (QUOTE ()) (EQ (CAR FORM) (QUOTE UNQUOTE))))
 
-(DEFUN QQ-SPLICE-HEAD-P (X)
+(DEFUN $QQ-SPLICE-HEAD-P (X)
   (IF (ATOM X) (QUOTE ()) (EQ (CAR X) (QUOTE UNQUOTE-SPLICING))))
 
-(DEFUN QQ-EXPAND (FORM)
+(DEFUN $QQ-EXPAND (FORM)
   (IF (ATOM FORM)
-      (LIST (QUOTE QUOTE) FORM)
-      (IF (QQ-UNQUOTE-FORM-P FORM)
-          (CAR (CDR FORM))
-          (IF (QQ-SPLICE-HEAD-P (CAR FORM))
-              (LIST (QUOTE APPEND) (CAR (CDR (CAR FORM))) (QQ-EXPAND (CDR FORM)))
-              (LIST (QUOTE CONS) (QQ-EXPAND (CAR FORM)) (QQ-EXPAND (CDR FORM)))))))
+      ($LIST (QUOTE QUOTE) FORM)
+      (IF ($QQ-UNQUOTE-FORM-P FORM)
+          ($LIST (QUOTE $PAID) (CAR (CDR FORM)))
+          (IF ($QQ-SPLICE-HEAD-P (CAR FORM))
+              ($LIST (QUOTE $SPLICE)
+                    ($LIST (QUOTE $PAID) (CAR (CDR (CAR FORM))))
+                    ($QQ-EXPAND (CDR FORM)))
+              ($LIST (QUOTE CONS) ($QQ-EXPAND (CAR FORM)) ($QQ-EXPAND (CDR FORM)))))))
+; The conses that the expansion always builds, paid for before the first.
+(DEFUN $QQ-CONSES (FORM)
+  (IF (ATOM FORM)
+      0
+      (IF ($QQ-UNQUOTE-FORM-P FORM)
+          0
+          (IF ($QQ-SPLICE-HEAD-P (CAR FORM))
+              ($QQ-CONSES (CDR FORM))
+              (+ 1 (+ ($QQ-CONSES (CAR FORM)) ($QQ-CONSES (CDR FORM))))))))
 
-(DEFMACRO QUASIQUOTE (TEMPLATE) (QQ-EXPAND TEMPLATE))
+(DEFMACRO QUASIQUOTE (TEMPLATE)
+  ($LIST (QUOTE $SEQ)
+        ($LIST (QUOTE $CHARGE) ($QQ-CONSES TEMPLATE))
+        ($QQ-EXPAND TEMPLATE)))
 
 ; FOR (KERNEL.md Part VII): "(for (var start end [step]) body...)
 ; evaluates start, end, and step once (fixnums; a zero step is an
@@ -967,36 +1041,37 @@
 ; GENSYM (not a fixed internal name) for the end/step bindings, so a
 ; nested FOR can't collide with an outer one's — the same hygiene fix
 ; DOTIMES itself needed (see "KERNEL.md conformance" above).
-(DEFUN FOR-STEP-OF (SPEC)
+(DEFUN $FOR-STEP-OF (SPEC)
   (IF (NULL (CDR (CDR (CDR SPEC))))
       1
       (CAR (CDR (CDR (CDR SPEC))))))
 
-(DEFUN FOR-CHECK-STEP (STEP)
+(DEFUN $FOR-CHECK-STEP (STEP)
   (IF (= STEP 0) (ERROR "FOR: step must be non-zero" STEP) STEP))
 
 ; direction-aware inclusive bound test: counting up (step > 0)
 ; continues while var <= end; counting down continues while end <= var.
-(DEFUN FOR-CONTINUE-P (VAR END STEP)
-  (IF (< 0 STEP) (<= VAR END) (<= END VAR)))
+(DEFUN $FOR-CONTINUE-P (VAR END STEP)
+  (IF (< 0 STEP) ($NOT (< END VAR)) ($NOT (< VAR END))))
 
 (DEFMACRO FOR (SPEC &REST BODY)
   (LET ((VAR (CAR SPEC))
         (START (CAR (CDR SPEC)))
         (END (CAR (CDR (CDR SPEC))))
-        (STEP-FORM (FOR-STEP-OF SPEC))
+        (STEP (CDR (CDR (CDR SPEC))))
         (END-SYM (GENSYM))
         (STEP-SYM (GENSYM)))
-    (LIST (QUOTE LET)
-          (LIST (LIST VAR START)
-                (LIST END-SYM END)
-                (LIST STEP-SYM (LIST (QUOTE FOR-CHECK-STEP) STEP-FORM)))
-          (LIST (QUOTE WHILE)
-                (LIST (QUOTE FOR-CONTINUE-P) VAR END-SYM STEP-SYM)
+    ($LIST (QUOTE LET)
+          ($LIST ($LIST VAR ($LIST (QUOTE $PAID) START))
+                ($LIST END-SYM ($LIST (QUOTE $PAID) END))
+                ($LIST STEP-SYM
+                      (IF STEP ($LIST (QUOTE $FOR-CHECK-STEP) ($LIST (QUOTE $PAID) (CAR STEP))) 1)))
+          ($LIST (QUOTE WHILE)
+                ($LIST (QUOTE $FOR-CONTINUE-P) VAR END-SYM STEP-SYM)
                 (CONS (QUOTE PROGN)
-                      (APPEND BODY
-                              (LIST (LIST (QUOTE SETQ) VAR
-                                          (LIST (QUOTE +) VAR STEP-SYM))))))
+                      ($APPEND (IF BODY ($PAY-EACH BODY) (QUOTE (($CHARGE 1))))
+                               ($LIST ($LIST (QUOTE SETQ) VAR
+                                           ($LIST (QUOTE +) VAR STEP-SYM))))))
           (QUOTE ()))))
 
 ; WITH-CAPABILITIES (KERNEL.md Part IX): "list-form is evaluated ...
@@ -1005,7 +1080,8 @@
 ; any path — completion, error, non-local exit — the previous mask is
 ; restored exactly." That exact "restore on any exit" guarantee is
 ; precisely what UNWIND-PROTECT (just added, see "KERNEL.md
-; conformance" above) already provides, so this is a two-line
+; conformance" above) already provides ($UNWIND is that form for the
+; prelude: a program that ran out of fuel cannot skip it), so this is a two-line
 ; derivation over it plus two small new kernel primitives
 ; (capabilities.asm): PUSH-CAPABILITY-MASK! evaluates list-form,
 ; computes the intersected (or outright, if unset) mask, saves the
@@ -1014,11 +1090,11 @@
 ; axis 3's own license, applied here the same way DOTIMES/FOR/BLOCK
 ; already were.
 (DEFMACRO WITH-CAPABILITIES (LIST-FORM &REST BODY)
-  (LIST (QUOTE PROGN)
-        (LIST (QUOTE PUSH-CAPABILITY-MASK!) LIST-FORM)
-        (LIST (QUOTE UNWIND-PROTECT)
-              (CONS (QUOTE PROGN) BODY)
-              (LIST (QUOTE POP-CAPABILITY-MASK!)))))
+  ($LIST (QUOTE PROGN)
+        ($LIST (QUOTE PUSH-CAPABILITY-MASK!) ($LIST (QUOTE $PAID) LIST-FORM))
+        ($LIST (QUOTE $UNWIND)
+              (CONS (QUOTE PROGN) ($PAY-EACH BODY))
+              ($LIST (QUOTE POP-CAPABILITY-MASK!)))))
 
 ; --- Reference builtins the stdlib calls at runtime -------------------
 ; Each of these is a Rust builtin in the reference (environment.rs) that
@@ -1037,8 +1113,18 @@
 (DEFUN EVENP (X) (EQ (REMAINDER X 2) 0))
 (DEFUN ODDP (X) (NOT (EQ (REMAINDER X 2) 0)))
 (DEFUN SIGNUM (X) (IF (< X 0) -1 (IF (< 0 X) 1 0)))
-(DEFUN LAST (L) (IF (NULL L) (QUOTE ()) (IF (NULL (CDR L)) L (LAST (CDR L)))))
-(DEFUN NTHCDR (N L) (IF (EQ N 0) L (NTHCDR (- N 1) (CDR L))))
+(DEFUN LAST (L)
+  (IF (NULL L)
+      (QUOTE ())
+      ($SEQ ($CHARGE 1) (IF (NULL (CDR L)) L (LAST (CDR L))))))
+(DEFUN NTHCDR (N L)
+  (IF (< N 0)
+      ($SEQ ($CHARGE ($COUNT L)) (QUOTE ()))
+      (IF (EQ N 0)
+          L
+          (IF (EQ L (QUOTE ()))
+              (QUOTE ())
+              ($SEQ (IF (ATOM L) (QUOTE ()) ($CHARGE 1)) (NTHCDR (- N 1) (CDR L)))))))
 ; A negative exponent yields a float (KERNEL.md Part V). The reference
 ; computes it as f64::powi, i.e. compiler-rt's __powidf2: square-and-
 ; multiply over |E| in f64, then one reciprocal. $EXPT-POWI is that exact
@@ -1050,29 +1136,42 @@
 (DEFUN EXPT (B E)
   (IF (< E 0)
       (F/ 1.0 ($EXPT-POWI (IF (FLOATP B) B (FLOAT B)) (- 0 E) 1.0))
-      (IF (EQ E 0) 1 (* B (EXPT B (- E 1))))))
+      (IF (EQ E 0) 1 (IF (FLOATP B) ($EXPT-POWI B E 1.0) ($EXPT-INT B E 1)))))
+; Square and multiply, and no square that the result does not contain: one
+; of those could set the OVERFLOW flag.
+(DEFUN $EXPT-INT (A N R)
+  (LET ((R (IF (EQ (REMAINDER N 2) 1) (* R A) R)) (N (ASH N -1)))
+    (IF (EQ N 0) R ($EXPT-INT (* A A) N R))))
 (DEFUN GCD (A B)
   (LET ((A (IF (< A 0) (- 0 A) A)) (B (IF (< B 0) (- 0 B) B)))
     (IF (EQ B 0) A (GCD B (REMAINDER A B)))))
-(DEFUN LCM (A B) (IF (EQ (* A B) 0) 0 (LET ((P (* A B))) (QUOTIENT-ABS P (GCD A B)))))
-(DEFUN QUOTIENT-ABS (P D) ($QUOTIENT (IF (< P 0) (- 0 P) P) D))
+(DEFUN LCM (A B) (IF (EQ (* A B) 0) 0 (LET ((P (* A B))) ($QUOTIENT-ABS P (GCD A B)))))
+(DEFUN $QUOTIENT-ABS (P D) ($QUOTIENT (IF (< P 0) (- 0 P) P) D))
 ; $QUOTIENT — integer division by repeated subtraction is far too slow;
 ; binary long division over the kernel's ASH instead.
 (DEFUN $QUOTIENT (N D)
   (IF (EQ D 0)
       (ERROR "division by zero" N)
-      (LET ((NEG (IF (< N 0) (NOT (< D 0)) (< D 0)))
+  ; The smallest fixnum has no absolute value.
+  (IF (< D -2305843009213693951)
+      (IF (EQ N D) 1 0)
+  (IF (< N -2305843009213693951)
+      (IF (< D 0)
+          (+ ($QUOTIENT (- N D) D) 1)
+          (- ($QUOTIENT (+ N D) D) 1))
+      (LET ((NEG (IF (< N 0) ($NOT (< D 0)) (< D 0)))
             (N (IF (< N 0) (- 0 N) N))
             (D (IF (< D 0) (- 0 D) D)))
         (LET ((Q ($QUOTIENT-LOOP N D 0)))
-          (IF NEG (- 0 Q) Q)))))
+          (IF NEG (- 0 Q) Q)))))))
 (DEFUN $QUOTIENT-LOOP (N D Q)
   (IF (< N D)
       Q
       (LET ((SHIFT ($QUOTIENT-SHIFT N D 0)))
         ($QUOTIENT-LOOP (- N (ASH D SHIFT)) D (+ Q (ASH 1 SHIFT))))))
+; N is shifted down, and not D up, which can overflow.
 (DEFUN $QUOTIENT-SHIFT (N D S)
-  (IF (< N (ASH D (+ S 1))) S ($QUOTIENT-SHIFT N D (+ S 1))))
+  (IF (< (ASH N (- -1 S)) D) S ($QUOTIENT-SHIFT N D (+ S 1))))
 (DEFUN ISQRT (N)
   (IF (< N 0)
       (ERROR "ISQRT: expected a non-negative integer" N)
@@ -1082,70 +1181,81 @@
   (LET ((Y (ASH (+ X ($QUOTIENT N X)) -1)))
     (IF (< Y X) ($ISQRT-NEWTON N Y) X)))
 (DEFUN TERPRI () (NEWLINE))
-(DEFUN PRINC (X) (PRINT X))
-(DEFUN PRIN1 (X) (PRINT (PRIN1-TO-STRING X)))
-(DEFUN SPACES (N) (IF (< 0 N) (PROGN (PRINT " ") (SPACES (- N 1))) (QUOTE ())))
-(DEFUN DELETE (ITEM L) ($DELETE-ONTO ITEM L (QUOTE ())))
-(DEFUN $DELETE-ONTO (ITEM L ACC)
-  (IF (NULL L)
-      (REVERSE-ONTO ACC (QUOTE ()))
-      ($DELETE-ONTO ITEM (CDR L) (IF (EQUAL ITEM (CAR L)) ACC (CONS (CAR L) ACC)))))
+(DEFUN PRINC (X) ($PRICED (PRINT X)))
+(DEFUN PRIN1 (X)
+  (LET ((TEXT ($PRICED (PRIN1-TO-STRING X))))
+    (PRINT TEXT)))
+(DEFUN SPACES (N) ($CHARGE (IF (< 0 N) (ASH (+ N 31) -5) 0)) ($SPACES N))
+(DEFUN $SPACES (N) (IF (< 0 N) (PROGN (PRINT " ") ($SPACES (- N 1))) (QUOTE ())))
+(DEFUN DELETE (ITEM L) ($EFFACE-ONTO ITEM L (QUOTE ())))
+
 (DEFUN EFFACE (ITEM L) ($EFFACE-ONTO ITEM L (QUOTE ())))
 (DEFUN $EFFACE-ONTO (ITEM L ACC)
   (IF (NULL L)
-      (REVERSE-ONTO ACC (QUOTE ()))
-      (IF (EQUAL ITEM (CAR L))
-          (REVERSE-ONTO ACC (CDR L))
-          ($EFFACE-ONTO ITEM (CDR L) (CONS (CAR L) ACC)))))
+      ($REVERSE-ONTO ACC (QUOTE ()))
+      ($SEQ ($CHARGE 1)
+            (IF ($SAME-P ITEM (CAR L))
+                ($SEQ ($CHARGE ($COUNT (CDR L))) ($REVERSE-ONTO ACC (CDR L)))
+                ($SEQ ($CHARGE 1) ($EFFACE-ONTO ITEM (CDR L) (CONS (CAR L) ACC)))))))
 (DEFUN SUBST (NEW OLD TREE)
-  (IF (EQUAL OLD TREE)
-      NEW
-      (IF (ATOM TREE)
-          TREE
-          (CONS (SUBST NEW OLD (CAR TREE)) (SUBST NEW OLD (CDR TREE))))))
+  ($SEQ ($CHARGE 1)
+        (IF ($SAME-P OLD TREE)
+            NEW
+            (IF (ATOM TREE)
+                TREE
+                ($SEQ ($CHARGE 1)
+                      (CONS (SUBST NEW OLD (CAR TREE)) (SUBST NEW OLD (CDR TREE))))))))
 ; SORT — (sort list pred), collection first like the reference: a stable
 ; merge sort, PRED called as (pred a b).
 (DEFUN SORT (L PRED)
-  (IF (NULL L)
-      (QUOTE ())
-      (IF (NULL (CDR L))
-          L
-          (LET ((HALVES ($SORT-SPLIT L (QUOTE ()) (QUOTE ()))))
-            ($SORT-MERGE (SORT (CAR HALVES) PRED) (SORT (CDR HALVES) PRED) PRED)))))
-(DEFUN $SORT-SPLIT (L A B)
-  (IF (NULL L)
-      (CONS (REVERSE A) (REVERSE B))
-      ($SORT-SPLIT (CDR L) B (CONS (CAR L) A))))
-(DEFUN $SORT-MERGE (A B PRED) ($SORT-MERGE-ONTO A B PRED (QUOTE ())))
+  ($CHARGE ($COUNT L))
+  ($SORT-FIRST L ($LENGTH-ONTO L 0) PRED))
+; $SORT-FIRST — the first N elements of L, sorted: the first half of them,
+; then the rest, then the merge.
+(DEFUN $SORT-FIRST (L N PRED)
+  (IF (< N 2)
+      (IF (EQ N 0) (QUOTE ()) (CONS (CAR L) (QUOTE ())))
+      (LET* ((H (ASH N -1))
+             (FRONT ($SORT-FIRST L H PRED))
+             (BACK ($SORT-FIRST ($DROP H L) (- N H) PRED)))
+        ($SORT-MERGE-ONTO FRONT BACK PRED (QUOTE ())))))
+(DEFUN $DROP (N L) (IF (EQ N 0) L ($DROP (- N 1) (CDR L))))
+
+
 (DEFUN $SORT-MERGE-ONTO (A B PRED ACC)
   (IF (NULL A)
-      (REVERSE-ONTO ACC B)
+      ($REVERSE-ONTO ACC B)
       (IF (NULL B)
-          (REVERSE-ONTO ACC A)
-          (IF (PRED (CAR B) (CAR A))
-              ($SORT-MERGE-ONTO A (CDR B) PRED (CONS (CAR B) ACC))
-              ($SORT-MERGE-ONTO (CDR A) B PRED (CONS (CAR A) ACC))))))
+          ($REVERSE-ONTO ACC A)
+          ($SEQ ($CHARGE 1)
+                (IF (PRED (CAR B) (CAR A))
+                    ($SORT-MERGE-ONTO A (CDR B) PRED (CONS (CAR B) ACC))
+                    ($SORT-MERGE-ONTO (CDR A) B PRED (CONS (CAR A) ACC)))))))
 ; INDEX — (index string i): the one-character string at byte index i
 ; (the reference indexes by character; this kernel's strings are byte
 ; buffers — README "v0 limits").
 (DEFUN INDEX (S I)
+  ($CHARGE ($B S))
   (IF (< I (STRING-LENGTH S))
       (SUBSTRING S I (+ I 1))
       (ERROR "INDEX: index out of bounds" I)))
-(DEFUN MAKNAM (L) (INTERN ($MAKNAM-CONCAT L "")))
+(DEFUN MAKNAM (L) ($PRICED (INTERN ($MAKNAM-CONCAT L ""))))
 (DEFUN $MAKNAM-CONCAT (L ACC)
   (IF (NULL L) ACC ($MAKNAM-CONCAT (CDR L) (STRING-APPEND ACC (PRINC-TO-STRING (CAR L))))))
 ; PLIST — the reference returns a flat (key value ...) list; this
 ; kernel's own plist (GETP/PUTP above) is an alist, flattened here.
-(DEFUN PLIST (SYM) ($PLIST-FLATTEN (SYMBOL-PLIST SYM)))
+(DEFUN PLIST (SYM)
+  (LET ((RESULT ($PLIST-FLATTEN (SYMBOL-PLIST SYM))))
+    ($CHARGE ($COUNT RESULT))
+    RESULT))
 (DEFUN $PLIST-FLATTEN (AL) ($PLIST-FLATTEN-ONTO AL (QUOTE ())))
 (DEFUN $PLIST-FLATTEN-ONTO (AL ACC)
   (IF (NULL AL)
-      (REVERSE-ONTO ACC (QUOTE ()))
+      ($REVERSE-ONTO ACC (QUOTE ()))
       ($PLIST-FLATTEN-ONTO (CDR AL) (CONS (CDR (CAR AL)) (CONS (CAR (CAR AL)) ACC)))))
 (DEFUN EVLIS (L) ($EVLIS-ONTO L (QUOTE ())))
 (DEFUN $EVLIS-ONTO (L ACC)
-  (IF (NULL L) (REVERSE-ONTO ACC (QUOTE ())) ($EVLIS-ONTO (CDR L) (CONS (EVAL (CAR L)) ACC))))
+  (IF (NULL L) ($REVERSE-ONTO ACC (QUOTE ())) ($EVLIS-ONTO (CDR L) (CONS (EVAL (CAR L)) ACC))))
 (DEFUN EVCON (CLAUSES)
   (IF (NULL CLAUSES)
       (QUOTE ())
@@ -1178,18 +1288,18 @@
 (DEFUN CODE-CHAR (X) (CODE-CHAR X))
 (DEFUN CHAR-CODE (X) (CHAR-CODE X))
 (DEFUN MAKE-CHAR (X) (MAKE-CHAR X))
-(DEFUN STRING-LENGTH (X) (STRING-LENGTH X))
+(DEFUN STRING-LENGTH (X) ($CHARGE 3) ($PRICED (STRING-LENGTH X)))
 (DEFUN STRING-REF (S I) (STRING-REF S I))
-(DEFUN STRING-APPEND (A B) (STRING-APPEND A B))
-(DEFUN SUBSTRING (S A B) (SUBSTRING S A B))
+(DEFUN STRING-APPEND (A B) ($PRICED (STRING-APPEND A B)))
+(DEFUN SUBSTRING (S A B) ($PRICED (SUBSTRING S A B)))
 (DEFUN STRINGP (X) (STRINGP X))
 (DEFUN SYMBOLP (X) (SYMBOLP X))
 (DEFUN FIXP (X) (FIXP X))
 (DEFUN FLOATP (X) (FLOATP X))
 (DEFUN ARRAYP (X) (ARRAYP X))
 (DEFUN CHARP (X) (CHARP X))
-(DEFUN PRINC-TO-STRING (X) (PRINC-TO-STRING X))
-(DEFUN PRIN1-TO-STRING (X) (PRIN1-TO-STRING X))
+(DEFUN PRINC-TO-STRING (X) ($PRICED (PRINC-TO-STRING X)))
+(DEFUN PRIN1-TO-STRING (X) ($PRICED (PRIN1-TO-STRING X)))
 (DEFUN FLOAT (X) (FLOAT X))
 (DEFUN F+ (A B) (F+ A B))
 (DEFUN F- (A B) (F- A B))
@@ -1200,10 +1310,10 @@
 (DEFUN REMAINDER (A B) (REMAINDER A B))
 (DEFUN ASH (A B) (ASH A B))
 (DEFUN LOGNOT (X) (LOGNOT X))
-(DEFUN HASH-CODE (X) (HASH-CODE X))
-(DEFUN INTERN (X) (INTERN X))
-(DEFUN PRINT (X) (PRINT X))
-(DEFUN ERROR-MESSAGE (X) (ERROR-MESSAGE X))
+(DEFUN HASH-CODE (X) ($PRICED (HASH-CODE X)))
+(DEFUN INTERN (X) ($PRICED (INTERN X)))
+(DEFUN PRINT (X) ($PRICED (PRINT X)))
+(DEFUN ERROR-MESSAGE (X) ($PRICED (ERROR-MESSAGE X)))
 (DEFUN ERROR-DATA (X) (ERROR-DATA X))
 (DEFUN ERROR-P (X) (ERROR-P X))
 (DEFUN FETCH (A I) (FETCH A I))
@@ -1213,6 +1323,7 @@
 ; STRING->NUMBER — the reference's builtin: the number a string spells,
 ; or NIL when it spells anything else (lib/35-json.lisp's parser).
 (DEFUN STRING->NUMBER (S)
+  ($CHARGE ($B S))
   (HANDLER-CASE
       (LET ((V (READ-FROM-STRING S))) (IF (NUMBERP V) V (QUOTE ())))
     (ERROR (E) (QUOTE ()))))
@@ -1248,35 +1359,41 @@
 ; consumed from a shared fd (what the reference's read_line contract
 ; needs); NIL at end of input with nothing read, a final unterminated
 ; line returned once.
-(DEFUN FD-READ-LINE (FD) ($FD-READ-LINE-LOOP FD "" (QUOTE ())))
+(DEFUN FD-READ-LINE (FD) ($CHARGE 100) ($FD-READ-LINE FD))
+(DEFUN $FD-READ-LINE (FD) ($FD-READ-LINE-LOOP FD "" (QUOTE ())))
 (DEFUN $FD-READ-LINE-LOOP (FD ACC ANY)
   (LET ((B (FD-READ FD 1)))
     (IF (EQ (STRING-LENGTH B) 0)
         (IF ANY ACC (QUOTE ()))
         (IF (EQ (STRING-REF B 0) 10)
             ACC
-            ($FD-READ-LINE-LOOP FD (STRING-APPEND ACC B) T)))))
+            ($SEQ (IF (EQ (LOGAND (STRING-LENGTH ACC) 31) 0) ($CHARGE 1) (QUOTE ()))
+                  ($FD-READ-LINE-LOOP FD (STRING-APPEND ACC B) T))))))
 (DEFUN READ-LINE (&OPTIONAL FD) (FD-READ-LINE (IF FD FD *STDIN*)))
 ; READ — one datum from the next line of FD (default stdin): the
 ; reference's READ builtin (read_line, then parse). End of input, or a
 ; line holding no datum, is a condition.
 (DEFUN READ (&OPTIONAL FD)
-  (LET ((LINE (FD-READ-LINE (IF FD FD *STDIN*))))
+  (LET ((LINE ($FD-READ-LINE (IF FD FD *STDIN*))))
     (IF (NULL LINE)
         (ERROR "READ: end of input")
         (LET ((V (READ-FROM-STRING LINE)))
+          ($CHARGE ($T V))
           (IF (EQ V (READ-FROM-STRING ""))
               (ERROR "READ: no datum on the line" LINE)
               V)))))
-(DEFUN WRITE-STRING (S &OPTIONAL FD) (FD-WRITE (IF FD FD *STDOUT*) S))
+(DEFUN WRITE-STRING (S &OPTIONAL FD) ($PRICED (FD-WRITE (IF FD FD *STDOUT*) S)))
 (DEFUN WRITE-LINE (S &OPTIONAL FD)
   (LET ((F (IF FD FD *STDOUT*)))
-    (FD-WRITE F S)
+    ($PRICED (FD-WRITE F S))
     (FD-WRITE F $NEWLINE-STRING)
     S))
 ; PRINT-TO — PRINT's text (PRINC-TO-STRING) to any fd: (PRINT-TO
 ; *STDERR* x) is the error-stream PRINT.
-(DEFUN PRINT-TO (FD X) (FD-WRITE FD (PRINC-TO-STRING X)) X)
+(DEFUN PRINT-TO (FD X)
+  (LET ((TEXT ($PRICED (PRINC-TO-STRING X))))
+    ($PRICED (FD-WRITE FD TEXT)))
+  X)
 
 ; --- The OS layer, over SYSCALL --------------------------------------
 ; (SYSCALL nr arg...) is the kernel's one OS primitive (syscall.asm):
@@ -1297,9 +1414,16 @@
 ; so the bytes copied total under 2N across log2(N) levels. (Appending
 ; one byte at a time copied the whole accumulator every step: O(N^2).)
 (DEFUN MAKE-STRING (N)
+  ; The library's MAKE-STRING adds one byte at a time.
+  ($CHARGE (LET ((N (IF (< N 1) 0 N)))
+             (LET ((Q (ASH N -5)))
+               (+ (+ 52 (* 17 N))
+                  (+ (* 16 (* Q (- Q 1))) (* Q (- N (* 32 Q))))))))
+  ($MAKE-STRING N))
+(DEFUN $MAKE-STRING (N)
   (IF (< N 1)
       ""
-      (LET ((HALF (MAKE-STRING (ASH N -1))))
+      (LET ((HALF ($MAKE-STRING (ASH N -1))))
         (IF (EQ (REMAINDER N 2) 0)
             (STRING-APPEND HALF HALF)
             (STRING-APPEND (STRING-APPEND HALF HALF) (CODE-CHAR 0))))))
@@ -1314,7 +1438,8 @@
 ; FILE-P — T iff PATH names a regular file: stat(2) into a 144-byte
 ; struct stat, st_mode at offset 24, S_IFMT/S_IFREG = 0xF000/0x8000.
 (DEFUN FILE-P (PATH)
-  (LET ((BUF (MAKE-STRING 144)))
+  ($CHARGE (+ 100 ($B PATH)))
+  (LET ((BUF ($MAKE-STRING 144)))
     (IF (< (SYSCALL SYS-STAT PATH BUF) 0)
         (QUOTE ())
         (EQ (LOGAND ($LE32 BUF 24) 61440) 32768))))
@@ -1323,6 +1448,7 @@
 ; octal-digit string like "755", as in the reference. T on success,
 ; else a condition carrying -errno.
 (DEFUN CHMOD (PATH MODE)
+  ($CHARGE (+ 100 (+ ($B PATH) ($B MODE))))
   (LET ((R (SYSCALL SYS-CHMOD PATH (IF (STRINGP MODE) ($PARSE-OCTAL MODE 0 0) MODE))))
     (IF (< R 0) (ERROR "CHMOD failed (data: -errno)" R) T)))
 (DEFUN $PARSE-OCTAL (S I ACC)
@@ -1334,6 +1460,7 @@
 ; string (4 KiB per read(2)).
 (DEFUN $FD-READ-ALL (FD ACC)
   (LET ((CHUNK (FD-READ FD 4096)))
+    ($CHARGE ($B CHUNK))
     (IF (EQ (STRING-LENGTH CHUNK) 0) ACC ($FD-READ-ALL FD (STRING-APPEND ACC CHUNK)))))
 
 ; SHELL — (shell "cmd") runs it through /bin/sh -c; (shell "prog" "a"
@@ -1345,9 +1472,10 @@
 ; writes more than a pipe buffer (64 KiB) to stderr before finishing
 ; its stdout can stall; nothing this project runs does.
 (DEFUN SHELL (CMD &REST ARGS)
-  (LET* ((ARGV (IF (NULL ARGS) (LIST "/bin/sh" "-c" CMD) (CONS CMD ARGS)))
-         (OUTP (MAKE-STRING 8))
-         (ERRP (MAKE-STRING 8)))
+  ($CHARGE (+ 100 (+ ($B CMD) ($T-EACH ARGS 0))))
+  (LET* ((ARGV (IF (NULL ARGS) ($LIST "/bin/sh" "-c" CMD) (CONS CMD ARGS)))
+         (OUTP ($MAKE-STRING 8))
+         (ERRP ($MAKE-STRING 8)))
     (SYSCALL SYS-PIPE OUTP)
     (SYSCALL SYS-PIPE ERRP)
     (LET ((OUT-R ($LE32 OUTP 0)) (OUT-W ($LE32 OUTP 4))
@@ -1366,11 +1494,11 @@
               (SYSCALL SYS-CLOSE ERR-W)
               (LET* ((OUT ($FD-READ-ALL OUT-R ""))
                      (ERR ($FD-READ-ALL ERR-R ""))
-                     (STATUS (MAKE-STRING 4)))
+                     (STATUS ($MAKE-STRING 4)))
                 (SYSCALL SYS-CLOSE OUT-R)
                 (SYSCALL SYS-CLOSE ERR-R)
                 (SYSCALL SYS-WAIT4 PID STATUS 0 NIL)
-                (LIST (LOGAND (ASH ($LE32 STATUS 0) -8) 255) OUT ERR))))))))
+                ($LIST (LOGAND (ASH ($LE32 STATUS 0) -8) 255) OUT ERR))))))))
 
 ; --- Portability basics (#552) ---------------------------------------
 ; The staples a program written for the reference reaches for without
@@ -1384,13 +1512,13 @@
 ; these it also defines.
 
 ; CONSP — the reference's own definition.
-(DEFUN CONSP (X) (NOT (ATOM X)))
+(DEFUN CONSP (X) ($CHARGE 5) (NOT (ATOM X)))
 
 ; $PROPER-LENGTH — the number of cons cells in a proper list; an
 ; improper tail is an error, as in the reference's proper_list_len.
 (DEFUN $PROPER-LENGTH (LST)
   (LET ((N 0) (L LST))
-    (WHILE (CONSP L)
+    (WHILE (NOT (ATOM L))
       (PROGN (SETQ N (+ N 1)) (SETQ L (CDR L))))
     (IF (NULL L) N (ERROR "length: argument must be a proper list, got tail" L))))
 
@@ -1408,57 +1536,43 @@
 ; (in characters), arrays, and hash tables (entry count). HASH-TABLE-P
 ; is tested before ARRAYP because a hash table here is an array.
 (DEFUN LENGTH (X)
-  (COND ((STRINGP X) ($UTF8-LENGTH X))
-        ((HASH-TABLE-P X) ($PROPER-LENGTH (KEYS X)))
-        ((ARRAYP X) (ARRAY-LENGTH* X))
-        (T ($PROPER-LENGTH X))))
+  (COND ((STRINGP X) ($CHARGE (+ 75 ($B X))) ($UTF8-LENGTH X))
+        ((HASH-TABLE-P X) ($CHARGE 110) ($LENGTH-ONTO ($HT-KEYS-LOOP X 0 (QUOTE ())) 0))
+        ((ARRAYP X) ($CHARGE 77) (ARRAY-LENGTH* X))
+        (T ($CHARGE (IF (ATOM X) 72 (+ 80 ($COUNT X)))) ($PROPER-LENGTH X))))
 
 ; ABS — fixnum or float. The float branch uses F-/F< so it never mixes
 ; a float into the fixnum operators; (ABS -0.0) is -0.0, as in the
 ; reference (whose ABS tests MINUSP).
 (DEFUN ABS (X)
-  (COND ((FIXP X) (IF (< X 0) (- 0 X) X))
-        ((FLOATP X) (IF (F< X 0.0) (F- 0.0 X) X))
+  (COND ((FIXP X) (IF (< X 0) ($SEQ ($CHARGE 11) (- 0 X)) ($SEQ ($CHARGE 12) X)))
+        ((FLOATP X) (IF (F< X 0.0) ($SEQ ($CHARGE 11) (F- 0.0 X)) ($SEQ ($CHARGE 12) X)))
         (T (ERROR "ABS: expected a number" X))))
 
 ; MEMBER — the tail of LST starting at the first element EQUAL to ITEM,
 ; else NIL.
 (DEFUN MEMBER (ITEM LST)
-  (LET ((L LST))
-    (WHILE (IF (NULL L) (QUOTE ()) (NOT (EQUAL ITEM (CAR L))))
-      (SETQ L (CDR L)))
-    L))
-
-; DOLIST — (dolist (var list [result]) body...). LIST is evaluated
-; once; VAR gets a fresh binding per element; RESULT, when given, is
-; evaluated with VAR bound to NIL, as in the reference; otherwise NIL.
-(DEFMACRO DOLIST (SPEC &REST BODY)
-  (LET ((VAR (CAR SPEC))
-        (TAIL (GENSYM))
-        (RESULT (CDR (CDR SPEC))))
-    (LIST (QUOTE LET)
-          (LIST (LIST TAIL (CAR (CDR SPEC))))
-          (LIST (QUOTE WHILE) TAIL
-                (LIST (QUOTE PROGN)
-                      (CONS (QUOTE LET)
-                            (CONS (LIST (LIST VAR (LIST (QUOTE CAR) TAIL))) BODY))
-                      (LIST (QUOTE SETQ) TAIL (LIST (QUOTE CDR) TAIL))))
-          (IF RESULT
-              (LIST (QUOTE LET) (LIST (LIST VAR (QUOTE ()))) (CAR RESULT))
-              (QUOTE ())))))
+  (IF (NULL LST)
+      ($SEQ ($CHARGE 9) (QUOTE ()))
+      ($SEQ ($CHARGE 14)
+            (IF (EQUAL ITEM (CAR LST))
+                ($SEQ ($CHARGE 1) LST)
+                ($SEQ ($CHARGE 7) (MEMBER ITEM (CDR LST)))))))
 
 ; Arrays — names over the kernel's ARRAY/FETCH/ARRAY-LENGTH* primitives.
 ; MAKE-ARRAY and AREF are the reference's own aliases; ARRAY-LENGTH is
 ; the Common Lisp spelling (the reference has only ARRAY-LENGTH*).
-(DEFUN MAKE-ARRAY (N) (ARRAY N))
+(DEFUN MAKE-ARRAY (N) ($PRICED (ARRAY N)))
 (DEFUN AREF (A I) (FETCH A I))
 (DEFUN ARRAY-LENGTH (A) (ARRAY-LENGTH* A))
 (DEFUN LIST->ARRAY (LST)
+  ($CHARGE (+ 3 ($COUNT LST)))
   (LET ((ARR (ARRAY ($PROPER-LENGTH LST))) (I 0) (L LST))
     (WHILE L
       (PROGN (STORE ARR I (CAR L)) (SETQ I (+ I 1)) (SETQ L (CDR L))))
     ARR))
 (DEFUN ARRAY->LIST (ARR)
+  ($CHARGE (+ 3 (ARRAY-LENGTH* ARR)))
   (LET ((I (ARRAY-LENGTH* ARR)) (ACC (QUOTE ())))
     (WHILE (< 0 I)
       (PROGN (SETQ I (- I 1)) (SETQ ACC (CONS (FETCH ARR I) ACC))))
@@ -1466,102 +1580,17 @@
 
 ; STRING= — the reference's own definition (EQUAL, which is value
 ; equality on strings here).
-(DEFUN STRING= (A B) (EQUAL A B))
+(DEFUN STRING= (A B) ($CHARGE 4) (EQUAL A B))
 
 ; SYMBOL-NAME — a symbol's name as a string (the reference has no such
 ; builtin; this is the Common Lisp function). PRINC-TO-STRING already
 ; renders a symbol as its bare name; NIL prints as () here, so it is
 ; named explicitly.
 (DEFUN SYMBOL-NAME (S)
+  ($CHARGE ($B S))
   (IF (NULL S)
       "NIL"
       (IF (SYMBOLP S) (PRINC-TO-STRING S) (ERROR "SYMBOL-NAME: expected a symbol" S))))
-
-; SETF / PUSH / INCF — the reference's lib/21-cl-compat.lisp places,
-; minus the defstruct-accessor convention (no SET-name! mutators here):
-; a symbol, (GETHASH table key), and (FETCH|AREF|ELT array i). As in
-; the reference, PUSH/INCF mention PLACE twice, so its subforms must be
-; side-effect-free. Each form returns the value stored.
-(DEFUN $SETF-HASH-STORE (TABLE KEY VALUE) (SETHASH TABLE KEY VALUE) VALUE)
-(DEFUN $SETF-EXPAND-1 (PLACE VALUE)
-  (COND ((SYMBOLP PLACE) (LIST (QUOTE SETQ) PLACE VALUE))
-        ((CONSP PLACE)
-         (COND ((EQ (CAR PLACE) (QUOTE GETHASH))
-                (LIST (QUOTE $SETF-HASH-STORE) (CAR (CDR PLACE)) (CAR (CDR (CDR PLACE))) VALUE))
-               ((IF (EQ (CAR PLACE) (QUOTE FETCH)) T
-                    (IF (EQ (CAR PLACE) (QUOTE AREF)) T (EQ (CAR PLACE) (QUOTE ELT))))
-                (LIST (QUOTE STORE) (CAR (CDR PLACE)) (CAR (CDR (CDR PLACE))) VALUE))
-               (T (ERROR "setf: unsupported place" PLACE))))
-        (T (ERROR "setf: unsupported place" PLACE))))
-(DEFUN $SETF-EXPAND (PAIRS)
-  (LET ((FORMS (QUOTE ())) (P PAIRS))
-    (WHILE P
-      (PROGN (IF (NULL (CDR P)) (ERROR "setf: odd number of arguments") (QUOTE ()))
-             (SETQ FORMS (CONS ($SETF-EXPAND-1 (CAR P) (CAR (CDR P))) FORMS))
-             (SETQ P (CDR (CDR P)))))
-    (IF (NULL FORMS)
-        (QUOTE ())
-        (IF (NULL (CDR FORMS)) (CAR FORMS) (CONS (QUOTE PROGN) (REVERSE FORMS))))))
-(DEFMACRO SETF (&REST PAIRS) ($SETF-EXPAND PAIRS))
-(DEFMACRO PUSH (ITEM PLACE)
-  ($SETF-EXPAND-1 PLACE (LIST (QUOTE CONS) ITEM PLACE)))
-(DEFMACRO INCF (PLACE &REST DELTA)
-  ($SETF-EXPAND-1 PLACE (LIST (QUOTE +) PLACE (IF DELTA (CAR DELTA) 1))))
-
-; FLET — the reference's definition: LET over LAMBDAs, so clauses are
-; parallel and do not see one another. Each clause is
-; (name (params...) body...).
-(DEFMACRO FLET (BINDINGS &REST BODY)
-  (CONS (QUOTE LET)
-        (CONS (MAPCAR (LAMBDA (B) (LIST (CAR B) (CONS (QUOTE LAMBDA) (CDR B)))) BINDINGS)
-              BODY)))
-
-; LABELS — like FLET, but every clause sees every clause (and itself),
-; so local functions may recurse and call one another (the reference
-; does not define LABELS). Closures here capture variables by value, so
-; LET-then-SETQ cannot tie the knot: a closure made before the SETQ
-; would still see the old NIL. Instead the closures live in one
-; mutable array (the box) and each one rebinds its siblings from the
-; box when called; the body does the same once the box is filled. A
-; sibling a clause's own parameter shadows is left out of its rebinding.
-(DEFUN $LABELS-PARAM-NAMES (PARAMS)
-  (LET ((NAMES (QUOTE ())) (P PARAMS))
-    (WHILE (CONSP P)
-      (PROGN (SETQ NAMES (CONS (IF (CONSP (CAR P)) (CAR (CAR P)) (CAR P)) NAMES))
-             (SETQ P (CDR P))))
-    NAMES))
-(DEFUN $LABELS-REBIND (BOX NAMES SHADOWED)
-  (LET ((I 0) (N NAMES) (ACC (QUOTE ())))
-    (WHILE N
-      (PROGN (IF (MEMBER (CAR N) SHADOWED)
-                 (QUOTE ())
-                 (SETQ ACC (CONS (LIST (CAR N) (LIST (QUOTE FETCH) BOX I)) ACC)))
-             (SETQ I (+ I 1))
-             (SETQ N (CDR N))))
-    (REVERSE ACC)))
-(DEFMACRO LABELS (BINDINGS &REST BODY)
-  (LET ((BOX (GENSYM))
-        (NAMES (MAPCAR (LAMBDA (B) (CAR B)) BINDINGS))
-        (STORES (QUOTE ()))
-        (I 0)
-        (B BINDINGS))
-    (WHILE B
-      (PROGN
-        (SETQ STORES
-              (CONS (LIST (QUOTE STORE) BOX I
-                          (LIST (QUOTE LAMBDA) (CAR (CDR (CAR B)))
-                                (CONS (QUOTE LET)
-                                      (CONS ($LABELS-REBIND BOX NAMES
-                                                            ($LABELS-PARAM-NAMES (CAR (CDR (CAR B)))))
-                                            (CDR (CDR (CAR B)))))))
-                    STORES))
-        (SETQ I (+ I 1))
-        (SETQ B (CDR B))))
-    (CONS (QUOTE LET)
-          (CONS (LIST (LIST BOX (LIST (QUOTE ARRAY) I)))
-                (APPEND (REVERSE STORES)
-                        (LIST (CONS (QUOTE LET)
-                                    (CONS ($LABELS-REBIND BOX NAMES (QUOTE ())) BODY))))))))
 
 ;;; STRING->LIST* / STRING-SPLIT* / STRING-JOIN*: the reference provides these
 ;;; as native builtins (issue #510) and ../lib/14-strings.lisp calls them
@@ -1572,6 +1601,7 @@
 ; each character's start; the list is built in order with no reversal and
 ; no recursion, so it runs in constant stack on long strings.
 (DEFUN STRING->LIST* (S)
+  ($CHARGE (+ ($B S) (* 2 ($UTF8-LENGTH S))))
   (LET ((I (STRING-LENGTH S)) (J 0) (ACC (QUOTE ())))
     (WHILE (< 0 I)
       (PROGN (SETQ J (- I 1))
@@ -1580,18 +1610,40 @@
              (SETQ ACC (CONS (SUBSTRING S J I) ACC))
              (SETQ I J)))
     ACC))
+; $STRING-FIND — the first byte index at or after I where PART starts in
+; S, or NIL.
+(DEFUN $STRING-FIND (S PART I)
+  (IF (< (STRING-LENGTH S) (+ I (STRING-LENGTH PART)))
+      (QUOTE ())
+      (IF ($STRING-AT-P S PART I 0) I ($STRING-FIND S PART (+ I 1)))))
+(DEFUN $STRING-AT-P (S PART I J)
+  (IF (< J (STRING-LENGTH PART))
+      (IF (EQ (STRING-REF S (+ I J)) (STRING-REF PART J))
+          ($STRING-AT-P S PART I (+ J 1))
+          (QUOTE ()))
+      T))
 (DEFUN $STRING-SPLIT-AUX (S DELIM ACC)
-  (LET ((IDX (STRING-INDEX-OF S DELIM)))
+  (LET ((IDX ($STRING-FIND S DELIM 0)))
     (IF (OR (NULL IDX) (= (STRING-LENGTH* DELIM) 0))
-        (REVERSE (CONS S ACC))
+        ($REVERSE-ONTO (CONS S ACC) (QUOTE ()))
         ($STRING-SPLIT-AUX
          (SUBSTRING S (+ IDX (STRING-LENGTH* DELIM)) (STRING-LENGTH* S))
          DELIM
          (CONS (SUBSTRING S 0 IDX) ACC)))))
-(DEFUN STRING-SPLIT* (S DELIM) ($STRING-SPLIT-AUX S DELIM (QUOTE ())))
+(DEFUN STRING-SPLIT* (S DELIM)
+  ($CHARGE ($B S))
+  (LET ((RESULT ($STRING-SPLIT-AUX S DELIM (QUOTE ()))))
+    ($CHARGE ($T RESULT))
+    RESULT))
 (DEFUN $STRING-JOIN-AUX (LST SEP ACC)
   (IF (NULL LST)
       ACC
-      ($STRING-JOIN-AUX (CDR LST) SEP (CONCAT ACC SEP (CAR LST)))))
+      ($STRING-JOIN-AUX (CDR LST) SEP ($CONCAT ($LIST ACC SEP (CAR LST))))))
 (DEFUN STRING-JOIN* (LST SEP)
+  ($CHARGE (ASH (+ ($JOINED-BYTES LST SEP) 31) -5))
+  ($CHARGE (ASH (+ ($JOINED-BYTES LST SEP) 31) -5))
   (IF (NULL LST) "" ($STRING-JOIN-AUX (CDR LST) SEP (CAR LST))))
+(DEFUN $JOINED-BYTES (LST SEP)
+  (IF (NULL LST)
+      0
+      (+ ($BYTES-OF LST 0) (* (- ($COUNT LST) 1) ($BYTES SEP)))))

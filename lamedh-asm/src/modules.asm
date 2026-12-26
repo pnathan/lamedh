@@ -145,6 +145,8 @@ module_table_end:
 %define MODULE_ROW_BYTES 32
 %define MODULE_TABLE_COUNT ((module_table_end - module_table) / MODULE_ROW_BYTES)
 
+extern fuel_charge_form
+
 section .text
 
 ; eval_module_source_tagged(rdi=tagged display-name string [unused —
@@ -192,7 +194,10 @@ eval_module_source_tagged:
     call read_form
     cmp rax, IMM_EOF
     je .done
+    push rax
     mov rdi, rax
+    call fuel_charge_form
+    pop rdi
     call compile_thunk
     push rax
     call qword [rsp]

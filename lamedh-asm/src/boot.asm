@@ -129,6 +129,10 @@ install_segv_handler:
     add rsp, 32
     ret
 
+; catch_stack_full(): more handlers, cleanups and CATCH forms are open than
+; catch_stack holds (compiler.asm). Reported as the native stack is.
+global catch_stack_full
+catch_stack_full:
 segv_handler:
     mov edi, STDERR
     lea rsi, [rel segv_msg]

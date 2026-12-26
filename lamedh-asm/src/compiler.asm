@@ -16,6 +16,7 @@
 ; LAMBDA, closures, and CALL are the next stage (see compiler2.asm).
 
 %include "src/tags.inc"
+%include "src/fuel.inc"
 %include "src/regs.inc"
 
 extern car
@@ -26,6 +27,8 @@ extern intern_symbol
 extern codegen_here
 extern patch_rel32
 extern emit8
+extern emit32
+extern code_heap_cur
 extern emit_mov_reg_imm64
 extern emit_mov_rr
 extern emit_add_rr
@@ -321,7 +324,6 @@ kw_truncate: db "TRUNCATE"
 kw_rot:    db "ROT"
 kw_syscall: db "SYSCALL"
 kw_syscall_list: db "$SYSCALL-LIST"
-kw_list_name: db "LIST"
 kw_eval:             db "EVAL"
 kw_fd_open:  db "FD-OPEN"
 kw_fd_close: db "FD-CLOSE"
@@ -358,6 +360,9 @@ kw_remainder:    db "REMAINDER"
 kw_flag_set_p:      db "FLAG-SET-P"
 kw_clear_flag:      db "CLEAR-FLAG"
 kw_clear_all_flags: db "CLEAR-ALL-FLAGS"
+kw_with_fuel:            db "WITH-FUEL"
+kw_kernel_fuel_set:      db "KERNEL-FUEL-SET!"
+kw_kernel_fuel_remaining: db "KERNEL-FUEL-REMAINING"
 kw_rest:   db "&REST"
 
 section .data
@@ -372,15 +377,16 @@ current_scope: dq IMM_NIL     ; compile-time lexical scope: a list of
 section .bss
 align 8
 ; The non-local-exit primitive CATCH/THROW is built on: a fixed-depth
-; stack of installed catch points. Each 32-byte frame is
+; stack of installed catch points (emit_catch_check). Each 32-byte frame is
 ; [0]=tag [8]=saved rbp [16]=saved rsp [24]=resume target. THROW walks
 ; it from the top for an EQ tag match, then restores rbp/rsp to that
 ; frame's saved state and jumps to its resume point with the thrown
 ; value in rax — an ordinary longjmp, expressible because nothing here
 ; answers to a C ABI's notion of what may cross a call boundary.
+%define CATCH_STACK_MAX 65536
 global catch_stack
 global catch_stack_top
-catch_stack: resb (256 * 32)
+catch_stack: resb (CATCH_STACK_MAX * 32)
 catch_stack_top: resq 1
 
 ; Host-side scratch cell for compile_lambda's &REST handling: holds the
@@ -435,6 +441,7 @@ macroexpand_generation: resq 1
 ; computes for its own prologue, just kept live across LET/LET* so
 ; they know where their own slots start. Saved/restored around a
 ; nested LAMBDA's or LET's body exactly like current_scope is.
+global current_frame_depth
 current_frame_depth: resq 1
 
 ; current_prog_ctx: the host address of the innermost active PROG's own
@@ -452,6 +459,7 @@ current_frame_depth: resq 1
 ; textually inside a closure defined within a PROG item correctly
 ; fails to resolve (an unknown-label compile-time trap) rather than
 ; silently jumping into a different, already-returned function's code.
+global current_prog_ctx
 current_prog_ctx: resq 1
 
 ; tail_ctx: consume-on-entry compile-time flag (docs/spec-tco-capture-
@@ -1501,7 +1509,7 @@ macroexpand_once:
 .miss:
     mov rdi, r12
     mov rsi, r13
-    call invoke_macro                          ; rax = expansion
+    call expand_paid                           ; rax = expansion
     mov [r14], rbx
     mov [r14+8], rax
     mov rcx, [rel macroexpand_generation]
@@ -1510,7 +1518,7 @@ macroexpand_once:
 .full:
     mov rdi, r12
     mov rsi, r13
-    call invoke_macro
+    call expand_paid
 .out:
     pop r15
     pop r14
@@ -3080,6 +3088,7 @@ closure_nfree_tagged:
 ; shape: no argument form to compile, target rax ends up holding
 ; whatever the host routine itself returns.
 compile_nullary_hostcall:
+    call priced_routine
     mov dil, REG_RAX
     call emit_mov_reg_imm64
     mov dil, REG_RAX
@@ -3143,6 +3152,7 @@ compile_unary_hostcall:
     mov sil, REG_RAX
     call emit_mov_rr                        ; target: rdi = arg
     mov rsi, rbx
+    call priced_routine
     mov dil, REG_RAX
     call emit_mov_reg_imm64                    ; target: rax = host fn addr
     mov dil, REG_RAX
@@ -3168,6 +3178,7 @@ compile_binary_hostcall:
     mov dil, REG_RDI
     call emit_pop_reg                                      ; target: rdi = arg1
     mov rsi, r12
+    call priced_routine
     mov dil, REG_RAX
     call emit_mov_reg_imm64                                   ; target: rax = host fn addr
     mov dil, REG_RAX
@@ -3204,6 +3215,7 @@ compile_ternary_hostcall:
     mov dil, REG_RDI
     call emit_pop_reg                                                ; target: rdi = arg1
     mov rsi, r13
+    call priced_routine
     mov dil, REG_RAX
     call emit_mov_reg_imm64                                            ; target: rax = host fn addr
     mov dil, REG_RAX
@@ -3271,6 +3283,7 @@ compile_print:
                                                     ; tag: string bytes or
                                                     ; a fixnum's decimal
     mov rsi, rax
+    call priced_routine
     mov dil, REG_RAX
     call emit_mov_reg_imm64                        ; target: rax = &print_fixnum
     mov dil, REG_RAX
@@ -4162,6 +4175,8 @@ compile_let:
     mov [current_scope], r15
 
     mov rdi, r13
+    call charge_body
+    mov rdi, r13
     mov rsi, rbp                                                ; tail flag
     call compile_progn                                          ; body -> target rax
 
@@ -4247,8 +4262,10 @@ compile_let:
     call build_list2
     mov r12, rax
     ; pair2 = (VAL_i init) — captures the NEW value
+    mov rdi, r15
+    call paid_form
+    mov rsi, rax
     mov rdi, [rsp+24]
-    mov rsi, r15
     call build_list2
     mov rbp, rax
 
@@ -4294,9 +4311,11 @@ compile_let:
     mov rbx, rax
     jmp .dynr_loop
 .dynr_done:
-    ; protected_form = (PROGN setq_forms... body...)
+    ; protected_form = (PROGN setq_forms... ($PAID body))
+    mov rdi, r13
+    call paid_body
     mov rdi, [rsp+8]
-    mov rsi, r13
+    mov rsi, rax
     call append_lists
     mov rbp, rax
     mov rdi, kw_progn
@@ -4312,10 +4331,7 @@ compile_let:
     mov rsi, [rsp+16]
     call cons
     mov rbp, rax
-    mov rdi, kw_unwind_protect
-    mov rsi, 14
-    call intern_symbol
-    mov rdi, rax
+    mov rdi, [sym_unwind]                 ; UNWIND-PROTECT for the host's use
     mov rsi, rbp
     call cons
     mov rbp, rax                          ; unwind_protect_form
@@ -4352,7 +4368,7 @@ compile_let:
                                              ; conservatively treats itself
                                              ; as non-tail rather than
                                              ; special-casing forwarding.
-    call compile_form                       ; -> target rax = result
+    call compile_unpaid                     ; -> target rax = result
 
     pop rbp
     pop r15
@@ -4447,6 +4463,8 @@ compile_let_star:
     mov rbx, rax
     jmp .loop
 .bindings_done:
+    mov rdi, r13
+    call charge_body
     mov rdi, r13
     mov rsi, rbp                                                    ; tail flag
     call compile_progn                                              ; body -> target rax
@@ -4763,9 +4781,14 @@ compile_lambda:
     ; re-enters the compiler (EVAL) emits its own thunk into the code
     ; heap — which must land before this lambda's own entry point, not
     ; spliced into the middle of it.
+    push qword [expander_rest_free]       ; the analysis may compile lambdas
+    mov qword [expander_rest_free], 0
+    push 0
     mov rdi, rbx
     mov rsi, [current_scope]
     call lambda_capture_list
+    add rsp, 8
+    pop qword [rest_free_scratch]
     push rax                              ; [captures]
 
     mov rdi, rbx
@@ -5024,6 +5047,20 @@ compile_lambda:
     cmp qword [rest_sym_scratch], IMM_NIL
     je .no_rest_loop
 
+    cmp qword [rest_free_scratch], 0                ; an expander: T of the
+    jne .rest_paid                                  ; call has paid for it
+    test qword [fuel_mode], FUEL_STEPS
+    jz .rest_paid
+    mov dil, REG_RDI
+    mov esi, -32
+    call emit_load_local                            ; target: rdi = nargs
+    mov rsi, r14
+    mov dil, REG_RSI
+    call emit_mov_reg_imm64                         ; target: rsi = nfixed
+    lea rsi, [rel fuel_charge_rest]
+    call compile_nullary_hostcall
+.rest_paid:
+
     mov dil, REG_RDX
     mov esi, -32
     call emit_load_local                            ; target: rdx = nargs (stashed above)
@@ -5196,6 +5233,8 @@ compile_lambda:
     setne al
     mov [current_lambda_has_rest], rax
     inc qword [current_lambda_depth]
+    mov rdi, r13
+    call charge_body
     mov rdi, r13
     mov rsi, 1
     call compile_progn
@@ -5745,6 +5784,7 @@ compile_defmacro:
     call cons                                            ; synth = (LAMBDA params body)
 
     mov rdi, rax
+    mov qword [expander_rest_free], 1
     call compile_lambda                                    ; emits closure-construction code (target)
 
     mov rax, r12
@@ -5834,6 +5874,11 @@ compile_record_new:
                                      ; topmost); rax = nfields
     mov r12, rax                      ; nfields (compile-time constant
                                        ; from here on)
+    test qword [fuel_mode], FUEL_SIZES
+    jz .fields_paid
+    mov rdi, r12
+    call emit_charge_units               ; 1 per field
+.fields_paid:
 
     mov rdi, rbx
     call car
@@ -6544,6 +6589,7 @@ compile_catch:
     lea rsi, [rel catch_stack_top]
     mov dil, REG_RAX
     call emit_load_mem64                       ; target: rax = top
+    call emit_catch_check
     mov edi, 32
     call emit_imul_rax_imm32                        ; target: rax = top*32
     lea rax, [rel catch_stack]
@@ -6738,6 +6784,26 @@ emit_pop_catch_frame:
     mov dil, REG_RAX
     jmp emit_pop_reg
 
+; emit_catch_check(): with catch_stack_top in target rax, ends the process
+; as a full native stack does when the catch stack has no free frame.
+extern catch_stack_full
+emit_catch_check:
+    mov rdi, 0x48                        ; cmp rax, imm32
+    call emit8
+    mov rdi, 0x3D
+    call emit8
+    mov edi, CATCH_STACK_MAX
+    call emit32
+    mov rdi, 0x72                        ; jb over the 12 bytes below
+    call emit8
+    mov rdi, 12
+    call emit8
+    lea rsi, [rel catch_stack_full]
+    mov dil, REG_RAX
+    call emit_mov_reg_imm64
+    mov dil, REG_RAX
+    jmp emit_call_reg
+
 ; emit_install_catch_frame(rdi = host-known tag value) -> rax =
 ; address of the resume-target placeholder's imm64 operand (patch it
 ; with patch_imm64 once the real resume label is known — same
@@ -6758,6 +6824,7 @@ emit_install_catch_frame:
     lea rsi, [rel catch_stack_top]
     mov dil, REG_RAX
     call emit_load_mem64
+    call emit_catch_check
     mov edi, 32
     call emit_imul_rax_imm32
     lea rax, [rel catch_stack]
@@ -7139,6 +7206,7 @@ compile_unwind_protect:
     push r12
     push r13
     push r14
+    push rsi                         ; [host_cleanup]
     mov rbx, rdi
     call cdr
     mov r12, rax                     ; (body-form cleanup...)
@@ -7154,9 +7222,16 @@ compile_unwind_protect:
     ; Cons cells are immutable here, so this builds outside-in: the
     ; empty param list consed onto the cleanup-forms list first, then
     ; the LAMBDA symbol consed onto that.
-    mov rdi, IMM_NIL
+    ; $SEQ, because cleanup forms do not count as a body (docs/fuel.md).
+    mov rdi, [sym_seq]
     mov rsi, r12
-    call cons                                        ; (() . cleanup-forms)
+    call cons
+    mov rdi, rax
+    mov rsi, IMM_NIL
+    call cons                                        ; (($SEQ cleanup...))
+    mov rdi, IMM_NIL
+    mov rsi, rax
+    call cons                                        ; (() ($SEQ cleanup...))
     mov r12, rax
     mov rdi, kw_lambda
     mov rsi, 6
@@ -7170,7 +7245,7 @@ compile_unwind_protect:
     call emit_push_reg                                     ; target: push closure
 
     ; Install the marker frame: frame[0]=marker_tag frame[8]=closure
-    ; frame[16]=0 frame[24]=0; catch_stack_top += 1.
+    ; frame[16]=host_cleanup, frame[24] unused; catch_stack_top += 1.
     call unwind_protect_marker_tag
     mov r14, rax                                             ; marker tag (host)
 
@@ -7183,6 +7258,7 @@ compile_unwind_protect:
     lea rsi, [rel catch_stack_top]
     mov dil, REG_RAX
     call emit_load_mem64                                          ; target rax = top
+    call emit_catch_check
     mov edi, 32
     call emit_imul_rax_imm32
     lea rax, [rel catch_stack]
@@ -7210,16 +7286,16 @@ compile_unwind_protect:
     call emit_pop_reg                                                           ; discard closure copy (balance stack)
 
     mov dil, REG_RAX
-    mov rsi, 0
+    mov rsi, [rsp]
     call emit_mov_reg_imm64
     mov dil, REG_RAX
     mov sil, REG_RBX
     mov edx, 16
-    call emit_store_based                                                         ; frame[16] = 0
+    call emit_store_based                                                         ; frame[16] = host_cleanup
     mov dil, REG_RAX
     mov sil, REG_RBX
     mov edx, 24
-    call emit_store_based                                                           ; frame[24] = 0
+    call emit_store_based                                                           ; frame[24] = host_cleanup
 
     lea rsi, [rel catch_stack_top]
     mov dil, REG_RAX
@@ -7256,6 +7332,9 @@ compile_unwind_protect:
     mov sil, REG_RBX
     mov edx, 8
     call emit_load_based                                                         ; target rdi = closure
+    ; The marker goes before its cleanup runs, as in native_throw: an
+    ; error or exhaustion inside the cleanup must not run it again.
+    call emit_pop_catch_frame                                                    ; catch_stack_top -= 1
 
     lea rax, [rel invoke_thunk]
     mov rsi, rax
@@ -7265,16 +7344,569 @@ compile_unwind_protect:
     call emit_call_reg                                                             ; call invoke_thunk(rdi) ->
                                                                                     ; rax = result (discarded)
 
-    call emit_pop_catch_frame                                                        ; catch_stack_top -= 1
-
     mov dil, REG_RAX
     call emit_pop_reg                                                                  ; target rax = body result
                                                                                         ; (restored)
+    pop rsi
     pop r14
     pop r13
     pop r12
     pop rbx
     ret
+
+; --- evaluation budgets (docs/fuel.md, fuel.asm) ---
+
+extern emit_charge
+extern emit_charge_always
+extern priced_routine
+extern fuel_t_tagged
+extern fuel_h_tagged
+extern fuel_b_tagged
+extern fuel_mode
+extern fuel_enter
+extern fuel_leave
+extern fuel_fail
+extern fuel_armed
+extern fuel_charge_rest
+extern fuel_charge_tagged
+extern fuel_charge_form
+extern kernel_fuel_set
+extern kernel_fuel_remaining
+
+section .bss
+align 8
+; What code pays when nothing else says so: 0 while the prelude loads.
+fuel_base_mode: resq 1
+; What the program's own forms inside a free expansion pay: fuel_mode as
+; it was where the expansion started.
+global fuel_outer_mode
+fuel_outer_mode: resq 1
+; Macros compiled before this address are the prelude's own versions of
+; special forms (set by fuel_prelude_loaded).
+free_macro_end: resq 1
+; The heads of forms that only the prelude and this file write. Their
+; names are removed from the symbol table before a program is read.
+sym_paid: resq 1
+sym_seq: resq 1
+sym_unwind: resq 1
+sym_list: resq 1
+sym_charge: resq 1
+sym_priced: resq 1
+; 1 while compile_defmacro hands its expander to compile_lambda, which
+; moves it to rest_free_scratch: an expander's &REST list is free.
+expander_rest_free: resq 1
+rest_free_scratch: resq 1
+; 1: the next list form is the operand of FUNCTION, which paid its unit.
+form_paid: resq 1
+sym_size_t: resq 1
+sym_size_h: resq 1
+sym_size_b: resq 1
+
+section .rodata
+name_paid: db "$PAID"
+name_seq: db "$SEQ"
+name_unwind: db "$UNWIND"
+name_list: db "$LIST"
+name_charge: db "$CHARGE"
+name_priced: db "$PRICED"
+name_size_t: db "$T"
+name_size_h: db "$H"
+name_size_b: db "$B"
+msg_with_fuel: db "with-fuel requires a budget and body"
+msg_with_fuel_len: equ $ - msg_with_fuel
+msg_go_label: db "GO: label not found in PROG"
+msg_go_label_len: equ $ - msg_go_label
+msg_operands: db "wrong number of arguments"
+msg_operands_len: equ $ - msg_operands
+; Special forms: they cost 1, with no unit for the operator.
+special_form_names:
+    db 5,"QUOTE", 8,"FUNCTION", 12,"JIT-OPTIMIZE", 2,"IF", 6,"DEFINE"
+    db 10,"DEFDYNAMIC", 4,"$VAU", 6,"LAMBDA", 5,"CATCH", 5,"THROW"
+    db 5,"PROGN", 4,"COND", 3,"AND", 2,"OR", 3,"LET", 4,"LET*", 4,"SETQ"
+    db 12,"HANDLER-CASE", 14,"UNWIND-PROTECT", 5,"BLOCK", 4,"PROG"
+    db 2,"GO", 6,"RETURN", 11,"RETURN-FROM", 5,"WHILE", 9,"WITH-FUEL", 0
+
+section .text
+
+; fuel_compiler_init(): interns the internal heads. bootstrap_globals
+; calls it before anything is compiled.
+global fuel_compiler_init
+fuel_compiler_init:
+    mov rdi, name_paid
+    mov rsi, 5
+    call intern_symbol
+    mov [sym_paid], rax
+    mov rdi, name_seq
+    mov rsi, 4
+    call intern_symbol
+    mov [sym_seq], rax
+    mov rdi, name_unwind
+    mov rsi, 7
+    call intern_symbol
+    mov [sym_unwind], rax
+    mov rdi, name_list
+    mov rsi, 5
+    call intern_symbol
+    mov [sym_list], rax
+    mov rdi, name_charge
+    mov rsi, 7
+    call intern_symbol
+    mov [sym_charge], rax
+    mov rdi, name_priced
+    mov rsi, 7
+    call intern_symbol
+    mov [sym_priced], rax
+    mov rdi, name_size_t
+    mov rsi, 2
+    call intern_symbol
+    mov [sym_size_t], rax
+    mov rdi, name_size_h
+    mov rsi, 2
+    call intern_symbol
+    mov [sym_size_h], rax
+    mov rdi, name_size_b
+    mov rsi, 2
+    call intern_symbol
+    mov [sym_size_b], rax
+    ret
+
+; fuel_prelude_loaded(): from here on, code pays for itself.
+global fuel_prelude_loaded
+fuel_prelude_loaded:
+    mov qword [fuel_base_mode], FUEL_STEPS | FUEL_SIZES
+    mov rax, [code_heap_cur]
+    mov [free_macro_end], rax
+    ret
+
+; is_free_macro(rdi = macro closure) -> rax = 1/0
+is_free_macro:
+    UNTAG_PTR rdi
+    xor eax, eax
+    mov rcx, [rdi+8]                      ; code pointer
+    cmp rcx, [free_macro_end]
+    setb al
+    ret
+
+; charge_form(rdi = a list form): emits its step price. A special form
+; or a macro call costs 1. An application costs 1, plus 1 here for an
+; operator that is a global name. Any other operator is compiled as a
+; form and pays there.
+charge_form:
+    push rbx
+    push r12
+    push r13
+    push r14
+    mov r13, rdi
+    test qword [fuel_mode], FUEL_STEPS
+    jz .free
+    call car
+    mov rbx, rax
+    mov r14d, 1
+    sub r14, [form_paid]
+    mov qword [form_paid], 0
+    call is_symbol_value
+    test rax, rax
+    jz .emit
+    mov r12, special_form_names
+.scan:
+    movzx edx, byte [r12]
+    test edx, edx
+    jz .not_special
+    lea rsi, [r12+1]
+    lea r12, [r12+rdx+1]
+    mov rdi, rbx
+    call sym_is
+    test rax, rax
+    jz .scan
+    ; Names bound with nothing evaluated for them: 1/8 unit each.
+    mov rdi, rbx
+    mov rsi, kw_lambda
+    mov rdx, 6
+    call sym_is
+    test rax, rax
+    jnz .second_binds
+    mov rdi, rbx
+    mov rsi, kw_prog
+    mov rdx, 4
+    call sym_is
+    test rax, rax
+    jz .emit
+.second_binds:
+    mov rdi, r13
+    call cadr
+    jmp .add_names
+.not_special:
+    ; (DEFMACRO name (params) ...), DEFEXPR: 2, as (def f (lambda ...)).
+    mov rdi, rbx
+    mov rsi, kw_defmacro
+    mov rdx, 8
+    call sym_is
+    test rax, rax
+    jnz .third_binds
+    mov rdi, rbx
+    mov rsi, kw_defexpr
+    mov rdx, 7
+    call sym_is
+    test rax, rax
+    jnz .third_binds
+    mov rax, rbx
+    UNTAG_PTR rax
+    cmp qword [rax+24], IMM_NIL           ; a macro
+    jne .emit
+    mov rdi, rbx
+    mov rsi, [current_scope]
+    call frame_lookup
+    cmp rax, FRAME_NOT_FOUND
+    jne .emit
+    inc r14d
+    ; Two primitives here are library functions in the price list. Their
+    ; bodies: (eq x nil) and (string-length* s).
+    mov rdi, rbx
+    mov rsi, kw_nullp
+    mov rdx, 4
+    call sym_is
+    lea r14d, [r14+rax*4]
+    mov rdi, rbx
+    mov rsi, kw_string_length
+    mov rdx, 13
+    call sym_is
+    lea r14d, [r14+rax*2]
+    add r14d, eax
+    jmp .emit
+.third_binds:
+    inc r14d
+    mov rdi, r13
+    call caddr
+.add_names:
+    mov rdi, rax
+    call count_names
+    shr rax, 3
+    add r14, rax
+.emit:
+    mov rdi, r14
+    call emit_charge_units
+.free:
+    mov qword [form_paid], 0
+    pop r14
+    pop r13
+    pop r12
+    pop rbx
+    ret
+
+; emit_charge_units(rdi = any number of units, 0 included)
+emit_charge_units:
+    push rbx
+    mov rbx, rdi
+.more:
+    cmp rbx, 127
+    jbe .last
+    mov edi, 127
+    call emit_charge_always
+    sub rbx, 127
+    jmp .more
+.last:
+    test ebx, ebx
+    jz .out
+    mov edi, ebx
+    call emit_charge_always
+.out:
+    pop rbx
+    ret
+
+; is_symbol_value is_symbol_p for the value in rbx.
+is_symbol_value:
+    mov rdi, rbx
+    jmp is_symbol_p
+
+; count_names(rdi = parameter list) -> rax = parameters, without &REST.
+; Stops at the end of the conses: the list may be malformed.
+count_names:
+    push rbx
+    push r12
+    mov rbx, rdi
+    xor r12d, r12d
+.loop:
+    mov rdi, rbx
+    call is_cons
+    test rax, rax
+    jz .done
+    inc r12
+    mov rdi, rbx
+    call car
+    mov rdi, rax
+    mov rsi, kw_rest
+    mov rdx, 5
+    call sym_is
+    sub r12, rax
+    mov rdi, rbx
+    call cdr
+    mov rbx, rax
+    jmp .loop
+.done:
+    mov rax, r12
+    pop r12
+    pop rbx
+    ret
+
+; charge_body(rdi = body forms): a function, LET or LET* body of two or
+; more forms counts as a PROGN form.
+charge_body:
+    push rbx
+    mov rbx, rdi
+    call is_cons
+    test rax, rax
+    jz .out
+    mov rdi, rbx
+    call cdr
+    mov rdi, rax
+    call is_cons
+    test rax, rax
+    jz .out
+    mov edi, 1
+    call emit_charge
+.out:
+    pop rbx
+    ret
+
+; compile_unpaid(rdi = form): compiles a form that this compiler or a
+; prelude macro wrote. Only what is inside ($PAID ...) pays.
+compile_unpaid:
+    push qword [fuel_mode]
+    push qword [fuel_outer_mode]
+    mov rax, [fuel_mode]
+    test rax, rax
+    jz .compile                          ; already free: keep the outer mode
+    mov [fuel_outer_mode], rax
+    mov qword [fuel_mode], 0
+.compile:
+    call compile_form
+    pop qword [fuel_outer_mode]
+    pop qword [fuel_mode]
+    ret
+
+; paid_form(rdi = form) -> rax = ($PAID form)
+paid_form:
+    mov rsi, rdi
+    mov rdi, [sym_paid]
+    jmp build_list2
+
+; paid_body(rdi = body forms) -> rax = (($PAID form)), form being the one
+; body form or (PROGN form...).
+paid_body:
+    push rbx
+    mov rbx, rdi
+    call is_cons
+    test rax, rax
+    jz .several                          ; no body: (PROGN)
+    mov rdi, rbx
+    call cdr
+    cmp rax, IMM_NIL
+    jne .several
+    mov rdi, rbx
+    call car
+    jmp .wrap
+.several:
+    mov rdi, kw_progn
+    mov rsi, 5
+    call intern_symbol
+    mov rdi, rax
+    mov rsi, rbx
+    call cons
+.wrap:
+    mov rdi, rax
+    call paid_form
+    mov rdi, rax
+    mov rsi, IMM_NIL
+    pop rbx
+    jmp cons
+
+; pay_operands(rdi = operand forms) -> rax = the same forms, for use in a
+; rewritten call that compile_unpaid compiles. A list operand becomes
+; ($PAID operand). An atom stays, so that constant operands are still
+; recognized, and is paid for here.
+pay_operands:
+    push rbx
+    push r12
+    mov rbx, rdi
+    test qword [fuel_mode], FUEL_STEPS
+    jz .same
+    call is_cons
+    test rax, rax
+    jz .same
+    mov rdi, rbx
+    call car
+    mov r12, rax
+    mov rdi, rax
+    call is_cons
+    test rax, rax
+    jnz .wrap
+    mov edi, 1
+    call emit_charge
+    jmp .have
+.wrap:
+    mov rdi, r12
+    call paid_form
+    mov r12, rax
+.have:
+    mov rdi, rbx
+    call cdr
+    mov rdi, rax
+    call pay_operands
+    mov rdi, r12
+    mov rsi, rax
+    call cons
+    jmp .out
+.same:
+    mov rax, rbx
+.out:
+    pop r12
+    pop rbx
+    ret
+
+; expand_paid(rdi = macro closure, rsi = argument forms) -> rax = the
+; expansion. Whoever causes the expansion pays for the expander's work,
+; which charges itself, and T of the result (F9). The switches are
+; restored because the expander may have left an EVAL by a throw.
+expand_paid:
+    push rbx
+    push r12
+    push qword [fuel_mode]
+    push qword [fuel_outer_mode]
+    mov rbx, rdi
+    call invoke_macro
+    mov r12, rax
+    pop qword [fuel_outer_mode]
+    pop qword [fuel_mode]
+    mov rdi, rbx
+    call is_free_macro
+    test rax, rax
+    jnz .out
+    mov rdi, r12
+    call fuel_charge_form
+.out:
+    mov rax, r12
+    pop r12
+    pop rbx
+    ret
+
+; compile_charge(rdi = form giving a count): see ($CHARGE n) in
+; compile_form.
+compile_charge:
+    push rbx
+    push r12
+    mov rbx, rdi
+    test bl, TAG_MASK
+    jnz .computed
+    UNTAG_FIXNUM rdi
+    call emit_charge_units
+    jmp .out
+.computed:
+    mov edi, 0x253C8348                  ; cmp qword [fuel_armed], 0
+    call emit32
+    mov edi, fuel_armed
+    call emit32
+    xor edi, edi
+    call emit8
+    call emit_je
+    mov r12, rax
+    mov rdi, rbx
+    lea rsi, [rel fuel_charge_tagged]
+    call compile_unary_hostcall
+    call codegen_here
+    mov rdi, r12
+    mov rsi, rax
+    call patch_rel32
+.out:
+    pop r12
+    pop rbx
+    ret
+
+; check_operand_count(rdi = operand list, rsi = count): signals an error
+; when a primitive is called with another number of operands.
+check_operand_count:
+    push rbx
+    push r12
+    mov rbx, rdi
+    mov r12, rsi
+    call list_length
+    cmp rax, r12
+    jne .bad
+    pop r12
+    pop rbx
+    ret
+.bad:
+    mov rdi, rbx
+    mov rsi, msg_operands
+    mov rdx, msg_operands_len
+    call fail_wrong_type                 ; never returns
+
+; compile_with_fuel(rdi = (WITH-FUEL budget body...))
+; The body is compiled in line, in a catch frame with the tag FUEL_TAG:
+;
+;     rax = budget; call fuel_enter
+;     push the frame, resuming at EXHAUSTED
+;     body
+;     pop the frame; call fuel_leave; jmp DONE
+; EXHAUSTED:
+;     pop the frame; call fuel_fail      ; signals an error outside
+; DONE:
+compile_with_fuel:
+    push rbx
+    push r12
+    mov rbx, rdi
+    call cdr
+    mov rbx, rax                         ; (budget body...)
+    mov rdi, rbx
+    call is_cons
+    test rax, rax
+    jz .bad
+    mov rdi, rbx
+    call cdr
+    mov rdi, rax
+    call is_cons
+    test rax, rax
+    jz .bad
+    mov rdi, rbx
+    call car
+    mov rdi, rax
+    lea rsi, [rel fuel_enter]
+    call compile_unary_hostcall
+    mov rdi, FUEL_TAG
+    call emit_install_catch_frame
+    mov r12, rax                         ; where the resume address goes
+    mov rdi, rbx
+    call cdr
+    mov rdi, rax
+    xor esi, esi                         ; never a tail position
+    call compile_progn
+    call emit_pop_catch_frame
+    mov dil, REG_RAX
+    call emit_push_reg
+    lea rsi, [rel fuel_leave]
+    call compile_nullary_hostcall
+    mov dil, REG_RAX
+    call emit_pop_reg
+    call emit_jmp32
+    push rax
+    call codegen_here                    ; EXHAUSTED
+    mov rdi, r12
+    mov rsi, rax
+    call patch_imm64
+    call emit_pop_catch_frame
+    lea rsi, [rel fuel_fail]
+    call compile_nullary_hostcall        ; never returns
+    call codegen_here                    ; DONE
+    pop rdi
+    mov rsi, rax
+    call patch_rel32
+    pop r12
+    pop rbx
+    ret
+.bad:
+    mov rdi, IMM_NIL
+    mov rsi, msg_with_fuel
+    mov rdx, msg_with_fuel_len
+    call fail_wrong_type                 ; never returns
 
 ; compile_block(rdi = (BLOCK name body...) form)
 ; `name` is an *unevaluated* symbol — a compile-time-known tag, not a
@@ -7385,25 +8017,44 @@ compile_return_from:
 ; every GO/RETURN written directly inside the PROG that owns them)
 ; without that cost, and is honestly narrower where it diverges.
 ;
-; compile_prog reserves a small host-side (compile-time only, not
-; target-runtime) scratch buffer on its own machine stack frame:
-; labels_seen (symbol -> address, filled in as each label is reached),
-; pending_gos (site -> label symbol, one per GO — resolved in one pass
-; once every label in the body has been seen), and pending_returns
-; (site only — every RETURN converges on the same exit point, patched
-; once that is known). Fixed 32-entry capacity each; PROG bodies
-; needing more silently degrade (a v0 bound, same spirit as
-; catch_stack's own fixed 256 frames) rather than growing dynamically.
-%define PROG_LABELS_CAP 32
-%define PROG_GOS_CAP 32
-%define PROG_RETURNS_CAP 32
-%define PROG_LABELS_OFF 0
-%define PROG_GOS_OFF 512
-%define PROG_RETURNS_OFF 1024
-%define PROG_LABELS_COUNT_OFF 1280
-%define PROG_GOS_COUNT_OFF 1288
-%define PROG_RETURNS_COUNT_OFF 1296
-%define PROG_CTX_SIZE 1304
+; compile_prog keeps a small context on its own machine stack frame, at
+; compile time only: its item list, in which a GO looks its label up;
+; labels, a list of (symbol . address), filled in as each label is
+; reached; gos, a list of (label . site), resolved in one pass once every
+; label has an address; and returns, a list of sites, since every RETURN
+; converges on the same exit point. Addresses are kept as fixnums. The
+; collector finds the lists here, as it scans the host stack.
+%define PROG_ITEMS_OFF 0
+%define PROG_LABELS_OFF 8
+%define PROG_GOS_OFF 16
+%define PROG_RETURNS_OFF 24
+; Frame slots (displacements from rbp) that hold catch_stack_top and rsp as
+; they were where the PROG starts.
+%define PROG_CATCH_SLOT_OFF 32
+%define PROG_RSP_SLOT_OFF 40
+%define PROG_CTX_SIZE 48
+
+; emit_prog_unwind(rdi = the PROG's context): emitted before the jump of a
+; GO or RETURN. The jump can leave any number of catch frames (a handler,
+; an UNWIND-PROTECT, a fuel fence) and operands already pushed for a call
+; behind it. Target rax is kept.
+extern prog_unwind
+emit_prog_unwind:
+    push rbx
+    mov rbx, rdi
+    mov dil, REG_RDI
+    mov esi, [rbx+PROG_CATCH_SLOT_OFF]
+    call emit_load_local
+    mov dil, REG_RCX
+    lea rsi, [rel prog_unwind]
+    call emit_mov_reg_imm64
+    mov dil, REG_RCX
+    call emit_call_reg
+    mov dil, REG_RSP
+    mov esi, [rbx+PROG_RSP_SLOT_OFF]
+    call emit_load_local
+    pop rbx
+    ret
 
 ; compile_prog(rdi = the full (PROG (vars...) item...) form)
 compile_prog:
@@ -7443,10 +8094,11 @@ compile_prog:
     mov rdi, rax
     mov rsi, r14
     call frame_lookup
-    mov esi, eax
-    mov rax, IMM_NIL
+    push rax                          ; its slot
+    mov rsi, IMM_NIL
     mov dil, REG_RAX
     call emit_mov_reg_imm64
+    pop rsi
     mov dil, REG_RAX
     call emit_store_local
     mov rdi, rbx
@@ -7467,14 +8119,29 @@ compile_prog:
     push rax                                         ; [old_frame_depth, old_scope, k]
     mov rcx, [rsp+16]                                  ; k
     add rax, rcx
-    mov rdi, rax
+    lea r14, [rax*8+8]
+    neg r14                             ; the first slot after the variables
+    lea rdi, [rax+2]
     call frame_depth_set
+    lea rsi, [rel catch_stack_top]
+    mov dil, REG_RAX
+    call emit_load_mem64
+    mov dil, REG_RAX
+    mov esi, r14d
+    call emit_store_local
+    mov dil, REG_RSP
+    lea esi, [r14-8]
+    call emit_store_local
 
     sub rsp, PROG_CTX_SIZE                               ; [buffer, old_frame_depth, old_scope, k]
     mov rax, rsp                                           ; buffer address
-    mov qword [rax+PROG_LABELS_COUNT_OFF], 0
-    mov qword [rax+PROG_GOS_COUNT_OFF], 0
-    mov qword [rax+PROG_RETURNS_COUNT_OFF], 0
+    mov [rax+PROG_ITEMS_OFF], r13
+    mov qword [rax+PROG_LABELS_OFF], IMM_NIL
+    mov qword [rax+PROG_GOS_OFF], IMM_NIL
+    mov qword [rax+PROG_RETURNS_OFF], IMM_NIL
+    mov [rax+PROG_CATCH_SLOT_OFF], r14
+    sub r14, 8
+    mov [rax+PROG_RSP_SLOT_OFF], r14
 
     mov rcx, [current_prog_ctx]
     push rcx                                                 ; [old_prog_ctx, buffer, old_frame_depth, old_scope, k]
@@ -7503,19 +8170,18 @@ compile_prog:
     cmp qword [rax], HDR_SYMBOL
     jne .ordinary_item
 
-    ; label item: record {symbol, this address} in labels_seen.
+    ; label item: record (symbol . this address). Of two labels with the
+    ; same name the later one counts, as in the reference.
     call codegen_here
-    mov r13, rax
-    mov rax, [current_prog_ctx]
-    mov rcx, [rax+PROG_LABELS_COUNT_OFF]
-    cmp rcx, PROG_LABELS_CAP
-    jae .item_loop
-    mov rdx, rcx
-    shl rdx, 4
-    mov [rax+PROG_LABELS_OFF+rdx], r12
-    mov [rax+PROG_LABELS_OFF+rdx+8], r13
-    inc rcx
-    mov [rax+PROG_LABELS_COUNT_OFF], rcx
+    lea rsi, [rax*4]
+    mov rdi, r12
+    call cons
+    mov rdi, rax
+    mov rcx, [current_prog_ctx]
+    mov rsi, [rcx+PROG_LABELS_OFF]
+    call cons
+    mov rcx, [current_prog_ctx]
+    mov [rcx+PROG_LABELS_OFF], rax
     jmp .item_loop
 
 .ordinary_item:
@@ -7525,45 +8191,33 @@ compile_prog:
     jmp .item_loop
 .items_done:
 
-    ; --- resolve every pending GO against the now-complete label table ---
+    ; --- resolve every pending GO: compile_go checked that its label is
+    ; an item, so it has an address now ---
     mov rbx, [current_prog_ctx]
-    xor r12, r12                    ; scan index over pending_gos
+    mov r12, [rbx+PROG_GOS_OFF]
 .resolve_gos_loop:
-    mov rcx, [rbx+PROG_GOS_COUNT_OFF]
-    cmp r12, rcx
-    jae .resolve_gos_done
-    mov rdx, r12
-    shl rdx, 4
-    mov r13, [rbx+PROG_GOS_OFF+rdx]           ; site
-    mov r14, [rbx+PROG_GOS_OFF+rdx+8]           ; target label symbol
-    xor r15, r15                                  ; scan index over labels_seen
-.find_label_loop:
-    mov rax, [rbx+PROG_LABELS_COUNT_OFF]
-    cmp r15, rax
-    jae .next_go                                    ; unknown label: v0
-                                                     ; leaves this GO's
-                                                     ; displacement at
-                                                     ; its 0 placeholder
-                                                     ; (falls through to
-                                                     ; the next
-                                                     ; instruction)
-                                                     ; rather than
-                                                     ; trapping — see
-                                                     ; README
-    mov rdx, r15
-    shl rdx, 4
-    cmp qword [rbx+PROG_LABELS_OFF+rdx], r14
-    je .label_found
-    inc r15
-    jmp .find_label_loop
-.label_found:
-    mov rdx, r15
-    shl rdx, 4
-    mov rsi, [rbx+PROG_LABELS_OFF+rdx+8]
+    cmp r12, IMM_NIL
+    je .resolve_gos_done
+    mov rdi, r12
+    call car
+    mov r13, rax                               ; (label . site)
     mov rdi, r13
+    call car
+    mov rdi, rax
+    mov rsi, [rbx+PROG_LABELS_OFF]
+    call frame_lookup
+    mov rsi, rax
+    UNTAG_FIXNUM rsi
+    push rsi
+    mov rdi, r13
+    call cdr
+    mov rdi, rax
+    UNTAG_FIXNUM rdi
+    pop rsi
     call patch_rel32
-.next_go:
-    inc r12
+    mov rdi, r12
+    call cdr
+    mov r12, rax
     jmp .resolve_gos_loop
 .resolve_gos_done:
 
@@ -7575,17 +8229,19 @@ compile_prog:
     mov r12, rax                       ; exit address
 
     mov rbx, [current_prog_ctx]
-    xor r13, r13
+    mov r13, [rbx+PROG_RETURNS_OFF]
 .patch_returns_loop:
-    mov rcx, [rbx+PROG_RETURNS_COUNT_OFF]
-    cmp r13, rcx
-    jae .patch_returns_done
-    mov rdx, r13
-    shl rdx, 3
-    mov rdi, [rbx+PROG_RETURNS_OFF+rdx]
+    cmp r13, IMM_NIL
+    je .patch_returns_done
+    mov rdi, r13
+    call car
+    mov rdi, rax
+    UNTAG_FIXNUM rdi
     mov rsi, r12
     call patch_rel32
-    inc r13
+    mov rdi, r13
+    call cdr
+    mov r13, rax
     jmp .patch_returns_loop
 .patch_returns_done:
 
@@ -7624,6 +8280,25 @@ compile_go:
     call cadr
     mov rbx, rax                  ; label symbol
 
+    ; The label must be a symbol, and an item of this PROG.
+    mov rdi, rbx
+    call is_symbol_p
+    test rax, rax
+    jz .no_label
+    mov rdi, [r12+PROG_ITEMS_OFF]
+.find_label:
+    cmp rdi, IMM_NIL
+    je .no_label
+    push rdi
+    call car
+    pop rdi
+    cmp rax, rbx
+    je .label_exists
+    call cdr
+    mov rdi, rax
+    jmp .find_label
+.label_exists:
+
     ; Same reasoning as WHILE's back edge: a PROG/GO loop is this
     ; kernel's other unbounded, call-free allocation site. The label a
     ; GO targets is resolved after the fact (it may be forward or
@@ -7631,18 +8306,44 @@ compile_go:
     ; pays three compares once.
     call emit_safepoint
 
+    mov rdi, r12
+    call emit_prog_unwind
     call emit_jmp32
-    mov rcx, rax                    ; site
-
-    mov rdx, [r12+PROG_GOS_COUNT_OFF]
-    cmp rdx, PROG_GOS_CAP
-    jae .out
-    mov rsi, rdx
-    shl rsi, 4
-    mov [r12+PROG_GOS_OFF+rsi], rcx
-    mov [r12+PROG_GOS_OFF+rsi+8], rbx
-    inc rdx
-    mov [r12+PROG_GOS_COUNT_OFF], rdx
+    lea rsi, [rax*4]                ; site
+    mov rdi, rbx
+    call cons
+    mov rdi, rax
+    mov rsi, [r12+PROG_GOS_OFF]
+    call cons
+    mov [r12+PROG_GOS_OFF], rax
+    jmp .out
+.no_label:
+    ; (ERROR message (QUOTE label)) when the GO runs. The PROG signals it,
+    ; so handlers inside the PROG do not see it.
+    mov rdi, r12
+    call emit_prog_unwind
+    mov rdi, kw_quote
+    mov rsi, 5
+    call intern_symbol
+    mov rdi, rax
+    mov rsi, rbx
+    call build_list2
+    mov rbx, rax
+    lea rdi, [rel msg_go_label]
+    mov rsi, msg_go_label_len
+    call make_string
+    mov rdi, rax
+    mov rsi, rbx
+    call build_list2
+    mov rbx, rax
+    mov rdi, kw_error
+    mov rsi, 5
+    call intern_symbol
+    mov rdi, rax
+    mov rsi, rbx
+    call cons
+    mov rdi, rax
+    call compile_unpaid
     jmp .out
 .no_prog:
     mov rdi, 0xCC
@@ -7686,17 +8387,13 @@ compile_return:
     mov dil, REG_RAX
     call emit_mov_reg_imm64
 .have_value:
+    mov rdi, r12
+    call emit_prog_unwind
     call emit_jmp32
-    mov rcx, rax                          ; site
-
-    mov rdx, [r12+PROG_RETURNS_COUNT_OFF]
-    cmp rdx, PROG_RETURNS_CAP
-    jae .out
-    mov rsi, rdx
-    shl rsi, 3
-    mov [r12+PROG_RETURNS_OFF+rsi], rcx
-    inc rdx
-    mov [r12+PROG_RETURNS_COUNT_OFF], rdx
+    lea rdi, [rax*4]                      ; site
+    mov rsi, [r12+PROG_RETURNS_OFF]
+    call cons
+    mov [r12+PROG_RETURNS_OFF], rax
     jmp .out
 .no_prog:
     mov rdi, 0xCC
@@ -7792,6 +8489,8 @@ compile_form:
     call is_cons
     test rax, rax
     jnz .dispatch_list
+    mov edi, 1                              ; every atom evaluated: 1 unit
+    call emit_charge
 
     ; --- atom: fixnum/NIL literal, or a symbol reference ---
     mov rax, rbx
@@ -7880,6 +8579,125 @@ compile_form:
     call cdr
     mov r13, rax                             ; rest (args)
 
+    ; Forms that only the prelude and this compiler write (fuel.asm).
+    cmp r12, [sym_paid]
+    je .paid
+    cmp r12, [sym_seq]
+    je .seq
+    cmp r12, [sym_unwind]
+    je .unwind
+    cmp r12, [sym_charge]
+    je .charge
+    cmp r12, [sym_priced]
+    je .priced
+    lea rsi, [rel fuel_t_tagged]
+    cmp r12, [sym_size_t]
+    je .size
+    lea rsi, [rel fuel_h_tagged]
+    cmp r12, [sym_size_h]
+    je .size
+    lea rsi, [rel fuel_b_tagged]
+    cmp r12, [sym_size_b]
+    je .size
+    mov rdi, rbx
+    call charge_form                         ; the step price of this form
+
+    mov rdi, r12
+    mov rsi, kw_with_fuel
+    mov rdx, 9
+    call sym_is
+    test rax, rax
+    jz .not_with_fuel
+    mov rdi, rbx
+    call compile_with_fuel
+    jmp .out
+.not_with_fuel:
+    mov rdi, r12
+    mov rsi, kw_kernel_fuel_set
+    mov rdx, 16
+    call sym_is
+    test rax, rax
+    jz .not_kernel_fuel_set
+    mov rdi, r13
+    mov esi, 1
+    call check_operand_count
+    mov rdi, r13
+    call car
+    mov rdi, rax
+    lea rsi, [rel kernel_fuel_set]
+    call compile_unary_hostcall
+    jmp .out
+.not_kernel_fuel_set:
+    mov rdi, r12
+    mov rsi, kw_kernel_fuel_remaining
+    mov rdx, 21
+    call sym_is
+    test rax, rax
+    jz .not_kernel_fuel_remaining
+    mov rdi, r13
+    xor esi, esi
+    call check_operand_count
+    lea rsi, [rel kernel_fuel_remaining]
+    call compile_nullary_hostcall
+    jmp .out
+
+.paid:
+    ; ($PAID form): form is the program's own, written into an expansion
+    ; that is itself free. It pays what the code around the expansion pays.
+    push qword [fuel_mode]
+    mov rax, [fuel_outer_mode]
+    mov [fuel_mode], rax
+    mov [tail_ctx], r15
+    mov rdi, r13
+    call car
+    mov rdi, rax
+    call compile_form
+    pop qword [fuel_mode]
+    jmp .out
+.seq:
+    ; ($SEQ form...): PROGN without its unit.
+    mov rdi, r13
+    mov rsi, r15
+    call compile_progn
+    jmp .out
+.unwind:
+    ; ($UNWIND form cleanup...): UNWIND-PROTECT whose cleanup is the host's
+    ; own bookkeeping. It is free, and it also runs when the allowance for
+    ; a program's cleanup forms is spent.
+    mov rdi, rbx
+    mov esi, 1
+    call compile_unwind_protect
+    jmp .out
+.charge:
+    ; ($CHARGE n): charges the value of n. With no budget armed, n is not
+    ; evaluated.
+    mov rdi, r13
+    call car
+    mov rdi, rax
+    call compile_charge
+    jmp .out
+.priced:
+    ; ($PRICED form): the primitives in form pay their size prices, and
+    ; nothing pays for steps.
+    push qword [fuel_mode]
+    mov qword [fuel_mode], FUEL_SIZES
+    mov rdi, r13
+    call car
+    mov rdi, rax
+    call compile_form
+    pop qword [fuel_mode]
+    jmp .out
+.size:
+    ; ($T x), ($H x), ($B x): the sizes of docs/fuel.md.
+    push rsi
+    mov rdi, r13
+    call car
+    mov rdi, rax
+    pop rsi
+    call compile_unary_hostcall
+    jmp .out
+
+.not_kernel_fuel_remaining:
     mov rdi, r12
     mov rsi, kw_quote
     mov rdx, 5
@@ -7943,7 +8761,17 @@ compile_form:
     mov rdi, r13
     call car
     mov rdi, rax
+    call is_cons
+    test rax, rax
+    jz .function_name
+    mov qword [form_paid], 1
     call compile_form
+    jmp .out
+.function_name:                              ; the name costs nothing more
+    push qword [fuel_mode]
+    mov qword [fuel_mode], 0
+    call compile_form
+    pop qword [fuel_mode]
     jmp .out
 
 .not_function:
@@ -9081,9 +9909,9 @@ compile_form:
     jmp .out
 
 .not_rot:
-    ; (SYSCALL nr arg...) — variadic: rewritten to ($SYSCALL-LIST (LIST
+    ; (SYSCALL nr arg...) — variadic: rewritten to ($SYSCALL-LIST ($LIST
     ; nr arg...)) so one unary host call (syscall.asm) receives every
-    ; operand evaluated, in order, as a list. LIST is the prelude's
+    ; operand evaluated, in order, as a list. $LIST is the prelude's
     ; own &REST function.
     mov rdi, r12
     mov rsi, kw_syscall
@@ -9091,24 +9919,24 @@ compile_form:
     call sym_is
     test rax, rax
     jz .not_syscall
-    mov rdi, kw_list_name
-    mov rsi, 4
-    call intern_symbol
-    mov rdi, rax
+    mov rdi, r13
+    call pay_operands
+    mov r13, rax
+    mov rdi, [sym_list]                      ; not a name a program can define
     mov rsi, r13
-    call cons                                ; (LIST nr arg...)
+    call cons                                ; ($LIST nr arg...)
     mov rsi, IMM_NIL
     mov rdi, rax
-    call cons                                ; ((LIST ...))
+    call cons                                ; (($LIST ...))
     push rax
     mov rdi, kw_syscall_list
     mov rsi, 13
     call intern_symbol
     mov rdi, rax
     pop rsi
-    call cons                                ; ($SYSCALL-LIST (LIST ...))
+    call cons                                ; ($SYSCALL-LIST ($LIST ...))
     mov rdi, rax
-    call compile_form
+    call compile_unpaid
     jmp .out
 
 .not_syscall:
@@ -9651,11 +10479,13 @@ compile_form:
     call compile_binary_hostcall
     jmp .out
 .logand_fold:
+    mov rdi, r13
+    call pay_operands
     mov rdi, r12
-    mov rsi, r13
+    mov rsi, rax
     call fold_binop_ast
     mov rdi, rax
-    call compile_form
+    call compile_unpaid
     jmp .out
 
 .not_logand:
@@ -9684,11 +10514,13 @@ compile_form:
     call compile_binary_hostcall
     jmp .out
 .logior_fold:
+    mov rdi, r13
+    call pay_operands
     mov rdi, r12
-    mov rsi, r13
+    mov rsi, rax
     call fold_binop_ast
     mov rdi, rax
-    call compile_form
+    call compile_unpaid
     jmp .out
 
 .not_logior:
@@ -9717,11 +10549,13 @@ compile_form:
     call compile_binary_hostcall
     jmp .out
 .logxor_fold:
+    mov rdi, r13
+    call pay_operands
     mov rdi, r12
-    mov rsi, r13
+    mov rsi, rax
     call fold_binop_ast
     mov rdi, rax
-    call compile_form
+    call compile_unpaid
     jmp .out
 
 .not_logxor:
@@ -10038,6 +10872,7 @@ compile_form:
     test rax, rax
     jz .not_unwind_protect
     mov rdi, rbx
+    xor esi, esi
     call compile_unwind_protect
     jmp .out
 
@@ -10220,12 +11055,14 @@ compile_form:
     call list_length
     cmp rax, 2
     je .binop_exact2
+    mov rdi, r13
+    call pay_operands
     mov rdi, r12                             ; the operator symbol
-    mov rsi, r13                             ; its operands
+    mov rsi, rax                             ; its operands
     mov dl, r14b
     call binop_nary_rewrite                  ; rax = equivalent 2-operand form
     mov rdi, rax
-    call compile_form
+    call compile_unpaid
     jmp .out
 .binop_exact2:
     mov rdi, r13
@@ -10263,8 +11100,18 @@ compile_form:
     mov rsi, r14
     mov rdx, r13
     call macroexpand_once                        ; rax = expansion
-    mov rdi, rax
+    mov r13, rax
+    ; A macro of the prelude that is a special form elsewhere: its
+    ; expansion pays only where it says ($PAID ...) or ($CHARGE ...).
+    mov rdi, r14
+    call is_free_macro
+    mov rdi, r13
+    test rax, rax
+    jnz .free_expansion
     call compile_form                           ; recompile in its place
+    jmp .out
+.free_expansion:
+    call compile_unpaid
     jmp .out
 
 .not_macro_call:
@@ -10341,7 +11188,10 @@ compile_form:
     mov rdi, r12
     mov rsi, r13
     mov rdx, r15
+    push qword [fuel_mode]                   ; the operands are not evaluated
+    mov qword [fuel_mode], 0
     call compile_call
+    pop qword [fuel_mode]
     jmp .out
 
 .not_operative_call:
@@ -10433,6 +11283,11 @@ compile_thunk:
     mov rax, [current_prog_ctx]
     push rax                              ; [old_prog_ctx, old_frame_depth, old_scope]
     push qword [max_frame_depth]          ; [old_max, old_prog_ctx, old_frame_depth, old_scope]
+    push qword [fuel_mode]
+    push qword [fuel_outer_mode]          ; [old_outer, old_mode, old_max, ...]
+    mov rax, [fuel_base_mode]
+    mov [fuel_mode], rax
+    mov [fuel_outer_mode], rax
     mov qword [current_scope], IMM_NIL
     mov qword [current_frame_depth], 0
     mov qword [current_prog_ctx], 0
@@ -10470,7 +11325,9 @@ compile_thunk:
 
     pop rax                          ; entry_addr
     add rsp, 8                         ; discard jmp_over_site
-                                        ; [old_max, old_prog_ctx, old_frame_depth, old_scope]
+                                        ; [old_outer, old_mode, old_max, old_prog_ctx, ...]
+    pop qword [fuel_outer_mode]
+    pop qword [fuel_mode]
 
     pop rcx
     mov [max_frame_depth], rcx
@@ -10502,6 +11359,8 @@ global eval_form
 eval_form:
     push rbx
     mov rbx, rdi
+    call fuel_charge_form        ; code pays for its size as it enters (F9)
+    mov rdi, rbx
     call compile_thunk           ; rax = fresh native 0-arg function
     ; Every compiled thunk is invoked this way, everywhere else in this
     ; project (file_runner.asm's run_buffer, every tests/cases/*.asm

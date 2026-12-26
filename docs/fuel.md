@@ -4,12 +4,13 @@ Fuel is a budget of computation. The language sets the price of every
 operation, and a fence stops the program when its budget cannot pay for the
 next one. The model is Ethereum's gas.
 
-> **Status: adopted, partly implemented.** Paul adopted these rules on #809
+> **Status: adopted.** Paul adopted these rules on #809
 > (2026-12-25). The Rust host implements F1 to F10 and every
 > price below. The SBCL host implements F1 to F9, but it pays for the expansion of
 > a macro at each evaluation, not once; `sbcl/README.md` lists what else differs.
 > The Lean host implements F1 to F10; `lean/README.md` lists the counts that can
-> still differ. The assembly host has no fuel.
+> still differ. The assembly host implements F1 to F10;
+> `lamedh-asm/README.md` lists what can still differ.
 
 This is **price list version 1**. A change to any price, or to a rule that
 affects a count, is a new version.

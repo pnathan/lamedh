@@ -12,14 +12,74 @@
 extern code_alloc
 extern rc_pin_deep
 extern code_heap_cur
+extern fuel_left
+extern fuel_exhausted_ptr
+
+%include "src/tags.inc"
+%include "src/fuel.inc"
+
+section .bss
+align 8
+; fuel_mode: what the code being compiled pays (FUEL_STEPS, FUEL_SIZES).
+; 0 while the prelude loads. compiler.asm sets and restores it.
+global fuel_mode
+fuel_mode: resq 1
+; charge_site: the imm8 field of the last charge emitted, while nothing
+; since then could jump, call, be jumped to or write memory that
+; outlives the code; otherwise 0. See emit_charge.
+charge_site: resq 1
 
 section .text
+
+; emit_charge(edi = units, 1..127): emits a step charge (fuel.asm) if
+; the code being compiled pays for steps.
+;
+; A charge that follows another with nothing observable in between is
+; added to it: `(+ x 1)` pays once for the form, the operator and x.
+; A program cannot tell, because a budget that runs out reads 0 either
+; way and no effect lies between the two. Preserves every target
+; register; changes the target flags.
+global emit_charge
+emit_charge:
+    test qword [fuel_mode], FUEL_STEPS
+    jnz emit_charge_always
+    ret
+; emit_charge_always(edi = units, 1..127): the same in every mode.
+global emit_charge_always
+emit_charge_always:
+    mov rax, [charge_site]
+    test rax, rax
+    jz .fresh
+    movzx ecx, byte [rax]
+    add ecx, edi
+    cmp ecx, 127
+    ja .fresh
+    mov [rax], cl
+.out:
+    ret
+.fresh:
+    push rdi
+    mov edi, 0x252C8348                ; sub qword [fuel_left], imm8
+    call emit32
+    mov edi, fuel_left                 ; the host image is below 2 GiB
+    call emit32
+    pop rdi
+    mov rax, [code_heap_cur]
+    mov [charge_site], rax
+    call emit8
+    mov edi, 0x14FF0779                ; jns +7; call [fuel_exhausted_ptr]
+    call emit32
+    mov edi, 0x25
+    call emit8
+    mov edi, fuel_exhausted_ptr
+    jmp emit32
 
 ; codegen_here() -> rax = current code-heap write cursor (the address the
 ; next emitted byte will land at). Used to remember branch-target and
 ; patch-site addresses during single-pass compilation.
 global codegen_here
 codegen_here:
+    mov qword [charge_site], 0           ; the address may become a target
     mov rax, [code_heap_cur]
     ret
 
@@ -263,6 +323,7 @@ emit_load_local:
 ; emit_store_local(dil=src reg, esi=disp32) — MOV [rbp+disp32],src
 global emit_store_local
 emit_store_local:
+    mov qword [charge_site], 0
     push rbx
     mov bl, dil
     mov rdi, 0x48
@@ -515,6 +576,7 @@ emit_call32:
 ; modrm = mod11 reg=010 rm=reg
 global emit_call_reg
 emit_call_reg:
+    mov qword [charge_site], 0
     push rbx
     mov bl, dil
     mov rdi, 0xFF
@@ -568,6 +630,7 @@ emit_load_local_zero_disp:
 ; is itself rcx, in which case rdx).
 global emit_store_mem64
 emit_store_mem64:
+    mov qword [charge_site], 0
     push rbx
     push r12
     push r13
@@ -625,6 +688,7 @@ emit_load_based:
 ; emit_store_based(dil=src reg, sil=base reg, edx=disp32) — MOV [base+disp32],src
 global emit_store_based
 emit_store_based:
+    mov qword [charge_site], 0
     push rbx
     push r12
     mov bl, dil
@@ -756,6 +820,7 @@ emit_load_rsp_disp8:
 ; emit_jmp_reg(dil=reg) — indirect tail-jump through a register. FF /4
 global emit_jmp_reg
 emit_jmp_reg:
+    mov qword [charge_site], 0
     push rbx
     mov bl, dil
     mov rdi, 0xFF
