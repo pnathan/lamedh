@@ -43,15 +43,11 @@ let/empty-body-error
 let/nil-target-error
 lambda/optional-parameter-rejected
 
-# unwind-protect lets an error in the cleanup form escape instead of discarding it.
-unwind/cleanup-error-discarded
-
 # (error) with no arguments reports "invalid number of arguments: 0" instead of "Error".
 error/error-no-arguments-message
 
 # handler-case catches THROW (it is not an error condition in the spec).
 error/throw-not-caught-by-handler
-
 
 # A late defdynamic still changes already-defined code (#1009).
 dynamic/declaration-is-not-retroactive

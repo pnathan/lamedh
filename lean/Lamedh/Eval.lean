@@ -396,13 +396,21 @@ def evalInits (ev : Store → Term → Outcome) (f : Env) (j : Nat) (s : Store) 
 
 /-! ## Non-local exits -/
 
+/-- Is a throw to `t` the exhaustion of a budget, in force or not? -/
+def Store.isExhaustion (s : Store) (t : Value) : Bool :=
+  match t with
+  | .loc l => s.cells l == some .exhaustion
+  | _ => false
+
 /-- The outcome of `unwind-protect` once its cleanup has produced `c`:
 the body's outcome `k`, completed with the store the cleanup left. The
 cleanup's own value, condition or throw is discarded; only its effects on
-the store remain. A cleanup that runs out of the bound makes the whole
-form run out (see `eval`). -/
+the store remain. The exhaustion of a budget is not discarded: it ends the
+fence (docs/fuel.md, F4). A cleanup that runs out of the bound makes the
+whole form run out (see `eval`). -/
 def afterCleanup (k : Store → Outcome) : Outcome → Outcome
-  | .ok _ s | .err _ s | .throw _ _ s => k s
+  | .ok _ s | .err _ s => k s
+  | .throw t v s => if s.isExhaustion t then .throw t v s else k s
   | .outOfFuel => .outOfFuel
 
 /-! ## Dynamic bindings, handlers and fences (L6, #916) -/
@@ -533,12 +541,6 @@ def Store.enterFence (s : Store) (u : Nat) : Store :=
 def Store.leaveFence (s : Store) (b : Budget) (g : Nat) : Store :=
   let inner := s.budget
   s.withBudget (b.resume g inner)
-
-/-- Is a throw to `t` the exhaustion of a budget, in force or not? -/
-def Store.isExhaustion (s : Store) (t : Value) : Bool :=
-  match t with
-  | .loc l => s.cells l == some .exhaustion
-  | _ => false
 
 /-- The message of exhaustion. -/
 def exhaustedText : String := "fuel exhausted (kernel step budget)"
@@ -1374,8 +1376,8 @@ end
   error or a throw, it evaluates `cleanup` in the store `e` left, discards
   the cleanup's value, error or throw, and delivers `e`'s outcome with the
   store the cleanup left (`afterCleanup`). A throw or error out of the
-  cleanup does not replace the pending outcome (KERNEL Part VI; the
-  reference discards it, `let _ =`).
+  cleanup does not replace the pending outcome (KERNEL Part VI), except
+  the exhaustion of a budget (docs/fuel.md, F4), as in the reference.
 
 **Running out of the bound.** If `e` runs out, the cleanup is not run and
 the form runs out: an `outOfFuel` outcome carries no store to run it in.

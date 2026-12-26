@@ -103,6 +103,11 @@ per exhausted fence, and it is not renewed. A charge that the allowance cannot
 pay spends all of it, and the remaining cleanup forms do not run. During
 cleanup, `(kernel-fuel-remaining)` gives what is left of the allowance.
 
+A cleanup form that runs after another end of the body, such as a normal one,
+runs on the fence's budget. If the budget runs out there, the fence is exhausted,
+whatever the body's outcome was, and the cleanup forms after it run on the
+allowance.
+
 ### F7. Spawned children
 
 A child's fuel comes from its parent. Inside a fence, `spawn-thread` charges its

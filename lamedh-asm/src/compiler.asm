@@ -7158,6 +7158,49 @@ compile_errorset:
     pop rbx
     ret
 
+; guard_each(rdi = forms) -> rax = (($GUARD form)...)
+guard_each:
+    call is_cons
+    test rax, rax
+    jz .end
+    push rdi
+    call cdr
+    mov rdi, rax
+    call guard_each
+    xchg rax, [rsp]                      ; the rest, guarded; rax = forms
+    mov rdi, rax
+    call car
+    mov rdi, [sym_guard]
+    mov rsi, rax
+    call build_list2
+    mov rdi, rax
+    pop rsi
+    jmp cons
+.end:
+    mov rax, rdi
+    ret
+
+; compile_guard(rdi = form): ($GUARD form), one of several cleanup forms.
+; Whatever leaves the form lands here and is discarded, except that
+; run_cleanup (native_errors.asm) passes exhaustion on at the end.
+compile_guard:
+    push rbx
+    push r12
+    mov rbx, rdi
+    mov rdi, GUARD_TAG
+    call emit_install_catch_frame
+    mov r12, rax                         ; where the resume address goes
+    mov rdi, rbx
+    call compile_form
+    call codegen_here
+    mov rdi, r12
+    mov rsi, rax
+    call patch_imm64
+    call emit_pop_catch_frame
+    pop r12
+    pop rbx
+    ret
+
 ; compile_unwind_protect(rdi = (UNWIND-PROTECT body-form cleanup...)
 ; form) — KERNEL.md Part VII: body-form is evaluated, then every
 ; cleanup form runs *unconditionally* — after a normal return, an
@@ -7200,7 +7243,7 @@ compile_errorset:
 ; attempted here to keep this change's blast radius to the primary,
 ; spec-critical guarantee: cleanup runs on every exit path, full stop.
 extern unwind_protect_marker_tag
-extern invoke_thunk
+extern run_cleanup
 compile_unwind_protect:
     push rbx
     push r12
@@ -7216,6 +7259,25 @@ compile_unwind_protect:
     mov rdi, r12
     call cdr
     mov r12, rax                         ; cleanup-forms list (0 or more)
+
+    ; A cleanup form that fails does not stop the forms after it, so where
+    ; there are several each one is ($GUARD form).
+    cmp qword [rsp], 0
+    jne .one_cleanup                     ; the host's own cannot fail
+    mov rdi, r12
+    call is_cons
+    test rax, rax
+    jz .one_cleanup
+    mov rdi, r12
+    call cdr
+    mov rdi, rax
+    call is_cons
+    test rax, rax
+    jz .one_cleanup
+    mov rdi, r12
+    call guard_each
+    mov r12, rax
+.one_cleanup:
 
     ; Synthesize (LAMBDA () cleanup-forms...) and compile it as an
     ; ordinary LAMBDA — target rax ends up holding the fresh closure.
@@ -7336,12 +7398,12 @@ compile_unwind_protect:
     ; error or exhaustion inside the cleanup must not run it again.
     call emit_pop_catch_frame                                                    ; catch_stack_top -= 1
 
-    lea rax, [rel invoke_thunk]
+    lea rax, [rel run_cleanup]
     mov rsi, rax
     mov dil, REG_RAX
     call emit_mov_reg_imm64
     mov dil, REG_RAX
-    call emit_call_reg                                                             ; call invoke_thunk(rdi) ->
+    call emit_call_reg                                                             ; call run_cleanup(rdi) ->
                                                                                     ; rax = result (discarded)
 
     mov dil, REG_RAX
@@ -7389,6 +7451,7 @@ free_macro_end: resq 1
 sym_paid: resq 1
 sym_seq: resq 1
 sym_unwind: resq 1
+sym_guard: resq 1
 sym_list: resq 1
 sym_charge: resq 1
 sym_priced: resq 1
@@ -7406,6 +7469,7 @@ section .rodata
 name_paid: db "$PAID"
 name_seq: db "$SEQ"
 name_unwind: db "$UNWIND"
+name_guard: db "$GUARD"
 name_list: db "$LIST"
 name_charge: db "$CHARGE"
 name_priced: db "$PRICED"
@@ -7444,6 +7508,10 @@ fuel_compiler_init:
     mov rsi, 7
     call intern_symbol
     mov [sym_unwind], rax
+    mov rdi, name_guard
+    mov rsi, 6
+    call intern_symbol
+    mov [sym_guard], rax
     mov rdi, name_list
     mov rsi, 5
     call intern_symbol
@@ -8586,6 +8654,8 @@ compile_form:
     je .seq
     cmp r12, [sym_unwind]
     je .unwind
+    cmp r12, [sym_guard]
+    je .guard
     cmp r12, [sym_charge]
     je .charge
     cmp r12, [sym_priced]
@@ -8667,6 +8737,12 @@ compile_form:
     mov rdi, rbx
     mov esi, 1
     call compile_unwind_protect
+    jmp .out
+.guard:
+    mov rdi, r13
+    call car
+    mov rdi, rax
+    call compile_guard
     jmp .out
 .charge:
     ; ($CHARGE n): charges the value of n. With no budget armed, n is not

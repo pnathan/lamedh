@@ -67,11 +67,9 @@ macro/macroexpand-one-step
 catch/equal-tag-match
 
 # unwind-protect cleanup does not run on throw or on error before the handler
-# (log stays 0), and an error in the cleanup form escapes instead of being
-# discarded.
+# (log stays 0).
 unwind/cleanup-runs-on-throw
 unwind/cleanup-runs-before-handler
-unwind/cleanup-error-discarded
 
 # make-error is missing ("not a function: MAKE-ERROR").
 error/make-error-message

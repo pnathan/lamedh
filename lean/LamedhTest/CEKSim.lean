@@ -736,7 +736,10 @@ theorem sim : ∀ n, SimAt n := by
           · intro hr; simp only [hr, afterCleanup]
           · intro g₁
             cases hb : eval n _ ρ cleanup <;> rw [hb] at g₁ <;>
-              first | exact g₁.elim | (simp only [hb]; exact .ret g₁)
+              first
+              | exact g₁.elim
+              | (simp only [hb]; exact .ret g₁)
+              | (simp only [hb]; refine .ret ?_; simp only [afterCleanup]; split <;> exact g₁)
     | handle body cs =>
       refine (ih s ρ body (.handle cs ρ :: K) h hρ).bind trivial ?_ ?_ <;> simp only [eval]
       · intro hr; simp only [hr]
