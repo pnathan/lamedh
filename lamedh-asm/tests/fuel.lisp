@@ -144,6 +144,8 @@
 (def turns 0)
 (run (lambda () (with-fuel 1000 (prog () (catch 'k (go nowhere))) (while (< turns 100000) (setq turns (+ turns 1))) 'escaped)))
 (run (lambda () (prog () (prog () (handler-case (go out) (error (e) (line 'inside)))) out)))
+(run (lambda () (prog () 1 (go 1))))
+(run (lambda () (prog () () (go ()))))
 (line (prog (acc) (setq acc (cons 1 acc)) (return acc)))
 (defun deep (n) (if (= n 0) 0 (handler-case (unwind-protect (deep (- n 1)) 1) (error (e) 1))))
 (line (deep 1000))

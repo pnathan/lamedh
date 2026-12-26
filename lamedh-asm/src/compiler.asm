@@ -8280,7 +8280,11 @@ compile_go:
     call cadr
     mov rbx, rax                  ; label symbol
 
-    ; The label must be an item of this PROG.
+    ; The label must be a symbol, and an item of this PROG.
+    mov rdi, rbx
+    call is_symbol_p
+    test rax, rax
+    jz .no_label
     mov rdi, [r12+PROG_ITEMS_OFF]
 .find_label:
     cmp rdi, IMM_NIL
