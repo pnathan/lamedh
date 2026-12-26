@@ -1278,9 +1278,13 @@ pub(super) fn exec_step(
         Code::UnwindProtect { body, cleanups } => {
             // BODY is non-tail: cleanups must always run after it, even if it
             // errors or performs a non-local exit (matches `eval`'s handling).
-            let result = exec(body, env);
+            // Exhaustion inside a cleanup ends the fence, and the cleanups left
+            // run on the allowance (F4, F6).
+            let mut result = exec(body, env);
             for cleanup in cleanups {
-                let _ = exec(cleanup, env);
+                if let Err(LispError::FuelExhausted) = exec(cleanup, env) {
+                    result = Err(LispError::FuelExhausted);
+                }
             }
             Ok(TcoStep::Done(result))
         }

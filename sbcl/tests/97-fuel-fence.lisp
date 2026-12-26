@@ -161,3 +161,17 @@
   (assert-equal
     (handler-case (with-fuel 200 (dotimes (k 1000)) 'finished) (error (e) 'stopped))
     'stopped))
+
+(def ff-ran ())
+(defun ff-cleanup (f)
+  (setq ff-ran ())
+  (let* ((o (handler-case (progn (with-fuel 100 (f)) 'done) (error (e) 'out))))
+    (list o ff-ran)))
+(deftest ff-exhaustion-in-a-cleanup-form-ends-the-fence
+  (assert-equal (ff-cleanup (lambda () (unwind-protect 1 (while t 1) (setq ff-ran 2)))) '(out 2))
+  (assert-equal (ff-cleanup (lambda () (unwind-protect (car 5) (while t 1) (setq ff-ran 2)))) '(out 2)))
+(deftest ff-an-error-in-a-cleanup-form-is-discarded
+  (assert-equal (ff-cleanup (lambda () (unwind-protect 1 (car 5) (setq ff-ran 2)))) '(done 2))
+  (assert-equal
+    (handler-case (unwind-protect (error "body") (error "cleanup")) (error (e) (ff-message e)))
+    "body"))

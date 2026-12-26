@@ -767,10 +767,14 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
                                 "unwind-protect requires a body form".to_string(),
                             ))));
                         }
-                        let result = interp(&forms[0], env);
+                        let mut result = interp(&forms[0], env);
                         for cleanup in &forms[1..] {
                             // Cleanup errors shadow nothing: run them for effect.
-                            let _ = interp(cleanup, env);
+                            // Exhaustion is no such error: it ends the fence, and the
+                            // cleanup forms left run on the allowance (F4, F6).
+                            if let Err(LispError::FuelExhausted) = interp(cleanup, env) {
+                                result = Err(LispError::FuelExhausted);
+                            }
                         }
                         Ok(TcoStep::Done(result))
                     }

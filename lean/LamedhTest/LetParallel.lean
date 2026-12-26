@@ -602,7 +602,8 @@ theorem eval_pres (l : Nat) : ∀ n s ρ t, OP l s (eval n s ρ t) := by
            rcases o2 with ⟨v2, s₂⟩ | ⟨v2, s₂⟩ | ⟨a2, b2, s₂⟩ | _
            all_goals first
              | trivial
-             | exact PresL.trans h1 h2)
+             | exact PresL.trans h1 h2
+             | (simp only [afterCleanup]; split <;> exact PresL.trans h1 h2))
     | dynbind bs body =>
       simp only [eval]
       have h1 := evalArgs_pres l (IE ρ) (bs.map Prod.snd) s

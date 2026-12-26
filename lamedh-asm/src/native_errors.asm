@@ -46,17 +46,47 @@ unwind_protect_marker_tag:
 ; own code pointer (rdi is left exactly as given — the closure's self-
 ; pointer for reading its own captured free variables, per this
 ; kernel's calling convention), so the closure's own `ret` returns
-; directly to invoke_thunk's own caller. Used for UNWIND-PROTECT
-; cleanup thunks, both here (native_throw, when a marker frame is
-; passed during an unwind) and in compile_unwind_protect's own normal-
-; completion epilogue.
-global invoke_thunk
+; directly to invoke_thunk's own caller.
 invoke_thunk:
     mov rcx, rdi
     UNTAG_PTR rcx
     mov rcx, [rcx+8]                  ; code ptr
     xor rax, rax                        ; nargs = 0
     jmp rcx
+
+; run_cleanup(rdi=tagged closure): runs an UNWIND-PROTECT cleanup. It is
+; called where a throw passes the marker frame (native_throw), where a GO
+; or RETURN leaves it (prog_unwind) and where the body ends normally
+; (compile_unwind_protect). An error or throw out of the cleanup ends the
+; cleanup and is discarded; the BARRIER_TAG frame stops it. Exhaustion
+; passes the barrier, since it ends the fence (docs/fuel.md F4). The
+; caller has removed the marker frame, so the barrier has a free slot.
+global run_cleanup
+run_cleanup:
+    push rbx                                  ; compiled code keeps no register
+    push r12
+    push r13
+    push rbp
+    mov rax, [rel catch_stack_top]
+    mov rdx, rax
+    shl rdx, 5
+    lea rcx, [rel catch_stack]
+    add rdx, rcx
+    mov qword [rdx], BARRIER_TAG
+    mov [rdx+8], rbp
+    mov [rdx+16], rsp
+    lea rcx, [rel .ended]
+    mov [rdx+24], rcx
+    inc rax
+    mov [rel catch_stack_top], rax
+    call invoke_thunk
+.ended:                                       ; also where a barrier match lands
+    dec qword [rel catch_stack_top]
+    pop rbp
+    pop r13
+    pop r12
+    pop rbx
+    ret
 
 ; native_throw(rdi=tag, rsi=value) — never returns. The exact same
 ; catch-stack search, restore, and jump compile_throw's *generated*
@@ -78,15 +108,11 @@ invoke_thunk:
 ; target (nothing ever THROWs to it directly) but a marker
 ; compile_unwind_protect installed, with the cleanup closure sitting in
 ; frame[8] where an ordinary frame keeps its saved rbp. Passing one
-; during a search fires its cleanup (invoke_thunk) right there, and
+; during a search fires its cleanup (run_cleanup) right there, and
 ; catch_stack_top is shrunk to remove the marker *before* the call —
 ; not just at the end like an ordinary skipped frame — so a CATCH or
 ; THROW the cleanup form performs on its own can never re-observe or
-; re-fire the very marker it's nested inside. v0 scope: unlike the
-; reference, an error raised *by* a cleanup form here is not discarded
-; — it propagates as an ordinary new native_throw search of its own,
-; which can end up superseding the throw currently being processed
-; (see README "KERNEL.md conformance" for the exact tradeoff and why).
+; re-fire the very marker it's nested inside.
 global native_throw
 native_throw:
     push rbx
@@ -125,17 +151,8 @@ native_throw:
     mov [rel catch_stack_top], r13
     cmp rbx, FUEL_TAG
     je .exhausted_cleanup
-    push rbx                                    ; invoke_thunk runs
-    push r12                                      ; arbitrary compiled
-    push r13                                        ; Lamedh code, which
-    mov rdi, [rdx+8]                                  ; this kernel's own
-    call invoke_thunk                                   ; codegen never
-    pop r13                                               ; promises to
-    pop r12                                                 ; preserve —
-    pop rbx                                                   ; stack-save
-                                                                 ; rather than
-                                                                 ; trust any
-                                                                 ; register
+    mov rdi, [rdx+8]
+    call run_cleanup
 .continue_search:
     mov rax, r13                            ; continue searching below this one
     jmp .loop
@@ -146,9 +163,7 @@ native_throw:
     call fuel_leave
     jmp .continue_search
 .barrier:
-    ; Cleanup that runs because of exhaustion cannot leave by a throw of
-    ; its own: the throw ends that cleanup and is discarded. Exhaustion
-    ; of the cleanup allowance does pass, since it ends the same fence.
+    ; run_cleanup's frame: only exhaustion passes.
     cmp rbx, FUEL_TAG
     je .continue_search
     jmp .match
@@ -159,22 +174,7 @@ native_throw:
     je .continue_search                       ; the allowance is spent (F6)
 .run_cleanup:
     mov rdi, [rdx+8]                          ; the cleanup closure
-    push rbx
-    push r12
-    push r13
-    ; The barrier frame takes the slot that the marker had.
-    mov qword [rdx], BARRIER_TAG
-    mov [rdx+8], rbp
-    mov [rdx+16], rsp
-    mov qword [rdx+24], .cleanup_done
-    lea rax, [r13+1]
-    mov [rel catch_stack_top], rax
-    call invoke_thunk
-.cleanup_done:                                ; also where a barrier match lands
-    pop r13
-    pop r12
-    pop rbx
-    mov [rel catch_stack_top], r13
+    call run_cleanup
     jmp .continue_search
 .match:
     ; count = index + 1 (pre-bumped): resume lands in CATCH's shared
@@ -235,9 +235,7 @@ prog_unwind:
     cmp [rdx], rax
     jne .next
     mov rdi, [rdx+8]
-    push rbx                                  ; compiled code keeps no register
-    call invoke_thunk
-    pop rbx
+    call run_cleanup
     jmp .next
 .leave_fence:
     call fuel_leave

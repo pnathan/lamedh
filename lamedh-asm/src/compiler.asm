@@ -7200,7 +7200,7 @@ compile_errorset:
 ; attempted here to keep this change's blast radius to the primary,
 ; spec-critical guarantee: cleanup runs on every exit path, full stop.
 extern unwind_protect_marker_tag
-extern invoke_thunk
+extern run_cleanup
 compile_unwind_protect:
     push rbx
     push r12
@@ -7216,6 +7216,65 @@ compile_unwind_protect:
     mov rdi, r12
     call cdr
     mov r12, rax                         ; cleanup-forms list (0 or more)
+
+    ; A cleanup form that fails does not stop the forms after it, so each
+    ; form of a program has a marker frame of its own:
+    ; (UNWIND-PROTECT a b c) is (UNWIND-PROTECT ($PROTECT a b) c).
+    cmp qword [rsp], 0
+    jne .one_cleanup                     ; the host's own cannot fail
+    mov rdi, r12
+    call is_cons
+    test rax, rax
+    jz .one_cleanup
+    mov rdi, r12
+    call cdr
+    mov rdi, rax
+    call is_cons
+    test rax, rax
+    jz .one_cleanup
+    push IMM_NIL                         ; the forms but the last, reversed
+.split:
+    mov rdi, r12
+    call cdr
+    mov rdi, rax
+    call is_cons
+    test rax, rax
+    jz .split_done
+    mov rdi, r12
+    call car
+    mov rdi, rax
+    mov rsi, [rsp]
+    call cons
+    mov [rsp], rax
+    mov rdi, r12
+    call cdr
+    mov r12, rax                         ; ends as (last)
+    jmp .split
+.split_done:
+    mov r14, IMM_NIL
+.unreverse:
+    mov rdi, [rsp]
+    cmp rdi, IMM_NIL
+    je .unreversed
+    call car
+    mov rdi, rax
+    mov rsi, r14
+    call cons
+    mov r14, rax
+    mov rdi, [rsp]
+    call cdr
+    mov [rsp], rax
+    jmp .unreverse
+.unreversed:
+    add rsp, 8
+    mov rdi, r13
+    mov rsi, r14
+    call cons
+    mov rdi, [sym_protect]
+    mov rsi, rax
+    call cons
+    mov r13, rax                         ; ($PROTECT body cleanup...)
+.one_cleanup:
 
     ; Synthesize (LAMBDA () cleanup-forms...) and compile it as an
     ; ordinary LAMBDA — target rax ends up holding the fresh closure.
@@ -7336,12 +7395,12 @@ compile_unwind_protect:
     ; error or exhaustion inside the cleanup must not run it again.
     call emit_pop_catch_frame                                                    ; catch_stack_top -= 1
 
-    lea rax, [rel invoke_thunk]
+    lea rax, [rel run_cleanup]
     mov rsi, rax
     mov dil, REG_RAX
     call emit_mov_reg_imm64
     mov dil, REG_RAX
-    call emit_call_reg                                                             ; call invoke_thunk(rdi) ->
+    call emit_call_reg                                                             ; call run_cleanup(rdi) ->
                                                                                     ; rax = result (discarded)
 
     mov dil, REG_RAX
@@ -7389,6 +7448,7 @@ free_macro_end: resq 1
 sym_paid: resq 1
 sym_seq: resq 1
 sym_unwind: resq 1
+sym_protect: resq 1
 sym_list: resq 1
 sym_charge: resq 1
 sym_priced: resq 1
@@ -7406,6 +7466,7 @@ section .rodata
 name_paid: db "$PAID"
 name_seq: db "$SEQ"
 name_unwind: db "$UNWIND"
+name_protect: db "$PROTECT"
 name_list: db "$LIST"
 name_charge: db "$CHARGE"
 name_priced: db "$PRICED"
@@ -7444,6 +7505,10 @@ fuel_compiler_init:
     mov rsi, 7
     call intern_symbol
     mov [sym_unwind], rax
+    mov rdi, name_protect
+    mov rsi, 8
+    call intern_symbol
+    mov [sym_protect], rax
     mov rdi, name_list
     mov rsi, 5
     call intern_symbol
@@ -8586,6 +8651,8 @@ compile_form:
     je .seq
     cmp r12, [sym_unwind]
     je .unwind
+    cmp r12, [sym_protect]
+    je .protect
     cmp r12, [sym_charge]
     je .charge
     cmp r12, [sym_priced]
@@ -8666,6 +8733,12 @@ compile_form:
     ; a program's cleanup forms is spent.
     mov rdi, rbx
     mov esi, 1
+    call compile_unwind_protect
+    jmp .out
+.protect:
+    ; ($PROTECT form cleanup...): an UNWIND-PROTECT that has been paid for.
+    mov rdi, rbx
+    xor esi, esi
     call compile_unwind_protect
     jmp .out
 .charge:

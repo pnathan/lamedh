@@ -275,3 +275,22 @@
 ($t (with-fuel 20 (array 1000)))
 ($t (with-fuel 20 (setq seen 'sized) (setq seen (array 1000))))
 ($t seen)
+
+;; Cleanup forms (F4, F6): exhaustion in one ends the fence, whatever the body did,
+;; and the forms after it run on the allowance. Other errors in one are discarded.
+(def ran ())
+(def outcomes (lambda (f n last)
+  (if (< last n) ()
+    (progn
+      (setq ran ())
+      (let ((o (handler-case (progn (with-fuel n (f)) 'done) (error (e) 'out))))
+        (cons (cons o ran) (outcomes f (+ n 1) last)))))))
+(def ran! (lambda (x) (setq ran (cons x ran))))
+(print (outcomes (lambda () (unwind-protect 1 (ran! 1) (ran! 2) (ran! 3))) 0 40))
+(print (outcomes (lambda () (unwind-protect 1 (while t 1) (ran! 2) (while t 1) (ran! 3))) 0 40))
+(print (outcomes (lambda () (catch 'a (unwind-protect (throw 'a 1) (while t 1) (ran! 2)))) 0 40))
+(print (outcomes (lambda () (handler-case (unwind-protect (car 5) (while t 1) (ran! 2)) (error (e) (ran! 'seen)))) 0 40))
+(print (outcomes (lambda () (unwind-protect 1 (car 5) (ran! 2))) 0 40))
+(print (outcomes (lambda () (unwind-protect (unwind-protect 1 (while t 1)) (ran! 2))) 0 40))
+(print (outcomes (lambda () (eval '(unwind-protect 1 (while t 1) (ran! 2)))) 0 40))
+(print (outcomes (lambda () (progn (with-fuel 8 (unwind-protect 1 (ran! 2) (ran! 3))) (ran! 'beyond))) 0 40))

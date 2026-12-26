@@ -88,6 +88,33 @@ fn cleanup_after_exhaustion_is_paid_by_the_enclosing_fence() {
 }
 
 #[test]
+fn exhaustion_in_a_cleanup_form_ends_the_fence() {
+    with_large_stack(|| {
+        let env = world();
+        let run = |form: &str| {
+            eval_line(
+                &format!(
+                    "(progn (def ran nil) (list (handler-case (progn (with-fuel 100 {form}) \
+                     (quote done)) (error (e) (quote out))) ran))"
+                ),
+                &env,
+            )
+        };
+        // Whatever the body did, and the forms after it run on the allowance.
+        for body in ["1", "(car 5)", "(throw (quote k) 1)"] {
+            let form = format!("(unwind-protect {body} {LOOP} (setq ran 2))");
+            assert_eq!(run(&form), "(OUT 2)", "{form}");
+            assert_eq!(run(&format!("(eval (quote {form}))")), "(OUT 2)", "{form}");
+            assert_eq!(run(&format!("((lambda () {form}))")), "(OUT 2)", "{form}");
+            let form = format!("(handler-case {form} (error (e) (setq ran (quote seen))))");
+            assert_eq!(run(&form), "(OUT 2)", "{form}");
+        }
+        // An ordinary error in a cleanup form is still discarded.
+        assert_eq!(run("(unwind-protect 1 (car 5) (setq ran 2))"), "(DONE 2)");
+    });
+}
+
+#[test]
 fn cleanup_leaves_the_caller_half_of_what_it_had() {
     with_large_stack(|| {
         let env = world();

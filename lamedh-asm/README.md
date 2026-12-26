@@ -580,17 +580,9 @@ into conformance incrementally, tracked honestly rather than silently:
   order; the body's own value is captured *before* cleanup runs, even
   when cleanup mutates the same variable the body just read; and a
   native failure (`CAR` on a non-cons) passing through fires the
-  cleanup exactly the same way a Lisp-level `THROW` does. **v0 scope,
-  narrower than the spec on purpose**: "an error raised by a cleanup
-  form is discarded" is not yet true — a cleanup form's own uncaught
-  condition propagates as an ordinary new `native_throw` search, which
-  can end up superseding whichever throw was already being processed,
-  rather than being silently swallowed so the original throw
-  continues; implementing that exactly needs the cleanup invocation
-  itself wrapped in a synthetic innermost catch on `handler_case_tag()`
-  — a real next step, deliberately not attempted here to keep this
-  change's blast radius to the primary, spec-critical guarantee
-  (cleanup runs on every exit path, full stop). **Capability gating
+  cleanup exactly the same way a Lisp-level `THROW` does. An error or
+  throw out of a cleanup form ends only that form (`run_cleanup`,
+  `native_errors.asm`), and the forms after it still run. **Capability gating
   (Part IX) now also exists** (`src/capabilities.asm`,
   `file_runner_prelude`'s own coverage in `tests/run.sh`): a standing
   grant plus a dynamic-extent attenuation mask, matching the spec's own

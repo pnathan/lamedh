@@ -1373,17 +1373,18 @@ tag. The cons is the CL catch tag, because a Lamedh tag is compared by value.")
 
 (defspecial "UNWIND-PROTECT" (args env whole)
   (declare (ignore whole))
-  (let ((normal nil))
-    (done
-     (unwind-protect (prog1 (leval (car args) env) (setf normal t))
-       (if (and (not normal) (fuel-exhausted-p))
-           ;; Cleanup after exhaustion can fail or exit, but not stop the
-           ;; exhaustion on its way to the fence (docs/fuel.md F4).
-           (let ((finished nil))
-             (unwind-protect
-                  (progn (dolist (f (cdr args)) (leval f env)) (setf finished t))
-               (unless finished (error 'lamedh-fuel-exhausted))))
-           (dolist (f (cdr args)) (leval f env)))))))
+  (done
+   (unwind-protect (leval (car args) env)
+     ;; Every cleanup form runs. An error or exit out of one is discarded, and
+     ;; the body's outcome stands (KERNEL.md Part VI). RETURN-FROM in a cleanup
+     ;; form of the host's own UNWIND-PROTECT stops whatever is leaving.
+     (dolist (f (cdr args))
+       (block cleanup
+         (unwind-protect (leval f env)
+           (return-from cleanup))))
+     ;; Exhaustion is not discarded, whether the body or a cleanup form ran
+     ;; out: it goes on to the fence (docs/fuel.md F4).
+     (when (fuel-exhausted-p) (error 'lamedh-fuel-exhausted)))))
 
 (defun lamedh-condition-lisp-value (c)
   (lamedh-condition-value c))
