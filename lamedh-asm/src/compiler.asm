@@ -324,7 +324,6 @@ kw_truncate: db "TRUNCATE"
 kw_rot:    db "ROT"
 kw_syscall: db "SYSCALL"
 kw_syscall_list: db "$SYSCALL-LIST"
-kw_list_name: db "LIST"
 kw_eval:             db "EVAL"
 kw_fd_open:  db "FD-OPEN"
 kw_fd_close: db "FD-CLOSE"
@@ -4331,10 +4330,7 @@ compile_let:
     mov rsi, [rsp+16]
     call cons
     mov rbp, rax
-    mov rdi, kw_unwind_protect
-    mov rsi, 14
-    call intern_symbol
-    mov rdi, rax
+    mov rdi, [sym_unwind]                 ; UNWIND-PROTECT for the host's use
     mov rsi, rbp
     call cons
     mov rbp, rax                          ; unwind_protect_form
@@ -7187,6 +7183,7 @@ compile_unwind_protect:
     push r12
     push r13
     push r14
+    push rsi                         ; [host_cleanup]
     mov rbx, rdi
     call cdr
     mov r12, rax                     ; (body-form cleanup...)
@@ -7225,7 +7222,7 @@ compile_unwind_protect:
     call emit_push_reg                                     ; target: push closure
 
     ; Install the marker frame: frame[0]=marker_tag frame[8]=closure
-    ; frame[16]=0 frame[24]=0; catch_stack_top += 1.
+    ; frame[16]=host_cleanup, frame[24] unused; catch_stack_top += 1.
     call unwind_protect_marker_tag
     mov r14, rax                                             ; marker tag (host)
 
@@ -7265,16 +7262,16 @@ compile_unwind_protect:
     call emit_pop_reg                                                           ; discard closure copy (balance stack)
 
     mov dil, REG_RAX
-    mov rsi, 0
+    mov rsi, [rsp]
     call emit_mov_reg_imm64
     mov dil, REG_RAX
     mov sil, REG_RBX
     mov edx, 16
-    call emit_store_based                                                         ; frame[16] = 0
+    call emit_store_based                                                         ; frame[16] = host_cleanup
     mov dil, REG_RAX
     mov sil, REG_RBX
     mov edx, 24
-    call emit_store_based                                                           ; frame[24] = 0
+    call emit_store_based                                                           ; frame[24] = host_cleanup
 
     lea rsi, [rel catch_stack_top]
     mov dil, REG_RAX
@@ -7326,6 +7323,7 @@ compile_unwind_protect:
     mov dil, REG_RAX
     call emit_pop_reg                                                                  ; target rax = body result
                                                                                         ; (restored)
+    pop rsi
     pop r14
     pop r13
     pop r12
@@ -7366,6 +7364,8 @@ free_macro_end: resq 1
 ; names are removed from the symbol table before a program is read.
 sym_paid: resq 1
 sym_seq: resq 1
+sym_unwind: resq 1
+sym_list: resq 1
 sym_charge: resq 1
 sym_priced: resq 1
 ; 1 while compile_defmacro hands its expander to compile_lambda, which
@@ -7381,6 +7381,8 @@ sym_size_b: resq 1
 section .rodata
 name_paid: db "$PAID"
 name_seq: db "$SEQ"
+name_unwind: db "$UNWIND"
+name_list: db "$LIST"
 name_charge: db "$CHARGE"
 name_priced: db "$PRICED"
 name_size_t: db "$T"
@@ -7412,6 +7414,14 @@ fuel_compiler_init:
     mov rsi, 4
     call intern_symbol
     mov [sym_seq], rax
+    mov rdi, name_unwind
+    mov rsi, 7
+    call intern_symbol
+    mov [sym_unwind], rax
+    mov rdi, name_list
+    mov rsi, 5
+    call intern_symbol
+    mov [sym_list], rax
     mov rdi, name_charge
     mov rsi, 7
     call intern_symbol
@@ -7999,7 +8009,33 @@ compile_return_from:
 %define PROG_LABELS_COUNT_OFF 1280
 %define PROG_GOS_COUNT_OFF 1288
 %define PROG_RETURNS_COUNT_OFF 1296
-%define PROG_CTX_SIZE 1304
+; Frame slots (displacements from rbp) that hold catch_stack_top and rsp as
+; they were where the PROG starts.
+%define PROG_CATCH_SLOT_OFF 1304
+%define PROG_RSP_SLOT_OFF 1312
+%define PROG_CTX_SIZE 1320
+
+; emit_prog_unwind(rdi = the PROG's context): emitted before the jump of a
+; GO or RETURN. The jump can leave any number of catch frames (a handler,
+; an UNWIND-PROTECT, a fuel fence) and operands already pushed for a call
+; behind it. Target rax is kept.
+extern prog_unwind
+emit_prog_unwind:
+    push rbx
+    mov rbx, rdi
+    mov dil, REG_RDI
+    mov esi, [rbx+PROG_CATCH_SLOT_OFF]
+    call emit_load_local
+    mov dil, REG_RCX
+    lea rsi, [rel prog_unwind]
+    call emit_mov_reg_imm64
+    mov dil, REG_RCX
+    call emit_call_reg
+    mov dil, REG_RSP
+    mov esi, [rbx+PROG_RSP_SLOT_OFF]
+    call emit_load_local
+    pop rbx
+    ret
 
 ; compile_prog(rdi = the full (PROG (vars...) item...) form)
 compile_prog:
@@ -8063,14 +8099,28 @@ compile_prog:
     push rax                                         ; [old_frame_depth, old_scope, k]
     mov rcx, [rsp+16]                                  ; k
     add rax, rcx
-    mov rdi, rax
+    lea r14, [rax*8+8]
+    neg r14                             ; the first slot after the variables
+    lea rdi, [rax+2]
     call frame_depth_set
+    lea rsi, [rel catch_stack_top]
+    mov dil, REG_RAX
+    call emit_load_mem64
+    mov dil, REG_RAX
+    mov esi, r14d
+    call emit_store_local
+    mov dil, REG_RSP
+    lea esi, [r14-8]
+    call emit_store_local
 
     sub rsp, PROG_CTX_SIZE                               ; [buffer, old_frame_depth, old_scope, k]
     mov rax, rsp                                           ; buffer address
     mov qword [rax+PROG_LABELS_COUNT_OFF], 0
     mov qword [rax+PROG_GOS_COUNT_OFF], 0
     mov qword [rax+PROG_RETURNS_COUNT_OFF], 0
+    mov [rax+PROG_CATCH_SLOT_OFF], r14
+    sub r14, 8
+    mov [rax+PROG_RSP_SLOT_OFF], r14
 
     mov rcx, [current_prog_ctx]
     push rcx                                                 ; [old_prog_ctx, buffer, old_frame_depth, old_scope, k]
@@ -8227,6 +8277,8 @@ compile_go:
     ; pays three compares once.
     call emit_safepoint
 
+    mov rdi, r12
+    call emit_prog_unwind
     call emit_jmp32
     mov rcx, rax                    ; site
 
@@ -8282,6 +8334,8 @@ compile_return:
     mov dil, REG_RAX
     call emit_mov_reg_imm64
 .have_value:
+    mov rdi, r12
+    call emit_prog_unwind
     call emit_jmp32
     mov rcx, rax                          ; site
 
@@ -8483,6 +8537,8 @@ compile_form:
     je .paid
     cmp r12, [sym_seq]
     je .seq
+    cmp r12, [sym_unwind]
+    je .unwind
     cmp r12, [sym_charge]
     je .charge
     cmp r12, [sym_priced]
@@ -8556,6 +8612,14 @@ compile_form:
     mov rdi, r13
     mov rsi, r15
     call compile_progn
+    jmp .out
+.unwind:
+    ; ($UNWIND form cleanup...): UNWIND-PROTECT whose cleanup is the host's
+    ; own bookkeeping. It is free, and it also runs when the allowance for
+    ; a program's cleanup forms is spent.
+    mov rdi, rbx
+    mov esi, 1
+    call compile_unwind_protect
     jmp .out
 .charge:
     ; ($CHARGE n): charges the value of n. With no budget armed, n is not
@@ -9798,9 +9862,9 @@ compile_form:
     jmp .out
 
 .not_rot:
-    ; (SYSCALL nr arg...) — variadic: rewritten to ($SYSCALL-LIST (LIST
+    ; (SYSCALL nr arg...) — variadic: rewritten to ($SYSCALL-LIST ($LIST
     ; nr arg...)) so one unary host call (syscall.asm) receives every
-    ; operand evaluated, in order, as a list. LIST is the prelude's
+    ; operand evaluated, in order, as a list. $LIST is the prelude's
     ; own &REST function.
     mov rdi, r12
     mov rsi, kw_syscall
@@ -9811,22 +9875,19 @@ compile_form:
     mov rdi, r13
     call pay_operands
     mov r13, rax
-    mov rdi, kw_list_name
-    mov rsi, 4
-    call intern_symbol
-    mov rdi, rax
+    mov rdi, [sym_list]                      ; not a name a program can define
     mov rsi, r13
-    call cons                                ; (LIST nr arg...)
+    call cons                                ; ($LIST nr arg...)
     mov rsi, IMM_NIL
     mov rdi, rax
-    call cons                                ; ((LIST ...))
+    call cons                                ; (($LIST ...))
     push rax
     mov rdi, kw_syscall_list
     mov rsi, 13
     call intern_symbol
     mov rdi, rax
     pop rsi
-    call cons                                ; ($SYSCALL-LIST (LIST ...))
+    call cons                                ; ($SYSCALL-LIST ($LIST ...))
     mov rdi, rax
     call compile_unpaid
     jmp .out
@@ -10764,6 +10825,7 @@ compile_form:
     test rax, rax
     jz .not_unwind_protect
     mov rdi, rbx
+    xor esi, esi
     call compile_unwind_protect
     jmp .out
 

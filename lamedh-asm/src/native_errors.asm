@@ -153,8 +153,11 @@ native_throw:
     je .continue_search
     jmp .match
 .exhausted_cleanup:
+    cmp qword [rdx+16], 0
+    jne .run_cleanup                          ; the host's own ($UNWIND)
     cmp qword [rel fuel_cleanup], 2
     je .continue_search                       ; the allowance is spent (F6)
+.run_cleanup:
     mov rdi, [rdx+8]                          ; the cleanup closure
     push rbx
     push r12
@@ -202,6 +205,47 @@ native_throw:
     mov rsi, r12
     call report_unhandled_throw          ; never returns
     int3                                 ; unreachable
+
+; prog_unwind(rdi = catch_stack_top where a PROG starts): removes the
+; frames above it, for a GO or RETURN that jumps to that PROG. A fence is
+; closed and a cleanup runs, as in native_throw. Keeps rax.
+global prog_unwind
+prog_unwind:
+    cmp rdi, [rel catch_stack_top]
+    jne .unwind
+    ret
+.unwind:
+    push rbx
+    push rax                                  ; on the stack: a root
+    mov rbx, rdi
+.next:
+    mov rdx, [rel catch_stack_top]
+    cmp rdx, rbx
+    jbe .done
+    dec rdx
+    mov [rel catch_stack_top], rdx            ; before its cleanup runs
+    shl rdx, 5
+    lea rcx, [rel catch_stack]
+    add rdx, rcx
+    cmp qword [rdx], FUEL_TAG
+    je .leave_fence
+    push rdx
+    call unwind_protect_marker_tag
+    pop rdx
+    cmp [rdx], rax
+    jne .next
+    mov rdi, [rdx+8]
+    push rbx                                  ; compiled code keeps no register
+    call invoke_thunk
+    pop rbx
+    jmp .next
+.leave_fence:
+    call fuel_leave
+    jmp .next
+.done:
+    pop rax
+    pop rbx
+    ret
 
 ; report_unhandled_throw(rdi=tag, rsi=value) — never returns. Writes
 ; one diagnostic line to STDERR and exit(1)s. A value thrown to the

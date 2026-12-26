@@ -46,6 +46,12 @@
   result form, a documentation string in a `defun` is not part of its body, and
   `expt` with a large exponent no longer recurses once per unit. A
   cleanup form of `unwind-protect` that signals an error is not run again.
+  `go` and `return` out of `handler-case`, `catch` or `unwind-protect` remove the
+  handler and run the cleanup, and no longer spoil the arguments of a call around
+  the `prog`. `nth` and `nthcdr` with a negative index return `()`, `record-ref`
+  of a field that does not exist signals an error, and integer division is right
+  for dividends near the ends of the fixnum range; before, each of these
+  could run forever.
   **Breaking** there: names that start with `$` in its prelude, except those the
   Rust host has too, cannot be used by a program.
 - **In Lean Lamedh, `macroexpand` expands one step, and sees the macros of its

@@ -884,7 +884,12 @@ price of this is speed: a call-heavy loop without a budget runs about
 **Fences.** A `WITH-FUEL` body is compiled in line, in a catch frame whose
 tag is not a Lisp value. Exhaustion is a throw to that frame, so no handler
 or tag of the program can stop it, and `UNWIND-PROTECT` cleanup runs on the
-way out. A record for each open fence keeps what the enclosing budget had.
+way out. A record for each open fence keeps what the enclosing budget had. `GO` and
+`RETURN` are jumps, so they first call `prog_unwind`, which removes the
+catch frames they leave, closes the fences among them and runs their
+cleanup. The host's own restore steps (a dynamic `LET`, `WITH-CAPABILITIES`)
+are `($UNWIND form cleanup...)`: they cost nothing and run also when the
+allowance for a program's cleanup is spent.
 
 **Sizes.** A primitive whose work depends on a size has a second entry
 that charges first (`fuel.asm`); code that pays calls that one. A

@@ -272,7 +272,9 @@ fuel_charge_rest:
 ; fuel_charge_tagged(rdi=tagged count): the prelude's ($CHARGE n).
 global fuel_charge_tagged
 fuel_charge_tagged:
-    mov rax, rdi
+    xor eax, eax
+    test rdi, rdi
+    cmovg rax, rdi                         ; a charge never gives units back
     UNTAG_FIXNUM rax
     jmp fuel_charge
 

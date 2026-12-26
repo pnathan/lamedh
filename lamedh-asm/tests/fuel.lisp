@@ -100,3 +100,42 @@
 (def seen nil)
 (sort '(3 1 2 5 4) (lambda (a b) (setq seen (cons (list a b) seen)) (< a b)))
 (show "sort asks" seen)
+
+(defun line (x) (princ x) (terpri))
+(defun run (thunk) (line (handler-case (thunk) (error (e) 'stopped))))
+
+; GO and RETURN close what they leave: handlers, fences, cleanups, operands
+(def turns 0)
+(run (lambda () (with-fuel 100 (handler-case (progn (with-fuel 50 (prog () (handler-case (return 1) (error (e) 2)))) (while t ())) (error (e) (while (< turns 300000) (setq turns (+ turns 1))) turns)))))
+(prog () (with-fuel 100 (return 1)))
+(line (kernel-fuel-remaining))
+(line (with-fuel 1000 (prog () (with-fuel 100 (return 1))) (kernel-fuel-remaining)))
+(line (prog (n) (setq n 0) top (with-fuel 100 (setq n (+ n 1)) (if (< n 1000) (go top) ())) (return n)))
+(line (kernel-fuel-remaining))
+(line (list 1 (prog () (cons 5 (return 2))) 3))
+(line (prog () (unwind-protect (return 1) (line 'cleaned))))
+(line (with-fuel 1000 (prog () (unwind-protect (with-fuel 100 (return 1)) (line 'cleaned))) (kernel-fuel-remaining)))
+(line (kernel-fuel-remaining))
+(line (prog () (handler-case (return 1) (error (e) 2))))
+(run (lambda () (prog () (handler-case (return 1) (error (e) 2))) (error "x")))
+(line (prog () (catch 'k (return 7))))
+
+; A dynamic binding is restored also when the cleanup allowance is spent
+(defdynamic *d* 1)
+(run (lambda () (with-fuel 100 (let ((*d* 2)) (unwind-protect (while t ()) (while t ()))))))
+(line *d*)
+
+; Work that a program does not pay for must end
+(line (list (nth -1 '(1)) (nthcdr -1 '(1)) (nth 1000000000000 '(1)) (nthcdr 1000000000000 '(1))))
+(line (list (/ 2305843009213693951 1) (/ 2305843009213693951 3) (/ -2305843009213693951 7)))
+(line (list (/ -2305843009213693952 1) (/ -2305843009213693952 3) (/ -2305843009213693952 -3) (/ 5 -2305843009213693952) (/ 100 7) (/ -100 7)))
+
+; &optional and &key
+(defun opt (x &optional (y 2)) x)
+(line (with-fuel 1000 (opt 1) (kernel-fuel-remaining)))
+(line (with-fuel 1000 (opt 1 5) (kernel-fuel-remaining)))
+(defun key (x &key (y 2) (z 3)) (+ x y))
+(line (with-fuel 100000 (key 1 :y 3) (kernel-fuel-remaining)))
+(line (with-fuel 100000 (key 1 :z 3) (kernel-fuel-remaining)))
+(line (with-fuel 100000 (key 1) (kernel-fuel-remaining)))
+(line (with-fuel 100000 (nth -1 '(1)) (nth 5 '(1 2)) (nthcdr 7 '(1 2)) (kernel-fuel-remaining)))
