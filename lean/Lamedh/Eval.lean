@@ -817,8 +817,18 @@ def Payer.pay (p : Payer) (t : Term) : Term :=
 evaluating anything for them: 1 unit for each 8. -/
 def Payer.names (p : Payer) (n : Nat) (t : Term) : Term := (n / 8).repeat p.pay t
 
+/-- The body `t` of a function that `p` pays for: with a rest parameter `r`, each
+call costs 1 for each element of the rest list. -/
+def Payer.restBody (p : Payer) (r : Option String) (t : Term) : Term :=
+  match p, r with
+  | .host, _ | _, none => t
+  | _, some x =>
+    .seq [.prim "$CHARGE" [.prim "$SIZE" [.lit (.sym "L"), lookupTerm x]], t]
+
 /-- The term of a special form `x` applied to the operands `args` (a proper
 list), sub-forms translated by `tr`, or by `free` where a form costs nothing;
+`rest` says whether a call of a `lambda` pays for its rest list, which the
+function that expands a call (`formTermFor` with `parts`) does not;
 `none` if `x` is not a special form.
 Translated: `quote`, `if`, `progn`, `lambda`, `vau`, `let`, `let*`,
 `catch`, `throw`, `unwind-protect`, `and`, `or`, `cond`, `setq`, `function`,
@@ -828,7 +838,7 @@ Core's `fence` are part of the term): the forms with a direct Core term.
 Skin defines. Any other name is an
 ordinary operator, so the Skin can bind a surface form (`def`, `while`,
 `defmacro`, …) to an operative (#1017). -/
-def specialTerm (s : Store) (p : Payer) (tr free : Value → Term) (x : String)
+def specialTerm (s : Store) (p : Payer) (rest : Bool) (tr free : Value → Term) (x : String)
     (args : List Value) : Option Term :=
   let body (forms : List Value) : Term :=
     if forms.length < 2 then .seq (forms.map tr) else p.pay (.seq (forms.map tr))
@@ -848,7 +858,8 @@ def specialTerm (s : Store) (p : Payer) (tr free : Value → Term) (x : String)
     | ps :: forms =>
       match paramsOf s ps with
       | some (xs, r) =>
-        some (p.names (listParts s (s.nextFree + 1) ps).1.length (lambdaTerm (dynamicNames s) xs r (body forms)))
+        some (p.names (listParts s (s.nextFree + 1) ps).1.length
+          (lambdaTerm (dynamicNames s) xs r (if rest then p.restBody r (body forms) else body forms)))
       | none => some (malformed "LAMBDA")
     | [] => some (malformed "LAMBDA")
   | "VAU" | "$VAU" =>
@@ -973,8 +984,8 @@ def codeTerm (s : Store) (p : Payer) (tr free : Value → Term) (b : String) (vs
   else if b = callBrand then
     match vs with
     | [h, written, scanned] =>
-      some (.ite (.prim "$TAKES-FORMS-P" [free h]) (.dispatchV p (operator p tr free h) written)
-        (.dispatchV p (operator p tr free h) scanned))
+      some (.ite (.prim "$TAKES-FORMS-P" [operator p tr free h]) (.dispatchV p (free h) written)
+        (.dispatchV p (free h) scanned))
     | _ => none
   else if b = computedBrand then
     match vs with
@@ -1033,7 +1044,7 @@ def formTermFor (s : Store) : Nat → Payer → Value → Term
         | .sym x =>
           match properList s rest with
           | some args =>
-            match specialTerm s inner tr free x args with
+            match specialTerm s inner (p ≠ .parts) tr free x args with
             | some t => t
             | none => .dispatchV inner (operator inner tr free h) rest
           | none =>
@@ -1500,7 +1511,7 @@ def eval : Nat → Store → Env → Term → Outcome
       | o => o
     | .dispatchV p f ops =>
       match eval n s ρ f with
-      | .ok fv s₁ => dispatchOn (fun s ρ t => eval n s ρ t) ρ fv ops (s₁.payAs p)
+      | .ok fv s₁ => dispatchOn (fun s ρ t => eval n s ρ t) ρ (s₁.priced p fv) ops (s₁.payAs p)
       | o => o
     | .lit v => .ok v s
     | .orElse a b =>

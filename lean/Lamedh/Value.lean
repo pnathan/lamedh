@@ -79,6 +79,7 @@ deriving BEq
 it. -/
 def Cell.exhaustion : Cell := .array .any #[.sym "$K-EXHAUSTION"]
 
+
 /-- Can the contents of this cell change? Every other cell is written once,
 when it is allocated. -/
 def Cell.isMutable : Cell → Bool
@@ -100,10 +101,13 @@ structure Budget where
   /-- What exhaustion throws to: a cell made with the budget, which no program
   can reach, so that no `catch` inside takes it. -/
   tag : Value
+  /-- A hash table of the Skin: for an operator with a price of its own, the
+  operator that charges it (`Store.priced`). -/
+  prices : Value
 deriving Repr, DecidableEq
 
 /-- No budget. -/
-def Budget.none : Budget := ⟨Option.none, true, 0, false, .nil⟩
+def Budget.none : Budget := ⟨Option.none, true, 0, false, .nil, .nil⟩
 
 /-- The cells are an array, so that a read takes constant time however many
 writes came before; `Store.cells` reads it as the function `Nat → Option Cell`
@@ -195,7 +199,7 @@ def Budget.nested (b : Budget) (g : Nat) (t : Value) : Budget :=
   let allowance := match b.left with
     | .none => 256
     | some r => min 256 ((r - g) / 2)
-  ⟨some g, false, allowance, false, t⟩
+  ⟨some g, false, allowance, false, t, b.prices⟩
 
 /-- The budget `b` again, after the fence that it granted `g` units ended with
 the budget `inner`. A spent fence has used its grant and what cleanup used of
@@ -207,6 +211,41 @@ def Budget.resume (b : Budget) (g : Nat) (inner : Budget) : Budget :=
     let left := inner.left.getD 0
     let kept := r - g
     { b with left := some (if inner.spent then kept - (inner.allowance - left) else kept + left) }
+
+/-- The operator that runs when a program that `p` pays for calls `f`: under a
+budget, the one that charges the price of `f`, if it has one. -/
+def Store.priced (s : Store) (p : Payer) (f : Value) : Value :=
+  match p, s.budget.left, s.budget.prices with
+  | .host, _, _ => f
+  | _, some _, .loc l =>
+    match s.cells l with
+    | some (.table kvs) => ((kvs.find? (·.1 == f)).map (·.2)).getD f
+    | _ => f
+  | _, _, _ => f
+
+/-- A budget of `n` units for work that nobody pays for (F10), with the tag `t`. -/
+def Budget.aside (b : Budget) (n : Nat) (t : Value) : Budget :=
+  ⟨some n, false, 0, false, t, b.prices⟩
+
+/-- The budget `b` as fields of a cell, which `Budget.ofFields` reads. -/
+def Budget.fields (b : Budget) : List Value :=
+  let nat (n : Nat) : Value := .int (BitVec.ofNat 64 n)
+  let bool (x : Bool) : Value := if x then .sym "T" else .nil
+  [match b.left with | .none => .nil | some n => nat n, bool b.own, nat b.allowance,
+   bool b.spent, b.tag, b.prices]
+
+def Budget.ofFields : List Value → Budget
+  | [l, o, .int a, s, t, ps] =>
+    ⟨match l with | .int n => some n.toNat | _ => .none, o != .nil, a.toNat, s != .nil, t, ps⟩
+  | _ => .none
+
+/-- The two fields of a cons. -/
+def consOf (s : Store) : Value → Option (Value × Value)
+  | .loc l =>
+    match s.cells l with
+    | some (.cons a d) => some (a, d)
+    | _ => none
+  | _ => none
 
 theorem Store.alloc_fst (s : Store) (c : Cell) : (s.alloc c).1 = s.nextFree := rfl
 

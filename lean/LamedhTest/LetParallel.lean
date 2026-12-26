@@ -167,7 +167,8 @@ theorem kapply_pres (l : Nat) (p : KPrim) (vs : List Value) (s : Store) :
   cases r <;> simp only [KOut.run]
   case val => exact PresL.refl l s
   case wrapped => exact PresL.setFlag l s _
-  case write | payer => exact fun _ _ h hl => ⟨h, hl⟩
+  case budgetEnter => exact PresL.alloc l s _
+  case write | payer | prices | budgetLeave => exact fun _ _ h hl => ⟨h, hl⟩
   case charge n =>
     split
     all_goals

@@ -364,7 +364,8 @@ theorem kapply_good (p : KPrim) (vs : List Value) {s : Store} (h : s.Closed) :
   cases r <;> simp only [KOut.run]
   case val => exact Good.refl h
   case wrapped => exact setFlag_good h _
-  case write | payer => exact (Good.refl h).congr rfl rfl
+  case budgetEnter => exact (alloc_good h (.array .any _) trivial).congr rfl rfl
+  case write | payer | prices | budgetLeave => exact (Good.refl h).congr rfl rfl
   case charge n =>
     split
     all_goals

@@ -29,9 +29,16 @@
   message there shows at most 60 characters of a value, as in the Rust host.
 - **Lean Lamedh has fuel (#809).** `with-fuel`, `kernel-fuel-set!`,
   `kernel-fuel-remaining` and the budget rules F2 to F6 of `docs/fuel.md` work there,
-  and a step costs what it costs in the Rust host. Prices that depend on a size,
-  and those of new code and definitions, are still missing. `capability-mask-allows-p` is new there, and the body of a
+  and a step costs what it costs in the Rust host. `capability-mask-allows-p` is new there, and the body of a
   `vau` is expanded once, with the code around it.
+- **Lean Lamedh charges the prices of `docs/fuel.md` (#809).** Builtins cost their
+  size there too, new code costs its size when it enters, and a definition costs 2
+  units, so a program under a budget stops where it stops in the Rust host.
+  `lean/README.md` lists the counts that can still differ.
+- **In Lean Lamedh, `macroexpand` expands one step, and sees the macros of its
+  caller (#809).** It expanded until no macro call was left, and saw only global
+  macros. `defstruct-typed` defines its functions where it is evaluated, not
+  globally, and `declare-type!` returns the type, as in the Rust host.
 - **In Lean Lamedh, an error in a cleanup form of `unwind-protect` does not stop the
   cleanup forms after it (#809).**
 - **Under a fuel budget, running a form again takes no time for the parts it does

@@ -75,6 +75,10 @@ inductive KPrim where
   | fuelRemaining
   | payer
   | charge
+  | prices
+  | budgetEnter
+  | budgetLeave
+  | size
 deriving Repr, DecidableEq
 
 /-- Every library primitive, in a fixed order. -/
@@ -87,7 +91,8 @@ def KPrim.all : List KPrim :=
    .errorMessage, .errorData, .write, .round, .sqrt, .makeChar,
    .stringNumber, .readString, .typedArray, .readAll, .readPositioned, .libm,
    .functionInfo, .envBindings, .envTable, .fencedP, .maskAllows, .internExact,
-   .wrap, .unwrap, .scan, .late, .takesForms, .fuelSet, .fuelRemaining, .payer, .charge]
+   .wrap, .unwrap, .scan, .late, .takesForms, .fuelSet, .fuelRemaining, .payer, .charge,
+   .prices, .budgetEnter, .budgetLeave, .size]
 
 /-- The Core text name of a library primitive. -/
 def KPrim.name : KPrim → String
@@ -148,6 +153,10 @@ def KPrim.name : KPrim → String
   | .fuelRemaining => "KERNEL-FUEL-REMAINING"
   | .payer => "$PAY-AS"
   | .charge => "$CHARGE"
+  | .prices => "$PRICES!"
+  | .budgetEnter => "$BUDGET-ENTER"
+  | .budgetLeave => "$BUDGET-LEAVE"
+  | .size => "$SIZE"
 
 /-- The library primitive a name denotes, if it is one of these. -/
 def KPrim.ofName : String → Option KPrim
@@ -208,6 +217,10 @@ def KPrim.ofName : String → Option KPrim
   | "KERNEL-FUEL-REMAINING" => some .fuelRemaining
   | "$PAY-AS" => some .payer
   | "$CHARGE" => some .charge
+  | "$PRICES!" => some .prices
+  | "$BUDGET-ENTER" => some .budgetEnter
+  | "$BUDGET-LEAVE" => some .budgetLeave
+  | "$SIZE" => some .size
   | _ => none
 
 end Lamedh

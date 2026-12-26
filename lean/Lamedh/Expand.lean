@@ -97,13 +97,6 @@ abbrev M := StateM St
 def mk (c : CodeCell) : M Value :=
   modifyGet fun st => (.loc st.next, { st with next := st.next + 1, cells := st.cells.push c })
 
-def consOf (s : Store) : Value → Option (Value × Value)
-  | .loc l =>
-    match s.cells l with
-    | some (.cons a d) => some (a, d)
-    | _ => none
-  | _ => none
-
 /-- The first binding of `x` from frame `l` up. -/
 def find (s : Store) (x : String) : Nat → Nat → Option Value
   | 0, _ => none

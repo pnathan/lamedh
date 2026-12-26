@@ -10,7 +10,6 @@ example/typed-numerics EXPLAIN-COMPILE reports the native compiler, which there 
 example/lamed-nebula EXPLAIN-COMPILE, as typed-numerics (#1021)
 
 # Fuel (#809)
-example/fibonacci STEP-COUNT without the price of the code given to EVAL (#809)
 example/sandbox-fuel SPAWN, which needs threads (#1024)
 
 # Sockets belong to an optional host layer outside Core (#1024)

@@ -18,9 +18,6 @@ Lamedh programs.
 - **Missing**: every program or case on which Lean and Rust differ is a line
   of `conformance/ports/skin-known-divergences.txt` with its issue: the native
   compiler (#1021), sockets and threads, an optional layer (#1024). Of the
-  prices of `docs/fuel.md` only the steps are charged: those that depend on a
-  size, and what new code and definitions cost, are missing (#809); `check-type`
-  pays for each step of the checker, which is library code here. Of the
   host builtins only `read-file` and `file-exists-p` exist: nothing writes,
   lists or loads a file, runs a shell or calls the operating system.
 - **Differences that no case shows**: `float32` and the transcendental
@@ -68,6 +65,13 @@ Lamedh programs.
   message for a bad pattern differs after its first colon. Two compiled from one
   pattern are not `equal`, `{0}` over a group is refused, and matching takes
   about a millisecond a character.
+  Under a fuel budget (#809), four counts can differ from Rust: a symbol of more
+  than 32 bytes is not charged for its name when it is part of a value; reading
+  a variable of an environment from `make-environment` costs only the step; a
+  call whose operands arm a budget with `kernel-fuel-set!` does not pay for its
+  sizes; and `defrecord`, `defvariant` and `derive` cost a little more or less,
+  because the library asks the host for sources and native types that this host
+  does not have.
 - **Slow**: this is a definition that runs, not an implementation. Loading
   the world takes about 2 s, and a program can take some hundred times as
   long as in Rust (`examples/n-queens`: 35 s against 0.5 s, #1022).
@@ -142,6 +146,14 @@ evaluates its caller's forms says who pays with `$pay-as`, so a new one must do
 so too: `($k-eval form ($pay-as 'program e))`. A Skin function must not call a
 global that a library redefines, such as `null` or `consp`; it uses `$k-null` and
 `$k-consp`.
+
+What a builtin costs beyond its step is in `skin/prices.lisp`, a table from an
+operator to one that charges and then runs it. `Store.priced` reads the table
+when a program makes a call under a budget, so a call that the Skin makes, and a
+call without a budget, cost nothing. A new builtin needs a line there if
+`docs/fuel.md` gives it a price; the measures are those of `$size`
+(`Lamedh/Primitives.lean`). `$k-aside` runs what a program does not pay for,
+such as the library's `defun` and the checker, on a large budget of its own (F10).
 
 Guarded paths (`scripts/guard/protected-paths.sh`, `.github/CODEOWNERS`)
 change only with a maintainer's `guard-change` label: the toolchain, the

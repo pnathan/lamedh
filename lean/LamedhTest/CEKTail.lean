@@ -374,8 +374,8 @@ theorem call_enters {D a b} (hc : TailCall a b) (ha : a.Ok) : Enters D a b := by
     refine .same ((g.trans g₁).trans g₂) hc fun K =>
       (Reach.step _).trans ((R (.dispatchOp ..) K trivial).trans ?_)
     simp only [Frame.resume, dispatchStep, hq, hd]; exact .refl _
-  | dispatchVOperative he hp hq =>
-    subst hp
+  | dispatchVOperative he hp hf hq =>
+    subst hp hf
     rename_i s₀ _ p _ _ _ _
     obtain ⟨g, R⟩ := value_of ha.1 ha.2 he
     have g : Good _ (s₀.payAs p) := g.congr rfl rfl
@@ -394,8 +394,8 @@ theorem call_enters {D a b} (hc : TailCall a b) (ha : a.Ok) : Enters D a b := by
     simp only [Frame.resume, dispatchStep, hq, hd, hl, hu, Bool.false_eq_true, ↓reduceIte]
     refine (R₃ _ K).trans ?_
     rw [dispatched_run hb]; exact .refl _
-  | dispatchVClosure he hp hq hu hl hv hb =>
-    subst hp
+  | dispatchVClosure he hp hf hq hu hl hv hb =>
+    subst hp hf
     rename_i s₀ _ _ p _ _ _ _ _
     obtain ⟨g, R⟩ := value_of ha.1 ha.2 he
     have g : Good _ (s₀.payAs p) := g.congr rfl rfl
@@ -415,8 +415,8 @@ theorem call_enters {D a b} (hc : TailCall a b) (ha : a.Ok) : Enters D a b := by
     simp only [Frame.resume, dispatchStep, unwrapped_operative hu, hd, hl, hu, ↓reduceIte,
       applyStep_enter hb]
     exact .refl _
-  | dispatchVUnwrapped he hp hu hl hb =>
-    subst hp
+  | dispatchVUnwrapped he hp hf hu hl hb =>
+    subst hp hf
     rename_i s₀ _ p _ _ _ _
     obtain ⟨g, R⟩ := value_of ha.1 ha.2 he
     have g : Good _ (s₀.payAs p) := g.congr rfl rfl
