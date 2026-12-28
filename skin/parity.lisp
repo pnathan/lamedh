@@ -282,7 +282,9 @@
 (def $k-elementwise (lambda (out inputs extra i n op bad)
   (if (< i n)
       (let ((xs ($k-append2 (mapcar (lambda (a) (fetch a i)) inputs) extra)))
-        (if (if ($k-all fixp xs) t ($k-all floatp xs))
+        (if (if ($k-all fixp xs) t
+                (if ($k-all float32p xs) t
+                    ($k-all (lambda (x) (eq ($kind-of x) 'float)) xs)))
             (store out i ($k-quietly (lambda () (op xs i))))
             (bad i xs))
         ($k-elementwise out inputs extra (+ i 1) n op bad))
@@ -320,13 +322,14 @@
     (lambda (xs i) (* (car xs) (car (cdr xs)))))))
 (def array-neg! (lambda (out a)
   ($k-array-op "array-neg!" "(out a)" (list out a) ()
-    (lambda (xs i) (if (floatp (car xs)) (* (car xs) -1.0) (- 0 (car xs)))))))
+    (lambda (xs i) (if (floatp (car xs)) (- (car xs)) (- 0 (car xs)))))))
 ;; The float product is rounded before the sum: Core has no fused operation.
 (def array-fma! (lambda (out a b c)
   ($k-array-op "array-fma!" "(out a b c)" (list out a b c) ()
     (lambda (xs i) (+ (* (car xs) (car (cdr xs))) (car (cdr (cdr xs))))))))
 
-;; Float reductions add in eight lanes, as the reference does.
+;; Float reductions add in eight lanes, and float32 ones in sixteen, as the
+;; reference does.
 (def $k-sum (lambda (xs acc) (if ($k-null xs) acc ($k-sum (cdr xs) (+ acc (car xs))))))
 (def $k-lanes (lambda (xs lanes)
   (if ($k-null lanes) (cons () xs)
@@ -338,12 +341,26 @@
         ($k-sum xs (+ (+ (+ (l 0) (l 2)) (+ (l 4) (l 6))) (+ (+ (l 1) (l 3)) (+ (l 5) (l 7))))))
       (let ((step ($k-lanes xs lanes)))
         ($k-reduce-lanes (cdr step) (- n 8) (car step))))))
-(def $k-reduce (lambda (xs floats)
-  (if floats
-      ($k-reduce-lanes (mapcar float xs) ($k-len xs 0) '(0.0 0.0 0.0 0.0 0.0 0.0 0.0 0.0))
-      ($k-quietly (lambda () ($k-sum xs 0))))))
-(def $k-any-float (lambda (xs)
-  (if ($k-null xs) () (if (floatp (car xs)) t ($k-any-float (cdr xs))))))
+(def $k-reduce-lanes32 (lambda (xs n lanes)
+  (if (< n 16)
+      (let* ((l (lambda (k) (nth k lanes)))
+             (q (lambda (m) (+ (+ (l m) (l (+ 4 m))) (+ (l (+ 8 m)) (l (+ 12 m)))))))
+        ($k-sum xs (+ (+ (q 0) (q 2)) (+ (q 1) (q 3)))))
+      (let ((step ($k-lanes xs lanes)))
+        ($k-reduce-lanes32 (cdr step) (- n 16) (car step))))))
+;; KIND is the float kind of the reduction, or NIL for integers.
+(def $k-reduce (lambda (xs kind)
+  (cond ((eq kind 'float)
+         ($k-reduce-lanes (mapcar float xs) ($k-len xs 0) '(0.0 0.0 0.0 0.0 0.0 0.0 0.0 0.0)))
+        ((eq kind 'float32)
+         (let ((zero (float32 0)))
+           ($k-reduce-lanes32 (mapcar float32 xs) ($k-len xs 0)
+             (mapcar (lambda (i) zero) '(0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15)))))
+        (t ($k-quietly (lambda () ($k-sum xs 0)))))))
+(def $k-float-kind (lambda (xs found)
+  (if ($k-null xs) found
+      (if (eq ($kind-of (car xs)) 'float) 'float
+          ($k-float-kind (cdr xs) (if (float32p (car xs)) 'float32 found))))))
 (def $k-operand (lambda (name a)
   (if (arrayp a) ()
       (error (concat name ": argument must be an array, got " (prin1-to-string a))))
@@ -353,20 +370,36 @@
                   (error (concat name ": elements must be numbers, got " (prin1-to-string x)))))
             xs)
     xs)))
+;; The float kind of an operand; an empty typed array shows it only in print.
+(def $k-operand-kind (lambda (a xs)
+  (if (if ($k-null xs) (typed-array-p a) ())
+      (let ((shown (prin1-to-string a)))
+        (cond ((eq shown "#<typed-array:float32>") 'float32)
+              ((eq shown "#<typed-array:float64>") 'float)
+              (t ())))
+      ($k-float-kind xs ()))))
 (def array-sum (lambda (a)
   (let ((xs ($k-operand "array-sum" a)))
-    ($k-reduce xs ($k-any-float xs)))))
-(def $k-products (lambda (xs ys floats acc)
+    ($k-reduce xs ($k-operand-kind a xs)))))
+(def $k-products (lambda (xs ys kind acc)
   (if (if ($k-null xs) t ($k-null ys)) ($k-rev acc ())
-      ($k-products (cdr xs) (cdr ys) floats
-        (cons (if floats (* (float (car xs)) (float (car ys)))
-                  ($k-quietly (lambda () (* (car xs) (car ys)))))
+      ($k-products (cdr xs) (cdr ys) kind
+        (cons (cond ((eq kind 'float) (* (float (car xs)) (float (car ys))))
+                    ((eq kind 'float32) (* (float32 (car xs)) (float32 (car ys))))
+                    (t ($k-quietly (lambda () (* (car xs) (car ys))))))
               acc)))))
 (def array-dot (lambda (a b)
   (let* ((xs ($k-operand "array-dot" a))
          (ys ($k-operand "array-dot" b))
-         (floats (if ($k-any-float xs) t ($k-any-float ys))))
-    ($k-reduce ($k-products xs ys floats ()) floats))))
+         (p ($k-operand-kind a xs))
+         (q ($k-operand-kind b ys))
+         (kind (cond ((if (eq p 'float) t (eq q 'float)) 'float)
+                     ((if (eq p 'float32) t (eq q 'float32)) 'float32)
+                     (t ()))))
+    ;; The integers of a float32 operand round to float32 before they widen.
+    (if (if (eq kind 'float) (eq p 'float32) ()) (setq xs (mapcar float32 xs)) ())
+    (if (if (eq kind 'float) (eq q 'float32) ()) (setq ys (mapcar float32 ys)) ())
+    ($k-reduce ($k-products xs ys kind ()) kind))))
 (def array-fetch* fetch)
 (def array-store* store)
 
@@ -657,9 +690,10 @@
 
 ;;; SIN, COS, TAN, EXP and LOG are the host's C library, as in the reference.
 
+(def $k-single (lambda (x args) (if ($k-single-p args) (float32 x) x)))
 (def $k-math1 (lambda (op shown)
   (lambda args
-    (if (eq ($k-len args 0) 1) ($libm op (car args))
+    (if (eq ($k-len args 0) 1) ($k-single ($libm op (car args)) args)
         (error (concat shown " requires exactly 1 argument(s)"))))))
 (def sin ($k-math1 'sin "sin"))
 (def cos ($k-math1 'cos "cos"))
@@ -667,10 +701,10 @@
 (def exp ($k-math1 'exp "exp"))
 (def log (lambda args
   (let ((n ($k-len args 0)))
-    (cond ((eq n 1) ($libm 'log (car args)))
+    (cond ((eq n 1) ($k-single ($libm 'log (car args)) args))
           ((eq n 2) (let* ((x ($libm 'log (car args)))
                            (b ($libm 'log (car (cdr args)))))
-                      (/ x b)))
+                      ($k-single (/ x b) args)))
           (t (error "log takes 1 or 2 arguments"))))))
 
 ;;; FLOAT-EQUAL compares bits, so it tells -0.0 from 0.0 and one NaN from
@@ -740,6 +774,7 @@
                  (t "a vau operative")))
           ((eq kind 'integer) "bound to an integer")
           ((eq kind 'float) "bound to a float")
+          ((eq kind 'float32) "bound to a float32")
           ((eq kind 'character) "bound to a character")
           ((eq kind 'string) "bound to a string")
           ((eq kind 'symbol) "bound to a symbol")
@@ -780,12 +815,14 @@
            (concat "  Length: " (princ-to-string (array-length* v)) "\n"))
           ((eq kind 'typed-array)
            (concat "  Element type: "
-                   (if (floatp (fetch v 0)) "float64" "int64") "\n  Length: "
+                   (if (float32p (fetch v 0)) "float32"
+                       (if (floatp (fetch v 0)) "float64" "int64"))
+                   "\n  Length: "
                    (princ-to-string (array-length* v)) "\n"))
           ((eq kind 'record)
            (concat "  Type: " (princ-to-string (record-brand v)) "\n  Fields: "
                    (princ-to-string ($k-len (record-fields v) 0)) "\n"))
-          (($k-memq kind '(integer float character string symbol cons)) (concat "  Value: " (prin1-to-string v) "\n"))
+          (($k-memq kind '(integer float float32 character string symbol cons)) (concat "  Value: " (prin1-to-string v) "\n"))
           (t "")))))
 (def $k-doc-line (lambda (s)
   (let ((doc (getp s "docstring")))

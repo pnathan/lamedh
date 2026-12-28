@@ -33,13 +33,14 @@ deriving Repr, DecidableEq, BEq
 
 /-- What an array holds: any value, or unboxed numbers of one type. -/
 inductive ElemTy where
-  | any | int64 | float64
+  | any | int64 | float64 | float32
 deriving Repr, DecidableEq
 
 def ElemTy.name : ElemTy → String
   | .any => "any"
   | .int64 => "int64"
   | .float64 => "float64"
+  | .float32 => "float32"
 
 inductive Cell where
   | cons : Value → Value → Cell

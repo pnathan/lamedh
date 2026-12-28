@@ -14,7 +14,7 @@ An operation whose result is not a number returns the one bit pattern
 (all print `NaN` and are `EQ`).
 
 Not here: the transcendental functions, whose results in the reference are
-those of the platform's math library, and binary32 (`float32`).
+those of the platform's math library. Binary32 is `Lamedh.Float32`.
 -/
 namespace Lamedh.F64
 
@@ -180,12 +180,12 @@ def ofDecimal (neg : Bool) (n : Nat) (e : Int) : BitVec 64 :=
   else if top > 400 then inf neg
   else ofRatio neg (n * 10 ^ e.toNat) (10 ^ (-e).toNat)
 
-/-- The least number of digits, from `len` on, that reads back as `x`: the
-digits, `len` or more of them, as a number. `n/d` is `|x|`, between `10^k`
-and `10^(k+1)`. Of the two numbers of that length around `|x|` the nearer
-one is taken, if it reads back, and the upper one of a tie, as in the
-reference. Seventeen digits always do. -/
-def shortestFrom (x : BitVec 64) (n d : Nat) (k : Int) : Nat → Nat → Nat × Nat
+/-- The least number of digits, from `len` on, that reads back: the digits,
+`len` or more of them, as a number. `good c s` says whether `c · 10^-s` reads
+back. `n/d` is the absolute value, between `10^k` and `10^(k+1)`. Of the two
+numbers of that length around it the nearer one is taken, if it reads back,
+and the upper one of a tie, as in the reference. -/
+def shortestFrom (good : Nat → Int → Bool) (n d : Nat) (k : Int) : Nat → Nat → Nat × Nat
   | 0, len => (0, len)
   | fuel + 1, len =>
     let shift : Int := len - 1 - k
@@ -193,38 +193,42 @@ def shortestFrom (x : BitVec 64) (n d : Nat) (k : Int) : Nat → Nat → Nat × 
     let b := d * 10 ^ (-shift).toNat
     let q := a / b
     let r := a % b
-    let good (c : Nat) : Bool := ofDecimal false c (-shift) == x
     let (c₁, c₂) := if 2 * r < b then (q, q + 1) else (q + 1, q)
-    if good c₁ then (c₁, len)
-    else if good c₂ then (c₂, len)
-    else shortestFrom x n d k fuel (len + 1)
+    if good c₁ (-shift) then (c₁, len)
+    else if good c₂ (-shift) then (c₂, len)
+    else shortestFrom good n d k fuel (len + 1)
 
-/-- The text of a float: the shortest digits that read back as the same
-float, in plain notation, always with a point. -/
+/-- The finite float `± m · 2^e` in the shortest digits that read back, in
+plain notation, always with a point. `digits` digits always do. -/
+def plainText (good : Nat → Int → Bool) (a : Bool) (m : Nat) (e : Int) (digits : Nat) :
+    String :=
+  let sign := if a then "-" else ""
+  if m = 0 then sign ++ "0.0"
+  else
+    let n := m * 2 ^ e.toNat
+    let d := 2 ^ (-e).toNat
+    let le10 (k : Int) : Bool := d * 10 ^ k.toNat ≤ n * 10 ^ (-k).toNat
+    let k₀ : Int := ((m.log2 : Int) + e) * 30103 / 100000
+    let k := if le10 (k₀ + 1) then k₀ + 1 else if le10 k₀ then k₀ else k₀ - 1
+    let (c, len) := shortestFrom good n d k digits 1
+    -- The value is `c · 10^(k + 1 - len)`. A carry gives `c` one digit more
+    -- and a zero at its end.
+    let digits := Nat.toDigits 10 c
+    let point : Int := digits.length + k + 1 - len
+    let digits := (digits.reverse.dropWhile (· == '0')).reverse
+    let zeros (n : Int) : List Char := List.replicate n.toNat '0'
+    let text :=
+      if point ≤ 0 then '0' :: '.' :: zeros (-point) ++ digits
+      else if digits.length ≤ point then digits ++ zeros (point - digits.length) ++ ['.', '0']
+      else digits.take point.toNat ++ '.' :: digits.drop point.toNat
+    sign ++ String.ofList text
+
+/-- The text of a float. -/
 def toText (x : BitVec 64) : String :=
   match decode x with
   | .nan => "NaN"
   | .inf a => if a then "-inf" else "inf"
   | .fin a m e =>
-    let sign := if a then "-" else ""
-    if m = 0 then sign ++ "0.0"
-    else
-      let n := m * 2 ^ e.toNat
-      let d := 2 ^ (-e).toNat
-      let le10 (k : Int) : Bool := d * 10 ^ k.toNat ≤ n * 10 ^ (-k).toNat
-      let k₀ : Int := ((m.log2 : Int) + e) * 30103 / 100000
-      let k := if le10 (k₀ + 1) then k₀ + 1 else if le10 k₀ then k₀ else k₀ - 1
-      let (c, len) := shortestFrom (pack false (x.toNat % 2 ^ 63)) n d k 17 1
-      -- The value is `c · 10^(k + 1 - len)`. A carry gives `c` one digit more
-      -- and a zero at its end.
-      let digits := Nat.toDigits 10 c
-      let point : Int := digits.length + k + 1 - len
-      let digits := (digits.reverse.dropWhile (· == '0')).reverse
-      let zeros (n : Int) : List Char := List.replicate n.toNat '0'
-      let text :=
-        if point ≤ 0 then '0' :: '.' :: zeros (-point) ++ digits
-        else if digits.length ≤ point then digits ++ zeros (point - digits.length) ++ ['.', '0']
-        else digits.take point.toNat ++ '.' :: digits.drop point.toNat
-      sign ++ String.ofList text
+    plainText (fun c s => ofDecimal false c s == pack false (x.toNat % 2 ^ 63)) a m e 17
 
 end Lamedh.F64

@@ -21,8 +21,7 @@ this module adds what surface programs need on top of its token classes:
 `#+e form` and `#-e form` keep or discard `form` by the feature expression `e`
 (KERNEL.md, "Host features"), tested against `hostFeatures`.
 
-Not read, and an error even in a discarded form: binary32 literals (`1.5f0`)
-and `#ignore`.
+Not read, and an error even in a discarded form: `#ignore`.
 
 The reader is a loop over the characters with a stack of open frames. Its
 bound, one more than the number of characters, is never reached: each round
@@ -181,10 +180,29 @@ def decimalOf (loose neg : Bool) (cs : List Char) : Option (BitVec 64) :=
       F64.ofDecimal neg (digitsToNat (whole ++ frac) 0) (e - frac.length)
   else none
 
+/-- The `float32` that `-?digit+(.digit+)?[fF][+-]?digit+` spells, rounded
+from the decimal itself. -/
+def float32Of (cs : List Char) : Option (BitVec 32) :=
+  let (neg, cs) := match cs with
+    | '-' :: r => (true, r)
+    | r => (false, r)
+  let (whole, rest) := spanWhile isDigitC cs
+  let (frac, rest, point) := match rest with
+    | '.' :: r => let (f, r) := spanWhile isDigitC r; (f, r, true)
+    | r => ([], r, false)
+  match rest with
+  | f :: r =>
+    if (f == 'f' || f == 'F') && !r.isEmpty && !whole.isEmpty && (!point || !frac.isEmpty) then
+      (exponentOf ('e' :: r)).map fun e =>
+        F32.ofDecimal neg (digitsToNat (whole ++ frac) 0) (e - frac.length)
+    else none
+  | [] => none
+
 /-- The number a string spells, as the reference's `string->number` reads
 it: a sign, then a decimal integer (a float outside the 64-bit range), a
 decimal, or `inf`, `infinity` or `nan` in any case. -/
 def numberOfText (cs : List Char) : Option Datum :=
+  let plus := cs.head? == some '+'
   let (neg, cs) := match cs with
     | '-' :: r => (true, r)
     | '+' :: r => (false, r)
@@ -196,7 +214,9 @@ def numberOfText (cs : List Char) : Option Datum :=
     let i : Int := digitsToNat cs 0
     let i := if neg then -i else i
     if !cs.isEmpty && cs.all isDigitC && inInt64Range i then some (.int i)
-    else (decimalOf true neg cs).map (.float · false)
+    else match (if plus then none else float32Of (if neg then '-' :: cs else cs)) with
+      | some x => some (.float32 x)
+      | none => (decimalOf true neg cs).map (.float · false)
 
 /-- Does an atom at `cs` start like a number? -/
 def startsNumber : List Char → Bool
@@ -250,6 +270,7 @@ def numberToken (cs : List Char) : Except String Datum :=
       else .ok (.float (F64.ofInt i) true)
     else if cs.getLast? == some 'q' || cs.getLast? == some 'Q' then radixToken 8 cs.dropLast
     else if cs.getLast? == some 'h' || cs.getLast? == some 'H' then radixToken 16 cs.dropLast
+    else if let some x := float32Of cs then .ok (.float32 x)
     else
       match decimalOf false neg ds with
       | some x => .ok (.float x false)

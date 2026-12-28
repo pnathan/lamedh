@@ -1,4 +1,4 @@
-import Lamedh.Float64
+import Lamedh.Float32
 
 /-!
 # S-expression datums and their printer
@@ -21,6 +21,7 @@ inductive Datum where
   /-- A float. The flag marks a decimal integer outside the 64-bit range,
   which reads as a float and sets `OVERFLOW` (KERNEL Part II). -/
   | float : BitVec 64 → Bool → Datum
+  | float32 : BitVec 32 → Datum
   /-- `#(…)`: the list of the elements. -/
   | array : Datum → Datum
   /-- `#S(BRAND …)`: the brand and the list of the field values. -/
@@ -85,6 +86,7 @@ mutual
     | .cons a b => "(" ++ printDatum a ++ printRest b
     | .char c => charText c
     | .float x _ => F64.toText x
+    | .float32 x => F32.toText x
     | .array .nil => "#()"
     | .array d => "#" ++ printDatum d
     | .record b d => "#S(" ++ b ++ printRest d

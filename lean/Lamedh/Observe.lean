@@ -157,6 +157,7 @@ def LocMap.val (m : LocMap) : Value → Value → Prop
   | .int x, .int y => x = y
   | .char x, .char y => x = y
   | .float x, .float y => x = y
+  | .float32 x, .float32 y => x = y
   | .sym x, .sym y => x = y
   | .nil, .nil => True
   | .loc a, .loc b => m.dom a ∧ m.f a = b

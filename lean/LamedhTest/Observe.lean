@@ -64,7 +64,7 @@ def idMap : LocMap := ⟨id, fun _ => True, fun _ _ _ _ h => h⟩
 
 theorem val_refl (v : Value) : idMap.val v v := by
   cases v with
-  | int _ | char _ | float _ => rfl
+  | int _ | char _ | float _ | float32 _ => rfl
   | sym _ => rfl
   | nil => trivial
   | loc _ => exact ⟨trivial, rfl⟩
@@ -130,6 +130,7 @@ theorem outcomeEqInt : Spec.OutcomeEqInt := by
   | int y => exact congrArg Value.int hv.symm
   | char _ => exact hv.elim
   | float _ => exact hv.elim
+  | float32 _ => exact hv.elim
   | sym _ => exact hv.elim
   | nil => exact hv.elim
   | loc _ => exact hv.elim

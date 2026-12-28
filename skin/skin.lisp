@@ -8,8 +8,8 @@
 ;;; file first and then the library files, unmodified.
 ;;;
 ;;; What Rust prints is the test (conformance/ports/run-skin.py). A name that
-;;; begins with $k- is internal. Not here yet: binary32 floats and the
-;;; transcendental functions (#1019), the compiler (#1021). lean/README.md lists the other differences.
+;;; begins with $k- is internal. Not here yet: the compiler (#1021).
+;;; lean/README.md lists the other differences.
 
 (environment-define '$k-eval eval (the-environment))
 (environment-define 'def
@@ -66,16 +66,16 @@
 (def symbolp (lambda (x) (eq ($kind-of x) 'symbol)))
 (def stringp (lambda (x) (eq ($kind-of x) 'string)))
 (def fixp (lambda (x) (eq ($kind-of x) 'integer)))
-(def floatp (lambda (x) (eq ($kind-of x) 'float)))
+(def floatp (lambda (x) (if (eq ($kind-of x) 'float) t (eq ($kind-of x) 'float32))))
 (def numberp (lambda (x) (if (fixp x) t (floatp x))))
 (def charp (lambda (x) (eq ($kind-of x) 'character)))
 (def error-p (lambda (x) (eq ($kind-of x) 'condition)))
 (def hash-table-p (lambda (x) (eq ($kind-of x) 'hash-table)))
 (def typed-array-p (lambda (x) (eq ($kind-of x) 'typed-array)))
 (def arrayp (lambda (x) (if (eq ($kind-of x) 'array) t (typed-array-p x))))
-(def float32p (lambda (x) ()))
-(def port-p* float32p)
-(def extension-p float32p)
+(def float32p (lambda (x) (eq ($kind-of x) 'float32)))
+(def port-p* (lambda (x) ()))
+(def extension-p port-p*)
 (def $k-string! (lambda (who x)
   (if (stringp x) x (error (concat who ": expected a string, got " (prin1-to-string x))))))
 
@@ -419,7 +419,9 @@
 (def plusp (lambda (x) (< 0 ($k-number! numberp "PLUSP" "a number" x))))
 (def signum (lambda (x)
   (let ((s (if (< ($k-number! numberp "SIGNUM" "a number" x) 0) -1 (if (= x 0) 0 1))))
-    (if (floatp x) (if (= x x) (* s 1.0) x) s))))
+    (if (floatp x)
+        (if (= x x) (if (float32p x) (float32 s) (* s 1.0)) x)
+        s))))
 (def evenp (lambda (n) (eq (logand ($k-number! fixp "EVENP" "an integer" n) 1) 0)))
 (def oddp (lambda (n) (eq (logand ($k-number! fixp "ODDP" "an integer" n) 1) 1)))
 (def quotient /)
@@ -507,9 +509,7 @@
              (m ($libm 'expt (if negative (* -1.0 b) b) (* 1.0 n))))
         (if (if negative (eq (logand n 1) 1) ()) (* -1.0 m) m))
       (if (< n 0) (/ 1.0 ($k-power b (- 0 n) 1.0)) ($k-power b n 1.0)))))
-(def expt (lambda args
-  (if (eq ($k-len args 0) 2) () (error "expt requires 2 args"))
-  (let ((b (car args)) (n (car (cdr args))))
+(def $k-expt (lambda (b n)
     (if (if (numberp b) (numberp n) ())
         (if (floatp n)
             ($libm 'expt (* 1.0 b) n)
@@ -517,7 +517,23 @@
                 (if (< 4294967295 n) (error "exponent too large") ($k-int-power b n))
                 ($k-float-power (* 1.0 b) n)))
         (error (concat "EXPT: expected numbers, got " (prin1-to-string b) " and "
-                       (prin1-to-string n)))))))
+                       (prin1-to-string n))))))
+;; A float32 operand, with no float64 one, is computed in float64 and rounded
+;; once.
+(def $k-single-p (lambda (xs)
+  (if (null xs) ()
+      (if (eq ($kind-of (car xs)) 'float) ()
+          (if (float32p (car xs)) (not ($k-memq 'float (mapcar $kind-of xs)))
+              ($k-single-p (cdr xs)))))))
+(def $k-widen (lambda (x) (if (float32p x) (float x) x)))
+(def expt (lambda args
+  (if (eq ($k-len args 0) 2) () (error "expt requires 2 args"))
+  (let ((b (car args)) (n (car (cdr args))))
+    (if (if (numberp b) (numberp n) ())
+        (if ($k-single-p args)
+            (float32 ($k-expt ($k-widen b) ($k-widen n)))
+            ($k-expt ($k-widen b) ($k-widen n)))
+        ($k-expt b n)))))
 
 ;;; Symbols
 
@@ -692,8 +708,12 @@
       (lambda (x) (if (fixp x) x (error (concat "expected int64 argument, got " (prin1-to-string x)))))
   (if (eq type 'float64)
       (lambda (x)
-        (if (numberp x) (float x)
+        (if (if (numberp x) (not (float32p x)) ()) (float x)
             (error (concat "expected float64 argument, got " (prin1-to-string x)))))
+  (if (eq type 'float32)
+      (lambda (x)
+        (if (float32p x) x
+            (error (concat "expected float32 argument, got " (prin1-to-string x)))))
   (if (eq type 'bool) (lambda (x) (if x t ()))
   (if (eq type 'char)
       (lambda (x)
@@ -707,7 +727,7 @@
       (lambda (x)
         (if (arrayp x) ($list->array (mapcar ($k-as (car (cdr type))) ($array->list x)))
             (error (concat "expected array argument, got " (prin1-to-string x)))))
-      (lambda (x) x))))))))
+      (lambda (x) x)))))))))
 ;; DEFSTRUCT-TYPED is in skin/prices.lisp.
 
 ;;; What the library asks of a host about its compiler: there is none here.
