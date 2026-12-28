@@ -69,8 +69,8 @@ standard library and optional library (decision of 2026-12-25).
   version does not change what a program can observe
   ([Observational equivalence](#observational-equivalence)).
 - "Core" in this table is the term language. It is not the "core world" the
-  command line loads by default (`CORE_FILES` in `src/lib.rs`), which is
-  Skin and library code.
+  reference gives embedders (`CORE_FILES` in `src/lib.rs`), which is Skin and
+  library code.
 
 **The Prelude is defined by visibility** (decision of 2026-12-28). It is the
 part of the portable library whose names are available without `require`. It

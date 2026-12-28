@@ -8,11 +8,14 @@
   - `(require 'variants)`: `defvariant`, `variant-case`, `variant-of`,
     `variant-ctors`, `option-of`, `option-map`, `option-then`, `unwrap-option`,
     `unwrap-or`, `unwrap-result`, `result-or`, `result-map`, `result-then`,
-    `try-call`.
+    `try-call`, and the Option and Result constructors `some`, `none`, `ok`
+    and `err`.
   - `(require 'protocols)`: `defprotocol`, `definstance`, `implements!`,
-    `implements-p`, `ref`, `put!`. Until then `length`, `map`, `for-each` and
-    `filter` do not take the arrays, strings and hash tables that the protocol
-    instances add.
+    `implements-p`, `ref`, `put!`. Until then `map`, `for-each` and `filter`
+    do not take the arrays, strings and hash tables that the protocol
+    instances add. Require it before your own definitions: loading it replaces
+    a global you defined under one of its names, and a function value taken
+    from `map` earlier stays list-only.
   - `(require 'modules)`: `defmodule`, `with-module`, `import`, `module-...`.
   - `(require 'types)`: the declared types of builtins that `see-type` reads.
 
