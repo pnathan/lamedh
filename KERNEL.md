@@ -58,8 +58,8 @@ standard library and optional library (decision of 2026-12-25).
 |---|---|---|---|
 | Core | the term language and its primitives ([`docs/core.md`](docs/core.md)) | nothing | yes |
 | Skin | the surface forms and builtins of Parts II to IX, defined over Core | Core | yes |
-| Prelude | the standard library names available without `require` | Skin, Core | yes |
-| Standard library | the rest of the portable `lib/` files, loaded by `require` | Prelude, Skin, Core | yes |
+| Prelude | the portable library names available without `require` | Skin, Core | yes |
+| Standard library | the rest of the portable library, meant to be loaded by `require` | Prelude, Skin, Core | yes |
 | Optional library | facilities that need the machine, such as sockets and threads | any layer, and implementation-dependent functions | no |
 
 - A layer uses only the layers beneath it. Everything above Core except the
@@ -73,15 +73,16 @@ standard library and optional library (decision of 2026-12-25).
   Skin and library code.
 
 **The Prelude is defined by visibility** (decision of 2026-12-28). It is the
-part of the standard library whose names are available without `require`: a
+part of the portable library whose names are available without `require`: a
 list of names, not a separate body of code.
 
 The reference does not yet have one such list. What is available without
 `require` depends on how the host was started. The command line's default
 world is `CORE_FILES` (`src/lib.rs`), and `with_stdlib` loads every file.
 `PRELUDE_SOURCES` (`--prelude`, `with_prelude`), though it carries the name, is
-a narrower fixed list of 16 files. Which startup fixes Standard Lamedh's
-Prelude is not decided.
+a narrower fixed list of 16 files. Which startup's names make up the Prelude is not
+decided. Nor does every file outside those 16 have a name to `require` it by:
+the portable checker (`46-hm-check.lisp`) has none.
 
 **Where the reference stands today.** It does not yet keep to the layers. The
 Rust host implements the Skin natively, not over Core. The library files call
