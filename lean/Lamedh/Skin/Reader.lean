@@ -202,6 +202,7 @@ def float32Of (cs : List Char) : Option (BitVec 32) :=
 it: a sign, then a decimal integer (a float outside the 64-bit range), a
 decimal, or `inf`, `infinity` or `nan` in any case. -/
 def numberOfText (cs : List Char) : Option Datum :=
+  let plus := cs.head? == some '+'
   let (neg, cs) := match cs with
     | '-' :: r => (true, r)
     | '+' :: r => (false, r)
@@ -213,7 +214,7 @@ def numberOfText (cs : List Char) : Option Datum :=
     let i : Int := digitsToNat cs 0
     let i := if neg then -i else i
     if !cs.isEmpty && cs.all isDigitC && inInt64Range i then some (.int i)
-    else match float32Of (if neg then '-' :: cs else cs) with
+    else match (if plus then none else float32Of (if neg then '-' :: cs else cs)) with
       | some x => some (.float32 x)
       | none => (decimalOf true neg cs).map (.float · false)
 
