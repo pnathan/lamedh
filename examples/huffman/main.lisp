@@ -4,6 +4,8 @@
 ;;; and the prefix-freedom + round-trip self-checks.
 ;;; Run: cargo run -- examples/huffman/main.lisp
 
+(require 'variants)
+
 (defvariant huff
   (leaf (ch string) (weight int64))
   (node (weight int64) (left any) (right any)))

@@ -3,6 +3,8 @@
 ;;; Option for the empty tree, persistent (copy-on-insert) structure.
 ;;; Run: cargo run -- examples/binary-search-tree/main.lisp
 
+(require 'variants)
+
 (defvariant (bst a)
   (bst-empty)
   (bst-node (value a) (left any) (right any)))

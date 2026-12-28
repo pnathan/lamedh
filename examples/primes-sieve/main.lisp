@@ -3,6 +3,8 @@
 ;;; iteration, and filtering an index space.
 ;;; Run: cargo run -- examples/primes-sieve/main.lisp
 
+(require 'protocols)
+
 (defun sieve (limit)
   "All primes <= LIMIT."
   (let ((composite (array (1+ limit))))

@@ -102,8 +102,9 @@ cargo run -- --library json -s '(json:parse "[1,2]")'
 # --library all loads the whole standard library; --naked loads none of it
 ```
 
-The default world is the core language (the Prelude plus records, modules,
-variants, types and protocols). Everything else in `lib/` is a library:
+The default world is the Prelude: definitions, lists, strings, math, control
+forms, conditions, `format` and `require`. Everything else in `lib/`, records,
+variants and protocols included, is a library:
 `(require 'name)` or `--library name`. See
 [the standard library overview](docs/standard_library.md).
 
@@ -215,7 +216,7 @@ Type errors are reported before the function has to fail at a later call site:
 The portable checker in `lib/46-hm-check.lisp` is a port of the Rust checker
 (`src/jit/infer.rs`, `types.rs`, `elaboration.rs`, `registry.rs`) to Lamedh,
 so the SBCL port and other hosts type-check the same way. It is part of the
-core world:
+Prelude:
 
 ```lisp
 (defun lsum (xs)
@@ -237,6 +238,7 @@ function signatures:
 
 ```lisp
 ; doc-test: no-fuel
+(require 'condensation)
 (defrecord Foo (n int64))
 
 (defun-typed (foo-n-plus-one int64) ((x Foo))

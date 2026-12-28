@@ -69,20 +69,12 @@ standard library and optional library (decision of 2026-12-25).
   version does not change what a program can observe
   ([Observational equivalence](#observational-equivalence)).
 - "Core" in this table is the term language. It is not the "core world" the
-  command line loads by default (`CORE_FILES` in `src/lib.rs`), which is
-  Skin and library code.
+  reference gives embedders (`CORE_FILES` in `src/lib.rs`), which is Skin and
+  library code.
 
 **The Prelude is defined by visibility** (decision of 2026-12-28). It is the
-part of the portable library whose names are available without `require`: a
-list of names, not a separate body of code.
-
-The reference does not yet have one such list. What is available without
-`require` depends on how the host was started. The command line's default
-world is `CORE_FILES` (`src/lib.rs`), and `with_stdlib` loads every file.
-`PRELUDE_SOURCES` (`--prelude`, `with_prelude`), though it carries the name, is
-a narrower fixed list of 16 files. Which startup's names make up the Prelude is not
-decided. Nor does every file outside those 16 have a name to `require` it by:
-the portable checker (`46-hm-check.lisp`) has none.
+part of the portable library whose names are available without `require`. It
+is also a library name, `prelude`, so that a program or host can name it.
 
 **Where the reference stands today.** It does not yet keep to the layers. The
 Rust host implements the Skin natively, not over Core. The library files call
@@ -90,6 +82,26 @@ many builtins that Core does not specify. Which primitives
 belong to Standard Lamedh's Core is also not decided:
 [`docs/core.md`](docs/core.md) lists the set adopted for stage 2 of #812 and
 the library primitives added since (#1018).
+
+### Standard startup
+
+A conformant implementation starts one way: with Core, the Skin and the
+Prelude loaded, and nothing else (decision of 2026-12-28). Every other library
+name needs `require`. `(require 'prelude)` does nothing there, and
+`(loaded-modules)` includes `PRELUDE`. A host may offer a bare start with less,
+or load more when asked; it does neither by default.
+
+The reference's Prelude is the files `00`-`06`, `08`, `12`-`18`, `21` and `46` of
+`lib/` (`PRELUDE_SOURCES`, `src/lib.rs`): definitions, lists, `map` and
+`for-each`, predicates, arithmetic, strings, sets and hash tables, control
+forms, conditions, arrays, `format`, the Common Lisp compatibility forms and
+`require`, and the portable checker (`46-hm-check`), which has to be present
+before the definitions it is to see. Records, variants, protocols, `defmodule`
+and the type table are libraries.
+
+**Status:** the `lamedh` command line and Lean Lamedh start this way. The
+reference's `--mcp` server and WebAssembly playground still load the whole
+library. SBCL and `lamedh-asm` have not been brought to it.
 
 ### Host features
 

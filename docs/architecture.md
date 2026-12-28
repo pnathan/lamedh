@@ -434,12 +434,14 @@ table's order is the load order, and it is explicit, not numeric:
 `46-hm-check.lisp` loads before `20-condensation.lisp` because it wraps the
 declaration functions records and variants call.
 
-Three worlds are built from it:
+The standard startup is the Prelude (`KERNEL.md`, "Standard startup"). The
+constructors are:
 
 | World | Constructor | Contents |
 |-------|-------------|----------|
 | Naked | `Environment::naked()` | builtins and special forms only |
-| Core (CLI default) | `Environment::with_core()` | `CORE_FILES`: the Prelude, the portable checker, records, modules, variants, the type table, protocols |
+| Prelude (CLI default) | `Environment::with_prelude()` | `PRELUDE_SOURCES` |
+| Core (embedders) | `Environment::with_core()` | `CORE_FILES`: the Prelude, the portable checker, records, modules, variants, the type table, protocols |
 | Full | `Environment::with_stdlib()` | every file |
 
 Every other file is a library: `OPTIONAL_MODULES` maps a name to its file, and

@@ -16,19 +16,33 @@ fn run(args: &[&str]) -> (Option<i32>, String, String) {
 }
 
 #[test]
-fn default_world_is_the_core_and_libraries_load_only_when_asked() {
-    // Core layers are present: records, variants, protocols.
+fn default_world_is_the_prelude_and_libraries_load_only_when_asked() {
+    // `map` and `for-each` are in the Prelude; records are not.
+    let (code, out, err) = run(&["-s", "(map (lambda (v) (* v v)) (list 1 2))"]);
+    assert_eq!(code, Some(0), "{err}");
+    assert!(out.contains("(1 4)"), "{out}");
+    let (code, _, err) = run(&["-s", "(defrecord pt (x int64))"]);
+    assert_ne!(code, Some(0));
+    assert!(err.contains("(require 'condensation)"), "{err}");
+    let (code, out, err) = run(&["--naked", "--library", "prelude", "-s", "(map car '((7)))"]);
+    assert_eq!(code, Some(0), "{err}");
+    assert!(out.contains("(7)"), "{out}");
+    // A library is loaded by REQUIRE.
     let (code, out, err) = run(&[
+        "-s",
+        "(require 'protocols)",
+        "-s",
+        "(require 'condensation)",
         "-s",
         "(defrecord pt (x int64) (y int64))",
         "-s",
         "(pt-x (make-pt 3 4))",
         "-s",
-        "(map (lambda (v) (* v v)) (list 1 2))",
+        "(map (lambda (v) v) \"ab\")",
     ]);
     assert_eq!(code, Some(0), "{err}");
-    assert!(out.contains('3') && out.contains("(1 4)"), "{out}");
-    // Libraries are not.
+    assert!(out.contains('3') && out.contains("\"ab\""), "{out}");
+    // Other libraries are not loaded.
     let (code, _, err) = run(&["-s", "(json:parse \"[1]\")"]);
     assert_ne!(code, Some(0));
     assert!(

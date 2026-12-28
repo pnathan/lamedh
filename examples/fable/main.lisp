@@ -7,6 +7,10 @@
 ;;; and conditions/restarts as the ending a policy chooses.
 ;;; Run: cargo run -- examples/fable/main.lisp
 
+(require 'condensation)
+(require 'variants)
+(require 'protocols)
+
 ;; ---------------------------------------------------------------- the book
 (def $morals ())
 

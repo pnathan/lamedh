@@ -6,6 +6,8 @@
 ;;; the handler-bind -- policy owns both the restarts and the handler.
 ;;; Run: cargo run -- examples/bank-conditions/main.lisp
 
+(require 'protocols)
+
 (def $accounts (make-hash-table))
 (put! $accounts 'alice 100)
 (put! $accounts 'bob 30)

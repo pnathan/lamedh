@@ -25,9 +25,9 @@
 //!
 //! ## Startup sequence
 //!
-//! 1. The embedded standard library is loaded via
-//!    [`lamedh::environment::Environment::with_core`] (the core world;
-//!    `--library`, `--prelude`, `--naked` change it).
+//! 1. The Prelude is loaded, the standard startup
+//!    ([`lamedh::environment::Environment::with_prelude`]); `--library` adds
+//!    to it and `--naked` takes it away.
 //! 2. `*ARGV*` is bound to any arguments following the script path (or `()`).
 //! 3. Each `-i path` argument is processed in order.  Directories are expanded
 //!    to all `*.lisp` files sorted by name; files are loaded directly.
@@ -240,14 +240,14 @@ struct Args {
     naked: bool,
 
     /// Start with only the Prelude (`defun`, lists, strings, math, control,
-    /// conditions, format, CL compatibility, `require`), without the core's
-    /// records, modules, variants, types and protocols.
+    /// conditions, format, CL compatibility, `require`). This is the default;
+    /// the flag is kept for existing scripts.
     #[arg(long)]
     prelude: bool,
 
     /// Load the named library (e.g. `json`, `http`, `match`) and its
     /// dependencies before the script, `-s` or REPL runs. Repeatable. The
-    /// default world is the core; libraries load only when named here or by
+    /// default world is the Prelude; libraries load only when named here or by
     /// `(require 'name)`. `--library all` gives the whole standard library.
     #[arg(long = "library", short = 'l', value_name = "NAME", action = clap::ArgAction::Append)]
     libraries: Vec<String>,
@@ -544,14 +544,18 @@ fn run_fmt(args: &Args, check_only: bool) -> ! {
     std::process::exit(if check_only && changed { 1 } else { 0 });
 }
 
-/// The startup world: the core by default, `--prelude` or `--naked` for
-/// less, plus each `--library` (`all` = the whole standard library, loaded in
+/// The startup world: the Prelude, the standard startup (KERNEL.md, "Standard
+/// startup"), or `--naked` for less, plus each `--library` (`all` = the whole standard library, loaded in
 /// its canonical order). Uses the `_fresh` constructors: the CLI builds
 /// exactly one environment per process, so the per-thread prototype cache
 /// would only add a fork pass. Exits with status 2 if a library cannot load.
 fn boot_environment(args: &Args) -> Shared<Environment> {
     let all = args.libraries.iter().any(|l| l.eq_ignore_ascii_case("all"));
-    if args.naked && !args.libraries.is_empty() {
+    let only_prelude = args
+        .libraries
+        .iter()
+        .all(|l| l.eq_ignore_ascii_case("prelude"));
+    if args.naked && !only_prelude {
         errln!("error: --library needs require, which --naked does not load");
         std::process::exit(2);
     }
@@ -559,10 +563,8 @@ fn boot_environment(args: &Args) -> Shared<Environment> {
         Environment::naked()
     } else if all {
         Environment::with_stdlib_fresh()
-    } else if args.prelude {
-        Environment::with_prelude_fresh()
     } else {
-        Environment::with_core_fresh()
+        Environment::with_prelude_fresh()
     };
     for library in args
         .libraries
@@ -657,8 +659,7 @@ fn run_check(args: &Args) -> ! {
         errln!("error: --check requires one or more files to check");
         std::process::exit(2);
     }
-    // Check against the world the files run in: the core (or --prelude /
-    // --naked) plus each --library, and the libraries the files REQUIRE.
+    // Check against the world the files run in: the Prelude (or --naked) plus each --library, and the libraries the files REQUIRE.
     let env = boot_environment(args);
     let findings = check::check_paths_in(&env, &args.script);
     for f in &findings {

@@ -4036,6 +4036,9 @@ const PRELUDE_SOURCES: &[(&str, &str)] = &[
         "21-cl-compat.lisp",
         include_str!("../lib/21-cl-compat.lisp"),
     ),
+    // The portable checker: it has to be present before the definitions it is
+    // to see, and a definition's fuel price is fixed at startup.
+    ("46-hm-check.lisp", include_str!("../lib/46-hm-check.lisp")),
 ];
 
 /// The embedded tier of REQUIRE's module resolution (issue #256): every
@@ -4312,13 +4315,10 @@ pub fn load_stdlib(env: &Shared<Environment>) -> Result<(), LispError> {
     load_stdlib_files(env, |_| true)
 }
 
-/// The files of the core world ([`Environment::with_core`], the CLI's
-/// default): the Prelude, the portable checker (it wraps the declaration
-/// functions that records, variants and types call), records
-/// (`condensation`), modules, variants, the type table and protocols
-/// (protocols rebinds `length`, `map`, `for-each`, ... so it must be present
-/// before user code, never loaded later). Every other stdlib file is a
-/// library: `(require 'name)`.
+/// The files of the core world ([`Environment::with_core`], for embedders):
+/// the Prelude, records (`condensation`), modules, variants, the type table
+/// and protocols. The standard startup is the Prelude alone, so a program loads
+/// the rest with `(require 'name)`.
 pub const CORE_FILES: &[&str] = &[
     "00-core.lisp",
     "01-list.lisp",
@@ -4372,9 +4372,21 @@ fn load_stdlib_files(
             })?;
         }
     }
+    mark_prelude_loaded(env)?;
     env.register_stdlib_intrinsics();
     env.fix_operators();
     Ok(())
+}
+
+/// `prelude` is a library name for the files of [`PRELUDE_SOURCES`] together,
+/// so `(require 'prelude)` is a no-op wherever they are loaded.
+fn mark_prelude_loaded(env: &Shared<Environment>) -> Result<(), LispError> {
+    eval_str(
+        "($require-mark-loaded! (quote PRELUDE) \"embedded (prelude)\")",
+        env,
+    )
+    .map(|_| ())
+    .map_err(|e| LispError::Generic(format!("prelude require bookkeeping failed: {e}")))
 }
 
 /// Evaluate the Prelude (see `PRELUDE_SOURCES`) into `env`.
@@ -4392,6 +4404,7 @@ pub fn load_prelude(env: &Shared<Environment>) -> Result<(), LispError> {
             })?;
         }
     }
+    mark_prelude_loaded(env)?;
     env.register_stdlib_intrinsics();
     env.fix_operators();
     Ok(())
@@ -4401,7 +4414,13 @@ pub fn load_prelude(env: &Shared<Environment>) -> Result<(), LispError> {
 /// writing Lisp source. Equivalent to `env.require_module(name)` in the
 /// epic's stated embedding surface; a free function taking `env` explicitly
 /// to match this crate's existing convention ([`load_file`], [`load_stdlib`]).
+///
+/// `"prelude"` also works on an environment without `REQUIRE`, such as
+/// [`Environment::naked`]: it loads the Prelude.
 pub fn require_module(name: &str, env: &Shared<Environment>) -> Result<LispVal, LispError> {
+    if name.eq_ignore_ascii_case("prelude") && eval_str("(boundp 'require)", env)? == LispVal::Nil {
+        load_prelude(env)?;
+    }
     eval_str(&format!("(require (quote {name}))"), env)
 }
 

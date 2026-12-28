@@ -4,6 +4,7 @@
 ;;; Run: cargo run -- examples/fibonacci/main.lisp
 
 (require 'instrument)
+(require 'protocols)
 
 (defun fib-naive (n)
   (if (< n 2) n (+ (fib-naive (- n 1)) (fib-naive (- n 2)))))

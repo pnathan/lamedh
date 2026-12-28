@@ -2371,7 +2371,7 @@ impl Environment {
         env
     }
 
-    /// The core world, the CLI's default: the Prelude plus the language
+    /// The core world, for embedders: the Prelude plus the language
     /// layers every program may assume (records, modules, variants, types,
     /// protocols and the portable checker; see [`crate::CORE_FILES`]). Every
     /// other stdlib file is a library loaded by `(require 'name)`. Served as

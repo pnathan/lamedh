@@ -3,6 +3,8 @@
 ;;; (fine at this scale), hash-based distance relaxation.
 ;;; Run: cargo run -- examples/dijkstra/main.lisp
 
+(require 'protocols)
+
 (def $graph (make-hash-table))
 (for-each (lambda (entry) (put! $graph (car entry) (cdr entry)))
           '((a . ((b . 7) (c . 9) (f . 14)))

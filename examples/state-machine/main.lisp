@@ -3,6 +3,8 @@
 ;;; checker knows when a state is unhandled), and an event-fold runner.
 ;;; Run: cargo run -- examples/state-machine/main.lisp
 
+(require 'variants)
+
 (defvariant light
   (red)
   (green)

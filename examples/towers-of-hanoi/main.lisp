@@ -3,6 +3,8 @@
 ;;; simulating the moves against real stacks to prove legality.
 ;;; Run: cargo run -- examples/towers-of-hanoi/main.lisp
 
+(require 'protocols)
+
 (defun hanoi (n from to via)
   "The move list ((disk from . to) ...) solving N disks."
   (if (= n 0)

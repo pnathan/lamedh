@@ -3,6 +3,8 @@
 ;;; ref, heapsort as the acceptance test.
 ;;; Run: cargo run -- examples/priority-queue/main.lisp
 
+(require 'protocols)
+
 (defun heap-make (capacity)
   "(array . size-cell) -- size lives in a one-slot array."
   (cons (array capacity) (list->array (list 0))))

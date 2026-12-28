@@ -108,11 +108,11 @@ The tree-walking evaluator uses large Rust stack frames for non-tail calls. Entr
 
 ## CLI Behavior
 
-`cli/src/main.rs` starts with `Environment::with_core_fresh()` (one environment per process, so the per-thread prototype cache would only add overhead; identical result), enables all capabilities by default (use `--sandbox` for none), grants any additional `--capability/-c` flags, binds script arguments as `*ARGV*`, loads each `-i` path, then chooses script mode, `-s` batch mode, or the REPL.
+`cli/src/main.rs` starts with `Environment::with_prelude_fresh()` (one environment per process, so the per-thread prototype cache would only add overhead; identical result), enables all capabilities by default (use `--sandbox` for none), grants any additional `--capability/-c` flags, binds script arguments as `*ARGV*`, loads each `-i` path, then chooses script mode, `-s` batch mode, or the REPL.
 
 Important CLI semantics:
 
-- Startup world: the core (`Environment::with_core_fresh()`, `CORE_FILES` in `src/lib.rs`: Prelude + hm-check + condensation + modules + variants + types + protocols) by default; `--prelude`, `--naked` (builtins only), `--library NAME` (repeatable; `all` = `with_stdlib_fresh()`). Libraries never autoload (Paul's decision); an unbound name from an unloaded library names it in the error (`boot::defining_library`). `--test` also loads `testing`. `--mcp` keeps the full stdlib.
+- Startup world: the Prelude (`Environment::with_prelude_fresh()`, `PRELUDE_SOURCES` in `src/lib.rs`), the standard startup of `KERNEL.md`; `--naked` (builtins only), `--library NAME` (repeatable; `all` = `with_stdlib_fresh()`). Libraries never autoload (Paul's decision); an unbound name from an unloaded library names it in the error (`boot::defining_library`). `--test` also loads `testing`. `--mcp` keeps the full stdlib.
 - `-i` accepts files or directories; directories load sorted `*.lisp` files.
 - Batch modes (`script.lisp` or `-s`) exit non-zero on `-i` load failures.
 - REPL mode reports `-i` load failures and continues.
@@ -140,7 +140,7 @@ Keep new host-facing side effects capability-gated.
 
 ## Standard Library (`lib/`)
 
-The embedded standard library is loaded by `Environment::with_stdlib()` from the compile-time `STDLIB_SOURCES` list in `src/lib.rs`; `CORE_FILES` is the subset in the default world and `OPTIONAL_MODULES` maps library names to files for `require`/`--library`. Since the rows port (#297 step 0), `20-condensation.lisp` is embedded like the rest (`21-interfaces.lisp` was removed in 0.3 — protocols are the one dispatch system).
+The embedded standard library is loaded by `Environment::with_stdlib()` from the compile-time `STDLIB_SOURCES` list in `src/lib.rs`; `PRELUDE_SOURCES` is the subset in the default world and `OPTIONAL_MODULES` maps library names to files for `require`/`--library`. Since the rows port (#297 step 0), `20-condensation.lisp` is embedded like the rest (`21-interfaces.lisp` was removed in 0.3 — protocols are the one dispatch system).
 
 Notable modules:
 

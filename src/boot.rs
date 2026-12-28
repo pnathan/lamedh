@@ -159,12 +159,23 @@ pub fn library_index() -> &'static std::collections::HashMap<String, &'static st
     static INDEX: OnceLock<HashMap<String, &'static str>> = OnceLock::new();
     INDEX.get_or_init(|| {
         let mut index = HashMap::new();
+        // The constructors of `defvariant`, which no `(defun` line names.
+        for name in ["SOME", "NONE", "OK", "ERR"] {
+            index.insert(name.to_string(), "VARIANTS");
+        }
         for (module, _, src) in crate::OPTIONAL_MODULES {
             // Inside WITH-MODULE every definition is PREFIX:NAME.
             let end = src.find("\n(with-module").unwrap_or(src.len());
             for line in src[..end].lines() {
                 let line = line.trim_start();
-                for head in ["(defun ", "(defun* ", "(defmacro ", "(defvau ", "(def "] {
+                for head in [
+                    "(defun ",
+                    "(defun* ",
+                    "(defmacro ",
+                    "(defvau ",
+                    "(def ",
+                    "(defprotocol ",
+                ] {
                     if let Some(rest) = line.strip_prefix(head) {
                         let token: String = rest
                             .chars()

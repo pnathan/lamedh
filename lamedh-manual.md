@@ -679,6 +679,7 @@ core-library operative (`lib/20-condensation.lisp`), not a kernel special form;
 see [section 17](#17-records) for the full description.
 
 ```lisp
+(require 'condensation)
 (defrecord point (x int64) (y int64))
 
 (def p (make-point 3 4))
@@ -1089,9 +1090,9 @@ See shell helpers in [section 9.7](#97-shell-helpers).
 ## 9. Standard Library
 
 All modules are embedded in the binary at compile time. The CLI and
-`Environment::with_core` start with the **core** (the Prelude plus records,
-modules, variants, types and protocols). The other libraries are optional and
-never autoload: load one with `(require 'NAME)`, or start the CLI with
+`Environment::with_prelude` start with the **Prelude**. Every other library,
+records, modules, variants, types and protocols included, is optional and
+never autoloads: load one with `(require 'NAME)`, or start the CLI with
 `--library NAME`. Calling a function from a library that is not loaded fails
 with an error naming the library. `Environment::with_stdlib` loads every
 library.
@@ -1642,6 +1643,7 @@ core library (`lib/20-condensation.lisp`), so no `require` is needed.
 ```
 
 ```lisp
+(require 'condensation)
 (defrecord person (name string) (age int64) email)
 
 ; Constructor: positional, one argument per field, in declaration order
@@ -1665,6 +1667,7 @@ p                             ; => #S(PERSON "Alice" 30 "alice@example.com")
 Every field is required, positionally:
 
 ```lisp
+(require 'condensation)
 (defrecord person (name string) (age int64) email)
 (make-person "Bob")           ; => error: wrong number of arguments
 (person-p (make-person "Bob" 40 nil))   ; => T
@@ -1689,6 +1692,7 @@ native constructor and accessors; otherwise it uses a dynamic representation.
 The surface is the same either way, and `RECORD-COMPILED-P` reports the tier:
 
 ```lisp
+(require 'condensation)
 (defrecord point (x int64) (y int64))
 (record-compiled-p 'point)              ; => T
 (defrecord tagged (tag symbol) (n int64))
@@ -1699,6 +1703,7 @@ The surface is the same either way, and `RECORD-COMPILED-P` reports the tier:
 accepts `#S(…)` literals, so a record round-trips through print and read:
 
 ```lisp
+(require 'condensation)
 (defrecord point (x int64) (y int64))
 (def p #S(point 1 2))
 (point-p p)                             ; => T
@@ -1710,6 +1715,7 @@ name. The constructor enforces it; `RECORD-WITH` and `#S` literals bypass the
 constructor, so validate explicitly after them:
 
 ```lisp
+(require 'condensation)
 (defrecord account (owner string) (balance int64)
   (:invariant (>= balance 0)))
 
@@ -1725,6 +1731,7 @@ definition: `equality` defines `NAME-equal`, `printer` defines `NAME->plist`
 `plist->NAME` and a round-trip law:
 
 ```lisp
+(require 'condensation)
 (defrecord point (x int64) (y int64) (:derive equality printer lens))
 (point-equal (make-point 1 2) (make-point 1 2))   ; => T
 (point->plist (make-point 1 2))                   ; => ((X . 1) (Y . 2))
@@ -1737,6 +1744,7 @@ function that reads fields through `RECORD-REF` accepts every record that has
 those fields.
 
 ```lisp
+(require 'condensation)
 (defrecord item (name string) (value int64))
 (defrecord gem  (value int64) (color symbol))
 (defun worth (x) (record-ref x 'value))
@@ -1749,6 +1757,7 @@ those fields.
 A parametric record takes type parameters in its head:
 
 ```lisp
+(require 'condensation)
 (defrecord (duo a b) (fst a) (snd b))
 (duo-snd (make-duo 1 'x))       ; => X
 (see-type 'duo-fst)             ; => (DECLARED (FORALL (A B) (-> ((DUO A B)) A)))
@@ -2412,6 +2421,7 @@ clone — creating a child frame is one refcount bump, not four.
 ### Defining things
 
 ```lisp
+(require 'condensation)
 (def x 42)                            ; global variable
 (def x 42 "docstring")               ; with documentation
 (defun f (x y) (+ x y))              ; function

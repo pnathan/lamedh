@@ -39,6 +39,16 @@ With INIT supplied: folds starting from INIT (so an empty LST returns INIT)."
         ((funcall pred (car lst)) ($filter-aux pred (cdr lst) (cons (car lst) acc)))
         (t ($filter-aux pred (cdr lst) acc))))
 
+(defun map (f xs)
+  "The list of (f x) for each x of the list XS.  `(require 'protocols)' makes
+MAP generic over arrays and strings too, with this as its fallback."
+  (mapcar f xs))
+
+(defun for-each (f xs)
+  "Call F on each element of the list XS, for effect.  `(require 'protocols)'
+makes FOR-EACH generic over arrays, strings and hash tables too."
+  (mapc f xs))
+
 (defun filter (pred lst)
   "Return the elements of LST for which PRED is non-NIL."
   ($filter-aux pred lst nil))

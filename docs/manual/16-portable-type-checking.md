@@ -8,7 +8,7 @@ This chapter covers the two libraries that make type checking and the
 decision to compile host-independent, because they are written in Lamedh:
 
 - `lib/46-hm-check.lisp`, the **portable checker**: the native checker ported
-  to Lamedh. It is part of the core world, so it needs no `require`.
+  to Lamedh. It is part of the Prelude, so it needs no `require`.
 - `lib/47-typed-island.lisp`, the **typed-island front end**: it decides,
   in Lamedh, which functions compile together and under which signatures,
   and hands that decision to a host as data. It is a library:

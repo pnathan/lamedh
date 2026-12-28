@@ -97,7 +97,7 @@ fn embedder_api_mirrors_the_cli() {
 #[test]
 fn help_system_alone_finds_the_help_entries() {
     lamedh::with_large_stack(|| {
-        let env = Environment::with_core();
+        let env = Environment::with_prelude();
         lamedh::require_module("help-system", &env).unwrap();
         assert!(
             !lamedh::loaded_modules(&env)
@@ -112,14 +112,14 @@ fn help_system_alone_finds_the_help_entries() {
                 .any(|m| m == "HELP-DATA")
         );
         // help-data on its own (it requires help-system) is unchanged.
-        let env = Environment::with_core();
+        let env = Environment::with_prelude();
         lamedh::require_module("help-data", &env).unwrap();
         let v = lamedh::eval_str("(doc-get (get-doc 'mapcar) 'type)", &env).unwrap();
         assert_eq!(lamedh::printer::print(&v), "FUNCTION");
     });
 }
 
-/// One representative call per embedded library, run in a core-only world
+/// One representative call per embedded library, run in a Prelude-only world
 /// with only that library required: a library whose functions reach into
 /// another library it never requires loads fine but fails here at run time
 /// (no autoloading). `Some(expected)` pins the printed value; `None` accepts
@@ -251,7 +251,7 @@ const LIBRARY_PROBES: &[(&str, &str, Option<&str>)] = &[
 ];
 
 #[test]
-fn every_embedded_library_runs_in_the_core_world() {
+fn every_embedded_library_runs_after_the_standard_startup() {
     lamedh::with_large_stack(|| {
         let probed: std::collections::BTreeSet<String> = LIBRARY_PROBES
             .iter()
@@ -264,7 +264,7 @@ fn every_embedded_library_runs_in_the_core_world() {
         assert!(unprobed.is_empty(), "libraries with no probe: {unprobed:?}");
         let mut failures = Vec::new();
         for (library, expr, expected) in LIBRARY_PROBES {
-            let env = Environment::with_core();
+            let env = Environment::with_prelude();
             if let Err(e) = lamedh::require_module(library, &env) {
                 failures.push(format!("{library}: require failed: {e}"));
                 continue;
@@ -296,9 +296,9 @@ fn every_embedded_library_runs_in_the_core_world() {
 /// A `:when` guard runs under the matcher's sealing; it used to need the
 /// guard library (inside IGNORE-ERRORS, so the rule silently never fired).
 #[test]
-fn rules_when_guards_fire_in_the_core_world() {
+fn rules_when_guards_fire_after_the_standard_startup() {
     lamedh::with_large_stack(|| {
-        let env = Environment::with_core();
+        let env = Environment::with_prelude();
         lamedh::require_module("rules", &env).unwrap();
         let v = lamedh::eval_str(
             "(progn (defrule probe-num (probe ?x) ?x :when (numberp ?x)) (list (apply-rules '(probe 3)) (apply-rules '(probe a))))",

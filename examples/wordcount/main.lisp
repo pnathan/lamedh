@@ -15,6 +15,8 @@
 ;;;
 ;;; Run it:  cargo run -- --capability READ-FS examples/wordcount.lisp README.md 10
 
+(require 'variants)
+
 (defun tokenize (text)
   "Lowercased words of TEXT: split on whitespace, strip empties."
   (filter (lambda (w) (> (string-length* w) 0))

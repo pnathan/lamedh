@@ -231,6 +231,9 @@
 ($c (when t 1 2))
 ($c (eval '(when t 1 2)))
 ($c (eval '(def g1 (lambda (x) x))))
+;; Records and variants are libraries.
+(require 'condensation)
+(require 'variants)
 ($c (eval '(defrecord pt (x any) (y any))))
 (defrecord pt (x int64) (y int64))
 (def p (make-pt 1 2))

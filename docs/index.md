@@ -97,7 +97,7 @@ Individual category pages (hand-written with additional context):
 - [Metaprogramming](functions/meta.md) - `EVAL`, `APPLY`, `FUNCALL`, `MACROEXPAND`
 
 ### Part V: Standard Library
-7. [Standard Library](standard_library.md) - Every file in `lib/`: the core world and the libraries
+7. [Standard Library](standard_library.md) - Every file in `lib/`: the Prelude and the libraries
 
 ### The Manual (by chapter)
 
