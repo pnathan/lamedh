@@ -1,5 +1,8 @@
 # v0.5.1 — unreleased
 
+- **Lean Lamedh has `float32` (#1017, #425).** Literals such as `1.5f0`,
+  `float32`, `float32p`, arithmetic that rounds to binary32 and
+  `(typed-array n 'float32)` behave as in Rust. Core gains a `float32` value.
 - **Lean Lamedh has `describe` and `current-environment` (#1017).** Core gains
   `$function-info`, `$env-bindings` and `$env-table`. A docstring given to
   `defmacro`, `defexpr`, `defvar` or `defdynamic` is now kept there.

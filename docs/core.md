@@ -216,7 +216,9 @@ Characters and binary64 floats are values (#1019). The arithmetic of floats is
 defined on their bits by exact integer arithmetic with one rounding
 (`lean/Lamedh/Float64.lean`), not by the float type of the host, so what a
 float operation returns can be proved by computation. The text form of a Core
-term still has no float or character datum (D4). There is no binary32 float.
+term still has no float or character datum (D4). A `float32` is its 32 bits
+(`lean/Lamedh/Float32.lean`): an operation widens to binary64 and rounds the
+result once.
 
 What each primitive returns is specified by tests against the reference
 (`LamedhTest/KPrim.lean`, `conformance/ports/run-skin.py`), not by a theorem.

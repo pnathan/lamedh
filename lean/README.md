@@ -20,67 +20,62 @@ Lamedh programs.
   compiler (#1021), sockets and threads, an optional layer (#1024). Of the
   host builtins only `read-file` and `file-exists-p` exist: nothing writes,
   lists or loads a file, runs a shell or calls the operating system.
-- **Differences that no case shows**: `float32` and the transcendental
-  functions, `expt` with a float exponent, and case mapping outside ASCII
-  (#1019); there is no recursion limit, so a runaway recursion that Rust
-  reports as an error runs until memory ends; an error message names `lambda`
-  where Rust names the function, and has no "did you mean"; `let`, `setq` and
-  parameters can rebind `t`; `funcall` of a symbol sees global definitions
-  only; a `vau` operand name is never bound dynamically, and a `def` of a
-  dynamic name inside a form shadows it there. A form is translated when it
-  runs, so a `let` outside a call argument does not see a `defdynamic` in the
-  same top-level form, and a binding form inside a call argument of older code
-  does see a later one (#1020). A name that is
-  a function when a call of it is defined, and later becomes a macro, is not
-  an error at that call, which runs the macro (#814); an expansion that never
-  ends runs until memory ends. A library function or special form written in the Skin is a closure or an
-  operative, bare or wrapped, and prints as one: `funcall` is
-  `<wrapped <vau>>`, so `(wrap (unwrap funcall))` needs `:read`, and `def` and
-  `defexpr` have values, which `funcall` accepts. A fexpr prints as `<vau>`.
-  A program that redefines a primitive that the Skin calls, such as `atom` or
-  `not`, changes what the Skin does and pays for it. If it puts an operative there,
+- **Differences that no case shows**: case mapping outside ASCII (#1019);
+  there is no recursion limit, so a runaway recursion that Rust reports as an
+  error runs until memory ends; an error message names `lambda` where Rust
+  names the function, and has no "did you mean"; `let`, `setq` and parameters
+  can rebind `t`; `funcall` of a symbol sees global definitions only; a `vau`
+  operand name is never bound dynamically, and a `def` of a dynamic name
+  inside a form shadows it there. A form is translated when it runs, so a
+  `let` outside a call argument does not see a `defdynamic` in the same
+  top-level form, and a binding form inside a call argument of older code does
+  see a later one (#1020). A name that is a function when a call of it is
+  defined, and later becomes a macro, is not an error at that call, which runs
+  the macro (#814); an expansion that never ends runs until memory ends. A
+  library function or special form written in the Skin is a closure or an
+  operative, bare or wrapped, and prints as one: `funcall` is `<wrapped
+  <vau>>`, so `(wrap (unwrap funcall))` needs `:read`, and `def` and `defexpr`
+  have values, which `funcall` accepts. A fexpr prints as `<vau>`. A program
+  that redefines a primitive that the Skin calls, such as `atom` or `not`,
+  changes what the Skin does and pays for it. If it puts an operative there,
   that receives the Skin's environment, and with it the means to run without
-  paying, so a fuel fence here does not hold a program that sets out to escape it
-  (#1080).
-  Two closures made by separate `lambda` forms with equal text
-  are not `equal`. `hash-code` gives other numbers than Rust (equal values still hash
-  alike); `array-fma!` rounds twice on floats; `defun*` is always an
-  interpreted lambda; a `read-string` or `read-all-positioned` parse error has no position. A form that
-  asks `read` for a line is evaluated again with it: an `unwind-protect` cleanup
-  also runs in the abandoned attempt, and many lines read in one form take
-  quadratic time. `exit` is
-  refused inside a fence, but a program that throws the runner's own tag
-  `$k-exit` still ends the run from there. Names of the reference that are
-  unbound here include `last-backtrace`, `eval-depth-limit`,
-  `set-eval-depth-limit!`, and what introspects the compiler. `describe` calls a
-  typed function a lambda, as nothing is compiled, and `current-environment`
-  also lists those helper functions of the Skin whose names do not start with
-  `$K`. Redefining a function that the Skin calls, such as `concat`, breaks
-  `describe`. There is no binary32
-  float: `float32` and literals such as `1.5f0` are missing, as they need a
-  value type that Core lacks. `sin`, `cos`, `tan`, `exp`, `log` and `expt`
-  with a float exponent call the host's C library, as Rust does; Lean cannot
-  reduce them in proofs. A NaN here has no sign or payload of its own, so
-  `float-equal` says `t` for NaNs that Rust tells apart.
-  Regular expressions are a subset: POSIX and Unicode classes, class set
-  operations, the `x` flag, and `\d`, `\w`, `\b` or `(?i)` on a character
-  outside ASCII are errors; a compiled regex prints as a record, and the
-  message for a bad pattern differs after its first colon. Two compiled from one
-  pattern are not `equal`, `{0}` over a group is refused, and matching takes
-  about a millisecond a character.
-  Under a fuel budget (#809), these counts can differ from Rust: a symbol of more
-  than 32 bytes given to a builtin is not charged for its name, unless the price
-  is `T`; reading a variable of an environment from `make-environment` costs only
-  the step; a call whose operands arm a budget with `kernel-fuel-set!` does not
-  pay for its sizes; `defrecord`, `defvariant`, `derive` and `describe` cost a
-  little more or less, because sources and native types are missing here;
-  `require` costs a few units more; a `defun` costs up to 20 units less than in
-  Rust once the program has redefined a function that `defun` uses. A program that has
-  redefined a function that the checker (`lib/46-hm-check.lisp`) uses, such as
-  `null` or `assoc`, pays for the work of `check-type` and `defstruct-typed`.
-  A helper function of the Skin (`$k-...`) that a program calls by name costs only
-  the call. Printing an array that contains itself does not end, with a budget or
-  without.
+  paying, so a fuel fence here does not hold a program that sets out to escape
+  it (#1080). Two closures made by separate `lambda` forms with equal text are
+  not `equal`. `hash-code` gives other numbers than Rust (equal values still
+  hash alike); `array-fma!` rounds twice on floats; `defun*` is always an
+  interpreted lambda; a `read-string` or `read-all-positioned` parse error has
+  no position. A form that asks `read` for a line is evaluated again with it:
+  an `unwind-protect` cleanup also runs in the abandoned attempt, and many
+  lines read in one form take quadratic time. `exit` is refused inside a
+  fence, but a program that throws the runner's own tag `$k-exit` still ends
+  the run from there. Names of the reference that are unbound here include
+  `last-backtrace`, `eval-depth-limit`, `set-eval-depth-limit!`, and what
+  introspects the compiler. `describe` calls a typed function a lambda, as
+  nothing is compiled, and `current-environment` also lists those helper
+  functions of the Skin whose names do not start with `$K`. Redefining a
+  function that the Skin calls, such as `concat`, breaks `describe`. `sin`,
+  `cos`, `tan`, `exp`, `log` and `expt` with a float exponent call the host's
+  C library, as Rust does; Lean cannot reduce them in proofs. A NaN here has
+  no sign or payload of its own, so `float-equal` says `t` for NaNs that Rust
+  tells apart. Regular expressions are a subset: POSIX and Unicode classes,
+  class set operations, the `x` flag, and `\d`, `\w`, `\b` or `(?i)` on a
+  character outside ASCII are errors; a compiled regex prints as a record, and
+  the message for a bad pattern differs after its first colon. Two compiled
+  from one pattern are not `equal`, `{0}` over a group is refused, and
+  matching takes about a millisecond a character. Under a fuel budget (#809),
+  these counts can differ from Rust: a symbol of more than 32 bytes given to a
+  builtin is not charged for its name, unless the price is `T`; reading a
+  variable of an environment from `make-environment` costs only the step; a
+  call whose operands arm a budget with `kernel-fuel-set!` does not pay for
+  its sizes; `defrecord`, `defvariant`, `derive` and `describe` cost a little
+  more or less, because sources and native types are missing here; `require`
+  costs a few units more; a `defun` costs up to 20 units less than in Rust
+  once the program has redefined a function that `defun` uses. A program that
+  has redefined a function that the checker (`lib/46-hm-check.lisp`) uses,
+  such as `null` or `assoc`, pays for the work of `check-type` and
+  `defstruct-typed`. A helper function of the Skin (`$k-...`) that a program
+  calls by name costs only the call. Printing an array that contains itself
+  does not end, with a budget or without.
 - **Slow**: this is a definition that runs, not an implementation. Loading
   the world takes about 2 s, and a program can take some hundred times as
   long as in Rust (`examples/n-queens`: 35 s against 0.5 s, #1022).

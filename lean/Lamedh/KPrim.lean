@@ -53,6 +53,7 @@ inductive KPrim where
   | write
   | round
   | sqrt
+  | float32
   | makeChar
   | stringNumber
   | readString
@@ -88,7 +89,7 @@ def KPrim.all : List KPrim :=
    .gt, .logand, .logior, .logxor, .ash, .makeTable,
    .gethash, .sethash, .remhash, .keys, .array, .fetch,
    .store, .arrayLength, .recordNew, .recordBrand, .recordFields, .makeError,
-   .errorMessage, .errorData, .write, .round, .sqrt, .makeChar,
+   .errorMessage, .errorData, .write, .round, .sqrt, .float32, .makeChar,
    .stringNumber, .readString, .typedArray, .readAll, .readPositioned, .libm,
    .functionInfo, .envBindings, .envTable, .fencedP, .maskAllows, .internExact,
    .wrap, .unwrap, .scan, .late, .takesForms, .fuelSet, .fuelRemaining, .payer, .charge,
@@ -131,6 +132,7 @@ def KPrim.name : KPrim → String
   | .write => "$WRITE-STRING"
   | .round => "$ROUND"
   | .sqrt => "SQRT"
+  | .float32 => "FLOAT32"
   | .makeChar => "MAKE-CHAR"
   | .stringNumber => "STRING->NUMBER"
   | .readString => "READ-FROM-STRING"
@@ -195,6 +197,7 @@ def KPrim.ofName : String → Option KPrim
   | "$WRITE-STRING" => some .write
   | "$ROUND" => some .round
   | "SQRT" => some .sqrt
+  | "FLOAT32" => some .float32
   | "MAKE-CHAR" => some .makeChar
   | "STRING->NUMBER" => some .stringNumber
   | "READ-FROM-STRING" => some .readString

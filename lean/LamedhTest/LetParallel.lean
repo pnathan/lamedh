@@ -97,6 +97,7 @@ theorem quoteDatum_pres (l : Nat) : ∀ d s, PresL l s (quoteDatum s d).2 := by
     simp only [quoteDatum]
     exact (iha s).trans ((ihd _).trans (PresL.alloc l _ _))
   | char c => intro s; exact PresL.refl l s
+  | float32 x => intro s; exact PresL.refl l s
   | float x wide =>
     intro s
     simp only [quoteDatum]
@@ -135,14 +136,15 @@ where
   OP_trans_flag {s s₁ : Store} {o : Outcome} (h : PresL l s s₁) (h' : OP l s₁ o) : OP l s o := by
     cases o <;> first | exact h.trans h' | trivial
 
-theorem arith_pres (l : Nat) (name : String) (k) {i : List Value → Store → Outcome}
+theorem arith_pres (l : Nat) (name : String) (k k32) {i : List Value → Store → Outcome}
     (hi : ∀ vs s, OP l s (i vs s)) (vs : List Value) (s : Store) :
-    OP l s (arith name k i vs s) := by
+    OP l s (arith name k k32 i vs s) := by
   unfold arith
   repeat' split
-  · exact OP.ok l _ s
-  · exact OP.raise _ _ _
-  · exact hi _ _
+  all_goals first
+    | exact OP.ok l _ s
+    | exact OP.raise _ _ _
+    | exact hi _ _
 
 theorem subInts_pres (l : Nat) (vs : List Value) (s : Store) : OP l s (subInts vs s) := by
   unfold subInts
@@ -199,8 +201,8 @@ theorem apply_pres (l : Nat) (p : Prim) (vs : List Value) (s : Store) :
     OP l s (p.apply vs s) := by
   cases p
   case k => exact kapply_pres _ _ _ _
-  case add | mul => exact arith_pres _ _ _ (fun _ _ => arithFold_pres _ _ _ _ _ _ _) _ _
-  case sub => exact arith_pres _ _ _ (subInts_pres _) _ _
+  case add | mul => exact arith_pres _ _ _ _ (fun _ _ => arithFold_pres _ _ _ _ _ _ _) _ _
+  case sub => exact arith_pres _ _ _ _ (subInts_pres _) _ _
   all_goals simp only [Prim.apply, carCdr, lessChain, numEqChain]
   all_goals repeat' split
   all_goals first

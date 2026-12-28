@@ -296,6 +296,7 @@ mutual
       | .int x => toString x.toInt
       | .char c => Datum.charText c
       | .float x => F64.toText x
+      | .float32 x => F32.toText x
       | .sym x => x
       | .nil => "()"
       | .loc l =>

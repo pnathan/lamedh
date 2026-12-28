@@ -61,7 +61,7 @@ A character is taken as its code by the arithmetic and comparison primitives
 first and the operation is `Lamedh.Float64`'s; comparisons never convert, so
 `(= 9007199254740993 9007199254740992.0)` is false.
 
-Not modelled: binary32 floats and the transcendental functions. Truth is "not `NIL`"; the true value returned is the symbol `T`.
+Not modelled: the transcendental functions. Truth is "not `NIL`"; the true value returned is the symbol `T`.
 -/
 namespace Lamedh
 
@@ -105,6 +105,7 @@ def valueEq : Nat → Store → Value → Value → Bool
     | .int x, .int y => x == y
     | .char x, .char y => x == y
     | .float x, .float y => F64.same x y
+    | .float32 x, .float32 y => F64.same (F32.widen x) (F32.widen y)
     | .sym x, .sym y => x == y
     | .nil, .nil => true
     | .loc m, .loc k =>
@@ -168,6 +169,7 @@ def numOf : Value → Option F64.Num
   | .int x => some (.fin (x.toInt < 0) x.toInt.natAbs 0)
   | .char c => some (.fin false c.toNat 0)
   | .float x => some (F64.decode x)
+  | .float32 x => some (F32.decode x)
   | _ => none
 
 /-- The exact order of two numbers, `none` inside if one is a NaN; `none` if
@@ -195,6 +197,10 @@ def chainFrom (want : Ordering) (prev : Value) :
 unless it is a number. -/
 def badOf (p : Value × Value) : Value := if (numOf p.1).isSome then p.2 else p.1
 
+def isFloat32 : Value → Bool
+  | .float32 _ => true
+  | _ => false
+
 def isFloat : Value → Bool
   | .float _ => true
   | _ => false
@@ -219,7 +225,7 @@ def numEqChain (args : List Value) (s : Store) : Outcome :=
     | .error p =>
       match rest with
       | [] =>
-        if isFloat p.1 || isFloat p.2 then raise s!"=: expected a number, got {errVal s (badOf p)}" s
+        if isFloat p.1 || isFloat p.2 || isFloat32 p.1 || isFloat32 p.2 then raise s!"=: expected a number, got {errVal s (badOf p)}" s
         else raise s!"=: expected numeric arguments, got {errVal s p.1} and {errVal s p.2}" s
       | _ => raise s!"=: expected a number, got {errVal s (badOf p)}" s
   | _ => raise "= requires at least two arguments" s
@@ -251,7 +257,24 @@ def toFloat : Value → Option (BitVec 64)
   | .int x => some (F64.ofInt x.toInt)
   | .char c => some (F64.ofInt c.toNat)
   | .float x => some x
+  | .float32 x => some (F32.widen x)
   | _ => none
+
+/-- The `float32` a number is rounded to, an integer once. -/
+def toFloat32 : Value → Option (BitVec 32)
+  | .int x => some (F32.ofInt x.toInt)
+  | .char c => some (F32.ofInt c.toNat)
+  | .float x => some (F32.narrow x)
+  | .float32 x => some x
+  | _ => none
+
+def toFloats32 : List Value → Except Value (List (BitVec 32))
+  | [] => .ok []
+  | v :: vs =>
+    match toFloat32 v, toFloats32 vs with
+    | none, _ => .error v
+    | some _, .error w => .error w
+    | some x, .ok xs => .ok (x :: xs)
 
 /-- The function of the host's C library that `$libm` names: what the reference
 calls, so the two agree to the last bit. Lean cannot reduce its `Float`
@@ -279,12 +302,18 @@ def toFloats : List Value → Except Value (List (BitVec 64))
     | some x, .ok xs => .ok (x :: xs)
 
 /-- An arithmetic primitive: `k` on the operands as floats if one of them is
-a float, otherwise `i` on them with characters as their codes. -/
+a float, else `k32` on them as `float32`s if one of them is a `float32`,
+otherwise `i` on them with characters as their codes. -/
 def arith (name : String) (k : List (BitVec 64) → BitVec 64)
+    (k32 : List (BitVec 32) → BitVec 32)
     (i : List Value → Store → Outcome) (args : List Value) (s : Store) : Outcome :=
   if args.any isFloat then
     match toFloats args with
     | .ok xs => .ok (.float (k xs)) s
+    | .error v => raise s!"{name}: expected a number, got {errVal s v}" s
+  else if args.any isFloat32 then
+    match toFloats32 args with
+    | .ok xs => .ok (.float32 (k32 xs)) s
     | .error v => raise s!"{name}: expected a number, got {errVal s v}" s
   else i (args.map uncharacter) s
 
@@ -303,6 +332,11 @@ def subFloats : List (BitVec 64) → BitVec 64
   | [] => F64.nan
   | [x] => F64.neg x
   | x :: xs => xs.foldl F64.sub x
+
+def subFloats32 : List (BitVec 32) → BitVec 32
+  | [] => F32.nan
+  | [x] => F32.neg x
+  | x :: xs => xs.foldl F32.sub x
 
 /-- The flag name an argument denotes: a symbol's name or a string's text.
 `NAME: expected a symbol or string, got X` otherwise. -/
@@ -505,6 +539,7 @@ def quoteDatum (s : Store) : Datum.Datum → Value × Store
     (.loc l, s₃)
   | .char c => (.char c, s)
   | .float x wide => (.float x, if wide then s.setFlag "OVERFLOW" else s)
+  | .float32 x => (.float32 x, s)
   | .array d =>
     let (v, s₁) := quoteDatum s d
     let (l, s₂) := s₁.alloc (.array .any (listParts s₁ (s₁.nextFree + 1) v).1.toArray)
@@ -651,6 +686,7 @@ def kindOf (s : Store) : Value → String
   | .int _ => "INTEGER"
   | .char _ => "CHARACTER"
   | .float _ => "FLOAT"
+  | .float32 _ => "FLOAT32"
   | .sym _ => "SYMBOL"
   | .nil => "NULL"
   | .loc l =>
@@ -750,6 +786,10 @@ def elemOf : ElemTy → Value → Option Value
   | .int64, .int x => some (.int x)
   | .float64, .int x => some (.float (F64.ofInt x.toInt))
   | .float64, .float x => some (.float x)
+  | .float64, .float32 x => some (.float (F32.widen x))
+  | .float32, .int x => some (.float32 (F32.ofInt x.toInt))
+  | .float32, .float x => some (.float32 (F32.narrow x))
+  | .float32, .float32 x => some (.float32 x)
   | _, _ => none
 
 /-- `(wrap v)` under `view`: `v`'s own applicative when `v` was unwrapped, else
@@ -1054,7 +1094,13 @@ def KPrim.out (p : KPrim) (args : List Value) (s : Store) : KOut :=
   | .quotient =>
     match args.map uncharacter, toFloats args with
     | [.int x, .int y], _ => division "/" "" s Int.tdiv [.int x, .int y]
-    | [_, _], .ok [x, y] => .val (.float (F64.div x y))
+    | [a, b], .ok [x, y] =>
+      -- A `float32` quotient unless a float64 takes part.
+      if !isFloat a && !isFloat b && (isFloat32 a || isFloat32 b) then
+        match toFloat32 a, toFloat32 b with
+        | some x, some y => .val (.float32 (F32.div x y))
+        | _, _ => .fail "/: expected a number"
+      else .val (.float (F64.div x y))
     | [_, _], .error v => .fail s!"/: expected a number, got {errVal s v}"
     | _, _ => .fail "/ requires exactly two arguments"
   | .mod => division "MOD" "integer arguments" s Int.emod args
@@ -1216,7 +1262,8 @@ def KPrim.out (p : KPrim) (args : List Value) (s : Store) : KOut :=
   | .sqrt =>
     one "sqrt" fun v =>
       match toFloat v with
-      | some x => .val (.float (F64.sqrt x))
+      | some x =>
+        if isFloat32 v then .val (.float32 (F32.narrow (F64.sqrt x))) else .val (.float (F64.sqrt x))
       | none => .fail s!"SQRT: expected a number, got {errVal s v}"
   | .libm =>
     -- `($libm 'NAME x)`; `($libm 'EXPT x y)` and `($libm 'SAME-BITS x y)`,
@@ -1251,6 +1298,13 @@ def KPrim.out (p : KPrim) (args : List Value) (s : Store) : KOut :=
       | some (_, t) => .newTable (hostEnvTable s l skip t)
       | none => .fail s!"$ENV-TABLE: expected a hash table, got {errVal s skip}"
     | _ => .fail "$env-table takes an environment and a hash table"
+  | .float32 =>
+    match args with
+    | [v] =>
+      match toFloat32 v with
+      | some x => .val (.float32 x)
+      | none => .fail s!"FLOAT32: expected a number, got {errVal s v}"
+    | _ => .fail "float32 requires exactly 1 argument(s)"
   | .makeChar =>
     one "make-char" fun v =>
       match v with
@@ -1268,6 +1322,7 @@ def KPrim.out (p : KPrim) (args : List Value) (s : Store) : KOut :=
         match Skin.numberOfText cs with
         | some (.int i) => .val (.int (BitVec.ofInt 64 i))
         | some (.float x _) => .val (.float x)
+        | some (.float32 x) => .val (.float32 x)
         | _ => .val .nil
   | .readString =>
     one "read-from-string" fun v =>
@@ -1388,6 +1443,7 @@ def KPrim.out (p : KPrim) (args : List Value) (s : Store) : KOut :=
         match t with
         | "INT64" => .newArray .int64 (Array.replicate n.toNat (.int 0))
         | "FLOAT64" => .newArray .float64 (Array.replicate n.toNat (.float (F64.zero false)))
+        | "FLOAT32" => .newArray .float32 (Array.replicate n.toNat (.float32 (F32.zero false)))
         | _ => .fail s!"TYPED-ARRAY: unknown element type '{t}, expected 'int64, 'float64 or 'float32"
     | [v, _] => .fail s!"TYPED-ARRAY: size must be a non-negative integer, got {errVal s v}"
     | _ => .fail "typed-array takes exactly two arguments (n elem-type)"
@@ -1423,9 +1479,12 @@ def Prim.apply : Prim → List Value → Store → Outcome
     | _ => raise s!"NULL: expected 1 argument, got {args.length}" s
   -- The sum of no floats is -0.0, the unit of float addition.
   | .add, args, s =>
-    arith "+" (·.foldl F64.add (F64.zero true)) (arithFold "+" (· + ·) (· + ·) 0) args s
-  | .mul, args, s => arith "*" (·.foldl F64.mul F64.one) (arithFold "*" (· * ·) (· * ·) 1) args s
-  | .sub, args, s => arith "-" subFloats subInts args s
+    arith "+" (·.foldl F64.add (F64.zero true)) (·.foldl F32.add (F32.zero true))
+      (arithFold "+" (· + ·) (· + ·) 0) args s
+  | .mul, args, s =>
+    arith "*" (·.foldl F64.mul F64.one) (·.foldl F32.mul (F32.narrow F64.one))
+      (arithFold "*" (· * ·) (· * ·) 1) args s
+  | .sub, args, s => arith "-" subFloats subFloats32 subInts args s
   | .lt, args, s => lessChain args s
   | .numEq, args, s => numEqChain args s
   | .error, args, s =>
