@@ -4315,12 +4315,10 @@ pub fn load_stdlib(env: &Shared<Environment>) -> Result<(), LispError> {
     load_stdlib_files(env, |_| true)
 }
 
-/// The files of the core world ([`Environment::with_core`]): the Prelude, the portable checker (it wraps the declaration
-/// functions that records, variants and types call), records
-/// (`condensation`), modules, variants, the type table and protocols
-/// (protocols rebinds `length`, `map`, `for-each`, ... so it must be present
-/// before user code, never loaded later). Every other stdlib file is a
-/// library: `(require 'name)`.
+/// The files of the core world ([`Environment::with_core`], for embedders):
+/// the Prelude, records (`condensation`), modules, variants, the type table
+/// and protocols. The standard startup is the Prelude alone, so a program loads
+/// the rest with `(require 'name)`.
 pub const CORE_FILES: &[&str] = &[
     "00-core.lisp",
     "01-list.lisp",
