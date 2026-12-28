@@ -457,11 +457,9 @@
   **Breaking for embedders:** while a `set_net_policy` or `set_os_policy`
   callback is installed, the capabilities it scopes are withheld from
   children, because the callback cannot cross threads; before, a child ran
-  without the policy. Each child is capped separately: the parent is not
-  charged for what its children spend, which is part of the fuel rules in
-  `docs/fuel.md` (#809). The SBCL port gets the same capability and fuel
-  clamp; there, code that catches its own fuel exhaustion still runs on
-  unmetered, in a child as in any fence.
+  without the policy. Inside a fence, the parent pays for its children's fuel,
+  under the rules F5 to F7 described above (#809). The SBCL port gets the same
+  capability and fuel limits.
 - **Breaking: `exit` inside a `with-fuel` or `with-capabilities` fence signals
   an error (#783).** It ended the host's process, so one MCP request could stop
   the server. `exit` outside every fence is unchanged, under `--sandbox` and
