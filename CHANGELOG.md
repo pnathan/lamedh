@@ -1,4 +1,4 @@
-# v0.5.1 — unreleased
+# v0.6.0 — unreleased
 
 - **Lean Lamedh has `describe` and `current-environment` (#1017).** Core gains
   `$function-info`, `$env-bindings` and `$env-table`. A docstring given to
