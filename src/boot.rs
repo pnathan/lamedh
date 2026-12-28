@@ -164,7 +164,14 @@ pub fn library_index() -> &'static std::collections::HashMap<String, &'static st
             let end = src.find("\n(with-module").unwrap_or(src.len());
             for line in src[..end].lines() {
                 let line = line.trim_start();
-                for head in ["(defun ", "(defun* ", "(defmacro ", "(defvau ", "(def "] {
+                for head in [
+                    "(defun ",
+                    "(defun* ",
+                    "(defmacro ",
+                    "(defvau ",
+                    "(def ",
+                    "(defprotocol ",
+                ] {
                     if let Some(rest) = line.strip_prefix(head) {
                         let token: String = rest
                             .chars()

@@ -3,6 +3,8 @@
 ;;; and building lines with string-repeat-free concat accumulation.
 ;;; Run: cargo run -- examples/mandelbrot/main.lisp
 
+(require 'protocols)
+
 (def $width 60)
 (def $height 24)
 (def $max-iter 30)

@@ -4,6 +4,9 @@
 ;;; (any record with a name field), and static misuse as a checker error.
 ;;; Run: cargo run -- examples/shapes/main.lisp
 
+(require 'condensation)
+(require 'protocols)
+
 ;; :invariant is enforced at construction (make-circle refuses a
 ;; negative radius) and judged by validate-circle for values that
 ;; arrive by other roads (record-with, #S literals).

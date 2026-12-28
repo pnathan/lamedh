@@ -1,5 +1,6 @@
 ;;; wrap, unwrap, #ignore and operatives applied to values (#776). Every line
 ;;; of output must be the reference's (conformance/ports/run-skin.py).
+(require 'variants)
 (defmacro $t (f)
   `(progn (prin1 ',f) (princ " => ")
           (print (handler-case ,f (error (c) (list 'error (error-message c)))))))

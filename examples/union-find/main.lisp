@@ -3,6 +3,8 @@
 ;;; structure for its classic application: connected components.
 ;;; Run: cargo run -- examples/union-find/main.lisp
 
+(require 'protocols)
+
 (defun uf-make (n)
   (let ((parent (array n)) (rank (array n)))
     (dotimes (i n) (put! parent i i) (put! rank i 0))

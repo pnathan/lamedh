@@ -1,5 +1,27 @@
 # v0.6.0 — unreleased
 
+- **Breaking: there is one standard startup, the Prelude (#813).** `lamedh` and
+  Lean Lamedh no longer load records, modules, variants, the type table or
+  protocols at startup. Add the `require` before using these names:
+  - `(require 'condensation)`: `defrecord`, `derive`, `edit!`, `deflaw`,
+    `example`, `check-file!`, the `condense-...` and `sexpr-...` functions.
+  - `(require 'variants)`: `defvariant`, `variant-case`, `variant-of`,
+    `variant-ctors`, `option-of`, `option-map`, `option-then`, `unwrap-option`,
+    `unwrap-or`, `unwrap-result`, `result-or`, `result-map`, `result-then`,
+    `try-call`.
+  - `(require 'protocols)`: `defprotocol`, `definstance`, `implements!`,
+    `implements-p`, `ref`, `put!`. Until then `length`, `map`, `for-each` and
+    `filter` do not take the arrays, strings and hash tables that the protocol
+    instances add.
+  - `(require 'modules)`: `defmodule`, `with-module`, `import`, `module-...`.
+  - `(require 'types)`: the declared types of builtins that `see-type` reads.
+
+  New: `map` and `for-each` are in the Prelude, and `prelude` is a library name
+  (`--naked --library prelude`). `--prelude` is now the default and still
+  accepted; it now includes the portable checker. The Rust `with_core` and
+  `with_stdlib` constructors are unchanged, as are `--mcp` and the WebAssembly
+  playground.
+
 - **Lean Lamedh has `float32` (#1017, #425).** Literals such as `1.5f0`,
   `float32`, `float32p`, arithmetic that rounds to binary32 and
   `(typed-array n 'float32)` behave as in Rust. Core gains a `float32` value.

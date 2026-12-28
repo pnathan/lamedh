@@ -3,6 +3,8 @@
 ;;; detection as the leftover, and an order-validity self-check.
 ;;; Run: cargo run -- examples/topological-sort/main.lisp
 
+(require 'protocols)
+
 (def $deps
   ;; (target . prerequisites) -- a small build graph.
   '((binary . (obj-main obj-lib))

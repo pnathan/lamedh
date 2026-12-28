@@ -3,6 +3,8 @@
 ;;; a lazy sieve of Eratosthenes, and stream-take as the observer.
 ;;; Run: cargo run -- examples/lazy-streams/main.lisp
 
+(require 'protocols)
+
 ;; A stream is (head . thunk); delay memoizes via a one-slot array.
 (defun s-cons (head thunk) (cons head thunk))
 (defun s-head (s) (car s))

@@ -9,10 +9,9 @@ This chapter documents the Lamedh standard library: the Lisp files in `lib/`, em
 The standard library provides essential functions and macros that extend the
 built-in functionality. It comes in three layers:
 
-- **Core** (the CLI's default world, `Environment::with_core()`): the Prelude
-  (`00`-`06`, `08`, `12`-`18`, `21`) plus records (`20-condensation`),
-  modules (`27`), variants (`25`), the type table (`28`), protocols (`29`) and
-  the portable checker (`46-hm-check`). Every program can assume these.
+- **Prelude** (the CLI's default world, `Environment::with_prelude()`): files
+  `00`-`06`, `08`, `12`-`18`, `21` and the portable checker `46`. Every program can assume these, and
+  nothing more.
 - **Libraries**: every other file. A library loads only when asked for, with
   `(require 'name)` in the program or `--library name` (`-l`) on the command
   line; nothing loads on first use. `--library all` (or
@@ -25,7 +24,7 @@ built-in functionality. It comes in three layers:
 Using a library name without loading it is an error that names the library:
 `unbound variable: JSON:PARSE — defined by library JSON, which is not loaded;
 add (require 'json) or run with --library json`. See
-[Modules](manual/10-modules.md) and `src/lib.rs` (`CORE_FILES`,
+[Modules](manual/10-modules.md) and `src/lib.rs` (`PRELUDE_SOURCES`,
 `OPTIONAL_MODULES`).
 
 | File | Contents |
@@ -76,7 +75,7 @@ add (require 'json) or run with --library json`. See
 | `43-tls.lisp` | TLS sockets (`TLS`) |
 | `44-regex.lisp` | Regular expressions, RE2 semantics (`REGEX`) |
 | `45-hashtable.lisp` | A hash table written in pure Lamedh over `KERNEL.md` primitives (`HASHTABLE`) |
-| `46-hm-check.lisp` | The portable Hindley-Milner checker (`HM-SEE-TYPE`, `HM-AUDIT`, the compile gate); core, loaded before `20-condensation.lisp` |
+| `46-hm-check.lisp` | The portable Hindley-Milner checker (`HM-SEE-TYPE`, `HM-AUDIT`, the compile gate); part of the Prelude, loaded before any record or variant |
 | `47-typed-island.lisp` | `TYPED-ISLAND`: which functions compile together, as a manifest for any host |
 | `48-elaborate.lisp` | `ELABORATE` (surface Lamedh to Lamedh Core terms), `CORE-EVAL`, the Core-subset selector; see [chapter 15](manual/15-lamedh-core.md) and [Lamedh Core](core.md) |
 | `49-host.lisp` | `HOST-CASE`, `HOST-FEATURE-P`: choosing code by host, over `(HOST-FEATURES)` |
@@ -459,8 +458,7 @@ it:
 
 At startup the CLI:
 1. Creates the global environment with builtins
-2. Loads the core world (`CORE_FILES`), or the Prelude only with `--prelude`,
-   or nothing with `--naked`
+2. Loads the Prelude (`PRELUDE_SOURCES`), or nothing with `--naked`
 3. Loads each `--library NAME` and its dependencies (`--library all` loads
    everything)
 4. Loads any files given with `-i`, in order

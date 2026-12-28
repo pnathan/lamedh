@@ -27,6 +27,8 @@
 ;; (lib/20-condensation.lisp) while this file loads, so it must be
 ;; required before them, not only via 'modules at the end.
 (require 'condensation)
+;; Dispatch falls back to a value's variant (VARIANT-OF).
+(require 'variants)
 
 (def $protocol-instances (make-hash-table))
 (def $protocol-fallbacks (make-hash-table))

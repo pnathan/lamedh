@@ -18,6 +18,7 @@ examples. Nothing here is a new evaluation semantics.
 ## Records And Derivations
 
 ```lisp
+(require 'condensation)
 (defrecord invoice
   (id int64) (amount int64) (status symbol)
   (:invariant (>= amount 0))
@@ -186,6 +187,7 @@ detection rather than prohibition. Every generated definition is
 fingerprinted (via `see-source`) at `defrecord`/`derive` time:
 
 ```lisp
+(require 'condensation)
 (condense-stale 'invoice)   ; generated symbols whose definitions drifted
 (condense-drift 'invoice)   ; (symbol . diff) for each, localized
 (condense-recheck! 'invoice); staleness + examples + checker statuses

@@ -3,6 +3,8 @@
 ;;; and the reader's own radix literals as the cross-check.
 ;;; Run: cargo run -- examples/base-conversion/main.lisp
 
+(require 'protocols)
+
 (def $digits "0123456789abcdefghijklmnopqrstuvwxyz")
 
 (defun to-base (n base)

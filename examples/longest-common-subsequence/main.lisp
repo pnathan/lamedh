@@ -3,6 +3,8 @@
 ;;; (pair int64 int64) since 0.3), and reconstruction.
 ;;; Run: cargo run -- examples/longest-common-subsequence/main.lisp
 
+(require 'protocols)
+
 (def $memo (make-hash-table))
 
 (defun lcs (a b i j)

@@ -3,6 +3,8 @@
 ;;; collecting completions by tree walk.
 ;;; Run: cargo run -- examples/trie/main.lisp
 
+(require 'protocols)
+
 (defun trie-make () (make-hash-table))
 
 (defun trie-insert (trie word)

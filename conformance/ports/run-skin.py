@@ -7,8 +7,8 @@ Build both sides, then run from the repo root:
     (cd lean && lake build)
     python3 conformance/ports/run-skin.py [--jobs N] [--slow] [NAME...]
 
-Lean Lamedh is lamedh-core-ref (lean/Main.lean) with the Skin and the core
-library files of skin/world.txt (#1017). Three sets are run:
+Lean Lamedh is lamedh-core-ref (lean/Main.lean) with the Skin and the Prelude
+files of skin/world.txt (#1017). Three sets are run:
 
   examples   every examples/*/main.lisp. Lean must give the stdout and the
              exit status that the Rust CLI gives.
@@ -25,7 +25,7 @@ begins with `slow` runs only under --slow (it takes longer than TIMEOUT_S).
 Per item: PASS / KNOWN-FAIL / SLOW / FAIL / STALE. Exit status 1 if any item
 fails and is not listed, a listed item passes (delete its line: the list may
 only shrink), a line is malformed or names nothing, or the lib/ files of
-skin/world.txt are not CORE_FILES of src/lib.rs in order, or the modules of
+skin/world.txt are not PRELUDE_SOURCES of src/lib.rs in order, or the modules of
 skin/skin.lisp are not OPTIONAL_MODULES. NAME... limits the
 run to the IDs that contain one of the names.
 """
@@ -65,11 +65,11 @@ def read_world():
     return [l for l in lines if l and not l.startswith('#')]
 
 
-def core_files():
-    """CORE_FILES of src/lib.rs."""
+def prelude_files():
+    """PRELUDE_SOURCES of src/lib.rs."""
     src = open(os.path.join(ROOT, 'src/lib.rs')).read()
-    body = re.search(r'pub const CORE_FILES: &\[&str\] = &\[(.*?)\];', src, re.S).group(1)
-    return ['lib/' + f for f in re.findall(r'"([^"]+)"', body)]
+    body = re.search(r'const PRELUDE_SOURCES: .*?= &\[(.*?)\n\];', src, re.S).group(1)
+    return ['lib/' + f for f in re.findall(r'include_str!\("\.\./lib/([^"]+)"\)', body)]
 
 
 def module_files():
@@ -141,8 +141,8 @@ def main():
 
     world = read_world()
     problems = []
-    if [f for f in world if f.startswith('lib/')] != core_files():
-        problems.append('skin/world.txt: its lib/ files are not CORE_FILES of src/lib.rs')
+    if [f for f in world if f.startswith('lib/')] != prelude_files():
+        problems.append('skin/world.txt: its lib/ files are not PRELUDE_SOURCES of src/lib.rs')
     if skin_modules() != module_files():
         problems.append('skin/skin.lisp: $k-modules is not OPTIONAL_MODULES of src/lib.rs')
     known, bad = read_known()

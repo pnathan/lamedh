@@ -3,6 +3,8 @@
 ;;; three candidates, and known-distance self-checks.
 ;;; Run: cargo run -- examples/levenshtein/main.lisp
 
+(require 'protocols)
+
 (defun make-row (n init)
   (let ((r (array n)))
     (dotimes (i n) (put! r i (funcall init i)))

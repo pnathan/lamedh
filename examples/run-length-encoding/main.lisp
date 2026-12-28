@@ -3,6 +3,8 @@
 ;;; string-repeat (0.3), and a round-trip self-check.
 ;;; Run: cargo run -- examples/run-length-encoding/main.lisp
 
+(require 'protocols)
+
 (defun runs (chars)
   "((char . count) ...) for consecutive runs in CHARS."
   (if (null chars)

@@ -350,7 +350,7 @@ fn run_block(block: &Block) -> Verdict {
     // out of fuel and fails instead of hanging the suite, unless it opted
     // out with `no-fuel` or `native`.
     lamedh::evaluator::set_kernel_fuel(if fuel { Some(20_000_000) } else { None });
-    let env = Environment::with_core();
+    let env = Environment::with_prelude();
     for name in &requires {
         if let Err(e) = eval_all(&format!("(require '{name})"), &env) {
             return Verdict::Failed(format!("(require '{name}): {e}"));
