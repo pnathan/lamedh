@@ -2052,6 +2052,36 @@ pub(super) fn apply_shell(
     ))
 }
 
+/// A non-negative `n` as a size, or a catchable error where this host's sizes
+/// are too narrow for it; `as usize` would drop the high bits on 32 bits (#801).
+pub(super) fn size_from(who: &str, n: i64) -> Result<usize, LispError> {
+    usize::try_from(n)
+        .map_err(|_| LispError::Generic(format!("{who}: {n} is out of range for a size")))
+}
+
+/// `n` as a size, or a catchable error when it is above the ceiling every
+/// size-parameterized builtin shares (#801).
+pub(super) fn checked_size(who: &str, n: u64) -> Result<usize, LispError> {
+    match usize::try_from(n) {
+        Ok(n) if n <= crate::MAX_REQUESTED_SIZE => Ok(n),
+        _ => Err(LispError::Generic(format!(
+            "{who}: size {n} exceeds maximum of {}",
+            crate::MAX_REQUESTED_SIZE
+        ))),
+    }
+}
+
+/// `bytes` as an array of characters, or a catchable error when the array
+/// cannot be allocated: it takes many times the room of the bytes (#801).
+pub(super) fn bytes_to_char_array(bytes: Vec<u8>) -> Result<LispVal, LispError> {
+    let mut items: Vec<LispVal> = Vec::new();
+    items.try_reserve_exact(bytes.len()).map_err(|_| {
+        LispError::Generic(format!("cannot allocate an array of {} bytes", bytes.len()))
+    })?;
+    items.extend(bytes.into_iter().map(LispVal::Char));
+    Ok(LispVal::Array(Shared::new(SharedCell::new(items))))
+}
+
 /// `1.5f0`-style float32 token (the reader's syntax), for `string->number`.
 fn parse_float32_token(t: &str) -> Option<f32> {
     let (mantissa, exp) = t.split_once(['f', 'F'])?;

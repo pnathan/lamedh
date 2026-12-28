@@ -1057,8 +1057,7 @@ pub(super) fn apply(
                 // TEXT:UTF8->STRING / -LOSSY or feed a codec (issue #359).
                 require_read_fs(env)?;
                 let buf = read_file_section_bytes("READ-FILE-SECTION-BYTES", args)?;
-                let bytes: Vec<LispVal> = buf.into_iter().map(LispVal::Char).collect();
-                Ok(LispVal::Array(Shared::new(SharedCell::new(bytes))))
+                bytes_to_char_array(buf)
             }
 
             BuiltinFunc::WriteFile => {
@@ -2760,7 +2759,7 @@ fn read_file_section_bytes(who: &str, args: &[LispVal]) -> Result<Vec<u8>, LispE
         }
     };
     let len = match &args[2] {
-        LispVal::Number(n) if *n >= 0 => *n as usize,
+        LispVal::Number(n) if *n >= 0 => size_from(who, *n)?,
         _ => {
             return Err(LispError::Generic(format!(
                 "{who}: len must be a non-negative integer, got {}",
@@ -2773,7 +2772,8 @@ fn read_file_section_bytes(who: &str, args: &[LispVal]) -> Result<Vec<u8>, LispE
         .map_err(|e| LispError::Generic(format!("{who}: {e}")))?;
     file.seek(SeekFrom::Start(offset))
         .map_err(|e| LispError::Generic(format!("{who}: seek: {e}")))?;
-    let mut buf = vec![0u8; len];
+    let mut buf =
+        crate::zeroed_buffer(len).map_err(|e| LispError::Generic(format!("{who}: {e}")))?;
     let n = file
         .read(&mut buf)
         .map_err(|e| LispError::Generic(format!("{who}: {e}")))?;

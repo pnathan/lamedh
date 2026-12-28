@@ -3900,6 +3900,9 @@ impl Environment {
     /// is not unrestricted SSRF authority. Rust-only to install: Lisp code
     /// cannot install, replace, or inspect the policy.
     ///
+    /// The callback does not cross threads, so while one is installed
+    /// `spawn` withholds the capabilities it scopes from child threads.
+    ///
     /// # Example
     /// ```rust,ignore
     /// use lamedh::NetOperation;
@@ -3946,6 +3949,9 @@ impl Environment {
     /// or `OS-SIGNAL` to specific target PIDs. Rust-only to install: Lisp
     /// code cannot install, replace, or inspect the policy.
     ///
+    /// The callback does not cross threads, so while one is installed
+    /// `spawn` withholds the capabilities it scopes from child threads.
+    ///
     /// # Example
     /// ```rust,ignore
     /// use lamedh::OsOperation;
@@ -3973,6 +3979,18 @@ impl Environment {
         match &*self.shared.os_policy.borrow() {
             Some(p) => (p.0)(op),
             None => true,
+        }
+    }
+
+    /// Whether the host has scoped capability `name` (uppercase) with a policy
+    /// callback. Such a capability must not be granted to a world that does
+    /// not consult the same callback (#781).
+    #[cfg(feature = "concurrency")]
+    pub(crate) fn capability_has_policy(&self, name: &str) -> bool {
+        match name {
+            "NET-DNS" | "NET-CONNECT" | "NET-LISTEN" => self.shared.net_policy.borrow().is_some(),
+            "OS-PROCESS" | "OS-SIGNAL" => self.shared.os_policy.borrow().is_some(),
+            _ => false,
         }
     }
 

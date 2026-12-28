@@ -20,3 +20,15 @@
                 "Function not found: NO-SUCH-FN-533")
   ;; T names itself, which is not a function
   (assert-true (handler-case (progn (funcall 't 1) nil) (error (e) t))))
+
+(deftest port-spawn-thread-keeps-the-callers-fences
+  ;; #781, #783: the builtin itself clamps, not only the SPAWN operative
+  (assert-equal (channel-recv (with-capabilities '()
+                                (spawn-thread "(capability-mask-allows-p 'shell)" '(SHELL) nil)))
+                '(:ok ()))
+  (assert-equal (car (channel-recv (with-fuel 2000
+                                     (spawn-thread "(let ((i 0)) (while (< i 100000) (setq i (+ i 1))) i)"
+                                                   () 100000000))))
+                ':error)
+  (assert-equal (car (channel-recv (spawn-thread "(kernel-fuel-set! nil)" () 1000)))
+                ':error))

@@ -154,7 +154,7 @@ pub(super) fn apply_clone_interpreter(
         ));
     }
     // Build a fresh environment with the standard library.
-    let new_env = Environment::with_stdlib();
+    let new_env = crate::evaluator::core::with_limits_suspended(Environment::with_stdlib);
     // Copy all currently visible bindings on top.
     for (name, val) in env.all_bindings() {
         new_env.set(name, val);
@@ -192,11 +192,24 @@ fn lisp_error_message(e: &LispError) -> String {
 /// `(spawn-thread body-string caps-list fuel-or-nil)` — the kernel half of the
 /// `spawn` operative (issue #140, capability-process design). Spins a fresh
 /// 512 MiB interpreter thread with its own share-nothing environment: parse
-/// the serialized BODY-STRING, grant exactly the capabilities named in
-/// CAPS-LIST (already intersected with the parent's grants by the Lisp
-/// `spawn` operative — this builtin trusts that list), arm the kernel fuel
-/// backstop if FUEL is a number, evaluate, and post the result (or error)
-/// back over a returned channel as a `(:ok value)` / `(:error "msg")` datum.
+/// the serialized BODY-STRING, grant the capabilities the child may have, arm
+/// its fuel budget, evaluate, and post the result (or error) back over a
+/// returned channel as a `(:ok value)` / `(:error "msg")` datum.
+///
+/// The child never holds authority its parent lacks, whoever calls this
+/// builtin (#781, #783):
+///
+/// - Capabilities are CAPS-LIST intersected with what the parent effectively
+///   holds: its host grants, less every enclosing `WITH-CAPABILITIES` fence.
+///   A name the parent does not hold is dropped, not an error.
+/// - The child inherits the parent's capability mask, so custom capabilities
+///   the parent is fenced out of stay denied.
+/// - A capability the host has scoped with a policy callback is not passed
+///   on: the callback cannot cross threads, and granting the capability
+///   without it would lift the host's restriction.
+/// - Fuel is the smaller of FUEL and what the parent has left. Code in the
+///   child can lower that budget but not raise or disarm it.
+///
 /// Everything crossing the thread boundary is a `String`/`Vec<String>`/`u64`,
 /// so the `Rc`-based `LispVal` never needs `Send`.
 pub(super) fn apply_spawn(
@@ -220,14 +233,23 @@ pub(super) fn apply_spawn(
     let caps: Vec<String> = list_to_vec(&args[1])?
         .iter()
         .map(|c| match c {
-            LispVal::Symbol(s) => Ok(s.borrow().name.clone()),
-            LispVal::String(s) => Ok((**s).clone()),
+            LispVal::Symbol(s) => Ok(s.borrow().name.to_uppercase()),
+            LispVal::String(s) => Ok(s.to_uppercase()),
             other => Err(LispError::Generic(format!(
                 "SPAWN-THREAD: capability must be a symbol or string, got {}",
                 err_val(other)
             ))),
         })
         .collect::<Result<_, _>>()?;
+    let caps: Vec<String> = caps
+        .into_iter()
+        .filter(|c| {
+            env.feature_enabled(c)
+                && crate::evaluator::core::cap_mask_allows(c)
+                && !env.capability_has_policy(c)
+        })
+        .collect();
+    let mask = crate::evaluator::core::cap_mask_get();
     let fuel: Option<u64> = match &args[2] {
         LispVal::Nil => None,
         LispVal::Number(n) if *n >= 0 => Some(*n as u64),
@@ -238,6 +260,10 @@ pub(super) fn apply_spawn(
             )));
         }
     };
+    let fuel = match (fuel, crate::evaluator::kernel_fuel_remaining()) {
+        (Some(asked), Some(left)) => Some(asked.min(left)),
+        (asked, left) => asked.or(left),
+    };
 
     // The result channel: the child holds the sender, the caller the whole
     // ChannelObj to `channel-recv` on.
@@ -247,8 +273,8 @@ pub(super) fn apply_spawn(
         receiver: std::sync::Mutex::new(receiver),
     });
 
-    // Everything below is Send: String body, Vec<String> caps, Option<u64>
-    // fuel, and the Sender. The environment is built INSIDE the thread and
+    // Everything below is Send: String body, Vec<String> caps and mask,
+    // Option<u64> fuel, and the Sender. The environment is built INSIDE the thread and
     // never crosses the boundary.
     std::thread::Builder::new()
         .stack_size(crate::INTERPRETER_STACK_SIZE)
@@ -260,8 +286,12 @@ pub(super) fn apply_spawn(
             for cap in &caps {
                 child.enable_feature(cap);
             }
+            crate::evaluator::core::cap_mask_set(mask);
             if let Some(f) = fuel {
                 crate::evaluator::set_kernel_fuel(Some(f));
+                // A fence, not only a budget: outside one, KERNEL-FUEL-SET!
+                // could disarm the counter. The thread ends with the fence.
+                crate::evaluator::core::fuel_fence_enter();
             }
             let outcome = match crate::reader::read(&body_src, &child) {
                 Ok(form) => match crate::evaluator::eval(&form, &child) {
@@ -278,6 +308,5 @@ pub(super) fn apply_spawn(
         })
         .map_err(|e| LispError::Generic(format!("spawn-thread: failed to spawn thread: {e}")))?;
 
-    let _ = env;
     Ok(LispVal::Channel(handle))
 }
