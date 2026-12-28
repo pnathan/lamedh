@@ -58,8 +58,8 @@ standard library and optional library (decision of 2026-12-25).
 |---|---|---|---|
 | Core | the term language and its primitives ([`docs/core.md`](docs/core.md)) | nothing | yes |
 | Skin | the surface forms and builtins of Parts II to IX, defined over Core | Core | yes |
-| Prelude | see below | Skin, Core | yes |
-| Standard library | the rest of the portable `lib/` files | Prelude, Skin, Core | yes |
+| Prelude | the standard library names available without `require` | Skin, Core | yes |
+| Standard library | the rest of the portable `lib/` files, loaded by `require` | Prelude, Skin, Core | yes |
 | Optional library | facilities that need the machine, such as sockets and threads | any layer, and implementation-dependent functions | no |
 
 - A layer uses only the layers beneath it. Everything above Core except the
@@ -72,14 +72,16 @@ standard library and optional library (decision of 2026-12-25).
   command line loads by default (`CORE_FILES` in `src/lib.rs`), which is
   Skin and library code.
 
-**Proposed, not decided: the Prelude is defined by visibility.** It would be
-the part of the standard library whose names are available without `require`:
-a list of names, not a separate body of code. Today the word names something
-else in the reference. `PRELUDE_SOURCES` (`--prelude`, `with_prelude`) is a
-fixed list of 16 files. The command line's default world is `CORE_FILES`,
-those files plus the checker, records, modules, variants, types and
-protocols. `with_stdlib` loads every file, so what is visible without
-`require` depends on how the host was started.
+**The Prelude is defined by visibility** (decision of 2026-12-28). It is the
+part of the standard library whose names are available without `require`: a
+list of names, not a separate body of code.
+
+The reference does not yet have one such list. What is available without
+`require` depends on how the host was started. The command line's default
+world is `CORE_FILES` (`src/lib.rs`), and `with_stdlib` loads every file.
+`PRELUDE_SOURCES` (`--prelude`, `with_prelude`), though it carries the name, is
+a narrower fixed list of 16 files. Which startup fixes Standard Lamedh's
+Prelude is not decided.
 
 **Where the reference stands today.** It does not yet keep to the layers. The
 Rust host implements the Skin natively, not over Core. The library files call
