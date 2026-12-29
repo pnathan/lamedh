@@ -822,9 +822,9 @@ pub(super) fn apply_string_lib(op: &BuiltinFunc, args: &[LispVal]) -> Result<Lis
             )))
         }
     };
-    let get_str = |i: usize, name: &str| -> Result<String, LispError> {
+    let get_str = |i: usize, name: &str| -> Result<&str, LispError> {
         match args.get(i) {
-            Some(LispVal::String(s)) => Ok(s.to_string()),
+            Some(LispVal::String(s)) => Ok(s),
             Some(other) => Err(LispError::Generic(format!(
                 "{}: expected a string, got {}",
                 name.to_uppercase(),
@@ -899,7 +899,7 @@ pub(super) fn apply_string_lib(op: &BuiltinFunc, args: &[LispVal]) -> Result<Lis
                         Some(c) => Ok(LispVal::Number(c as i64)),
                         None => Err(LispError::Generic(format!(
                             "CHAR-CODE: expected a non-empty string, got {}",
-                            err_val(&LispVal::string(s.clone()))
+                            err_val(&LispVal::string(s))
                         ))),
                     }
                 }
@@ -1012,7 +1012,7 @@ pub(super) fn apply_string_lib(op: &BuiltinFunc, args: &[LispVal]) -> Result<Lis
                 return Ok(vec_to_list(vec![LispVal::string(s)]));
             }
             Ok(vec_to_list(
-                s.split(delim.as_str())
+                s.split(delim)
                     .map(|field| LispVal::string(field.to_string()))
                     .collect(),
             ))
@@ -1037,7 +1037,7 @@ pub(super) fn apply_string_lib(op: &BuiltinFunc, args: &[LispVal]) -> Result<Lis
                     ))),
                 })
                 .collect::<Result<Vec<&str>, LispError>>()?;
-            Ok(LispVal::string(strs.join(sep.as_str())))
+            Ok(LispVal::string(strs.join(sep)))
         }
         BuiltinFunc::StringToUtf8 => {
             // (string->utf8* s) — exact UTF-8 bytes of S as an Array<Char>
