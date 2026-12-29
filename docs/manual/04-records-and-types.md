@@ -1101,7 +1101,7 @@ answers: `implements-p` (a predicate) and `implements!` (assert now,
 error loudly). A contract is nothing more than a set of protocol names.
 
 ```lisp
-(require 'protocols)
+(require 'condensation)
 (progn
   (defprotocol greet "voice")
   (defprotocol damage "hp reduction")
@@ -1155,7 +1155,6 @@ selected by inference at check time and by the value's kind at runtime.
 
 ```lisp
 ; doc-test: native
-(require 'protocols)
 (require 'condensation)
 (progn (defrecord playlist (songs (list string)))
                    (definstance length ((p playlist)) int64

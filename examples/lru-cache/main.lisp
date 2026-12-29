@@ -3,8 +3,6 @@
 ;;; whole structure into an object-like interface, and a hit/miss trace.
 ;;; Run: cargo run -- examples/lru-cache/main.lisp
 
-(require 'protocols)
-
 (defun make-lru (capacity)
   "Returns (get . put) closures sharing private state."
   (let ((store (make-hash-table))

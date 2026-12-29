@@ -4,8 +4,6 @@
 ;;; reconstruction, and rendering the solution.
 ;;; Run: cargo run -- examples/bfs-maze/main.lisp
 
-(require 'protocols)
-
 (def $maze
   '("#########"
     "#S..#...#"

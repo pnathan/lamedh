@@ -1091,7 +1091,7 @@ See shell helpers in [section 9.7](#97-shell-helpers).
 
 All modules are embedded in the binary at compile time. The CLI and
 `Environment::with_prelude` start with the **Prelude**. Every other library,
-records, modules, variants, types and protocols included, is optional and
+records, modules, variants and types included, is optional and
 never autoloads: load one with `(require 'NAME)`, or start the CLI with
 `--library NAME`. Calling a function from a library that is not loaded fails
 with an error naming the library. `Environment::with_stdlib` loads every
@@ -1303,7 +1303,7 @@ by area:
 
 | Area | Libraries (`require` name) | Chapter |
 |------|----------------------------|---------|
-| Records, sums, protocols, types | core: `condensation`, `variants`, `protocols`, `types` | [4](docs/manual/04-records-and-types.md) |
+| Records, sums, protocols, types | `condensation`, `variants`, `types`; protocols are in the Prelude | [4](docs/manual/04-records-and-types.md) |
 | Type checking and compile decisions | core: `46-hm-check.lisp` (no `require` name); library: `typed-island` | [9](docs/manual/09-jit-and-embedding.md), [16](docs/manual/16-portable-type-checking.md) |
 | Modules | core: `modules` | [10](docs/manual/10-modules.md) |
 | Lamedh Core: elaboration and `core-eval` | `elaborate` | [15](docs/manual/15-lamedh-core.md) |

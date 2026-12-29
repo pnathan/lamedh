@@ -4,7 +4,6 @@
 ;;; Run: cargo run -- examples/knapsack/main.lisp
 
 (require 'condensation)
-(require 'protocols)
 
 (defrecord item (name symbol) (weight int64) (value int64))
 

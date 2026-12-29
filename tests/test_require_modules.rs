@@ -29,7 +29,10 @@ fn with_prelude_has_no_optional_vocabulary_until_required() {
     assert!(!env.is_bound("SHELL:SHELL-OK-P"));
     assert!(!env.is_bound("DEFTEST"));
     assert!(!env.is_bound("DEFMODULE"));
-    assert_eq!(line(&env, "(loaded-modules)"), "(PRELUDE)");
+    // `protocols` is in the Prelude, and requiring it is a no-op.
+    assert!(env.is_bound("DEFPROTOCOL"));
+    assert_eq!(line(&env, "(require 'protocols)"), "PROTOCOLS");
+    assert_eq!(line(&env, "(loaded-modules)"), "(PROTOCOLS PRELUDE)");
 }
 
 #[test]
@@ -42,7 +45,7 @@ fn require_pulls_in_an_optional_embedded_module() {
     assert_eq!(line(&env, "(module-state 'shell)"), "REQUIRE-LOADED");
     assert_eq!(
         line(&env, "(member 'SHELL (loaded-modules))"),
-        "(SHELL PRELUDE)"
+        "(SHELL PROTOCOLS PRELUDE)"
     );
 }
 
@@ -162,7 +165,7 @@ fn require_module_embedder_api_from_rust() {
 #[test]
 fn loaded_modules_embedder_api_from_rust() {
     let env = Environment::with_prelude();
-    assert_eq!(lamedh::loaded_modules(&env), ["PRELUDE"]);
+    assert_eq!(lamedh::loaded_modules(&env), ["PROTOCOLS", "PRELUDE"]);
     lamedh::require_module("lisp15", &env).unwrap();
     let loaded = lamedh::loaded_modules(&env);
     assert!(loaded.contains(&"LISP15".to_string()), "{loaded:?}");

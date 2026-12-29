@@ -88,16 +88,18 @@ the library primitives added since (#1018).
 A conformant implementation starts one way: with Core, the Skin and the
 Prelude loaded, and nothing else (decision of 2026-12-28). Every other library
 name needs `require`. `(require 'prelude)` does nothing there, and
-`(loaded-modules)` includes `PRELUDE`. A host may offer a bare start with less,
+`(loaded-modules)` includes `PRELUDE` and
+`PROTOCOLS`. A host may offer a bare start with less,
 or load more when asked; it does neither by default.
 
-The reference's Prelude is the files `00`-`06`, `08`, `12`-`18`, `21` and `46` of
-`lib/` (`PRELUDE_SOURCES`, `src/lib.rs`): definitions, lists, `map` and
-`for-each`, predicates, arithmetic, strings, sets and hash tables, control
-forms, conditions, arrays, `format`, the Common Lisp compatibility forms and
-`require`, and the portable checker (`46-hm-check`), which has to be present
-before the definitions it is to see. Records, variants, protocols, `defmodule`
-and the type table are libraries.
+The reference's Prelude is the files `00`-`06`, `08`, `12`-`18`, `21`, `46` and
+`29` of `lib/`, in that order (`PRELUDE_SOURCES`, `src/lib.rs`): definitions,
+lists, predicates, arithmetic, strings, sets and hash tables, control forms,
+conditions, arrays, `format`, the Common Lisp compatibility forms and
+`require`; the portable checker (`46-hm-check`), which has to be present before
+the definitions it is to see; and the dispatch protocols (`29-protocols`),
+`defprotocol` with `length`, `map`, `for-each`, `filter`, `ref`, `put!` and
+`copy`. Records, variants, `defmodule` and the type table are libraries.
 
 **Status:** the `lamedh` command line and Lean Lamedh start this way. The
 reference's `--mcp` server and WebAssembly playground still load the whole

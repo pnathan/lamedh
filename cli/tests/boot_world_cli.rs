@@ -17,7 +17,7 @@ fn run(args: &[&str]) -> (Option<i32>, String, String) {
 
 #[test]
 fn default_world_is_the_prelude_and_libraries_load_only_when_asked() {
-    // `map` and `for-each` are in the Prelude; records are not.
+    // The dispatch protocols are in the Prelude; records are not.
     let (code, out, err) = run(&["-s", "(map (lambda (v) (* v v)) (list 1 2))"]);
     assert_eq!(code, Some(0), "{err}");
     assert!(out.contains("(1 4)"), "{out}");
@@ -30,8 +30,6 @@ fn default_world_is_the_prelude_and_libraries_load_only_when_asked() {
     // A library is loaded by REQUIRE.
     let (code, out, err) = run(&[
         "-s",
-        "(require 'protocols)",
-        "-s",
         "(require 'condensation)",
         "-s",
         "(defrecord pt (x int64) (y int64))",
@@ -39,6 +37,8 @@ fn default_world_is_the_prelude_and_libraries_load_only_when_asked() {
         "(pt-x (make-pt 3 4))",
         "-s",
         "(map (lambda (v) v) \"ab\")",
+        "-s",
+        "(ref (make-pt 3 4) 'y)",
     ]);
     assert_eq!(code, Some(0), "{err}");
     assert!(out.contains('3') && out.contains("\"ab\""), "{out}");

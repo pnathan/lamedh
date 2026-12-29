@@ -35,8 +35,6 @@
 
 ;;; ==== responses ============================================================
 
-(require 'protocols)
-
 (defun text-response (status text)
   (http:respond status
                 :headers (list (cons "Content-Type" "text/plain; charset=utf-8"))

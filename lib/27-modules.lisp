@@ -240,3 +240,8 @@ redefinition. Errors if the module or an exported binding is unknown."
 ;;; REQUIRE/PROVIDE's "module" (a load-once library unit); see
 ;;; lib/06-require.lisp's header.
 (provide 'modules)
+
+;; The dispatch vocabulary (lib/29, in the Prelude) stays flat; this only
+;; records its export list for introspection (issue #56).
+(defmodule protocols
+  (:export defprotocol definstance ref implements-p implements!))
