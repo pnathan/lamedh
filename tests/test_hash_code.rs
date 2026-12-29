@@ -144,6 +144,34 @@ fn hash_code_distinguishes_closures_by_captured_environment() {
 }
 
 #[test]
+fn hash_code_long_list_does_not_recurse_per_element() {
+    // Hashing used to recurse once per cons cell (#1092): a long list on a
+    // small native stack overflowed it, and every lookup paid O(n). The
+    // per-cell cached hash makes hashing O(1) in list length, so a
+    // 100k-element list hashes fine on a 1 MiB stack. The list is built and
+    // dropped inside the small-stack thread too (construction and drop are
+    // iterative); `LispVal` is `!Send` without the `concurrency` feature,
+    // so it cannot be moved between threads.
+    let small_stack = std::thread::Builder::new()
+        .stack_size(1 << 20)
+        .spawn(|| {
+            let mut list = lamedh::LispVal::Nil;
+            for i in 0..100_000i64 {
+                list = lamedh::LispVal::cons(lamedh::LispVal::from(i), list);
+            }
+            lamedh::hash_code(&list)
+        })
+        .unwrap();
+    let code = small_stack.join().unwrap();
+    // An independently built but EQUAL list must get the same code.
+    let mut other = lamedh::LispVal::Nil;
+    for i in 0..100_000i64 {
+        other = lamedh::LispVal::cons(lamedh::LispVal::from(i), other);
+    }
+    assert_eq!(code, lamedh::hash_code(&other));
+}
+
+#[test]
 fn hash_code_requires_exactly_one_argument() {
     let env = env_with_stdlib();
     let zero_args = eval_line("(hash-code)", &env);

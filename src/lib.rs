@@ -3033,6 +3033,29 @@ pub struct ConsCell {
     pub car: LispVal,
     /// The rest.
     pub cdr: LispVal,
+    /// The structural hash of `(car . cdr)`, computed once when the cell is
+    /// built and read back by `Hash for LispVal`, so hashing a list is O(1)
+    /// per cell instead of walking the whole spine on every lookup (#1092).
+    /// Sound because cons cells are immutable: `EQUAL` children always
+    /// produce the same code, so `EQUAL` cells cache the same hash. Private
+    /// so that every cell comes from [`LispVal::cons`], which maintains the
+    /// invariant; the field costs 8 bytes per cell (32 → 40 bytes).
+    hash: u64,
+}
+
+/// The cached structural hash of a cons cell: `car` then `cdr` hashed
+/// through one fixed hasher. Either child that is itself a cons hashes in
+/// O(1) from its own cache, so building a list spine stays O(1) per cell.
+/// The hasher is the fast [`FxHasher`](fxhash::FxHasher), not SipHash: the
+/// cached word only ever feeds a caller's hasher (hash tables key it through
+/// their own randomly-keyed `RandomState`), so flooding resistance comes
+/// from that outer hasher, exactly as for the pointer hashes of the
+/// identity-compared types.
+fn cons_cell_hash(car: &LispVal, cdr: &LispVal) -> u64 {
+    let mut hasher = fxhash::FxHasher::default();
+    car.hash(&mut hasher);
+    cdr.hash(&mut hasher);
+    hasher.finish()
 }
 
 /// The payload of a [`LispVal::Struct`].
@@ -3243,7 +3266,8 @@ impl LispVal {
     /// A new cons cell `(car . cdr)`.
     #[inline]
     pub fn cons(car: LispVal, cdr: LispVal) -> Self {
-        LispVal::Cons(Shared::new(ConsCell { car, cdr }))
+        let hash = cons_cell_hash(&car, &cdr);
+        LispVal::Cons(Shared::new(ConsCell { car, cdr, hash }))
     }
 
     /// The cell of a cons, or `None` for any other value.
@@ -3506,10 +3530,11 @@ impl Hash for LispVal {
             LispVal::Float32(f) => (0xF32u32, lisp_float_hash_bits(f64::from(*f))).hash(state),
             LispVal::String(s) => s.hash(state),
             LispVal::Cons(cell) => {
-                let car = &cell.car;
-                let cdr = &cell.cdr;
-                car.hash(state);
-                cdr.hash(state);
+                // The structural hash was computed when the cell was built
+                // (#1092): O(1) per cell, no recursion over the spine.
+                // `EQUAL`-consistent because `EQUAL` cells cached the same
+                // code from `EQUAL` children.
+                state.write_u64(cell.hash);
             }
             LispVal::Nil => 0.hash(state),
             LispVal::HashTable(h) => {
