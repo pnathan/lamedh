@@ -72,7 +72,8 @@ standard library and optional library (decision of 2026-12-25).
 
 - A layer uses only the layers beneath it. Everything above Core except the
   optional library therefore uses only what Core specifies, which is what
-  lets another implementation reuse it.
+  lets another implementation reuse it. The exception is `spawn`
+  (`lib/22-guard.lisp`), which calls the optional thread primitives (Part XI).
 - Any function in any layer may be implemented natively by a host. A native
   version does not change what a program can observe
   ([Observational equivalence](#observational-equivalence)).
@@ -1536,8 +1537,8 @@ set (Part XII says which forms have that latitude):
   name with the lowest layer that uses it; a test computes it from the sources
   (#608). A host provides the `prelude` names, and the `standard` names for the
   standard library. The `optional` names are needed only for the optional
-  library. Ten names break the layering rule (Part XIII); a host may lack them
-  until that is mended. A host cannot claim conformance against a subset of
+  library. `spawn-thread` and `channel-recv` are `optional`, although `lib/22-guard.lisp`
+  calls them for `spawn`. A host cannot claim conformance against a subset of
   the first two chosen for its own convenience. A name may be native or
   defined in Lamedh: the Skin (`skin/`) defines most of them over Core, and a
   host may reuse it.
@@ -1666,10 +1667,8 @@ than smoothed over:
 
 - ~~Enumerate the exact builtin-name table `lib/*.lisp` calls~~ (#608):
   **done**, in [`docs/kernel-inventory.tsv`](docs/kernel-inventory.tsv).
-- **Bring the last ten names under the layering rule.** The Prelude and the
-  standard library use ten builtins, listed in
-  [`docs/kernel-inventory.md`](docs/kernel-inventory.md), that Core and the
-  Skin do not give.
+- **Model threads and channels in Lean** (#1112). They are optional, and until
+  then `spawn` fails on Lean Lamedh.
 - **Audit every network and process primitive against its gate.** Part
   IX records the reference's rule — resource acquisition is gated, use of
   an acquired handle is not — from the gate functions and the acquiring
