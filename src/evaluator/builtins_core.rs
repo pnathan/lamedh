@@ -329,17 +329,25 @@ pub(super) fn apply_list_op(op: &BuiltinFunc, args: &[LispVal]) -> Result<LispVa
 pub(super) fn apply_string_op(op: &BuiltinFunc, args: &[LispVal]) -> Result<LispVal, LispError> {
     match op {
         BuiltinFunc::Concat => {
-            let strs: Result<Vec<String>, LispError> = args
-                .iter()
-                .map(|arg| match arg {
-                    LispVal::String(s) => Ok((**s).clone()),
-                    other => Err(LispError::Generic(format!(
-                        "CONCAT: expected strings, got {}",
-                        err_val(other)
-                    ))),
-                })
-                .collect();
-            Ok(LispVal::string(strs?.concat()))
+            let mut total = 0usize;
+            for arg in args {
+                match arg {
+                    LispVal::String(s) => total += s.len(),
+                    other => {
+                        return Err(LispError::Generic(format!(
+                            "CONCAT: expected strings, got {}",
+                            err_val(other)
+                        )));
+                    }
+                }
+            }
+            let mut result = String::with_capacity(total);
+            for arg in args {
+                if let LispVal::String(s) = arg {
+                    result.push_str(s);
+                }
+            }
+            Ok(LispVal::string(result))
         }
         BuiltinFunc::Index => {
             if args.len() != 2 {

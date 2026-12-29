@@ -1,5 +1,11 @@
 # v0.6.0 — unreleased
 
+- **`concat` performs a single copy instead of two (#1094).** The builtin now
+  computes the total length, allocates the result once with
+  `String::with_capacity`, and copies each argument's bytes directly. The
+  previous implementation cloned every argument into a temporary `Vec<String>`
+  and then called `.concat()`, copying all data twice. No observable change.
+
 - **Hash table key iteration is now O(n) instead of O(n log n) (#1091).**
   `OrderedMap` maintains a separate insertion-order `Vec` alongside the
   `HashMap`, so `keys`, `iter`, and `into_iter` walk the Vec directly instead
