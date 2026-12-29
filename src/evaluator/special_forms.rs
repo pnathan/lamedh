@@ -1031,6 +1031,7 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
                         // cell. With shallow binding the cell IS the authoritative
                         // store for the current dynamic value, so we must write there
                         // regardless of how deeply nested the call site is.
+                        crate::environment::warn_if_standard(&symbol.borrow(), &value);
                         symbol.borrow_mut().value = Some(value);
                         crate::environment::note_global_write();
 

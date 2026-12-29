@@ -139,6 +139,20 @@ fn fence_locks(sym: &Symbol) -> bool {
     sym.value.is_some() && fence_refuses(&sym.name)
 }
 
+/// Warn when a global write replaces a standard form: a builtin operator, or
+/// any value given to a special form's name (#1116). `OPTIMIZE` assumes these
+/// keep their meaning. The write itself still happens.
+pub(crate) fn warn_if_standard(sym: &Symbol, new: &LispVal) {
+    let builtin_replaced = matches!(&sym.value, Some(LispVal::Builtin(old))
+        if !matches!(new, LispVal::Builtin(new) if new == old));
+    if (builtin_replaced || sym.special_form.is_some()) && !crate::boot::in_embedded_load() {
+        crate::host_stdout::warn(format_args!(
+            "Warning: Redefining standard forms will cause surprising and probably buggy behavior: {}",
+            sym.name
+        ));
+    }
+}
+
 /// RAII guard for a shallow dynamic (special) variable binding.
 ///
 /// On construction the current value in the symbol's global value cell is saved
@@ -2608,6 +2622,7 @@ impl Environment {
         if fence_locks(&sym.borrow()) {
             return;
         }
+        warn_if_standard(&sym.borrow(), &val);
         sym.borrow_mut().value = Some(val);
         note_global_write();
     }
@@ -2651,6 +2666,7 @@ impl Environment {
         if fence_locks(&target.borrow()) {
             return (old, interned_here);
         }
+        warn_if_standard(&target.borrow(), &val);
         target.borrow_mut().value = Some(val);
         note_global_write();
         (old, interned_here)
@@ -3820,6 +3836,7 @@ impl Environment {
             // (`mark_dynamic`), so a canonical-here dynamic symbol is the one
             // `global_set` would intern by name: write its cell directly.
             if canonical_here {
+                warn_if_standard(&sym.borrow(), &val);
                 sym.borrow_mut().value = Some(val);
                 note_global_write();
             } else {
@@ -3845,6 +3862,7 @@ impl Environment {
                     if fence_locks(&canon.borrow()) {
                         return false;
                     }
+                    warn_if_standard(&canon.borrow(), &val);
                     let old = canon.borrow_mut().value.replace(val);
                     note_global_write();
                     Self::retire_rebound_sym(env, &canon, old);
@@ -3862,6 +3880,7 @@ impl Environment {
         }
         // Not found — create it in the current environment (SETQ semantics).
         if env.is_root() {
+            warn_if_standard(&canon.borrow(), &val);
             canon.borrow_mut().value = Some(val);
             note_global_write();
         } else {
@@ -3931,6 +3950,7 @@ impl Environment {
                     if fence_locks(&sym.borrow()) {
                         return;
                     }
+                    warn_if_standard(&sym.borrow(), &val);
                     sym.borrow_mut().value = Some(val);
                     note_global_write();
                     return;
@@ -3944,6 +3964,7 @@ impl Environment {
         }
         // Variable not found — create it in the current environment.
         if env.is_root() {
+            warn_if_standard(&sym.borrow(), &val);
             sym.borrow_mut().value = Some(val);
             note_global_write();
         } else {

@@ -99,6 +99,12 @@ pub(crate) fn note_native(name: &str) {
     }
 }
 
+/// True while an embedded library is loading on this thread. The library
+/// wraps some builtins, which is not a program redefining them (#1116).
+pub(crate) fn in_embedded_load() -> bool {
+    EMBEDDED_DEPTH.with(|d| d.get() > 0)
+}
+
 /// Test hook: `false` makes embedded loads on this thread analyze every
 /// definition (the pre-optimization behavior). Returns the previous value.
 #[doc(hidden)]
