@@ -690,22 +690,41 @@ theorem intIdentities : IntIdentities := by
       rw [ite_eq_left hfit, hq]
     simp only [Prim.apply, KPrim.apply, hout, KOut.run]
 
+/-- A call of a global that holds a primitive applies it to its arguments. -/
+theorem app_prim (n : Nat) (s s₁ : Store) (ρ : Env) (name : String) (p : Prim)
+    (args : List Term) (vs : List Value) (h : Holds s ρ name p)
+    (ha : evalArgs (fun s t => eval (n + 1) s ρ t) s args = .ok vs s₁)
+    (hk : ∀ l, s.cells l = some (.prim p) → s₁.cells l = some (.prim p))  :
+    eval (n + 2) s ρ (.app (.var (.global name)) args)
+      = applyPrim (fun s ρ t => eval (n + 1) s ρ t) ρ p vs s₁ := by
+  obtain ⟨l, hl, hc⟩ := h
+  have hop : eval (n + 1) s ρ (.var (.global name)) = .ok (.loc l) s := by
+    simpa [eval] using hl
+  rw [eval]
+  simp only [hop, ha, applyFn, valuesOperative, operativeOf, underlying, applyPlain, hk l hc]
+
 theorem carCdrOfCons : CarCdrOfCons := by
-  intro n s ρ a b u v ha hb
-  have hcons : eval (n + 2) s ρ (.prim "CONS" [a, b])
+  intro n s ρ a b u v ha hb hcons
+  have inner : eval (n + 2) s ρ (call2 "CONS" a b)
       = .ok (.loc s.nextFree) (s.alloc (.cons u v)).2 := by
-    have : Prim.ofName "CONS" = some .cons := by decide
-    rw [eval]
-    simp only [this, evalArgs, ha, hb, applyPrim, Prim.apply, Store.alloc_fst]
+    have hargs : evalArgs (fun s t => eval (n + 1) s ρ t) s [a, b] = .ok [u, v] s := by
+      simp only [evalArgs, ha, hb]
+    rw [call2, app_prim n s s ρ "CONS" .cons _ _ hcons hargs (fun _ h => h)]
+    simp only [applyPrim, Prim.apply, Store.alloc_fst]
   have hcell : (s.alloc (.cons u v)).2.cells s.nextFree = some (.cons u v) := by
     rw [Store.alloc_cells]; simp
-  have hcar : Prim.ofName "CAR" = some .car := by decide
-  have hcdr : Prim.ofName "CDR" = some .cdr := by decide
+  have hargs : evalArgs (fun s t => eval (n + 2) s ρ t) s [call2 "CONS" a b]
+      = .ok [.loc s.nextFree] (s.alloc (.cons u v)).2 := by
+    simp only [evalArgs, inner]
   constructor
-  · rw [eval]
-    simp only [hcar, evalArgs, hcons, applyPrim, Prim.apply, carCdr, hcell]
-  · rw [eval]
-    simp only [hcdr, evalArgs, hcons, applyPrim, Prim.apply, carCdr, hcell]
+  · intro h
+    rw [app_prim (n + 1) s _ ρ "CAR" .car _ _ h hargs
+      (fun _ hc => cells_alloc_of_some hc)]
+    simp only [applyPrim, Prim.apply, carCdr, hcell]
+  · intro h
+    rw [app_prim (n + 1) s _ ρ "CDR" .cdr _ _ h hargs
+      (fun _ hc => cells_alloc_of_some hc)]
+    simp only [applyPrim, Prim.apply, carCdr, hcell]
 
 /-! The condition of `foldArithmetic` holds in the initial world, so the
 theorem is not empty there. -/

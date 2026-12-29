@@ -153,8 +153,12 @@ Every other lexical variable is one frame closer. -/
       | _, _ => none
 end
 
-/-- The `let` rewrites of one binding: a literal or a variable put where the
-name was, and an unused binding dropped. If the rewritten body delivers a
+/-- The `let` rewrites of one binding whose initializer is silent: a literal
+or a variable put where the name was, and such an unused binding dropped.
+`opt-collapse-single` also moves an initializer that allocates or can signal
+to its first use, and unused `cons` or `lambda` initializers are dropped:
+neither is covered. The `atom` and `null` of a body here are Core's primitive
+nodes, not calls of the globals. If the rewritten body delivers a
 value, the `let` delivers the same value and leaves the store of the rewritten
 body plus the one frame of the `let`, which nothing refers to unless the value
 did before. `t` is any term that delivers `v` and leaves the store alone at
@@ -193,13 +197,25 @@ def IntIdentities : Prop :=
       is "*" .mul x 1 x ∧ is "*" .mul 1 x x ∧ is "*" .mul x 0 0 ∧ is "*" .mul 0 x 0 ∧
       is "/" (.k .quotient) x 1 x
 
+/-- The global `name` holds the primitive `p`. -/
+def Holds (s : Store) (ρ : Env) (name : String) (p : Prim) : Prop :=
+  ∃ l, lookup s ρ (.global name) = .ok (.loc l) s ∧ s.cells l = some (.prim p)
+
 /-- The rules `car-of-cons` and `cdr-of-cons`: the call delivers the field and
 leaves the store with one more cell, the cons, which nothing refers to unless
-a field did before. -/
+a field did before. Both fields are taken to leave the store alone; the rules
+ask that only of the field they drop, so a kept field with an effect is not
+covered. The globals must still hold `car`, `cdr` and `cons` once the cons
+is allocated. -/
 def CarCdrOfCons : Prop :=
   ∀ (n : Nat) (s : Store) (ρ : Env) (a b : Term) (u v : Value),
     eval (n + 1) s ρ a = .ok u s → eval (n + 1) s ρ b = .ok v s →
-    eval (n + 3) s ρ (.prim "CAR" [.prim "CONS" [a, b]]) = .ok u (s.alloc (.cons u v)).2 ∧
-      eval (n + 3) s ρ (.prim "CDR" [.prim "CONS" [a, b]]) = .ok v (s.alloc (.cons u v)).2
+    Holds s ρ "CONS" .cons →
+    (Holds s ρ "CAR" .car →
+      eval (n + 3) s ρ (.app (.var (.global "CAR")) [call2 "CONS" a b])
+        = .ok u (s.alloc (.cons u v)).2) ∧
+    (Holds s ρ "CDR" .cdr →
+      eval (n + 3) s ρ (.app (.var (.global "CDR")) [call2 "CONS" a b])
+        = .ok v (s.alloc (.cons u v)).2)
 
 end Lamedh.Spec
