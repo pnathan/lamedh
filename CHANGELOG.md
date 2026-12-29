@@ -1,5 +1,12 @@
 # v0.6.0 — unreleased
 
+- **Variable resolution reuses its symbol-table lookup (#1098).**
+  `Environment::resolve` now canonicalizes a foreign symbol under one table
+  read guard and reuses that canonical symbol for a root in the same
+  namespace, instead of borrowing and searching the table again. The common
+  canonical-symbol path is unchanged, and roots in a different namespace
+  still take their own guard. No observable change.
+
 - Redefining a standard form (a builtin operator or a special-form name) now
   prints a warning on stderr: `Redefining standard forms will cause surprising
   and probably buggy behavior`. The definition still takes effect. `optimize`

@@ -2859,14 +2859,18 @@ impl Environment {
         // A chain's frames normally share one `SharedState`; when the root's
         // is this frame's, its table is this table, so a symbol canonical
         // here is canonical there and the root check need not be repeated.
-        let canonical = self.shared.symbols.borrow().is_canonical(s.id, sym);
-        let id = if canonical {
-            s.id
-        } else {
+        let (canonical, id, canonical_sym) = {
             let table = self.shared.symbols.borrow();
-            match table.get_symbol(&s.name) {
-                Some(canon) => canon.borrow().id,
-                None => s.id,
+            if table.is_canonical(s.id, sym) {
+                (true, s.id, None)
+            } else {
+                match table.get_symbol(&s.name) {
+                    Some(canon) => {
+                        let id = canon.borrow().id;
+                        (false, id, Some(canon))
+                    }
+                    None => (false, s.id, None),
+                }
             }
         };
         // Fast path: no frame of this world has ever bound this id, so the
@@ -2880,8 +2884,13 @@ impl Environment {
         let mut frame = self;
         loop {
             if frame.is_root() {
-                if canonical && Shared::ptr_eq(&frame.shared, &self.shared) {
-                    return s.value.clone();
+                if Shared::ptr_eq(&frame.shared, &self.shared) {
+                    if canonical {
+                        return s.value.clone();
+                    }
+                    return canonical_sym
+                        .as_ref()
+                        .and_then(|c| c.borrow().value.clone());
                 }
                 let table = frame.shared.symbols.borrow();
                 // Fast path: in the common single-namespace case the AST symbol
