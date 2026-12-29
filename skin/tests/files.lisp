@@ -43,3 +43,7 @@
 (print (used (lambda () (create-directory (concat dir "/sub")))))
 (print (used (lambda () (delete-file path))))
 (print (used (lambda () (monotonic-micros))))
+;; A path is the program's own, whatever it begins with.
+(print (file-exists-p "lib:01-list.lisp"))
+(print (handler-case (read-file "lib:01-list.lisp") (error (c) 'error)))
+(print (create-directory ""))

@@ -113,18 +113,14 @@ def lineBytes (h : IO.FS.Stream) : IO ByteArray := do
     if b.get! 0 == 10 then break
   return acc
 
-/-- The answer to `r`. `give` says which paths the run may see; `lib:NAME` is
-the library file `NAME` in `lib`, where `NAME` is a file name, not a path. A
-failure of the host is thrown. -/
-def answer (give : String → Bool) (lib : String) (r : Request) : IO Datum.Datum := do
+/-- The answer to `r`. Without `files` the run may see no file but the
+library's. `LIBRARY` is the request of `require` for the library file `NAME` in
+`lib`, where `NAME` is a file name, not a path; every other path is the
+program's and is taken as it is. A failure of the host is thrown. -/
+def answer (files : Bool) (lib : String) (r : Request) : IO Datum.Datum := do
   let flag := fun (b : Bool) => if b then Datum.Datum.sym "T" else .nil
   let t := Datum.Datum.sym "T"
-  let file : Option String :=
-    if !give r.path then none
-    else if r.path.startsWith "lib:" then
-      let name := (r.path.drop 4).toString
-      if name.contains '/' then none else some s!"{lib}/{name}"
-    else some r.path
+  let file : Option String := if files then some r.path else none
   match r.kind with
   | "LINE" =>
     let bytes ← try lineBytes (← IO.getStdin) catch _ => pure ByteArray.empty
@@ -132,6 +128,9 @@ def answer (give : String → Bool) (lib : String) (r : Request) : IO Datum.Datu
     | some x => return .str x
     | none => throw (IO.userError "stream did not contain valid UTF-8")
   | "CLOCK" => return .int ((← IO.monoNanosNow) / 1000)
+  | "LIBRARY" =>
+    if r.path.contains '/' then throw (IO.userError "no such file")
+    return .str (← IO.FS.readFile s!"{lib}/{r.path}")
   | "EXISTS" => match file with
     | some f => return flag (← System.FilePath.pathExists f)
     | none => return .nil
@@ -150,7 +149,9 @@ def answer (give : String → Bool) (lib : String) (r : Request) : IO Datum.Datu
       return names.foldr (fun n ds => .cons (.str n) ds) .nil
     | none => throw (IO.userError "no such directory")
   | "MKDIR" => match file with
-    | some f => IO.FS.createDirAll f; return t
+    -- The reference takes the empty path to be there.
+    | some f => if !f.isEmpty then IO.FS.createDirAll f
+                return t
     | none => throw (IO.userError "no such directory")
   | "DELETE" => match file with
     | some f => IO.FS.removeFile f; return t
@@ -158,10 +159,10 @@ def answer (give : String → Bool) (lib : String) (r : Request) : IO Datum.Datu
   | k => throw (IO.userError s!"unknown request {k}")
 
 /-- Carry out the request in the mailbox at `l` and put the reply there. -/
-def serve (give : String → Bool) (lib : String) (l : Nat) (s : Store) : IO Store := do
+def serve (files : Bool) (lib : String) (l : Nat) (s : Store) : IO Store := do
   let some r := requestAt s l | return s
   let reply ← try
-      pure (Datum.Datum.cons (.sym "OK") (← answer give lib r))
+      pure (Datum.Datum.cons (.sym "OK") (← answer files lib r))
     catch e => pure (.cons (.sym "ERR") (.str (toString e)))
   let (v, s) := quoteDatum s reply
   match tableOf s (.loc l) with
@@ -172,7 +173,7 @@ def serve (give : String → Bool) (lib : String) (l : Nat) (s : Store) : IO Sto
 makes of the host. A recursion, so that nothing holds the store while the
 machine runs (see `runForms`). The bound `k` on the requests is never
 reached. -/
-def serveFrom (give : String → Bool) (lib : String) (l : Nat) :
+def serveFrom (files : Bool) (lib : String) (l : Nat) :
     Nat → Nat → State → IO (Option Outcome)
   | 0, _, _ => return none
   | k + 1, n, S => do
@@ -180,13 +181,13 @@ def serveFrom (give : String → Bool) (lib : String) (l : Nat) :
     | none => return none
     | some (.done o) => return some o
     | some (.request n s K) =>
-      serveFrom give lib l k n (Skin.resume (← serve give lib l s) K)
+      serveFrom files lib l k n (Skin.resume (← serve files lib l s) K)
 
 /-- `Skin.runForm`, with the requests that the form makes of the host carried
 out. -/
-def runServed (give : String → Bool) (lib : String) (l : Nat) (s : Store) (ρ : Env)
+def runServed (files : Bool) (lib : String) (l : Nat) (s : Store) (ρ : Env)
     (d : Datum.Datum) : IO (Option Outcome) :=
-  serveFrom give lib l 1000000000000 stepLimit (.eval (Skin.formConfig s ρ d) [])
+  serveFrom files lib l 1000000000000 stepLimit (.eval (Skin.formConfig s ρ d) [])
 
 /-- What a condition says. -/
 def conditionText (s : Store) (c : Value) : String :=
@@ -213,7 +214,7 @@ def runForms (lib path : String) (table : Option Nat) (ρ : Env) :
     let d := Skin.topForm s ρ d
     let r ← match table with
       | none => pure (Skin.runForm stepLimit s ρ d)
-      | some l => runServed (fun _ => true) lib l s ρ d
+      | some l => runServed true lib l s ρ d
     match r with
     | some (.ok _ s₁) =>
       let (out, s₂) := Skin.takeOutput s₁
@@ -244,7 +245,7 @@ def valueText (lib : String) (table : Option Nat) (s : Store) (ρ : Env) (ds : L
     let d := Skin.topForm s ρ d
     let r ← match table with
       | none => pure (Skin.runForm stepLimit s ρ d)
-      | some l => runServed (·.startsWith "lib:") lib l s ρ d
+      | some l => runServed false lib l s ρ d
     match r with
     | some (.ok v s₁) => text := prin1 s₁ v; s := s₁
     | some (.err c s₁) => return ("ERROR", conditionText s₁ c)

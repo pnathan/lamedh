@@ -766,8 +766,8 @@
 ;;; Files, standard input and the clock belong to the host (lean/Main.lean).
 ;;; A request is left in the mailbox $HOST and the throw of $K-HOST hands it to
 ;;; the runner, which puts (ok . value) or (err . message) in its place and lets
-;;; the throw return. A path that begins "lib:" names an embedded library file
-;;; and needs no capability.
+;;; the throw return. An embedded library file is a request of its own, which
+;;; needs no capability.
 ;;;
 ;;; A program must not reach the mailbox or get round a capability check, so
 ;;; the functions below take all they use as arguments of one lambda, out of
@@ -794,7 +794,7 @@
                        (ask 'read path "")))
              ;; $k-library-file
              (lambda (file)
-               (answer "require: " (ask 'read (concat "lib:" file) "")))
+               (answer "require: " (ask 'library file "")))
              ;; write-file
              (lambda (path text)
                (writable)
