@@ -58,7 +58,8 @@ def redefinedCall : Term :=
         .app (.var (.global "+")) [.quote (.int 2), .quote (.int 3)]]
 
 /-- `redefinedCall` with the call folded, as `optimize` leaves it when the
-redefinition is hidden in a function that the form calls. -/
+redefinition is hidden from it, in a function that the form calls or behind
+`set` (#1116). It does see a `setq` or `def` written in the form. -/
 def redefinedCallFolded : Term :=
   .seq [.set (.global "+") (.var (.global "*")), .quote (.int 5)]
 
@@ -80,13 +81,18 @@ def IfKnownCondition : Prop :=
 
 /-! ### Dead forms in `progn` -/
 
-/-- A form that is not last, delivers a value and leaves the store alone can
-be deleted. This covers literals, bound variables and `eq`, `null` and
-`atom` of them; not `cons`, `list` or `lambda`, which allocate. -/
+/-- A form that is not last can be deleted if, in the store that the forms
+before it leave, it delivers a value and changes nothing. Literals, quoted
+atoms and bound variables do. `is_total` also deletes `cons`, `list` and
+`lambda`, which allocate, and calls of `eq`, `not`, `null` and `atom`:
+no statement here shows that those leave the store alone. -/
 def PrognDropsSilent : Prop :=
-  ∀ (n : Nat) (s : Store) (ρ : Env) (t t' : Term) (rest : List Term) (v : Value),
-    eval (n + 1) s ρ t = .ok v s →
-    eval (n + 2) s ρ (.seq (t :: t' :: rest)) = eval (n + 2) s ρ (.seq (t' :: rest))
+  ∀ (n : Nat) (s : Store) (ρ : Env) (pre : List Term) (t t' : Term) (rest : List Term),
+    (∀ (vs : List Value) (s₁ : Store),
+      evalArgs (fun s u => eval (n + 1) s ρ u) s pre = .ok vs s₁ →
+        ∃ v, eval (n + 1) s₁ ρ t = .ok v s₁) →
+    eval (n + 2) s ρ (.seq (pre ++ t :: t' :: rest))
+      = eval (n + 2) s ρ (.seq (pre ++ t' :: rest))
 
 /-- `(progn x)` is `x`, one bound lower. -/
 def PrognSingle : Prop :=

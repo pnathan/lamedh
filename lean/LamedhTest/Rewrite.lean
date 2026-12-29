@@ -18,10 +18,45 @@ theorem prognSingle : PrognSingle := by
   intro n s ρ t
   simp [eval, evalSeq]
 
+theorem evalSeq_drop (ev : Store → Term → Outcome) (t t' : Term) (rest : List Term) :
+    ∀ (pre : List Term) (s : Store),
+      (∀ vs s₁, evalArgs ev s pre = .ok vs s₁ → ∃ v, ev s₁ t = .ok v s₁) →
+      evalSeq ev s (pre ++ t :: t' :: rest) = evalSeq ev s (pre ++ t' :: rest) := by
+  intro pre
+  induction pre with
+  | nil =>
+    intro s h
+    obtain ⟨v, hv⟩ := h [] s rfl
+    simp only [List.nil_append, evalSeq, hv]
+  | cons a pre ih =>
+    intro s h
+    have split : ∀ (x y : Term) (ys : List Term),
+        evalSeq ev s (a :: (pre ++ x :: y :: ys)) =
+          match ev s a with
+          | .ok _ s₁ => evalSeq ev s₁ (pre ++ x :: y :: ys)
+          | o => o := by
+      intro x y ys
+      cases pre <;> rfl
+    have split' : ∀ (x : Term) (ys : List Term),
+        evalSeq ev s (a :: (pre ++ x :: ys)) =
+          match ev s a with
+          | .ok _ s₁ => evalSeq ev s₁ (pre ++ x :: ys)
+          | o => o := by
+      intro x ys
+      cases pre <;> rfl
+    rw [List.cons_append, List.cons_append, split, split']
+    cases ha : ev s a with
+    | ok w s₁ =>
+      refine ih s₁ (fun vs s₂ hp => ?_)
+      exact h (w :: vs) s₂ (by simp only [evalArgs, ha, hp])
+    | err _ _ => rfl
+    | throw _ _ _ => rfl
+    | outOfFuel => rfl
+
 theorem prognDropsSilent : PrognDropsSilent := by
-  intro n s ρ t t' rest v h
+  intro n s ρ pre t t' rest h
   rw [eval, eval]
-  simp only [evalSeq, h]
+  exact evalSeq_drop _ t t' rest pre s h
 
 theorem ifKnownCondition : IfKnownCondition := by
   intro n s ρ c a b v h
@@ -193,7 +228,9 @@ theorem foldNeedsPrimitive : FoldNeedsPrimitive := by
 /-! The condition of `foldArithmetic` holds in the initial world, so the
 theorem is not empty there. -/
 
-example : (lookup World.init.1 World.init.2 (.global "+") matches .ok (.loc _) _) = true := by
+example : (match lookup World.init.1 World.init.2 (.global "+") with
+    | .ok (.loc l) _ => (World.init.1.cells l matches some (.prim .add))
+    | _ => false) = true := by
   decide
 
 example : okVal (evalTop 3 (.app (.var (.global "/")) [.quote (.int (-7)), .quote (.int 2)]))

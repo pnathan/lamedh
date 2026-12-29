@@ -13,7 +13,8 @@ Lamedh programs.
   `LamedhTest/Skin.lean` applies that to each top-level form of a program.
   Five are in `Lamedh/Spec/Rewrite.lean` and are about the rewrites of
   `src/optimizer.rs` (constant folding, a literal condition of `if`, dead
-  forms of `progn`), with the condition each needs.
+  forms of `progn` that neither allocate nor call), with the condition each
+  needs.
 - **Tested** against the Rust reference: the primitives, the surface reader
   and the Skin. `conformance/ports/run-lean.py` runs the 39 conformance cases
   that elaborate to Core; `conformance/ports/run-skin.py` runs the 55 programs
