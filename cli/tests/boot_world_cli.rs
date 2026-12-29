@@ -170,3 +170,28 @@ fn repl_help_autoloads_help_system_and_banner_names_version() {
     assert_ne!(code, Some(0));
     assert!(err.contains("defined by library HELP-SYSTEM"), "{err}");
 }
+
+/// `tests/test_examples.rs` evaluates the examples with the whole library
+/// loaded, so only this run notices a missing `require`.
+#[test]
+fn every_example_runs_from_the_standard_startup() {
+    let root = concat!(env!("CARGO_MANIFEST_DIR"), "/..");
+    let mut failed = Vec::new();
+    for entry in std::fs::read_dir(format!("{root}/examples")).unwrap() {
+        let main = entry.unwrap().path().join("main.lisp");
+        if !main.is_file() {
+            continue;
+        }
+        let out = Command::new(env!("CARGO_BIN_EXE_lamedh"))
+            .current_dir(root)
+            .arg(&main)
+            .stdin(std::process::Stdio::null())
+            .output()
+            .unwrap();
+        if !out.status.success() {
+            let err = String::from_utf8_lossy(&out.stderr);
+            failed.push(format!("{}: {err}", main.display()));
+        }
+    }
+    assert!(failed.is_empty(), "{}", failed.join("\n"));
+}

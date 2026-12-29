@@ -16,7 +16,8 @@
   The dispatch protocols are in the Prelude: `defprotocol`, `definstance`,
   `implements!`, `implements-p`, and `length`, `map`, `for-each`, `filter`,
   `ref`, `put!` and `copy`. `(require 'protocols)` still works and does
-  nothing. New: `prelude` is a library name
+  nothing, so it no longer brings in `variants` or `modules` as a side effect;
+  `(require-reload 'protocols)` reports an unknown module. New: `prelude` is a library name
   (`--naked --library prelude`). `--prelude` is now the default and still
   accepted; it now includes the portable checker. The Rust `with_core` and
   `with_stdlib` constructors are unchanged, as are `--mcp` and the WebAssembly
