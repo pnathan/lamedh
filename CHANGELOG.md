@@ -7,6 +7,12 @@
   canonical-symbol path is unchanged, and roots in a different namespace
   still take their own guard. No observable change.
 
+- Redefining a standard form (a builtin operator or a special-form name) now
+  prints a warning on stderr: `Redefining standard forms will cause surprising
+  and probably buggy behavior`. The definition still takes effect. `optimize`
+  assumes these names keep their meaning while the form runs; that defect stays
+  open (#1116).
+
 - **A list used as a hash key is walked once (#1092).** A cons cell keeps the
   hash of its structure from the first time it is asked for, so hashing the
   same list again in `gethash`, `sethash` or `hash-code` takes constant time
