@@ -1762,9 +1762,10 @@ pub enum LispVal {
     /// would silently mutate every value sharing that sub-structure — parser
     /// output, captured closure bodies, quasiquote templates, macro-expansion
     /// inputs. If mutating list ops are ever added, do not mutate through the
-    /// shared pointer: use copy-on-write at the mutation point (e.g.
-    /// `Rc::make_mut`), rebuild the spine being mutated, or gate destructive
-    /// ops behind a distinct `Rc<RefCell<…>>` cell type.
+    /// shared pointer: rebuild the spine being mutated, or gate destructive
+    /// ops behind a distinct `Rc<RefCell<…>>` cell type. A cell also caches
+    /// its hash, so assigning to `car` or `cdr` of a cell that has been
+    /// hashed, even through `Rc::make_mut`, leaves the cache wrong.
     Cons(Shared<ConsCell>),
     /// The empty list / boolean false.  `()` and `NIL` are the same object.
     Nil,
@@ -3046,7 +3047,8 @@ impl Clone for ConsCell {
         ConsCell {
             car: self.car.clone(),
             cdr: self.cdr.clone(),
-            hash: AtomicU64::new(self.hash.load(Relaxed)),
+            // A clone is often made to be edited, so it starts unhashed.
+            hash: AtomicU64::new(0),
         }
     }
 }
@@ -3066,8 +3068,10 @@ impl ConsCell {
     ///
     /// SipHash, because the value stands for the whole structure inside a
     /// hash table's own hasher: two keys with the same word here collide
-    /// there too, so it must be hard to construct such a pair. The keys are
-    /// fixed, so that `hash-code` of a list does not vary between runs.
+    /// there too, so finding such a pair by inverting the mixing step must
+    /// not be possible. (Atoms are still fed to the hasher without a type
+    /// tag, as before.) The keys are fixed, so that the hash of a list of
+    /// numbers or strings does not vary between runs.
     fn structural_hash(&self) -> u64 {
         let cached = self.hash.load(Relaxed);
         if cached != 0 {

@@ -2,7 +2,8 @@
 
 - **A list used as a hash key is walked once (#1092).** A cons cell keeps the
   hash of its structure from the first time it is asked for, so hashing the
-  same list again in `gethash`, `sethash` or `hash-code` takes constant time,
+  same list again in `gethash`, `sethash` or `hash-code` takes constant time
+  (under a fuel budget the key is still walked to price the call),
   and hashing a long list no longer recurses once per element. Matching a key
   against an `EQUAL` list built separately still compares the two element by
   element. Each cons cell grows by 8 bytes. `hash-code` of a list returns a different number
