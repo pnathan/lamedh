@@ -18,6 +18,7 @@ fn stderr_of(args: &[&str]) -> String {
 fn redefining_a_standard_form_warns() {
     for (program, name) in [
         ("(setq + *)", "+"),
+        ("(defdynamic car 5)", "CAR"),
         ("(set (quote car) cdr)", "CAR"),
         ("(def not (lambda (x) x))", "NOT"),
         ("(defun cons (a b) a)", "CONS"),

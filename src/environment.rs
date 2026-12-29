@@ -142,7 +142,7 @@ fn fence_locks(sym: &Symbol) -> bool {
 /// Warn when a global write replaces a standard form: a builtin operator, or
 /// any value given to a special form's name (#1116). `OPTIMIZE` assumes these
 /// keep their meaning. The write itself still happens.
-fn warn_if_standard(sym: &Symbol, new: &LispVal) {
+pub(crate) fn warn_if_standard(sym: &Symbol, new: &LispVal) {
     let builtin_replaced = matches!(&sym.value, Some(LispVal::Builtin(old))
         if !matches!(new, LispVal::Builtin(new) if new == old));
     if (builtin_replaced || sym.special_form.is_some()) && !crate::boot::in_embedded_load() {
