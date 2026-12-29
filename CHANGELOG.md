@@ -23,6 +23,14 @@
   `with_stdlib` constructors are unchanged, as are `--mcp` and the WebAssembly
   playground.
 
+- **Lean Lamedh writes, lists and deletes files and has a clock (#1017).**
+  `write-file`, `directory-p`, `directory-files`, `create-directory`,
+  `delete-file` and `monotonic-micros` work as in Rust, with the same
+  capabilities and fuel prices, so `write-sexpr-file` and `time` work. Files,
+  standard input and the clock are now requests that the machine makes of its
+  runner: a form is no longer evaluated again for each file it reads, and a
+  file that was rewritten is read anew. Threads are not modelled (#1112).
+
 - **Lean Lamedh has `float32` (#1017, #425).** Literals such as `1.5f0`,
   `float32`, `float32p`, arithmetic that rounds to binary32 and
   `(typed-array n 'float32)` behave as in Rust. Core gains a `float32` value.

@@ -49,50 +49,57 @@ def bound : Nat := 10000
 /-- The step limit of a run: far more than any run reaches. -/
 def stepLimit : Nat := 1000000000000000
 
-/-! ## Files
+/-! ## The host
 
-Files are an input of the run. A program sees them through the hash table
-bound to `$HOST-FILES` in the global frame, which the Skin reads: path to
-text, `ABSENT`, or `UNREADABLE` (there, but not text). The runner keeps the
-location of the table and removes its name before a program runs. A form that asks for a path that is not there marks it
-`WANTED`; the runner adds the file to the store the form started in and
-evaluates the form again. Core's semantics is unchanged: a run is a function
-of its initial store, which holds the files it reads. -/
+A program reaches files, standard input and the clock by asking the runner. The
+Skin puts the request `(WANTED kind a b)` in the mailbox, the hash table bound
+to `$HOST` in the global frame, and throws `$K-HOST`. The runner stops the
+machine there, carries the request out, puts `(OK . value)` or `(ERR .
+message)` in its place and lets the `throw` return. Core's semantics is
+unchanged: between two requests a run is the machine of `Lamedh.CEK`, and the
+answers are inputs of the run. The runner keeps the location of the mailbox and
+removes its name before a program runs. -/
 
-/-- The global frame's name for the file table. -/
-def filesName : String := "$HOST-FILES"
+/-- The global frame's name for the mailbox. -/
+def mailboxName : String := "$HOST"
 
-/-- The location of the file table of the world `ρ`. -/
-def fileTable (s : Store) (ρ : Env) : Option Nat :=
+/-- The location of the mailbox of the world `ρ`. -/
+def mailbox (s : Store) (ρ : Env) : Option Nat :=
   match s.cells ρ with
-  | some (.env bs _) => (bs.lookup filesName).bind fun v => (tableOf s v).map Prod.fst
+  | some (.env bs _) => (bs.lookup mailboxName).bind fun v => (tableOf s v).map Prod.fst
   | _ => none
 
-/-- Remove the file table's name from the global frame, so that no program
-can read or change it. -/
-def hideTable (s : Store) (ρ : Env) : Store :=
+/-- Remove the mailbox's name from the global frame, so that no program can
+read or change it. -/
+def hideMailbox (s : Store) (ρ : Env) : Store :=
   match s.cells ρ with
   | some (.env bs link) =>
-    s.set ρ (.env (bs.map fun (x, v) => if x == filesName then (x, .nil) else (x, v)) link)
+    s.set ρ (.env (bs.map fun (x, v) => if x == mailboxName then (x, .nil) else (x, v)) link)
   | _ => s
 
-/-- What a form asks the runner for. -/
-inductive Want where
-  /-- The file at a path. -/
-  | file (path : String)
-  /-- Line `n` of standard input, which `read` takes. -/
-  | line (n : BitVec 64)
+/-- What a program asks the runner for. -/
+structure Request where
+  kind : String
+  path : String
+  text : String
 
-/-- The entries that are marked `WANTED`: a string key is a path, an integer
-key a line of standard input. -/
-def wanted (s : Store) (table : Option Nat) : List Want :=
-  match table.bind fun l => tableOf s (.loc l) with
-  | some (_, t) => t.filterMap fun (k, v) =>
-    if v != .sym "WANTED" then none
-    else match k with
-      | .int n => some (.line n)
-      | _ => (strOf s k).map .file
-  | none => []
+/-- The request in the mailbox at `l`, if there is one. -/
+def requestAt (s : Store) (l : Nat) : Option Request := do
+  let (_, t) ← tableOf s (.loc l)
+  let (_, v) ← t.head?
+  let (w, v) ← pair v
+  guard (w == .sym "WANTED")
+  let (kind, v) ← pair v
+  let (a, v) ← pair v
+  let (b, _) ← pair v
+  let .sym kind := kind | none
+  some ⟨kind, (strOf s a).getD "", (strOf s b).getD ""⟩
+where
+  pair : Value → Option (Value × Value)
+    | .loc c => match s.cells c with
+      | some (.cons x y) => some (x, y)
+      | _ => none
+    | _ => none
 
 /-- The bytes of the next line of `h` with its newline, empty at the end. Read
 a byte at a time: `getLine` would replace bytes that are not UTF-8. The bound
@@ -106,59 +113,80 @@ def lineBytes (h : IO.FS.Stream) : IO ByteArray := do
     if b.get! 0 == 10 then break
   return acc
 
-/-- Enter the next line of standard input, line `n`, in the table: `""` at its
-end, `UNREADABLE` if it is not text. -/
-def supplyLine (table : Nat) (s : Store) (n : BitVec 64) : IO Store := do
-  let bytes ← try lineBytes (← IO.getStdin) catch _ => pure ByteArray.empty
-  let (v, s) := match String.fromUTF8? bytes with
-    | some x => let (l, s) := s.alloc (.str x); (Value.loc l, s)
-    | none => (.sym "UNREADABLE", s)
-  match tableOf s (.loc table) with
-  | some (l, t) => return s.set l (.table (tablePut s (.int n) v t))
-  | none => return s
-
-/-- Enter the file at `path` in the table. `lib:NAME` is the library file
-`NAME` in `lib`; `NAME` is a file name, not a path. -/
-def supply (lib : String) (table : Nat) (s : Store) (path : String) : IO Store := do
-  let name := (path.drop 4).toString
-  let file :=
-    if path.startsWith "lib:" then
+/-- The answer to `r`. `give` says which paths the run may see; `lib:NAME` is
+the library file `NAME` in `lib`, where `NAME` is a file name, not a path. A
+failure of the host is thrown. -/
+def answer (give : String → Bool) (lib : String) (r : Request) : IO Datum.Datum := do
+  let flag := fun (b : Bool) => if b then Datum.Datum.sym "T" else .nil
+  let t := Datum.Datum.sym "T"
+  let file : Option String :=
+    if !give r.path then none
+    else if r.path.startsWith "lib:" then
+      let name := (r.path.drop 4).toString
       if name.contains '/' then none else some s!"{lib}/{name}"
-    else some path
-  let mut text : Option String := none
-  let mut there := false
-  if let some f := file then
-    there ← System.FilePath.pathExists f
-    text ← try pure (some (← IO.FS.readFile f)) catch _ => pure none
-  let (k, s) := s.alloc (.str path)
-  let (v, s) := match text with
-    | some x => let (l, s) := s.alloc (.str x); (Value.loc l, s)
-    | none => (.sym (if there then "UNREADABLE" else "ABSENT"), s)
-  match tableOf s (.loc table) with
-  | some (l, t) => return s.set l (.table (tablePut s (.loc k) v t))
+    else some r.path
+  match r.kind with
+  | "LINE" =>
+    let bytes ← try lineBytes (← IO.getStdin) catch _ => pure ByteArray.empty
+    match String.fromUTF8? bytes with
+    | some x => return .str x
+    | none => throw (IO.userError "stream did not contain valid UTF-8")
+  | "CLOCK" => return .int ((← IO.monoNanosNow) / 1000)
+  | "EXISTS" => match file with
+    | some f => return flag (← System.FilePath.pathExists f)
+    | none => return .nil
+  | "READ" => match file with
+    | some f => return .str (← IO.FS.readFile f)
+    | none => throw (IO.userError "no such file")
+  | "WRITE" => match file with
+    | some f => IO.FS.writeFile f r.text; return t
+    | none => throw (IO.userError "no such file")
+  | "DIRECTORY-P" => match file with
+    | some f => return flag (← System.FilePath.isDir f)
+    | none => return .nil
+  | "LIST" => match file with
+    | some f =>
+      let names := ((← System.FilePath.readDir f).map (·.fileName)).qsort (· < ·)
+      return names.foldr (fun n ds => .cons (.str n) ds) .nil
+    | none => throw (IO.userError "no such directory")
+  | "MKDIR" => match file with
+    | some f => IO.FS.createDirAll f; return t
+    | none => throw (IO.userError "no such directory")
+  | "DELETE" => match file with
+    | some f => IO.FS.removeFile f; return t
+    | none => throw (IO.userError "no such file")
+  | k => throw (IO.userError s!"unknown request {k}")
+
+/-- Carry out the request in the mailbox at `l` and put the reply there. -/
+def serve (give : String → Bool) (lib : String) (l : Nat) (s : Store) : IO Store := do
+  let some r := requestAt s l | return s
+  let reply ← try
+      pure (Datum.Datum.cons (.sym "OK") (← answer give lib r))
+    catch e => pure (.cons (.sym "ERR") (.str (toString e)))
+  let (v, s) := quoteDatum s reply
+  match tableOf s (.loc l) with
+  | some (l, t) => return s.set l (.table (tablePut s (.int 0) v t))
   | none => return s
 
-/-- `Skin.runForm`, with every file the form asks for that `give` allows. -/
-def runSupplied (give : String → Bool) (lib : String) (table : Option Nat) (s : Store) (ρ : Env)
-    (d : Datum.Datum) : IO (Option Outcome) := do
-  let mut s := s
-  for _ in [0:1000000000] do
-    let r := Skin.runForm stepLimit s ρ d
-    let paths := match r with
-      | some (.ok _ s₁) | some (.err _ s₁) | some (.throw _ _ s₁) => wanted s₁ table
-      | _ => []
-    let paths := paths.filter fun
-      | .file p => give p
-      | .line _ => true
-    match table with
-    | some l =>
-      if paths.isEmpty then return r
-      for p in paths do
-        s ← match p with
-          | .file p => supply lib l s p
-          | .line n => supplyLine l s n
-    | none => return r
-  return none
+/-- Run the machine from `S` with `n` steps, and carry out the requests it
+makes of the host. A recursion, so that nothing holds the store while the
+machine runs (see `runForms`). The bound `k` on the requests is never
+reached. -/
+def serveFrom (give : String → Bool) (lib : String) (l : Nat) :
+    Nat → Nat → State → IO (Option Outcome)
+  | 0, _, _ => return none
+  | k + 1, n, S => do
+    match Skin.runToStop (fun s => (requestAt s l).isSome) n S with
+    | none => return none
+    | some (.done o) => return some o
+    | some (.request n s K) =>
+      serveFrom give lib l k n (Skin.resume (← serve give lib l s) K)
+
+/-- `Skin.runForm`, with the requests that the form makes of the host carried
+out. -/
+def runServed (give : String → Bool) (lib : String) (l : Nat) (s : Store) (ρ : Env)
+    (d : Datum.Datum) : IO (Option Outcome) :=
+  serveFrom give lib l 1000000000000 stepLimit (.eval (Skin.formConfig s ρ d) [])
 
 /-- What a condition says. -/
 def conditionText (s : Store) (c : Value) : String :=
@@ -177,8 +205,7 @@ def fail (path : String) (s : Store) (m : String) : IO (Except UInt32 Store) := 
 completes. `error n` when the run is over with exit status `n`: after `(exit
 n)`, or 1 after an error, which is reported on stderr. A recursion and not a
 `for` loop: a loop keeps a second reference to the store across the call, so
-that the whole store is copied at each form. Without a file table nothing else
-holds the store either; with one, `runSupplied` keeps it to run a form again. -/
+that the whole store is copied at each form. -/
 def runForms (lib path : String) (table : Option Nat) (ρ : Env) :
     List Datum.Datum → Store → IO (Except UInt32 Store)
   | [], s => return .ok s
@@ -186,7 +213,7 @@ def runForms (lib path : String) (table : Option Nat) (ρ : Env) :
     let d := Skin.topForm s ρ d
     let r ← match table with
       | none => pure (Skin.runForm stepLimit s ρ d)
-      | some _ => runSupplied (fun _ => true) lib table s ρ d
+      | some l => runServed (fun _ => true) lib l s ρ d
     match r with
     | some (.ok _ s₁) =>
       let (out, s₂) := Skin.takeOutput s₁
@@ -214,7 +241,11 @@ def valueText (lib : String) (table : Option Nat) (s : Store) (ρ : Env) (ds : L
   let mut s := s
   let mut text := ""
   for d in ds do
-    match ← runSupplied (·.startsWith "lib:") lib table s ρ (Skin.topForm s ρ d) with
+    let d := Skin.topForm s ρ d
+    let r ← match table with
+      | none => pure (Skin.runForm stepLimit s ρ d)
+      | some l => runServed (·.startsWith "lib:") lib l s ρ d
+    match r with
     | some (.ok v s₁) => text := prin1 s₁ v; s := s₁
     | some (.err c s₁) => return ("ERROR", conditionText s₁ c)
     | some (.throw tag _ s₁) => 
@@ -257,9 +288,9 @@ def runFiles (argv : List String) : IO UInt32 := do
     match ← runFile lib p none ρ s with
     | .ok s₁ => s := s₁
     | .error n => return n
-  -- The table exists once the Skin is loaded.
-  let table := fileTable s ρ
-  s := hideTable s ρ
+  -- The mailbox exists once the Skin is loaded.
+  let table := mailbox s ρ
+  s := hideMailbox s ρ
   if !args.isEmpty then
     match Skin.runForm stepLimit s ρ (argvForm args) with
     | some (.ok _ s₁) => s := s₁

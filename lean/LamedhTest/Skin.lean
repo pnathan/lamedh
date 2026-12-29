@@ -29,6 +29,37 @@ theorem runForm_sound {n : Nat} {s : Store} {ρ : Env} {d : Datum.Datum} {r : Ou
   have g := CEK.quoteDatum_good d hs
   exact ⟨i, CEK.machineSound i _ _ _ _ ⟨g.1, g.2.isEnv hρ⟩ hi⟩
 
+/-- The machine reaches, from `S` in `i` steps, what `runToStop` reports: its
+end, or a `throw` of `hostTag`. -/
+def Reached (i : Nat) (S : State) : Stop → Prop
+  | .done o => steps i S = .ret o []
+  | .request _ s K => ∃ v, steps i S = .ret (.ok v s) (.throwVal (.sym hostTag) :: K)
+
+theorem Reached.step {i : Nat} {S : State} {x : Stop} (h : Reached i (step S) x) :
+    Reached (i + 1) S x := by
+  cases x <;> exact h
+
+/-- So between two requests of the host, a run is the machine. -/
+theorem runToStop_steps {asks : Store → Bool} : ∀ {n : Nat} {S : State} {x : Stop},
+    runToStop asks n S = some x → ∃ i, Reached i S x := by
+  intro n
+  induction n with
+  | zero => intro S x h; cases h
+  | succ n ih =>
+    intro S x h
+    have next : ∀ {T : State}, runToStop asks n (step T) = some x → ∃ i, Reached i T x :=
+      fun h => have ⟨i, hi⟩ := ih h; ⟨i + 1, hi.step⟩
+    simp only [runToStop] at h
+    split at h
+    · cases h; exact ⟨0, rfl⟩
+    · split at h
+      · rename_i ht
+        cases h
+        simp only [Bool.and_eq_true, beq_iff_eq] at ht
+        exact ⟨0, _, by rw [← ht.1]; rfl⟩
+      · exact next h
+    · exact next h
+
 /-! ## The reader
 
 Each comment gives the form the reference prints. -/
