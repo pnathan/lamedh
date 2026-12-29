@@ -72,7 +72,8 @@ standard library and optional library (decision of 2026-12-25).
 
 - A layer uses only the layers beneath it. Everything above Core except the
   optional library therefore uses only what Core specifies, which is what
-  lets another implementation reuse it.
+  lets another implementation reuse it. The exception is `spawn`
+  (`lib/22-guard.lisp`), which calls the optional thread primitives (Part XI).
 - Any function in any layer may be implemented natively by a host. A native
   version does not change what a program can observe
   ([Observational equivalence](#observational-equivalence)).
