@@ -106,6 +106,35 @@ fn current_environment_includes_globals() {
 }
 
 #[test]
+fn current_environment_uses_the_nearest_binding() {
+    let env = env_with_stdlib();
+    assert_eq!(
+        eval_line(
+            "(progn (def ce-shadow 1)
+                    (let ((nearest (let ((ce-shadow 2))
+                                     (gethash (current-environment) 'ce-shadow))))
+                      (list nearest ce-shadow)))",
+            &env
+        ),
+        "(2 1)"
+    );
+}
+
+#[test]
+fn current_environment_preserves_uninterned_binding_keys() {
+    let env = env_with_stdlib();
+    assert_eq!(
+        eval_line(
+            "(let ((g (gensym)))
+               (eval `(let ((,g 42))
+                        (gethash (current-environment) ',g))))",
+            &env
+        ),
+        "42"
+    );
+}
+
+#[test]
 fn unbound_global_errors() {
     let env = env_with_stdlib();
     assert_eq!(
@@ -125,4 +154,22 @@ fn recursion_through_global_cell() {
         ),
         "720"
     );
+}
+
+#[test]
+fn all_bindings_prefers_the_inner_of_two_same_named_symbols() {
+    use lamedh::LispVal;
+    use lamedh::environment::Environment;
+
+    let env = env_with_stdlib();
+    let inner = env.gensym();
+    let (name, id) = {
+        let s = inner.borrow();
+        (s.name.clone(), s.id)
+    };
+    env.set(name.clone(), LispVal::Number(1));
+    let child = Environment::new_child(&env);
+    child.set_id(id, LispVal::Number(2));
+
+    assert_eq!(child.all_bindings()[&name], LispVal::Number(2));
 }

@@ -1,5 +1,16 @@
 # v0.6.0 — unreleased
 
+- **`current-environment` reuses binding symbols and skips hidden values (#1103).**
+  A single visible-binding walk now applies child shadowing before cloning,
+  avoiding recursive parent-map construction and clones of shadowed values.
+  `current-environment` sorts those existing symbols by name and inserts them
+  directly instead of cloning every name and re-interning it; uninterned
+  binding keys therefore keep their identity, and a gensym binding is no longer
+  filed under the interned symbol of the same name. The public `all_bindings()`
+  name-keyed API is preserved. Producing an owned snapshot still shallow-clones
+  each visible `LispVal` handle, and the documented name ordering remains
+  O(n log n).
+
 - **`substring` slices UTF-8 directly instead of collecting characters (#1097).**
   The builtin no longer allocates a `Vec<char>` proportional to the source
   string. `char_indices` lookups locate the requested byte offsets and stop at
