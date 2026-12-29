@@ -1,5 +1,10 @@
 # v0.6.0 — unreleased
 
+- Redefining a standard form (a builtin operator or a special-form name) now
+  prints a warning on stderr: `Redefining standard forms will cause surprising
+  and probably buggy behavior`. The definition still takes effect. `optimize`
+  assumes these names keep their meaning while the form runs; that defect stays
+  open (#1116).
 - **String builtins borrow instead of clone (#1093).** The `get_str` helper in
   `apply_string_lib` now returns `&str` instead of `String`, eliminating a full
   heap allocation on every string builtin call (`string-length*`, `substring`,
