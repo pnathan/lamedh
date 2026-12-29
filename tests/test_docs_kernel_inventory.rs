@@ -32,6 +32,10 @@ const OPTIONAL: &[&str] = &[
     "43-tls.lisp",
 ];
 
+/// Names of the optional library that a standard library file calls: threads
+/// and channels (KERNEL.md Part I; modelling them in Lean is #1112).
+const OPTIONAL_NAMES: &[&str] = &["CHANNEL-RECV", "SPAWN-THREAD"];
+
 fn root(path: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(path)
 }
@@ -261,6 +265,8 @@ fn table() -> String {
     let mut rows: Vec<_> = uses
         .iter()
         .map(|(name, (layer, files))| {
+            let optional = OPTIONAL_NAMES.contains(&name.as_str());
+            let layer = if optional { &2 } else { layer };
             let lean = if core.contains(name) {
                 "core"
             } else if skin.contains(name) {

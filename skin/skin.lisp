@@ -763,79 +763,111 @@
 ;; Evaluate FORMS in order in E, for a program.
 (def $k-parts (lambda (forms e) ($k-eval (cons 'progn forms) ($pay-as 'parts e))))
 
-;;; Files are an input of the run (lean/Main.lean, #1021). $HOST-FILES maps a
-;;; path to its text, to ABSENT when the host has no such file, or to
-;;; UNREADABLE when it has one that is not text. A path that is not there is
-;;; marked WANTED and the form is left by a throw, which no handler takes; the
-;;; runner then supplies the file and evaluates that form again from the store
-;;; it started in, so the result is that of a run that had the file from the
-;;; start. A path that begins "lib:" names an embedded library file and needs
-;;; no capability.
+;;; Files, standard input and the clock belong to the host (lean/Main.lean).
+;;; A request is left in the mailbox $HOST and the throw of $K-HOST hands it to
+;;; the runner, which puts (ok . value) or (err . message) in its place and lets
+;;; the throw return. An embedded library file is a request of its own, which
+;;; needs no capability.
 ;;;
-;;; A program must not reach the table or get round the capability check, so
+;;; A program must not reach the mailbox or get round a capability check, so
 ;;; the functions below take all they use as arguments of one lambda, out of
 ;;; reach of a redefinition, and the runner removes the global binding of the
-;;; table before a program runs.
+;;; mailbox before a program runs.
 
-(def $host-files (make-hash-table))
-(def $k-file-functions
-  ((lambda (table allowed gethash sethash stringp eq error concat)
-     ((lambda (host-file)
-        ((lambda (check)
+(def $host (make-hash-table))
+(def $k-host-functions
+  ((lambda (mailbox allowed gethash sethash list car cdr stringp $k-null eq
+            error concat show parse)
+     ((lambda (ask)
+        ((lambda (answer readable writable path-arg)
            (list
+             ;; file-exists-p
              (lambda (path)
-               (check)
-               (if (stringp path)
-                   (if (host-file path) t ())
-                   (error "FILE-EXISTS-P: expected a string")))
+               (readable)
+               (path-arg path "FILE-EXISTS-P")
+               (answer "file-exists-p: " (ask 'exists path "")))
+             ;; read-file
              (lambda (path)
-               (check)
-               (if (stringp path)
-                   ((lambda (text)
-                      (if (stringp text) text
-                          (error (concat "read-file: cannot read " path))))
-                    (host-file path))
-                   (error "READ-FILE: expected a string")))
-             (lambda (file) (host-file (concat "lib:" file)))))
+               (readable)
+               (path-arg path "READ-FILE")
+               (answer (concat "read-file: cannot read " path ": ")
+                       (ask 'read path "")))
+             ;; $k-library-file
+             (lambda (file)
+               (answer "require: " (ask 'library file "")))
+             ;; write-file
+             (lambda (path text)
+               (writable)
+               (path-arg path "WRITE-FILE")
+               (if (stringp text) t
+                   (error (concat "WRITE-FILE: content must be a string, got "
+                                  (show text))))
+               (answer "write-file: " (ask 'write path text)))
+             ;; directory-p
+             (lambda (path)
+               (readable)
+               (path-arg path "DIRECTORY-P")
+               (answer "directory-p: " (ask 'directory-p path "")))
+             ;; directory-files
+             (lambda (path)
+               (readable)
+               (path-arg path "DIRECTORY-FILES")
+               (answer "directory-files: " (ask 'list path "")))
+             ;; create-directory
+             (lambda (path)
+               (writable)
+               (path-arg path "CREATE-DIRECTORY")
+               (answer "create-directory: " (ask 'mkdir path "")))
+             ;; delete-file
+             (lambda (path)
+               (writable)
+               (path-arg path "DELETE-FILE")
+               (answer "delete-file: " (ask 'delete path "")))
+             ;; monotonic-micros
+             (lambda args
+               (if ($k-null args) ()
+                   (error "monotonic-micros takes no arguments"))
+               (answer "monotonic-micros: " (ask 'clock "" "")))
+             ;; read
+             (lambda args
+               (if (allowed "IO") ()
+                   (error "IO capability is not enabled (grant it via --capability IO or the host API)"))
+               (if ($k-null args) () (error "read takes no arguments"))
+               (parse (answer "Failed to read input: " (ask 'line "" ""))))))
+         (lambda (context reply)
+           (if (eq (car reply) 'ok) (cdr reply)
+               (error (concat context (cdr reply)))))
          (lambda ()
            (if (allowed "READ-FS") t
-               (error "READ-FS capability is not enabled (grant it via --capability READ-FS or the host API)")))))
-      (lambda (path)
-        ((lambda (text)
-           (if (stringp text) text
-               (if (eq text 'absent) ()
-                   (if (eq text 'unreadable) 'unreadable
-                       (progn (sethash table path 'wanted)
-                              (throw '$k-want-file ()))))))
-         (gethash table path)))))
-   $host-files $k-allowed-p gethash sethash stringp eq error concat))
-(def file-exists-p (car $k-file-functions))
-(def read-file (car (cdr $k-file-functions)))
-(def $k-library-file (car (cdr (cdr $k-file-functions))))
-;; READ: the datum on the next line of standard input. The line comes through
-;; the file table, under its number, so that a form that is evaluated again
-;; reads the line it read before.
-(def read
-  ((lambda (table allowed gethash sethash stringp $k-null eq error concat plus parse next)
-     (lambda args
-       (if (allowed "IO") ()
-           (error "IO capability is not enabled (grant it via --capability IO or the host API)"))
-       (if ($k-null args) () (error "read takes no arguments"))
-       ((lambda (text)
-          (if (stringp text)
-              (progn (setq next (plus next 1)) (parse text))
-              (if (eq text 'unreadable)
-                  (progn (setq next (plus next 1))
-                         (error "Failed to read input: stream did not contain valid UTF-8"))
-                  (progn (sethash table next 'wanted) (throw '$k-want-file ())))))
-        (gethash table next))))
-   $host-files $k-allowed-p gethash sethash stringp $k-null eq error concat +
+               (error "READ-FS capability is not enabled (grant it via --capability READ-FS or the host API)")))
+         (lambda ()
+           (if (allowed "CREATE-FS") t
+               (error "CREATE-FS capability is not enabled (grant it via --capability CREATE-FS or the host API)")))
+         (lambda (path name)
+           (if (stringp path) t
+               (error (concat name ": path must be a string, got "
+                              (show path)))))))
+      (lambda (kind path text)
+        (sethash mailbox 0 (list 'wanted kind path text))
+        (throw '$k-host ())
+        (gethash mailbox 0))))
+   $host $k-allowed-p gethash sethash list car cdr stringp $k-null eq error concat prin1-to-string
+   ;; The datum that READ takes from a line.
    ((lambda (read-datum message error concat)
       (lambda (text)
         (handler-case (read-datum text)
           (error (c) (error (concat "Failed to parse input: " (message c)))))))
-    read-from-string error-message error concat)
-   0))
+    read-from-string error-message error concat)))
+(def file-exists-p (car $k-host-functions))
+(def read-file (car (cdr $k-host-functions)))
+(def $k-library-file (car (cdr (cdr $k-host-functions))))
+(def write-file (car (cdr (cdr (cdr $k-host-functions)))))
+(def directory-p (car (cdr (cdr (cdr (cdr $k-host-functions))))))
+(def directory-files (car (cdr (cdr (cdr (cdr (cdr $k-host-functions)))))))
+(def create-directory (car (cdr (cdr (cdr (cdr (cdr (cdr $k-host-functions))))))))
+(def delete-file (car (cdr (cdr (cdr (cdr (cdr (cdr (cdr $k-host-functions)))))))))
+(def monotonic-micros (car (cdr (cdr (cdr (cdr (cdr (cdr (cdr (cdr $k-host-functions))))))))))
+(def read (car (cdr (cdr (cdr (cdr (cdr (cdr (cdr (cdr (cdr $k-host-functions)))))))))))
 (def read-string (lambda (s)
   (if (stringp s) ($read-all s)
       (error (concat "read-string requires a string, got " (prin1-to-string s))))))

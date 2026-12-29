@@ -36,9 +36,9 @@ library form that the test does not know is read as if its operands were code.
 
 | layer | core | skin | none |
 |---|---:|---:|---:|
-| prelude | 35 | 70 | 1 |
-| standard | 14 | 33 | 9 |
-| optional | 0 | 0 | 78 |
+| prelude | 35 | 71 | 0 |
+| standard | 14 | 38 | 2 |
+| optional | 0 | 0 | 80 |
 
 - **A name in the `skin` column need not be a primitive.** The Skin is a
   working definition of it over Core, which a host may reuse. A host may also
@@ -47,20 +47,15 @@ library form that the test does not know is read as if its operands were code.
   has one name for each operation.
 - **Core has more primitives than the table shows.** The rest serve the Skin
   and no library file names them ([Lamedh Core](core.md)).
-- **Ten names break the layering rule.** The Prelude and the standard library
-  are to use only what Core and the Skin give, but some of their functions call
-  these, which Lean Lamedh does not have. The files load there. The functions
-  that need the first eight names fail when called; the last two names have a
-  fallback in the library.
-
-| Names | Used by |
-|---|---|
-| `write-file` | `write-sexpr-file` (`18-format`, Prelude); `48-elaborate` |
-| `create-directory`, `delete-file`, `directory-files`, `directory-p` | writing the Core corpus to disk (`48-elaborate`) |
-| `spawn-thread`, `channel-recv` | `spawn`, `spawn*`, `spawn-value` (`22-guard`) |
-| `monotonic-micros` | `time` (`26-instrument`) |
-| `record-compiled-p` | an optional report in `20-condensation`, which tolerates its absence |
-| `require-capability` | `22-guard`, which defines it when the host does not |
+- **Threads are optional, although `22-guard` calls them.** `spawn`, `spawn*`
+  and `spawn-value` call `spawn-thread` and `channel-recv`, which Lean Lamedh
+  does not have. The file loads there and these functions fail when called
+  ([#1112](https://github.com/pnathan/lamedh/issues/1112)). The table counts the
+  two names as `optional`.
+- **Two names are in neither Core nor the Skin, and the library does without
+  them.** `record-compiled-p` is an optional report in `20-condensation`, which
+  tolerates its absence. `22-guard` defines `require-capability` when the host
+  does not.
 
 ## Native versions and private names
 
