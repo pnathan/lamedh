@@ -1,5 +1,13 @@
 # v0.6.0 — unreleased
 
+- **`substring` slices UTF-8 directly instead of collecting characters (#1097).**
+  The builtin no longer allocates a `Vec<char>` proportional to the source
+  string. `char_indices` lookups locate the requested byte offsets and stop at
+  the requested indices, so a small prefix no longer scans the whole source;
+  omitted and out-of-range indices still scan as far as clamping requires.
+  Only the returned substring is allocated. Indexing remains by Unicode code
+  point, and clamping and error behavior are unchanged.
+
 - **`append` borrows elements while rebuilding its result (#1096).** The
   builtin now collects `&LispVal` references in a `SmallVec` instead of
   cloning every element into an owned `Vec`. Appends of up to 16 elements

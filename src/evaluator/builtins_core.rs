@@ -855,10 +855,8 @@ pub(super) fn apply_string_lib(op: &BuiltinFunc, args: &[LispVal]) -> Result<Lis
                 ));
             }
             let s = get_str(0, "substring")?;
-            let chars: Vec<char> = s.chars().collect();
-            let len = chars.len();
             let start = match &args[1] {
-                LispVal::Number(n) if *n >= 0 => (*n as usize).min(len),
+                LispVal::Number(n) if *n >= 0 => *n as usize,
                 _ => {
                     return Err(LispError::Generic(format!(
                         "SUBSTRING: start must be a non-negative integer, got {}",
@@ -867,26 +865,60 @@ pub(super) fn apply_string_lib(op: &BuiltinFunc, args: &[LispVal]) -> Result<Lis
                 }
             };
             let end = if args.len() == 3 {
-                match &args[2] {
-                    LispVal::Number(n) if *n >= 0 => (*n as usize).min(len),
+                Some(match &args[2] {
+                    LispVal::Number(n) if *n >= 0 => *n as usize,
                     _ => {
                         return Err(LispError::Generic(format!(
                             "SUBSTRING: end must be a non-negative integer, got {}",
                             err_val(&args[2])
                         )));
                     }
-                }
+                })
             } else {
-                len
+                None
             };
-            if start > end {
-                return Err(LispError::Generic(
-                    "substring start must not exceed end".to_string(),
-                ));
-            }
-            Ok(LispVal::string(
-                chars[start..end].iter().collect::<String>(),
-            ))
+            let (byte_start, byte_end) = match end {
+                None => {
+                    let byte_start = s
+                        .char_indices()
+                        .nth(start)
+                        .map_or(s.len(), |(byte, _)| byte);
+                    (byte_start, s.len())
+                }
+                Some(end) => {
+                    // Scan only as far as the larger index. The second nth is
+                    // relative to the first, avoiding a manual per-character
+                    // loop and a second scan from the beginning. None means
+                    // the index is at or past the char length and clamps to
+                    // the end of the string.
+                    let (first, second) = if start <= end {
+                        (start, end)
+                    } else {
+                        (end, start)
+                    };
+                    let mut indices = s.char_indices();
+                    let first_byte = indices.nth(first).map(|(byte, _)| byte);
+                    let second_byte = if first == second {
+                        first_byte
+                    } else if first_byte.is_some() {
+                        indices.nth(second - first - 1).map(|(byte, _)| byte)
+                    } else {
+                        None
+                    };
+                    let (start_byte, end_byte) = if start <= end {
+                        (first_byte, second_byte)
+                    } else {
+                        (second_byte, first_byte)
+                    };
+                    if end_byte.is_some() && (start_byte.is_none() || start > end) {
+                        return Err(LispError::Generic(
+                            "substring start must not exceed end".to_string(),
+                        ));
+                    }
+                    (start_byte.unwrap_or(s.len()), end_byte.unwrap_or(s.len()))
+                }
+            };
+            Ok(LispVal::string(&s[byte_start..byte_end]))
         }
         BuiltinFunc::CharCode => {
             // (char-code x) — code point of x, where x is a Char or a one-char string.
