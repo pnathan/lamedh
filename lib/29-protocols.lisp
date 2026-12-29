@@ -23,12 +23,14 @@
 ;;; instance, so protocolizing an existing builtin (like LENGTH) keeps
 ;;; everything it already handled while instances extend it to new types.
 
-;; Load-time dependency: the definitions below call CONDENSE-PUT
-;; (lib/20-condensation.lisp) while this file loads, so it must be
-;; required before them, not only via 'modules at the end.
-(require 'condensation)
-;; Dispatch falls back to a value's variant (VARIANT-OF).
-(require 'variants)
+;; Part of the Prelude, so nothing here may need a library.  The records and
+;; variants libraries only supply data this file reads: a value's brand and the
+;; property that names its variant.
+
+(defun $protocol-variant-of (v)
+  "The variant that the brand of V belongs to, or ()."
+  (let ((brand (record-brand v)))
+    (if brand (getp brand "condense.variant") ())))
 
 (def $protocol-instances (make-hash-table))
 (def $protocol-fallbacks (make-hash-table))
@@ -81,7 +83,7 @@
   (let ((hit (assoc key table)))
     (if hit
         (cdr hit)
-        (let ((variant (variant-of v)))
+        (let ((variant ($protocol-variant-of v)))
           (let ((vhit (if variant (assoc variant table) ())))
             (if vhit (cdr vhit) ()))))))
 
@@ -113,7 +115,7 @@ fn-first protocols like MAP dispatch on 1; the default is 0."
                 (apply (gethash $protocol-fallbacks name) args))
                (t (error (concat "no " (princ-to-string name)
                                  " instance for " (princ-to-string key))))))))
-    (condense-put name "condense.kind" 'protocol)
+    (putp name "condense.kind" 'protocol)
     name))
 
 (defvau definstance (x e)
@@ -167,7 +169,7 @@ the instance's FORALL variables."
           (not (member (car tys)
                        '(int64 float64 float32 bool char string symbol any hash
                          list array pair record ->)))
-          (null (condense-get (car tys) "condense.kind"))
+          (null (getp (car tys) "condense.kind"))
           (not (member (car tys) acc)))
      ($instance-collect-vars (cdr tys) (cons (car tys) acc)))
     (t ($instance-collect-vars (cdr tys) acc))))
@@ -341,14 +343,5 @@ report ((protocol . status)...) or errors naming the failures."
         (error (concat "implements!: " (princ-to-string type)
                        " fails " (princ-to-string bad))))))
 
-;;; REQUIRE-ABLE (issue #256): `(require 'protocols)` on a with_prelude()
-;;; environment loads exactly this file. with_stdlib() still loads it
-;;; unconditionally, unchanged.
-;;; Registered as a module for introspection (issue #56). The dispatch
-;;; vocabulary stays FLAT (language-defining: `defprotocol`/`definstance`
-;;; and conformance are THE dispatch system); this DEFMODULE only records
-;;; metadata -- no WITH-MODULE body rewrite.
-(require 'modules)
-(defmodule protocols
-  (:export defprotocol definstance ref implements-p implements!))
-(provide 'protocols)
+;;; Loaded at startup.  The host marks PROTOCOLS loaded with the Prelude, so
+;;; (require 'protocols) does nothing.

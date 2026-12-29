@@ -10,8 +10,8 @@ The standard library provides essential functions and macros that extend the
 built-in functionality. It comes in three layers:
 
 - **Prelude** (the CLI's default world, `Environment::with_prelude()`): files
-  `00`-`06`, `08`, `12`-`18`, `21` and the portable checker `46`. Every program can assume these, and
-  nothing more.
+  `00`-`06`, `08`, `12`-`18`, `21`, the portable checker `46` and the dispatch
+  protocols `29`. Every program can assume these, and nothing more.
 - **Libraries**: every other file. A library loads only when asked for, with
   `(require 'name)` in the program or `--library name` (`-l`) on the command
   line; nothing loads on first use. `--library all` (or
@@ -58,7 +58,7 @@ add (require 'json) or run with --library json`. See
 | `26-instrument.lisp` | `TRACE`, `TIME`, `STEP-COUNT` |
 | `27-modules.lisp` | `DEFMODULE`, `WITH-MODULE`, `IMPORT` |
 | `28-types.lisp` | Declared type table |
-| `29-protocols.lisp` | Typed protocols: `DEFPROTOCOL`, `DEFINSTANCE`, conformance |
+| `29-protocols.lisp` | Typed protocols: `DEFPROTOCOL`, `DEFINSTANCE`, conformance; part of the Prelude |
 | `30-text.lisp` | UTF-8 ↔ `Array<Char>` (`TEXT` module) |
 | `31-ports.lisp` | `PORTS` byte-stream module |
 | `32-base64.lisp` | Base64 codec |

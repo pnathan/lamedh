@@ -204,7 +204,7 @@
 //! | `26-instrument.lisp` | optional | `instrument` | `TRACE`/`UNTRACE`/`TIME`/`STEP-COUNT` (steps = the WITH-FUEL unit) |
 //! | `27-modules.lisp` | optional | `modules` | Namespacing: `DEFMODULE`/`WITH-MODULE`/`IMPORT`, `MODULE:SYMBOL` names, custom capabilities |
 //! | `28-types.lisp` | optional | `types` | The type table: verified declared schemes for builtins and stdlib functions |
-//! | `29-protocols.lisp` | optional | `protocols` | THE dispatch system: typed protocols (`DEFPROTOCOL`/`DEFINSTANCE`, inference-selected instances) + conformance (`IMPLEMENTS!`/`IMPLEMENTS-P`) |
+//! | `29-protocols.lisp` | prelude | `protocols` | THE dispatch system: typed protocols (`DEFPROTOCOL`/`DEFINSTANCE`, inference-selected instances) + conformance (`IMPLEMENTS!`/`IMPLEMENTS-P`) |
 //! | `30-text.lisp` | optional | `text` | Explicit String ↔ UTF-8 `Array<Char>` boundary: `TEXT:STRING->UTF8`, `TEXT:UTF8->STRING` |
 //! | `31-ports.lisp` | optional | `ports` | Synchronous binary ports: `PORTS:OPEN-INPUT`/`OPEN-OUTPUT`/`OPEN-APPEND`, `READ-BYTE!`/`READ-BYTES!`/`WRITE-BYTE!`/`WRITE-BYTES!`, `WITH-OPEN-PORT` |
 //! | `32-base64.lisp` | optional | `base64` | `BASE64:ENCODE`/`DECODE`: `Array<Char>` bytes <-> Base64 `String`, `:STANDARD`/`:URL` alphabets, explicit padding |
@@ -3910,6 +3910,11 @@ const STDLIB_SOURCES: &[(&str, &str)] = &[
     // It needs nothing beyond the Prelude above (conditions, lists,
     // functional, sets/hash, strings), so this is the earliest sound slot.
     ("46-hm-check.lisp", include_str!("../lib/46-hm-check.lisp")),
+    // Protocols declare their instances to the checker, so they follow it.
+    (
+        "29-protocols.lisp",
+        include_str!("../lib/29-protocols.lisp"),
+    ),
     // ---- Module system ----
     // condensation + modules must load ahead of every optional so those
     // optionals can be wrapped in DEFMODULE/WITH-MODULE (issue #56). The
@@ -3944,10 +3949,6 @@ const STDLIB_SOURCES: &[(&str, &str)] = &[
         include_str!("../lib/26-instrument.lisp"),
     ),
     ("28-types.lisp", include_str!("../lib/28-types.lisp")),
-    (
-        "29-protocols.lisp",
-        include_str!("../lib/29-protocols.lisp"),
-    ),
     ("30-text.lisp", include_str!("../lib/30-text.lisp")),
     ("31-ports.lisp", include_str!("../lib/31-ports.lisp")),
     ("32-base64.lisp", include_str!("../lib/32-base64.lisp")),
@@ -4039,6 +4040,11 @@ const PRELUDE_SOURCES: &[(&str, &str)] = &[
     // The portable checker: it has to be present before the definitions it is
     // to see, and a definition's fuel price is fixed at startup.
     ("46-hm-check.lisp", include_str!("../lib/46-hm-check.lisp")),
+    // Protocols declare their instances to the checker, so they follow it.
+    (
+        "29-protocols.lisp",
+        include_str!("../lib/29-protocols.lisp"),
+    ),
 ];
 
 /// The embedded tier of REQUIRE's module resolution (issue #256): every
@@ -4126,11 +4132,6 @@ const OPTIONAL_MODULES: &[(&str, &str, &str)] = &[
         "TYPES",
         "28-types.lisp",
         include_str!("../lib/28-types.lisp"),
-    ),
-    (
-        "PROTOCOLS",
-        "29-protocols.lisp",
-        include_str!("../lib/29-protocols.lisp"),
     ),
     ("TEXT", "30-text.lisp", include_str!("../lib/30-text.lisp")),
     (
@@ -4381,12 +4382,15 @@ fn load_stdlib_files(
 /// `prelude` is a library name for the files of [`PRELUDE_SOURCES`] together,
 /// so `(require 'prelude)` is a no-op wherever they are loaded.
 fn mark_prelude_loaded(env: &Shared<Environment>) -> Result<(), LispError> {
-    eval_str(
-        "($require-mark-loaded! (quote PRELUDE) \"embedded (prelude)\")",
-        env,
-    )
-    .map(|_| ())
-    .map_err(|e| LispError::Generic(format!("prelude require bookkeeping failed: {e}")))
+    // `protocols` was a library of its own, and programs still require it.
+    for name in ["PRELUDE", "PROTOCOLS"] {
+        eval_str(
+            &format!("($require-mark-loaded! (quote {name}) \"embedded (prelude)\")"),
+            env,
+        )
+        .map_err(|e| LispError::Generic(format!("prelude require bookkeeping failed: {e}")))?;
+    }
+    Ok(())
 }
 
 /// Evaluate the Prelude (see `PRELUDE_SOURCES`) into `env`.

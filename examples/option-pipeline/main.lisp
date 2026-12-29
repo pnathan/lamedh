@@ -3,7 +3,7 @@
 ;;; chained fallbacks, unwrap-or defaults, and mapping inside the option.
 ;;; Run: cargo run -- examples/option-pipeline/main.lisp
 
-(require 'protocols)
+(require 'variants)
 
 (def $cli (make-hash-table))
 (def $env-cfg (make-hash-table))

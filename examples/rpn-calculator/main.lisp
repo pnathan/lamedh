@@ -3,7 +3,7 @@
 ;;; (ok/err) threading instead of exceptions, and try-call at the edge.
 ;;; Run: cargo run -- examples/rpn-calculator/main.lisp
 
-(require 'protocols)
+(require 'variants)
 
 (def $ops (make-hash-table))
 (put! $ops "+" #'+)

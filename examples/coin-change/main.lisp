@@ -3,8 +3,6 @@
 ;;; one coin set, arrays as tables.
 ;;; Run: cargo run -- examples/coin-change/main.lisp
 
-(require 'protocols)
-
 (def $coins (list 1 5 10 25))
 
 (defun ways (amount)

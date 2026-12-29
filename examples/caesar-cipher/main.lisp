@@ -3,8 +3,6 @@
 ;;; string -> string), and an inverse-function self-check.
 ;;; Run: cargo run -- examples/caesar-cipher/main.lisp
 
-(require 'protocols)
-
 (defun shift-char (c k)
   "Shift letter C by K places; non-letters pass through."
   (let ((code (char->code c)))

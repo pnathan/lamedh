@@ -26,4 +26,5 @@ lib/17-arrays.lisp
 lib/18-format.lisp
 lib/21-cl-compat.lisp
 lib/46-hm-check.lisp
+lib/29-protocols.lisp
 skin/library.lisp

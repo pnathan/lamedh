@@ -103,8 +103,8 @@ cargo run -- --library json -s '(json:parse "[1,2]")'
 ```
 
 The default world is the Prelude: definitions, lists, strings, math, control
-forms, conditions, `format` and `require`. Everything else in `lib/`, records,
-variants and protocols included, is a library:
+forms, conditions, `format`, the dispatch protocols and `require`. Everything else
+in `lib/`, records and variants included, is a library:
 `(require 'name)` or `--library name`. See
 [the standard library overview](docs/standard_library.md).
 

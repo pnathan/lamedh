@@ -9,7 +9,6 @@
 
 (require 'condensation)
 (require 'variants)
-(require 'protocols)
 
 ;; ---------------------------------------------------------------- the book
 (def $morals ())

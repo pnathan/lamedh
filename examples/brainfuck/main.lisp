@@ -3,8 +3,6 @@
 ;;; precomputed jump table, a tape as an array, and building output.
 ;;; Run: cargo run -- examples/brainfuck/main.lisp
 
-(require 'protocols)
-
 (defun jump-table (prog)
   "Hash mapping each [ and ] index to its partner."
   (let ((jumps (make-hash-table)))

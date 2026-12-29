@@ -17,7 +17,7 @@ fn run(args: &[&str]) -> (Option<i32>, String, String) {
 
 #[test]
 fn default_world_is_the_prelude_and_libraries_load_only_when_asked() {
-    // `map` and `for-each` are in the Prelude; records are not.
+    // The dispatch protocols are in the Prelude; records are not.
     let (code, out, err) = run(&["-s", "(map (lambda (v) (* v v)) (list 1 2))"]);
     assert_eq!(code, Some(0), "{err}");
     assert!(out.contains("(1 4)"), "{out}");
@@ -30,8 +30,6 @@ fn default_world_is_the_prelude_and_libraries_load_only_when_asked() {
     // A library is loaded by REQUIRE.
     let (code, out, err) = run(&[
         "-s",
-        "(require 'protocols)",
-        "-s",
         "(require 'condensation)",
         "-s",
         "(defrecord pt (x int64) (y int64))",
@@ -39,6 +37,8 @@ fn default_world_is_the_prelude_and_libraries_load_only_when_asked() {
         "(pt-x (make-pt 3 4))",
         "-s",
         "(map (lambda (v) v) \"ab\")",
+        "-s",
+        "(ref (make-pt 3 4) 'y)",
     ]);
     assert_eq!(code, Some(0), "{err}");
     assert!(out.contains('3') && out.contains("\"ab\""), "{out}");
@@ -169,4 +169,29 @@ fn repl_help_autoloads_help_system_and_banner_names_version() {
     let (code, _, err) = run(&["-s", "(help)"]);
     assert_ne!(code, Some(0));
     assert!(err.contains("defined by library HELP-SYSTEM"), "{err}");
+}
+
+/// `tests/test_examples.rs` evaluates the examples with the whole library
+/// loaded, so only this run notices a missing `require`.
+#[test]
+fn every_example_runs_from_the_standard_startup() {
+    let root = concat!(env!("CARGO_MANIFEST_DIR"), "/..");
+    let mut failed = Vec::new();
+    for entry in std::fs::read_dir(format!("{root}/examples")).unwrap() {
+        let main = entry.unwrap().path().join("main.lisp");
+        if !main.is_file() {
+            continue;
+        }
+        let out = Command::new(env!("CARGO_BIN_EXE_lamedh"))
+            .current_dir(root)
+            .arg(&main)
+            .stdin(std::process::Stdio::null())
+            .output()
+            .unwrap();
+        if !out.status.success() {
+            let err = String::from_utf8_lossy(&out.stderr);
+            failed.push(format!("{}: {err}", main.display()));
+        }
+    }
+    assert!(failed.is_empty(), "{}", failed.join("\n"));
 }
