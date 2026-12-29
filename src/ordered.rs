@@ -11,21 +11,22 @@ use std::hash::Hash;
 /// A map from `K` to `V` that iterates in the order the keys were added.
 ///
 /// Replacing the value of a present key keeps the key's place. A key that is
-/// removed and added again goes to the end. Lookup, insertion and removal
-/// take constant time; an iteration first sorts the entries by age.
+/// removed and added again goes to the end. Lookup and insertion take constant
+/// time; removal is O(n) in the number of entries (it preserves the relative
+/// order of the remaining keys); iteration is O(n) with no re-sorting.
 #[derive(Clone, Debug)]
 pub struct OrderedMap<K, V> {
-    /// Each value with the number of its key's insertion.
-    entries: HashMap<K, (u64, V)>,
-    /// The number of the next insertion.
-    next: u64,
+    /// Value lookup by key.
+    entries: HashMap<K, V>,
+    /// Keys in insertion order. Drives iteration; no sort needed.
+    order: Vec<K>,
 }
 
 impl<K, V> Default for OrderedMap<K, V> {
     fn default() -> Self {
         OrderedMap {
             entries: HashMap::new(),
-            next: 0,
+            order: Vec::new(),
         }
     }
 }
@@ -40,7 +41,7 @@ impl<K, V> OrderedMap<K, V> {
     pub fn with_capacity(capacity: usize) -> Self {
         OrderedMap {
             entries: HashMap::with_capacity(capacity),
-            next: 0,
+            order: Vec::with_capacity(capacity),
         }
     }
 
@@ -54,27 +55,34 @@ impl<K, V> OrderedMap<K, V> {
         self.entries.is_empty()
     }
 
-    /// The entries, oldest key first.
-    pub fn iter(&self) -> impl Iterator<Item = (&K, &V)> {
-        let mut all: Vec<(u64, &K, &V)> =
-            self.entries.iter().map(|(k, (n, v))| (*n, k, v)).collect();
-        all.sort_unstable_by_key(|(n, _, _)| *n);
-        all.into_iter().map(|(_, k, v)| (k, v))
+    /// The entries, oldest key first. O(n) — walks the insertion-order Vec.
+    pub fn iter(&self) -> impl Iterator<Item = (&K, &V)>
+    where
+        K: Eq + Hash,
+    {
+        self.order
+            .iter()
+            .filter_map(|k| self.entries.get_key_value(k))
     }
 
     /// The keys, oldest first.
-    pub fn keys(&self) -> impl Iterator<Item = &K> {
-        self.iter().map(|(k, _)| k)
+    pub fn keys(&self) -> impl Iterator<Item = &K>
+    where
+        K: Eq + Hash,
+    {
+        self.order
+            .iter()
+            .filter(|k| self.entries.contains_key(*k))
     }
 }
 
-impl<K: Eq + Hash, V> OrderedMap<K, V> {
+impl<K: Eq + Hash + Clone, V> OrderedMap<K, V> {
     /// The value stored under `key`.
     pub fn get<Q: Eq + Hash + ?Sized>(&self, key: &Q) -> Option<&V>
     where
         K: Borrow<Q>,
     {
-        self.entries.get(key).map(|(_, v)| v)
+        self.entries.get(key)
     }
 
     /// The stored key equal to `key`, and its value.
@@ -82,7 +90,7 @@ impl<K: Eq + Hash, V> OrderedMap<K, V> {
     where
         K: Borrow<Q>,
     {
-        self.entries.get_key_value(key).map(|(k, (_, v))| (k, v))
+        self.entries.get_key_value(key)
     }
 
     /// Whether `key` is present.
@@ -96,47 +104,48 @@ impl<K: Eq + Hash, V> OrderedMap<K, V> {
     /// Store `value` under `key` and return the value it replaces. A present
     /// key keeps its place and its stored key.
     pub fn insert(&mut self, key: K, value: V) -> Option<V> {
-        if let Some((_, old)) = self.entries.get_mut(&key) {
-            return Some(std::mem::replace(old, value));
+        if self.entries.contains_key(&key) {
+            return self.entries.insert(key, value);
         }
-        self.entries.insert(key, (self.next, value));
-        self.next += 1;
-        None
+        self.order.push(key.clone());
+        self.entries.insert(key, value)
     }
 
-    /// Remove `key` and return its value.
+    /// Remove `key` and return its value. O(n) — preserves the relative order
+    /// of the remaining keys.
     pub fn remove<Q: Eq + Hash + ?Sized>(&mut self, key: &Q) -> Option<V>
     where
         K: Borrow<Q>,
     {
-        self.entries.remove(key).map(|(_, v)| v)
+        let removed = self.entries.remove(key)?;
+        self.order.retain(|k| k.borrow() != key);
+        Some(removed)
     }
 }
 
 /// Two maps are equal when they hold equal entries, in any order.
-impl<K: Eq + Hash, V: PartialEq> PartialEq for OrderedMap<K, V> {
+impl<K: Eq + Hash + Clone, V: PartialEq> PartialEq for OrderedMap<K, V> {
     fn eq(&self, other: &Self) -> bool {
         self.len() == other.len()
-            && self
-                .entries
-                .iter()
-                .all(|(k, (_, v))| other.get(k) == Some(v))
+            && self.entries.iter().all(|(k, v)| other.get(k) == Some(v))
     }
 }
 
-impl<K, V> IntoIterator for OrderedMap<K, V> {
+impl<K: Eq + Hash + Clone, V> IntoIterator for OrderedMap<K, V> {
     type Item = (K, V);
     type IntoIter = std::vec::IntoIter<(K, V)>;
 
     fn into_iter(self) -> Self::IntoIter {
-        let mut all: Vec<(K, (u64, V))> = self.entries.into_iter().collect();
-        all.sort_unstable_by_key(|(_, (n, _))| *n);
-        let all: Vec<(K, V)> = all.into_iter().map(|(k, (_, v))| (k, v)).collect();
+        let OrderedMap { mut entries, order } = self;
+        let all: Vec<(K, V)> = order
+            .into_iter()
+            .filter_map(|k| entries.remove_entry(&k))
+            .collect();
         all.into_iter()
     }
 }
 
-impl<K: Eq + Hash, V> FromIterator<(K, V)> for OrderedMap<K, V> {
+impl<K: Eq + Hash + Clone, V> FromIterator<(K, V)> for OrderedMap<K, V> {
     fn from_iter<I: IntoIterator<Item = (K, V)>>(entries: I) -> Self {
         let mut map = Self::new();
         for (k, v) in entries {
@@ -162,5 +171,19 @@ mod tests {
         assert_eq!(m.len(), 100);
         let owned: Vec<u32> = m.clone().into_iter().map(|(k, _)| k).collect();
         assert_eq!(owned, expected);
+    }
+
+    #[test]
+    fn iteration_is_insertion_order_without_sorting() {
+        let mut m: OrderedMap<u32, u32> = OrderedMap::new();
+        for i in 0..1000 {
+            m.insert(i, i * 2);
+        }
+        let keys: Vec<u32> = m.keys().copied().collect();
+        assert_eq!(keys, (0..1000).collect::<Vec<_>>());
+        let pairs: Vec<(u32, u32)> = m.iter().map(|(k, v)| (*k, *v)).collect();
+        assert_eq!(pairs.len(), 1000);
+        assert_eq!(pairs[0], (0, 0));
+        assert_eq!(pairs[999], (999, 1998));
     }
 }

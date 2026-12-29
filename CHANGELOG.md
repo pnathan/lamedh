@@ -1,5 +1,13 @@
 # v0.6.0 — unreleased
 
+- **Hash table key iteration is now O(n) instead of O(n log n) (#1091).**
+  `OrderedMap` maintains a separate insertion-order `Vec` alongside the
+  `HashMap`, so `keys`, `iter`, and `into_iter` walk the Vec directly instead
+  of collecting and sorting on every call. Lookup and insertion remain O(1);
+  removal is now O(n) (it preserves the relative order of remaining keys).
+  No observable semantic change: iteration order, replacement, and
+  remove-then-reinsert behavior are unchanged.
+
 - **Breaking: there is one standard startup, the Prelude (#813).** `lamedh` and
   Lean Lamedh no longer load records, modules, variants or the type table at
   startup. Add the `require` before using these names:
