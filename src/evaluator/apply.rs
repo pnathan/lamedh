@@ -38,12 +38,15 @@ fn apply_unpriced(
             // (append l1 l2 ... tail) — variadic (0.3 regularity), kernel-
             // fast (append is on stdlib hot paths). All but the last
             // argument must be proper lists; the last is shared as the tail
-            // (so (append xs) = xs and (append) = ()).
+            // (so (append xs) = xs and (append) = ()). Borrowed elements use
+            // inline storage for common appends; longer lists still need
+            // pointer-sized reverse-traversal storage to avoid native
+            // recursion while rebuilding an immutable spine.
             BuiltinFunc::Append => {
                 if args.is_empty() {
                     return Ok(LispVal::Nil);
                 }
-                let mut items: Vec<LispVal> = Vec::new();
+                let mut items: SmallVec<[&LispVal; 16]> = SmallVec::new();
                 for a in &args[..args.len() - 1] {
                     let mut cur = a;
                     loop {
@@ -52,7 +55,7 @@ fn apply_unpriced(
                             LispVal::Cons(cell2) => {
                                 let car = &cell2.car;
                                 let cdr = &cell2.cdr;
-                                items.push(car.clone());
+                                items.push(car);
                                 cur = cdr;
                             }
                             other => {
@@ -65,8 +68,8 @@ fn apply_unpriced(
                     }
                 }
                 let mut out = args[args.len() - 1].clone();
-                for v in items.into_iter().rev() {
-                    out = LispVal::cons(v, out);
+                for v in items.iter().rev() {
+                    out = LispVal::cons((**v).clone(), out);
                 }
                 Ok(out)
             }
@@ -2982,5 +2985,59 @@ fn reduce_operand(name: &str, v: &LispVal) -> Result<ReduceNums, LispError> {
             "{name}: argument must be an array, got {}",
             err_val(v)
         ))),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn append_long_lists_without_native_recursion() {
+        std::thread::Builder::new()
+            .stack_size(1024 * 1024)
+            .spawn(|| {
+                let env = Shared::new(Environment::new());
+                let mut first = LispVal::Nil;
+                for i in (0..50_000i64).rev() {
+                    first = LispVal::cons(LispVal::Number(i), first);
+                }
+                let mut second = LispVal::Nil;
+                for i in (50_000..100_000i64).rev() {
+                    second = LispVal::cons(LispVal::Number(i), second);
+                }
+                let args = [first, second, LispVal::Number(-1)];
+                let out = apply_unpriced(&LispVal::Builtin(BuiltinFunc::Append), &args, &env)
+                    .expect("proper input lists");
+
+                let mut cur = &out;
+                for expected in 0..100_000i64 {
+                    let LispVal::Cons(cell) = cur else {
+                        panic!("append ended early at {expected}");
+                    };
+                    assert_eq!(cell.car, LispVal::Number(expected));
+                    cur = &cell.cdr;
+                }
+                assert_eq!(*cur, LispVal::Number(-1));
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+    }
+
+    #[test]
+    fn append_reports_the_first_improper_argument() {
+        let env = Shared::new(Environment::new());
+        let args = [
+            LispVal::cons(LispVal::Number(1), LispVal::Number(2)),
+            LispVal::cons(LispVal::Number(3), LispVal::Number(4)),
+            LispVal::Nil,
+        ];
+        let Err(LispError::Generic(message)) =
+            apply_unpriced(&LispVal::Builtin(BuiltinFunc::Append), &args, &env)
+        else {
+            panic!("improper input unexpectedly succeeded");
+        };
+        assert!(message.contains("got tail 2"), "{message}");
     }
 }
