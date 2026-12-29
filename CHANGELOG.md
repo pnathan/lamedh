@@ -1,5 +1,12 @@
 # v0.6.0 — unreleased
 
+- **Variable resolution reuses its symbol-table lookup (#1098).**
+  `Environment::resolve` now canonicalizes a foreign symbol under one table
+  read guard and reuses that canonical symbol for a root in the same
+  namespace, instead of borrowing and searching the table again. The common
+  canonical-symbol path is unchanged, and roots in a different namespace
+  still take their own guard. No observable change.
+
 - **Cons cells cache their structural hash (#1092).** `ConsCell` now stores
   the hash of its `car`/`cdr`, computed once at construction, and `Hash for
   LispVal` reads the cache instead of recursing. Hashing a list previously

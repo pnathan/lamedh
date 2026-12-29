@@ -174,6 +174,21 @@ fn test_all_bindings_no_parent() {
     assert_eq!(all.len(), 1);
 }
 
+#[test]
+fn test_resolve_foreign_symbol_uses_current_namespace() {
+    let current = Shared::new(Environment::new());
+    current.set("SHARED".to_string(), LispVal::Number(1));
+    let foreign = Shared::new(Environment::new());
+    let foreign_sym = foreign.intern_symbol("SHARED");
+    foreign.set("SHARED".to_string(), LispVal::Number(2));
+    let child = Environment::new_child(&current);
+
+    assert_eq!(child.resolve(&foreign_sym), Some(LispVal::Number(1)));
+
+    let missing = foreign.intern_symbol("MISSING");
+    assert_eq!(child.resolve(&missing), None);
+}
+
 // ── update_dynamic with dynamic_parent / lexical fallback ────────────────────
 
 #[test]
