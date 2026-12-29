@@ -3,15 +3,24 @@
 This document defines the observable semantics of Lamedh precisely enough
 that two independently written hosts agree on what a program means, and it
 defines the minimal primitive surface a host must expose to run the shared
-`lib/*.lisp` stdlib corpus unmodified. Three hosts exist or are emerging —
+`lib/*.lisp` stdlib corpus unmodified. Each implementation has its own purpose
+(decision of 2026-12-29):
 
-- the Rust reference implementation (`src/`, `cli/`)
-- a standalone Common Lisp / SBCL port (`sbcl/`, PR #449)
-- a from-scratch x86-64 native compiler (`lamedh-asm/`, PR #450)
+- **this document** is the specification in words;
+- **Lean Lamedh** (`lean/`, `skin/`) is the executable specification, and the
+  place to prove which optimizations are correct;
+- **the Rust reference** (`src/`, `cli/`) is the optimized implementation;
+- **the Common Lisp port** (`sbcl/`, PR #449) is for Lisp programmers;
+- **the x86-64 native compiler** (`lamedh-asm/`, PR #450) is where
+  machine-specific optimization is explored.
+
+This document and Lean Lamedh are to state the same semantics. Where they
+disagree, one of them has a defect: report it, rather than choosing a side
+silently. Conformance does not require a native compiler.
 
 ## Part I — Scope, status, and method
 
-**The Rust reference implementation is the semantics yardstick.** Every
+**The rules were taken from the Rust reference.** Every
 rule of observable behavior stated in this document is the Rust
 reference's actual behavior, verified directly against its source
 (`src/reader.rs`, `src/printer.rs`, `src/lib.rs`, `src/environment.rs`,
@@ -27,8 +36,7 @@ kind of rule this document exists to catch and pin down precisely.
 
 **A small, closed set of declared axes is where hosts are allowed to
 differ**, listed in full in Part XII. Outside that list, a host's observable
-behavior must match this document — which is to say, must match the Rust
-reference — exactly. The list exists so that SBCL's native bignums and
+behavior must match this document exactly. The list exists so that SBCL's native bignums and
 `lamedh-asm`'s tag-cancellation wraparound arithmetic do not get flagged as
 spec violations for a choice that is genuinely a host's to make; it is
 short and explicit specifically so that "conformant divergence" and "actual
@@ -78,7 +86,9 @@ is also a library name, `prelude`, so that a program or host can name it.
 
 **Where the reference stands today.** It does not yet keep to the layers. The
 Rust host implements the Skin natively, not over Core. The library files call
-many builtins that Core does not specify. Which primitives
+many builtins that Core does not specify; Lean Lamedh's Skin defines most of
+them over Core, and [`docs/kernel-inventory.md`](docs/kernel-inventory.md) lists
+those it does not. Which primitives
 belong to Standard Lamedh's Core is also not decided:
 [`docs/core.md`](docs/core.md) lists the set adopted for stage 2 of #812 and
 the library primitives added since (#1018).
@@ -1518,20 +1528,24 @@ set (Part XII says which forms have that latitude):
   unrestricted outside any fence and strictly narrow-only inside one.
 - **Reader/printer**: Parts II–III, with the extension/minimal split Part
   II states.
-- **The exact set of builtin names `lib/*.lisp` invokes**, spelled and
-  cased exactly as the corpus calls them. This is *not* a free-to-vary
+- **The exact set of builtin names `lib/*.lisp` uses**, spelled and
+  cased exactly as the corpus uses them. This is *not* a free-to-vary
   convenience: a stdlib file that calls `(CONS ...)` will not load on a
   host that only provides the same operation under a different name.
-  Enumerating that exact table per operator category is tracked as open
-  work in Part XIII; until it lands, "every name `lib/*.lisp` actually
-  calls, spelled exactly as it calls them" is the operational definition
-  of this bullet, and a host cannot claim conformance against a subset of
-  it chosen for its own convenience.
+  [`docs/kernel-inventory.tsv`](docs/kernel-inventory.tsv) is that set, each
+  name with the lowest layer that uses it; a test computes it from the sources
+  (#608). A host provides the `prelude` names, and the `standard` names for the
+  standard library. The `optional` names are needed only for the optional
+  library. Ten names break the layering rule (Part XIII); a host may lack them
+  until that is mended. A host cannot claim conformance against a subset of
+  the first two chosen for its own convenience. A name may be native or
+  defined in Lamedh: the Skin (`skin/`) defines most of them over Core, and a
+  host may reuse it.
 
 ## Part XII — Declared axes of host variation
 
 This is the complete list of places a conformant host may produce
-observably different results from the Rust reference, and exactly what
+results observably different from those stated here, and exactly what
 latitude each axis grants. Nothing outside this list is a free variable —
 if a rule in Parts II–XI doesn't appear here, it is not optional.
 
@@ -1650,17 +1664,18 @@ only needs to be right about what the rule *is*.
 What remains open in the specification itself, tracked explicitly rather
 than smoothed over:
 
-- **Enumerate the exact builtin-name table** `lib/*.lisp` calls, per
-  category (arithmetic, string, hash-table, array, and beyond), closing
-  Part XI's last bullet. This is the largest remaining mechanical task and
-  the one most directly checkable by a script rather than by writing more
-  prose.
+- ~~Enumerate the exact builtin-name table `lib/*.lisp` calls~~ (#608):
+  **done**, in [`docs/kernel-inventory.tsv`](docs/kernel-inventory.tsv).
+- **Bring the last ten names under the layering rule.** The Prelude and the
+  standard library use ten builtins, listed in
+  [`docs/kernel-inventory.md`](docs/kernel-inventory.md), that Core and the
+  Skin do not give.
 - **Audit every network and process primitive against its gate.** Part
   IX records the reference's rule — resource acquisition is gated, use of
   an acquired handle is not — from the gate functions and the acquiring
   primitives that call them; a per-primitive check that no acquiring
   operation in `src/evaluator/builtins_net.rs` and `builtins_os.rs` skips
-  its gate is the remaining yardstick-consistency item.
+  its gate is the remaining consistency item.
 - **Get the portable HM type checker (#451) actually running**,
   unmodified, on every host that has the Part XI `EVAL` hook —
   prioritized above the other items in this list, per Part XI's own
