@@ -33,6 +33,7 @@
 - [Special Forms](special_forms.md)
 - [Lamedh Core](core.md)
 - [Core Inventory](core-inventory.md)
+- [Kernel Inventory](kernel-inventory.md)
 - [Fuel](fuel.md)
 - [Standard Library](standard_library.md)
 

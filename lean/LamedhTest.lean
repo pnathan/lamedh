@@ -17,6 +17,7 @@ import LamedhTest.Operative
 import LamedhTest.Primitives
 import LamedhTest.Printer
 import LamedhTest.Quote
+import LamedhTest.Rewrite
 import LamedhTest.Term
 import LamedhTest.Wrap
 import LamedhTest.Skin

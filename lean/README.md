@@ -6,20 +6,27 @@ Lamedh programs.
 
 ## What is proved, tested and missing
 
-- **Proved** (`theorems.txt`, checked by the audit): the 23 statements of
-  `Lamedh/Spec.lean` about the Core evaluator, among them that the abstract
+- **Proved** (`theorems.txt`, checked by the audit): 28 statements about the
+  Core evaluator. 23 are in `Lamedh/Spec.lean`, among them that the abstract
   machine that runs programs gives exactly the outcomes of `eval`
   (`MachineSound`, `MachineComplete`). `runForm_sound` in
   `LamedhTest/Skin.lean` applies that to each top-level form of a program.
+  Five are in `Lamedh/Spec/Rewrite.lean` and are about the rewrites of
+  `src/optimizer.rs` (constant folding, a literal condition of `if`, dead
+  forms of `progn` that neither allocate nor call), with the condition each
+  needs.
 - **Tested** against the Rust reference: the primitives, the surface reader
   and the Skin. `conformance/ports/run-lean.py` runs the 39 conformance cases
   that elaborate to Core; `conformance/ports/run-skin.py` runs the 55 programs
   of `examples/` and the 145 conformance cases from source.
 - **Missing**: every program or case on which Lean and Rust differ is a line
   of `conformance/ports/skin-known-divergences.txt` with its issue: the native
-  compiler (#1021), sockets and threads, an optional layer (#1024). Of the
-  host builtins only `read-file` and `file-exists-p` exist: nothing writes,
-  lists or loads a file, runs a shell or calls the operating system.
+  compiler (#1021), sockets (#1024) and threads (#1112), an optional layer. Of the host
+  builtins there are `read`, `monotonic-micros`, `file-exists-p`, `read-file`,
+  `write-file`, `directory-p`, `directory-files`, `create-directory` and
+  `delete-file`: nothing loads a file, renames one, runs a shell or calls the
+  operating system in other ways. The text of a failed file operation is Lean's,
+  not Rust's.
 - **Differences that no case shows**: case mapping outside ASCII (#1019);
   there is no recursion limit, so a runaway recursion that Rust reports as an
   error runs until memory ends; an error message names `lambda` where Rust
