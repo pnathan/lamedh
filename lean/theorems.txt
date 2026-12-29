@@ -24,3 +24,13 @@ LamedhTest.Wrap.wrapIgnoreAdmits Lamedh.Spec.WrapIgnoreAdmits
 LamedhTest.Wrap.wrapIgnoreRefuses Lamedh.Spec.WrapIgnoreRefuses
 LamedhTest.Wrap.wrapReadAdmits Lamedh.Spec.WrapReadAdmits
 LamedhTest.Wrap.wrapReadWidens Lamedh.Spec.WrapReadWidens
+LamedhTest.Rewrite.foldArithmetic Lamedh.Spec.FoldArithmetic
+LamedhTest.Rewrite.foldNeedsPrimitive Lamedh.Spec.FoldNeedsPrimitive
+LamedhTest.Rewrite.ifKnownCondition Lamedh.Spec.IfKnownCondition
+LamedhTest.Rewrite.prognDropsSilent Lamedh.Spec.PrognDropsSilent
+LamedhTest.Rewrite.prognSingle Lamedh.Spec.PrognSingle
+LamedhTest.Rewrite.quietCallSilent Lamedh.Spec.QuietCallSilent
+LamedhTest.Rewrite.prognFlatten Lamedh.Spec.PrognFlatten
+LamedhTest.Rewrite.letOfSilent Lamedh.Spec.LetOfSilent
+LamedhTest.Rewrite.intIdentities Lamedh.Spec.IntIdentities
+LamedhTest.Rewrite.carCdrOfCons Lamedh.Spec.CarCdrOfCons

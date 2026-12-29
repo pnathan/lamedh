@@ -34,6 +34,33 @@ def formConfig (s : Store) (ρ : Env) (d : Datum) : Config :=
 def runForm (n : Nat) (s : Store) (ρ : Env) (d : Datum) : Option Outcome :=
   runState n (.eval (formConfig s ρ d) [])
 
+/-- The tag of the throw by which the Skin asks its host for something. -/
+def hostTag : String := "$K-HOST"
+
+/-- Why the machine stopped. -/
+inductive Stop where
+  /-- It came to its end. -/
+  | done (o : Outcome)
+  /-- It is about to throw `hostTag`, with `n` steps left. The host answers in
+  the store `s` and the machine goes on by `resume`. -/
+  | request (n : Nat) (s : Store) (K : Kont)
+
+/-- Run the machine to its end or to a request; `none` if that takes `n` steps
+or more. A throw of `hostTag` is a request only if `asks` holds of the store:
+a program can throw the tag too. -/
+def runToStop (asks : Store → Bool) : Nat → State → Option Stop
+  | 0, _ => none
+  | n + 1, S =>
+    match S with
+    | .ret o [] => some (.done o)
+    | .ret (.ok v s) (.throwVal (.sym t) :: K) =>
+      if t == hostTag && asks s then some (.request n s K)
+      else runToStop asks n (step (.ret (.ok v s) (.throwVal (.sym t) :: K)))
+    | S => runToStop asks n (step S)
+
+/-- The state after a request that was answered in `s`: the `throw` returns. -/
+def resume (s : Store) (K : Kont) : State := .ret (.ok .nil s) K
+
 /-- The form that runs `d` as a top-level form: `d` itself until the Skin
 defines `$k-top`, and then `($k-top 'd)`, which expands the macros in `d`
 before it runs (#814). -/
