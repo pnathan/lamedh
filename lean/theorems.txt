@@ -29,3 +29,4 @@ LamedhTest.Rewrite.foldNeedsPrimitive Lamedh.Spec.FoldNeedsPrimitive
 LamedhTest.Rewrite.ifKnownCondition Lamedh.Spec.IfKnownCondition
 LamedhTest.Rewrite.prognDropsSilent Lamedh.Spec.PrognDropsSilent
 LamedhTest.Rewrite.prognSingle Lamedh.Spec.PrognSingle
+LamedhTest.Rewrite.quietCallSilent Lamedh.Spec.QuietCallSilent

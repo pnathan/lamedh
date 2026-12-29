@@ -58,6 +58,23 @@ theorem prognDropsSilent : PrognDropsSilent := by
   rw [eval, eval]
   exact evalSeq_drop _ t t' rest pre s h
 
+theorem quietCallSilent : QuietCallSilent := by
+  intro n s ρ name p l args vs hp hl hc ha
+  have hop : eval (n + 1) s ρ (.var (.global name)) = .ok (.loc l) s := by
+    simpa [eval] using hl
+  have key : eval (n + 2) s ρ (.app (.var (.global name)) args)
+      = applyPrim (fun s ρ t => eval (n + 1) s ρ t) ρ p vs s := by
+    rw [eval]
+    simp only [hop, ha, applyFn, valuesOperative, operativeOf, underlying, applyPlain, hc]
+  rw [key]
+  rcases hp with ⟨rfl, hlen⟩ | ⟨rfl | rfl, hlen⟩
+  · match vs, hlen with
+    | [a, b], _ => exact ⟨_, rfl⟩
+  · match vs, hlen with
+    | [a], _ => exact ⟨_, rfl⟩
+  · match vs, hlen with
+    | [a], _ => cases a <;> exact ⟨_, rfl⟩
+
 theorem ifKnownCondition : IfKnownCondition := by
   intro n s ρ c a b v h
   rw [eval]

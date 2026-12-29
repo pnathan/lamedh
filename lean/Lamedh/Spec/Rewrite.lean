@@ -83,9 +83,9 @@ def IfKnownCondition : Prop :=
 
 /-- A form that is not last can be deleted if, in the store that the forms
 before it leave, it delivers a value and changes nothing. Literals, quoted
-atoms and bound variables do. `is_total` also deletes `cons`, `list` and
-`lambda`, which allocate, and calls of `eq`, `not`, `null` and `atom`:
-no statement here shows that those leave the store alone. -/
+atoms and bound variables do, and so do some calls (`QuietCallSilent`).
+`is_total` also deletes `cons`, `list` and `lambda`, which allocate: no
+statement here covers those. -/
 def PrognDropsSilent : Prop :=
   ∀ (n : Nat) (s : Store) (ρ : Env) (pre : List Term) (t t' : Term) (rest : List Term),
     (∀ (vs : List Value) (s₁ : Store),
@@ -93,6 +93,18 @@ def PrognDropsSilent : Prop :=
         ∃ v, eval (n + 1) s₁ ρ t = .ok v s₁) →
     eval (n + 2) s ρ (.seq (pre ++ t :: t' :: rest))
       = eval (n + 2) s ρ (.seq (pre ++ t' :: rest))
+
+/-- The calls that `is_total` deletes and that allocate nothing: `eq`, `atom`
+and `null` (the Skin's `not`) at their arity, on arguments that leave the store
+alone, deliver a value and leave the store alone, so `PrognDropsSilent`
+applies to them. The global must still hold the primitive. -/
+def QuietCallSilent : Prop :=
+  ∀ (n : Nat) (s : Store) (ρ : Env) (name : String) (p : Prim) (l : Nat)
+    (args : List Term) (vs : List Value),
+    (p = .eq ∧ vs.length = 2) ∨ ((p = .atom ∨ p = .null) ∧ vs.length = 1) →
+    lookup s ρ (.global name) = .ok (.loc l) s → s.cells l = some (.prim p) →
+    evalArgs (fun s u => eval (n + 1) s ρ u) s args = .ok vs s →
+    ∃ v, eval (n + 2) s ρ (.app (.var (.global name)) args) = .ok v s
 
 /-- `(progn x)` is `x`, one bound lower. -/
 def PrognSingle : Prop :=
