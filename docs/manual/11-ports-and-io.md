@@ -197,6 +197,7 @@ is the ordinary way to get that without hand-writing `unwind-protect`
 every time:
 
 ```lisp
+; doc-test: skip
 (ports:with-open-port (p (ports:open-input "data.bin"))
   (ports:read-bytes! p 4096))
 ```

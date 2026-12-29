@@ -44,13 +44,15 @@ protocol JSON is ever written to stdout; diagnostics go to stderr.
 
 ## Fuel semantics
 
-Each `eval` and `run-tests` call runs inside a `WITH-FUEL` fence (the same
+Each `eval`, `run-tests`, `doc` and `introspect` call runs inside a `WITH-FUEL` fence (the same
 kernel step budget documented in Chapter 7 and behind `--fuel`; see
 [Getting Started §1.8](manual/01-getting-started.md)):
 
 * `--fuel N` sets the per-call budget. **Without the flag it defaults to a
-  generous `100000000` steps**, so the server can never hang on ordinary
-  runaway code even if the operator forgets to set it.
+  generous `100000000` steps**, so a runaway loop ends even if
+  the operator forgets to set it. A call that blocks without taking steps,
+  such as `(os-sleep* n)` or `channel-recv` on an empty channel, is not bounded
+  and holds the server.
 * The budget is **re-armed fresh for every call** — it is not shared across
   calls.
 * `WITH-FUEL` is a **narrow-only** fence: untrusted code inside it cannot widen
@@ -58,20 +60,26 @@ kernel step budget documented in Chapter 7 and behind `--fuel`; see
   simply turn the guard off and loop forever.
 * On exhaustion the call returns a `fuel exhausted (kernel step budget)` error
   with `isError: true`, and the server stays responsive for the next request.
-* Arming fuel disables the native JIT for the metered call (a documented
-  no-compile consequence of the fuel machinery). This affects speed only.
-* The `doc`, `apropos`, `check`, and `introspect` tools are bounded, trusted
-  operations and are **not** fenced — in particular `introspect` must run
-  unmetered so `why-not-typed`'s compile probe reports accurately.
+* A metered call runs no compiled code: a compiled function runs its Lisp
+  source, so that every step is counted. This affects speed only.
+* `doc` and `introspect` call Lisp functions that an earlier request may have
+  redefined, so they are fenced too. They accept exactly one symbol. `apropos`
+  and `check` run no code that a request supplies and need no fence.
+* `(exit n)` signals an error, because every request runs inside a fence.
 
-**Known limitation.** Code that explicitly *catches* the `fuel exhausted`
-condition and re-enters a loop can evade the budget (the exhaustion signal
-disarms the counter so handler and cleanup forms can themselves run). This is
-the same class of documented hole noted for pre-compiled natives in
-`lib/22-guard.lisp`. Ordinary non-terminating programs — unbounded recursion,
-`(while t ...)`, the omega combinator — always terminate. Lamedh's interpreter
-is single-threaded (`Rc`-based values), so there is no wall-clock watchdog; the
-fuel fence is the termination mechanism.
+**Exhaustion cannot be caught from inside the fence that exhausts.** The
+`fuel exhausted` signal is not an ordinary `HANDLER-CASE`-catchable condition:
+a handler positioned *inside* the `WITH-FUEL` frame whose budget hit zero
+cannot intercept it and loop past it (KERNEL.md Part X, issue #457). Only the
+owning fence converts the signal back into an ordinary, catchable condition,
+and only for code *outside* it — so a nested fence's exhaustion *can* be caught
+by an enclosing handler, but every re-entry arms a fence that clamps to the
+enclosing remainder and debits it, so the catch-and-reloop pattern terminates
+when the outermost budget runs out. A small, bounded grace allowance — charged
+against the enclosing fence's remaining budget, never free — funds
+`UNWIND-PROTECT` cleanup on the way out. Ordinary non-terminating programs —
+unbounded recursion, `(while t ...)`, the omega combinator — always terminate;
+the per-call fuel fence is the termination mechanism.
 
 ## Protocol surface
 
@@ -108,7 +116,7 @@ All six tools take a single string argument. Schemas are `{"type":"object",
 | `doc`        | `symbol`  | The built-in help text for `symbol` — the same output the REPL's `help` prints (syntax, description, arguments, examples, see-also). |
 | `apropos`    | `pattern` | Bound symbol names containing `pattern` (case-insensitive), one per line. |
 | `run-tests`  | `source`  | Evaluate `source` in a **fresh scratch environment** (isolated from the persistent one and from testing bookkeeping), run every `deftest` it registered, and return the `test result: N passed; M failed` summary plus one `FAIL <name>: <message>` line per failure. Fenced by the per-call fuel budget. |
-| `introspect` | `symbol`  | Combined report: the symbol's inferred `signature`, whether it compiled to native code (`compiled-p`), and why it did not type-check (`why-not-typed`). Runs unmetered. |
+| `introspect` | `symbol`  | Combined report: the symbol's inferred `signature`, whether it compiled to native code (`compiled-p`), and why it did not type-check (`why-not-typed`). Fenced by the per-call fuel budget. |
 
 `run-tests` deliberately uses a throwaway world so a test file's definitions do
 not leak into the persistent `eval` session, and so its `deftest` registrations
@@ -121,14 +129,14 @@ A minimal session (requests you send, responses the server returns):
 
 ```json
 → {"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}
-← {"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-06-18","capabilities":{"tools":{}},"serverInfo":{"name":"lamedh","version":"0.4.0"}}}
+← {"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-06-18","capabilities":{"tools":{}},"serverInfo":{"name":"lamedh","version":"0.4.1"}}}
 → {"jsonrpc":"2.0","method":"notifications/initialized"}
 → {"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"eval","arguments":{"source":"(setq x 5)"}}}
 ← {"jsonrpc":"2.0","id":2,"result":{"content":[{"type":"text","text":"5"}],"isError":false}}
 → {"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"eval","arguments":{"source":"(* x x)"}}}
 ← {"jsonrpc":"2.0","id":3,"result":{"content":[{"type":"text","text":"25"}],"isError":false}}
 → {"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"eval","arguments":{"source":"(lenght nil)"}}}
-← {"jsonrpc":"2.0","id":4,"result":{"content":[{"type":"text","text":"Error: Unbound variable: LENGHT — did you mean LENGTH?"}],"isError":true}}
+← {"jsonrpc":"2.0","id":4,"result":{"content":[{"type":"text","text":"Error: unbound variable: LENGHT — did you mean LENGTH?"}],"isError":true}}
 ```
 
 ## Example agent configuration

@@ -237,3 +237,58 @@ fn variant_case_else_clause_joins() {
     );
     assert_eq!(eval_line("(radius-or (rect 2 4))", &e), "0");
 }
+
+/// Lamedh is a Lisp-1: VARIANT-CASE's expansion must not call CAR, NTH, EQ,
+/// RECORD-BRAND, ERROR ... by name, or a local binding of that name at the
+/// call site hijacks it.
+#[test]
+fn variant_case_expansion_ignores_local_bindings_of_helper_names() {
+    let e = env();
+    for name in [
+        "car",
+        "nth",
+        "eq",
+        "record-brand",
+        "error",
+        "concat",
+        "princ-to-string",
+    ] {
+        eval_line(
+            &format!(
+                "(defun vc-probe (s {name}) (variant-case s (circle (r) (list r {name})) (rect (w h) (list w h))))"
+            ),
+            &e,
+        );
+        assert_eq!(
+            eval_line("(vc-probe (circle 3) 'shadow)", &e),
+            "(3 SHADOW)",
+            "{name}"
+        );
+        assert_eq!(
+            eval_line("(vc-probe (rect 2 4) 'shadow)", &e),
+            "(2 4)",
+            "{name}"
+        );
+        eval_line(
+            &format!("(defun vc-miss (s {name}) (variant-case s (circle (r) r) (else 'other)))"),
+            &e,
+        );
+        assert_eq!(
+            eval_line("(vc-miss (rect 1 1) 'shadow)", &e),
+            "OTHER",
+            "{name}"
+        );
+    }
+    // A clause variable named CAR binds the field, not the accessor.
+    eval_line(
+        "(defun vc-bind (s) (variant-case s (circle (r) r) (rect (car nth) (list car nth))))",
+        &e,
+    );
+    assert_eq!(eval_line("(vc-bind (rect 5 6))", &e), "(5 6)");
+    // The no-clause error path under a shadowed ERROR/CONCAT.
+    eval_line(
+        "(defun vc-err (s error concat) (variant-case s (circle (r) r) (else 'x)))",
+        &e,
+    );
+    assert_eq!(eval_line("(vc-err (rect 1 1) 1 2)", &e), "X");
+}

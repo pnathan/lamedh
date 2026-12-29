@@ -1,28 +1,6 @@
+use super::parts::{pair, parts};
 use super::*;
 use crate::environment::DynamicBinding;
-/// Wrap a slice of body forms into a single form for constructors that take one
-/// body expression (`make_macro`/`make_fexpr`). Zero forms → `NIL`, one form →
-/// itself, many → `(progn form...)`.
-fn progn_wrap(forms: &[LispVal], env: &Shared<Environment>) -> LispVal {
-    match forms {
-        [] => LispVal::Nil,
-        [single] => single.clone(),
-        many => {
-            let mut progn = LispVal::Nil;
-            for form in many.iter().rev() {
-                progn = LispVal::Cons {
-                    car: Shared::new(form.clone()),
-                    cdr: Shared::new(progn),
-                };
-            }
-            LispVal::Cons {
-                car: Shared::new(LispVal::Symbol(env.intern_symbol("PROGN"))),
-                cdr: Shared::new(progn),
-            }
-        }
-    }
-}
-
 /// Handle the `FOR` special form: a fast integer-counted loop.
 ///
 /// `(for (var start end [step]) body...)`
@@ -44,14 +22,14 @@ fn progn_wrap(forms: &[LispVal], env: &Shared<Environment>) -> LispVal {
 /// overwrites the slot at the top of each pass. `FOR` always returns `NIL`.
 #[inline(never)]
 pub(super) fn eval_for(rest: &LispVal, env: &Shared<Environment>) -> Result<TcoStep, LispError> {
-    let args = list_to_vec_ctx(rest, "FOR")?;
+    let args = parts(rest, "FOR")?;
     if args.is_empty() {
         return Ok(TcoStep::Done(Err(LispError::Generic(
             "for requires a spec list (var start end [step]) and a body".to_string(),
         ))));
     }
 
-    let spec = list_to_vec_ctx(&args[0], "FOR spec")?;
+    let spec = parts(&args[0], "FOR spec")?;
     if spec.len() != 3 && spec.len() != 4 {
         return Ok(TcoStep::Done(Err(LispError::Generic(
             "for spec must be (var start end [step])".to_string(),
@@ -79,10 +57,10 @@ pub(super) fn eval_for(rest: &LispVal, env: &Shared<Environment>) -> Result<TcoS
             ))),
         }
     };
-    let start = as_int(&eval(&spec[1], env)?, "start")?;
-    let end = as_int(&eval(&spec[2], env)?, "end")?;
+    let start = as_int(&interp(&spec[1], env)?, "start")?;
+    let end = as_int(&interp(&spec[2], env)?, "end")?;
     let step = if spec.len() == 4 {
-        as_int(&eval(&spec[3], env)?, "step")?
+        as_int(&interp(&spec[3], env)?, "step")?
     } else {
         1
     };
@@ -94,7 +72,7 @@ pub(super) fn eval_for(rest: &LispVal, env: &Shared<Environment>) -> Result<TcoS
 
     let body = &args[1..];
     let loop_env = Environment::new_child(env);
-    let is_dyn = var_sym.borrow().is_dynamic;
+    let is_dyn = env.is_special(&var_sym.borrow());
     let _dyn_guard = if is_dyn {
         Some(DynamicBinding::install(
             var_sym.clone(),
@@ -112,11 +90,16 @@ pub(super) fn eval_for(rest: &LispVal, env: &Shared<Environment>) -> Result<TcoS
         }
         if is_dyn {
             var_sym.borrow_mut().value = Some(LispVal::Number(i));
+            crate::environment::note_global_write();
         } else {
             loop_env.set_id(var_id, LispVal::Number(i));
         }
+        if body.is_empty() {
+            // A round is work, so it is not free (docs/fuel.md).
+            charge_kernel_fuel()?;
+        }
         for form in body {
-            eval(form, &loop_env)?;
+            interp(form, &loop_env)?;
         }
         // Guard against overflow so a runaway step can't panic in release-with-checks
         // or silently wrap into an infinite loop.
@@ -137,19 +120,17 @@ pub(super) fn eval_for(rest: &LispVal, env: &Shared<Environment>) -> Result<TcoS
 /// `NIL` once `cond` becomes false (which is immediately if it starts false).
 #[inline(never)]
 pub(super) fn eval_while(rest: &LispVal, env: &Shared<Environment>) -> Result<TcoStep, LispError> {
-    if let LispVal::Cons {
-        car: cond_expr,
-        cdr: body_list,
-    } = rest
-    {
-        let body_forms = list_to_vec_ctx(body_list, "WHILE body")?;
+    if let LispVal::Cons(cell) = rest {
+        let cond_expr = &cell.car;
+        let body_list = &cell.cdr;
+        let body_forms = parts(body_list, "WHILE body")?;
         loop {
-            let test = eval(cond_expr, env)?;
+            let test = interp(cond_expr, env)?;
             if !is_truthy(&test) {
                 break;
             }
-            for form in &body_forms {
-                eval(form, env)?;
+            for form in body_forms.iter() {
+                interp(form, env)?;
             }
         }
         Ok(TcoStep::Done(Ok(LispVal::Nil)))
@@ -160,7 +141,103 @@ pub(super) fn eval_while(rest: &LispVal, env: &Shared<Environment>) -> Result<Tc
     }
 }
 
-/// Dispatch an already-evaluated Macro, Vau, or Fexpr with unevaluated args.
+/// Does calling `func` leave the operands unevaluated?
+#[inline]
+pub(super) fn takes_operands(func: &LispVal) -> bool {
+    matches!(
+        func,
+        LispVal::Vau(_) | LispVal::Fexpr(_) | LispVal::Unwrapped(_)
+    )
+}
+
+/// The step that applies `func` to values: the body of a lambda or an
+/// operative runs on the current trampoline, so the call is a tail call
+/// where the step is one. An operative, wrapped or not, receives the list of
+/// the values as its operands (#776).
+pub(super) fn apply_values_step(
+    func: &LispVal,
+    args: crate::environment::SlotVec,
+    env: &Shared<Environment>,
+) -> Result<TcoStep, LispError> {
+    match func {
+        LispVal::Lambda(lambda) => {
+            if let Some(body) = &lambda.compiled
+                && lambda.rest_param_id.is_none()
+                && lambda.params.len() == args.len()
+                && !super::compile::lambda_params_dynamic(lambda)
+            {
+                return Ok(TcoStep::ExecSlots(
+                    body.clone(),
+                    lambda.env.clone(),
+                    lambda.param_routing.clone(),
+                    args,
+                    lambda.elaborated_at,
+                ));
+            }
+            enter_lambda(lambda, args, env)
+        }
+        LispVal::Vau(_) | LispVal::Fexpr(_) => {
+            apply_unevaluated(func, &vec_to_list(args.into_vec()), env)
+        }
+        LispVal::Wrapped(op) => apply_unevaluated(op, &vec_to_list(args.into_vec()), env),
+        LispVal::Unwrapped(_)
+        | LispVal::Builtin(BuiltinFunc::Eval | BuiltinFunc::Funcall | BuiltinFunc::Apply) => {
+            apply_indirect_step(func, args, env)
+        }
+        LispVal::Native(f) if super::core::kernel_fuel_armed() => {
+            match super::metered::call(f, args, env)? {
+                Ok(step) => Ok(step),
+                Err(args) => Ok(TcoStep::Done(f(&args, env))),
+            }
+        }
+        _ => Ok(TcoStep::Done(apply_owned(func, args, env))),
+    }
+}
+
+/// The step of a call through `EVAL` in a given environment, `FUNCALL`,
+/// `APPLY` or an unwrapped applicative: it continues on the current
+/// trampoline with what the call selects, which is in tail position (KERNEL.md
+/// Part VI, #776). A loop, since the function selected may be one of these
+/// again, nested as deep as the data. `EVAL` of one argument is no tail call:
+/// it widens the declarations its frame sees until the evaluation is over
+/// (#819).
+#[inline(never)]
+fn apply_indirect_step(
+    func: &LispVal,
+    mut args: crate::environment::SlotVec,
+    env: &Shared<Environment>,
+) -> Result<TcoStep, LispError> {
+    let mut func = func.clone();
+    loop {
+        func = match &func {
+            LispVal::Unwrapped(f) => (**f).clone(),
+            LispVal::Builtin(BuiltinFunc::Funcall) if !args.is_empty() => {
+                function_designator(&args.remove(0), env)?
+            }
+            LispVal::Builtin(BuiltinFunc::Apply) => {
+                let (f, values) = spread_apply(&args, env)?;
+                if let LispVal::Macro(m) = &f {
+                    let expanded = expand_macro(m, &values, env)?;
+                    return whole_form_step(&entered(expanded)?, env);
+                }
+                args = crate::environment::SlotVec::from_vec(values);
+                f
+            }
+            LispVal::Builtin(BuiltinFunc::Eval)
+                if let [form, LispVal::Environment(e)] = &args[..] =>
+            {
+                return whole_form_step(&entered(form.clone())?, e);
+            }
+            LispVal::Builtin(BuiltinFunc::Funcall | BuiltinFunc::Eval) => {
+                return Ok(TcoStep::Done(apply_owned(&func, args, env)));
+            }
+            _ => return apply_values_step(&func, args, env),
+        };
+    }
+}
+
+/// Dispatch an already-evaluated Macro, or operative (Vau, Fexpr, unwrapped
+/// applicative), with unevaluated args.
 ///
 /// Shared by the tree-walker (`eval_application`) and the compiled-code
 /// executor (`exec_step` Code::Call).  Keeping it in one place means:
@@ -176,24 +253,24 @@ pub(super) fn apply_unevaluated(
     if let LispVal::Macro(m) = func {
         let args_list = list_to_vec_ctx(rest, "MACRO")?;
         let expanded = expand_macro(m, &args_list, env)?;
-        return Ok(TcoStep::TailCall(expanded, env.clone()));
+        return whole_form_step(&entered(expanded)?, env);
     }
 
     if let LispVal::Vau(vau) = func {
         let new_env = Environment::new_child_with_dynamic(&vau.env, env);
-        let has_dyn = new_env.has_any_dynamic();
+        new_env.set_horizon(vau.elaborated_at);
         let mut guards: Vec<DynamicBinding> = Vec::new();
-        if has_dyn
+        if vau.dynamic_params.contains(&vau.operands_param_id)
             && let Some(sym) = new_env.symbol_by_id(vau.operands_param_id)
-            && sym.borrow().is_dynamic
         {
             guards.push(DynamicBinding::install(sym, rest.clone()));
         } else {
             new_env.set_id(vau.operands_param_id, rest.clone());
         }
-        if has_dyn
+        if !vau.receives_environment() {
+            // `#ignore`: nothing is bound.
+        } else if vau.dynamic_params.contains(&vau.env_param_id)
             && let Some(sym) = new_env.symbol_by_id(vau.env_param_id)
-            && sym.borrow().is_dynamic
         {
             guards.push(DynamicBinding::install(
                 sym,
@@ -201,6 +278,19 @@ pub(super) fn apply_unevaluated(
             ));
         } else {
             new_env.set_id(vau.env_param_id, LispVal::Environment(env.clone()));
+        }
+        // Run the compiled body when one exists so it keeps the bindings
+        // and references resolved at definition time (#800, #819); vaus
+        // constructed without one keep the raw-body path.
+        if let Some(compiled) = &vau.compiled {
+            if guards.is_empty() {
+                return Ok(TcoStep::ExecTail(compiled.clone(), new_env));
+            }
+            return Ok(TcoStep::ExecTailWithGuards(
+                compiled.clone(),
+                new_env,
+                guards,
+            ));
         }
         if guards.is_empty() {
             return Ok(TcoStep::TailCall(*vau.body.clone(), new_env));
@@ -215,42 +305,49 @@ pub(super) fn apply_unevaluated(
 
     if let LispVal::Fexpr(fexpr) = func {
         let new_env = Environment::new_child_with_dynamic(&fexpr.env, env);
-        let has_dyn = new_env.has_any_dynamic();
+        new_env.set_horizon(fexpr.elaborated_at);
         let mut guards: Vec<DynamicBinding> = Vec::new();
         if fexpr.param_ids.len() == 1 {
             let id = fexpr.param_ids[0];
-            if has_dyn {
-                if let Some(sym) = new_env.symbol_by_id(id) {
-                    if sym.borrow().is_dynamic {
-                        guards.push(DynamicBinding::install(sym, rest.clone()));
-                    } else {
-                        new_env.set_id(id, rest.clone());
-                    }
-                } else {
-                    new_env.set_id(id, rest.clone());
-                }
+            if fexpr.dynamic_params.contains(&id)
+                && let Some(sym) = new_env.symbol_by_id(id)
+            {
+                guards.push(DynamicBinding::install(sym, rest.clone()));
             } else {
                 new_env.set_id(id, rest.clone());
             }
         } else {
             let unevaluated_args = list_to_vec_ctx(rest, "FEXPR")?;
             if unevaluated_args.len() != fexpr.params.len() {
-                return Ok(TcoStep::Done(Err(LispError::Generic(format!(
-                    "fexpr expected {} arguments, got {}",
+                return Ok(TcoStep::Done(Err(arity_error(
+                    "fexpr",
                     fexpr.params.len(),
-                    unevaluated_args.len()
-                )))));
+                    false,
+                    unevaluated_args.len(),
+                ))));
             }
             for (id, arg) in fexpr.param_ids.iter().zip(unevaluated_args) {
-                if has_dyn
+                if fexpr.dynamic_params.contains(id)
                     && let Some(sym) = new_env.symbol_by_id(*id)
-                    && sym.borrow().is_dynamic
                 {
                     guards.push(DynamicBinding::install(sym, arg));
                     continue;
                 }
                 new_env.set_id(*id, arg);
             }
+        }
+        // Run the compiled body when one exists so it keeps the bindings
+        // and references resolved at definition time (#800, #819); fexprs
+        // constructed without one keep the raw-body path.
+        if let Some(compiled) = &fexpr.compiled {
+            if guards.is_empty() {
+                return Ok(TcoStep::ExecTail(compiled.clone(), new_env));
+            }
+            return Ok(TcoStep::ExecTailWithGuards(
+                compiled.clone(),
+                new_env,
+                guards,
+            ));
         }
         if guards.is_empty() {
             return Ok(TcoStep::TailCall(*fexpr.body.clone(), new_env));
@@ -261,6 +358,11 @@ pub(super) fn apply_unevaluated(
                 guards,
             ));
         }
+    }
+
+    if let LispVal::Unwrapped(f) = func {
+        let operands = list_to_vec_ctx(rest, "UNWRAP")?;
+        return apply_values_step(f, crate::environment::SlotVec::from_vec(operands), env);
     }
 
     Ok(TcoStep::Done(Err(LispError::Generic(format!(
@@ -289,107 +391,139 @@ fn eval_application(
     rest: &LispVal,
     env: &Shared<Environment>,
 ) -> Result<TcoStep, LispError> {
-    let func = eval(first, env)?;
+    let func = interp(first, env)?;
 
-    // Macro / Vau / Fexpr: pass unevaluated args to the shared dispatcher.
-    if matches!(
-        func,
-        LispVal::Macro(_) | LispVal::Vau(_) | LispVal::Fexpr(_)
-    ) {
+    if matches!(func, LispVal::Macro(_)) {
+        check_macro_head(first, env)?;
+    }
+    // Macros and operatives: pass unevaluated args to the shared dispatcher.
+    if matches!(func, LispVal::Macro(_)) || takes_operands(&func) {
+        check_named_arity_unevaluated(first, &func, rest)?;
         return apply_unevaluated(&func, rest, env);
     }
 
     // Evaluated-argument callables (lambda/builtin/native): evaluate operands
     // straight off the cons chain — one allocation, no intermediate clones.
     let eval_args = eval_operands(rest, env)?;
+    check_named_arity(first, &func, eval_args.len())?;
 
     // Lambda application: TCO — set up new env and continue with body.
     if let LispVal::Lambda(lambda) = &func {
         // Backtrace: a named call in tail position claims this trampoline's
         // frame slot (pay-on-error tracing; success truncates it away).
         if let LispVal::Symbol(name) = first {
-            crate::evaluator::core::bt_note_tail(name.borrow().id);
-        }
-        let new_env = Environment::new_child_with_dynamic(&lambda.env, env);
-        let has_dyn = new_env.has_any_dynamic();
-        let mut guards: Vec<DynamicBinding> = Vec::new();
-        if let Some(rest_param_id) = lambda.rest_param_id {
-            if eval_args.len() < lambda.params.len() {
-                return Ok(TcoStep::Done(Err(LispError::Generic(format!(
-                    "lambda expected at least {} arguments, got {}",
-                    lambda.params.len(),
-                    eval_args.len()
-                )))));
-            }
-            // Move fixed args into the frame; remaining go to the rest list.
-            let n_fixed = lambda.params.len();
-            let mut eval_args = eval_args;
-            for (id, arg) in lambda.param_ids.iter().zip(eval_args.drain(..n_fixed)) {
-                if has_dyn
-                    && let Some(sym) = new_env.symbol_by_id(*id)
-                    && sym.borrow().is_dynamic
-                {
-                    guards.push(DynamicBinding::install(sym, arg));
-                    continue;
-                }
-                new_env.set_id(*id, arg);
-            }
-            let rest_args = vec_to_list(eval_args.into_vec());
-            if has_dyn
-                && let Some(sym) = new_env.symbol_by_id(rest_param_id)
-                && sym.borrow().is_dynamic
+            let id = name.borrow().id;
+            // Native twin of a stdlib list leaf (#724), exactly as the
+            // compiled call path takes it: both tiers must reckon the
+            // same steps for the same call (fuel parity, #427).
+            if let Some(op) = env.intrinsic_for(id, lambda, eval_args.len())
+                && let Some(r) = super::intrinsics::call_intrinsic(op, &eval_args, env)
             {
-                guards.push(DynamicBinding::install(sym, rest_args));
-            } else {
-                new_env.set_id(rest_param_id, rest_args);
+                return Ok(TcoStep::Done(r));
             }
-        } else {
-            if lambda.params.len() != eval_args.len() {
-                return Ok(TcoStep::Done(Err(LispError::Generic(format!(
-                    "lambda expected {} arguments, got {}",
-                    lambda.params.len(),
-                    eval_args.len()
-                )))));
-            }
-            // Move every arg directly into the frame — no clone.
-            for (id, arg) in lambda.param_ids.iter().zip(eval_args) {
-                if has_dyn
-                    && let Some(sym) = new_env.symbol_by_id(*id)
-                    && sym.borrow().is_dynamic
-                {
-                    guards.push(DynamicBinding::install(sym, arg));
-                    continue;
-                }
-                new_env.set_id(*id, arg);
-            }
+            crate::evaluator::core::bt_note_tail(id);
         }
-        if guards.is_empty() {
-            // If a compiled body is available, hand off to it as a tail call on
-            // the *same* trampoline (`TcoStep::ExecTail`) rather than invoking a
-            // fresh `exec()` — that used to be a separate, non-tail Rust call
-            // that grew the native stack and eval-depth counter on every
-            // tree-walker → compiled crossing (issue #200 M1' regression).
-            // Otherwise fall back to the standard TailCall so the outer
-            // trampoline handles TCO for the tree-walking path.
-            if let Some(compiled) = &lambda.compiled {
-                return Ok(TcoStep::ExecTail(compiled.clone(), new_env));
-            }
-            return Ok(TcoStep::TailCall(*lambda.body.clone(), new_env));
-        }
-        // Dynamic params present: fall back to tree-walker so TailCallWithGuards
-        // can carry the guards into the trampoline's DynamicGuardStack.
-        return Ok(TcoStep::TailCallWithGuards(
-            *lambda.body.clone(),
-            new_env,
-            guards,
-        ));
+        return enter_lambda(lambda, eval_args, env);
     }
 
     // All other callables (builtins, natives): apply inline.
     // The caller guarantees no head-symbol borrow is open, so apply_owned
     // can safely call borrow_mut() if the head symbol appears as an argument
     // (issue #156 is resolved by the early borrow-drop in eval_step).
-    Ok(TcoStep::Done(apply_owned(&func, eval_args, env)))
+    apply_values_step(&func, eval_args, env)
+}
+
+/// Bind `lambda`'s parameters to the evaluated arguments in a new frame and
+/// return the step that runs its body on the current trampoline.
+pub(super) fn enter_lambda(
+    lambda: &crate::Lambda,
+    eval_args: crate::environment::SlotVec,
+    env: &Shared<Environment>,
+) -> Result<TcoStep, LispError> {
+    let new_env = Environment::new_child_with_dynamic(&lambda.env, env);
+    new_env.set_horizon(lambda.elaborated_at);
+    let mut guards: Vec<DynamicBinding> = Vec::new();
+    if let Some(rest_param_id) = lambda.rest_param_id {
+        if eval_args.len() < lambda.params.len() {
+            return Ok(TcoStep::Done(Err(arity_error(
+                "lambda",
+                lambda.params.len(),
+                true,
+                eval_args.len(),
+            ))));
+        }
+        // Move fixed args into the frame; remaining go to the rest list.
+        let n_fixed = lambda.params.len();
+        let mut eval_args = eval_args;
+        for (id, arg) in lambda.param_ids.iter().zip(eval_args.drain(..n_fixed)) {
+            if lambda.dynamic_params.contains(id)
+                && let Some(sym) = new_env.symbol_by_id(*id)
+            {
+                guards.push(DynamicBinding::install(sym, arg));
+                continue;
+            }
+            new_env.set_id(*id, arg);
+        }
+        let rest_args = rest_list(eval_args.into_vec())?;
+        if lambda.dynamic_params.contains(&rest_param_id)
+            && let Some(sym) = new_env.symbol_by_id(rest_param_id)
+        {
+            guards.push(DynamicBinding::install(sym, rest_args));
+        } else {
+            new_env.set_id(rest_param_id, rest_args);
+        }
+    } else {
+        if lambda.params.len() != eval_args.len() {
+            return Ok(TcoStep::Done(Err(arity_error(
+                "lambda",
+                lambda.params.len(),
+                false,
+                eval_args.len(),
+            ))));
+        }
+        // Move every arg directly into the frame — no clone.
+        for (id, arg) in lambda.param_ids.iter().zip(eval_args) {
+            if lambda.dynamic_params.contains(id)
+                && let Some(sym) = new_env.symbol_by_id(*id)
+            {
+                guards.push(DynamicBinding::install(sym, arg));
+                continue;
+            }
+            new_env.set_id(*id, arg);
+        }
+    }
+    if guards.is_empty() {
+        // If a compiled body is available, hand off to it as a tail call on
+        // the *same* trampoline (`TcoStep::ExecTail`) rather than invoking a
+        // fresh `exec()` — that used to be a separate, non-tail Rust call
+        // that grew the native stack and eval-depth counter on every
+        // tree-walker → compiled crossing (issue #200 M1' regression).
+        // Otherwise fall back to the standard TailCall so the outer
+        // trampoline handles TCO for the tree-walking path.
+        if let Some(compiled) = &lambda.compiled {
+            return Ok(TcoStep::ExecTail(compiled.clone(), new_env));
+        }
+        return Ok(TcoStep::TailCall(*lambda.body.clone(), new_env));
+    }
+    // Dynamic params present: carry the guards into the trampoline's
+    // DynamicGuardStack. Run the COMPILED body when one exists so the
+    // body keeps the bindings and references resolved at definition
+    // time (#800, #819) — the raw AST would re-test each name's dynamic
+    // flag at call time and redirect previously-elaborated code to the
+    // dynamic cell after a late proclamation. Lambdas constructed
+    // without a compiled body keep the raw-body path.
+    if let Some(compiled) = &lambda.compiled {
+        return Ok(TcoStep::ExecTailWithGuards(
+            compiled.clone(),
+            new_env,
+            guards,
+        ));
+    }
+    Ok(TcoStep::TailCallWithGuards(
+        *lambda.body.clone(),
+        new_env,
+        guards,
+    ))
 }
 
 /// Perform one evaluation step. Returns `TcoStep::Done` for final results
@@ -405,13 +539,11 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
             // Resolve straight from the interned symbol: global/function refs read
             // the symbol's value cell directly (no hash, no chain walk), locals
             // walk their frames. Only the cold unbound path formats the name.
+            prices::variable(s, env)?;
             let value = env.resolve(s).ok_or_else(|| {
                 let name = s.borrow().name.clone();
-                let suffix = crate::teaching_errors::teaching_suffix(
-                    &name,
-                    env.bound_symbol_names().into_iter(),
-                );
-                LispError::Generic(format!("Unbound variable: {name}{suffix}"))
+                let suffix = crate::boot::unbound_suffix(&name, env);
+                LispError::Generic(format!("unbound variable: {name}{suffix}"))
             })?;
 
             // Compatibility path for values explicitly bound to a LABEL form.
@@ -437,12 +569,15 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
         LispVal::Number(_)
         | LispVal::Char(_)
         | LispVal::Float(_)
+        | LispVal::Float32(_)
         | LispVal::String(_)
         | LispVal::Builtin(_)
         | LispVal::Lambda(_)
         | LispVal::Fexpr(_)
         | LispVal::Macro(_)
         | LispVal::Vau(_)
+        | LispVal::Wrapped(_)
+        | LispVal::Unwrapped(_)
         | LispVal::HashTable(_)
         | LispVal::Native(_)
         | LispVal::Environment(_)
@@ -454,14 +589,16 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
         | LispVal::Port(_)
         | LispVal::NetHandle(_)
         | LispVal::OsChild(_) => Ok(TcoStep::Done(Ok(val.clone()))),
+        // An evaluated subform that was elaborated with the form around it
+        // (#814): one step, like the form it replaces.
+        LispVal::Code(code) => super::compile::exec_step(code, env),
         #[cfg(feature = "concurrency")]
         LispVal::Channel(_) => Ok(TcoStep::Done(Ok(val.clone()))),
 
-        LispVal::Cons {
-            car: first,
-            cdr: rest,
-        } => {
-            if let LispVal::Symbol(s) = &**first {
+        LispVal::Cons(cell9) => {
+            let first = &cell9.car;
+            let rest = &cell9.cdr;
+            if let LispVal::Symbol(s) = first {
                 // Read the special-form tag as a `Copy` value.  The `Ref`
                 // guard (RefCell) or read-lock guard (arc-val RwLock) is a
                 // temporary whose lifetime ends at the semicolon — so no
@@ -481,20 +618,20 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
                 // Dispatch on the precomputed enum tag — no string compare.
                 match sf_tag.unwrap() {
                     SpecialForm::Quote => {
-                        if let LispVal::Cons { car, cdr } = &**rest
-                            && **cdr == LispVal::Nil
+                        if let LispVal::Cons(c) = rest
+                            && c.cdr == LispVal::Nil
                         {
-                            return Ok(TcoStep::Done(Ok(car.as_ref().clone())));
+                            return Ok(TcoStep::Done(Ok(c.car.clone())));
                         }
                         Ok(TcoStep::Done(Err(LispError::Generic(
                             "quote takes exactly one argument".to_string(),
                         ))))
                     }
                     SpecialForm::Quasiquote => {
-                        if let LispVal::Cons { car, cdr } = &**rest
-                            && **cdr == LispVal::Nil
+                        if let LispVal::Cons(c) = rest
+                            && c.cdr == LispVal::Nil
                         {
-                            return Ok(TcoStep::Done(quasiquote_eval(car, env)));
+                            return Ok(TcoStep::Done(quasiquote_eval(&c.car, env)));
                         }
                         Ok(TcoStep::Done(Err(LispError::Generic(
                             "quasiquote takes exactly one argument".to_string(),
@@ -506,11 +643,15 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
                         // on the hot path (it is the body of most conditionals and
                         // tail-recursive loops), so the former per-eval Vec churn
                         // was pure overhead.
-                        let mut clauses = rest.as_ref();
+                        let mut clauses = rest;
                         loop {
                             let (clause, rest_clauses) = match clauses {
                                 LispVal::Nil => break,
-                                LispVal::Cons { car, cdr } => (car.as_ref(), cdr.as_ref()),
+                                LispVal::Cons(cell8) => {
+                                    let car = &cell8.car;
+                                    let cdr = &cell8.cdr;
+                                    (car, cdr)
+                                }
                                 _ => {
                                     return Ok(TcoStep::Done(Err(LispError::Generic(
                                         "cond clauses must be proper lists".to_string(),
@@ -524,32 +665,30 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
                                         "cond clauses must be non-empty lists".to_string(),
                                     ))));
                                 }
-                                LispVal::Cons {
-                                    car: test,
-                                    cdr: body,
-                                } => {
-                                    let predicate_result = eval(test, env)?;
+                                LispVal::Cons(cell7) => {
+                                    let test = &cell7.car;
+                                    let body = &cell7.cdr;
+                                    let predicate_result = interp(test, env)?;
                                     if is_truthy(&predicate_result) {
                                         // `(test)` with no body returns the test value.
-                                        let mut b = body.as_ref();
+                                        let mut b = body;
                                         if matches!(b, LispVal::Nil) {
                                             return Ok(TcoStep::Done(Ok(predicate_result)));
                                         }
                                         // Evaluate body forms, tail-calling the last.
                                         loop {
                                             match b {
-                                                LispVal::Cons {
-                                                    car: form,
-                                                    cdr: next,
-                                                } => {
-                                                    if matches!(next.as_ref(), LispVal::Nil) {
+                                                LispVal::Cons(cell6) => {
+                                                    let form = &cell6.car;
+                                                    let next = &cell6.cdr;
+                                                    if matches!(next, LispVal::Nil) {
                                                         return Ok(TcoStep::TailCall(
-                                                            form.as_ref().clone(),
+                                                            form.clone(),
                                                             env.clone(),
                                                         ));
                                                     }
-                                                    eval(form, env)?;
-                                                    b = next.as_ref();
+                                                    interp(form, env)?;
+                                                    b = next;
                                                 }
                                                 _ => {
                                                     return Ok(TcoStep::Done(Err(
@@ -578,38 +717,29 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
                         // Destructure (cond then else) directly off the cons cells —
                         // IF runs on every conditional and loop iteration, so we skip
                         // the `list_to_vec` allocation the general path would do.
-                        if let LispVal::Cons {
-                            car: cond_expr,
-                            cdr: rest1,
-                        } = &**rest
-                            && let LispVal::Cons {
-                                car: then_expr,
-                                cdr: rest2,
-                            } = &**rest1
-                            && let LispVal::Cons {
-                                car: else_expr,
-                                cdr: rest3,
-                            } = &**rest2
-                            && **rest3 == LispVal::Nil
+                        if let LispVal::Cons(c1) = rest
+                            && let LispVal::Cons(c2) = &c1.cdr
+                            && let LispVal::Cons(c3) = &c2.cdr
+                            && c3.cdr == LispVal::Nil
                         {
                             // Evaluate condition normally (non-tail), then TCO into the branch.
-                            let cond_result = eval(cond_expr, env)?;
+                            let cond_result = interp(&c1.car, env)?;
                             let next_val = if is_truthy(&cond_result) {
-                                then_expr.as_ref().clone()
+                                c2.car.clone()
                             } else {
-                                else_expr.as_ref().clone()
+                                c3.car.clone()
                             };
                             return Ok(TcoStep::TailCall(next_val, env.clone()));
                         }
                         Ok(TcoStep::Done(Err(LispError::Generic(
-                            "if takes exactly three arguments".to_string(),
+                            "IF takes exactly three operands (test then else); for one arm use WHEN or UNLESS".to_string(),
                         ))))
                     }
                     SpecialForm::And => {
                         let mut last_val = LispVal::Symbol(env.intern_symbol("T"));
-                        let forms = list_to_vec_ctx(rest, "AND")?;
-                        for form in forms {
-                            last_val = eval(&form, env)?;
+                        let forms = parts(rest, "AND")?;
+                        for form in forms.iter() {
+                            last_val = interp(form, env)?;
                             if !is_truthy(&last_val) {
                                 return Ok(TcoStep::Done(Ok(LispVal::Nil)));
                             }
@@ -617,9 +747,9 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
                         Ok(TcoStep::Done(Ok(last_val)))
                     }
                     SpecialForm::Or => {
-                        let forms = list_to_vec_ctx(rest, "OR")?;
-                        for form in forms {
-                            let v = eval(&form, env)?;
+                        let forms = parts(rest, "OR")?;
+                        for form in forms.iter() {
+                            let v = interp(form, env)?;
                             if is_truthy(&v) {
                                 return Ok(TcoStep::Done(Ok(v)));
                             }
@@ -631,16 +761,20 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
                         // always evaluate the CLEANUP forms (even if BODY errors
                         // or performs a non-local exit), then propagate BODY's
                         // result or error.
-                        let forms = list_to_vec_ctx(rest, "UNWIND-PROTECT")?;
+                        let forms = parts(rest, "UNWIND-PROTECT")?;
                         if forms.is_empty() {
                             return Ok(TcoStep::Done(Err(LispError::Generic(
                                 "unwind-protect requires a body form".to_string(),
                             ))));
                         }
-                        let result = eval(&forms[0], env);
+                        let mut result = interp(&forms[0], env);
                         for cleanup in &forms[1..] {
                             // Cleanup errors shadow nothing: run them for effect.
-                            let _ = eval(cleanup, env);
+                            // Exhaustion is no such error: it ends the fence, and the
+                            // cleanup forms left run on the allowance (F4, F6).
+                            if let Err(LispError::FuelExhausted) = interp(cleanup, env) {
+                                result = Err(LispError::FuelExhausted);
+                            }
                         }
                         Ok(TcoStep::Done(result))
                     }
@@ -648,22 +782,22 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
                         // (catch tag body...) — establish a catch point for TAG
                         // (evaluated). A (throw TAG value) with an EQUAL tag
                         // unwinds to here and yields VALUE.
-                        let forms = list_to_vec_ctx(rest, "CATCH")?;
+                        let forms = parts(rest, "CATCH")?;
                         if forms.is_empty() {
                             return Ok(TcoStep::Done(Err(LispError::Generic(
                                 "catch requires a tag".to_string(),
                             ))));
                         }
-                        let tag = eval(&forms[0], env)?;
+                        let tag = interp(&forms[0], env)?;
                         let mut last = LispVal::Nil;
                         for form in &forms[1..] {
-                            match eval(form, env) {
+                            match interp(form, env) {
                                 Ok(v) => last = v,
                                 Err(LispError::Throw {
                                     tag: thrown_tag,
                                     value,
                                 }) => {
-                                    if *thrown_tag == tag {
+                                    if super::prices::equal(&tag, &thrown_tag)? {
                                         return Ok(TcoStep::Done(Ok(*value)));
                                     }
                                     return Ok(TcoStep::Done(Err(LispError::Throw {
@@ -678,15 +812,15 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
                     }
                     SpecialForm::Throw => {
                         // (throw tag value) — non-local exit to the matching CATCH.
-                        let forms = list_to_vec_ctx(rest, "THROW")?;
+                        let forms = parts(rest, "THROW")?;
                         if forms.len() != 2 {
                             return Ok(TcoStep::Done(Err(LispError::Generic(
                                 "throw requires exactly two arguments: (throw tag value)"
                                     .to_string(),
                             ))));
                         }
-                        let tag = eval(&forms[0], env)?;
-                        let value = eval(&forms[1], env)?;
+                        let tag = interp(&forms[0], env)?;
+                        let value = interp(&forms[1], env)?;
                         Ok(TcoStep::Done(Err(LispError::Throw {
                             tag: Box::new(tag),
                             value: Box::new(value),
@@ -695,7 +829,7 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
                     SpecialForm::Block => {
                         // (block name body...) — NAME is an unevaluated symbol.
                         // A (return-from name value) inside BODY unwinds here.
-                        let forms = list_to_vec_ctx(rest, "BLOCK")?;
+                        let forms = parts(rest, "BLOCK")?;
                         if forms.is_empty() {
                             return Ok(TcoStep::Done(Err(LispError::Generic(
                                 "block requires a name".to_string(),
@@ -711,7 +845,7 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
                         };
                         let mut last = LispVal::Nil;
                         for form in &forms[1..] {
-                            match eval(form, env) {
+                            match interp(form, env) {
                                 Ok(v) => last = v,
                                 Err(LispError::ReturnFrom { name: rname, value }) => {
                                     if rname == name {
@@ -729,7 +863,7 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
                     }
                     SpecialForm::ReturnFrom => {
                         // (return-from name [value]) — NAME unevaluated.
-                        let forms = list_to_vec_ctx(rest, "RETURN-FROM")?;
+                        let forms = parts(rest, "RETURN-FROM")?;
                         if forms.is_empty() {
                             return Ok(TcoStep::Done(Err(LispError::Generic(
                                 "return-from requires a block name".to_string(),
@@ -744,7 +878,7 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
                             }
                         };
                         let value = if forms.len() >= 2 {
-                            eval(&forms[1], env)?
+                            interp(&forms[1], env)?
                         } else {
                             LispVal::Nil
                         };
@@ -758,7 +892,7 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
                         // Evaluate EXPR; on a trapped error bind VAR to the
                         // condition value (a LispVal::Error) and run the handler.
                         // Control-flow signals propagate untrapped.
-                        let forms = list_to_vec_ctx(rest, "HANDLER-CASE")?;
+                        let forms = parts(rest, "HANDLER-CASE")?;
                         if forms.len() != 2 {
                             return Ok(TcoStep::Done(Err(LispError::Generic(
                                 "handler-case takes an expression and one (error (var) ...) clause"
@@ -766,7 +900,7 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
                             ))));
                         }
                         let bt_base = crate::evaluator::core::bt_depth();
-                        let condition = match eval(&forms[0], env) {
+                        let condition = match interp(&forms[0], env) {
                             Ok(v) => return Ok(TcoStep::Done(Ok(v))),
                             Err(LispError::Signaled(c)) => {
                                 // Catching consumes the error's frames into
@@ -784,26 +918,26 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
                             Err(other) => return Ok(TcoStep::Done(Err(other))),
                         };
                         {
-                            let clause = list_to_vec_ctx(&forms[1], "HANDLER-CASE clause")?;
+                            let clause = parts(&forms[1], "HANDLER-CASE clause")?;
                             if clause.len() < 2 {
                                 return Ok(TcoStep::Done(Err(LispError::Generic(
                                     "handler-case clause must be (error (var) body...)".to_string(),
                                 ))));
                             }
-                            let var_list = list_to_vec_ctx(&clause[1], "HANDLER-CASE vars")?;
+                            let var_list = parts(&clause[1], "HANDLER-CASE vars")?;
                             let handler_env = Environment::new_child(env);
                             if let Some(LispVal::Symbol(s)) = var_list.first() {
                                 handler_env.set(s.borrow().name.clone(), condition);
                             }
                             let mut last = LispVal::Nil;
                             for form in &clause[2..] {
-                                last = eval(form, &handler_env)?;
+                                last = interp(form, &handler_env)?;
                             }
                             Ok(TcoStep::Done(Ok(last)))
                         }
                     }
                     SpecialForm::Def => {
-                        let args = list_to_vec_ctx(rest, "DEF")?;
+                        let args = parts(rest, "DEF")?;
                         if args.len() != 2 && args.len() != 3 {
                             return Ok(TcoStep::Done(Err(LispError::Generic(
                                 "def takes two or three arguments".to_string(),
@@ -811,10 +945,15 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
                         }
                         if let LispVal::Symbol(s) = &args[0] {
                             let name = s.borrow().name.clone();
-                            if let Err(e) = check_bindable(&name, "DEF") {
+                            if let Err(e) = check_definable(&name, "DEF") {
                                 return Ok(TcoStep::Done(Err(e)));
                             }
-                            let v = eval(&args[1], env)?;
+                            // A marked `def` (one-door `defun`, a `trace` or
+                            // island guard) keeps the typed edition (#673).
+                            // Taken before the value is evaluated so a failed
+                            // def never leaves the marker set.
+                            let keep_edition = take_keep_typed_edition(s);
+                            let v = interp(&args[1], env)?;
                             if args.len() == 3 {
                                 if let LispVal::String(doc) = &args[2] {
                                     s.borrow_mut().plist.insert(
@@ -827,7 +966,15 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
                                     ))));
                                 }
                             }
-                            env.set(name, v);
+                            if env.is_root_frame() {
+                                let old = env.global_value(&name);
+                                env.set(name.clone(), v.clone());
+                                if !keep_edition {
+                                    env.retire_rebound(&name, old.as_ref(), &v);
+                                }
+                            } else {
+                                env.set(name, v);
+                            }
                             Ok(TcoStep::Done(Ok(LispVal::Symbol(s.clone()))))
                         } else {
                             Ok(TcoStep::Done(Err(LispError::Generic(
@@ -836,7 +983,7 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
                         }
                     }
                     SpecialForm::Defdynamic => {
-                        let args = list_to_vec_ctx(rest, "DEFDYNAMIC")?;
+                        let args = parts(rest, "DEFDYNAMIC")?;
                         if args.len() < 2 || args.len() > 3 {
                             return Ok(TcoStep::Done(Err(LispError::Generic(
                                 "defdynamic requires 2 or 3 arguments: (defdynamic symbol value [docstring])"
@@ -858,25 +1005,34 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
                             return Ok(TcoStep::Done(Err(e)));
                         }
 
+                        // Shallow binding would let any LET replace the check
+                        // for its extent, so it is never dynamic (#783).
+                        if name == crate::environment::LOCKED_CHECK {
+                            return Ok(TcoStep::Done(Err(LispError::Generic(format!(
+                                "DEFDYNAMIC: {name} cannot be a dynamic variable"
+                            )))));
+                        }
+
                         // Check naming convention (*earmuffs*)
                         if !name.starts_with('*') || !name.ends_with('*') || name.len() < 3 {
-                            eprintln!(
+                            crate::host_stdout::warn(format_args!(
                                 "Warning: Dynamic variable '{}' does not follow naming convention *NAME*",
                                 name
-                            );
+                            ));
                         }
 
                         // Mark as dynamic
                         env.mark_dynamic(name.clone());
 
                         // Evaluate initial value
-                        let value = eval(&args[1], env)?;
+                        let value = interp(&args[1], env)?;
 
                         // Install initial value directly in the symbol's global value
                         // cell. With shallow binding the cell IS the authoritative
                         // store for the current dynamic value, so we must write there
                         // regardless of how deeply nested the call site is.
                         symbol.borrow_mut().value = Some(value);
+                        crate::environment::note_global_write();
 
                         // Optional docstring
                         if args.len() == 3 {
@@ -895,11 +1051,9 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
                         Ok(TcoStep::Done(Ok(LispVal::Symbol(symbol.clone()))))
                     }
                     SpecialForm::Lambda => {
-                        if let LispVal::Cons {
-                            car: params,
-                            cdr: body_list,
-                        } = &**rest
-                        {
+                        if let LispVal::Cons(cell5) = rest {
+                            let params = &cell5.car;
+                            let body_list = &cell5.cdr;
                             let body_exprs = list_to_vec_ctx(body_list, "LAMBDA body")?;
                             let final_body = if body_exprs.len() == 1 {
                                 body_exprs[0].clone()
@@ -914,7 +1068,7 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
                         ))))
                     }
                     SpecialForm::Function => {
-                        let args = list_to_vec_ctx(rest, "FUNCTION")?;
+                        let args = parts(rest, "FUNCTION")?;
                         if args.len() != 1 {
                             return Ok(TcoStep::Done(Err(LispError::Generic(
                                 "FUNCTION takes exactly one argument".to_string(),
@@ -923,17 +1077,13 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
                         let arg = &args[0];
 
                         // Case 1: Argument is a literal LAMBDA expression
-                        if let LispVal::Cons {
-                            car: lambda_sym,
-                            cdr: lambda_body,
-                        } = arg
-                            && let LispVal::Symbol(s) = &**lambda_sym
+                        if let LispVal::Cons(c1) = arg
+                            && let LispVal::Symbol(s) = &c1.car
                             && s.borrow().name == "LAMBDA"
-                            && let LispVal::Cons {
-                                car: params,
-                                cdr: body_list,
-                            } = &**lambda_body
+                            && let LispVal::Cons(c2) = &c1.cdr
                         {
+                            let params = &c2.car;
+                            let body_list = &c2.cdr;
                             let body_exprs = list_to_vec_ctx(body_list, "LAMBDA body")?;
                             let final_body = if body_exprs.len() == 1 {
                                 body_exprs[0].clone()
@@ -946,12 +1096,10 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
 
                         // Case 2: Argument is a symbol bound to a function
                         if let LispVal::Symbol(s) = arg {
+                            prices::variable(s, env)?;
                             let func = env.get(&s.borrow().name).ok_or_else(|| {
                                 let name = s.borrow().name.clone();
-                                let suffix = crate::teaching_errors::teaching_suffix(
-                                    &name,
-                                    env.bound_symbol_names().into_iter(),
-                                );
+                                let suffix = crate::boot::unbound_suffix(&name, env);
                                 LispError::Generic(format!("Undefined function: {name}{suffix}"))
                             })?;
 
@@ -960,6 +1108,8 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
                                 | LispVal::Builtin(_)
                                 | LispVal::Fexpr(_)
                                 | LispVal::Macro(_)
+                                | LispVal::Wrapped(_)
+                                | LispVal::Unwrapped(_)
                                 | LispVal::Native(_) => return Ok(TcoStep::Done(Ok(func))),
                                 _ => {
                                     return Ok(TcoStep::Done(Err(LispError::Generic(format!(
@@ -976,7 +1126,7 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
                         ))))
                     }
                     SpecialForm::Label => {
-                        let args = list_to_vec_ctx(rest, "LABEL")?;
+                        let args = parts(rest, "LABEL")?;
                         if args.len() != 2 {
                             return Ok(TcoStep::Done(Err(LispError::Generic(
                                 "LABEL requires a name and an expression".to_string(),
@@ -986,6 +1136,9 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
                         let expr_val = &args[1];
 
                         if let LispVal::Symbol(name_sym) = name_val {
+                            if let Err(e) = check_bindable(&name_sym.borrow().name, "LABEL") {
+                                return Ok(TcoStep::Done(Err(e)));
+                            }
                             // Check for pathological case: (LABEL x x)
                             if let LispVal::Symbol(expr_sym) = expr_val
                                 && name_sym.borrow().name == expr_sym.borrow().name
@@ -999,9 +1152,13 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
 
                             if !matches!(
                                 expr_val,
-                                LispVal::Cons { car, .. }
+                                // Elaborated with the form around it.
+                                LispVal::Code(_)
+                            ) && !matches!(
+                                expr_val,
+                                LispVal::Cons(c)
                                     if matches!(
-                                        car.as_ref(),
+                                        &c.car,
                                         LispVal::Symbol(lambda_sym)
                                             if lambda_sym.borrow().name == "LAMBDA"
                                     )
@@ -1012,7 +1169,7 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
                             }
 
                             let new_env = Environment::new_child(env);
-                            let func = eval(expr_val, &new_env)?;
+                            let func = interp(expr_val, &new_env)?;
                             match func {
                                 LispVal::Lambda(_) => {
                                     new_env.set(name_sym.borrow().name.clone(), func.clone());
@@ -1029,7 +1186,7 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
                         }
                     }
                     SpecialForm::Define => {
-                        let defs = list_to_vec_ctx(rest, "DEFINE")?;
+                        let defs = parts(rest, "DEFINE")?;
                         if defs.len() != 1 {
                             return Ok(TcoStep::Done(Err(LispError::Generic(
                                 "DEFINE takes a list of definitions".to_string(),
@@ -1038,16 +1195,16 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
                         // DEFINE may be called with or without a quote:
                         //   (define '((name val) ...))  — evaluate (strips the quote)
                         //   (define  ((name val) ...))  — raw list, use directly
-                        let def_list_val = match &defs[0] {
-                            LispVal::Cons { car, .. } if matches!(car.as_ref(), LispVal::Symbol(s) if s.borrow().name == "QUOTE") => {
-                                eval(&defs[0], env)?
+                        let (def_list_val, quoted) = match &defs[0] {
+                            LispVal::Cons(c) if matches!(&c.car, LispVal::Symbol(s) if s.borrow().name == "QUOTE") => {
+                                (interp(&defs[0], env)?, true)
                             }
-                            _ => defs[0].clone(),
+                            _ => (defs[0].clone(), false),
                         };
-                        let def_list = list_to_vec_ctx(&def_list_val, "DEFINE definitions")?;
+                        let def_list = parts(&def_list_val, "DEFINE definitions")?;
                         let mut defined_names = vec![];
-                        for def in def_list {
-                            let def_pair = list_to_vec_ctx(&def, "DEFINE pair")?;
+                        for def in def_list.iter() {
+                            let def_pair = parts(def, "DEFINE pair")?;
                             if def_pair.len() != 2 {
                                 return Ok(TcoStep::Done(Err(LispError::Generic(
                                     "Each definition must be a pair of name and value".to_string(),
@@ -1055,7 +1212,16 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
                             }
                             if let LispVal::Symbol(s) = &def_pair[0] {
                                 let name = s.borrow().name.clone();
-                                let v = eval(&def_pair[1], env)?;
+                                if let Err(e) = check_definable(&name, "DEFINE") {
+                                    return Ok(TcoStep::Done(Err(e)));
+                                }
+                                // Quoted definitions are data, so new code
+                                // each time: not expanded, not paid for.
+                                let v = if quoted {
+                                    super::expand::eval(&def_pair[1], env)?
+                                } else {
+                                    interp(&def_pair[1], env)?
+                                };
                                 env.set(name.clone(), v.clone());
                                 // Also set EXPR on the symbol's plist (Lisp 1.5: define = deflist[x;EXPR])
                                 s.borrow_mut().plist.insert("EXPR".to_string(), v);
@@ -1071,7 +1237,8 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
                     SpecialForm::Defexpr | SpecialForm::Defmacro => {
                         let is_defexpr = matches!(sf_tag, Some(SpecialForm::Defexpr));
                         let form_name = if is_defexpr { "DEFEXPR" } else { "DEFMACRO" };
-                        let args = list_to_vec_ctx(rest, form_name)?;
+                        charge_kernel_fuel_n(DEFINITION_PRICE)?;
+                        let args = parts(rest, form_name)?;
                         if args.len() < 3 || args.len() > 4 {
                             return Ok(TcoStep::Done(Err(LispError::Generic(format!(
                                 "{} takes three or four arguments",
@@ -1079,14 +1246,19 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
                             )))));
                         }
                         if let LispVal::Symbol(name_sym) = &args[0] {
+                            if let Err(e) = check_definable(&name_sym.borrow().name, form_name) {
+                                return Ok(TcoStep::Done(Err(e)));
+                            }
                             let params = &args[1];
                             let mut body_idx = 2;
+                            let mut docstring: Option<LispVal> = None;
                             if args.len() == 4 {
                                 if let LispVal::String(doc) = &args[2] {
-                                    name_sym.borrow_mut().plist.insert(
-                                        "docstring".to_string(),
-                                        LispVal::String(doc.clone()),
-                                    );
+                                    // Publish only after construction succeeds:
+                                    // a rejected definition (e.g. duplicate
+                                    // parameters, #803) must not leave its
+                                    // docstring on the still-installed callable.
+                                    docstring = Some(LispVal::String(doc.clone()));
                                     body_idx = 3;
                                 } else {
                                     return Ok(TcoStep::Done(Err(LispError::Generic(
@@ -1100,6 +1272,12 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
                             } else {
                                 make_macro(params, body, env)?
                             };
+                            if let Some(doc) = docstring {
+                                name_sym
+                                    .borrow_mut()
+                                    .plist
+                                    .insert("docstring".to_string(), doc);
+                            }
                             // Bind the name into a local first: env.set may write
                             // the symbol's global value cell, which needs a mutable
                             // borrow of this very symbol — so the read borrow must
@@ -1119,13 +1297,13 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
                     // Lisp-callable way to widen either state — the save/
                     // restore happens in this Rust frame only.
                     SpecialForm::WithFuel => {
-                        let forms = list_to_vec_ctx(rest, "WITH-FUEL")?;
+                        let forms = parts(rest, "WITH-FUEL")?;
                         if forms.is_empty() {
                             return Ok(TcoStep::Done(Err(LispError::Generic(
                                 "with-fuel requires a budget and body".to_string(),
                             ))));
                         }
-                        let budget = match eval(&forms[0], env) {
+                        let budget = match interp(&forms[0], env) {
                             Ok(LispVal::Number(n)) if n >= 0 => n as u64,
                             Ok(other) => {
                                 return Ok(TcoStep::Done(Err(LispError::Generic(format!(
@@ -1135,27 +1313,16 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
                             }
                             Err(e) => return Ok(TcoStep::Done(Err(e))),
                         };
-                        let prev = crate::evaluator::core::kernel_fuel_remaining();
-                        let karmed = prev.map_or(budget, |p| p.min(budget));
-                        crate::evaluator::core::set_kernel_fuel(Some(karmed));
-                        crate::evaluator::core::fuel_fence_enter();
+                        crate::evaluator::core::fuel_fence_enter(budget);
                         let mut result = Ok(LispVal::Nil);
                         for f in &forms[1..] {
-                            result = eval(f, env);
+                            result = interp(f, env);
                             if result.is_err() {
                                 break;
                             }
                         }
-                        // Restore the enclosing budget MINUS what this fence
-                        // spent (0 remaining = exhausted, possibly mid-grace:
-                        // everything armed to this fence counts as spent).
                         // Runs on error paths too.
                         crate::evaluator::core::fuel_fence_leave();
-                        let know = crate::evaluator::core::kernel_fuel_remaining();
-                        let spent = karmed.saturating_sub(know.unwrap_or(0));
-                        crate::evaluator::core::set_kernel_fuel(
-                            prev.map(|p| p.saturating_sub(spent)),
-                        );
                         // This is the OWNING fence for any FuelExhausted that
                         // reached here (issue #457): it rode the
                         // Return/Go/Throw/ReturnFrom-style propagation path
@@ -1163,8 +1330,6 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
                         // very fence, so it is only now — on the way back out
                         // to code OUTSIDE the fence — converted into the
                         // ordinary catchable condition guest code expects.
-                        // `set_kernel_fuel` above already cleared the grace
-                        // state for the (now restored) enclosing extent.
                         let result = match result {
                             Err(LispError::FuelExhausted) => Err(LispError::Generic(
                                 "fuel exhausted (kernel step budget)".to_string(),
@@ -1174,23 +1339,25 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
                         Ok(TcoStep::Done(result))
                     }
                     SpecialForm::WithCapabilities => {
-                        let forms = list_to_vec_ctx(rest, "WITH-CAPABILITIES")?;
+                        let forms = parts(rest, "WITH-CAPABILITIES")?;
                         if forms.is_empty() {
                             return Ok(TcoStep::Done(Err(LispError::Generic(
                                 "with-capabilities requires a capability list and body".to_string(),
                             ))));
                         }
-                        let requested = match eval(&forms[0], env) {
+                        let requested = match interp(&forms[0], env) {
                             Ok(v) => v,
                             Err(e) => return Ok(TcoStep::Done(Err(e))),
                         };
                         let mut names: Vec<String> = Vec::new();
                         let mut cur = requested;
                         loop {
-                            match cur {
+                            match &cur {
                                 LispVal::Nil => break,
-                                LispVal::Cons { car, cdr } => {
-                                    match car.as_ref() {
+                                LispVal::Cons(cell4) => {
+                                    let car = &cell4.car;
+                                    let cdr = &cell4.cdr;
+                                    match car {
                                         LispVal::Symbol(sym) => {
                                             names.push(sym.borrow().name.clone())
                                         }
@@ -1203,7 +1370,7 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
                                             ))));
                                         }
                                     }
-                                    cur = cdr.as_ref().clone();
+                                    cur = cdr.clone();
                                 }
                                 _ => {
                                     return Ok(TcoStep::Done(Err(LispError::Generic(
@@ -1220,36 +1387,54 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
                             Some(p) => names.into_iter().filter(|n| p.contains(n)).collect(),
                         };
                         let saved = crate::evaluator::core::cap_mask_set(Some(new_mask));
+                        // The fence saves the condition flags and restores them
+                        // on every exit (value, error, throw): code inside sees
+                        // the outer flags, and no flag change inside leaks out
+                        // (#1001).
+                        let saved_flags = env.flags_snapshot();
                         let mut result = Ok(LispVal::Nil);
                         for f in &forms[1..] {
-                            result = eval(f, env);
+                            result = interp(f, env);
                             if result.is_err() {
                                 break;
                             }
                         }
+                        env.flags_restore(&saved_flags);
                         crate::evaluator::core::cap_mask_set(saved);
                         Ok(TcoStep::Done(result))
                     }
                     SpecialForm::DefunTyped => {
-                        // No-compile under an active fuel fence (#284/#320).
-                        if crate::evaluator::core::kernel_fuel_remaining().is_some() {
-                            return Ok(TcoStep::Done(Err(LispError::Generic(
-                                "defun-typed is disabled under an active fuel fence (no-compile, issue #284)"
-                                    .to_string(),
-                            ))));
-                        }
                         // Type-check + compile into the shared typed registry,
                         // then install a Native entry so the typed function is
                         // callable from ordinary (untyped) Lisp code through the
                         // membrane. This is how the typed subset "lands" in the
                         // running language.
-                        let form = LispVal::Cons {
-                            car: first.clone(),
-                            cdr: rest.clone(),
-                        };
+                        let form = LispVal::cons(first.clone(), rest.clone());
+                        check_definable_head(rest, "DEFUN-TYPED")?;
+                        charge_kernel_fuel_n(DEFINITION_PRICE)?;
+                        // The types are checked at every evaluation.
+                        prices::charge_tree(&form)?;
                         match env.jit_define(&form) {
                             Ok(name) => {
-                                env.set(name.clone(), make_typed_native(name.clone()));
+                                let items = list_to_vec_ctx(rest, "DEFUN-TYPED")?;
+                                let params = list_to_vec_ctx(&items[1], "DEFUN-TYPED params")?;
+                                let names: Vec<LispVal> = params
+                                    .iter()
+                                    .map(|p| match p {
+                                        LispVal::Cons(typed) => typed.car.clone(),
+                                        other => other.clone(),
+                                    })
+                                    .collect();
+                                if let Some(id) = env.jit_id(&name) {
+                                    super::metered::record_typed(
+                                        id,
+                                        &vec_to_list(names),
+                                        &items[2..],
+                                        env,
+                                    )?;
+                                }
+                                env.set(name.clone(), make_typed_native(name.clone(), env));
+                                reanalyze_retired(env);
                                 let sym = env.intern_symbol(&name);
                                 sym.borrow_mut()
                                     .plist
@@ -1267,15 +1452,18 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
                                     let cg_param_names: Vec<LispVal> = param_forms
                                         .iter()
                                         .map(|p| match p {
-                                            LispVal::Cons { car, .. } => car.as_ref().clone(),
+                                            LispVal::Cons(cell3) => {
+                                                let car = &cell3.car;
+                                                car.clone()
+                                            }
                                             other => other.clone(),
                                         })
                                         .collect();
                                     let body_forms: Vec<LispVal> = items[2..].to_vec();
-                                    let cg_info = LispVal::Cons {
-                                        car: Shared::new(vec_to_list(cg_param_names)),
-                                        cdr: Shared::new(vec_to_list(body_forms)),
-                                    };
+                                    let cg_info = LispVal::cons(
+                                        vec_to_list(cg_param_names),
+                                        vec_to_list(body_forms),
+                                    );
                                     sym.borrow_mut()
                                         .plist
                                         .insert("CALL-GRAPH-INFO".to_string(), cg_info);
@@ -1290,11 +1478,10 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
                     }
                     SpecialForm::DefunStar => eval_defun_star(rest, env),
                     SpecialForm::JitOptimize => {
-                        // No-compile under an active fuel fence (#284/#320):
-                        // a native edition's internal loops never return to
-                        // the metered trampoline, so compilation is refused
-                        // while a budget is armed (dynamic extent).
-                        if crate::evaluator::core::kernel_fuel_remaining().is_some() {
+                        // Under a fuel budget nothing is compiled: metered
+                        // calls run the source, and the compiler's work is not
+                        // paid for (docs/fuel.md F10).
+                        if crate::evaluator::core::kernel_fuel_armed() {
                             return Ok(TcoStep::Done(Ok(LispVal::Symbol(
                                 env.intern_symbol("COMPILE-DISABLED-BY-GUARD"),
                             ))));
@@ -1313,8 +1500,8 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
                         let args = list_to_vec_ctx(rest, "JIT-OPTIMIZE")?;
                         let sym = match args.first() {
                             Some(LispVal::Symbol(s)) => Some(s.clone()),
-                            Some(form) => match eval(form, env)? {
-                                LispVal::Symbol(s) => Some(s),
+                            Some(form) => match super::expand::eval_entered(form, env)? {
+                                LispVal::Symbol(ref s) => Some(s.clone()),
                                 _ => None,
                             },
                             None => None,
@@ -1330,14 +1517,14 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
                                     Some(v) if !matches!(v, LispVal::Nil)
                                 );
                                 if no_compile {
-                                    return Ok(TcoStep::Done(Ok(LispVal::String(format!(
+                                    return Ok(TcoStep::Done(Ok(LispVal::string(format!(
                                         "{name}: compile disabled by declaration"
                                     )))));
                                 }
                                 let status = optimize_function(&name, env);
                                 s.borrow_mut().plist.remove("pure-checked");
                                 invalidate_call_graph(&name, env);
-                                Ok(TcoStep::Done(Ok(LispVal::String(status))))
+                                Ok(TcoStep::Done(Ok(LispVal::string(status))))
                             }
                             None => Ok(TcoStep::Done(Ok(LispVal::Nil))),
                         }
@@ -1346,61 +1533,59 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
                         // Type-check a function name or an arbitrary expression.
                         //
                         // `(check-type name)` / `(check-type 'name)` — function lookup.
-                        // `(check-type expr)` — first try to elaborate `expr` in
-                        //   checker mode.  If the result is the gradual top type `any`
-                        //   (meaning the elaborator hit an untyped operative and gave
-                        //   up), fall back to evaluating `expr`; if it yields a symbol,
-                        //   do a function lookup on that.  This makes
-                        //   `(check-type (defun id (x) x))` work as before.
+                        // `(check-type expr)` -- elaborate `expr` in checker
+                        //   mode and report the inferred type.  The form is
+                        //   never evaluated (#791): an opaque form reports
+                        //   the gradual top type `any`, and an inline
+                        //   `(defun id (x) x)` reports the inferred scheme
+                        //   without defining the function.
                         let cargs = list_to_vec_ctx(rest, "CHECK-TYPE")?;
                         let arg = cargs.first();
                         let msg = match arg {
                             // Bare symbol → function lookup
                             Some(LispVal::Symbol(s)) => check_function(&s.borrow().name, env),
                             // Quoted symbol `'name` → function lookup
-                            Some(LispVal::Cons { car, cdr }) if matches!(car.as_ref(), LispVal::Symbol(s) if s.borrow().name == "QUOTE") =>
+                            Some(LispVal::Cons(c)) if matches!(&c.car, LispVal::Symbol(s) if s.borrow().name == "QUOTE") =>
                             {
                                 // (quote name) where name is a symbol → function lookup
-                                if let LispVal::Cons {
-                                    car: inner,
-                                    cdr: nil,
-                                } = cdr.as_ref()
-                                    && *nil.as_ref() == LispVal::Nil
-                                    && let LispVal::Symbol(s) = inner.as_ref()
+                                if let LispVal::Cons(q) = &c.cdr
+                                    && q.cdr == LispVal::Nil
+                                    && let LispVal::Symbol(s) = &q.car
                                 {
                                     check_function(&s.borrow().name, env)
                                 } else {
                                     "check-type: malformed quoted form".to_string()
                                 }
                             }
-                            // Any other form: try checker elaboration.
-                            // Falls back to eval→check_function when elaboration
-                            // returns the gradual `any` (opaque operative call).
-                            Some(expr) => match env.jit_check_expr(expr) {
-                                Err(e) => format!("type error: {e}"),
-                                Ok(t) if t != "any" => t,
-                                Ok(_) => match eval(expr, env) {
-                                    Ok(LispVal::Symbol(s)) => check_function(&s.borrow().name, env),
-                                    _ => "any".to_string(),
+                            // Any other form: an inline `defun` reports its
+                            // inferred scheme; anything else goes through
+                            // checker elaboration. Never evaluate:
+                            // check-type is a static query, so an opaque
+                            // form reports the gradual top type instead of
+                            // running its effects (#791).
+                            Some(expr) => match check_defun_form(expr, env) {
+                                Some(msg) => msg,
+                                None => match env.jit_check_expr(expr) {
+                                    Err(e) => format!("type error: {e}"),
+                                    Ok(t) => t,
                                 },
                             },
                             None => "check-type: expected an argument".to_string(),
                         };
-                        Ok(TcoStep::Done(Ok(LispVal::String(msg))))
+                        Ok(TcoStep::Done(Ok(LispVal::string(msg))))
                     }
                     SpecialForm::DefstructTyped => {
                         // Register a typed struct and install membrane entries for
                         // its generated accessors (make-NAME / NAME-FIELD /
                         // set-NAME-FIELD), so structs are usable from untyped Lisp.
-                        let form = LispVal::Cons {
-                            car: first.clone(),
-                            cdr: rest.clone(),
-                        };
+                        let form = LispVal::cons(first.clone(), rest.clone());
+                        prices::charge_tree(&form)?;
                         match env.jit_define_struct(&form) {
                             Ok(names) => {
+                                super::metered::record_struct(&names, env);
                                 let mut installed = Vec::with_capacity(names.len());
                                 for n in names {
-                                    env.set(n.clone(), make_typed_native(n.clone()));
+                                    env.set(n.clone(), make_typed_native(n.clone(), env));
                                     installed.push(LispVal::Symbol(env.intern_symbol(&n)));
                                 }
                                 Ok(TcoStep::Done(Ok(vec_to_list(installed))))
@@ -1412,25 +1597,24 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
                         // Forward-declare a typed signature (for REPL-level mutual
                         // recursion). Installs the same membrane entry; calling it
                         // before the body is defined returns a clean error.
-                        let form = LispVal::Cons {
-                            car: first.clone(),
-                            cdr: rest.clone(),
-                        };
+                        let form = LispVal::cons(first.clone(), rest.clone());
+                        check_definable_head(rest, "DECLARE-TYPED")?;
+                        prices::charge_tree(&form)?;
                         match env.jit_declare(&form) {
                             Ok(name) => {
-                                env.set(name.clone(), make_typed_native(name.clone()));
+                                env.set(name.clone(), make_typed_native(name.clone(), env));
                                 Ok(TcoStep::Done(Ok(LispVal::Symbol(env.intern_symbol(&name)))))
                             }
                             Err(e) => Ok(TcoStep::Done(Err(LispError::Generic(e)))),
                         }
                     }
                     SpecialForm::Progn => {
-                        let forms = list_to_vec_ctx(rest, "PROGN")?;
+                        let forms = parts(rest, "PROGN")?;
                         if forms.is_empty() {
                             return Ok(TcoStep::Done(Ok(LispVal::Nil)));
                         }
                         for form in &forms[..forms.len() - 1] {
-                            eval(form, env)?;
+                            interp(form, env)?;
                         }
                         Ok(TcoStep::TailCall(
                             forms.last().expect("PROGN body is non-empty").clone(),
@@ -1449,9 +1633,9 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
                         // Walk the (var val var val ...) chain in place — no
                         // intermediate Vec — since SETQ runs in every loop body.
                         let mut last_val = LispVal::Nil;
-                        let mut cur = &**rest;
+                        let mut cur = rest;
                         loop {
-                            let LispVal::Cons { car: var, cdr } = cur else {
+                            let LispVal::Cons(cell2) = cur else {
                                 if *cur == LispVal::Nil {
                                     break;
                                 }
@@ -1459,61 +1643,66 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
                                     "SETQ requires an even number of arguments".to_string(),
                                 ))));
                             };
-                            let LispVal::Cons {
-                                car: val_expr,
-                                cdr: tail,
-                            } = &**cdr
-                            else {
+                            let var = &cell2.car;
+                            let cdr = &cell2.cdr;
+                            let LispVal::Cons(cell1) = cdr else {
                                 return Ok(TcoStep::Done(Err(LispError::Generic(
                                     "SETQ requires an even number of arguments".to_string(),
                                 ))));
                             };
-                            if let LispVal::Symbol(s) = &**var {
+                            let val_expr = &cell1.car;
+                            let tail = &cell1.cdr;
+                            if let LispVal::Symbol(s) = var {
                                 // Release the read borrow before update: a global
                                 // SETQ writes the symbol's value cell (borrow_mut).
                                 let var_name = s.borrow().name.clone();
                                 if let Err(e) = check_bindable(&var_name, "SETQ") {
                                     return Ok(TcoStep::Done(Err(e)));
                                 }
-                                let v = eval(val_expr, env)?;
+                                let v = interp(val_expr, env)?;
                                 // Symbol-aware update: a gensym target writes
                                 // its own cell/frame entry, not an interned
                                 // twin minted from the name (issue #285).
-                                Environment::update_sym(env, s, v.clone());
+                                prices::variable(s, env)?;
+                                if !Environment::try_update_sym(env, s, v.clone()) {
+                                    return Ok(TcoStep::Done(Err(locked_error("SETQ"))));
+                                }
                                 last_val = v;
                             } else {
                                 return Ok(TcoStep::Done(Err(LispError::Generic(
                                     "SETQ variable name must be a symbol".to_string(),
                                 ))));
                             }
-                            cur = &**tail;
+                            cur = tail;
                         }
                         Ok(TcoStep::Done(Ok(last_val)))
                     }
                     SpecialForm::Prog => {
-                        let args = list_to_vec_ctx(rest, "PROG")?;
+                        let args = parts(rest, "PROG")?;
                         if args.is_empty() {
                             return Ok(TcoStep::Done(Err(LispError::Generic(
                                 "PROG requires at least a var list".to_string(),
                             ))));
                         }
 
-                        let var_list = list_to_vec_ctx(&args[0], "PROG variables")?;
+                        let var_list = parts(&args[0], "PROG variables")?;
                         let body = &args[1..];
 
                         let prog_env = Environment::new_child(env);
                         let has_dyn = prog_env.has_any_dynamic();
                         let mut prog_guards: Vec<DynamicBinding> = Vec::new();
 
-                        for var in var_list {
+                        prices::charge_names(var_list.len())?;
+                        for var in var_list.iter() {
                             if let LispVal::Symbol(s) = var {
                                 if let Err(e) = check_bindable(&s.borrow().name, "PROG") {
                                     return Ok(TcoStep::Done(Err(e)));
                                 }
                                 let sb = s.borrow();
-                                if has_dyn && sb.is_dynamic {
+                                if has_dyn && env.is_special(&sb) {
                                     drop(sb);
-                                    prog_guards.push(DynamicBinding::install(s, LispVal::Nil));
+                                    prog_guards
+                                        .push(DynamicBinding::install(s.clone(), LispVal::Nil));
                                 } else {
                                     prog_env.set_id(sb.id, LispVal::Nil);
                                 }
@@ -1524,21 +1713,7 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
                             }
                         }
 
-                        // Collect labels and warn on duplicates
-                        // NOTE: Duplicate labels are allowed but the later label wins.
-                        // This may be surprising behavior, so we warn about it.
-                        let mut labels = HashMap::new();
-                        for (i, item) in body.iter().enumerate() {
-                            if let LispVal::Symbol(s) = item {
-                                let label_name = s.borrow().name.clone();
-                                if let Some(old_idx) = labels.insert(label_name.clone(), i) {
-                                    eprintln!(
-                                        "Warning: PROG has duplicate label '{}' at positions {} and {}. Later label (position {}) will be used.",
-                                        label_name, old_idx, i, i
-                                    );
-                                }
-                            }
-                        }
+                        let labels = args.labels();
 
                         let mut pc = 0;
                         let result = loop {
@@ -1554,7 +1729,7 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
                                 continue;
                             }
 
-                            match eval(item, &prog_env) {
+                            match interp(item, &prog_env) {
                                 Ok(_) => {
                                     pc += 1;
                                 }
@@ -1578,17 +1753,17 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
                         Ok(TcoStep::Done(result))
                     }
                     SpecialForm::Return => {
-                        let args = list_to_vec_ctx(rest, "RETURN")?;
+                        let args = parts(rest, "RETURN")?;
                         if args.len() != 1 {
                             return Ok(TcoStep::Done(Err(LispError::Generic(
                                 "RETURN takes exactly one argument".to_string(),
                             ))));
                         }
-                        let retval = eval(&args[0], env)?;
+                        let retval = interp(&args[0], env)?;
                         Ok(TcoStep::Done(Err(LispError::Return(Box::new(retval)))))
                     }
                     SpecialForm::Go => {
-                        let args = list_to_vec_ctx(rest, "GO")?;
+                        let args = parts(rest, "GO")?;
                         if args.len() != 1 {
                             return Ok(TcoStep::Done(Err(LispError::Generic(
                                 "GO takes exactly one argument".to_string(),
@@ -1605,28 +1780,16 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
                     SpecialForm::For => eval_for(rest, env),
                     SpecialForm::While => eval_while(rest, env),
                     SpecialForm::Let => {
-                        let args = list_to_vec_ctx(rest, "LET")?;
+                        let args = parts(rest, "LET")?;
                         if args.len() < 2 {
                             return Ok(TcoStep::Done(Err(LispError::Generic(
                                 "let requires a binding list and at least one body form"
                                     .to_string(),
                             ))));
                         }
-                        let bindings_vec = list_to_vec_ctx(&args[0], "LET bindings")?;
-                        let body = wrap_body_forms(&args[1..], env);
-
-                        let mut params = vec![];
-                        let mut arg_exprs = vec![];
-                        for binding in bindings_vec {
-                            let pair = list_to_vec_ctx(&binding, "LET binding")?;
-                            if pair.len() != 2 {
-                                return Ok(TcoStep::Done(Err(LispError::Generic(
-                                    "let binding must be a pair".to_string(),
-                                ))));
-                            }
-                            params.push(pair[0].clone());
-                            arg_exprs.push(pair[1].clone());
-                        }
+                        let bindings_vec = parts(&args[0], "LET bindings")?;
+                        let body = args.body(env);
+                        let bindings = bindings_vec.bindings("LET")?;
 
                         // TCO: Instead of calling eval on an application form, inline the
                         // binding setup and continue the loop with the body expression.
@@ -1638,26 +1801,33 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
                         // correctly restore the previous dynamic binding.
                         let let_env = Environment::new_child(env);
                         let mut dynamic_guards: Vec<DynamicBinding> = Vec::new();
-                        for (param, arg_expr) in params.iter().zip(arg_exprs.iter()) {
+                        // LET is parallel: evaluate every init against the outer
+                        // state first, then install the bindings. Installing a
+                        // dynamic binding as we go would let a later init read an
+                        // earlier binding's new value.
+                        let mut bound = Vec::new();
+                        for (param, arg_expr) in bindings {
                             if let LispVal::Symbol(s) = param {
                                 if let Err(e) = check_bindable(&s.borrow().name, "LET") {
                                     return Ok(TcoStep::Done(Err(e)));
                                 }
-                                let v = eval(arg_expr, env)?;
-                                let sb = s.borrow();
-                                if sb.is_dynamic {
-                                    // Shallow binding: install value in the symbol cell.
-                                    drop(sb);
-                                    dynamic_guards.push(DynamicBinding::install(s.clone(), v));
-                                } else {
-                                    let id = sb.id;
-                                    drop(sb);
-                                    let_env.set_id(id, v);
-                                }
+                                bound.push((s, interp(arg_expr, env)?));
                             } else {
                                 return Ok(TcoStep::Done(Err(LispError::Generic(
                                     "let binding name must be a symbol".to_string(),
                                 ))));
+                            }
+                        }
+                        for (s, v) in bound {
+                            let sb = s.borrow();
+                            if env.is_special(&sb) {
+                                // Shallow binding: install value in the symbol cell.
+                                drop(sb);
+                                dynamic_guards.push(DynamicBinding::install(s.clone(), v));
+                            } else {
+                                let id = sb.id;
+                                drop(sb);
+                                let_env.set_id(id, v);
                             }
                         }
                         if dynamic_guards.is_empty() {
@@ -1674,32 +1844,32 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
                     // bindings in the same let* that reference a just-bound
                     // dynamic variable see the newly installed symbol-cell value.
                     SpecialForm::LetStar => {
-                        let args = list_to_vec_ctx(rest, "LET*")?;
+                        let args = parts(rest, "LET*")?;
                         if args.len() < 2 {
                             return Ok(TcoStep::Done(Err(LispError::Generic(
                                 "let* requires a binding list and at least one body form"
                                     .to_string(),
                             ))));
                         }
-                        let bindings_vec = list_to_vec_ctx(&args[0], "LET* bindings")?;
-                        let body = wrap_body_forms(&args[1..], env);
+                        let bindings_vec = parts(&args[0], "LET* bindings")?;
+                        let body = args.body(env);
 
                         let let_env = Environment::new_child(env);
                         let mut dynamic_guards: Vec<DynamicBinding> = Vec::new();
-                        for binding in bindings_vec {
-                            let pair = list_to_vec_ctx(&binding, "LET* binding")?;
-                            if pair.len() != 2 {
-                                return Ok(TcoStep::Done(Err(LispError::Generic(
-                                    "let* binding must be a pair".to_string(),
-                                ))));
-                            }
-                            if let LispVal::Symbol(s) = &pair[0] {
+                        for binding in bindings_vec.iter() {
+                            let Some((name, init)) = pair(binding) else {
+                                return Ok(TcoStep::Done(Err(LispError::Generic(format!(
+                                    "LET*: each binding must be (NAME VALUE), got {}",
+                                    err_val(binding)
+                                )))));
+                            };
+                            if let LispVal::Symbol(s) = name {
                                 if let Err(e) = check_bindable(&s.borrow().name, "LET*") {
                                     return Ok(TcoStep::Done(Err(e)));
                                 }
-                                let v = eval(&pair[1], &let_env)?;
+                                let v = interp(init, &let_env)?;
                                 let sb = s.borrow();
-                                if sb.is_dynamic {
+                                if env.is_special(&sb) {
                                     drop(sb);
                                     dynamic_guards.push(DynamicBinding::install(s.clone(), v));
                                 } else {
@@ -1724,39 +1894,45 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
                         // yields a Macro *value* (the symmetric completion of
                         // LAMBDA→Lambda and VAU→Vau). This is what lets `macrolet`
                         // live entirely in the Lisp layer as a let-over-constructor.
-                        let args = list_to_vec_ctx(rest, "MACRO")?;
+                        let args = parts(rest, "MACRO")?;
                         if args.is_empty() {
                             return Ok(TcoStep::Done(Err(LispError::Generic(
                                 "macro requires a parameter list".to_string(),
                             ))));
                         }
-                        let body = progn_wrap(&args[1..], env);
+                        let body = match args.len() {
+                            1 => LispVal::Nil,
+                            _ => args.body(env),
+                        };
                         Ok(TcoStep::Done(make_macro(&args[0], &body, env)))
                     }
                     SpecialForm::Fexpr => {
                         // Anonymous fexpr constructor: `(fexpr (params...) body...)`
                         // yields a Fexpr value (symmetric with MACRO/VAU). Backs the
                         // Lisp-layer `fexprlet`.
-                        let args = list_to_vec_ctx(rest, "FEXPR")?;
+                        let args = parts(rest, "FEXPR")?;
                         if args.is_empty() {
                             return Ok(TcoStep::Done(Err(LispError::Generic(
                                 "fexpr requires a parameter list".to_string(),
                             ))));
                         }
-                        let body = progn_wrap(&args[1..], env);
+                        let body = match args.len() {
+                            1 => LispVal::Nil,
+                            _ => args.body(env),
+                        };
                         Ok(TcoStep::Done(make_fexpr(&args[0], &body, env)))
                     }
                     SpecialForm::Vau => {
                         // (vau (operands-param env-param) body...)
                         // operands-param receives the unevaluated operand list;
                         // env-param receives the caller's environment.
-                        let args = list_to_vec_ctx(rest, "VAU")?;
+                        let args = parts(rest, "VAU")?;
                         if args.is_empty() {
                             return Ok(TcoStep::Done(Err(LispError::Generic(
                                 "vau requires at least a parameter list".to_string(),
                             ))));
                         }
-                        let param_list = list_to_vec_ctx(&args[0], "VAU params")?;
+                        let param_list = parts(&args[0], "VAU params")?;
                         if param_list.len() != 2 {
                             return Ok(TcoStep::Done(Err(LispError::Generic(
                                 "vau parameter list must have exactly two symbols: (operands-param env-param)".to_string(),
@@ -1797,30 +1973,32 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
                                 "vau environment parameter must be a symbol".to_string(),
                             ))));
                         };
-                        let body = if args.len() == 2 {
-                            args[1].clone()
-                        } else {
-                            // Wrap multiple body forms in PROGN
-                            let progn_sym = LispVal::Symbol(env.intern_symbol("PROGN"));
-                            let mut progn = LispVal::Nil;
-                            for form in args[1..].iter().rev() {
-                                progn = LispVal::Cons {
-                                    car: Shared::new(form.clone()),
-                                    cdr: Shared::new(progn),
-                                };
-                            }
-                            LispVal::Cons {
-                                car: Shared::new(progn_sym),
-                                cdr: Shared::new(progn),
-                            }
-                        };
-                        Ok(TcoStep::Done(Ok(LispVal::Vau(Box::new(crate::Vau {
+                        if op_param_id == env_param_id && op_param != crate::IGNORE_MARKER {
+                            return Ok(TcoStep::Done(Err(LispError::Generic(format!(
+                                "duplicate parameter {op_param} in vau parameter list"
+                            )))));
+                        }
+                        let body = args.body(env);
+                        // Compile the body once at definition time so it
+                        // keeps the bindings and references resolved then
+                        // (#800, #819).
+                        let (compiled_body, elaborated_at) =
+                            super::compile::operative_body(&args[0], &body, env)?;
+                        let dynamic_params = super::functions::dynamic_ids(
+                            [op_param_id, env_param_id],
+                            elaborated_at,
+                            env,
+                        );
+                        Ok(TcoStep::Done(Ok(LispVal::Vau(Shared::new(crate::Vau {
+                            dynamic_params,
+                            elaborated_at,
                             operands_param: op_param,
                             env_param,
                             body: Box::new(body),
                             env: env.clone(),
                             operands_param_id: op_param_id,
                             env_param_id,
+                            compiled: Some(compiled_body),
                         })))))
                     }
                 }
@@ -1864,11 +2042,16 @@ type StarParam = (String, Option<crate::jit::Ty>);
 fn classic_arglist_param(item: &LispVal) -> Result<StarParam, LispError> {
     match item {
         LispVal::Symbol(s) => Ok((s.borrow().name.clone(), None)),
-        LispVal::Cons { car, cdr } => {
-            if let LispVal::Symbol(s) = car.as_ref() {
-                let ty = match cdr.as_ref() {
+        LispVal::Cons(cell2) => {
+            let car = &cell2.car;
+            let cdr = &cell2.cdr;
+            if let LispVal::Symbol(s) = car {
+                let ty = match cdr {
                     LispVal::Nil => None,
-                    LispVal::Cons { car: ty_form, .. } => crate::jit::try_parse_ty_simple(ty_form),
+                    LispVal::Cons(cell1) => {
+                        let ty_form = &cell1.car;
+                        crate::jit::try_parse_ty_simple(ty_form)
+                    }
                     _ => None,
                 };
                 Ok((s.borrow().name.clone(), ty))
@@ -1899,15 +2082,18 @@ pub(crate) fn parse_star_params(
     match items.get(i) {
         // Empty arglist: (defun* f () body...)
         Some(LispVal::Nil) => return Ok((params, i + 1)),
-        Some(item @ LispVal::Cons { car, cdr }) => {
+        Some(item @ LispVal::Cons(cell2)) => {
+            let car = &cell2.car;
+            let cdr = &cell2.cdr;
             // Is this a single flat typed/inferred param — `(sym TYPE)` or `(sym)`?
             // If so, fall through to the flat loop; otherwise it's a classic arglist.
-            let is_single_flat_param = matches!(car.as_ref(), LispVal::Symbol(_))
-                && match cdr.as_ref() {
+            let is_single_flat_param = matches!(car, LispVal::Symbol(_))
+                && match cdr {
                     LispVal::Nil => true, // (sym)
-                    LispVal::Cons { car: ty, cdr: nil } => {
-                        *nil.as_ref() == LispVal::Nil
-                            && crate::jit::try_parse_ty_simple(ty).is_some()
+                    LispVal::Cons(cell1) => {
+                        let ty = &cell1.car;
+                        let nil = &cell1.cdr;
+                        *nil == LispVal::Nil && crate::jit::try_parse_ty_simple(ty).is_some()
                     }
                     _ => false,
                 };
@@ -1933,24 +2119,22 @@ pub(crate) fn parse_star_params(
                 params.push((s.borrow().name.clone(), None));
                 i += 1;
             }
-            LispVal::Cons { car, cdr } if matches!(car.as_ref(), LispVal::Symbol(_)) => {
-                let sname = if let LispVal::Symbol(s) = car.as_ref() {
+            LispVal::Cons(c) if matches!(&c.car, LispVal::Symbol(_)) => {
+                let sname = if let LispVal::Symbol(s) = &c.car {
                     s.borrow().name.clone()
                 } else {
                     unreachable!()
                 };
-                match cdr.as_ref() {
+                match &c.cdr {
                     LispVal::Nil => {
                         params.push((sname, None)); // (sym)
                         i += 1;
                     }
-                    LispVal::Cons {
-                        car: ty_form,
-                        cdr: nil,
-                    } if *nil.as_ref() == LispVal::Nil
-                        && crate::jit::try_parse_ty_simple(ty_form).is_some() =>
+                    LispVal::Cons(t)
+                        if t.cdr == LispVal::Nil
+                            && crate::jit::try_parse_ty_simple(&t.car).is_some() =>
                     {
-                        params.push((sname, crate::jit::try_parse_ty_simple(ty_form))); // (sym ty)
+                        params.push((sname, crate::jit::try_parse_ty_simple(&t.car))); // (sym ty)
                         i += 1;
                     }
                     _ => break, // not a flat param → body
@@ -1971,16 +2155,31 @@ fn invalidate_call_graph(name: &str, env: &Shared<Environment>) {
     // remhash $call-graph name
     let cg_sym = env.intern_symbol("$CALL-GRAPH");
     let ht_opt = cg_sym.borrow().value.clone();
-    if let Some(LispVal::HashTable(ht)) = ht_opt {
+    if let Some(LispVal::HashTable(ref ht)) = ht_opt {
         ht.borrow_mut().remove(&name_val);
+        crate::environment::note_global_write();
     }
     // push name onto $cg-pending
     let pending_sym = env.intern_symbol("$CG-PENDING");
     let old = pending_sym.borrow().value.clone().unwrap_or(LispVal::Nil);
-    pending_sym.borrow_mut().value = Some(LispVal::Cons {
-        car: Shared::new(name_val),
-        cdr: Shared::new(old),
-    });
+    pending_sym.borrow_mut().value = Some(LispVal::cons(name_val, old));
+    crate::environment::note_global_write();
+}
+
+/// [`check_definable`] for the name a typed definition form starts with:
+/// `name` or `(name type)`. A malformed form is left to its own parser.
+fn check_definable_head(rest: &LispVal, context: &str) -> Result<(), LispError> {
+    let LispVal::Cons(cell) = rest else {
+        return Ok(());
+    };
+    let name = match &cell.car {
+        LispVal::Cons(typed) => &typed.car,
+        other => other,
+    };
+    match name {
+        LispVal::Symbol(s) => check_definable(&s.borrow().name, context),
+        _ => Ok(()),
+    }
 }
 
 pub(super) fn eval_defun_star(
@@ -2002,13 +2201,18 @@ pub(super) fn eval_defun_star(
         }
     };
     let name = name_sym.borrow().name.clone();
+    check_definable(&name, "DEFUN*")?;
+    // One more for the cons of the operator, and the size of the rest, as the
+    // types are checked at every evaluation.
+    charge_kernel_fuel_n(DEFINITION_PRICE + 1)?;
+    prices::charge_tree(rest)?;
 
     let mut i = 1usize;
 
     // --- optional docstring ---
     let mut docstring: Option<String> = None;
     if let Some(LispVal::String(s)) = items.get(i) {
-        docstring = Some(s.clone());
+        docstring = Some(s.to_string());
         i += 1;
     }
 
@@ -2035,15 +2239,21 @@ pub(super) fn eval_defun_star(
 
     // ---- attempt typed compilation ----
     match env.jit_define_partial(&name, &params, ret_hint, &body_forms) {
-        Ok((_id, sig)) => {
+        Ok((id, sig)) => {
             // Typed compilation succeeded.
-            env.set(name.clone(), make_typed_native(name.clone()));
+            let names: Vec<LispVal> = params
+                .iter()
+                .map(|(n, _)| LispVal::Symbol(env.intern_symbol(n)))
+                .collect();
+            super::metered::record_typed(id, &vec_to_list(names), &body_forms, env)?;
+            env.set(name.clone(), make_typed_native(name.clone(), env));
+            reanalyze_retired(env);
             let sym = env.intern_symbol(&name);
             // Build the source form for see-source introspection.
-            let source_form = LispVal::Cons {
-                car: Shared::new(LispVal::Symbol(env.intern_symbol("DEFUN*"))),
-                cdr: Shared::new(vec_to_list(items)),
-            };
+            let source_form = LispVal::cons(
+                LispVal::Symbol(env.intern_symbol("DEFUN*")),
+                vec_to_list(items),
+            );
             sym.borrow_mut()
                 .plist
                 .insert("source-form".to_string(), source_form);
@@ -2058,17 +2268,15 @@ pub(super) fn eval_defun_star(
                 .iter()
                 .map(|(n, _)| LispVal::Symbol(env.intern_symbol(n)))
                 .collect();
-            let cg_info = LispVal::Cons {
-                car: Shared::new(vec_to_list(cg_param_names)),
-                cdr: Shared::new(vec_to_list(body_forms.clone())),
-            };
+            let cg_info =
+                LispVal::cons(vec_to_list(cg_param_names), vec_to_list(body_forms.clone()));
             sym.borrow_mut()
                 .plist
                 .insert("CALL-GRAPH-INFO".to_string(), cg_info);
             if let Some(doc) = docstring {
                 sym.borrow_mut()
                     .plist
-                    .insert("docstring".to_string(), LispVal::String(doc));
+                    .insert("docstring".to_string(), LispVal::string(doc));
             }
             // Invalidation hooks: clear cached purity verdict and
             // stale call-graph entry so analyses stay sound (#230).
@@ -2078,7 +2286,7 @@ pub(super) fn eval_defun_star(
             sym.borrow_mut().plist.remove(WHY_NOT_TYPED_KEY);
             invalidate_call_graph(&name, env);
             if had_unspecified {
-                eprintln!("; defun* {name} : {sig}  [compiled]");
+                crate::host_stdout::warn(format_args!("; defun* {name} : {sig}  [compiled]"));
             }
             Ok(TcoStep::Done(Ok(LispVal::Symbol(sym))))
         }
@@ -2099,12 +2307,15 @@ pub(super) fn eval_defun_star(
             };
             let lambda = make_lambda(&params_lv, &body_val, env)
                 .map_err(|e| LispError::Generic(format!("defun* {name}: {e}")))?;
+            // The name is now a plain lambda: retire any typed edition an
+            // earlier definition left, or typed callers keep running it.
+            env.jit_retire(&name);
             env.set(name.clone(), lambda);
             let sym = env.intern_symbol(&name);
             if let Some(doc) = docstring {
                 sym.borrow_mut()
                     .plist
-                    .insert("docstring".to_string(), LispVal::String(doc));
+                    .insert("docstring".to_string(), LispVal::string(doc));
             }
             sym.borrow_mut().plist.remove("pure-checked");
             // Loud type inference (#134 follow-up): always record the
@@ -2115,11 +2326,13 @@ pub(super) fn eval_defun_star(
             // hinted or not).
             sym.borrow_mut().plist.insert(
                 WHY_NOT_TYPED_KEY.to_string(),
-                LispVal::String(reason.clone()),
+                LispVal::string(reason.clone()),
             );
             invalidate_call_graph(&name, env);
             if had_hints {
-                eprintln!("; defun* {name}: could not compile ({reason}); using untyped lambda");
+                crate::host_stdout::warn(format_args!(
+                    "; defun* {name}: could not compile ({reason}); using untyped lambda"
+                ));
             }
             Ok(TcoStep::Done(Ok(LispVal::Symbol(sym))))
         }

@@ -116,8 +116,8 @@ expected value in it is the reference implementation's own output.
 regressions where Common Lisp's numeric tower leaked through (issue #536:
 `/` takes exactly two arguments; integer `expt` with a negative exponent
 returns a float). Every assertion in it also holds on the reference.
-`97-reference-builtins.lisp` pins the builtins added for #540 (`RPLACA`/
-`RPLACD`, `MAKE-ARRAY`, `TYPED-ARRAY`, `ARRAY-SUM`/`ARRAY-DOT`, `DEFUN*`,
+`97-reference-builtins.lisp` pins the builtins added for #540
+(`MAKE-ARRAY`, `TYPED-ARRAY`, `ARRAY-SUM`/`ARRAY-DOT`, `DEFUN*`,
 `COMPILED-P`) to the reference implementation's semantics, and passes
 unmodified on both implementations.
 
@@ -178,12 +178,13 @@ work — `sandbox-fuel` (real `SPAWN` threads, `WITH-CAPABILITIES` denial),
   record system (one runtime representation, `LAMEDH-STRUCT`, shared by
   every `DEFRECORD`/`DEFSTRUCT-TYPED` — see "Records" below) and a kernel
   step-fuel counter charged once per trampoline iteration
-  (`WITH-FUEL`/`STEP-COUNT`'s shared unit).
+  (`WITH-FUEL`/`STEP-COUNT`'s shared unit; see "Fuel" below).
 - `printer.lisp` — readable-value printing, including `#S(...)` records.
 - `builtins.lisp` — the cons-cell kernel, arithmetic (with Lisp-1.5 char
   promotion: a Char value numifies to its code point in `+`/`-`/`=`/`<`/...,
   matching `(+ 'a' 1)` => `98`), strings, hash tables, arrays,
   property lists, `eval`/`apply`/`funcall`/`gensym`/`intern`.
+- `prices.lisp` — what primitives cost beyond a step under a fuel budget.
 - `compile.lisp` — the ahead-of-time Lamedh → SBCL compiler every `LAMBDA`/
   `DEFUN` attempts unconditionally (see "Ahead-of-time compilation" below).
 - `extra.lisp` — the native hooks the condensation/records, module, guard-
@@ -219,6 +220,38 @@ typed protocols (`DEFPROTOCOL`/`DEFINSTANCE`) and conformance
 (`IMPLEMENTS!`), `TEXT`/`PORTS`/`BASE64`/`HEX`/`URL`/`JSON`/`MIME`, `SHELL`,
 `NET`/`TCP`/`UDP`/`HTTP`, `OS`/`OS-LINUX`, `TLS`, `REGEX`, and the REPL
 help/documentation system.
+
+## Fuel
+
+This port implements rules F1 to F9 of `../docs/fuel.md` and its price list. A
+form costs the same number of units here as in the reference implementation,
+except for these differences:
+
+- A macro call is expanded each time it is evaluated (#814 is not done here), so
+  its expansion is paid for each time, not once. The reference pays for it at the
+  definition that contains the call, even if the call never runs.
+- F8 makes the Lisp source of a library function its price. Several files in
+  `sbcl/lib/` are behind `../lib/`, so the functions that changed cost what the
+  older definition costs.
+- The type checker is not here, so `defrecord`, `defvariant` and `check-type`,
+  whose Lisp code asks for its verdicts, take other paths.
+- `optimize` returns its argument unchanged, so its result has another size.
+- `keys` can list an entry added after a `remhash` in the place of the removed one,
+  so a search that stops early may cost another amount.
+- `current-environment` returns the environment, not a table of its variables, and
+  costs 0.
+- An integer here can have more than 64 bits. One that has costs `B` of its size
+  in the primitives that use it, and more in those that multiply or divide.
+- `require-capability` is a Lisp function here, and costs what its steps cost.
+- `make-error` keeps a message that is not a string as it is, so
+  `error-message` returns, and charges, the value and not its text.
+- A record or an error is found as a table key only by identity, so a lookup with
+  an equal one costs less.
+- The setter of a typed record costs 5 units. The reference has no such function.
+
+`tests/97-fuel-prices.lisp` passes unmodified on both implementations.
+`tests/host-regressions.lisp` checks the step prices in `docs/fuel.md`, and that
+every native primitive has a price.
 
 ## The type checker
 
@@ -347,9 +380,9 @@ ever saves calls to `compile`.
   additions is unspecified; this port happens to use the reference's
   8-lane shape, so the two agree bit for bit, but callers may not rely on
   that.
-- **`RPLACA`/`RPLACD` do not mutate**, matching the reference (#508): each
-  returns a new cell sharing the untouched half, so no circular list can be
-  built.
+- **Cons cells are immutable**, matching the reference (#817): `RPLACA`,
+  `RPLACD`, `NCONC` and `NREVERSE` are unbound, so no circular list can be
+  built. The host's own destructive functions are not exposed.
 - **Typed arrays** are SBCL specialized vectors (`(signed-byte 64)` /
   `double-float`); they print exactly as the reference does,
   `#<typed-array:int64 0 0 0>` (abridged after 100 elements). Plain arrays
@@ -419,6 +452,20 @@ ever saves calls to `compile`.
   model. The same process-wide-cache caveat as `MAKE-ENVIRONMENT` above
   applies here too: plists, record/type schemas, and the dynamic-symbol
   registry are still shared CL hash tables across every thread.
+  The snapshot is deep (#797): every array, hash table, record, closure
+  (with its captured variables and any literal its code hands out) and
+  lexical frame reachable from the parent's globals, including the
+  current values of dynamic globals, is copied once, through one memo, so
+  aliases and cycles survive in the child and neither thread can change
+  what the other sees. Lists and strings are immutable (`aset`/`store`
+  refuse a string, as in the reference implementation), so a list is
+  copied only along the cells that lead to something mutable. Ports, OS
+  handles, sockets and regexes stay shared, and so do the process-wide
+  caches named above: a value stored in a symbol's plist, and a dynamic
+  global a child defines for the first time, are visible to every
+  thread. Spawn cost grows with the mutable data held in globals. A
+  `SET` from a spawned thread lands in that thread's own globals: a
+  thread writes only roots it created.
 - **Regex** (`lib/44-regex.lisp`) is backed by a Thompson-NFA byte-code
   compiler and a Pike's-VM simulator: the AST compiles to a small program
   (`:CHAR`/`:ANY`/`:CLASS`/`:BOL`/`:EOL`/`:SAVE`/`:JMP`/`:SPLIT`/`:MATCH`),

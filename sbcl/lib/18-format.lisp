@@ -104,18 +104,51 @@ non-integer argument."
           (concat "-" ($format-radix-acc (- x) base ""))
           ($format-radix-acc x base ""))))
 
+(defun $format-fixed-wide (x dig)
+  "~,DIGf for an X whose value scaled by 10^DIG does not fit an i64 (any
+integer; a float of large magnitude; a digit count past 18). Such a float
+has no fractional digits beyond its printed ones, and the printer never
+emits an exponent, so its printed digits are padded with zeros instead of
+scaled and rounded."
+  (let* ((printed (princ-to-string x))
+         (neg (starts-with-p printed "-"))
+         (body (if neg (substring printed 1 (string-length* printed)) printed))
+         (dot (string-index-of body ".")))
+    (cond
+      ((and (null dot) (not (fixp x))) printed) ; inf / NaN: nothing to pad
+      (t (let* ((whole (if dot (substring body 0 dot) body))
+                (frac0 (if dot (substring body (+ dot 1) (string-length* body)) ""))
+                (extra (- (string-length* frac0) dig))
+                ;; Printed digits past DIG are dropped only when all zero
+                ;; (the ".0" of 1e19 under ~,0f); anything else would need
+                ;; rounding, which the i64 scaling cannot do.
+                (frac (cond ((<= extra 0) frac0)
+                            ((equal (substring frac0 dig (string-length* frac0))
+                                    (string-repeat "0" extra))
+                             (substring frac0 0 dig))
+                            (t (error (concat "FORMAT: ~," (princ-to-string dig)
+                                              "f cannot round " (prin1-to-string x)
+                                              " to that many digits"))))))
+           (concat (if neg "-" "")
+                   whole
+                   (if (> dig 0)
+                       (concat "." frac (string-repeat "0" (- dig (string-length* frac))))
+                       "")))))))
+
 (defun $format-fixed-digits (x dig)
   "Fixed-point rendering of number X to exactly DIG digits after the
 decimal point (DIG a non-negative integer), rounding half away from zero."
   (let* ((neg (< x 0))
-         (ax (if neg (- x) x))
-         (scale (expt 10 dig))
-         (scaled (round (* ax scale)))
-         (whole (/ scaled scale))
-         (frac (mod scaled scale)))
-    (concat (if neg "-" "")
-            (princ-to-string whole)
-            (if (> dig 0) (concat "." (string-pad-left (princ-to-string frac) dig "0")) ""))))
+         (ax (if neg (- x) x)))
+    (if (or (fixp x) (> dig 18) (>= (* ax (expt 10.0 dig)) 4.0e18))
+        ($format-fixed-wide x dig)
+        (let* ((scale (expt 10 dig))
+               (scaled (round (* ax scale)))
+               (whole (/ scaled scale))
+               (frac (mod scaled scale)))
+          (concat (if neg "-" "")
+                  (princ-to-string whole)
+                  (if (> dig 0) (concat "." (string-pad-left (princ-to-string frac) dig "0")) ""))))))
 
 (defun $format-fixed (x dig)
   "Render number X for ~f. DIG is the ~,<n>f digit count, or NIL for bare
@@ -164,6 +197,14 @@ consumes no arguments -- e.g. `~{no-directives-here~}`)."
         (if (equal remaining lst)
             (concat acc piece)
             ($format-iterate body remaining (concat acc piece))))))
+
+(defun $format-arg (args d i)
+  "The argument directive ~D at index I of the control string consumes; an
+error when none are left (NIL is a value, a missing argument is not)."
+  (if (null args)
+      (error (concat "FORMAT: directive ~" d " at position " (princ-to-string i)
+                     " needs an argument, none left"))
+      (car args)))
 
 ;; ---- the control-string walker ----------------------------------------------
 
@@ -217,33 +258,33 @@ $FORMAT-ITERATE know how much of an iteration list a ~{...~} pass consumed."
                  (if (null args) (cons acc args) (format-build ctrl args next n acc)))
                 ((or (equal d "a") (equal d "A"))
                  (format-build ctrl (cdr args) next n
-                               (concat acc (princ-to-string (car args)))))
+                               (concat acc (princ-to-string ($format-arg args d i)))))
                 ((or (equal d "s") (equal d "S"))
                  (format-build ctrl (cdr args) next n
-                               (concat acc (prin1-to-string (car args)))))
+                               (concat acc (prin1-to-string ($format-arg args d i)))))
                 ((or (equal d "d") (equal d "D"))
                  (format-build ctrl (cdr args) next n
-                               (concat acc (princ-to-string (car args)))))
+                               (concat acc (princ-to-string ($format-arg args d i)))))
                 ((or (equal d "f") (equal d "F"))
                  (format-build ctrl (cdr args) next n
-                               (concat acc ($format-fixed (car args) numarg))))
+                               (concat acc ($format-fixed ($format-arg args d i) numarg))))
                 ((or (equal d "x") (equal d "X"))
                  (format-build ctrl (cdr args) next n
-                               (concat acc ($format-radix (car args) 16))))
+                               (concat acc ($format-radix ($format-arg args d i) 16))))
                 ((or (equal d "o") (equal d "O"))
                  (format-build ctrl (cdr args) next n
-                               (concat acc ($format-radix (car args) 8))))
+                               (concat acc ($format-radix ($format-arg args d i) 8))))
                 ((or (equal d "b") (equal d "B"))
                  (format-build ctrl (cdr args) next n
-                               (concat acc ($format-radix (car args) 2))))
+                               (concat acc ($format-radix ($format-arg args d i) 2))))
                 ((or (equal d "c") (equal d "C"))
                  (format-build ctrl (cdr args) next n
-                               (concat acc ($format-char (car args)))))
+                               (concat acc ($format-char ($format-arg args d i)))))
                 ((equal d "{")
                  (let* ((body-start next)
                         (close-idx ($format-find-close ctrl body-start n))
                         (body (substring ctrl body-start close-idx))
-                        (iter-list (car args)))
+                        (iter-list ($format-arg args d i)))
                    (if (not (listp iter-list))
                        (error (concat "FORMAT: ~{ requires a list argument, got "
                                        (prin1-to-string iter-list)))

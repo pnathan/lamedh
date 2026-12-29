@@ -19,7 +19,7 @@ fn forked_worlds_are_isolated() {
         // Top-level def in A is unbound in B.
         eval_line("(def fork-iso-var 99)", &a);
         assert_eq!(eval_line("fork-iso-var", &a), "99");
-        assert!(eval_line("fork-iso-var", &b).contains("Unbound"));
+        assert!(eval_line("fork-iso-var", &b).contains("unbound variable"));
 
         // Redefining a stdlib function in A does not change B.
         eval_line("(defun cadr (x) 'clobbered)", &a);
@@ -45,13 +45,13 @@ fn forked_worlds_are_isolated() {
         // Dynamic variables defined in A do not exist in B.
         eval_line("(defdynamic *fork-dyn* 7)", &a);
         assert_eq!(eval_line("*fork-dyn*", &a), "7");
-        assert!(eval_line("*fork-dyn*", &b).contains("Unbound"));
+        assert!(eval_line("*fork-dyn*", &b).contains("unbound variable"));
 
         // defrecord in A (registers into the typed declaration plane and
         // defines constructor/accessors) is invisible in B.
         eval_line("(defrecord fork-pt (x int64) (y int64))", &a);
         assert_eq!(eval_line("(fork-pt-x (make-fork-pt 1 2))", &a), "1");
-        assert!(eval_line("(make-fork-pt 1 2)", &b).contains("Unbound"));
+        assert!(eval_line("(make-fork-pt 1 2)", &b).contains("unbound variable"));
     });
 }
 
@@ -66,7 +66,7 @@ fn later_forks_see_a_clean_prototype() {
         a.enable_feature("SHELL");
 
         let c = Environment::with_stdlib();
-        assert!(eval_line("fork-late-var", &c).contains("Unbound"));
+        assert!(eval_line("fork-late-var", &c).contains("unbound variable"));
         assert_eq!(eval_line("(mapcar #'1+ '(1 2))", &c), "(2 3)");
         assert!(!c.feature_enabled("SHELL"));
     });
@@ -146,7 +146,7 @@ fn fork_typed_definitions_are_isolated() {
         assert_eq!(eval_line("(fork-inc 41)", &a), "42");
 
         let b = Environment::with_stdlib();
-        assert!(eval_line("(fork-inc 41)", &b).contains("Unbound"));
+        assert!(eval_line("(fork-inc 41)", &b).contains("unbound variable"));
 
         // Stdlib defun*-registered typed editions still answer in a fork.
         let r = eval_line("(defun* fork-sq (x) (* x x))", &b);
@@ -189,7 +189,7 @@ fn prelude_fork_is_isolated_and_complete() {
         let a = Environment::with_prelude();
         let b = Environment::with_prelude();
         eval_line("(def prelude-iso 5)", &a);
-        assert!(eval_line("prelude-iso", &b).contains("Unbound"));
+        assert!(eval_line("prelude-iso", &b).contains("unbound variable"));
         assert_eq!(eval_line("(mapcar #'1+ '(1 2 3))", &b), "(2 3 4)");
         // Optional libraries still arrive via require in a forked prelude.
         // ('guard first: 23-match uses $GUARD-SEAL without requiring it —
@@ -221,5 +221,25 @@ fn fresh_and_forked_worlds_agree() {
                 "fresh/fork disagree on {expr}"
             );
         }
+    });
+}
+
+/// Condition flags are not copied by a fork, and a flag set in the fork does
+/// not reach the source world (#1001).
+#[test]
+fn fork_does_not_copy_condition_flags() {
+    lamedh::with_large_stack(|| {
+        let src = Environment::with_stdlib_fresh();
+        eval_line("(set-flag 'fork-mark)", &src);
+        eval_line("(+ 9223372036854775807 1)", &src);
+        assert_eq!(eval_line("(flag-set-p 'OVERFLOW)", &src), "T");
+
+        let fork = Environment::fork_world(&src).expect("fork");
+        assert_eq!(eval_line("(flag-set-p 'OVERFLOW)", &fork), "()");
+        assert_eq!(eval_line("(flag-set-p 'fork-mark)", &fork), "()");
+
+        eval_line("(clear-all-flags)", &src);
+        eval_line("(set-flag 'only-in-fork)", &fork);
+        assert_eq!(eval_line("(flag-set-p 'only-in-fork)", &src), "()");
     });
 }

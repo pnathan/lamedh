@@ -68,16 +68,13 @@ fn macro_is_not_applicable_and_says_so() {
 }
 
 #[test]
-fn fexpr_is_not_applicable_and_says_so() {
+fn fexpr_applied_to_values_receives_them_as_operands() {
     let e = env_with_stdlib();
     eval_line("(defexpr issue-521-fx (x) x)", &e);
-    assert_eq!(
-        eval_line("(mapcar #'issue-521-fx '(1))", &e),
-        "Error: Not a function: <fexpr> (an operative receives unevaluated operands and cannot be applied)"
-    );
+    assert_eq!(eval_line("(mapcar #'issue-521-fx '(1))", &e), "((1))");
     assert_eq!(
         eval_line("(mapcar 'issue-521-fx '(1))", &e),
-        "Error: Not a function: the symbol ISSUE-521-FX, which names an operative; an operative cannot be applied"
+        "Error: Not a function: the symbol ISSUE-521-FX (pass the function it names with #'ISSUE-521-FX)"
     );
 }
 

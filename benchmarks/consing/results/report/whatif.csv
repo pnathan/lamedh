@@ -1,0 +1,8 @@
+workload,ir_per_op_stdlib_calls,ir_per_op_inlined,reduction
+reverse-lisp,8459,6967,1.21
+bst-insert,366231,281041,1.3
+bst-lookup,214807,161258,1.33
+rb-insert,1345115,1191094,1.13
+rb-lookup,254793,179585,1.42
+deriv,979655,979602,1.0
+simplify,4516813,4084764,1.11

@@ -3,6 +3,8 @@
 ;;; capacity, and reduce over items updating state.
 ;;; Run: cargo run -- examples/knapsack/main.lisp
 
+(require 'condensation)
+
 (defrecord item (name symbol) (weight int64) (value int64))
 
 (def $items

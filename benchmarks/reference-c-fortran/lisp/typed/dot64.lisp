@@ -1,0 +1,12 @@
+;; Typed edition of untyped/dot64.lisp.
+(defun-typed (dot float64) ((a (array float64)) (b (array float64)) (n int64) (reps int64))
+  (let ((s 0.0) (r 0) (i 0))
+    (while (< r reps)
+      (setq i 0)
+      (while (< i n) (setq s (+ s (* (aref a i) (aref b i)))) (setq i (+ i 1)))
+      (setq r (+ r 1)))
+    s))
+(if (eq (compiled-p 'dot) 'native) nil (error "dot: not NATIVE"))
+(defvar *a* (typed-array *vec-n* 'float64))
+(defvar *b* (typed-array *vec-n* 'float64))
+($bench "dot64" '(dot) (lambda () ($vec-fill *a* *b* 'float64)) (lambda () (dot *a* *b* *vec-n* *vec-reps*)))

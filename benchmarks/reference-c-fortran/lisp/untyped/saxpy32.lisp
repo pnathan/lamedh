@@ -1,0 +1,15 @@
+;; y <- k*x + y over float32 arrays of 65536 elements: one streaming pass per call,
+;; 100 calls; returns y[7]+y[n/2]+y[n-1]. (See c/kernels.c on why the reps loop
+;; sits outside the pass.)
+(defun saxpy-pass (y x k n)
+  (let ((i 0))
+    (while (< i n) (aset y i (+ (* k (aref x i)) (aref y i))) (setq i (+ i 1)))
+    0))
+(defun saxpy (y x k n h reps)
+  (let ((r 0))
+    (while (< r reps) (saxpy-pass y x k n) (setq r (+ r 1)))
+    (+ (+ (aref y 7) (aref y h)) (aref y (- n 1)))))
+(defvar *x* (typed-array *vec-n* 'float32))
+(defvar *y* (typed-array *vec-n* 'float32))
+($bench "saxpy32" '(saxpy-pass saxpy) (lambda () ($vec-fill *x* *y* 'float32))
+        (lambda () (saxpy *y* *x* 2f0 *vec-n* (quotient *vec-n* 2) *vec-reps*)))

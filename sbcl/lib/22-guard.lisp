@@ -88,15 +88,19 @@ custom capabilities filtered through the same mask."
       (when (feature-enabled-p (princ-to-string c))
         (setq held (cons c held))))))
 
-(defun require-capability (c)
-  "Signal a catchable 'capability denied' error unless C is in the
+;; The Rust host has this one in the kernel, where a fence locks it against
+;; redefinition (#783); a host without it gets the definition below.
+(if (boundp 'require-capability)
+    nil
+    (defun require-capability (c)
+      "Signal a catchable 'capability denied' error unless C is in the
 effective set. The gate module code places in front of operations guarded
 by a custom capability."
-  (if (member c (capabilities-effective))
-      t
-      (error (concat "capability denied: " (princ-to-string c)
-                     " (effective: "
-                     (princ-to-string (capabilities-effective)) ")"))))
+      (if (member c (capabilities-effective))
+          t
+          (error (concat "capability denied: " (princ-to-string c)
+                         " (effective: "
+                         (princ-to-string (capabilities-effective)) ")")))))
 
 (defun capabilities-effective ()
   "The currently effective capability set: host grants intersected with
@@ -138,14 +142,24 @@ WITH-CAPABILITIES in one fence. Either key may be omitted."
          (body (cdr x))
          (fuel ($guard-plist-get spec ':fuel))
          (caps ($guard-plist-get spec ':capabilities))
-         (form (cond ((and fuel caps)
+         ;; An explicit empty :CAPABILITIES list is the empty set, not
+         ;; an omitted key (#782): test membership, not truth of value.
+         (caps-p ($guard-plist-has-p spec ':capabilities))
+         (form (cond ((and fuel caps-p)
                       (list 'with-capabilities (list 'quote caps)
                             (cons 'with-fuel (cons fuel body))))
                      (fuel (cons 'with-fuel (cons fuel body)))
-                     (caps (list 'with-capabilities (list 'quote caps)
+                     (caps-p (list 'with-capabilities (list 'quote caps)
                                  (cons 'progn body)))
                      (t (cons 'progn body)))))
     (eval form e)))
+
+(defun $guard-plist-has-p (plist key)
+  "T when KEY is present in PLIST, even if its value is NIL."
+  (cond ((null plist) nil)
+        ((eq (car plist) key) t)
+        ((null (cdr plist)) nil)
+        (t ($guard-plist-has-p (cdr (cdr plist)) key))))
 
 (defun $guard-plist-get (plist key)
   "Value after KEY in PLIST, or NIL."

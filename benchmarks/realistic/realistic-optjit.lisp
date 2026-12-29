@@ -3,6 +3,8 @@
 ;;; optimizer runs before HM checking and Cranelift compilation).
 
 ;; ---- OptJIT-compiled scalar functions ----
+(require 'optimizer-vau)
+
 (defun-typed-opt (fib-opt int64) ((n int64))
   (if (< n 2) n (+ (fib-opt (- n 1)) (fib-opt (- n 2)))))
 

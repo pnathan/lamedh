@@ -21,7 +21,7 @@ AS=nasm
 ASFLAGS="-f elf64 -g -F dwarf -w+all -Isrc/ ${EXTRA_ASFLAGS:-}"
 LD=ld
 
-CORE_SRCS="src/heap.asm src/gc.asm src/print.asm src/reader.asm src/symtab.asm src/strings.asm src/floats.asm src/fileio.asm src/arrays.asm src/conditions.asm src/overflow.asm src/native_errors.asm src/chars.asm src/rng.asm src/bitwise.asm src/capabilities.asm src/modules.asm src/ports.asm src/syscall.asm src/codegen.asm src/compiler.asm"
+CORE_SRCS="src/heap.asm src/gc.asm src/print.asm src/reader.asm src/symtab.asm src/strings.asm src/floats.asm src/fileio.asm src/arrays.asm src/conditions.asm src/overflow.asm src/fuel.asm src/native_errors.asm src/chars.asm src/rng.asm src/bitwise.asm src/capabilities.asm src/modules.asm src/ports.asm src/syscall.asm src/codegen.asm src/compiler.asm"
 
 pass=0
 fail=0
@@ -131,14 +131,6 @@ else
 (PRINT (GETP (QUOTE ZORP) (QUOTE COLOR)))
 (NEWLINE)
 (PRINT (EQUAL (MAPCAR NUMBER->STRING (LIST 1 2 3)) (LIST "1" "2" "3")))
-(NEWLINE)
-(PRINT (RPLACA (CONS 1 2) 9))
-(NEWLINE)
-(PRINT (RPLACD (CONS 1 2) 9))
-(NEWLINE)
-(DEFINE PAIR (CONS 1 2))
-(RPLACA PAIR 9)
-(PRINT PAIR)
 (NEWLINE)
 (DEF $ANSWER 42)
 (PRINT $ANSWER)
@@ -313,9 +305,6 @@ i=2
 ()
 BLUE
 T
-(9 . 2)
-(1 . 9)
-(1 . 2)
 42
 7
 (1 2 3 4 5)
@@ -711,6 +700,34 @@ for case_asm in tests/cases/*.asm; do
         fail=$((fail+1))
     fi
 done
+
+# Evaluation budgets (src/fuel.asm). tests/fuel.expected is what the
+# reference prints for the same program. The table is the one in
+# docs/fuel.md; this host has no VAU, only the internal $VAU.
+echo "== fuel =="
+if got_out=$("$runner_bin" tests/fuel.lisp | diff tests/fuel.expected -); then
+    echo "ok    fuel_reference"
+    pass=$((pass+1))
+else
+    echo "FAIL  fuel_reference  (< want, > got)"
+    echo "$got_out"
+    fail=$((fail+1))
+fi
+fuel_prog="$BUILD/fuel_examples.lisp"
+sed -n '/<!-- fuel-examples -->/,/<!-- .fuel-examples -->/p' ../docs/fuel.md |
+    grep '^| `' | grep -v '(vau ' |
+    sed 's/^| `\(.*\)` | \([0-9]*\) | .*$/(with-fuel 100000 \1 (if (= (- 99992 (kernel-fuel-remaining)) \2) (progn (princ "ok") (terpri)) (progn (princ (quote \1)) (terpri))))/' \
+    > "$fuel_prog"
+rows=$(wc -l < "$fuel_prog")
+got_out=$("$runner_bin" "$fuel_prog" 2>&1)
+if [ "$rows" -gt 20 ] && [ "$(echo "$got_out" | grep -c '^ok$')" = "$rows" ]; then
+    echo "ok    fuel_examples ($rows rows)"
+    pass=$((pass+1))
+else
+    echo "FAIL  fuel_examples  (rows of docs/fuel.md with another count)"
+    echo "$got_out" | grep -v '^ok$'
+    fail=$((fail+1))
+fi
 
 # #602: garbage found while the ZCT is full must be freed in the same
 # collection, not left until the next overflow. Needs a tiny ZCT to force

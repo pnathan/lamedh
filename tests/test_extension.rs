@@ -99,7 +99,7 @@ fn test_extension_type_name_builtin() {
         use lamedh::reader::read;
         let form = read("(extension-type pt)", &env).unwrap();
         let result = eval(&form, &env).unwrap();
-        assert_eq!(result, LispVal::String("point".to_string()));
+        assert_eq!(result, LispVal::string("point"));
     });
 }
 

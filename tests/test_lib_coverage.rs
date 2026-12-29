@@ -113,14 +113,8 @@ fn test_lispval_float_eq() {
 
 #[test]
 fn test_lispval_string_eq() {
-    assert_eq!(
-        LispVal::String("hello".to_string()),
-        LispVal::String("hello".to_string())
-    );
-    assert_ne!(
-        LispVal::String("a".to_string()),
-        LispVal::String("b".to_string())
-    );
+    assert_eq!(LispVal::string("hello"), LispVal::string("hello"));
+    assert_ne!(LispVal::string("a"), LispVal::string("b"));
 }
 
 #[test]
@@ -135,7 +129,7 @@ fn test_lispval_cross_type_not_eq() {
     // Number vs Nil
     assert_ne!(LispVal::Number(0), LispVal::Nil);
     // String vs Nil
-    assert_ne!(LispVal::String("".to_string()), LispVal::Nil);
+    assert_ne!(LispVal::string(""), LispVal::Nil);
     // Float vs Nil
     assert_ne!(LispVal::Float(0.0), LispVal::Nil);
     // Nil vs Number
@@ -144,36 +138,21 @@ fn test_lispval_cross_type_not_eq() {
 
 #[test]
 fn test_lispval_cons_eq() {
-    let c1 = LispVal::Cons {
-        car: Shared::new(LispVal::Number(1)),
-        cdr: Shared::new(LispVal::Nil),
-    };
-    let c2 = LispVal::Cons {
-        car: Shared::new(LispVal::Number(1)),
-        cdr: Shared::new(LispVal::Nil),
-    };
+    let c1 = LispVal::cons(LispVal::Number(1), LispVal::Nil);
+    let c2 = LispVal::cons(LispVal::Number(1), LispVal::Nil);
     assert_eq!(c1, c2);
 }
 
 #[test]
 fn test_lispval_cons_neq_car() {
-    let c1 = LispVal::Cons {
-        car: Shared::new(LispVal::Number(1)),
-        cdr: Shared::new(LispVal::Nil),
-    };
-    let c2 = LispVal::Cons {
-        car: Shared::new(LispVal::Number(2)),
-        cdr: Shared::new(LispVal::Nil),
-    };
+    let c1 = LispVal::cons(LispVal::Number(1), LispVal::Nil);
+    let c2 = LispVal::cons(LispVal::Number(2), LispVal::Nil);
     assert_ne!(c1, c2);
 }
 
 #[test]
 fn test_lispval_cons_neq_nil() {
-    let c = LispVal::Cons {
-        car: Shared::new(LispVal::Number(1)),
-        cdr: Shared::new(LispVal::Nil),
-    };
+    let c = LispVal::cons(LispVal::Number(1), LispVal::Nil);
     assert_ne!(c, LispVal::Nil);
 }
 
@@ -214,11 +193,11 @@ fn test_lispval_symbol_different_intern() {
 
 #[test]
 fn test_lispval_hashtable_pointer_equality() {
-    use std::collections::HashMap;
+    use lamedh::ordered::OrderedMap;
 
     // Two separately created hash tables are not equal (pointer comparison).
-    let ht1 = LispVal::HashTable(Shared::new(SharedCell::new(HashMap::new())));
-    let ht2 = LispVal::HashTable(Shared::new(SharedCell::new(HashMap::new())));
+    let ht1 = LispVal::HashTable(Shared::new(SharedCell::new(OrderedMap::new())));
+    let ht2 = LispVal::HashTable(Shared::new(SharedCell::new(OrderedMap::new())));
     assert_ne!(ht1, ht2);
 
     // A clone of the same Shared IS equal (same pointer).
@@ -244,6 +223,8 @@ fn test_lambda_partialeq_same_env() {
         param_ids: vec![0],
         rest_param_id: None,
         compiled: None,
+        dynamic_params: Default::default(),
+        elaborated_at: 0,
     };
     let lam2 = lamedh::Lambda {
         params: vec!["X".to_string()],
@@ -254,10 +235,12 @@ fn test_lambda_partialeq_same_env() {
         param_ids: vec![0],
         rest_param_id: None,
         compiled: None,
+        dynamic_params: Default::default(),
+        elaborated_at: 0,
     };
     assert_eq!(
-        LispVal::Lambda(Box::new(lam1)),
-        LispVal::Lambda(Box::new(lam2))
+        LispVal::Lambda(lamedh::Shared::new(lam1)),
+        LispVal::Lambda(lamedh::Shared::new(lam2))
     );
 }
 
@@ -277,6 +260,8 @@ fn test_lambda_partialeq_different_env() {
         param_ids: vec![],
         rest_param_id: None,
         compiled: None,
+        dynamic_params: Default::default(),
+        elaborated_at: 0,
     };
     let lam2 = lamedh::Lambda {
         params: vec![],
@@ -287,10 +272,12 @@ fn test_lambda_partialeq_different_env() {
         param_ids: vec![],
         rest_param_id: None,
         compiled: None,
+        dynamic_params: Default::default(),
+        elaborated_at: 0,
     };
     assert_ne!(
-        LispVal::Lambda(Box::new(lam1)),
-        LispVal::Lambda(Box::new(lam2))
+        LispVal::Lambda(lamedh::Shared::new(lam1)),
+        LispVal::Lambda(lamedh::Shared::new(lam2))
     );
 }
 
@@ -302,12 +289,18 @@ fn test_fexpr_partialeq_same_env() {
         body: Box::new(LispVal::Nil),
         env: env.clone(),
         param_ids: vec![0],
+        compiled: None,
+        dynamic_params: Default::default(),
+        elaborated_at: 0,
     };
     let f2 = lamedh::Fexpr {
         params: vec!["ARGS".to_string()],
         body: Box::new(LispVal::Nil),
         env: env.clone(),
         param_ids: vec![0],
+        compiled: None,
+        dynamic_params: Default::default(),
+        elaborated_at: 0,
     };
     assert_eq!(LispVal::Fexpr(Box::new(f1)), LispVal::Fexpr(Box::new(f2)));
 }
@@ -322,6 +315,9 @@ fn test_macro_partialeq_same_env() {
         env: env.clone(),
         param_ids: vec![0],
         rest_param_id: Some(1),
+        compiled: None,
+        dynamic_params: Default::default(),
+        elaborated_at: 0,
     };
     let m2 = lamedh::Macro {
         params: vec!["X".to_string()],
@@ -330,6 +326,9 @@ fn test_macro_partialeq_same_env() {
         env: env.clone(),
         param_ids: vec![0],
         rest_param_id: Some(1),
+        compiled: None,
+        dynamic_params: Default::default(),
+        elaborated_at: 0,
     };
     assert_eq!(
         LispVal::Macro(Shared::new(m1)),
@@ -362,8 +361,8 @@ fn test_lispval_hash_float() {
 #[test]
 fn test_lispval_hash_string() {
     let mut set: HashSet<LispVal> = HashSet::new();
-    set.insert(LispVal::String("hello".to_string()));
-    assert!(set.contains(&LispVal::String("hello".to_string())));
+    set.insert(LispVal::string("hello"));
+    assert!(set.contains(&LispVal::string("hello")));
 }
 
 #[test]
@@ -377,10 +376,7 @@ fn test_lispval_hash_nil() {
 #[test]
 fn test_lispval_hash_cons() {
     let mut set: HashSet<LispVal> = HashSet::new();
-    let c = LispVal::Cons {
-        car: Shared::new(LispVal::Number(1)),
-        cdr: Shared::new(LispVal::Nil),
-    };
+    let c = LispVal::cons(LispVal::Number(1), LispVal::Nil);
     set.insert(c.clone());
     assert!(set.contains(&c));
 }
@@ -397,9 +393,9 @@ fn test_lispval_hash_symbol() {
 
 #[test]
 fn test_lispval_hash_hashtable_no_panic() {
-    use std::collections::HashMap;
+    use lamedh::ordered::OrderedMap;
 
-    let ht = LispVal::HashTable(Shared::new(SharedCell::new(HashMap::new())));
+    let ht = LispVal::HashTable(Shared::new(SharedCell::new(OrderedMap::new())));
     let mut set: HashSet<LispVal> = HashSet::new();
     // Should not panic.
     set.insert(ht.clone());
@@ -421,7 +417,7 @@ fn test_lispval_hash_builtin_no_panic() {
 #[test]
 fn test_lispval_hash_lambda_no_panic() {
     let env = Environment::new_with_builtins();
-    let lam = LispVal::Lambda(Box::new(lamedh::Lambda {
+    let lam = LispVal::Lambda(lamedh::Shared::new(lamedh::Lambda {
         params: vec![],
         rest_param: None,
         body: Box::new(LispVal::Nil),
@@ -430,6 +426,8 @@ fn test_lispval_hash_lambda_no_panic() {
         param_ids: vec![],
         rest_param_id: None,
         compiled: None,
+        dynamic_params: Default::default(),
+        elaborated_at: 0,
     }));
     let mut set: HashSet<LispVal> = HashSet::new();
     set.insert(lam);

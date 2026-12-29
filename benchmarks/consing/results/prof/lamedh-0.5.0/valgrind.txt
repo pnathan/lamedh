@@ -1,0 +1,6 @@
+==1037== Callgrind, a call-graph generating cache profiler
+==1037== Copyright (C) 2002-2017, and GNU GPL'd, by Josef Weidendorfer et al.
+==1037== Using Valgrind-3.22.0 and LibVEX; rerun with -h for copyright info
+==1037== Command: /home/user/bins/lamedh-0.5.0 /home/user/lamedh/benchmarks/consing/lisp/consing.lisp
+==1037== 
+==1037== For interactive control, run 'callgrind_control -h'.

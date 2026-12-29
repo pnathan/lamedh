@@ -89,11 +89,15 @@
 (def $param-keyword
   (lambda (sym) (intern (concat ":" (princ-to-string sym)))))
 
+(def $rev
+  (lambda (l out) (if (atom l) out ($rev (cdr l) (cons (car l) out)))))
+
 (def $split-params
-  ;; -> (fixed optionals rest-sym keys), each spec normalized to (sym default)
+  ;; -> (fixed optionals rest-sym keys), each spec normalized to (sym default).
+  ;; The lists are built in reverse, so the work grows with the parameters.
   (lambda (ps mode fixed opts rest keys)
     (if (atom ps)
-        (cons fixed (cons opts (cons rest (cons keys ()))))
+        (cons ($rev fixed ()) (cons ($rev opts ()) (cons rest (cons ($rev keys ()) ()))))
         (if (eq (car ps) '&optional)
             ($split-params (cdr ps) 'opt fixed opts rest keys)
             (if (eq (car ps) '&key)
@@ -103,19 +107,19 @@
                                    (car (cdr ps)) keys)
                     (if (eq mode 'fix)
                         ($split-params (cdr ps) mode
-                                       (append fixed (cons (car ps) ())) opts rest keys)
+                                       (cons (car ps) fixed) opts rest keys)
                         (if (eq mode 'opt)
                             ($split-params (cdr ps) mode fixed
-                                           (append opts (cons (if (atom (car ps))
-                                                                  (cons (car ps) (cons () ()))
-                                                                  (car ps))
-                                                              ()))
+                                           (cons (if (atom (car ps))
+                                                     (cons (car ps) (cons () ()))
+                                                     (car ps))
+                                                 opts)
                                            rest keys)
                             ($split-params (cdr ps) mode fixed opts rest
-                                           (append keys (cons (if (atom (car ps))
-                                                                  (cons (car ps) (cons () ()))
-                                                                  (car ps))
-                                                              ()))))))))))) 
+                                           (cons (if (atom (car ps))
+                                                     (cons (car ps) (cons () ()))
+                                                     (car ps))
+                                                 keys)))))))))) 
 
 (def $opt-bindings
   (lambda (opts g)
@@ -183,6 +187,12 @@
          ;; COMPILER, not from the CHECKER: it still routes through the
          ;; portable checker's hook, so `(hm-check-policy! 'eager)` sees every
          ;; definition the language makes and not merely the compilable ones.
+         ;; One-door defun's own `def` leaves a typed edition of NAME for the
+         ;; `jit-optimize` behind AUTO to swap or retire (#673); a bare `def`
+         ;; or `setq` over a typed name retires it on the spot.
+         (mark        (if has-nc
+                          nil
+                          `(putp ',name "$keep-typed-edition" 'defun)))
          (auto        (if has-nc
                           `(progn (putp ',name "no-compile" t)
                                   (if (boundp '$hm-on-defun)
@@ -194,6 +204,7 @@
                           (cons 'lambda (cons params body-forms)))))
     (if has-doc
       `(progn
+         ,mark
          (def ,name ,lambda-expr ,doc)
          (remprop ',name "pure-checked")
          (remprop ',name "source-form")
@@ -206,6 +217,7 @@
          ,auto
          ',name)
       `(progn
+         ,mark
          (def ,name ,lambda-expr)
          (remprop ',name "pure-checked")
          (remprop ',name "source-form")
@@ -228,6 +240,14 @@
                     (cdr spec)))
       (list 'error "declaim: only (no-compile name...) is supported")))
 
+;; Host-vocabulary manifest (issue #426). `(declare-host name [arity])` records
+;; that the embedding host registers a native called NAME, so `lamedh --check`
+;; treats it as bound (and, when ARITY is given, arity-checks calls). ARITY is
+;; an integer N (exactly N arguments) or (MIN MAX) with MAX = nil for "any
+;; number above MIN". Inert at run time: it never touches the host binding.
+(defmacro declare-host (name &rest arity)
+  nil)
+
 ;; Named vau operative with optional docstring as first body form.
 ;; (defvau name (operands-param env-param) ["docstring"] body...)
 ;; Expands to (def name ($vau (operands-param env-param) body...) "docstring").
@@ -243,9 +263,14 @@
   second)
 
 (defmacro cset (sym val)
-  "Set the global value of symbol SYM (unevaluated) to VAL."
-  `(setq ,sym ,val))
+  "Set the global value of symbol SYM to VAL (Lisp 1.5 CSET). SYM may be
+written bare or quoted -- (cset x 5) and (cset 'x 5) both set the global
+X, bypassing any lexical binding of the same name (issue #797). Expands
+to value-level SET, which writes the global binding; SETQ would assign
+the innermost lexical binding instead."
+  (let ((name (if (and (consp sym) (eq (car sym) 'quote)) (cadr sym) sym)))
+    `(set ',name ,val)))
 
 (defmacro csetq (sym val)
   "Alias for CSET; set the global value of SYM to VAL."
-  `(setq ,sym ,val))
+  `(cset ,sym ,val))

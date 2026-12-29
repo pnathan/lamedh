@@ -13,8 +13,14 @@ Lamedh (Hebrew: ל, pronounced "LAH-med") is an implementation of Lisp 1.5 writt
 - A standard library of common functions
 - Macro and fexpr support
 - Hash tables, property lists, arrays, and typed arrays
-- A typed checker/JIT path for monomorphic typed code islands — including
-  native loops, records, and arrays under the default Cranelift backend
+- Records, variants (sum types), typed protocols, modules, and conditions
+  with restarts
+- A Hindley-Milner type checker (in Rust, and as a portable Lamedh library)
+  and a typed compiler: every `defun` that infers to a monomorphic signature
+  runs as typed closures or, under the default Cranelift backend, native
+  code — including loops, records, and arrays
+- Ports, codecs, networking (TCP, UDP, HTTP, optional TLS), regular
+  expressions and OS integration, as capability-gated libraries
 - Agent-facing CLI tooling: static checking (`--check`), canonical
   formatting (`--fmt`), a test runner (`--test`), and an MCP server
   (`--mcp`)
@@ -36,8 +42,9 @@ Lamedh is not yet a 1.0 production Lisp system. It does not provide:
 
 - Full Common Lisp or Scheme compatibility
 - A mature debugger with step/trace integration
-- Packages or streams
-- Broad compiler optimization for ordinary dynamic code
+- CLOS or Common Lisp packages (it has its own module system, `defmodule`)
+- Broad compiler optimization for ordinary dynamic code: polymorphic,
+  list-processing and reflective code runs on the tree-walking interpreter
 
 ## 1.4 Language Family
 
@@ -114,6 +121,7 @@ list        - A proper list
 ### Examples
 
 ```lisp
+; doc-test: skip
 (function arg1 arg2)
 => result
 ```
@@ -125,6 +133,7 @@ The `=>` notation indicates the return value of the expression.
 Errors are shown as:
 
 ```lisp
+; doc-test: skip
 (car 42)
 ;; Error: CAR requires a cons cell or NIL
 ```

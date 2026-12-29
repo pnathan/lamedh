@@ -190,7 +190,7 @@ distance 1, and names of four or more allow distance 2.
 
 ```lisp
 (lenght '(a b c))
-;; Error: Unbound variable: LENGHT — did you mean LENGTH?
+;; Error: unbound variable: LENGHT — did you mean LENGTH?
 ```
 
 **Common-Lisp-ism guidance.** A small fixed table maps well-known Common Lisp
@@ -210,7 +210,7 @@ forms Lamedh deliberately lacks to their real replacement:
 
 ```lisp
 (loop for x in '(1 2 3) collect x)
-;; Error: Unbound variable: LOOP is Common Lisp, not Lamedh — use DOTIMES, WHILE, or MAP
+;; Error: unbound variable: LOOP is Common Lisp, not Lamedh — use DOTIMES, WHILE, or MAP
 ```
 
 The guidance appears wherever these errors surface: at runtime, and in

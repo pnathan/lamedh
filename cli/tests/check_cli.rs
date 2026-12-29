@@ -92,3 +92,47 @@ fn check_without_files_errors() {
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(stderr.contains("requires one or more files"), "{stderr}");
 }
+
+/// `--check` lints against the world the file runs in: the core plus each
+/// `--library` and each embedded library the file itself requires. A library
+/// call with no `require` is flagged, naming the library to load.
+#[test]
+fn check_uses_the_core_world_plus_required_libraries() {
+    let body = "(defun f (x) (json:parse x))\n";
+    let missing = temp_lisp("norequire.lisp", body);
+    let out = Command::new(bin())
+        .args(["--check", missing.to_str().unwrap()])
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert_eq!(out.status.code(), Some(1), "{stdout}");
+    assert!(
+        stdout.contains("unbound function JSON:PARSE")
+            && stdout.contains("defined by library JSON")
+            && stdout.contains("(require 'json)"),
+        "{stdout}"
+    );
+    // The same file with --library json is clean.
+    let out = Command::new(bin())
+        .args(["--check", "--library", "json", missing.to_str().unwrap()])
+        .output()
+        .unwrap();
+    let _ = std::fs::remove_file(&missing);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stdout)
+    );
+    // So is a file that requires it itself.
+    let required = temp_lisp("require.lisp", &format!("(require 'json)\n{body}"));
+    let out = Command::new(bin())
+        .args(["--check", required.to_str().unwrap()])
+        .output()
+        .unwrap();
+    let _ = std::fs::remove_file(&required);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stdout)
+    );
+}

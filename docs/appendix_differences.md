@@ -21,6 +21,7 @@ Lamedh is a "relaxed superset" of Lisp 1.5. It:
 Variables are looked up in the calling environment:
 
 ```lisp
+; doc-test: skip
 ;; In original Lisp 1.5:
 (def x 1)
 (defun foo () x)
@@ -110,6 +111,7 @@ Variables are looked up in the defining environment:
 
 **MAPCAR:**
 ```lisp
+; doc-test: skip
 ;; Lamedh uses function-first order:
 (MAPCAR fn list)
 ```
@@ -139,6 +141,7 @@ Functions not in Lisp 1.5:
 ### Lisp 1.5 PROG
 
 ```lisp
+; doc-test: skip
 (PROG (var1 var2)
   statement1
   label
@@ -162,6 +165,7 @@ Same syntax, but:
 
 Properties accessed via indicators:
 ```lisp
+; doc-test: skip
 (GET sym indicator)
 (PUT sym indicator value)
 ```
@@ -170,6 +174,7 @@ Properties accessed via indicators:
 
 Similar, but different names:
 ```lisp
+; doc-test: skip
 (GETP sym indicator)
 (PUTP sym indicator value)
 ```
@@ -215,6 +220,7 @@ Similar, but different names:
 
 Takes expression and association list:
 ```lisp
+; doc-test: skip
 (EVAL expr alist)
 ```
 
@@ -222,6 +228,7 @@ Takes expression and association list:
 
 Takes only expression (uses current environment):
 ```lisp
+; doc-test: skip
 (EVAL expr)
 ```
 
@@ -243,6 +250,7 @@ Both forms:
 
 Plus quasiquote:
 ```lisp
+; doc-test: skip
 `(a ,b c)
 ```
 
@@ -303,19 +311,23 @@ Features in Lisp 1.5 not in Lamedh:
 
 **Lamedh:** Returns NIL:
 ```lisp
+; doc-test: skip
 (car nil)  ; => NIL
 (cdr nil)  ; => NIL
 ```
 
-### RPLACA/RPLACD
+### RPLACA/RPLACD, NCONC, NREVERSE, ATTRIB
 
-**Lisp 1.5:** Mutates the cons cell
+**Lisp 1.5:** `RPLACA`, `RPLACD`, `NCONC` and `ATTRIB` change existing cons
+cells (`NREVERSE` is the Common Lisp counterpart).
 
-**Lamedh:** Returns new cons (non-destructive):
+**Lamedh:** Not provided. Cons cells are immutable, so nothing can change one
+in place; calling one of these names is an unbound-variable error that names
+the replacement. Build a new list and use the value:
 ```lisp
 (def x '(a . b))
-(rplaca x 'c)  ; => (C . B)
-x              ; => (A . B) still
+(cons 'c (cdr x))  ; => (C . B)
+x                  ; => (A . B) still
 ```
 
 ---

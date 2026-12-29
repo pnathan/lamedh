@@ -33,7 +33,8 @@
     "52-text-module" "60-special-forms" "65-loops" "70-hash-and-plist"
     "80-kernel-conformance" "90-bitwise" "95-stdlib-batteries"
     "96-format-and-io" "97-common-forms" "97-ieee-floats" "97-no-ratios"
-    "97-port-regressions" "97-printer" "97-recursion-limit"
+    "97-port-regressions" "97-printer" "97-recursion-limit" "97-fuel-fence"
+    "97-fuel-prices"
     "97-reference-builtins"))
 
 (dolist (name *test-files*)
@@ -156,12 +157,23 @@ WITH-OUTPUT-TO-STRING does not capture."
     (format t "~&; factory table bound ~:[FAIL~;ok~] (~D forms)~%" ok *lc-factory-count*)
     ok))
 
+;; Running out of a budget that a program armed for itself is an ordinary error
+;; for the CL caller, and the next RUN-STRING is not under that budget (#809).
+(defun run-own-budget-test ()
+  (let ((ok (and (handler-case
+                     (progn (run-string "(kernel-fuel-set! 100) (while t nil)") nil)
+                   (error (c) (search "fuel exhausted" (princ-to-string c))))
+                 (eql (run-string "(progn (dotimes (i 1000) i) 7)") 7))))
+    (format t "~&; own-budget check: ~:[FAIL~;ok~]~%" ok)
+    ok))
+
 (let ((ok (leval (lread "(run-tests)") *global-env*))
+      (budget-ok (run-own-budget-test))
       (host-ok (run-host-regressions))
       (framing (print-framing-ok))
       (typed-tags (typed-array-tags-ok))
       (recursion-ok (run-recursion-limit-checks))
       (factory-ok (run-factory-bound-test))
       (cli-ok (run-cli-exit-status-test)))
-  (uiop:quit (if (and (eq ok *t-sym*) host-ok framing typed-tags recursion-ok factory-ok cli-ok)
+  (uiop:quit (if (and (eq ok *t-sym*) host-ok framing typed-tags recursion-ok factory-ok cli-ok budget-ok)
                  0 1)))

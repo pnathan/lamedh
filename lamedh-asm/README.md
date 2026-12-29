@@ -94,8 +94,8 @@ instead.
   and `REMAINDER`; `+`/`-`/`*` set an observable `OVERFLOW` flag
   (`FLAG-SET-P`/`CLEAR-FLAG`/`CLEAR-ALL-FLAGS`) on wraparound. Fixnums
   carry 62 bits of payload, so "overflow" means the result left the
-  fixnum range, not the 64-bit machine range; `EXPT` is repeated `*`
-  and sets the flag the same way. The
+  fixnum range, not the 64-bit machine range; `EXPT` squares and
+  multiplies with `*` and sets the flag the same way. The
   inline fixnum code runs only after a tag check on both operands
   (only the non-literal one when the other is a fixnum literal);
   anything else branches to an out-of-line stub, emitted after the
@@ -119,6 +119,8 @@ instead.
   fixnum literal — no compiler change was needed for that part, since
   the data heap never relocates and a heapobj's absolute address bakes
   as a code immediate the same way any other literal datum does.
+  Float literals convert decimal-to-double correctly rounded (round-half-even, denormals,
+  overflow to `inf`) via an exact big-decimal scaling in `reader.asm` (`dec_to_double`, #614).
 - `LAMBDA` with real closure conversion: a free-variable scan
   (`scan_free_vars`) decides what a nested lambda must capture *before*
   a single byte of its body is emitted; captured values are copied by
@@ -578,17 +580,9 @@ into conformance incrementally, tracked honestly rather than silently:
   order; the body's own value is captured *before* cleanup runs, even
   when cleanup mutates the same variable the body just read; and a
   native failure (`CAR` on a non-cons) passing through fires the
-  cleanup exactly the same way a Lisp-level `THROW` does. **v0 scope,
-  narrower than the spec on purpose**: "an error raised by a cleanup
-  form is discarded" is not yet true — a cleanup form's own uncaught
-  condition propagates as an ordinary new `native_throw` search, which
-  can end up superseding whichever throw was already being processed,
-  rather than being silently swallowed so the original throw
-  continues; implementing that exactly needs the cleanup invocation
-  itself wrapped in a synthetic innermost catch on `handler_case_tag()`
-  — a real next step, deliberately not attempted here to keep this
-  change's blast radius to the primary, spec-critical guarantee
-  (cleanup runs on every exit path, full stop). **Capability gating
+  cleanup exactly the same way a Lisp-level `THROW` does. An error or
+  throw out of a cleanup form ends only that form (`run_cleanup`,
+  `native_errors.asm`), and the forms after it still run. **Capability gating
   (Part IX) now also exists** (`src/capabilities.asm`,
   `file_runner_prelude`'s own coverage in `tests/run.sh`): a standing
   grant plus a dynamic-extent attenuation mask, matching the spec's own
@@ -627,8 +621,8 @@ into conformance incrementally, tracked honestly rather than silently:
   "symbol or string" (a string is treated as unrecognized rather than
   case-folded and matched); an unrecognized name inside a
   `WITH-CAPABILITIES` list is silently skipped rather than signaling
-  the spec's own "a non-symbol is an error"; fuel (Part X) doesn't
-  exist yet; proper tail calls
+  the spec's own "a non-symbol is an error"; fuel (Part X) has its own
+  section, "Fuel" below; proper tail calls
   (Part VI) are implemented within v0 scope (see v0 limits below); the array
   primitive names now match Part XI/IV exactly (`ARRAY`/`FETCH`/
   `STORE`/`ARRAY-LENGTH*`, no longer `MAKE-ARRAY`/`ARRAY-REF`/
@@ -751,11 +745,9 @@ into conformance incrementally, tracked honestly rather than silently:
   `SET-SYMBOL-PLIST!` (a `compile_binary_hostcall`); `GETP`/`PUTP`
   themselves are ordinary `lib/prelude.lisp` library code over those
   two plus `CONS`/`CAR`/`CDR`/`EQ` — an ordinary `CONS`-built alist of
-  `(indicator . value)` pairs, `PUTP` always prepending a fresh pair
-  rather than searching for and replacing one (cons cells stay
-  immutable regardless — Part XII axis 2 — and `GETP`'s first-match
-  walk order means a later `PUTP` for the same indicator correctly
-  shadows an earlier one without needing in-place update). **v0 scope,
+  `(indicator . value)` pairs, `PUTP` writing a new alist (cons cells
+  stay immutable — Part XII axis 2) with the pair where the old one was,
+  or at the end, so `PLIST` lists entries in the order they were added. **v0 scope,
   narrower than the reference on purpose**: indicator equality here is
   `EQ`, not the reference's own name-text unification (`environment.rs`
   extracts a symbol-or-string indicator's name text and keys a
@@ -792,17 +784,9 @@ into conformance incrementally, tracked honestly rather than silently:
   used one fixed literal name, so a `DOTIMES` nested inside another
   using that same name as its own loop variable would silently
   collide; it now binds a fresh `GENSYM`'d name on every expansion
-  instead. **`RPLACA`/`RPLACD` now also exist**, needing no new kernel
-  primitive at all: KERNEL.md Part XII axis 2 requires cons cells to
-  stay immutable on every host, so both must return a *new* cons cell
-  sharing the untouched half of the original rather than mutating in
-  place — precisely what a plain `CONS` of the replaced half onto the
-  untouched other half already gives, character for character, so
-  they are two one-line `lib/prelude.lisp` `DEFUN`s over existing
-  `CONS`/`CAR`/`CDR` (`file_runner_prelude` in `tests/run.sh` covers
-  both, including that `(RPLACA pair 9)` with the result discarded
-  leaves `pair` itself printing unchanged — proof it really is
-  non-destructive, not merely undocumented). The printer has no
+  instead. **`RPLACA`/`RPLACD` do not exist** (#817): KERNEL.md Part XII
+  axis 2 requires cons cells to stay immutable on every host and leaves
+  the names that promise otherwise unbound. The printer has no
   cycle detection (unreachable anyway — cons cells are immutable here).
   `PRINT` emits Part III's opaque `<lambda>` tag for a closure
   (`tests/cases/030_print_opaque.asm`); arrays are not opaque any more
@@ -824,15 +808,16 @@ into conformance incrementally, tracked honestly rather than silently:
   deliberately rather than "fixed": `(PROG (X) (SETQ X 42) X)` yields
   `NIL`, not `42`, because the trailing `X` is consumed as a label, never
   compiled as an expression. `(GO label)` emits an unconditional jump
-  recorded in a compile-time-only bookkeeping buffer (`current_prog_ctx`,
-  a fixed-capacity scratch area allocated on the *compiler's own* host
+  recorded in a compile-time-only bookkeeping record (`current_prog_ctx`,
+  a few words allocated on the *compiler's own* host
   stack via `sub rsp` for the duration of `compile_prog`, not part of
   the target program's runtime state); every `GO` and `RETURN` is
   resolved in one final backpatching pass after all of a `PROG`'s own
   labels have been seen, so forward and backward jumps need no special
   cases (`(GO LOOP)` jumping backward to re-run the loop body, and
   `(GO SKIP)` jumping forward over code that must never run, are the
-  same mechanism). `(RETURN value)` (value defaults to `NIL`) and
+  same mechanism). A `GO` to a label that its innermost `PROG` does not
+  have signals an error when it runs. `(RETURN value)` (value defaults to `NIL`) and
   falling off the end of the item list both converge on the same exit
   jump target. **v0 scope, narrower than the spec on purpose**: `GO`/
   `RETURN` here are *lexical*, resolved only within the same `PROG`'s
@@ -874,6 +859,69 @@ into conformance incrementally, tracked honestly rather than silently:
   deliberately specific so it can shrink honestly, item by item, rather
   than being replaced by a vaguer
   "in progress" note.
+
+## Fuel
+
+`WITH-FUEL`, `KERNEL-FUEL-SET!` and `KERNEL-FUEL-REMAINING` follow
+[`docs/fuel.md`](../docs/fuel.md): rules F1 to F10 and its price list,
+except for what is listed below. `src/fuel.asm` holds the runtime half.
+
+**How code pays.** Compiled code charges itself. Each form starts with
+`sub qword [fuel_left], n` and a jump past a call that never returns
+(`emit_charge`, `codegen.asm`); charges with nothing observable between
+them are merged into one. Without a budget `fuel_left` holds 2^62, so there
+is one version of the code and nothing is compiled again for a budget. The
+price of this is speed: a call-heavy loop without a budget runs about
+6 to 13% slower than before.
+
+**Fences.** A `WITH-FUEL` body is compiled in line, in a catch frame whose
+tag is not a Lisp value. Exhaustion is a throw to that frame, so no handler
+or tag of the program can stop it, and `UNWIND-PROTECT` cleanup runs on the
+way out. A record for each open fence keeps what the enclosing budget had. `GO` and
+`RETURN` are jumps, so they first call `prog_unwind`, which removes the
+catch frames they leave, closes the fences among them and runs their
+cleanup. The host's own restore steps (a dynamic `LET`, `WITH-CAPABILITIES`)
+are `($UNWIND form cleanup...)`: they cost nothing and run also when the
+allowance for a program's cleanup is spent.
+
+**Sizes.** A primitive whose work depends on a size has a second entry
+that charges first (`fuel.asm`); code that pays calls that one. A
+primitive that is Lisp in `lib/prelude.lisp` charges with `($CHARGE n)`,
+and the steps of the prelude itself are free. A function that is Lisp in the reference
+too (`NULL`, `EQUAL`, `MEMBER`, `MAX`, `FILTER`...) has a faster body here
+and charges what the reference's Lisp costs, as a formula. The prelude's
+macros `DEF`, `DEFUN`, `FOR`, `WITH-CAPABILITIES` and `QUASIQUOTE` are
+special forms in the price list, so their expansions are free, except for
+the program's own forms, which the macro wraps in `($PAID form)`.
+`lib/library.lisp` pays for its own steps like any program.
+
+`tests/fuel.lisp` prints the same here and in the reference, and
+`tests/run.sh` also checks the table of step prices in `docs/fuel.md`.
+
+**What can still differ from the reference:**
+
+- Arguments are evaluated from right to left here, so a program that
+  reads the remaining fuel in an argument, or whose arguments have
+  effects, can see another order of charges. The total is the same unless
+  an argument leaves the call (`RETURN`, `THROW`, an error).
+- `FORMAT` and `LABELS` are other programs than the reference's, and
+  `DOTIMES` does not look for closures in its body, so their expansions
+  cost another amount.
+- `KEYS` lists entries by bucket, not in the order they were added.
+- A table has 61 buckets and does not grow, and a property list is
+  searched from its start. `GETHASH` and `GETP` cost what they cost in the
+  reference, so with many entries they do more work than they are paid for.
+- A symbol of more than 32 bytes costs nothing more as an argument of a
+  primitive, except where the primitive reads its name.
+- Primitives that only this host has are priced only here: `GC-VERIFY` and
+  `GC-COLLECT` cost `B` of the heap in use, `SYSCALL` 100 plus `T` of its
+  arguments, and the `FD-*` functions 100 plus `B` of the text.
+- With the reference's `lib/*.lisp` loaded on top, its definitions replace
+  the ones here and pay for their own steps.
+- Deep recursion can use up the native stack, which ends the process with
+  exit 139, before a large budget runs out ("v0 limits" below). So does a macro
+  whose expansion is, by a quoted constant, a call of itself, and a program
+  that has more than 65536 handlers, cleanups and `CATCH` forms open.
 
 ## Garbage collection
 
@@ -1044,9 +1092,8 @@ concrete reason it landed last of the three features in its spec:
   reference-counting collector (see "Garbage collection" below), and
   the same one every early reference-counting Lisp took. In this
   kernel a cycle can only be built through `STORE` into an array or
-  record slot, or through `SET-SYMBOL-PLIST!`: `RPLACA`/`RPLACD` are
-  non-destructive `CONS`es here, so a cons cycle cannot be formed at
-  all, and closures capture by value. `tests/cases/069_rc_reclaim.asm`
+  record slot, or through `SET-SYMBOL-PLIST!`: cons cells are
+  immutable, so a cons cycle cannot be formed at all, and closures capture by value. `tests/cases/069_rc_reclaim.asm`
   pins this down as retained-not-crashed rather than leaving it
   untested.
 - **Compile-time allocations are pinned, and therefore still leak.**
@@ -1421,13 +1468,19 @@ or argv-relative path resolution to invent for a freestanding, no-libc
 project, so the prelude is compiled in exactly the way any other
 literal datum in this compiler is, and runs through the identical
 `reader_init`/`read_form`/`compile_thunk` loop the user's own source
-does, just from an in-memory buffer instead of an mmap'd file.
+does, just from an in-memory buffer instead of an mmap'd file. A second
+file, `lib/library.lisp`, follows it with the macros that are Lisp in the
+reference as well (`WHEN`, `UNLESS`, `FORMAT`, `DOTIMES`, `DOLIST`, `SETF`,
+`PUSH`, `INCF`, `FLET`, `LABELS`); "Fuel" below says why they are apart.
+After both, every name that starts with `$` is taken out of the symbol
+table, except the few that the reference has too, so a program cannot
+reach the prelude's helpers.
 
-It currently defines `DEFUN`, `NOT`, `WHEN`, `UNLESS`, `LIST`,
+Together they define `DEFUN`, `NOT`, `WHEN`, `UNLESS`, `LIST`,
 `REVERSE`, `FORMAT`, `1+`/`1-`, real (variadic) global closures for
 `+`/`-`/`*`/`</`=` and `LOGAND`/`LOGIOR`/`LOGXOR`, `APPEND`, `IOTA`,
 `REDUCE`, `DOTIMES`, `EQUAL`,
-`MAPCAR`, `NUMBER->STRING`, `GETP`, `PUTP`, `RPLACA`, `RPLACD`, `DEF`,
+`MAPCAR`, `NUMBER->STRING`, `GETP`, `PUTP`, `DEF`,
 `FUNCALL`, `>`/`>=`/`<=`, `MAX`/`MIN`, `FOR-EACH`, `FILTER`, `SOME`,
 `EVERY`, `MAKE-HASH-TABLE`, `SETHASH`, `GETHASH`, `REMHASH`, `KEYS`,
 `QUASIQUOTE` (with its own `UNQUOTE`/`UNQUOTE-SPLICING` reader
@@ -1438,8 +1491,9 @@ support), `FOR`, and the portability basics of #552 (`CONSP`, `LENGTH`,
 `tests/cases/075_prelude_basics.asm`) — nearly all of these are an ordinary `DEFMACRO`/`DEFUN`
 over kernel primitives, no compiler change needed (see
 `lib/prelude.lisp`'s own comments for exactly why; `DOTIMES` is
-derived from `LET`/`WHILE`/`SETQ`, per KERNEL.md Part XII axis 3's
-explicit license, and now hygienically `GENSYM`s its internal
+derived from `LET`/`FOR`, and `FOR` from `LET`/`WHILE`/`SETQ`, per
+KERNEL.md Part XII axis 3's
+explicit license, and it hygienically `GENSYM`s its internal
 loop-count binding — see "KERNEL.md conformance" above for why an
 earlier fixed-name version could collide on nesting). The one
 exception is `FUNCALL`, which needed one new kernel primitive,

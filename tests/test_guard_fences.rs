@@ -271,6 +271,29 @@ fn eval_escape_hatch_is_metered() {
             &e,
         );
         assert_eq!(out, "CAUGHT");
+        // #782: an explicit empty :capabilities list denies everything;
+        // it must not read as "key omitted".
+        e.enable_feature("SHELL");
+        let out = eval_line(
+            "(handler-case
+               (sandboxed (:capabilities ()) (shell \"echo ESCAPED\"))
+               (error (er) (error-message er)))",
+            &e,
+        );
+        assert!(
+            out.contains("capability denied: SHELL"),
+            "expected a capability-denied error naming SHELL, got: {out}"
+        );
+        let out = eval_line(
+            "(handler-case
+               (sandboxed (:fuel 100000 :capabilities ()) (shell \"echo ESCAPED\"))
+               (error (er) (error-message er)))",
+            &e,
+        );
+        assert!(
+            out.contains("capability denied: SHELL"),
+            "expected a capability-denied error naming SHELL, got: {out}"
+        );
     });
 }
 
@@ -316,13 +339,12 @@ fn no_compile_inside_fuel_fence() {
             ),
             "COMPILE-DISABLED-BY-GUARD"
         );
+        // DEFUN-TYPED defines the function, to be compiled after the fence.
         let out = eval_line(
-            "(handler-case
-               (with-fuel 1000 (defun-typed (guard-t int64) ((x int64)) x))
-               (error (er) 'blocked))",
+            "(with-fuel 1000 (defun-typed (guard-t int64) ((x int64)) x) (guard-t 5))",
             &e,
         );
-        assert_eq!(out, "BLOCKED");
+        assert_eq!(out, "5");
     });
 }
 

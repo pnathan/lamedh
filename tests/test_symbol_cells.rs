@@ -110,7 +110,7 @@ fn unbound_global_errors() {
     let env = env_with_stdlib();
     assert_eq!(
         eval_line("definitely-not-bound", &env),
-        "Error: Unbound variable: DEFINITELY-NOT-BOUND"
+        "Error: unbound variable: DEFINITELY-NOT-BOUND"
     );
 }
 

@@ -20,14 +20,12 @@
 //! Each `eval`/`run-tests` tool call arms a fresh kernel-fuel budget via the
 //! `WITH-FUEL` special form (issue #284): a narrow-only dynamic fence that
 //! untrusted code cannot widen or disarm. `--fuel N` sets the budget; without
-//! the flag it defaults to a generous 100_000_000 steps. Arming fuel disables
-//! the native JIT for the metered call (a documented no-compile consequence of
-//! #284), which is irrelevant to correctness.
+//! the flag it defaults to a generous 100_000_000 steps. A metered call runs no
+//! compiled code, which affects its speed only.
 //!
 //! Known limitation: code that explicitly catches the `fuel exhausted`
 //! condition and re-enters a loop can evade the budget (the exhaustion signal
-//! disarms the counter so handlers can run). This is the same class of
-//! documented hole noted for pre-compiled natives in `lib/22-guard.lisp`.
+//! disarms the counter so handlers can run).
 //! Ordinary runaway code — unbounded recursion, `(while t ...)`, the omega
 //! combinator — always terminates.
 //!
@@ -237,10 +235,10 @@ fn tools_call(msg: &Value, env: &Shared<Environment>, fuel: u64, io: &mut Stdout
     match name {
         "eval" => tool_eval(env, fuel, io, &arg_str("source")),
         "check" => tool_check(&arg_str("source")),
-        "doc" => tool_doc(env, io, &arg_str("symbol")),
+        "doc" => tool_doc(env, fuel, io, &arg_str("symbol")),
         "apropos" => tool_apropos(env, &arg_str("pattern")),
         "run-tests" => tool_run_tests(args_capabilities(env), fuel, io, &arg_str("source")),
-        "introspect" => tool_introspect(env, &arg_str("symbol")),
+        "introspect" => tool_introspect(env, fuel, &arg_str("symbol")),
         other => tool_result(&format!("unknown tool: {other}"), true),
     }
 }
@@ -308,14 +306,26 @@ fn tool_check(source: &str) -> Value {
     tool_result(&text, is_error)
 }
 
+/// Does `text` read as exactly one symbol? The `doc` and `introspect` tools
+/// splice it into a form, where anything more would be evaluated.
+fn is_symbol(text: &str, env: &Shared<Environment>) -> bool {
+    matches!(
+        lamedh::reader::read(text, env),
+        Ok(lamedh::LispVal::Symbol(_) | lamedh::LispVal::Nil)
+    )
+}
+
 /// `doc`: capture what the help system prints for the symbol. help-symbol
 /// writes via princ/terpri (to the redirected fd 1) and returns T; the text is
 /// the captured output.
-fn tool_doc(env: &Shared<Environment>, io: &mut StdoutRedirect, symbol: &str) -> Value {
+fn tool_doc(env: &Shared<Environment>, fuel: u64, io: &mut StdoutRedirect, symbol: &str) -> Value {
     if symbol.trim().is_empty() {
         return tool_result("doc: missing symbol", true);
     }
-    let src = format!("(help-symbol '{symbol})");
+    if !is_symbol(symbol, env) {
+        return tool_result(&format!("doc: not a symbol: {symbol}"), true);
+    }
+    let src = format!("(with-fuel {fuel} (help-symbol '{symbol}\n))");
     io.mark();
     let outcome = lamedh::eval_str(&src, env);
     let captured = io.take();
@@ -386,12 +396,12 @@ fn tool_run_tests(
         Ok(v) => {
             let text = match &v {
                 lamedh::LispVal::String(s) => s.clone(),
-                other => printer::print(other),
+                other => crate::Shared::new(printer::print(other)),
             };
             let text = if captured.is_empty() {
                 text
             } else {
-                format!("{captured}{text}")
+                crate::Shared::new(format!("{captured}{text}"))
             };
             // Any failure line means the tool call surfaces isError=false (the
             // call succeeded); failures are content, matching `--test`.
@@ -402,19 +412,21 @@ fn tool_run_tests(
 }
 
 /// `introspect`: one combined signature / compiled-p / why-not-typed report.
-/// Runs unmetered (bounded, trusted introspection) so that arming fuel does not
-/// perturb why-not-typed's compile probe.
-fn tool_introspect(env: &Shared<Environment>, symbol: &str) -> Value {
+/// Fenced like `eval`: an earlier request may have redefined these functions.
+fn tool_introspect(env: &Shared<Environment>, fuel: u64, symbol: &str) -> Value {
     if symbol.trim().is_empty() {
         return tool_result("introspect: missing symbol", true);
     }
-    let probe = |form: String| match lamedh::eval_str(&form, env) {
+    if !is_symbol(symbol, env) {
+        return tool_result(&format!("introspect: not a symbol: {symbol}"), true);
+    }
+    let probe = |form: String| match lamedh::eval_str(&format!("(with-fuel {fuel} {form})"), env) {
         Ok(v) => printer::print(&v),
         Err(e) => format!("error: {e}"),
     };
-    let signature = probe(format!("(signature '{symbol})"));
-    let compiled = probe(format!("(compiled-p '{symbol})"));
-    let why_not = probe(format!("(why-not-typed '{symbol})"));
+    let signature = probe(format!("(signature '{symbol}\n)"));
+    let compiled = probe(format!("(compiled-p '{symbol}\n)"));
+    let why_not = probe(format!("(why-not-typed '{symbol}\n)"));
     let text = format!(
         "symbol:      {symbol}\nsignature:   {signature}\ncompiled-p:  {compiled}\nwhy-not-typed: {why_not}"
     );

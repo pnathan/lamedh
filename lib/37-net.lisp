@@ -87,7 +87,9 @@ e.g. \"127.0.0.1:8080\")."
 
   )
 
-(provide 'net '(net:address net:address-p net:address-family net:address-ip
+;; NET:ADDRESS is the record's type name, not a binding, so it is not listed
+;; here (REQUIRE warns about exported names that end up unbound).
+(provide 'net '(net:address-p net:address-family net:address-ip
                 net:address-port net:make-address net:address->string
                 net:address-from-triple net:resolve net:local-addr
                 net:peer-addr))

@@ -38,7 +38,7 @@ with `match-fail-p`). Patterns are:
 | `(p . ps)` | cons pattern, including dotted tails |
 
 ```
-$ lamedh -s "(list (pat-match '(?a ?b) '(1 2)) (match-fail-p (pat-match '(?a ?a) '(1 2))))"
+$ lamedh -l match -s "(list (pat-match '(?a ?b) '(1 2)) (match-fail-p (pat-match '(?a ?a) '(1 2))))"
 ; => (((?B . 2) (?A . 1)) T)
 ```
 
@@ -48,16 +48,16 @@ span, `??b` absorbs the rest, and that succeeds immediately, so `??a` binds
 which gets you palindrome patterns for free:
 
 ```
-$ lamedh -s "(pat-match '(1 ??xs 4) '(1 2 3 4))"
+$ lamedh -l match -s "(pat-match '(1 ??xs 4) '(1 2 3 4))"
 ; => ((??XS 2 3))
 
-$ lamedh -s "(pat-match '(??a ??b) '(1 2 3))"
+$ lamedh -l match -s "(pat-match '(??a ??b) '(1 2 3))"
 ; => ((??B 1 2 3) (??A))
 
-$ lamedh -s "(pat-match '(??xs 0 ??xs) '(1 2 0 1 2))"
+$ lamedh -l match -s "(pat-match '(??xs 0 ??xs) '(1 2 0 1 2))"
 ; => ((??XS 1 2))
 
-$ lamedh -s "(pat-match '(??xs 0 ??xs) '(1 2 0 1 3))"
+$ lamedh -l match -s "(pat-match '(??xs 0 ??xs) '(1 2 0 1 3))"
 ; => $MATCH-FAIL
 ```
 
@@ -67,19 +67,19 @@ matches a literal symbol like `?x` instead of treating it as a variable
 destructure cons cells directly:
 
 ```
-$ lamedh -s "(pat-match '(?is ?x numberp) 5)"
+$ lamedh -l match -s "(pat-match '(?is ?x numberp) 5)"
 ; => ((?X . 5))
 
-$ lamedh -s "(pat-match '(?or (?is ?x numberp) (?is ?x symbolp)) 'foo)"
+$ lamedh -l match -s "(pat-match '(?or (?is ?x numberp) (?is ?x symbolp)) 'foo)"
 ; => ((?X . FOO))
 
-$ lamedh -s "(pat-match '(?not (?is ?_ numberp)) 'foo)"
+$ lamedh -l match -s "(pat-match '(?not (?is ?_ numberp)) 'foo)"
 ; => ()      ; a genuine match with no bindings
 
-$ lamedh -s "(pat-match ''?x '?x)"
+$ lamedh -l match -s "(pat-match ''?x '?x)"
 ; => ()
 
-$ lamedh -s "(pat-match '(?h . ?t) '(1 2 3))"
+$ lamedh -l match -s "(pat-match '(?h . ?t) '(1 2 3))"
 ; => ((?T 2 3) (?H . 1))
 ```
 
@@ -93,13 +93,13 @@ catch-all final pattern. One wrinkle: a bound variable keeps its
 `a` — the body must refer to `?a`:
 
 ```
-$ lamedh -s "(match '(1 2) ((?a ?b) (+ ?a ?b)))"
+$ lamedh -l match -s "(match '(1 2) ((?a ?b) (+ ?a ?b)))"
 ; => 3
 
-$ lamedh -s "(match 5 ((?is ?n numberp) :when (> ?n 10) 'big) ((?is ?n numberp) 'small))"
+$ lamedh -l match -s "(match 5 ((?is ?n numberp) :when (> ?n 10) 'big) ((?is ?n numberp) 'small))"
 ; => SMALL
 
-$ lamedh -s "(match 'foo ((?is ?n numberp) 'num) (?_ 'other))"
+$ lamedh -l match -s "(match 'foo ((?is ?n numberp) 'num) (?_ 'other))"
 ; => OTHER
 ```
 
@@ -111,10 +111,10 @@ With no matching clause, `match` returns `nil`.
 value, or signals an error if it doesn't match:
 
 ```
-$ lamedh -s "(destructuring-bind (?a ?b) '(10 20) (+ ?a ?b))"
+$ lamedh -l match -s "(destructuring-bind (?a ?b) '(10 20) (+ ?a ?b))"
 ; => 30
 
-$ lamedh -s "(destructuring-bind (?a ?b) '(10 20 30) (+ ?a ?b))"
+$ lamedh -l match -s "(destructuring-bind (?a ?b) '(10 20 30) (+ ?a ?b))"
 Error: destructuring-bind: (10 20 30) does not match pattern (?A ?B)
 ```
 
@@ -126,10 +126,10 @@ sublists into the surrounding list). It powers `rewrite` and the rulebook,
 and is useful on its own:
 
 ```
-$ lamedh -s "(instantiate '(+ ?a ?b) '((?a . 1) (?b . 2)))"
+$ lamedh -l match -s "(instantiate '(+ ?a ?b) '((?a . 1) (?b . 2)))"
 ; => (+ 1 2)
 
-$ lamedh -s "(instantiate '(list ??xs) '((??xs 1 2 3)))"
+$ lamedh -l match -s "(instantiate '(list ??xs) '((??xs 1 2 3)))"
 ; => (LIST 1 2 3)
 ```
 
@@ -139,7 +139,7 @@ $ lamedh -s "(instantiate '(list ??xs) '((??xs 1 2 3)))"
 pattern, as `(subform . bindings)` pairs:
 
 ```
-$ lamedh -s "(match:sgrep '(+ ?a ?b) '(let ((x (+ 1 2))) (* x (+ 3 4))))"
+$ lamedh -l match -s "(match:sgrep '(+ ?a ?b) '(let ((x (+ 1 2))) (* x (+ 3 4))))"
 ; => (((+ 1 2) (?B . 2) (?A . 1)) ((+ 3 4) (?B . 4) (?A . 3)))
 ```
 
@@ -155,11 +155,11 @@ for `(defun f (x) (+ x 1))` finds `(((+ X 1) (?B . 1) (?A . X)))`.
 itself:
 
 ```
-$ lamedh -s '(match:sgrep-source (quote (defun ?name ?_ ??_)) "(defun f (x) x)
+$ lamedh -l match -s '(match:sgrep-source (quote (defun ?name ?_ ??_)) "(defun f (x) x)
 (defun g (y) y)")'
 ; => ((1 1 (DEFUN F (X) X) ((?NAME . F))) (2 1 (DEFUN G (Y) Y) ((?NAME . G))))
 
-$ lamedh -s '(mapcar (lambda (hit) (match hit ((?line ?col ?form ?bs) (list ?line ?col ?form))))
+$ lamedh -l match -s '(mapcar (lambda (hit) (match hit ((?line ?col ?form ?bs) (list ?line ?col ?form))))
   (match:sgrep-source (quote (defun ?name ?_ ??_)) "(defun f (x) x)
 (defun g (y) y)"))'
 ; => ((1 1 (DEFUN F (X) X)) (2 1 (DEFUN G (Y) Y)))
@@ -193,7 +193,7 @@ re-searched at its own node, so a template can echo the pattern's own shape
 without looping.
 
 ```
-$ lamedh -s "(match:rewrite '(+ ?a 0) '?a '(+ (+ x 0) 5))"
+$ lamedh -l match -s "(match:rewrite '(+ ?a 0) '?a '(+ (+ x 0) 5))"
 ; => (+ X 5)
 ```
 
@@ -204,7 +204,7 @@ two algebraic identities with `?or` simplifies an arbitrarily nested
 expression in one pass — nested `+0`/`*1` wrappers all get peeled together:
 
 ```
-$ lamedh -s "(defun simplify (form) (match:rewrite '(?or (+ ?a 0) (* ?a 1)) '?a form))
+$ lamedh -l match -s "(defun simplify (form) (match:rewrite '(?or (+ ?a 0) (* ?a 1)) '?a form))
   (simplify '(+ (* (+ x 0) 1) 0))"
 ; => X
 ```
@@ -221,6 +221,7 @@ form evaluated with the pattern's variables bound to their *matched forms*
 evaluating it.
 
 ```lisp
+; doc-test: skip
 (defrule name pattern template)
 (defrule name pattern template :when guard)
 ```
@@ -228,7 +229,7 @@ evaluating it.
 Three rules ship by default:
 
 ```
-$ lamedh -s "(list-rules)"
+$ lamedh -l rules -s "(list-rules)"
 ; => ((APPEND-NIL (APPEND ?X ()) ?X) (CDR-OF-CONS (CDR (CONS ?A ?B)) ?B) (CAR-OF-CONS (CAR (CONS ?A ?B)) ?A))
 ```
 
@@ -238,13 +239,13 @@ untouched). Defining your own rule, applying it, then removing it with
 `undefrule`:
 
 ```
-$ lamedh -s "(apply-rules '(car (cons 1 2)))"
+$ lamedh -l rules -s "(apply-rules '(car (cons 1 2)))"
 ; => 1
 
-$ lamedh -s "(defrule double-add (+ ?x ?x) (* 2 ?x)) (apply-rules '(+ (foo) (foo)))"
+$ lamedh -l rules -s "(defrule double-add (+ ?x ?x) (* 2 ?x)) (apply-rules '(+ (foo) (foo)))"
 ; => (* 2 (FOO))
 
-$ lamedh -s "(defrule double-add (+ ?x ?x) (* 2 ?x)) (undefrule 'double-add) (list-rules)"
+$ lamedh -l rules -s "(defrule double-add (+ ?x ?x) (* 2 ?x)) (undefrule 'double-add) (list-rules)"
 ; => ((APPEND-NIL (APPEND ?X ()) ?X) (CDR-OF-CONS (CDR (CONS ?A ?B)) ?B) (CAR-OF-CONS (CAR (CONS ?A ?B)) ?A))
 ```
 
@@ -255,7 +256,7 @@ $ lamedh -s "(defrule double-add (+ ?x ?x) (* 2 ?x)) (undefrule 'double-add) (li
 does:
 
 ```
-$ lamedh -s "(apply-rules '(car (cons 1 (print 2))))"
+$ lamedh -l rules -s "(apply-rules '(car (cons 1 (print 2))))"
 ; => (CAR (CONS 1 (PRINT 2)))
 ```
 

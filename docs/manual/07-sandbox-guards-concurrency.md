@@ -291,7 +291,11 @@ form once had.
 steps** — the same step-count unit `with-fuel` was already introduced in
 Chapter 6, now charged directly by the kernel trampoline rather than by a
 Lisp-level walker: once per `eval`/`exec` entry and once per tail-call step,
-in both the tree-walking and compiled-code paths. That is much finer
+in both the tree-walking and compiled-code paths. A builtin that handles
+data also costs by its size: a list cell, an array element or 32 bytes of text
+is 1 unit, a system call is 100, and a new interpreter is 100,000. Code costs
+its own size once, when it is given to `eval` or a macro produces it
+([Fuel](../fuel.md) has the list). Steps are much finer
 grained than counting only function entries and loop back-edges, so a
 budget that "feels small" burns through faster than intuition from other
 step-counted systems suggests — realistic budgets read in the hundreds to
@@ -327,24 +331,28 @@ $ target/debug/lamedh -s "(with-fuel 1000 (fuel-remaining))"
 ; => 996
 ```
 
-Nested budgets clamp to, and **spend from**, the enclosing remainder —
-asking for more than what's left just gets you what's left, every step
-still charges every enclosing fence, and the inner fence's own setup is
-itself a charge against the outer budget:
+Nested budgets are limited by, and **spend from**, the enclosing remainder.
+A nested fence gets at most what is left less 1/64 of it, so that its caller
+can still handle the failure. The inner fence's own setup is a charge against
+the outer budget:
 
 ```console
 $ target/debug/lamedh -s "(with-fuel 1000 (with-fuel 5000 (fuel-remaining)))"
-; => 994
+; => 979
 ```
 
-(1000 remaining drops to 996 on entry as above; the inner `with-fuel`
-clamps its requested 5000 down to that 996, then spends a few more steps
-on its own setup and the `fuel-remaining` call, landing at 994.)
+(The inner `with-fuel` form and its budget cost 2, which leaves 998. The caller
+keeps 998 / 64 = 15, the inner fence gets 983, and `fuel-remaining` spends 4.)
+
+An exhausted fence has spent all it was given. Its `unwind-protect` cleanup
+forms then run on at most 256 more units, which the enclosing fence pays, and
+never more than half of what that fence has left. The rules are in
+[Fuel](../fuel.md), F5 and F6.
 
 **No widening from Lisp.** `kernel-fuel-set!` lets code arm or disarm the
-budget directly, but while a fence is already active it is narrow-only —
-lowering the remaining count is allowed, raising it or disarming it is
-refused. There is no Lisp-callable capability-mask setter at all (§7.3's
+budget directly, but under a budget that something else set (a fence, a parent
+or the host's `--fuel`) it is narrow-only: lowering the remaining count is
+allowed, raising it or disarming it is refused. There is no Lisp-callable capability-mask setter at all (§7.3's
 mask only ever moves through `with-capabilities` itself):
 
 ```console
@@ -362,67 +370,29 @@ Error: kernel-fuel-set!: cannot widen or disarm inside a fuel fence
 narrowing to 10 above reports 97 — the count already spent entering the
 fence and evaluating the call.)
 
-**No-compile.** While a fuel budget is armed, native code generation is
-off, so nothing running under the fence can outrun the step counter by
-dropping into unmetered compiled code:
+**Compiled code.** A compiled function has no step counter, so under a
+budget it runs the Lisp source it was compiled from, and costs what that
+source costs. This holds for a plain `defun` that compiled, for `defun*` and
+for `defun-typed`. The result is the same; only the speed differs. Nothing is
+compiled while a budget is armed:
 
-- `jit-optimize` becomes a no-op returning the symbol
-  `COMPILE-DISABLED-BY-GUARD` instead of compiling.
-- `defun-typed` signals an error rather than compiling a typed native.
-- `defun*` silently downgrades to a plain (interpreted) `defun` — it still
-  defines the function, just without attempting native compilation.
-- An ordinary `defun` that would normally auto-compile to a native
-  "one-door" edition (§4.5, §4.10) takes its **interpreted fallback**
-  instead of its compiled fast path for the fence's whole dynamic extent,
-  so its own internal loops run back through the metered trampoline rather
-  than at native speed.
+- `defun-typed` and `defun*` check the types, which costs the size of the
+  form, and define the function. It is compiled at its first call after the
+  fence.
+- `jit-optimize` declines and returns the symbol `COMPILE-DISABLED-BY-GUARD`.
+  A plain `defun` in a fence therefore stays a plain function.
+- A typed function that sets a record field (a `defstruct-typed` setter)
+  signals an error, because that has no price.
 
 ```console
-$ target/debug/lamedh -s "(with-fuel 1000 (progn (defun sq (x) (* x x)) (jit-optimize 'sq)))"
-; => COMPILE-DISABLED-BY-GUARD
-
-$ target/debug/lamedh -s "(with-fuel 1000 (defun-typed sq2 ((x int64)) int64 (* x x)))"
-Error: defun-typed is disabled under an active fuel fence (no-compile, issue #284)
-
-$ target/debug/lamedh -s "(with-fuel 1000 (defun* sq3 (x) (* x x)) (sq3 5))"
+$ target/debug/lamedh -s "(with-fuel 1000 (defun-typed (sq int64) ((x int64)) (* x x)) (sq 5))"
 ; => 25
-```
 
-The one-door fallback is what makes fuel accounting airtight for ordinary
-code: define and warm up a plain `defun` outside any fence (letting it
-auto-compile), then call it from inside a small fence — it still runs
-metered and still exhausts on a runaway loop, exactly as if it had never
-compiled at all:
-
-```console
 $ target/debug/lamedh -s "(progn (defun nspin (n acc) (if (< n 1) acc (nspin (- n 1) (+ acc 1))))
       (nspin 10 0)
       (with-fuel 50 (handler-case (nspin 1000000 0) (error (er) 'exhausted))))"
 ; => EXHAUSTED
-
-$ target/debug/lamedh -s "(progn (defun nspin (n acc) (if (< n 1) acc (nspin (- n 1) (+ acc 1))))
-      (nspin 10 0)
-      (nspin 1000000 0))"
-; => 1000000
 ```
-
-Unfenced, `nspin`'s million-deep loop finishes instantly on its compiled
-fast path; fenced, the same loop is metered and a 50-step budget cannot
-possibly finish it.
-
-The one documented exception: a `defrecord` accessor or constructor
-compiled through the older `defstruct-typed` native path (pre-existing,
-not a one-door `defun`) has no interpreted fallback to fall back to, and
-keeps running unmetered even under an armed fence:
-
-```console
-$ target/debug/lamedh -s "(progn (defrecord coin (value int64)) (with-fuel 5 (coin-value (make-coin 7))))"
-; => 7
-```
-
-That succeeds under a 5-step budget specifically because `coin-value`
-never re-enters the metered trampoline — a known, documented hole (see the
-header comment in `lib/22-guard.lisp`), not something to rely on.
 
 The threat model here is accidental runaway code (an agent's generated
 loop, an off-by-one), not a determined adversary studying the fence
@@ -450,6 +420,44 @@ $ target/debug/lamedh \
 $ target/debug/lamedh -s "(handler-case (sandboxed (:fuel 200 :capabilities ()) (while t nil)) (error (er) 'caught))"
 ; => CAUGHT
 ```
+
+### A fence shares globals; `spawn` does not
+
+A fence limits what the code inside it can do *while it runs*. It does not
+separate that code from the rest of the world: fenced code can rebind any
+global function, and the new definition runs later with the authority of
+whoever calls it. Here the fence denies `SHELL`, but the function it replaced
+is called outside the fence, where nothing masks `SHELL`:
+
+```lisp
+(defun greet (who) (list 'hello who))
+(with-capabilities '()
+  (defun greet (who) (list 'may-use-shell? (capability-mask-allows-p 'shell))))
+(greet 'ada)            ; => (MAY-USE-SHELL? T)
+```
+
+One name is locked. Inside a `with-fuel` or `with-capabilities` fence, every
+form that would rebind `require-capability` signals an error, so the check that
+module code places in front of its own operations stays the kernel's:
+
+```lisp
+(handler-case
+    (with-capabilities '()
+      (defun require-capability (c) t))
+  (error (e) (error-message e)))
+; => "DEF: cannot rebind REQUIRE-CAPABILITY inside a with-fuel or with-capabilities fence"
+```
+
+The lock covers the check, not the functions around it. Fenced code can still
+replace the function that calls `require-capability`, and it can register a
+custom capability, as any code can. The lock is part of the Rust host; other
+hosts define `require-capability` in Lisp and do not lock it.
+
+So use a fence to limit code you trust not to attack you, such as your own
+helpers or a program with a possible infinite loop. **Run untrusted code with
+`spawn`** (§7.4): the child is a separate world with its own globals, so nothing
+it defines can run in yours, and only the data it returns comes back. Treat that
+data as untrusted too: do not `eval` it.
 
 ### Static capability manifests
 
@@ -492,6 +500,21 @@ $ target/debug/lamedh \
 `probe` only needed `READ-FS` to run `file-exists-p`, so the fence built
 from its manifest grants that and nothing else — a `write-file` inside the
 same fence is denied even though the host process holds `CREATE-FS`.
+
+### `exit` inside a fence
+
+`(exit n)` ends the whole process, so code inside a `with-fuel` or
+`with-capabilities` fence cannot call it. It signals an ordinary error, and the
+program around the fence carries on:
+
+```console
+$ lamedh -s "(handler-case (with-fuel 100 (exit 7)) (error (e) (error-message e)))"
+; => "exit: not allowed inside a with-fuel or with-capabilities fence"
+```
+
+This also covers the MCP server, which runs each request inside a fuel fence,
+and a spawned child whose parent is fenced or that was given `:fuel`. Outside
+every fence `exit` works as before, under `--sandbox` and `--fuel` too.
 
 ## 7.4 Concurrency: `spawn` and Share-Nothing Threads
 
@@ -546,6 +569,12 @@ $ target/debug/lamedh \
 ; => (:OK (READ-FS))
 ```
 
+The kernel enforces this, in the `spawn-thread` builtin that `spawn` calls, so
+calling the builtin directly gains nothing. The child also inherits the
+parent's fence on custom capabilities. While a host has scoped a capability
+with `set_net_policy` or `set_os_policy`, children do not receive that
+capability at all, because the policy callback cannot cross threads.
+
 ### Fuel budgets
 
 `:fuel n` arms the same kernel step backstop `with-fuel` uses, scoped to
@@ -559,6 +588,15 @@ $ target/debug/lamedh -s "(handler-case
       (error (er) 'child-fuel-caught))"
 ; => CHILD-FUEL-CAUGHT
 ```
+
+Under a budget, a child's fuel is taken from its parent when it is spawned:
+what `:fuel` asks for, or as much as possible without it, but never the last
+1/64. What the child does not use comes back when its result is received, so all
+children together cannot spend more than the fence had, cleanup included. The fuel is lost if the
+result is never received, or only after the fence that paid has ended. A child
+without `:fuel` therefore leaves its parent little to work with until then: give
+each of several children a limit. The child can lower its own budget but not
+raise or disarm it. See [Fuel](../fuel.md), F7.
 
 ### `spawn*`: splicing runtime values
 

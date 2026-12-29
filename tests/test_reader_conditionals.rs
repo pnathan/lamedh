@@ -12,7 +12,7 @@
 //! The Rust reference seeds every environment with the reader features
 //! `RUST` (host identity), `READER-FLOATS`, `READER-RADIX`, and
 //! `READER-BLOCK-COMMENTS` (capabilities matching KERNEL.md Part XII items
-//! this reference already implements) -- see `DEFAULT_READER_FEATURES` in
+//! this reference already implements) -- see `default_reader_features` in
 //! `src/environment.rs`. `NONEXISTENT-FEATURE` below stands in for any name
 //! absent from that set.
 

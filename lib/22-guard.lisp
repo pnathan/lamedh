@@ -17,11 +17,11 @@
 ;;; ambient authority belongs to the execution, not the definition site
 ;;; (the same law SPAWN applies at thread boundaries).
 ;;;
-;;; No-compile (#284 + #168): while a fuel budget is armed, JIT-OPTIMIZE
-;;; returns COMPILE-DISABLED-BY-GUARD, DEFUN-TYPED errors, and one-door
-;;; membranes take their interpreted fallback — a native edition's internal
-;;; loops never return to the metered trampoline. (Pre-existing DEFUN-TYPED
-;;; natives lack an interpreted fallback and remain a documented hole.)
+;;; Compiled code (#284, #809): while a fuel budget is armed, a compiled
+;;; function runs the Lisp source it was compiled from, so it costs what its
+;;; source costs (docs/fuel.md F1). Nothing is compiled meanwhile:
+;;; JIT-OPTIMIZE returns COMPILE-DISABLED-BY-GUARD, and what DEFUN-TYPED and
+;;; DEFUN* define is compiled at its first call after the fence.
 
 ;;; ------------------------------------------------------------------
 ;;; Small helpers (kept dependency-light on purpose).
@@ -72,7 +72,11 @@ fence, or NIL when no fence is active."
 ;; kernel's grants: a custom capability gates only Lisp-level checks
 ;; (REQUIRE-CAPABILITY), is held by registration at the outermost level,
 ;; and attenuates through WITH-CAPABILITIES exactly like a built-in.
-(def $custom-capabilities ())
+;; $CUSTOM-CAPABILITIES itself is defined by lib/27-modules.lisp (core), so a
+;; DEFMODULE's (:provides CAP) registers without this library loaded.
+(require 'modules)
+;; CAPABILITIES-NEEDED walks the call graph.
+(require 'call-graph)
 
 (defun $guard-host-capabilities ()
   "The capability set effective RIGHT NOW: host-granted builtins (already
@@ -88,15 +92,19 @@ custom capabilities filtered through the same mask."
       (when (feature-enabled-p (princ-to-string c))
         (setq held (cons c held))))))
 
-(defun require-capability (c)
-  "Signal a catchable 'capability denied' error unless C is in the
+;; The Rust host has this one in the kernel, where a fence locks it against
+;; redefinition (#783); a host without it gets the definition below.
+(if (boundp 'require-capability)
+    nil
+    (defun require-capability (c)
+      "Signal a catchable 'capability denied' error unless C is in the
 effective set. The gate module code places in front of operations guarded
 by a custom capability."
-  (if (member c (capabilities-effective))
-      t
-      (error (concat "capability denied: " (princ-to-string c)
-                     " (effective: "
-                     (princ-to-string (capabilities-effective)) ")"))))
+      (if (member c (capabilities-effective))
+          t
+          (error (concat "capability denied: " (princ-to-string c)
+                         " (effective: "
+                         (princ-to-string (capabilities-effective)) ")")))))
 
 (defun capabilities-effective ()
   "The currently effective capability set: host grants intersected with
@@ -138,14 +146,24 @@ WITH-CAPABILITIES in one fence. Either key may be omitted."
          (body (cdr x))
          (fuel ($guard-plist-get spec ':fuel))
          (caps ($guard-plist-get spec ':capabilities))
-         (form (cond ((and fuel caps)
+         ;; An explicit empty :CAPABILITIES list is the empty set, not
+         ;; an omitted key (#782): test membership, not truth of value.
+         (caps-p ($guard-plist-has-p spec ':capabilities))
+         (form (cond ((and fuel caps-p)
                       (list 'with-capabilities (list 'quote caps)
                             (cons 'with-fuel (cons fuel body))))
                      (fuel (cons 'with-fuel (cons fuel body)))
-                     (caps (list 'with-capabilities (list 'quote caps)
+                     (caps-p (list 'with-capabilities (list 'quote caps)
                                  (cons 'progn body)))
                      (t (cons 'progn body)))))
     (eval form e)))
+
+(defun $guard-plist-has-p (plist key)
+  "T when KEY is present in PLIST, even if its value is NIL."
+  (cond ((null plist) nil)
+        ((eq (car plist) key) t)
+        ((null (cdr plist)) nil)
+        (t ($guard-plist-has-p (cdr (cdr plist)) key))))
 
 (defun $guard-plist-get (plist key)
   "Value after KEY in PLIST, or NIL."

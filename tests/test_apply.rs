@@ -60,5 +60,23 @@ fn test_apply_error_inner_function_error() {
     let env = env_with_stdlib();
     // '+' requires numbers, so applying it to a list of symbols should fail.
     let result = lamedh::eval_line("(APPLY '+ '(a b c))", &env);
-    assert!(result.contains("Math functions only accept numbers"));
+    assert!(result.contains("+: expected a number"));
+}
+
+#[test]
+fn test_arith_type_error_names_operator() {
+    let env = env_with_stdlib();
+    for (expr, op) in [
+        ("(+ 1 \"a\")", "+"),
+        ("(- 1 \"a\")", "-"),
+        ("(* 1 \"a\")", "*"),
+        ("(/ 1 \"a\")", "/"),
+        ("(+ 1.0 \"a\")", "+"),
+    ] {
+        let result = lamedh::eval_line(expr, &env);
+        assert!(
+            result.contains(&format!("{op}: expected a number")),
+            "{expr} => {result}"
+        );
+    }
 }

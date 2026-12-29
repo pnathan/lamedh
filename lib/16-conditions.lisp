@@ -10,9 +10,11 @@
 ;;; distinguishable from an error (the wrapper list is truthy). The macros below
 ;;; quote the form they hand to ERRORSET.
 
+;; Hygiene (#794): see lib/12-control.lisp.
+
 (defmacro ignore-errors (&rest body)
   "Evaluate BODY; return its value, or NIL if it signals an error."
-  (list 'car (list 'errorset (list 'quote (cons 'progn body)))))
+  (list '$hyg-car (list 'errorset (list 'quote (cons 'progn body)))))
 
 ;; HANDLER-CASE is a kernel special form (it binds the handler variable to the
 ;; first-class condition value — a LispVal::Error — which a Lisp macro over

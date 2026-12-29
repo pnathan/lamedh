@@ -1,0 +1,23 @@
+[package]
+name = "lamedh-wasm"
+version = "0.0.0"
+edition = "2024"
+publish = false
+description = "Raw C-ABI wasm32 harness for Lamedh: the conformance runner and WASM measurements run it under node (#652)"
+license = "AGPL-3.0-only"
+
+# Standalone: built only for wasm32-unknown-unknown, so it is excluded from the
+# root workspace (see the root Cargo.toml) and has its own lockfile.
+[workspace]
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+# The supported WASM configuration: interpreter only, no Cranelift (#618).
+lamedh = { path = "..", default-features = false }
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1

@@ -1,117 +1,105 @@
 use super::*;
+use crate::ordered::OrderedMap;
 #[inline(never)]
 pub(super) fn apply_apply(
     args: &[LispVal],
     env: &Shared<Environment>,
 ) -> Result<LispVal, LispError> {
-    // CL-style spread: (apply f a b '(c d)) calls (f a b c d).  The last
-    // argument must be a proper list; any arguments between the function and
-    // that list are prepended to it (issue #245).
+    let (func, values) = spread_apply(args, env)?;
+    match &func {
+        LispVal::Macro(m) => {
+            let expanded = expand_macro(m, &values, env)?;
+            super::expand::eval(&expanded, env)
+        }
+        _ => apply(&func, &values, env),
+    }
+}
+
+/// The function and the arguments of an `APPLY` call.
+///
+/// CL-style spread: `(apply f a b '(c d))` calls `(f a b c d)`. The last
+/// argument must be a proper list; any arguments between the function and
+/// that list are prepended to it (issue #245).
+pub(super) fn spread_apply(
+    args: &[LispVal],
+    env: &Shared<Environment>,
+) -> Result<(LispVal, Vec<LispVal>), LispError> {
     if args.len() < 2 {
         return Err(LispError::Generic(
             "APPLY requires a function and an argument list".to_string(),
         ));
     }
-    let func_arg = &args[0];
     let arg_list = &args[args.len() - 1];
-
-    let func = match func_arg {
-        LispVal::Symbol(s) => env
-            .get(&s.borrow().name)
-            .ok_or_else(|| LispError::Generic(format!("Function not found: {}", s.borrow().name))),
-        _ => Ok(func_arg.clone()),
-    }?;
-
-    let mut unpacked_args: Vec<LispVal> = args[1..args.len() - 1].to_vec();
+    let func = function_designator(&args[0], env)?;
+    super::prices::charge_elements(arg_list)?;
+    let mut values: Vec<LispVal> = args[1..args.len() - 1].to_vec();
     match list_to_vec_ctx(arg_list, "APPLY") {
-        Ok(vec) => unpacked_args.extend(vec),
+        Ok(vec) => values.extend(vec),
         Err(_) => {
             return Err(LispError::Generic(format!(
                 "APPLY: last argument must be a proper list, got {}",
                 err_val(arg_list)
             )));
         }
-    };
+    }
+    Ok((func, values))
+}
 
-    match &func {
-        LispVal::Macro(m) => {
-            let expanded = expand_macro(m, &unpacked_args, env)?;
-            eval(&expanded, env)
-        }
-        LispVal::Fexpr(f) => {
-            let new_env = Environment::new_child_with_dynamic(&f.env, env);
-            let has_dyn = new_env.has_any_dynamic();
-            let mut _guards: Vec<DynamicBinding> = Vec::new();
-            if f.params.len() == 1 {
-                let fexpr_arg_list = vec_to_list(unpacked_args);
-                if has_dyn
-                    && let Some(sym) = new_env.symbol_by_id(f.param_ids[0])
-                    && sym.borrow().is_dynamic
-                {
-                    _guards.push(DynamicBinding::install(sym, fexpr_arg_list));
-                } else {
-                    // Bind by the parameter symbol's canonical id (issue
-                    // #462), not by re-interning its name via `env.set` --
-                    // matching apply_unevaluated's direct-call dispatch.
-                    // A gensym'd or foreign-symbol-table parameter name
-                    // must bind the id the body's references to that
-                    // symbol actually resolve to.
-                    new_env.set_id(f.param_ids[0], fexpr_arg_list);
-                }
-            } else {
-                if unpacked_args.len() != f.params.len() {
-                    return Err(LispError::Generic(format!(
-                        "APPLY: fexpr expected {} arguments, got {}",
-                        f.params.len(),
-                        unpacked_args.len()
-                    )));
-                }
-                for (id, arg) in f.param_ids.iter().zip(unpacked_args) {
-                    if has_dyn
-                        && let Some(sym) = new_env.symbol_by_id(*id)
-                        && sym.borrow().is_dynamic
-                    {
-                        _guards.push(DynamicBinding::install(sym, arg));
-                        continue;
-                    }
-                    new_env.set_id(*id, arg);
-                }
-            }
-            eval(&f.body, &new_env)
-        }
-        LispVal::Vau(v) => {
-            // Via APPLY, args are already evaluated; treat them as the operand list.
-            let arg_list = vec_to_list(unpacked_args);
-            // Bind by canonical id (issue #462), matching
-            // apply_unevaluated's direct-call dispatch -- `v.operands_param_id`
-            // / `v.env_param_id` are already the canonical ids captured at
-            // VAU construction time -- while also guarding dynamic
-            // parameter names (issue #461) instead of a dead lexical write.
-            let new_env = Environment::new_child_with_dynamic(&v.env, env);
-            let has_dyn = new_env.has_any_dynamic();
-            let mut _guards: Vec<DynamicBinding> = Vec::new();
-            if has_dyn
-                && let Some(sym) = new_env.symbol_by_id(v.operands_param_id)
-                && sym.borrow().is_dynamic
-            {
-                _guards.push(DynamicBinding::install(sym, arg_list));
-            } else {
-                new_env.set_id(v.operands_param_id, arg_list);
-            }
-            if has_dyn
-                && let Some(sym) = new_env.symbol_by_id(v.env_param_id)
-                && sym.borrow().is_dynamic
-            {
-                _guards.push(DynamicBinding::install(
-                    sym,
-                    LispVal::Environment(env.clone()),
+fn math_op_name(op: &BuiltinFunc) -> &'static str {
+    match op {
+        BuiltinFunc::Plus => "+",
+        BuiltinFunc::Minus => "-",
+        BuiltinFunc::Multiply => "*",
+        BuiltinFunc::Divide => "/",
+        _ => "math",
+    }
+}
+
+/// `+ - * /` when some operand is a `float32` and none is a `float64`
+/// (issue #425): the float64 arm of [`apply_math_op`] with `f32` in place of
+/// `f64`, so the operation order — and therefore every rounding — is the
+/// same shape, each step rounding to `f32`. An integer operand converts with
+/// `i64 as f32` (one rounding, ties to even), exactly as the typed tiers'
+/// `IntToF32` does.
+#[inline(never)]
+fn apply_math_op_f32(op: &BuiltinFunc, args: &[LispVal]) -> Result<LispVal, LispError> {
+    let floats = args
+        .iter()
+        .map(|arg| match arg {
+            LispVal::Number(n) => Ok(*n as f32),
+            LispVal::Char(b) => Ok(*b as f32),
+            LispVal::Float32(f) => Ok(*f),
+            other => Err(LispError::Generic(format!(
+                "{}: expected a number, got {}",
+                math_op_name(op),
+                err_val(other)
+            ))),
+        })
+        .collect::<Result<smallvec::SmallVec<[f32; 8]>, LispError>>()?;
+    match op {
+        BuiltinFunc::Plus => Ok(LispVal::Float32(floats.iter().sum())),
+        BuiltinFunc::Minus => match floats.len() {
+            0 => Err(LispError::Generic(
+                "- requires at least one argument".to_string(),
+            )),
+            1 => Ok(LispVal::Float32(-floats[0])),
+            // Left fold ((a - b) - c), matching the integer path and the
+            // typed tiers' nested binary lowering (issue #804): float
+            // addition is not associative, so a - (b + c) can differ.
+            _ => Ok(LispVal::Float32(
+                floats[1..].iter().fold(floats[0], |acc, x| acc - x),
+            )),
+        },
+        BuiltinFunc::Multiply => Ok(LispVal::Float32(floats.iter().product())),
+        BuiltinFunc::Divide => {
+            if floats.len() != 2 {
+                return Err(LispError::Generic(
+                    "/ requires exactly two arguments".to_string(),
                 ));
-            } else {
-                new_env.set_id(v.env_param_id, LispVal::Environment(env.clone()));
             }
-            eval(&v.body, &new_env)
+            Ok(LispVal::Float32(floats[0] / floats[1]))
         }
-        _ => apply(&func, &unpacked_args, env),
+        _ => Err(LispError::Generic("Not a math operation".to_string())),
     }
 }
 
@@ -125,39 +113,54 @@ pub(super) fn apply_math_op(
     args: &[LispVal],
     env: &Shared<Environment>,
 ) -> Result<LispVal, LispError> {
-    // If any argument is a float, promote all to float arithmetic
+    // If any argument is a float64, promote all to float64 arithmetic (a
+    // float32 widens exactly). Otherwise, if any is a float32, the whole
+    // operation is float32 (issue #425): integers round to `f32` and every
+    // step rounds to `f32` — see `apply_math_op_f32`.
     let has_float = args.iter().any(|a| matches!(a, LispVal::Float(_)));
+    if !has_float && args.iter().any(|a| matches!(a, LispVal::Float32(_))) {
+        return apply_math_op_f32(op, args);
+    }
     if has_float {
-        let floats: Result<Vec<f64>, LispError> = args
-            .iter()
-            .map(|arg| match arg {
-                LispVal::Number(n) => Ok(*n as f64),
-                LispVal::Char(b) => Ok(*b as f64),
-                LispVal::Float(f) => Ok(*f),
-                other => Err(LispError::Generic(format!(
-                    "Math functions only accept numbers, got {}",
-                    err_val(other)
-                ))),
-            })
-            .collect();
-        let floats = floats?;
-        return match op {
-            BuiltinFunc::Plus => Ok(LispVal::Float(floats.iter().sum())),
-            BuiltinFunc::Minus => {
-                if floats.is_empty() {
-                    return Err(LispError::Generic(
-                        "- requires at least one argument".to_string(),
-                    ));
-                }
-                if floats.len() == 1 {
-                    Ok(LispVal::Float(-floats[0]))
-                } else {
-                    Ok(LispVal::Float(floats[0] - floats[1..].iter().sum::<f64>()))
-                }
+        // Validate first (same first-bad-operand error as before), then fold
+        // straight over the arguments: no intermediate buffer. The folds are
+        // the same `Iterator::sum`/`product` calls over the same f64 sequence,
+        // so results are bit-identical to the former collect-then-fold.
+        #[inline]
+        fn as_f64(arg: &LispVal) -> Option<f64> {
+            match arg {
+                LispVal::Number(n) => Some(*n as f64),
+                LispVal::Char(b) => Some(*b as f64),
+                LispVal::Float(f) => Some(*f),
+                LispVal::Float32(f) => Some(f64::from(*f)),
+                _ => None,
             }
-            BuiltinFunc::Multiply => Ok(LispVal::Float(floats.iter().product())),
+        }
+        if let Some(other) = args.iter().find(|a| as_f64(a).is_none()) {
+            return Err(LispError::Generic(format!(
+                "{}: expected a number, got {}",
+                math_op_name(op),
+                err_val(other)
+            )));
+        }
+        let floats = || args.iter().map(|a| as_f64(a).unwrap_or(0.0));
+        return match op {
+            BuiltinFunc::Plus => Ok(LispVal::Float(floats().sum())),
+            BuiltinFunc::Minus => match args.len() {
+                0 => Err(LispError::Generic(
+                    "- requires at least one argument".to_string(),
+                )),
+                1 => Ok(LispVal::Float(-as_f64(&args[0]).unwrap_or(0.0))),
+                // Left fold ((a - b) - c), not a - (b + c) (issue #804).
+                _ => Ok(LispVal::Float(
+                    floats()
+                        .skip(1)
+                        .fold(as_f64(&args[0]).unwrap_or(0.0), |acc, x| acc - x),
+                )),
+            },
+            BuiltinFunc::Multiply => Ok(LispVal::Float(floats().product())),
             BuiltinFunc::Divide => {
-                if floats.len() != 2 {
+                if args.len() != 2 {
                     return Err(LispError::Generic(
                         "/ requires exactly two arguments".to_string(),
                     ));
@@ -166,7 +169,9 @@ pub(super) fn apply_math_op(
                 // NaN for 0.0/0.0) rather than an error — the printer and
                 // reader both round-trip inf/NaN (issue #245). Integer
                 // division by zero below remains an error.
-                Ok(LispVal::Float(floats[0] / floats[1]))
+                Ok(LispVal::Float(
+                    as_f64(&args[0]).unwrap_or(0.0) / as_f64(&args[1]).unwrap_or(0.0),
+                ))
             }
             _ => Err(LispError::Generic("Not a math operation".to_string())),
         };
@@ -175,17 +180,17 @@ pub(super) fn apply_math_op(
     // Integer path: fold directly over the arguments without materialising an
     // intermediate `Vec<i64>`. Arithmetic runs in every loop body, so avoiding
     // a per-call allocation here is a measurable hot-path win.
-    #[inline]
-    fn as_int(arg: &LispVal) -> Result<i64, LispError> {
+    let as_int = |arg: &LispVal| -> Result<i64, LispError> {
         match arg {
             LispVal::Number(n) => Ok(*n),
             LispVal::Char(b) => Ok(*b as i64),
             other => Err(LispError::Generic(format!(
-                "Math functions only accept numbers, got {}",
+                "{}: expected a number, got {}",
+                math_op_name(op),
                 err_val(other)
             ))),
         }
-    }
+    };
 
     match op {
         BuiltinFunc::Plus => {
@@ -279,7 +284,10 @@ pub(super) fn apply_list_op(op: &BuiltinFunc, args: &[LispVal]) -> Result<LispVa
                 ));
             }
             match &args[0] {
-                LispVal::Cons { car, .. } => Ok(car.as_ref().clone()),
+                LispVal::Cons(cell2) => {
+                    let car = &cell2.car;
+                    Ok(car.clone())
+                }
                 LispVal::Nil => Ok(LispVal::Nil),
                 other => Err(LispError::Generic(format!(
                     "CAR: expected a list, got {}",
@@ -294,7 +302,10 @@ pub(super) fn apply_list_op(op: &BuiltinFunc, args: &[LispVal]) -> Result<LispVa
                 ));
             }
             match &args[0] {
-                LispVal::Cons { cdr, .. } => Ok(cdr.as_ref().clone()),
+                LispVal::Cons(cell1) => {
+                    let cdr = &cell1.cdr;
+                    Ok(cdr.clone())
+                }
                 LispVal::Nil => Ok(LispVal::Nil),
                 other => Err(LispError::Generic(format!(
                     "CDR: expected a list, got {}",
@@ -308,10 +319,7 @@ pub(super) fn apply_list_op(op: &BuiltinFunc, args: &[LispVal]) -> Result<LispVa
                     "cons requires exactly two arguments".to_string(),
                 ));
             }
-            Ok(LispVal::Cons {
-                car: Shared::new(args[0].clone()),
-                cdr: Shared::new(args[1].clone()),
-            })
+            Ok(LispVal::cons(args[0].clone(), args[1].clone()))
         }
         _ => Err(LispError::Generic("Not a list operation".to_string())),
     }
@@ -324,14 +332,14 @@ pub(super) fn apply_string_op(op: &BuiltinFunc, args: &[LispVal]) -> Result<Lisp
             let strs: Result<Vec<String>, LispError> = args
                 .iter()
                 .map(|arg| match arg {
-                    LispVal::String(s) => Ok(s.clone()),
+                    LispVal::String(s) => Ok((**s).clone()),
                     other => Err(LispError::Generic(format!(
                         "CONCAT: expected strings, got {}",
                         err_val(other)
                     ))),
                 })
                 .collect();
-            Ok(LispVal::String(strs?.concat()))
+            Ok(LispVal::string(strs?.concat()))
         }
         BuiltinFunc::Index => {
             if args.len() != 2 {
@@ -356,7 +364,7 @@ pub(super) fn apply_string_op(op: &BuiltinFunc, args: &[LispVal]) -> Result<Lisp
                 )));
             };
             if let Some(ch) = s.chars().nth(i) {
-                Ok(LispVal::String(ch.to_string()))
+                Ok(LispVal::string(ch.to_string()))
             } else {
                 Err(LispError::Generic(format!(
                     "INDEX: index {i} out of bounds (length {})",
@@ -368,18 +376,84 @@ pub(super) fn apply_string_op(op: &BuiltinFunc, args: &[LispVal]) -> Result<Lisp
     }
 }
 
-/// Coerce a numeric `LispVal` (Number or Float) to `f64`.
+/// Coerce a numeric `LispVal` (Number, Float or Float32) to `f64`; a
+/// `float32` widens exactly.
 pub(super) fn as_f64(v: &LispVal, ctx: &str) -> Result<f64, LispError> {
     match v {
         LispVal::Number(n) => Ok(*n as f64),
         LispVal::Char(b) => Ok(*b as f64),
         LispVal::Float(f) => Ok(*f),
+        LispVal::Float32(f) => Ok(f64::from(*f)),
         other => Err(LispError::Generic(format!(
             "{}: expected a number, got {}",
             ctx.to_uppercase(),
             err_val(other)
         ))),
     }
+}
+
+/// Exact ordering of an integer against a float (issue #516): no rounding of
+/// the integer through `f64`. `None` when the float is NaN (unordered).
+pub(crate) fn cmp_int_float(i: i64, f: f64) -> Option<std::cmp::Ordering> {
+    use std::cmp::Ordering;
+    const TWO_63: f64 = 9_223_372_036_854_775_808.0;
+    if f.is_nan() {
+        None
+    } else if f >= TWO_63 {
+        Some(Ordering::Less)
+    } else if f < -TWO_63 {
+        Some(Ordering::Greater)
+    } else {
+        // In range: the truncation is exact. A nonzero fractional part breaks
+        // a tie on the integer part (`-0.0` has fraction `-0.0 == 0.0`).
+        let t = f.trunc();
+        let frac = f - t;
+        Some(i.cmp(&(t as i64)).then(if frac > 0.0 {
+            Ordering::Less
+        } else if frac < 0.0 {
+            Ordering::Greater
+        } else {
+            Ordering::Equal
+        }))
+    }
+}
+
+/// Exact numeric ordering of two values (`Number`, `Char`, `Float`); `None`
+/// when unordered (a NaN is involved). Non-numeric operands are an error
+/// labelled with `ctx`.
+pub(super) fn cmp_numeric(
+    a: &LispVal,
+    b: &LispVal,
+    ctx: &str,
+) -> Result<Option<std::cmp::Ordering>, LispError> {
+    let int = |v: &LispVal| match v {
+        LispVal::Number(n) => Some(*n),
+        LispVal::Char(c) => Some(*c as i64),
+        _ => None,
+    };
+    // A float32 compares as its exact float64 widening (issue #425).
+    let widen = |v: &LispVal| match v {
+        LispVal::Float32(f) => Some(LispVal::Float(f64::from(*f))),
+        _ => None,
+    };
+    let (wa, wb) = (widen(a), widen(b));
+    let (a, b) = (wa.as_ref().unwrap_or(a), wb.as_ref().unwrap_or(b));
+    Ok(match (a, b) {
+        (LispVal::Float(x), LispVal::Float(y)) => x.partial_cmp(y),
+        (LispVal::Float(x), _) => match int(b) {
+            Some(y) => cmp_int_float(y, *x).map(std::cmp::Ordering::reverse),
+            None => return as_f64(b, ctx).map(|_| None),
+        },
+        (_, LispVal::Float(y)) => match int(a) {
+            Some(x) => cmp_int_float(x, *y),
+            None => return as_f64(a, ctx).map(|_| None),
+        },
+        _ => match (int(a), int(b)) {
+            (Some(x), Some(y)) => Some(x.cmp(&y)),
+            (None, _) => return as_f64(a, ctx).map(|_| None),
+            (_, None) => return as_f64(b, ctx).map(|_| None),
+        },
+    })
 }
 
 /// Math library builtins implemented in Rust (issue #148).
@@ -390,6 +464,40 @@ pub(super) fn as_f64(v: &LispVal, ctx: &str) -> Result<f64, LispError> {
 /// integers; `signum` preserves the input's int/float kind.
 #[inline(never)]
 pub(super) fn apply_math_lib(
+    op: &BuiltinFunc,
+    args: &[LispVal],
+    env: &Shared<Environment>,
+) -> Result<LispVal, LispError> {
+    // float32 in, float32 out (issue #425): a float-valued intrinsic on a
+    // float32 argument computes in float64 on the exact widening and rounds
+    // the result once to `f32` (for `sqrt` that is exactly the IEEE `f32`
+    // square root; the transcendentals get a faithfully rounded `f32`).
+    // Every typed tier lowers these the same way. Two-argument `log` is
+    // float32 only when no operand is a float64.
+    let f32_args = args.iter().any(|a| matches!(a, LispVal::Float32(_)))
+        && !args.iter().any(|a| matches!(a, LispVal::Float(_)));
+    if f32_args
+        && matches!(
+            op,
+            BuiltinFunc::Sqrt
+                | BuiltinFunc::Sin
+                | BuiltinFunc::Cos
+                | BuiltinFunc::Tan
+                | BuiltinFunc::Exp
+                | BuiltinFunc::Log
+        )
+    {
+        let wide = apply_math_lib_f64(op, args, env)?;
+        return match wide {
+            LispVal::Float(f) => Ok(LispVal::Float32(f as f32)),
+            other => Ok(other),
+        };
+    }
+    apply_math_lib_f64(op, args, env)
+}
+
+#[inline(never)]
+fn apply_math_lib_f64(
     op: &BuiltinFunc,
     args: &[LispVal],
     env: &Shared<Environment>,
@@ -414,6 +522,22 @@ pub(super) fn apply_math_lib(
             // both, so this is just "reinterpret the number as float64".
             want(1, "float")?;
             Ok(LispVal::Float(as_f64(&args[0], "float")?))
+        }
+        BuiltinFunc::Float32 => {
+            // Round to the nearest `f32`, ties to even: `f64 as f32` for a
+            // float64, and a single `i64 as f32` rounding for an integer
+            // (not via f64, which could round twice).
+            want(1, "float32")?;
+            match &args[0] {
+                LispVal::Float32(f) => Ok(LispVal::Float32(*f)),
+                LispVal::Float(f) => Ok(LispVal::Float32(*f as f32)),
+                LispVal::Number(n) => Ok(LispVal::Float32(*n as f32)),
+                LispVal::Char(b) => Ok(LispVal::Float32(*b as f32)),
+                other => Err(LispError::Generic(format!(
+                    "FLOAT32: expected a number, got {}",
+                    err_val(other)
+                ))),
+            }
         }
         BuiltinFunc::Sin => {
             want(1, "sin")?;
@@ -549,6 +673,9 @@ pub(super) fn apply_math_lib(
             match &args[0] {
                 LispVal::Number(n) => Ok(LispVal::Number(n.signum())),
                 LispVal::Float(f) => Ok(LispVal::Float(if *f == 0.0 { 0.0 } else { f.signum() })),
+                LispVal::Float32(f) => {
+                    Ok(LispVal::Float32(if *f == 0.0 { 0.0 } else { f.signum() }))
+                }
                 _ => Err(LispError::Generic(format!(
                     "SIGNUM: expected a number, got {}",
                     err_val(&args[0])
@@ -689,7 +816,7 @@ pub(super) fn apply_string_lib(op: &BuiltinFunc, args: &[LispVal]) -> Result<Lis
     };
     let get_str = |i: usize, name: &str| -> Result<String, LispError> {
         match args.get(i) {
-            Some(LispVal::String(s)) => Ok(s.clone()),
+            Some(LispVal::String(s)) => Ok(s.to_string()),
             Some(other) => Err(LispError::Generic(format!(
                 "{}: expected a string, got {}",
                 name.to_uppercase(),
@@ -749,7 +876,9 @@ pub(super) fn apply_string_lib(op: &BuiltinFunc, args: &[LispVal]) -> Result<Lis
                     "substring start must not exceed end".to_string(),
                 ));
             }
-            Ok(LispVal::String(chars[start..end].iter().collect()))
+            Ok(LispVal::string(
+                chars[start..end].iter().collect::<String>(),
+            ))
         }
         BuiltinFunc::CharCode => {
             // (char-code x) — code point of x, where x is a Char or a one-char string.
@@ -762,7 +891,7 @@ pub(super) fn apply_string_lib(op: &BuiltinFunc, args: &[LispVal]) -> Result<Lis
                         Some(c) => Ok(LispVal::Number(c as i64)),
                         None => Err(LispError::Generic(format!(
                             "CHAR-CODE: expected a non-empty string, got {}",
-                            err_val(&LispVal::String(s.clone()))
+                            err_val(&LispVal::string(s.clone()))
                         ))),
                     }
                 }
@@ -775,7 +904,7 @@ pub(super) fn apply_string_lib(op: &BuiltinFunc, args: &[LispVal]) -> Result<Lis
                 Some(LispVal::Number(n)) if *n >= 0 => u32::try_from(*n)
                     .ok()
                     .and_then(char::from_u32)
-                    .map(|c| LispVal::String(c.to_string()))
+                    .map(|c| LispVal::string(c.to_string()))
                     .ok_or_else(|| {
                         LispError::Generic(format!("code-char: {n} is not a valid code point"))
                     }),
@@ -808,6 +937,8 @@ pub(super) fn apply_string_lib(op: &BuiltinFunc, args: &[LispVal]) -> Result<Lis
                 Ok(LispVal::Number(n))
             } else if let Ok(f) = t.parse::<f64>() {
                 Ok(LispVal::Float(f))
+            } else if let Some(f) = parse_float32_token(t) {
+                Ok(LispVal::Float32(f))
             } else {
                 Ok(LispVal::Nil)
             }
@@ -815,8 +946,10 @@ pub(super) fn apply_string_lib(op: &BuiltinFunc, args: &[LispVal]) -> Result<Lis
         BuiltinFunc::NumberToString => {
             require_one("number->string")?;
             match args.first() {
-                Some(LispVal::Number(n)) => Ok(LispVal::String(n.to_string())),
-                Some(LispVal::Float(f)) => Ok(LispVal::String(f.to_string())),
+                Some(LispVal::Number(n)) => Ok(LispVal::string(n.to_string())),
+                Some(LispVal::Float(f)) => Ok(LispVal::string(f.to_string())),
+                // The readable `1.5f0` form, which `string->number` reads back.
+                Some(v @ LispVal::Float32(_)) => Ok(LispVal::string(crate::printer::print(v))),
                 _ => Err(LispError::Generic(format!(
                     "NUMBER->STRING: expected a number, got {}",
                     err_val(&args[0])
@@ -830,7 +963,7 @@ pub(super) fn apply_string_lib(op: &BuiltinFunc, args: &[LispVal]) -> Result<Lis
             // tables are Rust's domain, not the Lisp layer's.
             require_one("string-casefold*")?;
             let s = get_str(0, "string-casefold*")?;
-            Ok(LispVal::String(s.to_lowercase()))
+            Ok(LispVal::string(s.to_lowercase()))
         }
         BuiltinFunc::StringUpcase => {
             // (string-upcase* s) — Unicode full uppercase mapping of S
@@ -838,14 +971,14 @@ pub(super) fn apply_string_lib(op: &BuiltinFunc, args: &[LispVal]) -> Result<Lis
             // "STRASSE"). Identical to ASCII uppercasing on ASCII input.
             require_one("string-upcase*")?;
             let s = get_str(0, "string-upcase*")?;
-            Ok(LispVal::String(s.to_uppercase()))
+            Ok(LispVal::string(s.to_uppercase()))
         }
         BuiltinFunc::StringDowncase => {
             // (string-downcase* s) — Unicode full lowercase mapping of S
             // (issue #519), including the context-sensitive final sigma.
             require_one("string-downcase*")?;
             let s = get_str(0, "string-downcase*")?;
-            Ok(LispVal::String(s.to_lowercase()))
+            Ok(LispVal::string(s.to_lowercase()))
         }
         BuiltinFunc::StringToList => {
             // (string->list* s) — the characters of S as a list of
@@ -853,7 +986,7 @@ pub(super) fn apply_string_lib(op: &BuiltinFunc, args: &[LispVal]) -> Result<Lis
             require_one("string->list*")?;
             let s = get_str(0, "string->list*")?;
             Ok(vec_to_list(
-                s.chars().map(|c| LispVal::String(c.to_string())).collect(),
+                s.chars().map(|c| LispVal::string(c.to_string())).collect(),
             ))
         }
         BuiltinFunc::StringSplit => {
@@ -868,11 +1001,11 @@ pub(super) fn apply_string_lib(op: &BuiltinFunc, args: &[LispVal]) -> Result<Lis
             let s = get_str(0, "string-split*")?;
             let delim = get_str(1, "string-split*")?;
             if delim.is_empty() {
-                return Ok(vec_to_list(vec![LispVal::String(s)]));
+                return Ok(vec_to_list(vec![LispVal::string(s)]));
             }
             Ok(vec_to_list(
                 s.split(delim.as_str())
-                    .map(|field| LispVal::String(field.to_string()))
+                    .map(|field| LispVal::string(field.to_string()))
                     .collect(),
             ))
         }
@@ -896,7 +1029,7 @@ pub(super) fn apply_string_lib(op: &BuiltinFunc, args: &[LispVal]) -> Result<Lis
                     ))),
                 })
                 .collect::<Result<Vec<&str>, LispError>>()?;
-            Ok(LispVal::String(strs.join(sep.as_str())))
+            Ok(LispVal::string(strs.join(sep.as_str())))
         }
         BuiltinFunc::StringToUtf8 => {
             // (string->utf8* s) — exact UTF-8 bytes of S as an Array<Char>
@@ -914,7 +1047,7 @@ pub(super) fn apply_string_lib(op: &BuiltinFunc, args: &[LispVal]) -> Result<Lis
             require_one("utf8->string*")?;
             let bytes = get_char_array_bytes(&args[0], "utf8->string*")?;
             match std::str::from_utf8(&bytes) {
-                Ok(s) => Ok(LispVal::String(s.to_string())),
+                Ok(s) => Ok(LispVal::string(s.to_string())),
                 Err(e) => Err(LispError::Generic(format!(
                     "UTF8->STRING: invalid UTF-8 at byte offset {} of {} ({}); use UTF8->STRING-LOSSY for replacement-character decoding",
                     e.valid_up_to(),
@@ -931,7 +1064,7 @@ pub(super) fn apply_string_lib(op: &BuiltinFunc, args: &[LispVal]) -> Result<Lis
             // UTF-8, substituting U+FFFD for invalid sequences (issue #254).
             require_one("utf8->string-lossy*")?;
             let bytes = get_char_array_bytes(&args[0], "utf8->string-lossy*")?;
-            Ok(LispVal::String(
+            Ok(LispVal::string(
                 String::from_utf8_lossy(&bytes).into_owned(),
             ))
         }
@@ -939,7 +1072,7 @@ pub(super) fn apply_string_lib(op: &BuiltinFunc, args: &[LispVal]) -> Result<Lis
             require_one("prin1-to-string")?;
             match args.first() {
                 // Readable representation (strings are quoted), via the printer.
-                Some(v) => Ok(LispVal::String(crate::printer::print(v))),
+                Some(v) => Ok(LispVal::string(crate::printer::print(v))),
                 None => unreachable!("arity checked above"),
             }
         }
@@ -949,7 +1082,7 @@ pub(super) fn apply_string_lib(op: &BuiltinFunc, args: &[LispVal]) -> Result<Lis
                 // Human representation: a top-level string yields its raw contents,
                 // mirroring PRINC; everything else uses the printer.
                 Some(LispVal::String(s)) => Ok(LispVal::String(s.clone())),
-                Some(v) => Ok(LispVal::String(crate::printer::print(v))),
+                Some(v) => Ok(LispVal::string(crate::printer::print(v))),
                 None => unreachable!("arity checked above"),
             }
         }
@@ -981,42 +1114,66 @@ pub(super) fn apply_sort(
         })?,
         other => other.clone(),
     };
-    // sort_by needs a total order via Ordering; we derive it from the strict
-    // less-than predicate. We surface comparator errors after sorting since
-    // sort_by's closure cannot return Result.
-    let mut err: Option<LispError> = None;
-    items.sort_by(|a, b| {
-        use std::cmp::Ordering;
-        if err.is_some() {
-            return Ordering::Equal;
-        }
-        let a_lt_b = match apply(&cmp, &[a.clone(), b.clone()], env) {
-            Ok(v) => v != LispVal::Nil,
-            Err(e) => {
-                err = Some(e);
-                return Ordering::Equal;
-            }
+    // Fast path (#726): the builtin `<`/`>` over integers is a total order the
+    // comparator would compute anyway, so sort natively instead of paying a
+    // full `apply` per comparison. Stable, like the general path, and an
+    // equal pair keeps its order there too (neither `a<b` nor `b<a`).
+    // Under a fuel budget each comparison is charged, so it takes the general path.
+    if !super::core::kernel_fuel_armed()
+        && let LispVal::Builtin(op @ (BuiltinFunc::Lessp | BuiltinFunc::Greaterp)) = &cmp
+        && items.iter().all(|v| matches!(v, LispVal::Number(_)))
+    {
+        let key = |v: &LispVal| match v {
+            LispVal::Number(n) => *n,
+            _ => unreachable!("checked above: every item is a Number"),
         };
-        if a_lt_b {
-            return Ordering::Less;
-        }
-        let b_lt_a = match apply(&cmp, &[b.clone(), a.clone()], env) {
-            Ok(v) => v != LispVal::Nil,
-            Err(e) => {
-                err = Some(e);
-                return Ordering::Equal;
-            }
-        };
-        if b_lt_a {
-            Ordering::Greater
+        if matches!(op, BuiltinFunc::Lessp) {
+            items.sort_by_key(key);
         } else {
-            Ordering::Equal
+            items.sort_by_key(|v| std::cmp::Reverse(key(v)));
         }
-    });
-    if let Some(e) = err {
-        return Err(e);
+        return Ok(vec_to_list(items));
     }
+    merge_sort(&mut items, &mut |a, b| {
+        super::core::charge_kernel_fuel()?;
+        Ok(apply(&cmp, &[a.clone(), b.clone()], env)? != LispVal::Nil)
+    })?;
     Ok(vec_to_list(items))
+}
+
+/// Sort `items`, stably, by the strict order `less`.
+///
+/// A comparator closure can observe which pairs are compared and in what
+/// order, and pays for each call, so the algorithm is part of the language
+/// (docs/fuel.md, "How `sort` compares"): the first `floor(n / 2)` items are
+/// sorted, then the rest, then a merge asks `(less right left)` for the two
+/// heads until one side is empty.
+fn merge_sort(
+    items: &mut [LispVal],
+    less: &mut dyn FnMut(&LispVal, &LispVal) -> Result<bool, LispError>,
+) -> Result<(), LispError> {
+    let n = items.len();
+    if n < 2 {
+        return Ok(());
+    }
+    merge_sort(&mut items[..n / 2], less)?;
+    merge_sort(&mut items[n / 2..], less)?;
+    let (left, right) = items.split_at(n / 2);
+    let mut merged = Vec::with_capacity(n);
+    let (mut l, mut r) = (0, 0);
+    while l < left.len() && r < right.len() {
+        if less(&right[r], &left[l])? {
+            merged.push(right[r].clone());
+            r += 1;
+        } else {
+            merged.push(left[l].clone());
+            l += 1;
+        }
+    }
+    merged.extend_from_slice(&left[l..]);
+    merged.extend_from_slice(&right[r..]);
+    items.clone_from_slice(&merged);
+    Ok(())
 }
 
 /// First-class error/condition value operations (LispVal::Error).
@@ -1036,7 +1193,7 @@ pub(super) fn apply_error_value_op(
                 ));
             }
             let message = match &args[0] {
-                LispVal::String(s) => s.clone(),
+                LispVal::String(s) => (**s).clone(),
                 other => crate::printer::print(other),
             };
             let data = args.get(1).cloned().unwrap_or(LispVal::Nil);
@@ -1057,7 +1214,7 @@ pub(super) fn apply_error_value_op(
             })
         }
         BuiltinFunc::ErrorMessage => match args.first() {
-            Some(LispVal::Error(e)) => Ok(LispVal::String(e.message.clone())),
+            Some(LispVal::Error(e)) => Ok(LispVal::string(e.message.clone())),
             Some(other) => Err(LispError::Generic(format!(
                 "ERROR-MESSAGE: expected an error value, got {}",
                 err_val(other)
@@ -1097,11 +1254,11 @@ pub(super) fn apply_numeric_primitives(
             }
             let mut ok = true;
             for w in args.windows(2) {
-                // Integer fast path; fall back to f64 for any int/float mix.
+                // Integer fast path; exact (non-rounding) compare for any mix.
                 let less = match (&w[0], &w[1]) {
                     (LispVal::Number(x), LispVal::Number(y)) => x < y,
                     (LispVal::Char(x), LispVal::Char(y)) => x < y,
-                    _ => as_f64(&w[0], "lessp")? < as_f64(&w[1], "lessp")?,
+                    _ => cmp_numeric(&w[0], &w[1], "lessp")? == Some(std::cmp::Ordering::Less),
                 };
                 if !less {
                     ok = false;
@@ -1125,7 +1282,9 @@ pub(super) fn apply_numeric_primitives(
                 let greater = match (&w[0], &w[1]) {
                     (LispVal::Number(x), LispVal::Number(y)) => x > y,
                     (LispVal::Char(x), LispVal::Char(y)) => x > y,
-                    _ => as_f64(&w[0], "greaterp")? > as_f64(&w[1], "greaterp")?,
+                    _ => {
+                        cmp_numeric(&w[0], &w[1], "greaterp")? == Some(std::cmp::Ordering::Greater)
+                    }
                 };
                 if !greater {
                     ok = false;
@@ -1202,6 +1361,24 @@ pub(super) fn apply_numeric_primitives(
                     Ok(LispVal::Float((*base as f64).powf(*exp)))
                 }
                 (LispVal::Float(base), LispVal::Float(exp)) => Ok(LispVal::Float(base.powf(*exp))),
+                // float32 (issue #425): computed in float64 on the exact
+                // widening, rounded once to `f32`, unless a float64 operand
+                // makes the whole operation float64.
+                (LispVal::Float32(base), LispVal::Number(exp)) => Ok(LispVal::Float32(
+                    crate::jit::float_powi(f64::from(*base), *exp) as f32,
+                )),
+                (LispVal::Float32(base), LispVal::Float32(exp)) => Ok(LispVal::Float32(
+                    f64::from(*base).powf(f64::from(*exp)) as f32,
+                )),
+                (LispVal::Number(base), LispVal::Float32(exp)) => {
+                    Ok(LispVal::Float32((*base as f64).powf(f64::from(*exp)) as f32))
+                }
+                (LispVal::Float32(base), LispVal::Float(exp)) => {
+                    Ok(LispVal::Float(f64::from(*base).powf(*exp)))
+                }
+                (LispVal::Float(base), LispVal::Float32(exp)) => {
+                    Ok(LispVal::Float(base.powf(f64::from(*exp))))
+                }
                 _ => Err(LispError::Generic(format!(
                     "EXPT: expected numbers, got {} and {}",
                     err_val(&args[0]),
@@ -1227,9 +1404,9 @@ pub(super) fn apply_logical_op(
                 ));
             }
             // EQ on cons cells is pointer/identity comparison (issue #454):
-            // the same cons cell (i.e. the same underlying `Shared` car and
-            // cdr allocations — `cons` always allocates fresh ones, and
-            // cloning a `LispVal::Cons` only bumps their refcounts) is EQ to
+            // the same cons cell (i.e. the same underlying `Shared` cell
+            // allocation — `cons` always allocates a fresh one, and cloning a
+            // `LispVal::Cons` only bumps its refcount) is EQ to
             // itself, while two structurally-equal but separately allocated
             // cons cells are not. This intentionally does not reuse
             // `PartialEq for LispVal`'s Cons arm, which is deep structural
@@ -1238,16 +1415,7 @@ pub(super) fn apply_logical_op(
             // already identity-or-value per type there (Part IV of
             // KERNEL.md).
             let is_eq = match (&args[0], &args[1]) {
-                (
-                    LispVal::Cons {
-                        car: car1,
-                        cdr: cdr1,
-                    },
-                    LispVal::Cons {
-                        car: car2,
-                        cdr: cdr2,
-                    },
-                ) => Shared::ptr_eq(car1, car2) && Shared::ptr_eq(cdr1, cdr2),
+                (LispVal::Cons(a), LispVal::Cons(b)) => Shared::ptr_eq(a, b),
                 _ => args[0] == args[1],
             };
             if is_eq {
@@ -1277,17 +1445,7 @@ pub(super) fn apply_logical_op(
             // REGULARITY (0.3): variadic — all arguments numerically equal.
             if args.len() > 2 {
                 let eq_pair = |a: &LispVal, b: &LispVal| -> Result<bool, LispError> {
-                    let coerce = |v: &LispVal| -> Option<i64> {
-                        match v {
-                            LispVal::Number(n) => Some(*n),
-                            LispVal::Char(c) => Some(*c as i64),
-                            _ => None,
-                        }
-                    };
-                    match (coerce(a), coerce(b)) {
-                        (Some(x), Some(y)) => Ok(x == y),
-                        _ => Ok(as_f64(a, "=")? == as_f64(b, "=")?),
-                    }
+                    Ok(cmp_numeric(a, b, "=")? == Some(std::cmp::Ordering::Equal))
                 };
                 for w in args.windows(2) {
                     if !eq_pair(&w[0], &w[1])? {
@@ -1312,14 +1470,15 @@ pub(super) fn apply_logical_op(
                     }
                 }
                 _ => {
-                    // Fall back to float for mixed int/float. Exact equality
+                    // Mixed int/float: exact (non-rounding) equality
                     // (like Common Lisp `=`): no epsilon fuzz, so distinct
                     // floats never compare equal.
                     match (&args[0], &args[1]) {
-                        (LispVal::Float(_), _) | (_, LispVal::Float(_)) => {
-                            let a = as_f64(&args[0], "=")?;
-                            let b = as_f64(&args[1], "=")?;
-                            Ok(if a == b {
+                        (LispVal::Float(_) | LispVal::Float32(_), _)
+                        | (_, LispVal::Float(_) | LispVal::Float32(_)) => {
+                            let eq = cmp_numeric(&args[0], &args[1], "=")?
+                                == Some(std::cmp::Ordering::Equal);
+                            Ok(if eq {
                                 LispVal::Symbol(env.intern_symbol("T"))
                             } else {
                                 LispVal::Nil
@@ -1352,7 +1511,7 @@ pub(super) fn apply_hashtable_op(
                 ));
             }
             Ok(LispVal::HashTable(Shared::new(SharedCell::new(
-                HashMap::new(),
+                OrderedMap::new(),
             ))))
         }
         BuiltinFunc::Set => {
@@ -1365,6 +1524,7 @@ pub(super) fn apply_hashtable_op(
                 let key = args[1].clone();
                 let val = args[2].clone();
                 h.borrow_mut().insert(key, val);
+                crate::environment::note_global_write();
                 Ok(LispVal::Symbol(env.intern_symbol("T")))
             } else {
                 Err(LispError::Generic(format!(
@@ -1415,6 +1575,7 @@ pub(super) fn apply_hashtable_op(
                 }
             };
             h.borrow_mut().remove(key);
+            crate::environment::note_global_write();
             Ok(LispVal::Symbol(env.intern_symbol("T")))
         }
         BuiltinFunc::CurrentEnvironment => {
@@ -1423,11 +1584,14 @@ pub(super) fn apply_hashtable_op(
                     "current-environment takes no arguments".to_string(),
                 ));
             }
-            let bindings = env.all_bindings();
-            let mut hash_map = HashMap::new();
-            for (k, v) in bindings {
-                hash_map.insert(LispVal::Symbol(env.intern_symbol(&k)), v);
-            }
+            // By name: the order in which a host defines its builtins is
+            // no business of a program.
+            let mut bindings: Vec<_> = env.all_bindings().into_iter().collect();
+            bindings.sort_unstable_by(|(a, _), (b, _)| a.cmp(b));
+            let hash_map: OrderedMap<_, _> = bindings
+                .into_iter()
+                .map(|(k, v)| (LispVal::Symbol(env.intern_symbol(&k)), v))
+                .collect();
             Ok(LispVal::HashTable(Shared::new(SharedCell::new(hash_map))))
         }
         BuiltinFunc::Keys => {
@@ -1447,13 +1611,31 @@ pub(super) fn apply_hashtable_op(
             }
         }
         BuiltinFunc::SexprRename => {
-            if args.len() != 2 {
+            if !(2..=3).contains(&args.len()) {
                 return Err(LispError::Generic(
-                    "sexpr-rename takes exactly two arguments: form table".to_string(),
+                    "sexpr-rename takes two or three arguments: form table [template-heads]"
+                        .to_string(),
                 ));
             }
+            // With a list of template heads, quasiquotes are rewritten too.
+            let heads = match args.get(2) {
+                Some(list @ LispVal::Cons(_)) => {
+                    let mut heads = Vec::new();
+                    let mut cur = list;
+                    while let LispVal::Cons(c) = cur {
+                        heads.push(c.car.clone());
+                        cur = &c.cdr;
+                    }
+                    Some(heads)
+                }
+                _ => None,
+            };
             if let LispVal::HashTable(table) = &args[1] {
-                Ok(sexpr_rename(&args[0], &table.borrow()))
+                let renaming = Renaming {
+                    table: &table.borrow(),
+                    heads,
+                };
+                Ok(renaming.code(&args[0], false))
             } else {
                 Err(LispError::Generic(format!(
                     "SEXPR-RENAME: expected a hash table as its second argument, got {}",
@@ -1465,70 +1647,178 @@ pub(super) fn apply_hashtable_op(
     }
 }
 
-/// The walk under `(sexpr-rename form table)`: rebuild `form`, replacing
-/// every symbol that (a) appears as a key in `table` and (b) is not already
-/// module-qualified (contains `:` — which also exempts keywords), with its
-/// mapped value. A cons whose head is the literal symbol `QUOTE` or
-/// `QUASIQUOTE` is returned untouched (shared, not copied) — and this check
-/// is applied at *every* cons level, exactly matching the Lisp
-/// `$MODULE-REWRITE` this replaces (`lib/27-modules.lisp`), whose recursion
-/// on the cdr re-tested the head at each spine cell.
+/// The walk under `(sexpr-rename form table [template-heads])`: rebuild a
+/// form, replacing every symbol that (a) appears as a key in `table` and (b)
+/// is not already module-qualified (contains `:`, which also exempts
+/// keywords) with its mapped value. A cons headed by `QUOTE` is returned as
+/// it is, and so is one headed by `QUASIQUOTE` unless `heads` is given
+/// (`lib/27-modules.lisp`). The head is tested at every cons of a spine, so a
+/// dotted `. 'x` or `. ,x` is seen.
+///
+/// With `heads`, the expressions unquoted in a quasiquote are code and are
+/// renamed. In a form headed by one of `heads` (a macro or operative) the
+/// template becomes code, so its own symbols are renamed too, except under a
+/// `quote`.
 ///
 /// The cdr spine is walked iteratively so list length never becomes native
 /// recursion depth; recursion is only on cars (expression nesting depth).
-fn sexpr_rename(form: &LispVal, table: &HashMap<LispVal, LispVal>) -> LispVal {
-    fn head_is_quote(car: &LispVal) -> bool {
-        if let LispVal::Symbol(s) = car {
-            let name = &s.borrow().name;
-            name == "QUOTE" || name == "QUASIQUOTE"
-        } else {
-            false
+struct Renaming<'a> {
+    table: &'a OrderedMap<LispVal, LispVal>,
+    heads: Option<Vec<LispVal>>,
+}
+
+/// The name of the symbol `v`, if it is one of the forms the walk treats apart.
+fn rename_marker(v: &LispVal) -> Option<&'static str> {
+    let LispVal::Symbol(s) = v else {
+        return None;
+    };
+    ["QUOTE", "QUASIQUOTE", "UNQUOTE", "UNQUOTE-SPLICING"]
+        .into_iter()
+        .find(|m| s.borrow().name == *m)
+}
+
+impl Renaming<'_> {
+    fn symbol(&self, form: &LispVal) -> LispVal {
+        if let LispVal::Symbol(s) = form
+            && let Some(hit) = self.table.get(form)
+            && !s.borrow().name.contains(':')
+        {
+            return hit.clone();
         }
+        form.clone()
     }
-    match form {
-        LispVal::Symbol(s) => {
-            if let Some(hit) = table.get(form)
-                && !s.borrow().name.contains(':')
-            {
-                return hit.clone();
+
+    /// `form` is code; `template`: it is inside a macro or operative.
+    fn code(&self, form: &LispVal, template: bool) -> LispVal {
+        let LispVal::Cons(cell) = form else {
+            return self.symbol(form);
+        };
+        match rename_marker(&cell.car) {
+            Some("QUOTE") => return form.clone(),
+            Some("QUASIQUOTE") if self.heads.is_none() => return form.clone(),
+            Some("QUASIQUOTE") => {
+                let body = self.data(&cell.cdr, template, template);
+                return LispVal::cons(cell.car.clone(), body);
             }
-            form.clone()
+            _ => {}
         }
-        LispVal::Cons { car, cdr } => {
-            if head_is_quote(car) {
-                return form.clone();
-            }
-            // Iterative spine walk: collect renamed cars until a quote-headed
-            // sub-spine (kept shared) or a non-cons tail.
-            let mut cars: Vec<LispVal> = vec![sexpr_rename(car, table)];
-            let mut cur: Shared<LispVal> = cdr.clone();
-            let tail: LispVal = loop {
-                match &*cur {
-                    LispVal::Cons { car, cdr } => {
-                        if head_is_quote(car) {
-                            break (*cur).clone();
-                        }
-                        cars.push(sexpr_rename(car, table));
-                        let next = cdr.clone();
-                        cur = next;
-                    }
-                    other => break sexpr_rename(other, table),
+        let template = template || self.heads.as_ref().is_some_and(|h| h.contains(&cell.car));
+        let mut cars = vec![self.code(&cell.car, template)];
+        let mut cur: &LispVal = &cell.cdr;
+        let tail = loop {
+            match cur {
+                LispVal::Cons(c)
+                    if matches!(rename_marker(&c.car), Some("QUOTE" | "QUASIQUOTE")) =>
+                {
+                    break self.code(cur, template);
                 }
-            };
-            let mut out = tail;
-            for c in cars.into_iter().rev() {
-                out = LispVal::Cons {
-                    car: Shared::new(c),
-                    cdr: Shared::new(out),
-                };
+                LispVal::Cons(c) => {
+                    cars.push(self.code(&c.car, template));
+                    cur = &c.cdr;
+                }
+                other => break self.symbol(other),
             }
-            out
-        }
-        _ => form.clone(),
+        };
+        rebuild(cars, tail)
+    }
+
+    /// `form` is part of a quasiquote; `rename`: its own symbols are renamed.
+    fn data(&self, form: &LispVal, template: bool, rename: bool) -> LispVal {
+        let mut cars = Vec::new();
+        let mut cur: &LispVal = form;
+        let tail = loop {
+            let LispVal::Cons(c) = cur else {
+                break if rename {
+                    self.symbol(cur)
+                } else {
+                    cur.clone()
+                };
+            };
+            match rename_marker(&c.car) {
+                Some("UNQUOTE" | "UNQUOTE-SPLICING") => {
+                    let body = self.code(&c.cdr, template);
+                    break LispVal::cons(c.car.clone(), body);
+                }
+                Some("QUOTE") => {
+                    let body = self.data(&c.cdr, template, false);
+                    break LispVal::cons(c.car.clone(), body);
+                }
+                _ => {
+                    cars.push(self.data(&c.car, template, rename));
+                    cur = &c.cdr;
+                }
+            }
+        };
+        rebuild(cars, tail)
     }
 }
 
+fn rebuild(cars: Vec<LispVal>, tail: LispVal) -> LispVal {
+    cars.into_iter()
+        .rev()
+        .fold(tail, |out, car| LispVal::cons(car, out))
+}
+
 /// Extract a feature name (symbol or string) from a single-argument builtin.
+/// The host capability names, in the order `capabilities-effective`
+/// (`lib/22-guard.lisp`) lists them.
+const HOST_CAPABILITIES: &[&str] = &[
+    "READ-FS",
+    "CREATE-FS",
+    "TEMP-FS",
+    "SHELL",
+    "IO",
+    "NET-DNS",
+    "NET-CONNECT",
+    "NET-LISTEN",
+    "OS-ENV",
+    "OS-ENV-WRITE",
+    "OS-PROCESS",
+    "OS-SIGNAL",
+];
+
+/// `(require-capability cap)`: T when `cap` is effective, otherwise a catchable
+/// "capability denied" error. Effective are the host's grants and the custom
+/// capabilities modules registered, both limited by the fences around the call.
+pub(super) fn require_capability(
+    cap: &LispVal,
+    env: &Shared<Environment>,
+) -> Result<LispVal, LispError> {
+    use crate::evaluator::core::cap_mask_allows;
+    let mut effective: Vec<LispVal> = HOST_CAPABILITIES
+        .iter()
+        .filter(|name| env.feature_enabled(name) && cap_mask_allows(name))
+        .map(|name| LispVal::Symbol(env.intern_symbol(name)))
+        .collect();
+    let mut custom = env.global_value("$CUSTOM-CAPABILITIES");
+    while let Some(LispVal::Cons(ref cell)) = custom {
+        if let LispVal::Symbol(s) = &cell.car
+            && cap_mask_allows(&s.borrow().name)
+        {
+            effective.push(cell.car.clone());
+        }
+        let rest = cell.cdr.clone();
+        custom = Some(rest);
+    }
+    if effective.contains(cap) {
+        return Ok(LispVal::Symbol(env.intern_symbol("T")));
+    }
+    let shown = match cap {
+        LispVal::String(s) => s.to_string(),
+        other => crate::printer::print(other),
+    };
+    let message = format!(
+        "capability denied: {shown} (effective: {})",
+        crate::printer::print(&vec_to_list(effective))
+    );
+    Err(LispError::Signaled(Box::new(LispVal::Error(Shared::new(
+        crate::ErrorObj {
+            message,
+            data: LispVal::Nil,
+        },
+    )))))
+}
+
 pub(super) fn feature_name_arg(args: &[LispVal], who: &str) -> Result<String, LispError> {
     if args.len() != 1 {
         return Err(LispError::Generic(format!(
@@ -1537,7 +1827,7 @@ pub(super) fn feature_name_arg(args: &[LispVal], who: &str) -> Result<String, Li
     }
     match &args[0] {
         LispVal::Symbol(s) => Ok(s.borrow().name.clone()),
-        LispVal::String(s) => Ok(s.clone()),
+        LispVal::String(s) => Ok(s.to_string()),
         _ => Err(LispError::Generic(format!(
             "{}: expected a symbol or string, got {}",
             who.to_uppercase(),
@@ -1785,10 +2075,11 @@ pub(super) fn apply_shell(
     let mut parts: Vec<String> = Vec::with_capacity(args.len());
     for a in args {
         match a {
-            LispVal::String(s) => parts.push(s.clone()),
+            LispVal::String(s) => parts.push(s.to_string()),
             LispVal::Symbol(s) => parts.push(s.borrow().name.clone()),
             LispVal::Number(n) => parts.push(n.to_string()),
             LispVal::Float(f) => parts.push(f.to_string()),
+            LispVal::Float32(f) => parts.push(f.to_string()),
             other => {
                 return Err(LispError::Generic(format!(
                     "SHELL: arguments must be strings, symbols, or numbers, got {}",
@@ -1812,14 +2103,54 @@ pub(super) fn apply_shell(
     let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
 
     // Build (code stdout stderr) so Lisp can compose on the result.
-    Ok(LispVal::Cons {
-        car: Shared::new(LispVal::Number(code)),
-        cdr: Shared::new(LispVal::Cons {
-            car: Shared::new(LispVal::String(stdout)),
-            cdr: Shared::new(LispVal::Cons {
-                car: Shared::new(LispVal::String(stderr)),
-                cdr: Shared::new(LispVal::Nil),
-            }),
-        }),
-    })
+    Ok(LispVal::cons(
+        LispVal::Number(code),
+        LispVal::cons(
+            LispVal::string(stdout),
+            LispVal::cons(LispVal::string(stderr), LispVal::Nil),
+        ),
+    ))
+}
+
+/// A non-negative `n` as a size, or a catchable error where this host's sizes
+/// are too narrow for it; `as usize` would drop the high bits on 32 bits (#801).
+pub(super) fn size_from(who: &str, n: i64) -> Result<usize, LispError> {
+    usize::try_from(n)
+        .map_err(|_| LispError::Generic(format!("{who}: {n} is out of range for a size")))
+}
+
+/// `n` as a size, or a catchable error when it is above the ceiling every
+/// size-parameterized builtin shares (#801).
+pub(super) fn checked_size(who: &str, n: u64) -> Result<usize, LispError> {
+    match usize::try_from(n) {
+        Ok(n) if n <= crate::MAX_REQUESTED_SIZE => Ok(n),
+        _ => Err(LispError::Generic(format!(
+            "{who}: size {n} exceeds maximum of {}",
+            crate::MAX_REQUESTED_SIZE
+        ))),
+    }
+}
+
+/// `bytes` as an array of characters, or a catchable error when the array
+/// cannot be allocated: it takes many times the room of the bytes (#801).
+pub(super) fn bytes_to_char_array(bytes: Vec<u8>) -> Result<LispVal, LispError> {
+    let mut items: Vec<LispVal> = Vec::new();
+    items.try_reserve_exact(bytes.len()).map_err(|_| {
+        LispError::Generic(format!("cannot allocate an array of {} bytes", bytes.len()))
+    })?;
+    items.extend(bytes.into_iter().map(LispVal::Char));
+    Ok(LispVal::Array(Shared::new(SharedCell::new(items))))
+}
+
+/// `1.5f0`-style float32 token (the reader's syntax), for `string->number`.
+fn parse_float32_token(t: &str) -> Option<f32> {
+    let (mantissa, exp) = t.split_once(['f', 'F'])?;
+    let digits = mantissa.strip_prefix('-').unwrap_or(mantissa);
+    let (int, frac) = digits.split_once('.').unwrap_or((digits, "0"));
+    let exp_digits = exp.strip_prefix(['+', '-']).unwrap_or(exp);
+    let all_digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    if !(all_digits(int) && all_digits(frac) && all_digits(exp_digits)) {
+        return None;
+    }
+    format!("{mantissa}e{exp}").parse::<f32>().ok()
 }

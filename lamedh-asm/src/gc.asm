@@ -55,7 +55,7 @@
 %define GF_FREE_TAIL 64   ; last granule of a free run of >= 2 granules (see free_run)
 
 ; zct_drain compacts its consumed prefix when fewer than this many
-; slots remain at the tail (and the prefix is at least half the table).
+; slots remain at the tail (and the prefix is at least a quarter of it).
 %define ZCT_COMPACT_SLACK 64
 %define PIN_STACK_CAPACITY 65536
 
@@ -1376,7 +1376,7 @@ zct_drain:
     jb .no_compact
     mov rcx, r12
     sub rcx, r13                          ; rcx = dead prefix length
-    cmp rcx, ZCT_CAPACITY / 2
+    cmp rcx, ZCT_CAPACITY / 4
     jb .no_compact
     mov rdx, r13                          ; dst
     mov rsi, r12                          ; src

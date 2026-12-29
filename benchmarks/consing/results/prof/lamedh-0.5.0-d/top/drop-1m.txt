@@ -1,0 +1,42 @@
+drop-1m: 407,089,731 Ir total, 407 Ir/op, 0.00 malloc/op, 2.00 free/op
+self Ir      %    function
+ 168,010,497  41.3  _int_free
+  86,004,244  21.1  lamedh::drop_cons_iteratively
+  78,005,499  19.2  free
+  54,002,751  13.3  core::ptr::drop_glue::<lamedh::LispVal>'2
+  17,000,884   4.2  <alloc::rc::Rc<lamedh::LispVal>>::drop_slow
+   2,000,141   0.5  __rustc::__rdl_dealloc
+   2,000,141   0.5  __rustc::__rust_dealloc
+       4,632   0.0  <core::hash::sip::Hasher<core::hash::sip::Sip13Rounds> as core::hash::Hasher>::write
+       4,410   0.0  <std::hash::random::RandomState as core::hash::BuildHasher>::hash_one::<&str>
+       3,675   0.0  lamedh::reader::parse_expr::{closure#0}'2
+       3,293   0.0  core::ptr::drop_glue::<lamedh::LispVal>
+       3,087   0.0  <lamedh::environment::SymbolTable>::intern
+       2,696   0.0  <lamedh::environment::Environment>::resolve
+       2,522   0.0  lamedh::reader::parse_number
+       2,419   0.0  lamedh::evaluator::compile::exec_step'2
+       2,204   0.0  lamedh::evaluator::functions::run_trampoline'2
+       2,149   0.0  malloc
+       1,824   0.0  <lamedh::LispVal as core::clone::Clone>::clone
+       1,766   0.0  lamedh::reader::ws
+       1,320   0.0  lamedh::evaluator::compile::exec'2
+       1,066   0.0  __memcmp_avx2_movbe
+         981   0.0  __memcpy_avx_unaligned_erms
+         954   0.0  lamedh::reader::skip_ws_and_conditionals::{closure#0}
+         852   0.0  core::fmt::write
+         754   0.0  core::slice::memchr::memrchr
+         738   0.0  lamedh::reader::parse_conditional_directive
+         714   0.0  <std::thread::local::LocalKey<core::cell::Cell<u64>>>::with::<lamedh::evaluator::core::bt_exit::{closure#0}, ()>
+         714   0.0  <nom::character::complete::digit1<&str, nom::error::Error<&str>> as nom::internal::Parser<&str>>::process::<nom::internal::OutputM<nom::internal::Emit, nom::int
+         708   0.0  <nom::bytes::Tag<&str, nom::error::Error<&str>> as nom::internal::Parser<&str>>::process::<nom::internal::OutputM<nom::internal::Emit, nom::internal::Emit, nom:
+         693   0.0  <alloc::string::String as core::clone::Clone>::clone
+         676   0.0  lamedh::evaluator::special_forms::eval_application
+         660   0.0  <nom::multi::Many0<nom::branch::Choice<(nom::character::complete::alphanumeric1<&str, nom::error::Error<&str>>, nom::bytes::complete::tag<&str, &str, nom::error
+         648   0.0  lamedh::evaluator::builtins_extra::apply_io_op
+         627   0.0  <&std::io::stdio::Stdout as std::io::Write>::write_fmt
+         598   0.0  <nom::character::complete::digit1<&str, nom::error::Error<&str>> as nom::internal::Parser<&str>>::process::<nom::internal::OutputM<nom::internal::Check, nom::in
+         583   0.0  lamedh::reader::parse_list::{closure#0}
+         527   0.0  lamedh::evaluator::special_forms::eval_step'2
+         521   0.0  lamedh::reader::parse_expr::{closure#0}
+         520   0.0  <std::io::buffered::bufwriter::BufWriter<std::io::stdio::StdoutRaw>>::flush_buf
+         504   0.0  lamedh::evaluator::apply::apply

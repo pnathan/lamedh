@@ -85,9 +85,10 @@ fn list_rules_infer_element_types() {
         ev(&e, "(hm-check-expr '(list 1 2 3))"),
         "(CHECKED (LIST INT64))"
     );
+    // A list may hold values of different types; its element type is `any`.
     assert_eq!(
-        ev(&e, "(car (hm-check-expr '(list 1 \"s\")))"),
-        "TYPE-ERROR"
+        ev(&e, "(hm-check-expr '(list 1 \"s\"))"),
+        "(CHECKED (LIST ANY))"
     );
     assert_eq!(
         ev(&e, "(hm-check-expr '(car (list 1 2)))"),
@@ -255,9 +256,9 @@ fn defvariant_registers_the_union_and_its_constructors() {
     assert_eq!(ev(&e, "(hm-variant-p 'Shape2)"), "T");
     assert_eq!(ev(&e, "(hm-variant-ctors 'Shape2)"), "(CIRCLE2 RECT2)");
     assert_eq!(ev(&e, "(hm-struct-def 'Circle2)"), "((R . INT64))");
-    // A constructor brand absorbs into its variant, both argument orders.
+    // A constructor's value is a value of its variant, not the reverse (#792).
     assert_eq!(unifies(&e, "'(struct Circle2)", "'(variant Shape2)"), "T");
-    assert_eq!(unifies(&e, "'(variant Shape2)", "'(struct Rect2)"), "T");
+    assert_eq!(unifies(&e, "'(variant Shape2)", "'(struct Rect2)"), "()");
 }
 
 #[test]

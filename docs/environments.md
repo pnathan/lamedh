@@ -155,6 +155,7 @@ y               ; => 30
 The global environment is initialized with all builtin functions:
 
 ```lisp
+; doc-test: skip
 +, -, *, /              ; Arithmetic
 car, cdr, cons          ; List operations
 eq, atom, null          ; Predicates
@@ -167,6 +168,7 @@ print, read             ; I/O
 After builtins, the standard library is loaded from `lib/`:
 
 ```lisp
+; doc-test: skip
 defun                   ; Macro for defining functions
 append, reverse, length ; List utilities
 equal                   ; Structural equality
@@ -176,6 +178,7 @@ abs, max, min           ; Math functions
 ### 5.4.3 Constants
 
 ```lisp
+; doc-test: skip
 t    ; => T (truth)
 nil  ; => NIL (false/empty list)
 ```
@@ -231,6 +234,7 @@ Plist: ("docstring" "A test symbol"
 ### 5.6.2 Accessing Properties
 
 ```lisp
+; doc-test: skip
 (putp 'foo "color" "red")    ; Set property
 (getp 'foo "color")          ; => "red"
 (remprop 'foo "color")       ; Remove property
@@ -332,6 +336,7 @@ Expands at call site, result is evaluated:
 Returns a hash table of current bindings:
 
 ```lisp
+; doc-test: skip
 (let ((x 1) (y 2))
   (current-environment))
 ; => Hash table with x=1, y=2 and inherited bindings
@@ -342,6 +347,7 @@ Returns a hash table of current bindings:
 Check if a symbol has a binding:
 
 ```lisp
+; doc-test: skip
 (boundp 'car)    ; => T
 (boundp 'xyz)    ; => NIL (probably)
 ```
@@ -355,6 +361,7 @@ Check if a symbol has a binding:
 Inner bindings shadow outer ones:
 
 ```lisp
+; doc-test: skip
 (def x 1)
 
 (defun foo ()

@@ -25,8 +25,9 @@
 //!
 //! ## Startup sequence
 //!
-//! 1. The embedded standard library is loaded via
-//!    [`lamedh::environment::Environment::with_stdlib`].
+//! 1. The Prelude is loaded, the standard startup
+//!    ([`lamedh::environment::Environment::with_prelude`]); `--library` adds
+//!    to it and `--naked` takes it away.
 //! 2. `*ARGV*` is bound to any arguments following the script path (or `()`).
 //! 3. Each `-i path` argument is processed in order.  Directories are expanded
 //!    to all `*.lisp` files sorted by name; files are loaded directly.
@@ -81,14 +82,35 @@ use rustyline::validate::Validator;
 use rustyline::{Context, Helper};
 use std::fs;
 
+/// `eprintln!` that does not panic when stderr's reader has gone.
+macro_rules! errln {
+    ($($arg:tt)*) => {{
+        use std::io::Write;
+        let _ = writeln!(std::io::stderr(), $($arg)*);
+    }};
+}
+
+/// `println!` that does not panic when stdout's reader has gone (issue #767).
+macro_rules! outln {
+    ($($arg:tt)*) => {{
+        use std::io::Write;
+        if let Err(e) = writeln!(std::io::stdout(), $($arg)*) {
+            if e.kind() == std::io::ErrorKind::BrokenPipe {
+                std::process::exit(EXIT_BROKEN_PIPE);
+            }
+            panic!("failed printing to stdout: {e}");
+        }
+    }};
+}
+
 mod mcp;
 
 /// Arm this thread's kernel fuel budget for the next top-level execution unit,
 /// or disarm it. Reuses the existing `WITH-FUEL` kernel counter (issue #284):
 /// every trampoline step charges one unit and exhaustion raises a catchable
 /// `fuel exhausted` error. Called before each script run / `-s` expression /
-/// REPL line when `--fuel` is set. Arming fuel disables the native JIT for the
-/// metered unit (a documented no-compile-under-fuel consequence of #284).
+/// REPL line when `--fuel` is set. A metered unit runs no compiled code:
+/// a compiled function runs its Lisp source, so that every step counts.
 fn arm_fuel(fuel: Option<u64>) {
     lamedh::evaluator::set_kernel_fuel(fuel);
 }
@@ -176,13 +198,15 @@ impl Completer for LispHelper {
 ///
 /// Parsed by [`clap`] via the `#[derive(Parser)]` macro.
 #[derive(Parser, Debug)]
-#[command(author, version, about, long_about = None)]
+// `name` is the binary the user typed: without it clap takes the crate name
+// and `--version` printed `lamedh-cli 0.5.0` (issue #823).
+#[command(name = "lamedh", author, version, about, long_about = None)]
 struct Args {
     /// Load a file or directory of `.lisp` files before entering the REPL (or
     /// before `-s`).  May be specified multiple times; each path is processed
     /// in order.  Directories are expanded to all `*.lisp` files sorted by
     /// filename — numeric prefixes (`00-`, `01-`, …) control load order.
-    #[arg(short, long, action = clap::ArgAction::Append)]
+    #[arg(short = 'i', long = "load", alias = "i", value_name = "PATH", action = clap::ArgAction::Append)]
     i: Vec<String>,
 
     /// Evaluate one or more s-expressions and print the results, then exit.
@@ -190,7 +214,7 @@ struct Args {
     /// REPL is not started.
     /// Repeatable: each -s string is evaluated in order, in one shared
     /// environment.
-    #[arg(short, long, action = clap::ArgAction::Append)]
+    #[arg(short = 's', long = "eval", alias = "s", value_name = "EXPR", action = clap::ArgAction::Append)]
     s: Vec<String>,
 
     /// Grant a sandbox capability to the interpreter.  May be specified
@@ -209,6 +233,24 @@ struct Args {
     /// capabilities can still be granted with `--capability`.
     #[arg(long)]
     sandbox: bool,
+
+    /// Start with no Lisp library at all: only the builtins and special
+    /// forms (no `defun`, no `require`). Fastest startup.
+    #[arg(long, conflicts_with = "prelude")]
+    naked: bool,
+
+    /// Start with only the Prelude (`defun`, lists, strings, math, control,
+    /// conditions, format, CL compatibility, `require`). This is the default;
+    /// the flag is kept for existing scripts.
+    #[arg(long)]
+    prelude: bool,
+
+    /// Load the named library (e.g. `json`, `http`, `match`) and its
+    /// dependencies before the script, `-s` or REPL runs. Repeatable. The
+    /// default world is the Prelude; libraries load only when named here or by
+    /// `(require 'name)`. `--library all` gives the whole standard library.
+    #[arg(long = "library", short = 'l', value_name = "NAME", action = clap::ArgAction::Append)]
+    libraries: Vec<String>,
 
     /// Statically check the given file(s) without executing them: report
     /// parse errors, unbound function calls (with did-you-mean / CL-ism
@@ -286,6 +328,12 @@ struct Args {
     script: Vec<String>,
 }
 
+/// The CLI's global allocator (see the `mimalloc` dependency note in
+/// `cli/Cargo.toml`). Library embedders are unaffected.
+#[cfg(feature = "mimalloc")]
+#[global_allocator]
+static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
 fn main() {
     let args = Args::parse();
     // The tree-walking interpreter uses large stack frames; run it on a big
@@ -294,12 +342,26 @@ fn main() {
     lamedh::with_large_stack(move || run(args));
 }
 
+/// The status a shell reports for a filter killed by SIGPIPE.
+const EXIT_BROKEN_PIPE: i32 = 141;
+
+/// Report an error that ends the run. A closed stdout (`lamedh ... | head`)
+/// is how a pipeline says "enough", so that one ends quietly (issue #767).
+fn exit_quietly_on_broken_pipe(e: &lamedh::LispError) {
+    if lamedh::is_stdout_broken_pipe(e) {
+        std::process::exit(EXIT_BROKEN_PIPE);
+    }
+}
+
 /// Load one `-i` path (file or directory).  Returns `false` on any error.
 fn load_path(path: &str, env: &Shared<Environment>) -> bool {
     let metadata = match fs::metadata(path) {
         Ok(m) => m,
         Err(e) => {
-            eprintln!("Error getting metadata for {path}: {e}");
+            errln!(
+                "error: cannot load {path}: {}",
+                e.to_string().to_lowercase()
+            );
             return false;
         }
     };
@@ -307,16 +369,30 @@ fn load_path(path: &str, env: &Shared<Environment>) -> bool {
     // without an extra prefix.
     if metadata.is_dir() {
         if let Err(e) = load_directory(path, env) {
-            eprintln!("{e}");
+            exit_quietly_on_broken_pipe(&e);
+            errln!("{e}");
             return false;
         }
     } else if metadata.is_file()
         && let Err(e) = load_file(path, env)
     {
-        eprintln!("{e}");
+        exit_quietly_on_broken_pipe(&e);
+        errln!("{e}");
         return false;
     }
     true
+}
+
+/// End a batch run without dropping the interpreter world. The process is
+/// about to exit and the OS reclaims the memory; walking and freeing every
+/// cons, symbol and closure first cost ~26M instructions (~5 ms, 3.4% of a
+/// full-stdlib boot) for nothing. No `Drop` in the world has an effect
+/// outside the process that exit would not have anyway: files and sockets
+/// are unbuffered `std` handles the OS closes, and `ChildObj`'s drop only
+/// reaps an already-exited child, which exit makes moot. `(exit n)` already
+/// skipped teardown the same way, via `std::process::exit`.
+fn skip_teardown(env: Shared<Environment>) {
+    std::mem::forget(env);
 }
 
 /// Warn when evaluation newly set the OVERFLOW condition flag (issue #244):
@@ -324,7 +400,7 @@ fn load_path(path: &str, env: &Shared<Environment>) -> bool {
 /// transition once at the top level where a human (or agent) can see it.
 fn warn_on_overflow(env: &Environment, had_overflow: bool) {
     if !had_overflow && env.flag_set("OVERFLOW") {
-        eprintln!(
+        errln!(
             "warning: integer overflow — a result wrapped around or an integer \
              literal exceeded i64 and read as a float (check (flag-set-p 'overflow); reset with (clear-flag 'overflow))"
         );
@@ -350,6 +426,47 @@ const DEFAULT_CAPABILITIES: &[&str] = &[
     "OS-PROCESS",
     "OS-SIGNAL",
 ];
+
+/// Reject unknown `-c/--capability` names before any mode evaluates
+/// anything (issue #822): a typo must not silently yield a different
+/// sandbox from the one requested. Exits 2 naming the bad flag, listing
+/// the known capabilities, and suggesting the nearest one.
+fn validate_capabilities(args: &Args) {
+    for cap in &args.capabilities {
+        let upper = cap.to_uppercase();
+        if DEFAULT_CAPABILITIES.contains(&upper.as_str()) {
+            continue;
+        }
+        let nearest = DEFAULT_CAPABILITIES
+            .iter()
+            .min_by_key(|known| levenshtein(&upper, known))
+            .copied()
+            .unwrap_or("");
+        errln!(
+            "error: unknown capability {cap:?} (did you mean {nearest}?); \
+             known capabilities: {}",
+            DEFAULT_CAPABILITIES.join(", ")
+        );
+        std::process::exit(2);
+    }
+}
+
+/// Levenshtein edit distance, for the nearest-capability suggestion.
+fn levenshtein(a: &str, b: &str) -> usize {
+    let a: Vec<char> = a.chars().collect();
+    let b: Vec<char> = b.chars().collect();
+    let mut prev: Vec<usize> = (0..=b.len()).collect();
+    let mut cur = vec![0; b.len() + 1];
+    for i in 1..=a.len() {
+        cur[0] = i;
+        for j in 1..=b.len() {
+            let cost = usize::from(a[i - 1] != b[j - 1]);
+            cur[j] = (prev[j] + 1).min(cur[j - 1] + 1).min(prev[j - 1] + cost);
+        }
+        std::mem::swap(&mut prev, &mut cur);
+    }
+    prev[b.len()]
+}
 
 /// Grant `args`' capabilities to `env`: every [`DEFAULT_CAPABILITIES`] unless
 /// `--sandbox` was passed, then any explicit `-c/--capability` flags on top.
@@ -383,9 +500,10 @@ fn sexpr_string(s: &str) -> String {
 /// `--fmt` / `--fmt-check`: rewrite (or report on) each file's canonical
 /// form. Never returns.
 fn run_fmt(args: &Args, check_only: bool) -> ! {
+    use std::io::Write;
     let flag = if check_only { "--fmt-check" } else { "--fmt" };
     if args.script.is_empty() {
-        eprintln!("error: {flag} requires one or more files");
+        errln!("error: {flag} requires one or more files");
         std::process::exit(2);
     }
     // A minimal kernel is enough: formatting only needs the reader (to
@@ -398,13 +516,13 @@ fn run_fmt(args: &Args, check_only: bool) -> ! {
         let src = match fs::read_to_string(path) {
             Ok(s) => s,
             Err(e) => {
-                eprintln!("{path}: cannot read file: {e}");
+                errln!("{path}: cannot read file: {e}");
                 hard_error = true;
                 continue;
             }
         };
         if let Err(e) = lamedh::reader::read_all(&src, &env) {
-            eprintln!("{path}: {e}");
+            errln!("{path}: {e}");
             hard_error = true;
             continue;
         }
@@ -414,16 +532,55 @@ fn run_fmt(args: &Args, check_only: bool) -> ! {
         }
         changed = true;
         if !check_only && let Err(e) = fs::write(path, &formatted) {
-            eprintln!("{path}: cannot write file: {e}");
+            errln!("{path}: cannot write file: {e}");
             hard_error = true;
             continue;
         }
-        println!("{path}");
+        let _ = writeln!(std::io::stdout(), "{path}");
     }
     if hard_error {
         std::process::exit(2);
     }
     std::process::exit(if check_only && changed { 1 } else { 0 });
+}
+
+/// The startup world: the Prelude, the standard startup (KERNEL.md, "Standard
+/// startup"), or `--naked` for less, plus each `--library` (`all` = the whole standard library, loaded in
+/// its canonical order). Uses the `_fresh` constructors: the CLI builds
+/// exactly one environment per process, so the per-thread prototype cache
+/// would only add a fork pass. Exits with status 2 if a library cannot load.
+fn boot_environment(args: &Args) -> Shared<Environment> {
+    let all = args.libraries.iter().any(|l| l.eq_ignore_ascii_case("all"));
+    let only_prelude = args
+        .libraries
+        .iter()
+        .all(|l| l.eq_ignore_ascii_case("prelude"));
+    if args.naked && !only_prelude {
+        errln!("error: --library needs require, which --naked does not load");
+        std::process::exit(2);
+    }
+    let env = if args.naked {
+        Environment::naked()
+    } else if all {
+        Environment::with_stdlib_fresh()
+    } else {
+        Environment::with_prelude_fresh()
+    };
+    for library in args
+        .libraries
+        .iter()
+        .filter(|l| !l.eq_ignore_ascii_case("all"))
+    {
+        if let Err(e) = lamedh::require_module(library, &env) {
+            // LispError's Display already carries an "Error: " prefix; strip
+            // it so the CLI message has exactly one.
+            let msg = e.to_string();
+            let msg = msg.strip_prefix("Error: ").unwrap_or(&msg);
+            errln!("error: --library {library}: {msg}");
+            std::process::exit(2);
+        }
+    }
+    env
 }
 
 /// `--test`: load the given files/directories, run every registered test,
@@ -433,18 +590,25 @@ fn run_test(args: &Args) -> ! {
         "human" => false,
         "sexpr" => true,
         other => {
-            eprintln!("error: unknown --error-format '{other}' (expected 'human' or 'sexpr')");
+            errln!("error: unknown --error-format '{other}' (expected 'human' or 'sexpr')");
             std::process::exit(2);
         }
     };
     if args.script.is_empty() {
-        eprintln!("error: --test requires one or more files or directories");
+        errln!("error: --test requires one or more files or directories");
         std::process::exit(2);
     }
 
-    // Script-mode semantics: a full stdlib world with every capability on
-    // (a test file is just another script), same as batch script/-s mode.
-    let env = Environment::with_stdlib_fresh();
+    // Script-mode semantics: the same startup world as batch script/-s mode,
+    // with every capability on (a test file is just another script), plus
+    // the testing library `--test` runs (DEFTEST, the assertions).
+    let env = boot_environment(args);
+    if !args.naked
+        && let Err(e) = lamedh::require_module("testing", &env)
+    {
+        errln!("error: --test could not load the testing library: {e}");
+        std::process::exit(2);
+    }
     grant_capabilities(args, &env);
 
     for path in &args.script {
@@ -456,7 +620,7 @@ fn run_test(args: &Args) -> ! {
     let outcomes = match test_runner::run_registered_tests(&env) {
         Ok(o) => o,
         Err(e) => {
-            eprintln!("{}", lamedh::format_error_with_backtrace(&e, &env));
+            errln!("{}", lamedh::format_error_with_backtrace(&e, &env));
             std::process::exit(2);
         }
     };
@@ -465,17 +629,17 @@ fn run_test(args: &Args) -> ! {
     for o in outcomes.iter().filter(|o| !o.passed) {
         let message = o.message.as_deref().unwrap_or("");
         if sexpr {
-            println!(
+            outln!(
                 "((test . {}) (status . fail) (message . {}))",
                 sexpr_string(&o.name),
                 sexpr_string(message),
             );
         } else {
-            println!("FAIL {}: {}", o.name, message);
+            outln!("FAIL {}: {}", o.name, message);
         }
     }
     let passed = outcomes.len() - failed;
-    println!("test result: {passed} passed; {failed} failed");
+    outln!("test result: {passed} passed; {failed} failed");
     std::process::exit(if failed == 0 { 0 } else { 1 });
 }
 
@@ -487,26 +651,32 @@ fn run_check(args: &Args) -> ! {
         "human" => false,
         "sexpr" => true,
         other => {
-            eprintln!("error: unknown --error-format '{other}' (expected 'human' or 'sexpr')");
+            errln!("error: unknown --error-format '{other}' (expected 'human' or 'sexpr')");
             std::process::exit(2);
         }
     };
     if args.script.is_empty() {
-        eprintln!("error: --check requires one or more files to check");
+        errln!("error: --check requires one or more files to check");
         std::process::exit(2);
     }
-    let findings = check::check_paths(&args.script);
+    // Check against the world the files run in: the Prelude (or --naked) plus each --library, and the libraries the files REQUIRE.
+    let env = boot_environment(args);
+    let findings = check::check_paths_in(&env, &args.script);
     for f in &findings {
         if sexpr {
-            println!("{}", f.to_sexpr());
+            outln!("{}", f.to_sexpr());
         } else {
-            println!("{}", f.to_human());
+            outln!("{}", f.to_human());
         }
     }
     std::process::exit(check::exit_code(&findings));
 }
 
 fn run(args: Args) {
+    // Before any mode evaluates anything: an unknown capability name is a
+    // usage error in plain, --test and --mcp modes alike (issue #822).
+    validate_capabilities(&args);
+
     // Before any mode builds an environment: the depth limit is per-thread,
     // and this is the interpreter thread (issue #520).
     if let Some(n) = args.max_depth {
@@ -540,7 +710,7 @@ fn run(args: Args) {
     // process, so `with_stdlib()`'s per-thread prototype cache would only
     // add a fork pass and retain a second copy of the world for the life of
     // the process. The result is identical either way.
-    let env = Environment::with_stdlib_fresh();
+    let env = boot_environment(&args);
 
     // By default every capability is on — the CLI is a developer tool, not
     // a sandbox.  `--sandbox` reverts to all-off, and `-c` can then grant
@@ -571,10 +741,12 @@ fn run(args: Args) {
         arm_fuel(args.fuel);
         let had_overflow = env.flag_set("OVERFLOW");
         if let Err(e) = load_file(&script_path, &env) {
-            eprintln!("{}", lamedh::format_error_with_backtrace(&e, &env));
+            exit_quietly_on_broken_pipe(&e);
+            errln!("{}", lamedh::format_error_with_backtrace(&e, &env));
             std::process::exit(1);
         }
         warn_on_overflow(&env, had_overflow);
+        skip_teardown(env);
         return;
     }
 
@@ -588,16 +760,18 @@ fn run(args: Args) {
             match eval_all(sexp, &env) {
                 Ok(results) => {
                     for r in results {
-                        println!("{}", printer::print(&r));
+                        outln!("{}", printer::print(&r));
                     }
                     warn_on_overflow(&env, had_overflow);
                 }
                 Err(e) => {
-                    eprintln!("{}", lamedh::format_error_with_backtrace(&e, &env));
+                    exit_quietly_on_broken_pipe(&e);
+                    errln!("{}", lamedh::format_error_with_backtrace(&e, &env));
                     std::process::exit(1);
                 }
             }
         }
+        skip_teardown(env);
         return;
     }
 
@@ -607,14 +781,14 @@ fn run(args: Args) {
     let config = match rustyline::Config::builder().max_history_size(1000) {
         Ok(builder) => builder.build(),
         Err(e) => {
-            eprintln!("Failed to configure line editor: {e}");
+            errln!("Failed to configure line editor: {e}");
             std::process::exit(1);
         }
     };
     let mut rl = match rustyline::Editor::with_config(config) {
         Ok(editor) => editor,
         Err(e) => {
-            eprintln!("Failed to initialize line editor: {e}");
+            errln!("Failed to initialize line editor: {e}");
             std::process::exit(1);
         }
     };
@@ -625,8 +799,9 @@ fn run(args: Args) {
         let _ = rl.load_history(path);
     }
 
-    println!("Lamed (ל) Lisp 1.5");
-    println!("Press Ctrl+D or type (exit) to quit; Ctrl+C cancels the current input");
+    outln!("Lamedh (ל) {} — Lisp 1.5", env!("CARGO_PKG_VERSION"));
+    outln!("Type (help) for help (it loads the help library on first use)");
+    outln!("Press Ctrl+D or type (exit) to quit; Ctrl+C cancels the current input");
 
     // Multi-line input: lines accumulate in `buffer` until the form is
     // complete (balanced parens / closed strings), then the whole buffer is
@@ -664,30 +839,43 @@ fn run(args: Args) {
                 // Each accepted REPL line is one execution unit.
                 arm_fuel(args.fuel);
                 let had_overflow = env.flag_set("OVERFLOW");
-                match eval_all(&input, &env) {
+                let mut outcome = eval_all(&input, &env);
+                // The one autoload: a newcomer's first `(help)` loads the
+                // help library instead of reporting it unloaded (#833).
+                if let Err(e) = &outcome
+                    && is_unloaded_help_call(&input, e)
+                    && eval_all("(require 'help-system)", &env).is_ok()
+                {
+                    outln!("; loaded library HELP-SYSTEM");
+                    outcome = eval_all(&input, &env);
+                }
+                match outcome {
                     Ok(results) => {
                         for r in results {
-                            println!("{}", printer::print(&r));
+                            outln!("{}", printer::print(&r));
                         }
                     }
-                    Err(e) => println!("{}", lamedh::format_error_with_backtrace(&e, &env)),
+                    Err(e) => {
+                        exit_quietly_on_broken_pipe(&e);
+                        outln!("{}", lamedh::format_error_with_backtrace(&e, &env));
+                    }
                 }
                 warn_on_overflow(&env, had_overflow);
             }
             Err(ReadlineError::Interrupted) => {
                 if buffer.is_empty() {
-                    println!("Ctrl-C (press Ctrl-D or type (exit) to quit)");
+                    outln!("Ctrl-C (press Ctrl-D or type (exit) to quit)");
                 } else {
                     buffer.clear();
-                    println!("(input cancelled)");
+                    outln!("(input cancelled)");
                 }
             }
             Err(ReadlineError::Eof) => {
-                println!("Ctrl-D");
+                outln!("Ctrl-D");
                 break;
             }
             Err(err) => {
-                println!("Error: {err:?}");
+                outln!("Error: {err:?}");
                 break;
             }
         }
@@ -698,9 +886,40 @@ fn run(args: Args) {
     }
 }
 
+/// True when `input` is a call to `help` (the whole REPL line starts with
+/// `(help`, so re-evaluating it repeats no earlier side effect) and `err` is
+/// the unbound-variable error for `HELP`: the help library is not loaded yet.
+fn is_unloaded_help_call(input: &str, err: &lamedh::LispError) -> bool {
+    let lower = input.trim_start().to_ascii_lowercase();
+    let is_call = lower.strip_prefix("(help").is_some_and(|rest| {
+        rest.chars()
+            .next()
+            .is_none_or(|c| c.is_whitespace() || c == ')')
+    });
+    is_call
+        && matches!(err, lamedh::LispError::Generic(m)
+            if m.strip_prefix("unbound variable: HELP")
+                .is_some_and(|rest| rest.is_empty() || rest.starts_with(' ')))
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{symbol_completions, token_start};
+    use super::{is_unloaded_help_call, symbol_completions, token_start};
+
+    #[test]
+    fn help_autoload_matches_only_a_leading_unbound_help_call() {
+        let unbound = |m: &str| lamedh::LispError::Generic(m.to_string());
+        let e =
+            unbound("unbound variable: HELP — defined by library HELP-SYSTEM, which is not loaded");
+        assert!(is_unloaded_help_call("(help)", &e));
+        assert!(is_unloaded_help_call("  (HELP 'car)", &e));
+        assert!(!is_unloaded_help_call("(helper)", &e));
+        assert!(!is_unloaded_help_call("(progn (print 1) (help))", &e));
+        assert!(!is_unloaded_help_call(
+            "(help)",
+            &unbound("unbound variable: HELPER")
+        ));
+    }
 
     #[test]
     fn token_start_finds_identifier_boundary() {

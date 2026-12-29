@@ -35,13 +35,15 @@
 
 (deftest sf-macroexpand
   ;; MACROEXPAND returns the expansion of a macro call without evaluating it.
-  ;; DEFUN's expansion: bind the function, invalidate the lazy purity cache
+  ;; DEFUN's expansion: mark its own DEF so a typed edition is swapped by the
+  ;; compile attempt rather than retired by the DEF (#673), bind the function, invalidate the lazy purity cache
   ;; (cheap remprop), push the name onto the call-graph pending list (guarded
   ;; by BOUNDP), clear the stale call-graph entry (#230), attempt the quiet
   ;; one-door typed compilation, and return the name.
   (assert-equal
     (macroexpand '(defun foo (x) (+ x 1)))
     '(PROGN
+       (PUTP (QUOTE FOO) "$keep-typed-edition" (QUOTE DEFUN))
        (DEF FOO (LAMBDA (X) (+ X 1)))
        (REMPROP (QUOTE FOO) "pure-checked")
        (REMPROP (QUOTE FOO) "source-form")

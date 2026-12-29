@@ -15,5 +15,6 @@
                (:file "compile")
                (:file "extra")
                (:file "io")
+               (:file "prices")
                (:file "bootstrap")
                (:file "cli")))

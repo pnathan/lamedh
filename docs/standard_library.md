@@ -1,18 +1,31 @@
 # Standard Library
 
-This chapter documents the Lamedh standard library, which is loaded automatically at startup from the `lib/` directory.
+This chapter documents the Lamedh standard library: the Lisp files in `lib/`, embedded in the binary at compile time.
 
 ---
 
 ## Overview
 
 The standard library provides essential functions and macros that extend the
-built-in functionality. Files are loaded in numeric-prefix order. The Prelude
-(the stable general-purpose vocabulary) loads unconditionally; the optional
-modules are also loaded by the CLI's `with_stdlib()`, but an embedder using
-`with_prelude()` pulls them in on demand with `require` (see
-[Modules](manual/10-modules.md)). `src/lib.rs`'s crate-level doc comment holds
-the authoritative File/Tier/Requirable-as/Key-functions table.
+built-in functionality. It comes in three layers:
+
+- **Prelude** (the CLI's default world, `Environment::with_prelude()`): files
+  `00`-`06`, `08`, `12`-`18`, `21`, the portable checker `46` and the dispatch
+  protocols `29`. Every program can assume these, and nothing more.
+- **Libraries**: every other file. A library loads only when asked for, with
+  `(require 'name)` in the program or `--library name` (`-l`) on the command
+  line; nothing loads on first use. `--library all` (or
+  `Environment::with_stdlib()`) loads the whole standard library. The module
+  name is the filename without its number and extension (`json`, `http`,
+  `match`, `testing`, `instrument`, `help-data`, `typed-island`, ...).
+- **Naked** (`--naked`, `Environment::naked()`): no Lisp at all, only builtins
+  and special forms.
+
+Using a library name without loading it is an error that names the library:
+`unbound variable: JSON:PARSE — defined by library JSON, which is not loaded;
+add (require 'json) or run with --library json`. See
+[Modules](manual/10-modules.md) and `src/lib.rs` (`PRELUDE_SOURCES`,
+`OPTIONAL_MODULES`).
 
 | File | Contents |
 |------|----------|
@@ -45,7 +58,7 @@ the authoritative File/Tier/Requirable-as/Key-functions table.
 | `26-instrument.lisp` | `TRACE`, `TIME`, `STEP-COUNT` |
 | `27-modules.lisp` | `DEFMODULE`, `WITH-MODULE`, `IMPORT` |
 | `28-types.lisp` | Declared type table |
-| `29-protocols.lisp` | Typed protocols: `DEFPROTOCOL`, `DEFINSTANCE`, conformance |
+| `29-protocols.lisp` | Typed protocols: `DEFPROTOCOL`, `DEFINSTANCE`, conformance; part of the Prelude |
 | `30-text.lisp` | UTF-8 ↔ `Array<Char>` (`TEXT` module) |
 | `31-ports.lisp` | `PORTS` byte-stream module |
 | `32-base64.lisp` | Base64 codec |
@@ -56,11 +69,16 @@ the authoritative File/Tier/Requirable-as/Key-functions table.
 | `37-net.lisp` | DNS/address helpers (`NET`) |
 | `38-tcp.lisp` | TCP sockets (`TCP`) |
 | `39-udp.lisp` | UDP sockets (`UDP`) |
-| `40-http.lisp` | HTTP client (`HTTP`) |
+| `40-http.lisp` | HTTP/1.1 client and serial keep-alive server (`HTTP`); see `examples/http-server` |
 | `41-os.lisp` | OS/process/env integration (`OS`) |
 | `42-os-linux.lisp` | Linux-specific OS helpers |
 | `43-tls.lisp` | TLS sockets (`TLS`) |
 | `44-regex.lisp` | Regular expressions, RE2 semantics (`REGEX`) |
+| `45-hashtable.lisp` | A hash table written in pure Lamedh over `KERNEL.md` primitives (`HASHTABLE`) |
+| `46-hm-check.lisp` | The portable Hindley-Milner checker (`HM-SEE-TYPE`, `HM-AUDIT`, the compile gate); part of the Prelude, loaded before any record or variant |
+| `47-typed-island.lisp` | `TYPED-ISLAND`: which functions compile together, as a manifest for any host |
+| `48-elaborate.lisp` | `ELABORATE` (surface Lamedh to Lamedh Core terms), `CORE-EVAL`, the Core-subset selector; see [chapter 15](manual/15-lamedh-core.md) and [Lamedh Core](core.md) |
+| `49-host.lisp` | `HOST-CASE`, `HOST-FEATURE-P`: choosing code by host, over `(HOST-FEATURES)` |
 | `97-doc-renderer.lisp` | Help renderer |
 | `98-help-system.lisp` | `(HELP ...)` interface |
 | `99-help-data.lisp` | Structured help database |
@@ -120,6 +138,7 @@ Creates an association list from two parallel lists.
 Returns T if x is NIL.
 
 ```lisp
+; doc-test: skip
 (null nil)      ; => T
 (null '())      ; => T
 (null '(a))     ; => NIL
@@ -148,6 +167,7 @@ Concatenates two lists.
 Finds item in list; returns tail starting at match.
 
 ```lisp
+; doc-test: skip
 (member 'b '(a b c))        ; => (B C)
 (member 'x '(a b c))        ; => NIL
 (member '(1) '((1) (2)))    ; => ((1) (2))  ; Uses EQUAL
@@ -175,6 +195,7 @@ Returns number of elements in list.
 Returns list with elements in reverse order.
 
 ```lisp
+; doc-test: skip
 (reverse '(a b c))  ; => (C B A)
 (reverse nil)       ; => NIL
 ```
@@ -188,6 +209,7 @@ Returns list with elements in reverse order.
 Returns T if x is a cons cell.
 
 ```lisp
+; doc-test: skip
 (consp '(a b))      ; => T
 (consp nil)         ; => NIL
 ```
@@ -201,6 +223,7 @@ Returns T if x is a cons cell.
 Returns T if x is a list (cons or NIL).
 
 ```lisp
+; doc-test: skip
 (listp '(a b))      ; => T
 (listp nil)         ; => T
 (listp 'a)          ; => NIL
@@ -296,6 +319,7 @@ Tests structural equality recursively.
 Returns T if x equals 1.
 
 ```lisp
+; doc-test: skip
 (onep 1)    ; => T
 (onep 2)    ; => NIL
 ```
@@ -309,6 +333,7 @@ Returns T if x equals 1.
 Returns T if x is negative.
 
 ```lisp
+; doc-test: skip
 (minusp -5)  ; => T
 (minusp 0)   ; => NIL
 (minusp 5)   ; => NIL
@@ -393,6 +418,7 @@ Returns the absolute value of x.
 This file registers structured help records for built-in functions:
 
 ```lisp
+; doc-test: skip
 (register-doc 'list
   (list
     (cons 'NAME 'list)
@@ -402,6 +428,7 @@ This file registers structured help records for built-in functions:
 
 You can access these with:
 ```lisp
+; doc-test: skip
 (documentation 'list)  ; => "Constructs a list from its arguments."
 ```
 
@@ -409,46 +436,39 @@ You can access these with:
 
 ## Extending the Standard Library
 
-Add your own library files to `lib/`:
+The standard library is compiled into the binary, so a new file in `lib/`
+takes effect only when it is listed in `STDLIB_SOURCES` in `src/lib.rs` (and,
+for a library, in `OPTIONAL_MODULES`; for the core, in `CORE_FILES`). The
+order of `STDLIB_SOURCES` is the load order. A library file ends with
+`(provide 'name ...)` and starts with a `(require ...)` for each library it
+uses.
+
+Your own code does not need any of that. Load a file with `-i`, `load-file`
+or `include`, or register a Rust host source so that `(require 'name)` finds
+it:
 
 ```lisp
-;; lib/07-myutils.lisp
-(defun double (x)
-  "Double X."
-  (* x 2))
-
-(defun square (x)
-  "Square X."
-  (* x x))
+; doc-test: skip
+(load-file "mylib.lisp")
 ```
-
-Files are loaded in alphabetical order, so use numeric prefixes to control dependencies.
 
 ---
 
 ## Library Loading Details
 
-### Automatic Loading
-
-At startup, Lamedh:
+At startup the CLI:
 1. Creates the global environment with builtins
-2. Loads `prologue.lisp` (if present)
-3. Loads all `.lisp` files in `lib/` alphabetically
-4. Loads any files specified with `-i`
+2. Loads the Prelude (`PRELUDE_SOURCES`), or nothing with `--naked`
+3. Loads each `--library NAME` and its dependencies (`--library all` loads
+   everything)
+4. Loads any files given with `-i`, in order
 
-### Manual Loading
-
-```lisp
-(load-file "mylib.lisp")
-```
-
-### Load Order Matters
-
-If `02-cxr.lisp` depends on functions from `01-list.lisp`, the numbering ensures correct order.
+A library is loaded once: a second `(require 'name)` does nothing. `require`
+of an unknown name is an error that lists the available libraries.
 
 ---
 
-## Summary
+## Summary of `00`–`05`
 
 | Category | Functions |
 |----------|-----------|
@@ -465,3 +485,4 @@ If `02-cxr.lisp` depends on functions from `01-list.lisp`, the numbering ensures
 - [List Functions](functions/lists.md)
 - [Arithmetic Functions](functions/arithmetic.md)
 - [Predicates](functions/predicates.md)
+- [The Manual](manual/index.md), chapters 4, 8–14 and 16, for the libraries after `05`

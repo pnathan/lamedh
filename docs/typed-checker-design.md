@@ -29,11 +29,36 @@ wider type language and a second `resolve` target.
 
 ## 1. The boundary: Wand, fexpr, vau
 
-We cannot type the operative layer. Wand's triviality result: an operative
-(`$vau`, `defexpr`, anything that observes operand *syntax* or the caller
-*environment*) admits no useful type. Also outside: `eval`, `current-environment`,
-and **create-on-assign `setq`** (which mutates the lexical frame, defeating
-lexical typing).
+The checker does not type the operative layer: operatives (`$vau`, `defexpr`,
+anything that observes operand *syntax* or the caller *environment*), `eval`,
+`current-environment`, and **create-on-assign `setq`** (which mutates the
+lexical frame, defeating lexical typing) are outside it. This is a design choice
+for this checker, not a theorem.
+
+Wand's result ("The theory of fexprs is trivial", 1998) is about the
+*equational theory*: where any operator position may hold an operative that
+inspects its operands, two terms are contextually equivalent only if they are
+syntactically identical. That limits rewriting and optimization under an
+unknown operator. It does not show that operatives have no useful *types*. A
+type can describe what an operative does with its operands and its environment,
+and typed fragments recover non-trivial equivalences by excluding the
+hypothesis (an operator position that may be bound to an arbitrary operative).
+The open RFCs take that route:
+
+- #778 types environments as rows (`Env ρ`) and operands as code open over a
+  row (`Code ρ τ`), giving operatives principal types such as
+  `$if : ∀ρ a. (=> (Code ρ bool, Code ρ a, Code ρ a) ρ a)`, with `Any` kept as
+  the fallback for operatives that build forms;
+- #777 bounds what an operative may do with the caller's environment
+  (attenuated, second-class views), the precondition for #778's soundness;
+- #776 supplies the Kernel pieces both need (tail `eval`, `wrap`/`unwrap`,
+  operand parameter trees);
+- #808 consequence 3 proposes effect rows, including a `reflect` label for
+  environment access.
+
+Until those land, the checker behaves as described in the rest of this section.
+(Known defect: operands of untyped operative calls are currently elaborated as
+if they were evaluated arguments, #775.)
 
 The checker handles this exactly as the compiler does — **gradually**. Inference
 flows over the applicative island and degrades to a top type `Any` the moment a

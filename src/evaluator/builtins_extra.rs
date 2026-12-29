@@ -11,12 +11,7 @@ pub(super) fn rng_next() -> u64 {
     RNG_STATE.with(|cell| {
         let mut s = cell.get();
         if s == 0 {
-            use std::time::{SystemTime, UNIX_EPOCH};
-            s = SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .unwrap_or_default()
-                .as_nanos() as u64
-                | 1;
+            s = clock_seed();
         }
         s = s.wrapping_add(0x9E3779B97F4A7C15);
         cell.set(s);
@@ -25,6 +20,26 @@ pub(super) fn rng_next() -> u64 {
         z = (z ^ (z >> 27)).wrapping_mul(0x94D049BB133111EB);
         z ^ (z >> 31)
     })
+}
+
+/// The seed RANDOM starts from when RANDOM-SEED! was never called.
+#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+fn clock_seed() -> u64 {
+    use std::time::{SystemTime, UNIX_EPOCH};
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos() as u64
+        | 1
+}
+
+/// `wasm32-unknown-unknown` has no clock (`SystemTime::now` panics, which
+/// traps the instance), so RANDOM starts from a fixed seed there and the
+/// sequence repeats per instance. A host that wants a varying sequence calls
+/// `(random-seed! n)` with entropy of its own (#618).
+#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+fn clock_seed() -> u64 {
+    0x2545_F491_4F6C_DD1D
 }
 
 pub(super) fn rng_seed(seed: u64) {
@@ -46,7 +61,7 @@ pub(super) fn apply_symbol_op(
                 ));
             }
             let prop = match &args[1] {
-                LispVal::String(s) => s.clone(),
+                LispVal::String(s) => (**s).clone(),
                 LispVal::Symbol(s) => s.borrow().name.clone(),
                 _ => {
                     return Err(LispError::Generic(format!(
@@ -75,7 +90,7 @@ pub(super) fn apply_symbol_op(
                 ));
             }
             let prop = match &args[1] {
-                LispVal::String(s) => s.clone(),
+                LispVal::String(s) => (**s).clone(),
                 LispVal::Symbol(s) => s.borrow().name.clone(),
                 _ => {
                     return Err(LispError::Generic(format!(
@@ -86,7 +101,7 @@ pub(super) fn apply_symbol_op(
             };
             if let LispVal::Symbol(s) = &args[0] {
                 let val = args[2].clone();
-                s.borrow_mut().plist.insert(prop, val);
+                s.borrow_mut().plist.insert(prop.to_string(), val);
                 Ok(LispVal::Symbol(env.intern_symbol("T")))
             } else {
                 Err(LispError::Generic(format!(
@@ -129,6 +144,7 @@ pub(super) fn apply_io_op(
                 .lock()
                 .read_line(&mut line)
                 .map_err(|e| LispError::Generic(format!("Failed to read input: {}", e)))?;
+            super::prices::charge_text(&line)?;
             crate::reader::read_with_depth_limit(&line, env, env.reader_depth_limit())
                 .map_err(|e| LispError::Generic(format!("Failed to parse input: {}", e)))
         }
@@ -138,11 +154,8 @@ pub(super) fn apply_io_op(
                     "prin1 requires exactly one argument".to_string(),
                 ));
             }
-            print!("{}", crate::printer::print(&args[0]));
-            use std::io::{self, Write};
-            io::stdout()
-                .flush()
-                .map_err(|e| LispError::Generic(format!("Failed to flush output: {}", e)))?;
+            crate::host_stdout::write(format_args!("{}", crate::printer::print(&args[0])))?;
+            crate::host_stdout::flush()?;
             Ok(args[0].clone())
         }
         BuiltinFunc::Princ => {
@@ -152,21 +165,18 @@ pub(super) fn apply_io_op(
                 ));
             }
             let output = match &args[0] {
-                LispVal::String(s) => s.clone(),
+                LispVal::String(s) => (**s).clone(),
                 other => crate::printer::print(other),
             };
-            print!("{}", output);
-            use std::io::{self, Write};
-            io::stdout()
-                .flush()
-                .map_err(|e| LispError::Generic(format!("Failed to flush output: {}", e)))?;
+            crate::host_stdout::write(format_args!("{output}"))?;
+            crate::host_stdout::flush()?;
             Ok(args[0].clone())
         }
         BuiltinFunc::Terpri => {
             if !args.is_empty() {
                 return Err(LispError::Generic("terpri takes no arguments".to_string()));
             }
-            println!();
+            crate::host_stdout::write(format_args!("\n"))?;
             Ok(LispVal::Nil)
         }
         BuiltinFunc::Spaces => {
@@ -176,10 +186,12 @@ pub(super) fn apply_io_op(
                 ));
             }
             if let LispVal::Number(n) = &args[0] {
-                let n = (*n).max(0) as usize;
-                print!("{}", " ".repeat(n));
-                use std::io::Write;
-                let _ = std::io::stdout().flush();
+                let n = checked_size("spaces", (*n).max(0) as u64)?;
+                let mut blanks = crate::zeroed_buffer(n)
+                    .map_err(|e| LispError::Generic(format!("spaces: {e}")))?;
+                blanks.fill(b' ');
+                crate::host_stdout::write(format_args!("{}", String::from_utf8_lossy(&blanks)))?;
+                crate::host_stdout::flush()?;
                 Ok(LispVal::Nil)
             } else {
                 Err(LispError::Generic(format!(
@@ -216,7 +228,7 @@ pub(super) fn apply_error_op(
                 return Err(LispError::Signaled(Box::new(args[0].clone())));
             }
             let message = match &args[0] {
-                LispVal::String(s) => s.clone(),
+                LispVal::String(s) => (**s).clone(),
                 other => crate::printer::print(other),
             };
             // (error message [data]) — mirrors make-error: an optional single
@@ -273,11 +285,10 @@ pub(super) fn apply_list_processing(
             fn subst_helper(new: &LispVal, old: &LispVal, tree: &LispVal) -> LispVal {
                 if tree == old {
                     new.clone()
-                } else if let LispVal::Cons { car, cdr } = tree {
-                    LispVal::Cons {
-                        car: Shared::new(subst_helper(new, old, car)),
-                        cdr: Shared::new(subst_helper(new, old, cdr)),
-                    }
+                } else if let LispVal::Cons(cell) = tree {
+                    let car = &cell.car;
+                    let cdr = &cell.cdr;
+                    LispVal::cons(subst_helper(new, old, car), subst_helper(new, old, cdr))
                 } else {
                     tree.clone()
                 }
@@ -299,14 +310,13 @@ pub(super) fn apply_list_processing(
             // Helper function to look up a value in the alist
             fn lookup_in_alist(key: &LispVal, alist: &LispVal) -> Option<LispVal> {
                 let mut current = alist;
-                while let LispVal::Cons { car, cdr } = current {
-                    if let LispVal::Cons {
-                        car: pair_key,
-                        cdr: pair_val,
-                    } = &**car
-                        && **pair_key == *key
+                while let LispVal::Cons(cell) = current {
+                    let car = &cell.car;
+                    let cdr = &cell.cdr;
+                    if let LispVal::Cons(pair) = car
+                        && pair.car == *key
                     {
-                        return Some(pair_val.as_ref().clone());
+                        return Some(pair.cdr.clone());
                     }
                     current = cdr;
                 }
@@ -316,12 +326,11 @@ pub(super) fn apply_list_processing(
             // Recursive substitution helper
             fn sublis_helper(alist: &LispVal, tree: &LispVal) -> LispVal {
                 match tree {
-                    LispVal::Cons { car, cdr } => {
+                    LispVal::Cons(cell7) => {
+                        let car = &cell7.car;
+                        let cdr = &cell7.cdr;
                         // Recursively process both car and cdr
-                        LispVal::Cons {
-                            car: Shared::new(sublis_helper(alist, car)),
-                            cdr: Shared::new(sublis_helper(alist, cdr)),
-                        }
+                        LispVal::cons(sublis_helper(alist, car), sublis_helper(alist, cdr))
                     }
                     _ => {
                         // For atoms, try to find replacement in alist
@@ -348,18 +357,20 @@ pub(super) fn apply_list_processing(
             loop {
                 match alist {
                     LispVal::Nil => return Ok(LispVal::Nil),
-                    LispVal::Cons { car, cdr } => {
-                        if let LispVal::Cons {
-                            car: pair_car,
-                            cdr: _,
-                        } = &**car
-                        {
-                            if **pair_car == *key {
-                                return Ok(car.as_ref().clone());
+                    LispVal::Cons(cell6) => {
+                        let car = &cell6.car;
+                        let cdr = &cell6.cdr;
+                        if let LispVal::Cons(cell5) = car {
+                            let pair_car = &cell5.car;
+                            if *pair_car == *key {
+                                return Ok(car.clone());
                             }
                         } else {
                             // Warn about malformed alist element
-                            eprintln!("Warning: ASSOC skipping non-cons alist element: {:?}", car);
+                            crate::host_stdout::warn(format_args!(
+                                "Warning: ASSOC skipping non-cons alist element: {:?}",
+                                car
+                            ));
                         }
                         alist = cdr;
                     }
@@ -388,10 +399,11 @@ pub(super) fn apply_list_processing(
             loop {
                 match &current {
                     LispVal::Nil => break,
-                    LispVal::Cons { car: _, cdr } => {
+                    LispVal::Cons(cell4) => {
+                        let cdr = &cell4.cdr;
                         let applied = apply(func, &[current.clone()], env)?;
                         result.push(applied);
-                        current = cdr.as_ref().clone();
+                        current = cdr.clone();
                     }
                     other => {
                         return Err(LispError::Generic(format!(
@@ -422,9 +434,11 @@ pub(super) fn apply_list_processing(
                 for cur in currents.iter_mut() {
                     match cur {
                         LispVal::Nil => break 'outer,
-                        LispVal::Cons { car, cdr } => {
-                            row.push(car.as_ref().clone());
-                            *cur = cdr.as_ref();
+                        LispVal::Cons(cell3) => {
+                            let car = &cell3.car;
+                            let cdr = &cell3.cdr;
+                            row.push(car.clone());
+                            *cur = cdr;
                         }
                         other => {
                             return Err(LispError::Generic(format!(
@@ -437,56 +451,6 @@ pub(super) fn apply_list_processing(
                 result.push(apply(func, &row, env)?);
             }
             Ok(vec_to_list(result))
-        }
-        BuiltinFunc::Rplaca => {
-            // RPLACA: Replace the CAR of a cons cell
-            // (RPLACA cons new-car)
-            // IMPORTANT: This implementation returns a NEW cons cell rather than
-            // modifying the original. This is a FUNCTIONAL approach that prevents
-            // circular list creation, avoiding potential infinite loops in list
-            // traversal operations. Circular lists are therefore NOT possible in
-            // this implementation, which is an intentional safety feature.
-            if args.len() != 2 {
-                return Err(LispError::Generic(
-                    "rplaca requires exactly two arguments".to_string(),
-                ));
-            }
-            if let LispVal::Cons { car: _, cdr } = &args[0] {
-                Ok(LispVal::Cons {
-                    car: Shared::new(args[1].clone()),
-                    cdr: cdr.clone(),
-                })
-            } else {
-                Err(LispError::Generic(format!(
-                    "RPLACA: expected a cons cell as its first argument, got {}",
-                    err_val(&args[0])
-                )))
-            }
-        }
-        BuiltinFunc::Rplacd => {
-            // RPLACD: Replace the CDR of a cons cell
-            // (RPLACD cons new-cdr)
-            // IMPORTANT: This implementation returns a NEW cons cell rather than
-            // modifying the original. This is a FUNCTIONAL approach that prevents
-            // circular list creation, avoiding potential infinite loops in list
-            // traversal operations. Circular lists are therefore NOT possible in
-            // this implementation, which is an intentional safety feature.
-            if args.len() != 2 {
-                return Err(LispError::Generic(
-                    "rplacd requires exactly two arguments".to_string(),
-                ));
-            }
-            if let LispVal::Cons { car, cdr: _ } = &args[0] {
-                Ok(LispVal::Cons {
-                    car: car.clone(),
-                    cdr: Shared::new(args[1].clone()),
-                })
-            } else {
-                Err(LispError::Generic(format!(
-                    "RPLACD: expected a cons cell as its first argument, got {}",
-                    err_val(&args[0])
-                )))
-            }
         }
         _ => Err(LispError::Generic(
             "Not a list processing operation".to_string(),
@@ -574,8 +538,15 @@ pub(super) fn apply_bitwise_op(
                 } else if *shift < 0 {
                     Ok(LispVal::Number(n >> (-shift)))
                 } else {
-                    // shift is in [0, 63]; wrapping_shl never panics here
-                    Ok(LispVal::Number(n.wrapping_shl(*shift as u32)))
+                    // shift is in [0, 63]; wrapping_shl never panics here.
+                    // Like `ash`, set OVERFLOW exactly when bits are lost,
+                    // i.e. the arithmetic shift back does not recover `n`
+                    // (#802).
+                    let result = n.wrapping_shl(*shift as u32);
+                    if (result >> (*shift as u32)) != *n {
+                        env.set_flag("OVERFLOW");
+                    }
+                    Ok(LispVal::Number(result))
                 }
             } else {
                 Err(LispError::Generic(format!(
@@ -605,8 +576,9 @@ pub(super) fn apply_new_list_ops(
                 ));
             }
             let mut current = &args[0];
-            while let LispVal::Cons { car: _, cdr } = current {
-                if **cdr == LispVal::Nil {
+            while let LispVal::Cons(cell4) = current {
+                let cdr = &cell4.cdr;
+                if *cdr == LispVal::Nil {
                     return Ok(current.clone());
                 }
                 current = cdr;
@@ -629,14 +601,16 @@ pub(super) fn apply_new_list_ops(
             };
             let mut current = &args[1];
             for _ in 0..n {
-                if let LispVal::Cons { car: _, cdr } = current {
+                if let LispVal::Cons(cell3) = current {
+                    let cdr = &cell3.cdr;
                     current = cdr;
                 } else {
                     return Ok(LispVal::Nil);
                 }
             }
-            if let LispVal::Cons { car, cdr: _ } = current {
-                Ok(car.as_ref().clone())
+            if let LispVal::Cons(cell2) = current {
+                let car = &cell2.car;
+                Ok(car.clone())
             } else {
                 Ok(LispVal::Nil)
             }
@@ -657,8 +631,9 @@ pub(super) fn apply_new_list_ops(
             };
             let mut current = args[1].clone();
             for _ in 0..n {
-                if let LispVal::Cons { car: _, cdr } = current {
-                    current = cdr.as_ref().clone();
+                if let LispVal::Cons(cell1) = &current {
+                    let cdr = &cell1.cdr;
+                    current = cdr.clone();
                 } else {
                     return Ok(LispVal::Nil);
                 }
@@ -736,6 +711,8 @@ pub(super) fn apply_new_numeric_ops(
                         Ok(LispVal::Nil)
                     }
                 }
+                LispVal::Float32(f) if *f > 0.0 => Ok(LispVal::Symbol(env.intern_symbol("T"))),
+                LispVal::Float32(_) => Ok(LispVal::Nil),
                 LispVal::Float(f) => {
                     if *f > 0.0 {
                         Ok(LispVal::Symbol(env.intern_symbol("T")))
@@ -794,8 +771,15 @@ pub(super) fn apply_new_numeric_ops(
                 ));
             }
             match &args[0] {
-                LispVal::Number(n) => Ok(LispVal::Number(n + 1)),
+                LispVal::Number(n) => Ok(LispVal::Number(match n.checked_add(1) {
+                    Some(v) => v,
+                    None => {
+                        env.set_flag("OVERFLOW");
+                        n.wrapping_add(1)
+                    }
+                })),
                 LispVal::Float(f) => Ok(LispVal::Float(f + 1.0)),
+                LispVal::Float32(f) => Ok(LispVal::Float32(f + 1.0)),
                 _ => Err(LispError::Generic(format!(
                     "ADD1: expected a number, got {}",
                     err_val(&args[0])
@@ -809,8 +793,15 @@ pub(super) fn apply_new_numeric_ops(
                 ));
             }
             match &args[0] {
-                LispVal::Number(n) => Ok(LispVal::Number(n - 1)),
+                LispVal::Number(n) => Ok(LispVal::Number(match n.checked_sub(1) {
+                    Some(v) => v,
+                    None => {
+                        env.set_flag("OVERFLOW");
+                        n.wrapping_sub(1)
+                    }
+                })),
                 LispVal::Float(f) => Ok(LispVal::Float(f - 1.0)),
+                LispVal::Float32(f) => Ok(LispVal::Float32(f - 1.0)),
                 _ => Err(LispError::Generic(format!(
                     "SUB1: expected a number, got {}",
                     err_val(&args[0])
@@ -891,6 +882,8 @@ pub(super) fn apply_type_predicates(
                 | LispVal::Fexpr(_)
                 | LispVal::Native(_)
                 | LispVal::Vau(_)
+                | LispVal::Wrapped(_)
+                | LispVal::Unwrapped(_)
         ),
         BuiltinFunc::Macrop => matches!(arg, LispVal::Macro(_)),
         BuiltinFunc::Arrayp => matches!(arg, LispVal::Array(_) | LispVal::TypedArray(_)),
@@ -902,6 +895,87 @@ pub(super) fn apply_type_predicates(
         Ok(LispVal::Symbol(env.intern_symbol("T")))
     } else {
         Ok(LispVal::Nil)
+    }
+}
+
+/// The function that the first argument of `FUNCALL` or `APPLY` names: a
+/// symbol is looked up, anything else is itself.
+pub(super) fn function_designator(
+    f: &LispVal,
+    env: &Shared<Environment>,
+) -> Result<LispVal, LispError> {
+    match f {
+        LispVal::Symbol(s) => env.get(&s.borrow().name).ok_or_else(|| {
+            let name = &s.borrow().name;
+            let suffix = crate::teaching_errors::removed_mutator_suffix(name);
+            LispError::Generic(format!("Function not found: {name}{suffix}"))
+        }),
+        other => Ok(other.clone()),
+    }
+}
+
+/// `(wrap operative [view])`: the applicative that evaluates its operands and
+/// hands the values to `operative` (#776). An operative that receives its
+/// caller's environment is accepted only under the view `:read`, so a form
+/// that reads as a function call cannot reach the caller's variables unless
+/// its definition says so. `wrap` undoes `unwrap`.
+fn wrap(args: &[LispVal]) -> Result<LispVal, LispError> {
+    let read = match args {
+        [_] => false,
+        [_, LispVal::Symbol(s)] if s.borrow().name == ":IGNORE" => false,
+        [_, LispVal::Symbol(s)] if s.borrow().name == ":READ" => true,
+        [_, view] => {
+            return Err(LispError::Generic(format!(
+                "WRAP: the environment view must be :ignore or :read, got {}",
+                err_val(view)
+            )));
+        }
+        _ => {
+            return Err(LispError::Generic(
+                "wrap takes an operative and an optional environment view".to_string(),
+            ));
+        }
+    };
+    match &args[0] {
+        LispVal::Unwrapped(func) => Ok((**func).clone()),
+        LispVal::Vau(v) if v.receives_environment() && !read => Err(LispError::Generic(
+            "WRAP: this operative receives its caller's environment; name its environment \
+             parameter #ignore, or allow it with (wrap operative :read)"
+                .to_string(),
+        )),
+        LispVal::Vau(_) | LispVal::Fexpr(_) => Ok(LispVal::Wrapped(Shared::new(args[0].clone()))),
+        other => Err(LispError::Generic(format!(
+            "WRAP: expected an operative, got {}",
+            err_val(other)
+        ))),
+    }
+}
+
+/// `(unwrap applicative)`: the operative that a wrapped applicative was made
+/// from, or an operative that applies a function to its operands unevaluated
+/// (#776).
+fn unwrap(args: &[LispVal]) -> Result<LispVal, LispError> {
+    let [func] = args else {
+        return Err(LispError::Generic(
+            "unwrap requires exactly one argument".to_string(),
+        ));
+    };
+    match func {
+        LispVal::Wrapped(op) => Ok((**op).clone()),
+        LispVal::Lambda(_) | LispVal::Builtin(_) | LispVal::Native(_) => {
+            Ok(LispVal::Unwrapped(Shared::new(func.clone())))
+        }
+        LispVal::Struct(s) if matches!(&*s.type_name, "SOME" | "NONE") => {
+            Err(LispError::Generic(format!(
+                "UNWRAP: expected an applicative, got {} (use unwrap-option for the value in \
+                 an Option)",
+                err_val(func)
+            )))
+        }
+        other => Err(LispError::Generic(format!(
+            "UNWRAP: expected an applicative, got {}",
+            err_val(other)
+        ))),
     }
 }
 
@@ -919,16 +993,11 @@ pub(super) fn apply_function_ops(
                     "funcall requires at least one argument".to_string(),
                 ));
             }
-            // If the first arg is a symbol, look it up to get the function
-            let func = match &args[0] {
-                LispVal::Symbol(s) => env.get(&s.borrow().name).ok_or_else(|| {
-                    LispError::Generic(format!("Function not found: {}", s.borrow().name))
-                })?,
-                other => other.clone(),
-            };
-            let func_args = &args[1..];
-            apply(&func, func_args, env)
+            let func = function_designator(&args[0], env)?;
+            apply(&func, &args[1..], env)
         }
+        BuiltinFunc::Wrap => wrap(args),
+        BuiltinFunc::Unwrap => unwrap(args),
         BuiltinFunc::Macroexpand => {
             if args.len() != 1 {
                 return Err(LispError::Generic(
@@ -936,12 +1005,12 @@ pub(super) fn apply_function_ops(
                 ));
             }
             let form = &args[0];
-            if let LispVal::Cons { car, cdr } = form
-                && let LispVal::Symbol(s) = &**car
-                && let Some(LispVal::Macro(m)) = env.get(&s.borrow().name)
+            if let LispVal::Cons(c) = form
+                && let LispVal::Symbol(s) = &c.car
+                && let Some(LispVal::Macro(ref m)) = env.get(&s.borrow().name)
             {
-                let macro_args = list_to_vec_ctx(cdr, "MACROEXPAND")?;
-                return expand_macro(&m, &macro_args, env);
+                let macro_args = list_to_vec_ctx(&c.cdr, "MACROEXPAND")?;
+                return expand_macro(m, &macro_args, env);
             }
             // Not a macro call, return as-is
             Ok(form.clone())

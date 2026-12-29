@@ -66,6 +66,8 @@ pub enum FindingKind {
     UnboundFunction,
     /// A call to a statically-known function cannot match its arity.
     ArityMismatch,
+    /// A call of a macro that the file defines only later.
+    MacroBeforeDefinition,
     /// The file could not be read from disk.
     FileError,
 }
@@ -77,6 +79,7 @@ impl FindingKind {
             FindingKind::ParseError => "parse-error",
             FindingKind::UnboundFunction => "unbound-function",
             FindingKind::ArityMismatch => "arity-mismatch",
+            FindingKind::MacroBeforeDefinition => "macro-before-definition",
             FindingKind::FileError => "file-error",
         }
     }
@@ -415,7 +418,8 @@ fn param_names(params: &[LispVal]) -> Vec<String> {
                     out.push(n);
                 }
             }
-            LispVal::Cons { car, .. } => {
+            LispVal::Cons(cell) => {
+                let car = &cell.car;
                 if let Some(n) = sym_name(car) {
                     out.push(n);
                 }
@@ -434,19 +438,109 @@ fn param_names(params: &[LispVal]) -> Vec<String> {
 fn field_name(spec: &LispVal) -> Option<String> {
     match spec {
         LispVal::Symbol(_) => sym_name(spec),
-        LispVal::Cons { car, .. } => sym_name(car),
+        LispVal::Cons(cell) => {
+            let car = &cell.car;
+            sym_name(car)
+        }
         _ => None,
     }
 }
 
 /// `true` for a record section keyword clause like `(:invariant …)`.
 fn is_record_section(part: &LispVal) -> bool {
-    if let LispVal::Cons { car, .. } = part
-        && let Some(head) = sym_name(car)
+    if let LispVal::Cons(c) = part
+        && let Some(head) = sym_name(&c.car)
     {
         return head.starts_with(':');
     }
     false
+}
+
+/// The arity spelled by a `declare-host` second operand: `N`, or `(MIN MAX)`
+/// where `MAX` is an integer or `nil` (unbounded). Anything else is ignored
+/// (the name is still declared bound; calls are just not arity-checked).
+fn host_arity(v: &LispVal) -> Option<FnArity> {
+    match v {
+        LispVal::Number(n) if *n >= 0 => Some(FnArity {
+            min: *n as usize,
+            max: Some(*n as usize),
+        }),
+        LispVal::Cons(_) => {
+            let parts = as_vec(v)?;
+            let min = match parts.first()? {
+                LispVal::Number(n) if *n >= 0 => *n as usize,
+                _ => return None,
+            };
+            let max = match parts.get(1) {
+                Some(LispVal::Number(m)) if *m >= min as i64 => Some(*m as usize),
+                Some(LispVal::Nil) | None => None,
+                _ => return None,
+            };
+            Some(FnArity { min, max })
+        }
+        _ => None,
+    }
+}
+
+/// The names that `forms` use only as macros defined further down: every name
+/// whose first definition is a top-level `DEFMACRO`. A name that an earlier
+/// form defines, or mentions other than as the head of a call, may have
+/// another value until then and is left out.
+fn later_macros(forms: &[(LispVal, usize)]) -> HashSet<String> {
+    fn walk(form: &LispVal, seen: &mut HashSet<String>, macros: &mut HashSet<String>) {
+        let items = as_vec(form).unwrap_or_default();
+        match items.first().and_then(sym_name).as_deref() {
+            Some("DEFMACRO") => {
+                if let Some(name) = items.get(1).and_then(sym_name)
+                    && !seen.contains(&name)
+                {
+                    macros.insert(name);
+                }
+                // The macro body may define names too.
+                items.iter().skip(2).for_each(|f| mentions(f, seen));
+            }
+            Some("PROGN") => items[1..].iter().for_each(|f| walk(f, seen, macros)),
+            None => mentions(form, seen),
+            Some(_) => {
+                let mut defs = Definitions::new();
+                collect_defs(form, &mut defs);
+                seen.extend(defs.names);
+                mentions(form, seen);
+                if sym_name(&items[0]).as_deref() == Some("DEFINE") {
+                    // (define ((name value) ...)), quoted or not.
+                    let pairs = items.get(1).and_then(as_vec).unwrap_or_default();
+                    let quoted = pairs.get(1).and_then(as_vec).unwrap_or_default();
+                    for pair in pairs.iter().chain(&quoted) {
+                        seen.extend(as_vec(pair).and_then(|p| sym_name(p.first()?)));
+                    }
+                }
+            }
+        }
+    }
+    /// Add every symbol in `form` that is not the head of a list.
+    fn mentions(form: &LispVal, seen: &mut HashSet<String>) {
+        let mut stack = vec![form];
+        while let Some(v) = stack.pop() {
+            let LispVal::Cons(list) = v else {
+                seen.extend(sym_name(v));
+                continue;
+            };
+            if matches!(list.car, LispVal::Cons(_)) {
+                stack.push(&list.car);
+            }
+            let mut rest = &list.cdr;
+            while let LispVal::Cons(c) = rest {
+                stack.push(&c.car);
+                rest = &c.cdr;
+            }
+            stack.push(rest);
+        }
+    }
+    let (mut seen, mut macros) = (HashSet::new(), HashSet::new());
+    for (form, _) in forms {
+        walk(form, &mut seen, &mut macros);
+    }
+    macros
 }
 
 /// Collect the names one top-level `form` introduces into `defs`.
@@ -463,7 +557,10 @@ fn collect_defs(form: &LispVal, defs: &mut Definitions) {
     let head_name = |v: &LispVal| -> Option<String> {
         match v {
             LispVal::Symbol(_) => sym_name(v),
-            LispVal::Cons { car, .. } => sym_name(car),
+            LispVal::Cons(cell) => {
+                let car = &cell.car;
+                sym_name(car)
+            }
             _ => None,
         }
     };
@@ -492,6 +589,20 @@ fn collect_defs(form: &LispVal, defs: &mut Definitions) {
                 }
             }
         }
+        // `(declare-host NAME [ARITY])` (#426): a host-registered native the
+        // checker cannot see. Bound and callable; with an ARITY (an integer
+        // N, or `(MIN MAX)` with `nil` for no upper bound) calls are
+        // arity-checked like a file-defined function.
+        "DECLARE-HOST" => {
+            if items.len() >= 2
+                && let Some(name) = head_name(&items[1])
+            {
+                defs.names.insert(name.clone());
+                if let Some(arity) = items.get(2).and_then(host_arity) {
+                    defs.functions.insert(name, arity);
+                }
+            }
+        }
         // Operator-introducing definitions we must never descend into.
         "DEFMACRO" | "DEFEXPR" | "DEFVAU" | "DEFINE-SYNTAX" => {
             if items.len() >= 2
@@ -507,6 +618,15 @@ fn collect_defs(form: &LispVal, defs: &mut Definitions) {
             if items.len() >= 2
                 && let Some(name) = head_name(&items[1])
             {
+                // An operative's operands are data.
+                if let Some(value) = items.get(2).and_then(as_vec)
+                    && matches!(
+                        value.first().and_then(sym_name).as_deref(),
+                        Some("VAU" | "$VAU" | "FEXPR" | "MACRO")
+                    )
+                {
+                    defs.opaque.insert(name.clone());
+                }
                 defs.names.insert(name);
             }
         }
@@ -656,7 +776,10 @@ fn collect_module_form_defs(module: &str, form: &LispVal, defs: &mut Definitions
     let head_name = |v: &LispVal| -> Option<String> {
         match v {
             LispVal::Symbol(_) => sym_name(v),
-            LispVal::Cons { car, .. } => sym_name(car),
+            LispVal::Cons(cell) => {
+                let car = &cell.car;
+                sym_name(car)
+            }
             _ => None,
         }
     };
@@ -836,6 +959,9 @@ struct Linter<'a> {
     /// "silence when we can't enumerate definitions" contract the checker
     /// already applies elsewhere (e.g. opaque macro/operative bodies).
     permissive: bool,
+    /// Macros this file defines after the form being walked. A call of one is
+    /// not expanded: it was elaborated as a function call (#814).
+    later_macros: HashSet<String>,
 }
 
 impl<'a> Linter<'a> {
@@ -873,7 +999,7 @@ impl<'a> Linter<'a> {
 
     /// Walk an expression in evaluated position.
     fn walk_expr(&mut self, form: &LispVal, locals: &HashSet<String>, line: usize) {
-        let LispVal::Cons { .. } = form else {
+        let LispVal::Cons(_) = form else {
             // Atoms (symbols, numbers, strings, …) in argument position are not
             // checked — see the module docs on unbound-variable suppression.
             return;
@@ -897,6 +1023,15 @@ impl<'a> Linter<'a> {
             return;
         }
 
+        if self.later_macros.contains(&op) && !locals.contains(&op) {
+            let message = format!(
+                "`{op}` is a macro defined further down; this call is read as a function \
+                 call and fails when it runs. Define the macro first"
+            );
+            self.push(line, FindingKind::MacroBeforeDefinition, Some(op), message);
+            return;
+        }
+
         // Definition/binding forms handled by name (some are macros, not
         // special forms, so they must be recognised here explicitly).
         match op.as_str() {
@@ -906,6 +1041,9 @@ impl<'a> Linter<'a> {
             }
             "DEFMACRO" | "DEFEXPR" | "DEFVAU" | "DEFINE-SYNTAX" => {
                 // Macro/operative body: never descend (arbitrary bindings).
+                if let Some(name) = items.get(1).and_then(sym_name) {
+                    self.later_macros.remove(&name);
+                }
                 return;
             }
             "WITH-MODULE" => {
@@ -948,7 +1086,9 @@ impl<'a> Linter<'a> {
             }
             OpClass::Unbound => {
                 let suffix =
-                    teaching_errors::teaching_suffix(&op, self.suggest_pool.iter().cloned());
+                    crate::boot::not_loaded_library_hint(&op, self.env).unwrap_or_else(|| {
+                        teaching_errors::teaching_suffix(&op, self.suggest_pool.iter().cloned())
+                    });
                 self.push(
                     line,
                     FindingKind::UnboundFunction,
@@ -1040,10 +1180,10 @@ impl<'a> Linter<'a> {
             return OpClass::Descend(None);
         }
         match self.env.get(op) {
-            Some(LispVal::Macro(_)) | Some(LispVal::Vau(_)) | Some(LispVal::Fexpr(_)) => {
-                OpClass::Opaque
-            }
-            Some(LispVal::Lambda(bx)) => {
+            Some(
+                LispVal::Macro(_) | LispVal::Vau(_) | LispVal::Fexpr(_) | LispVal::Unwrapped(_),
+            ) => OpClass::Opaque,
+            Some(LispVal::Lambda(ref bx)) => {
                 let arity = FnArity {
                     min: bx.params.len(),
                     max: if bx.rest_param.is_some() {
@@ -1169,7 +1309,8 @@ impl<'a> Linter<'a> {
                     if let Some(params) = as_vec(&items[1]) {
                         // Descend `&optional (x default)` default exprs too.
                         for p in &params {
-                            if let LispVal::Cons { cdr, .. } = p {
+                            if let LispVal::Cons(cell3) = p {
+                                let cdr = &cell3.cdr;
                                 for d in as_vec(cdr).unwrap_or_default() {
                                     self.walk_expr(&d, &inner, line);
                                 }
@@ -1217,7 +1358,9 @@ impl<'a> Linter<'a> {
                             LispVal::Symbol(s) => {
                                 inner.insert(s.borrow().name.clone());
                             }
-                            LispVal::Cons { car, cdr } => {
+                            LispVal::Cons(cell2) => {
+                                let car = &cell2.car;
+                                let cdr = &cell2.cdr;
                                 if let Some(v) = as_vec(cdr).and_then(|v| v.into_iter().next()) {
                                     self.walk_expr(&v, locals, line);
                                 }
@@ -1244,7 +1387,9 @@ impl<'a> Linter<'a> {
                             LispVal::Symbol(s) => {
                                 inner.insert(s.borrow().name.clone());
                             }
-                            LispVal::Cons { car, cdr } => {
+                            LispVal::Cons(cell1) => {
+                                let car = &cell1.car;
+                                let cdr = &cell1.cdr;
                                 if let Some(v) = as_vec(cdr).and_then(|v| v.into_iter().next()) {
                                     self.walk_expr(&v, &inner, line);
                                 }
@@ -1365,7 +1510,13 @@ fn read_forms(
     loop {
         current = reader::skip_ws(current);
         let form_offset = stripped.len() - current.len();
-        match reader::read_next(current, env) {
+        match reader::read_next_with_depth_limit_in_source(
+            src,
+            base_shift + form_offset,
+            current,
+            env,
+            reader::DEFAULT_READER_DEPTH,
+        ) {
             Ok(None) => return (forms, None),
             Ok(Some((val, rest))) => {
                 let (line, _col) = reader::position_of(src, base_shift + form_offset);
@@ -1387,6 +1538,67 @@ fn read_forms(
                 return (forms, Some(finding));
             }
         }
+    }
+}
+
+/// The embedded library a `(require 'name)` / `(require "name")` form names, uppercased; `None` for any other form or a non-embedded name
+/// (a disk module would run the user's own code, which `--check` never does).
+fn embedded_require_name(form: &LispVal) -> Option<String> {
+    let items = form.as_list_vec().ok()?;
+    let [head, arg] = items.as_slice() else {
+        return None;
+    };
+    match head {
+        LispVal::Symbol(s) if s.borrow().name == "REQUIRE" => {}
+        _ => return None,
+    }
+    let name = match arg {
+        LispVal::String(s) => s.to_string(),
+        _ => match arg.as_list_vec().ok()?.as_slice() {
+            [LispVal::Symbol(q), LispVal::Symbol(n)] if q.borrow().name == "QUOTE" => {
+                n.borrow().name.clone()
+            }
+            _ => return None,
+        },
+    }
+    .to_ascii_uppercase();
+    crate::boot::embedded_module_names()
+        .contains(&name.as_str())
+        .then_some(name)
+}
+
+/// Every embedded library named by a `(require 'name)` anywhere in `form`,
+/// including inside function bodies (a lazy `require` before the first use
+/// is a common pattern; loading it keeps the lint free of false positives).
+fn collect_embedded_requires(form: &LispVal, out: &mut Vec<String>, depth: usize) {
+    if depth > 256 {
+        return;
+    }
+    if let Some(name) = embedded_require_name(form) {
+        out.push(name);
+        return;
+    }
+    let mut cur = form;
+    while let LispVal::Cons(cell) = cur {
+        collect_embedded_requires(&cell.car, out, depth + 1);
+        cur = &cell.cdr;
+    }
+}
+
+fn require_embedded_libraries(
+    env: &Shared<Environment>,
+    parsed: &[(String, Vec<(LispVal, usize)>)],
+) {
+    let mut names = Vec::new();
+    for (_file, forms) in parsed {
+        for (form, _line) in forms {
+            collect_embedded_requires(form, &mut names, 0);
+        }
+    }
+    for name in names {
+        // A library that cannot load leaves its names unbound, which the
+        // lint reports where they are used.
+        let _ = crate::require_module(&name, env);
     }
 }
 
@@ -1413,6 +1625,11 @@ pub fn check_sources_in(env: &Shared<Environment>, sources: &[(String, String)])
         parsed.push((file.clone(), forms));
     }
 
+    // Load each embedded library a file names in a REQUIRE, so the
+    // file is checked against the world it will run in (no autoloading: a
+    // library call without its REQUIRE is an unbound function).
+    require_embedded_libraries(env, &parsed);
+
     // Pass 1: collect all definitions across all files (including qualified
     // with-module bodies and defmodule export lists).
     let mut defs = Definitions::new();
@@ -1436,8 +1653,29 @@ pub fn check_sources_in(env: &Shared<Environment>, sources: &[(String, String)])
     let mut suggest_pool = env.bound_symbol_names();
     suggest_pool.extend(defs.names.iter().cloned());
 
+    let macros: Vec<HashSet<String>> = parsed
+        .iter()
+        .map(|(_, forms)| {
+            let mut names = later_macros(forms);
+            names.retain(|n| !matches!(env.get(n), Some(LispVal::Macro(_))));
+            names
+        })
+        .collect();
+
     // Pass 2: lint each file.
-    for (file, forms) in &parsed {
+    for (i, (file, forms)) in parsed.iter().enumerate() {
+        // Which of several files loads first is not known here.
+        let elsewhere = |name: &String| {
+            macros
+                .iter()
+                .enumerate()
+                .any(|(j, names)| j != i && names.contains(name))
+        };
+        let later_macros = macros[i]
+            .iter()
+            .filter(|n| !elsewhere(n))
+            .cloned()
+            .collect();
         let mut linter = Linter {
             env,
             defs: &defs,
@@ -1446,6 +1684,7 @@ pub fn check_sources_in(env: &Shared<Environment>, sources: &[(String, String)])
             findings: Vec::new(),
             module_stack: Vec::new(),
             permissive: false,
+            later_macros,
         };
         for (form, line) in forms {
             linter.walk_toplevel(form, *line);
@@ -1459,6 +1698,14 @@ pub fn check_sources_in(env: &Shared<Environment>, sources: &[(String, String)])
 /// Check each path on disk. Files that cannot be read produce a `FileError`
 /// finding. Directories are **not** expanded — pass explicit file paths.
 pub fn check_paths(paths: &[String]) -> Vec<Finding> {
+    check_paths_in(&Environment::with_stdlib_fresh(), paths)
+}
+
+/// Like [`check_paths`] but against a caller-provided startup world: the
+/// CLI's `--check` passes the world the files would run in (the core plus
+/// any `--library`), and each file's top-level embedded `(require 'name)`
+/// forms are loaded into it before linting.
+pub fn check_paths_in(env: &Shared<Environment>, paths: &[String]) -> Vec<Finding> {
     let mut sources = Vec::new();
     let mut findings = Vec::new();
     for path in paths {
@@ -1475,7 +1722,7 @@ pub fn check_paths(paths: &[String]) -> Vec<Finding> {
             }),
         }
     }
-    findings.extend(check_sources(&sources));
+    findings.extend(check_sources_in(env, &sources));
     findings
 }
 
@@ -1568,6 +1815,32 @@ mod tests {
     fn quote_body_is_not_walked() {
         let f = check_one("(defun f () '(nonexistent-fn 1 2))\n");
         assert!(f.is_empty(), "{f:?}");
+    }
+
+    #[test]
+    fn a_macro_used_before_its_definition_is_reported() {
+        let kinds = |src: &str| check_one(src).iter().map(|f| f.kind).collect::<Vec<_>>();
+        assert_eq!(
+            kinds("(defun f (x) (mm x))\n(defmacro mm (x) x)\n(defun g (x) (mm x))\n"),
+            [FindingKind::MacroBeforeDefinition]
+        );
+        assert!(kinds("(defmacro mm (x) x)\n(defun f (x) (mm x))\n").is_empty());
+        // A local function of the same name, and a macro that exists already.
+        assert!(kinds("(defun f (mm) (mm 1))\n(defmacro mm (x) x)\n").is_empty());
+        assert!(kinds("(defun f (x) (when x 1))\n(defmacro when (x y) y)\n").is_empty());
+        // The name has another value before the macro is defined.
+        for first in [
+            "(defun mm (x) x)",
+            "(def mm (macro (x) x))",
+            "(define ((mm (lambda (x) x))))",
+            "(defmacro defm (n) `(defmacro ,n (x) x)) (defm mm)",
+            "(progn (defexpr mm (x) x))",
+        ] {
+            let src = format!("{first}\n(mm 1)\n(defmacro mm (x) x)\n");
+            assert!(kinds(&src).is_empty(), "{src}");
+        }
+        // The operands of an operative are data.
+        assert!(kinds("(def v (vau (o e) (car o)))\n(v (mm 1))\n(defmacro mm (x) x)\n").is_empty());
     }
 
     #[test]

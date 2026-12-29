@@ -496,9 +496,9 @@ fn check_type_infers_list_function() {
 
 #[test]
 fn check_type_catches_a_type_error() {
-    // Mixing element types in a list is a genuine type clash.
+    // `x` cannot be a number and a string.
     let env = Environment::with_stdlib();
-    eval_line("(defun bad (x) (list 1 x (+ x x) nil))", &env);
+    eval_line("(defun bad (x) (list (+ x 1) (concat x \"!\")))", &env);
     let out = eval_line("(check-type bad)", &env);
     assert!(out.to_lowercase().contains("type error"), "got: {out}");
 }

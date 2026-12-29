@@ -6,7 +6,6 @@ pub(super) fn apply_introspection(
     args: &[LispVal],
     env: &Shared<Environment>,
 ) -> Result<LispVal, LispError> {
-    use std::io::{self, Write};
     match op {
         BuiltinFunc::Describe => {
             if args.len() != 1 {
@@ -14,8 +13,8 @@ pub(super) fn apply_introspection(
                     "describe requires exactly one argument".to_string(),
                 ));
             }
-            print!("{}", describe_text(&args[0], env));
-            let _ = io::stdout().flush();
+            crate::host_stdout::write(format_args!("{}", describe_text(&args[0], env)))?;
+            crate::host_stdout::flush()?;
             Ok(LispVal::Symbol(env.intern_symbol("T")))
         }
         BuiltinFunc::SeeSource => {
@@ -28,9 +27,9 @@ pub(super) fn apply_introspection(
             let as_tree = args.len() == 2 && args[1] != LispVal::Nil;
             if as_tree {
                 let mut s = String::new();
-                render_form_tree(&form, 0, &mut s);
-                print!("{s}");
-                let _ = io::stdout().flush();
+                render_form_tree(&form, 0, &mut s, usize::MAX);
+                crate::host_stdout::write(format_args!("{s}"))?;
+                crate::host_stdout::flush()?;
                 Ok(LispVal::Symbol(env.intern_symbol("T")))
             } else {
                 Ok(form)
@@ -164,7 +163,7 @@ pub(super) fn apply_introspection(
             match env.jit_declare_scheme(&name, &args[1]) {
                 Ok(rendered) => {
                     let form =
-                        crate::reader::read(&rendered, env).unwrap_or(LispVal::String(rendered));
+                        crate::reader::read(&rendered, env).unwrap_or(LispVal::string(rendered));
                     Ok(form)
                 }
                 Err(e) => Err(LispError::Generic(format!("declare-type!: {e}"))),
@@ -186,15 +185,15 @@ pub(super) fn apply_introspection(
                 }
             };
             match env.jit_disassemble(&name) {
-                Some(text) => print!("{text}"),
+                Some(text) => crate::host_stdout::write(format_args!("{text}"))?,
                 None => {
-                    println!("{name} has no typed (JIT) edition — nothing to disassemble.");
-                    println!(
-                        "  (define one with (defun-typed (name ret) ((arg ty)...) body...) to jot it.)"
-                    );
+                    crate::host_stdout::write(format_args!(
+                        "{name} has no typed (JIT) edition — nothing to disassemble.\n  \
+                         (define one with (defun-typed (name ret) ((arg ty)...) body...) to jot it.)\n"
+                    ))?;
                 }
             }
-            let _ = io::stdout().flush();
+            crate::host_stdout::flush()?;
             Ok(LispVal::Symbol(env.intern_symbol("T")))
         }
         _ => Err(LispError::Generic(
@@ -265,13 +264,17 @@ pub(super) fn describe_kind(val: &LispVal) -> &'static str {
         LispVal::Fexpr(_) => "a fexpr (unevaluated-argument operative)",
         LispVal::Macro(_) => "a macro",
         LispVal::Vau(_) => "a vau operative",
+        LispVal::Wrapped(_) => "an applicative made by WRAP (function)",
+        LispVal::Unwrapped(_) => "an operative made by UNWRAP",
+        LispVal::Code(_) => "compiled code",
         LispVal::Native(_) => "a host-native function",
         LispVal::Number(_) => "bound to an integer",
         LispVal::Float(_) => "bound to a float",
+        LispVal::Float32(_) => "bound to a float32",
         LispVal::Char(_) => "bound to a character",
         LispVal::String(_) => "bound to a string",
         LispVal::Symbol(_) => "bound to a symbol",
-        LispVal::Cons { .. } => "bound to a list",
+        LispVal::Cons(_) => "bound to a list",
         LispVal::Nil => "bound to NIL (the empty list / false)",
         LispVal::HashTable(_) => "bound to a hash table",
         LispVal::Array(_) => "bound to an array",
@@ -307,6 +310,17 @@ pub(super) fn push_value_detail(out: &mut String, val: &LispVal) {
             "  Operands: {}, Environment: {}\n",
             v.operands_param, v.env_param
         )),
+        LispVal::Wrapped(op) => out.push_str(&format!(
+            "  Of: {}, Environment view: {}\n",
+            describe_kind(op),
+            match &**op {
+                LispVal::Vau(v) if v.receives_environment() => ":READ",
+                _ => ":IGNORE",
+            }
+        )),
+        LispVal::Unwrapped(func) => {
+            out.push_str(&format!("  Of: {}\n", describe_kind(func)));
+        }
         LispVal::Error(e) => out.push_str(&format!("  Message: {}\n", e.message)),
         LispVal::Array(a) => out.push_str(&format!("  Length: {}\n", a.borrow().len())),
         LispVal::TypedArray(a) => out.push_str(&format!(
@@ -322,10 +336,11 @@ pub(super) fn push_value_detail(out: &mut String, val: &LispVal) {
         // Self-representing scalars/aggregates: show the value itself.
         LispVal::Number(_)
         | LispVal::Float(_)
+        | LispVal::Float32(_)
         | LispVal::Char(_)
         | LispVal::String(_)
         | LispVal::Symbol(_)
-        | LispVal::Cons { .. } => {
+        | LispVal::Cons(_) => {
             out.push_str(&format!("  Value: {}\n", crate::printer::print(val)));
         }
         _ => {}
@@ -394,10 +409,10 @@ pub(super) fn param_list_form(
 /// Splice a closure body into its top-level forms. Multi-form bodies are stored
 /// wrapped in `(PROGN ...)`; a single-form body is returned as one element.
 pub(super) fn body_forms(body: &LispVal) -> Vec<LispVal> {
-    if let LispVal::Cons { car, cdr } = body
-        && let LispVal::Symbol(s) = &**car
+    if let LispVal::Cons(c) = body
+        && let LispVal::Symbol(s) = &c.car
         && s.borrow().name == "PROGN"
-        && let Ok(forms) = list_to_vec_ctx(cdr, "PROGN body")
+        && let Ok(forms) = list_to_vec_ctx(&c.cdr, "PROGN body")
     {
         return forms;
     }
@@ -445,14 +460,18 @@ pub(super) fn reconstruct_source(val: &LispVal, env: &Shared<Environment>) -> Op
 
 /// Render `form` as an indented tree of forms. Lists whose elements are all
 /// atoms are kept on one line; lists containing sub-lists are expanded.
-pub(super) fn render_form_tree(form: &LispVal, depth: usize, out: &mut String) {
+/// Rendering stops once `out` is longer than `limit` bytes.
+pub(super) fn render_form_tree(form: &LispVal, depth: usize, out: &mut String, limit: usize) {
+    if out.len() > limit {
+        return;
+    }
     let pad = "  ".repeat(depth);
-    if let LispVal::Cons { .. } = form {
+    if let LispVal::Cons(_) = form {
         match list_to_vec_ctx(form, "form tree") {
-            Ok(items) if items.iter().any(|i| matches!(i, LispVal::Cons { .. })) => {
+            Ok(items) if items.iter().any(|i| matches!(i, LispVal::Cons(_))) => {
                 out.push_str(&format!("{pad}(\n"));
                 for it in &items {
-                    render_form_tree(it, depth + 1, out);
+                    render_form_tree(it, depth + 1, out, limit);
                 }
                 out.push_str(&format!("{pad})\n"));
             }

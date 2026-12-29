@@ -192,3 +192,25 @@ fn sexpr_file_roundtrip_writes_and_reads_multiple_forms() {
     assert_eq!(read_out, "((1 2 3) \"hi\" FOO 4.5)");
     let _ = std::fs::remove_file(&path);
 }
+
+// ── FORMAT: a missing argument is an error, not NIL (#844) ──────────────────
+
+#[test]
+fn format_missing_argument_errors() {
+    let env = env_with_stdlib();
+    for (form, directive) in [
+        ("(format nil \"~a ~a\" 1)", "~a at position 3"),
+        ("(format t \"~d~%\")", "~d at position 0"),
+        ("(format nil \"~s\")", "~s at position 0"),
+    ] {
+        let out = eval_line(form, &env);
+        assert!(
+            out.contains(&format!(
+                "FORMAT: directive {directive} needs an argument, none left"
+            )),
+            "{form}: {out}"
+        );
+    }
+    // An explicit NIL argument is still printed.
+    assert_eq!(eval_line("(format nil \"~a\" nil)", &env), "\"()\"");
+}

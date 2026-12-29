@@ -74,7 +74,7 @@ fn census_batch2_hash_surface() {
         "0"
     );
     let out = eval_line("(delete-key (make-hash-table) 'x)", &e);
-    assert!(out.contains("Unbound"), "got: {out}");
+    assert!(out.contains("unbound variable"), "got: {out}");
 }
 
 #[test]

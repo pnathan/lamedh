@@ -16,8 +16,10 @@
 //! `examples_manifest_is_complete` guard fails loudly if a program is added
 //! to examples/ without a matching row.
 
+#[cfg(all(feature = "jit", feature = "concurrency"))]
 mod test_helpers;
 
+#[cfg(all(feature = "jit", feature = "concurrency"))]
 use test_helpers::env_with_stdlib;
 
 /// Run one example program to completion; panic (fail the test) on any error.
@@ -34,6 +36,12 @@ fn run_example(name: &str) {
         // Parity with the documented run commands: file-reading examples
         // are run with --capability READ-FS, and scripts always see *ARGV*.
         env.enable_feature("READ-FS");
+        // http-server's self-check also runs over a real loopback socket
+        // (ephemeral port on 127.0.0.1) when it can listen and connect.
+        if name == "http-server" {
+            env.enable_feature("NET-LISTEN");
+            env.enable_feature("NET-CONNECT");
+        }
         lamedh::eval_line("(def *ARGV* ())", &env);
         if let Err(e) = lamedh::load_file(&main, &env) {
             panic!("example {name} failed: {e:?}");
@@ -71,11 +79,13 @@ example_tests! {
     coin_change => "coin-change",
     collatz => "collatz",
     dijkstra => "dijkstra",
+    dynamic_scope => "dynamic-scope",
     fable => "fable",
     factorial => "factorial",
     fibonacci => "fibonacci",
     fizzbuzz => "fizzbuzz",
     game_of_life => "game-of-life",
+    http_server => "http-server",
     huffman => "huffman",
     knapsack => "knapsack",
     lamed_nebula => "lamed-nebula",
@@ -141,5 +151,50 @@ fn examples_manifest_is_complete() {
         on_disk.len() >= 50,
         "expected the 50-program classics suite, found {}",
         on_disk.len()
+    );
+}
+
+/// The single-file scripts directly under examples/ make the same promise as
+/// the classics: they load to the end with no error.
+#[cfg(all(feature = "jit", feature = "concurrency"))]
+const SCRIPT_EXAMPLES: &[&str] = &[
+    "defexpr_example.lisp",
+    "defmacro_example.lisp",
+    "dynamic_variables_examples.lisp",
+    "npcs.lisp",
+    "oo-patterns.lisp",
+    "overflow_flags.lisp",
+    "vau_and_fexpr_examples.lisp",
+];
+
+#[test]
+#[cfg(all(feature = "jit", feature = "concurrency"))]
+fn script_examples_run_to_completion() {
+    lamedh::with_large_stack(|| {
+        for name in SCRIPT_EXAMPLES {
+            let env = env_with_stdlib();
+            lamedh::eval_line("(def *ARGV* ())", &env);
+            if let Err(e) = lamedh::load_file(&format!("examples/{name}"), &env) {
+                panic!("example {name} failed: {e:?}");
+            }
+        }
+    });
+}
+
+/// Guard: every examples/*.lisp file has a row above.
+#[test]
+#[cfg(all(feature = "jit", feature = "concurrency"))]
+fn script_examples_list_is_complete() {
+    let mut on_disk: Vec<String> = std::fs::read_dir("examples")
+        .expect("examples/ exists")
+        .filter_map(|e| e.ok())
+        .map(|e| e.path())
+        .filter(|p| p.extension().is_some_and(|x| x == "lisp"))
+        .filter_map(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
+        .collect();
+    on_disk.sort();
+    assert_eq!(
+        on_disk, SCRIPT_EXAMPLES,
+        "add or remove rows in SCRIPT_EXAMPLES"
     );
 }

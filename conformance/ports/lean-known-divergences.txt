@@ -1,0 +1,6 @@
+# Known divergences of lamedh-core-ref (Lean) from the Rust reference on the Core
+# subset of conformance/cases (conformance/ports/run-lean.py). One
+# `ID reason (#N)` per line; the reason names an issue number. An
+# OUT-OF-FUEL case (inconclusive, see lean/Main.lean) is listed here as well.
+# Lines starting with # are comments. This list may only shrink: a listed case
+# that agrees is STALE and fails the run.

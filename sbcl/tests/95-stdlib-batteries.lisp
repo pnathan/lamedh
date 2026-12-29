@@ -247,6 +247,10 @@
 (deftest alist-helpers
   (assert-equal (alist-get '((a . 1) (b . 2)) 'b) 2)
   (assert-nil   (alist-get '((a . 1)) 'z))
+  ;; #797: NIL key needs a proper pair list for the Elisp order.
+  (assert-equal (alist-get nil '((nil . 1))) 1)
+  (assert-nil   (alist-get nil '(a . b)))
+  (assert-nil   (alist-get nil '(a b)))
   (assert-equal (alist-put '((a . 1) (b . 2)) 'b 9) '((a . 1) (b . 9)))
   (assert-equal (rassoc 2 '((a . 1) (b . 2))) '(b . 2)))
 
@@ -338,3 +342,129 @@
   (assert-equal (format nil "~a" "hi") "hi")
   (assert-equal (format nil "100~~") "100~")
   (assert-equal (format nil "~d apples" 7) "7 apples"))
+
+;;; ---- #797 cset writes the current environment's root --------------------
+
+(deftest cset-fresh-environment-root
+  (let ((e (make-environment)))
+    (assert-equal (eval '(progn (def cset797-root 1)
+                                (cset cset797-root 5)
+                                cset797-root)
+                        e)
+                  5)))
+
+(deftest cset-compiled-closure-environment
+  ;; A compiled closure invoked from a fresh environment must SET in
+  ;; its own (default) root, not the caller's: (5 1), not (1 5).
+  (cset s797x 1)
+  (def s797f (lambda () (set 's797x 5)))
+  (let ((e (make-environment)))
+    (eval '(def s797x 1) e)
+    (eval (list 'funcall s797f) e)
+    (assert-equal (list s797x (eval 's797x e)) '(5 1))))
+
+(deftest spawn-copied-closure-isolation-797
+  ;; A worker copied into a spawned child's snapshot must SET the
+  ;; child's global, not the parent's, on both the direct-call and
+  ;; FUNCALL dispatch paths. CSET, not DEF: a DEF inside this test's
+  ;; LAMBDA body binds in the test's own frame, which the spawned
+  ;; child's snapshot of the global table never sees.
+  (cset s797sx 1)
+  (cset s797sw (lambda () (set 's797sx 5)))
+  (await (spawn () (s797sw)))
+  (assert-equal s797sx 1)
+  (await (spawn () (funcall s797sw)))
+  (assert-equal s797sx 1))
+
+(deftest spawn-container-closure-isolation-797
+  ;; A worker held inside a list is not rehomed into the snapshot, but
+  ;; its SET must still land in the child's globals, not the parent's.
+  (cset s797cx 1)
+  (cset s797cws (list (lambda () (set 's797cx 5))))
+  (await (spawn () (funcall (car s797cws))))
+  (assert-equal s797cx 1))
+
+(deftest spawn-cannot-set-another-live-world-797
+  ;; A closure made in another MAKE-ENVIRONMENT world is inherited by the
+  ;; snapshot unrehomed; a worker calling it must not write that world.
+  (let ((w (make-environment)))
+    (eval '(def s797wx 1) w)
+    (cset s797wset (eval '(lambda () (set 's797wx 5)) w))
+    (await (spawn () (s797wset)))
+    (assert-equal (eval 's797wx w) 1)))
+
+(deftest spawn-writes-its-own-new-worlds-797
+  ;; A world the worker makes itself is its own: SET there lands there.
+  (assert-equal
+   (await (spawn () (let ((w (make-environment)))
+                      (eval '(def s797ow 1) w)
+                      (eval '(set 's797ow 7) w)
+                      (eval 's797ow w))))
+   7))
+
+(deftest spawn-copies-mutable-globals-797
+  ;; SPAWN shares nothing mutable: arrays, hash tables and records bound
+  ;; in the parent's globals, or nested in its lists, are copies.
+  (cset s797dv (make-array 1))
+  (cset s797dh (make-hash-table))
+  (sethash s797dh 'k 1)
+  (cset s797dl (list 1 (make-array 1)))
+  (await (spawn () (aset s797dv 0 9) (sethash s797dh 'k 9) (aset (cadr s797dl) 0 9)))
+  (assert-equal (list (aref s797dv 0) (gethash s797dh 'k) (aref (cadr s797dl) 0))
+                '(nil 1 nil)))
+
+(deftest spawn-copy-keeps-aliases-and-cycles-797
+  ;; One closure bound directly and held in a list is one object in the
+  ;; child, with one captured counter, and the parent's is untouched. An
+  ;; array that holds itself still does in the child.
+  (cset s797ac (let ((n 0)) (lambda () (setq n (+ n 1)))))
+  (cset s797ab (list s797ac))
+  (cset s797cy (make-array 1))
+  (aset s797cy 0 s797cy)
+  (assert-equal (await (spawn () (list (s797ac) (funcall (car s797ab))
+                                       (eq s797ac (car s797ab))
+                                       (eq s797cy (aref s797cy 0)))))
+                '(1 2 t t))
+  (assert-equal (s797ac) 1))
+
+(deftest spawn-copies-pure-lists-by-sharing-797
+  ;; A list that reaches nothing mutable is immutable data: the child may
+  ;; share it, and must still see it unchanged.
+  (cset s797pl (list 1 (list 2 "three")))
+  (assert-equal (await (spawn () s797pl)) '(1 (2 "three"))))
+
+(deftest spawn-copies-literals-a-callable-hands-out-797
+  ;; A quoted array in a callable's body is the object the callable
+  ;; returns: the child's copy of the callable and of a value it returned
+  ;; are one array, and the parent's stays untouched.
+  (cset s797lm (lambda () '#(0)))
+  (cset s797lb (s797lm))
+  (assert-equal (await (spawn () (aset (s797lm) 0 9) (aref s797lb 0))) 9)
+  (assert-equal (aref s797lb 0) 0))
+
+(deftest spawn-copies-dynamic-globals-797
+  ;; A dynamic global's value lives outside the root table; the child
+  ;; still gets its own copy, and its writes stay its own.
+  (defdynamic *s797dyn* (make-array 1))
+  (assert-equal (await (spawn () (aset *s797dyn* 0 9) (set '*s797dyn* 5) *s797dyn*)) 5)
+  (assert-equal (aref *s797dyn* 0) nil))
+
+(deftest store-rejects-strings-797
+  ;; Strings are immutable, as in the reference implementation.
+  (assert-nil (ignore-errors (aset (concat "x") 0 #\A)))
+  (assert-nil (ignore-errors (store (concat "x") 0 #\A))))
+
+(deftest snapshot-keeps-self-referential-closure-identity-797
+  ;; LABEL makes a closure whose frame holds the closure itself; the
+  ;; snapshot must copy it once, so it is still EQ to what it returns.
+  (cset s797idf (label self (lambda () self)))
+  (assert-true (eval '(eq s797idf (s797idf)) (make-environment))))
+
+(deftest snapshot-leaves-foreign-root-closures-alone-797
+  ;; A closure made in another environment's world is not rehomed, so
+  ;; the snapshot's copy and the original share its captured counter.
+  (cset s797fc (eval '(let ((n 0)) (lambda () (setq n (+ n 1))))
+                     (make-environment)))
+  (let ((e (make-environment)))
+    (eval '(s797fc) e)
+    (assert-equal (s797fc) 2)))

@@ -3,7 +3,7 @@
 //!
 //!   (defun* f1 (x) (if (= x 1) t nil))   ; was (FORALL (A) (-> (INT64) A))
 //!   (defun* f4 (x) (+ 1 (f1 x)))         ; was CHECKED, then
-//!   (f4 1)                               ; "Math functions only accept numbers, got T"
+//!   (f4 1)                               ; "+: expected a number, got T"
 //!
 //! The free symbol `t` typed as the gradual `any`, which `unify` absorbs
 //! without binding, so the function's return variable stayed free and was

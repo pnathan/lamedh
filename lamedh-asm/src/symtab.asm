@@ -25,6 +25,7 @@
 ; for growth-on-load-factor.
 
 %include "src/tags.inc"
+extern fuel_compiler_init
 
 extern data_alloc
 extern rc_pin
@@ -257,7 +258,73 @@ bootstrap_globals:
     mov rbx, rax
     UNTAG_PTR rbx
     mov [rbx+16], rax
+    jmp fuel_compiler_init
+
+; symtab_hide_internal() removes from the symbol table every name that
+; starts with "$" and is not in public_dollar_names. The symbols stay
+; valid where the prelude refers to them, but a program that writes such
+; a name gets a different symbol. So a program cannot call the prelude's
+; helpers, whose work is not charged, nor write the compiler's own forms
+; (fuel.asm).
+global symtab_hide_internal
+symtab_hide_internal:
+    push rbx
+    push r12
+    push r13
+    push r14
+    xor r12d, r12d
+.bucket:
+    lea r13, [symtab_buckets + r12*8]      ; the link to rewrite
+.entry:
+    mov rbx, [r13]
+    test rbx, rbx
+    jz .next_bucket
+    cmp qword [rbx+8], 2
+    jb .keep
+    cmp byte [rbx+48], '$'
+    jne .keep
+    mov r14, public_dollar_names
+.public:
+    movzx esi, byte [r14]
+    test esi, esi
+    jz .hide
+    cmp rsi, [rbx+8]
+    jne .public_next
+    push rsi
+    mov rdx, rsi
+    lea rdi, [rbx+48]
+    lea rsi, [r14+1]
+    call bytes_equal
+    pop rsi
+    test rax, rax
+    jnz .keep
+.public_next:
+    lea r14, [r14+rsi+1]
+    jmp .public
+.hide:
+    mov rax, [rbx+32]
+    mov [r13], rax
+    jmp .entry
+.keep:
+    lea r13, [rbx+32]
+    jmp .entry
+.next_bucket:
+    inc r12d
+    cmp r12d, 512
+    jb .bucket
+    pop r14
+    pop r13
+    pop r12
+    pop rbx
     ret
+
+section .rodata
+; Primitives of the language whose names start with "$".
+public_dollar_names:
+    db 4,"$VAU", 13,"$SYSCALL-LIST", 21,"$MODULE-SOURCE-LOOKUP"
+    db 19,"$EVAL-MODULE-SOURCE", 7,"$LENGTH", 12,"$LIST->ARRAY"
+    db 12,"$ARRAY->LIST", 0
+section .text
 
 ; gensym() -> rax = tagged symbol, a fresh HDR_SYMBOL object with the
 ; exact same layout intern_symbol builds, except it is never linked

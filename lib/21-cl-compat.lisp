@@ -6,7 +6,7 @@
 ;;;
 ;;; SETF places supported:
 ;;;   (setf sym v)                  -> (setq sym v)
-;;;   (setf (gethash table k) v)    -> hash write   (either gethash arg order)
+;;;   (setf (gethash table k) v)    -> hash write   (collection first, as GETHASH)
 ;;;   (setf (fetch a i) v)          -> (store a i v)      (also aref)
 ;;;   (setf (elt seq i) v)          -> array/hash-aware store
 ;;;   (setf (name obj) v)           -> (set-name! obj v)  (struct accessors)
@@ -18,11 +18,18 @@
 
 ;; --- setf and places --------------------------------------------------------
 
+;; Hygiene (#794): see lib/12-control.lisp.
+(def $hyg-store store)
+
 (defun setf-hash-store (table key value)
   "Write VALUE under KEY for a (gethash table key) place — collection
-first, one order (0.3 regularity)."
+first, one order, like GETHASH itself (0.3 regularity). The Common Lisp
+order (gethash key table) is not guessed at here either: a place that
+GETHASH cannot read is not one SETF should write (issue #797)."
   (set-bang table key value)
   value)
+
+(def $hyg-setf-hash-store setf-hash-store)
 
 (defun setf-expand-1 (place value)
   "Expand one SETF pair into an assignment form."
@@ -32,11 +39,11 @@ first, one order (0.3 regularity)."
      (let ((head (car place)))
        (cond
          ((eq head 'gethash)
-          (list 'setf-hash-store (cadr place) (caddr place) value))
+          (list '$hyg-setf-hash-store (cadr place) (caddr place) value))
          ((or (eq head 'fetch) (eq head 'aref))
-          (list 'store (cadr place) (caddr place) value))
+          (list '$hyg-store (cadr place) (caddr place) value))
          ((eq head 'elt)
-          (list 'store (cadr place) (caddr place) value))
+          (list '$hyg-store (cadr place) (caddr place) value))
          ;; Accessor convention: (setf (point-x p) v) -> (set-point-x! p v).
          ;; Matches the mutators defstruct generates; an unknown accessor
          ;; surfaces as an unbound SET-...! error at the call site.
@@ -58,20 +65,22 @@ first, one order (0.3 regularity)."
 
 (defmacro push (item place)
   "Prepend ITEM to the list stored in PLACE; returns the new list."
-  (setf-expand-1 place (list 'cons item place)))
+  (setf-expand-1 place (list '$hyg-cons item place)))
 
 (defmacro pop (place)
   "Remove and return the head of the list stored in PLACE."
-  (list 'prog1 (list 'car place)
-        (setf-expand-1 place (list 'cdr place))))
+  (let ((head (gensym)))
+    (list 'let (list (list head (list '$hyg-car place)))
+          (setf-expand-1 place (list '$hyg-cdr place))
+          head)))
 
 (defmacro incf (place &rest delta)
   "Increment PLACE by DELTA (default 1); returns the new value."
-  (setf-expand-1 place (list '+ place (if delta (car delta) 1))))
+  (setf-expand-1 place (list '$hyg-+ place (if delta (car delta) 1))))
 
 (defmacro decf (place &rest delta)
   "Decrement PLACE by DELTA (default 1); returns the new value."
-  (setf-expand-1 place (list '- place (if delta (car delta) 1))))
+  (setf-expand-1 place (list '$hyg-- place (if delta (car delta) 1))))
 
 ;; --- variable definition -----------------------------------------------------
 
@@ -114,11 +123,6 @@ first, one order (0.3 regularity)."
   (if (stringp seq)
       (list->string (cl-reverse-aux (string->list seq) nil))
       (cl-reverse-aux seq nil)))
-
-(defun nreverse (seq)
-  "CL alias for REVERSE. Lamedh lists are immutable, so this is never
-destructive — the reversed sequence is returned and must be used."
-  (reverse seq))
 
 (defun subseq (seq start &rest maybe-end)
   "Subsequence of a list or string from START (inclusive) to END (exclusive,
@@ -163,13 +167,14 @@ is inherited from EQ: equal strings are EQ here."
 
 (defun type-of (x)
   "CL TYPE-OF: a symbol naming X's runtime type. NULL, CONS, CHARACTER,
-FLOAT, INTEGER, STRING, SYMBOL, TYPED-ARRAY, ARRAY, HASH-TABLE, ERROR,
+FLOAT, FLOAT32, INTEGER, STRING, SYMBOL, TYPED-ARRAY, ARRAY, HASH-TABLE, ERROR,
 MACRO, FUNCTION (lambdas, builtins, fexprs and vau operatives), PORT or
 EXTENSION; a record yields its brand, e.g. POINT for a DEFRECORD POINT.
 Anything else is T."
   (cond ((null x) 'null)
         ((consp x) 'cons)
         ((charp x) 'character)
+        ((float32p x) 'float32)
         ((floatp x) 'float)
         ((numberp x) 'integer)
         ((stringp x) 'string)

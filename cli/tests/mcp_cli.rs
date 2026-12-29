@@ -277,6 +277,63 @@ fn typed_function_runaway_loop_terminates_with_fuel_error() {
 }
 
 #[test]
+fn fuel_exhaustion_cannot_be_caught_inside_owning_fence() {
+    // Issue #457 (KERNEL.md Part X, MUST-match): a guest HANDLER-CASE
+    // positioned inside the very fence that exhausts cannot intercept the
+    // exhaustion signal. The handler here wraps (while t nil) INSIDE the
+    // inner WITH-FUEL, so the call must fail with a fuel error, not return
+    // 'caught.
+    let responses = mcp_session(
+        &["--fuel", "500000"],
+        &[eval_req(
+            1,
+            "(with-fuel 400 (handler-case (while t nil) (error (e) 'caught)))",
+        )],
+    );
+    let resp = by_id(&responses, 1);
+    assert!(is_error(resp), "{resp:?}");
+    let text = call_text(resp);
+    assert!(text.contains("fuel"), "{text}");
+    assert!(!text.contains("CAUGHT"), "{text}");
+}
+
+#[test]
+fn fuel_catch_and_reloop_cannot_evade_the_budget() {
+    // The scenario docs/mcp.md used to call a "known limitation": catch the
+    // exhaustion and re-enter a loop. Each re-entry arms an inner fence that
+    // clamps to the enclosing remainder and debits it (KERNEL.md Part X step
+    // 4), so the loop terminates and the handler OUTSIDE the exhausted fence
+    // sees the converted, ordinary catchable condition.
+    let responses = mcp_session(
+        &["--fuel", "500000"],
+        &[eval_req(
+            1,
+            "(progn (defun spin () (handler-case (with-fuel 50 (while t nil)) (error (e) nil)) (spin)) (handler-case (with-fuel 5000 (spin)) (error (e) 'outer-caught)))",
+        )],
+    );
+    let resp = by_id(&responses, 1);
+    assert!(!is_error(resp), "{resp:?}");
+    assert_eq!(call_text(resp), "OUTER-CAUGHT");
+}
+
+#[test]
+fn unwind_protect_cleanup_runs_on_fuel_exhaustion() {
+    // The bounded grace allowance (charged against the enclosing fence's
+    // remaining budget, never free) lets UNWIND-PROTECT cleanup take metered
+    // steps on the way out of an exhausted fence.
+    let responses = mcp_session(
+        &["--fuel", "500000"],
+        &[eval_req(
+            1,
+            "(progn (def log nil) (handler-case (with-fuel 400 (unwind-protect (while t nil) (setq log 'cleaned))) (error (e) log)))",
+        )],
+    );
+    let resp = by_id(&responses, 1);
+    assert!(!is_error(resp), "{resp:?}");
+    assert_eq!(call_text(resp), "CLEANED");
+}
+
+#[test]
 fn shell_capability_denied_by_default() {
     // MCP mode is sandboxed by default: SHELL is off, so (shell ...) errors.
     let responses = mcp_session(&[], &[eval_req(1, "(shell \"echo hi\")")]);
@@ -295,4 +352,49 @@ fn capability_can_be_granted_explicitly() {
     );
     let resp = by_id(&responses, 1);
     assert!(!is_error(resp), "expected success, got {resp:?}");
+}
+
+/// `exit` in a request must not stop the server (#783).
+#[test]
+fn exit_in_a_request_does_not_stop_the_server() {
+    let responses = mcp_session(&[], &[eval_req(1, "(exit 7)"), eval_req(2, "(+ 1 2)")]);
+    assert!(is_error(by_id(&responses, 1)));
+    assert!(call_text(by_id(&responses, 1)).contains("exit: not allowed inside"));
+    assert_eq!(call_text(by_id(&responses, 2)), "3");
+}
+
+/// `doc` and `introspect` take a symbol. They once evaluated whatever followed
+/// it, outside the fuel fence that `eval` applies (#783).
+#[test]
+fn symbol_tools_evaluate_nothing_and_stay_fenced() {
+    let call = |id: i64, tool: &str, symbol: &str| {
+        json!({
+            "jsonrpc": "2.0", "id": id, "method": "tools/call",
+            "params": { "name": tool, "arguments": { "symbol": symbol } }
+        })
+    };
+    let responses = mcp_session(
+        &["--fuel", "100000"],
+        &[
+            call(1, "doc", "car (exit 7)"),
+            call(2, "introspect", "car (exit 7)"),
+            call(3, "doc", "car ; comment\n (while t 1)"),
+            eval_req(
+                4,
+                "(progn (defun help-symbol (s) (while t 1)) (defun why-not-typed (s) (exit 7)))",
+            ),
+            call(5, "doc", "car"),
+            call(6, "introspect", "car"),
+            eval_req(7, "(+ 1 2)"),
+            call(8, "introspect", "car ; comment"),
+        ],
+    );
+    for id in [1, 2, 3] {
+        let r = by_id(&responses, id);
+        assert!(is_error(r) && call_text(r).contains("not a symbol"), "{r}");
+    }
+    assert!(call_text(by_id(&responses, 5)).contains("fuel exhausted"));
+    assert!(call_text(by_id(&responses, 6)).contains("exit: not allowed inside"));
+    assert_eq!(call_text(by_id(&responses, 7)), "3");
+    assert!(!call_text(by_id(&responses, 8)).contains("parse error"));
 }

@@ -47,26 +47,34 @@
 
 #![allow(clippy::mutable_key_type)]
 use crate::{
-    BuiltinFunc, CachedExpansion, ElemTy, LispError, LispVal, PortObj, Shared, SharedCell,
-    SpecialForm, StructObj, TypedArrayObj,
-    environment::{DynamicBinding, Environment},
+    BuiltinFunc, ElemTy, LispError, LispVal, PortObj, Shared, SharedCell, SpecialForm, StructObj,
+    TypedArrayObj, environment::Environment,
 };
 use std::cell::Cell;
 use std::collections::HashMap;
 
 mod apply;
+mod intrinsics;
+pub use intrinsics::Intrinsic;
+pub(crate) use intrinsics::{IntrinsicEntry, build_registry as build_intrinsic_registry};
+pub(crate) use metered::{MeteredCall, TypedSource};
 mod builtins_core;
 mod builtins_extra;
 mod builtins_net;
 mod builtins_os;
+mod builtins_parallel;
 mod builtins_ports;
 mod builtins_regex;
 mod builtins_tail;
 mod builtins_tls;
 mod compile;
 pub(crate) mod core;
+mod expand;
 mod functions;
 mod introspection;
+mod metered;
+mod parts;
+mod prices;
 mod quasiquote;
 mod special_forms;
 
@@ -86,11 +94,13 @@ use self::builtins_core::*;
 use self::builtins_extra::*;
 use self::builtins_net::*;
 use self::builtins_os::*;
+use self::builtins_parallel::*;
 use self::builtins_ports::*;
 use self::builtins_tail::*;
 use self::builtins_tls::*;
 use self::compile::*;
 use self::core::*;
+use self::expand::*;
 use self::functions::*;
 use self::introspection::*;
 use self::quasiquote::*;
@@ -103,7 +113,7 @@ pub use self::core::{
     DEFAULT_EVAL_DEPTH_LIMIT, eval_depth_limit, kernel_fuel_remaining, set_eval_depth_limit,
     set_kernel_fuel,
 };
-pub use self::functions::eval;
+pub use self::expand::eval;
 
 /// Crate-internal entry point for the host fast-call API (issue #423):
 /// [`crate::call_function`]/[`crate::FnHandle::call`] in `lib.rs`. Applies an
@@ -128,6 +138,7 @@ pub(crate) fn apply_evaluated(
         LispVal::Macro(_) => Some("a macro"),
         LispVal::Vau(_) => Some("an operative (VAU)"),
         LispVal::Fexpr(_) => Some("a fexpr"),
+        LispVal::Unwrapped(_) => Some("an operative (UNWRAP)"),
         _ => None,
     };
     if let Some(kind) = kind {
@@ -135,5 +146,6 @@ pub(crate) fn apply_evaluated(
             "{name} is {kind}; fast-call passes evaluated arguments — use eval"
         )));
     }
+    functions::check_arity_as(name, func, args.len())?;
     apply(func, args, env)
 }

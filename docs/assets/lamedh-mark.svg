@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img" aria-labelledby="t">
+  <title id="t">Lamedh</title>
+  <!-- The Lamedh mark. A serif lamed (ל) in vellum on woad, set in a
+       double-ruled tile with Mackintosh lattice corners. The ochre hairline
+       is the short leg of a lambda: with it, the lamed's descending stroke
+       reads as a λ written right to left. Both letters descend from the
+       Phoenician lamedh. Drawn by hand on a 512 grid; no font is embedded. -->
+  <rect width="512" height="512" fill="#1E2D4A"/>
+  <g fill="none" stroke="#C4973F">
+    <rect x="20" y="20" width="472" height="472" stroke-width="6"/>
+    <rect x="58" y="58" width="396" height="396" stroke-width="2"/>
+  </g>
+  <g fill="#C4973F">
+    <path id="c" d="M29 29h8v8h-8zM51 29h8v8h-8zM40 40h8v8h-8zM29 51h8v8h-8zM51 51h8v8h-8z"/>
+    <use href="#c" x="427"/><use href="#c" y="427"/><use href="#c" x="427" y="427"/>
+  </g>
+  <g transform="translate(256 258) scale(.8) translate(-272 -262)">
+    <path fill="#F2E8D2" d="M118 98C146 82 170 68 198 52C196 110 194 180 194 236L330 236C386 236 420 266 404 300C362 352 286 404 238 472L156 472C168 464 178 454 190 442C246 392 300 340 332 296L210 296C180 296 162 286 162 262L162 112C148 106 134 101 118 98Z"/>
+    <path fill="#C4973F" d="M352 354C370 396 388 432 404 466C407 470 413 472 422 474L366 474C374 472 379 470 382 466C368 434 351 403 334 370Z"/>
+  </g>
+</svg>

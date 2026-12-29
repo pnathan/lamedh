@@ -32,7 +32,7 @@ fn test_float_equal_distinguishes_negative_zero() {
         "Failed to evaluate FLOAT-EQUAL with same values: {:?}",
         result
     );
-    match result.unwrap() {
+    match &result.unwrap() {
         LispVal::Symbol(s) => assert_eq!(s.borrow().name, "T"),
         _ => panic!("Expected T"),
     }
@@ -42,7 +42,7 @@ fn test_float_equal_distinguishes_negative_zero() {
 fn test_float_less_than() {
     let result = eval_str("(FLOAT-LESSP 1.5 2.5)");
     assert!(result.is_ok(), "Failed: {:?}", result);
-    match result.unwrap() {
+    match &result.unwrap() {
         LispVal::Symbol(s) => assert_eq!(s.borrow().name, "T"),
         _ => panic!("Expected T"),
     }
@@ -56,7 +56,7 @@ fn test_float_less_than() {
 fn test_float_greater_than() {
     let result = eval_str("(FLOAT-GREATERP 2.5 1.5)");
     assert!(result.is_ok(), "Failed: {:?}", result);
-    match result.unwrap() {
+    match &result.unwrap() {
         LispVal::Symbol(s) => assert_eq!(s.borrow().name, "T"),
         _ => panic!("Expected T"),
     }
@@ -71,7 +71,7 @@ fn test_float_comparison_with_integers() {
     // Float comparisons should accept integers too
     let result = eval_str("(FLOAT-LESSP 1 2.5)");
     assert!(result.is_ok(), "Failed: {:?}", result);
-    match result.unwrap() {
+    match &result.unwrap() {
         LispVal::Symbol(s) => assert_eq!(s.borrow().name, "T"),
         _ => panic!("Expected T"),
     }
@@ -132,39 +132,6 @@ fn test_assoc_mixed_list() {
     assert!(result.is_ok());
     // Should skip the 'b' atom and return NIL
     assert_eq!(result.unwrap(), LispVal::Nil);
-}
-
-// Test 4: Circular lists are prevented by functional RPLACA/RPLACD
-#[test]
-fn test_rplaca_returns_new_cons() {
-    let input = r#"
-        (PROGN
-            (DEF x '(1 2 3))
-            (DEF y (RPLACA x 10))
-            (CAR y))
-    "#;
-    let result = eval_str(input);
-    assert!(result.is_ok(), "RPLACA test failed: {:?}", result);
-    // y should have CAR of 10
-    if let Ok(LispVal::Number(n)) = result {
-        assert_eq!(n, 10);
-    }
-}
-
-#[test]
-fn test_rplacd_returns_new_cons() {
-    let input = r#"
-        (PROGN
-            (DEF x '(1 2 3))
-            (DEF y (RPLACD x '(20 30)))
-            (CAR x))
-    "#;
-    let result = eval_str(input);
-    assert!(result.is_ok(), "RPLACD test failed: {:?}", result);
-    // x's car should still be 1
-    if let Ok(LispVal::Number(n)) = result {
-        assert_eq!(n, 1);
-    }
 }
 
 // Test 5: SETQ creates variables

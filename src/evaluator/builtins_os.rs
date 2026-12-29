@@ -70,7 +70,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 fn expect_string(args: &[LispVal], i: usize, who: &str) -> Result<String, LispError> {
     match args.get(i) {
-        Some(LispVal::String(s)) => Ok(s.clone()),
+        Some(LispVal::String(s)) => Ok(s.to_string()),
         Some(other) => Err(LispError::Generic(format!(
             "{}: expected a string, got {}",
             who.to_uppercase(),
@@ -90,7 +90,7 @@ fn expect_optional_string(
 ) -> Result<Option<String>, LispError> {
     match args.get(i) {
         None | Some(LispVal::Nil) => Ok(None),
-        Some(LispVal::String(s)) => Ok(Some(s.clone())),
+        Some(LispVal::String(s)) => Ok(Some(s.to_string())),
         Some(other) => Err(LispError::Generic(format!(
             "{}: expected NIL or a string, got {}",
             who.to_uppercase(),
@@ -111,7 +111,7 @@ fn expect_string_list(args: &[LispVal], i: usize, who: &str) -> Result<Vec<Strin
     items
         .into_iter()
         .map(|v| match v {
-            LispVal::String(s) => Ok(s),
+            LispVal::String(ref s) => Ok((**s).clone()),
             other => Err(LispError::Generic(format!(
                 "{}: expected a list of strings, got {}",
                 who.to_uppercase(),
@@ -132,19 +132,23 @@ fn expect_string_alist(
     let items = list_to_vec_ctx(&list, &who.to_uppercase())?;
     items
         .into_iter()
-        .map(|v| match v {
-            LispVal::Cons { car, cdr } => match (car.as_ref(), cdr.as_ref()) {
-                (LispVal::String(k), LispVal::String(v)) => Ok((k.clone(), v.clone())),
-                _ => Err(LispError::Generic(format!(
-                    "{}: expected an alist of (string . string), got {}",
-                    who.to_uppercase(),
-                    err_val(&LispVal::Cons { car, cdr })
-                ))),
-            },
+        .map(|v| match &v {
+            LispVal::Cons(cell) => {
+                let car = &cell.car;
+                let cdr = &cell.cdr;
+                match (car, cdr) {
+                    (LispVal::String(k), LispVal::String(v)) => Ok(((**k).clone(), (**v).clone())),
+                    _ => Err(LispError::Generic(format!(
+                        "{}: expected an alist of (string . string), got {}",
+                        who.to_uppercase(),
+                        err_val(&v)
+                    ))),
+                }
+            }
             other => Err(LispError::Generic(format!(
                 "{}: expected an alist of (string . string), got {}",
                 who.to_uppercase(),
-                err_val(&other)
+                err_val(other)
             ))),
         })
         .collect()
@@ -166,7 +170,7 @@ fn expect_i64(args: &[LispVal], i: usize, who: &str) -> Result<i64, LispError> {
 
 fn expect_nonneg(args: &[LispVal], i: usize, who: &str) -> Result<usize, LispError> {
     match args.get(i) {
-        Some(LispVal::Number(n)) if *n >= 0 => Ok(*n as usize),
+        Some(LispVal::Number(n)) if *n >= 0 => size_from(who, *n),
         Some(other) => Err(LispError::Generic(format!(
             "{}: expected a non-negative integer, got {}",
             who.to_uppercase(),
@@ -239,10 +243,7 @@ fn expect_os_child<'a>(
 // ── Structured error / alist construction ──────────────────────────────────
 
 fn cons(car: LispVal, cdr: LispVal) -> LispVal {
-    LispVal::Cons {
-        car: Shared::new(car),
-        cdr: Shared::new(cdr),
-    }
+    LispVal::cons(car, cdr)
 }
 
 /// Build a proper alist `((key1 . val1) (key2 . val2) ...)` from `pairs`,
@@ -283,9 +284,9 @@ fn os_error(
 ) -> LispError {
     let sym = |s: &str| LispVal::Symbol(env.intern_symbol(s));
     let mut pairs = vec![
-        (":OPERATION", LispVal::String(operation.to_string())),
+        (":OPERATION", LispVal::string(operation.to_string())),
         (":CATEGORY", sym(&format!(":{category}"))),
-        (":OS-ERROR", LispVal::String(detail.to_string())),
+        (":OS-ERROR", LispVal::string(detail.to_string())),
     ];
     pairs.extend_from_slice(extra);
     let data = alist(env, &pairs);
@@ -323,7 +324,7 @@ fn check_env_name(env: &Shared<Environment>, operation: &str, name: &str) -> Res
         operation,
         "INVALID-ARGUMENT",
         why,
-        &[(":NAME", LispVal::String(name.to_string()))],
+        &[(":NAME", LispVal::string(name.to_string()))],
     ))
 }
 
@@ -333,7 +334,7 @@ fn closed_child_error(env: &Shared<Environment>, operation: &str, name: &str) ->
         operation,
         "CLOSED",
         "process handle is closed (already reaped)",
-        &[(":NAME", LispVal::String(name.to_string()))],
+        &[(":NAME", LispVal::string(name.to_string()))],
     )
 }
 
@@ -347,15 +348,10 @@ fn unsupported_platform(env: &Shared<Environment>, operation: &str) -> LispError
     )
 }
 
-fn bytes_to_char_array(bytes: Vec<u8>) -> LispVal {
-    let items: Vec<LispVal> = bytes.into_iter().map(LispVal::Char).collect();
-    LispVal::Array(Shared::new(SharedCell::new(items)))
-}
-
 fn strings_to_list(strings: Vec<String>) -> LispVal {
     let mut out = LispVal::Nil;
     for s in strings.into_iter().rev() {
-        out = cons(LispVal::String(s), out);
+        out = cons(LispVal::string(s), out);
     }
     out
 }
@@ -399,12 +395,12 @@ pub(super) fn apply_os_op(
             require_os_env(env)?;
             let path =
                 std::env::current_exe().map_err(|e| io_os_error(env, "executable-path", e, &[]))?;
-            Ok(LispVal::String(path.to_string_lossy().into_owned()))
+            Ok(LispVal::string(path.to_string_lossy().into_owned()))
         }
         BuiltinFunc::OsCwd => {
             require_os_env(env)?;
             let path = std::env::current_dir().map_err(|e| io_os_error(env, "cwd", e, &[]))?;
-            Ok(LispVal::String(path.to_string_lossy().into_owned()))
+            Ok(LispVal::string(path.to_string_lossy().into_owned()))
         }
         BuiltinFunc::OsEnvGet => {
             require_os_env(env)?;
@@ -415,22 +411,24 @@ pub(super) fn apply_os_op(
             }
             let name = expect_string(args, 0, "os-env-get*")?;
             match std::env::var(&name) {
-                Ok(v) => Ok(LispVal::String(v)),
+                Ok(v) => Ok(LispVal::string(v)),
                 Err(_) => Ok(LispVal::Nil),
             }
         }
         BuiltinFunc::OsEnvList => {
             require_os_env(env)?;
+            require_host("OS-ENV-LIST*")?;
             let mut out = LispVal::Nil;
             let mut vars: Vec<(String, String)> = std::env::vars().collect();
             vars.sort_by(|a, b| a.0.cmp(&b.0));
             for (k, v) in vars.into_iter().rev() {
-                out = cons(cons(LispVal::String(k), LispVal::String(v)), out);
+                out = cons(cons(LispVal::string(k), LispVal::string(v)), out);
             }
             Ok(out)
         }
         BuiltinFunc::OsPid => {
             require_os_env(env)?;
+            require_host("OS-PID*")?;
             Ok(LispVal::Number(std::process::id() as i64))
         }
         BuiltinFunc::OsPpid => {
@@ -462,7 +460,7 @@ pub(super) fn apply_os_op(
             // std has no portable gethostname(); Linux exposes it as a
             // plain file read, avoiding any FFI for this one.
             match std::fs::read_to_string("/proc/sys/kernel/hostname") {
-                Ok(s) => Ok(LispVal::String(s.trim_end().to_string())),
+                Ok(s) => Ok(LispVal::string(s.trim_end().to_string())),
                 Err(_) => Err(unsupported_platform(env, "hostname")),
             }
         }
@@ -477,7 +475,7 @@ pub(super) fn apply_os_op(
             }
             let path = expect_string(args, 0, "os-chdir*")?;
             std::env::set_current_dir(&path).map_err(|e| {
-                io_os_error(env, "chdir", e, &[(":PATH", LispVal::String(path.clone()))])
+                io_os_error(env, "chdir", e, &[(":PATH", LispVal::string(path.clone()))])
             })?;
             Ok(t())
         }
@@ -491,13 +489,14 @@ pub(super) fn apply_os_op(
             let name = expect_string(args, 0, "os-env-set*")?;
             let value = expect_string(args, 1, "os-env-set*")?;
             check_env_name(env, "env-set", &name)?;
+            require_host("OS-ENV-SET*")?;
             if value.contains('\0') {
                 return Err(os_error(
                     env,
                     "env-set",
                     "INVALID-ARGUMENT",
                     "environment variable value contains NUL",
-                    &[(":NAME", LispVal::String(name))],
+                    &[(":NAME", LispVal::string(name))],
                 ));
             }
             // SAFETY: `set_var` is only unsound if another thread reads the
@@ -523,6 +522,7 @@ pub(super) fn apply_os_op(
             }
             let name = expect_string(args, 0, "os-env-unset*")?;
             check_env_name(env, "env-unset", &name)?;
+            require_host("OS-ENV-UNSET*")?;
             // SAFETY: see OS-ENV-SET* above.
             unsafe {
                 std::env::remove_var(&name);
@@ -532,6 +532,7 @@ pub(super) fn apply_os_op(
 
         // ── Time ─────────────────────────────────────────────────────────
         BuiltinFunc::OsNow => {
+            require_host("OS-NOW*")?;
             let now = SystemTime::now()
                 .duration_since(UNIX_EPOCH)
                 .unwrap_or_default();
@@ -540,7 +541,10 @@ pub(super) fn apply_os_op(
                 LispVal::Number(now.subsec_nanos() as i64),
             ))
         }
-        BuiltinFunc::OsMonotonicNanos => Ok(LispVal::Number(monotonic_nanos())),
+        BuiltinFunc::OsMonotonicNanos => {
+            require_host("OS-MONOTONIC-NANOS*")?;
+            Ok(LispVal::Number(monotonic_nanos()))
+        }
         BuiltinFunc::OsSleep => {
             if args.len() != 1 {
                 return Err(LispError::Generic(
@@ -548,6 +552,7 @@ pub(super) fn apply_os_op(
                 ));
             }
             let ms = expect_nonneg(args, 0, "os-sleep*")?;
+            require_host("OS-SLEEP*")?;
             std::thread::sleep(Duration::from_millis(ms as u64));
             Ok(t())
         }
@@ -580,8 +585,12 @@ pub(super) fn apply_os_op(
                     "os-random-bytes* requires exactly one argument: n".to_string(),
                 ));
             }
-            let n = expect_nonneg(args, 0, "os-random-bytes*")?;
-            let mut buf = vec![0u8; n];
+            let n = checked_size(
+                "os-random-bytes*",
+                expect_nonneg(args, 0, "os-random-bytes*")? as u64,
+            )?;
+            let mut buf = crate::zeroed_buffer(n)
+                .map_err(|e| LispError::Generic(format!("os-random-bytes*: {e}")))?;
             if n > 0 {
                 use std::io::Read;
                 let mut f = std::fs::File::open("/dev/urandom")
@@ -589,7 +598,7 @@ pub(super) fn apply_os_op(
                 f.read_exact(&mut buf)
                     .map_err(|e| io_os_error(env, "random-bytes", e, &[]))?;
             }
-            Ok(bytes_to_char_array(buf))
+            bytes_to_char_array(buf)
         }
 
         // ── Process spawn / control ─────────────────────────────────────────
@@ -620,7 +629,7 @@ pub(super) fn apply_os_op(
                     "spawn",
                     "POLICY-DENIED",
                     "denied by host OS policy",
-                    &[(":PROGRAM", LispVal::String(program.clone()))],
+                    &[(":PROGRAM", LispVal::string(program.clone()))],
                 ));
             }
 
@@ -644,7 +653,7 @@ pub(super) fn apply_os_op(
                     env,
                     "spawn",
                     e,
-                    &[(":PROGRAM", LispVal::String(program.clone()))],
+                    &[(":PROGRAM", LispVal::string(program.clone()))],
                 )
             })?;
 
@@ -825,6 +834,25 @@ pub(super) fn apply_os_op(
     }
 }
 
+/// `Err` naming `what` on `wasm32-unknown-unknown`, which has no clock, no
+/// process, no environment variables, no sleep and no temp directory: the std
+/// calls behind those builtins
+/// panic there, and a panic traps the instance (#618). `Ok` on every other
+/// target. Call it before touching the host.
+pub(crate) fn require_host(what: &str) -> Result<(), LispError> {
+    #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+    {
+        Err(LispError::Generic(format!(
+            "{what}: not available on wasm32-unknown-unknown (no clock, process, environment or temp directory)"
+        )))
+    }
+    #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+    {
+        let _ = what;
+        Ok(())
+    }
+}
+
 /// A fixed monotonic reference point, established lazily on first use.
 /// [`monotonic_nanos`] returns nanoseconds elapsed since this point --
 /// std's `Instant` is not itself a meaningful Lisp value (no epoch), so this
@@ -854,7 +882,7 @@ fn os_linux_stat(
             env,
             "stat",
             e,
-            &[(":PATH", LispVal::String(path.to_string()))],
+            &[(":PATH", LispVal::string(path.to_string()))],
         )
     })?;
     let file_type = meta.file_type();
@@ -915,10 +943,10 @@ fn os_linux_readlink(env: &Shared<Environment>, path: &str) -> Result<LispVal, L
             env,
             "readlink",
             e,
-            &[(":PATH", LispVal::String(path.to_string()))],
+            &[(":PATH", LispVal::string(path.to_string()))],
         )
     })?;
-    Ok(LispVal::String(target.to_string_lossy().into_owned()))
+    Ok(LispVal::string(target.to_string_lossy().into_owned()))
 }
 
 #[cfg(not(unix))]

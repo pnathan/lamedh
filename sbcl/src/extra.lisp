@@ -12,6 +12,7 @@
 
 (defbuiltin "ERRORSET" (form &optional print-p)
   (declare (ignore print-p))
+  (charge-tree form)
   (handler-case (list (leval form (or *current-env* *global-env*)))
     (error () nil)))
 
@@ -61,7 +62,7 @@ is typed-JIT-compiled native code. This port has no typed JIT (see
 sbcl/README.md's \"The type checker\"), so no definition ever is: the
 answer is always (), after the same symbol check the reference makes."
   (if (and name (symbolp name)) nil
-      (lamedh-error (format nil "compiled-p requires a symbol, got ~A" (lprint-to-string name)))))
+      (lamedh-error (format nil "compiled-p requires a symbol, got ~A" (err-val name)))))
 (defbuiltin "VARIANT-DECLARE" (name ctor-names) (putp name "variant-ctors" ctor-names) name)
 
 ;;; ---- the approximated type-checker surface --------------------------------
@@ -107,19 +108,45 @@ as a verified type."
 
 ;;; ---- module system (lib/06-require.lisp, lib/27-modules.lisp) -----------
 
-(defun sexpr-rename-tail (tail rmap)
-  (cond ((null tail) nil)
-        ((consp tail) (cons (sexpr-rename* (car tail) rmap) (sexpr-rename-tail (cdr tail) rmap)))
-        (t (sexpr-rename* tail rmap))))
+;; HEADS nil: the two-argument builtin, which leaves quasiquote alone.
+(defun sexpr-head-p (x name)
+  (and (symbolp x) (eq x (lsym name))))
 
-(defun sexpr-rename* (form rmap)
+(defun sexpr-rename-tail (tail rmap heads template)
+  (cond ((null tail) nil)
+        ((and (consp tail) (or (sexpr-head-p (car tail) "QUOTE")
+                               (sexpr-head-p (car tail) "QUASIQUOTE")))
+         (sexpr-rename* tail rmap heads template))
+        ((consp tail) (cons (sexpr-rename* (car tail) rmap heads template)
+                            (sexpr-rename-tail (cdr tail) rmap heads template)))
+        (t (sexpr-rename* tail rmap heads template))))
+
+(defun sexpr-rename* (form rmap heads template)
   (cond
     ((symbolp form) (multiple-value-bind (v p) (gethash form rmap) (if p v form)))
     ((not (consp form)) form)
-    ((and (symbolp (car form)) (member (car form) (list (lsym "QUOTE") (lsym "QUASIQUOTE")))) form)
-    (t (cons (sexpr-rename* (car form) rmap) (sexpr-rename-tail (cdr form) rmap)))))
+    ((sexpr-head-p (car form) "QUOTE") form)
+    ((sexpr-head-p (car form) "QUASIQUOTE")
+     (if heads
+         (cons (car form) (sexpr-rename-data (cdr form) rmap heads template template))
+         form))
+    (t (let ((inside (or template (and (member (car form) heads) t))))
+         (cons (sexpr-rename* (car form) rmap heads inside)
+               (sexpr-rename-tail (cdr form) rmap heads inside))))))
 
-(defbuiltin "SEXPR-RENAME" (form rmap) (sexpr-rename* form rmap))
+(defun sexpr-rename-data (form rmap heads template rename)
+  (cond
+    ((not (consp form))
+     (if rename (sexpr-rename* form rmap heads template) form))
+    ((or (sexpr-head-p (car form) "UNQUOTE") (sexpr-head-p (car form) "UNQUOTE-SPLICING"))
+     (cons (car form) (sexpr-rename* (cdr form) rmap heads template)))
+    ((sexpr-head-p (car form) "QUOTE")
+     (cons (car form) (sexpr-rename-data (cdr form) rmap heads template nil)))
+    (t (cons (sexpr-rename-data (car form) rmap heads template rename)
+             (sexpr-rename-data (cdr form) rmap heads template rename)))))
+
+(defbuiltin "SEXPR-RENAME" (form rmap &optional heads)
+  (sexpr-rename* form rmap heads nil))
 
 (defparameter *module-name->file*
   '(("SHELL" . "07-shell") ("LISP15" . "09-lisp15") ("TESTING" . "10-testing")
@@ -141,19 +168,37 @@ as a verified type."
         (cons (uiop:read-file-string path) "embedded")
         nil)))
 (defbuiltin "$MODULE-SEARCH-PATHS" () nil)
+(defbuiltin "$AVAILABLE-MODULE-NAMES" ()
+  (mapcar #'car *module-name->file*))
 (defbuiltin "$EVAL-MODULE-SOURCE" (name source)
   (declare (ignore name))
-  (dolist (form (lread-all source)) (leval form *global-env*)))
+  (dolist (form (lread-all source)) (charge-tree form) (leval form *global-env*)))
 
 ;;; ---- instrumentation / guard fences (lib/22,26) ---------------------------
 
 (defbuiltin "KERNEL-FUEL-REMAINING" () *kernel-fuel*)
-(defbuiltin "KERNEL-FUEL-SET!" (n) (setf *kernel-fuel* n))
+(defbuiltin "KERNEL-FUEL-SET!" (n)
+  (unless (or (null n) (fuel-amount-p n))
+    (lamedh-error (format nil "KERNEL-FUEL-SET!: expected a non-negative integer or nil, got ~A"
+                          (err-val n))))
+  (fuel-set n))
 (defbuiltin "MONOTONIC-MICROS" () (round (* (get-internal-real-time) (/ 1000000 internal-time-units-per-second))))
 (defbuiltin "FEATURE-ENABLED-P" (name) (bool (feature-active-p name)))
 (defbuiltin "CAPABILITY-MASK-ALLOWS-P" (name) (bool (capability-mask-allows-p name)))
 (defbuiltin "SET" (sym val)
-  (if (dynamic-sym-p sym) (setf (symbol-value sym) val) (env-set-local *global-env* sym val)))
+  ;; Global assignment targets the root of the *current* environment, so
+  ;; code evaluated in a fresh MAKE-ENVIRONMENT world writes that world's
+  ;; globals, not the default root's (issue #797). In a SPAWNed thread a
+  ;; closure that did not come through the deep snapshot -- one read from
+  ;; a process-wide symbol plist -- can close over a root this thread
+  ;; does not own; its write lands in the thread's own globals.
+  (if (dynamic-sym-p sym)
+      (setf (symbol-value sym) val)
+      (let ((root (env-root (or *current-env* *global-env*))))
+        (env-set-local (if (and *world-owner* (not (eq (lenv-owner root) *world-owner*)))
+                           *global-env*
+                           root)
+                       sym val))))
 
 ;;; ---- SPAWN/AWAIT (lib/22-guard.lisp): real SBCL threads -------------------
 ;;;
@@ -168,24 +213,59 @@ as a verified type."
 ;;; hash tables shared by every thread; this is a real, if narrow, gap in
 ;;; the isolation guarantee, not a full share-nothing implementation.
 
-(defstruct lchannel thread (joined nil) cached)
+(defstruct lchannel thread (joined nil) cached
+  ;; The budget that paid for the child, and what the child left of its own.
+  payer (unused 0))
 
 (defbuiltin "SPAWN-THREAD" (body-source effective-caps fuel)
-  (let* ((forms (lread-all body-source))
-         (child-env (make-fresh-root-env)))
-    (make-lchannel
-     :thread (sb-thread:make-thread
-              (lambda ()
-                (handler-case
-                    (let ((*global-env* child-env) (*capability-mask* effective-caps) (*kernel-fuel* fuel)
-                          (*current-env* nil))
-                      (list (lsym ":OK") (let (result) (dolist (f forms result) (setf result (leval f child-env))))))
-                  (error (c) (list (lsym ":ERROR") (princ-to-string c)))))
-              :name "lamedh-spawn"))))
+  (multiple-value-bind (child-env dyn-syms dyn-vals)
+      (make-fresh-root-env :deep-for (list :world))
+   (let* ((forms (lread-all body-source))
+          (owner (lenv-owner child-env))
+          ;; Never more authority than the caller has, whoever calls this
+          ;; builtin (#781, #783): the caller's fences bind the child too.
+          (asked (mapcar (lambda (c) (string-upcase (if (symbolp c) (symbol-name c) c)))
+                         effective-caps))
+          (mask (if (eq *capability-mask* :all) asked
+                    (intersection asked *capability-mask* :test #'string=)))
+          (channel (make-lchannel)))
+    (unless (or (null fuel) (fuel-amount-p fuel))
+      (lamedh-error (format nil "SPAWN-THREAD: fuel must be a non-negative integer or nil, got ~A"
+                            (err-val fuel))))
+    (multiple-value-bind (units payer) (fuel-take-for-child fuel)
+      ;; A child that a budget paid for holds back its cleanup allowance (F7).
+      (let* ((reserve (and payer (min +cleanup-allowance+ (floor units 64))))
+             (budget (and units (make-fuel-budget :armed :fence :reserve reserve))))
+        (setf (lchannel-payer channel) payer
+              (lchannel-thread channel)
+              (sb-thread:make-thread
+               (lambda ()
+                 (let ((*global-env* child-env) (*capability-mask* mask)
+                       (*kernel-fuel* (and units (- units (or reserve 0))))
+                       (*fuel-budget* budget)
+                       (*current-env* nil) (*world-owner* owner) (*list-reaches-mutable* nil))
+                   (prog1
+                       (handler-case
+                           (progv dyn-syms dyn-vals
+                             (list (lsym ":OK")
+                                   (let (result)
+                                     (dolist (f forms)
+                                       (charge-tree f)
+                                       (setf result (leval f child-env)))
+                                     ;; Sending it.
+                                     (charge-tree result)
+                                     result)))
+                         ((or error lamedh-fuel-exhausted) (c)
+                           (list (lsym ":ERROR") (condition-text c))))
+                     (when (and payer (not (fuel-budget-exhausted budget)))
+                       (setf (lchannel-unused channel) (+ *kernel-fuel* reserve))))))
+               :name "lamedh-spawn"))
+        channel)))))
 
 (defbuiltin "CHANNEL-RECV" (handle)
   (if (lchannel-joined handle)
       (lchannel-cached handle)
       (let ((result (sb-thread:join-thread (lchannel-thread handle) :default (list (lsym ":ERROR") "thread died"))))
         (setf (lchannel-cached handle) result (lchannel-joined handle) t)
+        (fuel-refund (lchannel-payer handle) (lchannel-unused handle))
         result)))

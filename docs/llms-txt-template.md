@@ -5,7 +5,7 @@ walking evaluator with lexical closures, macros, fexprs, Kernel-style `vau`
 operatives, dynamic variables, capability sandboxing, hash tables, arrays,
 branded records, sum types, typed protocols, conditions/restarts, and an
 optional typed JIT (Cranelift) that compiles scalar/array-typed `defun`/
-`defun*` bodies to native code. Version 0.4.0. Source:
+`defun*` bodies to native code. Version 0.4.1. Source:
 https://github.com/pnathan/lamedh · Docs (mdBook):
 https://pnathan.github.io/lamedh/ · This file:
 https://pnathan.github.io/lamedh/llms.txt (also `llms.txt` at the repo
@@ -30,8 +30,9 @@ guidance) over prior assumptions about "how Lisp works here."
 - Integers are 64-bit and **wrap** (sets the `OVERFLOW` flag; no bignums).
   `(/ 7 2)` truncates to `3`; `(/ 7.0 2)` → `3.5`. No `float`/`coerce` —
   multiply by `1.0` to convert.
-- `sort`, `rplaca`, `rplacd` are **non-destructive** (return new
-  structure); `nreverse` is just `reverse`. Mutate via hash tables, arrays,
+- Cons cells are **immutable**: there is no `rplaca`, `rplacd`, `nconc` or
+  `nreverse` (use `cons`, `append`, `reverse` and keep the value), and
+  `sort` returns a new list. Mutate via hash tables, arrays,
   `setq`/`setf`/`push`/`pop`/`incf`/`decf` (all present).
 - Container access is **collection-first**: `(gethash table key)`,
   `(aref array index)` — opposite of some CL reflexes. HOFs stay
@@ -87,7 +88,7 @@ guidance) over prior assumptions about "how Lisp works here."
   §4.10 below and `docs/mcp.md`.
 - `lamedh --fuel N` — kernel step budget backstop for one script/`-s`/REPL
   line; arms `WITH-FUEL`, disables native JIT for the metered unit.
-- `lamedh -i file-or-dir` (repeatable, loads before REPL/`-s`), `-s
+- `lamedh -i/--load file-or-dir` (repeatable, loads before REPL/`-s`), `-s
   '(expr)'` (repeatable, one shared env), `-c/--capability NAME`
   (repeatable), `script.lisp arg1 arg2` (batch mode, args in `*ARGV*`).
 
@@ -334,12 +335,12 @@ A minimal session:
 
 ```json
 → {"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}
-← {"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-06-18","capabilities":{"tools":{}},"serverInfo":{"name":"lamedh","version":"0.4.0"}}}
+← {"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-06-18","capabilities":{"tools":{}},"serverInfo":{"name":"lamedh","version":"0.4.1"}}}
 → {"jsonrpc":"2.0","method":"notifications/initialized"}
 → {"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"eval","arguments":{"source":"(setq x 5)"}}}
 ← {"jsonrpc":"2.0","id":2,"result":{"content":[{"type":"text","text":"5"}],"isError":false}}
 → {"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"eval","arguments":{"source":"(lenght nil)"}}}
-← {"jsonrpc":"2.0","id":3,"result":{"content":[{"type":"text","text":"Error: Unbound variable: LENGHT — did you mean LENGTH?"}],"isError":true}}
+← {"jsonrpc":"2.0","id":3,"result":{"content":[{"type":"text","text":"Error: unbound variable: LENGHT — did you mean LENGTH?"}],"isError":true}}
 ```
 
 Six tools: `eval` (fuel-fenced, persistent env), `check` (static, same

@@ -23,7 +23,7 @@
 ;;; ---- predicates: (forall (a) (-> (a) bool)) -------------------------------
 
 (mapc (lambda (p) (declare-type! p '(forall (a) (-> (a) bool))))
-      '(consp numberp stringp symbolp floatp charp atom listp arrayp
+      '(consp numberp stringp symbolp floatp float32p charp atom listp arrayp
         hash-table-p functionp boundp proper-list-p))
 
 ;; EQL is EQ (lib/21-cl-compat.lisp); TYPE-OF's cond over the predicates
@@ -73,6 +73,9 @@
 (mapc (lambda (f) (declare-type! f '(-> (any) int64)))
       '(floor ceiling round truncate))
 (declare-type! 'isqrt '(-> (int64) int64))
+;; #425: an explicit float32 conversion. (The float intrinsics above are
+;; float32 on a float32 argument; both checkers carry that as a rule.)
+(declare-type! 'float32 '(-> (any) float32))
 
 ;;; REQUIRE-ABLE (issue #256): `(require 'types)` on a with_prelude()
 ;;; environment loads exactly this file. with_stdlib() still loads it

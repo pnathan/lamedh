@@ -224,8 +224,6 @@ An alphabetical index of all functions and macros in Lamedh.
 | `REMPROP` | Builtin | Remove property | [Plists](functions/plists.md) |
 | `REVERSE` | Stdlib | Reverse list | [Standard Library](standard_library.md) |
 | `ROT` | Builtin | Rotate bits | [Bitwise](functions/bitwise.md) |
-| `RPLACA` | Builtin | Replace car | [Lists](functions/lists.md) |
-| `RPLACD` | Builtin | Replace cdr | [Lists](functions/lists.md) |
 
 ---
 

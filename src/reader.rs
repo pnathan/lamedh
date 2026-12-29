@@ -12,6 +12,7 @@
 //! |-------|-----------|
 //! | `123`, `-456` | `LispVal::Number(i64)` |
 //! | `3.14`, `-1e5`, `1.5E-3` | `LispVal::Float(f64)` |
+//! | `1.5f0`, `1f3`, `-2.5F-3` | `LispVal::Float32(f32)` |
 //! | `177Q`, `177q` | Octal literal (`177₈ = 127₁₀`) — Lisp 1.5 notation |
 //! | `0FFh` | Hex literal (digit-leading, assembly-style `H` suffix) |
 //! | `'c'` | Character literal → `LispVal::Char` (byte 0–255; escapes `\n \t \r \\ \' \0`) |
@@ -80,13 +81,13 @@ use crate::LispVal;
 use crate::Shared;
 use crate::environment::Environment;
 use nom::{
-    IResult,
+    IResult, Parser,
     branch::alt,
     bytes::complete::{is_not, tag, take_while, take_while1},
     character::complete::{alpha1, alphanumeric1, char, digit1, hex_digit1, multispace1, one_of},
     combinator::{cut, map, opt, recognize},
     multi::many0,
-    sequence::{delimited, pair, preceded, tuple},
+    sequence::{delimited, pair, preceded},
 };
 
 type ParseResult<'a> = IResult<&'a str, LispVal>;
@@ -118,6 +119,18 @@ type ParseResult<'a> = IResult<&'a str, LispVal>;
 /// boundary there is ~84,000-90,000 levels).
 pub const DEFAULT_READER_DEPTH: usize = 512;
 
+/// The reader nesting limit [`crate::environment::Environment::with_stdlib`]
+/// and `with_prelude` set: 50,000 natively, where the evaluator runs on the
+/// 512 MiB [`crate::with_large_stack`] thread (see above). On `wasm32` it stays
+/// at [`DEFAULT_READER_DEPTH`]: in a Chromium Worker, whose engine stack is the
+/// smallest measured, reading nested lists trapped the instance at about 1,070
+/// levels (#619, `docs/wasm.md`).
+#[cfg(not(target_arch = "wasm32"))]
+pub const STDLIB_READER_DEPTH: usize = 50_000;
+/// See the non-wasm32 constant of the same name.
+#[cfg(target_arch = "wasm32")]
+pub const STDLIB_READER_DEPTH: usize = DEFAULT_READER_DEPTH;
+
 /// `nom::error::ErrorKind` used as a sentinel to distinguish the "nesting too
 /// deep" failure from ordinary parse errors so [`read_next_with_depth_limit`]
 /// can render a dedicated message. Not otherwise produced by this module.
@@ -137,11 +150,55 @@ fn too_deep_error(input: &str) -> nom::Err<nom::error::Error<&str>> {
 /// single extra parameter.
 fn parse_expr(env: Shared<Environment>, remaining: usize) -> impl Fn(&str) -> ParseResult {
     move |input: &str| {
-        if remaining == 0 {
+        if remaining == 0 || crate::stack::exhausted() {
             return Err(too_deep_error(input));
         }
-        preceded(
-            skip_ws_and_conditionals(env.clone(), remaining),
+        let (input, ()) = skip_ws_and_conditionals(env.clone(), remaining)(input)?;
+        // First-byte dispatch (boot cost): for these first bytes every
+        // production that precedes the one taken below in the `alt` fails, so
+        // a success here is exactly what the `alt` would return. A soft
+        // `Error` falls through to the full `alt` so error positions and
+        // kinds stay those of the `alt`.
+        let first = if FAST_DISPATCH.with(|f| f.get()) {
+            input.as_bytes().first()
+        } else {
+            None
+        };
+        match first {
+            Some(b'(') => match parse_list(env.clone(), remaining)(input) {
+                Err(nom::Err::Error(_)) => {}
+                done => return done,
+            },
+            Some(b'"') => match parse_string(input) {
+                Err(nom::Err::Error(_)) => {}
+                done => return done,
+            },
+            Some(c) if c.is_ascii_alphabetic() || matches!(c, b'&' | b'$' | b'?') => {
+                return Ok(plain_symbol(&env, input));
+            }
+            // `'c'` (char literal) is tried before the quote reader macro.
+            Some(b'\'') => match parse_char_literal(input) {
+                Err(nom::Err::Error(_)) => match parse_quoted(env.clone(), remaining)(input) {
+                    Err(nom::Err::Error(_)) => {}
+                    done => return done,
+                },
+                done => return done,
+            },
+            Some(b'`') => match parse_quasiquoted(env.clone(), remaining)(input) {
+                Err(nom::Err::Error(_)) => {}
+                done => return done,
+            },
+            // `,@` (splicing) is tried before plain `,`.
+            Some(b',') => match parse_unquote_spliced(env.clone(), remaining)(input) {
+                Err(nom::Err::Error(_)) => match parse_unquoted(env.clone(), remaining)(input) {
+                    Err(nom::Err::Error(_)) => {}
+                    done => return done,
+                },
+                done => return done,
+            },
+            _ => {}
+        }
+        {
             alt((
                 parse_atom(env.clone()),
                 parse_string,
@@ -149,6 +206,7 @@ fn parse_expr(env: Shared<Environment>, remaining: usize) -> impl Fn(&str) -> Pa
                 // the payload list as a form.
                 parse_struct_literal(env.clone(), remaining),
                 parse_array_literal(env.clone(), remaining),
+                parse_ignore_marker(env.clone()),
                 parse_list(env.clone(), remaining),
                 // Char literal 'c' before the quote reader macro: 'a' is a char,
                 // 'a (no closing quote) stays (quote a).
@@ -160,9 +218,51 @@ fn parse_expr(env: Shared<Environment>, remaining: usize) -> impl Fn(&str) -> Pa
                 parse_unquote_spliced(env.clone(), remaining),
                 parse_unquoted(env.clone(), remaining),
                 parse_function_shorthand(env.clone(), remaining),
-            )),
-        )(input)
+            ))
+        }
+        .parse(input)
     }
+}
+
+thread_local! {
+    static FAST_DISPATCH: std::cell::Cell<bool> = const { std::cell::Cell::new(true) };
+}
+
+/// Test hook: `false` turns off `parse_expr`'s first-byte dispatch on this
+/// thread, so every form goes through the full `alt` (the reference
+/// behavior the dispatch must reproduce). Returns the previous value.
+#[doc(hidden)]
+pub fn set_fast_dispatch(on: bool) -> bool {
+    FAST_DISPATCH.with(|f| f.replace(on))
+}
+
+/// A plain symbol token: the `recognize(pair(alt((alpha1, "&", "$", "?")),
+/// many0(constituent)))` production of [`parse_atom`], scanned by hand.
+/// `input` must start with an ASCII letter, `&`, `$` or `?`; for those first
+/// bytes no earlier `parse_atom` production can match.
+fn plain_symbol<'a>(env: &Shared<Environment>, input: &'a str) -> (&'a str, LispVal) {
+    let b = input.as_bytes();
+    let mut end = if b[0].is_ascii_alphabetic() {
+        b.iter().take_while(|c| c.is_ascii_alphabetic()).count()
+    } else {
+        1
+    };
+    end += b[end..]
+        .iter()
+        .take_while(|&&c| {
+            c.is_ascii_alphanumeric()
+                || matches!(
+                    c,
+                    b'-' | b'*' | b'?' | b'!' | b'+' | b'=' | b'<' | b'>' | b':' | b'_'
+                )
+        })
+        .count();
+    let upper = input[..end].to_ascii_uppercase();
+    let val = match upper.as_str() {
+        "NIL" => LispVal::Nil,
+        _ => LispVal::Symbol(env.intern_symbol(&upper)),
+    };
+    (&input[end..], val)
 }
 
 // ---------------------------------------------------------------------------
@@ -222,10 +322,9 @@ fn skip_ws_and_conditionals(
                         // decimal literal inside it must not leave `OVERFLOW`
                         // set (issue #515).
                         let had_overflow = env.flag_set("OVERFLOW");
-                        let skipped = preceded(
-                            ws,
-                            parse_expr(env.clone(), remaining.saturating_sub(1)),
-                        )(rest2);
+                        let skipped =
+                            preceded(ws, parse_expr(env.clone(), remaining.saturating_sub(1)))
+                                .parse(rest2);
                         if !had_overflow {
                             env.clear_flag("OVERFLOW");
                         }
@@ -253,12 +352,13 @@ fn parse_conditional_directive<'a>(
     env: &Shared<Environment>,
     remaining: usize,
 ) -> IResult<&'a str, bool> {
-    let (rest, tag_str) = alt((tag("#+"), tag("#-")))(input)?;
+    let (rest, tag_str) = alt((tag("#+"), tag("#-"))).parse(input)?;
     let positive = tag_str == "#+";
     let (rest, feature_val) = cut(preceded(
         ws,
         parse_expr(env.clone(), remaining.saturating_sub(1)),
-    ))(rest)?;
+    ))
+    .parse(rest)?;
     let truth = eval_feature_expr(env, &feature_val).map_err(|_| {
         nom::Err::Failure(nom::error::Error::new(input, nom::error::ErrorKind::Verify))
     })?;
@@ -273,8 +373,9 @@ fn parse_conditional_directive<'a>(
 fn eval_feature_expr(env: &Shared<Environment>, expr: &LispVal) -> Result<bool, String> {
     match expr {
         LispVal::Symbol(sym) => Ok(env.reader_feature_enabled(&sym.borrow().name)),
-        LispVal::Cons { car, .. } => {
-            let LispVal::Symbol(op) = car.as_ref() else {
+        LispVal::Cons(cell) => {
+            let car = &cell.car;
+            let LispVal::Symbol(op) = car else {
                 return Err("feature expression list must start with a symbol".to_string());
             };
             let op_name = op.borrow().name.to_uppercase();
@@ -314,11 +415,13 @@ fn feature_expr_list_to_vec(list: &LispVal) -> Result<Vec<LispVal>, String> {
     let mut items = Vec::new();
     let mut cur = list.clone();
     loop {
-        match cur {
+        match &cur {
             LispVal::Nil => return Ok(items),
-            LispVal::Cons { car, cdr } => {
-                items.push(car.as_ref().clone());
-                cur = cdr.as_ref().clone();
+            LispVal::Cons(cell) => {
+                let car = &cell.car;
+                let cdr = &cell.cdr;
+                items.push(car.clone());
+                cur = cdr.clone();
             }
             _ => return Err("feature expression list must be a proper list".to_string()),
         }
@@ -327,7 +430,7 @@ fn feature_expr_list_to_vec(list: &LispVal) -> Result<Vec<LispVal>, String> {
 
 // A parser for a comment
 fn parse_comment(input: &str) -> IResult<&str, &str> {
-    recognize(pair(tag(";"), opt(is_not("\n\r"))))(input)
+    recognize(pair(tag(";"), opt(is_not("\n\r")))).parse(input)
 }
 
 // A parser for a (nesting) block comment: #| ... |# (issue #248).
@@ -369,7 +472,8 @@ fn ws(input: &str) -> IResult<&str, &str> {
         multispace1,
         parse_comment,
         parse_block_comment,
-    ))))(input)
+    ))))
+    .parse(input)
 }
 
 // End-of-token check shared by every number parser (issue #503). A numeric
@@ -408,15 +512,13 @@ fn number_overflow(input: &str) -> nom::Err<nom::error::Error<&str>> {
 
 fn parse_float(input: &str) -> ParseResult<'_> {
     // `1.5`, `1.5e3`, and exponent-only `1e5` / `-2E-3`.
-    let exponent = || recognize(tuple((one_of("Ee"), opt(one_of("+-")), digit1)));
-    let (rest, s) = recognize(tuple((
+    let exponent = || recognize((one_of("Ee"), opt(one_of("+-")), digit1));
+    let (rest, s) = recognize((
         opt(tag("-")),
         digit1,
-        alt((
-            recognize(tuple((tag("."), digit1, opt(exponent())))),
-            exponent(),
-        )),
-    )))(input)?;
+        alt((recognize((tag("."), digit1, opt(exponent()))), exponent())),
+    ))
+    .parse(input)?;
     if !at_token_end(rest) {
         return Err(number_error(input));
     }
@@ -429,8 +531,8 @@ fn parse_float(input: &str) -> ParseResult<'_> {
 fn parse_octal_integer(input: &str) -> ParseResult<'_> {
     // Lisp 1.5: digits followed by Q means octal, e.g. 177Q = 127. The suffix
     // is case-insensitive, like hex's H.
-    let (rest, s) = recognize(pair(opt(tag("-")), digit1))(input)?;
-    let (rest, _) = one_of("qQ")(rest)?;
+    let (rest, s) = recognize(pair(opt(tag("-")), digit1)).parse(input)?;
+    let (rest, _) = one_of("qQ").parse(rest)?;
     if !at_token_end(rest) {
         return Err(number_error(input));
     }
@@ -450,12 +552,12 @@ fn parse_hex_integer(input: &str) -> ParseResult<'_> {
     // START WITH A DECIMAL DIGIT (the assembly convention) — so short
     // letters-then-h names like `ch`, `each`, `fh` are ordinary symbols.
     // Write 0FFh (or #xFF) where you meant FFh.
-    let (rest, s) = recognize(pair(opt(tag("-")), hex_digit1))(input)?;
+    let (rest, s) = recognize(pair(opt(tag("-")), hex_digit1)).parse(input)?;
     let digits_start = s.trim_start_matches('-');
     if !digits_start.starts_with(|c: char| c.is_ascii_digit()) {
         return Err(number_error(input));
     }
-    let (rest, _) = one_of("hH")(rest)?;
+    let (rest, _) = one_of("hH").parse(rest)?;
     if !at_token_end(rest) {
         return Err(number_error(input));
     }
@@ -466,8 +568,30 @@ fn parse_hex_integer(input: &str) -> ParseResult<'_> {
     }
 }
 
+/// `float32` literal (issue #425): a decimal mantissa with the Common Lisp
+/// single-float exponent marker `f`/`F` and a mandatory exponent —
+/// `1.5f0`, `1f3`, `-2.5F-3`. The decimal string is rounded straight to the
+/// nearest `f32` (no detour through `f64`, which could round twice). A token
+/// such as `1f3h` is not a float32 (the trailing `h` makes it the hex
+/// literal `0x1F3`), so this parser fails softly and lets the others try.
+fn parse_float32(input: &str) -> ParseResult<'_> {
+    let (rest, (mantissa, _, exp)) = (
+        recognize((opt(tag("-")), digit1, opt((tag("."), digit1)))),
+        one_of("fF"),
+        recognize((opt(one_of("+-")), digit1)),
+    )
+        .parse(input)?;
+    if !at_token_end(rest) {
+        return Err(number_error(input));
+    }
+    match format!("{mantissa}e{exp}").parse::<f32>() {
+        Ok(f) => Ok((rest, LispVal::Float32(f))),
+        Err(_) => Err(number_error(input)),
+    }
+}
+
 fn parse_integer_or_overflow_float(input: &str) -> ParseResult<'_> {
-    let (rest, s) = recognize(pair(opt(tag("-")), digit1))(input)?;
+    let (rest, s) = recognize(pair(opt(tag("-")), digit1)).parse(input)?;
     if !at_token_end(rest) {
         return Err(number_error(input));
     }
@@ -483,15 +607,15 @@ fn parse_integer_or_overflow_float(input: &str) -> ParseResult<'_> {
 // CL-style radix literals: #x1F / #X1f (hex), #b101 (binary), #o17 (octal),
 // with an optional sign after the marker (issue #248).
 fn parse_radix_literal(input: &str) -> ParseResult<'_> {
-    let (rest, _) = tag("#")(input)?;
-    let (rest, marker) = one_of("xXbBoO")(rest)?;
+    let (rest, _) = tag("#").parse(input)?;
+    let (rest, marker) = one_of("xXbBoO").parse(rest)?;
     let radix = match marker {
         'x' | 'X' => 16,
         'b' | 'B' => 2,
         _ => 8,
     };
-    let (rest, neg) = opt(tag("-"))(rest)?;
-    let (rest, digits) = take_while1(|c: char| c.is_digit(radix))(rest)?;
+    let (rest, neg) = opt(tag("-")).parse(rest)?;
+    let (rest, digits) = take_while1(|c: char| c.is_digit(radix)).parse(rest)?;
     // Boundary guard: a trailing constituent means this was malformed
     // (e.g. #b102 or #xFG) — fail rather than half-consume.
     if !at_token_end(rest) {
@@ -510,13 +634,22 @@ fn parse_radix_literal(input: &str) -> ParseResult<'_> {
 }
 
 fn parse_number(input: &str) -> ParseResult<'_> {
+    // Every numeric production starts with a digit, `-`, or `#` (radix
+    // literal). Rejecting other first bytes up front skips six failed
+    // combinator attempts for every ordinary symbol token (startup cost).
+    match input.as_bytes().first() {
+        Some(b'0'..=b'9' | b'-' | b'#') => {}
+        _ => return Err(number_error(input)),
+    }
     alt((
+        parse_float32,
         parse_float,
         parse_radix_literal,
         parse_hex_integer,
         parse_octal_integer,
         parse_integer_or_overflow_float,
-    ))(input)
+    ))
+    .parse(input)
 }
 
 /// [`parse_number`], plus the issue #515 side effect: a decimal integer token
@@ -547,7 +680,7 @@ fn parse_number_flagging(env: Shared<Environment>) -> impl Fn(&str) -> ParseResu
 /// (no closing quote) remains `(quote a)`. Use `'\''` for the quote character.
 fn parse_char_literal(input: &str) -> ParseResult<'_> {
     let err = || nom::Err::Error(nom::error::Error::new(input, nom::error::ErrorKind::Char));
-    let (rest, _) = tag("'")(input)?;
+    let (rest, _) = tag("'").parse(input)?;
     let mut it = rest.char_indices();
     let (_, c0) = it.next().ok_or_else(err)?;
     let (code, consumed) = if c0 == '\\' {
@@ -603,7 +736,7 @@ const CHAR_NAMES: &[(&str, u8)] = &[
 /// code point must fit in a byte.
 fn parse_hash_char_literal(input: &str) -> ParseResult<'_> {
     let err = || nom::Err::Error(nom::error::Error::new(input, nom::error::ErrorKind::Char));
-    let (rest, _) = tag("#\\")(input)?;
+    let (rest, _) = tag("#\\").parse(input)?;
     let c0 = rest.chars().next().ok_or_else(err)?;
     let token_len = if c0.is_alphanumeric() {
         rest.find(|c: char| !c.is_alphanumeric())
@@ -626,7 +759,7 @@ fn parse_hash_char_literal(input: &str) -> ParseResult<'_> {
 
 fn parse_one_plus_minus(env: Shared<Environment>) -> impl Fn(&str) -> ParseResult {
     move |input: &str| {
-        let (rest, sym) = alt((tag("1+"), tag("1-")))(input)?;
+        let (rest, sym) = alt((tag("1+"), tag("1-"))).parse(input)?;
         // `1-2` is not `1-` followed by `2` (issue #503).
         if !at_token_end(rest) {
             return Err(number_error(input));
@@ -660,7 +793,8 @@ fn parse_keyword_symbol(env: Shared<Environment>) -> impl Fn(&str) -> ParseResul
                 ),
             )),
             |s: &str| LispVal::Symbol(env.intern_symbol(&s.to_uppercase())),
-        )(input)
+        )
+        .parse(input)
     }
 }
 
@@ -727,7 +861,8 @@ fn parse_atom(env: Shared<Environment>) -> impl Fn(&str) -> ParseResult {
             map(take_while1(is_operator_char), |s: &str| {
                 LispVal::Symbol(env.intern_symbol(s))
             }),
-        ))(input)
+        ))
+        .parse(input)
     }
 }
 
@@ -736,14 +871,15 @@ fn parse_atom(env: Shared<Environment>) -> impl Fn(&str) -> ParseResult {
 fn parse_earmuff_symbol(env: Shared<Environment>) -> impl Fn(&str) -> ParseResult {
     move |input: &str| {
         map(
-            recognize(tuple((
+            recognize((
                 tag("*"),
                 alpha1,
                 many0(alt((alphanumeric1, tag("-")))),
                 tag("*"),
-            ))),
+            )),
             |s: &str| LispVal::Symbol(env.intern_symbol(&s.to_uppercase())),
-        )(input)
+        )
+        .parse(input)
     }
 }
 
@@ -754,19 +890,27 @@ fn parse_earmuff_symbol(env: Shared<Environment>) -> impl Fn(&str) -> ParseResul
 fn parse_plus_earmuff_symbol(env: Shared<Environment>) -> impl Fn(&str) -> ParseResult {
     move |input: &str| {
         map(
-            recognize(tuple((
+            recognize((
                 tag("+"),
                 alpha1,
                 many0(alt((alphanumeric1, tag("-")))),
                 tag("+"),
-            ))),
+            )),
             |s: &str| LispVal::Symbol(env.intern_symbol(&s.to_uppercase())),
-        )(input)
+        )
+        .parse(input)
     }
 }
 
+/// `nom::error::ErrorKind` used as a sentinel for a string literal that
+/// reaches end of input without its closing quote, so
+/// [`read_next_with_depth_limit`] can render a dedicated message pointing
+/// at the opening quote (issue #832). Not otherwise produced by this module.
+const UNTERMINATED_STRING_KIND: nom::error::ErrorKind = nom::error::ErrorKind::Escaped;
+
 fn parse_string(input: &str) -> ParseResult<'_> {
-    let (input, _) = char('"')(input)?;
+    let opening = input;
+    let (input, _) = char('"').parse(input)?;
     let mut result = String::new();
     let mut remaining = input;
     loop {
@@ -777,8 +921,8 @@ fn parse_string(input: &str) -> ParseResult<'_> {
             let after_backslash = &remaining[1..];
             if after_backslash.is_empty() {
                 return Err(nom::Err::Failure(nom::error::Error::new(
-                    remaining,
-                    nom::error::ErrorKind::Char,
+                    opening,
+                    UNTERMINATED_STRING_KIND,
                 )));
             }
             let c = after_backslash.chars().next().unwrap();
@@ -800,12 +944,12 @@ fn parse_string(input: &str) -> ParseResult<'_> {
             break;
         } else {
             return Err(nom::Err::Failure(nom::error::Error::new(
-                input,
-                nom::error::ErrorKind::Char,
+                opening,
+                UNTERMINATED_STRING_KIND,
             )));
         }
     }
-    Ok((remaining, LispVal::String(result)))
+    Ok((remaining, LispVal::string(result)))
 }
 
 fn parse_list_contents(env: Shared<Environment>, remaining: usize) -> impl Fn(&str) -> ParseResult {
@@ -834,7 +978,8 @@ fn parse_list_contents(env: Shared<Environment>, remaining: usize) -> impl Fn(&s
         let (input, tail) = opt(preceded(
             preceded(ws, char('.')),
             preceded(ws, parse_expr(env.clone(), remaining)),
-        ))(input)?;
+        ))
+        .parse(input)?;
         if tail.is_some() && exprs.is_empty() {
             return Err(nom::Err::Error(nom::error::Error::new(
                 input,
@@ -845,10 +990,10 @@ fn parse_list_contents(env: Shared<Environment>, remaining: usize) -> impl Fn(&s
         let end = tail.unwrap_or(LispVal::Nil);
         Ok((
             input,
-            exprs.into_iter().rev().fold(end, |cdr, car| LispVal::Cons {
-                car: Shared::new(car),
-                cdr: Shared::new(cdr),
-            }),
+            exprs
+                .into_iter()
+                .rev()
+                .fold(end, |cdr, car| LispVal::cons(car, cdr)),
         ))
     }
 }
@@ -863,7 +1008,8 @@ fn parse_list(env: Shared<Environment>, remaining: usize) -> impl Fn(&str) -> Pa
             char('('),
             parse_list_contents(env.clone(), remaining - 1),
             preceded(ws, cut(char(')'))),
-        )(input)
+        )
+        .parse(input)
     }
 }
 
@@ -878,7 +1024,7 @@ fn parse_struct_literal(
     remaining: usize,
 ) -> impl Fn(&str) -> ParseResult {
     move |input: &str| {
-        let (rest, _) = alt((tag("#S"), tag("#s")))(input)?;
+        let (rest, _) = alt((tag("#S"), tag("#s"))).parse(input)?;
         // The literal costs one level and `parse_list` another, so fewer than
         // two remaining would underflow: report the depth limit instead.
         if remaining < 2 {
@@ -886,23 +1032,20 @@ fn parse_struct_literal(
         }
         let (rest, body) = parse_list(env.clone(), remaining - 1)(rest)?;
         let err = || nom::Err::Failure(nom::error::Error::new(input, nom::error::ErrorKind::Tag));
-        let LispVal::Cons {
-            car: head,
-            cdr: mut cur,
-        } = body
-        else {
+        let LispVal::Cons(cell) = &body else {
             return Err(err());
         };
-        let LispVal::Symbol(brand) = head.as_ref() else {
+        let LispVal::Symbol(brand) = &cell.car else {
             return Err(err());
         };
+        let mut cur = &cell.cdr;
         let mut fields = Vec::new();
         loop {
-            match cur.as_ref() {
+            match cur {
                 LispVal::Nil => break,
-                LispVal::Cons { car, cdr } => {
-                    fields.push(car.as_ref().clone());
-                    cur = cdr.clone();
+                LispVal::Cons(c) => {
+                    fields.push(c.car.clone());
+                    cur = &c.cdr;
                 }
                 // A dotted tail is not a field list.
                 _ => return Err(err()),
@@ -910,11 +1053,29 @@ fn parse_struct_literal(
         }
         Ok((
             rest,
-            LispVal::Struct(std::rc::Rc::new(crate::StructObj {
-                type_name: brand.borrow().name.clone(),
+            LispVal::Struct(crate::Shared::new(crate::StructObj::new(
+                brand.borrow().name.as_str(),
                 fields,
-            })),
+            ))),
         ))
+    }
+}
+
+/// `#ignore` as an environment parameter: a symbol that no other token
+/// reads as (#776).
+fn parse_ignore_marker(env: Shared<Environment>) -> impl Fn(&str) -> ParseResult {
+    let marker = LispVal::Symbol(env.intern_symbol(crate::IGNORE_MARKER));
+    move |input: &str| {
+        let (rest, _) = nom::bytes::complete::tag_no_case("#ignore").parse(input)?;
+        if !rest.is_empty()
+            && !rest.starts_with(|c: char| c.is_whitespace() || "()'`,;\"".contains(c))
+        {
+            return Err(nom::Err::Error(nom::error::Error::new(
+                input,
+                nom::error::ErrorKind::Tag,
+            )));
+        }
+        Ok((rest, marker.clone()))
     }
 }
 
@@ -925,7 +1086,7 @@ fn parse_struct_literal(
 // array across calls. A dotted tail is rejected.
 fn parse_array_literal(env: Shared<Environment>, remaining: usize) -> impl Fn(&str) -> ParseResult {
     move |input: &str| {
-        let (rest, _) = tag("#")(input)?;
+        let (rest, _) = tag("#").parse(input)?;
         // `parse_list` itself counts the nesting level, so pass `remaining`
         // unchanged (`remaining - 1` would underflow at the limit).
         let (rest, body) = parse_list(env.clone(), remaining)(rest)?;
@@ -934,9 +1095,11 @@ fn parse_array_literal(env: Shared<Environment>, remaining: usize) -> impl Fn(&s
         loop {
             match cur {
                 LispVal::Nil => break,
-                LispVal::Cons { car, cdr } => {
-                    elems.push(car.as_ref().clone());
-                    cur = cdr.as_ref();
+                LispVal::Cons(cell) => {
+                    let car = &cell.car;
+                    let cdr = &cell.cdr;
+                    elems.push(car.clone());
+                    cur = cdr;
                 }
                 _ => {
                     return Err(nom::Err::Failure(nom::error::Error::new(
@@ -958,14 +1121,9 @@ fn parse_quoted(env: Shared<Environment>, remaining: usize) -> impl Fn(&str) -> 
     move |input: &str| {
         map(
             preceded(char('\''), parse_expr(env.clone(), remaining - 1)),
-            |expr| LispVal::Cons {
-                car: Shared::new(quote_symbol.clone()),
-                cdr: Shared::new(LispVal::Cons {
-                    car: Shared::new(expr),
-                    cdr: Shared::new(LispVal::Nil),
-                }),
-            },
-        )(input)
+            |expr| LispVal::cons(quote_symbol.clone(), LispVal::cons(expr, LispVal::Nil)),
+        )
+        .parse(input)
     }
 }
 
@@ -974,14 +1132,9 @@ fn parse_quasiquoted(env: Shared<Environment>, remaining: usize) -> impl Fn(&str
     move |input: &str| {
         map(
             preceded(char('`'), parse_expr(env.clone(), remaining - 1)),
-            |expr| LispVal::Cons {
-                car: Shared::new(quasiquote_symbol.clone()),
-                cdr: Shared::new(LispVal::Cons {
-                    car: Shared::new(expr),
-                    cdr: Shared::new(LispVal::Nil),
-                }),
-            },
-        )(input)
+            |expr| LispVal::cons(quasiquote_symbol.clone(), LispVal::cons(expr, LispVal::Nil)),
+        )
+        .parse(input)
     }
 }
 
@@ -993,14 +1146,9 @@ fn parse_function_shorthand(
     move |input: &str| {
         map(
             preceded(tag("#'"), parse_expr(env.clone(), remaining - 1)),
-            |expr| LispVal::Cons {
-                car: Shared::new(function_symbol.clone()),
-                cdr: Shared::new(LispVal::Cons {
-                    car: Shared::new(expr),
-                    cdr: Shared::new(LispVal::Nil),
-                }),
-            },
-        )(input)
+            |expr| LispVal::cons(function_symbol.clone(), LispVal::cons(expr, LispVal::Nil)),
+        )
+        .parse(input)
     }
 }
 
@@ -1009,14 +1157,9 @@ fn parse_unquoted(env: Shared<Environment>, remaining: usize) -> impl Fn(&str) -
     move |input: &str| {
         map(
             preceded(char(','), parse_expr(env.clone(), remaining - 1)),
-            |expr| LispVal::Cons {
-                car: Shared::new(unquote_symbol.clone()),
-                cdr: Shared::new(LispVal::Cons {
-                    car: Shared::new(expr),
-                    cdr: Shared::new(LispVal::Nil),
-                }),
-            },
-        )(input)
+            |expr| LispVal::cons(unquote_symbol.clone(), LispVal::cons(expr, LispVal::Nil)),
+        )
+        .parse(input)
     }
 }
 
@@ -1028,14 +1171,9 @@ fn parse_unquote_spliced(
     move |input: &str| {
         map(
             preceded(tag(",@"), parse_expr(env.clone(), remaining - 1)),
-            |expr| LispVal::Cons {
-                car: Shared::new(splice_symbol.clone()),
-                cdr: Shared::new(LispVal::Cons {
-                    car: Shared::new(expr),
-                    cdr: Shared::new(LispVal::Nil),
-                }),
-            },
-        )(input)
+            |expr| LispVal::cons(splice_symbol.clone(), LispVal::cons(expr, LispVal::Nil)),
+        )
+        .parse(input)
     }
 }
 
@@ -1113,6 +1251,29 @@ pub fn read_next<'a>(
     read_next_with_depth_limit(input, env, DEFAULT_READER_DEPTH)
 }
 
+/// Detail of a failed [`read_next_raw`], kept unrendered when it embeds a
+/// position: an unterminated string's line/column must be computed against
+/// the caller's full source, not the suffix handed to the reader, or a
+/// string after earlier forms reports suffix-relative coordinates.
+enum ReadErrorDetail {
+    Message(String),
+    UnterminatedString,
+}
+
+impl ReadErrorDetail {
+    /// Render against `src`, where `offset` is the error's byte offset
+    /// within that same source.
+    fn render(self, src: &str, offset: usize) -> String {
+        match self {
+            ReadErrorDetail::Message(detail) => detail,
+            ReadErrorDetail::UnterminatedString => {
+                let (line, col) = position_of(src, offset);
+                format!("unterminated string starting at line {line}, column {col}")
+            }
+        }
+    }
+}
+
 /// Like [`read_next`], but with a caller-chosen nesting-depth limit.
 ///
 /// Pick `depth_limit` from the stack the parse runs on, at roughly 6.4 KB of
@@ -1125,22 +1286,54 @@ pub fn read_next_with_depth_limit<'a>(
     env: &Shared<Environment>,
     depth_limit: usize,
 ) -> Result<Option<(LispVal, &'a str)>, (usize, String)> {
-    let to_result = |e: nom::Err<nom::error::Error<&'a str>>| -> (usize, String) {
+    read_next_raw(input, env, depth_limit)
+        .map_err(|(offset, detail)| (offset, detail.render(input, offset)))
+}
+
+/// Like [`read_next_with_depth_limit`], for callers parsing `input` as the
+/// suffix of a larger source `src` starting at byte `form_offset` (the
+/// incremental file/module loaders): the returned offset is still relative
+/// to `input`, but a position embedded in the detail is rendered against
+/// `src`, so it names the line/column within the whole file.
+#[allow(clippy::type_complexity)]
+pub(crate) fn read_next_with_depth_limit_in_source<'a>(
+    src: &str,
+    form_offset: usize,
+    input: &'a str,
+    env: &Shared<Environment>,
+    depth_limit: usize,
+) -> Result<Option<(LispVal, &'a str)>, (usize, String)> {
+    read_next_raw(input, env, depth_limit)
+        .map_err(|(offset, detail)| (offset, detail.render(src, form_offset + offset)))
+}
+
+#[allow(clippy::type_complexity)]
+fn read_next_raw<'a>(
+    input: &'a str,
+    env: &Shared<Environment>,
+    depth_limit: usize,
+) -> Result<Option<(LispVal, &'a str)>, (usize, ReadErrorDetail)> {
+    let to_result = |e: nom::Err<nom::error::Error<&'a str>>| -> (usize, ReadErrorDetail) {
         match e {
             nom::Err::Error(e) | nom::Err::Failure(e) => {
                 let detail = if e.code == TOO_DEEP_KIND {
-                    format!("nesting too deep (limit {depth_limit})")
+                    ReadErrorDetail::Message(format!("nesting too deep (limit {depth_limit})"))
+                } else if e.code == UNTERMINATED_STRING_KIND {
+                    ReadErrorDetail::UnterminatedString
                 } else if e.code == BAD_NUMBER_KIND {
-                    format!(
+                    ReadErrorDetail::Message(format!(
                         "number literal out of range or with an invalid digit near '{}'",
                         e.input.split(is_delimiter).next().unwrap_or("")
-                    )
+                    ))
                 } else {
-                    error_detail(e.input)
+                    ReadErrorDetail::Message(error_detail(e.input))
                 };
                 (input.len() - e.input.len(), detail)
             }
-            nom::Err::Incomplete(_) => (input.len(), "incomplete input".to_string()),
+            nom::Err::Incomplete(_) => (
+                input.len(),
+                ReadErrorDetail::Message("incomplete input".to_string()),
+            ),
         }
     };
     // A source text can consist entirely of whitespace/comments and
@@ -1313,7 +1506,7 @@ pub fn read_all_with_depth_limit(
     loop {
         current = skip_ws(current);
         let form_offset = src.len() - current.len();
-        match read_next_with_depth_limit(current, env, depth_limit) {
+        match read_next_with_depth_limit_in_source(src, form_offset, current, env, depth_limit) {
             Ok(None) => return Ok(results),
             Ok(Some((val, rest))) => {
                 results.push(val);
@@ -1344,10 +1537,7 @@ mod tests {
     use super::*;
 
     fn cons(car: LispVal, cdr: LispVal) -> LispVal {
-        LispVal::Cons {
-            car: Shared::new(car),
-            cdr: Shared::new(cdr),
-        }
+        LispVal::cons(car, cdr)
     }
 
     fn symbol(s: &str, env: &Shared<Environment>) -> LispVal {
@@ -1558,7 +1748,39 @@ mod tests {
     fn test_parse_string() {
         assert_eq!(
             parse_string("\"hello world\""),
-            Ok(("", LispVal::String("hello world".to_string())))
+            Ok(("", LispVal::string("hello world")))
+        );
+    }
+
+    #[test]
+    fn test_unterminated_string_reports_opening_quote() {
+        let env = Shared::new(Environment::new());
+        // Top level: the error points at the opening quote, not past it.
+        let (offset, detail) = read_next("\"unterminated", &env).unwrap_err();
+        assert_eq!(offset, 0);
+        assert_eq!(detail, "unterminated string starting at line 1, column 1");
+        // Nested and on a later line: position follows the opening quote.
+        let src = "(quote\n  \"abc";
+        let (offset, detail) = read_next(src, &env).unwrap_err();
+        assert_eq!(offset, src.find('"').unwrap());
+        assert_eq!(detail, "unterminated string starting at line 2, column 3");
+        // Trailing backslash at end of input is the same error.
+        let (offset, detail) = read_next("\"abc\\", &env).unwrap_err();
+        assert_eq!(offset, 0);
+        assert_eq!(detail, "unterminated string starting at line 1, column 1");
+        // After an earlier form, the position is within the whole source,
+        // not the suffix starting at the string.
+        let err = read_all("1\n \"abc", &env).unwrap_err();
+        assert_eq!(
+            err,
+            "parse error at line 2, column 2: \
+             unterminated string starting at line 2, column 2"
+        );
+        let err = read_all("(1)\n  (quote \"abc", &env).unwrap_err();
+        assert_eq!(
+            err,
+            "parse error at line 2, column 10: \
+             unterminated string starting at line 2, column 10"
         );
     }
 

@@ -266,6 +266,7 @@ need.
 ### 3.2 Surface syntax
 
 ```lisp
+; doc-test: skip
 (deftypedregion mandelbrot
   (:export escape-count)          ; the public boundary — everything else is internal
 
@@ -614,6 +615,7 @@ function at every type it is instantiated at*, then optimizing a monomorphic IR
 (Weeks 2006). A generic region
 
 ```lisp
+; doc-test: skip
 (deftypedregion (stack T) (:export push pop) …)
 ```
 

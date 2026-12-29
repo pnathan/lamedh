@@ -34,7 +34,7 @@ struct Case {
 
 fn string_arg(v: &LispVal, what: &str, file: &str) -> String {
     match v {
-        LispVal::String(s) => s.clone(),
+        LispVal::String(s) => (**s).clone(),
         other => panic!(
             "{file}: {what} must be a string literal, got {}",
             printer::print(other)

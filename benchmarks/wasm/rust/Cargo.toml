@@ -1,0 +1,16 @@
+[package]
+name = "wasm-bench"
+version = "0.1.0"
+edition = "2024"
+
+# Interpreter-tier benchmark for the wasm32 build (the Cranelift JIT cannot
+# target wasm). Builds natively and for wasm32-wasip1 so the same workloads can
+# be timed under node's WASI and compared with native. Excluded from the
+# workspace like every benchmarks/*/rust crate. See ../README.md.
+
+[dependencies]
+lamedh = { path = "../../..", default-features = false }
+
+[profile.release]
+lto = true
+codegen-units = 1

@@ -39,6 +39,7 @@ architecture": they inform how fast your code runs, not whether it runs.
 `(see-type 'name)` reports exactly what happened to a function, as data:
 
 ```lisp
+; doc-test: native
 (defun od-sq (x) (* x (* x 1)))
 (see-type 'od-sq)
 ; => (TYPED (-> (INT64) INT64) COMPILED)
@@ -53,6 +54,7 @@ A function whose body genuinely can't be pinned to one numeric kind stays
 tier 1, reported as `CHECKED`:
 
 ```lisp
+; doc-test: native
 (defun od-first (l) (car l))
 (see-type 'od-first)
 ; => (CHECKED (FORALL (A) (-> ((LIST A)) A)))
@@ -76,6 +78,13 @@ exactly this shape):
 | `(TYPE-ERROR msg)` | The body doesn't type-check at all; still runs (Lamedh doesn't reject ill-typed `defun`s), just never attempts compilation. |
 | `(DYNAMIC reason)` | Not a plain lambda — variadic, a macro, a fexpr, etc. — outside the typed island entirely. |
 
+In a scheme, `(NUM A)` after the type limits `A` to numbers. `ANY` marks
+what the checker does not know: `CHECKED` makes no promise about a value of
+type `ANY`, nor about an operation that uses one. A variable that is assigned
+values of different types, or that an `eval` or an operative in its scope may
+assign, is `ANY` throughout; an `eval` reached through another name is not
+recognized.
+
 `see-source` shows you the original, uncompiled definition regardless of
 tier — compilation never destroys the source form used for introspection:
 
@@ -97,6 +106,7 @@ compile fine."
 A function that already compiled reports its tier and signature:
 
 ```lisp
+; doc-test: native
 (defun inc (x) (+ x 1))
 (explain-compile 'inc)
 ; => ((TIER . COMPILED) (SIGNATURE -> (INT64) INT64))
@@ -107,9 +117,10 @@ reports `CHECKED` plus the inferred scheme plus a blocker naming the
 operator the codegen path actually choked on:
 
 ```lisp
+; doc-test: native
 (defun sq (x) (* x x))
 (explain-compile 'sq)
-; => ((TIER . CHECKED) (SCHEME FORALL (A) (-> (A) A)) (BLOCKER . "`*`: cannot infer operand type"))
+; => ((TIER . CHECKED) (SCHEME FORALL (A) (-> (A) A) (NUM A)) (BLOCKER . "`*`: cannot infer operand type"))
 ```
 
 List-typed code is `CHECKED` for a structural reason instead — there's a
@@ -117,6 +128,7 @@ sound polymorphic scheme, it's just not compileable to a fixed unboxed
 layout:
 
 ```lisp
+; doc-test: native
 (defun hd (xs) (car xs))
 (explain-compile 'hd)
 ; => ((TIER . CHECKED) (SCHEME FORALL (A) (-> ((LIST A)) A)) (BLOCKER . "builtin `CAR` is not supported in compiled code"))
@@ -126,6 +138,7 @@ A `(declare (no-compile))` pin shows up as its own blocker text, so
 "can't compile" and "chose not to" are never confused for each other:
 
 ```lisp
+; doc-test: native
 (defun pinned (x) (declare (no-compile)) (+ x 1))
 (explain-compile 'pinned)
 ; => ((TIER . CHECKED) (SCHEME -> (INT64) INT64) (BLOCKER . "pinned to the interpreter by (declare (no-compile)) / declaim"))
@@ -135,6 +148,7 @@ Variadic functions, macros, fexprs, and anything else that isn't a plain
 lambda are `DYNAMIC` — they never entered the typed island to begin with:
 
 ```lisp
+; doc-test: native
 (defun vary (&rest xs) xs)
 (explain-compile 'vary)
 ; => ((TIER . DYNAMIC) (BLOCKER . "variadic or not a plain lambda"))
@@ -146,6 +160,7 @@ checker's own message as the blocker. The checker got stricter in 0.3 —
 verdict is easier to hit by accident than it used to be:
 
 ```lisp
+; doc-test: native
 (defun broken (x) (car (+ x 1)))
 (explain-compile 'broken)
 ; => ((TIER . TYPE-ERROR) (BLOCKER . "`car` expects a list, got Int64"))
@@ -158,6 +173,7 @@ still runs the checker and codegen path far enough to answer, without
 installing a typed edition or touching the binding:
 
 ```lisp
+; doc-test: native
 (def plain (lambda (x) (+ x 1)))
 (explain-compile 'plain)
 ; => ((TIER . CHECKED) (SCHEME -> (INT64) INT64) (BLOCKER . "none — natively compileable; (jit-optimize name) installs it"))
@@ -190,6 +206,7 @@ The workflow: define with `defun*`, check `compiled-p`, and if it came back
 at.
 
 ```lisp
+; doc-test: native
 (defun* add ((x int64) (y int64)) (+ x y))
 (compiled-p 'add)
 ; => NATIVE
@@ -260,6 +277,7 @@ return type to be given (or inferred) as a monomorphic type up front and
 errors if the body doesn't check:
 
 ```lisp
+; doc-test: native
 (defun-typed (dtsq int64) ((x int64)) (* x x))
 (see-type 'dtsq)
 ; => (TYPED (-> (INT64) INT64) COMPILED)
@@ -271,6 +289,7 @@ like `defun-typed` it accepts explicit type annotations and prints a
 compilation note on success:
 
 ```lisp
+; doc-test: native
 (defun* add ((x int64) (y int64)) (+ x y))
 ; stderr: ; defun* ADD : (X int64) (Y int64) -> int64  [compiled]
 (see-type 'add)
@@ -288,6 +307,7 @@ internally and is safe to call redundantly — it never errors, it just
 reports what happened:
 
 ```lisp
+; doc-test: native
 (defun od-first (l) (car l))
 (jit-optimize od-first)
 ; => "OD-FIRST : (forall (a) (-> ((list a)) a))  [checked, dynamic]"
@@ -330,6 +350,31 @@ function's result, flags, or error type ever diverge from what
 `(declare (no-compile))` on the same body produces, that is a compiler
 bug, not an acceptable optimization artifact.
 
+For that reason some code is not compiled. A new array's slots are `()`, which
+a machine word cannot represent, so a plain `defun` that makes an array
+compiles only if it fills the array before it uses it in any other way, with a
+`dotimes` or `for` over its size, or a store at each index of a literal size.
+Until the loop ends it may use only the slot at the loop's variable, after
+storing it. `explain-compile` gives the reason when a function is not compiled:
+
+```lisp
+; doc-test: no-fuel
+(defun squares-sum (n)
+  (let ((a (make-array n)) (s 0))
+    (dotimes (i n) (store a i (* i i)))
+    (dotimes (i n) (setq s (+ s (fetch a i))))
+    s))
+(list (squares-sum 5) (car (see-type 'squares-sum)))
+; => (30 TYPED)
+(defun unset () (let ((a (make-array 3))) (store a 1 5) (fetch a 0)))
+(list (unset) (compiled-p 'unset))
+; => (() ())
+```
+
+`code-char` returns a string, so a plain `defun` that calls it stays
+interpreted too. `defun-typed` is a dialect with its own rules: there an unset
+slot reads as 0 and `code-char` gives a byte `char`.
+
 ### Recursion limits differ by tier
 
 One thing that is *not* identical across tiers is how deep non-tail
@@ -358,7 +403,7 @@ host knows how large the native stack is:
 (set-eval-depth-limit! 500)
 ; => 10000
 (set-eval-depth-limit! 20000)
-; Error: SET-EVAL-DEPTH-LIMIT!: limit must be between 1 and 10000 ...
+; => error SET-EVAL-DEPTH-LIMIT!: limit must be between 1 and 10000 ...
 ```
 
 The interpreter thread has a 512 MiB stack. Raising `--max-depth` far
@@ -380,6 +425,7 @@ needs every call instrumented (§9.7). Two ways to declare that:
 one function:
 
 ```lisp
+; doc-test: native
 (defun od-pin (x) (declare (no-compile)) (* x 2))
 (od-pin 21)
 ; => 42
@@ -393,6 +439,8 @@ compiled — and an explicit `jit-optimize` on it is refused rather than
 silently compiling anyway:
 
 ```lisp
+; doc-test: native
+(defun od-pin (x) (declare (no-compile)) (* x 2))
 (jit-optimize od-pin)
 ; => "OD-PIN: compile disabled by declaration"
 ```
@@ -401,80 +449,62 @@ silently compiling anyway:
 they're defined — the form to reach for at the top of a file:
 
 ```lisp
+; doc-test: native
 (declaim (no-compile od-later))
 (defun od-later (x) (+ x 1))
 (see-type 'od-later)
 ; => (CHECKED (-> (INT64) INT64))
 ```
 
-## 9.7 Fuel Fences Disable Compilation Automatically
+## 9.7 Compiled Code Under a Fuel Budget
 
 `with-fuel` is a **kernel special form** (chapter 7 has the full
 guard-fence story): entering it arms a step counter for its *dynamic
-extent* — charged at every function entry and loop back-edge — and
-restores the enclosing budget on exit. That's dynamic extent, not a
-lexical property of the fenced source text: a helper defined outside the
-fence but *called* from inside it is metered too, the same rule
-`with-capabilities` uses for attenuation. Compiled code — closure or
-native — has no ticks in it, so letting it run unmetered inside a fuel
-fence would silently bypass the budget. Three consequences follow while a
-budget is armed:
-
-`jit-optimize` is refused — instead of compiling, it hands back the
-symbol `COMPILE-DISABLED-BY-GUARD`:
+extent*. A helper defined outside the fence but *called* from inside it is
+metered too. Compiled code has no counter in it, so a metered call never
+runs it. It runs the Lisp source that the function was compiled from, and
+costs what that source costs ([fuel.md](../fuel.md) F1). This holds for a
+plain `defun` that compiled, for `defun*` and for `defun-typed`:
 
 ```lisp
-(defun od-first (l) (car l))
-(with-fuel 1000 (jit-optimize od-first))
-; => COMPILE-DISABLED-BY-GUARD
-```
-
-`defun-typed` signals a catchable error rather than installing a native
-definition:
-
-```lisp
-(with-fuel 1000 (defun-typed (dtsq int64) ((x int64)) (* x x)))
-; Error: defun-typed is disabled under an active fuel fence (no-compile, issue #284)
-```
-
-And a **one-door membrane** — a plain `defun` that already compiled —
-takes its interpreted fallback for the duration of the fence instead of
-jumping into native code, so the call still ticks like everything else:
-
-```lisp
-(defun cnt (n) (if (< n 1) 0 (cnt (- n 1))))
-(see-type 'cnt)
-; => (TYPED (-> (INT64) INT64) COMPILED)
+; doc-test: native
+(defun-typed (cnt int64) ((n int64)) (if (< n 1) 0 (cnt (- n 1))))
+(compiled-p 'cnt)
+; => NATIVE
 (with-fuel 100 (cnt 5000000))
-; Error: fuel exhausted (kernel step budget)
-```
-
-The same call outside any fence runs the compiled loop straight through —
-no budget to protect, no ticks charged:
-
-```lisp
+; => error fuel exhausted (kernel step budget)
 (cnt 5000000)
 ; => 0
 ```
 
-Two forms build natives with **no interpreted fallback at all**:
-`defun-typed`'s explicit signature and `defun*`'s successful inference
-both compile straight to a native call, with no separate tree-walked
-edition sitting behind the binding to fall back to. `defun-typed` closes
-the fence gap the blunt way, by refusing to compile while a fuel budget is
-armed (above). A `defun*` native has no such refusal to lean on — defined
-inside a fence or out, calling it while a budget is armed runs the native
-loop unmetered. That's a documented hole, not a bug (see the doc comment
-at the top of `lib/22-guard.lisp`); don't rely on `with-fuel` to bound a
-`defun*` function you expect to compile.
+The results are the same as without a budget: arguments are converted as
+the declared types say, a new array starts with zeros, and a call to
+another typed function goes to that function. Converting an array, list or
+record argument costs its size.
+
+A fence may define typed functions. Their types are checked at once, and
+the check costs the size of the form. Nothing is compiled while a budget
+is armed. The first call after the fence compiles what was defined in it:
 
 ```lisp
-(with-fuel 100 (+ 1 2))
-; => 3
+; doc-test: native
+(with-fuel 1000 (defun-typed (dtsq int64) ((x int64)) (* x x)) (dtsq 7))
+; => 49
+(dtsq 7)
+; => 49
+(compiled-p 'dtsq)
+; => NATIVE
 ```
 
-This is one of the few places tier selection is *forced* rather than
-inferred — see chapter 7 for the rest of the fuel/capability guard story.
+`jit-optimize` declines. It returns the symbol `COMPILE-DISABLED-BY-GUARD`,
+and a plain `defun` in a fence stays a plain function:
+
+```lisp
+; doc-test: native
+(defun od-first (l) (car l))
+(with-fuel 1000 (jit-optimize od-first))
+; => COMPILE-DISABLED-BY-GUARD
+```
 
 ## 9.8 Building Without the Native Backend
 
@@ -597,6 +627,7 @@ env.register_fn("greet", |args, _env| {
 ```
 
 ```lisp
+; doc-test: skip
 (greet "world")
 ; => "Hello, world!"
 ```

@@ -1,0 +1,42 @@
+mapcar: 667,068,545 Ir total, 3,335 Ir/op, 5.00 malloc/op, 5.00 free/op
+self Ir      %    function
+  66,408,375  10.0  lamedh::evaluator::compile::exec_step'2
+  66,003,751   9.9  _int_free
+  55,001,913   8.2  malloc
+  52,806,048   7.9  _int_malloc
+  45,204,538   6.8  lamedh::evaluator::compile::exec'2
+  39,002,145   5.8  free
+  33,205,818   5.0  <lamedh::environment::Environment>::resolve
+  32,003,059   4.8  <lamedh::LispVal as core::clone::Clone>::clone
+  28,000,173   4.2  lamedh::evaluator::apply::apply'2
+  27,002,725   4.0  core::ptr::drop_glue::<lamedh::LispVal>
+  23,198,801   3.5  malloc_consolidate
+  21,000,165   3.1  lamedh::evaluator::builtins_extra::apply_list_processing
+  20,003,474   3.0  lamedh::evaluator::functions::run_trampoline'2
+  19,800,000   3.0  lamedh::evaluator::builtins_core::apply_math_op
+  17,199,986   2.6  lamedh::drop_cons_iteratively
+  12,200,526   1.8  <alloc::rc::Rc<lamedh::environment::Environment>>::drop_slow
+  12,200,040   1.8  lamedh::evaluator::core::vec_to_list
+  11,600,029   1.7  <lamedh::LispVal as <[_]>::to_vec_in::ConvertVec>::to_vec::<alloc::alloc::Global>
+  10,800,030   1.6  core::ptr::drop_glue::<lamedh::LispVal>'2
+   9,400,376   1.4  <lamedh::environment::Environment>::new_child_with_slots
+   9,000,495   1.3  __rustc::__rdl_alloc
+   9,000,015   1.3  unlink_chunk.isra.0
+   8,200,943   1.2  lamedh::evaluator::functions::exec_entry'2
+   7,200,900   1.1  <smallvec::SmallVec<[lamedh::LispVal; 4]> as core::ops::drop::Drop>::drop
+   7,000,350   1.0  <lamedh::environment::Environment>::symbol_id_is_dynamic
+   6,000,972   0.9  <std::thread::local::LocalKey<core::cell::Cell<u64>>>::with::<lamedh::evaluator::core::bt_exit::{closure#0}, ()>
+   4,600,740   0.7  <smallvec::SmallVec<[lamedh::LispVal; 4]>>::with_capacity
+   4,000,445   0.6  <lamedh::evaluator::core::EVAL_DEPTH::{K#0}::{closure#1} as core::ops::function::FnOnce<(core::option::Option<&mut core::option::Option<core::cell::Cell<usize>>
+   3,400,017   0.5  <alloc::rc::Rc<lamedh::LispVal>>::drop_slow
+   1,599,584   0.2  alloc_perturb
+   1,000,185   0.1  <lamedh::evaluator::core::BT_CTL::{K#0}::{closure#1} as core::ops::function::FnOnce<(core::option::Option<&mut core::option::Option<core::cell::Cell<u64>>>,)>>:
+   1,000,055   0.1  __rustc::__rust_no_alloc_shim_is_unstable_v2
+   1,000,055   0.1  __rustc::__rust_dealloc
+   1,000,055   0.1  __rustc::__rust_alloc
+   1,000,055   0.1  __rustc::__rdl_dealloc
+       1,696   0.0  realloc
+       1,274   0.0  _int_realloc
+       1,040   0.0  _int_free_merge_chunk
+       1,001   0.0  <alloc::raw_vec::RawVecInner>::finish_grow
+         999   0.0  lamedh::evaluator::apply::apply

@@ -132,10 +132,10 @@ fn generic_applications_row_subsume() {
 fn sibling_constructors_join_at_their_variant() {
     let e = env_with_stdlib();
     // option-of's IF builds (none) in one branch and (some x) in the other:
-    // sibling constructor applications unify (meeting at the variant).
+    // sibling constructor applications meet at the variant.
     assert_eq!(
         eval_line("(check-type (if t (some 5) (none)))", &e),
-        "\"(some int64)\""
+        "\"(option int64)\""
     );
     assert_eq!(
         eval_line(

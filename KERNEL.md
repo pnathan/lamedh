@@ -48,6 +48,114 @@ a condition system with no type hierarchy; a two-armed-only `IF`), that is
 not an oversight — it is what the language is, and it is the language
 that the entire `lib/*.lisp` corpus already runs in production against.
 
+### Language layers
+
+Lamedh is built in layers. **Standard Lamedh is Core.** A conformant
+implementation may ship only Core and reuse the existing Skin, Prelude,
+standard library and optional library (decision of 2026-12-25).
+
+| Layer | What belongs in it | Depends on | Same behavior on every host |
+|---|---|---|---|
+| Core | the term language and its primitives ([`docs/core.md`](docs/core.md)) | nothing | yes |
+| Skin | the surface forms and builtins of Parts II to IX, defined over Core | Core | yes |
+| Prelude | the portable library names available without `require` | Skin, Core | yes |
+| Standard library | the rest of the portable library, meant to be loaded by `require` | Prelude, Skin, Core | yes |
+| Optional library | facilities that need the machine, such as sockets and threads | any layer, and implementation-dependent functions | no |
+
+- A layer uses only the layers beneath it. Everything above Core except the
+  optional library therefore uses only what Core specifies, which is what
+  lets another implementation reuse it.
+- Any function in any layer may be implemented natively by a host. A native
+  version does not change what a program can observe
+  ([Observational equivalence](#observational-equivalence)).
+- "Core" in this table is the term language. It is not the "core world" the
+  reference gives embedders (`CORE_FILES` in `src/lib.rs`), which is Skin and
+  library code.
+
+**The Prelude is defined by visibility** (decision of 2026-12-28). It is the
+part of the portable library whose names are available without `require`. It
+is also a library name, `prelude`, so that a program or host can name it.
+
+**Where the reference stands today.** It does not yet keep to the layers. The
+Rust host implements the Skin natively, not over Core. The library files call
+many builtins that Core does not specify. Which primitives
+belong to Standard Lamedh's Core is also not decided:
+[`docs/core.md`](docs/core.md) lists the set adopted for stage 2 of #812 and
+the library primitives added since (#1018).
+
+### Standard startup
+
+A conformant implementation starts one way: with Core, the Skin and the
+Prelude loaded, and nothing else (decision of 2026-12-28). Every other library
+name needs `require`. `(require 'prelude)` does nothing there, and
+`(loaded-modules)` includes `PRELUDE` and
+`PROTOCOLS`. A host may offer a bare start with less,
+or load more when asked; it does neither by default.
+
+The reference's Prelude is the files `00`-`06`, `08`, `12`-`18`, `21`, `46` and
+`29` of `lib/`, in that order (`PRELUDE_SOURCES`, `src/lib.rs`): definitions,
+lists, predicates, arithmetic, strings, sets and hash tables, control forms,
+conditions, arrays, `format`, the Common Lisp compatibility forms and
+`require`; the portable checker (`46-hm-check`), which has to be present before
+the definitions it is to see; and the dispatch protocols (`29-protocols`),
+`defprotocol` with `length`, `map`, `for-each`, `filter`, `ref`, `put!` and
+`copy`. Records, variants, `defmodule` and the type table are libraries.
+
+**Status:** the `lamedh` command line and Lean Lamedh start this way. The
+reference's `--mcp` server and WebAssembly playground still load the whole
+library. SBCL and `lamedh-asm` have not been brought to it.
+
+### Host features
+
+A host keeps one **feature list**: names that describe itself. The optional
+library and programs choose code by it. The Skin, the Prelude and the
+standard library do not, because they behave the same on every host.
+
+A *feature expression* is a name, `(and e...)`, `(or e...)` or `(not e)`.
+Names compare without regard to case, and a leading `:` is ignored. Two
+things test one, against the same list:
+
+- The reader's `#+e form` and `#-e form` keep or discard `form` while it is
+  read. A discarded form is never built.
+- `(require 'host)` gives `(host-feature-p 'e)` and `(host-case (e body...)...
+  (else body...))`. `host-case` evaluates the body of the first clause whose
+  expression holds, and `NIL` when none does; `t` may stand for `else`. It is a
+  macro: the choice is made when the form is expanded. The other bodies are
+  never evaluated, but they must still be readable.
+
+`(host-features)` returns the list, as symbols sorted by name.
+
+**The list describes the build, not the running machine.** It names what the
+host was compiled for and with, and what an embedder added. It does not probe
+the processor or the operating system at run time. Nor does it report
+permission: `SOCKETS` means the host has sockets, not that this environment
+may open one. `(features)` lists the capabilities granted (Part IX).
+
+The names the reference uses:
+
+| Name | Holds when |
+|---|---|
+| `LAMEDH` | always |
+| `RUST` | the host is the Rust reference |
+| the target's operating system and architecture, such as `LINUX`, `MACOS`, `WINDOWS`, `X86-64`, `AARCH64`, `WASM32` | built for it |
+| `UNIX` | the target is a Unix |
+| `THREADS` | built with concurrency |
+| `SOCKETS` | the target is not `wasm32` |
+| `TLS` | built with TLS |
+| `JIT` | built with the native compiler |
+| `READER-FLOATS`, `READER-RADIX`, `READER-BLOCK-COMMENTS` | the reader accepts that syntax |
+
+A host names itself and uses these names for the same facilities. It may add
+names of its own, for hardware such as vector units among other things.
+
+Lean Lamedh names itself `LEAN`. Its operating system names are `LINUX`,
+`MACOS`, `FREEBSD`, `WINDOWS` and `UNIX`, and its architecture names `X86-64`,
+`AARCH64` and `RISCV64`; on another target it reports none. It has no threads,
+sockets, TLS or native compiler.
+
+**Status:** the reference and Lean Lamedh. SBCL and `lamedh-asm` have neither
+the list nor the two tests.
+
 ## Part II — Lexical grammar (the reader)
 
 The reader (`src/reader.rs`) is a recursive-descent parser over UTF-8
@@ -568,7 +676,12 @@ Any other operand type (string, symbol, `Nil`, list) is an error.
 
 - `(+ a...)` is variadic; `(+)` is `0`. `(* a...)` is variadic; `(*)` is
   `1`. `(- a)` negates; `(- a b...)` subtracts each later operand from
-  the first; `(-)` is an error. `(/ a b)` takes **exactly two**
+  the first; `(-)` is an error. N-ary `-` associates to the **left**:
+  `(- a b c)` is `((a - b) - c)`, never `a - (b + c)` — float addition
+  is not associative, so the orders can differ (`(- 1e16 1.0 1.0)` is
+  `1e16`, where summing the subtrahends first gives
+  `9999999999999998.0`). Every tier (tree-walker, typed, native) must
+  use the left fold (#804). `(/ a b)` takes **exactly two**
   operands; one or three is an error. Integer-path results are fixnums;
   float-path results are floats (`(+ 1 2.0)` is `3.0`, `(* 2 'a')` is
   `194`).
@@ -584,7 +697,13 @@ Any other operand type (string, symbol, `Nil`, list) is an error.
   applies to `(- i64::MIN)`, `*`, `(/ i64::MIN -1)`, `(remainder i64::MIN
   -1)`, `gcd`, and `lcm`. This is the fixed-width model of Part XII,
   axis 1; a host on the arbitrary-precision model returns the exact
-  result and never sets the flag.
+  result and never sets the flag. Condition flags belong to one world. Every
+  program can read them. A `WITH-CAPABILITIES` fence saves the flags on
+  entry and restores them on every exit (value, error, `THROW`): its body
+  sees the caller's flags, and no flag change inside it reaches the
+  caller. A forked world (`fork_world`) and a spawned child start
+  with every flag clear, and a flag set there does not reach the parent
+  (#1001).
 
 **Remainder and modulus — two operators, two sign conventions, and both
 accept only fixnums** (`REMAINDER`: `builtins_core.rs`; `MOD`:
@@ -604,30 +723,28 @@ zero divisor is an error in both:
 more** operands (one is an error) and is a monotone chain — `(< a b c)`
 is `T` exactly when `a < b` and `b < c`; `(= a b c)` when all are
 numerically equal. Operands may mix fixnum, float, and character freely:
-two fixnums (or two characters) compare exactly as integers; any operand
-pair involving a float is compared as `f64` (so a fixnum above 2^53 may
-compare equal to a float it is not equal to mathematically); `(= 5 5.0)`
-is `T`; `(< 1 'a' 200)` is `T`. Any non-numeric operand (a string, a
+two fixnums (or two characters) compare exactly as integers; a pair
+involving a float is compared exactly by mathematical value, with no
+rounding of the fixnum through `f64` (so a fixnum above 2^53 never compares
+equal to a float it is not equal to); `(= 5 5.0)` is `T`; `(< 1 'a' 200)` is `T`. Any non-numeric operand (a string, a
 symbol, `Nil`) is an error, never a permissive `NIL`. Equality of floats
 under `=` is exact IEEE `==` (so `(= NaN NaN)` is `NIL` — unlike `EQ`,
 Part IV).
 
-*Mixed fixnum/float comparison — normative rule (clarification, #553).*
+*Mixed fixnum/float comparison — normative rule (#516, #553).*
 Unlike `+ - * /`, a comparison chain is evaluated over **adjacent pairs**,
 left to right, stopping at the first pair that fails. Each pair is decided
-on its own: two fixnums compare exactly as integers, two characters by
-code point (for `=`, any fixnum/character mix is likewise exact), and any
-other numeric pair — in particular any pair involving a `Float` — is
-converted to `f64` and compared there. So `(= 9007199254740993
-9007199254740992.0)` is `T` and `(< 9007199254740992.0 9007199254740993)`
-is `NIL`, but `(= 9007199254740993 9007199254740992 9007199254740992.0)`
-is `NIL` (its first pair is two fixnums, compared exactly). Because the
-chain stops at the first false pair, a later non-numeric operand is never
-examined: `(< 2 1 'a)` is `NIL`, while `(< 1 2 'a)` is an error. A host
-must not substitute an exact int-versus-float comparison. Whether this rule
-should change to exact comparison is an open owner decision (#516, #553);
-until `KERNEL.md` is amended, `f64` is the specification and every tier
-must agree on it.
+on its own, **exactly**: two fixnums compare as integers, two characters by
+code point, and a pair involving a `Float` by the mathematical value of
+each operand, so no operand is rounded through `f64`. A NaN is unordered:
+every comparison with a NaN (`=`, `<`, `>`, `<=`, `>=`) is `NIL`. So
+`(= 9007199254740993 9007199254740992.0)` is `NIL`,
+`(< 9007199254740992.0 9007199254740993)` is `T`, and `=` is transitive:
+`(= 9007199254740993 9007199254740992 9007199254740992.0)` is `NIL`. Because
+the chain stops at the first false pair, a later non-numeric operand is
+never examined: `(< 2 1 'a)` is `NIL`, while `(< 1 2 'a)` is an error. A host
+must not substitute an `f64` comparison. A host whose fixnums are wider than
+`f64` can represent (Part XII, axis 1) still compares exactly.
 
 **Other numeric primitives the corpus relies on**, with their exact
 result types: `(float x)` converts a fixnum or char to `Float` (identity
@@ -741,26 +858,28 @@ unbounded tail-call elimination** (the trampoline in
 `run_trampoline_inner`, `src/evaluator/functions.rs`): the last form of a
 `LAMBDA` body; both branches of `IF`; the last body form of the selected
 `COND` clause; the last form of `PROGN`; the (implicitly `PROGN`-wrapped)
-body of `LET` and `LET*`; the body of a `VAU` operative or fexpr; and the
-expansion of a macro. A call in any of these positions to another
+body of `LET` and `LET*`; the body of a `VAU` operative or fexpr; the
+expansion of a macro; and, where the call itself is in a tail position, the
+form that `EVAL` evaluates in a given environment and the body that
+`FUNCALL` or `APPLY` calls (#776). So an operative that selects one of its
+operands and ends with `(eval operand env)` keeps its caller's tail call,
+as `IF` does. A call in any of these positions to another
 function, however long the chain, must not grow the host's native stack:
 `(defun tl (n) (if (= n 0) 'done (tl (- n 1))))` runs for ten million
 iterations. **Every other position is a non-tail position**, and a
 portable program must not rely on tail behavior there — in particular the
 body of `CATCH`, `BLOCK`, `UNWIND-PROTECT`, `HANDLER-CASE`, `AND`, `OR`,
 `WITH-FUEL`, `WITH-CAPABILITIES`, `PROG`, `WHILE`, `FOR`, and every
-function-call *argument*. Nor does a call through `FUNCALL`, `APPLY`, or
-a host embedding API receive tail treatment: the reference evaluates the
-callee's body with a fresh non-tail `eval`, so `(defun f (n) (if (= n 0)
-'done (funcall 'f (- n 1))))` exhausts the recursion bound for large `n`
-while the direct call does not.
+function-call *argument*. Nor does the form that `EVAL` of one argument
+evaluates: its frame sees every declaration until the evaluation is over
+(see "Dynamic variables" below). Nor does a call that `MAPCAR` or another
+higher-order builtin makes, or one through a host embedding API.
 
 **Non-tail evaluation depth is bounded, and exceeding the bound is a
 catchable error**, not a native stack fault (`DepthGuard`,
 `src/evaluator/core.rs`; default `10_000` nested `eval` frames,
 host-adjustable). The bound counts `eval` entries, so one Lisp-level
-non-tail call may cost more than one frame (a `FUNCALL` costs two: the
-`funcall` application and the callee's body). A host must size its native
+non-tail call may cost more than one frame. A host must size its native
 stack so that this bound, not the stack, is what a program hits first;
 the reference runs the evaluator on a 512 MiB thread for exactly this
 reason.
@@ -794,8 +913,8 @@ is an error; each `var` must be a non-keyword symbol other than `T`; each
 the next `val` is evaluated) and the last value is returned. Each
 assignment resolves its target as follows (`Environment::update_sym`):
 1. If the symbol is dynamic, write its global value cell. Read together
-   with the dynamic-variables paragraph, this is coherent: once a symbol
-   is dynamic, `LET`, lambda parameters, and every other binding form
+   with the dynamic-variables paragraph, this is coherent: where a symbol
+   was dynamic at elaboration, `LET`, lambda parameters, and every other binding form
    install a *dynamic* binding for it (saving and later restoring the
    same cell) rather than a frame slot, so `(let ((x 1)) (setq x 2) x)`
    is `2` whether or not `x` is dynamic.
@@ -807,18 +926,21 @@ assignment resolves its target as follows (`Environment::update_sym`):
    ((x 1)) (setq y 2) y)` is `2` and `y` is unbound afterwards. `SETQ` of
    an unknown name is never an error.
 
-**Dynamic variables use shallow binding, and declaring a symbol dynamic
-is global, retroactive, and irreversible.** `(defdynamic name init
-[docstring])` — also spelled `(defvar ...)`, the same special form —
-requires an `init` form (a one-operand `(defdynamic *x*)` is an error),
-marks the symbol dynamic in the environment's shared registry, then
-evaluates `init` and stores it in the symbol's global value cell, and
-returns the symbol. (The reference prints a warning to stderr when the
-name lacks `*earmuffs*`; that is not normative.) From that moment:
-- resolution of that symbol, in **every** frame and every already-created
-  closure, reads the global cell (`resolve` checks the flag on each
-  reference, not at binding time): `(defun f (x) (lambda () x))`, `(setq g
-  (f 10))`, `(defdynamic x 99)`, `(funcall g)` yields `99`;
+**Dynamic variables use shallow binding. Specialness is fixed at
+elaboration.** `(defdynamic name init [docstring])` — also spelled
+`(defvar ...)`, the same special form — requires an `init` form (a
+one-operand `(defdynamic *x*)` is an error), marks the symbol dynamic in
+the environment's shared registry, then evaluates `init` and stores it in
+the symbol's global value cell, and returns the symbol. (The reference
+prints a warning to stderr when the name lacks `*earmuffs*`; that is not
+normative.) A definition (`LAMBDA`, `DEFUN`, a macro, fexpr or `VAU`
+operative) is *elaborated* when it is read into its callable form; a form
+nested in it is elaborated with it. The declaration governs forms
+elaborated after it, and no others:
+- a binding or reference elaborated before the declaration stays lexical:
+  `(defun f (x) (lambda () x))`, `(setq g (f 10))`, `(defdynamic x 99)`,
+  `(funcall g)` yields `10`, and `(f 5)` still binds `x` lexically;
+- a free reference reads the global cell unless a lexical frame binds it;
 - every binding form (`LET`, `LET*`, lambda and macro parameters, `PROG`
   variables, `FOR`) binds it by saving the cell's current contents,
   installing the new value, and **restoring the saved contents when the
@@ -830,23 +952,32 @@ name lacks `*earmuffs*`; that is not normative.) From that moment:
 - `SETQ` writes the cell (rule 1 above), so an assignment inside a
   dynamic binding is visible to callers until the binding exits and is
   then undone by the restore;
-- there is no undeclare. This matches CL's `(proclaim '(special x))`
-  and a host must reproduce it exactly; scoping the declaration to a
-  file or module, or letting live closures keep their lexical slots, is
-  a conformance failure.
+- there is no undeclare. Scoping the declaration to a file or module, or
+  letting a later declaration change already elaborated code, is a
+  conformance failure.
+
+A call frame sees the declarations that its callee's definition saw, so
+the rule holds for every form in the body. `EVAL` with an explicit
+environment keeps the number of that environment. `EVAL` with one
+argument, `EVLIS` with one argument and `LOAD-FILE` elaborate each form
+when they evaluate it, so they see every declaration made by then.
 Symbols in the registry are shared by an environment and all its lexical
 children (and copied by a world fork); `(make-environment)` with no
 arguments starts with an empty registry (Part IV).
 
 **`VAU`, fexprs, and macros are three distinct operative mechanisms:**
 - **`(vau (ops env) body...)`** — the parameter list must be exactly two
-  symbols. On application, a fresh child of the operative's *definition*
+  symbols, of which `env` may be the marker `#ignore`: nothing is then
+  bound to the caller's environment, and the operative cannot reach it.
+  `#ignore` reads as the symbol `#IGNORE`, which no other token reads as;
+  in any other place it is a symbol like the rest.
+  On application, a fresh child of the operative's *definition*
   environment binds `ops` to the **entire unevaluated operand list** and
   `env` to the **caller's environment** as a first-class value; the body
   (implicitly `PROGN`-wrapped) runs in tail position. `((vau (o e) (list o
   (eval (car o) e))) (+ 1 2))` is `(((+ 1 2)) 3)`. `$VAU` is an alias.
-  Applied via `APPLY`, the (already evaluated) argument list is what `ops`
-  receives. Anonymous `(vau ...)` and `defvau` (library) both produce
+  Applied to values (below), the operative receives the list of the values
+  as `ops`. Anonymous `(vau ...)` and `defvau` (library) both produce
   ordinary first-class values.
 - **A fexpr** — `(defexpr name (params...) body)` or the anonymous
   `(fexpr (params...) body...)` — takes a proper parameter list with no
@@ -856,37 +987,68 @@ arguments starts with an empty registry (Part IV).
   one-to-one, unevaluated. The body runs in a fresh child of the
   definition environment, in tail position, with no access to the
   caller's environment except through values it is handed.
+- **Applying an operative to values.** `APPLY`, `FUNCALL`, `MAPCAR` and
+  every other function that calls its argument treat an operative alike:
+  the values become its operands, and the environment of the call its
+  `env`. That environment is the caller's own for `APPLY`, `FUNCALL` and
+  `MAPCAR`; a library function written in Lamedh (`REDUCE`, `MAP`) calls
+  from its own frame, so a program must not rely on what `env` holds there. `(funcall (vau (o e) o) (+ 1 2))` is `(3)`. A macro is not
+  callable this way, except by `APPLY`, which expands it and evaluates the
+  expansion.
+- **`(wrap operative [view])` and `(unwrap applicative)`** (#776) convert
+  between the two kinds of callable. A wrapped operative is a function: a
+  call evaluates the operands left to right, each once, and gives the list
+  of the values to the operative, with the environment of the call.
+  `((wrap (vau (x #ignore) x)) (+ 1 2) 4)` is `(3 4)`. An unwrapped
+  function is an operative that applies the function to its operands as
+  they are: `((unwrap car) (1 2))` is `1`. Each undoes the other: `(unwrap
+  (wrap v))` is `EQ` to `v`, and `(wrap (unwrap f))` to `f`. There is one
+  level only: `WRAP` of an applicative and `UNWRAP` of an operative are
+  errors. `view` is `:ignore` (the default) or `:read`; an operative whose
+  `env` is not `#ignore` is accepted only under `:read`, so an applicative
+  that can reach its caller's variables says so where it is made. A fexpr
+  never receives that environment, so every view accepts it.
 - **A macro** — `(defmacro name (params...) body)` or the anonymous
   `(macro (params...) body...)` — has a lambda-style parameter list
   (fixed parameters plus optional `&REST`/dotted rest) checked with the
   same arity rules as lambdas. The body runs in a fresh child of the
   definition environment with the unevaluated operands bound, producing
   an *expansion*; the expansion is then evaluated in the **caller's**
-  environment, in tail position. **Expansion is cached per compiled call
-  site (issue #460), normative behavior, not host latitude**: a compiled
-  call site (a macro call appearing in a `defun`/`lambda` body) runs the
-  macro body on its first execution and memoizes the resulting expansion,
-  keyed on the identity of the macro value bound at that call site; every
-  later execution of that same call site reuses the cached expansion
-  without re-running the macro body, **provided the call site's operator
-  still resolves to the identical macro value** — redefining the macro
-  (a fresh `defmacro`/`setq` produces a new macro identity) invalidates
-  the cache and the next call re-expands. An expansion that signals an
-  error is never cached; the next call always retries. **The accepted
-  semantic consequence**: a macro body that reads global or dynamic state
-  (a mutable global, a dynamic variable, `gensym`, any other side effect)
-  observes that state **once**, at the call site's first expansion, not on
-  every call — this matches every mainstream Lisp's `DEFMACRO` contract. A
-  macro that must observe live state on every call is the wrong tool;
-  `VAU`/fexpr genuinely require live execution per call and are **never**
-  cached, by design, regardless of where they appear. Only compiled call
-  sites participate: a bare top-level form (read and evaluated once by a
-  host's REPL/loader), `(apply macro-value args)`, and the tree-walker's
-  own uncompiled dispatch path all re-expand fresh every time, with no
-  cache involved. `(macroexpand form)` likewise always performs one fresh
-  expansion step without evaluating the result and without touching any
-  call-site cache — it resolves the operator by symbol name and is not
-  itself a `Code::Call` site.
+  environment, in tail position. **A macro call is
+  expanded once, when the code that contains it is elaborated (#814)**, as
+  in Common Lisp, not when the call runs:
+  - *When.* A `LAMBDA` body, so also a `DEFUN`, is expanded when the
+    `LAMBDA` form is evaluated, together with the `LAMBDA` forms inside it.
+    A top-level form, and the form given to `EVAL`, is expanded as a whole
+    just before it runs. The forms of a top-level `PROGN`, and of a macro
+    that expands to one, count as top-level forms: each is expanded after
+    the ones before it have run.
+  - *Which heads.* A symbol that is at that moment globally bound to a
+    macro, and that nothing around the call binds: `(let ((when f)) (when
+    x))` calls `f`.
+  - *Expansion that does not end.* A host may stop expanding calls that are
+    themselves inside an expansion, after a limit of its own, and leave the
+    rest to expand when they run.
+  - *Other macro values.* A call whose head is a local variable that holds
+    a macro, or an expression that returns one, expands and evaluates on
+    every run, and so does `(apply macro-value args)`.
+  - *Use before definition.* A call whose head is no macro yet is a
+    function call. If the name is a macro when the call runs, the call is an
+    error that names the macro.
+  - *Redefinition.* When the name has been given another value since the
+    expansion, the next run of the call expands it again with the new macro,
+    or calls the new function, and keeps that. Redefining a function that
+    the macro body calls does not do this.
+  - *Errors.* An error signalled while expanding does not stop the
+    definition: the call expands again when it runs, and signals the error
+    there. A non-local exit out of a macro body, and fuel exhaustion, leave
+    the definition.
+
+  A macro body therefore observes global state, dynamic variables and
+  `gensym` once per call site, when the definition is evaluated. A form that
+  must see live state on every call is a job for `VAU` or a fexpr, which are
+  never expanded or cached. `(macroexpand form)` performs one expansion step,
+  found by the name of the head, without evaluating the result.
 - `DEFEXPR` and `DEFMACRO` take three or four operands (`name params
   [docstring] body`); the body is a single form. They bind `name` in the
   current environment (globally, at top level) and return the symbol.
@@ -934,6 +1096,63 @@ test body...)` re-evaluates `test` before each pass and returns `NIL`;
 Both may be derived from `COND`/`LET`/tail calls on a host (Part XII,
 axis 3) provided the observable behavior — including the single reused
 `FOR` frame, which every closure created in the body shares — matches.
+
+### Observational equivalence
+
+Two programs are **equivalent** when no program can tell their runs apart.
+Both must complete the same way (a value, a signalled condition, or a
+non-local exit in flight) or both not complete, and they must agree on:
+
+1. the values returned, up to `EQUAL` (Part IV);
+2. the `EQ` relation among the values returned or stored, and among
+   everything reachable from them. Pointer equality is specified (decision
+   of 2026-12-13);
+3. the sequence of effects: text written, and every capability-gated effect
+   (Part IX);
+4. whether a condition is signalled, and its class. The message is not part
+   of the portable surface (Part I);
+5. every assignment the rest of the program can read: globals, dynamic
+   cells, and the contents of any reachable environment, table, array or
+   record;
+6. the condition flags, `OVERFLOW` included (decision of 2026-12-17). An
+   integer operation that can overflow therefore writes global state, even
+   when its result is unused.
+
+Not observable: time, the tier that ran the code (tree-walker, compiled
+closure, native), where an allocation was placed and in what order, and
+storage nothing can reach.
+
+Fuel is not settled. Part X describes what the reference does today;
+[`docs/fuel.md`](docs/fuel.md) is the adopted replacement (#809), not yet
+implemented. Until it is, this relation says nothing about how much fuel a
+program spends.
+
+`lean/Lamedh/Observe.lean` states a relation for Core (`OutcomeEq`,
+`ProgEquiv`). It is stricter than this one in two places: it compares
+condition messages, and it observes the sharing of immutable strings. Core
+has no capability-gated effect, so the only effect there is written text.
+
+Reflection (`see-source`, environments) observes the program as written, not
+a compiled or optimized form of it.
+
+**What this requires of an optimizer and of every tier:**
+
+- Allocation is an effect that may be deleted, but never merged with another
+  allocation or duplicated.
+- A quoted literal is one object, in every tier.
+- A copy of a world (`fork_world`) keeps the `EQ` relation among the objects
+  inside it.
+
+### Erasure
+
+**The result of a program does not depend on whether any part of it was
+type-checked, optimized, cached or compiled.** "Result" means everything
+listed under [Observational equivalence](#observational-equivalence).
+
+The reference does not yet meet this everywhere:
+
+- The typed tier can convert an integer argument to a float (#790).
+- The recursion depth limit differs between tiers (#820).
 
 ## Part VII — Special forms reference
 
@@ -1105,6 +1324,9 @@ deliberately no primitive that installs a wider mask.
 
 ## Part X — Step-budget fencing (fuel)
 
+This Part describes what the hosts do today. The adopted replacement (#809)
+is specified in [`docs/fuel.md`](docs/fuel.md) and is not implemented.
+
 A sandboxed host needs a second axis of defense beyond capabilities: a
 ceiling on *how much computation* untrusted code can do even when it
 touches no I/O — an infinite loop in pure arithmetic is still a denial of
@@ -1129,23 +1351,9 @@ and lets compiled code run unmetered has not implemented this section;
 the reference refuses to JIT-compile while a budget is armed for exactly
 this reason.
 
-**Per-call-site macro expansion caching (Part VI, issue #460) changes fuel
-step counts between a cache hit and a cache miss, and this is expected,
-not a conformance concern.** Expanding a macro's body costs steps like any
-other evaluation; a cache miss (the call site's first execution, or its
-first execution after the cached macro was redefined) pays that cost,
-while a cache hit skips the macro body entirely and jumps straight to
-running the cached, already-compiled expansion — charging only the
-expansion's own steps, not the macro body's. A tight loop that calls the
-same compiled macro-call site repeatedly therefore consumes measurably
-less fuel than an equivalent hand-unrolled sequence of first-time
-expansions would, or than the identical loop did before this cache
-existed. Fuel's budget was never a promise of an exact step count for a
-given program (Part X's own framing throughout), only a ceiling on total
-work, so this is a sound reduction in charged work, not a divergence a
-host must reproduce bit-for-bit — but a host implementing this cache
-should expect its fuel-exhaustion tests, if any pin exact remaining
-counts across macro-heavy loops, to need updating.
+**Expanding a macro costs the steps of its body, where the expansion happens
+(Part VI, #814).** A call that runs costs the steps of its expansion only. A
+call that expands again after a redefinition or an error pays for that once.
 
 **Exhaustion does not disarm the counter, and is not an ordinary
 `HANDLER-CASE`-catchable condition (resolved by issue #457).** Earlier
@@ -1368,20 +1576,19 @@ if a rule in Parts II–XI doesn't appear here, it is not optional.
    but is a plausible registry to share with #459's feature list if and
    when that lands, per the discussion on issue #463.
 2. **Destructive cons mutation is not an axis: cons cells must be
-   immutable on every host.** `RPLACA` and `RPLACD` return a **new** cons
-   cell sharing the untouched half of the original
-   (`src/evaluator/builtins_extra.rs`, `BuiltinFunc::Rplaca`/`Rplacd`);
-   the original is never modified. This is required, not incidental: the
-   reference shares cons children structurally between parser output,
-   closure bodies, quasiquote templates, and macro inputs, so in-place
-   mutation would silently alter every value sharing the sub-structure;
-   and it is what makes circular lists impossible, which Part III's
-   printer (no cycle detection) and Part IV's equality rules (defined only
-   for finite structure) rely on. A host built on a language whose native
-   `RPLACA` mutates (CL, for the SBCL port) must not expose that
-   behavior: `RPLACA`/`RPLACD` must be the same non-destructive,
-   new-cell operation on every host, or be omitted, and no primitive may
-   mutate an existing cons cell's car or cdr in place.
+   immutable on every host.** No primitive or library function may change
+   the car or cdr of an existing cons cell. This is required, not
+   incidental: the reference shares cons children structurally between
+   parser output, closure bodies, quasiquote templates, and macro inputs,
+   so in-place mutation would silently alter every value sharing the
+   sub-structure; and it is what makes circular lists impossible, which
+   Part III's printer (no cycle detection) and Part IV's equality rules
+   (defined only for finite structure) rely on. The names that promise
+   such mutation, `RPLACA`, `RPLACD`, `NCONC`, `NREVERSE` and `ATTRIB`, are
+   therefore not part of the language (#817): a host leaves them unbound,
+   and does not bind them to a non-destructive operation or, on a host
+   language whose native `RPLACA` mutates (CL, for the SBCL port), expose
+   that one. A program may define the names itself.
 3. **Whether `BLOCK`/`RETURN-FROM`, `PROG`/`GO`/`RETURN`, `AND`, `OR`,
    `WHILE`, `FOR`, `UNWIND-PROTECT`, `HANDLER-CASE`, and
    `DEFMACRO`/`DEFEXPR` are true native primitives or are derived** from
@@ -1482,26 +1689,14 @@ than smoothed over:
   non-renewable grace allowance charged against the enclosing fence's
   budget instead of an unconditional disarm. Part X now states this as a
   MUST-match rule.
-- **Add reader-level feature-conditional dispatch** (issue #459). The
-  reader has no `#+`/`#-` (Common-Lisp `*features*`-style) syntax, or any
-  other mechanism, by which a single shared `lib/*.lisp` file can branch
-  on which host or host capability it is running under; the only `#`
-  dispatches are those listed in Part II. Nothing implementable exists yet,
-  so Part II does not describe one; when a design lands in the reference,
-  Part II gains its grammar and Part XII its declared axis (which host
-  feature names exist). Part XII axis 1's `+HOST-TRAITS+` registry (issue
-  #463, implemented) is a plausible registry to share this data with,
-  since both are "what does this host claim to support," queried at read
-  time by this issue versus at run time by #463 — not designed together
-  since #463 landed first and #459 had not landed, but not precluded
-  either.
-- ~~Cache macro expansion per call site~~ (issue #460) — **done**: every
-  compiled call site now caches its macro expansion, keyed on the macro
-  binding's identity; `VAU`/fexpr dispatch is unaffected and stays
-  uncached by design. Part VI states the cache's existence and its
-  one-time-global-observation semantics as a normative rule, and Part X
-  notes that fuel step counts may differ between a cache hit and a cache
-  miss.
+- ~~Add reader-level feature-conditional dispatch~~ (issue #459): **done in
+  the reference and Lean Lamedh.** Their readers accept `#+feature form` and
+  `#-feature form`, with `and`, `or` and `not`. SBCL's and `lamedh-asm`'s do
+  not, so no
+  shared `lib/*.lisp` file may use them. What the features are is stated in
+  Part I, [Host features](#host-features) (issue #1049).
+- ~~Cache macro expansion per call site~~ (issue #460) — **replaced** by
+  expansion at definition time (#814, Part VI).
 - **Fix two binder-identity gaps `VAU` and `APPLY` leave open** (issues
   #461, #462): `VAU` construction and application do not guard dynamic-
   variable parameters the way macros and fexprs do (#461), and `VAU`

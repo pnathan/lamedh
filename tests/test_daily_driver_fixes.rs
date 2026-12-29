@@ -169,7 +169,6 @@ fn sequence_staples() {
     assert_eq!(eval_line("(elt '(a b c) 1)", &env), "B");
     assert_eq!(eval_line("(reverse \"abc\")", &env), "\"cba\"");
     assert_eq!(eval_line("(reverse '(1 2 3))", &env), "(3 2 1)");
-    assert_eq!(eval_line("(nreverse '(1 2 3))", &env), "(3 2 1)");
     assert_eq!(eval_line("(rem -7 3)", &env), "-1");
 }
 

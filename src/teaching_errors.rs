@@ -40,14 +40,86 @@ const CL_ISMS: &[(&str, &str)] = &[
     ),
     (
         "MULTIPLE-VALUE-BIND",
-        "Lamedh has no multiple return values — return a LIST and use DESTRUCTURING-BIND",
+        "Lamedh has no multiple return values — return a LIST and use DESTRUCTURING-BIND from (require 'match)",
     ),
     (
         "VALUES",
         "Lamedh has no multiple return values — return a LIST directly",
     ),
     ("WITH-OPEN-FILE", "use WITH-OPEN-PORT"),
+    ("LOAD", "use LOAD-FILE"),
+    (
+        "CONCATENATE",
+        "use STRING-CONCAT for strings (it rejects lists), or APPEND for lists",
+    ),
+    ("WRITE-LINE", "use PRINC followed by TERPRI"),
+    (
+        "GETF",
+        "GETP needs a symbol, not a plist; for an alist use ASSOC and take the CDR of the pair it returns",
+    ),
+    ("COPY-LIST", "use COPY-LIST*"),
+    (
+        "CHAR",
+        "use CHAR-AT to index a string; it returns a one-character string, not a character",
+    ),
+    (
+        "ECASE",
+        "use CASE, with a T clause that signals ERROR on no match",
+    ),
+    (
+        "ASSERT",
+        "signal ERROR directly, e.g. (unless TEST (error \"msg\")); CHECK from (require 'testing) is test-only and records a failure without signalling",
+    ),
+    ("DO", "use DOTIMES or WHILE"),
+    (
+        "WARN",
+        "Lamedh has no WARN \u{2014} print with PRINC and TERPRI, or signal ERROR",
+    ),
+    ("VECTOR", "use LIST->ARRAY, or MAKE-ARRAY"),
+    (
+        "COERCE",
+        "Lamedh has no general COERCE \u{2014} use a specific conversion such as STRING->LIST, LIST->STRING, LIST->ARRAY, or ARRAY->LIST",
+    ),
+    (
+        "SYMBOL-NAME",
+        "use PRINC-TO-STRING; note it keeps a keyword\u{2019}s leading colon and prints NIL as ()",
+    ),
+    (
+        "TYPEP",
+        "use TYPE-OF, or a predicate such as NUMBERP or STRINGP",
+    ),
 ];
+
+/// List operations whose names promise to change a cons cell in place, which
+/// no Lamedh operation can do (KERNEL.md Part XII, axis 2), paired with the
+/// non-destructive replacement. Removed in 0.6 (#817).
+const REMOVED_MUTATORS: &[(&str, &str)] = &[
+    ("RPLACA", "use the value of (cons NEW (cdr X))"),
+    ("RPLACD", "use the value of (cons (car X) NEW)"),
+    ("NCONC", "use the value of APPEND"),
+    ("NREVERSE", "use the value of REVERSE"),
+    ("ATTRIB", "use the value of APPEND"),
+];
+
+/// Look up `name` (already uppercased) in the removed-mutator table.
+fn removed_mutator_hint(name: &str) -> Option<&'static str> {
+    REMOVED_MUTATORS
+        .iter()
+        .find(|(removed, _)| *removed == name)
+        .map(|(_, hint)| *hint)
+}
+
+/// The error suffix for a removed cons-mutating name (already uppercased), or
+/// an empty string for any other name. Also appended where a quoted symbol is
+/// applied, which has no other teaching suffix.
+pub(crate) fn removed_mutator_suffix(name: &str) -> String {
+    match removed_mutator_hint(name) {
+        Some(hint) => {
+            format!(" was removed, because cons cells are immutable \u{2014} {hint}")
+        }
+        None => String::new(),
+    }
+}
 
 /// Look up `name` (already uppercased) in the CL-ism table.
 fn cl_ism_hint(name: &str) -> Option<&'static str> {
@@ -112,6 +184,9 @@ fn did_you_mean(name: &str, bound_names: impl Iterator<Item = String>) -> Vec<St
     };
     let mut candidates: Vec<(usize, String)> = bound_names
         .filter(|candidate| candidate != name)
+        // $-prefixed names are private stdlib helpers; do not point users
+        // at internals unless they typed a $-name themselves (issue #827).
+        .filter(|candidate| name.starts_with('$') || !candidate.starts_with('$'))
         .filter_map(|candidate| {
             let dist = levenshtein(name, &candidate);
             if dist <= max_dist {
@@ -136,6 +211,11 @@ fn format_suggestions(suggestions: &[String]) -> String {
     format!(" — did you mean {}?", suggestions.join(", "))
 }
 
+/// True when `name` gets Common Lisp guidance from [`teaching_suffix`].
+pub(crate) fn is_cl_ism(name: &str) -> bool {
+    cl_ism_hint(name).is_some()
+}
+
 /// Build the full "teaching" suffix to append to an unbound-symbol /
 /// undefined-function error message for `name` (already uppercased).
 ///
@@ -143,15 +223,20 @@ fn format_suggestions(suggestions: &[String]) -> String {
 /// form Lamedh deliberately lacks, return that guidance instead of a fuzzy
 /// did-you-mean match (a targeted redirect beats a guess). Otherwise, scan
 /// `bound_names` for close matches and format up to three as a suggestion
-/// suffix. Returns an empty string when neither applies, so callers can
+/// suffix. The removed cons-mutating names (#817) get their replacement the
+/// same way. Returns an empty string when neither applies, so callers can
 /// unconditionally append the result without special-casing "no hint".
 pub fn teaching_suffix(name: &str, bound_names: impl Iterator<Item = String>) -> String {
     if let Some(hint) = cl_ism_hint(name) {
         // The name itself is already in the base error message (e.g.
-        // "Unbound variable: LOOP"), so the suffix reads as a continuation
+        // "unbound variable: LOOP"), so the suffix reads as a continuation
         // rather than repeating it: "...LOOP is Common Lisp, not Lamedh —
         // use DOTIMES, WHILE, or MAP".
         return format!(" is Common Lisp, not Lamedh — {hint}");
+    }
+    let removed = removed_mutator_suffix(name);
+    if !removed.is_empty() {
+        return removed;
     }
     format_suggestions(&did_you_mean(name, bound_names))
 }
@@ -184,6 +269,22 @@ mod tests {
     }
 
     #[test]
+    fn dollar_prefixed_helpers_are_not_suggested() {
+        // $COPY@LIST is a private stdlib helper; COPY-LIST must not
+        // suggest it (issue #827), but COPY-LIST* still may be suggested.
+        let bound = vec!["COPY-LIST*".to_string(), "$COPY@LIST".to_string()];
+        let got = did_you_mean("COPY-LIST", bound.into_iter());
+        assert_eq!(got, vec!["COPY-LIST*".to_string()]);
+    }
+
+    #[test]
+    fn dollar_query_may_suggest_dollar_helpers() {
+        let bound = vec!["$COPY@LIST".to_string()];
+        let got = did_you_mean("$COPY-LIST", bound.into_iter());
+        assert_eq!(got, vec!["$COPY@LIST".to_string()]);
+    }
+
+    #[test]
     fn cl_ism_precedes_did_you_mean() {
         // LOOP is both a plausible CL-ism AND, hypothetically, close to some
         // bound symbol -- guidance must win.
@@ -191,6 +292,23 @@ mod tests {
         let suffix = teaching_suffix("LOOP", bound.into_iter());
         assert!(suffix.contains("Common Lisp"));
         assert!(suffix.contains("DOTIMES"));
+    }
+
+    #[test]
+    fn load_and_concatenate_get_cl_ism_hints() {
+        let load = teaching_suffix("LOAD", std::iter::empty());
+        assert!(load.contains("LOAD-FILE"), "{load}");
+        let concat = teaching_suffix("CONCATENATE", std::iter::empty());
+        assert!(concat.contains("STRING-CONCAT"), "{concat}");
+        assert!(concat.contains("APPEND"), "{concat}");
+    }
+
+    #[test]
+    fn library_hints_name_the_require() {
+        let mvb = teaching_suffix("MULTIPLE-VALUE-BIND", std::iter::empty());
+        assert!(mvb.contains("(require 'match)"), "{mvb}");
+        let assert_hint = teaching_suffix("ASSERT", std::iter::empty());
+        assert!(assert_hint.contains("(require 'testing)"), "{assert_hint}");
     }
 
     #[test]

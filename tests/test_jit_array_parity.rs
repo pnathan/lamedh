@@ -70,14 +70,14 @@ const ARR3: &str = "(list->array (list 10 20 30))";
 #[test]
 fn fetch_out_of_bounds_errors_in_evaluator() {
     let out = eval_line(&format!("(fetch {ARR3} 5)"), &Environment::with_stdlib());
-    assert_eq!(out, "Error: fetch: index 5 out of bounds (length 3)");
+    assert_eq!(out, "Error: aref/fetch: index 5 out of bounds (length 3)");
 }
 
 #[test]
 fn fetch_out_of_bounds_parity_all_tiers() {
     // Evaluator source of truth.
     let ev = eval_line(&format!("(fetch {ARR3} 5)"), &Environment::with_stdlib());
-    assert_eq!(ev, "Error: fetch: index 5 out of bounds (length 3)");
+    assert_eq!(ev, "Error: aref/fetch: index 5 out of bounds (length 3)");
     // Every typed tier: the same message, minus the CLI "Error: " prefix.
     let j = jit_with(&["(defun-typed (getit int64) ((a (array int64)) (i int64)) (fetch a i))"]);
     assert_all_tiers_error(
@@ -87,7 +87,7 @@ fn fetch_out_of_bounds_parity_all_tiers() {
             Value::Array(vec![Value::Int(10), Value::Int(20), Value::Int(30)]),
             Value::Int(5),
         ],
-        "fetch: index 5 out of bounds (length 3)",
+        "aref/fetch: index 5 out of bounds (length 3)",
     );
 }
 
@@ -96,7 +96,7 @@ fn fetch_negative_index_parity_all_tiers() {
     let ev = eval_line(&format!("(fetch {ARR3} -1)"), &Environment::with_stdlib());
     assert_eq!(
         ev,
-        "Error: FETCH: index must be a non-negative integer, got -1"
+        "Error: AREF/FETCH: index must be a non-negative integer, got -1"
     );
     let j = jit_with(&["(defun-typed (getit int64) ((a (array int64)) (i int64)) (fetch a i))"]);
     assert_all_tiers_error(
@@ -106,7 +106,7 @@ fn fetch_negative_index_parity_all_tiers() {
             Value::Array(vec![Value::Int(10), Value::Int(20), Value::Int(30)]),
             Value::Int(-1),
         ],
-        "FETCH: index must be a non-negative integer, got -1",
+        "AREF/FETCH: index must be a non-negative integer, got -1",
     );
 }
 
@@ -193,5 +193,16 @@ fn typed_membrane_fetch_matches_evaluator_string() {
         ev, ty,
         "typed membrane must match the evaluator's fetch error"
     );
-    assert_eq!(ev, "Error: fetch: index 9 out of bounds (length 3)");
+    assert_eq!(ev, "Error: aref/fetch: index 9 out of bounds (length 3)");
+}
+
+#[test]
+fn aref_out_of_bounds_names_aref() {
+    lamedh::with_large_stack(|| {
+        let env = lamedh::environment::Environment::with_stdlib();
+        assert_eq!(
+            lamedh::eval_line("(aref (make-array 3) 5)", &env),
+            "Error: aref/fetch: index 5 out of bounds (length 3)"
+        );
+    });
 }

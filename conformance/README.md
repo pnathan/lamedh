@@ -71,10 +71,76 @@ suite wall time.
 Use the same printed form as `KERNEL.md` Part III. Where the host's printer
 differs for an opaque value, the case should not exist (see `PENDING.md`).
 
+## Port runners
+
+`ports/` holds one runner per port. Each runs every non-`99-*` case, prints
+`PASS`, `KNOWN-FAIL`, `FAIL`, or `STALE` per case plus a summary line, and
+prints src/want/got for each `FAIL`.
+
+    sbcl --non-interactive --load conformance/ports/run-sbcl.lisp
+    make -C lamedh-asm lamedhc && python3 conformance/ports/run-asm.py
+    (cd wasm && cargo build --release --target wasm32-unknown-unknown) && node conformance/ports/run-wasm.mjs
+
+Run both from the repo root. Each takes a few seconds. Set
+`CONFORMANCE_VERBOSE=1` (SBCL) or pass `--verbose` (asm) to print
+src/want/got for known failures too. The asm runner takes `--bin PATH` to use
+another `lamedhc`. It runs one process per case with the prelude only.
+
+Each port has an allowlist, `ports/sbcl-known-divergences.txt`,
+`ports/asm-known-divergences.txt` and `ports/wasm-known-divergences.txt`: one case ID per line, with a `#` comment
+above each group giving the reason. A listed case is a known divergence of that
+port from `KERNEL.md`. The case stays in the corpus.
+
+The exit status is nonzero when:
+
+- a case fails and is not listed (regression);
+- a listed case now passes, or names no case (stale entry);
+- an ID repeats, or the case count is not 145.
+
+The lists may only shrink. Fix the port, then delete the line the runner flags
+as stale. Never add a line to hide a regression; if the corpus is wrong, handle
+it as in "Adding a case". Adding a case that a port fails means adding it to
+that port's list with a reason, in the same change.
+
+### Lean
+
+`ports/run-lean.py` runs the Core subset of the corpus, elaborated by Rust, on
+the Lean reference. `ports/run-skin.py` runs every case from source, and every
+`examples/*/main.lisp`, on Lean Lamedh with the Skin (#1017), and compares the
+programs' stdout and exit status with Rust's:
+
+    cargo build --release && (cd lean && lake build)
+    python3 conformance/ports/run-skin.py [NAME...]
+
+Its list is `ports/skin-known-divergences.txt`. It also names examples, as
+`example/NAME`, and each line gives its reason and issue. A case that expects
+`ERROR` fails when Lean's error is an unbound name that Rust has.
+
+## Differential testing
+
+The corpus shows agreement on its own cases only. `ports/diff-skin.py`
+generates programs from a seed, runs each on the Rust interpreter (with
+`NO-COMPILE`), on the Rust JIT and on Lean Lamedh, compares stdout and exit
+status, and shrinks each disagreement:
+
+    cargo build --release && (cd lean && lake build)
+    python3 conformance/ports/diff-skin.py --seed 0 --count 1000 --out DIR
+    python3 conformance/ports/diff-skin.py --show 157     # the program of a seed
+    python3 conformance/ports/diff-skin.py --self-test    # a planted fault
+
+`DIR` receives `raw/`, every differing program as found; one file per shrunk
+finding; and `cases.lisp`, the findings that print nothing and on which the two
+Rust engines agree, in the case format with Rust's result as `EXPECT`. To add one to the corpus, follow
+"Adding a case"; a port that fails it needs a known-divergence line, which is a
+maintainer's decision. The script's header lists what it leaves out. It is not
+run by CI.
+
 ## Status
 
 - Rust runner: `tests/test_conformance.rs`. Passes against the Rust reference.
   Run with `cargo test --release --test test_conformance`.
-- Cases: 143 in `cases/`, 0 disputed. Files `10` through `60`.
-- `sbcl/` and `lamedh-asm/` runners: not written.
-- WASM: not built.
+- Cases: 145 in `cases/`, 0 disputed. Files `10` through `60`.
+- `sbcl/` and `lamedh-asm/` runners: `ports/run-sbcl.lisp`, `ports/run-asm.py`. See Port runners.
+- WASM: `ports/run-wasm.mjs` runs the Rust interpreter built for
+  `wasm32-unknown-unknown` (the harness in `wasm/`) under node. All 145 pass. CI
+  runs it in the `wasm` job. See `docs/wasm.md`.

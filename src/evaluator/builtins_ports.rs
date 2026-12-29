@@ -4,7 +4,7 @@
 //! wrapper around [`crate::PortObj`]'s methods — the actual I/O and the
 //! `PortState` representation live in `src/lib.rs` next to `ErrorObj` and
 //! `StructObj`, following the same "representation access is Rust, policy is
-//! Lisp" split as the rest of the kernel (see `CLAUDE.md`). The Lisp-facing
+//! Lisp" split as the rest of the kernel (see `AGENTS.md`). The Lisp-facing
 //! names, `with-open-port`, and the text convenience wrappers
 //! (`read-line!`/`read-string!`/`write-string!`) live in `lib/31-ports.lisp`
 //! (the `PORTS` module), mirroring how `lib/30-text.lisp` wraps the UTF-8
@@ -45,7 +45,7 @@ fn expect_port<'a>(
 
 fn expect_string(args: &[LispVal], i: usize, who: &str) -> Result<String, LispError> {
     match args.get(i) {
-        Some(LispVal::String(s)) => Ok(s.clone()),
+        Some(LispVal::String(s)) => Ok(s.to_string()),
         Some(other) => Err(LispError::Generic(format!(
             "{}: expected a string, got {}",
             who.to_uppercase(),
@@ -74,7 +74,7 @@ fn expect_byte(args: &[LispVal], i: usize, who: &str) -> Result<u8, LispError> {
 
 fn expect_nonneg(args: &[LispVal], i: usize, who: &str) -> Result<usize, LispError> {
     match args.get(i) {
-        Some(LispVal::Number(n)) if *n >= 0 => Ok(*n as usize),
+        Some(LispVal::Number(n)) if *n >= 0 => size_from(who, *n),
         Some(other) => Err(LispError::Generic(format!(
             "{}: expected a non-negative integer, got {}",
             who.to_uppercase(),
@@ -84,11 +84,6 @@ fn expect_nonneg(args: &[LispVal], i: usize, who: &str) -> Result<usize, LispErr
             "{who} requires a non-negative integer argument"
         ))),
     }
-}
-
-fn bytes_to_char_array(bytes: Vec<u8>) -> LispVal {
-    let items: Vec<LispVal> = bytes.into_iter().map(LispVal::Char).collect();
-    LispVal::Array(Shared::new(SharedCell::new(items)))
 }
 
 /// Build a structured I/O error: a `LispVal::Error` whose `data` is an alist
@@ -103,20 +98,17 @@ fn io_error(
     name: &str,
     detail: &str,
 ) -> LispError {
-    let cons = |car: LispVal, cdr: LispVal| LispVal::Cons {
-        car: Shared::new(car),
-        cdr: Shared::new(cdr),
-    };
+    let cons = |car: LispVal, cdr: LispVal| LispVal::cons(car, cdr);
     let sym = |s: &str| LispVal::Symbol(env.intern_symbol(s));
     let pair = |k: &str, v: LispVal| cons(sym(k), v);
     let data = cons(
-        pair(":OPERATION", LispVal::String(operation.to_string())),
+        pair(":OPERATION", LispVal::string(operation.to_string())),
         cons(
-            pair(":KIND", LispVal::String(kind.to_string())),
+            pair(":KIND", LispVal::string(kind.to_string())),
             cons(
-                pair(":NAME", LispVal::String(name.to_string())),
+                pair(":NAME", LispVal::string(name.to_string())),
                 cons(
-                    pair(":OS-ERROR", LispVal::String(detail.to_string())),
+                    pair(":OS-ERROR", LispVal::string(detail.to_string())),
                     LispVal::Nil,
                 ),
             ),
@@ -148,10 +140,7 @@ fn io_error_categorized(
         LispError::Signaled(v) => {
             if let LispVal::Error(e) = v.as_ref() {
                 let sym = |s: &str| LispVal::Symbol(env.intern_symbol(s));
-                let cons = |car: LispVal, cdr: LispVal| LispVal::Cons {
-                    car: Shared::new(car),
-                    cdr: Shared::new(cdr),
-                };
+                let cons = |car: LispVal, cdr: LispVal| LispVal::cons(car, cdr);
                 let category_pair = cons(sym(":CATEGORY"), sym(&format!(":{category}")));
                 let data = cons(category_pair, e.data.clone());
                 LispError::Signaled(Box::new(LispVal::Error(Shared::new(crate::ErrorObj {
@@ -264,7 +253,7 @@ pub(super) fn apply_port_op(
                     &e.to_string(),
                 )
             })?;
-            Ok(bytes_to_char_array(bytes))
+            bytes_to_char_array(bytes)
         }
         BuiltinFunc::PortStdin => {
             require_io(env)?;
@@ -313,7 +302,7 @@ pub(super) fn apply_port_op(
             let port = expect_port(args, 0, "port-read-bytes*")?;
             let n = expect_nonneg(args, 1, "port-read-bytes*")?;
             match port.read_bytes(n) {
-                Ok(bytes) => Ok(bytes_to_char_array(bytes)),
+                Ok(bytes) => bytes_to_char_array(bytes),
                 Err(e) => Err(port_io_error(env, "read-bytes!", port, e)),
             }
         }
@@ -430,7 +419,7 @@ pub(super) fn apply_port_op(
         }
         BuiltinFunc::PortName => {
             let port = expect_port(args, 0, "port-name*")?;
-            Ok(LispVal::String(port.name.clone()))
+            Ok(LispVal::string(port.name.clone()))
         }
         BuiltinFunc::PortKind => {
             let port = expect_port(args, 0, "port-kind*")?;

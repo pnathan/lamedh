@@ -25,6 +25,7 @@ extern compile_thunk
 section .rodata
 prelude_start:
     incbin "lib/prelude.lisp"
+    incbin "lib/library.lisp"
 prelude_end:
 prelude_len: equ prelude_end - prelude_start
 
@@ -51,7 +52,7 @@ prog_start:
     db "(DEFINE TAIL (LIST 3 4))", 10
     db "(PRINT (LIST (APPEND (LIST 1 2) TAIL) (APPEND () TAIL) (EQ (CDR (APPEND (LIST 1) TAIL)) TAIL)))", 10 ; ((1 2 3 4) (3 4) T)
     db "(NEWLINE)", 10
-    db "(PRINT (LIST (FILTER (LAMBDA (X) (< 1 X)) (LIST 1 2 3 1)) (DELETE 2 (LIST 1 2 3 2)) (EFFACE 2 (LIST 1 2 3 2))))", 10 ; ((2 3) (1 3) (1 3 2))
+    db "(PRINT (LIST (FILTER (LAMBDA (X) (< 1 X)) (LIST 1 2 3 1)) (DELETE 2 (LIST 1 2 3 2)) (EFFACE 2 (LIST 1 2 3 2))))", 10 ; ((2 3) (1 3 2) (1 3 2))
     db "(NEWLINE)", 10
     db "(PRINT (LIST (SORT (LIST 3 1 2 1) <) ($ARRAY->LIST ($LIST->ARRAY (LIST 1 2 3))) ($ARRAY->LIST (ARRAY 0)) (EVLIS (LIST 1 (QUOTE (+ 1 2))))))", 10 ; ((1 1 2 3) (1 2 3) () (1 3))
     db "(NEWLINE)", 10
@@ -59,7 +60,7 @@ prog_start:
     db "(PUTP (QUOTE PQ) (QUOTE B) 2)", 10
     db "(PUTP (QUOTE PQ) (QUOTE C) 3)", 10
     db "(REMPROP (QUOTE PQ) (QUOTE B))", 10
-    db "(PRINT (PLIST (QUOTE PQ)))", 10                                  ; (C 3 A 1)
+    db "(PRINT (PLIST (QUOTE PQ)))", 10                                  ; (A 1 C 3)
     db "(NEWLINE)", 10
     db "(DOTIMES (I 1000) (MAKE-STRING 10000))", 10
     db "(PRINT (LIST (STRING-LENGTH (MAKE-STRING 10000)) (STRING-LENGTH (MAKE-STRING 7)) (STRING-REF (MAKE-STRING 7) 6) (STRING-LENGTH (MAKE-STRING 0)) (STRING-LENGTH (MAKE-STRING -3))))", 10 ; (10000 7 0 0 0)

@@ -331,6 +331,28 @@
                        ((floatp 42) nil)))
     (cons 'SEE-ALSO '(fixp numberp))))
 
+(register-doc 'float32p
+  (list
+    (cons 'NAME 'float32p)
+    (cons 'TYPE 'function)
+    (cons 'SYNTAX "(float32p x)")
+    (cons 'CATEGORY 'predicates)
+    (cons 'DESCRIPTION "Returns T if x is a single-precision (float32) number, written 1.5f0. floatp is also true of a float32.")
+    (cons 'EXAMPLES '(((float32p 1.5f0) t)
+                       ((float32p 1.5) nil)))
+    (cons 'SEE-ALSO '(floatp float32))))
+
+(register-doc 'float32
+  (list
+    (cons 'NAME 'float32)
+    (cons 'TYPE 'function)
+    (cons 'SYNTAX "(float32 x)")
+    (cons 'CATEGORY 'arithmetic)
+    (cons 'DESCRIPTION "Converts a number to the nearest float32. Arithmetic on float32 values rounds every step to single precision; mixing with a float64 widens to float64, and an integer with a float32 gives a float32.")
+    (cons 'EXAMPLES '(((float32 0.1) 0.1f0)
+                       ((+ 0.1f0 0.2f0) 0.3f0)))
+    (cons 'SEE-ALSO '(float float32p))))
+
 (register-doc 'stringp
   (list
     (cons 'NAME 'stringp)
@@ -1066,6 +1088,26 @@
     (cons 'EXAMPLES '(((apply '+ '(1 2 3)) 6)))
     (cons 'SEE-ALSO '(eval funcall mapcar))))
 
+(register-doc 'wrap
+  (list
+    (cons 'NAME 'wrap)
+    (cons 'TYPE 'function)
+    (cons 'SYNTAX "(wrap operative [view])")
+    (cons 'CATEGORY 'meta)
+    (cons 'DESCRIPTION "Makes a function of an operative: a call evaluates the operands and gives the operative the list of the values. View is :ignore (default: the operative must name its environment parameter #ignore) or :read (the operative receives the caller's environment).")
+    (cons 'EXAMPLES '((((wrap (vau (x #ignore) x)) (+ 1 2) 4) (3 4))))
+    (cons 'SEE-ALSO '(unwrap vau apply))))
+
+(register-doc 'unwrap
+  (list
+    (cons 'NAME 'unwrap)
+    (cons 'TYPE 'function)
+    (cons 'SYNTAX "(unwrap function)")
+    (cons 'CATEGORY 'meta)
+    (cons 'DESCRIPTION "The operative under a function: applies the function to its operands as they are, unevaluated. The inverse of wrap. (The value inside an option is unwrap-option.)")
+    (cons 'EXAMPLES '((((unwrap car) (1 2)) 1)))
+    (cons 'SEE-ALSO '(wrap vau unwrap-option))))
+
 (register-doc 'funcall
   (list
     (cons 'NAME 'funcall)
@@ -1156,7 +1198,7 @@
     (cons 'CATEGORY 'hash-tables)
     (cons 'DESCRIPTION "Compatibility alias for SET-BANG. Sets the value for key in hash-table and returns T.")
     (cons 'EXAMPLES '(((let ((h (make-hash-table))) (sethash h 'x 42) (gethash h 'x)) 42)))
-    (cons 'SEE-ALSO '(set-bang gethash delete-key make-hash-table))))
+    (cons 'SEE-ALSO '(set-bang gethash remhash make-hash-table))))
 
 (register-doc 'keys
   (list
@@ -2630,28 +2672,6 @@ The classic Lisp 1.5 spelling.")
 ;;; ADDITIONAL LIST OPERATIONS
 ;;; ============================================================
 
-(register-doc 'rplaca
-  (list
-    (cons 'NAME 'rplaca)
-    (cons 'TYPE 'function)
-    (cons 'SYNTAX "(rplaca cons new-car)")
-    (cons 'CATEGORY 'lists)
-    (cons 'DESCRIPTION "Returns a NEW cons cell whose CAR is new-car and whose CDR is the CDR of cons. The argument is not modified: Lamedh cons cells are immutable, so unlike Lisp 1.5's destructive RPLACA this cannot alter shared structure. Use the return value. See the Lamedh manual (Lisp 1.5 differences).")
-    (cons 'EXAMPLES '(((rplaca (cons 1 2) 99) (99 . 2))
-                      ((let ((x (cons 1 2))) (rplaca x 99) x) (1 . 2))))
-    (cons 'SEE-ALSO '(rplacd car cons))))
-
-(register-doc 'rplacd
-  (list
-    (cons 'NAME 'rplacd)
-    (cons 'TYPE 'function)
-    (cons 'SYNTAX "(rplacd cons new-cdr)")
-    (cons 'CATEGORY 'lists)
-    (cons 'DESCRIPTION "Returns a NEW cons cell whose CAR is the CAR of cons and whose CDR is new-cdr. The argument is not modified: Lamedh cons cells are immutable, so unlike Lisp 1.5's destructive RPLACD this cannot create circular structure. Use the return value. See the Lamedh manual (Lisp 1.5 differences).")
-    (cons 'EXAMPLES '(((rplacd (cons 1 2) 99) (1 . 99))
-                      ((let ((x (list 1 2))) (rplacd x (list 9)) x) (1 2))))
-    (cons 'SEE-ALSO '(rplaca cdr cons))))
-
 (register-doc 'sublis
   (list
     (cons 'NAME 'sublis)
@@ -2735,27 +2755,7 @@ The classic Lisp 1.5 spelling.")
     (cons 'CATEGORY 'hash-tables)
     (cons 'DESCRIPTION "Retrieves the value associated with key in hash-table. Returns NIL if the key is not present. Keys are compared by structural equality (like EQUAL). Use GET for property list lookup.")
     (cons 'EXAMPLES '(((let ((h (make-hash-table))) (set-bang h 'x 42) (gethash h 'x)) 42)))
-    (cons 'SEE-ALSO '(set-bang sethash keys delete-key delete-key-bang make-hash-table get))))
-
-(register-doc 'delete-key
-  (list
-    (cons 'NAME 'delete-key)
-    (cons 'TYPE 'function)
-    (cons 'SYNTAX "(delete-key hash-table key)")
-    (cons 'CATEGORY 'hash-tables)
-    (cons 'DESCRIPTION "Compatibility alias for DELETE-KEY-BANG. Destructively removes key and its associated value from hash-table. Returns T regardless of whether the key was present.")
-    (cons 'EXAMPLES '(((let ((h (make-hash-table))) (set-bang h 'x 1) (delete-key h 'x) (gethash h 'x)) nil)))
-    (cons 'SEE-ALSO '(delete-key-bang set-bang gethash keys make-hash-table))))
-
-(register-doc 'delete-key-bang
-  (list
-    (cons 'NAME 'delete-key-bang)
-    (cons 'TYPE 'function)
-    (cons 'SYNTAX "(delete-key-bang hash-table key)")
-    (cons 'CATEGORY 'hash-tables)
-    (cons 'DESCRIPTION "Destructively removes key and its associated value from hash-table. Returns T regardless of whether the key was present. The bang suffix signals mutation in place.")
-    (cons 'EXAMPLES '(((let ((h (make-hash-table))) (set-bang h 'x 1) (delete-key-bang h 'x) (gethash h 'x)) nil)))
-    (cons 'SEE-ALSO '(delete-key set-bang gethash keys make-hash-table))))
+    (cons 'SEE-ALSO '(set-bang sethash keys remhash make-hash-table get))))
 
 ;;; ============================================================
 ;;; ARRAYS (LISP 1.5 APPENDIX A)
@@ -2883,6 +2883,60 @@ The classic Lisp 1.5 spelling.")
                        ((typed-array-p (array 3)) nil)))
     (cons 'SEE-ALSO '(typed-array arrayp))))
 
+;;; Sealed kernels + sealed bulk ops (issue #437)
+
+(register-doc 'par-map!
+  (list
+    (cons 'NAME 'par-map!)
+    (cons 'TYPE 'function)
+    (cons 'SYNTAX "(par-map! kernel typed-array [chunk-size])")
+    (cons 'CATEGORY 'arrays)
+    (cons 'DESCRIPTION "Replaces every element x of a typed array with (kernel x), and returns the array. The result is exactly that of the sequential loop: elements are computed from a snapshot of the array and committed all at once, so an error leaves the array untouched. When kernel is a symbol naming a sealed typed function (see SEALED-P) whose signature is (T) -> T for the array's element type T, and no fuel budget is armed, the kernel's native code runs across a worker pool (the parallel feature), chunk-size elements per task; any condition it records (overflow, division by zero, an index error) is replayed sequentially so it surfaces exactly as the plain loop would raise it. Any other kernel - an untyped function, a lambda, a mismatched signature - runs sequentially on the calling thread.")
+    (cons 'ARGS '((kernel "A function, or a symbol naming one; a sealed typed function runs in parallel")
+                   (typed-array "A typed array (see TYPED-ARRAY), mutated in place")
+                   (chunk-size "Optional positive integer: elements per parallel task")))
+    (cons 'RETURNS "The typed array")
+    (cons 'EXAMPLES '(((let ((a (typed-array 3 'int64))) (aset a 1 5) (aref (par-map! (lambda (x) (* x 2)) a) 1)) 10)))
+    (cons 'SEE-ALSO '(par-fill! sealed-p why-not-sealed typed-array defun*))))
+
+(register-doc 'par-fill!
+  (list
+    (cons 'NAME 'par-fill!)
+    (cons 'TYPE 'function)
+    (cons 'SYNTAX "(par-fill! kernel typed-array [chunk-size])")
+    (cons 'CATEGORY 'arrays)
+    (cons 'DESCRIPTION "Sets element i of a typed array to (kernel i) for every index i, and returns the array. Same contract as PAR-MAP!: the sequential loop's result, committed all at once; parallel native execution when kernel names a sealed typed function of signature (int64) -> T for the array's element type T.")
+    (cons 'ARGS '((kernel "A function of one index, or a symbol naming one")
+                   (typed-array "A typed array (see TYPED-ARRAY), overwritten")
+                   (chunk-size "Optional positive integer: elements per parallel task")))
+    (cons 'RETURNS "The typed array")
+    (cons 'EXAMPLES '(((aref (par-fill! (lambda (i) (* i i)) (typed-array 4 'int64)) 3) 9)))
+    (cons 'SEE-ALSO '(par-map! sealed-p why-not-sealed typed-array))))
+
+(register-doc 'sealed-p
+  (list
+    (cons 'NAME 'sealed-p)
+    (cons 'TYPE 'function)
+    (cons 'SYNTAX "(sealed-p 'sym)")
+    (cons 'CATEGORY 'introspection)
+    (cons 'DESCRIPTION "T if the typed function named sym is a sealed kernel: it and every function its native code can reach run as native code that needs no interpreter - no closure-tier callee, no boxed (interpreter) values, no stale call site. A sealed kernel can run on worker threads, which is what PAR-MAP! and PAR-FILL! do with one. Recomputed on every call, so a redefinition anywhere in the call graph is reflected at once. Always NIL without the jit feature.")
+    (cons 'ARGS '((sym "A quoted symbol naming a function")))
+    (cons 'RETURNS "T or NIL")
+    (cons 'EXAMPLES '(((sealed-p 'car) nil)))
+    (cons 'SEE-ALSO '(why-not-sealed compiled-p par-map! par-fill!))))
+
+(register-doc 'why-not-sealed
+  (list
+    (cons 'NAME 'why-not-sealed)
+    (cons 'TYPE 'function)
+    (cons 'SYNTAX "(why-not-sealed 'sym)")
+    (cons 'CATEGORY 'introspection)
+    (cons 'DESCRIPTION "The reasons the function named sym is not a sealed kernel, as a list of strings each naming the function in its call graph it concerns; NIL when it is sealed (see SEALED-P).")
+    (cons 'ARGS '((sym "A quoted symbol naming a function")))
+    (cons 'RETURNS "A list of strings, or NIL")
+    (cons 'EXAMPLES '(((length (why-not-sealed 'car)) 1)))
+    (cons 'SEE-ALSO '(sealed-p why-not-typed compiled-p))))
+
 ;;; ============================================================
 ;;; TYPE PREDICATES (EXTENDED)
 ;;; ============================================================
@@ -2997,9 +3051,9 @@ The classic Lisp 1.5 spelling.")
     (cons 'TYPE 'function)
     (cons 'SYNTAX "(optimize form)")
     (cons 'CATEGORY 'meta)
-    (cons 'DESCRIPTION "Runs the source-level optimizer on form and returns the optimized Lisp expression without evaluating it. The optimizer performs constant folding, dead binding elimination, and other algebraic simplifications. The result is a structurally equivalent but potentially faster form. Used by the REPL and compiler pipeline; also useful for inspecting optimizer output during development.")
+    (cons 'DESCRIPTION "Runs the source-level optimizer on form and returns the optimized Lisp expression without evaluating it. It folds integer arithmetic on literals, resolves IF on a literal condition and drops PROGN forms that cannot matter, only in evaluation positions. The result is a structurally equivalent but potentially faster form. Used by the REPL and compiler pipeline; also useful for inspecting optimizer output during development.")
     (cons 'EXAMPLES '(((optimize '(+ 1 2)) 3)
-                       ((optimize '(let ((x 1)) x)) 1)))
+                       ((optimize '(progn 1 2)) 2)))
     (cons 'SEE-ALSO '(eval macroexpand defun-typed-opt))))
 
 (register-doc 'defun-typed-opt
@@ -3066,7 +3120,7 @@ See also VAU/$VAU for the Kernel-language operative, which makes the caller's en
 
 The parameter list must contain exactly two symbols:
   operands-param — bound to the unevaluated operand list (a Lisp list of the literal source forms)
-  env-param      — bound to the caller's environment as a first-class Environment object
+  env-param      — bound to the caller's environment as a first-class Environment object; the marker #ignore in its place binds nothing
 
 Inside the body you can call (eval form env-param) to evaluate any form in the caller's scope, inspect bindings via environment operations, or build derived control structures.
 
@@ -4226,7 +4280,7 @@ Grant the capability: --capability SHELL on the CLI, or (env.enable_feature \"SH
   "List manipulation"
   '(car cdr cons list append reverse length nth last member assoc
     mapcar maplist subst pairlis nthcdr efface delete
-    rplaca rplacd sublis sort make-list))
+    sublis sort make-list))
 
 (register-category 'strings
   "String operations"
@@ -4359,7 +4413,7 @@ Grant the capability: --capability SHELL on the CLI, or (env.enable_feature \"SH
 
 (register-category 'meta
   "Metaprogramming"
-  '(eval apply funcall help documentation evlis evcon optimize defun-typed-opt macroexpand))
+  '(eval apply funcall wrap unwrap help documentation evlis evcon optimize defun-typed-opt macroexpand))
 
 (register-category 'plists
   "Property lists"
@@ -4367,7 +4421,7 @@ Grant the capability: --capability SHELL on the CLI, or (env.enable_feature \"SH
 
 (register-category 'hash-tables
   "Hash tables"
-  '(make-hash-table gethash set-bang sethash keys delete-key delete-key-bang))
+  '(make-hash-table gethash set-bang sethash keys))
 
 (register-category 'bitwise
   "Bitwise operations"
@@ -4376,7 +4430,7 @@ Grant the capability: --capability SHELL on the CLI, or (env.enable_feature \"SH
 (register-category 'arrays
   "Mutable random-access arrays (Lisp 1.5 Appendix A)"
   '(array make-array fetch array-fetch* store array-store* array-length* arrayp
-    typed-array typed-array-p))
+    typed-array typed-array-p par-map! par-fill!))
 
 (register-category 'filesystem
   "File system I/O (requires READ-FS / CREATE-FS / TEMP-FS capability)"
@@ -4635,7 +4689,8 @@ Grant the capability: --capability SHELL on the CLI, or (env.enable_feature \"SH
 
 (register-category 'introspection
   "Inspecting registered definitions and compiled code"
-  '(describe see-source disassemble documentation signature compiled-p why-not-typed time))
+  '(describe see-source disassemble documentation signature compiled-p why-not-typed
+    sealed-p why-not-sealed time))
 
 ;;; Done loading help data. Keep stdlib loading silent so CLI -s output is
 ;;; machine-readable and benchmark harnesses can parse stdout directly.

@@ -29,7 +29,16 @@
 ;;; variable machinery (shallow binding, correct unwind on non-local exit)
 ;;; instead of reimplementing it.
 
-(defstruct (lenv (:constructor %make-lenv (parent rootp &aux (table (and rootp (make-hash-table :test 'eq))))))
+(defvar *world-owner* nil
+  "NIL on the main thread. In a SPAWNed thread, a token unique to that
+thread: every root environment made there (its snapshot, and any
+MAKE-ENVIRONMENT world it creates) carries it as its OWNER, and SET
+redirects a write aimed at any root this thread does not own to the
+thread's own *GLOBAL-ENV* (issue #797).")
+
+(defstruct (lenv (:constructor %make-lenv (parent rootp &aux (table (and rootp (make-hash-table :test 'eq)))
+                                                            (owner (and rootp *world-owner*))
+                                                            (made (if parent (lenv-made parent) 0)))))
   "A lexical frame. A root frame keeps its (large, global) namespace in
 TABLE; every other frame keeps its (few) bindings in VARS, an alist of
 (sym . val) -- allocating and probing a hash table per LET/lambda call
@@ -37,7 +46,11 @@ frame dominated array-heavy loops (#542)."
   (table nil :type (or null hash-table))
   (vars nil :type list)
   parent
-  (rootp nil))
+  (rootp nil)
+  (owner nil)
+  ;; How many environments made by (MAKE-ENVIRONMENT parent) lie on the chain
+  ;; from this frame up. A search for a variable pays for those it passes.
+  (made 0 :type fixnum))
 
 (defvar *dynamic-syms* (make-hash-table :test 'eq)
   "Process-wide: which Lamedh symbols are dynamic (DEFDYNAMIC/DEFVAR).
@@ -160,9 +173,24 @@ reference implementation's SETQ, which is intentionally permissive)."
                  (when cell (return-from env-update (setf (cdr cell) val))))))
   (env-set-local env sym val))
 
+(defun env-root (env)
+  "The root (global) frame of ENV's chain."
+  (loop for e = env then (lenv-parent e)
+        when (or (lenv-rootp e) (null (lenv-parent e))) return e))
+
 (defun make-child-env (parent) (%make-lenv parent nil))
 
-(defun make-fresh-root-env (&key (copy-from *global-env*))
+(defun charge-made-passed (env sym)
+  "1 unit for each environment made by (MAKE-ENVIRONMENT parent) that a search
+for SYM from ENV passes. A dynamic variable is not searched for."
+  (unless (or (zerop (lenv-made env)) (dynamic-sym-p sym))
+    (loop with made = (lenv-made env)
+          for e = env then (lenv-parent e)
+          while (and e (plusp (lenv-made e)))
+          when (frame-cell sym e) return (charge-kernel-fuel-n (- made (lenv-made e)))
+          finally (charge-kernel-fuel-n made))))
+
+(defun make-fresh-root-env (&key (copy-from *global-env*) deep-for)
   "A genuinely independent root environment: its own TABLE (global
 namespace), pre-populated with a snapshot of COPY-FROM's current bindings
 (default: the process's default global environment, so a fresh world
@@ -171,17 +199,39 @@ see MAKE-ENVIRONMENT's docstring for why this differs from the reference
 implementation's bare-kernel NEW_WITH_BUILTINS default)."
   (let ((new (%make-lenv nil t)))
     (when copy-from
-      (maphash (lambda (k v) (setf (gethash k (lenv-table new)) v)) (lenv-table copy-from)))
+      (setf (lenv-table new)
+            (make-hash-table :test 'eq :size (max 16 (hash-table-count (lenv-table copy-from)))))
+      (maphash (lambda (k v) (setf (gethash k (lenv-table new)) v)) (lenv-table copy-from))
+      ;; Copied callables must not keep pointing at COPY-FROM: a fresh
+      ;; world calling one would otherwise read and SET the source's
+      ;; globals (issue #797). A spawned thread gets a deep copy.
+      (when deep-for
+        ;; SPAWN: a deep, share-nothing copy owned by the new thread.
+        (setf (lenv-owner new) deep-for)
+        (return-from make-fresh-root-env (deep-snapshot-root new copy-from deep-for)))
+      (rehome-snapshot-callables new copy-from))
     new))
 
 ;;; ============================================================================
 ;;; Callable value types
 ;;; ============================================================================
 
-(defstruct lambda-obj params rest env body name (compiled nil))
-(defstruct macro-obj params rest env body)
-(defstruct fexpr-obj params env body)
-(defstruct vau-obj operands-sym env-sym env body)
+;; ORIGIN is (FACTORY . LITERALS) when COMPILED came from the compile
+;; hook: COMPILED is (apply FACTORY ENV LITERALS). Re-rooting a copy of the
+;; lambda in another environment re-applies the factory instead of
+;; compiling the body again (issue #797's spawn snapshot).
+;; CODE-PURE caches, for SPAWN's deep snapshot, whether BODY (and a
+;; lambda's ORIGIN literals) reach anything mutable: NIL = not yet known,
+;; :PURE or :IMPURE. Code never changes, so the answer is fixed.
+(defstruct lambda-obj params rest env body name (compiled nil) (origin nil) (code-pure nil))
+(defstruct macro-obj params rest env body (code-pure nil))
+(defstruct fexpr-obj params env body (code-pure nil))
+(defstruct vau-obj operands-sym env-sym env body (code-pure nil))
+(defstruct lamedh-error-obj message data)
+
+(defvar *kernel-fuel* nil
+  "The units that the current budget has left, or NIL when none is armed. After
+exhaustion it holds the cleanup allowance, so charging needs no second case.")
 
 (defvar *lambda-compile-hook* nil
   "Set by src/compile.lisp (loaded after this file) to TRY-COMPILE-LAMBDA.
@@ -192,6 +242,328 @@ argument count matches this lambda's declared arity exactly (see
 LC-ARITY-OK-P). See src/compile.lisp's header for the compiled subset and
 why leaving it NIL -- an ordinary tree-walked lambda -- is always
 correct, never merely a fallback for something broken.")
+
+(defun rehome-snapshot-callables (new-root old-root)
+  "Rehome every callable in NEW-ROOT's table whose environment chain
+ends at OLD-ROOT into the snapshot: copy the callable (and any lexical
+frames it captured, memoized so sharing is preserved) with the chain
+re-rooted at NEW-ROOT, recompiling a lambda's native edition against
+the new environment. Callables from other roots are left alone. This is
+MAKE-ENVIRONMENT's snapshot: a closure copied into the new world reads
+and SETs that world's globals, not the source's (issue #797). SPAWN
+uses DEEP-SNAPSHOT-ROOT instead."
+  (let ((env-memo (make-hash-table :test 'eq))
+        (val-memo (make-hash-table :test 'eq :size (hash-table-count (lenv-table new-root)))))
+    (labels ((rehome-env (env)
+               (cond ((null env) nil)
+                     ((eq env old-root) new-root)
+                     ((lenv-rootp env) env)
+                     ((gethash env env-memo))
+                     ;; A frame from another root keeps its own cells:
+                     ;; only OLD-ROOT's chains move into the snapshot.
+                     ((not (eq (env-root env) old-root))
+                      (setf (gethash env env-memo) env))
+                     (t (let ((copy (%make-lenv nil nil)))
+                          (setf (gethash env env-memo) copy)
+                          (setf (lenv-made copy) (lenv-made env))
+                          (setf (lenv-parent copy)
+                                (rehome-env (lenv-parent env)))
+                          (setf (lenv-vars copy)
+                                (mapcar (lambda (cell)
+                                          (cons (car cell)
+                                                (rehome-value (cdr cell))))
+                                        (lenv-vars env)))
+                          copy))))
+             (rehome-value (v)
+               (cond ((gethash v val-memo))
+                     ((lambda-obj-p v)
+                      (let ((env (rehome-env (lambda-obj-env v))))
+                        ;; RECURSION through the captured frames may
+                        ;; already have copied V (a closure that sees
+                        ;; itself, as LABEL makes): reuse that copy so
+                        ;; the snapshot keeps one object, not two.
+                        (if (or (eq env (lambda-obj-env v)) (gethash v val-memo))
+                            (or (gethash v val-memo) v)
+                            (let ((copy (copy-lambda-obj v)))
+                              (setf (gethash v val-memo) copy)
+                              (setf (lambda-obj-env copy) env)
+                              ;; Re-apply the compiled factory to the new
+                              ;; root: no call to the compiler, so a spawn
+                              ;; costs a table copy, not a recompile of
+                              ;; every global closure. A lambda that did
+                              ;; not compile stays tree-walked.
+                              (setf (lambda-obj-compiled copy)
+                                    (let ((origin (lambda-obj-origin v)))
+                                      (cond ((null (lambda-obj-compiled v)) nil)
+                                            (origin (apply (car origin) env (cdr origin)))
+                                            (*lambda-compile-hook*
+                                             (funcall *lambda-compile-hook*
+                                                      (lambda-obj-params v)
+                                                      (lambda-obj-rest v)
+                                                      (lambda-obj-body v)
+                                                      env)))))
+                              copy))))
+                     ((macro-obj-p v)
+                      (let ((env (rehome-env (macro-obj-env v))))
+                        ;; RECURSION through the captured frames may
+                        ;; already have copied V (a closure that sees
+                        ;; itself, as LABEL makes): reuse that copy so
+                        ;; the snapshot keeps one object, not two.
+                        (if (or (eq env (macro-obj-env v)) (gethash v val-memo))
+                            (or (gethash v val-memo) v)
+                            (let ((copy (copy-macro-obj v)))
+                              (setf (gethash v val-memo) copy)
+                              (setf (macro-obj-env copy) env)
+                              copy))))
+                     ((fexpr-obj-p v)
+                      (let ((env (rehome-env (fexpr-obj-env v))))
+                        ;; RECURSION through the captured frames may
+                        ;; already have copied V (a closure that sees
+                        ;; itself, as LABEL makes): reuse that copy so
+                        ;; the snapshot keeps one object, not two.
+                        (if (or (eq env (fexpr-obj-env v)) (gethash v val-memo))
+                            (or (gethash v val-memo) v)
+                            (let ((copy (copy-fexpr-obj v)))
+                              (setf (gethash v val-memo) copy)
+                              (setf (fexpr-obj-env copy) env)
+                              copy))))
+                     ((vau-obj-p v)
+                      (let ((env (rehome-env (vau-obj-env v))))
+                        ;; RECURSION through the captured frames may
+                        ;; already have copied V (a closure that sees
+                        ;; itself, as LABEL makes): reuse that copy so
+                        ;; the snapshot keeps one object, not two.
+                        (if (or (eq env (vau-obj-env v)) (gethash v val-memo))
+                            (or (gethash v val-memo) v)
+                            (let ((copy (copy-vau-obj v)))
+                              (setf (gethash v val-memo) copy)
+                              (setf (vau-obj-env copy) env)
+                              copy))))
+                     (t v))))
+      (let ((keys nil))
+        (maphash (lambda (k v) (declare (ignore v)) (push k keys))
+                 (lenv-table new-root))
+        (dolist (k keys)
+          (setf (gethash k (lenv-table new-root))
+                (rehome-value (gethash k (lenv-table new-root))))))))
+  new-root)
+
+;;; ---- SPAWN's deep snapshot (issue #797) -----------------------------------
+;;;
+;;; A spawned thread shares nothing mutable with its parent: every array,
+;;; hash table, record, closure, lexical frame and root environment
+;;; reachable from the parent's globals is copied once, through one memo,
+;;; so aliases and cycles survive in the copy. Lists and strings are
+;;; immutable in Lamedh (nothing changes a cons; ASET/STORE refuse a
+;;; string), so a list is copied only along the cells that lead to
+;;; something mutable; pure data is shared as is. Ports, OS handles, sockets, channels and regexes are
+;;; shared: they are handles to things outside the Lamedh heap.
+
+(defun relink-lambda-compiled (v env &optional (origin (lambda-obj-origin v)) (body (lambda-obj-body v)))
+  "The native edition of lambda V re-rooted at ENV: re-apply its compiled
+factory to ORIGIN's literals (no call to the compiler); a lambda that did
+not compile stays tree-walked."
+  (cond ((null (lambda-obj-compiled v)) nil)
+        (origin (apply (car origin) env (cdr origin)))
+        (*lambda-compile-hook*
+         (funcall *lambda-compile-hook* (lambda-obj-params v) (lambda-obj-rest v) body env))))
+
+(defun deep-snapshot-mutable-p (v)
+  "True for a value whose copy must be distinct: it can be changed in
+place, or it closes over an environment that can."
+  (or (lenv-p v) (lambda-obj-p v) (macro-obj-p v) (fexpr-obj-p v) (vau-obj-p v)
+      (hash-table-p v) (lamedh-struct-p v) (lamedh-error-obj-p v)
+      (and (arrayp v) (not (stringp v)))))
+
+(defvar *list-reaches-mutable* nil
+  "This thread's memo for DEEP-SNAPSHOT-ROOT: does a cons reach anything
+mutable? Lamedh conses never change, so a cell's answer is fixed when it
+is made and one walk serves every later SPAWN from this thread. Each
+thread keeps its own table (SPAWN-THREAD binds this to NIL), so lookups
+take no lock; it is cleared when it passes *LIST-MEMO-LIMIT* entries, so
+it holds at most that many dead cells alive.")
+
+(defparameter *list-memo-limit* 262144)
+
+(defun deep-snapshot-root (new-root old-root owner)
+  "Fill NEW-ROOT (already holding OLD-ROOT's bindings) with a deep copy of
+every value, as SPAWN's share-nothing snapshot. Every root environment
+the copy creates is owned by OWNER. Returns NEW-ROOT, then the bound
+dynamic symbols and copies of their current values, through the same
+memo, for the new thread to PROGV."
+  (let ((needs (let ((tab (or *list-reaches-mutable*
+                              (setf *list-reaches-mutable* (make-hash-table :test 'eq)))))
+                 (when (> (hash-table-count tab) *list-memo-limit*) (clrhash tab))
+                 tab))
+        (memo (make-hash-table :test 'eq :size (* 2 (hash-table-count (lenv-table new-root))))))
+    (setf (gethash old-root memo) new-root)
+    (labels ((needs-copy-p (v)
+               ;; Does V reach anything mutable? Only conses are walked:
+               ;; a mutable value answers T at once, so a cycle (which
+               ;; must pass through one) never re-enters the walk.
+               (cond ((deep-snapshot-mutable-p v) t)
+                     ((not (consp v)) nil)
+                     (t (multiple-value-bind (known found) (gethash v needs)
+                          (if found
+                              known
+                              ;; Walk the CDR chain iteratively, then
+                              ;; settle the cells from the tail back.
+                              (let ((cells nil) (tail v))
+                                (loop while (and (consp tail)
+                                                 (not (nth-value 1 (gethash tail needs))))
+                                      do (push tail cells) (setf tail (cdr tail)))
+                                (let ((acc (needs-copy-p tail)))
+                                  (dolist (c cells acc)
+                                    (setf acc (or (needs-copy-p (car c)) acc))
+                                    (setf (gethash c needs) acc)))))))))
+             (code-pure-p (callable known body literals)
+               ;; Cached on the callable: its code never changes.
+               (case known
+                 (:pure t)
+                 (:impure nil)
+                 (t (let ((pure (not (or (needs-copy-p body) (needs-copy-p literals)))))
+                      (setf (slot-value callable 'code-pure) (if pure :pure :impure))
+                      pure))))
+             (copy-env (env)
+               (cond ((null env) nil)
+                     ((gethash env memo))
+                     ((lenv-rootp env)
+                      (let ((root (%make-lenv nil t)))
+                        (setf (lenv-owner root) owner)
+                        (setf (gethash env memo) root)
+                        (maphash (lambda (k v) (setf (gethash k (lenv-table root)) (copy v)))
+                                 (lenv-table env))
+                        root))
+                     (t (let ((frame (%make-lenv nil nil)))
+                          (setf (gethash env memo) frame)
+                          (setf (lenv-made frame) (lenv-made env))
+                          (setf (lenv-parent frame) (copy-env (lenv-parent env)))
+                          (setf (lenv-vars frame)
+                                (mapcar (lambda (cell) (cons (car cell) (copy (cdr cell))))
+                                        (lenv-vars env)))
+                          frame))))
+             (copy-list-cells (v)
+               ;; Copy the cells of V that lead to something mutable,
+               ;; iteratively along the CDR; each new cell is memoized
+               ;; before its CAR is copied, so a cycle back to it finds it.
+               (let ((head nil) (prev nil) (cell v))
+                 (loop
+                   (cond ((not (consp cell))
+                          (let ((tail (copy cell)))
+                            (if prev (setf (cdr prev) tail) (setf head tail)))
+                          (return))
+                         ((nth-value 1 (gethash cell memo))
+                          (let ((tail (gethash cell memo)))
+                            (if prev (setf (cdr prev) tail) (setf head tail)))
+                          (return))
+                         ((not (needs-copy-p cell))
+                          (if prev (setf (cdr prev) cell) (setf head cell))
+                          (return))
+                         (t (let ((new (cons nil nil)))
+                              (setf (gethash cell memo) new)
+                              (if prev (setf (cdr prev) new) (setf head new))
+                              (setf (car new) (copy (car cell)))
+                              (setf prev new cell (cdr cell))))))
+                 head))
+             (copy (v)
+               (multiple-value-bind (known found) (gethash v memo)
+                 (when found (return-from copy known)))
+               (cond ((consp v) (copy-list-cells v))
+                     ((not (deep-snapshot-mutable-p v)) v)
+                     ((lenv-p v) (copy-env v))
+                     ;; A callable's body is code, but a quoted literal in
+                     ;; it (an array, say) is a live object the callable
+                     ;; hands out: the body and a compiled lambda's literal
+                     ;; vector go through the memo too, so the copy and any
+                     ;; value it returned stay one object. A body that
+                     ;; reaches nothing mutable is shared as is.
+                     ((lambda-obj-p v)
+                      (let ((new (copy-lambda-obj v)))
+                        (setf (gethash v memo) new)
+                        (let* ((env (copy-env (lambda-obj-env v)))
+                               (pure (code-pure-p v (lambda-obj-code-pure v)
+                                                  (lambda-obj-body v) (cdr (lambda-obj-origin v))))
+                               (body (if pure (lambda-obj-body v) (copy (lambda-obj-body v))))
+                               (origin (lambda-obj-origin v))
+                               (origin (if (or pure (null origin))
+                                           origin
+                                           (cons (car origin) (copy (cdr origin))))))
+                          (setf (lambda-obj-env new) env
+                                (lambda-obj-body new) body
+                                (lambda-obj-origin new) origin
+                                (lambda-obj-compiled new) (relink-lambda-compiled v env origin body)))
+                        new))
+                     ((macro-obj-p v)
+                      (let ((new (copy-macro-obj v)))
+                        (setf (gethash v memo) new)
+                        (setf (macro-obj-env new) (copy-env (macro-obj-env v))
+                              (macro-obj-body new)
+                              (if (code-pure-p v (macro-obj-code-pure v) (macro-obj-body v) nil)
+                                  (macro-obj-body v)
+                                  (copy (macro-obj-body v))))
+                        new))
+                     ((fexpr-obj-p v)
+                      (let ((new (copy-fexpr-obj v)))
+                        (setf (gethash v memo) new)
+                        (setf (fexpr-obj-env new) (copy-env (fexpr-obj-env v))
+                              (fexpr-obj-body new)
+                              (if (code-pure-p v (fexpr-obj-code-pure v) (fexpr-obj-body v) nil)
+                                  (fexpr-obj-body v)
+                                  (copy (fexpr-obj-body v))))
+                        new))
+                     ((vau-obj-p v)
+                      (let ((new (copy-vau-obj v)))
+                        (setf (gethash v memo) new)
+                        (setf (vau-obj-env new) (copy-env (vau-obj-env v))
+                              (vau-obj-body new)
+                              (if (code-pure-p v (vau-obj-code-pure v) (vau-obj-body v) nil)
+                                  (vau-obj-body v)
+                                  (copy (vau-obj-body v))))
+                        new))
+                     ((hash-table-p v)
+                      (let ((new (make-hash-table :test (hash-table-test v)
+                                                  :size (max 1 (hash-table-count v)))))
+                        (setf (gethash v memo) new)
+                        (maphash (lambda (k x) (setf (gethash (copy k) new) (copy x))) v)
+                        new))
+                     ((lamedh-struct-p v)
+                      (let ((new (copy-lamedh-struct v)))
+                        (setf (gethash v memo) new)
+                        (setf (lamedh-struct-values new) (copy (lamedh-struct-values v)))
+                        new))
+                     ((lamedh-error-obj-p v)
+                      (let ((new (copy-lamedh-error-obj v)))
+                        (setf (gethash v memo) new)
+                        (setf (lamedh-error-obj-data new) (copy (lamedh-error-obj-data v)))
+                        new))
+                     ((eq (array-element-type v) t)
+                      (let ((new (make-array (array-dimensions v))))
+                        (setf (gethash v memo) new)
+                        (dotimes (i (array-total-size v) new)
+                          (setf (row-major-aref new i) (copy (row-major-aref v i))))))
+                     (t
+                      ;; A specialized (numeric) array: its elements are
+                      ;; immediate, so a flat copy is a deep one.
+                      (let ((new (make-array (array-dimensions v)
+                                             :element-type (array-element-type v))))
+                        (setf (gethash v memo) new)
+                        (dotimes (i (array-total-size v) new)
+                          (setf (row-major-aref new i) (row-major-aref v i))))))))
+      (let ((keys nil))
+        (maphash (lambda (k v) (declare (ignore v)) (push k keys)) (lenv-table new-root))
+        (dolist (k keys)
+          (setf (gethash k (lenv-table new-root)) (copy (gethash k (lenv-table new-root))))))
+      ;; Dynamic globals live in the process-wide SYMBOL-VALUE, not the
+      ;; root table: copy their current values too, for the new thread to
+      ;; bind (PROGV) so its reads and writes stay its own.
+      (let ((dyn-syms nil) (dyn-vals nil))
+        (maphash (lambda (sym flag)
+                   (declare (ignore flag))
+                   (when (boundp sym)
+                     (push sym dyn-syms)
+                     (push (copy (symbol-value sym)) dyn-vals)))
+                 *dynamic-syms*)
+        (values new-root dyn-syms dyn-vals)))))
 
 (defun lc-arity-ok-p (fn args)
   (let ((n (length (lambda-obj-params fn))) (m (length args)))
@@ -204,7 +576,6 @@ correct, never merely a fallback for something broken.")
 ;;; Errors / conditions
 ;;; ============================================================================
 
-(defstruct lamedh-error-obj message data)
 
 (define-condition lamedh-condition (error)
   ((value :initarg :value :reader lamedh-condition-value))
@@ -328,6 +699,14 @@ FIXED is a list of symbols and REST is a symbol or NIL. Accepts both
          (return (values (nreverse fixed) (cadr cur))))
         (t (push (car cur) fixed) (setf cur (cdr cur)))))))
 
+(defun charge-names (n)
+  "One eighth of a unit for each name that a form binds without evaluating
+anything for it: the parameters of a function, the variables of a PROG."
+  (when (>= n 8) (charge-kernel-fuel-n (floor n 8))))
+
+(defun charge-params (fixed rest)
+  (charge-names (+ (length fixed) (if rest 2 0))))
+
 (defun bind-params (env fixed rest args what)
   "Destructively bind FIXED/REST parameters to already-evaluated (or, for
 macros/fexprs, unevaluated) ARGS into ENV. Handles dynamic parameters via
@@ -341,6 +720,7 @@ bound; the caller wraps the body evaluation in PROGV for those."
           (push (cons p (car remaining)) dyn-pairs)
           (env-set-local env p (car remaining)))
       (setf remaining (cdr remaining)))
+    (when (and rest (equal what "lambda")) (charge-kernel-fuel-n (length remaining)))
     (if rest
         (if (dynamic-sym-p rest)
             (push (cons rest remaining) dyn-pairs)
@@ -363,12 +743,22 @@ bound; the caller wraps the body evaluation in PROGV for those."
     ((eq (car form) (lsym "UNQUOTE"))
      (if (= depth 1)
          (leval (cadr form) env)
-         (list (lsym "UNQUOTE") (qq-expand (cadr form) env (1- depth)))))
+         (let ((inner (qq-expand (cadr form) env (1- depth))))
+           (charge-kernel-fuel-n 2)
+           (list (lsym "UNQUOTE") inner))))
     ((eq (car form) (lsym "QUASIQUOTE"))
-     (list (lsym "QUASIQUOTE") (qq-expand (cadr form) env (1+ depth))))
+     (let ((inner (qq-expand (cadr form) env (1+ depth))))
+       (charge-kernel-fuel-n 2)
+       (list (lsym "QUASIQUOTE") inner)))
     ((and (consp (car form)) (eq (caar form) (lsym "UNQUOTE-SPLICING")) (= depth 1))
-     (append (leval (cadr (car form)) env) (qq-expand (cdr form) env depth)))
-    (t (cons (qq-expand (car form) env depth) (qq-expand (cdr form) env depth)))))
+     (let ((spliced (leval (cadr (car form)) env))
+           (tail (qq-expand (cdr form) env depth)))
+       (when *kernel-fuel* (charge-list spliced))
+       (append spliced tail)))
+    (t (let ((head (qq-expand (car form) env depth))
+             (tail (qq-expand (cdr form) env depth)))
+         (charge-kernel-fuel)
+         (cons head tail)))))
 
 (defspecial "QUASIQUOTE" (args env whole) (declare (ignore whole)) (done (qq-expand (car args) env 1)))
 
@@ -378,7 +768,7 @@ bound; the caller wraps the body evaluation in PROGV for those."
   (declare (ignore whole))
   ;; KERNEL: IF takes exactly three operands -- no implicit NIL else.
   (unless (and (consp args) (consp (cdr args)) (consp (cddr args)) (null (cdddr args)))
-    (lamedh-error "if takes exactly three arguments"))
+    (lamedh-error "IF takes exactly three operands (test then else); for one arm use WHEN or UNLESS"))
   (destructuring-bind (test then else) args
     (if (lamedh-truthy-p (leval test env))
         (tail then env)
@@ -392,7 +782,8 @@ bound; the caller wraps the body evaluation in PROGV for those."
         (return-from sf-cond
           (if (null (cdr clause))
               (done test)
-              (tail (wrap-progn (cdr clause)) env)))))))
+              (loop for (form . more) on (cdr clause)
+                    do (if more (leval form env) (return (tail form env))))))))))
 
 (defspecial "AND" (args env whole)
   (declare (ignore whole))
@@ -427,7 +818,9 @@ bound; the caller wraps the body evaluation in PROGV for those."
   (let ((result nil))
     (loop while args do
       (let ((var (pop args)) (val-form (pop args)))
-        (setf result (env-update env var (leval val-form env)))))
+        (let ((value (leval val-form env)))
+          (when *kernel-fuel* (charge-made-passed env var))
+          (setf result (env-update env var value)))))
     (done result)))
 
 (defspecial "DEF" (args env whole)
@@ -452,10 +845,16 @@ bound; the caller wraps the body evaluation in PROGV for those."
 (defspecial "LAMBDA" (args env whole)
   (declare (ignore whole))
   (multiple-value-bind (fixed rest) (parse-param-list (car args) "lambda")
+    (charge-params fixed rest)
     (let* ((body (wrap-progn (cdr args)))
            (fn (make-lambda-obj :params fixed :rest rest :env env :body body)))
-      (when *lambda-compile-hook*
-        (setf (lambda-obj-compiled fn) (funcall *lambda-compile-hook* fixed rest body env)))
+      ;; Not under a fuel budget: the work is not counted, and the code could
+      ;; not run there (LC-USABLE-P).
+      (when (and *lambda-compile-hook* (null *kernel-fuel*))
+        (multiple-value-bind (compiled origin)
+            (funcall *lambda-compile-hook* fixed rest body env)
+          (setf (lambda-obj-compiled fn) compiled
+                (lambda-obj-origin fn) origin)))
       (done fn))))
 
 (defspecial "FUNCTION" (args env whole)
@@ -464,7 +863,8 @@ bound; the caller wraps the body evaluation in PROGV for those."
     (if (and (consp form) (eq (car form) (lsym "LAMBDA")))
         (multiple-value-call #'sf-lambda (cdr form) env nil)
         (if (symbolp form)
-            (let ((v (env-resolve env form)))
+            (let ((v (progn (when *kernel-fuel* (charge-made-passed env form))
+                            (env-resolve env form))))
               (if (callable-p v) (done v)
                   (lamedh-error (format nil "Symbol '~A' is not bound to a function" form))))
             (lamedh-error "FUNCTION argument must be a LAMBDA expression or a symbol")))))
@@ -475,6 +875,7 @@ bound; the caller wraps the body evaluation in PROGV for those."
     (unless (and (consp expr) (eq (car expr) (lsym "LAMBDA")))
       (lamedh-error "LABEL expression must be a LAMBDA expression"))
     (let ((new-env (make-child-env env)))
+      (charge-kernel-fuel)
       (multiple-value-bind (kind func) (sf-lambda (cdr expr) new-env nil)
         (declare (ignore kind))
         (env-set-local new-env name func)
@@ -483,13 +884,20 @@ bound; the caller wraps the body evaluation in PROGV for those."
 (defspecial "DEFINE" (args env whole)
   (declare (ignore whole))
   (let* ((raw (car args))
-         (def-list (if (and (consp raw) (eq (car raw) (lsym "QUOTE"))) (leval raw env) raw))
+         (quoted (and (consp raw) (eq (car raw) (lsym "QUOTE"))))
+         (def-list (if quoted (leval raw env) raw))
          (names nil))
     (dolist (pair def-list)
+      ;; Values in quoted data become code here (docs/fuel.md F9).
+      (when quoted (charge-tree (cadr pair)))
       (let ((name (car pair)) (v (leval (cadr pair) env)))
         (env-set-local env name v)
         (push name names)))
     (done (nreverse names))))
+
+(defconstant +definition-price+ 1
+  "What evaluating a definition form costs beyond the unit that every form costs
+(docs/fuel.md F8).")
 
 ;;; ---- DEFEXPR / DEFMACRO / anonymous MACRO / FEXPR / VAU ------------------------
 
@@ -509,6 +917,8 @@ constructors -- returns (values name params doc body)."
   (multiple-value-bind (name params doc body) (parse-macro-fexpr-args args)
     (multiple-value-bind (fixed rest) (parse-param-list params "fexpr")
       (when rest (lamedh-error "fexpr parameter list takes no &rest tail"))
+      (charge-kernel-fuel-n +definition-price+)
+      (charge-params fixed rest)
       (let ((f (make-fexpr-obj :params fixed :env env :body (wrap-progn body))))
         (when doc (putp name "docstring" doc))
         (env-set-local env name f)
@@ -518,6 +928,8 @@ constructors -- returns (values name params doc body)."
   (declare (ignore whole))
   (multiple-value-bind (name params doc body) (parse-macro-fexpr-args args)
     (multiple-value-bind (fixed rest) (parse-param-list params "macro")
+      (charge-kernel-fuel-n +definition-price+)
+      (charge-params fixed rest)
       (let ((m (make-macro-obj :params fixed :rest rest :env env :body (wrap-progn body))))
         (when doc (putp name "docstring" doc))
         (env-set-local env name m)
@@ -526,12 +938,14 @@ constructors -- returns (values name params doc body)."
 (defspecial "MACRO" (args env whole)
   (declare (ignore whole))
   (multiple-value-bind (fixed rest) (parse-param-list (car args) "macro")
+    (charge-params fixed rest)
     (done (make-macro-obj :params fixed :rest rest :env env :body (wrap-progn (cdr args))))))
 
 (defspecial "FEXPR" (args env whole)
   (declare (ignore whole))
   (multiple-value-bind (fixed rest) (parse-param-list (car args) "fexpr")
     (when rest (lamedh-error "fexpr parameter list takes no &rest tail"))
+    (charge-params fixed rest)
     (done (make-fexpr-obj :params fixed :env env :body (wrap-progn (cdr args))))))
 
 (defspecial "VAU" (args env whole)
@@ -606,18 +1020,130 @@ and not masked out). Called at the top of every gated builtin (io.lisp)."
          (format nil "capability denied: ~A (not granted -- see ENABLE-FEATURE / --capability ~A)" name name))))
   t)
 
-(defvar *kernel-fuel* nil
-  "NIL when unarmed; otherwise a non-negative integer step budget, charged
-once per LEVAL trampoline iteration -- the same unit WITH-FUEL/STEP-COUNT
-(lib/22-guard.lisp, lib/26-instrument.lisp) measure and bound.")
+;;; ---- fuel: docs/fuel.md F3 to F7 --------------------------------------------
+;;;
+;;; Mirrors src/evaluator/core.rs. A LEVAL trampoline iteration costs one unit.
+;;; What primitives cost beyond that is in prices.lisp.
+
+(defstruct fuel-budget
+  "Everything about a budget except the units left. ARMED tells who may lift
+it: :PROGRAM (KERNEL-FUEL-SET! where nothing else had armed one) or :FENCE
+(WITH-FUEL, or a spawned child's budget)."
+  armed
+  (exhausted nil)
+  ;; Granted at exhaustion.
+  (allowance 0)
+  ;; The budget around this one, and what it has left if this one is spent to 0.
+  (parent nil)
+  (enclosing-left nil)
+  ;; In a child that a budget paid for, the units held back from the start as
+  ;; its cleanup allowance.
+  (reserve nil))
+
+(defvar *fuel-budget* nil
+  "The current FUEL-BUDGET, or NIL when none is armed.")
+
+(define-condition lamedh-fuel-exhausted (condition) ()
+  (:documentation "The current budget is spent. Not an ERROR, so no handler
+inside the budget sees it; the fence turns it into a Lamedh error.")
+  (:report "fuel exhausted (kernel step budget)"))
+
+(defconstant +cleanup-allowance+ 256
+  "The most units that cleanup forms may use after exhaustion (F6).")
+
+(defun fuel-exhaust ()
+  "A charge failed: grant the cleanup allowance, once, and unwind."
+  (let ((b *fuel-budget*))
+    (cond
+      ((fuel-budget-exhausted b) (setf *kernel-fuel* 0))
+      (t (let ((k (fuel-budget-enclosing-left b)))
+           (setf (fuel-budget-exhausted b) t
+                 (fuel-budget-allowance b) (or (fuel-budget-reserve b)
+                                               (if k
+                                                   (min +cleanup-allowance+ (floor k 2))
+                                                   +cleanup-allowance+))
+                 *kernel-fuel* (fuel-budget-allowance b))))))
+  (error 'lamedh-fuel-exhausted))
+
+(defun fuel-exhausted-p ()
+  (and *fuel-budget* (fuel-budget-exhausted *fuel-budget*)))
+
+(defun fuel-grantable (left)
+  "The most that a budget with LEFT units may hand to a nested fence or a child."
+  (- left (floor left 64)))
+
+(defun fuel-amount-p (n) (and (integerp n) (>= n 0)))
 
 (defspecial "WITH-FUEL" (args env whole)
   (declare (ignore whole))
+  (when (null args) (lamedh-error "with-fuel requires a budget and body"))
   (destructuring-bind (n-form &rest body) args
-    (let ((n (leval n-form env)) (prev *kernel-fuel*))
-      (done (let ((*kernel-fuel* (if *kernel-fuel* (min n *kernel-fuel*) n)))
-              (unwind-protect (progn-eval body env)
-                (setf *kernel-fuel* prev)))))))
+    (let ((n (leval n-form env)))
+      (unless (fuel-amount-p n)
+        (lamedh-error (format nil "with-fuel: budget must be a non-negative integer, got ~A"
+                              (err-val n))))
+      (let* ((left *kernel-fuel*)
+             (grant (if left (min n (fuel-grantable left)) n))
+             (budget (make-fuel-budget :armed :fence :parent *fuel-budget*
+                                       :enclosing-left (and left (- left grant))))
+             (unused 0)
+             (exhausted nil)
+             (result nil))
+        ;; Each exit path returns the unused units; what cleanup used after
+        ;; exhaustion is taken from the enclosing budget.
+        (unwind-protect
+             (handler-case
+                 (let ((*kernel-fuel* grant) (*fuel-budget* budget))
+                   (unwind-protect (setf result (progn-eval body env))
+                     (setf unused *kernel-fuel*)))
+               (lamedh-fuel-exhausted () (setf exhausted t)))
+          (when left
+            (setf *kernel-fuel*
+                  (max 0 (- (+ (fuel-budget-enclosing-left budget) unused)
+                            (fuel-budget-allowance budget))))))
+        (when exhausted (lamedh-error "fuel exhausted (kernel step budget)"))
+        (done result)))))
+
+(defun fuel-set (n)
+  "KERNEL-FUEL-SET!: returns the previous count. A program may lower a budget
+that something else imposed, never raise or disarm it (F5)."
+  (let ((previous *kernel-fuel*))
+    (cond
+      ((and previous (eq (fuel-budget-armed *fuel-budget*) :fence))
+       (unless (and n (<= n previous))
+         (lamedh-error "kernel-fuel-set!: cannot widen or disarm inside a fuel fence"))
+       (setf *kernel-fuel* n))
+      (t (setf *fuel-budget* (and n (make-fuel-budget :armed :program))
+               *kernel-fuel* n)))
+    previous))
+
+(defun fuel-take-for-child (requested)
+  "Take a child's budget from the current one (F7); NIL asks for as much as
+possible. Returns the child's units, or NIL for no limit, and the budget that
+paid, if one is armed."
+  (if (null *kernel-fuel*)
+      (values requested nil)
+      (let* ((most (fuel-grantable *kernel-fuel*))
+             (grant (if requested (min requested most) most)))
+        (decf *kernel-fuel* grant)
+        (values grant *fuel-budget*))))
+
+(defun fuel-refund (payer units)
+  "Return UNITS that a child did not use to the budget PAYER (F7). They are lost
+if that budget has ended or is exhausted."
+  (when (and payer (not (fuel-budget-exhausted payer)))
+    (if (eq payer *fuel-budget*)
+        (incf *kernel-fuel* units)
+        ;; The payer's units are held by the next budget in.
+        (loop for b = *fuel-budget* then (fuel-budget-parent b)
+              while b
+              when (eq (fuel-budget-parent b) payer)
+                do (incf (fuel-budget-enclosing-left b) units) (return)))))
+
+(defun lc-usable-p (fn args)
+  "Can a call with ARGS run FN's compiled code? Not under a fuel budget, because
+compiled code does not count its steps."
+  (and (lambda-obj-compiled fn) (null *kernel-fuel*) (lc-arity-ok-p fn args)))
 
 (defspecial "WITH-CAPABILITIES" (args env whole)
   (declare (ignore whole))
@@ -635,19 +1161,22 @@ section above), so this just declares the schema and installs a
 constructor, field accessors, and mutating setters -- each given a
 DECLARED type scheme, exactly as the reference implementation's compiled
 tier does."
-  (declare (ignore whole))
   (destructuring-bind (name . field-specs) args
+    ;; The types are checked at each evaluation (docs/fuel.md F8).
+    (when *kernel-fuel* (charge-value whole :tree))
     (record-declare* name field-specs)
     (let ((ctor (lsym (concatenate 'string "MAKE-" (symbol-name name)))))
-      (env-set-local env ctor (lambda (&rest vals) (apply #'record-new* name vals)))
+      (env-set-local env ctor
+                     (priced-constructor (lambda (&rest vals) (apply #'record-new* name vals))))
       (declare-type!* ctor (list (lsym "->") (mapcar #'cadr field-specs) name)))
     (dolist (spec field-specs)
       (let* ((field (car spec))
              (getter (lsym (concatenate 'string (symbol-name name) "-" (symbol-name field))))
              (setter (lsym (concatenate 'string "SET-" (symbol-name name) "-" (symbol-name field) "!"))))
-        (env-set-local env getter (lambda (self) (record-ref* self field)))
+        (env-set-local env getter (priced-accessor (lambda (self) (record-ref* self field)) 4))
         (declare-type!* getter (list (lsym "->") (list name) (cadr spec)))
-        (env-set-local env setter (lambda (self val) (record-set!* self field val)))))
+        (env-set-local env setter
+                       (priced-accessor (lambda (self val) (record-set!* self field val)) 5))))
     (done name)))
 
 (defspecial "JIT-OPTIMIZE" (args env whole)
@@ -690,7 +1219,6 @@ TRY-COMPILE-LAMBDA and the README's \"Ahead-of-time compilation\" section."
         (t (lamedh-error "defun*: malformed parameter"))))
 
 (defspecial "DEFUN*" (args env whole)
-  (declare (ignore whole))
   (when (null args) (lamedh-error "defun*: missing name"))
   (let ((name (car args)) (items (cdr args)) (doc nil) (params '()))
     (unless (and name (symbolp name)) (lamedh-error "defun*: name must be a symbol"))
@@ -704,7 +1232,14 @@ TRY-COMPILE-LAMBDA and the README's \"Ahead-of-time compilation\" section."
                (setf params (nreverse params)))))
     (when (and items (defun*-type-p (car items))) (pop items))
     (when (null items) (lamedh-error (format nil "defun*: ~A: no body forms" (symbol-name name))))
-    (tail (list* (lsym "DEFUN") name params (if doc (cons doc items) items)) env)))
+    (let ((form (list* (lsym "DEFUN") name params (if doc (cons doc items) items))))
+      (cond
+        ((null *kernel-fuel*) (tail form env))
+        (t (charge-value whole :tree)
+           (done (let ((m (env-resolve *global-env* (lsym "DEFUN"))))
+                   (if (and (macro-obj-p m) (priced-definition-p m env))
+                       (run-definition m form env)
+                       (leval form env)))))))))
 
 (defspecial "DEFUN-TYPED" (args env whole)
   "DEFUN-TYPED is the reference implementation's HM-checker/typed-JIT
@@ -727,6 +1262,7 @@ elsewhere: DEFUN-TYPED genuinely cannot run in this port, and says so."
   (let* ((var-list (car args)) (body (coerce (cdr args) 'vector))
          (prog-env (make-child-env env))
          (labels (make-hash-table :test 'eq)))
+    (charge-names (length var-list))
     (dolist (v var-list) (env-set-local prog-env v nil))
     (dotimes (i (length body)) (when (symbolp (aref body i)) (setf (gethash (aref body i) labels) i)))
     (done
@@ -767,6 +1303,8 @@ elsewhere: DEFUN-TYPED genuinely cannot run in this port, and says so."
         (when (zerop step) (lamedh-error "for step must be non-zero"))
         (loop while (if (plusp step) (<= v end) (>= v end)) do
           (env-set-local for-env var v)
+          (when (null body) (charge-kernel-fuel))
+          (when *kernel-fuel* (charge-kernel-fuel-n (integer-blocks v)))
           (dolist (f body) (leval f for-env))
           (incf v step))
         (done nil)))))
@@ -815,17 +1353,49 @@ its shallow-bound value), then evaluate BODY."
   (declare (ignore whole))
   (throw (car args) (leval (cadr args) env)))
 
+(defvar *catch-frames* nil
+  "The CATCH forms being evaluated, innermost first, as conses whose car is the
+tag. The cons is the CL catch tag, because a Lamedh tag is compared by value.")
+
 (defspecial "CATCH" (args env whole)
   (declare (ignore whole))
-  (done (catch (leval (car args) env) (progn-eval (cdr args) env))))
+  (let ((frame (list (leval (car args) env))))
+    (done (catch frame
+            (let ((*catch-frames* (cons frame *catch-frames*))) (progn-eval (cdr args) env))))))
 
 (defspecial "THROW" (args env whole)
   (declare (ignore whole))
-  (throw (leval (car args) env) (leval (cadr args) env)))
+  (let ((tag (leval (car args) env)) (value (leval (cadr args) env)))
+    ;; Each CATCH that the throw reaches compares the tags, at a price.
+    (dolist (frame *catch-frames*)
+      (when (paid-equal (car frame) tag) (throw frame value)))
+    (lamedh-error (format nil "throw: no catch for tag ~A" (err-val tag)))))
+
+(defun run-cleanup (form env)
+  "Evaluate a cleanup form of UNWIND-PROTECT. An error, throw or other exit out
+of it is discarded (KERNEL.md Part VI). True if it ran out of fuel, which is not
+discarded (docs/fuel.md F4)."
+  (let ((exhausted nil))
+    (block cleanup
+      (unwind-protect
+           (handler-case (leval form env)
+             (lamedh-fuel-exhausted () (setf exhausted t))
+             ((or error storage-condition) () nil))
+        ;; RETURN-FROM here stops whatever is leaving: a throw of the program,
+        ;; but not the end of the process.
+        (unless sb-sys:*exit-in-progress* (return-from cleanup))))
+    exhausted))
 
 (defspecial "UNWIND-PROTECT" (args env whole)
   (declare (ignore whole))
-  (done (unwind-protect (leval (car args) env) (dolist (f (cdr args)) (leval f env)))))
+  (let ((exhausted nil))
+    (done
+     (unwind-protect (leval (car args) env)
+       ;; Every cleanup form runs, and the body's outcome stands unless one of
+       ;; them exhausts the budget.
+       (dolist (f (cdr args))
+         (when (run-cleanup f env) (setf exhausted t)))
+       (when exhausted (error 'lamedh-fuel-exhausted))))))
 
 (defun lamedh-condition-lisp-value (c)
   (lamedh-condition-value c))
@@ -857,7 +1427,7 @@ its shallow-bound value), then evaluate BODY."
            ;; the backstop should native recursion (a compiled lambda, a
            ;; builtin) outrun the *EVAL-DEPTH-LIMIT* guard.
            (let ((henv (make-child-env env)))
-             (env-set-local henv var (make-lamedh-error-obj :message (princ-to-string c)))
+             (env-set-local henv var (make-lamedh-error-obj :message (condition-text c)))
              (progn-eval handler-body henv))))))))
 
 ;;; ============================================================================
@@ -889,7 +1459,7 @@ its shallow-bound value), then evaluate BODY."
   (make-lamedh-struct :type-name brand :values (coerce values 'simple-vector)))
 
 (defun record-ref* (self field)
-  (unless (lamedh-struct-p self) (lamedh-error (format nil "RECORD-REF: not a record: ~A" (lprint-to-string self))))
+  (unless (lamedh-struct-p self) (lamedh-error (format nil "RECORD-REF: not a record: ~A" (err-val self))))
   (svref (lamedh-struct-values self) (record-field-index (lamedh-struct-type-name self) field)))
 
 (defun record-set!* (self field val)
@@ -935,13 +1505,25 @@ its shallow-bound value), then evaluate BODY."
 (defun charge-kernel-fuel ()
   (when *kernel-fuel*
     (if (<= *kernel-fuel* 0)
-        (progn (setf *kernel-fuel* nil) (lamedh-error "fuel exhausted (kernel step budget)"))
+        (fuel-exhaust)
         (decf *kernel-fuel*))))
+
+(declaim (inline charge-kernel-fuel-n))
+(defun charge-kernel-fuel-n (n)
+  "Charge N units at once. A charge that the budget cannot pay exhausts it."
+  (when *kernel-fuel*
+    (if (> n *kernel-fuel*)
+        (fuel-exhaust)
+        (decf *kernel-fuel* n))))
 
 (defun expand-macro-call (m arg-forms)
   (let* ((menv (make-child-env (macro-obj-env m)))
          (dyn (bind-params menv (macro-obj-params m) (macro-obj-rest m) arg-forms "macro")))
-    (with-dyn-pairs dyn (leval (macro-obj-body m) menv))))
+    (let ((expansion (with-dyn-pairs dyn (leval (macro-obj-body m) menv))))
+      ;; New code (docs/fuel.md F9). This host expands a call each time that it
+      ;; is evaluated, so it is paid for each time.
+      (charge-tree expansion)
+      expansion)))
 
 (defparameter *eval-depth-limit* 10000
   "Maximum number of nested LEVAL calls before a catchable Lamedh error is
@@ -972,13 +1554,22 @@ restores it, and each SB-THREAD thread counts its own depth.")
                    *eval-depth-limit*)))
         (leval-1 form env))))
 
+(declaim (inline macro-operator))
+(defun macro-operator (op env)
+  "Under a budget, the macro that the symbol OP names, if it names one: the
+operator of a macro call is not evaluated, so it costs no step."
+  (and *kernel-fuel* op (symbolp op) (not (self-evaluating-symbol-p op)) (env-boundp env op)
+       (let ((v (env-resolve env op))) (and (macro-obj-p v) v))))
+
 (defun leval-1 (form env)
   (loop
     (charge-kernel-fuel)
     (cond
       ((null form) (return nil))
       ((symbolp form)
-       (return (if (self-evaluating-symbol-p form) form (env-resolve env form))))
+       (return (cond ((self-evaluating-symbol-p form) form)
+                     (t (when *kernel-fuel* (charge-made-passed env form))
+                        (env-resolve env form)))))
       ((not (consp form)) (return form))
       (t
        (let ((op (car form)) (rest (cdr form)))
@@ -988,9 +1579,12 @@ restores it, and each SB-THREAD thread counts its own depth.")
                  (if (eq kind :tail)
                      (setf form a env b)
                      (return a)))
-               (let ((fn (leval op env)))
+               (let ((fn (or (macro-operator op env) (leval op env))))
                  (cond
-                   ((macro-obj-p fn) (setf form (expand-macro-call fn rest)))
+                   ((macro-obj-p fn)
+                    (if (priced-definition-p fn env)
+                        (return (run-definition fn form env))
+                        (setf form (expand-macro-call fn rest))))
                    ((vau-obj-p fn)
                     (let ((new-env (make-child-env (vau-obj-env fn))))
                       (env-set-local new-env (vau-obj-operands-sym fn) rest)
@@ -1015,14 +1609,19 @@ restores it, and each SB-THREAD thread counts its own depth.")
                     (let ((eval-args (loop for a in rest collect (leval a env))))
                       (cond
                         ((lambda-obj-p fn)
-                         (if (and (lambda-obj-compiled fn) (lc-arity-ok-p fn eval-args))
-                             (return (funcall (lambda-obj-compiled fn) eval-args))
+                         (if (lc-usable-p fn eval-args)
+                             ;; As in LAPPLY-FN: compiled code runs with
+                             ;; its closure's environment current, so
+                             ;; env-sensitive builtins target that
+                             ;; world, not the caller's (issue #797).
+                             (return (let ((*current-env* (lambda-obj-env fn)))
+                                       (funcall (lambda-obj-compiled fn) eval-args)))
                              (let ((new-env (make-child-env (lambda-obj-env fn))))
                                (let ((dyn (bind-params new-env (lambda-obj-params fn) (lambda-obj-rest fn)
                                                         eval-args "lambda")))
                                  (if dyn
                                      (return (with-dyn-pairs dyn (leval (lambda-obj-body fn) new-env)))
                                      (setf form (lambda-obj-body fn) env new-env))))))
-                        ((functionp fn) (return (let ((*current-env* env)) (apply fn eval-args))))
+                        ((functionp fn) (return (let ((*current-env* env)) (apply-native fn eval-args))))
                         (t (lamedh-error
-                            (format nil "not a function: ~A" (lprint-to-string fn))))))))))))))))
+                            (format nil "not a function: ~A" (err-val fn))))))))))))))))

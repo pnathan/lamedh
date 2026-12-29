@@ -10,10 +10,10 @@ PROJECT_DIR="$(dirname "$SCRIPT_DIR")"
 echo "Generating documentation from Lisp source..."
 
 # Generate the main function reference from help database
-cargo run --release -- -s "(dump-docs)" 2>/dev/null > "$PROJECT_DIR/docs/generated-reference.md"
+cargo run --release -- -l doc-renderer -l help-data -s "(dump-docs)" 2>/dev/null > "$PROJECT_DIR/docs/generated-reference.md"
 
 # Generate function index
-cargo run --release -- -s "(render-function-index-md)" 2>/dev/null > "$PROJECT_DIR/docs/generated-function-index.md"
+cargo run --release -- -l doc-renderer -l help-data -s "(render-function-index-md)" 2>/dev/null > "$PROJECT_DIR/docs/generated-function-index.md"
 
 # Generate llms.txt (dense single-file LLM reference; see that script's
 # header for how it splices docs/llms-txt-template.md with a live index).

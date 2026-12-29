@@ -4,6 +4,9 @@
 ;;; derivatives numerically.
 ;;; Run: cargo run -- examples/symbolic-diff/main.lisp
 
+(require 'rules)
+(require 'match)
+
 (defun deriv (e x)
   (cond
     ((numberp e) 0)

@@ -175,7 +175,7 @@ lambda's closed-over environment."
           ;; KERNEL: exactly three operands. Anything else is left to the
           ;; evaluator, which raises the arity error when the body runs.
           (unless (and (consp args) (consp (cdr args)) (consp (cddr args)) (null (cdddr args)))
-            (cbail "IF takes exactly three operands"))
+            (cbail "IF takes exactly three operands (test then else); for one arm use WHEN or UNLESS"))
           (destructuring-bind (c th el) args
             (list 'if (list 'lamedh-truthy-p (lc-compile-form c bound env))
                   (lc-compile-form th bound env)
@@ -270,7 +270,9 @@ characters, and interned symbols."
 (defun try-compile-lambda (fixed rest body env)
   "Attempt to ahead-of-time compile a LAMBDA/DEFUN body. On success,
 returns a native CL function of one argument (the already-evaluated
-argument list, fixed params first then the rest-list if any). Returns NIL
+argument list, fixed params first then the rest-list if any), and as a
+second value (FACTORY . LITERALS), from which the same closure can be
+made over another environment without compiling again. Returns NIL
 if BODY uses anything outside this file's supported subset -- the lambda
 then simply runs tree-walked, exactly as if this compiler did not exist."
   (handler-case
@@ -300,7 +302,7 @@ then simply runs tree-walked, exactly as if this compiler did not exist."
                      (lc-persistable-p factory-form))
             (setf (gethash factory *lc-recorded-set*) t)
             (push (cons factory-form factory) *lc-recorded*))
-          (apply factory env lits)))
+          (values (apply factory env lits) (cons factory lits))))
     (compile-unsupported () nil)
     (error () nil)))
 

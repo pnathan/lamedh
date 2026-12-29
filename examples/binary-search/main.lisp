@@ -3,6 +3,8 @@
 ;;; range, Option as the result type (found vs absent, no nil ambiguity).
 ;;; Run: cargo run -- examples/binary-search/main.lisp
 
+(require 'variants)
+
 (defun bsearch-aux (arr target lo hi)
   (if (> lo hi)
       (none)

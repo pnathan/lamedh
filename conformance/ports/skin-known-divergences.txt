@@ -1,0 +1,16 @@
+# Programs and cases on which Lean Lamedh (lean/ with skin/) does not agree
+# with Rust, one `ID reason (#N)` per line. Read by run-skin.py, which fails
+# when a listed item passes: this list may only shrink (#1017).
+
+# Not comparable, and the native type checker
+example/monte-carlo-pi an unseeded RANDOM: Rust's output differs from run to run (#1019)
+
+# The native compiler
+example/typed-numerics EXPLAIN-COMPILE reports the native compiler, which there is none of (#1021)
+example/lamed-nebula EXPLAIN-COMPILE, as typed-numerics (#1021)
+
+# Fuel (#809)
+example/sandbox-fuel SPAWN, which needs threads (#1024)
+
+# Sockets belong to an optional host layer outside Core (#1024)
+example/http-server optional modules, and sockets (#1024)

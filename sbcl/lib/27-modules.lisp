@@ -160,12 +160,20 @@ quadratic (renames x nodes) and dominated stdlib cold start."
           renames)
     h))
 
+;;; The forms whose quasiquote templates become code: SEXPR-RENAME qualifies
+;;; the module's names in them, so an expansion can call the module's own
+;;; functions (#795).
+
+(def $module-template-heads '(defmacro defexpr defvau macro fexpr vau $vau))
+
 (defun $module-rewrite (form module rmap)
   "Apply the module renames (RMAP: hash table, local -> stored) to
-references. QUOTE/QUASIQUOTE untouched. Thin wrapper over the SEXPR-RENAME
-kernel builtin -- the walk visits every AST node of every WITH-MODULE body,
-and the interpreted edition of it dominated stdlib cold start."
-  (sexpr-rename form rmap))
+references. Quoted data is untouched. In a quasiquote the unquoted
+expressions are renamed, and in a macro or operative the template's symbols
+too. Thin wrapper over the SEXPR-RENAME kernel builtin -- the walk visits
+every AST node of every WITH-MODULE body, and the interpreted edition of it
+dominated stdlib cold start."
+  (sexpr-rename form rmap $module-template-heads))
 
 (defvau with-module (x e)
   "(WITH-MODULE name form...) -- evaluate FORMs with definitions and

@@ -51,6 +51,7 @@ LispVal
 **Type Predicate:** `FIXP`
 
 ```lisp
+; doc-test: skip
 (fixp 42)      ; => T
 (fixp 3.14)    ; => NIL
 ```
@@ -70,6 +71,7 @@ LispVal
 **Type Predicate:** `FLOATP`
 
 ```lisp
+; doc-test: skip
 (floatp 3.14)  ; => T
 (floatp 42)    ; => NIL
 ```
@@ -79,6 +81,7 @@ LispVal
 `NUMBERP` returns `T` for both integers and floats:
 
 ```lisp
+; doc-test: skip
 (numberp 42)    ; => T
 (numberp 3.14)  ; => T
 (numberp "42")  ; => NIL
@@ -126,6 +129,7 @@ lists, and DSL forms.
 All symbols are **interned** in a global symbol table. Two symbols with the same name are always `EQ`:
 
 ```lisp
+; doc-test: skip
 (eq 'foo 'FOO)     ; => T (same symbol)
 (eq 'foo 'bar)     ; => NIL
 ```
@@ -150,6 +154,7 @@ Every symbol has an associated **property list** (plist) for storing metadata:
 ### 3.3.5 Type Predicate
 
 ```lisp
+; doc-test: skip
 (symbolp 'foo)     ; => T
 (symbolp 42)       ; => NIL
 (symbolp nil)      ; => T (NIL is a symbol)
@@ -183,6 +188,7 @@ sequences retain the backslash and following character.
 ### 3.4.3 Type Predicate
 
 ```lisp
+; doc-test: skip
 (stringp "hello")  ; => T
 (stringp 'hello)   ; => NIL
 ```
@@ -258,6 +264,7 @@ An **improper list** ends with a non-NIL value:
 ### 3.5.5 Type Predicates
 
 ```lisp
+; doc-test: skip
 (atom 'a)          ; => T (not a cons)
 (atom '(a))        ; => NIL
 (consp '(a b))     ; => T
@@ -280,6 +287,7 @@ An **improper list** ends with a non-NIL value:
 - Boolean false
 
 ```lisp
+; doc-test: skip
 (eq nil '())       ; => T
 (null nil)         ; => T
 (car nil)          ; => NIL
@@ -341,6 +349,7 @@ Code transformers that run at expansion time:
 ### 3.7.5 Type Predicates
 
 ```lisp
+; doc-test: skip
 (functionp (lambda (x) x))  ; => T
 (functionp 'car)            ; => T (after lookup)
 (macrop 'defun)             ; => T
@@ -361,6 +370,7 @@ Mutable key-value stores.
 ### 3.8.2 Operations
 
 ```lisp
+; doc-test: skip
 (set-bang my-table "name" "Alice")
 (gethash my-table "name")    ; => "Alice"
 (keys my-table)              ; => ("name")
@@ -403,6 +413,7 @@ floating-point rounding can still make them surprising.
 | `EQUAL` | Structural equality (recursive) |
 
 ```lisp
+; doc-test: skip
 (eq 'a 'a)              ; => T
 (eq '(1 2) '(1 2))      ; => NIL (different conses)
 (= 1 1.0)               ; => T

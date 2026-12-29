@@ -6,6 +6,23 @@ pub(super) fn apply(
     args: &[LispVal],
     env: &Shared<Environment>,
 ) -> Result<LispVal, LispError> {
+    if let LispVal::Builtin(op) = func
+        && super::core::kernel_fuel_armed()
+    {
+        // The size price of the builtin (docs/fuel.md F2).
+        let after = super::prices::before(op, args, env)?;
+        let result = apply_unpriced(func, args, env);
+        super::prices::after(after, &result)?;
+        return result;
+    }
+    apply_unpriced(func, args, env)
+}
+
+fn apply_unpriced(
+    func: &LispVal,
+    args: &[LispVal],
+    env: &Shared<Environment>,
+) -> Result<LispVal, LispError> {
     match func {
         LispVal::Builtin(builtin) => match builtin {
             BuiltinFunc::Plus
@@ -32,9 +49,11 @@ pub(super) fn apply(
                     loop {
                         match cur {
                             LispVal::Nil => break,
-                            LispVal::Cons { car, cdr } => {
-                                items.push(car.as_ref().clone());
-                                cur = cdr.as_ref();
+                            LispVal::Cons(cell2) => {
+                                let car = &cell2.car;
+                                let cdr = &cell2.cdr;
+                                items.push(car.clone());
+                                cur = cdr;
                             }
                             other => {
                                 return Err(LispError::Generic(format!(
@@ -47,10 +66,7 @@ pub(super) fn apply(
                 }
                 let mut out = args[args.len() - 1].clone();
                 for v in items.into_iter().rev() {
-                    out = LispVal::Cons {
-                        car: Shared::new(v),
-                        cdr: Shared::new(out),
-                    };
+                    out = LispVal::cons(v, out);
                 }
                 Ok(out)
             }
@@ -58,6 +74,7 @@ pub(super) fn apply(
             BuiltinFunc::Sort => apply_sort(args, env),
             BuiltinFunc::Sqrt
             | BuiltinFunc::Float
+            | BuiltinFunc::Float32
             | BuiltinFunc::Sin
             | BuiltinFunc::Cos
             | BuiltinFunc::Tan
@@ -228,16 +245,14 @@ pub(super) fn apply(
                         ));
                     }
                 };
+                let _live = (args.len() == 1).then(|| eval_env.see_all_proclamations());
                 let mut result = vec![];
                 for form in list_to_vec(list)? {
-                    result.push(eval(&form, &eval_env)?);
+                    result.push(super::expand::eval(&form, &eval_env)?);
                 }
                 let mut out = LispVal::Nil;
                 for v in result.into_iter().rev() {
-                    out = LispVal::Cons {
-                        car: Shared::new(v),
-                        cdr: Shared::new(out),
-                    };
+                    out = LispVal::cons(v, out);
                 }
                 Ok(out)
             }
@@ -264,36 +279,41 @@ pub(super) fn apply(
                 };
                 let mut cur = clauses.clone();
                 loop {
-                    match cur {
+                    match &cur {
                         LispVal::Nil => return Ok(LispVal::Nil),
-                        LispVal::Cons { car, cdr } => {
-                            let clause = list_to_vec(&car)?;
+                        LispVal::Cons(cell1) => {
+                            let car = &cell1.car;
+                            let cdr = &cell1.cdr;
+                            let clause = list_to_vec(car)?;
                             if clause.len() != 2 {
                                 return Err(LispError::Generic(format!(
                                     "EVCON: each clause must be (test value), got {}",
-                                    err_val(&car)
+                                    err_val(car)
                                 )));
                             }
-                            let test = eval(&clause[0], &eval_env)?;
+                            let test = super::expand::eval(&clause[0], &eval_env)?;
                             if test != LispVal::Nil {
-                                return eval(&clause[1], &eval_env);
+                                return super::expand::eval(&clause[1], &eval_env);
                             }
-                            cur = cdr.as_ref().clone();
+                            cur = cdr.clone();
                         }
                         other => {
                             return Err(LispError::Generic(format!(
                                 "EVCON: clauses must be a proper list, got tail {}",
-                                err_val(&other)
+                                err_val(other)
                             )));
                         }
                     }
                 }
             }
             BuiltinFunc::Eval => match args.len() {
-                1 => eval(&args[0], env),
+                1 => {
+                    let _live = env.see_all_proclamations();
+                    super::expand::eval(&args[0], env)
+                }
                 2 => {
                     if let LispVal::Environment(eval_env) = &args[1] {
-                        eval(&args[0], eval_env)
+                        super::expand::eval(&args[0], eval_env)
                     } else {
                         Err(LispError::Generic(format!(
                             "EVAL: second argument must be an environment, got {}",
@@ -342,15 +362,15 @@ pub(super) fn apply(
                     ));
                 }
                 match &args[0] {
-                    LispVal::Cons { .. } => Ok(LispVal::Nil),
+                    LispVal::Cons(_) => Ok(LispVal::Nil),
                     _ => Ok(LispVal::Symbol(env.intern_symbol("T"))),
                 }
             }
             BuiltinFunc::Print => {
                 for arg in args {
-                    print!("{}", crate::printer::print(arg));
+                    crate::host_stdout::write(format_args!("{}", crate::printer::print(arg)))?;
                 }
-                println!();
+                crate::host_stdout::write(format_args!("\n"))?;
                 Ok(LispVal::Nil)
             }
             BuiltinFunc::GetP | BuiltinFunc::PutP => apply_symbol_op(builtin, args, env),
@@ -372,7 +392,7 @@ pub(super) fn apply(
                     ));
                 }
                 match &args[0] {
-                    LispVal::Number(_) | LispVal::Float(_) => {
+                    LispVal::Number(_) | LispVal::Float(_) | LispVal::Float32(_) => {
                         Ok(LispVal::Symbol(env.intern_symbol("T")))
                     }
                     _ => Ok(LispVal::Nil),
@@ -402,6 +422,15 @@ pub(super) fn apply(
                         ));
                     }
                 };
+                // Fenced code may not end the host's process (#783).
+                if crate::evaluator::core::inside_fence() {
+                    return Err(LispError::Generic(
+                        "exit: not allowed inside a with-fuel or with-capabilities fence"
+                            .to_string(),
+                    ));
+                }
+                // `process::exit` traps a wasm32-unknown-unknown instance.
+                super::builtins_os::require_host("EXIT")?;
                 use std::io::Write;
                 let _ = std::io::stdout().flush();
                 std::process::exit(code);
@@ -415,9 +444,7 @@ pub(super) fn apply(
             | BuiltinFunc::Sublis
             | BuiltinFunc::Assoc
             | BuiltinFunc::Maplist
-            | BuiltinFunc::Mapcar
-            | BuiltinFunc::Rplaca
-            | BuiltinFunc::Rplacd => apply_list_processing(builtin, args, env),
+            | BuiltinFunc::Mapcar => apply_list_processing(builtin, args, env),
 
             // Bitwise operations
             BuiltinFunc::Logor
@@ -468,8 +495,22 @@ pub(super) fn apply(
                         "floatp requires exactly one argument".to_string(),
                     ));
                 }
+                // Any binary float, either width (issue #425), as in CL.
                 match &args[0] {
-                    LispVal::Float(_) => Ok(LispVal::Symbol(env.intern_symbol("T"))),
+                    LispVal::Float(_) | LispVal::Float32(_) => {
+                        Ok(LispVal::Symbol(env.intern_symbol("T")))
+                    }
+                    _ => Ok(LispVal::Nil),
+                }
+            }
+            BuiltinFunc::Float32p => {
+                if args.len() != 1 {
+                    return Err(LispError::Generic(
+                        "float32p requires exactly one argument".to_string(),
+                    ));
+                }
+                match &args[0] {
+                    LispVal::Float32(_) => Ok(LispVal::Symbol(env.intern_symbol("T"))),
                     _ => Ok(LispVal::Nil),
                 }
             }
@@ -489,7 +530,7 @@ pub(super) fn apply(
                     ));
                 }
                 if let LispVal::Extension(e) = &args[0] {
-                    Ok(LispVal::String(e.type_name().to_string()))
+                    Ok(LispVal::string(e.type_name().to_string()))
                 } else {
                     Err(LispError::Generic(format!(
                         "EXTENSION-TYPE: argument must be an extension value, got {}",
@@ -521,9 +562,10 @@ pub(super) fn apply(
             }
 
             // Function operations
-            BuiltinFunc::Funcall | BuiltinFunc::Macroexpand => {
-                apply_function_ops(builtin, args, env)
-            }
+            BuiltinFunc::Funcall
+            | BuiltinFunc::Macroexpand
+            | BuiltinFunc::Wrap
+            | BuiltinFunc::Unwrap => apply_function_ops(builtin, args, env),
 
             BuiltinFunc::RecordRef | BuiltinFunc::RecordWith => {
                 apply_record_field_op(builtin, args, env)
@@ -550,8 +592,13 @@ pub(super) fn apply(
                     )));
                 };
                 let name = s.borrow().name.clone();
-                crate::evaluator::core::check_bindable(&name, "SET")?;
-                env.global_set(&name, args[1].clone());
+                crate::evaluator::core::check_definable(&name, "SET")?;
+                let (old, interned_here) = env.global_set_symbol(s, args[1].clone());
+                // Rebinding a typed name retires its typed edition (#673);
+                // a gensym target has no typed edition to retire.
+                if interned_here {
+                    env.retire_rebound(&name, old.as_ref(), &args[1]);
+                }
                 Ok(args[1].clone())
             }
             // (declare-instance! 'name '(-> (shape ...) ret)) — register one
@@ -571,7 +618,7 @@ pub(super) fn apply(
                 let rendered = env
                     .jit_declare_instance(&name, &args[1])
                     .map_err(LispError::Generic)?;
-                Ok(LispVal::String(rendered))
+                Ok(LispVal::string(rendered))
             }
             // (declare-protocol-dispatch! 'name idx) — which argument
             // position the protocol dispatches on (fn-first protocols
@@ -624,6 +671,17 @@ pub(super) fn apply(
                     Ok(LispVal::Nil)
                 }
             }
+            // (require-capability 'cap) — T when CAP is effective, else an
+            // error. In the kernel so that it calls no function a fenced
+            // program could have rebound (#783).
+            BuiltinFunc::RequireCapability => {
+                if args.len() != 1 {
+                    return Err(LispError::Generic(
+                        "require-capability takes exactly one argument".to_string(),
+                    ));
+                }
+                crate::evaluator::builtins_core::require_capability(&args[0], env)
+            }
             // (monotonic-micros) — microseconds since an arbitrary process
             // epoch; the timing primitive under (time ...) in lib/26.
             BuiltinFunc::MonotonicMicros => {
@@ -632,6 +690,7 @@ pub(super) fn apply(
                         "monotonic-micros takes no arguments".to_string(),
                     ));
                 }
+                super::builtins_os::require_host("MONOTONIC-MICROS")?;
                 static EPOCH: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
                 let epoch = EPOCH.get_or_init(std::time::Instant::now);
                 Ok(LispVal::Number(epoch.elapsed().as_micros() as i64))
@@ -688,6 +747,12 @@ pub(super) fn apply(
             | BuiltinFunc::CompiledP
             | BuiltinFunc::WhyNotTyped => apply_introspection(builtin, args, env),
 
+            // Sealed kernels + sealed bulk ops (issue #437)
+            BuiltinFunc::SealedP
+            | BuiltinFunc::WhyNotSealed
+            | BuiltinFunc::ParMap
+            | BuiltinFunc::ParFill => apply_parallel(builtin, args, env),
+
             // String/Symbol operations
             BuiltinFunc::Explode
             | BuiltinFunc::Implode
@@ -704,6 +769,7 @@ pub(super) fn apply(
                 }
                 let f1 = match &args[0] {
                     LispVal::Float(f) => *f,
+                    LispVal::Float32(f) => f64::from(*f),
                     LispVal::Number(n) => *n as f64,
                     _ => {
                         return Err(LispError::Generic(format!(
@@ -714,6 +780,7 @@ pub(super) fn apply(
                 };
                 let f2 = match &args[1] {
                     LispVal::Float(f) => *f,
+                    LispVal::Float32(f) => f64::from(*f),
                     LispVal::Number(n) => *n as f64,
                     _ => {
                         return Err(LispError::Generic(format!(
@@ -738,6 +805,7 @@ pub(super) fn apply(
                 }
                 let f1 = match &args[0] {
                     LispVal::Float(f) => *f,
+                    LispVal::Float32(f) => f64::from(*f),
                     LispVal::Number(n) => *n as f64,
                     _ => {
                         return Err(LispError::Generic(format!(
@@ -748,6 +816,7 @@ pub(super) fn apply(
                 };
                 let f2 = match &args[1] {
                     LispVal::Float(f) => *f,
+                    LispVal::Float32(f) => f64::from(*f),
                     LispVal::Number(n) => *n as f64,
                     _ => {
                         return Err(LispError::Generic(format!(
@@ -771,6 +840,7 @@ pub(super) fn apply(
                 }
                 let f1 = match &args[0] {
                     LispVal::Float(f) => *f,
+                    LispVal::Float32(f) => f64::from(*f),
                     LispVal::Number(n) => *n as f64,
                     _ => {
                         return Err(LispError::Generic(format!(
@@ -781,6 +851,7 @@ pub(super) fn apply(
                 };
                 let f2 = match &args[1] {
                     LispVal::Float(f) => *f,
+                    LispVal::Float32(f) => f64::from(*f),
                     LispVal::Number(n) => *n as f64,
                     _ => {
                         return Err(LispError::Generic(format!(
@@ -813,6 +884,7 @@ pub(super) fn apply(
                     )));
                 };
 
+                let _live = env.see_all_proclamations();
                 crate::load_file(&filename, env)?;
                 Ok(LispVal::Symbol(env.intern_symbol("T")))
             }
@@ -829,7 +901,7 @@ pub(super) fn apply(
                 }
                 let name = match &args[0] {
                     LispVal::String(s) => s.clone(),
-                    LispVal::Symbol(s) => s.borrow().name.clone(),
+                    LispVal::Symbol(s) => crate::Shared::new(s.borrow().name.clone()),
                     other => {
                         return Err(LispError::Generic(format!(
                             "$MODULE-SOURCE-LOOKUP: expected a string or symbol, got {}",
@@ -838,10 +910,10 @@ pub(super) fn apply(
                     }
                 };
                 match crate::module_source_lookup(&name, env) {
-                    Some((src, origin)) => Ok(LispVal::Cons {
-                        car: Shared::new(LispVal::String(src)),
-                        cdr: Shared::new(LispVal::String(origin.to_string())),
-                    }),
+                    Some((src, origin)) => Ok(LispVal::cons(
+                        LispVal::string(src),
+                        LispVal::string(origin.to_string()),
+                    )),
                     None => Ok(LispVal::Nil),
                 }
             }
@@ -857,10 +929,24 @@ pub(super) fn apply(
                 }
                 let mut out = LispVal::Nil;
                 for p in env.module_search_paths().into_iter().rev() {
-                    out = LispVal::Cons {
-                        car: Shared::new(LispVal::String(p.display().to_string())),
-                        cdr: Shared::new(out),
-                    };
+                    out = LispVal::cons(LispVal::string(p.display().to_string()), out);
+                }
+                Ok(out)
+            }
+
+            BuiltinFunc::AvailableModuleNames => {
+                // ($available-module-names) -- every module name require
+                // can resolve without the disk tier (host-registered plus
+                // embedded), as a list of uppercase strings. Backs the
+                // unknown-module error in lib/06-require.lisp.
+                if !args.is_empty() {
+                    return Err(LispError::Generic(
+                        "$AVAILABLE-MODULE-NAMES takes no arguments".to_string(),
+                    ));
+                }
+                let mut out = LispVal::Nil;
+                for name in crate::available_module_names(env).into_iter().rev() {
+                    out = LispVal::cons(LispVal::string(name), out);
                 }
                 Ok(out)
             }
@@ -916,9 +1002,9 @@ pub(super) fn apply(
                         )));
                     }
                 };
-                let contents = std::fs::read_to_string(&path)
+                let contents = std::fs::read_to_string(path.as_str())
                     .map_err(|e| LispError::Generic(format!("read-file: {e}")))?;
-                Ok(LispVal::String(contents))
+                Ok(LispVal::string(contents))
             }
 
             BuiltinFunc::ReadFileByte => {
@@ -947,7 +1033,7 @@ pub(super) fn apply(
                     }
                 };
                 use std::io::{Read, Seek, SeekFrom};
-                let mut file = std::fs::File::open(&path)
+                let mut file = std::fs::File::open(path.as_str())
                     .map_err(|e| LispError::Generic(format!("read-file-byte: {e}")))?;
                 file.seek(SeekFrom::Start(offset))
                     .map_err(|e| LispError::Generic(format!("read-file-byte: seek: {e}")))?;
@@ -972,7 +1058,7 @@ pub(super) fn apply(
                 require_read_fs(env)?;
                 let buf = read_file_section_bytes("READ-FILE-SECTION", args)?;
                 match String::from_utf8(buf) {
-                    Ok(s) => Ok(LispVal::String(s)),
+                    Ok(s) => Ok(LispVal::string(s)),
                     Err(e) => {
                         let ue = e.utf8_error();
                         let total = e.as_bytes().len();
@@ -995,7 +1081,7 @@ pub(super) fn apply(
                 // mirroring TEXT:UTF8->STRING-LOSSY (issue #359).
                 require_read_fs(env)?;
                 let buf = read_file_section_bytes("READ-FILE-SECTION-LOSSY", args)?;
-                Ok(LispVal::String(String::from_utf8_lossy(&buf).into_owned()))
+                Ok(LispVal::string(String::from_utf8_lossy(&buf).into_owned()))
             }
 
             BuiltinFunc::ReadFileSectionBytes => {
@@ -1005,8 +1091,7 @@ pub(super) fn apply(
                 // TEXT:UTF8->STRING / -LOSSY or feed a codec (issue #359).
                 require_read_fs(env)?;
                 let buf = read_file_section_bytes("READ-FILE-SECTION-BYTES", args)?;
-                let bytes: Vec<LispVal> = buf.into_iter().map(LispVal::Char).collect();
-                Ok(LispVal::Array(Shared::new(SharedCell::new(bytes))))
+                bytes_to_char_array(buf)
             }
 
             BuiltinFunc::WriteFile => {
@@ -1034,7 +1119,7 @@ pub(super) fn apply(
                         )));
                     }
                 };
-                std::fs::write(&path, content.as_bytes())
+                std::fs::write(path.as_str(), content.as_bytes())
                     .map_err(|e| LispError::Generic(format!("write-file: {e}")))?;
                 Ok(LispVal::Symbol(env.intern_symbol("T")))
             }
@@ -1056,7 +1141,7 @@ pub(super) fn apply(
                         )));
                     }
                 };
-                if std::path::Path::new(&path).exists() {
+                if std::path::Path::new(path.as_str()).exists() {
                     Ok(LispVal::Symbol(env.intern_symbol("T")))
                 } else {
                     Ok(LispVal::Nil)
@@ -1079,7 +1164,7 @@ pub(super) fn apply(
                         )));
                     }
                 };
-                if std::path::Path::new(&path).is_dir() {
+                if std::path::Path::new(path.as_str()).is_dir() {
                     Ok(LispVal::Symbol(env.intern_symbol("T")))
                 } else {
                     Ok(LispVal::Nil)
@@ -1102,7 +1187,7 @@ pub(super) fn apply(
                         )));
                     }
                 };
-                if std::path::Path::new(&path).is_file() {
+                if std::path::Path::new(path.as_str()).is_file() {
                     Ok(LispVal::Symbol(env.intern_symbol("T")))
                 } else {
                     Ok(LispVal::Nil)
@@ -1126,7 +1211,7 @@ pub(super) fn apply(
                     }
                 };
                 // Opening for read is the most reliable check with std-only.
-                if std::fs::File::open(&path).is_ok() {
+                if std::fs::File::open(path.as_str()).is_ok() {
                     Ok(LispVal::Symbol(env.intern_symbol("T")))
                 } else {
                     Ok(LispVal::Nil)
@@ -1149,7 +1234,7 @@ pub(super) fn apply(
                         )));
                     }
                 };
-                let writable = std::fs::metadata(&path)
+                let writable = std::fs::metadata(path.as_str())
                     .map(|m| !m.permissions().readonly())
                     .unwrap_or(false);
                 if writable {
@@ -1178,7 +1263,7 @@ pub(super) fn apply(
                 #[cfg(unix)]
                 {
                     use std::os::unix::fs::PermissionsExt;
-                    let executable = std::fs::metadata(&path)
+                    let executable = std::fs::metadata(path.as_str())
                         .map(|m| m.permissions().mode() & 0o111 != 0)
                         .unwrap_or(false);
                     Ok(if executable {
@@ -1188,7 +1273,10 @@ pub(super) fn apply(
                     })
                 }
                 #[cfg(not(unix))]
-                Ok(LispVal::Nil)
+                {
+                    let _ = path;
+                    Ok(LispVal::Nil)
+                }
             }
 
             BuiltinFunc::FileSize => {
@@ -1207,7 +1295,7 @@ pub(super) fn apply(
                         )));
                     }
                 };
-                let size = std::fs::metadata(&path)
+                let size = std::fs::metadata(path.as_str())
                     .map_err(|e| LispError::Generic(format!("file-size: {e}")))?
                     .len();
                 Ok(LispVal::Number(size as i64))
@@ -1229,18 +1317,14 @@ pub(super) fn apply(
                         )));
                     }
                 };
-                let mut names: Vec<String> = std::fs::read_dir(&path)
+                let mut names: Vec<String> = std::fs::read_dir(path.as_str())
                     .map_err(|e| LispError::Generic(format!("directory-files: {e}")))?
                     .filter_map(|entry| entry.ok().and_then(|e| e.file_name().into_string().ok()))
                     .collect();
                 names.sort();
-                let list = names
-                    .into_iter()
-                    .rev()
-                    .fold(LispVal::Nil, |cdr, name| LispVal::Cons {
-                        car: Shared::new(LispVal::String(name)),
-                        cdr: Shared::new(cdr),
-                    });
+                let list = names.into_iter().rev().fold(LispVal::Nil, |cdr, name| {
+                    LispVal::cons(LispVal::string(name), cdr)
+                });
                 Ok(list)
             }
 
@@ -1261,10 +1345,10 @@ pub(super) fn apply(
                         )));
                     }
                 };
-                let mtime1 = std::fs::metadata(&p1)
+                let mtime1 = std::fs::metadata(p1.as_str())
                     .and_then(|m| m.modified())
                     .map_err(|e| LispError::Generic(format!("file-newer-p: {p1}: {e}")))?;
-                let mtime2 = std::fs::metadata(&p2)
+                let mtime2 = std::fs::metadata(p2.as_str())
                     .and_then(|m| m.modified())
                     .map_err(|e| LispError::Generic(format!("file-newer-p: {p2}: {e}")))?;
                 if mtime1 > mtime2 {
@@ -1308,14 +1392,17 @@ pub(super) fn apply(
                 {
                     use std::os::unix::fs::PermissionsExt;
                     let perms = std::fs::Permissions::from_mode(mode);
-                    std::fs::set_permissions(&path, perms)
+                    std::fs::set_permissions(path.as_str(), perms)
                         .map_err(|e| LispError::Generic(format!("chmod: {e}")))?;
                     Ok(LispVal::Symbol(env.intern_symbol("T")))
                 }
                 #[cfg(not(unix))]
-                Err(LispError::Generic(
-                    "chmod is only supported on Unix platforms".to_string(),
-                ))
+                {
+                    let _ = (path, mode);
+                    Err(LispError::Generic(
+                        "chmod is only supported on Unix platforms".to_string(),
+                    ))
+                }
             }
 
             BuiltinFunc::CreateDirectory => {
@@ -1334,7 +1421,7 @@ pub(super) fn apply(
                         )));
                     }
                 };
-                std::fs::create_dir_all(&path)
+                std::fs::create_dir_all(path.as_str())
                     .map_err(|e| LispError::Generic(format!("create-directory: {e}")))?;
                 Ok(LispVal::Symbol(env.intern_symbol("T")))
             }
@@ -1355,7 +1442,7 @@ pub(super) fn apply(
                         )));
                     }
                 };
-                std::fs::remove_file(&path)
+                std::fs::remove_file(path.as_str())
                     .map_err(|e| LispError::Generic(format!("delete-file: {e}")))?;
                 Ok(LispVal::Symbol(env.intern_symbol("T")))
             }
@@ -1381,7 +1468,7 @@ pub(super) fn apply(
                         )));
                     }
                 };
-                std::fs::rename(&from, &to)
+                std::fs::rename(from.as_str(), to.as_str())
                     .map_err(|e| LispError::Generic(format!("rename-file: {e}")))?;
                 Ok(LispVal::Symbol(env.intern_symbol("T")))
             }
@@ -1389,9 +1476,10 @@ pub(super) fn apply(
             // ── Temp filesystem ─────────────────────────────────────────────
             BuiltinFunc::MakeTempFile => {
                 require_temp_fs(env)?;
+                super::builtins_os::require_host("MAKE-TEMP-FILE")?;
                 let prefix = match args.first() {
                     Some(LispVal::String(s)) => s.clone(),
-                    None => String::new(),
+                    None => crate::Shared::new(String::new()),
                     Some(other) => {
                         return Err(LispError::Generic(format!(
                             "MAKE-TEMP-FILE: optional prefix must be a string, got {}",
@@ -1412,14 +1500,15 @@ pub(super) fn apply(
                     .create_new(true)
                     .open(&path)
                     .map_err(|e| LispError::Generic(format!("make-temp-file: {e}")))?;
-                Ok(LispVal::String(path.to_string_lossy().into_owned()))
+                Ok(LispVal::string(path.to_string_lossy().into_owned()))
             }
 
             BuiltinFunc::MakeTempDirectory => {
                 require_temp_fs(env)?;
+                super::builtins_os::require_host("MAKE-TEMP-DIRECTORY")?;
                 let prefix = match args.first() {
                     Some(LispVal::String(s)) => s.clone(),
-                    None => String::new(),
+                    None => crate::Shared::new(String::new()),
                     Some(other) => {
                         return Err(LispError::Generic(format!(
                             "MAKE-TEMP-DIRECTORY: optional prefix must be a string, got {}",
@@ -1436,7 +1525,7 @@ pub(super) fn apply(
                 let path = make_temp_path(&prefix, "");
                 std::fs::create_dir(&path)
                     .map_err(|e| LispError::Generic(format!("make-temp-directory: {e}")))?;
-                Ok(LispVal::String(path.to_string_lossy().into_owned()))
+                Ok(LispVal::string(path.to_string_lossy().into_owned()))
             }
 
             // Condition flags
@@ -1448,7 +1537,7 @@ pub(super) fn apply(
                 }
                 let flag_name = match &args[0] {
                     LispVal::Symbol(s) => s.borrow().name.clone(),
-                    LispVal::String(s) => s.clone(),
+                    LispVal::String(s) => s.to_string(),
                     _ => {
                         return Err(LispError::Generic(format!(
                             "SET-FLAG: expected a symbol or string, got {}",
@@ -1468,7 +1557,7 @@ pub(super) fn apply(
                 }
                 let flag_name = match &args[0] {
                     LispVal::Symbol(s) => s.borrow().name.clone(),
-                    LispVal::String(s) => s.clone(),
+                    LispVal::String(s) => s.to_string(),
                     _ => {
                         return Err(LispError::Generic(format!(
                             "CLEAR-FLAG: expected a symbol or string, got {}",
@@ -1488,7 +1577,7 @@ pub(super) fn apply(
                 }
                 let flag_name = match &args[0] {
                     LispVal::Symbol(s) => s.borrow().name.clone(),
-                    LispVal::String(s) => s.clone(),
+                    LispVal::String(s) => s.to_string(),
                     _ => {
                         return Err(LispError::Generic(format!(
                             "FLAG-SET-P: expected a symbol or string, got {}",
@@ -1533,24 +1622,14 @@ pub(super) fn apply(
                         )));
                     }
                 };
-                // NARROW-ONLY when armed (#320): inside an active fuel
-                // fence a program may lower its own budget but never raise
-                // or disarm it — the only widening path is the WITH-FUEL
-                // special form's own Rust-side restore.
-                if crate::evaluator::core::fuel_fenced()
-                    && let Some(current) = crate::evaluator::kernel_fuel_remaining()
-                {
-                    match requested {
-                        Some(n) if n <= current => {}
-                        _ => {
-                            return Err(LispError::Generic(
-                                "kernel-fuel-set!: cannot widen or disarm inside a fuel fence"
-                                    .to_string(),
-                            ));
-                        }
-                    }
-                }
-                match crate::evaluator::set_kernel_fuel(requested) {
+                let previous =
+                    crate::evaluator::core::fuel_set_from_lisp(requested).map_err(|()| {
+                        LispError::Generic(
+                            "kernel-fuel-set!: cannot widen or disarm inside a fuel fence"
+                                .to_string(),
+                        )
+                    })?;
+                match previous {
                     Some(prev) => Ok(LispVal::Number(prev.min(i64::MAX as u64) as i64)),
                     None => Ok(LispVal::Nil),
                 }
@@ -1594,7 +1673,9 @@ pub(super) fn apply(
                 loop {
                     rest = crate::reader::skip_ws(rest);
                     let offset = src.len() - rest.len();
-                    match crate::reader::read_next_with_depth_limit(rest, env, limit) {
+                    match crate::reader::read_next_with_depth_limit_in_source(
+                        src, offset, rest, env, limit,
+                    ) {
                         Ok(None) => break,
                         Ok(Some((form, rem))) => {
                             let (line, col) = crate::reader::position_of(src, offset);
@@ -1616,10 +1697,7 @@ pub(super) fn apply(
                 }
                 let mut out = LispVal::Nil;
                 for t in triples.into_iter().rev() {
-                    out = LispVal::Cons {
-                        car: Shared::new(t),
-                        cdr: Shared::new(out),
-                    };
+                    out = LispVal::cons(t, out);
                 }
                 Ok(out)
             }
@@ -1636,6 +1714,18 @@ pub(super) fn apply(
                     Ok(LispVal::Nil)
                 }
             }
+            BuiltinFunc::HostFeatures => {
+                if !args.is_empty() {
+                    return Err(LispError::Generic(
+                        "host-features takes no arguments".to_string(),
+                    ));
+                }
+                let mut names = env.reader_features_list();
+                names.sort();
+                Ok(names.into_iter().rev().fold(LispVal::Nil, |cdr, n| {
+                    LispVal::cons(LispVal::Symbol(env.intern_symbol(&n)), cdr)
+                }))
+            }
             BuiltinFunc::Features => {
                 if !args.is_empty() {
                     return Err(LispError::Generic(
@@ -1644,13 +1734,9 @@ pub(super) fn apply(
                 }
                 let mut names = env.features_list();
                 names.sort();
-                let list = names
-                    .into_iter()
-                    .rev()
-                    .fold(LispVal::Nil, |cdr, n| LispVal::Cons {
-                        car: Shared::new(LispVal::String(n)),
-                        cdr: Shared::new(cdr),
-                    });
+                let list = names.into_iter().rev().fold(LispVal::Nil, |cdr, n| {
+                    LispVal::cons(LispVal::string(n), cdr)
+                });
                 Ok(list)
             }
             BuiltinFunc::Shell => apply_shell(args, env),
@@ -1666,7 +1752,7 @@ pub(super) fn apply(
                 0 => Ok(LispVal::Environment(Environment::new_with_builtins())),
                 1 => {
                     if let LispVal::Environment(parent) = &args[0] {
-                        Ok(LispVal::Environment(Environment::new_child(parent)))
+                        Ok(LispVal::Environment(Environment::new_made_child(parent)))
                     } else {
                         Err(LispError::Generic(format!(
                             "MAKE-ENVIRONMENT: argument must be an environment, got {}",
@@ -1714,7 +1800,7 @@ pub(super) fn apply(
             BuiltinFunc::ArrayFetch => {
                 if args.len() != 2 {
                     return Err(LispError::Generic(
-                        "fetch takes exactly two arguments".to_string(),
+                        "aref/fetch takes exactly two arguments".to_string(),
                     ));
                 }
                 match &args[0] {
@@ -1723,7 +1809,7 @@ pub(super) fn apply(
                             LispVal::Number(n) if *n >= 0 => *n as usize,
                             _ => {
                                 return Err(LispError::Generic(format!(
-                                    "FETCH: index must be a non-negative integer, got {}",
+                                    "AREF/FETCH: index must be a non-negative integer, got {}",
                                     err_val(&args[1])
                                 )));
                             }
@@ -1731,7 +1817,7 @@ pub(super) fn apply(
                         let v = a.borrow();
                         if idx >= v.len() {
                             return Err(LispError::Generic(format!(
-                                "fetch: index {idx} out of bounds (length {})",
+                                "aref/fetch: index {idx} out of bounds (length {})",
                                 v.len()
                             )));
                         }
@@ -1742,20 +1828,20 @@ pub(super) fn apply(
                             LispVal::Number(n) if *n >= 0 => *n as usize,
                             _ => {
                                 return Err(LispError::Generic(format!(
-                                    "FETCH: index must be a non-negative integer, got {}",
+                                    "AREF/FETCH: index must be a non-negative integer, got {}",
                                     err_val(&args[1])
                                 )));
                             }
                         };
                         a.get(idx).ok_or_else(|| {
                             LispError::Generic(format!(
-                                "fetch: index {idx} out of bounds (length {})",
+                                "aref/fetch: index {idx} out of bounds (length {})",
                                 a.len()
                             ))
                         })
                     }
                     _ => Err(LispError::Generic(format!(
-                        "FETCH: first argument must be an array, got {}",
+                        "AREF/FETCH: first argument must be an array, got {}",
                         err_val(&args[0])
                     ))),
                 }
@@ -1848,9 +1934,10 @@ pub(super) fn apply(
                     LispVal::Symbol(s) => match s.borrow().name.as_str() {
                         "INT64" => ElemTy::Int64,
                         "FLOAT64" => ElemTy::Float64,
+                        "FLOAT32" => ElemTy::Float32,
                         other => {
                             return Err(LispError::Generic(format!(
-                                "TYPED-ARRAY: unknown element type '{other}, expected 'int64 or 'float64"
+                                "TYPED-ARRAY: unknown element type '{other}, expected 'int64, 'float64 or 'float32"
                             )));
                         }
                     },
@@ -1883,19 +1970,16 @@ pub(super) fn apply(
                         "{name}: takes exactly three arguments (out a b)"
                     )));
                 }
-                let (out, a, b) = match (&args[0], &args[1], &args[2]) {
-                    (LispVal::Array(o), LispVal::Array(a), LispVal::Array(b)) => (o, a, b),
-                    _ => {
-                        return Err(LispError::Generic(format!(
-                            "{name}: all three arguments must be arrays"
-                        )));
-                    }
+                let (Some(out), Some(a), Some(b)) = (
+                    ElemArray::of(&args[0]),
+                    ElemArray::of(&args[1]),
+                    ElemArray::of(&args[2]),
+                ) else {
+                    return Err(LispError::Generic(format!(
+                        "{name}: all three arguments must be arrays"
+                    )));
                 };
-                let min_len = out
-                    .borrow()
-                    .len()
-                    .min(a.borrow().len())
-                    .min(b.borrow().len());
+                let min_len = out.len().min(a.len()).min(b.len());
                 for i in 0..min_len {
                     // Short-lived borrows, one statement each: `out` may
                     // alias `a` and/or `b` (e.g. `(array-add! v v w)`), and
@@ -1903,8 +1987,8 @@ pub(super) fn apply(
                     // reading both operands before writing `out[i]` is
                     // sufficient — no need to hold any borrow across the
                     // whole loop.
-                    let x = a.borrow()[i].clone();
-                    let y = b.borrow()[i].clone();
+                    let x = a.get(i);
+                    let y = b.get(i);
                     let r = match (&x, &y) {
                         (LispVal::Number(xi), LispVal::Number(yi)) => {
                             let ri = match builtin {
@@ -1922,6 +2006,14 @@ pub(super) fn apply(
                             };
                             LispVal::Float(rf)
                         }
+                        (LispVal::Float32(xf), LispVal::Float32(yf)) => {
+                            let rf = match builtin {
+                                BuiltinFunc::ArrayAddBang => xf + yf,
+                                BuiltinFunc::ArraySubBang => xf - yf,
+                                _ => xf * yf,
+                            };
+                            LispVal::Float32(rf)
+                        }
                         _ => {
                             return Err(LispError::Generic(format!(
                                 "{name}: elements at index {i} are not the same numeric type ({} vs {})",
@@ -1930,7 +2022,7 @@ pub(super) fn apply(
                             )));
                         }
                     };
-                    out.borrow_mut()[i] = r;
+                    out.set(i, r, name)?;
                 }
                 Ok(args[0].clone())
             }
@@ -1944,12 +2036,15 @@ pub(super) fn apply(
             // JIT's tiers use, so they happen to agree bit-for-bit; that is
             // an implementation property, not a guarantee. Dot rounds each
             // product (no FMA) and reduces the products the same way.
+            // float32 operands (issue #425) reduce in `f32` with
+            // `crate::f32_reduce_by` unless a float64 is involved.
             // The rest of the elementwise family (#394): tree-walker
             // reference for `Core::ArrayOp` (`runtime.rs::array_op`), which
             // every typed tier calls. Same contract as above: out-param,
             // `min(len)` of the array operands, int64 wraps. `array-div!` is
-            // float64-only (int64 division would need a divide-by-zero
-            // story); `array-fma!` on floats is fused (`mul_add`).
+            // float-only (int64 division would need a divide-by-zero
+            // story); `array-fma!` on floats is fused (`mul_add`, one
+            // rounding in the operands' own precision).
             BuiltinFunc::ArrayDivBang
             | BuiltinFunc::ArrayScaleBang
             | BuiltinFunc::ArrayFmaBang
@@ -1971,21 +2066,20 @@ pub(super) fn apply(
                     if scale && i == 2 {
                         continue;
                     }
-                    match a {
-                        LispVal::Array(arr) => arrays.push(arr),
-                        _ => {
+                    match ElemArray::of(a) {
+                        Some(arr) => arrays.push(arr),
+                        None => {
                             return Err(LispError::Generic(format!(
                                 "{name}: {shape} -- every operand but the scale factor must be an array"
                             )));
                         }
                     }
                 }
-                let min_len = arrays.iter().map(|a| a.borrow().len()).min().unwrap_or(0);
+                let min_len = arrays.iter().map(|a| a.len()).min().unwrap_or(0);
                 for i in 0..min_len {
                     // Read every input before writing `out[i]` (`out` may
                     // alias an input; each element depends only on index i).
-                    let mut xs: Vec<LispVal> =
-                        arrays[1..].iter().map(|a| a.borrow()[i].clone()).collect();
+                    let mut xs: Vec<LispVal> = arrays[1..].iter().map(|a| a.get(i)).collect();
                     if scale {
                         xs.push(args[2].clone());
                     }
@@ -2003,36 +2097,51 @@ pub(super) fn apply(
                             _ => None,
                         })
                         .collect();
-                    let r = match (builtin, ints, floats) {
-                        (BuiltinFunc::ArrayDivBang, _, Some(f)) => LispVal::Float(f[0] / f[1]),
-                        (BuiltinFunc::ArrayDivBang, Some(_), _) => {
+                    let f32s: Option<Vec<f32>> = xs
+                        .iter()
+                        .map(|x| match x {
+                            LispVal::Float32(f) => Some(*f),
+                            _ => None,
+                        })
+                        .collect();
+                    let r = match (builtin, ints, floats, f32s) {
+                        (BuiltinFunc::ArrayDivBang, _, Some(f), _) => LispVal::Float(f[0] / f[1]),
+                        (BuiltinFunc::ArrayDivBang, _, _, Some(f)) => LispVal::Float32(f[0] / f[1]),
+                        (BuiltinFunc::ArrayDivBang, Some(_), _, _) => {
                             return Err(LispError::Generic(format!(
-                                "{name}: float64 elements only; int64 division is not supported \
+                                "{name}: float elements only; int64 division is not supported \
                                  (index {i})"
                             )));
                         }
-                        (BuiltinFunc::ArrayScaleBang, Some(n), _) => {
+                        (BuiltinFunc::ArrayScaleBang, Some(n), _, _) => {
                             LispVal::Number(n[0].wrapping_mul(n[1]))
                         }
-                        (BuiltinFunc::ArrayScaleBang, _, Some(f)) => LispVal::Float(f[0] * f[1]),
-                        (BuiltinFunc::ArrayFmaBang, Some(n), _) => {
+                        (BuiltinFunc::ArrayScaleBang, _, Some(f), _) => LispVal::Float(f[0] * f[1]),
+                        (BuiltinFunc::ArrayScaleBang, _, _, Some(f)) => {
+                            LispVal::Float32(f[0] * f[1])
+                        }
+                        (BuiltinFunc::ArrayFmaBang, Some(n), _, _) => {
                             LispVal::Number(n[0].wrapping_mul(n[1]).wrapping_add(n[2]))
                         }
-                        (BuiltinFunc::ArrayFmaBang, _, Some(f)) => {
+                        (BuiltinFunc::ArrayFmaBang, _, Some(f), _) => {
                             LispVal::Float(f[0].mul_add(f[1], f[2]))
                         }
-                        (BuiltinFunc::ArrayNegBang, Some(n), _) => {
+                        (BuiltinFunc::ArrayFmaBang, _, _, Some(f)) => {
+                            LispVal::Float32(f[0].mul_add(f[1], f[2]))
+                        }
+                        (BuiltinFunc::ArrayNegBang, Some(n), _, _) => {
                             LispVal::Number(n[0].wrapping_neg())
                         }
-                        (BuiltinFunc::ArrayNegBang, _, Some(f)) => LispVal::Float(-f[0]),
+                        (BuiltinFunc::ArrayNegBang, _, Some(f), _) => LispVal::Float(-f[0]),
+                        (BuiltinFunc::ArrayNegBang, _, _, Some(f)) => LispVal::Float32(-f[0]),
                         _ => {
                             return Err(LispError::Generic(format!(
-                                "{name}: operands at index {i} are not all int64 or all float64 ({})",
+                                "{name}: operands at index {i} are not all int64, all float64 or all float32 ({})",
                                 xs.iter().map(err_val).collect::<Vec<_>>().join(" vs ")
                             )));
                         }
                     };
-                    arrays[0].borrow_mut()[i] = r;
+                    arrays[0].set(i, r, name)?;
                 }
                 Ok(args[0].clone())
             }
@@ -2046,6 +2155,9 @@ pub(super) fn apply(
                     ReduceNums::I(v) => Ok(LispVal::Number(
                         v.iter().fold(0i64, |acc, x| acc.wrapping_add(*x)),
                     )),
+                    ReduceNums::F32(v) => {
+                        Ok(LispVal::Float32(crate::f32_reduce_by(v.len(), |i| v[i])))
+                    }
                     ReduceNums::F(v) => Ok(LispVal::Float(crate::f64_reduce_by(v.len(), |i| v[i]))),
                 }
             }
@@ -2065,6 +2177,15 @@ pub(super) fn apply(
                             acc = acc.wrapping_add(x[i].wrapping_mul(y[i]));
                         }
                         Ok(LispVal::Number(acc))
+                    }
+                    // float32 contagion (issue #425): f32 products and an
+                    // f32 reduction unless a float64 is involved.
+                    (a @ (ReduceNums::F32(_) | ReduceNums::I(_)), b)
+                        if !matches!(b, ReduceNums::F(_)) =>
+                    {
+                        let (x, y) = (a.into_f32(), b.into_f32());
+                        let n = x.len().min(y.len());
+                        Ok(LispVal::Float32(crate::f32_reduce_by(n, |i| x[i] * y[i])))
                     }
                     (a, b) => {
                         let (x, y) = (a.into_f64(), b.into_f64());
@@ -2135,34 +2256,45 @@ pub(super) fn apply(
             BuiltinFunc::CloneInterpreter => apply_clone_interpreter(args, env),
         },
         LispVal::Lambda(lambda) => {
+            // Fast path: a compiled fixed-arity lambda with no dynamic
+            // parameter gets the same slot frame (issue #200 M3) the compiled
+            // TCO path in `exec_step` builds — one Vec instead of a per-call
+            // hash map. Everything else takes the general path below.
+            if let Some(compiled) = &lambda.compiled
+                && lambda.rest_param_id.is_none()
+                && lambda.params.len() == args.len()
+                && !super::compile::lambda_params_dynamic(lambda)
+            {
+                let new_env = Environment::new_child_with_slots(
+                    &lambda.env,
+                    lambda.param_routing.clone(),
+                    crate::environment::slot_vec_from(args),
+                );
+                new_env.set_horizon(lambda.elaborated_at);
+                return exec(compiled, &new_env);
+            }
             // Create new environment with:
             // - Lexical parent: lambda.env (captured closure environment)
             // - Dynamic parent: env (caller's environment for dynamic variable lookup)
             let new_env = Environment::new_child_with_dynamic(&lambda.env, env);
-            let has_dyn = new_env.has_any_dynamic();
+            new_env.set_horizon(lambda.elaborated_at);
             let mut guards: Vec<DynamicBinding> = Vec::new();
             if let Some(rest_param_id) = lambda.rest_param_id {
                 if args.len() < lambda.params.len() {
-                    return Err(LispError::Generic(format!(
-                        "lambda expected at least {} arguments, got {}",
-                        lambda.params.len(),
-                        args.len()
-                    )));
+                    return Err(arity_error("lambda", lambda.params.len(), true, args.len()));
                 }
                 for (id, arg) in lambda.param_ids.iter().zip(args.iter()) {
-                    if has_dyn
+                    if lambda.dynamic_params.contains(id)
                         && let Some(sym) = new_env.symbol_by_id(*id)
-                        && sym.borrow().is_dynamic
                     {
                         guards.push(DynamicBinding::install(sym, arg.clone()));
                         continue;
                     }
                     new_env.set_id(*id, arg.clone());
                 }
-                let rest_args = vec_to_list(args[lambda.params.len()..].to_vec());
-                if has_dyn
+                let rest_args = rest_list(args[lambda.params.len()..].to_vec())?;
+                if lambda.dynamic_params.contains(&rest_param_id)
                     && let Some(sym) = new_env.symbol_by_id(rest_param_id)
-                    && sym.borrow().is_dynamic
                 {
                     guards.push(DynamicBinding::install(sym, rest_args));
                 } else {
@@ -2170,16 +2302,16 @@ pub(super) fn apply(
                 }
             } else {
                 if lambda.params.len() != args.len() {
-                    return Err(LispError::Generic(format!(
-                        "lambda expected {} arguments, got {}",
+                    return Err(arity_error(
+                        "lambda",
                         lambda.params.len(),
-                        args.len()
-                    )));
+                        false,
+                        args.len(),
+                    ));
                 }
                 for (id, arg) in lambda.param_ids.iter().zip(args) {
-                    if has_dyn
+                    if lambda.dynamic_params.contains(id)
                         && let Some(sym) = new_env.symbol_by_id(*id)
-                        && sym.borrow().is_dynamic
                     {
                         guards.push(DynamicBinding::install(sym, arg.clone()));
                         continue;
@@ -2193,21 +2325,38 @@ pub(super) fn apply(
             // dynamic parameter names end up back at the original global.
             let result = match &lambda.compiled {
                 Some(compiled) => exec(compiled, &new_env),
-                None => eval(&lambda.body, &new_env),
+                None => interp(&lambda.body, &new_env),
             };
             while let Some(g) = guards.pop() {
                 drop(g);
             }
             result
         }
+        LispVal::Native(f) if super::core::kernel_fuel_armed() => {
+            match super::metered::call(f, crate::environment::slot_vec_from(args), env)? {
+                Ok(step) => {
+                    let _depth_guard = super::core::DepthGuard::enter()?;
+                    super::functions::trampoline_loop(step)
+                }
+                Err(args) => f(&args, env),
+            }
+        }
         LispVal::Native(f) => f(args, env),
+        LispVal::Unwrapped(f) => apply(f, args, env),
+        // An operative applied to values receives them as its operands, and
+        // the environment of the caller (#776).
+        LispVal::Vau(_) | LispVal::Fexpr(_) | LispVal::Wrapped(_) => {
+            let _depth_guard = super::core::DepthGuard::enter()?;
+            let args = crate::environment::slot_vec_from(args);
+            super::functions::trampoline_loop(apply_values_step(func, args, env)?)
+        }
         _ => Err(not_a_function(func, env)),
     }
 }
 
 /// The error for applying a non-callable value (issue #521). The value is
-/// rendered with the Lisp printer, never Rust `Debug`. Operatives say why
-/// they cannot be applied, and a bare symbol — a quoted name passed where a
+/// rendered with the Lisp printer, never Rust `Debug`. A macro says why it
+/// cannot be applied, and a bare symbol — a quoted name passed where a
 /// function object is needed, as in `(mapcar 'car ...)` — says what the
 /// name is bound to, so the fix (`#'car`) is visible from the message.
 fn not_a_function(func: &LispVal, env: &Shared<Environment>) -> LispError {
@@ -2216,23 +2365,28 @@ fn not_a_function(func: &LispVal, env: &Shared<Environment>) -> LispError {
             "Not a function: <macro> (a macro transforms unevaluated code and cannot be applied)"
                 .to_string()
         }
-        LispVal::Fexpr(_) | LispVal::Vau(_) => format!(
-            "Not a function: {} (an operative receives unevaluated operands and cannot be applied)",
-            err_val(func)
-        ),
         LispVal::Symbol(s) => {
             let name = s.borrow().name.clone();
             match env.get(&name) {
-                Some(LispVal::Lambda(_) | LispVal::Builtin(_) | LispVal::Native(_)) => format!(
+                Some(
+                    LispVal::Lambda(_)
+                    | LispVal::Builtin(_)
+                    | LispVal::Native(_)
+                    | LispVal::Fexpr(_)
+                    | LispVal::Vau(_)
+                    | LispVal::Wrapped(_)
+                    | LispVal::Unwrapped(_),
+                ) => format!(
                     "Not a function: the symbol {name} (pass the function it names with #'{name})"
                 ),
                 Some(LispVal::Macro(_)) => format!(
                     "Not a function: the symbol {name}, which names a macro; a macro cannot be applied"
                 ),
-                Some(LispVal::Fexpr(_) | LispVal::Vau(_)) => format!(
-                    "Not a function: the symbol {name}, which names an operative; an operative cannot be applied"
+                Some(_) => format!("Not a function: the symbol {name}"),
+                None => format!(
+                    "Not a function: the symbol {name}{}",
+                    crate::teaching_errors::removed_mutator_suffix(&name)
                 ),
-                _ => format!("Not a function: the symbol {name}"),
             }
         }
         _ => format!("Not a function: {}", err_val(func)),
@@ -2255,37 +2409,48 @@ pub(super) fn apply_owned(
 ) -> Result<LispVal, LispError> {
     match func {
         LispVal::Lambda(lambda) => {
+            // Fast path: a compiled fixed-arity lambda with no dynamic
+            // parameter gets the same slot frame (issue #200 M3) the compiled
+            // TCO path in `exec_step` builds — one Vec instead of a per-call
+            // hash map. Everything else takes the general path below.
+            if let Some(compiled) = &lambda.compiled
+                && lambda.rest_param_id.is_none()
+                && lambda.params.len() == args.len()
+                && !super::compile::lambda_params_dynamic(lambda)
+            {
+                let new_env = Environment::new_child_with_slots(
+                    &lambda.env,
+                    lambda.param_routing.clone(),
+                    args,
+                );
+                new_env.set_horizon(lambda.elaborated_at);
+                return exec(compiled, &new_env);
+            }
             // Create new environment with:
             // - Lexical parent: lambda.env (captured closure environment)
             // - Dynamic parent: env (caller's environment for dynamic variable lookup)
             let new_env = Environment::new_child_with_dynamic(&lambda.env, env);
-            let has_dyn = new_env.has_any_dynamic();
+            new_env.set_horizon(lambda.elaborated_at);
             let mut guards: Vec<DynamicBinding> = Vec::new();
             if let Some(rest_param_id) = lambda.rest_param_id {
                 if args.len() < lambda.params.len() {
-                    return Err(LispError::Generic(format!(
-                        "lambda expected at least {} arguments, got {}",
-                        lambda.params.len(),
-                        args.len()
-                    )));
+                    return Err(arity_error("lambda", lambda.params.len(), true, args.len()));
                 }
                 // Move fixed args into the frame, keep the rest for the &rest list.
                 let n_fixed = lambda.params.len();
                 let mut args = args;
                 for (id, arg) in lambda.param_ids.iter().zip(args.drain(..n_fixed)) {
-                    if has_dyn
+                    if lambda.dynamic_params.contains(id)
                         && let Some(sym) = new_env.symbol_by_id(*id)
-                        && sym.borrow().is_dynamic
                     {
                         guards.push(DynamicBinding::install(sym, arg));
                         continue;
                     }
                     new_env.set_id(*id, arg);
                 }
-                let rest_args = vec_to_list(args.into_vec());
-                if has_dyn
+                let rest_args = rest_list(args.into_vec())?;
+                if lambda.dynamic_params.contains(&rest_param_id)
                     && let Some(sym) = new_env.symbol_by_id(rest_param_id)
-                    && sym.borrow().is_dynamic
                 {
                     guards.push(DynamicBinding::install(sym, rest_args));
                 } else {
@@ -2293,17 +2458,17 @@ pub(super) fn apply_owned(
                 }
             } else {
                 if lambda.params.len() != args.len() {
-                    return Err(LispError::Generic(format!(
-                        "lambda expected {} arguments, got {}",
+                    return Err(arity_error(
+                        "lambda",
                         lambda.params.len(),
-                        args.len()
-                    )));
+                        false,
+                        args.len(),
+                    ));
                 }
                 // Move every arg directly into the frame — no clone.
                 for (id, arg) in lambda.param_ids.iter().zip(args) {
-                    if has_dyn
+                    if lambda.dynamic_params.contains(id)
                         && let Some(sym) = new_env.symbol_by_id(*id)
-                        && sym.borrow().is_dynamic
                     {
                         guards.push(DynamicBinding::install(sym, arg));
                         continue;
@@ -2316,7 +2481,7 @@ pub(super) fn apply_owned(
             // dynamic parameter names end up back at the original global.
             let result = match &lambda.compiled {
                 Some(compiled) => exec(compiled, &new_env),
-                None => eval(&lambda.body, &new_env),
+                None => interp(&lambda.body, &new_env),
             };
             while let Some(g) = guards.pop() {
                 drop(g);
@@ -2327,6 +2492,16 @@ pub(super) fn apply_owned(
         // existing borrowed-slice path is correct.
         other => apply(other, &args, env),
     }
+}
+
+/// The error for a record value whose shape predates its type's current
+/// definition (`defrecord` re-run with more fields): the field the registry
+/// names is not in this instance.
+pub(crate) fn stale_record_shape(type_name: &str, field: &str) -> LispError {
+    LispError::Generic(format!(
+        "stale record shape: {type_name} has no field {} in this instance",
+        field.to_uppercase()
+    ))
 }
 
 /// `record-ref` / `record-with` (issue #308): by-name record field access
@@ -2353,8 +2528,8 @@ fn apply_record_field_op(
             "{op} requires exactly {want} arguments"
         )));
     }
-    let field = match &args[1] {
-        LispVal::Symbol(s) => s.borrow().name.clone(),
+    let field_sym = match &args[1] {
+        LispVal::Symbol(s) => s.borrow(),
         other => {
             return Err(LispError::Generic(format!(
                 "{}: field must be a symbol, got {}",
@@ -2367,16 +2542,25 @@ fn apply_record_field_op(
     // Resolve (brand, field index, arity) for either representation.
     match &args[0] {
         LispVal::Struct(obj) => {
-            let names = env.jit_struct_field_names(&obj.type_name).ok_or_else(|| {
-                LispError::Generic(format!("{op}: unknown record type {}", obj.type_name))
-            })?;
-            let idx = names.iter().position(|n| *n == field).ok_or_else(|| {
+            let field = field_sym.name.as_str();
+            let idx = env
+                .jit_struct_field_index(&obj.type_name, field)
+                .ok_or_else(|| {
+                    LispError::Generic(format!("{op}: unknown record type {}", obj.type_name))
+                })?;
+            let idx = idx.ok_or_else(|| {
                 LispError::Generic(format!(
                     "{op}: record {} has no field {}",
                     obj.type_name,
                     field.to_lowercase()
                 ))
             })?;
+            // A value built before its type was redefined with more fields
+            // keeps its old (shorter) shape: the registry's index can lie
+            // past its end. Raise, never index out of bounds.
+            if idx >= obj.fields.len() {
+                return Err(stale_record_shape(&obj.type_name, field));
+            }
             if is_ref {
                 Ok(obj.fields[idx].clone())
             } else {
@@ -2418,7 +2602,7 @@ fn apply_record_type_op(
             }
             // Parametric form (0.3 HM generics): (record-declare '(name p...)
             // '((field ty)...)) declares a generic record/ctor.
-            if let LispVal::Cons { .. } = &args[0] {
+            if let LispVal::Cons(_) = &args[0] {
                 let parts = list_to_vec(&args[0])?;
                 let mut names = Vec::with_capacity(parts.len());
                 for p in &parts {
@@ -2462,20 +2646,20 @@ fn apply_record_type_op(
                     err_val(&args[0])
                 )));
             };
-            let name = brand.borrow().name.clone();
-            let field_names = env.jit_struct_field_names(&name).ok_or_else(|| {
+            let name = env.brand_name(brand);
+            let n_fields = env.jit_struct_field_count(&name).ok_or_else(|| {
                 LispError::Generic(format!("record-new: unknown record type {name}"))
             })?;
-            if args.len() - 1 != field_names.len() {
+            if args.len() - 1 != n_fields {
                 return Err(LispError::Generic(format!(
                     "record-new: {name} has {} field(s), got {} value(s)",
-                    field_names.len(),
+                    n_fields,
                     args.len() - 1
                 )));
             }
             Ok(LispVal::Struct(Shared::new(crate::StructObj {
                 type_name: name,
-                fields: args[1..].to_vec(),
+                fields: args[1..].iter().cloned().collect(),
             })))
         }
         BuiltinFunc::RecordBrand => {
@@ -2517,7 +2701,7 @@ fn apply_record_type_op(
                 ));
             }
             match &args[0] {
-                LispVal::Struct(obj) => Ok(vec_to_list(obj.fields.clone())),
+                LispVal::Struct(obj) => Ok(vec_to_list(obj.fields.to_vec())),
                 other => Err(LispError::Generic(format!(
                     "RECORD-FIELDS: not a record value, got {}",
                     err_val(other)
@@ -2533,7 +2717,7 @@ fn apply_record_type_op(
                 ));
             }
             // Parametric form: (variant-declare '(name p...) '(ctor...)).
-            if let LispVal::Cons { .. } = &args[0] {
+            if let LispVal::Cons(_) = &args[0] {
                 let parts = list_to_vec(&args[0])?;
                 let mut names = Vec::with_capacity(parts.len());
                 for p in &parts {
@@ -2551,7 +2735,7 @@ fn apply_record_type_op(
                 let ctors = list_to_vec(&args[1])?
                     .into_iter()
                     .map(|c| match c {
-                        LispVal::Symbol(s) => Ok(s.borrow().name.clone()),
+                        LispVal::Symbol(ref s) => Ok(s.borrow().name.clone()),
                         _ => Err(LispError::Generic(
                             "VARIANT-DECLARE: ctors must be symbols".to_string(),
                         )),
@@ -2569,16 +2753,18 @@ fn apply_record_type_op(
             let mut ctors = Vec::new();
             let mut cur = args[1].clone();
             loop {
-                match cur {
+                match &cur {
                     LispVal::Nil => break,
-                    LispVal::Cons { car, cdr } => {
-                        let LispVal::Symbol(c) = car.as_ref() else {
+                    LispVal::Cons(cell) => {
+                        let car = &cell.car;
+                        let cdr = &cell.cdr;
+                        let LispVal::Symbol(c) = car else {
                             return Err(LispError::Generic(
                                 "VARIANT-DECLARE: ctors must be symbols".to_string(),
                             ));
                         };
                         ctors.push(c.borrow().name.clone());
-                        cur = cdr.as_ref().clone();
+                        cur = cdr.clone();
                     }
                     _ => {
                         return Err(LispError::Generic(
@@ -2631,7 +2817,7 @@ fn read_file_section_bytes(who: &str, args: &[LispVal]) -> Result<Vec<u8>, LispE
         }
     };
     let len = match &args[2] {
-        LispVal::Number(n) if *n >= 0 => *n as usize,
+        LispVal::Number(n) if *n >= 0 => size_from(who, *n)?,
         _ => {
             return Err(LispError::Generic(format!(
                 "{who}: len must be a non-negative integer, got {}",
@@ -2640,11 +2826,12 @@ fn read_file_section_bytes(who: &str, args: &[LispVal]) -> Result<Vec<u8>, LispE
         }
     };
     use std::io::{Read, Seek, SeekFrom};
-    let mut file =
-        std::fs::File::open(&path).map_err(|e| LispError::Generic(format!("{who}: {e}")))?;
+    let mut file = std::fs::File::open(path.as_str())
+        .map_err(|e| LispError::Generic(format!("{who}: {e}")))?;
     file.seek(SeekFrom::Start(offset))
         .map_err(|e| LispError::Generic(format!("{who}: seek: {e}")))?;
-    let mut buf = vec![0u8; len];
+    let mut buf =
+        crate::zeroed_buffer(len).map_err(|e| LispError::Generic(format!("{who}: {e}")))?;
     let n = file
         .read(&mut buf)
         .map_err(|e| LispError::Generic(format!("{who}: {e}")))?;
@@ -2652,10 +2839,58 @@ fn read_file_section_bytes(who: &str, args: &[LispVal]) -> Result<Vec<u8>, LispE
     Ok(buf)
 }
 
-/// Numeric contents of an `array-sum`/`array-dot` operand: all-int64, or
-/// float64 (some element was a float; integers are converted).
+/// An operand of the tree-walker's elementwise array family: a general
+/// `LispVal::Array` or a flat `LispVal::TypedArray` (whose `set` applies the
+/// element type's store conversion — a `float32` array rounds).
+enum ElemArray<'a> {
+    General(&'a Shared<SharedCell<Vec<LispVal>>>),
+    Typed(&'a Shared<TypedArrayObj>),
+}
+
+impl<'a> ElemArray<'a> {
+    fn of(v: &'a LispVal) -> Option<Self> {
+        match v {
+            LispVal::Array(a) => Some(ElemArray::General(a)),
+            LispVal::TypedArray(t) => Some(ElemArray::Typed(t)),
+            _ => None,
+        }
+    }
+
+    fn len(&self) -> usize {
+        match self {
+            ElemArray::General(a) => a.borrow().len(),
+            ElemArray::Typed(t) => t.len(),
+        }
+    }
+
+    /// Callers stay below `len()`.
+    fn get(&self, i: usize) -> LispVal {
+        match self {
+            ElemArray::General(a) => a.borrow()[i].clone(),
+            ElemArray::Typed(t) => t.get(i).unwrap_or(LispVal::Nil),
+        }
+    }
+
+    fn set(&self, i: usize, v: LispVal, name: &str) -> Result<(), LispError> {
+        match self {
+            ElemArray::General(a) => {
+                a.borrow_mut()[i] = v;
+                Ok(())
+            }
+            ElemArray::Typed(t) => t
+                .set(i, &v)
+                .map_err(|e| LispError::Generic(format!("{name}: {e}"))),
+        }
+    }
+}
+
+/// Numeric contents of an `array-sum`/`array-dot` operand: all-int64,
+/// float32 (issue #425: some element was a float32 and none a float64;
+/// integers round to `f32`), or float64 (some element was a float64;
+/// integers and float32s convert).
 enum ReduceNums {
     I(Vec<i64>),
+    F32(Vec<f32>),
     F(Vec<f64>),
 }
 
@@ -2663,7 +2898,17 @@ impl ReduceNums {
     fn into_f64(self) -> Vec<f64> {
         match self {
             ReduceNums::I(v) => v.into_iter().map(|x| x as f64).collect(),
+            ReduceNums::F32(v) => v.into_iter().map(f64::from).collect(),
             ReduceNums::F(v) => v,
+        }
+    }
+
+    /// Only called when neither side is float64.
+    fn into_f32(self) -> Vec<f32> {
+        match self {
+            ReduceNums::I(v) => v.into_iter().map(|x| x as f32).collect(),
+            ReduceNums::F32(v) => v,
+            ReduceNums::F(v) => v.into_iter().map(|x| x as f32).collect(),
         }
     }
 }
@@ -2672,29 +2917,56 @@ fn reduce_operand(name: &str, v: &LispVal) -> Result<ReduceNums, LispError> {
     match v {
         LispVal::Array(a) => {
             let a = a.borrow();
-            if a.iter().all(|x| matches!(x, LispVal::Number(_))) {
-                return Ok(ReduceNums::I(
+            let mut any_f32 = false;
+            for x in a.iter() {
+                match x {
+                    LispVal::Number(_) => {}
+                    LispVal::Float32(_) => any_f32 = true,
+                    LispVal::Float(_) => {
+                        return Ok(ReduceNums::F(
+                            a.iter()
+                                .map(|x| match x {
+                                    LispVal::Number(n) => Ok(*n as f64),
+                                    LispVal::Float(f) => Ok(*f),
+                                    LispVal::Float32(f) => Ok(f64::from(*f)),
+                                    _ => Err(LispError::Generic(format!(
+                                        "{name}: elements must be numbers, got {}",
+                                        err_val(x)
+                                    ))),
+                                })
+                                .collect::<Result<Vec<f64>, _>>()?,
+                        ));
+                    }
+                    _ => {
+                        return Err(LispError::Generic(format!(
+                            "{name}: elements must be numbers, got {}",
+                            err_val(x)
+                        )));
+                    }
+                }
+            }
+            let ints = a.iter().map(|x| match x {
+                LispVal::Number(n) => *n,
+                _ => 0,
+            });
+            if any_f32 {
+                Ok(ReduceNums::F32(
                     a.iter()
                         .map(|x| match x {
-                            LispVal::Number(n) => *n,
-                            _ => unreachable!(),
+                            LispVal::Float32(f) => *f,
+                            LispVal::Number(n) => *n as f32,
+                            _ => unreachable!("checked above"),
                         })
                         .collect(),
-                ));
+                ))
+            } else {
+                Ok(ReduceNums::I(ints.collect()))
             }
-            a.iter()
-                .map(|x| match x {
-                    LispVal::Number(n) => Ok(*n as f64),
-                    LispVal::Float(f) => Ok(*f),
-                    _ => Err(LispError::Generic(format!(
-                        "{name}: elements must be int64 or float64, got {}",
-                        err_val(x)
-                    ))),
-                })
-                .collect::<Result<Vec<f64>, _>>()
-                .map(ReduceNums::F)
         }
         LispVal::TypedArray(t) => {
+            if let Some(v) = t.with_f32_slice(|xs| xs.to_vec()) {
+                return Ok(ReduceNums::F32(v));
+            }
             let data = t.data.borrow();
             let len = data[0] as usize;
             let words = &data[1..=len];
@@ -2703,6 +2975,7 @@ fn reduce_operand(name: &str, v: &LispVal) -> Result<ReduceNums, LispError> {
                 crate::ElemTy::Float64 => {
                     ReduceNums::F(words.iter().map(|w| f64::from_bits(*w)).collect())
                 }
+                crate::ElemTy::Float32 => unreachable!("handled above"),
             })
         }
         _ => Err(LispError::Generic(format!(

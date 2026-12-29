@@ -155,7 +155,7 @@ Extended parameter lists are `defun`-only sugar: a bare `lambda` and
 
 ```lisp
 ((lambda (x &optional y) x) 1 2)
-; Error: &OPTIONAL is not supported in lambda parameter lists (only &REST is)
+; => error &OPTIONAL is not supported in lambda parameter lists (only &REST is)
 ```
 
 And because the expansion is variadic, a `defun` using `&optional` or
@@ -163,6 +163,7 @@ And because the expansion is variadic, a `defun` using `&optional` or
 doesn't try to type it:
 
 ```lisp
+; doc-test: native
 (see-type 'greet)
 ; => (DYNAMIC "variadic or not a plain lambda")
 ```
@@ -243,16 +244,20 @@ original closure otherwise. If inference fails, `defun` silently keeps
 the plain closure — no error:
 
 ```lisp
+; doc-test: native
 (defun sq (x) (* x x))
 (see-type 'sq)
-; => (CHECKED (FORALL (A) (-> (A) A)))
+; => (CHECKED (FORALL (A) (-> (A) A) (NUM A)))
 ```
+
+`(NUM A)` says that `A` stands for a number: `(sq "s")` is a type error.
 
 **`defun*`** is the form to reach for when you *want* typed compilation
 attempted and want the syntax to say so. It accepts bare parameters,
 `(param type)` pairs, and an optional return type before the body:
 
 ```lisp
+; doc-test: native
 (defun* scale (x int64) (y int64) (* x y))
 (scale 6 7)
 ; => 42
@@ -269,6 +274,7 @@ ordinary lambda transparently; the function still runs correctly, it
 just doesn't compile:
 
 ```lisp
+; doc-test: native
 (defun* mk (a b) (cons a b))
 (mk 1 2)
 ; => (1 . 2)
@@ -287,17 +293,19 @@ To opt a single `defun` out of the quiet compile attempt, put
 docstring):
 
 ```lisp
+; doc-test: native
 (defun pinned (x)
   (declare (no-compile))
   (+ x 1))
 (see-type 'pinned)
-; => (CHECKED (-> () INT64))
+; => (CHECKED (-> (INT64) INT64))
 ```
 
 To opt out globally for names defined after the declaration, use
 `declaim`:
 
 ```lisp
+; doc-test: native
 (declaim (no-compile pinned2))
 (defun pinned2 (x) (+ x 1))
 (see-type 'pinned2)
@@ -352,14 +360,52 @@ the classic macro hygiene problem:
   (let ((g (gensym)))
     `(let ((,g ,a)) (if ,g ,g ,b))))
 (macroexpand '(my-or 1 2))
-; => (LET ((G0000 1)) (IF G0000 G0000 2))
+; expands to (LET ((G0011 1)) (IF G0011 G0011 2)); the counter varies
 (my-or nil 5)
 ; => 5
 ```
 
-`gensym` returns a fresh, uninterned symbol on every call, so `G0000`
+`gensym` returns a fresh, uninterned symbol on every call, so `G0011`
 here can never collide with a symbol either the macro or the caller wrote
 literally.
+
+A macro call is expanded **once, when the code around it is defined**, not
+each time it runs. A macro body that reads a global variable or prints
+something therefore does so when you evaluate the `defun`:
+
+```lisp
+(def expansions 0)
+(defmacro counted (x) (progn (setq expansions (+ expansions 1)) x))
+(defun use-counted (n) (counted (* n 2)))
+expansions
+; => 1
+(list (use-counted 3) (use-counted 4) expansions)
+; => (6 8 1)
+```
+
+Define a macro before the code that uses it. A call written earlier was read
+as a function call, and says so when it runs (`lamedh --check` reports it
+without running the file):
+
+```lisp
+(defun too-early () (not-yet 1))
+(defmacro not-yet (x) x)
+(too-early)
+; => Error: NOT-YET is a macro defined after the code that calls it was read as a function call; define NOT-YET first, then define the caller again
+```
+
+Redefining a macro is fine: functions that use it pick up the new definition
+at their next call.
+
+```lisp
+(defmacro greeting () ''hello)
+(defun greet () (greeting))
+(greet)
+; => HELLO
+(defmacro greeting () ''shalom)
+(greet)
+; => SHALOM
+```
 
 ## 5.9 Fexprs: `defexpr`
 
@@ -380,6 +426,7 @@ a real fexpr: it evaluates a key expression and each candidate left to
 right, unevaluated until it chooses which branch to run:
 
 ```lisp
+; doc-test: require lisp15
 (def x 2)
 (select x (1 'one) (2 'two) (3 'three) 'other)
 ; => TWO
@@ -396,7 +443,7 @@ fexpr does not receive the caller's environment as a value the way a
 (showenv y)
 ; => 5
 (let ((y 5)) (showenv y))
-; Error: Unbound variable: Y
+; Error: unbound variable: Y
 ```
 
 That's exactly why fexprs "compose poorly": code that only sees a fexpr
@@ -445,6 +492,51 @@ relying on the evaluator's own special-form dispatch. `(the-environment)`
 captures the current environment as a value, and `make-environment`
 builds a fresh one (optionally with a parent) — the raw material `vau`
 operatives manipulate.
+
+An operative whose last step is `(eval operand env)` keeps its caller's tail
+call, so a loop through `my-if` above runs in constant stack, as it does
+through `if`.
+
+An operative that does not need the caller's environment says so with the
+marker `#ignore` in place of the second parameter. Nothing is then bound to
+the environment, and the body has no way to reach it:
+
+```lisp
+((vau (x #ignore) x) a (+ 1 2))
+; => (A (+ 1 2))
+```
+
+`wrap` makes a function of an operative: a call evaluates the operands, left
+to right, and gives the operative the list of the values. `unwrap` is the
+inverse; applied to an ordinary function, it makes an operative that applies
+the function to its operands as they stand:
+
+```lisp
+((wrap (vau (x #ignore) x)) (+ 1 2) 4)
+; => (3 4)
+((unwrap car) (1 2))
+; => 1
+(let ((v (vau (x #ignore) x))) (eq (unwrap (wrap v)) v))
+; => T
+```
+
+A function that can read its caller's variables is a surprise, so `wrap`
+accepts an operative that takes the environment only when asked with `:read`:
+
+```lisp
+(let ((y 5)) ((wrap (vau (x e) (+ (car x) (eval 'y e))) :read) 1))
+; => 6
+(wrap (vau (x e) x))
+; => Error: WRAP: this operative receives its caller's environment; name its environment parameter #ignore, or allow it with (wrap operative :read)
+```
+
+`funcall`, `apply`, `mapcar` and other functions that call their argument
+accept an operative as well. It receives the values as its operands:
+
+```lisp
+(mapcar (vau (x #ignore) x) '(1 2))
+; => ((1) (2))
+```
 
 ## 5.11 Dynamic Variables
 
@@ -507,7 +599,8 @@ forms before the body runs.
 | Function | `lambda`, `defun`, `defun*`, `defun-typed` | yes, all, left to right (applicative order) | no — closes over definition-time env |
 | Macro | `defmacro` | no — operands become a template's substitution values; the *expansion* is evaluated | expansion runs in caller's env |
 | Fexpr | `defexpr` | no — operands arrive as literal source in one list | no — body's `eval` defaults to the global env |
-| Vau operative | `vau`/`$vau`, `defvau` | no — operands arrive as literal source | yes — caller's env is passed explicitly |
+| Vau operative | `vau`/`$vau`, `defvau` | no — operands arrive as literal source | yes — caller's env is passed explicitly, unless the parameter is `#ignore` |
+| Wrapped operative | `(wrap operative)` | yes, all, left to right | only when made with `:read` |
 
 Ordinary function application is applicative order: every argument is
 evaluated exactly once, before the call, whether or not the body uses

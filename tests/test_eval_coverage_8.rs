@@ -100,15 +100,15 @@ fn test_go_no_args_error() {
 fn test_let_binding_empty_list_error() {
     with_large_stack(|| {
         let env = env_with_stdlib();
-        // () is an empty list — length is 0, not 2 → "let binding must be a pair"
+        // () is an empty list — length is 0, not 2 → LET binding message
         let result = eval_line("(let ((x 1) ()) x)", &env);
         assert!(
             result.contains("Error"),
             "let with empty-list binding should error; got: {result}"
         );
         assert!(
-            result.contains("let binding must be a pair"),
-            "expected 'let binding must be a pair'; got: {result}"
+            result.contains("LET: each binding must be (NAME VALUE)"),
+            "expected LET binding message; got: {result}"
         );
     });
 }
@@ -117,15 +117,15 @@ fn test_let_binding_empty_list_error() {
 fn test_let_binding_single_element_error() {
     with_large_stack(|| {
         let env = env_with_stdlib();
-        // (y) has length 1, not 2 → "let binding must be a pair"
+        // (y) has length 1, not 2 → LET binding message
         let result = eval_line("(let ((x 1) (y)) x)", &env);
         assert!(
             result.contains("Error"),
             "let with single-element binding should error; got: {result}"
         );
         assert!(
-            result.contains("let binding must be a pair"),
-            "expected 'let binding must be a pair'; got: {result}"
+            result.contains("LET: each binding must be (NAME VALUE)"),
+            "expected LET binding message; got: {result}"
         );
     });
 }

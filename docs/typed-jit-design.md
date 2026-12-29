@@ -185,6 +185,14 @@ re-runs HM on them; the lazy generation check is the cheap correct floor. Either
 way, the contract at the membrane is the backstop: a value shaped for the old type
 fails the coercion rather than corrupting.
 
+As implemented (`Jit::invalidate_callers_because`): a direct caller compiled
+against the old ABI loses its body. A strict (`defun-typed`/`defun*`) caller
+stays registered and errors as stale until redefined. An auto-typed caller
+(one-door `defun`, with a dynamic fallback) is retired from the registry, its
+own typed callers are dropped the same way (transitively), and the evaluator
+re-analyzes each retired function afterwards (`reanalyze_retired`), so callers
+that still type are recompiled against the new signature.
+
 ## 4. Backend: lower to Cranelift, do not hand-emit x86
 
 #31 sketches hand-assembled opcode bytes (`0x48, 0x8B, …`) with manual relocations
@@ -209,7 +217,8 @@ Stage 1 is built and tested (`src/jit.rs`, `src/jit/tests.rs`, `examples/typed_j
   two types — and *unresolved/ambiguous* — variable still free). Explicit
   annotations are principal-type pins; a `let-typed` binding may **omit** its type
   (`(name init)`) to have it inferred from the initializer, the one
-  surface-compatible inferable position today. This is the foundation the
+  surface-compatible inferable position today. `let-typed` binds sequentially, as
+  `let*` does; `let` binds in parallel in compiled code too (#789). This is the foundation the
   array/string element types (#137/#138) monomorphize on.
 - **Arrays & strings (#137/#138).** `(array T)` with the element type *inferred*
   (`(array n)`/`(fetch a i)`/`(store a i v)`/`(array-length* a)`); a string is
@@ -277,6 +286,12 @@ its `JITModule` so its code is freed only when the last in-flight caller drops i
   arguments type-directed (`nil`/non-`nil` → `bool`, `Number` widens to
   `float64`) and re-box results (`bool` → `T`/`NIL`), so a typed predicate is
   usable as an ordinary `if` condition and `(+ (fib 15) 1)` just works.
+  That coercion is the **strict** (`defun-typed`) membrane's contract. The
+  **guarded** membrane behind an auto-typed `defun` converts exactly or
+  declines to the dynamic closure: `bool` takes only `T`/`NIL`, `float64`
+  only a float, `char` only a character (array elements and struct fields
+  likewise), so a compiled call never answers differently from the
+  interpreted one.
 - **Compilable types**: `int64` (`Number`), `float64` (`Float`), `bool` (`T`/`NIL`)
   — the unboxable scalars. Non-scalar `LispVal`s (cons, string, symbol, …) are
   intentionally outside the typed core and rejected at the membrane.

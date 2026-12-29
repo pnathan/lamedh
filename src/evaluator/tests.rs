@@ -50,7 +50,7 @@ mod evaluator_internal_tests {
         let env = dummy_env();
         let form = crate::reader::read("(if (< n 2) n (g n))", &env).unwrap();
         let mut s = String::new();
-        render_form_tree(&form, 0, &mut s);
+        render_form_tree(&form, 0, &mut s, usize::MAX);
         // Nested lists expand across lines; flat atom-lists stay inline.
         assert!(s.contains("(\n"), "tree should expand: {s}");
         assert!(s.contains("(< N 2)"), "flat sublist should be inline: {s}");

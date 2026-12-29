@@ -117,11 +117,11 @@ fn checker_demands_numeric_arithmetic() {
     // Char arithmetic and comparison are evaluator-legal: allowed.
     assert_eq!(eval_line("(check-type (+ 'a' 'b'))", &e), "\"char\"");
     assert_eq!(eval_line("(check-type (< 'a' 'b'))", &e), "\"bool\"");
-    // Polymorphic code is untouched — no scheme churn.
+    // Polymorphic code stays polymorphic, over the numbers (#792).
     eval_line("(defun sq (x) (* x x))", &e);
     assert_eq!(
         eval_line("(see-type 'sq)", &e),
-        "(CHECKED (FORALL (A) (-> (A) A)))"
+        "(CHECKED (FORALL (A) (-> (A) A) (NUM A)))"
     );
 }
 
@@ -143,7 +143,7 @@ fn variadic_operators_census_batch() {
     // logior is the canonical CL name (logor removed).
     assert_eq!(eval_line("(logior 1 2 4)", &e), "7");
     let out = eval_line("(logor 1 2)", &e);
-    assert!(out.contains("Unbound"), "got: {out}");
+    assert!(out.contains("unbound variable"), "got: {out}");
     // mapcar zips N lists, stopping at the shortest.
     assert_eq!(
         eval_line("(mapcar #'+ (list 1 2 3) (list 10 20 30))", &e),

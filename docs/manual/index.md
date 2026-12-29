@@ -3,7 +3,7 @@
 Lamedh (ל, "Lamed") is an embeddable Lisp 1.5 interpreter written in Rust:
 a small kernel, a mostly-Lisp standard library, gradual types with a
 row-polymorphic checker and a native compilation tier, and a sandbox that
-is closed by default. This manual covers the language as of version 0.4.0.
+is closed by default. This manual covers the language as of version 0.5.0.
 
 | Chapter | Covers |
 |---|---|
@@ -19,14 +19,18 @@ is closed by default. This manual covers the language as of version 0.4.0.
 | [10. Modules](10-modules.md) | `defmodule`, `with-module`, `import`, module introspection, capability provision, `require`/`provide` load-once libraries |
 | [11. Ports and Binary I/O](11-ports-and-io.md) | The `PORTS` module: files, in-memory byte ports, standard streams, `with-open-port`, structured I/O errors, host-wrapped ports |
 | [12. Codecs](12-codecs.md) | `JSON`, `URL`, `BASE64`, `HEX`, `MIME`: parse/stringify, percent-encoding, Base64/Hex byte codecs, headers and Content-Type — capability-free pure-data transforms |
-| [13. Networking](13-networking.md) | `NET`, `TCP`, `UDP`: addresses, DNS resolution, TCP connect/listen/accept, UDP bind/send-to/receive-from, `NET-DNS`/`NET-CONNECT`/`NET-LISTEN` capabilities, structured error categories (TLS deferred) |
+| [13. Networking](13-networking.md) | `NET`, `TCP`, `UDP`: addresses, DNS resolution, TCP connect/listen/accept, UDP bind/send-to/receive-from, `NET-DNS`/`NET-CONNECT`/`NET-LISTEN` capabilities, structured error categories, the `HTTP` client and server, `TLS` (`net-tls` feature) |
 | [14. OS Integration](14-os.md) | `OS`, `OS-LINUX`: process identity/environment, time, randomness, process spawn/wait/kill/terminate, signals, Linux file metadata — opaque owned handles, no raw syscall numbers |
+| [15. The Language as Specified by Core](15-lamedh-core.md) | Lamedh Core, the surface-to-Core mapping, the semantics a program may rely on, the Core subset, and how Core is checked (`core-eval`, the Lean reference, theorems T1 and T2) |
+| [16. Portable Type Checking and Typed Islands](16-portable-type-checking.md) | The Hindley-Milner checker written in Lamedh (`hm-see-type`, `hm-audit`, the compile gate) and `typed-island`, which decides what compiles for any host |
 
 Conventions used throughout: REPL results are shown as `; => result`
 comments; commands that need sandbox capabilities show the full command
 line including `--capability` flags; symbols are written lowercase in
 source and print uppercase, because the reader case-folds.
 
-Every example in this manual was executed against the interpreter it
-documents. If an example does not behave as printed, that is a bug — file
-it.
+Every `lisp` example in this manual runs in the test suite
+(`tests/test_doc_examples.rs`) and is compared with its `; =>` annotation;
+blocks that cannot run alone (templates, examples that need a socket or a
+file) are marked `; doc-test: skip`. If an example does not behave as
+printed, that is a bug — file it.

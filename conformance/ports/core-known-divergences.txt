@@ -1,0 +1,4 @@
+# Known divergences of core-eval from eval on the Core subset of
+# conformance/cases (tests/test_conformance_core.rs). One `ID reason` per line.
+# Lines starting with # are comments. This list may only shrink: a listed case
+# that agrees is STALE and fails the test.

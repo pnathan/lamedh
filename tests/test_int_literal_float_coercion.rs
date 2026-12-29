@@ -45,7 +45,9 @@ fn int_literals_in_float_arithmetic_and_comparison_compile_and_match_the_interpr
             ("float64", "(+ x 9007199254740993)"),
             ("bool", "(< x 1)"),
             ("bool", "(>= 0 x)"),
-            ("bool", "(= x 9007199254740993)"),
+            // Beyond 2^53 a literal is no longer coerced (#516); see
+            // test_exact_mixed_compare.rs. 2^53 itself is exact.
+            ("bool", "(= x 9007199254740992)"),
             ("bool", "(/= 1 x)"),
         ];
         let inputs = ["0.5", "-2.5", "1.0", "0.0", "9007199254740992.0"];
@@ -242,10 +244,14 @@ fn portable_checker_mirrors_the_literal_coercion() {
             ev(&e, "(cdr (assoc 'rejected (typed-island '(p530 q530))))"),
             "()"
         );
-        // min/max: an int literal beside a float64 is a type error in
-        // checking mode and in the gate (#530); int-only min/max still checks.
-        assert!(ev(&e, "(car (hm-check-expr '(max 1.5 1)))").contains("TYPE-ERROR"));
-        assert!(ev(&e, "(car (hm-check-expr '(min 1 2 2.5)))").contains("TYPE-ERROR"));
+        // min/max: an int literal beside a float64 is a type error in the
+        // gate (#530) but a float in checking mode, as at run time (#793).
+        assert_eq!(ev(&e, "(max 1.5 2)"), "2.0");
+        assert_eq!(ev(&e, "(hm-check-expr '(max 1.5 1))"), "(CHECKED FLOAT64)");
+        assert_eq!(
+            ev(&e, "(hm-check-expr '(min 1 2 2.5))"),
+            "(CHECKED FLOAT64)"
+        );
         assert_eq!(
             ev(&e, "(hm-check-expr '(max 1.5 2.5))"),
             "(CHECKED FLOAT64)"

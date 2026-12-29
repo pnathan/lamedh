@@ -29,7 +29,10 @@ fn with_prelude_has_no_optional_vocabulary_until_required() {
     assert!(!env.is_bound("SHELL:SHELL-OK-P"));
     assert!(!env.is_bound("DEFTEST"));
     assert!(!env.is_bound("DEFMODULE"));
-    assert_eq!(line(&env, "(loaded-modules)"), "()");
+    // `protocols` is in the Prelude, and requiring it is a no-op.
+    assert!(env.is_bound("DEFPROTOCOL"));
+    assert_eq!(line(&env, "(require 'protocols)"), "PROTOCOLS");
+    assert_eq!(line(&env, "(loaded-modules)"), "(PROTOCOLS PRELUDE)");
 }
 
 #[test]
@@ -40,7 +43,10 @@ fn require_pulls_in_an_optional_embedded_module() {
     assert_eq!(line(&env, "(require 'shell)"), "SHELL");
     assert!(env.is_bound("SHELL:SHELL-OK-P"));
     assert_eq!(line(&env, "(module-state 'shell)"), "REQUIRE-LOADED");
-    assert_eq!(line(&env, "(member 'SHELL (loaded-modules))"), "(SHELL)");
+    assert_eq!(
+        line(&env, "(member 'SHELL (loaded-modules))"),
+        "(SHELL PROTOCOLS PRELUDE)"
+    );
 }
 
 #[test]
@@ -159,7 +165,7 @@ fn require_module_embedder_api_from_rust() {
 #[test]
 fn loaded_modules_embedder_api_from_rust() {
     let env = Environment::with_prelude();
-    assert!(lamedh::loaded_modules(&env).is_empty());
+    assert_eq!(lamedh::loaded_modules(&env), ["PROTOCOLS", "PRELUDE"]);
     lamedh::require_module("lisp15", &env).unwrap();
     let loaded = lamedh::loaded_modules(&env);
     assert!(loaded.contains(&"LISP15".to_string()), "{loaded:?}");
@@ -246,13 +252,10 @@ fn with_stdlib_still_loads_every_optional_module_and_marks_it_loaded() {
     // #257 codec modules (base64, hex, url, json, mime), the three #258
     // networking modules (net, tcp, udp), the #259 http module, the
     // #260 os/os-linux modules, the #365 tls module, the #408 regex
-    // module, and the #458 hashtable module. (#451's 46-hm-check.lisp and
-    // 47-typed-island.lisp are NOT here: they are core files -- the checker
-    // is load-order-critical, installing the declaration-plane wrappers
-    // every later library's declare-type!/record-declare calls go through,
-    // and the island front end depends on it -- so both are unconditionally
-    // part of STDLIB_SOURCES, never requirable, and register no module.)
-    assert_eq!(line(&env, "(length (loaded-modules))"), "33");
+    // module, the #458 hashtable module, the #893 elaborate library, the #1049
+    // host library and the typed-island front end, plus `prelude` itself.
+    // (46-hm-check.lisp is part of the Prelude and registers no module.)
+    assert_eq!(line(&env, "(length (loaded-modules))"), "37");
 }
 
 #[test]

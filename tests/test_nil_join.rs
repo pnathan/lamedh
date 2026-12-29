@@ -27,7 +27,8 @@ fn guard_idiom_checks_with_correct_scheme() {
     );
     assert_eq!(
         eval_line("(see-type 'count-or-default)", &e),
-        "(CHECKED (FORALL (A) (-> (A) INT64)))"
+        // `n` is `any`, so the `if` that may return it is too (#792).
+        "(CHECKED (FORALL (A) (-> (A) ANY)))"
     );
     // And it actually runs, both the hit and the miss path.
     assert_eq!(eval_line("(count-or-default \"42\")", &e), "42");
@@ -47,7 +48,7 @@ fn cond_guard_idiom_also_checks() {
     );
     let out = eval_line("(see-type 'count-or-default2)", &e);
     assert!(out.starts_with("(CHECKED"), "got: {out}");
-    assert!(out.contains("INT64"), "got: {out}");
+    assert!(!out.contains("LIST"), "got: {out}");
     assert_eq!(eval_line("(count-or-default2 \"42\")", &e), "42");
     assert_eq!(eval_line("(count-or-default2 \"xx\")", &e), "10");
 }

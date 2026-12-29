@@ -68,13 +68,24 @@ fn rest_lambdas_use_mixed_frames() {
 }
 
 #[test]
-fn param_made_dynamic_mid_flight_defers_to_the_cell() {
+fn param_made_dynamic_mid_flight_keeps_elaborated_reference_lexical() {
     let e = env();
-    // Obscure but part of the soundness pledge: making a param's symbol
-    // dynamic mid-body must make subsequent reads see the dynamic cell,
-    // exactly as the tree-walker's resolve would.
+    // #800/#819: specialness is consulted when a form is elaborated.
+    // sf-dyn's reference to q was elaborated at defun time, when q was not
+    // special, so it stays lexical and reads the parameter binding even
+    // after the mid-body proclamation — on every call path (slot frame or
+    // map frame). This replaces the old retroactive expectation ("reads see
+    // the dynamic cell"); a late proclamation changes only code elaborated
+    // afterwards. The tree-walker tier's matching change is separate work
+    // under #819. (Fresh names per scenario: a proclamation is irreversible,
+    // so a later call of the same function binds the param dynamically per
+    // the call-time parameter rule.)
     eval_line("(defun sf-dyn (q) (eval '(defdynamic q 555)) q)", &e);
-    assert_eq!(eval_line("(sf-dyn 1)", &e), "555");
+    assert_eq!(eval_line("(sf-dyn 1)", &e), "1");
+    // Same from a compiled caller (slot-frame call path).
+    eval_line("(defun sf-dyn2 (q2) (eval '(defdynamic q2 555)) q2)", &e);
+    eval_line("(defun sf-dyn-caller () (sf-dyn2 1))", &e);
+    assert_eq!(eval_line("(sf-dyn-caller)", &e), "1");
 }
 
 #[test]

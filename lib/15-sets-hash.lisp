@@ -37,14 +37,34 @@
         ((equal (cdr (car alist)) val) (car alist))
         (t (rassoc val (cdr alist)))))
 
+(defun alist-pair-list-p (x)
+  "True if X is a proper list whose every element is a pair. Nested IF
+keeps the recursion in tail position: AND/OR operands evaluate through
+non-tail calls, so a long alist would exhaust evaluation frames before
+ASSOC ever runs."
+  (if (null x)
+      t
+      (if (consp x)
+          (if (consp (car x))
+              (alist-pair-list-p (cdr x))
+              nil)
+          nil)))
+
 (defun alist-get (a b)
   "Return the value associated with a key in an alist (EQUAL), or NIL.
 Accepts (alist-get alist key) or Elisp-style (alist-get key alist) —
 whichever argument is the list is treated as the alist (issue #246).
 When both are lists (a list-valued key), the historical (alist key)
 order applies."
-  (let* ((alist (if (listp a) a b))
-         (key (if (listp a) b a))
+  ;; NIL is both the empty alist and a legitimate key: (alist-get nil
+  ;; '((nil . 1))) is the Elisp order with a NIL key, not an empty alist
+  ;; searched for the pair list (issue #797). The exception needs B to be
+  ;; a proper pair list; (alist-get nil '(a . b)) keeps the historical
+  ;; alist-first order and misses in the empty alist.
+  (let* ((key-first (or (not (listp a))
+                        (and (null a) (alist-pair-list-p b))))
+         (alist (if key-first b a))
+         (key (if key-first a b))
          (cell (assoc key alist)))
     (if cell (cdr cell) nil)))
 

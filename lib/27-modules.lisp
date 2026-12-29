@@ -48,6 +48,11 @@
 (require 'condensation)
 
 (def $modules (make-hash-table))
+;; Custom capabilities: names REGISTERED by a module's (:provides CAP)
+;; clause. They extend the capability vocabulary that lib/22-guard.lisp's
+;; REQUIRE-CAPABILITY and WITH-CAPABILITIES check; defined here so
+;; DEFMODULE works without the guard library loaded.
+(def $custom-capabilities ())
 
 (defun $module-qualify (module name)
   "The stored symbol for NAME in MODULE: MODULE:NAME."
@@ -160,12 +165,20 @@ quadratic (renames x nodes) and dominated stdlib cold start."
           renames)
     h))
 
+;;; The forms whose quasiquote templates become code: SEXPR-RENAME qualifies
+;;; the module's names in them, so an expansion can call the module's own
+;;; functions (#795).
+
+(def $module-template-heads '(defmacro defexpr defvau macro fexpr vau $vau))
+
 (defun $module-rewrite (form module rmap)
   "Apply the module renames (RMAP: hash table, local -> stored) to
-references. QUOTE/QUASIQUOTE untouched. Thin wrapper over the SEXPR-RENAME
-kernel builtin -- the walk visits every AST node of every WITH-MODULE body,
-and the interpreted edition of it dominated stdlib cold start."
-  (sexpr-rename form rmap))
+references. Quoted data is untouched. In a quasiquote the unquoted
+expressions are renamed, and in a macro or operative the template's symbols
+too. Thin wrapper over the SEXPR-RENAME kernel builtin -- the walk visits
+every AST node of every WITH-MODULE body, and the interpreted edition of it
+dominated stdlib cold start."
+  (sexpr-rename form rmap $module-template-heads))
 
 (defvau with-module (x e)
   "(WITH-MODULE name form...) -- evaluate FORMs with definitions and
@@ -227,3 +240,8 @@ redefinition. Errors if the module or an exported binding is unknown."
 ;;; REQUIRE/PROVIDE's "module" (a load-once library unit); see
 ;;; lib/06-require.lisp's header.
 (provide 'modules)
+
+;; The dispatch vocabulary (lib/29, in the Prelude) stays flat; this only
+;; records its export list for introspection (issue #56).
+(defmodule protocols
+  (:export defprotocol definstance ref implements-p implements!))

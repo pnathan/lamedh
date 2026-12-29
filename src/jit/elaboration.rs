@@ -1,3 +1,4 @@
+use super::infer::Widen;
 use super::*;
 // ---------------------------------------------------------------------------
 // Elaboration = lowering + monomorphic type checking, in one pass.
@@ -5,9 +6,244 @@ use super::*;
 
 pub(super) type Scope = Vec<(String, Ty)>;
 
-/// Source of a plain lambda's (params, body) for on-demand call-site
-/// checking (#308) — backed by the environment in checker entry points.
-pub(super) type LambdaSource<'a> = &'a dyn Fn(&str) -> Option<(Vec<String>, Vec<LispVal>)>;
+/// Source of a callee's current lambda for on-demand call-site checking
+/// (#308) — backed by the environment in checker entry points. The lambda
+/// itself (not a copy of its parts) is returned so its identity can
+/// fingerprint a cached derivation (#702); [`lambda_parts`] gives the
+/// (params, body forms) the checker reads.
+pub(super) type CalleeSource<'a> = &'a dyn Fn(&str) -> Callee;
+
+/// What the checker may know about the value a call head names.
+#[derive(Clone, Debug)]
+pub enum Callee {
+    /// A lambda: its scheme can be derived from its body.
+    Lambda(crate::Shared<crate::Lambda>),
+    /// A macro, fexpr or `vau` operative: its operands are not code evaluated
+    /// once in the caller's scope, so they say nothing about types (#775,
+    /// #793).
+    Operative,
+    /// Anything else (unbound, a builtin, a native membrane, data).
+    Other,
+}
+
+impl Callee {
+    fn lambda(&self) -> Option<&crate::Lambda> {
+        match self {
+            Callee::Lambda(l) => Some(l),
+            _ => None,
+        }
+    }
+
+    /// Identity key for the per-run memo of dependency checks.
+    fn key(&self) -> usize {
+        match self {
+            Callee::Lambda(l) => crate::Shared::as_ptr(l) as usize,
+            Callee::Operative => 1,
+            Callee::Other => 0,
+        }
+    }
+
+    fn same(&self, other: &Callee) -> bool {
+        match (self, other) {
+            (Callee::Lambda(a), Callee::Lambda(b)) => crate::Shared::ptr_eq(a, b),
+            (Callee::Operative, Callee::Operative) | (Callee::Other, Callee::Other) => true,
+            _ => false,
+        }
+    }
+}
+
+/// The (params, body forms) of `lam` the checker derives a scheme from, or
+/// `None` when it has none (a `&rest` parameter, or an empty body).
+pub(super) fn lambda_parts(lam: &crate::Lambda) -> Option<(Vec<String>, Vec<LispVal>)> {
+    if lam.rest_param.is_some() {
+        return None;
+    }
+    let body_forms: Vec<LispVal> = match lam.body.as_ref() {
+        LispVal::Cons(c) if matches!(&c.car, LispVal::Symbol(s) if s.borrow().name == "PROGN") => {
+            let mut out = Vec::new();
+            let mut cur = &c.cdr;
+            while let LispVal::Cons(cell) = cur {
+                out.push(cell.car.clone());
+                cur = &cell.cdr;
+            }
+            out
+        }
+        other => vec![other.clone()],
+    };
+    if body_forms.is_empty() {
+        return None;
+    }
+    Some((lam.params.clone(), body_forms))
+}
+
+/// One name a derivation depended on, and what it read for it.
+pub(super) type Dep = (String, DepFp);
+
+/// What a derivation read for one callee name (#702).
+#[derive(Clone, Debug)]
+pub(super) enum DepFp {
+    /// The resolver's answer. A lambda is revalidated by pointer identity.
+    Callee(Callee),
+    /// A typed function, declared scheme or protocol of that name. Not
+    /// revalidated: the registry drops every entry naming it when any of
+    /// those changes (`Jit::forget_dependents`).
+    Registry,
+}
+
+/// A callee scheme derived through the resolver, kept across checker runs
+/// (#702). Valid while the registry is at `world` and every dep still
+/// resolves to the same lambda; see [`DeriveTrack`].
+#[derive(Clone, Debug)]
+pub(super) struct CachedScheme {
+    pub(super) scheme: Option<infer::Scheme>,
+    pub(super) deps: Rc<[Dep]>,
+    pub(super) world: u64,
+}
+
+/// The cross-run store of [`CachedScheme`]s, indexed by dependency so a
+/// change to one name drops only the entries that read it. The index is
+/// exact (each entry is listed once under each of its deps), and an entry
+/// found invalid is removed, so the store holds at most one entry per
+/// derived name.
+#[derive(Debug, Default)]
+pub(super) struct SchemeCache {
+    entries: HashMap<String, CachedScheme>,
+    by_dep: HashMap<String, std::collections::BTreeSet<String>>,
+}
+
+impl SchemeCache {
+    fn insert(&mut self, name: &str, entry: CachedScheme) {
+        self.remove(name);
+        for (d, _) in entry.deps.iter() {
+            self.by_dep
+                .entry(d.clone())
+                .or_default()
+                .insert(name.to_string());
+        }
+        self.entries.insert(name.to_string(), entry);
+    }
+
+    /// Drop the entry for `name`, if any, and its index registrations.
+    fn remove(&mut self, name: &str) {
+        if let Some(old) = self.entries.remove(name) {
+            for (d, _) in old.deps.iter() {
+                if let Some(keys) = self.by_dep.get_mut(d) {
+                    keys.remove(name);
+                    if keys.is_empty() {
+                        self.by_dep.remove(d);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Drop every entry that read `name`.
+    pub(super) fn forget(&mut self, name: &str) {
+        if let Some(keys) = self.by_dep.get(name).cloned() {
+            for k in keys {
+                self.remove(&k);
+            }
+        }
+    }
+
+    /// Drop every entry (a registry change every derivation may read).
+    pub(super) fn clear(&mut self) {
+        self.entries.clear();
+        self.by_dep.clear();
+    }
+}
+
+/// One callee derivation in flight: the names it resolved, and whether it
+/// read anything that depends on the enclosing context (an enclosing
+/// callee's in-flight assumption, or the top-level function's placeholder).
+struct Frame {
+    own: String,
+    deps: HashMap<String, DepFp>,
+    tainted: bool,
+}
+
+/// Cross-run caching of derived callee schemes (#702). Without it every
+/// `defun` re-derived the scheme of every transitive untyped callee from
+/// its body, which was most of stdlib load time.
+///
+/// A derived scheme is a function of (a) the typed registry, (b) the
+/// lambdas the resolver returned for every name it was asked about, and
+/// (c) the in-flight context: assumptions of enclosing callees and the
+/// placeholder of the function being checked. A result is stored only when
+/// it read nothing of (c) and its scheme is closed (every variable
+/// quantified), so it is independent of the run that produced it. It is
+/// reused only when (a) is unchanged (`world`, bumped by every registry
+/// mutation), each name in (b) still resolves to the identical lambda, and
+/// none of those names is in flight now (an assumption, or the function
+/// being checked), so a fresh derivation would read the same inputs.
+pub(super) struct DeriveTrack<'a> {
+    pub(super) cache: &'a RefCell<SchemeCache>,
+    pub(super) world: u64,
+    /// The function being checked, and its placeholder registry id.
+    pub(super) top: &'a str,
+    pub(super) top_id: usize,
+    frames: RefCell<Vec<Frame>>,
+    /// In-run deps of each `derived` memo entry; `None` when it was tainted.
+    meta: RefCell<HashMap<String, Option<Rc<[Dep]>>>>,
+    /// In-run memo of dep checks: whether `name` resolves now to the lambda
+    /// a cached entry recorded, keyed by (name, recorded lambda address).
+    seen: RefCell<HashMap<(String, usize), bool>>,
+}
+
+impl<'a> DeriveTrack<'a> {
+    pub(super) fn new(
+        cache: &'a RefCell<SchemeCache>,
+        world: u64,
+        top: &'a str,
+        top_id: usize,
+    ) -> Self {
+        DeriveTrack {
+            cache,
+            world,
+            top,
+            top_id,
+            frames: RefCell::new(Vec::new()),
+            meta: RefCell::new(HashMap::default()),
+            seen: RefCell::new(HashMap::default()),
+        }
+    }
+
+    fn taint_all(&self) {
+        for f in self.frames.borrow_mut().iter_mut() {
+            f.tainted = true;
+        }
+    }
+
+    /// An in-flight assumption for `name` was read: every derivation nested
+    /// inside `name`'s own depends on that context. `name`'s own frame does
+    /// not (its self-assumption is part of any fresh derivation of it).
+    fn taint_above(&self, name: &str) {
+        let mut frames = self.frames.borrow_mut();
+        match frames.iter().rposition(|f| f.own == name) {
+            Some(i) => {
+                for f in frames[i + 1..].iter_mut() {
+                    f.tainted = true;
+                }
+            }
+            None => {
+                for f in frames.iter_mut() {
+                    f.tainted = true;
+                }
+            }
+        }
+    }
+
+    /// Merge `deps` into the innermost frame. Outer frames receive them
+    /// when that frame finishes (its deps are merged on pop), so each
+    /// resolver answer is recorded once per frame.
+    fn add_deps(&self, deps: &[Dep]) {
+        if let Some(f) = self.frames.borrow_mut().last_mut() {
+            for (d, fp) in deps {
+                f.deps.entry(d.clone()).or_insert_with(|| fp.clone());
+            }
+        }
+    }
+}
 
 /// Elaboration context: read-only access to the signatures of all registered
 /// functions, so call sites can be type-checked (and self/forward references
@@ -15,6 +251,8 @@ pub(super) type LambdaSource<'a> = &'a dyn Fn(&str) -> Option<(Vec<String>, Vec<
 pub(super) struct Cx<'a> {
     pub(super) funcs: &'a [Rc<TypedFn>],
     pub(super) by_name: &'a HashMap<String, usize>,
+    /// Typed host intrinsics (#430): known typed callees with no registry id.
+    pub(super) hosts: &'a HashMap<String, Rc<super::host::HostFn>>,
     pub(super) structs: &'a HashMap<String, Rc<StructDef>>,
     /// Parametric nominals (0.3 HM generics), for construction rules.
     pub(super) generics: &'a HashMap<String, Rc<GenericDef>>,
@@ -45,7 +283,7 @@ pub(super) struct Cx<'a> {
     /// callee that is a plain lambda to its (params, body) so its scheme can
     /// be derived on demand instead of degrading the call to `Any`. `None` in
     /// codegen mode and in contexts with no environment access.
-    pub(super) resolver: Option<LambdaSource<'a>>,
+    pub(super) resolver: Option<CalleeSource<'a>>,
     /// Per-run memo of schemes derived through `resolver`. `None` records a
     /// callee that could not be derived (variadic, failed its own check, not
     /// a lambda) so it is not re-attempted; such calls stay gradual — the
@@ -59,6 +297,80 @@ pub(super) struct Cx<'a> {
     /// scheme is generalized *avoiding* these — see
     /// [`Infer::generalize_avoiding`].
     pub(super) avoid_gen: RefCell<Vec<u32>>,
+    /// Cross-run scheme cache for resolver-derived callees (#702); `None`
+    /// where the caller does not keep one.
+    pub(super) track: Option<DeriveTrack<'a>>,
+    /// Typed cons lists (issue: typed cons transform): whether this codegen
+    /// elaboration may build and take apart `(list T)`/`(pair A B)` values.
+    /// Set only for `defun-typed`, so plain `defun`/`defun*` auto-compilation
+    /// never changes tier because of it.
+    pub(super) lists: bool,
+    /// Slots proven to hold a non-empty list at the current point: the else
+    /// branch of `(if (null x) ...)` that never assigns `x`. `car` compiles
+    /// only on one of these (the interpreter's `(car nil)` is `NIL`, which a
+    /// typed element cannot hold).
+    pub(super) nonempty: RefCell<Vec<(usize, bool)>>,
+    /// Checking mode (#792): slots found to receive a value their type does
+    /// not cover (`setq`), or that code the checker cannot read may assign
+    /// (`eval`, an operative). The form that binds the slot is then checked
+    /// again with the variable as `any` ([`Cx::widening`]).
+    pub(super) reassigned: RefCell<Vec<usize>>,
+    /// The address of each `(make-array n)` form, with its element type.
+    pub(super) new_arrays: RefCell<Vec<(usize, Ty)>>,
+    /// Checking mode: what earlier attempts at the same code found.
+    pub(super) attempts: RefCell<Attempts>,
+}
+
+/// Code that binds variables, as a key for what was learned about them.
+#[derive(Clone)]
+pub(super) enum Site {
+    Function(String),
+    /// A form, identified by its address; holding it keeps that unique.
+    Form(LispVal),
+}
+
+impl Site {
+    fn form(form: &LispVal) -> Option<Site> {
+        matches!(form, LispVal::Cons(_)).then(|| Site::Form(form.clone()))
+    }
+
+    fn same(&self, other: &Site) -> bool {
+        match (self, other) {
+            (Site::Function(a), Site::Function(b)) => a == b,
+            (Site::Form(LispVal::Cons(a)), Site::Form(LispVal::Cons(b))) => {
+                crate::Shared::ptr_eq(a, b)
+            }
+            _ => false,
+        }
+    }
+}
+
+/// What the checker found out by checking code more than once (#792). It
+/// outlives the attempts, or nested repeats would multiply.
+#[derive(Default)]
+pub(super) struct Attempts {
+    /// The variables that must be `any`, by the code that binds them, and the
+    /// parameters among them whose external type must be too; the last entry
+    /// for a site counts.
+    widened: Vec<(Site, Widened)>,
+    /// The policy that accepts a function the default one rejects, or the
+    /// default if none does.
+    policy: HashMap<String, Widen>,
+    /// Parameters, by function and position, that a call from within the
+    /// function gave an unknown value although their type is specific.
+    open: Vec<(String, usize)>,
+    /// The memoized schemes that depend on a check in flight, oldest first.
+    tainted: Vec<String>,
+}
+
+type Widened = (Vec<usize>, Vec<usize>);
+
+impl Attempts {
+    fn widened(&self, site: Option<&Site>) -> Widened {
+        site.and_then(|s| self.widened.iter().rev().find(|(t, _)| s.same(t)))
+            .map(|(_, w)| w.clone())
+            .unwrap_or_default()
+    }
 }
 
 /// Issue #476: a `boxed` handle is inert cargo — the only operations that
@@ -85,7 +397,7 @@ impl Cx<'_> {
     /// checker and codegen mode, so a boxed operand is refused uniformly —
     /// and, for comparison, so no `Core::Cmp` node is ever built over it.
     fn reject_boxed_arith_cmp(&self, t: &Ty) -> Result<(), String> {
-        if matches!(self.walk(t), Ty::Boxed) {
+        if self.walk_with(t, |w| matches!(w, Ty::Boxed)) {
             return Err(BOXED_ARITH_CMP_MSG.to_string());
         }
         Ok(())
@@ -101,27 +413,22 @@ impl Cx<'_> {
         }
     }
 
-    /// Is `t` already known to be `float64` under the substitution?
+    /// Is `t` already known to be a float — `float64` or `float32` — under
+    /// the substitution?
     fn is_float(&self, t: &Ty) -> bool {
-        matches!(self.walk(t), Ty::Float64)
+        self.walk_with(t, |w| matches!(w, Ty::Float64 | Ty::Float32))
     }
 
-    /// A resolved operand type the EVALUATOR would reject for arithmetic /
-    /// numeric comparison (#322): known non-numerics fail the check early;
-    /// variables and Any stay gradual. Char is numeric (byte arithmetic).
-    fn known_non_numeric(w: &Ty) -> bool {
-        matches!(
-            w,
-            Ty::Str
-                | Ty::Symbol
-                | Ty::Bool
-                | Ty::List(_)
-                | Ty::Pair(_, _)
-                | Ty::Record(_, _)
-                | Ty::Struct(_)
-                | Ty::Variant(_)
-        )
+    /// Integer literal `n` as a constant of float type `ft` (issue #530 /
+    /// #425): `n as f64` for float64, `n as f32` for float32 — exactly the
+    /// conversion the evaluator's contagion applies to an integer operand.
+    fn float_lit(ft: &Ty, n: i64) -> Core {
+        match ft {
+            Ty::Float32 => Core::LitI(from_f32(n as f32) as i64),
+            _ => Core::LitF(n as f64),
+        }
     }
+
     /// Ground types that can never be a list: a `cons` onto one of these
     /// is a dotted pair, not a list extension.
     fn known_non_list(w: &Ty) -> bool {
@@ -129,6 +436,7 @@ impl Cx<'_> {
             w,
             Ty::Int64
                 | Ty::Float64
+                | Ty::Float32
                 | Ty::Bool
                 | Ty::Char
                 | Ty::Str
@@ -145,10 +453,74 @@ impl Cx<'_> {
     pub(super) fn unify(&self, a: &Ty, b: &Ty) -> Result<(), String> {
         self.infer.borrow_mut().unify(a, b)
     }
+    /// The type of a value that has one of two types ([`Infer::join`]).
+    fn join(&self, a: &Ty, b: &Ty) -> Result<Ty, String> {
+        self.infer.borrow_mut().join(a, b)
+    }
+
+    /// Pass arguments of types `args` to parameters of types `params`. If a
+    /// type variable met one constructor of a variant and then its sibling,
+    /// all constructors are read as their variant instead.
+    fn pass_args(&self, name: &str, args: &[Ty], params: &[Ty]) -> Result<(), String> {
+        let mut inf = self.infer.borrow_mut();
+        let Err(e) = inf.unify_args(args, params) else {
+            return Ok(());
+        };
+        let wide: Vec<Ty> = args.iter().map(|a| inf.widen_deep(a)).collect();
+        inf.unify_args(&wide, params)
+            .map_err(|_| format!("in call to `{name}`: {e}"))
+    }
+
+    /// [`Cx::pass_args`] of the argument forms `args`.
+    fn elab_args(
+        &self,
+        name: &str,
+        args: &[LispVal],
+        params: &[Ty],
+        scope: &mut Scope,
+        max: &mut usize,
+    ) -> Result<(), String> {
+        let mut tys = Vec::with_capacity(args.len());
+        for a in args {
+            tys.push(self.elab(a, scope, max)?.1);
+        }
+        self.pass_args(name, &tys, params)
+    }
+
+    /// [`Cx::elab_args`] for a call of `name`, a function that is being checked.
+    /// An unknown value passed for a parameter of a specific type makes that
+    /// parameter `any`: the function is then checked again ([`Cx::widening`]).
+    fn elab_recursive_args(
+        &self,
+        name: &str,
+        args: &[LispVal],
+        params: &[Ty],
+        scope: &mut Scope,
+        max: &mut usize,
+    ) -> Result<(), String> {
+        let mut tys = Vec::with_capacity(args.len());
+        for a in args {
+            tys.push(self.elab(a, scope, max)?.1);
+        }
+        self.pass_args(name, &tys, params)?;
+        let inf = self.infer.borrow();
+        for (i, (a, p)) in tys.iter().zip(params).enumerate() {
+            if inf.loses_any(a, p) {
+                self.attempts.borrow_mut().open.push((name.to_string(), i));
+            }
+        }
+        Ok(())
+    }
+
     /// Read a type's current representative under the substitution (for
     /// diagnostics; may still be a variable).
     pub(super) fn walk(&self, t: &Ty) -> Ty {
         self.infer.borrow().walk(t)
+    }
+    /// Test the representative of `t` against `f` without cloning it.
+    pub(super) fn walk_with<R>(&self, t: &Ty, f: impl FnOnce(&Ty) -> R) -> R {
+        let inf = self.infer.borrow();
+        f(inf.walk_ref(t))
     }
     /// Resolve a type to a concrete type, erroring if it is still ambiguous.
     pub(super) fn resolve(&self, t: &Ty) -> Result<Ty, String> {
@@ -164,6 +536,8 @@ impl Cx<'_> {
         match form {
             LispVal::Number(n) => Ok((Core::LitI(*n), Ty::Int64)),
             LispVal::Float(f) => Ok((Core::LitF(*f), Ty::Float64)),
+            // A float32 literal is its word: the `f32` bits in the low half.
+            LispVal::Float32(f) => Ok((Core::LitI(from_f32(*f) as i64), Ty::Float32)),
             LispVal::Symbol(s) => {
                 let name = &s.borrow().name;
                 if name == "TRUE" {
@@ -181,7 +555,14 @@ impl Cx<'_> {
                     None if self.checking && name == "T" => Ok((Core::LitI(1), Ty::Bool)),
                     // A free symbol in checker mode is some global we don't track
                     // — the gradual frontier (`Any`). The codegen path rejects it.
-                    None if self.checking => Ok((Core::LitI(0), Ty::Any)),
+                    None if self.checking => {
+                        // `eval` as a value may be called, and it runs in the
+                        // caller's scope (#792).
+                        if name == "EVAL" {
+                            self.may_assign_any(scope);
+                        }
+                        Ok((Core::LitI(0), Ty::Any))
+                    }
                     None => Err(format!("unbound variable: {name}")),
                 }
             }
@@ -190,13 +571,28 @@ impl Cx<'_> {
             LispVal::String(_) if self.checking => Ok((Core::LitI(0), Ty::Str)),
             LispVal::Char(_) if self.checking => Ok((Core::LitI(0), Ty::Char)),
             LispVal::Nil if self.checking => Ok((Core::LitI(0), Ty::List(Box::new(self.fresh())))),
-            LispVal::Cons { .. } => {
+            // Typed cons lists: `NIL` is the empty list, word 0.
+            LispVal::Nil if self.lists => Ok((Core::LitI(0), Ty::List(Box::new(self.fresh())))),
+            LispVal::Cons(_) => {
                 let items = list_to_vec(form);
                 let head = match items.first() {
-                    Some(LispVal::Symbol(s)) => s.borrow().name.clone(),
+                    Some(LispVal::Symbol(s)) => unaliased_head(&s.borrow().name),
+                    // `((lambda (x) ...) a)` and other computed operators: the
+                    // callee's type is not tracked, so the call is gradual.
+                    Some(_) if self.checking => {
+                        for part in &items {
+                            self.elab(part, scope, max)?;
+                        }
+                        return Ok((Core::LitI(0), Ty::Any));
+                    }
                     _ => return Err("typed core: call head must be a symbol".to_string()),
                 };
                 let args = &items[1..];
+                // Small numeric predicates/successors lower to their Core
+                // equivalent before dispatch (#427), in both modes.
+                if let Some(d) = lower_small_numeric(&head, args) {
+                    return self.elab(&d, scope, max);
+                }
                 match head.as_str() {
                     // `quotient` is the evaluator's classic name for `/` (the
                     // same builtin); `remainder`/`rem` are its truncated
@@ -214,13 +610,13 @@ impl Cx<'_> {
                     // typed body using ordinary `let`/`progn` reaches the native
                     // tier instead of stalling at CHECKED. `LET-TYPED` stays as the
                     // explicit-annotation spelling; it and `LET` share `elab_let`.
-                    // `elab_let` binds sequentially, each init seeing the
-                    // bindings before it: exactly `let*` (#513). `let*` takes
-                    // only the evaluator's shapes (#522); see `check_let_star`.
-                    "LET" | "LET-TYPED" => self.elab_let(args, false, scope, max),
+                    // `let` binds in parallel, `let*` and `let-typed`
+                    // sequentially (#789). `let*` takes only the evaluator's shapes (#522);
+                    // see `check_let_star`.
+                    "LET" | "LET-TYPED" => self.elab_let(&head, args, false, scope, max),
                     "LET*" => {
                         check_let_star(args)?;
-                        self.elab_let(args, false, scope, max)
+                        self.elab_let("LET*", args, false, scope, max)
                     }
                     "PROGN" => self.elab_body(args, scope, max),
                     // `setq`/`while`/`for` compile natively when they only touch
@@ -243,7 +639,11 @@ impl Cx<'_> {
                     "DOTIMES" if !self.checking => self.elab_dotimes(args, scope, max),
                     "CHAR-CODE" => self.elab_char_code(args, scope, max),
                     "CODE-CHAR" => self.elab_code_char(args, scope, max),
-                    "ARRAY" | "MAKE-ARRAY" => self.elab_array_new(args, scope, max),
+                    "ARRAY" | "MAKE-ARRAY" => {
+                        let made = self.elab_array_new(args, false, scope, max)?;
+                        self.note_new_array(form, &made.1);
+                        Ok(made)
+                    }
                     "FETCH" | "AREF" => self.elab_fetch(args, scope, max),
                     "STORE" | "ASET" => self.elab_store(args, scope, max),
                     "ARRAY-LENGTH*" => self.elab_array_len(args, scope, max),
@@ -252,8 +652,8 @@ impl Cx<'_> {
                     // when an operand is boxed; otherwise they fall through
                     // to the same call path they'd have reached with no
                     // dispatch entry at all (see each `elab_*`'s doc comment).
-                    "EQUAL" => self.elab_equal(args, scope, max),
-                    "HASH-CODE" => self.elab_hash_code(args, scope, max),
+                    "EQUAL" => self.in_place(form, self.elab_equal(args, scope, max)),
+                    "HASH-CODE" => self.in_place(form, self.elab_hash_code(args, scope, max)),
                     // Unary float intrinsics ("fix the language"): compile to
                     // native. Codegen-only (`!checking`) so checking keeps the
                     // permissive declared schemes from lib/28-types.lisp (arg
@@ -298,6 +698,7 @@ impl Cx<'_> {
                         self.elab_funary(FUnOp::Round, Ty::Int64, args, scope, max)
                     }
                     "FLOAT" if !self.checking => self.elab_float(args, scope, max),
+                    "FLOAT32" if !self.checking => self.elab_float32(args, scope, max),
                     // Bitwise ops on int64 ("fix the language"): compile to
                     // native. Variadic AND/OR/XOR fold into nested `Bin`s;
                     // `ash` compiles only for a compile-time in-range constant
@@ -374,13 +775,37 @@ impl Cx<'_> {
                     // Fortran `SUM` (addition order unspecified — see
                     // `Core::ArraySum`'s doc comment). Codegen-only, same
                     // discipline as the elementwise family above.
-                    "ARRAY-SUM" if !self.checking => self.elab_array_sum(args, scope, max),
-                    "ARRAY-DOT" if !self.checking => self.elab_array_dot(args, scope, max),
+                    "ARRAY-SUM" | "ARRAY-DOT" if !self.checking => {
+                        let reduced = if head == "ARRAY-SUM" {
+                            self.elab_array_sum(args, scope, max)?
+                        } else {
+                            self.elab_array_dot(args, scope, max)?
+                        };
+                        self.note_elem(form, &reduced.1);
+                        Ok(reduced)
+                    }
                     // Checker-only forms (#162): list/pair processing + `quote`/
                     // `cond`/`when` whose `elab_*` emit only a placeholder
                     // `Core::LitI(0)` for type purposes — they typecheck untyped
                     // `defun` bodies but must NOT reach codegen (they would
                     // miscompile to literal 0), so they stay gated on `checking`.
+                    // Typed cons lists (defun-typed only): real cells.
+                    "CONS" if self.lists => self.in_place(form, self.elab_tcons(args, scope, max)),
+                    "CAR" | "FIRST" if self.lists => {
+                        self.in_place(form, self.elab_tcar(args, scope, max))
+                    }
+                    "CDR" | "REST" if self.lists => {
+                        self.in_place(form, self.elab_tcdr(args, scope, max))
+                    }
+                    "NULL" | "ENDP" if self.lists => {
+                        self.in_place(form, self.elab_tnull(args, CmpOp::Eq, scope, max))
+                    }
+                    "CONSP" if self.lists => {
+                        self.in_place(form, self.elab_tnull(args, CmpOp::Ne, scope, max))
+                    }
+                    "QUOTE" if self.lists && matches!(args, [LispVal::Nil]) => {
+                        Ok((Core::LitI(0), Ty::List(Box::new(self.fresh()))))
+                    }
                     "CONS" if self.checking => self.elab_cons(args, scope, max),
                     "CAR" | "FIRST" if self.checking => self.elab_car(args, scope, max),
                     "CDR" | "REST" if self.checking => self.elab_cdr(args, scope, max),
@@ -400,10 +825,29 @@ impl Cx<'_> {
                     }
                     "MIN" | "MAX" if self.checking => self.elab_min_max(args, scope, max),
                     "QUOTE" if self.checking => self.elab_quote(args),
+                    // #425: a one-argument float intrinsic on a float32 is
+                    // float32; on anything else it is the declared
+                    // `(-> (any) float64)` of lib/28-types.lisp.
+                    "SQRT" | "SIN" | "COS" | "TAN" | "EXP" | "LOG"
+                        if self.checking && args.len() == 1 =>
+                    {
+                        let (_, t) = self.elab(&args[0], scope, max)?;
+                        let rt = if self.walk(&t) == Ty::Float32 {
+                            Ty::Float32
+                        } else {
+                            Ty::Float64
+                        };
+                        Ok((Core::LitI(0), rt))
+                    }
                     "COND" if self.checking => self.elab_cond(args, scope, max),
                     "CASE" if self.checking => self.elab_case_check(args, scope, max),
                     "VARIANT-CASE" if self.checking => self.elab_variant_case(args, scope, max),
                     "WHEN" | "UNLESS" if self.checking => self.elab_when(args, scope, max),
+                    "SETQ" if self.checking => self.elab_setq_check(args, scope, max),
+                    _ if self.checking => match self.elab_scoped_form(&head, args, scope, max)? {
+                        Some(res) => Ok(res),
+                        None => self.elab_call(&head, args, scope, max),
+                    },
                     _ => self.elab_call(&head, args, scope, max),
                 }
             }
@@ -468,18 +912,26 @@ impl Cx<'_> {
             let (a, ta) = self.elab(&args[0], scope, max)?;
             self.reject_boxed_arith_cmp(&ta)?;
             if self.checking {
-                return Ok((Core::LitI(0), self.walk(&ta)));
+                return self.numeric_result(op, &[ta], false);
             }
             if matches!(bop, BinOp::Sub) {
-                // negate: (- x) => (0 - x)
+                // negate: (- x) => (zero - x), where `zero` is `0` for int64
+                // and `-0.0` for float64. `-0.0 - x` is IEEE negation for
+                // every x (`0.0 - 0.0` would turn `(- 0.0)` into `+0.0`; the
+                // evaluator gives `-0.0`).
                 let rt = self
                     .resolve(&ta)
                     .map_err(|_| format!("`{op}`: cannot infer operand type"))?;
                 let num = rt
                     .as_num()
                     .ok_or_else(|| format!("`{op}` expects a numeric operand, got {rt:?}"))?;
+                let zero = match num {
+                    NumTy::F => Core::LitF(-0.0),
+                    NumTy::F32 => Core::LitI(from_f32(-0.0) as i64),
+                    NumTy::I => Core::LitI(0),
+                };
                 return Ok((
-                    Core::Bin(num.into(), BinOp::Sub, Box::new(Core::LitI(0)), Box::new(a)),
+                    Core::Bin(num.into(), BinOp::Sub, Box::new(zero), Box::new(a)),
                     rt,
                 ));
             }
@@ -505,6 +957,8 @@ impl Cx<'_> {
         };
         let (mut acc, mut ty) = self.elab(&args[0], scope, max)?;
         self.reject_boxed_arith_cmp(&ty)?;
+        // Checking mode: some operand so far is `any`.
+        let mut unknown = false;
         // The operands so far while they are ALL int literals (else `None`):
         // a later `float64` operand re-elaborates this prefix as floats.
         let mut lit_prefix: Option<Vec<i64>> = Self::int_literal(&args[0]).map(|n| vec![n]);
@@ -516,17 +970,19 @@ impl Cx<'_> {
                 && self.is_float(&ty)
                 && let Some(n) = lit
             {
-                (b, tb) = (Core::LitF(n as f64), Ty::Float64);
+                let ft = self.walk(&ty);
+                (b, tb) = (Self::float_lit(&ft, n), ft);
             } else if coerces
                 && self.is_float(&tb)
                 && let Some(ns) = lit_prefix.take()
             {
-                let f = |n: i64| Box::new(Core::LitF(n as f64));
-                acc = Core::LitF(ns[0] as f64);
+                let ft = self.walk(&tb);
+                let k: NumKind = ft.as_num().expect("a float type is numeric").into();
+                acc = Self::float_lit(&ft, ns[0]);
                 for n in &ns[1..] {
-                    acc = Core::Bin(NumKind::F, bop, Box::new(acc), f(*n));
+                    acc = Core::Bin(k, bop, Box::new(acc), Box::new(Self::float_lit(&ft, *n)));
                 }
-                ty = Ty::Float64;
+                ty = ft;
             }
             lit_prefix = match (lit_prefix.take(), lit) {
                 (Some(mut ns), Some(n)) if !self.is_float(&tb) => {
@@ -535,6 +991,13 @@ impl Cx<'_> {
                 }
                 _ => None,
             };
+            if self.checking && (self.is_any(&ty) || self.is_any(&tb)) {
+                unknown = true;
+                if self.is_any(&ty) {
+                    ty = tb;
+                }
+                continue;
+            }
             if self.unify(&ty, &tb).is_err() {
                 return Err(format!(
                     "`{op}` operands disagree: {:?} vs {:?}",
@@ -564,18 +1027,36 @@ impl Cx<'_> {
             acc = Core::Bin(num.into(), bop, Box::new(acc), Box::new(b));
         }
         if self.checking {
-            let w = self.walk(&ty);
-            // #322: the evaluator rejects non-numeric operands at runtime;
-            // reject the KNOWN cases statically ((+ "a" "b") was `string`).
-            if Self::known_non_numeric(&w) {
-                return Err(format!(
-                    "`{op}` expects numeric operands, got {}",
-                    super::ty_name(&w)
-                ));
-            }
-            return Ok((Core::LitI(0), w));
+            return self.numeric_result(op, &[ty], unknown);
         }
         Ok((acc, ty))
+    }
+
+    fn is_any(&self, t: &Ty) -> bool {
+        self.walk_with(t, |w| matches!(w, Ty::Any))
+    }
+
+    /// Checking mode: the type of an arithmetic form whose operands, already
+    /// unified, have the types `tys`. The evaluator rejects anything but
+    /// numbers (#322), so a type variable among them stands for a number from
+    /// here on (#792). With an operand that is `any` (`unknown`) the result is
+    /// `any`: it may be a float, and then the result is one too.
+    fn numeric_result(&self, op: &str, tys: &[Ty], unknown: bool) -> Result<(Core, Ty), String> {
+        let wanted = match op {
+            "<" | ">" | "<=" | ">=" | "=" | "/=" => "comparable (numeric or char)",
+            _ => "numeric",
+        };
+        for t in tys {
+            let numeric = self.infer.borrow_mut().require_numeric(t);
+            numeric.map_err(|_| {
+                format!(
+                    "`{op}` expects {wanted} operands, got {}",
+                    super::ty_name(&self.walk(t))
+                )
+            })?;
+        }
+        let ty = if unknown { Ty::Any } else { self.walk(&tys[0]) };
+        Ok((Core::LitI(0), ty))
     }
 
     fn elab_cmp(
@@ -591,16 +1072,27 @@ impl Cx<'_> {
         let (mut a, mut ta) = self.elab(&args[0], scope, max)?;
         let (mut b, mut tb) = self.elab(&args[1], scope, max)?;
         // Issue #530: an integer literal compared with a `float64` operand is
-        // the float constant `n as f64` — the evaluator's own mixed-operand
-        // comparison (`as_f64` on both sides), so the result is unchanged.
+        // the float constant `n as f64`, which is the evaluator's mixed-operand
+        // comparison only when the conversion is exact (issue #516: the
+        // evaluator compares exactly). Beyond 2^53 the literal stays an
+        // `int64`, the operands disagree, and the form is rejected.
+        // A float32 operand (issue #425): exact only up to 2^24.
+        let exact = |ft: &Ty, n: i64| {
+            let bits = if *ft == Ty::Float32 { 24 } else { 53 };
+            n.unsigned_abs() <= 1 << bits
+        };
         if let Some(n) = Self::int_literal(&args[1])
             && self.is_float(&ta)
+            && exact(&self.walk(&ta), n)
         {
-            (b, tb) = (Core::LitF(n as f64), Ty::Float64);
+            let ft = self.walk(&ta);
+            (b, tb) = (Self::float_lit(&ft, n), ft);
         } else if let Some(n) = Self::int_literal(&args[0])
             && self.is_float(&tb)
+            && exact(&self.walk(&tb), n)
         {
-            (a, ta) = (Core::LitF(n as f64), Ty::Float64);
+            let ft = self.walk(&tb);
+            (a, ta) = (Self::float_lit(&ft, n), ft);
         }
         // #476: reject before unify/resolve so no `Core::Cmp` is ever built
         // over a boxed operand — two distinct handles can alias the same
@@ -608,7 +1100,8 @@ impl Cx<'_> {
         // merely disallowed.
         self.reject_boxed_arith_cmp(&ta)?;
         self.reject_boxed_arith_cmp(&tb)?;
-        if self.unify(&ta, &tb).is_err() {
+        let unknown = self.checking && (self.is_any(&ta) || self.is_any(&tb));
+        if !unknown && self.unify(&ta, &tb).is_err() {
             return Err(format!(
                 "`{op}` operands disagree: {:?} vs {:?}",
                 self.walk(&ta),
@@ -616,15 +1109,11 @@ impl Cx<'_> {
             ));
         }
         // Checker mode: comparison is `bool`; known non-comparable operand
-        // kinds are rejected like the evaluator would at runtime (#322).
+        // kinds are rejected like the evaluator would at runtime (#322), and
+        // a type variable stands for a number or char from here on (#792).
         if self.checking {
-            let w = self.walk(&ta);
-            if Self::known_non_numeric(&w) {
-                return Err(format!(
-                    "`{op}` expects comparable (numeric or char) operands, got {}",
-                    super::ty_name(&w)
-                ));
-            }
+            let tys: &[Ty] = if unknown { &[ta, tb] } else { &[ta] };
+            self.numeric_result(op, tys, false)?;
             return Ok((Core::LitI(0), Ty::Bool));
         }
         let rt = self
@@ -744,10 +1233,10 @@ impl Cx<'_> {
         max: &mut usize,
     ) -> Result<(Core, Ty), String> {
         if args.len() != 3 {
-            return Err(format!(
-                "`if` expects (if cond then else), got {} args",
-                args.len()
-            ));
+            return Err(
+                "IF takes exactly three operands (test then else); for one arm use WHEN or UNLESS"
+                    .to_string(),
+            );
         }
         let (c, tc) = self.elab(&args[0], scope, max)?;
         // Checker mode follows Lisp truthiness: any condition is allowed. The
@@ -759,9 +1248,16 @@ impl Cx<'_> {
             ));
         }
         let saved = scope.len();
-        let (t, tt) = self.elab(&args[1], scope, max)?;
+        // Typed cons lists: `(if (null x) a b)` proves `x` non-empty in `b`
+        // (and `(if (consp x) a b)` / `(if (not (null x)) a b)` in `a`).
+        let fact = if self.lists {
+            self.nonempty_fact(&args[0], scope)
+        } else {
+            None
+        };
+        let (t, tt) = self.with_fact(fact.filter(|f| f.1), &args[1], scope, max)?;
         scope.truncate(saved);
-        let (e, te) = self.elab(&args[2], scope, max)?;
+        let (e, te) = self.with_fact(fact.filter(|f| !f.1), &args[2], scope, max)?;
         scope.truncate(saved);
         // `nil` is also false (#505): a branch ending in `nil` meeting a
         // `bool` branch is that boolean's false, not a heterogeneous `any`.
@@ -842,29 +1338,288 @@ impl Cx<'_> {
                 return Ok(Ty::Any);
             }
         }
-        if self.unify(lty, rty).is_err() {
-            return Err(format!(
+        let disagree = || {
+            format!(
                 "{disagreement}: {:?} vs {:?}",
                 self.walk(lty),
                 self.walk(rty)
-            ));
+            )
+        };
+        if self.checking {
+            return self.join(lty, rty).map_err(|_| disagree());
         }
-        // An `any` branch makes the join `any` whichever side it is on
-        // (#505): `unify` absorbs it without binding, so returning the other
-        // side would let the gradual branch vanish (`(if p nil (eval x))`
-        // typing as `(list a)`).
-        if matches!(self.walk(rty), Ty::Any) {
-            return Ok(Ty::Any);
+        if self.unify(lty, rty).is_err() {
+            return Err(disagree());
         }
         Ok(self.walk(lty))
     }
 
+    /// `form` is `LET`, `LET-TYPED` or `LET*`. `LET` binds in parallel: every
+    /// init is elaborated in the scope outside the form, so it never sees a
+    /// sibling (#789). The other two bind sequentially, each init seeing the
+    /// bindings before it.
+    ///
+    /// Either way each binding gets its own fresh slot and the inits run in
+    /// order, so a parallel `let` needs no temporaries: binding `a` never
+    /// overwrites the outer `a` that a later init reads. Only the *name* has to
+    /// stay hidden until every init is elaborated.
+    ///
     /// `stmt`: the `let`'s value is discarded, so its last body form is
     /// elaborated in statement mode too (#513) — see [`Self::elab_stmt`].
     fn elab_let(
         &self,
+        form: &str,
         args: &[LispVal],
         stmt: bool,
+        scope: &mut Scope,
+        max: &mut usize,
+    ) -> Result<(Core, Ty), String> {
+        let site = args.first().and_then(Site::form);
+        self.widening(site, &[], scope, |widened, scope| {
+            self.elab_let_once(form, args, stmt, widened, scope, max)
+        })
+    }
+
+    /// Run `check`, which binds slots from `scope.len()` on and gives those at
+    /// the offsets it is passed the type `any`. If the code it checks turns out
+    /// to put a value of another type in one of them ([`Cx::reassigned`]), run
+    /// it again with that one added. In codegen mode it runs once.
+    ///
+    /// The slots found are kept under `site`, so a second visit of the same
+    /// code starts with them: each variable costs one repeat, not one for every
+    /// repeat of the forms around it.
+    ///
+    /// `params` are the parameters if the slots are a function's. What the
+    /// body demands of a widened one on entry is lost, so if it demands
+    /// anything the function's type must not claim that it takes any type.
+    fn widening<R>(
+        &self,
+        site: Option<Site>,
+        params: &[(String, Ty)],
+        scope: &mut Scope,
+        mut check: impl FnMut(&[usize], &mut Scope) -> Result<R, String>,
+    ) -> Result<R, String> {
+        let base = scope.len();
+        let (mut widened, mut demanded) = self.attempts.borrow().widened(site.as_ref());
+        loop {
+            let mark = self.infer.borrow().mark();
+            let derived = self.attempts.borrow().tainted.len();
+            for i in &demanded {
+                self.infer.borrow_mut().absorb_any(&params[*i].1);
+            }
+            let out = check(&widened, scope);
+            let mut own: Vec<usize> = Vec::new();
+            self.reassigned.borrow_mut().retain(|slot| {
+                let mine = *slot >= base;
+                if mine {
+                    own.push(*slot - base);
+                }
+                !mine
+            });
+            own.retain(|i| !widened.contains(i));
+            let mut open: Vec<usize> = Vec::new();
+            if let Some(Site::Function(name)) = &site {
+                self.attempts.borrow_mut().open.retain(|(f, i)| {
+                    if f == name {
+                        open.push(*i);
+                    }
+                    f != name
+                });
+            }
+            open.retain(|i| !demanded.contains(i));
+            if own.is_empty() && open.is_empty() {
+                return out;
+            }
+            own.extend(open.iter().filter(|i| !widened.contains(i)));
+            demanded.extend(open);
+            demanded.extend(own.iter().filter(|i| {
+                params
+                    .get(**i)
+                    .is_some_and(|(_, t)| out.is_err() || !self.infer.borrow().unconstrained(t))
+            }));
+            scope.truncate(base);
+            self.forget_since(mark, derived);
+            widened.extend(own);
+            if let Some(site) = &site {
+                self.attempts
+                    .borrow_mut()
+                    .widened
+                    .push((site.clone(), (widened.clone(), demanded.clone())));
+            }
+        }
+    }
+
+    /// Undo what was learned since the inference state was at `mark` and
+    /// `derived` schemes were tainted. A scheme that depends on nothing in
+    /// flight stays good.
+    fn forget_since(&self, mark: usize, derived: usize) {
+        self.infer.borrow_mut().rollback(mark);
+        let mut memo = self.derived.borrow_mut();
+        for name in self.attempts.borrow_mut().tainted.drain(derived..) {
+            memo.remove(&name);
+        }
+    }
+
+    /// Run `check`, the check of the function `name`, under each policy for
+    /// variables that meet a lone constructor ([`Widen`]) until one accepts it.
+    /// The error is the first one's.
+    pub(super) fn with_widen_policies<R>(
+        &self,
+        name: &str,
+        check: impl Fn() -> Result<R, String>,
+    ) -> Result<R, String> {
+        let known = self.attempts.borrow().policy.get(name).copied();
+        let policies = match &known {
+            Some(p) => std::slice::from_ref(p),
+            None => &[Widen::Params, Widen::Nothing, Widen::All][..],
+        };
+        let (saved, met) = {
+            let mut inf = self.infer.borrow_mut();
+            (inf.widen_vars, std::mem::take(&mut inf.met_ctor))
+        };
+        let mark = self.infer.borrow().mark();
+        let derived = self.attempts.borrow().tainted.len();
+        let mut first = None;
+        let mut out = None;
+        for p in policies {
+            if first.is_some() {
+                self.forget_since(mark, derived);
+            }
+            self.infer.borrow_mut().widen_vars = *p;
+            match check() {
+                Ok(r) => {
+                    out = Some((r, *p));
+                    break;
+                }
+                Err(e) => {
+                    first.get_or_insert(e);
+                }
+            }
+            if !self.infer.borrow().met_ctor {
+                break;
+            }
+        }
+        let mut inf = self.infer.borrow_mut();
+        inf.widen_vars = saved;
+        inf.met_ctor = met;
+        if known.is_none() && first.is_some() {
+            let p = out.as_ref().map_or(Widen::Params, |(_, p)| *p);
+            self.attempts
+                .borrow_mut()
+                .policy
+                .insert(name.to_string(), p);
+        }
+        match out {
+            Some((r, _)) => Ok(r),
+            None => Err(first.unwrap_or_default()),
+        }
+    }
+
+    /// Checking mode: the type of `body` in `scope` extended with `vars`.
+    fn elab_with_vars(
+        &self,
+        site: Option<Site>,
+        vars: &[(String, Ty)],
+        body: &[LispVal],
+        scope: &mut Scope,
+    ) -> Result<Ty, String> {
+        let params = match site {
+            Some(Site::Function(_)) => vars,
+            _ => &[],
+        };
+        self.widening(site, params, scope, |widened, scope| {
+            let base = scope.len();
+            scope.extend(vars.iter().cloned());
+            for i in widened {
+                scope[base + i].1 = Ty::Any;
+            }
+            let mut max = scope.len();
+            let (_, ty) = self.elab_body(body, scope, &mut max)?;
+            scope.truncate(base);
+            Ok(ty)
+        })
+    }
+
+    /// The type of the body of the function `name`, whose parameters have the
+    /// given types.
+    pub(super) fn elab_function_body(
+        &self,
+        name: &str,
+        params: &[(String, Ty)],
+        body: &[LispVal],
+    ) -> Result<Ty, String> {
+        let site = Site::Function(name.to_string());
+        let outer = self.infer.borrow().params.len();
+        self.infer
+            .borrow_mut()
+            .params
+            .extend(params.iter().filter_map(|(_, t)| match t {
+                Ty::Var(v) => Some(*v),
+                _ => None,
+            }));
+        let out = self.elab_with_vars(Some(site), params, body, &mut Scope::new());
+        self.infer.borrow_mut().params.truncate(outer);
+        out
+    }
+
+    /// Any variable of `scope` may be assigned by code the checker does not
+    /// read.
+    fn may_assign_any(&self, scope: &Scope) {
+        self.reassigned
+            .borrow_mut()
+            .extend((0..scope.len()).filter(|s| !matches!(scope[*s].1, Ty::Any)));
+    }
+
+    /// Every variable of `scope` that `form` mentions may be assigned by code
+    /// the checker does not read.
+    fn may_assign(&self, form: &LispVal, scope: &Scope) {
+        let mut cur = form;
+        while let LispVal::Cons(c) = cur {
+            self.may_assign(&c.car, scope);
+            cur = &c.cdr;
+        }
+        if let LispVal::Symbol(s) = cur {
+            let name = &s.borrow().name;
+            if let Some(slot) = scope.iter().rposition(|(n, _)| n == name)
+                && !matches!(scope[slot].1, Ty::Any)
+            {
+                self.reassigned.borrow_mut().push(slot);
+            }
+        }
+    }
+
+    /// Checking-mode `(setq x e)` (#792): the value must be of the variable's
+    /// type, else the variable has no one type and is `any`.
+    fn elab_setq_check(
+        &self,
+        args: &[LispVal],
+        scope: &mut Scope,
+        max: &mut usize,
+    ) -> Result<(Core, Ty), String> {
+        let [LispVal::Symbol(s), value] = args else {
+            self.elab_under(Vec::new(), args, scope, max)?;
+            args.iter().for_each(|a| self.may_assign(a, scope));
+            return Ok((Core::LitI(0), Ty::Any));
+        };
+        let (_, tv) = self.elab(value, scope, max)?;
+        let name = &s.borrow().name;
+        if let Some(slot) = scope.iter().rposition(|(n, _)| n == name) {
+            let ty = scope[slot].1.clone();
+            if !self.infer.borrow_mut().assign(&tv, &ty) {
+                self.reassigned.borrow_mut().push(slot);
+            }
+        }
+        // The value is `any`, not `tv`: an assignment is mostly an effect, and
+        // the arms of an effect-only `if` need not agree.
+        Ok((Core::LitI(0), Ty::Any))
+    }
+
+    fn elab_let_once(
+        &self,
+        form: &str,
+        args: &[LispVal],
+        stmt: bool,
+        widened: &[usize],
         scope: &mut Scope,
         max: &mut usize,
     ) -> Result<(Core, Ty), String> {
@@ -876,9 +1631,11 @@ impl Cx<'_> {
         if body.is_empty() {
             return Err("`let-typed` needs a body".to_string());
         }
+        let parallel = form == "LET";
         let saved = scope.len();
+        let mut hidden: Vec<(usize, String)> = Vec::new();
         let mut writes: Vec<(usize, Core, Ty)> = Vec::with_capacity(bindings.len());
-        for b in &bindings {
+        for (at, b) in bindings.iter().enumerate() {
             let parts = list_to_vec(b);
             // Two binding shapes: `(name type init)` pins the type explicitly,
             // `(name init)` leaves it to be inferred from the initializer
@@ -892,18 +1649,26 @@ impl Cx<'_> {
                 }
                 [LispVal::Symbol(n), init] => (n.borrow().name.clone(), None, init),
                 _ => {
-                    return Err(
-                        "`let-typed` binding must be (name type init) or (name init)".to_string(),
-                    );
+                    return Err(binding_shape_error(form, b));
                 }
             };
-            let (init_core, init_ty) = self.elab(init, scope, max)?;
+            let (init_core, init_ty) = match new_array_args(init) {
+                Some(size) if self.compiles_defun() => {
+                    let (before, after) = (&bindings[..at], &bindings[at + 1..]);
+                    let hidden = if parallel { before } else { &[] };
+                    let filled = matches!(size.as_slice(), [n]
+                        if fills_first(&name, n, hidden, after, body));
+                    self.elab_array_new(&size, filled, scope, max)?
+                }
+                _ => self.elab(init, scope, max)?,
+            };
             // An explicit annotation is a principal-type pin: unify it with the
             // inferred initializer type (must agree). Omitting it makes a fresh
             // variable that the initializer constrains — the inference path.
             let ty = match declared {
+                _ if widened.contains(&writes.len()) => Ty::Any,
                 Some(d) => {
-                    if self.unify(&d, &init_ty).is_err() {
+                    if self.unify(&init_ty, &d).is_err() {
                         return Err(format!(
                             "binding `{name}` declared {d:?} but init is {:?}",
                             self.walk(&init_ty)
@@ -911,6 +1676,7 @@ impl Cx<'_> {
                     }
                     d
                 }
+                None if self.checking => init_ty,
                 None => {
                     // A fresh variable constrained by the initializer. It is NOT
                     // resolved here: an array binding's element type is only fixed
@@ -923,9 +1689,19 @@ impl Cx<'_> {
                 }
             };
             let slot = scope.len();
-            scope.push((name, ty.clone()));
+            // The slot is reserved now, so a later init's temporaries go above
+            // it; a parallel binding's name is revealed after the last init.
+            if parallel {
+                hidden.push((slot, name));
+                scope.push((String::new(), ty.clone()));
+            } else {
+                scope.push((name, ty.clone()));
+            }
             *max = (*max).max(scope.len());
             writes.push((slot, init_core, ty));
+        }
+        for (slot, name) in hidden {
+            scope[slot].0 = name;
         }
         let (mut body_core, body_ty) = self.elab_body_mode(body, stmt, scope, max)?;
         // Array-of-structs inline layout (jit/core-loops follow-up): for each
@@ -1017,8 +1793,8 @@ impl Cx<'_> {
         let Some(&ctor_id) = self.by_name.get(&format!("MAKE-{}", elem_def.name)) else {
             return (init_core, body_core);
         };
-        let mut getters = HashMap::new();
-        let mut setters = HashMap::new();
+        let mut getters = HashMap::default();
+        let mut setters = HashMap::default();
         for (i, (fname, _)) in elem_def.fields.iter().enumerate() {
             if let Some(&id) = self.by_name.get(&format!("{}-{fname}", elem_def.name)) {
                 getters.insert(id, i);
@@ -1139,12 +1915,30 @@ impl Cx<'_> {
         let slot = scope.len();
         scope.push((var_name, Ty::Int64));
         *max = (*max).max(scope.len());
-        let body_core = self.elab_loop_body(&args[1..], scope, max)?;
+        let mut body_core = self.elab_loop_body(&args[1..], scope, max)?;
         scope.truncate(saved);
+
+        // The tree-walker and the closure IR drive the loop from a private
+        // counter and only *copy* it into VAR at the top of each pass, so a
+        // `setq` of VAR in the body changes the body's view but never the
+        // iteration sequence. A body that assigns VAR gets the same shape
+        // here: a hidden counter slot (past every slot the body uses) drives
+        // the loop and is copied into VAR before the body runs.
+        let counter = if core_assigns_slot(&body_core, slot) {
+            let hidden = *max;
+            *max += 1;
+            body_core = Core::Seq(vec![
+                Core::Assign(slot, Box::new(Core::Var(hidden))),
+                body_core,
+            ]);
+            hidden
+        } else {
+            slot
+        };
 
         Ok((
             Core::For {
-                slot,
+                slot: counter,
                 start: Box::new(start_core),
                 end: Box::new(end_core),
                 step: Box::new(step_core),
@@ -1200,14 +1994,16 @@ impl Cx<'_> {
         scope: &mut Scope,
         max: &mut usize,
     ) -> Result<(Core, Ty), String> {
-        let elem = self.fresh();
-        let want = Ty::List(Box::new(elem));
+        let mut acc = Ty::List(Box::new(self.fresh()));
         for a in args {
             let (_, ta) = self.elab(a, scope, max)?;
-            self.unify(&ta, &want)
-                .map_err(|e| format!("`append`: {e}"))?;
+            acc = match self.join(&acc, &ta) {
+                Ok(Ty::Any) => Ty::List(Box::new(Ty::Any)),
+                Ok(joined) => joined,
+                Err(e) => return Err(format!("`append`: {e}")),
+            };
         }
-        Ok((Core::LitI(0), self.walk(&want)))
+        Ok((Core::LitI(0), acc))
     }
 
     /// A variadic operator whose arguments and result share one known
@@ -1237,23 +2033,33 @@ impl Cx<'_> {
         if args.is_empty() {
             return Err("`min`/`max` require at least one argument".to_string());
         }
+        // An integer literal beside a float is that float, as for `+` (#530).
         let (_, mut ty) = self.elab(&args[0], scope, max)?;
         self.reject_boxed_arith_cmp(&ty)?;
+        let mut unknown = false;
+        let mut literals = Self::int_literal(&args[0]).is_some();
         for a in &args[1..] {
-            let (_, tb) = self.elab(a, scope, max)?;
+            let (_, mut tb) = self.elab(a, scope, max)?;
             self.reject_boxed_arith_cmp(&tb)?;
+            let literal = Self::int_literal(a).is_some();
+            if literal && self.is_float(&ty) {
+                tb = ty.clone();
+            } else if literals && self.is_float(&tb) {
+                ty = tb.clone();
+            }
+            literals &= literal;
+            if self.is_any(&ty) || self.is_any(&tb) {
+                unknown = true;
+                if self.is_any(&ty) {
+                    ty = tb;
+                }
+                continue;
+            }
             self.unify(&ty, &tb)
                 .map_err(|e| format!("`min`/`max`: {e}"))?;
             ty = self.walk(&ty);
         }
-        let w = self.walk(&ty);
-        if Self::known_non_numeric(&w) {
-            return Err(format!(
-                "`min`/`max` expect numeric operands, got {}",
-                super::ty_name(&w)
-            ));
-        }
-        Ok((Core::LitI(0), w))
+        self.numeric_result("min`/`max", &[ty], unknown)
     }
 
     /// Does an argument's WALKED type structurally match an instance
@@ -1267,6 +2073,7 @@ impl Cx<'_> {
             | (Ty::Pair(_, _), Ty::Pair(_, _))
             | (Ty::Int64, Ty::Int64)
             | (Ty::Float64, Ty::Float64)
+            | (Ty::Float32, Ty::Float32)
             | (Ty::Bool, Ty::Bool)
             | (Ty::Char, Ty::Char)
             | (Ty::Symbol, Ty::Symbol)
@@ -1340,10 +2147,7 @@ impl Cx<'_> {
                     args.len()
                 ));
             }
-            for (at, p) in arg_tys.iter().zip(ps.iter()) {
-                self.unify(at, p)
-                    .map_err(|e| format!("in call to `{name}`: {e}"))?;
-            }
+            self.pass_args(name, &arg_tys, &ps)?;
             return Ok((Core::LitI(0), *ret));
         }
         Err(format!("no `{name}` instance for {}", super::ty_name(&w)))
@@ -1362,30 +2166,47 @@ impl Cx<'_> {
         // monotype arrow (standard monomorphic-recursion assumption).
         let assumed = self.assumptions.borrow().get(name).cloned();
         if let Some(Ty::Fn(ps, ret)) = assumed {
+            if let Some(t) = &self.track {
+                t.taint_above(name);
+            }
             if ps.len() != args.len() {
                 return Ok(None);
             }
-            for (a, p) in args.iter().zip(ps.iter()) {
-                let (_, at) = self.elab(a, scope, max)?;
-                self.unify(&at, p)
-                    .map_err(|e| format!("in call to `{name}`: {e}"))?;
-            }
+            self.elab_recursive_args(name, args, &ps, scope, max)?;
             return Ok(Some((Core::LitI(0), self.walk(&ret))));
         }
         let memo = self.derived.borrow().get(name).cloned();
         let scheme = match memo {
-            Some(cached) => cached,
+            Some(cached) => {
+                if let Some(t) = &self.track {
+                    match t.meta.borrow().get(name) {
+                        Some(Some(deps)) => t.add_deps(deps),
+                        _ => t.taint_all(),
+                    }
+                }
+                cached
+            }
             None => {
                 let Some(resolver) = self.resolver else {
                     return Ok(None);
                 };
-                let derived = match resolver(name) {
-                    Some((params, body)) => self.check_callee(name, &params, &body).ok(),
-                    None => None,
+                let derived = match &self.track {
+                    Some(t) => self.derive_tracked(t, resolver, name),
+                    None => match resolver(name).lambda().and_then(lambda_parts) {
+                        Some((params, body)) => self.check_callee(name, &params, &body).ok(),
+                        None => None,
+                    },
                 };
                 self.derived
                     .borrow_mut()
                     .insert(name.to_string(), derived.clone());
+                let clean = self
+                    .track
+                    .as_ref()
+                    .is_some_and(|t| matches!(t.meta.borrow().get(name), Some(Some(_))));
+                if !clean {
+                    self.attempts.borrow_mut().tainted.push(name.to_string());
+                }
                 derived
             }
         };
@@ -1402,15 +2223,129 @@ impl Cx<'_> {
                         args.len()
                     ));
                 }
-                for (a, p) in args.iter().zip(ps.iter()) {
-                    let (_, at) = self.elab(a, scope, max)?;
-                    self.unify(&at, p)
-                        .map_err(|e| format!("in call to `{name}`: {e}"))?;
-                }
+                self.elab_args(name, args, &ps, scope, max)?;
                 Ok(Some((Core::LitI(0), *ret)))
             }
             _ => Ok(None),
         }
+    }
+
+    /// Record that the derivation in flight read `name`'s typed signature,
+    /// declared scheme or protocol (#702).
+    fn note_decl_dep(&self, name: &str) {
+        if let Some(t) = &self.track {
+            t.add_deps(&[(name.to_string(), DepFp::Registry)]);
+        }
+    }
+
+    /// [`Self::derived_call`]'s memo miss with a [`DeriveTrack`]: reuse a
+    /// still-valid cross-run result, or derive and record one (#702).
+    fn derive_tracked(
+        &self,
+        t: &DeriveTrack<'_>,
+        resolver: CalleeSource<'_>,
+        name: &str,
+    ) -> Option<infer::Scheme> {
+        // A cached result is valid only if a fresh derivation here would read
+        // exactly what the cached one read.
+        let hit = t.cache.borrow().entries.get(name).cloned().filter(|e| {
+            e.world == t.world && {
+                let assumptions = self.assumptions.borrow();
+                e.deps.iter().all(|(d, fp)| {
+                    if d == t.top || assumptions.contains_key(d) {
+                        return false;
+                    }
+                    let DepFp::Callee(fp) = fp else {
+                        return true;
+                    };
+                    let key = (d.clone(), fp.key());
+                    if let Some(ok) = t.seen.borrow().get(&key) {
+                        return *ok;
+                    }
+                    let ok = resolver(d).same(fp);
+                    t.seen.borrow_mut().insert(key, ok);
+                    ok
+                })
+            }
+        });
+        if let Some(e) = hit {
+            if verify_scheme_cache() {
+                // A from-scratch derivation: no cache, no memo, and no
+                // in-flight assumptions (validation above ensured none of
+                // the entry's names is in flight).
+                let scratch = Cx {
+                    funcs: self.funcs,
+                    by_name: self.by_name,
+                    hosts: self.hosts,
+                    structs: self.structs,
+                    generics: self.generics,
+                    variants: self.variants,
+                    declared: self.declared,
+                    protocols: self.protocols,
+                    protocol_dispatch: self.protocol_dispatch,
+                    infer: RefCell::new(Infer::checking(self.variants, self.generics)),
+                    checking: true,
+                    resolver: Some(resolver),
+                    derived: RefCell::new(HashMap::default()),
+                    assumptions: RefCell::new(HashMap::default()),
+                    avoid_gen: RefCell::new(Vec::new()),
+                    track: None,
+                    lists: false,
+                    nonempty: RefCell::new(Vec::new()),
+                    reassigned: RefCell::new(Vec::new()),
+                    new_arrays: RefCell::new(Vec::new()),
+                    attempts: RefCell::default(),
+                };
+                let fresh = resolver(name)
+                    .lambda()
+                    .and_then(lambda_parts)
+                    .and_then(|(params, body)| scratch.check_callee(name, &params, &body).ok());
+                assert_eq!(
+                    fresh.as_ref().map(infer::scheme_name),
+                    e.scheme.as_ref().map(infer::scheme_name),
+                    "scheme cache (#702): stale derived scheme for `{name}`"
+                );
+            }
+            t.add_deps(&e.deps);
+            t.meta
+                .borrow_mut()
+                .insert(name.to_string(), Some(e.deps.clone()));
+            return e.scheme;
+        }
+        // Whatever was cached for `name` no longer holds: drop it now, so a
+        // tainted re-derivation below cannot leave it behind.
+        t.cache.borrow_mut().remove(name);
+        let callee = resolver(name);
+        let parts = callee.lambda().and_then(lambda_parts);
+        let mut own_deps = HashMap::default();
+        own_deps.insert(name.to_string(), DepFp::Callee(callee));
+        t.frames.borrow_mut().push(Frame {
+            own: name.to_string(),
+            deps: own_deps,
+            tainted: false,
+        });
+        let derived = match parts {
+            Some((params, body)) => self.check_callee(name, &params, &body).ok(),
+            None => None,
+        };
+        let frame = t.frames.borrow_mut().pop().expect("derive frame");
+        let deps: Rc<[Dep]> = frame.deps.into_iter().collect();
+        t.add_deps(&deps);
+        let clean = !frame.tainted && derived.as_ref().is_none_or(infer::Scheme::is_closed);
+        if clean {
+            t.cache.borrow_mut().insert(
+                name,
+                CachedScheme {
+                    scheme: derived.clone(),
+                    deps: deps.clone(),
+                    world: t.world,
+                },
+            );
+            t.meta.borrow_mut().insert(name.to_string(), Some(deps));
+        } else {
+            t.meta.borrow_mut().insert(name.to_string(), None);
+        }
+        derived
     }
 
     /// Check a callee's own body inside this run and return its generalized
@@ -1436,51 +2371,233 @@ impl Cx<'_> {
                 _ => None,
             })
             .collect();
-        let arrow = Ty::Fn(ptys.clone(), Box::new(ret.clone()));
+        let assumed = Ty::Fn(ptys.clone(), Box::new(ret.clone()));
         self.assumptions
             .borrow_mut()
-            .insert(name.to_string(), arrow.clone());
+            .insert(name.to_string(), assumed);
         self.avoid_gen.borrow_mut().extend(own_vars.iter().copied());
-        let mut scope: Scope = params.iter().cloned().zip(ptys).collect();
-        let mut max = scope.len();
-        let outcome = self
-            .elab_body(body, &mut scope, &mut max)
-            .and_then(|(_, bt)| {
-                let wbt = self.walk(&bt);
-                // #336: for a SELF-RECURSIVE callee, a recursive call site
-                // unifies against `ret` *while the body is still being
-                // elaborated* — an ordinary sibling clause can concretize
-                // `ret` before the body's OWN top-level honesty-rule join
-                // (an outer nil-vs-non-list `if`, see `join_branch_types`)
-                // gets to decide the honest answer is `any`. When that
-                // happens, `bt` (the body's final, authoritative type) is
-                // `any` even though `ret` already got pinned to something
-                // concrete along the way; `unify(any, ret)` alone cannot
-                // undo that (`any` only absorbs a *still-free* variable).
-                // Trust `bt` and force `ret` back to `any` rather than let
-                // the internal concretization leak into the generalized
-                // scheme.
-                // #505: the same holds when `ret` is still free — `unify(any,
-                // ret)` would leave it free and generalization would turn the
-                // gradual `any` into a `∀` any caller could instantiate.
-                if matches!(wbt, Ty::Any) {
-                    if let Ty::Var(id) = &ret {
-                        self.infer.borrow_mut().force_any(*id);
-                    }
-                    Ok(())
-                } else {
-                    self.unify(&bt, &ret)
-                        .map_err(|_| "return type mismatch across branches".to_string())
+        let vars: Scope = params.iter().cloned().zip(ptys.iter().cloned()).collect();
+        let mark = self.infer.borrow().mark();
+        let tainted = self.attempts.borrow().tainted.len();
+        // The slots of the caller's scope are not this body's.
+        let pending = self.reassigned.take();
+        let check = || {
+            let bt = self.elab_function_body(name, &vars, body)?;
+            let wbt = self.walk(&bt);
+            // #336: for a SELF-RECURSIVE callee, a recursive call site
+            // unifies against `ret` *while the body is still being
+            // elaborated* — an ordinary sibling clause can concretize
+            // `ret` before the body's OWN top-level honesty-rule join
+            // (an outer nil-vs-non-list `if`, see `join_branch_types`)
+            // gets to decide the honest answer is `any`. When that
+            // happens, `bt` (the body's final, authoritative type) is
+            // `any` even though `ret` already got pinned to something
+            // concrete along the way; `unify(any, ret)` alone cannot
+            // undo that (`any` only absorbs a *still-free* variable).
+            // Trust `bt` and force `ret` back to `any` rather than let
+            // the internal concretization leak into the generalized
+            // scheme.
+            // #505: the same holds when `ret` is still free — `unify(any,
+            // ret)` would leave it free and generalization would turn the
+            // gradual `any` into a `∀` any caller could instantiate.
+            if matches!(wbt, Ty::Any) {
+                if let Ty::Var(id) = &ret {
+                    self.infer.borrow_mut().force_any(*id);
                 }
-            });
+            } else {
+                self.unify(&bt, &ret)
+                    .map_err(|_| "return type mismatch across branches".to_string())?;
+            }
+            Ok(bt)
+        };
+        let outcome = self.with_widen_policies(name, check);
+        if outcome.is_err() {
+            // The call is gradual, so nothing half learned may remain.
+            self.forget_since(mark, tainted);
+        }
+        *self.reassigned.borrow_mut() = pending;
         self.assumptions.borrow_mut().remove(name);
         {
             let mut avoid = self.avoid_gen.borrow_mut();
             avoid.retain(|v| !own_vars.contains(v));
         }
-        outcome?;
+        // The body's own type, not `ret`: a nested `any` that met a specific
+        // assumption is in the former only.
+        let arrow = Ty::Fn(ptys, Box::new(outcome?));
         let inf = self.infer.borrow();
         Ok(inf.generalize_avoiding(&arrow, &self.avoid_gen.borrow()))
+    }
+
+    /// Whether `name` resolves to an operative or macro, recorded as a
+    /// dependency of the derivation in flight.
+    fn operative_head(&self, name: &str) -> bool {
+        let Some(callee @ Callee::Operative) = self.resolver.map(|r| r(name)) else {
+            return false;
+        };
+        if let Some(t) = &self.track {
+            t.add_deps(&[(name.to_string(), DepFp::Callee(callee))]);
+        }
+        true
+    }
+
+    /// Elaborate `forms` in `scope` extended with `vars` as `any` (nothing is
+    /// known of them), discarding the types.
+    fn elab_under(
+        &self,
+        vars: Vec<String>,
+        forms: &[LispVal],
+        scope: &mut Scope,
+        max: &mut usize,
+    ) -> Result<(), String> {
+        let saved = scope.len();
+        scope.extend(vars.into_iter().map(|v| (v, Ty::Any)));
+        *max = (*max).max(scope.len());
+        for f in forms {
+            self.elab(f, scope, max)?;
+        }
+        scope.truncate(saved);
+        Ok(())
+    }
+
+    /// The names a list of binders introduces: a symbol, the symbol a
+    /// `(name ...)` element starts with, and a rest variable in tail position
+    /// (`(a . r)`, or `r` alone). Lambda-list markers are harmless.
+    fn binder_names(list: &LispVal) -> Vec<String> {
+        let mut names = Vec::new();
+        let mut cur = list;
+        while let LispVal::Cons(c) = cur {
+            match &c.car {
+                LispVal::Symbol(s) => names.push(s.borrow().name.clone()),
+                LispVal::Cons(b) => {
+                    if let LispVal::Symbol(s) = &b.car {
+                        names.push(s.borrow().name.clone());
+                    }
+                }
+                _ => {}
+            }
+            cur = &c.cdr;
+        }
+        if let LispVal::Symbol(s) = cur {
+            names.push(s.borrow().name.clone());
+        }
+        names
+    }
+
+    /// The evaluated parts of a quasiquote template: the operand of every
+    /// `unquote`/`unquote-splicing`. There is no nesting level (KERNEL.md
+    /// Part VI).
+    fn elab_template(
+        &self,
+        form: &LispVal,
+        scope: &mut Scope,
+        max: &mut usize,
+    ) -> Result<(), String> {
+        let mut cur = form;
+        while let LispVal::Cons(c) = cur {
+            if let LispVal::Symbol(s) = &c.car
+                && matches!(s.borrow().name.as_str(), "UNQUOTE" | "UNQUOTE-SPLICING")
+                && let LispVal::Cons(rest) = &c.cdr
+                && matches!(rest.cdr, LispVal::Nil)
+            {
+                self.elab(&rest.car, scope, max)?;
+                return Ok(());
+            }
+            self.elab_template(&c.car, scope, max)?;
+            cur = &c.cdr;
+        }
+        Ok(())
+    }
+
+    /// Checker-mode forms whose operands are not all code evaluated in the
+    /// caller's scope (#793): binders, templates and definitions. `None` for
+    /// any other head. The value is always `any`. Mirrored by
+    /// `hm-elab-scoped-form` in lib/46-hm-check.lisp.
+    fn elab_scoped_form(
+        &self,
+        head: &str,
+        args: &[LispVal],
+        scope: &mut Scope,
+        max: &mut usize,
+    ) -> Result<Option<(Core, Ty)>, String> {
+        let any = Ok(Some((Core::LitI(0), Ty::Any)));
+        let special = matches!(
+            head,
+            "LAMBDA"
+                | "QUASIQUOTE"
+                | "FOR"
+                | "PROG"
+                | "HANDLER-CASE"
+                | "VAU"
+                | "$VAU"
+                | "FEXPR"
+                | "MACRO"
+                | "LABEL"
+                | "DEFINE"
+                | "DEFEXPR"
+                | "DEFMACRO"
+                | "DEFUN*"
+                | "DEFUN-TYPED"
+                | "DECLARE-TYPED"
+                | "DEFSTRUCT-TYPED"
+        );
+        // A local variable in head position is what gets called, whatever its
+        // global namesake is, and nothing is known about its signature.
+        if !special && scope.iter().any(|(n, _)| n == head) {
+            for a in args {
+                self.elab(a, scope, max)?;
+            }
+            return any;
+        }
+        match (head, args) {
+            // `eval` runs in the caller's scope, so it may assign any variable
+            // the code it is given names (#792).
+            ("EVAL", [code, ..]) => {
+                self.elab_under(Vec::new(), args, scope, max)?;
+                match code {
+                    LispVal::Number(_) | LispVal::Float(_) | LispVal::String(_) => {}
+                    LispVal::Cons(c) if is_sym(&c.car, "QUOTE") => {
+                        self.may_assign(&c.cdr, scope);
+                    }
+                    _ => self.may_assign_any(scope),
+                }
+            }
+            ("LAMBDA", [params, body @ ..]) => {
+                self.elab_under(Self::binder_names(params), body, scope, max)?;
+            }
+            ("QUASIQUOTE", [template]) => self.elab_template(template, scope, max)?,
+            // (for (var start end [step]) body...), (dotimes (var count
+            // [result]) body...), (dolist (var list [result]) body...): the
+            // variable is bound in the body only, and in the result form.
+            ("FOR" | "DOTIMES" | "DOLIST", [spec, body @ ..]) => {
+                let parts = list_to_vec(spec);
+                let [LispVal::Symbol(var), rest @ ..] = parts.as_slice() else {
+                    return any;
+                };
+                let outer = if head == "FOR" {
+                    rest.len()
+                } else {
+                    rest.len().min(1)
+                };
+                let var = var.borrow().name.clone();
+                self.elab_under(Vec::new(), &rest[..outer], scope, max)?;
+                self.elab_under(vec![var.clone()], body, scope, max)?;
+                self.elab_under(vec![var], &rest[outer..], scope, max)?;
+            }
+            ("PROG", [vars, body @ ..]) => {
+                self.elab_under(Self::binder_names(vars), body, scope, max)?;
+            }
+            ("HANDLER-CASE", [form, clauses @ ..]) => {
+                self.elab(form, scope, max)?;
+                for clause in clauses {
+                    if let [_, vars, body @ ..] = list_to_vec(clause).as_slice() {
+                        self.elab_under(Self::binder_names(vars), body, scope, max)?;
+                    }
+                }
+            }
+            _ if special => args.iter().for_each(|a| self.may_assign(a, scope)),
+            _ => return Ok(None),
+        }
+        any
     }
 
     fn elab_call(
@@ -1491,13 +2608,32 @@ impl Cx<'_> {
         max: &mut usize,
     ) -> Result<(Core, Ty), String> {
         let id = match self.by_name.get(name) {
-            Some(id) => *id,
+            Some(id) => {
+                // The function being checked, through its placeholder: a
+                // callee derivation that reads it depends on this run (#702).
+                if let Some(t) = &self.track
+                    && *id == t.top_id
+                {
+                    t.taint_all();
+                }
+                self.note_decl_dep(name);
+                *id
+            }
+            // A typed host intrinsic (#430): a known callee with a native
+            // signature. Lisp-defined typed functions of the same name win
+            // (they are the later, in-image definition).
+            None if self.hosts.contains_key(name) => {
+                // A typed definition of this name would take precedence.
+                self.note_decl_dep(name);
+                return self.elab_host_call(&self.hosts[name].clone(), args, scope, max);
+            }
             // A typed PROTOCOL (0.3): several instance schemes, selected by
             // the first argument's inferred shape. A resolved argument with
             // no matching instance is the census's promised misuse error;
             // an unresolved argument falls back to the shared result type
             // when the instances agree on one, else Any.
             None if self.checking && self.protocols.contains_key(name) => {
+                self.note_decl_dep(name);
                 return self.elab_protocol_call(name, args, scope, max);
             }
             // A **declared** scheme (experimental rows): the Lisp layer asserted
@@ -1505,6 +2641,7 @@ impl Cx<'_> {
             // instantiate it, demand it of the arguments, and yield its result
             // type. Checker-only: codegen still rejects unknown calls.
             None if self.checking && self.declared.contains_key(name) => {
+                self.note_decl_dep(name);
                 let inst = {
                     let mut inf = self.infer.borrow_mut();
                     inf.instantiate(&self.declared[name])
@@ -1518,11 +2655,7 @@ impl Cx<'_> {
                                 args.len()
                             ));
                         }
-                        for (a, p) in args.iter().zip(ps.iter()) {
-                            let (_, at) = self.elab(a, scope, max)?;
-                            self.unify(&at, p)
-                                .map_err(|e| format!("in call to `{name}`: {e}"))?;
-                        }
+                        self.elab_args(name, args, &ps, scope, max)?;
                         return Ok((Core::LitI(0), *ret));
                     }
                     // A declared non-arrow type says nothing useful about a
@@ -1534,6 +2667,15 @@ impl Cx<'_> {
                         return Ok((Core::LitI(0), Ty::Any));
                     }
                 }
+            }
+            // A macro, fexpr or `vau` operative with no rule of its own
+            // (#775, #793): nothing says its operands are evaluated once, in
+            // this scope, or at all. They are not elaborated, and the result
+            // is unknown. A macro is not expanded here: expansion runs user
+            // code, and the registry is borrowed for the whole check.
+            None if self.checking && self.operative_head(name) => {
+                args.iter().for_each(|a| self.may_assign(a, scope));
+                return Ok((Core::LitI(0), Ty::Any));
             }
             // Derived schemes (#308): before conceding the gradual frontier,
             // try to derive the callee's own scheme — a recursion assumption,
@@ -1577,12 +2719,29 @@ impl Cx<'_> {
         let callee = &self.funcs[id];
         let params = callee.params.borrow().clone();
         let ret = callee.ret.borrow().clone();
+        // Typed cons lists exist only in `defun-typed` code: any other codegen
+        // path calling a list-typed function would put a list on its own
+        // membrane, which only `defun-typed` opts into.
+        if !self.checking
+            && !self.lists
+            && (mentions_list(&ret) || params.iter().any(|(_, t)| mentions_list(t)))
+        {
+            return Err(format!(
+                "`{name}` takes or returns a typed list; only defun-typed code may call it natively"
+            ));
+        }
         if args.len() != params.len() {
             return Err(format!(
                 "`{name}` expects {} args, got {}",
                 params.len(),
                 args.len()
             ));
+        }
+        // The function being checked, whose parameter types are still open.
+        if self.checking && params.iter().any(|(_, t)| matches!(t, Ty::Var(_))) {
+            let ps: Vec<Ty> = params.into_iter().map(|(_, t)| t).collect();
+            self.elab_recursive_args(name, args, &ps, scope, max)?;
+            return Ok((Core::LitI(0), ret));
         }
         let mut arg_cores = Vec::with_capacity(args.len());
         for (i, a) in args.iter().enumerate() {
@@ -1591,12 +2750,45 @@ impl Cx<'_> {
                 return Err(format!(
                     "`{name}` arg {i} expects {}, got {}",
                     ty_name(&params[i].1),
-                    ty_name(&self.walk(&at))
+                    ty_name(&self.infer.borrow().zonk(&at))
                 ));
             }
             arg_cores.push(ac);
         }
         Ok((Core::Call(id, arg_cores), ret))
+    }
+
+    /// A call to a typed host intrinsic (#430): arguments are elaborated and
+    /// unified against the host signature (left to right, so inner type
+    /// errors surface in source order); the node pins the [`HostFn`].
+    fn elab_host_call(
+        &self,
+        h: &Rc<super::host::HostFn>,
+        args: &[LispVal],
+        scope: &mut Scope,
+        max: &mut usize,
+    ) -> Result<(Core, Ty), String> {
+        let name = h.name();
+        if args.len() != h.params().len() {
+            return Err(format!(
+                "`{name}` expects {} args, got {}",
+                h.params().len(),
+                args.len()
+            ));
+        }
+        let mut cores = Vec::with_capacity(args.len());
+        for (i, (a, pt)) in args.iter().zip(h.params()).enumerate() {
+            let (ac, at) = self.elab(a, scope, max)?;
+            if self.unify(&at, pt).is_err() {
+                return Err(format!(
+                    "`{name}` arg {i} expects {}, got {}",
+                    ty_name(pt),
+                    ty_name(&self.infer.borrow().zonk(&at))
+                ));
+            }
+            cores.push(ac);
+        }
+        Ok((Core::HostCall(h.clone(), cores), h.ret().clone()))
     }
 
     /// `(char-code c)` : char -> int64. Widening: the char word already holds
@@ -1662,15 +2854,74 @@ impl Cx<'_> {
                 self.walk(&ta)
             ));
         }
+        // The evaluator returns a one-character string. Only `defun-typed`
+        // code has the byte `char` instead.
+        if self.checking {
+            return Ok((a, Ty::Str));
+        }
+        if self.compiles_defun() {
+            return Err(
+                "`code-char` returns a string, which has no compiled form in a plain defun"
+                    .to_string(),
+            );
+        }
         Ok((Core::ToChar(Box::new(a)), Ty::Char))
+    }
+
+    /// Is this the compilation of code that must behave exactly as it does
+    /// interpreted, rather than of the typed dialect of `defun-typed`?
+    fn compiles_defun(&self) -> bool {
+        !self.checking && !self.lists
+    }
+
+    /// Record the element type of the array that `form` makes.
+    fn note_new_array(&self, form: &LispVal, ty: &Ty) {
+        if let Ty::Array(elem) = ty {
+            self.note_elem(form, elem);
+        }
+    }
+
+    /// Record the element type of the array that `form` makes or reduces.
+    fn note_elem(&self, form: &LispVal, elem: &Ty) {
+        if let (false, LispVal::Cons(cell)) = (self.checking, form) {
+            let at = crate::Shared::as_ptr(cell) as usize;
+            self.new_arrays.borrow_mut().push((at, elem.clone()));
+        }
+    }
+
+    /// Note that `form`, whose head is one of [`SOMETIMES_FIXED`], was compiled
+    /// in place, unless it became a call.
+    fn in_place(
+        &self,
+        form: &LispVal,
+        compiled: Result<(Core, Ty), String>,
+    ) -> Result<(Core, Ty), String> {
+        if matches!(&compiled, Ok((core, _)) if !matches!(core, Core::Call(..))) {
+            self.note_elem(form, &Ty::Boxed);
+        }
+        compiled
+    }
+
+    /// The `(make-array n)` forms and array reductions met, with their element types resolved.
+    pub(super) fn resolved_arrays(&self) -> Vec<(usize, Ty)> {
+        self.new_arrays
+            .borrow()
+            .iter()
+            .filter_map(|(at, elem)| Some((*at, self.resolve(elem).ok()?)))
+            .collect()
     }
 
     /// `(array n)` / `(make-array n)` : int64 -> (array α). The element type is a
     /// fresh variable, unified at each `fetch`/`store` site and resolved before
     /// codegen (#137/#138 — element types are inferred, never annotated here).
+    ///
+    /// The slots of a new array are `()`, but compiled code has a word there
+    /// that reads as 0. `filled` says that every slot is stored before the
+    /// array is used ([`fills_first`]); a plain `defun` compiles only then.
     fn elab_array_new(
         &self,
         args: &[LispVal],
+        filled: bool,
         scope: &mut Scope,
         max: &mut usize,
     ) -> Result<(Core, Ty), String> {
@@ -1683,6 +2934,11 @@ impl Cx<'_> {
                 "`array` size must be int64, got {:?}",
                 self.walk(&tn)
             ));
+        }
+        if self.compiles_defun() && !filled {
+            return Err("a new array's slots are (), which compiled code cannot \
+                        represent; fill the array first, in a loop over its size"
+                .to_string());
         }
         let elem = self.fresh();
         Ok((Core::ArrayNew(Box::new(n)), Ty::Array(Box::new(elem))))
@@ -1730,7 +2986,38 @@ impl Cx<'_> {
             ));
         }
         let rt = self.walk(&elem);
+        if rt == Ty::Float32 {
+            return Ok((Core::ArrayGetF32(Box::new(a), Box::new(i)), rt));
+        }
+        self.note_word_access(&rt);
         Ok((Core::ArrayGet(Box::new(a), Box::new(i)), rt))
+    }
+
+    /// Record a one-word-layout array access whose element type is not yet
+    /// known (issue #425): it must not turn out to be the packed `float32`.
+    fn note_word_access(&self, elem: &Ty) {
+        if matches!(elem, Ty::Var(_)) {
+            self.infer.borrow_mut().word_elems.push(elem.clone());
+        }
+    }
+
+    /// After a codegen elaboration (issue #425): reject the definition if an
+    /// array access was lowered with the one-word element layout before its
+    /// element type was known and that type later resolved to the packed
+    /// `float32`. The definition then stays interpreted (correct, slower);
+    /// an annotation such as `(array float32)` on the array fixes it.
+    pub(super) fn check_word_accesses(&self) -> Result<(), String> {
+        let infer = self.infer.borrow();
+        for t in &infer.word_elems {
+            if infer.walk(t) == Ty::Float32 {
+                return Err(
+                    "an array is accessed before its element type is known to be \
+                            float32 (packed); annotate it as (array float32)"
+                        .to_string(),
+                );
+            }
+        }
+        Ok(())
     }
 
     /// `(store a i v)` : (array α) int64 α -> α. Evaluates to the stored value.
@@ -1787,7 +3074,26 @@ impl Cx<'_> {
                 self.walk(&elem)
             ));
         }
+        // An unknown value among specific ones: the array has no one element
+        // type, under whatever names it is known here (#792).
+        if self.checking && self.infer.borrow().loses_any(&tv, &elem) {
+            let inf = self.infer.borrow();
+            let shared = match inf.walk(&ta) {
+                Ty::Array(e) => inf.last_var(&e),
+                _ => None,
+            };
+            let mut reassigned = self.reassigned.borrow_mut();
+            for (slot, (_, t)) in scope.iter().enumerate() {
+                if shared.is_some_and(|v| inf.mentions(v, t)) {
+                    reassigned.push(slot);
+                }
+            }
+        }
         let rt = self.walk(&elem);
+        if rt == Ty::Float32 {
+            return Ok((Core::ArraySetF32(Box::new(a), Box::new(i), Box::new(v)), rt));
+        }
+        self.note_word_access(&rt);
         Ok((Core::ArraySet(Box::new(a), Box::new(i), Box::new(v)), rt))
     }
 
@@ -1921,9 +3227,10 @@ impl Cx<'_> {
         let kind = match elem_ty {
             Ty::Int64 => NumKind::I,
             Ty::Float64 => NumKind::F,
+            Ty::Float32 => NumKind::F32,
             other => {
                 return Err(format!(
-                    "array op element type must resolve to int64 or float64, got {other:?}"
+                    "array op element type must resolve to int64, float64 or float32, got {other:?}"
                 ));
             }
         };
@@ -1983,9 +3290,10 @@ impl Cx<'_> {
             }
             Ty::Int64 => NumKind::I,
             Ty::Float64 => NumKind::F,
+            Ty::Float32 => NumKind::F32,
             other => {
                 return Err(format!(
-                    "array op element type must resolve to int64 or float64, got {other:?}"
+                    "array op element type must resolve to int64, float64 or float32, got {other:?}"
                 ));
             }
         };
@@ -2041,9 +3349,10 @@ impl Cx<'_> {
         let kind = match elem_ty {
             Ty::Int64 => NumKind::I,
             Ty::Float64 => NumKind::F,
+            Ty::Float32 => NumKind::F32,
             other => {
                 return Err(format!(
-                    "array op element type must resolve to int64 or float64, got {other:?}"
+                    "array op element type must resolve to int64, float64 or float32, got {other:?}"
                 ));
             }
         };
@@ -2085,8 +3394,9 @@ impl Cx<'_> {
         match elem_ty {
             Ty::Int64 => Ok((NumKind::I, Ty::Int64)),
             Ty::Float64 => Ok((NumKind::F, Ty::Float64)),
+            Ty::Float32 => Ok((NumKind::F32, Ty::Float32)),
             other => Err(format!(
-                "{what} element type must resolve to int64 or float64, got {other:?}"
+                "{what} element type must resolve to int64, float64 or float32, got {other:?}"
             )),
         }
     }
@@ -2149,6 +3459,236 @@ impl Cx<'_> {
         Ok((Core::ArrayDot(kind, Box::new(a), Box::new(b)), ty))
     }
 
+    // --- typed cons lists (defun-typed codegen) -------------------------------
+    // A list is word 0 (`NIL`) or a pointer to a cell laid out like a 2-field
+    // struct buffer: car at +8, cdr at +16, built by `Core::StructNew`. A
+    // pair is the same cell, never `NIL`. Only scalar elements are allowed
+    // (`is_list_elem`), so no cell ever points at another arena buffer except
+    // through a cdr or a pair's list half.
+
+    /// `(null x)` / `(endp x)` / `(consp x)` / `(not (null x))` on a local:
+    /// `Some((slot, true))` when the slot is non-empty in the THEN branch,
+    /// `Some((slot, false))` when in the ELSE branch.
+    fn nonempty_fact(&self, cond: &LispVal, scope: &Scope) -> Option<(usize, bool)> {
+        let items = list_to_vec(cond);
+        let head = |v: &LispVal| match v {
+            LispVal::Symbol(s) => Some(unaliased_head(&s.borrow().name)),
+            _ => None,
+        };
+        let slot_of = |v: &LispVal| match v {
+            LispVal::Symbol(s) => {
+                let n = s.borrow().name.clone();
+                scope.iter().rposition(|(m, _)| *m == n)
+            }
+            _ => None,
+        };
+        match items.as_slice() {
+            [h, x] => match head(h)?.as_str() {
+                "NULL" | "ENDP" => Some((slot_of(x)?, false)),
+                "CONSP" => Some((slot_of(x)?, true)),
+                "NOT" => {
+                    let inner = list_to_vec(x);
+                    match inner.as_slice() {
+                        [h2, y] if matches!(head(h2)?.as_str(), "NULL" | "ENDP") => {
+                            Some((slot_of(y)?, true))
+                        }
+                        _ => None,
+                    }
+                }
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    /// Elaborate `form` with `fact`'s slot known non-empty. The fact holds
+    /// only if `form` never assigns the slot (checked on the produced Core,
+    /// which sees every assignment however it was spelled); if it does and
+    /// a `car` relied on the fact, the definition is rejected.
+    fn with_fact(
+        &self,
+        fact: Option<(usize, bool)>,
+        form: &LispVal,
+        scope: &mut Scope,
+        max: &mut usize,
+    ) -> Result<(Core, Ty), String> {
+        let Some((slot, _)) = fact else {
+            return self.elab(form, scope, max);
+        };
+        let depth = {
+            let mut ne = self.nonempty.borrow_mut();
+            ne.push((slot, false));
+            ne.len()
+        };
+        let res = self.elab(form, scope, max);
+        let used = {
+            let mut ne = self.nonempty.borrow_mut();
+            let used = ne.get(depth - 1).is_some_and(|f| f.1);
+            ne.truncate(depth - 1);
+            used
+        };
+        let (core, ty) = res?;
+        if used && core_assigns_slot(&core, slot) {
+            return Err(
+                "`car` of a list not proven non-empty: the branch guarded by `null` also assigns the list"
+                    .to_string(),
+            );
+        }
+        Ok((core, ty))
+    }
+
+    /// Whether `slot` is proven non-empty here; marks the fact used.
+    fn proven_nonempty(&self, core: &Core) -> bool {
+        let Core::Var(slot) = core else {
+            return false;
+        };
+        let mut ne = self.nonempty.borrow_mut();
+        match ne.iter_mut().rev().find(|f| f.0 == *slot) {
+            Some(f) => {
+                f.1 = true;
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// `(cons x y)`: a list cell, or a pair cell when the head is itself a
+    /// list or the tail a known non-list (lists of lists do not compile, so
+    /// a list head can only mean a pair).
+    fn elab_tcons(
+        &self,
+        args: &[LispVal],
+        scope: &mut Scope,
+        max: &mut usize,
+    ) -> Result<(Core, Ty), String> {
+        if args.len() != 2 {
+            return Err(format!("`cons` expects 2 args, got {}", args.len()));
+        }
+        let (a, ta) = self.elab(&args[0], scope, max)?;
+        let (b, tb) = self.elab(&args[1], scope, max)?;
+        let wa = self.walk(&ta);
+        let wb = self.walk(&tb);
+        let ty = if matches!(wa, Ty::List(_)) || Self::known_non_list(&wb) {
+            Ty::Pair(Box::new(wa), Box::new(wb))
+        } else {
+            let lst = Ty::List(Box::new(ta));
+            if self.unify(&tb, &lst).is_err() {
+                return Err(format!(
+                    "`cons`: tail {} is not a list of the head's type",
+                    ty_name(&self.walk(&tb))
+                ));
+            }
+            self.walk(&lst)
+        };
+        Ok((Core::StructNew(vec![a, b]), ty))
+    }
+
+    /// `(car x)`: a pair's first half, or a list's head — the latter only on
+    /// a local proven non-empty (see [`Cx::nonempty_fact`]).
+    fn elab_tcar(
+        &self,
+        args: &[LispVal],
+        scope: &mut Scope,
+        max: &mut usize,
+    ) -> Result<(Core, Ty), String> {
+        if args.len() != 1 {
+            return Err(format!("`car` expects 1 arg, got {}", args.len()));
+        }
+        let (x, tx) = self.elab(&args[0], scope, max)?;
+        if let Ty::Pair(a, _) = self.walk(&tx) {
+            return Ok((Core::FieldGet(Box::new(x), 0), *a));
+        }
+        let elem = self.fresh();
+        if self.unify(&tx, &Ty::List(Box::new(elem.clone()))).is_err() {
+            return Err(format!(
+                "`car` expects a list, got {}",
+                ty_name(&self.walk(&tx))
+            ));
+        }
+        if !self.proven_nonempty(&x) {
+            return Err(
+                "`car` of a list not proven non-empty (guard it: (if (null x) ... (car x)))"
+                    .to_string(),
+            );
+        }
+        Ok((Core::FieldGet(Box::new(x), 0), self.walk(&elem)))
+    }
+
+    /// `(cdr x)`: a pair's second half, or a list's tail (`NIL` of `NIL`).
+    fn elab_tcdr(
+        &self,
+        args: &[LispVal],
+        scope: &mut Scope,
+        max: &mut usize,
+    ) -> Result<(Core, Ty), String> {
+        if args.len() != 1 {
+            return Err(format!("`cdr` expects 1 arg, got {}", args.len()));
+        }
+        // Reserve the temp slot first (#501): it is live while `x` runs.
+        let tmp = scope.len();
+        scope.push((String::new(), self.fresh()));
+        *max = (*max).max(scope.len());
+        let res = self.elab(&args[0], scope, max);
+        scope.truncate(tmp);
+        let (x, tx) = res?;
+        if let Ty::Pair(_, b) = self.walk(&tx) {
+            return Ok((Core::FieldGet(Box::new(x), 1), *b));
+        }
+        let lst = Ty::List(Box::new(self.fresh()));
+        if self.unify(&tx, &lst).is_err() {
+            return Err(format!(
+                "`cdr` expects a list, got {}",
+                ty_name(&self.walk(&tx))
+            ));
+        }
+        let ty = self.walk(&lst);
+        if self.proven_nonempty(&x) {
+            return Ok((Core::FieldGet(Box::new(x), 1), ty));
+        }
+        let var = || Box::new(Core::Var(tmp));
+        Ok((
+            Core::Let(
+                tmp,
+                Box::new(x),
+                Box::new(Core::If(
+                    Box::new(Core::Cmp(
+                        NumKind::I,
+                        CmpOp::Eq,
+                        var(),
+                        Box::new(Core::LitI(0)),
+                    )),
+                    Box::new(Core::LitI(0)),
+                    Box::new(Core::FieldGet(var(), 1)),
+                )),
+            ),
+            ty,
+        ))
+    }
+
+    /// `(null x)` (`Eq`) / `(consp x)` (`Ne`): compare the list word with 0.
+    fn elab_tnull(
+        &self,
+        args: &[LispVal],
+        op: CmpOp,
+        scope: &mut Scope,
+        max: &mut usize,
+    ) -> Result<(Core, Ty), String> {
+        if args.len() != 1 {
+            return Err(format!("`null` expects 1 arg, got {}", args.len()));
+        }
+        let (x, tx) = self.elab(&args[0], scope, max)?;
+        if self.unify(&tx, &Ty::List(Box::new(self.fresh()))).is_err() {
+            return Err(format!(
+                "`null` expects a list, got {}",
+                ty_name(&self.walk(&tx))
+            ));
+        }
+        Ok((
+            Core::Cmp(NumKind::I, op, Box::new(x), Box::new(Core::LitI(0))),
+            Ty::Bool,
+        ))
+    }
+
     // --- checker-only list/pair forms (#162) -------------------------------
     // These run only in `checking` mode; the produced `Core` is a placeholder
     // (`LitI(0)`) since the checker never compiles — only the *types* matter.
@@ -2174,13 +3714,14 @@ impl Cx<'_> {
             return Ok((Core::LitI(0), Ty::Pair(Box::new(tx), Box::new(txs))));
         }
         let lst = Ty::List(Box::new(tx));
-        if self.unify(&txs, &lst).is_err() {
-            return Err(format!(
+        match self.join(&lst, &txs) {
+            Ok(Ty::Any) => Ok((Core::LitI(0), Ty::List(Box::new(Ty::Any)))),
+            Ok(joined) => Ok((Core::LitI(0), joined)),
+            Err(_) => Err(format!(
                 "`cons`: tail {:?} is not a list of the head's type",
                 self.walk(&txs)
-            ));
+            )),
         }
-        Ok((Core::LitI(0), self.walk(&lst)))
     }
 
     /// `(car xs)` : (list α) -> α.
@@ -2234,18 +3775,13 @@ impl Cx<'_> {
         scope: &mut Scope,
         max: &mut usize,
     ) -> Result<(Core, Ty), String> {
-        let elem = self.fresh();
-        for (i, a) in args.iter().enumerate() {
-            let (_, ta) = self.elab(a, scope, max)?;
-            if self.unify(&ta, &elem).is_err() {
-                return Err(format!(
-                    "`list` element {i} has type {:?}, expected {:?}",
-                    self.walk(&ta),
-                    self.walk(&elem)
-                ));
-            }
+        let mut tys = Vec::with_capacity(args.len());
+        for a in args {
+            tys.push(self.elab(a, scope, max)?.1);
         }
-        Ok((Core::LitI(0), Ty::List(Box::new(self.walk(&elem)))))
+        let elem = self.infer.borrow_mut().join_all(&tys);
+        let elem = elem.map_or(Ty::Any, |t| self.walk(&t));
+        Ok((Core::LitI(0), Ty::List(Box::new(elem))))
     }
 
     /// `(null xs)` : (list α) -> bool.
@@ -2434,7 +3970,7 @@ impl Cx<'_> {
         scope: &mut Scope,
         max: &mut usize,
     ) -> Result<(Core, Ty), String> {
-        let result = self.fresh();
+        let mut result = None;
         let mut had_clause = false;
         let mut nil_bodies = Vec::new();
         for clause in clauses {
@@ -2456,17 +3992,11 @@ impl Cx<'_> {
                 nil_bodies.push(bt);
                 continue;
             }
-            if self.unify(&bt, &result).is_err() {
-                return Err(format!(
-                    "`cond` clauses disagree: {:?} vs {:?}",
-                    self.walk(&bt),
-                    self.walk(&result)
-                ));
-            }
+            self.join_clause("cond", &mut result, &bt)?;
         }
-        self.join_nil_clauses("cond", &result, nil_bodies)?;
+        self.join_nil_clauses("cond", &mut result, nil_bodies)?;
         if had_clause {
-            Ok((Core::LitI(0), self.walk(&result)))
+            Ok((Core::LitI(0), result.unwrap_or(Ty::Any)))
         } else {
             Ok((Core::LitI(0), Ty::Any))
         }
@@ -2487,7 +4017,7 @@ impl Cx<'_> {
             return Err("`case` needs a key".to_string());
         };
         self.elab(key, scope, max)?;
-        let result = self.fresh();
+        let mut result = None;
         let mut had_clause = false;
         let mut nil_bodies = Vec::new();
         for clause in &args[1..] {
@@ -2507,17 +4037,11 @@ impl Cx<'_> {
                 nil_bodies.push(bt);
                 continue;
             }
-            if self.unify(&bt, &result).is_err() {
-                return Err(format!(
-                    "`case` clauses disagree: {:?} vs {:?}",
-                    self.walk(&bt),
-                    self.walk(&result)
-                ));
-            }
+            self.join_clause("case", &mut result, &bt)?;
         }
-        self.join_nil_clauses("case", &result, nil_bodies)?;
+        self.join_nil_clauses("case", &mut result, nil_bodies)?;
         if had_clause {
-            Ok((Core::LitI(0), self.walk(&result)))
+            Ok((Core::LitI(0), result.unwrap_or(Ty::Any)))
         } else {
             Ok((Core::LitI(0), Ty::Any))
         }
@@ -2528,19 +4052,33 @@ impl Cx<'_> {
     /// other clauses settled on `bool` a nil clause is that boolean's false.
     /// Otherwise each unifies as an empty list exactly as an in-order clause
     /// would (unification order does not change the outcome).
-    fn join_nil_clauses(&self, form: &str, result: &Ty, nil_bodies: Vec<Ty>) -> Result<(), String> {
+    fn join_nil_clauses(
+        &self,
+        form: &str,
+        result: &mut Option<Ty>,
+        nil_bodies: Vec<Ty>,
+    ) -> Result<(), String> {
         for bt in nil_bodies {
-            if matches!(self.walk(result), Ty::Bool) {
-                continue;
-            }
-            if self.unify(&bt, result).is_err() {
-                return Err(format!(
-                    "`{form}` clauses disagree: {:?} vs {:?}",
-                    self.walk(&bt),
-                    self.walk(result)
-                ));
+            if !matches!(result, Some(t) if matches!(self.walk(t), Ty::Bool)) {
+                self.join_clause(form, result, &bt)?;
             }
         }
+        Ok(())
+    }
+
+    /// Join one more clause body, of type `bt`, into `result`.
+    fn join_clause(&self, form: &str, result: &mut Option<Ty>, bt: &Ty) -> Result<(), String> {
+        let joined = match result.as_ref() {
+            None => self.walk(bt),
+            Some(r) => self.join(r, bt).map_err(|_| {
+                format!(
+                    "`{form}` clauses disagree: {:?} vs {:?}",
+                    self.walk(bt),
+                    self.walk(r)
+                )
+            })?,
+        };
+        *result = Some(joined);
         Ok(())
     }
 
@@ -2562,7 +4100,7 @@ impl Cx<'_> {
             return Err("`variant-case` expects a scrutinee and clauses".to_string());
         }
         let (_, tx) = self.elab(&args[0], scope, max)?;
-        let result = self.fresh();
+        let mut result = None;
         let mut had_clause = false;
         for clause in &args[1..] {
             let parts = list_to_vec(clause);
@@ -2572,7 +4110,7 @@ impl Cx<'_> {
                 );
             };
             let ctor = s.borrow().name.clone();
-            let saved = scope.len();
+            let mut bound = Vec::new();
             let body = if ctor == "ELSE" {
                 &parts[1..]
             } else {
@@ -2584,7 +4122,7 @@ impl Cx<'_> {
                 let mut vars = Vec::new();
                 for v in list_to_vec(&parts[1]) {
                     match v {
-                        LispVal::Symbol(n) => vars.push(n.borrow().name.clone()),
+                        LispVal::Symbol(ref n) => vars.push(n.borrow().name.clone()),
                         other => {
                             return Err(format!(
                                 "`variant-case`: clause for {ctor} binds a non-symbol {other:?}"
@@ -2632,25 +4170,20 @@ impl Cx<'_> {
                         field_tys.len()
                     ));
                 }
-                for (v, t) in vars.into_iter().zip(field_tys) {
-                    scope.push((v, t));
-                    *max = (*max).max(scope.len());
-                }
+                bound.extend(vars.into_iter().zip(field_tys));
                 &parts[2..]
             };
             // An empty clause body yields nil at runtime; its type is `Any`.
             let bt = if body.is_empty() {
                 Ty::Any
             } else {
-                self.elab_body(body, scope, max)?.1
+                self.elab_with_vars(Site::form(clause), &bound, body, scope)?
             };
-            scope.truncate(saved);
-            self.unify(&bt, &result)
-                .map_err(|e| format!("`variant-case` clauses disagree: {e}"))?;
+            self.join_clause("variant-case", &mut result, &bt)?;
             had_clause = true;
         }
         if had_clause {
-            Ok((Core::LitI(0), self.walk(&result)))
+            Ok((Core::LitI(0), result.unwrap_or(Ty::Any)))
         } else {
             Ok((Core::LitI(0), Ty::Any))
         }
@@ -2703,9 +4236,30 @@ impl Cx<'_> {
             return Err(format!("`{op:?}` expects 1 argument, got {}", args.len()));
         }
         let (arg_core, arg_ty) = self.elab(&args[0], scope, max)?;
+        // float32 (issue #425): the op runs in float64 on the exact widening
+        // and a float result rounds once back to `f32` — what the evaluator
+        // computes for a float32 argument. An int64 result needs no rounding.
+        if self.walk(&arg_ty) == Ty::Float32 {
+            let wide = Core::FUnary(op, Box::new(Self::widen32(arg_core)));
+            return Ok(if result == Ty::Float64 {
+                (Self::narrow32(wide), Ty::Float32)
+            } else {
+                (wide, result)
+            });
+        }
         self.unify(&arg_ty, &Ty::Float64)
             .map_err(|e| format!("float intrinsic argument must be float64: {e}"))?;
         Ok((Core::FUnary(op, Box::new(arg_core)), result))
+    }
+
+    /// `float32 -> float64`, exact (issue #425).
+    fn widen32(c: Core) -> Core {
+        Core::Conv(ConvOp::F32ToF64, Box::new(c))
+    }
+
+    /// `float64 -> float32`, round to nearest even (issue #425).
+    fn narrow32(c: Core) -> Core {
+        Core::Conv(ConvOp::F64ToF32, Box::new(c))
     }
 
     /// `(expt b e)` (#398) over concrete operand kinds, each combination
@@ -2731,6 +4285,38 @@ impl Cx<'_> {
             (Ty::Float64, Ty::Int64) => Core::FBinary(FBinOp::PowI, bc, ec),
             (Ty::Int64, Ty::Float64) => {
                 Core::FBinary(FBinOp::Pow, Box::new(Core::IntToFloat(bc)), ec)
+            }
+            // float32 (issue #425): float64 `pow` on the exact widenings,
+            // rounded once to `f32` — the evaluator's float32 `expt` arms.
+            (Ty::Float32, Ty::Int64) => {
+                return Ok((
+                    Self::narrow32(Core::FBinary(
+                        FBinOp::PowI,
+                        Box::new(Self::widen32(*bc)),
+                        ec,
+                    )),
+                    Ty::Float32,
+                ));
+            }
+            (Ty::Float32, Ty::Float32) => {
+                return Ok((
+                    Self::narrow32(Core::FBinary(
+                        FBinOp::Pow,
+                        Box::new(Self::widen32(*bc)),
+                        Box::new(Self::widen32(*ec)),
+                    )),
+                    Ty::Float32,
+                ));
+            }
+            (Ty::Int64, Ty::Float32) => {
+                return Ok((
+                    Self::narrow32(Core::FBinary(
+                        FBinOp::Pow,
+                        Box::new(Core::IntToFloat(bc)),
+                        Box::new(Self::widen32(*ec)),
+                    )),
+                    Ty::Float32,
+                ));
             }
             (Ty::Int64, Ty::Int64) => {
                 return Err("`expt` of int64 by int64 stays interpreted".to_string());
@@ -2760,9 +4346,36 @@ impl Cx<'_> {
         let (arg_core, arg_ty) = self.elab(&args[0], scope, max)?;
         match self.walk(&arg_ty) {
             Ty::Float64 => Ok((arg_core, Ty::Float64)),
+            Ty::Float32 => Ok((Self::widen32(arg_core), Ty::Float64)),
             Ty::Int64 => Ok((Core::IntToFloat(Box::new(arg_core)), Ty::Float64)),
             other => Err(format!(
-                "`float` needs a concrete int64 or float64 argument, got {other:?}"
+                "`float` needs a concrete int64, float64 or float32 argument, got {other:?}"
+            )),
+        }
+    }
+
+    /// `(float32 x)` (issue #425): round to the nearest `f32`. Identity on a
+    /// `float32`; `F64ToF32` on a `float64`; a single `IntToF32` rounding on
+    /// an `int64` (never via float64, which could round twice).
+    fn elab_float32(
+        &self,
+        args: &[LispVal],
+        scope: &mut Scope,
+        max: &mut usize,
+    ) -> Result<(Core, Ty), String> {
+        if args.len() != 1 {
+            return Err(format!("`float32` expects 1 argument, got {}", args.len()));
+        }
+        let (arg_core, arg_ty) = self.elab(&args[0], scope, max)?;
+        match self.walk(&arg_ty) {
+            Ty::Float32 => Ok((arg_core, Ty::Float32)),
+            Ty::Float64 => Ok((Self::narrow32(arg_core), Ty::Float32)),
+            Ty::Int64 => Ok((
+                Core::Conv(ConvOp::IntToF32, Box::new(arg_core)),
+                Ty::Float32,
+            )),
+            other => Err(format!(
+                "`float32` needs a concrete int64, float64 or float32 argument, got {other:?}"
             )),
         }
     }
@@ -2881,7 +4494,9 @@ impl Cx<'_> {
         let neg = Core::Bin(k, BinOp::Sub, Box::new(Core::LitI(0)), x());
         let pos = match k {
             NumKind::I => x(),
-            NumKind::F => Box::new(Core::Bin(k, BinOp::Add, x(), Box::new(Core::LitI(0)))),
+            NumKind::F | NumKind::F32 => {
+                Box::new(Core::Bin(k, BinOp::Add, x(), Box::new(Core::LitI(0))))
+            }
         };
         let sel = Core::If(Box::new(cond), Box::new(neg), pos);
         Ok((Core::Let(slot, Box::new(xc), Box::new(sel)), rt))
@@ -2912,27 +4527,22 @@ impl Cx<'_> {
     /// min: if a != a then a  elif m != m then m  elif a < m then a
     ///      elif m < a then m  elif 1/a < 0 then a  else m
     /// ```
-    fn float_min_max_step(is_max: bool, a: usize, m: usize) -> Core {
+    fn float_min_max_step(k: NumKind, is_max: bool, a: usize, m: usize) -> Core {
         let var = |s: usize| Box::new(Core::Var(s));
-        let cmp =
-            |op: CmpOp, x: usize, y: usize| Box::new(Core::Cmp(NumKind::F, op, var(x), var(y)));
+        let cmp = |op: CmpOp, x: usize, y: usize| Box::new(Core::Cmp(k, op, var(x), var(y)));
         let (strict, neg_zero_pick, other) = if is_max {
             (CmpOp::Gt, m, a)
         } else {
             (CmpOp::Lt, a, m)
         };
-        let recip = Box::new(Core::Bin(
-            NumKind::F,
-            BinOp::Div,
-            Box::new(Core::LitF(1.0)),
-            var(a),
-        ));
-        let a_is_neg_zero = Box::new(Core::Cmp(
-            NumKind::F,
-            CmpOp::Lt,
-            recip,
-            Box::new(Core::LitF(0.0)),
-        ));
+        // `1.0` and `0.0` at the operands' width (issue #425: a float32
+        // step stays in f32; `1/a < 0` has the same answer in either width).
+        let (one, zero) = match k {
+            NumKind::F32 => (Core::LitI(from_f32(1.0) as i64), Core::LitI(0)),
+            _ => (Core::LitF(1.0), Core::LitF(0.0)),
+        };
+        let recip = Box::new(Core::Bin(k, BinOp::Div, Box::new(one), var(a)));
+        let a_is_neg_zero = Box::new(Core::Cmp(k, CmpOp::Lt, recip, Box::new(zero)));
         Core::If(
             cmp(CmpOp::Ne, a, a),
             var(a),
@@ -3023,7 +4633,9 @@ impl Cx<'_> {
                     let m = || Box::new(Core::Var(acc_slot(i + 1)));
                     Core::If(Box::new(Core::Cmp(k, cmp, a(), m())), a(), m())
                 }
-                NumKind::F => Self::float_min_max_step(is_max, arg_slot(i), acc_slot(i + 1)),
+                NumKind::F | NumKind::F32 => {
+                    Self::float_min_max_step(k, is_max, arg_slot(i), acc_slot(i + 1))
+                }
             };
             body = Core::Let(acc_slot(i), Box::new(sel), Box::new(body));
         }
@@ -3051,7 +4663,7 @@ impl Cx<'_> {
         max: &mut usize,
     ) -> Result<(Core, Ty), String> {
         if !self.checking
-            && let LispVal::Cons { .. } = form
+            && let LispVal::Cons(_) = form
         {
             let items = list_to_vec(form);
             if let Some(LispVal::Symbol(s)) = items.first() {
@@ -3065,9 +4677,23 @@ impl Cx<'_> {
                         if head == "LET*" {
                             check_let_star(&items[1..])?;
                         }
-                        return self.elab_let(&items[1..], true, scope, max);
+                        return self.elab_let(&head, &items[1..], true, scope, max);
                     }
                     "PROGN" => return self.elab_body_mode(&items[1..], true, scope, max),
+                    // A discarded `if` need not join its branch types (#427):
+                    // each arm becomes `(progn arm... false)`, so both are
+                    // `bool` whatever the arms computed. Tail-position `if`
+                    // still goes through `elab_if`'s join.
+                    "IF" if items.len() == 4 => {
+                        let arm = |a: &LispVal| branch_body(std::slice::from_ref(a), true);
+                        let d = LispVal::list(vec![
+                            items[0].clone(),
+                            items[1].clone(),
+                            arm(&items[2]),
+                            arm(&items[3]),
+                        ]);
+                        return self.elab(&d, scope, max);
+                    }
                     _ => {}
                 }
             }
@@ -3144,11 +4770,12 @@ impl Cx<'_> {
 fn synth_symbol(name: &str) -> LispVal {
     LispVal::Symbol(Shared::new(SharedCell::new(crate::Symbol {
         name: name.to_string(),
-        plist: std::collections::HashMap::new(),
+        plist: crate::ordered::OrderedMap::new(),
         value: None,
         id: 0,
         is_keyword: false,
         is_dynamic: false,
+        proclaimed_at: 0,
         special_form: None,
     })))
 }
@@ -3170,6 +4797,344 @@ fn branch_body(body: &[LispVal], stmt: bool) -> LispVal {
         v.push(synth_symbol("FALSE"));
     }
     LispVal::list(v)
+}
+
+/// The name an operator head stands for. The library's macros name functions
+/// through `$HYG-` aliases so a caller's local binding cannot capture them
+/// (#794); to the checker and compiler `$HYG-CAR` is `CAR`. Mirrored by
+/// `hm-unalias`.
+fn unaliased_head(name: &str) -> String {
+    name.strip_prefix("$HYG-").unwrap_or(name).to_string()
+}
+
+/// The arguments of `(array n)` / `(make-array n)`.
+fn new_array_args(form: &LispVal) -> Option<Vec<LispVal>> {
+    let LispVal::Cons(c) = form else { return None };
+    (is_sym(&c.car, "ARRAY") || is_sym(&c.car, "MAKE-ARRAY")).then(|| list_to_vec(&c.cdr))
+}
+
+fn mentions_name(form: &LispVal, name: &str) -> bool {
+    let mut cur = form;
+    while let LispVal::Cons(c) = cur {
+        if mentions_name(&c.car, name) {
+            return true;
+        }
+        cur = &c.cdr;
+    }
+    is_sym(cur, name)
+}
+
+/// Does `form` contain `(setq name ...)`?
+fn assigns_name(form: &LispVal, name: &str) -> bool {
+    let LispVal::Cons(c) = form else { return false };
+    if is_sym(&c.car, "SETQ") && matches!(&c.cdr, LispVal::Cons(d) if is_sym(&d.car, name)) {
+        return true;
+    }
+    assigns_name(&c.car, name) || assigns_name(&c.cdr, name)
+}
+
+/// The variables of an array size that has the same value wherever they do:
+/// an integer, a variable, or a sum, difference or product of those.
+fn size_vars(size: &LispVal, out: &mut Vec<String>) -> bool {
+    match size {
+        LispVal::Number(_) => true,
+        LispVal::Symbol(s) => {
+            out.push(s.borrow().name.clone());
+            true
+        }
+        LispVal::Cons(c) => {
+            ["+", "-", "*", "1+", "1-"]
+                .iter()
+                .any(|op| is_op(&c.car, op))
+                && list_to_vec(&c.cdr).iter().all(|a| size_vars(a, out))
+        }
+        _ => false,
+    }
+}
+
+/// Is `v` the operator `name`, or the library macros' alias of it?
+fn is_op(v: &LispVal, name: &str) -> bool {
+    matches!(v, LispVal::Symbol(s) if unaliased_head(&s.borrow().name) == name)
+}
+
+/// `(store name i v)` with a value that does not read `name`: its index.
+fn plain_store(form: &LispVal, name: &str) -> Option<LispVal> {
+    match list_to_vec(form).as_slice() {
+        [op, a, i, v]
+            if (is_op(op, "STORE") || is_op(op, "ASET"))
+                && is_sym(a, name)
+                && !mentions_name(v, name) =>
+        {
+            Some(i.clone())
+        }
+        _ => None,
+    }
+}
+
+/// Does a `let` body store every slot of the array bound to `name`, of size
+/// `size`, before it uses the array in any other way? `hidden` are bindings
+/// whose names the size does not see but the body does, `later` those after
+/// the array's. Recognized, also inside `progn` and `let`: a loop over the
+/// size that stores at its variable, and stores at each index of a literal
+/// size.
+fn fills_first(
+    name: &str,
+    size: &LispVal,
+    hidden: &[LispVal],
+    later: &[LispVal],
+    body: &[LispVal],
+) -> bool {
+    let mut vars = Vec::new();
+    if !size_vars(size, &mut vars) {
+        return false;
+    }
+    let mut fill = Fill {
+        name,
+        sizes: vec![size.clone()],
+        vars,
+    };
+    // The hidden bindings' initializers run before the array exists.
+    hidden.iter().all(|b| fill.names_free(b)) && fill.bind(later) && fill.body(body)
+}
+
+/// The array that [`fills_first`] follows.
+struct Fill<'a> {
+    name: &'a str,
+    /// Forms equal to its size.
+    sizes: Vec<LispVal>,
+    /// The variables they consist of.
+    vars: Vec<String>,
+}
+
+impl Fill<'_> {
+    /// Does the binding `b` leave the array and its size their names?
+    fn names_free(&self, b: &LispVal) -> bool {
+        let LispVal::Cons(c) = b else { return false };
+        !is_sym(&c.car, self.name) && !self.vars.iter().any(|v| is_sym(&c.car, v))
+    }
+
+    fn changes_size(&self, form: &LispVal) -> bool {
+        self.vars.iter().any(|v| assigns_name(form, v))
+    }
+
+    /// Enter the scope of `bindings`, unless they use the array or change what
+    /// its size means. A variable bound to the size is another form of it, but
+    /// not for its siblings: in a parallel `let` they do not see it.
+    fn bind(&mut self, bindings: &[LispVal]) -> bool {
+        let known = self.sizes.len();
+        for b in bindings {
+            if !self.names_free(b) || mentions_name(b, self.name) || self.changes_size(b) {
+                return false;
+            }
+            if let [LispVal::Symbol(v), init] = list_to_vec(b).as_slice()
+                && self.sizes[..known].contains(init)
+            {
+                self.sizes.push(LispVal::Symbol(v.clone()));
+                self.vars.push(v.borrow().name.clone());
+            }
+        }
+        true
+    }
+
+    fn body(&mut self, forms: &[LispVal]) -> bool {
+        let literal = match self.sizes[0] {
+            LispVal::Number(n) => Some(n),
+            _ => None,
+        };
+        let mut stored = std::collections::BTreeSet::new();
+        for form in forms {
+            if literal == Some(stored.len() as i64) {
+                return true;
+            }
+            if mentions_name(form, self.name) {
+                match (plain_store(form, self.name), literal) {
+                    (Some(LispVal::Number(i)), Some(n)) if (0..n).contains(&i) => {
+                        stored.insert(i);
+                    }
+                    _ => return self.form(form),
+                }
+            }
+            if self.changes_size(form) {
+                return false;
+            }
+        }
+        literal == Some(stored.len() as i64)
+    }
+
+    /// Does the one form `form` fill the array?
+    fn form(&mut self, form: &LispVal) -> bool {
+        match list_to_vec(form).as_slice() {
+            [op, body @ ..] if is_op(op, "PROGN") => self.body(body),
+            [op, bindings, body @ ..] if is_op(op, "LET") || is_op(op, "LET*") => {
+                self.bind(&list_to_vec(bindings)) && self.body(body)
+            }
+            [op, spec, body @ ..] => self.fill_loop(op, &list_to_vec(spec), body),
+            _ => false,
+        }
+    }
+
+    /// Is this a `dotimes` or `for` over all indexes, each pass of which
+    /// stores at the loop's variable and uses no other slot?
+    fn fill_loop(&self, op: &LispVal, spec: &[LispVal], body: &[LispVal]) -> bool {
+        let var = match spec {
+            [LispVal::Symbol(v), count, ..] if is_op(op, "DOTIMES") && self.is_length(count) => v,
+            [LispVal::Symbol(v), LispVal::Number(0), end, step @ ..]
+                if is_op(op, "FOR")
+                    && self.is_last(end)
+                    && matches!(step, [] | [LispVal::Number(1)]) =>
+            {
+                v
+            }
+            _ => return false,
+        };
+        let var = &var.borrow().name;
+        var != self.name
+            && !body
+                .iter()
+                .any(|f| assigns_name(f, var) || rebinds_name(f, var))
+            && self.pass_stores(body, var)
+    }
+
+    fn is_length(&self, form: &LispVal) -> bool {
+        self.sizes.contains(form)
+            || matches!(list_to_vec(form).as_slice(), [op, a]
+                if is_op(op, "ARRAY-LENGTH*") && is_sym(a, self.name))
+    }
+
+    /// Is `form` the length minus one?
+    fn is_last(&self, form: &LispVal) -> bool {
+        let below = match list_to_vec(form).as_slice() {
+            [op, n, LispVal::Number(1)] if is_op(op, "-") => self.is_length(n),
+            [op, n] if is_op(op, "1-") => self.is_length(n),
+            _ => false,
+        };
+        below
+            || self
+                .sizes
+                .iter()
+                .any(|size| match (form, size, list_to_vec(size).as_slice()) {
+                    (LispVal::Number(last), LispVal::Number(n), _) => {
+                        last.checked_add(1) == Some(*n)
+                    }
+                    (_, _, [op, n, LispVal::Number(1)] | [op, LispVal::Number(1), n])
+                        if is_op(op, "+") =>
+                    {
+                        n == form
+                    }
+                    (_, _, [op, n]) if is_op(op, "1+") => n == form,
+                    _ => false,
+                })
+    }
+
+    /// Do `forms`, one pass of a loop over `var`, store at `var` before any
+    /// other use of the array, and use only that slot afterwards?
+    fn pass_stores(&self, forms: &[LispVal], var: &str) -> bool {
+        let mut stored = false;
+        for form in forms {
+            if !mentions_name(form, self.name) {
+                continue;
+            }
+            if stored {
+                if !self.uses_only(form, var) {
+                    return false;
+                }
+                continue;
+            }
+            stored = matches!(plain_store(form, self.name), Some(i) if is_sym(&i, var))
+                || match list_to_vec(form).as_slice() {
+                    [op, body @ ..] if is_op(op, "PROGN") => self.pass_stores(body, var),
+                    [op, bindings, body @ ..] if is_op(op, "LET") || is_op(op, "LET*") => {
+                        !mentions_name(bindings, self.name) && self.pass_stores(body, var)
+                    }
+                    [op, test, yes, no] if is_op(op, "IF") => {
+                        !mentions_name(test, self.name)
+                            && self.pass_stores(std::slice::from_ref(yes), var)
+                            && self.pass_stores(std::slice::from_ref(no), var)
+                    }
+                    _ => false,
+                };
+            if !stored {
+                return false;
+            }
+        }
+        stored
+    }
+
+    /// Is every use of the array in `form` a `fetch` or `store` at `var`?
+    fn uses_only(&self, form: &LispVal, var: &str) -> bool {
+        if !mentions_name(form, self.name) {
+            return true;
+        }
+        let items = list_to_vec(form);
+        match items.as_slice() {
+            [op, a, i]
+                if (is_op(op, "FETCH") || is_op(op, "AREF"))
+                    && is_sym(a, self.name)
+                    && is_sym(i, var) =>
+            {
+                true
+            }
+            [op, a, i, v]
+                if (is_op(op, "STORE") || is_op(op, "ASET"))
+                    && is_sym(a, self.name)
+                    && is_sym(i, var) =>
+            {
+                self.uses_only(v, var)
+            }
+            _ => !items.is_empty() && items.iter().all(|f| self.uses_only(f, var)),
+        }
+    }
+}
+
+/// Does `form` contain a list element `(name ...)`, the shape of a binding or
+/// a loop's spec?
+fn rebinds_name(form: &LispVal, name: &str) -> bool {
+    list_to_vec(form)
+        .iter()
+        .any(|f| matches!(f, LispVal::Cons(c) if is_sym(&c.car, name)) || rebinds_name(f, name))
+}
+
+/// Lowering of the stdlib's small numeric predicates and successors to forms
+/// the elaborator already types (#427): `zerop`, `plusp`, `minusp`, `onep`,
+/// `evenp`, `oddp`, `1+`/`add1`, `1-`/`sub1`. Exactly one argument only (any
+/// other arity keeps the ordinary unknown-call rejection). `zerop`/`evenp`/
+/// `oddp` are integer-only in the evaluator, so their operand is pinned to
+/// int64 and a float operand stays out of the typed tier.
+/// Same stability assumption as `+`, `=` and `abs`: the names are treated as
+/// the builtins (see #673 for redefinition). Mirrored by `hm-lower-small-numeric`.
+fn lower_small_numeric(head: &str, args: &[LispVal]) -> Option<LispVal> {
+    let [x] = args else { return None };
+    let sym = |n: &str| synth_symbol(n);
+    let int = |n: i64| LispVal::Number(n);
+    let call = |h: &str, a: Vec<LispVal>| {
+        let mut v = vec![sym(h)];
+        v.extend(a);
+        LispVal::list(v)
+    };
+    // `zerop`/`evenp`/`oddp` error on a float in the evaluator, so the operand
+    // is pinned to int64: `(let-typed (($P int64 x)) ...)`.
+    let pin = |body: &dyn Fn(LispVal) -> LispVal| {
+        let v = sym("$LOWER-ARG");
+        let binding = LispVal::list(vec![v.clone(), sym("INT64"), x.clone()]);
+        call("LET-TYPED", vec![LispVal::list(vec![binding]), body(v)])
+    };
+    let x = x.clone();
+    Some(match head {
+        "ZEROP" => pin(&|v| call("=", vec![v, int(0)])),
+        "PLUSP" => call(">", vec![x, int(0)]),
+        "MINUSP" => call("<", vec![x, int(0)]),
+        "ONEP" => call("=", vec![x, int(1)]),
+        "1+" | "ADD1" => call("+", vec![x, int(1)]),
+        "1-" | "SUB1" => call("-", vec![x, int(1)]),
+        "EVENP" => pin(&|v| call("=", vec![call("REMAINDER", vec![v, int(2)]), int(0)])),
+        "ODDP" => pin(&|v| {
+            call(
+                "NOT",
+                vec![call("=", vec![call("REMAINDER", vec![v, int(2)]), int(0)])],
+            )
+        }),
+        _ => return None,
+    })
 }
 
 /// Codegen desugaring of `cond`/`when`/`unless`/`case` to nested `if` (#404),
@@ -3235,7 +5200,7 @@ fn desugar_branch(head: &str, args: &[LispVal], stmt: bool) -> Result<LispVal, S
                 };
                 let test = if is_sym(sel, "T") || is_sym(sel, "OTHERWISE") {
                     synth_symbol("T")
-                } else if let LispVal::Cons { .. } = sel {
+                } else if let LispVal::Cons(_) = sel {
                     let mut or = vec![synth_symbol("OR")];
                     for d in list_to_vec(sel) {
                         or.push(eq(&d)?);
@@ -3263,6 +5228,109 @@ fn desugar_branch(head: &str, args: &[LispVal], stmt: bool) -> Result<LispVal, S
         _ => unreachable!("desugar_branch: {head}"),
     }
 }
+
+/// The functions and macros that [`Cx::elab`] compiles in place: in typed code
+/// their names keep the library's meaning when a program binds them to something
+/// else. Special forms are left out, as they cannot be redefined. A call of a
+/// typed function that runs as Lisp under a fuel budget uses this list.
+pub(crate) const FIXED_OPERATORS: &[&str] = &[
+    "+",
+    "-",
+    "*",
+    "/",
+    "QUOTIENT",
+    "MOD",
+    "REMAINDER",
+    "REM",
+    "<",
+    ">",
+    "<=",
+    ">=",
+    "=",
+    "/=",
+    "NOT",
+    "WHEN",
+    "UNLESS",
+    "CASE",
+    "DOTIMES",
+    "CHAR-CODE",
+    "CODE-CHAR",
+    "ARRAY",
+    "MAKE-ARRAY",
+    "FETCH",
+    "AREF",
+    "STORE",
+    "ASET",
+    "ARRAY-LENGTH*",
+    "EQUAL",
+    "HASH-CODE",
+    "SQRT",
+    "FLOOR",
+    "CEILING",
+    "TRUNCATE",
+    "SIN",
+    "COS",
+    "TAN",
+    "EXP",
+    "LOG",
+    "EXPT",
+    "ROUND",
+    "FLOAT",
+    "FLOAT32",
+    "LOGAND",
+    "LOGIOR",
+    "LOGXOR",
+    "ASH",
+    "ABS",
+    "MIN",
+    "MAX",
+    "ARRAY-ADD!",
+    "ARRAY-SUB!",
+    "ARRAY-MUL!",
+    "ARRAY-DIV!",
+    "ARRAY-SCALE!",
+    "ARRAY-FMA!",
+    "ARRAY-NEG!",
+    "ARRAY-ADD",
+    "ARRAY-SUB",
+    "ARRAY-MUL",
+    "ARRAY-SUM",
+    "ARRAY-DOT",
+    "CONS",
+    "CAR",
+    "FIRST",
+    "CDR",
+    "REST",
+    "NULL",
+    "ENDP",
+    "CONSP",
+    "ZEROP",
+    "PLUSP",
+    "MINUSP",
+    "ONEP",
+    "EVENP",
+    "ODDP",
+    "1+",
+    "ADD1",
+    "1-",
+    "SUB1",
+];
+
+/// The [`FIXED_OPERATORS`] that are compiled in place only for some operand
+/// types or in some definitions, and are calls of a typed function of that name
+/// otherwise ([`Cx::in_place`] tells which).
+pub(crate) const SOMETIMES_FIXED: &[&str] = &[
+    "EQUAL",
+    "HASH-CODE",
+    "CONS",
+    "CAR",
+    "FIRST",
+    "CDR",
+    "REST",
+    "NULL",
+    "ENDP",
+    "CONSP",
+];
 
 /// The builtins [`Cx::elab`] types only in checking mode (#162) — list/pair,
 /// record, variant and string forms with no codegen lowering. In codegen mode
@@ -3294,19 +5362,66 @@ pub(super) fn checking_only_builtin(name: &str) -> bool {
     )
 }
 
+/// The malformed-binding diagnostic, matching the interpreter's wording
+/// (#830) and naming the offending binding. `LET-TYPED` also accepts the
+/// three-element `(NAME TYPE VALUE)` shape, so its message says so. The
+/// binding is rendered with the bounded printer: a shared structure must
+/// not expand in full before truncation.
+fn binding_shape_error(form: &str, binding: &LispVal) -> String {
+    let s = crate::printer::print_limited(binding, 60);
+    let shown = if s.chars().count() > 60 {
+        format!("{}...", s.chars().take(57).collect::<String>())
+    } else {
+        s
+    };
+    if form == "LET-TYPED" {
+        format!("LET-TYPED: each binding must be (NAME TYPE VALUE) or (NAME VALUE), got {shown}")
+    } else {
+        format!("{form}: each binding must be (NAME VALUE), got {shown}")
+    }
+}
+
 /// Rejects `let*` shapes the evaluator's LET* does not accept (#522): it
 /// needs a binding list and a body, and every binding is a `(name init)` pair,
 /// so the typed `(name type init)` shape of `let-typed` does not leak into
 /// `let*` (`elab_let`, which `let*` shares, accepts both).
 /// Mirrored by `hm-check-let-star` in lib/46-hm-check.lisp.
 fn check_let_star(args: &[LispVal]) -> Result<(), String> {
-    if args.len() < 2 || !matches!(args[0], LispVal::Nil | LispVal::Cons { .. }) {
+    if args.len() < 2 || !matches!(args[0], LispVal::Nil | LispVal::Cons(_)) {
         return Err("let* requires a binding list and at least one body form".to_string());
     }
     for b in list_to_vec(&args[0]) {
         if !matches!(list_to_vec(&b).as_slice(), [LispVal::Symbol(_), _]) {
-            return Err("let* binding must be a (name init) pair".to_string());
+            return Err(binding_shape_error("LET*", &b));
         }
     }
     Ok(())
+}
+
+thread_local! {
+    static VERIFY_SCHEME_CACHE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static SCHEME_CACHE_OFF: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Test hook (#702): while set on this thread, checker runs neither read nor
+/// write the derived-scheme cache — the behavior before it existed, for
+/// differential tests.
+#[doc(hidden)]
+pub fn set_scheme_cache_off(off: bool) {
+    SCHEME_CACHE_OFF.with(|c| c.set(off));
+}
+
+pub(super) fn scheme_cache_off() -> bool {
+    SCHEME_CACHE_OFF.with(std::cell::Cell::get)
+}
+
+/// Test hook (#702): while set on this thread, every reuse of a cached
+/// derived scheme also derives it afresh and panics if the two differ.
+#[doc(hidden)]
+pub fn set_verify_scheme_cache(on: bool) {
+    VERIFY_SCHEME_CACHE.with(|c| c.set(on));
+}
+
+fn verify_scheme_cache() -> bool {
+    VERIFY_SCHEME_CACHE.with(std::cell::Cell::get)
 }

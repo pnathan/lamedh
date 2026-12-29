@@ -92,7 +92,7 @@ from previous ones. Tab completes symbol names — it matches against every
 symbol currently interned in the environment, which includes builtins,
 every stdlib function, and anything you've defined so far in the session.
 
-## 1.4 Running a Single Expression: `-s`
+## 1.4 Running a Single Expression: `-s` / `--eval`
 
 For one-shot evaluation without entering the REPL, use `-s`:
 
@@ -143,6 +143,7 @@ ignored, so scripts can be made directly executable:
 
 ```lisp
 #!/usr/bin/env lamedh
+; doc-test: skip
 ;; hello.lisp
 (princ "Hello, ")
 (princ (car *ARGV*))
@@ -160,6 +161,7 @@ Hello, World!
 including from inside a script:
 
 ```lisp
+; doc-test: skip
 (exit 3)
 ```
 
@@ -171,7 +173,7 @@ $ lamedh exitcode.lisp; echo $?
 That makes `(exit (if (run-tests) 0 1))` a normal way to end a
 test-runner script for use in CI.
 
-## 1.6 Loading Files or Directories: `-i`
+## 1.6 Loading Files or Directories: `-i` / `--load`
 
 `-i` loads a file or a directory of `.lisp` files before the REPL starts
 (or before `-s`/a script runs). It's repeatable — give it as many times
@@ -254,7 +256,7 @@ specifically, and Chapter 14 covers the four OS/process capabilities.
 
 `--fuel N` arms a per-execution step budget (kernel *fuel*, reusing the
 `WITH-FUEL` machinery from Chapter 7). Every evaluation step charges one
-unit; when the budget is spent the current execution stops with a
+unit, and the size of the code and the data it handles is charged too; when the budget is spent the current execution stops with a
 catchable `fuel exhausted` error instead of hanging. It applies per
 top-level execution unit — a whole script run, each `-s` expression, or
 each REPL line — and is re-armed fresh for each unit:
@@ -269,9 +271,9 @@ $ echo $?
 
 In the batch modes (`-s` and script) an exhausted budget exits nonzero,
 so CI and agent pipelines can trust the exit code. Without the flag no
-budget is armed and code runs unmetered. Arming fuel disables the native
-JIT for the metered unit (a documented no-compile consequence of the
-fuel machinery); this affects speed, never results. `--fuel` is a
+budget is armed and code runs unmetered. A metered unit
+runs no compiled code: a compiled function runs its Lisp source, so that
+every step is counted. This affects speed, never results. `--fuel` is a
 runaway-code backstop, not a security boundary — see Chapter 7 for the
 narrow-only `WITH-FUEL` fence and the MCP server (below) for the
 hardened, per-tool-call variant.
@@ -281,10 +283,16 @@ Deep *non-tail* recursion is bounded separately, by a depth limit:
 a catchable error whose backtrace collapses the repeated frames:
 
 ```bash
-$ lamedh -s "(dolist (x (iota 20000)) x)"
+$ lamedh -s "(defun deep (n) (declare (no-compile)) (if (= n 0) 0 (+ 1 (deep (- n 1)))))" -s "(deep 20000)"
+DEEP
 Error: recursion limit exceeded (10000 eval frames); rewrite iteratively or raise it with `lamedh --max-depth N`
-  in: MAPC (×9997)
+  in: DEEP (×9998)
 ```
+
+`(declare (no-compile))` keeps `deep` on the tree-walking interpreter for
+the demonstration. Without it, `deep` type-checks as `(-> (INT64) INT64)`,
+compiles to native code, and `(deep 20000)` returns `20000`: the native tier
+runs under its own, higher limit.
 
 `--max-depth N` raises (or lowers) that limit for the whole process.
 Compiled code has its own, higher limit; section 9.5 covers both and the

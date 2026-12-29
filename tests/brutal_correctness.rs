@@ -203,6 +203,9 @@ enum E {
     Or(Box<E>, Box<E>),
     If(Box<E>, Box<E>, Box<E>),
     Let(String, GTy, Box<E>, Box<E>),
+    /// A parallel `let` of several bindings (#789): every init is evaluated in
+    /// the outer scope.
+    LetPar(Vec<(String, GTy, E)>, Box<E>),
     Call(usize, Vec<E>), // callee index into the program's function table
 }
 
@@ -305,6 +308,17 @@ fn oracle(e: &E, scope: &mut Vec<(String, OVal)>, prog: &[FnDef]) -> OVal {
             scope.pop();
             r
         }
+        E::LetPar(bindings, body) => {
+            let vals: Vec<(String, OVal)> = bindings
+                .iter()
+                .map(|(name, _, init)| (name.clone(), oracle(init, scope, prog)))
+                .collect();
+            let outer = scope.len();
+            scope.extend(vals);
+            let r = oracle(body, scope, prog);
+            scope.truncate(outer);
+            r
+        }
         E::Call(idx, args) => {
             let callee = &prog[*idx];
             let mut callee_scope: Vec<(String, OVal)> = Vec::new();
@@ -382,6 +396,19 @@ fn render(e: &E, prog: &[FnDef], out: &mut String) {
             out.push(' ');
             render(init, prog, out);
             out.push_str(")) ");
+            render(body, prog, out);
+            out.push(')');
+        }
+        E::LetPar(bindings, body) => {
+            out.push_str("(let (");
+            for (name, _, init) in bindings {
+                out.push('(');
+                out.push_str(name);
+                out.push(' ');
+                render(init, prog, out);
+                out.push(')');
+            }
+            out.push_str(") ");
             render(body, prog, out);
             out.push(')');
         }
@@ -567,6 +594,9 @@ impl Gen<'_> {
         fuel: u32,
         let_ctr: &mut usize,
     ) -> E {
+        if self.rng.bool() {
+            return self.gen_let_par(want, scope, prog, fuel, let_ctr);
+        }
         let bty = self.rand_ty();
         let init = self.expr(bty, scope, prog, fuel - 1, let_ctr);
         let name = format!("l{}", *let_ctr);
@@ -575,6 +605,41 @@ impl Gen<'_> {
         inner.push((name.clone(), bty));
         let body = self.expr(want, &inner, prog, fuel - 1, let_ctr);
         E::Let(name, bty, Box::new(init), Box::new(body))
+    }
+
+    /// A parallel `let` of 2 or 3 distinct names, most of them shadowing a
+    /// visible variable, whose inits often read a name a sibling rebinds.
+    fn gen_let_par(
+        &mut self,
+        want: GTy,
+        scope: &[(String, GTy)],
+        prog: &[FnDef],
+        fuel: u32,
+        let_ctr: &mut usize,
+    ) -> E {
+        let n = 2 + self.rng.below(2);
+        let mut bindings: Vec<(String, GTy, E)> = Vec::with_capacity(n);
+        for _ in 0..n {
+            let shadow = &scope[self.rng.below(scope.len())].0;
+            let taken = bindings.iter().any(|(b, _, _)| b == shadow);
+            let name = if taken || self.rng.below(4) == 0 {
+                *let_ctr += 1;
+                format!("l{}", *let_ctr - 1)
+            } else {
+                shadow.clone()
+            };
+            let ty = self.rand_ty();
+            let init = if self.rng.bool() {
+                self.leaf(ty, scope)
+            } else {
+                self.expr(ty, scope, prog, fuel - 1, let_ctr)
+            };
+            bindings.push((name, ty, init));
+        }
+        let mut inner = scope.to_vec();
+        inner.extend(bindings.iter().map(|(b, t, _)| (b.clone(), *t)));
+        let body = self.expr(want, &inner, prog, fuel - 1, let_ctr);
+        E::LetPar(bindings, Box::new(body))
     }
 
     fn gen_call(
@@ -598,8 +663,9 @@ impl Gen<'_> {
     fn leaf(&mut self, want: GTy, scope: &[(String, GTy)]) -> E {
         let vars: Vec<&String> = scope
             .iter()
-            .filter(|(_, t)| *t == want)
-            .map(|(n, _)| n)
+            .enumerate()
+            .filter(|(i, (n, t))| *t == want && !scope[i + 1..].iter().any(|(m, _)| m == n))
+            .map(|(_, (n, _))| n)
             .collect();
         match want {
             GTy::Int => {
@@ -685,11 +751,20 @@ fn args_to_ovals(args: &[Value]) -> Vec<OVal> {
             Value::Int(n) => OVal::I(*n),
             Value::Bool(b) => OVal::B(*b),
             Value::Float(f) => OVal::F(*f),
+            // The generator emits no float32 args (issue #425 has its own
+            // differential suite, tests/test_float32.rs); widen exactly to
+            // keep this mapping total.
+            Value::Float32(f) => OVal::F(f64::from(*f)),
             // The generator never emits char args; carry the byte value if it
             // ever does, keeping this mapping total.
             Value::Char(b) => OVal::I(*b as i64),
             // The generator emits only scalar argument types.
-            Value::Array(_) | Value::Struct(_) | Value::TypedArray(_) | Value::Boxed(_) => {
+            Value::Array(_)
+            | Value::Struct(_)
+            | Value::TypedArray(_)
+            | Value::Boxed(_)
+            | Value::List { .. }
+            | Value::Pair(_, _) => {
                 unreachable!("generator emits only scalar arguments")
             }
         })
@@ -1444,9 +1519,9 @@ fn strings_differential_and_metamorphic() {
             let prog = format!("(let ({bindings}) {body})");
 
             // Differential: interpreter result == oracle string.
-            match eval_str(&prog, &env).unwrap() {
+            match &eval_str(&prog, &env).unwrap() {
                 lamedh::LispVal::String(got) => assert_eq!(
-                    got, want,
+                    &**got, &want,
                     "STRING DIFFERENTIAL mismatch for `{prog}`: got {got:?} want {want:?}"
                 ),
                 other => panic!("expected a string from `{prog}`, got {other:?}"),
@@ -1456,9 +1531,9 @@ fn strings_differential_and_metamorphic() {
             let id_r = format!("(let ({bindings}) (concat {body} \"\"))");
             let id_l = format!("(let ({bindings}) (concat \"\" {body}))");
             for p in [&id_r, &id_l] {
-                match eval_str(p, &env).unwrap() {
+                match &eval_str(p, &env).unwrap() {
                     lamedh::LispVal::String(got) => {
-                        assert_eq!(got, want, "STRING IDENTITY law broke for `{p}`")
+                        assert_eq!(&**got, &want, "STRING IDENTITY law broke for `{p}`")
                     }
                     other => panic!("expected string, got {other:?}"),
                 }
@@ -1478,10 +1553,10 @@ fn strings_differential_and_metamorphic() {
             if !chars.is_empty() {
                 let i = rng.below(chars.len());
                 let q = format!("(let ({bindings}) (index {body} {i}))");
-                match eval_str(&q, &env).unwrap() {
+                match &eval_str(&q, &env).unwrap() {
                     lamedh::LispVal::String(got) => assert_eq!(
-                        got,
-                        chars[i].to_string(),
+                        &**got,
+                        &chars[i].to_string(),
                         "STRING INDEX mismatch at {i} for `{q}`"
                     ),
                     other => panic!("expected single-char string, got {other:?}"),
@@ -1575,14 +1650,11 @@ fn rand_lispval(
         // A deliberately tiny symbol pool, so distinct draws collide often and
         // the interned-pointer equality path is actually exercised.
         4 => LispVal::Symbol(env.intern_symbol(["A", "B", "C", "NIL-ISH"][rng.below(4)])),
-        5 => LispVal::String(["", "a", "aa", "\u{00e9}"][rng.below(4)].to_string()),
+        5 => LispVal::string(["", "a", "aa", "\u{00e9}"][rng.below(4)]),
         6 => {
             let car = rand_lispval(rng, env, pool, depth - 1);
             let cdr = rand_lispval(rng, env, pool, depth - 1);
-            LispVal::Cons {
-                car: Shared::new(car),
-                cdr: Shared::new(cdr),
-            }
+            LispVal::cons(car, cdr)
         }
         _ => {
             let n = rng.below(3);

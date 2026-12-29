@@ -210,9 +210,14 @@
   second)
 
 (defmacro cset (sym val)
-  "Set the global value of symbol SYM (unevaluated) to VAL."
-  `(setq ,sym ,val))
+  "Set the global value of symbol SYM to VAL (Lisp 1.5 CSET). SYM may be
+written bare or quoted -- (cset x 5) and (cset 'x 5) both set the global
+X, bypassing any lexical binding of the same name (issue #797). Expands
+to value-level SET, which writes the global binding; SETQ would assign
+the innermost lexical binding instead."
+  (let ((name (if (and (consp sym) (eq (car sym) 'quote)) (cadr sym) sym)))
+    `(set ',name ,val)))
 
 (defmacro csetq (sym val)
   "Alias for CSET; set the global value of SYM to VAL."
-  `(setq ,sym ,val))
+  `(cset ,sym ,val))

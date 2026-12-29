@@ -23,6 +23,9 @@ extern compile_thunk
 extern rc_pin_depth
 extern compile_nesting_depth
 extern current_lambda_depth
+extern fuel_charge_form
+extern fuel_prelude_loaded
+extern symtab_hide_internal
 
 %define SRC_BUF_BYTES (16 * 1024 * 1024)
 
@@ -38,6 +41,15 @@ prelude_start:
     incbin "lib/prelude.lisp"
 prelude_end:
 prelude_len: equ prelude_end - prelude_start
+
+; library.lisp, loaded after it: the functions that the reference defines
+; in its own lib/, which therefore pay for their own steps when a budget
+; is armed. What prelude.lisp defines is a primitive or a special form
+; elsewhere, and charges only its listed price (docs/fuel.md).
+library_start:
+    incbin "lib/library.lisp"
+library_end:
+library_len: equ library_end - library_start
 
 section .rodata
 open_failed_msg: db "lamedhc: cannot open input file", 10
@@ -81,6 +93,9 @@ run_buffer:
     ; fresh top-level compile must not trust the previous one's
     ; inc/dec pairs to have balanced.
     mov qword [current_lambda_depth], 0
+    push rdi
+    call fuel_charge_form                ; T of each top-level form (F9)
+    pop rdi
     call compile_thunk
     ; Every compiled thunk is called this way, everywhere in this
     ; project (every tests/cases/*.asm lamedh_main does the same
@@ -105,6 +120,11 @@ lamedh_main:
     mov rdi, prelude_start
     mov rsi, prelude_len
     call run_buffer
+    call fuel_prelude_loaded
+    mov rdi, library_start
+    mov rsi, library_len
+    call run_buffer
+    call symtab_hide_internal
 
     ; One anonymous mmap holds the entire source text; 16 MiB is the
     ; same generous v0 sizing the data/code heaps already use
