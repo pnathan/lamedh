@@ -176,7 +176,8 @@
     ($k-price-result f
       (lambda (args) (+ 100 ($k-total (lambda (x) ($size 'T x)) args 0)))
       $k-result-size))
-  (list read-file file-exists-p))
+  (list read-file file-exists-p write-file directory-p directory-files
+        create-directory delete-file))
 ($k-price make-environment (lambda (args) (if ($k-null args) 100000 0)))
 
 ;;; Builtins that call back. A callback costs what a call of the function costs.
