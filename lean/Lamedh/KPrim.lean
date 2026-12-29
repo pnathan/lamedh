@@ -5,8 +5,8 @@ The primitives that the Skin (`skin/skin.lisp`, #1017) calls and cannot
 derive from the D3 ones: strings, integer division and bits, hash tables,
 arrays, records, condition access and output (#1018), and the rounding,
 square root, character and reading operations of #1019, `wrap` and
-`unwrap` (#776), and the step budget (#809). They are the kernel
-tier of the inventory in #608. `$KIND-OF`, `STRING->CODES`,
+`unwrap` (#776), and the step budget (#809). Those that the
+library uses are marked `core` in `docs/kernel-inventory.tsv`. `$KIND-OF`, `STRING->CODES`,
 `CODES->STRING`, `$RECORD-NEW`, `$WRITE-STRING` and `$ROUND` have no counterpart of
 that name in the reference: each is the smaller operation from which the
 Skin defines several of the reference's.

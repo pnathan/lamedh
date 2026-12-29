@@ -24,19 +24,21 @@
   canonical-symbol path is unchanged, and roots in a different namespace
   still take their own guard. No observable change.
 
-- **Cons cells cache their structural hash (#1092).** `ConsCell` now stores
-  the hash of its `car`/`cdr`, computed once at construction, and `Hash for
-  LispVal` reads the cache instead of recursing. Hashing a list previously
-  walked the whole spine on every lookup — O(n) per `gethash`/`sethash` with
-  a list key, and deep lists recursed natively per element; hashing is now
-  O(1) per cell. `EQUAL` consistency is unchanged: equal children produce
-  the same cached code, so equal cells hash equal (sound because cons cells
-  are immutable). Costs 8 bytes per cons cell (32 → 40 bytes) and one short
-  hash pass per `cons`. `hash-code` values for lists change (the kernel does
-  not guarantee them stable across versions); the `EQUAL a b` implies
-  `(hash-code a) = (hash-code b)` invariant is preserved. **Breaking** for
-  Rust embedders constructing `ConsCell` literals directly: the new field is
-  private, so build cells with `LispVal::cons` instead.
+- Redefining a standard form (a builtin operator or a special-form name) now
+  prints a warning on stderr: `Redefining standard forms will cause surprising
+  and probably buggy behavior`. The definition still takes effect. `optimize`
+  assumes these names keep their meaning while the form runs; that defect stays
+  open (#1116).
+
+- **A list used as a hash key is walked once (#1092).** A cons cell keeps the
+  hash of its structure from the first time it is asked for, so hashing the
+  same list again in `gethash`, `sethash` or `hash-code` takes constant time
+  (under a fuel budget the key is still walked to price the call),
+  and hashing a long list no longer recurses once per element. Matching a key
+  against an `EQUAL` list built separately still compares the two element by
+  element. Each cons cell grows by 8 bytes. `hash-code` of a list returns a different number
+  than before; `EQUAL` values still hash alike. **Breaking** for Rust
+  embedders that write `ConsCell` literals: build cells with `LispVal::cons`.
 
 - **String builtins borrow instead of clone (#1093).** The `get_str` helper in
   `apply_string_lib` now returns `&str` instead of `String`, eliminating a full
@@ -53,13 +55,9 @@
   previous implementation cloned every argument into a temporary `Vec<String>`
   and then called `.concat()`, copying all data twice. No observable change.
 
-- **Hash table key iteration is now O(n) instead of O(n log n) (#1091).**
-  `OrderedMap` maintains a separate insertion-order `Vec` alongside the
-  `HashMap`, so `keys`, `iter`, and `into_iter` walk the Vec directly instead
-  of collecting and sorting on every call. Lookup and insertion remain O(1);
-  removal is now O(n) (it preserves the relative order of remaining keys).
-  No observable semantic change: iteration order, replacement, and
-  remove-then-reinsert behavior are unchanged.
+- **Iterating a hash table or property list takes linear time (#1091).**
+  `keys` and its relatives no longer sort the entries, or hash a key, on every
+  call. Order, lookup, insertion and removal behave as before.
 
 - **Breaking: there is one standard startup, the Prelude (#813).** `lamedh` and
   Lean Lamedh no longer load records, modules, variants or the type table at
@@ -83,6 +81,14 @@
   accepted; it now includes the portable checker. The Rust `with_core` and
   `with_stdlib` constructors are unchanged, as are `--mcp` and the WebAssembly
   playground.
+
+- **Lean Lamedh writes, lists and deletes files and has a clock (#1017).**
+  `write-file`, `directory-p`, `directory-files`, `create-directory`,
+  `delete-file` and `monotonic-micros` work as in Rust, with the same
+  capabilities and fuel prices, so `write-sexpr-file` and `time` work. Files,
+  standard input and the clock are now requests that the machine makes of its
+  runner: a form is no longer evaluated again for each file it reads, and a
+  file that was rewritten is read anew. Threads are not modelled (#1112).
 
 - **Lean Lamedh has `float32` (#1017, #425).** Literals such as `1.5f0`,
   `float32`, `float32p`, arithmetic that rounds to binary32 and
