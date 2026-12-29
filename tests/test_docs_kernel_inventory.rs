@@ -286,14 +286,32 @@ fn table() -> String {
     out
 }
 
+/// Rows whose builtin exists only with the `concurrency` feature.
+const THREAD_ROWS: [&str; 2] = ["channel-recv", "spawn-thread"];
+
+/// The checked-in table, which is that of the default features, cut down to
+/// the builtins this build has.
+fn expected() -> String {
+    read(TABLE)
+        .split_inclusive('\n')
+        .filter(|row| {
+            let name = row.split('\t').next().unwrap_or("");
+            cfg!(feature = "concurrency") || !THREAD_ROWS.contains(&name)
+        })
+        .collect()
+}
+
 #[test]
 fn kernel_inventory_is_current() {
     let now = with_large_stack(table);
     if std::env::var_os("UPDATE_KERNEL_INVENTORY").is_some() {
+        if !cfg!(feature = "concurrency") {
+            panic!("regenerate {TABLE} with the default features");
+        }
         fs::write(root(TABLE), &now).unwrap();
     }
     assert!(
-        read(TABLE) == now,
+        expected() == now,
         "{TABLE} is out of date; run \
          UPDATE_KERNEL_INVENTORY=1 cargo test --test test_docs_kernel_inventory"
     );

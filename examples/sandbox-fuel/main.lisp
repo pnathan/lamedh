@@ -1,11 +1,13 @@
 ;;; sandbox-fuel -- run untrusted code on a budget you set.
 ;;; Shows: with-fuel halting a runaway loop, fuel budgets = kernel steps
 ;;; (the one-ruler identity), with-capabilities attenuation, and spawn
-;;; fanning work to a share-nothing child under both limits.
+;;; fanning work to a share-nothing child under both limits.  Threads are
+;;; optional, so the child runs only on a host with the THREADS feature.
 ;;; Run: cargo run -- examples/sandbox-fuel/main.lisp
 
 (require 'instrument)
 (require 'guard)
+(require 'host)
 
 (defun spin (n)
   "Busy loop -- the stand-in for untrusted code."
@@ -33,9 +35,14 @@
     (errorset '(read-file "README.md"))))
 
 ;; A spawned child: fresh interpreter, granted nothing, fueled.
-(def $child (spawn (:capabilities () :fuel 1000000) (* 6 7)))
-(def $child-value (await $child))
-(format t "spawned child says ~a~%" $child-value)
+(host-case
+  (:threads
+   (def $child (spawn (:capabilities () :fuel 1000000) (* 6 7)))
+   (def $child-value (await $child))
+   (format t "spawned child says ~a~%" $child-value))
+  (else
+   (def $child-value 'no-threads)
+   (format t "no threads on this host; child skipped~%")))
 
 ;; self-check: completion, halting, the +-5 identity, refusal, child.
 (if (and (equal $fine 'done)
@@ -43,6 +50,6 @@
          (null $tight)
          (equal $loose (list 'done))
          (null $refused)
-         (= $child-value 42))
+         (equal $child-value (host-case (:threads 42) (else 'no-threads))))
     (print 'ok)
     (error "sandbox-fuel self-check failed"))
