@@ -1,5 +1,11 @@
 # v0.6.0 — unreleased
 
+- **`concat` performs a single copy instead of two (#1094).** The builtin now
+  computes the total length, allocates the result once with
+  `String::with_capacity`, and copies each argument's bytes directly. The
+  previous implementation cloned every argument into a temporary `Vec<String>`
+  and then called `.concat()`, copying all data twice. No observable change.
+
 - **Iterating a hash table or property list takes linear time (#1091).**
   `keys` and its relatives no longer sort the entries, or hash a key, on every
   call. Order, lookup, insertion and removal behave as before.
