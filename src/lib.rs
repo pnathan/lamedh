@@ -356,6 +356,7 @@ use std::hash::{Hash, Hasher};
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom, Write};
 use std::net::{TcpListener, TcpStream, UdpSocket};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 
 // ── Shared reference-counting and interior-mutability type aliases ─────────
 //
@@ -1761,9 +1762,10 @@ pub enum LispVal {
     /// would silently mutate every value sharing that sub-structure — parser
     /// output, captured closure bodies, quasiquote templates, macro-expansion
     /// inputs. If mutating list ops are ever added, do not mutate through the
-    /// shared pointer: use copy-on-write at the mutation point (e.g.
-    /// `Rc::make_mut`), rebuild the spine being mutated, or gate destructive
-    /// ops behind a distinct `Rc<RefCell<…>>` cell type.
+    /// shared pointer: rebuild the spine being mutated, or gate destructive
+    /// ops behind a distinct `Rc<RefCell<…>>` cell type. A cell also caches
+    /// its hash, so assigning to `car` or `cdr` of a cell that has been
+    /// hashed, even through `Rc::make_mut`, leaves the cache wrong.
     Cons(Shared<ConsCell>),
     /// The empty list / boolean false.  `()` and `NIL` are the same object.
     Nil,
@@ -3027,12 +3029,78 @@ const _: () = assert!(std::mem::size_of::<Option<LispVal>>() == 16);
 
 /// The two children of a [`LispVal::Cons`], stored together in one
 /// allocation.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug)]
 pub struct ConsCell {
     /// The first element.
     pub car: LispVal,
     /// The rest.
     pub cdr: LispVal,
+    /// The structural hash of `(car . cdr)`, filled in the first time the
+    /// cell is hashed and read back afterwards (#1092); 0 until then. Cons
+    /// cells are immutable, so it cannot go stale. Private so that every
+    /// cell starts out empty. The field costs 8 bytes per cell.
+    hash: AtomicU64,
+}
+
+impl Clone for ConsCell {
+    fn clone(&self) -> Self {
+        ConsCell {
+            car: self.car.clone(),
+            cdr: self.cdr.clone(),
+            // A clone is often made to be edited, so it starts unhashed.
+            hash: AtomicU64::new(0),
+        }
+    }
+}
+
+/// Two cells are equal when their children are; whether either has been
+/// hashed yet makes no difference.
+impl PartialEq for ConsCell {
+    fn eq(&self, other: &Self) -> bool {
+        self.car == other.car && self.cdr == other.cdr
+    }
+}
+
+impl ConsCell {
+    /// The structural hash of this cell, computed for every cell below it
+    /// that lacks one. A worklist stands in for recursion, so a long or deep
+    /// list costs no native stack, and a shared subtree is hashed once.
+    ///
+    /// SipHash, because the value stands for the whole structure inside a
+    /// hash table's own hasher: two keys with the same word here collide
+    /// there too, so finding such a pair by inverting the mixing step must
+    /// not be possible. (Atoms are still fed to the hasher without a type
+    /// tag, as before.) The keys are fixed, so that the hash of a list of
+    /// numbers or strings does not vary between runs.
+    fn structural_hash(&self) -> u64 {
+        let cached = self.hash.load(Relaxed);
+        if cached != 0 {
+            return cached;
+        }
+        let mut pending: smallvec::SmallVec<[&ConsCell; 8]> = smallvec::smallvec![self];
+        while let Some(&cell) = pending.last() {
+            if cell.hash.load(Relaxed) != 0 {
+                pending.pop();
+                continue;
+            }
+            let before = pending.len();
+            for child in [&cell.car, &cell.cdr] {
+                if let LispVal::Cons(c) = child
+                    && c.hash.load(Relaxed) == 0
+                {
+                    pending.push(c);
+                }
+            }
+            if pending.len() == before {
+                let mut hasher = std::collections::hash_map::DefaultHasher::new();
+                cell.car.hash(&mut hasher);
+                cell.cdr.hash(&mut hasher);
+                cell.hash.store(hasher.finish().max(1), Relaxed);
+                pending.pop();
+            }
+        }
+        self.hash.load(Relaxed)
+    }
 }
 
 /// The payload of a [`LispVal::Struct`].
@@ -3243,7 +3311,8 @@ impl LispVal {
     /// A new cons cell `(car . cdr)`.
     #[inline]
     pub fn cons(car: LispVal, cdr: LispVal) -> Self {
-        LispVal::Cons(Shared::new(ConsCell { car, cdr }))
+        let hash = AtomicU64::new(0);
+        LispVal::Cons(Shared::new(ConsCell { car, cdr, hash }))
     }
 
     /// The cell of a cons, or `None` for any other value.
@@ -3505,12 +3574,7 @@ impl Hash for LispVal {
             // float64 arm; the tag keeps `1.5f0` and `1.5` (unequal) apart.
             LispVal::Float32(f) => (0xF32u32, lisp_float_hash_bits(f64::from(*f))).hash(state),
             LispVal::String(s) => s.hash(state),
-            LispVal::Cons(cell) => {
-                let car = &cell.car;
-                let cdr = &cell.cdr;
-                car.hash(state);
-                cdr.hash(state);
-            }
+            LispVal::Cons(cell) => state.write_u64(cell.structural_hash()),
             LispVal::Nil => 0.hash(state),
             LispVal::HashTable(h) => {
                 Shared::as_ptr(h).hash(state);
