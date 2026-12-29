@@ -4034,8 +4034,11 @@ impl Environment {
     /// Collect all bindings visible from this frame (including parent frames).
     /// Parent bindings are shadowed by child bindings.
     pub fn all_bindings(&self) -> HashMap<String, LispVal> {
+        // Two symbols can share a name (a gensym and an interned one);
+        // reversed, so the innermost binding is inserted last and wins.
         self.visible_bindings()
             .into_iter()
+            .rev()
             .map(|(sym, val)| {
                 let name = sym.borrow().name.clone();
                 (name, val)

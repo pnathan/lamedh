@@ -155,3 +155,21 @@ fn recursion_through_global_cell() {
         "720"
     );
 }
+
+#[test]
+fn all_bindings_prefers_the_inner_of_two_same_named_symbols() {
+    use lamedh::LispVal;
+    use lamedh::environment::Environment;
+
+    let env = env_with_stdlib();
+    let inner = env.gensym();
+    let (name, id) = {
+        let s = inner.borrow();
+        (s.name.clone(), s.id)
+    };
+    env.set(name.clone(), LispVal::Number(1));
+    let child = Environment::new_child(&env);
+    child.set_id(id, LispVal::Number(2));
+
+    assert_eq!(child.all_bindings()[&name], LispVal::Number(2));
+}

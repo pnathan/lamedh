@@ -5,7 +5,8 @@
   avoiding recursive parent-map construction and clones of shadowed values.
   `current-environment` sorts those existing symbols by name and inserts them
   directly instead of cloning every name and re-interning it; uninterned
-  binding keys therefore keep their identity. The public `all_bindings()`
+  binding keys therefore keep their identity, and a gensym binding is no longer
+  filed under the interned symbol of the same name. The public `all_bindings()`
   name-keyed API is preserved. Producing an owned snapshot still shallow-clones
   each visible `LispVal` handle, and the documented name ordering remains
   O(n log n).
