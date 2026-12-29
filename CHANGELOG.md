@@ -1,10 +1,11 @@
 # v0.6.0 — unreleased
 
 - **A list used as a hash key is walked once (#1092).** A cons cell keeps the
-  hash of its structure from the first time it is asked for, so later
-  `gethash`, `sethash` and `hash-code` calls on the same list take constant
-  time, and hashing a long list no longer recurses once per element. Each
-  cons cell grows by 8 bytes. `hash-code` of a list returns a different number
+  hash of its structure from the first time it is asked for, so hashing the
+  same list again in `gethash`, `sethash` or `hash-code` takes constant time,
+  and hashing a long list no longer recurses once per element. Matching a key
+  against an `EQUAL` list built separately still compares the two element by
+  element. Each cons cell grows by 8 bytes. `hash-code` of a list returns a different number
   than before; `EQUAL` values still hash alike. **Breaking** for Rust
   embedders that write `ConsCell` literals: build cells with `LispVal::cons`.
 
