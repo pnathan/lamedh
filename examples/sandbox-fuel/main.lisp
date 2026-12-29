@@ -2,12 +2,11 @@
 ;;; Shows: with-fuel halting a runaway loop, fuel budgets = kernel steps
 ;;; (the one-ruler identity), with-capabilities attenuation, and spawn
 ;;; fanning work to a share-nothing child under both limits.  Threads are
-;;; optional, so the child runs only on a host with the THREADS feature.
+;;; optional: a host that reports no THREADS feature skips the child.
 ;;; Run: cargo run -- examples/sandbox-fuel/main.lisp
 
 (require 'instrument)
 (require 'guard)
-(require 'host)
 
 (defun spin (n)
   "Busy loop -- the stand-in for untrusted code."
@@ -35,14 +34,14 @@
     (errorset '(read-file "README.md"))))
 
 ;; A spawned child: fresh interpreter, granted nothing, fueled.
-(host-case
-  (:threads
-   (def $child (spawn (:capabilities () :fuel 1000000) (* 6 7)))
-   (def $child-value (await $child))
-   (format t "spawned child says ~a~%" $child-value))
-  (else
-   (def $child-value 'no-threads)
-   (format t "no threads on this host; child skipped~%")))
+;; A host with no HOST-FEATURES is taken to have threads.
+(def $features (errorset '(host-features)))
+(def $threads (or (null $features) (member 'threads (car $features))))
+(def $child-value
+  (if $threads
+      (await (spawn (:capabilities () :fuel 1000000) (* 6 7)))
+      'no-threads))
+(format t "spawned child says ~a~%" $child-value)
 
 ;; self-check: completion, halting, the +-5 identity, refusal, child.
 (if (and (equal $fine 'done)
@@ -50,6 +49,6 @@
          (null $tight)
          (equal $loose (list 'done))
          (null $refused)
-         (equal $child-value (host-case (:threads 42) (else 'no-threads))))
+         (equal $child-value (if $threads 42 'no-threads)))
     (print 'ok)
     (error "sandbox-fuel self-check failed"))
