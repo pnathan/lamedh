@@ -1,5 +1,9 @@
 # v0.6.0 — unreleased
 
+- **Iterating a hash table or property list takes linear time (#1091).**
+  `keys` and its relatives no longer sort the entries, or hash a key, on every
+  call. Order, lookup, insertion and removal behave as before.
+
 - **Breaking: there is one standard startup, the Prelude (#813).** `lamedh` and
   Lean Lamedh no longer load records, modules, variants or the type table at
   startup. Add the `require` before using these names:
