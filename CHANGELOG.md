@@ -15,13 +15,9 @@
   previous implementation cloned every argument into a temporary `Vec<String>`
   and then called `.concat()`, copying all data twice. No observable change.
 
-- **Hash table key iteration is now O(n) instead of O(n log n) (#1091).**
-  `OrderedMap` maintains a separate insertion-order `Vec` alongside the
-  `HashMap`, so `keys`, `iter`, and `into_iter` walk the Vec directly instead
-  of collecting and sorting on every call. Lookup and insertion remain O(1);
-  removal is now O(n) (it preserves the relative order of remaining keys).
-  No observable semantic change: iteration order, replacement, and
-  remove-then-reinsert behavior are unchanged.
+- **Iterating a hash table or property list takes linear time (#1091).**
+  `keys` and its relatives no longer sort the entries, or hash a key, on every
+  call. Order, lookup, insertion and removal behave as before.
 
 - **Breaking: there is one standard startup, the Prelude (#813).** `lamedh` and
   Lean Lamedh no longer load records, modules, variants or the type table at
@@ -45,6 +41,14 @@
   accepted; it now includes the portable checker. The Rust `with_core` and
   `with_stdlib` constructors are unchanged, as are `--mcp` and the WebAssembly
   playground.
+
+- **Lean Lamedh writes, lists and deletes files and has a clock (#1017).**
+  `write-file`, `directory-p`, `directory-files`, `create-directory`,
+  `delete-file` and `monotonic-micros` work as in Rust, with the same
+  capabilities and fuel prices, so `write-sexpr-file` and `time` work. Files,
+  standard input and the clock are now requests that the machine makes of its
+  runner: a form is no longer evaluated again for each file it reads, and a
+  file that was rewritten is read anew. Threads are not modelled (#1112).
 
 - **Lean Lamedh has `float32` (#1017, #425).** Literals such as `1.5f0`,
   `float32`, `float32p`, arithmetic that rounds to binary32 and
