@@ -6,11 +6,14 @@ Lamedh programs.
 
 ## What is proved, tested and missing
 
-- **Proved** (`theorems.txt`, checked by the audit): the 23 statements of
-  `Lamedh/Spec.lean` about the Core evaluator, among them that the abstract
+- **Proved** (`theorems.txt`, checked by the audit): 28 statements about the
+  Core evaluator. 23 are in `Lamedh/Spec.lean`, among them that the abstract
   machine that runs programs gives exactly the outcomes of `eval`
   (`MachineSound`, `MachineComplete`). `runForm_sound` in
   `LamedhTest/Skin.lean` applies that to each top-level form of a program.
+  Five are in `Lamedh/Spec/Rewrite.lean` and are about the rewrites of
+  `src/optimizer.rs` (constant folding, a literal condition of `if`, dead
+  forms of `progn`), with the condition each needs.
 - **Tested** against the Rust reference: the primitives, the surface reader
   and the Skin. `conformance/ports/run-lean.py` runs the 39 conformance cases
   that elaborate to Core; `conformance/ports/run-skin.py` runs the 55 programs
