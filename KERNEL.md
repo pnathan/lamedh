@@ -1517,9 +1517,7 @@ set (Part XII says which forms have that latitude):
   backs the native `HashTable`'s `HashMap<LispVal, LispVal>` and is
   therefore already required to agree with `PartialEq for LispVal` (the
   relation `EQUAL` and hash-table keys use): value hash for
-  fixnum/float/char/string, a structural hash for cons cells cached in each
-  cell at construction (cons cells are immutable, so the cache cannot go
-  stale and `EQUAL` cells always cache the same code), and the
+  fixnum/float/char/string, structural recursion for cons cells, and the
   underlying `Shared`/`Rc` allocation's pointer for every identity-compared
   type, including closures/macros/fexprs/`vau` (hashed via their captured
   environment's pointer, consistent with those types' `PartialEq`, which

@@ -172,6 +172,28 @@ fn hash_code_long_list_does_not_recurse_per_element() {
 }
 
 #[test]
+fn hash_code_of_shared_structure_is_computed_once_per_cell() {
+    // x(n+1) = (x(n) . x(n)) has 2^n paths through n cells.
+    let mut tree = lamedh::LispVal::from(1i64);
+    for _ in 0..64 {
+        tree = lamedh::LispVal::cons(tree.clone(), tree);
+    }
+    assert_eq!(lamedh::hash_code(&tree), lamedh::hash_code(&tree));
+}
+
+#[test]
+fn pairs_built_to_collide_under_a_weak_hash_do_not_collide() {
+    // Under an Fx-style word hash, (a . b) and (c . d) collide whenever
+    // d = rotl(a*K) ^ rotl(c*K) ^ b, which anyone can compute.
+    const K: u64 = 0x517c_c1b7_2722_0a95;
+    let mix = |a: i64| (a as u64).wrapping_mul(K).rotate_left(5);
+    let pair = |a: i64, b: i64| lamedh::hash_code(&lamedh::LispVal::cons(a.into(), b.into()));
+    let (a, b, c) = (1i64, 2i64, 3i64);
+    let d = (mix(a) ^ mix(c) ^ b as u64) as i64;
+    assert_ne!(pair(a, b), pair(c, d));
+}
+
+#[test]
 fn hash_code_requires_exactly_one_argument() {
     let env = env_with_stdlib();
     let zero_args = eval_line("(hash-code)", &env);

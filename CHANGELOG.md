@@ -1,18 +1,12 @@
 # v0.6.0 — unreleased
 
-- **Cons cells cache their structural hash (#1092).** `ConsCell` now stores
-  the hash of its `car`/`cdr`, computed once at construction, and `Hash for
-  LispVal` reads the cache instead of recursing. Hashing a list previously
-  walked the whole spine on every lookup — O(n) per `gethash`/`sethash` with
-  a list key, and deep lists recursed natively per element; hashing is now
-  O(1) per cell. `EQUAL` consistency is unchanged: equal children produce
-  the same cached code, so equal cells hash equal (sound because cons cells
-  are immutable). Costs 8 bytes per cons cell (32 → 40 bytes) and one short
-  hash pass per `cons`. `hash-code` values for lists change (the kernel does
-  not guarantee them stable across versions); the `EQUAL a b` implies
-  `(hash-code a) = (hash-code b)` invariant is preserved. **Breaking** for
-  Rust embedders constructing `ConsCell` literals directly: the new field is
-  private, so build cells with `LispVal::cons` instead.
+- **A list used as a hash key is walked once (#1092).** A cons cell keeps the
+  hash of its structure from the first time it is asked for, so later
+  `gethash`, `sethash` and `hash-code` calls on the same list take constant
+  time, and hashing a long list no longer recurses once per element. Each
+  cons cell grows by 8 bytes. `hash-code` of a list returns a different number
+  than before; `EQUAL` values still hash alike. **Breaking** for Rust
+  embedders that write `ConsCell` literals: build cells with `LispVal::cons`.
 
 - **String builtins borrow instead of clone (#1093).** The `get_str` helper in
   `apply_string_lib` now returns `&str` instead of `String`, eliminating a full
