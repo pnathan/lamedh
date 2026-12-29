@@ -135,6 +135,13 @@ impl<K: Eq + Hash + Clone, V> OrderedMap<K, V> {
         for at in self.index.values_mut() {
             *at = moved_to[*at];
         }
+        // The loop above visits the whole table, so a table that a large map
+        // left behind would make every later compaction slow. Shrinking does
+        // hash the keys that remain, once per halving or more.
+        let floor = self.index.len().max(8);
+        if self.index.capacity() > 4 * floor {
+            self.index.shrink_to(2 * floor);
+        }
     }
 }
 
@@ -201,5 +208,6 @@ mod tests {
             assert!(m.remove(&n).is_some());
         }
         assert!(m.is_empty() && m.slots.is_empty());
+        assert!(m.index.capacity() <= 32);
     }
 }
