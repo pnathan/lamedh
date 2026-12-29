@@ -1,5 +1,14 @@
 # v0.6.0 — unreleased
 
+- **`append` borrows elements while rebuilding its result (#1096).** The
+  builtin now collects `&LispVal` references in a `SmallVec` instead of
+  cloning every element into an owned `Vec`. Appends of up to 16 elements
+  need no temporary heap allocation; larger appends retain pointer-sized
+  reverse-traversal storage, which is required to rebuild an immutable spine
+  iteratively, but halve the temporary buffer size. Elements are cloned only
+  when result cells are built. The last argument is still shared as the tail,
+  and validation order and errors are unchanged.
+
 - **Variable resolution reuses its symbol-table lookup (#1098).**
   `Environment::resolve` now canonicalizes a foreign symbol under one table
   read guard and reuses that canonical symbol for a root in the same
