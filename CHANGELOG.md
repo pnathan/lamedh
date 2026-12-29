@@ -1,5 +1,14 @@
 # v0.6.0 — unreleased
 
+- **String builtins borrow instead of clone (#1093).** The `get_str` helper in
+  `apply_string_lib` now returns `&str` instead of `String`, eliminating a full
+  heap allocation on every string builtin call (`string-length*`, `substring`,
+  `char-code`, `string->number`, `string-casefold*`, `string-upcase*`,
+  `string-downcase*`, `string->list*`, `string-split*`, `string-join*`,
+  `string->utf8*`). Operations that genuinely need ownership (building a new
+  string) still allocate, but read-only operations no longer copy. No
+  observable change.
+
 - **`concat` performs a single copy instead of two (#1094).** The builtin now
   computes the total length, allocates the result once with
   `String::with_capacity`, and copies each argument's bytes directly. The
