@@ -106,6 +106,35 @@ fn current_environment_includes_globals() {
 }
 
 #[test]
+fn current_environment_uses_the_nearest_binding() {
+    let env = env_with_stdlib();
+    assert_eq!(
+        eval_line(
+            "(progn (def ce-shadow 1)
+                    (let ((nearest (let ((ce-shadow 2))
+                                     (gethash (current-environment) 'ce-shadow))))
+                      (list nearest ce-shadow)))",
+            &env
+        ),
+        "(2 1)"
+    );
+}
+
+#[test]
+fn current_environment_preserves_uninterned_binding_keys() {
+    let env = env_with_stdlib();
+    assert_eq!(
+        eval_line(
+            "(let ((g (gensym)))
+               (eval `(let ((,g 42))
+                        (gethash (current-environment) ',g))))",
+            &env
+        ),
+        "42"
+    );
+}
+
+#[test]
 fn unbound_global_errors() {
     let env = env_with_stdlib();
     assert_eq!(

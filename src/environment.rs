@@ -3960,41 +3960,66 @@ impl Environment {
         }
     }
 
+    /// Collect visible bindings with their existing symbol objects. Child
+    /// frames shadow parents, and a frame's map bindings shadow its slots,
+    /// matching [`Self::all_bindings`]. Only visible values are cloned.
+    pub(crate) fn visible_bindings(&self) -> Vec<(Shared<SharedCell<Symbol>>, LispVal)> {
+        let mut seen = crate::fxhash::FxHashSet::default();
+        let mut all = Vec::new();
+        let mut frame = self;
+        loop {
+            if frame.is_root() {
+                // Root bindings live in the per-symbol value cells.
+                let table = frame.shared.symbols.borrow();
+                for sym in table.symbols.values() {
+                    let s = sym.borrow();
+                    if let Some(v) = &s.value
+                        && seen.insert(s.id)
+                    {
+                        all.push((sym.clone(), v.clone()));
+                    }
+                }
+                return all;
+            }
+            {
+                let table = frame.shared.symbols.borrow();
+                // Map entries take precedence over slots in the same frame.
+                for (id, val) in frame.bindings.borrow().iter() {
+                    if let Some(sym) = table.symbol_by_id(*id)
+                        && seen.insert(*id)
+                    {
+                        all.push((sym, val.clone()));
+                    }
+                }
+                if let Some(rt) = &frame.routing {
+                    let slots = frame.slots.borrow();
+                    for (pos, id) in rt.iter().enumerate() {
+                        if seen.contains(id) {
+                            continue;
+                        }
+                        if let Some(sym) = table.symbol_by_id(*id)
+                            && let Some(v) = slots.get(pos)
+                            && seen.insert(*id)
+                        {
+                            all.push((sym, v.clone()));
+                        }
+                    }
+                }
+            }
+            frame = frame.parent.as_deref().unwrap();
+        }
+    }
+
     /// Collect all bindings visible from this frame (including parent frames).
     /// Parent bindings are shadowed by child bindings.
     pub fn all_bindings(&self) -> HashMap<String, LispVal> {
-        let mut all = HashMap::new();
-        if self.is_root() {
-            // Root bindings live in the per-symbol value cells.
-            for sym in self.shared.symbols.borrow().all_symbols() {
-                let s = sym.borrow();
-                if let Some(v) = &s.value {
-                    all.insert(s.name.clone(), v.clone());
-                }
-            }
-            return all;
-        }
-        if let Some(parent) = &self.parent {
-            all.extend(parent.all_bindings());
-        }
-        // Convert id → name via the reverse map.
-        let table = self.shared.symbols.borrow();
-        if let Some(rt) = &self.routing {
-            let slots = self.slots.borrow();
-            for (pos, id) in rt.iter().enumerate() {
-                if let Some(sym) = table.symbol_by_id(*id)
-                    && let Some(v) = slots.get(pos)
-                {
-                    all.insert(sym.borrow().name.clone(), v.clone());
-                }
-            }
-        }
-        for (id, val) in self.bindings.borrow().iter() {
-            if let Some(sym) = table.symbol_by_id(*id) {
-                all.insert(sym.borrow().name.clone(), val.clone());
-            }
-        }
-        all
+        self.visible_bindings()
+            .into_iter()
+            .map(|(sym, val)| {
+                let name = sym.borrow().name.clone();
+                (name, val)
+            })
+            .collect()
     }
 
     /// Set the boolean condition flag `flag` to `true`.

@@ -1625,12 +1625,17 @@ pub(super) fn apply_hashtable_op(
                 ));
             }
             // By name: the order in which a host defines its builtins is
-            // no business of a program.
-            let mut bindings: Vec<_> = env.all_bindings().into_iter().collect();
-            bindings.sort_unstable_by(|(a, _), (b, _)| a.cmp(b));
+            // no business of a program. Keep the existing symbol objects
+            // rather than cloning names and re-interning them.
+            let mut bindings = env.visible_bindings();
+            bindings.sort_unstable_by(|(a, _), (b, _)| {
+                let a = a.borrow();
+                let b = b.borrow();
+                a.name.cmp(&b.name)
+            });
             let hash_map: OrderedMap<_, _> = bindings
                 .into_iter()
-                .map(|(k, v)| (LispVal::Symbol(env.intern_symbol(&k)), v))
+                .map(|(sym, v)| (LispVal::Symbol(sym), v))
                 .collect();
             Ok(LispVal::HashTable(Shared::new(SharedCell::new(hash_map))))
         }
