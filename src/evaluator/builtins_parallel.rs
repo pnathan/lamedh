@@ -182,12 +182,18 @@ fn sequential(
             Bulk::Fill => LispVal::Number(i as i64),
         };
         let v = apply(f, &[x], env)?;
-        out.set(i, &v).map_err(|_| {
-            LispError::Generic(format!(
+        out.set(i, &v).map_err(|e| {
+            let message = format!(
                 "{who}: kernel returned {} for element {i}, which a typed array of {} cannot hold",
                 err_val(&v),
                 arr.elem
-            ))
+            );
+            // The class that `aset` gives (#821).
+            if e.contains(crate::sized::OUT_OF_RANGE) {
+                crate::range_error(message)
+            } else {
+                crate::type_error(message)
+            }
         })?;
     }
     *arr.data.borrow_mut() = std::mem::take(&mut *out.data.borrow_mut());

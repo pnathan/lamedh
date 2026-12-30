@@ -466,6 +466,46 @@ fn an_island_over_u8_arrays_reads_integers() {
     });
 }
 
+/// `par-map!` and `par-fill!` over sized elements: the wrap and its flag, the
+/// class of a value that does not fit, and the array unchanged after an error.
+#[test]
+fn bulk_operations_over_sized_elements() {
+    in_world(|w| {
+        w.run("(defun* $k8 ((x u8)) (+ x 200u8))");
+        w.check(
+            "(let ((a (typed-array 3 'u8))) (aset a 1 60) (clear-all-flags) \
+              (list (par-map! '$k8 a) (flag-set-p 'overflow)))",
+            "(#<typed-array:u8 200u8 4u8 200u8> T)",
+        );
+        w.run("(defun* $k64 ((x u64)) (- x 1u64))");
+        w.check(
+            "(array->list (par-map! '$k64 (typed-array 2 'u64) 1))",
+            "(18446744073709551615u64 18446744073709551615u64)",
+        );
+        w.run("(defun* $f8 ((i int64)) (to-u8 (* i 100)))");
+        w.check(
+            "(array->list (par-fill! '$f8 (typed-array 3 'u8)))",
+            "(0u8 100u8 200u8)",
+        );
+        for (kernel, class) in [
+            ("(lambda (x) 256)", "RANGE-ERROR"),
+            ("(lambda (x) 1s8)", "TYPE-ERROR"),
+            ("(lambda (x) 1.0)", "TYPE-ERROR"),
+        ] {
+            for op in ["par-map!", "par-fill!"] {
+                w.check(
+                    &format!(
+                        "(let ((a (typed-array 2 'u8))) (aset a 0 9) \
+                          (list (handler-case ({op} {kernel} a) (error (e) (error-class e))) \
+                                (array->list a)))"
+                    ),
+                    &format!("({class} (9u8 0u8))"),
+                );
+            }
+        }
+    });
+}
+
 /// Both type checkers give the same verdict for `aref`, `aset`,
 /// `array-length*` and `typed-array` over `(array u16)`, as for int64.
 #[test]
@@ -528,25 +568,17 @@ fn both_checkers_agree_on_sized_arrays() {
     });
 }
 
-/// A typed array handed to a spawned thread: the copy the thread gets holds
-/// the same sized elements, and the thread's result reads back.
+/// A typed array made in a spawned child, and one copied into a cloned world.
 #[test]
 #[cfg(feature = "concurrency")]
-fn spawn_hands_over_a_typed_array() {
+fn typed_arrays_in_other_worlds() {
     in_world(|w| {
-        // The spawn boundary is serialized text, so the array's elements
-        // cross as their readable sized literals and the child rebuilds the
-        // typed array from them: it reads back the same sized values.
+        // The child is a new world that gets its program, and gives its
+        // result, as text: an array crosses as a list of its elements.
         w.check(
-            "(progn (setq *a* (typed-array 3 'u16)) (aset *a* 0 300u16) (aset *a* 1 7u16) \
-              (await (spawn* () (let ((b (typed-array 3 'u16)) (xs (list 300u16 7u16 0u16))) \
-                (dotimes (i 3) (aset b i (nth i xs))) \
-                (+ (aref b 0) (aref b 1) (aref b 2))))))",
-            "307u16",
-        );
-        w.check(
-            "(await (spawn* () (array-length* (typed-array 3 'u16))))",
-            "3",
+            "(await (spawn () (let ((b (typed-array 3 'u16))) \
+              (aset b 0 300) (aset b 1 7u16) (array->list b))))",
+            "(300u16 7u16 0u16)",
         );
         // A forked world (fork_world, via CLONE-INTERPRETER) copies the typed
         // array with its element type: the copy reads the sized values.

@@ -458,7 +458,7 @@ vector of boxed values:
 (aref (typed-array 2 'u8) 0)     ; => 0u8
 ```
 
-The element type is the symbol `'int64`, `'float64`, `'s8`, `'u8`, `'s16`,
+The element type is the symbol `'int64` (or `'s64`, the same type), `'float64`, `'s8`, `'u8`, `'s16`,
 `'u16`, `'s32`, `'u32` or `'u64`; the size is capped at 16M elements.
 `FETCH`/`STORE`/`AREF`/`ASET`/`ARRAY-LENGTH*` work exactly as on a plain
 array, and `ARRAYP` is `T` (use `TYPED-ARRAY-P` for the narrow test). Reading
