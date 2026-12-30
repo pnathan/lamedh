@@ -68,7 +68,7 @@ this order:
 | `line`     | integer (1-based)   | The offending top-level form's starting line (or the parse-error line). |
 | `column`   | integer (1-based)   | Only meaningful for parse errors; otherwise `0`.           |
 | `severity` | symbol              | `warning` or `error`.                                      |
-| `kind`     | symbol              | `parse-error`, `unbound-function`, `arity-mismatch`, `macro-before-definition`, or `file-error`. |
+| `kind`     | symbol              | `parse-error`, `unbound-function`, `arity-mismatch`, `macro-before-definition`, `eq-string-literal`, or `file-error`. |
 | `symbol`   | string or `nil`     | The offending symbol, when there is one.                   |
 | `message`  | string              | A self-contained, human-readable explanation.             |
 
@@ -99,6 +99,17 @@ reported.
 calls are expanded when the code around them is defined, so this one was read
 as a function call and fails when it runs. Not reported when the name is a
 macro already, or when another checked file defines it too.
+
+**`eq`/`eql` on a string literal** (`eq-string-literal`, severity `warning`).
+A call `(eq a b)` or `(eql a b)` in which an operand is a string literal,
+written directly (`"x"`) or quoted (`'"x"`, `(quote "x")`). Since `eq` is
+identity for heap values, such a test is almost always wrong; the message names
+the operator used and suggests `EQUAL` (or `STRING=`). Not reported when the
+form sits inside quoted or quasiquoted data, when `eq`/`eql` is a local name
+(a parameter, `let` binding, or the binding forms `flet`/`labels`/`macrolet`,
+whose bodies are not descended) or a function defined by the checked files,
+when neither operand is a literal, or when `equal`, `string=`, or `=` is
+used.
 
 ## The conservativeness contract (zero false positives)
 

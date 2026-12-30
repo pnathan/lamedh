@@ -68,6 +68,8 @@ pub enum FindingKind {
     ArityMismatch,
     /// A call of a macro that the file defines only later.
     MacroBeforeDefinition,
+    /// An `eq`/`eql` call with a string-literal operand (identity, not value).
+    EqStringLiteral,
     /// The file could not be read from disk.
     FileError,
 }
@@ -80,6 +82,7 @@ impl FindingKind {
             FindingKind::UnboundFunction => "unbound-function",
             FindingKind::ArityMismatch => "arity-mismatch",
             FindingKind::MacroBeforeDefinition => "macro-before-definition",
+            FindingKind::EqStringLiteral => "eq-string-literal",
             FindingKind::FileError => "file-error",
         }
     }
@@ -273,6 +276,19 @@ fn special_of(form: &LispVal) -> Option<SpecialForm> {
         LispVal::Symbol(s) => s.borrow().special_form,
         _ => None,
     }
+}
+
+/// `true` for a string literal written directly (`"x"`) or quoted (`'"x"`,
+/// `(quote "x")`).
+fn is_string_literal_operand(v: &LispVal) -> bool {
+    if matches!(v, LispVal::String(_)) {
+        return true;
+    }
+    as_vec(v).is_some_and(|items| {
+        items.len() == 2
+            && sym_name(&items[0]).as_deref() == Some("QUOTE")
+            && matches!(&items[1], LispVal::String(_))
+    })
 }
 
 /// A proper Lisp list as a `Vec`, or `None` for atoms / improper lists.
@@ -1063,6 +1079,14 @@ impl<'a> Linter<'a> {
             _ => {}
         }
 
+        // `(eq a b)` / `(eql a b)` with a string-literal operand: `eq` is
+        // identity now (#816), so such a test is almost always wrong. Only
+        // when the operator is the global builtin — a local binding or a
+        // file-defined name of the same spelling is left alone.
+        if matches!(op.as_str(), "EQ" | "EQL") && self.is_global_eq(&op, locals) {
+            self.check_eq_string_literal(&op, &items, line);
+        }
+
         // Special forms with binding semantics we know exactly.
         if let Some(sf) = special_of(&items[0]) {
             self.walk_special(sf, &items, locals, line);
@@ -1202,6 +1226,49 @@ impl<'a> Linter<'a> {
                     OpClass::Unbound
                 }
             }
+        }
+    }
+
+    /// `true` when `op` (an `EQ`/`EQL` spelling) resolves to the global builtin
+    /// rather than a local binding, a name defined by the checked files, or a
+    /// `with-module`-qualified name — the same shadowing rules
+    /// [`Self::classify_operator`] applies to every other operator.
+    fn is_global_eq(&self, op: &str, locals: &HashSet<String>) -> bool {
+        if locals.contains(op)
+            || self.defs.names.contains(op)
+            || self.defs.opaque.contains(op)
+            || self.env.get(op).is_none()
+        {
+            return false;
+        }
+        if let Some(module) = self.module_stack.last() {
+            let qualified = module_qualify(module, op);
+            if self.defs.names.contains(&qualified)
+                || self.defs.opaque.contains(&qualified)
+                || self.env.get(&qualified).is_some()
+            {
+                return false;
+            }
+        }
+        true
+    }
+
+    /// Warn on an `eq`/`eql` call in which either operand is a string literal
+    /// (written directly or quoted). Quoted/quasiquoted data never reaches
+    /// here: `quote` and `quasiquote` bodies are not descended.
+    fn check_eq_string_literal(&mut self, op: &str, items: &[LispVal], line: usize) {
+        let literal_operand = items
+            .get(1)
+            .into_iter()
+            .chain(items.get(2))
+            .any(is_string_literal_operand);
+        if literal_operand {
+            self.push(
+                line,
+                FindingKind::EqStringLiteral,
+                Some(op.to_string()),
+                format!("{op} compares strings by identity; use EQUAL (or STRING=)"),
+            );
         }
     }
 
@@ -1867,6 +1934,86 @@ mod tests {
         assert!(s.starts_with("((file . \"test.lisp\")"), "{s}");
         assert!(s.contains("(kind . unbound-function)"), "{s}");
         assert!(s.contains("(symbol . \"LENGT\")"), "{s}");
+    }
+
+    #[test]
+    fn eq_with_string_literal_operand_warns() {
+        // Both operand positions, both operators, direct and quoted literals.
+        for (src, op) in [
+            ("(eq \"x\" \"y\")\n", "EQ"),
+            ("(eq \"x\" y)\n", "EQ"),
+            ("(eq y \"x\")\n", "EQ"),
+            ("(eql \"x\" y)\n", "EQL"),
+            ("(eql y \"x\")\n", "EQL"),
+            ("(eq '\"x\" y)\n", "EQ"),
+            ("(eq y (quote \"x\"))\n", "EQ"),
+        ] {
+            let f = check_one(src);
+            assert_eq!(f.len(), 1, "{src} -> {f:?}");
+            assert_eq!(f[0].kind, FindingKind::EqStringLiteral, "{src}");
+            assert_eq!(f[0].severity, Severity::Warning, "{src}");
+            assert_eq!(f[0].symbol.as_deref(), Some(op), "{src}");
+            assert_eq!(
+                f[0].message,
+                format!("{op} compares strings by identity; use EQUAL (or STRING=)"),
+                "{src}"
+            );
+        }
+    }
+
+    #[test]
+    fn eq_string_literal_reports_toplevel_line_in_nested_cond() {
+        let f = check_one(
+            "(defun f (x)\n  (cond ((eq x \"a\") 1)\n        ((eql \"b\" x) 2)\n        (t 3)))\n",
+        );
+        let eqs: Vec<_> = f
+            .iter()
+            .filter(|f| f.kind == FindingKind::EqStringLiteral)
+            .collect();
+        assert_eq!(eqs.len(), 2, "{f:?}");
+        assert!(eqs.iter().all(|f| f.line == 1), "{f:?}");
+        assert_eq!(eqs[0].symbol.as_deref(), Some("EQ"));
+        assert_eq!(eqs[1].symbol.as_deref(), Some("EQL"));
+    }
+
+    #[test]
+    fn eq_string_literal_not_reported_when_shadowed_or_safe() {
+        let clean = [
+            // Both operands non-literals.
+            "(eq x y)\n",
+            // Other operators are fine with string literals.
+            "(equal \"x\" \"y\")\n",
+            "(string= \"x\" \"y\")\n",
+            "(= 1 2)\n",
+            // Quoted / quasiquoted data is not walked.
+            "(defun f () '(eq \"x\" \"y\"))\n",
+            "(defun f (y) `(eq \"x\" ,y))\n",
+            // `eq` as a local name: parameter, let, and the macro-binding
+            // forms (flet/labels/macrolet are opaque macros: not descended).
+            "(defun f (eq) (eq \"x\" \"y\"))\n",
+            "(defun f (x) (let ((eq x)) (eq \"a\" \"b\")))\n",
+            "(defun f (x) (flet ((eq (a b) t)) (eq \"x\" \"y\")))\n",
+            "(defun f (x) (labels ((eq (a b) t)) (eq \"x\" \"y\")))\n",
+            "(defun f (x) (macrolet ((eq (a b) t)) (eq \"x\" \"y\")))\n",
+            // The checked files define a function of that name.
+            "(defun eq (a b) t)\n(eq \"x\" \"y\")\n",
+        ];
+        for src in clean {
+            let f = check_one(src);
+            assert!(
+                !f.iter().any(|f| f.kind == FindingKind::EqStringLiteral),
+                "{src} -> {f:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn eq_string_literal_sexpr_kind_is_stable() {
+        let f = check_one("(eq \"a\" \"b\")\n");
+        let s = f[0].to_sexpr();
+        assert!(s.contains("(severity . warning)"), "{s}");
+        assert!(s.contains("(kind . eq-string-literal)"), "{s}");
+        assert!(s.contains("(symbol . \"EQ\")"), "{s}");
     }
 
     #[test]
