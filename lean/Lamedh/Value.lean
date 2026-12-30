@@ -240,6 +240,18 @@ def Budget.ofFields : List Value → Budget
     ⟨match l with | .int n => some n.toNat | _ => .none, o != .nil, a.toNat, s != .nil, t, ps⟩
   | _ => .none
 
+/-- The body `t` of a function of a program, made to hold the operands `ops` of
+its `lambda` or `vau` form, for `see-source` and `equal`. The test is a cons, so
+the value is that of `t`, in tail position. -/
+def withSource (ops : Value) (t : Term) : Term := .ite (.lit ops) t (.lit (.sym "source"))
+
+/-- The operands that `withSource` put into the body of a function, if it did:
+inside what binds the dynamic parameters or the names of a parameter tree. -/
+def sourceOf : Term → Option Value
+  | .ite (.lit ops) _ (.lit (.sym "source")) => some ops
+  | .dynbind _ t | .let_ _ t => sourceOf t
+  | _ => none
+
 /-- The two fields of a cons. -/
 def consOf (s : Store) : Value → Option (Value × Value)
   | .loc l =>
@@ -262,6 +274,15 @@ def listParts (s : Store) : Nat → Value → List Value × Value
         (a :: vs, t)
       | _ => ([], v)
     | _ => ([], v)
+
+/-- The forms of a body, given as a list: those in it if it is one `progn`. -/
+def bodyForms (s : Store) (forms : Value) : Value :=
+  match consOf s forms with
+  | some (form, .nil) =>
+    match consOf s form with
+    | some (.sym "PROGN", d) => if (listParts s (s.nextFree + 1) d).2 == .nil then d else forms
+    | _ => forms
+  | _ => forms
 
 theorem Store.alloc_fst (s : Store) (c : Cell) : (s.alloc c).1 = s.nextFree := rfl
 

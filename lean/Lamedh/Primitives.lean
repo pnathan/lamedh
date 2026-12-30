@@ -89,6 +89,37 @@ atom, so `2 * s.nextFree + 2` suffices. On a store built by `alloc` neither
 runs out; if one does, equality answers `false` and printing writes
 `...`. -/
 
+/-- The bodies as written of two functions that were made in one environment
+with the same parameters: they are `EQUAL` if those are. A body of one `progn`
+is like its forms, unless it holds one form (as in the reference, where a body
+of several forms is one `progn`). Only a function of a program holds what was
+written. -/
+def alikeSources (s : Store) (a b : Cell) : Option (Value × Value) :=
+  let forms (x y : Value) : Option (Value × Value) :=
+    match consOf s x, consOf s y with
+    | some (ps, x), some (qs, y) =>
+      -- A dynamic parameter is not in the cell.
+      let names (v : Value) := (Scan.symbols s (s.nextFree + 1) v).filter (· ≠ "&REST")
+      let body (v : Value) :=
+        let forms := bodyForms s v
+        if (listParts s (s.nextFree + 1) forms).1.length = 1 then v else forms
+      if names ps = names qs then some (body x, body y) else none
+    | _, _ => none
+  match a, b with
+  | .closure ps r t e, .closure qs r' t' e' =>
+    if e = e' && ps = qs && r = r' then
+      match sourceOf t, sourceOf t' with
+      | some x, some y => forms x y
+      | _, _ => none
+    else none
+  | .operative o x t e, .operative o' x' t' e' =>
+    if e = e' && o = o' && x = x' && ParamTree.ofBody t == ParamTree.ofBody t' then
+      match sourceOf t, sourceOf t' with
+      | some x, some y => forms x y
+      | _, _ => none
+    else none
+  | _, _ => none
+
 /-- The reference's value equality (`PartialEq for LispVal`, KERNEL Part
 IV): structural on conses and on conditions (message text and data),
 value equality on integers, characters, symbols and strings, numeric equality
@@ -116,8 +147,12 @@ def valueEq : Nat → Store → Value → Value → Bool
         | some (.cons a₁ d₁), some (.cons a₂ d₂) => valueEq n s a₁ a₂ && valueEq n s d₁ d₂
         | some (.str x), some (.str y) => x == y
         | some (.prim p), some (.prim q) => p == q
-        | some c@(.closure ..), some d@(.closure ..) => c == d
-        | some c@(.operative ..), some d@(.operative ..) => c == d
+        | some c@(.closure ..), some d@(.closure ..)
+        | some c@(.operative ..), some d@(.operative ..) =>
+          c == d ||
+            match alikeSources s c d with
+            | some (x, y) => valueEq n s x y
+            | none => false
         | some (.wrapped x), some (.wrapped y) => valueEq n s x y
         | some (.unwrapped x), some (.unwrapped y) => valueEq n s x y
         | some (.condition m₁ d₁), some (.condition m₂ d₂) => m₁ == m₂ && valueEq n s d₁ d₂
@@ -534,6 +569,39 @@ def quoteDatum (s : Store) : Datum.Datum → Value × Store
     let (l, s₂) := s₁.alloc (.record b (listParts s₁ (s₁.nextFree + 1) v).1)
     (.loc l, s₂)
 
+/-- The form that `see-source` gives for a function of a program; for macros and
+fexprs, by the function that the Skin made them of; `NIL` for any other value. -/
+def sourceForm (s : Store) (v : Value) : List CodeCell × Value :=
+  let none : List CodeCell × Value := ([], .nil)
+  let made (head : String) (t : Term) : List CodeCell × Value :=
+    match sourceOf t with
+    | some ops => Scan.source s head ops
+    | .none => none
+  let inner (head name : String) (n : Nat) : List CodeCell × Value :=
+    match s.cells n with
+    | some (.env bs _) =>
+      match (bs.find? (·.1 == name)).map Prod.snd with
+      | some (.loc l) =>
+        match s.cells l with
+        | some (.closure _ _ b _) => made head b
+        | some (.unwrapped (.loc m)) =>
+          match s.cells m with
+          | some (.closure _ _ b _) => made head b
+          | _ => none
+        | _ => none
+      | _ => none
+    | _ => none
+  match v with
+  | .loc l =>
+    match s.cells l with
+    | some (.closure _ _ b _) => made "LAMBDA" b
+    | some (.operative o e b n) =>
+      if e == macroEnvName then inner "MACRO" "EXPANDER" n
+      else if o == "$K-FEXPR-ARGS" then inner "FEXPR" "F" n
+      else made "VAU" b
+    | _ => none
+  | _ => none
+
 /-- What a function value is made of, as a flat list that starts with its
 kind: `CLOSURE`, the rest parameter or `NIL`, then the parameters;
 `OPERATIVE`, the operands parameter (`NIL` for a tree, which `$OPERANDS-TREE`
@@ -890,6 +958,20 @@ def treeLoop (s : Store) (limit : Nat) (tree : Bool) :
         | _ => treeLoop s limit tree k todo inside n
       | _ => treeLoop s limit tree k todo inside n
 
+/-- `C` of two functions at `l` and `m`: `same` is the price if their parameters
+and environments are alike, to which `go` adds that of the bodies; else `n`. -/
+def compareBodies (s : Store) (go : List (Bool × Value × Value) → Nat → Nat) (l m : Nat)
+    (todo : List (Bool × Value × Value)) (n same : Nat) : Nat :=
+  match s.cells l, s.cells m with
+  | some a, some b =>
+    match alikeSources s a b with
+    | some (x, y) =>
+      match consOf s x, consOf s y with
+      | some (x, .nil), some (y, .nil) => go ((false, x, y) :: todo) same
+      | _, _ => go ((false, x, y) :: todo) (same + 1)
+    | none => n
+  | _, _ => n
+
 /-- `C`: what comparing the pairs on the list costs, up to the first difference.
 A pair marked `true` holds two fields of records, and costs 1 more. -/
 def compareLoop (s : Store) (limit : Nat) : Nat → List (Bool × Value × Value) → Nat → Nat
@@ -907,9 +989,11 @@ def compareLoop (s : Store) (limit : Nat) : Nat → List (Bool × Value × Value
             let n := n + blocks x.utf8ByteSize
             if x = y then compareLoop s limit k todo n else n
         | some (.closure ps _ _ _), some (.closure ..) =>
-          if l = m then compareLoop s limit k todo (n + 1 + ps.length) else n
+          if l = m then compareLoop s limit k todo (n + 1 + ps.length)
+          else compareBodies s (compareLoop s limit k) l m todo n (n + 1 + ps.length)
         | some (.operative ..), some (.operative ..) =>
-          if l = m then compareLoop s limit k todo (n + 1) else n
+          if l = m then compareLoop s limit k todo (n + 1)
+          else compareBodies s (compareLoop s limit k) l m todo n (n + 1)
         | some (.wrapped x), some (.wrapped y) | some (.unwrapped x), some (.unwrapped y) =>
           compareLoop s limit k ((false, x, y) :: todo) n
         | some (.cons a₁ d₁), some (.cons a₂ d₂) =>
@@ -1075,6 +1159,8 @@ def KPrim.out (p : KPrim) (args : List Value) (s : Store) : KOut :=
       | .ok vs => .newArray .any vs.toArray
       | .error m => .fail m
     | _ => .fail "$match-operands takes a tree and an environment"
+  | .source =>
+    one "$source" fun v => let (cs, r) := sourceForm s v; .code cs r
   | .operandsTree =>
     match args with
     | [.loc l] =>

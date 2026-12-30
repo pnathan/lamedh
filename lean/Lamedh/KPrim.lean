@@ -75,6 +75,7 @@ inductive KPrim where
   | operator
   | matchOperands
   | operandsTree
+  | source
   | fuelSet
   | fuelRemaining
   | payer
@@ -95,7 +96,7 @@ def KPrim.all : List KPrim :=
    .errorMessage, .errorData, .write, .round, .sqrt, .float32, .makeChar,
    .stringNumber, .readString, .typedArray, .readAll, .readPositioned, .libm,
    .functionInfo, .envBindings, .envTable, .fencedP, .maskAllows, .internExact,
-   .wrap, .unwrap, .scan, .late, .takesForms, .operator, .matchOperands, .operandsTree,
+   .wrap, .unwrap, .scan, .late, .takesForms, .operator, .matchOperands, .operandsTree, .source,
    .fuelSet, .fuelRemaining, .payer, .charge, .prices, .budgetEnter, .budgetLeave, .size]
 
 /-- The Core text name of a library primitive. -/
@@ -157,6 +158,7 @@ def KPrim.name : KPrim → String
   | .operator => "$OPERATOR"
   | .matchOperands => "$MATCH-OPERANDS"
   | .operandsTree => "$OPERANDS-TREE"
+  | .source => "$SOURCE"
   | .fuelSet => "KERNEL-FUEL-SET!"
   | .fuelRemaining => "KERNEL-FUEL-REMAINING"
   | .payer => "$PAY-AS"
@@ -225,6 +227,7 @@ def KPrim.ofName : String → Option KPrim
   | "$OPERATOR" => some .operator
   | "$MATCH-OPERANDS" => some .matchOperands
   | "$OPERANDS-TREE" => some .operandsTree
+  | "$SOURCE" => some .source
   | "KERNEL-FUEL-SET!" => some .fuelSet
   | "KERNEL-FUEL-REMAINING" => some .fuelRemaining
   | "$PAY-AS" => some .payer

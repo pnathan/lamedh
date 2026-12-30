@@ -735,7 +735,7 @@
 (def jit-optimize (vau (ops e) (car ops)))
 (def compiled-p (lambda (s) ()))
 (def see-type (lambda (s) (list 'unknown)))
-(def see-source (lambda (s) ()))
+;; SEE-SOURCE is in skin/parity.lisp.
 ;; CHECK-TYPE is in skin/prices.lisp.
 ;; Core answers for any name; these are the ones that exist.
 (def $k-capabilities
@@ -967,5 +967,7 @@
   (let ((name (if ($k-consp (car ops)) (car (car ops)) (car ops))))
     ;; The step of the call below is not in the price.
     ($charge (- ($size 'T (cons 'defun-typed ops)) 1))
-    ($k-expand-eval (cons 'defun (cons name (cons ($k-untyped (car (cdr ops))) (cdr (cdr ops))))) e))))
+    (let ((r ($k-expand-eval (cons 'defun (cons name (cons ($k-untyped (car (cdr ops))) (cdr (cdr ops))))) e)))
+      (putp name "source-form" (cons 'defun-typed ops))
+      r))))
 (def defun-typed $k-defun-untyped)

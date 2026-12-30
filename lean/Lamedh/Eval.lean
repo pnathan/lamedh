@@ -871,7 +871,7 @@ def Payer.restBody (p : Payer) (r : Option String) (t : Term) : Term :=
     .seq [.prim "$CHARGE" [.prim "$SIZE" [.lit (.sym "L"), lookupTerm x]], t]
 
 /-- The term of a special form `x` applied to the operands `args` (a proper
-list), sub-forms translated by `tr`, or by `free` where a form costs nothing;
+list, as written `ops`), sub-forms translated by `tr`, or by `free` where a form costs nothing;
 `rest` says whether a call of a `lambda` pays for its rest list, which the
 function that expands a call (`formTermFor` with `parts`) does not;
 `none` if `x` is not a special form.
@@ -884,9 +884,13 @@ Skin defines. Any other name is an
 ordinary operator, so the Skin can bind a surface form (`def`, `while`,
 `defmacro`, …) to an operative (#1017). -/
 def specialTerm (s : Store) (p : Payer) (rest : Bool) (tr free : Value → Term) (x : String)
-    (args : List Value) : Option Term :=
+    (ops : Value) (args : List Value) : Option Term :=
   let body (forms : List Value) : Term :=
     if forms.length < 2 then .seq (forms.map tr) else p.pay (.seq (forms.map tr))
+  let sourced (t : Term) : Term :=
+    match p with
+    | .host => t
+    | _ => withSource ops t
   match x with
   | "QUOTE" =>
     match args with
@@ -904,14 +908,15 @@ def specialTerm (s : Store) (p : Payer) (rest : Bool) (tr free : Value → Term)
       match paramsOf s ps with
       | some (xs, r) =>
         some (p.names (listParts s (s.nextFree + 1) ps).1.length
-          (lambdaTerm (dynamicNames s) xs r (if rest then p.restBody r (body forms) else body forms)))
+          (lambdaTerm (dynamicNames s) xs r
+            (sourced (if rest then p.restBody r (body forms) else body forms))))
       | none => some (malformed "LAMBDA")
     | [] => some (malformed "LAMBDA")
   | "VAU" | "$VAU" =>
     match args with
     | ps :: forms =>
       match properList s ps with
-      | some [o, e] => some (vauTerm s o e (body forms))
+      | some [o, e] => some (vauTerm s o e (sourced (body forms)))
       | _ => some (errTerm
           "vau parameter list must have exactly two symbols: (operands-param env-param)")
     | [] => some (errTerm "vau requires at least a parameter list")
@@ -1001,10 +1006,12 @@ record. The calls in it are `p`'s.
 - A call that contains sites gives an operator that takes forms the operands
   as written, and any other operator those with the sites. The head is a
   symbol, so to evaluate it twice has no effect.
-- A computed call, or a `vau`, is handed to one of the Skin's operatives.
+- A `lambda` or `vau` is the special form with the sites, and holds what was
+  written (`withSource`).
+- A computed call is handed to one of the Skin's operatives.
 - A callee is its variable, unless `$LATE-P` finds that it names one of the
   global macros: then the Skin's operative in the record signals the error. -/
-def codeTerm (s : Store) (p : Payer) (tr free : Value → Term) (b : String) (vs : List Value) :
+def codeTerm (s : Store) (p : Payer) (rest : Bool) (tr free : Value → Term) (b : String) (vs : List Value) :
     Option Term :=
   if b = siteBrand then
     match vs with
@@ -1024,6 +1031,11 @@ def codeTerm (s : Store) (p : Payer) (tr free : Value → Term) (b : String) (vs
     | [h, written, scanned] =>
       some (.ite (.prim "$TAKES-FORMS-P" [operator p tr h]) (.dispatchV p (operator .host free h) written)
         (.dispatchV p (free h) scanned))
+    | _ => none
+  else if b = lambdaBrand then
+    match vs with
+    | [.sym x, written, scanned] =>
+      (properList s scanned).bind (specialTerm s p rest tr free x written)
     | _ => none
   else if b = computedBrand then
     match vs with
@@ -1082,13 +1094,13 @@ def formTermFor (s : Store) : Nat → Payer → Value → Term
         | .sym x =>
           match properList s rest with
           | some args =>
-            match specialTerm s inner (p ≠ .parts) tr free x args with
+            match specialTerm s inner (p ≠ .parts) tr free x rest args with
             | some t => t
             | none => .dispatchV inner (operator inner tr h) rest
           | none =>
             .dispatchV inner (operator inner tr h) rest
         | _ => .dispatchV inner (if p = .operands then free h else tr h) rest
-      | some (.record b vs) => (codeTerm s inner tr free b vs).getD (.lit v)
+      | some (.record b vs) => (codeTerm s inner (p ≠ .parts) tr free b vs).getD (.lit v)
       | _ => .lit v
     | _ => .lit v
 
