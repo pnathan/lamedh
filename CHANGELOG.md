@@ -46,6 +46,21 @@
   no longer affects `equal`. `deftest` and `undefrule`
   now find an existing name with `equal`, so a string name will keep working.
 
+- **New function `equalp` (lib/21-cl-compat.lisp, #816).** CL `equalp`:
+  like `equal`, but numbers of any types compare with `=` (so
+  `(equalp 1 1.0)` is `T`), and characters and strings compare ignoring ASCII
+  case only (`"É"` and `"é"` differ; a string is never `equalp` to an array of
+  characters). Two conses match on cars and cdrs; two arrays, plain or typed
+  in any mix, on length and elements; two hash tables on keys (looked up as
+  the table does) and values — a key stored as `NIL` still counts as
+  present; two records of the same brand on fields in order; two condition
+  values on message (`equal`) and data (`equalp`). `eq` is tested first, so a
+  shared object costs nothing, and other atom pairs fall back to `equal`
+  (NaN is `equalp` to itself; closures compare as `equal` does). The cdr and
+  element walks are loops, so a proper list or array of a million elements
+  compares without growing the stack or hitting the recursion limit.
+  Not breaking, except for a program that defines its own `equalp`.
+
 - **`vau` operands parameters may be trees (#776).** `(vau (TREE env) body...)`
   destructures the unevaluated operand list in lambda-list style: a list of
   trees matches item by item, `&rest s` or a dotted tail `. s` binds the rest,

@@ -38,6 +38,8 @@ use std::cell::Cell;
 /// under some embedded load order. Kept sorted; verified by
 /// `tests/test_boot_analysis.rs`.
 pub const STDLIB_NATIVE_DEFUNS: &[&str] = &[
+    "$EQUALP-ASCII-FOLD",
+    "$EQUALP-CHAR=",
     "ABS",
     "HM-EXACT-F64-LITERAL-P",
     "HTTP:$HTTP-NO-BODY-STATUS-P",

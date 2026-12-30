@@ -103,11 +103,11 @@ guidance) over prior assumptions about "how Lisp works here."
 | `multiple-value-bind`, `values` | absent — return a `list` (or record) and use `destructuring-bind` |
 | `with-open-file` | absent — use `with-open-port` |
 | `labels` | absent — `flet`/`macrolet` exist; mutual local recursion needs top-level `defun` |
-| `eql`, `equalp` | absent — `eq` compares numbers/chars by value, `equal` is structural, `string=` for strings |
 | `#(1 2 3)` vectors | absent — `(make-array n init)`/`(array n)` + `aref`/`fetch`/`store` |
 | `type-of` | absent — `see-type` (checker verdict), predicates (`stringp` etc.), `record-brand` |
 | `setf`, `push`/`pop`, `incf`/`decf`, `subseq`, `elt` | present, work as expected |
 | `catch`/`throw`, `block`/`return-from`, `unwind-protect`, `prog`/`go` | present |
+| `eql`, `equalp` | present — `eql` is `eq`; `equalp` adds numeric contagion (`(equalp 1 1.0)` is `T`), ASCII-case-insensitive strings/chars, and elementwise arrays, hash tables, records and condition data |
 | `#'`, `funcall`, `apply` with spread args | present (Lamedh is a Lisp-1: functions and values share one namespace, so `#'`/`funcall` are optional, not required) |
 
 Full detail: `docs/cl-divergences.md`. Full function reference (verbose,

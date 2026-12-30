@@ -434,6 +434,22 @@
                        ((eql (list 1) (list 1)) nil)))
     (cons 'SEE-ALSO '(eq equal =))))
 
+(register-doc 'equalp
+  (list
+    (cons 'NAME 'equalp)
+    (cons 'TYPE 'function)
+    (cons 'SYNTAX "(equalp a b)")
+    (cons 'CATEGORY 'predicates)
+    (cons 'DESCRIPTION "Common Lisp EQUALP (#816): like EQUAL, but numbers of any types compare with =, and characters and strings compare ignoring ASCII case only (\"É\" and \"é\" differ). Conses match on cars and cdrs; arrays (plain or typed, any mix) on length and elements; hash tables on keys and values; records of the same brand on fields; condition values on message (EQUAL) and data (EQUALP). Returns T or NIL.")
+    (cons 'EXAMPLES '(((equalp 1 1.0) t)
+                       ((equalp 1 1) t)
+                       ((equalp "Ab" "aB") t)
+                       ((equalp "É" "é") nil)
+                       ((equalp '(1 "Ab") '(1.0 "aB")) t)
+                       ((equalp 'A' 'a') t)
+                       ((equalp 97 'a') nil)))
+    (cons 'SEE-ALSO '(equal eql eq =))))
+
 (register-doc 'type-of
   (list
     (cons 'NAME 'type-of)
