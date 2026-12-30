@@ -246,6 +246,19 @@ caught"
     assert_eq!(out, "40");
 }
 
+/// A macro expander inside 10,000 nested forms may evaluate: the forms around
+/// its call do not count as the nesting of what it evaluates.
+#[test]
+fn a_macro_deep_in_a_form_can_evaluate() {
+    for depth in [9_997, 9_998, 9_999, 10_000, 12_000] {
+        let nested = format!("{}(m){}", "(+ 0 ".repeat(depth), ")".repeat(depth));
+        let out = run(format!(
+            "(defmacro m () (handler-case (eval '(+ 1 2)) (error (e) ''wrong))) {nested}"
+        ));
+        assert_eq!(out, "3", "depth {depth}");
+    }
+}
+
 /// Comparing two separate deep values where the stack has just run out: the
 /// probe runs in the handlers 1, 20, 400 and 3,000 levels above the failure.
 #[test]
