@@ -285,6 +285,7 @@ fn respawning_a_condition_keeps_its_class() {
 }
 
 #[test]
+#[cfg(feature = "concurrency")]
 fn spawn_and_await_keep_the_class() {
     let env = env_with_stdlib();
     eval_all("(require 'guard)", &env).expect("guard");
