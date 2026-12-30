@@ -1143,6 +1143,11 @@ impl MatrixGen<'_> {
                     6 => IBin::Div,
                     _ => IBin::Mod,
                 };
+                if self.rng.below(3) == 0 {
+                    // Two small literals, which the optimizers can fold.
+                    let mut lit = || Box::new(E::LitI(self.rng.below(41) as i64 - 20));
+                    return E::Bin(op, lit(), lit());
+                }
                 E::Bin(
                     op,
                     Box::new(self.mint(scope, prog, fuel - 1, ctr)),
