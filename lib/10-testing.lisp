@@ -55,7 +55,7 @@
 (defun tests-remove (name lst)
   "Drop any registered test named NAME from LST (supports re-registration)."
   (cond ((null lst) nil)
-        ((eq (car (car lst)) name) (tests-remove name (cdr lst)))
+        ((equal (car (car lst)) name) (tests-remove name (cdr lst)))
         (t (cons (car lst) (tests-remove name (cdr lst))))))
 
 (defmacro deftest (name &rest body)

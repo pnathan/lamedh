@@ -328,9 +328,10 @@ fn apply_unpriced(
                     "eval takes 1 or 2 arguments".to_string(),
                 )),
             },
-            BuiltinFunc::Eq | BuiltinFunc::Not | BuiltinFunc::NumericEquals => {
-                apply_logical_op(builtin, args, env)
-            }
+            BuiltinFunc::Eq
+            | BuiltinFunc::AtomEqual
+            | BuiltinFunc::Not
+            | BuiltinFunc::NumericEquals => apply_logical_op(builtin, args, env),
             BuiltinFunc::HashCode => {
                 if args.len() != 1 {
                     return Err(LispError::Generic(

@@ -590,6 +590,11 @@ pub enum BuiltinFunc {
     Index,
     Eval,
     Eq,
+    /// `($atom-equal a b)` (issue #816): like `eq`, but the atom case never
+    /// depends on `eq`'s, so `equal` can use it while `eq` is redefined to
+    /// pointer identity. Two conses compare by pointer identity, exactly as
+    /// `BuiltinFunc::Eq` does.
+    AtomEqual,
     HashCode,
     Not,
     NumericEquals,

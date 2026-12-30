@@ -36,7 +36,7 @@ library form that the test does not know is read as if its operands were code.
 
 | layer | core | skin | none |
 |---|---:|---:|---:|
-| prelude | 35 | 71 | 0 |
+| prelude | 35 | 71 | 1 |
 | standard | 14 | 38 | 2 |
 | optional | 0 | 0 | 80 |
 
@@ -52,10 +52,10 @@ library form that the test does not know is read as if its operands were code.
   does not have. The file loads there and these functions fail when called
   ([#1112](https://github.com/pnathan/lamedh/issues/1112)). The table counts the
   two names as `optional`.
-- **Two names are in neither Core nor the Skin, and the library does without
+- **Three names are in neither Core nor the Skin, and the library does without
   them.** `record-compiled-p` is an optional report in `20-condensation`, which
   tolerates its absence. `22-guard` defines `require-capability` when the host
-  does not.
+  does not, and `04-predicates` defines `$atom-equal` as `eq` in that case.
 
 ## Native versions and private names
 

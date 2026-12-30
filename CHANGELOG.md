@@ -1,5 +1,14 @@
 # v0.6.0 — unreleased
 
+- **New builtin `$atom-equal`; `equal`'s atom case uses it instead of `eq` (#816).**
+  `$atom-equal` compares two values with `PartialEq for LispVal` when neither
+  is a cons (pointer identity for two conses, exactly as `eq`'s cons arm),
+  and never calls `eq`, so `equal` keeps its meaning when `eq` becomes
+  pointer identity. Ports without the builtin fall back to defining
+  `$atom-equal` as `eq`. No behavior change, except that redefining `eq`
+  no longer affects `equal`. `deftest` and `undefrule`
+  now find an existing name with `equal`, so a string name will keep working.
+
 - **`vau` operands parameters may be trees (#776).** `(vau (TREE env) body...)`
   destructures the unevaluated operand list in lambda-list style: a list of
   trees matches item by item, `&rest s` or a dotted tail `. s` binds the rest,

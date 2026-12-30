@@ -334,7 +334,7 @@ of the listed price. Shorter names cost nothing.
 | Primitive | Added price |
 | --- | --- |
 | `$length` | `L(x)` for a list, `B(x)` for a string, 0 for an array |
-| `eq` | `C(a, b)` |
+| `eq` `$atom-equal` | `C(a, b)` |
 | `last` | `L(x)` |
 | `nth` `nthcdr` | 1 per cons passed over: `n`, or `L(x)` if that is less |
 | `append` | `L` of every argument but the last |

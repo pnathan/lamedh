@@ -654,7 +654,7 @@ pub(super) fn before(
             }
             After::Nothing
         }
-        B::Eq => {
+        B::Eq | B::AtomEqual => {
             if let [a, b] = args
                 && !matches!((a, b), (LispVal::Cons(_), LispVal::Cons(_)))
             {

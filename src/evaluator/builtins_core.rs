@@ -1464,6 +1464,26 @@ pub(super) fn apply_logical_op(
                 Ok(LispVal::Nil)
             }
         }
+        BuiltinFunc::AtomEqual => {
+            if args.len() != 2 {
+                return Err(LispError::Generic(
+                    "$atom-equal requires exactly two arguments".to_string(),
+                ));
+            }
+            // The atom case of `equal` (issue #816): `PartialEq for LispVal`
+            // on non-cons values, never a call to `eq`, so that `equal` keeps
+            // its meaning when `eq` becomes pointer identity. Two conses
+            // compare by pointer identity, exactly as the `Eq` arm above.
+            let is_eq = match (&args[0], &args[1]) {
+                (LispVal::Cons(a), LispVal::Cons(b)) => Shared::ptr_eq(a, b),
+                _ => args[0] == args[1],
+            };
+            if is_eq {
+                Ok(LispVal::Symbol(env.intern_symbol("T")))
+            } else {
+                Ok(LispVal::Nil)
+            }
+        }
         BuiltinFunc::Not => {
             if args.len() != 1 {
                 return Err(LispError::Generic(

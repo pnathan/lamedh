@@ -63,7 +63,7 @@ Returns the rule name."
 
 (defun $rules-remove (name rules)
   (cond ((null rules) nil)
-        ((eq (car (car rules)) name) ($rules-remove name (cdr rules)))
+        ((equal (car (car rules)) name) ($rules-remove name (cdr rules)))
         (t (cons (car rules) ($rules-remove name (cdr rules))))))
 
 (defun list-rules ()
