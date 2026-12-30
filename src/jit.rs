@@ -94,8 +94,8 @@ pub use self::registry::{Jit, TypedFn};
 pub(crate) use self::runtime::char_range_error;
 pub(crate) use self::runtime::{
     ARRAY_SIZE_MAX, ARRAY_SIZE_NEG, CAR_NOT_LIST, CDR_NOT_LIST, CODE_CHAR_NEG, CODE_CHAR_RANGE,
-    DIV_BY_ZERO, IDX_NEG_FETCH, IDX_NEG_STORE, IDX_OOB_FETCH, IDX_OOB_STORE, NOT_ARRAY_ARG,
-    NOT_ARRAY_FIRST, TYPED_DEPTH_LIMIT,
+    DIV_BY_ZERO, FOR_STEP_ZERO, IDX_NEG_FETCH, IDX_NEG_STORE, IDX_OOB_FETCH, IDX_OOB_STORE,
+    NOT_ARRAY_ARG, NOT_ARRAY_FIRST, TYPED_DEPTH_LIMIT,
 };
 pub use self::runtime::{
     DEFAULT_TYPED_CALL_DEPTH_LIMIT, FUEL_EXHAUSTED, TraceStep, core_node_count,

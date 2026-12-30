@@ -61,11 +61,14 @@ fn expect_byte(args: &[LispVal], i: usize, who: &str) -> Result<u8, LispError> {
     match args.get(i) {
         Some(LispVal::Char(b)) => Ok(*b),
         Some(LispVal::Number(n)) if (0..=255).contains(n) => Ok(*n as u8),
-        Some(other) => Err(crate::type_error(format!(
-            "{}: expected a byte (Char or integer 0-255), got {}",
-            who.to_uppercase(),
-            err_val(other)
-        ))),
+        Some(other) => Err(crate::number_error(
+            other,
+            format!(
+                "{}: expected a byte (Char or integer 0-255), got {}",
+                who.to_uppercase(),
+                err_val(other)
+            ),
+        )),
         None => Err(crate::argument_count_error(format!(
             "{who} requires a byte argument"
         ))),

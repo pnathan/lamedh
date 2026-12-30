@@ -869,8 +869,8 @@ pub(super) fn apply_string_lib(op: &BuiltinFunc, args: &[LispVal]) -> Result<Lis
             let start = match &args[1] {
                 LispVal::Number(n) if *n >= 0 => *n as usize,
                 _ => {
-                    return Err(LispError::native(
-                        crate::ConditionClass::RangeError,
+                    return Err(crate::number_error(
+                        &args[1],
                         format!(
                             "SUBSTRING: start must be a non-negative integer, got {}",
                             err_val(&args[1])
@@ -882,8 +882,8 @@ pub(super) fn apply_string_lib(op: &BuiltinFunc, args: &[LispVal]) -> Result<Lis
                 Some(match &args[2] {
                     LispVal::Number(n) if *n >= 0 => *n as usize,
                     _ => {
-                        return Err(LispError::native(
-                            crate::ConditionClass::RangeError,
+                        return Err(crate::number_error(
+                            &args[2],
                             format!(
                                 "SUBSTRING: end must be a non-negative integer, got {}",
                                 err_val(&args[2])
@@ -968,8 +968,8 @@ pub(super) fn apply_string_lib(op: &BuiltinFunc, args: &[LispVal]) -> Result<Lis
                             format!("code-char: {n} is not a valid code point"),
                         )
                     }),
-                _ => Err(LispError::native(
-                    crate::ConditionClass::RangeError,
+                _ => Err(crate::number_error(
+                    &args[0],
                     format!(
                         "CODE-CHAR: expected a non-negative integer, got {}",
                         err_val(&args[0])
@@ -986,8 +986,8 @@ pub(super) fn apply_string_lib(op: &BuiltinFunc, args: &[LispVal]) -> Result<Lis
                     crate::ConditionClass::RangeError,
                     format!("make-char: {n} out of range 0–255"),
                 )),
-                _ => Err(LispError::native(
-                    crate::ConditionClass::RangeError,
+                _ => Err(crate::number_error(
+                    &args[0],
                     format!(
                         "MAKE-CHAR: expected a non-negative integer, got {}",
                         err_val(&args[0])

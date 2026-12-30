@@ -1406,7 +1406,7 @@ pub(super) fn exec_step(
             };
             if step_i == 0 {
                 return Ok(TcoStep::Done(Err(crate::range_error(
-                    "for step must be non-zero".to_string(),
+                    crate::jit::FOR_STEP_ZERO.to_string(),
                 ))));
             }
 

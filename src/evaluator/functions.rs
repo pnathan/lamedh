@@ -823,6 +823,9 @@ fn compiled_error(e: String) -> LispError {
     if e == crate::jit::DIV_BY_ZERO {
         return LispError::native(ArithmeticError, e);
     }
+    if e == crate::jit::FOR_STEP_ZERO {
+        return LispError::native(RangeError, e);
+    }
     if e == crate::stack::EXHAUSTED_MESSAGE {
         return LispError::native(ResourceExhausted, e);
     }

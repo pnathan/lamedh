@@ -1823,10 +1823,13 @@ fn apply_unpriced(
                         let idx = match &args[1] {
                             LispVal::Number(n) if *n >= 0 => *n as usize,
                             _ => {
-                                return Err(crate::range_error(format!(
-                                    "AREF/FETCH: index must be a non-negative integer, got {}",
-                                    err_val(&args[1])
-                                )));
+                                return Err(crate::number_error(
+                                    &args[1],
+                                    format!(
+                                        "AREF/FETCH: index must be a non-negative integer, got {}",
+                                        err_val(&args[1])
+                                    ),
+                                ));
                             }
                         };
                         let v = a.borrow();
@@ -1842,10 +1845,13 @@ fn apply_unpriced(
                         let idx = match &args[1] {
                             LispVal::Number(n) if *n >= 0 => *n as usize,
                             _ => {
-                                return Err(crate::range_error(format!(
-                                    "AREF/FETCH: index must be a non-negative integer, got {}",
-                                    err_val(&args[1])
-                                )));
+                                return Err(crate::number_error(
+                                    &args[1],
+                                    format!(
+                                        "AREF/FETCH: index must be a non-negative integer, got {}",
+                                        err_val(&args[1])
+                                    ),
+                                ));
                             }
                         };
                         a.get(idx).ok_or_else(|| {
@@ -1872,10 +1878,13 @@ fn apply_unpriced(
                         let idx = match &args[1] {
                             LispVal::Number(n) if *n >= 0 => *n as usize,
                             _ => {
-                                return Err(crate::range_error(format!(
-                                    "STORE: index must be a non-negative integer, got {}",
-                                    err_val(&args[1])
-                                )));
+                                return Err(crate::number_error(
+                                    &args[1],
+                                    format!(
+                                        "STORE: index must be a non-negative integer, got {}",
+                                        err_val(&args[1])
+                                    ),
+                                ));
                             }
                         };
                         let val = args[2].clone();
@@ -1893,14 +1902,23 @@ fn apply_unpriced(
                         let idx = match &args[1] {
                             LispVal::Number(n) if *n >= 0 => *n as usize,
                             _ => {
-                                return Err(crate::range_error(format!(
-                                    "STORE: index must be a non-negative integer, got {}",
-                                    err_val(&args[1])
-                                )));
+                                return Err(crate::number_error(
+                                    &args[1],
+                                    format!(
+                                        "STORE: index must be a non-negative integer, got {}",
+                                        err_val(&args[1])
+                                    ),
+                                ));
                             }
                         };
                         let val = args[2].clone();
-                        a.set(idx, &val).map_err(crate::range_error)?;
+                        a.set(idx, &val).map_err(|e| {
+                            if e == a.store_error(&val) {
+                                crate::type_error(e)
+                            } else {
+                                crate::range_error(e)
+                            }
+                        })?;
                         Ok(val)
                     }
                     _ => Err(crate::type_error(format!(

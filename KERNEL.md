@@ -1238,7 +1238,7 @@ and for a signalled record, and an error for any other value.
 | `USER-ERROR` | `(error message ...)` and `make-error` |
 
 A primitive's error may have no class. The class is no part of the condition's
-message, data or printed form.
+message, data or printed form, and equality ignores it.
 
 **`HANDLER-CASE` selects a clause.**
 `(handler-case expr (head (var) handler-body...) ...)` takes the protected

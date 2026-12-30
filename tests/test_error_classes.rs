@@ -407,6 +407,16 @@ fn a_function_reports_the_same_class_in_every_tier() {
         ("(/ 1 x)", "0", "ARITHMETIC-ERROR"),
         ("(expt 2 x)", "100", "ARITHMETIC-ERROR"),
         ("(array-length* x)", "5", "TYPE-ERROR"),
+        ("(fetch (array 3) x)", "\"a\"", "TYPE-ERROR"),
+        ("(substring \"abc\" x)", "\"a\"", "TYPE-ERROR"),
+        ("(substring \"abc\" x)", "-1", "RANGE-ERROR"),
+        ("(store (typed-array 3 'int64) x \"v\")", "0", "TYPE-ERROR"),
+        ("(store (typed-array 3 'int64) x 1)", "9", "RANGE-ERROR"),
+        (
+            "(let ((acc 0)) (for (i 0 9 x) (setq acc (+ acc i))) acc)",
+            "0",
+            "RANGE-ERROR",
+        ),
         ("(car x)", "5", "TYPE-ERROR"),
         ("(= x \"a\")", "5", "TYPE-ERROR"),
         ("(substring x 0 1)", "5", "TYPE-ERROR"),
@@ -455,4 +465,27 @@ fn an_error_in_a_file_keeps_its_position_and_class() {
     let error = lamedh::eval_module_source("m", "\n(car 5)", &env).unwrap_err();
     assert_eq!(error.message(), "m:2:1: CAR: expected a list, got 5");
     assert_eq!(error.class(), Some(lamedh::ConditionClass::TypeError));
+}
+
+/// Dispatch on an error tries its class, then `error`, then `any`; a clause
+/// with the protocol's name follows it.
+#[test]
+fn an_error_dispatches_on_class_then_error_then_any() {
+    let env = env_with_stdlib();
+    eval_all(
+        "(defprotocol pr \"doc\")
+         (definstance pr ((c any)) symbol 'any)
+         (defun probe (thunk)
+           (handler-case (funcall thunk)
+             (error (e) (list (pr e) (handler-case (error e) (pr (e) 'yes) (error (e) 'no))))))
+         (defun all ()
+           (list (probe (lambda () (car 5))) (probe (lambda () (error \"x\")))))",
+        &env,
+    )
+    .unwrap();
+    assert_eq!(eval_line("(all)", &env), "((ANY YES) (ANY YES))");
+    eval_line("(definstance pr ((c error)) symbol 'error)", &env);
+    assert_eq!(eval_line("(all)", &env), "((ERROR YES) (ERROR YES))");
+    eval_line("(definstance pr ((c type-error)) symbol 'type)", &env);
+    assert_eq!(eval_line("(all)", &env), "((TYPE YES) (ERROR YES))");
 }

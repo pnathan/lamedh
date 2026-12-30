@@ -252,6 +252,7 @@ pub(crate) const UNSEALED_CALL: &str =
 
 /// The evaluator's own message for an integer division by zero.
 pub(crate) const DIV_BY_ZERO: &str = "Division by zero";
+pub(crate) const FOR_STEP_ZERO: &str = "for step must be non-zero";
 
 // Prefixes of the parameterized error messages the typed tiers record, so
 // the one mapping function (evaluator/functions.rs `compiled_error`) can
@@ -1220,7 +1221,7 @@ pub(crate) unsafe extern "C" fn jit_enter_call(ctx: *const core::ffi::c_void) ->
 #[cfg(feature = "jit")]
 pub(crate) unsafe extern "C" fn jit_for_step_zero(ctx: *const core::ffi::c_void) -> u64 {
     let ctx = unsafe { &*(ctx as *const Ctx) };
-    ctx.set_pending_error("for step must be non-zero".to_string());
+    ctx.set_pending_error(FOR_STEP_ZERO.to_string());
     ctx.abort_sentinel()
 }
 
@@ -2193,7 +2194,7 @@ fn eval_core_nontail(core: &Core, env: &mut [u64], ctx: &Ctx) -> u64 {
             let st = as_i(eval_core_nontail(step, env, ctx));
             if st == 0 {
                 // Matches the tree-walker's "for step must be non-zero" error.
-                ctx.set_pending_error("for step must be non-zero".to_string());
+                ctx.set_pending_error(FOR_STEP_ZERO.to_string());
                 return 0;
             }
             let mut i = s;
@@ -2549,7 +2550,7 @@ pub(super) fn eval_core_traced(
             let e = as_i(eval_core_traced(end, env, ctx, depth + 1, log));
             let st = as_i(eval_core_traced(step_expr, env, ctx, depth + 1, log));
             if st == 0 {
-                ctx.set_pending_error("for step must be non-zero".to_string());
+                ctx.set_pending_error(FOR_STEP_ZERO.to_string());
             } else {
                 let mut i = s;
                 loop {
@@ -3154,7 +3155,7 @@ pub fn compile(core: &Core) -> Compiled {
                 let end = as_i(ce(e, c));
                 let st = as_i(cstep(e, c));
                 if st == 0 {
-                    c.set_pending_error("for step must be non-zero".to_string());
+                    c.set_pending_error(FOR_STEP_ZERO.to_string());
                     return 0;
                 }
                 let mut i = s;

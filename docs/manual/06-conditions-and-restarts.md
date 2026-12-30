@@ -133,9 +133,10 @@ A clause head matches as follows, tested in this order:
   matches its records — the brand rule decides those, since a signalled
   record carries no class).
 - The name of a protocol — matches when the condition's type has a clean
-  instance of that protocol (as `implements-p` says). Because
-  `$protocol-type-key` is the error's class, a class can be a protocol
-  group: `(definstance io-problem ((c capability-denied)) bool t)` makes
+  instance of that protocol (as `implements-p` says). An
+  error is looked up by its class, then as `error`, then as `any`, so a class
+  can join a protocol group:
+  `(definstance io-problem ((c capability-denied)) bool t)` makes
   an `io-problem` clause catch capability denials.
 - Any other head never matches.
 

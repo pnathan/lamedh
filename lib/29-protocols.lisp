@@ -91,14 +91,25 @@ class (#815), else its kind."
            (t (car ty))))                 ; generic application head
     (t 'any)))
 
+(defun $protocol-wider-keys (v)
+  "The keys to try after V's own: the variant of a record; for an error,
+whatever its class, `error` and then `any`."
+  (if (error-p v)
+      '(error any)
+      (let ((variant ($protocol-variant-of v)))
+        (if variant (list variant) ()))))
+
+(defun $protocol-first-entry (table keys)
+  "The entry of TABLE for the first of KEYS that has one, or ()."
+  (cond ((null keys) ())
+        ((assoc (car keys) table))
+        (t ($protocol-first-entry table (cdr keys)))))
+
 (defun $protocol-lookup (table key v)
-  "Instance for KEY, trying the value's variant and the fallback in turn."
-  (let ((hit (assoc key table)))
-    (if hit
-        (cdr hit)
-        (let ((variant ($protocol-variant-of v)))
-          (let ((vhit (if variant (assoc variant table) ())))
-            (if vhit (cdr vhit) ()))))))
+  "Instance for KEY, else for the first of the value's wider keys that has one."
+  (let ((hit (or (assoc key table)
+                 ($protocol-first-entry table ($protocol-wider-keys v)))))
+    (if hit (cdr hit) ())))
 
 (defvau defprotocol (x e)
   "(DEFPROTOCOL name [docstring] [(:dispatch n)]) -- declare NAME as a
@@ -384,15 +395,14 @@ named protocol."
          protocols))
 
 (defun $condition-implements-p (condition head)
-  "T when HEAD names a protocol and CONDITION's type has a clean instance
-of it: one for its record type or, as in dispatch, else for its variant. The HANDLER-CASE clause matcher calls
+  "T when HEAD names a protocol and CONDITION has a clean instance of it, the
+one that dispatch would choose. The HANDLER-CASE clause matcher calls
 this as a global (#815); a world without this library leaves it
 unbound, and protocol heads then never match."
-  (let ((key ($protocol-type-key condition)))
-    (if ($protocol-instance-for head key)
-        (implements-p key head)
-        (let ((variant ($protocol-variant-of condition)))
-          (and variant (implements-p variant head))))))
+  (let ((entry ($protocol-first-entry (gethash $protocol-instances head)
+                                      (cons ($protocol-type-key condition)
+                                            ($protocol-wider-keys condition)))))
+    (and entry (implements-p (car entry) head))))
 
 (defun implements! (type &rest protocols)
   "Assert TYPE implements every named protocol: returns the per-protocol

@@ -72,11 +72,14 @@ fn expect_string(args: &[LispVal], i: usize, who: &str) -> Result<String, LispEr
 fn expect_port_number(args: &[LispVal], i: usize, who: &str) -> Result<u16, LispError> {
     match args.get(i) {
         Some(LispVal::Number(n)) if (0..=65535).contains(n) => Ok(*n as u16),
-        Some(other) => Err(crate::type_error(format!(
-            "{}: expected a port number 0-65535, got {}",
-            who.to_uppercase(),
-            err_val(other)
-        ))),
+        Some(other) => Err(crate::number_error(
+            other,
+            format!(
+                "{}: expected a port number 0-65535, got {}",
+                who.to_uppercase(),
+                err_val(other)
+            ),
+        )),
         None => Err(crate::argument_count_error(format!(
             "{who} requires a port-number argument"
         ))),

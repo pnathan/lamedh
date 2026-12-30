@@ -125,7 +125,7 @@ pub(super) fn eval_for(rest: &LispVal, env: &Shared<Environment>) -> Result<TcoS
     };
     if step == 0 {
         return Ok(TcoStep::Done(Err(crate::range_error(
-            "for step must be non-zero".to_string(),
+            crate::jit::FOR_STEP_ZERO.to_string(),
         ))));
     }
 
