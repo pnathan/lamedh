@@ -105,13 +105,9 @@ pub(super) fn parse_ty(
             let items = list_to_vec(form);
             match items.as_slice() {
                 [LispVal::Symbol(h), elem] if h.borrow().name == "ARRAY" => {
-                    // `(array u8)` keeps its meaning of `(array char)` (issue
-                    // #821).
-                    if let LispVal::Symbol(e) = elem
-                        && e.borrow().name == "U8"
-                    {
-                        return Ok(Ty::Array(Box::new(Ty::Char)));
-                    }
+                    // `(array u8)` is an array of the integer type u8 (issue
+                    // #821); `(array char)`/`(array byte)` stay the character
+                    // array.
                     let inner = parse_ty(elem, infer, structs)?;
                     Ok(Ty::Array(Box::new(inner)))
                 }

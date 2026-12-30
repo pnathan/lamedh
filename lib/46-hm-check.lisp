@@ -1126,9 +1126,9 @@ application, the gradual reading pre-parametric code wrote)."
          ((and (eq head 'list) (= n 2))
           (list 'list (hm-parse-ty (cadr form) vars)))
          ((and (eq head 'array) (= n 2))
-          ;; `(array u8)` is `(array char)`, as in an annotation (#821).
-          (let ((elem (hm-parse-ty (cadr form) vars)))
-            (list 'array (if (eq elem 'u8) 'char elem))))
+          ;; `(array u8)` is an array of the integer type u8 (#821);
+          ;; `(array char)`/`(array byte)` stay the character array.
+          (list 'array (hm-parse-ty (cadr form) vars)))
          ((and (eq head 'pair) (= n 3))
           (list 'pair (hm-parse-ty (cadr form) vars)
                 (hm-parse-ty (caddr form) vars)))
@@ -2257,7 +2257,8 @@ DECLARE-TYPE! one HM-PARSE-TY implements: a scalar keyword (`int64`/`s64`,
 declared widths `s8`..`u64` as types of their own, #821), a registered struct
 name, the bare `array` keyword with the element type left as a fresh
 inference variable, or `(array T)` with the element pinned (`(array u8)`
-keeps its meaning of `(array char)`). Nothing else -- notably not `(list T)`,
+is an array of the integer type `u8`; `(array char)`/`(array byte)` stay
+the character array). Nothing else -- notably not `(list T)`,
 `string`, `symbol` or `any`, none of which the native annotation parser
 accepts."
   (cond
@@ -2275,11 +2276,7 @@ accepts."
        (t (error (concat "unknown type `" (princ-to-string form) "'")))))
     ((consp form)
      (if (and (eq (car form) 'array) (= (length form) 2))
-         (let ((elem (cadr form)))
-           (cond
-             ;; `(array u8)` keeps its meaning of `(array char)` (#821).
-             ((eq elem 'u8) (list 'array 'char))
-             (t (list 'array (hm-parse-annotation state elem)))))
+         (list 'array (hm-parse-annotation state (cadr form)))
          (error "type must be a scalar, struct, `array`, or `(array T)`")))
     (t (error "bad type annotation"))))
 
@@ -2727,6 +2724,19 @@ Mirrors Cx::check_word_accesses."
            (error "`store` expects an array"))
           ((not (hm-unifies-p state ti 'int64))
            (error "`store` index must be int64"))
+          ;; #821: a store returns the value it was given, so a plain
+          ;; literal beside a sized element type stays plain: well typed when
+          ;; in range, but not compiled. Mirrors Cx::elab_store.
+          ((and (hm-sized-word-p (hm-walk state elem))
+                (numberp (caddr args))
+                (eq (integer-type (caddr args)) 's64))
+           (progn
+             (hm-check-sized-lit! (hm-walk state elem) (caddr args) 'store)
+             (if (hm-codegen-p state)
+                 (error (concat "`store` of the plain integer "
+                                (princ-to-string (caddr args))
+                                " into an array of a declared width"))
+                 'int64)))
           ((not (hm-unifies-p state tv elem))
            (error "`store` value type does not match the element type"))
           (t

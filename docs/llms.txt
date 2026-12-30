@@ -230,7 +230,7 @@ MAKE-ARRAY [f] (make-array n) -- Alias for ARRAY. Creates a mutable array of n N
 PAR-FILL! [f] (par-fill! kernel typed-array [chunk-size]) -- Sets element i of a typed array to (kernel i) for every index i, and returns the array. Same contract as PA...
 PAR-MAP! [f] (par-map! kernel typed-array [chunk-size]) -- Replaces every element x of a typed array with (kernel x), and returns the array. The result is exactly tha...
 STORE [f] (store array index value) -- Destructively sets the element of array at 0-based index to value. Returns the stored value. Signals an err...
-TYPED-ARRAY [f] (typed-array n elem-type) -- Creates a flat, zero-initialised typed array of n elements whose element type is 'int64 or 'float64. Unlike...
+TYPED-ARRAY [f] (typed-array n elem-type) -- Creates a flat, zero-initialised typed array of n elements whose element type is 'int64, 'float64, or one o...
 TYPED-ARRAY-P [f] (typed-array-p x) -- Returns T if x is a typed array (created with TYPED-ARRAY); NIL otherwise. Note ARRAYP is also T for a type...
 
 ## BASE64 -- Base64 encode/decode over Array<Char> bytes (BASE64 module, lib/32-base64.lisp, issue #257)
@@ -662,11 +662,37 @@ AREF [f] (aref array index) -- Common-Lisp-style alias for FETCH. Returns the el
 ASET [f] (aset array index value) -- Common-Lisp-style alias for STORE. Destructively sets the element at index. See STORE for full documentation.
 CHECK-TYPE [s] (check-type name-or-expression) -- Pure type-checking pass that never compiles. Given a function name (check-type f) or (check-type 'f) it rep...
 EQUALP [f] (equalp a b) -- Common Lisp EQUALP (#816): like EQUAL, but numbers of any types compare with =, and characters and strings ...
+ERROR-CLASS [f] (error-class error-val) -- Returns the class symbol of an error condition value (#815): TYPE-ERROR, ARITY-ERROR, UNBOUND-VARIABLE, RAN...
 EXTENSION-TYPE [f] (extension-type x) -- Returns the type name string of extension value x (e.g. "MyRustType"). Signals an error if x is not an exte...
 FLOAT32 [f] (float32 x) -- Converts a number to the nearest float32. Arithmetic on float32 values rounds every step to single precisio...
 FLOAT32P [f] (float32p x) -- Returns T if x is a single-precision (float32) number, written 1.5f0. floatp is also true of a float32.
+INTEGER-TYPE [f] (integer-type x) -- Returns S8, U8, S16, U16, S32, U32 or U64 for a sized integer of that width, S64 for a plain integer, and (...
 LOGIOR [f] (logior integer...) -- Bitwise OR of all arguments.
 PUT [f] (put symbol indicator value) -- Alias for PUTP. Stores value under indicator on symbol's property list. The classic Lisp 1.5 spelling.
+SATURATE-S16 [f] (saturate-s16 n) -- Returns the integer n as a value of type s16, or the nearest one when it is out of range.
+SATURATE-S32 [f] (saturate-s32 n) -- Returns the integer n as a value of type s32, or the nearest one when it is out of range.
+SATURATE-S64 [f] (saturate-s64 n) -- Returns the integer n as a value of type s64, or the nearest one when it is out of range.
+SATURATE-S8 [f] (saturate-s8 n) -- Returns the integer n as a value of type s8, or the nearest one when it is out of range.
+SATURATE-U16 [f] (saturate-u16 n) -- Returns the integer n as a value of type u16, or the nearest one when it is out of range.
+SATURATE-U32 [f] (saturate-u32 n) -- Returns the integer n as a value of type u32, or the nearest one when it is out of range.
+SATURATE-U64 [f] (saturate-u64 n) -- Returns the integer n as a value of type u64, or the nearest one when it is out of range.
+SATURATE-U8 [f] (saturate-u8 n) -- Returns the integer n as a value of type u8, or the nearest one when it is out of range.
+TO-S16 [f] (to-s16 n) -- Returns the integer n as a value of type s16, or an error when it is out of range.
+TO-S32 [f] (to-s32 n) -- Returns the integer n as a value of type s32, or an error when it is out of range.
+TO-S64 [f] (to-s64 n) -- Returns the integer n as a value of type s64, or an error when it is out of range.
+TO-S8 [f] (to-s8 n) -- Returns the integer n as a value of type s8, or an error when it is out of range.
+TO-U16 [f] (to-u16 n) -- Returns the integer n as a value of type u16, or an error when it is out of range.
+TO-U32 [f] (to-u32 n) -- Returns the integer n as a value of type u32, or an error when it is out of range.
+TO-U64 [f] (to-u64 n) -- Returns the integer n as a value of type u64, or an error when it is out of range.
+TO-U8 [f] (to-u8 n) -- Returns the integer n as a value of type u8, or an error when it is out of range.
+WRAP-S16 [f] (wrap-s16 n) -- Returns the integer n as a value of type s16, with its low bits when it is out of range.
+WRAP-S32 [f] (wrap-s32 n) -- Returns the integer n as a value of type s32, with its low bits when it is out of range.
+WRAP-S64 [f] (wrap-s64 n) -- Returns the integer n as a value of type s64, with its low bits when it is out of range.
+WRAP-S8 [f] (wrap-s8 n) -- Returns the integer n as a value of type s8, with its low bits when it is out of range.
+WRAP-U16 [f] (wrap-u16 n) -- Returns the integer n as a value of type u16, with its low bits when it is out of range.
+WRAP-U32 [f] (wrap-u32 n) -- Returns the integer n as a value of type u32, with its low bits when it is out of range.
+WRAP-U64 [f] (wrap-u64 n) -- Returns the integer n as a value of type u64, with its low bits when it is out of range.
+WRAP-U8 [f] (wrap-u8 n) -- Returns the integer n as a value of type u8, with its low bits when it is out of range.
 
 ## 4. Worked examples
 

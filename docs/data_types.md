@@ -447,18 +447,30 @@ back as an array literal whose elements are read, not evaluated.
 
 ## 3.12 Typed Arrays
 
-`TYPED-ARRAY` builds a flat buffer of unboxed `int64` or `float64` elements
-rather than a vector of boxed values:
+`TYPED-ARRAY` builds a flat buffer of unboxed `int64` or `float64` elements —
+or of the sized integer widths `s8 u8 s16 u16 s32 u32 u64` — rather than a
+vector of boxed values:
 
 ```lisp
 (typed-array 4 'int64)          ; => #<typed-array:int64 0 0 0 0>
 (typed-array-p (typed-array 3 'float64))  ; => T
+(typed-array 2 'u8)             ; => #<typed-array:u8 0u8 0u8>
+(aref (typed-array 2 'u8) 0)     ; => 0u8
 ```
 
-The element type is the symbol `'int64` or `'float64`; the size is capped at
-16M elements. `FETCH`/`STORE`/`AREF`/`ASET`/`ARRAY-LENGTH*` work exactly as
-on a plain array, and `ARRAYP` is `T` (use `TYPED-ARRAY-P` for the narrow
-test).
+The element type is the symbol `'int64`, `'float64`, `'s8`, `'u8`, `'s16`,
+`'u16`, `'s32`, `'u32` or `'u64`; the size is capped at 16M elements.
+`FETCH`/`STORE`/`AREF`/`ASET`/`ARRAY-LENGTH*` work exactly as on a plain
+array, and `ARRAYP` is `T` (use `TYPED-ARRAY-P` for the narrow test). Reading
+an element of a sized array gives the sized value (`5u8`); storing takes a
+value of exactly the element type or a plain integer that fits (stored as
+that type) — a plain integer that does not fit is a `range-error`, another
+width, a float or a character is a `type-error`, and a sized value in an
+`int64`/`float64` typed array is a `type-error`. The whole-array operations
+(`ARRAY-SUM`, `ARRAY-DOT`, `ARRAY-ADD!` and the other elementwise ones) refuse
+sized element types. The annotation `(array u8)` names an array of the
+integer type `u8` (**breaking**; it was another spelling of `(array char)`,
+which with `(array byte)` keeps the character meaning).
 
 The point of a typed array is its memory layout: it is a raw `[len, e0, e1,
 …]` `u64` buffer identical to what the typed JIT allocates for its own array

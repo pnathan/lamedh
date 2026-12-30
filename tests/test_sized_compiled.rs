@@ -311,9 +311,14 @@ fn refusals_of_the_mixing_and_boundary_rules() {
         w.check_error_class("(pf 5u8)", "TYPE-ERROR", "expected float64 argument");
         w.run("(defun-typed (pc char) ((a char)) a)");
         w.check_error_class("(pc 5u8)", "TYPE-ERROR", "expected char argument");
-        // Not an array of u8 values:
-        // `(array u8)` keeps its present meaning, `(array char)`.
-        w.run("(defun-typed (arrc (array u8)) ((a (array u8))) a)");
+        // `(array u8)` is an array of the integer type u8 now (breaking
+        // change of #821); `(array char)` keeps the old meaning.
+        w.run("(defun-typed (arru (array u8)) ((a (array u8))) a)");
+        w.check(
+            "(see-type 'arru)",
+            "(TYPED (-> ((ARRAY U8)) (ARRAY U8)) COMPILED)",
+        );
+        w.run("(defun-typed (arrc (array char)) ((a (array char))) a)");
         w.check(
             "(see-type 'arrc)",
             "(TYPED (-> ((ARRAY CHAR)) (ARRAY CHAR)) COMPILED)",
@@ -546,7 +551,7 @@ fn declared_signatures_take_the_new_type_words() {
         w.run("(declare-type! '$d '(-> (u8 (array u8) (list s16) (array u32)) u64))");
         assert_eq!(
             w.run("(see-type '$d)"),
-            "(DECLARED (-> (U8 (ARRAY CHAR) (LIST S16) (ARRAY U32)) U64))"
+            "(DECLARED (-> (U8 (ARRAY U8) (LIST S16) (ARRAY U32)) U64))"
         );
     });
 }
@@ -775,10 +780,17 @@ fn records_variants_and_islands_of_sized_integers() {
         w.run("(defrecord rec (x u8) (y s64) (z (array u8)))");
         assert_eq!(
             w.run("(see-type 'make-rec)"),
-            "(TYPED (-> (U8 INT64 (ARRAY CHAR)) REC) COMPILED)"
+            "(TYPED (-> (U8 INT64 (ARRAY U8)) REC) COMPILED)"
         );
-        assert_eq!(w.run("(rec-x (make-rec 7u8 1 \"ab\"))"), "7u8");
-        let e = w.run("(make-rec 7 1 \"ab\")");
+        assert_eq!(
+            w.run("(rec-x (make-rec 7u8 1 (list->array (list 97u8 98u8))))"),
+            "7u8"
+        );
+        // A string no longer fits an `(array u8)` field (it is not
+        // `(array char)`); a plain integer for the u8 field does not either.
+        let e = w.run("(make-rec 7u8 1 \"ab\")");
+        assert!(e.contains("expected array"), "{e}");
+        let e = w.run("(make-rec 7 1 (list->array (list 97u8 98u8)))");
         assert!(e.contains("expected u8 argument"), "{e}");
         w.run("(defvariant shape (disc (r u16)) (box (s u8)))");
         w.run("(defun $size (x) (variant-case x (disc (r) (to-u32 r)) (box (s) (to-u32 s))))");

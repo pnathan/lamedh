@@ -219,6 +219,10 @@ fn try_sealed(
     let elem_ty = match arr.elem {
         ElemTy::Int64 => Ty::Int64,
         ElemTy::Float64 => Ty::Float64,
+        // A declared width (issue #821) rides the one-word-per-element
+        // layout of int64: the word is the sized payload, so the bulk
+        // runner's word path is exactly right.
+        ElemTy::Sized(t) => Ty::Sized(t),
         // Packed storage (two elements per word) does not fit the one-word-
         // per-element bulk runner; the sequential path handles it (#425).
         ElemTy::Float32 => return false,

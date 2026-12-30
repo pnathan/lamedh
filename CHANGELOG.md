@@ -13,8 +13,7 @@
   eight types, and `integer-type`. `eq`, `eql`, `equal` and hash-table keys
   tell `1u8` from `1`; `equalp` compares the numbers. Protocol instances can
   name a width. **Breaking:** the type annotation `u8` now names the integer
-  type `u8`, not `char` (`byte` and `char` still name the character type, and
-  `(array u8)` still means an array of characters). The native type checker and compiled code know the new types
+  type `u8`, not `char` (`byte` and `char` still name the character type). The native type checker and compiled code know the new types
   (`Ty::Sized(IntTy)` with the names `s8` `u8` `s16` `u16` `s32` `u32` `u64`,
   and `s64` as another name of the plain integer): arithmetic, comparison, bit
   operations, constant `ash`, `abs`, the numeric predicates and the
@@ -27,7 +26,33 @@
   new names; a record with only such fields has compiled accessors. **Breaking for Rust hosts** that match `LispVal` exhaustively: it has
   the new variants `Sized` and `U64`, and `jit::Ty` and `jit::Value` have `Sized`; use `LispVal::sized` and
   `LispVal::as_sized`.
-- **Fixed in typed code (#821).** A compiled `case` with integer keys matched
+- **Typed arrays of a declared integer width (#821).** `(typed-array n 't)` for
+  `t` one of `s8 u8 s16 u16 s32 u32 u64` makes an array of that integer type,
+  zero-filled, holding one 64-bit word per element (no packing); reading
+  gives the sized value (`5u8`), and `aref`/`fetch`, `array-length*`, printing,
+  `equal`/`equalp` and `array-to-list`/`array->list` behave as for a typed
+  int64 array. **Breaking:** the annotation `(array u8)` now means an array of
+  the integer type `u8` — it was another spelling of `(array char)`, which
+  (with `(array byte)`) keeps that meaning; a string passed to an `(array u8)`
+  parameter is a type error. Storing takes a value of exactly the element
+  type or a plain integer that fits (stored as that type); a plain integer
+  that does not fit is a `range-error`, another width, a float or a character
+  is a `type-error`, and a sized value in an int64 or float64 typed array is a
+  `type-error`. In compiled code an `(array u16)` parameter takes a typed
+  array of u16 as its own buffer, without a copy, so stores are seen by the
+  caller; a typed array of another element type does not fit. A store of a plain
+  integer returns that plain integer, so a function that stores a plain
+  literal in a sized array is well typed but stays interpreted; write `5u8`
+  to compile it. The whole-array operations (`array-sum`,
+  `array-dot`, `array-add!` and the other elementwise ones) keep refusing
+  sized element types, interpreted and compiled. Both type checkers give
+  the same verdicts for `aref`, `aset`, `array-length*` and `typed-array`
+  over `(array u16)` as for int64. `parallel` sealed kernels accept the
+  sized arrays. **Breaking for Rust hosts** that match `ElemTy` exhaustively:
+  it has the new variant `Sized`.
+- **Fixed in typed code (#821).** Under a fuel budget, a typed function that
+  got one ordinary array for two parameters and stored through the second only
+  lost the store. A compiled `case` with integer keys matched
   a float key (`4.0` for `4`); such a function now stays interpreted.
   `(defun* f ((a float64)) (+ a 1))` compiles instead of falling back to an
   int64 signature. `abs` of a float is no longer reported as a type error by `see-type`.

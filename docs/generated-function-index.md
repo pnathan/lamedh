@@ -68,7 +68,9 @@
 | `EQL` | FUNCTION | PREDICATES |
 | `EQUAL` | FUNCTION | PREDICATES |
 | `EQUAL-NUMBER` | FUNCTION | PREDICATES |
+| `EQUALP` | FUNCTION | PREDICATES |
 | `ERROR` | FUNCTION | ERRORS |
+| `ERROR-CLASS` | FUNCTION | ERRORS |
 | `ERROR-DATA` | FUNCTION | ERRORS |
 | `ERROR-MESSAGE` | FUNCTION | ERRORS |
 | `ERROR-P` | FUNCTION | ERRORS |
@@ -128,6 +130,7 @@
 | `IF` | SPECIAL-FORM | SPECIAL-FORMS |
 | `IMPLODE` | FUNCTION | STRINGS |
 | `INDEX` | FUNCTION | STRINGS |
+| `INTEGER-TYPE` | FUNCTION | PREDICATES |
 | `INTERN` | FUNCTION | STRINGS |
 | `ISQRT` | FUNCTION | ARITHMETIC |
 | `JSON:NULL-P` | FUNCTION | JSON |
@@ -309,6 +312,14 @@
 | `REVERSE` | FUNCTION | LISTS |
 | `ROT` | FUNCTION | BITWISE |
 | `ROUND` | FUNCTION | ARITHMETIC |
+| `SATURATE-S16` | FUNCTION | ARITHMETIC |
+| `SATURATE-S32` | FUNCTION | ARITHMETIC |
+| `SATURATE-S64` | FUNCTION | ARITHMETIC |
+| `SATURATE-S8` | FUNCTION | ARITHMETIC |
+| `SATURATE-U16` | FUNCTION | ARITHMETIC |
+| `SATURATE-U32` | FUNCTION | ARITHMETIC |
+| `SATURATE-U64` | FUNCTION | ARITHMETIC |
+| `SATURATE-U8` | FUNCTION | ARITHMETIC |
 | `SEALED-P` | FUNCTION | INTROSPECTION |
 | `SEE-SOURCE` | FUNCTION | INTROSPECTION |
 | `SET-BANG` | FUNCTION | HASH-TABLES |
@@ -381,6 +392,14 @@
 | `TLS:WRAP-CLIENT` | FUNCTION | TLS |
 | `TLS:WRAP-CLIENT-INSECURE!` | FUNCTION | TLS |
 | `TLS:WRAP-SERVER` | FUNCTION | TLS |
+| `TO-S16` | FUNCTION | ARITHMETIC |
+| `TO-S32` | FUNCTION | ARITHMETIC |
+| `TO-S64` | FUNCTION | ARITHMETIC |
+| `TO-S8` | FUNCTION | ARITHMETIC |
+| `TO-U16` | FUNCTION | ARITHMETIC |
+| `TO-U32` | FUNCTION | ARITHMETIC |
+| `TO-U64` | FUNCTION | ARITHMETIC |
+| `TO-U8` | FUNCTION | ARITHMETIC |
 | `TRUNCATE` | FUNCTION | ARITHMETIC |
 | `TYPE-OF` | FUNCTION | PREDICATES |
 | `TYPED-ARRAY` | FUNCTION | ARRAYS |
@@ -417,7 +436,15 @@
 | `WHY-NOT-TYPED` | FUNCTION | INTROSPECTION |
 | `WITH-OUTPUT-TO-STRING` | MACRO | IO |
 | `WRAP` | FUNCTION | META |
+| `WRAP-S16` | FUNCTION | ARITHMETIC |
+| `WRAP-S32` | FUNCTION | ARITHMETIC |
+| `WRAP-S64` | FUNCTION | ARITHMETIC |
+| `WRAP-S8` | FUNCTION | ARITHMETIC |
+| `WRAP-U16` | FUNCTION | ARITHMETIC |
+| `WRAP-U32` | FUNCTION | ARITHMETIC |
+| `WRAP-U64` | FUNCTION | ARITHMETIC |
+| `WRAP-U8` | FUNCTION | ARITHMETIC |
 | `WRITE-FILE` | FUNCTION | FILESYSTEM |
 | `WRITE-SEXPR-FILE` | FUNCTION | FILESYSTEM |
 | `ZEROP` | FUNCTION | PREDICATES |
-(() () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () ())
+(() () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () () ())
