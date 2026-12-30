@@ -100,6 +100,8 @@ fn children(core: &Core) -> Vec<&Core> {
         | Core::FUnary(_, a)
         | Core::Conv(_, a)
         | Core::IntToFloat(a)
+        | Core::Narrow(_, a)
+        | Core::IntConv(_, a)
         | Core::ArraySum(_, a)
         | Core::ArrayNewStride(a, _) => vec![a],
         Core::If(a, b, c)

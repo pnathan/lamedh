@@ -155,6 +155,8 @@ fn walk(
         | Core::FUnary(_, a)
         | Core::Conv(_, a)
         | Core::IntToFloat(a)
+        | Core::Narrow(_, a)
+        | Core::IntConv(_, a)
         | Core::ArrayNew(a)
         | Core::ArrayLen(a)
         | Core::FieldGet(a, _)

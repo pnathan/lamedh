@@ -47,7 +47,7 @@ $list->array	prelude	skin	1
 $module-search-paths	prelude	skin	1
 $module-source-lookup	prelude	skin	1
 append	prelude	skin	20
-apply	prelude	skin	13
+apply	prelude	skin	14
 array-add!	prelude	skin	1
 array-mul!	prelude	skin	1
 array-sub!	prelude	skin	1

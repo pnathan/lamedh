@@ -767,6 +767,8 @@ fn args_to_ovals(args: &[Value]) -> Vec<OVal> {
             // The generator never emits char args; carry the byte value if it
             // ever does, keeping this mapping total.
             Value::Char(b) => OVal::I(*b as i64),
+            // Sized integers have their own suite, tests/test_sized_compiled.rs.
+            Value::Sized(_, n) => OVal::I(*n),
             // The generator emits only scalar argument types.
             Value::Array(_)
             | Value::Struct { .. }

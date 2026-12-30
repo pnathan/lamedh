@@ -778,7 +778,7 @@
 ;; checks and converts, and its accessors do so for the whole record, as the
 ;; compiled ones of the reference do (RECORD-WITH stores what it is given).
 (def $k-as (lambda (type)
-  (if (eq type 'int64)
+  (if (if (eq type 'int64) t (eq type 's64))
       (lambda (x) (if ($k-int-p x) x ($k-fail 'type-error (concat "expected int64 argument, got " (prin1-to-string x)))))
   (if (eq type 'float64)
       (lambda (x)
@@ -788,6 +788,11 @@
       (lambda (x)
         (if (float32p x) x
             ($k-fail 'type-error (concat "expected float32 argument, got " (prin1-to-string x)))))
+  (if ($k-width-p type)
+      (lambda (x)
+        (if (eq ($kind-of x) type) x
+            ($k-fail 'type-error (concat "expected " (string-downcase* (princ-to-string type))
+                                         " argument, got " (prin1-to-string x)))))
   (if (eq type 'bool) (lambda (x) (if x t ()))
   (if (eq type 'char)
       (lambda (x)
@@ -799,9 +804,10 @@
                 ($k-fail 'type-error (concat "expected char argument, got " (prin1-to-string x))))))
   (if (if ($k-consp type) (eq (car type) 'array) ())
       (lambda (x)
-        (if (arrayp x) ($list->array (mapcar ($k-as (car (cdr type))) ($array->list x)))
+        (if (arrayp x) ($list->array (mapcar ($k-as (if (eq (car (cdr type)) 'u8) 'char (car (cdr type))))
+                                            ($array->list x)))
             ($k-fail 'type-error (concat "expected array argument, got " (prin1-to-string x)))))
-      (lambda (x) x)))))))))
+      (lambda (x) x))))))))))
 ;; DEFSTRUCT-TYPED is in skin/prices.lisp.
 
 ;;; What the library asks of a host about its compiler: there is none here.

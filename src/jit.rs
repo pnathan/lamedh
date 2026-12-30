@@ -103,13 +103,14 @@ pub use self::runtime::{
 };
 pub(crate) use self::types::mentions_struct;
 pub use self::types::{
-    Analysis, BinOp, CmpOp, Core, EnteredResult, JitEntry, JitFailure, JitFlags, NumKind,
-    StructDef, Tier, Ty, Value, WritebackResult, elem_ty_matches, float_powi, is_compileable,
-    ty_name,
+    Analysis, BinOp, CmpOp, Core, EnteredResult, IntConvSpec, JitEntry, JitFailure, JitFlags,
+    NumKind, StructDef, Tier, Ty, Value, WritebackResult, elem_ty_matches, float_powi,
+    is_compileable, ty_name,
 };
 
 /// Try to parse a surface type form without a struct registry — handles scalar
-/// keywords (`int64`, `float64`, `bool`, `char`, `u8`, `byte`) and explicit
+/// keywords (`int64`, `float64`, `bool`, `char`, `byte`, and the declared
+/// widths `s8`…`u64`, with `s64` another name of `int64`) and explicit
 /// `(array T)` forms. Used by `defun*` to distinguish a type annotation from
 /// the start of a body form. Returns `None` for anything not recognised.
 pub fn try_parse_ty_simple(form: &crate::LispVal) -> Option<Ty> {
@@ -122,7 +123,14 @@ pub fn try_parse_ty_simple(form: &crate::LispVal) -> Option<Ty> {
                 && h.borrow().name == "ARRAY"
                 && rest.cdr == crate::LispVal::Nil
             {
-                return try_parse_ty_simple(&rest.car).map(|t| Ty::Array(Box::new(t)));
+                // `(array u8)` keeps its meaning of `(array char)` (issue
+                // #821): `u8` is the integer type only outside array position.
+                return try_parse_ty_simple(&rest.car).map(|t| {
+                    Ty::Array(Box::new(match t {
+                        Ty::Sized(crate::sized::IntTy::U8) => Ty::Char,
+                        other => other,
+                    }))
+                });
             }
             None
         }

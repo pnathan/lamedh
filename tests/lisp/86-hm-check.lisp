@@ -305,9 +305,9 @@
                 '(checked (forall (a) (array a))))
   (assert-equal (hm-check-expr '(let ((a (array int64) (array 3))) a))
                 '(checked (array int64)))
-  ;; `u8`/`byte` name the byte scalar, and are accepted where DECLARE-TYPE!
-  ;; would not know them...
-  (assert-equal (hm-parse-annotation (hm-new-state) 'u8) 'char)
+  ;; `byte` names the byte scalar, and is accepted where DECLARE-TYPE!
+  ;; would not know it; `u8` is the integer type (#821)...
+  (assert-equal (hm-parse-annotation (hm-new-state) 'u8) 'u8)
   (assert-equal (hm-parse-annotation (hm-new-state) 'byte) 'char)
   ;; ... while `(list T)`, `string`, `symbol` and `any` -- all fine in a
   ;; DECLARE-TYPE! scheme -- are not annotations the native parser accepts.

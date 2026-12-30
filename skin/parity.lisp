@@ -47,7 +47,7 @@
 ;; Lean has no compiler, so it is always the lambda.
 (def $k-type-p (lambda (x)
   (if (symbolp x)
-      (if ($k-memq x '(int64 float64 float32 bool char u8 byte boxed)) t ())
+      (if ($k-memq x '(int64 s64 float64 float32 bool char byte boxed)) t ($k-width-p x))
       (if ($k-consp x)
           (if (eq (car x) 'array)
               (if ($k-consp (cdr x))

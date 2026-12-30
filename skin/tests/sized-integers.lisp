@@ -118,3 +118,16 @@
       (parse-integer "5u8") (format nil "~a ~x ~b" 5u8 255u8 -128s8)
       (format nil "~d ~,2f ~f" 5u8 -5s16 18446744073709551615u64)
       (optimize '(+ 1u8 300)) (optimize '(if 0u8 1 2)) (optimize '(progn 5u8 (f))))
+
+;; Records with fields of these types.
+(require 'condensation)
+(defrecord pixel (red u8) (level s16) (id s64))
+(defrecord wide (n u64) (name string))
+(def p (make-pixel 200u8 -3s16 7))
+(show p (pixel-red p) (+ (pixel-red p) 100) (record-with p 'red 5u8) (pixel-p p)
+      (make-pixel 200 -3s16 7) (make-pixel 200u8 -3s8 7) (make-pixel 1u8 2s16 7u8) (make-pixel 1u8)
+      (make-wide 5u64 "a") (make-wide 5 "a") (wide-n (make-wide 5u64 "a")))
+
+;; What the checker in the library says.
+(defun mixed (x) (+ 1u8 2s8))
+(show (hm-see-type 'mixed) (hm-check-expr '(+ 1u8 2u8)) (hm-check-expr '(to-u8 5)) (hm-check-expr '(+ 1u8 2.0)))

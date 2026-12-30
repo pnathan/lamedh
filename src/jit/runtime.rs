@@ -1323,6 +1323,72 @@ pub(super) fn int_bin(op: BinOp, x: i64, y: i64, ctx: &Ctx) -> i64 {
     }
 }
 
+/// Unsigned 64-bit arithmetic (issue #821, `u64`): wrapping `+ - *` with the
+/// OVERFLOW flag on a checked overflow, unsigned `/` and remainder (the
+/// same operation for `mod`), bitwise ops, and shifts. Division by zero
+/// records the same flag the int64 path does.
+pub(super) fn u64_bin(op: BinOp, x: u64, y: u64, ctx: &Ctx) -> u64 {
+    match op {
+        BinOp::Add => match x.checked_add(y) {
+            Some(v) => v,
+            None => {
+                ctx.record_overflow();
+                x.wrapping_add(y)
+            }
+        },
+        BinOp::Sub => match x.checked_sub(y) {
+            Some(v) => v,
+            None => {
+                ctx.record_overflow();
+                x.wrapping_sub(y)
+            }
+        },
+        BinOp::Mul => match x.checked_mul(y) {
+            Some(v) => v,
+            None => {
+                ctx.record_overflow();
+                x.wrapping_mul(y)
+            }
+        },
+        BinOp::Div | BinOp::Mod | BinOp::Rem => {
+            if y == 0 {
+                ctx.record_div_by_zero();
+                0
+            } else if matches!(op, BinOp::Div) {
+                x / y
+            } else {
+                // Remainder and `mod` are the same operation for u64.
+                x % y
+            }
+        }
+        BinOp::BitAnd => x & y,
+        BinOp::BitOr => x | y,
+        BinOp::BitXor => x ^ y,
+        BinOp::Shl => {
+            let v = x.wrapping_shl(y as u32);
+            if (v >> (y as u32)) != x {
+                ctx.record_overflow();
+            }
+            v
+        }
+        // A negative `ash` count shifts right; the value is non-negative, so
+        // the logical shift is the arithmetic one.
+        BinOp::AShr => x >> (y as u32),
+    }
+}
+
+/// `u64` comparison (issue #821): unsigned on the raw words.
+pub(super) fn u64_cmp(op: CmpOp, x: u64, y: u64) -> bool {
+    match op {
+        CmpOp::Lt => x < y,
+        CmpOp::Gt => x > y,
+        CmpOp::Le => x <= y,
+        CmpOp::Ge => x >= y,
+        CmpOp::Eq => x == y,
+        CmpOp::Ne => x != y,
+    }
+}
+
 pub(super) fn float_bin(op: BinOp, x: f64, y: f64) -> f64 {
     match op {
         BinOp::Add => x + y,
@@ -1358,6 +1424,7 @@ pub(super) fn num_bin(k: NumKind, op: BinOp, x: u64, y: u64, ctx: &Ctx) -> u64 {
         NumKind::I => from_i(int_bin(op, as_i(x), as_i(y), ctx)),
         NumKind::F => from_f(float_bin(op, as_f(x), as_f(y))),
         NumKind::F32 => from_f32(float32_bin(op, as_f32(x), as_f32(y))),
+        NumKind::U64 => from_i(u64_bin(op, x, y, ctx) as i64),
     }
 }
 
@@ -1369,6 +1436,7 @@ pub(super) fn num_cmp(k: NumKind, op: CmpOp, x: u64, y: u64) -> bool {
         NumKind::F => float_cmp(op, as_f(x), as_f(y)),
         // f32 -> f64 is exact, so the f64 comparison is the f32 one.
         NumKind::F32 => float_cmp(op, f64::from(as_f32(x)), f64::from(as_f32(y))),
+        NumKind::U64 => u64_cmp(op, x, y),
     }
 }
 
@@ -1392,6 +1460,67 @@ pub(super) fn float_cmp(op: CmpOp, x: f64, y: f64) -> bool {
         CmpOp::Eq => x == y,
         CmpOp::Ne => x != y,
     }
+}
+
+/// Narrow an `int64` word to a declared width of at most 32 bits (issue
+/// #821): truncate to the width and sign- or zero-extend back. Sets OVERFLOW
+/// exactly when the narrowing changes the word. Never called for `u64`, whose
+/// word already is the value. The single semantics of [`Core::Narrow`] for
+/// every tier (the native backend emits the same truncate-and-flag).
+pub(super) fn narrow_word(ty: crate::sized::IntTy, w: u64, ctx: &Ctx) -> u64 {
+    debug_assert_ne!(ty, crate::sized::IntTy::U64);
+    let v = as_i(w);
+    let payload = LispVal::sized(ty, v).as_sized().map_or(v, |(_, p)| p);
+    if payload != v {
+        ctx.record_overflow();
+    }
+    from_i(payload)
+}
+
+/// One `to-T`/`wrap-T`/`saturate-T` conversion on a raw word (issue #821).
+/// `spec.src_u64` marks a `u64` operand, whose word holds bits: the integer
+/// it stands for is the word as `u64`, not as `i64`. `To` out of range records
+/// the evaluator's own out-of-range message (which names the value) as a
+/// pending error and returns the abort sentinel, exactly like the index and
+/// `code-char` errors. The single semantics of [`Core::IntConv`] for the
+/// closure tier and (via [`jit_int_conv`]) the native tier.
+pub(super) fn int_conv_word(spec: super::types::IntConvSpec, w: u64, ctx: &Ctx) -> u64 {
+    let v = if spec.src_u64 {
+        i128::from(w)
+    } else {
+        i128::from(as_i(w))
+    };
+    match crate::sized::convert_int(spec.kind, spec.target, v) {
+        Ok(lv) => match lv.as_sized() {
+            Some((_, p)) => from_i(p),
+            None => match lv {
+                LispVal::Number(n) => from_i(n),
+                _ => unreachable!("convert_int yields a sized integer or a Number"),
+            },
+        },
+        Err(msg) => {
+            ctx.set_pending_error(msg);
+            ctx.abort_sentinel()
+        }
+    }
+}
+
+/// Host trampoline for [`Core::IntConv`] (issue #821): the native backend
+/// has no in-line form of the range-checked `to-T`, so it calls this with the
+/// spec's opcode. On an out-of-range `to-T` it records the evaluator's error
+/// and returns the abort sentinel, as [`jit_bad_char`] does.
+///
+/// # Safety
+/// Called only from Cranelift-generated code with the `ctx` pointer threaded
+/// from the native entry.
+#[cfg(feature = "jit")]
+pub(crate) unsafe extern "C" fn jit_int_conv(
+    ctx: *const core::ffi::c_void,
+    opcode: u64,
+    w: u64,
+) -> u64 {
+    let ctx = unsafe { &*(ctx as *const Ctx) };
+    int_conv_word(super::types::IntConvSpec::from_opcode(opcode), w, ctx)
 }
 
 // --- flat-buffer access shared by the interpreter and closure backends ------
@@ -1721,6 +1850,8 @@ unsafe fn array_map2(op: BinOp, kind: NumKind, base_out: u64, base_a: u64, base_
                 from_f(rf)
             }
             NumKind::F32 => unreachable!("handled above"),
+            // Arrays of a sized width are refused at parse (#821).
+            NumKind::U64 => unreachable!("no (array u64) exists"),
         };
         unsafe { *po.add(i + 1) = r };
     }
@@ -1802,6 +1933,8 @@ pub(super) unsafe fn array_op(op: ArrOp, kind: NumKind, w: &[u64], ctx: &Ctx) ->
             (ArrOp::Neg, NumKind::I) => from_i(as_i(at(w[1], i)).wrapping_neg()),
             (ArrOp::Neg, NumKind::F) => from_f(-as_f(at(w[1], i))),
             (_, NumKind::F32) => unreachable!("handled above"),
+            // Arrays of a sized width are refused at parse (#821).
+            (_, NumKind::U64) => unreachable!("no (array u64) exists"),
         };
         unsafe { *po.add(i + 1) = r };
     }
@@ -1838,6 +1971,8 @@ unsafe fn array_sum(kind: NumKind, base_a: u64, ctx: &Ctx) -> u64 {
         NumKind::F32 => from_f32(crate::f32_reduce_by(len_a, |i| unsafe {
             f32_at(base_a, i)
         })),
+        // Arrays of a sized width are refused at parse (#821).
+        NumKind::U64 => unreachable!("no (array u64) exists"),
     }
 }
 
@@ -1875,6 +2010,8 @@ unsafe fn array_dot(kind: NumKind, base_a: u64, base_b: u64, ctx: &Ctx) -> u64 {
         NumKind::F32 => from_f32(crate::f32_reduce_by(min_len, |i| unsafe {
             f32_at(base_a, i) * f32_at(base_b, i)
         })),
+        // Arrays of a sized width are refused at parse (#821).
+        NumKind::U64 => unreachable!("no (array u64) exists"),
     }
 }
 
@@ -2046,6 +2183,8 @@ fn eval_core_nontail(core: &Core, env: &mut [u64], ctx: &Ctx) -> u64 {
             ctx.call(*id, &vals)
         }
         Core::ToChar(a) => ctx.to_char(as_i(eval_core_nontail(a, env, ctx))),
+        Core::Narrow(t, a) => narrow_word(*t, eval_core_nontail(a, env, ctx), ctx),
+        Core::IntConv(spec, a) => int_conv_word(*spec, eval_core_nontail(a, env, ctx), ctx),
         Core::FUnary(op, a) => op.apply_word(as_f(eval_core_nontail(a, env, ctx))),
         Core::FBinary(op, a, b) => {
             let x = eval_core_nontail(a, env, ctx);
@@ -2352,6 +2491,14 @@ pub(super) fn eval_core_traced(
             let v = eval_core_traced(a, env, ctx, depth + 1, log);
             step!("tochar", ctx.to_char(as_i(v)), NO_SLOT, NO_CALLEE)
         }
+        Core::Narrow(t, a) => {
+            let v = eval_core_traced(a, env, ctx, depth + 1, log);
+            step!("narrow", narrow_word(*t, v, ctx), NO_SLOT, NO_CALLEE)
+        }
+        Core::IntConv(spec, a) => {
+            let v = eval_core_traced(a, env, ctx, depth + 1, log);
+            step!("intconv", int_conv_word(*spec, v, ctx), NO_SLOT, NO_CALLEE)
+        }
         Core::FUnary(op, a) => {
             let v = eval_core_traced(a, env, ctx, depth + 1, log);
             step!("funary", op.apply_word(as_f(v)), NO_SLOT, NO_CALLEE)
@@ -2632,6 +2779,8 @@ pub fn core_node_count(core: &Core) -> usize {
         Core::LitI(_) | Core::LitF(_) | Core::Var(_) => 0,
         Core::Not(a)
         | Core::ToChar(a)
+        | Core::Narrow(_, a)
+        | Core::IntConv(_, a)
         | Core::FUnary(_, a)
         | Core::IntToFloat(a)
         | Core::Conv(_, a) => core_node_count(a),
@@ -2696,7 +2845,7 @@ pub fn core_node_count(core: &Core) -> usize {
 /// same underlying object, so comparing handle words would silently be
 /// wrong — has no separate check to add *here*. `Core::Cmp`/`Core::Bin`
 /// carry a [`NumKind`], not a [`Ty`](super::types::Ty), and `NumKind` is
-/// exhaustively `{I, F}`; there is no `NumKind::Boxed` and no way to
+/// exhaustively `{I, F, F32, U64}`; there is no `NumKind::Boxed` and no way to
 /// construct one, so a boxed operand cannot reach a `Cmp`/`Bin` node in the
 /// first place — the type system enforces it at construction, one layer up
 /// in `elaboration.rs` (`Cx::reject_boxed_arith_cmp`), which is also the
@@ -2719,6 +2868,8 @@ pub fn verify_core(core: &Core, n_slots: usize, n_funcs: usize) -> Result<(), St
         }
         Core::Not(a)
         | Core::ToChar(a)
+        | Core::Narrow(_, a)
+        | Core::IntConv(_, a)
         | Core::FUnary(_, a)
         | Core::IntToFloat(a)
         | Core::Conv(_, a) => verify_core(a, n_slots, n_funcs),
@@ -2868,6 +3019,7 @@ pub fn compile(core: &Core) -> Compiled {
                 NumKind::F32 => Rc::new(move |e, c| {
                     from_f32(float32_bin(op, as_f32(ca(e, c)), as_f32(cb(e, c))))
                 }),
+                NumKind::U64 => Rc::new(move |e, c| u64_bin(op, ca(e, c), cb(e, c), c)),
             }
         }
         Core::Cmp(k, op, a, b) => {
@@ -2882,6 +3034,7 @@ pub fn compile(core: &Core) -> Compiled {
                 NumKind::F32 => {
                     Rc::new(move |e, c| num_cmp(NumKind::F32, op, ca(e, c), cb(e, c)) as u64)
                 }
+                NumKind::U64 => Rc::new(move |e, c| u64_cmp(op, ca(e, c), cb(e, c)) as u64),
             }
         }
         Core::Not(a) => {
@@ -2939,6 +3092,14 @@ pub fn compile(core: &Core) -> Compiled {
         Core::ToChar(a) => {
             let ca = compile(a);
             Rc::new(move |e, c| c.to_char(as_i(ca(e, c))))
+        }
+        Core::Narrow(t, a) => {
+            let (ca, t) = (compile(a), *t);
+            Rc::new(move |e, c| narrow_word(t, ca(e, c), c))
+        }
+        Core::IntConv(spec, a) => {
+            let (ca, spec) = (compile(a), *spec);
+            Rc::new(move |e, c| int_conv_word(spec, ca(e, c), c))
         }
         Core::FUnary(op, a) => {
             let op = *op;
