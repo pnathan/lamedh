@@ -318,3 +318,317 @@ fn string_names_of_tests_and_rules_are_compared_by_content() {
     eval_line("(undefrule (concat \"r\" \"1\"))", &env);
     assert_eq!(eval_line("(length (list-rules))", &env), before);
 }
+
+// ---------------------------------------------------------------------------
+// Issue #816, PR 2: a record crossing the typed (JIT) membrane keeps its
+// identity — compiled code returns the caller's own object, so `eq` is T
+// exactly when the interpreter says T. Each test pairs a compiled function
+// with an interpreted twin (a plain lambda, never compiled) and asserts both
+// the tier (`compiled-p`) and the same answer on both tiers.
+// ---------------------------------------------------------------------------
+
+/// `(compiled-p 'name)` must say the function really runs a typed edition.
+fn assert_compiled(env: &Shared<Environment>, name: &str) {
+    let tier = eval_line(&format!("(compiled-p '{name})"), env);
+    let expected = if cfg!(feature = "jit") {
+        "NATIVE"
+    } else {
+        "CLOSURE"
+    };
+    assert_eq!(tier, expected, "{name} is not compiled (tier {tier})");
+}
+
+const MEM_PT: &str = "(defrecord mem-pt (x int64) (y int64))";
+
+/// The issue's example, on all three definition forms: a plain `defun`
+/// (auto-compiled), a `defun*`, and a `defun-typed`.
+#[test]
+fn record_returned_by_compiled_function_is_the_same_object() {
+    let env = env_with_stdlib();
+    eval_line(MEM_PT, &env);
+    eval_line("(def mem-p (make-mem-pt 1 2))", &env);
+    // Interpreted twin: a plain lambda is never compiled.
+    eval_line(
+        "(def mem-fi (lambda (p) (if (> (mem-pt-x p) 0) p p)))",
+        &env,
+    );
+    assert_eq!(eval_line("(eq mem-p (mem-fi mem-p))", &env), "T");
+
+    eval_line("(defun mem-f (p) (if (> (mem-pt-x p) 0) p p))", &env);
+    assert_compiled(&env, "mem-f");
+    assert_eq!(eval_line("(eq mem-p (mem-f mem-p))", &env), "T");
+
+    eval_line("(defun* mem-fs (p) (if (> (mem-pt-x p) 0) p p))", &env);
+    assert_compiled(&env, "mem-fs");
+    assert_eq!(eval_line("(eq mem-p (mem-fs mem-p))", &env), "T");
+
+    eval_line(
+        "(defun-typed (mem-ft mem-pt) ((p mem-pt)) (if (> (mem-pt-x p) 0) p p))",
+        &env,
+    );
+    assert_compiled(&env, "mem-ft");
+    assert_eq!(eval_line("(eq mem-p (mem-ft mem-p))", &env), "T");
+}
+
+/// A struct result chosen between two struct arguments: each branch is the
+/// caller's own object.
+#[test]
+fn record_chosen_between_two_arguments_keeps_identity() {
+    let env = env_with_stdlib();
+    eval_line(MEM_PT, &env);
+    eval_line("(def mem-p (make-mem-pt 1 2))", &env);
+    eval_line("(def mem-q (make-mem-pt 7 8))", &env);
+    eval_line(
+        "(defun-typed (mem-choose mem-pt) ((a mem-pt) (b mem-pt) (c bool)) (if c a b))",
+        &env,
+    );
+    assert_compiled(&env, "mem-choose");
+    eval_line("(def mem-choose-i (lambda (a b c) (if c a b)))", &env);
+    assert_eq!(
+        eval_line("(eq (mem-choose mem-p mem-q t) mem-p)", &env),
+        "T"
+    );
+    assert_eq!(
+        eval_line("(eq (mem-choose mem-p mem-q nil) mem-q)", &env),
+        "T"
+    );
+    assert_eq!(
+        eval_line("(eq (mem-choose-i mem-p mem-q t) mem-p)", &env),
+        "T"
+    );
+    assert_eq!(
+        eval_line("(eq (mem-choose-i mem-p mem-q nil) mem-q)", &env),
+        "T"
+    );
+}
+
+/// A record returned through a second compiled function: the word flows
+/// native-to-native and the top-level membrane still maps it back.
+#[test]
+fn record_returned_through_a_second_compiled_function_keeps_identity() {
+    let env = env_with_stdlib();
+    eval_line(MEM_PT, &env);
+    eval_line("(def mem-p (make-mem-pt 1 2))", &env);
+    eval_line("(defun-typed (mem-id mem-pt) ((v mem-pt)) v)", &env);
+    eval_line(
+        "(defun-typed (mem-id2 mem-pt) ((v mem-pt)) (mem-id v))",
+        &env,
+    );
+    assert_compiled(&env, "mem-id");
+    assert_compiled(&env, "mem-id2");
+    assert_eq!(eval_line("(eq (mem-id2 mem-p) mem-p)", &env), "T");
+    // Interpreted twin.
+    eval_line("(def mem-id-i (lambda (v) v))", &env);
+    eval_line("(def mem-id2-i (lambda (v) (mem-id-i v)))", &env);
+    assert_eq!(eval_line("(eq (mem-id2-i mem-p) mem-p)", &env), "T");
+}
+
+/// A record inside a returned array, and one read out of an array of
+/// structs. (Typed `(list T)` can only hold scalars, so the compiled sequence
+/// here is an array.)
+#[test]
+fn record_inside_a_returned_array_and_read_out_of_an_array_of_records() {
+    let env = env_with_stdlib();
+    eval_line(MEM_PT, &env);
+    eval_line("(def mem-p (make-mem-pt 1 2))", &env);
+    eval_line("(def mem-q (make-mem-pt 7 8))", &env);
+    eval_line(
+        "(defun-typed (mem-wrap (array mem-pt)) ((v mem-pt)) (let ((a (make-array 1))) (store a 0 v) a))",
+        &env,
+    );
+    assert_compiled(&env, "mem-wrap");
+    assert_eq!(
+        eval_line("(eq (fetch (mem-wrap mem-p) 0) mem-p)", &env),
+        "T"
+    );
+
+    eval_line("(def mem-arr (list->array (list mem-p mem-q)))", &env);
+    eval_line(
+        "(defun-typed (mem-pick mem-pt) ((a (array mem-pt)) (i int64)) (fetch a i))",
+        &env,
+    );
+    assert_compiled(&env, "mem-pick");
+    assert_eq!(eval_line("(eq (mem-pick mem-arr 0) mem-p)", &env), "T");
+    assert_eq!(eval_line("(eq (mem-pick mem-arr 1) mem-q)", &env), "T");
+    // Interpreted twins.
+    eval_line("(def mem-wrap-i (lambda (v) (list->array (list v))))", &env);
+    eval_line("(def mem-pick-i (lambda (a i) (aref a i)))", &env);
+    assert_eq!(
+        eval_line("(eq (fetch (mem-wrap-i mem-p) 0) mem-p)", &env),
+        "T"
+    );
+    assert_eq!(eval_line("(eq (mem-pick-i mem-arr 0) mem-p)", &env), "T");
+}
+
+/// A nested record field: the outer record crosses the membrane whole.
+#[test]
+fn nested_record_field_keeps_identity() {
+    let env = env_with_stdlib();
+    eval_line(MEM_PT, &env);
+    eval_line("(defrecord mem-box (item mem-pt) (tag int64))", &env);
+    eval_line("(def mem-p (make-mem-pt 1 2))", &env);
+    eval_line("(def mem-b (make-mem-box mem-p 5))", &env);
+    eval_line("(defun-typed (mem-idb mem-box) ((bx mem-box)) bx)", &env);
+    assert_compiled(&env, "mem-idb");
+    assert_eq!(eval_line("(eq (mem-idb mem-b) mem-b)", &env), "T");
+    assert_eq!(
+        eval_line("(eq (mem-box-item (mem-idb mem-b)) mem-p)", &env),
+        "T"
+    );
+    // Interpreted twin.
+    eval_line("(def mem-idb-i (lambda (bx) bx))", &env);
+    assert_eq!(eval_line("(eq (mem-idb-i mem-b) mem-b)", &env), "T");
+}
+
+/// An array of structs written back after the call: the stored record is
+/// the caller's own object, and the array keeps its identity.
+#[test]
+fn array_of_structs_written_back_keeps_element_identity() {
+    let env = env_with_stdlib();
+    eval_line(MEM_PT, &env);
+    eval_line("(def mem-p (make-mem-pt 1 2))", &env);
+    eval_line("(def mem-q (make-mem-pt 7 8))", &env);
+    eval_line("(def mem-arr (list->array (list mem-p mem-q)))", &env);
+    eval_line(
+        "(defun-typed (mem-set int64) ((a (array mem-pt)) (i int64) (v mem-pt)) (progn (store a i v) (mem-pt-x (fetch a i))))",
+        &env,
+    );
+    assert_compiled(&env, "mem-set");
+    assert_eq!(eval_line("(mem-set mem-arr 1 mem-q)", &env), "7");
+    assert_eq!(eval_line("(eq (aref mem-arr 1) mem-q)", &env), "T");
+    // Interpreted twin writes through `store` too.
+    eval_line(
+        "(def mem-set-i (lambda (a i v) (progn (store a i v) (mem-pt-x (aref a i)))))",
+        &env,
+    );
+    eval_line("(def mem-arr2 (list->array (list mem-p mem-q)))", &env);
+    assert_eq!(eval_line("(mem-set-i mem-arr2 1 mem-q)", &env), "7");
+    assert_eq!(eval_line("(eq (aref mem-arr2 1) mem-q)", &env), "T");
+}
+
+/// A record the compiled body builds with the constructor is a new object:
+/// `eq` NIL, `equal` T, on both tiers.
+#[test]
+fn record_built_by_compiled_code_is_a_new_object() {
+    let env = env_with_stdlib();
+    eval_line(MEM_PT, &env);
+    eval_line("(def mem-p (make-mem-pt 1 2))", &env);
+    eval_line(
+        "(defun-typed (mem-rebuild mem-pt) ((v mem-pt)) (make-mem-pt (mem-pt-x v) (mem-pt-y v)))",
+        &env,
+    );
+    assert_compiled(&env, "mem-rebuild");
+    assert_eq!(eval_line("(eq (mem-rebuild mem-p) mem-p)", &env), "()");
+    assert_eq!(eval_line("(equal (mem-rebuild mem-p) mem-p)", &env), "T");
+    eval_line(
+        "(def mem-rebuild-i (lambda (v) (make-mem-pt (mem-pt-x v) (mem-pt-y v))))",
+        &env,
+    );
+    assert_eq!(eval_line("(eq (mem-rebuild-i mem-p) mem-p)", &env), "()");
+}
+
+/// A loop that builds many temporary records and then returns its argument
+/// (T) or the last new record (NIL) — origin tracking must survive the arena
+/// churn of the loop on both answers.
+#[test]
+fn loop_of_temporary_records_then_return_argument_or_last_new() {
+    let env = env_with_stdlib();
+    eval_line(MEM_PT, &env);
+    eval_line("(def mem-p (make-mem-pt 1 2))", &env);
+    eval_line(
+        "(defun-typed (mem-spin mem-pt) ((v mem-pt) (n int64)) (progn (for (i 0 n) (make-mem-pt i i)) v))",
+        &env,
+    );
+    assert_compiled(&env, "mem-spin");
+    assert_eq!(eval_line("(eq (mem-spin mem-p 100000) mem-p)", &env), "T");
+
+    eval_line(
+        "(defun-typed (mem-last mem-pt) ((v mem-pt) (n int64)) (if (= n 0) (make-mem-pt -1 -1) (mem-last v (- n 1))))",
+        &env,
+    );
+    assert_compiled(&env, "mem-last");
+    assert_eq!(eval_line("(eq (mem-last mem-p 1000) mem-p)", &env), "()");
+    // Interpreted twins.
+    eval_line(
+        "(def mem-spin-i (lambda (v n) (progn (for (i 0 n) (make-mem-pt i i)) v)))",
+        &env,
+    );
+    eval_line(
+        "(def mem-last-i (lambda (v n) (if (= n 0) (make-mem-pt -1 -1) (mem-last-i v (- n 1)))))",
+        &env,
+    );
+    assert_eq!(eval_line("(eq (mem-spin-i mem-p 1000) mem-p)", &env), "T");
+    assert_eq!(eval_line("(eq (mem-last-i mem-p 1000) mem-p)", &env), "()");
+}
+
+/// One quoted string literal evaluated twice by the same code is one
+/// object: T interpreted and after `optimize`. (The typed core has no
+/// string literal, so this `defun` stays on the tree-walker — `compiled-p`
+/// is NIL — and the compiled-answer row is the char-literal twin.)
+#[test]
+fn string_literal_is_one_object_across_calls() {
+    let env = env_with_stdlib();
+    eval_line("(defun mem-lit () (progn \"ab\"))", &env);
+    assert_eq!(eval_line("(eq (mem-lit) (mem-lit))", &env), "T");
+    eval_line("(optimize 'mem-lit)", &env);
+    assert_eq!(eval_line("(eq (mem-lit) (mem-lit))", &env), "T");
+    // A compiled function returning a literal char: same-value immediates
+    // are `eq` anyway, and the call is genuinely native.
+    eval_line(
+        "(defun-typed (mem-litc char) () (progn (code-char 97)))",
+        &env,
+    );
+    assert_compiled(&env, "mem-litc");
+    assert_eq!(eval_line("(eq (mem-litc) (mem-litc))", &env), "T");
+}
+
+/// Two names for one object stay `eq` in a forked `with_stdlib()` world:
+/// a lambda, a vau, a fexpr, a macro, a record, an error and a wrapped
+/// operative are each bound under two global names in a world, the world is
+/// copied with `fork_world`, and the copy still says T for every pair.
+#[test]
+fn fork_world_keeps_two_names_of_one_object_eq() {
+    lamedh::with_large_stack(|| {
+        let src = Environment::with_stdlib_fresh();
+        eval_line("(def fr-lam (lambda (x) x))", &src);
+        eval_line("(def fr-lam2 fr-lam)", &src);
+        eval_line("(def fr-vau (vau (ops en) (car ops)))", &src);
+        eval_line("(def fr-vau2 fr-vau)", &src);
+        eval_line("(defexpr fr-fe (ops) (car ops))", &src);
+        eval_line("(def fr-fe2 fr-fe)", &src);
+        eval_line("(defmacro fr-mac (x) x)", &src);
+        eval_line("(def fr-mac2 fr-mac)", &src);
+        eval_line("(defrecord fr-pt (x int64) (y int64))", &src);
+        eval_line("(def fr-rec (make-fr-pt 1 2))", &src);
+        eval_line("(def fr-rec2 fr-rec)", &src);
+        eval_line("(def fr-err (make-error \"m\" nil))", &src);
+        eval_line("(def fr-err2 fr-err)", &src);
+        // An operative wrapped in a cons.
+        eval_line("(def fr-wrapped (cons 'wrap fr-vau))", &src);
+        eval_line("(def fr-wrapped2 fr-wrapped)", &src);
+
+        let fork = Environment::fork_world(&src).expect("fork");
+        for pair in [
+            ("FR-LAM", "FR-LAM2"),
+            ("FR-VAU", "FR-VAU2"),
+            ("FR-FE", "FR-FE2"),
+            ("FR-MAC", "FR-MAC2"),
+            ("FR-REC", "FR-REC2"),
+            ("FR-ERR", "FR-ERR2"),
+            ("FR-WRAPPED", "FR-WRAPPED2"),
+        ] {
+            assert_eq!(
+                eval_line(
+                    &format!("(eq {pair} {pair2})", pair = pair.0, pair2 = pair.1),
+                    &fork
+                ),
+                "T",
+                "fork: ({} {}) not eq",
+                pair.0,
+                pair.1
+            );
+            // The source world agrees.
+            assert_eq!(eval_line(&format!("(eq {} {})", pair.0, pair.1), &src), "T");
+        }
+    });
+}

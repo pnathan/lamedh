@@ -271,14 +271,26 @@ fn inside(value: Value, ty: &Ty, env: &Shared<Environment>) -> LispVal {
         (Value::Array(items), Ty::Array(elem)) => LispVal::Array(Shared::new(SharedCell::new(
             items.into_iter().map(|v| inside(v, elem, env)).collect(),
         ))),
-        (Value::Struct(fields), Ty::Struct(def)) => record(
-            &def.name,
-            fields
-                .into_iter()
-                .zip(&def.fields)
-                .map(|(v, (_, t))| inside(v, t, env))
-                .collect(),
-        ),
+        (Value::Struct { fields, origin }, Ty::Struct(def)) => {
+            // A value read back from a copied-in argument's buffer has
+            // empty `fields` and carries the caller's own record in `origin`
+            // (issue #816); anything else is rebuilt field by field, exactly
+            // as before — argument round-trips under a fuel budget must
+            // keep converting fields, not pass the original through.
+            if fields.is_empty()
+                && let Some(lv) = origin
+            {
+                return lv;
+            }
+            record(
+                &def.name,
+                fields
+                    .into_iter()
+                    .zip(&def.fields)
+                    .map(|(v, (_, t))| inside(v, t, env))
+                    .collect(),
+            )
+        }
         (value, _) => typed_to_lispval(value, ty, env),
     }
 }

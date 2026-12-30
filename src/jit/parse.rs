@@ -218,7 +218,13 @@ pub(super) fn lispval_to_value(lv: &LispVal, ty: &Ty) -> Result<Value, String> {
                 for (it, (_, ft)) in obj.fields.iter().zip(def.fields.iter()) {
                     out.push(lispval_to_value(it, ft)?);
                 }
-                Ok(Value::Struct(out))
+                // `origin` keeps the caller's own record so a result that
+                // still points at the copied-in buffer maps back to it
+                // (issue #816: `eq` is identity).
+                Ok(Value::Struct {
+                    fields: out,
+                    origin: Some(lv.clone()),
+                })
             }
             other => Err(format!("expected struct {}, got {other:?}", def.name)),
         },
@@ -330,15 +336,22 @@ pub(super) fn value_to_lispval(v: &Value, ty: &Ty) -> LispVal {
             ))),
             _ => LispVal::Nil,
         },
-        Value::Struct(fields) => match ty {
-            Ty::Struct(def) => LispVal::Struct(Shared::new(StructObj {
-                type_name: def.name.as_str().into(),
-                fields: fields
-                    .iter()
-                    .zip(def.fields.iter())
-                    .map(|(fv, (_, ft))| value_to_lispval(fv, ft))
-                    .collect(),
-            })),
+        Value::Struct { fields, origin } => match ty {
+            Ty::Struct(def) => {
+                // A copied-in argument's buffer maps back to the caller's
+                // own record (issue #816); `fields` is empty in that case.
+                if let Some(lv) = origin {
+                    return lv.clone();
+                }
+                LispVal::Struct(Shared::new(StructObj {
+                    type_name: def.name.as_str().into(),
+                    fields: fields
+                        .iter()
+                        .zip(def.fields.iter())
+                        .map(|(fv, (_, ft))| value_to_lispval(fv, ft))
+                        .collect(),
+                }))
+            }
             _ => LispVal::Nil,
         },
         // `from_word` never rebuilds a `TypedArray` (it always produces a

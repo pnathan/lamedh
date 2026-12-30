@@ -107,6 +107,21 @@ pub struct Ctx<'a> {
     /// inline null test to drop (#731 regression: three
     /// inline `Vec`s made every raw entry and membrane call dearer).
     pub(super) lists: ListSideCell,
+    /// Struct buffers copied in from the caller's arguments and the records
+    /// they stand for (issue #816: a record crossing the typed membrane and
+    /// coming back must be the caller's own object, so `eq` holds). Recorded
+    /// only when [`Ctx::struct_origins_needed`] is set — decided once per
+    /// function from its return type and array parameter types — and looked
+    /// up by [`Value::from_word`](super::types::Value::from_word) on the way
+    /// out. Held in a lazily boxed [`StructSide`], like [`Ctx::lists`]: a
+    /// call that never copies a struct in pays one word and an inline null
+    /// test.
+    pub(super) structs: StructSideCell,
+    /// Whether this call must record struct origins (issue #816). Set once
+    /// per top-level membrane call, before arguments are lowered, from the
+    /// callee's return type and array parameter types; see
+    /// [`super::types::mentions_struct`].
+    pub(super) struct_origins: Cell<bool>,
     /// Bump region for 2-field cells — typed cons cells and 2-field structs
     /// (issue: typed cons transform). A cell is 3 words `[2, f0, f1]`, the
     /// exact layout `alloc_buffer(2)` gives, carved out of a chunk rooted in
@@ -170,40 +185,67 @@ pub(super) struct ListSide {
     pub(super) chunk_cells: usize,
 }
 
-/// The lazily boxed [`ListSide`] of a [`Ctx`]: null until first use. Its own
+/// The lazily boxed side table of a [`Ctx`]: null until first use. Its own
 /// `Drop` keeps the common (never used) case to one inline null test.
-pub(super) struct ListSideCell(Cell<*mut ListSide>);
+pub(super) struct SideCell<T>(Cell<*mut T>);
 
-impl ListSideCell {
+/// Typed-list bookkeeping of one call, boxed on first use (see
+/// [`Ctx::lists`]).
+pub(super) type ListSideCell = SideCell<ListSide>;
+/// Struct-origin bookkeeping of one call, boxed on first use (see
+/// [`Ctx::structs`]).
+pub(super) type StructSideCell = SideCell<StructSide>;
+
+impl<T> SideCell<T> {
     pub(super) const fn new() -> Self {
-        ListSideCell(Cell::new(std::ptr::null_mut()))
+        SideCell(Cell::new(std::ptr::null_mut()))
     }
+    /// Raw pointer for read-only access; null when never allocated.
     #[inline]
-    fn get(&self) -> *mut ListSide {
+    pub(super) fn raw(&self) -> *mut T {
         self.0.get()
     }
-    #[inline]
-    fn set(&self, p: *mut ListSide) {
-        self.0.set(p)
+    /// The live side table, allocated on first use.
+    #[allow(clippy::mut_from_ref)]
+    pub(super) fn get_or_init(&self) -> &mut T
+    where
+        T: Default,
+    {
+        let mut p = self.0.get();
+        if p.is_null() {
+            p = Box::into_raw(Box::<T>::default());
+            self.0.set(p);
+        }
+        // SAFETY: `p` is the live box above, owned by this `Ctx`; callers
+        // use the reference for one statement and never hold two at once.
+        unsafe { &mut *p }
     }
 }
 
-impl Drop for ListSideCell {
+impl<T> Drop for SideCell<T> {
     #[inline(always)]
     fn drop(&mut self) {
         let p = self.0.get();
         if !p.is_null() {
-            free_list_side(p);
+            // SAFETY: `p` came from `Box::into_raw` in `get_or_init` and is
+            // freed exactly once, by this `Drop`.
+            drop(unsafe { Box::from_raw(p) });
         }
     }
 }
 
-#[cold]
-#[inline(never)]
-fn free_list_side(p: *mut ListSide) {
-    // SAFETY: `p` came from `Box::into_raw` in `Ctx::list_side` and is freed
-    // exactly once, by `ListSideCell`'s `Drop`.
-    drop(unsafe { Box::from_raw(p) });
+/// Struct-origin bookkeeping of one call (issue #816): the caller's own
+/// record for every struct buffer copied in from an argument, so a result
+/// word that still points at such a buffer maps back to the caller's
+/// record instead of a copy. Lookup is by buffer word in a hash map, so a
+/// call copying in n structs (an array or list of records) stays O(n)
+/// overall. The arena index recorded with each entry lets
+/// [`Ctx::arena_reclaim`] drop entries whose buffer it frees, so a word
+/// freed and reused can never map a new struct to an old value.
+#[derive(Default)]
+pub(super) struct StructSide {
+    /// struct buffer word -> (arena index at record time, caller's record).
+    pub(super) origins: HashMap<u64, (usize, LispVal)>,
 }
 
 pub(super) const UNSEALED_CALL: &str =
@@ -502,8 +544,8 @@ impl Ctx<'_> {
         );
         if arena.len() > mark {
             // Freeing the current cell chunk leaves no bump region.
-            // SAFETY: as in `list_side`.
-            if let Some(side) = unsafe { self.lists.get().as_mut() }
+            // SAFETY: as in `get_or_init`.
+            if let Some(side) = unsafe { self.lists.raw().as_mut() }
                 && side.chunk > mark
             {
                 side.chunk = 0;
@@ -520,9 +562,9 @@ impl Ctx<'_> {
             }
             // Keep freed cell chunks for reuse (every cell is fully written
             // when allocated, so stale contents never show).
-            // SAFETY: `lists` is null or the live box `list_side` made; no
+            // SAFETY: `lists` is null or the live box `get_or_init` made; no
             // reference into it outlives a `Ctx` method call.
-            if let Some(side) = unsafe { self.lists.get().as_mut() } {
+            if let Some(side) = unsafe { self.lists.raw().as_mut() } {
                 let ListSide { chunks, spare, .. } = side;
                 chunks.retain(|&i| {
                     if i >= mark {
@@ -532,6 +574,13 @@ impl Ctx<'_> {
                         true
                     }
                 });
+            }
+            // A struct origin whose buffer was just freed must not survive:
+            // the allocator may hand the same address to a new buffer, and
+            // a stale entry would map that new struct to the old record.
+            // SAFETY: as above, for `structs`.
+            if let Some(side) = unsafe { self.structs.raw().as_mut() } {
+                side.origins.retain(|_, (idx, _)| *idx < mark);
             }
             arena.truncate(mark);
             self.arena_len.set(mark as u64);
@@ -796,28 +845,20 @@ impl Ctx<'_> {
     /// operation's discipline.
     /// Record that the `n` cells starting at `first` were copied from `lv`.
     pub(super) fn note_list_origin(&self, first: u64, n: usize, lv: LispVal) {
-        self.list_side().origins.push((first, n, lv));
+        self.lists.get_or_init().origins.push((first, n, lv));
     }
 
     /// This call's typed-list bookkeeping, created on first use.
-    #[allow(clippy::mut_from_ref)]
     fn list_side(&self) -> &mut ListSide {
-        let mut p = self.lists.get();
-        if p.is_null() {
-            p = Box::into_raw(Box::<ListSide>::default());
-            self.lists.set(p);
-        }
-        // SAFETY: `p` is the live box above, owned by this `Ctx`; callers
-        // use the reference for one statement and never hold two at once.
-        unsafe { &mut *p }
+        self.lists.get_or_init()
     }
 
     /// The caller's own list suffix a copied-in cell stands for, if `cell`
     /// is one of the cells [`Ctx::note_list_origin`] recorded.
     pub(super) fn list_origin(&self, cell: u64) -> Option<LispVal> {
-        // SAFETY: as in `list_side`; nothing mutates the side table while
+        // SAFETY: as in `get_or_init`; nothing mutates the side table while
         // this read runs.
-        let origins = unsafe { self.lists.get().as_ref() }.map_or(&[][..], |l| &l.origins[..]);
+        let origins = unsafe { self.lists.raw().as_ref() }.map_or(&[][..], |l| &l.origins[..]);
         for (first, n, lv) in origins.iter() {
             if cell < *first {
                 continue;
@@ -837,6 +878,33 @@ impl Ctx<'_> {
             return Some(cur);
         }
         None
+    }
+
+    /// Whether this call records struct origins (issue #816); set once per
+    /// top-level membrane call before arguments are lowered.
+    #[inline]
+    pub(super) fn struct_origins_needed(&self) -> bool {
+        self.struct_origins.get()
+    }
+
+    /// Record that the struct buffer at `word` (arena index `idx`) was
+    /// copied from the caller's record `lv`. No-op when the call does not
+    /// need origins, so a function that takes a struct but cannot give one
+    /// back pays nothing.
+    pub(super) fn note_struct_origin(&self, word: u64, idx: usize, lv: LispVal) {
+        if !self.struct_origins.get() {
+            return;
+        }
+        self.structs.get_or_init().origins.insert(word, (idx, lv));
+    }
+
+    /// The caller's own record a copied-in struct buffer stands for, if
+    /// `word` is one of the buffers [`Ctx::note_struct_origin`] recorded.
+    pub(super) fn struct_origin(&self, word: u64) -> Option<LispVal> {
+        // SAFETY: as in `get_or_init`; nothing mutates the side table while
+        // this read runs.
+        unsafe { self.structs.raw().as_ref() }
+            .and_then(|s| s.origins.get(&word).map(|(_, lv)| lv.clone()))
     }
 
     pub(super) fn unbox(&self, w: u64) -> LispVal {
@@ -911,6 +979,8 @@ impl Ctx<'_> {
             pending_error: RefCell::new(None),
             boxed: RefCell::new(Vec::new()),
             lists: ListSideCell::new(),
+            structs: StructSideCell::new(),
+            struct_origins: Cell::new(false),
             cell_top: Cell::new(0),
             cell_end: Cell::new(0),
             // Raw entries are documented as unmetered (see `entry.rs`).

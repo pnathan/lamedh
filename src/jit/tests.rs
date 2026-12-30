@@ -1035,7 +1035,13 @@ fn build_with(structs: &[&str], funcs: &[&str]) -> Jit {
 fn struct_constructor_and_accessors() {
     let j = build_with(&["(defstruct-typed Point (x int64) (y int64))"], &[]);
     let p = j.call("make-point", &[i(3), i(4)]).unwrap();
-    assert_eq!(p, Value::Struct(vec![i(3), i(4)]));
+    assert_eq!(
+        p,
+        Value::Struct {
+            fields: vec![i(3), i(4)],
+            origin: None
+        }
+    );
     assert_eq!(j.call("point-x", std::slice::from_ref(&p)).unwrap(), i(3));
     assert_eq!(j.call("point-y", std::slice::from_ref(&p)).unwrap(), i(4));
 }

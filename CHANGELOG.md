@@ -18,6 +18,18 @@
   KERNEL.md Part IV still documents the old value-`eq` for strings and needs
   a guarded update.
 
+- **Breaking: struct identity survives the typed (JIT) membrane (#816).** A
+  record copied into compiled code is remembered (struct arena word -> the
+  caller's own `LispVal`), and a struct word read back maps to that same value,
+  so `(eq p (f p))` is `T` on every tier when compiled `f` returns its record
+  argument — directly, inside a returned list/pair/array/struct, or read
+  out of a written-back array of records. A record built inside typed code
+  stays a new object (`eq` NIL). Origins are recorded only for functions whose
+  return type mentions a struct or whose array parameters hold structs, looked
+  up in a hash map, and purged on arena reclaim, so other calls pay nothing.
+  `Value::Struct` in the Rust API changed from a tuple variant to
+  `Value::Struct { fields, origin }`.
+
 - **New builtin `$atom-equal`; `equal`'s atom case uses it instead of `eq` (#816).**
   `$atom-equal` compares two values with `PartialEq for LispVal` when neither
   is a cons (pointer identity for two conses, exactly as `eq`'s cons arm),

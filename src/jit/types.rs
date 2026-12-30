@@ -235,6 +235,20 @@ pub fn mentions_list(t: &Ty) -> bool {
     }
 }
 
+/// Whether a value of type `t` can carry a struct buffer word: a struct
+/// itself, an array (of arrays …) of structs, or a struct field thereof.
+/// This is the per-function test for whether a typed call must record struct
+/// origins at all (issue #816): a function whose return type and array
+/// parameters mention no struct can never hand one back, so it pays nothing
+/// for origin tracking.
+pub(crate) fn mentions_struct(t: &Ty) -> bool {
+    match t {
+        Ty::Struct(_) => true,
+        Ty::Array(e) => mentions_struct(e),
+        _ => false,
+    }
+}
+
 /// Whether `t` is a *flat* array of scalars (`(array int64/float64/bool/char)`,
 /// not an array of arrays or an array of structs) — issue #216: this is the
 /// scope `Jit::call_with_array_writeback` writes a mutated argument back
@@ -258,6 +272,15 @@ pub(super) fn is_flat_scalar_array(t: &Ty) -> bool {
             Ty::Int64 | Ty::Float64 | Ty::Float32 | Ty::Bool | Ty::Char
         )
     )
+}
+
+/// Whether a typed call writes an argument of type `t` back into the
+/// caller's array after the call: the flat scalar arrays of issue #216,
+/// plus arrays whose elements are structs, whose elements come back through
+/// the struct-origin table so a stored record keeps the caller's identity
+/// (issue #816).
+pub(super) fn is_writeback_array(t: &Ty) -> bool {
+    is_flat_scalar_array(t) || matches!(t, Ty::Array(e) if mentions_struct(e))
 }
 
 /// Whether a [`crate::ElemTy`] (the element type a [`LispVal::TypedArray`]
@@ -438,7 +461,21 @@ pub enum Value {
     /// the membrane hands back (or takes in).
     Array(Vec<Value>),
     /// A struct, materialized as its field [`Value`]s in declaration order.
-    Struct(Vec<Value>),
+    ///
+    /// On the way **in**, `origin` is the caller's own record:
+    /// `to_word` copies the fields into one arena buffer and records that
+    /// buffer against `origin`, so a result word that still points at the
+    /// buffer can be mapped back to the caller's record instead of a copy
+    /// (issue #816: `eq` is identity, so a record crossing the typed
+    /// membrane and coming back must be the very same object). On the way
+    /// **out**, `Value::from_word` returns `origin: Some(lv)` with `fields`
+    /// empty when the word is one of those recorded buffers, and every
+    /// out-converter returns `lv` itself. A struct the typed body built with
+    /// its constructor has `origin: None` and stays a fresh object.
+    Struct {
+        fields: Vec<Value>,
+        origin: Option<LispVal>,
+    },
     /// A flat typed array (`LispVal::TypedArray`) crossing the membrane as a
     /// parameter. Unlike [`Value::Array`], this is not copied out of the
     /// caller's storage: `data` already uses the same `[len, e0, e1, …]`
@@ -581,7 +618,7 @@ impl Value {
             // shortcuts to word `0` so it needs no table slot at all (and so
             // a zero-filled `(array boxed)` reads as all-`NIL` for free).
             (Value::Boxed(lv), Ty::Boxed) => Ok(ctx.box_value(lv.clone())),
-            (Value::Struct(fields), Ty::Struct(def)) => {
+            (Value::Struct { fields, origin }, Ty::Struct(def)) => {
                 if fields.len() != def.fields.len() {
                     return Err(format!(
                         "struct `{}` expects {} fields, got {}",
@@ -591,9 +628,21 @@ impl Value {
                     ));
                 }
                 let buf = ctx.alloc_buffer(fields.len());
+                // Arena index of `buf`, for `arena_reclaim` to purge the
+                // origin entry if that buffer is ever freed mid-call.
+                let idx = ctx.arena_len.get() as usize - 1;
                 for (i, (fv, (_, ft))) in fields.iter().zip(def.fields.iter()).enumerate() {
                     let w = fv.to_word(ft, ctx)?;
                     unsafe { *buf.add(i + 1) = w };
+                }
+                // Record the caller's own record against this buffer, but
+                // only when the call can hand a struct back (issue #816):
+                // a function whose return type and array parameters mention
+                // no struct pays nothing here.
+                if let Some(lv) = origin
+                    && ctx.struct_origins_needed()
+                {
+                    ctx.note_struct_origin(buf as u64, idx, lv.clone());
                 }
                 Ok(buf as u64)
             }
@@ -676,13 +725,26 @@ impl Value {
                 Value::Array(items)
             }
             Ty::Struct(def) => {
+                // A struct word copied in from a caller argument maps back
+                // to the caller's own record (issue #816: `eq` is identity).
+                // `fields` is left empty in that case: the origin is the
+                // value, and every out-converter returns it untouched.
+                if let Some(lv) = ctx.struct_origin(w) {
+                    return Value::Struct {
+                        fields: Vec::new(),
+                        origin: Some(lv),
+                    };
+                }
                 let base = w as *const u64;
                 let mut fields = Vec::with_capacity(def.fields.len());
                 for (i, (_, ft)) in def.fields.iter().enumerate() {
                     let fw = unsafe { *base.add(i + 1) };
                     fields.push(Value::from_word(fw, ft, ctx));
                 }
-                Value::Struct(fields)
+                Value::Struct {
+                    fields,
+                    origin: None,
+                }
             }
             // Walk the cells until `NIL` or a cell copied in from an
             // argument list, whose remainder is the caller's own suffix.
