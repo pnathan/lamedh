@@ -31,6 +31,8 @@
 (show (eq (handler-case (error "m") (error (c) c)) (handler-case (error "m") (error (c) c))))
 (show (eq (car (error-data (make-error "m" (list s)))) s))
 (show (eq ((lambda (&rest r) (car r)) s) s))
+(show (eq (princ-to-string s) s))
+(show (eq (prin1-to-string s) s))
 (show (eq (eval 's) s))
 (show (eq (eval (list 'quote s)) s))
 (show (eq (eval s) s))

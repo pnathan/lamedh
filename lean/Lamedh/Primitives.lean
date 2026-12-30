@@ -1203,7 +1203,7 @@ def KPrim.out (p : KPrim) (args : List Value) (s : Store) : KOut :=
       match charsOf s (s.nextFree + 1) v with
       | some cs => .newStr (String.ofList cs)
       | none => .fail s!"CODES->STRING: expected a list of code points, got {errVal s v}"
-  | .princText => one "princ-to-string" fun v => .newStr (messageText s v)
+  | .princText => one "princ-to-string" fun v => if (strOf s v).isSome then .val v else .newStr (messageText s v)
   | .prin1Text => one "prin1-to-string" fun v => .newStr (prin1 s v)
   | .quotient =>
     match args.map uncharacter, toFloats args with
