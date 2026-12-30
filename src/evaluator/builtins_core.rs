@@ -377,10 +377,10 @@ pub(super) fn apply_string_op(op: &BuiltinFunc, args: &[LispVal]) -> Result<Lisp
             if let Some(ch) = s.chars().nth(i) {
                 Ok(LispVal::string(ch.to_string()))
             } else {
-                Err(LispError::Generic(format!(
-                    "INDEX: index {i} out of bounds (length {})",
-                    s.chars().count()
-                )))
+                Err(LispError::native(
+                    crate::ConditionClass::RangeError,
+                    format!("INDEX: index {i} out of bounds (length {})", s.chars().count()),
+                ))
             }
         }
         _ => Err(LispError::Generic("Not a string operation".to_string())),
@@ -861,20 +861,26 @@ pub(super) fn apply_string_lib(op: &BuiltinFunc, args: &[LispVal]) -> Result<Lis
             let start = match &args[1] {
                 LispVal::Number(n) if *n >= 0 => *n as usize,
                 _ => {
-                    return Err(LispError::Generic(format!(
-                        "SUBSTRING: start must be a non-negative integer, got {}",
-                        err_val(&args[1])
-                    )));
+                    return Err(LispError::native(
+                        crate::ConditionClass::RangeError,
+                        format!(
+                            "SUBSTRING: start must be a non-negative integer, got {}",
+                            err_val(&args[1])
+                        ),
+                    ));
                 }
             };
             let end = if args.len() == 3 {
                 Some(match &args[2] {
                     LispVal::Number(n) if *n >= 0 => *n as usize,
                     _ => {
-                        return Err(LispError::Generic(format!(
-                            "SUBSTRING: end must be a non-negative integer, got {}",
-                            err_val(&args[2])
-                        )));
+                        return Err(LispError::native(
+                            crate::ConditionClass::RangeError,
+                            format!(
+                                "SUBSTRING: end must be a non-negative integer, got {}",
+                                err_val(&args[2])
+                            ),
+                        ));
                     }
                 })
             } else {
@@ -949,12 +955,18 @@ pub(super) fn apply_string_lib(op: &BuiltinFunc, args: &[LispVal]) -> Result<Lis
                     .and_then(char::from_u32)
                     .map(|c| LispVal::string(c.to_string()))
                     .ok_or_else(|| {
-                        LispError::Generic(format!("code-char: {n} is not a valid code point"))
+                        LispError::native(
+                            crate::ConditionClass::RangeError,
+                            format!("code-char: {n} is not a valid code point"),
+                        )
                     }),
-                _ => Err(LispError::Generic(format!(
-                    "CODE-CHAR: expected a non-negative integer, got {}",
-                    err_val(&args[0])
-                ))),
+                _ => Err(LispError::native(
+                    crate::ConditionClass::RangeError,
+                    format!(
+                        "CODE-CHAR: expected a non-negative integer, got {}",
+                        err_val(&args[0])
+                    ),
+                )),
             }
         }
         BuiltinFunc::MakeChar => {
@@ -962,13 +974,17 @@ pub(super) fn apply_string_lib(op: &BuiltinFunc, args: &[LispVal]) -> Result<Lis
             require_one("make-char")?;
             match args.first() {
                 Some(LispVal::Number(n)) if *n >= 0 && *n <= 255 => Ok(LispVal::Char(*n as u8)),
-                Some(LispVal::Number(n)) => Err(LispError::Generic(format!(
-                    "make-char: {n} out of range 0–255"
-                ))),
-                _ => Err(LispError::Generic(format!(
-                    "MAKE-CHAR: expected a non-negative integer, got {}",
-                    err_val(&args[0])
-                ))),
+                Some(LispVal::Number(n)) => Err(LispError::native(
+                    crate::ConditionClass::RangeError,
+                    format!("make-char: {n} out of range 0–255"),
+                )),
+                _ => Err(LispError::native(
+                    crate::ConditionClass::RangeError,
+                    format!(
+                        "MAKE-CHAR: expected a non-negative integer, got {}",
+                        err_val(&args[0])
+                    ),
+                )),
             }
         }
         BuiltinFunc::StringToNumber => {

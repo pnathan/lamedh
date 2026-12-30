@@ -1789,7 +1789,7 @@ fn apply_unpriced(
                 let n = match &args[0] {
                     LispVal::Number(n) if *n >= 0 && *n <= MAX_ARRAY => *n as usize,
                     LispVal::Number(n) if *n > MAX_ARRAY => {
-                        return Err(LispError::Generic(format!(
+                        return Err(range_error(format!(
                             "array: size {n} exceeds maximum of {MAX_ARRAY}"
                         )));
                     }
@@ -1814,7 +1814,7 @@ fn apply_unpriced(
                         let idx = match &args[1] {
                             LispVal::Number(n) if *n >= 0 => *n as usize,
                             _ => {
-                                return Err(LispError::Generic(format!(
+                                return Err(range_error(format!(
                                     "AREF/FETCH: index must be a non-negative integer, got {}",
                                     err_val(&args[1])
                                 )));
@@ -1822,7 +1822,7 @@ fn apply_unpriced(
                         };
                         let v = a.borrow();
                         if idx >= v.len() {
-                            return Err(LispError::Generic(format!(
+                            return Err(range_error(format!(
                                 "aref/fetch: index {idx} out of bounds (length {})",
                                 v.len()
                             )));
@@ -1833,14 +1833,14 @@ fn apply_unpriced(
                         let idx = match &args[1] {
                             LispVal::Number(n) if *n >= 0 => *n as usize,
                             _ => {
-                                return Err(LispError::Generic(format!(
+                                return Err(range_error(format!(
                                     "AREF/FETCH: index must be a non-negative integer, got {}",
                                     err_val(&args[1])
                                 )));
                             }
                         };
                         a.get(idx).ok_or_else(|| {
-                            LispError::Generic(format!(
+                            range_error(format!(
                                 "aref/fetch: index {idx} out of bounds (length {})",
                                 a.len()
                             ))
@@ -1863,7 +1863,7 @@ fn apply_unpriced(
                         let idx = match &args[1] {
                             LispVal::Number(n) if *n >= 0 => *n as usize,
                             _ => {
-                                return Err(LispError::Generic(format!(
+                                return Err(range_error(format!(
                                     "STORE: index must be a non-negative integer, got {}",
                                     err_val(&args[1])
                                 )));
@@ -1872,7 +1872,7 @@ fn apply_unpriced(
                         let val = args[2].clone();
                         let mut v = a.borrow_mut();
                         if idx >= v.len() {
-                            return Err(LispError::Generic(format!(
+                            return Err(range_error(format!(
                                 "store: index {idx} out of bounds (length {})",
                                 v.len()
                             )));
@@ -1884,14 +1884,14 @@ fn apply_unpriced(
                         let idx = match &args[1] {
                             LispVal::Number(n) if *n >= 0 => *n as usize,
                             _ => {
-                                return Err(LispError::Generic(format!(
+                                return Err(range_error(format!(
                                     "STORE: index must be a non-negative integer, got {}",
                                     err_val(&args[1])
                                 )));
                             }
                         };
                         let val = args[2].clone();
-                        a.set(idx, &val).map_err(LispError::Generic)?;
+                        a.set(idx, &val).map_err(range_error)?;
                         Ok(val)
                     }
                     _ => Err(LispError::Generic(format!(
@@ -2358,6 +2358,11 @@ fn apply_unpriced(
         }
         _ => Err(not_a_function(func, env)),
     }
+}
+
+/// An index/bounds failure (#815): class `RANGE-ERROR`.
+fn range_error(message: String) -> LispError {
+    LispError::native(crate::ConditionClass::RangeError, message)
 }
 
 /// The error for applying a non-callable value (issue #521). The value is
