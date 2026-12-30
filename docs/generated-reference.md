@@ -1228,17 +1228,18 @@ Returns T if x is an array (created with ARRAY or MAKE-ARRAY); returns NIL other
 
 **Syntax:** `(typed-array n elem-type)`
 
-Creates a flat, zero-initialised typed array of n elements whose element type is 'int64 or 'float64. Unlike a plain ARRAY (a vector of boxed LispVals), a typed array is a raw u64 buffer laid out exactly like the typed JIT's own array buffers, so passing it to a typed function whose parameter's element type matches crosses the native membrane by pointer with no copy in or out — the callee's in-place STORE/ASET mutations are visible to the caller. FETCH/STORE/AREF/ASET/ARRAY-LENGTH* work on it the same as on a plain array. n is capped at 16M elements; elem-type must be the symbol 'int64 or 'float64.
+Creates a flat, zero-initialised typed array of n elements whose element type is 'int64, 'float64, or one of the sized integer types 's8 'u8 's16 'u16 's32 'u32 'u64. Unlike a plain ARRAY (a vector of boxed LispVals), a typed array is a raw u64 buffer laid out exactly like the typed JIT's own array buffers, so passing it to a typed function whose parameter's element type matches crosses the native membrane by pointer with no copy in or out — the callee's in-place STORE/ASET mutations are visible to the caller. FETCH/STORE/AREF/ASET/ARRAY-LENGTH* work on it the same as on a plain array; reading an element of a sized array gives the sized value (5u8). STORE takes a value of exactly the element type or a plain integer that fits (a plain integer that does not fit is a range-error; another width, a float or a character is a type-error). n is capped at 16M elements; elem-type must be one of the eight symbols.
 
 **Arguments:**
 - `N` - A non-negative element count
-- `ELEM-TYPE` - The symbol 'int64 or 'float64
+- `ELEM-TYPE` - The symbol 'int64, 'float64, 's8, 'u8, 's16, 'u16, 's32, 'u32 or 'u64
 
 **Returns:** A new typed array
 
 **Examples:**
 ```lisp
 (LET ((A (TYPED-ARRAY 3 (QUOTE INT64)))) (STORE A 0 7) (FETCH A 0))  ; => 7
+(LET ((A (TYPED-ARRAY 2 (QUOTE U8)))) (STORE A 0 200) (FETCH A 0))  ; => 200u8
 ```
 
 **See also:** TYPED-ARRAY-P, ARRAY, FETCH, STORE, ARRAY-LENGTH*
@@ -5874,7 +5875,7 @@ Returns T if a and b are the same object (identity test).
 
 **Syntax:** `(eql a b)`
 
-Common Lisp EQL, which is EQ here: EQ already compares numbers by type and value and characters by value. Conses are compared by identity. Unlike CL, equal strings are EQL, because they are EQ.
+Common Lisp EQL, which is EQ here (#816): EQ is identity on heap values and compares numbers by type and value and characters by value, so EQL is the same relation.
 
 **Examples:**
 ```lisp

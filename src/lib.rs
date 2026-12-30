@@ -3357,6 +3357,11 @@ pub enum ElemTy {
     /// element bytes are a plain `[f32]`, so a host can hand the buffer to
     /// an `f32` consumer (a GPU upload, `glam`) without a copy.
     Float32,
+    /// An integer of a declared width (issue #821): ONE 64-bit word per
+    /// element holding the payload of [`LispVal::as_sized`] (the value,
+    /// sign- or zero-extended to 64 bits; for `u64` its bits) — the layout
+    /// of `int64`, so no new array operation is needed.
+    Sized(crate::sized::IntTy),
 }
 
 impl fmt::Display for ElemTy {
@@ -3365,6 +3370,7 @@ impl fmt::Display for ElemTy {
             ElemTy::Int64 => write!(f, "int64"),
             ElemTy::Float64 => write!(f, "float64"),
             ElemTy::Float32 => write!(f, "float32"),
+            ElemTy::Sized(t) => write!(f, "{}", t.suffix()),
         }
     }
 }
@@ -3374,7 +3380,7 @@ impl ElemTy {
     /// for the one-word element types, `1 + ceil(n / 2)` for packed `f32`.
     pub fn storage_words(self, n: usize) -> usize {
         match self {
-            ElemTy::Int64 | ElemTy::Float64 => n + 1,
+            ElemTy::Int64 | ElemTy::Float64 | ElemTy::Sized(_) => n + 1,
             ElemTy::Float32 => n.div_ceil(2) + 1,
         }
     }
@@ -3392,9 +3398,11 @@ pub struct TypedArrayObj {
     pub elem: ElemTy,
     /// `data[0]` is the element count. For `Int64`/`Float64`, `data[1..]`
     /// are the elements, one `u64` word each (an `i64` reinterpreted as
-    /// bits, or `f64::to_bits`). For `Float32` the bytes after the header
-    /// are a packed `[f32; len]` (native endianness, element `i` at byte
-    /// offset `8 + 4*i`), padded to a whole word.
+    /// bits, or `f64::to_bits`). For `Sized(t)`, likewise one word each,
+    /// holding the payload of [`LispVal::as_sized`] (issue #821). For
+    /// `Float32` the bytes after the header are a packed `[f32; len]`
+    /// (native endianness, element `i` at byte offset `8 + 4*i`), padded
+    /// to a whole word.
     pub data: SharedCell<Vec<u64>>,
 }
 
@@ -3473,6 +3481,9 @@ impl TypedArrayObj {
         Some(match self.elem {
             ElemTy::Int64 => LispVal::Number(w as i64),
             ElemTy::Float64 => LispVal::Float(f64::from_bits(w)),
+            // The word is the payload of `as_sized`, so the sized value of
+            // exactly the element type comes back (issue #821).
+            ElemTy::Sized(t) => LispVal::sized(t, w as i64),
             ElemTy::Float32 => unreachable!("handled above"),
         })
     }
@@ -3482,7 +3493,12 @@ impl TypedArrayObj {
     ///
     /// A `float32` array stores what `(float32 val)` would produce: a
     /// `float32` exactly, a `float64` or an integer rounded to the nearest
-    /// `f32`. A `float64` array widens a `float32` exactly.
+    /// `f32`. A `float64` array widens a `float32` exactly. A sized array
+    /// (issue #821) stores a sized value of exactly its element type, or a
+    /// plain integer that fits (stored as that type; one that does not fit
+    /// is the range error); any other value is the type error. The
+    /// reverse holds too: a sized value stored in an `int64` or `float64`
+    /// array is a type error (it matches no arm below).
     pub fn set(&self, idx: usize, val: &LispVal) -> Result<(), String> {
         let len = self.len();
         let check = |len: usize| {
@@ -3510,6 +3526,28 @@ impl TypedArrayObj {
             (ElemTy::Float64, LispVal::Float(f)) => f.to_bits(),
             (ElemTy::Float64, LispVal::Float32(f)) => f64::from(*f).to_bits(),
             (ElemTy::Float64, LispVal::Number(n)) => (*n as f64).to_bits(),
+            // A sized value of exactly the element type stores its payload;
+            // a plain integer that fits is stored as that type (issue #821).
+            (ElemTy::Sized(t), _) => match val.as_sized() {
+                Some((got, payload)) if got == t => payload as u64,
+                _ => match val {
+                    LispVal::Number(n) => {
+                        let v = i128::from(*n);
+                        if !t.contains(v) {
+                            return Err(format!(
+                                "typed array of {}: {n}{}{} ({}..={})",
+                                self.elem,
+                                crate::sized::OUT_OF_RANGE,
+                                t.name(),
+                                t.min(),
+                                t.max()
+                            ));
+                        }
+                        t.wrap(v).as_sized().map_or(0, |(_, p)| p as u64)
+                    }
+                    _ => return Err(self.store_error(val)),
+                },
+            },
             _ => return Err(self.store_error(val)),
         };
         check(len)?;

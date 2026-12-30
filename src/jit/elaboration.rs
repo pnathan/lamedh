@@ -3242,6 +3242,24 @@ impl Cx<'_> {
                 self.walk(&ti)
             ));
         }
+        // Issue #821: a store returns the value it was given and an ordinary
+        // array keeps it as given, so a plain literal does not take the
+        // element's type here as an operand of `+` does: `(aset a 0 5)` is
+        // the plain 5. Well typed (a typed array converts it) unless out of
+        // range, but not compiled: compiled code would answer, and write back
+        // to an ordinary array, `5u8`.
+        if let Ty::Sized(t) = self.walk(&elem)
+            && let LispVal::Number(n) = &args[2]
+        {
+            self.check_sized_lit(t, *n, "store")?;
+            if !self.checking {
+                return Err(format!(
+                    "`store` of the plain integer {n} into an array of {0}; write it as {n}{0}",
+                    t.suffix()
+                ));
+            }
+            return Ok((v, Ty::Int64));
+        }
         if self.unify(&tv, &elem).is_err() {
             return Err(format!(
                 "`store` value type {:?} does not match element type {:?}",

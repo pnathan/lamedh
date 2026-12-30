@@ -3739,11 +3739,9 @@ fn parse_declared_ty(
             let sub = |f: &LispVal| parse_declared_ty(f, vars, structs, variants, generics);
             match head.as_str() {
                 "LIST" if parts.len() == 2 => Ok(Ty::List(Box::new(sub(&parts[1])?))),
-                "ARRAY" if parts.len() == 2 => Ok(Ty::Array(Box::new(match sub(&parts[1])? {
-                    // As in a parameter annotation (issue #821).
-                    Ty::Sized(crate::sized::IntTy::U8) => Ty::Char,
-                    elem => elem,
-                }))),
+                // `(array u8)` is an array of the integer type u8, as in a
+                // parameter annotation (issue #821).
+                "ARRAY" if parts.len() == 2 => Ok(Ty::Array(Box::new(sub(&parts[1])?))),
                 "PAIR" if parts.len() == 3 => Ok(Ty::Pair(
                     Box::new(sub(&parts[1])?),
                     Box::new(sub(&parts[2])?),

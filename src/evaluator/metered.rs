@@ -190,7 +190,12 @@ fn typed_call(id: usize, args: SlotVec, env: &Shared<Environment>) -> Result<Tco
     let may_write = env.jit_may_mutate(id);
     for (i, copy) in &copied {
         if let (LispVal::Array(new), LispVal::Array(old)) = (copy, &args[*i]) {
-            if may_write.get(*i).copied().unwrap_or(true) {
+            // The body may store through any parameter that got this array.
+            let written = args.iter().enumerate().any(|(j, arg)| {
+                may_write.get(j).copied().unwrap_or(true)
+                    && matches!(arg, LispVal::Array(a) if Shared::ptr_eq(a, old))
+            });
+            if written {
                 let elem = match &types[*i] {
                     Ty::Array(elem) => elem,
                     _ => &Ty::Any,

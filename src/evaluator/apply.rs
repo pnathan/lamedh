@@ -1978,14 +1978,24 @@ fn apply_unpriced(
                 };
                 let elem = match &args[1] {
                     LispVal::Symbol(s) => match s.borrow().name.as_str() {
-                        "INT64" => ElemTy::Int64,
+                        "INT64" | "S64" => ElemTy::Int64,
                         "FLOAT64" => ElemTy::Float64,
                         "FLOAT32" => ElemTy::Float32,
-                        other => {
-                            return Err(crate::type_error(format!(
-                                "TYPED-ARRAY: unknown element type '{other}, expected 'int64, 'float64 or 'float32"
-                            )));
-                        }
+                        // Integers of a declared width (issue #821): one
+                        // 64-bit word per element, the payload of
+                        // `LispVal::as_sized`.
+                        other => match crate::sized::IntTy::ALL
+                            .into_iter()
+                            .find(|t| t.name() == other)
+                        {
+                            Some(t) => ElemTy::Sized(t),
+                            None => {
+                                return Err(crate::type_error(format!(
+                                    "TYPED-ARRAY: unknown element type '{other}', expected \
+                                     'int64, 'float64, 'float32 or a declared width ('s8 .. 'u64)"
+                                )));
+                            }
+                        },
                     },
                     other => {
                         return Err(crate::type_error(format!(
@@ -2025,6 +2035,9 @@ fn apply_unpriced(
                         "{name}: all three arguments must be arrays"
                     )));
                 };
+                out.refuse_sized(name)?;
+                a.refuse_sized(name)?;
+                b.refuse_sized(name)?;
                 let min_len = out.len().min(a.len()).min(b.len());
                 for i in 0..min_len {
                     // Short-lived borrows, one statement each: `out` may
@@ -2113,7 +2126,10 @@ fn apply_unpriced(
                         continue;
                     }
                     match ElemArray::of(a) {
-                        Some(arr) => arrays.push(arr),
+                        Some(arr) => {
+                            arr.refuse_sized(name)?;
+                            arrays.push(arr)
+                        }
                         None => {
                             return Err(crate::type_error(format!(
                                 "{name}: {shape} -- every operand but the scale factor must be an array"
@@ -2934,6 +2950,23 @@ impl<'a> ElemArray<'a> {
                 .map_err(|e| LispError::Generic(format!("{name}: {e}"))),
         }
     }
+
+    /// The elementwise whole-array ops do not run over sized elements
+    /// (issue #821): the result word would need the width's wrap semantics,
+    /// which the one-word int64 path does not give. Refuse with a clear
+    /// message, as compiled code does.
+    fn refuse_sized(&self, name: &str) -> Result<(), LispError> {
+        match self {
+            ElemArray::Typed(t) if matches!(t.elem, ElemTy::Sized(_)) => {
+                Err(crate::type_error(format!(
+                    "{name}: elementwise array ops do not take a typed array of {} elements; \
+                     use an explicit loop",
+                    t.elem
+                )))
+            }
+            _ => Ok(()),
+        }
+    }
 }
 
 /// Numeric contents of an `array-sum`/`array-dot` operand: all-int64,
@@ -3026,6 +3059,15 @@ fn reduce_operand(name: &str, v: &LispVal) -> Result<ReduceNums, LispError> {
                 crate::ElemTy::Int64 => ReduceNums::I(words.iter().map(|w| *w as i64).collect()),
                 crate::ElemTy::Float64 => {
                     ReduceNums::F(words.iter().map(|w| f64::from_bits(*w)).collect())
+                }
+                // Whole-array reductions do not run over sized elements
+                // (issue #821): use an explicit loop.
+                crate::ElemTy::Sized(t) => {
+                    return Err(crate::type_error(format!(
+                        "{name}: array-sum/array-dot do not take a typed array of {} elements; \
+                         use an explicit loop",
+                        t.suffix()
+                    )));
                 }
                 crate::ElemTy::Float32 => unreachable!("handled above"),
             })
