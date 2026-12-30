@@ -984,7 +984,7 @@ def storeError (s : Store) (t : ElemTy) (v : Value) : KOut :=
   match t, v with
   | .sized w, .int x =>
     .fail s!"typed array of {t.name}: {x.toInt} is out of range for {w.range}" .range
-  | _, _ => .fail s!"typed array of {t.name}: cannot store {errVal s v}" .type
+  | _, _ => .fail s!"typed array of {t.name}: cannot store {prin1 s v}" .type
 
 /-- `(wrap v)` under `view`: `v`'s own applicative when `v` was unwrapped, else
 a new applicative over the operative `v`, if the view admits it. -/
@@ -1479,7 +1479,7 @@ def KPrim.out (p : KPrim) (args : List Value) (s : Store) : KOut :=
               let who := if t = .any then "store" else "typed array"
               .fail s!"{who}: index {j.toNat} out of bounds (length {vs.size})" .range
       | some _, _ => .fail s!"STORE: index must be a non-negative integer, got {errVal s i}" (numberClass i)
-    | _ => .fail "store requires exactly three arguments" .arity
+    | _ => .fail "store takes exactly three arguments" .arity
   | .arrayLength =>
     one "array-length*" fun a =>
       match arrayOf s a with

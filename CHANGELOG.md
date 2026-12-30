@@ -60,7 +60,8 @@
     typed array reports a value it does not take before an index out of
     bounds, `(typed-array n 's64)` works, `describe` of an empty typed array
     no longer fails, and a record field that is an array checks its argument
-    with the errors of the Rust host and keeps an array of characters as a string.
+    with the errors of the Rust host and keeps an array of characters as a string. `for`
+    checks its list `(var start end [step])` and refuses `t` and keywords as the variable.
 - **Breaking for other hosts: `KERNEL.md` fixes the width of integers (#821).**
   An integer without a suffix has 64 bits and wraps on every host; arbitrary
   precision is no longer a permitted choice (Part XII, axis 1). Part V

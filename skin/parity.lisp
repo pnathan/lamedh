@@ -279,11 +279,15 @@
 (def $k-texts (lambda (xs)
   (if ($k-null (cdr xs)) (prin1-to-string (car xs))
       (concat (prin1-to-string (car xs)) " vs " ($k-texts (cdr xs))))))
-;; The name of the element type of a typed array. An empty one shows it only in
-;; print.
+;; The name of the element type of a typed array: that of an element, but an
+;; empty one shows it only in print.
 (def $k-elem-type (lambda (a)
-  (let ((shown (car (string-split* (prin1-to-string a) " "))))
-    (car (string-split* (substring shown 14 (string-length* shown)) ">")))))
+  (if (eq (array-length* a) 0)
+      (let ((shown (prin1-to-string a))) (substring shown 14 (- (string-length* shown) 1)))
+      (let ((kind ($kind-of (fetch a 0))))
+        (cond ((eq kind 'integer) "int64")
+              ((eq kind 'float) "float64")
+              (t (string-downcase* (princ-to-string kind))))))))
 ;; The whole-array operations do not take a declared width: they say so before
 ;; anything else that is wrong with the elements.
 (def $k-sized-array-p (lambda (a)

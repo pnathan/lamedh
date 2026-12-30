@@ -86,3 +86,10 @@
  (make-n (list->array (list (typed-array 1 'u8) (list->array (list 5u8))))) (make-n (list->array (list 5))) (make-n (list->array (list (list->array (list 5))))) (make-n (array 1)) (make-n (array 0)) (make-n (typed-array 1 'u8))
  (make-w x) (make-w 5))
 (show (let ((a (typed-array 1 'int64))) (store a 9 'a)) (let ((a (typed-array 1 'float64))) (store a 9 'a)) (let ((a (typed-array 1 'float32))) (store a 9 'a)) (let ((a (typed-array 1 'float32))) (store a 9 1)) (typed-array -1 5) (typed-array 'a 5) (typed-array 1 5) (typed-array 1.0 'zz))
+
+(defstruct-typed nested (a (array (array s64))))
+(defstruct-typed bytes2 (a (array (array byte))))
+(show (make-nested (list->array (list ()))) (make-nested (list->array (list (list->array (list 'z)))))
+      (make-bytes2 (list->array (list (list->array (list 'z))))) (make-nested (list->array (list tx x)))
+      (store (typed-array 1 'u8) 0 "a string that is longer than the sixty characters at which other messages end")
+      (store x 0))
