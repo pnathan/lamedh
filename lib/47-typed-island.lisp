@@ -8,7 +8,8 @@
 ;;; 7b). This file is the FRONT END built on that gate. Given a set of function
 ;;; names it produces a TYPED ISLAND: the largest subset that compiles AS A
 ;;; GROUP -- every member monomorphic over the compileable sub-lattice
-;;; (int64 float64 bool char (array T) struct), every call inside it resolved
+;;; (int64 float64 bool char the declared widths s8..u64 (array T) struct),
+;;; every call inside it resolved
 ;;; to another member or to a function the kernel already has typed, every
 ;;; body operative-free. That set, with each member's resolved signature and
 ;;; frozen body, is a MANIFEST a kernel can compile without doing any
@@ -179,7 +180,8 @@ GUARDED install rebound to its guard, the source that install recorded
 (defun island-annotation-p (form)
   "Is FORM a type in the simple annotation grammar (try_parse_ty_simple)?"
   (cond
-    ((symbolp form) (if (member form '(int64 float64 float32 bool char u8 byte boxed)) t nil))
+    ((symbolp form)
+     (if (member form '(int64 s64 float64 float32 bool char byte u8 s8 s16 u16 s32 u32 u64 boxed)) t nil))
     ((and (consp form) (eq (car form) 'array) (consp (cdr form)) (null (cddr form)))
      (island-annotation-p (cadr form)))
     (t nil)))
@@ -576,12 +578,12 @@ spelled out so a host with no `eval`-time kernel can consume it offline."
 
 (defun island-arg-fits-p (ty x)
   "Would the kernel's membrane accept X for a parameter of surface type TY?
-Mirrors `lispval_to_typed`: INT64 an integer; FLOAT64 a float64 or an integer;
-FLOAT32 a float32 only;
-BOOL anything (truthiness); CHAR a char or an integer 0..255; BOXED anything;
-`(array char)` a string, a typed array, or an array of fitting elements; any
-other `(array T)` a typed array or an array of fitting elements; a struct
-name a record of that brand."
+Mirrors `lispval_to_typed`: INT64 a plain integer; FLOAT64 a float64 or an
+integer; FLOAT32 a float32 only; BOOL anything (truthiness); CHAR a char or
+an integer 0..255; a declared width (S8..U64, #821) a sized value of exactly
+that type and nothing else; BOXED anything; `(array char)` a string, a typed
+array, or an array of fitting elements; any other `(array T)` a typed array
+or an array of fitting elements; a struct name a record of that brand."
   (cond
     ((eq ty 'int64) (eq (integer-type x) 's64))
     ((eq ty 'float64)
@@ -589,6 +591,10 @@ name a record of that brand."
     ((eq ty 'float32) (float32p x))
     ((eq ty 'bool) t)
     ((eq ty 'boxed) t)
+    ;; #821: a sized parameter takes a sized value of exactly its type -- a
+    ;; plain integer, another width, an int64/float64/char value do not fit.
+    ((member ty '(s8 u8 s16 u16 s32 u32 u64))
+     (and ($sized-p x) (eq (integer-type x) ty)))
     ((member ty '(char u8 byte))
      (or (charp x) (and (eq (integer-type x) 's64) (>= x 0) (<= x 255))))
     ((and (consp ty) (eq (car ty) 'array))

@@ -1049,11 +1049,11 @@ impl Cx<'_> {
         let coerces = match bop {
             BinOp::Add | BinOp::Mul => true,
             BinOp::Sub | BinOp::Div => args.len() == 2,
-            // `mod`/`remainder` are arity-pinned to 2 above, so a literal
-            // beside them coerces without any fold-shape question (#821).
-            BinOp::Mod | BinOp::Rem => true,
             _ => false,
         };
+        // Beside a sized operand `mod`/`remainder` take the literal too: they
+        // are integer operations, of exactly two operands (#821).
+        let coerces_sized = coerces || matches!(bop, BinOp::Mod | BinOp::Rem);
         let (mut acc, mut ty) = self.elab(&args[0], scope, max)?;
         self.reject_boxed_arith_cmp(&ty)?;
         // Checking mode: some operand so far is `any`.
@@ -1082,7 +1082,7 @@ impl Cx<'_> {
                     acc = Core::Bin(k, bop, Box::new(acc), Box::new(Self::float_lit(&ft, *n)));
                 }
                 ty = ft;
-            } else if coerces
+            } else if coerces_sized
                 && let Some(n) = lit
                 && let Some(st) = self.sized_ty(&ty)
             {
@@ -1090,7 +1090,7 @@ impl Cx<'_> {
                 // (issue #821); out of range is a definition-time error.
                 self.check_sized_lit(st, n, op)?;
                 tb = Ty::Sized(st);
-            } else if coerces
+            } else if coerces_sized
                 && let Some(st) = self.sized_ty(&tb)
                 && let Some(ns) = lit_prefix.take()
             {
@@ -4814,7 +4814,10 @@ impl Cx<'_> {
             src_u64: self.walk_with(&t, |w| matches!(w, Ty::Sized(crate::sized::IntTy::U64))),
         };
         let integer = self.walk_with(&t, |w| matches!(w, Ty::Int64 | Ty::Sized(_)));
-        if !integer && !(self.checking && self.is_any(&t)) {
+        if self.checking && self.walk_with(&t, |w| matches!(w, Ty::Var(_) | Ty::Any)) {
+            // Its type is not known: only that it is a number.
+            self.infer.borrow_mut().require_numeric(&t)?;
+        } else if !integer {
             return Err(format!(
                 "`{head}` expects an integer operand, got {}",
                 super::ty_name(&self.walk(&t))

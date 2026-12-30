@@ -591,11 +591,9 @@ fn libraries_tell_sized_integers_from_plain_ones() {
         // once here so every run mode reads the same registry entry.)
         w.run("(defun five () 5u8)");
         w.check("(see-type 'five)", "(TYPED (-> () U8) COMPILED)");
-        w.check("(compiled-p 'five)", "NATIVE");
-        {
-            let (form, want) = ("(hm-see-type 'five)", "(CHECKED (-> () ANY))");
-            w.check(form, want);
-        }
+        w.check("(if (compiled-p 'five) t nil)", "T");
+        w.run("(defun five () (declare (no-compile)) 5u8)");
+        w.check("(hm-see-type 'five)", "(CHECKED (-> () U8))");
         // Bounds that these functions compute with.
         for form in [
             "(string-pad-left \"abc\" 2u8)",

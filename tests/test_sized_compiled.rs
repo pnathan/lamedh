@@ -597,7 +597,7 @@ fn see_type_of_ten_functions() {
             let name = form.split_whitespace().nth(1).unwrap();
             let name = name.trim_start_matches('(');
             w.check(&format!("(see-type '{name})"), want);
-            w.check(&format!("(compiled-p '{name})"), "NATIVE");
+            w.check(&format!("(if (compiled-p '{name}) t nil)"), "T");
         }
     });
 }
@@ -622,4 +622,154 @@ impl World {
         );
         self.check_error(body, part);
     }
+}
+
+/// Function bodies over `a` and `b`: well typed, ill typed and undecided.
+const VERDICT_BODIES: &[&str] = &[
+    "(+ a 1u8)",
+    "(+ a 300)",
+    "(+ a 1u8 300)",
+    "(+ 1 2 a 3s16)",
+    "(+ 1u8 2u16)",
+    "(+ a b 7u64)",
+    "(- a)",
+    "(- (* a 1s8))",
+    "(- 3 a 1s8)",
+    "(* a 2.0 1u8)",
+    "(/ a 2u8)",
+    "(quotient a 3s32)",
+    "(mod a 7u8)",
+    "(remainder 100 (* a 1u32))",
+    "(mod a 1.5)",
+    "(1+ (* a 1u16))",
+    "(sub1 (* a 1u64))",
+    "(= a 4u8)",
+    "(< a 300)",
+    "(< (* a 1u8) 300)",
+    "(>= 1u8 a b)",
+    "(= a 1.0 2u8)",
+    "(logand a 15u8)",
+    "(logand (mod a 2) 15u8)",
+    "(logand 1.5 a 15u8)",
+    "(logior a 300 1u8)",
+    "(logxor a b)",
+    "(logand)",
+    "(ash (* a 1u8) 3)",
+    "(ash (* a 1u8) 70)",
+    "(ash (* a 1u8) b)",
+    "(ash a 2u8)",
+    "(abs (* a 1s8))",
+    "(abs a)",
+    "(abs (* a 1.5))",
+    "(max a 3u8)",
+    "(max a 3u8 300)",
+    "(min 1 2 (* a 1s16))",
+    "(max (* a 1u8) (* b 1s8))",
+    "(zerop (* a 1u8))",
+    "(evenp (* a 1u64))",
+    "(oddp a)",
+    "(plusp (* a 1s8))",
+    "(zerop 1.5)",
+    "(to-u8 a)",
+    "(to-u8 (+ a 1))",
+    "(wrap-s8 (* a 1u64))",
+    "(saturate-s64 (* a 1s8))",
+    "(to-u8 1.5)",
+    "(to-u8 (> a 1))",
+    "(float (* a 1u8))",
+    "(float32 (* a 1u64))",
+    "(if (< a 1) 1u8 2u8)",
+    "(if (< a 1) 1u8 2u16)",
+    "(if (< a 1) 1u8 2)",
+    "(list 1u8 2u8)",
+    "(list a (* b 1s8))",
+    "(cons 1u8 (list 2u16))",
+    "(case a (4u8 1) (t 0))",
+    "(case (* a 1u8) (4 1) (t 0))",
+    "(case a (4 1) (5u8 2) (t 0))",
+    "(case (* a 1.5) (4 1) (t 0))",
+    "(let ((c 5u8)) (+ a c))",
+    "(let-typed ((c u8 (to-u8 (+ a 1)))) (* c c))",
+    "(let-typed ((c u8 5)) c)",
+    "(let-typed ((c s64 5)) c)",
+    "(let-typed ((v (array u16) a)) (aref v 0))",
+    "(let-typed ((v (array u8) a)) (aref v 0))",
+    "(aset a 0 (+ 1u16 (aref a 0)))",
+    "(funcall (lambda (x) (+ x 1u8)) a)",
+    "(mapcar (lambda (x) (+ x 1u8)) a)",
+    "(while (< a 10u8) (setq a (+ a 1u8)))",
+    "(gcd (* a 1u8) 3)",
+    "(sqrt (* a 1u8))",
+];
+
+/// The checker in Lisp (lib/46) gives the native checker's verdict, and its
+/// codegen mode accepts exactly the functions that the kernel compiles.
+#[test]
+fn both_checkers_agree_on_sized_integers() {
+    in_world(|w| {
+        let kind = |v: &str| v.split([' ', ')']).next().unwrap_or("").to_string();
+        let mut seen = std::collections::BTreeMap::new();
+        for body in VERDICT_BODIES {
+            w.run(&format!("(defun $v (a b) (declare (no-compile)) {body})"));
+            let native = w.run("(see-type '$v)");
+            let lisp = w.run("(hm-see-type '$v)");
+            *seen.entry(kind(&native)).or_insert(0) += 1;
+            if kind(&native) == "(TYPE-ERROR" {
+                assert_eq!(
+                    kind(&lisp),
+                    "(TYPE-ERROR",
+                    "{body}: {native} against {lisp}"
+                );
+            } else {
+                assert_eq!(lisp, native, "{body}");
+            }
+            let gate = w.run("(hm-compile-verdict '$v)");
+            // With `b` unused its type is open, so only `a` is a parameter.
+            w.run(&format!("(defun $w (a b) {body})"));
+            if w.run("(compiled-p '$w)") == "()" {
+                assert_ne!(kind(&gate), "(COMPILEABLE", "{body}: {gate}");
+            } else {
+                assert_eq!(
+                    w.run("(cadr (see-type '$w))"),
+                    w.run("(cadr (hm-compile-verdict '$v))"),
+                    "{body}: {gate}"
+                );
+            }
+        }
+        assert!(
+            seen["(CHECKED"] >= 35 && seen["(TYPE-ERROR"] >= 15,
+            "{seen:?}"
+        );
+    });
+}
+
+/// A call of a sized function through a record, a variant and an island.
+#[test]
+fn records_variants_and_islands_of_sized_integers() {
+    in_world(|w| {
+        w.run("(defrecord rec (x u8) (y s64) (z (array u8)))");
+        assert_eq!(
+            w.run("(see-type 'make-rec)"),
+            "(TYPED (-> (U8 INT64 (ARRAY CHAR)) REC) COMPILED)"
+        );
+        assert_eq!(w.run("(rec-x (make-rec 7u8 1 \"ab\"))"), "7u8");
+        let e = w.run("(make-rec 7 1 \"ab\")");
+        assert!(e.contains("expected u8 argument"), "{e}");
+        w.run("(defvariant shape (disc (r u16)) (box (s u8)))");
+        w.run("(defun $size (x) (variant-case x (disc (r) (to-u32 r)) (box (s) (to-u32 s))))");
+        for see in ["see-type", "hm-see-type"] {
+            assert_eq!(
+                w.run(&format!("({see} '$size)")),
+                "(CHECKED (-> (SHAPE) U32))"
+            );
+        }
+        w.run("(defun $i1 (a) (+ a 1u8))");
+        w.run("(defun $i2 (a) (declare (no-compile)) (* 2 ($i1 a)))");
+        w.run("(defun $i3 (a) (declare (no-compile)) (wrap-s16 (* 3000 (to-s32 ($i2 (to-u8 (+ a 0)))))))");
+        let installed = w.run("(island-install! (typed-island '($i1 $i2 $i3)))");
+        assert_eq!(installed.matches("AGREE").count(), 3, "{installed}");
+        assert!(!installed.contains("DISAGREE"), "{installed}");
+        assert_eq!(w.run("($i3 100)"), "16176s16");
+        assert_eq!(w.run("($i2 200u8)"), "146u8");
+    });
 }

@@ -22,14 +22,15 @@
   the same wrap-and-flag semantics, `u64` with unsigned operations; a
   mixed-width or sized-vs-int64/float/char function is not compiled (a plain
   `defun` stays interpreted), and a compiled function takes a sized argument
-  only of exactly its type. The portable checker in `lib/46` does not know
-  these types yet. **Breaking for Rust hosts** that match `LispVal` exhaustively: it has
-  the new variants `Sized` and `U64`; use `LispVal::sized` and
+  only of exactly its type. The checker in Lisp (`lib/46-hm-check.lisp`) and typed islands
+  give the same verdicts. Record fields, variants and `declare-type!` take the
+  new names; a record with only such fields has compiled accessors. **Breaking for Rust hosts** that match `LispVal` exhaustively: it has
+  the new variants `Sized` and `U64`, and `jit::Ty` and `jit::Value` have `Sized`; use `LispVal::sized` and
   `LispVal::as_sized`.
 - **Fixed in typed code (#821).** A compiled `case` with integer keys matched
   a float key (`4.0` for `4`); such a function now stays interpreted.
   `(defun* f ((a float64)) (+ a 1))` compiles instead of falling back to an
-  int64 signature. `abs` of a float is no longer reported as a type error.
+  int64 signature. `abs` of a float is no longer reported as a type error by `see-type`.
 
 - **Breaking: errors the kernel raises carry a class, and `handler-case` can
   select by it (#815).** `LispError` gains a `Native(Box<NativeError>)`

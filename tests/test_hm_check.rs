@@ -700,7 +700,7 @@ fn a_wrong_arity_self_call_is_a_type_error() {
 #[test]
 fn let_typed_annotations_use_the_native_annotation_grammar() {
     // F4. LET-TYPED annotations are `src/jit/parse.rs`'s `parse_ty` grammar —
-    // scalars (with `u8`/`byte` naming the byte scalar), struct names, bare
+    // scalars (with `byte` naming the byte scalar), struct names, bare
     // `array`, `(array T)` — and NOT the larger DECLARE-TYPE! grammar.
     let e = env();
     assert_eq!(
@@ -711,7 +711,7 @@ fn let_typed_annotations_use_the_native_annotation_grammar() {
         ev(&e, "(hm-check-expr '(let ((a (array int64) (array 3))) a))"),
         "(CHECKED (ARRAY INT64))"
     );
-    assert_eq!(ev(&e, "(hm-parse-annotation (hm-new-state) 'u8)"), "CHAR");
+    assert_eq!(ev(&e, "(hm-parse-annotation (hm-new-state) 'u8)"), "U8");
     assert_eq!(ev(&e, "(hm-parse-annotation (hm-new-state) 'byte)"), "CHAR");
     // Accepted by DECLARE-TYPE!, rejected as an annotation — both directions
     // of the disagreement this fixes.
