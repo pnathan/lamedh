@@ -1298,38 +1298,30 @@ NIL. One argument only. Mirrors lower_small_numeric in src/jit/elaboration.rs."
   (if (and (consp args) (null (cdr args)))
       (let ((x (car args)))
         (cond
-          ;; zerop/evenp/oddp are integer-only in the evaluator: pin to int64.
+          ;; zerop/evenp/oddp are integer-only in the evaluator: $INTEGER pins to
+          ;; int64, or to the operand's own declared width (#821).
           ((eq head 'zerop)
-           (list 'let-typed (list (list '$lower-arg 'int64 x)) (list '= '$lower-arg 0)))
+           (list 'let-typed (list (list '$lower-arg '$integer x)) (list '= '$lower-arg 0)))
           ((eq head 'plusp) (list '> x 0))
           ((eq head 'minusp) (list '< x 0))
           ((eq head 'onep) (list '= x 1))
           ((member head '(1+ add1)) (list '+ x 1))
           ((member head '(1- sub1)) (list '- x 1))
           ((eq head 'evenp)
-           (list 'let-typed (list (list '$lower-arg 'int64 x))
+           (list 'let-typed (list (list '$lower-arg '$integer x))
                  (list '= (list 'remainder '$lower-arg 2) 0)))
           ((eq head 'oddp)
-           (list 'let-typed (list (list '$lower-arg 'int64 x))
+           (list 'let-typed (list (list '$lower-arg '$integer x))
                  (list 'not (list '= (list 'remainder '$lower-arg 2) 0))))
           (t nil)))
       nil))
 
 (defun hm-elab-form (state tyenv head args)
-  (cond
-    ;; `zerop`/`evenp`/`oddp` of a declared-width operand are typed here: their
-    ;; desugared forms pin the operand to int64, which a declared width never
-    ;; meets (issue #821). Mirrors Cx::elab_sized_predicate.
-    ((and (member head '(zerop evenp oddp)) (consp args) (null (cdr args)))
-     (let ((ta (hm-elab state tyenv (car args))))
-       (if (hm-sized-word-p (hm-walk state ta))
-           'bool
-           (hm-elab state tyenv (hm-lower-small-numeric head args)))))
-    (t (let ((lowered (hm-lower-small-numeric head args)))
-         (cond
-           (lowered (hm-elab state tyenv lowered))
-           ((hm-codegen-p state) (hm-elab-form-codegen state tyenv head args))
-           (t (hm-elab-form-checking state tyenv head args)))))))
+  (let ((lowered (hm-lower-small-numeric head args)))
+    (cond
+      (lowered (hm-elab state tyenv lowered))
+      ((hm-codegen-p state) (hm-elab-form-codegen state tyenv head args))
+      (t (hm-elab-form-checking state tyenv head args)))))
 
 (defun hm-elab-form-checking (state tyenv head args)
   "Cx::elab's dispatch table under `checking: true`."
@@ -1371,9 +1363,13 @@ NIL. One argument only. Mirrors lower_small_numeric in src/jit/elaboration.rs."
     ;; #425: a one-argument float intrinsic on a float32 is float32; on
     ;; anything else it is the declared (-> (any) float64) of 28-types.
     ((and (member head '(sqrt sin cos tan exp log)) (consp args) (null (cdr args)))
-     (if (eq (hm-walk state (hm-elab state tyenv (car args))) 'float32)
-         'float32
-         'float64))
+     (let ((ta (hm-walk state (hm-elab state tyenv (car args)))))
+       (cond
+         ((eq ta 'float32) 'float32)
+         ((hm-sized-word-p ta)
+          (error (concat "`" (princ-to-string head)
+                         "` expects a float or an int64, got " (princ-to-string ta))))
+         (t 'float64))))
     ((eq head 'quote) (hm-elab-quote state args))
     ((eq head 'cond) (hm-elab-cond state tyenv args))
     ((eq head 'case) (hm-elab-case-check state tyenv args))
@@ -1386,6 +1382,11 @@ NIL. One argument only. Mirrors lower_small_numeric in src/jit/elaboration.rs."
     ((hm-elab-scoped-form state tyenv head args) 'any)
     ;; The library's `abs` infers as int64 -> int64; an operand known to be
     ;; another number keeps its own type.
+    ;; A compound operand is bound first, so that it is elaborated once.
+    ((and (eq head 'abs) (consp args) (null (cdr args)) (consp (car args)))
+     (hm-elab-let state tyenv
+                  (list (list (list '$abs-arg (car args))) (list head '$abs-arg))
+                  nil 'let))
     ((and (eq head 'abs) (consp args) (null (cdr args)))
      (let ((ta (hm-walk state (hm-elab state tyenv (car args)))))
        (if (or (hm-sized-word-p ta) (member ta '(float64 float32)))
@@ -2023,13 +2024,18 @@ non-comparable operand kinds are rejected as the evaluator would at runtime."
           ((and (hm-int-literal-p (car args)) (hm-float-kind state tb)
                 (hm-exact-float-literal-p (hm-float-kind state tb) (car args)))
            (setq ta (hm-float-kind state tb)))
-          ;; #821: an integer literal beside a sized operand takes its type;
-          ;; out of range is a definition-time error.
+          ;; #821: an integer literal beside a sized operand takes its type.
+          ;; Out of range it is still compared, by value: well typed, but not
+          ;; compiled.
           ((and (hm-int-literal-p (cadr args)) (hm-sized-word-p (hm-walk state ta)))
-           (hm-check-sized-lit! (hm-walk state ta) (cadr args) op)
+           (if (hm-codegen-p state)
+               (hm-check-sized-lit! (hm-walk state ta) (cadr args) op)
+               nil)
            (setq tb (hm-walk state ta)))
           ((and (hm-int-literal-p (car args)) (hm-sized-word-p (hm-walk state tb)))
-           (hm-check-sized-lit! (hm-walk state tb) (car args) op)
+           (if (hm-codegen-p state)
+               (hm-check-sized-lit! (hm-walk state tb) (car args) op)
+               nil)
            (setq ta (hm-walk state tb))))
         ;; #476: refused BEFORE unify, so no comparison is ever typed over a
         ;; handle whose aliasing makes word equality wrong.
@@ -2297,9 +2303,13 @@ body is elaborated in statement mode (#513). Mirrors Cx::elab_let."
                       (init-env (if (eq form 'let) tyenv inner)))
                   (cond
                     ((and (= (length parts) 3) (symbolp (car parts)))
-                     (let ((d (hm-parse-annotation state (cadr parts)))
-                           (init-ty (hm-elab-init state init-env form i (car args)
-                                                  (caddr parts) (cdr args))))
+                     (let* ((integer (eq (cadr parts) '$integer))
+                            (d (if integer 'int64 (hm-parse-annotation state (cadr parts))))
+                            (init-ty (hm-elab-init state init-env form i (car args)
+                                                   (caddr parts) (cdr args))))
+                       (if (and integer (hm-sized-word-p (hm-walk state init-ty)))
+                           (setq d (hm-walk state init-ty))
+                           nil)
                        (if (or (member i widened) (hm-unifies-p state init-ty d))
                            (setq inner (cons (cons (car parts)
                                                    (if (member i widened) 'any d))

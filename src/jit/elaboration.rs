@@ -643,14 +643,6 @@ impl Cx<'_> {
                     _ => return Err("typed core: call head must be a symbol".to_string()),
                 };
                 let args = &items[1..];
-                // `zerop`/`evenp`/`oddp` of a sized operand build their Core
-                // directly (issue #821): their desugared forms pin the
-                // operand to int64, which a declared width never meets.
-                if matches!(head.as_str(), "ZEROP" | "EVENP" | "ODDP")
-                    && let Some(res) = self.elab_sized_predicate(&head, args, scope, max)?
-                {
-                    return Ok(res);
-                }
                 // Small numeric predicates/successors lower to their Core
                 // equivalent before dispatch (#427), in both modes.
                 if let Some(d) = lower_small_numeric(&head, args) {
@@ -791,6 +783,15 @@ impl Cx<'_> {
                     "ABS" if !self.checking => self.elab_abs(args, scope, max),
                     // The library's `abs` infers as int64 -> int64; an operand
                     // known to be another number keeps its own type.
+                    // A compound operand is bound first, so that it is
+                    // elaborated once.
+                    "ABS" if args.len() == 1 && matches!(args[0], LispVal::Cons(_)) => {
+                        let v = synth_symbol("$ABS-ARG");
+                        let binding = LispVal::list(vec![v.clone(), args[0].clone()]);
+                        let call = LispVal::list(vec![items[0].clone(), v]);
+                        let form = vec![LispVal::list(vec![binding]), call];
+                        self.elab_let("LET", &form, false, scope, max)
+                    }
                     "ABS" if args.len() == 1 => {
                         let t = self.elab(&args[0], scope, max)?.1;
                         let t = self.walk(&t);
@@ -919,10 +920,15 @@ impl Cx<'_> {
                         if self.checking && args.len() == 1 =>
                     {
                         let (_, t) = self.elab(&args[0], scope, max)?;
-                        let rt = if self.walk(&t) == Ty::Float32 {
-                            Ty::Float32
-                        } else {
-                            Ty::Float64
+                        let rt = match self.walk(&t) {
+                            Ty::Float32 => Ty::Float32,
+                            Ty::Sized(t) => {
+                                return Err(format!(
+                                    "`{head}` expects a float or an int64, got {}",
+                                    t.suffix()
+                                ));
+                            }
+                            _ => Ty::Float64,
                         };
                         Ok((Core::LitI(0), rt))
                     }
@@ -1229,13 +1235,18 @@ impl Cx<'_> {
             && let Some(st) = self.sized_ty(&ta)
         {
             // An integer literal beside a sized operand takes its type
-            // (issue #821); out of range is a definition-time error.
-            self.check_sized_lit(st, n, op)?;
+            // (issue #821). Out of range it is still compared, by value: well
+            // typed, but not compiled.
+            if !self.checking {
+                self.check_sized_lit(st, n, op)?;
+            }
             (b, tb) = (Core::LitI(n), Ty::Sized(st));
         } else if let Some(n) = Self::int_literal(&args[0])
             && let Some(st) = self.sized_ty(&tb)
         {
-            self.check_sized_lit(st, n, op)?;
+            if !self.checking {
+                self.check_sized_lit(st, n, op)?;
+            }
             (a, ta) = (Core::LitI(n), Ty::Sized(st));
         }
         // #476: reject before unify/resolve so no `Core::Cmp` is ever built
@@ -1784,7 +1795,13 @@ impl Cx<'_> {
             // Two binding shapes: `(name type init)` pins the type explicitly,
             // `(name init)` leaves it to be inferred from the initializer
             // (issue #135 — the one surface-compatible inferable position).
+            let mut integer = false;
             let (name, declared, init) = match parts.as_slice() {
+                // The operand of `lower_small_numeric`.
+                [LispVal::Symbol(n), ty, init] if is_sym(ty, "$INTEGER") => {
+                    integer = true;
+                    (n.borrow().name.clone(), Some(Ty::Int64), init)
+                }
                 [LispVal::Symbol(n), declared_ty, init] => {
                     let mut infer = self.infer.borrow_mut();
                     let ty = parse_ty(declared_ty, &mut infer, self.structs)
@@ -1811,6 +1828,7 @@ impl Cx<'_> {
             // variable that the initializer constrains — the inference path.
             let ty = match declared {
                 _ if widened.contains(&writes.len()) => Ty::Any,
+                _ if integer && self.sized_ty(&init_ty).is_some() => self.walk(&init_ty),
                 Some(d) => {
                     if self.unify(&init_ty, &d).is_err() {
                         return Err(format!(
@@ -4753,43 +4771,6 @@ impl Cx<'_> {
         Ok((Core::Let(slot, Box::new(xc), Box::new(sel)), rt))
     }
 
-    /// `zerop`/`evenp`/`oddp` of an operand of a declared width (issue #821):
-    /// the desugared forms pin the operand to `int64`, so a sized operand
-    /// builds its Core here — the remainder is the operand's kind, narrowed
-    /// back for the widths up to 32 bits. `Ok(None)` when the operand is not
-    /// sized (or the arity is not one): the ordinary desugar runs instead.
-    fn elab_sized_predicate(
-        &self,
-        head: &str,
-        args: &[LispVal],
-        scope: &mut Scope,
-        max: &mut usize,
-    ) -> Result<Option<(Core, Ty)>, String> {
-        let [arg] = args else { return Ok(None) };
-        let (c, t) = self.elab(arg, scope, max)?;
-        let Some(st) = self.sized_ty(&t) else {
-            return Ok(None);
-        };
-        let k = Self::sized_kind(st);
-        let core = match head {
-            "ZEROP" => Core::Cmp(k, CmpOp::Eq, Box::new(c), Box::new(Core::LitI(0))),
-            "EVENP" | "ODDP" => {
-                let rem = Self::narrow_sized(
-                    st,
-                    Core::Bin(k, BinOp::Rem, Box::new(c), Box::new(Core::LitI(2))),
-                );
-                let even = Core::Cmp(k, CmpOp::Eq, Box::new(rem), Box::new(Core::LitI(0)));
-                if head == "EVENP" {
-                    even
-                } else {
-                    Core::Not(Box::new(even))
-                }
-            }
-            _ => return Ok(None),
-        };
-        Ok(Some((core, Ty::Bool)))
-    }
-
     /// `to-T`/`wrap-T`/`saturate-T` of an int64 or sized operand (issue
     /// #821). Codegen emits `Core::IntConv` — the range-checked `to-T`
     /// reports the evaluator's own out-of-range error (which names the
@@ -5469,10 +5450,11 @@ fn lower_small_numeric(head: &str, args: &[LispVal]) -> Option<LispVal> {
         LispVal::list(v)
     };
     // `zerop`/`evenp`/`oddp` error on a float in the evaluator, so the operand
-    // is pinned to int64: `(let-typed (($P int64 x)) ...)`.
+    // is pinned to int64, or to its own declared width (#821), by the
+    // binding type `$INTEGER`: `(let-typed (($P $INTEGER x)) ...)`.
     let pin = |body: &dyn Fn(LispVal) -> LispVal| {
         let v = sym("$LOWER-ARG");
-        let binding = LispVal::list(vec![v.clone(), sym("INT64"), x.clone()]);
+        let binding = LispVal::list(vec![v.clone(), sym("$INTEGER"), x.clone()]);
         call("LET-TYPED", vec![LispVal::list(vec![binding]), body(v)])
     };
     let x = x.clone();

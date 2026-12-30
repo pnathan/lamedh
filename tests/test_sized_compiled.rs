@@ -42,29 +42,44 @@ impl World {
         assert_eq!(self.agree(body), want, "{body}");
     }
 
-    /// `(list ($i x y) ($c x y) ($s x y) (with-fuel 1000000 ($c x y)))` — the
-    /// interpreted, compiled, `defun*` and metered editions of the same call
-    /// with `x`/`y` as *arguments* (nothing folds) — plus the OVERFLOW flag,
-    /// all in every run mode.
-    fn check_editions(&self, x: &str, y: &str) -> String {
-        let call = format!(
-            "(list ($i {x} {y}) ($c {x} {y}) ($s {x} {y}) (with-fuel 1000000 ($c {x} {y})))"
-        );
-        self.agree(&format!(
-            "(progn (clear-all-flags) (let ((r {call})) (list r (flag-set-p 'overflow))))"
-        ))
+    /// Runs each of `calls` with a clear `OVERFLOW` flag, asserts that all
+    /// give the same outcome, and returns it: `(value flag)`, where the value
+    /// of a call that signals an error is the class of the error.
+    fn editions(&self, calls: &[String]) -> String {
+        let runs: Vec<String> = calls
+            .iter()
+            .map(|call| {
+                format!(
+                    "(progn (clear-all-flags) \
+                     (let ((r (handler-case {call} (error (e) (error-class e))))) \
+                     (list r (flag-set-p 'overflow))))"
+                )
+            })
+            .collect();
+        let got: Vec<String> = runs.iter().map(|run| self.run(run)).collect();
+        for (call, value) in calls.iter().zip(&got) {
+            assert_eq!(value, &got[0], "{call} against {}", calls[0]);
+        }
+        got[0].clone()
     }
 
-    /// The four editions of the current `$i`/`$c`/`$s` agree on a specific
-    /// expected value and flag.
+    /// The interpreted, compiled, `defun*` and metered editions of the current
+    /// `$i`/`$c`/`$s` agree on the arguments `args`, which are not constants
+    /// in the body, so that nothing folds.
+    fn check_editions(&self, args: &str) -> String {
+        self.editions(&[
+            format!("($i {args})"),
+            format!("($c {args})"),
+            format!("($s {args})"),
+            format!("(with-fuel 1000000 ($c {args}))"),
+        ])
+    }
+
+    /// The four editions give `want` and leave the flag as `overflow` says.
     fn check_value(&self, x: &str, y: &str, want: &str, overflow: bool) {
         let flag = if overflow { "T" } else { "()" };
-        let got = self.check_editions(x, y);
-        assert_eq!(
-            got,
-            format!("(({want} {want} {want} {want}) {flag})"),
-            "{x} {y}"
-        );
+        let got = self.check_editions(&format!("{x} {y}"));
+        assert_eq!(got, format!("({want} {flag})"), "{x} {y}");
     }
 
     /// Define the interpreted (`$i`), compiled (`$c`) and `defun*` (`$s`)
@@ -102,8 +117,8 @@ fn edges(ty: IntTy) -> Vec<String> {
         .collect()
 }
 
-/// The arithmetic table for one width: every ordered pair of edge values (no
-/// zero divisor) through `+ - * / quotient remainder mod` and the six
+/// The arithmetic table for one width: every ordered pair of edge values, zero
+/// divisors included, through `+ - * / quotient remainder mod` and the six
 /// comparisons, each in all four editions plus the flag.
 fn table_for(ty: IntTy) {
     in_world(move |w| {
@@ -111,10 +126,7 @@ fn table_for(ty: IntTy) {
             w.define_op(ty, op, ty.suffix());
             for x in edges(ty) {
                 for y in edges(ty) {
-                    if matches!(op, "/" | "quotient" | "remainder" | "mod") && y.starts_with('0') {
-                        continue;
-                    }
-                    w.check_editions(&x, &y);
+                    w.check_editions(&format!("{x} {y}"));
                 }
             }
         }
@@ -122,7 +134,7 @@ fn table_for(ty: IntTy) {
             w.define_op(ty, op, "bool");
             for x in edges(ty) {
                 for y in edges(ty) {
-                    w.check_editions(&x, &y);
+                    w.check_editions(&format!("{x} {y}"));
                 }
             }
         }
@@ -193,13 +205,8 @@ fn spot_values_match_the_interpreter() {
         w.run("(defun $i (a) (declare (no-compile)) (ash a 4))");
         w.run("(defun-typed ($c u8) ((a u8)) (ash a 4))");
         w.run("(defun* $s ((a u8)) u8 (ash a 4))");
-        let call = |x: &str| {
-            w.agree(&format!(
-                "(progn (clear-all-flags) (let ((r (list ($i {x}) ($c {x}) ($s {x}) (with-fuel 1000000 ($c {x}))))) (list r (flag-set-p 'overflow))))"
-            ))
-        };
-        assert_eq!(call("16u8"), "((0u8 0u8 0u8 0u8) T)"); // 256 wraps to 0, flag
-        assert_eq!(call("15u8"), "((240u8 240u8 240u8 240u8) ())");
+        assert_eq!(w.check_editions("16u8"), "(0u8 T)"); // 256 wraps to 0, flag
+        assert_eq!(w.check_editions("15u8"), "(240u8 ())");
         // Predicates and abs. (signum and lognot are refused: they are not
         // compiled even for int64 today.)
         w.check_error(
@@ -223,10 +230,7 @@ fn spot_values_match_the_interpreter() {
             ));
             assert_ne!(w.run("(compiled-p '$c)"), "()", "{op} not compiled");
             for x in edges(IntTy::S8) {
-                let call = format!(
-                    "(progn (clear-all-flags) (let ((r (list ($i {x}) ($c {x}) ($s {x}) (with-fuel 1000000 ($c {x}))))) (list r (flag-set-p 'overflow))))"
-                );
-                w.agree(&call);
+                w.check_editions(&x);
             }
         }
     });
@@ -242,9 +246,8 @@ fn wrap_loop_many_times() {
         w.run("(defun-typed ($c u16) () (let ((i 0u16) (s 0u16)) (while (< i 10000u16) (setq s (+ s 255u16)) (setq i (+ i 1u16))) s))");
         w.run("(defun* $s () u16 (let ((i 0u16) (s 0u16)) (while (< i 10000u16) (setq s (+ s 255u16)) (setq i (+ i 1u16))) s))");
         assert_ne!(w.run("(compiled-p '$c)"), "()");
-        let call = "(progn (clear-all-flags) (let ((r (list ($i) ($c) ($s) (with-fuel 1000000 ($c))))) (list r (flag-set-p 'overflow))))";
-        let got = w.agree(call);
-        assert!(got.ends_with(" T)"), "wrap loop did not flag: {got}");
+        // 10000 * 255 = 2550000 = 38 * 65536 + 59632.
+        assert_eq!(w.check_editions(""), "(59632u16 T)");
     });
 }
 
@@ -740,6 +743,28 @@ fn both_checkers_agree_on_sized_integers() {
             seen["(CHECKED"] >= 35 && seen["(TYPE-ERROR"] >= 15,
             "{seen:?}"
         );
+    });
+}
+
+/// Checking and compiling an operand once, not twice at each level: these took
+/// minutes when nested calls were elaborated twice.
+#[test]
+fn nested_numeric_calls_compile_in_linear_time() {
+    in_world(|w| {
+        let nest = |open: &str, close: &str| format!("{}x{}", open.repeat(60), close.repeat(60));
+        for (body, want) in [
+            (nest("(abs ", ")"), "3"),
+            (nest("(if (zerop ", ") 1 2)"), "2"),
+            (nest("(if (evenp ", ") 1 2)"), "2"),
+        ] {
+            w.run(&format!("(defun $n (x) {body})"));
+            assert_ne!(w.run("(compiled-p '$n)"), "()", "{body}");
+            let got = w.run("($n -3)");
+            assert!(got == want || got == "1", "{body}: {got}");
+            w.run(&format!("(defun $m (x) (declare (no-compile)) {body})"));
+            assert_eq!(w.run("($m -3)"), got, "{body}");
+            assert_eq!(w.run("(hm-see-type '$m)"), "(CHECKED (-> (INT64) INT64))");
+        }
     });
 }
 
