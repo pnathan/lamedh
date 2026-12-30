@@ -229,6 +229,36 @@ fn deep_data_at_the_end_of_the_stack_does_not_abort() {
     }
 }
 
+/// The stack can run out between the check of an `eval` frame and the
+/// compilation of the form it evaluates; that was an endless loop. The end is
+/// met at 40 different places of a frame.
+#[test]
+fn eval_ends_wherever_the_stack_runs_out() {
+    let out = run(format!(
+        "(set-eval-depth-limit! {LIMIT})
+(defun ev (n) (declare (no-compile)) (if (= n 0) 0 (+ 1 (eval (list 'ev (- n 1))))))
+(defun pad (k) (declare (no-compile))
+  (if (= k 0) (ev {DEPTH}) (let ((x (pad (- k 1)))) (+ x 1))))
+(setq caught 0)
+(dotimes (k 40) (handler-case (pad k) (resource-exhausted (e) (setq caught (+ caught 1)))))
+caught"
+    ));
+    assert_eq!(out, "40");
+}
+
+/// A macro expander inside 10,000 nested forms may evaluate: the forms around
+/// its call do not count as the nesting of what it evaluates.
+#[test]
+fn a_macro_deep_in_a_form_can_evaluate() {
+    for depth in [9_997, 9_998, 9_999, 10_000, 12_000] {
+        let nested = format!("{}(m){}", "(+ 0 ".repeat(depth), ")".repeat(depth));
+        let out = run(format!(
+            "(defmacro m () (handler-case (eval '(+ 1 2)) (error (e) ''wrong))) {nested}"
+        ));
+        assert_eq!(out, "3", "depth {depth}");
+    }
+}
+
 /// Comparing two separate deep values where the stack has just run out: the
 /// probe runs in the handlers 1, 20, 400 and 3,000 levels above the failure.
 #[test]

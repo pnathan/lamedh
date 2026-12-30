@@ -717,12 +717,17 @@ pub fn eval_depth_limit() -> usize {
 #[inline(always)]
 pub(super) fn check_stack() -> Result<(), LispError> {
     if crate::stack::exhausted() {
-        return Err(LispError::native(
-            crate::ConditionClass::ResourceExhausted,
-            crate::stack::EXHAUSTED_MESSAGE.to_string(),
-        ));
+        return Err(stack_error());
     }
     Ok(())
+}
+
+#[cold]
+pub(super) fn stack_error() -> LispError {
+    LispError::native(
+        crate::ConditionClass::ResourceExhausted,
+        crate::stack::EXHAUSTED_MESSAGE.to_string(),
+    )
 }
 
 /// RAII guard that bumps the recursion depth on entry to `eval` and restores it
