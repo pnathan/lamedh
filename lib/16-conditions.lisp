@@ -17,9 +17,13 @@
   (list '$hyg-car (list 'errorset (list 'quote (cons 'progn body)))))
 
 ;; HANDLER-CASE is a kernel special form (it binds the handler variable to the
-;; first-class condition value — a LispVal::Error — which a Lisp macro over
-;; ERRORSET cannot recover). See evaluator.rs and lib/16 docs. Signature:
-;;   (handler-case expr (error (var) handler-body...))
+;; first-class condition value — a LispVal::Error or a signalled record —
+;; which a Lisp macro over ERRORSET cannot recover). See evaluator.rs and
+;; lib/16 docs. Signature (#815):
+;;   (handler-case expr (head (var) handler-body...) ...)
+;; Heads ERROR/CONDITION/T match every condition, a record brand matches
+;; that brand, a protocol name matches a clean instance; clauses are tried
+;; in order and the first match runs.
 
 ;;; ------------------------------------------------------------------
 ;;; Restarts (build-order #1, 2026-07-13): the recovery half of the

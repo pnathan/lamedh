@@ -333,6 +333,13 @@ named protocol."
   (every (lambda (p) (eq (cdr ($implements-status type p)) 'instance))
          protocols))
 
+(defun $condition-implements-p (condition head)
+  "T when HEAD names a protocol and CONDITION's type has a clean instance
+of it (IMPLEMENTS-P semantics). The HANDLER-CASE clause matcher calls
+this as a global (#815); a world without this library leaves it
+unbound, and protocol heads then never match."
+  (implements-p ($protocol-type-key condition) head))
+
 (defun implements! (type &rest protocols)
   "Assert TYPE implements every named protocol: returns the per-protocol
 report ((protocol . status)...) or errors naming the failures."

@@ -227,6 +227,10 @@ pub(super) fn apply_error_op(
             if let LispVal::Error(_) = &args[0] {
                 return Err(LispError::Signaled(Box::new(args[0].clone())));
             }
+            if let LispVal::Struct(_) = &args[0] {
+                // (error record) signals the record itself (#815).
+                return Err(LispError::Signaled(Box::new(args[0].clone())));
+            }
             let message = match &args[0] {
                 LispVal::String(s) => (**s).clone(),
                 other => crate::printer::print(other),

@@ -1,5 +1,25 @@
 # v0.6.0 — unreleased
 
+- **Breaking: `handler-case` takes several clauses and matches on the head (#815).**
+  `(handler-case expr (head (var) body...) ...)` now tries its clauses in
+  order and runs the first that matches: heads `error`, `condition` and `t`
+  match every condition; the name of a record type matches a condition that
+  is a record of that brand; the name of a protocol matches when the
+  condition's type has a clean instance of it (via the global
+  `$condition-implements-p` in `lib/29-protocols.lisp`, looked up as a
+  global so a local variable of that name is never called; in a world
+  without the library protocol heads never match). Any other head never
+  matches — previously the head was ignored and one clause caught
+  everything. With no matching clause the original error propagates
+  unchanged (native errors stay `LispError::Generic`, signalled ones keep
+  their value, and the backtrace is captured only when a clause was chosen).
+  `(error RECORD)` now signals the record itself; `error-message` of such a
+  bound record is its `princ` printed form, `error-data` is the record
+  itself, and `error-p` stays false for it. Core elaboration
+  (`lib/48-elaborate.lisp`) keeps the `(handle ...)` term only for one
+  clause whose head is `error`/`condition`/`t`; every other handler-case is
+  `elaborate: unsupported form`.
+
 - **Breaking: `eq` is identity for every heap value (#816).** `eq` is now
   true for the same object — cons, string, array, hash table, record, error,
   closure, macro, fexpr, operative, environment, handle — compared by pointer

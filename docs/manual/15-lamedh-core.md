@@ -218,7 +218,7 @@ clause head is ignored. A `throw` with no matching `catch` is not an
 error: it passes through `handle`.
 
 ```lisp
-(handler-case (car 1) (foo (e) 'caught))
+(handler-case (car 1) (error (e) 'caught))
 ; => CAUGHT
 ```
 
