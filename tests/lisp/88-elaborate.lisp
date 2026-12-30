@@ -251,9 +251,8 @@
 
 (deftest elaborate-unsupported-forms-still-signal
   ;; special forms this file does not elaborate yet are NOT dispatched (#905)
-  (assert-equal ($elab-err '(defexpr f (a) a)) "elaborate: unsupported form")
-  (assert-equal ($elab-err '(if 1 (macro (a) a) 3)) "elaborate: unsupported form")
-  (assert-equal ($elab-err '(fexpr (a) a)) "elaborate: unsupported form"))
+  (assert-equal ($elab-err '(macro (a) a)) "elaborate: unsupported form")
+  (assert-equal ($elab-err '(if 1 (macro (a) a) 3)) "elaborate: unsupported form"))
 
 (defun $elab-lam-err (params)
   ($elab-err (list 'lambda params 1)))
@@ -1365,7 +1364,7 @@
   (assert-equal (elaborate '(let ((car (lambda (x) 9))) (car 1)))
                 '(let ((car (lambda (x) (quote 9)))) (dispatch (lex 0 0) 1)))
   ;; special forms are recognised by name even when shadowed (reference, Lean)
-  (assert-equal ($elab-err '(lambda (fexpr) (fexpr (a) a))) "elaborate: unsupported form"))
+  (assert-equal ($elab-err '(lambda (macro) (macro (a) a))) "elaborate: unsupported form"))
 
 ;; Every elaborated application is a well-formed Core term.
 (deftest elaborate-applications-are-core-terms
@@ -2423,7 +2422,7 @@
 
 (deftest core-eval-r3-review-fixes
   ;; an elaborator refusal inside an evaluated form is not a program error
-  (assert-true (starts-with-p ($ce3-form-err '(handler-case (eval '(defexpr mm () 1)) (error (c) 'caught)))
+  (assert-true (starts-with-p ($ce3-form-err '(handler-case (eval '(macro () 1)) (error (c) 'caught)))
                               "elaborate:"))
   ;; a frame that grows while letrec fills it keeps later writes
   (assert-equal (core-eval '(letrec ((a (seq (prim environment-define (quote z) (quote 1) (prim the-environment))

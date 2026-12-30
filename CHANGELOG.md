@@ -427,9 +427,27 @@
 
 - **The Core elaborator takes `while`, `for`, `function`, quasiquote and
   `defmacro` (#811).** `(require 'elaborate)` turns them into Core terms that
-  `core-eval` runs. `defexpr`, `macro` and `fexpr` are still refused. A macro
-  used in the same form that defines it is refused too. `core-eval` now runs a
-  call in tail position to a Core closure in constant stack.
+  `core-eval` runs. A macro used in the same form that defines it is refused
+  too. `core-eval` now runs a call in tail position to a Core closure in
+  constant stack.
+
+- **The Core elaborator takes `fexpr` and `defexpr` (#811).** `(fexpr (P...)
+  body...)` elaborates to a `vau` whose environment parameter is `#ignore`:
+  the body runs in a fresh child of the definition environment and cannot
+  reach the caller's. One parameter binds the whole unevaluated operand
+  list; any other number of parameters requires exactly that many operands,
+  checked before anything is bound with the reference's own error
+  (`fexpr: expected N arguments, got M`), and binds each parameter to a
+  `car`/`cdr` chain of the operand list. `defexpr` is the root-frame
+  definition of that `vau` (docstring checked and dropped, as `def`'s);
+  off the root it is `unsupported form`, as `def` is. `macro` stays
+  `unsupported form`: Core has no macro value. The operand symbol the derived
+  `vau` binds is a fresh uninterned symbol, so no name in the body can capture
+  it. A fexpr of other than one parameter uses the host's `length`, `concat`
+  and `prin1-to-string` to word the arity error, so its term is outside the
+  D3 Core subset; the one-parameter fexpr is not. The printed form, `describe`
+  and `see-source` of the derived value show a `vau`, not a `fexpr`, and a
+  named call's arity error names `fexpr`, not the called symbol.
 
 - **`wrap`, `unwrap` and `#ignore`; tail calls through `eval`, `funcall` and
   `apply` (#776).** `(wrap operative)` makes a function that evaluates its

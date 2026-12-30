@@ -272,8 +272,8 @@ How to read the tables:
   `(lex depth index)`: depth counts frames outward, index is the position
   in that frame.
 - "Derived forms" above is the design (D1, D2); this section is the current
-  state. `defexpr`, `macro` and `fexpr` are derived there but not yet
-  elaborated, and signal `elaborate: unsupported form`.
+  state. `macro` is derived there but not elaborated: Core has no macro
+  value, so it signals `elaborate: unsupported form`.
 - Tag rows are keyed by the 40 `SpecialForm` tags of
   [`core-inventory.md`](core-inventory.md); the test requires the tag set
   here to equal the enum and the inventory table. A tag may have several
@@ -330,7 +330,7 @@ How to read the tables:
 | `Define` | `(define (quote ((a 1))))` | `(seq (set! (global a) (quote 1)) (quote (a)))` | The pair list may be quoted. |
 | `Define` | `(define ())` | `(quote nil)` | No pairs: `nil`. |
 | `Define` | `(lambda () (define ((a 1))))` | `error: elaborate: unsupported form (define binds in the current frame` | Non-root, as `def`. |
-| `Defexpr` | `(defexpr f (a) a)` | `error: elaborate: unsupported form` | Not yet elaborated. |
+| `Defexpr` | `(defexpr f (a) a)` | `(seq (set! (global f) (vau (g1 #ignore) (let ((a (lex 0 0))) (lex 0 0)))) (quote f))` | A docstring is dropped. Root frame only, like `def`. |
 | `Defmacro` | `(defmacro m (a) a)` | `(app (global $elab-define-macro) (quote (defmacro m (a) a)))` | Core has no macro value: the term defines the host macro when it runs, and a later `elaborate` call expands it. Root frame only. Outside the Core subset. This does not decide #814. |
 | `Defmacro` | `(progn (defmacro m (a) a) (m 1))` | `error: elaborate: unsupported form (a macro used in the same form that defines it)` | The macro does not exist yet when the use is elaborated. |
 | `DefunTyped` | `(defun-typed (f int64) ((x int64)) x)` | see [the `defun` expansion](#the-defun-expansion) | The annotations are dropped; the term is that of `(defun f (x) x)`. |
@@ -365,8 +365,9 @@ How to read the tables:
 | `Let` | `(let ((x 1)))` | `error: elaborate: let/let* requires a binding list and at least one body form` | A body form is required, as in the reference. |
 | `LetStar` | `(let* ((x 1) (y x)) y)` | `(let ((x (quote 1))) (let ((y (lex 0 0))) (lex 0 0)))` | Nested single-binding `let`s. `(let* () 1)` is `(let () (quote 1))`. See the departures below. |
 | `LetStar` | `(let* ((*d* 1) (y 2)) y)` | `(dynbind (((dyn *d*) (quote 1))) (let ((y (quote 2))) (lex 0 0)))` | A dynamic binder is a single-binder `dynbind`; no frame. |
-| `Macro` | `(macro (a) a)` | `error: elaborate: unsupported form` | Not yet elaborated. |
-| `Fexpr` | `(fexpr (a) a)` | `error: elaborate: unsupported form` | Not yet elaborated. |
+| `Macro` | `(macro (a) a)` | `error: elaborate: unsupported form` | Core has no macro value. |
+| `Fexpr` | `(fexpr (a) a)` | `(vau (g1 #ignore) (let ((a (lex 0 0))) (lex 0 0)))` | One parameter binds the whole operand list. |
+| `Fexpr` | `(fexpr (a b) b)` | `(vau (g1 #ignore) (if (prim = (prim length (lex 0 0)) (quote 2)) (let ((a (prim car (lex 0 0))) (b (prim car (prim cdr (lex 0 0))))) (lex 0 1)) (prim error (prim concat (quote "fexpr: expected 2 arguments, got ") (prim prin1-to-string (prim length (lex 0 0)))))))` | Any other number of parameters takes exactly that many operands. The message names `fexpr` where the reference names the called symbol. Outside the Core subset. |
 | `Vau` | `(vau (o e) o)` | `(vau (o e) (lex 0 0))` | `o` is `(lex 0 0)` and `e` is `(lex 0 1)`. `$vau` is the same tag and term. |
 | `Vau` | `(vau (o e) 1 2)` | `(vau (o e) (seq (quote 1) (quote 2)))` | Body as for `lambda`. |
 | `Vau` | `(vau (o) o)` | `error: elaborate: vau parameter list must have exactly two symbols` | Exactly two distinct symbols: operands and environment. |
