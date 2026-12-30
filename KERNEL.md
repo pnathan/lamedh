@@ -1200,18 +1200,20 @@ primitives of Parts II–VI; a host that gets this list right and loads
 
 ## Part VIII — The condition system
 
-**A condition is a value with exactly two fields, and there is no
-taxonomy.** `(make-error message [data])` builds a first-class condition
+**A condition is a two-field condition value or a record.**
+`(make-error message [data])` builds a first-class condition
 value: `message` is a string (any other value is converted with the Part
 III printer, so `(make-error 'sym)` has message `"SYM"`); `data` is any
 single value, `Nil` if omitted; further arguments are ignored. `(error-p
-v)`, `(error-message c)`, `(error-data c)` inspect it. There is no type
-tag, no class hierarchy, and no `DEFINE-CONDITION`-style extension at
-either the native or the library level.
+v)`, `(error-message c)`, `(error-data c)` inspect it. A program defines a
+condition type of its own with `DEFRECORD` and signals an instance. There is
+no class hierarchy: a group of condition types is a protocol.
 
 **Signalling.** `(error)` signals a condition with message `"Error"` and
 `Nil` data; `(error c)` where `c` is a condition value re-signals it
-unchanged; `(error message [data] ...)` signals `(make-error message
+unchanged; `(error r)` where `r` is a record signals the record itself, for
+which `ERROR-P` is `Nil`, `ERROR-MESSAGE` is its printed form and
+`ERROR-DATA` is `r`; `(error message [data] ...)` signals `(make-error message
 data)` (only the first extra argument is data). A native failure inside a
 primitive or special form (unbound variable, wrong argument count, type
 error, division by zero, index out of range, recursion bound, fuel
@@ -1220,23 +1222,29 @@ only a message; the moment a handler observes it, it is converted to a
 condition value with that message and `Nil` data, so **handlers see one
 uniform two-field value** regardless of origin.
 
-**`HANDLER-CASE` catches every condition unconditionally.**
-`(handler-case expr (head (var) handler-body...))` takes exactly two
-operands: the protected form and **one** clause. The clause's `head`
-symbol is **not inspected** (`error` by convention; any symbol works);
-its second element is a list whose first symbol, if present, is bound to
-the condition. If `expr` returns normally its value is returned. If a
-condition or native error is raised anywhere in `expr`'s dynamic extent,
-control unwinds to the `HANDLER-CASE`, a fresh child environment binds
-`var` to the condition value, and the handler body forms are evaluated in
-order (non-tail), the last value being the result. There is no second
-clause and no type specifier: "catch this kind but not that kind" is not
-an operation the language provides, and a program distinguishes causes by
-inspecting the message or data by convention. **This is a scoping fact
-about the language, not a gap left open**: `lib/16-conditions.lisp`'s
-`RESTART-CASE`/`HANDLER-BIND`/`INVOKE-RESTART` layer is built entirely on
-`HANDLER-CASE`, `CATCH`/`THROW`, dynamic variables, and `ERRORSET`, and
-adds no typing.
+**`HANDLER-CASE` selects a clause.**
+`(handler-case expr (head (var) handler-body...) ...)` takes the protected
+form and one or more clauses. If `expr` returns normally its value is
+returned. If a condition or native error is raised anywhere in `expr`'s
+dynamic extent, the clauses are tried in order, and the first whose `head`
+matches the condition is chosen:
+
+- `ERROR`, `CONDITION` or `T` matches every condition;
+- the name of a record type matches a record of that brand;
+- the name of a protocol matches a condition whose type implements it;
+- any other head matches nothing.
+
+The first rule wins over a record type or protocol of the same name. When a
+clause is chosen, control unwinds to the `HANDLER-CASE`, a fresh child
+environment binds `var` (the first symbol of the clause's second element, if
+present) to the condition value, and the handler body forms are evaluated in
+order (non-tail), the last value being the result. An error in the handler
+body is not caught by the other clauses. When no clause matches, the condition
+propagates unchanged, as if the `HANDLER-CASE` were not there. The protocol
+rule needs the library that defines protocols; without it such a head matches
+nothing. `lib/16-conditions.lisp`'s `RESTART-CASE`/`HANDLER-BIND`/
+`INVOKE-RESTART` layer is built on `HANDLER-CASE`, `CATCH`/`THROW`, dynamic
+variables, and `ERRORSET`; it does not select by type.
 
 **`ERRORSET` is a kernel primitive (a builtin function, not a special
 form).** `(errorset form [ignored])` evaluates the *value* `form` (so

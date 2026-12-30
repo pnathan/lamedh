@@ -551,6 +551,17 @@ pub(crate) fn bt_depth() -> usize {
     BT_CTL.with(|c| ctl_len(c.get()))
 }
 
+/// Drop the frames above `depth` without reporting them.
+pub(crate) fn bt_truncate(depth: usize) {
+    BT_CTL.with(|c| {
+        let v = c.get();
+        if ctl_len(v) > depth {
+            BT_STACK.with(|s| s.borrow_mut().truncate(depth));
+            c.set(ctl_pack(depth, ctl_base(v)));
+        }
+    });
+}
+
 /// Trampoline entry: open a frame slot. Returns the token to pass to
 /// [`bt_exit`] (the enclosing trampoline's base).
 #[inline]

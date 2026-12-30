@@ -94,8 +94,13 @@ interpreter; when in doubt, probe (`lamedh -s '<expr>'`).
   UTF-8 bytes to it) are supported; anything else is an error, whereas CL
   also accepts a native stream object.
 - **`error`** produces a first-class error value that flows through
-  `handler-case` — there is no condition class hierarchy; discriminate on
-  the error's message/payload.
+  `handler-case` — there is no condition class hierarchy; `handler-case`
+  takes several clauses tried in order, whose heads are `error`/`condition`/
+  `t` (match all), a record type name (brand match), or a protocol name
+  (clean instance, as `implements-p` says); any other head never matches and
+  the error propagates unchanged. Discriminate on the error's
+  message/payload, or signal a record with `(error record)` and catch it by
+  brand.
 - **`car`/`cdr` of `nil`** return `nil` (CL-compatible; this is where
   Lamedh diverges from Lisp 1.5, which errored) — but `(car 5)` errors.
 - **`string<`/`string>`/`string<=`/`string>=` are present and

@@ -1125,9 +1125,10 @@
                 '(if (global e6a) (seq (set! (global e6b) (quote 1)) (quote e6b)) (quote nil)))
   (assert-true (core-term-p (elaborate '(progn (or e6a e6c) (def e6b 1))))))
 
-;; ---- HANDLER-CASE (E9, #902) ----
-;; (handler-case EXPR (HEAD (VAR) BODY...)) => (handle EXPR ((error VAR BODY))).
-;; The reference ignores HEAD, so every head is elaborated to ERROR (D8).
+;; ---- HANDLER-CASE (E9, #902, #815) ----
+;; (handler-case EXPR (HEAD (VAR) BODY...)) => (handle EXPR ((error VAR BODY)))
+;; for ONE clause whose head is ERROR, CONDITION or T (Core `handle` knows
+;; only the class ERROR, D8); every other handler-case is unsupported (#815).
 
 (defun $hc-clause (r) (car (caddr r)))
 
@@ -1135,9 +1136,9 @@
   (assert-nil ($elab-check
     '(((handler-case 1 (error (e) e)) . (handle (quote 1) ((error e (lex 0 0)))))
       ((handler-case x (error (e) e)) . (handle (global x) ((error e (lex 0 0)))))
-      ;; the clause head is ignored by the reference, so it is ERROR here
-      ((handler-case 1 (foo (e) e)) . (handle (quote 1) ((error e (lex 0 0)))))
-      ((handler-case 1 (1 (e) e)) . (handle (quote 1) ((error e (lex 0 0)))))
+      ;; the match-all heads CONDITION and T elaborate to the ERROR class too
+      ((handler-case 1 (condition (e) e)) . (handle (quote 1) ((error e (lex 0 0)))))
+      ((handler-case 1 (t (e) e)) . (handle (quote 1) ((error e (lex 0 0)))))
       ;; several body forms are a seq; the last is the value
       ((handler-case 1 (error (e) 2 e)) . (handle (quote 1) ((error e (seq (quote 2) (lex 0 0))))))
       ;; no body forms is NIL, as in the reference
@@ -1183,17 +1184,21 @@
     (assert-true (core-term-p r))))
 
 (deftest elaborate-handler-case-rejects-several-clauses
-  (assert-equal ($elab-err '(handler-case 1 (error (e) 2) (error (f) 3))) "elaborate: handler-case takes an expression and one (error (var) ...) clause")
-  (assert-equal ($elab-err '(handler-case 1 (error (e) 2) 3)) "elaborate: handler-case takes an expression and one (error (var) ...) clause")
-  (assert-equal ($elab-err '(handler-case 1 (error (e) 2) (foo (f) 3) (error (g) 4))) "elaborate: handler-case takes an expression and one (error (var) ...) clause")
-  (assert-equal ($elab-err '(handler-case 1)) "elaborate: handler-case takes an expression and one (error (var) ...) clause")
-  (assert-equal ($elab-err '(handler-case)) "elaborate: handler-case takes an expression and one (error (var) ...) clause")
-  (assert-equal ($elab-err '(handler-case 1 error)) "elaborate: handler-case takes an expression and one (error (var) ...) clause")
-  (assert-equal ($elab-err '(handler-case 1 ())) "elaborate: handler-case takes an expression and one (error (var) ...) clause")
-  (assert-equal ($elab-err '(handler-case 1 (error))) "elaborate: handler-case takes an expression and one (error (var) ...) clause")
+  ;; several clauses are unsupported in Core (handle knows one error class)
+  (assert-equal ($elab-err '(handler-case 1 (error (e) 2) (error (f) 3))) "elaborate: unsupported form")
+  (assert-equal ($elab-err '(handler-case 1 (error (e) 2) 3)) "elaborate: unsupported form")
+  (assert-equal ($elab-err '(handler-case 1 (error (e) 2) (foo (f) 3) (error (g) 4))) "elaborate: unsupported form")
+  ;; one clause with a head other than ERROR/CONDITION/T is unsupported too
+  (assert-equal ($elab-err '(handler-case 1 (foo (e) e))) "elaborate: unsupported form")
+  (assert-equal ($elab-err '(handler-case 1 (1 (e) e))) "elaborate: unsupported form")
+  (assert-equal ($elab-err '(handler-case 1)) "elaborate: handler-case takes an expression and one or more (head (var) ...) clauses")
+  (assert-equal ($elab-err '(handler-case)) "elaborate: handler-case takes an expression and one or more (head (var) ...) clauses")
+  (assert-equal ($elab-err '(handler-case 1 error)) "elaborate: handler-case takes an expression and one or more (head (var) ...) clauses")
+  (assert-equal ($elab-err '(handler-case 1 ())) "elaborate: handler-case takes an expression and one or more (head (var) ...) clauses")
+  (assert-equal ($elab-err '(handler-case 1 (error))) "elaborate: handler-case takes an expression and one or more (head (var) ...) clauses")
   (assert-equal ($elab-err '(handler-case 1 . 2)) "elaborate: handler-case operands must be a proper list")
   (assert-equal ($elab-err '(handler-case 1 (error e 1))) "elaborate: handler-case variables must be a proper list")
-  (assert-equal ($elab-err '(handler-case 1 (error (e) . 2))) "elaborate: handler-case takes an expression and one (error (var) ...) clause"))
+  (assert-equal ($elab-err '(handler-case 1 (error (e) . 2))) "elaborate: handler-case takes an expression and one or more (head (var) ...) clauses"))
 
 (deftest elaborate-handler-case-rejects-bad-binders
   (assert-equal ($elab-err '(handler-case 1 (error (1) 2))) "elaborate: handler-case variable must be a symbol")

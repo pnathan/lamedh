@@ -1749,15 +1749,14 @@ or by a defdynamic form already elaborated in this call."
                   ($elab ($elab-macro-expand form) scope))
                  (t ($elab-call form scope)))))))
 
-;; ---- handler-case (E9, #902) ----
+;; ---- handler-case (E9, #902, #815) ----
 ;; (handler-case EXPR (HEAD (VAR...) BODY...)) => (handle EXPR ((error NAME BODY)))
 ;;
-;; The reference takes exactly one clause, and it does not inspect the clause
-;; head: `(handler-case e (foo (x) b))` catches (checked on the built binary).
-;; Core `handle` matches class ERROR only (D8, settled for stage 2), and a clause
-;; of another class never matches.  So EVERY head is elaborated to `error`.  That
-;; is the same behaviour as the reference, not a second decision: stage 2 has one
-;; error class, and the reference catches every error.
+;; Core `handle` matches class ERROR only (D8, settled for stage 2).  Exactly
+;; one clause whose head is ERROR, CONDITION or T keeps today's term (the
+;; surface heads CONDITION and T are match-all like ERROR); every other
+;; handler-case — several clauses, or one clause with any other head — is
+;; `elaborate: unsupported form` (#815).
 ;;
 ;; The clause variable is the FIRST element of VAR...; the reference binds only
 ;; that one (`(error (a b) a)` is the condition, and `b` is unbound).  The body
@@ -1781,12 +1780,12 @@ or by a defdynamic form already elaborated in this call."
 ;;   - VAR... must be a proper list, and the clause must be a proper list of at
 ;;     least two elements (head and vars).  Extra vars are ignored, as in the
 ;;     reference.
-;; Several clauses, or a missing clause, are rejected with the reference's own
-;; message, eagerly.  The reference reports a malformed clause only when an
-;; error is caught; this elaborator reports it at elaboration time, as the
-;; other shape checks do (KERNEL.md Part VI permits this).
+;; Several clauses, or a clause whose head is not ERROR/CONDITION/T, are
+;; `elaborate: unsupported form` (#815), reported eagerly at elaboration
+;; time, as the other shape checks do (KERNEL.md Part VI permits this).
+
 (defun $elab-handler-shape-error ()
-  (error "elaborate: handler-case takes an expression and one (error (var) ...) clause"))
+  (error "elaborate: handler-case takes an expression and one or more (head (var) ...) clauses"))
 
 (defun $elab-handler-var (vars)
   (let ((v (car vars)))
@@ -1799,9 +1798,15 @@ or by a defdynamic form already elaborated in this call."
 (defun $elab-handler-case (form scope)
   (let ((n ($elab-proper-length form)))
     (when (< n 0) (error "elaborate: handler-case operands must be a proper list"))
-    (unless (= n 3) ($elab-handler-shape-error))
+    ;; Core `handle` knows only the class ERROR: one clause whose head is
+    ;; ERROR, CONDITION or T keeps today's term; anything else is unsupported.
+    (when (< n 3) ($elab-handler-shape-error))
+    (when (> n 3) (error "elaborate: unsupported form"))
     (let ((clause (car (cddr form))))
       (when (< ($elab-proper-length clause) 2) ($elab-handler-shape-error))
+      (let ((head (car clause)))
+        (unless (and (symbolp head) (member head '(error condition t)))
+          (error "elaborate: unsupported form")))
       (let* ((vars (cadr clause))
              (nv ($elab-proper-length vars)))
         (when (< nv 0) (error "elaborate: handler-case variables must be a proper list"))

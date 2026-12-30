@@ -88,13 +88,15 @@ variable to the actual first-class condition value, which a macro over
 ```lisp
 ; doc-test: skip
 (handler-case expr
-  (error (var) handler-body...))
+  (head (var) handler-body...)
+  ...)
 ```
 
-`expr` is evaluated. If it signals, `var` is bound to the condition (an
-error value — division by zero, unbound variable, etc. all arrive as
-ordinary error values too) and `handler-body` runs in place of `expr`'s
-value; otherwise `expr`'s own value passes through untouched:
+`expr` is evaluated. If it signals, the clauses are tried **in order** and
+the first one whose `head` matches the condition runs: `var` is bound to
+the condition (an error value — division by zero, unbound variable, etc.
+all arrive as ordinary error values too) and `handler-body` runs in place
+of `expr`'s value; otherwise `expr`'s own value passes through untouched:
 
 ```lisp
 (handler-case (/ 1 0) (error (e) (list 'caught (error-message e))))
@@ -104,11 +106,33 @@ value; otherwise `expr`'s own value passes through untouched:
 ; => 3
 ```
 
-`handler-case` supports exactly one clause and does **no class-based
-dispatch** — there is only one condition type, so the clause head is not
-even checked against a type name (`(handler-case (/ 1 0) (whatever (e) ...))`
-works identically). Write `error` as the head anyway; it documents intent
-and matches every other example here and in the standard library.
+A clause head matches as follows, tested in this order:
+
+- `error`, `condition` or `t` — matches every condition.
+- The name of a record type — matches when the condition is a record of
+  that brand (so `(error (make-point 1 2))` signals the record itself,
+  and a `point` clause catches it).
+- The name of a protocol — matches when the condition's type has a clean
+  instance of that protocol (as `implements-p` says).
+- Any other head never matches.
+
+If no clause matches, the original error propagates unchanged. An error
+raised inside a chosen handler body is not caught by the remaining
+clauses.
+
+```lisp
+; doc-test: require condensation
+(defrecord point (x int64) (y int64))
+(defun classify (thunk)
+  (handler-case (funcall thunk)
+    (point (p) (list 'point (point-x p)))
+    (error (e) (list 'other (error-message e)))))
+
+(classify (lambda () (error (make-point 1 2))))
+; => (POINT 1)
+(classify (lambda () (error "plain")))
+; => (OTHER "plain")
+```
 
 ## 6.4 `catch`/`throw` and `unwind-protect`
 

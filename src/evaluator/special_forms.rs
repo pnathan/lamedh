@@ -1,6 +1,56 @@
 use super::parts::{pair, parts};
 use super::*;
 use crate::environment::DynamicBinding;
+
+/// Whether the `HANDLER-CASE` clause head `head` matches `condition` (#815).
+///
+/// `ERROR`, `CONDITION` and `T` match everything, also when the program has a
+/// record type or protocol of that name. Then a record matches the name of its
+/// brand. Then the name of a protocol matches when the global
+/// `$CONDITION-IMPLEMENTS-P` (lib/29-protocols.lisp) says so; a world without
+/// that library has no such rule. Any other head matches nothing.
+///
+/// An error in the protocol test means no match. Fuel exhaustion and non-local
+/// exits in it are not errors, and leave the `handler-case`.
+fn handler_clause_matches(
+    head: &LispVal,
+    condition: &LispVal,
+    env: &Shared<Environment>,
+) -> Result<bool, LispError> {
+    let LispVal::Symbol(s) = head else {
+        return Ok(false);
+    };
+    {
+        let s = s.borrow();
+        if matches!(s.name.as_str(), "ERROR" | "CONDITION" | "T") {
+            return Ok(true);
+        }
+        if matches!(condition, LispVal::Struct(r) if *r.type_name == *s.name) {
+            return Ok(true);
+        }
+        if !matches!(
+            s.plist.get("condense.kind"),
+            Some(LispVal::Symbol(k)) if k.borrow().name == "PROTOCOL"
+        ) {
+            return Ok(false);
+        }
+    }
+    let Some(test) = env.global_value("$CONDITION-IMPLEMENTS-P") else {
+        return Ok(false);
+    };
+    // The frames of the error that is being handled stay on the backtrace
+    // stack; those of an error in the test are dropped.
+    let frames = crate::evaluator::core::bt_depth();
+    match apply(&test, &[condition.clone(), head.clone()], env) {
+        Ok(v) => Ok(v.is_truthy()),
+        Err(LispError::Generic(_) | LispError::Signaled(_)) => {
+            crate::evaluator::core::bt_truncate(frames);
+            Ok(false)
+        }
+        Err(other) => Err(other),
+    }
+}
+
 /// Handle the `FOR` special form: a fast integer-counted loop.
 ///
 /// `(for (var start end [step]) body...)`
@@ -905,53 +955,68 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
                         })))
                     }
                     SpecialForm::HandlerCase => {
-                        // (handler-case expr (error (var) handler-body...))
-                        // Evaluate EXPR; on a trapped error bind VAR to the
-                        // condition value (a LispVal::Error) and run the handler.
-                        // Control-flow signals propagate untrapped.
+                        // (handler-case expr (head (var) handler-body...) ...)
+                        // Evaluate EXPR; on a trapped error, try the clauses in
+                        // order and run the first whose head matches the
+                        // condition. ERROR, CONDITION and T match everything; a
+                        // record type name matches a condition that is a record
+                        // of that brand; a protocol name matches when the
+                        // condition's type has a clean instance of it. Any
+                        // other head never matches, and with no match the
+                        // original error propagates unchanged. Control-flow
+                        // signals propagate untrapped.
                         let forms = parts(rest, "HANDLER-CASE")?;
-                        if forms.len() != 2 {
+                        if forms.len() < 2 {
                             return Ok(TcoStep::Done(Err(LispError::Generic(
-                                "handler-case takes an expression and one (error (var) ...) clause"
+                                "handler-case takes an expression and one or more (head (var) ...) clauses"
                                     .to_string(),
                             ))));
                         }
                         let bt_base = crate::evaluator::core::bt_depth();
-                        let condition = match interp(&forms[0], env) {
+                        let signaled = match interp(&forms[0], env) {
                             Ok(v) => return Ok(TcoStep::Done(Ok(v))),
-                            Err(LispError::Signaled(c)) => {
-                                // Catching consumes the error's frames into
-                                // LAST-BACKTRACE (readable in the handler).
-                                crate::evaluator::core::bt_capture(bt_base, env);
-                                *c
-                            }
-                            Err(LispError::Generic(msg)) => {
-                                crate::evaluator::core::bt_capture(bt_base, env);
+                            Err(e @ (LispError::Signaled(_) | LispError::Generic(_))) => e,
+                            Err(other) => return Ok(TcoStep::Done(Err(other))),
+                        };
+                        let condition = match &signaled {
+                            LispError::Signaled(c) => (**c).clone(),
+                            LispError::Generic(msg) => {
                                 LispVal::Error(Shared::new(crate::ErrorObj {
-                                    message: msg,
+                                    message: msg.clone(),
                                     data: LispVal::Nil,
                                 }))
                             }
-                            Err(other) => return Ok(TcoStep::Done(Err(other))),
+                            _ => unreachable!("only Signaled and Generic reach here"),
                         };
-                        {
-                            let clause = parts(&forms[1], "HANDLER-CASE clause")?;
+                        for clause_form in &forms[1..] {
+                            // Clause shape is checked lazily, when an error was
+                            // signalled and the scan reaches the clause — the
+                            // same timing as the one-clause form always had.
+                            let clause = parts(clause_form, "HANDLER-CASE clause")?;
                             if clause.len() < 2 {
                                 return Ok(TcoStep::Done(Err(LispError::Generic(
-                                    "handler-case clause must be (error (var) body...)".to_string(),
+                                    "handler-case clause must be (head (var) body...)".to_string(),
                                 ))));
                             }
-                            let var_list = parts(&clause[1], "HANDLER-CASE vars")?;
-                            let handler_env = Environment::new_child(env);
-                            if let Some(LispVal::Symbol(s)) = var_list.first() {
-                                handler_env.set(s.borrow().name.clone(), condition);
+                            if handler_clause_matches(&clause[0], &condition, env)? {
+                                // Catching consumes the error's frames into
+                                // LAST-BACKTRACE (readable in the handler);
+                                // captured only once a clause was chosen, so
+                                // a passed-on error keeps its own backtrace.
+                                crate::evaluator::core::bt_capture(bt_base, env);
+                                let var_list = parts(&clause[1], "HANDLER-CASE vars")?;
+                                let handler_env = Environment::new_child(env);
+                                if let Some(LispVal::Symbol(s)) = var_list.first() {
+                                    handler_env.set(s.borrow().name.clone(), condition.clone());
+                                }
+                                let mut last = LispVal::Nil;
+                                for form in &clause[2..] {
+                                    last = interp(form, &handler_env)?;
+                                }
+                                return Ok(TcoStep::Done(Ok(last)));
                             }
-                            let mut last = LispVal::Nil;
-                            for form in &clause[2..] {
-                                last = interp(form, &handler_env)?;
-                            }
-                            Ok(TcoStep::Done(Ok(last)))
                         }
+                        Ok(TcoStep::Done(Err(signaled)))
                     }
                     SpecialForm::Def => {
                         let args = parts(rest, "DEF")?;
