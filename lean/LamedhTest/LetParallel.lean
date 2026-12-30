@@ -191,6 +191,10 @@ theorem kapply_pres (l : Nat) (p : KPrim) (vs : List Value) (s : Store) :
   case list vs => exact allocList_pres l s vs
   case datum d => exact quoteDatum_pres l d s
   case code cs v => exact allocCode_pres l cs s
+  case renamed =>
+    split
+    · exact PresL.alloc _ _ _
+    · exact OP.raise _ _ _
   case setArray | setTable =>
     split
     · exact PresL.set l s _ _ ⟨_, by assumption, rfl⟩

@@ -2,6 +2,7 @@ import Lamedh.Prim
 import Lamedh.Value
 import Lamedh.Outcome
 import Lamedh.Expand
+import Lamedh.ParamTree
 import Lamedh.Printer
 import Lamedh.Skin.Reader
 
@@ -394,10 +395,6 @@ cell) is proved once, for `KOut.run`, not once for each primitive.
 Arities and messages are the reference's, checked against it by
 `conformance/ports/run-skin.py` and the `#guard`s of `LamedhTest/KPrim.lean`. -/
 
-/-- The reserved name of an environment parameter that receives no caller
-environment (`#ignore`, RFC #776 item 4). No frame binds it. -/
-def ignoreName : String := "#IGNORE"
-
 /-- The environment view an applicative made by `wrap` declares (#776,
 decision 1): `ignore` (the default) sees no caller environment; `read` (the
 explicit `:read`) may see it. -/
@@ -427,6 +424,9 @@ inductive KOut where
   applicative (`wrap`, `unwrap`). -/
   | newWrapped : Value → KOut
   | newUnwrapped : Value → KOut
+  /-- Allocate the operative at a location again, its operands parameter named
+  otherwise. -/
+  | renamed : Nat → String → KOut
   /-- Allocate a proper list. -/
   | list : List Value → KOut
   /-- Replace the contents of the array or hash table at a location, and
@@ -503,21 +503,6 @@ def allocList (s : Store) : List Value → Value × Store
     let (c, s₂) := s₁.alloc (.cons v tl)
     (.loc c, s₂)
 
-/-- The elements of a list value, within `k` links, and its tail: the tail
-is `NIL` exactly for a proper list. Every cons field points to an earlier
-location (see `valueEq`), so `s.nextFree + 1` links suffice. -/
-def listParts (s : Store) : Nat → Value → List Value × Value
-  | 0, v => ([], v)
-  | k + 1, v =>
-    match v with
-    | .loc l =>
-      match s.cells l with
-      | some (.cons a d) =>
-        let (vs, t) := listParts s k d
-        (a :: vs, t)
-      | _ => ([], v)
-    | _ => ([], v)
-
 /-- The value of a quoted datum: integers as 64-bit words (the reader
 admits only the 64-bit range), symbols as symbols, `NIL` as `NIL`, and a
 fresh string, cons, array or record cell for each string, cons, array or
@@ -551,7 +536,8 @@ def quoteDatum (s : Store) : Datum.Datum → Value × Store
 
 /-- What a function value is made of, as a flat list that starts with its
 kind: `CLOSURE`, the rest parameter or `NIL`, then the parameters;
-`OPERATIVE`, the operand and environment parameters, and what a Skin operative
+`OPERATIVE`, the operands parameter (`NIL` for a tree, which `$OPERANDS-TREE`
+gives) and the environment parameter, and what a Skin operative
 keeps for `describe`, `EXPANDER` or `PS`; `WRAPPED` or
 `UNWRAPPED` and what is inside; `PRIM`. Empty for any other value. The
 environment of a function is not given: the Skin keeps there what a program must
@@ -566,7 +552,7 @@ def hostFunctionInfo (s : Store) : Value → List Value
         match s.cells n with
         | some (.env bs _) => ((bs.find? (·.1 == x)).map Prod.snd).getD .nil
         | _ => .nil
-      [.sym "OPERATIVE", .sym o, .sym e,
+      [.sym "OPERATIVE", if o.startsWith ParamTree.hidden then .nil else .sym o, .sym e,
         if e == macroEnvName then kept "EXPANDER"
         else if o == "$K-FEXPR-ARGS" then kept "PS" else .nil]
     | some (.wrapped v) => [.sym "WRAPPED", v]
@@ -583,7 +569,8 @@ def hostEnvBindings (s : Store) : Nat → Nat → List Value
   | n + 1, l =>
     match s.cells l with
     | some (.env bs link) =>
-      let here := bs.flatMap fun (x, v) => [.sym x, v]
+      let here := bs.flatMap fun (x, v) =>
+        if x.startsWith ParamTree.hidden then [] else [.sym x, v]
       match link with
       | .root _ => here
       | .child p _ => here ++ hostEnvBindings s n p
@@ -626,6 +613,10 @@ def KOut.run (r : KOut) (s : Store) : Outcome :=
   | .newCondition m d => let (l, s₁) := s.alloc (.condition m d); .ok (.loc l) s₁
   | .newWrapped v => let (l, s₁) := s.alloc (.wrapped v); .ok (.loc l) s₁
   | .newUnwrapped v => let (l, s₁) := s.alloc (.unwrapped v); .ok (.loc l) s₁
+  | .renamed l x =>
+    match s.cells l with
+    | some (.operative _ e b n) => let (l, s₁) := s.alloc (.operative x e b n); .ok (.loc l) s₁
+    | _ => raise "core error: not an operative" s
   | .list vs => let (v, s₁) := allocList s vs; .ok v s₁
   | .setArray l vs v =>
     match s.cells l with
@@ -1065,6 +1056,35 @@ def KPrim.out (p : KPrim) (args : List Value) (s : Store) : KOut :=
     | _ => .fail "$late-p takes 3 arguments"
   | .takesForms =>
     one "$takes-forms-p" fun v => .val (.ofBool (Scan.isOperative s v))
+  | .operator =>
+    match args with
+    | [.sym x, env] =>
+      match Scan.valueIn s x env with
+      | some (.loc l) =>
+        match s.cells l with
+        | some (.operative o ..) =>
+          if o == ParamTree.hidden then .renamed l (o ++ x) else .val (.loc l)
+        | _ => .val (.loc l)
+      | some v => .val v
+      | none => .fail s!"unbound variable: {x}"
+    | _ => .fail "$operator takes a symbol and an environment"
+  | .matchOperands =>
+    match args with
+    | [t, .loc l] =>
+      match ParamTree.matchFrame s t l with
+      | .ok vs => .newArray .any vs.toArray
+      | .error m => .fail m
+    | _ => .fail "$match-operands takes a tree and an environment"
+  | .operandsTree =>
+    match args with
+    | [.loc l] =>
+      match s.cells l with
+      | some (.operative _ _ b _) =>
+        match ParamTree.ofBody b with
+        | some d => .datum d
+        | none => .fail "$operands-tree: not an operative with a parameter tree"
+      | _ => .fail "$operands-tree: not an operative with a parameter tree"
+    | _ => .fail "$operands-tree takes an operative"
   | .concat =>
     match args.find? (fun v => (strOf s v).isNone) with
     | some v => .fail s!"CONCAT: expected strings, got {errVal s v}"

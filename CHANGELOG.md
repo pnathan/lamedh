@@ -27,6 +27,9 @@
   - **Breaking (Rust embedders):** `Vau` has a new public field,
     `operands_tree: Option<Shared<ParamTree>>` (`None` for a symbol). `Vau`
     literals must set it, and the new `ParamTree` type is public.
+  - Lean Lamedh (`lean/`, `skin/`) accepts the same trees, with the same error
+    messages, fuel cost and `describe` text. Its `vau` now also refuses `T`, a
+    keyword or an `&` word as a parameter, as the reference does.
 
 - **Tier-differential battery under the FUZZ gate (#813).** Test only.
   `tests/brutal_correctness.rs` runs each generated int64 program in 24

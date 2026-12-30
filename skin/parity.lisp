@@ -807,7 +807,9 @@
                               (if ($k-consp ps) (princ-to-string (car ps)) "?") "\n")))
                    ((eq (car info) 'unwrapped)
                     (concat "  Of: " ($k-describe-kind (car (cdr info))) "\n"))
-                   (t (concat "  Operands: " (princ-to-string (car (cdr info)))
+                   (t (concat "  Operands: "
+                              (if (car (cdr info)) (princ-to-string (car (cdr info)))
+                                  (prin1-to-string ($operands-tree v)))
                               ", Environment: "
                               (princ-to-string (car (cdr (cdr info)))) "\n")))))
           ((eq kind 'condition) (concat "  Message: " (error-message v) "\n"))

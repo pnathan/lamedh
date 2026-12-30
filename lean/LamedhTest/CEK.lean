@@ -387,6 +387,10 @@ theorem kapply_good (p : KPrim) (vs : List Value) {s : Store} (h : s.Closed) :
   case list vs => exact allocList_good vs h
   case datum d => exact quoteDatum_good d h
   case code cs v => exact allocCode_good cs h
+  case renamed =>
+    split
+    · exact alloc_good h _ (h.operative _ _ _ _ _ (by assumption))
+    · exact raise_good h _
   case setArray =>
     split
     · exact box_good h (by assumption) (fun _ _ => Cell.noConfusion) (.inl ⟨_, _, rfl⟩)
