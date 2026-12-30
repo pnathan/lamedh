@@ -1123,7 +1123,10 @@ fn unbound_variable(
 ) -> LispError {
     let name = sym.borrow().name.clone();
     let suffix = crate::boot::unbound_suffix(&name, env);
-    LispError::Generic(format!("unbound variable: {name}{suffix}"))
+    LispError::native(
+        crate::ConditionClass::UnboundVariable,
+        format!("unbound variable: {name}{suffix}"),
+    )
 }
 
 /// Perform one exec trampoline step.

@@ -4862,7 +4862,10 @@ pub fn native_entry(
 /// identically to the equivalent `eval_str` failure.
 fn unbound_fn_error(name: &str, env: &Shared<Environment>) -> LispError {
     let suffix = boot::unbound_suffix(name, env);
-    LispError::Generic(format!("unbound variable: {name}{suffix}"))
+    LispError::native(
+        ConditionClass::UnboundVariable,
+        format!("unbound variable: {name}{suffix}"),
+    )
 }
 
 /// Evaluate a single line for REPL display, returning a printable string.
