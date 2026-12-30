@@ -2279,8 +2279,8 @@ impl Environment {
         // registry to design alongside this one; #459 has not landed in
         // this codebase yet, so this registry stands alone for now).
         //
-        // `NUMERIC-PRECISION-MODEL` is Part XII axis 1's entry, and the
-        // first concrete member of the registry. This host's `LispVal`
+        // `NUMERIC-PRECISION-MODEL` is the first member of the registry. It
+        // is no longer a choice (#821): every host has this value. This host's `LispVal`
         // integer is a Rust `i64` (see `LispVal::Number` in `src/lib.rs`),
         // and `+`/`-`/`*`//` (`BuiltinFunc::Plus`/`Minus`/`Multiply`/
         // `Divide` in `src/evaluator/builtins_core.rs`) use `checked_*`

@@ -372,7 +372,9 @@ ever saves calls to `compile`.
 
 - **Integers are CL bignums**, not wrapping 64-bit integers; the reference
   implementation's `OVERFLOW` flag and float-promotion-on-overflow behavior
-  is not reproduced.
+  is not reproduced. `KERNEL.md` allowed this until 0.6.0; since #821 it
+  requires 64-bit wrapping integers and the integers of a declared width
+  (`5u8`) on every host, so this is a known gap of the port.
   The exceptions are the explicitly int64 operations: `ARRAY-SUM`/
   `ARRAY-DOT` wrap in two's complement exactly as the reference does, and
   an `(typed-array n 'int64)` refuses a value outside the int64 range.
