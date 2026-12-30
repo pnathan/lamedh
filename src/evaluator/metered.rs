@@ -183,7 +183,8 @@ fn typed_call(id: usize, args: SlotVec, env: &Shared<Environment>) -> Result<Tco
     if copied.is_empty() && !holds_text(&ret) {
         return apply_values_step(&source, passed, env);
     }
-    let result = apply(&source, &passed, env)?;
+    // What the body stored stands even if it then failed or ran out of fuel.
+    let outcome = apply(&source, &passed, env);
     let may_write = env.jit_may_mutate(id);
     for (i, copy) in &copied {
         if let (LispVal::Array(new), LispVal::Array(old)) = (copy, &args[*i]) {
@@ -191,11 +192,12 @@ fn typed_call(id: usize, args: SlotVec, env: &Shared<Environment>) -> Result<Tco
                 let items = new.borrow().clone();
                 *old.borrow_mut() = items;
             }
-            if matches!(&result, LispVal::Array(r) if Shared::ptr_eq(r, new)) {
+            if matches!(&outcome, Ok(LispVal::Array(r)) if Shared::ptr_eq(r, new)) {
                 return Ok(TcoStep::Done(Ok(args[*i].clone())));
             }
         }
     }
+    let result = outcome?;
     let returns_argument = matches!(
         &result,
         LispVal::Array(r) if args.iter().any(|a| matches!(a, LispVal::Array(a) if Shared::ptr_eq(a, r)))

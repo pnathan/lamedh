@@ -36,7 +36,7 @@
 //! 3. the **tracing interpreter** (`Jit::trace_call`, a third code path), and
 //! 4. an **independent Rust oracle** that interprets the generator's own AST
 //!    with the exact documented semantics (wrapping integer arithmetic,
-//!    `/`/`mod`-by-zero ⇒ 0, IEEE-754 `float64`).
+//!    `/`/`mod`-by-zero signals, IEEE-754 `float64`).
 //!
 //! Float results are compared **bit-for-bit** (catching `-0.0`/rounding bugs),
 //! except that any NaN equals any NaN (payload bits are not language semantics
@@ -235,12 +235,17 @@ impl OVal {
     }
 }
 
+/// An integer division by zero: the program signals and has no result.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct DivByZero;
+
 /// The reference oracle: interpret `e` with `scope` (name→value) over the whole
 /// program `prog` (so `Call`s resolve to earlier functions). Semantics mirror
-/// `jit::eval_core` exactly: wrapping integer arithmetic, `/`/`mod` by zero ⇒ 0,
+/// `jit::eval_core` exactly: wrapping integer arithmetic, `/`/`mod` by zero
+/// ends the whole evaluation with [`DivByZero`],
 /// `MIN/-1` wraps (div) / yields 0 (mod), short-circuit `and`/`or`.
-fn oracle(e: &E, scope: &mut Vec<(String, OVal)>, prog: &[FnDef]) -> OVal {
-    match e {
+fn oracle(e: &E, scope: &mut Vec<(String, OVal)>, prog: &[FnDef]) -> Result<OVal, DivByZero> {
+    Ok(match e {
         E::LitI(n) => OVal::I(*n),
         E::LitB(b) => OVal::B(*b),
         E::LitF(f, _) => OVal::F(*f),
@@ -252,14 +257,14 @@ fn oracle(e: &E, scope: &mut Vec<(String, OVal)>, prog: &[FnDef]) -> OVal {
             .unwrap_or_else(|| panic!("oracle: unbound var {name}")),
         // Arithmetic is operand-type directed (exactly like the JIT elaborator):
         // both operands int ⇒ wrapping int op; both float ⇒ IEEE f64 op.
-        E::Bin(op, a, b) => match (oracle(a, scope, prog), oracle(b, scope, prog)) {
+        E::Bin(op, a, b) => match (oracle(a, scope, prog)?, oracle(b, scope, prog)?) {
             (OVal::I(x), OVal::I(y)) => OVal::I(match op {
                 IBin::Add => x.wrapping_add(y),
                 IBin::Sub => x.wrapping_sub(y),
                 IBin::Mul => x.wrapping_mul(y),
                 IBin::Div => {
                     if y == 0 {
-                        0
+                        return Err(DivByZero);
                     } else {
                         x.wrapping_div(y)
                     }
@@ -268,7 +273,7 @@ fn oracle(e: &E, scope: &mut Vec<(String, OVal)>, prog: &[FnDef]) -> OVal {
                     // Euclidean, matching the evaluator's MOD (#280); the
                     // MIN % -1 intermediate overflow yields the exact 0.
                     if y == 0 {
-                        0
+                        return Err(DivByZero);
                     } else {
                         x.checked_rem_euclid(y).unwrap_or(0)
                     }
@@ -284,38 +289,38 @@ fn oracle(e: &E, scope: &mut Vec<(String, OVal)>, prog: &[FnDef]) -> OVal {
             (a, b) => panic!("oracle: ill-typed Bin operands {a:?} {b:?}"),
         },
         E::Cmp(op, a, b) => {
-            let r = match (oracle(a, scope, prog), oracle(b, scope, prog)) {
+            let r = match (oracle(a, scope, prog)?, oracle(b, scope, prog)?) {
                 (OVal::I(x), OVal::I(y)) => cmp(*op, x, y),
                 (OVal::F(x), OVal::F(y)) => cmp(*op, x, y),
                 (a, b) => panic!("oracle: ill-typed Cmp operands {a:?} {b:?}"),
             };
             OVal::B(r)
         }
-        E::Not(a) => OVal::B(!oracle_b(a, scope, prog)),
-        E::And(a, b) => OVal::B(oracle_b(a, scope, prog) && oracle_b(b, scope, prog)),
-        E::Or(a, b) => OVal::B(oracle_b(a, scope, prog) || oracle_b(b, scope, prog)),
+        E::Not(a) => OVal::B(!oracle_b(a, scope, prog)?),
+        E::And(a, b) => OVal::B(oracle_b(a, scope, prog)? && oracle_b(b, scope, prog)?),
+        E::Or(a, b) => OVal::B(oracle_b(a, scope, prog)? || oracle_b(b, scope, prog)?),
         E::If(c, t, f) => {
-            if oracle_b(c, scope, prog) {
-                oracle(t, scope, prog)
+            if oracle_b(c, scope, prog)? {
+                oracle(t, scope, prog)?
             } else {
-                oracle(f, scope, prog)
+                oracle(f, scope, prog)?
             }
         }
         E::Let(name, _ty, init, body) => {
-            let v = oracle(init, scope, prog);
+            let v = oracle(init, scope, prog)?;
             scope.push((name.clone(), v));
-            let r = oracle(body, scope, prog);
+            let r = oracle(body, scope, prog)?;
             scope.pop();
             r
         }
         E::LetPar(bindings, body) => {
             let vals: Vec<(String, OVal)> = bindings
                 .iter()
-                .map(|(name, _, init)| (name.clone(), oracle(init, scope, prog)))
-                .collect();
+                .map(|(name, _, init)| Ok((name.clone(), oracle(init, scope, prog)?)))
+                .collect::<Result<_, DivByZero>>()?;
             let outer = scope.len();
             scope.extend(vals);
-            let r = oracle(body, scope, prog);
+            let r = oracle(body, scope, prog)?;
             scope.truncate(outer);
             r
         }
@@ -323,12 +328,12 @@ fn oracle(e: &E, scope: &mut Vec<(String, OVal)>, prog: &[FnDef]) -> OVal {
             let callee = &prog[*idx];
             let mut callee_scope: Vec<(String, OVal)> = Vec::new();
             for ((pname, _pty), a) in callee.params.iter().zip(args) {
-                let v = oracle(a, scope, prog);
+                let v = oracle(a, scope, prog)?;
                 callee_scope.push((pname.clone(), v));
             }
-            oracle(&callee.body, &mut callee_scope, prog)
+            oracle(&callee.body, &mut callee_scope, prog)?
         }
-    }
+    })
 }
 fn cmp<T: PartialOrd>(op: ICmp, x: T, y: T) -> bool {
     match op {
@@ -340,15 +345,16 @@ fn cmp<T: PartialOrd>(op: ICmp, x: T, y: T) -> bool {
         ICmp::Ne => x != y,
     }
 }
+/// The oracle on a program that divides by nothing.
 fn oracle_i(e: &E, scope: &mut Vec<(String, OVal)>, prog: &[FnDef]) -> i64 {
-    match oracle(e, scope, prog) {
+    match oracle(e, scope, prog).expect("no division in this program") {
         OVal::I(n) => n,
         other => panic!("oracle: expected int, got {other:?}"),
     }
 }
-fn oracle_b(e: &E, scope: &mut Vec<(String, OVal)>, prog: &[FnDef]) -> bool {
-    match oracle(e, scope, prog) {
-        OVal::B(b) => b,
+fn oracle_b(e: &E, scope: &mut Vec<(String, OVal)>, prog: &[FnDef]) -> Result<bool, DivByZero> {
+    match oracle(e, scope, prog)? {
+        OVal::B(b) => Ok(b),
         other => panic!("oracle: expected bool, got {other:?}"),
     }
 }
@@ -786,6 +792,27 @@ fn val_eq(a: &Value, b: &Value) -> bool {
     }
 }
 
+/// What a typed call did: its value, or a division by zero, the only error a
+/// generated program can signal.
+type Outcome = Result<Value, DivByZero>;
+
+fn signalled(e: &str) -> Outcome {
+    assert_eq!(e, "Division by zero", "typed call failed");
+    Err(DivByZero)
+}
+
+fn outcome(j: &Jit, name: &str, args: &[Value]) -> Outcome {
+    j.call(name, args).or_else(|e| signalled(&e))
+}
+
+fn out_eq(a: &Outcome, b: &Outcome) -> bool {
+    match (a, b) {
+        (Ok(a), Ok(b)) => val_eq(a, b),
+        (Err(_), Err(_)) => true,
+        _ => false,
+    }
+}
+
 // ===========================================================================
 // THE MAIN EVENT: N-way differential over random programs.
 // ===========================================================================
@@ -814,6 +841,7 @@ fn brutal_differential_random_programs() {
 
         let mut total_cases: u64 = 0;
         let mut total_nodes: u64 = 0;
+        let mut n_signalled: u64 = 0;
 
         for pi in 0..n_programs {
             let mut grng = Rng::new(base_seed.wrapping_add(pi as u64));
@@ -851,36 +879,28 @@ fn brutal_differential_random_programs() {
 
             // ---- Tier 1: compiled. -----------------------------------------
             j.compile_all();
-            let compiled: Vec<Value> = inputs
-                .iter()
-                .map(|a| {
-                    j.call(entry_name, a)
-                        .unwrap_or_else(|e| panic!("compiled call failed: {e}"))
-                })
-                .collect();
+            let compiled: Vec<Outcome> =
+                inputs.iter().map(|a| outcome(&j, entry_name, a)).collect();
 
             // ---- Tier 2: typed-core interpreter. ---------------------------
             j.deoptimize_all();
-            let interpreted: Vec<Value> = inputs
-                .iter()
-                .map(|a| {
-                    j.call(entry_name, a)
-                        .unwrap_or_else(|e| panic!("interpreted call failed: {e}"))
-                })
-                .collect();
+            let interpreted: Vec<Outcome> =
+                inputs.iter().map(|a| outcome(&j, entry_name, a)).collect();
 
             // ---- Tier 3 + 4: tracing interpreter & independent oracle. -----
             for (k, args) in inputs.iter().enumerate() {
-                let (traced, log) = j
-                    .trace_call(entry_name, args)
-                    .unwrap_or_else(|e| panic!("trace call failed: {e}"));
-
-                // Trace must be non-empty and end at the returned word.
-                assert!(!log.is_empty(), "empty trace for {entry_name}");
-                // Determinism: a second trace is byte-identical.
-                let (traced2, log2) = j.trace_call(entry_name, args).unwrap();
-                assert!(val_eq(&traced, &traced2), "trace non-determinism (value)");
-                assert_eq!(log, log2, "trace non-determinism (log)");
+                let traced = match j.trace_call(entry_name, args) {
+                    Ok((traced, log)) => {
+                        // Trace must be non-empty and end at the returned word.
+                        assert!(!log.is_empty(), "empty trace for {entry_name}");
+                        // Determinism: a second trace is byte-identical.
+                        let (traced2, log2) = j.trace_call(entry_name, args).unwrap();
+                        assert!(val_eq(&traced, &traced2), "trace non-determinism (value)");
+                        assert_eq!(log, log2, "trace non-determinism (log)");
+                        Ok(traced)
+                    }
+                    Err(e) => signalled(&e),
+                };
 
                 // Oracle: independent Rust interpretation of the same AST.
                 let mut scope: Vec<(String, OVal)> = prog[entry]
@@ -889,13 +909,14 @@ fn brutal_differential_random_programs() {
                     .map(|(n, _)| n.clone())
                     .zip(args_to_ovals(args))
                     .collect();
-                let oracle_val = oracle(&prog[entry].body, &mut scope, &prog).to_value();
+                let oracle_val = oracle(&prog[entry].body, &mut scope, &prog).map(OVal::to_value);
+                n_signalled += oracle_val.is_err() as u64;
 
                 // FOUR-WAY AGREEMENT.
                 let c = &compiled[k];
                 let it = &interpreted[k];
                 let mismatch =
-                    !(val_eq(c, it) && val_eq(it, &traced) && val_eq(&traced, &oracle_val));
+                    !(out_eq(c, it) && out_eq(it, &traced) && out_eq(&traced, &oracle_val));
                 if mismatch {
                     panic!(
                         "TIER DISAGREEMENT (program seed {}, input #{k} = {args:?})\n  \
@@ -916,8 +937,8 @@ fn brutal_differential_random_programs() {
         }
 
         eprintln!(
-            "brutal_differential: {n_programs} programs, {total_cases} tier-evaluations agreed; \
-             {total_nodes} typed-core nodes structurally verified."
+            "brutal_differential: {n_programs} programs, {total_cases} tier-evaluations agreed \
+             ({n_signalled} inputs divide by zero); {total_nodes} typed-core nodes structurally verified."
         );
     });
 }
@@ -1163,26 +1184,26 @@ fn metamorphic_deopt_recompile_idempotence() {
             // Baseline (compiled).
             j.compile_all();
             let gen0 = j.get(entry).unwrap().generation();
-            let r0 = j.call(entry, &args).unwrap();
+            let r0 = outcome(&j, entry, &args);
 
             // Deopt then interpret: same result.
             j.deoptimize_all();
             assert!(!j.get(entry).unwrap().is_compiled());
-            let r1 = j.call(entry, &args).unwrap();
-            assert!(val_eq(&r0, &r1), "deopt changed the result for {entry}");
+            let r1 = outcome(&j, entry, &args);
+            assert!(out_eq(&r0, &r1), "deopt changed the result for {entry}");
 
             // Recompile: result stable, generation strictly advances (idempotent
             // semantics, fresh edition).
             j.compile_all();
             let gen1 = j.get(entry).unwrap().generation();
-            let r2 = j.call(entry, &args).unwrap();
-            assert!(val_eq(&r0, &r2), "recompile changed the result for {entry}");
+            let r2 = outcome(&j, entry, &args);
+            assert!(out_eq(&r0, &r2), "recompile changed the result for {entry}");
             assert!(gen1 > gen0, "recompile did not advance generation");
 
             // Recompiling again keeps the answer.
             j.compile_all();
-            let r3 = j.call(entry, &args).unwrap();
-            assert!(val_eq(&r0, &r3), "second recompile changed the result");
+            let r3 = outcome(&j, entry, &args);
+            assert!(out_eq(&r0, &r3), "second recompile changed the result");
         }
     });
 }

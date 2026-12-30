@@ -254,6 +254,7 @@ pub fn compile_native(
     jb.symbol("jit_boxed_op", super::jit_boxed_op as *const u8);
     jb.symbol("jit_enter_call", super::jit_enter_call as *const u8);
     jb.symbol("jit_for_step_zero", super::jit_for_step_zero as *const u8);
+    jb.symbol("jit_div_by_zero", super::jit_div_by_zero as *const u8);
     jb.symbol("jit_closed_form", jit_closed_form as *const u8);
     let mut module = JITModule::new(jb);
     let ptr = module.target_config().pointer_type();
@@ -347,13 +348,13 @@ pub fn compile_native(
         .declare_function("jit_array_oob", Linkage::Import, &oobsig)
         .map_err(|e| format!("{e:?}"))?;
 
-    // Imported CODE-CHAR range reporter (issue #281): (ctx, n) -> (). Called
+    // Imported CODE-CHAR range reporter (issue #281): (ctx, n) -> sentinel. Called
     // from the out-of-range arm of a CODE-CHAR narrowing to record the
-    // evaluator's range error on `Ctx`; the native code still masks the value
-    // to a byte itself.
+    // evaluator's range error on `Ctx`; the native code then returns.
     let mut bcsig = module.make_signature();
     bcsig.params.push(AbiParam::new(ptr));
     bcsig.params.push(AbiParam::new(types::I64));
+    bcsig.returns.push(AbiParam::new(types::I64));
     let bad_char_id = module
         .declare_function("jit_bad_char", Linkage::Import, &bcsig)
         .map_err(|e| format!("{e:?}"))?;
@@ -411,14 +412,19 @@ pub fn compile_native(
         .declare_function("jit_enter_call", Linkage::Import, &esig)
         .map_err(|e| format!("{e:?}"))?;
 
-    // Imported FOR zero-step error reporter: (ctx) -> (). Called from the
+    // Imported FOR zero-step error reporter: (ctx) -> sentinel. Called from the
     // zero-step arm of a `Core::For` loop to record the tree-walker's own
-    // "for step must be non-zero" error on `Ctx`; the native code skips the
-    // loop entirely (matching `special_forms.rs::eval_for`).
+    // "for step must be non-zero" error on `Ctx`; the native code then
+    // returns (matching `special_forms.rs::eval_for`).
     let mut fzsig = module.make_signature();
     fzsig.params.push(AbiParam::new(ptr));
+    fzsig.returns.push(AbiParam::new(types::I64));
     let for_step_zero_id = module
         .declare_function("jit_for_step_zero", Linkage::Import, &fzsig)
+        .map_err(|e| format!("{e:?}"))?;
+    // Imported division-by-zero reporter, with the same signature.
+    let div_by_zero_id = module
+        .declare_function("jit_div_by_zero", Linkage::Import, &fzsig)
         .map_err(|e| format!("{e:?}"))?;
 
     // Imported closed-form evaluator (0.5.1): (spec*, args*, n, out*) ->
@@ -459,6 +465,7 @@ pub fn compile_native(
         let boxed_op_ref = module.declare_func_in_func(boxed_op_id, b.func);
         let enter_call_ref = module.declare_func_in_func(enter_call_id, b.func);
         let for_step_zero_ref = module.declare_func_in_func(for_step_zero_id, b.func);
+        let div_by_zero_ref = module.declare_func_in_func(div_by_zero_id, b.func);
         let callee_sig = b.import_signature(callee_sig);
 
         let entry = b.create_block();
@@ -606,6 +613,7 @@ pub fn compile_native(
             boxed_op_ref,
             enter_call_ref,
             for_step_zero_ref,
+            div_by_zero_ref,
             callee_sig,
             cell_addrs,
             param_counts,
@@ -720,6 +728,8 @@ struct Emitter<'a, 'b, 'c> {
     /// step must be non-zero" error on `Ctx` from the zero-step arm of a
     /// `Core::For` loop.
     for_step_zero_ref: cranelift_codegen::ir::FuncRef,
+    /// Imported [`super::jit_div_by_zero`]: records a division by zero.
+    div_by_zero_ref: cranelift_codegen::ir::FuncRef,
     callee_sig: SigRef,
     cell_addrs: &'c [usize],
     /// Expected parameter count for each callee, parallel to `cell_addrs`.
@@ -915,10 +925,8 @@ impl Emitter<'_, '_, '_> {
                 // Narrow int64 -> char by masking to a byte (issue #136). An
                 // argument outside 0..=255 is not representable as the typed
                 // island's byte-`char`: record the evaluator's CODE-CHAR range
-                // error (issue #281) via the host trampoline, then still yield
-                // the masked byte as the memory-safe substitute. Only the
-                // out-of-range arm calls the trampoline; the in-range hot path
-                // is the same single `band` as before.
+                // error (issue #281) via the host trampoline and return from
+                // this function, as the interpreter stops there.
                 let v = self.emit_value(a);
                 let masked = self.b.ins().band_imm_s(v, 0xff);
                 let zero = self.iconst(0);
@@ -926,14 +934,18 @@ impl Emitter<'_, '_, '_> {
                 let ge0 = self.b.ins().icmp(IntCC::SignedGreaterThanOrEqual, v, zero);
                 let le255 = self.b.ins().icmp(IntCC::SignedLessThanOrEqual, v, max);
                 let in_range = self.b.ins().band(ge0, le255);
-                Emitted::Value(self.branch_to_slot(
-                    in_range,
-                    |_s| masked,
-                    |s| {
-                        s.b.ins().call(s.bad_char_ref, &[s.ctx_ptr, v]);
-                        masked
-                    },
-                ))
+                let ok_b = self.b.create_block();
+                let bad_b = self.b.create_block();
+                self.b.set_cold_block(bad_b);
+                self.b.ins().brif(in_range, ok_b, &[], bad_b, &[]);
+                self.b.switch_to_block(bad_b);
+                self.b.seal_block(bad_b);
+                let call = self.b.ins().call(self.bad_char_ref, &[self.ctx_ptr, v]);
+                let sentinel = self.b.inst_results(call)[0];
+                self.b.ins().return_(&[sentinel]);
+                self.b.switch_to_block(ok_b);
+                self.b.seal_block(ok_b);
+                Emitted::Value(masked)
             }
             Core::FUnary(op, a) => {
                 use super::types::FUnOp;
@@ -1695,7 +1707,7 @@ impl Emitter<'_, '_, '_> {
 
     /// Lower [`Core::For`]: evaluate START/END/STEP once, check STEP != 0
     /// (recording the tree-walker's "for step must be non-zero" error via the
-    /// [`super::jit_for_step_zero`] trampoline and skipping the loop
+    /// [`super::jit_for_step_zero`] trampoline and returning from this function
     /// otherwise), then iterate the counter — held in the SSA Variable for
     /// `slot` so nested `Var(slot)` reads inside `body` see each value — from START
     /// to END inclusive by STEP, direction by STEP's sign. The increment is
@@ -1723,13 +1735,14 @@ impl Emitter<'_, '_, '_> {
         let is_zero = self.b.ins().icmp(IntCC::Equal, st, zero);
         let ok_b = self.b.create_block();
         let skip_b = self.b.create_block();
-        let done_b = self.b.create_block();
+        self.b.set_cold_block(skip_b);
         self.b.ins().brif(is_zero, skip_b, &[], ok_b, &[]);
 
         self.b.switch_to_block(skip_b);
         self.b.seal_block(skip_b); // single predecessor: the is_zero brif
-        self.b.ins().call(self.for_step_zero_ref, &[self.ctx_ptr]);
-        self.b.ins().jump(done_b, &[]);
+        let call = self.b.ins().call(self.for_step_zero_ref, &[self.ctx_ptr]);
+        let sentinel = self.b.inst_results(call)[0];
+        self.b.ins().return_(&[sentinel]);
 
         self.b.switch_to_block(ok_b);
         self.b.seal_block(ok_b); // single predecessor: the is_zero brif
@@ -1757,11 +1770,6 @@ impl Emitter<'_, '_, '_> {
         } else {
             self.emit_for_loop(slot, s, e, st, body);
         }
-        self.b.ins().jump(done_b, &[]);
-
-        self.b.switch_to_block(done_b);
-        // Two predecessors — skip_b and the loop's exit — both known now.
-        self.b.seal_block(done_b);
         self.iconst(0)
     }
 
@@ -1971,7 +1979,15 @@ impl Emitter<'_, '_, '_> {
     /// pointer as an `I64` word.
     fn alloc(&mut self, len: Value) -> Value {
         let call = self.b.ins().call(self.alloc_ref, &[self.ctx_ptr, len]);
-        self.b.inst_results(call)[0]
+        let buf = self.b.inst_results(call)[0];
+        if self
+            .iconst_value(len)
+            .is_none_or(|n| !(0..=1 << 20).contains(&n))
+        {
+            // The size can be out of range (#271).
+            self.abort_check_after_call(buf);
+        }
+        buf
     }
 
     /// A 2-field cell `[2, _, _]` (typed cons cells, pairs, 2-field
@@ -2110,7 +2126,9 @@ impl Emitter<'_, '_, '_> {
             .b
             .ins()
             .call(self.alloc_stride_ref, &[self.ctx_ptr, n, stride_v]);
-        self.b.inst_results(call)[0]
+        let buf = self.b.inst_results(call)[0];
+        self.abort_check_after_call(buf);
+        buf
     }
 
     /// Address of `field` of inline element `idx` in a `stride`-word-per-
@@ -2300,6 +2318,23 @@ impl Emitter<'_, '_, '_> {
         fits(lo) && fits(hi)
     }
 
+    /// Return the abort sentinel from this function when the divisor `y` is
+    /// zero, after recording the error: like [`Self::checked_access`], the
+    /// function stops at the faulting operation, so nothing after it runs.
+    fn abort_if_zero_divisor(&mut self, y: Value) {
+        let zero_b = self.b.create_block();
+        let ok_b = self.b.create_block();
+        self.b.set_cold_block(zero_b);
+        self.b.ins().brif(y, ok_b, &[], zero_b, &[]);
+        self.b.switch_to_block(zero_b);
+        self.b.seal_block(zero_b);
+        let call = self.b.ins().call(self.div_by_zero_ref, &[self.ctx_ptr]);
+        let sentinel = self.b.inst_results(call)[0];
+        self.b.ins().return_(&[sentinel]);
+        self.b.switch_to_block(ok_b);
+        self.b.seal_block(ok_b);
+    }
+
     fn int_bin(&mut self, op: BinOp, x: Value, y: Value) -> Value {
         use super::runtime::Ctx;
         match op {
@@ -2323,27 +2358,29 @@ impl Emitter<'_, '_, '_> {
                 let one = self.iconst(1);
                 let neg_one = self.iconst(-1);
                 let i64_min = self.iconst(i64::MIN);
-                let is_zero = self.b.ins().icmp(IntCC::Equal, y, zero);
+                if self.iconst_value(y).is_none_or(|n| n == 0) {
+                    self.abort_if_zero_divisor(y);
+                }
+                // `y` is non-zero from here on.
                 // overflow == (x == i64::MIN) && (y == -1)
                 let x_is_min = self.b.ins().icmp(IntCC::Equal, x, i64_min);
                 let y_is_neg1 = self.b.ins().icmp(IntCC::Equal, y, neg_one);
                 let is_overflow = self.b.ins().band(x_is_min, y_is_neg1);
-                let is_unsafe = self.b.ins().bor(is_zero, is_overflow);
-                // Set flags on Ctx. MOD does NOT flag MIN%-1: its Euclidean
-                // value is exactly 0, matching the evaluator's MOD (#280) —
-                // only DIV's MIN/-1 is a genuine wrapped result. REMAINDER
-                // does flag it (value 0), as the evaluator's REMAINDER does.
-                self.set_ctx_flag(Ctx::DIV_BY_ZERO_OFFSET, is_zero);
+                // MOD does NOT flag MIN%-1: its Euclidean value is exactly 0,
+                // matching the evaluator's MOD (#280); only DIV's MIN/-1 is a
+                // genuine wrapped result. REMAINDER does flag it (value 0), as
+                // the evaluator's REMAINDER does.
                 if matches!(op, BinOp::Div | BinOp::Rem) {
                     self.set_ctx_flag(Ctx::OVERFLOW_OFFSET, is_overflow);
                 }
                 // Use safe_y=1 to avoid hardware trap
-                let safe_y = self.b.ins().select(is_unsafe, one, y);
-                let result = if matches!(op, BinOp::Div) {
+                let safe_y = self.b.ins().select(is_overflow, one, y);
+                // MIN/-1: MIN/1 is the wrapping MIN; the remainders are 0.
+                if matches!(op, BinOp::Div) {
                     self.b.ins().sdiv(x, safe_y)
                 } else if matches!(op, BinOp::Rem) {
-                    // Truncated remainder (#522). In the unsafe cases srem
-                    // runs against safe_y = 1, so MIN rem -1 yields 0.
+                    // Truncated remainder (#522). For MIN rem -1 srem runs
+                    // against safe_y = 1, so it yields 0.
                     self.b.ins().srem(x, safe_y)
                 } else {
                     // Euclidean modulo (#280), matching Rust's rem_euclid
@@ -2352,9 +2389,8 @@ impl Emitter<'_, '_, '_> {
                     // negative, add |y|. Computed as r + y for positive y
                     // and r - y for negative y, which stays in range even
                     // for y == i64::MIN (r ∈ (MIN, 0) there, so r - MIN ≤
-                    // MAX). In the unsafe cases (y == 0 or MIN % -1) srem
-                    // runs against safe_y = 1, so r = 0 and no adjustment
-                    // fires.
+                    // MAX). For MIN % -1 srem runs against safe_y = 1, so
+                    // r = 0 and no adjustment fires.
                     let r = self.b.ins().srem(x, safe_y);
                     let r_neg = self.b.ins().icmp(IntCC::SignedLessThan, r, zero);
                     let y_neg = self.b.ins().icmp(IntCC::SignedLessThan, y, zero);
@@ -2362,9 +2398,7 @@ impl Emitter<'_, '_, '_> {
                     let r_minus_y = self.b.ins().isub(r, y);
                     let adjusted = self.b.ins().select(y_neg, r_minus_y, r_plus_y);
                     self.b.ins().select(r_neg, adjusted, r)
-                };
-                // div-by-zero → 0; MIN/-1 → wrapping MIN for div, 0 for mod/rem
-                self.b.ins().select(is_zero, zero, result)
+                }
             }
             BinOp::BitAnd => self.b.ins().band(x, y),
             BinOp::BitOr => self.b.ins().bor(x, y),
