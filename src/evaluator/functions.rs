@@ -39,7 +39,7 @@ fn param_list_to_vec(
     match current {
         LispVal::Nil => Ok((vec, None)),
         LispVal::Symbol(_) => Ok((vec, Some(current.clone()))),
-        other => Err(LispError::Generic(format!(
+        other => Err(crate::type_error(format!(
             "{what} parameter list must be a proper list or end in a rest \
              symbol, got tail {}",
             err_val(other)
@@ -105,7 +105,7 @@ pub(super) fn build_lambda(
                 param_ids.push(id);
             }
         } else {
-            return Err(LispError::Generic(
+            return Err(crate::type_error(
                 "lambda parameters must be symbols".to_string(),
             ));
         }
@@ -173,7 +173,7 @@ pub(super) fn make_fexpr(
     let (p_list, dotted_tail) = param_list_to_vec(params, "fexpr")?;
     super::prices::charge_names(p_list.len())?;
     if dotted_tail.is_some() {
-        return Err(LispError::Generic(
+        return Err(crate::argument_count_error(
             "fexpr parameter list is (args env) — it takes no rest tail".to_string(),
         ));
     }
@@ -187,7 +187,7 @@ pub(super) fn make_fexpr(
                 check_param_name(&name, "fexpr")?;
                 Ok((name, env.binder_id(s)))
             } else {
-                Err(LispError::Generic(
+                Err(crate::type_error(
                     "fexpr parameters must be symbols".to_string(),
                 ))
             }
@@ -260,7 +260,7 @@ pub(super) fn make_macro(
                 param_ids.push(env.binder_id(s));
             }
         } else {
-            return Err(LispError::Generic(
+            return Err(crate::type_error(
                 "macro parameters must be symbols".to_string(),
             ));
         }
@@ -840,13 +840,19 @@ fn compiled_error(e: String) -> LispError {
         (crate::jit::TYPED_DEPTH_LIMIT, ResourceExhausted),
         (crate::jit::CAR_NOT_LIST, TypeError),
         (crate::jit::CDR_NOT_LIST, TypeError),
-        (crate::jit::NOT_ARRAY_FIRST, TypeError),
-        (crate::jit::NOT_ARRAY_ARG, TypeError),
     ];
     for (prefix, class) in prefixes {
         if e.starts_with(prefix) {
             return LispError::native(*class, e);
         }
+    }
+    // These two follow the name of the operation.
+    if let Some(name) = e.find(": ")
+        && [crate::jit::NOT_ARRAY_FIRST, crate::jit::NOT_ARRAY_ARG]
+            .iter()
+            .any(|m| e[name..].starts_with(m))
+    {
+        return crate::type_error(e);
     }
     LispError::Generic(e)
 }

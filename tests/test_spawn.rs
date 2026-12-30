@@ -60,22 +60,22 @@ fn child_error_message_is_the_lisp_message_not_rust_debug() {
         // like Signaled(Error("boom", Nil)).
         assert_eq!(
             eval_line("(spawn-value (spawn () (error \"boom\")))", &e),
-            "(:ERROR \"boom\")"
+            "(:ERROR \"boom\" USER-ERROR)"
         );
         // Native errors carry their plain message too.
         assert_eq!(
             eval_line("(spawn-value (spawn () (car 5)))", &e),
-            "(:ERROR \"CAR: expected a list, got 5\")"
+            "(:ERROR \"CAR: expected a list, got 5\" TYPE-ERROR)"
         );
         // A re-signalled condition value keeps its message as well.
         assert_eq!(
             eval_line("(spawn-value (spawn () (error (make-error \"m\" 'd))))", &e),
-            "(:ERROR \"m\")"
+            "(:ERROR \"m\" USER-ERROR)"
         );
         // Fuel exhaustion keeps its kernel wording.
         assert_eq!(
             eval_line("(spawn-value (spawn (:fuel 50) (while t nil)))", &e),
-            "(:ERROR \"fuel exhausted (kernel step budget)\")"
+            "(:ERROR \"fuel exhausted (kernel step budget)\" RESOURCE-EXHAUSTED)"
         );
         // Uncaught non-local exits get readable text, not Debug braces.
         let out = eval_line("(spawn-value (spawn () (throw 'x 1)))", &e);

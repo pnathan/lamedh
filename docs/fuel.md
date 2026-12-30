@@ -320,7 +320,7 @@ of the listed price. Shorter names cost nothing.
 | `cons` `car` `cdr` `atom` `not` `list` `funcall` `wrap` `unwrap` `rplaca` `rplacd` | 0 |
 | `plus` `+` `difference` `-` `times` `*` `quotient` `/` `remainder` `mod` `expt` `add1` `1+` `sub1` `1-` `=` `equal-number` `<` `lessp` `>` `greaterp` `zerop` `plusp` `evenp` `oddp` `float-equal` `float-lessp` `float-greaterp` | 0 |
 | `sqrt` `float` `float32` `sin` `cos` `tan` `log` `exp` `floor` `ceiling` `round` `truncate` `gcd` `lcm` `isqrt` `signum` `random` `random-seed!` `logior` `logand` `logxor` `lognot` `leftshift` `ash` `rot` | 0 |
-| `stringp` `numberp` `fixp` `floatp` `float32p` `charp` `symbolp` `boundp` `functionp` `macrop` `hash-table-p` `arrayp` `typed-array-p` `extension-p` `extension-type` `error-p` | 0 |
+| `stringp` `numberp` `fixp` `floatp` `float32p` `charp` `symbolp` `boundp` `functionp` `macrop` `hash-table-p` `arrayp` `typed-array-p` `extension-p` `extension-type` `error-p` `error-class` `$make-native-error` | 0 |
 | `char-code` `code-char` `make-char` `char-alphabetic-p*` `char-numeric-p*` `char-uppercase-p*` `char-lowercase-p*` | 0 |
 | `fetch` `array-fetch*` `aref` `store` `array-store*` `aset` `array-length*` `make-hash-table` | 0 |
 | `set` `gensym` `set-flag` `clear-flag` `flag-set-p` `clear-all-flags` | 0 |

@@ -126,7 +126,9 @@ pub struct Lambda {
 
 ```rust
 pub enum LispError {
-    Generic(String),        // Runtime errors surfaced to users
+    Generic(String),        // Runtime errors without a class
+    Native(Box<NativeError>), // Runtime errors with a ConditionClass
+    Signaled(Box<LispVal>), // (error ...): the condition a program signalled
     Return(Box<LispVal>),   // RETURN signal — carries value out of PROG
     Go(String),             // GO signal — carries label name
 }

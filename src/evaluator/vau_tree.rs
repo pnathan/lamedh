@@ -42,7 +42,7 @@ fn parse_at(
             "vau operands parameter: nested more than {MAX_DEPTH} deep"
         ))),
         LispVal::Nil | LispVal::Cons(_) => parse_list(form, env, leaves, depth),
-        other => Err(LispError::Generic(format!(
+        other => Err(crate::type_error(format!(
             "vau operands parameter must be a symbol or a parameter list, found {}",
             crate::printer::print(other)
         ))),
@@ -99,7 +99,7 @@ fn parse_list(
                 rest = &c.cdr;
             }
             other => {
-                return Err(LispError::Generic(format!(
+                return Err(crate::type_error(format!(
                     "vau operands parameter: a dotted tail must be a symbol, found {}",
                     crate::printer::print(other)
                 )));
@@ -200,7 +200,7 @@ fn bind(
         ParamTree::List { items, tail } => {
             if !matches!(value, LispVal::Cons(_) | LispVal::Nil) {
                 let what = what_text(tree, ctx, top);
-                return Err(LispError::Generic(format!(
+                return Err(crate::type_error(format!(
                     "{}: {what} must be a list, found {}",
                     callee_name(ctx.head),
                     crate::printer::print(value)
@@ -240,7 +240,7 @@ fn bind(
                 )),
                 (None, other) => {
                     let what = what_text(tree, ctx, top);
-                    Err(LispError::Generic(format!(
+                    Err(crate::type_error(format!(
                         "{}: {what} must be a proper list, found a dotted tail {}",
                         callee_name(ctx.head),
                         crate::printer::print(other)
@@ -278,7 +278,7 @@ fn count_error(
     let what = what_text(tree, ctx, top);
     let at_least = if at_least { "at least " } else { "" };
     let plural = if want == 1 { "" } else { "s" };
-    LispError::Generic(format!(
+    crate::argument_count_error(format!(
         "{callee}: {what} expected {at_least}{want} argument{plural}, got {got}"
     ))
 }

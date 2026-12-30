@@ -58,7 +58,9 @@ class (#815), else its kind."
   (let ((brand (record-brand v)))
     (cond
       (brand brand)
-      ((error-p v) (or (error-class v) 'error))
+      ((error-p v)
+       ;; Not every host has classes yet.
+       (or (and (boundp 'error-class) (error-class v)) 'error))
       ((null v) 'list)
       ((consp v) 'list)
       ((stringp v) 'string)

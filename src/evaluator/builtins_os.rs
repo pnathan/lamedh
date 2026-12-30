@@ -71,12 +71,12 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 fn expect_string(args: &[LispVal], i: usize, who: &str) -> Result<String, LispError> {
     match args.get(i) {
         Some(LispVal::String(s)) => Ok(s.to_string()),
-        Some(other) => Err(LispError::Generic(format!(
+        Some(other) => Err(crate::type_error(format!(
             "{}: expected a string, got {}",
             who.to_uppercase(),
             err_val(other)
         ))),
-        None => Err(LispError::Generic(format!(
+        None => Err(crate::argument_count_error(format!(
             "{who} requires a string argument"
         ))),
     }
@@ -91,7 +91,7 @@ fn expect_optional_string(
     match args.get(i) {
         None | Some(LispVal::Nil) => Ok(None),
         Some(LispVal::String(s)) => Ok(Some(s.to_string())),
-        Some(other) => Err(LispError::Generic(format!(
+        Some(other) => Err(crate::type_error(format!(
             "{}: expected NIL or a string, got {}",
             who.to_uppercase(),
             err_val(other)
@@ -112,7 +112,7 @@ fn expect_string_list(args: &[LispVal], i: usize, who: &str) -> Result<Vec<Strin
         .into_iter()
         .map(|v| match v {
             LispVal::String(ref s) => Ok((**s).clone()),
-            other => Err(LispError::Generic(format!(
+            other => Err(crate::type_error(format!(
                 "{}: expected a list of strings, got {}",
                 who.to_uppercase(),
                 err_val(&other)
@@ -138,14 +138,14 @@ fn expect_string_alist(
                 let cdr = &cell.cdr;
                 match (car, cdr) {
                     (LispVal::String(k), LispVal::String(v)) => Ok(((**k).clone(), (**v).clone())),
-                    _ => Err(LispError::Generic(format!(
+                    _ => Err(crate::type_error(format!(
                         "{}: expected an alist of (string . string), got {}",
                         who.to_uppercase(),
                         err_val(&v)
                     ))),
                 }
             }
-            other => Err(LispError::Generic(format!(
+            other => Err(crate::type_error(format!(
                 "{}: expected an alist of (string . string), got {}",
                 who.to_uppercase(),
                 err_val(other)
@@ -157,12 +157,12 @@ fn expect_string_alist(
 fn expect_i64(args: &[LispVal], i: usize, who: &str) -> Result<i64, LispError> {
     match args.get(i) {
         Some(LispVal::Number(n)) => Ok(*n),
-        Some(other) => Err(LispError::Generic(format!(
+        Some(other) => Err(crate::type_error(format!(
             "{}: expected an integer, got {}",
             who.to_uppercase(),
             err_val(other)
         ))),
-        None => Err(LispError::Generic(format!(
+        None => Err(crate::argument_count_error(format!(
             "{who} requires an integer argument"
         ))),
     }
@@ -171,12 +171,15 @@ fn expect_i64(args: &[LispVal], i: usize, who: &str) -> Result<i64, LispError> {
 fn expect_nonneg(args: &[LispVal], i: usize, who: &str) -> Result<usize, LispError> {
     match args.get(i) {
         Some(LispVal::Number(n)) if *n >= 0 => size_from(who, *n),
-        Some(other) => Err(LispError::Generic(format!(
-            "{}: expected a non-negative integer, got {}",
-            who.to_uppercase(),
-            err_val(other)
-        ))),
-        None => Err(LispError::Generic(format!(
+        Some(other) => Err(crate::number_error(
+            other,
+            format!(
+                "{}: expected a non-negative integer, got {}",
+                who.to_uppercase(),
+                err_val(other)
+            ),
+        )),
+        None => Err(crate::argument_count_error(format!(
             "{who} requires a non-negative integer argument"
         ))),
     }
@@ -196,17 +199,17 @@ fn expect_stdio_mode(args: &[LispVal], i: usize, who: &str) -> Result<StdioMode,
             "INHERIT" | ":INHERIT" => Ok(StdioMode::Inherit),
             "NULL" | ":NULL" => Ok(StdioMode::Null),
             "PIPE" | ":PIPE" => Ok(StdioMode::Pipe),
-            other => Err(LispError::Generic(format!(
+            other => Err(crate::type_error(format!(
                 "{}: expected :INHERIT, :NULL, or :PIPE, got {other}",
                 who.to_uppercase()
             ))),
         },
-        Some(other) => Err(LispError::Generic(format!(
+        Some(other) => Err(crate::type_error(format!(
             "{}: expected a symbol (:INHERIT/:NULL/:PIPE), got {}",
             who.to_uppercase(),
             err_val(other)
         ))),
-        None => Err(LispError::Generic(format!(
+        None => Err(crate::argument_count_error(format!(
             "{who} requires a stdio-mode argument"
         ))),
     }
@@ -229,12 +232,12 @@ fn expect_os_child<'a>(
 ) -> Result<&'a Shared<crate::ChildObj>, LispError> {
     match args.get(i) {
         Some(LispVal::OsChild(c)) => Ok(c),
-        Some(other) => Err(LispError::Generic(format!(
+        Some(other) => Err(crate::type_error(format!(
             "{}: expected a process handle, got {}",
             who.to_uppercase(),
             err_val(other)
         ))),
-        None => Err(LispError::Generic(format!(
+        None => Err(crate::argument_count_error(format!(
             "{who} requires a process-handle argument"
         ))),
     }
@@ -406,7 +409,7 @@ pub(super) fn apply_os_op(
         BuiltinFunc::OsEnvGet => {
             require_os_env(env)?;
             if args.len() != 1 {
-                return Err(LispError::Generic(
+                return Err(crate::argument_count_error(
                     "os-env-get* requires exactly one argument: name".to_string(),
                 ));
             }
@@ -470,7 +473,7 @@ pub(super) fn apply_os_op(
         BuiltinFunc::OsChdir => {
             require_os_env_write(env)?;
             if args.len() != 1 {
-                return Err(LispError::Generic(
+                return Err(crate::argument_count_error(
                     "os-chdir* requires exactly one argument: path".to_string(),
                 ));
             }
@@ -483,7 +486,7 @@ pub(super) fn apply_os_op(
         BuiltinFunc::OsEnvSet => {
             require_os_env_write(env)?;
             if args.len() != 2 {
-                return Err(LispError::Generic(
+                return Err(crate::argument_count_error(
                     "os-env-set* requires exactly two arguments: name value".to_string(),
                 ));
             }
@@ -517,7 +520,7 @@ pub(super) fn apply_os_op(
         BuiltinFunc::OsEnvUnset => {
             require_os_env_write(env)?;
             if args.len() != 1 {
-                return Err(LispError::Generic(
+                return Err(crate::argument_count_error(
                     "os-env-unset* requires exactly one argument: name".to_string(),
                 ));
             }
@@ -548,7 +551,7 @@ pub(super) fn apply_os_op(
         }
         BuiltinFunc::OsSleep => {
             if args.len() != 1 {
-                return Err(LispError::Generic(
+                return Err(crate::argument_count_error(
                     "os-sleep* requires exactly one argument: milliseconds".to_string(),
                 ));
             }
@@ -561,7 +564,7 @@ pub(super) fn apply_os_op(
         // ── Randomness ───────────────────────────────────────────────────
         BuiltinFunc::OsPrngStep => {
             if args.len() != 1 {
-                return Err(LispError::Generic(
+                return Err(crate::argument_count_error(
                     "os-prng-step* requires exactly one argument: state".to_string(),
                 ));
             }
@@ -582,7 +585,7 @@ pub(super) fn apply_os_op(
         }
         BuiltinFunc::OsRandomBytes => {
             if args.len() != 1 {
-                return Err(LispError::Generic(
+                return Err(crate::argument_count_error(
                     "os-random-bytes* requires exactly one argument: n".to_string(),
                 ));
             }
@@ -606,7 +609,7 @@ pub(super) fn apply_os_op(
         BuiltinFunc::OsSpawn => {
             require_os_process(env)?;
             if args.len() != 8 {
-                return Err(LispError::Generic(
+                return Err(crate::argument_count_error(
                     "os-spawn* requires exactly eight arguments: program argv inherit-env-p env-alist cwd stdin-mode stdout-mode stderr-mode"
                         .to_string(),
                 ));
@@ -697,7 +700,7 @@ pub(super) fn apply_os_op(
         }
         BuiltinFunc::OsProcessWait => {
             if args.len() != 1 {
-                return Err(LispError::Generic(
+                return Err(crate::argument_count_error(
                     "os-process-wait* requires exactly one argument".to_string(),
                 ));
             }
@@ -707,7 +710,7 @@ pub(super) fn apply_os_op(
         }
         BuiltinFunc::OsProcessTryWait => {
             if args.len() != 1 {
-                return Err(LispError::Generic(
+                return Err(crate::argument_count_error(
                     "os-process-try-wait* requires exactly one argument".to_string(),
                 ));
             }
@@ -748,7 +751,7 @@ pub(super) fn apply_os_op(
         }
         BuiltinFunc::OsProcessP => {
             if args.len() != 1 {
-                return Err(LispError::Generic(
+                return Err(crate::argument_count_error(
                     "os-process-p* requires exactly one argument".to_string(),
                 ));
             }
@@ -762,7 +765,7 @@ pub(super) fn apply_os_op(
         BuiltinFunc::OsSignal => {
             require_os_signal(env)?;
             if args.len() != 2 {
-                return Err(LispError::Generic(
+                return Err(crate::argument_count_error(
                     "os-signal* requires exactly two arguments: pid signal-name".to_string(),
                 ));
             }
@@ -811,7 +814,7 @@ pub(super) fn apply_os_op(
         BuiltinFunc::OsLinuxStat => {
             require_read_fs(env)?;
             if args.len() != 2 {
-                return Err(LispError::Generic(
+                return Err(crate::argument_count_error(
                     "os-linux-stat* requires exactly two arguments: path follow-symlinks-p"
                         .to_string(),
                 ));
@@ -823,7 +826,7 @@ pub(super) fn apply_os_op(
         BuiltinFunc::OsLinuxReadlink => {
             require_read_fs(env)?;
             if args.len() != 1 {
-                return Err(LispError::Generic(
+                return Err(crate::argument_count_error(
                     "os-linux-readlink* requires exactly one argument: path".to_string(),
                 ));
             }

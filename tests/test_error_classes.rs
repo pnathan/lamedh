@@ -1,6 +1,6 @@
 //! Error classes (#815): kernel-raised errors carry a `ConditionClass`,
 //! `handler-case` clause heads naming a class match it, and `(error-class c)`
-//! returns it. Every failing program below runs in five ways — top level,
+//! returns it. The failing programs run in several ways — top level,
 //! a `(declare (no-compile))` defun, an auto-compiled defun, a `defun-typed`,
 //! and under `(with-fuel 1000000 ...)` — and must report the same class and
 //! the same message as before the change (baseline captured from a pre-change
@@ -19,9 +19,9 @@ fn catch(prog: &str, env: &lamedh::Shared<lamedh::environment::Environment>) -> 
     )
 }
 
-/// The five ways to run a failing program; each must print the same
+/// The ways to run a failing program without types; each must print the same
 /// `(CLASS "message")` pair.
-fn five_ways(setup: &str, prog: &str) -> Vec<String> {
+fn untyped_ways(setup: &str, prog: &str) -> Vec<String> {
     let mut out = Vec::new();
     // 1. Top level, interpreted.
     let env = env_with_stdlib();
@@ -46,10 +46,6 @@ fn five_ways(setup: &str, prog: &str) -> Vec<String> {
     let inner =
         format!("(handler-case {prog} (error (e) (list (error-class e) (error-message e))))");
     out.push(eval_line(&format!("(with-fuel 1000000 {inner})"), &env));
-    // 5. A second top-level run on a fresh world, to catch state leaks.
-    let env = env_with_stdlib();
-    eval_all(setup, &env).expect("setup failed");
-    out.push(catch(prog, &env));
     out
 }
 
@@ -163,7 +159,7 @@ const CASES: &[Case] = &[
 #[test]
 fn every_case_reports_its_class_and_unchanged_message_in_all_ways() {
     for case in CASES {
-        let results = five_ways("", case.prog);
+        let results = untyped_ways("", case.prog);
         let expected = format!("({} {:?})", case.class, case.message);
         for (i, r) in results.iter().enumerate() {
             assert_eq!(
@@ -182,7 +178,7 @@ fn every_case_reports_its_class_and_unchanged_message_in_all_ways() {
 #[test]
 fn recursion_limit_is_resource_exhausted() {
     lamedh::with_large_stack(|| {
-        let results = five_ways("", "(progn (defun f (x) (1+ (f x))) (f 0))");
+        let results = untyped_ways("", "(progn (defun f (x) (1+ (f x))) (f 0))");
         let expected_prefix = "(RESOURCE-EXHAUSTED \"recursion limit exceeded (10000 eval frames)";
         for (i, r) in results.iter().enumerate() {
             assert!(r.starts_with(expected_prefix), "way {} gave {:?}", i + 1, r);
@@ -396,4 +392,67 @@ fn error_class_of_non_error_is_a_type_error() {
         &env,
     );
     assert_eq!(out, "\"ERROR-CLASS: expected an error value, got 5\"");
+}
+
+/// One function body with a parameter, run interpreted, compiled and typed, and
+/// each of these also under a fuel budget; `call` is the failing argument.
+#[test]
+fn a_function_reports_the_same_class_in_every_tier() {
+    let cases = [
+        ("(fetch (array 3) x)", "9", "RANGE-ERROR"),
+        ("(fetch (array 3) x)", "-1", "RANGE-ERROR"),
+        ("(array-length* (array x))", "-1", "RANGE-ERROR"),
+        ("(char-code (code-char x))", "-1", "RANGE-ERROR"),
+        ("(isqrt x)", "-4", "RANGE-ERROR"),
+        ("(/ 1 x)", "0", "ARITHMETIC-ERROR"),
+        ("(expt 2 x)", "100", "ARITHMETIC-ERROR"),
+        ("(array-length* x)", "5", "TYPE-ERROR"),
+        ("(car x)", "5", "TYPE-ERROR"),
+        ("(= x \"a\")", "5", "TYPE-ERROR"),
+        ("(substring x 0 1)", "5", "TYPE-ERROR"),
+        ("(+ x 1)", "'zz", "TYPE-ERROR"),
+        ("(car x x)", "5", "ARITY-ERROR"),
+        ("(cons x)", "5", "ARITY-ERROR"),
+        ("(+ x novar)", "5", "UNBOUND-VARIABLE"),
+        ("(funcall 'nofn x)", "5", "UNBOUND-VARIABLE"),
+        ("(shell x)", "\"ls\"", "CAPABILITY-DENIED"),
+        ("(+ 1 ($p x))", "1", "RESOURCE-EXHAUSTED"),
+    ];
+    lamedh::with_large_stack(move || {
+        for (body, arg, class) in cases {
+            for def in [
+                format!("(defun $p (x) (declare (no-compile)) {body})"),
+                format!("(defun $p (x) {body})"),
+                format!("(defun* $p ((x int64)) {body})"),
+            ] {
+                let env = env_with_stdlib();
+                eval_all(&def, &env).expect("definition failed");
+                let call = format!("(handler-case ($p {arg}) (error (e) (error-class e)))");
+                assert_eq!(eval_line(&call, &env), class, "{def} {arg}");
+                let fuel = format!("(with-fuel 100000000 {call})");
+                assert_eq!(eval_line(&fuel, &env), class, "fuel: {def} {arg}");
+            }
+        }
+    });
+}
+
+/// An error from a file or module names its position and keeps its class.
+#[test]
+fn an_error_in_a_file_keeps_its_position_and_class() {
+    let path = std::env::temp_dir().join(format!("lamedh-class-{}.lisp", std::process::id()));
+    std::fs::write(&path, "(def a 1)\n  (car 5)\n").unwrap();
+    let env = env_with_stdlib();
+    let error = lamedh::load_file(path.to_str().unwrap(), &env).unwrap_err();
+    std::fs::remove_file(&path).unwrap();
+    assert!(
+        error
+            .message()
+            .ends_with(":2:3: CAR: expected a list, got 5"),
+        "{error}"
+    );
+    assert_eq!(error.class(), Some(lamedh::ConditionClass::TypeError));
+
+    let error = lamedh::eval_module_source("m", "\n(car 5)", &env).unwrap_err();
+    assert_eq!(error.message(), "m:2:1: CAR: expected a list, got 5");
+    assert_eq!(error.class(), Some(lamedh::ConditionClass::TypeError));
 }

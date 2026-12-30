@@ -1222,6 +1222,24 @@ only a message; the moment a handler observes it, it is converted to a
 condition value with that message and `Nil` data, so **handlers see one
 uniform two-field value** regardless of origin.
 
+**Classes.** A two-field condition value may have a class, which
+`(error-class c)` gives as a symbol. It is `Nil` for a condition without one
+and for a signalled record, and an error for any other value.
+
+| Class | An error about |
+|---|---|
+| `TYPE-ERROR` | a value of the wrong type, or a call of something that is not a function |
+| `ARITY-ERROR` | the number of arguments |
+| `UNBOUND-VARIABLE` | a name without a value or function |
+| `RANGE-ERROR` | an index, size, count or character code outside its range |
+| `ARITHMETIC-ERROR` | division by zero, an exponent whose result does not fit |
+| `CAPABILITY-DENIED` | an operation the program has no capability for |
+| `RESOURCE-EXHAUSTED` | the recursion bound, or a `WITH-FUEL` budget, seen from outside its fence |
+| `USER-ERROR` | `(error message ...)` and `make-error` |
+
+A primitive's error may have no class. The class is no part of the condition's
+message, data or printed form.
+
 **`HANDLER-CASE` selects a clause.**
 `(handler-case expr (head (var) handler-body...) ...)` takes the protected
 form and one or more clauses. If `expr` returns normally its value is
@@ -1230,6 +1248,7 @@ dynamic extent, the clauses are tried in order, and the first whose `head`
 matches the condition is chosen:
 
 - `ERROR`, `CONDITION` or `T` matches every condition;
+- the name of a class matches a condition of that class;
 - the name of a record type matches a record of that brand;
 - the name of a protocol matches a condition whose type implements it;
 - any other head matches nothing.

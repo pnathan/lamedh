@@ -58,12 +58,12 @@ use std::time::Duration;
 fn expect_string(args: &[LispVal], i: usize, who: &str) -> Result<String, LispError> {
     match args.get(i) {
         Some(LispVal::String(s)) => Ok(s.to_string()),
-        Some(other) => Err(LispError::Generic(format!(
+        Some(other) => Err(crate::type_error(format!(
             "{}: expected a string, got {}",
             who.to_uppercase(),
             err_val(other)
         ))),
-        None => Err(LispError::Generic(format!(
+        None => Err(crate::argument_count_error(format!(
             "{who} requires a string argument"
         ))),
     }
@@ -72,12 +72,12 @@ fn expect_string(args: &[LispVal], i: usize, who: &str) -> Result<String, LispEr
 fn expect_port_number(args: &[LispVal], i: usize, who: &str) -> Result<u16, LispError> {
     match args.get(i) {
         Some(LispVal::Number(n)) if (0..=65535).contains(n) => Ok(*n as u16),
-        Some(other) => Err(LispError::Generic(format!(
+        Some(other) => Err(crate::type_error(format!(
             "{}: expected a port number 0-65535, got {}",
             who.to_uppercase(),
             err_val(other)
         ))),
-        None => Err(LispError::Generic(format!(
+        None => Err(crate::argument_count_error(format!(
             "{who} requires a port-number argument"
         ))),
     }
@@ -86,12 +86,15 @@ fn expect_port_number(args: &[LispVal], i: usize, who: &str) -> Result<u16, Lisp
 fn expect_nonneg(args: &[LispVal], i: usize, who: &str) -> Result<usize, LispError> {
     match args.get(i) {
         Some(LispVal::Number(n)) if *n >= 0 => size_from(who, *n),
-        Some(other) => Err(LispError::Generic(format!(
-            "{}: expected a non-negative integer, got {}",
-            who.to_uppercase(),
-            err_val(other)
-        ))),
-        None => Err(LispError::Generic(format!(
+        Some(other) => Err(crate::number_error(
+            other,
+            format!(
+                "{}: expected a non-negative integer, got {}",
+                who.to_uppercase(),
+                err_val(other)
+            ),
+        )),
+        None => Err(crate::argument_count_error(format!(
             "{who} requires a non-negative integer argument"
         ))),
     }
@@ -108,11 +111,14 @@ fn expect_optional_millis(
     match args.get(i) {
         None | Some(LispVal::Nil) => Ok(None),
         Some(LispVal::Number(n)) if *n > 0 => Ok(Some(Duration::from_millis(*n as u64))),
-        Some(other) => Err(LispError::Generic(format!(
-            "{}: expected NIL or a positive integer (milliseconds), got {}",
-            who.to_uppercase(),
-            err_val(other)
-        ))),
+        Some(other) => Err(crate::number_error(
+            other,
+            format!(
+                "{}: expected NIL or a positive integer (milliseconds), got {}",
+                who.to_uppercase(),
+                err_val(other)
+            ),
+        )),
     }
 }
 
@@ -123,12 +129,12 @@ fn expect_port<'a>(
 ) -> Result<&'a Shared<PortObj>, LispError> {
     match args.get(i) {
         Some(LispVal::Port(p)) => Ok(p),
-        Some(other) => Err(LispError::Generic(format!(
+        Some(other) => Err(crate::type_error(format!(
             "{}: expected a port, got {}",
             who.to_uppercase(),
             err_val(other)
         ))),
-        None => Err(LispError::Generic(format!(
+        None => Err(crate::argument_count_error(format!(
             "{who} requires a port argument"
         ))),
     }
@@ -141,12 +147,12 @@ fn expect_net_handle<'a>(
 ) -> Result<&'a Shared<crate::NetHandleObj>, LispError> {
     match args.get(i) {
         Some(LispVal::NetHandle(h)) => Ok(h),
-        Some(other) => Err(LispError::Generic(format!(
+        Some(other) => Err(crate::type_error(format!(
             "{}: expected a network handle, got {}",
             who.to_uppercase(),
             err_val(other)
         ))),
-        None => Err(LispError::Generic(format!(
+        None => Err(crate::argument_count_error(format!(
             "{who} requires a network-handle argument"
         ))),
     }
@@ -158,17 +164,17 @@ fn expect_shutdown_how(args: &[LispVal], i: usize, who: &str) -> Result<Shutdown
             "READ" | ":READ" => Ok(Shutdown::Read),
             "WRITE" | ":WRITE" => Ok(Shutdown::Write),
             "BOTH" | ":BOTH" => Ok(Shutdown::Both),
-            other => Err(LispError::Generic(format!(
+            other => Err(crate::type_error(format!(
                 "{}: expected :READ, :WRITE, or :BOTH, got {other}",
                 who.to_uppercase()
             ))),
         },
-        Some(other) => Err(LispError::Generic(format!(
+        Some(other) => Err(crate::type_error(format!(
             "{}: expected a symbol (:READ/:WRITE/:BOTH), got {}",
             who.to_uppercase(),
             err_val(other)
         ))),
-        None => Err(LispError::Generic(format!(
+        None => Err(crate::argument_count_error(format!(
             "{who} requires a direction argument"
         ))),
     }
@@ -311,7 +317,7 @@ pub(super) fn apply_net_op(
         BuiltinFunc::NetResolve => {
             require_net_dns(env)?;
             if args.is_empty() || args.len() > 2 {
-                return Err(LispError::Generic(
+                return Err(crate::argument_count_error(
                     "net-resolve* requires one or two arguments: host [port]".to_string(),
                 ));
             }
@@ -349,7 +355,7 @@ pub(super) fn apply_net_op(
         }
         BuiltinFunc::NetLocalAddr => {
             if args.len() != 1 {
-                return Err(LispError::Generic(
+                return Err(crate::argument_count_error(
                     "net-local-addr* requires exactly one argument".to_string(),
                 ));
             }
@@ -369,7 +375,7 @@ pub(super) fn apply_net_op(
                     })?;
                     Ok(addr_to_triple(env, addr))
                 }
-                other => Err(LispError::Generic(format!(
+                other => Err(crate::type_error(format!(
                     "NET-LOCAL-ADDR*: expected a port or network handle, got {}",
                     err_val(other)
                 ))),
@@ -377,7 +383,7 @@ pub(super) fn apply_net_op(
         }
         BuiltinFunc::NetPeerAddr => {
             if args.len() != 1 {
-                return Err(LispError::Generic(
+                return Err(crate::argument_count_error(
                     "net-peer-addr* requires exactly one argument".to_string(),
                 ));
             }
@@ -392,7 +398,7 @@ pub(super) fn apply_net_op(
         BuiltinFunc::TcpConnect => {
             require_net_connect(env)?;
             if args.len() < 2 || args.len() > 3 {
-                return Err(LispError::Generic(
+                return Err(crate::argument_count_error(
                     "tcp-connect* requires two or three arguments: host port [timeout-ms]"
                         .to_string(),
                 ));
@@ -459,7 +465,7 @@ pub(super) fn apply_net_op(
         BuiltinFunc::TcpListen => {
             require_net_listen(env)?;
             if args.len() != 3 {
-                return Err(LispError::Generic(
+                return Err(crate::argument_count_error(
                     "tcp-listen* requires exactly three arguments: host port backlog".to_string(),
                 ));
             }
@@ -494,7 +500,7 @@ pub(super) fn apply_net_op(
         }
         BuiltinFunc::TcpAccept => {
             if args.len() != 1 {
-                return Err(LispError::Generic(
+                return Err(crate::argument_count_error(
                     "tcp-accept* requires exactly one argument".to_string(),
                 ));
             }
@@ -518,7 +524,7 @@ pub(super) fn apply_net_op(
         }
         BuiltinFunc::TcpShutdown => {
             if args.len() != 2 {
-                return Err(LispError::Generic(
+                return Err(crate::argument_count_error(
                     "tcp-shutdown* requires exactly two arguments: port how".to_string(),
                 ));
             }
@@ -538,7 +544,7 @@ pub(super) fn apply_net_op(
         }
         BuiltinFunc::TcpSetReadTimeout => {
             if args.len() != 2 {
-                return Err(LispError::Generic(
+                return Err(crate::argument_count_error(
                     "tcp-set-read-timeout* requires exactly two arguments: port ms-or-nil"
                         .to_string(),
                 ));
@@ -559,7 +565,7 @@ pub(super) fn apply_net_op(
         }
         BuiltinFunc::TcpSetWriteTimeout => {
             if args.len() != 2 {
-                return Err(LispError::Generic(
+                return Err(crate::argument_count_error(
                     "tcp-set-write-timeout* requires exactly two arguments: port ms-or-nil"
                         .to_string(),
                 ));
@@ -593,7 +599,7 @@ pub(super) fn apply_net_op(
         }
         BuiltinFunc::NetHandleP => {
             if args.len() != 1 {
-                return Err(LispError::Generic(
+                return Err(crate::argument_count_error(
                     "net-handle-p* requires exactly one argument".to_string(),
                 ));
             }
@@ -617,7 +623,7 @@ pub(super) fn apply_net_op(
         BuiltinFunc::UdpBind => {
             require_net_listen(env)?;
             if args.len() != 2 {
-                return Err(LispError::Generic(
+                return Err(crate::argument_count_error(
                     "udp-bind* requires exactly two arguments: host port".to_string(),
                 ));
             }
@@ -646,7 +652,7 @@ pub(super) fn apply_net_op(
         BuiltinFunc::UdpConnect => {
             require_net_connect(env)?;
             if args.len() != 3 {
-                return Err(LispError::Generic(
+                return Err(crate::argument_count_error(
                     "udp-connect* requires exactly three arguments: socket host port".to_string(),
                 ));
             }
@@ -674,7 +680,7 @@ pub(super) fn apply_net_op(
         BuiltinFunc::UdpSendTo => {
             require_net_connect(env)?;
             if args.len() != 4 {
-                return Err(LispError::Generic(
+                return Err(crate::argument_count_error(
                     "udp-send-to* requires exactly four arguments: socket host port bytes"
                         .to_string(),
                 ));
@@ -703,7 +709,7 @@ pub(super) fn apply_net_op(
         }
         BuiltinFunc::UdpSend => {
             if args.len() != 2 {
-                return Err(LispError::Generic(
+                return Err(crate::argument_count_error(
                     "udp-send* requires exactly two arguments: socket bytes".to_string(),
                 ));
             }
@@ -726,7 +732,7 @@ pub(super) fn apply_net_op(
         }
         BuiltinFunc::UdpReceiveFrom => {
             if args.len() != 2 {
-                return Err(LispError::Generic(
+                return Err(crate::argument_count_error(
                     "udp-receive-from* requires exactly two arguments: socket maxlen".to_string(),
                 ));
             }
@@ -772,7 +778,7 @@ pub(super) fn apply_net_op(
         }
         BuiltinFunc::UdpSetTimeout => {
             if args.len() != 2 {
-                return Err(LispError::Generic(
+                return Err(crate::argument_count_error(
                     "udp-set-timeout* requires exactly two arguments: socket ms-or-nil".to_string(),
                 ));
             }

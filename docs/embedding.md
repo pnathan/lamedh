@@ -209,7 +209,8 @@ let val: LispVal = eval_str("(+ 1 2)", &env)?;
 let vals: Vec<LispVal> = eval_all("(def x 1) (+ x 2)", &env)?;
 ```
 
-Both functions return `Err(LispError::Generic(msg))` on parse or runtime errors.
+On a parse or runtime error both return a `LispError`. `e.message()` is its text
+and `e.class()` its class, if it has one (`ConditionClass::TypeError`, ...).
 
 ## Fast-calling a function
 
@@ -433,8 +434,10 @@ re-entrant evaluation.
 ```rust
 match eval_str("(/ 1 0)", &env) {
     Ok(val)  => { /* use val */ }
-    Err(LispError::Generic(msg)) => eprintln!("Lisp error: {msg}"),
-    Err(e)   => eprintln!("internal error: {e}"),
+    Err(e) if e.class() == Some(ConditionClass::ArithmeticError) => {
+        eprintln!("arithmetic: {}", e.message())
+    }
+    Err(e)   => eprintln!("Lisp error: {}", e.message()),
 }
 ```
 

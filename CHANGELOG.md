@@ -19,14 +19,12 @@
   `(definstance io-problem ((c capability-denied)) bool t)` puts a class in a
   protocol group. `(error "m")`/`(make-error ...)` are `USER-ERROR`;
   `(error c)` keeps `c`'s class; `spawn`/`await` keep the class across the
-  thread boundary. **Breaking for programs** that define a protocol or
-  handler head with a class name — it now matches by class. Converted
-  producers: arity errors, unbound variables, capability denials, division
-  by zero and expt overflow, array/string index and code-char ranges,
-  `not a function` and the common "expected a number/list/array" type
-  errors, the recursion/stack/fuel limits; compiled (`defun`/`defun-typed`)
-  code reports strings that one mapping function classifies by comparing
-  with the constants that produce them.
+  thread boundary, and the outcome of `spawn-value` is
+  `(:ERROR message class)`. **Breaking for programs** that define a protocol or
+  handler head with a class name — it now matches by class. Most errors
+  of the evaluator and its builtins have a class, the same one in interpreted
+  and compiled code; those of the file, network and process libraries have
+  none yet.
 
 - **`condition-message`, `condition-data` and `condition-report` are
   protocols (#815).** An instance for a record type says what a signalled

@@ -829,7 +829,7 @@ pub(super) fn proper_list_len(list: &LispVal) -> Result<usize, LispError> {
                 current = cdr;
             }
             other => {
-                return Err(LispError::Generic(format!(
+                return Err(crate::type_error(format!(
                     "length: argument must be a proper list, got tail {}",
                     err_val(other)
                 )));
@@ -860,7 +860,7 @@ pub(super) fn eval_operands(
         cur = cdr;
     }
     if *cur != LispVal::Nil {
-        return Err(LispError::Generic(format!(
+        return Err(crate::type_error(format!(
             "function call arguments must be a proper list, got tail {}",
             err_val(cur)
         )));

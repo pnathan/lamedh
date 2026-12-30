@@ -52,7 +52,7 @@ array-mul!	prelude	skin	1
 array-sub!	prelude	skin	1
 arrayp	prelude	skin	7
 assoc	prelude	skin	21
-boundp	prelude	skin	13
+boundp	prelude	skin	14
 char-alphabetic-p*	prelude	skin	1
 char-code	prelude	skin	3
 char-lowercase-p*	prelude	skin	1

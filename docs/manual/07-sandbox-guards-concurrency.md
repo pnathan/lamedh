@@ -535,7 +535,7 @@ $ target/debug/lamedh -s "(await (spawn () (+ 40 2)))"
 
 `await` blocks for the child's value and re-signals its error in the
 parent on failure. `spawn-value` gives you the raw outcome datum instead —
-`(:OK value)` or `(:ERROR message)` — if you'd rather inspect it than have
+`(:OK value)` or `(:ERROR message class)` — if you'd rather inspect it than have
 it raised:
 
 ```console
@@ -543,7 +543,7 @@ $ target/debug/lamedh -s "(spawn-value (spawn () (+ 1 1)))"
 ; => (:OK 2)
 
 $ target/debug/lamedh -s "(spawn-value (spawn () (car 5)))"
-; => (:ERROR "Generic(\"CAR: expected a list, got 5\")")
+; => (:ERROR "CAR: expected a list, got 5" TYPE-ERROR)
 ```
 
 ### Capability intersection

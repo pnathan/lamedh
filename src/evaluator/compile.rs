@@ -1392,7 +1392,7 @@ pub(super) fn exec_step(
             let as_int = |v: &LispVal, who: &str| -> Result<i64, LispError> {
                 match v {
                     LispVal::Number(n) => Ok(*n),
-                    other => Err(LispError::Generic(format!(
+                    other => Err(crate::type_error(format!(
                         "for {who} must be an integer, got {}",
                         err_val(other)
                     ))),
@@ -1405,7 +1405,7 @@ pub(super) fn exec_step(
                 None => 1,
             };
             if step_i == 0 {
-                return Ok(TcoStep::Done(Err(LispError::Generic(
+                return Ok(TcoStep::Done(Err(crate::range_error(
                     "for step must be non-zero".to_string(),
                 ))));
             }
