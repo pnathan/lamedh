@@ -26,6 +26,12 @@
   new names; a record with only such fields has compiled accessors. **Breaking for Rust hosts** that match `LispVal` exhaustively: it has
   the new variants `Sized` and `U64`, and `jit::Ty` and `jit::Value` have `Sized`; use `LispVal::sized` and
   `LispVal::as_sized`.
+  - Lean Lamedh (`lean/`, `skin/`) has the same values, functions, errors and record fields. There
+    `leftshift` of a plain integer by 64 places or more now sets `OVERFLOW`, and
+    errors of `logior`, `leftshift`, `rot` and `random-seed!` have the text of
+    the Rust host. `for` checks that its bounds and step are plain integers, a
+    step of 0 is an error, and a step past the last 64-bit integer ends the loop
+    without setting `OVERFLOW`; before, such loops did not end.
 - **Typed arrays of a declared integer width (#821).** `(typed-array n 't)` for
   `t` one of `s8 u8 s16 u16 s32 u32 u64` makes an array of that integer type,
   zero-filled, holding one 64-bit word per element (no packing); reading

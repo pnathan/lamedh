@@ -195,9 +195,9 @@ builtin of that name, with its arity and its error messages.
 | operatives | `wrap`, `unwrap` (#776; laws in `lean/Lamedh/Spec.lean`) |
 | code | `$scan`, `$late-p`, `$takes-forms-p`: how the Skin expands macros when code is defined (#814, `lean/Lamedh/Expand.lean`) |
 | strings | `concat`, `substring`, `string-length*`, `string->codes`, `codes->string`, `princ-to-string`, `prin1-to-string` |
-| integers | `/`, `mod`, `remainder`, `>`, `logand`, `logior`, `logxor`, `ash` |
+| integers | `/`, `mod`, `remainder`, `>`, `logand`, `logior`, `logxor`, `ash`, `lognot`, `rot`, `$int-convert` (the conversions `to-T`, `wrap-T` and `saturate-T` of #821) |
 | hash tables | `make-hash-table`, `gethash`, `sethash`, `remhash`, `keys` |
-| numbers | `$round` (`floor`, `ceiling`, `round` or `truncate` of a number), `sqrt`, `string->number` |
+| numbers | `$round` (`floor`, `ceiling`, `round` or `truncate` of a number), `sqrt`, `float`, `float32`, `string->number` |
 | characters | `make-char` |
 | arrays | `array`, `typed-array`, `fetch`, `store`, `array-length*` |
 | records | `$record-new`, `record-brand`, `record-fields` |
@@ -219,6 +219,16 @@ float operation returns can be proved by computation. The text form of a Core
 term still has no float or character datum (D4). A `float32` is its 32 bits
 (`lean/Lamedh/Float32.lean`): an operation widens to binary64 and rounds the
 result once.
+
+An integer of a declared width (`s8`, `u8`, `s16`, `u16`, `s32`, `u32`, `u64`; #821)
+is its type and its bits (`lean/Lamedh/Sized.lean`); `BitVec 64` stays the plain
+integer, `s64`. If an operand of `+ - * / mod remainder < = > logand logior logxor`
+is one, the operation is on that type: each step is computed exactly and
+wrapped to the width, and sets `OVERFLOW` when that changes it. A plain integer
+operand is taken as one of the type, and is an error if it is out of range; `<`,
+`=` and `>` compare it by value. Two such types, or any other operand, are an
+error. `eq` and `equal` tell the types apart. The text form of a Core term has
+no such datum.
 
 What each primitive returns is specified by tests against the reference
 (`LamedhTest/KPrim.lean`, `conformance/ports/run-skin.py`), not by a theorem.

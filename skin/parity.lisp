@@ -47,7 +47,7 @@
 ;; Lean has no compiler, so it is always the lambda.
 (def $k-type-p (lambda (x)
   (if (symbolp x)
-      (if ($k-memq x '(int64 float64 float32 bool char u8 byte boxed)) t ())
+      (if ($k-memq x '(int64 s64 float64 float32 bool char byte boxed)) t ($k-width-p x))
       (if ($k-consp x)
           (if (eq (car x) 'array)
               (if ($k-consp (cdr x))
@@ -113,7 +113,7 @@
 (def $k-symbols-of (lambda (s)
   (mapcar (lambda (c) ($intern-exact (codes->string (list c)))) (string->codes s))))
 (def explode (lambda (x)
-  (if (if (symbolp x) t (if (stringp x) t (fixp x)))
+  (if (if (symbolp x) t (if (stringp x) t ($k-int-p x)))
       ($k-symbols-of (princ-to-string x))
       ($k-fail 'type-error (concat "EXPLODE: expected a symbol, string, or number, got "
                      (prin1-to-string x))))))
@@ -133,7 +133,7 @@
 (def index (lambda (s i)
   (if (stringp s) ()
       ($k-fail 'type-error (concat "INDEX: expected a string as its first argument, got " (prin1-to-string s))))
-  (if (fixp i) ()
+  (if ($k-int-p i) ()
       ($k-fail 'type-error (concat "INDEX: expected a number as its second argument, got " (prin1-to-string i))))
   (let ((n (string-length* s)))
     (if (if (< i 0) t (not (< i n)))
@@ -282,7 +282,7 @@
 (def $k-elementwise (lambda (out inputs extra i n op bad)
   (if (< i n)
       (let ((xs ($k-append2 (mapcar (lambda (a) (fetch a i)) inputs) extra)))
-        (if (if ($k-all fixp xs) t
+        (if (if ($k-all $k-int-p xs) t
                 (if ($k-all float32p xs) t
                     ($k-all (lambda (x) (eq ($kind-of x) 'float)) xs)))
             (store out i ($k-quietly (lambda () (op xs i))))
@@ -366,7 +366,7 @@
       ($k-fail 'type-error (concat name ": argument must be an array, got " (prin1-to-string a))))
   (let ((xs ($array->list a)))
     (mapcar (lambda (x)
-              (if (if (fixp x) t (floatp x)) ()
+              (if ($k-real-p x) ()
                   ($k-fail 'type-error (concat name ": elements must be numbers, got " (prin1-to-string x)))))
             xs)
     xs)))
@@ -429,7 +429,7 @@
 (def $k-byte-list (lambda (who xs i)
   (if ($k-null xs) ()
       (let ((x (car xs)))
-        (if (if (charp x) t (if (fixp x) (if (< x 0) () (< x 256)) ()))
+        (if (if (charp x) t (if ($k-int-p x) (if (< x 0) () (< x 256)) ()))
             (cons (+ x 0) ($k-byte-list who (cdr xs) (+ i 1)))
             ($k-fail () (concat who ": element " (princ-to-string i)
                            " is not a byte (Char or integer 0-255), got "
@@ -552,11 +552,11 @@
   (if ($k-null ns) acc
       (let ((r ($k-fold-step op acc (car ns))))
         (if r ($k-fold op r (cdr ns)) ())))))
-(def $k-all-fixp (lambda (xs)
-  (if ($k-null xs) t (if (fixp (car xs)) ($k-all-fixp (cdr xs)) ()))))
+(def $k-all-int-p (lambda (xs)
+  (if ($k-null xs) t (if ($k-int-p (car xs)) ($k-all-int-p (cdr xs)) ()))))
 ;; The folded value of (OP . NS), or () to leave the call.
 (def $k-fold-call (lambda (op ns)
-  (cond ((or ($k-null ns) (not ($k-all-fixp ns))) ())
+  (cond ((or ($k-null ns) (not ($k-all-int-p ns))) ())
         ((eq op '+) ($k-fold '+ 0 ns))
         ((eq op '*) ($k-fold '* 1 ns))
         ((eq op '-)
@@ -716,7 +716,7 @@
   (let ((s (prin1-to-string x)))
     (if (< 60 (string-length* s)) (concat (substring s 0 57) "...") s))))
 (def $k-float-arg (lambda (who x)
-  (if (or (fixp x) (floatp x)) (* 1.0 x)
+  (if ($k-real-p x) (* 1.0 x)
       ($k-fail 'type-error (concat who ": expected numeric arguments, got " ($k-err-text x))))))
 (def $k-float2 (lambda (shown who args)
   (if (eq ($k-len args 0) 2) ()
@@ -773,6 +773,7 @@
                  ((eq (car ($function-info v)) 'unwrapped) "an operative made by UNWRAP")
                  (t "a vau operative")))
           ((eq kind 'integer) "bound to an integer")
+          (($k-width-p kind) "bound to a sized integer")
           ((eq kind 'float) "bound to a float")
           ((eq kind 'float32) "bound to a float32")
           ((eq kind 'character) "bound to a character")
@@ -824,7 +825,7 @@
           ((eq kind 'record)
            (concat "  Type: " (princ-to-string (record-brand v)) "\n  Fields: "
                    (princ-to-string ($k-len (record-fields v) 0)) "\n"))
-          (($k-memq kind '(integer float float32 character string symbol cons)) (concat "  Value: " (prin1-to-string v) "\n"))
+          ((or ($k-width-p kind) ($k-memq kind '(integer float float32 character string symbol cons))) (concat "  Value: " (prin1-to-string v) "\n"))
           (t "")))))
 (def $k-doc-line (lambda (s)
   (let ((doc (getp s "docstring")))

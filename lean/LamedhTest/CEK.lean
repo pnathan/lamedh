@@ -332,11 +332,22 @@ theorem arithFold_good (nm op ex) (vs : List Value) : ∀ (acc) {s : Store}, s.C
       exact GoodO.trans this (ih _ this.1)
     | _ => exact raise_good h _ _
 
-theorem arith_good (nm k k32) {i : List Value → Store → Outcome} {s : Store} (h : s.Closed)
-    (hi : ∀ vs, GoodO s (i vs s)) (vs : List Value) : GoodO s (arith nm k k32 i vs s) := by
+theorem sizedArith_good (nm f) (vs : List Value) {s : Store} (h : s.Closed) :
+    GoodO s (sizedArith nm f vs s) := by
+  unfold sizedArith
+  split
+  · exact raise_good h _ _
+  · show Good s _
+    split
+    · exact setFlag_good h _
+    · exact Good.refl h
+
+theorem arith_good (nm k k32 z) {i : List Value → Store → Outcome} {s : Store} (h : s.Closed)
+    (hi : ∀ vs, GoodO s (i vs s)) (vs : List Value) : GoodO s (arith nm k k32 z i vs s) := by
   unfold arith
   repeat' split
   all_goals first
+    | exact sizedArith_good _ _ _ h
     | exact Good.refl h
     | exact raise_good h _ _
     | exact hi _
@@ -422,8 +433,8 @@ theorem primApply_good (p : Prim) (vs : List Value) {s : Store} (h : s.Closed) :
     GoodO s (p.apply vs s) := by
   cases p <;> simp only [Prim.apply]
   case k => exact kapply_good _ _ h
-  case add | mul => exact arith_good _ _ _ h (fun _ => arithFold_good _ _ _ _ _ h) _
-  case sub => exact arith_good _ _ _ h (fun _ => subInts_good _ h) _
+  case add | mul => exact arith_good _ _ _ _ h (fun _ => arithFold_good _ _ _ _ _ h) _
+  case sub => exact arith_good _ _ _ _ h (fun _ => subInts_good _ h) _
   case setFlag => apply flagOp_good _ _ h; intro f; exact setFlag_good h f
   case clearFlag => apply flagOp_good _ _ h; intro f; exact (Good.refl h).congr rfl rfl
   case flagSetP => apply flagOp_good _ _ h; intro f; exact Good.refl h

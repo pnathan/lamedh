@@ -167,6 +167,26 @@ def read (src : String) : String := form ("(eval (read-from-string \"" ++ src ++
 #guard form "(store (typed-array 3 (quote int64)) 0 (quote a))" ==
   "ERR: typed array of int64: cannot store A"
 
+/-! Integers of a declared width (#821). -/
+
+#guard read "(+ 255u8 1)" == "0u8"
+#guard read "(+ 100s8 100s8 -100)" == "100s8"
+#guard read "(- 0u64 1)" == "18446744073709551615u64"
+#guard read "(* 18446744073709551615u64 18446744073709551615u64 3)" == "3u64"
+#guard read "(/ -128s8 -1)" == "-128s8"
+#guard read "(/ 1u8 0)" == "ERR: Division by zero"
+#guard read "(+ 1u8 300)" == "ERR: +: 300 is out of range for U8 (0..=255)"
+#guard read "(+ 1u8 1s8)" == "ERR: +: cannot mix U8 and S8"
+#guard read "(< 1u8 300)" == "T"
+#guard read "(eq 1u8 1)" == "()"
+#guard read "($kind-of 5u8)" == "U8"
+#guard read "(ash 1u8 8)" == "0u8"
+#guard read "(rot 129u8 1)" == "3u8"
+#guard read "($int-convert 'to 'u8 '(256))" == "ERR: TO-U8: 256 is out of range for U8 (0..=255)"
+#guard read "($int-convert 'wrap 'u8 '(256))" == "0u8"
+#guard read "($int-convert 'saturate 's64 '(18446744073709551615u64))" == "9223372036854775807"
+#guard form "(string->number \"256u8\")" == "()"
+
 /-- The text a term writes. -/
 def written (src : String) : String :=
   match (Datum.parse src).bind Term.ofDatum with

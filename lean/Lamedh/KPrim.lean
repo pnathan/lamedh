@@ -5,7 +5,8 @@ The primitives that the Skin (`skin/skin.lisp`, #1017) calls and cannot
 derive from the D3 ones: strings, integer division and bits, hash tables,
 arrays, records, condition access and output (#1018), and the rounding,
 square root, character and reading operations of #1019, `wrap` and
-`unwrap` (#776), and the step budget (#809). Those that the
+`unwrap` (#776), the conversions between integer types (#821), and the step
+budget (#809). Those that the
 library uses are marked `core` in `docs/kernel-inventory.tsv`. `$KIND-OF`, `STRING->CODES`,
 `CODES->STRING`, `$RECORD-NEW`, `$WRITE-STRING` and `$ROUND` have no counterpart of
 that name in the reference: each is the smaller operation from which the
@@ -35,6 +36,8 @@ inductive KPrim where
   | logior
   | logxor
   | ash
+  | lognot
+  | rot
   | makeTable
   | gethash
   | sethash
@@ -55,7 +58,9 @@ inductive KPrim where
   | write
   | round
   | sqrt
+  | float
   | float32
+  | convert
   | makeChar
   | stringNumber
   | readString
@@ -93,10 +98,10 @@ deriving Repr, DecidableEq
 def KPrim.all : List KPrim :=
   [.intern, .kindOf, .concat, .substring, .stringLength, .stringCodes,
    .codesString, .princText, .prin1Text, .quotient, .mod, .remainder,
-   .gt, .logand, .logior, .logxor, .ash, .makeTable,
+   .gt, .logand, .logior, .logxor, .ash, .lognot, .rot, .makeTable,
    .gethash, .sethash, .remhash, .keys, .array, .fetch,
    .store, .arrayLength, .recordNew, .recordBrand, .recordFields, .makeError,
-   .errorMessage, .errorData, .errorClass, .makeNativeError, .write, .round, .sqrt, .float32, .makeChar,
+   .errorMessage, .errorData, .errorClass, .makeNativeError, .write, .round, .sqrt, .float, .float32, .convert, .makeChar,
    .stringNumber, .readString, .typedArray, .readAll, .readPositioned, .libm,
    .functionInfo, .envBindings, .envTable, .fencedP, .maskAllows, .internExact,
    .wrap, .unwrap, .scan, .late, .takesForms, .operator, .matchOperands, .operandsTree, .source, .atomEqual,
@@ -121,6 +126,8 @@ def KPrim.name : KPrim → String
   | .logior => "LOGIOR"
   | .logxor => "LOGXOR"
   | .ash => "ASH"
+  | .lognot => "LOGNOT"
+  | .rot => "ROT"
   | .makeTable => "MAKE-HASH-TABLE"
   | .gethash => "GETHASH"
   | .sethash => "SETHASH"
@@ -141,7 +148,9 @@ def KPrim.name : KPrim → String
   | .write => "$WRITE-STRING"
   | .round => "$ROUND"
   | .sqrt => "SQRT"
+  | .float => "FLOAT"
   | .float32 => "FLOAT32"
+  | .convert => "$INT-CONVERT"
   | .makeChar => "MAKE-CHAR"
   | .stringNumber => "STRING->NUMBER"
   | .readString => "READ-FROM-STRING"
@@ -193,6 +202,8 @@ def KPrim.ofName : String → Option KPrim
   | "LOGIOR" => some .logior
   | "LOGXOR" => some .logxor
   | "ASH" => some .ash
+  | "LOGNOT" => some .lognot
+  | "ROT" => some .rot
   | "MAKE-HASH-TABLE" => some .makeTable
   | "GETHASH" => some .gethash
   | "SETHASH" => some .sethash
@@ -213,7 +224,9 @@ def KPrim.ofName : String → Option KPrim
   | "$WRITE-STRING" => some .write
   | "$ROUND" => some .round
   | "SQRT" => some .sqrt
+  | "FLOAT" => some .float
   | "FLOAT32" => some .float32
+  | "$INT-CONVERT" => some .convert
   | "MAKE-CHAR" => some .makeChar
   | "STRING->NUMBER" => some .stringNumber
   | "READ-FROM-STRING" => some .readString

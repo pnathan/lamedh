@@ -1,3 +1,4 @@
+import Lamedh.Sized
 import Lamedh.Float32
 
 /-!
@@ -22,6 +23,7 @@ inductive Datum where
   which reads as a float and sets `OVERFLOW` (KERNEL Part II). -/
   | float : BitVec 64 → Bool → Datum
   | float32 : BitVec 32 → Datum
+  | sized : SizedInt → Datum
   /-- `#(…)`: the list of the elements. -/
   | array : Datum → Datum
   /-- `#S(BRAND …)`: the brand and the list of the field values. -/
@@ -87,6 +89,7 @@ mutual
     | .char c => charText c
     | .float x _ => F64.toText x
     | .float32 x => F32.toText x
+    | .sized x => x.text
     | .array .nil => "#()"
     | .array d => "#" ++ printDatum d
     | .record b d => "#S(" ++ b ++ printRest d
