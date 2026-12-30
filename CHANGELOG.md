@@ -1,5 +1,12 @@
 # v0.6.0 — unreleased
 
+- **Tier-differential battery under the FUZZ gate (#813).** Test only.
+  `tests/brutal_correctness.rs` runs each generated int64 program in 24
+  configurations (interpreted `defun`, compiled `defun`, `defun*` or
+  `defun-typed`; with or without a fuel budget; unoptimized, `optimize` or
+  `optimize-form`) and requires one value or error, checked against an
+  independent oracle, and one `OVERFLOW` flag.
+
 - **A compiled function that signals stops there, and keeps what it did before (#1125, #1126).**
   An integer `/`, `mod` or `remainder` by zero in compiled code used to
   substitute 0 and run on, so a later operation could still set `OVERFLOW`. It
