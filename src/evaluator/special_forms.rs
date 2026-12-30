@@ -1434,7 +1434,8 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
                         // to code OUTSIDE the fence — converted into the
                         // ordinary catchable condition guest code expects.
                         let result = match result {
-                            Err(LispError::FuelExhausted) => Err(LispError::Generic(
+                            Err(LispError::FuelExhausted) => Err(LispError::native(
+                                crate::ConditionClass::ResourceExhausted,
                                 "fuel exhausted (kernel step budget)".to_string(),
                             )),
                             other => other,

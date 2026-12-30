@@ -247,11 +247,29 @@ pub(super) struct StructSide {
     pub(super) origins: HashMap<u64, LispVal>,
 }
 
-pub(super) const UNSEALED_CALL: &str =
+pub(crate) const UNSEALED_CALL: &str =
     "internal: native code without a function table reached the interpreter trampoline";
 
 /// The evaluator's own message for an integer division by zero.
-pub(super) const DIV_BY_ZERO: &str = "Division by zero";
+pub(crate) const DIV_BY_ZERO: &str = "Division by zero";
+
+// Prefixes of the parameterized error messages the typed tiers record, so
+// the one mapping function (evaluator/functions.rs `compiled_error`) can
+// classify them by comparing with these constants, not by free-text search
+// (#815).
+pub(crate) const IDX_NEG_STORE: &str = "STORE: index must be a non-negative integer, got ";
+pub(crate) const IDX_NEG_FETCH: &str = "AREF/FETCH: index must be a non-negative integer, got ";
+pub(crate) const IDX_OOB_STORE: &str = "store: index ";
+pub(crate) const IDX_OOB_FETCH: &str = "aref/fetch: index ";
+pub(crate) const CODE_CHAR_NEG: &str = "CODE-CHAR: expected a non-negative integer, got ";
+pub(crate) const CODE_CHAR_RANGE: &str = "CODE-CHAR: code point ";
+pub(crate) const ARRAY_SIZE_NEG: &str = "ARRAY: size must be a non-negative integer, got ";
+pub(crate) const ARRAY_SIZE_MAX: &str = "array: size ";
+pub(crate) const NOT_ARRAY_FIRST: &str = ": first argument must be an array, got ";
+pub(crate) const NOT_ARRAY_ARG: &str = ": argument must be an array, got ";
+pub(crate) const CAR_NOT_LIST: &str = "CAR: expected a list, got ";
+pub(crate) const CDR_NOT_LIST: &str = "CDR: expected a list, got ";
+pub(crate) const TYPED_DEPTH_LIMIT: &str = "recursion limit exceeded (";
 
 pub const FUEL_EXHAUSTED: &str = "fuel exhausted (kernel step budget)";
 
@@ -432,7 +450,7 @@ impl Ctx<'_> {
             false
         } else if d >= self.max_depth {
             self.set_pending_error(format!(
-                "recursion limit exceeded ({} non-tail typed calls); rewrite as a tail call or iteratively",
+                "{TYPED_DEPTH_LIMIT}{} non-tail typed calls); rewrite as a tail call or iteratively",
                 self.max_depth
             ));
             false
@@ -679,7 +697,9 @@ impl Ctx<'_> {
     pub(super) fn alloc_buffer(&self, n: usize) -> *mut u64 {
         const MAX_ELEMENTS: usize = 16 * 1024 * 1024; // 16 M — same cap as interpreted (array)
         let n = if n > MAX_ELEMENTS {
-            self.set_pending_error(format!("array: size {n} exceeds maximum of {MAX_ELEMENTS}"));
+            self.set_pending_error(format!(
+                "{ARRAY_SIZE_MAX}{n} exceeds maximum of {MAX_ELEMENTS}"
+            ));
             0
         } else {
             n
@@ -699,9 +719,7 @@ impl Ctx<'_> {
     /// with the tree-walker) and falls back to a zero-length allocation.
     pub(super) fn alloc_buffer_signed(&self, n: i64) -> *mut u64 {
         if n < 0 {
-            self.set_pending_error(format!(
-                "ARRAY: size must be a non-negative integer, got {n}"
-            ));
+            self.set_pending_error(format!("{ARRAY_SIZE_NEG}{n}"));
             return self.alloc_buffer(0);
         }
         self.alloc_buffer(n as usize)
@@ -720,9 +738,7 @@ impl Ctx<'_> {
     /// access downstream stays memory-safe.
     pub(super) fn alloc_buffer_stride(&self, n: i64, stride: usize) -> *mut u64 {
         if n < 0 {
-            self.set_pending_error(format!(
-                "ARRAY: size must be a non-negative integer, got {n}"
-            ));
+            self.set_pending_error(format!("{ARRAY_SIZE_NEG}{n}"));
             return self.alloc_buffer(0);
         }
         const MAX_ELEMENTS: usize = 16 * 1024 * 1024; // matches Ctx::alloc_buffer's cap
@@ -733,7 +749,7 @@ impl Ctx<'_> {
             Some(w) if (n as usize) <= MAX_ELEMENTS => w,
             _ => {
                 self.set_pending_error(format!(
-                    "array: size {n} exceeds maximum of {MAX_ELEMENTS}"
+                    "{ARRAY_SIZE_MAX}{n} exceeds maximum of {MAX_ELEMENTS}"
                 ));
                 return self.alloc_buffer(0);
             }
@@ -758,13 +774,15 @@ impl Ctx<'_> {
     /// the call returns.
     pub(super) fn record_index_error(&self, idx: i64, len: i64, is_store: bool) {
         if idx < 0 {
-            let who = if is_store { "STORE" } else { "AREF/FETCH" };
-            self.set_pending_error(format!(
-                "{who}: index must be a non-negative integer, got {idx}"
-            ));
+            if is_store {
+                self.set_pending_error(format!("{IDX_NEG_STORE}{idx}"));
+            } else {
+                self.set_pending_error(format!("{IDX_NEG_FETCH}{idx}"));
+            }
+        } else if is_store {
+            self.set_pending_error(format!("{IDX_OOB_STORE}{idx} out of bounds (length {len})"));
         } else {
-            let who = if is_store { "store" } else { "aref/fetch" };
-            self.set_pending_error(format!("{who}: index {idx} out of bounds (length {len})"));
+            self.set_pending_error(format!("{IDX_OOB_FETCH}{idx} out of bounds (length {len})"));
         }
     }
 
@@ -782,9 +800,7 @@ impl Ctx<'_> {
     /// the typed island narrows CODE-CHAR's domain to a byte).
     pub(super) fn record_bad_char(&self, n: i64) {
         if n < 0 {
-            self.set_pending_error(format!(
-                "CODE-CHAR: expected a non-negative integer, got {n}"
-            ));
+            self.set_pending_error(format!("{CODE_CHAR_NEG}{n}"));
         } else {
             self.set_pending_error(char_range_error(n));
         }
@@ -936,15 +952,17 @@ impl Ctx<'_> {
     /// only one. Hard-coding "first" for all three would make the boxed path
     /// diverge from the plain `(array-length* 5)` misuse text.
     fn record_boxed_not_array(&self, who: &str, got: &LispVal) {
-        let article = if who == "ARRAY-LENGTH*" {
-            "argument"
+        if who == "ARRAY-LENGTH*" {
+            self.set_pending_error(format!(
+                "{who}{NOT_ARRAY_ARG}{}",
+                crate::printer::print(got)
+            ));
         } else {
-            "first argument"
-        };
-        self.set_pending_error(format!(
-            "{who}: {article} must be an array, got {}",
-            crate::printer::print(got)
-        ));
+            self.set_pending_error(format!(
+                "{who}{NOT_ARRAY_FIRST}{}",
+                crate::printer::print(got)
+            ));
+        }
     }
 
     /// A `Ctx` for a *leaf* native call from a raw entry point (issue #424).
@@ -2815,7 +2833,7 @@ pub fn verify_core(core: &Core, n_slots: usize, n_funcs: usize) -> Result<(), St
 
 /// The error of `CODE-CHAR` for a code point that is not a byte.
 pub(crate) fn char_range_error(n: i64) -> String {
-    format!("CODE-CHAR: code point {n} is outside the typed char range 0-255")
+    format!("{CODE_CHAR_RANGE}{n} is outside the typed char range 0-255")
 }
 
 /// A compiled edition: a closure over an unboxed slot vector and a call context.

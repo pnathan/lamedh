@@ -719,7 +719,8 @@ pub(super) struct DepthGuard;
 impl DepthGuard {
     pub(super) fn enter() -> Result<DepthGuard, LispError> {
         if crate::stack::exhausted() {
-            return Err(LispError::Generic(
+            return Err(LispError::native(
+                crate::ConditionClass::ResourceExhausted,
                 crate::stack::EXHAUSTED_MESSAGE.to_string(),
             ));
         }
@@ -743,7 +744,8 @@ impl DepthGuard {
     #[inline]
     pub(super) fn check() -> Result<(), LispError> {
         if crate::stack::exhausted() {
-            return Err(LispError::Generic(
+            return Err(LispError::native(
+                crate::ConditionClass::ResourceExhausted,
                 crate::stack::EXHAUSTED_MESSAGE.to_string(),
             ));
         }
@@ -759,10 +761,13 @@ impl DepthGuard {
 #[cold]
 #[inline(never)]
 fn depth_limit_error(limit: usize) -> LispError {
-    LispError::Generic(format!(
-        "recursion limit exceeded ({limit} eval frames); \
-         rewrite iteratively or raise it with `lamedh --max-depth N`"
-    ))
+    LispError::native(
+        crate::ConditionClass::ResourceExhausted,
+        format!(
+            "recursion limit exceeded ({limit} eval frames); \
+             rewrite iteratively or raise it with `lamedh --max-depth N`"
+        ),
+    )
 }
 
 impl Drop for DepthGuard {
