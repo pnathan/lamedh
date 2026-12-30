@@ -5,6 +5,10 @@
   record of that type tells its handler. Without one they give what
   `error-message` and `error-data` give. The three names are new in the
   Prelude.
+- **Declaring a protocol twice no longer makes it call itself forever (#815).**
+  The second `defprotocol` keeps the fallback of the first. `definstance` on a
+  name that a program has since bound to its own function makes that function
+  the fallback; the instance used to be ignored.
 
 - **Breaking: `handler-case` takes several clauses and matches on the head (#815).**
   `(handler-case expr (head (var) body...) ...)` now tries its clauses in
