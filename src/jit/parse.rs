@@ -106,20 +106,13 @@ pub(super) fn parse_ty(
             match items.as_slice() {
                 [LispVal::Symbol(h), elem] if h.borrow().name == "ARRAY" => {
                     // `(array u8)` keeps its meaning of `(array char)` (issue
-                    // #821); the other declared widths are refused here, as an
-                    // unknown type is.
+                    // #821).
                     if let LispVal::Symbol(e) = elem
                         && e.borrow().name == "U8"
                     {
                         return Ok(Ty::Array(Box::new(Ty::Char)));
                     }
                     let inner = parse_ty(elem, infer, structs)?;
-                    if let Ty::Sized(t) = &inner {
-                        return Err(format!(
-                            "arrays of the declared width {} are not supported (only `(array u8)` = `(array char)`)",
-                            t.suffix()
-                        ));
-                    }
                     Ok(Ty::Array(Box::new(inner)))
                 }
                 // Typed cons lists: `(list T)` and `(pair A B)`.

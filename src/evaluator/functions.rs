@@ -758,8 +758,6 @@ fn apply_array_writeback(
                     }
                     crate::jit::Value::Char(b) => LispVal::Char(b),
                     crate::jit::Value::Sized(t, n) => LispVal::sized(t, n),
-                    // (arrays of a sized width are refused at parse, so this
-                    // arm only keeps the match exhaustive)
                     s @ crate::jit::Value::Struct { .. } => typed_to_lispval(s, elem, env),
                     // Excluded by `is_writeback_array`: only scalar or
                     // struct elements reach an array's write-back. `Boxed`
@@ -1543,7 +1541,7 @@ fn convert_to_typed(
             Some((got, p)) if got == *t => Ok(Value::Sized(got, p)),
             _ => Err(format!(
                 "expected {} argument, got {}",
-                t.name(),
+                t.suffix(),
                 err_val(lv)
             )),
         },

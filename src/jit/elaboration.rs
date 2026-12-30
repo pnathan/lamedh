@@ -437,7 +437,7 @@ impl Cx<'_> {
         } else {
             Err(format!(
                 "`{op}`: integer literal {n} is out of range for {} ({}..={})",
-                t.name(),
+                t.suffix(),
                 t.min(),
                 t.max()
             ))
@@ -646,8 +646,7 @@ impl Cx<'_> {
                 // `zerop`/`evenp`/`oddp` of a sized operand build their Core
                 // directly (issue #821): their desugared forms pin the
                 // operand to int64, which a declared width never meets.
-                if !self.checking
-                    && matches!(head.as_str(), "ZEROP" | "EVENP" | "ODDP")
+                if matches!(head.as_str(), "ZEROP" | "EVENP" | "ODDP")
                     && let Some(res) = self.elab_sized_predicate(&head, args, scope, max)?
                 {
                     return Ok(res);
@@ -790,6 +789,17 @@ impl Cx<'_> {
                     // any arity >= 1 (#397); every argument is evaluated once
                     // into a temp slot.
                     "ABS" if !self.checking => self.elab_abs(args, scope, max),
+                    // The library's `abs` infers as int64 -> int64; an operand
+                    // known to be another number keeps its own type.
+                    "ABS" if args.len() == 1 => {
+                        let t = self.elab(&args[0], scope, max)?.1;
+                        let t = self.walk(&t);
+                        if matches!(t, Ty::Sized(_) | Ty::Float64 | Ty::Float32) {
+                            Ok((Core::LitI(0), t))
+                        } else {
+                            self.elab_call(&head, args, scope, max)
+                        }
+                    }
                     "MIN" if !self.checking => {
                         self.elab_min_max_compiled(CmpOp::Lt, args, scope, max)
                     }
@@ -1081,8 +1091,8 @@ impl Cx<'_> {
                 self.check_sized_lit(st, n, op)?;
                 tb = Ty::Sized(st);
             } else if coerces
-                && let Some(ns) = lit_prefix.take()
                 && let Some(st) = self.sized_ty(&tb)
+                && let Some(ns) = lit_prefix.take()
             {
                 // A prefix of int literals re-elaborates as the sized type
                 // the current operand carries (issue #821).
@@ -2180,6 +2190,14 @@ impl Cx<'_> {
                 tb = ty.clone();
             } else if literals && self.is_float(&tb) {
                 ty = tb.clone();
+            } else if literal && let Some(st) = self.sized_ty(&ty) {
+                self.check_sized_lit(st, Self::int_literal(a).unwrap_or(0), "min`/`max")?;
+                tb = Ty::Sized(st);
+            } else if literals && let Some(st) = self.sized_ty(&tb) {
+                for n in args.iter().map_while(Self::int_literal) {
+                    self.check_sized_lit(st, n, "min`/`max")?;
+                }
+                ty = Ty::Sized(st);
             }
             literals &= literal;
             if self.is_any(&ty) || self.is_any(&tb) {
@@ -4584,7 +4602,7 @@ impl Cx<'_> {
                     t = Ty::Sized(st);
                 }
                 self.unify(&t, &Ty::Sized(st))
-                    .map_err(|e| format!("bitwise op argument must be {}: {e}", st.name()))?;
+                    .map_err(|e| format!("bitwise op argument must be {}: {e}", st.suffix()))?;
                 acc = Self::narrow_sized(st, Core::Bin(k, op, Box::new(acc), Box::new(c.clone())));
             }
             return Ok((acc, Ty::Sized(st)));
@@ -4906,6 +4924,15 @@ impl Cx<'_> {
         // operand. The operands must share one type, so `(max x 1)` with
         // `x: float64` is a type error in typed code (the untyped evaluator's
         // float contagion, `(max 0.5 1)` = `1.0`, is a separate path).
+        // Beside a sized operand it takes that type, as for `+` (#821).
+        if let Some(st) = elabs.iter().find_map(|(_, t)| self.sized_ty(t)) {
+            for (a, (_, t)) in args.iter().zip(&mut elabs) {
+                if let Some(n) = Self::int_literal(a) {
+                    self.check_sized_lit(st, n, "min`/`max")?;
+                    *t = Ty::Sized(st);
+                }
+            }
+        }
         let ta = elabs[0].1.clone();
         for (_, t) in &elabs[1..] {
             self.unify(&ta, t)
@@ -5505,13 +5532,22 @@ fn desugar_branch(head: &str, args: &[LispVal], stmt: bool) -> Result<LispVal, S
                 return Err("`case` needs a key".to_string());
             };
             let k = synth_symbol("%CASE-KEY");
+            // `case` compares with `eql`, `=` converts: they agree when the
+            // key has the type of every datum, so the key is pinned to it
+            // (#821). Without the pin, `(case 4.0 (4 …))` matched.
+            let pin = std::cell::RefCell::new(None);
             let eq = |d: &LispVal| -> Result<LispVal, String> {
-                match d {
-                    LispVal::Number(_) => {
-                        Ok(LispVal::list(vec![synth_symbol("="), k.clone(), d.clone()]))
+                let ty = match d {
+                    LispVal::Number(_) => "INT64".to_string(),
+                    LispVal::Sized(_) | LispVal::U64(_) => {
+                        d.as_sized().map_or("INT64", |(t, _)| t.name()).to_string()
                     }
-                    _ => Err("`case`: only integer keys compile".to_string()),
+                    _ => return Err("`case`: only integer keys compile".to_string()),
+                };
+                if pin.borrow_mut().get_or_insert_with(|| ty.clone()) != &ty {
+                    return Err("`case`: keys of different types".to_string());
                 }
+                Ok(LispVal::list(vec![synth_symbol("="), k.clone(), d.clone()]))
             };
             let mut clauses = vec![synth_symbol("COND")];
             for clause in &args[1..] {
@@ -5540,9 +5576,13 @@ fn desugar_branch(head: &str, args: &[LispVal], stmt: bool) -> Result<LispVal, S
                 clauses.push(LispVal::list(c));
             }
             let cond = desugar_branch("COND", &list_to_vec(&LispVal::list(clauses))[1..], stmt)?;
+            let (form, binding) = match pin.into_inner() {
+                Some(ty) => ("LET-TYPED", vec![k, synth_symbol(&ty), key.clone()]),
+                None => ("LET", vec![k, key.clone()]),
+            };
             Ok(LispVal::list(vec![
-                synth_symbol("LET"),
-                LispVal::list(vec![LispVal::list(vec![k, key.clone()])]),
+                synth_symbol(form),
+                LispVal::list(vec![LispVal::list(binding)]),
                 cond,
             ]))
         }

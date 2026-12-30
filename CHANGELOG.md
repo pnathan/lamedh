@@ -14,8 +14,7 @@
   tell `1u8` from `1`; `equalp` compares the numbers. Protocol instances can
   name a width. **Breaking:** the type annotation `u8` now names the integer
   type `u8`, not `char` (`byte` and `char` still name the character type, and
-  `(array u8)` still means an array of characters; arrays of the other widths
-  are refused). The native type checker and compiled code know the new types
+  `(array u8)` still means an array of characters). The native type checker and compiled code know the new types
   (`Ty::Sized(IntTy)` with the names `s8` `u8` `s16` `u16` `s32` `u32` `u64`,
   and `s64` as another name of the plain integer): arithmetic, comparison, bit
   operations, constant `ash`, `abs`, the numeric predicates and the
@@ -27,6 +26,10 @@
   these types yet. **Breaking for Rust hosts** that match `LispVal` exhaustively: it has
   the new variants `Sized` and `U64`; use `LispVal::sized` and
   `LispVal::as_sized`.
+- **Fixed in typed code (#821).** A compiled `case` with integer keys matched
+  a float key (`4.0` for `4`); such a function now stays interpreted.
+  `(defun* f ((a float64)) (+ a 1))` compiles instead of falling back to an
+  int64 signature. `abs` of a float is no longer reported as a type error.
 
 - **Breaking: errors the kernel raises carry a class, and `handler-case` can
   select by it (#815).** `LispError` gains a `Native(Box<NativeError>)`

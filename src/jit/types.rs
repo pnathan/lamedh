@@ -283,7 +283,7 @@ pub(super) fn is_flat_scalar_array(t: &Ty) -> bool {
         t,
         Ty::Array(elem) if matches!(
             **elem,
-            Ty::Int64 | Ty::Float64 | Ty::Float32 | Ty::Bool | Ty::Char
+            Ty::Int64 | Ty::Float64 | Ty::Float32 | Ty::Bool | Ty::Char | Ty::Sized(_)
         )
     )
 }

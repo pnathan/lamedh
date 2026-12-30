@@ -737,6 +737,7 @@ fn zero_of(ty: &Ty) -> Option<LispVal> {
         Ty::Float64 => LispVal::Float(0.0),
         Ty::Float32 => LispVal::Float32(0.0),
         Ty::Char => LispVal::Char(0),
+        Ty::Sized(t) => LispVal::sized(*t, 0),
         _ => return None,
     })
 }

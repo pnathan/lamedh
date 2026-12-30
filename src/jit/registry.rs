@@ -919,7 +919,14 @@ impl Jit {
                         | "FLOAT32"
                         | "BOOL"
                         | "CHAR"
+                        | "S8"
                         | "U8"
+                        | "S16"
+                        | "U16"
+                        | "S32"
+                        | "U32"
+                        | "S64"
+                        | "U64"
                         | "BYTE"
                         | "SYMBOL"
                         | "STRING"
@@ -2009,6 +2016,12 @@ impl Jit {
                 .ok()
                 .and_then(|s| mono_pins(&s))
                 .filter(|(ps, _)| ps.len() == params.len())
+                // They were inferred without the annotations, so they say
+                // nothing about a definition whose annotations differ.
+                .filter(|(ps, r)| {
+                    let agrees = |t: &Ty, hint: &Option<Ty>| hint.as_ref().is_none_or(|h| h == t);
+                    agrees(r, &ret_hint) && ps.iter().zip(params).all(|(t, (_, h))| agrees(t, h))
+                })
         } else {
             None
         };
@@ -2504,7 +2517,7 @@ impl Jit {
                 && params.iter().all(|(_, t)| {
                     matches!(
                         t,
-                        Ty::Int64 | Ty::Float64 | Ty::Float32 | Ty::Bool | Ty::Char
+                        Ty::Int64 | Ty::Float64 | Ty::Float32 | Ty::Bool | Ty::Char | Ty::Sized(_)
                     )
                 });
             if all_scalar {
@@ -3668,12 +3681,11 @@ fn is_num_clause(c: &crate::ConsCell) -> bool {
 fn reject_reserved_type_name(name: &str) -> Result<(), String> {
     match name {
         "LIST" | "ARRAY" | "PAIR" | "RECORD" | "->" | "FORALL" | "INT64" | "FLOAT64"
-        | "FLOAT32" | "BOOL" | "CHAR" | "U8" | "BYTE" | "SYMBOL" | "STRING" | "ANY" => {
-            Err(format!(
-                "`{}` is a built-in type name and cannot name a record or variant",
-                name.to_lowercase()
-            ))
-        }
+        | "FLOAT32" | "BOOL" | "CHAR" | "S8" | "U8" | "S16" | "U16" | "S32" | "U32" | "S64"
+        | "U64" | "BYTE" | "SYMBOL" | "STRING" | "ANY" => Err(format!(
+            "`{}` is a built-in type name and cannot name a record or variant",
+            name.to_lowercase()
+        )),
         _ => Ok(()),
     }
 }
@@ -3697,6 +3709,9 @@ fn parse_declared_ty(
                 "FLOAT32" => Ok(Ty::Float32),
                 "BOOL" => Ok(Ty::Bool),
                 "CHAR" => Ok(Ty::Char),
+                "S8" | "U8" | "S16" | "U16" | "S32" | "U32" | "S64" | "U64" => {
+                    Ty::parse(&n).ok_or_else(|| format!("declare-type!: unknown type `{n}`"))
+                }
                 "SYMBOL" => Ok(Ty::Symbol),
                 "STRING" => Ok(Ty::Str),
                 "ANY" => Ok(Ty::Any),
@@ -3724,7 +3739,11 @@ fn parse_declared_ty(
             let sub = |f: &LispVal| parse_declared_ty(f, vars, structs, variants, generics);
             match head.as_str() {
                 "LIST" if parts.len() == 2 => Ok(Ty::List(Box::new(sub(&parts[1])?))),
-                "ARRAY" if parts.len() == 2 => Ok(Ty::Array(Box::new(sub(&parts[1])?))),
+                "ARRAY" if parts.len() == 2 => Ok(Ty::Array(Box::new(match sub(&parts[1])? {
+                    // As in a parameter annotation (issue #821).
+                    Ty::Sized(crate::sized::IntTy::U8) => Ty::Char,
+                    elem => elem,
+                }))),
                 "PAIR" if parts.len() == 3 => Ok(Ty::Pair(
                     Box::new(sub(&parts[1])?),
                     Box::new(sub(&parts[2])?),

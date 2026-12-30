@@ -308,12 +308,8 @@ fn refusals_of_the_mixing_and_boundary_rules() {
         w.check_error_class("(pf 5u8)", "TYPE-ERROR", "expected float64 argument");
         w.run("(defun-typed (pc char) ((a char)) a)");
         w.check_error_class("(pc 5u8)", "TYPE-ERROR", "expected char argument");
-        // Arrays of the other widths are refused with a clear message;
+        // Not an array of u8 values:
         // `(array u8)` keeps its present meaning, `(array char)`.
-        w.check_error(
-            "(defun-typed (arr (array u16)) ((a (array u16))) a)",
-            "not supported",
-        );
         w.run("(defun-typed (arrc (array u8)) ((a (array u8))) a)");
         w.check(
             "(see-type 'arrc)",
@@ -398,6 +394,133 @@ fn conversion_edges() {
         w.check("(g2 18446744073709551615u64)", "18446744000000000000.0f0");
         w.run("(defun-typed (g3 float64) ((x s8)) (float x))");
         w.check("(g3 -128s8)", "-128.0");
+    });
+}
+
+/// A `$f` with the one typed parameter `params` compiles, and it and its
+/// interpreted edition both give `want` for `call`.
+fn both(w: &World, params: &str, body: &str, call: &str, want: &str) {
+    let name = params[1..].split(' ').next().expect("a name");
+    w.run(&format!("(defun* $f ({params}) {body})"));
+    assert_ne!(w.run("(compiled-p '$f)"), "()", "{body} did not compile");
+    assert_eq!(w.run(call), want, "compiled {body}");
+    w.run(&format!(
+        "(defun $f ({name}) (declare (no-compile)) {body})"
+    ));
+    assert_eq!(w.run(call), want, "interpreted {body}");
+}
+
+#[test]
+fn a_plain_literal_takes_the_type_of_the_operand_beside_it() {
+    in_world(|w| {
+        for (body, want) in [
+            ("(+ a 1)", "201u8"),
+            ("(+ 1 2 a)", "203u8"),
+            ("(- 255 a)", "55u8"),
+            ("(remainder a 7)", "4u8"),
+            ("(max a 8)", "200u8"),
+            ("(max 1 2 a)", "200u8"),
+            ("(min a 8)", "8u8"),
+            ("(if (< a 10) a ($f (- a 10)))", "0u8"),
+        ] {
+            both(w, "(a u8)", body, "($f 200u8)", want);
+        }
+        // The same for floats, with several literals before the operand.
+        both(w, "(a float64)", "(+ a 1)", "($f 1.5)", "2.5");
+        both(w, "(a float64)", "(+ 1 2 a)", "($f 1.5)", "4.5");
+        for body in ["(max a 256)", "(max 300 a)", "(+ a 256)", "(+ 1 300 a)"] {
+            let e = w.run(&format!("(defun-typed ($g u8) ((a u8)) {body})"));
+            assert!(e.contains("out of range for u8"), "{body}: {e}");
+        }
+    });
+}
+
+/// `case` compares with `eql`, under which `4u8` is not `4` and `4.0` is not.
+#[test]
+fn case_keys_match_only_a_key_of_their_own_type() {
+    in_world(|w| {
+        let body = "(case a ((4u8 5u8) 1) (6u8 2) (t 0))";
+        both(
+            w,
+            "(a u8)",
+            body,
+            "(list ($f 4u8) ($f 5u8) ($f 6u8) ($f 7u8))",
+            "(1 1 2 0)",
+        );
+        w.run("(defun $k (a) (case a (4 1) (t 0)))");
+        assert_ne!(w.run("(compiled-p '$k)"), "()");
+        assert_eq!(w.run("(list ($k 4) ($k 4u8) ($k 4.0))"), "(1 0 0)");
+        for ty in ["u8", "float64"] {
+            let e = w.run(&format!(
+                "(defun-typed ($g int64) ((a {ty})) (case a (4 1) (t 0)))"
+            ));
+            assert!(e.contains("declared Int64"), "{ty}: {e}");
+        }
+        let e = w.run("(defun-typed ($g int64) ((a u8)) (case a (4u8 1) (4 2) (t 0)))");
+        assert!(e.contains("keys of different types"), "{e}");
+    });
+}
+
+/// The caller sees what compiled code stores in its array.
+#[test]
+fn stores_in_an_array_of_sized_integers_reach_the_caller() {
+    in_world(|w| {
+        for (ty, v, want) in [
+            ("s8", "-128", "(-128s8 #(-128s8 1s8))"),
+            ("u16", "65535", "(1u16 #(1u16 1u16))"),
+            ("u32", "7", "(4294967289u32 #(4294967289u32 1u32))"),
+            (
+                "u64",
+                "1",
+                "(18446744073709551615u64 #(18446744073709551615u64 1u64))",
+            ),
+        ] {
+            both(
+                w,
+                &format!("(a (array {ty}))"),
+                "(progn (aset a 0 (- (aref a 0))) (aref a 0))",
+                &format!(
+                    "(let ((v (make-array 2))) (aset v 0 {v}{ty}) (aset v 1 1{ty}) (list ($f v) v))"
+                ),
+                want,
+            );
+        }
+        // With no annotation at all.
+        w.run("(defun $g (v) (progn (aset v 0 (+ 1u16 (aref v 0))) (aref v 0)))");
+        assert_ne!(w.run("(compiled-p '$g)"), "()");
+        assert_eq!(
+            w.run("(let ((v (make-array 1))) (aset v 0 8u16) (list ($g v) v))"),
+            "(9u16 #(9u16))"
+        );
+    });
+}
+
+/// Verdicts of functions that run on sized (and float) values.
+#[test]
+fn verdicts_of_numeric_functions() {
+    in_world(|w| {
+        for (body, want) in [
+            ("(abs (* a 1s8))", "(CHECKED (-> (S8) (LIST S8)))"),
+            ("(abs (* a 1.5))", "(CHECKED (-> (FLOAT64) (LIST FLOAT64)))"),
+            ("(evenp (* a 1s8))", "(CHECKED (-> (S8) (LIST BOOL)))"),
+            ("(zerop (* a 1u64))", "(CHECKED (-> (U64) (LIST BOOL)))"),
+            ("(max (* a 1s8) 3)", "(CHECKED (-> (S8) (LIST S8)))"),
+            ("(min 3 4 (* a 1u64))", "(CHECKED (-> (U64) (LIST U64)))"),
+        ] {
+            w.run(&format!("(defun $v (a) (list {body}))"));
+            assert_eq!(w.run("(see-type '$v)"), want, "{body}");
+        }
+    });
+}
+
+#[test]
+fn declared_signatures_take_the_new_type_words() {
+    in_world(|w| {
+        w.run("(declare-type! '$d '(-> (u8 (array u8) (list s16) (array u32)) u64))");
+        assert_eq!(
+            w.run("(see-type '$d)"),
+            "(DECLARED (-> (U8 (ARRAY CHAR) (LIST S16) (ARRAY U32)) U64))"
+        );
     });
 }
 
