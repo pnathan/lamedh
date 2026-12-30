@@ -246,7 +246,7 @@
         (cons (car ops) (cdr body))
         ops))))
 (def macro (vau (ops e)
-  (let ((expander ($k-unwrap ($k-expand-parts (cons 'lambda ops) e))))
+  (let ((expander ($k-unwrap ($k-function "macro" ops e))))
     (vau ($k-args $k-macro-env)
       (if (eq $k-macro-env $k-expand-env)
           ($k-eval (cons expander $k-args))
@@ -260,6 +260,18 @@
 (def $k-expansion (lambda (m form) ($k-eval (cons m (cdr form)) $k-expand-env)))
 ;; Replaced by skin/expand.lisp.
 (def $k-expand-eval (lambda (form e) ($k-eval form ($pay-as 'program e))))
+;; The function of a KIND, macro or fexpr, whose operands are OPS. The error for a
+;; parameter named twice (#803) says KIND, not lambda.
+(def $k-function (lambda (kind ops e)
+  (handler-case ($k-expand-parts (cons 'lambda ops) e)
+    (error (c) ($k-repeated kind (car ops) c)))))
+(def $k-repeated (lambda (kind ps c)
+  (if (if ($k-consp ps) (symbolp (car ps)) ())
+      (let ((start (concat "duplicate parameter " (princ-to-string (car ps)) " in ")))
+        (if (equal (error-message c) (concat start "lambda parameter list"))
+            (error (concat start kind " parameter list"))
+            ($k-repeated kind (cdr ps) c)))
+      (error c))))
 (def $k-expand-parts (lambda (form e) ($k-eval form ($pay-as 'parts e))))
 (def functionp (lambda (x)
   (if (if (eq ($kind-of x) 'function) t (eq ($kind-of x) 'wrapped)) t
@@ -301,15 +313,16 @@
 ;; One parameter is the list of the operands; any other number of parameters
 ;; bind the operands one to one (KERNEL.md, "A fexpr").
 (def fexpr (vau (ops e)
-  (let ((f ($k-expand-parts (cons 'lambda ops) e)) (ps (car ops)))
+  (let ((ps (car ops)))
     (if ($k-consp ps) (if ($k-consp (last ps)) (if (cdr (last ps)) ($k-fexpr-tail) ()) ())
         (if ($k-null ps) () ($k-fexpr-tail)))
     (if ($k-memq '&rest ps)
         (error "&REST is not supported in fexpr parameter lists (only &REST is)") ())
-    ;; DESCRIBE knows a fexpr by the name of its operands, and reads PS.
-    (if (if ($k-consp ps) ($k-null (cdr ps)) ())
-        (vau ($k-fexpr-args #ignore) (f $k-fexpr-args))
-        (vau ($k-fexpr-args #ignore) ($k-apply f $k-fexpr-args))))))
+    (let ((f ($k-function "fexpr" ops e)) (ps ps))
+      ;; DESCRIBE knows a fexpr by the name of its operands, and reads PS.
+      (if (if ($k-consp ps) ($k-null (cdr ps)) ())
+          (vau ($k-fexpr-args #ignore) (f $k-fexpr-args))
+          (vau ($k-fexpr-args #ignore) ($k-apply f $k-fexpr-args)))))))
 (def $k-fexpr-tail (lambda ()
   (error "fexpr parameter list is (args env) — it takes no rest tail")))
 (def defexpr (vau (ops e)

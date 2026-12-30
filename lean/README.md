@@ -57,7 +57,9 @@ Lamedh programs.
   no position. A call with the wrong number of arguments says `lambda:` where
   Rust says the name, or `fexpr:`. Conditions have no class (#815):
   `error-class` is unbound, and a `handler-case` clause whose head names a class
-  matches nothing. A form that asks `read` for a line is evaluated again with it:
+  matches nothing. `gensym` returns an ordinary symbol, `eq` to the one that
+  `intern` gives for its name, and `(let* ((x 1) (x 2)) ...)` makes two
+  variables, not one. A form that asks `read` for a line is evaluated again with it:
   an `unwind-protect` cleanup also runs in the abandoned attempt, and many
   lines read in one form take quadratic time. `exit` is refused inside a
   fence, but a program that throws the runner's own tag `$k-exit` still ends

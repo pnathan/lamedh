@@ -74,6 +74,10 @@
   `elaborate: unsupported form`. Lean Lamedh (`lean/`, `skin/`) selects clauses
   the same way and signals records, but has no error classes yet.
 
+- **Lean Lamedh: names bound twice (#811).** A parameter list that names a
+  parameter twice is an error, and in `(let ((x 1) (x 2)) x)` the later binding
+  is the one that is seen, both as in Rust.
+
 - **Breaking: `eq` is identity for every heap value (#816).** `eq` is now
   true for the same object — cons, string, array, hash table, record, error,
   closure, macro, fexpr, operative, environment, handle — compared by pointer

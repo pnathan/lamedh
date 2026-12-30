@@ -768,6 +768,14 @@ def bindTerm (dyns : List String) (binds : List (String × Term)) (body : Term) 
   else .let_ ((frameNames dyns 0 names).zip (binds.map Prod.snd))
     (.dynbind (dynBinds dyns 0 names) body)
 
+/-- The bindings of a `let` in which a name is bound twice: the later one is
+seen, so an earlier one that is not dynamic gets a name that nothing reads. -/
+def laterWins (dyns : List String) : List (String × Term) → List (String × Term)
+  | [] => []
+  | (x, e) :: bs =>
+    let twice := !dyns.contains x && bs.any (·.1 == x)
+    (if twice then ParamTree.hidden ++ x else x, e) :: laterWins dyns bs
+
 /-- A `lambda` (#1020): a dynamic parameter, rest parameter included, takes its
 argument in a hidden slot and the body runs inside `dynbind` of it. -/
 def lambdaTerm (dyns : List String) (xs : List String) (r : Option String) (body : Term) :
@@ -957,8 +965,10 @@ def specialTerm (s : Store) (p : Payer) (rest : Bool) (tr free : Value → Term)
       match paramsOf s ps with
       | some (xs, r) =>
         some (p.names (listParts s (s.nextFree + 1) ps).1.length
-          (lambdaTerm (dynamicNames s) xs r
-            (sourced (if rest then p.restBody r (body forms) else body forms))))
+          (match ParamTree.duplicate [] (xs ++ r.toList) with
+          | some x => errTerm s!"duplicate parameter {x} in lambda parameter list"
+          | none => lambdaTerm (dynamicNames s) xs r
+              (sourced (if rest then p.restBody r (body forms) else body forms))))
       | none => some (malformed "LAMBDA")
     | [] => some (malformed "LAMBDA")
   | "VAU" | "$VAU" =>
@@ -975,7 +985,9 @@ def specialTerm (s : Store) (p : Payer) (rest : Bool) (tr free : Value → Term)
       match (properList s bs).bind (bindingsOf s tr) with
       | some binds =>
         let bodyT := body (b :: forms)
-        if x = "LET" then some (bindTerm (dynamicNames s) binds bodyT)
+        if x = "LET" then
+          let dyns := dynamicNames s
+          some (bindTerm dyns (laterWins dyns binds) bodyT)
         else some (letStarTerm (dynamicNames s) bodyT binds)
       | none => some (malformed x)
     | _ => some (malformed x)
