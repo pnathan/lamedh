@@ -426,7 +426,7 @@
 (def array-fetch* fetch)
 (def array-store* store)
 
-;;; UTF-8. A byte vector is an array of characters.
+;;; UTF-8. A byte vector is a typed array of u8.
 
 (def $k-encode (lambda (c acc)
   (if (< c 128) (cons c acc)
@@ -443,19 +443,24 @@
 (def string->utf8* (lambda (s)
   (if (stringp s) ()
       ($k-fail 'type-error (concat "STRING->UTF8*: expected a string, got " (prin1-to-string s))))
-  ($list->array (mapcar make-char ($k-encode-all (string->codes s))))))
+  (let ((bytes ($k-encode-all (string->codes s))))
+    ($k-fill (typed-array ($k-len bytes 0) 'u8) 0 bytes))))
 
 (def $k-bytes (lambda (who a)
-  (if (eq ($kind-of a) 'array) ()
-      ($k-fail 'type-error (concat who ": expected an array of Char, got " (prin1-to-string a))))
+  (cond ((typed-array-p a)
+         (if ($atom-equal ($k-elem-type a) "u8") ()
+             ($k-fail 'type-error (concat who ": expected a u8 array, got a typed array of " ($k-elem-type a)))))
+        ((eq ($kind-of a) 'array) ())
+        (t ($k-fail 'type-error (concat who ": expected an array of bytes (a u8 array), got "
+                                  (prin1-to-string a)))))
   ($k-byte-list who ($array->list a) 0)))
 (def $k-byte-list (lambda (who xs i)
   (if ($k-null xs) ()
       (let ((x (car xs)))
-        (if (if (charp x) t (if ($k-int-p x) (if (< x 0) () (< x 256)) ()))
-            (cons (+ x 0) ($k-byte-list who (cdr xs) (+ i 1)))
+        (if (if (charp x) t (if (eq ($kind-of x) 'u8) t (if ($k-int-p x) (if (< x 0) () (< x 256)) ())))
+            (cons (if (charp x) (+ x 0) (to-s64 x)) ($k-byte-list who (cdr xs) (+ i 1)))
             ($k-fail () (concat who ": element " (princ-to-string i)
-                           " is not a byte (Char or integer 0-255), got "
+                           " is not a byte (u8 or integer 0-255), got "
                            (prin1-to-string x))))))))
 (def $k-between (lambda (x lo hi) (if (< x lo) () (not (< hi x)))))
 ;; The bounds of the bytes that follow the lead byte B, or () if B leads none.

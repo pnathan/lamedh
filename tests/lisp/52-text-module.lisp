@@ -1,6 +1,7 @@
-;; TEXT module: explicit String <-> UTF-8 Array<Char> boundary (issue #254,
-;; epic #253). Exercises the qualified names directly and via IMPORT, plus
-;; ASCII / multibyte / non-BMP / empty / invalid-UTF-8 coverage.
+;; TEXT module: explicit String <-> UTF-8 byte-array boundary (issue #254,
+;; epic #253; bytes are `u8` elements since #818). Exercises the qualified
+;; names directly and via IMPORT, plus ASCII / multibyte / non-BMP / empty /
+;; invalid-UTF-8 coverage.
 
 (import text)
 
@@ -13,7 +14,7 @@
   (let ((bytes (string->utf8 "hello")))
     (assert-true (arrayp bytes))
     (assert-equal (array-length* bytes) 5)
-    (assert-equal (fetch bytes 0) (make-char 104)) ; 'h'
+    (assert-equal (fetch bytes 0) 104u8) ; 'h' as a u8 byte, not a Char
     (assert-equal (utf8->string bytes) "hello")))
 
 (deftest text254-multibyte-roundtrip

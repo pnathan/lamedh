@@ -756,13 +756,23 @@ fn gcd_i64(mut a: i64, mut b: i64, env: &Shared<Environment>) -> i64 {
     if a < 0 && a != i64::MIN { -a } else { a }
 }
 
-/// Extract raw bytes from an `Array<Char>` LispVal, for the UTF-8 boundary
-/// builtins (issue #254). Evaluator arrays are heterogeneous, and `store`
-/// writes integers, so a byte is a `Char` OR an integer in 0..=255 —
+/// Extract raw bytes from a byte-array LispVal (issue #818): a dense `u8`
+/// typed array, or an ordinary array whose elements are bytes. Evaluator
+/// arrays are heterogeneous, and `store` writes integers, chars or sized
+/// integers, so an element is a `u8`, a `Char` OR an integer in 0..=255 —
 /// otherwise numerically-assembled buffers (the normal way to build one)
 /// would be rejected. Errors name the offending element and its index.
-pub(super) fn get_char_array_bytes(v: &LispVal, name: &str) -> Result<Vec<u8>, LispError> {
+pub(super) fn get_byte_array(v: &LispVal, name: &str) -> Result<Vec<u8>, LispError> {
     match v {
+        LispVal::TypedArray(a) if a.elem == crate::ElemTy::Sized(crate::sized::IntTy::U8) => {
+            let data = a.data.borrow();
+            Ok(data[1..1 + a.len()].iter().map(|w| *w as u8).collect())
+        }
+        LispVal::TypedArray(a) => Err(crate::type_error(format!(
+            "{}: expected a u8 array, got a typed array of {}",
+            name.to_uppercase(),
+            a.elem
+        ))),
         LispVal::Array(a) => {
             let items = a.borrow();
             let mut bytes = Vec::with_capacity(items.len());
@@ -770,9 +780,19 @@ pub(super) fn get_char_array_bytes(v: &LispVal, name: &str) -> Result<Vec<u8>, L
                 match item {
                     LispVal::Char(b) => bytes.push(*b),
                     LispVal::Number(n) if (0..=255).contains(n) => bytes.push(*n as u8),
+                    LispVal::Sized(_) => match item.as_sized() {
+                        Some((crate::sized::IntTy::U8, n)) => bytes.push(n as u8),
+                        _ => {
+                            return Err(LispError::Generic(format!(
+                                "{}: element {i} is not a byte (u8 or integer 0-255), got {}",
+                                name.to_uppercase(),
+                                err_val(item)
+                            )));
+                        }
+                    },
                     other => {
                         return Err(LispError::Generic(format!(
-                            "{}: element {i} is not a byte (Char or integer 0-255), got {}",
+                            "{}: element {i} is not a byte (u8 or integer 0-255), got {}",
                             name.to_uppercase(),
                             err_val(other)
                         )));
@@ -782,7 +802,7 @@ pub(super) fn get_char_array_bytes(v: &LispVal, name: &str) -> Result<Vec<u8>, L
             Ok(bytes)
         }
         other => Err(crate::type_error(format!(
-            "{}: expected an array of Char, got {}",
+            "{}: expected an array of bytes (a u8 array), got {}",
             name.to_uppercase(),
             err_val(other)
         ))),
@@ -1134,20 +1154,20 @@ pub(super) fn apply_string_lib(op: &BuiltinFunc, args: &[LispVal]) -> Result<Lis
             Ok(LispVal::string(strs.join(sep)))
         }
         BuiltinFunc::StringToUtf8 => {
-            // (string->utf8* s) — exact UTF-8 bytes of S as an Array<Char>
-            // (issue #254 / epic #253: Array<Char> is the language-level
-            // byte-vector surface; Char stays a u8).
+            // (string->utf8* s) — exact UTF-8 bytes of S as a dense u8 array
+            // (issue #818: a byte is a `u8`, not a Char; #254 / epic #253
+            // made the byte vector the language-level surface).
             require_one("string->utf8*")?;
             let s = get_str(0, "string->utf8*")?;
-            let bytes: Vec<LispVal> = s.bytes().map(LispVal::Char).collect();
-            Ok(LispVal::Array(Shared::new(SharedCell::new(bytes))))
+            bytes_to_array(s.bytes().collect())
         }
         BuiltinFunc::Utf8ToString => {
-            // (utf8->string* bytes) — validate BYTES (an Array<Char>) as
-            // UTF-8 and return the decoded String, or signal a descriptive
-            // error carrying the offending byte offset (issue #254).
+            // (utf8->string* bytes) — validate BYTES (a u8 array, or an
+            // ordinary array of bytes) as UTF-8 and return the decoded
+            // String, or signal a descriptive error carrying the offending
+            // byte offset (issue #254).
             require_one("utf8->string*")?;
-            let bytes = get_char_array_bytes(&args[0], "utf8->string*")?;
+            let bytes = get_byte_array(&args[0], "utf8->string*")?;
             match std::str::from_utf8(&bytes) {
                 Ok(s) => Ok(LispVal::string(s.to_string())),
                 Err(e) => Err(LispError::Generic(format!(
@@ -1162,10 +1182,11 @@ pub(super) fn apply_string_lib(op: &BuiltinFunc, args: &[LispVal]) -> Result<Lis
             }
         }
         BuiltinFunc::Utf8ToStringLossy => {
-            // (utf8->string-lossy* bytes) — decode BYTES (an Array<Char>) as
-            // UTF-8, substituting U+FFFD for invalid sequences (issue #254).
+            // (utf8->string-lossy* bytes) — decode BYTES (a u8 array, or an
+            // ordinary array of bytes) as UTF-8, substituting U+FFFD for
+            // invalid sequences (issue #254).
             require_one("utf8->string-lossy*")?;
-            let bytes = get_char_array_bytes(&args[0], "utf8->string-lossy*")?;
+            let bytes = get_byte_array(&args[0], "utf8->string-lossy*")?;
             Ok(LispVal::string(
                 String::from_utf8_lossy(&bytes).into_owned(),
             ))
@@ -2378,15 +2399,22 @@ pub(super) fn checked_size(who: &str, n: u64) -> Result<usize, LispError> {
     }
 }
 
-/// `bytes` as an array of characters, or a catchable error when the array
+/// `bytes` as a dense `u8` typed array — one u8 per element (issue #818:
+/// a byte is a `u8`, not a character) — or a catchable error when the array
 /// cannot be allocated: it takes many times the room of the bytes (#801).
-pub(super) fn bytes_to_char_array(bytes: Vec<u8>) -> Result<LispVal, LispError> {
-    let mut items: Vec<LispVal> = Vec::new();
-    items.try_reserve_exact(bytes.len()).map_err(|_| {
+pub(super) fn bytes_to_array(bytes: Vec<u8>) -> Result<LispVal, LispError> {
+    // One 64-bit word per element holds the byte's payload (issue #821), so
+    // the buffer is the header word plus one word per byte.
+    let mut data: Vec<u64> = Vec::new();
+    data.try_reserve_exact(bytes.len() + 1).map_err(|_| {
         crate::resource_error(format!("cannot allocate an array of {} bytes", bytes.len()))
     })?;
-    items.extend(bytes.into_iter().map(LispVal::Char));
-    Ok(LispVal::Array(Shared::new(SharedCell::new(items))))
+    data.push(bytes.len() as u64);
+    data.extend(bytes.into_iter().map(u64::from));
+    Ok(LispVal::TypedArray(Shared::new(TypedArrayObj {
+        elem: crate::ElemTy::Sized(crate::sized::IntTy::U8),
+        data: SharedCell::new(data),
+    })))
 }
 
 /// `1.5f0`-style float32 token (the reader's syntax), for `string->number`.

@@ -86,15 +86,16 @@ fn lossy_variant_substitutes_replacement_char() {
 }
 
 #[test]
-fn bytes_variant_returns_raw_array_of_chars() {
+fn bytes_variant_returns_raw_u8_array() {
     let env = env_with_stdlib();
     env.enable_feature("READ-FS");
     let f = temp_file("bytes", INVALID);
-    // Raw bytes, no decoding: an Array<Char> of the six byte values.
+    // Raw bytes, no decoding: a dense u8 array of the six byte values
+    // (a byte is a `u8`, not a Char, since #818); CHAR->CODE unwraps it.
     assert_eq!(
         eval_line(
             &format!(
-                "(mapcar #'char-code (array->list (read-file-section-bytes \"{}\" 0 6)))",
+                "(mapcar #'char->code (array->list (read-file-section-bytes \"{}\" 0 6)))",
                 p(&f)
             ),
             &env

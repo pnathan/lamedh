@@ -180,7 +180,7 @@ fn receive(message: ChannelMessage, env: &Shared<Environment>) -> Result<LispVal
 
 /// Deserialise a `String` received from a channel back into a [`LispVal`].
 fn deserialise_value(s: &str, env: &Shared<Environment>) -> Result<LispVal, LispError> {
-    crate::reader::read(s, env).map_err(|e| {
+    crate::reader::read_sent(s, env).map_err(|e| {
         LispError::Generic(format!("channel-recv: failed to parse received value: {e}"))
     })
 }

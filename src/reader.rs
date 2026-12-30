@@ -207,6 +207,7 @@ fn parse_expr(env: Shared<Environment>, remaining: usize) -> impl Fn(&str) -> Pa
                 // the payload list as a form.
                 parse_struct_literal(env.clone(), remaining),
                 parse_array_literal(env.clone(), remaining),
+                parse_sent_typed_array(env.clone(), remaining),
                 parse_ignore_marker(env.clone()),
                 parse_list(env.clone(), remaining),
                 // Char literal 'c' before the quote reader macro: 'a' is a char,
@@ -1148,6 +1149,52 @@ fn parse_array_literal(env: Shared<Environment>, remaining: usize) -> impl Fn(&s
             rest,
             LispVal::Array(Shared::new(crate::SharedCell::new(elems))),
         ))
+    }
+}
+
+thread_local! {
+    static READS_TYPED_ARRAYS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// [`read`] for text that this library printed to send a value to another
+/// thread: the printed form of a typed array, which programs cannot read,
+/// gives a typed array (#818).
+#[cfg(feature = "concurrency")]
+pub(crate) fn read_sent(input: &str, env: &Shared<Environment>) -> Result<LispVal, String> {
+    let before = READS_TYPED_ARRAYS.replace(true);
+    let result = read(input, env);
+    READS_TYPED_ARRAYS.set(before);
+    result
+}
+
+fn parse_sent_typed_array(
+    env: Shared<Environment>,
+    remaining: usize,
+) -> impl Fn(&str) -> ParseResult {
+    move |input: &str| {
+        let no = || nom::Err::Error(nom::error::Error::new(input, nom::error::ErrorKind::Tag));
+        if !READS_TYPED_ARRAYS.get() {
+            return Err(no());
+        }
+        let rest = input.strip_prefix("#<typed-array:").ok_or_else(no)?;
+        let end = rest.find([' ', '>']).ok_or_else(no)?;
+        let elem = crate::ElemTy::from_name(&rest[..end].to_uppercase()).ok_or_else(no)?;
+        let mut rest = &rest[end..];
+        let mut items = Vec::new();
+        loop {
+            rest = rest.trim_start_matches(' ');
+            if let Some(after) = rest.strip_prefix('>') {
+                let array = crate::TypedArrayObj::new(elem, items.len());
+                for (i, item) in items.iter().enumerate() {
+                    array.set(i, item).map_err(|_| no())?;
+                }
+                return Ok((after, LispVal::TypedArray(Shared::new(array))));
+            }
+            let end = rest.find([' ', '>']).ok_or_else(no)?;
+            let (_, item) = parse_expr(env.clone(), remaining)(&rest[..end])?;
+            items.push(item);
+            rest = &rest[end..];
+        }
     }
 }
 

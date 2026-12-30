@@ -19,8 +19,10 @@ $ target/debug/lamedh -s "(progn (import ports) (port-p (open-output-bytes)))"
 ## 11.1 Ports move bytes, not text
 
 A port is a byte stream. Every binary operation reads or writes
-`Array<Char>` — an array whose every element is a `Char` byte 0–255, or
-one integer/`Char` at a time (Chapter 3's byte-array convention) — never a
+a byte array — on the Rust host a dense `u8` array (one u8 per element,
+each element a `u8` value printing like `104u8`), or an ordinary array
+whose elements are integers 0–255, `u8` values, or characters — or
+one integer at a time (`read-byte!` gives a plain integer 0–255) — never a
 `String` implicitly. If you want text, you cross the boundary explicitly
 through `TEXT` (`text:string->utf8`/`text:utf8->string`, Chapter 3) — or
 through the thin convenience wrappers `read-line!`/`read-string!`/
@@ -80,12 +82,12 @@ $ target/debug/lamedh --capability READ-FS --capability CREATE-FS -s "(progn
 ```
 
 - `(read-byte! port)` — one byte (0–255), or `NIL` at EOF.
-- `(read-bytes! port n)` — up to `n` bytes as a fresh `Array<Char>`.
+- `(read-bytes! port n)` — up to `n` bytes as a fresh dense `u8` array.
   Returns fewer than `n` (including an empty array) at EOF or on a partial
   read — **never `NIL`**. Use `read-byte!` when you need to distinguish
   EOF unambiguously one byte at a time.
 - `(write-byte! port byte)` — write one byte.
-- `(write-bytes! port bytes)` — write an `Array<Char>`; returns the number
+- `(write-bytes! port bytes)` — write a byte array (dense `u8` or ordinary); returns the number
   of bytes actually written (may be less than the array's length on a
   partial write).
 - `(flush! port)` — flush buffered writes.
@@ -154,11 +156,11 @@ $ target/debug/lamedh -s "(progn
     (def op (open-output-bytes))
     (write-string! op \"hi\")
     (array->list (output-contents op)))"
-; => ('h' 'i')
+; => (104u8 105u8)
 ```
 
 `open-input-bytes` is the mirror image: it reads from a private copy of an
-existing `Array<Char>`, so writes to the array afterward can't retroactively
+existing byte array (dense `u8` or ordinary), so writes to the array afterward can't retroactively
 change what the port sees. Both need no capability — they never touch a
 host resource.
 
@@ -187,7 +189,7 @@ line with no trailing newline is still returned once, as the example above
 shows for `"world"`.
 
 `read-all-bytes!` reads a port to EOF and returns everything as one fresh
-`Array<Char>` — handy in tests and for slurping a whole small file's bytes
+dense `u8` array — handy in tests and for slurping a whole small file's bytes
 at once.
 
 ## 11.6 `with-open-port`: deterministic cleanup
@@ -252,7 +254,7 @@ not seekable; every other binary operation (`read-byte!`, `write-bytes!`,
 
 ## 11.8 Summary
 
-- Ports move `Array<Char>` bytes; text crosses the boundary only through
+- Ports move byte-array (`u8`) bytes; text crosses the boundary only through
   `TEXT` or the `read-line!`/`read-string!`/`write-string!` wrappers.
 - File ports need `READ-FS`/`CREATE-FS`; `stdin` needs `IO`; `stdout`/
   `stderr`/memory ports need nothing. Fences attenuate acquisition exactly

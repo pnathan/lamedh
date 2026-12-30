@@ -60,7 +60,7 @@ full case-sensitive comparison family (`string=`, `string-ne`, `string<`,
 parallel Unicode-aware case-insensitive family (`string-ci=`, `string-ci<`,
 …), splitting and joining, one- and two-sided trimming, `string-reverse`,
 and `string-replace-first`/`string-replace-all`. The `TEXT` module
-(`lib/30-text.lisp`) adds an explicit String <-> UTF-8 `Array<Char>`
+(`lib/30-text.lisp`) adds an explicit String <-> UTF-8 dense `u8` array
 boundary (`text:string->utf8`, `text:utf8->string`,
 `text:utf8->string-lossy`). Missing string operations include:
 

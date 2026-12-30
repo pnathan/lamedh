@@ -383,11 +383,11 @@ fn large_content_length_body_round_trips_without_overflowing_the_stack() {
             &format!(
                 "(let* ((r (http:get \"http://127.0.0.1:{port}/big\"))
                         (bytes (http:collect-bytes (http:response-body r))))
-                   (array-length* bytes))"
+                   (list (array-length* bytes) (typed-array-p bytes) (aref bytes 0)))"
             ),
             &env,
         );
-        assert_eq!(out, size.to_string(), "got: {out}");
+        assert_eq!(out, format!("({size} T 120u8)"), "got: {out}");
         server.join().unwrap();
     });
 }

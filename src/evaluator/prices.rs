@@ -909,8 +909,12 @@ pub(super) fn before(
             After::Nothing
         }
         B::Utf8ToString | B::Utf8ToStringLossy | B::PortOpenInputBytes => {
-            if let Some(LispVal::Array(bytes)) = first {
-                m.spend(bytes.borrow().len() as u64)?;
+            // 1 per byte of the argument (`D(data)`: an array of bytes costs
+            // 1 per element, whatever its representation, #818).
+            match first {
+                Some(LispVal::Array(bytes)) => m.spend(bytes.borrow().len() as u64)?,
+                Some(LispVal::TypedArray(bytes)) => m.spend(bytes.len() as u64)?,
+                _ => {}
             }
             After::Nothing
         }

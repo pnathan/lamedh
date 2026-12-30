@@ -61,10 +61,21 @@ fn expect_byte(args: &[LispVal], i: usize, who: &str) -> Result<u8, LispError> {
     match args.get(i) {
         Some(LispVal::Char(b)) => Ok(*b),
         Some(LispVal::Number(n)) if (0..=255).contains(n) => Ok(*n as u8),
+        Some(v @ LispVal::Sized(_)) => match v.as_sized() {
+            Some((crate::sized::IntTy::U8, n)) => Ok(n as u8),
+            _ => Err(crate::number_error(
+                v,
+                format!(
+                    "{}: expected a byte (u8 or integer 0-255), got {}",
+                    who.to_uppercase(),
+                    err_val(v)
+                ),
+            )),
+        },
         Some(other) => Err(crate::number_error(
             other,
             format!(
-                "{}: expected a byte (Char or integer 0-255), got {}",
+                "{}: expected a byte (u8 or integer 0-255), got {}",
                 who.to_uppercase(),
                 err_val(other)
             ),
@@ -234,7 +245,7 @@ pub(super) fn apply_port_op(
                     "port-open-input-bytes* requires exactly one argument".to_string(),
                 ));
             }
-            let bytes = get_char_array_bytes(&args[0], "port-open-input-bytes*")?;
+            let bytes = get_byte_array(&args[0], "port-open-input-bytes*")?;
             Ok(LispVal::Port(crate::PortObj::open_memory_input(bytes)))
         }
         BuiltinFunc::PortOpenOutputBytes => {
@@ -261,7 +272,7 @@ pub(super) fn apply_port_op(
                     &e.to_string(),
                 )
             })?;
-            bytes_to_char_array(bytes)
+            bytes_to_array(bytes)
         }
         BuiltinFunc::PortStdin => {
             require_io(env)?;
@@ -310,7 +321,7 @@ pub(super) fn apply_port_op(
             let port = expect_port(args, 0, "port-read-bytes*")?;
             let n = expect_nonneg(args, 1, "port-read-bytes*")?;
             match port.read_bytes(n) {
-                Ok(bytes) => bytes_to_char_array(bytes),
+                Ok(bytes) => bytes_to_array(bytes),
                 Err(e) => Err(port_io_error(env, "read-bytes!", port, e)),
             }
         }
@@ -333,7 +344,7 @@ pub(super) fn apply_port_op(
                 ));
             }
             let port = expect_port(args, 0, "port-write-bytes*")?;
-            let bytes = get_char_array_bytes(&args[1], "port-write-bytes*")?;
+            let bytes = get_byte_array(&args[1], "port-write-bytes*")?;
             let n = port
                 .write_bytes(&bytes)
                 .map_err(|e| port_io_error(env, "write-bytes!", port, e))?;

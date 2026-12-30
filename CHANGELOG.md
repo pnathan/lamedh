@@ -1,5 +1,36 @@
 # v0.6.0 — unreleased
 
+- **Breaking: a byte is a `u8`, not a character (#818).** Every operation that
+  produces bytes now returns a dense `u8` array (`LispVal::TypedArray` with
+  element type `u8`) instead of an ordinary array of
+  characters: `text:string->utf8`, `ports:read-bytes!`, `ports:read-all-bytes!`,
+  `ports:output-contents`, `read-file-section-bytes`, `udp:receive-from`,
+  `os:random-bytes`, and `tls:peer-certificates` /
+  `tls:peer-certificate-summary`'s `:leaf-der`, `http:collect-bytes`,
+  `base64:decode` and `hex:decode`. An element prints as `104u8`
+  and is not a character — use `char->code` (which now also accepts a sized
+  integer and returns the plain integer) to get the plain integer. Consumers
+  (`text:utf8->string`/`-lossy`, `ports:write-bytes!`, the base64/hex/url/json/
+  mime/http inputs, TLS certificate sources, ...) accept a dense `u8` array
+  and, as before, an ordinary array whose elements are integers 0-255, `u8`
+  values, or characters; anything else errors with "is not a byte (u8 or
+  integer 0-255)", and a typed array of another element kind is an error.
+  Single-byte reads (`ports:read-byte!`, `read-file-byte`) still return a
+  plain integer. Storing a value outside 0-255 into a `u8` array is a range
+  error, as for every sized typed array, and storing a character is a type
+  error. **Arithmetic on an element is arithmetic on a `u8`: it wraps at 256**
+  (`(+ b 200)` of the byte 97 is `41u8`), and a `u8` is not `equal` to a plain
+  integer or a character, so take `char->code` first. `type-of` of such an
+  array is `TYPED-ARRAY`, and it is `equalp` to an array of the same integers,
+  not of characters. A typed array of any element type can now be sent through
+  a channel and returned from `spawn`. `(array char)` still means a string
+  in compiled code; a dense `u8` array passed where `(array char)` is declared
+  is a membrane type error, and a byte array crosses a typed function as
+  `(array u8)`. No published fuel price changed: building a byte array already
+  charged one unit per element (`D(data)` in docs/fuel.md). Library code
+  shared with hosts that have no `u8` arrays (sbcl, lamedh-asm) still
+  works with both representations.
+
 - **Running out of the native stack is a catchable Lisp error, not an abort
   (#820).** On native targets `stack::exhausted()` now compares the stack
   pointer with a per-thread low limit recorded by the new public

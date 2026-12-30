@@ -79,11 +79,11 @@ fn unpadded_encode_omits_equals_and_decodes_back() {
     let bytes = bytes_expr(b"f");
     let out = eval_line(&format!("(encode {bytes} :pad nil)"), &env);
     assert_eq!(out, "\"Zg\"");
-    // DECODE always produces Char elements (matching TEXT:STRING->UTF8's own
-    // convention), which the printer shows as character literals.
+    // DECODE produces a dense u8 array (matching TEXT:STRING->UTF8's own
+    // convention since #818), whose elements print as u8 literals.
     assert_eq!(
         eval_line(&format!("(array->list (decode {out} :pad nil))"), &env),
-        "('f')"
+        "(102u8)"
     );
 }
 

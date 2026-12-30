@@ -31,10 +31,10 @@ Auto-generated from Lisp documentation database.
 - MIME - Case-insensitive multi-value headers and Content-Type parse/build (MIME module, lib/36-mime.lisp, issue #257)
 - JSON - JSON parse/stringify (JSON module, lib/35-json.lisp, issue #257)
 - URL - URL parse/build, percent-encoding, and query-string parse/build (URL module, lib/34-url.lisp, issue #257)
-- HEX - Hexadecimal encode/decode over Array<Char> bytes (HEX module, lib/33-hex.lisp, issue #257)
-- BASE64 - Base64 encode/decode over Array<Char> bytes (BASE64 module, lib/32-base64.lisp, issue #257)
+- HEX - Hexadecimal encode/decode over u8-array bytes (HEX module, lib/33-hex.lisp, issue #257)
+- BASE64 - Base64 encode/decode over u8-array bytes (BASE64 module, lib/32-base64.lisp, issue #257)
 - PORTS - Synchronous binary I/O ports (PORTS module, lib/31-ports.lisp)
-- TEXT - Explicit String <-> UTF-8 Array<Char> boundary (TEXT module, lib/30-text.lisp)
+- TEXT - Explicit String <-> UTF-8 dense u8 array boundary (TEXT module, lib/30-text.lisp; #818)
 - STRINGS - String operations
 - LISTS - List manipulation
 - PREDICATES - Type and value predicates
@@ -821,7 +821,7 @@ Like READ-FILE-SECTION but decodes UTF-8 lossily: invalid bytes become the U+FFF
 
 **Syntax:** `(read-file-section-bytes path offset len)`
 
-Reads up to len bytes starting at byte offset from the file at path and returns them as an Array of bytes (Array<Char>), with no text decoding. Cross the text boundary yourself with TEXT:UTF8->STRING / TEXT:UTF8->STRING-LOSSY, or feed the bytes to a codec (BASE64, HEX, JSON, ...). Returns a shorter array if fewer than len bytes are available. Requires the READ-FS capability.
+Reads up to len bytes starting at byte offset from the file at path and returns them as a dense u8 array, with no text decoding. Cross the text boundary yourself with TEXT:UTF8->STRING / TEXT:UTF8->STRING-LOSSY, or feed the bytes to a codec (BASE64, HEX, JSON, ...). Returns a shorter array if fewer than len bytes are available. Requires the READ-FS capability.
 
 **See also:** READ-FILE-SECTION, READ-FILE-SECTION-LOSSY, FEATURE-ENABLED-P
 
@@ -2810,7 +2810,7 @@ Like os:prng-next, but value is a float in [0.0, 1.0).
 
 **Syntax:** `(os:random-bytes n)`
 
-N cryptographically secure random bytes from the OS entropy source (/dev/urandom on Linux) as a fresh Array<Char>. No capability required -- a read-only entropy source, not application data. Distinct from os:make-prng/os:prng-next's deterministic, explicitly-seeded generator.
+N cryptographically secure random bytes from the OS entropy source (/dev/urandom on Linux) as a fresh dense u8 array. No capability required -- a read-only entropy source, not application data. Distinct from os:make-prng/os:prng-next's deterministic, explicitly-seeded generator.
 
 **See also:** OS:MAKE-PRNG
 
@@ -2960,7 +2960,7 @@ HTTP/1.1 client and server (http:// always, https:// with the net-tls cargo feat
 
 **Syntax:** `(http:request method url &key headers body connect-timeout-ms read-timeout-ms overall-timeout-ms max-redirects follow-redirects max-line-bytes max-header-count extra-roots)`
 
-Performs an HTTP/1.1 request. http:// always; https:// too when the net-tls cargo feature is compiled in (:extra-roots forwards to tls:connect for a private/throwaway CA) -- otherwise https:// is a structured :HTTPS-UNSUPPORTED error naming the net-tls feature (issue #365). Requires NET-CONNECT (via tcp:connect; HTTP adds no capability of its own). :HEADERS is an ordered (name . value) list (repeats preserved); :BODY is NIL, a String, an Array<Char>, or a readable PORTS port (streamed via chunked transfer-encoding). Follows 301/302/303/307/308 redirects by default, hop-capped, stripping credentials cross-origin, never crossing schemes silently. Returns a response alist whose :BODY is an UNREAD framing-aware body stream.
+Performs an HTTP/1.1 request. http:// always; https:// too when the net-tls cargo feature is compiled in (:extra-roots forwards to tls:connect for a private/throwaway CA) -- otherwise https:// is a structured :HTTPS-UNSUPPORTED error naming the net-tls feature (issue #365). Requires NET-CONNECT (via tcp:connect; HTTP adds no capability of its own). :HEADERS is an ordered (name . value) list (repeats preserved); :BODY is NIL, a String, a byte array (dense u8 or ordinary), or a readable PORTS port (streamed via chunked transfer-encoding). Follows 301/302/303/307/308 redirects by default, hop-capped, stripping credentials cross-origin, never crossing schemes silently. Returns a response alist whose :BODY is an UNREAD framing-aware body stream.
 
 **See also:** HTTP:GET, HTTP:POST, HTTP:RESPONSE-STATUS, HTTP:RESPONSE-BODY, HTTP:COLLECT-STRING
 
@@ -3020,7 +3020,7 @@ The response's UNREAD body stream: framing-aware (Content-Length exact / chunked
 
 **Syntax:** `(http:stream-read! stream n)`
 
-Reads up to N bytes from an HTTP body stream, honoring its message framing -- never reads past this message's body. Returns a fresh Array<Char>, possibly shorter than N, empty exactly at the logical end of the body (mirrors ports:read-bytes!). Companions: http:stream-eof-p, http:stream-read-all!, http:stream-close! (closes the client connection; a no-op for a server request body).
+Reads up to N bytes from an HTTP body stream, honoring its message framing -- never reads past this message's body. Returns a fresh dense u8 array, possibly shorter than N, empty exactly at the logical end of the body (mirrors ports:read-bytes!). Companions: http:stream-eof-p, http:stream-read-all!, http:stream-close! (closes the client connection; a no-op for a server request body).
 
 **See also:** HTTP:STREAM-EOF-P, HTTP:STREAM-CLOSE!, HTTP:COLLECT-BYTES, PORTS:READ-BYTES!
 
@@ -3032,7 +3032,7 @@ Reads up to N bytes from an HTTP body stream, honoring its message framing -- ne
 
 **Syntax:** `(http:collect-string stream &key max-bytes lossy)`
 
-Collects an HTTP body stream to its end (bounded: default 10 MiB, error past :MAX-BYTES -- never unbounded buffering) and decodes it as UTF-8 into a String (:LOSSY t for replacement characters instead of a strict decode error). Companions: http:collect-bytes (raw Array<Char>), http:collect-json (parses via json:parse).
+Collects an HTTP body stream to its end (bounded: default 10 MiB, error past :MAX-BYTES -- never unbounded buffering) and decodes it as UTF-8 into a String (:LOSSY t for replacement characters instead of a strict decode error). Companions: http:collect-bytes (raw dense u8 array), http:collect-json (parses via json:parse).
 
 **See also:** HTTP:COLLECT-BYTES, HTTP:COLLECT-JSON, HTTP:STREAM-READ!, TEXT:UTF8->STRING
 
@@ -3056,7 +3056,7 @@ Serves HTTP/1.1 on a tcp:listen listener (NET-LISTEN gates the listen; HTTP adds
 
 **Syntax:** `(http:respond status &key headers body reason)`
 
-Builds a response alist for an http:serve handler: STATUS integer, :HEADERS an ordered (name . value) list, :BODY NIL/String/Array<Char>/readable PORTS port (a port streams out chunked; Content-Length is set automatically otherwise), :REASON defaulting to http:default-reason. The handler-side request accessors are http:request-method, -target, -path, -query, -headers, -header, -body (a streaming body, Content-Length and chunked framing both), -version, and -peer-addr.
+Builds a response alist for an http:serve handler: STATUS integer, :HEADERS an ordered (name . value) list, :BODY NIL/String/byte array (dense u8 or ordinary)/readable PORTS port (a port streams out chunked; Content-Length is set automatically otherwise), :REASON defaulting to http:default-reason. The handler-side request accessors are http:request-method, -target, -path, -query, -headers, -header, -body (a streaming body, Content-Length and chunked framing both), -version, and -peer-addr.
 
 **See also:** HTTP:SERVE, HTTP:DEFAULT-REASON, HTTP:REQUEST-BODY
 
@@ -3086,7 +3086,7 @@ T if this build of lamedh was compiled with the net-tls cargo feature (rustls); 
 
 **Syntax:** `(tls:connect host port &key connect-timeout-ms handshake-timeout-ms alpn extra-roots)`
 
-tcp:connect + tls:wrap-client sugar: connects to host:port then TLS-wraps the result, :hostname defaulting to host (used for SNI and certificate verification). Verification is on by default against the default (webpki-roots) root store plus :extra-roots (a list of PEM sources: String paths, READ-FS-gated, or Array<Char> bytes). :handshake-timeout-ms bounds the handshake via the underlying TCP port's read/write timeouts. Returns an ordinary PORTS port.
+tcp:connect + tls:wrap-client sugar: connects to host:port then TLS-wraps the result, :hostname defaulting to host (used for SNI and certificate verification). Verification is on by default against the default (webpki-roots) root store plus :extra-roots (a list of PEM sources: String paths, READ-FS-gated, or byte arrays -- dense u8 or ordinary). :handshake-timeout-ms bounds the handshake via the underlying TCP port's read/write timeouts. Returns an ordinary PORTS port.
 
 **See also:** TLS:WRAP-CLIENT, TLS:CONNECT-INSECURE!, TLS:ALPN-PROTOCOL, TLS:PEER-CERTIFICATES
 
@@ -3134,7 +3134,7 @@ Like tls:wrap-client, but skips certificate verification -- denied by default (:
 
 **Syntax:** `(tls:wrap-server port cert key &key alpn)`
 
-Wraps port -- an already-accepted tcp:accept PORT -- as a TLS server, performing the handshake now (blocking). Consumes port (it becomes CLOSED); returns a new PORTS port. cert/key are each a PEM source (String path, READ-FS-gated, or Array<Char> bytes); cert may be a full chain, leaf first. No client-certificate authentication is requested.
+Wraps port -- an already-accepted tcp:accept PORT -- as a TLS server, performing the handshake now (blocking). Consumes port (it becomes CLOSED); returns a new PORTS port. cert/key are each a PEM source (String path, READ-FS-gated, or a byte array -- dense u8 or ordinary); cert may be a full chain, leaf first. No client-certificate authentication is requested.
 
 **See also:** TLS:WRAP-CLIENT, TCP:ACCEPT
 
@@ -3158,7 +3158,7 @@ The ALPN protocol negotiated on TLS port (a String), or NIL if none was negotiat
 
 **Syntax:** `(tls:peer-certificates port)`
 
-The peer's certificate chain on TLS port, leaf first, as a list of Array<Char> raw DER bytes -- or NIL if none presented. No X.509 parser is part of this dependency ruling, so these are opaque DER bytes, not parsed fields; see tls:peer-certificate-summary for structural (unparsed) data.
+The peer's certificate chain on TLS port, leaf first, as a list of dense u8 arrays of raw DER bytes -- or NIL if none presented. No X.509 parser is part of this dependency ruling, so these are opaque DER bytes, not parsed fields; see tls:peer-certificate-summary for structural (unparsed) data.
 
 **See also:** TLS:PEER-CERTIFICATE-SUMMARY
 
@@ -3170,7 +3170,7 @@ The peer's certificate chain on TLS port, leaf first, as a list of Array<Char> r
 
 **Syntax:** `(tls:peer-certificate-summary port)`
 
-A structural summary alist for TLS port's peer certificate chain: ((:count . N) (:leaf-der-length . M) (:leaf-der . bytes)), or NIL if none presented. No parsed subject/issuer/expiry fields -- see tls:peer-certificates for the full raw DER chain.
+A structural summary alist for TLS port's peer certificate chain: ((:count . N) (:leaf-der-length . M) (:leaf-der . a dense u8 array)), or NIL if none presented. No parsed subject/issuer/expiry fields -- see tls:peer-certificates for the full raw DER chain.
 
 **See also:** TLS:PEER-CERTIFICATES
 
@@ -3224,7 +3224,7 @@ Sets socket's default peer to host:port so udp:send/udp:receive-from can be used
 
 **Syntax:** `(udp:send-to socket host port bytes)`
 
-Sends bytes (an Array<Char>) as one datagram to host:port, returning the number of bytes sent. Requires the NET-CONNECT capability.
+Sends bytes (a dense u8 array or an ordinary byte array) as one datagram to host:port, returning the number of bytes sent. Requires the NET-CONNECT capability.
 
 **See also:** UDP:SEND, UDP:RECEIVE-FROM
 
@@ -3248,7 +3248,7 @@ Sends bytes as one datagram to socket's connected peer (see udp:connect!).
 
 **Syntax:** `(udp:receive-from socket maxlen)`
 
-Blocks for one datagram of at most maxlen bytes, returning (list bytes peer-address possibly-truncated-p). Datagram boundaries are preserved. possibly-truncated-p is T exactly when the received length equals maxlen, since plain std::net exposes no MSG_TRUNC indicator.
+Blocks for one datagram of at most maxlen bytes, returning (list bytes peer-address possibly-truncated-p), where bytes is a fresh dense u8 array. Datagram boundaries are preserved. possibly-truncated-p is T exactly when the received length equals maxlen, since plain std::net exposes no MSG_TRUNC indicator.
 
 **See also:** UDP:BIND, UDP:SEND-TO
 
@@ -3902,7 +3902,7 @@ The FRAGMENT field of a url:parse alist (raw text after "#", no leading delimite
 
 # HEX Functions
 
-Hexadecimal encode/decode over Array<Char> bytes (HEX module, lib/33-hex.lisp, issue #257)
+Hexadecimal encode/decode over u8-array bytes (HEX module, lib/33-hex.lisp, issue #257)
 
 ---
 
@@ -3912,7 +3912,7 @@ Hexadecimal encode/decode over Array<Char> bytes (HEX module, lib/33-hex.lisp, i
 
 **Syntax:** `(hex:encode bytes &key (case ':lower))`
 
-Encodes bytes (an Array<Char>, elements Char or integer 0-255) as a hexadecimal ASCII String, two digits per byte. :case is :lower (default) or :upper.
+Encodes bytes (a dense u8 array, or an ordinary array whose elements are characters, u8 values, or integers 0-255) as a hexadecimal ASCII String, two digits per byte. :case is :lower (default) or :upper.
 
 **Examples:**
 ```lisp
@@ -3929,7 +3929,7 @@ Encodes bytes (an Array<Char>, elements Char or integer 0-255) as a hexadecimal 
 
 **Syntax:** `(hex:decode s)`
 
-Decodes s (a hexadecimal ASCII String, case-insensitive) into a fresh Array<Char> of the exact original bytes. Strict: an odd-length input or a non-hex-digit character is a named error.
+Decodes s (a hexadecimal ASCII String, case-insensitive) into a fresh dense u8 array of the exact original bytes. Strict: an odd-length input or a non-hex-digit character is a named error.
 
 **Examples:**
 ```lisp
@@ -3942,7 +3942,7 @@ Decodes s (a hexadecimal ASCII String, case-insensitive) into a fresh Array<Char
 
 # BASE64 Functions
 
-Base64 encode/decode over Array<Char> bytes (BASE64 module, lib/32-base64.lisp, issue #257)
+Base64 encode/decode over u8-array bytes (BASE64 module, lib/32-base64.lisp, issue #257)
 
 ---
 
@@ -3952,7 +3952,7 @@ Base64 encode/decode over Array<Char> bytes (BASE64 module, lib/32-base64.lisp, 
 
 **Syntax:** `(base64:encode bytes &key (alphabet ':standard) (pad t))`
 
-Encodes bytes (an Array<Char>, elements Char or integer 0-255) as a Base64 ASCII String. :alphabet is :standard (RFC 4648 "+/") or :url (RFC 4648 "-_"); :pad (default T) controls trailing "=" padding.
+Encodes bytes (a dense u8 array, or an ordinary array whose elements are characters, u8 values, or integers 0-255) as a Base64 ASCII String. :alphabet is :standard (RFC 4648 "+/") or :url (RFC 4648 "-_"); :pad (default T) controls trailing "=" padding.
 
 **Examples:**
 ```lisp
@@ -3969,7 +3969,7 @@ Encodes bytes (an Array<Char>, elements Char or integer 0-255) as a Base64 ASCII
 
 **Syntax:** `(base64:decode s &key (alphabet ':standard) (pad t))`
 
-Decodes s (a Base64 ASCII String, per :alphabet/:pad) into a fresh Array<Char> of the exact original bytes. Strict: invalid characters, misplaced/wrong-count padding, or a length inconsistent with the padding policy are named errors.
+Decodes s (a Base64 ASCII String, per :alphabet/:pad) into a fresh dense u8 array of the exact original bytes. Strict: invalid characters, misplaced/wrong-count padding, or a length inconsistent with the padding policy are named errors.
 
 **Examples:**
 ```lisp
@@ -4028,7 +4028,7 @@ Opens path as a binary output port positioned at end-of-file, preserving existin
 
 **Syntax:** `(ports:open-input-bytes bytes)`
 
-Opens a binary input port reading from a private copy of bytes (an Array<Char>). No capability required.
+Opens a binary input port reading from a private copy of bytes (a dense u8 array or an ordinary byte array). No capability required.
 
 **Examples:**
 ```lisp
@@ -4057,7 +4057,7 @@ Opens a binary output port that accumulates written bytes in memory; read them b
 
 **Syntax:** `(ports:output-contents port)`
 
-Returns the bytes written so far to an open-output-bytes port, as a fresh Array<Char>.
+Returns the bytes written so far to an open-output-bytes port, as a fresh dense u8 array.
 
 **See also:** PORTS:OPEN-OUTPUT-BYTES
 
@@ -4117,7 +4117,7 @@ Reads one byte from port as an integer 0-255, or NIL at EOF.
 
 **Syntax:** `(ports:read-bytes! port n)`
 
-Reads up to n bytes from port into a fresh Array<Char>. May be shorter than n (including empty) at EOF or on a partial read; never NIL.
+Reads up to n bytes from port into a fresh dense u8 array. May be shorter than n (including empty) at EOF or on a partial read; never NIL.
 
 **See also:** PORTS:READ-BYTE!, PORTS:READ-ALL-BYTES!
 
@@ -4129,7 +4129,7 @@ Reads up to n bytes from port into a fresh Array<Char>. May be shorter than n (i
 
 **Syntax:** `(ports:write-byte! port byte)`
 
-Writes one byte (a Char or integer 0-255) to port.
+Writes one byte (a u8 value, character, or integer 0-255) to port.
 
 **See also:** PORTS:WRITE-BYTES!, PORTS:READ-BYTE!
 
@@ -4141,7 +4141,7 @@ Writes one byte (a Char or integer 0-255) to port.
 
 **Syntax:** `(ports:write-bytes! port bytes)`
 
-Writes bytes (an Array<Char>) to port; returns the number of bytes actually written (may be less than the length of bytes on a partial write).
+Writes bytes (a dense u8 array or an ordinary byte array) to port; returns the number of bytes actually written (may be less than the length of bytes on a partial write).
 
 **See also:** PORTS:WRITE-BYTE!, PORTS:READ-BYTES!
 
@@ -4321,7 +4321,7 @@ Writes string s to port as its exact UTF-8 bytes. Returns the number of bytes wr
 
 **Syntax:** `(ports:read-all-bytes! port)`
 
-Reads port to EOF, returning every remaining byte as a fresh Array<Char>.
+Reads port to EOF, returning every remaining byte as a fresh dense u8 array.
 
 **See also:** PORTS:READ-BYTES!
 
@@ -4346,7 +4346,7 @@ Binds var to the value of port-expr (a port) for body's dynamic extent, uncondit
 
 # TEXT Functions
 
-Explicit String <-> UTF-8 Array<Char> boundary (TEXT module, lib/30-text.lisp)
+Explicit String <-> UTF-8 dense u8 array boundary (TEXT module, lib/30-text.lisp; #818)
 
 ---
 
@@ -4356,7 +4356,7 @@ Explicit String <-> UTF-8 Array<Char> boundary (TEXT module, lib/30-text.lisp)
 
 **Syntax:** `(text:string->utf8 s)`
 
-Returns the exact UTF-8 bytes of string s as a fresh Array<Char> (an array whose every element is a Char byte 0-255). Never fails: every Lisp STRING is valid Unicode. Call qualified, or (import text) first to use STRING->UTF8 unqualified.
+Returns the exact UTF-8 bytes of string s as a fresh dense u8 array (a typed array whose element type is 'u8; every element is a u8 byte value, one u8 per element, printing like 104u8 -- not a Char). Never fails: every Lisp STRING is valid Unicode. Call qualified, or (import text) first to use STRING->UTF8 unqualified.
 
 **Examples:**
 ```lisp
@@ -4373,7 +4373,7 @@ Returns the exact UTF-8 bytes of string s as a fresh Array<Char> (an array whose
 
 **Syntax:** `(text:utf8->string bytes)`
 
-Decodes bytes (an Array<Char>) as UTF-8 and returns the resulting STRING. Strict: signals a descriptive error naming the offending byte offset if bytes is not well-formed UTF-8; use UTF8->STRING-LOSSY for replacement-character decoding instead.
+Decodes bytes (a dense u8 array, or an ordinary array whose elements are integers 0-255, u8 values, or characters) as UTF-8 and returns the resulting STRING. Strict: signals a descriptive error naming the offending byte offset if bytes is not well-formed UTF-8; use UTF8->STRING-LOSSY for replacement-character decoding instead.
 
 **Examples:**
 ```lisp
@@ -4390,7 +4390,7 @@ Decodes bytes (an Array<Char>) as UTF-8 and returns the resulting STRING. Strict
 
 **Syntax:** `(text:utf8->string-lossy bytes)`
 
-Decodes bytes (an Array<Char>) as UTF-8, substituting the Unicode replacement character (U+FFFD) for any invalid byte sequence instead of signalling an error.
+Decodes bytes (a dense u8 array, or an ordinary array whose elements are integers 0-255, u8 values, or characters) as UTF-8, substituting the Unicode replacement character (U+FFFD) for any invalid byte sequence instead of signalling an error.
 
 **Examples:**
 ```lisp

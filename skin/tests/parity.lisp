@@ -128,3 +128,10 @@
 ($t (substring "abc" 2 1))
 ($t (substring "abc" 1 9))
 ($t (substring "abc" 9))
+;; Bytes are u8 (#818).
+($t (string->utf8* ""))
+($t (utf8->string* (typed-array 0 'u8)))
+($t (utf8->string* (typed-array 2 's16)))
+($t (utf8->string* (let ((a (array 2))) (store a 0 104u8) (store a 1 105) a)))
+($t (utf8->string* (let ((a (array 1))) (store a 0 104s8) a)))
+($t (utf8->string* (let ((a (typed-array 2 'u8))) (store a 0 195) (store a 1 169) a)))

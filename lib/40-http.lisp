@@ -162,7 +162,7 @@
         (if (= (car rev) 13) (reverse (cdr rev)) bytes))))
 
 (defun $http-finish-line (bytes)
-  (text:utf8->string-lossy (list->array (mapcar #'make-char ($http-strip-trailing-cr bytes)))))
+  (text:utf8->string-lossy (list->array ($http-strip-trailing-cr bytes))))
 
 (defun $http-read-line-acc! (port acc n max-bytes)
   (if (> n max-bytes)
@@ -223,7 +223,7 @@ EOF is still returned once, matching PORTS:READ-LINE!'s own convention."
 
 ;;; ==== byte-buffer concatenation: O(total-length), tail-recursive =========
 ;;; Used by STREAM-READ-ALL! to merge accumulated read chunks into one
-;;; Array<Char> without repeated whole-array copies.
+;;; byte array without repeated whole-array copies.
 
 (defun $http-chunks-total-len (chunks acc)
   (if (null chunks) acc ($http-chunks-total-len (cdr chunks) (+ acc (array-length* (car chunks))))))
@@ -242,7 +242,7 @@ EOF is still returned once, matching PORTS:READ-LINE!'s own convention."
         ($http-copy-chunks-into! dest (+ offset n) (cdr chunks)))))
 
 (defun $http-concat-byte-chunks (chunks)
-  (let ((dest (make-array ($http-chunks-total-len chunks 0))))
+  (let ((dest ($make-bytes ($http-chunks-total-len chunks 0))))
     ($http-copy-chunks-into! dest 0 chunks)
     dest))
 
@@ -339,19 +339,19 @@ EOF is still returned once, matching PORTS:READ-LINE!'s own convention."
         (error "HTTP: connection closed while reading a chunk size" (list (cons ':category ':truncated-body)))
         (let ((size ($http-parse-chunk-size-line line)))
           (if (= size 0)
-              (progn ($http-read-trailers! port) ($http-stream-set-b! s t) (list->array ()))
+              (progn ($http-read-trailers! port) ($http-stream-set-b! s t) ($bytes-from-codes ()))
               (progn ($http-stream-set-a! s size) ($http-stream-read-chunk-body! s n)))))))
 
 (defun $http-stream-read-chunked! (s n)
   (cond
-    (($http-stream-b s) (list->array ()))
+    (($http-stream-b s) ($bytes-from-codes ()))
     ((> ($http-stream-a s) 0) ($http-stream-read-chunk-body! s n))
     (t ($http-stream-begin-chunk! s n))))
 
 (defun $http-stream-read-cl! (s n)
   (let ((remaining ($http-stream-a s)))
     (if (<= remaining 0)
-        (list->array ())
+        ($bytes-from-codes ())
         (let* ((want (if (< n remaining) n remaining))
                (got (ports:read-bytes! ($http-stream-port s) want))
                (got-n (array-length* got)))
@@ -363,12 +363,12 @@ EOF is still returned once, matching PORTS:READ-LINE!'s own convention."
 (defun stream-read! (s n)
   "Read up to N bytes from body stream S, honoring its message framing
 (Content-Length exact / chunked / read-to-close / no body) -- returning a
-fresh Array<Char> that may be shorter than N (including empty exactly at
+fresh byte array that may be shorter than N (including empty exactly at
 the logical end of THIS message's body), mirroring PORTS:READ-BYTES!'s own
 convention. Never reads past this message's body into whatever the
 connection carries next."
   (cond
-    ((eq ($http-stream-kind s) ':none) (list->array ()))
+    ((eq ($http-stream-kind s) ':none) ($bytes-from-codes ()))
     ((eq ($http-stream-kind s) ':content-length) ($http-stream-read-cl! s n))
     ((eq ($http-stream-kind s) ':chunked) ($http-stream-read-chunked! s n))
     ((eq ($http-stream-kind s) ':close) (ports:read-bytes! ($http-stream-port s) n))
@@ -378,7 +378,7 @@ connection carries next."
   "T if body stream S has reached the logical end of its message body.
 For :CLOSE-framed bodies (no Content-Length/chunked framing given) this is
 best-effort: definitive only after a STREAM-READ! call has returned an
-empty Array<Char>."
+empty byte array."
   (cond
     ((eq ($http-stream-kind s) ':none) t)
     ((eq ($http-stream-kind s) ':content-length) (<= ($http-stream-a s) 0))
@@ -392,7 +392,7 @@ request body this is a no-op -- the connection is owned by the request/
 response cycle, not the body stream (see the file header)."
   (if ($http-stream-owns s) (ports:close! ($http-stream-port s)) nil))
 
-;;; ==== bounded collectors (String, Array<Char>, or parsed JSON) ===========
+;;; ==== bounded collectors (String, byte array, or parsed JSON) ===========
 
 (defun $http-stream-read-all-acc! (s buf-size max-bytes chunks total)
   (if (stream-eof-p s)
@@ -407,13 +407,13 @@ response cycle, not the body stream (see the file header)."
 
 (defun stream-read-all! (s &key (max-bytes $http-default-max-body-bytes))
   "Read body stream S to its logical end, tail-recursively and in
-O(total-length) time, returning one fresh Array<Char>. Errors rather than
+O(total-length) time, returning one fresh byte array. Errors rather than
 growing without bound once more than MAX-BYTES (default 10 MiB) has been
 read -- the ticket's 'no unbounded body/header buffering' requirement."
   ($http-stream-read-all-acc! s 8192 max-bytes () 0))
 
 (defun collect-bytes (s &key (max-bytes $http-default-max-body-bytes))
-  "Collect body stream S into one Array<Char>, bounded by :MAX-BYTES."
+  "Collect body stream S into one byte array, bounded by :MAX-BYTES."
   (stream-read-all! s :max-bytes max-bytes))
 
 (defun collect-string (s &key (max-bytes $http-default-max-body-bytes) (lossy nil))
@@ -693,7 +693,7 @@ supported."
 (http:// always; https:// when the `net-tls` cargo feature is compiled in
 -- see the file header). :HEADERS is a list of (name . value) conses
 (repeated names preserved, mirroring MIME's representation); :BODY is NIL,
-a String, an Array<Char>, or a readable PORTS port (streamed via chunked
+a String, a byte array, or a readable PORTS port (streamed via chunked
 Transfer-Encoding). :CONNECT-TIMEOUT-MS bounds TCP:CONNECT; :READ-TIMEOUT-MS
 bounds every individual socket read (status line, headers, and each body
 read alike); :OVERALL-TIMEOUT-MS is a coarse wall-clock deadline checked
@@ -757,7 +757,7 @@ requires a reason PHRASE be present, not any particular text)."
 (defun respond (status &key (headers ()) (body nil) (reason nil))
   "Build a response alist for a server HANDLER to return: STATUS (an
 integer), :HEADERS (a list of (name . value) conses), :BODY (NIL, a
-String, an Array<Char>, or a readable PORTS port -- streamed via chunked
+String, a byte array, or a readable PORTS port -- streamed via chunked
 Transfer-Encoding unless :HEADERS already sets an explicit Content-Length),
 :REASON (defaults to DEFAULT-REASON)."
   (list (cons ':status status) (cons ':reason (if reason reason (default-reason status)))

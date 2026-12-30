@@ -205,10 +205,10 @@
 //! | `27-modules.lisp` | optional | `modules` | Namespacing: `DEFMODULE`/`WITH-MODULE`/`IMPORT`, `MODULE:SYMBOL` names, custom capabilities |
 //! | `28-types.lisp` | optional | `types` | The type table: verified declared schemes for builtins and stdlib functions |
 //! | `29-protocols.lisp` | prelude | `protocols` | THE dispatch system: typed protocols (`DEFPROTOCOL`/`DEFINSTANCE`, inference-selected instances) + conformance (`IMPLEMENTS!`/`IMPLEMENTS-P`) |
-//! | `30-text.lisp` | optional | `text` | Explicit String ↔ UTF-8 `Array<Char>` boundary: `TEXT:STRING->UTF8`, `TEXT:UTF8->STRING` |
+//! | `30-text.lisp` | optional | `text` | Explicit String ↔ UTF-8 dense `u8` array boundary: `TEXT:STRING->UTF8`, `TEXT:UTF8->STRING` |
 //! | `31-ports.lisp` | optional | `ports` | Synchronous binary ports: `PORTS:OPEN-INPUT`/`OPEN-OUTPUT`/`OPEN-APPEND`, `READ-BYTE!`/`READ-BYTES!`/`WRITE-BYTE!`/`WRITE-BYTES!`, `WITH-OPEN-PORT` |
-//! | `32-base64.lisp` | optional | `base64` | `BASE64:ENCODE`/`DECODE`: `Array<Char>` bytes <-> Base64 `String`, `:STANDARD`/`:URL` alphabets, explicit padding |
-//! | `33-hex.lisp` | optional | `hex` | `HEX:ENCODE`/`DECODE`: `Array<Char>` bytes <-> hexadecimal `String`, predictable-case encode, case-insensitive decode |
+//! | `32-base64.lisp` | optional | `base64` | `BASE64:ENCODE`/`DECODE`: `u8`-array bytes <-> Base64 `String`, `:STANDARD`/`:URL` alphabets, explicit padding |
+//! | `33-hex.lisp` | optional | `hex` | `HEX:ENCODE`/`DECODE`: `u8`-array bytes <-> hexadecimal `String`, predictable-case encode, case-insensitive decode |
 //! | `34-url.lisp` | optional | `url` | `URL:ENCODE-PATH-SEGMENT`/`ENCODE-QUERY-COMPONENT`/`DECODE`, `URL:PARSE`/`BUILD`, `URL:PARSE-QUERY`/`BUILD-QUERY` |
 //! | `35-json.lisp` | optional | `json` | `JSON:PARSE`/`STRINGIFY`: object<->hash table, array<->`Array`, `true`/`false`/`null`<->`T`/`NIL`/`:NULL`, `JSON:NULL-P` |
 //! | `36-mime.lisp` | optional | `mime` | `MIME:HEADERS-GET`/`GET-ALL`/`ADD`/`SET`/`REMOVE`/`NAMES` (case-insensitive, multi-value-safe), `MIME:PARSE-CONTENT-TYPE`/`BUILD-CONTENT-TYPE` |
@@ -1034,7 +1034,7 @@ pub enum BuiltinFunc {
     StringToList,
     StringSplit,
     StringJoin,
-    // Explicit String <-> Array<Char> UTF-8 boundary (issue #254); wrapped by
+    // Explicit String <-> UTF-8 byte array boundary (issue #254); wrapped by
     // the TEXT module in lib/30-text.lisp.
     StringToUtf8,
     Utf8ToString,
@@ -3383,6 +3383,21 @@ impl fmt::Display for ElemTy {
 }
 
 impl ElemTy {
+    /// The element type that TYPED-ARRAY calls NAME (upper case).
+    pub(crate) fn from_name(name: &str) -> Option<ElemTy> {
+        match name {
+            "INT64" | "S64" => Some(ElemTy::Int64),
+            "FLOAT64" => Some(ElemTy::Float64),
+            "FLOAT32" => Some(ElemTy::Float32),
+            // Integers of a declared width (issue #821): one 64-bit word per
+            // element, the payload of `LispVal::as_sized`.
+            other => crate::sized::IntTy::ALL
+                .into_iter()
+                .find(|t| t.name() == other)
+                .map(ElemTy::Sized),
+        }
+    }
+
     /// Storage words (header included) for an `n`-element array: `1 + n`
     /// for the one-word element types, `1 + ceil(n / 2)` for packed `f32`.
     pub fn storage_words(self, n: usize) -> usize {

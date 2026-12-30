@@ -133,7 +133,7 @@ errors naming the position. The reassembled bytes are validated as UTF-8
 and signal a descriptive error unless :LOSSY is T, in which case invalid
 sequences become U+FFFD (mirrors TEXT:UTF8->STRING vs. -LOSSY)."
   (let* ((codes (mapcar #'char->code (array->list (text:string->utf8 s))))
-         (bytes (list->array (mapcar #'make-char ($url-decode-chars-acc codes 0 ())))))
+         (bytes (list->array ($url-decode-chars-acc codes 0 ()))))
     (if lossy (text:utf8->string-lossy bytes) (text:utf8->string bytes))))
 
 (defun decode-path-segment (s &key (lossy nil))

@@ -602,7 +602,7 @@ pub(super) fn apply_os_op(
                 f.read_exact(&mut buf)
                     .map_err(|e| io_os_error(env, "random-bytes", e, &[]))?;
             }
-            bytes_to_char_array(buf)
+            bytes_to_array(buf)
         }
 
         // ── Process spawn / control ─────────────────────────────────────────

@@ -316,19 +316,19 @@ Two printing primitives sit under `format` (next):
 `princ-to-string` renders "for humans" (no quoting); `prin1-to-string`
 renders "for the reader" (quoted, escaped — output that can be read back).
 
-### The TEXT module: UTF-8 <-> Array<Char>
+### The TEXT module: String <-> dense u8 array
 
-`lib/30-text.lisp` (0.3, issue #254) carries the explicit boundary
-between `String` (Unicode text) and `Array<Char>` (the language-level
-byte-vector surface — `Char` is exactly a byte, 0-255, never a Unicode
-scalar; see `docs/cl-divergences.md` item 3). This is genuinely new
+`lib/30-text.lisp` (0.3, issue #254; #818) carries the explicit boundary
+between `String` (Unicode text) and a dense `u8` array (the language-level
+byte-vector surface — a byte is a `u8`, not a `Char`: an element prints as
+`104u8`, and `char->code` gives the plain integer). This is genuinely new
 library surface, not a completion of the flat `lib/14-strings.lisp`
 Prelude, so per the modules story (`lib/27-modules.lisp`) it lives in a
 `TEXT` module instead of growing the flat namespace:
 
 ```
 (text:string->utf8 "héllo")
-; => an Array<Char> of the 6 UTF-8 bytes
+; => #<typed-array:u8 104u8 195u8 169u8 108u8 108u8 111u8>
 
 (text:utf8->string (text:string->utf8 "héllo"))
 ; => "héllo"
@@ -342,7 +342,7 @@ Prelude, so per the modules story (`lib/27-modules.lisp`) it lives in a
 `utf8->string` is strict: invalid UTF-8 signals an error naming the
 offending byte offset. `utf8->string-lossy` instead substitutes the
 Unicode replacement character (U+FFFD) for invalid sequences. There is
-no implicit coercion between `String` and `Array<Char>` anywhere else in
+no implicit coercion between `String` and a `u8` array anywhere else in
 the language — crossing the boundary is always one of these three calls.
 
 ### format
