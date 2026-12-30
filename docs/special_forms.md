@@ -415,6 +415,10 @@ macro and fexpr values:
 | `(fexpr (params...) body...)`  | fexpr    | unevaluated; result is the value |
 | `(vau (operands env) body...)` | vau      | unevaluated + caller env |
 
+The operands parameter of `vau` is either a symbol, which binds the whole
+unevaluated operand list, or a parameter tree, which destructures it (see
+section 5.10 of the manual and `KERNEL.md`, Part VI).
+
 Because Lamedh is a Lisp-1 and operator dispatch resolves the head symbol
 through the ordinary lexical environment chain, a name **locally bound** to any
 of these values is used as an operator within that scope:

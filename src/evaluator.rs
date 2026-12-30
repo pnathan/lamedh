@@ -77,6 +77,7 @@ mod parts;
 mod prices;
 mod quasiquote;
 mod special_forms;
+mod vau_tree;
 
 // The static checker (src/check.rs) mirrors `defun*`'s auto-detected
 // parameter grammar; exporting the evaluator's own parser keeps the two

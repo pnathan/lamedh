@@ -245,13 +245,13 @@ pub(super) fn describe_text(arg: &LispVal, env: &Shared<Environment>) -> String 
             None => out.push_str(&format!("{name} is unbound.\n")),
             Some(val) => {
                 out.push_str(&format!("{name} is {}.\n", describe_kind(&val)));
-                push_value_detail(&mut out, &val);
+                push_value_detail(&mut out, &val, env);
                 push_docstring(&mut out, s);
             }
         }
     } else {
         out.push_str(&format!("This is {}.\n", describe_kind(arg)));
-        push_value_detail(&mut out, arg);
+        push_value_detail(&mut out, arg, env);
     }
     out
 }
@@ -291,8 +291,25 @@ pub(super) fn describe_kind(val: &LispVal) -> &'static str {
     }
 }
 
+/// The operands parameter of a vau as written: its symbol, or its tree.
+fn operands_form(v: &crate::Vau, env: &Shared<Environment>) -> LispVal {
+    match &v.operands_tree {
+        Some(tree) => super::vau_tree::tree_form(tree, env),
+        None => LispVal::Symbol(env.intern_symbol(&v.operands_param)),
+    }
+}
+
+/// The operands parameter as text, for `describe`: a symbol's name as it is,
+/// a tree as the printer writes it.
+fn operands_text(v: &crate::Vau, env: &Shared<Environment>) -> String {
+    match &v.operands_tree {
+        Some(_) => crate::printer::print(&operands_form(v, env)),
+        None => v.operands_param.clone(),
+    }
+}
+
 /// Append type-specific detail lines (parameters, value, etc.) for `describe`.
-pub(super) fn push_value_detail(out: &mut String, val: &LispVal) {
+pub(super) fn push_value_detail(out: &mut String, val: &LispVal, env: &Shared<Environment>) {
     match val {
         LispVal::Lambda(l) => out.push_str(&format!(
             "  Parameters: {}\n",
@@ -308,7 +325,8 @@ pub(super) fn push_value_detail(out: &mut String, val: &LispVal) {
         )),
         LispVal::Vau(v) => out.push_str(&format!(
             "  Operands: {}, Environment: {}\n",
-            v.operands_param, v.env_param
+            operands_text(v, env),
+            v.env_param
         )),
         LispVal::Wrapped(op) => out.push_str(&format!(
             "  Of: {}, Environment view: {}\n",
@@ -446,11 +464,13 @@ pub(super) fn reconstruct_source(val: &LispVal, env: &Shared<Environment>) -> Op
             Some(vec_to_list(items))
         }
         LispVal::Vau(v) => {
-            let mut items = vec![
-                head("VAU"),
-                LispVal::Symbol(env.intern_symbol(&v.operands_param)),
+            // `(VAU (OPS ENV) body...)`, where OPS is a symbol or a
+            // parameter tree (#776).
+            let params = vec_to_list(vec![
+                operands_form(v, env),
                 LispVal::Symbol(env.intern_symbol(&v.env_param)),
-            ];
+            ]);
+            let mut items = vec![head("VAU"), params];
             items.extend(body_forms(&v.body));
             Some(vec_to_list(items))
         }

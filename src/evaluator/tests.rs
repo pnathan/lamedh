@@ -20,6 +20,18 @@ mod evaluator_internal_tests {
     }
 
     #[test]
+    fn test_describe_vau_tree_prints_the_tree_as_written() {
+        let env = Environment::with_stdlib();
+        eval_line_internal(&env, "(def tt (vau ((a (b &rest c) . d) e) 1))");
+        let sym = LispVal::Symbol(env.intern_symbol("TT"));
+        let text = describe_text(&sym, &env);
+        assert!(
+            text.contains("Operands: (A (B &REST C) &REST D), Environment: E"),
+            "got: {text}"
+        );
+    }
+
+    #[test]
     fn test_describe_unbound_and_value() {
         let env = dummy_env();
         let sym = LispVal::Symbol(env.intern_symbol("NOPE"));

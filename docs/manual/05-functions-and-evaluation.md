@@ -520,6 +520,19 @@ the function to its operands as they stand:
 ; => T
 ```
 
+The operands parameter may also be a **parameter tree**, which destructures
+the operand list the way a lambda list destructures arguments. A list of
+trees matches a list of operands item by item; `&rest s`, or a dotted tail
+`. s`, binds the remaining operands; `()` matches none; and `#ignore` matches
+anything and binds nothing. Trees may nest, up to 1000 deep. The whole tree is matched
+before anything is bound, so an operand list that does not fit is an error
+that names the operative, and nothing is bound:
+
+```lisp
+((vau ((a (b &rest c)) #ignore) (list a b c)) 1 (2 3 4))
+; => (1 2 (3 4))
+```
+
 A function that can read its caller's variables is a surprise, so `wrap`
 accepts an operative that takes the environment only when asked with `:read`:
 

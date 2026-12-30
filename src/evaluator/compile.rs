@@ -179,12 +179,68 @@ pub(super) fn compile_lambda_body(
     number: u32,
     env: &Shared<Environment>,
 ) -> Result<Shared<crate::Code>, LispError> {
+    compile_body_in(param_scope_level(params), body, number, env)
+}
+
+/// Compile `body` under the parameter scope `level`, as of proclamation
+/// `number`.
+fn compile_body_in(
+    level: ScopeLevel,
+    body: &LispVal,
+    number: u32,
+    env: &Shared<Environment>,
+) -> Result<Shared<crate::Code>, LispError> {
     elaborate(env, || {
         with_compile_number(number, || {
-            let _g = ScopeGuard::push(param_scope_level(params));
+            let _g = ScopeGuard::push(level);
             compile(body)
         })
     })
+}
+
+/// The scope level of a vau's parameter frame (#776). The symbol form is
+/// [`param_scope_level`]. A parameter tree is bound through the frame's map,
+/// not in slots, so every leaf (and the environment parameter) is a binder of
+/// an `Opaque` level: a body reference to a leaf resolves to the frame, and
+/// not to an outer variable or builtin of the same name.
+fn vau_scope_level(params: &LispVal) -> ScopeLevel {
+    let Some(list) = safe_list_to_vec(params) else {
+        return param_scope_level(params);
+    };
+    match list.as_slice() {
+        [tree, LispVal::Symbol(env)] if !matches!(tree, LispVal::Symbol(_)) => {
+            let mut ids = Vec::new();
+            tree_leaf_ids(tree, &mut ids);
+            let env = env.borrow();
+            if env.name != crate::IGNORE_MARKER {
+                ids.push(env.id);
+            }
+            ScopeLevel::Opaque(ids)
+        }
+        _ => param_scope_level(params),
+    }
+}
+
+/// The raw ids of the binders of a vau parameter tree (`#ignore` and the
+/// `&rest` marker excepted). It keeps its own stack: this runs before the tree
+/// is checked, so its depth is not bounded yet.
+fn tree_leaf_ids(tree: &LispVal, ids: &mut Vec<u32>) {
+    let mut pending = vec![tree];
+    while let Some(next) = pending.pop() {
+        match next {
+            LispVal::Symbol(s) => {
+                let s = s.borrow();
+                if s.name != "&REST" && s.name != crate::IGNORE_MARKER {
+                    ids.push(s.id);
+                }
+            }
+            LispVal::Cons(c) => {
+                pending.push(&c.cdr);
+                pending.push(&c.car);
+            }
+            _ => {}
+        }
+    }
 }
 
 /// The compiled body of a macro, fexpr or vau that is made in `env`, and the
@@ -195,11 +251,28 @@ pub(super) fn operative_body(
     body: &LispVal,
     env: &Shared<Environment>,
 ) -> Result<(Shared<crate::Code>, u32), LispError> {
+    operative_body_in(param_scope_level(params), body, env)
+}
+
+/// [`operative_body`] for a vau: its parameters may be a tree (#776).
+pub(super) fn vau_body(
+    params: &LispVal,
+    body: &LispVal,
+    env: &Shared<Environment>,
+) -> Result<(Shared<crate::Code>, u32), LispError> {
+    operative_body_in(vau_scope_level(params), body, env)
+}
+
+fn operative_body_in(
+    level: ScopeLevel,
+    body: &LispVal,
+    env: &Shared<Environment>,
+) -> Result<(Shared<crate::Code>, u32), LispError> {
     if let Some(made) = OPERATIVE_BODY.take() {
         return Ok(made);
     }
     let number = env.elaboration_number();
-    Ok((compile_lambda_body(params, body, number, env)?, number))
+    Ok((compile_body_in(level, body, number, env)?, number))
 }
 
 /// Does a form around the one being compiled bind the symbol `id`?
@@ -861,8 +934,13 @@ fn compile_operative(tag: SpecialForm, rest: &LispVal, form: &LispVal) -> crate:
     };
     // The frame that the operative closes over can be one that the tree-walker
     // made, so the body addresses the variables around it by name.
+    let scope = if tag == SpecialForm::Vau {
+        vau_scope_level(params)
+    } else {
+        param_scope_level(params)
+    };
     let compiled_body = super::expand::outside_frames(|| {
-        let _g = ScopeGuard::push(param_scope_level(params));
+        let _g = ScopeGuard::push(scope);
         match body {
             [] => Shared::new(Code::Const(LispVal::Nil)),
             [one] => compile(one),
@@ -1377,6 +1455,14 @@ pub(super) fn exec_step(
     }
 }
 
+/// The operator of a call form, for naming an operative in an error.
+fn head_of(form: &LispVal) -> Option<&LispVal> {
+    match form {
+        LispVal::Cons(c) => Some(&c.car),
+        _ => None,
+    }
+}
+
 /// The rest of a `Code::Call` step once its callee has been evaluated.
 #[inline]
 fn call_step(
@@ -1397,7 +1483,7 @@ fn call_step(
             }
             _ => LispVal::Nil,
         };
-        return apply_unevaluated(&func, &rest, env);
+        return apply_unevaluated(&func, &rest, head_of(original), env);
     }
 
     // Fexprs and vau operatives need their arguments *unevaluated*
@@ -1413,7 +1499,7 @@ fn call_step(
             }
             _ => LispVal::Nil,
         };
-        return apply_unevaluated(&func, &rest, env);
+        return apply_unevaluated(&func, &rest, head_of(original), env);
     }
 
     // Evaluate all arguments (non-tail).

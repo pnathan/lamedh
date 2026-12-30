@@ -1381,7 +1381,21 @@
   ;; vau shape errors
   (assert-equal ($elab-err '(vau (a) 1)) "elaborate: vau parameter list must have exactly two symbols (operands env)")
   (assert-equal ($elab-err '(vau (a a) 1)) "elaborate: duplicate parameter in vau parameter list")
-  (assert-equal ($elab-err '(vau (a e))) "no error"))
+  (assert-equal ($elab-err '(vau (a e))) "no error")
+  ;; an operands parameter TREE is outside Core: unsupported, not a shape error
+  (let ((msg "elaborate: unsupported form (a vau operands parameter tree: Core vau takes two symbols)"))
+    (assert-equal ($elab-err '(vau ((a) e) a)) msg)
+    (assert-equal ($elab-err '(vau ((a . b) e) a)) msg)
+    (assert-equal ($elab-err '(vau (() e) 1)) msg)
+    (assert-equal ($elab-err '(vau ((a (b &rest c)) e) a)) msg))
+  ;; without two items the parameter list is malformed, tree or not
+  (let ((msg "elaborate: vau parameter list must have exactly two symbols (operands env)"))
+    (assert-equal ($elab-err '(vau ((a)) 1)) msg)
+    (assert-equal ($elab-err '(vau ((a) e f) 1)) msg)
+    (assert-equal ($elab-err '(vau (nil) 1)) msg))
+  (assert-nil (core-subset-p '(vau ((a) e) a)))
+  (assert-nil (core-subset-p '(progn (def f (vau ((a) e) a)) 1)))
+  (assert-equal (core-subset-p '(vau (a e) a)) t))
 
 ;; ---- E13 (#906): typed definition forms elaborate to untyped Core ----------
 ;; The typed forms add annotations, not terms (#889).  DEFUN-TYPED and DEFUN*
