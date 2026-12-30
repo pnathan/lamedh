@@ -706,10 +706,8 @@ fn parse_number_flagging(env: Shared<Environment>) -> impl Fn(&str) -> ParseResu
     }
 }
 
-/// Character literal: `'c'` denotes the character `c`, read as its integer code
-/// point (a `LispVal::Number`). lamedh has no char value type, so a character is
-/// its code point — the same number `char-code` yields and `code-char` consumes,
-/// and the byte the typed-JIT `char` carries (issue #136).
+/// Character literal: `'c'` denotes the character `c` (a `LispVal::Char`), any
+/// Unicode scalar value — `'é'`, `'→'`, `'😀'` included.
 ///
 /// One character between single quotes, with C-style escapes `\n \t \r \\ \' \0`.
 /// This is tried before the quote reader macro: `'a'` is the char a, while `'a`
@@ -719,7 +717,7 @@ fn parse_char_literal(input: &str) -> ParseResult<'_> {
     let (rest, _) = tag("'").parse(input)?;
     let mut it = rest.char_indices();
     let (_, c0) = it.next().ok_or_else(err)?;
-    let (code, consumed) = if c0 == '\\' {
+    let (c, consumed) = if c0 == '\\' {
         let (_, c1) = it.next().ok_or_else(err)?;
         let decoded = match c1 {
             'n' => '\n',
@@ -730,34 +728,31 @@ fn parse_char_literal(input: &str) -> ParseResult<'_> {
             '0' => '\0',
             other => other,
         };
-        (decoded as i64, 1 + c1.len_utf8())
+        (decoded, 1 + c1.len_utf8())
     } else if c0 == '\'' {
         // An empty '' is not a character literal; let other parsers try.
         return Err(err());
     } else {
-        (c0 as i64, c0.len_utf8())
+        (c0, c0.len_utf8())
     };
     let (rest2, _) = tag("'")(&rest[consumed..])?;
-    if code > 255 {
-        return Err(err());
-    }
-    Ok((rest2, LispVal::Char(code as u8)))
+    Ok((rest2, LispVal::Char(c)))
 }
 
 /// Named characters accepted after `#\\` (matched case-insensitively), per
 /// the Common Lisp standard and semi-standard names.
-const CHAR_NAMES: &[(&str, u8)] = &[
-    ("SPACE", b' '),
-    ("NEWLINE", b'\n'),
-    ("LINEFEED", b'\n'),
-    ("TAB", b'\t'),
-    ("RETURN", b'\r'),
-    ("PAGE", 12),
-    ("BACKSPACE", 8),
-    ("ESCAPE", 27),
-    ("RUBOUT", 127),
-    ("NUL", 0),
-    ("NULL", 0),
+const CHAR_NAMES: &[(&str, char)] = &[
+    ("SPACE", ' '),
+    ("NEWLINE", '\n'),
+    ("LINEFEED", '\n'),
+    ("TAB", '\t'),
+    ("RETURN", '\r'),
+    ("PAGE", '\u{0c}'),
+    ("BACKSPACE", '\u{8}'),
+    ("ESCAPE", '\u{1b}'),
+    ("RUBOUT", '\u{7f}'),
+    ("NUL", '\0'),
+    ("NULL", '\0'),
 ];
 
 /// Common Lisp character syntax (issue #526): `#\a` reads as the same
@@ -768,8 +763,8 @@ const CHAR_NAMES: &[(&str, u8)] = &[
 /// `#\"`, `#\ `), or, when that character is alphanumeric and more
 /// alphanumerics follow, a character NAME from [`CHAR_NAMES`] (`#\Space`,
 /// `#\newline`). An alphanumeric run that is not a known name (`#\ab`) is an
-/// error rather than a character followed by a symbol. As with `'c'`, the
-/// code point must fit in a byte.
+/// error rather than a character followed by a symbol. Any single character
+/// is accepted, including non-ASCII (`#\é`, `#\→`).
 fn parse_hash_char_literal(input: &str) -> ParseResult<'_> {
     let err = || nom::Err::Error(nom::error::Error::new(input, nom::error::ErrorKind::Char));
     let (rest, _) = tag("#\\").parse(input)?;
@@ -781,16 +776,16 @@ fn parse_hash_char_literal(input: &str) -> ParseResult<'_> {
         c0.len_utf8()
     };
     let token = &rest[..token_len];
-    let code = if token.len() == c0.len_utf8() {
-        u8::try_from(c0 as u32).map_err(|_| err())?
+    let c = if token.len() == c0.len_utf8() {
+        c0
     } else {
         CHAR_NAMES
             .iter()
             .find(|(name, _)| name.eq_ignore_ascii_case(token))
-            .map(|&(_, code)| code)
+            .map(|&(_, c)| c)
             .ok_or_else(err)?
     };
-    Ok((&rest[token_len..], LispVal::Char(code)))
+    Ok((&rest[token_len..], LispVal::Char(c)))
 }
 
 fn parse_one_plus_minus(env: Shared<Environment>) -> impl Fn(&str) -> ParseResult {
@@ -1705,53 +1700,59 @@ mod tests {
 
     #[test]
     fn test_parse_char_literal() {
-        // 'c' is a Char value carrying the byte code point.
-        assert_eq!(parse_char_literal("'A'"), Ok(("", LispVal::Char(65))));
-        assert_eq!(parse_char_literal("'0'"), Ok(("", LispVal::Char(48))));
-        assert_eq!(parse_char_literal("' '"), Ok(("", LispVal::Char(32))));
+        // 'c' is a Char value carrying the Unicode scalar value.
+        assert_eq!(parse_char_literal("'A'"), Ok(("", LispVal::Char('A'))));
+        assert_eq!(parse_char_literal("'0'"), Ok(("", LispVal::Char('0'))));
+        assert_eq!(parse_char_literal("' '"), Ok(("", LispVal::Char(' '))));
         // escapes
-        assert_eq!(parse_char_literal("'\\n'"), Ok(("", LispVal::Char(10))));
-        assert_eq!(parse_char_literal("'\\''"), Ok(("", LispVal::Char(39))));
-        assert_eq!(parse_char_literal("'\\\\'"), Ok(("", LispVal::Char(92))));
+        assert_eq!(parse_char_literal("'\\n'"), Ok(("", LispVal::Char('\n'))));
+        assert_eq!(parse_char_literal("'\\''"), Ok(("", LispVal::Char('\''))));
+        assert_eq!(parse_char_literal("'\\\\'"), Ok(("", LispVal::Char('\\'))));
         // trailing input is left for the next parser
-        assert_eq!(parse_char_literal("'a'b"), Ok(("b", LispVal::Char(97))));
+        assert_eq!(parse_char_literal("'a'b"), Ok(("b", LispVal::Char('a'))));
+        // Any Unicode scalar value reads as a character (#818).
+        assert_eq!(parse_char_literal("'é'"), Ok(("", LispVal::Char('é'))));
+        assert_eq!(parse_char_literal("'→'"), Ok(("", LispVal::Char('→'))));
+        assert_eq!(parse_char_literal("'😀'"), Ok(("", LispVal::Char('😀'))));
     }
 
     #[test]
     fn test_parse_hash_char_literal() {
         // Issue #526: #\c is the same Char value as 'c'.
-        let ok = |src: &str, rest: &str, code: u8| {
+        let ok = |src: &str, rest: &str, c: char| {
             assert_eq!(
                 parse_hash_char_literal(src),
-                Ok((rest, LispVal::Char(code))),
+                Ok((rest, LispVal::Char(c))),
                 "{src}"
             );
         };
-        ok("#\\a", "", b'a');
-        ok("#\\A", "", b'A');
-        ok("#\\0", "", b'0');
+        ok("#\\a", "", 'a');
+        ok("#\\A", "", 'A');
+        ok("#\\0", "", '0');
         // Any single non-alphanumeric character, including delimiters.
-        ok("#\\(", "", b'(');
-        ok("#\\)", "", b')');
-        ok("#\\\"", "", b'"');
-        ok("#\\;", "", b';');
-        ok("#\\ ", "", b' ');
-        ok("#\\\\", "", b'\\');
+        ok("#\\(", "", '(');
+        ok("#\\)", "", ')');
+        ok("#\\\"", "", '"');
+        ok("#\\;", "", ';');
+        ok("#\\ ", "", ' ');
+        ok("#\\\\", "", '\\');
+        // Any single non-ASCII scalar value (#818).
+        ok("#\\é", "", 'é');
+        ok("#\\→", "", '→');
+        ok("#\\😀", "", '😀');
         // Names, case-insensitive.
-        ok("#\\Space", "", b' ');
-        ok("#\\NEWLINE", "", b'\n');
-        ok("#\\tab", "", b'\t');
-        ok("#\\Nul", "", 0);
+        ok("#\\Space", "", ' ');
+        ok("#\\NEWLINE", "", '\n');
+        ok("#\\tab", "", '\t');
+        ok("#\\Nul", "", '\0');
         // A delimiter ends the token.
-        ok("#\\a)", ")", b'a');
-        ok("#\\Space)", ")", b' ');
-        ok("#\\x y", " y", b'x');
-        // An unknown multi-character name is an error, as is a code point
-        // that does not fit the byte-wide char.
+        ok("#\\a)", ")", 'a');
+        ok("#\\Space)", ")", ' ');
+        ok("#\\x y", " y", 'x');
+        // An unknown multi-character name is an error.
         assert!(parse_hash_char_literal("#\\ab").is_err());
         assert!(parse_hash_char_literal("#\\Spaces").is_err());
         assert!(parse_hash_char_literal("#\\").is_err());
-        assert!(parse_hash_char_literal("#\\\u{3bb}").is_err());
     }
 
     #[test]
@@ -1787,7 +1788,7 @@ mod tests {
         assert!(parse_char_literal("''").is_err());
         // Full reader: 'a' is a Char, 'a is (quote a).
         let env = Shared::new(Environment::new());
-        assert_eq!(read("'A'", &env), Ok(LispVal::Char(65)));
+        assert_eq!(read("'A'", &env), Ok(LispVal::Char('A')));
         assert_eq!(
             read("'a", &env),
             Ok(cons(

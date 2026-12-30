@@ -1,6 +1,6 @@
 //! A plain `defun` must behave the same compiled or not. Two values the
 //! compiled word layout cannot hold: the `()` in the slots of a new array, and
-//! the one-character string `code-char` returns.
+//! the `char` `code-char` returns (#818 — it is a scalar, so it compiles).
 
 mod test_helpers;
 
@@ -48,22 +48,22 @@ fn an_unset_slot_is_nil() {
 }
 
 #[test]
-fn code_char_is_a_string() {
-    assert_eq!(agree("()", "(code-char 0)", "(f)"), "\"\\0\"");
-    assert_eq!(agree("(n)", "(code-char n)", "(f 300)"), "\"Ĭ\"");
+fn code_char_is_a_char() {
+    // #818: `code-char` gives the character (a Unicode scalar), and a plain
+    // `defun` calling it compiles and agrees with the interpreted edition.
+    assert_eq!(agree("()", "(code-char 0)", "(f)"), "'\\0'");
+    assert_eq!(agree("(n)", "(code-char n)", "(f 300)"), "'Ĭ'");
+    assert_eq!(agree("(n)", "(code-char n)", "(f 8594)"), "'→'");
     let env = env_with_stdlib();
-    let form = "(concat (code-char 65) \"b\")";
-    assert_eq!(
-        eval_line(&format!("(check-type {form})"), &env),
-        "\"string\""
-    );
+    let form = "(code-char 65)";
+    assert_eq!(eval_line(&format!("(check-type {form})"), &env), "\"char\"");
     assert_eq!(
         eval_line(&format!("(hm-check-expr '{form})"), &env),
-        "(CHECKED STRING)"
+        "(CHECKED CHAR)"
     );
 }
 
-/// `defun-typed` is a dialect of its own: a byte `char`, and words of 0.
+/// `defun-typed` keeps its own rules: a scalar `char`, and words of 0.
 #[test]
 fn defun_typed_keeps_its_own_rules() {
     let env = env_with_stdlib();

@@ -3012,7 +3012,8 @@ impl Cx<'_> {
         Ok((a, Ty::Int64))
     }
 
-    /// `(code-char n)` : int64 -> char. Narrowing: mask the word to a byte.
+    /// `(code-char n)` : int64 -> char (#818: a char is a Unicode scalar
+    /// value, and the evaluator's `code-char` returns exactly that).
     fn elab_code_char(
         &self,
         args: &[LispVal],
@@ -3028,17 +3029,6 @@ impl Cx<'_> {
                 "`code-char` expects int64, got {:?}",
                 self.walk(&ta)
             ));
-        }
-        // The evaluator returns a one-character string. Only `defun-typed`
-        // code has the byte `char` instead.
-        if self.checking {
-            return Ok((a, Ty::Str));
-        }
-        if self.compiles_defun() {
-            return Err(
-                "`code-char` returns a string, which has no compiled form in a plain defun"
-                    .to_string(),
-            );
         }
         Ok((Core::ToChar(Box::new(a)), Ty::Char))
     }

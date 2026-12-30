@@ -62,7 +62,7 @@ fn test_code_char_rejects_out_of_u32_range() {
             "expected {expr} to be an error, got: {out}"
         );
     }
-    assert_eq!(eval("(code-char 65)"), "\"A\"");
+    assert_eq!(eval("(code-char 65)"), "'A'");
 }
 
 #[test]

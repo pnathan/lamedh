@@ -58,7 +58,7 @@ fn floats(xs: &[f64]) -> Value {
     Value::Array(xs.iter().map(|x| Value::Float(*x)).collect())
 }
 fn chars(s: &str) -> Value {
-    Value::Array(s.bytes().map(Value::Char).collect())
+    Value::Array(s.chars().map(Value::Char).collect())
 }
 
 // --- arithmetic: int -------------------------------------------------------
@@ -1793,46 +1793,50 @@ fn forward_declared_mutual_recursion_rust_api() {
 
 // --- char / u8 scalar (issue #136) -----------------------------------------
 
-fn ch(b: u8) -> Value {
+fn ch(b: char) -> Value {
     Value::Char(b)
 }
 
 #[test]
 fn char_code_roundtrip() {
-    // code-char(char-code(c)) == c for any byte.
+    // code-char(char-code(c)) == c for any scalar value.
     let j = build(&["(defun-typed (idc char) ((c char)) (code-char (char-code c)))"]);
-    assert_eq!(agree(&j, "idc", &[ch(65)]), ch(65));
-    assert_eq!(agree(&j, "idc", &[ch(200)]), ch(200));
+    assert_eq!(agree(&j, "idc", &[ch('A')]), ch('A'));
+    assert_eq!(agree(&j, "idc", &[ch('\u{c8}')]), ch('\u{c8}'));
+    assert_eq!(agree(&j, "idc", &[ch('→')]), ch('→'));
 }
 
 #[test]
 fn char_code_widens_to_int() {
     let j = build(&["(defun-typed (code int64) ((c char)) (char-code c))"]);
-    assert_eq!(agree(&j, "code", &[ch(65)]), i(65));
+    assert_eq!(agree(&j, "code", &[ch('A')]), i(65));
+    assert_eq!(agree(&j, "code", &[ch('→')]), i(0x2192));
 }
 
 #[test]
 fn code_char_in_range_narrows_out_of_range_errors() {
-    // The typed island's `char` is a byte, so CODE-CHAR is only defined for
-    // code points 0..=255. In range it narrows to the byte; out of range it
-    // used to silently mask (`321 & 0xff == 65`, a #209-direction silent wrong
-    // value) and now records the evaluator's range error instead (issue #281),
-    // agreeing across every edition. The access stays memory-safe (the masked
-    // byte is still produced inside the call) — only the membrane result flips
-    // from a wrong char to an error.
+    // `char` is a Unicode scalar value, so CODE-CHAR is defined for every code
+    // point `char::from_u32` accepts (0 to 1114111 without surrogates). An
+    // invalid argument records the evaluator's own range error instead of
+    // silently masking to a byte (a #209-direction silent wrong value:
+    // `321 & 0xff == 65`, issue #281), agreeing across every edition. The
+    // access stays memory-safe (a valid `char` substitute is produced inside
+    // the call) — only the membrane result is the error.
     let j = build(&["(defun-typed (mk char) ((n int64)) (code-char n))"]);
-    assert_eq!(agree(&j, "mk", &[i(66)]), ch(66));
-    assert_eq!(agree(&j, "mk", &[i(0)]), ch(0));
-    assert_eq!(agree(&j, "mk", &[i(255)]), ch(255));
+    assert_eq!(agree(&j, "mk", &[i(66)]), ch('B'));
+    assert_eq!(agree(&j, "mk", &[i(0)]), ch('\0'));
+    assert_eq!(agree(&j, "mk", &[i(255)]), ch('\u{ff}'));
+    assert_eq!(agree(&j, "mk", &[i(256)]), ch('\u{100}'));
+    assert_eq!(agree(&j, "mk", &[i(0x10FFFF)]), ch('\u{10FFFF}'));
 
     for (n, expected) in [
         (
-            321,
-            "CODE-CHAR: code point 321 is outside the typed char range 0-255",
+            0xD800,
+            "code-char: 55296 is not a valid code point (0 to 1114111 without surrogates)",
         ),
         (
-            256,
-            "CODE-CHAR: code point 256 is outside the typed char range 0-255",
+            0x110000,
+            "code-char: 1114112 is not a valid code point (0 to 1114111 without surrogates)",
         ),
         (-1, "CODE-CHAR: expected a non-negative integer, got -1"),
     ] {
@@ -1855,18 +1859,18 @@ fn code_char_in_range_narrows_out_of_range_errors() {
 #[test]
 fn char_comparison() {
     let j = build(&["(defun-typed (eqa bool) ((c char)) (= c (code-char 65)))"]);
-    assert_eq!(agree(&j, "eqa", &[ch(65)]), bo(true));
-    assert_eq!(agree(&j, "eqa", &[ch(66)]), bo(false));
+    assert_eq!(agree(&j, "eqa", &[ch('A')]), bo(true));
+    assert_eq!(agree(&j, "eqa", &[ch('B')]), bo(false));
     let j2 = build(&["(defun-typed (lt bool) ((a char) (b char)) (< a b))"]);
-    assert_eq!(agree(&j2, "lt", &[ch(1), ch(2)]), bo(true));
-    assert_eq!(agree(&j2, "lt", &[ch(9), ch(2)]), bo(false));
+    assert_eq!(agree(&j2, "lt", &[ch('\u{1}'), ch('\u{2}')]), bo(true));
+    assert_eq!(agree(&j2, "lt", &[ch('\t'), ch('\u{2}')]), bo(false));
 }
 
 #[test]
 fn byte_arith_via_widening() {
     // Uppercase an ASCII lowercase byte by widening, subtracting 32, narrowing.
     let j = build(&["(defun-typed (up char) ((c char)) (code-char (- (char-code c) 32)))"]);
-    assert_eq!(agree(&j, "up", &[ch(97)]), ch(65)); // 'a' -> 'A'
+    assert_eq!(agree(&j, "up", &[ch('a')]), ch('A')); // 'a' -> 'A'
 }
 
 #[test]
@@ -1875,7 +1879,7 @@ fn char_type_aliases_parse() {
     // the u8 integer type now (issue #821, breaking change), so a char
     // body does not match a declared u8 return.
     let j = build(&["(defun-typed (f byte) ((c byte)) c)"]);
-    assert_eq!(agree(&j, "f", &[ch(7)]), ch(7));
+    assert_eq!(agree(&j, "f", &[ch('\u{7}')]), ch('\u{7}'));
     let e = def_err("(defun-typed (f u8) ((c byte)) c)");
     assert!(e.contains("U8"), "got: {e}");
 }
@@ -1900,12 +1904,12 @@ fn char_membrane_boxes_to_char() {
     let out = j
         .call_lisp("up", &[crate::LispVal::Number(97)])
         .expect("call_lisp");
-    assert_eq!(out, crate::LispVal::Char(65));
+    assert_eq!(out, crate::LispVal::Char('A'));
     // LispVal::Char is the native input form.
     let out2 = j
-        .call_lisp("up", &[crate::LispVal::Char(97)])
+        .call_lisp("up", &[crate::LispVal::Char('a')])
         .expect("call_lisp char");
-    assert_eq!(out2, crate::LispVal::Char(65));
+    assert_eq!(out2, crate::LispVal::Char('A'));
 }
 
 // --- debug trace + structural introspection --------------------------------
@@ -2105,7 +2109,7 @@ fn boxed_identity_round_trips_on_interpreter_tier() {
         LispVal::Nil,
         LispVal::Number(42),
         LispVal::Float(3.5),
-        LispVal::Char(b'z'),
+        LispVal::Char('z'),
         LispVal::Symbol(env.intern_symbol("FOO")),
         LispVal::string("hello"),
         LispVal::Array(Shared::new(SharedCell::new(vec![

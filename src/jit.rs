@@ -91,7 +91,6 @@ pub(crate) use self::elaboration::{FIXED_OPERATORS, SOMETIMES_FIXED};
 pub use self::host::{HostFn, HostFnPtr, HostScalar, MAX_HOST_ARITY};
 pub use self::parse::{MAX_TYPED_LIST_CELLS, lisp_list_to_value, value_list_to_lisp};
 pub use self::registry::{Jit, TypedFn};
-pub(crate) use self::runtime::char_range_error;
 pub(crate) use self::runtime::{
     ARRAY_SIZE_MAX, ARRAY_SIZE_NEG, CAR_NOT_LIST, CDR_NOT_LIST, CODE_CHAR_NEG, CODE_CHAR_RANGE,
     DIV_BY_ZERO, FOR_STEP_ZERO, IDX_NEG_FETCH, IDX_NEG_STORE, IDX_OOB_FETCH, IDX_OOB_STORE,

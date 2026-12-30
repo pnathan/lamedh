@@ -34,14 +34,15 @@
 ;;; divergence, so ranges are left out of this API and range users should
 ;;; SUBSTRING first.
 ;;;
-;;; CHARACTERS: the reader's `'c'` literal is an integer code point (see #136).
-;;; Functions in this layer accept EITHER a one-character string OR an integer
-;;; code point — use CHAR->CODE to coerce. So (alpha-p 'a') and (alpha-p "a")
-;;; both work. Case operations (CHAR-UPCASE, CHAR-DOWNCASE) always return a
-;;; one-character string regardless of which form was given, so they use the
-;;; simple (one-to-one) case mapping: a character whose full mapping is
-;;; several characters ("ß" -> "SS") is returned unchanged, as in CL. The
-;;; string operations (STRING-UPCASE, STRING-DOWNCASE) use the full mapping.
+;;; CHARACTERS: the reader's `'c'` literal is a Char value, a Unicode scalar
+;;; value (#818). Functions in this layer accept a char, EITHER a
+;;; one-character string OR an integer code point — use CHAR->CODE to coerce.
+;;; So (alpha-p 'a') and (alpha-p "a") both work. Case operations (CHAR-UPCASE,
+;;; CHAR-DOWNCASE) always return a one-character string regardless of which
+;;; form was given, so they use the simple (one-to-one) case mapping: a
+;;; character whose full mapping is several characters ("ß" -> "SS") is
+;;; returned unchanged, as in CL. The string operations (STRING-UPCASE,
+;;; STRING-DOWNCASE) use the full mapping.
 
 ;;; ---- string <-> list of chars --------------------------------------------
 
@@ -52,8 +53,15 @@ CHAR->CODE on an element when a code point is wanted."
   (string->list* s))
 
 (defun list->string (chars)
-  "Concatenate a list of strings into one string."
+  "Concatenate a list of strings into one string. A char element is accepted
+too and contributes its one-character string."
   (apply #'concat chars))
+
+(defun $code->string (n)
+  "The one-character string for code point N, on any host: CODE-CHAR gives a
+character on this host and a string on others, and LIST->STRING accepts both
+kinds of element."
+  (list->string (list (code-char n))))
 
 ;;; ---- construction and access ----------------------------------------------
 
@@ -77,7 +85,7 @@ string or code point; default space). Errors if N is negative."
   (if (< n 0)
       (error (concat "MAKE-STRING: length must be non-negative, got "
                       (princ-to-string n)))
-      (string-repeat (code-char (char->code (if char char 32))) n)))
+      (string-repeat ($code->string (char->code (if char char 32))) n)))
 
 (defun char-at (s i)
   "One-character access: the character at index I in S, as a one-character
@@ -147,13 +155,13 @@ unchanged (a full mapping such as \"ß\" -> \"SS\" has no one-character result).
   "Uppercase C (one-character string or code point), Unicode-aware. Returns a
 one-character string; a character with no one-character uppercase (\"ß\") is
 returned unchanged."
-  (let ((ch (code-char (char->code c))))
+  (let ((ch ($code->string (char->code c))))
     ($char-case-simple ch (string-upcase* ch))))
 
 (defun char-downcase (c)
   "Lowercase C (one-character string or code point), Unicode-aware. Returns a
 one-character string."
-  (let ((ch (code-char (char->code c))))
+  (let ((ch ($code->string (char->code c))))
     ($char-case-simple ch (string-downcase* ch))))
 
 ;;; ---- case mapping --------------------------------------------------------

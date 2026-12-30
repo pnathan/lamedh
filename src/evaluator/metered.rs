@@ -265,16 +265,16 @@ impl Records {
     fn outside(&mut self, value: &LispVal, ty: &Ty) -> LispVal {
         match (value, ty) {
             (LispVal::Array(items), Ty::Array(elem)) if **elem == Ty::Char => {
-                let bytes: Vec<u8> = items
+                let s: String = items
                     .borrow()
                     .iter()
                     .map(|c| match c {
-                        LispVal::Char(b) => *b,
-                        LispVal::Number(n) => *n as u8,
-                        _ => 0,
+                        LispVal::Char(c) => *c,
+                        LispVal::Number(n) => char::from_u32(*n as u32).unwrap_or('\0'),
+                        _ => '\0',
                     })
                     .collect();
-                LispVal::string(String::from_utf8_lossy(&bytes).into_owned())
+                LispVal::string(s)
             }
             (LispVal::Array(items), Ty::Array(elem)) if self.converts(elem) => {
                 let items = items.borrow().clone();
@@ -316,10 +316,11 @@ fn unchanged(copy: &LispVal, own: &LispVal, ty: &Ty) -> bool {
     match (copy, own, ty) {
         (LispVal::Array(c), LispVal::String(s), Ty::Array(_)) => {
             let c = c.borrow();
-            c.len() == s.len()
+            let chars: Vec<char> = s.chars().collect();
+            c.len() == chars.len()
                 && c.iter()
-                    .zip(s.bytes())
-                    .all(|(c, b)| matches!(c, LispVal::Char(c) if *c == b))
+                    .zip(chars)
+                    .all(|(c, ch)| matches!(c, LispVal::Char(c) if *c == ch))
         }
         (LispVal::Array(c), LispVal::Array(o), Ty::Array(elem)) => {
             Shared::ptr_eq(c, o) || {
@@ -341,7 +342,7 @@ fn unchanged(copy: &LispVal, own: &LispVal, ty: &Ty) -> bool {
         }
         // The conversions of a strict typed parameter.
         (LispVal::Float(c), LispVal::Number(n), Ty::Float64) => *c == *n as f64,
-        (LispVal::Char(c), LispVal::Number(n), Ty::Char) => i64::from(*c) == *n,
+        (LispVal::Char(c), LispVal::Number(n), Ty::Char) => i64::from(u32::from(*c)) == *n,
         (_, _, Ty::Bool) => matches!(copy, LispVal::Nil) == matches!(own, LispVal::Nil),
         _ => crate::lisp_eq(copy, own),
     }
@@ -741,7 +742,7 @@ fn zero_of(ty: &Ty) -> Option<LispVal> {
         Ty::Int64 => LispVal::Number(0),
         Ty::Float64 => LispVal::Float(0.0),
         Ty::Float32 => LispVal::Float32(0.0),
-        Ty::Char => LispVal::Char(0),
+        Ty::Char => LispVal::Char('\0'),
         Ty::Sized(t) => LispVal::sized(*t, 0),
         _ => return None,
     })
@@ -786,18 +787,11 @@ fn reduction(elem: &Ty, reduce: LispVal) -> LispVal {
     })
 }
 
-/// `code-char` for typed code: a byte character, where the function gives a
-/// string.
+/// `code-char` for typed code under an armed fuel budget: the function itself
+/// now gives the character, so this is a pass-through that keeps the name in
+/// the metered environment.
 fn byte_char(code_char: LispVal) -> LispVal {
     LispVal::Native(Shared::new(Box::new(
-        move |args: &[LispVal], env: &Shared<Environment>| match args {
-            [LispVal::Number(n)] => {
-                apply(&code_char, &[LispVal::Number((*n).min(255))], env)?;
-                let byte = u8::try_from(*n)
-                    .map_err(|_| crate::range_error(crate::jit::char_range_error(*n)))?;
-                Ok(LispVal::Char(byte))
-            }
-            _ => apply(&code_char, args, env),
-        },
+        move |args: &[LispVal], env: &Shared<Environment>| apply(&code_char, args, env),
     )))
 }

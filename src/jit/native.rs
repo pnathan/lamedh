@@ -942,18 +942,27 @@ impl Emitter<'_, '_, '_> {
             Core::Call(id, args) if tail => Emitted::Value(self.emit_cross_tail_call(*id, args)),
             Core::Call(id, args) => Emitted::Value(self.emit_call(*id, args)),
             Core::ToChar(a) => {
-                // Narrow int64 -> char by masking to a byte (issue #136). An
-                // argument outside 0..=255 is not representable as the typed
-                // island's byte-`char`: record the evaluator's CODE-CHAR range
-                // error (issue #281) via the host trampoline and return from
-                // this function, as the interpreter stops there.
+                // int64 -> char scalar: the word is the code point itself.
+                // An argument `char::from_u32` rejects (negative, above
+                // 0x10FFFF, or a surrogate 0xD800..=0xDFFF) records the
+                // interpreter's CODE-CHAR error via the host trampoline and
+                // returns from this function, as the interpreter stops there.
                 let v = self.emit_value(a);
-                let masked = self.b.ins().band_imm_s(v, 0xff);
                 let zero = self.iconst(0);
-                let max = self.iconst(255);
+                let max = self.iconst(0x10FFFF);
+                let sur_lo = self.iconst(0xD800);
+                let sur_hi = self.iconst(0xDFFF);
                 let ge0 = self.b.ins().icmp(IntCC::SignedGreaterThanOrEqual, v, zero);
-                let le255 = self.b.ins().icmp(IntCC::SignedLessThanOrEqual, v, max);
-                let in_range = self.b.ins().band(ge0, le255);
+                let le_max = self.b.ins().icmp(IntCC::SignedLessThanOrEqual, v, max);
+                let ge_sur = self
+                    .b
+                    .ins()
+                    .icmp(IntCC::SignedGreaterThanOrEqual, v, sur_lo);
+                let le_sur = self.b.ins().icmp(IntCC::SignedLessThanOrEqual, v, sur_hi);
+                let in_sur = self.b.ins().band(ge_sur, le_sur);
+                let not_sur = self.b.ins().bnot(in_sur);
+                let in_bounds = self.b.ins().band(ge0, le_max);
+                let in_range = self.b.ins().band(in_bounds, not_sur);
                 let ok_b = self.b.create_block();
                 let bad_b = self.b.create_block();
                 self.b.set_cold_block(bad_b);
@@ -965,7 +974,7 @@ impl Emitter<'_, '_, '_> {
                 self.b.ins().return_(&[sentinel]);
                 self.b.switch_to_block(ok_b);
                 self.b.seal_block(ok_b);
-                Emitted::Value(masked)
+                Emitted::Value(v)
             }
             Core::FUnary(op, a) => {
                 use super::types::FUnOp;

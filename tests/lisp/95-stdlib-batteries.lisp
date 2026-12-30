@@ -120,8 +120,9 @@
   ;; make-char round-trips with char literals.
   (assert-equal (make-char 65) 'A')
   (assert-true  (charp (make-char 65)))
-  ;; code-char still returns a one-character string.
-  (assert-equal (code-char (char-code 'a')) "a")
+  ;; code-char returns the character itself.
+  (assert-equal (code-char (char-code 'a')) 'a)
+  (assert-equal (code-char 0x2192) '→)
   (assert-equal (char-code "a") (char-code 'a'))
   ;; Arithmetic coercion (char promotes to integer like C).
   (assert-equal (+ 'a' 1) 98)
@@ -188,7 +189,7 @@
   (assert-equal (substring "hello world" 0 5) "hello")
   (assert-equal (substring "hello" 2) "llo")
   (assert-equal (char-code "A") 65)
-  (assert-equal (code-char 66) "B")
+  (assert-equal (code-char 66) 'B)
   (assert-equal (string->number "42") 42)
   (assert-nil   (string->number "abc"))
   (assert-equal (parse-integer "42") 42)

@@ -3057,7 +3057,7 @@ impl Jit {
             Core::Var(i) => out.push(format!("    {dst} = ld   slot{i}")),
             Core::ToChar(a) => {
                 self.dis_emit(a, dst, out, reg, lab);
-                out.push(format!("    {dst} = and  {dst}, 0xff        ; code-char"));
+                out.push(format!("    {dst} = tochar {dst}        ; code-char"));
             }
             Core::FUnary(op, a) => {
                 self.dis_emit(a, dst, out, reg, lab);

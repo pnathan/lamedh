@@ -1,20 +1,14 @@
 //! Differential CODE-CHAR / CHAR-CODE parity tests between the tree-walking
 //! evaluator and the typed tiers (issue #281).
 //!
-//! Two conformance fixes, plus one intentional, documented residual deviation:
+//! Differential CODE-CHAR / CHAR-CODE parity tests between the tree-walking
+//! evaluator and the typed tiers (issues #281, #818).
 //!
-//! * **CODE-CHAR** — the typed island's `char` is deliberately a byte
-//!   (`(array char)` == string, #137), so CODE-CHAR is only representable for
-//!   code points `0..=255`. It used to silently mask an out-of-range argument
-//!   to a byte (`(code-char 321)` → `#\A`, a #209-direction silent wrong
-//!   value). It now records an error: for a negative argument, the evaluator's
-//!   own "non-negative integer" message verbatim; for an argument above 255 —
-//!   which the evaluator *accepts*, returning a multi-byte string the typed
-//!   island cannot represent — a typed-island range message. The RESIDUAL,
-//!   INTENTIONAL deviation: in range, the typed CODE-CHAR yields a `char` byte
-//!   while the evaluator yields a one-character string. That representational
-//!   difference is by design (the (array char) == string island); the bug that
-//!   #281 fixes is only the silent wrong-value masking for out-of-range inputs.
+//! * **CODE-CHAR** — a `char` is now a Unicode scalar value (#818), so both
+//!   the evaluator and the typed tiers represent every code point
+//!   `char::from_u32` accepts, identically. An invalid argument (negative,
+//!   surrogate, above 0x10FFFF) records the evaluator's own error message in
+//!   every tier; nothing is ever silently masked to a byte.
 //!
 //! * **CHAR-CODE** — the evaluator accepts a char *or* a one-character string.
 //!   The typed checker accepted only `char`, so `check-type` could reject a
@@ -80,32 +74,39 @@ fn code_char_negative_matches_evaluator_all_tiers() {
 }
 
 #[test]
-fn code_char_above_byte_range_errors_all_tiers() {
-    // 321 is a valid Unicode code point the evaluator turns into a string, but
-    // the typed island's byte-`char` cannot hold it. Instead of the old silent
-    // mask to `#\A` (321 & 0xff == 65), every typed tier now errors.
+fn code_char_above_byte_range_is_a_scalar_all_tiers() {
+    // 321 is a valid Unicode scalar (#818): every tier, and the evaluator,
+    // yield the same character. The old silent mask to `#\A` (321 & 0xff == 65)
+    // is gone.
     let j = jit_with(&["(defun-typed (mk char) ((n int64)) (code-char n))"]);
-    assert_all_tiers_error(
-        &j,
-        "mk",
-        &[Value::Int(321)],
-        "CODE-CHAR: code point 321 is outside the typed char range 0-255",
-    );
-    // The evaluator, by contrast, represents it (residual, documented
-    // deviation): it returns a one-character string, not an error.
+    for r in call_all_tiers(&j, "mk", &[Value::Int(321)]) {
+        assert_eq!(r.unwrap(), Value::Char('\u{131}'), "code-char(321)");
+    }
     let ev = eval_line("(code-char 321)", &Environment::with_stdlib());
-    assert!(
-        !ev.to_lowercase().contains("error"),
-        "evaluator represents code point 321 as a string: {ev}"
-    );
+    assert_eq!(ev, "'İ'", "evaluator code-char(321) is the same character");
+}
+
+#[test]
+fn code_char_invalid_code_errors_all_tiers() {
+    // Surrogates and values above 0x10FFFF are invalid: every typed tier
+    // records the evaluator's own message.
+    let j = jit_with(&["(defun-typed (mk char) ((n int64)) (code-char n))"]);
+    for n in [0xD800i64, 0xDFFF, 0x110000] {
+        assert_all_tiers_error(
+            &j,
+            "mk",
+            &[Value::Int(n)],
+            &format!("code-char: {n} is not a valid code point (0 to 1114111 without surrogates)"),
+        );
+    }
 }
 
 #[test]
 fn code_char_in_range_still_works_all_tiers() {
     let j = jit_with(&["(defun-typed (mk char) ((n int64)) (code-char n))"]);
-    for (n, byte) in [(0u8, 0u8), (65, 65), (255, 255)] {
-        for r in call_all_tiers(&j, "mk", &[Value::Int(n as i64)]) {
-            assert_eq!(r.unwrap(), Value::Char(byte), "in-range code-char({n})");
+    for (n, c) in [(0i64, '\0'), (65, 'A'), (255, '\u{ff}'), (0x2192, '→')] {
+        for r in call_all_tiers(&j, "mk", &[Value::Int(n)]) {
+            assert_eq!(r.unwrap(), Value::Char(c), "in-range code-char({n})");
         }
     }
 }
@@ -148,7 +149,7 @@ fn char_code_codegen_still_requires_char() {
     // to a whole `(array char)` argument is correctly rejected.
     let j = jit_with(&["(defun-typed (code int64) ((c char)) (char-code c))"]);
     j.compile_all();
-    assert_eq!(j.call("code", &[Value::Char(65)]).unwrap(), Value::Int(65));
+    assert_eq!(j.call("code", &[Value::Char('A')]).unwrap(), Value::Int(65));
 
     let env = Environment::new_with_builtins();
     let mut j2 = Jit::new();

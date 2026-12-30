@@ -143,7 +143,46 @@ macro_rules! int_from_lisp {
         }
     )*};
 }
-int_from_lisp!(i8, i16, i32, i64, isize, u8, u16, u32, u64, usize);
+int_from_lisp!(i8, i16, i32, i64, isize, u16, u32, u64, usize);
+
+/// A `u8` also comes from a `Char`, but only when its code point fits in a byte
+/// (#818: a character is a Unicode scalar value, not a byte).
+impl FromLisp for u8 {
+    fn expected() -> String {
+        "integer (u8) or a character of code 0-255".into()
+    }
+    fn from_lisp(val: &LispVal) -> Result<Self, ConvertError> {
+        match val {
+            LispVal::Number(n) => {
+                u8::try_from(*n).map_err(|_| ConvertError::new(Self::expected(), val))
+            }
+            LispVal::Char(c) => {
+                u8::try_from(*c as u32).map_err(|_| ConvertError::new(Self::expected(), val))
+            }
+            _ => Err(ConvertError::new(Self::expected(), val)),
+        }
+    }
+}
+
+// --- char ---------------------------------------------------------------------
+
+impl ToLisp for char {
+    fn to_lisp(&self, _env: &Shared<Environment>) -> LispVal {
+        LispVal::Char(*self)
+    }
+}
+
+impl FromLisp for char {
+    fn expected() -> String {
+        "char".into()
+    }
+    fn from_lisp(val: &LispVal) -> Result<Self, ConvertError> {
+        match val {
+            LispVal::Char(c) => Ok(*c),
+            _ => Err(ConvertError::new(Self::expected(), val)),
+        }
+    }
+}
 
 // --- floats -----------------------------------------------------------------
 

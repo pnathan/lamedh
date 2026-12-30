@@ -386,10 +386,10 @@ fn typed_code_gives_one_result_with_and_without_a_budget() {
                 ],
                 "(let ((s (make-p (typed-array 1 'int64)))) (list (f s) (p-a s)))",
             ),
-            // Characters are bytes, and an empty sum has the element type.
+            // Characters are Unicode scalars, and an empty sum has the element type.
             (
                 &["(defun-typed (f char) ((x int64)) (code-char x))"],
-                "(list (f 65) (f 255) (errorset '(f 256)) (errorset '(f -1)))",
+                "(list (f 65) (f 255) (f 8594) (errorset '(f 55296)) (errorset '(f -1)))",
             ),
             (
                 &["(defun-typed (f bool) ((x int64) (c char)) (= (code-char x) c))"],
@@ -409,10 +409,16 @@ fn typed_code_gives_one_result_with_and_without_a_budget() {
             assert_eq!(metered(call, &env).0, plain, "{setup:?} {call}");
         }
         let env = world(&["(defun-typed (f char) ((x int64)) (code-char x))"]);
-        for n in ["256", "-1"] {
+        for (n, needle) in [
+            ("-1", "CODE-CHAR: expected a non-negative integer, got -1"),
+            (
+                "55296",
+                "code-char: 55296 is not a valid code point (0 to 1114111 without surrogates)",
+            ),
+        ] {
             let plain = eval_line(&format!("(f {n})"), &env);
             let fenced = eval_line(&format!("(with-fuel 1000 (f {n}))"), &env);
-            assert!(plain.contains("CODE-CHAR"), "{plain}");
+            assert!(plain.contains(needle), "{plain}");
             assert_eq!(fenced, plain);
         }
     });

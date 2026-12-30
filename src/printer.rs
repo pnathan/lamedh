@@ -254,15 +254,15 @@ fn write_val(out: &mut String, val: &LispVal) {
         LispVal::Number(n) => {
             let _ = write!(out, "{}", n);
         }
-        LispVal::Char(b) => match b {
-            b'\n' => out.push_str("'\\n'"),
-            b'\t' => out.push_str("'\\t'"),
-            b'\r' => out.push_str("'\\r'"),
-            b'\\' => out.push_str("'\\\\'"),
-            b'\'' => out.push_str("'\\''"),
-            b'\0' => out.push_str("'\\0'"),
-            _ => {
-                let _ = write!(out, "'{}'", *b as char);
+        LispVal::Char(c) => match *c {
+            '\n' => out.push_str("'\\n'"),
+            '\t' => out.push_str("'\\t'"),
+            '\r' => out.push_str("'\\r'"),
+            '\\' => out.push_str("'\\\\'"),
+            '\'' => out.push_str("'\\''"),
+            '\0' => out.push_str("'\\0'"),
+            other => {
+                let _ = write!(out, "'{other}'");
             }
         },
         LispVal::Float(f) => {

@@ -129,7 +129,7 @@ ASCII String. :ALPHABET is :STANDARD (default, RFC 4648 \"+/\") or :URL
 (RFC 4648 \"-_\"). :PAD (default T) controls whether trailing \"=\"
 padding is emitted."
   (let ((alph ($base64-alphabet-keyword alphabet)))
-    (list->string (mapcar #'code-char ($base64-encode-acc (mapcar #'char->code (array->list bytes)) alph pad ())))))
+    (list->string (mapcar #'$code->string ($base64-encode-acc (mapcar #'char->code (array->list bytes)) alph pad ())))))
 
 ;;; ---- decode ---------------------------------------------------------------
 
@@ -148,7 +148,7 @@ accumulator version is."
 (defun $base64-index-of-code (code alphabet pos)
   (let ((i ($base64-code->index code alphabet)))
     (if (null i)
-        (error (concat "BASE64:DECODE: invalid character " (prin1-to-string (code-char code))
+        (error (concat "BASE64:DECODE: invalid character " (prin1-to-string ($code->string code))
                        " at data position " (princ-to-string pos)))
         i)))
 

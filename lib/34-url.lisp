@@ -86,7 +86,7 @@
   (if (null codes)
       (reverse acc)
       ($url-encode-bytes-acc (cdr codes) safe-p
-                             (cons (if (funcall safe-p (car codes)) (code-char (car codes)) ($url-percent-byte (car codes)))
+                             (cons (if (funcall safe-p (car codes)) ($code->string (car codes)) ($url-percent-byte (car codes)))
                                    acc))))
 
 (defun $percent-encode (s safe-p)
@@ -109,7 +109,7 @@ percent-encoded."
     ((and (>= code 48) (<= code 57)) (- code 48))
     ((and (>= code 97) (<= code 102)) (+ 10 (- code 97)))
     ((and (>= code 65) (<= code 70)) (+ 10 (- code 65)))
-    (t (error (concat "URL:DECODE: invalid percent-escape hex digit " (prin1-to-string (code-char code))
+    (t (error (concat "URL:DECODE: invalid percent-escape hex digit " (prin1-to-string ($code->string code))
                       " at position " (princ-to-string pos))))))
 
 (defun $url-decode-chars-acc (codes pos acc)

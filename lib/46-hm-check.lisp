@@ -2820,18 +2820,15 @@ reject a program the interpreter would run."
         (if accepts 'int64 (error "`char-code` expects char or string")))))
 
 (defun hm-elab-code-char (state tyenv args)
-  "`(code-char n)` : int64 -> string."
+  "`(code-char n)` : int64 -> char (#818: a char is a Unicode scalar value,
+and the evaluator's CODE-CHAR returns exactly that)."
   (if (not (= (length args) 1))
       (error (concat "`code-char` expects 1 arg, got " (princ-to-string (length args))))
       (let ((ta (hm-elab state tyenv (car args))))
         (cond
           ((not (hm-unifies-p state ta 'int64))
            (error "`code-char` expects int64"))
-          ;; The evaluator returns a one-character string, which has no
-          ;; compiled form in a plain defun.
-          ((hm-codegen-p state)
-           (error "`code-char` returns a string, which has no compiled form in a plain defun"))
-          (t 'string)))))
+          (t 'char)))))
 
 ;;; ---- record rules (the row-typing core the condensation layer needs) ------
 

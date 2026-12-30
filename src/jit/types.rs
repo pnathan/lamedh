@@ -499,9 +499,9 @@ pub enum Value {
     /// `LispVal::Sized`/`LispVal::U64` of exactly that type.
     Sized(crate::sized::IntTy, i64),
     Bool(bool),
-    /// A byte value (`0..=255`) at the boundary. Boxes to/from `LispVal::Char`;
+    /// A Unicode scalar value at the boundary. Boxes to/from `LispVal::Char`;
     /// in-range numbers are accepted at input for compatibility.
-    Char(u8),
+    Char(char),
     /// A flat array, materialized at the boundary as its element [`Value`]s. The
     /// runtime word is a pointer into the call arena; this is the copied-out view
     /// the membrane hands back (or takes in).
@@ -613,6 +613,16 @@ pub enum JitEntry {
     Entered(EnteredResult),
 }
 
+/// Every conversion from an integer to a `char` goes through
+/// `char::from_u32`: surrogates (0xD800-0xDFFF) and values above 0x10FFFF
+/// are an error naming the range.
+pub(crate) fn char_from_number(n: i64, context: &str) -> Result<char, String> {
+    u32::try_from(n)
+        .ok()
+        .and_then(char::from_u32)
+        .ok_or_else(|| format!("{context}: {n} out of range 0 to 1114111 without surrogates"))
+}
+
 impl Value {
     /// Lower a boundary value to its runtime `u64` word for a parameter of type
     /// `ty`, allocating compound values (arrays/structs) into the call arena so
@@ -626,10 +636,10 @@ impl Value {
             // (issue #821): a plain integer does not fit.
             (Value::Sized(t, n), Ty::Sized(want)) if t == want => Ok(from_i(*n)),
             (Value::Bool(b), Ty::Bool) => Ok(*b as u64),
-            (Value::Char(b), Ty::Char) => Ok(*b as u64),
-            (Value::Int(n), Ty::Char) => Ok(u8::try_from(*n)
-                .map_err(|_| format!("char argument: {n} out of range 0-255"))?
-                as u64),
+            (Value::Char(b), Ty::Char) => Ok(u64::from(u32::from(*b))),
+            (Value::Int(n), Ty::Char) => {
+                Ok(u64::from(u32::from(char_from_number(*n, "char argument")?)))
+            }
             // Packed `(array float32)` (issue #425): element `i` at byte
             // offset `8 + 4*i` (`alloc_buffer`'s `n + 1` words over-cover
             // the `1 + ceil(n/2)` this layout needs).
@@ -749,7 +759,7 @@ impl Value {
             Ty::Float32 => Value::Float32(as_f32(w)),
             Ty::Sized(t) => Value::Sized(*t, as_i(w)),
             Ty::Bool => Value::Bool(w != 0),
-            Ty::Char => Value::Char(w as u8),
+            Ty::Char => Value::Char(char::from_u32(w as u32).unwrap_or('\0')),
             Ty::Boxed => Value::Boxed(ctx.unbox(w)),
             Ty::Array(elem) if **elem == Ty::Float32 => {
                 let base = w as *const u64;
@@ -855,11 +865,20 @@ fn still_holds(w: u64, lv: &LispVal, ty: &Ty, ctx: &Ctx) -> bool {
         // A sized word still holds the caller's value (issue #821).
         (Ty::Sized(t), lv) => lv.as_sized() == Some((*t, as_i(w))),
         (Ty::Bool, _) => (w != 0) == !matches!(lv, LispVal::Nil),
-        (Ty::Char, LispVal::Char(b)) => w == *b as u64,
+        (Ty::Char, LispVal::Char(b)) => w == u64::from(u32::from(*b)),
         (Ty::Char, LispVal::Number(n)) => w == *n as u64,
         (Ty::Boxed, _) => crate::lisp_eq(&ctx.unbox(w), lv),
         // A typed array crossed as its own buffer.
         (Ty::Array(_), LispVal::TypedArray(ta)) => w == ta.data.borrow().as_ptr() as u64,
+        (Ty::Array(elem), LispVal::String(s)) if **elem == Ty::Char => {
+            let chars: Vec<char> = s.chars().collect();
+            array_holds(
+                w,
+                chars.len(),
+                |ew, i| ew == u64::from(u32::from(chars[i])),
+                elem,
+            )
+        }
         (Ty::Array(elem), LispVal::String(s)) => {
             array_holds(w, s.len(), |ew, i| ew == s.as_bytes()[i] as u64, elem)
         }

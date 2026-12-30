@@ -94,9 +94,9 @@ fn strings_and_chars_inside_lists_print_unchanged() {
     );
     assert_prints(
         &list(vec![
-            LispVal::Char(b'a'),
-            LispVal::Char(b'\n'),
-            LispVal::Char(b'\''),
+            LispVal::Char('a'),
+            LispVal::Char('\n'),
+            LispVal::Char('\''),
         ]),
         r"('a' '\n' '\'')",
     );

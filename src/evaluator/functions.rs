@@ -1428,8 +1428,11 @@ pub(super) fn check_defun_form(expr: &LispVal, env: &Shared<Environment>) -> Opt
     })
 }
 
-pub(super) fn char_byte_from_number(n: i64, context: &str) -> Result<u8, String> {
-    u8::try_from(n).map_err(|_| format!("{context}: {n} out of range 0-255"))
+pub(super) fn char_from_number(n: i64, context: &str) -> Result<char, String> {
+    u32::try_from(n)
+        .ok()
+        .and_then(char::from_u32)
+        .ok_or_else(|| format!("{context}: {n} out of range 0 to 1114111 without surrogates"))
 }
 
 /// The membrane error for element `i` of a general Lisp array passed where a
@@ -1558,16 +1561,14 @@ fn convert_to_typed(
         Ty::Boxed => Ok(Value::Boxed(lv.clone())),
         Ty::Char => match lv {
             LispVal::Char(b) => Ok(Value::Char(*b)),
-            LispVal::Number(n) if !exact => {
-                Ok(Value::Char(char_byte_from_number(*n, "char argument")?))
-            }
+            LispVal::Number(n) if !exact => Ok(Value::Char(char_from_number(*n, "char argument")?)),
             other => Err(format!("expected char argument, got {}", err_val(other))),
         },
         // A `(array char)` parameter accepts a string as its UTF-8 bytes (the
         // #137 membrane); any array accepts a Lisp array, converted element-wise.
         Ty::Array(elem) => match lv {
             LispVal::String(s) if matches!(**elem, Ty::Char) => {
-                Ok(Value::Array(s.bytes().map(Value::Char).collect()))
+                Ok(Value::Array(s.chars().map(Value::Char).collect()))
             }
             // Zero-copy path: a `LispVal::TypedArray` whose element type
             // matches crosses as `Value::TypedArray`, letting
@@ -1666,15 +1667,15 @@ pub(super) fn typed_to_lispval(
         Value::Boxed(lv) => lv,
         Value::Array(items) => match ty {
             Ty::Array(elem) if matches!(**elem, Ty::Char) => {
-                let bytes: Vec<u8> = items
+                let s: String = items
                     .iter()
                     .map(|x| match x {
-                        Value::Char(b) => *b,
-                        Value::Int(n) => *n as u8,
-                        _ => 0,
+                        Value::Char(c) => *c,
+                        Value::Int(n) => char::from_u32(*n as u32).unwrap_or('\0'),
+                        _ => '\0',
                     })
                     .collect();
-                LispVal::string(String::from_utf8_lossy(&bytes).into_owned())
+                LispVal::string(s)
             }
             Ty::Array(elem) => {
                 let lst: Vec<LispVal> = items

@@ -764,7 +764,7 @@ fn args_to_ovals(args: &[Value]) -> Vec<OVal> {
             // differential suite, tests/test_float32.rs); widen exactly to
             // keep this mapping total.
             Value::Float32(f) => OVal::F(f64::from(*f)),
-            // The generator never emits char args; carry the byte value if it
+            // The generator never emits char args; carry the scalar value if it
             // ever does, keeping this mapping total.
             Value::Char(b) => OVal::I(*b as i64),
             // Sized integers have their own suite, tests/test_sized_compiled.rs.
@@ -2036,7 +2036,7 @@ fn rand_lispval(
         0 => LispVal::Nil,
         1 => LispVal::Number(rng.nasty_i64()),
         2 => LispVal::Float(rng.nasty_f64()),
-        3 => LispVal::Char(rng.below(256) as u8),
+        3 => LispVal::Char(char::from_u32(rng.below(0x300) as u32).unwrap_or('\0')),
         // A deliberately tiny symbol pool, so distinct draws collide often and
         // the interned-pointer equality path is actually exercised.
         4 => LispVal::Symbol(env.intern_symbol(["A", "B", "C", "NIL-ISH"][rng.below(4)])),

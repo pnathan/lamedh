@@ -174,8 +174,8 @@ pub(super) fn parse_signature(
 /// Type-directed `LispVal` → [`Value`] at the convenience membrane
 /// ([`Jit::call_lisp`]). A `(array char)` accepts a string; arrays/structs
 /// convert element/field-wise. `bool` follows Lisp truthiness.
-pub(super) fn char_byte_from_number(n: i64, context: &str) -> Result<u8, String> {
-    u8::try_from(n).map_err(|_| format!("{context}: {n} out of range 0-255"))
+pub(super) fn char_from_number(n: i64, context: &str) -> Result<char, String> {
+    crate::jit::types::char_from_number(n, context)
 }
 
 pub(super) fn lispval_to_value(lv: &LispVal, ty: &Ty) -> Result<Value, String> {
@@ -205,7 +205,7 @@ pub(super) fn lispval_to_value(lv: &LispVal, ty: &Ty) -> Result<Value, String> {
         Ty::Bool => Ok(Value::Bool(!matches!(lv, LispVal::Nil))),
         Ty::Char => match lv {
             LispVal::Char(b) => Ok(Value::Char(*b)),
-            LispVal::Number(n) => Ok(Value::Char(char_byte_from_number(*n, "char")?)),
+            LispVal::Number(n) => Ok(Value::Char(char_from_number(*n, "char")?)),
             other => Err(format!("expected char, got {other:?}")),
         },
         // `boxed` (issue #476) accepts any `LispVal` unconditionally — see
@@ -213,7 +213,7 @@ pub(super) fn lispval_to_value(lv: &LispVal, ty: &Ty) -> Result<Value, String> {
         Ty::Boxed => Ok(Value::Boxed(lv.clone())),
         Ty::Array(elem) => match lv {
             LispVal::String(s) if matches!(**elem, Ty::Char) => {
-                Ok(Value::Array(s.bytes().map(Value::Char).collect()))
+                Ok(Value::Array(s.chars().map(Value::Char).collect()))
             }
             // Zero-copy: see `Value::to_word`'s `TypedArray` arm.
             LispVal::TypedArray(ta) if elem_ty_matches(ta.elem, elem) => {
@@ -357,15 +357,15 @@ pub(super) fn value_to_lispval(v: &Value, ty: &Ty) -> LispVal {
         Value::Boxed(lv) => lv.clone(),
         Value::Array(items) => match ty {
             Ty::Array(elem) if matches!(**elem, Ty::Char) => {
-                let bytes: Vec<u8> = items
+                let s: String = items
                     .iter()
                     .map(|x| match x {
-                        Value::Char(b) => *b,
-                        Value::Int(n) => *n as u8,
-                        _ => 0,
+                        Value::Char(c) => *c,
+                        Value::Int(n) => char::from_u32(*n as u32).unwrap_or('\0'),
+                        _ => '\0',
                     })
                     .collect();
-                LispVal::string(String::from_utf8_lossy(&bytes).into_owned())
+                LispVal::string(s)
             }
             Ty::Array(elem) => LispVal::Array(Shared::new(SharedCell::new(
                 items.iter().map(|x| value_to_lispval(x, elem)).collect(),

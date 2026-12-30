@@ -1889,11 +1889,11 @@ pub enum LispVal {
     Symbol(Shared<SharedCell<Symbol>>),
     /// A 64-bit signed integer.
     Number(i64),
-    /// A single byte (character, 0–255). Produced by char literals (`'a'` →
-    /// `Char(97)`). Coerces to `Number` in arithmetic, like C integer
-    /// promotion. Distinct from `Number`: `charp` tests for this type;
-    /// `fixp` does not match it.
-    Char(u8),
+    /// A Unicode scalar value (character, 0–0x10FFFF without surrogates).
+    /// Produced by char literals (`'a'` → `Char('a')`). Coerces to `Number`
+    /// in arithmetic, like C integer promotion. Distinct from `Number`:
+    /// `charp` tests for this type; `fixp` does not match it.
+    Char(char),
     /// A 64-bit IEEE 754 floating-point number.
     Float(f64),
     /// A 32-bit IEEE 754 floating-point number (issue #425): `float32`.

@@ -123,44 +123,42 @@ fn text_module_wraps_the_kernel_primitives() {
 }
 
 #[test]
-fn evaluator_bytes_agree_with_typed_jit_array_char_membrane() {
-    // Ground truth: the exact UTF-8 bytes Rust computes for "café" — the
-    // bytes STRING->UTF8* must produce (checked below on the evaluator
-    // side), and the bytes an (array char) built from them must FETCH
-    // identically on the typed side.
-    let bytes: Vec<u8> = "café".bytes().collect();
+fn evaluator_chars_agree_with_typed_jit_array_char_membrane() {
+    // #818: a string passed as `(array char)` is one element per character
+    // (scalar values), not the UTF-8 bytes, so a typed FETCH agrees with the
+    // interpreter's `index`/`string-length*` on "café".
+    let chars: Vec<char> = "café".chars().collect();
 
-    // Evaluator side.
+    // Evaluator side: the characters STRING-LENGTH*/INDEX see.
     let env = Environment::with_stdlib();
-    for (i, b) in bytes.iter().enumerate() {
-        let out = eval_line(
-            &format!("(char->code (fetch (string->utf8* \"café\") {i}))"),
-            &env,
-        );
-        assert_eq!(out, b.to_string());
+    assert_eq!(
+        eval_line("(string-length* \"café\")", &env),
+        chars.len().to_string()
+    );
+    for (i, c) in chars.iter().enumerate() {
+        let out = eval_line(&format!("(char-code (index \"café\" {i}))"), &env);
+        assert_eq!(out, (*c as u32).to_string());
     }
 
-    // Typed/JIT side: the SAME bytes, as an (array char), FETCHed through
-    // every typed tier. This is the #137 array-char membrane (already
-    // covered generically by test_jit_array_parity.rs/test_jit_char_parity.rs);
-    // #254 introduces no new representation, so it must agree exactly.
-    let j = jit_with(&["(defun-typed (nth-byte char) ((a (array char)) (i int64)) (fetch a i))"]);
-    let arr = Value::Array(bytes.iter().map(|b| Value::Char(*b)).collect());
-    for (i, b) in bytes.iter().enumerate() {
+    // Typed/JIT side: the SAME characters, as an (array char), FETCHed
+    // through every typed tier; each must agree with the interpreter.
+    let j = jit_with(&["(defun-typed (nth-char char) ((a (array char)) (i int64)) (fetch a i))"]);
+    let arr = Value::Array(chars.iter().map(|c| Value::Char(*c)).collect());
+    for (i, c) in chars.iter().enumerate() {
         let idx = Value::Int(i as i64);
         j.compile_all();
-        let compiled = j.call("nth-byte", &[arr.clone(), idx.clone()]);
+        let compiled = j.call("nth-char", &[arr.clone(), idx.clone()]);
         j.deoptimize_all();
-        let interpreted = j.call("nth-byte", &[arr.clone(), idx.clone()]);
+        let interpreted = j.call("nth-char", &[arr.clone(), idx.clone()]);
         let traced = j
-            .trace_call("nth-byte", &[arr.clone(), idx])
+            .trace_call("nth-char", &[arr.clone(), idx])
             .map(|(v, _log)| v);
         for (label, r) in [
             ("compiled", compiled),
             ("deopt-interpreter", interpreted),
             ("traced", traced),
         ] {
-            assert_eq!(r, Ok(Value::Char(*b)), "{label} tier: byte {i} mismatch");
+            assert_eq!(r, Ok(Value::Char(*c)), "{label} tier: char {i} mismatch");
         }
     }
 }

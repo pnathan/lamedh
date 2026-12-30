@@ -28,7 +28,7 @@
 (deftest text254-non-bmp-roundtrip
   ;; U+1F389 PARTY POPPER: a non-BMP scalar, 4 UTF-8 bytes, one Unicode
   ;; scalar / one-character STRING per the epic's indexing rule.
-  (let ((s (code-char 127881)))
+  (let ((s ($code->string 127881)))
     (assert-equal (string-length* s) 1)
     (assert-equal (array-length* (string->utf8 s)) 4)
     (assert-equal (utf8->string (string->utf8 s)) s)))
@@ -47,11 +47,11 @@
 
 (deftest text254-invalid-utf8-strict-errors
   ;; A lone UTF-8 continuation byte (0x80) is never valid on its own.
-  (let ((bad (list->array (list (make-char 128)))))
+  (let ((bad (list->array (list 128))))
     (assert-nil (errorset (list 'utf8->string (list 'quote bad))))))
 
 (deftest text254-invalid-utf8-lossy-substitutes
-  (let ((bad (list->array (list (make-char 104) (make-char 128) (make-char 105)))))
+  (let ((bad (list->array (list 104 128 105))))
     (assert-equal (utf8->string-lossy bad) "h�i")))
 
 (deftest text254-qualified-alongside-unqualified

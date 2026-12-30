@@ -486,7 +486,7 @@ fn all_256_bytes_round_trip_through_base64_hex_and_url() {
             eval_line(
                 "(let ((i 0) (ok t)) \
                        (while (< i 256) \
-                         (let* ((s (code-char i)) \
+                         (let* ((s ($code->string i)) \
                                 (d (url:decode (url:encode-path-segment s)))) \
                            (if (string= d s) () (setq ok ()))) \
                          (setq i (+ i 1))) \

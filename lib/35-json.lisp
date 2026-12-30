@@ -161,7 +161,7 @@ not stack-safe for a large number of PIECES; this accumulator version is."
         (cons (cons 101 (cons (if has-sign sign-c 43) (car edigits))) (cdr edigits)))))
 
 (defun $json-codes->string (codes)
-  (list->string (mapcar #'code-char codes)))
+  (list->string (mapcar #'$code->string codes)))
 
 (defun $json-parse-number (st cfg)
   (let* ((start-st st)
@@ -222,7 +222,7 @@ not stack-safe for a large number of PIECES; this accumulator version is."
 (defun $json-hex4 (st) ($json-hex4-acc st 0 4))
 
 (defun $json-cp-utf8-codes (cp)
-  (mapcar #'char->code (array->list (text:string->utf8 (code-char cp)))))
+  (mapcar #'char->code (array->list (text:string->utf8 ($code->string cp)))))
 
 (defun $json-parse-low-surrogate (st high acc)
   (if (and (= ($json-peek st) 92)
@@ -260,7 +260,7 @@ not stack-safe for a large number of PIECES; this accumulator version is."
       ((= c 114) ($json-parse-string-acc ($json-advance1 st1) (cons 13 acc)))
       ((= c 116) ($json-parse-string-acc ($json-advance1 st1) (cons 9 acc)))
       ((= c 117) ($json-parse-unicode-escape ($json-advance1 st1) acc))
-      (t ($json-error st1 (concat "invalid escape character " (prin1-to-string (code-char c))))))))
+      (t ($json-error st1 (concat "invalid escape character " (prin1-to-string ($code->string c))))))))
 
 (defun $json-parse-string-acc (st acc)
   (let ((c ($json-peek st)))
@@ -350,7 +350,7 @@ not stack-safe for a large number of PIECES; this accumulator version is."
       ((= c 102) ($json-expect-literal st $json-false-codes nil))
       ((= c 110) ($json-expect-literal st $json-null-codes ':null))
       ((or (and (>= c 48) (<= c 57)) (= c 45)) ($json-parse-number st cfg))
-      (t ($json-error st (concat "unexpected character " (prin1-to-string (code-char c))))))))
+      (t ($json-error st (concat "unexpected character " (prin1-to-string ($code->string c))))))))
 
 (defun null-p (v)
   "T if V is the JSON null marker :NULL (see the file header — never NIL)."

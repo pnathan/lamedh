@@ -55,7 +55,7 @@ CASE."
 lowercase (default) or uppercase (:CASE :UPPER) hexadecimal ASCII String,
 two digits per byte."
   (if (or (eq case ':lower) (eq case ':upper))
-      (list->string (mapcar #'code-char ($hex-encode-acc (mapcar #'char->code (array->list bytes)) case ())))
+      (list->string (mapcar #'$code->string ($hex-encode-acc (mapcar #'char->code (array->list bytes)) case ())))
       (error (concat "HEX:ENCODE: unknown :CASE " (prin1-to-string case) " (expected :LOWER or :UPPER)"))))
 
 (defun $hex-nibble-value (code pos)
@@ -63,7 +63,7 @@ two digits per byte."
     ((and (>= code 48) (<= code 57)) (- code 48))
     ((and (>= code 97) (<= code 102)) (+ 10 (- code 97)))
     ((and (>= code 65) (<= code 70)) (+ 10 (- code 65)))
-    (t (error (concat "HEX:DECODE: invalid hex digit " (prin1-to-string (code-char code))
+    (t (error (concat "HEX:DECODE: invalid hex digit " (prin1-to-string ($code->string code))
                       " at position " (princ-to-string pos))))))
 
 (defun $hex-decode-acc (codes pos acc)

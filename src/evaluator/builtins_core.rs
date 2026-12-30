@@ -67,7 +67,7 @@ fn apply_math_op_f32(op: &BuiltinFunc, args: &[LispVal]) -> Result<LispVal, Lisp
         .iter()
         .map(|arg| match arg {
             LispVal::Number(n) => Ok(*n as f32),
-            LispVal::Char(b) => Ok(*b as f32),
+            LispVal::Char(b) => Ok(u32::from(*b) as f32),
             LispVal::Float32(f) => Ok(*f),
             other => Err(crate::type_error(format!(
                 "{}: expected a number, got {}",
@@ -135,7 +135,7 @@ pub(super) fn apply_math_op(
         fn as_f64(arg: &LispVal) -> Option<f64> {
             match arg {
                 LispVal::Number(n) => Some(*n as f64),
-                LispVal::Char(b) => Some(*b as f64),
+                LispVal::Char(b) => Some(u32::from(*b) as f64),
                 LispVal::Float(f) => Some(*f),
                 LispVal::Float32(f) => Some(f64::from(*f)),
                 _ => None,
@@ -188,7 +188,7 @@ pub(super) fn apply_math_op(
     let as_int = |arg: &LispVal| -> Result<i64, LispError> {
         match arg {
             LispVal::Number(n) => Ok(*n),
-            LispVal::Char(b) => Ok(*b as i64),
+            LispVal::Char(b) => Ok(i64::from(u32::from(*b))),
             other => Err(crate::type_error(format!(
                 "{}: expected a number, got {}",
                 math_op_name(op),
@@ -337,10 +337,13 @@ pub(super) fn apply_list_op(op: &BuiltinFunc, args: &[LispVal]) -> Result<LispVa
 pub(super) fn apply_string_op(op: &BuiltinFunc, args: &[LispVal]) -> Result<LispVal, LispError> {
     match op {
         BuiltinFunc::Concat => {
+            // A Char argument appends its whole scalar value (#818); anything
+            // else is a string or an error.
             let mut total = 0usize;
             for arg in args {
                 match arg {
                     LispVal::String(s) => total += s.len(),
+                    LispVal::Char(c) => total += c.len_utf8(),
                     other => {
                         return Err(crate::type_error(format!(
                             "CONCAT: expected strings, got {}",
@@ -352,9 +355,16 @@ pub(super) fn apply_string_op(op: &BuiltinFunc, args: &[LispVal]) -> Result<Lisp
             let mut result = String::with_capacity(total);
             let mut ascii = true;
             for arg in args {
-                if let LispVal::String(s) = arg {
-                    result.push_str(s);
-                    ascii &= s.is_ascii();
+                match arg {
+                    LispVal::String(s) => {
+                        result.push_str(s);
+                        ascii &= s.is_ascii();
+                    }
+                    LispVal::Char(c) => {
+                        result.push(*c);
+                        ascii &= c.is_ascii();
+                    }
+                    _ => unreachable!("validated above"),
                 }
             }
             // The parts say whether the whole is ASCII; no scan of the text.
@@ -402,7 +412,7 @@ pub(super) fn apply_string_op(op: &BuiltinFunc, args: &[LispVal]) -> Result<Lisp
 pub(super) fn as_f64(v: &LispVal, ctx: &str) -> Result<f64, LispError> {
     match v {
         LispVal::Number(n) => Ok(*n as f64),
-        LispVal::Char(b) => Ok(*b as f64),
+        LispVal::Char(b) => Ok(u32::from(*b) as f64),
         LispVal::Float(f) => Ok(*f),
         LispVal::Float32(f) => Ok(f64::from(*f)),
         // Only `float` takes a sized integer: it is the explicit conversion.
@@ -451,7 +461,7 @@ pub(super) fn cmp_numeric(
 ) -> Result<Option<std::cmp::Ordering>, LispError> {
     let int = |v: &LispVal| match v {
         LispVal::Number(n) => Some(*n),
-        LispVal::Char(c) => Some(*c as i64),
+        LispVal::Char(c) => Some(i64::from(u32::from(*c))),
         _ => None,
     };
     // A float32 compares as its exact float64 widening (issue #425).
@@ -555,7 +565,7 @@ fn apply_math_lib_f64(
                 LispVal::Float32(f) => Ok(LispVal::Float32(*f)),
                 LispVal::Float(f) => Ok(LispVal::Float32(*f as f32)),
                 LispVal::Number(n) => Ok(LispVal::Float32(*n as f32)),
-                LispVal::Char(b) => Ok(LispVal::Float32(*b as f32)),
+                LispVal::Char(b) => Ok(LispVal::Float32(u32::from(*b) as f32)),
                 v if v.as_sized().is_some() => Ok(LispVal::Float32(v.sized_value() as f32)),
                 other => Err(crate::type_error(format!(
                     "FLOAT32: expected a number, got {}",
@@ -778,7 +788,16 @@ pub(super) fn get_byte_array(v: &LispVal, name: &str) -> Result<Vec<u8>, LispErr
             let mut bytes = Vec::with_capacity(items.len());
             for (i, item) in items.iter().enumerate() {
                 match item {
-                    LispVal::Char(b) => bytes.push(*b),
+                    LispVal::Char(b) => match u8::try_from(*b as u32) {
+                        Ok(byte) => bytes.push(byte),
+                        Err(_) => {
+                            return Err(LispError::Generic(format!(
+                                "{}: element {i} is not a byte (u8 or integer 0-255), got {}",
+                                name.to_uppercase(),
+                                err_val(item)
+                            )));
+                        }
+                    },
                     LispVal::Number(n) if (0..=255).contains(n) => bytes.push(*n as u8),
                     LispVal::Sized(_) => match item.as_sized() {
                         Some((crate::sized::IntTy::U8, n)) => bytes.push(n as u8),
@@ -990,7 +1009,7 @@ pub(super) fn apply_string_lib(op: &BuiltinFunc, args: &[LispVal]) -> Result<Lis
             // (char-code x) — code point of x, where x is a Char or a one-char string.
             require_one("char-code")?;
             match args.first() {
-                Some(LispVal::Char(b)) => Ok(LispVal::Number(*b as i64)),
+                Some(LispVal::Char(b)) => Ok(LispVal::Number(i64::from(u32::from(*b)))),
                 _ => {
                     let s = get_str(0, "char-code")?;
                     match s.chars().next() {
@@ -1004,17 +1023,19 @@ pub(super) fn apply_string_lib(op: &BuiltinFunc, args: &[LispVal]) -> Result<Lis
             }
         }
         BuiltinFunc::CodeChar => {
-            // (code-char n) — one-character string for code point n.
+            // (code-char n) — the character for code point n.
             require_one("code-char")?;
             match args.first() {
                 Some(LispVal::Number(n)) if *n >= 0 => u32::try_from(*n)
                     .ok()
                     .and_then(char::from_u32)
-                    .map(|c| LispVal::string(c.to_string()))
+                    .map(LispVal::Char)
                     .ok_or_else(|| {
                         LispError::native(
                             crate::ConditionClass::RangeError,
-                            format!("code-char: {n} is not a valid code point"),
+                            format!(
+                                "code-char: {n} is not a valid code point (0 to 1114111 without surrogates)"
+                            ),
                         )
                     }),
                 _ => Err(crate::number_error(
@@ -1027,14 +1048,19 @@ pub(super) fn apply_string_lib(op: &BuiltinFunc, args: &[LispVal]) -> Result<Lis
             }
         }
         BuiltinFunc::MakeChar => {
-            // (make-char n) — create a Char value from integer code point 0–255.
+            // (make-char n) — create a Char value from integer code point n.
             require_one("make-char")?;
             match args.first() {
-                Some(LispVal::Number(n)) if *n >= 0 && *n <= 255 => Ok(LispVal::Char(*n as u8)),
-                Some(LispVal::Number(n)) => Err(LispError::native(
-                    crate::ConditionClass::RangeError,
-                    format!("make-char: {n} out of range 0–255"),
-                )),
+                Some(LispVal::Number(n)) if *n >= 0 => u32::try_from(*n)
+                    .ok()
+                    .and_then(char::from_u32)
+                    .map(LispVal::Char)
+                    .ok_or_else(|| {
+                        LispError::native(
+                            crate::ConditionClass::RangeError,
+                            format!("make-char: {n} out of range 0 to 1114111 without surrogates"),
+                        )
+                    }),
                 _ => Err(crate::number_error(
                     &args[0],
                     format!(

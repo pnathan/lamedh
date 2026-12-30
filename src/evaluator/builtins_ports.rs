@@ -59,7 +59,16 @@ fn expect_string(args: &[LispVal], i: usize, who: &str) -> Result<String, LispEr
 
 fn expect_byte(args: &[LispVal], i: usize, who: &str) -> Result<u8, LispError> {
     match args.get(i) {
-        Some(LispVal::Char(b)) => Ok(*b),
+        Some(LispVal::Char(b)) => u8::try_from(*b as u32).map_err(|_| {
+            crate::number_error(
+                args.get(i).unwrap(),
+                format!(
+                    "{}: {} is not a byte (u8 or integer 0-255)",
+                    who.to_uppercase(),
+                    u32::from(*b)
+                ),
+            )
+        }),
         Some(LispVal::Number(n)) if (0..=255).contains(n) => Ok(*n as u8),
         Some(v @ LispVal::Sized(_)) => match v.as_sized() {
             Some((crate::sized::IntTy::U8, n)) => Ok(n as u8),

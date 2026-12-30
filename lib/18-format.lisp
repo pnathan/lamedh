@@ -88,7 +88,7 @@ index J (equal to J itself if CTRL does not start a digit run there)."
   "One-character string for digit D (0-15): decimal digits render normally,
 10-15 render as uppercase A-F."
   (let ((d (if ($sized-p d) (to-s64 d) d)))
-    (if (< d 10) (princ-to-string d) (code-char (+ 55 d)))))
+    (if (< d 10) (princ-to-string d) ($code->string (+ 55 d)))))
 
 (defun $format-radix-acc (n base acc)
   (if (< n base)
@@ -173,13 +173,13 @@ notation, see printer.rs) rendering."
 (defun $format-char (c)
   "Render C for ~c, accepting the stdlib's full char convention (see
 lib/14-strings.lisp): a one-character string prints as itself; a CHAR
-(byte) or an integer code point 0-255 prints as its one-character
-string. Errors otherwise."
+or an integer code point prints as its one-character string. Errors
+otherwise."
   (cond
     ((and (stringp c) (= (string-length* c) 1)) c)
-    ((charp c) (code-char (char-code c)))
-    ((and (numberp c) (>= c 0) (<= c 255)) (code-char c))
-    (t (error (concat "FORMAT: ~c requires a one-character string, a CHAR, or a code point 0-255, got "
+    ((charp c) ($code->string (char-code c)))
+    ((and (numberp c) (>= c 0)) ($code->string c))
+    (t (error (concat "FORMAT: ~c requires a one-character string, a CHAR, or a code point, got "
                        (prin1-to-string c))))))
 
 (defun $format-find-close (ctrl j n)
@@ -252,14 +252,14 @@ $FORMAT-ITERATE know how much of an iteration list a ~{...~} pass consumed."
                                      " (in CL that position is WIDTH, which is not implemented; a digit count is ~,Nf)"
                                      ""))))
                 ((equal d "%")
-                 (format-build ctrl args next n (concat acc (code-char 10))))
+                 (format-build ctrl args next n (concat acc ($code->string 10))))
                 ((equal d "&")
                  (format-build ctrl args next n
                                (if (or (= (string-length* acc) 0)
                                        (equal (substring acc (- (string-length* acc) 1) (string-length* acc))
-                                              (code-char 10)))
+                                              ($code->string 10)))
                                    acc
-                                   (concat acc (code-char 10)))))
+                                   (concat acc ($code->string 10)))))
                 ((equal d "~")
                  (format-build ctrl args next n (concat acc "~")))
                 ((equal d "^")
@@ -357,5 +357,5 @@ every top-level s-expression it contains."
 (defun write-sexpr-file (path forms)
   "Write FORMS (a list of s-expressions) to PATH (requires CREATE-FS), one
 per line in readable (PRIN1) form; the inverse of READ-SEXPR-FILE."
-  (write-file path (concat (string-join (mapcar #'prin1-to-string forms) (code-char 10))
-                            (code-char 10))))
+  (write-file path (concat (string-join (mapcar #'prin1-to-string forms) ($code->string 10))
+                            ($code->string 10))))
