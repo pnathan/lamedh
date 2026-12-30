@@ -518,10 +518,14 @@ fn compiled_functions_do_not_take_a_sized_value_for_a_plain_one() {
         w.run("(defun sum-to (n acc) (if (zerop n) acc (sum-to (- n 1) (+ acc n))))");
         w.check_flag("(sum-to 100u8 0u8)", "186u8", true);
         w.check("(sum-to 100 0)", "5050");
-        // A sized literal in the body: the function is not compiled.
+        // A sized literal in the body: the function IS compiled now (issue
+        // #821), but a plain integer argument does not fit its `u8` parameter,
+        // so the call falls back to the closure and gives the interpreter's
+        // result.
         w.run("(defun twice (x) (* 2u8 x))");
-        assert_eq!(w.run("(compiled-p 'twice)"), "()");
+        assert_ne!(w.run("(compiled-p 'twice)"), "()");
         w.check_flag("(twice 200)", "144u8", true);
+        w.check_flag("(twice 200u8)", "144u8", true);
         w.run("(defun* typed ((x int64)) (+ x 1))");
         w.check_error("(typed 5u8)", "TYPE-ERROR", "");
         w.check("(optimize '(+ 1u8 300))", "(+ 1u8 300)");
@@ -579,18 +583,17 @@ fn libraries_tell_sized_integers_from_plain_ones() {
                 "(json:stringify (list->array '(5u8 -300s16 18446744073709551615u64)))",
                 "\"[5,-300,18446744073709551615]\"",
             ),
-            // The checkers do not know these types and claim nothing.
-            (
-                "(progn (defun five () 5u8) (see-type 'five))",
-                "(CHECKED (-> () ANY))",
-            ),
-            (
-                "(progn (defun five () 5u8) (hm-see-type 'five))",
-                "(CHECKED (-> () ANY))",
-            ),
         ] {
             w.check(form, want);
         }
+        // The native checker knows these types now (issue #821): a sized
+        // literal is its type, and the function compiles. (`five` is defined
+        // once here so every run mode reads the same registry entry.)
+        w.run("(defun five () 5u8)");
+        w.check("(see-type 'five)", "(TYPED (-> () U8) COMPILED)");
+        w.check("(if (compiled-p 'five) t nil)", "T");
+        w.run("(defun five () (declare (no-compile)) 5u8)");
+        w.check("(hm-see-type 'five)", "(CHECKED (-> () U8))");
         // Bounds that these functions compute with.
         for form in [
             "(string-pad-left \"abc\" 2u8)",

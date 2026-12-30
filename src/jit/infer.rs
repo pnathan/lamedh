@@ -214,6 +214,7 @@ impl Infer {
             | Ty::Float32
             | Ty::Bool
             | Ty::Char
+            | Ty::Sized(_)
             | Ty::Symbol
             | Ty::Str
             | Ty::Any
@@ -328,7 +329,7 @@ impl Infer {
                 self.mark_numeric(v);
                 Ok(())
             }
-            Ty::Int64 | Ty::Float64 | Ty::Float32 | Ty::Char | Ty::Any => Ok(()),
+            Ty::Int64 | Ty::Float64 | Ty::Float32 | Ty::Char | Ty::Sized(_) | Ty::Any => Ok(()),
             w => Err(format!("expected a number, got {}", super::ty_name(&w))),
         }
     }
@@ -641,6 +642,15 @@ impl Infer {
             ) {
                 return Ok(());
             }
+            // Two equal declared widths unify (issue #821); different ones
+            // fall through to the clash below.
+            if let (Ty::Sized(a), Ty::Sized(b)) = (ra, rb) {
+                return if a == b {
+                    Ok(())
+                } else {
+                    Err(Self::clash(ra, rb))
+                };
+            }
         }
         let a = self.settle(a);
         let b = self.settle(b);
@@ -663,6 +673,9 @@ impl Infer {
             | (Ty::Symbol, Ty::Symbol)
             | (Ty::Str, Ty::Str)
             | (Ty::Boxed, Ty::Boxed) => Ok(()),
+            // A declared width unifies only with itself (issue #821); a
+            // plain `int64`, a float or a char beside it is a clash.
+            (Ty::Sized(a), Ty::Sized(b)) if a == b => Ok(()),
             (Ty::List(ea), Ty::List(eb)) => self.unify(&ea, &eb),
             // An array is mutable: its element type goes both ways.
             (Ty::Array(ea), Ty::Array(eb)) => {
@@ -975,6 +988,7 @@ impl Infer {
             | Ty::Float32
             | Ty::Bool
             | Ty::Char
+            | Ty::Sized(_)
             | Ty::Struct(_)
             | Ty::Boxed => Ok(w.clone()),
             Ty::Array(elem) => Ok(Ty::Array(Box::new(self.resolve(elem)?))),

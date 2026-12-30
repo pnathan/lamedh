@@ -362,7 +362,7 @@ fn holds_text(ty: &Ty) -> bool {
 fn is_word(ty: &Ty) -> bool {
     matches!(
         ty,
-        Ty::Int64 | Ty::Float64 | Ty::Float32 | Ty::Bool | Ty::Char | Ty::Boxed
+        Ty::Int64 | Ty::Float64 | Ty::Float32 | Ty::Bool | Ty::Char | Ty::Sized(_) | Ty::Boxed
     )
 }
 
@@ -737,6 +737,7 @@ fn zero_of(ty: &Ty) -> Option<LispVal> {
         Ty::Float64 => LispVal::Float(0.0),
         Ty::Float32 => LispVal::Float32(0.0),
         Ty::Char => LispVal::Char(0),
+        Ty::Sized(t) => LispVal::sized(*t, 0),
         _ => return None,
     })
 }

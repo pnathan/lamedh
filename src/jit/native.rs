@@ -255,6 +255,7 @@ pub fn compile_native(
     jb.symbol("jit_enter_call", super::jit_enter_call as *const u8);
     jb.symbol("jit_for_step_zero", super::jit_for_step_zero as *const u8);
     jb.symbol("jit_div_by_zero", super::jit_div_by_zero as *const u8);
+    jb.symbol("jit_int_conv", super::jit_int_conv as *const u8);
     jb.symbol("jit_closed_form", jit_closed_form as *const u8);
     let mut module = JITModule::new(jb);
     let ptr = module.target_config().pointer_type();
@@ -427,6 +428,18 @@ pub fn compile_native(
         .declare_function("jit_div_by_zero", Linkage::Import, &fzsig)
         .map_err(|e| format!("{e:?}"))?;
 
+    // Imported `to-T`/`wrap-T`/`saturate-T` trampoline (issue #821):
+    // (ctx, opcode, word) -> result word; records the evaluator's
+    // out-of-range error on `Ctx` for a `to-T` and returns the sentinel.
+    let mut icsig = module.make_signature();
+    icsig.params.push(AbiParam::new(ptr));
+    icsig.params.push(AbiParam::new(types::I64));
+    icsig.params.push(AbiParam::new(types::I64));
+    icsig.returns.push(AbiParam::new(types::I64));
+    let int_conv_id = module
+        .declare_function("jit_int_conv", Linkage::Import, &icsig)
+        .map_err(|e| format!("{e:?}"))?;
+
     // Imported closed-form evaluator (0.5.1): (spec*, args*, n, out*) ->
     // hit flag. Pure; no `Ctx`.
     let mut cfsig = module.make_signature();
@@ -466,6 +479,7 @@ pub fn compile_native(
         let enter_call_ref = module.declare_func_in_func(enter_call_id, b.func);
         let for_step_zero_ref = module.declare_func_in_func(for_step_zero_id, b.func);
         let div_by_zero_ref = module.declare_func_in_func(div_by_zero_id, b.func);
+        let int_conv_ref = module.declare_func_in_func(int_conv_id, b.func);
         let callee_sig = b.import_signature(callee_sig);
 
         let entry = b.create_block();
@@ -614,6 +628,7 @@ pub fn compile_native(
             enter_call_ref,
             for_step_zero_ref,
             div_by_zero_ref,
+            int_conv_ref,
             callee_sig,
             cell_addrs,
             param_counts,
@@ -730,6 +745,9 @@ struct Emitter<'a, 'b, 'c> {
     for_step_zero_ref: cranelift_codegen::ir::FuncRef,
     /// Imported [`super::jit_div_by_zero`]: records a division by zero.
     div_by_zero_ref: cranelift_codegen::ir::FuncRef,
+    /// Imported [`super::jit_int_conv`] (issue #821): the `to-T`/`wrap-T`/
+    /// `saturate-T` conversion trampoline, called from the `Core::IntConv` arm.
+    int_conv_ref: cranelift_codegen::ir::FuncRef,
     callee_sig: SigRef,
     cell_addrs: &'c [usize],
     /// Expected parameter count for each callee, parallel to `cell_addrs`.
@@ -846,12 +864,14 @@ impl Emitter<'_, '_, '_> {
                     NumKind::I => self.int_bin(*op, x, y),
                     NumKind::F => self.float_bin(*op, x, y),
                     NumKind::F32 => self.float32_bin(*op, x, y),
+                    NumKind::U64 => self.u64_bin(*op, x, y),
                 })
             }
             Core::Cmp(k, op, a, b) => {
                 let (x, y) = (self.emit_value(a), self.emit_value(b));
                 let cmp = match k {
                     NumKind::I => self.b.ins().icmp(int_cc(*op), x, y),
+                    NumKind::U64 => self.b.ins().icmp(uint_cc(*op), x, y),
                     NumKind::F => {
                         let (xf, yf) = (self.as_f(x), self.as_f(y));
                         self.b.ins().fcmp(float_cc(*op), xf, yf)
@@ -1001,6 +1021,54 @@ impl Emitter<'_, '_, '_> {
                 let f = self.b.ins().fcvt_from_sint(types::F64, v);
                 Emitted::Value(self.as_i(f))
             }
+            Core::Narrow(ty, inner) => {
+                // Narrow an int64 word to a declared width of at most 32 bits
+                // (issue #821): truncate and sign- or zero-extend back, and
+                // set OVERFLOW exactly when that changes the word — the same
+                // semantics as the closure tier's `narrow_word`. `u64` words
+                // already are the value, so narrowing is the identity there.
+                use super::runtime::Ctx;
+                use crate::sized::IntTy;
+                let v = self.emit_value(inner);
+                match ty {
+                    // `s64` is int64, never a `Ty::Sized`; `u64`'s word already
+                    // is the value, so narrowing is the identity.
+                    IntTy::U64 => Emitted::Value(v),
+                    IntTy::U8 | IntTy::U16 | IntTy::U32 => {
+                        let mask = (1i64 << ty.bits()) - 1;
+                        let narrowed = self.b.ins().band_imm_s(v, mask);
+                        let changed = self.b.ins().icmp(IntCC::NotEqual, narrowed, v);
+                        self.set_ctx_flag(Ctx::OVERFLOW_OFFSET, changed);
+                        Emitted::Value(narrowed)
+                    }
+                    IntTy::S8 | IntTy::S16 | IntTy::S32 => {
+                        let shift = self.iconst(64 - ty.bits() as i64);
+                        let shl = self.b.ins().ishl(v, shift);
+                        let narrowed = self.b.ins().sshr(shl, shift);
+                        let changed = self.b.ins().icmp(IntCC::NotEqual, narrowed, v);
+                        self.set_ctx_flag(Ctx::OVERFLOW_OFFSET, changed);
+                        Emitted::Value(narrowed)
+                    }
+                }
+            }
+            Core::IntConv(spec, inner) => {
+                // `to-T`/`wrap-T`/`saturate-T` (issue #821): no in-line form
+                // of the range-checked `to-T` exists, so call the
+                // `jit_int_conv` trampoline with the spec's opcode. On an
+                // out-of-range `to-T` it records the evaluator's error (which
+                // names the value), sets `aborted`, and returns the sentinel;
+                // the abort check then returns that sentinel from this
+                // function, as `Core::ToChar` does.
+                let v = self.emit_value(inner);
+                let opc = self.iconst(spec.opcode() as i64);
+                let call = self
+                    .b
+                    .ins()
+                    .call(self.int_conv_ref, &[self.ctx_ptr, opc, v]);
+                let r = self.b.inst_results(call)[0];
+                self.abort_check_after_call(r);
+                Emitted::Value(r)
+            }
             // `(sqrt x)` on a float32 elaborates to narrow(sqrt(widen x));
             // IEEE `f32` square root is that exact value (53 >= 2*24 + 2, so
             // the double rounding is innocuous), so emit `sqrtss` directly.
@@ -1037,6 +1105,16 @@ impl Emitter<'_, '_, '_> {
                     }
                     ConvOp::IntToF32 => {
                         let f = self.b.ins().fcvt_from_sint(types::F32, v);
+                        self.f32_to_word(f)
+                    }
+                    // `(float u64)` / `(float32 u64)`: the word holds the
+                    // value's bits, so an unsigned convert is exact (#821).
+                    ConvOp::U64ToF64 => {
+                        let f = self.b.ins().fcvt_from_uint(types::F64, v);
+                        self.as_i(f)
+                    }
+                    ConvOp::U64ToF32 => {
+                        let f = self.b.ins().fcvt_from_uint(types::F32, v);
                         self.f32_to_word(f)
                     }
                 })
@@ -2418,6 +2496,56 @@ impl Emitter<'_, '_, '_> {
         }
     }
 
+    /// Unsigned 64-bit arithmetic for `u64` operands (issue #821): the word
+    /// holds the value's bits, so the checked unsigned ops, unsigned division
+    /// and logical shifts are exact. Division by zero aborts exactly as for
+    /// int64; remainder and `mod` are the same unsigned operation.
+    fn u64_bin(&mut self, op: BinOp, x: Value, y: Value) -> Value {
+        use super::runtime::Ctx;
+        match op {
+            BinOp::Add => {
+                let (result, of) = self.b.ins().uadd_overflow(x, y);
+                self.set_ctx_flag(Ctx::OVERFLOW_OFFSET, of);
+                result
+            }
+            BinOp::Sub => {
+                let (result, of) = self.b.ins().usub_overflow(x, y);
+                self.set_ctx_flag(Ctx::OVERFLOW_OFFSET, of);
+                result
+            }
+            BinOp::Mul => {
+                let (result, of) = self.b.ins().umul_overflow(x, y);
+                self.set_ctx_flag(Ctx::OVERFLOW_OFFSET, of);
+                result
+            }
+            BinOp::Div | BinOp::Mod | BinOp::Rem => {
+                if self.iconst_value(y).is_none_or(|n| n == 0) {
+                    self.abort_if_zero_divisor(y);
+                }
+                // Unsigned division cannot overflow (y is non-zero here).
+                if matches!(op, BinOp::Div) {
+                    self.b.ins().udiv(x, y)
+                } else {
+                    self.b.ins().urem(x, y)
+                }
+            }
+            BinOp::BitAnd => self.b.ins().band(x, y),
+            BinOp::BitOr => self.b.ins().bor(x, y),
+            BinOp::BitXor => self.b.ins().bxor(x, y),
+            BinOp::Shl => {
+                let v = self.b.ins().ishl(x, y);
+                let back = self.b.ins().ushr(v, y);
+                let lost = self.b.ins().icmp(IntCC::NotEqual, back, x);
+                self.set_ctx_flag(Ctx::OVERFLOW_OFFSET, lost);
+                v
+            }
+            // A `u64` shifted right is a logical shift, whatever the sign of
+            // the count: the elaborator only emits a constant count in
+            // 1..=63, so Cranelift's shift-amount masking never engages.
+            BinOp::AShr => self.b.ins().ushr(x, y),
+        }
+    }
+
     // The verifier accepts ONLY endianness flags on `bitcast` — `trusted()`
     // (notrap|aligned) fails verification, which silently killed the native
     // edition of every function whose Core touches an i64<->f64 word cast
@@ -2631,6 +2759,8 @@ impl Emitter<'_, '_, '_> {
                 (ArrOp::Scale, NumKind::F32) => ins.fmul(x[0], x[1]),
                 (ArrOp::Fma, NumKind::F32) => ins.fma(x[0], x[1], x[2]),
                 (ArrOp::Neg, NumKind::F32) => ins.fneg(x[0]),
+                // Arrays of a sized width are refused at parse (#821).
+                (_, NumKind::U64) => unreachable!("no (array u64) exists"),
             }
         })
     }
@@ -2671,6 +2801,8 @@ impl Emitter<'_, '_, '_> {
             NumKind::I => (types::I64, types::I64X2),
             NumKind::F => (types::F64, types::F64X2),
             NumKind::F32 => unreachable!("handled above"),
+            // Arrays of a sized width are refused at parse (#821).
+            NumKind::U64 => unreachable!("no (array u64) exists"),
         };
 
         let mut min_len = self.b.ins().load(types::I64, trusted, base_out, 0);
@@ -2690,6 +2822,7 @@ impl Emitter<'_, '_, '_> {
                 NumKind::I => w,
                 NumKind::F => self.as_f(w),
                 NumKind::F32 => unreachable!("handled above"),
+                NumKind::U64 => unreachable!("no (array u64) exists"),
             };
             (sv, self.b.ins().splat(vty, sv))
         });
@@ -2896,6 +3029,8 @@ impl Emitter<'_, '_, '_> {
             NumKind::I => (types::I64, types::I64X2),
             NumKind::F => (types::F64, types::F64X2),
             NumKind::F32 => (types::F32, types::F32X4),
+            // Arrays of a sized width are refused at parse (#821).
+            NumKind::U64 => unreachable!("no (array u64) exists"),
         };
         // Element size in bytes and elements per vector iteration (four
         // 16-byte accumulators).
@@ -2920,6 +3055,7 @@ impl Emitter<'_, '_, '_> {
             NumKind::I => zero,
             NumKind::F => self.b.ins().f64const(0.0),
             NumKind::F32 => self.b.ins().f32const(0.0),
+            NumKind::U64 => unreachable!("no (array u64) exists"),
         };
         let zero_vec = self.b.ins().splat(vty, szero);
 
@@ -2956,6 +3092,7 @@ impl Emitter<'_, '_, '_> {
                     match kind {
                         NumKind::I => self.b.ins().imul(va, vb),
                         NumKind::F | NumKind::F32 => self.b.ins().fmul(va, vb),
+                        NumKind::U64 => unreachable!("no (array u64) exists"),
                     }
                 }
                 None => va,
@@ -2963,6 +3100,7 @@ impl Emitter<'_, '_, '_> {
             next.push(match kind {
                 NumKind::I => self.b.ins().iadd(*acc, term),
                 NumKind::F | NumKind::F32 => self.b.ins().fadd(*acc, term),
+                NumKind::U64 => unreachable!("no (array u64) exists"),
             });
         }
         let next_i = self.b.ins().iadd_imm_s(i, step);
@@ -2976,6 +3114,7 @@ impl Emitter<'_, '_, '_> {
         let add = |s: &mut Self, x: Value, y: Value| match kind {
             NumKind::I => s.b.ins().iadd(x, y),
             NumKind::F | NumKind::F32 => s.b.ins().fadd(x, y),
+            NumKind::U64 => unreachable!("no (array u64) exists"),
         };
         let p01 = add(self, accs[0], accs[1]);
         let p23 = add(self, accs[2], accs[3]);
@@ -3017,6 +3156,7 @@ impl Emitter<'_, '_, '_> {
                 match kind {
                     NumKind::I => self.b.ins().imul(sa, sb),
                     NumKind::F | NumKind::F32 => self.b.ins().fmul(sa, sb),
+                    NumKind::U64 => unreachable!("no (array u64) exists"),
                 }
             }
             None => sa,
@@ -3034,6 +3174,7 @@ impl Emitter<'_, '_, '_> {
             NumKind::I => run,
             NumKind::F => self.as_i(run),
             NumKind::F32 => self.f32_to_word(run),
+            NumKind::U64 => unreachable!("no (array u64) exists"),
         }
     }
 
@@ -3345,6 +3486,19 @@ fn int_cc(op: CmpOp) -> IntCC {
         CmpOp::Gt => IntCC::SignedGreaterThan,
         CmpOp::Le => IntCC::SignedLessThanOrEqual,
         CmpOp::Ge => IntCC::SignedGreaterThanOrEqual,
+        CmpOp::Eq => IntCC::Equal,
+        CmpOp::Ne => IntCC::NotEqual,
+    }
+}
+
+/// Unsigned comparison condition for `u64` operands (issue #821): the word
+/// holds the value's bits, so the unsigned conditions compare by value.
+fn uint_cc(op: CmpOp) -> IntCC {
+    match op {
+        CmpOp::Lt => IntCC::UnsignedLessThan,
+        CmpOp::Gt => IntCC::UnsignedGreaterThan,
+        CmpOp::Le => IntCC::UnsignedLessThanOrEqual,
+        CmpOp::Ge => IntCC::UnsignedGreaterThanOrEqual,
         CmpOp::Eq => IntCC::Equal,
         CmpOp::Ne => IntCC::NotEqual,
     }

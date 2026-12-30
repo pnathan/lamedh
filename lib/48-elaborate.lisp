@@ -1095,11 +1095,13 @@ or by a defdynamic form already elaborated in this call."
 ;; only on the programs the checker accepts.
 
 ;; A simple type keyword, as try_parse_ty_simple accepts it: one of the scalar
-;; names of Ty::parse, or (array T) with T simple.  Other names are not types
-;; here (`integer` is not one), so `(x integer)` is not a typed parameter.
+;; names of Ty::parse (the declared widths s8..u64 included, s64 = int64, and
+;; u8 the 8-bit integer type, #821), or (array T) with T simple.  Other names
+;; are not types here (`integer` is not one), so `(x integer)` is not a typed
+;; parameter.
 (defun $elab-simple-ty-p (x)
   (cond ((and x (symbolp x))
-         (if (member x '(int64 float64 float32 bool char u8 byte boxed)) t nil))
+         (if (member x '(int64 s64 float64 float32 bool char byte u8 s8 s16 u16 s32 u32 u64 boxed)) t nil))
         ((and (consp x) (eq (car x) 'array) (= ($elab-proper-length x) 2))
          ($elab-simple-ty-p (cadr x)))
         (t nil)))

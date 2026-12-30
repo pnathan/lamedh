@@ -110,6 +110,8 @@
 ;;;
 ;;;   int64 float64 float32 bool char symbol string any
 ;;;                                                 scalars (bare symbols)
+;;;   s8 u8 s16 u16 s32 u32 u64                     integers of a declared
+;;;                                                  width (#821; s64 = int64)
 ;;;   boxed                                         an opaque, compileable
 ;;;                                                  handle to any value (#476)
 ;;;   (tvar N)                                      type variable
@@ -201,7 +203,8 @@ HM-STRUCT-P (a provisional/forward-declared brand has no fields yet)."
 ;;; reserved set inside `Jit::declare_record`'s two-phase registration, so a
 ;;; field type outside it becomes a provisional empty record on BOTH sides.
 (def $hm-reserved-type-names
-  '(int64 float64 float32 bool char u8 byte symbol string any list array pair record))
+  '(int64 float64 float32 bool char s8 u8 s16 u16 s32 u32 s64 u64 byte symbol string
+    any list array pair record))
 
 ;;; ==========================================================================
 ;;; 2. Inference state: fresh variables, substitution, per-run memo tables.
@@ -347,7 +350,73 @@ HM-CHECK-CALLEE, where V is a fresh, definition-scoped variable."
 ;;; ==========================================================================
 
 (defun hm-scalar-p (ty)
-  (member ty '(int64 float64 float32 bool char symbol string any boxed)))
+  (member ty $hm-scalar-words))
+
+;;; Integers of a declared width (issue #821): the type words S8..U64 are
+;;; scalars of their own, in annotations and in DECLARE-TYPE!; S64 is INT64. A sized literal is its
+;;; type, an integer literal beside a sized operand takes its type (out of
+;;; range is a definition-time error), and a width unifies only with itself.
+(def $hm-sized-words '(s8 u8 s16 u16 s32 u32 u64))
+
+;;; The word lists of the kind tests below, built once.
+(def $hm-scalar-words (append $hm-sized-words '(int64 float64 float32 bool char symbol string any boxed)))
+(def $hm-numeric-words (append $hm-sized-words '(int64 float64 float32 char any)))
+(def $hm-non-list-words (append $hm-sized-words '(int64 float64 float32 bool char string symbol)))
+(def $hm-comparable-words (append $hm-sized-words '(int64 char float64 float32)))
+(def $hm-arith-words (append $hm-sized-words '(int64 float64 float32)))
+(def $hm-word-types (append $hm-sized-words '(int64 float64 float32 bool char boxed)))
+(def $hm-integer-words (append $hm-sized-words '(int64)))
+
+;;; The range of each width, as (WORD LO HI); HI -1 means no i64 upper bound
+;;; (U64 accepts every non-negative integer, and its max does not fit an
+;;; i64 literal, so it is spelled as a string below).
+(def $hm-sized-ranges
+  '((s8 -128 127) (u8 0 255) (s16 -32768 32767) (u16 0 65535)
+    (s32 -2147483648 2147483647) (u32 0 4294967295) (u64 0 -1)))
+
+(def $hm-u64-max-str "18446744073709551615")
+
+(defun hm-sized-word-p (w)
+  "W when W is a declared-width type word, else NIL."
+  (if (member w $hm-sized-words) w nil))
+
+(defun hm-first-sized (state tys)
+  "The declared width of the first of TYS that has one, else NIL."
+  (cond ((null tys) nil)
+        ((hm-sized-word-p (hm-walk state (car tys))) (hm-walk state (car tys)))
+        (t (hm-first-sized state (cdr tys)))))
+
+(defun hm-sized-range-str (w)
+  (let ((row (assoc w $hm-sized-ranges)))
+    (if (eq (caddr row) -1)
+        (concat "0..=" $hm-u64-max-str)
+        (concat (princ-to-string (cadr row)) "..=" (princ-to-string (caddr row))))))
+
+(defun hm-check-sized-lit! (w n op)
+  "Signal the definition-time error when integer literal N is out of range
+for the declared width W beside an operand of OP. Mirrors Cx::check_sized_lit."
+  (let ((row (assoc w $hm-sized-ranges)))
+    (if (and row (>= n (cadr row)) (or (eq (caddr row) -1) (<= n (caddr row))))
+        nil
+        (error (concat "`" (princ-to-string op) "`: integer literal "
+                       (princ-to-string n) " is out of range for "
+                       (princ-to-string w) " (" (hm-sized-range-str w) ")")))))
+
+;;; The `to-T`/`wrap-T`/`saturate-T` conversion builtins (issue #821):
+;;; TO-S8 .. SATURATE-S64, an alist HEAD -> result type (INT64 for the S64
+;;; targets, the width's word otherwise). Mirrors parse_int_conv_name plus
+;;; IntConvSpec::result_ty.
+(def $hm-int-conv-targets '(s8 u8 s16 u16 s32 u32 u64 s64))
+
+(def $hm-int-conv-table
+  (apply #'append
+         (mapcar (lambda (k)
+                   (mapcar (lambda (tg)
+                             (cons (intern (concat (princ-to-string k) "-"
+                                                   (princ-to-string tg)))
+                                   (if (eq tg 's64) 'int64 tg)))
+                           $hm-int-conv-targets))
+                 '(to wrap saturate))))
 
 ;;; Issue #476: a BOXED handle is inert cargo. Arithmetic and ordering
 ;;; comparison are meaningless on a handle word (it is a root-table index, and
@@ -477,7 +546,7 @@ of the trail. Mirrors Infer::rollback."
   (let ((w (hm-walk state ty)))
     (cond
       ((hm-tvar-p w) (hm-mark-numeric! state (cadr w)))
-      ((member w '(int64 float64 float32 char any)) nil)
+      ((member w $hm-numeric-words) nil)
       (t (error (concat "expected a number, got " (hm-type-name w)))))))
 
 (defun hm-absorb-any! (state ty)
@@ -1036,6 +1105,8 @@ application, the gradual reading pre-parametric code wrote)."
          ((eq form 'float32) 'float32)
          ((eq form 'bool) 'bool)
          ((eq form 'char) 'char)
+         ((hm-sized-word-p form) form)
+         ((eq form 's64) 'int64)
          ((eq form 'symbol) 'symbol)
          ((eq form 'string) 'string)
          ((eq form 'any) 'any)
@@ -1055,7 +1126,9 @@ application, the gradual reading pre-parametric code wrote)."
          ((and (eq head 'list) (= n 2))
           (list 'list (hm-parse-ty (cadr form) vars)))
          ((and (eq head 'array) (= n 2))
-          (list 'array (hm-parse-ty (cadr form) vars)))
+          ;; `(array u8)` is `(array char)`, as in an annotation (#821).
+          (let ((elem (hm-parse-ty (cadr form) vars)))
+            (list 'array (if (eq elem 'u8) 'char elem))))
          ((and (eq head 'pair) (= n 3))
           (list 'pair (hm-parse-ty (cadr form) vars)
                 (hm-parse-ty (caddr form) vars)))
@@ -1146,7 +1219,7 @@ or a bare TY. Mirrors parse_scheme_form -- the bound ids are canonical 0..n-1."
 (defun hm-known-non-list (w)
   "Ground types that can never be a list: a CONS onto one of these is a dotted
 pair, not a list extension. Mirrors Cx::known_non_list."
-  (or (member w '(int64 float64 float32 bool char string symbol))
+  (or (member w $hm-non-list-words)
       (member (hm-tag w) '(array struct variant -> record pair))))
 
 (defun hm-lookup (tyenv name)
@@ -1171,6 +1244,8 @@ rejected, exactly as the native codegen path rejects it."
     ((float32p expr) 'float32)
     ((and (numberp expr) (floatp expr)) 'float64)
     ((eq (integer-type expr) 's64) 'int64)
+    ;; A sized literal is its type (issue #821), in both modes.
+    (($sized-p expr) (integer-type expr))
     ((stringp expr) (if (hm-codegen-p state) (hm-unsupported-literal expr) 'string))
     ((charp expr) (if (hm-codegen-p state) (hm-unsupported-literal expr) 'char))
     ((symbolp expr) (hm-elab-symbol state tyenv expr))
@@ -1223,19 +1298,20 @@ NIL. One argument only. Mirrors lower_small_numeric in src/jit/elaboration.rs."
   (if (and (consp args) (null (cdr args)))
       (let ((x (car args)))
         (cond
-          ;; zerop/evenp/oddp are integer-only in the evaluator: pin to int64.
+          ;; zerop/evenp/oddp are integer-only in the evaluator: $INTEGER pins to
+          ;; int64, or to the operand's own declared width (#821).
           ((eq head 'zerop)
-           (list 'let-typed (list (list '$lower-arg 'int64 x)) (list '= '$lower-arg 0)))
+           (list 'let-typed (list (list '$lower-arg '$integer x)) (list '= '$lower-arg 0)))
           ((eq head 'plusp) (list '> x 0))
           ((eq head 'minusp) (list '< x 0))
           ((eq head 'onep) (list '= x 1))
           ((member head '(1+ add1)) (list '+ x 1))
           ((member head '(1- sub1)) (list '- x 1))
           ((eq head 'evenp)
-           (list 'let-typed (list (list '$lower-arg 'int64 x))
+           (list 'let-typed (list (list '$lower-arg '$integer x))
                  (list '= (list 'remainder '$lower-arg 2) 0)))
           ((eq head 'oddp)
-           (list 'let-typed (list (list '$lower-arg 'int64 x))
+           (list 'let-typed (list (list '$lower-arg '$integer x))
                  (list 'not (list '= (list 'remainder '$lower-arg 2) 0))))
           (t nil)))
       nil))
@@ -1278,22 +1354,44 @@ NIL. One argument only. Mirrors lower_small_numeric in src/jit/elaboration.rs."
     ((eq head 'record-with) (hm-elab-record-with state tyenv args))
     ((eq head 'append) (hm-elab-append state tyenv args))
     ((eq head 'concat) (hm-elab-mono-variadic state tyenv args 'string "concat"))
-    ((member head '(logand logior logxor gcd lcm))
+    ;; `logand`/`logior`/`logxor` of a sized operand are that width in
+    ;; checking mode too (issue #821); `gcd`/`lcm` stay int64.
+    ((member head '(logand logior logxor)) (hm-elab-bitwise state tyenv head args))
+    ((member head '(gcd lcm))
      (hm-elab-mono-variadic state tyenv args 'int64 "bitwise/gcd"))
     ((member head '(min max)) (hm-elab-min-max state tyenv args))
     ;; #425: a one-argument float intrinsic on a float32 is float32; on
     ;; anything else it is the declared (-> (any) float64) of 28-types.
     ((and (member head '(sqrt sin cos tan exp log)) (consp args) (null (cdr args)))
-     (if (eq (hm-walk state (hm-elab state tyenv (car args))) 'float32)
-         'float32
-         'float64))
+     (let ((ta (hm-walk state (hm-elab state tyenv (car args)))))
+       (cond
+         ((eq ta 'float32) 'float32)
+         ((hm-sized-word-p ta)
+          (error (concat "`" (princ-to-string head)
+                         "` expects a float or an int64, got " (princ-to-string ta))))
+         (t 'float64))))
     ((eq head 'quote) (hm-elab-quote state args))
     ((eq head 'cond) (hm-elab-cond state tyenv args))
     ((eq head 'case) (hm-elab-case-check state tyenv args))
     ((eq head 'variant-case) (hm-elab-variant-case state tyenv args))
     ((member head '(when unless)) (hm-elab-when state tyenv args))
     ((eq head 'setq) (hm-elab-setq-check state tyenv args))
+    ;; `to-T`/`wrap-T`/`saturate-T` of an int64 or sized operand (issue #821),
+    ;; in both modes. Mirrors Cx::elab_int_conv.
+    ((assoc head $hm-int-conv-table) (hm-elab-int-conv state tyenv head args))
     ((hm-elab-scoped-form state tyenv head args) 'any)
+    ;; The library's `abs` infers as int64 -> int64; an operand known to be
+    ;; another number keeps its own type.
+    ;; A compound operand is bound first, so that it is elaborated once.
+    ((and (eq head 'abs) (consp args) (null (cdr args)) (consp (car args)))
+     (hm-elab-let state tyenv
+                  (list (list (list '$abs-arg (car args))) (list head '$abs-arg))
+                  nil 'let))
+    ((and (eq head 'abs) (consp args) (null (cdr args)))
+     (let ((ta (hm-walk state (hm-elab state tyenv (car args)))))
+       (if (or (hm-sized-word-p ta) (member ta '(float64 float32)))
+           ta
+           (hm-elab-call state tyenv head args))))
     (t (hm-elab-call state tyenv head args))))
 
 ;;; ---- forms whose operands are not all code in the caller's scope (#793) ----
@@ -1656,11 +1754,17 @@ desugar_branch in src/jit/elaboration.rs."
     ((eq head 'case)
      (if (null args)
          (error "`case` needs a key")
+         ;; CASE compares with EQL and `=` converts: they agree when the key has
+         ;; the type of every datum, so the key is pinned to it (#821).
          (let* ((k (gensym))
+                (pin nil)
                 (eqk (lambda (d)
-                       (if (eq (integer-type d) 's64)
-                           (list '= k d)
-                           (error "`case`: only integer keys compile"))))
+                       (let ((ty (integer-type d)))
+                         (cond
+                           ((null ty) (error "`case`: only integer keys compile"))
+                           ((null pin) (setq pin ty))
+                           ((not (eq pin ty)) (error "`case`: keys of different types")))
+                         (list '= k d))))
                 (clauses
                  (mapcar (lambda (clause)
                            (if (not (consp clause))
@@ -1671,8 +1775,11 @@ desugar_branch in src/jit/elaboration.rs."
                                              (t (funcall eqk sel)))
                                        (if (null (cdr clause)) (list 'false) (cdr clause))))))
                          (cdr args))))
-           (list 'let (list (list k (car args)))
-                 (hm-desugar-branch 'cond clauses stmt)))))
+           (if pin
+               (list 'let-typed (list (list k pin (car args)))
+                     (hm-desugar-branch 'cond clauses stmt))
+               (list 'let (list (list k (car args)))
+                     (hm-desugar-branch 'cond clauses stmt))))))
     (t (error "hm-desugar-branch"))))
 
 (defun hm-print-limited (value limit)
@@ -1771,12 +1878,13 @@ too; `-` needs at least one operand. Mirrors Cx::elab_bin's checking path."
     ;; #530: an integer LITERAL meeting a float64 operand types as float64
     ;; (the evaluator promotes it with `as f64`); `+`/`*` at any arity, `-`
     ;; and `/` (alias `quotient`, BinOp::Div natively) only at arity 2, `mod`
-    ;; never. LITS is T while every operand so
-    ;; far is an int literal, so a later float64 operand re-types that prefix.
+    ;; never. LITS holds the operands
+    ;; so far while they are ALL int literals, so a later float64 or sized
+    ;; operand re-types that prefix.
     (t (let ((ty (hm-elab state tyenv (car args)))
              (coerces (or (member op '(+ *))
                           (and (member op '(- / quotient)) (= (length args) 2))))
-             (lits (hm-int-literal-p (car args)))
+             (lits (if (hm-int-literal-p (car args)) (list (car args)) nil))
              ;; Checking mode: some operand so far is ANY.
              (unknown nil))
          (hm-reject-boxed! state ty)
@@ -1784,13 +1892,27 @@ too; `-` needs at least one operand. Mirrors Cx::elab_bin's checking path."
                  (let ((tb (hm-elab state tyenv a)))
                    (hm-reject-boxed! state tb)
                    (cond
-                     ((not coerces) nil)
-                     ((and (hm-int-literal-p a) (hm-float-kind state ty))
+                     ((and coerces (hm-int-literal-p a) (hm-float-kind state ty))
                       (setq tb (hm-float-kind state ty)))
-                     ((and lits (hm-float-kind state tb))
-                      (setq ty (hm-float-kind state tb))))
-                   (setq lits (and lits (hm-int-literal-p a)
-                                   (not (hm-float-kind state tb))))
+                     ((and coerces lits (hm-float-kind state tb))
+                      (setq ty (hm-float-kind state tb)))
+                     ;; `mod` and `remainder` are integer operations of two
+                     ;; operands: a literal beside a sized one coerces (#821).
+                     ((not (or coerces (member op '(mod remainder rem)))) nil)
+                     ;; #821: an integer literal beside a sized operand takes
+                     ;; its type; out of range is a definition-time error.
+                     ((and (hm-int-literal-p a) (hm-sized-word-p (hm-walk state ty)))
+                      (hm-check-sized-lit! (hm-walk state ty) a op)
+                      (setq tb (hm-walk state ty)))
+                     ;; A prefix of int literals re-types as the sized type
+                     ;; the current operand carries.
+                     ((and lits (hm-sized-word-p (hm-walk state tb)))
+                      (mapc (lambda (n) (hm-check-sized-lit! (hm-walk state tb) n op)) lits)
+                      (setq ty (hm-walk state tb))))
+                   (setq lits (if (and lits (hm-int-literal-p a)
+                                      (not (hm-float-kind state tb)))
+                                  (append lits (list a))
+                                  nil))
                    (cond
                      ((and (not (hm-codegen-p state)) (hm-any-operand-p state ty tb))
                       (setq unknown t)
@@ -1811,9 +1933,14 @@ too; `-` needs at least one operand. Mirrors Cx::elab_bin's checking path."
                                   (error (concat "`" (princ-to-string op)
                                                  "` expects numeric operands, got "
                                                  (hm-type-name rt))))
-                                 ((and (eq op 'mod) (not (eq rt 'int64)))
+                                 ;; `mod`/`remainder` are integer-only; a
+                                 ;; declared width (u64's unsigned remainder
+                                 ;; included) is one.
+                                 ((and (eq op 'mod)
+                                       (not (member rt $hm-integer-words)))
                                   (error "`mod` is int64-only"))
-                                 ((and (member op '(remainder rem)) (not (eq rt 'int64)))
+                                 ((and (member op '(remainder rem))
+                                       (not (member rt $hm-integer-words)))
                                   (error "`remainder` is int64-only"))
                                  (t (setq ty rt))))
                              nil)))
@@ -1896,7 +2023,20 @@ non-comparable operand kinds are rejected as the evaluator would at runtime."
            (setq tb (hm-float-kind state ta)))
           ((and (hm-int-literal-p (car args)) (hm-float-kind state tb)
                 (hm-exact-float-literal-p (hm-float-kind state tb) (car args)))
-           (setq ta (hm-float-kind state tb))))
+           (setq ta (hm-float-kind state tb)))
+          ;; #821: an integer literal beside a sized operand takes its type.
+          ;; Out of range it is still compared, by value: well typed, but not
+          ;; compiled.
+          ((and (hm-int-literal-p (cadr args)) (hm-sized-word-p (hm-walk state ta)))
+           (if (hm-codegen-p state)
+               (hm-check-sized-lit! (hm-walk state ta) (cadr args) op)
+               nil)
+           (setq tb (hm-walk state ta)))
+          ((and (hm-int-literal-p (car args)) (hm-sized-word-p (hm-walk state tb)))
+           (if (hm-codegen-p state)
+               (hm-check-sized-lit! (hm-walk state tb) (car args) op)
+               nil)
+           (setq ta (hm-walk state tb))))
         ;; #476: refused BEFORE unify, so no comparison is ever typed over a
         ;; handle whose aliasing makes word equality wrong.
         (hm-reject-boxed! state ta)
@@ -1908,10 +2048,11 @@ non-comparable operand kinds are rejected as the evaluator would at runtime."
           ((not (hm-unifies-p state ta tb))
            (error (concat "`" (princ-to-string op) "` operands disagree")))
           ;; Codegen: the operand kind must RESOLVE to int64/char/float64
-          ;; (Ty::cmp_num) so the comparison node can be chosen.
+          ;; (Ty::cmp_num) so the comparison node can be chosen; a declared
+          ;; width compares its payload and is one too (issue #821).
           ((hm-codegen-p state)
            (let ((rt (hm-resolve-operand state ta op)))
-             (if (member rt '(int64 char float64 float32))
+             (if (member rt $hm-comparable-words)
                  'bool
                  (error (concat "`" (princ-to-string op)
                                 "` expects comparable operands, got "
@@ -2111,27 +2252,34 @@ Cx::elab_case_check."
 (defun hm-parse-annotation (state form)
   "Parse a LET-TYPED type ANNOTATION. Mirrors `src/jit/parse.rs`'s `parse_ty`,
 which is a deliberately different and much smaller grammar than the
-DECLARE-TYPE! one HM-PARSE-TY implements: a scalar keyword (`int64`,
-`float64`, `bool`, and `char`/`u8`/`byte` all naming the byte scalar), a
-registered struct name, the bare `array` keyword with the element type left as
-a fresh inference variable, or `(array T)` with the element pinned. Nothing
-else -- notably not `(list T)`, `string`, `symbol` or `any`, none of which the
-native annotation parser accepts."
+DECLARE-TYPE! one HM-PARSE-TY implements: a scalar keyword (`int64`/`s64`,
+`float64`, `float32`, `bool`, `char`/`byte` naming the byte scalar, and the
+declared widths `s8`..`u64` as types of their own, #821), a registered struct
+name, the bare `array` keyword with the element type left as a fresh
+inference variable, or `(array T)` with the element pinned (`(array u8)`
+keeps its meaning of `(array char)`). Nothing else -- notably not `(list T)`,
+`string`, `symbol` or `any`, none of which the native annotation parser
+accepts."
   (cond
     ((symbolp form)
      (cond
        ((eq form 'array) (list 'array (hm-fresh state)))
        ((hm-struct-p form) (list 'struct form))
-       ((eq form 'int64) 'int64)
+       ((member form '(int64 s64)) 'int64)
        ((eq form 'float64) 'float64)
        ((eq form 'float32) 'float32)
        ((eq form 'bool) 'bool)
-       ((member form '(char u8 byte)) 'char)
+       ((member form '(char byte)) 'char)
+       ((hm-sized-word-p form) form)
        ((eq form 'boxed) 'boxed)
        (t (error (concat "unknown type `" (princ-to-string form) "'")))))
     ((consp form)
      (if (and (eq (car form) 'array) (= (length form) 2))
-         (list 'array (hm-parse-annotation state (cadr form)))
+         (let ((elem (cadr form)))
+           (cond
+             ;; `(array u8)` keeps its meaning of `(array char)` (#821).
+             ((eq elem 'u8) (list 'array 'char))
+             (t (list 'array (hm-parse-annotation state elem)))))
          (error "type must be a scalar, struct, `array`, or `(array T)`")))
     (t (error "bad type annotation"))))
 
@@ -2155,9 +2303,13 @@ body is elaborated in statement mode (#513). Mirrors Cx::elab_let."
                       (init-env (if (eq form 'let) tyenv inner)))
                   (cond
                     ((and (= (length parts) 3) (symbolp (car parts)))
-                     (let ((d (hm-parse-annotation state (cadr parts)))
-                           (init-ty (hm-elab-init state init-env form i (car args)
-                                                  (caddr parts) (cdr args))))
+                     (let* ((integer (eq (cadr parts) '$integer))
+                            (d (if integer 'int64 (hm-parse-annotation state (cadr parts))))
+                            (init-ty (hm-elab-init state init-env form i (car args)
+                                                   (caddr parts) (cdr args))))
+                       (if (and integer (hm-sized-word-p (hm-walk state init-ty)))
+                           (setq d (hm-walk state init-ty))
+                           nil)
                        (if (or (member i widened) (hm-unifies-p state init-ty d))
                            (setq inner (cons (cons (car parts)
                                                    (if (member i widened) 'any d))
@@ -2272,7 +2424,7 @@ beside a float is that float (#530)."
   (if (null args)
       (error "`min`/`max` require at least one argument")
       (let ((ty (hm-elab state tyenv (car args)))
-            (lits (hm-int-literal-p (car args)))
+            (lits (if (hm-int-literal-p (car args)) (list (car args)) nil))
             (unknown nil))
         (hm-reject-boxed! state ty)
         (mapc (lambda (a)
@@ -2281,8 +2433,16 @@ beside a float is that float (#530)."
                   (cond
                     ((and (hm-int-literal-p a) (hm-float-kind state ty))
                      (setq tb ty))
-                    ((and lits (hm-float-kind state tb)) (setq ty tb)))
-                  (setq lits (and lits (hm-int-literal-p a)))
+                    ((and lits (hm-float-kind state tb)) (setq ty tb))
+                    ;; Beside a sized operand it takes that type (#821).
+                    ((and (hm-int-literal-p a) (hm-sized-word-p (hm-walk state ty)))
+                     (hm-check-sized-lit! (hm-walk state ty) a "min`/`max")
+                     (setq tb ty))
+                    ((and lits (hm-sized-word-p (hm-walk state tb)))
+                     (mapc (lambda (n) (hm-check-sized-lit! (hm-walk state tb) n "min`/`max"))
+                           lits)
+                     (setq ty tb)))
+                  (setq lits (if (and lits (hm-int-literal-p a)) (cons a lits) nil))
                   (cond
                     ((hm-any-operand-p state ty tb)
                      (setq unknown t)
@@ -3311,7 +3471,15 @@ internal concretization leak into the generalized scheme."
 ;;; hosts to that over the whole standard library.
 
 (defun hm-arith-kind-p (ty)
-  "Ty::as_num: the kinds arithmetic lowers to."
+  "Ty::as_num: the kinds arithmetic lowers to; a declared width rides the
+int64 word (u64 the unsigned one), so it is one too (issue #821)."
+  (if (member ty $hm-arith-words) t nil))
+
+(defun hm-array-elem-kind-p (ty)
+  "The array family's element kinds: int64/float64/float32 only. A declared
+width is NOT an array element (arrays of a width are refused at parse), so
+unlike HM-ARITH-KIND-P this excludes the sized words. Mirrors
+Cx::reduce_elem_kind's explicit match."
   (if (member ty '(int64 float64 float32)) t nil))
 
 (defun hm-resolve (state ty)
@@ -3324,7 +3492,7 @@ passes as-is, exactly as the native arm has it."
       ((hm-tvar-p w)
        (error (concat "cannot infer type (ambiguous: type variable ?"
                       (princ-to-string (cadr w)) " is unconstrained)")))
-      ((member w '(int64 float64 float32 bool char boxed)) w)
+      ((member w $hm-word-types) w)
       ((eq (hm-tag w) 'struct) w)
       ((eq (hm-tag w) 'array) (list 'array (hm-resolve state (cadr w))))
       ((eq w 'any)
@@ -3344,7 +3512,7 @@ symbol, or a string where the native wording is not a symbol: \"min/max\")."
 is_compileable, including its recursion into a struct's fields (read through
 the portable registry)."
   (cond
-    ((member ty '(int64 float64 float32 bool char boxed)) t)
+    ((member ty $hm-word-types) t)
     ((eq (hm-tag ty) 'array) (hm-compileable-ty-p (cadr ty)))
     ((eq (hm-tag ty) 'struct)
      (if (every (lambda (f) (hm-compileable-ty-p (cdr f)))
@@ -3386,10 +3554,13 @@ the portable registry)."
      (hm-elab-funary state tyenv head 'int64 args))
     ((eq head 'float) (hm-elab-float state tyenv args))
     ((eq head 'float32) (hm-elab-float32 state tyenv args))
-    ((member head '(logand logior logxor)) (hm-elab-bitwise state tyenv args))
+    ((member head '(logand logior logxor)) (hm-elab-bitwise state tyenv head args))
     ((eq head 'ash) (hm-elab-ash state tyenv args))
     ((eq head 'abs) (hm-elab-abs state tyenv args))
     ((member head '(min max)) (hm-elab-min-max-compiled state tyenv args))
+    ;; `to-T`/`wrap-T`/`saturate-T` of an int64 or sized operand (issue #821),
+    ;; in both modes. Mirrors Cx::elab_int_conv.
+    ((assoc head $hm-int-conv-table) (hm-elab-int-conv state tyenv head args))
     ((member head '(array-div! array-scale! array-fma! array-neg!))
      (hm-elab-array-op state tyenv head args))
     ((member head '(array-add array-sub array-mul))
@@ -3513,61 +3684,113 @@ result, overflow checks). Mirrors Cx::elab_expt."
                             (hm-type-name b) " and " (hm-type-name e))))))))
 
 (defun hm-elab-float (state tyenv args)
-  "`(float x)`: FLOAT64 on a float or an int; anything else -- including a
-still-free variable, which the native arm WALKs rather than resolves -- is not
-compileable. Mirrors Cx::elab_float."
+  "`(float x)`: FLOAT64 on a float, an int or a declared width (whose payload
+is the exact value, #821); anything else -- including a still-free variable,
+which the native arm WALKs rather than resolves -- is not compileable.
+Mirrors Cx::elab_float."
   (if (not (= (length args) 1))
       (error (concat "`float` expects 1 argument, got "
                      (princ-to-string (length args))))
       (let ((w (hm-walk state (hm-elab state tyenv (car args)))))
         (cond
-          ((eq w 'float64) 'float64)
-          ((eq w 'float32) 'float64)
-          ((eq w 'int64) 'float64)
-          (t (error (concat "`float` needs a concrete int64, float64 or float32 argument, got "
+          ((member w '(float64 float32 int64)) 'float64)
+          ((hm-sized-word-p w) 'float64)
+          (t (error (concat "`float` needs a concrete int64, float64, float32 or sized argument, got "
                             (hm-type-name w))))))))
 
 (defun hm-elab-float32 (state tyenv args)
-  "`(float32 x)` (#425): FLOAT32 on an int64, float64 or float32 argument;
-anything else, a still-free variable included, is not compileable. Mirrors
-Cx::elab_float32."
+  "`(float32 x)` (#425): FLOAT32 on an int64, float64, float32 or declared
+width argument; anything else, a still-free variable included, is not
+compileable. Mirrors Cx::elab_float32."
   (if (not (= (length args) 1))
       (error (concat "`float32` expects 1 argument, got "
                      (princ-to-string (length args))))
       (let ((w (hm-walk state (hm-elab state tyenv (car args)))))
-        (if (member w '(int64 float64 float32))
+        (if (member w $hm-arith-words)
             'float32
-            (error (concat "`float32` needs a concrete int64, float64 or float32 argument, got "
+            (error (concat "`float32` needs a concrete int64, float64, float32 or sized argument, got "
                            (hm-type-name w)))))))
 
-(defun hm-elab-bitwise (state tyenv args)
-  "`logand`/`logior`/`logxor`: every argument INT64, result INT64; zero
-arguments is the identity element. Mirrors Cx::elab_bitwise."
-  (progn
-    (mapc (lambda (a)
-            (if (hm-unifies-p state (hm-elab state tyenv a) 'int64)
-                nil
-                (error "bitwise op argument must be int64")))
-          args)
-    'int64))
+(defun hm-elab-bitwise (state tyenv head args)
+  "`logand`/`logior`/`logxor`: every argument INT64, or all of one declared
+width (issue #821) -- an integer literal beside a sized operand takes that
+type, out of range a definition-time error; zero arguments is the op's
+identity element, INT64. Used in BOTH modes: checking mode types the fold the
+same way. Mirrors Cx::elab_bitwise."
+  (if (null args)
+      'int64
+      (let ((tys (mapcar (lambda (a) (hm-elab state tyenv a)) args)))
+        (let ((st (hm-first-sized state tys)))
+          (if st
+              (progn
+                (mapc (lambda (p)
+                        (let ((a (car p)) (ty (cdr p)))
+                          (setq ty (if (hm-int-literal-p a)
+                                       (progn (hm-check-sized-lit! st a head) st)
+                                       ty))
+                          (handler-case (hm-unify! state ty st)
+                            (error (e)
+                              (error (concat "bitwise op argument must be "
+                                             (princ-to-string st) ": "
+                                             (error-message e)))))))
+                      (mapcar #'cons args tys))
+                st)
+              (progn
+                (mapc (lambda (ty)
+                        (handler-case (hm-unify! state ty 'int64)
+                          (error (e)
+                            (error (concat "bitwise op argument must be int64: "
+                                           (error-message e))))))
+                      tys)
+                'int64))))))
+
+(defun hm-elab-int-conv (state tyenv head args)
+  "`to-T`/`wrap-T`/`saturate-T` (issue #821): an int64 or sized operand (ANY
+too in checking mode) converts to the target's type -- INT64 for the S64
+targets, the width's word otherwise. Mirrors Cx::elab_int_conv."
+  (let ((spec (assoc head $hm-int-conv-table)))
+    (if (not (= (length args) 1))
+        (error (concat "`" (princ-to-string head) "` expects 1 argument, got "
+                       (princ-to-string (length args))))
+        (let ((ta (hm-elab state tyenv (car args))))
+          (if (or (member (hm-walk state ta) $hm-integer-words)
+                  ;; Its type is not known: only that it is a number.
+                  (and (not (hm-codegen-p state))
+                       (or (eq (hm-walk state ta) 'any) (hm-tvar-p (hm-walk state ta)))
+                       (progn (hm-require-numeric! state ta) t)))
+              (cdr spec)
+              (error (concat "`" (princ-to-string head)
+                             "` expects an integer operand, got "
+                             (hm-type-name (hm-walk state ta)))))))))
 
 (defun hm-elab-ash (state tyenv args)
   "`(ash n k)`: N is INT64 and K a compile-time integer constant in -63..63;
-any other shift stays interpreted. Mirrors Cx::elab_ash."
+a declared-width N shifts on its payload word and yields that width (the
+count is still a plain integer), any other shift stays interpreted. Mirrors
+Cx::elab_ash."
   (if (not (= (length args) 2))
       (error (concat "`ash` expects 2 arguments, got "
                      (princ-to-string (length args))))
-      (progn
-        (if (hm-unifies-p state (hm-elab state tyenv (car args)) 'int64)
-            nil
-            (error "`ash` value must be int64"))
-        (let ((k (cadr args)))
-          (cond
-            ((not (eq (integer-type k) 's64))
-             (error "`ash` shift must be a compile-time integer constant to compile"))
-            ((and (>= k -63) (<= k 63)) 'int64)
-            (t (error (concat "`ash` shift " (princ-to-string k)
-                              " outside the compilable range -63..=63"))))))))
+      (let ((tn (hm-elab state tyenv (car args))))
+        (if (hm-sized-word-p (hm-walk state tn))
+            (let ((k (cadr args)))
+              (cond
+                ((not (eq (integer-type k) 's64))
+                 (error "`ash` shift must be a compile-time integer constant to compile"))
+                ((and (>= k -63) (<= k 63) ) (hm-walk state tn))
+                (t (error (concat "`ash` shift " (princ-to-string k)
+                                  " outside the compilable range -63..=63")))))
+            (progn
+              (if (hm-unifies-p state tn 'int64)
+                  nil
+                  (error "`ash` value must be int64"))
+              (let ((k (cadr args)))
+                (cond
+                  ((not (eq (integer-type k) 's64))
+                   (error "`ash` shift must be a compile-time integer constant to compile"))
+                  ((and (>= k -63) (<= k 63)) 'int64)
+                  (t (error (concat "`ash` shift " (princ-to-string k)
+                                    " outside the compilable range -63..=63"))))))))))
 
 (defun hm-elab-abs (state tyenv args)
   "`(abs x)` over a RESOLVED int64/float64 operand. Mirrors Cx::elab_abs."
@@ -3590,6 +3813,15 @@ argument, reject boxed operands, unify each with the first, resolve."
       (error "compiled min/max needs at least 1 argument")
       (let ((tys (mapcar (lambda (a) (hm-elab state tyenv a)) args)))
         (mapc (lambda (ty) (hm-reject-boxed! state ty)) tys)
+        ;; An integer literal beside a sized operand takes its type (#821).
+        (let ((st (hm-first-sized state tys)))
+          (if st
+              (setq tys (mapcar (lambda (a ty)
+                                  (if (hm-int-literal-p a)
+                                      (progn (hm-check-sized-lit! st a "min`/`max") st)
+                                      ty))
+                                args tys))
+              nil))
         ;; #530: no literal coercion here -- min/max return the selected
         ;; argument unchanged ((max 0.5 1) is the integer 1), so say so.
         (mapc (lambda (ty)
@@ -3631,7 +3863,7 @@ Cx::elab_array_map2."
                          (error (e)
                            (error (concat "array op: cannot infer element type: "
                                           (error-message e)))))))
-               (if (hm-arith-kind-p et)
+               (if (hm-array-elem-kind-p et)
                    (list 'array et)
                    (error (concat "array op element type must resolve to int64, float64 or float32, got "
                                   (hm-type-name et))))))))))
@@ -3643,7 +3875,7 @@ wording of the native array ops."
               (error (e)
                 (error (concat "array op: cannot infer element type: "
                                (error-message e)))))))
-    (if (hm-arith-kind-p et)
+    (if (hm-array-elem-kind-p et)
         et
         (error (concat "array op element type must resolve to int64, float64 or float32, got "
                        (hm-type-name et))))))
@@ -3702,7 +3934,7 @@ Cx::reduce_elem_kind."
               (error (e)
                 (error (concat what ": cannot infer element type: "
                                (error-message e)))))))
-    (if (hm-arith-kind-p et)
+    (if (hm-array-elem-kind-p et)
         et
         (error (concat what " element type must resolve to int64, float64 or float32, got "
                        (hm-type-name et))))))
