@@ -65,6 +65,7 @@
 (declare-type! 'implode '(-> ((list any)) symbol))
 (declare-type! 'explode '(-> (symbol) (list symbol)))
 (declare-type! 'error-message '(-> (any) string))
+(declare-type! 'error-class '(-> (any) symbol))
 
 ;;; ---- math: known results, gradual arguments where ints coerce -------------
 

@@ -1,0 +1,344 @@
+//! Error classes (#815): kernel-raised errors carry a `ConditionClass`,
+//! `handler-case` clause heads naming a class match it, and `(error-class c)`
+//! returns it. Every failing program below runs in five ways — top level,
+//! a `(declare (no-compile))` defun, an auto-compiled defun, a `defun-typed`,
+//! and under `(with-fuel 1000000 ...)` — and must report the same class and
+//! the same message as before the change (baseline captured from a pre-change
+//! release build).
+
+mod test_helpers;
+use lamedh::{eval_all, eval_line, LispError};
+use test_helpers::env_with_stdlib;
+
+/// Run `(handler-case PROG (error (e) (list (error-class e) (error-message e))))`
+/// and return the printed result.
+fn catch(prog: &str, env: &lamedh::Shared<lamedh::environment::Environment>) -> String {
+    eval_line(
+        &format!("(handler-case {prog} (error (e) (list (error-class e) (error-message e))))"),
+        env,
+    )
+}
+
+/// The five ways to run a failing program; each must print the same
+/// `(CLASS "message")` pair.
+fn five_ways(setup: &str, prog: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    // 1. Top level, interpreted.
+    let env = env_with_stdlib();
+    eval_all(setup, &env).expect("setup failed");
+    out.push(catch(prog, &env));
+    // 2. A defun pinned to the tree-walker.
+    let env = env_with_stdlib();
+    eval_all(setup, &env).expect("setup failed");
+    eval_line(
+        &format!("(defun $p () (declare (no-compile)) {prog})"),
+        &env,
+    );
+    out.push(catch("($p)", &env));
+    // 3. An auto-compiled defun (typed fast path when it fits).
+    let env = env_with_stdlib();
+    eval_all(setup, &env).expect("setup failed");
+    eval_line(&format!("(defun $p () {prog})"), &env);
+    out.push(catch("($p)", &env));
+    // 4. Under a fuel budget.
+    let env = env_with_stdlib();
+    eval_all(setup, &env).expect("setup failed");
+    let inner = format!("(handler-case {prog} (error (e) (list (error-class e) (error-message e))))");
+    out.push(eval_line(&format!("(with-fuel 1000000 {inner})"), &env));
+    // 5. A second top-level run on a fresh world, to catch state leaks.
+    let env = env_with_stdlib();
+    eval_all(setup, &env).expect("setup failed");
+    out.push(catch(prog, &env));
+    out
+}
+
+/// defun-typed leg: TYPED-DEF defines a typed function, CALL calls it
+/// failing at runtime; returns the printed (class message) pair.
+fn typed_way(typed_def: &str, call: &str) -> String {
+    let env = env_with_stdlib();
+    eval_all(typed_def, &env).expect("typed def failed");
+    catch(call, &env)
+}
+
+/// One failing program: expected class, expected (pre-change) message, and
+/// the program text.
+struct Case {
+    class: &'static str,
+    message: &'static str,
+    prog: &'static str,
+}
+
+const CASES: &[Case] = &[
+    // type-error
+    Case { class: "TYPE-ERROR", message: "CAR: expected a list, got 5", prog: "(car 5)" },
+    Case { class: "TYPE-ERROR", message: "Not a function: 5", prog: "(5 1 2)" },
+    // arity-error
+    Case { class: "ARITY-ERROR", message: "G: expected 2 arguments, got 1",
+           prog: "(progn (defun g (x y) x) (g 1))" },
+    Case { class: "ARITY-ERROR", message: "$P: expected 1 argument, got 2",
+           prog: "(progn (defun $p (x) x) ($p 1 2))" },
+    // unbound-variable
+    Case { class: "UNBOUND-VARIABLE", message: "unbound variable: NO-SUCH-VAR", prog: "no-such-var" },
+    Case { class: "UNBOUND-VARIABLE", message: "unbound variable: UNDEFINED-FN", prog: "(undefined-fn 1)" },
+    // arithmetic-error
+    Case { class: "ARITHMETIC-ERROR", message: "Division by zero", prog: "(/ 1 0)" },
+    Case { class: "ARITHMETIC-ERROR", message: "exponentiation overflow", prog: "(expt 2 100)" },
+    // range-error
+    Case { class: "RANGE-ERROR", message: "aref/fetch: index 10 out of bounds (length 3)",
+           prog: "(fetch (array 3) 10)" },
+    Case { class: "RANGE-ERROR", message: "AREF/FETCH: index must be a non-negative integer, got -1",
+           prog: "(fetch (array 3) -1)" },
+    Case { class: "RANGE-ERROR", message: "CODE-CHAR: expected a non-negative integer, got -3",
+           prog: "(code-char -3)" },
+    // capability-denied (library envs have no capabilities granted)
+    Case { class: "CAPABILITY-DENIED", message: "capability denied: READ-FS (effective: ())",
+           prog: "(require-capability 'read-fs)" },
+    Case { class: "CAPABILITY-DENIED", message: "capability denied: SHELL (effective: ())",
+           prog: "(require-capability 'shell)" },
+    // resource-exhausted
+    Case { class: "RESOURCE-EXHAUSTED", message: "fuel exhausted (kernel step budget)",
+           prog: "(with-fuel 100 (for (i 1 100000) i))" },
+    // user-error
+    Case { class: "USER-ERROR", message: "boom", prog: "(error \"boom\")" },
+    Case { class: "USER-ERROR", message: "m", prog: "(error \"m\" '(1 2))" },
+];
+
+#[test]
+fn every_case_reports_its_class_and_unchanged_message_in_all_ways() {
+    for case in CASES {
+        let results = five_ways("", case.prog);
+        let expected = format!("({} {:?})", case.class, case.message);
+        for (i, r) in results.iter().enumerate() {
+            assert_eq!(
+                r, &expected,
+                "case {:?} way {} gave {:?}",
+                case.prog, i + 1, r
+            );
+        }
+    }
+}
+
+/// The recursion limit is the other RESOURCE-EXHAUSTED producer.
+#[test]
+fn recursion_limit_is_resource_exhausted() {
+    lamedh::with_large_stack(|| {
+        let results = five_ways("", "(progn (defun f (x) (1+ (f x))) (f 0))");
+        let expected_prefix = "(RESOURCE-EXHAUSTED \"recursion limit exceeded (10000 eval frames)";
+        for (i, r) in results.iter().enumerate() {
+            assert!(
+                r.starts_with(expected_prefix),
+                "way {} gave {:?}",
+                i + 1,
+                r
+            );
+        }
+    });
+}
+
+/// The defun-typed leg for the classes that fit the typed lattice.
+#[test]
+fn defun_typed_reports_the_same_class_and_message() {
+    let cases: &[(&str, &str, &str)] = &[
+        // (typed def, call, expected printed pair)
+        (
+            "(defun-typed ($p int64) ((x int64)) (/ x 0))",
+            "($p 1)",
+            "(ARITHMETIC-ERROR \"Division by zero\")",
+        ),
+        (
+            "(defun-typed ($p int64) ((x int64)) (mod x 0))",
+            "($p 5)",
+            "(ARITHMETIC-ERROR \"Division by zero\")",
+        ),
+        (
+            "(defun-typed ($p int64) ((x int64)) (fetch (array 3) x))",
+            "($p 10)",
+            "(RANGE-ERROR \"aref/fetch: index 10 out of bounds (length 3)\")",
+        ),
+        (
+            "(defun-typed ($p int64) ((x int64)) x)",
+            "($p 1 2)",
+            "(ARITY-ERROR \"$P: expected 1 argument, got 2\")",
+        ),
+    ];
+    for (def, call, expected) in cases {
+        assert_eq!(&typed_way(def, call), expected);
+    }
+}
+
+#[test]
+fn lisp_error_size_did_not_grow() {
+    // Before #815 the largest payload was Generic(String) = 24 bytes plus the
+    // tag: 32. Native(Box<NativeError>) is 8 bytes, so the size must stay 32.
+    assert_eq!(std::mem::size_of::<LispError>(), 32);
+}
+
+#[test]
+fn errorset_and_ignore_errors_trap_native_errors() {
+    lamedh::with_large_stack(|| {
+        let env = env_with_stdlib();
+        // errorset is a builtin: the form must be quoted to reach it unevaluated.
+        assert_eq!(eval_line("(errorset '(car 5))", &env), "()");
+        assert_eq!(eval_line("(errorset '(error \"x\"))", &env), "()");
+        assert_eq!(eval_line("(ignore-errors (car 5))", &env), "()");
+        // A successful errorset still returns (value).
+        assert_eq!(eval_line("(errorset '(+ 1 2))", &env), "(3)");
+    });
+}
+
+#[test]
+fn unwind_protect_cleanup_runs_and_class_survives() {
+    let env = env_with_stdlib();
+    let out = eval_line(
+        "(progn (defvar *clean* 0)
+                (handler-case
+                    (unwind-protect (car 5) (setq *clean* 99))
+                  (type-error (e) (list *clean* (error-class e)))))",
+        &env,
+    );
+    assert_eq!(out, "(99 TYPE-ERROR)");
+}
+
+#[test]
+fn restart_case_and_handler_bind_see_the_classed_condition() {
+    let env = env_with_stdlib();
+    // restart-case passes the unmatched error through with its class intact.
+    let out = eval_line(
+        "(handler-case (restart-case (car 5) (error (e) :handled))
+           (type-error (e) (list (error-class e) (error-message e))))",
+        &env,
+    );
+    assert_eq!(out, "(TYPE-ERROR \"CAR: expected a list, got 5\")");
+    // handler-bind's handlers receive the condition value; error-class works
+    // on it (the handler declines, so the error still propagates outward).
+    let out = eval_line(
+        "(progn (defvar *seen* nil)
+                (handler-case
+                    (handler-bind ((error (lambda (c) (setq *seen* (error-class c)))))
+                      (car 5))
+                  (type-error (e) *seen*)))",
+        &env,
+    );
+    assert_eq!(out, "TYPE-ERROR");
+}
+
+#[test]
+fn respawning_a_condition_keeps_its_class() {
+    let env = env_with_stdlib();
+    let out = eval_line(
+        "(handler-case (error (handler-case (car 5) (error (c) (error c))))
+           (type-error (e) (list (error-class e) (error-message e))))",
+        &env,
+    );
+    assert_eq!(out, "(TYPE-ERROR \"CAR: expected a list, got 5\")");
+}
+
+#[test]
+fn spawn_and_await_keep_the_class() {
+    let env = env_with_stdlib();
+    eval_all("(require 'guard)", &env).expect("guard");
+    let out = eval_line(
+        "(handler-case (await (spawn () (car 5)))
+           (type-error (e) (list (error-class e) (error-message e))))",
+        &env,
+    );
+    assert_eq!(
+        out,
+        "(TYPE-ERROR \"spawned child failed: CAR: expected a list, got 5\")"
+    );
+}
+
+#[test]
+fn a_record_named_type_error_still_matches_its_records() {
+    let env = env_with_stdlib();
+    eval_all(
+        "(require 'condensation)
+         (defrecord type-error (message string))",
+        &env,
+    )
+    .expect("record");
+    // The brand rule still wins for a signalled record of that brand.
+    let out = eval_line(
+        "(handler-case (error (make-type-error \"rec\"))
+           (type-error (c) 'record-clause)
+           (error (e) 'error-clause))",
+        &env,
+    );
+    assert_eq!(out, "RECORD-CLAUSE");
+    // A kernel type error still matches the class head.
+    let out = eval_line(
+        "(handler-case (car 5)
+           (type-error (e) (error-class e))
+           (error (e) 'error-clause))",
+        &env,
+    );
+    assert_eq!(out, "TYPE-ERROR");
+    // error-class of a signalled record is ().
+    let out = eval_line(
+        "(handler-case (error (make-type-error \"rec\")) (error (c) (error-class c)))",
+        &env,
+    );
+    assert_eq!(out, "()");
+}
+
+#[test]
+fn a_class_in_a_protocol_group_matches() {
+    let env = env_with_stdlib();
+    eval_all(
+        "(defprotocol io-problem)
+         (definstance io-problem ((c capability-denied)) bool t)",
+        &env,
+    )
+    .expect("protocol");
+    // The class is a protocol group key: handler-case with the protocol head
+    // catches a capability-denied condition.
+    let out = eval_line(
+        "(handler-case (require-capability 'read-fs)
+           (io-problem (c) 'io-caught)
+           (error (e) 'other))",
+        &env,
+    );
+    assert_eq!(out, "IO-CAUGHT");
+}
+
+#[test]
+fn unmatched_class_clause_propagates_to_the_outer_handler_with_class() {
+    let env = env_with_stdlib();
+    let out = eval_line(
+        "(handler-case
+           (handler-case (car 5) (range-error (e) 'inner))
+           (type-error (e) (list (error-class e) (error-message e))))",
+        &env,
+    );
+    assert_eq!(out, "(TYPE-ERROR \"CAR: expected a list, got 5\")");
+}
+
+#[test]
+fn uncaught_native_error_prints_the_same_text() {
+    let env = env_with_stdlib();
+    // Top-level eval of a native error displays exactly like the old Generic.
+    match lamedh::eval_str("(car 5)", &env) {
+        Err(e) => {
+            assert_eq!(e.to_string(), "Error: CAR: expected a list, got 5");
+            assert_eq!(e.class(), Some(lamedh::ConditionClass::TypeError));
+        }
+        other => panic!("expected error, got {other:?}"),
+    }
+    match lamedh::eval_str("(/ 1 0)", &env) {
+        Err(e) => {
+            assert_eq!(e.to_string(), "Error: Division by zero");
+            assert_eq!(e.class(), Some(lamedh::ConditionClass::ArithmeticError));
+        }
+        other => panic!("expected error, got {other:?}"),
+    }
+}
+
+#[test]
+fn error_class_of_non_error_is_a_type_error() {
+    let env = env_with_stdlib();
+    let out = eval_line(
+        "(handler-case (error-class 5) (type-error (e) (error-message e)))",
+        &env,
+    );
+    assert_eq!(out, "\"ERROR-CLASS: expected an error value, got 5\"");
+}

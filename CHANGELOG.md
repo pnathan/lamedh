@@ -1,5 +1,33 @@
 # v0.6.0 — unreleased
 
+- **Breaking: errors the kernel raises carry a class, and `handler-case` can
+  select by it (#815).** `LispError` gains a `Native(Box<NativeError>)`
+  variant beside `Generic` (which now means "unclassified");
+  `NativeError { class: ConditionClass, message }` with
+  `ConditionClass::{TypeError, ArityError, UnboundVariable, RangeError,
+  ArithmeticError, CapabilityDenied, ResourceExhausted, UserError}`, each
+  with a Lisp name (`TYPE-ERROR`, ...). `size_of::<LispError>()` is
+  unchanged and `Display` is byte-identical to `Generic` with the same
+  message. `ErrorObj` gains `class: Option<ConditionClass>`, set where a
+  handler binds the condition. **Breaking for Rust hosts** that match
+  `LispError` exhaustively or on `Generic`. The new builtin `(error-class c)`
+  returns the class symbol of a condition (`()` for an unclassified one and
+  for a signalled record). A `handler-case` clause head that is a class name
+  matches any condition of that class (a tag test); the record-brand and
+  protocol rules are unchanged, so a user record type named `type-error`
+  still matches its records. `$protocol-type-key` uses `error-class`, so
+  `(definstance io-problem ((c capability-denied)) bool t)` puts a class in a
+  protocol group. `(error "m")`/`(make-error ...)` are `USER-ERROR`;
+  `(error c)` keeps `c`'s class; `spawn`/`await` keep the class across the
+  thread boundary. **Breaking for programs** that define a protocol or
+  handler head with a class name — it now matches by class. Converted
+  producers: arity errors, unbound variables, capability denials, division
+  by zero and expt overflow, array/string index and code-char ranges,
+  `not a function` and the common "expected a number/list/array" type
+  errors, the recursion/stack/fuel limits; compiled (`defun`/`defun-typed`)
+  code reports strings that one mapping function classifies by comparing
+  with the constants that produce them.
+
 - **`condition-message`, `condition-data` and `condition-report` are
   protocols (#815).** An instance for a record type says what a signalled
   record of that type tells its handler. Without one they give what
