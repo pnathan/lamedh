@@ -621,10 +621,11 @@
 
 (def $k-gensyms 0)
 (def $k-pad (lambda (s) (if (< (string-length* s) 4) ($k-pad (concat "0" s)) s)))
+; The name has the mark of an uninterned symbol (gensymMark, Printer.lean).
 (def gensym (lambda ()
   (let ((n $k-gensyms))
     (setq $k-gensyms (+ n 1))
-    (intern (concat "G" ($k-pad (princ-to-string n)))))))
+    ($intern-exact (concat "gensym G" ($k-pad (princ-to-string n)))))))
 
 ;;; Strings.
 

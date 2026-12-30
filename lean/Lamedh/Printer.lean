@@ -288,6 +288,14 @@ def debugChar (c : Char) : String :=
 def debugString (s : String) : String :=
   "\"" ++ String.join (s.toList.map debugChar) ++ "\""
 
+/-- The mark that begins the name of an uninterned symbol, which `gensym` makes. It
+keeps that symbol apart from the interned one that prints alike. -/
+def gensymMark : String := "gensym "
+
+/-- The name of a symbol as a program sees it. -/
+def symbolText (x : String) : String :=
+  if x.startsWith gensymMark then (x.drop gensymMark.length).toString else x
+
 mutual
   def printValue : Nat → Store → Value → String
     | 0, _, _ => "..."
@@ -297,7 +305,7 @@ mutual
       | .char c => Datum.charText c
       | .float x => F64.toText x
       | .float32 x => F32.toText x
-      | .sym x => x
+      | .sym x => symbolText x
       | .nil => "()"
       | .loc l =>
         match s.cells l with

@@ -241,9 +241,9 @@ def lookup (s : Store) (ρ : Env) (x : Var) : Outcome :=
       | some (.env bs _) =>
         match nameGet n bs with
         | some v => .ok v s
-        | none => raise s!"unbound variable: {n}" s
-      | _ => raise s!"unbound variable: {n}" s
-    | none => raise s!"unbound variable: {n}" s
+        | none => raise s!"unbound variable: {symbolText n}" s
+      | _ => raise s!"unbound variable: {symbolText n}" s
+    | none => raise s!"unbound variable: {symbolText n}" s
 
 /-- Write `v` to a variable in `ρ` and return `v`. A global or dynamic
 cell that does not exist yet is created in the root frame. -/
@@ -350,8 +350,8 @@ def notAFunction (s : Store) (ρ : Env) (v : Value) : String :=
     match bound with
     | some (.closure ..) | some (.prim _) | some (.operative ..) | some (.wrapped _)
     | some (.unwrapped _) =>
-      s!"Not a function: the symbol {x} (pass the function it names with #'{x})"
-    | _ => s!"Not a function: the symbol {x}"
+      s!"Not a function: the symbol {symbolText x} (pass the function it names with #'{symbolText x})"
+    | _ => s!"Not a function: the symbol {symbolText x}"
   | _ => "Not a function: " ++ printValue (2 * s.nextFree + 2) s v
 
 /-! ## Lists of terms
@@ -813,7 +813,7 @@ def vauTerm (s : Store) (ps e : Value) (body : Term) : Term :=
     | _ => .error s!"vau {what}"
   let distinct (xs : List String) (t : Term) : Term :=
     match ParamTree.duplicate [] (xs.filter (· ≠ ignoreName)) with
-    | some x => errTerm s!"duplicate parameter {x} in vau parameter list"
+    | some x => errTerm s!"duplicate parameter {symbolText x} in vau parameter list"
     | none => t
   let made : Except String Term :=
     if ps matches .sym _ || !(ps == .nil || (consOf s ps).isSome) then do
@@ -966,7 +966,7 @@ def specialTerm (s : Store) (p : Payer) (rest : Bool) (tr free : Value → Term)
       | some (xs, r) =>
         some (p.names (listParts s (s.nextFree + 1) ps).1.length
           (match ParamTree.duplicate [] (xs ++ r.toList) with
-          | some x => errTerm s!"duplicate parameter {x} in lambda parameter list"
+          | some x => errTerm s!"duplicate parameter {symbolText x} in lambda parameter list"
           | none => lambdaTerm (dynamicNames s) xs r
               (sourced (if rest then p.restBody r (body forms) else body forms))))
       | none => some (malformed "LAMBDA")
@@ -1228,7 +1228,7 @@ def applyPrim (ev : Store → Env → Term → Outcome) (ρ : Env) (p : Prim) (v
       | some l =>
         match nameLookup s x (s.nextFree + 1) l with
         | some v => .ok v s
-        | none => raise s!"unbound variable: {x}" s
+        | none => raise s!"unbound variable: {symbolText x}" s
       | none => raise s!"ENVIRONMENT-LOOKUP: expected an environment, got {errVal s e}" s
     | [x, _] => raise s!"ENVIRONMENT-LOOKUP: expected a symbol, got {errVal s x}" s
     | _ => raise "environment-lookup requires exactly 2 arguments" s

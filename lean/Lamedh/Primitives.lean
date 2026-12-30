@@ -382,7 +382,7 @@ def subFloats32 : List (BitVec 32) → BitVec 32
 `NAME: expected a symbol or string, got X` otherwise. -/
 def flagName (upper : String) (s : Store) (v : Value) : Except String String :=
   match v with
-  | .sym x => .ok x
+  | .sym x => .ok (symbolText x)
   | .loc l =>
     match s.cells l with
     | some (.str x) => .ok x
@@ -922,7 +922,7 @@ def Measure.ofName : String → Option Measure
 /-- The bytes of the text that `v` names or holds, 0 for anything else. -/
 def textBytes (s : Store) (v : Value) : Nat :=
   match v with
-  | .sym x => x.utf8ByteSize
+  | .sym x => (symbolText x).utf8ByteSize
   | .loc l =>
     match s.cells l with
     | some (.str x) => x.utf8ByteSize
@@ -952,7 +952,7 @@ def treeLoop (s : Store) (limit : Nat) (tree : Bool) :
     if limit < n then n
     else match v with
       | .sym x =>
-        treeLoop s limit tree k todo inside (if tree then n + (blocks x.utf8ByteSize - 1) else n)
+        treeLoop s limit tree k todo inside (if tree then n + (blocks (symbolText x).utf8ByteSize - 1) else n)
       | .loc l =>
         match s.cells l with
         | some (.cons a d) => treeLoop s limit tree k (.inl a :: .inl d :: todo) inside (n + 1)
@@ -1127,7 +1127,7 @@ def KPrim.out (p : KPrim) (args : List Value) (s : Store) : KOut :=
   | .intern =>
     one "intern" fun v =>
       match v, strOf s v with
-      | .sym x, _ => .val (.sym x)
+      | .sym x, _ => .val (.sym (symbolText x))
       | _, some x =>
         -- `(intern "nil")` is a symbol, not the empty list, as in the reference.
         .val (.sym (Datum.upperString x))
@@ -1162,7 +1162,7 @@ def KPrim.out (p : KPrim) (args : List Value) (s : Store) : KOut :=
           if o == ParamTree.hidden then .renamed l (o ++ x) else .val (.loc l)
         | _ => .val (.loc l)
       | some v => .val v
-      | none => .fail s!"unbound variable: {x}"
+      | none => .fail s!"unbound variable: {symbolText x}"
     | _ => .fail "$operator takes a symbol and an environment"
   | .matchOperands =>
     match args with
@@ -1568,7 +1568,7 @@ def KPrim.out (p : KPrim) (args : List Value) (s : Store) : KOut :=
         | "INT64" => .newArray .int64 (Array.replicate n.toNat (.int 0))
         | "FLOAT64" => .newArray .float64 (Array.replicate n.toNat (.float (F64.zero false)))
         | "FLOAT32" => .newArray .float32 (Array.replicate n.toNat (.float32 (F32.zero false)))
-        | _ => .fail s!"TYPED-ARRAY: unknown element type '{t}, expected 'int64, 'float64 or 'float32"
+        | _ => .fail s!"TYPED-ARRAY: unknown element type '{symbolText t}, expected 'int64, 'float64 or 'float32"
     | [v, _] => .fail s!"TYPED-ARRAY: size must be a non-negative integer, got {errVal s v}"
     | _ => .fail "typed-array takes exactly two arguments (n elem-type)"
 
