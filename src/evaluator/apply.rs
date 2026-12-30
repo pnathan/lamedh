@@ -1105,12 +1105,13 @@ fn apply_unpriced(
 
             BuiltinFunc::ReadFileSectionBytes => {
                 // (read-file-section-bytes path offset len) — the raw bytes as
-                // an Array<Char> (the epic #253 byte-vector surface), no text
-                // decoding at all. Cross the boundary explicitly with
+                // a dense u8 array (the epic #253 byte-vector surface; a
+                // byte is a `u8`, not a Char, since #818), no text decoding
+                // at all. Cross the boundary explicitly with
                 // TEXT:UTF8->STRING / -LOSSY or feed a codec (issue #359).
                 require_read_fs(env)?;
                 let buf = read_file_section_bytes("READ-FILE-SECTION-BYTES", args)?;
-                bytes_to_char_array(buf)
+                bytes_to_array(buf)
             }
 
             BuiltinFunc::WriteFile => {
@@ -1977,26 +1978,15 @@ fn apply_unpriced(
                     }
                 };
                 let elem = match &args[1] {
-                    LispVal::Symbol(s) => match s.borrow().name.as_str() {
-                        "INT64" | "S64" => ElemTy::Int64,
-                        "FLOAT64" => ElemTy::Float64,
-                        "FLOAT32" => ElemTy::Float32,
-                        // Integers of a declared width (issue #821): one
-                        // 64-bit word per element, the payload of
-                        // `LispVal::as_sized`.
-                        other => match crate::sized::IntTy::ALL
-                            .into_iter()
-                            .find(|t| t.name() == other)
-                        {
-                            Some(t) => ElemTy::Sized(t),
-                            None => {
-                                return Err(crate::type_error(format!(
-                                    "TYPED-ARRAY: unknown element type '{other}', expected \
-                                     'int64, 'float64, 'float32 or a declared width ('s8 .. 'u64)"
-                                )));
-                            }
-                        },
-                    },
+                    LispVal::Symbol(s) => {
+                        let name = &s.borrow().name;
+                        ElemTy::from_name(name).ok_or_else(|| {
+                            crate::type_error(format!(
+                                "TYPED-ARRAY: unknown element type '{name}', expected \
+                                 'int64, 'float64, 'float32 or a declared width ('s8 .. 'u64)"
+                            ))
+                        })?
+                    }
                     other => {
                         return Err(crate::type_error(format!(
                             "TYPED-ARRAY: element type must be a symbol, got {}",
@@ -2852,7 +2842,7 @@ fn apply_record_type_op(
 /// read up to `len` bytes of `path` starting at byte `offset`, returning the
 /// raw bytes with no text decoding. The three surface builtins differ only in
 /// how they turn these bytes into a value — strict decode, explicit lossy
-/// decode, or the raw `Array<Char>` byte buffer — so the byte read lives here
+/// decode, or the raw byte array — so the byte read lives here
 /// once. `who` names the caller for error messages.
 fn read_file_section_bytes(who: &str, args: &[LispVal]) -> Result<Vec<u8>, LispError> {
     if args.len() != 3 {

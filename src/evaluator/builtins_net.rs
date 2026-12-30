@@ -691,7 +691,7 @@ pub(super) fn apply_net_op(
             let handle = expect_net_handle(args, 0, "udp-send-to*")?;
             let host = expect_string(args, 1, "udp-send-to*")?;
             let port = expect_port_number(args, 2, "udp-send-to*")?;
-            let bytes = get_char_array_bytes(&args[3], "udp-send-to*")?;
+            let bytes = get_byte_array(&args[3], "udp-send-to*")?;
             if !handle.is_open() {
                 return Err(closed_handle_error(env, "send-to", &handle.name));
             }
@@ -717,7 +717,7 @@ pub(super) fn apply_net_op(
                 ));
             }
             let handle = expect_net_handle(args, 0, "udp-send*")?;
-            let bytes = get_char_array_bytes(&args[1], "udp-send*")?;
+            let bytes = get_byte_array(&args[1], "udp-send*")?;
             if !handle.is_open() {
                 return Err(closed_handle_error(env, "send", &handle.name));
             }
@@ -767,7 +767,7 @@ pub(super) fn apply_net_op(
             // "truncated" -- documented here and in lib/39-udp.lisp; pass a
             // buffer larger than the expected payload to disambiguate.
             let possibly_truncated = n == maxlen && maxlen > 0;
-            let bytes_val = bytes_to_char_array(buf)?;
+            let bytes_val = bytes_to_array(buf)?;
             let peer_val = addr_to_triple(env, peer);
             let trunc_val = if possibly_truncated {
                 t()

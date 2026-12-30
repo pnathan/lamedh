@@ -13,7 +13,7 @@
 ;;; code-point classes back the case and class helpers (issue #519); on ASCII
 ;;; they agree exactly with the old A-Z/a-z/0-9 range checks. DIGIT-P and
 ;;; WHITESPACE-P stay ASCII: parsers and trimmers rely on their exact sets. The
-;;; explicit UTF-8 <-> Array<Char> boundary (STRING->UTF8, UTF8->STRING,
+;;; explicit UTF-8 <-> byte-array boundary (STRING->UTF8, UTF8->STRING,
 ;;; UTF8->STRING-LOSSY) lives in the TEXT module, lib/30-text.lisp — see its
 ;;; header for why that surface is namespaced instead of flat.
 ;;;
@@ -92,9 +92,17 @@ of range, rather than clamping."
 
 ;;; ---- char coercion -------------------------------------------------------
 
+;;; Hosts with sized integers (issue #821, e.g. the Rust host's u8 bytes)
+;;; are probed once at load: there TO-S64 exists.
+(def $sized-integers-p (errorset '(to-s64 0)))
+
 (defun char->code (c)
-  "Return the integer code point of C: accepts a char, a one-character string, or an integer."
-  (if (fixp c) c (char-code c)))
+  "Return the integer code point of C as a plain integer: accepts a char, a
+sized integer such as a u8 byte (on hosts that have them), a one-character
+string, or an integer."
+  (if (fixp c)
+      (if $sized-integers-p (to-s64 c) c)
+      (char-code c)))
 
 ;;; ---- char classification (accept string or code-point integer) -----------
 

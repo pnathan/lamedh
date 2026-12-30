@@ -1,12 +1,13 @@
-//! String <-> UTF-8 Array<Char> boundary (issue #254, epic #253): the
-//! kernel primitives STRING->UTF8*/UTF8->STRING*/UTF8->STRING-LOSSY* wrapped
-//! by lib/30-text.lisp's TEXT module.
+//! String <-> UTF-8 byte-array boundary (issue #254, epic #253; bytes are
+//! `u8` elements since #818): the kernel primitives
+//! STRING->UTF8*/UTF8->STRING*/UTF8->STRING-LOSSY* wrapped by lib/30-text.lisp's
+//! TEXT module.
 //!
 //! Coverage: exact byte-for-byte agreement with Rust's own UTF-8 encoding,
 //! round-trips across ASCII / multibyte / non-BMP / empty strings, strict
 //! vs. lossy invalid-UTF-8 handling, and — the #137 typed/JIT membrane
-//! acceptance criterion — that an Array<Char> the evaluator builds carries
-//! the exact same byte values a typed `(array char)` FETCH sees, across
+//! acceptance criterion — that an `(array char)` built from the same bytes
+//! FETCHes the exact same byte values a typed call sees, across
 //! every typed tier (compiled, deopt-interpreter, traced).
 
 use lamedh::environment::Environment;
@@ -36,7 +37,7 @@ fn string_to_utf8_matches_rust_encoding() {
     );
     for (i, b) in bytes.iter().enumerate() {
         let out = eval_line(
-            &format!("(char-code (fetch (string->utf8* \"café\") {i}))"),
+            &format!("(char->code (fetch (string->utf8* \"café\") {i}))"),
             &env,
         );
         assert_eq!(out, b.to_string(), "byte {i} of \"café\" mismatch");
@@ -133,7 +134,7 @@ fn evaluator_bytes_agree_with_typed_jit_array_char_membrane() {
     let env = Environment::with_stdlib();
     for (i, b) in bytes.iter().enumerate() {
         let out = eval_line(
-            &format!("(char-code (fetch (string->utf8* \"café\") {i}))"),
+            &format!("(char->code (fetch (string->utf8* \"café\") {i}))"),
             &env,
         );
         assert_eq!(out, b.to_string());

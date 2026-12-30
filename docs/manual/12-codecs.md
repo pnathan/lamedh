@@ -153,9 +153,10 @@ $ target/debug/lamedh -s "(progn (import json) (stringify (parse \"[1,2]\") :pre
 ## 12.2 Base64 and Hex
 
 `BASE64` (`lib/32-base64.lisp`) and `HEX` (`lib/33-hex.lisp`) both encode
-`Array<Char>` bytes (a byte is a `Char` **or** an integer 0–255, the
-Chapter 3 byte-array convention) to an ASCII `String`, and decode back to
-a fresh `Array<Char>` of the exact original bytes — every one of the 256
+byte-array bytes (a dense `u8` array, or an ordinary array whose
+elements are integers 0–255, `u8` values, or characters — the Chapter 3
+byte-array convention) to an ASCII `String`, and decode back to
+a fresh dense `u8` array of the exact original bytes — every one of the 256
 byte values, in every position, round-trips exactly.
 
 ```console
@@ -308,7 +309,7 @@ bare token when possible, else a quoted-string with `\` and `"` escaped.
   exact in `i64` range with an explicit overflow policy, `STRINGIFY`
   round-trips `Float` as `Float`. Strict, line/column-located errors;
   `:MAX-DEPTH` bounds nesting.
-- Base64/Hex: `Array<Char>` bytes↔ASCII `String`, every byte value
+- Base64/Hex: `u8`-array bytes↔ASCII `String`, every byte value
   round-trips exactly; explicit alphabet/padding/case policies; strict
   decode errors.
 - URL: two percent-encoders (path segment vs. query component), one

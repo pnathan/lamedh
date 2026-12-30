@@ -1,4 +1,4 @@
-;;; BASE64 module — Base64 encode/decode over Array<Char> bytes (issue #257,
+;;; BASE64 module — Base64 encode/decode over byte arrays (issue #257,
 ;;; epic #253).
 ;;;
 ;;; WHY A MODULE: like TEXT (#254) and PORTS (#255), this is a genuinely new
@@ -124,7 +124,7 @@ regardless of overall input size."
                              t acc)))))
 
 (defun encode (bytes &key (alphabet ':standard) (pad t))
-  "Encode BYTES (an Array<Char>, elements Char or integer 0-255) as a Base64
+  "Encode BYTES (a u8 array, or an array of bytes) as a Base64
 ASCII String. :ALPHABET is :STANDARD (default, RFC 4648 \"+/\") or :URL
 (RFC 4648 \"-_\"). :PAD (default T) controls whether trailing \"=\"
 padding is emitted."
@@ -190,7 +190,7 @@ small and fixed-size."
 
 (defun decode (s &key (alphabet ':standard) (pad t))
   "Decode S (a Base64 ASCII String, per :ALPHABET/:PAD — see ENCODE) into a
-fresh Array<Char> of the exact original bytes. Strict: rejects characters
+fresh byte array of the exact original bytes. Strict: rejects characters
 outside the alphabet, misplaced '=' padding, the wrong padding count, or an
 input length inconsistent with the padding policy — all named with position."
   (let* ((alph ($base64-alphabet-keyword alphabet))
@@ -216,10 +216,10 @@ input length inconsistent with the padding policy — all named with position."
                (error (concat "BASE64:DECODE: invalid input length " (princ-to-string n)
                               " (unpadded Base64 cannot leave a single leftover character)"))
                ()))))
-    (list->array (mapcar #'make-char
-                          ($base64-decode-acc
-                           ($base64-indices-acc core alph 0 ())
-                           ())))))
+    ($bytes-from-codes
+     ($base64-decode-acc
+      ($base64-indices-acc core alph 0 ())
+      ()))))
 
 )
 

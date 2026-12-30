@@ -266,7 +266,7 @@ not stack-safe for a large number of PIECES; this accumulator version is."
   (let ((c ($json-peek st)))
     (cond
       ((null c) ($json-error st "unterminated string"))
-      ((= c 34) (cons (text:utf8->string (list->array (mapcar #'make-char (reverse acc)))) ($json-advance1 st)))
+      ((= c 34) (cons (text:utf8->string (list->array (reverse acc))) ($json-advance1 st)))
       ((= c 92) ($json-parse-escape st acc))
       (t (if (< c 32)
              ($json-error st "control character in string must be escaped")
@@ -407,7 +407,7 @@ of the ASCII cases below)."
 
 (defun $json-stringify-string (s)
   (let ((content ($json-escape-codes-acc (mapcar #'char->code (array->list (text:string->utf8 s))) ())))
-    (text:utf8->string (list->array (mapcar #'make-char (cons 34 (append content (list 34))))))))
+    (text:utf8->string (list->array (cons 34 (append content (list 34)))))))
 
 (defun $json-stringify-float (v)
   ;; A float32 prints as `1.5f0`; JSON gets its shortest f32 digits, `1.5`.

@@ -24,7 +24,8 @@
 ;;; VERIFICATION IS ON BY DEFAULT. WRAP-CLIENT/CONNECT verify the peer
 ;;; certificate chain against the default root store (Mozilla's set, via
 ;;; webpki-roots) plus any :EXTRA-ROOTS you supply (PEM data, as a String
-;;; path -- READ-FS gated -- or an Array<Char> of raw bytes; this is also
+;;; path -- READ-FS gated -- or a byte array (a dense u8 array) of raw
+;;; bytes; this is also
 ;;; how a test harness trusts a throwaway self-signed CA) and checks the
 ;;; certificate against :HOSTNAME (also used for SNI).
 ;;;
@@ -38,7 +39,7 @@
 ;;; verification, no matter what it calls.
 ;;;
 ;;; SERVER-SIDE CERT/KEY are supplied the same way as :EXTRA-ROOTS above: a
-;;; String path (READ-FS gated) or an Array<Char> of raw PEM bytes.
+;;; String path (READ-FS gated) or a byte array of raw PEM bytes.
 ;;;
 ;;; FEATURE-OFF BEHAVIOR: this file loads unconditionally (like every other
 ;;; optional module) regardless of how the crate was built, so `(require
@@ -87,8 +88,8 @@ a handshake timeout) and returning a new PORTS port. Consumes PORT (it
 becomes CLOSED). :HOSTNAME is required -- used both for SNI and for
 certificate-chain hostname verification. :ALPN is a list of protocol-name
 Strings to offer (see ALPN-PROTOCOL for what was negotiated). :EXTRA-ROOTS
-is a list of PEM cert sources (String path, READ-FS gated, or Array<Char>
-bytes) trusted in addition to the default (webpki-roots) root store -- this
+is a list of PEM cert sources (String path, READ-FS gated, or a byte
+array) trusted in addition to the default (webpki-roots) root store -- this
 is how a test harness trusts a throwaway self-signed CA. Signals a
 structured error (`:CATEGORY` one of `:TLS-VERIFY-FAILED`/`:TLS-HANDSHAKE`/
 `:TLS-CONFIG`/`:TIMEOUT`/`:RESET`/...) on failure -- see the file header."
@@ -110,7 +111,7 @@ the host embedding this interpreter has separately opted in via
     "Wrap PORT -- an already-accepted TCP:ACCEPT PORT -- as a TLS server,
 performing the handshake now (blocking) and returning a new PORTS port.
 Consumes PORT (it becomes CLOSED). CERT and KEY are each a PEM source
-(String path, READ-FS gated, or Array<Char> bytes); CERT may be a full
+(String path, READ-FS gated, or a byte array); CERT may be a full
 chain (leaf first). :ALPN is a list of protocol-name Strings this server
 supports (see ALPN-PROTOCOL for what was negotiated with a given client).
 No client-certificate authentication is requested."
@@ -149,7 +150,7 @@ was negotiated (or none was offered)."
 
   (defun peer-certificates (port)
     "The peer's certificate chain on TLS PORT, leaf first, as a list of
-Array<Char> raw DER bytes -- or NIL if no certificates were presented (a
+byte arrays (dense u8 arrays) of raw DER bytes -- or NIL if no certificates were presented (a
 client with no client-cert auth requested, or the connection is not TLS).
 See the file header's PEER-CERTIFICATE DIAGNOSTICS note: no X.509 parser is
 part of this module, so these are opaque DER bytes, not parsed fields."

@@ -2109,7 +2109,7 @@ The classic Lisp 1.5 spelling.")
     (cons 'SEE-ALSO '(reverse))))
 
 ;;; ============================================================
-;;; TEXT MODULE: UTF-8 <-> Array<Char> (issue #254, epic #253)
+;;; TEXT MODULE: String <-> dense u8 array (issue #254, epic #253; #818: a byte is a u8, not a Char)
 ;;; ============================================================
 
 (register-doc 'text:string->utf8
@@ -2118,7 +2118,7 @@ The classic Lisp 1.5 spelling.")
     (cons 'TYPE 'function)
     (cons 'SYNTAX "(text:string->utf8 s)")
     (cons 'CATEGORY 'text)
-    (cons 'DESCRIPTION "Returns the exact UTF-8 bytes of string s as a fresh Array<Char> (an array whose every element is a Char byte 0-255). Never fails: every Lisp STRING is valid Unicode. Call qualified, or (import text) first to use STRING->UTF8 unqualified.")
+    (cons 'DESCRIPTION "Returns the exact UTF-8 bytes of string s as a fresh dense u8 array (a typed array whose element type is 'u8; every element is a u8 byte value, one u8 per element, printing like 104u8 -- not a Char). Never fails: every Lisp STRING is valid Unicode. Call qualified, or (import text) first to use STRING->UTF8 unqualified.")
     (cons 'EXAMPLES '(((array-length* (text:string->utf8 "hi")) 2)))
     (cons 'SEE-ALSO '(text:utf8->string text:utf8->string-lossy))))
 
@@ -2128,7 +2128,7 @@ The classic Lisp 1.5 spelling.")
     (cons 'TYPE 'function)
     (cons 'SYNTAX "(text:utf8->string bytes)")
     (cons 'CATEGORY 'text)
-    (cons 'DESCRIPTION "Decodes bytes (an Array<Char>) as UTF-8 and returns the resulting STRING. Strict: signals a descriptive error naming the offending byte offset if bytes is not well-formed UTF-8; use UTF8->STRING-LOSSY for replacement-character decoding instead.")
+    (cons 'DESCRIPTION "Decodes bytes (a dense u8 array, or an ordinary array whose elements are integers 0-255, u8 values, or characters) as UTF-8 and returns the resulting STRING. Strict: signals a descriptive error naming the offending byte offset if bytes is not well-formed UTF-8; use UTF8->STRING-LOSSY for replacement-character decoding instead.")
     (cons 'EXAMPLES '(((text:utf8->string (text:string->utf8 "hi")) "hi")))
     (cons 'SEE-ALSO '(text:string->utf8 text:utf8->string-lossy))))
 
@@ -2138,7 +2138,7 @@ The classic Lisp 1.5 spelling.")
     (cons 'TYPE 'function)
     (cons 'SYNTAX "(text:utf8->string-lossy bytes)")
     (cons 'CATEGORY 'text)
-    (cons 'DESCRIPTION "Decodes bytes (an Array<Char>) as UTF-8, substituting the Unicode replacement character (U+FFFD) for any invalid byte sequence instead of signalling an error.")
+    (cons 'DESCRIPTION "Decodes bytes (a dense u8 array, or an ordinary array whose elements are integers 0-255, u8 values, or characters) as UTF-8, substituting the Unicode replacement character (U+FFFD) for any invalid byte sequence instead of signalling an error.")
     (cons 'EXAMPLES '(((text:utf8->string-lossy (text:string->utf8 "hi")) "hi")))
     (cons 'SEE-ALSO '(text:string->utf8 text:utf8->string))))
 
@@ -2179,7 +2179,7 @@ The classic Lisp 1.5 spelling.")
     (cons 'TYPE 'function)
     (cons 'SYNTAX "(ports:open-input-bytes bytes)")
     (cons 'CATEGORY 'ports)
-    (cons 'DESCRIPTION "Opens a binary input port reading from a private copy of bytes (an Array<Char>). No capability required.")
+    (cons 'DESCRIPTION "Opens a binary input port reading from a private copy of bytes (a dense u8 array or an ordinary byte array). No capability required.")
     (cons 'EXAMPLES '(((ports:read-byte! (ports:open-input-bytes (list->array (list 65)))) 65)))
     (cons 'SEE-ALSO '(ports:open-output-bytes ports:output-contents))))
 
@@ -2198,7 +2198,7 @@ The classic Lisp 1.5 spelling.")
     (cons 'TYPE 'function)
     (cons 'SYNTAX "(ports:output-contents port)")
     (cons 'CATEGORY 'ports)
-    (cons 'DESCRIPTION "Returns the bytes written so far to an open-output-bytes port, as a fresh Array<Char>.")
+    (cons 'DESCRIPTION "Returns the bytes written so far to an open-output-bytes port, as a fresh dense u8 array.")
     (cons 'SEE-ALSO '(ports:open-output-bytes))))
 
 (register-doc 'ports:stdin
@@ -2243,7 +2243,7 @@ The classic Lisp 1.5 spelling.")
     (cons 'TYPE 'function)
     (cons 'SYNTAX "(ports:read-bytes! port n)")
     (cons 'CATEGORY 'ports)
-    (cons 'DESCRIPTION "Reads up to n bytes from port into a fresh Array<Char>. May be shorter than n (including empty) at EOF or on a partial read; never NIL.")
+    (cons 'DESCRIPTION "Reads up to n bytes from port into a fresh dense u8 array. May be shorter than n (including empty) at EOF or on a partial read; never NIL.")
     (cons 'SEE-ALSO '(ports:read-byte! ports:read-all-bytes!))))
 
 (register-doc 'ports:write-byte!
@@ -2252,7 +2252,7 @@ The classic Lisp 1.5 spelling.")
     (cons 'TYPE 'function)
     (cons 'SYNTAX "(ports:write-byte! port byte)")
     (cons 'CATEGORY 'ports)
-    (cons 'DESCRIPTION "Writes one byte (a Char or integer 0-255) to port.")
+    (cons 'DESCRIPTION "Writes one byte (a u8 value, character, or integer 0-255) to port.")
     (cons 'SEE-ALSO '(ports:write-bytes! ports:read-byte!))))
 
 (register-doc 'ports:write-bytes!
@@ -2261,7 +2261,7 @@ The classic Lisp 1.5 spelling.")
     (cons 'TYPE 'function)
     (cons 'SYNTAX "(ports:write-bytes! port bytes)")
     (cons 'CATEGORY 'ports)
-    (cons 'DESCRIPTION "Writes bytes (an Array<Char>) to port; returns the number of bytes actually written (may be less than the length of bytes on a partial write).")
+    (cons 'DESCRIPTION "Writes bytes (a dense u8 array or an ordinary byte array) to port; returns the number of bytes actually written (may be less than the length of bytes on a partial write).")
     (cons 'SEE-ALSO '(ports:write-byte! ports:read-bytes!))))
 
 (register-doc 'ports:flush!
@@ -2406,7 +2406,7 @@ The classic Lisp 1.5 spelling.")
     (cons 'TYPE 'function)
     (cons 'SYNTAX "(ports:read-all-bytes! port)")
     (cons 'CATEGORY 'ports)
-    (cons 'DESCRIPTION "Reads port to EOF, returning every remaining byte as a fresh Array<Char>.")
+    (cons 'DESCRIPTION "Reads port to EOF, returning every remaining byte as a fresh dense u8 array.")
     (cons 'SEE-ALSO '(ports:read-bytes!))))
 
 ;;; ============================================================
@@ -2419,7 +2419,7 @@ The classic Lisp 1.5 spelling.")
     (cons 'TYPE 'function)
     (cons 'SYNTAX "(base64:encode bytes &key (alphabet ':standard) (pad t))")
     (cons 'CATEGORY 'base64)
-    (cons 'DESCRIPTION "Encodes bytes (an Array<Char>, elements Char or integer 0-255) as a Base64 ASCII String. :alphabet is :standard (RFC 4648 \"+/\") or :url (RFC 4648 \"-_\"); :pad (default T) controls trailing \"=\" padding.")
+    (cons 'DESCRIPTION "Encodes bytes (a dense u8 array, or an ordinary array whose elements are characters, u8 values, or integers 0-255) as a Base64 ASCII String. :alphabet is :standard (RFC 4648 \"+/\") or :url (RFC 4648 \"-_\"); :pad (default T) controls trailing \"=\" padding.")
     (cons 'EXAMPLES '(((base64:encode (text:string->utf8 "foo")) "Zm9v")))
     (cons 'SEE-ALSO '(base64:decode hex:encode))))
 
@@ -2429,7 +2429,7 @@ The classic Lisp 1.5 spelling.")
     (cons 'TYPE 'function)
     (cons 'SYNTAX "(base64:decode s &key (alphabet ':standard) (pad t))")
     (cons 'CATEGORY 'base64)
-    (cons 'DESCRIPTION "Decodes s (a Base64 ASCII String, per :alphabet/:pad) into a fresh Array<Char> of the exact original bytes. Strict: invalid characters, misplaced/wrong-count padding, or a length inconsistent with the padding policy are named errors.")
+    (cons 'DESCRIPTION "Decodes s (a Base64 ASCII String, per :alphabet/:pad) into a fresh dense u8 array of the exact original bytes. Strict: invalid characters, misplaced/wrong-count padding, or a length inconsistent with the padding policy are named errors.")
     (cons 'EXAMPLES '(((array->list (base64:decode "Zm9v")) (102 111 111))))
     (cons 'SEE-ALSO '(base64:encode hex:decode))))
 
@@ -2443,7 +2443,7 @@ The classic Lisp 1.5 spelling.")
     (cons 'TYPE 'function)
     (cons 'SYNTAX "(hex:encode bytes &key (case ':lower))")
     (cons 'CATEGORY 'hex)
-    (cons 'DESCRIPTION "Encodes bytes (an Array<Char>, elements Char or integer 0-255) as a hexadecimal ASCII String, two digits per byte. :case is :lower (default) or :upper.")
+    (cons 'DESCRIPTION "Encodes bytes (a dense u8 array, or an ordinary array whose elements are characters, u8 values, or integers 0-255) as a hexadecimal ASCII String, two digits per byte. :case is :lower (default) or :upper.")
     (cons 'EXAMPLES '(((hex:encode (text:string->utf8 "AB")) "4142")))
     (cons 'SEE-ALSO '(hex:decode base64:encode))))
 
@@ -2453,7 +2453,7 @@ The classic Lisp 1.5 spelling.")
     (cons 'TYPE 'function)
     (cons 'SYNTAX "(hex:decode s)")
     (cons 'CATEGORY 'hex)
-    (cons 'DESCRIPTION "Decodes s (a hexadecimal ASCII String, case-insensitive) into a fresh Array<Char> of the exact original bytes. Strict: an odd-length input or a non-hex-digit character is a named error.")
+    (cons 'DESCRIPTION "Decodes s (a hexadecimal ASCII String, case-insensitive) into a fresh dense u8 array of the exact original bytes. Strict: an odd-length input or a non-hex-digit character is a named error.")
     (cons 'EXAMPLES '(((array->list (hex:decode "4142")) (65 66))))
     (cons 'SEE-ALSO '(hex:encode base64:decode))))
 
@@ -3443,7 +3443,7 @@ Grant the capability: --capability SHELL on the CLI, or (env.enable_feature \"SH
     (cons 'TYPE 'function)
     (cons 'SYNTAX "(read-file-section-bytes path offset len)")
     (cons 'CATEGORY 'filesystem)
-    (cons 'DESCRIPTION "Reads up to len bytes starting at byte offset from the file at path and returns them as an Array of bytes (Array<Char>), with no text decoding. Cross the text boundary yourself with TEXT:UTF8->STRING / TEXT:UTF8->STRING-LOSSY, or feed the bytes to a codec (BASE64, HEX, JSON, ...). Returns a shorter array if fewer than len bytes are available. Requires the READ-FS capability.")
+    (cons 'DESCRIPTION "Reads up to len bytes starting at byte offset from the file at path and returns them as a dense u8 array, with no text decoding. Cross the text boundary yourself with TEXT:UTF8->STRING / TEXT:UTF8->STRING-LOSSY, or feed the bytes to a codec (BASE64, HEX, JSON, ...). Returns a shorter array if fewer than len bytes are available. Requires the READ-FS capability.")
     (cons 'SEE-ALSO '(read-file-section read-file-section-lossy feature-enabled-p))))
 
 (register-doc 'write-file
@@ -3772,7 +3772,7 @@ Grant the capability: --capability SHELL on the CLI, or (env.enable_feature \"SH
     (cons 'TYPE 'function)
     (cons 'SYNTAX "(udp:send-to socket host port bytes)")
     (cons 'CATEGORY 'udp)
-    (cons 'DESCRIPTION "Sends bytes (an Array<Char>) as one datagram to host:port, returning the number of bytes sent. Requires the NET-CONNECT capability.")
+    (cons 'DESCRIPTION "Sends bytes (a dense u8 array or an ordinary byte array) as one datagram to host:port, returning the number of bytes sent. Requires the NET-CONNECT capability.")
     (cons 'SEE-ALSO '(udp:send udp:receive-from))))
 
 (register-doc 'udp:send
@@ -3790,7 +3790,7 @@ Grant the capability: --capability SHELL on the CLI, or (env.enable_feature \"SH
     (cons 'TYPE 'function)
     (cons 'SYNTAX "(udp:receive-from socket maxlen)")
     (cons 'CATEGORY 'udp)
-    (cons 'DESCRIPTION "Blocks for one datagram of at most maxlen bytes, returning (list bytes peer-address possibly-truncated-p). Datagram boundaries are preserved. possibly-truncated-p is T exactly when the received length equals maxlen, since plain std::net exposes no MSG_TRUNC indicator.")
+    (cons 'DESCRIPTION "Blocks for one datagram of at most maxlen bytes, returning (list bytes peer-address possibly-truncated-p), where bytes is a fresh dense u8 array. Datagram boundaries are preserved. possibly-truncated-p is T exactly when the received length equals maxlen, since plain std::net exposes no MSG_TRUNC indicator.")
     (cons 'SEE-ALSO '(udp:bind udp:send-to))))
 
 (register-doc 'udp:close!
@@ -3844,7 +3844,7 @@ Grant the capability: --capability SHELL on the CLI, or (env.enable_feature \"SH
     (cons 'TYPE 'function)
     (cons 'SYNTAX "(tls:connect host port &key connect-timeout-ms handshake-timeout-ms alpn extra-roots)")
     (cons 'CATEGORY 'tls)
-    (cons 'DESCRIPTION "tcp:connect + tls:wrap-client sugar: connects to host:port then TLS-wraps the result, :hostname defaulting to host (used for SNI and certificate verification). Verification is on by default against the default (webpki-roots) root store plus :extra-roots (a list of PEM sources: String paths, READ-FS-gated, or Array<Char> bytes). :handshake-timeout-ms bounds the handshake via the underlying TCP port's read/write timeouts. Returns an ordinary PORTS port.")
+    (cons 'DESCRIPTION "tcp:connect + tls:wrap-client sugar: connects to host:port then TLS-wraps the result, :hostname defaulting to host (used for SNI and certificate verification). Verification is on by default against the default (webpki-roots) root store plus :extra-roots (a list of PEM sources: String paths, READ-FS-gated, or byte arrays -- dense u8 or ordinary). :handshake-timeout-ms bounds the handshake via the underlying TCP port's read/write timeouts. Returns an ordinary PORTS port.")
     (cons 'SEE-ALSO '(tls:wrap-client tls:connect-insecure! tls:alpn-protocol tls:peer-certificates))))
 
 (register-doc 'tls:connect-insecure!
@@ -3880,7 +3880,7 @@ Grant the capability: --capability SHELL on the CLI, or (env.enable_feature \"SH
     (cons 'TYPE 'function)
     (cons 'SYNTAX "(tls:wrap-server port cert key &key alpn)")
     (cons 'CATEGORY 'tls)
-    (cons 'DESCRIPTION "Wraps port -- an already-accepted tcp:accept PORT -- as a TLS server, performing the handshake now (blocking). Consumes port (it becomes CLOSED); returns a new PORTS port. cert/key are each a PEM source (String path, READ-FS-gated, or Array<Char> bytes); cert may be a full chain, leaf first. No client-certificate authentication is requested.")
+    (cons 'DESCRIPTION "Wraps port -- an already-accepted tcp:accept PORT -- as a TLS server, performing the handshake now (blocking). Consumes port (it becomes CLOSED); returns a new PORTS port. cert/key are each a PEM source (String path, READ-FS-gated, or a byte array -- dense u8 or ordinary); cert may be a full chain, leaf first. No client-certificate authentication is requested.")
     (cons 'SEE-ALSO '(tls:wrap-client tcp:accept))))
 
 (register-doc 'tls:alpn-protocol
@@ -3898,7 +3898,7 @@ Grant the capability: --capability SHELL on the CLI, or (env.enable_feature \"SH
     (cons 'TYPE 'function)
     (cons 'SYNTAX "(tls:peer-certificates port)")
     (cons 'CATEGORY 'tls)
-    (cons 'DESCRIPTION "The peer's certificate chain on TLS port, leaf first, as a list of Array<Char> raw DER bytes -- or NIL if none presented. No X.509 parser is part of this dependency ruling, so these are opaque DER bytes, not parsed fields; see tls:peer-certificate-summary for structural (unparsed) data.")
+    (cons 'DESCRIPTION "The peer's certificate chain on TLS port, leaf first, as a list of dense u8 arrays of raw DER bytes -- or NIL if none presented. No X.509 parser is part of this dependency ruling, so these are opaque DER bytes, not parsed fields; see tls:peer-certificate-summary for structural (unparsed) data.")
     (cons 'SEE-ALSO '(tls:peer-certificate-summary))))
 
 (register-doc 'tls:peer-certificate-summary
@@ -3907,7 +3907,7 @@ Grant the capability: --capability SHELL on the CLI, or (env.enable_feature \"SH
     (cons 'TYPE 'function)
     (cons 'SYNTAX "(tls:peer-certificate-summary port)")
     (cons 'CATEGORY 'tls)
-    (cons 'DESCRIPTION "A structural summary alist for TLS port's peer certificate chain: ((:count . N) (:leaf-der-length . M) (:leaf-der . bytes)), or NIL if none presented. No parsed subject/issuer/expiry fields -- see tls:peer-certificates for the full raw DER chain.")
+    (cons 'DESCRIPTION "A structural summary alist for TLS port's peer certificate chain: ((:count . N) (:leaf-der-length . M) (:leaf-der . a dense u8 array)), or NIL if none presented. No parsed subject/issuer/expiry fields -- see tls:peer-certificates for the full raw DER chain.")
     (cons 'SEE-ALSO '(tls:peer-certificates))))
 
 (register-doc 'tls:sni-hostname
@@ -3925,7 +3925,7 @@ Grant the capability: --capability SHELL on the CLI, or (env.enable_feature \"SH
     (cons 'TYPE 'function)
     (cons 'SYNTAX "(http:request method url &key headers body connect-timeout-ms read-timeout-ms overall-timeout-ms max-redirects follow-redirects max-line-bytes max-header-count extra-roots)")
     (cons 'CATEGORY 'http)
-    (cons 'DESCRIPTION "Performs an HTTP/1.1 request. http:// always; https:// too when the net-tls cargo feature is compiled in (:extra-roots forwards to tls:connect for a private/throwaway CA) -- otherwise https:// is a structured :HTTPS-UNSUPPORTED error naming the net-tls feature (issue #365). Requires NET-CONNECT (via tcp:connect; HTTP adds no capability of its own). :HEADERS is an ordered (name . value) list (repeats preserved); :BODY is NIL, a String, an Array<Char>, or a readable PORTS port (streamed via chunked transfer-encoding). Follows 301/302/303/307/308 redirects by default, hop-capped, stripping credentials cross-origin, never crossing schemes silently. Returns a response alist whose :BODY is an UNREAD framing-aware body stream.")
+    (cons 'DESCRIPTION "Performs an HTTP/1.1 request. http:// always; https:// too when the net-tls cargo feature is compiled in (:extra-roots forwards to tls:connect for a private/throwaway CA) -- otherwise https:// is a structured :HTTPS-UNSUPPORTED error naming the net-tls feature (issue #365). Requires NET-CONNECT (via tcp:connect; HTTP adds no capability of its own). :HEADERS is an ordered (name . value) list (repeats preserved); :BODY is NIL, a String, a byte array (dense u8 or ordinary), or a readable PORTS port (streamed via chunked transfer-encoding). Follows 301/302/303/307/308 redirects by default, hop-capped, stripping credentials cross-origin, never crossing schemes silently. Returns a response alist whose :BODY is an UNREAD framing-aware body stream.")
     (cons 'SEE-ALSO '(http:get http:post http:response-status http:response-body http:collect-string))))
 
 (register-doc 'http:get
@@ -3970,7 +3970,7 @@ Grant the capability: --capability SHELL on the CLI, or (env.enable_feature \"SH
     (cons 'TYPE 'function)
     (cons 'SYNTAX "(http:stream-read! stream n)")
     (cons 'CATEGORY 'http)
-    (cons 'DESCRIPTION "Reads up to N bytes from an HTTP body stream, honoring its message framing -- never reads past this message's body. Returns a fresh Array<Char>, possibly shorter than N, empty exactly at the logical end of the body (mirrors ports:read-bytes!). Companions: http:stream-eof-p, http:stream-read-all!, http:stream-close! (closes the client connection; a no-op for a server request body).")
+    (cons 'DESCRIPTION "Reads up to N bytes from an HTTP body stream, honoring its message framing -- never reads past this message's body. Returns a fresh dense u8 array, possibly shorter than N, empty exactly at the logical end of the body (mirrors ports:read-bytes!). Companions: http:stream-eof-p, http:stream-read-all!, http:stream-close! (closes the client connection; a no-op for a server request body).")
     (cons 'SEE-ALSO '(http:stream-eof-p http:stream-close! http:collect-bytes ports:read-bytes!))))
 
 (register-doc 'http:collect-string
@@ -3979,7 +3979,7 @@ Grant the capability: --capability SHELL on the CLI, or (env.enable_feature \"SH
     (cons 'TYPE 'function)
     (cons 'SYNTAX "(http:collect-string stream &key max-bytes lossy)")
     (cons 'CATEGORY 'http)
-    (cons 'DESCRIPTION "Collects an HTTP body stream to its end (bounded: default 10 MiB, error past :MAX-BYTES -- never unbounded buffering) and decodes it as UTF-8 into a String (:LOSSY t for replacement characters instead of a strict decode error). Companions: http:collect-bytes (raw Array<Char>), http:collect-json (parses via json:parse).")
+    (cons 'DESCRIPTION "Collects an HTTP body stream to its end (bounded: default 10 MiB, error past :MAX-BYTES -- never unbounded buffering) and decodes it as UTF-8 into a String (:LOSSY t for replacement characters instead of a strict decode error). Companions: http:collect-bytes (raw dense u8 array), http:collect-json (parses via json:parse).")
     (cons 'SEE-ALSO '(http:collect-bytes http:collect-json http:stream-read! text:utf8->string))))
 
 (register-doc 'http:serve
@@ -3997,7 +3997,7 @@ Grant the capability: --capability SHELL on the CLI, or (env.enable_feature \"SH
     (cons 'TYPE 'function)
     (cons 'SYNTAX "(http:respond status &key headers body reason)")
     (cons 'CATEGORY 'http)
-    (cons 'DESCRIPTION "Builds a response alist for an http:serve handler: STATUS integer, :HEADERS an ordered (name . value) list, :BODY NIL/String/Array<Char>/readable PORTS port (a port streams out chunked; Content-Length is set automatically otherwise), :REASON defaulting to http:default-reason. The handler-side request accessors are http:request-method, -target, -path, -query, -headers, -header, -body (a streaming body, Content-Length and chunked framing both), -version, and -peer-addr.")
+    (cons 'DESCRIPTION "Builds a response alist for an http:serve handler: STATUS integer, :HEADERS an ordered (name . value) list, :BODY NIL/String/byte array (dense u8 or ordinary)/readable PORTS port (a port streams out chunked; Content-Length is set automatically otherwise), :REASON defaulting to http:default-reason. The handler-side request accessors are http:request-method, -target, -path, -query, -headers, -header, -body (a streaming body, Content-Length and chunked framing both), -version, and -peer-addr.")
     (cons 'SEE-ALSO '(http:serve http:default-reason http:request-body))))
 
 ;;; ============================================================
@@ -4191,7 +4191,7 @@ Grant the capability: --capability SHELL on the CLI, or (env.enable_feature \"SH
     (cons 'TYPE 'function)
     (cons 'SYNTAX "(os:random-bytes n)")
     (cons 'CATEGORY 'os)
-    (cons 'DESCRIPTION "N cryptographically secure random bytes from the OS entropy source (/dev/urandom on Linux) as a fresh Array<Char>. No capability required -- a read-only entropy source, not application data. Distinct from os:make-prng/os:prng-next's deterministic, explicitly-seeded generator.")
+    (cons 'DESCRIPTION "N cryptographically secure random bytes from the OS entropy source (/dev/urandom on Linux) as a fresh dense u8 array. No capability required -- a read-only entropy source, not application data. Distinct from os:make-prng/os:prng-next's deterministic, explicitly-seeded generator.")
     (cons 'SEE-ALSO '(os:make-prng))))
 
 (register-doc 'os:spawn
@@ -4359,7 +4359,7 @@ Grant the capability: --capability SHELL on the CLI, or (env.enable_feature \"SH
     string-capitalize string-reverse))
 
 (register-category 'text
-  "Explicit String <-> UTF-8 Array<Char> boundary (TEXT module, lib/30-text.lisp)"
+  "Explicit String <-> UTF-8 dense u8 array boundary (TEXT module, lib/30-text.lisp; #818)"
   '(text:string->utf8 text:utf8->string text:utf8->string-lossy))
 
 (register-category 'ports
@@ -4375,11 +4375,11 @@ Grant the capability: --capability SHELL on the CLI, or (env.enable_feature \"SH
     ports:read-all-bytes! ports:with-open-port))
 
 (register-category 'base64
-  "Base64 encode/decode over Array<Char> bytes (BASE64 module, lib/32-base64.lisp, issue #257)"
+  "Base64 encode/decode over u8-array bytes (BASE64 module, lib/32-base64.lisp, issue #257)"
   '(base64:encode base64:decode))
 
 (register-category 'hex
-  "Hexadecimal encode/decode over Array<Char> bytes (HEX module, lib/33-hex.lisp, issue #257)"
+  "Hexadecimal encode/decode over u8-array bytes (HEX module, lib/33-hex.lisp, issue #257)"
   '(hex:encode hex:decode))
 
 (register-category 'url

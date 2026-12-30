@@ -165,15 +165,11 @@ mod real {
         }
     }
 
-    fn bytes_to_char_array(bytes: Vec<u8>) -> LispVal {
-        let items: Vec<LispVal> = bytes.into_iter().map(LispVal::Char).collect();
-        LispVal::Array(Shared::new(SharedCell::new(items)))
-    }
-
     /// A cert/key/root *source* argument: a `String` path (read under
-    /// `READ-FS`) or an `Array<Char>` of raw bytes -- issue #365's "supplied
-    /// as String paths or byte arrays under the corresponding
-    /// filesystem/resource capabilities".
+    /// `READ-FS`) or a byte array (a dense u8 array, or an ordinary array
+    /// of bytes) of raw bytes -- issue #365's "supplied as String paths or
+    /// byte arrays under the corresponding filesystem/resource
+    /// capabilities"; #818: a byte is a `u8`, not a Char.
     fn source_bytes(
         env: &Shared<Environment>,
         v: &LispVal,
@@ -185,7 +181,7 @@ mod real {
                 std::fs::read(path.as_str())
                     .map_err(|e| tls_error(env, who, "OTHER", &format!("reading {path:?}: {e}")))
             }
-            LispVal::Array(_) => get_char_array_bytes(v, who),
+            LispVal::Array(_) | LispVal::TypedArray(_) => get_byte_array(v, who),
             other => Err(crate::type_error(format!(
                 "{}: expected a string path or byte array, got {}",
                 who.to_uppercase(),
@@ -639,7 +635,7 @@ mod real {
             Some(list) => {
                 let mut out = LispVal::Nil;
                 for der in list.into_iter().rev() {
-                    out = LispVal::cons(bytes_to_char_array(der), out);
+                    out = LispVal::cons(bytes_to_array(der)?, out);
                 }
                 out
             }
@@ -673,7 +669,7 @@ mod real {
                     pair(":COUNT", LispVal::Number(count)),
                     cons(
                         pair(":LEAF-DER-LENGTH", LispVal::Number(leaf_len)),
-                        cons(pair(":LEAF-DER", bytes_to_char_array(leaf)), LispVal::Nil),
+                        cons(pair(":LEAF-DER", bytes_to_array(leaf)?), LispVal::Nil),
                     ),
                 )
             }

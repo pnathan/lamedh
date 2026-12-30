@@ -1,4 +1,4 @@
-;;; HEX module — hexadecimal encode/decode over Array<Char> bytes (issue
+;;; HEX module — hexadecimal encode/decode over byte arrays (issue
 ;;; #257, epic #253).
 ;;;
 ;;; WHY A MODULE / WHY PURE LISP: see lib/32-base64.lisp's header — same
@@ -51,7 +51,7 @@ CASE."
                               (cons ($hex-digit-code (/ (car bytes) 16) case) acc)))))
 
 (defun encode (bytes &key (case ':lower))
-  "Encode BYTES (an Array<Char>, elements Char or integer 0-255) as a
+  "Encode BYTES (a u8 array, or an array of bytes) as a
 lowercase (default) or uppercase (:CASE :UPPER) hexadecimal ASCII String,
 two digits per byte."
   (if (or (eq case ':lower) (eq case ':upper))
@@ -77,14 +77,14 @@ two digits per byte."
 
 (defun decode (s)
   "Decode S (a hexadecimal ASCII String, case-insensitive) into a fresh
-Array<Char> of the exact original bytes. Strict: an odd-length input or any
+byte array of the exact original bytes. Strict: an odd-length input or any
 non-hex-digit character is an error naming the offending position."
   (let* ((codes (mapcar #'char->code (array->list (text:string->utf8 s))))
          (n (list-length* codes)))
     (if (/= (mod n 2) 0)
         (error (concat "HEX:DECODE: odd input length " (princ-to-string n)
                        " (hex input must have an even number of digits)"))
-        (list->array (mapcar #'make-char ($hex-decode-acc codes 0 ()))))))
+        ($bytes-from-codes ($hex-decode-acc codes 0 ())))))
 
 )
 

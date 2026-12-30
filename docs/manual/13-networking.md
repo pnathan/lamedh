@@ -302,8 +302,8 @@ decoding is an explicit UTF-8 step (`collect-string`, strict by default,
 `:lossy t` for replacement characters), and `collect-json` composes with
 `json:parse` (Chapter 12) rather than being an HTTP primitive.
 
-Request bodies: `:body` is `NIL`, a String, an `Array<Char>`, or a
-readable `PORTS` port — the port case streams out via chunked
+Request bodies: `:body` is `NIL`, a String, a byte array (dense `u8` or
+ordinary), or a readable `PORTS` port — the port case streams out via chunked
 transfer-encoding. The client always sends `Connection: close` (no
 connection reuse; every hop is a fresh connection), adds `Host`
 (with the port iff non-default) and `Content-Length`/`Transfer-Encoding`
@@ -355,7 +355,7 @@ The handler receives a request alist (`http:request-method`, `-path`,
 same framing awareness as the client's, `Content-Length` and chunked
 alike — `-version`, `-peer-addr`, `-target`) and returns a response built
 with `http:respond` (status, `:headers`, `:body` as `NIL`/String/
-`Array<Char>`/readable port — the port case streams out chunked;
+byte array (dense `u8` or ordinary)/readable port — the port case streams out chunked;
 `Content-Length` is set automatically otherwise).
 
 `examples/http-server/main.lisp` builds a fuller service on this handler
@@ -457,8 +457,8 @@ TLS
 Verification is on by default: the certificate chain is checked against the
 default root store (Mozilla's set, via `webpki-roots`) plus any
 `:extra-roots` you supply — each a PEM source, a String path (`READ-FS`
-capability, checked the same way `read-file` is) or an `Array<Char>` of raw
-bytes — trusted in addition to the default store; this is also how a test
+capability, checked the same way `read-file` is) or a byte array (dense
+`u8` or ordinary) of raw bytes — trusted in addition to the default store; this is also how a test
 harness trusts a throwaway self-signed CA. The certificate is checked
 against `:hostname`, which doubles as the SNI server name sent during the
 handshake. A verification failure signals a structured `:CATEGORY
@@ -491,7 +491,7 @@ ALPN and peer-certificate diagnostics:
 ```lisp
 ; doc-test: skip
 (tls:alpn-protocol port)              ; => "http/1.1", or NIL if none negotiated
-(tls:peer-certificates port)          ; => list of Array<Char> DER, leaf first, or NIL
+(tls:peer-certificates port)          ; => list of dense u8-array DER, leaf first, or NIL
 (tls:peer-certificate-summary port)   ; => ((:count . 1) (:leaf-der-length . 851) (:leaf-der . #<array>))
 (tls:sni-hostname port)               ; => the SNI a client offered, server-side only
 ```

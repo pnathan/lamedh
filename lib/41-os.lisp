@@ -204,8 +204,9 @@ value) where VALUE is a float in [0.0, 1.0)."
 
   (defun random-bytes (n)
     "N cryptographically secure random bytes (from the OS entropy source,
-/dev/urandom on Linux) as a fresh Array<Char>. No capability required (a
-read-only entropy source, not application data)."
+/dev/urandom on Linux) as a fresh byte array (a dense u8 array on this
+host). No capability required (a read-only entropy source, not
+application data)."
     (os-random-bytes* n))
 
   ;; ── Process spawn / control ──────────────────────────────────────

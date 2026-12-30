@@ -59,7 +59,7 @@ add (require 'json) or run with --library json`. See
 | `27-modules.lisp` | `DEFMODULE`, `WITH-MODULE`, `IMPORT` |
 | `28-types.lisp` | Declared type table |
 | `29-protocols.lisp` | Typed protocols: `DEFPROTOCOL`, `DEFINSTANCE`, conformance; part of the Prelude |
-| `30-text.lisp` | UTF-8 ↔ `Array<Char>` (`TEXT` module) |
+| `30-text.lisp` | UTF-8 ↔ dense `u8` array (`TEXT` module) |
 | `31-ports.lisp` | `PORTS` byte-stream module |
 | `32-base64.lisp` | Base64 codec |
 | `33-hex.lisp` | Hex codec |

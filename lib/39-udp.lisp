@@ -49,10 +49,10 @@ without repeating the address on every call. Requires NET-CONNECT."
     (udp-connect* socket host port))
 
   (defun send-to (socket host port bytes)
-    "Send BYTES (an Array<Char>, elements Char or integer 0-255 -- see
-lib/31-ports.lisp's byte convention; use TEXT:STRING->UTF8 for a String) as
-one datagram to HOST:PORT, returning the number of bytes sent. Requires
-NET-CONNECT."
+    "Send BYTES (a u8 array, or an ordinary array whose elements are bytes:
+u8 values, chars or integers 0-255 -- see lib/31-ports.lisp's byte
+convention; use TEXT:STRING->UTF8 for a String) as one datagram to
+HOST:PORT, returning the number of bytes sent. Requires NET-CONNECT."
     (udp-send-to* socket host port bytes))
 
   (defun send (socket bytes)
@@ -62,7 +62,8 @@ returning the number of bytes sent."
 
   (defun receive-from (socket maxlen)
     "Block for one datagram of at most MAXLEN bytes, returning a 3-element
-list (bytes peer-address possibly-truncated-p): BYTES is an Array<Char> of
+list (bytes peer-address possibly-truncated-p): BYTES is a byte array (a
+dense u8 array on this host) of
 the received payload (possibly shorter than MAXLEN -- datagram boundaries
 are preserved, never coalesced with another datagram), PEER-ADDRESS is a
 NET:ADDRESS, and POSSIBLY-TRUNCATED-P is true exactly when (= (length

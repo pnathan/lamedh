@@ -632,10 +632,10 @@ fn new_sandboxed_has_no_port_capabilities_by_default() {
 // ── Miscellaneous kernel-level checks (Rust-side, via eval_str) ─────────
 
 #[test]
-fn read_bytes_element_type_is_char_like_string_to_utf8() {
+fn read_bytes_element_type_is_u8_like_string_to_utf8() {
     let env = env_with_ports();
-    // read-bytes!/read-all-bytes! should produce arrays usable directly by
-    // GET-CHAR-ARRAY-BYTES (the same helper WRITE-BYTES*/TEXT use) — i.e.
+    // read-bytes!/read-all-bytes! should produce byte arrays usable directly
+    // by GET-BYTE-ARRAY (the same helper WRITE-BYTES*/TEXT use) — i.e.
     // round-trip through write-bytes! again without conversion.
     let result = eval_str(
         "(with-open-port (op (open-output-bytes))

@@ -8,9 +8,9 @@
 ;;; `(import ports)` to bind the unqualified names.
 ;;;
 ;;; MODEL (fixed by the epic; see issue #255): ports move BYTES, never
-;;; implicit text. Reading/writing is Array<Char> (a byte at the Lisp
-;;; surface is a Char OR an integer 0-255 — see
-;;; src/evaluator/builtins_core.rs's GET-CHAR-ARRAY-BYTES) or single
+;;; implicit text. Reading/writing is a byte array (a dense u8 array on
+;;; this host; a byte in an ordinary array is a u8, a Char OR an integer
+;;; 0-255 — see src/evaluator/builtins_core.rs's GET-BYTE-ARRAY) or single
 ;;; integers/Chars for one byte at a time. Text crosses the boundary only
 ;;; through the explicit TEXT module (lib/30-text.lisp, issue #254) — the
 ;;; READ-LINE!/READ-STRING!/WRITE-STRING! convenience wrappers below are
@@ -84,8 +84,8 @@ it if necessary; existing contents are preserved. Requires CREATE-FS."
     (port-open-append-file* path))
 
   (defun open-input-bytes (bytes)
-    "Open a binary input port reading from a private copy of BYTES (an
-Array<Char>). No capability required: touches no host resource."
+    "Open a binary input port reading from a private copy of BYTES (a
+byte array). No capability required: touches no host resource."
     (port-open-input-bytes* bytes))
 
   (defun open-output-bytes ()
@@ -96,7 +96,8 @@ seekable."
 
   (defun output-contents (port)
     "The bytes written so far to an OPEN-OUTPUT-BYTES port, as a fresh
-Array<Char>. Errors if PORT is not a memory output port."
+byte array (a dense u8 array on this host). Errors if PORT is not a
+memory output port."
     (port-output-contents* port))
 
   (defun stdin ()
@@ -120,18 +121,19 @@ required."
     (port-read-byte* port))
 
   (defun read-bytes! (port n)
-    "Read up to N bytes from PORT into a fresh Array<Char>. The result may
-be shorter than N (including empty) at EOF or on a partial read; it is
-never NIL — check its length, or use READ-BYTE! to detect EOF
-unambiguously one byte at a time."
+    "Read up to N bytes from PORT into a fresh byte array (a dense u8
+array on this host). The result may be shorter than N (including empty)
+at EOF or on a partial read; it is never NIL — check its length, or use
+READ-BYTE! to detect EOF unambiguously one byte at a time."
     (port-read-bytes* port n))
 
   (defun write-byte! (port byte)
-    "Write one BYTE (a Char or integer 0-255) to PORT."
+    "Write one BYTE (a u8, a Char or an integer 0-255) to PORT."
     (port-write-byte* port byte))
 
   (defun write-bytes! (port bytes)
-    "Write BYTES (an Array<Char>) to PORT. Returns the number of bytes
+    "Write BYTES (a u8 array, or an ordinary array of bytes) to PORT.
+Returns the number of bytes
 actually written, which may be less than the length of BYTES on a partial
 write."
     (port-write-bytes* port bytes))
@@ -198,12 +200,12 @@ port)."
   (defun $read-all-bytes-acc! (port acc)
     (let ((b (read-byte! port)))
       (if (null b)
-          (list->array (reverse acc))
+          ($bytes-from-codes (reverse acc))
           ($read-all-bytes-acc! port (cons b acc)))))
 
   (defun read-all-bytes! (port)
     "Read PORT to EOF, returning every remaining byte as a fresh
-Array<Char>."
+byte array (a dense u8 array on this host)."
     ($read-all-bytes-acc! port ()))
 
   (defun $read-line-acc! (port acc)
