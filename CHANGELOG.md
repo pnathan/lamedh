@@ -1,5 +1,23 @@
 # v0.6.0 — unreleased
 
+- **Breaking: `eq` is identity for every heap value (#816).** `eq` is now
+  true for the same object — cons, string, array, hash table, record, error,
+  closure, macro, fexpr, operative, environment, handle — compared by pointer
+  identity of the `Shared` allocation, and for the same value of an immediate
+  (integer, float, float32, char, symbol, NIL, builtin). NaN is `eq` to NaN
+  and 0.0 to -0.0, as before. `eql` is `(eq a b)`, so it becomes the same
+  relation. `equal`, hash-table keys and `catch` tags are unchanged; they use
+  `PartialEq for LispVal`. Previously `(eq "ab" (concat "a" "b"))` and
+  `(eq (make-error "m" nil) (make-error "m" nil))` were `T`; they are now
+  `NIL` unless both sides are the same object. The relation lives in one
+  function, `lisp_eq` (src/lib.rs), used by `BuiltinFunc::Eq`;
+  `LispVal::Fexpr` is now `Shared<Fexpr>` (not `Box`), so cloning a fexpr no
+  longer creates a new object, and `fork_world` memoizes closures, fexprs,
+  vaus, wrapped/unwrapped handles, structs and errors by pointer, so two
+  names for one object stay `eq` in every `with_stdlib()` environment.
+  KERNEL.md Part IV still documents the old value-`eq` for strings and needs
+  a guarded update.
+
 - **New builtin `$atom-equal`; `equal`'s atom case uses it instead of `eq` (#816).**
   `$atom-equal` compares two values with `PartialEq for LispVal` when neither
   is a cons (pointer identity for two conses, exactly as `eq`'s cons arm),

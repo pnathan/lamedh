@@ -57,8 +57,10 @@ interpreter; when in doubt, probe (`lamedh -s '<expr>'`).
 
 ## Same words, different behavior
 
-- **`eql` is `eq`.** Lamedh's `eq` already compares numbers (by type and
-  value) and characters by value, so equal strings are `eql` too.
+- **`eql` is `eq`.** Lamedh's `eq` is identity on heap values and compares
+  numbers (by type and value) and characters by value (issue #816), so `eql`
+  is the same relation; unlike CL, equal strings are not `eql` unless they
+  are the same object.
 - **`type-of`** returns a symbol (`integer`, `cons`, `character`, a
   record's brand, ...), never a compound type specifier.
 - **`parse-integer`** returns `nil` on a miss instead of signalling, takes

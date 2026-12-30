@@ -302,7 +302,10 @@ fn test_fexpr_partialeq_same_env() {
         dynamic_params: Default::default(),
         elaborated_at: 0,
     };
-    assert_eq!(LispVal::Fexpr(Box::new(f1)), LispVal::Fexpr(Box::new(f2)));
+    assert_eq!(
+        LispVal::Fexpr(lamedh::Shared::new(f1)),
+        LispVal::Fexpr(lamedh::Shared::new(f2))
+    );
 }
 
 #[test]

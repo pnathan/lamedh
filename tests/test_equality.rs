@@ -11,6 +11,125 @@ fn env_with_stdlib() -> Shared<Environment> {
     Environment::with_stdlib()
 }
 
+/// Issue #816, PR 2: `eq` is identity. One table of (expression, expected)
+/// rows, each run on every tier — interpreted top level, inside a `defun`
+/// (definition-time compiled), inside a `defun*`, and after
+/// `optimize-form`/`optimize` — in both a forked `with_stdlib()` world and a
+/// `with_stdlib_fresh()` one.
+///
+/// What the rows catch:
+/// - heap rows (string, cons, record, error, closure, array, hash table):
+///   a tier that compares heap values structurally returns T on the
+///   "separate but equal" rows; one that compares immediates by pointer
+///   returns NIL on the "same value" rows;
+/// - `(eq null $hyg-null)` and `(eq equal $hyg-equal)`: the fork_world
+///   copier must memoize closures by pointer, or two names for one object
+///   stop being `eq` in every `with_stdlib()` environment;
+/// - the `equal`/`eql`/hash-key/`catch`-tag rows: `PartialEq for LispVal`
+///   paths must be untouched by the new `eq`.
+fn eq_identity_rows() -> Vec<(&'static str, &'static str)> {
+    vec![
+        // Heap values, the same object: T.
+        ("(let ((s \"ab\")) (eq s s))", "T"),
+        ("(let ((x (list 1 2))) (eq x x))", "T"),
+        ("(let ((r (make-eq-pt 1 2))) (eq r r))", "T"),
+        ("(let ((e (make-error \"m\" nil))) (eq e e))", "T"),
+        ("(let ((f (lambda (x) x))) (eq f f))", "T"),
+        ("(let ((a (array 2))) (eq a a))", "T"),
+        ("(let ((h (make-hash-table))) (eq h h))", "T"),
+        // Heap values, equal but separate objects: NIL.
+        ("(eq \"ab\" (concat \"a\" \"b\"))", "()"),
+        ("(eq (list 1 2) (list 1 2))", "()"),
+        ("(eq (make-eq-pt 1 2) (make-eq-pt 1 2))", "()"),
+        ("(eq (make-error \"m\" nil) (make-error \"m\" nil))", "()"),
+        ("(eq (lambda (x) x) (lambda (x) x))", "()"),
+        ("(eq (array 2) (array 2))", "()"),
+        ("(eq (make-hash-table) (make-hash-table))", "()"),
+        // One quoted string literal evaluated twice by the same code is one
+        // object: T.
+        ("(let ((q '\"ab\")) (eq (eval q) (eval q)))", "T"),
+        // Immediates, same value: T.
+        ("(eq 100000 100000)", "T"),
+        ("(eq 1.5 1.5)", "T"),
+        ("(eq (/ 0.0 0.0) (/ 0.0 0.0))", "T"),
+        ("(eq 0.0 -0.0)", "T"),
+        ("(eq #\\a #\\a)", "T"),
+        ("(eq 'foo 'foo)", "T"),
+        ("(eq nil nil)", "T"),
+        // Two names for one object, including across the fork_world copy:
+        // T in both environments.
+        ("(eq null $hyg-null)", "T"),
+        ("(eq equal $hyg-equal)", "T"),
+        // `equal` and hash-table keys still use `PartialEq` (structural):
+        ("(equal \"ab\" (concat \"a\" \"b\"))", "T"),
+        ("(equal (list 1) (list 1))", "T"),
+        (
+            "(let ((h (make-hash-table))) (sethash h \"key\" 42) (gethash h (concat \"k\" \"ey\")))",
+            "42",
+        ),
+        // `catch` tags still match by `PartialEq`:
+        (
+            "(catch (concat \"ta\" \"g\") (throw (concat \"ta\" \"g\") 7))",
+            "7",
+        ),
+        // `eql` is `(eq a b)`: same relation.
+        ("(eql 5 5)", "T"),
+        ("(eql \"ab\" (concat \"a\" \"b\"))", "()"),
+    ]
+}
+
+/// Run every row of the table on every tier in `env`, asserting `expected`.
+fn run_rows_on_all_tiers(env: &Shared<Environment>, env_name: &str) {
+    eval_line("(defrecord eq-pt (x int64) (y int64))", env);
+    for (i, (expr, expected)) in eq_identity_rows().iter().enumerate() {
+        // Tier 1: interpreted top level.
+        assert_eq!(
+            eval_line(expr, env),
+            *expected,
+            "{env_name} top-level row {i}: {expr}"
+        );
+        // Tier 2: inside a `defun` (definition-time compiled body).
+        let defun = format!("(defun eq-row-{i} () {expr})");
+        eval_line(&defun, env);
+        assert_eq!(
+            eval_line(&format!("(eq-row-{i})"), env),
+            *expected,
+            "{env_name} defun row {i}: {expr}"
+        );
+        // Tier 3: inside a `defun*`.
+        let defun_star = format!("(defun* eq-row-s-{i} () {expr})");
+        eval_line(&defun_star, env);
+        assert_eq!(
+            eval_line(&format!("(eq-row-s-{i})"), env),
+            *expected,
+            "{env_name} defun* row {i}: {expr}"
+        );
+        // Tier 4: after `optimize-form` and after the `optimize` builtin.
+        assert_eq!(
+            eval_line(&format!("(eval (optimize-form '{expr}))"), env),
+            *expected,
+            "{env_name} optimize-form row {i}: {expr}"
+        );
+        assert_eq!(
+            eval_line(&format!("(eval (optimize '{expr}))"), env),
+            *expected,
+            "{env_name} optimize row {i}: {expr}"
+        );
+    }
+}
+
+#[test]
+fn eq_is_identity_on_every_tier_in_a_forked_world() {
+    let env = env_with_stdlib();
+    run_rows_on_all_tiers(&env, "with_stdlib");
+}
+
+#[test]
+fn eq_is_identity_on_every_tier_in_a_fresh_world() {
+    let env = Environment::with_stdlib_fresh();
+    run_rows_on_all_tiers(&env, "with_stdlib_fresh");
+}
+
 /// `$atom-equal` agrees with `equal` on atoms: strings, records, floats
 /// (NaN with NaN, 0.0 with -0.0), chars, 1 against 1.0, symbols, and arrays
 /// (identity).

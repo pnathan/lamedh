@@ -71,7 +71,7 @@ fn test_print_string_no_escapes_needed() {
 #[test]
 fn test_print_fexpr() {
     let env = Environment::new_with_builtins();
-    let fexpr = LispVal::Fexpr(Box::new(Fexpr {
+    let fexpr = LispVal::Fexpr(Shared::new(Fexpr {
         params: vec!["X".to_string()],
         body: Box::new(LispVal::Nil),
         env: env.clone(),

@@ -208,7 +208,7 @@ pub(super) fn make_fexpr(
     // and references resolved then (#800, #819).
     let (compiled_body, elaborated_at) = super::compile::operative_body(params, body, env)?;
     let dynamic_params = dynamic_ids(param_ids.iter().copied(), elaborated_at, env);
-    Ok(LispVal::Fexpr(Box::new(crate::Fexpr {
+    Ok(LispVal::Fexpr(Shared::new(crate::Fexpr {
         dynamic_params,
         elaborated_at,
         params: params_vec,

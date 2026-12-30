@@ -4573,6 +4573,18 @@ mod worldfork {
         typed_arrays: PtrMap<Shared<TypedArrayObj>>,
         /// Macros keep their identity: a [`Code::MacroCall`] compares it.
         macros: PtrMap<Shared<Macro>>,
+        /// Closures keep their identity too (issue #816): two names for one
+        /// lambda must stay `EQ` after a fork, so the copy is memoized on the
+        /// prototype's allocation address like the cons and table copies.
+        lambdas: PtrMap<Shared<Lambda>>,
+        fexprs: PtrMap<Shared<Fexpr>>,
+        vaus: PtrMap<Shared<Vau>>,
+        /// `Wrapped`/`Unwrapped` hold a `Shared<LispVal>`; memoized on that
+        /// handle's address so `(unwrap (wrap v))` still round-trips (#776).
+        wrapped: PtrMap<Shared<LispVal>>,
+        unwrapped: PtrMap<Shared<LispVal>>,
+        structs: PtrMap<Shared<StructObj>>,
+        errors: PtrMap<Shared<ErrorObj>>,
         /// Macro calls whose sites are still to be copied: (original, copy).
         /// Deferred, because the code of a macro may call the macro itself.
         sites: Vec<(Shared<Code>, Shared<Code>)>,
@@ -4593,6 +4605,13 @@ mod worldfork {
                 tables: PtrMap::default(),
                 typed_arrays: PtrMap::default(),
                 macros: PtrMap::default(),
+                lambdas: PtrMap::default(),
+                fexprs: PtrMap::default(),
+                vaus: PtrMap::default(),
+                wrapped: PtrMap::default(),
+                unwrapped: PtrMap::default(),
+                structs: PtrMap::default(),
+                errors: PtrMap::default(),
                 sites: Vec::new(),
             }
         }
@@ -4644,6 +4663,163 @@ mod worldfork {
             // Copying the environment may have copied this macro too.
             Ok(self
                 .macros
+                .entry(key)
+                .or_insert_with(|| Shared::new(copied))
+                .clone())
+        }
+
+        /// Copy a closure, memoized on the prototype's allocation address so
+        /// two names for one lambda stay `EQ` across the fork (issue #816).
+        /// The memo entry is taken only after the children are copied: copying
+        /// the body/environment can reach this very closure again (a cycle),
+        /// and the copy made on the way back is the one to keep.
+        fn copy_lambda(&mut self, l: &Shared<Lambda>) -> Result<Shared<Lambda>, String> {
+            let key = Shared::as_ptr(l) as usize;
+            if let Some(hit) = self.lambdas.get(&key) {
+                return Ok(hit.clone());
+            }
+            let copied = Lambda {
+                dynamic_params: l.dynamic_params.clone(),
+                elaborated_at: l.elaborated_at,
+                params: l.params.clone(),
+                rest_param: l.rest_param.clone(),
+                body: Box::new(self.copy_val(&l.body)?),
+                env: self.copy_env(&l.env)?,
+                param_ids: l.param_ids.clone(),
+                rest_param_id: l.rest_param_id,
+                param_routing: l.param_routing.clone(),
+                compiled: match &l.compiled {
+                    Some(c) => Some(self.copy_code(c)?),
+                    None => None,
+                },
+            };
+            Ok(self
+                .lambdas
+                .entry(key)
+                .or_insert_with(|| Shared::new(copied))
+                .clone())
+        }
+
+        /// Copy a fexpr, memoized like [`Self::copy_lambda`].
+        fn copy_fexpr(&mut self, f: &Shared<Fexpr>) -> Result<Shared<Fexpr>, String> {
+            let key = Shared::as_ptr(f) as usize;
+            if let Some(hit) = self.fexprs.get(&key) {
+                return Ok(hit.clone());
+            }
+            let copied = Fexpr {
+                dynamic_params: f.dynamic_params.clone(),
+                elaborated_at: f.elaborated_at,
+                params: f.params.clone(),
+                body: Box::new(self.copy_val(&f.body)?),
+                env: self.copy_env(&f.env)?,
+                param_ids: f.param_ids.clone(),
+                compiled: match &f.compiled {
+                    Some(c) => Some(self.copy_code(c)?),
+                    None => None,
+                },
+            };
+            Ok(self
+                .fexprs
+                .entry(key)
+                .or_insert_with(|| Shared::new(copied))
+                .clone())
+        }
+
+        /// Copy a vau operative, memoized like [`Self::copy_lambda`].
+        fn copy_vau(&mut self, v: &Shared<Vau>) -> Result<Shared<Vau>, String> {
+            let key = Shared::as_ptr(v) as usize;
+            if let Some(hit) = self.vaus.get(&key) {
+                return Ok(hit.clone());
+            }
+            let copied = Vau {
+                dynamic_params: v.dynamic_params.clone(),
+                elaborated_at: v.elaborated_at,
+                operands_param: v.operands_param.clone(),
+                env_param: v.env_param.clone(),
+                body: Box::new(self.copy_val(&v.body)?),
+                env: self.copy_env(&v.env)?,
+                operands_param_id: v.operands_param_id,
+                operands_tree: v.operands_tree.clone(),
+                env_param_id: v.env_param_id,
+                compiled: match &v.compiled {
+                    Some(c) => Some(self.copy_code(c)?),
+                    None => None,
+                },
+            };
+            Ok(self
+                .vaus
+                .entry(key)
+                .or_insert_with(|| Shared::new(copied))
+                .clone())
+        }
+
+        /// Copy a `Wrapped` handle, memoized on the inner `Shared<LispVal>`'s
+        /// address so a wrapped operative and the operative it was made from
+        /// stay one object (#776, #816).
+        fn copy_wrapped(&mut self, inner: &Shared<LispVal>) -> Result<LispVal, String> {
+            let key = Shared::as_ptr(inner) as usize;
+            if let Some(hit) = self.wrapped.get(&key) {
+                return Ok(LispVal::Wrapped(hit.clone()));
+            }
+            let copied_inner = self.copy_val(inner)?;
+            // Copying the inner value may have produced this handle already
+            // (a cycle through the environment); keep that entry.
+            let entry = self
+                .wrapped
+                .entry(key)
+                .or_insert_with(|| Shared::new(copied_inner))
+                .clone();
+            Ok(LispVal::Wrapped(entry))
+        }
+
+        /// Copy an `Unwrapped` handle, memoized like [`Self::copy_wrapped`].
+        fn copy_unwrapped(&mut self, inner: &Shared<LispVal>) -> Result<LispVal, String> {
+            let key = Shared::as_ptr(inner) as usize;
+            if let Some(hit) = self.unwrapped.get(&key) {
+                return Ok(LispVal::Unwrapped(hit.clone()));
+            }
+            let copied_inner = self.copy_val(inner)?;
+            let entry = self
+                .unwrapped
+                .entry(key)
+                .or_insert_with(|| Shared::new(copied_inner))
+                .clone();
+            Ok(LispVal::Unwrapped(entry))
+        }
+
+        /// Copy a struct value, memoized like [`Self::copy_lambda`].
+        fn copy_struct(&mut self, s: &Shared<StructObj>) -> Result<Shared<StructObj>, String> {
+            let key = Shared::as_ptr(s) as usize;
+            if let Some(hit) = self.structs.get(&key) {
+                return Ok(hit.clone());
+            }
+            let mut fields = crate::StructFields::with_capacity(s.fields.len());
+            for f in &s.fields {
+                fields.push(self.copy_val(f)?);
+            }
+            let copied = StructObj {
+                type_name: s.type_name.clone(),
+                fields,
+            };
+            Ok(self
+                .structs
+                .entry(key)
+                .or_insert_with(|| Shared::new(copied))
+                .clone())
+        }
+
+        /// Copy a first-class error, memoized like [`Self::copy_lambda`].
+        fn copy_error(&mut self, e: &Shared<ErrorObj>) -> Result<Shared<ErrorObj>, String> {
+            let key = Shared::as_ptr(e) as usize;
+            if let Some(hit) = self.errors.get(&key) {
+                return Ok(hit.clone());
+            }
+            let copied = ErrorObj {
+                message: e.message.clone(),
+                data: self.copy_val(&e.data)?,
+            };
+            Ok(self
+                .errors
                 .entry(key)
                 .or_insert_with(|| Shared::new(copied))
                 .clone())
@@ -4994,52 +5170,13 @@ mod worldfork {
                 LispVal::Builtin(b) => LispVal::Builtin(*b),
                 LispVal::Nil => LispVal::Nil,
                 LispVal::Cons(cell) => self.copy_cons(cell)?,
-                LispVal::Lambda(l) => LispVal::Lambda(crate::Shared::new(Lambda {
-                    dynamic_params: l.dynamic_params.clone(),
-                    elaborated_at: l.elaborated_at,
-                    params: l.params.clone(),
-                    rest_param: l.rest_param.clone(),
-                    body: Box::new(self.copy_val(&l.body)?),
-                    env: self.copy_env(&l.env)?,
-                    param_ids: l.param_ids.clone(),
-                    rest_param_id: l.rest_param_id,
-                    param_routing: l.param_routing.clone(),
-                    compiled: match &l.compiled {
-                        Some(c) => Some(self.copy_code(c)?),
-                        None => None,
-                    },
-                })),
-                LispVal::Fexpr(f) => LispVal::Fexpr(Box::new(Fexpr {
-                    dynamic_params: f.dynamic_params.clone(),
-                    elaborated_at: f.elaborated_at,
-                    params: f.params.clone(),
-                    body: Box::new(self.copy_val(&f.body)?),
-                    env: self.copy_env(&f.env)?,
-                    param_ids: f.param_ids.clone(),
-                    compiled: match &f.compiled {
-                        Some(c) => Some(self.copy_code(c)?),
-                        None => None,
-                    },
-                })),
+                LispVal::Lambda(l) => LispVal::Lambda(self.copy_lambda(l)?),
+                LispVal::Fexpr(f) => LispVal::Fexpr(self.copy_fexpr(f)?),
                 LispVal::Macro(m) => LispVal::Macro(self.copy_macro(m)?),
                 LispVal::Code(c) => LispVal::Code(self.copy_code(c)?),
-                LispVal::Vau(v) => LispVal::Vau(Shared::new(Vau {
-                    dynamic_params: v.dynamic_params.clone(),
-                    elaborated_at: v.elaborated_at,
-                    operands_param: v.operands_param.clone(),
-                    env_param: v.env_param.clone(),
-                    body: Box::new(self.copy_val(&v.body)?),
-                    env: self.copy_env(&v.env)?,
-                    operands_param_id: v.operands_param_id,
-                    operands_tree: v.operands_tree.clone(),
-                    env_param_id: v.env_param_id,
-                    compiled: match &v.compiled {
-                        Some(c) => Some(self.copy_code(c)?),
-                        None => None,
-                    },
-                })),
-                LispVal::Wrapped(op) => LispVal::Wrapped(Shared::new(self.copy_val(op)?)),
-                LispVal::Unwrapped(f) => LispVal::Unwrapped(Shared::new(self.copy_val(f)?)),
+                LispVal::Vau(v) => LispVal::Vau(self.copy_vau(v)?),
+                LispVal::Wrapped(op) => self.copy_wrapped(op)?,
+                LispVal::Unwrapped(f) => self.copy_unwrapped(f)?,
                 LispVal::HashTable(h) => {
                     let key = Shared::as_ptr(h) as usize;
                     if let Some(hit) = self.tables.get(&key) {
@@ -5094,24 +5231,12 @@ mod worldfork {
                         LispVal::TypedArray(new_arr)
                     }
                 }
-                LispVal::Struct(s) => {
-                    let mut fields = crate::StructFields::with_capacity(s.fields.len());
-                    for f in &s.fields {
-                        fields.push(self.copy_val(f)?);
-                    }
-                    LispVal::Struct(Shared::new(StructObj {
-                        type_name: s.type_name.clone(),
-                        fields,
-                    }))
-                }
+                LispVal::Struct(s) => LispVal::Struct(self.copy_struct(s)?),
                 // Host extension values compare by identity and are
                 // host-owned; share the handle (none exist in a freshly
                 // loaded stdlib world).
                 LispVal::Extension(e) => LispVal::Extension(e.clone()),
-                LispVal::Error(e) => LispVal::Error(Shared::new(ErrorObj {
-                    message: e.message.clone(),
-                    data: self.copy_val(&e.data)?,
-                })),
+                LispVal::Error(e) => LispVal::Error(self.copy_error(e)?),
                 LispVal::Port(_) => {
                     return Err("fork_world: live PORT handles cannot be forked".to_string());
                 }

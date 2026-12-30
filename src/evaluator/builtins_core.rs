@@ -1443,21 +1443,13 @@ pub(super) fn apply_logical_op(
                     "eq requires exactly two arguments".to_string(),
                 ));
             }
-            // EQ on cons cells is pointer/identity comparison (issue #454):
-            // the same cons cell (i.e. the same underlying `Shared` cell
-            // allocation — `cons` always allocates a fresh one, and cloning a
-            // `LispVal::Cons` only bumps its refcount) is EQ to
-            // itself, while two structurally-equal but separately allocated
-            // cons cells are not. This intentionally does not reuse
-            // `PartialEq for LispVal`'s Cons arm, which is deep structural
-            // equality (used by EQUAL, CATCH tag matching, and hash keys) —
-            // EQ on non-cons atoms still uses that relation, since it is
-            // already identity-or-value per type there (Part IV of
-            // KERNEL.md).
-            let is_eq = match (&args[0], &args[1]) {
-                (LispVal::Cons(a), LispVal::Cons(b)) => Shared::ptr_eq(a, b),
-                _ => args[0] == args[1],
-            };
+            // EQ is identity (issue #816): every heap value compares by
+            // pointer identity of its `Shared` allocation, immediates
+            // (numbers, floats, chars, interned symbols, NIL, builtins) by
+            // value. `lisp_eq` in src/lib.rs is the one relation; it
+            // intentionally does not reuse `PartialEq for LispVal`, which is
+            // deep structural equality (EQUAL, CATCH tags, hash keys).
+            let is_eq = crate::lisp_eq(&args[0], &args[1]);
             if is_eq {
                 Ok(LispVal::Symbol(env.intern_symbol("T")))
             } else {

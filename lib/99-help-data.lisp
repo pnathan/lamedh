@@ -427,7 +427,7 @@
     (cons 'TYPE 'function)
     (cons 'SYNTAX "(eql a b)")
     (cons 'CATEGORY 'predicates)
-    (cons 'DESCRIPTION "Common Lisp EQL, which is EQ here: EQ already compares numbers by type and value and characters by value. Conses are compared by identity. Unlike CL, equal strings are EQL, because they are EQ.")
+    (cons 'DESCRIPTION "Common Lisp EQL, which is EQ here (#816): EQ is identity on heap values and compares numbers by type and value and characters by value, so EQL is the same relation.")
     (cons 'EXAMPLES '(((eql 1 1) t)
                        ((eql 1 1.0) nil)
                        ((eql #\a 'a') t)

@@ -7,7 +7,10 @@ fn test_eq() {
     let env = env_with_stdlib();
     assert_eq!(eval_line("(EQ 1 1)", &env), "T");
     assert_eq!(eval_line("(EQ 1 2)", &env), "()");
-    assert_eq!(eval_line("(EQ \"a\" \"a\")", &env), "T");
+    // Strings are heap values: identity since #816. Two literal reads are
+    // separate objects; one shared string object is EQ to itself.
+    assert_eq!(eval_line("(EQ \"a\" \"a\")", &env), "()");
+    assert_eq!(eval_line("(let ((s \"a\")) (EQ s s))", &env), "T");
     assert_eq!(eval_line("(EQ \"a\" \"b\")", &env), "()");
     assert_eq!(eval_line("(EQ T T)", &env), "T");
     assert_eq!(eval_line("(EQ nil nil)", &env), "T");
