@@ -134,6 +134,35 @@ clauses.
 ; => (OTHER "plain")
 ```
 
+Three protocols say what a condition tells its handler. An instance for your
+own record type gives it a message, data and a text for people:
+
+| Protocol | Without an instance |
+|---|---|
+| `condition-message` | the message; for a record, its printed form |
+| `condition-data` | the data; for a record, the record itself |
+| `condition-report` | what `condition-message` gives |
+
+There are no condition classes. To catch a group of conditions with one
+clause, define a protocol for the group and use its name as the head:
+
+```lisp
+; doc-test: require condensation
+(defrecord not-found (path string))
+(definstance condition-message ((c not-found)) string
+  (concat "no such file: " (not-found-path c)))
+
+(defprotocol io-problem "Conditions that come from input or output.")
+(definstance io-problem ((c not-found)) bool t)
+
+(handler-case (error (make-not-found "/tmp/x"))
+  (io-problem (c) (condition-report c)))
+; => "no such file: /tmp/x"
+```
+
+An error that nobody catches is shown in its printed form; the top level does
+not call your instances.
+
 ## 6.4 `catch`/`throw` and `unwind-protect`
 
 `catch`/`throw` are general non-local exit, independent of the condition

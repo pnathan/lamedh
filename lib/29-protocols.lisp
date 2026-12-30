@@ -303,6 +303,30 @@ immutable strings and atoms. Extend with DEFINSTANCE.")
 (definstance copy ((s string)) string s)
 (definstance copy ((h hash)) any (copy-hash* h))
 
+;;; ---- conditions -------------------------------------------------------------
+;;;
+;;; What a handler asks of a condition.  A record signalled by (error record)
+;;; is a condition; an instance says what its message, data and report are.
+;;; Without one the message is the printed record and the data the record
+;;; itself, as for the kernel's error-message and error-data.  There are no
+;;; condition classes: a group of conditions is a protocol, and handler-case
+;;; accepts its name as a clause head.
+
+(defun condition-message (c) (error-message c))
+(defprotocol condition-message
+  "The message of condition C, a string. Extend with DEFINSTANCE for your
+own condition records.")
+
+(defun condition-data (c) (error-data c))
+(defprotocol condition-data
+  "The data of condition C: the second argument of ERROR, or the record that
+was signalled. Extend with DEFINSTANCE.")
+
+(defun condition-report (c) (condition-message c))
+(defprotocol condition-report
+  "Text about condition C for a person to read; its message unless an
+instance says otherwise. Extend with DEFINSTANCE.")
+
 ;;; ---- conformance: implements! over protocols ---------------------------------
 ;;;
 ;;; The interface half of the old two-system split (definterface, removed

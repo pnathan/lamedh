@@ -1,5 +1,11 @@
 # v0.6.0 — unreleased
 
+- **`condition-message`, `condition-data` and `condition-report` are
+  protocols (#815).** An instance for a record type says what a signalled
+  record of that type tells its handler. Without one they give what
+  `error-message` and `error-data` give. The three names are new in the
+  Prelude.
+
 - **Breaking: `handler-case` takes several clauses and matches on the head (#815).**
   `(handler-case expr (head (var) body...) ...)` now tries its clauses in
   order and runs the first that matches: heads `error`, `condition` and `t`

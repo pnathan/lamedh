@@ -16,8 +16,8 @@ concat	prelude	core	26
 cons	prelude	core	39
 eq	prelude	core	34
 error	prelude	core	26
-error-data	prelude	core	2
-error-message	prelude	core	8
+error-data	prelude	core	3
+error-message	prelude	core	9
 eval	prelude	core	17
 fetch	prelude	core	5
 float32	prelude	core	1
