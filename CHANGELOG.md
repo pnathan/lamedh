@@ -78,6 +78,9 @@
   parameter twice is an error, and in `(let ((x 1) (x 2)) x)` the later binding
   is the one that is seen, both as in Rust.
 
+- **Lean Lamedh: `gensym` returns an uninterned symbol (#811).** It prints like
+  `G0056` and is not `eq` to that symbol, as in Rust and `KERNEL.md`.
+
 - **Breaking: `eq` is identity for every heap value (#816).** `eq` is now
   true for the same object — cons, string, array, hash table, record, error,
   closure, macro, fexpr, operative, environment, handle — compared by pointer
