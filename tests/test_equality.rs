@@ -660,6 +660,16 @@ fn a_record_keeps_its_identity_through_typed_code_under_fuel() {
         "(defun-typed (fu-elt fu-pt) ((a (array fu-pt))) (fetch a 0))",
         &env,
     );
+    // A record with an array field is converted, so it comes back by another way.
+    eval_line("(defrecord fu-ar (v (array int64)) (k int64))", &env);
+    eval_line("(def fu-r (make-fu-ar (list->array (list 1)) 5))", &env);
+    eval_line("(defun-typed (fu-arid fu-ar) ((x fu-ar)) x)", &env);
+    for form in [
+        "(eq fu-r (fu-arid fu-r))",
+        "(with-fuel 100000 (eq fu-r (fu-arid fu-r)))",
+    ] {
+        assert_eq!(eval_line(form, &env), "T", "{form}");
+    }
     for (call, expected) in [
         ("(fu-elt fu-arr)", "T"),
         ("(fu-id fu-p)", "T"),
