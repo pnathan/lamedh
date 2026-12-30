@@ -50,6 +50,12 @@
   over `(array u16)` as for int64. `parallel` sealed kernels accept the
   sized arrays. **Breaking for Rust hosts** that match `ElemTy` exhaustively:
   it has the new variant `Sized`.
+- **Breaking for other hosts: `KERNEL.md` fixes the width of integers (#821).**
+  An integer without a suffix has 64 bits and wraps on every host; arbitrary
+  precision is no longer a permitted choice (Part XII, axis 1). Part V
+  specifies the integers of a declared width, their conversions and their
+  overflow; a host that lacks a width must refuse programs that use it. The
+  SBCL port (bignums) and `lamedh-asm` (62-bit integers) do not meet this yet.
 - **Fixed in typed code (#821).** Under a fuel budget, a typed function that
   got one ordinary array for two parameters and stored through the second only
   lost the store. A compiled `case` with integer keys matched

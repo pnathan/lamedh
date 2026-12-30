@@ -36,9 +36,7 @@ kind of rule this document exists to catch and pin down precisely.
 
 **A small, closed set of declared axes is where hosts are allowed to
 differ**, listed in full in Part XII. Outside that list, a host's observable
-behavior must match this document exactly. The list exists so that SBCL's native bignums and
-`lamedh-asm`'s tag-cancellation wraparound arithmetic do not get flagged as
-spec violations for a choice that is genuinely a host's to make; it is
+behavior must match this document exactly. The list is
 short and explicit specifically so that "conformant divergence" and "actual
 bug" stay distinguishable, which a document that just says "hosts may vary
 reasonable things" cannot do.
@@ -297,16 +295,20 @@ the same boundary: `(1+ x)` reads the symbol `1+`, `1+2` is a parse error.
 - *Decimal*: `-? digit+`. No `+` sign, leading zeros allowed. If the
   digits do not fit in `i64`, the token instead reads as a `Float`
   (`9223372036854775808` reads as the float `9223372036854775808.0`;
-  `-9223372036854775808` fits and is a `Number`). It never becomes a
-  bignum on any host (Part XII, axis 1, is about arithmetic results, not
-  literals). **The lost precision is signalled (issue #515):** reading
+  `-9223372036854775808` fits and is a `Number`). There are no bignums
+  (Part V). **The lost precision is signalled (issue #515):** reading
   such a token sets the global `OVERFLOW` flag, the same flag integer
   arithmetic overflow sets (Part V), so `(flag-set-p 'OVERFLOW)` observes
   it. An explicit float literal (`9223372036854775808.0`, `1e30`) is
   exactly what was written and sets nothing; neither does a form the
   reader discards (`#+`/`#-` skip). The signal is "an oversized token was lexed": it is not undone if the enclosing read later fails. Q/H/radix literals are unaffected
-  (they remain parse errors). A host with no `OVERFLOW` flag may omit the
-  signal; the float value is mandatory on every host.
+  (they remain parse errors).
+- *Declared width* (#821): `-? digit+` followed directly by one of the
+  suffixes `s8 u8 s16 u16 s32 u32 s64 u64` in either case, then the token
+  boundary. The value is an integer of that type (Part V): `5s32`, `-3s8`,
+  `18446744073709551615u64`. `5s64` is the `Number` `5`. A value outside the
+  range of the type is a parse error (`256u8`, `-1u8`), never a wrap or a
+  float.
 - *Octal, `Q`/`q` suffix*: `-? digit+ [Qq]`. The sign is part of the
   parsed value, so `-1000000000000000000000Q` is `i64::MIN`. A complete
   token with a non-octal digit (`8Q`) or a value outside `i64` is a parse
@@ -455,6 +457,8 @@ rules:
   on the cdr with **no cycle detection**; since cons cells are immutable
   (Part XII, axis 2) no program can construct a cycle, so this is not
   reachable from Lisp code.
+- An integer of a declared width prints as its decimal digits and its
+  suffix in lower case (`255u8`, `-3s16`), so it reads back as itself.
 - `#S(TYPENAME f1 f2 ...)` prints the brand followed by each field printed
   by these same rules, in declaration order — the exact inverse of the
   reader's record production.
@@ -465,8 +469,8 @@ rules:
   can never read back as a shorter one. Serialization paths (channel and
   spawn payloads) print unabridged. An array that contains itself prints
   `#<circular-array>` at the back-reference. A typed array prints as the
-  non-readable `#<typed-array:int64 e1 e2 ...>` /
-  `#<typed-array:float64 ...>`, abridged the same way.
+  non-readable `#<typed-array:int64 e1 e2 ...>`, with its element type in
+  that place (`float64`, `u8`, ...), abridged the same way.
 - **Opaque values print as non-readable tags**, and a host must print
   *something* non-readable for them (the exact text is not portable):
   `<builtin>`, `<lambda>`, `<fexpr>`, `<macro>`, `<vau>`, `<native>`,
@@ -618,17 +622,24 @@ has slightly different key-equality or element-type rules:
   but *some* finite, catchable-error ceiling is required, in the same
   spirit as Part X's fuel and Part VI's recursion bound.
 - **Typed array.** `(typed-array n elem-type)` — `n` as for `array`, and
-  `elem-type` must be exactly the symbol `INT64` or `FLOAT64` (case
-  folded by the reader, so `'int64` works); any other symbol or a
-  non-symbol is an error. Slots are zero-initialized (`0` or `0.0`).
+  `elem-type` must be one of the symbols `INT64`, `FLOAT64`, `S8`, `U8`,
+  `S16`, `U16`, `S32`, `U32`, `S64` (the same type as `INT64`) or `U64`
+  (case folded by the reader, so `'int64` works); any other symbol or a
+  non-symbol is an error. A host may accept more element types (the
+  reference has `FLOAT32`). Slots are initialized to the zero of the type.
   `fetch`, `store`, and `array-length*` accept typed arrays with the same
   index rules as `array`. Storage is type-checked per slot by a rule
   **narrower than Part V's arithmetic coercion**: an `INT64` array
   accepts only a `Number` (a `Float` or a `Char` is an error — `Char` is
   **not** coerced to its code here); a `FLOAT64` array accepts a `Float`
   (stored as-is, including `NaN`) or a `Number` (converted to the nearest
-  `f64`), and rejects a `Char`. Reading always yields the declared type
-  (`Number` for `INT64`, `Float` for `FLOAT64`). Typed arrays compare by
+  `f64`), and rejects a `Char`. An array of a declared width accepts a
+  value of exactly that type, or a `Number` in its range, which it stores as
+  that type; a `Number` outside the range is a `range-error`, and anything
+  else, another width included, is a `type-error`. An `INT64` or `FLOAT64`
+  array rejects an integer of a declared width. Reading always yields the
+  declared type (`Number` for `INT64`, `Float` for `FLOAT64`, `5u8` for
+  `U8`). Typed arrays compare by
   identity.
 - **Environment.** `(the-environment)` returns the current lexical
   environment as a first-class value; `(make-environment)` with no
@@ -646,10 +657,17 @@ has slightly different key-equality or element-type rules:
 
 ## Part V — The numeric tower
 
-There are exactly two numeric types: `Number` (a 64-bit two's-complement
-signed integer, the fixnum) and `Float` (IEEE 754 binary64). There are no
-bignums, ratios, or complex numbers in the reference (Part XII, axis 1,
-lets a host add arbitrary precision *above* the fixnum range).
+The two general numeric types are `Number` (a 64-bit two's-complement
+signed integer, the fixnum, also named `s64`) and `Float` (IEEE 754
+binary64). Beside them are the integers of a declared width, `s8`, `u8`,
+`s16`, `u16`, `s32`, `u32` and `u64`, which mix with neither unless this Part
+says so (see *Integers of a declared width* below). There are no bignums,
+ratios, or complex numbers, on any host: an integer without a suffix is 64
+bits wide and wraps everywhere (#821). A host whose implementation language
+has wider integers must reduce their results.
+
+The rules from here to *Integers of a declared width* are about `Number`,
+`Float` and `Char`.
 
 **Contagion.** In `+`, `-`, `*`, `/` and in the comparisons `<`, `>`,
 `=`, if **any** operand is a `Float`, every operand is converted to
@@ -683,9 +701,7 @@ Any other operand type (string, symbol, `Nil`, list) is an error.
   `(clear-all-flags)`: `(+ 9223372036854775807 1)` returns
   `-9223372036854775808` and sets the flag. The same wrap-and-flag rule
   applies to `(- i64::MIN)`, `*`, `(/ i64::MIN -1)`, `(remainder i64::MIN
-  -1)`, `gcd`, and `lcm`. This is the fixed-width model of Part XII,
-  axis 1; a host on the arbitrary-precision model returns the exact
-  result and never sets the flag. Condition flags belong to one world. Every
+  -1)`, `gcd`, and `lcm`. Condition flags belong to one world. Every
   program can read them. A `WITH-CAPABILITIES` fence saves the flags on
   entry and restores them on every exit (value, error, `THROW`): its body
   sees the caller's flags, and no flag change inside it reaches the
@@ -731,8 +747,7 @@ every comparison with a NaN (`=`, `<`, `>`, `<=`, `>=`) is `NIL`. So
 `(= 9007199254740993 9007199254740992 9007199254740992.0)` is `NIL`. Because
 the chain stops at the first false pair, a later non-numeric operand is
 never examined: `(< 2 1 'a)` is `NIL`, while `(< 1 2 'a)` is an error. A host
-must not substitute an `f64` comparison. A host whose fixnums are wider than
-`f64` can represent (Part XII, axis 1) still compares exactly.
+must not substitute an `f64` comparison.
 
 **Other numeric primitives the corpus relies on**, with their exact
 result types: `(float x)` converts a fixnum or char to `Float` (identity
@@ -752,10 +767,61 @@ all three error on a non-number. (Clarification, #553: `zerop` rejects
 every `Float` — `0.0`, `-0.0`, `NaN`, `inf` — not only a nonzero one; use
 `(= x 0)` for a float-tolerant test.)
 
-**Within 64-bit signed range, every arithmetic result must match the
-Rust reference bit-for-bit** — including float results, which are
-ordinary IEEE binary64 operations in round-to-nearest-even. Overflow
-beyond that range is the one place hosts may diverge (Part XII, axis 1).
+**Every arithmetic result must match the Rust reference bit-for-bit** —
+wrapped integer results included, and float results, which are ordinary IEEE
+binary64 operations in round-to-nearest-even.
+
+### Integers of a declared width
+
+`s8`, `s16`, `s32` are two's-complement signed integers of 8, 16 and 32 bits;
+`u8`, `u16`, `u32`, `u64` are unsigned. They are ordinary first-class values,
+written with a suffix (Part II). `s64` is the `Number` type itself, and
+`int64` is its older name. `(integer-type x)` is the name of the type of any
+integer as a symbol (`U8`; `S64` for a `Number`) and `NIL` for everything
+else. `numberp` and `fixp` are true of them.
+
+- **Operands share one type.** `+ - * /` (`quotient`), `remainder`, `mod`,
+  `< > <= >= = /=`, `logand`, `logior`, `logxor`, `min` and `max` take
+  operands of one declared width, whose type is the type of the result. A
+  `Number` among them takes that type; if it is out of range the call is a
+  `range-error`, except in a comparison, which compares the values:
+  `(+ 250u8 1)` is `251u8`, `(+ 1u8 300)` is an error, `(= 1u8 300)` is
+  `NIL`. Two different widths, or a declared width beside a `Float` or a
+  `Char`, are a `type-error`. There is no other implicit conversion.
+- **Overflow** wraps modulo 2 to the power of the width **and sets the
+  `OVERFLOW` flag**, for every width as for `Number`, and at every step of a
+  variadic call: `(+ 255u8 1u8)` is `0u8`, `(- 3u8 5)` is `254u8`,
+  `(- -128s8)` and `(/ -128s8 -1)` are `-128s8`, all with the flag set. So
+  an unsigned subtraction below zero, and the negation of an unsigned value
+  other than zero, set it.
+- **Division** truncates; `remainder` has the sign of the dividend, `mod` is
+  never negative; a zero divisor is an error. For an unsigned type
+  `remainder` and `mod` are the same.
+- **Bit operations** act on the bits of the width: `(lognot 5u8)` is `250u8`.
+  `(ash x n)` takes a `Number` as the count; a left shift that loses bits
+  wraps and sets the flag, a right shift of a signed value copies the sign
+  and never sets it. `(rot x n)` rotates within the width.
+- `zerop`, `plusp`, `minusp`, `evenp`, `oddp`, `1+`, `1-` and `abs` accept
+  every width. `(float x)` is the nearest `Float`. `sqrt`, `expt`, `gcd`,
+  `lcm`, `floor` and the other functions of this Part accept only the types
+  they name above, and so do the operations that take an index, a size or a
+  character code: an integer of a declared width there is an error.
+- **Conversions** are named. For each of the eight types `T`, `(to-T x)` is
+  `x` as that type, or a `range-error` if it does not fit; `(wrap-T x)`
+  keeps the low bits; `(saturate-T x)` is the nearest value of the type.
+  None of them sets a flag. The operand is an integer of any type; a `Float`
+  or a `Char` is a `type-error`.
+- **Equality.** `eq`, `eql` and `equal` are true of two integers of the same
+  type and value only: `(equal 5u8 5)` is `NIL`, and they are different
+  hash-table keys. `equalp` compares the numbers: `(equalp 5u8 5)` is `T`.
+- **Declarations.** In a type annotation the names above are the types. A
+  parameter of a declared width accepts a value of exactly that type. A host
+  that compiles a typed function keeps the rules above: the same value, error
+  and flag as without the annotation.
+
+**A host lacking a width must refuse a program that uses it**: the literal is
+a parse error, the conversion functions and the type name are unbound or
+unknown. It must not substitute another width, wider or not.
 
 ## Part VI — Evaluation model
 
@@ -1580,46 +1646,15 @@ results observably different from those stated here, and exactly what
 latitude each axis grants. Nothing outside this list is a free variable —
 if a rule in Parts II–XI doesn't appear here, it is not optional.
 
-1. **Numeric precision beyond 64-bit signed integer range.** A host must
-   declare one of two models and be internally consistent about it:
-   **fixed-width wraparound** (matching the Rust reference bit-for-bit:
-   overflowing arithmetic wraps modulo 2⁶⁴ into the signed range and the
-   host makes the `OVERFLOW` signal observable, as Part V describes) or
-   **arbitrary precision** (the host returns the exact mathematical
-   result and never wraps; the overflow-signal concept does not apply and
-   `(flag-set-p 'OVERFLOW)` may be permanently `NIL`). Within 64-bit
-   signed range, both models must agree with each other and with the Rust
-   reference exactly — this axis only has teeth once a computation's true
-   result leaves that range. Integer *literals* are outside this axis:
-   Part II's overflow-to-float rule applies on every host. **Which model a
-   host picked must itself be introspectable, not only documented**: a
-   host binds a global constant, named `+NUMERIC-PRECISION-MODEL+`, to the
-   symbol `WRAPAROUND-64` or `ARBITRARY-PRECISION` accordingly, using the
-   global-environment mutation primitive Part XI already requires — no
-   new kernel primitive is needed to satisfy this. This introspectability
-   requirement is not itself an axis: every host must expose its choice
-   this way, whichever of the two models it picked; only the underlying
-   choice of model varies. Implemented on the Rust reference (issue #463):
-   `Environment::new_with_builtins` (`src/environment.rs`, and so every
-   environment built on it — `with_stdlib`, `with_prelude`, sandboxed
-   environments alike) binds `+NUMERIC-PRECISION-MODEL+` to `WRAPAROUND-64`,
-   matching `src/evaluator/builtins_core.rs`'s `+`/`-`/`*`//`
-   (`checked_*` arithmetic over `i64` falling back to `wrapping_*` and
-   setting `OVERFLOW`, never promoting to arbitrary precision). It is also
-   the first entry of `+HOST-TRAITS+`, a single collective registry — an
-   alist of `(AXIS-NAME . CHOSEN-VALUE)` pairs, `((NUMERIC-PRECISION-MODEL
-   . WRAPAROUND-64))` on the reference today — that later axes needing the
-   same introspectable-choice treatment are expected to add entries to,
-   rather than each minting its own top-level constant. Reading either
-   global requires the reader to parse `+earmuff+`-style tokens
-   (`parse_plus_earmuff_symbol` in `src/reader.rs`, added alongside this
-   change; previously only `*earmuff*` was supported and a leading `+` was
-   consumed as the bare `+` operator symbol). Other hosts (SBCL: #455,
-   `lamedh-asm`: #456) still need to bind their own choice the same way.
-   Issue #459 (reader-level `#+`/`#-` feature-conditional dispatch) had not
-   landed when this was implemented; `+HOST-TRAITS+` stands alone for now,
-   but is a plausible registry to share with #459's feature list if and
-   when that lands, per the discussion on issue #463.
+1. **Integer precision is not an axis** (it was one before 0.6.0, #821).
+   Integers have the widths of Part V on every host, overflow wraps, and the
+   `OVERFLOW` flag is observable. No host may return an exact result beyond
+   the width instead. For programs written while hosts could choose, the
+   global constant `+NUMERIC-PRECISION-MODEL+` is bound to the symbol
+   `WRAPAROUND-64`, and `+HOST-TRAITS+`, an alist of `(AXIS-NAME .
+   CHOSEN-VALUE)` pairs, starts with `(NUMERIC-PRECISION-MODEL .
+   WRAPAROUND-64)` (#463). `+HOST-TRAITS+` is where a later axis that needs an
+   introspectable choice adds its entry.
 2. **Destructive cons mutation is not an axis: cons cells must be
    immutable on every host.** No primitive or library function may change
    the car or cdr of an existing cons cell. This is required, not
