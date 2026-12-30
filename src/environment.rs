@@ -1006,6 +1006,10 @@ impl Environment {
         env.set("CONS".to_string(), LispVal::Builtin(BuiltinFunc::Cons));
         env.set("EQ".to_string(), LispVal::Builtin(BuiltinFunc::Eq));
         env.set(
+            "$ATOM-EQUAL".to_string(),
+            LispVal::Builtin(BuiltinFunc::AtomEqual),
+        );
+        env.set(
             "HASH-CODE".to_string(),
             LispVal::Builtin(BuiltinFunc::HashCode),
         );

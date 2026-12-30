@@ -1,12 +1,17 @@
 (defun equal (a b)
   "Recursively checks if two S-expressions are equal."
   (if (atom a)
-      (eq a b)
+      ($atom-equal a b)
       (if (atom b)
           nil
           (if (equal (car a) (car b))
               (equal (cdr a) (cdr b))
               nil))))
+;; $ATOM-EQUAL is the atom case of EQUAL (#816): the Rust host provides it as
+;; a builtin that never calls EQ, so EQUAL keeps its meaning when EQ becomes
+;; pointer identity. Ports without the builtin still compare atoms by
+;; content in EQ, so they fall back to EQ here.
+(if (boundp '$atom-equal) nil (def $atom-equal eq))
 ;; Hygienic aliases for macro expansions. Lamedh is a Lisp-1, so an
 ;; expansion that calls CONSP, NULL or EQUAL by name is hijacked by any local
 ;; binding of that name at the call site (a parameter named NULL, a LET of
