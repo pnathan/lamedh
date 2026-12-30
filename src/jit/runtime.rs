@@ -50,7 +50,8 @@ pub struct Ctx<'a> {
     /// `OVERFLOW` condition flag.
     pub(super) overflow: Cell<bool>,
     /// Set by `int_bin` when integer division or remainder by zero is attempted.
-    /// The membrane reads this and raises a `Division by zero` error.
+    /// The call fails with a `Division by zero` [`pending_error`](Ctx::pending_error);
+    /// this tells an embedder's raw entry which error it was.
     pub(super) div_by_zero: Cell<bool>,
     /// Non-tail call depth (issue #271). Incremented/decremented by
     /// [`Ctx::enter_call`]/[`Ctx::exit_call`] around every non-tail call
@@ -74,19 +75,19 @@ pub struct Ctx<'a> {
     /// [`Ctx::enter_call`], which decides exactly as before.
     pub(super) call_gate: Cell<usize>,
     /// First reachable-error condition recorded during a call that has no
-    /// sensible "keep computing, flag it" resolution the way overflow/div-by-
-    /// zero do (issue #271): an oversized array/struct allocation, the
+    /// sensible "keep computing, flag it" resolution the way overflow does
+    /// (issue #271): a division by zero, an oversized array/struct allocation, the
     /// non-tail recursion cap, calling a `declare-typed`d-but-never-defined
     /// function, or a stale-arity call site left over by an arity-changing
     /// redefinition. Every site that would otherwise panic instead records a
     /// message here (first one wins, matching the tree-walker's left-to-right
     /// evaluation order) and returns a memory-safe substitute value (a
     /// zero-length arena buffer — a valid, non-null pointer that is also a
-    /// harmless word if the caller treats it as a scalar) so execution can run
-    /// to completion; the membrane checks this after the top-level call
-    /// returns and raises it as a Lisp error in place of the (meaningless)
-    /// result, exactly as `div_by_zero` already does for its one fixed
-    /// message.
+    /// harmless word if the caller treats it as a scalar). Native code returns
+    /// at once; the other tiers unwind to the next check of
+    /// [`aborted`](Ctx::aborted) without performing any further effect. The
+    /// membrane checks this after the top-level call returns and raises it as
+    /// a Lisp error in place of the (meaningless) result.
     pub(super) pending_error: RefCell<Option<String>>,
     /// The root table backing [`Ty::Boxed`] handles (issue #476): a
     /// call-scoped, append-only table of cloned `LispVal`s. A handle word is
@@ -208,6 +209,9 @@ fn free_list_side(p: *mut ListSide) {
 pub(super) const UNSEALED_CALL: &str =
     "internal: native code without a function table reached the interpreter trampoline";
 
+/// The evaluator's own message for an integer division by zero.
+pub(super) const DIV_BY_ZERO: &str = "Division by zero";
+
 pub const FUEL_EXHAUSTED: &str = "fuel exhausted (kernel step budget)";
 
 /// Default non-tail call depth for typed (compiled) code, per thread.
@@ -288,9 +292,6 @@ impl Ctx<'_> {
     /// dead (and cfg-gated) when the Cranelift `jit` feature is off.
     #[cfg(feature = "jit")]
     pub(super) const OVERFLOW_OFFSET: usize = std::mem::offset_of!(Ctx<'_>, overflow);
-    /// Byte offset of the `div_by_zero` field from the start of `Ctx`.
-    #[cfg(feature = "jit")]
-    pub(super) const DIV_BY_ZERO_OFFSET: usize = std::mem::offset_of!(Ctx<'_>, div_by_zero);
     /// Byte offset of the `aborted` flag (#709), read by native code.
     #[cfg(feature = "jit")]
     pub(super) const ABORTED_OFFSET: usize = std::mem::offset_of!(Ctx<'_>, aborted);
@@ -329,6 +330,25 @@ impl Ctx<'_> {
         }
         self.aborted.set(true);
         self.call_gate.set(0);
+    }
+
+    /// Record a division by zero: the call fails here, with the evaluator's
+    /// message, exactly like any other pending error (#709). A division
+    /// reached after the call already failed records nothing.
+    #[cold]
+    pub(super) fn record_div_by_zero(&self) {
+        if !self.is_aborted() {
+            self.div_by_zero.set(true);
+            self.set_pending_error(DIV_BY_ZERO.to_string());
+        }
+    }
+
+    /// Record an integer overflow, unless the call already failed: the
+    /// evaluator stopped at the error, so it never ran this operation.
+    pub(super) fn record_overflow(&self) {
+        if !self.is_aborted() {
+            self.overflow.set(true);
+        }
     }
 
     /// Enter a non-tail call: bump the depth counter, or refuse — recording a
@@ -918,8 +938,8 @@ impl Ctx<'_> {
 
     /// Drain this call's error state into a single message, first-match wins,
     /// mirroring the membrane's own ordering (`call_inner`): a reachable-error
-    /// condition (oversized allocation, out-of-bounds access, `code-char`
-    /// range) first, then integer overflow, then division by zero. `None` when
+    /// condition (division by zero, oversized allocation, out-of-bounds
+    /// access, `code-char` range) first, then integer overflow. `None` when
     /// the call completed cleanly. Used by [`NativeFnHandle`](super::entry::NativeFnHandle)
     /// to expose a `last_error()` after a raw-entry call, which — unlike the
     /// membrane — does not propagate these to the Lisp condition system.
@@ -927,14 +947,14 @@ impl Ctx<'_> {
     pub(super) fn native_error(&self) -> Option<String> {
         self.aborted.set(false);
         self.call_gate.set(self.max_depth);
+        if self.div_by_zero.get() {
+            return Some("division by zero".to_string());
+        }
         if let Some(msg) = self.pending_error.borrow_mut().take() {
             return Some(msg);
         }
         if self.overflow.get() {
             return Some("integer overflow".to_string());
-        }
-        if self.div_by_zero.get() {
-            return Some("division by zero".to_string());
         }
         None
     }
@@ -1033,16 +1053,17 @@ pub(crate) unsafe extern "C" fn jit_array_oob(
 /// Host trampoline the native edition calls from the out-of-range arm of a
 /// `CODE-CHAR` narrowing (issue #281): records the CODE-CHAR range error on
 /// `Ctx` so the membrane raises it after the call returns, mirroring the
-/// interpreter tiers' [`Ctx::to_char`]. The native code still masks the value
-/// to a byte itself; only the error is recorded here.
+/// interpreter tiers' [`Ctx::to_char`]. The native code returns the sentinel
+/// this yields at once.
 ///
 /// # Safety
 /// Called only from Cranelift-generated code with the `ctx` pointer threaded
 /// from the native entry.
 #[cfg(feature = "jit")]
-pub(crate) unsafe extern "C" fn jit_bad_char(ctx: *const core::ffi::c_void, n: i64) {
+pub(crate) unsafe extern "C" fn jit_bad_char(ctx: *const core::ffi::c_void, n: i64) -> u64 {
     let ctx = unsafe { &*(ctx as *const Ctx) };
     ctx.record_bad_char(n);
+    ctx.abort_sentinel()
 }
 
 /// Host trampoline for the libm float intrinsics (`sin`/`cos`/`tan`/`exp`/
@@ -1108,16 +1129,30 @@ pub(crate) unsafe extern "C" fn jit_enter_call(ctx: *const core::ffi::c_void) ->
 /// Host trampoline the native edition calls from the zero-step arm of a
 /// `Core::For` loop: records the tree-walker's own "for step must be
 /// non-zero" error (`special_forms.rs::eval_for`) on `Ctx` so the membrane
-/// raises it after the call returns. The native code still skips the loop
-/// entirely; this only records the error.
+/// raises it after the call returns. The native code then returns at once.
 ///
 /// # Safety
 /// Called only from Cranelift-generated code with the `ctx` pointer threaded
 /// from the native entry.
 #[cfg(feature = "jit")]
-pub(crate) unsafe extern "C" fn jit_for_step_zero(ctx: *const core::ffi::c_void) {
+pub(crate) unsafe extern "C" fn jit_for_step_zero(ctx: *const core::ffi::c_void) -> u64 {
     let ctx = unsafe { &*(ctx as *const Ctx) };
     ctx.set_pending_error("for step must be non-zero".to_string());
+    ctx.abort_sentinel()
+}
+
+/// Host trampoline the native edition calls from the zero-divisor arm of an
+/// int64 `/`, `mod` or `remainder`: records the error and returns the abort
+/// sentinel the native function then returns at once.
+///
+/// # Safety
+/// Called only from Cranelift-generated code with the `ctx` pointer threaded
+/// from the native entry.
+#[cfg(feature = "jit")]
+pub(crate) unsafe extern "C" fn jit_div_by_zero(ctx: *const core::ffi::c_void) -> u64 {
+    let ctx = unsafe { &*(ctx as *const Ctx) };
+    ctx.record_div_by_zero();
+    ctx.abort_sentinel()
 }
 
 pub(super) fn int_bin(op: BinOp, x: i64, y: i64, ctx: &Ctx) -> i64 {
@@ -1125,30 +1160,30 @@ pub(super) fn int_bin(op: BinOp, x: i64, y: i64, ctx: &Ctx) -> i64 {
         BinOp::Add => match x.checked_add(y) {
             Some(v) => v,
             None => {
-                ctx.overflow.set(true);
+                ctx.record_overflow();
                 x.wrapping_add(y)
             }
         },
         BinOp::Sub => match x.checked_sub(y) {
             Some(v) => v,
             None => {
-                ctx.overflow.set(true);
+                ctx.record_overflow();
                 x.wrapping_sub(y)
             }
         },
         BinOp::Mul => match x.checked_mul(y) {
             Some(v) => v,
             None => {
-                ctx.overflow.set(true);
+                ctx.record_overflow();
                 x.wrapping_mul(y)
             }
         },
         BinOp::Div => {
             if y == 0 {
-                ctx.div_by_zero.set(true);
+                ctx.record_div_by_zero();
                 0
             } else if x == i64::MIN && y == -1 {
-                ctx.overflow.set(true);
+                ctx.record_overflow();
                 x.wrapping_div(y)
             } else {
                 x / y
@@ -1156,7 +1191,7 @@ pub(super) fn int_bin(op: BinOp, x: i64, y: i64, ctx: &Ctx) -> i64 {
         }
         BinOp::Mod => {
             if y == 0 {
-                ctx.div_by_zero.set(true);
+                ctx.record_div_by_zero();
                 0
             } else {
                 // Euclidean modulo, matching the evaluator's MOD — a
@@ -1175,10 +1210,10 @@ pub(super) fn int_bin(op: BinOp, x: i64, y: i64, ctx: &Ctx) -> i64 {
         // MIN rem -1 is 0 and, unlike MOD, sets OVERFLOW there.
         BinOp::Rem => {
             if y == 0 {
-                ctx.div_by_zero.set(true);
+                ctx.record_div_by_zero();
                 0
             } else if x == i64::MIN && y == -1 {
-                ctx.overflow.set(true);
+                ctx.record_overflow();
                 x.wrapping_rem(y)
             } else {
                 x % y
@@ -1196,7 +1231,7 @@ pub(super) fn int_bin(op: BinOp, x: i64, y: i64, ctx: &Ctx) -> i64 {
         BinOp::Shl => {
             let v = x.wrapping_shl(y as u32);
             if (v >> (y as u32)) != x {
-                ctx.overflow.set(true);
+                ctx.record_overflow();
             }
             v
         }
@@ -1282,10 +1317,17 @@ pub(super) fn float_cmp(op: CmpOp, x: f64, y: f64) -> bool {
 // index error (issue #282) and still returns a memory-safe substitute (fetch →
 // 0, store → no-op) so the rest of the call runs; the membrane raises the
 // recorded error once the call returns.
+//
+// After an error these tiers unwind through the rest of the expression, whose
+// words are then substitutes and may stand where a buffer pointer belongs. So
+// every access below does nothing once the call has failed.
 
 /// # Safety: `base` must be a live buffer pointer from [`Ctx::alloc_buffer`].
 #[inline]
 unsafe fn buf_get(base: u64, idx: i64, ctx: &Ctx) -> u64 {
+    if ctx.is_aborted() {
+        return 0;
+    }
     let p = base as *const u64;
     let len = unsafe { *p } as i64;
     if idx < 0 || idx >= len {
@@ -1317,6 +1359,9 @@ unsafe fn buf_set(base: u64, idx: i64, val: u64, ctx: &Ctx) {
 /// # Safety: as [`buf_get`].
 #[inline]
 unsafe fn buf_get_f32(base: u64, idx: i64, ctx: &Ctx) -> u64 {
+    if ctx.is_aborted() {
+        return 0;
+    }
     let len = unsafe { *(base as *const u64) } as i64;
     if idx < 0 || idx >= len {
         ctx.record_index_error(idx, len, false);
@@ -1340,18 +1385,44 @@ unsafe fn buf_set_f32(base: u64, idx: i64, val: u64, ctx: &Ctx) {
         ctx.record_index_error(idx, len, true);
     }
 }
+/// Element count of the buffer at `base` ([`Core::ArrayLen`]).
+///
 /// # Safety: as [`buf_get`].
 #[inline]
-unsafe fn field_get(base: u64, idx: usize) -> u64 {
+unsafe fn buf_len(base: u64, ctx: &Ctx) -> u64 {
+    if ctx.is_aborted() {
+        return 0;
+    }
+    unsafe { *(base as *const u64) }
+}
+/// # Safety: as [`buf_get`].
+#[inline]
+unsafe fn field_get(base: u64, idx: usize, ctx: &Ctx) -> u64 {
+    if ctx.is_aborted() {
+        return 0;
+    }
     unsafe { *(base as *const u64).add(idx + 1) }
 }
 /// # Safety: as [`buf_get`].
 #[inline]
-unsafe fn field_set(base: u64, idx: usize, val: u64) {
+unsafe fn field_set(base: u64, idx: usize, val: u64, ctx: &Ctx) {
+    if ctx.is_aborted() {
+        return;
+    }
     unsafe { *(base as *mut u64).add(idx + 1) = val }
 }
 
 // --- boxed-handle intrinsics shared by all three tiers (issue #476) --------
+
+/// Call a host intrinsic, unless the typed call already failed (#709): the
+/// interpreter would have stopped before reaching it, and the host may have
+/// effects.
+fn host_call(h: &super::host::HostFn, vals: &[u64], ctx: &Ctx) -> u64 {
+    if ctx.is_aborted() {
+        return 0;
+    }
+    h.call_words(vals)
+}
 
 /// The single source of truth for [`BoxedOp`] (issue #476 phase 3b/3c): the
 /// Core interpreter ([`eval_core_nontail`]/[`eval_core_traced`]), the closure
@@ -1391,6 +1462,8 @@ pub(super) fn boxed_op(op: BoxedOp, a: u64, b: u64, c: u64, ctx: &Ctx) -> u64 {
                 }
             }
         }
+        // #709: a store after the call failed does not happen.
+        BoxedOp::Aset if ctx.is_aborted() => c,
         BoxedOp::Aset => {
             let base = ctx.unbox(a);
             let idx = as_i(b);
@@ -1439,6 +1512,9 @@ unsafe fn inline_field_get(
     stride: usize,
     ctx: &Ctx,
 ) -> u64 {
+    if ctx.is_aborted() {
+        return 0;
+    }
     let p = base as *const u64;
     let len = unsafe { *p } as i64;
     if elem_idx < 0 || elem_idx >= len {
@@ -1512,7 +1588,10 @@ unsafe fn array_set_stride(base: u64, elem_idx: i64, stride: usize, vals: &[u64]
 /// `base_out`/`base_a`/`base_b` must each be a live buffer pointer from
 /// [`Ctx::alloc_buffer`]/[`Ctx::alloc_buffer_signed`].
 #[inline]
-unsafe fn array_map2(op: BinOp, kind: NumKind, base_out: u64, base_a: u64, base_b: u64) {
+unsafe fn array_map2(op: BinOp, kind: NumKind, base_out: u64, base_a: u64, base_b: u64, ctx: &Ctx) {
+    if ctx.is_aborted() {
+        return;
+    }
     let pa = base_a as *const u64;
     let pb = base_b as *const u64;
     let po = base_out as *mut u64;
@@ -1594,7 +1673,10 @@ pub(super) unsafe fn f32_put(base: u64, i: usize, x: f32) {
 /// # Safety
 /// Every array operand must be a live buffer pointer from
 /// [`Ctx::alloc_buffer`]/[`Ctx::alloc_buffer_signed`].
-pub(super) unsafe fn array_op(op: ArrOp, kind: NumKind, w: &[u64]) -> u64 {
+pub(super) unsafe fn array_op(op: ArrOp, kind: NumKind, w: &[u64], ctx: &Ctx) -> u64 {
+    if ctx.is_aborted() {
+        return w[0];
+    }
     let len = |p: u64| unsafe { *(p as *const u64) } as i64;
     let mut n = i64::MAX;
     for (i, &p) in w.iter().enumerate().take(op.arity()) {
@@ -1652,7 +1734,10 @@ pub(super) unsafe fn array_op(op: ArrOp, kind: NumKind, w: &[u64]) -> u64 {
 /// `base_a` must be a live buffer pointer from
 /// [`Ctx::alloc_buffer`]/[`Ctx::alloc_buffer_signed`].
 #[inline]
-unsafe fn array_sum(kind: NumKind, base_a: u64) -> u64 {
+unsafe fn array_sum(kind: NumKind, base_a: u64, ctx: &Ctx) -> u64 {
+    if ctx.is_aborted() {
+        return 0;
+    }
     let pa = base_a as *const u64;
     let len_a = (unsafe { *pa } as i64).max(0) as usize;
     match kind {
@@ -1681,7 +1766,10 @@ unsafe fn array_sum(kind: NumKind, base_a: u64) -> u64 {
 /// `base_a`/`base_b` must each be a live buffer pointer from
 /// [`Ctx::alloc_buffer`]/[`Ctx::alloc_buffer_signed`].
 #[inline]
-unsafe fn array_dot(kind: NumKind, base_a: u64, base_b: u64) -> u64 {
+unsafe fn array_dot(kind: NumKind, base_a: u64, base_b: u64, ctx: &Ctx) -> u64 {
+    if ctx.is_aborted() {
+        return 0;
+    }
     let pa = base_a as *const u64;
     let pb = base_b as *const u64;
     let len_a = unsafe { *pa } as i64;
@@ -1911,7 +1999,7 @@ fn eval_core_nontail(core: &Core, env: &mut [u64], ctx: &Ctx) -> u64 {
         }
         Core::ArrayLen(a) => {
             let base = eval_core_nontail(a, env, ctx);
-            unsafe { *(base as *const u64) }
+            unsafe { buf_len(base, ctx) }
         }
         Core::ArrayMap2(op, kind, out, a, b) => {
             // Evaluate `out`/`a`/`b` left to right (matches the elaborator's
@@ -1919,21 +2007,21 @@ fn eval_core_nontail(core: &Core, env: &mut [u64], ctx: &Ctx) -> u64 {
             let base_out = eval_core_nontail(out, env, ctx);
             let base_a = eval_core_nontail(a, env, ctx);
             let base_b = eval_core_nontail(b, env, ctx);
-            unsafe { array_map2(*op, *kind, base_out, base_a, base_b) };
+            unsafe { array_map2(*op, *kind, base_out, base_a, base_b, ctx) };
             base_out
         }
         Core::ArrayOp(op, kind, xs) => {
             let w: Vec<u64> = xs.iter().map(|x| eval_core_nontail(x, env, ctx)).collect();
-            unsafe { array_op(*op, *kind, &w) }
+            unsafe { array_op(*op, *kind, &w, ctx) }
         }
         Core::ArraySum(k, a) => {
             let base_a = eval_core_nontail(a, env, ctx);
-            unsafe { array_sum(*k, base_a) }
+            unsafe { array_sum(*k, base_a, ctx) }
         }
         Core::ArrayDot(k, a, b) => {
             let base_a = eval_core_nontail(a, env, ctx);
             let base_b = eval_core_nontail(b, env, ctx);
-            unsafe { array_dot(*k, base_a, base_b) }
+            unsafe { array_dot(*k, base_a, base_b, ctx) }
         }
         Core::ArrayNewStride(n, stride) => {
             let len = as_i(eval_core_nontail(n, env, ctx));
@@ -1974,12 +2062,12 @@ fn eval_core_nontail(core: &Core, env: &mut [u64], ctx: &Ctx) -> u64 {
         }
         Core::FieldGet(s, idx) => {
             let base = eval_core_nontail(s, env, ctx);
-            unsafe { field_get(base, *idx) }
+            unsafe { field_get(base, *idx, ctx) }
         }
         Core::FieldSet(s, idx, v) => {
             let base = eval_core_nontail(s, env, ctx);
             let val = eval_core_nontail(v, env, ctx);
-            unsafe { field_set(base, *idx, val) };
+            unsafe { field_set(base, *idx, val, ctx) };
             val
         }
         Core::Seq(forms) => {
@@ -2050,7 +2138,7 @@ fn eval_core_nontail(core: &Core, env: &mut [u64], ctx: &Ctx) -> u64 {
                 .iter()
                 .map(|a| eval_core_nontail(a, env, ctx))
                 .collect();
-            h.call_words(&vals)
+            host_call(h, &vals, ctx)
         }
         Core::BoxedOp(op, args) => {
             let vals: Vec<u64> = args
@@ -2244,7 +2332,7 @@ pub(super) fn eval_core_traced(
             let base = eval_core_traced(a, env, ctx, depth + 1, log);
             step!(
                 "arraylen",
-                unsafe { *(base as *const u64) },
+                unsafe { buf_len(base, ctx) },
                 NO_SLOT,
                 NO_CALLEE
             )
@@ -2253,7 +2341,7 @@ pub(super) fn eval_core_traced(
             let base_out = eval_core_traced(out, env, ctx, depth + 1, log);
             let base_a = eval_core_traced(a, env, ctx, depth + 1, log);
             let base_b = eval_core_traced(b, env, ctx, depth + 1, log);
-            unsafe { array_map2(*op, *kind, base_out, base_a, base_b) };
+            unsafe { array_map2(*op, *kind, base_out, base_a, base_b, ctx) };
             step!("arraymap2", base_out, NO_SLOT, NO_CALLEE)
         }
         Core::ArrayOp(op, kind, xs) => {
@@ -2261,14 +2349,14 @@ pub(super) fn eval_core_traced(
                 .iter()
                 .map(|x| eval_core_traced(x, env, ctx, depth + 1, log))
                 .collect();
-            let r = unsafe { array_op(*op, *kind, &w) };
+            let r = unsafe { array_op(*op, *kind, &w, ctx) };
             step!("arrayop", r, NO_SLOT, NO_CALLEE)
         }
         Core::ArraySum(k, a) => {
             let base_a = eval_core_traced(a, env, ctx, depth + 1, log);
             step!(
                 "arraysum",
-                unsafe { array_sum(*k, base_a) },
+                unsafe { array_sum(*k, base_a, ctx) },
                 NO_SLOT,
                 NO_CALLEE
             )
@@ -2278,7 +2366,7 @@ pub(super) fn eval_core_traced(
             let base_b = eval_core_traced(b, env, ctx, depth + 1, log);
             step!(
                 "arraydot",
-                unsafe { array_dot(*k, base_a, base_b) },
+                unsafe { array_dot(*k, base_a, base_b, ctx) },
                 NO_SLOT,
                 NO_CALLEE
             )
@@ -2334,7 +2422,7 @@ pub(super) fn eval_core_traced(
             let base = eval_core_traced(s, env, ctx, depth + 1, log);
             step!(
                 "fieldget",
-                unsafe { field_get(base, *idx) },
+                unsafe { field_get(base, *idx, ctx) },
                 NO_SLOT,
                 NO_CALLEE
             )
@@ -2342,7 +2430,7 @@ pub(super) fn eval_core_traced(
         Core::FieldSet(s, idx, v) => {
             let base = eval_core_traced(s, env, ctx, depth + 1, log);
             let val = eval_core_traced(v, env, ctx, depth + 1, log);
-            unsafe { field_set(base, *idx, val) };
+            unsafe { field_set(base, *idx, val, ctx) };
             step!("fieldset", val, NO_SLOT, NO_CALLEE)
         }
         Core::Seq(forms) => {
@@ -2400,7 +2488,7 @@ pub(super) fn eval_core_traced(
                 .iter()
                 .map(|a| eval_core_traced(a, env, ctx, depth + 1, log))
                 .collect();
-            step!("hostcall", h.call_words(&vals), NO_SLOT, NO_CALLEE)
+            step!("hostcall", host_call(h, &vals, ctx), NO_SLOT, NO_CALLEE)
         }
         Core::BoxedOp(op, args) => {
             let vals: Vec<u64> = args
@@ -2435,6 +2523,10 @@ pub fn core_may_abort(core: &Core) -> bool {
         | Core::IntToFloat(a)
         | Core::Conv(_, a)
         | Core::Assign(_, a) => core_may_abort(a),
+        // An int64 division signals on a zero divisor.
+        Core::Bin(NumKind::I, BinOp::Div | BinOp::Mod | BinOp::Rem, a, b) => {
+            core_may_abort(a) || !matches!(**b, Core::LitI(n) if n != 0)
+        }
         Core::Bin(_, _, a, b)
         | Core::Cmp(_, _, a, b)
         | Core::And(a, b)
@@ -2833,7 +2925,7 @@ pub fn compile(core: &Core) -> Compiled {
             let ca = compile(a);
             Rc::new(move |e, c| {
                 let base = ca(e, c);
-                unsafe { *(base as *const u64) }
+                unsafe { buf_len(base, c) }
             })
         }
         Core::ArrayMap2(op, kind, out, a, b) => {
@@ -2843,7 +2935,7 @@ pub fn compile(core: &Core) -> Compiled {
                 let base_out = co(e, c);
                 let base_a = ca(e, c);
                 let base_b = cb(e, c);
-                unsafe { array_map2(op, kind, base_out, base_a, base_b) };
+                unsafe { array_map2(op, kind, base_out, base_a, base_b, c) };
                 base_out
             })
         }
@@ -2852,14 +2944,14 @@ pub fn compile(core: &Core) -> Compiled {
             let cs: Vec<_> = xs.iter().map(&compile).collect();
             Rc::new(move |e, c| {
                 let w: Vec<u64> = cs.iter().map(|cx| cx(e, c)).collect();
-                unsafe { array_op(op, kind, &w) }
+                unsafe { array_op(op, kind, &w, c) }
             })
         }
         Core::ArraySum(k, a) => {
             let (k, ca) = (*k, compile(a));
             Rc::new(move |e, c| {
                 let base_a = ca(e, c);
-                unsafe { array_sum(k, base_a) }
+                unsafe { array_sum(k, base_a, c) }
             })
         }
         Core::ArrayDot(k, a, b) => {
@@ -2867,7 +2959,7 @@ pub fn compile(core: &Core) -> Compiled {
             Rc::new(move |e, c| {
                 let base_a = ca(e, c);
                 let base_b = cb(e, c);
-                unsafe { array_dot(k, base_a, base_b) }
+                unsafe { array_dot(k, base_a, base_b, c) }
             })
         }
         Core::ArrayNewStride(n, stride) => {
@@ -2921,7 +3013,7 @@ pub fn compile(core: &Core) -> Compiled {
             let (cs, idx) = (compile(s), *idx);
             Rc::new(move |e, c| {
                 let base = cs(e, c);
-                unsafe { field_get(base, idx) }
+                unsafe { field_get(base, idx, c) }
             })
         }
         Core::FieldSet(s, idx, v) => {
@@ -2929,7 +3021,7 @@ pub fn compile(core: &Core) -> Compiled {
             Rc::new(move |e, c| {
                 let base = cs(e, c);
                 let val = cv(e, c);
-                unsafe { field_set(base, idx, val) };
+                unsafe { field_set(base, idx, val, c) };
                 val
             })
         }
@@ -3002,7 +3094,7 @@ pub fn compile(core: &Core) -> Compiled {
             let cargs: Vec<Compiled> = args.iter().map(compile).collect();
             Rc::new(move |e, c| {
                 let vals: Vec<u64> = cargs.iter().map(|ca| ca(e, c)).collect();
-                h.call_words(&vals)
+                host_call(&h, &vals, c)
             })
         }
         Core::BoxedOp(op, args) => {

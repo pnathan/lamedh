@@ -19,6 +19,29 @@
     `operands_tree: Option<Shared<ParamTree>>` (`None` for a symbol). `Vau`
     literals must set it, and the new `ParamTree` type is public.
 
+- **Tier-differential battery under the FUZZ gate (#813).** Test only.
+  `tests/brutal_correctness.rs` runs each generated int64 program in 24
+  configurations (interpreted `defun`, compiled `defun`, `defun*` or
+  `defun-typed`; with or without a fuel budget; unoptimized, `optimize` or
+  `optimize-form`) and requires one value or error, checked against an
+  independent oracle, and one `OVERFLOW` flag.
+
+- **A compiled function that signals stops there, and keeps what it did before (#1125, #1126).**
+  An integer `/`, `mod` or `remainder` by zero in compiled code used to
+  substitute 0 and run on, so a later operation could still set `OVERFLOW`. It
+  now stops the function at once, as an index out of range already did; so do a
+  zero `for` step, a `code-char` outside the typed range and an array size out
+  of range. Array stores and the `OVERFLOW` flag from before the error are no
+  longer lost when the call fails, with or without a fuel budget. Both now
+  match the interpreter.
+  **Breaking** for Rust embedders: `Jit::call`, `Jit::call_by_id`,
+  `Jit::call_lisp`, `Jit::call_with_array_writeback` and `Jit::trace_call`
+  return `Err("Division by zero")` instead of a value computed with 0, and
+  `JitEntry::Entered` carries an `EnteredResult`, whose `JitFailure` error
+  holds the message, the array write-back and the flags. A raw native entry
+  (`NativeFnHandle::call_words`) returns 0 when the call failed, and
+  `last_error` names the error even if an earlier operation overflowed.
+
 - **`current-environment` reuses binding symbols and skips hidden values (#1103).**
   A single visible-binding walk now applies child shadowing before cloning,
   avoiding recursive parent-map construction and clones of shadowed values.
