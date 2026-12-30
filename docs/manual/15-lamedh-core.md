@@ -147,9 +147,22 @@ the root frame only; docstrings and host bookkeeping are dropped.
 terms. The expansion is printed in full in
 [Lamedh Core](../core.md#the-defun-expansion).
 
-**Not yet elaborated:** `quasiquote`, `function` (`#'`), `defexpr`,
-`defmacro`, `macro`, `fexpr`, `for`, `while`. Each signals
-`elaborate: unsupported form`; none is mis-elaborated silently.
+**Fexprs.** `fexpr` and `defexpr` elaborate to a `vau` whose environment
+parameter is `#ignore`: the body runs in a fresh child of the definition
+environment and cannot reach the caller's. One parameter binds the whole
+unevaluated operand list; any other number of parameters requires exactly
+that many operands, checked with the reference's own arity error before
+anything is bound, and binds each parameter to a `car`/`cdr` chain of the
+operand list.
+
+```lisp
+; doc-test: require elaborate
+(elaborate '(fexpr (a b) (list a b)))
+; => (VAU (G0056 #IGNORE) (IF (PRIM = (PRIM LENGTH (LEX 0 0)) (QUOTE 2)) (LET ((A (DISPATCH (GLOBAL CAR) G0056)) (B (DISPATCH (GLOBAL CAR) (CDR G0056)))) (DISPATCH (GLOBAL LIST) A B)) (PRIM ERROR (PRIM CONCAT (QUOTE "fexpr: expected 2 arguments, got ") (PRIM PRIN1-TO-STRING (PRIM LENGTH (LEX 0 0)))))))
+```
+
+**Not yet elaborated:** `macro` — Core has no macro value. It signals
+`elaborate: unsupported form`; nothing is mis-elaborated silently.
 
 ## 15.3 Semantics a program may rely on
 

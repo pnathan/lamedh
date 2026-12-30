@@ -37,9 +37,9 @@
 ;;; ELABORATE (E1, #894 and later tasks of #889; #811)
 ;;; handles atoms, QUOTE, QUASIQUOTE, IF, PROGN, SETQ, LAMBDA, FUNCTION, LET, LET*,
 ;;; COND, AND, OR, WHILE, FOR, the exit and binding forms, the definition forms
-;;; (DEFMACRO included), WITH-CAPABILITIES and macro calls (expanded, then elaborated).
-;;; DEFEXPR, MACRO, FEXPR, WITH-FUEL and the typed-registry forms signal
-;;; `elaborate: unsupported form`.  ELABORATE is
+;;; (DEFMACRO, DEFEXPR, FEXPR included), WITH-CAPABILITIES and macro calls
+;;; (expanded, then elaborated).  MACRO, WITH-FUEL and the typed-registry
+;;; forms signal `elaborate: unsupported form`.  ELABORATE is
 ;;; `($elab form nil)'; $ELAB threads a SCOPE (a list of frames, innermost first,
 ;;; each the names one lambda or let binds) through
 ;;; every recursive call, and $ELAB-VAR is the one function that turns a bare
@@ -1276,6 +1276,103 @@ or by a defdynamic form already elaborated in this call."
         (list 'vau (list o e)
               ($elab-body (cddr form) (cons ($core-vau-names o e) scope)))))))
 
+;; ---- fexpr and defexpr (#811) ------
+
+;; A fexpr parameter list: a proper list of distinct binder symbols, no rest
+;; parameter (a dotted tail, `&rest` or a bare symbol is an error, as in the
+;; reference).  Returns the names in order.
+(defun $elab-fexpr-params (params)
+  (cond ((and params (not (consp params)))
+         (if (symbolp params)
+             (error "elaborate: fexpr parameter list is (args env) — it takes no rest tail")
+             (error "elaborate: fexpr parameter list must be a proper list or end in a rest symbol")))
+        (t (let ((names nil) (x params))
+             (while (consp x)
+               (let ((p (car x)))
+                 (cond ((not (and p (symbolp p)))
+                        (error "elaborate: fexpr parameters must be symbols"))
+                       ((eq p t) (error "elaborate: fexpr cannot rebind the constant T"))
+                       (($elab-keyword-p p) (error "elaborate: fexpr cannot bind a keyword"))
+                       (($elab-amp-p p) (error "elaborate: fexpr takes no rest parameter"))
+                       (t (setq names (cons ($elab-binder-name p) names)))))
+               (setq x (cdr x)))
+             (when x
+               (error "elaborate: fexpr parameter list is (args env) — it takes no rest tail"))
+             (when ($elab-dup names)
+               (error "elaborate: duplicate parameter in fexpr parameter list"))
+             (reverse names)))))
+
+;; The surface form (car (cdr ... O)) that takes the I-th (0-based) operand.
+(defun $elab-fexpr-ref (ops i)
+  (let ((f ops))
+    (while (> i 0)
+      (setq f (list 'cdr f))
+      (setq i (- i 1)))
+    (list 'car f)))
+
+;; (fexpr (P...) body...) is derived as a vau whose environment parameter is
+;; #ignore: the body runs in a fresh child of the definition environment and
+;; cannot reach the caller's (KERNEL.md Part VI).  The vau binds one FRESH
+;; uninterned operand symbol O to the whole unevaluated operand list, so no
+;; name in the body can capture it.  One parameter P binds O itself; n != 1
+;; parameters require exactly n operands, checked before anything is bound,
+;; with the reference's own error, and bind P_i to (car (cdr... O)).
+;;   (fexpr (P) b...)   => (vau (O #IGNORE) (let ((P O)) b...))
+;;   (fexpr (P Q) b...) => (vau (O #IGNORE) (if (= (length O) 2)
+;;                                        (let ((P (car O)) (Q (car (cdr O)))) b...)
+;;                                        (error "fexpr: expected 2 arguments, got <n>")))
+;; The arity message is built with the host's concat/prin1-to-string/length,
+;; so a fexpr of other than one parameter is outside the D3 subset (the
+;; one-parameter fexpr is not).
+(defun $elab-fexpr (form scope)
+  (let ((n ($elab-proper-length form)))
+    (when (< n 2)
+      (error "elaborate: fexpr requires a parameter list"))
+    (let* ((params ($elab-fexpr-params (cadr form)))
+           (np (length params))
+           (ops ($elab-fresh))
+           (vscope (cons ($core-vau-names ops '#ignore) scope))
+           (binds nil)
+           (i 0))
+      (dolist (p params)
+        (setq binds (cons (list p (if (= np 1) ops ($elab-fexpr-ref ops i))) binds))
+        (setq i (+ i 1)))
+      (let ((let-term ($elab (cons 'let (cons (reverse binds) (cddr form))) vscope)))
+        (list 'vau (list ops '#ignore)
+              (if (= np 1)
+                  let-term
+                  (list 'if
+                        (list 'prim '= (list 'prim 'length '(lex 0 0)) (list 'quote np))
+                        let-term
+                        (list 'prim 'error
+                              (list 'prim 'concat
+                                    (list 'quote (string-concat "fexpr: expected "
+                                                               (prin1-to-string np)
+                                                               " arguments, got "))
+                                    (list 'prim 'prin1-to-string
+                                          (list 'prim 'length '(lex 0 0))))))))))))
+
+;; (defexpr NAME (P...) [docstring] body) at the root frame, as def and
+;; defmacro handle a root-frame definition and its docstring: the name is
+;; validated, a docstring must be a string and is dropped, the fexpr is
+;; elaborated at the root, and the symbol is returned.  Not at the root the
+;; reference binds in the current frame, which Core cannot say: unsupported,
+;; as def.  The body is a single form (three or four operands).
+(defun $elab-defexpr (form scope)
+  (let ((n ($elab-proper-length form)))
+    (cond ((or (< n 4) (> n 5)) (error "elaborate: DEFEXPR takes three or four arguments"))
+          (t (let ((name ($elab-def-name (cadr form) "defexpr")))
+               (when (and (= n 5) (not (stringp (cadddr form))))
+                 (error "elaborate: defexpr docstring must be a string"))
+               ($elab-root-only "defexpr" scope)
+               (list 'seq
+                     (list 'set! ($elab-var name nil)
+                           ($elab-fexpr (cons 'fexpr (if (= n 5)
+                                                        (cons (caddr form) (cddddr form))
+                                                        (cddr form)))
+                                       nil))
+                     (list 'quote name)))))))
+
 ;; The kind of a call's operator that is KNOWN AT ELABORATION TIME (E12, #905):
 ;;   APP      the operator form is a literal (lambda ...): a fresh closure, an
 ;;            applicative whatever the environment holds;
@@ -1623,6 +1720,8 @@ or by a defdynamic form already elaborated in this call."
                  ((eq h 'defmacro) ($elab-defmacro form scope))
                  ((eq h 'with-fuel) (error "elaborate: unsupported form"))
                  ((or (eq h 'vau) (eq h '$vau)) ($elab-vau form scope))
+                 ((eq h 'fexpr) ($elab-fexpr form scope))
+                 ((eq h 'defexpr) ($elab-defexpr form scope))
                  ((eq h 'defun-typed)
                   ($elab-note 'typed-registry)
                   ($elab ($elab-macro-expand ($elab-strip-defun-typed form)) scope))
