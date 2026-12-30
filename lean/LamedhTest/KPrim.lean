@@ -132,8 +132,9 @@ def form (src : String) : String := run ("(prim eval (quote " ++ src ++ "))")
 #guard form "($record-new (quote p) 1 \"a\")" == "#S(P 1 \"a\")"
 #guard form "(record-fields ($record-new (quote p) 1 2))" == "(1 2)"
 #guard form "(record-brand ($record-new (quote p) 1 2))" == "P"
-#guard form "(eq ($record-new (quote p) 1 \"a\") ($record-new (quote p) 1 \"a\"))" == "T"
-#guard form "(eq ($record-new (quote p) 1) ($record-new (quote q) 1))" == "()"
+#guard form "(eq ($record-new (quote p) 1 \"a\") ($record-new (quote p) 1 \"a\"))" == "()"
+#guard form "($atom-equal ($record-new (quote p) 1 \"a\") ($record-new (quote p) 1 \"a\"))" == "T"
+#guard form "($atom-equal ($record-new (quote p) 1) ($record-new (quote q) 1))" == "()"
 #guard form "($write-string 5)" == "ERR: $WRITE-STRING: expected a string, got 5"
 
 /-! Floats, characters and typed arrays (#1019, #1021). Core terms have no

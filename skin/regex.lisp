@@ -601,7 +601,7 @@
               (t (let ((r (if (if ($k-consp after) (eq (car after) 123) ())
                               ($re-braced (cdr after) ())
                               (let ((w ($re-word-run after ())))
-                                (if (eq (car w) "") () w)))))
+                                (if ($atom-equal (car w) "") () w)))))
                    (if r
                        ($re-expand s caps names (cdr r)
                                    (cons ($re-ref s caps names (car r)) acc))

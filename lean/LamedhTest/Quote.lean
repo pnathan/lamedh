@@ -45,8 +45,8 @@ open LamedhTest.Eval
 -- (progn (defun g () '(a)) (eq (g) '(a))) => ()   and   (eq '(a) '(a)) => ()
 #guard run "(let ((g (lambda () (quote (a))))) (prim eq (app (lex 0 0)) (quote (a))))" == "()"
 #guard run "(prim eq (quote (a)) (quote (a)))" == "()"
--- `eq` compares strings by content in the reference: (eq "s" "s") => T
-#guard run "(prim eq (quote \"s\") (quote \"s\"))" == "T"
+-- ... strings too (#816): (eq "s" "s") => ()
+#guard run "(prim eq (quote \"s\") (quote \"s\"))" == "()"
 -- Atoms are values: (eq 'a 'a) => T, (eq 1 1) => T
 #guard run "(prim eq (quote a) (quote a))" == "T"
 #guard run "(prim eq (quote 1) (quote 1))" == "T"
