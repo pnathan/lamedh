@@ -61,7 +61,7 @@ pub(super) fn apply_symbol_op(
                 ));
             }
             let prop = match &args[1] {
-                LispVal::String(s) => (**s).clone(),
+                LispVal::String(s) => s.to_string(),
                 LispVal::Symbol(s) => s.borrow().name.clone(),
                 _ => {
                     return Err(crate::type_error(format!(
@@ -90,7 +90,7 @@ pub(super) fn apply_symbol_op(
                 ));
             }
             let prop = match &args[1] {
-                LispVal::String(s) => (**s).clone(),
+                LispVal::String(s) => s.to_string(),
                 LispVal::Symbol(s) => s.borrow().name.clone(),
                 _ => {
                     return Err(crate::type_error(format!(
@@ -167,7 +167,7 @@ pub(super) fn apply_io_op(
                 ));
             }
             let output = match &args[0] {
-                LispVal::String(s) => (**s).clone(),
+                LispVal::String(s) => s.to_string(),
                 other => crate::printer::print(other),
             };
             crate::host_stdout::write(format_args!("{output}"))?;
@@ -237,7 +237,7 @@ pub(super) fn apply_error_op(
                 return Err(LispError::Signaled(Box::new(args[0].clone())));
             }
             let message = match &args[0] {
-                LispVal::String(s) => (**s).clone(),
+                LispVal::String(s) => s.to_string(),
                 other => crate::printer::print(other),
             };
             // (error message [data]) — mirrors make-error: an optional single

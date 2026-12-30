@@ -26,6 +26,19 @@
   near the end of the stack, and a compiled function with thousands of local
   variables that recurses to the typed call limit.
 
+- **Character indexing of an ASCII string is O(1) (#818).** The payload of
+  `LispVal::String` is now a `LispStr` (new `src/lispstr.rs`): the UTF-8 text
+  plus one flag, computed once when the value is made, that says whether
+  every byte is ASCII. `string-length*`, `length` of a string, `substring`,
+  `index`, `char-at` and the regex boundary conversions answer a
+  character-index query in constant time for an ASCII string (previously each
+  walked the string from its start, so a loop of `char-at` over a 100 KB
+  string took seconds); non-ASCII strings behave exactly as before. Results,
+  error messages, error classes and fuel prices are unchanged. **Breaking for
+  Rust hosts:** the payload type of `LispVal::String` is now
+  `Shared<lispstr::LispStr>`, not `Shared<String>`; `LispVal::string` is still
+  the constructor, and `LispStr` derefs to `str` and offers `into_string`
+  where a `String` is needed.
 - **Integers of a declared width (#821).** New values of the types `s8`, `u8`,
   `s16`, `u16`, `s32`, `u32` and `u64` beside the plain integer, which is
   `s64`. `5s32`, `-3s8` and `18446744073709551615u64` read and print so

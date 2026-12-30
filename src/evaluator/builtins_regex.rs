@@ -32,6 +32,7 @@
 
 use super::*;
 use crate::LispValExtension;
+use crate::lispstr::LispStr;
 use std::hash::Hasher;
 
 // ── Compiled-regex extension type ─────────────────────────────────────────
@@ -138,8 +139,19 @@ fn coerce_regex<'a>(v: &'a LispVal, who: &str) -> Result<CoercedRegex<'a>, LispE
 /// Count the characters in `s` up to (but not including) byte offset
 /// `byte_idx`. `byte_idx` must land on a UTF-8 char boundary -- true of
 /// every offset this module feeds it, since they all come from `regex`
-/// match boundaries or from [`char_index_to_byte`] itself.
-fn byte_to_char_index(s: &str, byte_idx: usize) -> i64 {
+/// match boundaries or from [`char_index_to_byte`] itself. O(1) for an
+/// ASCII string through the precomputed flag (#818).
+fn byte_to_char_index(s: &LispStr, byte_idx: usize) -> i64 {
+    if s.is_ascii() {
+        byte_idx as i64
+    } else {
+        s[..byte_idx].chars().count() as i64
+    }
+}
+
+/// The same count for a plain `&str` slice (a match's text or a mid-string
+/// tail), where no `LispStr` flag is available.
+fn byte_to_char_index_str(s: &str, byte_idx: usize) -> i64 {
     s[..byte_idx].chars().count() as i64
 }
 
@@ -208,14 +220,26 @@ fn template_pieces(template: &str) -> impl Iterator<Item = &str> {
 /// The byte offset of character index `char_idx` in `s`, clamped to `s.len()`
 /// when `char_idx` is at or past the end of the string. Used to turn a
 /// caller-supplied `start-char` argument into a byte position to slice at.
-fn char_index_to_byte(s: &str, char_idx: usize) -> usize {
-    match s.char_indices().nth(char_idx) {
-        Some((byte_idx, _)) => byte_idx,
-        None => s.len(),
-    }
+/// O(1) for an ASCII string through [`LispStr::byte_of_char`] (#818).
+fn char_index_to_byte(s: &LispStr, char_idx: usize) -> usize {
+    s.byte_of_char(char_idx).unwrap_or(s.len())
 }
 
 // ── Argument helpers (mirrors builtins_net.rs / builtins_ports.rs) ────────
+
+fn expect_lstr<'a>(args: &'a [LispVal], i: usize, who: &str) -> Result<&'a LispStr, LispError> {
+    match args.get(i) {
+        Some(LispVal::String(s)) => Ok(s),
+        Some(other) => Err(crate::type_error(format!(
+            "{}: expected a string, got {}",
+            who.to_uppercase(),
+            err_val(other)
+        ))),
+        None => Err(crate::argument_count_error(format!(
+            "{who} requires a string argument"
+        ))),
+    }
+}
 
 fn expect_string(args: &[LispVal], i: usize, who: &str) -> Result<String, LispError> {
     match args.get(i) {
@@ -365,18 +389,18 @@ pub(super) fn apply_regex_op(
                 ));
             }
             let re = coerce_regex(&args[0], "regex-find*")?;
-            let s = expect_string(args, 1, "regex-find*")?;
+            let s = expect_lstr(args, 1, "regex-find*")?;
             let start_char = optional_start_char(args, 2, "regex-find*")?;
             // Search from the byte position of start-char with FIND_AT, not
             // on a slice of S: the regex still sees the text before the
             // start, so `^`, `\b` and `\B` keep their meaning relative to S.
             // Match offsets are already relative to the whole string.
-            let byte_start = char_index_to_byte(&s, start_char);
-            match re.find_at(&s, byte_start) {
+            let byte_start = char_index_to_byte(s, start_char);
+            match re.find_at(s, byte_start) {
                 Some(m) => {
                     let text = m.as_str();
-                    let start = byte_to_char_index(&s, m.start());
-                    let end = byte_to_char_index(&s, m.end());
+                    let start = byte_to_char_index(s, m.start());
+                    let end = byte_to_char_index(s, m.end());
                     Ok(match_triple(text, start, end))
                 }
                 None => Ok(LispVal::Nil),
@@ -389,15 +413,26 @@ pub(super) fn apply_regex_op(
                 ));
             }
             let re = coerce_regex(&args[0], "regex-find-all*")?;
-            let s = expect_string(args, 1, "regex-find-all*")?;
+            let s = expect_lstr(args, 1, "regex-find-all*")?;
             // Matches come in order, so each one counts characters only from
-            // the end of the one before.
+            // the end of the one before. For an ASCII string a byte span is a
+            // character span outright (#818).
             let (mut byte, mut chars) = (0, 0);
             let items: Vec<LispVal> = re
-                .find_iter(&s)
+                .find_iter(s)
                 .map(|m| {
-                    let start = chars + byte_to_char_index(&s[byte..], m.start() - byte);
-                    let end = start + byte_to_char_index(m.as_str(), m.len());
+                    let start = chars
+                        + if s.is_ascii() {
+                            (m.start() - byte) as i64
+                        } else {
+                            byte_to_char_index_str(&s[byte..], m.start() - byte)
+                        };
+                    let end = start
+                        + if s.is_ascii() {
+                            m.len() as i64
+                        } else {
+                            byte_to_char_index_str(m.as_str(), m.len())
+                        };
                     (byte, chars) = (m.end(), end);
                     match_triple(m.as_str(), start, end)
                 })
@@ -411,15 +446,15 @@ pub(super) fn apply_regex_op(
                 ));
             }
             let re = coerce_regex(&args[0], "regex-captures*")?;
-            let s = expect_string(args, 1, "regex-captures*")?;
-            match re.captures(&s) {
+            let s = expect_lstr(args, 1, "regex-captures*")?;
+            match re.captures(s) {
                 Some(caps) => {
                     let mut items = Vec::with_capacity(caps.len());
                     for i in 0..caps.len() {
                         let item = match caps.get(i) {
                             Some(m) => {
-                                let start = byte_to_char_index(&s, m.start());
-                                let end = byte_to_char_index(&s, m.end());
+                                let start = byte_to_char_index(s, m.start());
+                                let end = byte_to_char_index(s, m.end());
                                 match_triple(m.as_str(), start, end)
                             }
                             None => LispVal::Nil,
@@ -438,15 +473,15 @@ pub(super) fn apply_regex_op(
                 ));
             }
             let re = coerce_regex(&args[0], "regex-captures-named*")?;
-            let s = expect_string(args, 1, "regex-captures-named*")?;
-            match re.captures(&s) {
+            let s = expect_lstr(args, 1, "regex-captures-named*")?;
+            match re.captures(s) {
                 Some(caps) => {
                     let mut items = Vec::new();
                     for name in re.capture_names().flatten() {
                         let value = match caps.name(name) {
                             Some(m) => {
-                                let start = byte_to_char_index(&s, m.start());
-                                let end = byte_to_char_index(&s, m.end());
+                                let start = byte_to_char_index(s, m.start());
+                                let end = byte_to_char_index(s, m.end());
                                 match_triple(m.as_str(), start, end)
                             }
                             None => LispVal::Nil,

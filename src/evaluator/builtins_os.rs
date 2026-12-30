@@ -111,7 +111,7 @@ fn expect_string_list(args: &[LispVal], i: usize, who: &str) -> Result<Vec<Strin
     items
         .into_iter()
         .map(|v| match v {
-            LispVal::String(ref s) => Ok((**s).clone()),
+            LispVal::String(ref s) => Ok(s.to_string()),
             other => Err(crate::type_error(format!(
                 "{}: expected a list of strings, got {}",
                 who.to_uppercase(),
@@ -137,7 +137,7 @@ fn expect_string_alist(
                 let car = &cell.car;
                 let cdr = &cell.cdr;
                 match (car, cdr) {
-                    (LispVal::String(k), LispVal::String(v)) => Ok(((**k).clone(), (**v).clone())),
+                    (LispVal::String(k), LispVal::String(v)) => Ok((k.to_string(), v.to_string())),
                     _ => Err(crate::type_error(format!(
                         "{}: expected an alist of (string . string), got {}",
                         who.to_uppercase(),
