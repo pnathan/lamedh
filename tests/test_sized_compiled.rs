@@ -278,7 +278,7 @@ fn refusals_of_the_mixing_and_boundary_rules() {
         // range is a definition-time error.
         w.check_error(
             "(defun-typed (m u8) ((a u8)) (+ a 300))",
-            "out of range for U8",
+            "out of range for u8",
         );
         // Rule 5: a plain integer for a sized parameter does not fit — an
         // auto-compiled defun falls back to its closure, defun-typed and
@@ -291,12 +291,12 @@ fn refusals_of_the_mixing_and_boundary_rules() {
         w.check_error_class(
             "(strict 200)",
             "TYPE-ERROR",
-            "expected U8 argument, got 200",
+            "expected u8 argument, got 200",
         );
         w.check_error_class(
             "(with-fuel 1000000 (strict 200))",
             "TYPE-ERROR",
-            "expected U8 argument",
+            "expected u8 argument",
         );
         w.check("(with-fuel 1000000 (strict 200u8))", "201u8");
         // A sized value for an int64, float64 or char parameter does not fit
