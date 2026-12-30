@@ -3,8 +3,8 @@
 - **`vau` operands parameters may be trees (#776).** `(vau (TREE env) body...)`
   destructures the unevaluated operand list in lambda-list style: a list of
   trees matches item by item, `&rest s` or a dotted tail `. s` binds the rest,
-  `()` matches no operands, and `#ignore` matches and binds nothing. Trees nest
-  to any depth. Duplicate binders, a tree that is not well formed, and a
+  `()` matches no operands, and `#ignore` matches and binds nothing. Trees may
+  nest up to 1000 deep. Duplicate binders, a tree that is not well formed, and a
   symbol that a parameter list may not bind are definition-time errors. A call
   whose operands do not fit is an error naming the operative, and binds
   nothing. `defvau`, `vaulet`, `apply`, `funcall`, `mapcar` and `wrap` accept

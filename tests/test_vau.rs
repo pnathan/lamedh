@@ -660,3 +660,28 @@ fn test_vaus_with_different_trees_are_not_equal() {
     assert_eq!(eval("(equal t1 t2)", &e), "()");
     assert_eq!(eval("(equal t1 t3)", &e), "T");
 }
+
+#[test]
+fn test_vau_tree_nested_too_deep_is_an_error_not_a_crash() {
+    lamedh::with_large_stack(|| {
+        let e = env();
+        let nest = |n: u32| {
+            format!(
+                "(progn (def tr 'a) (def i 0) (while (< i {n}) (setq tr (list tr)) (setq i (+ i 1))))"
+            )
+        };
+        evals(&nest(1000), &e);
+        assert_eq!(
+            evals("(progn (eval (list 'vau (list tr 'e) 1)) 'made)", &e),
+            "MADE"
+        );
+        for n in [1001, 1_000_000] {
+            evals(&nest(n), &e);
+            let r = evals("(eval (list 'vau (list tr 'e) 1))", &e);
+            assert!(r.contains("nested more than 1000 deep"), "got: {r}");
+            // The body of a lambda is compiled before the tree is checked.
+            let r = evals("((eval (list 'lambda nil (list 'vau (list tr 'e) 1))))", &e);
+            assert!(r.contains("nested more than 1000 deep"), "got: {r}");
+        }
+    });
+}

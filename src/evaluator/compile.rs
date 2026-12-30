@@ -222,23 +222,23 @@ fn vau_scope_level(params: &LispVal) -> ScopeLevel {
 }
 
 /// The raw ids of the binders of a vau parameter tree (`#ignore` and the
-/// `&rest` marker excepted), walking the list spine iteratively.
+/// `&rest` marker excepted). It keeps its own stack: this runs before the tree
+/// is checked, so its depth is not bounded yet.
 fn tree_leaf_ids(tree: &LispVal, ids: &mut Vec<u32>) {
-    let mut cur = tree;
-    loop {
-        match cur {
+    let mut pending = vec![tree];
+    while let Some(next) = pending.pop() {
+        match next {
             LispVal::Symbol(s) => {
                 let s = s.borrow();
                 if s.name != "&REST" && s.name != crate::IGNORE_MARKER {
                     ids.push(s.id);
                 }
-                return;
             }
             LispVal::Cons(c) => {
-                tree_leaf_ids(&c.car, ids);
-                cur = &c.cdr;
+                pending.push(&c.cdr);
+                pending.push(&c.car);
             }
-            _ => return,
+            _ => {}
         }
     }
 }

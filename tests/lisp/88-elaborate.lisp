@@ -1388,6 +1388,11 @@
     (assert-equal ($elab-err '(vau ((a . b) e) a)) msg)
     (assert-equal ($elab-err '(vau (() e) 1)) msg)
     (assert-equal ($elab-err '(vau ((a (b &rest c)) e) a)) msg))
+  ;; without two items the parameter list is malformed, tree or not
+  (let ((msg "elaborate: vau parameter list must have exactly two symbols (operands env)"))
+    (assert-equal ($elab-err '(vau ((a)) 1)) msg)
+    (assert-equal ($elab-err '(vau ((a) e f) 1)) msg)
+    (assert-equal ($elab-err '(vau (nil) 1)) msg))
   (assert-nil (core-subset-p '(vau ((a) e) a)))
   (assert-nil (core-subset-p '(progn (def f (vau ((a) e) a)) 1)))
   (assert-equal (core-subset-p '(vau (a e) a)) t))

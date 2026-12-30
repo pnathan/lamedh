@@ -14,6 +14,10 @@
 use super::*;
 use crate::{ParamTree, Symbol};
 
+/// How deep a tree may nest. Parsing and matching recurse on the tree, so a
+/// tree that a program builds must not be able to overflow the host's stack.
+const MAX_DEPTH: usize = 1000;
+
 /// Parse a tree written as the operands parameter (`()` or a list, or a
 /// symbol). Each binder other than `#ignore` is pushed onto `leaves` as its
 /// canonical binder id and name, for the duplicate check and the dynamic
@@ -23,9 +27,21 @@ pub(super) fn parse(
     env: &Shared<Environment>,
     leaves: &mut Vec<(u32, String)>,
 ) -> Result<ParamTree, LispError> {
+    parse_at(form, env, leaves, 1)
+}
+
+fn parse_at(
+    form: &LispVal,
+    env: &Shared<Environment>,
+    leaves: &mut Vec<(u32, String)>,
+    depth: usize,
+) -> Result<ParamTree, LispError> {
     match form {
         LispVal::Symbol(s) => leaf(s, env, leaves),
-        LispVal::Nil | LispVal::Cons(_) => parse_list(form, env, leaves),
+        LispVal::Nil | LispVal::Cons(_) if depth > MAX_DEPTH => Err(LispError::Generic(format!(
+            "vau operands parameter: nested more than {MAX_DEPTH} deep"
+        ))),
+        LispVal::Nil | LispVal::Cons(_) => parse_list(form, env, leaves, depth),
         other => Err(LispError::Generic(format!(
             "vau operands parameter must be a symbol or a parameter list, found {}",
             crate::printer::print(other)
@@ -56,6 +72,7 @@ fn parse_list(
     form: &LispVal,
     env: &Shared<Environment>,
     leaves: &mut Vec<(u32, String)>,
+    depth: usize,
 ) -> Result<ParamTree, LispError> {
     let mut items = Vec::new();
     let mut rest = form;
@@ -78,7 +95,7 @@ fn parse_list(
                         tail: Some(Box::new(tail)),
                     });
                 }
-                items.push(parse(&c.car, env, leaves)?);
+                items.push(parse_at(&c.car, env, leaves, depth + 1)?);
                 rest = &c.cdr;
             }
             other => {

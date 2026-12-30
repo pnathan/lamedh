@@ -524,7 +524,7 @@ The operands parameter may also be a **parameter tree**, which destructures
 the operand list the way a lambda list destructures arguments. A list of
 trees matches a list of operands item by item; `&rest s`, or a dotted tail
 `. s`, binds the remaining operands; `()` matches none; and `#ignore` matches
-anything and binds nothing. Trees nest to any depth. The whole tree is matched
+anything and binds nothing. Trees may nest, up to 1000 deep. The whole tree is matched
 before anything is bound, so an operand list that does not fit is an error
 that names the operative, and nothing is bound:
 

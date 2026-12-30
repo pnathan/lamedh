@@ -986,7 +986,8 @@ arguments starts with an empty registry (Part IV).
   A **parameter tree** is `()`, a symbol, or a list whose elements are
   parameter trees. A list may end in a tail, written `&rest s` or as a
   dotted tail `. s`, where `s` is a symbol; `&rest` must be followed by
-  exactly one symbol and nothing after it. Trees nest to any depth. Every
+  exactly one symbol and nothing after it. Trees may nest; a host may
+  refuse, as a definition-time error, one nested more than 1000 deep. Every
   symbol in a tree is a binder, except `#ignore`, which matches any operand
   and binds nothing. A symbol may occur at most once in a tree, and must
   not be `env` (unless it is `#ignore`, which may occur any number of times).
