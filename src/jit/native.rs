@@ -3253,9 +3253,10 @@ impl Emitter<'_, '_, '_> {
         // is the cap while no error is pending and 0 once one is, so the one
         // compare covers both refusal causes; anything else takes the host
         // hook, which records the recursion-limit error (or finds one
-        // already pending) exactly as before. On native targets
-        // `stack::exhausted()` is constantly false; the depth cap is the
-        // whole guard there.
+        // already pending) exactly as before. The gate starts lower than
+        // the cap when the native stack left at entry may not hold that many
+        // frames (`entry_gate`, #820); calls past it take the hook, which
+        // reads the stack limit.
         let depth_off = Ctx::DEPTH_OFFSET as i32;
         let aborted_off = Ctx::ABORTED_OFFSET as i32;
         let depth = self

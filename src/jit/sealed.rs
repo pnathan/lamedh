@@ -523,6 +523,11 @@ impl SealedKernel {
         let hops = &self.hops;
         pool.install(|| {
             out.par_chunks_mut(chunk).enumerate().for_each(|(ci, dst)| {
+                // First thing on this worker thread: record its stack bounds
+                // (the pool was built with INTERPRETER_STACK_SIZE), so a
+                // recursive sealed kernel running deep here is refused with
+                // an ordinary error instead of overflowing the native stack.
+                crate::stack::note_stack(crate::INTERPRETER_STACK_SIZE);
                 if faulted.load(Ordering::Relaxed) {
                     return;
                 }

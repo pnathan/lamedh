@@ -588,6 +588,10 @@ fn seal_template(t: &LispVal) -> LispVal {
     let LispVal::Cons(cell) = t else {
         return t.clone();
     };
+    // The evaluation of the template signals the error (#820).
+    if crate::stack::exhausted() {
+        return t.clone();
+    }
     let sealed = |arg: &LispVal| vec_to_list(vec![seal_expr(arg)]);
     if let LispVal::Symbol(s) = &cell.car
         && s.borrow().name == "UNQUOTE"

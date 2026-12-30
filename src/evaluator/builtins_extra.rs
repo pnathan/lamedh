@@ -295,18 +295,23 @@ pub(super) fn apply_list_processing(
             let new_val = &args[0];
             let old_val = &args[1];
             let tree = &args[2];
-            fn subst_helper(new: &LispVal, old: &LispVal, tree: &LispVal) -> LispVal {
-                if tree == old {
+            fn subst_helper(
+                new: &LispVal,
+                old: &LispVal,
+                tree: &LispVal,
+            ) -> Result<LispVal, LispError> {
+                super::core::check_stack()?;
+                Ok(if tree == old {
                     new.clone()
                 } else if let LispVal::Cons(cell) = tree {
                     let car = &cell.car;
                     let cdr = &cell.cdr;
-                    LispVal::cons(subst_helper(new, old, car), subst_helper(new, old, cdr))
+                    LispVal::cons(subst_helper(new, old, car)?, subst_helper(new, old, cdr)?)
                 } else {
                     tree.clone()
-                }
+                })
             }
-            Ok(subst_helper(new_val, old_val, tree))
+            subst_helper(new_val, old_val, tree)
         }
         BuiltinFunc::Sublis => {
             // SUBLIS: Perform multiple substitutions using an association list
@@ -337,22 +342,23 @@ pub(super) fn apply_list_processing(
             }
 
             // Recursive substitution helper
-            fn sublis_helper(alist: &LispVal, tree: &LispVal) -> LispVal {
-                match tree {
+            fn sublis_helper(alist: &LispVal, tree: &LispVal) -> Result<LispVal, LispError> {
+                super::core::check_stack()?;
+                Ok(match tree {
                     LispVal::Cons(cell7) => {
                         let car = &cell7.car;
                         let cdr = &cell7.cdr;
                         // Recursively process both car and cdr
-                        LispVal::cons(sublis_helper(alist, car), sublis_helper(alist, cdr))
+                        LispVal::cons(sublis_helper(alist, car)?, sublis_helper(alist, cdr)?)
                     }
                     _ => {
                         // For atoms, try to find replacement in alist
                         lookup_in_alist(tree, alist).unwrap_or_else(|| tree.clone())
                     }
-                }
+                })
             }
 
-            Ok(sublis_helper(alist, tree))
+            sublis_helper(alist, tree)
         }
         BuiltinFunc::Assoc => {
             // ASSOC: Search an association list for a key

@@ -68,7 +68,7 @@ pub struct Ctx<'a> {
     /// from [`typed_call_depth_limit`] when the `Ctx` is built so the guard
     /// on the call fast path reads a plain field, not a thread-local.
     pub(super) max_depth: usize,
-    /// [`Ctx::max_depth`] while no error is pending, 0 once one is (it moves
+    /// [`entry_gate`] while no error is pending, 0 once one is (it moves
     /// in lockstep with [`Ctx::aborted`]). Native code's inlined
     /// `enter_call` tests `depth < call_gate` alone: one compare covers both
     /// refusal causes, and only a refusal candidate reaches the host's
@@ -328,6 +328,27 @@ pub fn typed_call_depth_limit() -> usize {
     TYPED_CALL_DEPTH_LIMIT.with(|l| l.get())
 }
 
+/// Stack that one frame of compiled code is assumed to take at most: the
+/// interpreter stack holds [`DEFAULT_TYPED_CALL_DEPTH_LIMIT`] such frames.
+#[cfg(not(target_arch = "wasm32"))]
+const NATIVE_FRAME_BUDGET: usize = 10 * 1024;
+
+/// The call gate of a [`Ctx`]: the number of calls that compiled code makes
+/// with one compare each (#820). It is the depth cap, or less when the stack
+/// left at entry may not hold that many frames. A call past the gate is not
+/// refused for that: it goes through [`Ctx::enter_call`], which reads the
+/// stack limit and the cap. So compiled code entered deep in an interpreted
+/// recursion, or running under a raised cap, ends in an error too, and the
+/// inlined check stays one compare.
+pub(super) fn entry_gate(max_depth: usize) -> usize {
+    #[cfg(target_arch = "wasm32")]
+    return max_depth;
+    #[cfg(not(target_arch = "wasm32"))]
+    max_depth.min(
+        crate::stack::remaining().saturating_sub(crate::stack::STACK_RESERVE) / NATIVE_FRAME_BUDGET,
+    )
+}
+
 impl<'a> Ctx<'a> {
     /// A per-worker context for a sealed bulk op (issue #437): a leaf
     /// context (no function table — sealed code never needs one) whose
@@ -339,7 +360,7 @@ impl<'a> Ctx<'a> {
     pub(super) fn worker(max_depth: usize, hops: &'a super::sealed::HopTable) -> Ctx<'a> {
         Ctx {
             max_depth,
-            call_gate: Cell::new(max_depth),
+            call_gate: Cell::new(entry_gate(max_depth)),
             sealed: Some(hops),
             ..Ctx::leaf()
         }
@@ -989,7 +1010,7 @@ impl Ctx<'_> {
             depth: Cell::new(0),
             // A leaf never calls across functions, so the cap is moot.
             max_depth: DEFAULT_TYPED_CALL_DEPTH_LIMIT,
-            call_gate: Cell::new(DEFAULT_TYPED_CALL_DEPTH_LIMIT),
+            call_gate: Cell::new(entry_gate(DEFAULT_TYPED_CALL_DEPTH_LIMIT)),
             pending_error: RefCell::new(None),
             boxed: RefCell::new(Vec::new()),
             lists: ListSideCell::new(),
@@ -1030,7 +1051,7 @@ impl Ctx<'_> {
     #[cfg(feature = "jit")]
     pub(super) fn native_error(&self) -> Option<String> {
         self.aborted.set(false);
-        self.call_gate.set(self.max_depth);
+        self.call_gate.set(entry_gate(self.max_depth));
         if self.div_by_zero.get() {
             return Some("division by zero".to_string());
         }

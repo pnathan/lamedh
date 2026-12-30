@@ -294,6 +294,7 @@ pub(super) fn apply_spawn(
     std::thread::Builder::new()
         .stack_size(crate::INTERPRETER_STACK_SIZE)
         .spawn(move || {
+            crate::stack::note_stack(crate::INTERPRETER_STACK_SIZE);
             // `_fresh`: this thread builds exactly one environment and then
             // exits, so the per-thread prototype cache behind with_stdlib()
             // would only add a fork pass and a second retained copy.

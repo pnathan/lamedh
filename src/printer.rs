@@ -95,7 +95,8 @@ pub fn print_limited(val: &LispVal, max_chars: usize) -> String {
     // Arrays on the path from the root to the value being printed. A set,
     // not a list: a path of nested arrays can be O(max_chars) deep, and a
     // linear membership test per level would be quadratic again.
-    let mut open_arrays: std::collections::HashSet<usize> = std::collections::HashSet::new();
+    let mut open_arrays: std::collections::HashSet<usize> =
+        ARRAYS_IN_PROGRESS.with(|s| s.borrow().iter().copied().collect());
     while let Some(task) = stack.pop() {
         if out.full() {
             break;
@@ -139,14 +140,11 @@ pub fn print_limited(val: &LispVal, max_chars: usize) -> String {
                         out.push("#<circular-array>");
                         continue;
                     }
+                    let limit = ARRAY_LIMIT.with(|l| l.get()).unwrap_or(usize::MAX);
                     let (elems, len) = {
                         let borrowed = a.borrow();
                         (
-                            borrowed
-                                .iter()
-                                .take(ARRAY_PRINT_LIMIT)
-                                .cloned()
-                                .collect::<Vec<_>>(),
+                            borrowed.iter().take(limit).cloned().collect::<Vec<_>>(),
                             borrowed.len(),
                         )
                     };
@@ -335,6 +333,10 @@ fn write_val(out: &mut String, val: &LispVal) {
         LispVal::Code(_) => out.push_str("<code>"),
         LispVal::HashTable(_) => out.push_str("<hash-table>"),
         // Contents, not just the length (issue #527). See `print_array`.
+        // Nearly out of native stack: the printer with its own stack (#820).
+        LispVal::Array(_) | LispVal::Struct(_) | LispVal::Error(_) if crate::stack::exhausted() => {
+            out.push_str(&print_limited(val, usize::MAX));
+        }
         LispVal::Array(a) => out.push_str(&print_array(a)),
         LispVal::TypedArray(a) => out.push_str(&print_typed_array(a)),
         // Readable record syntax (issue #308 stage D): field values in
