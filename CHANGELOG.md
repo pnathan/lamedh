@@ -15,8 +15,7 @@
   longer creates a new object, and `fork_world` memoizes closures, fexprs,
   vaus, wrapped/unwrapped handles, structs and errors by pointer, so two
   names for one object stay `eq` in every `with_stdlib()` environment.
-  KERNEL.md Part IV still documents the old value-`eq` for strings and needs
-  a guarded update. As a migration aid, `lamedh --check` now warns
+  KERNEL.md Part IV specifies the new relation. As a migration aid, `lamedh --check` now warns
   (`eq-string-literal`) on an `(eq a b)`/`(eql a b)` call whose operand is a
   string literal (see docs/check.md).
 
@@ -27,8 +26,10 @@
   argument — directly, inside a returned list/pair/array/struct, or read
   out of a written-back array of records. A record built inside typed code
   stays a new object (`eq` NIL). Origins are recorded only for functions whose
-  return type mentions a struct or whose array parameters hold structs, looked
-  up in a hash map, and purged on arena reclaim, so other calls pay nothing.
+  return type mentions a struct or whose array parameters hold structs.
+  This also fixes a silent loss: a compiled function's stores into an array of
+  records now reach the caller's array. Such a call now copies the array both
+  ways, so it costs more than before.
   `Value::Struct` in the Rust API changed from a tuple variant to
   `Value::Struct { fields, origin }`.
 
