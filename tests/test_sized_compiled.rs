@@ -362,7 +362,7 @@ fn conversion_edges() {
                 let got = w.agree(&call);
                 if is_err {
                     assert!(got.contains("Error"), "{name} {x}: {got}");
-                    assert!(got.contains(&format!("{want}")), "{name} {x}: {got}");
+                    assert!(got.contains(want), "{name} {x}: {got}");
                 } else {
                     assert_eq!(got, format!("({want} {want} {want} {want})"), "{name} {x}");
                 }

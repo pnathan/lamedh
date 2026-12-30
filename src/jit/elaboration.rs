@@ -4547,7 +4547,7 @@ impl Cx<'_> {
                 Ty::Float32,
             )),
             // A sized operand rounds once, from its exact payload (#821).
-            Ty::Sized(t) if t == crate::sized::IntTy::U64 => Ok((
+            Ty::Sized(crate::sized::IntTy::U64) => Ok((
                 Core::Conv(ConvOp::U64ToF32, Box::new(arg_core)),
                 Ty::Float32,
             )),
