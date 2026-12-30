@@ -279,6 +279,26 @@
 (def $k-texts (lambda (xs)
   (if ($k-null (cdr xs)) (prin1-to-string (car xs))
       (concat (prin1-to-string (car xs)) " vs " ($k-texts (cdr xs))))))
+;; The name of the element type of a typed array: that of an element, but an
+;; empty one shows it only in print.
+(def $k-elem-type (lambda (a)
+  (if (eq (array-length* a) 0)
+      (let ((shown (prin1-to-string a))) (substring shown 14 (- (string-length* shown) 1)))
+      (let ((kind ($kind-of (fetch a 0))))
+        (cond ((eq kind 'integer) "int64")
+              ((eq kind 'float) "float64")
+              (t (string-downcase* (princ-to-string kind))))))))
+;; The whole-array operations do not take a declared width: they say so before
+;; anything else that is wrong with the elements.
+(def $k-sized-array-p (lambda (a)
+  (if (typed-array-p a)
+      ($k-width-p (intern (string-upcase* ($k-elem-type a)))) ())))
+(def $k-refuse-sized (lambda (name arrays)
+  (if ($k-null arrays) ()
+      (if ($k-sized-array-p (car arrays))
+          ($k-fail 'type-error (concat name ": elementwise array ops do not take a typed array of "
+                                 ($k-elem-type (car arrays)) " elements; use an explicit loop"))
+          ($k-refuse-sized name (cdr arrays))))))
 (def $k-elementwise (lambda (out inputs extra i n op bad)
   (if (< i n)
       (let ((xs ($k-append2 (mapcar (lambda (a) (fetch a i)) inputs) extra)))
@@ -293,6 +313,7 @@
   (lambda (out a b)
     (if (if (arrayp out) (if (arrayp a) (arrayp b) ()) ()) ()
         ($k-fail 'type-error (concat name ": all three arguments must be arrays")))
+    ($k-refuse-sized name (list out a b))
     ($k-elementwise out (list a b) () 0 ($k-shortest (list a b) (array-length* out))
       (lambda (xs i) (op (car xs) (car (cdr xs))))
       (lambda (i xs)
@@ -303,8 +324,10 @@
 (def array-mul! ($k-array-binary "array-mul!" *))
 ;; SCALE is a number; every other operand is an array.
 (def $k-array-op (lambda (name shape arrays extra op)
-  (if ($k-all arrayp arrays) ()
-      ($k-fail 'type-error (concat name ": " shape " -- every operand but the scale factor must be an array")))
+  ($k-each (lambda (a)
+             (if (arrayp a) ($k-refuse-sized name (list a))
+                 ($k-fail 'type-error (concat name ": " shape " -- every operand but the scale factor must be an array"))))
+    arrays)
   ($k-elementwise (car arrays) (cdr arrays) extra 0
     ($k-shortest (cdr arrays) (array-length* (car arrays)))
     op
@@ -364,18 +387,22 @@
 (def $k-operand (lambda (name a)
   (if (arrayp a) ()
       ($k-fail 'type-error (concat name ": argument must be an array, got " (prin1-to-string a))))
+  (if ($k-sized-array-p a)
+      ($k-fail 'type-error (concat name ": array-sum/array-dot do not take a typed array of "
+                             ($k-elem-type a) " elements; use an explicit loop"))
+      ())
   (let ((xs ($array->list a)))
     (mapcar (lambda (x)
               (if ($k-real-p x) ()
                   ($k-fail 'type-error (concat name ": elements must be numbers, got " (prin1-to-string x)))))
             xs)
     xs)))
-;; The float kind of an operand; an empty typed array shows it only in print.
+;; The float kind of an operand.
 (def $k-operand-kind (lambda (a xs)
   (if (if ($k-null xs) (typed-array-p a) ())
-      (let ((shown (prin1-to-string a)))
-        (cond (($atom-equal shown "#<typed-array:float32>") 'float32)
-              (($atom-equal shown "#<typed-array:float64>") 'float)
+      (let ((elem ($k-elem-type a)))
+        (cond (($atom-equal elem "float32") 'float32)
+              (($atom-equal elem "float64") 'float)
               (t ())))
       ($k-float-kind xs ()))))
 (def array-sum (lambda (a)
@@ -817,9 +844,7 @@
           ((eq kind 'array)
            (concat "  Length: " (princ-to-string (array-length* v)) "\n"))
           ((eq kind 'typed-array)
-           (concat "  Element type: "
-                   (if (float32p (fetch v 0)) "float32"
-                       (if (floatp (fetch v 0)) "float64" "int64"))
+           (concat "  Element type: " ($k-elem-type v)
                    "\n  Length: "
                    (princ-to-string (array-length* v)) "\n"))
           ((eq kind 'record)

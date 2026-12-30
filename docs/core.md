@@ -229,6 +229,8 @@ operand is taken as one of the type, and is an error if it is out of range; `<`,
 `=` and `>` compare it by value. Two such types, or any other operand, are an
 error. `eq` and `equal` tell the types apart. The text form of a Core term has
 no such datum.
+A typed array takes these types as its element type; a store takes a value of
+that type or a plain integer in its range.
 
 What each primitive returns is specified by tests against the reference
 (`LamedhTest/KPrim.lean`, `conformance/ports/run-skin.py`), not by a theorem.

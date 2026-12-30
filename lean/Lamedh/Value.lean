@@ -66,6 +66,8 @@ def numberClass : Value → ErrorClass
 /-- What an array holds: any value, or unboxed numbers of one type. -/
 inductive ElemTy where
   | any | int64 | float64 | float32
+  /-- Integers of a declared width (#821). -/
+  | sized (t : IntTy)
 deriving Repr, DecidableEq
 
 def ElemTy.name : ElemTy → String
@@ -73,6 +75,7 @@ def ElemTy.name : ElemTy → String
   | .int64 => "int64"
   | .float64 => "float64"
   | .float32 => "float32"
+  | .sized t => t.suffix
 
 inductive Cell where
   | cons : Value → Value → Cell
@@ -97,7 +100,7 @@ inductive Cell where
   equality; only `error-class` and a `handler-case` clause see it (#815). -/
   | condition : String → Value → ErrorClass → Cell
   /-- A mutable array of fixed length (KERNEL Part IV); a typed array holds
-  only integers or only floats. -/
+  only numbers of its type. -/
   | array : ElemTy → Array Value → Cell
   /-- A mutable hash table: the keys, distinct under `valueEq`, with their
   values, in the order the keys were first added. The reference leaves the

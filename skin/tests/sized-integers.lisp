@@ -151,3 +151,7 @@
       (string-upcase "aB1") (string-downcase "aB1")
       (declare-protocol-dispatch! 'zz 0) (declare-protocol-dispatch! 'zz 0u8)
       (declare-protocol-dispatch! 'zz -1) (declare-protocol-dispatch! "zz" 0))
+
+;; The list that FOR takes.
+(show (for) (for 5) (for (i)) (for (5 1 2)) (for (t 1 2) 1) (for (() 1 2) 1) (for (:k 1 2) 1)
+      (for (i 1 2 3 4)) (for (i 1 . 2)) (for (i 1 2)))
