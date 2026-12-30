@@ -1,4 +1,5 @@
 name	layer	lean	files
+$atom-equal	prelude	core	1
 *	prelude	core	9
 +	prelude	core	26
 -	prelude	core	24
@@ -34,7 +35,6 @@ store	prelude	core	5
 string->number	prelude	core	4
 string-length*	prelude	core	9
 substring	prelude	core	16
-$atom-equal	prelude	none	1
 $array->list	prelude	skin	1
 $available-module-names	prelude	skin	1
 $eval-module-source	prelude	skin	1
