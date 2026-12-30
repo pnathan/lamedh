@@ -294,6 +294,7 @@ fn os_error(
     LispError::Signaled(Box::new(LispVal::Error(Shared::new(crate::ErrorObj {
         message,
         data,
+        class: None,
     }))))
 }
 

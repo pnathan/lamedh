@@ -1818,6 +1818,14 @@ impl Environment {
             "ERROR-DATA".to_string(),
             LispVal::Builtin(BuiltinFunc::ErrorData),
         );
+        env.set(
+            "ERROR-CLASS".to_string(),
+            LispVal::Builtin(BuiltinFunc::ErrorClass),
+        );
+        env.set(
+            "$MAKE-NATIVE-ERROR".to_string(),
+            LispVal::Builtin(BuiltinFunc::MakeNativeError),
+        );
 
         // Binary ports (issue #255, epic #253): kernel substrate wrapped by
         // the PORTS module in lib/31-ports.lisp. Flat "*"-suffixed names,
@@ -4817,6 +4825,7 @@ mod worldfork {
             let copied = ErrorObj {
                 message: e.message.clone(),
                 data: self.copy_val(&e.data)?,
+                class: e.class,
             };
             Ok(self
                 .errors

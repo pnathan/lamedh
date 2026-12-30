@@ -118,6 +118,7 @@ fn io_error(
     LispError::Signaled(Box::new(LispVal::Error(Shared::new(crate::ErrorObj {
         message,
         data,
+        class: None,
     }))))
 }
 
@@ -146,6 +147,7 @@ fn io_error_categorized(
                 LispError::Signaled(Box::new(LispVal::Error(Shared::new(crate::ErrorObj {
                     message: e.message.clone(),
                     data,
+                    class: e.class,
                 }))))
             } else {
                 LispError::Signaled(v)

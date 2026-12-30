@@ -25,6 +25,15 @@ fn handler_clause_matches(
         if matches!(s.name.as_str(), "ERROR" | "CONDITION" | "T") {
             return Ok(true);
         }
+        // A class name matches a condition of that class: a tag test that
+        // evaluates nothing (#815). A signalled record carries no class, so
+        // the brand rule below still decides those.
+        if let Some(class) = crate::ConditionClass::from_lisp_name(&s.name)
+            && let LispVal::Error(e) = condition
+            && e.class == Some(class)
+        {
+            return Ok(true);
+        }
         if matches!(condition, LispVal::Struct(r) if *r.type_name == *s.name) {
             return Ok(true);
         }
@@ -43,7 +52,7 @@ fn handler_clause_matches(
     let frames = crate::evaluator::core::bt_depth();
     match apply(&test, &[condition.clone(), head.clone()], env) {
         Ok(v) => Ok(v.is_truthy()),
-        Err(LispError::Generic(_) | LispError::Signaled(_)) => {
+        Err(LispError::Generic(_) | LispError::Native(_) | LispError::Signaled(_)) => {
             crate::evaluator::core::bt_truncate(frames);
             Ok(false)
         }
@@ -975,7 +984,7 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
                         let bt_base = crate::evaluator::core::bt_depth();
                         let signaled = match interp(&forms[0], env) {
                             Ok(v) => return Ok(TcoStep::Done(Ok(v))),
-                            Err(e @ (LispError::Signaled(_) | LispError::Generic(_))) => e,
+                            Err(e @ (LispError::Signaled(_) | LispError::Generic(_) | LispError::Native(_))) => e,
                             Err(other) => return Ok(TcoStep::Done(Err(other))),
                         };
                         let condition = match &signaled {
@@ -984,9 +993,17 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
                                 LispVal::Error(Shared::new(crate::ErrorObj {
                                     message: msg.clone(),
                                     data: LispVal::Nil,
+                                    class: None,
                                 }))
                             }
-                            _ => unreachable!("only Signaled and Generic reach here"),
+                            LispError::Native(n) => {
+                                LispVal::Error(Shared::new(crate::ErrorObj {
+                                    message: n.message.clone(),
+                                    data: LispVal::Nil,
+                                    class: Some(n.class),
+                                }))
+                            }
+                            _ => unreachable!("only Signaled, Generic and Native reach here"),
                         };
                         for clause_form in &forms[1..] {
                             // Clause shape is checked lazily, when an error was

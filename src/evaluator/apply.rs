@@ -136,7 +136,9 @@ fn apply_unpriced(
             BuiltinFunc::MakeError
             | BuiltinFunc::ErrorP
             | BuiltinFunc::ErrorMessage
-            | BuiltinFunc::ErrorData => apply_error_value_op(builtin, args, env),
+            | BuiltinFunc::ErrorData
+            | BuiltinFunc::ErrorClass
+            | BuiltinFunc::MakeNativeError => apply_error_value_op(builtin, args, env),
             BuiltinFunc::PortOpenInputFile
             | BuiltinFunc::PortOpenOutputFile
             | BuiltinFunc::PortOpenAppendFile

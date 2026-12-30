@@ -463,6 +463,7 @@ mod tests {
     fn msg(e: LispError) -> String {
         match e {
             LispError::Generic(m) => m,
+            LispError::Native(n) => n.message,
             other => panic!("unexpected error kind: {other:?}"),
         }
     }

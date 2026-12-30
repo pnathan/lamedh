@@ -221,6 +221,7 @@ pub(super) fn apply_error_op(
                     crate::ErrorObj {
                         message: "Error".to_string(),
                         data: LispVal::Nil,
+                        class: Some(crate::ConditionClass::UserError),
                     },
                 )))));
             }
@@ -239,7 +240,11 @@ pub(super) fn apply_error_op(
             // data payload (a cons or any value), defaulting to NIL.
             let data = args.get(1).cloned().unwrap_or(LispVal::Nil);
             Err(LispError::Signaled(Box::new(LispVal::Error(Shared::new(
-                crate::ErrorObj { message, data },
+                crate::ErrorObj {
+                    message,
+                    data,
+                    class: Some(crate::ConditionClass::UserError),
+                },
             )))))
         }
         BuiltinFunc::Errorset => {
@@ -256,7 +261,7 @@ pub(super) fn apply_error_op(
                 // non-local control flow (RETURN/GO/THROW/RETURN-FROM) pass
                 // through unchanged. Catching consumes the error's frames
                 // into LAST-BACKTRACE.
-                Err(LispError::Generic(_)) | Err(LispError::Signaled(_)) => {
+                Err(LispError::Generic(_) | LispError::Native(_) | LispError::Signaled(_)) => {
                     crate::evaluator::core::bt_capture(bt_base, env);
                     Ok(LispVal::Nil)
                 }

@@ -53,10 +53,12 @@
     (if hit hit 0)))
 
 (defun $protocol-type-key (v)
-  "The dispatch key for VALUE: its record brand (or variant), else its kind."
+  "The dispatch key for VALUE: its record brand (or variant), else its error
+class (#815), else its kind."
   (let ((brand (record-brand v)))
     (cond
       (brand brand)
+      ((error-p v) (or (error-class v) 'error))
       ((null v) 'list)
       ((consp v) 'list)
       ((stringp v) 'string)

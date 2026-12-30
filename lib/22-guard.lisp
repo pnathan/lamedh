@@ -267,7 +267,8 @@ with optional :capabilities and :fuel. Example, a parameterized fan-out:
 
 (defun spawn-value (handle)
   "Block until the spawned child completes; return its raw outcome datum,
-either (:OK value) or (:ERROR message)."
+either (:OK value) or (:ERROR class message), where CLASS is the error's
+class symbol (NIL when it has none) (#815)."
   (channel-recv handle))
 
 (defun spawn-error-p (outcome)
@@ -276,11 +277,12 @@ either (:OK value) or (:ERROR message)."
 
 (defun await (handle)
   "Block for the spawned child's value. Returns it on success; re-signals
-the child's error in the parent on failure."
+the child's error in the parent on failure, keeping its class (#815)."
   (let ((outcome (spawn-value handle)))
     (if (spawn-error-p outcome)
-        (error (concat "spawned child failed: " (car (cdr outcome))))
-        (car (cdr outcome)))))
+        (error ($make-native-error (cadr outcome)
+                                   (concat "spawned child failed: " (caddr outcome))))
+        (cadr outcome))))
 
 ;;; REQUIRE-ABLE (issue #256): `(require 'guard)` on a with_prelude()
 ;;; environment loads exactly this file. with_stdlib() still loads it

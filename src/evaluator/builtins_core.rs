@@ -1240,6 +1240,7 @@ pub(super) fn apply_error_value_op(
             Ok(LispVal::Error(Shared::new(crate::ErrorObj {
                 message,
                 data,
+                class: Some(crate::ConditionClass::UserError),
             })))
         }
         BuiltinFunc::ErrorP => {
@@ -1278,6 +1279,52 @@ pub(super) fn apply_error_value_op(
                 "error-data requires an error value".to_string(),
             )),
         },
+        BuiltinFunc::ErrorClass => match args.first() {
+            // A signalled record has no class (#815).
+            Some(LispVal::Struct(_)) => Ok(LispVal::Nil),
+            Some(LispVal::Error(e)) => Ok(match e.class {
+                Some(class) => LispVal::Symbol(env.intern_symbol(class.lisp_name())),
+                None => LispVal::Nil,
+            }),
+            Some(other) => Err(LispError::native(
+                crate::ConditionClass::TypeError,
+                format!("ERROR-CLASS: expected an error value, got {}", err_val(other)),
+            )),
+            None => Err(LispError::native(
+                crate::ConditionClass::TypeError,
+                "error-class requires an error value".to_string(),
+            )),
+        },
+        BuiltinFunc::MakeNativeError => {
+            // ($make-native-error class-or-nil message) -> error value
+            if args.len() != 2 {
+                return Err(LispError::Generic(
+                    "$make-native-error requires a class and a message".to_string(),
+                ));
+            }
+            let class = match &args[0] {
+                LispVal::Nil => None,
+                LispVal::Symbol(s) => crate::ConditionClass::from_lisp_name(&s.borrow().name),
+                other => {
+                    return Err(LispError::native(
+                        crate::ConditionClass::TypeError,
+                        format!(
+                            "$MAKE-NATIVE-ERROR: expected a class name or nil, got {}",
+                            err_val(other)
+                        ),
+                    ));
+                }
+            };
+            let message = match &args[1] {
+                LispVal::String(s) => (**s).clone(),
+                other => crate::printer::print(other),
+            };
+            Ok(LispVal::Error(Shared::new(crate::ErrorObj {
+                message,
+                data: LispVal::Nil,
+                class,
+            })))
+        }
         _ => Err(LispError::Generic("Not an error operation".to_string())),
     }
 }
@@ -1902,6 +1949,7 @@ pub(super) fn require_capability(
         crate::ErrorObj {
             message,
             data: LispVal::Nil,
+            class: Some(crate::ConditionClass::CapabilityDenied),
         },
     )))))
 }

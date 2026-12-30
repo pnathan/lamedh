@@ -189,6 +189,7 @@ fn deserialise_value(s: &str, env: &Shared<Environment>) -> Result<LispVal, Lisp
 fn lisp_error_message(e: &LispError) -> String {
     match e {
         LispError::Generic(s) => s.clone(),
+        LispError::Native(n) => n.message.clone(),
         LispError::Signaled(v) => match v.as_ref() {
             LispVal::Error(err) => err.message.clone(),
             other => crate::printer::print(other),
@@ -299,8 +300,15 @@ pub(super) fn apply_spawn(
                 crate::evaluator::core::fuel_arm_child(f, payer.is_some());
             }
             let error_message = |e: &LispError| {
+                // The class crosses the boundary as a symbol (or NIL) so the
+                // parent's re-signalled error keeps it (#815).
+                let class = match e.class() {
+                    Some(c) => LispVal::Symbol(child.intern_symbol(c.lisp_name())),
+                    None => LispVal::Nil,
+                };
                 format!(
-                    "(:ERROR {})",
+                    "(:ERROR {} {})",
+                    crate::printer::print(&class),
                     crate::printer::print(&LispVal::string(lisp_error_message(e)))
                 )
             };

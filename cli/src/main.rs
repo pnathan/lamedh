@@ -900,6 +900,10 @@ fn is_unloaded_help_call(input: &str, err: &lamedh::LispError) -> bool {
         && matches!(err, lamedh::LispError::Generic(m)
             if m.strip_prefix("unbound variable: HELP")
                 .is_some_and(|rest| rest.is_empty() || rest.starts_with(' ')))
+            || matches!(err, lamedh::LispError::Native(n)
+            if n.class == lamedh::ConditionClass::UnboundVariable
+                && n.message.strip_prefix("unbound variable: HELP")
+                    .is_some_and(|rest| rest.is_empty() || rest.starts_with(' ')))
 }
 
 #[cfg(test)]
