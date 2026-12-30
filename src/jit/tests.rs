@@ -138,9 +138,24 @@ fn plus_minus_times_unaffected_by_div_mod_arity_fix() {
 }
 
 #[test]
-fn int_div_by_zero_is_zero_not_panic() {
-    let j = build(&["(defun-typed (d int64) ((a int64) (b int64)) (/ a b))"]);
-    assert_eq!(agree(&j, "d", &[i(5), i(0)]), i(0));
+fn int_div_by_zero_is_an_error_in_every_edition() {
+    let j = build(&[
+        "(defun-typed (d int64) ((a int64) (b int64)) (/ a b))",
+        "(defun-typed (m int64) ((a int64) (b int64)) (mod a b))",
+        "(defun-typed (r int64) ((a int64) (b int64)) (remainder a b))",
+        // The divisor is zero in an inlined callee and in a sibling argument.
+        "(defun-typed (outer int64) ((a int64) (b int64)) (+ (* a a) (d a b)))",
+    ]);
+    for name in ["d", "m", "r", "outer"] {
+        j.compile_all();
+        assert_eq!(j.call(name, &[i(5), i(0)]).unwrap_err(), "Division by zero");
+        j.deoptimize_all();
+        assert_eq!(j.call(name, &[i(5), i(0)]).unwrap_err(), "Division by zero");
+        assert_eq!(
+            j.trace_call(name, &[i(5), i(0)]).unwrap_err(),
+            "Division by zero"
+        );
+    }
 }
 
 #[test]
@@ -217,10 +232,11 @@ fn int_bin_condition_flags_agree_across_editions() {
     ]);
 
     let flags_of = |j: &Jit, name: &str, args: &[i64; 2]| -> JitFlags {
-        let (_r, _u, flags) = j
-            .call_with_array_writeback(name, &[i(args[0]), i(args[1])])
-            .unwrap();
-        flags
+        match j.call_entry_aliased(name, &[i(args[0]), i(args[1])], &[]) {
+            JitEntry::Entered(Ok((_, _, flags))) => flags,
+            JitEntry::Entered(Err(f)) => f.flags,
+            JitEntry::Declined(e) => panic!("{name}: {e}"),
+        }
     };
 
     for (name, args, want_ovf, want_dbz) in cases {

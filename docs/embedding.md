@@ -359,7 +359,8 @@ differ from `jit_call`:
   system. They are recorded per-thread and readable via
   `handle.last_error()` after a call (which returns `Some(msg)` for the most
   recent call on the current thread, `None` if it was clean) — checking it is
-  the host's responsibility. This mirrors the fuel caveat style in
+  the host's responsibility. A call that failed (anything but an overflow)
+  returns the word 0. This mirrors the fuel caveat style in
   `docs/mcp.md`.
 - **Unmetered.** Raw entries bypass fuel/step accounting entirely; there is
   no interruption budget. Only extract kernels you trust to terminate.

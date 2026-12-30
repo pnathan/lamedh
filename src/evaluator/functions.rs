@@ -770,6 +770,38 @@ fn apply_array_writeback(
     }
 }
 
+/// Turn the outcome of a typed body that ran into the evaluator's result,
+/// publishing its effects first. A failed body's effects stand, as the
+/// tree-walker's do: the `OVERFLOW` flag of an earlier operation (#228) and
+/// every array element stored before the error.
+fn finish_typed_call(
+    outcome: crate::jit::EnteredResult,
+    args: &[LispVal],
+    ret: &crate::jit::Ty,
+    env: &Shared<Environment>,
+) -> Result<LispVal, LispError> {
+    let (value, updated, flags) = match outcome {
+        Ok((v, updated, flags)) => (Ok(v), updated, flags),
+        Err(f) => (Err(f.message), f.updated, f.flags),
+    };
+    if flags.overflow {
+        env.set_flag("OVERFLOW");
+    }
+    apply_array_writeback(args, updated, env);
+    match value {
+        // #686: a returned argument is the caller's own object.
+        Ok(v) => {
+            Ok(returned_arg(args, flags.result_arg)
+                .unwrap_or_else(|| typed_to_lispval(v, ret, env)))
+        }
+        // Under an armed fuel budget the call ran metered (#502); exhaustion
+        // rides the same control-flow signal the tree-walker raises, so only
+        // the owning fence catches it.
+        Err(e) if e == crate::jit::FUEL_EXHAUSTED => Err(LispError::FuelExhausted),
+        Err(e) => Err(LispError::Generic(e)),
+    }
+}
+
 /// #686: the caller's own array object when a typed call returned one of its
 /// array arguments (`JitFlags::result_arg`). Only a Lisp array or typed array
 /// qualifies: a string crossed as a copied `(array char)` and is immutable,
@@ -814,34 +846,9 @@ pub(super) fn make_typed_native(name: String, env: &Shared<Environment>) -> Lisp
                 vals.push(lispval_to_typed(a, ty).map_err(LispError::Generic)?);
             }
             let alias = crate::jit::array_alias_map(args, &ptys);
-            let entry = match env.jit_call_entry_aliased_by_id(id, &vals, &alias) {
-                crate::jit::JitEntry::Declined(e) => Err(e),
-                crate::jit::JitEntry::Entered(r) => r,
-            };
-            match entry {
-                Ok((v, updated, flags)) => {
-                    // Set OVERFLOW before signalling a division error: the
-                    // tree-walker evaluates left-to-right, so an inner overflow
-                    // leaves the flag observable even when a later division by
-                    // zero raises — match that ordering exactly (#228).
-                    if flags.overflow {
-                        env.set_flag("OVERFLOW");
-                    }
-                    if flags.div_by_zero {
-                        return Err(LispError::Generic("Division by zero".to_string()));
-                    }
-                    apply_array_writeback(args, updated, env);
-                    // #686: a returned argument is the caller's own object.
-                    if let Some(a) = returned_arg(args, flags.result_arg) {
-                        return Ok(a);
-                    }
-                    Ok(typed_to_lispval(v, &ret, env))
-                }
-                // Under an armed fuel budget the call ran metered (#502);
-                // exhaustion rides the same control-flow signal the
-                // tree-walker raises, so only the owning fence catches it.
-                Err(e) if e == crate::jit::FUEL_EXHAUSTED => Err(LispError::FuelExhausted),
-                Err(e) => Err(LispError::Generic(e)),
+            match env.jit_call_entry_aliased_by_id(id, &vals, &alias) {
+                crate::jit::JitEntry::Declined(e) => Err(LispError::Generic(e)),
+                crate::jit::JitEntry::Entered(r) => finish_typed_call(r, args, &ret, env),
             }
         },
     ));
@@ -897,31 +904,7 @@ pub(super) fn make_auto_typed_native(name: String, fallback: LispVal) -> LispVal
                     None
                 };
                 if let Some(crate::jit::JitEntry::Entered(result)) = entry {
-                    // Fuel exhaustion is a fence signal, never a catchable
-                    // generic error (#502), exactly as in `make_typed_native`.
-                    let (v, updated, flags) = result.map_err(|e| {
-                        if e == crate::jit::FUEL_EXHAUSTED {
-                            LispError::FuelExhausted
-                        } else {
-                            LispError::Generic(e)
-                        }
-                    })?;
-                    // Set OVERFLOW before signalling a division error: the
-                    // tree-walker evaluates left-to-right, so an inner overflow
-                    // leaves the flag observable even when a later division by
-                    // zero raises — match that ordering exactly (#228).
-                    if flags.overflow {
-                        env.set_flag("OVERFLOW");
-                    }
-                    if flags.div_by_zero {
-                        return Err(LispError::Generic("Division by zero".to_string()));
-                    }
-                    apply_array_writeback(args, updated, env);
-                    // #686: a returned argument is the caller's own object.
-                    if let Some(a) = returned_arg(args, flags.result_arg) {
-                        return Ok(a);
-                    }
-                    return Ok(typed_to_lispval(v, &ret, env));
+                    return finish_typed_call(result, args, &ret, env);
                 }
             }
             // Fall back to the original dynamic definition.
