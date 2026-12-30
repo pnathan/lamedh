@@ -1,5 +1,32 @@
 # v0.6.0 — unreleased
 
+- **Running out of the native stack is a catchable Lisp error, not an abort
+  (#820).** On native targets `stack::exhausted()` now compares the stack
+  pointer with a per-thread low limit recorded by the new public
+  `lamedh::stack::note_stack(size)`, which the library calls first thing in
+  every thread it starts with a known stack size (`with_large_stack`, the
+  `spawn` builtin's thread, the sealed bulk-op worker pool). Every `eval`
+  frame (and the reader and the typed-call paths) refuses to go deeper once
+  less than `stack::STACK_RESERVE` remains — 1 MiB in release, 8 MiB in
+  debug builds — and signals the existing `resource-exhausted` condition
+  ("stack exhausted: recursion too deep for the host stack; rewrite
+  iteratively"), so `handler-case` catches it and the same world keeps
+  working; a second deep recursion fails the same way. Compiled code is
+  covered too: the native call gate is set to 0 at entry when the stack is
+  already within the reserve, so a compiled function entered from a deep
+  interpreter stack is refused with the same error on its first call.
+  Previously, with `--max-depth 10000000`, recursion through `funcall`
+  aborted the process at about 100,000 levels. On a thread whose bounds
+  were never recorded (an embedder's own thread), only the depth counters
+  guard recursion, as before; embedders running the interpreter on a
+  thread they spawned with `Builder::stack_size(...)` should call
+  `note_stack` first thing in the closure (documented in
+  `docs/manual/09-jit-and-embedding.md`). The counters, their defaults,
+  `--max-depth` and `set-eval-depth-limit!` are unchanged. **Breaking for
+  Rust hosts** that relied on the abort: none — but `stack::exhausted()`
+  is no longer a constant `false` on native targets, and `stack::remaining()`
+  now exists there too.
+
 - **Integers of a declared width (#821).** New values of the types `s8`, `u8`,
   `s16`, `u16`, `s32`, `u32` and `u64` beside the plain integer, which is
   `s64`. `5s32`, `-3s8` and `18446744073709551615u64` read and print so

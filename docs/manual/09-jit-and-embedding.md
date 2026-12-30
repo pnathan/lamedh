@@ -406,10 +406,14 @@ host knows how large the native stack is:
 ; => error SET-EVAL-DEPTH-LIMIT!: limit must be between 1 and 10000 ...
 ```
 
-The interpreter thread has a 512 MiB stack. Raising `--max-depth` far
-above the default can exhaust it and abort the process instead of
-signalling; debug builds use much larger frames than release builds and
-reach that point first.
+The interpreter thread has a 512 MiB stack whose bounds are recorded at
+startup (`stack::note_stack`, see §9.10), so raising `--max-depth` far
+above the default does not abort the process: once less than a reserve of
+1 MiB (8 MiB in debug builds) remains, the next `eval` frame signals the
+same catchable `resource-exhausted` error — "stack exhausted: recursion
+too deep for the host stack; rewrite iteratively" — which `handler-case`
+can catch, after which the world keeps working. On a thread whose bounds
+were never recorded, only the depth counters above guard recursion.
 
 The error's backtrace collapses runs of identical frames, so runaway
 recursion reads `in: F (×9998) ← MAIN` rather than repeating `F`.
@@ -582,6 +586,32 @@ recursion-depth guard fires. It spawns a dedicated 512 MiB thread
 and `Environment` are `!Send`, construct the environment *inside* the
 closure — not outside it and captured — which is why `run_script` builds
 `env` inside the closure rather than taking it as a parameter.
+
+On that thread (and on every thread the library itself starts with a known
+stack size — `with_large_stack`, the `spawn` builtin's thread, the sealed
+bulk-op worker pool), running out of native stack is an ordinary, catchable
+Lisp error — `resource-exhausted`, "stack exhausted: recursion too deep for
+the host stack; rewrite iteratively" — never an abort of the process:
+`stack::exhausted()` compares the stack pointer with a per-thread low
+limit at every `eval` frame and refuses to go deeper. If you run the
+interpreter on a thread *you* spawn with a known stack size, record its
+bounds the same way, first thing in the closure, so that thread is guarded
+too:
+
+```rust,ignore
+std::thread::Builder::new()
+    .stack_size(512 * 1024 * 1024)
+    .spawn(|| {
+        lamedh::stack::note_stack(512 * 1024 * 1024);
+        let env = Environment::with_stdlib();
+        lamedh::eval_str("(my-deep-recursion)", &env)
+    })
+    .unwrap();
+```
+
+On a thread whose bounds were never recorded (your own thread that was not
+started with a known size), only the depth counters (`set_eval_depth_limit`,
+default 10,000) guard recursion, as before.
 
 Two siblings of `eval_str` round out the entry points: `eval_all(src, &env)
 -> Result<Vec<LispVal>, LispError>` evaluates every top-level form in

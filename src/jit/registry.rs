@@ -2456,7 +2456,7 @@ impl Jit {
             div_by_zero: Cell::new(false),
             depth: Cell::new(0),
             max_depth: typed_call_depth_limit(),
-            call_gate: Cell::new(typed_call_depth_limit()),
+            call_gate: Cell::new(super::runtime::entry_gate(typed_call_depth_limit())),
             pending_error: RefCell::new(None),
             boxed: RefCell::new(Vec::new()),
             lists: super::runtime::ListSideCell::new(),

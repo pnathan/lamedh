@@ -344,7 +344,10 @@ where
 {
     std::thread::Builder::new()
         .stack_size(INTERPRETER_STACK_SIZE)
-        .spawn(f)
+        .spawn(move || {
+            crate::stack::note_stack(INTERPRETER_STACK_SIZE);
+            f()
+        })
         .expect("failed to spawn interpreter thread")
         .join()
         .expect("interpreter thread panicked")

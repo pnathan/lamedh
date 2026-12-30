@@ -328,6 +328,21 @@ pub fn typed_call_depth_limit() -> usize {
     TYPED_CALL_DEPTH_LIMIT.with(|l| l.get())
 }
 
+/// The call gate a fresh [`Ctx`] starts with: the depth cap, or 0 when the
+/// native stack is already within the reserve of its low limit at entry, so a
+/// compiled function entered from a deep interpreter stack is refused on its
+/// first call — through the same host hook as a depth-cap refusal, which
+/// records [`crate::stack::EXHAUSTED_MESSAGE`] — instead of overflowing the
+/// stack inside native code (#820). The stack limit is read where the gate is
+/// set, at entry, never in every compiled call.
+pub(super) fn entry_gate(max_depth: usize) -> usize {
+    if crate::stack::exhausted() {
+        0
+    } else {
+        max_depth
+    }
+}
+
 impl<'a> Ctx<'a> {
     /// A per-worker context for a sealed bulk op (issue #437): a leaf
     /// context (no function table — sealed code never needs one) whose
@@ -339,7 +354,7 @@ impl<'a> Ctx<'a> {
     pub(super) fn worker(max_depth: usize, hops: &'a super::sealed::HopTable) -> Ctx<'a> {
         Ctx {
             max_depth,
-            call_gate: Cell::new(max_depth),
+            call_gate: Cell::new(entry_gate(max_depth)),
             sealed: Some(hops),
             ..Ctx::leaf()
         }
@@ -989,7 +1004,7 @@ impl Ctx<'_> {
             depth: Cell::new(0),
             // A leaf never calls across functions, so the cap is moot.
             max_depth: DEFAULT_TYPED_CALL_DEPTH_LIMIT,
-            call_gate: Cell::new(DEFAULT_TYPED_CALL_DEPTH_LIMIT),
+            call_gate: Cell::new(entry_gate(DEFAULT_TYPED_CALL_DEPTH_LIMIT)),
             pending_error: RefCell::new(None),
             boxed: RefCell::new(Vec::new()),
             lists: ListSideCell::new(),
