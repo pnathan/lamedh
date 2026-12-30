@@ -870,6 +870,55 @@ def Payer.restBody (p : Payer) (r : Option String) (t : Term) : Term :=
   | _, some x =>
     .seq [.prim "$CHARGE" [.prim "$SIZE" [.lit (.sym "L"), lookupTerm x]], t]
 
+/-- The heads of a `handler-case` clause that match every condition. -/
+def matchesAll (head : Value) : Bool :=
+  head == .sym "ERROR" || head == .sym "CONDITION" || head == .sym "T"
+
+/-- The variable of a clause with the variable list `vars`, `""` if it has none. -/
+def clauseVar (vars : List Value) : String :=
+  match vars with
+  | .sym y :: _ => y
+  | _ => ""
+
+/-- The clauses of a `handler-case` as one term, run where `ParamTree.hidden ++
+"condition"` holds the condition: the body of the first that matches it, and
+otherwise the same condition signalled again (KERNEL Part VIII, #815). The Skin's
+`$K-CLAUSE-P` decides for a head that names a type or a protocol. The shape of a
+clause matters only when it is reached. -/
+def clauseTerms (s : Store) (tr : Value → Term) (condition : Term) : List Value → Term
+  | [] => .prim "ERROR" [condition]
+  | c :: cs =>
+    match properList s c with
+    | some (head :: vars :: body) =>
+      let run : Term :=
+        match properList s vars with
+        | some vs => .let_ [(clauseVar vs, condition)] (.seq (body.map tr))
+        | none => malformed "HANDLER-CASE"
+      if matchesAll head then run
+      else
+        match head with
+        | .sym _ =>
+          .ite (.app (.prim "ENVIRONMENT-LOOKUP" [.quote (.sym "$K-CLAUSE-P"), .lit (.loc mainRoot)])
+            [.lit head, condition]) run (clauseTerms s tr condition cs)
+        | _ => clauseTerms s tr condition cs
+    | some _ => errTerm "handler-case clause must be (head (var) body...)"
+    | none => malformed "HANDLER-CASE"
+
+/-- The one clause of Core's `handle` for the clauses of a `handler-case`. A first
+clause that matches everything is that clause itself. -/
+def handlerClause (s : Store) (tr : Value → Term) (clauses : List Value) : String × String × Term :=
+  let all := (ParamTree.hidden ++ "condition")
+  let chain := ("ERROR", all, clauseTerms s tr (lookupTerm all) clauses)
+  match clauses with
+  | c :: _ =>
+    match properList s c with
+    | some (head :: vars :: body) =>
+      match matchesAll head, properList s vars with
+      | true, some vs => ("ERROR", clauseVar vs, .seq (body.map tr))
+      | _, _ => chain
+    | _ => chain
+  | [] => chain
+
 /-- The term of a special form `x` applied to the operands `args` (a proper
 list, as written `ops`), sub-forms translated by `tr`, or by `free` where a form costs nothing;
 `rest` says whether a call of a `lambda` pays for its rest list, which the
@@ -960,15 +1009,9 @@ def specialTerm (s : Store) (p : Payer) (rest : Bool) (tr free : Value → Term)
     | _ => some (errTerm "function takes exactly one argument")
   | "HANDLER-CASE" =>
     match args with
-    | [e, clause] =>
-      match properList s clause with
-      | some (_ :: vars :: body) =>
-        match properList s vars with
-        | some [.sym y] => some (.handle (tr e) [("ERROR", y, .seq (body.map tr))])
-        | some [] => some (.handle (tr e) [("ERROR", "", .seq (body.map tr))])
-        | _ => some (malformed x)
-      | _ => some (malformed x)
-    | _ => some (malformed x)
+    | e :: clause :: clauses => some (.handle (tr e) [handlerClause s tr (clause :: clauses)])
+    | _ => some (errTerm
+        "handler-case takes an expression and one or more (head (var) ...) clauses")
   | "WITH-FUEL" =>
     match args with
     | budget :: body => some (.withFuel (tr budget) (.seq (body.map tr)))
@@ -1461,8 +1504,8 @@ discarding it:
   instead of a stack, tail position is not observable here.
 - `(handle e clauses)` evaluates `e`. A value or throw passes on: throws
   are not conditions (KERNEL Part VIII). An error is handled by the first
-  clause of class `ERROR` (D8; a clause of another class never matches,
-  where the reference ignores the class): its body is evaluated, non-tail,
+  clause of class `ERROR` (D8; a clause of another class never matches;
+  `clauseTerms` puts the other heads of `handler-case` into its body): its body is evaluated, non-tail,
   in a fresh frame whose parent is `ρ` and whose one binding is the
   clause's variable, bound to the condition value. With no such clause the
   error passes on.

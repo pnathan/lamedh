@@ -54,7 +54,8 @@
   itself, and `error-p` stays false for it. Core elaboration
   (`lib/48-elaborate.lisp`) keeps the `(handle ...)` term only for one
   clause whose head is `error`/`condition`/`t`; every other well-formed `handler-case` is
-  `elaborate: unsupported form`.
+  `elaborate: unsupported form`. Lean Lamedh (`lean/`, `skin/`) selects clauses
+  the same way and signals records, but has no error classes yet.
 
 - **Breaking: `eq` is identity for every heap value (#816).** `eq` is now
   true for the same object — cons, string, array, hash table, record, error,
