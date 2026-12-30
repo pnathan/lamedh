@@ -424,6 +424,15 @@ A DELIM that never occurs (or is empty) yields (list S) unchanged."
          (end ($string-rtrim s n)))
     (if (< start end) (substring s start end) "")))
 
+(defun $integer-digits (n)
+  "The integer N in decimal, without the suffix of a sized integer (#821)."
+  (let ((s (number->string n)))
+    (if ($sized-p n)
+        ;; The suffix is a letter and one digit (u8) or two (u16).
+        (let ((i (- (string-length* s) 2)))
+          (substring s 0 (if (digit-p (substring s i (+ i 1))) (- i 1) i)))
+        s)))
+
 ;;; ---- padding ---------------------------------------------------------------
 
 (defun $string-repeat-aux (s n acc)
@@ -438,11 +447,11 @@ A DELIM that never occurs (or is empty) yields (list S) unchanged."
 (defun string-pad-left (s width &optional pad)
   "Pad S on the LEFT to WIDTH using PAD (default \" \"): right-aligns.
 S is returned unchanged when it is already WIDTH or longer."
-  (let ((fill (- width (string-length* s))))
+  (let ((fill (- ($refuse-sized width "STRING-PAD-LEFT") (string-length* s))))
     (if (< fill 1) s (concat (string-repeat (if pad pad " ") fill) s))))
 
 (defun string-pad-right (s width &optional pad)
   "Pad S on the RIGHT to WIDTH using PAD (default \" \"): left-aligns.
 S is returned unchanged when it is already WIDTH or longer."
-  (let ((fill (- width (string-length* s))))
+  (let ((fill (- ($refuse-sized width "STRING-PAD-RIGHT") (string-length* s))))
     (if (< fill 1) s (concat s (string-repeat (if pad pad " ") fill)))))

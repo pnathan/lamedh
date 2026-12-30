@@ -13,10 +13,10 @@ ash	prelude	core	2
 atom	prelude	core	7
 car	prelude	core	46
 cdr	prelude	core	44
-concat	prelude	core	27
+concat	prelude	core	28
 cons	prelude	core	39
 eq	prelude	core	37
-error	prelude	core	26
+error	prelude	core	27
 error-data	prelude	core	3
 error-message	prelude	core	9
 eval	prelude	core	17
@@ -27,7 +27,7 @@ intern	prelude	core	10
 keys	prelude	core	7
 make-hash-table	prelude	core	14
 mod	prelude	core	7
-prin1-to-string	prelude	core	17
+prin1-to-string	prelude	core	18
 princ-to-string	prelude	core	21
 record-brand	prelude	core	6
 record-fields	prelude	core	3
@@ -89,6 +89,7 @@ make-array	prelude	skin	3
 mapcar	prelude	skin	31
 not	prelude	skin	28
 nth	prelude	skin	7
+number->string	prelude	skin	2
 numberp	prelude	skin	10
 port-p*	prelude	skin	3
 princ	prelude	skin	5
@@ -141,7 +142,6 @@ hash-code	standard	skin	1
 host-features	standard	skin	1
 monotonic-micros	standard	skin	2
 nthcdr	standard	skin	1
-number->string	standard	skin	1
 optimize	standard	skin	2
 prin1	standard	skin	2
 print	standard	skin	2

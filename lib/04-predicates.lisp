@@ -39,3 +39,10 @@
   "T when X is an integer of a declared width (S8 ... U64) other than S64."
   (let ((ty (integer-type x)))
     (if ty (not (eq ty 's64)) nil)))
+
+(defun $refuse-sized (x name)
+  "X, or an error when X is a sized integer (#821). For the bounds and counts
+of the function NAME, whose arithmetic would wrap at the width of X."
+  (if ($sized-p x)
+      (error (concat name ": expected a plain integer, got " (prin1-to-string x)))
+      x))

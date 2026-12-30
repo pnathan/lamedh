@@ -108,13 +108,17 @@ non-integer argument."
             (concat "-" ($format-radix-acc (- x) base ""))
             ($format-radix-acc x base "")))))
 
+(defun $format-decimal (x)
+  "Render X for ~d: a sized integer (#821) as its digits, anything else as ~a."
+  (if ($sized-p x) ($integer-digits x) (princ-to-string x)))
+
 (defun $format-fixed-wide (x dig)
   "~,DIGf for an X whose value scaled by 10^DIG does not fit an i64 (any
 integer; a float of large magnitude; a digit count past 18). Such a float
 has no fractional digits beyond its printed ones, and the printer never
 emits an exponent, so its printed digits are padded with zeros instead of
 scaled and rounded."
-  (let* ((printed (princ-to-string x))
+  (let* ((printed (if ($sized-p x) ($integer-digits x) (princ-to-string x)))
          (neg (starts-with-p printed "-"))
          (body (if neg (substring printed 1 (string-length* printed)) printed))
          (dot (string-index-of body ".")))
@@ -164,7 +168,7 @@ notation, see printer.rs) rendering."
      (error (concat "FORMAT: ~f requires a number, got " (prin1-to-string x))))
     ((not (null dig)) ($format-fixed-digits x dig))
     ((floatp x) (princ-to-string x))
-    (t (concat (princ-to-string x) ".0"))))
+    (t (concat ($integer-digits x) ".0"))))
 
 (defun $format-char (c)
   "Render C for ~c, accepting the stdlib's full char convention (see
@@ -268,7 +272,7 @@ $FORMAT-ITERATE know how much of an iteration list a ~{...~} pass consumed."
                                (concat acc (prin1-to-string ($format-arg args d i)))))
                 ((or (equal d "d") (equal d "D"))
                  (format-build ctrl (cdr args) next n
-                               (concat acc (princ-to-string ($format-arg args d i)))))
+                               (concat acc ($format-decimal ($format-arg args d i)))))
                 ((or (equal d "f") (equal d "F"))
                  (format-build ctrl (cdr args) next n
                                (concat acc ($format-fixed ($format-arg args d i) numarg))))

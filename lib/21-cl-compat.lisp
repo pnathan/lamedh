@@ -131,7 +131,8 @@ default: end of SEQ)."
       (substring seq start
                  (if maybe-end (car maybe-end) (string-length* seq)))
       (let ((end (if maybe-end (car maybe-end) (length seq))))
-        (take (drop seq start) (- end start)))))
+        (take (drop seq start)
+              (- ($refuse-sized end "SUBSEQ") ($refuse-sized start "SUBSEQ"))))))
 
 (defun elt (seq n)
   "Element N of a list, string (as a one-character string), or array."

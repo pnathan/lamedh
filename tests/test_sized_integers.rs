@@ -570,6 +570,10 @@ fn libraries_tell_sized_integers_from_plain_ones() {
                 "(format nil \"~x\" 18446744073709551615u64)",
                 "\"FFFFFFFFFFFFFFFF\"",
             ),
+            (
+                "(format nil \"~d ~,2f ~f ~,2f\" 5u8 -5s16 18446744073709551615u64 7u32)",
+                "\"5 -5.00 18446744073709551615.0 7.00\"",
+            ),
             // JSON numbers have no suffix.
             (
                 "(json:stringify (list->array '(5u8 -300s16 18446744073709551615u64)))",
@@ -586,6 +590,20 @@ fn libraries_tell_sized_integers_from_plain_ones() {
             ),
         ] {
             w.check(form, want);
+        }
+        // Bounds that these functions compute with.
+        for form in [
+            "(string-pad-left \"abc\" 2u8)",
+            "(string-pad-right \"abc\" 5u32)",
+            "(range 0u8 300)",
+            "(range 0 300u16)",
+            "(range 0 300 1u8)",
+            "(subseq '(a b c) 2u8 1u8)",
+            "(subseq '(a b c) 1u8)",
+            "(subseq \"abc\" 1u8)",
+        ] {
+            let error = w.agree(form);
+            assert!(error.starts_with("Error"), "{form}: {error}");
         }
         w.check_error("(url:parse \"http://a:80u8/\")", "USER-ERROR", "");
         w.check_error("(elaborate '(+ 1u8 2))", "USER-ERROR", "not a Core datum");
