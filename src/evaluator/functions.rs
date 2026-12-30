@@ -306,7 +306,10 @@ pub(super) fn make_macro(
 }
 
 pub(super) fn arity_error(callee: &str, want: usize, at_least: bool, got: usize) -> LispError {
-    LispError::Generic(crate::arity_message(callee, want, at_least, got))
+    LispError::native(
+        crate::ConditionClass::ArityError,
+        crate::arity_message(callee, want, at_least, got),
+    )
 }
 
 /// Reject a call through the symbol `head` that doesn't fit `func`, naming

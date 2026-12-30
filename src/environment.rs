@@ -3036,12 +3036,10 @@ impl Environment {
         let display = upper.clone();
         self.register_fn(&upper, move |args, _env| {
             if args.len() != arity {
-                return Err(LispError::Generic(crate::arity_message(
-                    &display,
-                    arity,
-                    false,
-                    args.len(),
-                )));
+                return Err(LispError::native(
+                    crate::ConditionClass::ArityError,
+                    crate::arity_message(&display, arity, false, args.len()),
+                ));
             }
             f.call_lisp(args).map_err(|i| {
                 let of = if arity > 1 {

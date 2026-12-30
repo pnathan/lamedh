@@ -391,9 +391,10 @@ fn arity_error(name: &str, min: usize, max: usize, got: usize) -> LispError {
         format!("{min} to {max}")
     };
     let plural = if max == 1 { "" } else { "s" };
-    LispError::Generic(format!(
-        "{name}: expected {want} argument{plural}, got {got}"
-    ))
+    LispError::native(
+        crate::ConditionClass::ArityError,
+        format!("{name}: expected {want} argument{plural}, got {got}"),
+    )
 }
 
 fn arg_error(name: &str, idx: usize, total: usize, e: &ConvertError) -> LispError {
