@@ -724,10 +724,16 @@ impl Value {
             }
             Ty::Struct(def) => {
                 // A struct word copied in from a caller argument maps back
-                // to the caller's own record (issue #816: `eq` is identity).
-                // `fields` is left empty in that case: the origin is the
-                // value, and every out-converter returns it untouched.
-                if let Some(lv) = ctx.struct_origin(w) {
+                // to the caller's own record (issue #816: `eq` is identity),
+                // unless the body changed the copy (`set-NAME-FIELD`, or a
+                // store into an array field): records are immutable outside
+                // typed code, so the changed copy is a new record.
+                // `fields` is left empty for the caller's own record: the
+                // origin is the value, and every out-converter returns it
+                // untouched.
+                if let Some(lv) = ctx.struct_origin(w)
+                    && matches!(&lv, LispVal::Struct(obj) if fields_hold(w, obj, def, ctx))
+                {
                     return Value::Struct {
                         fields: Vec::new(),
                         origin: Some(lv),
@@ -786,6 +792,79 @@ impl Value {
                 unreachable!("from_word on a non-compileable type {}", ty_name(ty))
             }
         }
+    }
+}
+
+/// Whether the runtime word `w` of type `ty` still holds `lv`, the caller's
+/// value that it was copied from: the test for a change made by the body.
+fn still_holds(w: u64, lv: &LispVal, ty: &Ty, ctx: &Ctx) -> bool {
+    match (ty, lv) {
+        (Ty::Int64, LispVal::Number(n)) => w == *n as u64,
+        (Ty::Float64, LispVal::Float(f)) => w == f.to_bits(),
+        (Ty::Float64, LispVal::Number(n)) => w == (*n as f64).to_bits(),
+        (Ty::Float32, LispVal::Float32(f)) => w == from_f32(*f),
+        (Ty::Bool, _) => (w != 0) == !matches!(lv, LispVal::Nil),
+        (Ty::Char, LispVal::Char(b)) => w == *b as u64,
+        (Ty::Char, LispVal::Number(n)) => w == *n as u64,
+        (Ty::Boxed, _) => crate::lisp_eq(&ctx.unbox(w), lv),
+        // A typed array crossed as its own buffer.
+        (Ty::Array(_), LispVal::TypedArray(ta)) => w == ta.data.borrow().as_ptr() as u64,
+        (Ty::Array(elem), LispVal::String(s)) => {
+            array_holds(w, s.len(), |ew, i| ew == s.as_bytes()[i] as u64, elem)
+        }
+        (Ty::Array(elem), LispVal::Array(a)) => {
+            let items = a.borrow();
+            array_holds(
+                w,
+                items.len(),
+                |ew, i| still_holds(ew, &items[i], elem, ctx),
+                elem,
+            )
+        }
+        // The field must still be this record, not one with equal content.
+        (Ty::Struct(def), LispVal::Struct(obj)) => {
+            let own = matches!(
+                ctx.struct_origin(w),
+                Some(LispVal::Struct(ref o)) if Shared::ptr_eq(o, obj)
+            );
+            own && fields_hold(w, obj, def, ctx)
+        }
+        // Cells are immutable, so the same first cell is the same list.
+        (Ty::List(_), LispVal::Nil) => w == 0,
+        (Ty::List(_), _) => ctx
+            .list_origin(w)
+            .is_some_and(|own| crate::lisp_eq(&own, lv)),
+        _ => false,
+    }
+}
+
+/// Whether the struct buffer at `w` still holds the fields of `obj`.
+fn fields_hold(w: u64, obj: &StructObj, def: &StructDef, ctx: &Ctx) -> bool {
+    let mut fields = def.fields.iter().zip(&obj.fields).enumerate();
+    fields.all(|(i, ((_, ty), field))| {
+        // SAFETY: `w` is a struct buffer of `def.fields.len()` words after
+        // its header, as in `from_word`.
+        let fw = unsafe { *(w as *const u64).add(i + 1) };
+        still_holds(fw, field, ty, ctx)
+    })
+}
+
+/// Whether the array buffer at `w` has `len` elements and `same(word, i)`
+/// for each.
+fn array_holds(w: u64, len: usize, mut same: impl FnMut(u64, usize) -> bool, elem: &Ty) -> bool {
+    let base = w as *const u64;
+    // SAFETY: `w` is an array buffer: its length, then its elements, packed
+    // two to a word for `float32` (see `from_word`).
+    unsafe {
+        *base as usize == len
+            && (0..len).all(|i| {
+                let ew = if *elem == Ty::Float32 {
+                    from_f32(*(base.add(1) as *const f32).add(i))
+                } else {
+                    *base.add(i + 1)
+                };
+                same(ew, i)
+            })
     }
 }
 

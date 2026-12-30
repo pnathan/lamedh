@@ -25,7 +25,10 @@
   so `(eq p (f p))` is `T` on every tier when compiled `f` returns its record
   argument — directly, inside a returned list/pair/array/struct, or read
   out of a written-back array of records. A record built inside typed code
-  stays a new object (`eq` NIL). Origins are recorded only for functions whose
+  stays a new object (`eq` NIL). So does a record that typed code changed with
+  `set-NAME-FIELD` or a store into an array field: the caller's record is
+  not touched and the changed one comes back as a new record.
+  Origins are recorded only for functions whose
   return type mentions a struct or whose array parameters hold structs.
   This also fixes a silent loss: a compiled function's stores into an array of
   records now reach the caller's array. Such a call now copies the array both

@@ -162,6 +162,8 @@ fn typed_call(id: usize, args: SlotVec, env: &Shared<Environment>) -> Result<Tco
     let mut passed = SlotVec::with_capacity(args.len());
     // Arrays and records of which the source gets a copy.
     let mut copied: Vec<(usize, LispVal)> = Vec::new();
+    // Every record that was converted, wherever it was in the arguments.
+    let mut records = Records::default();
     for (i, (arg, ty)) in args.iter().zip(&types).enumerate() {
         // One array passed twice is one array inside too.
         let twin = copied.iter().find(|(j, _)| {
@@ -172,20 +174,15 @@ fn typed_call(id: usize, args: SlotVec, env: &Shared<Environment>) -> Result<Tco
             passed.push(value.clone());
             continue;
         }
-        let value = argument(arg, ty, env)?;
+        let value = argument(arg, ty, env, &mut records)?;
         if let (LispVal::Array(new), LispVal::Array(old)) = (&value, arg)
-            && !Shared::ptr_eq(new, old)
-        {
-            copied.push((i, value.clone()));
-        }
-        if let (LispVal::Struct(new), LispVal::Struct(old)) = (&value, arg)
             && !Shared::ptr_eq(new, old)
         {
             copied.push((i, value.clone()));
         }
         passed.push(value);
     }
-    if copied.is_empty() && !holds_text(&ret) {
+    if copied.is_empty() && records.is_empty() && !holds_text(&ret) {
         return apply_values_step(&source, passed, env);
     }
     // What the body stored stands even if it then failed or ran out of fuel.
@@ -194,7 +191,15 @@ fn typed_call(id: usize, args: SlotVec, env: &Shared<Environment>) -> Result<Tco
     for (i, copy) in &copied {
         if let (LispVal::Array(new), LispVal::Array(old)) = (copy, &args[*i]) {
             if may_write.get(*i).copied().unwrap_or(true) {
-                let items = new.borrow().clone();
+                let elem = match &types[*i] {
+                    Ty::Array(elem) => elem,
+                    _ => &Ty::Any,
+                };
+                let items = new
+                    .borrow()
+                    .iter()
+                    .map(|item| records.outside(item, elem))
+                    .collect();
                 *old.borrow_mut() = items;
             }
             if matches!(&outcome, Ok(LispVal::Array(r)) if Shared::ptr_eq(r, new)) {
@@ -203,22 +208,143 @@ fn typed_call(id: usize, args: SlotVec, env: &Shared<Environment>) -> Result<Tco
         }
     }
     let result = outcome?;
-    // A record argument that comes back is the caller's own (#816).
-    if let LispVal::Struct(r) = &result
-        && let Some((i, _)) = copied
-            .iter()
-            .find(|(_, c)| matches!(c, LispVal::Struct(c) if Shared::ptr_eq(c, r)))
-    {
-        return Ok(TcoStep::Done(Ok(args[*i].clone())));
-    }
     let returns_argument = matches!(
         &result,
         LispVal::Array(r) if args.iter().any(|a| matches!(a, LispVal::Array(a) if Shared::ptr_eq(a, r)))
     );
-    if returns_argument || !holds_text(&ret) {
+    if returns_argument {
         return Ok(TcoStep::Done(Ok(result)));
     }
-    Ok(TcoStep::Done(fresh(&result, &ret, env)))
+    if holds_text(&ret) && !records.converted(&result) {
+        prices::charge_tree(&result)?;
+    }
+    Ok(TcoStep::Done(Ok(records.outside(&result, &ret))))
+}
+
+/// The records of one call that have another form inside the typed body than
+/// outside it, because a field is text or an array: by the address of the
+/// inside record, that record and the one that dynamic code sees (#816).
+#[derive(Default)]
+struct Records(HashMap<usize, (LispVal, LispVal)>);
+
+impl Records {
+    fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    fn key(record: &Shared<StructObj>) -> usize {
+        Shared::as_ptr(record) as usize
+    }
+
+    /// The caller's record `own` is `copy` inside.
+    fn note(&mut self, copy: &LispVal, own: LispVal) {
+        if let LispVal::Struct(record) = copy {
+            self.0.insert(Self::key(record), (copy.clone(), own));
+        }
+    }
+
+    /// Whether `value` is itself a converted record of the caller.
+    fn converted(&self, value: &LispVal) -> bool {
+        matches!(value, LispVal::Struct(r) if self.0.contains_key(&Self::key(r)))
+    }
+
+    /// Whether a value of `ty` can differ inside and outside.
+    fn converts(&self, ty: &Ty) -> bool {
+        holds_text(ty) || (!self.is_empty() && holds_record(ty))
+    }
+
+    /// `value`, of type `ty` and made or received by the typed body, as
+    /// dynamic code sees it. A record of the caller is the caller's own object
+    /// unless the body changed it; another record is converted once, so it
+    /// stays one object.
+    fn outside(&mut self, value: &LispVal, ty: &Ty) -> LispVal {
+        match (value, ty) {
+            (LispVal::Array(items), Ty::Array(elem)) if **elem == Ty::Char => {
+                let bytes: Vec<u8> = items
+                    .borrow()
+                    .iter()
+                    .map(|c| match c {
+                        LispVal::Char(b) => *b,
+                        LispVal::Number(n) => *n as u8,
+                        _ => 0,
+                    })
+                    .collect();
+                LispVal::string(String::from_utf8_lossy(&bytes).into_owned())
+            }
+            (LispVal::Array(items), Ty::Array(elem)) if self.converts(elem) => {
+                let items = items.borrow().clone();
+                LispVal::Array(Shared::new(SharedCell::new(
+                    items.iter().map(|v| self.outside(v, elem)).collect(),
+                )))
+            }
+            (LispVal::Struct(obj), Ty::Struct(def)) => {
+                let key = Self::key(obj);
+                if let Some((_, own)) = self.0.get(&key)
+                    && unchanged(value, own, ty)
+                {
+                    return own.clone();
+                }
+                if !self.0.contains_key(&key) && !def.fields.iter().any(|(_, t)| self.converts(t)) {
+                    return value.clone();
+                }
+                let fields = obj
+                    .fields
+                    .iter()
+                    .zip(&def.fields)
+                    .map(|(v, (_, t))| self.outside(v, t))
+                    .collect();
+                let out = record(&def.name, fields);
+                self.0.insert(key, (value.clone(), out.clone()));
+                out
+            }
+            (LispVal::Cons(cell), Ty::Pair(a, b)) if self.converts(ty) => {
+                LispVal::cons(self.outside(&cell.car, a), self.outside(&cell.cdr, b))
+            }
+            _ => value.clone(),
+        }
+    }
+}
+
+/// Whether the inside form `copy` still has the content of `own`, the caller's
+/// value that it was converted from.
+fn unchanged(copy: &LispVal, own: &LispVal, ty: &Ty) -> bool {
+    match (copy, own, ty) {
+        (LispVal::Array(c), LispVal::String(s), Ty::Array(_)) => {
+            let c = c.borrow();
+            c.len() == s.len()
+                && c.iter()
+                    .zip(s.bytes())
+                    .all(|(c, b)| matches!(c, LispVal::Char(c) if *c == b))
+        }
+        (LispVal::Array(c), LispVal::Array(o), Ty::Array(elem)) => {
+            Shared::ptr_eq(c, o) || {
+                let (c, o) = (c.borrow(), o.borrow());
+                c.len() == o.len() && c.iter().zip(o.iter()).all(|(c, o)| unchanged(c, o, elem))
+            }
+        }
+        (LispVal::Array(c), LispVal::TypedArray(_), Ty::Array(elem)) => {
+            let (c, o) = (c.borrow(), elements(own));
+            c.len() == o.len() && c.iter().zip(&o).all(|(c, o)| unchanged(c, o, elem))
+        }
+        (LispVal::Struct(c), LispVal::Struct(o), Ty::Struct(def)) => {
+            Shared::ptr_eq(c, o)
+                || c.fields
+                    .iter()
+                    .zip(&o.fields)
+                    .zip(&def.fields)
+                    .all(|((c, o), (_, t))| unchanged(c, o, t))
+        }
+        // The conversions of a strict typed parameter.
+        (LispVal::Float(c), LispVal::Number(n), Ty::Float64) => *c == *n as f64,
+        (LispVal::Char(c), LispVal::Number(n), Ty::Char) => i64::from(*c) == *n,
+        (_, _, Ty::Bool) => matches!(copy, LispVal::Nil) == matches!(own, LispVal::Nil),
+        _ => crate::lisp_eq(copy, own),
+    }
+}
+
+/// Whether values of `ty` contain a record.
+fn holds_record(ty: &Ty) -> bool {
+    crate::jit::mentions_struct(ty)
 }
 
 /// Whether values of `ty` contain an `(array char)`, which is a string outside
@@ -227,6 +353,7 @@ fn holds_text(ty: &Ty) -> bool {
     match ty {
         Ty::Array(elem) => matches!(**elem, Ty::Char) || holds_text(elem),
         Ty::Struct(def) => def.fields.iter().any(|(_, t)| holds_text(t)),
+        Ty::Pair(a, b) => holds_text(a) || holds_text(b),
         _ => false,
     }
 }
@@ -241,14 +368,19 @@ fn is_word(ty: &Ty) -> bool {
 
 /// `arg` as the typed body sees it: a word, a numeric typed array itself, or a
 /// converted copy of anything else, which costs its size.
-fn argument(arg: &LispVal, ty: &Ty, env: &Shared<Environment>) -> Result<LispVal, LispError> {
+fn argument(
+    arg: &LispVal,
+    ty: &Ty,
+    env: &Shared<Environment>,
+    records: &mut Records,
+) -> Result<LispVal, LispError> {
     if !is_word(ty) && !matches!(arg, LispVal::TypedArray(_)) {
         prices::charge_tree(arg)?;
     }
     Ok(
         match lispval_to_typed(arg, ty).map_err(LispError::Generic)? {
             Value::TypedArray(_) => arg.clone(),
-            value => inside(value, ty, env),
+            value => inside(value, ty, env, records),
         },
     )
 }
@@ -276,13 +408,16 @@ fn elements(value: &LispVal) -> Vec<LispVal> {
 
 /// A converted value as typed code sees it: [`typed_to_lispval`], except that
 /// text stays an array of characters, and a typed array is copied.
-fn inside(value: Value, ty: &Ty, env: &Shared<Environment>) -> LispVal {
+fn inside(value: Value, ty: &Ty, env: &Shared<Environment>, records: &mut Records) -> LispVal {
     match (value, ty) {
         (Value::TypedArray(items), _) => LispVal::Array(Shared::new(SharedCell::new(elements(
             &LispVal::TypedArray(items),
         )))),
         (Value::Array(items), Ty::Array(elem)) => LispVal::Array(Shared::new(SharedCell::new(
-            items.into_iter().map(|v| inside(v, elem, env)).collect(),
+            items
+                .into_iter()
+                .map(|v| inside(v, elem, env, records))
+                .collect(),
         ))),
         (Value::Struct { fields, origin }, Ty::Struct(def)) => {
             let copy = record(
@@ -290,14 +425,18 @@ fn inside(value: Value, ty: &Ty, env: &Shared<Environment>) -> LispVal {
                 fields
                     .into_iter()
                     .zip(&def.fields)
-                    .map(|(v, (_, t))| inside(v, t, env))
+                    .map(|(v, (_, t))| inside(v, t, env, records))
                     .collect(),
             );
             // A record that the conversion leaves as it was is the caller's
             // own object, as in compiled code (#816).
             match origin {
                 Some(own) if own == copy => own,
-                _ => copy,
+                Some(own) => {
+                    records.note(&copy, own);
+                    copy
+                }
+                None => copy,
             }
         }
         (value, _) => typed_to_lispval(value, ty, env),

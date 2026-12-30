@@ -703,3 +703,88 @@ fn an_array_of_arrays_of_records_crosses_the_membrane() {
     assert_eq!(eval_line("(na-set na-out na-in)", &env), "7");
     assert_eq!(eval_line("(eq na-in (fetch na-out 0))", &env), "T");
 }
+
+/// Records are immutable outside typed code, but typed code can change its
+/// copy. The changed copy comes back as a new record, and the caller's own
+/// record keeps its fields; a record that was not changed is the caller's.
+#[test]
+fn a_record_changed_by_typed_code_comes_back_changed() {
+    let env = env_with_stdlib();
+    for form in [
+        "(defrecord Cp (x int64) (y int64))",
+        "(defstruct-typed Bx (p Cp) (q Cp))",
+        "(def p (make-Cp 1 2))",
+        "(def a (array 1))",
+        "(store a 0 p)",
+        "(defun-typed (bump Cp) ((p Cp)) (set-Cp-x p 9) p)",
+        "(defun-typed (same Cp) ((p Cp)) (set-Cp-x p 1) p)",
+        "(defun-typed (bump-in Cp) ((a (array Cp))) (set-Cp-x (fetch a 0) 77) (fetch a 0))",
+        "(defun-typed (swap-in Bx) ((b Bx)) (set-Bx-p b (Bx-q b)) b)",
+    ] {
+        eval_line(form, &env);
+    }
+    for (form, want) in [
+        ("(Cp-x (bump p))", "9"),
+        ("(eq (same p) p)", "T"),
+        ("(Cp-x p)", "1"),
+        ("(Cp-x (bump-in a))", "77"),
+        ("(Cp-x p)", "1"),
+        // The fields have equal content: only identity tells them apart.
+        (
+            "(let* ((b (make-Bx (make-Cp 1 1) (make-Cp 1 1))) (c (swap-in b)))
+               (list (eq c b) (eq (Bx-p c) (Bx-q b))))",
+            "(() T)",
+        ),
+    ] {
+        assert_eq!(eval_line(form, &env), want, "{form}");
+    }
+}
+
+/// Text and array fields have another form inside a typed body that runs
+/// under a fuel budget. The caller sees what it sees without a budget.
+#[test]
+fn records_with_text_and_array_fields_agree_with_and_without_fuel() {
+    let env = env_with_stdlib();
+    for form in [
+        "(defrecord Nm (s (array char)) (n int64))",
+        "(defrecord Av (v (array int64)) (n int64))",
+        "(def r (make-Nm \"ab\" 1))",
+        "(def v (let ((a (array 1))) (store a 0 1) (make-Av a 3)))",
+        "(defun-typed (poke Nm) ((r Nm)) (progn (store (Nm-s r) 0 (code-char 90)) r))",
+        "(defun-typed (idn Nm) ((r Nm)) r)",
+        "(defun-typed (pokev Av) ((r Av)) (progn (store (Av-v r) 0 5) r))",
+        "(defun-typed (idv Av) ((r Av)) r)",
+        "(defun-typed (first-of Nm) ((a (array Nm))) (fetch a 0))",
+        "(defun-typed (copy-to int64) ((a (array Nm)) (i int64))
+           (let ((q (fetch a 0))) (store a i q)) 0)",
+        "(defun-typed (fill2 int64) ((a (array Nm)) (s (array char)))
+           (let ((q (make-Nm s 7))) (store a 0 q) (store a 1 q)) 0)",
+        "(defun-typed (mk Nm) ((s (array char))) (make-Nm s 3))",
+        "(defun two (x y) (let ((a (array 2))) (store a 0 x) (store a 1 y) a))",
+    ] {
+        eval_line(form, &env);
+    }
+    for (form, want) in [
+        ("(Nm-s (poke r))", "\"Zb\""),
+        ("(eq (idn r) r)", "T"),
+        ("(fetch (Av-v (pokev v)) 0)", "5"),
+        ("(eq (idv v) v)", "T"),
+        ("(eq (first-of (two r (make-Nm \"cd\" 2))) r)", "T"),
+        (
+            "(let ((a (two r (make-Nm \"cd\" 2)))) (copy-to a 1)
+               (list (eq (fetch a 0) r) (eq (fetch a 1) r)))",
+            "(T T)",
+        ),
+        (
+            "(let ((a (two r r))) (fill2 a \"zz\")
+               (list (Nm-s (fetch a 0)) (Nm-s (fetch a 1))))",
+            "(\"zz\" \"zz\")",
+        ),
+        ("(Nm-s (mk \"ab\"))", "\"ab\""),
+        ("(Nm-s r)", "\"ab\""),
+    ] {
+        assert_eq!(eval_line(form, &env), want, "{form}");
+        let fueled = format!("(with-fuel 1000000 {form})");
+        assert_eq!(eval_line(&fueled, &env), want, "{fueled}");
+    }
+}
