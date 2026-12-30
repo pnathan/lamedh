@@ -305,6 +305,52 @@ builtins registered in `src/environment.rs`):
 (not ())           ; => T
 ```
 
+Four relations answer "are these two values the same?" (`eq` and `eql` are
+identity, `equal` is structural, `equalp` is structural with numeric
+contagion and ASCII-case-insensitive strings and chars — issue #816):
+
+| Relation | Numbers of two types | Strings | Lists | Records | Arrays | Hash tables |
+|---|---|---|---|---|---|---|
+| `eq` | `(eq 1 1.0)` ; => () | `(eq \"ab\" (concat \"a\" \"b\"))` ; => () | `(eq '(1 2) '(1 2))` ; => () | `(eq (make-point 1 2) (make-point 1 2))` ; => () | `(eq (array 1) (array 1))` ; => () | `(eq (make-hash-table) (make-hash-table))` ; => () |
+| `eql` | `(eql 1 1.0)` ; => () | `(eql \"ab\" (concat \"a\" \"b\"))` ; => () | `(eql '(1 2) '(1 2))` ; => () | `(eql (make-point 1 2) (make-point 1 2))` ; => () | `(eql (array 1) (array 1))` ; => () | `(eql (make-hash-table) (make-hash-table))` ; => () |
+| `equal` | `(equal 1 1.0)` ; => () | `(equal \"ab\" (concat \"a\" \"b\"))` ; => T | `(equal '(1 2) '(1 2))` ; => T | `(equal (make-point 1 2) (make-point 1 2))` ; => T | `(equal (array 1) (array 1))` ; => () | `(equal (make-hash-table) (make-hash-table))` ; => () |
+| `equalp` | `(equalp 1 1.0)` ; => T | `(equalp \"Ab\" \"aB\")` ; => T | `(equalp '(1 \"Ab\") '(1.0 \"aB\"))` ; => T | `(equalp (make-tag \"Ab\") (make-tag \"aB\"))` ; => T | `(equalp (list->array '(1 \"Ab\")) (list->array '(1.0 \"aB\")))` ; => T | `(equalp (let ((h (make-hash-table))) (sethash h \"k\" '(1 \"Ab\")) h) (let ((h (make-hash-table))) (sethash h \"k\" '(1.0 \"aB\")) h))` ; => T |
+
+```lisp
+; doc-test: require condensation
+(defrecord point (x int64) (y int64))
+(defrecord tag (label string))
+(eq 1 1.0)                            ; => ()
+(eql 1 1.0)                           ; => ()
+(equal 1 1.0)                         ; => ()
+(equalp 1 1.0)                        ; => T
+(eq "ab" (concat "a" "b"))            ; => ()
+(equal "ab" (concat "a" "b"))         ; => T
+(equalp "Ab" "aB")                    ; => T
+(equalp "É" "é")                      ; => ()
+(eq '(1 2) '(1 2))                    ; => ()
+(equal '(1 2) '(1 2))                 ; => T
+(equalp '(1 "Ab") '(1.0 "aB"))        ; => T
+(eq (make-point 1 2) (make-point 1 2))   ; => ()
+(equal (make-point 1 2) (make-point 1 2))  ; => T
+(equalp (make-tag "Ab") (make-tag "aB"))  ; => T
+(equal (make-tag "Ab") (make-tag "aB"))   ; => ()
+(eq (array 1) (array 1))               ; => ()
+(equal (array 1) (array 1))          ; => ()
+(equalp (list->array '(1 "Ab")) (list->array '(1.0 "aB")))  ; => T
+(eq (make-hash-table) (make-hash-table))     ; => ()
+(equal (make-hash-table) (make-hash-table))   ; => ()
+(let ((h1 (make-hash-table)) (h2 (make-hash-table)))
+  (sethash h1 "k" '(1 "Ab")) (sethash h2 "k" '(1.0 "aB"))
+  (equalp h1 h2))                    ; => T
+```
+
+`equalp` also compares two hash tables by their keys and values (a key
+stored as `NIL` still counts as present), two records by brand and fields,
+and two condition values by message and data; characters and strings
+ignore ASCII case only, so `"É"` and `"é"` differ, and a string is never
+`equalp` to an array of characters.
+
 ## 2.7 Working with Lists
 
 The CXR family (`lib/02-cxr.lisp`) generates every 2-, 3-, and 4-level

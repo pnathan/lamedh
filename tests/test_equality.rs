@@ -788,3 +788,332 @@ fn records_with_text_and_array_fields_agree_with_and_without_fuel() {
         assert_eq!(eval_line(&fueled, &env), want, "{fueled}");
     }
 }
+
+// ---------------------------------------------------------------------------
+// Issue #816, PR 3: `equalp` (lib/21-cl-compat.lisp). One table of
+// (expression, expected) rows covering every rule of the relation, each run
+// interpreted at top level, inside a `defun`, and inside a `defun*`, in a
+// forked `with_stdlib()` world and a fresh one. Where the two sides have
+// different types, both argument orders appear.
+// ---------------------------------------------------------------------------
+
+/// Records the rows build on (defined in the test environment first).
+const EP_RECORDS: &[&str] = &[
+    "(defrecord ep-pt (x int64) (s string))",
+    "(defrecord ep-other (x int64))",
+    "(defrecord ep-wrap (a (array any)))",
+];
+
+fn equalp_rows() -> Vec<(&'static str, &'static str)> {
+    vec![
+        // Rule 1: EQUAL on atoms (after the EQ shortcut): NaN is EQUALP to
+        // itself, a shared object costs nothing, closures compare as EQUAL.
+        ("(let ((n (/ 0.0 0.0))) (equalp n n))", "T"),
+        ("(let ((x (list 1 2))) (equalp x x))", "T"),
+        ("(equalp (lambda (x) x) (lambda (x) x))", "T"),
+        ("(equalp (lambda (x) x) (lambda (y) y))", "()"),
+        ("(equalp 'a 'a)", "T"),
+        ("(equalp 'a 'b)", "()"),
+        // Rule 2: two numbers of any types compare with =.
+        ("(equalp 1 1.0)", "T"),
+        ("(equalp 1.0 1)", "T"),
+        ("(equalp 1 1.0f0)", "T"),
+        ("(equalp 2 3)", "()"),
+        ("(equalp 2.5 2.5)", "T"),
+        ("(equalp 2.5 2.6)", "()"),
+        ("(equalp (/ 0.0 0.0) 1.0)", "()"),
+        // A number and a character are never EQUALP.
+        ("(equalp 97 #\\a)", "()"),
+        ("(equalp #\\a 97)", "()"),
+        // Rule 3: chars and strings ignoring ASCII case only.
+        ("(equalp #\\A #\\a)", "T"),
+        ("(equalp #\\a #\\A)", "T"),
+        ("(equalp #\\a #\\b)", "()"),
+        ("(equalp \"Ab\" \"aB\")", "T"),
+        ("(equalp \"aB\" \"Ab\")", "T"),
+        ("(equalp \"ab\" \"ac\")", "()"),
+        ("(equalp \"É\" \"é\")", "()"),
+        ("(equalp \"é\" \"É\")", "()"),
+        // A string and a character differ; a string is not EQUALP to an
+        // array of characters.
+        ("(equalp \"a\" #\\a)", "()"),
+        ("(equalp #\\a \"a\")", "()"),
+        ("(equalp \"ab\" (list->array (string->list \"ab\")))", "()"),
+        ("(equalp (list->array (string->list \"ab\")) \"ab\")", "()"),
+        // Rule 4: two conses, cars and cdrs EQUALP.
+        ("(equalp (list 1 \"Ab\") (list 1.0 \"aB\"))", "T"),
+        ("(equalp (list 1 2) (list 1 3))", "()"),
+        ("(equalp (cons 1 2) (cons 1.0 2))", "T"),
+        ("(equalp (cons 1 2) (cons 1 3))", "()"),
+        ("(equalp (list 1 2) (list 1 2 3))", "()"),
+        ("(equalp (list 1 2 3) (list 1 2))", "()"),
+        ("(equalp (list 1) 5)", "()"),
+        ("(equalp 5 (list 1))", "()"),
+        // Rule 5: two arrays, plain or typed in any mix.
+        (
+            "(let ((a (array 2)) (b (array 2)))
+               (store a 0 1) (store a 1 \"Ab\")
+               (store b 0 1.0) (store b 1 \"aB\")
+               (equalp a b))",
+            "T",
+        ),
+        (
+            "(let ((a (array 2)) (b (array 2)))
+               (store a 0 1) (store a 1 \"Ab\")
+               (store b 0 1.0) (store b 1 \"aC\")
+               (equalp a b))",
+            "()",
+        ),
+        (
+            "(let ((a (array 2)) (b (array 3))) (list (equalp a b) (equalp b a)))",
+            "(() ())",
+        ),
+        (
+            "(let ((a (array 2)) (ti (typed-array 2 'int64)))
+               (store a 0 1) (store a 1 2)
+               (store ti 0 1) (store ti 1 2)
+               (list (equalp a ti) (equalp ti a)))",
+            "(T T)",
+        ),
+        (
+            "(let ((f (typed-array 2 'float64)) (i (typed-array 2 'int64)))
+               (store f 0 1.0) (store f 1 2.0)
+               (store i 0 1) (store i 1 2)
+               (list (equalp f i) (equalp i f)))",
+            "(T T)",
+        ),
+        (
+            "(let ((a (array 2)) (tf (typed-array 2 'float32)))
+               (store a 0 1) (store a 1 2)
+               (store tf 0 1) (store tf 1 2)
+               (list (equalp a tf) (equalp tf a)))",
+            "(T T)",
+        ),
+        (
+            "(equalp (typed-array 2 'int64) (typed-array 3 'int64))",
+            "()",
+        ),
+        ("(equalp (array 2) \"ab\")", "()"),
+        ("(equalp \"ab\" (array 2))", "()"),
+        ("(equalp (array 2) 5)", "()"),
+        ("(equalp 5 (array 2))", "()"),
+        // Rule 6: two hash tables, same count, keys present in the other
+        // (as the table looks them up) with EQUALP values.
+        (
+            "(let ((h1 (make-hash-table)) (h2 (make-hash-table)))
+               (sethash h1 \"k\" (list 1 \"Ab\"))
+               (sethash h2 (concat \"k\") (list 1.0 \"aB\"))
+               (list (equalp h1 h2) (equalp h2 h1)))",
+            "(T T)",
+        ),
+        (
+            "(let ((h1 (make-hash-table)) (h2 (make-hash-table)))
+               (sethash h1 \"k\" (list 1 \"Ab\"))
+               (sethash h2 \"k\" (list 1.0 \"aC\"))
+               (list (equalp h1 h2) (equalp h2 h1)))",
+            "(() ())",
+        ),
+        // A key stored with the value NIL is not the same as an absent key.
+        (
+            "(let ((h1 (make-hash-table)) (h2 (make-hash-table)))
+               (sethash h1 \"n\" nil)
+               (list (equalp h1 h2) (equalp h2 h1)))",
+            "(() ())",
+        ),
+        (
+            "(let ((h1 (make-hash-table)) (h2 (make-hash-table)))
+               (sethash h1 \"a\" 1) (sethash h1 \"b\" 2)
+               (sethash h2 \"a\" 1)
+               (list (equalp h1 h2) (equalp h2 h1)))",
+            "(() ())",
+        ),
+        (
+            "(let ((h (make-hash-table))) (list (equalp h '(1)) (equalp '(1) h)))",
+            "(() ())",
+        ),
+        // Rule 7: two records of the same brand, fields EQUALP in order.
+        (
+            "(equalp (make-ep-pt 1 \"Ab\") (make-ep-pt 1.0 \"aB\"))",
+            "T",
+        ),
+        ("(equalp (make-ep-pt 1 \"Ab\") (make-ep-pt 2 \"aB\"))", "()"),
+        (
+            "(list (equalp (make-ep-pt 1 \"a\") (make-ep-other 1))
+                   (equalp (make-ep-other 1) (make-ep-pt 1 \"a\")))",
+            "(() ())",
+        ),
+        (
+            "(list (equalp (make-ep-pt 1 \"a\") '(1 \"a\"))
+                   (equalp '(1 \"a\") (make-ep-pt 1 \"a\")))",
+            "(() ())",
+        ),
+        // Rule 8: two condition values, message EQUAL, data EQUALP.
+        (
+            "(equalp (make-error \"m\" (list 1 \"Ab\")) (make-error \"m\" (list 1.0 \"aB\")))",
+            "T",
+        ),
+        (
+            "(equalp (make-error \"m\" nil) (make-error \"M\" nil))",
+            "()",
+        ),
+        (
+            "(equalp (make-error \"m\" (list 1)) (make-error \"m\" (list 2)))",
+            "()",
+        ),
+        (
+            "(list (equalp (make-error \"m\" nil) \"m\") (equalp \"m\" (make-error \"m\" nil)))",
+            "(() ())",
+        ),
+        // Rule 9: anything else is NIL.
+        ("(equalp t nil)", "()"),
+        ("(equalp 'a \"a\")", "()"),
+        ("(equalp 'a 1)", "()"),
+        // Nested mix: a list holding a record holding an array holding a
+        // hash table.
+        (
+            "(let ((h (make-hash-table)) (arr (array 1)))
+               (sethash h \"k\" 1) (store arr 0 h)
+               (equalp (list (make-ep-wrap arr))
+                       (list (make-ep-wrap
+                              (let ((a2 (array 1)) (h2 (make-hash-table)))
+                                (sethash h2 (concat \"k\") 1.0) (store a2 0 h2) a2)))))",
+            "T",
+        ),
+        (
+            "(let ((h (make-hash-table)) (arr (array 1)))
+               (sethash h \"k\" 1) (store arr 0 h)
+               (equalp (list (make-ep-wrap arr))
+                       (list (make-ep-wrap
+                              (let ((a2 (array 1)) (h2 (make-hash-table)))
+                                (sethash h2 \"k\" 2.0) (store a2 0 h2) a2)))))",
+            "()",
+        ),
+        // `equalp` as a first-class function value.
+        ("(funcall equalp \"Ab\" \"aB\")", "T"),
+        ("(apply equalp (list 1 1.0))", "T"),
+        (
+            "(mapcar equalp (list \"Ab\" \"x\") (list \"aB\" \"X\"))",
+            "(T T)",
+        ),
+        ("(mapcar equalp (list \"ab\") (list \"ac\"))", "(())"),
+    ]
+}
+
+/// Run every row interpreted at top level, inside a `defun`, and inside a
+/// `defun*`, asserting `expected` each time.
+fn run_equalp_rows(env: &Shared<Environment>, env_name: &str) {
+    for def in EP_RECORDS {
+        eval_line(def, env);
+    }
+    for (i, (expr, expected)) in equalp_rows().iter().enumerate() {
+        assert_eq!(
+            eval_line(expr, env),
+            *expected,
+            "{env_name} top-level row {i}: {expr}"
+        );
+        let defun = format!("(defun ep-row-{i} () {expr})");
+        eval_line(&defun, env);
+        assert_eq!(
+            eval_line(&format!("(ep-row-{i})"), env),
+            *expected,
+            "{env_name} defun row {i}: {expr}"
+        );
+        let defun_star = format!("(defun* ep-row-s-{i} () {expr})");
+        eval_line(&defun_star, env);
+        assert_eq!(
+            eval_line(&format!("(ep-row-s-{i})"), env),
+            *expected,
+            "{env_name} defun* row {i}: {expr}"
+        );
+    }
+}
+
+#[test]
+fn equalp_rows_in_a_forked_world() {
+    let env = env_with_stdlib();
+    run_equalp_rows(&env, "with_stdlib");
+}
+
+#[test]
+fn equalp_rows_in_a_fresh_world() {
+    let env = Environment::with_stdlib_fresh();
+    run_equalp_rows(&env, "with_stdlib_fresh");
+}
+
+/// A proper list and an array of 1,000,000 elements each compare without
+/// exhausting the stack or the recursion limit (the cdr/element walk is a
+/// loop; only cars and elements recurse), and comparing is not quadratic.
+#[test]
+fn equalp_handles_million_element_list_and_array() {
+    lamedh::with_large_stack(|| {
+        let env = env_with_stdlib();
+        eval_line(
+            "(defun ep-big-list (n) (let ((acc nil)) (for (i 1 n) (setq acc (cons i acc))) acc))",
+            &env,
+        );
+        eval_line(
+            "(defun ep-big-array (n) (let ((a (array n))) (for (i 0 (- n 1)) (store a i i)) a))",
+            &env,
+        );
+        // Top level, true and false, list and array.
+        assert_eq!(
+            eval_line("(equalp (ep-big-list 1000000) (ep-big-list 1000000))", &env),
+            "T"
+        );
+        assert_eq!(
+            eval_line("(equalp (ep-big-list 1000000) (ep-big-list 999999))", &env),
+            "()"
+        );
+        assert_eq!(
+            eval_line(
+                "(equalp (ep-big-array 1000000) (ep-big-array 1000000))",
+                &env
+            ),
+            "T"
+        );
+        assert_eq!(
+            eval_line(
+                "(equalp (ep-big-array 1000000) (ep-big-array 999999))",
+                &env
+            ),
+            "()"
+        );
+        // The same comparisons with the call inside a `defun`.
+        eval_line(
+            "(defun ep-cmp-lists () (equalp (ep-big-list 1000000) (ep-big-list 1000000)))",
+            &env,
+        );
+        eval_line(
+            "(defun ep-cmp-lists-f () (equalp (ep-big-list 1000000) (ep-big-list 999999)))",
+            &env,
+        );
+        eval_line(
+            "(defun ep-cmp-arrays () (equalp (ep-big-array 1000000) (ep-big-array 1000000)))",
+            &env,
+        );
+        eval_line(
+            "(defun ep-cmp-arrays-f () (equalp (ep-big-array 1000000) (ep-big-array 999999)))",
+            &env,
+        );
+        assert_eq!(eval_line("(ep-cmp-lists)", &env), "T");
+        assert_eq!(eval_line("(ep-cmp-lists-f)", &env), "()");
+        assert_eq!(eval_line("(ep-cmp-arrays)", &env), "T");
+        assert_eq!(eval_line("(ep-cmp-arrays-f)", &env), "()");
+    });
+}
+
+/// Wrong number of arguments is an error, as for any function.
+#[test]
+fn equalp_wrong_argument_count_is_an_error() {
+    let env = env_with_stdlib();
+    for src in ["(equalp 1)", "(equalp 1 2 3)", "(equalp)"] {
+        let form = lamedh::reader::read(src, &env).expect("parse");
+        match lamedh::evaluator::eval(&form, &env) {
+            Err(e) => assert!(
+                e.to_string().contains("EQUALP: expected 2 arguments"),
+                "wrong error for {src}: {e}"
+            ),
+            Ok(v) => panic!("{src} should error, got {}", lamedh::printer::print(&v)),
+        }
+    }
+}

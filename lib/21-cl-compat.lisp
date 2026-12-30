@@ -165,6 +165,106 @@ immediates (numbers, floats, chars, symbols, NIL, builtins) by value, so
 EQ -- making EQL the same relation as EQ (issue #816)."
   (eq a b))
 
+(defun $equalp-ascii-fold (code)
+  "ASCII-only case fold of char CODE: 65-90 (A-Z) fold to 97-122 (a-z);
+every other code is unchanged, so #\\É and #\\é stay distinct."
+  (if (and (>= code 65) (<= code 90)) (+ code 32) code))
+
+(defun $equalp-char= (a b)
+  "Two characters, equal ignoring ASCII case only."
+  (= ($equalp-ascii-fold (char-code a)) ($equalp-ascii-fold (char-code b))))
+
+(defun $equalp-string= (a b)
+  "Two strings, equal ignoring ASCII case only: pairwise $equalp-char=
+characters. Walks the character lists in a loop, so a long string compares
+in linear time without recursion."
+  (let ((ca (string->list a)) (cb (string->list b)) (ok t))
+    (while (and ok (not (null ca)) (not (null cb)))
+      (if ($equalp-char= (car ca) (car cb))
+          (progn (setq ca (cdr ca)) (setq cb (cdr cb)))
+          (setq ok nil)))
+    (and ok (null ca) (null cb))))
+
+(defun $equalp-cdr-loop (a b)
+  "A and B are conses: loop over the cdr chains and recurse only into the
+cars, so a proper list of any length compares without growing the stack
+or hitting the recursion limit."
+  (let ((ok t))
+    (while (and ok (consp a) (consp b))
+      (if (equalp (car a) (car b))
+          (progn (setq a (cdr a)) (setq b (cdr b)))
+          (setq ok nil)))
+    (if ok (equalp a b) nil)))
+
+(defun $equalp-array-loop (a b)
+  "Two arrays, plain or typed in any mix: same length and elementwise
+EQUALP. Loops over the indices and recurses only into the elements."
+  (let ((n (array-length* a)) (i 0) (ok (= (array-length* a) (array-length* b))))
+    (while (and ok (< i n))
+      (if (equalp (fetch a i) (fetch b i))
+          (setq i (+ i 1))
+          (setq ok nil)))
+    ok))
+
+(defun $equalp-fields (fa fb)
+  "Two records' field-value lists, pairwise EQUALP in order, walked in a
+loop."
+  (let ((ok t))
+    (while (and ok (not (null fa)) (not (null fb)))
+      (if (equalp (car fa) (car fb))
+          (progn (setq fa (cdr fa)) (setq fb (cdr fb)))
+          (setq ok nil)))
+    (and ok (null fa) (null fb))))
+
+(defun $equalp-hash (a b)
+  "Two hash tables: same number of keys, and each key of A present in B
+(looked up the way the table itself does, with EQUAL) with an EQUALP
+value. A key stored with the value NIL still counts as present."
+  (let* ((ka (keys a)) (kb (keys b)) (ok (= (length ka) (length kb))))
+    (while (and ok (not (null ka)))
+      (let ((k (car ka)))
+        (if (and (member k kb) (equalp (gethash a k) (gethash b k)))
+            (setq ka (cdr ka))
+            (setq ok nil))))
+    ok))
+
+(defun equalp (a b)
+  "CL EQUALP (#816): like EQUAL, but numbers of any types compare with =,
+and characters and strings compare ignoring ASCII case only. Two conses
+match when their cars and cdrs EQUALP; two arrays (plain or typed, any
+mix) match when they have the same length and EQUALP elements; two hash
+tables match when they have the same keys with EQUALP values; two records
+of the same brand match when their fields EQUALP in order; two condition
+values match when their messages are EQUAL and their data EQUALP. EQ is
+tested first, so a shared object costs nothing, and any other pair of
+atoms falls back to EQUAL (NaN is EQUALP to itself; closures compare as
+EQUAL does). Returns T or NIL."
+  (cond ((eq a b) t)
+        ((consp a) (if (consp b) ($equalp-cdr-loop a b) nil))
+        ((consp b) nil)
+        ((numberp a) (if (numberp b) (= a b) nil))
+        ((numberp b) nil)
+        ((charp a) (if (charp b) ($equalp-char= a b) nil))
+        ((charp b) nil)
+        ((stringp a) (if (stringp b) ($equalp-string= a b) nil))
+        ((stringp b) nil)
+        ((arrayp a) (if (arrayp b) ($equalp-array-loop a b) nil))
+        ((arrayp b) nil)
+        ((hash-table-p a) (if (hash-table-p b) ($equalp-hash a b) nil))
+        ((hash-table-p b) nil)
+        ((record-brand a) (if (and (record-brand b)
+                                   (eq (record-brand a) (record-brand b)))
+                              ($equalp-fields (record-fields a)
+                                              (record-fields b))
+                              nil))
+        ((record-brand b) nil)
+        ((error-p a) (if (error-p b)
+                         (and (equal (error-message a) (error-message b))
+                              (equalp (error-data a) (error-data b)))
+                         nil))
+        ((error-p b) nil)
+        (t (equal a b))))
+
 (defun type-of (x)
   "CL TYPE-OF: a symbol naming X's runtime type. NULL, CONS, CHARACTER,
 FLOAT, FLOAT32, INTEGER, STRING, SYMBOL, TYPED-ARRAY, ARRAY, HASH-TABLE, ERROR,

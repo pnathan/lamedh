@@ -50,7 +50,6 @@ interpreter; when in doubt, probe (`lamedh -s '<expr>'`).
 | `defstruct` | removed in 0.3 | `defrecord` (branded, row-subsumable, checker-native) |
 | Packages (`defpackage`, `in-package`) | absent | one global namespace; `defmodule` for grouping |
 | Multiple values (`values`, `multiple-value-bind`) | absent | return a list or a record; `destructuring-bind` exists |
-| `equalp` | absent | `eq`/`eql` compare numbers/chars by value; `equal` is structural; `string=` for strings |
 | `define-condition`, `signal` | absent | errors are first-class values; raise with `error`, catch with `handler-case`/`handler-bind`/`restart-case` (all present), or Lisp 1.5 `errorset` (takes a **quoted** form) |
 | `#(1 2 3)` vector literals | absent | `(make-array n init)` / `(array ...)`; `aref`/`fetch`/`store` work |
 | Two-argument `floor`/`truncate` | absent | `(floor x)` is one-argument; `mod`/`rem` exist |
@@ -61,6 +60,11 @@ interpreter; when in doubt, probe (`lamedh -s '<expr>'`).
   numbers (by type and value) and characters by value (issue #816), so `eql`
   is the same relation; unlike CL, equal strings are not `eql` unless they
   are the same object.
+- **`equalp` is present (#816)** but narrower than CL's in one place: it
+  ignores ASCII case only when comparing strings and characters (`"É"` and
+  `"é"` differ), and it compares arrays (plain or typed, any mix) elementwise,
+  hash tables by keys and values, and records by brand and fields. Numbers of
+  any types compare with `=`, so `(equalp 1 1.0)` is `T`.
 - **`type-of`** returns a symbol (`integer`, `cons`, `character`, a
   record's brand, ...), never a compound type specifier.
 - **`parse-integer`** returns `nil` on a miss instead of signalling, takes
