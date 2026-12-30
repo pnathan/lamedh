@@ -194,7 +194,7 @@ pub(super) fn apply_io_op(
                 crate::host_stdout::flush()?;
                 Ok(LispVal::Nil)
             } else {
-                Err(LispError::Generic(format!(
+                Err(crate::type_error(format!(
                     "SPACES: expected a number, got {}",
                     err_val(&args[0])
                 )))
@@ -732,7 +732,7 @@ pub(super) fn apply_new_numeric_ops(
                         Ok(LispVal::Nil)
                     }
                 }
-                _ => Err(LispError::Generic(format!(
+                _ => Err(crate::type_error(format!(
                     "PLUSP: expected a number, got {}",
                     err_val(&args[0])
                 ))),
@@ -792,7 +792,7 @@ pub(super) fn apply_new_numeric_ops(
                 })),
                 LispVal::Float(f) => Ok(LispVal::Float(f + 1.0)),
                 LispVal::Float32(f) => Ok(LispVal::Float32(f + 1.0)),
-                _ => Err(LispError::Generic(format!(
+                _ => Err(crate::type_error(format!(
                     "ADD1: expected a number, got {}",
                     err_val(&args[0])
                 ))),
@@ -814,7 +814,7 @@ pub(super) fn apply_new_numeric_ops(
                 })),
                 LispVal::Float(f) => Ok(LispVal::Float(f - 1.0)),
                 LispVal::Float32(f) => Ok(LispVal::Float32(f - 1.0)),
-                _ => Err(LispError::Generic(format!(
+                _ => Err(crate::type_error(format!(
                     "SUB1: expected a number, got {}",
                     err_val(&args[0])
                 ))),

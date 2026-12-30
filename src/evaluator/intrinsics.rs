@@ -115,7 +115,7 @@ fn car_of(v: &LispVal) -> Result<LispVal, LispError> {
             Ok(car.clone())
         }
         LispVal::Nil => Ok(LispVal::Nil),
-        other => Err(LispError::Generic(format!(
+        other => Err(crate::type_error(format!(
             "CAR: expected a list, got {}",
             err_val(other)
         ))),
@@ -129,7 +129,7 @@ fn cdr_of(v: &LispVal) -> Result<LispVal, LispError> {
             Ok(cdr.clone())
         }
         LispVal::Nil => Ok(LispVal::Nil),
-        other => Err(LispError::Generic(format!(
+        other => Err(crate::type_error(format!(
             "CDR: expected a list, got {}",
             err_val(other)
         ))),

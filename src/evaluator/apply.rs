@@ -1846,7 +1846,7 @@ fn apply_unpriced(
                             ))
                         })
                     }
-                    _ => Err(LispError::Generic(format!(
+                    _ => Err(crate::type_error(format!(
                         "AREF/FETCH: first argument must be an array, got {}",
                         err_val(&args[0])
                     ))),
@@ -1894,7 +1894,7 @@ fn apply_unpriced(
                         a.set(idx, &val).map_err(range_error)?;
                         Ok(val)
                     }
-                    _ => Err(LispError::Generic(format!(
+                    _ => Err(crate::type_error(format!(
                         "STORE: first argument must be an array, got {}",
                         err_val(&args[0])
                     ))),
@@ -2402,7 +2402,7 @@ fn not_a_function(func: &LispVal, env: &Shared<Environment>) -> LispError {
         }
         _ => format!("Not a function: {}", err_val(func)),
     };
-    LispError::Generic(msg)
+    crate::type_error(msg)
 }
 
 /// Apply a callable to an **owned** argument vector, moving each value into the

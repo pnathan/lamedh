@@ -69,7 +69,7 @@ fn apply_math_op_f32(op: &BuiltinFunc, args: &[LispVal]) -> Result<LispVal, Lisp
             LispVal::Number(n) => Ok(*n as f32),
             LispVal::Char(b) => Ok(*b as f32),
             LispVal::Float32(f) => Ok(*f),
-            other => Err(LispError::Generic(format!(
+            other => Err(crate::type_error(format!(
                 "{}: expected a number, got {}",
                 math_op_name(op),
                 err_val(other)
@@ -137,7 +137,7 @@ pub(super) fn apply_math_op(
             }
         }
         if let Some(other) = args.iter().find(|a| as_f64(a).is_none()) {
-            return Err(LispError::Generic(format!(
+            return Err(crate::type_error(format!(
                 "{}: expected a number, got {}",
                 math_op_name(op),
                 err_val(other)
@@ -184,7 +184,7 @@ pub(super) fn apply_math_op(
         match arg {
             LispVal::Number(n) => Ok(*n),
             LispVal::Char(b) => Ok(*b as i64),
-            other => Err(LispError::Generic(format!(
+            other => Err(crate::type_error(format!(
                 "{}: expected a number, got {}",
                 math_op_name(op),
                 err_val(other)
@@ -292,7 +292,7 @@ pub(super) fn apply_list_op(op: &BuiltinFunc, args: &[LispVal]) -> Result<LispVa
                     Ok(car.clone())
                 }
                 LispVal::Nil => Ok(LispVal::Nil),
-                other => Err(LispError::Generic(format!(
+                other => Err(crate::type_error(format!(
                     "CAR: expected a list, got {}",
                     err_val(other)
                 ))),
@@ -310,7 +310,7 @@ pub(super) fn apply_list_op(op: &BuiltinFunc, args: &[LispVal]) -> Result<LispVa
                     Ok(cdr.clone())
                 }
                 LispVal::Nil => Ok(LispVal::Nil),
-                other => Err(LispError::Generic(format!(
+                other => Err(crate::type_error(format!(
                     "CDR: expected a list, got {}",
                     err_val(other)
                 ))),
@@ -395,7 +395,7 @@ pub(super) fn as_f64(v: &LispVal, ctx: &str) -> Result<f64, LispError> {
         LispVal::Char(b) => Ok(*b as f64),
         LispVal::Float(f) => Ok(*f),
         LispVal::Float32(f) => Ok(f64::from(*f)),
-        other => Err(LispError::Generic(format!(
+        other => Err(crate::type_error(format!(
             "{}: expected a number, got {}",
             ctx.to_uppercase(),
             err_val(other)
@@ -544,7 +544,7 @@ fn apply_math_lib_f64(
                 LispVal::Float(f) => Ok(LispVal::Float32(*f as f32)),
                 LispVal::Number(n) => Ok(LispVal::Float32(*n as f32)),
                 LispVal::Char(b) => Ok(LispVal::Float32(*b as f32)),
-                other => Err(LispError::Generic(format!(
+                other => Err(crate::type_error(format!(
                     "FLOAT32: expected a number, got {}",
                     err_val(other)
                 ))),
@@ -687,7 +687,7 @@ fn apply_math_lib_f64(
                 LispVal::Float32(f) => {
                     Ok(LispVal::Float32(if *f == 0.0 { 0.0 } else { f.signum() }))
                 }
-                _ => Err(LispError::Generic(format!(
+                _ => Err(crate::type_error(format!(
                     "SIGNUM: expected a number, got {}",
                     err_val(&args[0])
                 ))),
@@ -1009,7 +1009,7 @@ pub(super) fn apply_string_lib(op: &BuiltinFunc, args: &[LispVal]) -> Result<Lis
                 Some(LispVal::Float(f)) => Ok(LispVal::string(f.to_string())),
                 // The readable `1.5f0` form, which `string->number` reads back.
                 Some(v @ LispVal::Float32(_)) => Ok(LispVal::string(crate::printer::print(v))),
-                _ => Err(LispError::Generic(format!(
+                _ => Err(crate::type_error(format!(
                     "NUMBER->STRING: expected a number, got {}",
                     err_val(&args[0])
                 ))),
@@ -1419,7 +1419,7 @@ pub(super) fn apply_numeric_primitives(
                     LispVal::Nil
                 })
             } else {
-                Err(LispError::Generic(format!(
+                Err(crate::type_error(format!(
                     "ZEROP: expected a number, got {}",
                     err_val(&args[0])
                 )))

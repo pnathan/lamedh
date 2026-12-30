@@ -487,6 +487,11 @@ pub(crate) fn arity_message(callee: &str, want: usize, at_least: bool, got: usiz
     format!("{callee}: expected {at_least}{want} argument{plural}, got {got}")
 }
 
+/// A type error (#815): class `TYPE-ERROR`.
+pub(crate) fn type_error(message: impl Into<String>) -> LispError {
+    LispError::native(ConditionClass::TypeError, message)
+}
+
 /// The class of an error the kernel raises (#815). `handler-case` clause
 /// heads naming one of these (`TYPE-ERROR`, `ARITY-ERROR`, ...) match any
 /// condition of that class, and `(error-class c)` returns it.
