@@ -916,7 +916,7 @@ fn apply_unpriced(
                     ));
                 }
                 let name = match &args[0] {
-                    LispVal::String(s) => s.clone(),
+                    LispVal::String(s) => crate::Shared::new(s.to_string()),
                     LispVal::Symbol(s) => crate::Shared::new(s.borrow().name.clone()),
                     other => {
                         return Err(crate::type_error(format!(
@@ -1497,8 +1497,8 @@ fn apply_unpriced(
                 require_temp_fs(env)?;
                 super::builtins_os::require_host("MAKE-TEMP-FILE")?;
                 let prefix = match args.first() {
-                    Some(LispVal::String(s)) => s.clone(),
-                    None => crate::Shared::new(String::new()),
+                    Some(LispVal::String(s)) => s.to_string(),
+                    None => String::new(),
                     Some(other) => {
                         return Err(crate::type_error(format!(
                             "MAKE-TEMP-FILE: optional prefix must be a string, got {}",
@@ -1526,8 +1526,8 @@ fn apply_unpriced(
                 require_temp_fs(env)?;
                 super::builtins_os::require_host("MAKE-TEMP-DIRECTORY")?;
                 let prefix = match args.first() {
-                    Some(LispVal::String(s)) => s.clone(),
-                    None => crate::Shared::new(String::new()),
+                    Some(LispVal::String(s)) => s.to_string(),
+                    None => String::new(),
                     Some(other) => {
                         return Err(crate::type_error(format!(
                             "MAKE-TEMP-DIRECTORY: optional prefix must be a string, got {}",
@@ -2265,7 +2265,7 @@ fn apply_unpriced(
                 // CL-style polymorphic length: proper lists, strings (in
                 // characters, matching STRING-LENGTH*), and arrays (issue #245).
                 match &args[0] {
-                    LispVal::String(s) => Ok(LispVal::Number(s.chars().count() as i64)),
+                    LispVal::String(s) => Ok(LispVal::Number(s.char_count() as i64)),
                     LispVal::Array(a) => Ok(LispVal::Number(a.borrow().len() as i64)),
                     LispVal::TypedArray(a) => Ok(LispVal::Number(a.len() as i64)),
                     // 0.3 census: hash tables too — one LENGTH for every

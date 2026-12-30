@@ -350,12 +350,17 @@ pub(super) fn apply_string_op(op: &BuiltinFunc, args: &[LispVal]) -> Result<Lisp
                 }
             }
             let mut result = String::with_capacity(total);
+            let mut ascii = true;
             for arg in args {
                 if let LispVal::String(s) = arg {
                     result.push_str(s);
+                    ascii &= s.is_ascii();
                 }
             }
-            Ok(LispVal::string(result))
+            // The parts say whether the whole is ASCII; no scan of the text.
+            Ok(LispVal::String(Shared::new(
+                crate::lispstr::LispStr::with_ascii_flag(result, ascii),
+            )))
         }
         BuiltinFunc::Index => {
             if args.len() != 2 {
@@ -379,15 +384,12 @@ pub(super) fn apply_string_op(op: &BuiltinFunc, args: &[LispVal]) -> Result<Lisp
                     err_val(&args[1])
                 )));
             };
-            if let Some(ch) = s.chars().nth(i) {
-                Ok(LispVal::string(ch.to_string()))
+            if let Some(ch) = i.checked_add(1).and_then(|j| s.char_slice(i, j)) {
+                Ok(LispVal::string(ch))
             } else {
                 Err(LispError::native(
                     crate::ConditionClass::RangeError,
-                    format!(
-                        "INDEX: index {i} out of bounds (length {})",
-                        s.chars().count()
-                    ),
+                    format!("INDEX: index {i} out of bounds (length {})", s.char_count()),
                 ))
             }
         }
@@ -855,6 +857,21 @@ pub(super) fn apply_string_lib(op: &BuiltinFunc, args: &[LispVal]) -> Result<Lis
             ))),
         }
     };
+    // The string payload itself, for the character-indexed operations that
+    // need LispStr's O(1)-for-ASCII methods (#818).
+    let get_lstr = |i: usize, name: &str| -> Result<&crate::lispstr::LispStr, LispError> {
+        match args.get(i) {
+            Some(LispVal::String(s)) => Ok(s),
+            Some(other) => Err(crate::type_error(format!(
+                "{}: expected a string, got {}",
+                name.to_uppercase(),
+                err_val(other)
+            ))),
+            None => Err(crate::argument_count_error(format!(
+                "{name} requires a string argument"
+            ))),
+        }
+    };
     match op {
         BuiltinFunc::StringLength => {
             if args.len() != 1 {
@@ -863,7 +880,7 @@ pub(super) fn apply_string_lib(op: &BuiltinFunc, args: &[LispVal]) -> Result<Lis
                 ));
             }
             Ok(LispVal::Number(
-                get_str(0, "string-length*")?.chars().count() as i64,
+                get_lstr(0, "string-length*")?.char_count() as i64
             ))
         }
         BuiltinFunc::Substring => {
@@ -874,7 +891,7 @@ pub(super) fn apply_string_lib(op: &BuiltinFunc, args: &[LispVal]) -> Result<Lis
                     "substring takes 2 or 3 arguments: (substring s start [end])".to_string(),
                 ));
             }
-            let s = get_str(0, "substring")?;
+            let s = get_lstr(0, "substring")?;
             let start = match &args[1] {
                 LispVal::Number(n) if *n >= 0 => *n as usize,
                 _ => {
@@ -903,33 +920,36 @@ pub(super) fn apply_string_lib(op: &BuiltinFunc, args: &[LispVal]) -> Result<Lis
             } else {
                 None
             };
+            // The byte offset of character `i` of `tail`, None at or past its
+            // end: O(1) for an ASCII string (#818).
+            let nth_byte = |tail: &str, i: usize| -> Option<usize> {
+                if s.is_ascii() {
+                    (i < tail.len()).then_some(i)
+                } else {
+                    tail.char_indices().nth(i).map(|(byte, _)| byte)
+                }
+            };
             let (byte_start, byte_end) = match end {
                 None => {
-                    let byte_start = s
-                        .char_indices()
-                        .nth(start)
-                        .map_or(s.len(), |(byte, _)| byte);
+                    let byte_start = nth_byte(s, start).unwrap_or(s.len());
                     (byte_start, s.len())
                 }
                 Some(end) => {
-                    // Scan only as far as the larger index. The second nth is
-                    // relative to the first, avoiding a manual per-character
-                    // loop and a second scan from the beginning. None means
-                    // the index is at or past the char length and clamps to
-                    // the end of the string.
+                    // Scan only as far as the larger index: the second lookup
+                    // starts from the first. None means the index is at or
+                    // past the char length and clamps to the end of the string.
                     let (first, second) = if start <= end {
                         (start, end)
                     } else {
                         (end, start)
                     };
-                    let mut indices = s.char_indices();
-                    let first_byte = indices.nth(first).map(|(byte, _)| byte);
+                    let first_byte = nth_byte(s, first);
                     let second_byte = if first == second {
                         first_byte
-                    } else if first_byte.is_some() {
-                        indices.nth(second - first - 1).map(|(byte, _)| byte)
                     } else {
-                        None
+                        first_byte.and_then(|byte| {
+                            nth_byte(&s[byte..], second - first).map(|more| byte + more)
+                        })
                     };
                     let (start_byte, end_byte) = if start <= end {
                         (first_byte, second_byte)
@@ -1275,7 +1295,7 @@ pub(super) fn apply_error_value_op(
                 ));
             }
             let message = match &args[0] {
-                LispVal::String(s) => (**s).clone(),
+                LispVal::String(s) => s.to_string(),
                 other => crate::printer::print(other),
             };
             let data = args.get(1).cloned().unwrap_or(LispVal::Nil);
@@ -1366,7 +1386,7 @@ pub(super) fn apply_error_value_op(
                     err_val(&args[1])
                 )));
             };
-            let message = (**message).clone();
+            let message = message.to_string();
             Ok(LispVal::Error(Shared::new(crate::ErrorObj {
                 message,
                 data: LispVal::Nil,

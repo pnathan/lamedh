@@ -247,6 +247,7 @@ pub mod formatter;
 pub(crate) mod fxhash;
 mod host_stdout;
 pub mod jit;
+pub mod lispstr;
 pub mod optimizer;
 pub mod ordered;
 pub mod printer;
@@ -1920,7 +1921,10 @@ pub enum LispVal {
     /// `String` (whose niche also made every discriminant test a
     /// multi-instruction decode). Lisp strings are immutable values; every
     /// string operation builds a new one. Construct with [`LispVal::string`].
-    String(Shared<String>),
+    /// The payload is a [`lispstr::LispStr`]: the UTF-8 text plus a
+    /// precomputed all-ASCII flag that makes character indexing O(1) for an
+    /// ASCII string (#818).
+    String(Shared<lispstr::LispStr>),
     /// A built-in primitive function.  See [`BuiltinFunc`].
     Builtin(BuiltinFunc),
     /// A lexical closure.  See [`Lambda`].
@@ -3587,7 +3591,7 @@ impl LispVal {
     /// A string value (see [`LispVal::String`]).
     #[inline]
     pub fn string(s: impl Into<String>) -> Self {
-        LispVal::String(Shared::new(s.into()))
+        LispVal::String(Shared::new(lispstr::LispStr::from(s.into())))
     }
 
     /// Wrap a host value implementing [`LispValExtension`] into a `LispVal`.

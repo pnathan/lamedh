@@ -395,7 +395,7 @@ fn tool_run_tests(
     match outcome {
         Ok(v) => {
             let text = match &v {
-                lamedh::LispVal::String(s) => s.clone(),
+                lamedh::LispVal::String(s) => crate::Shared::new(s.to_string()),
                 other => crate::Shared::new(printer::print(other)),
             };
             let text = if captured.is_empty() {

@@ -249,7 +249,7 @@ pub(super) fn apply_plist_op(
                 ));
             }
             let prop = match &args[1] {
-                LispVal::String(s) => (**s).clone(),
+                LispVal::String(s) => s.to_string(),
                 LispVal::Symbol(s) => s.borrow().name.clone(),
                 _ => {
                     return Err(crate::type_error(format!(
@@ -280,7 +280,7 @@ pub(super) fn apply_plist_op(
             }
             let pairs = &args[0];
             let indicator = match &args[1] {
-                LispVal::String(s) => (**s).clone(),
+                LispVal::String(s) => s.to_string(),
                 LispVal::Symbol(s) => s.borrow().name.clone(),
                 _ => {
                     return Err(crate::type_error(format!(

@@ -37,7 +37,7 @@ struct Case {
 
 fn string_arg(v: &LispVal) -> String {
     match v {
-        LispVal::String(s) => (**s).clone(),
+        LispVal::String(s) => s.to_string(),
         other => panic!("case operand is not a string: {}", printer::print(other)),
     }
 }
