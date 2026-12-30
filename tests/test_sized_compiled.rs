@@ -435,6 +435,30 @@ fn a_plain_literal_takes_the_type_of_the_operand_beside_it() {
     });
 }
 
+/// The first argument of a bit operation is checked like the others: its word
+/// must not be read as the width that a later argument gives.
+#[test]
+fn a_bit_operation_checks_its_first_argument() {
+    in_world(|w| {
+        for (params, body) in [
+            ("(a int64)", "(logand a 5u8)"),
+            ("(a u64)", "(logior a 5u8)"),
+            ("(a s8)", "(logxor a 5u8)"),
+            ("(a float64)", "(logand a 5u8 6u8)"),
+            ("(a u8)", "(logand (< a 3) a)"),
+            ("(a char)", "(logior a 5u8)"),
+        ] {
+            let e = w.run(&format!("(defun-typed ($g u8) ({params}) {body})"));
+            assert!(e.contains("argument must be"), "{body}: {e}");
+        }
+        let e = w.run("(defun-typed ($g u8) ((a u8)) (logand 300 a))");
+        assert!(e.contains("out of range for u8"), "{e}");
+        // An unannotated first argument takes the width.
+        w.run("(defun $g (a b) (logand a (logior b 1u8)))");
+        assert_eq!(w.run("(cadr (see-type '$g))"), "(-> (U8 U8) U8)");
+    });
+}
+
 /// `case` compares with `eql`, under which `4u8` is not `4` and `4.0` is not.
 #[test]
 fn case_keys_match_only_a_key_of_their_own_type() {

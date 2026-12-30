@@ -4594,17 +4594,23 @@ impl Cx<'_> {
         let st = elabed.iter().find_map(|(_, t)| self.sized_ty(t));
         if let Some(st) = st {
             let k = Self::sized_kind(st);
-            let mut acc = elabed[0].0.clone();
-            for (a, (c, t)) in args.iter().skip(1).zip(elabed.iter().skip(1)) {
-                let mut t = t.clone();
+            // Every argument, the first included, is of that width.
+            let mut acc: Option<Core> = None;
+            for (a, (c, mut t)) in args.iter().zip(elabed) {
                 if let Some(n) = Self::int_literal(a) {
                     self.check_sized_lit(st, n, name)?;
                     t = Ty::Sized(st);
                 }
                 self.unify(&t, &Ty::Sized(st))
                     .map_err(|e| format!("bitwise op argument must be {}: {e}", st.suffix()))?;
-                acc = Self::narrow_sized(st, Core::Bin(k, op, Box::new(acc), Box::new(c.clone())));
+                acc = Some(match acc {
+                    None => c,
+                    Some(acc) => {
+                        Self::narrow_sized(st, Core::Bin(k, op, Box::new(acc), Box::new(c)))
+                    }
+                });
             }
+            let acc = acc.ok_or("bitwise op without arguments")?;
             return Ok((acc, Ty::Sized(st)));
         }
         self.unify(&elabed[0].1, &Ty::Int64)
