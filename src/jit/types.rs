@@ -482,7 +482,8 @@ pub enum Value {
 /// `Jit::call_with_array_writeback`.
 /// Condition flags set by typed arithmetic during a JIT call (issue #228).
 /// The membrane reads these after the call returns and propagates them to
-/// the evaluator (OVERFLOW flag / division-by-zero error).
+/// the evaluator (OVERFLOW flag). `div_by_zero` is set only in a
+/// [`JitFailure`]: a division by zero fails the call.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct JitFlags {
     pub overflow: bool,
@@ -496,20 +497,37 @@ pub struct JitFlags {
 
 pub type WritebackResult = Result<(Value, Vec<Option<Value>>, JitFlags), String>;
 
+/// A typed call that failed after its body was entered: a division by zero, an
+/// index out of range, the recursion limit, and so on. The body stopped at the
+/// failing operation, but what it did before that stands: the caller must
+/// write back `updated` and publish `flags.overflow` before it raises
+/// `message`.
+#[derive(Debug, Clone)]
+pub struct JitFailure {
+    pub message: String,
+    /// Post-failure array contents, as in [`WritebackResult`].
+    pub updated: Vec<Option<Value>>,
+    pub flags: JitFlags,
+}
+
+/// The outcome of a typed call whose body was entered.
+pub type EnteredResult = Result<(Value, Vec<Option<Value>>, JitFlags), Box<JitFailure>>;
+
 /// A typed call that distinguishes *declining to enter* native code from
 /// *failing after entering* it (issue #500). A membrane that falls back to a
 /// dynamic closure may do so only on [`JitEntry::Declined`]: once the native
 /// body has started it may already have performed side effects (a `store`
 /// into a zero-copy typed array, a host call), so re-running the body
 /// interpreted would repeat them. [`JitEntry::Entered`] carries the call's
-/// own result, whose `Err` must propagate.
+/// own result, whose [`JitFailure`] must propagate together with the effects
+/// it reports.
 #[derive(Debug)]
 pub enum JitEntry {
     /// Rejected before the native body ran (not defined, arity, argument
     /// lowering); nothing was executed.
     Declined(String),
     /// The native body ran; its outcome, success or error.
-    Entered(WritebackResult),
+    Entered(EnteredResult),
 }
 
 impl Value {

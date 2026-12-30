@@ -2568,11 +2568,11 @@ impl Jit {
         let ctx = self.ctx();
         let w = f.invoke(args, &ctx);
         publish_arena_peak(ctx.arena_peak.get());
-        if let Some(msg) = ctx.pending_error.borrow_mut().take() {
-            return Err(msg);
-        }
         if ctx.div_by_zero.get() {
             return Err("division by zero".to_string());
+        }
+        if let Some(msg) = ctx.pending_error.borrow_mut().take() {
+            return Err(msg);
         }
         if ctx.overflow.get() {
             return Err("integer overflow".to_string());
@@ -2635,7 +2635,7 @@ impl Jit {
     ) -> WritebackResult {
         match self.call_entry_aliased(name, args, alias) {
             JitEntry::Declined(e) => Err(e),
-            JitEntry::Entered(r) => r,
+            JitEntry::Entered(r) => r.map_err(|f| f.message),
         }
     }
 
@@ -2700,30 +2700,22 @@ impl Jit {
         drop(params);
         let w = f.invoke(&words, &ctx);
         publish_arena_peak(ctx.arena_peak.get());
-        // A reachable-panic condition (issue #271: oversized allocation,
-        // recursion cap, undefined callee, stale-arity call site) takes
-        // priority over the ordinary overflow/div-by-zero flags below — it
-        // means the computed word `w` is a meaningless placeholder, not a
-        // real (if flagged) result.
-        if let Some(msg) = ctx.pending_error.borrow_mut().take() {
-            return JitEntry::Entered(Err(msg));
-        }
+        // A pending error (division by zero, index out of range, and the
+        // conditions of issue #271) means the computed word `w` is a
+        // meaningless placeholder. What the body did before the error still
+        // stands, so the write-back and the flags are reported either way.
+        let failed = ctx.pending_error.borrow_mut().take();
         // #686: an array result that is one of the arguments' own buffers
         // (an in-place kernel returning its output array) is that argument.
         // Words are buffer addresses, so equality is identity; the type check
         // guards against a scalar result that happens to equal an address.
-        let result_arg = matches!(ret, Ty::Array(_))
+        let result_arg = (failed.is_none() && matches!(ret, Ty::Array(_)))
             .then(|| (0..words.len()).find(|&i| words[i] == w && tys[i] == ret))
             .flatten();
         let flags = JitFlags {
             overflow: ctx.overflow.get(),
             div_by_zero: ctx.div_by_zero.get(),
             result_arg,
-        };
-        let result = match result_arg.map(|i| &args[i]) {
-            // A zero-copy typed array argument IS the result: no decode.
-            Some(Value::TypedArray(ta)) => Value::TypedArray(ta.clone()),
-            _ => Value::from_word(w, &ret, &ctx),
         };
         // Skip the write-back copy-out for a parameter the static may-mutate
         // analysis (`core_may_mutate_slot`, computed at define-time into
@@ -2760,6 +2752,18 @@ impl Jit {
                 (is_flat_scalar_array(ty) && mutates).then(|| Value::from_word(*w, ty, &ctx))
             })
             .collect();
+        if let Some(message) = failed {
+            return JitEntry::Entered(Err(Box::new(JitFailure {
+                message,
+                updated,
+                flags,
+            })));
+        }
+        let result = match result_arg.map(|i| &args[i]) {
+            // A zero-copy typed array argument IS the result: no decode.
+            Some(Value::TypedArray(ta)) => Value::TypedArray(ta.clone()),
+            _ => Value::from_word(w, &ret, &ctx),
+        };
         JitEntry::Entered(Ok((result, updated, flags)))
     }
 
@@ -2788,8 +2792,12 @@ impl Jit {
             vals.push(lispval_to_value(a, ty)?);
         }
         let alias = crate::jit::array_alias_map(args, &ptys);
-        let (result, updated, flags) =
-            self.call_with_array_writeback_aliased(name, &vals, &alias)?;
+        let (outcome, updated) = match self.call_entry_aliased(name, &vals, &alias) {
+            JitEntry::Declined(e) => return Err(e),
+            JitEntry::Entered(Ok((result, updated, flags))) => (Ok((result, flags)), updated),
+            // What the body stored before it failed stands.
+            JitEntry::Entered(Err(f)) => (Err(f.message), f.updated),
+        };
         for (orig, upd) in args.iter().zip(updated) {
             if let (LispVal::Array(rc), Some(Value::Array(items))) = (orig, upd) {
                 // Every item here is scalar (`is_flat_scalar_array` excludes
@@ -2821,6 +2829,7 @@ impl Jit {
             // callee's `store`/`aset` already mutated it in place, so
             // (unlike `LispVal::Array` above) there is nothing to copy back.
         }
+        let (result, flags) = outcome?;
         // #686: a returned argument is returned as itself (now written back).
         if let Some(i) = flags.result_arg
             && matches!(args[i], LispVal::Array(_) | LispVal::TypedArray(_))

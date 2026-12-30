@@ -187,6 +187,8 @@ impl NativeFnHandle {
         // edition reads only the flag/arena/error state of it (never `funcs`).
         // `args` has exactly the parameter count the native prologue reads.
         let raw = unsafe { self.edition.call(args, ctx_ptr) };
+        // A failed call has no result; `0` is a harmless word of any type.
+        let raw = if ctx.is_aborted() { 0 } else { raw };
         let err = ctx.native_error();
         if err.is_some() || LAST_ERROR_SET.with(Cell::get) {
             LAST_ERROR_SET.with(|f| f.set(err.is_some()));
