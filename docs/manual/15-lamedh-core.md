@@ -162,7 +162,7 @@ bound to in the program.
 ```
 
 **Not yet elaborated:** `macro` — Core has no macro value. It signals
-`elaborate: unsupported form`; nothing is mis-elaborated silently.
+`elaborate: unsupported form`.
 
 ## 15.3 Semantics a program may rely on
 
