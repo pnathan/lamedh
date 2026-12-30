@@ -5,7 +5,8 @@
   is a cons (pointer identity for two conses, exactly as `eq`'s cons arm),
   and never calls `eq`, so `equal` keeps its meaning when `eq` becomes
   pointer identity. Ports without the builtin fall back to defining
-  `$atom-equal` as `eq`. No behavior change today.
+  `$atom-equal` as `eq`. No behavior change today. `deftest` and `undefrule`
+  now find an existing name with `equal`, so a string name will keep working.
 
 - **`vau` operands parameters may be trees (#776).** `(vau (TREE env) body...)`
   destructures the unevaluated operand list in lambda-list style: a list of

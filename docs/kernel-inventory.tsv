@@ -13,7 +13,7 @@ car	prelude	core	45
 cdr	prelude	core	44
 concat	prelude	core	26
 cons	prelude	core	39
-eq	prelude	core	35
+eq	prelude	core	34
 error	prelude	core	26
 error-message	prelude	core	7
 eval	prelude	core	17

@@ -171,3 +171,31 @@ fn equal_does_not_go_through_eq() {
     // And a real difference is still detected.
     assert_eq!(eval_line("(equal \"ab\" \"ac\")", &env), "()");
 }
+
+/// The library compares user-supplied names with `equal`, so that a string
+/// name keeps working when `eq` becomes identity (#816). Each name is built
+/// afresh: two equal strings that are different objects.
+#[test]
+fn string_names_of_tests_and_rules_are_compared_by_content() {
+    let env = Environment::with_stdlib_fresh();
+    eval_line(
+        "(def the-test (list 'deftest (concat \"a\" \"b\") t))",
+        &env,
+    );
+    eval_line(
+        "(def the-test-again (list 'deftest (concat \"a\" \"b\") t))",
+        &env,
+    );
+    eval_line("(eval the-test)", &env);
+    eval_line("(eval the-test-again)", &env);
+    assert_eq!(eval_line("(length *tests*)", &env), "1");
+
+    let before = eval_line("(length (list-rules))", &env);
+    eval_line(
+        "(eval (list 'defrule (concat \"r\" \"1\") '($no-such-op ?x) '?x))",
+        &env,
+    );
+    assert_ne!(eval_line("(length (list-rules))", &env), before);
+    eval_line("(undefrule (concat \"r\" \"1\"))", &env);
+    assert_eq!(eval_line("(length (list-rules))", &env), before);
+}
