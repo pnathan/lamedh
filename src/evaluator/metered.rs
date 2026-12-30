@@ -160,7 +160,7 @@ fn typed_call(id: usize, args: SlotVec, env: &Shared<Environment>) -> Result<Tco
     };
 
     let mut passed = SlotVec::with_capacity(args.len());
-    // Arrays of which the source gets a copy.
+    // Arrays and records of which the source gets a copy.
     let mut copied: Vec<(usize, LispVal)> = Vec::new();
     for (i, (arg, ty)) in args.iter().zip(&types).enumerate() {
         // One array passed twice is one array inside too.
@@ -174,6 +174,11 @@ fn typed_call(id: usize, args: SlotVec, env: &Shared<Environment>) -> Result<Tco
         }
         let value = argument(arg, ty, env)?;
         if let (LispVal::Array(new), LispVal::Array(old)) = (&value, arg)
+            && !Shared::ptr_eq(new, old)
+        {
+            copied.push((i, value.clone()));
+        }
+        if let (LispVal::Struct(new), LispVal::Struct(old)) = (&value, arg)
             && !Shared::ptr_eq(new, old)
         {
             copied.push((i, value.clone()));
@@ -198,6 +203,14 @@ fn typed_call(id: usize, args: SlotVec, env: &Shared<Environment>) -> Result<Tco
         }
     }
     let result = outcome?;
+    // A record argument that comes back is the caller's own (#816).
+    if let LispVal::Struct(r) = &result
+        && let Some((i, _)) = copied
+            .iter()
+            .find(|(_, c)| matches!(c, LispVal::Struct(c) if Shared::ptr_eq(c, r)))
+    {
+        return Ok(TcoStep::Done(Ok(args[*i].clone())));
+    }
     let returns_argument = matches!(
         &result,
         LispVal::Array(r) if args.iter().any(|a| matches!(a, LispVal::Array(a) if Shared::ptr_eq(a, r)))
@@ -272,24 +285,20 @@ fn inside(value: Value, ty: &Ty, env: &Shared<Environment>) -> LispVal {
             items.into_iter().map(|v| inside(v, elem, env)).collect(),
         ))),
         (Value::Struct { fields, origin }, Ty::Struct(def)) => {
-            // A value read back from a copied-in argument's buffer has
-            // empty `fields` and carries the caller's own record in `origin`
-            // (issue #816); anything else is rebuilt field by field, exactly
-            // as before — argument round-trips under a fuel budget must
-            // keep converting fields, not pass the original through.
-            if fields.is_empty()
-                && let Some(lv) = origin
-            {
-                return lv;
-            }
-            record(
+            let copy = record(
                 &def.name,
                 fields
                     .into_iter()
                     .zip(&def.fields)
                     .map(|(v, (_, t))| inside(v, t, env))
                     .collect(),
-            )
+            );
+            // A record that the conversion leaves as it was is the caller's
+            // own object, as in compiled code (#816).
+            match origin {
+                Some(own) if own == copy => own,
+                _ => copy,
+            }
         }
         (value, _) => typed_to_lispval(value, ty, env),
     }

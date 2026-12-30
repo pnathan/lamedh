@@ -603,9 +603,11 @@ fn fork_world_keeps_two_names_of_one_object_eq() {
         eval_line("(def fr-rec2 fr-rec)", &src);
         eval_line("(def fr-err (make-error \"m\" nil))", &src);
         eval_line("(def fr-err2 fr-err)", &src);
-        // An operative wrapped in a cons.
-        eval_line("(def fr-wrapped (cons 'wrap fr-vau))", &src);
+        eval_line("(def fr-op (vau (x #ignore) x))", &src);
+        eval_line("(def fr-wrapped (wrap fr-op))", &src);
         eval_line("(def fr-wrapped2 fr-wrapped)", &src);
+        eval_line("(def fr-unwrapped (unwrap fr-lam))", &src);
+        eval_line("(def fr-unwrapped2 fr-unwrapped)", &src);
 
         let fork = Environment::fork_world(&src).expect("fork");
         for pair in [
@@ -616,6 +618,9 @@ fn fork_world_keeps_two_names_of_one_object_eq() {
             ("FR-REC", "FR-REC2"),
             ("FR-ERR", "FR-ERR2"),
             ("FR-WRAPPED", "FR-WRAPPED2"),
+            ("FR-UNWRAPPED", "FR-UNWRAPPED2"),
+            ("(unwrap fr-wrapped)", "FR-OP"),
+            ("(wrap fr-unwrapped)", "FR-LAM"),
         ] {
             assert_eq!(
                 eval_line(
@@ -631,4 +636,50 @@ fn fork_world_keeps_two_names_of_one_object_eq() {
             assert_eq!(eval_line(&format!("(eq {} {})", pair.0, pair.1), &src), "T");
         }
     });
+}
+
+/// Under a fuel budget a typed function runs its Lisp source on converted
+/// arguments; a record that comes back is still the caller's own object.
+#[test]
+fn a_record_keeps_its_identity_through_typed_code_under_fuel() {
+    let env = env_with_stdlib();
+    eval_line("(defrecord fu-pt (x int64) (y int64))", &env);
+    eval_line("(def fu-p (make-fu-pt 1 2))", &env);
+    eval_line("(defun-typed (fu-id fu-pt) ((p fu-pt)) p)", &env);
+    eval_line("(defun fu-pick (p) (if (> (fu-pt-x p) 0) p p))", &env);
+    eval_line(
+        "(defun-typed (fu-new fu-pt) ((p fu-pt)) (make-fu-pt (fu-pt-x p) (fu-pt-y p)))",
+        &env,
+    );
+    for (call, expected) in [
+        ("(fu-id fu-p)", "T"),
+        ("(fu-pick fu-p)", "T"),
+        ("(fu-new fu-p)", "()"),
+    ] {
+        for form in [
+            format!("(eq fu-p {call})"),
+            format!("(with-fuel 100000 (eq fu-p {call}))"),
+        ] {
+            assert_eq!(eval_line(&form, &env), expected, "{form}");
+        }
+    }
+}
+
+/// Only an array whose elements are records themselves is written back; an
+/// array of arrays of records must not reach the element conversion.
+#[test]
+fn an_array_of_arrays_of_records_crosses_the_membrane() {
+    let env = env_with_stdlib();
+    eval_line("(defrecord na-pt (x int64) (y int64))", &env);
+    eval_line("(def na-in (array 1))", &env);
+    eval_line("(store na-in 0 (make-na-pt 1 2))", &env);
+    eval_line("(def na-out (array 1))", &env);
+    eval_line("(store na-out 0 na-in)", &env);
+    eval_line(
+        "(defun-typed (na-set int64) ((a (array (array na-pt))) (z (array na-pt)))
+           (progn (store a 0 z) 7))",
+        &env,
+    );
+    assert_eq!(eval_line("(na-set na-out na-in)", &env), "7");
+    assert_eq!(eval_line("(eq na-in (fetch na-out 0))", &env), "T");
 }

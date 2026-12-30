@@ -244,7 +244,8 @@ pub fn mentions_list(t: &Ty) -> bool {
 pub(crate) fn mentions_struct(t: &Ty) -> bool {
     match t {
         Ty::Struct(_) => true,
-        Ty::Array(e) => mentions_struct(e),
+        Ty::Array(e) | Ty::List(e) => mentions_struct(e),
+        Ty::Pair(a, b) => mentions_struct(a) || mentions_struct(b),
         _ => false,
     }
 }
@@ -280,7 +281,7 @@ pub(super) fn is_flat_scalar_array(t: &Ty) -> bool {
 /// the struct-origin table so a stored record keeps the caller's identity
 /// (issue #816).
 pub(super) fn is_writeback_array(t: &Ty) -> bool {
-    is_flat_scalar_array(t) || matches!(t, Ty::Array(e) if mentions_struct(e))
+    is_flat_scalar_array(t) || matches!(t, Ty::Array(e) if matches!(**e, Ty::Struct(_)))
 }
 
 /// Whether a [`crate::ElemTy`] (the element type a [`LispVal::TypedArray`]
