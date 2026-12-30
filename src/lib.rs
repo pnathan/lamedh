@@ -3767,6 +3767,53 @@ fn lisp_float_hash_bits(f: f64) -> u64 {
     }
 }
 
+/// Levels of nesting [`eq_nested`] recurses into before it changes to a list
+/// of its own: few enough to fit in the reserve that the stack checks keep.
+const EQ_RECURSION: usize = 200;
+
+/// `==` on two lists, two records or two errors that are `depth` levels
+/// inside the values being compared. The spine of a list is a loop.
+fn eq_nested(a: &LispVal, b: &LispVal, depth: usize) -> bool {
+    if depth >= EQ_RECURSION {
+        return eq_without_recursion(a, b);
+    }
+    match (a, b) {
+        (LispVal::Cons(x), LispVal::Cons(y)) => {
+            let (mut x, mut y) = (x, y);
+            while !Shared::ptr_eq(x, y) {
+                let same = match (&x.car, &y.car) {
+                    (LispVal::Symbol(p), LispVal::Symbol(q)) => Shared::ptr_eq(p, q),
+                    (LispVal::Number(p), LispVal::Number(q)) => p == q,
+                    (p, q) => eq_nested(p, q, depth + 1),
+                };
+                if !same {
+                    return false;
+                }
+                match (&x.cdr, &y.cdr) {
+                    (LispVal::Nil, LispVal::Nil) => return true,
+                    (LispVal::Cons(p), LispVal::Cons(q)) => (x, y) = (p, q),
+                    (p, q) => return eq_nested(p, q, depth + 1),
+                }
+            }
+            true
+        }
+        (LispVal::Struct(x), LispVal::Struct(y)) => {
+            Shared::ptr_eq(x, y)
+                || (x.type_name == y.type_name
+                    && x.fields.len() == y.fields.len()
+                    && x.fields
+                        .iter()
+                        .zip(y.fields.iter())
+                        .all(|(p, q)| eq_nested(p, q, depth + 1)))
+        }
+        (LispVal::Error(x), LispVal::Error(y)) => {
+            Shared::ptr_eq(x, y)
+                || (x.message == y.message && eq_nested(&x.data, &y.data, depth + 1))
+        }
+        _ => a == b,
+    }
+}
+
 /// The relation of `==` on [`LispVal`], over lists, records and errors of any
 /// depth, in constant stack.
 #[cold]
@@ -3824,18 +3871,7 @@ impl PartialEq for LispVal {
             // Identity first: conses are immutable and every arm below is reflexive (floats compare NaN
             // equal to itself, `lisp_float_eq`), so a cell equals itself.
             (LispVal::Cons(cell2), LispVal::Cons(cell1)) if Shared::ptr_eq(cell2, cell1) => true,
-            // Near the end of the stack the comparison goes on with a list of
-            // its own instead of recursion (#820).
-            (LispVal::Cons(_), LispVal::Cons(_))
-            | (LispVal::Struct(_), LispVal::Struct(_))
-            | (LispVal::Error(_), LispVal::Error(_))
-                if crate::stack::exhausted() =>
-            {
-                eq_without_recursion(self, other)
-            }
-            (LispVal::Cons(cell2), LispVal::Cons(cell1)) => {
-                cell2.car == cell1.car && cell2.cdr == cell1.cdr
-            }
+            (LispVal::Cons(_), LispVal::Cons(_)) => eq_nested(self, other, 0),
             (LispVal::Nil, LispVal::Nil) => true,
             (LispVal::HashTable(a), LispVal::HashTable(b)) => Shared::ptr_eq(a, b),
             (LispVal::Builtin(a), LispVal::Builtin(b)) => a == b,
@@ -3850,13 +3886,9 @@ impl PartialEq for LispVal {
             (LispVal::Environment(a), LispVal::Environment(b)) => Shared::ptr_eq(a, b),
             (LispVal::Array(a), LispVal::Array(b)) => Shared::ptr_eq(a, b),
             (LispVal::TypedArray(a), LispVal::TypedArray(b)) => Shared::ptr_eq(a, b),
-            (LispVal::Struct(a), LispVal::Struct(b)) => {
-                Shared::ptr_eq(a, b) || (a.type_name == b.type_name && a.fields == b.fields)
-            }
+            (LispVal::Struct(_), LispVal::Struct(_)) => eq_nested(self, other, 0),
             (LispVal::Extension(a), LispVal::Extension(b)) => a.eq_ext(b.as_ref().as_ref()),
-            (LispVal::Error(a), LispVal::Error(b)) => {
-                Shared::ptr_eq(a, b) || (a.message == b.message && a.data == b.data)
-            }
+            (LispVal::Error(_), LispVal::Error(_)) => eq_nested(self, other, 0),
             // Ports are opaque and compare by identity (issue #255), like
             // Array/HashTable/Native/Environment.
             (LispVal::Port(a), LispVal::Port(b)) => Shared::ptr_eq(a, b),
