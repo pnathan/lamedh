@@ -209,7 +209,7 @@ builtin of that name, with its arity and its error messages.
 They amend D7 too: a store cell may be an array, a hash table (keys in
 insertion order, compared as `equal` does) or a record (a brand and its
 fields). Arrays and hash tables are the only cells other than frames that a
-program can change; `eq` compares them by identity, and records by content.
+program can change. `eq` compares all three by identity (#816).
 The store also holds the text written, which is observable.
 
 Characters and binary64 floats are values (#1019). The arithmetic of floats is
