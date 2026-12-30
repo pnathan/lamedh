@@ -694,7 +694,10 @@ pub(super) fn apply_new_numeric_ops(
             }
             if let (LispVal::Number(x), LispVal::Number(y)) = (&args[0], &args[1]) {
                 if *y == 0 {
-                    return Err(LispError::Generic("Division by zero".to_string()));
+                    return Err(LispError::native(
+                        crate::ConditionClass::ArithmeticError,
+                        "Division by zero".to_string(),
+                    ));
                 }
                 // Use checked_rem_euclid to handle i64::MIN % -1 (overflow)
                 Ok(LispVal::Number(x.checked_rem_euclid(*y).unwrap_or(0)))

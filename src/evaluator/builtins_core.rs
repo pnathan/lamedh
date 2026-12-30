@@ -260,7 +260,10 @@ pub(super) fn apply_math_op(
             let x = as_int(&args[0])?;
             let y = as_int(&args[1])?;
             if y == 0 {
-                return Err(LispError::Generic("Division by zero".to_string()));
+                return Err(LispError::native(
+                    crate::ConditionClass::ArithmeticError,
+                    "Division by zero".to_string(),
+                ));
             }
             // Check for i64::MIN / -1 overflow
             if x == i64::MIN && y == -1 {
@@ -1412,7 +1415,10 @@ pub(super) fn apply_numeric_primitives(
             }
             if let (LispVal::Number(x), LispVal::Number(y)) = (&args[0], &args[1]) {
                 if *y == 0 {
-                    return Err(LispError::Generic("Division by zero".to_string()));
+                    return Err(LispError::native(
+                    crate::ConditionClass::ArithmeticError,
+                    "Division by zero".to_string(),
+                ));
                 }
                 // Check for i64::MIN % -1 overflow
                 if *x == i64::MIN && *y == -1 {
@@ -1444,7 +1450,12 @@ pub(super) fn apply_numeric_primitives(
                     }
                     base.checked_pow(*exp as u32)
                         .map(LispVal::Number)
-                        .ok_or_else(|| LispError::Generic("exponentiation overflow".to_string()))
+                        .ok_or_else(|| {
+                            LispError::native(
+                                crate::ConditionClass::ArithmeticError,
+                                "exponentiation overflow".to_string(),
+                            )
+                        })
                 }
                 (LispVal::Float(base), LispVal::Number(exp)) => {
                     Ok(LispVal::Float(crate::jit::float_powi(*base, *exp)))
