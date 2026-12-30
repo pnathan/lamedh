@@ -137,17 +137,24 @@ thread_local! {
 /// started with a known size) nothing changes: [`exhausted`] stays `false`
 /// and the depth counters alone guard recursion.
 ///
+/// Of a stack smaller than about 4 MiB (18 MiB in a debug build), half is kept
+/// free instead of the usual margin and reserve.
+///
 /// A nested `with_large_stack` starts a new thread, so each thread has its
 /// own limit.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn note_stack(size: usize) {
-    let low = stack_pointer()
-        .saturating_sub(size)
-        .saturating_add(PRE_USE_MARGIN + STACK_RESERVE);
+    // A small stack keeps half of itself; the full reserve would leave nothing.
+    let kept = (PRE_USE_MARGIN + STACK_RESERVE).min(size / 2);
+    let low = stack_pointer().saturating_sub(size).saturating_add(kept);
     // A later call on the same thread starts lower on the stack, so its
     // estimate is too low: the highest one stands.
     STACK_LIMIT.with(|l| l.set(l.get().max(low)));
 }
+
+/// On wasm32 the linker gives the bounds, so there is nothing to record.
+#[cfg(target_arch = "wasm32")]
+pub fn note_stack(_size: usize) {}
 
 /// Margin added by [`note_stack`] for the stack the thread used before the
 /// call (thread bootstrap, closure prologue): 1 MiB, comfortably more than a

@@ -20,8 +20,11 @@
   thread they spawned with `Builder::stack_size(...)` should call
   `note_stack` first thing in the closure (documented in
   `docs/manual/09-jit-and-embedding.md`). The counters, their defaults,
-  `--max-depth` and `set-eval-depth-limit!` are unchanged. `stack::remaining()` exists on
-  native targets too.
+  `--max-depth` and `set-eval-depth-limit!` are unchanged. `stack::remaining()`
+  exists on native targets too, and `note_stack` does nothing on wasm32.
+  Two cases still abort: freeing a chain of several hundred thousand closures
+  near the end of the stack, and a compiled function with thousands of local
+  variables that recurses to the typed call limit.
 
 - **Integers of a declared width (#821).** New values of the types `s8`, `u8`,
   `s16`, `u16`, `s32`, `u32` and `u64` beside the plain integer, which is

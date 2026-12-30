@@ -233,6 +233,40 @@ fn deep_data_at_the_end_of_the_stack_does_not_abort() {
 /// own stack bounds (`note_stack` in the spawn closure), so it fails with
 /// the same catchable error, re-signalled to the parent by `await`.
 #[cfg(feature = "concurrency")]
+/// Comparing two separate deep values where the stack has just run out: the
+/// probe runs in the handlers 1, 20, 400 and 3,000 levels above the failure.
+#[test]
+fn comparing_deep_data_at_the_end_of_the_stack_does_not_abort() {
+    for (call, answer) in [
+        ("(assoc x (list (cons y 1)))", "T"),
+        ("(subst 1 x (list y))", "T"),
+        // MEMBER compares with a recursive Lisp function, which gets the error.
+        ("(member x (list y))", "()"),
+        ("(assoc x (list (cons z 1)))", "()"),
+        ("(assoc r (list (cons q 1)))", "T"),
+    ] {
+        let out = run(format!(
+            "(set-eval-depth-limit! {LIMIT})
+(defun mk (n e) (let ((x e)) (dotimes (i n) (setq x (list x))) x))
+(setq x (mk 200000 1)) (setq y (mk 200000 1)) (setq z (mk 200000 2))
+(setq r nil) (setq q nil)
+(dotimes (i 200000) (setq r (some r)) (setq q (some q)))
+(setq count 0) (setq answers nil)
+(defun d () (declare (no-compile))
+  (handler-case (d)
+    (resource-exhausted (e)
+      (progn (setq count (+ count 1))
+             (if (member count '(1 20 400 3000))
+                 (handler-case (setq answers (cons (if {call} t nil) answers))
+                   (resource-exhausted (f) nil))
+                 nil)
+             (error e)))))
+(list (handler-case (d) (resource-exhausted (e) 'exhausted)) (car answers) (> count 3000))"
+        ));
+        assert_eq!(out, format!("(EXHAUSTED {answer} T)"), "{call}");
+    }
+}
+
 #[test]
 fn spawn_thread_stack_exhaustion_is_an_error() {
     let program = format!(

@@ -591,7 +591,7 @@ On that thread (and on every thread the library itself starts with a known
 stack size — `with_large_stack`, the `spawn` builtin's thread, the sealed
 bulk-op worker pool), running out of native stack is an ordinary, catchable
 Lisp error — `resource-exhausted`, "stack exhausted: recursion too deep for
-the host stack; rewrite iteratively" — never an abort of the process:
+the host stack; rewrite iteratively" — and not an abort of the process:
 `stack::exhausted()` compares the stack pointer with a per-thread low
 limit at every `eval` frame and refuses to go deeper. If you run the
 interpreter on a thread *you* spawn with a known stack size, record its
@@ -608,6 +608,12 @@ std::thread::Builder::new()
     })
     .unwrap();
 ```
+
+Two cases still abort: freeing a chain of several hundred thousand closures,
+each captured by the next, near the end of the stack, and a compiled function
+with thousands of local variables that recurses to the typed call limit. Of a
+stack smaller than about 4 MiB, `note_stack` keeps half free, so a larger
+stack is advisable.
 
 On a thread whose bounds were never recorded (your own thread that was not
 started with a known size), only the depth counters (`set_eval_depth_limit`,

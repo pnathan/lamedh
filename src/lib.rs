@@ -3767,6 +3767,45 @@ fn lisp_float_hash_bits(f: f64) -> u64 {
     }
 }
 
+/// The relation of `==` on [`LispVal`], over lists, records and errors of any
+/// depth, in constant stack.
+#[cold]
+fn eq_without_recursion(a: &LispVal, b: &LispVal) -> bool {
+    let mut pending = vec![(a, b)];
+    while let Some((a, b)) = pending.pop() {
+        match (a, b) {
+            (LispVal::Cons(x), LispVal::Cons(y)) => {
+                if !Shared::ptr_eq(x, y) {
+                    pending.push((&x.cdr, &y.cdr));
+                    pending.push((&x.car, &y.car));
+                }
+            }
+            (LispVal::Struct(x), LispVal::Struct(y)) => {
+                if !Shared::ptr_eq(x, y) {
+                    if x.type_name != y.type_name || x.fields.len() != y.fields.len() {
+                        return false;
+                    }
+                    pending.extend(x.fields.iter().zip(y.fields.iter()));
+                }
+            }
+            (LispVal::Error(x), LispVal::Error(y)) => {
+                if !Shared::ptr_eq(x, y) {
+                    if x.message != y.message {
+                        return false;
+                    }
+                    pending.push((&x.data, &y.data));
+                }
+            }
+            _ => {
+                if a != b {
+                    return false;
+                }
+            }
+        }
+    }
+    true
+}
+
 impl PartialEq for LispVal {
     fn eq(&self, other: &Self) -> bool {
         match (self, other) {
@@ -3785,12 +3824,17 @@ impl PartialEq for LispVal {
             // Identity first: conses are immutable and every arm below is reflexive (floats compare NaN
             // equal to itself, `lisp_float_eq`), so a cell equals itself.
             (LispVal::Cons(cell2), LispVal::Cons(cell1)) if Shared::ptr_eq(cell2, cell1) => true,
+            // Near the end of the stack the comparison goes on with a list of
+            // its own instead of recursion (#820).
+            (LispVal::Cons(_), LispVal::Cons(_))
+            | (LispVal::Struct(_), LispVal::Struct(_))
+            | (LispVal::Error(_), LispVal::Error(_))
+                if crate::stack::exhausted() =>
+            {
+                eq_without_recursion(self, other)
+            }
             (LispVal::Cons(cell2), LispVal::Cons(cell1)) => {
-                let car1 = &cell2.car;
-                let cdr1 = &cell2.cdr;
-                let car2 = &cell1.car;
-                let cdr2 = &cell1.cdr;
-                car1 == car2 && cdr1 == cdr2
+                cell2.car == cell1.car && cell2.cdr == cell1.cdr
             }
             (LispVal::Nil, LispVal::Nil) => true,
             (LispVal::HashTable(a), LispVal::HashTable(b)) => Shared::ptr_eq(a, b),
