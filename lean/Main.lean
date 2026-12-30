@@ -56,7 +56,8 @@ Skin puts the request `(WANTED kind a b)` in the mailbox, the hash table bound
 to `$HOST` in the global frame, and throws `$K-HOST`. The runner stops the
 machine there, carries the request out, puts `(OK . value)` or `(ERR .
 message)` in its place and lets the `throw` return. Core's semantics is
-unchanged: between two requests a run is the machine of `Lamedh.CEK`, and the
+unchanged: between two requests a run is the machine of `Lamedh.CEK` up to the
+bound on recursion (`Lamedh.Skin.Depth`), and the
 answers are inputs of the run. The runner keeps the location of the mailbox and
 removes its name before a program runs. -/
 
@@ -174,20 +175,20 @@ makes of the host. A recursion, so that nothing holds the store while the
 machine runs (see `runForms`). The bound `k` on the requests is never
 reached. -/
 def serveFrom (files : Bool) (lib : String) (l : Nat) :
-    Nat → Nat → State → IO (Option Outcome)
-  | 0, _, _ => return none
-  | k + 1, n, S => do
-    match Skin.runToStop (fun s => (requestAt s l).isSome) n S with
+    Nat → Nat → Skin.Depth → State → IO (Option Outcome)
+  | 0, _, _, _ => return none
+  | k + 1, n, d, S => do
+    match Skin.runToStop (fun s => (requestAt s l).isSome) n d S with
     | none => return none
     | some (.done o) => return some o
-    | some (.request n s K) =>
-      serveFrom files lib l k n (Skin.resume (← serve files lib l s) K)
+    | some (.request n d s K) =>
+      serveFrom files lib l k n d (Skin.resume (← serve files lib l s) K)
 
 /-- `Skin.runForm`, with the requests that the form makes of the host carried
 out. -/
 def runServed (files : Bool) (lib : String) (l : Nat) (s : Store) (ρ : Env)
     (d : Datum.Datum) : IO (Option Outcome) :=
-  serveFrom files lib l 1000000000000 stepLimit (.eval (Skin.formConfig s ρ d) [])
+  serveFrom files lib l 1000000000000 stepLimit {} (.eval (Skin.formConfig s ρ d) [])
 
 /-- What a condition says. -/
 def conditionText (s : Store) (c : Value) : String :=

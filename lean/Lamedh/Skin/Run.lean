@@ -1,4 +1,4 @@
-import Lamedh.CEK
+import Lamedh.Skin.Depth
 import Lamedh.Skin.Reader
 
 /-!
@@ -41,22 +41,36 @@ def hostTag : String := "$K-HOST"
 inductive Stop where
   /-- It came to its end. -/
   | done (o : Outcome)
-  /-- It is about to throw `hostTag`, with `n` steps left. The host answers in
+  /-- It is about to throw `hostTag`, with `n` steps left at the depth `d`. The host answers in
   the store `s` and the machine goes on by `resume`. -/
-  | request (n : Nat) (s : Store) (K : Kont)
+  | request (n : Nat) (d : Depth) (s : Store) (K : Kont)
 
-/-- Run the machine to its end or to a request; `none` if that takes `n` steps
+/-- Run the machine to its end or to a request, with the bound on recursion of
+`Lamedh.Skin.Depth`; `none` if that takes `n` steps
 or more. A throw of `hostTag` is a request only if `asks` holds of the store:
 a program can throw the tag too. -/
-def runToStop (asks : Store → Bool) : Nat → State → Option Stop
-  | 0, _ => none
-  | n + 1, S =>
+def runToStop (asks : Store → Bool) : Nat → Depth → State → Option Stop
+  | 0, _, _ => none
+  | n + 1, d, S =>
     match S with
     | .ret o [] => some (.done o)
-    | .ret (.ok v s) (.throwVal (.sym t) :: K) =>
-      if t == hostTag && asks s then some (.request n s K)
-      else runToStop asks n (step (.ret (.ok v s) (.throwVal (.sym t) :: K)))
-    | S => runToStop asks n (step S)
+    | .ret o (f :: K) =>
+      match markOf f with
+      | some counts => runToStop asks n (d.leave counts) (.ret o K)
+      | none =>
+        match requested asks o f with
+        | some s => some (.request n d s K)
+        | none =>
+          let S : State := .ret o (f :: K)
+          let ρ := callerOf S
+          let (d, S) := enter ρ d (step S)
+          runToStop asks n d S
+    | .eval c K => runToStop asks n d (step (.eval c K))
+where
+  requested (asks : Store → Bool) (o : Outcome) (f : Frame) : Option Store :=
+    match o, f with
+    | .ok _ s, .throwVal (.sym t) => if t == hostTag && asks s then some s else none
+    | _, _ => none
 
 /-- The state after a request that was answered in `s`: the `throw` returns. -/
 def resume (s : Store) (K : Kont) : State := .ret (.ok .nil s) K

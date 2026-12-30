@@ -27,9 +27,17 @@ Lamedh programs.
   `delete-file`: nothing loads a file, renames one, runs a shell or calls the
   operating system in other ways. The text of a failed file operation is Lean's,
   not Rust's.
+- **Recursion bound** (#820): a running program may have 50,000 calls pending;
+  one more is a `RESOURCE-EXHAUSTED` condition. A call of any function written
+  in Lamedh counts, the library's included; a tail call takes the place of its
+  caller, and a function of the Skin, native in Rust, costs nothing. A second
+  bound of 1,000,000 calls of any kind ends a runaway recursion inside the
+  Skin. The runner has the bounds (`Lamedh/Skin/Depth.lean`, where
+  `countsAsCall` is the rule), not `eval` or the machine: the theorems are
+  about evaluation without a bound. `runToStop_steps` (`LamedhTest/Skin.lean`)
+  says that a run is one of the machine until a call finds no room.
 - **Differences that no case shows**: case mapping outside ASCII (#1019);
-  there is no recursion limit, so a runaway recursion that Rust reports as an
-  error runs until memory ends; an error message names `lambda` where Rust
+  an error message names `lambda` where Rust
   names the function, and has no "did you mean"; `funcall` of a symbol sees global definitions only; a `vau`
   parameter is never bound dynamically, except the names in a parameter tree, and a `def` of a dynamic name
   inside a form shadows it there. A form is translated when it runs, so a
