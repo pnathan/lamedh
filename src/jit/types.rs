@@ -235,6 +235,21 @@ pub fn mentions_list(t: &Ty) -> bool {
     }
 }
 
+/// Whether a value of type `t` can carry a struct buffer word: a struct
+/// itself, an array (of arrays …) of structs, or a struct field thereof.
+/// This is the per-function test for whether a typed call must record struct
+/// origins at all (issue #816): a function whose return type and array
+/// parameters mention no struct can never hand one back, so it pays nothing
+/// for origin tracking.
+pub(crate) fn mentions_struct(t: &Ty) -> bool {
+    match t {
+        Ty::Struct(_) => true,
+        Ty::Array(e) | Ty::List(e) => mentions_struct(e),
+        Ty::Pair(a, b) => mentions_struct(a) || mentions_struct(b),
+        _ => false,
+    }
+}
+
 /// Whether `t` is a *flat* array of scalars (`(array int64/float64/bool/char)`,
 /// not an array of arrays or an array of structs) — issue #216: this is the
 /// scope `Jit::call_with_array_writeback` writes a mutated argument back
@@ -258,6 +273,15 @@ pub(super) fn is_flat_scalar_array(t: &Ty) -> bool {
             Ty::Int64 | Ty::Float64 | Ty::Float32 | Ty::Bool | Ty::Char
         )
     )
+}
+
+/// Whether a typed call writes an argument of type `t` back into the
+/// caller's array after the call: the flat scalar arrays of issue #216,
+/// plus arrays whose elements are structs, whose elements come back through
+/// the struct-origin table so a stored record keeps the caller's identity
+/// (issue #816).
+pub(super) fn is_writeback_array(t: &Ty) -> bool {
+    is_flat_scalar_array(t) || matches!(t, Ty::Array(e) if matches!(**e, Ty::Struct(_)))
 }
 
 /// Whether a [`crate::ElemTy`] (the element type a [`LispVal::TypedArray`]
@@ -438,7 +462,21 @@ pub enum Value {
     /// the membrane hands back (or takes in).
     Array(Vec<Value>),
     /// A struct, materialized as its field [`Value`]s in declaration order.
-    Struct(Vec<Value>),
+    ///
+    /// On the way **in**, `origin` is the caller's own record:
+    /// `to_word` copies the fields into one arena buffer and records that
+    /// buffer against `origin`, so a result word that still points at the
+    /// buffer can be mapped back to the caller's record instead of a copy
+    /// (issue #816: `eq` is identity, so a record crossing the typed
+    /// membrane and coming back must be the very same object). On the way
+    /// **out**, `Value::from_word` returns `origin: Some(lv)` with `fields`
+    /// empty when the word is one of those recorded buffers, and every
+    /// out-converter returns `lv` itself. A struct the typed body built with
+    /// its constructor has `origin: None` and stays a fresh object.
+    Struct {
+        fields: Vec<Value>,
+        origin: Option<LispVal>,
+    },
     /// A flat typed array (`LispVal::TypedArray`) crossing the membrane as a
     /// parameter. Unlike [`Value::Array`], this is not copied out of the
     /// caller's storage: `data` already uses the same `[len, e0, e1, …]`
@@ -581,7 +619,7 @@ impl Value {
             // shortcuts to word `0` so it needs no table slot at all (and so
             // a zero-filled `(array boxed)` reads as all-`NIL` for free).
             (Value::Boxed(lv), Ty::Boxed) => Ok(ctx.box_value(lv.clone())),
-            (Value::Struct(fields), Ty::Struct(def)) => {
+            (Value::Struct { fields, origin }, Ty::Struct(def)) => {
                 if fields.len() != def.fields.len() {
                     return Err(format!(
                         "struct `{}` expects {} fields, got {}",
@@ -594,6 +632,15 @@ impl Value {
                 for (i, (fv, (_, ft))) in fields.iter().zip(def.fields.iter()).enumerate() {
                     let w = fv.to_word(ft, ctx)?;
                     unsafe { *buf.add(i + 1) = w };
+                }
+                // Record the caller's own record against this buffer, but
+                // only when the call can hand a struct back (issue #816):
+                // a function whose return type and array parameters mention
+                // no struct pays nothing here.
+                if let Some(lv) = origin
+                    && ctx.struct_origins_needed()
+                {
+                    ctx.note_struct_origin(buf as u64, lv.clone());
                 }
                 Ok(buf as u64)
             }
@@ -676,13 +723,32 @@ impl Value {
                 Value::Array(items)
             }
             Ty::Struct(def) => {
+                // A struct word copied in from a caller argument maps back
+                // to the caller's own record (issue #816: `eq` is identity),
+                // unless the body changed the copy (`set-NAME-FIELD`, or a
+                // store into an array field): records are immutable outside
+                // typed code, so the changed copy is a new record.
+                // `fields` is left empty for the caller's own record: the
+                // origin is the value, and every out-converter returns it
+                // untouched.
+                if let Some(lv) = ctx.struct_origin(w)
+                    && matches!(&lv, LispVal::Struct(obj) if fields_hold(w, obj, def, ctx))
+                {
+                    return Value::Struct {
+                        fields: Vec::new(),
+                        origin: Some(lv),
+                    };
+                }
                 let base = w as *const u64;
                 let mut fields = Vec::with_capacity(def.fields.len());
                 for (i, (_, ft)) in def.fields.iter().enumerate() {
                     let fw = unsafe { *base.add(i + 1) };
                     fields.push(Value::from_word(fw, ft, ctx));
                 }
-                Value::Struct(fields)
+                Value::Struct {
+                    fields,
+                    origin: None,
+                }
             }
             // Walk the cells until `NIL` or a cell copied in from an
             // argument list, whose remainder is the caller's own suffix.
@@ -726,6 +792,79 @@ impl Value {
                 unreachable!("from_word on a non-compileable type {}", ty_name(ty))
             }
         }
+    }
+}
+
+/// Whether the runtime word `w` of type `ty` still holds `lv`, the caller's
+/// value that it was copied from: the test for a change made by the body.
+fn still_holds(w: u64, lv: &LispVal, ty: &Ty, ctx: &Ctx) -> bool {
+    match (ty, lv) {
+        (Ty::Int64, LispVal::Number(n)) => w == *n as u64,
+        (Ty::Float64, LispVal::Float(f)) => w == f.to_bits(),
+        (Ty::Float64, LispVal::Number(n)) => w == (*n as f64).to_bits(),
+        (Ty::Float32, LispVal::Float32(f)) => w == from_f32(*f),
+        (Ty::Bool, _) => (w != 0) == !matches!(lv, LispVal::Nil),
+        (Ty::Char, LispVal::Char(b)) => w == *b as u64,
+        (Ty::Char, LispVal::Number(n)) => w == *n as u64,
+        (Ty::Boxed, _) => crate::lisp_eq(&ctx.unbox(w), lv),
+        // A typed array crossed as its own buffer.
+        (Ty::Array(_), LispVal::TypedArray(ta)) => w == ta.data.borrow().as_ptr() as u64,
+        (Ty::Array(elem), LispVal::String(s)) => {
+            array_holds(w, s.len(), |ew, i| ew == s.as_bytes()[i] as u64, elem)
+        }
+        (Ty::Array(elem), LispVal::Array(a)) => {
+            let items = a.borrow();
+            array_holds(
+                w,
+                items.len(),
+                |ew, i| still_holds(ew, &items[i], elem, ctx),
+                elem,
+            )
+        }
+        // The field must still be this record, not one with equal content.
+        (Ty::Struct(def), LispVal::Struct(obj)) => {
+            let own = matches!(
+                ctx.struct_origin(w),
+                Some(LispVal::Struct(ref o)) if Shared::ptr_eq(o, obj)
+            );
+            own && fields_hold(w, obj, def, ctx)
+        }
+        // Cells are immutable, so the same first cell is the same list.
+        (Ty::List(_), LispVal::Nil) => w == 0,
+        (Ty::List(_), _) => ctx
+            .list_origin(w)
+            .is_some_and(|own| crate::lisp_eq(&own, lv)),
+        _ => false,
+    }
+}
+
+/// Whether the struct buffer at `w` still holds the fields of `obj`.
+fn fields_hold(w: u64, obj: &StructObj, def: &StructDef, ctx: &Ctx) -> bool {
+    let mut fields = def.fields.iter().zip(&obj.fields).enumerate();
+    fields.all(|(i, ((_, ty), field))| {
+        // SAFETY: `w` is a struct buffer of `def.fields.len()` words after
+        // its header, as in `from_word`.
+        let fw = unsafe { *(w as *const u64).add(i + 1) };
+        still_holds(fw, field, ty, ctx)
+    })
+}
+
+/// Whether the array buffer at `w` has `len` elements and `same(word, i)`
+/// for each.
+fn array_holds(w: u64, len: usize, mut same: impl FnMut(u64, usize) -> bool, elem: &Ty) -> bool {
+    let base = w as *const u64;
+    // SAFETY: `w` is an array buffer: its length, then its elements, packed
+    // two to a word for `float32` (see `from_word`).
+    unsafe {
+        *base as usize == len
+            && (0..len).all(|i| {
+                let ew = if *elem == Ty::Float32 {
+                    from_f32(*(base.add(1) as *const f32).add(i))
+                } else {
+                    *base.add(i + 1)
+                };
+                same(ew, i)
+            })
     }
 }
 

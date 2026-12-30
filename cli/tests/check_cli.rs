@@ -86,6 +86,22 @@ fn parse_error_exits_two() {
 }
 
 #[test]
+fn eq_string_literal_exits_one() {
+    let file = temp_lisp("eqstr.lisp", "(defun f (x) (eq x \"done\"))\n");
+    let out = Command::new(bin())
+        .args(["--check", file.to_str().unwrap()])
+        .output()
+        .unwrap();
+    let _ = std::fs::remove_file(&file);
+    assert_eq!(out.status.code(), Some(1));
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        stdout.contains("EQ compares strings by identity; use EQUAL (or STRING=)"),
+        "{stdout}"
+    );
+}
+
+#[test]
 fn check_without_files_errors() {
     let out = Command::new(bin()).arg("--check").output().unwrap();
     assert_eq!(out.status.code(), Some(2));

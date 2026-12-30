@@ -208,7 +208,7 @@ pub(super) fn make_fexpr(
     // and references resolved then (#800, #819).
     let (compiled_body, elaborated_at) = super::compile::operative_body(params, body, env)?;
     let dynamic_params = dynamic_ids(param_ids.iter().copied(), elaborated_at, env);
-    Ok(LispVal::Fexpr(Box::new(crate::Fexpr {
+    Ok(LispVal::Fexpr(Shared::new(crate::Fexpr {
         dynamic_params,
         elaborated_at,
         params: params_vec,
@@ -713,8 +713,10 @@ impl DynamicGuardStack {
 /// update, matching ordinary interpreted `store`'s contract).
 ///
 /// Scope, matching `Jit::call_with_array_writeback`'s own documented
-/// boundary: only top-level, flat (non-nested) scalar-element arrays are
-/// written back. A `LispVal::String` passed where `(array char)` was
+/// boundary: only top-level arrays that are written back at all — flat
+/// (non-nested) scalar-element arrays, plus arrays whose elements are
+/// structs, whose elements keep the caller's record identity on the way
+/// back (issue #816). A `LispVal::String` passed where `(array char)` was
 /// declared type-checks the same as a genuine array here, but `String` has
 /// no interior mutability at all — skipped, not silently corrupted. If the
 /// same array object is passed as two distinct arguments (issue #400), the
@@ -723,16 +725,21 @@ impl DynamicGuardStack {
 /// an `updated` entry, so the array is written back exactly once.
 fn apply_array_writeback(
     args: &[LispVal],
+    tys: &[crate::jit::Ty],
     updated: Vec<Option<crate::jit::Value>>,
     env: &Shared<Environment>,
 ) {
-    for (orig, upd) in args.iter().zip(updated) {
+    for (i, (orig, upd)) in args.iter().zip(updated).enumerate() {
         if let (LispVal::Array(rc), Some(crate::jit::Value::Array(items))) = (orig, upd) {
-            // The element type isn't needed here: `typed_to_lispval` only
-            // needs it to distinguish `(array char)` (-> String) from a
-            // genuine element array, and `orig` being `LispVal::Array`
-            // already proves this wasn't the string case (see
-            // `lispval_to_typed`'s `Ty::Array` arm).
+            // Scalar elements map directly; struct elements need the
+            // element type, both to rebuild them and to map a copied-in
+            // record back to the caller's own object (issue #816). `orig`
+            // being `LispVal::Array` proves this wasn't the `(array char)`
+            // string case (see `lispval_to_typed`'s `Ty::Array` arm).
+            let elem = match tys.get(i) {
+                Some(crate::jit::Ty::Array(e)) => &**e,
+                _ => &crate::jit::Ty::Any,
+            };
             let new_items: Vec<LispVal> = items
                 .into_iter()
                 .map(|it| match it {
@@ -747,17 +754,17 @@ fn apply_array_writeback(
                         }
                     }
                     crate::jit::Value::Char(b) => LispVal::Char(b),
-                    // Excluded by `is_flat_scalar_array`: only scalar
-                    // elements reach a flat array's write-back. `Boxed` is
-                    // excluded by the same guard — a handle is never a flat
-                    // scalar array element (issue #476 refusal).
+                    s @ crate::jit::Value::Struct { .. } => typed_to_lispval(s, elem, env),
+                    // Excluded by `is_writeback_array`: only scalar or
+                    // struct elements reach an array's write-back. `Boxed`
+                    // is excluded by the same guard — a handle is never a
+                    // written-back array element (issue #476 refusal).
                     crate::jit::Value::Array(_)
-                    | crate::jit::Value::Struct(_)
                     | crate::jit::Value::TypedArray(_)
                     | crate::jit::Value::Boxed(_)
                     | crate::jit::Value::List { .. }
                     | crate::jit::Value::Pair(_, _) => {
-                        unreachable!("flat scalar array write-back produced a compound element")
+                        unreachable!("array write-back produced an unsupported compound element")
                     }
                 })
                 .collect();
@@ -777,6 +784,7 @@ fn apply_array_writeback(
 fn finish_typed_call(
     outcome: crate::jit::EnteredResult,
     args: &[LispVal],
+    tys: &[crate::jit::Ty],
     ret: &crate::jit::Ty,
     env: &Shared<Environment>,
 ) -> Result<LispVal, LispError> {
@@ -787,7 +795,7 @@ fn finish_typed_call(
     if flags.overflow {
         env.set_flag("OVERFLOW");
     }
-    apply_array_writeback(args, updated, env);
+    apply_array_writeback(args, tys, updated, env);
     match value {
         // #686: a returned argument is the caller's own object.
         Ok(v) => {
@@ -848,7 +856,7 @@ pub(super) fn make_typed_native(name: String, env: &Shared<Environment>) -> Lisp
             let alias = crate::jit::array_alias_map(args, &ptys);
             match env.jit_call_entry_aliased_by_id(id, &vals, &alias) {
                 crate::jit::JitEntry::Declined(e) => Err(LispError::Generic(e)),
-                crate::jit::JitEntry::Entered(r) => finish_typed_call(r, args, &ret, env),
+                crate::jit::JitEntry::Entered(r) => finish_typed_call(r, args, &ptys, &ret, env),
             }
         },
     ));
@@ -904,7 +912,7 @@ pub(super) fn make_auto_typed_native(name: String, fallback: LispVal) -> LispVal
                     None
                 };
                 if let Some(crate::jit::JitEntry::Entered(result)) = entry {
-                    return finish_typed_call(result, args, &ret, env);
+                    return finish_typed_call(result, args, &ptys, &ret, env);
                 }
             }
             // Fall back to the original dynamic definition.
@@ -1527,7 +1535,13 @@ fn convert_to_typed(
                 for (it, (_, ft)) in obj.fields.iter().zip(def.fields.iter()) {
                     out.push(convert_to_typed(it, ft, exact)?);
                 }
-                Ok(Value::Struct(out))
+                // `origin` keeps the caller's own record so a result that
+                // still points at the copied-in buffer maps back to it
+                // (issue #816: `eq` is identity).
+                Ok(Value::Struct {
+                    fields: out,
+                    origin: Some(lv.clone()),
+                })
             }
             other => Err(format!(
                 "expected struct {}, got {}",
@@ -1591,8 +1605,13 @@ pub(super) fn typed_to_lispval(
             }
             _ => LispVal::Nil,
         },
-        Value::Struct(fields) => match ty {
+        Value::Struct { fields, origin } => match ty {
             Ty::Struct(def) => {
+                // A copied-in argument's buffer maps back to the caller's
+                // own record (issue #816); `fields` is empty in that case.
+                if let Some(lv) = origin {
+                    return lv;
+                }
                 let values: Vec<LispVal> = fields
                     .into_iter()
                     .zip(def.fields.iter())

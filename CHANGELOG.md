@@ -1,5 +1,41 @@
 # v0.6.0 — unreleased
 
+- **Breaking: `eq` is identity for every heap value (#816).** `eq` is now
+  true for the same object — cons, string, array, hash table, record, error,
+  closure, macro, fexpr, operative, environment, handle — compared by pointer
+  identity of the `Shared` allocation, and for the same value of an immediate
+  (integer, float, float32, char, symbol, NIL, builtin). NaN is `eq` to NaN
+  and 0.0 to -0.0, as before. `eql` is `(eq a b)`, so it becomes the same
+  relation. `equal`, hash-table keys and `catch` tags are unchanged; they use
+  `PartialEq for LispVal`. Previously `(eq "ab" (concat "a" "b"))` and
+  `(eq (make-error "m" nil) (make-error "m" nil))` were `T`; they are now
+  `NIL` unless both sides are the same object. The relation lives in one
+  function, `lisp_eq` (src/lib.rs), used by `BuiltinFunc::Eq`;
+  `LispVal::Fexpr` is now `Shared<Fexpr>` (not `Box`), so cloning a fexpr no
+  longer creates a new object, and `fork_world` memoizes closures, fexprs,
+  vaus, wrapped/unwrapped handles, structs and errors by pointer, so two
+  names for one object stay `eq` in every `with_stdlib()` environment.
+  KERNEL.md Part IV specifies the new relation. As a migration aid, `lamedh --check` now warns
+  (`eq-string-literal`) on an `(eq a b)`/`(eql a b)` call whose operand is a
+  string literal (see docs/check.md).
+
+- **Breaking: struct identity survives the typed (JIT) membrane (#816).** A
+  record copied into compiled code is remembered (struct arena word -> the
+  caller's own `LispVal`), and a struct word read back maps to that same value,
+  so `(eq p (f p))` is `T` on every tier when compiled `f` returns its record
+  argument — directly, inside a returned list/pair/array/struct, or read
+  out of a written-back array of records. A record built inside typed code
+  stays a new object (`eq` NIL). So does a record that typed code changed with
+  `set-NAME-FIELD` or a store into an array field: the caller's record is
+  not touched and the changed one comes back as a new record.
+  Origins are recorded only for functions whose
+  return type mentions a struct or whose array parameters hold structs.
+  This also fixes a silent loss: a compiled function's stores into an array of
+  records now reach the caller's array. Such a call now copies the array both
+  ways, so it costs more than before.
+  `Value::Struct` in the Rust API changed from a tuple variant to
+  `Value::Struct { fields, origin }`.
+
 - **New builtin `$atom-equal`; `equal`'s atom case uses it instead of `eq` (#816).**
   `$atom-equal` compares two values with `PartialEq for LispVal` when neither
   is a cons (pointer identity for two conses, exactly as `eq`'s cons arm),

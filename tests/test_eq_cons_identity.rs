@@ -6,8 +6,9 @@
 //! requires (it only leaves `EQ` on non-atoms *unspecified*, not `false`),
 //! and diverged from ordinary Lisp practice where `(eq x x)` is true for the
 //! same cons cell. This suite pins down the corrected behavior: `EQ` on cons
-//! cells is pointer identity of the underlying `Shared`/`Rc` allocation, and
-//! every other `EQ` rule (Part IV of KERNEL.md) is unchanged.
+//! cells is pointer identity of the underlying `Shared`/`Rc` allocation.
+//! Since issue #816, `EQ` is identity for every heap value (strings included),
+//! and by value only for immediates (issue #816's atom rules).
 
 use lamedh::{self, Shared, environment::Environment, eval_line};
 
@@ -72,10 +73,10 @@ fn eq_nil_identity_unaffected() {
 }
 
 #[test]
-fn eq_atom_semantics_untouched() {
+fn eq_atom_semantics() {
     let env = env_with_stdlib();
-    // Fixnums, floats, characters, and strings still compare by value, not
-    // identity of allocation.
+    // Fixnums, floats and characters still compare by value, not identity of
+    // allocation; strings are heap values and compare by identity (#816).
     assert_eq!(eval_line("(eq 100000 100000)", &env), "T");
     assert_eq!(eval_line("(eq 5 5)", &env), "T");
     assert_eq!(eval_line("(eq 5 6)", &env), "()");
@@ -88,9 +89,11 @@ fn eq_atom_semantics_untouched() {
     assert_eq!(eval_line("(eq 1.5 1.5)", &env), "T");
     assert_eq!(eval_line("(eq (/ 0.0 0.0) (/ 0.0 0.0))", &env), "T");
     assert_eq!(eval_line("(eq 0.0 -0.0)", &env), "T");
-    // Characters and strings by value.
+    // Characters by value; strings by identity since #816: the same string
+    // object is EQ to itself, an equal but separately allocated one is not.
     assert_eq!(eval_line("(eq 'a' 'a')", &env), "T");
-    assert_eq!(eval_line("(eq \"ab\" (concat \"a\" \"b\"))", &env), "T");
+    assert_eq!(eval_line("(let ((s \"ab\")) (eq s s))", &env), "T");
+    assert_eq!(eval_line("(eq \"ab\" (concat \"a\" \"b\"))", &env), "()");
     assert_eq!(eval_line("(eq \"ab\" \"ac\")", &env), "()");
     // Symbols: interned, so identity of the interned symbol object; two
     // reads of the same name are the same symbol.

@@ -1750,10 +1750,15 @@ pub enum LispVal {
     /// it is shared rather than boxed: every call site that resolves a
     /// function name clones the `LispVal`, and a refcount bump replaces the
     /// deep copy (params `Vec<String>`, body box, id vectors) a `Box` paid on
-    /// every call. `Fexpr`/`Macro`/`Vau` stay boxed (not on the call path).
+    /// every call. `Macro`/`Vau` are `Shared` for the same identity reason as
+    /// `Fexpr` (issue #816).
     Lambda(Shared<Lambda>),
     /// A fexpr (unevaluated-argument function).  See [`Fexpr`].
-    Fexpr(Box<Fexpr>),
+    ///
+    /// `Shared`, not `Box` (issue #816): a clone is a new object under `Box`,
+    /// so two names for one fexpr would stop being `EQ`; with `Shared` the
+    /// handle is shared and `EQ` is pointer identity, like `Macro`/`Vau`.
+    Fexpr(Shared<Fexpr>),
     /// A macro (code-returning function).  See [`Macro`].
     ///
     /// `Shared`, not `Box` (issue #460): a compiled call site keeps its
@@ -3595,6 +3600,57 @@ impl PartialEq for LispVal {
 }
 
 impl Eq for LispVal {}
+
+/// The `EQ` relation (issue #816): identity. Every heap value — cons, string,
+/// array, hash table, record/struct, error, closure, macro, fexpr, operative,
+/// wrapped/unwrapped, code, native, environment, extension, port, net handle,
+/// child handle, channel — is `EQ` only to itself (pointer identity of the
+/// `Shared`/`Arc` allocation). Immediates — integer, float, float32, char,
+/// symbol (interned, so pointer identity is value identity), NIL, builtin —
+/// compare by value; floats keep the `lisp_float_eq` carve-outs (NaN is `EQ` to
+/// NaN, 0.0 to -0.0).
+///
+/// This is deliberately NOT `PartialEq for LispVal`: that impl is `EQUAL` and
+/// the hash-table/`catch` relation, and stays structural. The match on the
+/// first value lists every variant, so adding a variant to `LispVal` is a
+/// compile error here until its `EQ` semantics are decided.
+pub fn lisp_eq(a: &LispVal, b: &LispVal) -> bool {
+    match a {
+        LispVal::Symbol(x) => matches!(b, LispVal::Symbol(y) if Shared::ptr_eq(x, y)),
+        LispVal::Number(x) => matches!(b, LispVal::Number(y) if x == y),
+        LispVal::Char(x) => matches!(b, LispVal::Char(y) if x == y),
+        LispVal::Float(x) => matches!(b, LispVal::Float(y) if lisp_float_eq(*x, *y)),
+        LispVal::Float32(x) => {
+            matches!(b, LispVal::Float32(y) if lisp_float_eq(f64::from(*x), f64::from(*y)))
+        }
+        LispVal::String(x) => matches!(b, LispVal::String(y) if Shared::ptr_eq(x, y)),
+        LispVal::Builtin(x) => matches!(b, LispVal::Builtin(y) if x == y),
+        LispVal::Lambda(x) => matches!(b, LispVal::Lambda(y) if Shared::ptr_eq(x, y)),
+        LispVal::Fexpr(x) => matches!(b, LispVal::Fexpr(y) if Shared::ptr_eq(x, y)),
+        LispVal::Macro(x) => matches!(b, LispVal::Macro(y) if Shared::ptr_eq(x, y)),
+        LispVal::Vau(x) => matches!(b, LispVal::Vau(y) if Shared::ptr_eq(x, y)),
+        LispVal::Wrapped(x) => matches!(b, LispVal::Wrapped(y) if Shared::ptr_eq(x, y)),
+        LispVal::Unwrapped(x) => matches!(b, LispVal::Unwrapped(y) if Shared::ptr_eq(x, y)),
+        LispVal::Code(x) => matches!(b, LispVal::Code(y) if Shared::ptr_eq(x, y)),
+        LispVal::Cons(x) => matches!(b, LispVal::Cons(y) if Shared::ptr_eq(x, y)),
+        LispVal::Nil => matches!(b, LispVal::Nil),
+        LispVal::HashTable(x) => matches!(b, LispVal::HashTable(y) if Shared::ptr_eq(x, y)),
+        LispVal::Native(x) => matches!(b, LispVal::Native(y) if Shared::ptr_eq(x, y)),
+        LispVal::Environment(x) => {
+            matches!(b, LispVal::Environment(y) if Shared::ptr_eq(x, y))
+        }
+        LispVal::Array(x) => matches!(b, LispVal::Array(y) if Shared::ptr_eq(x, y)),
+        LispVal::TypedArray(x) => matches!(b, LispVal::TypedArray(y) if Shared::ptr_eq(x, y)),
+        LispVal::Struct(x) => matches!(b, LispVal::Struct(y) if Shared::ptr_eq(x, y)),
+        LispVal::Extension(x) => matches!(b, LispVal::Extension(y) if Shared::ptr_eq(x, y)),
+        LispVal::Error(x) => matches!(b, LispVal::Error(y) if Shared::ptr_eq(x, y)),
+        LispVal::Port(x) => matches!(b, LispVal::Port(y) if Shared::ptr_eq(x, y)),
+        LispVal::NetHandle(x) => matches!(b, LispVal::NetHandle(y) if Shared::ptr_eq(x, y)),
+        LispVal::OsChild(x) => matches!(b, LispVal::OsChild(y) if Shared::ptr_eq(x, y)),
+        #[cfg(feature = "concurrency")]
+        LispVal::Channel(x) => matches!(b, LispVal::Channel(y) if std::sync::Arc::ptr_eq(x, y)),
+    }
+}
 
 impl Hash for LispVal {
     fn hash<H: Hasher>(&self, state: &mut H) {

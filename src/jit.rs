@@ -96,6 +96,7 @@ pub use self::runtime::{
     DEFAULT_TYPED_CALL_DEPTH_LIMIT, FUEL_EXHAUSTED, TraceStep, core_node_count,
     last_call_arena_peak_words, set_typed_call_depth_limit, typed_call_depth_limit, verify_core,
 };
+pub(crate) use self::types::mentions_struct;
 pub use self::types::{
     Analysis, BinOp, CmpOp, Core, EnteredResult, JitEntry, JitFailure, JitFlags, NumKind,
     StructDef, Tier, Ty, Value, WritebackResult, elem_ty_matches, float_powi, is_compileable,

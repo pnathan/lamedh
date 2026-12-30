@@ -159,10 +159,10 @@ NIL). (make-list 3 :initial-element 0) is (0 0 0)."
 ;; --- identity and types --------------------------------------------------------
 
 (defun eql (a b)
-  "CL EQL. Lamedh's EQ already compares numbers by type and value (so
-(eq 1 1) is T and (eq 1 1.0) is NIL) and characters by value, which is
-exactly what EQL adds over CL's EQ -- so EQL is EQ. One divergence from CL
-is inherited from EQ: equal strings are EQ here."
+  "CL EQL. Lamedh's EQ is identity: heap values compare by pointer, and
+immediates (numbers, floats, chars, symbols, NIL, builtins) by value, so
+(eq 1 1) is T and (eq 1 1.0) is NIL -- exactly what EQL adds over CL's
+EQ -- making EQL the same relation as EQ (issue #816)."
   (eq a b))
 
 (defun type-of (x)

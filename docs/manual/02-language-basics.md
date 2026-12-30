@@ -275,7 +275,8 @@ rationale.
 ## 2.6 Predicates and Equality
 
 `eq` is identity comparison — for symbols and small immediates it's exact and
-cheap, but two structurally identical lists built separately are not `eq`.
+cheap, but two structurally identical lists, or two equal strings, built
+separately are not `eq`.
 `equal` compares structurally, recursing through conses:
 
 ```lisp

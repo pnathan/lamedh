@@ -515,47 +515,29 @@ returns a `Char`'s code, or for a non-empty string the full code point of
 its **first** character (which may exceed 255; the empty string is an
 error); `(code-char n)` returns a **one-character string**, not a `Char`.
 
-**`EQ` on cons cells is pointer/identity comparison of the underlying
-allocation** (resolved by issue #454; formerly a hard-coded, unconditional
-`NIL` whenever either argument was a cons cell — including comparing a
-cons cell against itself — justified by a misreading of the Lisp 1.5
-manual's silence on non-atoms as a mandate that `EQ` on non-atoms be
-`false`; that was a stronger and more surprising restriction than the
-manual actually requires, and diverged from every Lisp since, where `EQ`
-on lists is pointer identity and `(eq x x)` for the same actual cons cell
-is true). **This is now a MUST-match rule, not host latitude:**
-`(let ((x (cons 1 2))) (eq x x))` is `T`; `(eq (cons 1 2) (cons 1 2))` is
-`NIL` for two separately allocated, even structurally-identical, cons
-cells; aliasing an existing cons cell through a second binding, or
-reaching it via a different path (e.g. `(cdr (cons 0 x))` when `x` is a
-cons), is `T` because it is the same underlying allocation. In the Rust
-reference (`src/evaluator/builtins_core.rs`, `BuiltinFunc::Eq`) this
-compares the `car` and `cdr` fields' `Shared`/`Rc` pointers with
-`Shared::ptr_eq`, not the general structural `PartialEq for LispVal`
-relation described below — `cons` always allocates fresh `car`/`cdr`
-cells, and cloning a `LispVal::Cons` only bumps their refcounts, so two
-`Shared` pointers are equal exactly when they denote the same allocation.
-A host on a different representation (e.g. a single boxed pair cell) must
-reproduce the same observable rule: pointer identity of the cons cell
-itself, not of its contents.
+**`EQ` is identity** (#816; for conses since #454). Two values of different
+types are never `EQ`. Within one type:
 
-For every other pair of values, `EQ` is the relation implemented by
-`PartialEq for LispVal` (`src/lib.rs`), which is also the relation used
-by `EQUAL` at the leaves (for atoms; `EQUAL` never asks whether two
-conses are `EQ` to each other — see below), by `CATCH` tag matching
-(Part VI), and by hash table keys (below). Two values of **different
-types are never `EQ`**. Within one type:
-
-- **Fixnum, float, character, string**: value equality. Two freshly
-  computed, unshared values holding the same value **are** `EQ`:
-  `(eq 100000 100000)` is `T`; `(eq "ab" (concat "a" "b"))` is `T`. A host
-  whose native representation boxes or interns these differently must
-  still compare them by value.
-- **Float, specifically**: IEEE `==` **plus** an explicit carve-out that
-  `NaN` is `EQ` to `NaN` (`lisp_float_eq`). Consequently `(eq 0.0 -0.0)`
-  is `T` (IEEE says they are equal) and `(eq (/ 0.0 0.0) (/ 0.0 0.0))` is
-  `T` (the carve-out). A host must reproduce both, not delegate to its
-  language's native float comparison unmodified.
+- **Heap values: the same object.** This covers conses, strings, arrays,
+  typed arrays, hash tables, records, condition values, closures, macros,
+  fexprs, operatives, the results of `WRAP` and `UNWRAP`, environments,
+  host-registered functions and opaque host handles. `(let ((x (cons 1 2)))
+  (eq x x))` is `T`, and so is `(eq (cdr (cons 0 x)) x)`: the way an object is
+  reached does not matter. Two objects with the same content are not `EQ`:
+  `(eq (cons 1 2) (cons 1 2))`, `(eq "ab" (concat "a" "b"))`,
+  `(eq (make-error "m" nil) (make-error "m" nil))` and
+  `(eq (lambda (x) x) (lambda (x) x))` are `NIL`. This is not host latitude: a
+  host must neither copy an object where the program can compare it with the
+  original, nor merge two objects with the same content.
+- **Quoted literals.** Each literal that the reader reads is one object, and
+  every evaluation of it returns that object. With `(defun f () '("ab"))`,
+  `(eq (f) (f))` is `T`.
+- **Fixnums and characters**: the same value. `(eq 100000 100000)` is `T`,
+  however a host represents them.
+- **Floats**: IEEE `==`, except that `NaN` is `EQ` to `NaN`
+  (`lisp_float_eq`). So `(eq 0.0 -0.0)` and `(eq (/ 0.0 0.0) (/ 0.0 0.0))` are
+  both `T`. A host must reproduce both, not delegate to its language's native
+  float comparison unmodified.
 - **Symbol**: identity of the interned symbol object. Because the reader
   interns, two reads of the same name in the same symbol table denote the
   same object. Note that `(make-environment)` with no arguments creates a
@@ -566,41 +548,36 @@ types are never `EQ`**. Within one type:
   form carries the outer symbol object into `e`.
 - **`Nil`**: always `EQ` to `Nil`.
 - **Builtin**: two references to the same primitive operation are `EQ`
-  (`(eq car (function car))` is `T`); a host-registered native function
-  compares by identity.
-- **Closures (`LAMBDA`), macros, fexprs, and `VAU` operatives**: equal
-  when their parameter lists (including the rest parameter, if any) and
-  bodies are `EQUAL` as data **and** their captured environments are the
-  identical environment object. This means `(eq (lambda (x) x)
-  (lambda (x) x))` is `T` when both are constructed in the same
-  environment, and `NIL` when constructed in different call frames.
-- **Hash tables, arrays, typed arrays, environments, and every opaque
-  host handle** (ports, network handles, process handles): identity.
-  Two separately constructed, content-identical tables or arrays are
-  never `EQ` or `EQUAL`; `(let ((h (make-hash-table))) (eq h h))` is `T`.
-  See Part XI's `hash-code` for the corresponding kernel primitive that
-  exposes this identity as an inspectable, hashable value.
-- **Records** (`#S(...)` values, `DEFRECORD` instances): structural — same
-  brand name **and** fields pairwise `EQ`-or-`EQUAL` (the recursive
-  relation). `(eq #S(p 1) #S(p 1))` is `T`; `(equal #S(p 1) #S(q 1))` is
-  `NIL`. Records are value types for equality even though they are
-  compound; a host must not compare them by identity.
-- **Condition values** (`make-error`): structural on message string and
-  data payload, like records.
+  (`(eq car (function car))` is `T`).
 
-**`EQUAL` is deep structural equality**, and in the reference it is
-library code (`lib/04-predicates.lisp`): `(equal a b)` is `(eq a b)` when
-`a` is an atom (anything that is not a cons), `NIL` when `a` is a cons and
-`b` is not, and otherwise the conjunction of `(equal (car a) (car b))` and
-`(equal (cdr a) (cdr b))`. It never asks whether two conses are `EQ` to
-each other, so two structurally identical but separately allocated lists
-are `EQUAL` even though (since issue #454) they are not `EQ` — the two
-relations coincide only when the same cons cell is compared to itself.
-`EQUAL` on any pair of non-cons values is
-therefore exactly `EQ` on them, including identity for hash tables and
-arrays and structure for records. **`EQUAL` performs no numeric
-contagion**: `(equal 5 5.0)` is `NIL`, `(equal 'a' 97)` is `NIL`. A host
-must not "helpfully" make them true.
+In the reference this is `lisp_eq` (`src/lib.rs`). The library's `EQL` is the
+same relation, because `EQ` already compares numbers and characters by type and
+value.
+
+**`EQUAL` compares by content.** In the reference it is library code
+(`lib/04-predicates.lisp`). Two conses are `EQUAL` when their `CAR`s and their
+`CDR`s are; a cons is never `EQUAL` to an atom. Two atoms are `EQUAL` when they
+are `EQ`, or when they are
+
+- strings with the same characters;
+- records with the same brand name and pairwise `EQUAL` fields: `(equal #S(p 1)
+  #S(q 1))` is `NIL`;
+- condition values with the same message and `EQUAL` data;
+- closures, macros, fexprs or operatives with the same parameter list, bodies
+  that are `EQUAL` as data, and the identical captured environment, or `WRAP`
+  or `UNWRAP` of two such values.
+
+Hash tables, arrays, typed arrays, environments and opaque host handles are
+`EQUAL` only when they are `EQ`; a host extension type defines its own content
+relation. See Part XI's `hash-code` for the kernel
+primitive that agrees with `EQUAL`. **`EQUAL` performs no numeric contagion**:
+`(equal 5 5.0)` is `NIL`, `(equal 'a' 97)` is `NIL`. A host must not "helpfully"
+make them true.
+
+In the reference, `EQUAL` on atoms is the builtin `$atom-equal`, which is
+`PartialEq for LispVal` (`src/lib.rs`). `CATCH` tags (Part VI) and hash table
+keys (below) use that relation too, not `EQ`: `EQ` becoming identity did not
+change them.
 
 **Hash tables, arrays, typed arrays, and environments each have a
 specific, closed contract**, stated here so that a program which runs on
@@ -610,8 +587,8 @@ has slightly different key-equality or element-type rules:
 - **Hash table.** `(make-hash-table)` takes **no arguments**; there is no
   `:test` and no way to choose a key-equality policy. Keys and values are
   unconstrained (any type, including hash tables, arrays, closures, and
-  `Nil` as a key), and one table may mix key types. Key equality is the
-  recursive `EQ`/`EQUAL` relation above (the reference stores keys in a
+  `Nil` as a key), and one table may mix key types. Key equality is
+  `EQUAL` (the reference stores keys in a
   `HashMap<LispVal, LispVal>` whose `Eq` is `PartialEq for LispVal` and
   whose `Hash` is consistent with it): a fresh `(cons 1 2)` finds a key
   stored as `(cons 1 2)`; `1` and `1.0` are **distinct** keys; `0.0` and

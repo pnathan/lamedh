@@ -2447,6 +2447,8 @@ impl Jit {
             pending_error: RefCell::new(None),
             boxed: RefCell::new(Vec::new()),
             lists: super::runtime::ListSideCell::new(),
+            structs: super::runtime::StructSideCell::new(),
+            struct_origins: Cell::new(false),
             cell_top: Cell::new(0),
             cell_end: Cell::new(0),
             metered: crate::evaluator::core::kernel_fuel_remaining().is_some(),
@@ -2682,6 +2684,17 @@ impl Jit {
         // copies them out), so it is created up front and dropped only at
         // return.
         let ctx = self.ctx();
+        // Issue #816: record struct origins only when this call can hand a
+        // struct back — its return type mentions one, or one of its array
+        // parameters' elements does (those are read back on write-back).
+        // Decided once per function, so a call that takes a struct but
+        // cannot give one back pays nothing for origin tracking.
+        ctx.struct_origins.set(
+            super::types::mentions_struct(&f.ret.borrow())
+                || params
+                    .iter()
+                    .any(|(_, t)| matches!(t, Ty::Array(e) if super::types::mentions_struct(e))),
+        );
         let mut words = Vec::with_capacity(args.len());
         let mut tys = Vec::with_capacity(args.len());
         for (i, (a, (_, ty))) in args.iter().zip(params.iter()).enumerate() {
@@ -2749,7 +2762,7 @@ impl Jit {
                 let mutates = (0..words.len())
                     .filter(|&k| k == i || (alias_of(k) == Some(i) && words[k] == *w))
                     .any(|k| may_mutate.get(k).copied().unwrap_or(true));
-                (is_flat_scalar_array(ty) && mutates).then(|| Value::from_word(*w, ty, &ctx))
+                (is_writeback_array(ty) && mutates).then(|| Value::from_word(*w, ty, &ctx))
             })
             .collect();
         if let Some(message) = failed {
@@ -2798,27 +2811,32 @@ impl Jit {
             // What the body stored before it failed stands.
             JitEntry::Entered(Err(f)) => (Err(f.message), f.updated),
         };
-        for (orig, upd) in args.iter().zip(updated) {
+        for (i, (orig, upd)) in args.iter().zip(updated).enumerate() {
             if let (LispVal::Array(rc), Some(Value::Array(items))) = (orig, upd) {
-                // Every item here is scalar (`is_flat_scalar_array` excludes
-                // nested compounds), so this doesn't need a `Ty` to
-                // disambiguate the char-array-as-string case the way
-                // `value_to_lispval`'s `Value::Array` arm does.
+                // Scalar elements map directly (a char array written back
+                // into a genuine `LispVal::Array` keeps its chars, unlike
+                // `value_to_lispval`'s string case); struct elements go
+                // through `value_to_lispval` so a copied-in record maps
+                // back to the caller's own object (issue #816).
+                let elem = match &ptys[i] {
+                    Ty::Array(e) => &**e,
+                    _ => &Ty::Any,
+                };
                 let new_items: Vec<LispVal> = items
-                    .into_iter()
+                    .iter()
                     .map(|it| match it {
-                        Value::Int(n) => LispVal::Number(n),
-                        Value::Float(f) => LispVal::Float(f),
-                        Value::Float32(f) => LispVal::Float32(f),
-                        Value::Bool(b) => LispVal::Number(b as i64),
-                        Value::Char(b) => LispVal::Char(b),
+                        Value::Int(n) => LispVal::Number(*n),
+                        Value::Float(f) => LispVal::Float(*f),
+                        Value::Float32(f) => LispVal::Float32(*f),
+                        Value::Bool(b) => LispVal::Number(*b as i64),
+                        Value::Char(b) => LispVal::Char(*b),
+                        Value::Struct { .. } => value_to_lispval(it, elem),
                         Value::Array(_)
-                        | Value::Struct(_)
                         | Value::TypedArray(_)
                         | Value::Boxed(_)
                         | Value::List { .. }
                         | Value::Pair(_, _) => {
-                            unreachable!("flat scalar array write-back produced a compound element")
+                            unreachable!("write-back produced an unsupported compound element")
                         }
                     })
                     .collect();
@@ -2865,6 +2883,13 @@ impl Jit {
             return Err(crate::arity_message(name, params.len(), false, args.len()));
         }
         let ctx = self.ctx();
+        // Issue #816: same per-function origin decision as the membrane.
+        ctx.struct_origins.set(
+            super::types::mentions_struct(&f.ret.borrow())
+                || params
+                    .iter()
+                    .any(|(_, t)| matches!(t, Ty::Array(e) if super::types::mentions_struct(e))),
+        );
         let mut frame = vec![0u64; f.slots.get()];
         for (i, (a, (_, ty))) in args.iter().zip(params.iter()).enumerate() {
             frame[i] = a.to_word(ty, &ctx)?;
