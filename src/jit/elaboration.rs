@@ -2129,15 +2129,20 @@ impl Cx<'_> {
             }
             return Ok((Core::LitI(0), shared.unwrap_or(Ty::Any)));
         }
-        // Resolved: select by shape, then unify against the instance.
-        for inst in instances {
-            let shape_ok = match &inst.ty {
-                Ty::Fn(ps, _) if ps.len() > d => Self::instance_shape_matches(&ps[d], &w),
-                _ => false,
-            };
-            if !shape_ok {
-                continue;
-            }
+        // Resolved: select by shape, then unify against the instance. An
+        // instance for a type variable stands for the protocol's fallback and
+        // comes last.
+        let dispatch_ty = |inst: &super::infer::Scheme| match &inst.ty {
+            Ty::Fn(ps, _) => ps.get(d).cloned(),
+            _ => None,
+        };
+        let by_shape = instances
+            .iter()
+            .filter(|i| dispatch_ty(i).is_some_and(|p| Self::instance_shape_matches(&p, &w)));
+        let fallback = instances
+            .iter()
+            .filter(|i| matches!(dispatch_ty(i), Some(Ty::Var(_))));
+        for inst in by_shape.chain(fallback) {
             let ty = self.infer.borrow_mut().instantiate(inst);
             let Ty::Fn(ps, ret) = ty else { continue };
             if ps.len() != args.len() {

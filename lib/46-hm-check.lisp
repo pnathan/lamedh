@@ -3113,6 +3113,15 @@ the result even with an unresolved dispatch argument; otherwise ANY."
                       (setq chosen inst)
                       nil))))
           instances)
+    ;; An instance for a type variable stands for the fallback; it comes last.
+    (mapc (lambda (inst)
+            (let ((ty (caddr inst)))
+              (if (and (null chosen) (eq (hm-tag ty) '->)
+                       (> (length (cadr ty)) d)
+                       (hm-tvar-p (nth d (cadr ty))))
+                  (setq chosen inst)
+                  nil)))
+          instances)
     (if (null chosen)
         (error (concat "no `" (princ-to-string name) "` instance for "
                        (hm-type-name w)))

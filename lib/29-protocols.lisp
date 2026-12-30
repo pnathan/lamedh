@@ -34,6 +34,15 @@
 
 (def $protocol-instances (make-hash-table))
 (def $protocol-fallbacks (make-hash-table))
+;; The function each protocol's name was bound to.
+(def $protocol-dispatchers (make-hash-table))
+
+(defun $protocol-bound-p (name)
+  "T when NAME is still bound to the dispatcher that DEFPROTOCOL gave it."
+  (let ((dispatcher (gethash $protocol-dispatchers name))
+        (value (errorset name)))
+    (and dispatcher value (eq dispatcher (car value)))))
+
 ;; Which argument position each protocol dispatches on (default 0).
 ;; Fn-first protocols (the CL convention for HOFs: map, for-each)
 ;; dispatch on 1.
@@ -102,7 +111,11 @@ fn-first protocols like MAP dispatch on 1; the default is 0."
     (sethash $protocol-instances name ())
     (sethash $protocol-dispatch name idx)
     (declare-protocol-dispatch! name idx)
-    (if prior (sethash $protocol-fallbacks name (car prior)) ())
+    ;; A second DEFPROTOCOL keeps the first one's fallback: the dispatcher as
+    ;; its own fallback would never end.
+    (if (and prior (not ($protocol-bound-p name)))
+        (sethash $protocol-fallbacks name (car prior))
+        ())
     (set name
          (lambda (&rest args)
            (let* ((table (gethash $protocol-instances name))
@@ -115,6 +128,7 @@ fn-first protocols like MAP dispatch on 1; the default is 0."
                 (apply (gethash $protocol-fallbacks name) args))
                (t (error (concat "no " (princ-to-string name)
                                  " instance for " (princ-to-string key))))))))
+    (sethash $protocol-dispatchers name (car (errorset name)))
     (putp name "condense.kind" 'protocol)
     name))
 
@@ -138,7 +152,9 @@ becomes an ordinary (compilable) function."
          ;; Type variables: any bare lowercase symbol in the types that is
          ;; not a known type word becomes a FORALL variable.
          (vars ($instance-collect-vars (cons result-ty argtys) ())))
-    (if (has-key-p $protocol-instances name)
+    ;; A program may have bound the name to its own function since; that
+    ;; function becomes the fallback, as for a name that is not a protocol yet.
+    (if ($protocol-bound-p name)
         ()
         (eval (list 'defprotocol name) e))
     ;; The implementation: an ordinary defun (one-door compiled when
@@ -302,6 +318,36 @@ immutable strings and atoms. Extend with DEFINSTANCE.")
 (definstance copy ((arr (array a))) (array a) (array-copy* arr))
 (definstance copy ((s string)) string s)
 (definstance copy ((h hash)) any (copy-hash* h))
+
+;;; ---- conditions -------------------------------------------------------------
+;;;
+;;; What a handler asks of a condition.  A record signalled by (error record)
+;;; is a condition; an instance says what its message, data and report are.
+;;; Without one the message is the printed record and the data the record
+;;; itself, as for the kernel's error-message and error-data.  There are no
+;;; condition classes: a group of conditions is a protocol, and handler-case
+;;; accepts its name as a clause head.
+;;;
+;;; The DECLARE-INSTANCE! forms tell the checker that the fallback takes every
+;;; type; without them one instance makes a call on another type an error.
+
+(defun condition-message (c) (error-message c))
+(defprotocol condition-message
+  "The message of condition C, a string. Extend with DEFINSTANCE for your
+own condition records.")
+(declare-instance! 'condition-message '(forall (a) (-> (a) string)))
+
+(defun condition-data (c) (error-data c))
+(defprotocol condition-data
+  "The data of condition C: the second argument of ERROR, or the record that
+was signalled. Extend with DEFINSTANCE.")
+(declare-instance! 'condition-data '(forall (a) (-> (a) any)))
+
+(defun condition-report (c) (condition-message c))
+(defprotocol condition-report
+  "Text about condition C for a person to read; its message unless an
+instance says otherwise. Extend with DEFINSTANCE.")
+(declare-instance! 'condition-report '(forall (a) (-> (a) string)))
 
 ;;; ---- conformance: implements! over protocols ---------------------------------
 ;;;
