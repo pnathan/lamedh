@@ -324,13 +324,17 @@ impl IntConvKind {
     }
 }
 
+/// The middle of the message of an out-of-range `to-T`, by which the error of
+/// compiled code gets its class.
+pub(crate) const OUT_OF_RANGE: &str = " is out of range for ";
+
 /// Convert an exact integer `v` to `target` under `kind`. `Err` is the
 /// out-of-range message for `To` (it names the type and its range).
 pub fn convert_int(kind: IntConvKind, target: IntConvTarget, v: i128) -> Result<LispVal, String> {
     let (lo, hi) = (target.min(), target.max());
     match kind {
         IntConvKind::To if !target.contains(v) => Err(format!(
-            "TO-{0}: {v} is out of range for {0} ({lo}..={hi})",
+            "TO-{0}: {v}{OUT_OF_RANGE}{0} ({lo}..={hi})",
             target.suffix().to_uppercase()
         )),
         IntConvKind::To | IntConvKind::Wrap => Ok(target.value(v)),

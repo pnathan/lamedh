@@ -852,6 +852,9 @@ fn compiled_error(e: String) -> LispError {
             return LispError::native(*class, e);
         }
     }
+    if e.starts_with("TO-") && e.contains(crate::sized::OUT_OF_RANGE) {
+        return LispError::native(RangeError, e);
+    }
     // These two follow the name of the operation.
     if let Some(name) = e.find(": ")
         && [crate::jit::NOT_ARRAY_FIRST, crate::jit::NOT_ARRAY_ARG]
