@@ -625,8 +625,8 @@ has slightly different key-equality or element-type rules:
   `elem-type` must be one of the symbols `INT64`, `FLOAT64`, `S8`, `U8`,
   `S16`, `U16`, `S32`, `U32`, `S64` (the same type as `INT64`) or `U64`
   (case folded by the reader, so `'int64` works); any other symbol or a
-  non-symbol is an error. A host may accept more element types (the
-  reference has `FLOAT32`). Slots are initialized to the zero of the type.
+  non-symbol is an error. (The reference also accepts `FLOAT32`, which is not
+  part of this specification.) Slots are initialized to the zero of the type.
   `fetch`, `store`, and `array-length*` accept typed arrays with the same
   index rules as `array`. Storage is type-checked per slot by a rule
   **narrower than Part V's arithmetic coercion**: an `INT64` array
@@ -784,9 +784,10 @@ else. `numberp` and `fixp` are true of them.
   `< > <= >= = /=`, `logand`, `logior`, `logxor`, `min` and `max` take
   operands of one declared width, whose type is the type of the result. A
   `Number` among them takes that type; if it is out of range the call is a
-  `range-error`, except in a comparison, which compares the values:
-  `(+ 250u8 1)` is `251u8`, `(+ 1u8 300)` is an error, `(= 1u8 300)` is
-  `NIL`. Two different widths, or a declared width beside a `Float` or a
+  `range-error`: `(+ 250u8 1)` is `251u8`, `(+ 1u8 300)` is an error. A
+  comparison compares the values instead, so `(= 1u8 300)` is `NIL`; `min` and
+  `max` do too, and only a `Number` that is the result must fit: `(min 1u8
+  300)` is `1u8`, `(max 1u8 300)` is a `range-error`. Two different widths, or a declared width beside a `Float` or a
   `Char`, are a `type-error`. There is no other implicit conversion.
 - **Overflow** wraps modulo 2 to the power of the width **and sets the
   `OVERFLOW` flag**, for every width as for `Number`, and at every step of a
@@ -804,8 +805,9 @@ else. `numberp` and `fixp` are true of them.
 - `zerop`, `plusp`, `minusp`, `evenp`, `oddp`, `1+`, `1-` and `abs` accept
   every width. `(float x)` is the nearest `Float`. `sqrt`, `expt`, `gcd`,
   `lcm`, `floor` and the other functions of this Part accept only the types
-  they name above, and so do the operations that take an index, a size or a
-  character code: an integer of a declared width there is an error.
+  they name above: an integer of a declared width there is an error. So it is
+  as the index or the size of an array (`fetch`, `store`, `array`,
+  `typed-array`) and as a character code (`code-char`).
 - **Conversions** are named. For each of the eight types `T`, `(to-T x)` is
   `x` as that type, or a `range-error` if it does not fit; `(wrap-T x)`
   keeps the low bits; `(saturate-T x)` is the nearest value of the type.
@@ -815,13 +817,15 @@ else. `numberp` and `fixp` are true of them.
   type and value only: `(equal 5u8 5)` is `NIL`, and they are different
   hash-table keys. `equalp` compares the numbers: `(equalp 5u8 5)` is `T`.
 - **Declarations.** In a type annotation the names above are the types. A
-  parameter of a declared width accepts a value of exactly that type. A host
-  that compiles a typed function keeps the rules above: the same value, error
-  and flag as without the annotation.
+  parameter of a compiled function that has a declared width accepts a value
+  of exactly that type, not a `Number`. For such arguments a compiled function
+  gives the same value, error and flag as the interpreted one.
 
 **A host lacking a width must refuse a program that uses it**: the literal is
 a parse error, the conversion functions and the type name are unbound or
 unknown. It must not substitute another width, wider or not.
+This does not make the host conformant; it keeps a partial host from giving
+wrong results.
 
 ## Part VI — Evaluation model
 
