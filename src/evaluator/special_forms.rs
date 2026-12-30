@@ -649,6 +649,8 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
         | LispVal::Char(_)
         | LispVal::Float(_)
         | LispVal::Float32(_)
+        | LispVal::Sized(_)
+        | LispVal::U64(_)
         | LispVal::String(_)
         | LispVal::Builtin(_)
         | LispVal::Lambda(_)

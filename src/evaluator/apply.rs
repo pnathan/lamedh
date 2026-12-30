@@ -398,9 +398,11 @@ fn apply_unpriced(
                     ));
                 }
                 match &args[0] {
-                    LispVal::Number(_) | LispVal::Float(_) | LispVal::Float32(_) => {
-                        Ok(LispVal::Symbol(env.intern_symbol("T")))
-                    }
+                    LispVal::Number(_)
+                    | LispVal::Float(_)
+                    | LispVal::Float32(_)
+                    | LispVal::Sized(_)
+                    | LispVal::U64(_) => Ok(LispVal::Symbol(env.intern_symbol("T"))),
                     _ => Ok(LispVal::Nil),
                 }
             }
@@ -458,6 +460,12 @@ fn apply_unpriced(
             | BuiltinFunc::Logxor
             | BuiltinFunc::Leftshift => apply_bitwise_op(builtin, args, env),
 
+            // Sized integer conversions (issue #821): to-T / wrap-T /
+            // saturate-T / integer-type.
+            BuiltinFunc::IntConvert(_, _) | BuiltinFunc::IntegerType => {
+                super::sized::apply_conv_op(builtin, args, env)
+            }
+
             // Property list functions
             BuiltinFunc::Remprop | BuiltinFunc::Deflist => apply_plist_op(builtin, args, env),
 
@@ -469,7 +477,9 @@ fn apply_unpriced(
                     ));
                 }
                 match &args[0] {
-                    LispVal::Number(_) => Ok(LispVal::Symbol(env.intern_symbol("T"))),
+                    LispVal::Number(_) | LispVal::Sized(_) | LispVal::U64(_) => {
+                        Ok(LispVal::Symbol(env.intern_symbol("T")))
+                    }
                     _ => Ok(LispVal::Nil),
                 }
             }

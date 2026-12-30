@@ -150,6 +150,11 @@ pub(super) fn apply_new_bitwise_ops(
                     "ash requires exactly two arguments".to_string(),
                 ));
             }
+            if args[0].as_sized().is_some() {
+                // A sized value shifts in its own width (issue #821); the
+                // count stays a plain Number.
+                return super::sized::sized_shift(&args[0], &args[1], env, "ASH");
+            }
             if let (LispVal::Number(n), LispVal::Number(shift)) = (&args[0], &args[1]) {
                 if *shift == 0 {
                     Ok(LispVal::Number(*n))
@@ -192,6 +197,9 @@ pub(super) fn apply_new_bitwise_ops(
                     "lognot requires exactly one argument".to_string(),
                 ));
             }
+            if args[0].as_sized().is_some() {
+                return Ok(super::sized::sized_lognot(&args[0]));
+            }
             if let LispVal::Number(n) = &args[0] {
                 Ok(LispVal::Number(!n))
             } else {
@@ -206,6 +214,9 @@ pub(super) fn apply_new_bitwise_ops(
                 return Err(crate::argument_count_error(
                     "rot requires exactly two arguments".to_string(),
                 ));
+            }
+            if args[0].as_sized().is_some() {
+                return super::sized::sized_rot(&args[0], &args[1]);
             }
             if let (LispVal::Number(n), LispVal::Number(count)) = (&args[0], &args[1]) {
                 // rem_euclid on i64 always returns a value in [0, 63]

@@ -1170,7 +1170,7 @@ rejected, exactly as the native codegen path rejects it."
                      (list 'list (hm-fresh state))))
     ((float32p expr) 'float32)
     ((and (numberp expr) (floatp expr)) 'float64)
-    ((numberp expr) 'int64)
+    ((eq (integer-type expr) 's64) 'int64)
     ((stringp expr) (if (hm-codegen-p state) (hm-unsupported-literal expr) 'string))
     ((charp expr) (if (hm-codegen-p state) (hm-unsupported-literal expr) 'char))
     ((symbolp expr) (hm-elab-symbol state tyenv expr))
@@ -1658,7 +1658,7 @@ desugar_branch in src/jit/elaboration.rs."
          (error "`case` needs a key")
          (let* ((k (gensym))
                 (eqk (lambda (d)
-                       (if (and (numberp d) (not (floatp d)))
+                       (if (eq (integer-type d) 's64)
                            (list '= k d)
                            (error "`case`: only integer keys compile"))))
                 (clauses
@@ -1855,7 +1855,7 @@ types as that float."
 (defun hm-int-literal-p (form)
   "An integer LITERAL in source (#530): the only int form coerced to float64.
 Mirrors Cx::int_literal -- no general int->float subtyping."
-  (and (numberp form) (not (floatp form))))
+  (eq (integer-type form) 's64))
 
 (defun hm-unifies-p (state a b)
   "T when A and B unify (extending the substitution); NIL on a clash -- the
@@ -3563,7 +3563,7 @@ any other shift stays interpreted. Mirrors Cx::elab_ash."
             (error "`ash` value must be int64"))
         (let ((k (cadr args)))
           (cond
-            ((not (and (numberp k) (not (floatp k))))
+            ((not (eq (integer-type k) 's64))
              (error "`ash` shift must be a compile-time integer constant to compile"))
             ((and (>= k -63) (<= k 63)) 'int64)
             (t (error (concat "`ash` shift " (princ-to-string k)

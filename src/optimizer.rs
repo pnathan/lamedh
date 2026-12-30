@@ -97,6 +97,8 @@ fn is_total(expr: &LispVal, bound: &[u32]) -> bool {
         | LispVal::Char(_)
         | LispVal::Float(_)
         | LispVal::Float32(_)
+        | LispVal::Sized(_)
+        | LispVal::U64(_)
         | LispVal::String(_)
         | LispVal::Nil => true,
         LispVal::Symbol(s) => {
@@ -262,7 +264,9 @@ fn rewrite(expr: &LispVal, bound: &mut Vec<u32>) -> LispVal {
                     LispVal::Number(_)
                     | LispVal::String(_)
                     | LispVal::Float(_)
-                    | LispVal::Float32(_) => Some(true),
+                    | LispVal::Float32(_)
+                    | LispVal::Sized(_)
+                    | LispVal::U64(_) => Some(true),
                     LispVal::Symbol(sym) if sym.borrow().name == "T" => Some(true),
                     _ => None,
                 };

@@ -69,7 +69,7 @@ class (#815), else its kind."
       ((float32p v) 'float32)
       ((floatp v) 'float64)
       ((charp v) 'char)
-      ((numberp v) 'int64)
+      ((numberp v) (if ($sized-p v) (integer-type v) 'int64))
       ((symbolp v) 'symbol)
       (t 'any))))
 

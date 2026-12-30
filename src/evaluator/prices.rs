@@ -557,6 +557,8 @@ pub(super) fn before(
         | B::Fixp
         | B::Floatp
         | B::Float32p
+        | B::IntConvert(_, _)
+        | B::IntegerType
         | B::Charp
         | B::Symbolp
         | B::Boundp

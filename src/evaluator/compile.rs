@@ -350,6 +350,8 @@ fn compile_inner(form: &LispVal) -> crate::Code {
         | LispVal::Number(_)
         | LispVal::Float(_)
         | LispVal::Float32(_)
+        | LispVal::Sized(_)
+        | LispVal::U64(_)
         | LispVal::String(_)
         | LispVal::Char(_) => Code::Const(form.clone()),
 

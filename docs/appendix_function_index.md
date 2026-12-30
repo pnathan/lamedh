@@ -120,6 +120,7 @@ An alphabetical index of all functions and macros in Lamedh.
 |----------|------|-------------|-----------|
 | `IMPLODE` | Builtin | Char list to symbol | [Strings](functions/strings.md) |
 | `INDEX` | Builtin | String character access | [Strings](functions/strings.md) |
+| `INTEGER-TYPE` | Builtin | Sized-integer type of a value | [Arithmetic](functions/arithmetic.md) |
 | `INTERN` | Builtin | Intern string as symbol | [Strings](functions/strings.md) |
 
 ---
@@ -231,6 +232,7 @@ An alphabetical index of all functions and macros in Lamedh.
 
 | Function | Type | Description | Reference |
 |----------|------|-------------|-----------|
+| `SATURATE-S8` … `SATURATE-U64` | Builtin | Convert integer, clamping to range | [Arithmetic](functions/arithmetic.md) |
 | `SET-BANG` | Builtin | Hash table set | [Hash Tables](functions/hash_tables.md) |
 | `SET-FLAG` | Builtin | Set a flag | [Plists](functions/plists.md) |
 | `STRINGP` | Builtin | Test if string | [Predicates](functions/predicates.md) |
@@ -246,6 +248,15 @@ An alphabetical index of all functions and macros in Lamedh.
 |----------|------|-------------|-----------|
 | `TERPRI` | Builtin | Print newline | [I/O](functions/io.md) |
 | `TIMES` | Builtin | Multiplication | [Arithmetic](functions/arithmetic.md) |
+| `TO-S8` … `TO-U64` | Builtin | Convert integer, error when out of range | [Arithmetic](functions/arithmetic.md) |
+
+---
+
+## W
+
+| Function | Type | Description | Reference |
+|----------|------|-------------|-----------|
+| `WRAP-S8` … `WRAP-U64` | Builtin | Convert integer, keeping low bits | [Arithmetic](functions/arithmetic.md) |
 
 ---
 

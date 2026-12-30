@@ -223,7 +223,7 @@ evaluator's recursion limit."
   (if (string-empty-p s)
       nil
       (let ((n (string->number s)))
-        (if (and (numberp n) (fixp n) (>= n 0))
+        (if (and (eq (integer-type n) 's64) (>= n 0))
             n
             (error (concat "URL:PARSE: invalid port " (prin1-to-string s)))))))
 

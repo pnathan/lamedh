@@ -224,6 +224,23 @@ is B's key list searched, once for all such keys, through a table."
             (setq ok nil))))
     ok))
 
+(defun $equalp-number (a b)
+  "Whether the numbers A and B, of different types, have the same value.
+`=` does this for all but a sized integer (#821) beside one of another width or
+a float, which it refuses: such an integer is compared as a plain one."
+  (cond ((and ($sized-p a) (or (floatp b) ($sized-p b))) ($equalp-sized a b))
+        ((and ($sized-p b) (floatp a)) ($equalp-sized b a))
+        (t (= a b))))
+
+(defun $equalp-sized (a b)
+  "$EQUALP-NUMBER for a sized A and a B of another type, sized or float."
+  (cond ((not (= a (saturate-s64 a)))
+         ;; A u64 above the plain integers. No other width holds it; a float
+         ;; can only be equal to an even one, and then the halves are equal.
+         (and (floatp b) (evenp a) (= (to-s64 (ash a -1)) (/ b 2.0))))
+        ((floatp b) (= (to-s64 a) b))
+        (t (and (= b (saturate-s64 b)) (= (to-s64 a) (to-s64 b))))))
+
 (defun equalp (a b)
   "CL EQUALP (#816): like EQUAL, but numbers of any types compare with =,
 and characters and strings compare ignoring ASCII case only. Two conses
@@ -238,7 +255,10 @@ EQUAL does). Returns T or NIL."
   (cond ((eq a b) t)
         ((consp a) (if (consp b) ($equalp-cdr-loop a b) nil))
         ((consp b) nil)
-        ((numberp a) (if (numberp b) (= a b) nil))
+        ((numberp a)
+         (cond ((not (numberp b)) nil)
+               ((eq (integer-type a) (integer-type b)) (= a b))
+               (t ($equalp-number a b))))
         ((numberp b) nil)
         ((charp a) (if (charp b) ($equalp-char= a b) nil))
         ((charp b) nil)
@@ -271,7 +291,8 @@ Anything else is T."
         ((charp x) 'character)
         ((float32p x) 'float32)
         ((floatp x) 'float)
-        ((numberp x) 'integer)
+        ((eq (integer-type x) 's64) 'integer)
+        ((integer-type x) (integer-type x))
         ((stringp x) 'string)
         ((symbolp x) 'symbol)
         ((record-brand x) (record-brand x))

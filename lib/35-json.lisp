@@ -462,6 +462,14 @@ of the ASCII cases below)."
                     ",\n")
                    "\n" ($json-indent-str level indent) "}"))))))
 
+(defun $json-stringify-sized (v)
+  "The digits of V, an integer of a declared width (#821), without its suffix."
+  (let* ((s (number->string v)) (n (- (string-length s) 2)))
+    (substring s 0 (if (or (equal (substring s n (+ n 1)) "s")
+                           (equal (substring s n (+ n 1)) "u"))
+                       n
+                       (- n 1)))))
+
 (defun $json-stringify-value (v level indent)
   (cond
     ((eq v ':null) "null")
@@ -469,6 +477,7 @@ of the ASCII cases below)."
     ((null v) "false")
     ((stringp v) ($json-stringify-string v))
     ((floatp v) ($json-stringify-float v))
+    (($sized-p v) ($json-stringify-sized v))
     ((numberp v) (number->string v))
     ((hash-table-p v) ($json-stringify-object v level indent))
     ((arrayp v) ($json-stringify-array v level indent))

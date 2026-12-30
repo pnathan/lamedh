@@ -245,6 +245,44 @@ A 64-bit signed integer (`i64`).
 
 Octal notation (Lisp 1.5): `177Q` = 127₁₀.
 
+#### Sized integers of a declared width
+
+Beside the untyped `int64`, Lamedh has integer values of a declared width:
+`s8`, `u8`, `s16`, `u16`, `s32`, `u32` and `u64`. A literal carries its type in
+a suffix, and prints back the same way:
+
+```lisp
+5s32                   ; => 5s32
+-3s8                   ; => -3s8
+255u8                  ; => 255u8
+18446744073709551615u64 ; => 18446744073709551615u64
+5s64                   ; => 5   (s64 is the plain int64)
+```
+
+A literal outside its type's range is a read error naming the type and range
+(`256u8` does not read). Arithmetic between two operands of the same sized
+type gives that type; when the exact result of a step does not fit, it wraps to
+the width and sets the `OVERFLOW` flag (see §19). Division by zero is
+the usual error. A plain integer next to a sized operand takes the sized type
+when it is in range — `(+ 1u8 1)` is `2u8` — and is an error otherwise
+(`(+ 1u8 300)`). Two different sized types, or a sized value and a float or a
+character, are a type error in arithmetic and in the comparisons. `eq`, `eql`,
+`equal` and hash-table keys tell types apart (`1u8` is not `1`); `equalp`
+compares the numbers. Functions with a sized integer in them are not compiled
+yet, and an index or a count is a plain integer. `(to-T n)` signals an error
+when `n` is out of range for `T`, `(wrap-T n)` keeps the low bits and
+`(saturate-T n)` clamps; `(integer-type x)` returns `S8` … `U64`, or `S64`
+for a plain integer, or `()` for a non-integer.
+
+```lisp
+(+ 1u8 1)              ; => 2u8
+(wrap-u8 300)          ; => 44u8
+(saturate-u8 300)      ; => 255u8
+(integer-type 5u8)     ; => U8
+(integer-type 5)       ; => S64
+(to-u8 300)            ; => error: out of range for U8
+```
+
 ### 4.4 Float
 
 A 64-bit IEEE 754 double (`f64`).

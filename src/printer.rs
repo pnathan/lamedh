@@ -14,6 +14,7 @@
 //! | `Number(42)` | `42` |
 //! | `Char(97)` | `'a'` (same escapes as the reader: `\n \t \r \\ \' \0`) |
 //! | `Float(3.0)` | `3.0` (always includes `.`) |
+//! | `Sized(U8 255)` | `255u8` (round-trips; issue #821) |
 //! | `String("hi\n")` | `"hi\n"` (escaped) |
 //! | `Nil` | `()` |
 //! | Proper list `(a b c)` | `(A B C)` |
@@ -290,6 +291,14 @@ fn write_val(out: &mut String, val: &LispVal) {
                     out.push_str(".0");
                 }
                 out.push_str("f0");
+            }
+        }
+        // Sized integers (issue #821) print as their readable literal:
+        // `5s32`, `-3s8`, `255u8`, `18446744073709551615u64`, so the output
+        // round-trips through the reader.
+        LispVal::Sized(_) | LispVal::U64(_) => {
+            if let Some((ty, v)) = val.as_sized() {
+                out.push_str(&format!("{}{}", ty.value_of(v), ty.suffix()));
             }
         }
         LispVal::String(s) => {

@@ -27,3 +27,15 @@
 ;; stdlib calls FLOAT32P from 05-math, 21-cl-compat, 29-protocols and
 ;; 35-json, so give such a host the constant-false predicate.
 (if (boundp 'float32p) nil (defun float32p (x) nil))
+
+;; Integers of a declared width (#821) are optional for a host in the same
+;; way: without them every integer is an S64.
+(if (boundp 'integer-type)
+    nil
+    (defun integer-type (x)
+      (if (and (numberp x) (not (floatp x))) 's64 nil)))
+
+(defun $sized-p (x)
+  "T when X is an integer of a declared width (S8 ... U64) other than S64."
+  (let ((ty (integer-type x)))
+    (if ty (not (eq ty 's64)) nil)))

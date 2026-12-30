@@ -193,7 +193,7 @@ family."
 (defun $parse-integer-whole (s)
   "The strict reading: S as a whole denotes an integer, else NIL."
   (let ((n (string->number s)))
-    (if (and (numberp n) (not (floatp n)))
+    (if (eq (integer-type n) 's64)
         n
         nil)))
 

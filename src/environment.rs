@@ -1690,6 +1690,27 @@ impl Environment {
             "FLOAT32".to_string(),
             LispVal::Builtin(BuiltinFunc::Float32),
         );
+
+        // Sized integer conversions (issue #821): to-T / wrap-T / saturate-T
+        // for T in s8 u8 s16 u16 s32 u32 s64 u64, one parameterized builtin.
+        use crate::sized::{IntConvKind, IntConvTarget};
+        for target in IntConvTarget::ALL {
+            let suffix = target.suffix().to_uppercase();
+            for (name, kind) in [
+                ("TO", IntConvKind::To),
+                ("WRAP", IntConvKind::Wrap),
+                ("SATURATE", IntConvKind::Saturate),
+            ] {
+                env.set(
+                    format!("{name}-{suffix}"),
+                    LispVal::Builtin(BuiltinFunc::IntConvert(kind, target)),
+                );
+            }
+        }
+        env.set(
+            "INTEGER-TYPE".to_string(),
+            LispVal::Builtin(BuiltinFunc::IntegerType),
+        );
         env.set("SIN".to_string(), LispVal::Builtin(BuiltinFunc::Sin));
         env.set("COS".to_string(), LispVal::Builtin(BuiltinFunc::Cos));
         env.set("TAN".to_string(), LispVal::Builtin(BuiltinFunc::Tan));
@@ -5122,6 +5143,8 @@ mod worldfork {
                 | LispVal::Char(_)
                 | LispVal::Float(_)
                 | LispVal::Float32(_)
+                | LispVal::Sized(_)
+                | LispVal::U64(_)
                 | LispVal::String(_)
                 | LispVal::Builtin(_)
                 | LispVal::Nil => Ok(old.clone()),
@@ -5173,6 +5196,8 @@ mod worldfork {
                 LispVal::Char(c) => LispVal::Char(*c),
                 LispVal::Float(f) => LispVal::Float(*f),
                 LispVal::Float32(f) => LispVal::Float32(*f),
+                LispVal::Sized(v) => LispVal::Sized(*v),
+                LispVal::U64(v) => LispVal::U64(*v),
                 LispVal::String(s) => LispVal::String(s.clone()),
                 LispVal::Builtin(b) => LispVal::Builtin(*b),
                 LispVal::Nil => LispVal::Nil,

@@ -583,13 +583,14 @@ BOOL anything (truthiness); CHAR a char or an integer 0..255; BOXED anything;
 other `(array T)` a typed array or an array of fitting elements; a struct
 name a record of that brand."
   (cond
-    ((eq ty 'int64) (and (numberp x) (not (floatp x))))
-    ((eq ty 'float64) (and (numberp x) (not (float32p x))))
+    ((eq ty 'int64) (eq (integer-type x) 's64))
+    ((eq ty 'float64)
+     (and (numberp x) (not (float32p x)) (not ($sized-p x))))
     ((eq ty 'float32) (float32p x))
     ((eq ty 'bool) t)
     ((eq ty 'boxed) t)
     ((member ty '(char u8 byte))
-     (or (charp x) (and (numberp x) (not (floatp x)) (>= x 0) (<= x 255))))
+     (or (charp x) (and (eq (integer-type x) 's64) (>= x 0) (<= x 255))))
     ((and (consp ty) (eq (car ty) 'array))
      (cond
        ((and (stringp x) (member (cadr ty) '(char u8 byte))) t)

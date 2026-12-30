@@ -87,7 +87,8 @@ index J (equal to J itself if CTRL does not start a digit run there)."
 (defun $format-radix-digit (d)
   "One-character string for digit D (0-15): decimal digits render normally,
 10-15 render as uppercase A-F."
-  (if (< d 10) (princ-to-string d) (code-char (+ 55 d))))
+  (let ((d (if ($sized-p d) (to-s64 d) d)))
+    (if (< d 10) (princ-to-string d) (code-char (+ 55 d)))))
 
 (defun $format-radix-acc (n base acc)
   (if (< n base)
@@ -100,9 +101,12 @@ non-integer argument."
   (if (not (fixp x))
       (error (concat "FORMAT: ~b/~o/~x require an integer argument, got "
                       (prin1-to-string x)))
-      (if (< x 0)
-          (concat "-" ($format-radix-acc (- x) base ""))
-          ($format-radix-acc x base ""))))
+      ;; A sized integer (#821) as a plain one, unless it is a u64 above those:
+      ;; (- -128s8) is -128s8.
+      (let ((x (if (and ($sized-p x) (= x (saturate-s64 x))) (to-s64 x) x)))
+        (if (< x 0)
+            (concat "-" ($format-radix-acc (- x) base ""))
+            ($format-radix-acc x base "")))))
 
 (defun $format-fixed-wide (x dig)
   "~,DIGf for an X whose value scaled by 10^DIG does not fit an i64 (any
