@@ -229,10 +229,6 @@ fn deep_data_at_the_end_of_the_stack_does_not_abort() {
     }
 }
 
-/// The same deep recursion inside `(spawn ...)`: the child thread records its
-/// own stack bounds (`note_stack` in the spawn closure), so it fails with
-/// the same catchable error, re-signalled to the parent by `await`.
-#[cfg(feature = "concurrency")]
 /// Comparing two separate deep values where the stack has just run out: the
 /// probe runs in the handlers 1, 20, 400 and 3,000 levels above the failure.
 #[test]
@@ -267,6 +263,10 @@ fn comparing_deep_data_at_the_end_of_the_stack_does_not_abort() {
     }
 }
 
+/// The same deep recursion inside `(spawn ...)`: the child thread records its
+/// own stack bounds (`note_stack` in the spawn closure), so it fails with
+/// the same catchable error, re-signalled to the parent by `await`.
+#[cfg(feature = "concurrency")]
 #[test]
 fn spawn_thread_stack_exhaustion_is_an_error() {
     let program = format!(
