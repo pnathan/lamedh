@@ -22,7 +22,7 @@ an operative, which receives them as they were written. The Skin's own
 operatives that stand for special forms are listed in `Scan.shapes` with the
 operands they evaluate.
 
-Three records mark code. A program cannot make them, since their brands have
+Five records mark code. A program cannot make them, since their brands have
 lower-case letters, and no value of a program contains them unless it is code.
 
 - `site`: one field, an array of seven slots (see `mkSite`).
@@ -30,6 +30,8 @@ lower-case letters, and no value of a program contains them unless it is code.
   with sites. The head decides at run time which it receives.
 - `computed`: one of the Skin's operatives and its operand list. It stands for
   a call whose head is computed.
+- `lambda`: a `lambda` or `vau`: its head, the rest of the form as written, and
+  the rest with sites. `see-source` gives the form as written.
 - `callee`: the name of a head that had no value when the form was scanned,
   and the Skin's operative that signals an error if the head is one of the
   global macros when the call runs.
@@ -39,6 +41,7 @@ namespace Lamedh
 def siteBrand : String := "site"
 def callBrand : String := "call"
 def computedBrand : String := "computed"
+def lambdaBrand : String := "lambda"
 def calleeBrand : String := "callee"
 
 /-- The special forms of the reference (`is_special_form`, `src/environment.rs`)
@@ -319,7 +322,11 @@ def scan (c : Ctx) : Nat → List String → Value → M (Option Value)
       | .sym x =>
         if coreForms.contains x then
           match special s (s.nextFree + 1) (scan c k) bound x rest with
-          | some m => withHead h (← m)
+          | some m =>
+            match x, ← m with
+            | "LAMBDA", some rest' | "VAU", some rest' | "$VAU", some rest' =>
+              some <$> mk (.record lambdaBrand [h, rest, rest'])
+            | _, r => withHead h r
           | none => pure none
         else if bound.contains x then call none
         else
@@ -357,6 +364,98 @@ def scan (c : Ctx) : Nat → List String → Value → M (Option Value)
         | none =>
           if isMacro s h || isOperative s h then pure none
           else withHead h (← walk s (fun _ => scan c k bound) (s.nextFree + 1) 0 rest)
+
+/-- The form `v` as it was written, without the records that a scan put into it;
+`none` if it has none, within depth `k`. -/
+def written (s : Store) : Nat → Value → M (Option Value)
+  | 0, _ => pure none
+  | k + 1, v => do
+    let sub (v : Value) : M Value := return (← written s k v).getD v
+    match v with
+    | .loc l =>
+      match s.cells l with
+      | some (.cons a d) =>
+        let a' ← written s k a
+        let d' ← written s k d
+        if a'.isNone && d'.isNone then pure none
+        else some <$> mk (.cons (a'.getD a) (d'.getD d))
+      | some (.record b vs) =>
+        if b = siteBrand then
+          match vs with
+          | [.loc a] =>
+            match s.cells a with
+            | some (.array _ #[_, _, _, _, form, _, _]) => some <$> sub form
+            | _ => pure none
+          | _ => pure none
+        else if b = callBrand || b = lambdaBrand then
+          match vs with
+          | [h, rest, _] => some <$> mk (.cons (← sub h) (← sub rest))
+          | _ => pure none
+        else if b = computedBrand then
+          match vs with
+          | [_, ops] =>
+            match consOf s ops with
+            | some (h, d) =>
+              match consOf s d with
+              | some (rest, _) => some <$> mk (.cons (← sub h) (← sub rest))
+              | none => pure none
+            | none => pure none
+          | _ => pure none
+        else if b = calleeBrand then pure vs.head?
+        else pure none
+      | _ => pure none
+    | _ => pure none
+
+/-- The parameters `v` in one shape: a list, its tail written `&REST x`, as are
+the lists in it; within depth `k`. -/
+def parameters (s : Store) : Nat → Value → M Value
+  | 0, v => pure v
+  | k + 1, v => do
+    match v with
+    | .nil => pure .nil
+    | .sym x => mkList [.sym "&REST", .sym x]
+    | _ =>
+      match consOf s v with
+      | some (a, d) =>
+        let a' ← if (consOf s a).isSome then parameters s k a else pure a
+        mk (.cons a' (← parameters s k d))
+      | none => pure v
+
+/-- The forms of a body, given as a list: those in it if it is one `progn`. -/
+def bodyForms (s : Store) (forms : Value) : Value :=
+  match consOf s forms with
+  | some (form, .nil) =>
+    match consOf s form with
+    | some (.sym "PROGN", d) => if (listParts s (s.nextFree + 1) d).2 == .nil then d else forms
+    | _ => forms
+  | _ => forms
+
+/-- What `see-source` gives for a function with the operands `ops` of its
+`lambda` or `vau` form: `(head parameters . forms)`. Macros and fexprs with no
+form in the body have the form `()`. -/
+def source (s : Store) (head : String) (ops : Value) : List CodeCell × Value :=
+  let depth := s.nextFree + 1
+  let m : M Value := do
+    let ops := (← written s depth ops).getD ops
+    let st ← get
+    let s := allocCode s st.cells.toList
+    match consOf s ops with
+    | some (ps, forms) =>
+      let ps' ←
+        if head = "VAU" then
+          match consOf s ps with
+          | some (o, e) => do
+            let o' ← if (consOf s o).isSome then parameters s depth o else pure o
+            mk (.cons o' e)
+          | none => pure ps
+        else parameters s depth ps
+      let forms' ←
+        if forms == .nil && (head = "MACRO" || head = "FEXPR") then mkList [.nil]
+        else pure (bodyForms s forms)
+      mk (.cons (.sym head) (← mk (.cons ps' forms')))
+    | none => pure .nil
+  let (v, st) := m.run ⟨s.nextFree, #[], []⟩
+  (st.cells.toList, v)
 
 /-- Element `n` of a list. -/
 def nth (s : Store) : Nat → Value → Value

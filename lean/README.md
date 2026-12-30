@@ -47,8 +47,10 @@ Lamedh programs.
   changes what the Skin does and pays for it. If it puts an operative there,
   that receives the Skin's environment, and with it the means to run without
   paying, so a fuel fence here does not hold a program that sets out to escape
-  it (#1080). Two closures made by separate `lambda` forms with equal text are
-  not `equal`. `hash-code` gives other numbers than Rust (equal values still
+  it (#1080). `see-source`
+  gives a `defun` or `defun*` that Rust compiles as a plain `lambda` with its
+  body spliced; Rust gives the form its compiler recorded, `(defun* ...)` or a
+  `lambda` whose body is one `progn`. `hash-code` gives other numbers than Rust (equal values still
   hash alike); `array-fma!` rounds twice on floats; `defun*` is always an
   interpreted lambda; a `read-string` or `read-all-positioned` parse error has
   no position. A form that asks `read` for a line is evaluated again with it:
@@ -75,7 +77,7 @@ Lamedh programs.
   variable of an environment from `make-environment` costs only the step; a
   call whose operands arm a budget with `kernel-fuel-set!` does not pay for
   its sizes; `defrecord`, `defvariant`, `derive` and `describe` cost a little
-  more or less, because sources and native types are missing here; `require`
+  more or less, because native types are missing here; `require`
   costs a few units more; a `defun` costs up to 20 units less than in Rust
   once the program has redefined a function that `defun` uses. A program that
   has redefined a function that the checker (`lib/46-hm-check.lisp`) uses,

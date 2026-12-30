@@ -240,6 +240,18 @@ def Budget.ofFields : List Value → Budget
     ⟨match l with | .int n => some n.toNat | _ => .none, o != .nil, a.toNat, s != .nil, t, ps⟩
   | _ => .none
 
+/-- The body `t` of a function of a program, made to hold the operands `ops` of
+its `lambda` or `vau` form, for `see-source` and `equal`. The test is a cons, so
+the value is that of `t`, in tail position. -/
+def withSource (ops : Value) (t : Term) : Term := .ite (.lit ops) t (.lit (.sym "source"))
+
+/-- The operands that `withSource` put into the body of a function, if it did:
+inside what binds the dynamic parameters or the names of a parameter tree. -/
+def sourceOf : Term → Option Value
+  | .ite (.lit ops) _ (.lit (.sym "source")) => some ops
+  | .dynbind _ t | .let_ _ t => sourceOf t
+  | _ => none
+
 /-- The two fields of a cons. -/
 def consOf (s : Store) : Value → Option (Value × Value)
   | .loc l =>

@@ -829,14 +829,17 @@
 (def $k-doc-line (lambda (s)
   (let ((doc (getp s "docstring")))
     (if (stringp doc) (concat "  Doc: " doc "\n") ""))))
+;; Is the symbol unbound in E, or bound to what the reference does not have?
+(def $k-unbound-p (lambda (name e)
+  (let ((omitted (gethash $k-omitted name)))
+    (handler-case
+        (let ((v (environment-lookup name e)))
+          (if (eq omitted $k-omitted) t (if omitted (eq omitted v) ())))
+      (error (c) t)))))
 (def $k-describe-text (lambda (arg e)
   (if (symbolp arg)
-      (let ((name (princ-to-string arg))
-            (omitted (gethash $k-omitted arg)))
-        (if (handler-case
-                (let ((v (environment-lookup arg e)))
-                  (if (eq omitted $k-omitted) t (if omitted (eq omitted v) ())))
-              (error (c) t))
+      (let ((name (princ-to-string arg)))
+        (if ($k-unbound-p arg e)
             (concat name " is unbound.\n")
             (let ((v (environment-lookup arg e)))
               (concat name " is " ($k-describe-kind v) ".\n"
@@ -846,3 +849,38 @@
   (if (eq ($k-len args 0) 1) () (error "describe requires exactly one argument"))
   ($write-string ($k-describe-text (car args) e))
   t) :read))
+
+;;; SEE-SOURCE: src/evaluator/introspection.rs, see_source_form. Core keeps the
+;;; operands of a program's LAMBDA and VAU forms; what the Skin defines has none.
+
+(def $k-source-form (lambda (arg e)
+  (let ((form (if (symbolp arg) (getp arg "source-form") ())))
+    (if form form
+        (let ((v (if (symbolp arg)
+                     (if ($k-unbound-p arg e)
+                         (error (concat "see-source: " (princ-to-string arg) " is unbound"))
+                         (environment-lookup arg e))
+                     arg)))
+          (let ((form (if (gethash $k-builtins v) () ($source v))))
+            (if form form
+                (error "see-source: value has no inspectable source (built-in, host-native, typed, or not a function)"))))))))
+;; A list with a list in it takes a line for each element.
+(def $k-proper-p (lambda (x) (if ($k-consp x) ($k-proper-p (cdr x)) ($k-null x))))
+(def $k-tall-p (lambda (x)
+  (if ($k-consp x) (if ($k-consp (car x)) t ($k-tall-p (cdr x))) ())))
+(def $k-form-tree (lambda (form pad)
+  (if (if ($k-consp form) (if ($k-proper-p form) ($k-tall-p form) ()) ())
+      (concat pad "(\n" (apply concat (mapcar (let ((inner (concat pad "  "))) (lambda (x) ($k-form-tree x inner))) form))
+              pad ")\n")
+      (concat pad (prin1-to-string form) "\n"))))
+(def see-source (wrap (vau (args e)
+  (let ((n ($k-len args 0)))
+    (if (if (eq n 1) t (eq n 2)) () (error "see-source takes one or two arguments"))
+    (let ((form ($k-source-form (car args) e)))
+      ($charge ($size 'T form))
+      (if (if (eq n 2) (car (cdr args)) ())
+          (let ((text ($k-form-tree form "")))
+            ($charge ($size 'B text))
+            ($write-string text)
+            t)
+          form)))) :read))

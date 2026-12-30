@@ -30,6 +30,11 @@
   - Lean Lamedh (`lean/`, `skin/`) accepts the same trees, with the same error
     messages, fuel cost and `describe` text. Its `vau` now also refuses `T`, a
     keyword or an `&` word as a parameter, as the reference does.
+  - `see-source` works in Lean Lamedh, for functions, macros, fexprs and `vau`
+    operatives, with the reference's messages, tree layout and fuel cost. It
+    returned `()` for everything. The library that reads sources (the call
+    graph, `pure-p`, `hm-see-type`) now gives the reference's answers there. Two
+    functions written alike in one environment are `equal`.
 
 - **Tier-differential battery under the FUZZ gate (#813).** Test only.
   `tests/brutal_correctness.rs` runs each generated int64 program in 24
