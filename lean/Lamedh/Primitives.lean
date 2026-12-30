@@ -964,7 +964,8 @@ def substringOut (s : Store) (str start : Value) (stop : Option Value) : KOut :=
     | v => .fail s!"SUBSTRING: start must be a non-negative integer, got {errVal s v}" (numberClass v)
 
 /-- What a cell of an array of type `t` holds after `v` is stored: a float
-array takes an integer and converts it. `none` if it does not take `v`. -/
+array takes an integer and converts it, and one of a declared width takes a
+plain integer in its range. `none` if it does not take `v`. -/
 def elemOf : ElemTy → Value → Option Value
   | .any, v => some v
   | .int64, .int x => some (.int x)
@@ -974,7 +975,16 @@ def elemOf : ElemTy → Value → Option Value
   | .float32, .int x => some (.float32 (F32.ofInt x.toInt))
   | .float32, .float x => some (.float32 (F32.narrow x))
   | .float32, .float32 x => some (.float32 x)
+  | .sized t, .sized x => if x.ty = t then some (.sized x) else none
+  | .sized t, .int x => if t.contains x.toInt then some (.sized (t.wrap x.toInt)) else none
   | _, _ => none
+
+/-- The error of a store of `v`, which an array of type `t` does not take. -/
+def storeError (s : Store) (t : ElemTy) (v : Value) : KOut :=
+  match t, v with
+  | .sized w, .int x =>
+    .fail s!"typed array of {t.name}: {x.toInt} is out of range for {w.range}" .range
+  | _, _ => .fail s!"typed array of {t.name}: cannot store {errVal s v}" .type
 
 /-- `(wrap v)` under `view`: `v`'s own applicative when `v` was unwrapped, else
 a new applicative over the operative `v`, if the view admits it. -/
@@ -1459,13 +1469,15 @@ def KPrim.out (p : KPrim) (args : List Value) (s : Store) : KOut :=
       | some (l, t, vs), .int j =>
         if j.toInt < 0 then
           .fail s!"STORE: index must be a non-negative integer, got {errVal s i}" (numberClass i)
-        else if j.toNat < vs.size then
-          match elemOf t v with
-          | some w => .setArray l (vs.setIfInBounds j.toNat w) v
-          | none => .fail s!"typed array of {t.name}: cannot store {errVal s v}" .type
         else
-          let who := if t = .any then "store" else "typed array"
-          .fail s!"{who}: index {j.toNat} out of bounds (length {vs.size})" .range
+          -- What the array does not take is an error before the index is.
+          match elemOf t v with
+          | none => storeError s t v
+          | some w =>
+            if j.toNat < vs.size then .setArray l (vs.setIfInBounds j.toNat w) v
+            else
+              let who := if t = .any then "store" else "typed array"
+              .fail s!"{who}: index {j.toNat} out of bounds (length {vs.size})" .range
       | some _, _ => .fail s!"STORE: index must be a non-negative integer, got {errVal s i}" (numberClass i)
     | _ => .fail "store requires exactly three arguments" .arity
   | .arrayLength =>
@@ -1768,10 +1780,18 @@ def KPrim.out (p : KPrim) (args : List Value) (s : Store) : KOut :=
         .fail s!"TYPED-ARRAY: size must be a non-negative integer, got {errVal s (.int n)}" (numberClass (.int n))
       else
         match t with
-        | "INT64" => .newArray .int64 (Array.replicate n.toNat (.int 0))
+        | "INT64" | "S64" => .newArray .int64 (Array.replicate n.toNat (.int 0))
         | "FLOAT64" => .newArray .float64 (Array.replicate n.toNat (.float (F64.zero false)))
         | "FLOAT32" => .newArray .float32 (Array.replicate n.toNat (.float32 (F32.zero false)))
-        | _ => .fail s!"TYPED-ARRAY: unknown element type '{symbolText t}, expected 'int64, 'float64 or 'float32" .type
+        | _ =>
+          match IntTy.all.find? (·.name == t) with
+          | some w => .newArray (.sized w) (Array.replicate n.toNat (.sized (w.wrap 0)))
+          | none => .fail (s!"TYPED-ARRAY: unknown element type '{symbolText t}', expected 'int64, " ++
+              "'float64, 'float32 or a declared width ('s8 .. 'u64)") .type
+    | [.int n, v] =>
+      if n.toInt < 0 then
+        .fail s!"TYPED-ARRAY: size must be a non-negative integer, got {errVal s (.int n)}" (numberClass (.int n))
+      else .fail s!"TYPED-ARRAY: element type must be a symbol, got {errVal s v}" .type
     | [v, _] => .fail s!"TYPED-ARRAY: size must be a non-negative integer, got {errVal s v}" (numberClass v)
     | _ => .fail "typed-array takes exactly two arguments (n elem-type)" .arity
 
