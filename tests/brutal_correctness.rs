@@ -1018,6 +1018,349 @@ fn untyped_treewalker_matches_jit_on_pure_arithmetic() {
 }
 
 // ===========================================================================
+// Tier-differential configuration matrix (issue #813, item 4).
+//
+// One generated program is run under every tier/configuration axis —
+// definition form (`defun` / `defun*` / `defun-typed`), JIT on/off
+// (`declaim (no-compile ...)`), fuel unarmed/armed (`with-fuel`), and the
+// source optimizer off/on (`optimize`) — and must return the SAME value on
+// every configuration and match the independent Rust oracle. This guards the
+// erasure invariant: a program's result does not depend on whether any part
+// was type-checked, optimized, cached, or compiled.
+//
+// Generated bodies stay on the pure-arithmetic overlap (int64 `+ - *`,
+// comparisons, `if`, plain `let`, calls): the subset every tier shares and
+// currently agrees on, so the battery is green today and catches
+// regressions. `/` and `mod` are excluded on purpose — the typed tiers
+// return 0 on divide-by-zero where the tree-walker signals a condition, a
+// known divergence (an #813 seed) that is a separate fix this battery must
+// not pin as agreement. The OVERFLOW flag is not compared here: it is
+// observable (decision of 2026-12-17) but whether compiled code sets it on
+// wrap is itself an open divergence; only returned values are compared.
+// ===========================================================================
+
+/// The definition form a generated matrix function is rendered with.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum DefForm {
+    Defun,
+    DefunStar,
+    DefunTyped,
+}
+
+impl DefForm {
+    fn name(self) -> &'static str {
+        match self {
+            DefForm::Defun => "defun",
+            DefForm::DefunStar => "defun*",
+            DefForm::DefunTyped => "defun-typed",
+        }
+    }
+}
+
+/// Render one int64 matrix function under `form`. The body uses only the
+/// common subset, so the same body text serves the untyped forms (`defun`,
+/// `defun*`) and the typed form (`defun-typed`).
+fn render_defun_as(f: &FnDef, prog: &[FnDef], form: DefForm) -> String {
+    let mut body = String::new();
+    render(&f.body, prog, &mut body);
+    let plain: Vec<&str> = f.params.iter().map(|(n, _)| n.as_str()).collect();
+    let typed: Vec<String> = f
+        .params
+        .iter()
+        .map(|(n, t)| format!("({} {})", n, t.lisp()))
+        .collect();
+    match form {
+        DefForm::Defun => format!("(defun {} ({}) {})", f.name, plain.join(" "), body),
+        // `defun*` parses a bare `(p0)` arglist as a single *flat* parameter and
+        // would then eat a bare-symbol body as a further parameter ("no body
+        // forms"). A typed classic arglist `((p0 int64) ...)` with an explicit
+        // return type is unambiguous and stays quiet (no inference warning).
+        DefForm::DefunStar => format!(
+            "(defun* {} ({}) {} {})",
+            f.name,
+            typed.join(" "),
+            f.ret.lisp(),
+            body
+        ),
+        DefForm::DefunTyped => format!(
+            "(defun-typed ({} {}) ({}) {})",
+            f.name,
+            f.ret.lisp(),
+            typed.join(" "),
+            body
+        ),
+    }
+}
+
+/// Generator for the configuration matrix: int64 functions over the common
+/// subset, reusing the suite's `E` AST, renderer and oracle.
+struct MatrixGen<'a> {
+    rng: &'a mut Rng,
+}
+
+impl MatrixGen<'_> {
+    /// An int64-valued expression over the common subset.
+    fn mint(&mut self, scope: &[(String, GTy)], prog: &[FnDef], fuel: u32, ctr: &mut usize) -> E {
+        if fuel == 0 || self.rng.below(4) == 0 {
+            let vs: Vec<&String> = scope
+                .iter()
+                .filter(|(_, t)| *t == GTy::Int)
+                .map(|(n, _)| n)
+                .collect();
+            if !vs.is_empty() && self.rng.bool() {
+                return E::Var(vs[self.rng.below(vs.len())].clone());
+            }
+            return E::LitI(self.rng.nasty_i64());
+        }
+        match self.rng.below(6) {
+            0 | 1 | 5 => {
+                let op = match self.rng.below(3) {
+                    0 => IBin::Add,
+                    1 => IBin::Sub,
+                    _ => IBin::Mul,
+                };
+                E::Bin(
+                    op,
+                    Box::new(self.mint(scope, prog, fuel - 1, ctr)),
+                    Box::new(self.mint(scope, prog, fuel - 1, ctr)),
+                )
+            }
+            2 => E::If(
+                Box::new(self.mbool(scope, prog, fuel - 1, ctr)),
+                Box::new(self.mint(scope, prog, fuel - 1, ctr)),
+                Box::new(self.mint(scope, prog, fuel - 1, ctr)),
+            ),
+            3 => {
+                // Plain `let` (LetPar renders untyped, valid in every form).
+                *ctr += 1;
+                let name = format!("l{ctr}");
+                let init = self.mint(scope, prog, fuel - 1, ctr);
+                let mut inner = scope.to_vec();
+                inner.push((name.clone(), GTy::Int));
+                let body = self.mint(&inner, prog, fuel - 1, ctr);
+                E::LetPar(vec![(name, GTy::Int, init)], Box::new(body))
+            }
+            _ => {
+                if prog.is_empty() {
+                    E::Bin(
+                        IBin::Add,
+                        Box::new(self.mint(scope, prog, fuel - 1, ctr)),
+                        Box::new(self.mint(scope, prog, fuel - 1, ctr)),
+                    )
+                } else {
+                    let idx = self.rng.below(prog.len());
+                    let arity = prog[idx].params.len();
+                    let args = (0..arity)
+                        .map(|_| self.mint(scope, prog, fuel - 1, ctr))
+                        .collect();
+                    E::Call(idx, args)
+                }
+            }
+        }
+    }
+
+    /// A bool-valued expression: a comparison of two int64 expressions.
+    fn mbool(&mut self, scope: &[(String, GTy)], prog: &[FnDef], fuel: u32, ctr: &mut usize) -> E {
+        let op = match self.rng.below(6) {
+            0 => ICmp::Lt,
+            1 => ICmp::Gt,
+            2 => ICmp::Le,
+            3 => ICmp::Ge,
+            4 => ICmp::Eq,
+            _ => ICmp::Ne,
+        };
+        let f = fuel.saturating_sub(1);
+        E::Cmp(
+            op,
+            Box::new(self.mint(scope, prog, f, ctr)),
+            Box::new(self.mint(scope, prog, f, ctr)),
+        )
+    }
+
+    /// A small DAG of int64 functions; later functions may call earlier ones.
+    fn program(&mut self, fuel: u32) -> Vec<FnDef> {
+        let n = 1 + self.rng.below(3);
+        let mut prog: Vec<FnDef> = Vec::new();
+        for i in 0..n {
+            let arity = 1 + self.rng.below(3);
+            let params: Vec<(String, GTy)> =
+                (0..arity).map(|p| (format!("p{p}"), GTy::Int)).collect();
+            let mut ctr = 0usize;
+            let body = self.mint(&params, &prog, fuel, &mut ctr);
+            prog.push(FnDef {
+                name: format!("mf{i}"),
+                params,
+                ret: GTy::Int,
+                body,
+            });
+        }
+        prog
+    }
+}
+
+/// Clone `prog` with every function name suffixed by `tag`, so each
+/// configuration defines fresh names in the shared environment. A reused name
+/// would keep the previous configuration's `no-compile` plist and compiled
+/// edition, silently making the JIT on/off axis vacuous.
+fn tag_prog(prog: &[FnDef], tag: &str) -> Vec<FnDef> {
+    prog.iter()
+        .map(|f| FnDef {
+            name: format!("{}{}", f.name, tag),
+            params: f.params.clone(),
+            ret: f.ret,
+            body: f.body.clone(),
+        })
+        .collect()
+}
+
+/// Build the source for one configuration of one program: the definitions,
+/// then one top-level entry form per input vector (so `eval_all` returns one
+/// result per input, in order). The entry adds a foldable `(- 7 7)` so the
+/// optimizer axis genuinely transforms the form while preserving the value.
+fn matrix_source(
+    prog: &[FnDef],
+    entry: usize,
+    form: DefForm,
+    jit_off: bool,
+    fuel_armed: bool,
+    opt_on: bool,
+    inputs: &[Vec<i64>],
+) -> String {
+    let mut s = String::new();
+    if jit_off {
+        let names: Vec<&str> = prog.iter().map(|f| f.name.as_str()).collect();
+        s.push_str(&format!("(declaim (no-compile {}))\n", names.join(" ")));
+    }
+    for f in prog {
+        s.push_str(&render_defun_as(f, prog, form));
+        s.push('\n');
+    }
+    for args in inputs {
+        let arg_str: Vec<String> = args.iter().map(|a| a.to_string()).collect();
+        let call = format!("({} {})", prog[entry].name, arg_str.join(" "));
+        let base = format!("(+ {call} (- 7 7))");
+        let mut expr = if opt_on {
+            format!("(eval (optimize '{base}))")
+        } else {
+            base
+        };
+        if fuel_armed {
+            expr = format!("(with-fuel 5000000 {expr})");
+        }
+        s.push_str(&expr);
+        s.push('\n');
+    }
+    s
+}
+
+#[test]
+fn tier_differential_configuration_matrix() {
+    lamedh::with_large_stack(|| {
+        let brutal = std::env::var("BRUTAL").is_ok();
+        let n_programs = env_usize("BRUTAL_MATRIX", if brutal { 120 } else { 8 });
+        let n_inputs = env_usize("BRUTAL_MATRIX_INPUTS", if brutal { 4 } else { 2 });
+        let base_seed = env_usize("BRUTAL_SEED", 0xC0FFEE) as u64;
+        let forms = [DefForm::Defun, DefForm::DefunStar, DefForm::DefunTyped];
+        // One environment for the whole battery. Forking a fresh world per
+        // configuration leaks (the environment graph holds Rc cycles) and OOMs
+        // at scale; configurations are instead isolated by defining
+        // freshly-tagged function names, so no configuration inherits another's
+        // `no-compile` plist or compiled edition.
+        let env = Environment::with_prelude();
+        let mut total: u64 = 0;
+
+        for pi in 0..n_programs {
+            let mut grng = Rng::new(base_seed.wrapping_add((pi as u64).wrapping_mul(0x9E37)));
+            let fuel = 3 + grng.below(3) as u32;
+            let prog = MatrixGen { rng: &mut grng }.program(fuel);
+            let entry = prog.len() - 1;
+
+            let mut irng = Rng::new(base_seed ^ (0xABCD_0000u64.wrapping_add(pi as u64)));
+            let inputs: Vec<Vec<i64>> = (0..n_inputs)
+                .map(|_| {
+                    prog[entry]
+                        .params
+                        .iter()
+                        .map(|_| irng.nasty_i64())
+                        .collect()
+                })
+                .collect();
+            // Reference results from the independent oracle (name-independent).
+            let wants: Vec<i64> = inputs
+                .iter()
+                .map(|args| {
+                    let mut scope: Vec<(String, OVal)> = prog[entry]
+                        .params
+                        .iter()
+                        .map(|(n, _)| n.clone())
+                        .zip(args.iter().map(|a| OVal::I(*a)))
+                        .collect();
+                    oracle_i(&prog[entry].body, &mut scope, &prog)
+                })
+                .collect();
+
+            let mut config_id = 0usize;
+            for form in forms {
+                for jit_off in [false, true] {
+                    for fuel_armed in [false, true] {
+                        for opt_on in [false, true] {
+                            config_id += 1;
+                            let tag = format!("_m{pi}c{config_id}");
+                            let tprog = tag_prog(&prog, &tag);
+                            let src = matrix_source(
+                                &tprog, entry, form, jit_off, fuel_armed, opt_on, &inputs,
+                            );
+                            let vals = lamedh::eval_all(&src, &env).unwrap_or_else(|e| {
+                                panic!(
+                                    "matrix config {} jit_off={} fuel={} opt={} errored: {}\nsource:\n{}",
+                                    form.name(),
+                                    jit_off,
+                                    fuel_armed,
+                                    opt_on,
+                                    e,
+                                    src
+                                )
+                            });
+                            let got = &vals[vals.len() - n_inputs..];
+                            for (k, v) in got.iter().enumerate() {
+                                let n = match v {
+                                    lamedh::LispVal::Number(n) => *n,
+                                    other => panic!(
+                                        "matrix config {} returned non-int {:?}\nsource:\n{}",
+                                        form.name(),
+                                        other,
+                                        src
+                                    ),
+                                };
+                                assert_eq!(
+                                    n,
+                                    wants[k],
+                                    "TIER MATRIX DIVERGENCE (program {}, input {} {:?})\n  \
+                                     config {} jit_off={} fuel_armed={} opt_on={}\n  \
+                                     got = {}\n  want = {}\nsource:\n{}",
+                                    pi,
+                                    k,
+                                    inputs[k],
+                                    form.name(),
+                                    jit_off,
+                                    fuel_armed,
+                                    opt_on,
+                                    n,
+                                    wants[k],
+                                    src
+                                );
+                                total += 1;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        eprintln!("tier_matrix: {total} configuration-evaluations agreed across the matrix");
+    });
+}
+
+// ===========================================================================
 // Abstract interpretation: an interval domain over-approximates the concrete
 // result; whenever the analysis PROVES no overflow, the concrete value must lie
 // inside the computed interval. A miscompile that produced an out-of-range

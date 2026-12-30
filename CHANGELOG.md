@@ -1,5 +1,19 @@
 # v0.6.0 — unreleased
 
+- **Tier-differential configuration battery added to the FUZZ gate (#813).**
+  `tests/brutal_correctness.rs` gains `tier_differential_configuration_matrix`:
+  each generated int64 program is run under every configuration axis —
+  definition form (`defun`/`defun*`/`defun-typed`), JIT on/off
+  (`declaim (no-compile ...)`), fuel unarmed/armed (`with-fuel`), and the
+  source optimizer off/on (`optimize`) — and must return the same value on
+  every configuration and match the independent Rust oracle, guarding the
+  erasure invariant (a program's result does not depend on whether a part was
+  type-checked, optimized, cached, or compiled). Generated bodies stay on the
+  pure-arithmetic overlap every tier currently agrees on, so the battery is
+  green today and catches regressions; `/` and `mod` are excluded because
+  divide-by-zero diverges between tiers (a known #813 seed). Test-only; no
+  observable language change.
+
 - **`current-environment` reuses binding symbols and skips hidden values (#1103).**
   A single visible-binding walk now applies child shadowing before cloning,
   avoiding recursive parent-map construction and clones of shadowed values.
