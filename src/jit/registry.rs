@@ -2830,6 +2830,7 @@ impl Jit {
                         Value::Float32(f) => LispVal::Float32(*f),
                         Value::Bool(b) => LispVal::Number(*b as i64),
                         Value::Char(b) => LispVal::Char(*b),
+                        Value::Sized(t, n) => LispVal::sized(*t, *n),
                         Value::Struct { .. } => value_to_lispval(it, elem),
                         Value::Array(_)
                         | Value::TypedArray(_)
@@ -3059,8 +3060,24 @@ impl Jit {
                     ConvOp::F32ToF64 => "f2d ",
                     ConvOp::F64ToF32 => "d2f ",
                     ConvOp::IntToF32 => "i2s ",
+                    ConvOp::U64ToF64 => "u2d ",
+                    ConvOp::U64ToF32 => "u2s ",
                 };
                 out.push(format!("    {dst} = {m} {dst}"));
+            }
+            Core::Narrow(t, a) => {
+                self.dis_emit(a, dst, out, reg, lab);
+                out.push(format!(
+                    "    {dst} = narrow {} {dst}  ; issue #821",
+                    t.name()
+                ));
+            }
+            Core::IntConv(spec, a) => {
+                self.dis_emit(a, dst, out, reg, lab);
+                out.push(format!(
+                    "    {dst} = iconv {} {dst}  ; issue #821",
+                    spec.opcode()
+                ));
             }
             Core::Not(a) => {
                 self.dis_emit(a, dst, out, reg, lab);
@@ -3466,7 +3483,9 @@ fn inline_call_ids(core: &Core, out: &mut HashSet<usize>) {
         | Core::ToChar(a)
         | Core::FUnary(_, a)
         | Core::IntToFloat(a)
-        | Core::Conv(_, a) => inline_call_ids(a, out),
+        | Core::Conv(_, a)
+        | Core::Narrow(_, a)
+        | Core::IntConv(_, a) => inline_call_ids(a, out),
         Core::Bin(_, _, a, b)
         | Core::FBinary(_, a, b)
         | Core::Cmp(_, _, a, b)

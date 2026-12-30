@@ -12,8 +12,19 @@
   range), `wrap-T` (the low bits) and `saturate-T` (the nearest value) for the
   eight types, and `integer-type`. `eq`, `eql`, `equal` and hash-table keys
   tell `1u8` from `1`; `equalp` compares the numbers. Protocol instances can
-  name a width. The type checkers and compiled code do not know these types
-  yet. **Breaking for Rust hosts** that match `LispVal` exhaustively: it has
+  name a width. **Breaking:** the type annotation `u8` now names the integer
+  type `u8`, not `char` (`byte` and `char` still name the character type, and
+  `(array u8)` still means an array of characters; arrays of the other widths
+  are refused). The native type checker and compiled code know the new types
+  (`Ty::Sized(IntTy)` with the names `s8` `u8` `s16` `u16` `s32` `u32` `u64`,
+  and `s64` as another name of the plain integer): arithmetic, comparison, bit
+  operations, constant `ash`, `abs`, the numeric predicates and the
+  `to-T`/`wrap-T`/`saturate-T` conversions compile over one sized type with
+  the same wrap-and-flag semantics, `u64` with unsigned operations; a
+  mixed-width or sized-vs-int64/float/char function is not compiled (a plain
+  `defun` stays interpreted), and a compiled function takes a sized argument
+  only of exactly its type. The portable checker in `lib/46` does not know
+  these types yet. **Breaking for Rust hosts** that match `LispVal` exhaustively: it has
   the new variants `Sized` and `U64`; use `LispVal::sized` and
   `LispVal::as_sized`.
 

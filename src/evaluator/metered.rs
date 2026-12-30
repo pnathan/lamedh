@@ -362,7 +362,7 @@ fn holds_text(ty: &Ty) -> bool {
 fn is_word(ty: &Ty) -> bool {
     matches!(
         ty,
-        Ty::Int64 | Ty::Float64 | Ty::Float32 | Ty::Bool | Ty::Char | Ty::Boxed
+        Ty::Int64 | Ty::Float64 | Ty::Float32 | Ty::Bool | Ty::Char | Ty::Sized(_) | Ty::Boxed
     )
 }
 

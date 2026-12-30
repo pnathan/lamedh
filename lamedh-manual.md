@@ -268,8 +268,12 @@ when it is in range — `(+ 1u8 1)` is `2u8` — and is an error otherwise
 (`(+ 1u8 300)`). Two different sized types, or a sized value and a float or a
 character, are a type error in arithmetic and in the comparisons. `eq`, `eql`,
 `equal` and hash-table keys tell types apart (`1u8` is not `1`); `equalp`
-compares the numbers. Functions with a sized integer in them are not compiled
-yet, and an index or a count is a plain integer. `(to-T n)` signals an error
+compares the numbers. Functions over one sized type compile (`+`, `-`, `*`,
+`/`, `quotient`, `remainder`, `mod`, the comparisons, `logand`/`logior`/`logxor`,
+`ash` with a constant count, `abs`, the numeric predicates and the
+`to-T`/`wrap-T`/`saturate-T` conversions); a function that mixes a sized type
+with a plain-integer expression, another width, a float or a character is not
+compiled. An index or a count is a plain integer. `(to-T n)` signals an error
 when `n` is out of range for `T`, `(wrap-T n)` keeps the low bits and
 `(saturate-T n)` clamps; `(integer-type x)` returns `S8` … `U64`, or `S64`
 for a plain integer, or `()` for a non-integer.

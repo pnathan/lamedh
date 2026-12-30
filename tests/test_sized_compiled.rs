@@ -1,0 +1,478 @@
+//! Compiled code for integers of a declared width (issue #821): every
+//! program runs in the interpreted edition (`(declare (no-compile))`), the
+//! compiled `defun-typed` edition, the annotated `defun*` edition, and under
+//! `with-fuel`, and all must agree on the value AND the `OVERFLOW` flag.
+//!
+//! One world per test function: a world for each of the thousands of
+//! individual calls would take gigabytes.
+
+use lamedh::environment::Environment;
+use lamedh::sized::IntTy;
+use lamedh::{Shared, eval_all, with_large_stack};
+
+fn in_world(test: impl FnOnce(&World) + Send + 'static) {
+    with_large_stack(move || test(&World(Environment::with_stdlib_fresh())));
+}
+
+struct World(Shared<Environment>);
+
+impl World {
+    fn run(&self, src: &str) -> String {
+        match eval_all(src, &self.0) {
+            Ok(vals) => lamedh::printer::print(vals.last().expect("a value")),
+            Err(e) => format!("{e}").lines().next().unwrap_or("").to_string(),
+        }
+    }
+
+    /// `body` gives the same printed result (and flag, when the body lists
+    /// it) at top level, inside a `(declare (no-compile))` defun, and under
+    /// `with-fuel`.
+    fn agree(&self, body: &str) -> String {
+        let first = self.run(body);
+        for src in [
+            format!("(defun $case () (declare (no-compile)) {body})\n($case)"),
+            format!("(with-fuel 1000000 {body})"),
+        ] {
+            assert_eq!(self.run(&src), first, "{src}");
+        }
+        first
+    }
+
+    fn check(&self, body: &str, want: &str) {
+        assert_eq!(self.agree(body), want, "{body}");
+    }
+
+    /// `(list ($i x y) ($c x y) ($s x y) (with-fuel 1000000 ($c x y)))` — the
+    /// interpreted, compiled, `defun*` and metered editions of the same call
+    /// with `x`/`y` as *arguments* (nothing folds) — plus the OVERFLOW flag,
+    /// all in every run mode.
+    fn check_editions(&self, x: &str, y: &str) -> String {
+        let call = format!(
+            "(list ($i {x} {y}) ($c {x} {y}) ($s {x} {y}) (with-fuel 1000000 ($c {x} {y})))"
+        );
+        self.agree(&format!(
+            "(progn (clear-all-flags) (let ((r {call})) (list r (flag-set-p 'overflow))))"
+        ))
+    }
+
+    /// The four editions of the current `$i`/`$c`/`$s` agree on a specific
+    /// expected value and flag.
+    fn check_value(&self, x: &str, y: &str, want: &str, overflow: bool) {
+        let flag = if overflow { "T" } else { "()" };
+        let got = self.check_editions(x, y);
+        assert_eq!(
+            got,
+            format!("(({want} {want} {want} {want}) {flag})"),
+            "{x} {y}"
+        );
+    }
+
+    /// Define the interpreted (`$i`), compiled (`$c`) and `defun*` (`$s`)
+    /// editions of the binary operation `op` over `ty`, and assert the
+    /// compiled one really is compiled.
+    fn define_op(&self, ty: IntTy, op: &str, ret: &str) {
+        let t = ty.suffix();
+        self.run(&format!(
+            "(defun $i (a b) (declare (no-compile)) ({op} a b))\n\
+             (defun-typed ($c {ret}) ((a {t}) (b {t})) ({op} a b))\n\
+             (defun* $s ((a {t}) (b {t})) {ret} ({op} a b))"
+        ));
+        assert_ne!(
+            self.run("(compiled-p '$c)"),
+            "()",
+            "defun-typed edition of {op} over {t} is not compiled"
+        );
+        assert_ne!(
+            self.run("(compiled-p '$s)"),
+            "()",
+            "defun* edition of {op} over {t} is not compiled"
+        );
+    }
+}
+
+/// The edge values of `ty` as literal strings: MIN, MAX, MIN+1, MAX-1, 0, 1
+/// and -1 where in range.
+fn edges(ty: IntTy) -> Vec<String> {
+    let mut vs = vec![ty.min(), ty.max(), ty.min() + 1, ty.max() - 1, 0, 1];
+    if ty.min() <= -1 {
+        vs.push(-1);
+    }
+    vs.into_iter()
+        .map(|v| format!("{v}{}", ty.suffix()))
+        .collect()
+}
+
+/// The arithmetic table for one width: every ordered pair of edge values (no
+/// zero divisor) through `+ - * / quotient remainder mod` and the six
+/// comparisons, each in all four editions plus the flag.
+fn table_for(ty: IntTy) {
+    in_world(move |w| {
+        for op in ["+", "-", "*", "/", "quotient", "remainder", "mod"] {
+            w.define_op(ty, op, ty.suffix());
+            for x in edges(ty) {
+                for y in edges(ty) {
+                    if matches!(op, "/" | "quotient" | "remainder" | "mod") && y.starts_with('0') {
+                        continue;
+                    }
+                    w.check_editions(&x, &y);
+                }
+            }
+        }
+        for op in ["=", "<", ">", "<=", ">=", "/="] {
+            w.define_op(ty, op, "bool");
+            for x in edges(ty) {
+                for y in edges(ty) {
+                    w.check_editions(&x, &y);
+                }
+            }
+        }
+    });
+}
+
+#[test]
+fn table_s8() {
+    table_for(IntTy::S8);
+}
+
+#[test]
+fn table_u8() {
+    table_for(IntTy::U8);
+}
+
+#[test]
+fn table_s16() {
+    table_for(IntTy::S16);
+}
+
+#[test]
+fn table_u16() {
+    table_for(IntTy::U16);
+}
+
+#[test]
+fn table_s32() {
+    table_for(IntTy::S32);
+}
+
+#[test]
+fn table_u32() {
+    table_for(IntTy::U32);
+}
+
+#[test]
+fn table_u64() {
+    table_for(IntTy::U64);
+}
+
+#[test]
+fn spot_values_match_the_interpreter() {
+    in_world(|w| {
+        // 255u8 + 1u8 wraps to 0u8 and sets OVERFLOW, in every edition.
+        w.define_op(IntTy::U8, "+", "u8");
+        w.check_value("255u8", "1u8", "0u8", true);
+        w.check_value("100u8", "100u8", "200u8", false);
+        // s16 MIN / -1 wraps to MIN with the flag, as the interpreter does.
+        w.define_op(IntTy::S16, "quotient", "s16");
+        w.check_value("-32768s16", "-1s16", "-32768s16", true);
+        // u64 MAX + 1 wraps to 0 with the flag; its unsigned comparison is by
+        // value, not by sign.
+        w.define_op(IntTy::U64, "+", "u64");
+        w.check_value("18446744073709551615u64", "1u64", "0u64", true);
+        w.define_op(IntTy::U64, "<", "bool");
+        w.check_value("18446744073709551615u64", "0u64", "()", false);
+        w.check_value("0u64", "18446744073709551615u64", "T", false);
+        // u32 product that leaves int64 keeps the low bits and flags.
+        w.define_op(IntTy::U32, "*", "u32");
+        w.check_value("4294967295u32", "4294967295u32", "1u32", true);
+        // Bitwise ops.
+        for (op, want) in [("logand", "192u8"), ("logior", "248u8"), ("logxor", "56u8")] {
+            w.define_op(IntTy::U8, op, "u8");
+            w.check_value("240u8", "200u8", want, false);
+        }
+        // ash: left shift flags lost bits, right shift never does.
+        w.run("(defun $i (a) (declare (no-compile)) (ash a 4))");
+        w.run("(defun-typed ($c u8) ((a u8)) (ash a 4))");
+        w.run("(defun* $s ((a u8)) u8 (ash a 4))");
+        let call = |x: &str| {
+            w.agree(&format!(
+                "(progn (clear-all-flags) (let ((r (list ($i {x}) ($c {x}) ($s {x}) (with-fuel 1000000 ($c {x}))))) (list r (flag-set-p 'overflow))))"
+            ))
+        };
+        assert_eq!(call("16u8"), "((0u8 0u8 0u8 0u8) T)"); // 256 wraps to 0, flag
+        assert_eq!(call("15u8"), "((240u8 240u8 240u8 240u8) ())");
+        // Predicates and abs. (signum and lognot are refused: they are not
+        // compiled even for int64 today.)
+        w.check_error(
+            "(defun-typed (sg s8) ((a s8)) (signum a))",
+            "unknown function",
+        );
+        w.check_error(
+            "(defun-typed (ln u8) ((a u8)) (lognot a))",
+            "unknown function",
+        );
+        for op in ["zerop", "evenp", "oddp", "plusp", "minusp", "abs"] {
+            let ret = if matches!(op, "zerop" | "evenp" | "oddp" | "plusp" | "minusp") {
+                "bool"
+            } else {
+                "s8"
+            };
+            w.run(&format!(
+                "(defun $i (a) (declare (no-compile)) ({op} a))\n\
+                 (defun-typed ($c {ret}) ((a s8)) ({op} a))\n\
+                 (defun* $s ((a s8)) {ret} ({op} a))"
+            ));
+            assert_ne!(w.run("(compiled-p '$c)"), "()", "{op} not compiled");
+            for x in edges(IntTy::S8) {
+                let call = format!(
+                    "(progn (clear-all-flags) (let ((r (list ($i {x}) ($c {x}) ($s {x}) (with-fuel 1000000 ($c {x}))))) (list r (flag-set-p 'overflow))))"
+                );
+                w.agree(&call);
+            }
+        }
+    });
+}
+
+#[test]
+fn wrap_loop_many_times() {
+    in_world(|w| {
+        // 10000 iterations of += 255u16 wrap many times (within the fuel
+        // budget, which forces the interpreted edition); the flag and the
+        // wrapped sum must agree in every edition.
+        w.run("(defun $i () (declare (no-compile)) (let ((i 0u16) (s 0u16)) (while (< i 10000u16) (setq s (+ s 255u16)) (setq i (+ i 1u16))) s))");
+        w.run("(defun-typed ($c u16) () (let ((i 0u16) (s 0u16)) (while (< i 10000u16) (setq s (+ s 255u16)) (setq i (+ i 1u16))) s))");
+        w.run("(defun* $s () u16 (let ((i 0u16) (s 0u16)) (while (< i 10000u16) (setq s (+ s 255u16)) (setq i (+ i 1u16))) s))");
+        assert_ne!(w.run("(compiled-p '$c)"), "()");
+        let call = "(progn (clear-all-flags) (let ((r (list ($i) ($c) ($s) (with-fuel 1000000 ($c))))) (list r (flag-set-p 'overflow))))";
+        let got = w.agree(call);
+        assert!(got.ends_with(" T)"), "wrap loop did not flag: {got}");
+    });
+}
+
+#[test]
+fn refusals_of_the_mixing_and_boundary_rules() {
+    in_world(|w| {
+        // Rule 3: an int64 expression beside a sized operand does not unify —
+        // `defun-typed` errors, a plain `defun` stays interpreted.
+        w.check_error(
+            "(defun-typed (f u8) ((a u8) (b int64)) (+ a b))",
+            "operands disagree",
+        );
+        w.run("(defun f (x) (+ x (car (list 6))))");
+        assert_eq!(w.run("(compiled-p 'f)"), "()");
+        w.check("(f 100u8)", "106u8");
+        // Two different widths do not unify.
+        w.check_error(
+            "(defun-typed (g u8) ((a u8) (b u16)) (+ a b))",
+            "operands disagree",
+        );
+        // Sized beside float or char does not unify.
+        w.check_error(
+            "(defun-typed (h u8) ((a u8)) (+ a 1.5))",
+            "operands disagree",
+        );
+        w.check_error(
+            "(defun-typed (k u8) ((a u8)) (+ a #\\a))",
+            "unsupported literal",
+        );
+        // An integer literal beside a sized operand takes its type; out of
+        // range is a definition-time error.
+        w.check_error(
+            "(defun-typed (m u8) ((a u8)) (+ a 300))",
+            "out of range for U8",
+        );
+        // Rule 5: a plain integer for a sized parameter does not fit — an
+        // auto-compiled defun falls back to its closure, defun-typed and
+        // defun* report the type error, also under with-fuel.
+        w.run("(defun auto (a) (+ 1u8 a))");
+        assert_ne!(w.run("(compiled-p 'auto)"), "()");
+        w.check("(auto 200)", "201u8");
+        w.check("(auto 200u8)", "201u8");
+        w.run("(defun-typed (strict u8) ((a u8)) (+ a 1u8))");
+        w.check_error_class(
+            "(strict 200)",
+            "TYPE-ERROR",
+            "expected U8 argument, got 200",
+        );
+        w.check_error_class(
+            "(with-fuel 1000000 (strict 200))",
+            "TYPE-ERROR",
+            "expected U8 argument",
+        );
+        w.check("(with-fuel 1000000 (strict 200u8))", "201u8");
+        // A sized value for an int64, float64 or char parameter does not fit
+        // either. (A bool parameter takes any value by truthiness, so there
+        // is no mismatch to report there.)
+        w.run("(defun-typed (p64 int64) ((a int64)) a)");
+        w.check_error_class("(p64 5u8)", "TYPE-ERROR", "expected int64 argument");
+        w.run("(defun-typed (pf float64) ((a float64)) a)");
+        w.check_error_class("(pf 5u8)", "TYPE-ERROR", "expected float64 argument");
+        w.run("(defun-typed (pc char) ((a char)) a)");
+        w.check_error_class("(pc 5u8)", "TYPE-ERROR", "expected char argument");
+        // Arrays of the other widths are refused with a clear message;
+        // `(array u8)` keeps its present meaning, `(array char)`.
+        w.check_error(
+            "(defun-typed (arr (array u16)) ((a (array u16))) a)",
+            "not supported",
+        );
+        w.run("(defun-typed (arrc (array u8)) ((a (array u8))) a)");
+        w.check(
+            "(see-type 'arrc)",
+            "(TYPED (-> ((ARRAY CHAR)) (ARRAY CHAR)) COMPILED)",
+        );
+    });
+}
+
+#[test]
+fn conversion_edges() {
+    in_world(|w| {
+        // to-T / wrap-T / saturate-T from int64 at the range edges.
+        for (name, vals) in [
+            (
+                "to-u8",
+                vec![
+                    ("255", "255u8", false),
+                    ("256", "Error", true),
+                    ("-1", "Error", true),
+                ],
+            ),
+            (
+                "wrap-u8",
+                vec![
+                    ("255", "255u8", false),
+                    ("256", "0u8", false),
+                    ("-1", "255u8", false),
+                    ("300", "44u8", false),
+                ],
+            ),
+            (
+                "saturate-u8",
+                vec![
+                    ("255", "255u8", false),
+                    ("256", "255u8", false),
+                    ("-1", "0u8", false),
+                    ("300", "255u8", false),
+                ],
+            ),
+        ] {
+            w.run(&format!(
+                "(defun $i (x) (declare (no-compile)) ({name} x))\n\
+                 (defun-typed ($c u8) ((x int64)) ({name} x))\n\
+                 (defun* $s ((x int64)) u8 ({name} x))"
+            ));
+            assert_ne!(w.run("(compiled-p '$c)"), "()", "{name} not compiled");
+            for (x, want, is_err) in vals {
+                let call =
+                    format!("(list ($i {x}) ($c {x}) ($s {x}) (with-fuel 1000000 ($c {x})))");
+                let got = w.agree(&call);
+                if is_err {
+                    assert!(got.contains("Error"), "{name} {x}: {got}");
+                    assert!(got.contains(&format!("{want}")), "{name} {x}: {got}");
+                } else {
+                    assert_eq!(got, format!("({want} {want} {want} {want})"), "{name} {x}");
+                }
+            }
+        }
+        // The out-of-range to-T error names the value, as the interpreter's.
+        w.run("(defun-typed (tt u8) ((x int64)) (to-u8 x))");
+        w.check_error("(tt 300)", "TO-U8: 300 is out of range for U8");
+        // Conversions from every sized source, including u64 (word = bits).
+        w.run("(defun-typed (f1 s8) ((x u8)) (to-s8 x))");
+        w.check_error("(f1 200u8)", "TO-S8: 200 is out of range for S8");
+        w.check("(f1 127u8)", "127s8");
+        w.run("(defun-typed (f2 s8) ((x u8)) (wrap-s8 x))");
+        w.check("(f2 200u8)", "-56s8");
+        w.run("(defun-typed (f3 u8) ((x u64)) (wrap-u8 x))");
+        w.check("(f3 18446744073709551615u64)", "255u8");
+        w.run("(defun-typed (f4 u8) ((x u64)) (to-u8 x))");
+        w.check_error("(f4 300u64)", "TO-U8: 300 is out of range");
+        w.run("(defun-typed (f5 u64) ((x s8)) (saturate-u64 x))");
+        w.check("(f5 -1s8)", "0u64");
+        w.run("(defun-typed (f6 u64) ((x s8)) (to-u64 x))");
+        w.check_error("(f6 -1s8)", "out of range for U64");
+        w.run("(defun-typed (f7 int64) ((x u8)) (to-s64 x))");
+        w.check("(f7 200u8)", "200");
+        // float / float32 of a sized value.
+        w.run("(defun-typed (g1 float64) ((x u32)) (float x))");
+        w.check("(g1 4294967295u32)", "4294967295.0");
+        w.run("(defun-typed (g2 float32) ((x u64)) (float32 x))");
+        w.check("(g2 18446744073709551615u64)", "18446744000000000000.0f0");
+        w.run("(defun-typed (g3 float64) ((x s8)) (float x))");
+        w.check("(g3 -128s8)", "-128.0");
+    });
+}
+
+#[test]
+fn see_type_of_ten_functions() {
+    in_world(|w| {
+        for (form, want) in [
+            (
+                "(defun-typed (f1 u8) ((a u8) (b u8)) (+ a b))",
+                "(TYPED (-> (U8 U8) U8) COMPILED)",
+            ),
+            (
+                "(defun-typed (f2 s16) ((a s16)) (1- a))",
+                "(TYPED (-> (S16) S16) COMPILED)",
+            ),
+            (
+                "(defun-typed (f3 u64) ((a u64) (b u64)) (mod a b))",
+                "(TYPED (-> (U64 U64) U64) COMPILED)",
+            ),
+            (
+                "(defun-typed (f4 bool) ((a u32) (b u32)) (< a b))",
+                "(TYPED (-> (U32 U32) BOOL) COMPILED)",
+            ),
+            (
+                "(defun-typed (f5 u16) ((a u16) (b u16)) (logand a b))",
+                "(TYPED (-> (U16 U16) U16) COMPILED)",
+            ),
+            (
+                "(defun-typed (f6 s32) ((a s32)) (ash a 3))",
+                "(TYPED (-> (S32) S32) COMPILED)",
+            ),
+            (
+                "(defun-typed (f7 u16) ((a u8)) (to-u16 a))",
+                "(TYPED (-> (U8) U16) COMPILED)",
+            ),
+            (
+                "(defun-typed (f8 float64) ((a u8)) (float a))",
+                "(TYPED (-> (U8) FLOAT64) COMPILED)",
+            ),
+            (
+                "(defun-typed (f9 bool) ((a s8)) (oddp a))",
+                "(TYPED (-> (S8) BOOL) COMPILED)",
+            ),
+            (
+                "(defun-typed (f10 u64) ((a u64)) (abs a))",
+                "(TYPED (-> (U64) U64) COMPILED)",
+            ),
+        ] {
+            w.run(form);
+            let name = form.split_whitespace().nth(1).unwrap();
+            let name = name.trim_start_matches('(');
+            w.check(&format!("(see-type '{name})"), want);
+            w.check(&format!("(compiled-p '{name})"), "NATIVE");
+        }
+    });
+}
+
+/// `body` signals an error whose printed message contains `part`. The
+/// definition-time errors of `defun-typed` carry no `error-class`, so the
+/// class is only asserted where the kernel sets one (call-time argument
+/// mismatches are TYPE-ERROR).
+impl World {
+    fn check_error(&self, body: &str, part: &str) {
+        let message = self.agree(body);
+        assert!(
+            message.starts_with("Error") && (part.is_empty() || message.contains(part)),
+            "{body}: {message} lacks {part}"
+        );
+    }
+
+    fn check_error_class(&self, body: &str, class: &str, part: &str) {
+        self.check(
+            &format!("(handler-case {body} (error (e) (error-class e)))"),
+            class,
+        );
+        self.check_error(body, part);
+    }
+}

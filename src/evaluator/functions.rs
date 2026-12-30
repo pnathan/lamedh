@@ -757,6 +757,9 @@ fn apply_array_writeback(
                         }
                     }
                     crate::jit::Value::Char(b) => LispVal::Char(b),
+                    crate::jit::Value::Sized(t, n) => LispVal::sized(t, n),
+                    // (arrays of a sized width are refused at parse, so this
+                    // arm only keeps the match exhaustive)
                     s @ crate::jit::Value::Struct { .. } => typed_to_lispval(s, elem, env),
                     // Excluded by `is_writeback_array`: only scalar or
                     // struct elements reach an array's write-back. `Boxed`
@@ -1483,6 +1486,13 @@ pub(super) fn lispval_to_typed_exact(
         (Ty::Char, LispVal::Char(b)) => Some(Value::Char(*b)),
         (Ty::Bool, LispVal::Nil) => Some(Value::Bool(false)),
         (Ty::Bool, LispVal::Symbol(s)) if s.borrow().name == "T" => Some(Value::Bool(true)),
+        // A sized parameter takes a sized value of exactly its type (issue
+        // #821): a plain integer or another width declines, so an
+        // auto-compiled `defun` falls back to its closure.
+        (Ty::Sized(t), _) => lv
+            .as_sized()
+            .filter(|(got, _)| got == t)
+            .map(|(_, p)| Value::Sized(*t, p)),
         (Ty::Int64 | Ty::Float64 | Ty::Float32 | Ty::Char | Ty::Bool, _) => None,
         _ => convert_to_typed(lv, ty, true).ok(),
     }
@@ -1521,6 +1531,18 @@ fn convert_to_typed(
             LispVal::Nil => Ok(Value::Bool(false)),
             LispVal::Symbol(s) if s.borrow().name == "T" => Ok(Value::Bool(true)),
             other => Err(format!("expected T or NIL, got {}", err_val(other))),
+        },
+        // A sized parameter takes a sized value of exactly its type (issue
+        // #821) at both membranes: no coercion in either direction, so a
+        // plain integer for a `u8` parameter is a type error at the strict
+        // membrane and a decline at the guarded one.
+        Ty::Sized(t) => match lv.as_sized() {
+            Some((got, p)) if got == *t => Ok(Value::Sized(got, p)),
+            _ => Err(format!(
+                "expected {} argument, got {}",
+                t.name(),
+                err_val(lv)
+            )),
         },
         // `boxed` (issue #476) is inert cargo: every `LispVal`, without
         // exception, is a valid `boxed` argument — that is the entire point
@@ -1630,6 +1652,8 @@ pub(super) fn typed_to_lispval(
             }
         }
         Value::Char(b) => LispVal::Char(b),
+        // A sized result comes back as the sized integer of its type (issue #821).
+        Value::Sized(t, n) => LispVal::sized(t, n),
         // `Value::from_word`'s `Ty::Boxed` arm already resolved the handle
         // word against `Ctx.boxed` (`ctx.unbox`), so the table entry itself
         // *is* the `LispVal` — nothing left to do but unwrap it.

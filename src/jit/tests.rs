@@ -1871,9 +1871,13 @@ fn byte_arith_via_widening() {
 
 #[test]
 fn char_type_aliases_parse() {
-    // u8 and byte are accepted spellings of char.
-    let j = build(&["(defun-typed (f u8) ((c byte)) c)"]);
+    // `byte` is an accepted spelling of char. `u8` is no longer one: it is
+    // the u8 integer type now (issue #821, breaking change), so a char
+    // body does not match a declared u8 return.
+    let j = build(&["(defun-typed (f byte) ((c byte)) c)"]);
     assert_eq!(agree(&j, "f", &[ch(7)]), ch(7));
+    let e = def_err("(defun-typed (f u8) ((c byte)) c)");
+    assert!(e.contains("U8"), "got: {e}");
 }
 
 #[test]
@@ -2321,7 +2325,7 @@ fn boxed_if_branches_without_operators_still_compile() {
 
 /// Structural pin for the doc comment on `verify_core`: `Core::Cmp`/
 /// `Core::Bin` carry a `NumKind`, not a `Ty`, and `NumKind` is exhaustively
-/// `{I, F, F32}` — there is no boxed-flavored variant, so a boxed operand cannot
+/// `{I, F, F32, U64}` — there is no boxed-flavored variant, so a boxed operand cannot
 /// reach a `Cmp`/`Bin` node at all; the elaborator's refusal above is the
 /// only enforcement point because it is the only place `Ty` information
 /// exists. This match has no wildcard arm: if `NumKind` ever grew a variant
@@ -2335,11 +2339,13 @@ fn num_kind_has_no_boxed_variant() {
             NumKind::I => "int64",
             NumKind::F => "float64",
             NumKind::F32 => "float32",
+            NumKind::U64 => "u64",
         }
     }
     assert_eq!(describe(NumKind::I), "int64");
     assert_eq!(describe(NumKind::F), "float64");
     assert_eq!(describe(NumKind::F32), "float32");
+    assert_eq!(describe(NumKind::U64), "u64");
 }
 
 // --- boxed: phase 3b/3c — the intrinsics (equal/hash-code/general-array) ---

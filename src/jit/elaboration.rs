@@ -419,6 +419,55 @@ impl Cx<'_> {
         self.walk_with(t, |w| matches!(w, Ty::Float64 | Ty::Float32))
     }
 
+    /// The declared width of a resolved type, when it is a sized integer
+    /// (issue #821).
+    fn sized_ty(&self, t: &Ty) -> Option<crate::sized::IntTy> {
+        self.walk_with(t, |w| match w {
+            Ty::Sized(s) => Some(*s),
+            _ => None,
+        })
+    }
+
+    /// An integer literal beside a sized operand takes its type (issue #821);
+    /// out of range is a definition-time error, exactly like a sized literal
+    /// in source.
+    fn check_sized_lit(&self, t: crate::sized::IntTy, n: i64, op: &str) -> Result<(), String> {
+        if t.contains(i128::from(n)) {
+            Ok(())
+        } else {
+            Err(format!(
+                "`{op}`: integer literal {n} is out of range for {} ({}..={})",
+                t.name(),
+                t.min(),
+                t.max()
+            ))
+        }
+    }
+
+    /// The Core kind of a sized type's word (issue #821): `u64` has its own
+    /// unsigned kind; the widths up to 32 bits ride the int64 word, whose
+    /// payload is the value sign- or zero-extended.
+    fn sized_kind(t: crate::sized::IntTy) -> NumKind {
+        if t == crate::sized::IntTy::U64 {
+            NumKind::U64
+        } else {
+            NumKind::I
+        }
+    }
+
+    /// Wrap a fold step of a ≤32-bit sized operation in `Core::Narrow`
+    /// (issue #821): the int64 op ran on the payloads, and narrowing back
+    /// sets OVERFLOW exactly when the step left the type's range — the
+    /// interpreter's per-step wrap. `u64` needs no narrowing: its word
+    /// already is the value.
+    fn narrow_sized(t: crate::sized::IntTy, c: Core) -> Core {
+        if t == crate::sized::IntTy::U64 {
+            c
+        } else {
+            Core::Narrow(t, Box::new(c))
+        }
+    }
+
     /// Integer literal `n` as a constant of float type `ft` (issue #530 /
     /// #425): `n as f64` for float64, `n as f32` for float32 — exactly the
     /// conversion the evaluator's contagion applies to an integer operand.
@@ -439,6 +488,7 @@ impl Cx<'_> {
                 | Ty::Float32
                 | Ty::Bool
                 | Ty::Char
+                | Ty::Sized(_)
                 | Ty::Str
                 | Ty::Symbol
                 | Ty::Array(_)
@@ -535,6 +585,11 @@ impl Cx<'_> {
     ) -> Result<(Core, Ty), String> {
         match form {
             LispVal::Number(n) => Ok((Core::LitI(*n), Ty::Int64)),
+            // A sized literal is its type (issue #821): the payload word of
+            // `as_sized`, which is the value sign- or zero-extended to 64
+            // bits (for `u64` its bits).
+            LispVal::Sized(v) => Ok((Core::LitI(v.value()), Ty::Sized(v.ty()))),
+            LispVal::U64(v) => Ok((Core::LitI(*v as i64), Ty::Sized(crate::sized::IntTy::U64))),
             LispVal::Float(f) => Ok((Core::LitF(*f), Ty::Float64)),
             // A float32 literal is its word: the `f32` bits in the low half.
             LispVal::Float32(f) => Ok((Core::LitI(from_f32(*f) as i64), Ty::Float32)),
@@ -588,6 +643,15 @@ impl Cx<'_> {
                     _ => return Err("typed core: call head must be a symbol".to_string()),
                 };
                 let args = &items[1..];
+                // `zerop`/`evenp`/`oddp` of a sized operand build their Core
+                // directly (issue #821): their desugared forms pin the
+                // operand to int64, which a declared width never meets.
+                if !self.checking
+                    && matches!(head.as_str(), "ZEROP" | "EVENP" | "ODDP")
+                    && let Some(res) = self.elab_sized_predicate(&head, args, scope, max)?
+                {
+                    return Ok(res);
+                }
                 // Small numeric predicates/successors lower to their Core
                 // equivalent before dispatch (#427), in both modes.
                 if let Some(d) = lower_small_numeric(&head, args) {
@@ -820,7 +884,20 @@ impl Cx<'_> {
                     "CONCAT" if self.checking => {
                         self.elab_mono_variadic(args, scope, max, Ty::Str, "concat")
                     }
-                    "LOGAND" | "LOGIOR" | "LOGXOR" | "GCD" | "LCM" if self.checking => {
+                    // `logand`/`logior`/`logxor` of a sized operand are that
+                    // width in checking mode too — `logand` of `u8` is
+                    // `u8`, not int64 (issue #821) — so the types are the
+                    // codegen path's; only the Core is a placeholder here.
+                    "LOGAND" | "LOGIOR" | "LOGXOR" if self.checking => {
+                        let (op, identity) = match head.as_str() {
+                            "LOGAND" => (BinOp::BitAnd, -1),
+                            "LOGIOR" => (BinOp::BitOr, 0),
+                            _ => (BinOp::BitXor, 0),
+                        };
+                        let (_, t) = self.elab_bitwise(op, identity, args, scope, max)?;
+                        Ok((Core::LitI(0), t))
+                    }
+                    "GCD" | "LCM" if self.checking => {
                         self.elab_mono_variadic(args, scope, max, Ty::Int64, "bitwise/gcd")
                     }
                     "MIN" | "MAX" if self.checking => self.elab_min_max(args, scope, max),
@@ -844,6 +921,12 @@ impl Cx<'_> {
                     "VARIANT-CASE" if self.checking => self.elab_variant_case(args, scope, max),
                     "WHEN" | "UNLESS" if self.checking => self.elab_when(args, scope, max),
                     "SETQ" if self.checking => self.elab_setq_check(args, scope, max),
+                    // `to-T`/`wrap-T`/`saturate-T` of an int64 or sized
+                    // operand (issue #821), in both modes: codegen emits
+                    // `Core::IntConv`, checking yields the result type.
+                    _ if parse_int_conv_name(&head).is_some() => {
+                        self.elab_int_conv(&head, args, scope, max)
+                    }
                     _ if self.checking => match self.elab_scoped_form(&head, args, scope, max)? {
                         Some(res) => Ok(res),
                         None => self.elab_call(&head, args, scope, max),
@@ -918,7 +1001,8 @@ impl Cx<'_> {
                 // negate: (- x) => (zero - x), where `zero` is `0` for int64
                 // and `-0.0` for float64. `-0.0 - x` is IEEE negation for
                 // every x (`0.0 - 0.0` would turn `(- 0.0)` into `+0.0`; the
-                // evaluator gives `-0.0`).
+                // evaluator gives `-0.0`). A sized operand negates on its
+                // payload word (`0` for both kinds) and narrows back (#821).
                 let rt = self
                     .resolve(&ta)
                     .map_err(|_| format!("`{op}`: cannot infer operand type"))?;
@@ -928,12 +1012,14 @@ impl Cx<'_> {
                 let zero = match num {
                     NumTy::F => Core::LitF(-0.0),
                     NumTy::F32 => Core::LitI(from_f32(-0.0) as i64),
-                    NumTy::I => Core::LitI(0),
+                    NumTy::I | NumTy::U64 => Core::LitI(0),
                 };
-                return Ok((
-                    Core::Bin(num.into(), BinOp::Sub, Box::new(zero), Box::new(a)),
-                    rt,
-                ));
+                let bin = Core::Bin(num.into(), BinOp::Sub, Box::new(zero), Box::new(a));
+                let bin = match &rt {
+                    Ty::Sized(t) => Self::narrow_sized(*t, bin),
+                    _ => bin,
+                };
+                return Ok((bin, rt));
             }
             // (+ x), (* x) — just return the arg
             return Ok((a, ta));
@@ -953,6 +1039,9 @@ impl Cx<'_> {
         let coerces = match bop {
             BinOp::Add | BinOp::Mul => true,
             BinOp::Sub | BinOp::Div => args.len() == 2,
+            // `mod`/`remainder` are arity-pinned to 2 above, so a literal
+            // beside them coerces without any fold-shape question (#821).
+            BinOp::Mod | BinOp::Rem => true,
             _ => false,
         };
         let (mut acc, mut ty) = self.elab(&args[0], scope, max)?;
@@ -983,6 +1072,32 @@ impl Cx<'_> {
                     acc = Core::Bin(k, bop, Box::new(acc), Box::new(Self::float_lit(&ft, *n)));
                 }
                 ty = ft;
+            } else if coerces
+                && let Some(n) = lit
+                && let Some(st) = self.sized_ty(&ty)
+            {
+                // An integer literal beside a sized operand takes its type
+                // (issue #821); out of range is a definition-time error.
+                self.check_sized_lit(st, n, op)?;
+                tb = Ty::Sized(st);
+            } else if coerces
+                && let Some(ns) = lit_prefix.take()
+                && let Some(st) = self.sized_ty(&tb)
+            {
+                // A prefix of int literals re-elaborates as the sized type
+                // the current operand carries (issue #821).
+                for n in &ns {
+                    self.check_sized_lit(st, *n, op)?;
+                }
+                let k = Self::sized_kind(st);
+                acc = Core::LitI(ns[0]);
+                for n in &ns[1..] {
+                    acc = Self::narrow_sized(
+                        st,
+                        Core::Bin(k, bop, Box::new(acc), Box::new(Core::LitI(*n))),
+                    );
+                }
+                ty = Ty::Sized(st);
             }
             lit_prefix = match (lit_prefix.take(), lit) {
                 (Some(mut ns), Some(n)) if !self.is_float(&tb) => {
@@ -1017,14 +1132,21 @@ impl Cx<'_> {
             let num = rt
                 .as_num()
                 .ok_or_else(|| format!("`{op}` expects numeric operands, got {rt:?}"))?;
-            if matches!(bop, BinOp::Mod) && !matches!(num, NumTy::I) {
+            // `mod`/`remainder` are integer-only; `u64` takes its unsigned
+            // remainder, where the two coincide (issue #821).
+            if matches!(bop, BinOp::Mod) && !matches!(num, NumTy::I | NumTy::U64) {
                 return Err("`mod` is int64-only".to_string());
             }
-            if matches!(bop, BinOp::Rem) && !matches!(num, NumTy::I) {
+            if matches!(bop, BinOp::Rem) && !matches!(num, NumTy::I | NumTy::U64) {
                 return Err("`remainder` is int64-only".to_string());
             }
             ty = rt.clone();
             acc = Core::Bin(num.into(), bop, Box::new(acc), Box::new(b));
+            // A ≤32-bit sized step narrows back to its width, setting
+            // OVERFLOW exactly when the step left the range (#821).
+            if let Ty::Sized(t) = &rt {
+                acc = Self::narrow_sized(*t, acc);
+            }
         }
         if self.checking {
             return self.numeric_result(op, &[ty], unknown);
@@ -1093,6 +1215,18 @@ impl Cx<'_> {
         {
             let ft = self.walk(&tb);
             (a, ta) = (Self::float_lit(&ft, n), ft);
+        } else if let Some(n) = Self::int_literal(&args[1])
+            && let Some(st) = self.sized_ty(&ta)
+        {
+            // An integer literal beside a sized operand takes its type
+            // (issue #821); out of range is a definition-time error.
+            self.check_sized_lit(st, n, op)?;
+            (b, tb) = (Core::LitI(n), Ty::Sized(st));
+        } else if let Some(n) = Self::int_literal(&args[0])
+            && let Some(st) = self.sized_ty(&tb)
+        {
+            self.check_sized_lit(st, n, op)?;
+            (a, ta) = (Core::LitI(n), Ty::Sized(st));
         }
         // #476: reject before unify/resolve so no `Core::Cmp` is ever built
         // over a boxed operand — two distinct handles can alias the same
@@ -4353,9 +4487,24 @@ impl Cx<'_> {
             Ty::Float64 => Ok((arg_core, Ty::Float64)),
             Ty::Float32 => Ok((Self::widen32(arg_core), Ty::Float64)),
             Ty::Int64 => Ok((Core::IntToFloat(Box::new(arg_core)), Ty::Float64)),
+            Ty::Sized(t) => Ok(Self::elab_float_sized(arg_core, t)),
             other => Err(format!(
-                "`float` needs a concrete int64, float64 or float32 argument, got {other:?}"
+                "`float` needs a concrete int64, float64, float32 or sized argument, got {other:?}"
             )),
+        }
+    }
+
+    /// `(float x)` of a sized value (issue #821): the payload of a ≤32-bit
+    /// width is the value sign- or zero-extended, so the signed widening is
+    /// exact; `u64` converts its bits unsigned.
+    fn elab_float_sized(arg_core: Core, t: crate::sized::IntTy) -> (Core, Ty) {
+        if t == crate::sized::IntTy::U64 {
+            (
+                Core::Conv(ConvOp::U64ToF64, Box::new(arg_core)),
+                Ty::Float64,
+            )
+        } else {
+            (Core::IntToFloat(Box::new(arg_core)), Ty::Float64)
         }
     }
 
@@ -4379,15 +4528,27 @@ impl Cx<'_> {
                 Core::Conv(ConvOp::IntToF32, Box::new(arg_core)),
                 Ty::Float32,
             )),
+            // A sized operand rounds once, from its exact payload (#821).
+            Ty::Sized(t) if t == crate::sized::IntTy::U64 => Ok((
+                Core::Conv(ConvOp::U64ToF32, Box::new(arg_core)),
+                Ty::Float32,
+            )),
+            Ty::Sized(_) => Ok((
+                Core::Conv(ConvOp::IntToF32, Box::new(arg_core)),
+                Ty::Float32,
+            )),
             other => Err(format!(
-                "`float32` needs a concrete int64, float64 or float32 argument, got {other:?}"
+                "`float32` needs a concrete int64, float64, float32 or sized argument, got {other:?}"
             )),
         }
     }
 
     /// Variadic bitwise fold (`logand`/`logior`/`logxor`): every argument must
-    /// be `int64`; fold left into nested `Bin`s. Zero args yields the op's
-    /// identity element (`-1` for AND, `0` for OR/XOR), matching the evaluator.
+    /// be `int64`, or all of one declared width (issue #821) — an integer
+    /// literal beside a sized operand takes its type, out of range a
+    /// definition-time error. Fold left into nested `Bin`s; a ≤32-bit sized
+    /// fold narrows after every step. Zero args yields the op's identity
+    /// element (`-1` for AND, `0` for OR/XOR), matching the evaluator.
     fn elab_bitwise(
         &self,
         op: BinOp,
@@ -4399,14 +4560,42 @@ impl Cx<'_> {
         if args.is_empty() {
             return Ok((Core::LitI(identity), Ty::Int64));
         }
-        let (mut acc, t0) = self.elab(&args[0], scope, max)?;
-        self.unify(&t0, &Ty::Int64)
+        let name = match op {
+            BinOp::BitAnd => "logand",
+            BinOp::BitOr => "logior",
+            _ => "logxor",
+        };
+        // Elaborate every argument first: the fold's width is the first sized
+        // operand's, wherever it stands (`(logand a 200u8)` is a `u8` fold);
+        // an int literal beside it takes that type, out of range a
+        // definition-time error. No sized operand: the int64 fold as before.
+        let mut elabed: Vec<(Core, Ty)> = Vec::with_capacity(args.len());
+        for a in args {
+            elabed.push(self.elab(a, scope, max)?);
+        }
+        let st = elabed.iter().find_map(|(_, t)| self.sized_ty(t));
+        if let Some(st) = st {
+            let k = Self::sized_kind(st);
+            let mut acc = elabed[0].0.clone();
+            for (a, (c, t)) in args.iter().skip(1).zip(elabed.iter().skip(1)) {
+                let mut t = t.clone();
+                if let Some(n) = Self::int_literal(a) {
+                    self.check_sized_lit(st, n, name)?;
+                    t = Ty::Sized(st);
+                }
+                self.unify(&t, &Ty::Sized(st))
+                    .map_err(|e| format!("bitwise op argument must be {}: {e}", st.name()))?;
+                acc = Self::narrow_sized(st, Core::Bin(k, op, Box::new(acc), Box::new(c.clone())));
+            }
+            return Ok((acc, Ty::Sized(st)));
+        }
+        self.unify(&elabed[0].1, &Ty::Int64)
             .map_err(|e| format!("bitwise op argument must be int64: {e}"))?;
-        for a in &args[1..] {
-            let (c, t) = self.elab(a, scope, max)?;
-            self.unify(&t, &Ty::Int64)
+        let mut acc = elabed[0].0.clone();
+        for (c, t) in elabed.iter().skip(1) {
+            self.unify(t, &Ty::Int64)
                 .map_err(|e| format!("bitwise op argument must be int64: {e}"))?;
-            acc = Core::Bin(NumKind::I, op, Box::new(acc), Box::new(c));
+            acc = Core::Bin(NumKind::I, op, Box::new(acc), Box::new(c.clone()));
         }
         Ok((acc, Ty::Int64))
     }
@@ -4427,8 +4616,6 @@ impl Cx<'_> {
             return Err(format!("`ash` expects 2 arguments, got {}", args.len()));
         }
         let (n_core, n_ty) = self.elab(&args[0], scope, max)?;
-        self.unify(&n_ty, &Ty::Int64)
-            .map_err(|e| format!("`ash` value must be int64: {e}"))?;
         let k = match &args[1] {
             LispVal::Number(k) => *k,
             _ => {
@@ -4437,6 +4624,34 @@ impl Cx<'_> {
                 );
             }
         };
+        // A sized value shifts on its payload word (issue #821): the count is
+        // a plain integer, a positive count a left shift (flagging when bits
+        // are lost, as the evaluator's `ash` does), a negative an arithmetic
+        // — logical for `u64` — right shift that never flags. A ≤32-bit
+        // width narrows back after the shift.
+        if let Some(st) = self.sized_ty(&n_ty) {
+            let kind = Self::sized_kind(st);
+            if k == 0 {
+                return Ok((n_core, Ty::Sized(st)));
+            } else if (1..=63).contains(&k) {
+                let bin = Core::Bin(kind, BinOp::Shl, Box::new(n_core), Box::new(Core::LitI(k)));
+                return Ok((Self::narrow_sized(st, bin), Ty::Sized(st)));
+            } else if (-63..=-1).contains(&k) {
+                let bin = Core::Bin(
+                    kind,
+                    BinOp::AShr,
+                    Box::new(n_core),
+                    Box::new(Core::LitI(-k)),
+                );
+                return Ok((Self::narrow_sized(st, bin), Ty::Sized(st)));
+            } else {
+                return Err(format!(
+                    "`ash` shift {k} outside the compilable range -63..=63"
+                ));
+            }
+        }
+        self.unify(&n_ty, &Ty::Int64)
+            .map_err(|e| format!("`ash` value must be int64: {e}"))?;
         if k == 0 {
             Ok((n_core, Ty::Int64))
         } else if (1..=63).contains(&k) {
@@ -4497,14 +4712,94 @@ impl Cx<'_> {
         let x = || Box::new(Core::Var(slot));
         let cond = Core::Cmp(k, CmpOp::Lt, x(), Box::new(Core::LitI(0)));
         let neg = Core::Bin(k, BinOp::Sub, Box::new(Core::LitI(0)), x());
+        // A ≤32-bit sized width negates on the payload and narrows back,
+        // flagging when `-x` leaves the range (issue #821); `u64` is never
+        // negative, so the else branch always runs there.
+        let neg = match &rt {
+            Ty::Sized(t) => Self::narrow_sized(*t, neg),
+            _ => neg,
+        };
         let pos = match k {
-            NumKind::I => x(),
+            NumKind::I | NumKind::U64 => x(),
             NumKind::F | NumKind::F32 => {
                 Box::new(Core::Bin(k, BinOp::Add, x(), Box::new(Core::LitI(0))))
             }
         };
         let sel = Core::If(Box::new(cond), Box::new(neg), pos);
         Ok((Core::Let(slot, Box::new(xc), Box::new(sel)), rt))
+    }
+
+    /// `zerop`/`evenp`/`oddp` of an operand of a declared width (issue #821):
+    /// the desugared forms pin the operand to `int64`, so a sized operand
+    /// builds its Core here — the remainder is the operand's kind, narrowed
+    /// back for the widths up to 32 bits. `Ok(None)` when the operand is not
+    /// sized (or the arity is not one): the ordinary desugar runs instead.
+    fn elab_sized_predicate(
+        &self,
+        head: &str,
+        args: &[LispVal],
+        scope: &mut Scope,
+        max: &mut usize,
+    ) -> Result<Option<(Core, Ty)>, String> {
+        let [arg] = args else { return Ok(None) };
+        let (c, t) = self.elab(arg, scope, max)?;
+        let Some(st) = self.sized_ty(&t) else {
+            return Ok(None);
+        };
+        let k = Self::sized_kind(st);
+        let core = match head {
+            "ZEROP" => Core::Cmp(k, CmpOp::Eq, Box::new(c), Box::new(Core::LitI(0))),
+            "EVENP" | "ODDP" => {
+                let rem = Self::narrow_sized(
+                    st,
+                    Core::Bin(k, BinOp::Rem, Box::new(c), Box::new(Core::LitI(2))),
+                );
+                let even = Core::Cmp(k, CmpOp::Eq, Box::new(rem), Box::new(Core::LitI(0)));
+                if head == "EVENP" {
+                    even
+                } else {
+                    Core::Not(Box::new(even))
+                }
+            }
+            _ => return Ok(None),
+        };
+        Ok(Some((core, Ty::Bool)))
+    }
+
+    /// `to-T`/`wrap-T`/`saturate-T` of an int64 or sized operand (issue
+    /// #821). Codegen emits `Core::IntConv` — the range-checked `to-T`
+    /// reports the evaluator's own out-of-range error (which names the
+    /// value) from every tier; checking mode yields the result type.
+    fn elab_int_conv(
+        &self,
+        head: &str,
+        args: &[LispVal],
+        scope: &mut Scope,
+        max: &mut usize,
+    ) -> Result<(Core, Ty), String> {
+        let Some((kind, target)) = parse_int_conv_name(head) else {
+            return Err(format!("`{head}`: not an integer conversion"));
+        };
+        if args.len() != 1 {
+            return Err(format!("`{head}` expects 1 argument, got {}", args.len()));
+        }
+        let (c, t) = self.elab(&args[0], scope, max)?;
+        let spec = IntConvSpec {
+            kind,
+            target,
+            src_u64: self.walk_with(&t, |w| matches!(w, Ty::Sized(crate::sized::IntTy::U64))),
+        };
+        let integer = self.walk_with(&t, |w| matches!(w, Ty::Int64 | Ty::Sized(_)));
+        if !integer && !(self.checking && self.is_any(&t)) {
+            return Err(format!(
+                "`{head}` expects an integer operand, got {}",
+                super::ty_name(&self.walk(&t))
+            ));
+        }
+        if self.checking {
+            return Ok((Core::LitI(0), spec.result_ty()));
+        }
+        Ok((Core::IntConv(spec, Box::new(c)), spec.result_ty()))
     }
 
     /// A fresh, never-named slot for a desugaring temp (#397). It is not left
@@ -4633,7 +4928,9 @@ impl Cx<'_> {
         let mut body = Core::Var(acc_slot(0));
         for i in 0..n - 1 {
             let sel = match k {
-                NumKind::I => {
+                // The comparison select is exact for a sized width too,
+                // including `u64`'s unsigned kind (issue #821).
+                NumKind::I | NumKind::U64 => {
                     let a = || Box::new(Core::Var(arg_slot(i)));
                     let m = || Box::new(Core::Var(acc_slot(i + 1)));
                     Core::If(Box::new(Core::Cmp(k, cmp, a(), m())), a(), m())
@@ -5097,6 +5394,25 @@ fn rebinds_name(form: &LispVal, name: &str) -> bool {
     list_to_vec(form)
         .iter()
         .any(|f| matches!(f, LispVal::Cons(c) if is_sym(&c.car, name)) || rebinds_name(f, name))
+}
+
+/// Parse a `to-T`/`wrap-T`/`saturate-T` conversion builtin name (issue #821):
+/// `TO-U8`, `WRAP-S16`, `SATURATE-U64`, … Symbols are uppercased, so the
+/// target suffix matches case-insensitively.
+fn parse_int_conv_name(
+    name: &str,
+) -> Option<(crate::sized::IntConvKind, crate::sized::IntConvTarget)> {
+    let (kind, suffix) = name.split_once('-')?;
+    let kind = match kind {
+        "TO" => crate::sized::IntConvKind::To,
+        "WRAP" => crate::sized::IntConvKind::Wrap,
+        "SATURATE" => crate::sized::IntConvKind::Saturate,
+        _ => return None,
+    };
+    let target = crate::sized::IntConvTarget::ALL
+        .into_iter()
+        .find(|t| t.suffix().eq_ignore_ascii_case(suffix))?;
+    Some((kind, target))
 }
 
 /// Lowering of the stdlib's small numeric predicates and successors to forms

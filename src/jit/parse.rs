@@ -1,6 +1,20 @@
 use super::*;
 /// Mnemonic for an arithmetic [`BinOp`] at numeric kind `k` (`i*` vs `f*`).
 pub(super) fn bin_mnemonic(k: NumKind, op: BinOp) -> &'static str {
+    if matches!(k, NumKind::U64) {
+        return match op {
+            BinOp::Add => "uadd",
+            BinOp::Sub => "usub",
+            BinOp::Mul => "umul",
+            BinOp::Div => "udiv",
+            BinOp::Mod | BinOp::Rem => "urem",
+            BinOp::BitAnd => "iand",
+            BinOp::BitOr => "ior",
+            BinOp::BitXor => "ixor",
+            BinOp::Shl => "ishl",
+            BinOp::AShr => "ushr",
+        };
+    }
     let p = matches!(k, NumKind::I);
     match (op, p) {
         (BinOp::Add, true) => "iadd",
@@ -32,11 +46,22 @@ pub(super) fn reduce_note(k: NumKind) -> &'static str {
         NumKind::I => "wrapping",
         NumKind::F => "float, unspecified order",
         NumKind::F32 => "float32, unspecified order",
+        NumKind::U64 => "wrapping unsigned",
     }
 }
 
 /// Mnemonic for a comparison [`CmpOp`] at numeric kind `k` (`icmp.*`/`fcmp.*`).
 pub(super) fn cmp_mnemonic(k: NumKind, op: CmpOp) -> &'static str {
+    if matches!(k, NumKind::U64) {
+        return match op {
+            CmpOp::Lt => "icmp.ult",
+            CmpOp::Gt => "icmp.ugt",
+            CmpOp::Le => "icmp.ule",
+            CmpOp::Ge => "icmp.uge",
+            CmpOp::Eq => "icmp.eq",
+            CmpOp::Ne => "icmp.ne",
+        };
+    }
     let p = matches!(k, NumKind::I);
     match (op, p) {
         (CmpOp::Lt, true) => "icmp.lt",
@@ -80,7 +105,22 @@ pub(super) fn parse_ty(
             let items = list_to_vec(form);
             match items.as_slice() {
                 [LispVal::Symbol(h), elem] if h.borrow().name == "ARRAY" => {
-                    Ok(Ty::Array(Box::new(parse_ty(elem, infer, structs)?)))
+                    // `(array u8)` keeps its meaning of `(array char)` (issue
+                    // #821); the other declared widths are refused here, as an
+                    // unknown type is.
+                    if let LispVal::Symbol(e) = elem
+                        && e.borrow().name == "U8"
+                    {
+                        return Ok(Ty::Array(Box::new(Ty::Char)));
+                    }
+                    let inner = parse_ty(elem, infer, structs)?;
+                    if let Ty::Sized(t) = &inner {
+                        return Err(format!(
+                            "arrays of the declared width {} are not supported (only `(array u8)` = `(array char)`)",
+                            t.suffix()
+                        ));
+                    }
+                    Ok(Ty::Array(Box::new(inner)))
                 }
                 // Typed cons lists: `(list T)` and `(pair A B)`.
                 [LispVal::Symbol(h), elem] if h.borrow().name == "LIST" => {
@@ -166,6 +206,12 @@ pub(super) fn lispval_to_value(lv: &LispVal, ty: &Ty) -> Result<Value, String> {
         Ty::Float32 => match lv {
             LispVal::Float32(f) => Ok(Value::Float32(*f)),
             other => Err(format!("expected float32, got {other:?}")),
+        },
+        // A sized parameter takes a sized value of exactly its type (issue
+        // #821): a plain integer or another width does not fit.
+        Ty::Sized(t) => match lv.as_sized() {
+            Some((got, payload)) if got == *t => Ok(Value::Sized(got, payload)),
+            _ => Err(format!("expected {}, got {lv:?}", ty_name(ty))),
         },
         Ty::Bool => Ok(Value::Bool(!matches!(lv, LispVal::Nil))),
         Ty::Char => match lv {
@@ -313,6 +359,7 @@ pub(super) fn value_to_lispval(v: &Value, ty: &Ty) -> LispVal {
         Value::Int(n) => LispVal::Number(*n),
         Value::Float(f) => LispVal::Float(*f),
         Value::Float32(f) => LispVal::Float32(*f),
+        Value::Sized(t, n) => LispVal::sized(*t, *n),
         Value::Bool(b) => LispVal::Number(*b as i64),
         Value::Char(b) => LispVal::Char(*b),
         // `Value::from_word`'s `Ty::Boxed` arm already resolved the handle

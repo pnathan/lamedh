@@ -25,6 +25,12 @@ pub enum Ty {
     /// value (`0..=255`) held in the low bits of the `u64` word; it slots into
     /// the unboxed scalar tier alongside `int64`/`float64`/`bool`.
     Char,
+    /// An integer of a declared width (issue #821): `s8`…`u64`. The runtime
+    /// word is the payload of [`LispVal::as_sized`]: the value, sign- or
+    /// zero-extended to 64 bits; for `u64` its bits. Arithmetic on the widths
+    /// up to 32 bits is int64 arithmetic followed by one narrowing
+    /// ([`Core::Narrow`]); `u64` has its own unsigned kind ([`NumKind::U64`]).
+    Sized(crate::sized::IntTy),
     /// A flat array of a scalar element type (#137/#138). The runtime value is a
     /// pointer to a header-prefixed `u64` buffer `[len, e0, e1, …]` rooted in the
     /// call arena (`Ctx`); every element is one `u64` word read per the element
@@ -139,7 +145,7 @@ impl Ty {
     pub(super) fn is_reclaim_scalar(&self) -> bool {
         matches!(
             self,
-            Ty::Int64 | Ty::Float64 | Ty::Float32 | Ty::Bool | Ty::Char
+            Ty::Int64 | Ty::Float64 | Ty::Float32 | Ty::Bool | Ty::Char | Ty::Sized(_)
         )
     }
 }
@@ -184,7 +190,9 @@ pub enum Analysis {
 /// (issue #162) are well-typed but stay interpreted/boxed.
 pub fn is_compileable(t: &Ty) -> bool {
     match t {
-        Ty::Int64 | Ty::Float64 | Ty::Float32 | Ty::Bool | Ty::Char | Ty::Boxed => true,
+        Ty::Int64 | Ty::Float64 | Ty::Float32 | Ty::Bool | Ty::Char | Ty::Sized(_) | Ty::Boxed => {
+            true
+        }
         // Typed cons lists (issue: typed cons transform): a list of a
         // non-pointer scalar, and a pair whose halves are such scalars or
         // such lists. Nested compounds stay checker-only. NOTE: only
@@ -192,7 +200,12 @@ pub fn is_compileable(t: &Ty) -> bool {
         // the elaborator); every other codegen path rejects them.
         Ty::List(e) => is_list_elem(e),
         Ty::Pair(a, b) => is_pair_half(a) && is_pair_half(b),
-        Ty::Array(e) => !matches!(**e, Ty::List(_) | Ty::Pair(_, _)) && is_compileable(e),
+        // Arrays of a declared integer width are refused (issue #821): only
+        // `(array char)` — the byte type, which `u8` still means in array
+        // position — exists; the other widths come in PR 3.
+        Ty::Array(e) => {
+            !matches!(**e, Ty::List(_) | Ty::Pair(_, _) | Ty::Sized(_)) && is_compileable(e)
+        }
         Ty::Struct(d) => d
             .fields
             .iter()
@@ -320,7 +333,7 @@ impl StructDef {
         if self.fields.iter().all(|(_, t)| {
             matches!(
                 t,
-                Ty::Int64 | Ty::Float64 | Ty::Float32 | Ty::Bool | Ty::Char
+                Ty::Int64 | Ty::Float64 | Ty::Float32 | Ty::Bool | Ty::Char | Ty::Sized(_)
             )
         }) {
             Some(self.fields.len())
@@ -360,11 +373,21 @@ pub struct GenericDef {
 impl Ty {
     pub fn parse(name: &str) -> Option<Ty> {
         match name {
-            "INT64" => Some(Ty::Int64),
+            "INT64" | "S64" => Some(Ty::Int64),
             "FLOAT64" => Some(Ty::Float64),
             "FLOAT32" => Some(Ty::Float32),
             "BOOL" => Some(Ty::Bool),
-            "CHAR" | "U8" | "BYTE" => Some(Ty::Char),
+            "CHAR" | "BYTE" => Some(Ty::Char),
+            // Issue #821: `u8` is the unsigned 8-bit integer type now
+            // (breaking: it meant `char` until 0.6). `(array u8)` keeps its
+            // meaning of `(array char)` — see `parse_ty`'s array arm.
+            "S8" => Some(Ty::Sized(crate::sized::IntTy::S8)),
+            "U8" => Some(Ty::Sized(crate::sized::IntTy::U8)),
+            "S16" => Some(Ty::Sized(crate::sized::IntTy::S16)),
+            "U16" => Some(Ty::Sized(crate::sized::IntTy::U16)),
+            "S32" => Some(Ty::Sized(crate::sized::IntTy::S32)),
+            "U32" => Some(Ty::Sized(crate::sized::IntTy::U32)),
+            "U64" => Some(Ty::Sized(crate::sized::IntTy::U64)),
             "BOXED" => Some(Ty::Boxed),
             _ => None,
         }
@@ -378,17 +401,27 @@ impl Ty {
             Ty::Int64 => Some(NumTy::I),
             Ty::Float64 => Some(NumTy::F),
             Ty::Float32 => Some(NumTy::F32),
+            // A declared width of at most 32 bits rides the int64 word (its
+            // payload is sign- or zero-extended), narrowed back by
+            // `Core::Narrow`; `u64` gets its own unsigned kind (issue #821).
+            Ty::Sized(t) if *t == crate::sized::IntTy::U64 => Some(NumTy::U64),
+            Ty::Sized(_) => Some(NumTy::I),
             _ => None,
         }
     }
 
     /// Comparison interpretation. `char` compares as an unsigned-small integer
     /// (its word holds a `0..=255` byte value), so it reuses the integer path.
+    /// A sized type compares its payload: sign-extended for the signed widths,
+    /// zero-extended (hence non-negative) for the unsigned ones, so the int64
+    /// comparison is exact; `u64` uses the unsigned kind (issue #821).
     pub(super) fn cmp_num(&self) -> Option<NumTy> {
         match self {
             Ty::Int64 | Ty::Char => Some(NumTy::I),
             Ty::Float64 => Some(NumTy::F),
             Ty::Float32 => Some(NumTy::F32),
+            Ty::Sized(t) if *t == crate::sized::IntTy::U64 => Some(NumTy::U64),
+            Ty::Sized(_) => Some(NumTy::I),
             _ => None,
         }
     }
@@ -404,6 +437,7 @@ pub fn ty_name(t: &Ty) -> String {
         Ty::Float32 => "float32".to_string(),
         Ty::Bool => "bool".to_string(),
         Ty::Char => "char".to_string(),
+        Ty::Sized(t) => t.suffix().to_string(),
         Ty::Array(e) => format!("(array {})", ty_name(e)),
         Ty::Struct(s) => s.name.clone(),
         Ty::Variant(v) => v.name.clone(),
@@ -444,6 +478,9 @@ pub(super) enum NumTy {
     I,
     F,
     F32,
+    /// The unsigned 64-bit kind of issue #821 (`u64`): unsigned arithmetic,
+    /// comparison and flag on the raw word, which holds the bits.
+    U64,
 }
 
 /// A boxed value at the public boundary (the unboxed runtime uses raw `u64`).
@@ -453,6 +490,10 @@ pub enum Value {
     Float(f64),
     /// A `float32` scalar (issue #425); boxes to/from `LispVal::Float32`.
     Float32(f32),
+    /// An integer of a declared width (issue #821) at the boundary: the type
+    /// and the payload of [`LispVal::as_sized`]. Boxes to/from
+    /// `LispVal::Sized`/`LispVal::U64` of exactly that type.
+    Sized(crate::sized::IntTy, i64),
     Bool(bool),
     /// A byte value (`0..=255`) at the boundary. Boxes to/from `LispVal::Char`;
     /// in-range numbers are accepted at input for compatibility.
@@ -577,6 +618,9 @@ impl Value {
             (Value::Int(n), Ty::Int64) => Ok(*n as u64),
             (Value::Float(f), Ty::Float64) => Ok(f.to_bits()),
             (Value::Float32(f), Ty::Float32) => Ok(from_f32(*f)),
+            // A sized parameter takes a sized value of exactly its type
+            // (issue #821): a plain integer does not fit.
+            (Value::Sized(t, n), Ty::Sized(want)) if t == want => Ok(from_i(*n)),
             (Value::Bool(b), Ty::Bool) => Ok(*b as u64),
             (Value::Char(b), Ty::Char) => Ok(*b as u64),
             (Value::Int(n), Ty::Char) => Ok(u8::try_from(*n)
@@ -699,6 +743,7 @@ impl Value {
             Ty::Int64 => Value::Int(w as i64),
             Ty::Float64 => Value::Float(f64::from_bits(w)),
             Ty::Float32 => Value::Float32(as_f32(w)),
+            Ty::Sized(t) => Value::Sized(*t, as_i(w)),
             Ty::Bool => Value::Bool(w != 0),
             Ty::Char => Value::Char(w as u8),
             Ty::Boxed => Value::Boxed(ctx.unbox(w)),
@@ -803,6 +848,8 @@ fn still_holds(w: u64, lv: &LispVal, ty: &Ty, ctx: &Ctx) -> bool {
         (Ty::Float64, LispVal::Float(f)) => w == f.to_bits(),
         (Ty::Float64, LispVal::Number(n)) => w == (*n as f64).to_bits(),
         (Ty::Float32, LispVal::Float32(f)) => w == from_f32(*f),
+        // A sized word still holds the caller's value (issue #821).
+        (Ty::Sized(t), lv) => lv.as_sized() == Some((*t, as_i(w))),
         (Ty::Bool, _) => (w != 0) == !matches!(lv, LispVal::Nil),
         (Ty::Char, LispVal::Char(b)) => w == *b as u64,
         (Ty::Char, LispVal::Number(n)) => w == *n as u64,
@@ -946,6 +993,20 @@ pub enum Core {
     /// The widening direction (`char-code`) needs no node: a `char` word already
     /// holds the byte value, so it is reused unchanged at type `int64`.
     ToChar(Box<Core>),
+    /// Narrow an `int64` word to an integer of a declared width of at most
+    /// 32 bits (issue #821): truncate to the width and sign- or zero-extend
+    /// back to 64 bits. Sets the OVERFLOW flag exactly when the narrowing
+    /// changes the word — which is exactly when the interpreter's `finish`
+    /// sets it, because the int64 operations on two in-range operands of the
+    /// type can only leave the int64 range on a `u32` product (which sets the
+    /// flag itself and keeps the low bits). Never elaborated for `u64`:
+    /// its word already is the value.
+    Narrow(crate::sized::IntTy, Box<Core>),
+    /// A `to-T`/`wrap-T`/`saturate-T` conversion (issue #821) of an `int64`
+    /// or sized word; `src_u64` marks a `u64` operand, whose word holds bits,
+    /// not the value. `To` out of range records the evaluator's own
+    /// out-of-range error (with the value) and aborts the call.
+    IntConv(IntConvSpec, Box<Core>),
     /// `(array n)`: allocate a flat `n`-element buffer in the call arena,
     /// zero-initialized; evaluates to the buffer pointer word (#137/#138).
     ArrayNew(Box<Core>),
@@ -1127,7 +1188,8 @@ pub enum Core {
     HostCall(Rc<super::host::HostFn>, Vec<Core>),
 }
 
-/// The [`Core::Conv`] conversions (issue #425).
+/// The [`Core::Conv`] conversions (issue #425, plus the `u64` widenings of
+/// issue #821).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ConvOp {
     /// `float32 -> float64`: exact widening (`f64::from(f32)`).
@@ -1137,17 +1199,81 @@ pub enum ConvOp {
     /// `int64 -> float32`: one rounding, ties to even (`i64 as f32`) — not
     /// via `f64`, which could round twice.
     IntToF32,
+    /// `u64 -> float64`: one rounding (`u64 as f64`, issue #821).
+    U64ToF64,
+    /// `u64 -> float32`: one rounding (`u64 as f32`, issue #821).
+    U64ToF32,
 }
 
 impl ConvOp {
     /// The conversion on raw words: the single source of truth every tier
     /// agrees with (the native backend emits `fpromote`/`fdemote`/
-    /// `fcvt_from_sint`, which compute the same IEEE operations).
+    /// `fcvt_from_sint`/`fcvt_from_uint`, which compute the same IEEE
+    /// operations).
     pub fn apply_word(self, w: u64) -> u64 {
         match self {
             ConvOp::F32ToF64 => from_f(f64::from(as_f32(w))),
             ConvOp::F64ToF32 => from_f32(as_f(w) as f32),
             ConvOp::IntToF32 => from_f32(as_i(w) as f32),
+            ConvOp::U64ToF64 => from_f(w as f64),
+            ConvOp::U64ToF32 => from_f32(w as f32),
+        }
+    }
+}
+
+/// One `to-T`/`wrap-T`/`saturate-T` conversion (issue #821): the mode, the
+/// target, and whether the operand is a `u64` (whose word holds bits, not
+/// the value). The single semantics is [`super::runtime::int_conv_word`];
+/// the native backend reaches it through the `jit_int_conv` trampoline,
+/// dispatched on [`Self::opcode`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct IntConvSpec {
+    pub kind: crate::sized::IntConvKind,
+    pub target: crate::sized::IntConvTarget,
+    /// The operand's type is `u64`.
+    pub src_u64: bool,
+}
+
+impl IntConvSpec {
+    /// The `jit_int_conv` opcode: kind * 16 + target * 2 + src_u64.
+    pub fn opcode(self) -> u64 {
+        let kind = match self.kind {
+            crate::sized::IntConvKind::To => 0,
+            crate::sized::IntConvKind::Wrap => 1,
+            crate::sized::IntConvKind::Saturate => 2,
+        };
+        let target = crate::sized::IntConvTarget::ALL
+            .into_iter()
+            .position(|t| t == self.target)
+            .expect("a target of ALL") as u64;
+        kind * 16 + target * 2 + self.src_u64 as u64
+    }
+
+    /// Inverse of [`Self::opcode`], for the trampoline. Panics on an unknown
+    /// code — the native backend only ever passes a spec's own opcode.
+    pub fn from_opcode(op: u64) -> IntConvSpec {
+        let kind = match op / 16 {
+            0 => crate::sized::IntConvKind::To,
+            1 => crate::sized::IntConvKind::Wrap,
+            2 => crate::sized::IntConvKind::Saturate,
+            other => panic!("jit_int_conv: unknown IntConvKind opcode {other}"),
+        };
+        let target = crate::sized::IntConvTarget::ALL
+            .into_iter()
+            .nth(((op % 16) / 2) as usize)
+            .expect("a target of ALL");
+        IntConvSpec {
+            kind,
+            target,
+            src_u64: op % 2 == 1,
+        }
+    }
+
+    /// The result type of the conversion.
+    pub fn result_ty(self) -> Ty {
+        match self.target.ty() {
+            Some(t) => Ty::Sized(t),
+            None => Ty::Int64,
         }
     }
 }
@@ -1435,7 +1561,7 @@ pub fn core_may_mutate_slot(core: &Core, slot: usize) -> bool {
         Core::Call(_, args) => args
             .iter()
             .any(|a| is_var_slot(a, slot) || core_may_mutate_slot(a, slot)),
-        Core::ToChar(a) => core_may_mutate_slot(a, slot),
+        Core::ToChar(a) | Core::Narrow(_, a) | Core::IntConv(_, a) => core_may_mutate_slot(a, slot),
         Core::ArrayNew(n) => core_may_mutate_slot(n, slot),
         Core::ArrayGet(a, i) | Core::ArrayGetF32(a, i) => {
             core_may_mutate_slot(a, slot) || core_may_mutate_slot(i, slot)
@@ -1528,6 +1654,8 @@ pub fn core_references_slot(core: &Core, slot: usize) -> bool {
         }
         Core::Not(a)
         | Core::ToChar(a)
+        | Core::Narrow(_, a)
+        | Core::IntConv(_, a)
         | Core::ArrayNew(a)
         | Core::ArrayLen(a)
         | Core::ArraySum(_, a)
@@ -1619,7 +1747,7 @@ pub fn allocation_escapes(core: &Core, slot: usize) -> bool {
         }
         Core::Let(_, v, body) => allocation_escapes(v, slot) || allocation_escapes(body, slot),
         Core::Call(_, args) => args.iter().any(|a| allocation_escapes(a, slot)),
-        Core::ToChar(a) => allocation_escapes(a, slot),
+        Core::ToChar(a) | Core::Narrow(_, a) | Core::IntConv(_, a) => allocation_escapes(a, slot),
         Core::ArrayNew(n) => allocation_escapes(n, slot),
         Core::ArrayGet(a, i) | Core::ArrayGetF32(a, i) => {
             (!is_var_slot(a, slot) && allocation_escapes(a, slot)) || allocation_escapes(i, slot)
@@ -1691,6 +1819,9 @@ pub enum NumKind {
     F,
     /// `float32` (issue #425): `f32` arithmetic on the low half of the word.
     F32,
+    /// The unsigned 64-bit kind (issue #821): unsigned arithmetic and
+    /// comparison on the raw word, which holds the `u64` bits.
+    U64,
 }
 impl From<NumTy> for NumKind {
     fn from(n: NumTy) -> Self {
@@ -1698,6 +1829,7 @@ impl From<NumTy> for NumKind {
             NumTy::I => NumKind::I,
             NumTy::F => NumKind::F,
             NumTy::F32 => NumKind::F32,
+            NumTy::U64 => NumKind::U64,
         }
     }
 }
@@ -1776,6 +1908,14 @@ fn inline_xform(
             allow_inline,
             next,
         ))),
+        Core::Narrow(t, a) => Core::Narrow(
+            *t,
+            Box::new(inline_xform(a, shift, registry, allow_inline, next)),
+        ),
+        Core::IntConv(spec, a) => Core::IntConv(
+            *spec,
+            Box::new(inline_xform(a, shift, registry, allow_inline, next)),
+        ),
         Core::FUnary(op, a) => Core::FUnary(
             *op,
             Box::new(inline_xform(a, shift, registry, allow_inline, next)),
@@ -2128,6 +2268,8 @@ pub(super) fn stride_walk(core: &Core, sc: &StrideCtx, discard: bool) -> Result<
             Ok(Core::Call(*id, new_args))
         }
         Core::ToChar(a) => Ok(Core::ToChar(Box::new(stride_walk(a, sc, false)?))),
+        Core::Narrow(t, a) => Ok(Core::Narrow(*t, Box::new(stride_walk(a, sc, false)?))),
+        Core::IntConv(spec, a) => Ok(Core::IntConv(*spec, Box::new(stride_walk(a, sc, false)?))),
         Core::ArrayNew(n) => Ok(Core::ArrayNew(Box::new(stride_walk(n, sc, false)?))),
         Core::ArrayGet(a, i) => {
             if is_var_slot(a, sc.slot) {
@@ -2430,6 +2572,8 @@ fn scalar_op(core: &Core) -> bool {
             | Core::IntToFloat(_)
             | Core::Conv(..)
             | Core::ToChar(_)
+            | Core::Narrow(..)
+            | Core::IntConv(..)
     )
 }
 
@@ -2459,6 +2603,8 @@ pub(super) fn core_children(core: &Core) -> Vec<&Core> {
         Core::LitI(_) | Core::LitF(_) | Core::Var(_) => vec![],
         Core::Not(a)
         | Core::ToChar(a)
+        | Core::Narrow(_, a)
+        | Core::IntConv(_, a)
         | Core::FUnary(_, a)
         | Core::IntToFloat(a)
         | Core::Conv(_, a)
