@@ -1317,10 +1317,17 @@ pub(super) fn float_cmp(op: CmpOp, x: f64, y: f64) -> bool {
 // index error (issue #282) and still returns a memory-safe substitute (fetch →
 // 0, store → no-op) so the rest of the call runs; the membrane raises the
 // recorded error once the call returns.
+//
+// After an error these tiers unwind through the rest of the expression, whose
+// words are then substitutes and may stand where a buffer pointer belongs. So
+// every access below does nothing once the call has failed.
 
 /// # Safety: `base` must be a live buffer pointer from [`Ctx::alloc_buffer`].
 #[inline]
 unsafe fn buf_get(base: u64, idx: i64, ctx: &Ctx) -> u64 {
+    if ctx.is_aborted() {
+        return 0;
+    }
     let p = base as *const u64;
     let len = unsafe { *p } as i64;
     if idx < 0 || idx >= len {
@@ -1352,6 +1359,9 @@ unsafe fn buf_set(base: u64, idx: i64, val: u64, ctx: &Ctx) {
 /// # Safety: as [`buf_get`].
 #[inline]
 unsafe fn buf_get_f32(base: u64, idx: i64, ctx: &Ctx) -> u64 {
+    if ctx.is_aborted() {
+        return 0;
+    }
     let len = unsafe { *(base as *const u64) } as i64;
     if idx < 0 || idx >= len {
         ctx.record_index_error(idx, len, false);
@@ -1375,14 +1385,30 @@ unsafe fn buf_set_f32(base: u64, idx: i64, val: u64, ctx: &Ctx) {
         ctx.record_index_error(idx, len, true);
     }
 }
+/// Element count of the buffer at `base` ([`Core::ArrayLen`]).
+///
 /// # Safety: as [`buf_get`].
 #[inline]
-unsafe fn field_get(base: u64, idx: usize) -> u64 {
+unsafe fn buf_len(base: u64, ctx: &Ctx) -> u64 {
+    if ctx.is_aborted() {
+        return 0;
+    }
+    unsafe { *(base as *const u64) }
+}
+/// # Safety: as [`buf_get`].
+#[inline]
+unsafe fn field_get(base: u64, idx: usize, ctx: &Ctx) -> u64 {
+    if ctx.is_aborted() {
+        return 0;
+    }
     unsafe { *(base as *const u64).add(idx + 1) }
 }
 /// # Safety: as [`buf_get`].
 #[inline]
-unsafe fn field_set(base: u64, idx: usize, val: u64) {
+unsafe fn field_set(base: u64, idx: usize, val: u64, ctx: &Ctx) {
+    if ctx.is_aborted() {
+        return;
+    }
     unsafe { *(base as *mut u64).add(idx + 1) = val }
 }
 
@@ -1486,6 +1512,9 @@ unsafe fn inline_field_get(
     stride: usize,
     ctx: &Ctx,
 ) -> u64 {
+    if ctx.is_aborted() {
+        return 0;
+    }
     let p = base as *const u64;
     let len = unsafe { *p } as i64;
     if elem_idx < 0 || elem_idx >= len {
@@ -1705,7 +1734,10 @@ pub(super) unsafe fn array_op(op: ArrOp, kind: NumKind, w: &[u64], ctx: &Ctx) ->
 /// `base_a` must be a live buffer pointer from
 /// [`Ctx::alloc_buffer`]/[`Ctx::alloc_buffer_signed`].
 #[inline]
-unsafe fn array_sum(kind: NumKind, base_a: u64) -> u64 {
+unsafe fn array_sum(kind: NumKind, base_a: u64, ctx: &Ctx) -> u64 {
+    if ctx.is_aborted() {
+        return 0;
+    }
     let pa = base_a as *const u64;
     let len_a = (unsafe { *pa } as i64).max(0) as usize;
     match kind {
@@ -1734,7 +1766,10 @@ unsafe fn array_sum(kind: NumKind, base_a: u64) -> u64 {
 /// `base_a`/`base_b` must each be a live buffer pointer from
 /// [`Ctx::alloc_buffer`]/[`Ctx::alloc_buffer_signed`].
 #[inline]
-unsafe fn array_dot(kind: NumKind, base_a: u64, base_b: u64) -> u64 {
+unsafe fn array_dot(kind: NumKind, base_a: u64, base_b: u64, ctx: &Ctx) -> u64 {
+    if ctx.is_aborted() {
+        return 0;
+    }
     let pa = base_a as *const u64;
     let pb = base_b as *const u64;
     let len_a = unsafe { *pa } as i64;
@@ -1964,7 +1999,7 @@ fn eval_core_nontail(core: &Core, env: &mut [u64], ctx: &Ctx) -> u64 {
         }
         Core::ArrayLen(a) => {
             let base = eval_core_nontail(a, env, ctx);
-            unsafe { *(base as *const u64) }
+            unsafe { buf_len(base, ctx) }
         }
         Core::ArrayMap2(op, kind, out, a, b) => {
             // Evaluate `out`/`a`/`b` left to right (matches the elaborator's
@@ -1981,12 +2016,12 @@ fn eval_core_nontail(core: &Core, env: &mut [u64], ctx: &Ctx) -> u64 {
         }
         Core::ArraySum(k, a) => {
             let base_a = eval_core_nontail(a, env, ctx);
-            unsafe { array_sum(*k, base_a) }
+            unsafe { array_sum(*k, base_a, ctx) }
         }
         Core::ArrayDot(k, a, b) => {
             let base_a = eval_core_nontail(a, env, ctx);
             let base_b = eval_core_nontail(b, env, ctx);
-            unsafe { array_dot(*k, base_a, base_b) }
+            unsafe { array_dot(*k, base_a, base_b, ctx) }
         }
         Core::ArrayNewStride(n, stride) => {
             let len = as_i(eval_core_nontail(n, env, ctx));
@@ -2027,12 +2062,12 @@ fn eval_core_nontail(core: &Core, env: &mut [u64], ctx: &Ctx) -> u64 {
         }
         Core::FieldGet(s, idx) => {
             let base = eval_core_nontail(s, env, ctx);
-            unsafe { field_get(base, *idx) }
+            unsafe { field_get(base, *idx, ctx) }
         }
         Core::FieldSet(s, idx, v) => {
             let base = eval_core_nontail(s, env, ctx);
             let val = eval_core_nontail(v, env, ctx);
-            unsafe { field_set(base, *idx, val) };
+            unsafe { field_set(base, *idx, val, ctx) };
             val
         }
         Core::Seq(forms) => {
@@ -2297,7 +2332,7 @@ pub(super) fn eval_core_traced(
             let base = eval_core_traced(a, env, ctx, depth + 1, log);
             step!(
                 "arraylen",
-                unsafe { *(base as *const u64) },
+                unsafe { buf_len(base, ctx) },
                 NO_SLOT,
                 NO_CALLEE
             )
@@ -2321,7 +2356,7 @@ pub(super) fn eval_core_traced(
             let base_a = eval_core_traced(a, env, ctx, depth + 1, log);
             step!(
                 "arraysum",
-                unsafe { array_sum(*k, base_a) },
+                unsafe { array_sum(*k, base_a, ctx) },
                 NO_SLOT,
                 NO_CALLEE
             )
@@ -2331,7 +2366,7 @@ pub(super) fn eval_core_traced(
             let base_b = eval_core_traced(b, env, ctx, depth + 1, log);
             step!(
                 "arraydot",
-                unsafe { array_dot(*k, base_a, base_b) },
+                unsafe { array_dot(*k, base_a, base_b, ctx) },
                 NO_SLOT,
                 NO_CALLEE
             )
@@ -2387,7 +2422,7 @@ pub(super) fn eval_core_traced(
             let base = eval_core_traced(s, env, ctx, depth + 1, log);
             step!(
                 "fieldget",
-                unsafe { field_get(base, *idx) },
+                unsafe { field_get(base, *idx, ctx) },
                 NO_SLOT,
                 NO_CALLEE
             )
@@ -2395,7 +2430,7 @@ pub(super) fn eval_core_traced(
         Core::FieldSet(s, idx, v) => {
             let base = eval_core_traced(s, env, ctx, depth + 1, log);
             let val = eval_core_traced(v, env, ctx, depth + 1, log);
-            unsafe { field_set(base, *idx, val) };
+            unsafe { field_set(base, *idx, val, ctx) };
             step!("fieldset", val, NO_SLOT, NO_CALLEE)
         }
         Core::Seq(forms) => {
@@ -2890,7 +2925,7 @@ pub fn compile(core: &Core) -> Compiled {
             let ca = compile(a);
             Rc::new(move |e, c| {
                 let base = ca(e, c);
-                unsafe { *(base as *const u64) }
+                unsafe { buf_len(base, c) }
             })
         }
         Core::ArrayMap2(op, kind, out, a, b) => {
@@ -2916,7 +2951,7 @@ pub fn compile(core: &Core) -> Compiled {
             let (k, ca) = (*k, compile(a));
             Rc::new(move |e, c| {
                 let base_a = ca(e, c);
-                unsafe { array_sum(k, base_a) }
+                unsafe { array_sum(k, base_a, c) }
             })
         }
         Core::ArrayDot(k, a, b) => {
@@ -2924,7 +2959,7 @@ pub fn compile(core: &Core) -> Compiled {
             Rc::new(move |e, c| {
                 let base_a = ca(e, c);
                 let base_b = cb(e, c);
-                unsafe { array_dot(k, base_a, base_b) }
+                unsafe { array_dot(k, base_a, base_b, c) }
             })
         }
         Core::ArrayNewStride(n, stride) => {
@@ -2978,7 +3013,7 @@ pub fn compile(core: &Core) -> Compiled {
             let (cs, idx) = (compile(s), *idx);
             Rc::new(move |e, c| {
                 let base = cs(e, c);
-                unsafe { field_get(base, idx) }
+                unsafe { field_get(base, idx, c) }
             })
         }
         Core::FieldSet(s, idx, v) => {
@@ -2986,7 +3021,7 @@ pub fn compile(core: &Core) -> Compiled {
             Rc::new(move |e, c| {
                 let base = cs(e, c);
                 let val = cv(e, c);
-                unsafe { field_set(base, idx, val) };
+                unsafe { field_set(base, idx, val, c) };
                 val
             })
         }

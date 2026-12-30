@@ -158,6 +158,48 @@ fn int_div_by_zero_is_an_error_in_every_edition() {
     }
 }
 
+/// After an error the interpreting editions unwind through the rest of the
+/// expression with substitute words. None may be used as a pointer.
+#[test]
+fn unwinding_after_an_error_touches_no_memory() {
+    let structs = ["(defstruct-typed w (a (array int64)) (n int64))"];
+    let functions = [
+        "(defun-typed (wrap w) ((n int64))
+           (if (< n 0) (wrap (+ n 1)) (make-w (make-array 4) n)))",
+        "(defun-typed (rows (array (array int64))) ((n int64))
+           (if (< n 0) (rows (+ n 1)) (make-array 2)))",
+        "(defun-typed (get int64) ((a int64) (b int64))
+           (let ((q (/ a b))) (fetch (w-a (wrap q)) 0)))",
+        "(defun-typed (put int64) ((a int64) (b int64))
+           (let ((q (/ a b))) (set-w-n (wrap q) 7)))",
+        "(defun-typed (row int64) ((a int64) (b int64))
+           (let ((q (/ a b))) (+ (array-length* (fetch (rows q) 0))
+                                 (array-sum (fetch (rows q) 1)))))",
+        // The same after an index error.
+        "(defun-typed (oob int64) ((a int64) (b int64))
+           (let ((q (fetch (rows a) 9))) (+ (fetch q 0) (w-n (wrap b)))))",
+    ];
+    let j = build_with(&structs, &functions);
+    for name in ["get", "put", "row", "oob"] {
+        let want = if name == "oob" {
+            "index 9 out of bounds"
+        } else {
+            "Division by zero"
+        };
+        for compiled in [true, false] {
+            if compiled {
+                j.compile_all();
+            } else {
+                j.deoptimize_all();
+            }
+            let e = j.call(name, &[i(1), i(0)]).unwrap_err();
+            assert!(e.contains(want), "{name}: {e}");
+        }
+        let e = j.trace_call(name, &[i(1), i(0)]).unwrap_err();
+        assert!(e.contains(want), "{name}: {e}");
+    }
+}
+
 #[test]
 fn int_div_mod_overflow_min_by_neg1_is_zero_not_trap() {
     // `i64::MIN / -1` and `i64::MIN % -1` overflow signed division and trap
