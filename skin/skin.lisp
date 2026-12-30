@@ -183,9 +183,9 @@
       (if ($k-consp (car al))
           (if ($k-equal key (car (car al))) (car al) (assoc key (cdr al)))
           (assoc key (cdr al))))))
-;; EQUAL is a library function; EQ of Core compares conses by identity.
+;; EQUAL is a library function; $ATOM-EQUAL compares conses by identity.
 (def $k-equal (lambda (a b)
-  (if (eq a b) t
+  (if ($atom-equal a b) t
       (if ($k-consp a)
           (if ($k-consp b)
               (if ($k-equal (car a) (car b)) ($k-equal (cdr a) (cdr b)) ())
@@ -505,7 +505,7 @@
 ;; reference takes the C library's power of the magnitude and the sign by parity.
 (def $k-float-power (lambda (b n)
   (if (if (< n -2147483648) t (< 2147483647 n))
-      (let* ((negative (eq (substring (prin1-to-string b) 0 1) "-"))
+      (let* ((negative ($atom-equal (substring (prin1-to-string b) 0 1) "-"))
              (m ($libm 'expt (if negative (* -1.0 b) b) (* 1.0 n))))
         (if (if negative (eq (logand n 1) 1) ()) (* -1.0 m) m))
       (if (< n 0) (/ 1.0 ($k-power b (- 0 n) 1.0)) ($k-power b n 1.0)))))
@@ -586,7 +586,7 @@
     (if (if (< n 2) t (< 3 n)) (error "def takes two or three arguments") ())
     (if (symbolp name) () (error "def requires a symbol as its first argument"))
     (if (eq name 't) (error "DEF: cannot rebind the constant T") ())
-    (if (eq (substring (princ-to-string name) 0 1) ":")
+    (if ($atom-equal (substring (princ-to-string name) 0 1) ":")
         (error (concat "DEF: cannot bind the keyword " (princ-to-string name))) ())
     (let ((value ($k-eval (car (cdr ops)) ($pay-as 'program e))) (doc (if (eq n 3) (car (cdr (cdr ops))) ())))
       (if (eq n 3)
@@ -615,7 +615,7 @@
 (def number->string (lambda (x)
   (if (numberp x)
       (let* ((s (princ-to-string x)) (n (- (string-length* s) 2)))
-        (if (floatp x) (if (eq (substring s n) ".0") (substring s 0 n) s) s))
+        (if (floatp x) (if ($atom-equal (substring s n) ".0") (substring s 0 n) s) s))
       (error (concat "NUMBER->STRING: expected a number, got " (prin1-to-string x))))))
 (def string->list* (lambda (s)
   (mapcar code-char (string->codes ($k-string! "STRING->LIST*" s)))))

@@ -18,6 +18,7 @@
   KERNEL.md Part IV specifies the new relation. As a migration aid, `lamedh --check` now warns
   (`eq-string-literal`) on an `(eq a b)`/`(eql a b)` call whose operand is a
   string literal (see docs/check.md).
+  Lean Lamedh (`lean/`, `skin/`) has the same relation, and `$atom-equal`.
 
 - **Breaking: struct identity survives the typed (JIT) membrane (#816).** A
   record copied into compiled code is remembered (struct arena word -> the

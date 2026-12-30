@@ -40,9 +40,12 @@
 
 ($k-price $length (lambda (args)
   (if (stringp (car args)) ($size 'B (car args)) ($size 'L (car args)))))
-($k-price eq (lambda (args)
-  (if (if ($k-consp (car args)) ($k-consp ($k-second args)) ()) 0
-      ($size 'C (car args) ($k-second args)))))
+($k-each
+  (lambda (f)
+    ($k-price f (lambda (args)
+      (if (if ($k-consp (car args)) ($k-consp ($k-second args)) ()) 0
+          ($size 'C (car args) ($k-second args))))))
+  (list eq $atom-equal))
 ($k-price last ($k-size 'L))
 (def $k-passed (lambda (args)
   (let ((n (car args)) (l ($size 'L ($k-second args))))
@@ -331,7 +334,7 @@
   (if (gethash $k-checker-table name) t
       (let ((s (princ-to-string name)))
         (if (< (string-length* s) 5) ()
-            (if (eq (substring s 0 4) "$HM-") t (eq (substring s 0 3) "HM-")))))))
+            (if ($atom-equal (substring s 0 4) "$HM-") t ($atom-equal (substring s 0 3) "HM-")))))))
 ;; A list of names and values with the number of those before each that matters.
 (def $k-checkers-values (lambda (bs skipped)
   (if ($k-null bs) ()

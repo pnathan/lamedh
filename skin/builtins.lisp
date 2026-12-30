@@ -10,7 +10,7 @@
 
 (def $k-own-name-p (lambda (name)
   (let ((s (princ-to-string name)))
-    (and (< 1 (string-length* s)) (eq (substring s 0 2) "$K")))))
+    (and (< 1 (string-length* s)) ($atom-equal (substring s 0 2) "$K")))))
 (def $k-note-omitted (lambda (bs)
   (if ($k-null bs) ()
       (let ((name (car bs)))

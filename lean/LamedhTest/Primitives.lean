@@ -108,9 +108,10 @@ def messageOf (build : Store → (Value → Store → Outcome) → Outcome) : Op
 #guard okVal (consIn Store.empty (i 1) (i 2) fun x s =>
   consIn s (i 0) x fun y s' =>
   andThen (Prim.apply .cdr [y] s') fun z s'' => Prim.apply .eq [x, z] s'') == some .t
--- eq: strings by value
+-- eq: strings by identity
 #guard okVal (cellIn Store.empty (.str "ab") fun x s =>
-  cellIn s (.str "ab") fun y s' => Prim.apply .eq [x, y] s') == some .t
+  cellIn s (.str "ab") fun y s' => Prim.apply .eq [x, y] s') == some .nil
+#guard okVal (cellIn Store.empty (.str "ab") fun x s => Prim.apply .eq [x, x] s) == some .t
 #guard okVal (cellIn Store.empty (.str "ab") fun x s =>
   cellIn s (.str "ba") fun y s' => Prim.apply .eq [x, y] s') == some .nil
 -- eq: primitives by operation
@@ -118,17 +119,17 @@ def messageOf (build : Store → (Value → Store → Outcome) → Outcome) : Op
   cellIn s (.prim .car) fun y s' => Prim.apply .eq [x, y] s') == some .t
 #guard okVal (cellIn Store.empty (.prim .car) fun x s =>
   cellIn s (.prim .cdr) fun y s' => Prim.apply .eq [x, y] s') == some .nil
--- eq: closures by parameters, body and the identical captured environment
+-- eq: closures by identity, also in one environment
 #guard okVal (cellIn Store.empty (.closure ["X"] none (.var (.lex 0 0)) 7) fun x s =>
   cellIn s (.closure ["X"] none (.var (.lex 0 0)) 7) fun y s' =>
-  Prim.apply .eq [x, y] s') == some .t
+  Prim.apply .eq [x, y] s') == some .nil
 #guard okVal (cellIn Store.empty (.closure ["X"] none (.var (.lex 0 0)) 7) fun x s =>
   cellIn s (.closure ["X"] none (.var (.lex 0 0)) 8) fun y s' =>
   Prim.apply .eq [x, y] s') == some .nil
 -- eq: operatives likewise
 #guard okVal (cellIn Store.empty (.operative "O" "E" (.var (.lex 0 0)) 7) fun x s =>
   cellIn s (.operative "O" "E" (.var (.lex 0 0)) 7) fun y s' =>
-  Prim.apply .eq [x, y] s') == some .t
+  Prim.apply .eq [x, y] s') == some .nil
 #guard okVal (cellIn Store.empty (.operative "O" "E" (.var (.lex 0 0)) 7) fun x s =>
   cellIn s (.operative "O" "E" (.var (.lex 0 0)) 8) fun y s' =>
   Prim.apply .eq [x, y] s') == some .nil
@@ -343,34 +344,37 @@ def aRepeat (n : Nat) : String := "".pushn 'a' n
 #guard errInfo (listIn Store.empty [i 1, i 2] fun l s => Prim.apply .error [l] s)
   == some ("(1 2)", .nil)
 
--- conditions are EQ structurally and recursively: message text and data
+-- conditions are EQUAL by message text and data, recursively; EQ by identity
+#guard okVal (cellIn Store.empty (.condition "m" .nil) fun x s =>
+  cellIn s (.condition "m" .nil) fun y s₁ => Prim.apply .eq [x, y] s₁) == some .nil
+#guard okVal (cellIn Store.empty (.condition "m" .nil) fun x s => Prim.apply .eq [x, x] s) == some .t
 #guard okVal (andThen (caught (Prim.apply .error [sym "A"] Store.empty)) fun x s =>
   cellIn s (.str "A") fun m s₁ =>
-  andThen (caught (Prim.apply .error [m] s₁)) fun y s₂ => Prim.apply .eq [x, y] s₂) == some .t
+  andThen (caught (Prim.apply .error [m] s₁)) fun y s₂ => Prim.apply (.k .atomEqual) [x, y] s₂) == some .t
 #guard okVal (cellIn Store.empty (.str "m") fun m s =>
   andThen (caught (Prim.apply .error [m, i 1] s)) fun x s₁ =>
   andThen (caught (Prim.apply .error [m, i 2] s₁)) fun y s₂ =>
-  Prim.apply .eq [x, y] s₂) == some .nil
+  Prim.apply (.k .atomEqual) [x, y] s₂) == some .nil
 -- cons data compare by structure, not identity
 #guard okVal (cellIn Store.empty (.str "m") fun m s =>
   consIn s (i 1) (i 2) fun p s₁ =>
   andThen (caught (Prim.apply .error [m, p] s₁)) fun x s₂ =>
   consIn s₂ (i 1) (i 2) fun q s₃ =>
   andThen (caught (Prim.apply .error [m, q] s₃)) fun y s₄ =>
-  Prim.apply .eq [x, y] s₄) == some .t
+  Prim.apply (.k .atomEqual) [x, y] s₄) == some .t
 #guard okVal (cellIn Store.empty (.str "m") fun m s =>
   consIn s (i 1) (i 2) fun p s₁ =>
   andThen (caught (Prim.apply .error [m, p] s₁)) fun x s₂ =>
   consIn s₂ (i 1) (i 3) fun q s₃ =>
   andThen (caught (Prim.apply .error [m, q] s₃)) fun y s₄ =>
-  Prim.apply .eq [x, y] s₄) == some .nil
+  Prim.apply (.k .atomEqual) [x, y] s₄) == some .nil
 -- a long list as data: the depth bound does not run out
 #guard okVal (cellIn Store.empty (.str "m") fun m s =>
   listIn s ((List.range 60).map fun n => i (Int.ofNat n)) fun p s₁ =>
   andThen (caught (Prim.apply .error [m, p] s₁)) fun x s₂ =>
   listIn s₂ ((List.range 60).map fun n => i (Int.ofNat n)) fun q s₃ =>
   andThen (caught (Prim.apply .error [m, q] s₃)) fun y s₄ =>
-  Prim.apply .eq [x, y] s₄) == some .t
+  Prim.apply (.k .atomEqual) [x, y] s₄) == some .t
 -- nested conditions
 #guard okVal (cellIn Store.empty (.str "n") fun n s =>
   andThen (caught (Prim.apply .error [n] s)) fun inner s₁ =>
@@ -378,12 +382,12 @@ def aRepeat (n : Nat) : String := "".pushn 'a' n
   cellIn s₂ (.str "m") fun m s₃ =>
   andThen (caught (Prim.apply .error [m, inner] s₃)) fun x s₄ =>
   andThen (caught (Prim.apply .error [m, inner'] s₄)) fun y s₅ =>
-  Prim.apply .eq [x, y] s₅) == some .t
+  Prim.apply (.k .atomEqual) [x, y] s₅) == some .t
 #guard okVal (cellIn Store.empty (.condition "n" .nil) fun inner s =>
   cellIn s (.condition "o" .nil) fun inner' s₁ =>
   cellIn s₁ (.condition "m" inner) fun x s₂ =>
   cellIn s₂ (.condition "m" inner') fun y s₃ =>
-  Prim.apply .eq [x, y] s₃) == some .nil
+  Prim.apply (.k .atomEqual) [x, y] s₃) == some .nil
 
 -- primitive names round-trip
 #guard [Prim.cons, .car, .cdr, .eq, .atom, .null, .add, .sub, .mul, .lt, .numEq, .error,

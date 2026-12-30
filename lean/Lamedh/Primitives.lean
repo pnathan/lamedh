@@ -16,12 +16,9 @@ VIII; the Rust reference `src/evaluator/builtins_core.rs`, `apply.rs`,
 
 - `cons` allocates a fresh cell; `car`/`cdr` of `NIL` is `NIL`, of any
   other non-cons an error. Every arity is exact (`cons` 2, the rest 1).
-- `eq` is identity on cons cells (two separately allocated conses are not
-  `EQ`) and on environments; value equality on integers, symbols and
-  strings; equality of the operation on primitives; parameter lists, body
-  and the identical captured environment on closures and operatives;
-  message text and data, structurally and recursively, on conditions
-  (KERNEL Part IV). Different kinds are never `EQ`.
+- `eq` is identity (KERNEL Part IV, #816): the same location on every value
+  in the store, the same value on numbers, characters and symbols, the same
+  operation on primitives. Different kinds are never `EQ`.
 - `+ - *` are on 64-bit two's complement integers and wrap modulo 2^64
   (KERNEL Part V); `(+)` is 0, `(*)` is 1, `(- a)` negates, `(- a b ...)`
   folds left, `(-)` is an error. Every operand is checked before the
@@ -128,8 +125,7 @@ parameter lists, body and the identical captured environment on closures
 and operatives, brand and fields on records, what they were made of on wrapped and unwrapped
 values, identity on environments,
 arrays and hash tables. Different kinds are never
-equal. It is `EQUAL` on Core values, and `EQ` everywhere except on two
-conses. -/
+equal. It is `EQUAL` on Core values. -/
 def valueEq : Nat → Store → Value → Value → Bool
   | 0, _, _, _ => false
   | n + 1, s, a, b =>
@@ -170,14 +166,22 @@ def isCons (s : Store) : Value → Bool
     | _ => false
   | _ => false
 
-/-- The `EQ` relation of KERNEL Part IV on Core values: identity on two
-conses (so two separately allocated conses are never `EQ`), `valueEq`
-otherwise, so conditions compare structurally and recursively, their
-cons data by structure. -/
+/-- The `EQ` relation of KERNEL Part IV on Core values: two locations are `EQ`
+if they are the same, or hold the same primitive (the reference has one
+object for each); other values by `valueEq`. -/
 def eqValue (s : Store) (a b : Value) : Bool :=
   match a, b with
-  | .loc m, .loc k => if isCons s a && isCons s b then m = k else valueEq (s.nextFree + 1) s a b
+  | .loc m, .loc k =>
+    m = k ||
+      match s.cells m, s.cells k with
+      | some (.prim p), some (.prim q) => p == q
+      | _, _ => false
   | _, _ => valueEq 1 s a b
+
+/-- The atom case of `EQUAL` (`$atom-equal`): `valueEq`, except that two conses
+are compared by identity. -/
+def atomValueEq (s : Store) (a b : Value) : Bool :=
+  if isCons s a && isCons s b then a == b else valueEq (s.nextFree + 1) s a b
 
 /-! ## Printing a condition message
 
@@ -1159,6 +1163,10 @@ def KPrim.out (p : KPrim) (args : List Value) (s : Store) : KOut :=
       | .ok vs => .newArray .any vs.toArray
       | .error m => .fail m
     | _ => .fail "$match-operands takes a tree and an environment"
+  | .atomEqual =>
+    match args with
+    | [a, b] => .val (.ofBool (atomValueEq s a b))
+    | _ => .fail "$atom-equal requires exactly two arguments"
   | .source =>
     one "$source" fun v => let (cs, r) := sourceForm s v; .code cs r
   | .operandsTree =>
