@@ -131,3 +131,23 @@
 ;; What the checker in the library says.
 (defun mixed (x) (+ 1u8 2s8))
 (show (hm-see-type 'mixed) (hm-check-expr '(+ 1u8 2u8)) (hm-check-expr '(to-u8 5)) (hm-check-expr '(+ 1u8 2.0)))
+
+;; Loops and character classes take plain integers.
+(defun bounds (a b c)
+  (let ((n 0)) (for (i a b c) (if (> n 5) (return-early) (setq n (+ n 1)))) n))
+(show (for (i 0u8 3) i) (for (i 0 3u8) i) (for (i 0 3 1u8) i) (for (i 0 3 0) i)
+      (for (i 0.0 3) i) (for (i 0 'a) i) (for (i "x" (car 5)) i)
+      (dotimes (i 3u8) i) (dotimes (i 3) i))
+(clear-all-flags)
+(show (bounds 1 3 1) (bounds 3 1 -1) (bounds 3 1 1)
+      (bounds 9223372036854775806 9223372036854775807 1)
+      (bounds 9223372036854775800 9223372036854775807 5)
+      (bounds -9223372036854775807 -9223372036854775808 -1)
+      (bounds 0 -9223372036854775808 -9223372036854775808)
+      (bounds 0 9223372036854775807 9223372036854775807)
+      (flag-set-p 'overflow))
+(show (char-numeric-p* 50) (char-numeric-p* 50u8) (char-uppercase-p* 65u8) (char-lowercase-p* 1.0)
+      (char-alphabetic-p* 65) (char-alphabetic-p* 65u32) (char-alphabetic-p* 'a)
+      (string-upcase "aB1") (string-downcase "aB1")
+      (declare-protocol-dispatch! 'zz 0) (declare-protocol-dispatch! 'zz 0u8)
+      (declare-protocol-dispatch! 'zz -1) (declare-protocol-dispatch! "zz" 0))

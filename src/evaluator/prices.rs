@@ -79,7 +79,8 @@ fn long_name(symbol: &Shared<SharedCell<crate::Symbol>>) -> u64 {
 /// The bytes of one element of a numeric array.
 fn elem_bytes(elem: ElemTy) -> u64 {
     match elem {
-        ElemTy::Int64 | ElemTy::Float64 => 8,
+        // One 64-bit word per element also for a declared width (issue #821).
+        ElemTy::Int64 | ElemTy::Float64 | ElemTy::Sized(_) => 8,
         ElemTy::Float32 => 4,
     }
 }

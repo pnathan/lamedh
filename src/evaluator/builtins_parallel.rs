@@ -182,12 +182,18 @@ fn sequential(
             Bulk::Fill => LispVal::Number(i as i64),
         };
         let v = apply(f, &[x], env)?;
-        out.set(i, &v).map_err(|_| {
-            LispError::Generic(format!(
+        out.set(i, &v).map_err(|e| {
+            let message = format!(
                 "{who}: kernel returned {} for element {i}, which a typed array of {} cannot hold",
                 err_val(&v),
                 arr.elem
-            ))
+            );
+            // The class that `aset` gives (#821).
+            if e.contains(crate::sized::OUT_OF_RANGE) {
+                crate::range_error(message)
+            } else {
+                crate::type_error(message)
+            }
         })?;
     }
     *arr.data.borrow_mut() = std::mem::take(&mut *out.data.borrow_mut());
@@ -219,6 +225,10 @@ fn try_sealed(
     let elem_ty = match arr.elem {
         ElemTy::Int64 => Ty::Int64,
         ElemTy::Float64 => Ty::Float64,
+        // A declared width (issue #821) rides the one-word-per-element
+        // layout of int64: the word is the sized payload, so the bulk
+        // runner's word path is exactly right.
+        ElemTy::Sized(t) => Ty::Sized(t),
         // Packed storage (two elements per word) does not fit the one-word-
         // per-element bulk runner; the sequential path handles it (#425).
         ElemTy::Float32 => return false,

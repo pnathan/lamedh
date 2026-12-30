@@ -28,7 +28,7 @@ The owner is reverting this area, and the expected behavior is in flux.
 - Printed text of opaque values such as `<lambda>`, `<builtin>`, `#<error ...>`
   (Part III, "the exact text is not portable").
 - Error message text (Part VIII). Only `ERROR` is asserted.
-- Part XII axes (bignum arithmetic, GC, host representation). A host may
+- Part XII axes (GC, host representation). A host may
   differ there by declaration.
 
 ## In flux or unspecified

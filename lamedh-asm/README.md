@@ -306,13 +306,12 @@ specifically to test where the line falls:
   `(REMAINDER -7 2)` is `-1`).
 - **`FLAG-SET-P`/`CLEAR-FLAG`/`CLEAR-ALL-FLAGS`** make fixnum overflow
   *observable* (`overflow.asm`), the "make it observable somehow" half
-  of KERNEL.md Part V/Part XII axis 1's fixed-width model that issue
+  of KERNEL.md Part V's fixed-width model that issue
   #456 flagged as entirely missing. Fixnum `+`/`-` already run directly
   on the tagged (shifted-left-by-2) representation — tag bits are zero
   and cancel, so the emitted `add`/`sub` is bit-for-bit ordinary 64-bit
   two's-complement arithmetic on a value pre-multiplied by 4, which is
-  exactly the "tag-cancellation wraparound arithmetic" KERNEL.md's own
-  Part I names as one of the two reasons axis 1 exists. `compile_binop`
+  "tag-cancellation wraparound arithmetic". `compile_binop`
   now emits one extra check right after a compiled `+`/`-`: `jno .skip`
   around a call to `set_overflow_flag`, reusing the hardware overflow
   flag the `add`/`sub` instruction already computed — no separate
@@ -515,7 +514,7 @@ into conformance incrementally, tracked honestly rather than silently:
   ordinary backward-branch loop — nothing to derive, since a backward
   jump to an already-known target needs no forward-patching machinery
   at all, unlike everything above it.
-- **Fixnum overflow is now observable** (Part V / Part XII axis 1):
+- **Fixnum overflow is now observable** (Part V):
   `+`/`-` set a global `OVERFLOW` flag on wraparound, queried with
   `FLAG-SET-P` and cleared with `CLEAR-FLAG`/`CLEAR-ALL-FLAGS` — see
   "The kernel surface" above. `*` does not set it yet (same section).
@@ -1545,8 +1544,8 @@ above) to a different value, and the self-check's exact-equality
 assertion fails, hitting an unmatched `THROW` (`(error ...)` with no
 enclosing `HANDLER-CASE`) that traps rather than passing. This is a
 genuine, honest representational difference this kernel's own tagged
-fixnum makes (Part XII axis 1 explicitly allows a host's fixed-width
-model to differ from another's), not a bug to chase — `factorial-fold`
+fixnum makes (KERNEL.md requires 64-bit integers on every host since
+#821, so the 62-bit width is a known gap of this kernel) — `factorial-fold`
 (`REDUCE`/`IOTA`/`#'*`) agrees with the direct recursive `factorial` on
 every value that fits, confirming `REDUCE`/`IOTA`/`FUNCTION` are all
 correct; only the specific `20!` boundary the reference's wider fixnum
@@ -2456,8 +2455,7 @@ bugs no existing test had exercised:
   dropped, not an error). **v0 scope**: `ASH`'s overflow/sign-extension
   behavior is scaled
   to this kernel's own 62-bit fixnum width rather than the reference's
-  64-bit one (Part XII axis 1's existing width divergence, not a new
-  one). None of this is surprising — it is the gap between "a
+  64-bit one (the known gap in integer width, not a new one). None of this is surprising — it is the gap between "a
   kernel with a working prelude" and "the reference's full standard
   library," and it is exactly what "run 100% of the examples" now
   honestly requires, tracked here so the next pass has a measured

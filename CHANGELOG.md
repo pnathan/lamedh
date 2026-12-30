@@ -13,8 +13,7 @@
   eight types, and `integer-type`. `eq`, `eql`, `equal` and hash-table keys
   tell `1u8` from `1`; `equalp` compares the numbers. Protocol instances can
   name a width. **Breaking:** the type annotation `u8` now names the integer
-  type `u8`, not `char` (`byte` and `char` still name the character type, and
-  `(array u8)` still means an array of characters). The native type checker and compiled code know the new types
+  type `u8`, not `char` (`byte` and `char` still name the character type). The native type checker and compiled code know the new types
   (`Ty::Sized(IntTy)` with the names `s8` `u8` `s16` `u16` `s32` `u32` `u64`,
   and `s64` as another name of the plain integer): arithmetic, comparison, bit
   operations, constant `ash`, `abs`, the numeric predicates and the
@@ -30,8 +29,42 @@
   - Lean Lamedh (`lean/`, `skin/`) has the same values, functions, errors and record fields. There
     `leftshift` of a plain integer by 64 places or more now sets `OVERFLOW`, and
     errors of `logior`, `leftshift`, `rot` and `random-seed!` have the text of
-    the Rust host.
-- **Fixed in typed code (#821).** A compiled `case` with integer keys matched
+    the Rust host. `for` checks that its bounds and step are plain integers, a
+    step of 0 is an error, and a step past the last 64-bit integer ends the loop
+    without setting `OVERFLOW`; before, such loops did not end.
+- **Typed arrays of a declared integer width (#821).** `(typed-array n 't)` for
+  `t` one of `s8 u8 s16 u16 s32 u32 u64` makes an array of that integer type,
+  zero-filled, holding one 64-bit word per element (no packing); reading
+  gives the sized value (`5u8`), and `aref`/`fetch`, `array-length*`, printing,
+  `equal`/`equalp` and `array-to-list`/`array->list` behave as for a typed
+  int64 array. **Breaking:** the annotation `(array u8)` now means an array of
+  the integer type `u8` — it was another spelling of `(array char)`, which
+  (with `(array byte)`) keeps that meaning; a string passed to an `(array u8)`
+  parameter is a type error. Storing takes a value of exactly the element
+  type or a plain integer that fits (stored as that type); a plain integer
+  that does not fit is a `range-error`, another width, a float or a character
+  is a `type-error`, and a sized value in an int64 or float64 typed array is a
+  `type-error`. In compiled code an `(array u16)` parameter takes a typed
+  array of u16 as its own buffer, without a copy, so stores are seen by the
+  caller; a typed array of another element type does not fit. A store of a plain
+  integer returns that plain integer, so a function that stores a plain
+  literal in a sized array is well typed but stays interpreted; write `5u8`
+  to compile it. The whole-array operations (`array-sum`,
+  `array-dot`, `array-add!` and the other elementwise ones) keep refusing
+  sized element types, interpreted and compiled. Both type checkers give
+  the same verdicts for `aref`, `aset`, `array-length*` and `typed-array`
+  over `(array u16)` as for int64. `parallel` sealed kernels accept the
+  sized arrays. **Breaking for Rust hosts** that match `ElemTy` exhaustively:
+  it has the new variant `Sized`.
+- **Breaking for other hosts: `KERNEL.md` fixes the width of integers (#821).**
+  An integer without a suffix has 64 bits and wraps on every host; arbitrary
+  precision is no longer a permitted choice (Part XII, axis 1). Part V
+  specifies the integers of a declared width, their conversions and their
+  overflow; a host that lacks a width must refuse programs that use it. The
+  SBCL port (bignums) and `lamedh-asm` (62-bit integers) do not meet this yet.
+- **Fixed in typed code (#821).** Under a fuel budget, a typed function that
+  got one ordinary array for two parameters and stored through the second only
+  lost the store. A compiled `case` with integer keys matched
   a float key (`4.0` for `4`); such a function now stays interpreted.
   `(defun* f ((a float64)) (+ a 1))` compiles instead of falling back to an
   int64 signature. `abs` of a float is no longer reported as a type error by `see-type`.

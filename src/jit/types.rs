@@ -301,12 +301,15 @@ pub(super) fn is_writeback_array(t: &Ty) -> bool {
 /// was created with) agrees with a compileable array element [`Ty`] — the
 /// gate for the zero-copy membrane path in [`Value::to_word`].
 pub fn elem_ty_matches(elem: crate::ElemTy, ty: &Ty) -> bool {
-    matches!(
-        (elem, ty),
+    match (elem, ty) {
         (crate::ElemTy::Int64, Ty::Int64)
-            | (crate::ElemTy::Float64, Ty::Float64)
-            | (crate::ElemTy::Float32, Ty::Float32)
-    )
+        | (crate::ElemTy::Float64, Ty::Float64)
+        | (crate::ElemTy::Float32, Ty::Float32) => true,
+        // A declared width (issue #821) takes its own buffer, no copy: the
+        // word layout is that of int64.
+        (crate::ElemTy::Sized(t), Ty::Sized(want)) => t == *want,
+        _ => false,
+    }
 }
 
 /// A struct type definition: an ordered list of `(field-name, field-type)`. Two
@@ -379,8 +382,9 @@ impl Ty {
             "BOOL" => Some(Ty::Bool),
             "CHAR" | "BYTE" => Some(Ty::Char),
             // Issue #821: `u8` is the unsigned 8-bit integer type now
-            // (breaking: it meant `char` until 0.6). `(array u8)` keeps its
-            // meaning of `(array char)` — see `parse_ty`'s array arm.
+            // (breaking: it meant `char` until 0.6), in scalar and array
+            // position alike; `(array char)`/`(array byte)` stay the char
+            // array.
             "S8" => Some(Ty::Sized(crate::sized::IntTy::S8)),
             "U8" => Some(Ty::Sized(crate::sized::IntTy::U8)),
             "S16" => Some(Ty::Sized(crate::sized::IntTy::S16)),

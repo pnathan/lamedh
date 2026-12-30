@@ -992,6 +992,8 @@ fn specialization_pin(arg: &LispVal) -> Option<crate::jit::Ty> {
             crate::ElemTy::Int64 => Ty::Int64,
             crate::ElemTy::Float64 => Ty::Float64,
             crate::ElemTy::Float32 => Ty::Float32,
+            // A declared width rides the int64 word (issue #821).
+            crate::ElemTy::Sized(t) => Ty::Sized(t),
         }))),
         _ => None,
     }
@@ -1439,7 +1441,10 @@ fn array_element_error(i: usize, it: &LispVal, elem: &crate::jit::Ty, e: String)
     use crate::jit::Ty;
     let name = crate::jit::ty_name(elem);
     if matches!(it, LispVal::Nil)
-        && matches!(elem, Ty::Int64 | Ty::Float64 | Ty::Float32 | Ty::Char)
+        && matches!(
+            elem,
+            Ty::Int64 | Ty::Float64 | Ty::Float32 | Ty::Char | Ty::Sized(_)
+        )
     {
         format!(
             "expected (array {name}) argument, but element {i} is () -- an uninitialized \

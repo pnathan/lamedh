@@ -595,11 +595,13 @@ or an array of fitting elements; a struct name a record of that brand."
     ;; plain integer, another width, an int64/float64/char value do not fit.
     ((member ty '(s8 u8 s16 u16 s32 u32 u64))
      (and ($sized-p x) (eq (integer-type x) ty)))
-    ((member ty '(char u8 byte))
+    ((member ty '(char byte))
      (or (charp x) (and (eq (integer-type x) 's64) (>= x 0) (<= x 255))))
     ((and (consp ty) (eq (car ty) 'array))
      (cond
-       ((and (stringp x) (member (cadr ty) '(char u8 byte))) t)
+       ;; `(array u8)` is an array of the integer type u8 (#821); only
+       ;; `(array char)`/`(array byte)` take a string.
+       ((and (stringp x) (member (cadr ty) '(char byte))) t)
        ((typed-array-p x) t)
        ((arrayp x) (every (lambda (el) (island-arg-fits-p (cadr ty) el)) (array->list x)))
        (t nil)))

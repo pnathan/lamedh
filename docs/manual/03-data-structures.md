@@ -92,7 +92,8 @@ arrays are fixed-size once created.
 
 A plain `array` holds boxed `LispVal`s — any element can be any type. A
 **typed array** instead holds unboxed numbers in a flat buffer, declared as
-`int64` or `float64` at creation:
+`int64`, `float64`, or one of the sized integer widths `s8 u8 s16 u16 s32 u32
+u64` at creation:
 
 ```
 (let ((a (typed-array 3 'int64)))
@@ -102,19 +103,36 @@ A plain `array` holds boxed `LispVal`s — any element can be any type. A
 
 (typed-array-p (typed-array 4 'float64))
 ; => T
+
+(let ((a (typed-array 2 'u8)))
+  (store a 0 200)
+  (fetch a 0))
+; => 200u8
 ```
 
 `fetch`/`store`/`aref`/`aset`/`array-length*` behave identically to a plain
 array, and `arrayp` is `T` for a typed array (use `typed-array-p` for the
-narrow test). The difference is the representation, and it only matters at
-the typed JIT boundary. A typed array's buffer has the same layout the JIT
-uses for its own `(array int64)`/`(array float64)` parameters, so passing one
-to a natively compiled function that expects a matching element type crosses
-the membrane **by pointer, with no copy** — the callee's in-place writes are
-visible to the caller afterward. A plain array crossing the same boundary is
-copied in and copied back. Chapter 9 covers the membrane; reach for a typed
-array when you are feeding a large numeric buffer to compiled code and want
-to avoid the per-call copy.
+narrow test). Reading an element of a sized array gives the sized value of that
+width (`200u8`); storing takes a value of exactly the element type, or a
+plain integer that fits, which is stored as that type. A plain integer that
+does not fit is a `range-error`; another width, a float or a character is a
+`type-error` — and so is a sized value stored in an `int64` or `float64`
+typed array. The whole-array operations (`array-sum`, `array-dot`,
+`array-add!` and the other elementwise ones) refuse sized element types.
+
+The difference in representation only matters at the typed JIT boundary. A
+typed array's buffer has the same layout the JIT uses for its own
+`(array int64)`/`(array float64)` parameters — one 64-bit word per element,
+even for the sized widths — so passing one to a natively compiled function
+that expects a matching element type crosses the membrane **by pointer,
+with no copy** — the callee's in-place writes are visible to the caller
+afterward. Note that the annotation `(array u8)` now means an array of the
+integer type `u8` (breaking change); `(array char)` and `(array byte)` still
+mean an array of characters, and a string passed where `(array u8)` is
+expected is a type error. A plain array crossing the same boundary is copied
+in and copied back. Chapter 9 covers the membrane; reach for a typed array
+when you are feeding a large numeric buffer to compiled code and want to
+avoid the per-call copy.
 
 ## Hash Tables
 

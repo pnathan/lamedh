@@ -123,14 +123,10 @@ pub fn try_parse_ty_simple(form: &crate::LispVal) -> Option<Ty> {
                 && h.borrow().name == "ARRAY"
                 && rest.cdr == crate::LispVal::Nil
             {
-                // `(array u8)` keeps its meaning of `(array char)` (issue
-                // #821): `u8` is the integer type only outside array position.
-                return try_parse_ty_simple(&rest.car).map(|t| {
-                    Ty::Array(Box::new(match t {
-                        Ty::Sized(crate::sized::IntTy::U8) => Ty::Char,
-                        other => other,
-                    }))
-                });
+                // `(array u8)` is an array of the integer type u8 (issue
+                // #821); `(array char)` and `(array byte)` stay the character
+                // array that accepts a string.
+                return try_parse_ty_simple(&rest.car).map(|t| Ty::Array(Box::new(t)));
             }
             None
         }
