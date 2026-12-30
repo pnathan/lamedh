@@ -153,12 +153,12 @@ environment and cannot reach the caller's. One parameter binds the whole
 unevaluated operand list; any other number of parameters requires exactly
 that many operands, checked with the reference's own arity error before
 anything is bound, and binds each parameter to a `car`/`cdr` chain of the
-operand list.
+operand list. `car` and `cdr` are the primitives, whatever those names are
+bound to in the program.
 
 ```lisp
 ; doc-test: require elaborate
-(elaborate '(fexpr (a b) (list a b)))
-; => (VAU (G0056 #IGNORE) (IF (PRIM = (PRIM LENGTH (LEX 0 0)) (QUOTE 2)) (LET ((A (DISPATCH (GLOBAL CAR) G0056)) (B (DISPATCH (GLOBAL CAR) (CDR G0056)))) (DISPATCH (GLOBAL LIST) A B)) (PRIM ERROR (PRIM CONCAT (QUOTE "fexpr: expected 2 arguments, got ") (PRIM PRIN1-TO-STRING (PRIM LENGTH (LEX 0 0)))))))
+(core-eval (elaborate '((fexpr (a b) (list b a)) x (+ 1 2)))) ; => ((+ 1 2) X)
 ```
 
 **Not yet elaborated:** `macro` — Core has no macro value. It signals

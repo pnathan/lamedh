@@ -640,7 +640,6 @@ or by a defdynamic form already elaborated in this call."
            (error "elaborate: let/let* binding list must be a proper list"))
           (t ($elab-let-bindings (cadr form))))))
 
-;; LET: one Core let.  Inits see SCOPE; the body sees the names pushed.
 ;; Re-check the dynamic status of every binder of BINDS (NAME INIT DYNP) after the
 ;; inits were elaborated: an init that marks a binder dynamic (defdynamic) would
 ;; make the status fixed beforehand wrong (the reference decides at bind time).
@@ -649,22 +648,27 @@ or by a defdynamic form already elaborated in this call."
     (unless (eq (caddr b) (if ($elab-dynamic-p (car b)) t nil))
       (error "elaborate: unsupported form (a binder became dynamic while its binding form was elaborated)"))))
 
-(defun $elab-let (form scope)
-  (let* ((binds ($elab-let-parts form))
-         (dyns (mapcar #'caddr binds))
-         (names (mapcar #'car binds))
-         (inits (mapcar (lambda (b) ($elab (cadr b) scope)) binds)))
-    ($elab-recheck-binders binds)
+;; The Core let of BINDS (NAME INIT DYNP), whose inits are the Core terms INITS,
+;; around the surface forms BODY.
+(defun $elab-let-term (binds inits body scope)
+  (let ((dyns (mapcar #'caddr binds)) (names (mapcar #'car binds)))
     (cond ((null (member t dyns))
            (list 'let (mapcar #'list names inits)
-                 ($elab-body (cddr form) (cons names scope))))
+                 ($elab-body body (cons names scope))))
           ((null (member nil dyns))
            (list 'dynbind (mapcar (lambda (n i) (list (list 'dyn n) i)) names inits)
-                 ($elab-body (cddr form) scope)))
+                 ($elab-body body scope)))
           (t (let ((frame ($elab-frame-names names dyns)))
                (list 'let (mapcar #'list frame inits)
                      (list 'dynbind ($elab-dynbinds names dyns 0)
-                           ($elab-body (cddr form) (cons frame scope)))))))))
+                           ($elab-body body (cons frame scope)))))))))
+
+;; LET: one Core let.  Inits see SCOPE; the body sees the names pushed.
+(defun $elab-let (form scope)
+  (let* ((binds ($elab-let-parts form))
+         (inits (mapcar (lambda (b) ($elab (cadr b) scope)) binds)))
+    ($elab-recheck-binders binds)
+    ($elab-let-term binds inits (cddr form) scope)))
 
 ;; LET* over BINDS (non-empty): one single-binding let per binding.  The init
 ;; of each binding is elaborated in the scope of the bindings above it.  DONE is
@@ -1284,8 +1288,8 @@ or by a defdynamic form already elaborated in this call."
 (defun $elab-fexpr-params (params)
   (cond ((and params (not (consp params)))
          (if (symbolp params)
-             (error "elaborate: fexpr parameter list is (args env) — it takes no rest tail")
-             (error "elaborate: fexpr parameter list must be a proper list or end in a rest symbol")))
+             (error "elaborate: fexpr takes no rest parameter")
+             (error "elaborate: fexpr parameter list must be a proper list")))
         (t (let ((names nil) (x params))
              (while (consp x)
                (let ((p (car x)))
@@ -1297,18 +1301,20 @@ or by a defdynamic form already elaborated in this call."
                        (t (setq names (cons ($elab-binder-name p) names)))))
                (setq x (cdr x)))
              (when x
-               (error "elaborate: fexpr parameter list is (args env) — it takes no rest tail"))
+               (error "elaborate: fexpr takes no rest parameter"))
              (when ($elab-dup names)
                (error "elaborate: duplicate parameter in fexpr parameter list"))
              (reverse names)))))
 
-;; The surface form (car (cdr ... O)) that takes the I-th (0-based) operand.
-(defun $elab-fexpr-ref (ops i)
-  (let ((f ops))
+;; The Core term (car (cdr ... O)) that takes the I-th (0-based) operand of the
+;; list bound by the enclosing vau.  CAR and CDR are primitives here, not names
+;; that the program may have rebound.
+(defun $elab-fexpr-ref (i)
+  (let ((term '(lex 0 0)))
     (while (> i 0)
-      (setq f (list 'cdr f))
+      (setq term (list 'prim 'cdr term))
       (setq i (- i 1)))
-    (list 'car f)))
+    (list 'prim 'car term)))
 
 ;; (fexpr (P...) body...) is derived as a vau whose environment parameter is
 ;; #ignore: the body runs in a fresh child of the definition environment and
@@ -1332,12 +1338,13 @@ or by a defdynamic form already elaborated in this call."
            (np (length params))
            (ops ($elab-fresh))
            (vscope (cons ($core-vau-names ops '#ignore) scope))
-           (binds nil)
+           (binds (mapcar (lambda (p) (list p nil (if ($elab-dynamic-p p) t nil))) params))
+           (inits nil)
            (i 0))
-      (dolist (p params)
-        (setq binds (cons (list p (if (= np 1) ops ($elab-fexpr-ref ops i))) binds))
+      (while (< i np)
+        (setq inits (cons (if (= np 1) '(lex 0 0) ($elab-fexpr-ref i)) inits))
         (setq i (+ i 1)))
-      (let ((let-term ($elab (cons 'let (cons (reverse binds) (cddr form))) vscope)))
+      (let ((let-term ($elab-let-term binds (reverse inits) (cddr form) vscope)))
         (list 'vau (list ops '#ignore)
               (if (= np 1)
                   let-term

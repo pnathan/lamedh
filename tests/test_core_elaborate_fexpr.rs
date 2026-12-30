@@ -99,6 +99,9 @@ fn fexpr_three_params() {
 fn fexpr_several_body_forms() {
     agree("((fexpr (x) 1 2 3) 9)");
     agree("((fexpr (a b) (list a) (list b)) 1 2)");
+    // no body form: NIL, after the arity check
+    agree("((fexpr (x)) 1 2)");
+    agree("((fexpr (a b)) 1)");
 }
 
 #[test]
@@ -121,6 +124,11 @@ fn fexpr_shadowed_and_captured_names() {
     agree("(let ((x 1)) ((fexpr (x) x) 2))");
     // a parameter may name a global the body would otherwise call
     agree("(let ((car 5)) ((fexpr (car) car) 9))");
+    // operands are taken apart by the primitives, whatever `car`, `cdr` and the
+    // functions of the arity check are bound to around the fexpr
+    agree("(let ((car cdr) (cdr car)) ((fexpr (a b) (list a b)) 1 2))");
+    agree("(let ((length car) (error car) (concat car)) ((fexpr (a b) a) 1))");
+    agree("((fexpr (car cdr) (list car cdr)) 1 2)");
     // the body's car still works when no parameter captures it
     agree("((fexpr (x) (car x)) '(1 2))");
     // the fresh operand symbol is uninterned: a body using any print name is safe
@@ -167,13 +175,10 @@ fn fexpr_body_runs_in_the_definition_environment() {
 fn fexpr_definition_time_errors() {
     for (src, msg) in [
         ("(fexpr)", "elaborate: fexpr requires a parameter list"),
-        (
-            "(fexpr x x)",
-            "elaborate: fexpr parameter list is (args env)",
-        ),
+        ("(fexpr x x)", "elaborate: fexpr takes no rest parameter"),
         (
             "(fexpr (a . b) a)",
-            "elaborate: fexpr parameter list is (args env)",
+            "elaborate: fexpr takes no rest parameter",
         ),
         (
             "(fexpr 5 x)",
@@ -218,4 +223,23 @@ fn macro_stays_unsupported() {
     // Core has no macro value
     let got = elab_err("(macro (a) a)");
     assert!(got.contains("unsupported form"), "{got}");
+}
+
+#[test]
+fn fexpr_parameter_that_is_a_dynamic_variable() {
+    for call in [
+        "((fexpr (*fx*) (rd)) 7)",
+        "((fexpr (*fx* b) (list (rd) b)) 7 8)",
+    ] {
+        lamedh::with_large_stack(move || {
+            let run = |how: &str| {
+                let env = world();
+                eval("(defdynamic *fx* 1) (def rd (lambda () *fx*))", &env);
+                eval(&format!("(list {how} (rd))"), &env)
+            };
+            let host = run(call);
+            let core = run(&format!("(core-eval (elaborate '{call}))"));
+            assert_eq!(host, core, "{call}");
+        });
+    }
 }
