@@ -37,7 +37,7 @@
       ($k-define-all (cdr pairs) e (cons ($k-define-one (car pairs) e) acc)))))
 (def define (vau (ops e)
   ($k-proper "DEFINE" ops)
-  (if (eq ($k-len ops 0) 1) () ($k-fail 'arity-error "DEFINE takes a list of definitions"))
+  (if (eq ($k-len ops 0) 1) () ($k-fail () "DEFINE takes a list of definitions"))
   (let* ((arg (car ops))
          (pairs (if (if ($k-consp arg) (eq (car arg) 'quote) ()) ($k-eval arg ($pay-as 'program e)) arg)))
     ($k-proper "DEFINE definitions" pairs)
@@ -169,7 +169,7 @@
           (let ((clause (car clauses)))
             ($k-proper () clause)
             (if (eq ($k-len clause 0) 2) ()
-                ($k-fail 'type-error (concat "EVCON: each clause must be (test value), got "
+                ($k-fail () (concat "EVCON: each clause must be (test value), got "
                                (prin1-to-string clause))))
             (if ($k-expand-new (car clause) env)
                 ($k-expand-new (car (cdr clause)) env)

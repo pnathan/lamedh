@@ -37,14 +37,14 @@
   (fetch (array 2) 5) (fetch (array 2) -1) (store (array 2) 9 1) (array -1) (typed-array -1 'int64) (substring "abc" -1)
   (substring "abc" 2 1) (code-char -3) (code-char 1114112) (code-char 55296) (isqrt -4) (random 0) (make-char 300)
   ;; Arithmetic
-  (/ 1 0) (mod 1 0) (remainder 1 0) (expt 2 100)
+  (/ 1 0) (mod 1 0) (remainder 1 0) (expt 2 100) (expt 2 5000000000)
   ;; Capabilities and resources
   (with-capabilities () (read-file "/nonexistent")) (with-capabilities () (write-file "/nonexistent/x" "a"))
   (with-fuel 50 (while t 1))
   ;; A program's own
   (error "m") (error "m" 1) (error 'a) (error) (error (make-error "m"))
   ;; No class
-  (read-string ")") (lambda (x x) x) (vau (a) 1) (wrap) (handler-case 1) (record-ref 5 'x) (handler-case (car 5) (bad)))
+  (read-string ")") (lambda (x x) x) (vau (a) 1) (wrap) (handler-case 1) (handler-case (car 5) (bad)) (define 5 6) (evcon '((1))))
 
 ;; Clauses that name a class
 (show (handler-case (car 5) (range-error (e) 'range) (type-error (e) (error-class e))))
@@ -90,3 +90,8 @@
   `(with-fuel 100000 (let ((n (kernel-fuel-remaining))) ,form (- n (kernel-fuel-remaining)))))
 (show (list (cost (error-class native)) (cost (handler-case (car 5) (range-error (e) 1) (type-error (e) 1)))
             (cost (handler-case (car 5) (error (e) 1)))))
+
+;; A program's own ERROR-CLASS does not decide which clause matches.
+(define '((error-class (lambda (x) 'mine))))
+(show (handler-case (car 5) (type-error (e) 'type) (error (e) 'error)))
+(show (handler-case (car 5) (mine (e) 'mine) (error (e) 'error)))

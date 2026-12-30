@@ -535,7 +535,7 @@
         (if (floatp n)
             ($libm 'expt (* 1.0 b) n)
             (if (if (fixp b) (not (< n 0)) ())
-                (if (< 4294967295 n) ($k-fail () "exponent too large") ($k-int-power b n))
+                (if (< 4294967295 n) ($k-fail 'arithmetic-error "exponent too large") ($k-int-power b n))
                 ($k-float-power (* 1.0 b) n)))
         ($k-fail 'type-error (concat "EXPT: expected numbers, got " (prin1-to-string b) " and "
                        (prin1-to-string n))))))
@@ -578,8 +578,10 @@
 ;; evaluator asks for each head that does not match everything (KERNEL.md Part
 ;; VIII): a class, the type of a record, or a protocol with an instance for C. An error
 ;; while the library looks for the instance is no match.
+(def $k-error-class error-class)
+(def $k-record-brand record-brand)
 (def $k-clause-p (lambda (head c)
-  (if (if (eq head (error-class c)) t (eq head (record-brand c))) t
+  (if (if (eq head ($k-error-class c)) t (eq head ($k-record-brand c))) t
       (let ((plist (gethash $k-plists head)))
         (if (if plist (eq (gethash plist "condense.kind") 'protocol) ())
             (if (boundp '$condition-implements-p)
