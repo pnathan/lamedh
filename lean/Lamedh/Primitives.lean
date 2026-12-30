@@ -382,7 +382,7 @@ def subFloats32 : List (BitVec 32) → BitVec 32
 `NAME: expected a symbol or string, got X` otherwise. -/
 def flagName (upper : String) (s : Store) (v : Value) : Except String String :=
   match v with
-  | .sym x => .ok x
+  | .sym x => .ok (symbolText x)
   | .loc l =>
     match s.cells l with
     | some (.str x) => .ok x
@@ -1568,7 +1568,7 @@ def KPrim.out (p : KPrim) (args : List Value) (s : Store) : KOut :=
         | "INT64" => .newArray .int64 (Array.replicate n.toNat (.int 0))
         | "FLOAT64" => .newArray .float64 (Array.replicate n.toNat (.float (F64.zero false)))
         | "FLOAT32" => .newArray .float32 (Array.replicate n.toNat (.float32 (F32.zero false)))
-        | _ => .fail s!"TYPED-ARRAY: unknown element type '{t}, expected 'int64, 'float64 or 'float32"
+        | _ => .fail s!"TYPED-ARRAY: unknown element type '{symbolText t}, expected 'int64, 'float64 or 'float32"
     | [v, _] => .fail s!"TYPED-ARRAY: size must be a non-negative integer, got {errVal s v}"
     | _ => .fail "typed-array takes exactly two arguments (n elem-type)"
 

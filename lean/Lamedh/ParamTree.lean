@@ -158,7 +158,7 @@ operand list is the first binding of the frame. -/
 def matchFrame (s : Store) (t : Value) (l : Nat) : Except String (List Value) :=
   match s.cells l with
   | some (.env ((x, v) :: _) _) =>
-    let name := (x.drop hidden.length).toString
+    let name := symbolText (x.drop hidden.length).toString
     matchTree s (if name = "" then "vau" else name) (s.nextFree + 1) none true t v
   | _ => .error "core error: no operands to match"
 

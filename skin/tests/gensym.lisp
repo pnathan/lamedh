@@ -33,6 +33,12 @@
 (show (catch twin (catch g (throw twin 1)) 2))
 (show (eval (list 'let (list (list g 1)) (list 'setq g 2) (list 'list g))))
 
+;; Where a name goes into a message, or names a flag
+(def op (vau ((a b) e) a))
+(show (eval (list 'let (list (list g 'op)) (list g 1))))
+(show (typed-array 1 g))
+(show (progn (set-flag g) (flag-set-p twin)))
+
 ;; Tables and properties
 (show (let ((h (make-hash-table))) (sethash h g 1) (sethash h twin 2) (list (gethash h g) (gethash h twin))))
 (show (progn (putp g "k" 1) (list (getp g "k") (getp twin "k"))))

@@ -59,7 +59,8 @@ Lamedh programs.
   `error-class` is unbound, and a `handler-case` clause whose head names a class
   matches nothing. `(let* ((x 1) (x 2)) ...)` makes two variables, not one.
   A symbol from `gensym` is one whose name starts with the hidden text
-  `gensym `, so `implode` can build a symbol `eq` to it. A form that asks `read` for a line is evaluated again with it:
+  `gensym `, so `implode` can build a symbol `eq` to it. `def`, `boundp` and `defrecord`
+  treat it as itself, where Rust goes by its printed name. A form that asks `read` for a line is evaluated again with it:
   an `unwind-protect` cleanup also runs in the abandoned attempt, and many
   lines read in one form take quadratic time. `exit` is refused inside a
   fence, but a program that throws the runner's own tag `$k-exit` still ends
