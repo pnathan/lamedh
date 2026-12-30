@@ -78,7 +78,7 @@ fn limit_message_names_a_user_reachable_knob() {
         let out = eval_line("(knob-deep 20000)", &env);
         assert!(
             out.starts_with(
-                "Error: recursion limit exceeded (10000 eval frames); \
+                "Error: recursion limit exceeded (10000 pending calls); \
                  rewrite iteratively or raise it with `lamedh --max-depth N`"
             ),
             "got: {out}"
@@ -104,7 +104,7 @@ fn lisp_can_lower_and_restore_the_limit() {
         );
         let out = eval_line("(nt 200)", &env);
         assert!(
-            out.contains("recursion limit exceeded (50 eval frames)"),
+            out.contains("recursion limit exceeded (50 pending calls)"),
             "got: {out}"
         );
         // Back up to (but not past) the host's ceiling.

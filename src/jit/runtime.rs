@@ -74,6 +74,16 @@ pub struct Ctx<'a> {
     /// refusal causes, and only a refusal candidate reaches the host's
     /// [`Ctx::enter_call`], which decides exactly as before.
     pub(super) call_gate: Cell<usize>,
+    /// The depth this context started at (#820): the interpreter's
+    /// pending-call count plus one for the entered function, for a `Ctx` built
+    /// by the interpreter's membrane; 0 for a raw-entry leaf or a sealed
+    /// worker, which have no interpreter above them. `entry_gate` and
+    /// `native_error` take it into account: the gate is a value of `depth`,
+    /// not a number of further calls. Read only where a `Ctx` can be reused
+    /// after a raw-entry call reports its error (`native_error`), i.e. under
+    /// the `jit` feature.
+    #[cfg_attr(not(feature = "jit"), allow(dead_code))]
+    pub(super) start: usize,
     /// First reachable-error condition recorded during a call that has no
     /// sensible "keep computing, flag it" resolution the way overflow does
     /// (issue #271): a division by zero, an oversized array/struct allocation, the
@@ -340,13 +350,16 @@ const NATIVE_FRAME_BUDGET: usize = 10 * 1024;
 /// stack limit and the cap. So compiled code entered deep in an interpreted
 /// recursion, or running under a raised cap, ends in an error too, and the
 /// inlined check stays one compare.
-pub(super) fn entry_gate(max_depth: usize) -> usize {
+pub(super) fn entry_gate(max_depth: usize, start: usize) -> usize {
     #[cfg(target_arch = "wasm32")]
-    return max_depth;
+    {
+        let _ = start;
+        return max_depth;
+    }
     #[cfg(not(target_arch = "wasm32"))]
-    max_depth.min(
+    max_depth.min(start.saturating_add(
         crate::stack::remaining().saturating_sub(crate::stack::STACK_RESERVE) / NATIVE_FRAME_BUDGET,
-    )
+    ))
 }
 
 impl<'a> Ctx<'a> {
@@ -360,7 +373,7 @@ impl<'a> Ctx<'a> {
     pub(super) fn worker(max_depth: usize, hops: &'a super::sealed::HopTable) -> Ctx<'a> {
         Ctx {
             max_depth,
-            call_gate: Cell::new(entry_gate(max_depth)),
+            call_gate: Cell::new(entry_gate(max_depth, 0)),
             sealed: Some(hops),
             ..Ctx::leaf()
         }
@@ -1010,7 +1023,8 @@ impl Ctx<'_> {
             depth: Cell::new(0),
             // A leaf never calls across functions, so the cap is moot.
             max_depth: DEFAULT_TYPED_CALL_DEPTH_LIMIT,
-            call_gate: Cell::new(entry_gate(DEFAULT_TYPED_CALL_DEPTH_LIMIT)),
+            call_gate: Cell::new(entry_gate(DEFAULT_TYPED_CALL_DEPTH_LIMIT, 0)),
+            start: 0,
             pending_error: RefCell::new(None),
             boxed: RefCell::new(Vec::new()),
             lists: ListSideCell::new(),
@@ -1051,7 +1065,7 @@ impl Ctx<'_> {
     #[cfg(feature = "jit")]
     pub(super) fn native_error(&self) -> Option<String> {
         self.aborted.set(false);
-        self.call_gate.set(entry_gate(self.max_depth));
+        self.call_gate.set(entry_gate(self.max_depth, self.start));
         if self.div_by_zero.get() {
             return Some("division by zero".to_string());
         }

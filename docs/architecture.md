@@ -184,8 +184,8 @@ The evaluator is the heart of the interpreter at approximately 3,800 lines. Its 
 The key insight: in a tree-walking interpreter, tail calls normally consume Rust stack frames. Lamedh avoids this via a trampoline. Since Milestone 1 of the compile→execute IR (issue #200), there are two representations that can appear in tail position — a raw AST form (tree-walker) and a compiled `Code` node (`src/evaluator/compile.rs`) — so one loop, `run_trampoline`, drives both:
 
 ```
-eval(expr, env)                       ← acquires depth guard, calls run_trampoline(Val(expr), env)
-exec_entry(code, env)                 ← acquires depth guard, calls run_trampoline(Code(code), env)
+eval(expr, env)                       ← checks the native stack, calls run_trampoline(Val(expr), env)
+exec_entry(code, env)                 ← checks the native stack, calls run_trampoline(Code(code), env)
   └── run_trampoline(current, env)    ← loop: steps eval_step or exec_step depending on `current`
         ├── eval_step(expr, env) → TcoStep       (when current = Current::Val)
         └── exec_step(code, env) → TcoStep       (when current = Current::Code)
@@ -197,33 +197,18 @@ exec_entry(code, env)                 ← acquires depth guard, calls run_trampo
 
 This means tail calls in `IF` branches, `PROGN` last form, `LET` body, and lambda bodies consume no additional Rust stack frames — including when a tail call crosses between the tree-walker and the compiled executor (e.g. a compiled lambda tail-calling an uncompiled special form, or a tree-walked call into a compiled lambda body). Splitting that into two independent trampolines was tried in M1 and caused a real regression: each crossing was a plain (non-tail) Rust call, so both the native stack and the eval-depth counter grew per iteration until the depth guard tripped on deep tail recursion. See issue #200 for the postmortem.
 
-Non-tail recursive calls (e.g., evaluating arguments to a function) still go through `eval()`/`exec()`, so the depth guard applies to them.
+Non-tail recursive calls (e.g., evaluating arguments to a function) still go through `eval()`/`exec()`, each a new trampoline run.
 
-### Recursion depth guard
+### Recursion limit
 
-```rust
-thread_local! {
-    static EVAL_DEPTH: Cell<usize> = Cell::new(0);
-    static EVAL_DEPTH_LIMIT: Cell<usize> = Cell::new(DEFAULT_EVAL_DEPTH_LIMIT);
-}
+The limit counts pending non-tail calls: calls of a lambda, fexpr, vau, macro expander or compiled function that have not returned and were not replaced by a tail call (issue #820). Builtins, special forms and the evaluation of arguments cost nothing.
 
-struct DepthGuard;
-impl DepthGuard {
-    fn acquire() -> Result<Self, LispError> {
-        let d = EVAL_DEPTH.get();
-        if d >= EVAL_DEPTH_LIMIT.get() {
-            return Err(LispError::Generic("recursion depth limit exceeded".into()));
-        }
-        EVAL_DEPTH.set(d + 1);
-        Ok(DepthGuard)
-    }
-}
-impl Drop for DepthGuard {
-    fn drop(&mut self) { EVAL_DEPTH.set(EVAL_DEPTH.get() - 1); }
-}
-```
+- `EVAL_DEPTH` (per thread) is the count. Compiled code entered from the interpreter continues from it (`Jit::ctx`).
+- A trampoline run holds at most one unit. It takes the unit when it first enters a function body (`enter_body`, for a `TcoStep` marked as a body) and returns it when it ends, so later tail calls are free.
+- `apply` of a lambda, and a macro expansion, take the unit themselves (`CallUnit`) and start the run with `caller_holds = true`.
+- Every entry to `eval()`/`exec()` also checks the native stack (`check_stack`), which bounds nesting that makes no call.
 
-The default limit is 10,000 frames. This fires before the native Rust stack exhausts on a 512 MiB stack. The limit is per-thread and adjustable via `lamedh::set_eval_depth_limit(n)`.
+The default limit is 10,000 pending calls, per thread, adjustable with `lamedh::set_eval_depth_limit(n)`.
 
 ### Special form dispatch
 

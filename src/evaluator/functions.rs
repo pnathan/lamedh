@@ -383,7 +383,20 @@ pub(crate) fn check_arity_as(name: &str, func: &LispVal, got: usize) -> Result<(
 pub(super) fn expand_macro(
     m: &crate::Macro,
     args: &[LispVal],
+    env: &Shared<Environment>,
+) -> Result<LispVal, LispError> {
+    expand_macro_held(m, args, env, false)
+}
+
+/// [`expand_macro`] for an expander whose call already took its depth unit
+/// (the caller holds a [`super::core::CallUnit`]): the run that evaluates the
+/// expander body starts with `caller_holds = true` (#820).
+#[inline(never)]
+pub(super) fn expand_macro_held(
+    m: &crate::Macro,
+    args: &[LispVal],
     _env: &Shared<Environment>,
+    caller_holds: bool,
 ) -> Result<LispVal, LispError> {
     let macro_env = Environment::new_child(&m.env);
     macro_env.set_horizon(m.elaborated_at);
@@ -429,8 +442,8 @@ pub(super) fn expand_macro(
     // bindings and references resolved at definition time (#800, #819);
     // macros constructed without one keep the tree-walker path.
     match &m.compiled {
-        Some(compiled) => super::compile::exec(compiled, &macro_env),
-        None => interp(&m.body, &macro_env),
+        Some(compiled) => super::compile::exec_held(compiled, &macro_env, caller_holds),
+        None => interp_held(&m.body, &macro_env, caller_holds),
     }
     // guards drops here, restoring any dynamic bindings
 }
@@ -438,14 +451,14 @@ pub(super) fn expand_macro(
 /// Public entry point for evaluation. Acquires a depth-guard frame (issue #61)
 /// Evaluate a single Lisp expression in `env`.
 ///
-/// This is the primary entry point for evaluation.  It acquires a
-/// recursion-depth guard and delegates to `run_trampoline`, which uses a
+/// This is the primary entry point for evaluation.  It checks
+/// the native stack and delegates to `run_trampoline`, which uses a
 /// trampoline loop for tail-call optimisation: tail positions (`IF` branches,
 /// `PROGN` last form, `LET` body, lambda bodies) are handled without growing
 /// the Rust call stack.
 ///
 /// Non-tail recursive calls (e.g. evaluating function arguments) go through
-/// `eval` again so the depth guard applies.
+/// `eval` again, each a new run.
 ///
 /// # Errors
 ///
@@ -454,10 +467,20 @@ pub(super) fn expand_macro(
 /// control-flow signals for `PROG`/`RETURN`/`GO` and should not escape a
 /// top-level `eval` call under normal use.
 pub(super) fn interp(val: &LispVal, env: &Shared<Environment>) -> Result<LispVal, LispError> {
+    interp_held(val, env, false)
+}
+
+/// [`interp`] for a run whose caller already took the depth unit for the body
+/// it enters (#820).
+pub(super) fn interp_held(
+    val: &LispVal,
+    env: &Shared<Environment>,
+    caller_holds: bool,
+) -> Result<LispVal, LispError> {
     // Bound recursion so deep/infinite recursion is a recoverable error rather
     // than a native stack overflow that aborts the whole process (issue #61).
-    let _depth_guard = DepthGuard::enter()?;
-    run_trampoline(Current::Val(val), env)
+    super::core::check_stack()?;
+    run_trampoline_held(Current::Val(val), env, caller_holds)
 }
 
 /// Entry point for the compiled-code executor (`compile::exec`). Shares the
@@ -465,13 +488,17 @@ pub(super) fn interp(val: &LispVal, env: &Shared<Environment>) -> Result<LispVal
 /// why: a compiled lambda's tail call must be able to reuse this loop even
 /// when it crosses back into an uncompiled (`Code::Interp`) form, or TCO
 /// breaks at the boundary (issue #200 M1', split-trampoline regression).
+/// Entry point for a run whose caller already took the depth unit for the
+/// body it enters (`apply` of a lambda with a compiled body, a macro expander
+/// run; #820); `caller_holds = false` is the ordinary entry.
 #[inline]
-pub(super) fn exec_entry(
+pub(super) fn exec_entry_held(
     code: &Shared<crate::Code>,
     env: &Shared<Environment>,
+    caller_holds: bool,
 ) -> Result<LispVal, LispError> {
-    let _depth_guard = DepthGuard::enter()?;
-    run_trampoline(Current::Code(code), env)
+    super::core::check_stack()?;
+    run_trampoline_held(Current::Code(code), env, caller_holds)
 }
 
 /// Represents the outcome of one iteration of the TCO trampoline.
@@ -480,20 +507,24 @@ pub(super) enum TcoStep {
     /// Evaluation is complete; return this value.
     Done(Result<LispVal, LispError>),
     /// Tail call: evaluate `val` in `env` next, reusing this stack frame.
-    TailCall(LispVal, Shared<Environment>),
+    /// The `bool` is `true` when the step enters a function body (a pending
+    /// non-tail call, #820): the run that steps it takes its one depth
+    /// unit for it. Continuations (IF/LET/PROGN branches, macro expansions)
+    /// carry `false`.
+    TailCall(LispVal, Shared<Environment>, bool),
     /// Tail call that also transfers dynamic-binding RAII guards to the
     /// trampoline loop.  The guards accumulate across tail calls and are
     /// restored as a LIFO stack when the trampoline finally returns a value.
     /// This lets TCO work correctly for tail-recursive functions that rebind
     /// dynamic (`*special*`) variables: each iteration pushes its guard onto
     /// the trampoline-owned vec, and the whole chain is unwound on return.
-    TailCallWithGuards(LispVal, Shared<Environment>, Vec<DynamicBinding>),
+    TailCallWithGuards(LispVal, Shared<Environment>, Vec<DynamicBinding>, bool),
     /// Tail call into the compiled-code executor: continue stepping this
     /// `Code` node in `env` on the *same* trampoline instead of recursing
     /// into a fresh `exec()`/`eval()` call. Without this, a compiled lambda
     /// tail-calling an uncompiled form (and back) grows the native stack and
     /// the eval-depth counter by one per iteration — see issue #200.
-    ExecTail(Shared<crate::Code>, Shared<Environment>),
+    ExecTail(Shared<crate::Code>, Shared<Environment>, bool),
     /// [`TcoStep::ExecTail`] that also transfers dynamic-binding RAII guards
     /// to the trampoline loop, for a compiled lambda body whose call bound
     /// dynamic parameters. Running the compiled body (rather than the raw
@@ -505,19 +536,22 @@ pub(super) enum TcoStep {
         Shared<crate::Code>,
         Shared<Environment>,
         Vec<DynamicBinding>,
+        bool,
     ),
     /// [`TcoStep::ExecTail`] into a closure's compiled body whose slot
     /// frame is not built yet: (body, closure environment, parameter
-    /// routing, argument values). The trampoline builds the frame, or, when
-    /// it owns a frame of exactly that shape that nothing else references,
-    /// overwrites that frame's slots instead (issue #727) -- a self tail
-    /// call then allocates nothing.
+    /// routing, argument values, body flag). The trampoline builds the frame,
+    /// or, when it owns a frame of exactly that shape that nothing else
+    /// references, overwrites that frame's slots instead (issue #727) -- a
+    /// self tail call then allocates nothing. Entering a closure body is
+    /// always a body step (`true`).
     ExecSlots(
         Shared<crate::Code>,
         Shared<Environment>,
         Shared<Vec<u32>>,
         crate::environment::SlotVec,
         u32,
+        bool,
     ),
 }
 
@@ -537,15 +571,22 @@ enum Current<'a> {
 ///
 /// All non-tail recursive calls (e.g. evaluating an IF condition, evaluating
 /// function arguments) still go through the public `eval()`/`exec()` so that
-/// the depth guard is correctly applied to non-tail frames.
+/// each is a run of its own for the recursion limit.
+///
+/// `caller_holds`: a run whose caller already took the depth unit for the body it enters
+/// (`apply` of a lambda, a macro expander run): the run holds at most one
+/// unit, and that one is the caller's (#820).
 #[inline]
-fn run_trampoline(
+fn run_trampoline_held(
     initial: Current<'_>,
     initial_env: &Shared<Environment>,
+    caller_holds: bool,
 ) -> Result<LispVal, LispError> {
     // Backtrace frame slot for this (non-tail) evaluation boundary.
     let bt_prev = crate::evaluator::core::bt_enter();
-    let r = run_trampoline_inner(initial, initial_env);
+    let r = crate::evaluator::core::run_scope(caller_holds, || {
+        run_trampoline_inner(initial, initial_env)
+    });
     crate::evaluator::core::bt_exit(bt_prev, r.is_ok());
     r
 }
@@ -567,7 +608,7 @@ fn run_trampoline_inner(
     }?;
     match step {
         TcoStep::Done(result) => result,
-        step => trampoline_loop(step),
+        step => trampoline_loop_inner(step),
     }
 }
 
@@ -586,58 +627,85 @@ fn run_trampoline_inner(
 /// `ExecTail` into compiled code, exactly as it would within pure
 /// tree-walker recursion.
 pub(super) fn trampoline_loop(first: TcoStep) -> Result<LispVal, LispError> {
+    trampoline_loop_held(first, false)
+}
+
+/// [`trampoline_loop`] for a run whose caller already took the depth unit for
+/// the body it may enter (#820).
+pub(super) fn trampoline_loop_held(
+    first: TcoStep,
+    caller_holds: bool,
+) -> Result<LispVal, LispError> {
+    crate::evaluator::core::run_scope(caller_holds, || trampoline_loop_inner(first))
+}
+
+fn trampoline_loop_inner(first: TcoStep) -> Result<LispVal, LispError> {
     // The form and environment being stepped. Declared before `guards` so
     // that, as before, the guards are restored before the last environment
     // is released on every exit path. `first` came from the caller's
     // borrowed step, so its frame (if any) is always built fresh.
     let mut first_guards = Vec::new();
-    let (mut current, mut current_env) = match first {
+    let (mut current, mut current_env, first_is_body) = match first {
         TcoStep::Done(result) => return result,
-        TcoStep::TailCall(v, e) => (Stepping::Val(v), e),
-        TcoStep::TailCallWithGuards(v, e, g) => {
+        TcoStep::TailCall(v, e, body) => (Stepping::Val(v), e, body),
+        TcoStep::TailCallWithGuards(v, e, g, body) => {
             first_guards = g;
-            (Stepping::Val(v), e)
+            (Stepping::Val(v), e, body)
         }
-        TcoStep::ExecTail(c, e) => (Stepping::Code(c), e),
-        TcoStep::ExecTailWithGuards(c, e, g) => {
+        TcoStep::ExecTail(c, e, body) => (Stepping::Code(c), e, body),
+        TcoStep::ExecTailWithGuards(c, e, g, body) => {
             first_guards = g;
-            (Stepping::Code(c), e)
+            (Stepping::Code(c), e, body)
         }
-        TcoStep::ExecSlots(c, parent, routing, slots, number) => {
+        TcoStep::ExecSlots(c, parent, routing, slots, number, body) => {
             let env = Environment::new_child_with_slots(&parent, routing, slots);
             env.set_horizon(number);
-            (Stepping::Code(c), env)
+            (Stepping::Code(c), env, body)
         }
     };
     let mut guards = DynamicGuardStack(Vec::new());
     guards.absorb(first_guards);
+    // Entering a function body takes this run's one depth unit (#820); a
+    // continuation does not. The guards are absorbed first, so a refusal
+    // restores the bindings in order too.
+    if first_is_body {
+        crate::evaluator::core::enter_body()?;
+    }
     loop {
         crate::evaluator::core::charge_kernel_fuel()?;
         let step = match &current {
             Stepping::Val(val) => eval_step(val, &current_env),
             Stepping::Code(code) => exec_step(code, &current_env),
         }?;
+        let is_body = match &step {
+            TcoStep::Done(_) => false,
+            TcoStep::TailCall(_, _, b)
+            | TcoStep::TailCallWithGuards(_, _, _, b)
+            | TcoStep::ExecTail(_, _, b)
+            | TcoStep::ExecTailWithGuards(_, _, _, b)
+            | TcoStep::ExecSlots(_, _, _, _, _, b) => *b,
+        };
         match step {
             TcoStep::Done(result) => return result,
-            TcoStep::TailCall(new_val, new_env) => {
+            TcoStep::TailCall(new_val, new_env, _) => {
                 current = Stepping::Val(new_val);
                 current_env = new_env;
             }
-            TcoStep::TailCallWithGuards(new_val, new_env, new_guards) => {
+            TcoStep::TailCallWithGuards(new_val, new_env, new_guards, _) => {
                 current = Stepping::Val(new_val);
                 current_env = new_env;
                 guards.absorb(new_guards);
             }
-            TcoStep::ExecTail(new_code, new_env) => {
+            TcoStep::ExecTail(new_code, new_env, _) => {
                 current = Stepping::Code(new_code);
                 current_env = new_env;
             }
-            TcoStep::ExecTailWithGuards(new_code, new_env, new_guards) => {
+            TcoStep::ExecTailWithGuards(new_code, new_env, new_guards, _) => {
                 current = Stepping::Code(new_code);
                 current_env = new_env;
                 guards.absorb(new_guards);
             }
-            TcoStep::ExecSlots(new_code, parent, routing, slots, number) => {
+            TcoStep::ExecSlots(new_code, parent, routing, slots, number, _) => {
                 current = Stepping::Code(new_code);
                 // Every step this loop takes is the tail of the code running
                 // in `current_env`, so once nothing else holds that frame it
@@ -655,6 +723,9 @@ pub(super) fn trampoline_loop(first: TcoStep) -> Result<LispVal, LispError> {
                 }
                 current_env.set_horizon(number);
             }
+        }
+        if is_body {
+            crate::evaluator::core::enter_body()?;
         }
     }
 }

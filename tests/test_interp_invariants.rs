@@ -471,7 +471,9 @@ fn depth_limit_and_backtrace_through_builtins_are_pinned() {
         )
         .unwrap();
         let p = |s: &str| printer::print(&eval_str(s, &e).unwrap());
-        assert_eq!(p("(progn (set-eval-depth-limit! 300) (probe 1))"), "296");
+        // (probe n) is one pending call and (f4 n) is n + 1 (#820): the first
+        // n that needs more than 300 is 299.
+        assert_eq!(p("(progn (set-eval-depth-limit! 300) (probe 1))"), "299");
         assert_eq!(p("(errorset '(dn 0))"), "()");
         assert_eq!(p("(errorset '(+ 1 (sd 1.0 2.0 'x)))"), "()");
         assert_eq!(p("(last-backtrace)"), "(SD)");

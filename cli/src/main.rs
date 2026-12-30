@@ -307,7 +307,7 @@ struct Args {
     #[arg(long, value_name = "N")]
     fuel: Option<u64>,
 
-    /// Maximum interpreted recursion depth, in nested eval frames (default
+    /// Maximum recursion depth, in pending non-tail Lisp calls (default
     /// 10000). Deep non-tail recursion past it is a recoverable `recursion
     /// limit exceeded` error. It is also the ceiling for Lisp's
     /// `(set-eval-depth-limit! n)`. The interpreter runs on a 512 MiB stack;

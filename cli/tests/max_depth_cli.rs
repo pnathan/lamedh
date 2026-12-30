@@ -17,7 +17,7 @@ fn default_limit_error_names_the_flag() {
     assert_eq!(out.status.code(), Some(1));
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(
-        stderr.contains("recursion limit exceeded (10000 eval frames)")
+        stderr.contains("recursion limit exceeded (10000 pending calls)")
             && stderr.contains("`lamedh --max-depth N`"),
         "got: {stderr}"
     );

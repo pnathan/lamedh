@@ -26,7 +26,17 @@ pub const DEFAULT_EVAL_DEPTH_LIMIT: usize = 10_000;
 pub const DEFAULT_EVAL_DEPTH_LIMIT: usize = 500;
 
 thread_local! {
+    /// Pending non-tail Lisp calls (#820): one per lambda/fexpr/vau/macro
+    /// expander/compiled function call that has not returned and was not
+    /// replaced by a tail call. This is the one counter the eval-depth limit
+    /// is compared against, shared by the tree-walker and compiled code.
     static EVAL_DEPTH: Cell<usize> = const { Cell::new(0) };
+    /// Whether the current trampoline run already holds its one unit
+    /// (`EVAL_DEPTH` incremented for a body it entered). A run holds at most
+    /// one: later tail calls in the same run take nothing. This is the
+    /// run's field, not a plain thread-local, because `apply` hands a body
+    /// step to a new run whose caller already took the unit.
+    static RUN_HOLDS_UNIT: Cell<bool> = const { Cell::new(false) };
     static EVAL_DEPTH_LIMIT: Cell<usize> = const { Cell::new(DEFAULT_EVAL_DEPTH_LIMIT) };
     /// The most Lisp code may raise the limit to with `SET-EVAL-DEPTH-LIMIT!`
     /// (issue #520): whatever the host last set via [`set_eval_depth_limit`].
@@ -310,9 +320,11 @@ pub(crate) fn cap_mask_get() -> Option<Vec<String>> {
 pub(crate) fn with_limits_suspended<T>(f: impl FnOnce() -> T) -> T {
     let fuel = KERNEL_FUEL.with(|c| c.replace(-1));
     let depth = EVAL_DEPTH.with(|c| c.replace(0));
+    let holds = RUN_HOLDS_UNIT.with(|c| c.replace(false));
     let limit = EVAL_DEPTH_LIMIT.with(|c| c.replace(DEFAULT_EVAL_DEPTH_LIMIT));
     let out = f();
     EVAL_DEPTH_LIMIT.with(|c| c.set(limit));
+    RUN_HOLDS_UNIT.with(|c| c.set(holds));
     EVAL_DEPTH.with(|c| c.set(depth));
     KERNEL_FUEL.with(|c| c.set(fuel));
     out
@@ -730,13 +742,76 @@ pub(super) fn stack_error() -> LispError {
     )
 }
 
-/// RAII guard that bumps the recursion depth on entry to `eval` and restores it
-/// on every exit path (including `?` early returns and caught errors).
-pub(super) struct DepthGuard;
+/// The current number of pending non-tail Lisp calls — the one counter the
+/// eval-depth limit and the compiled code's `Ctx::depth` share (#820).
+pub(crate) fn pending_calls() -> usize {
+    EVAL_DEPTH.with(|d| d.get())
+}
 
-impl DepthGuard {
-    pub(super) fn enter() -> Result<DepthGuard, LispError> {
-        check_stack()?;
+/// Take the unit of the current trampoline run: the first function body the run
+/// enters. Later tail calls in the same run find the flag set and take
+/// nothing; a run that evaluates only arguments or forms never calls this.
+#[inline]
+pub(super) fn enter_body() -> Result<(), LispError> {
+    if RUN_HOLDS_UNIT.with(|c| c.get()) {
+        return Ok(());
+    }
+    EVAL_DEPTH.with(|depth| {
+        let next = depth.get() + 1;
+        let limit = EVAL_DEPTH_LIMIT.with(|l| l.get());
+        if next > limit {
+            Err(depth_limit_error(limit))
+        } else {
+            depth.set(next);
+            Ok(())
+        }
+    })?;
+    RUN_HOLDS_UNIT.with(|c| c.set(true));
+    Ok(())
+}
+
+/// A scope of one trampoline run. `caller_holds` says whether the unit a body
+/// of this run enters was already taken by the caller (e.g. `apply` of a
+/// lambda takes one for the body it runs and starts the run with
+/// `caller_holds = true`). On exit, a run that took its own unit gives it
+/// back; a run whose caller held it does not.
+struct RunScope {
+    prev: bool,
+    caller_holds: bool,
+}
+
+impl RunScope {
+    fn new(caller_holds: bool) -> RunScope {
+        let prev = RUN_HOLDS_UNIT.with(|c| c.replace(caller_holds));
+        RunScope { prev, caller_holds }
+    }
+}
+
+impl Drop for RunScope {
+    fn drop(&mut self) {
+        let held = RUN_HOLDS_UNIT.with(|c| c.replace(self.prev));
+        if held && !self.caller_holds {
+            EVAL_DEPTH.with(|d| d.set(d.get().saturating_sub(1)));
+        }
+    }
+}
+
+/// Run `f` as one trampoline run holding at most one depth unit.
+pub(super) fn run_scope<T>(caller_holds: bool, f: impl FnOnce() -> T) -> T {
+    let scope = RunScope::new(caller_holds);
+    let out = f();
+    drop(scope);
+    out
+}
+
+/// RAII guard that takes one depth unit for a call whose body runs in a new
+/// trampoline while its caller waits (e.g. `apply` of a lambda, a macro
+/// expander invoked by the evaluator): the unit is a pending non-tail call
+/// until the guard drops.
+pub(super) struct CallUnit;
+
+impl CallUnit {
+    pub(super) fn take() -> Result<CallUnit, LispError> {
         EVAL_DEPTH.with(|depth| {
             let next = depth.get() + 1;
             let limit = EVAL_DEPTH_LIMIT.with(|l| l.get());
@@ -744,25 +819,15 @@ impl DepthGuard {
                 Err(depth_limit_error(limit))
             } else {
                 depth.set(next);
-                Ok(DepthGuard)
+                Ok(CallUnit)
             }
         })
     }
 }
 
-impl DepthGuard {
-    /// The check [`DepthGuard::enter`] makes, without taking a frame: for an
-    /// evaluation that runs no Lisp code (a leaf read), entering and
-    /// immediately leaving the guard is exactly this check. It needs no stack
-    /// beyond the reserve, so the stack is not checked.
-    #[inline]
-    pub(super) fn check() -> Result<(), LispError> {
-        let next = EVAL_DEPTH.with(|depth| depth.get()) + 1;
-        let limit = EVAL_DEPTH_LIMIT.with(|l| l.get());
-        if next > limit {
-            return Err(depth_limit_error(limit));
-        }
-        Ok(())
+impl Drop for CallUnit {
+    fn drop(&mut self) {
+        EVAL_DEPTH.with(|d| d.set(d.get().saturating_sub(1)));
     }
 }
 
@@ -772,16 +837,10 @@ fn depth_limit_error(limit: usize) -> LispError {
     LispError::native(
         crate::ConditionClass::ResourceExhausted,
         format!(
-            "recursion limit exceeded ({limit} eval frames); \
+            "recursion limit exceeded ({limit} pending calls); \
              rewrite iteratively or raise it with `lamedh --max-depth N`"
         ),
     )
-}
-
-impl Drop for DepthGuard {
-    fn drop(&mut self) {
-        EVAL_DEPTH.with(|depth| depth.set(depth.get().saturating_sub(1)));
-    }
 }
 
 // Helper function to convert a Lisp list (Cons chain) to a Rust Vec.

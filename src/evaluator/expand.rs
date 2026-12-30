@@ -178,11 +178,13 @@ fn expand_call(
         &LispVal::Macro(m.clone()),
         operands.len(),
     )?;
-    let _depth = DepthGuard::enter()?;
+    // The expander body is a pending non-tail call: it takes one depth unit
+    // for as long as it runs (#820).
+    let _unit = super::core::CallUnit::take()?;
     if kernel_fuel_armed() {
         return expand_metered(m, &operands, env);
     }
-    expand_macro(m, &operands, env)
+    super::functions::expand_macro_held(m, &operands, env, true)
 }
 
 /// [`expand_call`] under a fuel budget.
@@ -194,9 +196,9 @@ fn expand_metered(
 ) -> Result<LispVal, LispError> {
     if is_priced_definition(m, env)? {
         let _paid = PaidWork::enter(librarys(m, env));
-        return expand_macro(m, operands, env);
+        return super::functions::expand_macro_held(m, operands, env, true);
     }
-    charged_part(|| entered(expand_macro(m, operands, env)?))
+    charged_part(|| entered(super::functions::expand_macro_held(m, operands, env, true)?))
 }
 
 /// `form`, new code that is about to be evaluated, once its entry price is paid
@@ -295,10 +297,10 @@ fn run_expansion(
         && is_priced_definition(m, env)?
     {
         return run_definition(m, env, || {
-            trampoline_loop(TcoStep::ExecTail(code, env.clone()))
+            trampoline_loop(TcoStep::ExecTail(code, env.clone(), false))
         });
     }
-    Ok(TcoStep::ExecTail(code, env.clone()))
+    Ok(TcoStep::ExecTail(code, env.clone(), false))
 }
 
 /// The head of a call names a macro. An error unless a local variable holds it:
@@ -346,7 +348,7 @@ pub(super) fn eval_entered(
     form: &LispVal,
     env: &Shared<Environment>,
 ) -> Result<LispVal, LispError> {
-    let _depth_guard = DepthGuard::enter()?;
+    super::core::check_stack()?;
     let bt_prev = bt_enter();
     let r = match whole_form_step(form, env) {
         Ok(TcoStep::Done(result)) => result,
@@ -366,7 +368,7 @@ pub(super) fn whole_form_step(
     let mut form = form.clone();
     loop {
         let LispVal::Cons(cell) = &form else {
-            return Ok(TcoStep::TailCall(form, env.clone()));
+            return Ok(TcoStep::TailCall(form, env.clone(), false));
         };
         let LispVal::Symbol(head) = &cell.car else {
             break;
@@ -392,7 +394,11 @@ pub(super) fn whole_form_step(
         }
         break;
     }
-    Ok(TcoStep::ExecTail(compile_form(&form, env)?, env.clone()))
+    Ok(TcoStep::ExecTail(
+        compile_form(&form, env)?,
+        env.clone(),
+        false,
+    ))
 }
 
 // ─── sealing forms for the tree-walker ───────────────────────────────────────

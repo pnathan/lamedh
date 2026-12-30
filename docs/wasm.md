@@ -95,8 +95,8 @@ is to drop the instance and instantiate the module again.
 
   | Limit | Native default | `wasm32` default | Set with |
   |---|---|---|---|
-  | `eval` frames (tree-walker) | 10,000 | 500 | `lamedh::set_eval_depth_limit` |
-  | typed calls (closure tier) | 50,000 | 200 | `lamedh::set_typed_call_depth_limit` |
+  | pending non-tail calls, interpreted | 10,000 | 500 | `lamedh::set_eval_depth_limit` |
+  | pending non-tail calls, compiled | 50,000 | 200 | `lamedh::set_typed_call_depth_limit` |
   | reader nesting (stdlib/prelude worlds) | 50,000 | 512 | `Environment::set_reader_depth_limit` |
 
   The limits are per thread, and the reader limit is per world. Set them
@@ -125,16 +125,16 @@ that traps once the `eval` and typed limits are lifted ("none": the guards turn
 every overflow into an error).
 
 With the defaults, every shape below returns an error, never a trap, on all
-three hosts. Measured on node 22.23 and Chromium 158, 2026-12-08:
+three hosts. Measured on node 22 and Chromium 159, 2026-12-30:
 
 | Shape | Deepest `n` with defaults | First trap, limits lifted: node / Chromium / Chromium Worker |
 |---|---|---|
-| `defun` self-recursion (compiles to the typed tier) | 200 | 993 / 929 / 449 |
-| `defun-typed` self-recursion | 200 | 929 / 881 / 529 |
-| `let`/`cond` recursion (typed tier) | 200 | 841 / 849 / 481 |
-| recursion through `funcall` | 248 | none / none / none |
-| recursion through `mapcar` and a lambda | 164 | none / none / none |
-| `equal` on a nested list (Lisp-level recursion) | 496 | none / none / 1,169 |
+| `defun` self-recursion (compiles to the typed tier) | 198 | 1,089 / 1,185 / 561 |
+| `defun-typed` self-recursion | 198 | 1,089 / 1,089 / 697 |
+| `let`/`cond` recursion (typed tier) | 198 | 977 / 1,041 / 609 |
+| recursion through `funcall` | 132 | none / none / none |
+| recursion through `mapcar` and a lambda | 121 | none / none / none |
+| `equal` on a nested list (Lisp-level recursion) | 752 | none / none / none |
 | reading a nested list | 508 | none (reader limit) |
 | printing a nested list | over 2,000,000 | none |
 | freeing a long list | over 2,000,000 | none |

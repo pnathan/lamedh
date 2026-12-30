@@ -453,9 +453,9 @@ Deeply recursive programs should use tail-recursive style or iterative loops.
 
 ### Recursion depth limit
 
-The default limit is 10,000 eval frames (not tail calls). Exceeded → recoverable
-`LispError::Generic`. Adjust with `lamedh::set_eval_depth_limit(n)` in Rust or
-run on a reduced-depth workload.
+The default limit is 10,000 pending non-tail calls (tail calls are free).
+Exceeded → recoverable `resource-exhausted` error. Adjust with
+`lamedh::set_eval_depth_limit(n)` in Rust or run on a reduced-depth workload.
 
 ---
 

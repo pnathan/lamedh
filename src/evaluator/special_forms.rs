@@ -231,6 +231,7 @@ pub(super) fn apply_values_step(
                     lambda.param_routing.clone(),
                     args,
                     lambda.elaborated_at,
+                    true,
                 ));
             }
             enter_lambda(lambda, args, env)
@@ -276,7 +277,9 @@ fn apply_indirect_step(
             LispVal::Builtin(BuiltinFunc::Apply) => {
                 let (f, values) = spread_apply(&args, env)?;
                 if let LispVal::Macro(m) = &f {
-                    let expanded = expand_macro(m, &values, env)?;
+                    // The expander body is a pending non-tail call (#820).
+                    let _unit = super::core::CallUnit::take()?;
+                    let expanded = super::functions::expand_macro_held(m, &values, env, true)?;
                     return whole_form_step(&entered(expanded)?, env);
                 }
                 args = crate::environment::SlotVec::from_vec(values);
@@ -312,7 +315,10 @@ pub(super) fn apply_unevaluated(
 ) -> Result<TcoStep, LispError> {
     if let LispVal::Macro(m) = func {
         let args_list = list_to_vec_ctx(rest, "MACRO")?;
-        let expanded = expand_macro(m, &args_list, env)?;
+        // The expander body is a pending non-tail call: it takes one depth
+        // unit for as long as it runs (#820).
+        let _unit = super::core::CallUnit::take()?;
+        let expanded = super::functions::expand_macro_held(m, &args_list, env, true)?;
         return whole_form_step(&entered(expanded)?, env);
     }
 
@@ -360,21 +366,23 @@ pub(super) fn apply_unevaluated(
         // constructed without one keep the raw-body path.
         if let Some(compiled) = &vau.compiled {
             if guards.is_empty() {
-                return Ok(TcoStep::ExecTail(compiled.clone(), new_env));
+                return Ok(TcoStep::ExecTail(compiled.clone(), new_env, true));
             }
             return Ok(TcoStep::ExecTailWithGuards(
                 compiled.clone(),
                 new_env,
                 guards,
+                true,
             ));
         }
         if guards.is_empty() {
-            return Ok(TcoStep::TailCall(*vau.body.clone(), new_env));
+            return Ok(TcoStep::TailCall(*vau.body.clone(), new_env, true));
         } else {
             return Ok(TcoStep::TailCallWithGuards(
                 *vau.body.clone(),
                 new_env,
                 guards,
+                true,
             ));
         }
     }
@@ -417,21 +425,23 @@ pub(super) fn apply_unevaluated(
         // constructed without one keep the raw-body path.
         if let Some(compiled) = &fexpr.compiled {
             if guards.is_empty() {
-                return Ok(TcoStep::ExecTail(compiled.clone(), new_env));
+                return Ok(TcoStep::ExecTail(compiled.clone(), new_env, true));
             }
             return Ok(TcoStep::ExecTailWithGuards(
                 compiled.clone(),
                 new_env,
                 guards,
+                true,
             ));
         }
         if guards.is_empty() {
-            return Ok(TcoStep::TailCall(*fexpr.body.clone(), new_env));
+            return Ok(TcoStep::TailCall(*fexpr.body.clone(), new_env, true));
         } else {
             return Ok(TcoStep::TailCallWithGuards(
                 *fexpr.body.clone(),
                 new_env,
                 guards,
+                true,
             ));
         }
     }
@@ -577,9 +587,9 @@ pub(super) fn enter_lambda(
         // Otherwise fall back to the standard TailCall so the outer
         // trampoline handles TCO for the tree-walking path.
         if let Some(compiled) = &lambda.compiled {
-            return Ok(TcoStep::ExecTail(compiled.clone(), new_env));
+            return Ok(TcoStep::ExecTail(compiled.clone(), new_env, true));
         }
-        return Ok(TcoStep::TailCall(*lambda.body.clone(), new_env));
+        return Ok(TcoStep::TailCall(*lambda.body.clone(), new_env, true));
     }
     // Dynamic params present: carry the guards into the trampoline's
     // DynamicGuardStack. Run the COMPILED body when one exists so the
@@ -593,12 +603,14 @@ pub(super) fn enter_lambda(
             compiled.clone(),
             new_env,
             guards,
+            true,
         ));
     }
     Ok(TcoStep::TailCallWithGuards(
         *lambda.body.clone(),
         new_env,
         guards,
+        true,
     ))
 }
 
@@ -766,6 +778,7 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
                                                         return Ok(TcoStep::TailCall(
                                                             form.clone(),
                                                             env.clone(),
+                                                            false,
                                                         ));
                                                     }
                                                     interp(form, env)?;
@@ -810,7 +823,7 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
                             } else {
                                 c3.car.clone()
                             };
-                            return Ok(TcoStep::TailCall(next_val, env.clone()));
+                            return Ok(TcoStep::TailCall(next_val, env.clone(), false));
                         }
                         Ok(TcoStep::Done(Err(crate::argument_count_error(
                             "IF takes exactly three operands (test then else); for one arm use WHEN or UNLESS".to_string(),
@@ -1730,6 +1743,7 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
                         Ok(TcoStep::TailCall(
                             forms.last().expect("PROGN body is non-empty").clone(),
                             env.clone(),
+                            false,
                         ))
                     }
                     SpecialForm::Setq => {
@@ -1942,9 +1956,14 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
                             }
                         }
                         if dynamic_guards.is_empty() {
-                            Ok(TcoStep::TailCall(body, let_env))
+                            Ok(TcoStep::TailCall(body, let_env, false))
                         } else {
-                            Ok(TcoStep::TailCallWithGuards(body, let_env, dynamic_guards))
+                            Ok(TcoStep::TailCallWithGuards(
+                                body,
+                                let_env,
+                                dynamic_guards,
+                                false,
+                            ))
                         }
                     }
                     // let* binds sequentially in a SINGLE frame: each binding is
@@ -1995,9 +2014,14 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
                             }
                         }
                         if dynamic_guards.is_empty() {
-                            Ok(TcoStep::TailCall(body, let_env))
+                            Ok(TcoStep::TailCall(body, let_env, false))
                         } else {
-                            Ok(TcoStep::TailCallWithGuards(body, let_env, dynamic_guards))
+                            Ok(TcoStep::TailCallWithGuards(
+                                body,
+                                let_env,
+                                dynamic_guards,
+                                false,
+                            ))
                         }
                     }
                     SpecialForm::Macro => {

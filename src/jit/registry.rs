@@ -2444,6 +2444,12 @@ impl Jit {
     }
 
     pub(super) fn ctx(&self) -> Ctx<'_> {
+        // One counter across the boundary (#820): a compiled function
+        // entered from the interpreter starts at the interpreter's pending
+        // call count plus one for the entered function, and the gate is a
+        // value of that depth, not a number of further calls.
+        let start = crate::evaluator::core::pending_calls() + 1;
+        let max_depth = typed_call_depth_limit();
         Ctx {
             funcs: &self.funcs,
             arena: RefCell::new(Vec::new()),
@@ -2454,9 +2460,10 @@ impl Jit {
             pending_flag: Cell::new(0),
             overflow: Cell::new(false),
             div_by_zero: Cell::new(false),
-            depth: Cell::new(0),
-            max_depth: typed_call_depth_limit(),
-            call_gate: Cell::new(super::runtime::entry_gate(typed_call_depth_limit())),
+            depth: Cell::new(start),
+            max_depth,
+            call_gate: Cell::new(super::runtime::entry_gate(max_depth, start)),
+            start,
             pending_error: RefCell::new(None),
             boxed: RefCell::new(Vec::new()),
             lists: super::runtime::ListSideCell::new(),

@@ -383,14 +383,24 @@ exceeded` error (tail calls consume no depth in either tier):
 
 | Tier | Limit | Counts | Adjustable |
 |---|---|---|---|
-| Tree-walking evaluator | 10,000 | nested `eval` frames | `lamedh --max-depth N`; Lisp `(set-eval-depth-limit! n)`; Rust `lamedh::set_eval_depth_limit` |
-| Compiled (typed JIT) | 50,000 | non-tail typed calls | no |
+| Tree-walking evaluator | 10,000 | pending non-tail calls | `lamedh --max-depth N`; Lisp `(set-eval-depth-limit! n)`; Rust `lamedh::set_eval_depth_limit` |
+| Compiled (typed JIT) | 50,000 | pending non-tail calls (one shared counter) | no |
+
+The unit is one *pending non-tail Lisp call*: a lambda, fexpr, vau,
+macro-expander or compiled-function call that has not returned and was not
+replaced by a tail call. Builtins, special forms and the evaluation of an
+argument cost nothing, so `(+ 1 (f (- n 1)))` costs exactly one unit per
+level whether the call is direct, through `funcall`, `apply`, `mapcar`, a
+`let`, or a wrapping lambda whose tail call enters `f`. One trampoline run
+holds at most one unit, taken when it first enters a function body, so tail
+calls still run at depth 1. Compiled code shares the one counter: a
+compiled function entered from the interpreter starts at the interpreter's
+pending count plus one for the entered function.
 
 So a deeply non-tail-recursive function can succeed when compiled and
 fail when interpreted (for example under `(declare (no-compile))`, or
-inside a fuel fence, which disables compilation). Unifying the two is
-tracked in #553. Note that one interpreted call can use more than one
-`eval` frame, so 10,000 frames is fewer than 10,000 calls.
+inside a fuel fence, which disables compilation), because the two tiers
+have different limits. Unifying the two is tracked in #553.
 
 The interpreted limit is per thread. `(eval-depth-limit)` reads it;
 `(set-eval-depth-limit! n)` sets it and returns the previous value. Lisp

@@ -279,13 +279,13 @@ narrow-only `WITH-FUEL` fence and the MCP server (below) for the
 hardened, per-tool-call variant.
 
 Deep *non-tail* recursion is bounded separately, by a depth limit:
-10,000 nested `eval` frames by default, after which the call fails with
+10,000 pending non-tail calls by default, after which the call fails with
 a catchable error whose backtrace collapses the repeated frames:
 
 ```bash
 $ lamedh -s "(defun deep (n) (declare (no-compile)) (if (= n 0) 0 (+ 1 (deep (- n 1)))))" -s "(deep 20000)"
 DEEP
-Error: recursion limit exceeded (10000 eval frames); rewrite iteratively or raise it with `lamedh --max-depth N`
+Error: recursion limit exceeded (10000 pending calls); rewrite iteratively or raise it with `lamedh --max-depth N`
   in: DEEP (×9998)
 ```
 

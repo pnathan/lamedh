@@ -47,11 +47,11 @@ fn recursion_limit_fires_at_the_same_depth() {
         run(DEFS, &env);
         assert_eq!(
             run("(progn (set-eval-depth-limit! 300) (probe 1))", &env),
-            "296"
+            "299"
         );
         assert_eq!(
             run("(progn (set-eval-depth-limit! 1000) (probe 1))", &env),
-            "996"
+            "999"
         );
     });
 }

@@ -62,8 +62,9 @@ A `wasm32` host runs on stacks it does not own, so there is no
 `with_large_stack` thread, and a recursion that overflows them traps and leaves
 the instance unusable. Call `eval_all`/`eval_str` directly, and build with
 `--no-default-features` (the Cranelift JIT cannot target WASM). On `wasm32` the
-defaults are lower: 500 eval frames, 200 typed calls and a reader nesting limit
-of 512, sized for a Chromium Worker's stack, the smallest measured. A
+defaults are lower: 500 pending non-tail calls, 200 non-tail typed calls and a
+reader nesting limit of 512, sized for a Chromium Worker's stack, the smallest
+measured. A
 shadow-stack guard turns the remaining overflows into errors. See
 [WebAssembly](wasm.md) for the supported configuration, the measured depths
 per host, and the rules for raising the limits.

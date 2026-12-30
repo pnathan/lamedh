@@ -1,5 +1,16 @@
 # v0.6.0 — unreleased
 
+- **The recursion limit counts pending calls, the same in every tier (#820).**
+  **Breaking:** `--max-depth`, `set-eval-depth-limit!` and `eval-depth-limit`
+  now count pending non-tail calls: calls of a lambda, fexpr, vau, macro
+  expander or compiled function that have not returned and were not replaced by
+  a tail call. Before, they counted `eval` entries, and one call took 2 to 4 of
+  them. Builtins, special forms and the evaluation of arguments cost nothing, so
+  a recursion through `funcall`, `apply`, `mapcar` or `let` costs one per level.
+  A tail call still costs nothing. A compiled function called from interpreted
+  code continues the caller's count. The limits are unchanged: 10,000
+  interpreted, 50,000 compiled. The interpreter's message is now
+  "recursion limit exceeded (N pending calls)", before "(N eval frames)".
 - **Breaking: a byte is a `u8`, not a character (#818).** Every operation that
   produces bytes now returns a dense `u8` array (`LispVal::TypedArray` with
   element type `u8`) instead of an ordinary array of
