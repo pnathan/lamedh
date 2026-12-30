@@ -357,8 +357,42 @@ fn hm_check_loops_over_clauses() {
     assert_eq!(out, "OK");
 }
 
-/// A record type whose name is also a protocol's: both rules apply, and a
-/// protocol test that signals an error is no match and leaves no trace.
+/// An instance for a variant counts for its constructors, as in dispatch.
+#[test]
+fn protocol_head_matches_a_variant_instance() {
+    let out = same_both(
+        "(require 'variants)
+         (defvariant shape (circle (r int64)) (rect (w int64)))
+         (defprotocol show \"d\")
+         (definstance show ((s shape)) string (concat \"s\" \"h\"))",
+        "(list (handler-case (error (circle 1)) (show (p) (show p)) (error (e) 'fell))
+               (handler-case (error \"x\") (show (p) (show p)) (error (e) 'fell)))",
+    );
+    assert_eq!(out, "(\"sh\" FELL)");
+}
+
+/// A module that defines `error` or `condition` keeps the heads that match
+/// everything, and qualifies the names of its own record types.
+#[test]
+fn match_all_heads_in_a_module_that_defines_the_name() {
+    let env = env_with_stdlib();
+    eval_all(
+        "(require 'modules)
+         (require 'condensation)
+         (with-module m
+           (defun condition () 1)
+           (defrecord pt (x int64))
+           (defmacro guard (form) `(handler-case ,form (condition (e) (condition))))
+           (defun f () (handler-case (car 5) (condition (e) (condition))))
+           (defun g () (handler-case (error (make-pt 7)) (pt (p) (pt-x p)) (condition (e) 'c)))
+           (defun h () (guard (car 5))))",
+        &env,
+    )
+    .unwrap();
+    assert_eq!(eval_line("(list (m:f) (m:g) (m:h))", &env), "(1 7 1)");
+}
+
+/// A protocol test that signals an error is no match and leaves no trace.
 #[test]
 fn a_failing_protocol_test_does_not_disturb_the_error() {
     let env = env_with_stdlib();

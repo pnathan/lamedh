@@ -1739,6 +1739,16 @@ fn rename_marker(v: &LispVal) -> Option<&'static str> {
         .find(|m| s.borrow().name == *m)
 }
 
+/// Whether `clause`, at `index` in a form headed by `head`, is a `handler-case`
+/// clause that matches everything. That head names no definition, so it stays
+/// as it is in a module that defines, say, a function `error` (#815).
+fn matches_all_clause(head: Option<&LispVal>, index: usize, clause: &LispVal) -> bool {
+    let named = |v: &LispVal, names: &[&str]| matches!(v, LispVal::Symbol(s) if names.contains(&s.borrow().name.as_str()));
+    index >= 2
+        && head.is_some_and(|h| named(h, &["HANDLER-CASE"]))
+        && matches!(clause, LispVal::Cons(c) if named(&c.car, &["ERROR", "CONDITION", "T"]))
+}
+
 impl Renaming<'_> {
     fn symbol(&self, form: &LispVal) -> LispVal {
         if let LispVal::Symbol(s) = form
@@ -1775,7 +1785,14 @@ impl Renaming<'_> {
                     break self.code(cur, template);
                 }
                 LispVal::Cons(c) => {
-                    cars.push(self.code(&c.car, template));
+                    cars.push(match &c.car {
+                        LispVal::Cons(clause)
+                            if matches_all_clause(Some(&cell.car), cars.len(), &c.car) =>
+                        {
+                            LispVal::cons(clause.car.clone(), self.code(&clause.cdr, template))
+                        }
+                        part => self.code(part, template),
+                    });
                     cur = &c.cdr;
                 }
                 other => break self.symbol(other),
@@ -1806,7 +1823,15 @@ impl Renaming<'_> {
                     break LispVal::cons(c.car.clone(), body);
                 }
                 _ => {
-                    cars.push(self.data(&c.car, template, rename));
+                    cars.push(match &c.car {
+                        LispVal::Cons(clause)
+                            if matches_all_clause(cars.first(), cars.len(), &c.car) =>
+                        {
+                            let rest = self.data(&clause.cdr, template, rename);
+                            LispVal::cons(clause.car.clone(), rest)
+                        }
+                        part => self.data(part, template, rename),
+                    });
                     cur = &c.cdr;
                 }
             }

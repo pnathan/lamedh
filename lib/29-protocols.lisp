@@ -335,10 +335,14 @@ named protocol."
 
 (defun $condition-implements-p (condition head)
   "T when HEAD names a protocol and CONDITION's type has a clean instance
-of it (IMPLEMENTS-P semantics). The HANDLER-CASE clause matcher calls
+of it: one for its record type or, as in dispatch, else for its variant. The HANDLER-CASE clause matcher calls
 this as a global (#815); a world without this library leaves it
 unbound, and protocol heads then never match."
-  (implements-p ($protocol-type-key condition) head))
+  (let ((key ($protocol-type-key condition)))
+    (if ($protocol-instance-for head key)
+        (implements-p key head)
+        (let ((variant ($protocol-variant-of condition)))
+          (and variant (implements-p variant head))))))
 
 (defun implements! (type &rest protocols)
   "Assert TYPE implements every named protocol: returns the per-protocol
