@@ -120,7 +120,8 @@ def alikeSources (s : Store) (a b : Cell) : Option (Value × Value) :=
 /-- The reference's value equality (`PartialEq for LispVal`, KERNEL Part
 IV): structural on conses and on conditions (message text and data),
 value equality on integers, characters, symbols and strings, numeric equality
-on floats with NaN equal to itself (`F64.same`), operation on primitives,
+on floats with NaN equal to itself (`F64.same`), type and value on integers of a
+declared width, operation on primitives,
 parameter lists, body and the identical captured environment on closures
 and operatives, brand and fields on records, what they were made of on wrapped and unwrapped
 values, identity on environments,
@@ -134,6 +135,7 @@ def valueEq : Nat → Store → Value → Value → Bool
     | .char x, .char y => x == y
     | .float x, .float y => F64.same x y
     | .float32 x, .float32 y => F64.same (F32.widen x) (F32.widen y)
+    | .sized x, .sized y => x == y
     | .sym x, .sym y => x == y
     | .nil, .nil => true
     | .loc m, .loc k =>
@@ -245,12 +247,82 @@ def isFloat : Value → Bool
   | .float _ => true
   | _ => false
 
+/-! ### Integers of a declared width (#821)
+
+If an operand is one, the operation is on its type. A plain integer among the operands
+is taken as one of that type; it is an error if it is out of range, except in a
+comparison, which is by value. A second such type, or any other value, is an
+error. All operands are checked before anything is computed. -/
+
+def isSized : Value → Bool
+  | .sized _ => true
+  | _ => false
+
+/-- The integer that an operand of an operation on type `t` stands for. -/
+def sizedOperand (t : IntTy) : Value → Option Int
+  | .sized x => if x.ty = t then some x.toInt else none
+  | .int x => some x.toInt
+  | _ => none
+
+/-- The type of an operation and what its operands stand for, or a message;
+`args` has an integer of a declared width. -/
+def sizedOperands (name : String) (s : Store) (args : List Value) :
+    Except String (IntTy × List Int) :=
+  let types := args.filterMap fun
+    | .sized x => some x.ty
+    | _ => none
+  match types with
+  | [] => .error s!"{name}: expected a sized integer"
+  | t :: ts =>
+    match ts.find? (· ≠ t), args.find? fun v => (sizedOperand t v).isNone with
+    | some u, _ => .error s!"{name}: cannot mix {t.name} and {u.name}"
+    | none, some v => .error s!"{name}: expected an integer of type {t.name}, got {errVal s v}"
+    | none, none => .ok (t, args.filterMap (sizedOperand t))
+
+/-- As `sizedOperands`, with an error for one that is out of range. -/
+def sizedInRange (name : String) (s : Store) (args : List Value) :
+    Except (String × ErrorClass) (IntTy × List Int) :=
+  match sizedOperands name s args with
+  | .error m => .error (m, .type)
+  | .ok (t, xs) =>
+    match xs.find? fun x => !t.contains x with
+    | some x => .error (s!"{name}: {x} is out of range for {t.range}", .range)
+    | none => .ok (t, xs)
+
+/-- Is each of the integers in the order `want` to the next? -/
+def inOrder (want : Ordering) : List Int → Bool
+  | x :: y :: xs => compare x y == want && inOrder want (y :: xs)
+  | _ => true
+
+def sizedCompare (name : String) (want : Ordering) (s : Store) (args : List Value) :
+    Except String Bool :=
+  (sizedOperands name s args).map fun (_, xs) => inOrder want xs
+
+/-- An arithmetic operation: `f` gives its result and whether it overflowed. -/
+def sizedArith (name : String) (f : IntTy → List Int → SizedInt × Bool)
+    (args : List Value) (s : Store) : Outcome :=
+  match sizedInRange name s args with
+  | .error (m, c) => raise m s c
+  | .ok (t, xs) =>
+    let (r, over) := f t xs
+    .ok (.sized r) (if over then s.setFlag "OVERFLOW" else s)
+
+/-- `(- a b ...)`. -/
+def subSized (t : IntTy) : List Int → SizedInt × Bool
+  | [x] => (t.wrap (-x), !t.contains (-x))
+  | x :: xs => t.fold (· - ·) x false xs
+  | [] => (t.wrap 0, false)
+
 /-- `<`: arity text `lessp requires at least 2 args`, type text
 `LESSP: expected a number, got X`. -/
 def lessChain (args : List Value) (s : Store) : Outcome :=
   match args with
   | a :: b :: rest =>
-    match chainFrom .lt a (b :: rest) with
+    if args.any isSized then
+      match sizedCompare "lessp" .lt s args with
+      | .ok r => .ok (.ofBool r) s
+      | .error m => raise m s .type
+    else match chainFrom .lt a (b :: rest) with
     | .ok r => .ok (.ofBool r) s
     | .error p => raise s!"LESSP: expected a number, got {errVal s (badOf p)}" s .type
   | _ => raise "lessp requires at least 2 args" s .arity
@@ -260,7 +332,11 @@ and Y`; longer chains, and a pair with a float, name the failing pair's first ba
 def numEqChain (args : List Value) (s : Store) : Outcome :=
   match args with
   | a :: b :: rest =>
-    match chainFrom .eq a (b :: rest) with
+    if args.any isSized then
+      match sizedCompare "=" .eq s args with
+      | .ok r => .ok (.ofBool r) s
+      | .error m => raise m s .type
+    else match chainFrom .eq a (b :: rest) with
     | .ok r => .ok (.ofBool r) s
     | .error p =>
       match rest with
@@ -292,7 +368,8 @@ def uncharacter : Value → Value
   | .char c => .int (c.setWidth 64)
   | v => v
 
-/-- The float a number is converted to. -/
+/-- The float a number is converted to. An integer of a declared width is none
+here: only `float` and `float32` convert it. -/
 def toFloat : Value → Option (BitVec 64)
   | .int x => some (F64.ofInt x.toInt)
   | .char c => some (F64.ofInt c.toNat)
@@ -306,6 +383,7 @@ def toFloat32 : Value → Option (BitVec 32)
   | .char c => some (F32.ofInt c.toNat)
   | .float x => some (F32.narrow x)
   | .float32 x => some x
+  | .sized x => some (F32.ofInt x.toInt)
   | _ => none
 
 def toFloats32 : List Value → Except Value (List (BitVec 32))
@@ -341,13 +419,15 @@ def toFloats : List Value → Except Value (List (BitVec 64))
     | some _, .error w => .error w
     | some x, .ok xs => .ok (x :: xs)
 
-/-- An arithmetic primitive: `k` on the operands as floats if one of them is
+/-- An arithmetic primitive: `z` if an operand is an integer of a declared
+width, else `k` on the operands as floats if one of them is
 a float, else `k32` on them as `float32`s if one of them is a `float32`,
 otherwise `i` on them with characters as their codes. -/
 def arith (name : String) (k : List (BitVec 64) → BitVec 64)
-    (k32 : List (BitVec 32) → BitVec 32)
+    (k32 : List (BitVec 32) → BitVec 32) (z : IntTy → List Int → SizedInt × Bool)
     (i : List Value → Store → Outcome) (args : List Value) (s : Store) : Outcome :=
-  if args.any isFloat then
+  if args.any isSized then sizedArith name z args s
+  else if args.any isFloat then
     match toFloats args with
     | .ok xs => .ok (.float (k xs)) s
     | .error v => raise s!"{name}: expected a number, got {errVal s v}" s .type
@@ -572,6 +652,7 @@ def quoteDatum (s : Store) : Datum.Datum → Value × Store
   | .char c => (.char c, s)
   | .float x wide => (.float x, if wide then s.setFlag "OVERFLOW" else s)
   | .float32 x => (.float32 x, s)
+  | .sized x => (.sized x, s)
   | .array d =>
     let (v, s₁) := quoteDatum s d
     let (l, s₂) := s₁.alloc (.array .any (listParts s₁ (s₁.nextFree + 1) v).1.toArray)
@@ -751,13 +832,15 @@ def arrayOf (s : Store) : Value → Option (Nat × ElemTy × Array Value)
     | _ => none
   | _ => none
 
-/-- The kind of a value, as a symbol's name. The Skin defines the type
+/-- The kind of a value, as a symbol's name; for an integer of a declared width,
+its type. The Skin defines the type
 predicates from it. -/
 def kindOf (s : Store) : Value → String
   | .int _ => "INTEGER"
   | .char _ => "CHARACTER"
   | .float _ => "FLOAT"
   | .float32 _ => "FLOAT32"
+  | .sized x => x.ty.name
   | .sym _ => "SYMBOL"
   | .nil => "NULL"
   | .loc l =>
@@ -810,9 +893,39 @@ def int2 (name kind : String) (s : Store) (k : BitVec 64 → BitVec 64 → KOut)
   | [x, y] => .fail s!"{name}: expected {kind}, got {errVal s x} and {errVal s y}" .type
   | _ => .fail s!"{name.map Char.toLower} requires exactly two arguments" .arity
 
+/-- A result of type `t` or an error, for an operation on integers of a declared
+width. -/
+def KOut.ofSized (name : String) (s : Store) (args : List Value)
+    (f : IntTy → List Int → KOut) : KOut :=
+  match sizedInRange name s args with
+  | .error (m, c) => .fail m c
+  | .ok (t, xs) => f t xs
+
+/-- A result and whether it overflowed. -/
+def KOut.ofPair (r : SizedInt × Bool) : KOut :=
+  if r.2 then .wrapped (.sized r.1) else .val (.sized r.1)
+
+/-- An integer division on a declared width; `f` is the exact operation. -/
+def sizedDivision (name : String) (s : Store) (f : Int → Int → Int) (args : List Value) : KOut :=
+  .ofSized name s args fun t xs =>
+    match xs with
+    | [_, 0] => .fail "Division by zero" .arithmetic
+    | [x, y] => .ofPair (t.wrap (f x y), !t.contains (f x y))
+    | _ => .fail s!"{name} requires exactly two arguments" .arity
+
 /-- An integer division; `f` is the exact operation. -/
 def division (name kind : String) (s : Store) (f : Int → Int → Int) : List Value → KOut :=
   int2 name kind s fun x y => if y = 0 then .fail "Division by zero" .arithmetic else .ofInt (f x.toInt y.toInt)
+
+/-- A bitwise fold on a declared width. -/
+def sizedBits (name : String) (s : Store) (op : (n : Nat) → BitVec n → BitVec n → BitVec n)
+    (acc : Int) (args : List Value) : KOut :=
+  .ofSized name s args fun t xs =>
+    .val (.sized ⟨t, xs.foldl (fun a x => op t.width a (.ofInt t.width x)) (.ofInt t.width acc)⟩)
+
+/-- What `ash` and `rot` say of an operand that they do not take. -/
+def badShift (name : String) (s : Store) (v k : Value) : KOut :=
+  .fail s!"{name}: expected an integer and a plain integer count, got {errVal s v} and {errVal s k}" .type
 
 /-- A bitwise fold. -/
 def bitFold (name : String) (s : Store) (op : BitVec 64 → BitVec 64 → BitVec 64)
@@ -1123,6 +1236,7 @@ def KPrim.out (p : KPrim) (args : List Value) (s : Store) : KOut :=
     match args with
     | [v] => k v
     | _ => .fail s!"{name} requires exactly one argument" .arity
+  let sized := args.any isSized
   match p with
   | .intern =>
     one "intern" fun v =>
@@ -1214,7 +1328,8 @@ def KPrim.out (p : KPrim) (args : List Value) (s : Store) : KOut :=
   | .princText => one "princ-to-string" fun v => if (strOf s v).isSome then .val v else .newStr (messageText s v)
   | .prin1Text => one "prin1-to-string" fun v => .newStr (prin1 s v)
   | .quotient =>
-    match args.map uncharacter, toFloats args with
+    if sized then sizedDivision "/" s Int.tdiv args
+    else match args.map uncharacter, toFloats args with
     | [.int x, .int y], _ => division "/" "" s Int.tdiv [.int x, .int y]
     | [a, b], .ok [x, y] =>
       -- A `float32` quotient unless a float64 takes part.
@@ -1225,25 +1340,61 @@ def KPrim.out (p : KPrim) (args : List Value) (s : Store) : KOut :=
       else .val (.float (F64.div x y))
     | [_, _], .error v => .fail s!"/: expected a number, got {errVal s v}" .type
     | _, _ => .fail "/ requires exactly two arguments" .arity
-  | .mod => division "MOD" "integer arguments" s Int.emod args
+  | .mod =>
+    match args with
+    | [_, _] =>
+      if sized then sizedDivision "MOD" s Int.emod args
+      else division "MOD" "integer arguments" s Int.emod args
+    | _ => division "MOD" "integer arguments" s Int.emod args
   | .remainder =>
     -- The reference sets the flag for the one quotient that overflows.
     match args with
     | [.int x, .int y] =>
       if x = BitVec.intMin 64 ∧ y = -1 then .wrapped (.int 0)
       else division "REMAINDER" "numbers" s Int.tmod args
+    | [_, _] =>
+      if sized then sizedDivision "REMAINDER" s Int.tmod args
+      else division "REMAINDER" "numbers" s Int.tmod args
     | _ => division "REMAINDER" "numbers" s Int.tmod args
   | .gt =>
     match args with
     | a :: b :: rest =>
-      match chainFrom .gt a (b :: rest) with
+      if sized then
+        match sizedCompare "greaterp" .gt s args with
+        | .ok r => .val (.ofBool r)
+        | .error m => .fail m .type
+      else match chainFrom .gt a (b :: rest) with
       | .ok r => .val (.ofBool r)
       | .error q => .fail s!"GREATERP: expected a number, got {errVal s (badOf q)}" .type
     | _ => .fail "greaterp requires at least 2 args" .arity
-  | .logand => bitFold "LOGAND" s (· &&& ·) (BitVec.allOnes 64) args
-  | .logior => bitFold "LOGIOR" s (· ||| ·) 0 args
-  | .logxor => bitFold "LOGXOR" s (· ^^^ ·) 0 args
-  | .ash => int2 "ASH" "integer arguments" s ashOut args
+  | .logand =>
+    if sized then sizedBits "LOGAND" s (fun _ => (· &&& ·)) (-1) args
+    else bitFold "LOGAND" s (· &&& ·) (BitVec.allOnes 64) args
+  | .logior =>
+    if sized then sizedBits "LOGOR" s (fun _ => (· ||| ·)) 0 args
+    else bitFold "LOGOR" s (· ||| ·) 0 args
+  | .logxor =>
+    if sized then sizedBits "LOGXOR" s (fun _ => (· ^^^ ·)) 0 args
+    else bitFold "LOGXOR" s (· ^^^ ·) 0 args
+  | .ash =>
+    match args with
+    | [.sized x, .int k] => .ofPair (x.shift k.toInt)
+    | [.sized x, k] => badShift "ASH" s (.sized x) k
+    | _ => int2 "ASH" "integer arguments" s ashOut args
+  | .lognot =>
+    one "lognot" fun v =>
+      match v with
+      | .int x => .val (.int (~~~x))
+      | .sized x => .val (.sized ⟨x.ty, ~~~x.bits⟩)
+      | _ => .fail s!"LOGNOT: expected an integer argument, got {errVal s v}" .type
+  | .rot =>
+    -- To the left, by the count modulo the width.
+    match args with
+    | [.sized x, .int k] =>
+      .val (.sized ⟨x.ty, x.bits.rotateLeft (k.toInt.emod x.ty.width).toNat⟩)
+    | [.sized x, k] => badShift "ROT" s (.sized x) k
+    | _ =>
+      int2 "ROT" "integer arguments" s (fun x k => .val (.int (x.rotateLeft (k.toInt.emod 64).toNat))) args
   | .makeTable =>
     match args with
     | [] => .newTable []
@@ -1443,6 +1594,36 @@ def KPrim.out (p : KPrim) (args : List Value) (s : Store) : KOut :=
       | some (_, t) => .newTable (hostEnvTable s l skip t)
       | none => .fail s!"$ENV-TABLE: expected a hash table, got {errVal s skip}" .type
     | _ => .fail "$env-table takes an environment and a hash table" .arity
+  | .float =>
+    match args with
+    | [.sized x] => .val (.float (F64.ofInt x.toInt))
+    | [v] =>
+      match toFloat v with
+      | some x => .val (.float x)
+      | none => .fail s!"FLOAT: expected a number, got {errVal s v}" .type
+    | _ => .fail "float requires exactly 1 argument(s)" .arity
+  | .convert =>
+    -- `($int-convert 'TO 'U8 args)` is the call `(to-u8 . args)`.
+    match args with
+    | [.sym how, .sym ty, xs] =>
+      let name := how ++ "-" ++ ty
+      let t := IntTy.all.find? (·.name == ty)
+      let least : Int := (t.map IntTy.least).getD (-(2 ^ 63))
+      let greatest : Int := (t.map IntTy.greatest).getD (2 ^ 63 - 1)
+      let run (i : Int) : KOut :=
+        if how = "TO" ∧ ¬(least ≤ i ∧ i ≤ greatest) then
+          .fail s!"{name}: {i} is out of range for {ty} ({least}..={greatest})" .range
+        else
+          let i := if how = "SATURATE" then max least (min greatest i) else i
+          .val (match t with
+            | some t => .sized (t.wrap i)
+            | none => .int (BitVec.ofInt 64 i))
+      match (listParts s (s.nextFree + 1) xs).1 with
+      | [.int x] => run x.toInt
+      | [.sized x] => run x.toInt
+      | [v] => .fail s!"{name}: expected an integer, got {errVal s v}" .type
+      | _ => .fail s!"{name} requires exactly one argument" .arity
+    | _ => .fail "$int-convert takes a conversion, a type and the arguments" .arity
   | .float32 =>
     match args with
     | [v] =>
@@ -1468,6 +1649,7 @@ def KPrim.out (p : KPrim) (args : List Value) (s : Store) : KOut :=
         | some (.int i) => .val (.int (BitVec.ofInt 64 i))
         | some (.float x _) => .val (.float x)
         | some (.float32 x) => .val (.float32 x)
+        | some (.sized x) => .val (.sized x)
         | _ => .val .nil
   | .readString =>
     one "read-from-string" fun v =>
@@ -1625,11 +1807,13 @@ def Prim.apply : Prim → List Value → Store → Outcome
   -- The sum of no floats is -0.0, the unit of float addition.
   | .add, args, s =>
     arith "+" (·.foldl F64.add (F64.zero true)) (·.foldl F32.add (F32.zero true))
+      (·.fold (· + ·) 0 false)
       (arithFold "+" (· + ·) (· + ·) 0) args s
   | .mul, args, s =>
     arith "*" (·.foldl F64.mul F64.one) (·.foldl F32.mul (F32.narrow F64.one))
+      (·.fold (· * ·) 1 false)
       (arithFold "*" (· * ·) (· * ·) 1) args s
-  | .sub, args, s => arith "-" subFloats subFloats32 subInts args s
+  | .sub, args, s => arith "-" subFloats subFloats32 subSized subInts args s
   | .lt, args, s => lessChain args s
   | .numEq, args, s => numEqChain args s
   | .error, args, s =>

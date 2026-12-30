@@ -541,7 +541,7 @@
   (let* ((re ($re-coerce re "REGEX-FIND*"))
          (s ($re-string! "REGEX-FIND*" s))
          (from (if more (car more) ())))
-    (if (if ($k-null from) t (if (fixp from) (not (< from 0)) ())) ()
+    (if (if ($k-null from) t (if ($k-int-p from) (not (< from 0)) ())) ()
         ($k-fail ($k-number-class from) (concat "REGEX-FIND*: expected a non-negative integer, got "
                        (prin1-to-string from))))
     (let* ((text ($re-text s))
@@ -634,7 +634,7 @@
   (let* ((re ($re-coerce re "REGEX-SPLIT*"))
          (s ($re-string! "REGEX-SPLIT*" s))
          (limit (if more (car more) ())))
-    (if (if ($k-null limit) t (if (fixp limit) (< 0 limit) ())) ()
+    (if (if ($k-null limit) t (if ($k-int-p limit) (< 0 limit) ())) ()
         ($k-fail ($k-number-class limit) (concat "REGEX-SPLIT*: expected NIL or a positive integer, got "
                        (prin1-to-string limit))))
     ($re-pieces s ($re-all re s (if limit (- limit 1) ())) 0 ()))))

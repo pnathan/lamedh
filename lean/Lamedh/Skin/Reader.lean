@@ -15,8 +15,8 @@ this module adds what surface programs need on top of its token classes:
 - several top-level datums, and a leading `#!` line;
 - the literals of values that the Core text form lacks (#1019): decimal
   floats, an integer outside the 64-bit range (a float too), characters
-  `'a'` and `#\a`, arrays `#(a b)` and records `#S(BRAND a b)`. Their
-  elements are data, not evaluated, as in the reference.
+  `'a'` and `#\a`, integers of a declared width `5u8` (#821), arrays `#(a b)`
+  and records `#S(BRAND a b)`. Their elements are data, not evaluated, as in the reference.
 
 `#+e form` and `#-e form` keep or discard `form` by the feature expression `e`
 (KERNEL.md, "Host features"), tested against `hostFeatures`.
@@ -198,6 +198,26 @@ def float32Of (cs : List Char) : Option (BitVec 32) :=
     else none
   | [] => none
 
+/-- The integer of a declared width that `-?digit+[suffix]` spells, the suffix
+in any case; `5s64` is the plain 5. `none` for another form, an error if the
+integer is out of range of the type (#821). -/
+def sizedOf (cs : List Char) : Option (Except String Datum) :=
+  let (neg, ds) := match cs with
+    | '-' :: r => (true, r)
+    | r => (false, r)
+  let (ds, suffix) := spanWhile isDigitC ds
+  let suffix := upperString (String.ofList suffix)
+  let m : Int := digitsToNat ds 0
+  let i := if neg then -m else m
+  let outside (range : String) : Except String Datum :=
+    .error s!"integer literal {String.ofList cs} is out of range for {range}"
+  if ds.isEmpty then none
+  else if suffix = "S64" then
+    some (if inInt64Range i then .ok (.int i) else outside s!"S64 ({-(2 ^ 63 : Int)}..={(2 ^ 63 : Int) - 1})")
+  else
+    (IntTy.all.find? (·.name == suffix)).map fun t =>
+      if t.contains i then .ok (.sized (t.wrap i)) else outside t.range
+
 /-- The number a string spells, as the reference's `string->number` reads
 it: a sign, then a decimal integer (a float outside the 64-bit range), a
 decimal, or `inf`, `infinity` or `nan` in any case. -/
@@ -216,7 +236,11 @@ def numberOfText (cs : List Char) : Option Datum :=
     if !cs.isEmpty && cs.all isDigitC && inInt64Range i then some (.int i)
     else match (if plus then none else float32Of (if neg then '-' :: cs else cs)) with
       | some x => some (.float32 x)
-      | none => (decimalOf true neg cs).map (.float · false)
+      | none =>
+        match (if plus then none else sizedOf (if neg then '-' :: cs else cs)) with
+        | some (.ok d) => some d
+        | some (.error _) => none
+        | none => (decimalOf true neg cs).map (.float · false)
 
 /-- Does an atom at `cs` start like a number? -/
 def startsNumber : List Char → Bool
@@ -271,6 +295,7 @@ def numberToken (cs : List Char) : Except String Datum :=
     else if cs.getLast? == some 'q' || cs.getLast? == some 'Q' then radixToken 8 cs.dropLast
     else if cs.getLast? == some 'h' || cs.getLast? == some 'H' then radixToken 16 cs.dropLast
     else if let some x := float32Of cs then .ok (.float32 x)
+    else if let some d := sizedOf cs then d.mapError ("parse error: " ++ ·)
     else
       match decimalOf false neg ds with
       | some x => .ok (.float x false)

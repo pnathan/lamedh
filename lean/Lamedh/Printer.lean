@@ -305,6 +305,7 @@ mutual
       | .char c => Datum.charText c
       | .float x => F64.toText x
       | .float32 x => F32.toText x
+      | .sized x => x.text
       | .sym x => symbolText x
       | .nil => "()"
       | .loc l =>

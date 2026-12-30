@@ -39,8 +39,6 @@ store	prelude	core	5
 string->number	prelude	core	4
 string-length*	prelude	core	9
 substring	prelude	core	16
-saturate-s64	prelude	none	2
-to-s64	prelude	none	2
 $array->list	prelude	skin	1
 $available-module-names	prelude	skin	1
 $eval-module-source	prelude	skin	1
@@ -99,6 +97,7 @@ read-string	prelude	skin	3
 record-ref	prelude	skin	2
 remprop	prelude	skin	3
 round	prelude	skin	2
+saturate-s64	prelude	skin	2
 see-source	prelude	skin	3
 see-type	prelude	skin	2
 set	prelude	skin	6
@@ -113,6 +112,7 @@ string-upcase*	prelude	skin	1
 stringp	prelude	skin	12
 symbolp	prelude	skin	16
 terpri	prelude	skin	4
+to-s64	prelude	skin	2
 typed-array-p	prelude	skin	2
 write-file	prelude	skin	2
 $make-native-error	standard	core	1

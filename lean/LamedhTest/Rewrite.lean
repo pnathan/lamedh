@@ -473,11 +473,12 @@ theorem arithFold_checked (name : String) (op : BitVec 64 → BitVec 64 → BitV
     · next hno => simp [arithFold, hno, ih _ h]
 
 theorem ints_not_float (xs : List (BitVec 64)) :
-    (xs.map Value.int).any isFloat = false ∧ (xs.map Value.int).any isFloat32 = false ∧
+    (xs.map Value.int).any isSized = false ∧ (xs.map Value.int).any isFloat = false ∧
+      (xs.map Value.int).any isFloat32 = false ∧
       (xs.map Value.int).map uncharacter = xs.map Value.int := by
   induction xs with
   | nil => simp
-  | cons x xs ih => simp_all [isFloat, isFloat32, uncharacter]
+  | cons x xs ih => simp_all [isSized, isFloat, isFloat32, uncharacter]
 
 /-- The primitive gives the folded value without touching the store. -/
 theorem apply_folded (name : String) (p : Prim) (xs : List (BitVec 64)) (c : BitVec 64)
@@ -540,7 +541,7 @@ theorem apply_folded (name : String) (p : Prim) (xs : List (BitVec 64)) (c : Bit
             simp only [Option.some.injEq] at h
             have hout : KPrim.out .quotient [.int x, .int y] s = .val (.int c) := by
               have hy' : y ≠ 0#64 := hy
-              simp [KPrim.out, uncharacter, division, int2, KOut.ofInt, hy', h]
+              simp [KPrim.out, isSized, uncharacter, division, int2, KOut.ofInt, hy', h]
               rw [← h]; exact hfit
             simp only [Prim.apply, KPrim.apply, List.map_cons, List.map_nil, hout, KOut.run]
           · simp at h
@@ -626,7 +627,8 @@ theorem twoCall_eval (n : Nat) (s : Store) (ρ : Env) (name : String) (p : Prim)
 theorem intIdentities : IntIdentities := by
   intro n s ρ a b x
   have ints : ∀ u v : BitVec 64,
-      ([Value.int u, .int v].any isFloat) = false ∧ ([Value.int u, .int v].any isFloat32) = false ∧
+      ([Value.int u, .int v].any isSized) = false ∧ ([Value.int u, .int v].any isFloat) = false ∧
+        ([Value.int u, .int v].any isFloat32) = false ∧
         [Value.int u, .int v].map uncharacter = [.int u, .int v] :=
     fun u v => ints_not_float [u, v]
   have noAdd : ∀ u v : BitVec 64, (u = 0 ∨ v = 0) →
@@ -685,8 +687,7 @@ theorem intIdentities : IntIdentities := by
       rw [this, Int.tdiv_one, BitVec.ofInt_toInt]
     have hout : KPrim.out .quotient [.int x, .int 1] s = .val (.int x) := by
       have h1 : ¬((1 : BitVec 64) = 0) := by decide
-      simp only [KPrim.out, List.map_cons, List.map_nil, uncharacter, division, int2, h1,
-        ite_false, KOut.ofInt]
+      simp only [KPrim.out, ints, Bool.false_eq_true, division, int2, h1, ite_false, KOut.ofInt]
       rw [ite_eq_left hfit, hq]
     simp only [Prim.apply, KPrim.apply, hout, KOut.run]
 

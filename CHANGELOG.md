@@ -16,6 +16,10 @@
   yet. **Breaking for Rust hosts** that match `LispVal` exhaustively: it has
   the new variants `Sized` and `U64`; use `LispVal::sized` and
   `LispVal::as_sized`.
+  - Lean Lamedh (`lean/`, `skin/`) has the same values, functions and errors. There
+    `leftshift` of a plain integer by 64 places or more now sets `OVERFLOW`, and
+    errors of `logior`, `leftshift`, `rot` and `random-seed!` have the text of
+    the Rust host.
 
 - **Breaking: errors the kernel raises carry a class, and `handler-case` can
   select by it (#815).** `LispError` gains a `Native(Box<NativeError>)`
