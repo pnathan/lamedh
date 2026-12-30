@@ -31,6 +31,8 @@
 (def $k-dynamics ())
 (def defdynamic (vau (ops e)
   (progn
+    (if (symbolp (car ops)) ()
+        ($k-fail 'type-error "defdynamic first argument must be a symbol"))
     ($k-bindable "DEFDYNAMIC" (car ops))
     (setq $k-dynamics (cons (car ops) $k-dynamics))
     (let ((value ($k-eval (car (cdr ops)) ($pay-as 'program e))))
@@ -297,7 +299,7 @@
 ;; Why the form WHO may not bind NAME, or () if it may.
 (def $k-unbindable (lambda (who name)
   (if (eq name 't) (concat who ": cannot rebind the constant T")
-      (if ($atom-equal (substring (princ-to-string name) 0 1) ":")
+      (if (if (symbolp name) ($atom-equal (substring (princ-to-string name) 0 1) ":") ())
           (concat who ": cannot bind the keyword " (princ-to-string name))
           ()))))
 (def $k-bindable (lambda (who name)
@@ -471,6 +473,7 @@
   (let ((form ($k-eval (car ops) ($pay-as 'program e))))
     (handler-case (list ($k-expand-new form e)) (error (c) ())))))
 (def label (vau (ops e)
+  (if (symbolp (car ops)) () ($k-fail 'type-error "LABEL name must be a symbol"))
   ($k-bindable "LABEL" (car ops))
   (let ((frame (make-environment e)))
     (environment-define (car ops) ($k-eval (car (cdr ops)) ($pay-as 'program frame)) frame)
@@ -634,7 +637,7 @@
 ;;; Symbols
 
 (def set (lambda (s v)
-  (if (symbolp s) (progn (environment-define s v $k-global) v)
+  (if (symbolp s) (progn ($k-bindable "SET" s) (environment-define s v $k-global) v)
       ($k-fail 'type-error (concat "SET: first argument must be a symbol, got " (prin1-to-string s))))))
 (def boundp (lambda (s)
   (if (symbolp s)

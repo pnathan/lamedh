@@ -86,6 +86,7 @@
   (if ($k-null ops) ($k-fail () "defun*: missing name") ())
   (let ((name (car ops)))
     (if (symbolp name) () ($k-fail 'type-error "defun*: name must be a symbol"))
+    ($k-bindable "DEFUN*" name)
     ($charge (+ 1 ($size 'T (cons 'defun* ops))))
     (let* ((tail (cdr ops))
            (doc (if ($k-consp tail) (if (stringp (car tail)) (car tail) ()) ()))

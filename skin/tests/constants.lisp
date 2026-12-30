@@ -13,3 +13,6 @@
  (vau (t e) 1) (vau (a t) 1) (vau (a :k) 1) (fexpr (t) 1) (macro (t) 1) (flet ((t (x) x)) 1) (labels ((t (x) x)) 1) (handler-case (car 5) (error (t) 1)) (named-let t ((a 1)) a) (define ((t 1))) (defun h (t) 1)
  (let ((a 1) (a 2)) a) (progn (defdynamic *d* 1) (let ((*d* 2) (t 1)) 1)) (progn (defdynamic *d* 1) (let ((*d* 2)) *d*))
  (setq t (car 5)) (setq a 1 t (car 5)) (setq a 1 t 2) (lambda (t t) 1) (lambda (a a t) 1) (fexpr (a :k) 1) (macro (a t) 1) (macro (a . t) 1) (lambda (a . t) 1) (lambda t 1) (lambda :k 1) (let () t) (defdynamic :k (car 5)) (defdynamic t (car 5)) (defvar t 1) (list t :k) (prog (a t) (print 1)) (defmacro :k (x) x) (defmacro t (t) x) (define ((:k 1))) (define ((t (car 5)))) (label t (car 5)) (for (:k 1 2) 1))
+(show (set 't 2) (set ':k 2) (cset t 1) (csetq t 1) (csetq :k 1) (set 'a 3) a (list t :k)
+      (defdynamic ":x" 1) (defdynamic 5 1) (label ":x" 1) (label 5 1) (defun* t () 1) (defun* t (x) x)
+      (defun* :k ((x int64)) x))
