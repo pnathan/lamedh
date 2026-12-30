@@ -748,10 +748,10 @@ impl DepthGuard {
 impl DepthGuard {
     /// The check [`DepthGuard::enter`] makes, without taking a frame: for an
     /// evaluation that runs no Lisp code (a leaf read), entering and
-    /// immediately leaving the guard is exactly this check.
+    /// immediately leaving the guard is exactly this check. It needs no stack
+    /// beyond the reserve, so the stack is not checked.
     #[inline]
     pub(super) fn check() -> Result<(), LispError> {
-        check_stack()?;
         let next = EVAL_DEPTH.with(|depth| depth.get()) + 1;
         let limit = EVAL_DEPTH_LIMIT.with(|l| l.get());
         if next > limit {

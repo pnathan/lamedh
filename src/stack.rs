@@ -83,12 +83,12 @@ pub fn remaining() -> usize {
 /// thread are not known (an embedder's own thread).
 #[cfg(not(target_arch = "wasm32"))]
 pub fn remaining() -> usize {
-    STACK_LOW.with(|l| {
-        let low = l.get();
-        if low == 0 {
+    STACK_LIMIT.with(|l| {
+        let limit = l.get();
+        if limit == 0 {
             usize::MAX
         } else {
-            stack_pointer().saturating_sub(low)
+            (stack_pointer() + STACK_RESERVE).saturating_sub(limit)
         }
     })
 }
@@ -106,10 +106,10 @@ use std::cell::Cell;
 
 #[cfg(not(target_arch = "wasm32"))]
 thread_local! {
-    /// Lowest usable stack address of this thread, recorded by
-    /// [`note_stack`]; 0 means "unknown" (an embedder's own thread, where
+    /// The address below which this thread refuses to recurse: the end of its
+    /// stack, recorded by [`note_stack`], plus [`STACK_RESERVE`]; 0 means "unknown" (an embedder's own thread, where
     /// only the depth counters guard recursion).
-    static STACK_LOW: Cell<usize> = const { Cell::new(0) };
+    static STACK_LIMIT: Cell<usize> = const { Cell::new(0) };
 }
 
 /// Record the stack bounds of the current thread, for a thread the library
@@ -143,10 +143,10 @@ thread_local! {
 pub fn note_stack(size: usize) {
     let low = stack_pointer()
         .saturating_sub(size)
-        .saturating_add(PRE_USE_MARGIN);
+        .saturating_add(PRE_USE_MARGIN + STACK_RESERVE);
     // A later call on the same thread starts lower on the stack, so its
     // estimate is too low: the highest one stands.
-    STACK_LOW.with(|l| l.set(l.get().max(low)));
+    STACK_LIMIT.with(|l| l.set(l.get().max(low)));
 }
 
 /// Margin added by [`note_stack`] for the stack the thread used before the
@@ -163,10 +163,8 @@ pub const PRE_USE_MARGIN: usize = 1024 * 1024;
 #[cfg(not(target_arch = "wasm32"))]
 #[inline(always)]
 pub fn exhausted() -> bool {
-    STACK_LOW.with(|l| {
-        let low = l.get();
-        low != 0 && stack_pointer() < low + STACK_RESERVE
-    })
+    // An unknown limit is 0, and no address is below that.
+    stack_pointer() < STACK_LIMIT.get()
 }
 
 /// The error message for a refused recursion, shared by every entry point.
