@@ -309,12 +309,13 @@ Four relations answer "are these two values the same?" (`eq` and `eql` are
 identity, `equal` is structural, `equalp` is structural with numeric
 contagion and ASCII-case-insensitive strings and chars — issue #816):
 
-| Relation | Numbers of two types | Strings | Lists | Records | Arrays | Hash tables |
+| Relation | `1` and `1.0` | Strings | Lists | Records | Arrays | Hash tables |
 |---|---|---|---|---|---|---|
-| `eq` | `(eq 1 1.0)` ; => () | `(eq \"ab\" (concat \"a\" \"b\"))` ; => () | `(eq '(1 2) '(1 2))` ; => () | `(eq (make-point 1 2) (make-point 1 2))` ; => () | `(eq (array 1) (array 1))` ; => () | `(eq (make-hash-table) (make-hash-table))` ; => () |
-| `eql` | `(eql 1 1.0)` ; => () | `(eql \"ab\" (concat \"a\" \"b\"))` ; => () | `(eql '(1 2) '(1 2))` ; => () | `(eql (make-point 1 2) (make-point 1 2))` ; => () | `(eql (array 1) (array 1))` ; => () | `(eql (make-hash-table) (make-hash-table))` ; => () |
-| `equal` | `(equal 1 1.0)` ; => () | `(equal \"ab\" (concat \"a\" \"b\"))` ; => T | `(equal '(1 2) '(1 2))` ; => T | `(equal (make-point 1 2) (make-point 1 2))` ; => T | `(equal (array 1) (array 1))` ; => () | `(equal (make-hash-table) (make-hash-table))` ; => () |
-| `equalp` | `(equalp 1 1.0)` ; => T | `(equalp \"Ab\" \"aB\")` ; => T | `(equalp '(1 \"Ab\") '(1.0 \"aB\"))` ; => T | `(equalp (make-tag \"Ab\") (make-tag \"aB\"))` ; => T | `(equalp (list->array '(1 \"Ab\")) (list->array '(1.0 \"aB\")))` ; => T | `(equalp (let ((h (make-hash-table))) (sethash h \"k\" '(1 \"Ab\")) h) (let ((h (make-hash-table))) (sethash h \"k\" '(1.0 \"aB\")) h))` ; => T |
+| `eq`, `eql` | different | identity | identity | identity | identity | identity |
+| `equal` | different | content | content | content | identity | identity |
+| `equalp` | same | content, ignoring ASCII case | content | content | content | content |
+
+"Content" means that the parts are compared with the same relation.
 
 ```lisp
 ; doc-test: require condensation

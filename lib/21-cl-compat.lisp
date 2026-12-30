@@ -206,24 +206,20 @@ EQUALP. Loops over the indices and recurses only into the elements."
           (setq ok nil)))
     ok))
 
-(defun $equalp-fields (fa fb)
-  "Two records' field-value lists, pairwise EQUALP in order, walked in a
-loop."
-  (let ((ok t))
-    (while (and ok (not (null fa)) (not (null fb)))
-      (if (equalp (car fa) (car fb))
-          (progn (setq fa (cdr fa)) (setq fb (cdr fb)))
-          (setq ok nil)))
-    (and ok (null fa) (null fb))))
-
 (defun $equalp-hash (a b)
   "Two hash tables: same number of keys, and each key of A present in B
 (looked up the way the table itself does, with EQUAL) with an EQUALP
-value. A key stored with the value NIL still counts as present."
-  (let* ((ka (keys a)) (kb (keys b)) (ok (= (length ka) (length kb))))
+value. A key stored with the value NIL still counts as present. Only then
+is B's key list searched, once for all such keys, through a table."
+  (let* ((ka (keys a)) (kb (keys b)) (ok (= (length ka) (length kb))) (nils nil))
     (while (and ok (not (null ka)))
-      (let ((k (car ka)))
-        (if (and (member k kb) (equalp (gethash a k) (gethash b k)))
+      (let* ((k (car ka)) (vb (gethash b k)))
+        (when (and (null vb) (null nils))
+          (setq nils (make-hash-table))
+          (for-each (lambda (kb1) (when (null (gethash b kb1)) (sethash nils kb1 t))) kb))
+        (if (if (null vb)
+                (and (null (gethash a k)) (gethash nils k))
+                (equalp (gethash a k) vb))
             (setq ka (cdr ka))
             (setq ok nil))))
     ok))
@@ -254,8 +250,7 @@ EQUAL does). Returns T or NIL."
         ((hash-table-p b) nil)
         ((record-brand a) (if (and (record-brand b)
                                    (eq (record-brand a) (record-brand b)))
-                              ($equalp-fields (record-fields a)
-                                              (record-fields b))
+                              (equalp (record-fields a) (record-fields b))
                               nil))
         ((record-brand b) nil)
         ((error-p a) (if (error-p b)

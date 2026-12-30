@@ -931,6 +931,13 @@ fn equalp_rows() -> Vec<(&'static str, &'static str)> {
             "(let ((h (make-hash-table))) (list (equalp h '(1)) (equalp '(1) h)))",
             "(() ())",
         ),
+        // Two different keys, both stored with the value NIL.
+        (
+            "(let ((h1 (make-hash-table)) (h2 (make-hash-table)) (h3 (make-hash-table)))
+               (sethash h1 \"a\" nil) (sethash h2 \"b\" nil) (sethash h3 \"a\" nil)
+               (list (equalp h1 h2) (equalp h1 h3)))",
+            "(() T)",
+        ),
         // Rule 7: two records of the same brand, fields EQUALP in order.
         (
             "(equalp (make-ep-pt 1 \"Ab\") (make-ep-pt 1.0 \"aB\"))",

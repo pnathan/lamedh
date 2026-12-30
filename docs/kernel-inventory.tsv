@@ -23,7 +23,7 @@ float32	prelude	core	1
 gethash	prelude	core	14
 intern	prelude	core	9
 keys	prelude	core	7
-make-hash-table	prelude	core	13
+make-hash-table	prelude	core	14
 mod	prelude	core	7
 prin1-to-string	prelude	core	17
 princ-to-string	prelude	core	21
@@ -31,7 +31,7 @@ record-brand	prelude	core	6
 record-fields	prelude	core	3
 remainder	prelude	core	1
 remhash	prelude	core	5
-sethash	prelude	core	9
+sethash	prelude	core	10
 store	prelude	core	5
 string->number	prelude	core	4
 string-length*	prelude	core	9

@@ -446,8 +446,8 @@
                        ((equalp "Ab" "aB") t)
                        ((equalp "É" "é") nil)
                        ((equalp '(1 "Ab") '(1.0 "aB")) t)
-                       ((equalp #\\A #\\a) t)
-                       ((equalp 97 #\\a) nil)))
+                       ((equalp 'A' 'a') t)
+                       ((equalp 97 'a') nil)))
     (cons 'SEE-ALSO '(equal eql eq =))))
 
 (register-doc 'type-of
