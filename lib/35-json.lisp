@@ -469,7 +469,7 @@ of the ASCII cases below)."
     ((null v) "false")
     ((stringp v) ($json-stringify-string v))
     ((floatp v) ($json-stringify-float v))
-    ((numberp v) (number->string v))
+    ((numberp v) ($integer-digits v))
     ((hash-table-p v) ($json-stringify-object v level indent))
     ((arrayp v) ($json-stringify-array v level indent))
     (t (error (concat "JSON:STRINGIFY: cannot serialize value " (prin1-to-string v))))))

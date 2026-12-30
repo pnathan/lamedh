@@ -251,6 +251,7 @@ pub mod optimizer;
 pub mod ordered;
 pub mod printer;
 pub mod reader;
+pub mod sized;
 pub mod stack;
 pub mod teaching_errors;
 pub mod test_runner;
@@ -978,6 +979,15 @@ pub enum BuiltinFunc {
     /// (ties to even); identity on a `float32`. The only way into `float32`
     /// besides a `1.5f0` literal or a `float32` typed array.
     Float32,
+    /// `(to-T n)` / `(wrap-T n)` / `(saturate-T n)` (issue #821) for T in
+    /// s8 u8 s16 u16 s32 u32 s64 u64: convert any integer to the declared
+    /// width — erroring (`To`), wrapping (`Wrap`) or clamping (`Saturate`)
+    /// when out of range. One variant with parameters, not 24. `s64`
+    /// returns a plain [`LispVal::Number`].
+    IntConvert(sized::IntConvKind, sized::IntConvTarget),
+    /// `(integer-type x)` (issue #821): `S8` … `U64` for a sized integer,
+    /// `S64` for a plain `Number`, `()` for anything else.
+    IntegerType,
     Sin,
     Cos,
     Tan,
@@ -1890,6 +1900,15 @@ pub enum LispVal {
     /// the whole operation to `float64` (exact widening, then `f64` math).
     /// An unqualified "float" always means `float64`.
     Float32(f32),
+    /// An integer of a declared width of at most 32 bits (issue #821): read
+    /// as `5s32`, `-3s8` or `255u8`, produced by the `to-T`/`wrap-T`/
+    /// `saturate-T` conversions and by arithmetic on such values. Build one
+    /// with [`LispVal::sized`]; read any width with [`LispVal::as_sized`].
+    Sized(sized::SizedInt),
+    /// An unsigned 64-bit integer (issue #821): `18446744073709551615u64`.
+    /// Apart from `Sized`, because type and value together would not fit
+    /// the 8-byte payload that keeps a `LispVal` at 16 bytes.
+    U64(u64),
     /// A UTF-8 string.
     ///
     /// Behind a [`Shared`] pointer (a thin, one-word handle): cloning a
@@ -3544,6 +3563,8 @@ impl fmt::Debug for LispVal {
             LispVal::Char(b) => write!(f, "Char({b})"),
             LispVal::Float(v) => write!(f, "Float({v})"),
             LispVal::Float32(v) => write!(f, "Float32({v})"),
+            LispVal::Sized(v) => write!(f, "Sized({:?}, {})", v.ty(), v.value()),
+            LispVal::U64(v) => write!(f, "U64({v})"),
             LispVal::String(s) => write!(f, "String({s:?})"),
             LispVal::Builtin(b) => write!(f, "Builtin({b:?})"),
             LispVal::Lambda(_) => write!(f, "Lambda(...)"),
@@ -3605,6 +3626,8 @@ impl LispVal {
             LispVal::Char(b) => LispVal::Char(*b),
             LispVal::Float(f) => LispVal::Float(*f),
             LispVal::Float32(f) => LispVal::Float32(*f),
+            LispVal::Sized(v) => LispVal::Sized(*v),
+            LispVal::U64(v) => LispVal::U64(*v),
             LispVal::String(s) => LispVal::String(s.clone()),
             LispVal::Builtin(b) => LispVal::Builtin(*b),
             LispVal::Lambda(l) => LispVal::Lambda(l.clone()),
@@ -3713,6 +3736,10 @@ impl PartialEq for LispVal {
             (LispVal::Float32(a), LispVal::Float32(b)) => {
                 lisp_float_eq(f64::from(*a), f64::from(*b))
             }
+            // Sized integers (issue #821): same type and same value; `1u8`
+            // and `1` are different keys.
+            (LispVal::Sized(a), LispVal::Sized(b)) => a == b,
+            (LispVal::U64(a), LispVal::U64(b)) => a == b,
             (LispVal::String(a), LispVal::String(b)) => a == b,
             // Identity first: conses are immutable and every arm below is reflexive (floats compare NaN
             // equal to itself, `lisp_float_eq`), so a cell equals itself.
@@ -3785,6 +3812,8 @@ pub fn lisp_eq(a: &LispVal, b: &LispVal) -> bool {
         LispVal::Float32(x) => {
             matches!(b, LispVal::Float32(y) if lisp_float_eq(f64::from(*x), f64::from(*y)))
         }
+        LispVal::Sized(x) => matches!(b, LispVal::Sized(y) if x == y),
+        LispVal::U64(x) => matches!(b, LispVal::U64(y) if x == y),
         LispVal::String(x) => matches!(b, LispVal::String(y) if Shared::ptr_eq(x, y)),
         LispVal::Builtin(x) => matches!(b, LispVal::Builtin(y) if x == y),
         LispVal::Lambda(x) => matches!(b, LispVal::Lambda(y) if Shared::ptr_eq(x, y)),
@@ -3824,6 +3853,11 @@ impl Hash for LispVal {
             // Exact widening keeps the canonicalization (NaN, ±0.0) of the
             // float64 arm; the tag keeps `1.5f0` and `1.5` (unequal) apart.
             LispVal::Float32(f) => (0xF32u32, lisp_float_hash_bits(f64::from(*f))).hash(state),
+            // The tag keeps a sized integer apart from the plain `Number`
+            // with the same value (`1u8` and `1` are unequal, so their
+            // hashes must differ); the type keeps the widths apart.
+            LispVal::Sized(v) => (0x512Eu32, v).hash(state),
+            LispVal::U64(v) => (0x64u32, v).hash(state),
             LispVal::String(s) => s.hash(state),
             LispVal::Cons(cell) => state.write_u64(cell.structural_hash()),
             LispVal::Nil => 0.hash(state),

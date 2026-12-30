@@ -479,6 +479,15 @@ pub(super) fn apply_bitwise_op(
     env: &Shared<Environment>,
 ) -> Result<LispVal, LispError> {
     match op {
+        BuiltinFunc::Logor if super::sized::any_sized(args) => {
+            super::sized::sized_bitwise_op(op, args, "LOGOR")
+        }
+        BuiltinFunc::Logand if super::sized::any_sized(args) => {
+            super::sized::sized_bitwise_op(op, args, "LOGAND")
+        }
+        BuiltinFunc::Logxor if super::sized::any_sized(args) => {
+            super::sized::sized_bitwise_op(op, args, "LOGXOR")
+        }
         BuiltinFunc::Logor => {
             let mut result = 0i64;
             for arg in args {
@@ -536,6 +545,9 @@ pub(super) fn apply_bitwise_op(
                 return Err(crate::argument_count_error(
                     "leftshift requires exactly two arguments".to_string(),
                 ));
+            }
+            if args[0].as_sized().is_some() {
+                return super::sized::sized_shift(&args[0], &args[1], env, "LEFTSHIFT");
             }
             if let (LispVal::Number(n), LispVal::Number(shift)) = (&args[0], &args[1]) {
                 // Validate shift amount to avoid overflow panic
@@ -696,6 +708,9 @@ pub(super) fn apply_new_numeric_ops(
                     "mod requires exactly two arguments".to_string(),
                 ));
             }
+            if super::sized::any_sized(args) {
+                return super::sized::sized_rem_op(true, args, "MOD");
+            }
             if let (LispVal::Number(x), LispVal::Number(y)) = (&args[0], &args[1]) {
                 if *y == 0 {
                     return Err(LispError::native(
@@ -727,6 +742,11 @@ pub(super) fn apply_new_numeric_ops(
                         Ok(LispVal::Nil)
                     }
                 }
+                v @ (LispVal::Sized(_) | LispVal::U64(_)) => Ok(if v.sized_value() > 0 {
+                    LispVal::Symbol(env.intern_symbol("T"))
+                } else {
+                    LispVal::Nil
+                }),
                 LispVal::Float32(f) if *f > 0.0 => Ok(LispVal::Symbol(env.intern_symbol("T"))),
                 LispVal::Float32(_) => Ok(LispVal::Nil),
                 LispVal::Float(f) => {
@@ -748,17 +768,21 @@ pub(super) fn apply_new_numeric_ops(
                     "evenp requires exactly one argument".to_string(),
                 ));
             }
-            if let LispVal::Number(n) = &args[0] {
-                if n % 2 == 0 {
-                    Ok(LispVal::Symbol(env.intern_symbol("T")))
+            match &args[0] {
+                LispVal::Number(n) => Ok(if n % 2 == 0 {
+                    LispVal::Symbol(env.intern_symbol("T"))
                 } else {
-                    Ok(LispVal::Nil)
-                }
-            } else {
-                Err(crate::type_error(format!(
+                    LispVal::Nil
+                }),
+                v @ (LispVal::Sized(_) | LispVal::U64(_)) => Ok(if v.sized_value() % 2 == 0 {
+                    LispVal::Symbol(env.intern_symbol("T"))
+                } else {
+                    LispVal::Nil
+                }),
+                _ => Err(crate::type_error(format!(
                     "EVENP: expected an integer, got {}",
                     err_val(&args[0])
-                )))
+                ))),
             }
         }
         BuiltinFunc::Oddp => {
@@ -767,17 +791,21 @@ pub(super) fn apply_new_numeric_ops(
                     "oddp requires exactly one argument".to_string(),
                 ));
             }
-            if let LispVal::Number(n) = &args[0] {
-                if n % 2 != 0 {
-                    Ok(LispVal::Symbol(env.intern_symbol("T")))
+            match &args[0] {
+                LispVal::Number(n) => Ok(if n % 2 != 0 {
+                    LispVal::Symbol(env.intern_symbol("T"))
                 } else {
-                    Ok(LispVal::Nil)
-                }
-            } else {
-                Err(crate::type_error(format!(
+                    LispVal::Nil
+                }),
+                v @ (LispVal::Sized(_) | LispVal::U64(_)) => Ok(if v.sized_value() % 2 != 0 {
+                    LispVal::Symbol(env.intern_symbol("T"))
+                } else {
+                    LispVal::Nil
+                }),
+                _ => Err(crate::type_error(format!(
                     "ODDP: expected an integer, got {}",
                     err_val(&args[0])
-                )))
+                ))),
             }
         }
         BuiltinFunc::Add1 => {
@@ -794,6 +822,9 @@ pub(super) fn apply_new_numeric_ops(
                         n.wrapping_add(1)
                     }
                 })),
+                v @ (LispVal::Sized(_) | LispVal::U64(_)) => {
+                    Ok(super::sized::sized_step(env, v, 1))
+                }
                 LispVal::Float(f) => Ok(LispVal::Float(f + 1.0)),
                 LispVal::Float32(f) => Ok(LispVal::Float32(f + 1.0)),
                 _ => Err(crate::type_error(format!(
@@ -816,6 +847,9 @@ pub(super) fn apply_new_numeric_ops(
                         n.wrapping_sub(1)
                     }
                 })),
+                v @ (LispVal::Sized(_) | LispVal::U64(_)) => {
+                    Ok(super::sized::sized_step(env, v, -1))
+                }
                 LispVal::Float(f) => Ok(LispVal::Float(f - 1.0)),
                 LispVal::Float32(f) => Ok(LispVal::Float32(f - 1.0)),
                 _ => Err(crate::type_error(format!(

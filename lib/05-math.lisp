@@ -81,17 +81,38 @@ arithmetic contagion of #425). A float R is returned untouched: `(+ -0.0
         (($any-float32-p numbers) (float32 r))
         (t r)))
 
+(defun $all-plain-integers-p (xs)
+  "True if every element of the list XS is a plain integer."
+  (if (null xs) t
+      (if (eq (integer-type (car xs)) 's64) ($all-plain-integers-p (cdr xs)) nil)))
+
+(defun $first-sized (xs)
+  "The first integer of a declared width in the list XS, else ()."
+  (if (null xs) () (if ($sized-p (car xs)) (car xs) ($first-sized (cdr xs)))))
+
+(defun $promote (r numbers)
+  "R, the value selected from NUMBERS, in the type that arithmetic on NUMBERS
+gives: a float type, or the type of the sized integers among them (#821), so
+that `(max 1u8 200)` is 200u8. A plain R that is out of range of that type is
+an error, from the addition."
+  (cond (($all-plain-integers-p numbers) r)
+        ((eq (integer-type r) 's64)
+         (let ((s ($first-sized numbers)))
+           (if s (+ (- s s) r) ($promote-float r numbers))))
+        (($sized-p r) r)
+        (t ($promote-float r numbers))))
+
 (defun max (&rest numbers)
   "Return maximum of numbers"
   (if (null numbers)
       (error "MAX requires at least one argument")
-      ($promote-float ($max-fold (car numbers) (cdr numbers)) numbers)))
+      ($promote ($max-fold (car numbers) (cdr numbers)) numbers)))
 
 (defun min (&rest numbers)
   "Return minimum of numbers"
   (if (null numbers)
       (error "MIN requires at least one argument")
-      ($promote-float ($min-fold (car numbers) (cdr numbers)) numbers)))
+      ($promote ($min-fold (car numbers) (cdr numbers)) numbers)))
 
 (defun abs (x)
   "Absolute value"

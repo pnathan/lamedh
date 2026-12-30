@@ -13,6 +13,7 @@
 //! | `123`, `-456` | `LispVal::Number(i64)` |
 //! | `3.14`, `-1e5`, `1.5E-3` | `LispVal::Float(f64)` |
 //! | `1.5f0`, `1f3`, `-2.5F-3` | `LispVal::Float32(f32)` |
+//! | `5s32`, `-3s8`, `255u8`, `…u64` | `LispVal::Sized`, `LispVal::U64` (issue #821); `5s64` reads as plain `Number` |
 //! | `177Q`, `177q` | Octal literal (`177₈ = 127₁₀`) — Lisp 1.5 notation |
 //! | `0FFh` | Hex literal (digit-leading, assembly-style `H` suffix) |
 //! | `'c'` | Character literal → `LispVal::Char` (byte 0–255; escapes `\n \t \r \\ \' \0`) |
@@ -504,6 +505,10 @@ fn number_error(input: &str) -> nom::Err<nom::error::Error<&str>> {
 /// Not otherwise produced by this module.
 const BAD_NUMBER_KIND: nom::error::ErrorKind = nom::error::ErrorKind::MapRes;
 
+/// Sentinel for a sized integer literal (issue #821) whose value is out of
+/// range of its declared type; `read_next_raw` renders the type and range.
+const SIZED_RANGE_KIND: nom::error::ErrorKind = nom::error::ErrorKind::Verify;
+
 // A hard Failure: falling through would let another number parser re-read
 // the same digits in a different base (issue #503).
 fn number_overflow(input: &str) -> nom::Err<nom::error::Error<&str>> {
@@ -590,6 +595,35 @@ fn parse_float32(input: &str) -> ParseResult<'_> {
     }
 }
 
+/// A sized integer literal (issue #821): decimal digits with a width
+/// suffix — `5s32`, `-3s8`, `255u8`, `18446744073709551615u64` — read as a
+/// `LispVal::Sized`. The suffix is case-insensitive. `5s64` is the plain
+/// `Number` 5 (int64 is the untyped integer). A literal out of range of its
+/// type is a hard failure naming the type and its range (SIZED_RANGE_KIND),
+/// so the error can render precisely. These tokens were parse errors before
+/// #821, so no existing program changes meaning.
+fn parse_sized_integer(input: &str) -> ParseResult<'_> {
+    let (rest, token) = recognize((
+        opt(tag("-")),
+        digit1,
+        one_of("sSuU"),
+        alt((tag("8"), tag("16"), tag("32"), tag("64"))),
+    ))
+    .parse(input)?;
+    if !at_token_end(rest) {
+        return Err(number_error(input));
+    }
+    match crate::sized::parse_token(token) {
+        Some(Ok(v)) => Ok((rest, v)),
+        Some(Err(_)) => Err(sized_range_error(input)),
+        None => Err(number_error(input)),
+    }
+}
+
+fn sized_range_error(input: &str) -> nom::Err<nom::error::Error<&str>> {
+    nom::Err::Failure(nom::error::Error::new(input, SIZED_RANGE_KIND))
+}
+
 fn parse_integer_or_overflow_float(input: &str) -> ParseResult<'_> {
     let (rest, s) = recognize(pair(opt(tag("-")), digit1)).parse(input)?;
     if !at_token_end(rest) {
@@ -643,6 +677,7 @@ fn parse_number(input: &str) -> ParseResult<'_> {
     }
     alt((
         parse_float32,
+        parse_sized_integer,
         parse_float,
         parse_radix_literal,
         parse_hex_integer,
@@ -1325,6 +1360,14 @@ fn read_next_raw<'a>(
                         "number literal out of range or with an invalid digit near '{}'",
                         e.input.split(is_delimiter).next().unwrap_or("")
                     ))
+                } else if e.code == SIZED_RANGE_KIND {
+                    // A sized literal (issue #821) out of range of its type:
+                    // name the type and its range.
+                    let token = e.input.split(is_delimiter).next().unwrap_or("");
+                    ReadErrorDetail::Message(match crate::sized::parse_token(token) {
+                        Some(Err(message)) => message,
+                        _ => format!("sized integer literal '{token}' out of range"),
+                    })
                 } else {
                     ReadErrorDetail::Message(error_detail(e.input))
                 };

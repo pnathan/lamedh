@@ -230,7 +230,7 @@ name prints as nothing, so `(GLOBAL )` would not read back)."
   (and x (symbolp x) (> (length (princ-to-string x)) 0)))
 
 (defun $elab-nat-p (x)
-  (and (numberp x) (not (floatp x)) (>= x 0)))
+  (and (eq (integer-type x) 's64) (>= x 0)))
 
 ;; The datum type of D4: integers, symbols, strings, NIL and conses of datums.
 (defun core-datum-p (x)
@@ -239,8 +239,7 @@ name prints as nothing, so `(GLOBAL )` would not read back)."
         ((null x) t)
         ((symbolp x) (> (length (princ-to-string x)) 0))
         ((stringp x) t)
-        ((numberp x) (not (floatp x)))
-        (t nil)))
+        (t (eq (integer-type x) 's64))))
 
 ;; All of LIST are Core datums; LIST is a proper list.
 (defun $elab-datums-p (list)
@@ -1676,9 +1675,10 @@ or by a defdynamic form already elaborated in this call."
                             ($elab-var form scope)))
         ((stringp form) ($elab-quoted form))
         ((numberp form)
-         (if (floatp form)
-             (error "elaborate: float is not a Core datum")
-             ($elab-quoted form)))
+         (cond ((floatp form) (error "elaborate: float is not a Core datum"))
+               (($sized-p form)
+                (error "elaborate: an integer of a declared width is not a Core datum"))
+               (t ($elab-quoted form))))
         ((not (consp form)) (error "elaborate: atom is not a Core datum"))
         (t
          (let ((h (car form)) (n ($elab-proper-length form)))

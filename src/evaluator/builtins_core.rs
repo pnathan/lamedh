@@ -45,7 +45,7 @@ pub(super) fn spread_apply(
     Ok((func, values))
 }
 
-fn math_op_name(op: &BuiltinFunc) -> &'static str {
+pub(super) fn math_op_name(op: &BuiltinFunc) -> &'static str {
     match op {
         BuiltinFunc::Plus => "+",
         BuiltinFunc::Minus => "-",
@@ -113,6 +113,11 @@ pub(super) fn apply_math_op(
     args: &[LispVal],
     env: &Shared<Environment>,
 ) -> Result<LispVal, LispError> {
+    // Any sized operand (issue #821): the whole operation runs in that
+    // width, computed exactly in i128 — see sized.rs.
+    if super::sized::any_sized(args) {
+        return super::sized::sized_math_op(op, args, env);
+    }
     // If any argument is a float64, promote all to float64 arithmetic (a
     // float32 widens exactly). Otherwise, if any is a float32, the whole
     // operation is float32 (issue #425): integers round to `f32` and every
@@ -398,6 +403,8 @@ pub(super) fn as_f64(v: &LispVal, ctx: &str) -> Result<f64, LispError> {
         LispVal::Char(b) => Ok(*b as f64),
         LispVal::Float(f) => Ok(*f),
         LispVal::Float32(f) => Ok(f64::from(*f)),
+        // Only `float` takes a sized integer: it is the explicit conversion.
+        v if ctx == "float" && v.as_sized().is_some() => Ok(v.sized_value() as f64),
         other => Err(crate::type_error(format!(
             "{}: expected a number, got {}",
             ctx.to_uppercase(),
@@ -547,6 +554,7 @@ fn apply_math_lib_f64(
                 LispVal::Float(f) => Ok(LispVal::Float32(*f as f32)),
                 LispVal::Number(n) => Ok(LispVal::Float32(*n as f32)),
                 LispVal::Char(b) => Ok(LispVal::Float32(*b as f32)),
+                v if v.as_sized().is_some() => Ok(LispVal::Float32(v.sized_value() as f32)),
                 other => Err(crate::type_error(format!(
                     "FLOAT32: expected a number, got {}",
                     err_val(other)
@@ -691,6 +699,7 @@ fn apply_math_lib_f64(
             want(1, "signum")?;
             match &args[0] {
                 LispVal::Number(n) => Ok(LispVal::Number(n.signum())),
+                v if v.as_sized().is_some() => Ok(super::sized::sized_signum(v)),
                 LispVal::Float(f) => Ok(LispVal::Float(if *f == 0.0 { 0.0 } else { f.signum() })),
                 LispVal::Float32(f) => {
                     Ok(LispVal::Float32(if *f == 0.0 { 0.0 } else { f.signum() }))
@@ -1006,6 +1015,8 @@ pub(super) fn apply_string_lib(op: &BuiltinFunc, args: &[LispVal]) -> Result<Lis
                 Ok(LispVal::Float(f))
             } else if let Some(f) = parse_float32_token(t) {
                 Ok(LispVal::Float32(f))
+            } else if let Some(v) = crate::sized::parse_token(t).and_then(Result::ok) {
+                Ok(v)
             } else {
                 Ok(LispVal::Nil)
             }
@@ -1017,6 +1028,10 @@ pub(super) fn apply_string_lib(op: &BuiltinFunc, args: &[LispVal]) -> Result<Lis
                 Some(LispVal::Float(f)) => Ok(LispVal::string(f.to_string())),
                 // The readable `1.5f0` form, which `string->number` reads back.
                 Some(v @ LispVal::Float32(_)) => Ok(LispVal::string(crate::printer::print(v))),
+                // The readable `5s32` form, which `string->number` reads back.
+                Some(v @ (LispVal::Sized(_) | LispVal::U64(_))) => {
+                    Ok(LispVal::string(crate::printer::print(v)))
+                }
                 _ => Err(crate::type_error(format!(
                     "NUMBER->STRING: expected a number, got {}",
                     err_val(&args[0])
@@ -1377,6 +1392,9 @@ pub(super) fn apply_numeric_primitives(
                     "lessp requires at least 2 args".to_string(),
                 ));
             }
+            if super::sized::any_sized(args) {
+                return super::sized::sized_compare(args, env, "lessp", std::cmp::Ordering::Less);
+            }
             let mut ok = true;
             for w in args.windows(2) {
                 // Integer fast path; exact (non-rounding) compare for any mix.
@@ -1401,6 +1419,14 @@ pub(super) fn apply_numeric_primitives(
                 return Err(crate::argument_count_error(
                     "greaterp requires at least 2 args".to_string(),
                 ));
+            }
+            if super::sized::any_sized(args) {
+                return super::sized::sized_compare(
+                    args,
+                    env,
+                    "greaterp",
+                    std::cmp::Ordering::Greater,
+                );
             }
             let mut ok = true;
             for w in args.windows(2) {
@@ -1428,17 +1454,22 @@ pub(super) fn apply_numeric_primitives(
                     "zerop requires 1 arg".to_string(),
                 ));
             }
-            if let LispVal::Number(x) = &args[0] {
-                Ok(if *x == 0 {
+            match &args[0] {
+                LispVal::Number(x) => Ok(if *x == 0 {
                     LispVal::Symbol(env.intern_symbol("T"))
                 } else {
                     LispVal::Nil
-                })
-            } else {
-                Err(crate::type_error(format!(
+                }),
+                // A sized integer is zero when its value is zero (issue #821).
+                v @ (LispVal::Sized(_) | LispVal::U64(_)) => Ok(if v.sized_value() == 0 {
+                    LispVal::Symbol(env.intern_symbol("T"))
+                } else {
+                    LispVal::Nil
+                }),
+                _ => Err(crate::type_error(format!(
                     "ZEROP: expected a number, got {}",
                     err_val(&args[0])
-                )))
+                ))),
             }
         }
         BuiltinFunc::Remainder => {
@@ -1446,6 +1477,9 @@ pub(super) fn apply_numeric_primitives(
                 return Err(crate::argument_count_error(
                     "remainder requires 2 args".to_string(),
                 ));
+            }
+            if super::sized::any_sized(args) {
+                return super::sized::sized_rem_op(false, args, "REMAINDER");
             }
             if let (LispVal::Number(x), LispVal::Number(y)) = (&args[0], &args[1]) {
                 if *y == 0 {
@@ -1592,6 +1626,9 @@ pub(super) fn apply_logical_op(
                 return Err(crate::argument_count_error(
                     "= requires at least two arguments".to_string(),
                 ));
+            }
+            if super::sized::any_sized(args) {
+                return super::sized::sized_compare(args, env, "=", std::cmp::Ordering::Equal);
             }
             // REGULARITY (0.3): variadic — all arguments numerically equal.
             if args.len() > 2 {
@@ -2267,6 +2304,7 @@ pub(super) fn apply_shell(
             LispVal::Number(n) => parts.push(n.to_string()),
             LispVal::Float(f) => parts.push(f.to_string()),
             LispVal::Float32(f) => parts.push(f.to_string()),
+            v if v.as_sized().is_some() => parts.push(v.sized_value().to_string()),
             other => {
                 return Err(crate::type_error(format!(
                     "SHELL: arguments must be strings, symbols, or numbers, got {}",

@@ -353,6 +353,36 @@
                        ((+ 0.1f0 0.2f0) 0.3f0)))
     (cons 'SEE-ALSO '(float float32p))))
 
+(register-doc 'integer-type
+  (list
+    (cons 'NAME 'integer-type)
+    (cons 'TYPE 'function)
+    (cons 'SYNTAX "(integer-type x)")
+    (cons 'CATEGORY 'predicates)
+    (cons 'DESCRIPTION "Returns S8, U8, S16, U16, S32, U32 or U64 for a sized integer of that width, S64 for a plain integer, and () for anything else.")
+    (cons 'EXAMPLES '(((integer-type 5u8) U8)
+                       ((integer-type 5) S64)
+                       ((integer-type 1.5) nil)))
+    (cons 'SEE-ALSO '(numberp fixp type-of))))
+
+;; The conversions: three for each of the eight types.
+(dolist (ty '("s8" "u8" "s16" "u16" "s32" "u32" "s64" "u64"))
+  (dolist (kind '(("to-" "or an error when it is out of range")
+                  ("wrap-" "with its low bits when it is out of range")
+                  ("saturate-" "or the nearest one when it is out of range")))
+    (let* ((spelling (concat (car kind) ty))
+           (name (intern spelling)))
+      (register-doc name
+        (list
+          (cons 'NAME name)
+          (cons 'TYPE 'function)
+          (cons 'SYNTAX (concat "(" spelling " n)"))
+          (cons 'CATEGORY 'arithmetic)
+          (cons 'DESCRIPTION (concat "Returns the integer n as a value of type " ty ", "
+                                     (cadr kind) "."))
+          (cons 'EXAMPLES (list (list (list 'integer-type (list name 5)) (intern ty))))
+          (cons 'SEE-ALSO '(integer-type to-s64 wrap-u8 saturate-u8)))))))
+
 (register-doc 'stringp
   (list
     (cons 'NAME 'stringp)

@@ -1,5 +1,22 @@
 # v0.6.0 — unreleased
 
+- **Integers of a declared width (#821).** New values of the types `s8`, `u8`,
+  `s16`, `u16`, `s32`, `u32` and `u64` beside the plain integer, which is
+  `s64`. `5s32`, `-3s8` and `18446744073709551615u64` read and print so
+  (they were parse errors); `5s64` reads as `5`. Arithmetic, comparison, bit
+  operations and shifts work on operands of one type. A step whose exact
+  result does not fit wraps to the width and sets the `OVERFLOW` flag. A plain
+  integer beside a sized one takes its type, or is a `range-error` when it does
+  not fit; two different sized types, or a sized integer and a float or a
+  character, are a `type-error`. New functions: `to-T` (an error out of
+  range), `wrap-T` (the low bits) and `saturate-T` (the nearest value) for the
+  eight types, and `integer-type`. `eq`, `eql`, `equal` and hash-table keys
+  tell `1u8` from `1`; `equalp` compares the numbers. Protocol instances can
+  name a width. The type checkers and compiled code do not know these types
+  yet. **Breaking for Rust hosts** that match `LispVal` exhaustively: it has
+  the new variants `Sized` and `U64`; use `LispVal::sized` and
+  `LispVal::as_sized`.
+
 - **Breaking: errors the kernel raises carry a class, and `handler-case` can
   select by it (#815).** `LispError` gains a `Native(Box<NativeError>)`
   variant beside `Generic` (which now means "unclassified");

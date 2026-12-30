@@ -76,6 +76,7 @@ mod metered;
 mod parts;
 mod prices;
 mod quasiquote;
+mod sized;
 mod special_forms;
 mod vau_tree;
 

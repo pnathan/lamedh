@@ -449,6 +449,86 @@ When integers and floats are mixed, the result is a float:
 
 ---
 
+## Sized Integers (s8 u8 s16 u16 s32 u32 u64)
+
+Beside the untyped `int64` (`s64`), integer values can carry a declared width.
+A literal takes its type from a suffix and prints back the same way; a literal
+outside the type's range is a read error naming the type and its range.
+
+```lisp
+5s32                   ; => 5s32
+255u8                  ; => 255u8
+18446744073709551615u64 ; => 18446744073709551615u64
+5s64                   ; => 5
+```
+
+`+ - * quotient remainder mod 1+ 1- abs max min` (and the comparisons
+`= < > <= >=`, the bitwise `logand logior logxor lognot`, and the shifts) follow
+one rule: operands of the same sized type compute in that width. When the exact
+result of a step does not fit, it wraps to the width and sets the `OVERFLOW`
+flag. A plain integer next to a sized operand takes the sized type when in
+range, and is an error otherwise; a comparison takes it by value, so
+`(< 1u8 300)` is `T`. Two different sized types, or a sized value and a float
+or character, are a type error. A shift count is a plain integer.
+Other numeric functions (`sqrt`, `expt`, `gcd`) do not take sized integers;
+`float`, `float32` and `to-s64` convert them.
+
+```lisp
+(+ 1u8 1)          ; => 2u8
+(+ 255u8 1)        ; => 0u8   (wraps; OVERFLOW flag set)
+(- 1u8)            ; => 255u8  (wraps; OVERFLOW flag set)
+(+ 1u8 300)        ; => error: 300 is out of range for U8
+```
+
+### TO-S8 … TO-U64
+
+**Syntax:** `(to-T n)` for `T` in `s8 u8 s16 u16 s32 u32 s64 u64`
+
+Converts the integer `n` (sized or not) to type `T`; signals an error when the
+value is out of range for `T`. `to-s64` returns a plain integer.
+
+```lisp
+(to-u8 255)    ; => 255u8
+(to-s64 5u8)   ; => 5
+(to-u8 300)    ; => error: out of range for U8
+```
+
+### WRAP-S8 … WRAP-U64
+
+**Syntax:** `(wrap-T n)`
+
+Converts the integer `n` to type `T`, keeping the low bits of the width.
+
+```lisp
+(wrap-u8 300)  ; => 44u8
+```
+
+### SATURATE-S8 … SATURATE-U64
+
+**Syntax:** `(saturate-T n)`
+
+Converts the integer `n` to type `T`, clamping to the type's minimum/maximum.
+
+```lisp
+(saturate-u8 300)  ; => 255u8
+(saturate-s8 -300) ; => -128s8
+```
+
+### INTEGER-TYPE
+
+**Syntax:** `(integer-type x)`
+
+Returns `S8` … `U64` for a sized integer, `S64` for a plain integer, `()` for
+anything else.
+
+```lisp
+(integer-type 5u8)  ; => U8
+(integer-type 5)    ; => S64
+(integer-type 1.5)  ; => NIL
+```
+
+---
+
 **See Also:**
 - [Bitwise Functions](bitwise.md) for bit manipulation
 - [Predicates](predicates.md) for type checking

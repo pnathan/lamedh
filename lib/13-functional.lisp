@@ -198,7 +198,10 @@ holding the list of firsts and the list of seconds. (unzip (zip a b)) recovers
 (defun range (start end &rest opts)
   "Return START, START+STEP, ... up to but excluding END (STEP defaults to 1)."
   (let ((step (if opts (car opts) 1)))
-    (range-aux start end step nil)))
+    (range-aux ($refuse-sized start "RANGE")
+               ($refuse-sized end "RANGE")
+               ($refuse-sized step "RANGE")
+               nil)))
 
 (defun range-aux (cur end step acc)
   (if (if (> step 0) (< cur end) (> cur end))
