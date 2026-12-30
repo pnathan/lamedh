@@ -238,14 +238,13 @@ impl<T> Drop for SideCell<T> {
 /// record for every struct buffer copied in from an argument, so a result
 /// word that still points at such a buffer maps back to the caller's
 /// record instead of a copy. Lookup is by buffer word in a hash map, so a
-/// call copying in n structs (an array or list of records) stays O(n)
-/// overall. The arena index recorded with each entry lets
-/// [`Ctx::arena_reclaim`] drop entries whose buffer it frees, so a word
-/// freed and reused can never map a new struct to an old value.
+/// call copying in n structs (an array of records) stays O(n) overall. Only
+/// arguments are recorded, before the body runs, and their buffers live as
+/// long as the call, so no word here is ever reused for a new struct.
 #[derive(Default)]
 pub(super) struct StructSide {
-    /// struct buffer word -> (arena index at record time, caller's record).
-    pub(super) origins: HashMap<u64, (usize, LispVal)>,
+    /// struct buffer word -> caller's record.
+    pub(super) origins: HashMap<u64, LispVal>,
 }
 
 pub(super) const UNSEALED_CALL: &str =
@@ -575,13 +574,10 @@ impl Ctx<'_> {
                     }
                 });
             }
-            // A struct origin whose buffer was just freed must not survive:
-            // the allocator may hand the same address to a new buffer, and
-            // a stale entry would map that new struct to the old record.
-            // SAFETY: as above, for `structs`.
-            if let Some(side) = unsafe { self.structs.raw().as_mut() } {
-                side.origins.retain(|_, (idx, _)| *idx < mark);
-            }
+            // `structs` needs no purge: its entries are argument buffers,
+            // made before the body runs, so they lie below every mark and
+            // are never freed here. A purge would cost their number at each
+            // reclaim of a loop.
             arena.truncate(mark);
             self.arena_len.set(mark as u64);
             self.arena_live.set(self.arena_live.get() - freed);
@@ -887,15 +883,15 @@ impl Ctx<'_> {
         self.struct_origins.get()
     }
 
-    /// Record that the struct buffer at `word` (arena index `idx`) was
+    /// Record that the struct buffer at `word` was
     /// copied from the caller's record `lv`. No-op when the call does not
     /// need origins, so a function that takes a struct but cannot give one
     /// back pays nothing.
-    pub(super) fn note_struct_origin(&self, word: u64, idx: usize, lv: LispVal) {
+    pub(super) fn note_struct_origin(&self, word: u64, lv: LispVal) {
         if !self.struct_origins.get() {
             return;
         }
-        self.structs.get_or_init().origins.insert(word, (idx, lv));
+        self.structs.get_or_init().origins.insert(word, lv);
     }
 
     /// The caller's own record a copied-in struct buffer stands for, if
@@ -903,8 +899,7 @@ impl Ctx<'_> {
     pub(super) fn struct_origin(&self, word: u64) -> Option<LispVal> {
         // SAFETY: as in `get_or_init`; nothing mutates the side table while
         // this read runs.
-        unsafe { self.structs.raw().as_ref() }
-            .and_then(|s| s.origins.get(&word).map(|(_, lv)| lv.clone()))
+        unsafe { self.structs.raw().as_ref() }.and_then(|s| s.origins.get(&word).cloned())
     }
 
     pub(super) fn unbox(&self, w: u64) -> LispVal {

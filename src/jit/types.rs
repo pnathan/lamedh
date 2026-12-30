@@ -629,9 +629,6 @@ impl Value {
                     ));
                 }
                 let buf = ctx.alloc_buffer(fields.len());
-                // Arena index of `buf`, for `arena_reclaim` to purge the
-                // origin entry if that buffer is ever freed mid-call.
-                let idx = ctx.arena_len.get() as usize - 1;
                 for (i, (fv, (_, ft))) in fields.iter().zip(def.fields.iter()).enumerate() {
                     let w = fv.to_word(ft, ctx)?;
                     unsafe { *buf.add(i + 1) = w };
@@ -643,7 +640,7 @@ impl Value {
                 if let Some(lv) = origin
                     && ctx.struct_origins_needed()
                 {
-                    ctx.note_struct_origin(buf as u64, idx, lv.clone());
+                    ctx.note_struct_origin(buf as u64, lv.clone());
                 }
                 Ok(buf as u64)
             }

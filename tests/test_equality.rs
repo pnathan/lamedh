@@ -494,7 +494,9 @@ fn array_of_structs_written_back_keeps_element_identity() {
         &env,
     );
     assert_compiled(&env, "mem-set");
-    assert_eq!(eval_line("(mem-set mem-arr 1 mem-q)", &env), "7");
+    assert_eq!(eval_line("(mem-set mem-arr 0 mem-q)", &env), "7");
+    // The store reached the caller's array, and the other element is untouched.
+    assert_eq!(eval_line("(eq (aref mem-arr 0) mem-q)", &env), "T");
     assert_eq!(eval_line("(eq (aref mem-arr 1) mem-q)", &env), "T");
     // Interpreted twin writes through `store` too.
     eval_line(
@@ -502,7 +504,8 @@ fn array_of_structs_written_back_keeps_element_identity() {
         &env,
     );
     eval_line("(def mem-arr2 (list->array (list mem-p mem-q)))", &env);
-    assert_eq!(eval_line("(mem-set-i mem-arr2 1 mem-q)", &env), "7");
+    assert_eq!(eval_line("(mem-set-i mem-arr2 0 mem-q)", &env), "7");
+    assert_eq!(eval_line("(eq (aref mem-arr2 0) mem-q)", &env), "T");
     assert_eq!(eval_line("(eq (aref mem-arr2 1) mem-q)", &env), "T");
 }
 
@@ -651,7 +654,14 @@ fn a_record_keeps_its_identity_through_typed_code_under_fuel() {
         "(defun-typed (fu-new fu-pt) ((p fu-pt)) (make-fu-pt (fu-pt-x p) (fu-pt-y p)))",
         &env,
     );
+    eval_line("(def fu-arr (array 1))", &env);
+    eval_line("(store fu-arr 0 fu-p)", &env);
+    eval_line(
+        "(defun-typed (fu-elt fu-pt) ((a (array fu-pt))) (fetch a 0))",
+        &env,
+    );
     for (call, expected) in [
+        ("(fu-elt fu-arr)", "T"),
         ("(fu-id fu-p)", "T"),
         ("(fu-pick fu-p)", "T"),
         ("(fu-new fu-p)", "()"),
