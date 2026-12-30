@@ -275,6 +275,15 @@ def listParts (s : Store) : Nat → Value → List Value × Value
       | _ => ([], v)
     | _ => ([], v)
 
+/-- The forms of a body, given as a list: those in it if it is one `progn`. -/
+def bodyForms (s : Store) (forms : Value) : Value :=
+  match consOf s forms with
+  | some (form, .nil) =>
+    match consOf s form with
+    | some (.sym "PROGN", d) => if (listParts s (s.nextFree + 1) d).2 == .nil then d else forms
+    | _ => forms
+  | _ => forms
+
 theorem Store.alloc_fst (s : Store) (c : Cell) : (s.alloc c).1 = s.nextFree := rfl
 
 theorem Store.alloc_nextFree (s : Store) (c : Cell) :

@@ -155,3 +155,16 @@
 ($t (let ((a (lambda (x) (list x))) (b (lambda (y) (list y)))) (cost (equal a b))))
 ($t (let ((a (vau (x e) (list x))) (b (vau (x e) (list x)))) (cost (equal a b))))
 ($t (with-fuel 5 (see-source 'nested)))
+
+;; `equal`: several forms are one `progn`; one form is not.
+(print (equal (lambda (x) 1 2) (lambda (x) (progn 1 2))))
+(print (equal (lambda () 1 2) (lambda () (progn 1 2))))
+(print (equal (vau (x e) 1 2) (vau (x e) (progn 1 2))))
+(print (equal (lambda (x)) (lambda (x) (progn))))
+(print (equal (lambda (x)) (lambda (x) ())))
+(print (equal (lambda (x) (progn 1)) (lambda (x) 1)))
+(print (equal (lambda (x) (progn 1 2) 3) (lambda (x) 1 2 3)))
+(print (equal (lambda (x) 1 (when x 2)) (lambda (x) (progn 1 (when x 2)))))
+;; A dotted body that contains a macro call is an error.
+(print (handler-case (lambda (x) (when x 1) . 2) (error (c) 'refused)))
+(print (handler-case (vau (x e) (when x 1) . 2) (error (c) 'refused)))

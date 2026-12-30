@@ -90,15 +90,20 @@ runs out; if one does, equality answers `false` and printing writes
 `...`. -/
 
 /-- The bodies as written of two functions that were made in one environment
-with the same parameters: they are `EQUAL` if those are. Only a function of a
-program holds what was written. -/
+with the same parameters: they are `EQUAL` if those are. A body of one `progn`
+is like its forms, unless it holds one form (as in the reference, where a body
+of several forms is one `progn`). Only a function of a program holds what was
+written. -/
 def alikeSources (s : Store) (a b : Cell) : Option (Value × Value) :=
   let forms (x y : Value) : Option (Value × Value) :=
     match consOf s x, consOf s y with
     | some (ps, x), some (qs, y) =>
       -- A dynamic parameter is not in the cell.
       let names (v : Value) := (Scan.symbols s (s.nextFree + 1) v).filter (· ≠ "&REST")
-      if names ps = names qs then some (x, y) else none
+      let body (v : Value) :=
+        let forms := bodyForms s v
+        if (listParts s (s.nextFree + 1) forms).1.length = 1 then v else forms
+      if names ps = names qs then some (body x, body y) else none
     | _, _ => none
   match a, b with
   | .closure ps r t e, .closure qs r' t' e' =>

@@ -50,7 +50,8 @@ Lamedh programs.
   it (#1080). `see-source`
   gives a `defun` or `defun*` that Rust compiles as a plain `lambda` with its
   body spliced; Rust gives the form its compiler recorded, `(defun* ...)` or a
-  `lambda` whose body is one `progn`. `hash-code` gives other numbers than Rust (equal values still
+  `lambda` whose body is one `progn`. Two macros or fexprs made by separate
+  forms with equal text are not `equal`. `hash-code` gives other numbers than Rust (equal values still
   hash alike); `array-fma!` rounds twice on floats; `defun*` is always an
   interpreted lambda; a `read-string` or `read-all-positioned` parse error has
   no position. A form that asks `read` for a line is evaluated again with it:

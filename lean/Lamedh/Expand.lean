@@ -325,7 +325,10 @@ def scan (c : Ctx) : Nat → List String → Value → M (Option Value)
           | some m =>
             match x, ← m with
             | "LAMBDA", some rest' | "VAU", some rest' | "$VAU", some rest' =>
-              some <$> mk (.record lambdaBrand [h, rest, rest'])
+              -- An improper form is an error, so it stays a cons.
+              if (listParts s (s.nextFree + 1) rest).2 == .nil then
+                some <$> mk (.record lambdaBrand [h, rest, rest'])
+              else withHead h (some rest')
             | _, r => withHead h r
           | none => pure none
         else if bound.contains x then call none
@@ -420,15 +423,6 @@ def parameters (s : Store) : Nat → Value → M Value
         let a' ← if (consOf s a).isSome then parameters s k a else pure a
         mk (.cons a' (← parameters s k d))
       | none => pure v
-
-/-- The forms of a body, given as a list: those in it if it is one `progn`. -/
-def bodyForms (s : Store) (forms : Value) : Value :=
-  match consOf s forms with
-  | some (form, .nil) =>
-    match consOf s form with
-    | some (.sym "PROGN", d) => if (listParts s (s.nextFree + 1) d).2 == .nil then d else forms
-    | _ => forms
-  | _ => forms
 
 /-- What `see-source` gives for a function with the operands `ops` of its
 `lambda` or `vau` form: `(head parameters . forms)`. Macros and fexprs with no
