@@ -553,6 +553,18 @@
               (sethash $k-plists s new)
               new)))
       (error (concat who ": expected a symbol as its first argument, got " (prin1-to-string s))))))
+;; Does the clause head HEAD, a symbol, of a HANDLER-CASE match the condition C? The
+;; evaluator asks for each head that does not match everything (KERNEL.md Part
+;; VIII): the type of a record, or a protocol with an instance for C. An error
+;; while the library looks for the instance is no match.
+(def $k-clause-p (lambda (head c)
+  (if (eq head (record-brand c)) t
+      (let ((plist (gethash $k-plists head)))
+        (if (if plist (eq (gethash plist "condense.kind") 'protocol) ())
+            (if (boundp '$condition-implements-p)
+                (handler-case (if ($condition-implements-p c head) t ()) (error (e) ()))
+                ())
+            ())))))
 (def $k-indicator (lambda (who x)
   (if (stringp x) x
       (if (symbolp x) (princ-to-string x)

@@ -28,7 +28,7 @@ VIII; the Rust reference `src/evaluator/builtins_core.rs`, `apply.rs`,
   a non-integer operand is an error, a later one is never examined.
   `<` is signed.
 - `error` signals a condition: `(error)` has message `"Error"` and data
-  `NIL`; `(error c)` with `c` a condition re-signals `c`; `(error m [d]
+  `NIL`; `(error c)` with `c` a condition or a record signals `c`; `(error m [d]
   ...)` has data `d` (or `NIL`), later arguments ignored, and message `m`
   if `m` is a string, otherwise the printed text of `m` (always a string,
   D8).
@@ -421,6 +421,14 @@ def isCondition (s : Store) : Value → Bool
   | .loc n =>
     match s.cells n with
     | some (.condition ..) => true
+    | _ => false
+  | _ => false
+
+/-- Is `v` a record in `s`? A record can be signalled as it is (#815). -/
+def isRecord (s : Store) : Value → Bool
+  | .loc n =>
+    match s.cells n with
+    | some (.record ..) => true
     | _ => false
   | _ => false
 
@@ -1344,6 +1352,7 @@ def KPrim.out (p : KPrim) (args : List Value) (s : Store) : KOut :=
       | .loc l =>
         match s.cells l with
         | some (.condition m _) => .newStr m
+        | some (.record ..) => .newStr (prin1 s v)
         | _ => .fail s!"ERROR-MESSAGE: expected an error value, got {errVal s v}"
       | _ => .fail s!"ERROR-MESSAGE: expected an error value, got {errVal s v}"
   | .errorData =>
@@ -1352,6 +1361,7 @@ def KPrim.out (p : KPrim) (args : List Value) (s : Store) : KOut :=
       | .loc l =>
         match s.cells l with
         | some (.condition _ d) => .val d
+        | some (.record ..) => .val v
         | _ => .fail s!"ERROR-DATA: expected an error value, got {errVal s v}"
       | _ => .fail s!"ERROR-DATA: expected an error value, got {errVal s v}"
   | .write =>
@@ -1605,7 +1615,7 @@ def Prim.apply : Prim → List Value → Store → Outcome
     match args with
     | [] => raise "Error" s
     | v :: rest =>
-      if isCondition s v then .err v s
+      if isCondition s v || isRecord s v then .err v s
       else
         let data :=
           match rest with
