@@ -246,6 +246,7 @@
         (cons (car ops) (cdr body))
         ops))))
 (def macro (vau (ops e)
+  ($k-distinct "macro" (car ops))
   (let ((expander ($k-unwrap ($k-expand-parts (cons 'lambda ops) e))))
     (vau ($k-args $k-macro-env)
       (if (eq $k-macro-env $k-expand-env)
@@ -260,6 +261,15 @@
 (def $k-expansion (lambda (m form) ($k-eval (cons m (cdr form)) $k-expand-env)))
 ;; Replaced by skin/expand.lisp.
 (def $k-expand-eval (lambda (form e) ($k-eval form ($pay-as 'program e))))
+(def $k-occurs (lambda (x ps)
+  (if ($k-consp ps) (if (eq x (car ps)) t ($k-occurs x (cdr ps))) (eq x ps))))
+;; An error if the parameter list PS of a KIND names a parameter twice (#803).
+(def $k-distinct (lambda (kind ps)
+  (if ($k-consp ps)
+      (if (if (symbolp (car ps)) ($k-occurs (car ps) (cdr ps)) ())
+          (error (concat "duplicate parameter " (princ-to-string (car ps)) " in " kind " parameter list"))
+          ($k-distinct kind (cdr ps)))
+      ())))
 (def $k-expand-parts (lambda (form e) ($k-eval form ($pay-as 'parts e))))
 (def functionp (lambda (x)
   (if (if (eq ($kind-of x) 'function) t (eq ($kind-of x) 'wrapped)) t
@@ -301,6 +311,7 @@
 ;; One parameter is the list of the operands; any other number of parameters
 ;; bind the operands one to one (KERNEL.md, "A fexpr").
 (def fexpr (vau (ops e)
+  ($k-distinct "fexpr" (car ops))
   (let ((f ($k-expand-parts (cons 'lambda ops) e)) (ps (car ops)))
     (if ($k-consp ps) (if ($k-consp (last ps)) (if (cdr (last ps)) ($k-fexpr-tail) ()) ())
         (if ($k-null ps) () ($k-fexpr-tail)))
