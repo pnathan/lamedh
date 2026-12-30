@@ -32,7 +32,7 @@ Lamedh programs.
   error runs until memory ends; an error message names `lambda` where Rust
   names the function, and has no "did you mean"; `let`, `setq` and parameters
   can rebind `t`; `funcall` of a symbol sees global definitions only; a `vau`
-  operand name is never bound dynamically, and a `def` of a dynamic name
+  parameter is never bound dynamically, except the names in a parameter tree, and a `def` of a dynamic name
   inside a form shadows it there. A form is translated when it runs, so a
   `let` outside a call argument does not see a `defdynamic` in the same
   top-level form, and a binding form inside a call argument of older code does
@@ -121,6 +121,8 @@ No dependencies: no Mathlib, no other package (`lakefile.toml` has no
 - `theorems.txt`: the required theorems, `<proof> <statement>`. Guarded.
 - `scripts/Audit.lean`: the post-build audit. Guarded.
 - `Lamedh/KPrim.lean`, `Lamedh/Primitives.lean`: the primitives.
+- `Lamedh/ParamTree.lean`: the parameter trees of `vau` (#776), which
+  `formTerm` translates to the two-symbol `vau` of Core.
 - `Lamedh/Skin/`: the surface reader and the runner of top-level forms.
 - `Main.lean`: the `lamedh-core-ref` executable; the only file that may use
   `IO`.

@@ -5,6 +5,7 @@ import Lamedh.Datum
 import Lamedh.Eval
 import Lamedh.Observe
 import Lamedh.Outcome
+import Lamedh.ParamTree
 import Lamedh.Prim
 import Lamedh.Primitives
 import Lamedh.Printer

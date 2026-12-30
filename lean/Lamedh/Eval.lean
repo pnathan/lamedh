@@ -693,6 +693,12 @@ term runs: `(prim ENVIRONMENT-LOOKUP (quote x) (prim THE-ENVIRONMENT))`. -/
 def lookupTerm (x : String) : Term :=
   .prim "ENVIRONMENT-LOOKUP" [.quote (.sym x), .prim "THE-ENVIRONMENT" []]
 
+/-- The variable `x` as the operator of a call: its value, but an operative with
+a parameter tree is told the name it is called by, for its error message
+(#776). -/
+def operatorTerm (x : String) : Term :=
+  .prim "$OPERATOR" [.quote (.sym x), .prim "THE-ENVIRONMENT" []]
+
 /-- The error for a special form of the wrong shape in an evaluated form. -/
 def malformed (x : String) : Term :=
   errTerm s!"core error: malformed {x} in an evaluated form"
@@ -776,6 +782,43 @@ def letStarTerm (dyns : List String) (body : Term) : List (String × Term) → T
   | [] => .let_ [] body
   | [b] => bindTerm dyns [b] body
   | b :: bs => bindTerm dyns [b] (letStarTerm dyns body bs)
+
+/-- `(vau (TREE e) body)` (#776): a Core `vau` that matches its operands
+against the tree, all of them before anything is bound, then binds the symbols
+of the tree around `body`. A name declared dynamic is bound dynamically, as by
+`let`. -/
+def treeTerm (dyns : List String) (tree : Datum.Datum) (e : String) (body : Term) : Term :=
+  let value (i : Nat) : Term :=
+    .prim "FETCH" [lookupTerm ParamTree.matchedName, .quote (.int i)]
+  .vau ParamTree.hidden e
+    (.let_ [(ParamTree.matchedName,
+        .prim "$MATCH-OPERANDS" [.quote tree, .prim "THE-ENVIRONMENT" []])]
+      (bindTerm dyns ((ParamTree.binders tree).zipIdx.map fun (x, i) => (x, value i)) body))
+
+/-- `(vau (ps e) body)`, where `ps` is a symbol or a parameter tree. The
+messages are the reference's. -/
+def vauTerm (s : Store) (ps e : Value) (body : Term) : Term :=
+  let name (what : String) : Value → Except String String
+    | .sym x => match ParamTree.refused x with
+      | some m => .error m
+      | none => .ok x
+    | _ => .error s!"vau {what}"
+  let distinct (xs : List String) (t : Term) : Term :=
+    match ParamTree.duplicate [] (xs.filter (· ≠ ignoreName)) with
+    | some x => errTerm s!"duplicate parameter {x} in vau parameter list"
+    | none => t
+  let made : Except String Term :=
+    if ps matches .sym _ || !(ps == .nil || (consOf s ps).isSome) then do
+      let o ← name "operands parameter must be a symbol or a parameter list" ps
+      let e ← name "environment parameter must be a symbol" e
+      return distinct [o, e] (.vau o e body)
+    else do
+      let tree ← ParamTree.parse s ParamTree.maxDepth ps
+      let e ← name "environment parameter must be a symbol" e
+      return distinct (ParamTree.binders tree ++ [e]) (treeTerm (dynamicNames s) tree e body)
+  match made with
+  | .ok t => t
+  | .error m => errTerm m
 
 /-- The bindings of `let`/`let*`, each a two-element list `(name init)`,
 the inits translated by `tr`. -/
@@ -868,11 +911,10 @@ def specialTerm (s : Store) (p : Payer) (rest : Bool) (tr free : Value → Term)
     match args with
     | ps :: forms =>
       match properList s ps with
-      | some [.sym o, .sym e] =>
-        if o = e ∧ e ≠ ignoreName then
-          some (errTerm s!"duplicate parameter {o} in vau parameter list") else some (.vau o e (body forms))
-      | _ => some (malformed x)
-    | [] => some (malformed x)
+      | some [o, e] => some (vauTerm s o e (body forms))
+      | _ => some (errTerm
+          "vau parameter list must have exactly two symbols: (operands-param env-param)")
+    | [] => some (errTerm "vau requires at least a parameter list")
   | "LET" | "LET*" =>
     match args with
     | bs :: b :: forms =>
@@ -939,12 +981,15 @@ def specialTerm (s : Store) (p : Payer) (rest : Bool) (tr free : Value → Term)
   | _ => none
 
 /-- The operator `h` of a call that `p` pays for: a form like any other
-(translated by `tr`), but the name of a special form costs nothing (`free`). -/
-def operator (p : Payer) (tr free : Value → Term) (h : Value) : Term :=
-  match p, h with
-  | .host, _ => tr h
-  | _, .sym x => if skinForms.contains x then free h else tr h
-  | _, _ => tr h
+(translated by `tr`), but a symbol is an `operatorTerm`, and the name of a
+special form costs nothing. -/
+def operator (p : Payer) (tr : Value → Term) (h : Value) : Term :=
+  match h with
+  | .sym x =>
+    if x.startsWith ":" then tr h
+    else if skinForms.contains x then operatorTerm x
+    else p.pay (operatorTerm x)
+  | _ => tr h
 
 /-- The term of a record that marks code (#814, `Lamedh.Expand`), its forms
 translated by `tr`, or by `free` where a form costs nothing; `none` for any other
@@ -977,7 +1022,7 @@ def codeTerm (s : Store) (p : Payer) (tr free : Value → Term) (b : String) (vs
   else if b = callBrand then
     match vs with
     | [h, written, scanned] =>
-      some (.ite (.prim "$TAKES-FORMS-P" [operator p tr free h]) (.dispatchV p (free h) written)
+      some (.ite (.prim "$TAKES-FORMS-P" [operator p tr h]) (.dispatchV p (operator .host free h) written)
         (.dispatchV p (free h) scanned))
     | _ => none
   else if b = computedBrand then
@@ -988,7 +1033,7 @@ def codeTerm (s : Store) (p : Payer) (tr free : Value → Term) (b : String) (vs
     match vs with
     | [.sym x, late] =>
       some (.ite (.prim "$LATE-P" [.lit (.sym x), lookupTerm x, .lit (.loc mainRoot)])
-        (.dispatchV p (.lit late) (.sym x)) (lookupTerm x))
+        (.dispatchV p (.lit late) (.sym x)) (operatorTerm x))
     | _ => none
   else none
 
@@ -1039,9 +1084,9 @@ def formTermFor (s : Store) : Nat → Payer → Value → Term
           | some args =>
             match specialTerm s inner (p ≠ .parts) tr free x args with
             | some t => t
-            | none => .dispatchV inner (operator inner tr free h) rest
+            | none => .dispatchV inner (operator inner tr h) rest
           | none =>
-            .dispatchV inner (operator inner tr free h) rest
+            .dispatchV inner (operator inner tr h) rest
         | _ => .dispatchV inner (if p = .operands then free h else tr h) rest
       | some (.record b vs) => (codeTerm s inner tr free b vs).getD (.lit v)
       | _ => .lit v

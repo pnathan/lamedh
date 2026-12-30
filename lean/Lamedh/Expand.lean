@@ -136,6 +136,20 @@ def symbols (s : Store) : Nat → Value → List String
       | some (_, d) => symbols s k d
       | none => []
 
+/-- The symbols of a parameter list whose items may be lists (#776): those of the
+values `todo`, within `k` parts. It is not known yet that the lists are well
+formed or how deep they nest, so it does not recurse on them. -/
+def treeSymbols (s : Store) : Nat → List Value → List String → List String
+  | 0, _, found => found
+  | _, [], found => found
+  | k + 1, v :: todo, found =>
+    match v with
+    | .sym x => treeSymbols s k todo (x :: found)
+    | _ =>
+      match consOf s v with
+      | some (a, d) => treeSymbols s k (a :: d :: todo) found
+      | none => treeSymbols s k todo found
+
 /-- The names of the first `n` bindings `(name init)` of a `let`. -/
 def letNames (s : Store) : Nat → Value → List String
   | 0, _ => []
@@ -215,7 +229,8 @@ def special (s : Store) (k : Nat) (f : List String → Value → M (Option Value
   | "WITH-CAPABILITIES" | "WITH-FUEL" | "ALL" => some (from_ 0 bound)
   | "REST" | "DEF" => some (from_ 1 bound)
   | "SETQ" => some (walk s (fun i v => if i % 2 = 0 then pure none else f bound v) k 0 rest)
-  | "LAMBDA" | "VAU" | "$VAU" => some (from_ 1 (symbols s k first ++ bound))
+  | "LAMBDA" => some (from_ 1 (symbols s k first ++ bound))
+  | "VAU" | "$VAU" => some (from_ 1 (treeSymbols s (2 * k + 2) [first] bound))
   | "DEFMACRO" =>
     let params : Value := ((consOf s rest).bind fun p => (consOf s p.2).map Prod.fst).getD .nil
     some (from_ 2 (symbols s k params ++ bound))

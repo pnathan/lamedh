@@ -248,6 +248,21 @@ def consOf (s : Store) : Value → Option (Value × Value)
     | _ => none
   | _ => none
 
+/-- The elements of a list value, within `k` links, and its tail: the tail
+is `NIL` exactly for a proper list. Every cons field points to an earlier
+location (see `valueEq`), so `s.nextFree + 1` links suffice. -/
+def listParts (s : Store) : Nat → Value → List Value × Value
+  | 0, v => ([], v)
+  | k + 1, v =>
+    match v with
+    | .loc l =>
+      match s.cells l with
+      | some (.cons a d) =>
+        let (vs, t) := listParts s k d
+        (a :: vs, t)
+      | _ => ([], v)
+    | _ => ([], v)
+
 theorem Store.alloc_fst (s : Store) (c : Cell) : (s.alloc c).1 = s.nextFree := rfl
 
 theorem Store.alloc_nextFree (s : Store) (c : Cell) :

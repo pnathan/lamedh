@@ -179,4 +179,19 @@ def written (src : String) : String :=
 #guard written "(seq (prim $write-string (quote \"a\")) (prim $write-string (quote \"b\"))
   (prim car (quote 1)))" == "ab"
 
+/-! Parameter trees of `vau` (#776). -/
+
+#guard form "((vau ((a (b &rest c)) e) (cons a (cons b c))) 1 (2 3 4))" == "(1 2 3 4)"
+#guard form "((vau ((a . b) e) (cons b a)) 1 2 3)" == "((2 3) . 1)"
+#guard form "((vau (() e) 42))" == "42"
+#guard form "((vau ((a b) e) a) 1)" == "ERR: vau: expected 2 arguments, got 1"
+#guard form "((vau (((a b)) e) a) 1)" == "ERR: vau: operand (A B) must be a list, found 1"
+#guard form "(let ((f (vau (((a b)) e) a))) (f (1)))" ==
+  "ERR: F: operand (A B) expected 2 arguments, got 1"
+#guard form "(vau ((a (b a)) e) 1)" == "ERR: duplicate parameter A in vau parameter list"
+#guard form "(vau ((a) a) 1)" == "ERR: duplicate parameter A in vau parameter list"
+#guard form "(vau ((a &rest b c) e) 1)" ==
+  "ERR: vau operands parameter: &rest must be followed by exactly one symbol, ending its list"
+#guard form "(vau ((t) e) 1)" == "ERR: vau: cannot rebind the constant T"
+
 end LamedhTest.KPrim
