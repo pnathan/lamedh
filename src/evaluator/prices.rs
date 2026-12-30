@@ -589,6 +589,8 @@ pub(super) fn before(
         | B::RecordBrand
         | B::RecordCompiledP
         | B::ErrorData
+        | B::ErrorClass
+        | B::MakeNativeError
         | B::TheEnvironment
         | B::EvalDepthLimit
         | B::SetEvalDepthLimit

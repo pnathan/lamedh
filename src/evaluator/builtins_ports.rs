@@ -32,12 +32,12 @@ fn expect_port<'a>(
 ) -> Result<&'a Shared<PortObj>, LispError> {
     match args.get(i) {
         Some(LispVal::Port(p)) => Ok(p),
-        Some(other) => Err(LispError::Generic(format!(
+        Some(other) => Err(crate::type_error(format!(
             "{}: expected a port, got {}",
             who.to_uppercase(),
             err_val(other)
         ))),
-        None => Err(LispError::Generic(format!(
+        None => Err(crate::argument_count_error(format!(
             "{who} requires a port argument"
         ))),
     }
@@ -46,12 +46,12 @@ fn expect_port<'a>(
 fn expect_string(args: &[LispVal], i: usize, who: &str) -> Result<String, LispError> {
     match args.get(i) {
         Some(LispVal::String(s)) => Ok(s.to_string()),
-        Some(other) => Err(LispError::Generic(format!(
+        Some(other) => Err(crate::type_error(format!(
             "{}: expected a string, got {}",
             who.to_uppercase(),
             err_val(other)
         ))),
-        None => Err(LispError::Generic(format!(
+        None => Err(crate::argument_count_error(format!(
             "{who} requires a string argument"
         ))),
     }
@@ -61,12 +61,15 @@ fn expect_byte(args: &[LispVal], i: usize, who: &str) -> Result<u8, LispError> {
     match args.get(i) {
         Some(LispVal::Char(b)) => Ok(*b),
         Some(LispVal::Number(n)) if (0..=255).contains(n) => Ok(*n as u8),
-        Some(other) => Err(LispError::Generic(format!(
-            "{}: expected a byte (Char or integer 0-255), got {}",
-            who.to_uppercase(),
-            err_val(other)
-        ))),
-        None => Err(LispError::Generic(format!(
+        Some(other) => Err(crate::number_error(
+            other,
+            format!(
+                "{}: expected a byte (Char or integer 0-255), got {}",
+                who.to_uppercase(),
+                err_val(other)
+            ),
+        )),
+        None => Err(crate::argument_count_error(format!(
             "{who} requires a byte argument"
         ))),
     }
@@ -75,12 +78,15 @@ fn expect_byte(args: &[LispVal], i: usize, who: &str) -> Result<u8, LispError> {
 fn expect_nonneg(args: &[LispVal], i: usize, who: &str) -> Result<usize, LispError> {
     match args.get(i) {
         Some(LispVal::Number(n)) if *n >= 0 => size_from(who, *n),
-        Some(other) => Err(LispError::Generic(format!(
-            "{}: expected a non-negative integer, got {}",
-            who.to_uppercase(),
-            err_val(other)
-        ))),
-        None => Err(LispError::Generic(format!(
+        Some(other) => Err(crate::number_error(
+            other,
+            format!(
+                "{}: expected a non-negative integer, got {}",
+                who.to_uppercase(),
+                err_val(other)
+            ),
+        )),
+        None => Err(crate::argument_count_error(format!(
             "{who} requires a non-negative integer argument"
         ))),
     }
@@ -118,6 +124,7 @@ fn io_error(
     LispError::Signaled(Box::new(LispVal::Error(Shared::new(crate::ErrorObj {
         message,
         data,
+        class: None,
     }))))
 }
 
@@ -146,6 +153,7 @@ fn io_error_categorized(
                 LispError::Signaled(Box::new(LispVal::Error(Shared::new(crate::ErrorObj {
                     message: e.message.clone(),
                     data,
+                    class: e.class,
                 }))))
             } else {
                 LispError::Signaled(v)
@@ -186,7 +194,7 @@ pub(super) fn apply_port_op(
         BuiltinFunc::PortOpenInputFile => {
             require_read_fs(env)?;
             if args.len() != 1 {
-                return Err(LispError::Generic(
+                return Err(crate::argument_count_error(
                     "port-open-input-file* requires exactly one argument".to_string(),
                 ));
             }
@@ -198,7 +206,7 @@ pub(super) fn apply_port_op(
         BuiltinFunc::PortOpenOutputFile => {
             require_create_fs(env)?;
             if args.len() != 1 {
-                return Err(LispError::Generic(
+                return Err(crate::argument_count_error(
                     "port-open-output-file* requires exactly one argument".to_string(),
                 ));
             }
@@ -210,7 +218,7 @@ pub(super) fn apply_port_op(
         BuiltinFunc::PortOpenAppendFile => {
             require_create_fs(env)?;
             if args.len() != 1 {
-                return Err(LispError::Generic(
+                return Err(crate::argument_count_error(
                     "port-open-append-file* requires exactly one argument".to_string(),
                 ));
             }
@@ -222,7 +230,7 @@ pub(super) fn apply_port_op(
         BuiltinFunc::PortOpenInputBytes => {
             // No capability: an in-memory buffer touches no host resource.
             if args.len() != 1 {
-                return Err(LispError::Generic(
+                return Err(crate::argument_count_error(
                     "port-open-input-bytes* requires exactly one argument".to_string(),
                 ));
             }
@@ -231,7 +239,7 @@ pub(super) fn apply_port_op(
         }
         BuiltinFunc::PortOpenOutputBytes => {
             if !args.is_empty() {
-                return Err(LispError::Generic(
+                return Err(crate::argument_count_error(
                     "port-open-output-bytes* takes no arguments".to_string(),
                 ));
             }
@@ -239,7 +247,7 @@ pub(super) fn apply_port_op(
         }
         BuiltinFunc::PortOutputContents => {
             if args.len() != 1 {
-                return Err(LispError::Generic(
+                return Err(crate::argument_count_error(
                     "port-output-contents* requires exactly one argument".to_string(),
                 ));
             }
@@ -258,7 +266,7 @@ pub(super) fn apply_port_op(
         BuiltinFunc::PortStdin => {
             require_io(env)?;
             if !args.is_empty() {
-                return Err(LispError::Generic(
+                return Err(crate::argument_count_error(
                     "port-stdin* takes no arguments".to_string(),
                 ));
             }
@@ -266,7 +274,7 @@ pub(super) fn apply_port_op(
         }
         BuiltinFunc::PortStdout => {
             if !args.is_empty() {
-                return Err(LispError::Generic(
+                return Err(crate::argument_count_error(
                     "port-stdout* takes no arguments".to_string(),
                 ));
             }
@@ -274,7 +282,7 @@ pub(super) fn apply_port_op(
         }
         BuiltinFunc::PortStderr => {
             if !args.is_empty() {
-                return Err(LispError::Generic(
+                return Err(crate::argument_count_error(
                     "port-stderr* takes no arguments".to_string(),
                 ));
             }
@@ -282,7 +290,7 @@ pub(super) fn apply_port_op(
         }
         BuiltinFunc::PortReadByte => {
             if args.len() != 1 {
-                return Err(LispError::Generic(
+                return Err(crate::argument_count_error(
                     "port-read-byte* requires exactly one argument".to_string(),
                 ));
             }
@@ -295,7 +303,7 @@ pub(super) fn apply_port_op(
         }
         BuiltinFunc::PortReadBytes => {
             if args.len() != 2 {
-                return Err(LispError::Generic(
+                return Err(crate::argument_count_error(
                     "port-read-bytes* requires exactly two arguments: port n".to_string(),
                 ));
             }
@@ -308,7 +316,7 @@ pub(super) fn apply_port_op(
         }
         BuiltinFunc::PortWriteByte => {
             if args.len() != 2 {
-                return Err(LispError::Generic(
+                return Err(crate::argument_count_error(
                     "port-write-byte* requires exactly two arguments: port byte".to_string(),
                 ));
             }
@@ -320,7 +328,7 @@ pub(super) fn apply_port_op(
         }
         BuiltinFunc::PortWriteBytes => {
             if args.len() != 2 {
-                return Err(LispError::Generic(
+                return Err(crate::argument_count_error(
                     "port-write-bytes* requires exactly two arguments: port bytes".to_string(),
                 ));
             }
@@ -333,7 +341,7 @@ pub(super) fn apply_port_op(
         }
         BuiltinFunc::PortFlush => {
             if args.len() != 1 {
-                return Err(LispError::Generic(
+                return Err(crate::argument_count_error(
                     "port-flush* requires exactly one argument".to_string(),
                 ));
             }
@@ -344,7 +352,7 @@ pub(super) fn apply_port_op(
         }
         BuiltinFunc::PortClose => {
             if args.len() != 1 {
-                return Err(LispError::Generic(
+                return Err(crate::argument_count_error(
                     "port-close* requires exactly one argument".to_string(),
                 ));
             }
@@ -383,7 +391,7 @@ pub(super) fn apply_port_op(
         }
         BuiltinFunc::PortPosition => {
             if args.len() != 1 {
-                return Err(LispError::Generic(
+                return Err(crate::argument_count_error(
                     "port-position* requires exactly one argument".to_string(),
                 ));
             }
@@ -395,7 +403,7 @@ pub(super) fn apply_port_op(
         }
         BuiltinFunc::PortSeek => {
             if args.len() != 2 {
-                return Err(LispError::Generic(
+                return Err(crate::argument_count_error(
                     "port-seek* requires exactly two arguments: port offset".to_string(),
                 ));
             }
@@ -408,7 +416,7 @@ pub(super) fn apply_port_op(
         }
         BuiltinFunc::PortP => {
             if args.len() != 1 {
-                return Err(LispError::Generic(
+                return Err(crate::argument_count_error(
                     "port-p requires exactly one argument".to_string(),
                 ));
             }

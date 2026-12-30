@@ -56,7 +56,7 @@ pub(super) fn apply_symbol_op(
     match op {
         BuiltinFunc::GetP => {
             if args.len() != 2 {
-                return Err(LispError::Generic(
+                return Err(crate::argument_count_error(
                     "get-p takes exactly two arguments".to_string(),
                 ));
             }
@@ -64,7 +64,7 @@ pub(super) fn apply_symbol_op(
                 LispVal::String(s) => (**s).clone(),
                 LispVal::Symbol(s) => s.borrow().name.clone(),
                 _ => {
-                    return Err(LispError::Generic(format!(
+                    return Err(crate::type_error(format!(
                         "GET-P: expected a symbol or string as its second argument, got {}",
                         err_val(&args[1])
                     )));
@@ -77,7 +77,7 @@ pub(super) fn apply_symbol_op(
                     Ok(LispVal::Nil)
                 }
             } else {
-                Err(LispError::Generic(format!(
+                Err(crate::type_error(format!(
                     "GET-P: expected a symbol as its first argument, got {}",
                     err_val(&args[0])
                 )))
@@ -85,7 +85,7 @@ pub(super) fn apply_symbol_op(
         }
         BuiltinFunc::PutP => {
             if args.len() != 3 {
-                return Err(LispError::Generic(
+                return Err(crate::argument_count_error(
                     "put-p takes exactly three arguments".to_string(),
                 ));
             }
@@ -93,7 +93,7 @@ pub(super) fn apply_symbol_op(
                 LispVal::String(s) => (**s).clone(),
                 LispVal::Symbol(s) => s.borrow().name.clone(),
                 _ => {
-                    return Err(LispError::Generic(format!(
+                    return Err(crate::type_error(format!(
                         "PUT-P: expected a symbol or string as its second argument, got {}",
                         err_val(&args[1])
                     )));
@@ -104,7 +104,7 @@ pub(super) fn apply_symbol_op(
                 s.borrow_mut().plist.insert(prop.to_string(), val);
                 Ok(LispVal::Symbol(env.intern_symbol("T")))
             } else {
-                Err(LispError::Generic(format!(
+                Err(crate::type_error(format!(
                     "PUT-P: expected a symbol as its first argument, got {}",
                     err_val(&args[0])
                 )))
@@ -124,18 +124,20 @@ pub(super) fn apply_io_op(
     match op {
         BuiltinFunc::Read => {
             if !env.feature_enabled("IO") {
-                return Err(LispError::Generic(
+                return Err(super::builtins_core::capability_denied(
                     "IO capability is not enabled (grant it via --capability IO or the host API)"
                         .to_string(),
                 ));
             }
             if !crate::evaluator::core::cap_mask_allows("IO") {
-                return Err(LispError::Generic(
+                return Err(super::builtins_core::capability_denied(
                     "capability denied: IO (attenuated by an enclosing fence)".to_string(),
                 ));
             }
             if !args.is_empty() {
-                return Err(LispError::Generic("read takes no arguments".to_string()));
+                return Err(crate::argument_count_error(
+                    "read takes no arguments".to_string(),
+                ));
             }
             use std::io::{self, BufRead};
             let stdin = io::stdin();
@@ -150,7 +152,7 @@ pub(super) fn apply_io_op(
         }
         BuiltinFunc::Prin1 => {
             if args.len() != 1 {
-                return Err(LispError::Generic(
+                return Err(crate::argument_count_error(
                     "prin1 requires exactly one argument".to_string(),
                 ));
             }
@@ -160,7 +162,7 @@ pub(super) fn apply_io_op(
         }
         BuiltinFunc::Princ => {
             if args.len() != 1 {
-                return Err(LispError::Generic(
+                return Err(crate::argument_count_error(
                     "princ requires exactly one argument".to_string(),
                 ));
             }
@@ -174,14 +176,16 @@ pub(super) fn apply_io_op(
         }
         BuiltinFunc::Terpri => {
             if !args.is_empty() {
-                return Err(LispError::Generic("terpri takes no arguments".to_string()));
+                return Err(crate::argument_count_error(
+                    "terpri takes no arguments".to_string(),
+                ));
             }
             crate::host_stdout::write(format_args!("\n"))?;
             Ok(LispVal::Nil)
         }
         BuiltinFunc::Spaces => {
             if args.len() != 1 {
-                return Err(LispError::Generic(
+                return Err(crate::argument_count_error(
                     "spaces takes exactly one argument".to_string(),
                 ));
             }
@@ -194,7 +198,7 @@ pub(super) fn apply_io_op(
                 crate::host_stdout::flush()?;
                 Ok(LispVal::Nil)
             } else {
-                Err(LispError::Generic(format!(
+                Err(crate::type_error(format!(
                     "SPACES: expected a number, got {}",
                     err_val(&args[0])
                 )))
@@ -221,6 +225,7 @@ pub(super) fn apply_error_op(
                     crate::ErrorObj {
                         message: "Error".to_string(),
                         data: LispVal::Nil,
+                        class: Some(crate::ConditionClass::UserError),
                     },
                 )))));
             }
@@ -239,12 +244,16 @@ pub(super) fn apply_error_op(
             // data payload (a cons or any value), defaulting to NIL.
             let data = args.get(1).cloned().unwrap_or(LispVal::Nil);
             Err(LispError::Signaled(Box::new(LispVal::Error(Shared::new(
-                crate::ErrorObj { message, data },
+                crate::ErrorObj {
+                    message,
+                    data,
+                    class: Some(crate::ConditionClass::UserError),
+                },
             )))))
         }
         BuiltinFunc::Errorset => {
             if args.len() != 1 && args.len() != 2 {
-                return Err(LispError::Generic(
+                return Err(crate::argument_count_error(
                     "errorset requires one or two arguments".to_string(),
                 ));
             }
@@ -256,7 +265,7 @@ pub(super) fn apply_error_op(
                 // non-local control flow (RETURN/GO/THROW/RETURN-FROM) pass
                 // through unchanged. Catching consumes the error's frames
                 // into LAST-BACKTRACE.
-                Err(LispError::Generic(_)) | Err(LispError::Signaled(_)) => {
+                Err(LispError::Generic(_) | LispError::Native(_) | LispError::Signaled(_)) => {
                     crate::evaluator::core::bt_capture(bt_base, env);
                     Ok(LispVal::Nil)
                 }
@@ -279,7 +288,7 @@ pub(super) fn apply_list_processing(
     match op {
         BuiltinFunc::Subst => {
             if args.len() != 3 {
-                return Err(LispError::Generic(
+                return Err(crate::argument_count_error(
                     "subst requires exactly three arguments".to_string(),
                 ));
             }
@@ -304,7 +313,7 @@ pub(super) fn apply_list_processing(
             // (SUBLIS alist tree)
             // Returns tree with all atoms that appear as keys in alist replaced with their values
             if args.len() != 2 {
-                return Err(LispError::Generic(
+                return Err(crate::argument_count_error(
                     "sublis requires exactly two arguments".to_string(),
                 ));
             }
@@ -352,7 +361,7 @@ pub(super) fn apply_list_processing(
             // NOTE: Malformed alist elements (non-cons) are skipped with a warning.
             // This is intentional to allow graceful degradation with imperfect data.
             if args.len() != 2 {
-                return Err(LispError::Generic(
+                return Err(crate::argument_count_error(
                     "assoc requires exactly two arguments".to_string(),
                 ));
             }
@@ -379,7 +388,7 @@ pub(super) fn apply_list_processing(
                         alist = cdr;
                     }
                     other => {
-                        return Err(LispError::Generic(format!(
+                        return Err(crate::type_error(format!(
                             "ASSOC: expected a proper association list, got tail {}",
                             err_val(other)
                         )));
@@ -392,7 +401,7 @@ pub(super) fn apply_list_processing(
             // and the rest of the functional toolkit (differs from the Lisp 1.5
             // manual's maplist[x;fn]; alignment is intentional).
             if args.len() != 2 {
-                return Err(LispError::Generic(
+                return Err(crate::argument_count_error(
                     "maplist requires exactly two arguments".to_string(),
                 ));
             }
@@ -410,7 +419,7 @@ pub(super) fn apply_list_processing(
                         current = cdr.clone();
                     }
                     other => {
-                        return Err(LispError::Generic(format!(
+                        return Err(crate::type_error(format!(
                             "MAPLIST: expected a proper list, got tail {}",
                             err_val(other)
                         )));
@@ -424,7 +433,7 @@ pub(super) fn apply_list_processing(
             // (and the rest of the functional toolkit). Note this differs from
             // the Lisp 1.5 manual's mapcar[x;fn]; the alignment is intentional.
             if args.len() < 2 {
-                return Err(LispError::Generic(
+                return Err(crate::argument_count_error(
                     "mapcar requires a function and at least one list".to_string(),
                 ));
             }
@@ -445,7 +454,7 @@ pub(super) fn apply_list_processing(
                             *cur = cdr;
                         }
                         other => {
-                            return Err(LispError::Generic(format!(
+                            return Err(crate::type_error(format!(
                                 "MAPCAR: expected a proper list, got tail {}",
                                 err_val(other)
                             )));
@@ -476,7 +485,7 @@ pub(super) fn apply_bitwise_op(
                 if let LispVal::Number(n) = arg {
                     result |= n;
                 } else {
-                    return Err(LispError::Generic(format!(
+                    return Err(crate::type_error(format!(
                         "LOGOR: expected integer arguments, got {}",
                         err_val(arg)
                     )));
@@ -491,7 +500,7 @@ pub(super) fn apply_bitwise_op(
             let mut result = if let LispVal::Number(n) = &args[0] {
                 *n
             } else {
-                return Err(LispError::Generic(format!(
+                return Err(crate::type_error(format!(
                     "LOGAND: expected integer arguments, got {}",
                     err_val(&args[0])
                 )));
@@ -500,7 +509,7 @@ pub(super) fn apply_bitwise_op(
                 if let LispVal::Number(n) = arg {
                     result &= n;
                 } else {
-                    return Err(LispError::Generic(format!(
+                    return Err(crate::type_error(format!(
                         "LOGAND: expected integer arguments, got {}",
                         err_val(arg)
                     )));
@@ -514,7 +523,7 @@ pub(super) fn apply_bitwise_op(
                 if let LispVal::Number(n) = arg {
                     result ^= n;
                 } else {
-                    return Err(LispError::Generic(format!(
+                    return Err(crate::type_error(format!(
                         "LOGXOR: expected integer arguments, got {}",
                         err_val(arg)
                     )));
@@ -524,7 +533,7 @@ pub(super) fn apply_bitwise_op(
         }
         BuiltinFunc::Leftshift => {
             if args.len() != 2 {
-                return Err(LispError::Generic(
+                return Err(crate::argument_count_error(
                     "leftshift requires exactly two arguments".to_string(),
                 ));
             }
@@ -553,7 +562,7 @@ pub(super) fn apply_bitwise_op(
                     Ok(LispVal::Number(result))
                 }
             } else {
-                Err(LispError::Generic(format!(
+                Err(crate::type_error(format!(
                     "LEFTSHIFT: expected integer arguments, got {} and {}",
                     err_val(&args[0]),
                     err_val(&args[1])
@@ -575,7 +584,7 @@ pub(super) fn apply_new_list_ops(
         BuiltinFunc::List => Ok(vec_to_list(args.to_vec())),
         BuiltinFunc::Last => {
             if args.len() != 1 {
-                return Err(LispError::Generic(
+                return Err(crate::argument_count_error(
                     "last requires exactly one argument".to_string(),
                 ));
             }
@@ -591,14 +600,14 @@ pub(super) fn apply_new_list_ops(
         }
         BuiltinFunc::Nth => {
             if args.len() != 2 {
-                return Err(LispError::Generic(
+                return Err(crate::argument_count_error(
                     "nth requires exactly two arguments".to_string(),
                 ));
             }
             let n = if let LispVal::Number(n) = &args[0] {
                 *n as usize
             } else {
-                return Err(LispError::Generic(format!(
+                return Err(crate::type_error(format!(
                     "NTH: expected a number as first argument, got {}",
                     err_val(&args[0])
                 )));
@@ -621,14 +630,14 @@ pub(super) fn apply_new_list_ops(
         }
         BuiltinFunc::Nthcdr => {
             if args.len() != 2 {
-                return Err(LispError::Generic(
+                return Err(crate::argument_count_error(
                     "nthcdr requires exactly two arguments".to_string(),
                 ));
             }
             let n = if let LispVal::Number(n) = &args[0] {
                 *n as usize
             } else {
-                return Err(LispError::Generic(format!(
+                return Err(crate::type_error(format!(
                     "NTHCDR: expected a number as first argument, got {}",
                     err_val(&args[0])
                 )));
@@ -646,7 +655,7 @@ pub(super) fn apply_new_list_ops(
         }
         BuiltinFunc::Efface => {
             if args.len() != 2 {
-                return Err(LispError::Generic(
+                return Err(crate::argument_count_error(
                     "efface requires exactly two arguments".to_string(),
                 ));
             }
@@ -683,18 +692,21 @@ pub(super) fn apply_new_numeric_ops(
     match op {
         BuiltinFunc::Mod => {
             if args.len() != 2 {
-                return Err(LispError::Generic(
+                return Err(crate::argument_count_error(
                     "mod requires exactly two arguments".to_string(),
                 ));
             }
             if let (LispVal::Number(x), LispVal::Number(y)) = (&args[0], &args[1]) {
                 if *y == 0 {
-                    return Err(LispError::Generic("Division by zero".to_string()));
+                    return Err(LispError::native(
+                        crate::ConditionClass::ArithmeticError,
+                        "Division by zero".to_string(),
+                    ));
                 }
                 // Use checked_rem_euclid to handle i64::MIN % -1 (overflow)
                 Ok(LispVal::Number(x.checked_rem_euclid(*y).unwrap_or(0)))
             } else {
-                Err(LispError::Generic(format!(
+                Err(crate::type_error(format!(
                     "MOD: expected integer arguments, got {} and {}",
                     err_val(&args[0]),
                     err_val(&args[1])
@@ -703,7 +715,7 @@ pub(super) fn apply_new_numeric_ops(
         }
         BuiltinFunc::Plusp => {
             if args.len() != 1 {
-                return Err(LispError::Generic(
+                return Err(crate::argument_count_error(
                     "plusp requires exactly one argument".to_string(),
                 ));
             }
@@ -724,7 +736,7 @@ pub(super) fn apply_new_numeric_ops(
                         Ok(LispVal::Nil)
                     }
                 }
-                _ => Err(LispError::Generic(format!(
+                _ => Err(crate::type_error(format!(
                     "PLUSP: expected a number, got {}",
                     err_val(&args[0])
                 ))),
@@ -732,7 +744,7 @@ pub(super) fn apply_new_numeric_ops(
         }
         BuiltinFunc::Evenp => {
             if args.len() != 1 {
-                return Err(LispError::Generic(
+                return Err(crate::argument_count_error(
                     "evenp requires exactly one argument".to_string(),
                 ));
             }
@@ -743,7 +755,7 @@ pub(super) fn apply_new_numeric_ops(
                     Ok(LispVal::Nil)
                 }
             } else {
-                Err(LispError::Generic(format!(
+                Err(crate::type_error(format!(
                     "EVENP: expected an integer, got {}",
                     err_val(&args[0])
                 )))
@@ -751,7 +763,7 @@ pub(super) fn apply_new_numeric_ops(
         }
         BuiltinFunc::Oddp => {
             if args.len() != 1 {
-                return Err(LispError::Generic(
+                return Err(crate::argument_count_error(
                     "oddp requires exactly one argument".to_string(),
                 ));
             }
@@ -762,7 +774,7 @@ pub(super) fn apply_new_numeric_ops(
                     Ok(LispVal::Nil)
                 }
             } else {
-                Err(LispError::Generic(format!(
+                Err(crate::type_error(format!(
                     "ODDP: expected an integer, got {}",
                     err_val(&args[0])
                 )))
@@ -770,7 +782,7 @@ pub(super) fn apply_new_numeric_ops(
         }
         BuiltinFunc::Add1 => {
             if args.len() != 1 {
-                return Err(LispError::Generic(
+                return Err(crate::argument_count_error(
                     "add1 requires exactly one argument".to_string(),
                 ));
             }
@@ -784,7 +796,7 @@ pub(super) fn apply_new_numeric_ops(
                 })),
                 LispVal::Float(f) => Ok(LispVal::Float(f + 1.0)),
                 LispVal::Float32(f) => Ok(LispVal::Float32(f + 1.0)),
-                _ => Err(LispError::Generic(format!(
+                _ => Err(crate::type_error(format!(
                     "ADD1: expected a number, got {}",
                     err_val(&args[0])
                 ))),
@@ -792,7 +804,7 @@ pub(super) fn apply_new_numeric_ops(
         }
         BuiltinFunc::Sub1 => {
             if args.len() != 1 {
-                return Err(LispError::Generic(
+                return Err(crate::argument_count_error(
                     "sub1 requires exactly one argument".to_string(),
                 ));
             }
@@ -806,7 +818,7 @@ pub(super) fn apply_new_numeric_ops(
                 })),
                 LispVal::Float(f) => Ok(LispVal::Float(f - 1.0)),
                 LispVal::Float32(f) => Ok(LispVal::Float32(f - 1.0)),
-                _ => Err(LispError::Generic(format!(
+                _ => Err(crate::type_error(format!(
                     "SUB1: expected a number, got {}",
                     err_val(&args[0])
                 ))),
@@ -814,21 +826,24 @@ pub(super) fn apply_new_numeric_ops(
         }
         BuiltinFunc::Random => {
             if args.len() != 1 {
-                return Err(LispError::Generic(
+                return Err(crate::argument_count_error(
                     "random requires exactly one argument".to_string(),
                 ));
             }
             if let LispVal::Number(n) = &args[0] {
                 if *n <= 0 {
-                    return Err(LispError::Generic(format!(
-                        "RANDOM: expected a positive integer, got {}",
-                        err_val(&args[0])
-                    )));
+                    return Err(crate::number_error(
+                        &args[0],
+                        format!(
+                            "RANDOM: expected a positive integer, got {}",
+                            err_val(&args[0])
+                        ),
+                    ));
                 }
                 let random_val = (rng_next() % (*n as u64)) as i64;
                 Ok(LispVal::Number(random_val))
             } else {
-                Err(LispError::Generic(format!(
+                Err(crate::type_error(format!(
                     "RANDOM: expected an integer, got {}",
                     err_val(&args[0])
                 )))
@@ -836,7 +851,7 @@ pub(super) fn apply_new_numeric_ops(
         }
         BuiltinFunc::RandomSeed => {
             if args.len() != 1 {
-                return Err(LispError::Generic(
+                return Err(crate::argument_count_error(
                     "RANDOM-SEED! requires exactly one argument".to_string(),
                 ));
             }
@@ -844,7 +859,7 @@ pub(super) fn apply_new_numeric_ops(
                 rng_seed(*n as u64);
                 Ok(LispVal::Number(*n))
             } else {
-                Err(LispError::Generic(format!(
+                Err(crate::type_error(format!(
                     "RANDOM-SEED!: expected an integer, got {}",
                     err_val(&args[0])
                 )))
@@ -862,7 +877,7 @@ pub(super) fn apply_type_predicates(
     env: &Shared<Environment>,
 ) -> Result<LispVal, LispError> {
     if args.len() != 1 {
-        return Err(LispError::Generic(
+        return Err(crate::argument_count_error(
             "Type predicate requires exactly one argument".to_string(),
         ));
     }
@@ -873,7 +888,7 @@ pub(super) fn apply_type_predicates(
             if let LispVal::Symbol(s) = arg {
                 env.is_bound(&s.borrow().name)
             } else {
-                return Err(LispError::Generic(format!(
+                return Err(crate::type_error(format!(
                     "BOUNDP: expected a symbol, got {}",
                     err_val(arg)
                 )));
@@ -912,7 +927,7 @@ pub(super) fn function_designator(
         LispVal::Symbol(s) => env.get(&s.borrow().name).ok_or_else(|| {
             let name = &s.borrow().name;
             let suffix = crate::teaching_errors::removed_mutator_suffix(name);
-            LispError::Generic(format!("Function not found: {name}{suffix}"))
+            crate::unbound_error(format!("Function not found: {name}{suffix}"))
         }),
         other => Ok(other.clone()),
     }
@@ -948,7 +963,7 @@ fn wrap(args: &[LispVal]) -> Result<LispVal, LispError> {
                 .to_string(),
         )),
         LispVal::Vau(_) | LispVal::Fexpr(_) => Ok(LispVal::Wrapped(Shared::new(args[0].clone()))),
-        other => Err(LispError::Generic(format!(
+        other => Err(crate::type_error(format!(
             "WRAP: expected an operative, got {}",
             err_val(other)
         ))),
@@ -960,7 +975,7 @@ fn wrap(args: &[LispVal]) -> Result<LispVal, LispError> {
 /// (#776).
 fn unwrap(args: &[LispVal]) -> Result<LispVal, LispError> {
     let [func] = args else {
-        return Err(LispError::Generic(
+        return Err(crate::argument_count_error(
             "unwrap requires exactly one argument".to_string(),
         ));
     };
@@ -970,13 +985,13 @@ fn unwrap(args: &[LispVal]) -> Result<LispVal, LispError> {
             Ok(LispVal::Unwrapped(Shared::new(func.clone())))
         }
         LispVal::Struct(s) if matches!(&*s.type_name, "SOME" | "NONE") => {
-            Err(LispError::Generic(format!(
+            Err(crate::type_error(format!(
                 "UNWRAP: expected an applicative, got {} (use unwrap-option for the value in \
                  an Option)",
                 err_val(func)
             )))
         }
-        other => Err(LispError::Generic(format!(
+        other => Err(crate::type_error(format!(
             "UNWRAP: expected an applicative, got {}",
             err_val(other)
         ))),
@@ -993,7 +1008,7 @@ pub(super) fn apply_function_ops(
     match op {
         BuiltinFunc::Funcall => {
             if args.is_empty() {
-                return Err(LispError::Generic(
+                return Err(crate::argument_count_error(
                     "funcall requires at least one argument".to_string(),
                 ));
             }
@@ -1004,7 +1019,7 @@ pub(super) fn apply_function_ops(
         BuiltinFunc::Unwrap => unwrap(args),
         BuiltinFunc::Macroexpand => {
             if args.len() != 1 {
-                return Err(LispError::Generic(
+                return Err(crate::argument_count_error(
                     "macroexpand requires exactly one argument".to_string(),
                 ));
             }

@@ -1123,7 +1123,10 @@ fn unbound_variable(
 ) -> LispError {
     let name = sym.borrow().name.clone();
     let suffix = crate::boot::unbound_suffix(&name, env);
-    LispError::Generic(format!("unbound variable: {name}{suffix}"))
+    LispError::native(
+        crate::ConditionClass::UnboundVariable,
+        format!("unbound variable: {name}{suffix}"),
+    )
 }
 
 /// Perform one exec trampoline step.
@@ -1389,7 +1392,7 @@ pub(super) fn exec_step(
             let as_int = |v: &LispVal, who: &str| -> Result<i64, LispError> {
                 match v {
                     LispVal::Number(n) => Ok(*n),
-                    other => Err(LispError::Generic(format!(
+                    other => Err(crate::type_error(format!(
                         "for {who} must be an integer, got {}",
                         err_val(other)
                     ))),
@@ -1402,8 +1405,8 @@ pub(super) fn exec_step(
                 None => 1,
             };
             if step_i == 0 {
-                return Ok(TcoStep::Done(Err(LispError::Generic(
-                    "for step must be non-zero".to_string(),
+                return Ok(TcoStep::Done(Err(crate::range_error(
+                    crate::jit::FOR_STEP_ZERO.to_string(),
                 ))));
             }
 

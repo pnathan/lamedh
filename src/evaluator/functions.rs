@@ -39,7 +39,7 @@ fn param_list_to_vec(
     match current {
         LispVal::Nil => Ok((vec, None)),
         LispVal::Symbol(_) => Ok((vec, Some(current.clone()))),
-        other => Err(LispError::Generic(format!(
+        other => Err(crate::type_error(format!(
             "{what} parameter list must be a proper list or end in a rest \
              symbol, got tail {}",
             err_val(other)
@@ -105,7 +105,7 @@ pub(super) fn build_lambda(
                 param_ids.push(id);
             }
         } else {
-            return Err(LispError::Generic(
+            return Err(crate::type_error(
                 "lambda parameters must be symbols".to_string(),
             ));
         }
@@ -173,7 +173,7 @@ pub(super) fn make_fexpr(
     let (p_list, dotted_tail) = param_list_to_vec(params, "fexpr")?;
     super::prices::charge_names(p_list.len())?;
     if dotted_tail.is_some() {
-        return Err(LispError::Generic(
+        return Err(crate::argument_count_error(
             "fexpr parameter list is (args env) — it takes no rest tail".to_string(),
         ));
     }
@@ -187,7 +187,7 @@ pub(super) fn make_fexpr(
                 check_param_name(&name, "fexpr")?;
                 Ok((name, env.binder_id(s)))
             } else {
-                Err(LispError::Generic(
+                Err(crate::type_error(
                     "fexpr parameters must be symbols".to_string(),
                 ))
             }
@@ -260,7 +260,7 @@ pub(super) fn make_macro(
                 param_ids.push(env.binder_id(s));
             }
         } else {
-            return Err(LispError::Generic(
+            return Err(crate::type_error(
                 "macro parameters must be symbols".to_string(),
             ));
         }
@@ -306,7 +306,10 @@ pub(super) fn make_macro(
 }
 
 pub(super) fn arity_error(callee: &str, want: usize, at_least: bool, got: usize) -> LispError {
-    LispError::Generic(crate::arity_message(callee, want, at_least, got))
+    LispError::native(
+        crate::ConditionClass::ArityError,
+        crate::arity_message(callee, want, at_least, got),
+    )
 }
 
 /// Reject a call through the symbol `head` that doesn't fit `func`, naming
@@ -806,8 +809,55 @@ fn finish_typed_call(
         // rides the same control-flow signal the tree-walker raises, so only
         // the owning fence catches it.
         Err(e) if e == crate::jit::FUEL_EXHAUSTED => Err(LispError::FuelExhausted),
-        Err(e) => Err(LispError::Generic(e)),
+        Err(e) => Err(compiled_error(e)),
     }
+}
+
+/// Map a typed-tier error string to a classified [`LispError`] (#815): the
+/// known messages are compared with the constants that produce them
+/// (`src/jit/runtime.rs`), never by free-text search; anything else stays an
+/// unclassified `Generic`, exactly as before.
+fn compiled_error(e: String) -> LispError {
+    use crate::ConditionClass::*;
+    // Whole-message constants first.
+    if e == crate::jit::DIV_BY_ZERO {
+        return LispError::native(ArithmeticError, e);
+    }
+    if e == crate::jit::FOR_STEP_ZERO {
+        return LispError::native(RangeError, e);
+    }
+    if e == crate::stack::EXHAUSTED_MESSAGE {
+        return LispError::native(ResourceExhausted, e);
+    }
+    // Parameterized messages, matched on the constant prefix they are built
+    // from.
+    let prefixes: &[(&str, crate::ConditionClass)] = &[
+        (crate::jit::IDX_NEG_FETCH, RangeError),
+        (crate::jit::IDX_NEG_STORE, RangeError),
+        (crate::jit::IDX_OOB_FETCH, RangeError),
+        (crate::jit::IDX_OOB_STORE, RangeError),
+        (crate::jit::CODE_CHAR_NEG, RangeError),
+        (crate::jit::CODE_CHAR_RANGE, RangeError),
+        (crate::jit::ARRAY_SIZE_NEG, RangeError),
+        (crate::jit::ARRAY_SIZE_MAX, RangeError),
+        (crate::jit::TYPED_DEPTH_LIMIT, ResourceExhausted),
+        (crate::jit::CAR_NOT_LIST, TypeError),
+        (crate::jit::CDR_NOT_LIST, TypeError),
+    ];
+    for (prefix, class) in prefixes {
+        if e.starts_with(prefix) {
+            return LispError::native(*class, e);
+        }
+    }
+    // These two follow the name of the operation.
+    if let Some(name) = e.find(": ")
+        && [crate::jit::NOT_ARRAY_FIRST, crate::jit::NOT_ARRAY_ARG]
+            .iter()
+            .any(|m| e[name..].starts_with(m))
+    {
+        return crate::type_error(e);
+    }
+    LispError::Generic(e)
 }
 
 /// #686: the caller's own array object when a typed call returned one of its
@@ -851,11 +901,11 @@ pub(super) fn make_typed_native(name: String, env: &Shared<Environment>) -> Lisp
             }
             let mut vals = Vec::with_capacity(args.len());
             for (a, ty) in args.iter().zip(ptys.iter()) {
-                vals.push(lispval_to_typed(a, ty).map_err(LispError::Generic)?);
+                vals.push(lispval_to_typed(a, ty).map_err(crate::type_error)?);
             }
             let alias = crate::jit::array_alias_map(args, &ptys);
             match env.jit_call_entry_aliased_by_id(id, &vals, &alias) {
-                crate::jit::JitEntry::Declined(e) => Err(LispError::Generic(e)),
+                crate::jit::JitEntry::Declined(e) => Err(compiled_error(e)),
                 crate::jit::JitEntry::Entered(r) => finish_typed_call(r, args, &ptys, &ret, env),
             }
         },

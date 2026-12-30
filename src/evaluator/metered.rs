@@ -89,7 +89,7 @@ fn field(args: &[LispVal], index: usize) -> Option<&LispVal> {
 }
 
 fn no_field() -> LispError {
-    LispError::Generic("record field access: not a record of the declared type".to_string())
+    crate::type_error("record field access: not a record of the declared type".to_string())
 }
 
 fn name_of(id: usize, env: &Shared<Environment>) -> String {
@@ -378,7 +378,7 @@ fn argument(
         prices::charge_tree(arg)?;
     }
     Ok(
-        match lispval_to_typed(arg, ty).map_err(LispError::Generic)? {
+        match lispval_to_typed(arg, ty).map_err(crate::type_error)? {
             Value::TypedArray(_) => arg.clone(),
             value => inside(value, ty, env, records),
         },
@@ -390,7 +390,7 @@ fn fresh(value: &LispVal, ty: &Ty, env: &Shared<Environment>) -> Result<LispVal,
     if !is_word(ty) {
         prices::charge_tree(value)?;
     }
-    let typed = lispval_to_typed(value, ty).map_err(LispError::Generic)?;
+    let typed = lispval_to_typed(value, ty).map_err(crate::type_error)?;
     Ok(match typed {
         // The membrane copies a typed array out as a general one.
         Value::TypedArray(_) => LispVal::Array(Shared::new(SharedCell::new(elements(value)))),
@@ -788,7 +788,7 @@ fn byte_char(code_char: LispVal) -> LispVal {
             [LispVal::Number(n)] => {
                 apply(&code_char, &[LispVal::Number((*n).min(255))], env)?;
                 let byte = u8::try_from(*n)
-                    .map_err(|_| LispError::Generic(crate::jit::char_range_error(*n)))?;
+                    .map_err(|_| crate::range_error(crate::jit::char_range_error(*n)))?;
                 Ok(LispVal::Char(byte))
             }
             _ => apply(&code_char, args, env),

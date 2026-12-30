@@ -487,16 +487,114 @@ pub(crate) fn arity_message(callee: &str, want: usize, at_least: bool, got: usiz
     format!("{callee}: expected {at_least}{want} argument{plural}, got {got}")
 }
 
+/// A type error (#815): class `TYPE-ERROR`.
+pub(crate) fn type_error(message: impl Into<String>) -> LispError {
+    LispError::native(ConditionClass::TypeError, message)
+}
+
+/// A call with the wrong number of arguments (#815).
+pub(crate) fn argument_count_error(message: impl Into<String>) -> LispError {
+    LispError::native(ConditionClass::ArityError, message)
+}
+
+/// A number, index or size outside the allowed range (#815).
+pub(crate) fn range_error(message: impl Into<String>) -> LispError {
+    LispError::native(ConditionClass::RangeError, message)
+}
+
+/// A name without a value or function (#815).
+pub(crate) fn unbound_error(message: impl Into<String>) -> LispError {
+    LispError::native(ConditionClass::UnboundVariable, message)
+}
+
+/// An arithmetic failure (#815).
+pub(crate) fn arithmetic_error(message: impl Into<String>) -> LispError {
+    LispError::native(ConditionClass::ArithmeticError, message)
+}
+
+/// A resource that has run out (#815).
+pub(crate) fn resource_error(message: impl Into<String>) -> LispError {
+    LispError::native(ConditionClass::ResourceExhausted, message)
+}
+
+/// `value` is not the number an operation needs: a number outside the range,
+/// or a value that is not an integer at all (#815).
+pub(crate) fn number_error(value: &LispVal, message: impl Into<String>) -> LispError {
+    match value {
+        LispVal::Number(_) => range_error(message),
+        _ => type_error(message),
+    }
+}
+
+/// The class of an error the kernel raises (#815). `handler-case` clause
+/// heads naming one of these (`TYPE-ERROR`, `ARITY-ERROR`, ...) match any
+/// condition of that class, and `(error-class c)` returns it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ConditionClass {
+    TypeError,
+    ArityError,
+    UnboundVariable,
+    RangeError,
+    ArithmeticError,
+    CapabilityDenied,
+    ResourceExhausted,
+    UserError,
+}
+
+impl ConditionClass {
+    /// The Lisp name of the class (`TYPE-ERROR`, ...), as an interned-name
+    /// string (symbols are case-normalized to uppercase).
+    pub fn lisp_name(self) -> &'static str {
+        match self {
+            ConditionClass::TypeError => "TYPE-ERROR",
+            ConditionClass::ArityError => "ARITY-ERROR",
+            ConditionClass::UnboundVariable => "UNBOUND-VARIABLE",
+            ConditionClass::RangeError => "RANGE-ERROR",
+            ConditionClass::ArithmeticError => "ARITHMETIC-ERROR",
+            ConditionClass::CapabilityDenied => "CAPABILITY-DENIED",
+            ConditionClass::ResourceExhausted => "RESOURCE-EXHAUSTED",
+            ConditionClass::UserError => "USER-ERROR",
+        }
+    }
+
+    /// The class named by a Lisp symbol/string name, if any.
+    pub fn from_lisp_name(name: &str) -> Option<ConditionClass> {
+        Some(match name {
+            "TYPE-ERROR" => ConditionClass::TypeError,
+            "ARITY-ERROR" => ConditionClass::ArityError,
+            "UNBOUND-VARIABLE" => ConditionClass::UnboundVariable,
+            "RANGE-ERROR" => ConditionClass::RangeError,
+            "ARITHMETIC-ERROR" => ConditionClass::ArithmeticError,
+            "CAPABILITY-DENIED" => ConditionClass::CapabilityDenied,
+            "RESOURCE-EXHAUSTED" => ConditionClass::ResourceExhausted,
+            "USER-ERROR" => ConditionClass::UserError,
+            _ => return None,
+        })
+    }
+}
+
+/// A kernel-raised error with a [`ConditionClass`] (#815). Carried by
+/// [`LispError::Native`]; prints exactly like [`LispError::Generic`] with the
+/// same message.
+#[derive(Debug, Clone)]
+pub struct NativeError {
+    pub class: ConditionClass,
+    pub message: String,
+}
+
 /// Runtime error type for the Lisp interpreter.
 ///
-/// Most user-visible errors are [`LispError::Generic`].  The other variants are
-/// internal control-flow signals used by `PROG`/`RETURN`/`GO` and should never
-/// escape a top-level [`eval_str`] call under normal circumstances; if they do,
-/// treat them as bugs.
+/// Most user-visible errors are [`LispError::Generic`] ("unclassified");
+/// kernel-raised errors that carry a class are [`LispError::Native`].  The
+/// other variants are internal control-flow signals used by
+/// `PROG`/`RETURN`/`GO` and should never escape a top-level [`eval_str`] call
+/// under normal circumstances; if they do, treat them as bugs.
 #[derive(Debug, Clone)]
 pub enum LispError {
-    /// A runtime error with a human-readable message.
+    /// A runtime error with a human-readable message and no class.
     Generic(String),
+    /// A kernel-raised error carrying a [`ConditionClass`] (#815).
+    Native(Box<NativeError>),
     /// Carries a value out of a `PROG` form via `(RETURN val)`.
     /// Not a true error; caught by the `PROG` evaluator.
     Return(Box<LispVal>),
@@ -530,10 +628,64 @@ pub enum LispError {
     FuelExhausted,
 }
 
+impl LispError {
+    /// A kernel-raised error of `class` with `message` (#815).
+    pub fn native(class: ConditionClass, message: impl Into<String>) -> LispError {
+        LispError::Native(Box::new(NativeError {
+            class,
+            message: message.into(),
+        }))
+    }
+
+    /// An unclassified error with a human-readable message.
+    pub fn generic(message: impl Into<String>) -> LispError {
+        LispError::Generic(message.into())
+    }
+
+    /// The error's class, when it carries one (#815).
+    pub fn class(&self) -> Option<ConditionClass> {
+        match self {
+            LispError::Native(n) => Some(n.class),
+            LispError::FuelExhausted => Some(ConditionClass::ResourceExhausted),
+            LispError::Signaled(v) => match v.as_ref() {
+                LispVal::Error(e) => e.class,
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    /// The same error with its text passed through `f`; it keeps its class.
+    /// Anything but a [`LispError::Generic`] or [`LispError::Native`] is
+    /// returned as it is.
+    fn map_message(self, f: impl FnOnce(String) -> String) -> LispError {
+        match self {
+            LispError::Generic(m) => LispError::Generic(f(m)),
+            LispError::Native(n) => LispError::native(n.class, f(n.message)),
+            other => other,
+        }
+    }
+
+    /// The error's plain message text, without the `"Error: "` prefix.
+    pub fn message(&self) -> String {
+        match self {
+            LispError::Generic(s) => s.clone(),
+            LispError::Native(n) => n.message.clone(),
+            other => other
+                .to_string()
+                .strip_prefix("Error: ")
+                .map_or_else(|| other.to_string(), |rest| rest.to_string()),
+        }
+    }
+}
+
 impl PartialEq for LispError {
     fn eq(&self, other: &Self) -> bool {
         match (self, other) {
             (LispError::Generic(a), LispError::Generic(b)) => a == b,
+            (LispError::Native(a), LispError::Native(b)) => {
+                a.class == b.class && a.message == b.message
+            }
             (LispError::Go(a), LispError::Go(b)) => a == b,
             (LispError::Return(v1), LispError::Return(v2)) => v1 == v2,
             (LispError::Signaled(a), LispError::Signaled(b)) => a == b,
@@ -547,6 +699,7 @@ impl fmt::Display for LispError {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
         match self {
             LispError::Generic(s) => write!(f, "Error: {s}"),
+            LispError::Native(n) => write!(f, "Error: {}", n.message),
             LispError::Return(_) => write!(f, "Internal LispError: RETURN used outside of PROG."),
             LispError::Go(_) => write!(f, "Internal LispError: GO used outside of PROG."),
             LispError::Throw { .. } => {
@@ -882,6 +1035,12 @@ pub enum BuiltinFunc {
     ErrorP,
     ErrorMessage,
     ErrorData,
+    /// `(error-class c)` (#815): the class symbol of a condition value.
+    ErrorClass,
+    /// `($make-native-error class message)` (#815): an error value of a
+    /// given class — internal, used by `await` to re-signal a spawned
+    /// child's error with its class intact.
+    MakeNativeError,
     // Introspection
     Describe,
     SeeSource,
@@ -1898,6 +2057,9 @@ pub struct ErrorObj {
     pub message: String,
     /// Structured payload: a cons list of irritants, or `Nil`.
     pub data: LispVal,
+    /// The class of the condition (#815); `None` for a kernel error that has
+    /// none. `(error ...)` and `(make-error ...)` give `UserError`.
+    pub class: Option<ConditionClass>,
 }
 
 /// Backing storage for a [`PortObj`]. Never exposed to Lisp directly —
@@ -4422,11 +4584,10 @@ pub fn eval_module_source(
             Ok(None) => return Ok(()),
             Ok(Some((expr, rem))) => match evaluator::eval(&expr, env) {
                 Ok(_) => rest = rem,
-                Err(LispError::Generic(msg)) => {
+                Err(e) => {
                     let (line, col) = reader::position_of(stripped, form_offset);
-                    return Err(LispError::Generic(format!("{name}:{line}:{col}: {msg}")));
+                    return Err(e.map_message(|msg| format!("{name}:{line}:{col}: {msg}")));
                 }
-                Err(other) => return Err(other),
             },
             Err((offset, detail)) => {
                 let anchor = reader::error_anchor(stripped, form_offset, offset, &detail);
@@ -4754,7 +4915,10 @@ pub fn native_entry(
 /// identically to the equivalent `eval_str` failure.
 fn unbound_fn_error(name: &str, env: &Shared<Environment>) -> LispError {
     let suffix = boot::unbound_suffix(name, env);
-    LispError::Generic(format!("unbound variable: {name}{suffix}"))
+    LispError::native(
+        ConditionClass::UnboundVariable,
+        format!("unbound variable: {name}{suffix}"),
+    )
 }
 
 /// Evaluate a single line for REPL display, returning a printable string.
@@ -4903,13 +5067,12 @@ fn load_file_inner(
                     };
                     match step {
                         Ok(()) => rest = rem,
-                        Err(LispError::Generic(msg)) => {
+                        Err(e) => {
                             let (line, col) = reader::position_of(src, form_offset);
-                            return Err(LispError::Generic(format!(
-                                "{display_path}:{line}:{col}: {msg}"
-                            )));
+                            return Err(
+                                e.map_message(|msg| format!("{display_path}:{line}:{col}: {msg}"))
+                            );
                         }
-                        Err(other) => return Err(other),
                     }
                 }
                 Err((offset, detail)) => {

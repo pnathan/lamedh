@@ -1818,6 +1818,14 @@ impl Environment {
             "ERROR-DATA".to_string(),
             LispVal::Builtin(BuiltinFunc::ErrorData),
         );
+        env.set(
+            "ERROR-CLASS".to_string(),
+            LispVal::Builtin(BuiltinFunc::ErrorClass),
+        );
+        env.set(
+            "$MAKE-NATIVE-ERROR".to_string(),
+            LispVal::Builtin(BuiltinFunc::MakeNativeError),
+        );
 
         // Binary ports (issue #255, epic #253): kernel substrate wrapped by
         // the PORTS module in lib/31-ports.lisp. Flat "*"-suffixed names,
@@ -3028,12 +3036,10 @@ impl Environment {
         let display = upper.clone();
         self.register_fn(&upper, move |args, _env| {
             if args.len() != arity {
-                return Err(LispError::Generic(crate::arity_message(
-                    &display,
-                    arity,
-                    false,
-                    args.len(),
-                )));
+                return Err(LispError::native(
+                    crate::ConditionClass::ArityError,
+                    crate::arity_message(&display, arity, false, args.len()),
+                ));
             }
             f.call_lisp(args).map_err(|i| {
                 let of = if arity > 1 {
@@ -4817,6 +4823,7 @@ mod worldfork {
             let copied = ErrorObj {
                 message: e.message.clone(),
                 data: self.copy_val(&e.data)?,
+                class: e.class,
             };
             Ok(self
                 .errors

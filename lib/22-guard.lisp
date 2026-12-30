@@ -226,7 +226,7 @@ the call-graph collector) and close over the call graph transitively."
 ;;;   (spawn (:capabilities (READ-FS) :fuel 1000000) form...)  ; => handle
 ;;;   (await handle)          ; block for the child's value (or re-signal
 ;;;                           ; its error in the parent)
-;;;   (spawn-value handle)    ; the raw (:ok v) / (:error msg) datum
+;;;   (spawn-value handle)    ; the raw (:ok v) / (:error msg class) datum
 ;;;
 ;;; For an agent this is orchestration with capability arithmetic: fan work
 ;;; out to workers that provably cannot exceed the authority you grant or
@@ -267,7 +267,8 @@ with optional :capabilities and :fuel. Example, a parameterized fan-out:
 
 (defun spawn-value (handle)
   "Block until the spawned child completes; return its raw outcome datum,
-either (:OK value) or (:ERROR message)."
+either (:OK value) or (:ERROR message class), where CLASS is the error's
+class symbol, or () when it has none."
   (channel-recv handle))
 
 (defun spawn-error-p (outcome)
@@ -276,11 +277,12 @@ either (:OK value) or (:ERROR message)."
 
 (defun await (handle)
   "Block for the spawned child's value. Returns it on success; re-signals
-the child's error in the parent on failure."
+the child's error in the parent on failure, keeping its class (#815)."
   (let ((outcome (spawn-value handle)))
     (if (spawn-error-p outcome)
-        (error (concat "spawned child failed: " (car (cdr outcome))))
-        (car (cdr outcome)))))
+        (error ($make-native-error (caddr outcome)
+                                   (concat "spawned child failed: " (cadr outcome))))
+        (cadr outcome))))
 
 ;;; REQUIRE-ABLE (issue #256): `(require 'guard)` on a with_prelude()
 ;;; environment loads exactly this file. with_stdlib() still loads it

@@ -133,7 +133,7 @@ pub(super) fn compile_macro_call(
     if let Some(env) = nested {
         match expand_call(sym, &m, form, &env) {
             Ok(expansion) => code = Some(compile(&expansion)),
-            Err(LispError::Generic(_) | LispError::Signaled(_)) => {}
+            Err(LispError::Generic(_) | LispError::Native(_) | LispError::Signaled(_)) => {}
             Err(exit) => CONTEXT.with_borrow_mut(|c| {
                 if let Some(c) = c {
                     c.abort = Some(exit);

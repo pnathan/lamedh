@@ -73,15 +73,13 @@ fn run() {
     println!("\n--- 3. Handling a Lisp error ---");
     match eval_str("(/ 1 0)", &env) {
         Ok(v) => println!("unexpected success: {v:?}"),
-        Err(LispError::Generic(msg)) => println!("caught error: {msg}"),
-        Err(e) => println!("other error: {e}"),
+        Err(e) => println!("caught error: {} ({:?})", e.message(), e.class()),
     }
 
     // Undefined variable.
     match eval_str("undefined-variable", &env) {
         Ok(v) => println!("unexpected success: {v:?}"),
-        Err(LispError::Generic(msg)) => println!("caught error: {msg}"),
-        Err(e) => println!("other error: {e}"),
+        Err(e) => println!("caught error: {} ({:?})", e.message(), e.class()),
     }
 
     // ------------------------------------------------------------------

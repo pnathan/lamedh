@@ -897,9 +897,10 @@ fn is_unloaded_help_call(input: &str, err: &lamedh::LispError) -> bool {
             .is_none_or(|c| c.is_whitespace() || c == ')')
     });
     is_call
-        && matches!(err, lamedh::LispError::Generic(m)
-            if m.strip_prefix("unbound variable: HELP")
-                .is_some_and(|rest| rest.is_empty() || rest.starts_with(' ')))
+        && err
+            .to_string()
+            .strip_prefix("Error: unbound variable: HELP")
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with(' '))
 }
 
 #[cfg(test)]

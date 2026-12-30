@@ -1,5 +1,31 @@
 # v0.6.0 — unreleased
 
+- **Breaking: errors the kernel raises carry a class, and `handler-case` can
+  select by it (#815).** `LispError` gains a `Native(Box<NativeError>)`
+  variant beside `Generic` (which now means "unclassified");
+  `NativeError { class: ConditionClass, message }` with
+  `ConditionClass::{TypeError, ArityError, UnboundVariable, RangeError,
+  ArithmeticError, CapabilityDenied, ResourceExhausted, UserError}`, each
+  with a Lisp name (`TYPE-ERROR`, ...). `size_of::<LispError>()` is
+  unchanged and `Display` is byte-identical to `Generic` with the same
+  message. `ErrorObj` gains `class: Option<ConditionClass>`, set where a
+  handler binds the condition. **Breaking for Rust hosts** that match
+  `LispError` exhaustively or on `Generic`. The new builtin `(error-class c)`
+  returns the class symbol of a condition (`()` for an unclassified one and
+  for a signalled record). A `handler-case` clause head that is a class name
+  matches any condition of that class (a tag test); the record-brand and
+  protocol rules are unchanged, so a user record type named `type-error`
+  still matches its records. `$protocol-type-key` uses `error-class`, so
+  `(definstance io-problem ((c capability-denied)) bool t)` puts a class in a
+  protocol group. `(error "m")`/`(make-error ...)` are `USER-ERROR`;
+  `(error c)` keeps `c`'s class; `spawn`/`await` keep the class across the
+  thread boundary, and the outcome of `spawn-value` is
+  `(:ERROR message class)`. **Breaking for programs** that define a protocol or
+  handler head with a class name — it now matches by class. Most errors
+  of the evaluator and its builtins have a class, the same one in interpreted
+  and compiled code; those of the file, network and process libraries have
+  none yet.
+
 - **`condition-message`, `condition-data` and `condition-report` are
   protocols (#815).** An instance for a record type says what a signalled
   record of that type tells its handler. Without one they give what

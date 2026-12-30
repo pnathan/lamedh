@@ -37,6 +37,7 @@ store	prelude	core	5
 string->number	prelude	core	4
 string-length*	prelude	core	9
 substring	prelude	core	16
+error-class	prelude	none	1
 $array->list	prelude	skin	1
 $available-module-names	prelude	skin	1
 $eval-module-source	prelude	skin	1
@@ -51,7 +52,7 @@ array-mul!	prelude	skin	1
 array-sub!	prelude	skin	1
 arrayp	prelude	skin	7
 assoc	prelude	skin	21
-boundp	prelude	skin	13
+boundp	prelude	skin	14
 char-alphabetic-p*	prelude	skin	1
 char-code	prelude	skin	3
 char-lowercase-p*	prelude	skin	1
@@ -61,7 +62,7 @@ charp	prelude	skin	6
 code-char	prelude	skin	6
 declare-instance!	prelude	skin	1
 declare-protocol-dispatch!	prelude	skin	1
-error-p	prelude	skin	2
+error-p	prelude	skin	3
 errorset	prelude	skin	4
 expt	prelude	skin	1
 extension-p	prelude	skin	1
@@ -120,6 +121,7 @@ make-environment	standard	core	1
 the-environment	standard	core	1
 typed-array	standard	core	1
 wrap	standard	core	1
+$make-native-error	standard	none	1
 record-compiled-p	standard	none	1
 require-capability	standard	none	1
 aref	standard	skin	2

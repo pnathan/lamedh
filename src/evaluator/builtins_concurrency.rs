@@ -17,7 +17,7 @@ use std::sync::{Arc, mpsc};
 /// channel object to both parties.
 pub(super) fn apply_make_channel(args: &[LispVal]) -> Result<LispVal, LispError> {
     if !args.is_empty() {
-        return Err(LispError::Generic(
+        return Err(crate::argument_count_error(
             "make-channel takes no arguments".to_string(),
         ));
     }
@@ -38,14 +38,14 @@ pub(super) fn apply_channel_send(
     env: &Shared<Environment>,
 ) -> Result<LispVal, LispError> {
     if args.len() != 2 {
-        return Err(LispError::Generic(
+        return Err(crate::argument_count_error(
             "channel-send requires exactly two arguments: channel value".to_string(),
         ));
     }
     let ch = match &args[0] {
         LispVal::Channel(c) => Arc::clone(c),
         _ => {
-            return Err(LispError::Generic(format!(
+            return Err(crate::type_error(format!(
                 "CHANNEL-SEND: first argument must be a channel, got {}",
                 err_val(&args[0])
             )));
@@ -67,14 +67,14 @@ pub(super) fn apply_channel_recv(
     env: &Shared<Environment>,
 ) -> Result<LispVal, LispError> {
     if args.len() != 1 {
-        return Err(LispError::Generic(
+        return Err(crate::argument_count_error(
             "channel-recv requires exactly one argument: channel".to_string(),
         ));
     }
     let ch = match &args[0] {
         LispVal::Channel(c) => Arc::clone(c),
         _ => {
-            return Err(LispError::Generic(format!(
+            return Err(crate::type_error(format!(
                 "CHANNEL-RECV: argument must be a channel, got {}",
                 err_val(&args[0])
             )));
@@ -99,14 +99,14 @@ pub(super) fn apply_channel_recv_timeout(
     env: &Shared<Environment>,
 ) -> Result<LispVal, LispError> {
     if args.len() != 2 {
-        return Err(LispError::Generic(
+        return Err(crate::argument_count_error(
             "channel-recv-timeout requires exactly two arguments: channel milliseconds".to_string(),
         ));
     }
     let ch = match &args[0] {
         LispVal::Channel(c) => Arc::clone(c),
         _ => {
-            return Err(LispError::Generic(format!(
+            return Err(crate::type_error(format!(
                 "CHANNEL-RECV-TIMEOUT: first argument must be a channel, got {}",
                 err_val(&args[0])
             )));
@@ -115,10 +115,13 @@ pub(super) fn apply_channel_recv_timeout(
     let ms = match &args[1] {
         LispVal::Number(n) if *n >= 0 => *n as u64,
         _ => {
-            return Err(LispError::Generic(format!(
-                "CHANNEL-RECV-TIMEOUT: second argument must be a non-negative integer (ms), got {}",
-                err_val(&args[1])
-            )));
+            return Err(crate::number_error(
+                &args[1],
+                format!(
+                    "CHANNEL-RECV-TIMEOUT: second argument must be a non-negative integer (ms), got {}",
+                    err_val(&args[1])
+                ),
+            ));
         }
     };
     let timeout = std::time::Duration::from_millis(ms);
@@ -149,7 +152,7 @@ pub(super) fn apply_clone_interpreter(
     env: &Shared<Environment>,
 ) -> Result<LispVal, LispError> {
     if !args.is_empty() {
-        return Err(LispError::Generic(
+        return Err(crate::argument_count_error(
             "clone-interpreter takes no arguments".to_string(),
         ));
     }
@@ -184,11 +187,12 @@ fn deserialise_value(s: &str, env: &Shared<Environment>) -> Result<LispVal, Lisp
 
 /// The Lisp-visible message of a [`LispError`]: a signalled condition's
 /// message, a native error's plain text, the kernel fuel wording — never a
-/// Rust `Debug` rendering — so `(:ERROR msg)` payloads read like the errors
+/// Rust `Debug` rendering — so `(:ERROR msg class)` payloads read like the errors
 /// they carry.
 fn lisp_error_message(e: &LispError) -> String {
     match e {
         LispError::Generic(s) => s.clone(),
+        LispError::Native(n) => n.message.clone(),
         LispError::Signaled(v) => match v.as_ref() {
             LispVal::Error(err) => err.message.clone(),
             other => crate::printer::print(other),
@@ -228,14 +232,14 @@ pub(super) fn apply_spawn(
     env: &Shared<Environment>,
 ) -> Result<LispVal, LispError> {
     if args.len() != 3 {
-        return Err(LispError::Generic(
+        return Err(crate::argument_count_error(
             "spawn-thread requires exactly three arguments: body-string caps-list fuel".to_string(),
         ));
     }
     let body_src = match &args[0] {
         LispVal::String(s) => (**s).clone(),
         other => {
-            return Err(LispError::Generic(format!(
+            return Err(crate::type_error(format!(
                 "SPAWN-THREAD: body must be a string, got {}",
                 err_val(other)
             )));
@@ -246,7 +250,7 @@ pub(super) fn apply_spawn(
         .map(|c| match c {
             LispVal::Symbol(s) => Ok(s.borrow().name.to_uppercase()),
             LispVal::String(s) => Ok(s.to_uppercase()),
-            other => Err(LispError::Generic(format!(
+            other => Err(crate::type_error(format!(
                 "SPAWN-THREAD: capability must be a symbol or string, got {}",
                 err_val(other)
             ))),
@@ -265,10 +269,13 @@ pub(super) fn apply_spawn(
         LispVal::Nil => None,
         LispVal::Number(n) if *n >= 0 => Some(*n as u64),
         other => {
-            return Err(LispError::Generic(format!(
-                "SPAWN-THREAD: fuel must be a non-negative integer or nil, got {}",
-                err_val(other)
-            )));
+            return Err(crate::number_error(
+                other,
+                format!(
+                    "SPAWN-THREAD: fuel must be a non-negative integer or nil, got {}",
+                    err_val(other)
+                ),
+            ));
         }
     };
     let (fuel, payer) = crate::evaluator::core::fuel_take_for_child(fuel);
@@ -299,9 +306,16 @@ pub(super) fn apply_spawn(
                 crate::evaluator::core::fuel_arm_child(f, payer.is_some());
             }
             let error_message = |e: &LispError| {
+                // The class crosses the boundary as a symbol (or NIL) so the
+                // parent's re-signalled error keeps it (#815).
+                let class = match e.class() {
+                    Some(c) => LispVal::Symbol(child.intern_symbol(c.lisp_name())),
+                    None => LispVal::Nil,
+                };
                 format!(
-                    "(:ERROR {})",
-                    crate::printer::print(&LispVal::string(lisp_error_message(e)))
+                    "(:ERROR {} {})",
+                    crate::printer::print(&LispVal::string(lisp_error_message(e))),
+                    crate::printer::print(&class)
                 )
             };
             let outcome = match crate::reader::read(&body_src, &child) {
@@ -313,7 +327,7 @@ pub(super) fn apply_spawn(
                     },
                     Err(e) => error_message(&e),
                 },
-                Err(e) => format!("(:ERROR {})", crate::printer::print(&LispVal::string(e))),
+                Err(e) => format!("(:ERROR {} ())", crate::printer::print(&LispVal::string(e))),
             };
             // A disconnected receiver (caller dropped the handle) is fine.
             let unused = payer.map(|p| (p, crate::evaluator::core::fuel_unused()));

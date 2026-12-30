@@ -59,7 +59,7 @@ fn apply_unpriced(
                                 cur = cdr;
                             }
                             other => {
-                                return Err(LispError::Generic(format!(
+                                return Err(crate::type_error(format!(
                                     "APPEND: expected a proper list, got tail {}",
                                     err_val(other)
                                 )));
@@ -118,7 +118,7 @@ fn apply_unpriced(
                 // data via the reader (issue #245). Enables Lisp-side tooling
                 // (config parsing, code manipulation) without file I/O.
                 if args.len() != 1 {
-                    return Err(LispError::Generic(
+                    return Err(crate::argument_count_error(
                         "read-from-string takes exactly one argument".to_string(),
                     ));
                 }
@@ -127,7 +127,7 @@ fn apply_unpriced(
                         crate::reader::read_with_depth_limit(s, env, env.reader_depth_limit())
                             .map_err(LispError::Generic)
                     }
-                    other => Err(LispError::Generic(format!(
+                    other => Err(crate::type_error(format!(
                         "READ-FROM-STRING: expected a string, got {}",
                         err_val(other)
                     ))),
@@ -136,7 +136,9 @@ fn apply_unpriced(
             BuiltinFunc::MakeError
             | BuiltinFunc::ErrorP
             | BuiltinFunc::ErrorMessage
-            | BuiltinFunc::ErrorData => apply_error_value_op(builtin, args, env),
+            | BuiltinFunc::ErrorData
+            | BuiltinFunc::ErrorClass
+            | BuiltinFunc::MakeNativeError => apply_error_value_op(builtin, args, env),
             BuiltinFunc::PortOpenInputFile
             | BuiltinFunc::PortOpenOutputFile
             | BuiltinFunc::PortOpenAppendFile
@@ -236,14 +238,14 @@ fn apply_unpriced(
                         if let LispVal::Environment(e) = &args[1] {
                             (&args[0], e.clone())
                         } else {
-                            return Err(LispError::Generic(format!(
+                            return Err(crate::type_error(format!(
                                 "EVLIS: second argument must be an environment, got {}",
                                 err_val(&args[1])
                             )));
                         }
                     }
                     _ => {
-                        return Err(LispError::Generic(
+                        return Err(crate::argument_count_error(
                             "evlis takes 1 or 2 arguments".to_string(),
                         ));
                     }
@@ -268,14 +270,14 @@ fn apply_unpriced(
                         if let LispVal::Environment(e) = &args[1] {
                             (&args[0], e.clone())
                         } else {
-                            return Err(LispError::Generic(format!(
+                            return Err(crate::type_error(format!(
                                 "EVCON: second argument must be an environment, got {}",
                                 err_val(&args[1])
                             )));
                         }
                     }
                     _ => {
-                        return Err(LispError::Generic(
+                        return Err(crate::argument_count_error(
                             "evcon takes 1 or 2 arguments".to_string(),
                         ));
                     }
@@ -301,7 +303,7 @@ fn apply_unpriced(
                             cur = cdr.clone();
                         }
                         other => {
-                            return Err(LispError::Generic(format!(
+                            return Err(crate::type_error(format!(
                                 "EVCON: clauses must be a proper list, got tail {}",
                                 err_val(other)
                             )));
@@ -318,13 +320,13 @@ fn apply_unpriced(
                     if let LispVal::Environment(eval_env) = &args[1] {
                         super::expand::eval(&args[0], eval_env)
                     } else {
-                        Err(LispError::Generic(format!(
+                        Err(crate::type_error(format!(
                             "EVAL: second argument must be an environment, got {}",
                             err_val(&args[1])
                         )))
                     }
                 }
-                _ => Err(LispError::Generic(
+                _ => Err(crate::argument_count_error(
                     "eval takes 1 or 2 arguments".to_string(),
                 )),
             },
@@ -334,7 +336,7 @@ fn apply_unpriced(
             | BuiltinFunc::NumericEquals => apply_logical_op(builtin, args, env),
             BuiltinFunc::HashCode => {
                 if args.len() != 1 {
-                    return Err(LispError::Generic(
+                    return Err(crate::argument_count_error(
                         "hash-code requires exactly one argument".to_string(),
                     ));
                 }
@@ -361,7 +363,7 @@ fn apply_unpriced(
             | BuiltinFunc::SexprRename => apply_hashtable_op(builtin, args, env),
             BuiltinFunc::Atom => {
                 if args.len() != 1 {
-                    return Err(LispError::Generic(
+                    return Err(crate::argument_count_error(
                         "atom requires exactly one argument".to_string(),
                     ));
                 }
@@ -380,7 +382,7 @@ fn apply_unpriced(
             BuiltinFunc::GetP | BuiltinFunc::PutP => apply_symbol_op(builtin, args, env),
             BuiltinFunc::Stringp => {
                 if args.len() != 1 {
-                    return Err(LispError::Generic(
+                    return Err(crate::argument_count_error(
                         "stringp requires exactly one argument".to_string(),
                     ));
                 }
@@ -391,7 +393,7 @@ fn apply_unpriced(
             }
             BuiltinFunc::Numberp => {
                 if args.len() != 1 {
-                    return Err(LispError::Generic(
+                    return Err(crate::argument_count_error(
                         "numberp requires exactly one argument".to_string(),
                     ));
                 }
@@ -462,7 +464,7 @@ fn apply_unpriced(
             // Type predicates
             BuiltinFunc::Fixp => {
                 if args.len() != 1 {
-                    return Err(LispError::Generic(
+                    return Err(crate::argument_count_error(
                         "fixp requires exactly one argument".to_string(),
                     ));
                 }
@@ -473,7 +475,7 @@ fn apply_unpriced(
             }
             BuiltinFunc::Charp => {
                 if args.len() != 1 {
-                    return Err(LispError::Generic(
+                    return Err(crate::argument_count_error(
                         "charp requires exactly one argument".to_string(),
                     ));
                 }
@@ -484,7 +486,7 @@ fn apply_unpriced(
             }
             BuiltinFunc::HashTablep => {
                 if args.len() != 1 {
-                    return Err(LispError::Generic(
+                    return Err(crate::argument_count_error(
                         "hash-table-p requires exactly one argument".to_string(),
                     ));
                 }
@@ -495,7 +497,7 @@ fn apply_unpriced(
             }
             BuiltinFunc::Floatp => {
                 if args.len() != 1 {
-                    return Err(LispError::Generic(
+                    return Err(crate::argument_count_error(
                         "floatp requires exactly one argument".to_string(),
                     ));
                 }
@@ -509,7 +511,7 @@ fn apply_unpriced(
             }
             BuiltinFunc::Float32p => {
                 if args.len() != 1 {
-                    return Err(LispError::Generic(
+                    return Err(crate::argument_count_error(
                         "float32p requires exactly one argument".to_string(),
                     ));
                 }
@@ -529,14 +531,14 @@ fn apply_unpriced(
             | BuiltinFunc::Extensionp => apply_type_predicates(builtin, args, env),
             BuiltinFunc::ExtensionTypeName => {
                 if args.len() != 1 {
-                    return Err(LispError::Generic(
+                    return Err(crate::argument_count_error(
                         "extension-type takes exactly one argument".to_string(),
                     ));
                 }
                 if let LispVal::Extension(e) = &args[0] {
                     Ok(LispVal::string(e.type_name().to_string()))
                 } else {
-                    Err(LispError::Generic(format!(
+                    Err(crate::type_error(format!(
                         "EXTENSION-TYPE: argument must be an extension value, got {}",
                         err_val(&args[0])
                     )))
@@ -585,12 +587,12 @@ fn apply_unpriced(
             // quoting CSET macro, for computed symbols.
             BuiltinFunc::SetValue => {
                 if args.len() != 2 {
-                    return Err(LispError::Generic(
+                    return Err(crate::argument_count_error(
                         "set requires exactly two arguments: symbol value".to_string(),
                     ));
                 }
                 let LispVal::Symbol(s) = &args[0] else {
-                    return Err(LispError::Generic(format!(
+                    return Err(crate::type_error(format!(
                         "SET: first argument must be a symbol, got {}",
                         err_val(&args[0])
                     )));
@@ -609,12 +611,12 @@ fn apply_unpriced(
             // protocol instance scheme (0.3 typed protocols).
             BuiltinFunc::DeclareInstance => {
                 if args.len() != 2 {
-                    return Err(LispError::Generic(
+                    return Err(crate::argument_count_error(
                         "declare-instance! requires exactly two arguments: name scheme".to_string(),
                     ));
                 }
                 let LispVal::Symbol(s) = &args[0] else {
-                    return Err(LispError::Generic(
+                    return Err(crate::type_error(
                         "DECLARE-INSTANCE!: name must be a symbol".to_string(),
                     ));
                 };
@@ -629,23 +631,23 @@ fn apply_unpriced(
             // like MAP dispatch on 1; the default is 0).
             BuiltinFunc::DeclareProtocolDispatch => {
                 if args.len() != 2 {
-                    return Err(LispError::Generic(
+                    return Err(crate::argument_count_error(
                         "declare-protocol-dispatch! requires exactly two arguments: name index"
                             .to_string(),
                     ));
                 }
                 let LispVal::Symbol(s) = &args[0] else {
-                    return Err(LispError::Generic(
+                    return Err(crate::type_error(
                         "DECLARE-PROTOCOL-DISPATCH!: name must be a symbol".to_string(),
                     ));
                 };
                 let LispVal::Number(n) = &args[1] else {
-                    return Err(LispError::Generic(
+                    return Err(crate::type_error(
                         "DECLARE-PROTOCOL-DISPATCH!: index must be an integer".to_string(),
                     ));
                 };
                 if *n < 0 {
-                    return Err(LispError::Generic(
+                    return Err(crate::range_error(
                         "DECLARE-PROTOCOL-DISPATCH!: index must be non-negative".to_string(),
                     ));
                 }
@@ -659,12 +661,12 @@ fn apply_unpriced(
             // attenuate CUSTOM capabilities (which are not env features).
             BuiltinFunc::CapMaskAllowsP => {
                 if args.len() != 1 {
-                    return Err(LispError::Generic(
+                    return Err(crate::argument_count_error(
                         "capability-mask-allows-p takes exactly one argument".to_string(),
                     ));
                 }
                 let LispVal::Symbol(sym) = &args[0] else {
-                    return Err(LispError::Generic(
+                    return Err(crate::type_error(
                         "CAPABILITY-MASK-ALLOWS-P: argument must be a symbol".to_string(),
                     ));
                 };
@@ -680,7 +682,7 @@ fn apply_unpriced(
             // program could have rebound (#783).
             BuiltinFunc::RequireCapability => {
                 if args.len() != 1 {
-                    return Err(LispError::Generic(
+                    return Err(crate::argument_count_error(
                         "require-capability takes exactly one argument".to_string(),
                     ));
                 }
@@ -690,7 +692,7 @@ fn apply_unpriced(
             // epoch; the timing primitive under (time ...) in lib/26.
             BuiltinFunc::MonotonicMicros => {
                 if !args.is_empty() {
-                    return Err(LispError::Generic(
+                    return Err(crate::argument_count_error(
                         "monotonic-micros takes no arguments".to_string(),
                     ));
                 }
@@ -703,7 +705,7 @@ fn apply_unpriced(
             // interpreted eval frames (issue #520).
             BuiltinFunc::EvalDepthLimit => {
                 if !args.is_empty() {
-                    return Err(LispError::Generic(
+                    return Err(crate::argument_count_error(
                         "eval-depth-limit takes no arguments".to_string(),
                     ));
                 }
@@ -727,7 +729,7 @@ fn apply_unpriced(
             // error (innermost first), as a list of symbols.
             BuiltinFunc::LastBacktrace => {
                 if !args.is_empty() {
-                    return Err(LispError::Generic(
+                    return Err(crate::argument_count_error(
                         "last-backtrace takes no arguments".to_string(),
                     ));
                 }
@@ -767,7 +769,7 @@ fn apply_unpriced(
             // Float comparisons (handle -0.0 vs 0.0 correctly)
             BuiltinFunc::FloatEqual => {
                 if args.len() != 2 {
-                    return Err(LispError::Generic(
+                    return Err(crate::argument_count_error(
                         "float= requires exactly two arguments".to_string(),
                     ));
                 }
@@ -776,7 +778,7 @@ fn apply_unpriced(
                     LispVal::Float32(f) => f64::from(*f),
                     LispVal::Number(n) => *n as f64,
                     _ => {
-                        return Err(LispError::Generic(format!(
+                        return Err(crate::type_error(format!(
                             "FLOAT=: expected numeric arguments, got {}",
                             err_val(&args[0])
                         )));
@@ -787,7 +789,7 @@ fn apply_unpriced(
                     LispVal::Float32(f) => f64::from(*f),
                     LispVal::Number(n) => *n as f64,
                     _ => {
-                        return Err(LispError::Generic(format!(
+                        return Err(crate::type_error(format!(
                             "FLOAT=: expected numeric arguments, got {}",
                             err_val(&args[1])
                         )));
@@ -803,7 +805,7 @@ fn apply_unpriced(
 
             BuiltinFunc::FloatLessp => {
                 if args.len() != 2 {
-                    return Err(LispError::Generic(
+                    return Err(crate::argument_count_error(
                         "float< requires exactly two arguments".to_string(),
                     ));
                 }
@@ -812,7 +814,7 @@ fn apply_unpriced(
                     LispVal::Float32(f) => f64::from(*f),
                     LispVal::Number(n) => *n as f64,
                     _ => {
-                        return Err(LispError::Generic(format!(
+                        return Err(crate::type_error(format!(
                             "FLOAT<: expected numeric arguments, got {}",
                             err_val(&args[0])
                         )));
@@ -823,7 +825,7 @@ fn apply_unpriced(
                     LispVal::Float32(f) => f64::from(*f),
                     LispVal::Number(n) => *n as f64,
                     _ => {
-                        return Err(LispError::Generic(format!(
+                        return Err(crate::type_error(format!(
                             "FLOAT<: expected numeric arguments, got {}",
                             err_val(&args[1])
                         )));
@@ -838,7 +840,7 @@ fn apply_unpriced(
 
             BuiltinFunc::FloatGreaterp => {
                 if args.len() != 2 {
-                    return Err(LispError::Generic(
+                    return Err(crate::argument_count_error(
                         "float> requires exactly two arguments".to_string(),
                     ));
                 }
@@ -847,7 +849,7 @@ fn apply_unpriced(
                     LispVal::Float32(f) => f64::from(*f),
                     LispVal::Number(n) => *n as f64,
                     _ => {
-                        return Err(LispError::Generic(format!(
+                        return Err(crate::type_error(format!(
                             "FLOAT>: expected numeric arguments, got {}",
                             err_val(&args[0])
                         )));
@@ -858,7 +860,7 @@ fn apply_unpriced(
                     LispVal::Float32(f) => f64::from(*f),
                     LispVal::Number(n) => *n as f64,
                     _ => {
-                        return Err(LispError::Generic(format!(
+                        return Err(crate::type_error(format!(
                             "FLOAT>: expected numeric arguments, got {}",
                             err_val(&args[1])
                         )));
@@ -874,7 +876,7 @@ fn apply_unpriced(
             BuiltinFunc::LoadFile => {
                 require_read_fs(env)?;
                 if args.len() != 1 {
-                    return Err(LispError::Generic(
+                    return Err(crate::argument_count_error(
                         "load-file requires exactly one argument".to_string(),
                     ));
                 }
@@ -882,7 +884,7 @@ fn apply_unpriced(
                 let filename = if let LispVal::String(path) = &args[0] {
                     path.clone()
                 } else {
-                    return Err(LispError::Generic(format!(
+                    return Err(crate::type_error(format!(
                         "LOAD-FILE: expected a string filename, got {}",
                         err_val(&args[0])
                     )));
@@ -899,7 +901,7 @@ fn apply_unpriced(
                 // crate::module_source_lookup. No capability required: both
                 // tiers are pure in-memory lookups.
                 if args.len() != 1 {
-                    return Err(LispError::Generic(
+                    return Err(crate::argument_count_error(
                         "$MODULE-SOURCE-LOOKUP requires exactly one argument".to_string(),
                     ));
                 }
@@ -907,7 +909,7 @@ fn apply_unpriced(
                     LispVal::String(s) => s.clone(),
                     LispVal::Symbol(s) => crate::Shared::new(s.borrow().name.clone()),
                     other => {
-                        return Err(LispError::Generic(format!(
+                        return Err(crate::type_error(format!(
                             "$MODULE-SOURCE-LOOKUP: expected a string or symbol, got {}",
                             err_val(other)
                         )));
@@ -927,7 +929,7 @@ fn apply_unpriced(
                 // search paths, read-only from Lisp (see
                 // Environment::add_module_search_path).
                 if !args.is_empty() {
-                    return Err(LispError::Generic(
+                    return Err(crate::argument_count_error(
                         "$MODULE-SEARCH-PATHS takes no arguments".to_string(),
                     ));
                 }
@@ -944,7 +946,7 @@ fn apply_unpriced(
                 // embedded), as a list of uppercase strings. Backs the
                 // unknown-module error in lib/06-require.lisp.
                 if !args.is_empty() {
-                    return Err(LispError::Generic(
+                    return Err(crate::argument_count_error(
                         "$AVAILABLE-MODULE-NAMES takes no arguments".to_string(),
                     ));
                 }
@@ -963,14 +965,14 @@ fn apply_unpriced(
                 // propagate as ordinary Lisp errors, prefixed
                 // "NAME:line:col: ...".
                 if args.len() != 2 {
-                    return Err(LispError::Generic(
+                    return Err(crate::argument_count_error(
                         "$EVAL-MODULE-SOURCE requires exactly two arguments".to_string(),
                     ));
                 }
                 let display_name = match &args[0] {
                     LispVal::String(s) => s.clone(),
                     other => {
-                        return Err(LispError::Generic(format!(
+                        return Err(crate::type_error(format!(
                             "$EVAL-MODULE-SOURCE: expected a string display name, got {}",
                             err_val(other)
                         )));
@@ -979,7 +981,7 @@ fn apply_unpriced(
                 let source = match &args[1] {
                     LispVal::String(s) => s.clone(),
                     other => {
-                        return Err(LispError::Generic(format!(
+                        return Err(crate::type_error(format!(
                             "$EVAL-MODULE-SOURCE: expected a string source, got {}",
                             err_val(other)
                         )));
@@ -993,14 +995,14 @@ fn apply_unpriced(
             BuiltinFunc::ReadFile => {
                 require_read_fs(env)?;
                 if args.len() != 1 {
-                    return Err(LispError::Generic(
+                    return Err(crate::argument_count_error(
                         "read-file requires exactly one argument".to_string(),
                     ));
                 }
                 let path = match &args[0] {
                     LispVal::String(s) => s.clone(),
                     _ => {
-                        return Err(LispError::Generic(format!(
+                        return Err(crate::type_error(format!(
                             "READ-FILE: path must be a string, got {}",
                             err_val(&args[0])
                         )));
@@ -1014,14 +1016,14 @@ fn apply_unpriced(
             BuiltinFunc::ReadFileByte => {
                 require_read_fs(env)?;
                 if args.len() != 2 {
-                    return Err(LispError::Generic(
+                    return Err(crate::argument_count_error(
                         "read-file-byte requires exactly two arguments: path offset".to_string(),
                     ));
                 }
                 let path = match &args[0] {
                     LispVal::String(s) => s.clone(),
                     _ => {
-                        return Err(LispError::Generic(format!(
+                        return Err(crate::type_error(format!(
                             "READ-FILE-BYTE: path must be a string, got {}",
                             err_val(&args[0])
                         )));
@@ -1030,10 +1032,13 @@ fn apply_unpriced(
                 let offset = match &args[1] {
                     LispVal::Number(n) if *n >= 0 => *n as u64,
                     _ => {
-                        return Err(LispError::Generic(format!(
-                            "READ-FILE-BYTE: offset must be a non-negative integer, got {}",
-                            err_val(&args[1])
-                        )));
+                        return Err(crate::number_error(
+                            &args[1],
+                            format!(
+                                "READ-FILE-BYTE: offset must be a non-negative integer, got {}",
+                                err_val(&args[1])
+                            ),
+                        ));
                     }
                 };
                 use std::io::{Read, Seek, SeekFrom};
@@ -1101,14 +1106,14 @@ fn apply_unpriced(
             BuiltinFunc::WriteFile => {
                 require_create_fs(env)?;
                 if args.len() != 2 {
-                    return Err(LispError::Generic(
+                    return Err(crate::argument_count_error(
                         "write-file requires exactly two arguments: path content".to_string(),
                     ));
                 }
                 let path = match &args[0] {
                     LispVal::String(s) => s.clone(),
                     _ => {
-                        return Err(LispError::Generic(format!(
+                        return Err(crate::type_error(format!(
                             "WRITE-FILE: path must be a string, got {}",
                             err_val(&args[0])
                         )));
@@ -1117,7 +1122,7 @@ fn apply_unpriced(
                 let content = match &args[1] {
                     LispVal::String(s) => s.clone(),
                     _ => {
-                        return Err(LispError::Generic(format!(
+                        return Err(crate::type_error(format!(
                             "WRITE-FILE: content must be a string, got {}",
                             err_val(&args[1])
                         )));
@@ -1132,14 +1137,14 @@ fn apply_unpriced(
             BuiltinFunc::FileExistsP => {
                 require_read_fs(env)?;
                 if args.len() != 1 {
-                    return Err(LispError::Generic(
+                    return Err(crate::argument_count_error(
                         "file-exists-p requires exactly one argument".to_string(),
                     ));
                 }
                 let path = match &args[0] {
                     LispVal::String(s) => s.clone(),
                     _ => {
-                        return Err(LispError::Generic(format!(
+                        return Err(crate::type_error(format!(
                             "FILE-EXISTS-P: path must be a string, got {}",
                             err_val(&args[0])
                         )));
@@ -1155,14 +1160,14 @@ fn apply_unpriced(
             BuiltinFunc::DirectoryP => {
                 require_read_fs(env)?;
                 if args.len() != 1 {
-                    return Err(LispError::Generic(
+                    return Err(crate::argument_count_error(
                         "directory-p requires exactly one argument".to_string(),
                     ));
                 }
                 let path = match &args[0] {
                     LispVal::String(s) => s.clone(),
                     _ => {
-                        return Err(LispError::Generic(format!(
+                        return Err(crate::type_error(format!(
                             "DIRECTORY-P: path must be a string, got {}",
                             err_val(&args[0])
                         )));
@@ -1178,14 +1183,14 @@ fn apply_unpriced(
             BuiltinFunc::FileP => {
                 require_read_fs(env)?;
                 if args.len() != 1 {
-                    return Err(LispError::Generic(
+                    return Err(crate::argument_count_error(
                         "file-p requires exactly one argument".to_string(),
                     ));
                 }
                 let path = match &args[0] {
                     LispVal::String(s) => s.clone(),
                     _ => {
-                        return Err(LispError::Generic(format!(
+                        return Err(crate::type_error(format!(
                             "FILE-P: path must be a string, got {}",
                             err_val(&args[0])
                         )));
@@ -1201,14 +1206,14 @@ fn apply_unpriced(
             BuiltinFunc::FileReadableP => {
                 require_read_fs(env)?;
                 if args.len() != 1 {
-                    return Err(LispError::Generic(
+                    return Err(crate::argument_count_error(
                         "file-readable-p requires exactly one argument".to_string(),
                     ));
                 }
                 let path = match &args[0] {
                     LispVal::String(s) => s.clone(),
                     _ => {
-                        return Err(LispError::Generic(format!(
+                        return Err(crate::type_error(format!(
                             "FILE-READABLE-P: path must be a string, got {}",
                             err_val(&args[0])
                         )));
@@ -1225,14 +1230,14 @@ fn apply_unpriced(
             BuiltinFunc::FileWritableP => {
                 require_read_fs(env)?;
                 if args.len() != 1 {
-                    return Err(LispError::Generic(
+                    return Err(crate::argument_count_error(
                         "file-writable-p requires exactly one argument".to_string(),
                     ));
                 }
                 let path = match &args[0] {
                     LispVal::String(s) => s.clone(),
                     _ => {
-                        return Err(LispError::Generic(format!(
+                        return Err(crate::type_error(format!(
                             "FILE-WRITABLE-P: path must be a string, got {}",
                             err_val(&args[0])
                         )));
@@ -1251,14 +1256,14 @@ fn apply_unpriced(
             BuiltinFunc::FileExecutableP => {
                 require_read_fs(env)?;
                 if args.len() != 1 {
-                    return Err(LispError::Generic(
+                    return Err(crate::argument_count_error(
                         "file-executable-p requires exactly one argument".to_string(),
                     ));
                 }
                 let path = match &args[0] {
                     LispVal::String(s) => s.clone(),
                     _ => {
-                        return Err(LispError::Generic(format!(
+                        return Err(crate::type_error(format!(
                             "FILE-EXECUTABLE-P: path must be a string, got {}",
                             err_val(&args[0])
                         )));
@@ -1286,14 +1291,14 @@ fn apply_unpriced(
             BuiltinFunc::FileSize => {
                 require_read_fs(env)?;
                 if args.len() != 1 {
-                    return Err(LispError::Generic(
+                    return Err(crate::argument_count_error(
                         "file-size requires exactly one argument".to_string(),
                     ));
                 }
                 let path = match &args[0] {
                     LispVal::String(s) => s.clone(),
                     _ => {
-                        return Err(LispError::Generic(format!(
+                        return Err(crate::type_error(format!(
                             "FILE-SIZE: path must be a string, got {}",
                             err_val(&args[0])
                         )));
@@ -1308,14 +1313,14 @@ fn apply_unpriced(
             BuiltinFunc::DirectoryFiles => {
                 require_read_fs(env)?;
                 if args.len() != 1 {
-                    return Err(LispError::Generic(
+                    return Err(crate::argument_count_error(
                         "directory-files requires exactly one argument".to_string(),
                     ));
                 }
                 let path = match &args[0] {
                     LispVal::String(s) => s.clone(),
                     _ => {
-                        return Err(LispError::Generic(format!(
+                        return Err(crate::type_error(format!(
                             "DIRECTORY-FILES: path must be a string, got {}",
                             err_val(&args[0])
                         )));
@@ -1335,14 +1340,14 @@ fn apply_unpriced(
             BuiltinFunc::FileNewerP => {
                 require_read_fs(env)?;
                 if args.len() != 2 {
-                    return Err(LispError::Generic(
+                    return Err(crate::argument_count_error(
                         "file-newer-p requires exactly two arguments: path1 path2".to_string(),
                     ));
                 }
                 let (p1, p2) = match (&args[0], &args[1]) {
                     (LispVal::String(a), LispVal::String(b)) => (a.clone(), b.clone()),
                     _ => {
-                        return Err(LispError::Generic(format!(
+                        return Err(crate::type_error(format!(
                             "FILE-NEWER-P: both arguments must be strings, got {} and {}",
                             err_val(&args[0]),
                             err_val(&args[1])
@@ -1366,14 +1371,14 @@ fn apply_unpriced(
             BuiltinFunc::Chmod => {
                 require_create_fs(env)?;
                 if args.len() != 2 {
-                    return Err(LispError::Generic(
+                    return Err(crate::argument_count_error(
                         "chmod requires exactly two arguments: path mode".to_string(),
                     ));
                 }
                 let path = match &args[0] {
                     LispVal::String(s) => s.clone(),
                     _ => {
-                        return Err(LispError::Generic(format!(
+                        return Err(crate::type_error(format!(
                             "CHMOD: path must be a string, got {}",
                             err_val(&args[0])
                         )));
@@ -1386,7 +1391,7 @@ fn apply_unpriced(
                         LispError::Generic(format!("chmod: cannot parse \"{s}\" as an octal mode"))
                     })?,
                     _ => {
-                        return Err(LispError::Generic(format!(
+                        return Err(crate::type_error(format!(
                             "CHMOD: mode must be an integer or octal string, got {}",
                             err_val(&args[1])
                         )));
@@ -1412,14 +1417,14 @@ fn apply_unpriced(
             BuiltinFunc::CreateDirectory => {
                 require_create_fs(env)?;
                 if args.len() != 1 {
-                    return Err(LispError::Generic(
+                    return Err(crate::argument_count_error(
                         "create-directory requires exactly one argument".to_string(),
                     ));
                 }
                 let path = match &args[0] {
                     LispVal::String(s) => s.clone(),
                     _ => {
-                        return Err(LispError::Generic(format!(
+                        return Err(crate::type_error(format!(
                             "CREATE-DIRECTORY: path must be a string, got {}",
                             err_val(&args[0])
                         )));
@@ -1433,14 +1438,14 @@ fn apply_unpriced(
             BuiltinFunc::DeleteFile => {
                 require_create_fs(env)?;
                 if args.len() != 1 {
-                    return Err(LispError::Generic(
+                    return Err(crate::argument_count_error(
                         "delete-file requires exactly one argument".to_string(),
                     ));
                 }
                 let path = match &args[0] {
                     LispVal::String(s) => s.clone(),
                     _ => {
-                        return Err(LispError::Generic(format!(
+                        return Err(crate::type_error(format!(
                             "DELETE-FILE: path must be a string, got {}",
                             err_val(&args[0])
                         )));
@@ -1458,14 +1463,14 @@ fn apply_unpriced(
                 require_read_fs(env)?;
                 require_create_fs(env)?;
                 if args.len() != 2 {
-                    return Err(LispError::Generic(
+                    return Err(crate::argument_count_error(
                         "rename-file requires exactly two arguments: from to".to_string(),
                     ));
                 }
                 let (from, to) = match (&args[0], &args[1]) {
                     (LispVal::String(a), LispVal::String(b)) => (a.clone(), b.clone()),
                     _ => {
-                        return Err(LispError::Generic(format!(
+                        return Err(crate::type_error(format!(
                             "RENAME-FILE: both arguments must be strings, got {} and {}",
                             err_val(&args[0]),
                             err_val(&args[1])
@@ -1485,14 +1490,14 @@ fn apply_unpriced(
                     Some(LispVal::String(s)) => s.clone(),
                     None => crate::Shared::new(String::new()),
                     Some(other) => {
-                        return Err(LispError::Generic(format!(
+                        return Err(crate::type_error(format!(
                             "MAKE-TEMP-FILE: optional prefix must be a string, got {}",
                             err_val(other)
                         )));
                     }
                 };
                 if prefix.contains(['/', '\\', '\0']) || prefix.contains("..") {
-                    return Err(LispError::Generic(
+                    return Err(crate::type_error(
                         "temp prefix must be a plain name without path separators or '..'"
                             .to_string(),
                     ));
@@ -1514,14 +1519,14 @@ fn apply_unpriced(
                     Some(LispVal::String(s)) => s.clone(),
                     None => crate::Shared::new(String::new()),
                     Some(other) => {
-                        return Err(LispError::Generic(format!(
+                        return Err(crate::type_error(format!(
                             "MAKE-TEMP-DIRECTORY: optional prefix must be a string, got {}",
                             err_val(other)
                         )));
                     }
                 };
                 if prefix.contains(['/', '\\', '\0']) || prefix.contains("..") {
-                    return Err(LispError::Generic(
+                    return Err(crate::type_error(
                         "temp prefix must be a plain name without path separators or '..'"
                             .to_string(),
                     ));
@@ -1535,7 +1540,7 @@ fn apply_unpriced(
             // Condition flags
             BuiltinFunc::SetFlag => {
                 if args.len() != 1 {
-                    return Err(LispError::Generic(
+                    return Err(crate::argument_count_error(
                         "set-flag requires exactly one argument".to_string(),
                     ));
                 }
@@ -1543,7 +1548,7 @@ fn apply_unpriced(
                     LispVal::Symbol(s) => s.borrow().name.clone(),
                     LispVal::String(s) => s.to_string(),
                     _ => {
-                        return Err(LispError::Generic(format!(
+                        return Err(crate::type_error(format!(
                             "SET-FLAG: expected a symbol or string, got {}",
                             err_val(&args[0])
                         )));
@@ -1555,7 +1560,7 @@ fn apply_unpriced(
 
             BuiltinFunc::ClearFlag => {
                 if args.len() != 1 {
-                    return Err(LispError::Generic(
+                    return Err(crate::argument_count_error(
                         "clear-flag requires exactly one argument".to_string(),
                     ));
                 }
@@ -1563,7 +1568,7 @@ fn apply_unpriced(
                     LispVal::Symbol(s) => s.borrow().name.clone(),
                     LispVal::String(s) => s.to_string(),
                     _ => {
-                        return Err(LispError::Generic(format!(
+                        return Err(crate::type_error(format!(
                             "CLEAR-FLAG: expected a symbol or string, got {}",
                             err_val(&args[0])
                         )));
@@ -1575,7 +1580,7 @@ fn apply_unpriced(
 
             BuiltinFunc::FlagSetP => {
                 if args.len() != 1 {
-                    return Err(LispError::Generic(
+                    return Err(crate::argument_count_error(
                         "flag-set-p requires exactly one argument".to_string(),
                     ));
                 }
@@ -1583,7 +1588,7 @@ fn apply_unpriced(
                     LispVal::Symbol(s) => s.borrow().name.clone(),
                     LispVal::String(s) => s.to_string(),
                     _ => {
-                        return Err(LispError::Generic(format!(
+                        return Err(crate::type_error(format!(
                             "FLAG-SET-P: expected a symbol or string, got {}",
                             err_val(&args[0])
                         )));
@@ -1598,7 +1603,7 @@ fn apply_unpriced(
 
             BuiltinFunc::ClearAllFlags => {
                 if !args.is_empty() {
-                    return Err(LispError::Generic(
+                    return Err(crate::argument_count_error(
                         "clear-all-flags takes no arguments".to_string(),
                     ));
                 }
@@ -1611,7 +1616,7 @@ fn apply_unpriced(
                 // thread's kernel step budget; returns the previous state
                 // (a count or NIL) so callers can restore it on exit.
                 if args.len() != 1 {
-                    return Err(LispError::Generic(
+                    return Err(crate::argument_count_error(
                         "kernel-fuel-set! takes exactly one argument (a non-negative integer or nil)"
                             .to_string(),
                     ));
@@ -1620,10 +1625,13 @@ fn apply_unpriced(
                     LispVal::Nil => None,
                     LispVal::Number(n) if *n >= 0 => Some(*n as u64),
                     other => {
-                        return Err(LispError::Generic(format!(
-                            "KERNEL-FUEL-SET!: expected a non-negative integer or nil, got {}",
-                            err_val(other)
-                        )));
+                        return Err(crate::number_error(
+                            other,
+                            format!(
+                                "KERNEL-FUEL-SET!: expected a non-negative integer or nil, got {}",
+                                err_val(other)
+                            ),
+                        ));
                     }
                 };
                 let previous =
@@ -1641,7 +1649,7 @@ fn apply_unpriced(
 
             BuiltinFunc::KernelFuelRemaining => {
                 if !args.is_empty() {
-                    return Err(LispError::Generic(
+                    return Err(crate::argument_count_error(
                         "kernel-fuel-remaining takes no arguments".to_string(),
                     ));
                 }
@@ -1660,12 +1668,12 @@ fn apply_unpriced(
                 // read source from disk. Honors the environment's reader
                 // depth limit like the other evaluator-facing entry points.
                 if args.len() != 1 {
-                    return Err(LispError::Generic(
+                    return Err(crate::argument_count_error(
                         "read-all-positioned takes exactly one argument (a string)".to_string(),
                     ));
                 }
                 let LispVal::String(src) = &args[0] else {
-                    return Err(LispError::Generic(format!(
+                    return Err(crate::type_error(format!(
                         "READ-ALL-POSITIONED: expected a string, got {}",
                         err_val(&args[0])
                     )));
@@ -1720,7 +1728,7 @@ fn apply_unpriced(
             }
             BuiltinFunc::HostFeatures => {
                 if !args.is_empty() {
-                    return Err(LispError::Generic(
+                    return Err(crate::argument_count_error(
                         "host-features takes no arguments".to_string(),
                     ));
                 }
@@ -1732,7 +1740,7 @@ fn apply_unpriced(
             }
             BuiltinFunc::Features => {
                 if !args.is_empty() {
-                    return Err(LispError::Generic(
+                    return Err(crate::argument_count_error(
                         "features takes no arguments".to_string(),
                     ));
                 }
@@ -1746,7 +1754,7 @@ fn apply_unpriced(
             BuiltinFunc::Shell => apply_shell(args, env),
             BuiltinFunc::TheEnvironment => {
                 if !args.is_empty() {
-                    return Err(LispError::Generic(
+                    return Err(crate::argument_count_error(
                         "the-environment takes no arguments".to_string(),
                     ));
                 }
@@ -1758,19 +1766,19 @@ fn apply_unpriced(
                     if let LispVal::Environment(parent) = &args[0] {
                         Ok(LispVal::Environment(Environment::new_made_child(parent)))
                     } else {
-                        Err(LispError::Generic(format!(
+                        Err(crate::type_error(format!(
                             "MAKE-ENVIRONMENT: argument must be an environment, got {}",
                             err_val(&args[0])
                         )))
                     }
                 }
-                _ => Err(LispError::Generic(
+                _ => Err(crate::argument_count_error(
                     "make-environment takes 0 or 1 arguments".to_string(),
                 )),
             },
             BuiltinFunc::Optimize => {
                 if args.len() != 1 {
-                    return Err(LispError::Generic(
+                    return Err(crate::argument_count_error(
                         "optimize takes exactly one argument".to_string(),
                     ));
                 }
@@ -1779,7 +1787,7 @@ fn apply_unpriced(
             // ── Arrays ─────────────────────────────────────────────────────
             BuiltinFunc::MakeArray => {
                 if args.len() != 1 {
-                    return Err(LispError::Generic(
+                    return Err(crate::argument_count_error(
                         "array takes exactly one argument".to_string(),
                     ));
                 }
@@ -1787,15 +1795,18 @@ fn apply_unpriced(
                 let n = match &args[0] {
                     LispVal::Number(n) if *n >= 0 && *n <= MAX_ARRAY => *n as usize,
                     LispVal::Number(n) if *n > MAX_ARRAY => {
-                        return Err(LispError::Generic(format!(
+                        return Err(crate::range_error(format!(
                             "array: size {n} exceeds maximum of {MAX_ARRAY}"
                         )));
                     }
                     _ => {
-                        return Err(LispError::Generic(format!(
-                            "ARRAY: size must be a non-negative integer, got {}",
-                            err_val(&args[0])
-                        )));
+                        return Err(crate::number_error(
+                            &args[0],
+                            format!(
+                                "ARRAY: size must be a non-negative integer, got {}",
+                                err_val(&args[0])
+                            ),
+                        ));
                     }
                 };
                 let v = vec![LispVal::Nil; n];
@@ -1803,7 +1814,7 @@ fn apply_unpriced(
             }
             BuiltinFunc::ArrayFetch => {
                 if args.len() != 2 {
-                    return Err(LispError::Generic(
+                    return Err(crate::argument_count_error(
                         "aref/fetch takes exactly two arguments".to_string(),
                     ));
                 }
@@ -1812,15 +1823,18 @@ fn apply_unpriced(
                         let idx = match &args[1] {
                             LispVal::Number(n) if *n >= 0 => *n as usize,
                             _ => {
-                                return Err(LispError::Generic(format!(
-                                    "AREF/FETCH: index must be a non-negative integer, got {}",
-                                    err_val(&args[1])
-                                )));
+                                return Err(crate::number_error(
+                                    &args[1],
+                                    format!(
+                                        "AREF/FETCH: index must be a non-negative integer, got {}",
+                                        err_val(&args[1])
+                                    ),
+                                ));
                             }
                         };
                         let v = a.borrow();
                         if idx >= v.len() {
-                            return Err(LispError::Generic(format!(
+                            return Err(crate::range_error(format!(
                                 "aref/fetch: index {idx} out of bounds (length {})",
                                 v.len()
                             )));
@@ -1831,20 +1845,23 @@ fn apply_unpriced(
                         let idx = match &args[1] {
                             LispVal::Number(n) if *n >= 0 => *n as usize,
                             _ => {
-                                return Err(LispError::Generic(format!(
-                                    "AREF/FETCH: index must be a non-negative integer, got {}",
-                                    err_val(&args[1])
-                                )));
+                                return Err(crate::number_error(
+                                    &args[1],
+                                    format!(
+                                        "AREF/FETCH: index must be a non-negative integer, got {}",
+                                        err_val(&args[1])
+                                    ),
+                                ));
                             }
                         };
                         a.get(idx).ok_or_else(|| {
-                            LispError::Generic(format!(
+                            crate::range_error(format!(
                                 "aref/fetch: index {idx} out of bounds (length {})",
                                 a.len()
                             ))
                         })
                     }
-                    _ => Err(LispError::Generic(format!(
+                    _ => Err(crate::type_error(format!(
                         "AREF/FETCH: first argument must be an array, got {}",
                         err_val(&args[0])
                     ))),
@@ -1852,7 +1869,7 @@ fn apply_unpriced(
             }
             BuiltinFunc::ArrayStore => {
                 if args.len() != 3 {
-                    return Err(LispError::Generic(
+                    return Err(crate::argument_count_error(
                         "store takes exactly three arguments".to_string(),
                     ));
                 }
@@ -1861,16 +1878,19 @@ fn apply_unpriced(
                         let idx = match &args[1] {
                             LispVal::Number(n) if *n >= 0 => *n as usize,
                             _ => {
-                                return Err(LispError::Generic(format!(
-                                    "STORE: index must be a non-negative integer, got {}",
-                                    err_val(&args[1])
-                                )));
+                                return Err(crate::number_error(
+                                    &args[1],
+                                    format!(
+                                        "STORE: index must be a non-negative integer, got {}",
+                                        err_val(&args[1])
+                                    ),
+                                ));
                             }
                         };
                         let val = args[2].clone();
                         let mut v = a.borrow_mut();
                         if idx >= v.len() {
-                            return Err(LispError::Generic(format!(
+                            return Err(crate::range_error(format!(
                                 "store: index {idx} out of bounds (length {})",
                                 v.len()
                             )));
@@ -1882,17 +1902,26 @@ fn apply_unpriced(
                         let idx = match &args[1] {
                             LispVal::Number(n) if *n >= 0 => *n as usize,
                             _ => {
-                                return Err(LispError::Generic(format!(
-                                    "STORE: index must be a non-negative integer, got {}",
-                                    err_val(&args[1])
-                                )));
+                                return Err(crate::number_error(
+                                    &args[1],
+                                    format!(
+                                        "STORE: index must be a non-negative integer, got {}",
+                                        err_val(&args[1])
+                                    ),
+                                ));
                             }
                         };
                         let val = args[2].clone();
-                        a.set(idx, &val).map_err(LispError::Generic)?;
+                        a.set(idx, &val).map_err(|e| {
+                            if e == a.store_error(&val) {
+                                crate::type_error(e)
+                            } else {
+                                crate::range_error(e)
+                            }
+                        })?;
                         Ok(val)
                     }
-                    _ => Err(LispError::Generic(format!(
+                    _ => Err(crate::type_error(format!(
                         "STORE: first argument must be an array, got {}",
                         err_val(&args[0])
                     ))),
@@ -1900,14 +1929,14 @@ fn apply_unpriced(
             }
             BuiltinFunc::ArrayLength => {
                 if args.len() != 1 {
-                    return Err(LispError::Generic(
+                    return Err(crate::argument_count_error(
                         "array-length* takes exactly one argument".to_string(),
                     ));
                 }
                 match &args[0] {
                     LispVal::Array(a) => Ok(LispVal::Number(a.borrow().len() as i64)),
                     LispVal::TypedArray(a) => Ok(LispVal::Number(a.len() as i64)),
-                    _ => Err(LispError::Generic(format!(
+                    _ => Err(crate::type_error(format!(
                         "ARRAY-LENGTH*: argument must be an array, got {}",
                         err_val(&args[0])
                     ))),
@@ -1915,7 +1944,7 @@ fn apply_unpriced(
             }
             BuiltinFunc::MakeTypedArray => {
                 if args.len() != 2 {
-                    return Err(LispError::Generic(
+                    return Err(crate::argument_count_error(
                         "typed-array takes exactly two arguments (n elem-type)".to_string(),
                     ));
                 }
@@ -1923,15 +1952,18 @@ fn apply_unpriced(
                 let n = match &args[0] {
                     LispVal::Number(n) if *n >= 0 && *n <= MAX_ARRAY => *n as usize,
                     LispVal::Number(n) if *n > MAX_ARRAY => {
-                        return Err(LispError::Generic(format!(
+                        return Err(crate::range_error(format!(
                             "typed-array: size {n} exceeds maximum of {MAX_ARRAY}"
                         )));
                     }
                     _ => {
-                        return Err(LispError::Generic(format!(
-                            "TYPED-ARRAY: size must be a non-negative integer, got {}",
-                            err_val(&args[0])
-                        )));
+                        return Err(crate::number_error(
+                            &args[0],
+                            format!(
+                                "TYPED-ARRAY: size must be a non-negative integer, got {}",
+                                err_val(&args[0])
+                            ),
+                        ));
                     }
                 };
                 let elem = match &args[1] {
@@ -1940,13 +1972,13 @@ fn apply_unpriced(
                         "FLOAT64" => ElemTy::Float64,
                         "FLOAT32" => ElemTy::Float32,
                         other => {
-                            return Err(LispError::Generic(format!(
+                            return Err(crate::type_error(format!(
                                 "TYPED-ARRAY: unknown element type '{other}, expected 'int64, 'float64 or 'float32"
                             )));
                         }
                     },
                     other => {
-                        return Err(LispError::Generic(format!(
+                        return Err(crate::type_error(format!(
                             "TYPED-ARRAY: element type must be a symbol, got {}",
                             err_val(other)
                         )));
@@ -1970,7 +2002,7 @@ fn apply_unpriced(
                     _ => "array-mul!",
                 };
                 if args.len() != 3 {
-                    return Err(LispError::Generic(format!(
+                    return Err(crate::argument_count_error(format!(
                         "{name}: takes exactly three arguments (out a b)"
                     )));
                 }
@@ -1979,7 +2011,7 @@ fn apply_unpriced(
                     ElemArray::of(&args[1]),
                     ElemArray::of(&args[2]),
                 ) else {
-                    return Err(LispError::Generic(format!(
+                    return Err(crate::type_error(format!(
                         "{name}: all three arguments must be arrays"
                     )));
                 };
@@ -2060,7 +2092,7 @@ fn apply_unpriced(
                     _ => ("array-neg!", 2, "(out a)"),
                 };
                 if args.len() != arity {
-                    return Err(LispError::Generic(format!(
+                    return Err(crate::argument_count_error(format!(
                         "{name}: takes exactly {arity} arguments {shape}"
                     )));
                 }
@@ -2073,7 +2105,7 @@ fn apply_unpriced(
                     match ElemArray::of(a) {
                         Some(arr) => arrays.push(arr),
                         None => {
-                            return Err(LispError::Generic(format!(
+                            return Err(crate::type_error(format!(
                                 "{name}: {shape} -- every operand but the scale factor must be an array"
                             )));
                         }
@@ -2151,7 +2183,7 @@ fn apply_unpriced(
             }
             BuiltinFunc::ArraySum => {
                 if args.len() != 1 {
-                    return Err(LispError::Generic(
+                    return Err(crate::argument_count_error(
                         "array-sum: takes exactly one argument".to_string(),
                     ));
                 }
@@ -2167,7 +2199,7 @@ fn apply_unpriced(
             }
             BuiltinFunc::ArrayDot => {
                 if args.len() != 2 {
-                    return Err(LispError::Generic(
+                    return Err(crate::argument_count_error(
                         "array-dot: takes exactly two arguments".to_string(),
                     ));
                 }
@@ -2200,7 +2232,7 @@ fn apply_unpriced(
             }
             BuiltinFunc::Length => {
                 if args.len() != 1 {
-                    return Err(LispError::Generic(
+                    return Err(crate::argument_count_error(
                         "length takes exactly one argument".to_string(),
                     ));
                 }
@@ -2218,7 +2250,7 @@ fn apply_unpriced(
             }
             BuiltinFunc::ListToArray => {
                 if args.len() != 1 {
-                    return Err(LispError::Generic(
+                    return Err(crate::argument_count_error(
                         "list->array takes exactly one argument".to_string(),
                     ));
                 }
@@ -2228,7 +2260,7 @@ fn apply_unpriced(
             }
             BuiltinFunc::ArrayToList => {
                 if args.len() != 1 {
-                    return Err(LispError::Generic(
+                    return Err(crate::argument_count_error(
                         "array->list takes exactly one argument".to_string(),
                     ));
                 }
@@ -2238,7 +2270,7 @@ fn apply_unpriced(
                         let items: Vec<LispVal> = (0..a.len()).map(|i| a.get(i).unwrap()).collect();
                         Ok(vec_to_list(items))
                     }
-                    _ => Err(LispError::Generic(format!(
+                    _ => Err(crate::type_error(format!(
                         "ARRAY->LIST: argument must be an array, got {}",
                         err_val(&args[0])
                     ))),
@@ -2395,7 +2427,7 @@ fn not_a_function(func: &LispVal, env: &Shared<Environment>) -> LispError {
         }
         _ => format!("Not a function: {}", err_val(func)),
     };
-    LispError::Generic(msg)
+    crate::type_error(msg)
 }
 
 /// Apply a callable to an **owned** argument vector, moving each value into the
@@ -2528,14 +2560,14 @@ fn apply_record_field_op(
         ("record-with", 3)
     };
     if args.len() != want {
-        return Err(LispError::Generic(format!(
+        return Err(crate::argument_count_error(format!(
             "{op} requires exactly {want} arguments"
         )));
     }
     let field_sym = match &args[1] {
         LispVal::Symbol(s) => s.borrow(),
         other => {
-            return Err(LispError::Generic(format!(
+            return Err(crate::type_error(format!(
                 "{}: field must be a symbol, got {}",
                 op.to_uppercase(),
                 err_val(other)
@@ -2576,7 +2608,7 @@ fn apply_record_field_op(
                 })))
             }
         }
-        other => Err(LispError::Generic(format!(
+        other => Err(crate::type_error(format!(
             "{}: not a record value, got {}",
             op.to_uppercase(),
             err_val(other)
@@ -2600,7 +2632,7 @@ fn apply_record_type_op(
     match builtin {
         BuiltinFunc::RecordDeclare => {
             if args.len() != 2 {
-                return Err(LispError::Generic(
+                return Err(crate::argument_count_error(
                     "record-declare requires exactly two arguments: brand field-specs".to_string(),
                 ));
             }
@@ -2626,7 +2658,7 @@ fn apply_record_type_op(
                 return Ok(LispVal::Symbol(env.intern_symbol(name)));
             }
             let LispVal::Symbol(brand) = &args[0] else {
-                return Err(LispError::Generic(format!(
+                return Err(crate::type_error(format!(
                     "RECORD-DECLARE: brand must be a symbol, got {}",
                     err_val(&args[0])
                 )));
@@ -2640,12 +2672,12 @@ fn apply_record_type_op(
             // Zero field values are legal: a nullary variant constructor
             // like (none) builds an empty branded record.
             if args.is_empty() {
-                return Err(LispError::Generic(
+                return Err(crate::argument_count_error(
                     "record-new requires a brand".to_string(),
                 ));
             }
             let LispVal::Symbol(brand) = &args[0] else {
-                return Err(LispError::Generic(format!(
+                return Err(crate::type_error(format!(
                     "RECORD-NEW: brand must be a symbol, got {}",
                     err_val(&args[0])
                 )));
@@ -2668,7 +2700,7 @@ fn apply_record_type_op(
         }
         BuiltinFunc::RecordBrand => {
             if args.len() != 1 {
-                return Err(LispError::Generic(
+                return Err(crate::argument_count_error(
                     "record-brand requires exactly one argument".to_string(),
                 ));
             }
@@ -2679,12 +2711,12 @@ fn apply_record_type_op(
         }
         BuiltinFunc::RecordCompiledP => {
             if args.len() != 1 {
-                return Err(LispError::Generic(
+                return Err(crate::argument_count_error(
                     "record-compiled-p requires exactly one argument".to_string(),
                 ));
             }
             let LispVal::Symbol(brand) = &args[0] else {
-                return Err(LispError::Generic(format!(
+                return Err(crate::type_error(format!(
                     "RECORD-COMPILED-P: brand must be a symbol, got {}",
                     err_val(&args[0])
                 )));
@@ -2700,13 +2732,13 @@ fn apply_record_type_op(
         }
         BuiltinFunc::RecordFields => {
             if args.len() != 1 {
-                return Err(LispError::Generic(
+                return Err(crate::argument_count_error(
                     "record-fields requires exactly one argument".to_string(),
                 ));
             }
             match &args[0] {
                 LispVal::Struct(obj) => Ok(vec_to_list(obj.fields.to_vec())),
-                other => Err(LispError::Generic(format!(
+                other => Err(crate::type_error(format!(
                     "RECORD-FIELDS: not a record value, got {}",
                     err_val(other)
                 ))),
@@ -2716,7 +2748,7 @@ fn apply_record_type_op(
         // union of constructor brands (#312 sums).
         BuiltinFunc::VariantDeclare => {
             if args.len() != 2 {
-                return Err(LispError::Generic(
+                return Err(crate::argument_count_error(
                     "variant-declare requires exactly two arguments: name ctors".to_string(),
                 ));
             }
@@ -2740,7 +2772,7 @@ fn apply_record_type_op(
                     .into_iter()
                     .map(|c| match c {
                         LispVal::Symbol(ref s) => Ok(s.borrow().name.clone()),
-                        _ => Err(LispError::Generic(
+                        _ => Err(crate::type_error(
                             "VARIANT-DECLARE: ctors must be symbols".to_string(),
                         )),
                     })
@@ -2750,7 +2782,7 @@ fn apply_record_type_op(
                 return Ok(LispVal::Symbol(env.intern_symbol(name)));
             }
             let LispVal::Symbol(name) = &args[0] else {
-                return Err(LispError::Generic(
+                return Err(crate::type_error(
                     "VARIANT-DECLARE: name must be a symbol".to_string(),
                 ));
             };
@@ -2763,7 +2795,7 @@ fn apply_record_type_op(
                         let car = &cell.car;
                         let cdr = &cell.cdr;
                         let LispVal::Symbol(c) = car else {
-                            return Err(LispError::Generic(
+                            return Err(crate::type_error(
                                 "VARIANT-DECLARE: ctors must be symbols".to_string(),
                             ));
                         };
@@ -2771,7 +2803,7 @@ fn apply_record_type_op(
                         cur = cdr.clone();
                     }
                     _ => {
-                        return Err(LispError::Generic(
+                        return Err(crate::type_error(
                             "VARIANT-DECLARE: ctors must be a proper list".to_string(),
                         ));
                     }
@@ -2798,14 +2830,14 @@ fn apply_record_type_op(
 /// once. `who` names the caller for error messages.
 fn read_file_section_bytes(who: &str, args: &[LispVal]) -> Result<Vec<u8>, LispError> {
     if args.len() != 3 {
-        return Err(LispError::Generic(format!(
+        return Err(crate::argument_count_error(format!(
             "{who} requires exactly three arguments: path offset len"
         )));
     }
     let path = match &args[0] {
         LispVal::String(s) => s.clone(),
         _ => {
-            return Err(LispError::Generic(format!(
+            return Err(crate::type_error(format!(
                 "{who}: path must be a string, got {}",
                 err_val(&args[0])
             )));
@@ -2814,19 +2846,25 @@ fn read_file_section_bytes(who: &str, args: &[LispVal]) -> Result<Vec<u8>, LispE
     let offset = match &args[1] {
         LispVal::Number(n) if *n >= 0 => *n as u64,
         _ => {
-            return Err(LispError::Generic(format!(
-                "{who}: offset must be a non-negative integer, got {}",
-                err_val(&args[1])
-            )));
+            return Err(crate::number_error(
+                &args[1],
+                format!(
+                    "{who}: offset must be a non-negative integer, got {}",
+                    err_val(&args[1])
+                ),
+            ));
         }
     };
     let len = match &args[2] {
         LispVal::Number(n) if *n >= 0 => size_from(who, *n)?,
         _ => {
-            return Err(LispError::Generic(format!(
-                "{who}: len must be a non-negative integer, got {}",
-                err_val(&args[2])
-            )));
+            return Err(crate::number_error(
+                &args[2],
+                format!(
+                    "{who}: len must be a non-negative integer, got {}",
+                    err_val(&args[2])
+                ),
+            ));
         }
     };
     use std::io::{Read, Seek, SeekFrom};
@@ -2933,7 +2971,7 @@ fn reduce_operand(name: &str, v: &LispVal) -> Result<ReduceNums, LispError> {
                                     LispVal::Number(n) => Ok(*n as f64),
                                     LispVal::Float(f) => Ok(*f),
                                     LispVal::Float32(f) => Ok(f64::from(*f)),
-                                    _ => Err(LispError::Generic(format!(
+                                    _ => Err(crate::type_error(format!(
                                         "{name}: elements must be numbers, got {}",
                                         err_val(x)
                                     ))),
@@ -2942,7 +2980,7 @@ fn reduce_operand(name: &str, v: &LispVal) -> Result<ReduceNums, LispError> {
                         ));
                     }
                     _ => {
-                        return Err(LispError::Generic(format!(
+                        return Err(crate::type_error(format!(
                             "{name}: elements must be numbers, got {}",
                             err_val(x)
                         )));
@@ -2982,7 +3020,7 @@ fn reduce_operand(name: &str, v: &LispVal) -> Result<ReduceNums, LispError> {
                 crate::ElemTy::Float32 => unreachable!("handled above"),
             })
         }
-        _ => Err(LispError::Generic(format!(
+        _ => Err(crate::type_error(format!(
             "{name}: argument must be an array, got {}",
             err_val(v)
         ))),
@@ -3034,11 +3072,11 @@ mod tests {
             LispVal::cons(LispVal::Number(3), LispVal::Number(4)),
             LispVal::Nil,
         ];
-        let Err(LispError::Generic(message)) =
+        let Err(LispError::Native(error)) =
             apply_unpriced(&LispVal::Builtin(BuiltinFunc::Append), &args, &env)
         else {
             panic!("improper input unexpectedly succeeded");
         };
-        assert!(message.contains("got tail 2"), "{message}");
+        assert!(error.message.contains("got tail 2"), "{error:?}");
     }
 }

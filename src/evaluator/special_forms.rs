@@ -25,6 +25,15 @@ fn handler_clause_matches(
         if matches!(s.name.as_str(), "ERROR" | "CONDITION" | "T") {
             return Ok(true);
         }
+        // A class name matches a condition of that class: a tag test that
+        // evaluates nothing (#815). A signalled record carries no class, so
+        // the brand rule below still decides those.
+        if let Some(class) = crate::ConditionClass::from_lisp_name(&s.name)
+            && let LispVal::Error(e) = condition
+            && e.class == Some(class)
+        {
+            return Ok(true);
+        }
         if matches!(condition, LispVal::Struct(r) if *r.type_name == *s.name) {
             return Ok(true);
         }
@@ -43,7 +52,7 @@ fn handler_clause_matches(
     let frames = crate::evaluator::core::bt_depth();
     match apply(&test, &[condition.clone(), head.clone()], env) {
         Ok(v) => Ok(v.is_truthy()),
-        Err(LispError::Generic(_) | LispError::Signaled(_)) => {
+        Err(LispError::Generic(_) | LispError::Native(_) | LispError::Signaled(_)) => {
             crate::evaluator::core::bt_truncate(frames);
             Ok(false)
         }
@@ -74,7 +83,7 @@ fn handler_clause_matches(
 pub(super) fn eval_for(rest: &LispVal, env: &Shared<Environment>) -> Result<TcoStep, LispError> {
     let args = parts(rest, "FOR")?;
     if args.is_empty() {
-        return Ok(TcoStep::Done(Err(LispError::Generic(
+        return Ok(TcoStep::Done(Err(crate::argument_count_error(
             "for requires a spec list (var start end [step]) and a body".to_string(),
         ))));
     }
@@ -92,7 +101,7 @@ pub(super) fn eval_for(rest: &LispVal, env: &Shared<Environment>) -> Result<TcoS
         }
         (s.borrow().id, s.clone())
     } else {
-        return Ok(TcoStep::Done(Err(LispError::Generic(
+        return Ok(TcoStep::Done(Err(crate::type_error(
             "for loop variable must be a symbol".to_string(),
         ))));
     };
@@ -101,7 +110,7 @@ pub(super) fn eval_for(rest: &LispVal, env: &Shared<Environment>) -> Result<TcoS
     let as_int = |v: &LispVal, who: &str| -> Result<i64, LispError> {
         match v {
             LispVal::Number(n) => Ok(*n),
-            other => Err(LispError::Generic(format!(
+            other => Err(crate::type_error(format!(
                 "for {who} must be an integer, got {}",
                 err_val(other)
             ))),
@@ -115,8 +124,8 @@ pub(super) fn eval_for(rest: &LispVal, env: &Shared<Environment>) -> Result<TcoS
         1
     };
     if step == 0 {
-        return Ok(TcoStep::Done(Err(LispError::Generic(
-            "for step must be non-zero".to_string(),
+        return Ok(TcoStep::Done(Err(crate::range_error(
+            crate::jit::FOR_STEP_ZERO.to_string(),
         ))));
     }
 
@@ -185,7 +194,7 @@ pub(super) fn eval_while(rest: &LispVal, env: &Shared<Environment>) -> Result<Tc
         }
         Ok(TcoStep::Done(Ok(LispVal::Nil)))
     } else {
-        Ok(TcoStep::Done(Err(LispError::Generic(
+        Ok(TcoStep::Done(Err(crate::argument_count_error(
             "while requires a condition and a body".to_string(),
         ))))
     }
@@ -610,7 +619,10 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
             let value = env.resolve(s).ok_or_else(|| {
                 let name = s.borrow().name.clone();
                 let suffix = crate::boot::unbound_suffix(&name, env);
-                LispError::Generic(format!("unbound variable: {name}{suffix}"))
+                LispError::native(
+                    crate::ConditionClass::UnboundVariable,
+                    format!("unbound variable: {name}{suffix}"),
+                )
             })?;
 
             // Compatibility path for values explicitly bound to a LABEL form.
@@ -690,7 +702,7 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
                         {
                             return Ok(TcoStep::Done(Ok(c.car.clone())));
                         }
-                        Ok(TcoStep::Done(Err(LispError::Generic(
+                        Ok(TcoStep::Done(Err(crate::argument_count_error(
                             "quote takes exactly one argument".to_string(),
                         ))))
                     }
@@ -700,7 +712,7 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
                         {
                             return Ok(TcoStep::Done(quasiquote_eval(&c.car, env)));
                         }
-                        Ok(TcoStep::Done(Err(LispError::Generic(
+                        Ok(TcoStep::Done(Err(crate::argument_count_error(
                             "quasiquote takes exactly one argument".to_string(),
                         ))))
                     }
@@ -720,7 +732,7 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
                                     (car, cdr)
                                 }
                                 _ => {
-                                    return Ok(TcoStep::Done(Err(LispError::Generic(
+                                    return Ok(TcoStep::Done(Err(crate::type_error(
                                         "cond clauses must be proper lists".to_string(),
                                     ))));
                                 }
@@ -759,7 +771,7 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
                                                 }
                                                 _ => {
                                                     return Ok(TcoStep::Done(Err(
-                                                        LispError::Generic(
+                                                        crate::type_error(
                                                             "cond clauses must be proper lists"
                                                                 .to_string(),
                                                         ),
@@ -771,7 +783,7 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
                                 }
                                 // Non-nil atom clause: not a list.
                                 _ => {
-                                    return Ok(TcoStep::Done(Err(LispError::Generic(
+                                    return Ok(TcoStep::Done(Err(crate::type_error(
                                         "cond clauses must be proper lists".to_string(),
                                     ))));
                                 }
@@ -798,7 +810,7 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
                             };
                             return Ok(TcoStep::TailCall(next_val, env.clone()));
                         }
-                        Ok(TcoStep::Done(Err(LispError::Generic(
+                        Ok(TcoStep::Done(Err(crate::argument_count_error(
                             "IF takes exactly three operands (test then else); for one arm use WHEN or UNLESS".to_string(),
                         ))))
                     }
@@ -830,7 +842,7 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
                         // result or error.
                         let forms = parts(rest, "UNWIND-PROTECT")?;
                         if forms.is_empty() {
-                            return Ok(TcoStep::Done(Err(LispError::Generic(
+                            return Ok(TcoStep::Done(Err(crate::argument_count_error(
                                 "unwind-protect requires a body form".to_string(),
                             ))));
                         }
@@ -851,7 +863,7 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
                         // unwinds to here and yields VALUE.
                         let forms = parts(rest, "CATCH")?;
                         if forms.is_empty() {
-                            return Ok(TcoStep::Done(Err(LispError::Generic(
+                            return Ok(TcoStep::Done(Err(crate::argument_count_error(
                                 "catch requires a tag".to_string(),
                             ))));
                         }
@@ -881,7 +893,7 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
                         // (throw tag value) — non-local exit to the matching CATCH.
                         let forms = parts(rest, "THROW")?;
                         if forms.len() != 2 {
-                            return Ok(TcoStep::Done(Err(LispError::Generic(
+                            return Ok(TcoStep::Done(Err(crate::argument_count_error(
                                 "throw requires exactly two arguments: (throw tag value)"
                                     .to_string(),
                             ))));
@@ -898,14 +910,14 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
                         // A (return-from name value) inside BODY unwinds here.
                         let forms = parts(rest, "BLOCK")?;
                         if forms.is_empty() {
-                            return Ok(TcoStep::Done(Err(LispError::Generic(
+                            return Ok(TcoStep::Done(Err(crate::argument_count_error(
                                 "block requires a name".to_string(),
                             ))));
                         }
                         let name = match &forms[0] {
                             LispVal::Symbol(s) => s.borrow().name.clone(),
                             _ => {
-                                return Ok(TcoStep::Done(Err(LispError::Generic(
+                                return Ok(TcoStep::Done(Err(crate::type_error(
                                     "block name must be a symbol".to_string(),
                                 ))));
                             }
@@ -932,14 +944,14 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
                         // (return-from name [value]) — NAME unevaluated.
                         let forms = parts(rest, "RETURN-FROM")?;
                         if forms.is_empty() {
-                            return Ok(TcoStep::Done(Err(LispError::Generic(
+                            return Ok(TcoStep::Done(Err(crate::argument_count_error(
                                 "return-from requires a block name".to_string(),
                             ))));
                         }
                         let name = match &forms[0] {
                             LispVal::Symbol(s) => s.borrow().name.clone(),
                             _ => {
-                                return Ok(TcoStep::Done(Err(LispError::Generic(
+                                return Ok(TcoStep::Done(Err(crate::type_error(
                                     "return-from name must be a symbol".to_string(),
                                 ))));
                             }
@@ -975,7 +987,11 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
                         let bt_base = crate::evaluator::core::bt_depth();
                         let signaled = match interp(&forms[0], env) {
                             Ok(v) => return Ok(TcoStep::Done(Ok(v))),
-                            Err(e @ (LispError::Signaled(_) | LispError::Generic(_))) => e,
+                            Err(
+                                e @ (LispError::Signaled(_)
+                                | LispError::Generic(_)
+                                | LispError::Native(_)),
+                            ) => e,
                             Err(other) => return Ok(TcoStep::Done(Err(other))),
                         };
                         let condition = match &signaled {
@@ -984,9 +1000,15 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
                                 LispVal::Error(Shared::new(crate::ErrorObj {
                                     message: msg.clone(),
                                     data: LispVal::Nil,
+                                    class: None,
                                 }))
                             }
-                            _ => unreachable!("only Signaled and Generic reach here"),
+                            LispError::Native(n) => LispVal::Error(Shared::new(crate::ErrorObj {
+                                message: n.message.clone(),
+                                data: LispVal::Nil,
+                                class: Some(n.class),
+                            })),
+                            _ => unreachable!("only Signaled, Generic and Native reach here"),
                         };
                         for clause_form in &forms[1..] {
                             // Clause shape is checked lazily, when an error was
@@ -1021,7 +1043,7 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
                     SpecialForm::Def => {
                         let args = parts(rest, "DEF")?;
                         if args.len() != 2 && args.len() != 3 {
-                            return Ok(TcoStep::Done(Err(LispError::Generic(
+                            return Ok(TcoStep::Done(Err(crate::argument_count_error(
                                 "def takes two or three arguments".to_string(),
                             ))));
                         }
@@ -1043,7 +1065,7 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
                                         LispVal::String(doc.clone()),
                                     );
                                 } else {
-                                    return Ok(TcoStep::Done(Err(LispError::Generic(
+                                    return Ok(TcoStep::Done(Err(crate::type_error(
                                         "docstring must be a string".to_string(),
                                     ))));
                                 }
@@ -1059,7 +1081,7 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
                             }
                             Ok(TcoStep::Done(Ok(LispVal::Symbol(s.clone()))))
                         } else {
-                            Ok(TcoStep::Done(Err(LispError::Generic(
+                            Ok(TcoStep::Done(Err(crate::type_error(
                                 "def requires a symbol as its first argument".to_string(),
                             ))))
                         }
@@ -1067,7 +1089,7 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
                     SpecialForm::Defdynamic => {
                         let args = parts(rest, "DEFDYNAMIC")?;
                         if args.len() < 2 || args.len() > 3 {
-                            return Ok(TcoStep::Done(Err(LispError::Generic(
+                            return Ok(TcoStep::Done(Err(crate::argument_count_error(
                                 "defdynamic requires 2 or 3 arguments: (defdynamic symbol value [docstring])"
                                     .to_string(),
                             ))));
@@ -1077,7 +1099,7 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
                         let symbol = if let LispVal::Symbol(s) = &args[0] {
                             s
                         } else {
-                            return Ok(TcoStep::Done(Err(LispError::Generic(
+                            return Ok(TcoStep::Done(Err(crate::type_error(
                                 "defdynamic first argument must be a symbol".to_string(),
                             ))));
                         };
@@ -1125,7 +1147,7 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
                                     .plist
                                     .insert("docstring".to_string(), LispVal::String(doc.clone()));
                             } else {
-                                return Ok(TcoStep::Done(Err(LispError::Generic(
+                                return Ok(TcoStep::Done(Err(crate::type_error(
                                     "defdynamic docstring must be a string".to_string(),
                                 ))));
                             }
@@ -1153,7 +1175,7 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
                     SpecialForm::Function => {
                         let args = parts(rest, "FUNCTION")?;
                         if args.len() != 1 {
-                            return Ok(TcoStep::Done(Err(LispError::Generic(
+                            return Ok(TcoStep::Done(Err(crate::argument_count_error(
                                 "FUNCTION takes exactly one argument".to_string(),
                             ))));
                         }
@@ -1203,7 +1225,7 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
                             }
                         }
 
-                        Ok(TcoStep::Done(Err(LispError::Generic(
+                        Ok(TcoStep::Done(Err(crate::type_error(
                             "FUNCTION argument must be a LAMBDA expression or a symbol bound to a function"
                                 .to_string(),
                         ))))
@@ -1211,7 +1233,7 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
                     SpecialForm::Label => {
                         let args = parts(rest, "LABEL")?;
                         if args.len() != 2 {
-                            return Ok(TcoStep::Done(Err(LispError::Generic(
+                            return Ok(TcoStep::Done(Err(crate::argument_count_error(
                                 "LABEL requires a name and an expression".to_string(),
                             ))));
                         }
@@ -1246,7 +1268,7 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
                                             if lambda_sym.borrow().name == "LAMBDA"
                                     )
                             ) {
-                                return Ok(TcoStep::Done(Err(LispError::Generic(
+                                return Ok(TcoStep::Done(Err(crate::type_error(
                                     "LABEL expression must be a LAMBDA expression".to_string(),
                                 ))));
                             }
@@ -1263,7 +1285,7 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
                                 )))),
                             }
                         } else {
-                            Ok(TcoStep::Done(Err(LispError::Generic(
+                            Ok(TcoStep::Done(Err(crate::type_error(
                                 "LABEL name must be a symbol".to_string(),
                             ))))
                         }
@@ -1289,7 +1311,7 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
                         for def in def_list.iter() {
                             let def_pair = parts(def, "DEFINE pair")?;
                             if def_pair.len() != 2 {
-                                return Ok(TcoStep::Done(Err(LispError::Generic(
+                                return Ok(TcoStep::Done(Err(crate::type_error(
                                     "Each definition must be a pair of name and value".to_string(),
                                 ))));
                             }
@@ -1310,7 +1332,7 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
                                 s.borrow_mut().plist.insert("EXPR".to_string(), v);
                                 defined_names.push(LispVal::Symbol(s.clone()));
                             } else {
-                                return Ok(TcoStep::Done(Err(LispError::Generic(
+                                return Ok(TcoStep::Done(Err(crate::type_error(
                                     "Definition name must be a symbol".to_string(),
                                 ))));
                             }
@@ -1323,7 +1345,7 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
                         charge_kernel_fuel_n(DEFINITION_PRICE)?;
                         let args = parts(rest, form_name)?;
                         if args.len() < 3 || args.len() > 4 {
-                            return Ok(TcoStep::Done(Err(LispError::Generic(format!(
+                            return Ok(TcoStep::Done(Err(crate::argument_count_error(format!(
                                 "{} takes three or four arguments",
                                 form_name
                             )))));
@@ -1344,7 +1366,7 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
                                     docstring = Some(LispVal::String(doc.clone()));
                                     body_idx = 3;
                                 } else {
-                                    return Ok(TcoStep::Done(Err(LispError::Generic(
+                                    return Ok(TcoStep::Done(Err(crate::type_error(
                                         "docstring must be a string".to_string(),
                                     ))));
                                 }
@@ -1369,7 +1391,7 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
                             env.set(def_name, func);
                             Ok(TcoStep::Done(Ok(LispVal::Symbol(name_sym.clone()))))
                         } else {
-                            Ok(TcoStep::Done(Err(LispError::Generic(format!(
+                            Ok(TcoStep::Done(Err(crate::type_error(format!(
                                 "{} requires a symbol as its first argument",
                                 form_name
                             )))))
@@ -1382,17 +1404,20 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
                     SpecialForm::WithFuel => {
                         let forms = parts(rest, "WITH-FUEL")?;
                         if forms.is_empty() {
-                            return Ok(TcoStep::Done(Err(LispError::Generic(
+                            return Ok(TcoStep::Done(Err(crate::argument_count_error(
                                 "with-fuel requires a budget and body".to_string(),
                             ))));
                         }
                         let budget = match interp(&forms[0], env) {
                             Ok(LispVal::Number(n)) if n >= 0 => n as u64,
                             Ok(other) => {
-                                return Ok(TcoStep::Done(Err(LispError::Generic(format!(
-                                    "with-fuel: budget must be a non-negative integer, got {}",
-                                    crate::printer::print(&other)
-                                )))));
+                                return Ok(TcoStep::Done(Err(crate::number_error(
+                                    &other,
+                                    format!(
+                                        "with-fuel: budget must be a non-negative integer, got {}",
+                                        crate::printer::print(&other)
+                                    ),
+                                ))));
                             }
                             Err(e) => return Ok(TcoStep::Done(Err(e))),
                         };
@@ -1414,7 +1439,8 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
                         // to code OUTSIDE the fence — converted into the
                         // ordinary catchable condition guest code expects.
                         let result = match result {
-                            Err(LispError::FuelExhausted) => Err(LispError::Generic(
+                            Err(LispError::FuelExhausted) => Err(LispError::native(
+                                crate::ConditionClass::ResourceExhausted,
                                 "fuel exhausted (kernel step budget)".to_string(),
                             )),
                             other => other,
@@ -1424,7 +1450,7 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
                     SpecialForm::WithCapabilities => {
                         let forms = parts(rest, "WITH-CAPABILITIES")?;
                         if forms.is_empty() {
-                            return Ok(TcoStep::Done(Err(LispError::Generic(
+                            return Ok(TcoStep::Done(Err(crate::argument_count_error(
                                 "with-capabilities requires a capability list and body".to_string(),
                             ))));
                         }
@@ -1445,7 +1471,7 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
                                             names.push(sym.borrow().name.clone())
                                         }
                                         other => {
-                                            return Ok(TcoStep::Done(Err(LispError::Generic(
+                                            return Ok(TcoStep::Done(Err(crate::type_error(
                                                 format!(
                                                     "with-capabilities: capabilities must be symbols, got {}",
                                                     crate::printer::print(other)
@@ -1456,7 +1482,7 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
                                     cur = cdr.clone();
                                 }
                                 _ => {
-                                    return Ok(TcoStep::Done(Err(LispError::Generic(
+                                    return Ok(TcoStep::Done(Err(crate::type_error(
                                         "with-capabilities: capability list must be a proper list"
                                             .to_string(),
                                     ))));
@@ -1722,14 +1748,14 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
                                 if *cur == LispVal::Nil {
                                     break;
                                 }
-                                return Ok(TcoStep::Done(Err(LispError::Generic(
+                                return Ok(TcoStep::Done(Err(crate::argument_count_error(
                                     "SETQ requires an even number of arguments".to_string(),
                                 ))));
                             };
                             let var = &cell2.car;
                             let cdr = &cell2.cdr;
                             let LispVal::Cons(cell1) = cdr else {
-                                return Ok(TcoStep::Done(Err(LispError::Generic(
+                                return Ok(TcoStep::Done(Err(crate::argument_count_error(
                                     "SETQ requires an even number of arguments".to_string(),
                                 ))));
                             };
@@ -1752,7 +1778,7 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
                                 }
                                 last_val = v;
                             } else {
-                                return Ok(TcoStep::Done(Err(LispError::Generic(
+                                return Ok(TcoStep::Done(Err(crate::type_error(
                                     "SETQ variable name must be a symbol".to_string(),
                                 ))));
                             }
@@ -1763,7 +1789,7 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
                     SpecialForm::Prog => {
                         let args = parts(rest, "PROG")?;
                         if args.is_empty() {
-                            return Ok(TcoStep::Done(Err(LispError::Generic(
+                            return Ok(TcoStep::Done(Err(crate::argument_count_error(
                                 "PROG requires at least a var list".to_string(),
                             ))));
                         }
@@ -1838,7 +1864,7 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
                     SpecialForm::Return => {
                         let args = parts(rest, "RETURN")?;
                         if args.len() != 1 {
-                            return Ok(TcoStep::Done(Err(LispError::Generic(
+                            return Ok(TcoStep::Done(Err(crate::argument_count_error(
                                 "RETURN takes exactly one argument".to_string(),
                             ))));
                         }
@@ -1848,14 +1874,14 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
                     SpecialForm::Go => {
                         let args = parts(rest, "GO")?;
                         if args.len() != 1 {
-                            return Ok(TcoStep::Done(Err(LispError::Generic(
+                            return Ok(TcoStep::Done(Err(crate::argument_count_error(
                                 "GO takes exactly one argument".to_string(),
                             ))));
                         }
                         if let LispVal::Symbol(s) = &args[0] {
                             Ok(TcoStep::Done(Err(LispError::Go(s.borrow().name.clone()))))
                         } else {
-                            Ok(TcoStep::Done(Err(LispError::Generic(
+                            Ok(TcoStep::Done(Err(crate::type_error(
                                 "GO argument must be a symbol".to_string(),
                             ))))
                         }
@@ -1865,7 +1891,7 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
                     SpecialForm::Let => {
                         let args = parts(rest, "LET")?;
                         if args.len() < 2 {
-                            return Ok(TcoStep::Done(Err(LispError::Generic(
+                            return Ok(TcoStep::Done(Err(crate::argument_count_error(
                                 "let requires a binding list and at least one body form"
                                     .to_string(),
                             ))));
@@ -1896,7 +1922,7 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
                                 }
                                 bound.push((s, interp(arg_expr, env)?));
                             } else {
-                                return Ok(TcoStep::Done(Err(LispError::Generic(
+                                return Ok(TcoStep::Done(Err(crate::type_error(
                                     "let binding name must be a symbol".to_string(),
                                 ))));
                             }
@@ -1929,7 +1955,7 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
                     SpecialForm::LetStar => {
                         let args = parts(rest, "LET*")?;
                         if args.len() < 2 {
-                            return Ok(TcoStep::Done(Err(LispError::Generic(
+                            return Ok(TcoStep::Done(Err(crate::argument_count_error(
                                 "let* requires a binding list and at least one body form"
                                     .to_string(),
                             ))));
@@ -1961,7 +1987,7 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
                                     let_env.set_id(id, v);
                                 }
                             } else {
-                                return Ok(TcoStep::Done(Err(LispError::Generic(
+                                return Ok(TcoStep::Done(Err(crate::type_error(
                                     "let* binding name must be a symbol".to_string(),
                                 ))));
                             }
@@ -1979,7 +2005,7 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
                         // live entirely in the Lisp layer as a let-over-constructor.
                         let args = parts(rest, "MACRO")?;
                         if args.is_empty() {
-                            return Ok(TcoStep::Done(Err(LispError::Generic(
+                            return Ok(TcoStep::Done(Err(crate::argument_count_error(
                                 "macro requires a parameter list".to_string(),
                             ))));
                         }
@@ -1995,7 +2021,7 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
                         // Lisp-layer `fexprlet`.
                         let args = parts(rest, "FEXPR")?;
                         if args.is_empty() {
-                            return Ok(TcoStep::Done(Err(LispError::Generic(
+                            return Ok(TcoStep::Done(Err(crate::argument_count_error(
                                 "fexpr requires a parameter list".to_string(),
                             ))));
                         }
@@ -2011,7 +2037,7 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
                         // env-param receives the caller's environment.
                         let args = parts(rest, "VAU")?;
                         if args.is_empty() {
-                            return Ok(TcoStep::Done(Err(LispError::Generic(
+                            return Ok(TcoStep::Done(Err(crate::argument_count_error(
                                 "vau requires at least a parameter list".to_string(),
                             ))));
                         }
@@ -2034,7 +2060,7 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
                                 }
                             }
                             _ => {
-                                return Ok(TcoStep::Done(Err(LispError::Generic(
+                                return Ok(TcoStep::Done(Err(crate::type_error(
                                     "vau operands parameter must be a symbol or a parameter list"
                                         .to_string(),
                                 ))));
@@ -2059,7 +2085,7 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
                             // resolve to.
                             (name, env.binder_id(s))
                         } else {
-                            return Ok(TcoStep::Done(Err(LispError::Generic(
+                            return Ok(TcoStep::Done(Err(crate::type_error(
                                 "vau operands parameter must be a symbol".to_string(),
                             ))));
                         };
@@ -2073,7 +2099,7 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
                             let name = s.borrow().name.clone();
                             (name, env.binder_id(s))
                         } else {
-                            return Ok(TcoStep::Done(Err(LispError::Generic(
+                            return Ok(TcoStep::Done(Err(crate::type_error(
                                 "vau environment parameter must be a symbol".to_string(),
                             ))));
                         };
@@ -2182,7 +2208,7 @@ fn classic_arglist_param(item: &LispVal) -> Result<StarParam, LispError> {
                 };
                 Ok((s.borrow().name.clone(), ty))
             } else {
-                Err(LispError::Generic(
+                Err(crate::type_error(
                     "defun*: parameter name must be a symbol".to_string(),
                 ))
             }
@@ -2321,7 +2347,7 @@ pub(super) fn eval_defun_star(
     let name_sym = match &items[0] {
         LispVal::Symbol(s) => s.clone(),
         _ => {
-            return Err(LispError::Generic(
+            return Err(crate::type_error(
                 "defun*: name must be a symbol".to_string(),
             ));
         }

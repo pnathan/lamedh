@@ -38,13 +38,13 @@ pub(super) fn apply_parallel(
 
 fn kernel_name_arg(who: &str, args: &[LispVal]) -> Result<String, LispError> {
     if args.len() != 1 {
-        return Err(LispError::Generic(format!(
+        return Err(crate::argument_count_error(format!(
             "{who} requires exactly one argument"
         )));
     }
     match &args[0] {
         LispVal::Symbol(s) => Ok(s.borrow().name.clone()),
-        other => Err(LispError::Generic(format!(
+        other => Err(crate::type_error(format!(
             "{who} requires a symbol, got {}",
             err_val(other)
         ))),
@@ -107,14 +107,14 @@ impl Bulk {
 fn bulk_op(kind: Bulk, args: &[LispVal], env: &Shared<Environment>) -> Result<LispVal, LispError> {
     let who = kind.who();
     if args.len() != 2 && args.len() != 3 {
-        return Err(LispError::Generic(format!(
+        return Err(crate::argument_count_error(format!(
             "{who} requires a kernel, a typed array, and an optional chunk size: ({who} kernel array [chunk-size])"
         )));
     }
     let arr = match &args[1] {
         LispVal::TypedArray(a) => a.clone(),
         other => {
-            return Err(LispError::Generic(format!(
+            return Err(crate::type_error(format!(
                 "{who}: expected a typed array (see TYPED-ARRAY), got {}",
                 err_val(other)
             )));
@@ -124,10 +124,13 @@ fn bulk_op(kind: Bulk, args: &[LispVal], env: &Shared<Environment>) -> Result<Li
         None | Some(LispVal::Nil) => None,
         Some(LispVal::Number(n)) if *n > 0 => Some(*n as usize),
         Some(other) => {
-            return Err(LispError::Generic(format!(
-                "{who}: chunk size must be a positive integer, got {}",
-                err_val(other)
-            )));
+            return Err(crate::number_error(
+                other,
+                format!(
+                    "{who}: chunk size must be a positive integer, got {}",
+                    err_val(other)
+                ),
+            ));
         }
     };
     let kernel = match &args[0] {
@@ -135,7 +138,7 @@ fn bulk_op(kind: Bulk, args: &[LispVal], env: &Shared<Environment>) -> Result<Li
             let name = s.borrow().name.clone();
             let val = env
                 .get(&name)
-                .ok_or_else(|| LispError::Generic(format!("{who}: kernel not found: {name}")))?;
+                .ok_or_else(|| crate::unbound_error(format!("{who}: kernel not found: {name}")))?;
             (Some(name), val)
         }
         other => (None, other.clone()),

@@ -109,12 +109,44 @@ of `expr`'s value; otherwise `expr`'s own value passes through untouched:
 A clause head matches as follows, tested in this order:
 
 - `error`, `condition` or `t` — matches every condition.
+- A **class name** — `type-error`, `arity-error`, `unbound-variable`,
+  `range-error`, `arithmetic-error`, `capability-denied`,
+  `resource-exhausted`, `user-error` — matches any condition of that class
+  (a tag test; nothing is evaluated). Kernel-raised errors carry their
+  class, and `(error-class c)` returns it as a symbol (`()` for an
+  unclassified condition and for a signalled record). The classes:
+
+  | Class | Raised by |
+  |---|---|
+  | `type-error` | applying a non-function, `car`/`cdr` of a non-list, `aref`/`store` of a non-array, wrong argument types |
+  | `arity-error` | a call with the wrong number of arguments |
+  | `unbound-variable` | reading or calling an unbound name |
+  | `range-error` | array/string index out of bounds, `code-char`/`make-char` out of range |
+  | `arithmetic-error` | division by zero, `expt` overflow |
+  | `capability-denied` | an operation whose capability is not granted |
+  | `resource-exhausted` | recursion/stack limit, `with-fuel` budget exhausted |
+  | `user-error` | `(error ...)`, `(make-error ...)` |
+
 - The name of a record type — matches when the condition is a record of
   that brand (so `(error (make-point 1 2))` signals the record itself,
-  and a `point` clause catches it).
+  and a `point` clause catches it; a record type named `type-error` still
+  matches its records — the brand rule decides those, since a signalled
+  record carries no class).
 - The name of a protocol — matches when the condition's type has a clean
-  instance of that protocol (as `implements-p` says).
+  instance of that protocol (as `implements-p` says). An
+  error is looked up by its class, then as `error`, then as `any`, so a class
+  can join a protocol group:
+  `(definstance io-problem ((c capability-denied)) bool t)` makes
+  an `io-problem` clause catch capability denials.
 - Any other head never matches.
+
+```lisp
+(handler-case (car 5) (type-error (e) (error-class e)))
+; => TYPE-ERROR
+
+(handler-case (/ 1 0) (arithmetic-error (e) (error-class e)))
+; => ARITHMETIC-ERROR
+```
 
 If no clause matches, the original error propagates unchanged. An error
 raised inside a chosen handler body is not caught by the remaining

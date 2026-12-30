@@ -111,7 +111,7 @@ fn coerce_regex<'a>(v: &'a LispVal, who: &str) -> Result<CoercedRegex<'a>, LispE
                 .as_any()
                 .downcast_ref::<CompiledRegex>()
                 .ok_or_else(|| {
-                    LispError::Generic(format!(
+                    crate::type_error(format!(
                         "{}: expected a compiled regex or a pattern string, got extension type {}",
                         who.to_uppercase(),
                         ext.type_name()
@@ -125,7 +125,7 @@ fn coerce_regex<'a>(v: &'a LispVal, who: &str) -> Result<CoercedRegex<'a>, LispE
                 who.to_uppercase()
             ))
         }),
-        other => Err(LispError::Generic(format!(
+        other => Err(crate::type_error(format!(
             "{}: expected a compiled regex or a pattern string, got {}",
             who.to_uppercase(),
             err_val(other)
@@ -220,12 +220,12 @@ fn char_index_to_byte(s: &str, char_idx: usize) -> usize {
 fn expect_string(args: &[LispVal], i: usize, who: &str) -> Result<String, LispError> {
     match args.get(i) {
         Some(LispVal::String(s)) => Ok(s.to_string()),
-        Some(other) => Err(LispError::Generic(format!(
+        Some(other) => Err(crate::type_error(format!(
             "{}: expected a string, got {}",
             who.to_uppercase(),
             err_val(other)
         ))),
-        None => Err(LispError::Generic(format!(
+        None => Err(crate::argument_count_error(format!(
             "{who} requires a string argument"
         ))),
     }
@@ -238,11 +238,14 @@ fn optional_start_char(args: &[LispVal], i: usize, who: &str) -> Result<usize, L
     match args.get(i) {
         None | Some(LispVal::Nil) => Ok(0),
         Some(LispVal::Number(n)) if *n >= 0 => Ok(*n as usize),
-        Some(other) => Err(LispError::Generic(format!(
-            "{}: expected a non-negative integer, got {}",
-            who.to_uppercase(),
-            err_val(other)
-        ))),
+        Some(other) => Err(crate::number_error(
+            other,
+            format!(
+                "{}: expected a non-negative integer, got {}",
+                who.to_uppercase(),
+                err_val(other)
+            ),
+        )),
     }
 }
 
@@ -252,11 +255,14 @@ fn optional_limit(args: &[LispVal], i: usize, who: &str) -> Result<Option<usize>
     match args.get(i) {
         None | Some(LispVal::Nil) => Ok(None),
         Some(LispVal::Number(n)) if *n > 0 => Ok(Some(*n as usize)),
-        Some(other) => Err(LispError::Generic(format!(
-            "{}: expected NIL or a positive integer, got {}",
-            who.to_uppercase(),
-            err_val(other)
-        ))),
+        Some(other) => Err(crate::number_error(
+            other,
+            format!(
+                "{}: expected NIL or a positive integer, got {}",
+                who.to_uppercase(),
+                err_val(other)
+            ),
+        )),
     }
 }
 
@@ -282,7 +288,7 @@ pub(super) fn apply_regex_op(
     match op {
         BuiltinFunc::RegexCompile => {
             if args.len() != 1 {
-                return Err(LispError::Generic(
+                return Err(crate::argument_count_error(
                     "regex-compile* requires exactly one argument: pattern".to_string(),
                 ));
             }
@@ -296,7 +302,7 @@ pub(super) fn apply_regex_op(
         }
         BuiltinFunc::RegexP => {
             if args.len() != 1 {
-                return Err(LispError::Generic(
+                return Err(crate::argument_count_error(
                     "regex-p* requires exactly one argument".to_string(),
                 ));
             }
@@ -311,7 +317,7 @@ pub(super) fn apply_regex_op(
         }
         BuiltinFunc::RegexPattern => {
             if args.len() != 1 {
-                return Err(LispError::Generic(
+                return Err(crate::argument_count_error(
                     "regex-pattern* requires exactly one argument".to_string(),
                 ));
             }
@@ -319,7 +325,7 @@ pub(super) fn apply_regex_op(
                 LispVal::Extension(ext) => {
                     let compiled = ext.as_any().downcast_ref::<CompiledRegex>().ok_or_else(
                         || {
-                            LispError::Generic(format!(
+                            crate::type_error(format!(
                                 "REGEX-PATTERN*: expected a compiled regex, got extension type {}",
                                 ext.type_name()
                             ))
@@ -327,7 +333,7 @@ pub(super) fn apply_regex_op(
                     )?;
                     Ok(LispVal::string(compiled.regex.as_str().to_string()))
                 }
-                other => Err(LispError::Generic(format!(
+                other => Err(crate::type_error(format!(
                     "REGEX-PATTERN*: expected a compiled regex, got {}",
                     err_val(other)
                 ))),
@@ -335,7 +341,7 @@ pub(super) fn apply_regex_op(
         }
         BuiltinFunc::RegexEscape => {
             if args.len() != 1 {
-                return Err(LispError::Generic(
+                return Err(crate::argument_count_error(
                     "regex-escape* requires exactly one argument".to_string(),
                 ));
             }
@@ -344,7 +350,7 @@ pub(super) fn apply_regex_op(
         }
         BuiltinFunc::RegexIsMatch => {
             if args.len() != 2 {
-                return Err(LispError::Generic(
+                return Err(crate::argument_count_error(
                     "regex-is-match* requires exactly two arguments: re s".to_string(),
                 ));
             }
@@ -354,7 +360,7 @@ pub(super) fn apply_regex_op(
         }
         BuiltinFunc::RegexFind => {
             if args.len() < 2 || args.len() > 3 {
-                return Err(LispError::Generic(
+                return Err(crate::argument_count_error(
                     "regex-find* requires two or three arguments: re s [start-char]".to_string(),
                 ));
             }
@@ -378,7 +384,7 @@ pub(super) fn apply_regex_op(
         }
         BuiltinFunc::RegexFindAll => {
             if args.len() != 2 {
-                return Err(LispError::Generic(
+                return Err(crate::argument_count_error(
                     "regex-find-all* requires exactly two arguments: re s".to_string(),
                 ));
             }
@@ -400,7 +406,7 @@ pub(super) fn apply_regex_op(
         }
         BuiltinFunc::RegexCaptures => {
             if args.len() != 2 {
-                return Err(LispError::Generic(
+                return Err(crate::argument_count_error(
                     "regex-captures* requires exactly two arguments: re s".to_string(),
                 ));
             }
@@ -427,7 +433,7 @@ pub(super) fn apply_regex_op(
         }
         BuiltinFunc::RegexCapturesNamed => {
             if args.len() != 2 {
-                return Err(LispError::Generic(
+                return Err(crate::argument_count_error(
                     "regex-captures-named* requires exactly two arguments: re s".to_string(),
                 ));
             }
@@ -454,7 +460,7 @@ pub(super) fn apply_regex_op(
         }
         BuiltinFunc::RegexReplace => {
             if args.len() != 3 {
-                return Err(LispError::Generic(
+                return Err(crate::argument_count_error(
                     "regex-replace* requires exactly three arguments: re s replacement".to_string(),
                 ));
             }
@@ -465,7 +471,7 @@ pub(super) fn apply_regex_op(
         }
         BuiltinFunc::RegexReplaceAll => {
             if args.len() != 3 {
-                return Err(LispError::Generic(
+                return Err(crate::argument_count_error(
                     "regex-replace-all* requires exactly three arguments: re s replacement"
                         .to_string(),
                 ));
@@ -477,7 +483,7 @@ pub(super) fn apply_regex_op(
         }
         BuiltinFunc::RegexSplit => {
             if args.len() < 2 || args.len() > 3 {
-                return Err(LispError::Generic(
+                return Err(crate::argument_count_error(
                     "regex-split* requires two or three arguments: re s [limit]".to_string(),
                 ));
             }

@@ -144,6 +144,7 @@ fn records_and_errors_print_unchanged() {
         LispVal::Error(Shared::new(ErrorObj {
             message: "boom".to_string(),
             data,
+            class: None,
         }))
     };
     assert_eq!(print(&err(LispVal::Nil)), "#<error \"boom\">");

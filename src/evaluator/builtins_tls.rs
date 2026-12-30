@@ -102,6 +102,7 @@ fn tls_error(
     LispError::Signaled(Box::new(LispVal::Error(Shared::new(crate::ErrorObj {
         message,
         data,
+        class: None,
     }))))
 }
 
@@ -139,12 +140,12 @@ mod real {
     ) -> Result<&'a Shared<PortObj>, LispError> {
         match args.get(i) {
             Some(LispVal::Port(p)) => Ok(p),
-            Some(other) => Err(LispError::Generic(format!(
+            Some(other) => Err(crate::type_error(format!(
                 "{}: expected a port, got {}",
                 who.to_uppercase(),
                 err_val(other)
             ))),
-            None => Err(LispError::Generic(format!(
+            None => Err(crate::argument_count_error(format!(
                 "{who} requires a port argument"
             ))),
         }
@@ -153,12 +154,12 @@ mod real {
     fn expect_string(args: &[LispVal], i: usize, who: &str) -> Result<String, LispError> {
         match args.get(i) {
             Some(LispVal::String(s)) => Ok(s.to_string()),
-            Some(other) => Err(LispError::Generic(format!(
+            Some(other) => Err(crate::type_error(format!(
                 "{}: expected a string, got {}",
                 who.to_uppercase(),
                 err_val(other)
             ))),
-            None => Err(LispError::Generic(format!(
+            None => Err(crate::argument_count_error(format!(
                 "{who} requires a string argument"
             ))),
         }
@@ -185,7 +186,7 @@ mod real {
                     .map_err(|e| tls_error(env, who, "OTHER", &format!("reading {path:?}: {e}")))
             }
             LispVal::Array(_) => get_char_array_bytes(v, who),
-            other => Err(LispError::Generic(format!(
+            other => Err(crate::type_error(format!(
                 "{}: expected a string path or byte array, got {}",
                 who.to_uppercase(),
                 err_val(other)
@@ -206,7 +207,7 @@ mod real {
                     match car {
                         LispVal::String(s) => out.push(s.as_bytes().to_vec()),
                         other => {
-                            return Err(LispError::Generic(format!(
+                            return Err(crate::type_error(format!(
                                 "{}: ALPN list must contain strings, got {}",
                                 who.to_uppercase(),
                                 err_val(other)
@@ -216,7 +217,7 @@ mod real {
                     cur = (*cdr).clone();
                 }
                 other => {
-                    return Err(LispError::Generic(format!(
+                    return Err(crate::type_error(format!(
                         "{}: expected a proper list of strings for ALPN, got {}",
                         who.to_uppercase(),
                         err_val(other)
@@ -257,7 +258,7 @@ mod real {
                     cur = (*cdr).clone();
                 }
                 other => {
-                    return Err(LispError::Generic(format!(
+                    return Err(crate::type_error(format!(
                         "{}: expected a proper list for extra-roots, got {}",
                         who.to_uppercase(),
                         err_val(other)
@@ -478,7 +479,7 @@ mod real {
             "tls-wrap-client*"
         };
         if args.len() != 4 {
-            return Err(LispError::Generic(format!(
+            return Err(crate::argument_count_error(format!(
                 "{who} requires exactly four arguments: port hostname alpn-list extra-roots-list"
             )));
         }
@@ -537,7 +538,7 @@ mod real {
     fn tls_wrap_server(args: &[LispVal], env: &Shared<Environment>) -> Result<LispVal, LispError> {
         let who = "tls-wrap-server*";
         if args.len() != 4 {
-            return Err(LispError::Generic(format!(
+            return Err(crate::argument_count_error(format!(
                 "{who} requires exactly four arguments: port cert-source key-source alpn-list"
             )));
         }
@@ -605,7 +606,7 @@ mod real {
     ) -> Result<LispVal, LispError> {
         let who = "tls-alpn-protocol*";
         if args.len() != 1 {
-            return Err(LispError::Generic(format!(
+            return Err(crate::argument_count_error(format!(
                 "{who} requires exactly one argument"
             )));
         }
@@ -625,7 +626,7 @@ mod real {
     ) -> Result<LispVal, LispError> {
         let who = "tls-peer-certificates*";
         if args.len() != 1 {
-            return Err(LispError::Generic(format!(
+            return Err(crate::argument_count_error(format!(
                 "{who} requires exactly one argument"
             )));
         }
@@ -651,7 +652,7 @@ mod real {
     ) -> Result<LispVal, LispError> {
         let who = "tls-peer-certificate-summary*";
         if args.len() != 1 {
-            return Err(LispError::Generic(format!(
+            return Err(crate::argument_count_error(format!(
                 "{who} requires exactly one argument"
             )));
         }
@@ -682,7 +683,7 @@ mod real {
     fn tls_sni_hostname(args: &[LispVal], env: &Shared<Environment>) -> Result<LispVal, LispError> {
         let who = "tls-sni-hostname*";
         if args.len() != 1 {
-            return Err(LispError::Generic(format!(
+            return Err(crate::argument_count_error(format!(
                 "{who} requires exactly one argument"
             )));
         }

@@ -15,7 +15,7 @@ pub(super) fn quasiquote_eval(
             {
                 return interp(&c.car, env);
             }
-            return Err(LispError::Generic(
+            return Err(crate::argument_count_error(
                 "unquote takes exactly one argument".to_string(),
             ));
         }
@@ -70,7 +70,7 @@ pub(super) fn append_lists(front: &LispVal, tail: LispVal) -> Result<LispVal, Li
                 cur = cdr;
             }
             other => {
-                return Err(LispError::Generic(format!(
+                return Err(crate::type_error(format!(
                     "UNQUOTE-SPLICING: expected a list argument, got {}",
                     err_val(other)
                 )));

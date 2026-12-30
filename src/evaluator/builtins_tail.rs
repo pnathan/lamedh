@@ -9,7 +9,7 @@ pub(super) fn apply_string_symbol_ops(
     match op {
         BuiltinFunc::Explode => {
             if args.len() != 1 {
-                return Err(LispError::Generic(
+                return Err(crate::argument_count_error(
                     "explode requires exactly one argument".to_string(),
                 ));
             }
@@ -30,7 +30,7 @@ pub(super) fn apply_string_symbol_ops(
                     .map(|c| LispVal::Symbol(env.intern_symbol(&c.to_string())))
                     .collect(),
                 _ => {
-                    return Err(LispError::Generic(format!(
+                    return Err(crate::type_error(format!(
                         "EXPLODE: expected a symbol, string, or number, got {}",
                         err_val(&args[0])
                     )));
@@ -40,7 +40,7 @@ pub(super) fn apply_string_symbol_ops(
         }
         BuiltinFunc::Implode => {
             if args.len() != 1 {
-                return Err(LispError::Generic(
+                return Err(crate::argument_count_error(
                     "implode requires exactly one argument".to_string(),
                 ));
             }
@@ -51,7 +51,7 @@ pub(super) fn apply_string_symbol_ops(
                     LispVal::Symbol(ref s) => result.push_str(&s.borrow().name),
                     LispVal::String(ref s) => result.push_str(s),
                     other => {
-                        return Err(LispError::Generic(format!(
+                        return Err(crate::type_error(format!(
                             "IMPLODE: expected a list of symbols or strings, got {}",
                             err_val(&other)
                         )));
@@ -63,7 +63,7 @@ pub(super) fn apply_string_symbol_ops(
         BuiltinFunc::Maknam => {
             // Same as implode in our implementation
             if args.len() != 1 {
-                return Err(LispError::Generic(
+                return Err(crate::argument_count_error(
                     "maknam requires exactly one argument".to_string(),
                 ));
             }
@@ -74,7 +74,7 @@ pub(super) fn apply_string_symbol_ops(
                     LispVal::Symbol(ref s) => result.push_str(&s.borrow().name),
                     LispVal::String(ref s) => result.push_str(s),
                     other => {
-                        return Err(LispError::Generic(format!(
+                        return Err(crate::type_error(format!(
                             "MAKNAM: expected a list of symbols or strings, got {}",
                             err_val(&other)
                         )));
@@ -85,13 +85,15 @@ pub(super) fn apply_string_symbol_ops(
         }
         BuiltinFunc::Gensym => {
             if !args.is_empty() {
-                return Err(LispError::Generic("gensym takes no arguments".to_string()));
+                return Err(crate::argument_count_error(
+                    "gensym takes no arguments".to_string(),
+                ));
             }
             Ok(LispVal::Symbol(env.gensym()))
         }
         BuiltinFunc::Intern => {
             if args.len() != 1 {
-                return Err(LispError::Generic(
+                return Err(crate::argument_count_error(
                     "intern requires exactly one argument".to_string(),
                 ));
             }
@@ -99,7 +101,7 @@ pub(super) fn apply_string_symbol_ops(
                 LispVal::String(s) => s.to_uppercase(),
                 LispVal::Symbol(s) => s.borrow().name.clone(),
                 _ => {
-                    return Err(LispError::Generic(format!(
+                    return Err(crate::type_error(format!(
                         "INTERN: expected a string or symbol, got {}",
                         err_val(&args[0])
                     )));
@@ -109,7 +111,7 @@ pub(super) fn apply_string_symbol_ops(
         }
         BuiltinFunc::Plist => {
             if args.len() != 1 {
-                return Err(LispError::Generic(
+                return Err(crate::argument_count_error(
                     "plist requires exactly one argument".to_string(),
                 ));
             }
@@ -122,7 +124,7 @@ pub(super) fn apply_string_symbol_ops(
                 }
                 Ok(vec_to_list(result))
             } else {
-                Err(LispError::Generic(format!(
+                Err(crate::type_error(format!(
                     "PLIST: expected a symbol, got {}",
                     err_val(&args[0])
                 )))
@@ -144,7 +146,7 @@ pub(super) fn apply_new_bitwise_ops(
     match op {
         BuiltinFunc::Ash => {
             if args.len() != 2 {
-                return Err(LispError::Generic(
+                return Err(crate::argument_count_error(
                     "ash requires exactly two arguments".to_string(),
                 ));
             }
@@ -177,7 +179,7 @@ pub(super) fn apply_new_bitwise_ops(
                     Ok(LispVal::Number(result))
                 }
             } else {
-                Err(LispError::Generic(format!(
+                Err(crate::type_error(format!(
                     "ASH: expected integer arguments, got {} and {}",
                     err_val(&args[0]),
                     err_val(&args[1])
@@ -186,14 +188,14 @@ pub(super) fn apply_new_bitwise_ops(
         }
         BuiltinFunc::Lognot => {
             if args.len() != 1 {
-                return Err(LispError::Generic(
+                return Err(crate::argument_count_error(
                     "lognot requires exactly one argument".to_string(),
                 ));
             }
             if let LispVal::Number(n) = &args[0] {
                 Ok(LispVal::Number(!n))
             } else {
-                Err(LispError::Generic(format!(
+                Err(crate::type_error(format!(
                     "LOGNOT: expected an integer argument, got {}",
                     err_val(&args[0])
                 )))
@@ -201,7 +203,7 @@ pub(super) fn apply_new_bitwise_ops(
         }
         BuiltinFunc::Rot => {
             if args.len() != 2 {
-                return Err(LispError::Generic(
+                return Err(crate::argument_count_error(
                     "rot requires exactly two arguments".to_string(),
                 ));
             }
@@ -210,7 +212,7 @@ pub(super) fn apply_new_bitwise_ops(
                 let count = count.rem_euclid(64) as u32;
                 Ok(LispVal::Number(((*n as u64).rotate_left(count)) as i64))
             } else {
-                Err(LispError::Generic(format!(
+                Err(crate::type_error(format!(
                     "ROT: expected integer arguments, got {} and {}",
                     err_val(&args[0]),
                     err_val(&args[1])
@@ -231,7 +233,7 @@ pub(super) fn apply_plist_op(
     match op {
         BuiltinFunc::Remprop => {
             if args.len() != 2 {
-                return Err(LispError::Generic(
+                return Err(crate::argument_count_error(
                     "remprop requires exactly two arguments".to_string(),
                 ));
             }
@@ -239,7 +241,7 @@ pub(super) fn apply_plist_op(
                 LispVal::String(s) => (**s).clone(),
                 LispVal::Symbol(s) => s.borrow().name.clone(),
                 _ => {
-                    return Err(LispError::Generic(format!(
+                    return Err(crate::type_error(format!(
                         "REMPROP: expected a symbol or string as its second argument, got {}",
                         err_val(&args[1])
                     )));
@@ -253,7 +255,7 @@ pub(super) fn apply_plist_op(
                     Ok(LispVal::Nil)
                 }
             } else {
-                Err(LispError::Generic(format!(
+                Err(crate::type_error(format!(
                     "REMPROP: expected a symbol as its first argument, got {}",
                     err_val(&args[0])
                 )))
@@ -261,7 +263,7 @@ pub(super) fn apply_plist_op(
         }
         BuiltinFunc::Deflist => {
             if args.len() != 2 {
-                return Err(LispError::Generic(
+                return Err(crate::argument_count_error(
                     "deflist requires exactly two arguments".to_string(),
                 ));
             }
@@ -270,7 +272,7 @@ pub(super) fn apply_plist_op(
                 LispVal::String(s) => (**s).clone(),
                 LispVal::Symbol(s) => s.borrow().name.clone(),
                 _ => {
-                    return Err(LispError::Generic(format!(
+                    return Err(crate::type_error(format!(
                         "DEFLIST: expected a symbol or string as its second argument, got {}",
                         err_val(&args[1])
                     )));

@@ -9,7 +9,7 @@ pub(super) fn apply_introspection(
     match op {
         BuiltinFunc::Describe => {
             if args.len() != 1 {
-                return Err(LispError::Generic(
+                return Err(crate::argument_count_error(
                     "describe requires exactly one argument".to_string(),
                 ));
             }
@@ -19,7 +19,7 @@ pub(super) fn apply_introspection(
         }
         BuiltinFunc::SeeSource => {
             if args.is_empty() || args.len() > 2 {
-                return Err(LispError::Generic(
+                return Err(crate::argument_count_error(
                     "see-source takes one or two arguments".to_string(),
                 ));
             }
@@ -37,14 +37,14 @@ pub(super) fn apply_introspection(
         }
         BuiltinFunc::SeeType => {
             if args.len() != 1 {
-                return Err(LispError::Generic(
+                return Err(crate::argument_count_error(
                     "see-type requires exactly one argument".to_string(),
                 ));
             }
             let name = match &args[0] {
                 LispVal::Symbol(s) => s.borrow().name.clone(),
                 other => {
-                    return Err(LispError::Generic(format!(
+                    return Err(crate::type_error(format!(
                         "see-type requires a symbol, got {}",
                         err_val(other)
                     )));
@@ -54,14 +54,14 @@ pub(super) fn apply_introspection(
         }
         BuiltinFunc::ExplainCompile => {
             if args.len() != 1 {
-                return Err(LispError::Generic(
+                return Err(crate::argument_count_error(
                     "explain-compile requires exactly one argument".to_string(),
                 ));
             }
             let name = match &args[0] {
                 LispVal::Symbol(s) => s.borrow().name.clone(),
                 other => {
-                    return Err(LispError::Generic(format!(
+                    return Err(crate::type_error(format!(
                         "explain-compile requires a symbol, got {}",
                         err_val(other)
                     )));
@@ -71,14 +71,14 @@ pub(super) fn apply_introspection(
         }
         BuiltinFunc::Signature => {
             if args.len() != 1 {
-                return Err(LispError::Generic(
+                return Err(crate::argument_count_error(
                     "signature requires exactly one argument".to_string(),
                 ));
             }
             let name = match &args[0] {
                 LispVal::Symbol(s) => s.borrow().name.clone(),
                 other => {
-                    return Err(LispError::Generic(format!(
+                    return Err(crate::type_error(format!(
                         "signature requires a symbol, got {}",
                         err_val(other)
                     )));
@@ -88,14 +88,14 @@ pub(super) fn apply_introspection(
         }
         BuiltinFunc::CompiledP => {
             if args.len() != 1 {
-                return Err(LispError::Generic(
+                return Err(crate::argument_count_error(
                     "compiled-p requires exactly one argument".to_string(),
                 ));
             }
             let name = match &args[0] {
                 LispVal::Symbol(s) => s.borrow().name.clone(),
                 other => {
-                    return Err(LispError::Generic(format!(
+                    return Err(crate::type_error(format!(
                         "compiled-p requires a symbol, got {}",
                         err_val(other)
                     )));
@@ -105,14 +105,14 @@ pub(super) fn apply_introspection(
         }
         BuiltinFunc::WhyNotTyped => {
             if args.len() != 1 {
-                return Err(LispError::Generic(
+                return Err(crate::argument_count_error(
                     "why-not-typed requires exactly one argument".to_string(),
                 ));
             }
             let name = match &args[0] {
                 LispVal::Symbol(s) => s.borrow().name.clone(),
                 other => {
-                    return Err(LispError::Generic(format!(
+                    return Err(crate::type_error(format!(
                         "why-not-typed requires a symbol, got {}",
                         err_val(other)
                     )));
@@ -124,14 +124,14 @@ pub(super) fn apply_introspection(
             // (read-string "text") — parse TEXT and return the list of forms it
             // contains. Pure (no I/O): the inverse of PRINC-TO-STRING for code.
             if args.len() != 1 {
-                return Err(LispError::Generic(
+                return Err(crate::argument_count_error(
                     "read-string requires exactly one argument".to_string(),
                 ));
             }
             let text = match &args[0] {
                 LispVal::String(s) => s.clone(),
                 other => {
-                    return Err(LispError::Generic(format!(
+                    return Err(crate::type_error(format!(
                         "read-string requires a string, got {}",
                         err_val(other)
                     )));
@@ -147,14 +147,14 @@ pub(super) fn apply_introspection(
             // an axiom the checker will trust at call sites; the caller is
             // responsible for keeping the implementation in lockstep.
             if args.len() != 2 {
-                return Err(LispError::Generic(
+                return Err(crate::argument_count_error(
                     "declare-type! requires a symbol and a type form".to_string(),
                 ));
             }
             let name = match &args[0] {
                 LispVal::Symbol(s) => s.borrow().name.clone(),
                 other => {
-                    return Err(LispError::Generic(format!(
+                    return Err(crate::type_error(format!(
                         "declare-type! requires a symbol, got {}",
                         err_val(other)
                     )));
@@ -171,14 +171,14 @@ pub(super) fn apply_introspection(
         }
         BuiltinFunc::Disassemble => {
             if args.len() != 1 {
-                return Err(LispError::Generic(
+                return Err(crate::argument_count_error(
                     "disassemble requires exactly one argument".to_string(),
                 ));
             }
             let name = match &args[0] {
                 LispVal::Symbol(s) => s.borrow().name.clone(),
                 other => {
-                    return Err(LispError::Generic(format!(
+                    return Err(crate::type_error(format!(
                         "disassemble requires a symbol, got {}",
                         err_val(other)
                     )));

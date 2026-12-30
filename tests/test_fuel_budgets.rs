@@ -207,10 +207,10 @@ mod children {
                 &env,
                 &format!("(channel-recv (spawn-thread \"{LOOP}\" nil 5000))"),
             );
-            // The 2 conses and 2 blocks of `(:ERROR "fuel exhausted ...")`.
+            // The 3 conses and 2 blocks of `(:ERROR "fuel exhausted ..." RESOURCE-EXHAUSTED)`.
             assert_eq!(
                 spent,
-                lost - 2 - 2 - 2,
+                lost - 3 - 2 - 2,
                 "an exhausted child returns nothing"
             );
         });
