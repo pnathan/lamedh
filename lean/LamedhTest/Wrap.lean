@@ -195,7 +195,7 @@ theorem unwrap_run (s : Store) (f u : Value) (s₁ : Store)
 
 /-- When `wrapValue` gives nothing, the primitive signals an error. -/
 theorem wrap_run_none (s : Store) (view : EnvView) (v : Value)
-    (h : wrapValue s view v = none) : ∃ m, (wrapOut s view v).run s = raise m s := by
+    (h : wrapValue s view v = none) : ∃ m c, (wrapOut s view v).run s = raise m s c := by
   unfold wrapValue at h
   unfold wrapOut
   cases v with
@@ -204,10 +204,10 @@ theorem wrap_run_none (s : Store) (view : EnvView) (v : Value)
     split at h <;> rename_i hc <;> simp only [hc]
     · split at h <;> rename_i ha
       · cases h
-      · rw [ite_eq_right ha]; exact ⟨_, rfl⟩
+      · rw [ite_eq_right ha]; exact ⟨_, _, rfl⟩
     · cases h
-    · exact ⟨_, rfl⟩
-  | _ => exact ⟨_, rfl⟩
+    · exact ⟨_, _, rfl⟩
+  | _ => exact ⟨_, _, rfl⟩
 
 /-! ## Proofs of the laws (T3, #924)
 

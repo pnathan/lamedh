@@ -67,10 +67,10 @@ def Value.t : Value := .sym "T"
 
 def Value.ofBool (b : Bool) : Value := if b then .t else .nil
 
-/-- Signal a native error: a condition with message `msg` and `NIL` data
-(KERNEL Part VIII). -/
-def raise (msg : String) (s : Store) : Outcome :=
-  let (c, s₁) := s.alloc (.condition msg .nil)
+/-- Signal a native error: a condition with message `msg`, `NIL` data and a
+class (KERNEL Part VIII). -/
+def raise (msg : String) (s : Store) (cls : ErrorClass := .none) : Outcome :=
+  let (c, s₁) := s.alloc (.condition msg .nil cls)
   .err (.loc c) s₁
 
 /-! ## Equality
@@ -151,7 +151,7 @@ def valueEq : Nat → Store → Value → Value → Bool
             | none => false
         | some (.wrapped x), some (.wrapped y) => valueEq n s x y
         | some (.unwrapped x), some (.unwrapped y) => valueEq n s x y
-        | some (.condition m₁ d₁), some (.condition m₂ d₂) => m₁ == m₂ && valueEq n s d₁ d₂
+        | some (.condition m₁ d₁ _), some (.condition m₂ d₂ _) => m₁ == m₂ && valueEq n s d₁ d₂
         | some (.record b₁ vs₁), some (.record b₂ vs₂) =>
           b₁ == b₂ && vs₁.length == vs₂.length &&
             (vs₁.zip vs₂).all fun p => valueEq n s p.1 p.2
@@ -252,8 +252,8 @@ def lessChain (args : List Value) (s : Store) : Outcome :=
   | a :: b :: rest =>
     match chainFrom .lt a (b :: rest) with
     | .ok r => .ok (.ofBool r) s
-    | .error p => raise s!"LESSP: expected a number, got {errVal s (badOf p)}" s
-  | _ => raise "lessp requires at least 2 args" s
+    | .error p => raise s!"LESSP: expected a number, got {errVal s (badOf p)}" s .type
+  | _ => raise "lessp requires at least 2 args" s .arity
 
 /-- `=`: two operands that fail say `=: expected numeric arguments, got X
 and Y`; longer chains, and a pair with a float, name the failing pair's first bad operand. -/
@@ -265,10 +265,10 @@ def numEqChain (args : List Value) (s : Store) : Outcome :=
     | .error p =>
       match rest with
       | [] =>
-        if isFloat p.1 || isFloat p.2 || isFloat32 p.1 || isFloat32 p.2 then raise s!"=: expected a number, got {errVal s (badOf p)}" s
-        else raise s!"=: expected numeric arguments, got {errVal s p.1} and {errVal s p.2}" s
-      | _ => raise s!"=: expected a number, got {errVal s (badOf p)}" s
-  | _ => raise "= requires at least two arguments" s
+        if isFloat p.1 || isFloat p.2 || isFloat32 p.1 || isFloat32 p.2 then raise s!"=: expected a number, got {errVal s (badOf p)}" s .type
+        else raise s!"=: expected numeric arguments, got {errVal s p.1} and {errVal s p.2}" s .type
+      | _ => raise s!"=: expected a number, got {errVal s (badOf p)}" s .type
+  | _ => raise "= requires at least two arguments" s .arity
 
 /-- Does the step `op x y` overflow? Its exact result `exact x y`, over
 `Int`, is not the signed value of the wrapped result. -/
@@ -285,7 +285,7 @@ def arithFold (name : String) (op : BitVec 64 → BitVec 64 → BitVec 64)
   | .int x :: vs, s =>
     let s₁ := if stepOverflows op exact acc x then s.setFlag "OVERFLOW" else s
     arithFold name op exact (op acc x) vs s₁
-  | v :: _, s => raise s!"{name}: expected a number, got {errVal s v}" s
+  | v :: _, s => raise s!"{name}: expected a number, got {errVal s v}" s .type
 
 /-- A character as its code; any other value as it is. -/
 def uncharacter : Value → Value
@@ -350,22 +350,22 @@ def arith (name : String) (k : List (BitVec 64) → BitVec 64)
   if args.any isFloat then
     match toFloats args with
     | .ok xs => .ok (.float (k xs)) s
-    | .error v => raise s!"{name}: expected a number, got {errVal s v}" s
+    | .error v => raise s!"{name}: expected a number, got {errVal s v}" s .type
   else if args.any isFloat32 then
     match toFloats32 args with
     | .ok xs => .ok (.float32 (k32 xs)) s
-    | .error v => raise s!"{name}: expected a number, got {errVal s v}" s
+    | .error v => raise s!"{name}: expected a number, got {errVal s v}" s .type
   else i (args.map uncharacter) s
 
 /-- `(- a b ...)` on integers. -/
 def subInts (args : List Value) (s : Store) : Outcome :=
   match args with
-  | [] => raise "- requires at least one argument" s
+  | [] => raise "- requires at least one argument" s .arity
   | [.int x] =>
     let s₁ := if stepOverflows (· - ·) (· - ·) 0 x then s.setFlag "OVERFLOW" else s
     .ok (.int (0 - x)) s₁
   | .int x :: vs => arithFold "-" (· - ·) (· - ·) x vs s
-  | v :: _ => raise s!"-: expected a number, got {errVal s v}" s
+  | v :: _ => raise s!"-: expected a number, got {errVal s v}" s .type
 
 /-- `(- a b ...)` on floats. -/
 def subFloats : List (BitVec 64) → BitVec 64
@@ -397,8 +397,8 @@ def flagOp (lower upper : String) (k : Store → String → Outcome)
   | [v] =>
     match flagName upper s v with
     | .ok f => k s f
-    | .error m => raise m s
-  | _ => raise s!"{lower} requires exactly one argument" s
+    | .error m => raise m s .type
+  | _ => raise s!"{lower} requires exactly one argument" s .arity
 
 /-- `car` or `cdr` of one argument: `NIL` of `NIL`, the field of a cons,
 an error otherwise. `lower` names the primitive in the arity text, `upper`
@@ -412,9 +412,9 @@ def carCdr (lower upper : String) (pick : Value → Value → Value)
     | .loc n =>
       match s.cells n with
       | some (.cons a d) => .ok (pick a d) s
-      | _ => raise s!"{upper}: expected a list, got {errVal s v}" s
-    | _ => raise s!"{upper}: expected a list, got {errVal s v}" s
-  | _ => raise s!"{lower} requires exactly one argument" s
+      | _ => raise s!"{upper}: expected a list, got {errVal s v}" s .type
+    | _ => raise s!"{upper}: expected a list, got {errVal s v}" s .type
+  | _ => raise s!"{lower} requires exactly one argument" s .arity
 
 /-- Is `v` a condition in `s`? -/
 def isCondition (s : Store) : Value → Bool
@@ -466,7 +466,7 @@ inductive KOut where
   | newTable : List (Value × Value) → KOut
   | newStr : String → KOut
   | newRecord : String → List Value → KOut
-  | newCondition : String → Value → KOut
+  | newCondition : String → Value → ErrorClass → KOut
   /-- Allocate the applicative of an operative, or the operative of an
   applicative (`wrap`, `unwrap`). -/
   | newWrapped : Value → KOut
@@ -501,7 +501,7 @@ inductive KOut where
   /-- Put back a budget that was set aside, and return `NIL`. -/
   | budgetLeave : Budget → KOut
   /-- Signal an error. -/
-  | fail : String → KOut
+  | fail (message : String) (cls : ErrorClass := .none) : KOut
 
 /-- Replace the cell at `l`. Every other location, and `nextFree`, is
 unchanged, and so is the capability mask. -/
@@ -690,7 +690,7 @@ def KOut.run (r : KOut) (s : Store) : Outcome :=
   | .newTable t => let (l, s₁) := s.alloc (.table t); .ok (.loc l) s₁
   | .newStr x => let (l, s₁) := s.alloc (.str x); .ok (.loc l) s₁
   | .newRecord b vs => let (l, s₁) := s.alloc (.record b vs); .ok (.loc l) s₁
-  | .newCondition m d => let (l, s₁) := s.alloc (.condition m d); .ok (.loc l) s₁
+  | .newCondition m d c => let (l, s₁) := s.alloc (.condition m d c); .ok (.loc l) s₁
   | .newWrapped v => let (l, s₁) := s.alloc (.wrapped v); .ok (.loc l) s₁
   | .newUnwrapped v => let (l, s₁) := s.alloc (.unwrapped v); .ok (.loc l) s₁
   | .renamed l x =>
@@ -727,7 +727,7 @@ def KOut.run (r : KOut) (s : Store) : Outcome :=
     let (l, s₁) := s.alloc (.array .any b.fields.toArray)
     .ok (.loc l) (s₁.withBudget (b.aside n (.loc l)))
   | .budgetLeave b => .ok .nil (s.withBudget b)
-  | .fail m => raise m s
+  | .fail m c => raise m s c
 
 /-- The text of a string value. -/
 def strOf (s : Store) : Value → Option String
@@ -807,19 +807,19 @@ def KOut.ofInt (i : Int) : KOut :=
 def int2 (name kind : String) (s : Store) (k : BitVec 64 → BitVec 64 → KOut) :
     List Value → KOut
   | [.int x, .int y] => k x y
-  | [x, y] => .fail s!"{name}: expected {kind}, got {errVal s x} and {errVal s y}"
-  | _ => .fail s!"{name.map Char.toLower} requires exactly two arguments"
+  | [x, y] => .fail s!"{name}: expected {kind}, got {errVal s x} and {errVal s y}" .type
+  | _ => .fail s!"{name.map Char.toLower} requires exactly two arguments" .arity
 
 /-- An integer division; `f` is the exact operation. -/
 def division (name kind : String) (s : Store) (f : Int → Int → Int) : List Value → KOut :=
-  int2 name kind s fun x y => if y = 0 then .fail "Division by zero" else .ofInt (f x.toInt y.toInt)
+  int2 name kind s fun x y => if y = 0 then .fail "Division by zero" .arithmetic else .ofInt (f x.toInt y.toInt)
 
 /-- A bitwise fold. -/
 def bitFold (name : String) (s : Store) (op : BitVec 64 → BitVec 64 → BitVec 64)
     (acc : BitVec 64) : List Value → KOut
   | [] => .val (.int acc)
   | .int x :: vs => bitFold name s op (op acc x) vs
-  | v :: _ => .fail s!"{name}: expected integer arguments, got {errVal s v}"
+  | v :: _ => .fail s!"{name}: expected integer arguments, got {errVal s v}" .type
 
 /-- `(ash x k)`: `x * 2^k` for `k ≥ 0`, exact value wrapped; the arithmetic
 right shift otherwise. A shift of 64 or more is computed at 64, which has
@@ -833,22 +833,22 @@ def ashOut (x k : BitVec 64) : KOut :=
 its length, and the bounds are compared after that. -/
 def substringOut (s : Store) (str start : Value) (stop : Option Value) : KOut :=
   match strOf s str with
-  | none => .fail s!"SUBSTRING: expected a string, got {errVal s str}"
+  | none => .fail s!"SUBSTRING: expected a string, got {errVal s str}" .type
   | some x =>
     match start with
     | .int a =>
       if a.toInt < 0 then
-        .fail s!"SUBSTRING: start must be a non-negative integer, got {errVal s start}"
+        .fail s!"SUBSTRING: start must be a non-negative integer, got {errVal s start}" (numberClass start)
       else
         match stop with
         | none => .newStr (String.ofList (x.toList.drop a.toNat))
         | some (.int b) =>
           if b.toInt < 0 then
-            .fail s!"SUBSTRING: end must be a non-negative integer, got {errVal s (.int b)}"
-          else if min b.toNat x.length < min a.toNat x.length then .fail "substring start must not exceed end"
+            .fail s!"SUBSTRING: end must be a non-negative integer, got {errVal s (.int b)}" (numberClass (.int b))
+          else if min b.toNat x.length < min a.toNat x.length then .fail "substring start must not exceed end" .range
           else .newStr (String.ofList ((x.toList.drop a.toNat).take (b.toNat - a.toNat)))
-        | some v => .fail s!"SUBSTRING: end must be a non-negative integer, got {errVal s v}"
-    | v => .fail s!"SUBSTRING: start must be a non-negative integer, got {errVal s v}"
+        | some v => .fail s!"SUBSTRING: end must be a non-negative integer, got {errVal s v}" (numberClass v)
+    | v => .fail s!"SUBSTRING: start must be a non-negative integer, got {errVal s v}" (numberClass v)
 
 /-- What a cell of an array of type `t` holds after `v` is stored: a float
 array takes an integer and converts it. `none` if it does not take `v`. -/
@@ -866,7 +866,7 @@ def elemOf : ElemTy → Value → Option Value
 /-- `(wrap v)` under `view`: `v`'s own applicative when `v` was unwrapped, else
 a new applicative over the operative `v`, if the view admits it. -/
 def wrapOut (s : Store) (view : EnvView) (v : Value) : KOut :=
-  let no := KOut.fail s!"WRAP: expected an operative, got {errVal s v}"
+  let no := KOut.fail s!"WRAP: expected an operative, got {errVal s v}" .type
   match v with
   | .loc l =>
     match s.cells l with
@@ -881,7 +881,7 @@ def wrapOut (s : Store) (view : EnvView) (v : Value) : KOut :=
 /-- `(unwrap f)`: the operative `f` was made of, or a new one that applies the
 closure or primitive `f` to its operands as they are. -/
 def unwrapOut (s : Store) (f : Value) : KOut :=
-  let no := KOut.fail s!"UNWRAP: expected an applicative, got {errVal s f}"
+  let no := KOut.fail s!"UNWRAP: expected an applicative, got {errVal s f}" .type
   match f with
   | .loc l =>
     match s.cells l with
@@ -959,7 +959,7 @@ def treeLoop (s : Store) (limit : Nat) (tree : Bool) :
         | some (.str x) => treeLoop s limit tree k todo inside (n + blocks x.utf8ByteSize)
         | some (.record _ vs) =>
           treeLoop s limit tree k (vs.map .inl ++ todo) inside (n + vs.length)
-        | some (.condition m d) =>
+        | some (.condition m d _) =>
           treeLoop s limit tree k (.inl d :: todo) inside (n + 2 + blocks m.utf8ByteSize)
         | some (.array t vs) =>
           if !tree || inside.contains l then treeLoop s limit tree k todo inside n
@@ -1016,7 +1016,7 @@ def compareLoop (s : Store) (limit : Nat) : Nat → List (Bool × Value × Value
           else if x ≠ y then n
           else if vs.length ≠ ws.length then n + 1
           else compareLoop s limit k ((vs.zip ws).map (fun p => (true, p.1, p.2)) ++ todo) (n + 1)
-        | some (.condition x d), some (.condition y e) =>
+        | some (.condition x d _), some (.condition y e _) =>
           if l = m then compareLoop s limit k todo n
           else if x.utf8ByteSize ≠ y.utf8ByteSize then n + 1
           else
@@ -1122,7 +1122,7 @@ def KPrim.out (p : KPrim) (args : List Value) (s : Store) : KOut :=
   let one (name : String) (k : Value → KOut) : KOut :=
     match args with
     | [v] => k v
-    | _ => .fail s!"{name} requires exactly one argument"
+    | _ => .fail s!"{name} requires exactly one argument" .arity
   match p with
   | .intern =>
     one "intern" fun v =>
@@ -1131,7 +1131,7 @@ def KPrim.out (p : KPrim) (args : List Value) (s : Store) : KOut :=
       | _, some x =>
         -- `(intern "nil")` is a symbol, not the empty list, as in the reference.
         .val (.sym (Datum.upperString x))
-      | _, none => .fail s!"INTERN: expected a string or symbol, got {errVal s v}"
+      | _, none => .fail s!"INTERN: expected a string or symbol, got {errVal s v}" .type
   | .kindOf => one "$kind-of" fun v => .val (.sym (Lamedh.kindOf s v))
   | .wrap =>
     match args with
@@ -1145,11 +1145,11 @@ def KPrim.out (p : KPrim) (args : List Value) (s : Store) : KOut :=
     | [form, names, env, root, shapes, skin] =>
       let (cs, v) := Scan.run s form names env root shapes skin
       .code cs v
-    | _ => .fail "$scan takes 6 arguments"
+    | _ => .fail "$scan takes 6 arguments" .arity
   | .late =>
     match args with
     | [.sym x, v, root] => .val (.ofBool (isMacro s v && Scan.valueIn s x root == some v))
-    | _ => .fail "$late-p takes 3 arguments"
+    | _ => .fail "$late-p takes 3 arguments" .arity
   | .takesForms =>
     one "$takes-forms-p" fun v => .val (.ofBool (Scan.isOperative s v))
   | .operator =>
@@ -1162,19 +1162,19 @@ def KPrim.out (p : KPrim) (args : List Value) (s : Store) : KOut :=
           if o == ParamTree.hidden then .renamed l (o ++ x) else .val (.loc l)
         | _ => .val (.loc l)
       | some v => .val v
-      | none => .fail s!"unbound variable: {symbolText x}"
-    | _ => .fail "$operator takes a symbol and an environment"
+      | none => .fail s!"unbound variable: {symbolText x}" .unbound
+    | _ => .fail "$operator takes a symbol and an environment" .arity
   | .matchOperands =>
     match args with
     | [t, .loc l] =>
       match ParamTree.matchFrame s t l with
       | .ok vs => .newArray .any vs.toArray
-      | .error m => .fail m
-    | _ => .fail "$match-operands takes a tree and an environment"
+      | .error (m, c) => .fail m c
+    | _ => .fail "$match-operands takes a tree and an environment" .arity
   | .atomEqual =>
     match args with
     | [a, b] => .val (.ofBool (atomValueEq s a b))
-    | _ => .fail "$atom-equal requires exactly two arguments"
+    | _ => .fail "$atom-equal requires exactly two arguments" .arity
   | .source =>
     one "$source" fun v => let (cs, r) := sourceForm s v; .code cs r
   | .operandsTree =>
@@ -1186,31 +1186,31 @@ def KPrim.out (p : KPrim) (args : List Value) (s : Store) : KOut :=
         | some d => .datum d
         | none => .fail "$operands-tree: not an operative with a parameter tree"
       | _ => .fail "$operands-tree: not an operative with a parameter tree"
-    | _ => .fail "$operands-tree takes an operative"
+    | _ => .fail "$operands-tree takes an operative" .arity
   | .concat =>
     match args.find? (fun v => (strOf s v).isNone) with
-    | some v => .fail s!"CONCAT: expected strings, got {errVal s v}"
+    | some v => .fail s!"CONCAT: expected strings, got {errVal s v}" .type
     | none => .newStr (String.join (args.filterMap (strOf s)))
   | .substring =>
     match args with
     | [x, a] => substringOut s x a none
     | [x, a, b] => substringOut s x a (some b)
-    | _ => .fail "substring takes 2 or 3 arguments: (substring s start [end])"
+    | _ => .fail "substring takes 2 or 3 arguments: (substring s start [end])" .arity
   | .stringLength =>
     one "string-length*" fun v =>
       match strOf s v with
       | some x => .val (.int (BitVec.ofNat 64 x.length))
-      | none => .fail s!"STRING-LENGTH*: expected a string, got {errVal s v}"
+      | none => .fail s!"STRING-LENGTH*: expected a string, got {errVal s v}" .type
   | .stringCodes =>
     one "string->codes" fun v =>
       match strOf s v with
       | some x => .list (x.toList.map fun c => .int (BitVec.ofNat 64 c.toNat))
-      | none => .fail s!"STRING->CODES: expected a string, got {errVal s v}"
+      | none => .fail s!"STRING->CODES: expected a string, got {errVal s v}" .type
   | .codesString =>
     one "codes->string" fun v =>
       match charsOf s (s.nextFree + 1) v with
       | some cs => .newStr (String.ofList cs)
-      | none => .fail s!"CODES->STRING: expected a list of code points, got {errVal s v}"
+      | none => .fail s!"CODES->STRING: expected a list of code points, got {errVal s v}" .type
   | .princText => one "princ-to-string" fun v => if (strOf s v).isSome then .val v else .newStr (messageText s v)
   | .prin1Text => one "prin1-to-string" fun v => .newStr (prin1 s v)
   | .quotient =>
@@ -1221,10 +1221,10 @@ def KPrim.out (p : KPrim) (args : List Value) (s : Store) : KOut :=
       if !isFloat a && !isFloat b && (isFloat32 a || isFloat32 b) then
         match toFloat32 a, toFloat32 b with
         | some x, some y => .val (.float32 (F32.div x y))
-        | _, _ => .fail "/: expected a number"
+        | _, _ => .fail "/: expected a number" .type
       else .val (.float (F64.div x y))
-    | [_, _], .error v => .fail s!"/: expected a number, got {errVal s v}"
-    | _, _ => .fail "/ requires exactly two arguments"
+    | [_, _], .error v => .fail s!"/: expected a number, got {errVal s v}" .type
+    | _, _ => .fail "/ requires exactly two arguments" .arity
   | .mod => division "MOD" "integer arguments" s Int.emod args
   | .remainder =>
     -- The reference sets the flag for the one quotient that overflows.
@@ -1238,8 +1238,8 @@ def KPrim.out (p : KPrim) (args : List Value) (s : Store) : KOut :=
     | a :: b :: rest =>
       match chainFrom .gt a (b :: rest) with
       | .ok r => .val (.ofBool r)
-      | .error q => .fail s!"GREATERP: expected a number, got {errVal s (badOf q)}"
-    | _ => .fail "greaterp requires at least 2 args"
+      | .error q => .fail s!"GREATERP: expected a number, got {errVal s (badOf q)}" .type
+    | _ => .fail "greaterp requires at least 2 args" .arity
   | .logand => bitFold "LOGAND" s (· &&& ·) (BitVec.allOnes 64) args
   | .logior => bitFold "LOGIOR" s (· ||| ·) 0 args
   | .logxor => bitFold "LOGXOR" s (· ^^^ ·) 0 args
@@ -1247,23 +1247,23 @@ def KPrim.out (p : KPrim) (args : List Value) (s : Store) : KOut :=
   | .makeTable =>
     match args with
     | [] => .newTable []
-    | _ => .fail "make-hash-table takes no arguments"
+    | _ => .fail "make-hash-table takes no arguments" .arity
   | .gethash =>
     match args with
     | [h, key] =>
       match tableOf s h with
       | some (_, t) => .val ((tableGet s key t).getD .nil)
       | none =>
-        .fail s!"GETHASH: first argument must be the hash table (collection first), got {errVal s h}"
-    | _ => .fail "gethash takes exactly two arguments: table key"
+        .fail s!"GETHASH: first argument must be the hash table (collection first), got {errVal s h}" .type
+    | _ => .fail "gethash takes exactly two arguments: table key" .arity
   | .sethash =>
     match args with
     | [h, key, v] =>
       match tableOf s h with
       | some (l, t) => .setTable l (tablePut s key v t) .t
       | none =>
-        .fail s!"SETHASH/SET-BANG: expected a hash table as its first argument, got {errVal s h}"
-    | _ => .fail "sethash/set-bang takes exactly three arguments"
+        .fail s!"SETHASH/SET-BANG: expected a hash table as its first argument, got {errVal s h}" .type
+    | _ => .fail "sethash/set-bang takes exactly three arguments" .arity
   | .remhash =>
     match args with
     | [h, key] =>
@@ -1271,61 +1271,61 @@ def KPrim.out (p : KPrim) (args : List Value) (s : Store) : KOut :=
       | some (l, t) =>
         .setTable l (t.filter fun e => !valueEq (s.nextFree + 1) s e.1 key) .t
       | none =>
-        .fail s!"REMHASH: first argument must be the hash table (collection first), got {errVal s h}"
-    | _ => .fail "remhash takes exactly two arguments: table key"
+        .fail s!"REMHASH: first argument must be the hash table (collection first), got {errVal s h}" .type
+    | _ => .fail "remhash takes exactly two arguments: table key" .arity
   | .keys =>
     one "keys" fun h =>
       match tableOf s h with
       | some (_, t) => .list (t.map Prod.fst)
-      | none => .fail s!"KEYS: expected a hash table as its first argument, got {errVal s h}"
+      | none => .fail s!"KEYS: expected a hash table as its first argument, got {errVal s h}" .type
   | .array =>
     match args with
     | [.int n] =>
       if n.toInt < 0 then
-        .fail s!"ARRAY: size must be a non-negative integer, got {errVal s (.int n)}"
+        .fail s!"ARRAY: size must be a non-negative integer, got {errVal s (.int n)}" (numberClass (.int n))
       else .newArray .any (Array.replicate n.toNat .nil)
-    | [v] => .fail s!"ARRAY: size must be a non-negative integer, got {errVal s v}"
-    | _ => .fail "array takes exactly one argument"
+    | [v] => .fail s!"ARRAY: size must be a non-negative integer, got {errVal s v}" (numberClass v)
+    | _ => .fail "array takes exactly one argument" .arity
   | .fetch =>
     match args with
     | [a, i] =>
       match arrayOf s a, i with
-      | none, _ => .fail s!"AREF/FETCH: first argument must be an array, got {errVal s a}"
+      | none, _ => .fail s!"AREF/FETCH: first argument must be an array, got {errVal s a}" .type
       | some (_, _, vs), .int j =>
         if j.toInt < 0 then
-          .fail s!"AREF/FETCH: index must be a non-negative integer, got {errVal s i}"
+          .fail s!"AREF/FETCH: index must be a non-negative integer, got {errVal s i}" (numberClass i)
         else
           match vs[j.toNat]? with
           | some v => .val v
-          | none => .fail s!"aref/fetch: index {j.toNat} out of bounds (length {vs.size})"
-      | some _, _ => .fail s!"AREF/FETCH: index must be a non-negative integer, got {errVal s i}"
-    | _ => .fail "aref/fetch requires exactly two arguments"
+          | none => .fail s!"aref/fetch: index {j.toNat} out of bounds (length {vs.size})" .range
+      | some _, _ => .fail s!"AREF/FETCH: index must be a non-negative integer, got {errVal s i}" (numberClass i)
+    | _ => .fail "aref/fetch requires exactly two arguments" .arity
   | .store =>
     match args with
     | [a, i, v] =>
       match arrayOf s a, i with
-      | none, _ => .fail s!"STORE: first argument must be an array, got {errVal s a}"
+      | none, _ => .fail s!"STORE: first argument must be an array, got {errVal s a}" .type
       | some (l, t, vs), .int j =>
         if j.toInt < 0 then
-          .fail s!"STORE: index must be a non-negative integer, got {errVal s i}"
+          .fail s!"STORE: index must be a non-negative integer, got {errVal s i}" (numberClass i)
         else if j.toNat < vs.size then
           match elemOf t v with
           | some w => .setArray l (vs.setIfInBounds j.toNat w) v
-          | none => .fail s!"typed array of {t.name}: cannot store {errVal s v}"
+          | none => .fail s!"typed array of {t.name}: cannot store {errVal s v}" .type
         else
           let who := if t = .any then "store" else "typed array"
-          .fail s!"{who}: index {j.toNat} out of bounds (length {vs.size})"
-      | some _, _ => .fail s!"STORE: index must be a non-negative integer, got {errVal s i}"
-    | _ => .fail "store requires exactly three arguments"
+          .fail s!"{who}: index {j.toNat} out of bounds (length {vs.size})" .range
+      | some _, _ => .fail s!"STORE: index must be a non-negative integer, got {errVal s i}" (numberClass i)
+    | _ => .fail "store requires exactly three arguments" .arity
   | .arrayLength =>
     one "array-length*" fun a =>
       match arrayOf s a with
       | some (_, _, vs) => .val (.int (BitVec.ofNat 64 vs.size))
-      | none => .fail s!"ARRAY-LENGTH*: argument must be an array, got {errVal s a}"
+      | none => .fail s!"ARRAY-LENGTH*: argument must be an array, got {errVal s a}" .type
   | .recordNew =>
     match args with
     | .sym b :: vs => .newRecord b vs
-    | _ => .fail "$record-new requires a brand"
+    | _ => .fail "$record-new requires a brand" .arity
   | .recordBrand =>
     one "record-brand" fun v =>
       match v with
@@ -1340,35 +1340,56 @@ def KPrim.out (p : KPrim) (args : List Value) (s : Store) : KOut :=
       | .loc l =>
         match s.cells l with
         | some (.record _ vs) => .list vs
-        | _ => .fail s!"RECORD-FIELDS: not a record value, got {errVal s v}"
-      | _ => .fail s!"RECORD-FIELDS: not a record value, got {errVal s v}"
+        | _ => .fail s!"RECORD-FIELDS: not a record value, got {errVal s v}" .type
+      | _ => .fail s!"RECORD-FIELDS: not a record value, got {errVal s v}" .type
   | .makeError =>
     match args with
-    | m :: rest => .newCondition (messageText s m) (rest.headD .nil)
-    | [] => .fail "make-error requires a message"
+    | m :: rest => .newCondition (messageText s m) (rest.headD .nil) .user
+    | [] => .fail "make-error requires a message" .arity
   | .errorMessage =>
     one "error-message" fun v =>
       match v with
       | .loc l =>
         match s.cells l with
-        | some (.condition m _) => .newStr m
+        | some (.condition m _ _) => .newStr m
         | some (.record ..) => .newStr (prin1 s v)
-        | _ => .fail s!"ERROR-MESSAGE: expected an error value, got {errVal s v}"
-      | _ => .fail s!"ERROR-MESSAGE: expected an error value, got {errVal s v}"
+        | _ => .fail s!"ERROR-MESSAGE: expected an error value, got {errVal s v}" .type
+      | _ => .fail s!"ERROR-MESSAGE: expected an error value, got {errVal s v}" .type
+  | .errorClass =>
+    match args with
+    | v :: _ =>
+      match v with
+      | .loc l =>
+        match s.cells l with
+        | some (.condition _ _ c) => .val c.name
+        | some (.record ..) => .val .nil
+        | _ => .fail s!"ERROR-CLASS: expected an error value, got {errVal s v}" .type
+      | _ => .fail s!"ERROR-CLASS: expected an error value, got {errVal s v}" .type
+    | [] => .fail "error-class requires an error value" .type
+  | .makeNativeError =>
+    match args with
+    | [c, m] =>
+      match ErrorClass.ofName c, strOf s m with
+      | some c, some m => .newCondition m .nil c
+      | none, _ =>
+        .fail s!"$MAKE-NATIVE-ERROR: expected a class name or nil, got {errVal s c}" .type
+      | _, none =>
+        .fail s!"$MAKE-NATIVE-ERROR: expected a string, got {errVal s m}" .type
+    | _ => .fail "$make-native-error requires a class and a message" .arity
   | .errorData =>
     one "error-data" fun v =>
       match v with
       | .loc l =>
         match s.cells l with
-        | some (.condition _ d) => .val d
+        | some (.condition _ d _) => .val d
         | some (.record ..) => .val v
-        | _ => .fail s!"ERROR-DATA: expected an error value, got {errVal s v}"
-      | _ => .fail s!"ERROR-DATA: expected an error value, got {errVal s v}"
+        | _ => .fail s!"ERROR-DATA: expected an error value, got {errVal s v}" .type
+      | _ => .fail s!"ERROR-DATA: expected an error value, got {errVal s v}" .type
   | .write =>
     one "$write-string" fun v =>
       match strOf s v with
       | some x => .write x
-      | none => .fail s!"$WRITE-STRING: expected a string, got {errVal s v}"
+      | none => .fail s!"$WRITE-STRING: expected a string, got {errVal s v}" .type
   | .round =>
     match args with
     | [.sym m, v] =>
@@ -1380,15 +1401,15 @@ def KPrim.out (p : KPrim) (args : List Value) (s : Store) : KOut :=
         | _ => none
       match mode, toFloat v with
       | some mode, some x => .val (.int (BitVec.ofInt 64 (F64.toInt mode x)))
-      | some _, none => .fail s!"{m}: expected a number, got {errVal s v}"
-      | none, _ => .fail "$round requires a rounding mode"
-    | _ => .fail "$round requires a rounding mode and a number"
+      | some _, none => .fail s!"{m}: expected a number, got {errVal s v}" .type
+      | none, _ => .fail "$round requires a rounding mode" .arity
+    | _ => .fail "$round requires a rounding mode and a number" .arity
   | .sqrt =>
     one "sqrt" fun v =>
       match toFloat v with
       | some x =>
         if isFloat32 v then .val (.float32 (F32.narrow (F64.sqrt x))) else .val (.float (F64.sqrt x))
-      | none => .fail s!"SQRT: expected a number, got {errVal s v}"
+      | none => .fail s!"SQRT: expected a number, got {errVal s v}" .type
   | .libm =>
     -- `($libm 'NAME x)`; `($libm 'EXPT x y)` and `($libm 'SAME-BITS x y)`,
     -- which answers 1.0 or 0.0, take two numbers.
@@ -1398,48 +1419,48 @@ def KPrim.out (p : KPrim) (args : List Value) (s : Store) : KOut :=
         match hostLibm op x y with
         | some r => KOut.val (.float r)
         | none => .fail s!"$LIBM: no function {op}"
-      | none, _ => .fail s!"{op}: expected a number, got {errVal s v}"
-      | _, none => .fail s!"{op}: expected a number, got {errVal s w}"
+      | none, _ => .fail s!"{op}: expected a number, got {errVal s v}" .type
+      | _, none => .fail s!"{op}: expected a number, got {errVal s w}" .type
     match args with
     | [.sym op, v] =>
-      if op == "EXPT" || op == "SAME-BITS" then .fail s!"$LIBM: {op} takes two numbers"
+      if op == "EXPT" || op == "SAME-BITS" then .fail s!"$LIBM: {op} takes two numbers" .arity
       else run op v v
     | [.sym op, v, w] =>
       if op == "EXPT" || op == "SAME-BITS" then run op v w
-      else .fail s!"$LIBM: {op} takes one number"
-    | _ => .fail "$libm requires a name and numbers"
+      else .fail s!"$LIBM: {op} takes one number" .arity
+    | _ => .fail "$libm requires a name and numbers" .arity
   | .functionInfo =>
     one "$function-info" fun v => .list (hostFunctionInfo s v)
   | .envBindings =>
     one "$env-bindings" fun v =>
       match v with
       | .loc l => .list (hostEnvBindings s s.nextFree l)
-      | _ => .fail s!"$ENV-BINDINGS: expected an environment, got {errVal s v}"
+      | _ => .fail s!"$ENV-BINDINGS: expected an environment, got {errVal s v}" .type
   | .envTable =>
     match args with
     | [.loc l, skip] =>
       match tableOf s skip with
       | some (_, t) => .newTable (hostEnvTable s l skip t)
-      | none => .fail s!"$ENV-TABLE: expected a hash table, got {errVal s skip}"
-    | _ => .fail "$env-table takes an environment and a hash table"
+      | none => .fail s!"$ENV-TABLE: expected a hash table, got {errVal s skip}" .type
+    | _ => .fail "$env-table takes an environment and a hash table" .arity
   | .float32 =>
     match args with
     | [v] =>
       match toFloat32 v with
       | some x => .val (.float32 x)
-      | none => .fail s!"FLOAT32: expected a number, got {errVal s v}"
-    | _ => .fail "float32 requires exactly 1 argument(s)"
+      | none => .fail s!"FLOAT32: expected a number, got {errVal s v}" .type
+    | _ => .fail "float32 requires exactly 1 argument(s)" .arity
   | .makeChar =>
     one "make-char" fun v =>
       match v with
       | .int n =>
         if 0 ≤ n.toInt ∧ n.toInt ≤ 255 then .val (.char (n.setWidth 8))
-        else .fail s!"make-char: {n.toInt} out of range 0–255"
-      | _ => .fail s!"MAKE-CHAR: expected a non-negative integer, got {errVal s v}"
+        else .fail s!"make-char: {n.toInt} out of range 0–255" .range
+      | _ => .fail s!"MAKE-CHAR: expected a non-negative integer, got {errVal s v}" (numberClass v)
   | .stringNumber =>
     one "string->number" fun v =>
       match strOf s v with
-      | none => .fail s!"STRING->NUMBER: expected a string, got {errVal s v}"
+      | none => .fail s!"STRING->NUMBER: expected a string, got {errVal s v}" .type
       | some x =>
         let blank (c : Char) : Bool := c.isWhitespace || c == '\x0b' || c == '\x0c'
         let cs := ((x.toList.dropWhile blank).reverse.dropWhile blank).reverse
@@ -1451,17 +1472,17 @@ def KPrim.out (p : KPrim) (args : List Value) (s : Store) : KOut :=
   | .readString =>
     one "read-from-string" fun v =>
       match strOf s v with
-      | none => .fail s!"READ-FROM-STRING: expected a string, got {errVal s v}"
+      | none => .fail s!"READ-FROM-STRING: expected a string, got {errVal s v}" .type
       | some x =>
         match Skin.readAll x with
         | .ok [d] => .datum d
         | .ok [] => .fail "empty input"
-        | .ok _ => .fail "parse error: unexpected trailing input"
+        | .ok _ => .fail "parse error: unexpected trailing input" .type
         | .error e => .fail e
   | .readAll =>
     one "$read-all" fun v =>
       match strOf s v with
-      | none => .fail s!"READ-STRING: expected a string, got {errVal s v}"
+      | none => .fail s!"READ-STRING: expected a string, got {errVal s v}" .type
       | some x =>
         match Skin.readAll x with
         | .ok ds => .datum (ds.foldr .cons .nil)
@@ -1469,7 +1490,7 @@ def KPrim.out (p : KPrim) (args : List Value) (s : Store) : KOut :=
   | .readPositioned =>
     one "$read-positioned" fun v =>
       match strOf s v with
-      | none => .fail s!"READ-ALL-POSITIONED: expected a string, got {errVal s v}"
+      | none => .fail s!"READ-ALL-POSITIONED: expected a string, got {errVal s v}" .type
       | some x =>
         match Skin.readPositioned x with
         | .ok ds =>
@@ -1480,15 +1501,15 @@ def KPrim.out (p : KPrim) (args : List Value) (s : Store) : KOut :=
   | .fencedP =>
     match args with
     | [] => .val (.ofBool (s.mask.isSome || !s.budget.own))
-    | _ => .fail "$fenced-p takes no arguments"
+    | _ => .fail "$fenced-p takes no arguments" .arity
   | .maskAllows =>
     match args with
     | [.sym c] =>
       .val (.ofBool (match s.mask with
         | none => true
         | some m => m.contains (Datum.upperString c)))
-    | [_] => .fail "CAPABILITY-MASK-ALLOWS-P: argument must be a symbol"
-    | _ => .fail "capability-mask-allows-p takes exactly one argument"
+    | [_] => .fail "CAPABILITY-MASK-ALLOWS-P: argument must be a symbol" .type
+    | _ => .fail "capability-mask-allows-p takes exactly one argument" .arity
   | .fuelSet =>
     match args with
     | [v] =>
@@ -1505,41 +1526,41 @@ def KPrim.out (p : KPrim) (args : List Value) (s : Store) : KOut :=
       | .nil => set none
       | .int n =>
         if n.toInt < 0 then
-          .fail s!"KERNEL-FUEL-SET!: expected a non-negative integer or nil, got {errVal s v}"
+          .fail s!"KERNEL-FUEL-SET!: expected a non-negative integer or nil, got {errVal s v}" (numberClass v)
         else set (some n.toNat)
-      | _ => .fail s!"KERNEL-FUEL-SET!: expected a non-negative integer or nil, got {errVal s v}"
+      | _ => .fail s!"KERNEL-FUEL-SET!: expected a non-negative integer or nil, got {errVal s v}" (numberClass v)
     | _ =>
-      .fail "kernel-fuel-set! takes exactly one argument (a non-negative integer or nil)"
+      .fail "kernel-fuel-set! takes exactly one argument (a non-negative integer or nil)" .type
   | .fuelRemaining =>
     match args with
     | [] =>
       .val (match s.budget.left with
         | none => .nil
         | some n => .int (BitVec.ofNat 64 n))
-    | _ => .fail "kernel-fuel-remaining takes no arguments"
+    | _ => .fail "kernel-fuel-remaining takes no arguments" .arity
   | .payer =>
     match args with
     | [.sym "PROGRAM", v] => .payer .program v
     | [.sym "PARTS", v] => .payer .parts v
     | [.sym "OPERANDS", v] => .payer .operands v
-    | _ => .fail "$pay-as: expected PROGRAM, PARTS or OPERANDS, and a value"
+    | _ => .fail "$pay-as: expected PROGRAM, PARTS or OPERANDS, and a value" .type
   | .charge =>
     match args with
     | [.int n] => .charge n.toInt.toNat
-    | _ => .fail "$charge: expected an integer"
+    | _ => .fail "$charge: expected an integer" .type
   | .prices => one "$prices!" .prices
   | .budgetEnter =>
     match args with
     | [.int n] => .budgetEnter n.toInt.toNat
-    | _ => .fail "$budget-enter: expected an integer"
+    | _ => .fail "$budget-enter: expected an integer" .type
   | .budgetLeave =>
     one "$budget-leave" fun v =>
       match v with
       | .loc l =>
         match s.cells l with
         | some (.array _ fs) => .budgetLeave (.ofFields fs.toList)
-        | _ => .fail "$budget-leave: expected a budget"
-      | _ => .fail "$budget-leave: expected a budget"
+        | _ => .fail "$budget-leave: expected a budget" .type
+      | _ => .fail "$budget-leave: expected a budget" .type
   | .size =>
     match s.budget.left, args with
     | none, _ => .val (.int 0)
@@ -1550,27 +1571,27 @@ def KPrim.out (p : KPrim) (args : List Value) (s : Store) : KOut :=
     | some left, .sym m :: vs =>
       match searchPrice s left m vs with
       | some n => .val (.int (BitVec.ofNat 64 n))
-      | none => .fail "$size: expected a measure and its values"
-    | _, _ => .fail "$size: expected a measure and its values"
+      | none => .fail "$size: expected a measure and its values" .type
+    | _, _ => .fail "$size: expected a measure and its values" .type
   | .internExact =>
     -- The name as it is, for EXPLODE and IMPLODE, which keep its case.
     one "$intern-exact" fun v =>
       match strOf s v with
       | some x => .val (.sym x)
-      | none => .fail s!"$INTERN-EXACT: expected a string, got {errVal s v}"
+      | none => .fail s!"$INTERN-EXACT: expected a string, got {errVal s v}" .type
   | .typedArray =>
     match args with
     | [.int n, .sym t] =>
       if n.toInt < 0 then
-        .fail s!"TYPED-ARRAY: size must be a non-negative integer, got {errVal s (.int n)}"
+        .fail s!"TYPED-ARRAY: size must be a non-negative integer, got {errVal s (.int n)}" (numberClass (.int n))
       else
         match t with
         | "INT64" => .newArray .int64 (Array.replicate n.toNat (.int 0))
         | "FLOAT64" => .newArray .float64 (Array.replicate n.toNat (.float (F64.zero false)))
         | "FLOAT32" => .newArray .float32 (Array.replicate n.toNat (.float32 (F32.zero false)))
-        | _ => .fail s!"TYPED-ARRAY: unknown element type '{symbolText t}, expected 'int64, 'float64 or 'float32"
-    | [v, _] => .fail s!"TYPED-ARRAY: size must be a non-negative integer, got {errVal s v}"
-    | _ => .fail "typed-array takes exactly two arguments (n elem-type)"
+        | _ => .fail s!"TYPED-ARRAY: unknown element type '{symbolText t}, expected 'int64, 'float64 or 'float32" .type
+    | [v, _] => .fail s!"TYPED-ARRAY: size must be a non-negative integer, got {errVal s v}" (numberClass v)
+    | _ => .fail "typed-array takes exactly two arguments (n elem-type)" .arity
 
 /-- Apply library primitive `p` to its evaluated arguments. The store is read
 first and then acted on, so that the action owns it (no copy). -/
@@ -1585,22 +1606,22 @@ def Prim.apply : Prim → List Value → Store → Outcome
     | [a, d] =>
       let (n, s₁) := s.alloc (.cons a d)
       .ok (.loc n) s₁
-    | _ => raise "cons requires exactly two arguments" s
+    | _ => raise "cons requires exactly two arguments" s .arity
   | .car, args, s => carCdr "car" "CAR" (fun a _ => a) args s
   | .cdr, args, s => carCdr "cdr" "CDR" (fun _ d => d) args s
   | .eq, args, s =>
     match args with
     | [a, b] => .ok (.ofBool (eqValue s a b)) s
-    | _ => raise "eq requires exactly two arguments" s
+    | _ => raise "eq requires exactly two arguments" s .arity
   | .atom, args, s =>
     match args with
     | [v] => .ok (.ofBool !(isCons s v)) s
-    | _ => raise "atom requires exactly one argument" s
+    | _ => raise "atom requires exactly one argument" s .arity
   | .null, args, s =>
     match args with
     | [.nil] => .ok .t s
     | [_] => .ok .nil s
-    | _ => raise s!"NULL: expected 1 argument, got {args.length}" s
+    | _ => raise s!"NULL: expected 1 argument, got {args.length}" s .arity
   -- The sum of no floats is -0.0, the unit of float addition.
   | .add, args, s =>
     arith "+" (·.foldl F64.add (F64.zero true)) (·.foldl F32.add (F32.zero true))
@@ -1613,7 +1634,7 @@ def Prim.apply : Prim → List Value → Store → Outcome
   | .numEq, args, s => numEqChain args s
   | .error, args, s =>
     match args with
-    | [] => raise "Error" s
+    | [] => raise "Error" s .user
     | v :: rest =>
       if isCondition s v || isRecord s v then .err v s
       else
@@ -1621,7 +1642,7 @@ def Prim.apply : Prim → List Value → Store → Outcome
           match rest with
           | d :: _ => d
           | [] => .nil
-        let (c, s₁) := s.alloc (.condition (messageText s v) data)
+        let (c, s₁) := s.alloc (.condition (messageText s v) data .user)
         .err (.loc c) s₁
   | .setFlag, args, s => flagOp "set-flag" "SET-FLAG" (fun s f => .ok .t (s.setFlag f)) args s
   | .clearFlag, args, s =>
@@ -1631,7 +1652,7 @@ def Prim.apply : Prim → List Value → Store → Outcome
   | .clearAllFlags, args, s =>
     match args with
     | [] => .ok .t { s with flags := [] }
-    | _ => raise "clear-all-flags takes no arguments" s
+    | _ => raise "clear-all-flags takes no arguments" s .arity
   -- The environment primitives (`Prim.needsEnv`) are applied by
   -- `applyPrim` (`Lamedh.Eval`), which has the current environment and the
   -- evaluator; the evaluator never calls `Prim.apply` on them.

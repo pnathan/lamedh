@@ -50,6 +50,8 @@ inductive KPrim where
   | makeError
   | errorMessage
   | errorData
+  | errorClass
+  | makeNativeError
   | write
   | round
   | sqrt
@@ -94,7 +96,7 @@ def KPrim.all : List KPrim :=
    .gt, .logand, .logior, .logxor, .ash, .makeTable,
    .gethash, .sethash, .remhash, .keys, .array, .fetch,
    .store, .arrayLength, .recordNew, .recordBrand, .recordFields, .makeError,
-   .errorMessage, .errorData, .write, .round, .sqrt, .float32, .makeChar,
+   .errorMessage, .errorData, .errorClass, .makeNativeError, .write, .round, .sqrt, .float32, .makeChar,
    .stringNumber, .readString, .typedArray, .readAll, .readPositioned, .libm,
    .functionInfo, .envBindings, .envTable, .fencedP, .maskAllows, .internExact,
    .wrap, .unwrap, .scan, .late, .takesForms, .operator, .matchOperands, .operandsTree, .source, .atomEqual,
@@ -134,6 +136,8 @@ def KPrim.name : KPrim → String
   | .makeError => "MAKE-ERROR"
   | .errorMessage => "ERROR-MESSAGE"
   | .errorData => "ERROR-DATA"
+  | .errorClass => "ERROR-CLASS"
+  | .makeNativeError => "$MAKE-NATIVE-ERROR"
   | .write => "$WRITE-STRING"
   | .round => "$ROUND"
   | .sqrt => "SQRT"
@@ -204,6 +208,8 @@ def KPrim.ofName : String → Option KPrim
   | "MAKE-ERROR" => some .makeError
   | "ERROR-MESSAGE" => some .errorMessage
   | "ERROR-DATA" => some .errorData
+  | "ERROR-CLASS" => some .errorClass
+  | "$MAKE-NATIVE-ERROR" => some .makeNativeError
   | "$WRITE-STRING" => some .write
   | "$ROUND" => some .round
   | "SQRT" => some .sqrt

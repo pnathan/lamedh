@@ -8,14 +8,14 @@
 ;;; and \d, \w, \b or (?i) applied to a character outside ASCII.
 
 (def $re-unsupported (lambda (what)
-  (error (concat "core error: regex " what " is not supported"))))
+  ($k-fail () (concat "core error: regex " what " is not supported"))))
 
 ;;; Parsing. A parser takes the remaining codes and answers (node . rest).
 ;;; Nodes: (lit c), (set negated items), (dot), (assert kind), (cat nodes),
 ;;; (alt nodes), (group number node), (rep min max greedy node). Items of a
 ;;; set: (lo . hi) or (class name negated). Flags: (i m s).
 
-(def $re-bad (lambda (why) (error why)))
+(def $re-bad (lambda (why) ($k-fail () why)))
 (def $re-c (lambda (s) (car (string->codes s))))
 
 (def $re-flag (lambda (flags k) (nth k flags)))
@@ -386,7 +386,7 @@
                      ($list->array ($k-rev (fetch box 1) ()))
                      (fetch count 0) ($k-rev (fetch count 1) ()))))
     (error (c)
-      (error (concat who ": invalid regex pattern " (prin1-to-string pattern) ": "
+      ($k-fail () (concat who ": invalid regex pattern " (prin1-to-string pattern) ": "
                      (error-message c)))))))
 
 ;;; Matching
@@ -509,21 +509,21 @@
 ;;; The builtins
 
 (def $re-p (lambda (x) (eq (record-brand x) '$regex)))
-(def $re-arity (lambda (ok text) (if ok () (error text))))
+(def $re-arity (lambda (ok text) (if ok () ($k-fail 'arity-error text))))
 (def $re-coerce (lambda (x who)
   (if ($re-p x) x
       (if (stringp x) ($re-compile who x)
-          (error (concat who ": expected a compiled regex or a pattern string, got "
+          ($k-fail 'type-error (concat who ": expected a compiled regex or a pattern string, got "
                          (prin1-to-string x)))))))
 (def $re-string! (lambda (who x)
-  (if (stringp x) x (error (concat who ": expected a string, got " (prin1-to-string x))))))
+  (if (stringp x) x ($k-fail 'type-error (concat who ": expected a string, got " (prin1-to-string x))))))
 
 (def regex-p* (lambda (x) ($re-p x)))
 (def regex-compile* (lambda (pattern)
   ($re-compile "REGEX-COMPILE*" ($re-string! "REGEX-COMPILE*" pattern))))
 (def regex-pattern* (lambda (re)
   (if ($re-p re) (car (record-fields re))
-      (error (concat "REGEX-PATTERN*: expected a compiled regex, got " (prin1-to-string re))))))
+      ($k-fail 'type-error (concat "REGEX-PATTERN*: expected a compiled regex, got " (prin1-to-string re))))))
 (def $re-special (string->codes "\\.+*?()|[]{}^$#&-~"))
 (def $re-escape-codes (lambda (codes)
   (if ($k-null codes) ()
@@ -542,7 +542,7 @@
          (s ($re-string! "REGEX-FIND*" s))
          (from (if more (car more) ())))
     (if (if ($k-null from) t (if (fixp from) (not (< from 0)) ())) ()
-        (error (concat "REGEX-FIND*: expected a non-negative integer, got "
+        ($k-fail ($k-number-class from) (concat "REGEX-FIND*: expected a non-negative integer, got "
                        (prin1-to-string from))))
     (let* ((text ($re-text s))
            (n (array-length* text))
@@ -635,6 +635,6 @@
          (s ($re-string! "REGEX-SPLIT*" s))
          (limit (if more (car more) ())))
     (if (if ($k-null limit) t (if (fixp limit) (< 0 limit) ())) ()
-        (error (concat "REGEX-SPLIT*: expected NIL or a positive integer, got "
+        ($k-fail ($k-number-class limit) (concat "REGEX-SPLIT*: expected NIL or a positive integer, got "
                        (prin1-to-string limit))))
     ($re-pieces s ($re-all re s (if limit (- limit 1) ())) 0 ()))))

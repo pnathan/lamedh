@@ -241,9 +241,9 @@ def lookup (s : Store) (ρ : Env) (x : Var) : Outcome :=
       | some (.env bs _) =>
         match nameGet n bs with
         | some v => .ok v s
-        | none => raise s!"unbound variable: {symbolText n}" s
-      | _ => raise s!"unbound variable: {symbolText n}" s
-    | none => raise s!"unbound variable: {symbolText n}" s
+        | none => raise s!"unbound variable: {symbolText n}" s .unbound
+      | _ => raise s!"unbound variable: {symbolText n}" s .unbound
+    | none => raise s!"unbound variable: {symbolText n}" s .unbound
 
 /-- Write `v` to a variable in `ρ` and return `v`. A global or dynamic
 cell that does not exist yet is created in the root frame. -/
@@ -519,9 +519,9 @@ primitive is gated, so no Core-subset program reaches a denial;
 def requireCap (c : String) (s : Store) (ρ : Env) (k : Store → Outcome) : Outcome :=
   if capAllowed s ρ c then k s
   else if capsAllow (grantOf s ρ) c then
-    raise s!"capability denied: {c} (attenuated by an enclosing fence)" s
+    raise s!"capability denied: {c} (attenuated by an enclosing fence)" s .capability
   else
-    raise s!"{c} capability is not enabled (grant it via --capability {c} or the host API)" s
+    raise s!"{c} capability is not enabled (grant it via --capability {c} or the host API)" s .capability
 
 /-! ## The step budget (`docs/fuel.md`, F4 to F6; #809) -/
 
@@ -550,7 +550,7 @@ Exhaustion becomes an error for the code outside (F4). -/
 def leaveFence (b : Budget) (g : Nat) : Outcome → Outcome
   | .throw t v s =>
     if s.budget.spent && t == s.budget.tag then
-      raise "fuel exhausted (kernel step budget)" (s.leaveFence b g)
+      raise "fuel exhausted (kernel step budget)" (s.leaveFence b g) .resource
     else .throw t v (s.leaveFence b g)
   | o => mapStore (·.leaveFence b g) o
 
@@ -686,7 +686,12 @@ def paramsOf (s : Store) (v : Value) : Option (List String × Option String) :=
     | _ => none
 
 /-- A term that signals `msg` when evaluated. -/
-def errTerm (msg : String) : Term := .prim "ERROR" [.quote (.str msg)]
+def errTerm (msg : String) (cls : ErrorClass := .none) : Term :=
+  let name : Datum.Datum :=
+    match cls.name with
+    | .sym x => .sym x
+    | _ => .nil
+  .prim "ERROR" [.prim "$MAKE-NATIVE-ERROR" [.quote name, .quote (.str msg)]]
 
 /-- The variable `x` read by name in the current environment, when the
 term runs: `(prim ENVIRONMENT-LOOKUP (quote x) (prim THE-ENVIRONMENT))`. -/
@@ -700,8 +705,8 @@ def operatorTerm (x : String) : Term :=
   .prim "$OPERATOR" [.quote (.sym x), .prim "THE-ENVIRONMENT" []]
 
 /-- The error for a special form of the wrong shape in an evaluated form. -/
-def malformed (x : String) : Term :=
-  errTerm s!"core error: malformed {x} in an evaluated form"
+def malformed (x : String) (cls : ErrorClass := .none) : Term :=
+  errTerm s!"core error: malformed {x} in an evaluated form" cls
 
 /-- `(and f…)`, the forms already translated. -/
 def andTerm : List Term → Term
@@ -720,7 +725,7 @@ def orTerm : List Term → Term
 (`none` for a clause that is not a non-empty proper list). -/
 def condTerm : List (Option (Term × List Term)) → Term
   | [] => .lit .nil
-  | none :: _ => malformed "COND"
+  | none :: _ => malformed "COND" .type
   | some (t, []) :: cs => .orElse t (condTerm cs)
   | some (t, body) :: cs => .ite t (.seq body) (condTerm cs)
 
@@ -952,12 +957,12 @@ def specialTerm (s : Store) (p : Payer) (rest : Bool) (tr free : Value → Term)
   | "QUOTE" =>
     match args with
     | [d] => some (.lit d)
-    | _ => some (errTerm "quote takes exactly one argument")
+    | _ => some (errTerm "quote takes exactly one argument" .arity)
   | "IF" =>
     match args with
     | [c, a, b] => some (.ite (tr c) (tr a) (tr b))
     | _ => some (errTerm
-        "IF takes exactly three operands (test then else); for one arm use WHEN or UNLESS")
+        "IF takes exactly three operands (test then else); for one arm use WHEN or UNLESS" .arity)
   | "PROGN" => some (.seq (args.map tr))
   | "LAMBDA" =>
     match args with
@@ -978,7 +983,7 @@ def specialTerm (s : Store) (p : Payer) (rest : Bool) (tr free : Value → Term)
       | some [o, e] => some (vauTerm s o e (sourced (body forms)))
       | _ => some (errTerm
           "vau parameter list must have exactly two symbols: (operands-param env-param)")
-    | [] => some (errTerm "vau requires at least a parameter list")
+    | [] => some (errTerm "vau requires at least a parameter list" .arity)
   | "LET" | "LET*" =>
     match args with
     | bs :: b :: forms =>
@@ -990,7 +995,7 @@ def specialTerm (s : Store) (p : Payer) (rest : Bool) (tr free : Value → Term)
           some (bindTerm dyns (laterWins dyns binds) bodyT)
         else some (letStarTerm (dynamicNames s) bodyT binds)
       | none => some (malformed x)
-    | _ => some (malformed x)
+    | _ => some (malformed x .arity)
   | "CATCH" =>
     match args with
     | tag :: body => some (.catch (tr tag) (.seq (body.map tr)))
@@ -1004,7 +1009,7 @@ def specialTerm (s : Store) (p : Payer) (rest : Bool) (tr free : Value → Term)
     | [e] => some (.unwindProtect (tr e) (.seq []))
     -- One term for each cleanup form: an error in one does not stop the next.
     | e :: cleanup => some ((cleanup.map tr).foldl .unwindProtect (tr e))
-    | [] => some (malformed "UNWIND-PROTECT")
+    | [] => some (malformed "UNWIND-PROTECT" .arity)
   | "AND" => some (andTerm (args.map tr))
   | "OR" => some (orTerm (args.map tr))
   | "COND" =>
@@ -1013,12 +1018,12 @@ def specialTerm (s : Store) (p : Payer) (rest : Bool) (tr free : Value → Term)
       | some (t :: body) => some (tr t, body.map tr)
       | _ => none))
   | "SETQ" =>
-    if args.length % 2 = 1 then some (errTerm "SETQ requires an even number of arguments")
+    if args.length % 2 = 1 then some (errTerm "SETQ requires an even number of arguments" .arity)
     else some (setqTerm x tr args)
   | "FUNCTION" =>
     match args with
     | [f] => some (free f)
-    | _ => some (errTerm "function takes exactly one argument")
+    | _ => some (errTerm "function takes exactly one argument" .arity)
   | "HANDLER-CASE" =>
     match args with
     | e :: clause :: clauses => some (.handle (tr e) [handlerClause s tr (clause :: clauses)])
@@ -1027,7 +1032,7 @@ def specialTerm (s : Store) (p : Payer) (rest : Bool) (tr free : Value → Term)
   | "WITH-FUEL" =>
     match args with
     | budget :: body => some (.withFuel (tr budget) (.seq (body.map tr)))
-    | _ => some (errTerm "with-fuel requires a budget and body")
+    | _ => some (errTerm "with-fuel requires a budget and body" .arity)
   | "WITH-CAPABILITIES" =>
     match args with
     | caps :: body =>
@@ -1203,12 +1208,12 @@ def applyPrim (ev : Store → Env → Term → Outcome) (ρ : Env) (p : Prim) (v
     | [x, e] =>
       match envOf s e with
       | some l => evalValue ev l x s
-      | none => raise s!"EVAL: second argument must be an environment, got {errVal s e}" s
-    | _ => raise "eval takes 1 or 2 arguments" s
+      | none => raise s!"EVAL: second argument must be an environment, got {errVal s e}" s .type
+    | _ => raise "eval takes 1 or 2 arguments" s .arity
   | .theEnvironment =>
     match vs with
     | [] => .ok (.loc ρ) s
-    | _ => raise "the-environment takes no arguments" s
+    | _ => raise "the-environment takes no arguments" s .arity
   | .makeEnvironment =>
     match vs with
     | [] =>
@@ -1219,8 +1224,8 @@ def applyPrim (ev : Store → Env → Term → Outcome) (ρ : Env) (p : Prim) (v
       | some l =>
         let (f, s₁) := s.alloc (.env [] (childOf s l))
         .ok (.loc f) s₁
-      | none => raise s!"MAKE-ENVIRONMENT: argument must be an environment, got {errVal s e}" s
-    | _ => raise "make-environment takes 0 or 1 arguments" s
+      | none => raise s!"MAKE-ENVIRONMENT: argument must be an environment, got {errVal s e}" s .type
+    | _ => raise "make-environment takes 0 or 1 arguments" s .arity
   | .envLookup =>
     match vs with
     | [.sym x, e] =>
@@ -1228,10 +1233,10 @@ def applyPrim (ev : Store → Env → Term → Outcome) (ρ : Env) (p : Prim) (v
       | some l =>
         match nameLookup s x (s.nextFree + 1) l with
         | some v => .ok v s
-        | none => raise s!"unbound variable: {symbolText x}" s
-      | none => raise s!"ENVIRONMENT-LOOKUP: expected an environment, got {errVal s e}" s
-    | [x, _] => raise s!"ENVIRONMENT-LOOKUP: expected a symbol, got {errVal s x}" s
-    | _ => raise "environment-lookup requires exactly 2 arguments" s
+        | none => raise s!"unbound variable: {symbolText x}" s .unbound
+      | none => raise s!"ENVIRONMENT-LOOKUP: expected an environment, got {errVal s e}" s .type
+    | [x, _] => raise s!"ENVIRONMENT-LOOKUP: expected a symbol, got {errVal s x}" s .type
+    | _ => raise "environment-lookup requires exactly 2 arguments" s .arity
   | .envDefine =>
     match vs with
     | [.sym x, v, e] =>
@@ -1239,26 +1244,26 @@ def applyPrim (ev : Store → Env → Term → Outcome) (ρ : Env) (p : Prim) (v
       | some l =>
         match s.cells l with
         | some (.env bs k) => .ok (.sym x) (s.set l (.env (nameSet x v bs) k))
-        | _ => raise s!"ENVIRONMENT-DEFINE: expected an environment, got {errVal s e}" s
-      | none => raise s!"ENVIRONMENT-DEFINE: expected an environment, got {errVal s e}" s
-    | [x, _, _] => raise s!"ENVIRONMENT-DEFINE: expected a symbol, got {errVal s x}" s
-    | _ => raise "environment-define requires exactly 3 arguments" s
+        | _ => raise s!"ENVIRONMENT-DEFINE: expected an environment, got {errVal s e}" s .type
+      | none => raise s!"ENVIRONMENT-DEFINE: expected an environment, got {errVal s e}" s .type
+    | [x, _, _] => raise s!"ENVIRONMENT-DEFINE: expected a symbol, got {errVal s x}" s .type
+    | _ => raise "environment-define requires exactly 3 arguments" s .arity
   | .envSet =>
     match vs with
     | [.sym x, v, e] =>
       match envOf s e with
       | some l => assignByName s x v l
-      | none => raise s!"ENVIRONMENT-SET!: expected an environment, got {errVal s e}" s
-    | [x, _, _] => raise s!"ENVIRONMENT-SET!: expected a symbol, got {errVal s x}" s
-    | _ => raise "environment-set! requires exactly 3 arguments" s
+      | none => raise s!"ENVIRONMENT-SET!: expected an environment, got {errVal s e}" s .type
+    | [x, _, _] => raise s!"ENVIRONMENT-SET!: expected a symbol, got {errVal s x}" s .type
+    | _ => raise "environment-set! requires exactly 3 arguments" s .arity
   | .featureEnabledP =>
     match vs with
     | [v] =>
       match flagName "FEATURE-ENABLED-P" s v with
       | .ok c =>
         .ok (.ofBool (capAllowed s ρ (Datum.upperString c))) s
-      | .error m => raise m s
-    | _ => raise "feature-enabled-p requires exactly one argument" s
+      | .error m => raise m s .type
+    | _ => raise "feature-enabled-p requires exactly one argument" s .arity
   | p => p.apply vs s
 
 /-- Apply the closure or primitive `fv` to evaluated arguments `vs`, called
@@ -1275,10 +1280,10 @@ def applyPlain (ev : Store → Env → Term → Outcome) (ρ : Env) (fv : Value)
       | some (bs, s₁) =>
         let (fr, s₂) := s₁.alloc (.env bs (childOf s₁ cenv))
         ev s₂ fr body
-      | none => raise (arityMessage ps r vs) s
+      | none => raise (arityMessage ps r vs) s .arity
     | some (.prim p) => applyPrim ev ρ p vs s
-    | _ => raise (notAFunction s ρ fv) s
-  | _ => raise (notAFunction s ρ fv) s
+    | _ => raise (notAFunction s ρ fv) s .type
+  | _ => raise (notAFunction s ρ fv) s .type
 
 /-- The bindings of an operative's frame. The marker `#ignore` binds nothing. -/
 def operativeFrame (o e : String) (ops : Value) (ρ : Env) : List (String × Value) :=
@@ -1340,7 +1345,7 @@ def dispatchOn (ev : Store → Env → Term → Outcome) (ρ : Env) (fv ops : Va
         | some q => callWithValues ev ρ q vs s₁
         | none => applyFn ev ρ fv vs s₁
       | .stop o => o
-    | (_, t) => raise s!"function call arguments must be a proper list, got tail {errVal s t}" s
+    | (_, t) => raise s!"function call arguments must be a proper list, got tail {errVal s t}" s .type
 
 /-! ## Literals are allocated once (#957)
 
@@ -1632,7 +1637,7 @@ def eval : Nat → Store → Env → Term → Outcome
       | .ok v s₁ =>
         match budgetOf v with
         | some u => leaveFence s₁.budget (s₁.budget.grant u) (eval n (s₁.enterFence u) ρ b)
-        | none => raise s!"with-fuel: budget must be a non-negative integer, got {errVal s₁ v}" s₁
+        | none => raise s!"with-fuel: budget must be a non-negative integer, got {errVal s₁ v}" s₁ (numberClass v)
       | o => o
     | .catch tag body =>
       match eval n s ρ tag with

@@ -26,7 +26,7 @@ def showOutcome : Outcome → String
   | .ok v s => printValue (2 * s.nextFree + 2) s v
   | .err (.loc l) s =>
     match s.cells l with
-    | some (.condition m _) => "ERR: " ++ m
+    | some (.condition m _ _) => "ERR: " ++ m
     | _ => "ERR"
   | .err .. => "ERR"
   | .throw tag v s =>

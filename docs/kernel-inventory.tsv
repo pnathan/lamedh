@@ -17,6 +17,7 @@ concat	prelude	core	28
 cons	prelude	core	39
 eq	prelude	core	37
 error	prelude	core	27
+error-class	prelude	core	1
 error-data	prelude	core	3
 error-message	prelude	core	9
 eval	prelude	core	17
@@ -38,8 +39,6 @@ store	prelude	core	5
 string->number	prelude	core	4
 string-length*	prelude	core	9
 substring	prelude	core	16
-error-class	prelude	none	1
-integer-type	prelude	none	9
 saturate-s64	prelude	none	2
 to-s64	prelude	none	2
 $array->list	prelude	skin	1
@@ -81,6 +80,7 @@ functionp	prelude	skin	3
 gensym	prelude	skin	9
 getp	prelude	skin	9
 hash-table-p	prelude	skin	5
+integer-type	prelude	skin	9
 last	prelude	skin	1
 list	prelude	skin	35
 macroexpand	prelude	skin	2
@@ -115,6 +115,7 @@ symbolp	prelude	skin	16
 terpri	prelude	skin	4
 typed-array-p	prelude	skin	2
 write-file	prelude	skin	2
+$make-native-error	standard	core	1
 capability-mask-allows-p	standard	core	1
 feature-enabled-p	standard	core	1
 kernel-fuel-remaining	standard	core	2
@@ -126,7 +127,6 @@ make-environment	standard	core	1
 the-environment	standard	core	1
 typed-array	standard	core	1
 wrap	standard	core	1
-$make-native-error	standard	none	1
 record-compiled-p	standard	none	1
 require-capability	standard	none	1
 aref	standard	skin	2

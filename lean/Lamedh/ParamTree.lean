@@ -117,28 +117,28 @@ structure Whole where
 def Whole.what (s : Store) (w : Whole) : String :=
   if w.top then "operands" else s!"operand {prin1 s w.tree}"
 
-def Whole.countMessage (s : Store) (w : Whole) (callee : String) : String :=
+def Whole.countError (s : Store) (w : Whole) (callee : String) : String × ErrorClass :=
   let (want, more) := shape s w.tree
   let atLeast := if more then "at least " else ""
   let plural := if want = 1 then "" else "s"
   let got := (listParts s (s.nextFree + 1) w.operands).1.length
   let what := if w.top then "" else w.what s ++ " "
-  s!"{callee}: {what}expected {atLeast}{want} argument{plural}, got {got}"
+  (s!"{callee}: {what}expected {atLeast}{want} argument{plural}, got {got}", .arity)
 
 /-- Match the operands `v` against the tree `t`: the values of its symbols in
 order, without those of `#ignore`. If `part` is given, `t` is what is left of
 that list and `v` what is left of its operands. The bound `k` is never reached:
 a cons is newer than its fields. -/
 def matchTree (s : Store) (callee : String) :
-    Nat → Option Whole → Bool → Value → Value → Except String (List Value)
-  | 0, _, _, _, _ => .error "core error: parameter tree nested too deeply"
+    Nat → Option Whole → Bool → Value → Value → Except (String × ErrorClass) (List Value)
+  | 0, _, _, _, _ => .error ("core error: parameter tree nested too deeply", .none)
   | k + 1, part, top, t, v =>
     match part, t with
     | none, .sym x => .ok (if x = ignoreName then [] else [v])
     | _, _ => do
       let w := part.getD ⟨t, v, top⟩
       if part.isNone && v != .nil && (consOf s v).isNone then
-        throw s!"{callee}: {w.what s} must be a list, found {prin1 s v}"
+        throw (s!"{callee}: {w.what s} must be a list, found {prin1 s v}", .type)
       match consOf s t with
       | some (.sym "&REST", rest) =>
         matchTree s callee k none false (((consOf s rest).map Prod.fst).getD .nil) v
@@ -147,20 +147,21 @@ def matchTree (s : Store) (callee : String) :
         | some (va, vd) =>
           let here ← matchTree s callee k none false a va
           return here ++ (← matchTree s callee k (some w) false d vd)
-        | none => throw (w.countMessage s callee)
+        | none => throw (w.countError s callee)
       | none =>
         if v == .nil then return []
-        else if (consOf s v).isSome then throw (w.countMessage s callee)
-        else throw s!"{callee}: {w.what s} must be a proper list, found a dotted tail {prin1 s v}"
+        else if (consOf s v).isSome then throw (w.countError s callee)
+        else throw (s!"{callee}: {w.what s} must be a proper list, found a dotted tail {prin1 s v}", .type)
 
 /-- The values that the operands in the frame at `l` give the tree `t`. The
 operand list is the first binding of the frame. -/
-def matchFrame (s : Store) (t : Value) (l : Nat) : Except String (List Value) :=
+def matchFrame (s : Store) (t : Value) (l : Nat) :
+    Except (String × ErrorClass) (List Value) :=
   match s.cells l with
   | some (.env ((x, v) :: _) _) =>
     let name := symbolText (x.drop hidden.length).toString
     matchTree s (if name = "" then "vau" else name) (s.nextFree + 1) none true t v
-  | _ => .error "core error: no operands to match"
+  | _ => .error ("core error: no operands to match", .none)
 
 /-- The tree of an operative made from one, out of the body that `vauTerm`
 (`Lamedh.Eval`) gave it. -/

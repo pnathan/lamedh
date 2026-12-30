@@ -72,7 +72,8 @@
   (`lib/48-elaborate.lisp`) keeps the `(handle ...)` term only for one
   clause whose head is `error`/`condition`/`t`; every other well-formed `handler-case` is
   `elaborate: unsupported form`. Lean Lamedh (`lean/`, `skin/`) selects clauses
-  the same way and signals records, but has no error classes yet.
+  the same way, signals records, and gives its errors the same classes, with
+  `error-class`.
 
 - **Lean Lamedh: names bound twice (#811).** A parameter list that names a
   parameter twice is an error, and in `(let ((x 1) (x 2)) x)` the later binding

@@ -235,7 +235,8 @@ theorem has_slotSet {bs j v bs'} (h : slotSet bs j v = some bs') (x : String) :
 
 /-! ## Helpers of the evaluator -/
 
-theorem raise_good {s : Store} (h : s.Closed) (m : String) : GoodO s (raise m s) :=
+theorem raise_good {s : Store} (h : s.Closed) (m : String) (c : ErrorClass) :
+    GoodO s (raise m s c) :=
   alloc_good h _ trivial
 
 theorem setFlag_good {s : Store} (h : s.Closed) (f : String) : Good s (s.setFlag f) := by
@@ -302,14 +303,14 @@ theorem bindParams_good {ps r vs} : ∀ {s : Store} {bs s₁}, s.Closed →
 theorem lookup_good {s : Store} (h : s.Closed) (ρ : Env) (x : Var) : GoodO s (lookup s ρ x) := by
   unfold lookup
   repeat' split
-  all_goals first | exact raise_good h _ | exact Good.refl h
+  all_goals first | exact raise_good h _ _ | exact Good.refl h
 
 theorem assign_good {s : Store} (h : s.Closed) (ρ : Env) (x : Var) (v : Value) :
     GoodO s (assign s ρ x v) := by
   unfold assign
   repeat' split
   all_goals first
-    | exact raise_good h _
+    | exact raise_good h _ _
     | (rename_i hc _ _ hs; exact set_good h hc (fun x => has_slotSet hs x))
     | (rename_i hc; exact set_good h hc (fun x hx => (has_nameSet ..).2 (.inr hx)))
 
@@ -329,7 +330,7 @@ theorem arithFold_good (nm op ex) (vs : List Value) : ∀ (acc) {s : Store}, s.C
           · exact (Good.refl h).congr rfl rfl
         · exact Good.refl h
       exact GoodO.trans this (ih _ this.1)
-    | _ => exact raise_good h _
+    | _ => exact raise_good h _ _
 
 theorem arith_good (nm k k32) {i : List Value → Store → Outcome} {s : Store} (h : s.Closed)
     (hi : ∀ vs, GoodO s (i vs s)) (vs : List Value) : GoodO s (arith nm k k32 i vs s) := by
@@ -337,14 +338,14 @@ theorem arith_good (nm k k32) {i : List Value → Store → Outcome} {s : Store}
   repeat' split
   all_goals first
     | exact Good.refl h
-    | exact raise_good h _
+    | exact raise_good h _ _
     | exact hi _
 
 theorem subInts_good (vs : List Value) {s : Store} (h : s.Closed) : GoodO s (subInts vs s) := by
   unfold subInts
   repeat' split
   all_goals first
-    | exact raise_good h _
+    | exact raise_good h _ _
     | exact arithFold_good _ _ _ _ _ h
     | exact setFlag_good h _
     | exact Good.refl h
@@ -353,7 +354,7 @@ theorem flagOp_good (a b : String) {k : Store → String → Outcome} {s : Store
     (hk : ∀ f, GoodO s (k s f)) (vs : List Value) : GoodO s (flagOp a b k vs s) := by
   unfold flagOp
   repeat' split
-  all_goals first | exact raise_good h _ | exact hk _
+  all_goals first | exact raise_good h _ _ | exact hk _
 
 theorem charge_good {s : Store} (h : s.Closed) (n : Nat) : Good s (s.charge n).1 :=
   (Good.refl h).congr rfl rfl
@@ -383,22 +384,22 @@ theorem kapply_good (p : KPrim) (vs : List Value) {s : Store} (h : s.Closed) :
       split
       · exact (alloc_good h .exhaustion trivial).congr rfl rfl
       · exact (Good.refl h).congr rfl rfl
-  case fail => exact raise_good h _
+  case fail => exact raise_good h _ _
   case list vs => exact allocList_good vs h
   case datum d => exact quoteDatum_good d h
   case code cs v => exact allocCode_good cs h
   case renamed =>
     split
     · exact alloc_good h _ (h.operative _ _ _ _ _ (by assumption))
-    · exact raise_good h _
+    · exact raise_good h _ _
   case setArray =>
     split
     · exact box_good h (by assumption) (fun _ _ => Cell.noConfusion) (.inl ⟨_, _, rfl⟩)
-    · exact raise_good h _
+    · exact raise_good h _ _
   case setTable =>
     split
     · exact box_good h (by assumption) (fun _ _ => Cell.noConfusion) (.inr ⟨_, rfl⟩)
-    · exact raise_good h _
+    · exact raise_good h _ _
   all_goals exact alloc_good h _ trivial
 
 theorem enterFence_good {s : Store} (h : s.Closed) (u : Nat) : Good s (s.enterFence u) :=
@@ -412,7 +413,7 @@ theorem leaveFence_good {s₀ : Store} {b : Budget} {g : Nat} {o : Outcome} (h :
     have h' : Good s₀ (s.leaveFence b g) := h.congr rfl rfl
     simp only [leaveFence]
     split
-    · exact GoodO.trans h' (raise_good h'.1 _)
+    · exact GoodO.trans h' (raise_good h'.1 _ _)
     · exact h'
   | outOfFuel => exact h
   | _ => exact Good.congr h rfl rfl
@@ -432,7 +433,7 @@ theorem primApply_good (p : Prim) (vs : List Value) {s : Store} (h : s.Closed) :
     try unfold numEqChain
     repeat' split
     all_goals first
-      | exact raise_good h _
+      | exact raise_good h _ _
       | exact Good.refl h
       | exact alloc_good h _ trivial
       | exact (Good.refl h).congr rfl rfl
@@ -475,7 +476,7 @@ theorem assignByName_good {s : Store} (h : s.Closed) (x : String) (v : Value) (�
   unfold assignByName
   repeat' split
   all_goals first
-    | exact raise_good h _
+    | exact raise_good h _ _
     | exact assign_good h _ _ _
     | exact set_good h (by assumption) (fun x hx => (has_nameSet ..).2 (.inr hx))
 
@@ -493,8 +494,8 @@ theorem applyPrim_good {s : Store} (h : s.Closed) {ρ : Env} {p : Prim} {vs : Li
     · simp only [enterEval] at he
       split
       · rename_i hl; rw [hl] at he; cases he
-      · exact ⟨rfl, raise_good h _⟩
-    · exact ⟨rfl, raise_good h _⟩
+      · exact ⟨rfl, raise_good h _ _⟩
+    · exact ⟨rfl, raise_good h _ _⟩
   case k p => simp only [applyPrim]; exact ⟨trivial, primApply_good _ _ h⟩
   all_goals refine ⟨rfl, ?_⟩
   all_goals simp only [applyPrim]
@@ -502,7 +503,7 @@ theorem applyPrim_good {s : Store} (h : s.Closed) {ρ : Env} {p : Prim} {vs : Li
     | exact primApply_good _ _ h
     | (repeat' split
        all_goals first
-        | exact raise_good h _
+        | exact raise_good h _ _
         | exact (makeRoot_good h _).1
         | exact Good.refl h
         | exact assignByName_good h _ _ _
