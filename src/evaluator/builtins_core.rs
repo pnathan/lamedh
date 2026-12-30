@@ -1828,7 +1828,7 @@ pub(super) fn apply_hashtable_op(
                     table: &table.borrow(),
                     heads,
                 };
-                Ok(renaming.code(&args[0], false))
+                renaming.code(&args[0], false)
             } else {
                 Err(crate::type_error(format!(
                     "SEXPR-RENAME: expected a hash table as its second argument, got {}",
@@ -1892,48 +1892,50 @@ impl Renaming<'_> {
     }
 
     /// `form` is code; `template`: it is inside a macro or operative.
-    fn code(&self, form: &LispVal, template: bool) -> LispVal {
+    fn code(&self, form: &LispVal, template: bool) -> Result<LispVal, LispError> {
+        super::core::check_stack()?;
         let LispVal::Cons(cell) = form else {
-            return self.symbol(form);
+            return Ok(self.symbol(form));
         };
         match rename_marker(&cell.car) {
-            Some("QUOTE") => return form.clone(),
-            Some("QUASIQUOTE") if self.heads.is_none() => return form.clone(),
+            Some("QUOTE") => return Ok(form.clone()),
+            Some("QUASIQUOTE") if self.heads.is_none() => return Ok(form.clone()),
             Some("QUASIQUOTE") => {
-                let body = self.data(&cell.cdr, template, template);
-                return LispVal::cons(cell.car.clone(), body);
+                let body = self.data(&cell.cdr, template, template)?;
+                return Ok(LispVal::cons(cell.car.clone(), body));
             }
             _ => {}
         }
         let template = template || self.heads.as_ref().is_some_and(|h| h.contains(&cell.car));
-        let mut cars = vec![self.code(&cell.car, template)];
+        let mut cars = vec![self.code(&cell.car, template)?];
         let mut cur: &LispVal = &cell.cdr;
         let tail = loop {
             match cur {
                 LispVal::Cons(c)
                     if matches!(rename_marker(&c.car), Some("QUOTE" | "QUASIQUOTE")) =>
                 {
-                    break self.code(cur, template);
+                    break self.code(cur, template)?;
                 }
                 LispVal::Cons(c) => {
                     cars.push(match &c.car {
                         LispVal::Cons(clause)
                             if matches_all_clause(Some(&cell.car), cars.len(), &c.car) =>
                         {
-                            LispVal::cons(clause.car.clone(), self.code(&clause.cdr, template))
+                            LispVal::cons(clause.car.clone(), self.code(&clause.cdr, template)?)
                         }
-                        part => self.code(part, template),
+                        part => self.code(part, template)?,
                     });
                     cur = &c.cdr;
                 }
                 other => break self.symbol(other),
             }
         };
-        rebuild(cars, tail)
+        Ok(rebuild(cars, tail))
     }
 
     /// `form` is part of a quasiquote; `rename`: its own symbols are renamed.
-    fn data(&self, form: &LispVal, template: bool, rename: bool) -> LispVal {
+    fn data(&self, form: &LispVal, template: bool, rename: bool) -> Result<LispVal, LispError> {
+        super::core::check_stack()?;
         let mut cars = Vec::new();
         let mut cur: &LispVal = form;
         let tail = loop {
@@ -1946,11 +1948,11 @@ impl Renaming<'_> {
             };
             match rename_marker(&c.car) {
                 Some("UNQUOTE" | "UNQUOTE-SPLICING") => {
-                    let body = self.code(&c.cdr, template);
+                    let body = self.code(&c.cdr, template)?;
                     break LispVal::cons(c.car.clone(), body);
                 }
                 Some("QUOTE") => {
-                    let body = self.data(&c.cdr, template, false);
+                    let body = self.data(&c.cdr, template, false)?;
                     break LispVal::cons(c.car.clone(), body);
                 }
                 _ => {
@@ -1958,16 +1960,16 @@ impl Renaming<'_> {
                         LispVal::Cons(clause)
                             if matches_all_clause(cars.first(), cars.len(), &c.car) =>
                         {
-                            let rest = self.data(&clause.cdr, template, rename);
+                            let rest = self.data(&clause.cdr, template, rename)?;
                             LispVal::cons(clause.car.clone(), rest)
                         }
-                        part => self.data(part, template, rename),
+                        part => self.data(part, template, rename)?,
                     });
                     cur = &c.cdr;
                 }
             }
         };
-        rebuild(cars, tail)
+        Ok(rebuild(cars, tail))
     }
 }
 

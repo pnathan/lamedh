@@ -5,6 +5,7 @@ pub(super) fn quasiquote_eval(
     env: &Shared<Environment>,
 ) -> Result<LispVal, LispError> {
     if let LispVal::Cons(cell) = val {
+        super::core::check_stack()?;
         let car = &cell.car;
         let cdr = &cell.cdr;
         if let LispVal::Symbol(s) = car

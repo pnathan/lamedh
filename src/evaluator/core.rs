@@ -712,18 +712,26 @@ pub fn eval_depth_limit() -> usize {
     EVAL_DEPTH_LIMIT.with(|l| l.get())
 }
 
+/// The error for a stack that is nearly used up, for code that recurses over
+/// data without an `eval` frame (#820).
+#[inline(always)]
+pub(super) fn check_stack() -> Result<(), LispError> {
+    if crate::stack::exhausted() {
+        return Err(LispError::native(
+            crate::ConditionClass::ResourceExhausted,
+            crate::stack::EXHAUSTED_MESSAGE.to_string(),
+        ));
+    }
+    Ok(())
+}
+
 /// RAII guard that bumps the recursion depth on entry to `eval` and restores it
 /// on every exit path (including `?` early returns and caught errors).
 pub(super) struct DepthGuard;
 
 impl DepthGuard {
     pub(super) fn enter() -> Result<DepthGuard, LispError> {
-        if crate::stack::exhausted() {
-            return Err(LispError::native(
-                crate::ConditionClass::ResourceExhausted,
-                crate::stack::EXHAUSTED_MESSAGE.to_string(),
-            ));
-        }
+        check_stack()?;
         EVAL_DEPTH.with(|depth| {
             let next = depth.get() + 1;
             let limit = EVAL_DEPTH_LIMIT.with(|l| l.get());
@@ -743,12 +751,7 @@ impl DepthGuard {
     /// immediately leaving the guard is exactly this check.
     #[inline]
     pub(super) fn check() -> Result<(), LispError> {
-        if crate::stack::exhausted() {
-            return Err(LispError::native(
-                crate::ConditionClass::ResourceExhausted,
-                crate::stack::EXHAUSTED_MESSAGE.to_string(),
-            ));
-        }
+        check_stack()?;
         let next = EVAL_DEPTH.with(|depth| depth.get()) + 1;
         let limit = EVAL_DEPTH_LIMIT.with(|l| l.get());
         if next > limit {

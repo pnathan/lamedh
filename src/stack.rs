@@ -144,7 +144,9 @@ pub fn note_stack(size: usize) {
     let low = stack_pointer()
         .saturating_sub(size)
         .saturating_add(PRE_USE_MARGIN);
-    STACK_LOW.with(|l| l.set(low));
+    // A later call on the same thread starts lower on the stack, so its
+    // estimate is too low: the highest one stands.
+    STACK_LOW.with(|l| l.set(l.get().max(low)));
 }
 
 /// Margin added by [`note_stack`] for the stack the thread used before the

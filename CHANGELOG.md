@@ -12,9 +12,7 @@
   ("stack exhausted: recursion too deep for the host stack; rewrite
   iteratively"), so `handler-case` catches it and the same world keeps
   working; a second deep recursion fails the same way. Compiled code is
-  covered too: the native call gate is set to 0 at entry when the stack is
-  already within the reserve, so a compiled function entered from a deep
-  interpreter stack is refused with the same error on its first call.
+  covered too, also when it is entered near the end of the stack.
   Previously, with `--max-depth 10000000`, recursion through `funcall`
   aborted the process at about 100,000 levels. On a thread whose bounds
   were never recorded (an embedder's own thread), only the depth counters
@@ -22,10 +20,8 @@
   thread they spawned with `Builder::stack_size(...)` should call
   `note_stack` first thing in the closure (documented in
   `docs/manual/09-jit-and-embedding.md`). The counters, their defaults,
-  `--max-depth` and `set-eval-depth-limit!` are unchanged. **Breaking for
-  Rust hosts** that relied on the abort: none — but `stack::exhausted()`
-  is no longer a constant `false` on native targets, and `stack::remaining()`
-  now exists there too.
+  `--max-depth` and `set-eval-depth-limit!` are unchanged. `stack::remaining()` exists on
+  native targets too.
 
 - **Integers of a declared width (#821).** New values of the types `s8`, `u8`,
   `s16`, `u16`, `s32`, `u32` and `u64` beside the plain integer, which is

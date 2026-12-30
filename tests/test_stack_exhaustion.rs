@@ -111,15 +111,15 @@ fn shape_templates() -> Vec<(&'static str, String, String)> {
         ),
         (
             "unwind-protect",
-            "(defun up (n) {nc} (if (= n 0) 0 (+ 1 (up (- n 1)))))",
-            "(unwind-protect (up {d}) (setq *cleanup* t))",
+            "(defun up (n) {nc} (if (= n 0) 0 (unwind-protect (+ 1 (up (- n 1))) (setq *cleanup* t))))",
+            "(up {d})",
         ),
         (
             "handler-case-around",
-            "(defun hc (n) {nc} (if (= n 0) 0 (+ 1 (hc (- n 1)))))",
-            // A handler-case frame with no matching clause: the error must
-            // unwind through it to the outer handler.
-            "(handler-case (hc {d}) (arithmetic-error (e) 'wrong))",
+            // Frames with no matching clause: the error must unwind through
+            // every one of them to the outer handler.
+            "(defun hc (n) {nc} (if (= n 0) 0 (handler-case (+ 1 (hc (- n 1))) (arithmetic-error (e) 'wrong))))",
+            "(hc {d})",
         ),
         (
             "eval",
@@ -181,6 +181,52 @@ fn all_shapes_return_a_catchable_error_and_the_world_survives() {
             assert_eq!(out, EXPECTED, "shape {name} (program: {program})");
         }
     });
+}
+
+/// Compiled code entered at every part of the interpreter stack, up to its
+/// end, and going 49,000 calls deeper: an error, not an abort. Its inlined
+/// check compares a count only, so the count must shrink with the stack left.
+#[test]
+fn compiled_code_entered_deep_in_the_stack_does_not_abort() {
+    let out = run(format!(
+        "(set-eval-depth-limit! {LIMIT})
+(defun c (n a b) (if (= n 0) 0 (let ((p (+ a n)) (q (* b n))) (+ p (c (- n 1) p q) p q))))
+(defun i (n) (declare (no-compile))
+  (+ (if (= 0 (mod n 1000)) (c 49000 1 2) 0) (i (+ n 1))))
+(list (handler-case (i 0) (resource-exhausted (e) 'exhausted)) (+ 1 2)
+      (handler-case (i 0) (resource-exhausted (e) 'exhausted-again)))"
+    ));
+    assert_eq!(out, EXPECTED);
+}
+
+/// Functions that walk a value 300,000 levels deep, called at every part of
+/// the stack: a result or the error, never an abort.
+#[test]
+fn deep_data_at_the_end_of_the_stack_does_not_abort() {
+    for call in [
+        "(subst 1 2 x)",
+        "(sublis '((a . b)) x)",
+        "(sexpr-rename x (make-hash-table))",
+        "(eval (list 'quasiquote x))",
+        "(princ-to-string x)",
+        "(princ-to-string s)",
+        "(equal x y)",
+        "(equalp x y)",
+        "(hash-code s)",
+        "(subst 1 2 (iota 300000))",
+    ] {
+        let out = run(format!(
+            "(set-eval-depth-limit! {LIMIT})
+(defun mk (n) (let ((x nil)) (dotimes (i n) (setq x (list x))) x))
+(setq x (mk 300000)) (setq y (mk 300000)) (setq s nil)
+(dotimes (i 300000) (setq s (some s)))
+(defun d (n) (declare (no-compile))
+  (progn (if (= 0 (mod n 25000)) (handler-case {call} (resource-exhausted (e) 1)) nil)
+         (+ 1 (d (+ n 1)))))
+(list (handler-case (d 0) (resource-exhausted (e) 'exhausted)) (+ 1 2) 'exhausted-again)"
+        ));
+        assert_eq!(out, EXPECTED, "{call}");
+    }
 }
 
 /// The same deep recursion inside `(spawn ...)`: the child thread records its
