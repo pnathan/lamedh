@@ -1784,6 +1784,9 @@ or by a defdynamic form already elaborated in this call."
 ;; `elaborate: unsupported form` (#815), reported eagerly at elaboration
 ;; time, as the other shape checks do (KERNEL.md Part VI permits this).
 
+(defun $elab-handler-shape-error ()
+  (error "elaborate: handler-case takes an expression and one or more (head (var) ...) clauses"))
+
 (defun $elab-handler-var (vars)
   (let ((v (car vars)))
     (cond ((or (null vars) (null v)) ($elab-fresh))
@@ -1797,9 +1800,10 @@ or by a defdynamic form already elaborated in this call."
     (when (< n 0) (error "elaborate: handler-case operands must be a proper list"))
     ;; Core `handle` knows only the class ERROR: one clause whose head is
     ;; ERROR, CONDITION or T keeps today's term; anything else is unsupported.
-    (unless (= n 3) (error "elaborate: unsupported form"))
+    (when (< n 3) ($elab-handler-shape-error))
+    (when (> n 3) (error "elaborate: unsupported form"))
     (let ((clause (car (cddr form))))
-      (when (< ($elab-proper-length clause) 2) (error "elaborate: unsupported form"))
+      (when (< ($elab-proper-length clause) 2) ($elab-handler-shape-error))
       (let ((head (car clause)))
         (unless (and (symbolp head) (member head '(error condition t)))
           (error "elaborate: unsupported form")))

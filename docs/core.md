@@ -309,9 +309,10 @@ How to read the tables:
 | `ReturnFrom` | `(return-from b 1)` | `(throw (quote ($elab-exit-mark block b)) (quote 1))` | Dynamic extent, as the reference: it reaches its `block` through function calls. |
 | `ReturnFrom` | `(return-from b)` | `(throw (quote ($elab-exit-mark block b)) (quote nil))` | Value defaults to `nil`. |
 | `HandlerCase` | `(handler-case a (error (e) e))` | `(handle (global a) ((error e (lex 0 0))))` | The clause body runs in a fresh one-slot frame (`e` is `(lex 0 0)`). |
-| `HandlerCase` | `(handler-case a (foo (e) 1 2))` | `(handle (global a) ((error e (seq (quote 1) (quote 2)))))` | Every clause head becomes `error` (D8); the reference ignores the head too. |
+| `HandlerCase` | `(handler-case a (t (e) 1 2))` | `(handle (global a) ((error e (seq (quote 1) (quote 2)))))` | The heads `error`, `condition` and `t` match everything and become `error` (D8). |
+| `HandlerCase` | `(handler-case a (foo (e) 1))` | `error: elaborate: unsupported form` | A record type or protocol as head, and several clauses, have no Core term yet. |
 | `HandlerCase` | `(handler-case a (error () 1))` | `(handle (global a) ((error g1 (quote 1))))` | An empty variable list binds a fresh name the body cannot name. |
-| `HandlerCase` | `(handler-case a)` | `error: elaborate: handler-case takes an expression and one (error (var) ...) clause` | Exactly one clause. |
+| `HandlerCase` | `(handler-case a)` | `error: elaborate: handler-case takes an expression and one or more (head (var) ...) clauses` | At least one clause. |
 | `Def` | `(def x 1)` | `(seq (set! (global x) (quote 1)) (quote x))` | Root frame only: the global cell is the root frame's binding. The docstring (`(def x 1 "doc")` gives the same term) and the host bookkeeping are dropped. |
 | `Def` | `(let ((x 1)) (def y 2))` | `error: elaborate: unsupported form (def binds in the current frame` | A non-root `def` binds in the current frame, for which Core has no term (`set!` walks outward, `letrec` adds a frame). |
 | `Defdynamic` | `(defdynamic *q* 1)` | `(seq (set! (dyn *q*) (quote 1)) (quote *q*))` | At any depth. `defvar` is the same tag and the same term. Marks `*q*` dynamic for the rest of the same `elaborate` call. A name bound lexically in the current scope is refused (`unsupported form`). |

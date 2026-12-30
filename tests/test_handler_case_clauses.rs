@@ -17,7 +17,7 @@ fn both(setup: &str, program: &str) -> (String, String) {
     let env = env_with_stdlib();
     eval_all(setup, &env).expect("setup failed");
     let top = eval_line(program, &env);
-    let defun_src = format!("(defun $hc-probe () (declare (no-compile)) {program})");
+    let defun_src = format!("(defun $hc-probe () {program})");
     let env2 = env_with_stdlib();
     eval_all(setup, &env2).expect("setup failed");
     eval_line(&defun_src, &env2);
@@ -123,7 +123,6 @@ fn protocol_instance_added_after_definition_still_matches() {
         "{RECORDS}
 (defprotocol show \"doc\")
 (defun $hc-late (c)
-  (declare (no-compile))
   (handler-case (error c) (show (x) 'late-show) (error (e) 'late-error)))
 (defrecord late (v int64))
 (definstance show ((l late)) string \"late\")"
@@ -356,4 +355,49 @@ fn hm_check_loops_over_clauses() {
         &env,
     );
     assert_eq!(out, "OK");
+}
+
+/// A record type whose name is also a protocol's: both rules apply, and a
+/// protocol test that signals an error is no match and leaves no trace.
+#[test]
+fn a_failing_protocol_test_does_not_disturb_the_error() {
+    let env = env_with_stdlib();
+    eval_all(RECORDS, &env).unwrap();
+    eval_all(
+        "(defprotocol show \"doc\")
+         (defun $hc-inner-frame () (error \"the original\"))
+         (defun $hc-bad (c h) (car 5))
+         (def $condition-implements-p $hc-bad)",
+        &env,
+    )
+    .unwrap();
+    let plain = eval_line("($hc-inner-frame)", &env);
+    let wrapped = eval_line("(handler-case ($hc-inner-frame) (show (c) 'show))", &env);
+    assert_eq!(plain, wrapped);
+    assert_eq!(
+        eval_line(
+            "(let (($condition-implements-p (lambda (c h) t)))
+               (handler-case ($hc-inner-frame) (show (c) 'local) (error (e) 'error-clause)))",
+            &env
+        ),
+        "ERROR-CLAUSE"
+    );
+}
+
+/// Running out of fuel in the protocol test is still running out of fuel.
+#[test]
+fn fuel_exhaustion_in_a_protocol_test_leaves_the_handler_case() {
+    let env = env_with_stdlib();
+    eval_all(
+        "(defprotocol show \"doc\")
+         (defun $hc-spin (c h) (while t nil))
+         (def $condition-implements-p $hc-spin)",
+        &env,
+    )
+    .unwrap();
+    let out = eval_line(
+        "(with-fuel 100000 (handler-case (error \"x\") (show (c) 'show) (error (e) 'caught)))",
+        &env,
+    );
+    assert!(out.contains("fuel"), "{out}");
 }

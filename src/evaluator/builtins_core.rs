@@ -1255,8 +1255,8 @@ pub(super) fn apply_error_value_op(
         }
         BuiltinFunc::ErrorMessage => match args.first() {
             Some(LispVal::Error(e)) => Ok(LispVal::string(e.message.clone())),
-            // A record signalled with (error record): its printed form as
-            // PRINC prints it (#815).
+            // A record signalled with (error record): its printed form,
+            // which is also what the top level shows (#815).
             Some(rec @ LispVal::Struct(_)) => Ok(LispVal::string(crate::printer::print(rec))),
             Some(other) => Err(LispError::Generic(format!(
                 "ERROR-MESSAGE: expected an error value, got {}",

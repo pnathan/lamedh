@@ -2,38 +2,52 @@ use super::parts::{pair, parts};
 use super::*;
 use crate::environment::DynamicBinding;
 
-/// Does a `HANDLER-CASE` clause HEAD match CONDITION (#815)? Match-all heads
-/// (`ERROR`, `CONDITION`, `T`) are tested first, then the record-brand test
-/// (in Rust, evaluating nothing), then protocols via the global
-/// `$CONDITION-IMPLEMENTS-P` — looked up as a global so a local variable of
-/// that name is never called; when it is not bound (a world without the
-/// protocols library) only the first two rules apply. Any other head never
-/// matches. A record type or protocol named `ERROR`/`CONDITION` does not
-/// change the first rule. A protocol test that itself errors counts as no
-/// match, so it cannot disturb the propagated error or its backtrace.
-fn handler_clause_matches(head: &LispVal, condition: &LispVal, env: &Shared<Environment>) -> bool {
+/// Whether the `HANDLER-CASE` clause head `head` matches `condition` (#815).
+///
+/// `ERROR`, `CONDITION` and `T` match everything, also when the program has a
+/// record type or protocol of that name. Then a record matches the name of its
+/// brand. Then the name of a protocol matches when the global
+/// `$CONDITION-IMPLEMENTS-P` (lib/29-protocols.lisp) says so; a world without
+/// that library has no such rule. Any other head matches nothing.
+///
+/// An error in the protocol test means no match. Fuel exhaustion and non-local
+/// exits in it are not errors, and leave the `handler-case`.
+fn handler_clause_matches(
+    head: &LispVal,
+    condition: &LispVal,
+    env: &Shared<Environment>,
+) -> Result<bool, LispError> {
     let LispVal::Symbol(s) = head else {
-        return false;
+        return Ok(false);
     };
-    let name = s.borrow().name.clone();
-    if name == "ERROR" || name == "CONDITION" || name == "T" {
-        return true;
+    {
+        let s = s.borrow();
+        if matches!(s.name.as_str(), "ERROR" | "CONDITION" | "T") {
+            return Ok(true);
+        }
+        if matches!(condition, LispVal::Struct(r) if *r.type_name == *s.name) {
+            return Ok(true);
+        }
+        if !matches!(
+            s.plist.get("condense.kind"),
+            Some(LispVal::Symbol(k)) if k.borrow().name == "PROTOCOL"
+        ) {
+            return Ok(false);
+        }
     }
-    let kind = s.borrow().plist.get("condense.kind").cloned();
-    match &kind {
-        Some(LispVal::Symbol(k)) if k.borrow().name == "RECORD" => {
-            matches!(condition, LispVal::Struct(st) if st.type_name.as_ref() == name.as_str())
+    let Some(test) = env.global_value("$CONDITION-IMPLEMENTS-P") else {
+        return Ok(false);
+    };
+    // The frames of the error that is being handled stay on the backtrace
+    // stack; those of an error in the test are dropped.
+    let frames = crate::evaluator::core::bt_depth();
+    match apply(&test, &[condition.clone(), head.clone()], env) {
+        Ok(v) => Ok(v.is_truthy()),
+        Err(LispError::Generic(_) | LispError::Signaled(_)) => {
+            crate::evaluator::core::bt_truncate(frames);
+            Ok(false)
         }
-        Some(LispVal::Symbol(k)) if k.borrow().name == "PROTOCOL" => {
-            let Some(f) = env.global_value("$CONDITION-IMPLEMENTS-P") else {
-                return false;
-            };
-            match apply(&f, &[condition.clone(), head.clone()], env) {
-                Ok(v) => v.is_truthy(),
-                Err(_) => false,
-            }
-        }
-        _ => false,
+        Err(other) => Err(other),
     }
 }
 
@@ -984,7 +998,7 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
                                     "handler-case clause must be (head (var) body...)".to_string(),
                                 ))));
                             }
-                            if handler_clause_matches(&clause[0], &condition, env) {
+                            if handler_clause_matches(&clause[0], &condition, env)? {
                                 // Catching consumes the error's frames into
                                 // LAST-BACKTRACE (readable in the handler);
                                 // captured only once a clause was chosen, so

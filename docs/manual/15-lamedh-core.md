@@ -121,8 +121,9 @@ derived from `catch`, `letrec` and tail calls. Core has no label term (D2).
 **Dynamic binding.** A symbol is `(dyn S)` when it is dynamic
 (`defdynamic`) at elaboration time. `let` of a dynamic symbol is a `dynbind`.
 
-**Errors.** `handler-case` is `handle`. The clause head is not inspected:
-every clause is class `error` (D8).
+**Errors.** `handler-case` is `handle`. Core has only the class
+`error` (D8), so one clause with the head `error`, `condition` or `t` is
+accepted; several clauses, or a record type or protocol as head, are not.
 
 ```lisp
 ; doc-test: require elaborate
@@ -213,8 +214,8 @@ or unwinds. A handler runs after the restore:
 ; => (1 1)
 ```
 
-**5. One error class (D8).** `handle` catches errors and nothing else. The
-clause head is ignored. A `throw` with no matching `catch` is not an
+**5. One error class (D8).** `handle` catches errors and nothing else. It
+does not select by record type or protocol. A `throw` with no matching `catch` is not an
 error: it passes through `handle`.
 
 ```lisp

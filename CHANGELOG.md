@@ -14,10 +14,10 @@
   unchanged (native errors stay `LispError::Generic`, signalled ones keep
   their value, and the backtrace is captured only when a clause was chosen).
   `(error RECORD)` now signals the record itself; `error-message` of such a
-  bound record is its `princ` printed form, `error-data` is the record
+  bound record is its printed form, `error-data` is the record
   itself, and `error-p` stays false for it. Core elaboration
   (`lib/48-elaborate.lisp`) keeps the `(handle ...)` term only for one
-  clause whose head is `error`/`condition`/`t`; every other handler-case is
+  clause whose head is `error`/`condition`/`t`; every other well-formed `handler-case` is
   `elaborate: unsupported form`.
 
 - **Breaking: `eq` is identity for every heap value (#816).** `eq` is now

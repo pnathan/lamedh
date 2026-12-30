@@ -1191,14 +1191,14 @@
   ;; one clause with a head other than ERROR/CONDITION/T is unsupported too
   (assert-equal ($elab-err '(handler-case 1 (foo (e) e))) "elaborate: unsupported form")
   (assert-equal ($elab-err '(handler-case 1 (1 (e) e))) "elaborate: unsupported form")
-  (assert-equal ($elab-err '(handler-case 1)) "elaborate: unsupported form")
-  (assert-equal ($elab-err '(handler-case)) "elaborate: unsupported form")
-  (assert-equal ($elab-err '(handler-case 1 error)) "elaborate: unsupported form")
-  (assert-equal ($elab-err '(handler-case 1 ())) "elaborate: unsupported form")
-  (assert-equal ($elab-err '(handler-case 1 (error))) "elaborate: unsupported form")
+  (assert-equal ($elab-err '(handler-case 1)) "elaborate: handler-case takes an expression and one or more (head (var) ...) clauses")
+  (assert-equal ($elab-err '(handler-case)) "elaborate: handler-case takes an expression and one or more (head (var) ...) clauses")
+  (assert-equal ($elab-err '(handler-case 1 error)) "elaborate: handler-case takes an expression and one or more (head (var) ...) clauses")
+  (assert-equal ($elab-err '(handler-case 1 ())) "elaborate: handler-case takes an expression and one or more (head (var) ...) clauses")
+  (assert-equal ($elab-err '(handler-case 1 (error))) "elaborate: handler-case takes an expression and one or more (head (var) ...) clauses")
   (assert-equal ($elab-err '(handler-case 1 . 2)) "elaborate: handler-case operands must be a proper list")
   (assert-equal ($elab-err '(handler-case 1 (error e 1))) "elaborate: handler-case variables must be a proper list")
-  (assert-equal ($elab-err '(handler-case 1 (error (e) . 2))) "elaborate: unsupported form"))
+  (assert-equal ($elab-err '(handler-case 1 (error (e) . 2))) "elaborate: handler-case takes an expression and one or more (head (var) ...) clauses"))
 
 (deftest elaborate-handler-case-rejects-bad-binders
   (assert-equal ($elab-err '(handler-case 1 (error (1) 2))) "elaborate: handler-case variable must be a symbol")

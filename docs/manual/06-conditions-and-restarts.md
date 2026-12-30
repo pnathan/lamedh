@@ -123,10 +123,15 @@ clauses.
 ```lisp
 ; doc-test: require condensation
 (defrecord point (x int64) (y int64))
-(handler-case (error "plain")
-  (point (p) 'point-clause)        ; no: not a POINT record
-  (error (e) 'error-clause))
-; => ERROR-CLAUSE
+(defun classify (thunk)
+  (handler-case (funcall thunk)
+    (point (p) (list 'point (point-x p)))
+    (error (e) (list 'other (error-message e)))))
+
+(classify (lambda () (error (make-point 1 2))))
+; => (POINT 1)
+(classify (lambda () (error "plain")))
+; => (OTHER "plain")
 ```
 
 ## 6.4 `catch`/`throw` and `unwind-protect`
