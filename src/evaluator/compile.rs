@@ -1177,6 +1177,10 @@ pub(super) fn exec_step(
                 Some(made) => made,
                 None => {
                     let made = super::expand::compile_form(form, env)?;
+                    // No stack was left to compile it, now or on a new try.
+                    if matches!(&*made, Code::Deferred { .. }) {
+                        return Err(super::core::stack_error());
+                    }
                     *code.borrow_mut() = Some(made.clone());
                     made
                 }
