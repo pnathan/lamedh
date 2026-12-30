@@ -146,7 +146,7 @@ llms-txt.sh` re-extracts this table on every regeneration).
 | `26-instrument.lisp` | optional | `instrument` | `TRACE`/`UNTRACE`/`TIME`/`STEP-COUNT` (steps = the WITH-FUEL unit) |
 | `27-modules.lisp` | optional | `modules` | Namespacing: `DEFMODULE`/`WITH-MODULE`/`IMPORT`, `MODULE:SYMBOL` names, custom capabilities |
 | `28-types.lisp` | optional | `types` | The type table: verified declared schemes for builtins and stdlib functions |
-| `29-protocols.lisp` | optional | `protocols` | THE dispatch system: typed protocols (`DEFPROTOCOL`/`DEFINSTANCE`, inference-selected instances) + conformance (`IMPLEMENTS!`/`IMPLEMENTS-P`) |
+| `29-protocols.lisp` | prelude | `protocols` | THE dispatch system: typed protocols (`DEFPROTOCOL`/`DEFINSTANCE`, inference-selected instances) + conformance (`IMPLEMENTS!`/`IMPLEMENTS-P`) |
 | `30-text.lisp` | optional | `text` | Explicit String ↔ UTF-8 `Array<Char>` boundary: `TEXT:STRING->UTF8`, `TEXT:UTF8->STRING` |
 | `31-ports.lisp` | optional | `ports` | Synchronous binary ports: `PORTS:OPEN-INPUT`/`OPEN-OUTPUT`/`OPEN-APPEND`, `READ-BYTE!`/`READ-BYTES!`/`WRITE-BYTE!`/`WRITE-BYTES!`, `WITH-OPEN-PORT` |
 | `32-base64.lisp` | optional | `base64` | `BASE64:ENCODE`/`DECODE`: `Array<Char>` bytes <-> Base64 `String`, `:STANDARD`/`:URL` alphabets, explicit padding |
@@ -159,6 +159,7 @@ llms-txt.sh` re-extracts this table on every regeneration).
 | `46-hm-check.lisp` | core | — | The portable Hindley-Milner checker (issue #451): the type vocabulary, unification with row polymorphism and nominal subsumption, the declaration registry, and the bidirectional elaborator over real Lamedh surface syntax — `HM-SEE-TYPE`, `HM-CHECK-LAMBDA`, `HM-CHECK-EXPR`, `HM-VERDICT`, `HM-AUDIT`. Loads before `20-condensation.lisp` so its declaration-plane wrappers see every `declare-type!`/`record-declare`/`variant-declare`/`declare-instance!` the stdlib makes |
 | `47-typed-island.lisp` | core | — | The typed-island front end: freeze (global macros expanded to a fixpoint), the portable compileable-type gate run over a GROUP, and the hand-off to the host kernel with read-back — `TYPED-ISLAND`, `ISLAND-OPTIMIZE`, `ISLAND-FORMS`, `ISLAND-INSTALL!`, `ISLAND-AGREEMENT` |
 | `48-elaborate.lisp` | optional | `elaborate` | The elaborator to Lamedh Core (#889): `CORE-TERM-P`, the well-formedness predicate over the D4 Core term syntax (the same language `lean/Lamedh/Term.lean` reads), and `ELABORATE`, a stub that signals `elaborate: unsupported form` until the elaboration passes land |
+| `49-host.lisp` | optional | `host` | Choosing code by host (#1049): `HOST-CASE`, `HOST-FEATURE-P` over `(HOST-FEATURES)` |
 | `97-doc-renderer.lisp` | optional | `doc-renderer` | REPL documentation renderer |
 | `98-help-system.lisp` | optional | `help-system` | `(HELP)`, `(HELP 'fn)`, `(HELP 'categories)` |
 | `99-help-data.lisp` | optional | `help-data` | Structured documentation database for all built-ins |

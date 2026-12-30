@@ -5027,6 +5027,7 @@ mod worldfork {
                     body: Box::new(self.copy_val(&v.body)?),
                     env: self.copy_env(&v.env)?,
                     operands_param_id: v.operands_param_id,
+                    operands_tree: v.operands_tree.clone(),
                     env_param_id: v.env_param_id,
                     compiled: match &v.compiled {
                         Some(c) => Some(self.copy_code(c)?),

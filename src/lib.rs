@@ -1575,6 +1575,29 @@ pub struct MacroSite {
 /// The function signature for host-registered (native) Lisp callables.
 pub type NativeFn = dyn Fn(&[LispVal], &Shared<Environment>) -> Result<LispVal, LispError>;
 
+/// An operands parameter tree of a vau operative (#776).
+///
+/// `(vau (TREE ENV) body...)` matches the unevaluated operand list against
+/// TREE. A [`ParamTree::Leaf`] binds the whole value it meets. A
+/// [`ParamTree::List`] matches a list of operands item by item; its `tail`,
+/// written `&rest s` or as a dotted tail, binds whatever operands remain
+/// (possibly none). `()` is a list with no items and no tail, so it matches
+/// exactly no operands. A leaf named [`IGNORE_MARKER`] (`#ignore`) matches
+/// anything and binds nothing.
+///
+/// Parsed and matched by the evaluator's `vau_tree` module. The symbol form of
+/// the operands parameter has no tree.
+#[derive(Debug, Clone, PartialEq)]
+pub enum ParamTree {
+    /// A symbol: its name and its canonical binder id.
+    Leaf { name: String, id: u32 },
+    /// A list of sub-trees, with an optional tail leaf that takes the rest.
+    List {
+        items: Vec<ParamTree>,
+        tail: Option<Box<ParamTree>>,
+    },
+}
+
 /// A Kernel-style vau operative closure.
 ///
 /// When called, `operands_param` is bound to the **unevaluated** operand list
@@ -1589,6 +1612,10 @@ pub struct Vau {
     pub env: Shared<Environment>,
     /// Symbol id for the operands parameter.
     pub operands_param_id: u32,
+    /// The operands parameter as a tree (#776). `None` for the symbol form,
+    /// which uses `operands_param` and `operands_param_id`. For a tree those
+    /// two hold `""` and `u32::MAX`, and bind nothing.
+    pub operands_tree: Option<Shared<ParamTree>>,
     /// Symbol id for the environment parameter.
     pub env_param_id: u32,
     /// Pre-compiled body, set at definition time so the body keeps the
@@ -1622,6 +1649,7 @@ impl Vau {
 impl PartialEq for Vau {
     fn eq(&self, other: &Self) -> bool {
         self.operands_param == other.operands_param
+            && self.operands_tree == other.operands_tree
             && self.env_param == other.env_param
             && self.body == other.body
             && Shared::ptr_eq(&self.env, &other.env)

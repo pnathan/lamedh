@@ -177,9 +177,9 @@ pub(super) fn apply_values_step(
             enter_lambda(lambda, args, env)
         }
         LispVal::Vau(_) | LispVal::Fexpr(_) => {
-            apply_unevaluated(func, &vec_to_list(args.into_vec()), env)
+            apply_unevaluated(func, &vec_to_list(args.into_vec()), None, env)
         }
-        LispVal::Wrapped(op) => apply_unevaluated(op, &vec_to_list(args.into_vec()), env),
+        LispVal::Wrapped(op) => apply_unevaluated(op, &vec_to_list(args.into_vec()), None, env),
         LispVal::Unwrapped(_)
         | LispVal::Builtin(BuiltinFunc::Eval | BuiltinFunc::Funcall | BuiltinFunc::Apply) => {
             apply_indirect_step(func, args, env)
@@ -248,6 +248,7 @@ fn apply_indirect_step(
 pub(super) fn apply_unevaluated(
     func: &LispVal,
     rest: &LispVal,
+    head: Option<&LispVal>,
     env: &Shared<Environment>,
 ) -> Result<TcoStep, LispError> {
     if let LispVal::Macro(m) = func {
@@ -257,10 +258,26 @@ pub(super) fn apply_unevaluated(
     }
 
     if let LispVal::Vau(vau) = func {
+        // A parameter tree is matched as a whole before anything is bound, so
+        // a mismatch installs no binding (#776). `head` names it in the error.
+        let tree_bindings = match &vau.operands_tree {
+            Some(tree) => Some(super::vau_tree::match_operands(tree, rest, head, env)?),
+            None => None,
+        };
         let new_env = Environment::new_child_with_dynamic(&vau.env, env);
         new_env.set_horizon(vau.elaborated_at);
         let mut guards: Vec<DynamicBinding> = Vec::new();
-        if vau.dynamic_params.contains(&vau.operands_param_id)
+        if let Some(bindings) = tree_bindings {
+            for (id, value) in bindings {
+                if vau.dynamic_params.contains(&id)
+                    && let Some(sym) = new_env.symbol_by_id(id)
+                {
+                    guards.push(DynamicBinding::install(sym, value));
+                } else {
+                    new_env.set_id(id, value);
+                }
+            }
+        } else if vau.dynamic_params.contains(&vau.operands_param_id)
             && let Some(sym) = new_env.symbol_by_id(vau.operands_param_id)
         {
             guards.push(DynamicBinding::install(sym, rest.clone()));
@@ -399,7 +416,7 @@ fn eval_application(
     // Macros and operatives: pass unevaluated args to the shared dispatcher.
     if matches!(func, LispVal::Macro(_)) || takes_operands(&func) {
         check_named_arity_unevaluated(first, &func, rest)?;
-        return apply_unevaluated(&func, rest, env);
+        return apply_unevaluated(&func, rest, Some(first), env);
     }
 
     // Evaluated-argument callables (lambda/builtin/native): evaluate operands
@@ -1939,7 +1956,28 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
                                 "vau parameter list must have exactly two symbols: (operands-param env-param)".to_string(),
                             ))));
                         }
-                        let (op_param, op_param_id) = if let LispVal::Symbol(s) = &param_list[0] {
+                        // A parameter tree (#776). Its leaves are collected
+                        // here for the duplicate and dynamic checks below.
+                        let mut tree_leaves: Vec<(u32, String)> = Vec::new();
+                        let operands_tree = match &param_list[0] {
+                            LispVal::Symbol(_) => None,
+                            LispVal::Nil | LispVal::Cons(_) => {
+                                match super::vau_tree::parse(&param_list[0], env, &mut tree_leaves)
+                                {
+                                    Ok(tree) => Some(Shared::new(tree)),
+                                    Err(e) => return Ok(TcoStep::Done(Err(e))),
+                                }
+                            }
+                            _ => {
+                                return Ok(TcoStep::Done(Err(LispError::Generic(
+                                    "vau operands parameter must be a symbol or a parameter list"
+                                        .to_string(),
+                                ))));
+                            }
+                        };
+                        let (op_param, op_param_id) = if operands_tree.is_some() {
+                            (String::new(), u32::MAX)
+                        } else if let LispVal::Symbol(s) = &param_list[0] {
                             {
                                 let sb = s.borrow();
                                 if let Err(e) = check_param_name(&sb.name, "vau") {
@@ -1974,7 +2012,20 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
                                 "vau environment parameter must be a symbol".to_string(),
                             ))));
                         };
-                        if op_param_id == env_param_id && op_param != crate::IGNORE_MARKER {
+                        // The binders of a tree, with the environment parameter.
+                        // `#ignore` binds nothing, so it is never a duplicate.
+                        let mut tree_binders = tree_leaves;
+                        if operands_tree.is_some() && env_param != crate::IGNORE_MARKER {
+                            tree_binders.push((env_param_id, env_param.clone()));
+                        }
+                        if operands_tree.is_some() {
+                            if let Err(e) = check_duplicate_params(
+                                tree_binders.iter().map(|(id, name)| (*id, name.as_str())),
+                                "vau",
+                            ) {
+                                return Ok(TcoStep::Done(Err(e)));
+                            }
+                        } else if op_param_id == env_param_id && op_param != crate::IGNORE_MARKER {
                             return Ok(TcoStep::Done(Err(LispError::Generic(format!(
                                 "duplicate parameter {op_param} in vau parameter list"
                             )))));
@@ -1984,12 +2035,20 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
                         // keeps the bindings and references resolved then
                         // (#800, #819).
                         let (compiled_body, elaborated_at) =
-                            super::compile::operative_body(&args[0], &body, env)?;
-                        let dynamic_params = super::functions::dynamic_ids(
-                            [op_param_id, env_param_id],
-                            elaborated_at,
-                            env,
-                        );
+                            super::compile::vau_body(&args[0], &body, env)?;
+                        let dynamic_params = if operands_tree.is_some() {
+                            super::functions::dynamic_ids(
+                                tree_binders.iter().map(|(id, _)| *id),
+                                elaborated_at,
+                                env,
+                            )
+                        } else {
+                            super::functions::dynamic_ids(
+                                [op_param_id, env_param_id],
+                                elaborated_at,
+                                env,
+                            )
+                        };
                         Ok(TcoStep::Done(Ok(LispVal::Vau(Shared::new(crate::Vau {
                             dynamic_params,
                             elaborated_at,
@@ -1998,6 +2057,7 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
                             body: Box::new(body),
                             env: env.clone(),
                             operands_param_id: op_param_id,
+                            operands_tree,
                             env_param_id,
                             compiled: Some(compiled_body),
                         })))))

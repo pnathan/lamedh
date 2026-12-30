@@ -1258,6 +1258,10 @@ or by a defdynamic form already elaborated in this call."
     (when (< n 2)
       (error "elaborate: vau requires a parameter list and a proper body"))
     (let ((ps (cadr form)))
+      ;; An operands parameter tree (a list, or `()`, in place of the symbol) is
+      ;; outside Core: Core `vau` takes two symbols.
+      (when (and (consp ps) (or (null (car ps)) (consp (car ps))))
+        (error "elaborate: unsupported form (a vau operands parameter tree: Core vau takes two symbols)"))
       (unless (and (= ($elab-proper-length ps) 2) (car ps) (cadr ps)
                    (symbolp (car ps)) (symbolp (cadr ps)))
         (error "elaborate: vau parameter list must have exactly two symbols (operands env)"))

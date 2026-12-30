@@ -1,5 +1,24 @@
 # v0.6.0 — unreleased
 
+- **`vau` operands parameters may be trees (#776).** `(vau (TREE env) body...)`
+  destructures the unevaluated operand list in lambda-list style: a list of
+  trees matches item by item, `&rest s` or a dotted tail `. s` binds the rest,
+  `()` matches no operands, and `#ignore` matches and binds nothing. Trees nest
+  to any depth. Duplicate binders, a tree that is not well formed, and a
+  symbol that a parameter list may not bind are definition-time errors. A call
+  whose operands do not fit is an error naming the operative, and binds
+  nothing. `defvau`, `vaulet`, `apply`, `funcall`, `mapcar` and `wrap` accept
+  trees. The elaborator (`lib/48-elaborate.lisp`) reports a tree as
+  `unsupported form`, since Core `vau` takes two symbols. KERNEL.md Part VI,
+  the manual (section 5.10) and the `vau` help entry specify the tree.
+  - **Breaking (Lisp):** `see-source` of a `vau` now returns a valid form,
+    `(VAU (OPS ENV) body...)` for a symbol and `(VAU (TREE ENV) body...)` for
+    a tree, where it returned `(VAU OPS ENV body...)`. Code that reads the
+    old shape must read the new one. `describe` prints a tree as written.
+  - **Breaking (Rust embedders):** `Vau` has a new public field,
+    `operands_tree: Option<Shared<ParamTree>>` (`None` for a symbol). `Vau`
+    literals must set it, and the new `ParamTree` type is public.
+
 - **`current-environment` reuses binding symbols and skips hidden values (#1103).**
   A single visible-binding walk now applies child shadowing before cloning,
   avoiding recursive parent-map construction and clones of shadowed values.

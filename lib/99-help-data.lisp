@@ -3118,9 +3118,11 @@ See also VAU/$VAU for the Kernel-language operative, which makes the caller's en
     (cons 'DESCRIPTION
       "Creates an anonymous VAU operative (also written $VAU following Kernel convention).  A vau operative is similar to a fexpr — it receives arguments UNEVALUATED — but it also receives the CALLER'S ENVIRONMENT as an explicit first-class value, giving the operative complete reflective access.
 
-The parameter list must contain exactly two symbols:
-  operands-param — bound to the unevaluated operand list (a Lisp list of the literal source forms)
+The parameter list must contain exactly two items:
+  operands-param — bound to the unevaluated operand list (a Lisp list of the literal source forms). It is a symbol, which binds the whole list, or a parameter tree, which destructures it: a list of trees matches a list of operands item by item, &rest s or a dotted tail . s binds the remaining operands, () matches no operands, and #ignore matches anything and binds nothing. A tree is matched in full before anything is bound; an operand list that does not fit is an error naming the operative.
   env-param      — bound to the caller's environment as a first-class Environment object; the marker #ignore in its place binds nothing
+
+Example: (vau ((a (b &rest c)) e) ...) applied to (1 (2 3 4)) binds a to 1, b to 2 and c to (3 4).
 
 Inside the body you can call (eval form env-param) to evaluate any form in the caller's scope, inspect bindings via environment operations, or build derived control structures.
 
@@ -3130,7 +3132,9 @@ Unlike DEFEXPR fexprs, vau operatives do not capture a dynamic parent environmen
 
 In Lamedh the $VAU alias is also recognised (the dollar sign is idiomatic Kernel notation for operatives that receive unevaluated operands).")
     (cons 'EXAMPLES
-      '(((def $my-if
+      '((((vau ((a (b &rest c)) e) (list a b c)) 1 (2 3 4))
+         (1 2 (3 4)))
+        ((def $my-if
             ($vau (test then else) e
               (if (eval test e) (eval then e) (eval else e))))
          ($my-if (> 3 2) 'yes 'no))

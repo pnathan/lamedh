@@ -225,7 +225,9 @@ fn bodies<'a>(a: &'a LispVal, b: &'a LispVal) -> Option<Bodies<'a>> {
             a,
             b,
             0,
-            a.operands_param == b.operands_param && a.env_param == b.env_param
+            a.operands_param == b.operands_param
+                && a.operands_tree == b.operands_tree
+                && a.env_param == b.env_param
         ),
         _ => return None,
     })

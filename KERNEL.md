@@ -977,19 +977,44 @@ children (and copied by a world fork); `(make-environment)` with no
 arguments starts with an empty registry (Part IV).
 
 **`VAU`, fexprs, and macros are three distinct operative mechanisms:**
-- **`(vau (ops env) body...)`** — the parameter list must be exactly two
-  symbols, of which `env` may be the marker `#ignore`: nothing is then
-  bound to the caller's environment, and the operative cannot reach it.
-  `#ignore` reads as the symbol `#IGNORE`, which no other token reads as;
-  in any other place it is a symbol like the rest.
-  On application, a fresh child of the operative's *definition*
-  environment binds `ops` to the **entire unevaluated operand list** and
-  `env` to the **caller's environment** as a first-class value; the body
-  (implicitly `PROGN`-wrapped) runs in tail position. `((vau (o e) (list o
-  (eval (car o) e))) (+ 1 2))` is `(((+ 1 2)) 3)`. `$VAU` is an alias.
+- **`(vau (ops env) body...)`** — `ops` is an *operands parameter*, and
+  `env` is a symbol. The operands parameter is either a symbol or a
+  *parameter tree*, defined as follows. `env` may be the marker `#ignore`:
+  nothing is then bound to the caller's environment, and the operative
+  cannot reach it. `#ignore` reads as the symbol `#IGNORE`, which no other
+  token reads as; in any other place it is a symbol like the rest.
+  A **parameter tree** is `()`, a symbol, or a list whose elements are
+  parameter trees. A list may end in a tail, written `&rest s` or as a
+  dotted tail `. s`, where `s` is a symbol; `&rest` must be followed by
+  exactly one symbol and nothing after it. Trees nest to any depth. Every
+  symbol in a tree is a binder, except `#ignore`, which matches any operand
+  and binds nothing. A symbol may occur at most once in a tree, and must
+  not be `env` (unless it is `#ignore`, which may occur any number of times).
+  A tree that breaks these rules, or that names a symbol no parameter list
+  may bind (`T`, a keyword, or an `&` word other than `&rest`), is a
+  definition-time error: the operative is not made.
+  On application, the whole tree is matched against the unevaluated operand
+  list **before anything is bound**. `()` matches exactly no operands. A list
+  of `n` trees matches a list of exactly `n` operands, each matched by the
+  tree at its position. A tail matches all the remaining operands, zero or
+  more, and binds `s` to them as a list (`()` when there are none). A symbol
+  matches the operand it meets, whatever that operand is. When the operand
+  list does not match, the call is an error that names the operative (`vau`
+  when the call has no name) and says what was expected; nothing is bound.
+  For a symbol `ops`, a fresh child of the operative's *definition*
+  environment binds `ops` to the **entire unevaluated operand list**; for a
+  tree, it binds each symbol to the part of the operand list that its place
+  in the tree matches. `env` is bound to the **caller's environment** as a
+  first-class value; the body (implicitly `PROGN`-wrapped) runs in tail
+  position. `((vau (o e) (list o (eval (car o) e))) (+ 1 2))` is
+  `(((+ 1 2)) 3)`. `$VAU` is an alias.
+  Example: `(vau ((a (b &rest c)) e) (list a b c))` applied to `(1 (2 3 4))`
+  is `(1 2 (3 4))`; applied to `(1 2)`, it is an error, because the second
+  operand must be a list.
+  A parameter tree is outside the Core subset, whose `vau` takes two symbols.
   Applied to values (below), the operative receives the list of the values
-  as `ops`. Anonymous `(vau ...)` and `defvau` (library) both produce
-  ordinary first-class values.
+  as `ops`, and a tree matches that list the same way. Anonymous `(vau ...)`
+  and `defvau` (library) both produce ordinary first-class values.
 - **A fexpr** — `(defexpr name (params...) body)` or the anonymous
   `(fexpr (params...) body...)` — takes a proper parameter list with no
   rest parameter (a dotted tail is an error). A fexpr with **exactly one
