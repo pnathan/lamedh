@@ -844,6 +844,14 @@ def bindingsOf (s : Store) (tr : Value → Term) (bs : List Value) :
     | some [.sym x, init] => (bindingsOf s tr rest).map ((x, tr init) :: ·)
     | _ => none
 
+/-- The bindings of the form `who`; the initializer of a name that it may not
+bind is the error for that, so the ones before it are still evaluated. -/
+def allowedBinds (who : String) (binds : List (String × Term)) : List (String × Term) :=
+  binds.map fun (x, e) =>
+    match ParamTree.constant who x with
+    | some m => (x, errTerm m)
+    | none => (x, e)
+
 /-- `(setq x e …)`: one assignment by name for each pair, left to right. -/
 def setqTerm (x : String) (tr : Value → Term) (args : List Value) : Term :=
   match args with
@@ -853,7 +861,9 @@ def setqTerm (x : String) (tr : Value → Term) (args : List Value) : Term :=
   | _ => malformed x
 where
   assignTerm (y : String) (e : Term) : Term :=
-    .prim "ENVIRONMENT-SET!" [.lit (.sym y), e, .prim "THE-ENVIRONMENT" []]
+    match ParamTree.constant x y with
+    | some m => errTerm m
+    | none => .prim "ENVIRONMENT-SET!" [.lit (.sym y), e, .prim "THE-ENVIRONMENT" []]
 
 /-- Who pays for the forms in a form that `p` pays for. -/
 def Payer.inner : Payer → Payer
@@ -970,9 +980,11 @@ def specialTerm (s : Store) (p : Payer) (rest : Bool) (tr free : Value → Term)
       match paramsOf s ps with
       | some (xs, r) =>
         some (p.names (listParts s (s.nextFree + 1) ps).1.length
-          (match ParamTree.duplicate [] (xs ++ r.toList) with
-          | some x => errTerm s!"duplicate parameter {symbolText x} in lambda parameter list"
-          | none => lambdaTerm (dynamicNames s) xs r
+          (match (xs ++ r.toList).findSome? (ParamTree.constant "lambda"),
+              ParamTree.duplicate [] (xs ++ r.toList) with
+          | some m, _ => errTerm m
+          | none, some x => errTerm s!"duplicate parameter {symbolText x} in lambda parameter list"
+          | none, none => lambdaTerm (dynamicNames s) xs r
               (sourced (if rest then p.restBody r (body forms) else body forms))))
       | none => some (malformed "LAMBDA")
     | [] => some (malformed "LAMBDA")
@@ -988,7 +1000,8 @@ def specialTerm (s : Store) (p : Payer) (rest : Bool) (tr free : Value → Term)
     match args with
     | bs :: b :: forms =>
       match (properList s bs).bind (bindingsOf s tr) with
-      | some binds =>
+      | some written =>
+        let binds := allowedBinds x written
         let bodyT := body (b :: forms)
         if x = "LET" then
           let dyns := dynamicNames s

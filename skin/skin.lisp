@@ -31,6 +31,9 @@
 (def $k-dynamics ())
 (def defdynamic (vau (ops e)
   (progn
+    (if (symbolp (car ops)) ()
+        ($k-fail 'type-error "defdynamic first argument must be a symbol"))
+    ($k-bindable "DEFDYNAMIC" (car ops))
     (setq $k-dynamics (cons (car ops) $k-dynamics))
     (let ((value ($k-eval (car (cdr ops)) ($pay-as 'program e))))
       (if ($k-consp (cdr (cdr ops)))
@@ -276,7 +279,7 @@
 ;; Replaced by skin/expand.lisp.
 (def $k-expand-eval (lambda (form e) ($k-eval form ($pay-as 'program e))))
 ;; The function of a KIND, macro or fexpr, whose operands are OPS. The error for a
-;; parameter named twice (#803) says KIND, not lambda.
+;; parameter named twice (#803), or for a constant, says KIND, not lambda.
 (def $k-function (lambda (kind ops e)
   (handler-case ($k-expand-parts (cons 'lambda ops) e)
     (error (c) ($k-repeated kind (car ops) c)))))
@@ -285,8 +288,22 @@
       (let ((start (concat "duplicate parameter " (princ-to-string (car ps)) " in ")))
         (if (equal (error-message c) (concat start "lambda parameter list"))
             ($k-fail () (concat start kind " parameter list"))
-            ($k-repeated kind (cdr ps) c)))
-      (error c))))
+            (if (equal (error-message c) ($k-unbindable "lambda" (car ps)))
+                ($k-fail () ($k-unbindable kind (car ps)))
+                ($k-repeated kind (cdr ps) c))))
+      ;; The rest parameter.
+      (let ((why ($k-unbindable kind ps)))
+        (if (if why (equal (error-message c) ($k-unbindable "lambda" ps)) ())
+            ($k-fail () why)
+            (error c))))))
+;; Why the form WHO may not bind NAME, or () if it may.
+(def $k-unbindable (lambda (who name)
+  (if (eq name 't) (concat who ": cannot rebind the constant T")
+      (if (if (symbolp name) ($atom-equal (substring (princ-to-string name) 0 1) ":") ())
+          (concat who ": cannot bind the keyword " (princ-to-string name))
+          ()))))
+(def $k-bindable (lambda (who name)
+  (let ((why ($k-unbindable who name))) (if why ($k-fail () why) ()))))
 (def $k-expand-parts (lambda (form e) ($k-eval form ($pay-as 'parts e))))
 (def functionp (lambda (x)
   (if (if (eq ($kind-of x) 'function) t (eq ($kind-of x) 'wrapped)) t
@@ -302,6 +319,7 @@
       ($k-fail 'type-error "UNWRAP: expected an applicative, got <macro>")
       ($k-apply $k-unwrap xs))))
 (def defmacro (vau (ops e)
+  ($k-bindable "DEFMACRO" (car ops))
   (let ((body (cdr (cdr ops)))
         (m ($k-eval (cons 'macro ($k-undocumented (cdr ops))) e)))
     (if (if ($k-consp body) (if (stringp (car body)) ($k-consp (cdr body)) ()) ())
@@ -433,7 +451,7 @@
             ($k-prog (if jump ($k-label (car jump) body) (cdr items)) body e))))))
 (def $k-prog-vars (lambda (vars)
   (mapcar (lambda (v)
-            (if (symbolp v) (list v ())
+            (if (symbolp v) (progn ($k-bindable "PROG" v) (list v ()))
                 ($k-fail () "PROG variable list must contain only symbols")))
           vars)))
 (def $k-run-prog (lambda (body frame)
@@ -455,6 +473,8 @@
   (let ((form ($k-eval (car ops) ($pay-as 'program e))))
     (handler-case (list ($k-expand-new form e)) (error (c) ())))))
 (def label (vau (ops e)
+  (if (symbolp (car ops)) () ($k-fail 'type-error "LABEL name must be a symbol"))
+  ($k-bindable "LABEL" (car ops))
   (let ((frame (make-environment e)))
     (environment-define (car ops) ($k-eval (car (cdr ops)) ($pay-as 'program frame)) frame)
     ($k-eval (car ops) frame))))
@@ -617,7 +637,7 @@
 ;;; Symbols
 
 (def set (lambda (s v)
-  (if (symbolp s) (progn (environment-define s v $k-global) v)
+  (if (symbolp s) (progn ($k-bindable "SET" s) (environment-define s v $k-global) v)
       ($k-fail 'type-error (concat "SET: first argument must be a symbol, got " (prin1-to-string s))))))
 (def boundp (lambda (s)
   (if (symbolp s)
