@@ -3045,8 +3045,8 @@ The classic Lisp 1.5 spelling.")
     (cons 'CATEGORY 'errors)
     (cons 'DESCRIPTION "Returns the class symbol of an error condition value (#815): TYPE-ERROR, ARITY-ERROR, UNBOUND-VARIABLE, RANGE-ERROR, ARITHMETIC-ERROR, CAPABILITY-DENIED, RESOURCE-EXHAUSTED or USER-ERROR. Returns NIL for an unclassified condition and for a signalled record. A HANDLER-CASE clause head naming a class matches every condition of that class. Signals a type error if the argument is not an error value.")
     (cons 'EXAMPLES '(((handler-case (car 5) (type-error (e) (error-class e))) type-error)
-                       ((handler-case (error \"x\") (error (e) (error-class e))) user-error)
-                       ((error-class (make-error \"x\")) user-error)))
+                       ((handler-case (error 'sym) (error (e) (error-class e))) user-error)
+                       ((error-class (make-error 'sym)) user-error)))
     (cons 'SEE-ALSO '(error-p error-message error-data make-error handler-case))))
 
 ;;; ============================================================

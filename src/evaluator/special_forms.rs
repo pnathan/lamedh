@@ -987,7 +987,11 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
                         let bt_base = crate::evaluator::core::bt_depth();
                         let signaled = match interp(&forms[0], env) {
                             Ok(v) => return Ok(TcoStep::Done(Ok(v))),
-                            Err(e @ (LispError::Signaled(_) | LispError::Generic(_) | LispError::Native(_))) => e,
+                            Err(
+                                e @ (LispError::Signaled(_)
+                                | LispError::Generic(_)
+                                | LispError::Native(_)),
+                            ) => e,
                             Err(other) => return Ok(TcoStep::Done(Err(other))),
                         };
                         let condition = match &signaled {
@@ -999,13 +1003,11 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
                                     class: None,
                                 }))
                             }
-                            LispError::Native(n) => {
-                                LispVal::Error(Shared::new(crate::ErrorObj {
-                                    message: n.message.clone(),
-                                    data: LispVal::Nil,
-                                    class: Some(n.class),
-                                }))
-                            }
+                            LispError::Native(n) => LispVal::Error(Shared::new(crate::ErrorObj {
+                                message: n.message.clone(),
+                                data: LispVal::Nil,
+                                class: Some(n.class),
+                            })),
                             _ => unreachable!("only Signaled, Generic and Native reach here"),
                         };
                         for clause_form in &forms[1..] {

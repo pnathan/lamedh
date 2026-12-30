@@ -621,10 +621,10 @@ impl LispError {
         match self {
             LispError::Generic(s) => s.clone(),
             LispError::Native(n) => n.message.clone(),
-            other => other.to_string().strip_prefix("Error: ").map_or_else(
-                || other.to_string(),
-                |rest| rest.to_string(),
-            ),
+            other => other
+                .to_string()
+                .strip_prefix("Error: ")
+                .map_or_else(|| other.to_string(), |rest| rest.to_string()),
         }
     }
 }

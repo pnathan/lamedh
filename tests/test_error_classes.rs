@@ -7,7 +7,7 @@
 //! release build).
 
 mod test_helpers;
-use lamedh::{eval_all, eval_line, LispError};
+use lamedh::{LispError, eval_all, eval_line};
 use test_helpers::env_with_stdlib;
 
 /// Run `(handler-case PROG (error (e) (list (error-class e) (error-message e))))`
@@ -43,7 +43,8 @@ fn five_ways(setup: &str, prog: &str) -> Vec<String> {
     // 4. Under a fuel budget.
     let env = env_with_stdlib();
     eval_all(setup, &env).expect("setup failed");
-    let inner = format!("(handler-case {prog} (error (e) (list (error-class e) (error-message e))))");
+    let inner =
+        format!("(handler-case {prog} (error (e) (list (error-class e) (error-message e))))");
     out.push(eval_line(&format!("(with-fuel 1000000 {inner})"), &env));
     // 5. A second top-level run on a fresh world, to catch state leaks.
     let env = env_with_stdlib();
@@ -70,37 +71,93 @@ struct Case {
 
 const CASES: &[Case] = &[
     // type-error
-    Case { class: "TYPE-ERROR", message: "CAR: expected a list, got 5", prog: "(car 5)" },
-    Case { class: "TYPE-ERROR", message: "Not a function: 5", prog: "(5 1 2)" },
+    Case {
+        class: "TYPE-ERROR",
+        message: "CAR: expected a list, got 5",
+        prog: "(car 5)",
+    },
+    Case {
+        class: "TYPE-ERROR",
+        message: "Not a function: 5",
+        prog: "(5 1 2)",
+    },
     // arity-error
-    Case { class: "ARITY-ERROR", message: "G: expected 2 arguments, got 1",
-           prog: "(progn (defun g (x y) x) (g 1))" },
-    Case { class: "ARITY-ERROR", message: "$P: expected 1 argument, got 2",
-           prog: "(progn (defun $p (x) x) ($p 1 2))" },
+    Case {
+        class: "ARITY-ERROR",
+        message: "G: expected 2 arguments, got 1",
+        prog: "(progn (defun g (x y) x) (g 1))",
+    },
+    Case {
+        class: "ARITY-ERROR",
+        message: "$P: expected 1 argument, got 2",
+        prog: "(progn (defun $p (x) x) ($p 1 2))",
+    },
     // unbound-variable
-    Case { class: "UNBOUND-VARIABLE", message: "unbound variable: NO-SUCH-VAR", prog: "no-such-var" },
-    Case { class: "UNBOUND-VARIABLE", message: "unbound variable: UNDEFINED-FN", prog: "(undefined-fn 1)" },
+    Case {
+        class: "UNBOUND-VARIABLE",
+        message: "unbound variable: NO-SUCH-VAR",
+        prog: "no-such-var",
+    },
+    Case {
+        class: "UNBOUND-VARIABLE",
+        message: "unbound variable: UNDEFINED-FN",
+        prog: "(undefined-fn 1)",
+    },
     // arithmetic-error
-    Case { class: "ARITHMETIC-ERROR", message: "Division by zero", prog: "(/ 1 0)" },
-    Case { class: "ARITHMETIC-ERROR", message: "exponentiation overflow", prog: "(expt 2 100)" },
+    Case {
+        class: "ARITHMETIC-ERROR",
+        message: "Division by zero",
+        prog: "(/ 1 0)",
+    },
+    Case {
+        class: "ARITHMETIC-ERROR",
+        message: "exponentiation overflow",
+        prog: "(expt 2 100)",
+    },
     // range-error
-    Case { class: "RANGE-ERROR", message: "aref/fetch: index 10 out of bounds (length 3)",
-           prog: "(fetch (array 3) 10)" },
-    Case { class: "RANGE-ERROR", message: "AREF/FETCH: index must be a non-negative integer, got -1",
-           prog: "(fetch (array 3) -1)" },
-    Case { class: "RANGE-ERROR", message: "CODE-CHAR: expected a non-negative integer, got -3",
-           prog: "(code-char -3)" },
+    Case {
+        class: "RANGE-ERROR",
+        message: "aref/fetch: index 10 out of bounds (length 3)",
+        prog: "(fetch (array 3) 10)",
+    },
+    Case {
+        class: "RANGE-ERROR",
+        message: "AREF/FETCH: index must be a non-negative integer, got -1",
+        prog: "(fetch (array 3) -1)",
+    },
+    Case {
+        class: "RANGE-ERROR",
+        message: "CODE-CHAR: expected a non-negative integer, got -3",
+        prog: "(code-char -3)",
+    },
     // capability-denied (library envs have no capabilities granted)
-    Case { class: "CAPABILITY-DENIED", message: "capability denied: READ-FS (effective: ())",
-           prog: "(require-capability 'read-fs)" },
-    Case { class: "CAPABILITY-DENIED", message: "capability denied: SHELL (effective: ())",
-           prog: "(require-capability 'shell)" },
+    Case {
+        class: "CAPABILITY-DENIED",
+        message: "capability denied: READ-FS (effective: ())",
+        prog: "(require-capability 'read-fs)",
+    },
+    Case {
+        class: "CAPABILITY-DENIED",
+        message: "capability denied: SHELL (effective: ())",
+        prog: "(require-capability 'shell)",
+    },
     // resource-exhausted
-    Case { class: "RESOURCE-EXHAUSTED", message: "fuel exhausted (kernel step budget)",
-           prog: "(with-fuel 100 (for (i 1 100000) i))" },
+    Case {
+        class: "RESOURCE-EXHAUSTED",
+        message: "fuel exhausted (kernel step budget)",
+        prog: "(with-fuel 100 (for (i 1 100000) i))",
+    },
     // user-error
-    Case { class: "USER-ERROR", message: "boom", prog: "(error \"boom\")" },
-    Case { class: "USER-ERROR", message: "m", prog: "(error \"m\" '(1 2))" },
+    Case {
+        class: "USER-ERROR",
+        message: "boom",
+        prog: "(error \"boom\")",
+    },
+    Case {
+        class: "USER-ERROR",
+        message: "m",
+        prog: "(error \"m\" '(1 2))",
+    },
 ];
 
 #[test]
@@ -110,9 +167,12 @@ fn every_case_reports_its_class_and_unchanged_message_in_all_ways() {
         let expected = format!("({} {:?})", case.class, case.message);
         for (i, r) in results.iter().enumerate() {
             assert_eq!(
-                r, &expected,
+                r,
+                &expected,
                 "case {:?} way {} gave {:?}",
-                case.prog, i + 1, r
+                case.prog,
+                i + 1,
+                r
             );
         }
     }
@@ -125,12 +185,7 @@ fn recursion_limit_is_resource_exhausted() {
         let results = five_ways("", "(progn (defun f (x) (1+ (f x))) (f 0))");
         let expected_prefix = "(RESOURCE-EXHAUSTED \"recursion limit exceeded (10000 eval frames)";
         for (i, r) in results.iter().enumerate() {
-            assert!(
-                r.starts_with(expected_prefix),
-                "way {} gave {:?}",
-                i + 1,
-                r
-            );
+            assert!(r.starts_with(expected_prefix), "way {} gave {:?}", i + 1, r);
         }
     });
 }

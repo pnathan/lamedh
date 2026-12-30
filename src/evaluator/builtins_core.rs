@@ -379,7 +379,10 @@ pub(super) fn apply_string_op(op: &BuiltinFunc, args: &[LispVal]) -> Result<Lisp
             } else {
                 Err(LispError::native(
                     crate::ConditionClass::RangeError,
-                    format!("INDEX: index {i} out of bounds (length {})", s.chars().count()),
+                    format!(
+                        "INDEX: index {i} out of bounds (length {})",
+                        s.chars().count()
+                    ),
                 ))
             }
         }
@@ -1307,7 +1310,10 @@ pub(super) fn apply_error_value_op(
             }),
             Some(other) => Err(LispError::native(
                 crate::ConditionClass::TypeError,
-                format!("ERROR-CLASS: expected an error value, got {}", err_val(other)),
+                format!(
+                    "ERROR-CLASS: expected an error value, got {}",
+                    err_val(other)
+                ),
             )),
             None => Err(LispError::native(
                 crate::ConditionClass::TypeError,
@@ -1432,9 +1438,9 @@ pub(super) fn apply_numeric_primitives(
             if let (LispVal::Number(x), LispVal::Number(y)) = (&args[0], &args[1]) {
                 if *y == 0 {
                     return Err(LispError::native(
-                    crate::ConditionClass::ArithmeticError,
-                    "Division by zero".to_string(),
-                ));
+                        crate::ConditionClass::ArithmeticError,
+                        "Division by zero".to_string(),
+                    ));
                 }
                 // Check for i64::MIN % -1 overflow
                 if *x == i64::MIN && *y == -1 {
