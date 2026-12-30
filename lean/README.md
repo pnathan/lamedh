@@ -30,8 +30,7 @@ Lamedh programs.
 - **Differences that no case shows**: case mapping outside ASCII (#1019);
   there is no recursion limit, so a runaway recursion that Rust reports as an
   error runs until memory ends; an error message names `lambda` where Rust
-  names the function, and has no "did you mean"; `let`, `setq` and parameters
-  can rebind `t`; `funcall` of a symbol sees global definitions only; a `vau`
+  names the function, and has no "did you mean"; `funcall` of a symbol sees global definitions only; a `vau`
   parameter is never bound dynamically, except the names in a parameter tree, and a `def` of a dynamic name
   inside a form shadows it there. A form is translated when it runs, so a
   `let` outside a call argument does not see a `defdynamic` in the same
@@ -52,7 +51,8 @@ Lamedh programs.
   body spliced; Rust gives the form its compiler recorded, `(defun* ...)` or a
   `lambda` whose body is one `progn`. Two macros or fexprs made by separate
   forms with equal text are not `equal`. `hash-code` gives other numbers than Rust (equal values still
-  hash alike); `array-fma!` rounds twice on floats; `defun*` and
+  hash alike); the whole-array operations are
+  slow (`array-add!` on 100,000 elements takes half a minute); `array-fma!` rounds twice on floats; `defun*` and
   `defun-typed` always make an interpreted lambda and do not check its type annotations; a `read-string` or `read-all-positioned` parse error has
   no position. A call with the wrong number of arguments says `lambda:` where
   Rust says the name, or `fexpr:`. An error about a malformed special

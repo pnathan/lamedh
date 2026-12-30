@@ -58,6 +58,10 @@
     the Rust host. `for` checks that its bounds and step are plain integers, a
     step of 0 is an error, and a step past the last 64-bit integer ends the loop
     without setting `OVERFLOW`; before, such loops did not end.
+- **Lean Lamedh: `t` and keywords cannot be bound or set.** `let`, `let*`,
+  `lambda` and the forms made of them, `setq`, `prog`, `label`, `defdynamic` and
+  `defmacro` signal the error of the Rust host. **Breaking** there: `(setq t ())`
+  changed what `t` means for the rest of the program.
 - **Typed arrays of a declared integer width (#821).** `(typed-array n 't)` for
   `t` one of `s8 u8 s16 u16 s32 u32 u64` makes an array of that integer type,
   zero-filled, holding one 64-bit word per element (no packing); reading

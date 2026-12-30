@@ -38,13 +38,17 @@ def matchedName : String := hidden ++ "values"
 /-- How deep a tree may nest, as in the reference. -/
 def maxDepth : Nat := 1000
 
+/-- Why the form `who` may not bind or set `x`, if it may not. -/
+def constant (who x : String) : Option String :=
+  if x = "T" then some s!"{who}: cannot rebind the constant T"
+  else if x.startsWith ":" then some s!"{who}: cannot bind the keyword {x}"
+  else none
+
 /-- Why `x` may not be a parameter of a `vau`, if it may not. -/
 def refused (x : String) : Option String :=
   if x.startsWith "&" then
     some s!"{x} is not supported in vau parameter lists (only &REST is)"
-  else if x = "T" then some "vau: cannot rebind the constant T"
-  else if x.startsWith ":" then some s!"vau: cannot bind the keyword {x}"
-  else none
+  else constant "vau" x
 
 def restMessage : String :=
   "vau operands parameter: &rest must be followed by exactly one symbol, ending its list"
