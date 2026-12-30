@@ -30,7 +30,7 @@ serde_json = "1"
 # workloads 5-25%. `no_thp` compiles out mimalloc's MADV_HUGEPAGE on its
 # arenas: with it, a no-stdlib boot paid +1 ms and +5 MB RSS zeroing huge
 # pages it never used, for a ~3% gain on full boot.
-mimalloc = { version = "0.1.52", optional = true, default-features = false, features = ["no_thp"] }
+mimalloc = { version = "3.7.3", optional = true, default-features = false, features = ["no_thp"] }
 
 [features]
 # Mirror the library's defaults: the release workflow builds with
