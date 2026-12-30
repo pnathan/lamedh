@@ -8,6 +8,13 @@ use lamedh::environment::Environment;
 use lamedh::sized::IntTy;
 use lamedh::{Shared, eval_all, with_large_stack};
 
+/// What `compiled-p` says of a compiled function: the tier of this build.
+const COMPILED: &str = if cfg!(feature = "jit") {
+    "NATIVE"
+} else {
+    "CLOSURE"
+};
+
 /// Run `test` with one fresh world (see `in_world` in
 /// tests/test_sized_integers.rs: it is not a copy of the thread's
 /// prototype, because compiled library functions of a copy set the flags
@@ -203,7 +210,7 @@ fn changing_function_agrees_in_every_mode() {
                 "(defun $bi-{s} (a) (declare (no-compile)) {body})"
             ));
             w.run(&format!("(defun* $bc-{s} ((a (array {s}))) {body})"));
-            w.check(&format!("(compiled-p '$bc-{s})"), "NATIVE");
+            w.check(&format!("(compiled-p '$bc-{s})"), COMPILED);
             // The two array shapes: a typed array of the width, and an
             // ordinary array of sized values (copied in and back out).
             for (mk, printed) in [
@@ -247,7 +254,7 @@ fn two_parameters_that_are_the_same_array() {
     in_world(|w| {
         w.run("(defun* $two ((a (array u16)) (b (array u16))) (aset b 1 9u16) (aset a 0 (aref b 1)) (aref a 0))");
         w.run("(defun $two-i (a b) (declare (no-compile)) (aset b 1 9u16) (aset a 0 (aref b 1)) (aref a 0))");
-        w.check("(compiled-p '$two)", "NATIVE");
+        w.check("(compiled-p '$two)", COMPILED);
         for f in ["$two", "$two-i"] {
             w.check(
                 &format!("(let ((x (typed-array 2 'u16))) ({f} x x) (list (aref x 0) (aref x 1)))"),
@@ -294,8 +301,8 @@ fn index_out_of_range_in_compiled_code() {
     in_world(|w| {
         w.run("(defun* $oob-r ((a (array u16))) (aref a 5))");
         w.run("(defun* $oob-w ((a (array u16))) (aset a 5 1u16))");
-        w.check("(compiled-p '$oob-r)", "NATIVE");
-        w.check("(compiled-p '$oob-w)", "NATIVE");
+        w.check("(compiled-p '$oob-r)", COMPILED);
+        w.check("(compiled-p '$oob-w)", COMPILED);
         w.check_error_class(
             "($oob-r (typed-array 2 'u16))",
             "RANGE-ERROR",
@@ -328,7 +335,7 @@ fn histogram_over_u8_array() {
         w.run(&format!(
             "(defun* $hist-c ((h (array u32)) (d (array u8))) {body})"
         ));
-        w.check("(compiled-p '$hist-c)", "NATIVE");
+        w.check("(compiled-p '$hist-c)", COMPILED);
         let mk = "(let ((h (typed-array 256 'u32)) (d (typed-array 5 'u8))) \
             (aset d 0 97u8) (aset d 1 98u8) (aset d 2 97u8) (aset d 3 99u8) (aset d 4 98u8)";
         let want = "10202u32";
@@ -356,7 +363,7 @@ fn wrapping_u32_checksum_over_u8_array() {
             acc)";
         w.run(&format!("(defun $ck-i (d) (declare (no-compile)) {body})"));
         w.run(&format!("(defun* $ck-c ((d (array u8))) {body})"));
-        w.check("(compiled-p '$ck-c)", "NATIVE");
+        w.check("(compiled-p '$ck-c)", COMPILED);
         let mk = "(let ((d (typed-array 4 'u8))) (aset d 0 200u8) (aset d 1 100u8) (aset d 2 255u8) (aset d 3 7u8)";
         let script = |f: &str, fuel: bool| {
             let call = if fuel {
@@ -389,7 +396,7 @@ fn wrapping_u32_checksum_over_u8_array() {
         // The wrapping step itself, compiled: acc 0xFFFFFFFF + 31*255
         // wraps and flags.
         w.run("(defun* $wrap1 ((acc u32) (b u8)) (+ acc (* 31u32 (to-u32 b))))");
-        w.check("(compiled-p '$wrap1)", "NATIVE");
+        w.check("(compiled-p '$wrap1)", COMPILED);
         w.check(
             "(progn (clear-all-flags) (list ($wrap1 4294967295u32 255u8) (flag-set-p 'overflow)))",
             "(7904u32 T)",
@@ -446,7 +453,7 @@ fn a_plain_literal_store_keeps_the_function_interpreted() {
             );
         }
         w.run("(defun* $sz ((a (array u8))) (aset a 0 5u8))");
-        w.check("(compiled-p '$sz)", "NATIVE");
+        w.check("(compiled-p '$sz)", COMPILED);
     });
 }
 
