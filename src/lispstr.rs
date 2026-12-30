@@ -35,6 +35,12 @@ impl LispStr {
         LispStr { text, ascii }
     }
 
+    /// Wrap `text` whose ASCII flag the caller knows, without reading it.
+    pub(crate) fn with_ascii_flag(text: String, ascii: bool) -> Self {
+        debug_assert_eq!(ascii, text.is_ascii());
+        LispStr { text, ascii }
+    }
+
     /// Whether every byte of the text is ASCII, so character index == byte
     /// offset and every character is one byte.
     pub fn is_ascii(&self) -> bool {

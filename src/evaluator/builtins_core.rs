@@ -350,12 +350,17 @@ pub(super) fn apply_string_op(op: &BuiltinFunc, args: &[LispVal]) -> Result<Lisp
                 }
             }
             let mut result = String::with_capacity(total);
+            let mut ascii = true;
             for arg in args {
                 if let LispVal::String(s) = arg {
                     result.push_str(s);
+                    ascii &= s.is_ascii();
                 }
             }
-            Ok(LispVal::string(result))
+            // The parts say whether the whole is ASCII; no scan of the text.
+            Ok(LispVal::String(Shared::new(
+                crate::lispstr::LispStr::with_ascii_flag(result, ascii),
+            )))
         }
         BuiltinFunc::Index => {
             if args.len() != 2 {
