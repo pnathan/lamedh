@@ -124,13 +124,13 @@ pub(super) fn apply_io_op(
     match op {
         BuiltinFunc::Read => {
             if !env.feature_enabled("IO") {
-                return Err(LispError::Generic(
+                return Err(super::builtins_core::capability_denied(
                     "IO capability is not enabled (grant it via --capability IO or the host API)"
                         .to_string(),
                 ));
             }
             if !crate::evaluator::core::cap_mask_allows("IO") {
-                return Err(LispError::Generic(
+                return Err(super::builtins_core::capability_denied(
                     "capability denied: IO (attenuated by an enclosing fence)".to_string(),
                 ));
             }

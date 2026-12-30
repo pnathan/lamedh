@@ -1911,6 +1911,11 @@ const HOST_CAPABILITIES: &[&str] = &[
     "OS-SIGNAL",
 ];
 
+/// A capability check failure (#815): class `CAPABILITY-DENIED`.
+pub(super) fn capability_denied(message: String) -> LispError {
+    LispError::native(crate::ConditionClass::CapabilityDenied, message)
+}
+
 /// `(require-capability cap)`: T when `cap` is effective, otherwise a catchable
 /// "capability denied" error. Effective are the host's grants and the custom
 /// capabilities modules registered, both limited by the fences around the call.
@@ -1978,11 +1983,11 @@ pub(super) fn require_read_fs(env: &Shared<Environment>) -> Result<(), LispError
     if env.feature_enabled("READ-FS") && crate::evaluator::core::cap_mask_allows("READ-FS") {
         Ok(())
     } else if env.feature_enabled("READ-FS") {
-        Err(LispError::Generic(
+        Err(capability_denied(
             "capability denied: READ-FS (attenuated by an enclosing fence)".to_string(),
         ))
     } else {
-        Err(LispError::Generic(
+        Err(capability_denied(
             "READ-FS capability is not enabled (grant it via --capability READ-FS or the host API)"
                 .to_string(),
         ))
@@ -1993,11 +1998,11 @@ pub(super) fn require_create_fs(env: &Shared<Environment>) -> Result<(), LispErr
     if env.feature_enabled("CREATE-FS") && crate::evaluator::core::cap_mask_allows("CREATE-FS") {
         Ok(())
     } else if env.feature_enabled("CREATE-FS") {
-        Err(LispError::Generic(
+        Err(capability_denied(
             "capability denied: CREATE-FS (attenuated by an enclosing fence)".to_string(),
         ))
     } else {
-        Err(LispError::Generic(
+        Err(capability_denied(
             "CREATE-FS capability is not enabled (grant it via --capability CREATE-FS or the host API)"
                 .to_string(),
         ))
@@ -2008,11 +2013,11 @@ pub(super) fn require_temp_fs(env: &Shared<Environment>) -> Result<(), LispError
     if env.feature_enabled("TEMP-FS") && crate::evaluator::core::cap_mask_allows("TEMP-FS") {
         Ok(())
     } else if env.feature_enabled("TEMP-FS") {
-        Err(LispError::Generic(
+        Err(capability_denied(
             "capability denied: TEMP-FS (attenuated by an enclosing fence)".to_string(),
         ))
     } else {
-        Err(LispError::Generic(
+        Err(capability_denied(
             "TEMP-FS capability is not enabled (grant it via --capability TEMP-FS or the host API)"
                 .to_string(),
         ))
@@ -2026,11 +2031,11 @@ pub(super) fn require_io(env: &Shared<Environment>) -> Result<(), LispError> {
     if env.feature_enabled("IO") && crate::evaluator::core::cap_mask_allows("IO") {
         Ok(())
     } else if env.feature_enabled("IO") {
-        Err(LispError::Generic(
+        Err(capability_denied(
             "capability denied: IO (attenuated by an enclosing fence)".to_string(),
         ))
     } else {
-        Err(LispError::Generic(
+        Err(capability_denied(
             "IO capability is not enabled (grant it via --capability IO or the host API)"
                 .to_string(),
         ))
@@ -2046,11 +2051,11 @@ pub(super) fn require_net_dns(env: &Shared<Environment>) -> Result<(), LispError
     if env.feature_enabled("NET-DNS") && crate::evaluator::core::cap_mask_allows("NET-DNS") {
         Ok(())
     } else if env.feature_enabled("NET-DNS") {
-        Err(LispError::Generic(
+        Err(capability_denied(
             "capability denied: NET-DNS (attenuated by an enclosing fence)".to_string(),
         ))
     } else {
-        Err(LispError::Generic(
+        Err(capability_denied(
             "NET-DNS capability is not enabled (grant it via --capability NET-DNS or the host API)"
                 .to_string(),
         ))
@@ -2062,11 +2067,11 @@ pub(super) fn require_net_connect(env: &Shared<Environment>) -> Result<(), LispE
     {
         Ok(())
     } else if env.feature_enabled("NET-CONNECT") {
-        Err(LispError::Generic(
+        Err(capability_denied(
             "capability denied: NET-CONNECT (attenuated by an enclosing fence)".to_string(),
         ))
     } else {
-        Err(LispError::Generic(
+        Err(capability_denied(
             "NET-CONNECT capability is not enabled (grant it via --capability NET-CONNECT or the host API)"
                 .to_string(),
         ))
@@ -2077,11 +2082,11 @@ pub(super) fn require_net_listen(env: &Shared<Environment>) -> Result<(), LispEr
     if env.feature_enabled("NET-LISTEN") && crate::evaluator::core::cap_mask_allows("NET-LISTEN") {
         Ok(())
     } else if env.feature_enabled("NET-LISTEN") {
-        Err(LispError::Generic(
+        Err(capability_denied(
             "capability denied: NET-LISTEN (attenuated by an enclosing fence)".to_string(),
         ))
     } else {
-        Err(LispError::Generic(
+        Err(capability_denied(
             "NET-LISTEN capability is not enabled (grant it via --capability NET-LISTEN or the host API)"
                 .to_string(),
         ))
@@ -2104,11 +2109,11 @@ pub(super) fn require_os_env(env: &Shared<Environment>) -> Result<(), LispError>
     if env.feature_enabled("OS-ENV") && crate::evaluator::core::cap_mask_allows("OS-ENV") {
         Ok(())
     } else if env.feature_enabled("OS-ENV") {
-        Err(LispError::Generic(
+        Err(capability_denied(
             "capability denied: OS-ENV (attenuated by an enclosing fence)".to_string(),
         ))
     } else {
-        Err(LispError::Generic(
+        Err(capability_denied(
             "OS-ENV capability is not enabled (grant it via --capability OS-ENV or the host API)"
                 .to_string(),
         ))
@@ -2121,11 +2126,11 @@ pub(super) fn require_os_env_write(env: &Shared<Environment>) -> Result<(), Lisp
     {
         Ok(())
     } else if env.feature_enabled("OS-ENV-WRITE") {
-        Err(LispError::Generic(
+        Err(capability_denied(
             "capability denied: OS-ENV-WRITE (attenuated by an enclosing fence)".to_string(),
         ))
     } else {
-        Err(LispError::Generic(
+        Err(capability_denied(
             "OS-ENV-WRITE capability is not enabled (grant it via --capability OS-ENV-WRITE or the host API)"
                 .to_string(),
         ))
@@ -2136,11 +2141,11 @@ pub(super) fn require_os_process(env: &Shared<Environment>) -> Result<(), LispEr
     if env.feature_enabled("OS-PROCESS") && crate::evaluator::core::cap_mask_allows("OS-PROCESS") {
         Ok(())
     } else if env.feature_enabled("OS-PROCESS") {
-        Err(LispError::Generic(
+        Err(capability_denied(
             "capability denied: OS-PROCESS (attenuated by an enclosing fence)".to_string(),
         ))
     } else {
-        Err(LispError::Generic(
+        Err(capability_denied(
             "OS-PROCESS capability is not enabled (grant it via --capability OS-PROCESS or the host API)"
                 .to_string(),
         ))
@@ -2151,11 +2156,11 @@ pub(super) fn require_os_signal(env: &Shared<Environment>) -> Result<(), LispErr
     if env.feature_enabled("OS-SIGNAL") && crate::evaluator::core::cap_mask_allows("OS-SIGNAL") {
         Ok(())
     } else if env.feature_enabled("OS-SIGNAL") {
-        Err(LispError::Generic(
+        Err(capability_denied(
             "capability denied: OS-SIGNAL (attenuated by an enclosing fence)".to_string(),
         ))
     } else {
-        Err(LispError::Generic(
+        Err(capability_denied(
             "OS-SIGNAL capability is not enabled (grant it via --capability OS-SIGNAL or the host API)"
                 .to_string(),
         ))
@@ -2191,13 +2196,13 @@ pub(super) fn apply_shell(
     env: &Shared<Environment>,
 ) -> Result<LispVal, LispError> {
     if !env.feature_enabled("SHELL") {
-        return Err(LispError::Generic(
+        return Err(capability_denied(
             "SHELL capability is not enabled (grant it via --capability SHELL or the host API)"
                 .to_string(),
         ));
     }
     if !crate::evaluator::core::cap_mask_allows("SHELL") {
-        return Err(LispError::Generic(
+        return Err(capability_denied(
             "capability denied: SHELL (attenuated by an enclosing fence)".to_string(),
         ));
     }
