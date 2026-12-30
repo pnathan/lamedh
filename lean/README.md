@@ -55,9 +55,10 @@ Lamedh programs.
   hash alike); `array-fma!` rounds twice on floats; `defun*` is always an
   interpreted lambda; a `read-string` or `read-all-positioned` parse error has
   no position. A call with the wrong number of arguments says `lambda:` where
-  Rust says the name, or `fexpr:`. Conditions have no class (#815):
-  `error-class` is unbound, and a `handler-case` clause whose head names a class
-  matches nothing. `(let* ((x 1) (x 2)) ...)` makes two variables, not one.
+  Rust says the name, or `fexpr:`. An error about a malformed special
+  form often has no class where Rust gives `TYPE-ERROR` or `ARITY-ERROR` (#815),
+  and its text says `core error: malformed`; `(function nosuch)` has the class
+  `UNBOUND-VARIABLE`, where Rust gives none. `(let* ((x 1) (x 2)) ...)` makes two variables, not one.
   A symbol from `gensym` is one whose name starts with the hidden text
   `gensym `, so `implode` can build a symbol `eq` to it. `def`, `boundp` and `defrecord`
   treat it as itself, where Rust goes by its printed name. A form that asks `read` for a line is evaluated again with it:

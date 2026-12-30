@@ -31,6 +31,38 @@ inductive Link where
   | child : Nat → Nat → Link
 deriving Repr, DecidableEq, BEq
 
+/-- The class of a condition (KERNEL Part VIII, #815); `none` for a condition
+without one. -/
+inductive ErrorClass where
+  | none | type | arity | unbound | range | arithmetic | capability | resource | user
+  deriving DecidableEq, BEq, Repr, Inhabited
+
+/-- The symbol that names a class, `NIL` for none. -/
+def ErrorClass.name : ErrorClass → Value
+  | .none => .nil
+  | .type => .sym "TYPE-ERROR"
+  | .arity => .sym "ARITY-ERROR"
+  | .unbound => .sym "UNBOUND-VARIABLE"
+  | .range => .sym "RANGE-ERROR"
+  | .arithmetic => .sym "ARITHMETIC-ERROR"
+  | .capability => .sym "CAPABILITY-DENIED"
+  | .resource => .sym "RESOURCE-EXHAUSTED"
+  | .user => .sym "USER-ERROR"
+
+/-- The class a value names; a symbol that names none gives `.none`. -/
+def ErrorClass.ofName : Value → Option ErrorClass
+  | .nil => some .none
+  | .sym x => some <|
+    ([.type, .arity, .unbound, .range, .arithmetic, .capability, .resource, .user].find?
+      fun c => c.name == .sym x).getD .none
+  | _ => Option.none
+
+/-- An error about a number that must not be negative, or be within a bound: the
+range of an integer, the type of anything else. -/
+def numberClass : Value → ErrorClass
+  | .int _ => .range
+  | _ => .type
+
 /-- What an array holds: any value, or unboxed numbers of one type. -/
 inductive ElemTy where
   | any | int64 | float64 | float32
@@ -61,8 +93,9 @@ inductive Cell where
   | prim : Prim → Cell
   /-- A condition: message text and data (KERNEL Part VIII, D8). The
   message is always a string: `error` converts a non-string message with
-  the printer, as the reference does. -/
-  | condition : String → Value → Cell
+  the printer, as the reference does. The class is no part of its text or of
+  equality; only `error-class` and a `handler-case` clause see it (#815). -/
+  | condition : String → Value → ErrorClass → Cell
   /-- A mutable array of fixed length (KERNEL Part IV); a typed array holds
   only integers or only floats. -/
   | array : ElemTy → Array Value → Cell

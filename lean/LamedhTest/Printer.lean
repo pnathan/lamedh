@@ -90,13 +90,13 @@ float: the reference prints `(A (B . C) "s" -3)`. -/
 
 /-! Conditions: `#<error "msg">`, plus the printed data when it is not `NIL`;
 the message is written as Rust's `{:?}`. -/
-#guard show' (mk (.condition "m" .nil)) == "#<error \"m\">"
-#guard show' (do let d ← mkList [pi 1, pi 2]; mk (.condition "m" d)) == "#<error \"m\" (1 2)>"
-#guard show' (do let x ← mkStr "x"; let d ← mkList [pi 1, x]; mk (.condition "m" d))
+#guard show' (mk (.condition "m" .nil .none)) == "#<error \"m\">"
+#guard show' (do let d ← mkList [pi 1, pi 2]; mk (.condition "m" d .none)) == "#<error \"m\" (1 2)>"
+#guard show' (do let x ← mkStr "x"; let d ← mkList [pi 1, x]; mk (.condition "m" d .none))
     == "#<error \"m\" (1 \"x\")>"
-#guard show' (mk (.condition "a\"b\n'é" .nil)) == "#<error \"a\\\"b\\n'é\">"
-#guard show' (mk (.condition "q\x01r\x7f" .nil)) == "#<error \"q\\u{1}r\\u{7f}\">"
-#guard show' (mk (.condition "a\x00b" (.sym "D"))) == "#<error \"a\\0b\" D>"
+#guard show' (mk (.condition "a\"b\n'é" .nil .none)) == "#<error \"a\\\"b\\n'é\">"
+#guard show' (mk (.condition "q\x01r\x7f" .nil .none)) == "#<error \"q\\u{1}r\\u{7f}\">"
+#guard show' (mk (.condition "a\x00b" (.sym "D") .none)) == "#<error \"a\\0b\" D>"
 
 /-! `{:?}` on non-ASCII characters (#957). Expected text is the reference's
 `(print (handler-case (error "x<C>y") (error (e) e)))` for each code point
@@ -106,7 +106,7 @@ regional indicators, the apostrophe) is raw. -/
 def ch (n : Nat) : String := String.singleton (Char.ofNat n)
 
 def unicodeCase (n : Nat) : String :=
-  show' (mk (.condition ("x" ++ ch n ++ "y") .nil))
+  show' (mk (.condition ("x" ++ ch n ++ "y") .nil .none))
 
 def escaped (n : Nat) (hex : String) : Bool :=
   unicodeCase n == "#<error \"x\\u{" ++ hex ++ "}y\">"
@@ -153,7 +153,7 @@ def rawChar (n : Nat) : Bool :=
 
 /-! `error` with a non-string message converts it with the printer. -/
 #guard (match Prim.apply .error [.sym "BOOM"] Store.empty with
-  | .err (.loc n) s => s.cells n == some (.condition "BOOM" .nil)
+  | .err (.loc n) s => s.cells n == some (.condition "BOOM" .nil .user)
   | _ => false)
 
 end LamedhTest

@@ -254,7 +254,7 @@
         (lambda vals
           (if (eq ($k-len vals 0) ($k-len fields 0))
               (apply $record-new (cons name (mapcar funcall checks vals)))
-              (error (concat "MAKE-" text ": expected " (princ-to-string ($k-len fields 0))
+              ($k-fail 'arity-error (concat "MAKE-" text ": expected " (princ-to-string ($k-len fields 0))
                              (if (eq ($k-len fields 0) 1) " argument, got " " arguments, got ")
                              (princ-to-string ($k-len vals 0)))))))
       e)
@@ -265,7 +265,7 @@
                     (lambda (r)
                       (if (eq (record-brand r) name)
                           ($k-nth i (mapcar funcall checks (record-fields r)))
-                          (error (concat "expected struct " text ", got "
+                          ($k-fail 'type-error (concat "expected struct " text ", got "
                                          (prin1-to-string r))))))
                   e)))
             fields)
@@ -277,7 +277,7 @@
 (def check-type ((lambda (library-aside) (vau (ops e)
   (let ((form (car ops)))
     (if (if (symbolp form) t (if ($k-consp form) (eq (car form) 'quote) ()))
-        (error "core error: CHECK-TYPE of a function name is not supported")
+        ($k-fail () "core error: CHECK-TYPE of a function name is not supported")
         (library-aside (lambda ()
           (let ((verdict (hm-check-expr form)))
             (if (eq (car verdict) 'checked)

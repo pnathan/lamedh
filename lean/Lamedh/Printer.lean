@@ -317,8 +317,8 @@ mutual
         | some (.wrapped v) => "<wrapped " ++ printValue n s v ++ ">"
         | some (.unwrapped v) => "<unwrapped " ++ printValue n s v ++ ">"
         | some (.env ..) => "<environment>"
-        | some (.condition m .nil) => "#<error " ++ debugString m ++ ">"
-        | some (.condition m d) => "#<error " ++ debugString m ++ " " ++ printValue n s d ++ ">"
+        | some (.condition m .nil _) => "#<error " ++ debugString m ++ ">"
+        | some (.condition m d _) => "#<error " ++ debugString m ++ " " ++ printValue n s d ++ ">"
         | some (.array .any vs) =>
           "#(" ++ String.intercalate " " (vs.toList.map fun v => printValue n s v) ++ ")"
         | some (.array t vs) =>

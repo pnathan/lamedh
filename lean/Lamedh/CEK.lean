@@ -474,7 +474,7 @@ def Frame.resume (f : Frame) (o : Outcome) (K : Kont) : State :=
         let b := s.budget
         .eval ⟨body, ρ, s.enterFence u⟩ (.fuelBody b (b.grant u) :: K)
       | none =>
-        .ret (raise s!"with-fuel: budget must be a non-negative integer, got {errVal s v}" s) K
+        .ret (raise s!"with-fuel: budget must be a non-negative integer, got {errVal s v}" s (numberClass v)) K
     | o => .ret o K
   | .fuelBody b g => .ret (leaveFence b g o) K
   | .catchTag body ρ =>

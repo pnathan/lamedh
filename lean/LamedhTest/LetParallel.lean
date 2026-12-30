@@ -66,7 +66,8 @@ def OPs (l : Nat) (s : Store) : Outcomes → Prop
   | .ok _ s' => PresL l s s'
   | .stop o => OP l s o
 
-theorem OP.raise (l : Nat) (msg : String) (s : Store) : OP l s (raise msg s) := by
+theorem OP.raise (l : Nat) (msg : String) (s : Store) (c : ErrorClass) :
+    OP l s (raise msg s c) := by
   simp only [Lamedh.raise, OP]; exact PresL.alloc l s _
 
 theorem OP.ok (l : Nat) (v : Value) (s : Store) : OP l s (.ok v s) := PresL.refl l s
@@ -114,7 +115,7 @@ theorem assign_pres (l : Nat) (s : Store) (ρ : Env) (x : Var) (v : Value) :
   unfold assign
   split <;> repeat' split
   all_goals first
-    | exact OP.raise _ _ _
+    | exact OP.raise _ _ _ _
     | exact PresL.set l s _ _ ⟨_, by assumption, rfl⟩
 
 theorem arithFold_pres (l : Nat) (name : String) (op : BitVec 64 → BitVec 64 → BitVec 64)
@@ -131,7 +132,7 @@ theorem arithFold_pres (l : Nat) (name : String) (op : BitVec 64 → BitVec 64 �
       split
       · exact OP_trans_flag (PresL.setFlag l s _) (ih _ _)
       · exact ih _ _
-    | _ => exact OP.raise _ _ _
+    | _ => exact OP.raise _ _ _ _
 where
   OP_trans_flag {s s₁ : Store} {o : Outcome} (h : PresL l s s₁) (h' : OP l s₁ o) : OP l s o := by
     cases o <;> first | exact h.trans h' | trivial
@@ -143,14 +144,14 @@ theorem arith_pres (l : Nat) (name : String) (k k32) {i : List Value → Store �
   repeat' split
   all_goals first
     | exact OP.ok l _ s
-    | exact OP.raise _ _ _
+    | exact OP.raise _ _ _ _
     | exact hi _ _
 
 theorem subInts_pres (l : Nat) (vs : List Value) (s : Store) : OP l s (subInts vs s) := by
   unfold subInts
   repeat' split
   all_goals first
-    | exact OP.raise _ _ _
+    | exact OP.raise _ _ _ _
     | exact arithFold_pres _ _ _ _ _ _ _
     | exact PresL.setFlag _ _ _
     | exact PresL.refl _ _
@@ -160,7 +161,7 @@ theorem flagOp_pres (l : Nat) (lower upper : String) (k : Store → String → O
     OP l s (flagOp lower upper k vs s) := by
   unfold flagOp
   repeat' split
-  all_goals first | exact hk _ _ | exact OP.raise _ _ _
+  all_goals first | exact hk _ _ | exact OP.raise _ _ _ _
 
 theorem kapply_pres (l : Nat) (p : KPrim) (vs : List Value) (s : Store) :
     OP l s (p.apply vs s) := by
@@ -187,18 +188,18 @@ theorem kapply_pres (l : Nat) (p : KPrim) (vs : List Value) (s : Store) :
       split
       · exact PresL.alloc l s .exhaustion
       · exact fun _ _ h hl => ⟨h, hl⟩
-  case fail => exact OP.raise _ _ _
+  case fail => exact OP.raise _ _ _ _
   case list vs => exact allocList_pres l s vs
   case datum d => exact quoteDatum_pres l d s
   case code cs v => exact allocCode_pres l cs s
   case renamed =>
     split
     · exact PresL.alloc _ _ _
-    · exact OP.raise _ _ _
+    · exact OP.raise _ _ _ _
   case setArray | setTable =>
     split
     · exact PresL.set l s _ _ ⟨_, by assumption, rfl⟩
-    · exact OP.raise _ _ _
+    · exact OP.raise _ _ _ _
   all_goals exact PresL.alloc _ _ _
 
 theorem apply_pres (l : Nat) (p : Prim) (vs : List Value) (s : Store) :
@@ -210,7 +211,7 @@ theorem apply_pres (l : Nat) (p : Prim) (vs : List Value) (s : Store) :
   all_goals simp only [Prim.apply, carCdr, lessChain, numEqChain]
   all_goals repeat' split
   all_goals first
-    | exact OP.raise _ _ _
+    | exact OP.raise _ _ _ _
     | exact OP.ok _ _ _
     | exact PresL.alloc _ _ _
     | exact PresL.refl _ _
@@ -287,7 +288,7 @@ theorem leaveFence_pres {l : Nat} {s : Store} {b : Budget} {g : Nat} {o : Outcom
   | throw t v s₁ =>
     simp only [leaveFence]
     split
-    · exact OP.trans (s₁ := s₁.leaveFence b g) h (OP.raise _ _ _)
+    · exact OP.trans (s₁ := s₁.leaveFence b g) h (OP.raise _ _ _ _)
     · exact h
   | _ => exact h
 
@@ -400,7 +401,7 @@ theorem assignByName_pres (l : Nat) (s : Store) (x : String) (v : Value) (ρ : E
   unfold assignByName
   repeat' split
   all_goals first
-    | exact OP.raise _ _ _
+    | exact OP.raise _ _ _ _
     | exact assign_pres _ _ _ _ _
     | exact PresL.set l s _ _ ⟨_, by assumption, rfl⟩
 
@@ -417,7 +418,7 @@ theorem applyPrim_pres (ρ : Env) (p : Prim) (vs : List Value) (s : Store) :
   all_goals simp only [applyPrim]
   all_goals repeat' split
   all_goals first
-    | exact OP.raise _ _ _
+    | exact OP.raise _ _ _ _
     | exact makeRoot_pres l s (some [])
     | exact PresL.refl _ _
     | exact hev _ _ _
@@ -434,10 +435,10 @@ theorem applyPlain_pres (ρ : Env) (fv : Value) (vs : List Value) (s : Store) :
     · split
       · rename_i bs s₁ hb
         exact OP.trans (bindParams_pres l _ _ _ _ _ _ hb) (OP.trans (PresL.alloc l s₁ _) (hev _ _ _))
-      · exact OP.raise _ _ _
+      · exact OP.raise _ _ _ _
     · exact applyPrim_pres hev _ _ _ _
-    · exact OP.raise _ _ _
-  · exact OP.raise _ _ _
+    · exact OP.raise _ _ _ _
+  · exact OP.raise _ _ _ _
 
 
 theorem callOperative_pres (ρ : Env) (o e : String) (body : Term) (cenv : Env) (ops : Value)
@@ -450,7 +451,7 @@ theorem callWithValues_pres (ρ : Env) (q : Value) (vs : List Value) (s : Store)
   unfold callWithValues
   split
   · exact OP.trans (allocList_pres l s vs) (callOperative_pres hev _ _ _ _ _ _ _)
-  · exact OP.raise _ _ _
+  · exact OP.raise _ _ _ _
 
 theorem applyFn_pres (ρ : Env) (fv : Value) (vs : List Value) (s : Store) :
     OP l s (applyFn ev ρ fv vs s) := by
@@ -478,7 +479,7 @@ theorem dispatchOn_pres (ρ : Env) (fv ops : Value) (s : Store) :
           · exact OP.trans h2 (applyFn_pres hev _ _ _ _)
         · rename_i o heq
           rw [heq] at h2; exact h2
-    · exact OP.raise _ _ _
+    · exact OP.raise _ _ _ _
 
 end ev
 
@@ -497,7 +498,7 @@ theorem eval_pres (l : Nat) : ∀ n s ρ t, OP l s (eval n s ρ t) := by
       unfold lookup
       repeat' split
       all_goals first
-        | exact OP.raise _ _ _
+        | exact OP.raise _ _ _ _
         | exact PresL.refl _ _
     | quote d =>
       simp only [eval]
@@ -548,7 +549,7 @@ theorem eval_pres (l : Nat) : ∀ n s ρ t, OP l s (eval n s ρ t) := by
         rcases o with ⟨vs, s₁⟩ | o
         · exact OP.trans h1 (applyPrim_pres (fun s ρ t => ih s ρ t) _ _ _ _)
         · exact h1
-      · exact OP.raise _ _ _
+      · exact OP.raise _ _ _ _
     | app f args =>
       simp only [eval]
       have h1 := ih s ρ f
@@ -645,7 +646,7 @@ theorem eval_pres (l : Nat) : ∀ n s ρ t, OP l s (eval n s ρ t) := by
         split
         · exact OP.trans h1 (OP.trans (quoteDatum_pres l _ s₁)
             (callOperative_pres (fun s ρ t => ih s ρ t) _ _ _ _ _ _ _))
-        · exact OP.trans h1 (OP.raise _ _ _)
+        · exact OP.trans h1 (OP.raise _ _ _ _)
       · exact h1
       · exact h1
       · trivial
@@ -668,7 +669,7 @@ theorem eval_pres (l : Nat) : ∀ n s ρ t, OP l s (eval n s ρ t) := by
       · simp only
         split
         · exact OP.trans h1 (callOperative_pres (fun s ρ t => ih s ρ t) _ _ _ _ _ _ _)
-        · exact OP.trans h1 (OP.raise _ _ _)
+        · exact OP.trans h1 (OP.raise _ _ _ _)
       · exact h1
       · exact h1
       · trivial
@@ -692,7 +693,7 @@ theorem eval_pres (l : Nat) : ∀ n s ρ t, OP l s (eval n s ρ t) := by
         split
         · exact leaveFence_pres (OP.trans h1 (OP.trans
             (show PresL l s₁ (s₁.enterFence _) from PresL.alloc l s₁ .exhaustion) (ih _ _ _)))
-        · exact OP.trans h1 (OP.raise _ _ _)
+        · exact OP.trans h1 (OP.raise _ _ _ _)
       · exact h1
       · exact h1
       · trivial

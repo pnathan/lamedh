@@ -384,10 +384,10 @@ theorem plain_sim {s : Store} (h : s.Closed) {ρ : Env} (hρ : s.IsEnv ρ) (fv v
             simp only [hc] at he
             split
             · rename_i hb; simp only [hb] at he; cases he
-            · exact ⟨rfl, raise_good h _⟩
+            · exact ⟨rfl, raise_good h _ _⟩
           · rename_i hc; simp only [hc] at hp; cases hp
-          · exact ⟨rfl, raise_good h _⟩
-        | _ => exact ⟨rfl, raise_good h _⟩
+          · exact ⟨rfl, raise_good h _ _⟩
+        | _ => exact ⟨rfl, raise_good h _ _⟩
       rw [this.1]; exact .ret this.2
 
 /-- Calling an operative with a list of values. -/
@@ -417,7 +417,7 @@ theorem wrapped_sim {s : Store} (h : s.Closed) {ρ : Env} (q vs K) :
   unfold callWithValues
   cases hq : operativeOf s q with
   | some p => exact values_sim ih h hq vs K
-  | none => exact .ret (raise_good h _)
+  | none => exact .ret (raise_good h _ _)
 
 theorem dispatch_sim {s : Store} (h : s.Closed) {ρ : Env} (hρ : s.IsEnv ρ) (fv ops K) :
     Sim n s (dispatchStep ρ fv ops s K) (dispatchOn (fun s ρ t => eval n s ρ t) ρ fv ops s) K := by
@@ -452,7 +452,7 @@ theorem dispatch_sim {s : Store} (h : s.Closed) {ρ : Env} (hρ : s.IsEnv ρ) (f
           · simp only [he]
             exact ((apply_sim ih g.1 (g.2.isEnv hρ) fv vs K).good g).back R
           · simp only [he]; exact S
-    | _ => exact .ret (raise_good h _)
+    | _ => exact .ret (raise_good h _ _)
 
 /-! ## `dynbind` -/
 
@@ -588,7 +588,7 @@ theorem sim : ∀ n, SimAt n := by
     | prim name args =>
       simp only [eval, step, evalStep]
       cases hp : Prim.ofName name with
-      | none => exact .ret (raise_good h _)
+      | none => exact .ret (raise_good h _ _)
       | some p =>
         simp only
         rcases args_cases ih (.prim p) ρ K args [] h hρ with ⟨vs, s', he, g, R⟩ | ⟨o, he, S⟩
@@ -620,7 +620,7 @@ theorem sim : ∀ n, SimAt n := by
           have g : Good s s₁ := g
           simp only [Frame.resume]
           cases hq : operativeOf s₁ fv with
-          | none => exact .ret (GoodO.trans g (raise_good g.1 _))
+          | none => exact .ret (GoodO.trans g (raise_good g.1 _ _))
           | some q =>
             have g₁ := quoteDatum_good (datumOfList ds) g.1
             obtain ⟨g₂, hc⟩ := enterOperative_ok g.1 g₁ hq ρ (quoteDatum s₁ (datumOfList ds)).1
@@ -636,7 +636,7 @@ theorem sim : ∀ n, SimAt n := by
           have g : Good s s₁ := g
           simp only [Frame.resume]
           cases hq : operativeOf s₁ fv with
-          | none => exact .ret (GoodO.trans g (raise_good g.1 _))
+          | none => exact .ret (GoodO.trans g (raise_good g.1 _ _))
           | some q =>
             obtain ⟨g₂, hc⟩ := enterOperative_ok g.1 (.refl g.1) hq ρ ops
             exact (config_sim ih hc K).good (g.trans g₂)
@@ -671,7 +671,7 @@ theorem sim : ∀ n, SimAt n := by
           have g : Good s s₁ := g
           simp only [Frame.resume]
           cases hb : budgetOf v with
-          | none => exact .ret (GoodO.trans g (raise_good g.1 _))
+          | none => exact .ret (GoodO.trans g (raise_good g.1 _ _))
           | some u =>
             have g₁ := g.trans (enterFence_good g.1 u)
             refine ((ih (s₁.enterFence u) ρ b (.fuelBody s₁.budget (s₁.budget.grant u) :: K)

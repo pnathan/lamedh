@@ -201,7 +201,7 @@ builtin of that name, with its arity and its error messages.
 | characters | `make-char` |
 | arrays | `array`, `typed-array`, `fetch`, `store`, `array-length*` |
 | records | `$record-new`, `record-brand`, `record-fields` |
-| conditions | `make-error`, `error-message`, `error-data` |
+| conditions | `make-error`, `error-message`, `error-data`, `error-class`, `$make-native-error` (`KERNEL.md` Part VIII: a condition in the store has a message, data and a class) |
 | reading | `read-from-string` |
 | capabilities | `feature-enabled-p` (whether the caller's mask and the grant of the world allow a name) |
 | output | `$write-string` |

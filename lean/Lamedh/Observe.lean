@@ -205,7 +205,7 @@ def LocMap.cell (m : LocMap) : Cell → Cell → Prop
   | .wrapped v, .wrapped w => m.val v w
   | .unwrapped v, .unwrapped w => m.val v w
   | .prim p, .prim q => p = q
-  | .condition x d, .condition y e => x = y ∧ m.val d e
+  | .condition x d c, .condition y e c' => x = y ∧ c = c' ∧ m.val d e
   | .array t vs, .array u ws => t = u ∧ m.vals vs.toList ws.toList
   | .table es, .table fs => m.entries es fs
   | .record b vs, .record c ws => b = c ∧ m.vals vs ws

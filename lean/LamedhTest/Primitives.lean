@@ -49,7 +49,7 @@ def cellIn (s : Store) (c : Cell) (k : Value → Store → Outcome) : Outcome :=
 def errInfo : Outcome → Option (String × Value)
   | .err (.loc c) s =>
     match s.cells c with
-    | some (.condition m d) => some (m, d)
+    | some (.condition m d _) => some (m, d)
     | _ => none
   | _ => none
 
@@ -237,8 +237,8 @@ def messageOf (build : Store → (Value → Store → Outcome) → Outcome) : Op
 #guard messageOf (fun s k => cellIn s (.prim .car) k) == some "<builtin>"
 #guard messageOf (fun s k => cellIn s (.closure ["X"] none (.var (.lex 0 0)) 0) k) == some "<lambda>"
 #guard messageOf (fun s k => cellIn s (.env [] (.root none)) k) == some "<environment>"
-#guard messageOf (fun s k => cellIn s (.condition "z" (i 5)) fun c s₁ =>
-  cellIn s₁ (.condition "q" .nil) fun c' s₂ => listIn s₂ [c, c'] k)
+#guard messageOf (fun s k => cellIn s (.condition "z" (i 5) .none) fun c s₁ =>
+  cellIn s₁ (.condition "q" .nil .none) fun c' s₂ => listIn s₂ [c, c'] k)
   == some "(#<error \"z\" 5> #<error \"q\">)"
 -- native failures signal a condition with NIL data
 #guard (match errInfo (Prim.apply .car [i 5] Store.empty) with
@@ -291,9 +291,9 @@ def aRepeat (n : Nat) : String := "".pushn 'a' n
 #guard msgCell .cdr (.str "a\"b\\c") (fun x => [x]) == some "CDR: expected a list, got \"a\\\"b\\\\c\""
 #guard msgCell .car (.prim .car) (fun x => [x]) == some "CAR: expected a list, got <builtin>"
 #guard msgCell .car (.env [] (.root none)) (fun x => [x]) == some "CAR: expected a list, got <environment>"
-#guard msgCell .car (.condition "m" .nil) (fun x => [x])
+#guard msgCell .car (.condition "m" .nil .none) (fun x => [x])
   == some "CAR: expected a list, got #<error \"m\">"
-#guard msgCell .add (.condition "m" (i 5)) (fun x => [i 1, x])
+#guard msgCell .add (.condition "m" (i 5) .none) (fun x => [i 1, x])
   == some "+: expected a number, got #<error \"m\" 5>"
 #guard errInfo (listIn Store.empty [i 1, i 2] fun l s => Prim.apply .add [i 1, l] s)
   == some ("+: expected a number, got (1 2)", .nil)
@@ -345,9 +345,9 @@ def aRepeat (n : Nat) : String := "".pushn 'a' n
   == some ("(1 2)", .nil)
 
 -- conditions are EQUAL by message text and data, recursively; EQ by identity
-#guard okVal (cellIn Store.empty (.condition "m" .nil) fun x s =>
-  cellIn s (.condition "m" .nil) fun y s₁ => Prim.apply .eq [x, y] s₁) == some .nil
-#guard okVal (cellIn Store.empty (.condition "m" .nil) fun x s => Prim.apply .eq [x, x] s) == some .t
+#guard okVal (cellIn Store.empty (.condition "m" .nil .none) fun x s =>
+  cellIn s (.condition "m" .nil .none) fun y s₁ => Prim.apply .eq [x, y] s₁) == some .nil
+#guard okVal (cellIn Store.empty (.condition "m" .nil .none) fun x s => Prim.apply .eq [x, x] s) == some .t
 #guard okVal (andThen (caught (Prim.apply .error [sym "A"] Store.empty)) fun x s =>
   cellIn s (.str "A") fun m s₁ =>
   andThen (caught (Prim.apply .error [m] s₁)) fun y s₂ => Prim.apply (.k .atomEqual) [x, y] s₂) == some .t
@@ -383,10 +383,10 @@ def aRepeat (n : Nat) : String := "".pushn 'a' n
   andThen (caught (Prim.apply .error [m, inner] s₃)) fun x s₄ =>
   andThen (caught (Prim.apply .error [m, inner'] s₄)) fun y s₅ =>
   Prim.apply (.k .atomEqual) [x, y] s₅) == some .t
-#guard okVal (cellIn Store.empty (.condition "n" .nil) fun inner s =>
-  cellIn s (.condition "o" .nil) fun inner' s₁ =>
-  cellIn s₁ (.condition "m" inner) fun x s₂ =>
-  cellIn s₂ (.condition "m" inner') fun y s₃ =>
+#guard okVal (cellIn Store.empty (.condition "n" .nil .none) fun inner s =>
+  cellIn s (.condition "o" .nil .none) fun inner' s₁ =>
+  cellIn s₁ (.condition "m" inner .none) fun x s₂ =>
+  cellIn s₂ (.condition "m" inner' .none) fun y s₃ =>
   Prim.apply (.k .atomEqual) [x, y] s₃) == some .nil
 
 -- primitive names round-trip

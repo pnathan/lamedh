@@ -32,7 +32,7 @@
 ;; The error of a macro defined after the code that calls it.
 (def $k-late (vau (name #ignore)
   (let ((s (prin1-to-string name)))
-    (error (concat s " is a macro defined after the code that calls it was read as a function call; define "
+    ($k-fail () (concat s " is a macro defined after the code that calls it was read as a function call; define "
                    s " first, then define the caller again")))))
 
 ;; A call whose head is computed: the head decides whether the operands are the

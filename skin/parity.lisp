@@ -12,21 +12,21 @@
 (def $k-proper-tail (lambda (who x form)
   (if ($k-null x) ()
       (if ($k-consp x) ($k-proper-tail who (cdr x) form)
-          (error (concat "not a proper list: dotted pair ending in " (prin1-to-string x)
+          ($k-fail () (concat "not a proper list: dotted pair ending in " (prin1-to-string x)
                          (if who (concat " (in " who ")") "")
                          "; form: " (prin1-to-string form)))))))
 (def $k-proper (lambda (who x) ($k-proper-tail who x x)))
 (def $k-bindable (lambda (who name)
-  (if (eq name 't) (error (concat who ": cannot rebind the constant T"))
+  (if (eq name 't) ($k-fail () (concat who ": cannot rebind the constant T"))
       (if ($atom-equal (substring (princ-to-string name) 0 1) ":")
-          (error (concat who ": cannot bind the keyword " (princ-to-string name)))
+          ($k-fail () (concat who ": cannot bind the keyword " (princ-to-string name)))
           ()))))
 (def $k-define-one (lambda (pair e)
   ($k-proper "DEFINE pair" pair)
   (if (eq ($k-len pair 0) 2) ()
-      (error "Each definition must be a pair of name and value"))
+      ($k-fail 'type-error "Each definition must be a pair of name and value"))
   (let ((name (car pair)))
-    (if (symbolp name) () (error "Definition name must be a symbol"))
+    (if (symbolp name) () ($k-fail 'type-error "Definition name must be a symbol"))
     ($k-bindable "DEFINE" name)
     (let ((v ($k-expand-new (car (cdr pair)) e)))
       (environment-define name v e)
@@ -37,7 +37,7 @@
       ($k-define-all (cdr pairs) e (cons ($k-define-one (car pairs) e) acc)))))
 (def define (vau (ops e)
   ($k-proper "DEFINE" ops)
-  (if (eq ($k-len ops 0) 1) () (error "DEFINE takes a list of definitions"))
+  (if (eq ($k-len ops 0) 1) () ($k-fail 'arity-error "DEFINE takes a list of definitions"))
   (let* ((arg (car ops))
          (pairs (if (if ($k-consp arg) (eq (car arg) 'quote) ()) ($k-eval arg ($pay-as 'program e)) arg)))
     ($k-proper "DEFINE definitions" pairs)
@@ -68,7 +68,7 @@
 (def $k-param (lambda (p)
   (if (symbolp p) p
       (if ($k-flat-pair-p p) (car p)
-          (error (concat "defun*: bad parameter " (prin1-to-string p)))))))
+          ($k-fail () (concat "defun*: bad parameter " (prin1-to-string p)))))))
 (def $k-classic (lambda (ps)
   (if ($k-null ps) () (cons ($k-param (car ps)) ($k-classic (cdr ps))))))
 ;; -> (params . rest)
@@ -88,9 +88,9 @@
               ($k-flat items ()))))))
 (def defun* (vau (ops e)
   ($k-proper "DEFUN*" ops)
-  (if ($k-null ops) (error "defun*: missing name") ())
+  (if ($k-null ops) ($k-fail () "defun*: missing name") ())
   (let ((name (car ops)))
-    (if (symbolp name) () (error "defun*: name must be a symbol"))
+    (if (symbolp name) () ($k-fail 'type-error "defun*: name must be a symbol"))
     ($charge (+ 1 ($size 'T (cons 'defun* ops))))
     (let* ((tail (cdr ops))
            (doc (if ($k-consp tail) (if (stringp (car tail)) (car tail) ()) ()))
@@ -100,7 +100,7 @@
                      (if ($k-type-p (car after)) (cdr after) after)
                      after)))
       (if ($k-null body)
-          (error (concat "defun*: " (princ-to-string name) ": no body forms")) ())
+          ($k-fail () (concat "defun*: " (princ-to-string name) ": no body forms")) ())
       (mapcar (lambda (p)
                 ($k-bindable (concat "defun* " (princ-to-string name) ": Error: lambda") p))
               (car split))
@@ -115,14 +115,14 @@
 (def explode (lambda (x)
   (if (if (symbolp x) t (if (stringp x) t (fixp x)))
       ($k-symbols-of (princ-to-string x))
-      (error (concat "EXPLODE: expected a symbol, string, or number, got "
+      ($k-fail 'type-error (concat "EXPLODE: expected a symbol, string, or number, got "
                      (prin1-to-string x))))))
 (def $k-names (lambda (who xs)
   (if ($k-null xs) ()
       (let ((x (car xs)))
         (if (if (symbolp x) t (stringp x))
             (cons (princ-to-string x) ($k-names who (cdr xs)))
-            (error (concat who ": expected a list of symbols or strings, got "
+            ($k-fail 'type-error (concat who ": expected a list of symbols or strings, got "
                            (prin1-to-string x))))))))
 (def implode (lambda (xs)
   ($k-proper () xs)
@@ -132,12 +132,12 @@
   ($intern-exact (apply concat ($k-names "MAKNAM" xs)))))
 (def index (lambda (s i)
   (if (stringp s) ()
-      (error (concat "INDEX: expected a string as its first argument, got " (prin1-to-string s))))
+      ($k-fail 'type-error (concat "INDEX: expected a string as its first argument, got " (prin1-to-string s))))
   (if (fixp i) ()
-      (error (concat "INDEX: expected a number as its second argument, got " (prin1-to-string i))))
+      ($k-fail 'type-error (concat "INDEX: expected a number as its second argument, got " (prin1-to-string i))))
   (let ((n (string-length* s)))
     (if (if (< i 0) t (not (< i n)))
-        (error (concat "INDEX: index " (princ-to-string i) " out of bounds (length "
+        ($k-fail 'range-error (concat "INDEX: index " (princ-to-string i) " out of bounds (length "
                        (princ-to-string n) ")"))
         (substring s i (+ i 1))))))
 
@@ -149,19 +149,19 @@
   (if (symbolp s)
       (let ((table (gethash $k-plists s)))
         (if table ($k-pairs table (keys table)) ()))
-      (error (concat "PLIST: expected a symbol, got " (prin1-to-string s))))))
+      ($k-fail 'type-error (concat "PLIST: expected a symbol, got " (prin1-to-string s))))))
 
 ;; The clauses and the forms are evaluated in the given environment, or else
 ;; in that of the caller, which a wrapped operative receives (#776).
 (def $k-env-arg (lambda (who ops e)
   (let ((n ($k-len ops 0)))
     (if (if (eq n 1) t (eq n 2)) ()
-        (error (concat (string-downcase* who) " takes 1 or 2 arguments")))
+        ($k-fail 'arity-error (concat (string-downcase* who) " takes 1 or 2 arguments")))
     (let ((value (car ops)))
       (if (eq n 1) (cons value e)
           (let ((env (car (cdr ops))))
             (if (eq ($kind-of env) 'environment) (cons value env)
-                (error (concat who ": second argument must be an environment, got "
+                ($k-fail 'type-error (concat who ": second argument must be an environment, got "
                                (prin1-to-string env))))))))))
 (def $k-evcon (lambda (clauses env)
   (if ($k-null clauses) ()
@@ -169,12 +169,12 @@
           (let ((clause (car clauses)))
             ($k-proper () clause)
             (if (eq ($k-len clause 0) 2) ()
-                (error (concat "EVCON: each clause must be (test value), got "
+                ($k-fail 'type-error (concat "EVCON: each clause must be (test value), got "
                                (prin1-to-string clause))))
             (if ($k-expand-new (car clause) env)
                 ($k-expand-new (car (cdr clause)) env)
                 ($k-evcon (cdr clauses) env)))
-          (error (concat "EVCON: clauses must be a proper list, got tail "
+          ($k-fail 'type-error (concat "EVCON: clauses must be a proper list, got tail "
                          (prin1-to-string clauses)))))))
 (def evcon (wrap (vau (ops e)
   (let ((a ($k-env-arg "EVCON" ops e))) ($k-evcon (car a) (cdr a))))
@@ -206,7 +206,7 @@
 
 (def set-bang sethash)
 (def extension-type (lambda (x)
-  (error (concat "EXTENSION-TYPE: argument must be an extension value, got "
+  ($k-fail 'type-error (concat "EXTENSION-TYPE: argument must be an extension value, got "
                  (prin1-to-string x)))))
 (def $k-enabled (lambda (names)
   (if ($k-null names) ()
@@ -259,7 +259,7 @@
       (if rename ($k-rename-symbol x table) x))))
 (def sexpr-rename (lambda (form table &rest heads)
   (if (hash-table-p table) ($k-rename-code form table (car heads) ())
-      (error (concat "SEXPR-RENAME: expected a hash table as its second argument, got "
+      ($k-fail 'type-error (concat "SEXPR-RENAME: expected a hash table as its second argument, got "
                      (prin1-to-string table))))))
 
 ;;; Array arithmetic: OUT receives element by element, over the shortest of
@@ -292,11 +292,11 @@
 (def $k-array-binary (lambda (name op)
   (lambda (out a b)
     (if (if (arrayp out) (if (arrayp a) (arrayp b) ()) ()) ()
-        (error (concat name ": all three arguments must be arrays")))
+        ($k-fail 'type-error (concat name ": all three arguments must be arrays")))
     ($k-elementwise out (list a b) () 0 ($k-shortest (list a b) (array-length* out))
       (lambda (xs i) (op (car xs) (car (cdr xs))))
       (lambda (i xs)
-        (error (concat name ": elements at index " (princ-to-string i)
+        ($k-fail () (concat name ": elements at index " (princ-to-string i)
                        " are not the same numeric type (" ($k-texts xs) ")")))))))
 (def array-add! ($k-array-binary "array-add!" +))
 (def array-sub! ($k-array-binary "array-sub!" -))
@@ -304,18 +304,18 @@
 ;; SCALE is a number; every other operand is an array.
 (def $k-array-op (lambda (name shape arrays extra op)
   (if ($k-all arrayp arrays) ()
-      (error (concat name ": " shape " -- every operand but the scale factor must be an array")))
+      ($k-fail 'type-error (concat name ": " shape " -- every operand but the scale factor must be an array")))
   ($k-elementwise (car arrays) (cdr arrays) extra 0
     ($k-shortest (cdr arrays) (array-length* (car arrays)))
     op
     (lambda (i xs)
-      (error (concat name ": operands at index " (princ-to-string i)
+      ($k-fail () (concat name ": operands at index " (princ-to-string i)
                      " are not all int64, all float64 or all float32 (" ($k-texts xs) ")"))))))
 (def array-div! (lambda (out a b)
   ($k-array-op "array-div!" "(out a b)" (list out a b) ()
     (lambda (xs i)
       (if (floatp (car xs)) (/ (car xs) (car (cdr xs)))
-          (error (concat "array-div!: float elements only; int64 division is not supported (index "
+          ($k-fail () (concat "array-div!: float elements only; int64 division is not supported (index "
                          (princ-to-string i) ")")))))))
 (def array-scale! (lambda (out a s)
   ($k-array-op "array-scale!" "(out a s)" (list out a) (list s)
@@ -363,11 +363,11 @@
           ($k-float-kind (cdr xs) (if (float32p (car xs)) 'float32 found))))))
 (def $k-operand (lambda (name a)
   (if (arrayp a) ()
-      (error (concat name ": argument must be an array, got " (prin1-to-string a))))
+      ($k-fail 'type-error (concat name ": argument must be an array, got " (prin1-to-string a))))
   (let ((xs ($array->list a)))
     (mapcar (lambda (x)
               (if (if (fixp x) t (floatp x)) ()
-                  (error (concat name ": elements must be numbers, got " (prin1-to-string x)))))
+                  ($k-fail 'type-error (concat name ": elements must be numbers, got " (prin1-to-string x)))))
             xs)
     xs)))
 ;; The float kind of an operand; an empty typed array shows it only in print.
@@ -419,19 +419,19 @@
   (if ($k-null codes) () ($k-encode (car codes) ($k-encode-all (cdr codes))))))
 (def string->utf8* (lambda (s)
   (if (stringp s) ()
-      (error (concat "STRING->UTF8*: expected a string, got " (prin1-to-string s))))
+      ($k-fail 'type-error (concat "STRING->UTF8*: expected a string, got " (prin1-to-string s))))
   ($list->array (mapcar make-char ($k-encode-all (string->codes s))))))
 
 (def $k-bytes (lambda (who a)
   (if (eq ($kind-of a) 'array) ()
-      (error (concat who ": expected an array of Char, got " (prin1-to-string a))))
+      ($k-fail 'type-error (concat who ": expected an array of Char, got " (prin1-to-string a))))
   ($k-byte-list who ($array->list a) 0)))
 (def $k-byte-list (lambda (who xs i)
   (if ($k-null xs) ()
       (let ((x (car xs)))
         (if (if (charp x) t (if (fixp x) (if (< x 0) () (< x 256)) ()))
             (cons (+ x 0) ($k-byte-list who (cdr xs) (+ i 1)))
-            (error (concat who ": element " (princ-to-string i)
+            ($k-fail () (concat who ": element " (princ-to-string i)
                            " is not a byte (Char or integer 0-255), got "
                            (prin1-to-string x))))))))
 (def $k-between (lambda (x lo hi) (if (< x lo) () (not (< hi x)))))
@@ -467,7 +467,7 @@
         (if (eq kind 'ok)
             ($k-strict (car (cdr (cdr r))) (+ offset (car (cdr (cdr (cdr r))))) total
                        (cons (car (cdr r)) acc))
-            (error (concat "UTF8->STRING: invalid UTF-8 at byte offset " (princ-to-string offset)
+            ($k-fail () (concat "UTF8->STRING: invalid UTF-8 at byte offset " (princ-to-string offset)
                            " of " (princ-to-string total) " ("
                            (if (eq kind 'cut) "truncated sequence at end of input"
                                (concat "invalid " (princ-to-string (car (cdr r)))
@@ -679,14 +679,14 @@
 (def optimize (lambda args
   (if (eq ($k-len args 0) 1)
       ($k-rewrite (car args) ($k-redefined (car args) ()))
-      (error "optimize takes exactly one argument"))))
+      ($k-fail 'arity-error "optimize takes exactly one argument"))))
 
 ;;; READ-ALL-POSITIONED: each form of a string with the line and column it
 ;;; begins at.
 (def read-all-positioned (lambda args
   (if (eq ($k-len args 0) 1)
       ($read-positioned (car args))
-      (error "read-all-positioned takes exactly one argument (a string)"))))
+      ($k-fail 'arity-error "read-all-positioned takes exactly one argument (a string)"))))
 
 ;;; SIN, COS, TAN, EXP and LOG are the host's C library, as in the reference.
 
@@ -694,7 +694,7 @@
 (def $k-math1 (lambda (op shown)
   (lambda args
     (if (eq ($k-len args 0) 1) ($k-single ($libm op (car args)) args)
-        (error (concat shown " requires exactly 1 argument(s)"))))))
+        ($k-fail 'arity-error (concat shown " requires exactly 1 argument(s)"))))))
 (def sin ($k-math1 'sin "sin"))
 (def cos ($k-math1 'cos "cos"))
 (def tan ($k-math1 'tan "tan"))
@@ -705,7 +705,7 @@
           ((eq n 2) (let* ((x ($libm 'log (car args)))
                            (b ($libm 'log (car (cdr args)))))
                       ($k-single (/ x b) args)))
-          (t (error "log takes 1 or 2 arguments"))))))
+          (t ($k-fail 'arity-error "log takes 1 or 2 arguments"))))))
 
 ;;; FLOAT-EQUAL compares bits, so it tells -0.0 from 0.0 and one NaN from
 ;;; another. These use no function a program may redefine to mean something else
@@ -717,10 +717,10 @@
     (if (< 60 (string-length* s)) (concat (substring s 0 57) "...") s))))
 (def $k-float-arg (lambda (who x)
   (if (or (fixp x) (floatp x)) (* 1.0 x)
-      (error (concat who ": expected numeric arguments, got " ($k-err-text x))))))
+      ($k-fail 'type-error (concat who ": expected numeric arguments, got " ($k-err-text x))))))
 (def $k-float2 (lambda (shown who args)
   (if (eq ($k-len args 0) 2) ()
-      (error (concat shown " requires exactly two arguments")))
+      ($k-fail 'arity-error (concat shown " requires exactly two arguments")))
   (let* ((a ($k-float-arg who (car args)))
          (b ($k-float-arg who (car (cdr args)))))
     (cons a b))))
@@ -740,7 +740,7 @@
 
 (def $k-omitted (make-hash-table))
 (def current-environment (wrap (vau (args e)
-  (if ($k-null args) () (error "current-environment takes no arguments"))
+  (if ($k-null args) () ($k-fail 'arity-error "current-environment takes no arguments"))
   ($env-table e $k-omitted)) :read))
 
 ;;; DESCRIBE: src/evaluator/introspection.rs, describe_text.
@@ -846,7 +846,7 @@
                       ($k-value-detail v) ($k-doc-line arg)))))
       (concat "This is " ($k-describe-kind arg) ".\n" ($k-value-detail arg)))))
 (def describe (wrap (vau (args e)
-  (if (eq ($k-len args 0) 1) () (error "describe requires exactly one argument"))
+  (if (eq ($k-len args 0) 1) () ($k-fail 'arity-error "describe requires exactly one argument"))
   ($write-string ($k-describe-text (car args) e))
   t) :read))
 
@@ -858,12 +858,12 @@
     (if form form
         (let ((v (if (symbolp arg)
                      (if ($k-unbound-p arg e)
-                         (error (concat "see-source: " (princ-to-string arg) " is unbound"))
+                         ($k-fail () (concat "see-source: " (princ-to-string arg) " is unbound"))
                          (environment-lookup arg e))
                      arg)))
           (let ((form (if (gethash $k-builtins v) () ($source v))))
             (if form form
-                (error "see-source: value has no inspectable source (built-in, host-native, typed, or not a function)"))))))))
+                ($k-fail () "see-source: value has no inspectable source (built-in, host-native, typed, or not a function)"))))))))
 ;; A list with a list in it takes a line for each element.
 (def $k-proper-p (lambda (x) (if ($k-consp x) ($k-proper-p (cdr x)) ($k-null x))))
 (def $k-tall-p (lambda (x)
@@ -875,7 +875,7 @@
       (concat pad (prin1-to-string form) "\n"))))
 (def see-source (wrap (vau (args e)
   (let ((n ($k-len args 0)))
-    (if (if (eq n 1) t (eq n 2)) () (error "see-source takes one or two arguments"))
+    (if (if (eq n 1) t (eq n 2)) () ($k-fail 'arity-error "see-source takes one or two arguments"))
     (let ((form ($k-source-form (car args) e)))
       ($charge ($size 'T form))
       (if (if (eq n 2) (car (cdr args)) ())

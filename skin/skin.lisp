@@ -18,6 +18,12 @@
 
 (def $k-global (the-environment))
 
+;; Signal an error of the host, with a class or () for none (#815). ERROR alone
+;; gives the class of a program's own error.
+(def $k-fail (lambda (class text) (error ($make-native-error class text))))
+;; The class of an error about X where a number within a range must stand.
+(def $k-number-class (lambda (x) (if (eq ($kind-of x) 'integer) 'range-error 'type-error)))
+
 ;;; Dynamic variables (#1020). Core reads $k-dynamics when it translates a
 ;;; form, and gives a binder or reference of a listed name the dynamic term.
 ;;; A form translated earlier is not changed (#819).
@@ -54,7 +60,7 @@
 (def $k-improper (lambda (who xs)
   (if ($k-null xs) ()
       (if (eq ($kind-of xs) 'cons) ($k-improper who (cdr xs))
-          (error (concat who (prin1-to-string xs)))))))
+          ($k-fail 'type-error (concat who (prin1-to-string xs)))))))
 (def $k-take (lambda (n xs) (if (eq n 0) () (cons (car xs) ($k-take (- n 1) (cdr xs))))))
 (def $k-drop (lambda (n xs) (if (eq n 0) xs ($k-drop (- n 1) (cdr xs)))))
 
@@ -66,6 +72,8 @@
 (def symbolp (lambda (x) (eq ($kind-of x) 'symbol)))
 (def stringp (lambda (x) (eq ($kind-of x) 'string)))
 (def fixp (lambda (x) (eq ($kind-of x) 'integer)))
+;; Integers have one width here (#821).
+(def integer-type (lambda (x) (if (fixp x) 's64 ())))
 (def floatp (lambda (x) (if (eq ($kind-of x) 'float) t (eq ($kind-of x) 'float32))))
 (def numberp (lambda (x) (if (fixp x) t (floatp x))))
 (def charp (lambda (x) (eq ($kind-of x) 'character)))
@@ -77,7 +85,7 @@
 (def port-p* (lambda (x) ()))
 (def extension-p port-p*)
 (def $k-string! (lambda (who x)
-  (if (stringp x) x (error (concat who ": expected a string, got " (prin1-to-string x))))))
+  (if (stringp x) x ($k-fail 'type-error (concat who ": expected a string, got " (prin1-to-string x))))))
 
 ;;; Application. An operative that is applied to values receives them as its
 ;;; operands, and the environment of the caller (#776). So FUNCALL, APPLY and
@@ -97,7 +105,7 @@
       (wrap (vau (args #ignore) ($k-eval (cons f ($k-quote-each args)) env)))
       (if (if ($k-operative-p f) (not ($k-macro-p f)) ())
           (wrap (vau (args #ignore) ($k-eval (cons f args) env)))
-          (error
+          ($k-fail 'type-error
             (if ($k-macro-p f)
                 "Not a function: <macro> (a macro transforms unevaluated code and cannot be applied)"
                 (concat "Not a function: " (if (symbolp f) "the symbol " "") (prin1-to-string f)
@@ -108,25 +116,25 @@
 (def $k-named (lambda (f)
   (if (symbolp f)
       (handler-case (environment-lookup f $k-global)
-        (error (c) (error (concat "Function not found: " (prin1-to-string f)))))
+        (error (c) ($k-fail 'unbound-variable (concat "Function not found: " (prin1-to-string f)))))
       f)))
 (def $k-spread (lambda (xs)
   (if ($k-null (cdr xs))
       (progn
         (if ($k-null (car xs)) ()
             (if ($k-consp (car xs)) ()
-                (error (concat "APPLY: last argument must be a proper list, got "
+                ($k-fail 'type-error (concat "APPLY: last argument must be a proper list, got "
                                (prin1-to-string (car xs))))))
         (car xs))
       (cons (car xs) ($k-spread (cdr xs))))))
 (def apply (wrap (vau (xs env)
-  (if ($k-null (cdr xs)) (error "APPLY requires a function and an argument list")
+  (if ($k-null (cdr xs)) ($k-fail 'arity-error "APPLY requires a function and an argument list")
       (let ((g ($k-named (car xs))))
         ($k-apply-in (if ($k-operative-p g) g ($k-callable g env)) ($k-spread (cdr xs)) env))))
   :read))
 ;; One and two arguments to a function need no form to be built.
 (def funcall (wrap (vau (xs env)
-  (if ($k-null xs) (error "funcall requires at least one argument")
+  (if ($k-null xs) ($k-fail 'arity-error "funcall requires at least one argument")
       (if (eq ($kind-of (car xs)) 'function)
           (if ($k-null (cdr xs)) ((car xs))
               (if ($k-null (cdr (cdr xs))) ((car xs) (car (cdr xs)))
@@ -147,13 +155,13 @@
 (def $k-map1 (lambda (f xs acc)
   (if ($k-null xs) ($k-rev acc ())
       (if ($k-consp xs) ($k-map1 f (cdr xs) (cons (f (car xs)) acc))
-          (error (concat "MAPCAR: expected a proper list, got tail " (prin1-to-string xs)))))))
+          ($k-fail 'type-error (concat "MAPCAR: expected a proper list, got tail " (prin1-to-string xs)))))))
 (def $k-map (lambda (f ls acc)
   (if ($k-any-null ls) ($k-rev acc ())
       ($k-map f ($k-map1 cdr ls ()) (cons ($k-apply f ($k-map1 car ls ())) acc)))))
 ;; What is not a function is an error once there is something to apply it to.
 (def mapcar (wrap (vau (args env)
-  (if ($k-null (cdr args)) (error "mapcar requires a function and at least one list")
+  (if ($k-null (cdr args)) ($k-fail 'arity-error "mapcar requires a function and at least one list")
       (if ($k-any-null (cdr args)) ()
           (if ($k-null (cdr (cdr args)))
               (if ($k-consp (car (cdr args))) ($k-map1 ($k-callable (car args) env) (car (cdr args)) ())
@@ -164,18 +172,18 @@
 (def $k-nth (lambda (n xs) (if ($k-null xs) () (if (eq n 0) (car xs) ($k-nth (- n 1) (cdr xs))))))
 (def nth (lambda (n xs)
   (if (fixp n) (if (< n 0) () ($k-nth n xs))
-      (error (concat "NTH: expected a number as first argument, got " (prin1-to-string n))))))
+      ($k-fail 'type-error (concat "NTH: expected a number as first argument, got " (prin1-to-string n))))))
 (def nthcdr (lambda (n xs)
   (if (fixp n) (if (< n 0) () ($k-nthcdr n xs))
-      (error (concat "NTHCDR: expected a number as first argument, got " (prin1-to-string n))))))
+      ($k-fail 'type-error (concat "NTHCDR: expected a number as first argument, got " (prin1-to-string n))))))
 (def $k-nthcdr (lambda (n xs) (if (eq n 0) xs (if ($k-consp xs) ($k-nthcdr (- n 1) (cdr xs)) ()))))
 (def $k-maplist (lambda (f xs acc env)
   (if ($k-null xs) ($k-rev acc ())
       (if ($k-consp xs) ($k-maplist f (cdr xs) (cons (($k-callable f env) xs) acc) env)
-          (error (concat "MAPLIST: expected a proper list, got tail " (prin1-to-string xs)))))))
+          ($k-fail 'type-error (concat "MAPLIST: expected a proper list, got tail " (prin1-to-string xs)))))))
 (def maplist (wrap (vau (args env)
   (if (eq ($k-len args 0) 2) ($k-maplist (car args) (car (cdr args)) () env)
-      (error "maplist requires exactly two arguments")))
+      ($k-fail 'arity-error "maplist requires exactly two arguments")))
   :read))
 (def last (lambda (xs) (if ($k-consp xs) (if ($k-consp (cdr xs)) (last (cdr xs)) xs) xs)))
 (def assoc (lambda (key al)
@@ -229,7 +237,7 @@
       (let ((n ($k-len (car args) 0)))
         (if (< n 2) (car args)
             ($k-sort (car args) n ($k-callable ($k-named (car (cdr args))) env))))
-      (error "sort requires exactly two arguments: (sort list comparator)")))
+      ($k-fail 'arity-error "sort requires exactly two arguments: (sort list comparator)")))
   :read))
 
 ;;; Macros: a macro is an operative with an environment parameter named
@@ -269,7 +277,7 @@
   (if (if ($k-consp ps) (symbolp (car ps)) ())
       (let ((start (concat "duplicate parameter " (princ-to-string (car ps)) " in ")))
         (if (equal (error-message c) (concat start "lambda parameter list"))
-            (error (concat start kind " parameter list"))
+            ($k-fail () (concat start kind " parameter list"))
             ($k-repeated kind (cdr ps) c)))
       (error c))))
 (def $k-expand-parts (lambda (form e) ($k-eval form ($pay-as 'parts e))))
@@ -280,11 +288,11 @@
 (def $k-wrap wrap)
 (def wrap (lambda xs
   (if (if ($k-consp xs) ($k-macro-p (car xs)) ())
-      (error "WRAP: expected an operative, got <macro>")
+      ($k-fail 'type-error "WRAP: expected an operative, got <macro>")
       ($k-apply $k-wrap xs))))
 (def unwrap (lambda xs
   (if (if ($k-consp xs) ($k-macro-p (car xs)) ())
-      (error "UNWRAP: expected an applicative, got <macro>")
+      ($k-fail 'type-error "UNWRAP: expected an applicative, got <macro>")
       ($k-apply $k-unwrap xs))))
 (def defmacro (vau (ops e)
   (let ((body (cdr (cdr ops)))
@@ -307,7 +315,7 @@
       form)))
 (def macroexpand (wrap (vau (args e)
   (if (eq ($k-len args 0) 1) ($k-macroexpand (car args) e)
-      (error "macroexpand requires exactly one argument")))
+      ($k-fail 'arity-error "macroexpand requires exactly one argument")))
   :read))
 
 ;; One parameter is the list of the operands; any other number of parameters
@@ -317,14 +325,14 @@
     (if ($k-consp ps) (if ($k-consp (last ps)) (if (cdr (last ps)) ($k-fexpr-tail) ()) ())
         (if ($k-null ps) () ($k-fexpr-tail)))
     (if ($k-memq '&rest ps)
-        (error "&REST is not supported in fexpr parameter lists (only &REST is)") ())
+        ($k-fail () "&REST is not supported in fexpr parameter lists (only &REST is)") ())
     (let ((f ($k-function "fexpr" ops e)) (ps ps))
       ;; DESCRIBE knows a fexpr by the name of its operands, and reads PS.
       (if (if ($k-consp ps) ($k-null (cdr ps)) ())
           (vau ($k-fexpr-args #ignore) (f $k-fexpr-args))
           (vau ($k-fexpr-args #ignore) ($k-apply f $k-fexpr-args)))))))
 (def $k-fexpr-tail (lambda ()
-  (error "fexpr parameter list is (args env) — it takes no rest tail")))
+  ($k-fail 'arity-error "fexpr parameter list is (args env) — it takes no rest tail")))
 (def defexpr (vau (ops e)
   (let ((body (cdr (cdr ops)))
         (f ($k-eval (cons 'fexpr ($k-undocumented (cdr ops))) e)))
@@ -354,7 +362,7 @@
 (def $k-while (lambda (test body e)
   (if ($k-eval test ($pay-as 'program e)) (progn ($k-eval body ($pay-as 'parts e)) ($k-while test body e)) ())))
 (def while (vau (ops e)
-  (if ($k-consp ops) () (error "while requires a condition and a body"))
+  (if ($k-consp ops) () ($k-fail 'arity-error "while requires a condition and a body"))
   ($k-while (car ops) (cons 'progn (cdr ops)) e)))
 (def $k-for (lambda (var i end step body e)
   (if (if (< 0 step) (> i end) (< i end)) ()
@@ -387,7 +395,7 @@
 (def go (vau (ops e) (throw '$k-go (list (car ops)))))
 (def $k-label (lambda (label body)
   (if ($k-null body)
-      (error (concat "GO: label not found in PROG: " (prin1-to-string label)))
+      ($k-fail () (concat "GO: label not found in PROG: " (prin1-to-string label)))
       (if (eq label (car body)) body ($k-label label (cdr body))))))
 (def $k-prog (lambda (items body e)
   (if ($k-null items) ()
@@ -397,7 +405,7 @@
 (def $k-prog-vars (lambda (vars)
   (mapcar (lambda (v)
             (if (symbolp v) (list v ())
-                (error "PROG variable list must contain only symbols")))
+                ($k-fail () "PROG variable list must contain only symbols")))
           vars)))
 (def $k-run-prog (lambda (body frame)
   (catch '$k-return ($k-prog body body frame))))
@@ -425,7 +433,7 @@
 ;;; Numbers
 
 (def $k-number! (lambda (p who kind x)
-  (if (p x) x (error (concat who ": expected " kind ", got " (prin1-to-string x))))))
+  (if (p x) x ($k-fail 'type-error (concat who ": expected " kind ", got " (prin1-to-string x))))))
 (def 1+ (lambda (x) (+ ($k-number! numberp "ADD1" "a number" x) 1)))
 (def 1- (lambda (x) (- ($k-number! numberp "SUB1" "a number" x) 1)))
 (def zerop (lambda (x) (eq ($k-number! fixp "ZEROP" "a number" x) 0)))
@@ -457,7 +465,7 @@
 (def $k-gcd (lambda (xs acc)
   (if ($k-null xs) acc
       (if (fixp (car xs)) ($k-gcd (cdr xs) ($k-gcd2 acc (car xs)))
-          (error (concat "GCD: expected integers, got " (prin1-to-string (car xs))))))))
+          ($k-fail 'type-error (concat "GCD: expected integers, got " (prin1-to-string (car xs))))))))
 (def gcd (lambda xs ($k-gcd xs 0)))
 (def $k-lcm (lambda (xs acc)
   (if ($k-null xs) acc
@@ -466,14 +474,14 @@
             (let ((g ($k-gcd2 acc (car xs))))
               (if (eq g 0) 0
                   (let ((m (* (/ acc g) (car xs)))) (if (< m 0) (- 0 m) m)))))
-          (error (concat "LCM: expected integers, got " (prin1-to-string (car xs))))))))
+          ($k-fail 'type-error (concat "LCM: expected integers, got " (prin1-to-string (car xs))))))))
 (def lcm (lambda xs ($k-lcm xs 1)))
 ;; Newton's iteration from above, on integers; n + 1 may not fit, n / 2 + 1 does.
 (def $k-isqrt (lambda (n r)
   (let ((q (/ (+ r (/ n r)) 2))) (if (< q r) ($k-isqrt n q) r))))
 (def isqrt (lambda (n)
   (if (< ($k-number! fixp "ISQRT" "an integer" n) 0)
-      (error (concat "ISQRT: expected a non-negative integer, got " (prin1-to-string n)))
+      ($k-fail ($k-number-class n) (concat "ISQRT: expected a non-negative integer, got " (prin1-to-string n)))
       (if (< n 2) n ($k-isqrt n (+ (/ (if (< n 4000000000000000000) n 4000000000000000000) 2) 1))))))
 
 ;; SplitMix64, as the reference; wrapping here is not an overflow of the
@@ -493,13 +501,13 @@
   (if (if (fixp n) (> n 0) ())
       (let ((z ($k-random)))
         (mod (+ (* 2 (mod ($k-shr z 1) n)) (logand z 1)) n))
-      (error (concat "RANDOM: expected a" (if (fixp n) " positive" "n") " integer, got "
+      ($k-fail ($k-number-class n) (concat "RANDOM: expected a" (if (fixp n) " positive" "n") " integer, got "
                      (prin1-to-string n))))))
 
 ;; A float operand makes an operation a float one (Core).
 (def float (lambda (x)
   (if (if (numberp x) t (charp x)) (* x 1.0)
-      (error (concat "FLOAT: expected a number, got " (prin1-to-string x))))))
+      ($k-fail 'type-error (concat "FLOAT: expected a number, got " (prin1-to-string x))))))
 (def floor (lambda (x) ($round 'floor x)))
 (def ceiling (lambda (x) ($round 'ceiling x)))
 (def round (lambda (x) ($round 'round x)))
@@ -513,7 +521,7 @@
     (clear-flag 'overflow)
     (let* ((r ($k-power b n 1)) (bad (flag-set-p 'overflow)))
       (if flagged (set-flag 'overflow) (clear-flag 'overflow))
-      (if bad (error "exponentiation overflow") r)))))
+      (if bad ($k-fail 'arithmetic-error "exponentiation overflow") r)))))
 ;; Repeated squaring while the exponent is a 32-bit one; past that the
 ;; reference takes the C library's power of the magnitude and the sign by parity.
 (def $k-float-power (lambda (b n)
@@ -527,9 +535,9 @@
         (if (floatp n)
             ($libm 'expt (* 1.0 b) n)
             (if (if (fixp b) (not (< n 0)) ())
-                (if (< 4294967295 n) (error "exponent too large") ($k-int-power b n))
+                (if (< 4294967295 n) ($k-fail () "exponent too large") ($k-int-power b n))
                 ($k-float-power (* 1.0 b) n)))
-        (error (concat "EXPT: expected numbers, got " (prin1-to-string b) " and "
+        ($k-fail 'type-error (concat "EXPT: expected numbers, got " (prin1-to-string b) " and "
                        (prin1-to-string n))))))
 ;; A float32 operand, with no float64 one, is computed in float64 and rounded
 ;; once.
@@ -540,7 +548,7 @@
               ($k-single-p (cdr xs)))))))
 (def $k-widen (lambda (x) (if (float32p x) (float x) x)))
 (def expt (lambda args
-  (if (eq ($k-len args 0) 2) () (error "expt requires 2 args"))
+  (if (eq ($k-len args 0) 2) () ($k-fail 'arity-error "expt requires 2 args"))
   (let ((b (car args)) (n (car (cdr args))))
     (if (if (numberp b) (numberp n) ())
         (if ($k-single-p args)
@@ -552,11 +560,11 @@
 
 (def set (lambda (s v)
   (if (symbolp s) (progn (environment-define s v $k-global) v)
-      (error (concat "SET: first argument must be a symbol, got " (prin1-to-string s))))))
+      ($k-fail 'type-error (concat "SET: first argument must be a symbol, got " (prin1-to-string s))))))
 (def boundp (lambda (s)
   (if (symbolp s)
       (handler-case (progn (environment-lookup s $k-global) t) (error (c) ()))
-      (error (concat "BOUNDP: expected a symbol, got " (prin1-to-string s))))))
+      ($k-fail 'type-error (concat "BOUNDP: expected a symbol, got " (prin1-to-string s))))))
 (def $k-plists (make-hash-table))
 (def $k-plist (lambda (who s)
   (if (symbolp s)
@@ -565,13 +573,13 @@
             (let ((new (make-hash-table)))
               (sethash $k-plists s new)
               new)))
-      (error (concat who ": expected a symbol as its first argument, got " (prin1-to-string s))))))
+      ($k-fail 'type-error (concat who ": expected a symbol as its first argument, got " (prin1-to-string s))))))
 ;; Does the clause head HEAD, a symbol, of a HANDLER-CASE match the condition C? The
 ;; evaluator asks for each head that does not match everything (KERNEL.md Part
-;; VIII): the type of a record, or a protocol with an instance for C. An error
+;; VIII): a class, the type of a record, or a protocol with an instance for C. An error
 ;; while the library looks for the instance is no match.
 (def $k-clause-p (lambda (head c)
-  (if (eq head (record-brand c)) t
+  (if (if (eq head (error-class c)) t (eq head (record-brand c))) t
       (let ((plist (gethash $k-plists head)))
         (if (if plist (eq (gethash plist "condense.kind") 'protocol) ())
             (if (boundp '$condition-implements-p)
@@ -581,7 +589,7 @@
 (def $k-indicator (lambda (who x)
   (if (stringp x) x
       (if (symbolp x) (princ-to-string x)
-          (error (concat who ": expected a symbol or string as its second argument, got "
+          ($k-fail 'type-error (concat who ": expected a symbol or string as its second argument, got "
                          (prin1-to-string x)))))))
 (def putp (lambda (s key v)
   (progn (sethash ($k-plist "PUT-P" s) ($k-indicator "PUT-P" key) v) t)))
@@ -608,14 +616,14 @@
 ;; is a program's, which pays for its steps (docs/fuel.md).
 (def $k-def (vau (ops e)
   (let ((name (if ($k-consp ops) (car ops) ())) (n ($k-len ops 0)))
-    (if (if (< n 2) t (< 3 n)) (error "def takes two or three arguments") ())
-    (if (symbolp name) () (error "def requires a symbol as its first argument"))
-    (if (eq name 't) (error "DEF: cannot rebind the constant T") ())
+    (if (if (< n 2) t (< 3 n)) ($k-fail 'arity-error "def takes two or three arguments") ())
+    (if (symbolp name) () ($k-fail 'type-error "def requires a symbol as its first argument"))
+    (if (eq name 't) ($k-fail () "DEF: cannot rebind the constant T") ())
     (if ($atom-equal (substring (princ-to-string name) 0 1) ":")
-        (error (concat "DEF: cannot bind the keyword " (princ-to-string name))) ())
+        ($k-fail () (concat "DEF: cannot bind the keyword " (princ-to-string name))) ())
     (let ((value ($k-eval (car (cdr ops)) ($pay-as 'program e))) (doc (if (eq n 3) (car (cdr (cdr ops))) ())))
       (if (eq n 3)
-          (if (stringp doc) (putp name "docstring" doc) (error "docstring must be a string"))
+          (if (stringp doc) (putp name "docstring" doc) ($k-fail 'type-error "docstring must be a string"))
           ())
       (environment-define name value e)))))
 
@@ -632,24 +640,26 @@
 (def char-code (lambda (c)
   (if (charp c) (+ c 0)
       (let ((codes (string->codes ($k-string! "CHAR-CODE" c))))
-        (if ($k-null codes) (error "CHAR-CODE: expected a non-empty string, got \"\"")
+        (if ($k-null codes) ($k-fail 'type-error "CHAR-CODE: expected a non-empty string, got \"\"")
             (car codes))))))
 (def code-char (lambda (n)
-  (if (if (fixp n) (not (< n 0)) ()) (codes->string (list n))
-      (error (concat "CODE-CHAR: expected a non-negative integer, got " (prin1-to-string n))))))
+  (if (if (fixp n) (not (< n 0)) ())
+      (if (if (< n 55296) t (if (< 57343 n) (< n 1114112) ())) (codes->string (list n))
+          ($k-fail 'range-error (concat "code-char: " (princ-to-string n) " is not a valid code point")))
+      ($k-fail ($k-number-class n) (concat "CODE-CHAR: expected a non-negative integer, got " (prin1-to-string n))))))
 ;; A float with no fraction has no point here: "3".
 (def number->string (lambda (x)
   (if (numberp x)
       (let* ((s (princ-to-string x)) (n (- (string-length* s) 2)))
         (if (floatp x) (if ($atom-equal (substring s n) ".0") (substring s 0 n) s) s))
-      (error (concat "NUMBER->STRING: expected a number, got " (prin1-to-string x))))))
+      ($k-fail 'type-error (concat "NUMBER->STRING: expected a number, got " (prin1-to-string x))))))
 (def string->list* (lambda (s)
   (mapcar code-char (string->codes ($k-string! "STRING->LIST*" s)))))
 (def $k-join (lambda (sep xs)
   (if ($k-null xs) ()
       (progn
         (if (stringp (car xs)) ()
-            (error (concat "STRING-JOIN*: expected a list of strings, got element "
+            ($k-fail 'type-error (concat "STRING-JOIN*: expected a list of strings, got element "
                            (prin1-to-string (car xs)))))
         (if ($k-null (cdr xs)) xs
             (cons (car xs) (cons sep ($k-join sep (cdr xs)))))))))
@@ -712,10 +722,10 @@
 (def $k-field (lambda (who r field)
   (if (record-brand r)
       ($k-position who r field (gethash $k-fields (record-brand r)) 0)
-      (error (concat (string-upcase* who) ": not a record value, got " (prin1-to-string r))))))
+      ($k-fail 'type-error (concat (string-upcase* who) ": not a record value, got " (prin1-to-string r))))))
 (def $k-position (lambda (who r field names i)
   (if ($k-null names)
-      (error (concat who ": record " (princ-to-string (record-brand r)) " has no field "
+      ($k-fail () (concat who ": record " (princ-to-string (record-brand r)) " has no field "
                      (string-downcase* (princ-to-string field))))
       (if (eq (car names) field) i ($k-position who r field (cdr names) (+ i 1))))))
 (def record-ref (lambda (r field)
@@ -731,28 +741,28 @@
 ;; compiled ones of the reference do (RECORD-WITH stores what it is given).
 (def $k-as (lambda (type)
   (if (eq type 'int64)
-      (lambda (x) (if (fixp x) x (error (concat "expected int64 argument, got " (prin1-to-string x)))))
+      (lambda (x) (if (fixp x) x ($k-fail 'type-error (concat "expected int64 argument, got " (prin1-to-string x)))))
   (if (eq type 'float64)
       (lambda (x)
         (if (if (numberp x) (not (float32p x)) ()) (float x)
-            (error (concat "expected float64 argument, got " (prin1-to-string x)))))
+            ($k-fail 'type-error (concat "expected float64 argument, got " (prin1-to-string x)))))
   (if (eq type 'float32)
       (lambda (x)
         (if (float32p x) x
-            (error (concat "expected float32 argument, got " (prin1-to-string x)))))
+            ($k-fail 'type-error (concat "expected float32 argument, got " (prin1-to-string x)))))
   (if (eq type 'bool) (lambda (x) (if x t ()))
   (if (eq type 'char)
       (lambda (x)
         (if (charp x) x
             (if (fixp x)
                 (if (if (< x 0) t (< 255 x))
-                    (error (concat "char argument: " (prin1-to-string x) " out of range 0-255"))
+                    ($k-fail 'range-error (concat "char argument: " (prin1-to-string x) " out of range 0-255"))
                     (make-char x))
-                (error (concat "expected char argument, got " (prin1-to-string x))))))
+                ($k-fail 'type-error (concat "expected char argument, got " (prin1-to-string x))))))
   (if (if ($k-consp type) (eq (car type) 'array) ())
       (lambda (x)
         (if (arrayp x) ($list->array (mapcar ($k-as (car (cdr type))) ($array->list x)))
-            (error (concat "expected array argument, got " (prin1-to-string x)))))
+            ($k-fail 'type-error (concat "expected array argument, got " (prin1-to-string x)))))
       (lambda (x) x)))))))))
 ;; DEFSTRUCT-TYPED is in skin/prices.lisp.
 
@@ -777,9 +787,9 @@
   (if ($k-null names) ()
       (if ($k-consp names)
           (if (symbolp (car names)) ($k-capability-names (cdr names))
-              (error (concat "with-capabilities: capabilities must be symbols, got "
+              ($k-fail 'type-error (concat "with-capabilities: capabilities must be symbols, got "
                              (prin1-to-string (car names)))))
-          (error "with-capabilities: capability list must be a proper list")))))
+          ($k-fail 'type-error "with-capabilities: capability list must be a proper list")))))
 (def with-capabilities (vau (ops e)
   (let ((names ($k-eval (car ops) ($pay-as 'program e))))
     ($k-capability-names names)
@@ -826,7 +836,7 @@
                (writable)
                (path-arg path "WRITE-FILE")
                (if (stringp text) t
-                   (error (concat "WRITE-FILE: content must be a string, got "
+                   ($k-fail 'type-error (concat "WRITE-FILE: content must be a string, got "
                                   (show text))))
                (answer "write-file: " (ask 'write path text)))
              ;; directory-p
@@ -852,26 +862,26 @@
              ;; monotonic-micros
              (lambda args
                (if ($k-null args) ()
-                   (error "monotonic-micros takes no arguments"))
+                   ($k-fail 'arity-error "monotonic-micros takes no arguments"))
                (answer "monotonic-micros: " (ask 'clock "" "")))
              ;; read
              (lambda args
                (if (allowed "IO") ()
-                   (error "IO capability is not enabled (grant it via --capability IO or the host API)"))
-               (if ($k-null args) () (error "read takes no arguments"))
+                   ($k-fail 'capability-denied "IO capability is not enabled (grant it via --capability IO or the host API)"))
+               (if ($k-null args) () ($k-fail 'arity-error "read takes no arguments"))
                (parse (answer "Failed to read input: " (ask 'line "" ""))))))
          (lambda (context reply)
            (if (eq (car reply) 'ok) (cdr reply)
-               (error (concat context (cdr reply)))))
+               ($k-fail () (concat context (cdr reply)))))
          (lambda ()
            (if (allowed "READ-FS") t
-               (error "READ-FS capability is not enabled (grant it via --capability READ-FS or the host API)")))
+               ($k-fail 'capability-denied "READ-FS capability is not enabled (grant it via --capability READ-FS or the host API)")))
          (lambda ()
            (if (allowed "CREATE-FS") t
-               (error "CREATE-FS capability is not enabled (grant it via --capability CREATE-FS or the host API)")))
+               ($k-fail 'capability-denied "CREATE-FS capability is not enabled (grant it via --capability CREATE-FS or the host API)")))
          (lambda (path name)
            (if (stringp path) t
-               (error (concat name ": path must be a string, got "
+               ($k-fail 'type-error (concat name ": path must be a string, got "
                               (show path)))))))
       (lambda (kind path text)
         (sethash mailbox 0 (list 'wanted kind path text))
@@ -882,7 +892,7 @@
    ((lambda (read-datum message error concat)
       (lambda (text)
         (handler-case (read-datum text)
-          (error (c) (error (concat "Failed to parse input: " (message c)))))))
+          (error (c) ($k-fail () (concat "Failed to parse input: " (message c)))))))
     read-from-string error-message error concat)))
 (def file-exists-p (car $k-host-functions))
 (def read-file (car (cdr $k-host-functions)))
@@ -896,7 +906,7 @@
 (def read (car (cdr (cdr (cdr (cdr (cdr (cdr (cdr (cdr (cdr $k-host-functions)))))))))))
 (def read-string (lambda (s)
   (if (stringp s) ($read-all s)
-      (error (concat "read-string requires a string, got " (prin1-to-string s))))))
+      ($k-fail 'type-error (concat "read-string requires a string, got " (prin1-to-string s))))))
 
 ;;; The host's features (#1049). The reader that reads this file holds the
 ;;; list and drops each name that is not in it. Every name hostFeatures
@@ -975,10 +985,10 @@
 (def exit ((lambda (fenced-p error)
   (lambda args
     (if (fenced-p)
-        (error "exit: not allowed inside a with-fuel or with-capabilities fence")
+        ($k-fail () "exit: not allowed inside a with-fuel or with-capabilities fence")
         (if (if ($k-null args) t (if ($k-null (cdr args)) (fixp (car args)) ()))
             (throw '$k-exit (if ($k-null args) 0 (car args)))
-            (error "exit takes an optional integer exit code")))))
+            ($k-fail () "exit takes an optional integer exit code")))))
   $fenced-p error))
 
 ;;; Typed definitions define the untyped function, as the elaborator does
