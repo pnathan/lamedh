@@ -2,13 +2,17 @@ use super::*;
 use smallvec::SmallVec;
 use std::cell::RefCell;
 use std::rc::Rc;
-/// Default maximum recursion depth (number of nested `eval` frames) before a
-/// recoverable error is returned instead of overflowing the native stack.
+/// Default maximum recursion depth (number of pending non-tail Lisp calls)
+/// before a recoverable error is returned instead of overflowing the native
+/// stack.
 ///
-/// The tree-walking interpreter uses large stack frames, so this is calibrated
-/// to fit comfortably within the large stack provided by [`crate::with_large_stack`]
-/// (~512 MiB). Hosts that run the interpreter on a smaller stack should lower it
-/// via [`set_eval_depth_limit`]. See issues #61 (this guard) and #62 (TCO).
+/// The unit is one pending non-tail call of a function written in Lisp
+/// (issue #820): builtins, special forms and argument evaluation cost
+/// nothing. The tree-walking interpreter uses large stack frames, so the
+/// default is calibrated to fit comfortably within the large stack provided
+/// by [`crate::with_large_stack`] ([`crate::INTERPRETER_STACK_SIZE`]). Hosts
+/// that run the interpreter on a smaller stack should lower it via
+/// [`set_eval_depth_limit`]. See issues #61 (this guard) and #62 (TCO).
 ///
 /// On `wasm32` the host owns the stack and a `with_large_stack` thread cannot
 /// exist, so the default there is 500. Two stacks are in play (#619): the
@@ -17,10 +21,26 @@ use std::rc::Rc;
 /// read from inside the module. The second is the tighter one in a Chromium
 /// Worker, where an `eval` recursion trapped at about 1,170 frames; 500 leaves
 /// more than 2x headroom there. Measurements: `docs/wasm.md`. Raise it with
-/// [`set_eval_depth_limit`] only on a host you have measured. Typed code has
-/// its own cap, [`crate::set_typed_call_depth_limit`].
-#[cfg(not(target_arch = "wasm32"))]
-pub const DEFAULT_EVAL_DEPTH_LIMIT: usize = 10_000;
+/// [`set_eval_depth_limit`] only on a host you have measured. On native
+/// targets compiled (typed) code shares this one limit — see
+/// [`crate::set_typed_call_depth_limit`], which is an alias of this setter
+/// there; on `wasm32` typed code keeps its own smaller cap.
+///
+/// The default is profile-dependent on native targets (#820 part 3): a debug
+/// frame costs roughly ten times a release frame (measured: the most
+/// expensive recursion shape, through `mapcar`, exhausts a 512 MiB stack at
+/// ~36,500 pending calls in release but at ~4,100 in debug), so reaching
+/// 50,000 in a debug build would mean touching ~6.5 GiB of real memory. The
+/// release default is 50,000 on a 2 GiB interpreter stack (~2.9x headroom
+/// over the worst measured shape); the debug default is 4,000 on a 1 GiB
+/// stack (~2x headroom). The exact number is a host detail, not part of the
+/// language; boundary tests read it at runtime.
+#[cfg(all(not(target_arch = "wasm32"), not(debug_assertions)))]
+pub const DEFAULT_EVAL_DEPTH_LIMIT: usize = 50_000;
+/// See the release constant of the same name: debug frames are ~10x larger,
+/// so the debug default is smaller and its stack smaller with it.
+#[cfg(all(not(target_arch = "wasm32"), debug_assertions))]
+pub const DEFAULT_EVAL_DEPTH_LIMIT: usize = 4_000;
 /// See the non-wasm32 constant of the same name.
 #[cfg(target_arch = "wasm32")]
 pub const DEFAULT_EVAL_DEPTH_LIMIT: usize = 500;
@@ -694,9 +714,16 @@ pub(crate) fn bt_last() -> Vec<String> {
     BT_LAST.with(|l| l.borrow().clone())
 }
 
-/// Set the maximum `eval` recursion depth for the current thread. This is
-/// also the ceiling Lisp code may raise the limit back up to with
-/// `(set-eval-depth-limit! n)`.
+/// Set the maximum recursion depth — pending non-tail Lisp calls — for the
+/// current thread. This is also the ceiling Lisp code may raise the limit
+/// back up to with `(set-eval-depth-limit! n)`.
+///
+/// On native targets this one limit bounds the tree-walker and compiled
+/// (typed) code alike (#820 part 3): a compiled call entered from the
+/// interpreter continues the caller's count against the same limit.
+/// `set_typed_call_depth_limit` is an alias of this setter there. On `wasm32`
+/// the two tiers keep separate limits (500 interpreted / 200 compiled by
+/// default) and this setter moves only the interpreted one.
 pub fn set_eval_depth_limit(limit: usize) {
     EVAL_DEPTH_LIMIT.with(|l| l.set(limit));
     EVAL_DEPTH_CEILING.with(|c| c.set(limit));
@@ -719,7 +746,9 @@ pub(crate) fn set_eval_depth_limit_from_lisp(limit: i64) -> Result<usize, LispEr
     Ok(EVAL_DEPTH_LIMIT.with(|l| l.replace(limit)))
 }
 
-/// Get the current thread's maximum `eval` recursion depth.
+/// Get the current thread's maximum recursion depth, in pending non-tail
+/// Lisp calls. On native targets this is the one limit compiled code shares;
+/// on `wasm32` it is the interpreted tier's own limit.
 pub fn eval_depth_limit() -> usize {
     EVAL_DEPTH_LIMIT.with(|l| l.get())
 }
@@ -831,15 +860,21 @@ impl Drop for CallUnit {
     }
 }
 
+/// The recursion-limit error message, shared by the tree-walker and the
+/// compiled tiers (#820 part 3: one counter, one limit, one message).
+pub(crate) fn depth_limit_message(limit: usize) -> String {
+    format!(
+        "recursion limit exceeded ({limit} pending calls); \
+         rewrite iteratively or raise it with `lamedh --max-depth N`"
+    )
+}
+
 #[cold]
 #[inline(never)]
 fn depth_limit_error(limit: usize) -> LispError {
     LispError::native(
         crate::ConditionClass::ResourceExhausted,
-        format!(
-            "recursion limit exceeded ({limit} pending calls); \
-             rewrite iteratively or raise it with `lamedh --max-depth N`"
-        ),
+        depth_limit_message(limit),
     )
 }
 

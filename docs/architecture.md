@@ -208,7 +208,7 @@ The limit counts pending non-tail calls: calls of a lambda, fexpr, vau, macro ex
 - `apply` of a lambda, and a macro expansion, take the unit themselves (`CallUnit`) and start the run with `caller_holds = true`.
 - Every entry to `eval()`/`exec()` also checks the native stack (`check_stack`), which bounds nesting that makes no call.
 
-The default limit is 10,000 pending calls, per thread, adjustable with `lamedh::set_eval_depth_limit(n)`.
+The default limit is 50,000 pending calls in release builds and 4,000 in debug builds (debug frames cost ~10x more, so the debug default and stack are smaller — see `INTERPRETER_STACK_SIZE`), per thread, adjustable with `lamedh::set_eval_depth_limit(n)`. On native targets this is ONE limit shared with compiled code: `set_typed_call_depth_limit` is an alias of `set_eval_depth_limit` and `Jit::ctx` samples the same cell, so a compiled call entered from the interpreter continues the caller's count against the same limit (#820 part 3). On `wasm32` the tiers keep separate limits (500 / 200).
 
 ### Special form dispatch
 
@@ -551,7 +551,7 @@ The evaluator recurses in Rust for non-tail calls. With the default system stack
 The solution is running on a large-stack thread:
 
 ```rust
-pub const INTERPRETER_STACK_SIZE: usize = 512 * 1024 * 1024;  // 512 MiB
+pub const INTERPRETER_STACK_SIZE: usize = 2 * 1024 * 1024 * 1024;  // 2 GiB release, 1 GiB debug
 
 pub fn with_large_stack<F, T>(f: F) -> T
 where F: FnOnce() -> T + Send, T: Send

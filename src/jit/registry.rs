@@ -541,6 +541,13 @@ impl TypedFn {
     /// frame, dispatches to the compiled edition if present (pinning it for
     /// the call), else interprets.
     fn invoke_once(&self, args: &[u64], ctx: &Ctx) -> u64 {
+        // A context refused at the root — the entered function's own unit
+        // would already exceed the one shared limit (#820 part 3) — runs no
+        // body at all: the membrane raises the recorded recursion-limit
+        // error in place of the result.
+        if ctx.is_aborted() {
+            return ctx.abort_sentinel();
+        }
         // A metered call (issue #502) charges one fuel step per function
         // entry and runs only the reference interpreter below: native and
         // closure editions loop internally without ever charging fuel.
@@ -2449,8 +2456,27 @@ impl Jit {
         // call count plus one for the entered function, and the gate is a
         // value of that depth, not a number of further calls.
         let start = crate::evaluator::core::pending_calls() + 1;
+        // Native targets: ONE limit shared with the tree-walker (#820 part
+        // 3) — typed_call_depth_limit() reads the interpreter's own cell, so
+        // --max-depth, set-eval-depth-limit! and the Rust setters move both
+        // tiers together. wasm32 keeps the tiers' separate limits (500 /
+        // 200), so the compiled tier is given its own budget BEYOND the entry
+        // depth: at least what it had before #820 part 2 sealed the counter
+        // across the boundary, where a compiled call below ~200 interpreted
+        // calls could make no non-tail call at all.
+        #[cfg(not(target_arch = "wasm32"))]
         let max_depth = typed_call_depth_limit();
-        Ctx {
+        #[cfg(target_arch = "wasm32")]
+        let max_depth = start.saturating_add(typed_call_depth_limit());
+        // The root call is not guarded by Ctx::enter_call (invoke runs the
+        // body directly), so refuse it here when the entered function's own
+        // unit would already exceed the limit: mark the context aborted with
+        // the recursion-limit error and invoke_once stops before running any
+        // body, which makes the 50,000 / 50,001 boundary exact at the
+        // interpreted->compiled crossing too. On wasm32 max_depth >= start
+        // always, so this never fires there.
+        let root_refused = start > max_depth;
+        let ctx = Ctx {
             funcs: &self.funcs,
             arena: RefCell::new(Vec::new()),
             arena_live: Cell::new(0),
@@ -2476,7 +2502,13 @@ impl Jit {
             aborted: Cell::new(false),
             #[cfg(feature = "jit")]
             sealed: None,
+        };
+        if root_refused {
+            ctx.set_pending_error(crate::evaluator::core::depth_limit_message(max_depth));
+            ctx.aborted.set(true);
+            ctx.call_gate.set(0);
         }
+        ctx
     }
 
     /// Call a function by name with boxed [`Value`]s; type-checks the arguments

@@ -17,8 +17,9 @@
 //! only) and without (the definition may take the typed/compiled path, whose
 //! own non-tail call cap then refuses first — also a `resource-exhausted`
 //! condition). The depth limit is raised to 100,000,000 and each recursion
-//! goes to 5,000,000 levels, far past where the 512 MiB interpreter stack
-//! runs out for every shape.
+//! goes to 5,000,000 levels, far past where the interpreter stack runs out
+//! for every shape (the stack is profile-dependent since #820 part 3: 2 GiB
+//! in release builds, 1 GiB in debug builds).
 
 mod test_helpers;
 
@@ -34,9 +35,10 @@ const DEPTH: &str = "5000000";
 /// and the world still works in between.
 const EXPECTED: &str = "(EXHAUSTED 3 EXHAUSTED-AGAIN)";
 
-/// Run a whole program on a fresh interpreter thread (512 MiB stack, its
-/// bounds recorded via `note_stack`) with the eval depth limit raised, and
-/// return the printed value of the last form.
+/// Run a whole program on a fresh interpreter thread (large stack — 2 GiB
+/// release / 1 GiB debug since #820 part 3 — its bounds recorded via
+/// `note_stack`) with the eval depth limit raised, and return the printed
+/// value of the last form.
 fn run(program: String) -> String {
     lamedh::with_large_stack(move || {
         set_eval_depth_limit(LIMIT);

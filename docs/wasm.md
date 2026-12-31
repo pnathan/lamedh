@@ -95,8 +95,8 @@ is to drop the instance and instantiate the module again.
 
   | Limit | Native default | `wasm32` default | Set with |
   |---|---|---|---|
-  | pending non-tail calls, interpreted | 10,000 | 500 | `lamedh::set_eval_depth_limit` |
-  | pending non-tail calls, compiled | 50,000 | 200 | `lamedh::set_typed_call_depth_limit` |
+  | pending non-tail calls, interpreted | 50,000 release / 4,000 debug | 500 | `lamedh::set_eval_depth_limit` |
+  | pending non-tail calls, compiled | same one limit as interpreted (native) | a budget of 200 calls beyond the entry depth (separate) | `lamedh::set_typed_call_depth_limit` (alias of the eval setter on native) |
   | reader nesting (stdlib/prelude worlds) | 50,000 | 512 | `Environment::set_reader_depth_limit` |
 
   The limits are per thread, and the reader limit is per world. Set them

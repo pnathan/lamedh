@@ -375,16 +375,17 @@ storing it. `explain-compile` gives the reason when a function is not compiled:
 interpreted too. `defun-typed` is a dialect with its own rules: there an unset
 slot reads as 0 and `code-char` gives a byte `char`.
 
-### Recursion limits differ by tier
+### One recursion limit across tiers
 
-One thing that is *not* identical across tiers is how deep non-tail
-recursion may go before it becomes a recoverable `recursion limit
-exceeded` error (tail calls consume no depth in either tier):
+Non-tail recursion is bounded by a recoverable `recursion limit
+exceeded` error (tail calls consume no depth in either tier), and since
+#820 part 3 the bound is **one counter and one limit shared by both
+tiers**:
 
 | Tier | Limit | Counts | Adjustable |
 |---|---|---|---|
-| Tree-walking evaluator | 10,000 | pending non-tail calls | `lamedh --max-depth N`; Lisp `(set-eval-depth-limit! n)`; Rust `lamedh::set_eval_depth_limit` |
-| Compiled (typed JIT) | 50,000 | pending non-tail calls (one shared counter) | no |
+| Tree-walking evaluator | 50,000 release / 4,000 debug | pending non-tail calls | `lamedh --max-depth N`; Lisp `(set-eval-depth-limit! n)`; Rust `lamedh::set_eval_depth_limit` |
+| Compiled (typed JIT) | the same one limit | the same one counter | the same setters (`set_typed_call_depth_limit` is an alias) |
 
 The unit is one *pending non-tail Lisp call*: a lambda, fexpr, vau,
 macro-expander or compiled-function call that has not returned and was not
@@ -395,28 +396,30 @@ level whether the call is direct, through `funcall`, `apply`, `mapcar`, a
 holds at most one unit, taken when it first enters a function body, so tail
 calls still run at depth 1. Compiled code shares the one counter: a
 compiled function entered from the interpreter starts at the interpreter's
-pending count plus one for the entered function.
+pending count plus one for the entered function, and the root call itself
+is refused when that unit would already exceed the limit — so a mixed
+recursion fails at exactly the same total depth in every tier, and a
+program's result no longer depends on which tier runs it. (On `wasm32`
+the host owns the stack and the tiers keep smaller separate limits, 500
+interpreted / 200 compiled.)
 
-So a deeply non-tail-recursive function can succeed when compiled and
-fail when interpreted (for example under `(declare (no-compile))`, or
-inside a fuel fence, which disables compilation), because the two tiers
-have different limits. Unifying the two is tracked in #553.
-
-The interpreted limit is per thread. `(eval-depth-limit)` reads it;
-`(set-eval-depth-limit! n)` sets it and returns the previous value. Lisp
-code may lower the limit and restore it, but never raise it past the
-host's ceiling — the value the host last set (`--max-depth N` in the
-CLI, `set_eval_depth_limit` in Rust; 10,000 by default) — because only the
+The limit is per thread. `(eval-depth-limit)` reads it;
+`(set-eval-depth-limit! n)` sets it — for both tiers — and returns the
+previous value. Lisp code may lower the limit and restore it, but never
+raise it past the host's ceiling — the value the host last set
+(`--max-depth N` in the CLI, `set_eval_depth_limit` in Rust; 50,000 by
+default in release builds, 4,000 in debug builds) — because only the
 host knows how large the native stack is:
 
 ```lisp
 (set-eval-depth-limit! 500)
-; => 10000
-(set-eval-depth-limit! 20000)
-; => error SET-EVAL-DEPTH-LIMIT!: limit must be between 1 and 10000 ...
+; => 50000        ; release builds (debug builds default to 4000)
+(set-eval-depth-limit! 60000)
+; => error SET-EVAL-DEPTH-LIMIT!: limit must be between 1 and 50000 ...
 ```
 
-The interpreter thread has a 512 MiB stack whose bounds are recorded at
+The interpreter thread has a 2 GiB stack in release builds (1 GiB in
+debug builds) whose bounds are recorded at
 startup (`stack::note_stack`, see §9.10), so raising `--max-depth` far
 above the default does not abort the process: once less than a reserve of
 1 MiB (8 MiB in debug builds) remains, the next `eval` frame signals the
@@ -591,8 +594,9 @@ need to exist on disk at runtime, the stdlib is compiled into the binary.
 `with_large_stack` is not optional in practice: the tree-walking evaluator
 uses large Rust stack frames for non-tail calls, and the default system
 thread stack (2–8 MiB) overflows before the interpreter's own
-recursion-depth guard fires. It spawns a dedicated 512 MiB thread
-(`INTERPRETER_STACK_SIZE`) and runs your closure there. Because `LispVal`
+recursion-depth guard fires. It spawns a dedicated large thread
+(`INTERPRETER_STACK_SIZE`: 2 GiB in release builds, 1 GiB in debug builds)
+and runs your closure there. Because `LispVal`
 and `Environment` are `!Send`, construct the environment *inside* the
 closure — not outside it and captured — which is why `run_script` builds
 `env` inside the closure rather than taking it as a parameter.
@@ -627,7 +631,7 @@ stack is advisable.
 
 On a thread whose bounds were never recorded (your own thread that was not
 started with a known size), only the depth counters (`set_eval_depth_limit`,
-default 10,000) guard recursion, as before.
+default 50,000 release / 4,000 debug) guard recursion, as before.
 
 Two siblings of `eval_str` round out the entry points: `eval_all(src, &env)
 -> Result<Vec<LispVal>, LispError>` evaluates every top-level form in

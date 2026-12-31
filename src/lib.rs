@@ -44,7 +44,8 @@
 //! The tree-walking evaluator recurses in Rust for non-tail calls.  The default
 //! system thread stack (2–8 MiB) overflows before the recursion-depth guard
 //! fires.  Always wrap the interpreter entry point in [`with_large_stack`], which
-//! spawns a 512 MiB thread.  Because [`LispVal`] and [`environment::Environment`]
+//! spawns a large thread ([`INTERPRETER_STACK_SIZE`]: 2 GiB in release builds,
+//! 1 GiB in debug builds).  Because [`LispVal`] and [`environment::Environment`]"
 //! are `!Send`, create the environment *inside* the closure.
 //!
 //! ## Embedding pattern
@@ -264,6 +265,22 @@ pub use jit::{DEFAULT_TYPED_CALL_DEPTH_LIMIT, set_typed_call_depth_limit, typed_
 /// Stack size used by [`with_large_stack`]. The tree-walking interpreter uses
 /// large stack frames, so deep recursion needs substantial headroom (the
 /// recursion-depth guard fires before this is exhausted; see issue #61).
+///
+/// Profile-dependent on native targets (#820 part 3), matching
+/// [`DEFAULT_EVAL_DEPTH_LIMIT`]: release frames cost ~15 KB for the most
+/// expensive measured recursion shape (through `mapcar`), so 50,000 pending
+/// calls need ~735 MiB and the release stack is 2 GiB (~2.9x headroom); debug
+/// frames cost ~130 KB for the same shape, so the debug default limit is
+/// 4,000 and the debug stack 1 GiB (~2x headroom) — reaching 50,000 in a
+/// debug build would touch ~6.5 GiB of real memory. `wasm32` keeps 512 MiB
+/// (no `with_large_stack` thread exists there; the value is unused).
+#[cfg(all(not(target_arch = "wasm32"), not(debug_assertions)))]
+pub const INTERPRETER_STACK_SIZE: usize = 2 * 1024 * 1024 * 1024;
+/// See the release constant of the same name.
+#[cfg(all(not(target_arch = "wasm32"), debug_assertions))]
+pub const INTERPRETER_STACK_SIZE: usize = 1024 * 1024 * 1024;
+/// See the non-wasm32 constants of the same name.
+#[cfg(target_arch = "wasm32")]
 pub const INTERPRETER_STACK_SIZE: usize = 512 * 1024 * 1024;
 
 /// Run `f` on a freshly spawned thread with a large stack ([`INTERPRETER_STACK_SIZE`]).

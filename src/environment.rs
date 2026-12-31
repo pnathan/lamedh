@@ -515,7 +515,8 @@ struct SharedState {
     /// parse. Defaults to the conservative [`crate::reader::DEFAULT_READER_DEPTH`]
     /// (512, sized for stacks >= ~4 MiB); [`Environment::with_stdlib`] raises
     /// it to 50,000 because those entry points are documented to run on the
-    /// 512 MiB [`crate::with_large_stack`] thread. Tune with
+    /// large [`crate::with_large_stack`] thread (2 GiB release / 1 GiB debug,
+    /// #820 part 3). Tune with
     /// [`Environment::set_reader_depth_limit`] (issue #270).
     reader_depth_limit: Cell<usize>,
     /// Bitset over symbol ids: bit `id` is set once ANY non-root frame of
@@ -2364,13 +2365,14 @@ impl Environment {
         let env = Self::new_with_builtins();
         // The interpreter entry points that consume this environment
         // (`load_file`, `eval_str`/`eval_all`, `read-from-string`) are
-        // documented to run on the 512 MiB `with_large_stack` thread, so the
+        // documented to run on the large `with_large_stack` thread (2 GiB in
+        // release builds, 1 GiB in debug builds, #820 part 3), so the
         // reader depth limit can be far more generous than the conservative
         // library default of 512. At the measured ~6.4 KB of native stack per
         // nesting level (debug build; see `reader::DEFAULT_READER_DEPTH`),
-        // 50,000 levels is ~320 MB — inside the 512 MiB stack, and ~1.7x
-        // under the empirically observed crash boundary of ~84,000-90,000
-        // levels on that thread (issue #270).
+        // 50,000 levels is ~320 MB — inside even the 1 GiB debug stack, and
+        // ~1.7x under the empirically observed crash boundary of
+        // ~84,000-90,000 levels on the old 512 MiB thread (issue #270).
         env.set_reader_depth_limit(crate::reader::STDLIB_READER_DEPTH);
         crate::load_stdlib(&env).expect("embedded stdlib should always load cleanly");
         env
@@ -4305,7 +4307,8 @@ impl Environment {
     /// will parse with this environment. Defaults to
     /// [`crate::reader::DEFAULT_READER_DEPTH`] (512);
     /// [`Environment::with_stdlib`] raises it to 50,000 for use on the
-    /// 512 MiB [`crate::with_large_stack`] thread.
+    /// large [`crate::with_large_stack`] thread (2 GiB release / 1 GiB debug,
+    /// #820 part 3).
     pub fn reader_depth_limit(&self) -> usize {
         self.shared.reader_depth_limit.get()
     }

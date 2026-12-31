@@ -10,7 +10,7 @@
 //! one more, so every cost-1 shape tops out at exactly 100 - 2 = 98.
 
 mod test_helpers;
-use lamedh::{eval_all, eval_line, eval_str, set_typed_call_depth_limit, with_large_stack};
+use lamedh::{eval_all, eval_line, eval_str, with_large_stack};
 use test_helpers::env_with_stdlib;
 
 /// What `compiled-p` says of a compiled function.
@@ -150,11 +150,13 @@ fn the_count_works_under_a_fuel_budget() {
 fn one_counter_across_the_interpreted_compiled_boundary() {
     with_large_stack(|| {
         let env = env_with_stdlib();
-        // Both limits at 100, on the one counter: an interpreted recursion of
-        // depth 90 followed by a compiled one seeds the compiled depth at the
-        // interpreter's pending count plus one for the entered function.
+        // One limit at 100, on the one counter (#820 part 3). On native
+        // targets set-eval-depth-limit! alone bounds both tiers — the typed
+        // setter is an alias — so it is not called separately there. wasm32
+        // keeps the tiers' separate limits, so both are lowered.
         eval_line("(set-eval-depth-limit! 100)", &env);
-        set_typed_call_depth_limit(100);
+        #[cfg(target_arch = "wasm32")]
+        lamedh::set_typed_call_depth_limit(100);
         eval_line(
             "(defun s-mix-i (n) (declare (no-compile)) \
                (if (= n 0) (s-mix-c 5) (+ 1 (s-mix-i (- n 1)))))",
@@ -168,27 +170,56 @@ fn one_counter_across_the_interpreted_compiled_boundary() {
         // 90 interpreted levels + 5 compiled: pending reaches 97 < 100.
         assert_eq!(eval_line("(s-mix-i 90)", &env), "95");
         // The same 90 interpreted levels followed by 30 compiled ones exceed
-        // the one counter (90 + 1 + 30 > 100) inside the compiled callee.
+        // the one counter on native targets (90 + 1 + 30 > 100) inside the
+        // compiled callee. On wasm32 the tiers keep separate budgets, so the
+        // same program fits — as it did before #820 part 2 sealed the counter
+        // across the boundary.
         eval_line(
             "(defun s-mix-i2 (n) (declare (no-compile)) \
                (if (= n 0) (s-mix-c 30) (+ 1 (s-mix-i2 (- n 1)))))",
             &env,
         );
-        let out = eval_line("(handler-case (s-mix-i2 90) (error (e) 'failed))", &env);
-        assert_eq!(out, "FAILED", "mixed 90+30: {out}");
-        // A compiled recursion alone at the interpreter's limit of 100 still
-        // uses the typed limit: depth 110 is fine at the default 50_000…
-        set_typed_call_depth_limit(lamedh::DEFAULT_TYPED_CALL_DEPTH_LIMIT);
-        assert_eq!(eval_line("(s-mix-c 110)", &env), "110");
-        // …but past the typed limit it fails with the typed message.
-        set_typed_call_depth_limit(100);
-        let out = eval_line("(handler-case (s-mix-c 110) (error (e) 'failed))", &env);
-        assert_eq!(out, "FAILED", "compiled at 110 with typed limit 100: {out}");
-        let msg = eval_line(
-            "(handler-case (s-mix-c 110) (error (e) (princ-to-string e)))",
-            &env,
-        );
-        assert!(msg.contains("non-tail typed calls"), "got: {msg}");
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let out = eval_line("(handler-case (s-mix-i2 90) (error (e) 'failed))", &env);
+            assert_eq!(out, "FAILED", "mixed 90+30: {out}");
+        }
+        #[cfg(target_arch = "wasm32")]
+        assert_eq!(eval_line("(s-mix-i2 90)", &env), "120");
+        // One limit binds both tiers on native targets: with the limit at
+        // 100, a compiled recursion alone past 100 fails too — before #820
+        // part 3 it used the separate typed limit and succeeded. wasm32 keeps
+        // the typed tier on its own limit.
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let out = eval_line("(handler-case (s-mix-c 110) (error (e) 'failed))", &env);
+            assert_eq!(out, "FAILED", "compiled alone past the one limit: {out}");
+            let msg = eval_line(
+                "(handler-case (s-mix-c 110) (error (e) (princ-to-string e)))",
+                &env,
+            );
+            assert!(
+                msg.contains("recursion limit exceeded (100 pending calls)"),
+                "got: {msg}"
+            );
+            // Restoring the one limit restores the compiled tier with it.
+            eval_line(
+                &format!(
+                    "(set-eval-depth-limit! {})",
+                    lamedh::DEFAULT_EVAL_DEPTH_LIMIT
+                ),
+                &env,
+            );
+            assert_eq!(eval_line("(s-mix-c 110)", &env), "110");
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            lamedh::set_typed_call_depth_limit(lamedh::DEFAULT_TYPED_CALL_DEPTH_LIMIT);
+            assert_eq!(eval_line("(s-mix-c 110)", &env), "110");
+            lamedh::set_typed_call_depth_limit(100);
+            let out = eval_line("(handler-case (s-mix-c 110) (error (e) 'failed))", &env);
+            assert_eq!(out, "FAILED", "compiled at 110 with typed limit 100: {out}");
+        }
     });
 }
 

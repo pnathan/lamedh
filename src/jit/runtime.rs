@@ -280,60 +280,81 @@ pub(crate) const NOT_ARRAY_FIRST: &str = ": first argument must be an array, got
 pub(crate) const NOT_ARRAY_ARG: &str = ": argument must be an array, got ";
 pub(crate) const CAR_NOT_LIST: &str = "CAR: expected a list, got ";
 pub(crate) const CDR_NOT_LIST: &str = "CDR: expected a list, got ";
+/// Prefix of the recursion-limit error message, shared by the tree-walker
+/// and the typed tiers since #820 part 3 (one counter, one limit, one
+/// message). Kept as the classification constant `compiled_error` matches
+/// on; the full message is built by
+/// [`crate::evaluator::core::depth_limit_message`].
 pub(crate) const TYPED_DEPTH_LIMIT: &str = "recursion limit exceeded (";
 
 pub const FUEL_EXHAUSTED: &str = "fuel exhausted (kernel step budget)";
 
 /// Default non-tail call depth for typed (compiled) code, per thread.
 ///
-/// Sized for the 512 MiB `with_large_stack` thread (2 KiB per interpreted or
-/// closure frame, about 100 MiB at the limit; derivation below). A `wasm32`
-/// host runs on a stack it does not own (V8's, roughly 1 MiB), where 50,000
-/// frames overflow it long before the cap can fire and the instance traps, so
-/// the default there is 200: a Chromium Worker's stack, the smallest measured,
-/// trapped at about 460 typed calls (`docs/wasm.md`, #619).
+/// On native targets this equals [`crate::DEFAULT_EVAL_DEPTH_LIMIT`] (50,000
+/// in release builds, 4,000 in debug builds — see that constant for why the
+/// default is profile-dependent): since #820 part 3 the tree-walker and
+/// compiled code share ONE counter and ONE limit — a pending non-tail call of
+/// a function written in Lisp — so the typed tier's default is the
+/// interpreter's default, and [`set_typed_call_depth_limit`] is an alias of
+/// [`crate::set_eval_depth_limit`]. The constant stays exported for hosts
+/// that name it.
 ///
-/// Arithmetic: the evaluator thread runs under [`crate::with_large_stack`],
-/// a 512 MiB stack (`INTERPRETER_STACK_SIZE`). The interpreter/closure
-/// editions reached through [`Ctx::call`] recurse as ordinary Rust calls —
-/// `eval_core`/`eval_core_nontail`'s own frame plus the per-call `Vec<u64>`
-/// argument buffer and the callee's fresh `env` `Vec` — call it a generous
-/// 2 KiB/frame upper bound (smaller than, but the same order of magnitude
-/// as, the tree-walker's own per-`eval`-frame budget behind
-/// `DEFAULT_EVAL_DEPTH_LIMIT`, since typed-core frames do far less
-/// per-node bookkeeping). A native frame guarded via
-/// by the inlined depth check is far smaller still (a handful of
-/// 8-byte stack slots), so the same cap is comfortably conservative
-/// there too. `DEFAULT_TYPED_CALL_DEPTH_LIMIT * 2 KiB` ≈ 100 MiB, leaving well over
-/// 400 MiB of headroom in the 512 MiB budget for the rest of the call
-/// chain that led to this typed call (evaluator frames, other typed calls
-/// already on the stack, …) — generous enough not to trip on realistic
-/// recursive typed programs, small enough to trip long before the stack
-/// is actually exhausted.
+/// On `wasm32` the tiers keep separate limits: the host owns the stack (V8's,
+/// roughly 1 MiB), where 50,000 frames overflow it long before any cap can
+/// fire and the instance traps, so the typed default there is 200 — a
+/// Chromium Worker's stack, the smallest measured, trapped at about 460 typed
+/// calls (`docs/wasm.md`, #619) — beside the interpreter's own 500.
 #[cfg(not(target_arch = "wasm32"))]
-pub const DEFAULT_TYPED_CALL_DEPTH_LIMIT: usize = 50_000;
+pub const DEFAULT_TYPED_CALL_DEPTH_LIMIT: usize = crate::evaluator::DEFAULT_EVAL_DEPTH_LIMIT;
 /// See the non-wasm32 constant of the same name.
 #[cfg(target_arch = "wasm32")]
 pub const DEFAULT_TYPED_CALL_DEPTH_LIMIT: usize = 200;
 
+#[cfg(target_arch = "wasm32")]
 thread_local! {
+    /// The wasm32 typed tier's own limit, separate from the interpreter's
+    /// (the EVAL_DEPTH_LIMIT cell in `evaluator::core`). On native targets no
+    /// such cell exists: the typed tier reads the interpreter's one limit.
     static TYPED_CALL_DEPTH_LIMIT: Cell<usize> =
         const { Cell::new(DEFAULT_TYPED_CALL_DEPTH_LIMIT) };
 }
 
 /// Set the non-tail call depth at which typed (compiled) code signals a
-/// recursion-limit error, for the current thread. It is separate from
-/// [`crate::set_eval_depth_limit`], which bounds the tree-walking evaluator
-/// and does not see calls inside typed code. Calls already running keep the
-/// limit they started with; the new value applies to the next top-level typed
-/// call. A host with a small native stack (wasm32 in a browser) must keep
-/// this below what that stack holds.
+/// recursion-limit error, for the current thread.
+///
+/// On native targets this is an **alias** of [`crate::set_eval_depth_limit`]
+/// (#820 part 3): one counter, one limit, shared by the tree-walker and
+/// compiled code, so this setter moves both (and the Lisp ceiling with it).
+/// It stays exported so existing hosts keep compiling unchanged.
+///
+/// On `wasm32` the tiers keep separate limits and this setter moves only the
+/// typed one. Calls already running keep the limit they started with; the new
+/// value applies to the next top-level typed call. A host with a small native
+/// stack (wasm32 in a browser) must keep this below what that stack holds.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn set_typed_call_depth_limit(limit: usize) {
+    crate::evaluator::core::set_eval_depth_limit(limit);
+}
+
+/// See the native-target setter of the same name: on `wasm32` this sets the
+/// typed tier's own limit cell.
+#[cfg(target_arch = "wasm32")]
 pub fn set_typed_call_depth_limit(limit: usize) {
     TYPED_CALL_DEPTH_LIMIT.with(|l| l.set(limit));
 }
 
 /// The current thread's typed-call depth limit; see
-/// [`set_typed_call_depth_limit`].
+/// [`set_typed_call_depth_limit`]. On native targets this reads the one
+/// shared limit ([`crate::eval_depth_limit`]).
+#[cfg(not(target_arch = "wasm32"))]
+pub fn typed_call_depth_limit() -> usize {
+    crate::evaluator::core::eval_depth_limit()
+}
+
+/// See the native-target getter of the same name: on `wasm32` this reads the
+/// typed tier's own limit cell.
+#[cfg(target_arch = "wasm32")]
 pub fn typed_call_depth_limit() -> usize {
     TYPED_CALL_DEPTH_LIMIT.with(|l| l.get())
 }
@@ -484,10 +505,16 @@ impl Ctx<'_> {
         if self.pending_error.borrow().is_some() {
             false
         } else if d >= self.max_depth {
-            self.set_pending_error(format!(
-                "{TYPED_DEPTH_LIMIT}{} non-tail typed calls); rewrite as a tail call or iteratively",
-                self.max_depth
-            ));
+            // One counter, one limit, one message (#820 part 3): the typed
+            // tier reports the same pending-calls error the tree-walker
+            // raises. On wasm32 the cap is a budget BEYOND the entry depth
+            // (`start`), so the message names that budget — the limit the
+            // host set — rather than the absolute depth at refusal.
+            #[cfg(not(target_arch = "wasm32"))]
+            let limit = self.max_depth;
+            #[cfg(target_arch = "wasm32")]
+            let limit = self.max_depth.saturating_sub(self.start);
+            self.set_pending_error(crate::evaluator::core::depth_limit_message(limit));
             false
         } else if crate::stack::exhausted() {
             self.set_pending_error(crate::stack::EXHAUSTED_MESSAGE.to_string());

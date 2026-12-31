@@ -21,7 +21,7 @@ configuration and the stack contract this guide relies on.
 | Lamedh features | default (`jit`) | `default-features = false` |
 | Typed code (`defun-typed`, compiled `defun*`) | Cranelift machine code | closure tier (no code generation in WebAssembly) |
 | Untyped code | tree-walking interpreter | same interpreter |
-| Stack | `lamedh::with_large_stack` (512 MiB thread) | the engine's; lower default limits, see [WebAssembly](wasm.md) |
+| Stack | `lamedh::with_large_stack` (2 GiB release / 1 GiB debug thread) | the engine's; lower default limits, see [WebAssembly](wasm.md) |
 
 ```toml
 [features]

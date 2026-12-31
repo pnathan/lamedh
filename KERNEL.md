@@ -935,12 +935,23 @@ higher-order builtin makes, or one through a host embedding API.
 
 **Non-tail evaluation depth is bounded, and exceeding the bound is a
 catchable error**, not a native stack fault (`DepthGuard`,
-`src/evaluator/core.rs`; default `10_000` nested `eval` frames,
-host-adjustable). The bound counts `eval` entries, so one Lisp-level
-non-tail call may cost more than one frame. A host must size its native
-stack so that this bound, not the stack, is what a program hits first;
-the reference runs the evaluator on a 512 MiB thread for exactly this
-reason.
+`src/evaluator/core.rs`; host-adjustable). The bound counts **pending
+non-tail calls of functions written in Lisp** — one per lambda, fexpr,
+vau, macro-expander or compiled-function call that has not returned and
+was not replaced by a tail call; builtins, special forms and the
+evaluation of arguments cost nothing (#820). The reference default is
+50,000 pending calls in release builds and 4,000 in debug builds
+(debug frames cost roughly ten times more; the exact number is a host
+detail, not part of the language), and on native targets it is **one
+limit shared by the tree-walking interpreter and compiled code**: a
+compiled call entered from the interpreter continues the caller's
+count against the same limit, so a program's result does not depend on
+which tier runs it. A host must size its native stack so that this
+bound, not the stack, is what a program hits first; the reference runs
+the evaluator on a 2 GiB thread in release builds (1 GiB in debug
+builds) for exactly this reason. On `wasm32` the host owns the stack
+and the tiers keep smaller separate limits (500 interpreted / 200
+compiled).
 
 **`LAMBDA` parameter lists are fixed-arity, plus at most one rest
 parameter**, spelled either `(a b &REST r)` or with a dotted tail `(a b .
@@ -1236,7 +1247,9 @@ listed under [Observational equivalence](#observational-equivalence).
 The reference does not yet meet this everywhere:
 
 - The typed tier can convert an integer argument to a float (#790).
-- The recursion depth limit differs between tiers (#820).
+- On `wasm32` the recursion depth limit still differs between tiers (500
+  interpreted / 200 compiled, the host owning the stack); on native targets
+  the tiers share one limit (#820).
 
 ## Part VII — Special forms reference
 

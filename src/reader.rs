@@ -111,18 +111,19 @@ type ParseResult<'a> = IResult<&'a str, LispVal>;
 /// capacity is only ~330 levels — this default is **not** low enough; such
 /// callers must use [`read_with_depth_limit`] (or the other `_with_depth_limit`
 /// variants) with a limit sized to their stack. Conversely, callers on the
-/// 512 MiB [`crate::with_large_stack`] thread (the CLI, `load_file`,
-/// `read-from-string`) can afford a far higher limit — the evaluator-facing
+/// large [`crate::with_large_stack`] thread (the CLI, `load_file`,
+/// `read-from-string`; 2 GiB in release builds, 1 GiB in debug builds since
+/// #820 part 3) can afford a far higher limit — the evaluator-facing
 /// entry points read it from
 /// [`crate::environment::Environment::reader_depth_limit`], which
 /// [`crate::environment::Environment::with_stdlib`] raises to 50,000
-/// (~320 MB worst case, still under the 512 MiB stack; the empirical crash
-/// boundary there is ~84,000-90,000 levels).
+/// (~320 MB worst case, under even the 1 GiB debug stack; the empirical crash
+/// boundary on the old 512 MiB thread was ~84,000-90,000 levels).
 pub const DEFAULT_READER_DEPTH: usize = 512;
 
 /// The reader nesting limit [`crate::environment::Environment::with_stdlib`]
 /// and `with_prelude` set: 50,000 natively, where the evaluator runs on the
-/// 512 MiB [`crate::with_large_stack`] thread (see above). On `wasm32` it stays
+/// large [`crate::with_large_stack`] thread (see above). On `wasm32` it stays
 /// at [`DEFAULT_READER_DEPTH`]: in a Chromium Worker, whose engine stack is the
 /// smallest measured, reading nested lists trapped the instance at about 1,070
 /// levels (#619, `docs/wasm.md`).

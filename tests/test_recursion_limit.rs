@@ -69,18 +69,21 @@ fn limit_message_names_a_user_reachable_knob() {
     // Issue #520: the hint used to name the Rust-only set_eval_depth_limit.
     with_large_stack(|| {
         let env = env_with_stdlib();
-        // Plain non-tail recursion deeper than the default limit. (This used
-        // to be a long DOLIST, which #504 made constant-stack.)
+        // Plain non-tail recursion deeper than the default limit, which is
+        // profile-dependent (#820 part 3): 50,000 in release builds, 4,000 in
+        // debug builds. (This used to be a long DOLIST, which #504 made
+        // constant-stack.)
+        let default = lamedh::DEFAULT_EVAL_DEPTH_LIMIT;
         eval_line(
             "(defun knob-deep (n) (declare (no-compile)) (if (= n 0) 0 (+ 1 (knob-deep (- n 1)))))",
             &env,
         );
-        let out = eval_line("(knob-deep 20000)", &env);
+        let out = eval_line(&format!("(knob-deep {})", default + 1000), &env);
         assert!(
-            out.starts_with(
-                "Error: recursion limit exceeded (10000 pending calls); \
+            out.starts_with(&format!(
+                "Error: recursion limit exceeded ({default} pending calls); \
                  rewrite iteratively or raise it with `lamedh --max-depth N`"
-            ),
+            )),
             "got: {out}"
         );
         assert!(!out.contains("set_eval_depth_limit"), "got: {out}");
@@ -94,9 +97,13 @@ fn limit_message_names_a_user_reachable_knob() {
 fn lisp_can_lower_and_restore_the_limit() {
     with_large_stack(|| {
         let env = env_with_stdlib();
-        assert_eq!(eval_line("(eval-depth-limit)", &env), "10000");
+        let default = lamedh::DEFAULT_EVAL_DEPTH_LIMIT;
+        assert_eq!(eval_line("(eval-depth-limit)", &env), default.to_string());
         // Returns the previous limit.
-        assert_eq!(eval_line("(set-eval-depth-limit! 50)", &env), "10000");
+        assert_eq!(
+            eval_line("(set-eval-depth-limit! 50)", &env),
+            default.to_string()
+        );
         assert_eq!(eval_line("(eval-depth-limit)", &env), "50");
         eval_line(
             "(defun nt (n) (if (= n 0) (error \"bottom\") (+ 1 (nt (- n 1)))))",
@@ -108,7 +115,10 @@ fn lisp_can_lower_and_restore_the_limit() {
             "got: {out}"
         );
         // Back up to (but not past) the host's ceiling.
-        assert_eq!(eval_line("(set-eval-depth-limit! 10000)", &env), "50");
+        assert_eq!(
+            eval_line(&format!("(set-eval-depth-limit! {default})"), &env),
+            "50"
+        );
         assert_eq!(
             eval_line("(nt 200)", &env),
             "Error: bottom\n  in: NT (\u{d7}201)"
@@ -122,12 +132,13 @@ fn lisp_cannot_raise_the_limit_past_the_host_ceiling() {
     // program raising the limit could abort the process on stack overflow.
     with_large_stack(|| {
         let env = env_with_stdlib();
-        let out = eval_line("(set-eval-depth-limit! 10001)", &env);
+        let default = lamedh::DEFAULT_EVAL_DEPTH_LIMIT;
+        let out = eval_line(&format!("(set-eval-depth-limit! {})", default + 1), &env);
         assert!(
-            out.contains("limit must be between 1 and 10000"),
+            out.contains(&format!("limit must be between 1 and {default}")),
             "got: {out}"
         );
-        assert_eq!(eval_line("(eval-depth-limit)", &env), "10000");
+        assert_eq!(eval_line("(eval-depth-limit)", &env), default.to_string());
         for bad in ["0", "-3", "'x", "1.5"] {
             let out = eval_line(&format!("(set-eval-depth-limit! {bad})"), &env);
             assert!(

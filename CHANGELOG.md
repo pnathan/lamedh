@@ -1,5 +1,26 @@
 # v0.6.0 — unreleased
 
+- **One recursion limit of 50,000 pending calls, shared by every tier (#820,
+  part 3).** **Breaking:** on native targets the interpreted and compiled
+  tiers now share ONE counter and ONE limit. The default is 50,000 pending
+  non-tail calls in release builds and 4,000 in debug builds (debug frames
+  cost ~10x more, so the debug default is smaller and the interpreter stack
+  with it: 1 GiB in debug builds against 2 GiB in release builds, before
+  512 MiB in both). `--max-depth`, `(set-eval-depth-limit! n)`,
+  `lamedh::set_eval_depth_limit` and `lamedh::set_typed_call_depth_limit`
+  all raise and lower the one limit for both tiers; `set_typed_call_depth_limit`
+  is now an alias of `set_eval_depth_limit` (no Rust API was removed, and
+  `DEFAULT_TYPED_CALL_DEPTH_LIMIT` still exists, equal to
+  `DEFAULT_EVAL_DEPTH_LIMIT` on native targets). Before, the compiled tier
+  had its own separate cap that `--max-depth` did not move, so compiled code
+  called from deep interpreted code failed early whatever the host set. The
+  compiled tier's error message is now the interpreter's:
+  "recursion limit exceeded (N pending calls)", before "(N non-tail typed
+  calls)". A compiled root call entered when the interpreter's count already
+  reaches the limit is refused at the crossing, as a catchable error. On
+  wasm32 the tiers keep their separate smaller limits (500 interpreted / 200
+  compiled), and compiled code called from interpreted code keeps its own
+  budget of 200 calls beyond the entry depth, as it had before #820 part 2.
 - **The recursion limit counts pending calls, the same in every tier (#820).**
   **Breaking:** `--max-depth`, `set-eval-depth-limit!` and `eval-depth-limit`
   now count pending non-tail calls: calls of a lambda, fexpr, vau, macro
@@ -8,8 +29,9 @@
   them. Builtins, special forms and the evaluation of arguments cost nothing, so
   a recursion through `funcall`, `apply`, `mapcar` or `let` costs one per level.
   A tail call still costs nothing. A compiled function called from interpreted
-  code continues the caller's count. The limits are unchanged: 10,000
-  interpreted, 50,000 compiled. The interpreter's message is now
+  code continues the caller's count. The limits at this step were still
+  separate (10,000 interpreted, 50,000 compiled) — the entry above unifies
+  them. The interpreter's message is now
   "recursion limit exceeded (N pending calls)", before "(N eval frames)".
 - **Breaking: a byte is a `u8`, not a character (#818).** Every operation that
   produces bytes now returns a dense `u8` array (`LispVal::TypedArray` with

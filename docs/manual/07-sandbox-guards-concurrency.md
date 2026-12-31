@@ -519,7 +519,8 @@ every fence `exit` works as before, under `--sandbox` and `--fuel` too.
 ## 7.4 Concurrency: `spawn` and Share-Nothing Threads
 
 `spawn` runs Lisp code on a fresh, independent interpreter thread — its
-own 512 MiB stack, its own environment loaded from scratch with the
+own large stack (2 GiB release / 1 GiB debug), its own environment loaded
+from scratch with the
 standard library, nothing shared with the parent. The child's authority is
 the requested capability set intersected with the parent's *effective*
 set (the same monotone attenuation law as `with-capabilities`), optionally

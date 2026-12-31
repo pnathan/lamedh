@@ -179,10 +179,19 @@ fn every_case_reports_its_class_and_unchanged_message_in_all_ways() {
 fn recursion_limit_is_resource_exhausted() {
     lamedh::with_large_stack(|| {
         let results = untyped_ways("", "(progn (defun f (x) (1+ (f x))) (f 0))");
-        let expected_prefix =
-            "(RESOURCE-EXHAUSTED \"recursion limit exceeded (10000 pending calls)";
+        // The default limit is profile-dependent (#820 part 3): 50,000 in
+        // release builds, 4,000 in debug builds.
+        let expected_prefix = format!(
+            "(RESOURCE-EXHAUSTED \"recursion limit exceeded ({} pending calls)",
+            lamedh::DEFAULT_EVAL_DEPTH_LIMIT
+        );
         for (i, r) in results.iter().enumerate() {
-            assert!(r.starts_with(expected_prefix), "way {} gave {:?}", i + 1, r);
+            assert!(
+                r.starts_with(&expected_prefix),
+                "way {} gave {:?}",
+                i + 1,
+                r
+            );
         }
     });
 }

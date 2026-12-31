@@ -40,8 +40,9 @@ fn deep_recursion_exits_zero_and_reports_the_error() {
     );
 }
 
-/// The `funcall` shape (about 100,000 levels to exhaustion on a 512 MiB
-/// stack before #820 aborted the process).
+/// The `funcall` shape (tens of thousands of levels to exhaustion on the
+/// interpreter stack — the exact count is profile-dependent since #820
+/// part 3 — where it used to abort the process).
 #[test]
 fn funcall_shape_exits_zero_and_reports_the_error() {
     let program = "(set-eval-depth-limit! 100000000)
