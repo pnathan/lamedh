@@ -1,5 +1,16 @@
 # v0.6.0 — unreleased
 
+- **Hashing deeply nested values no longer overflows the native stack (#820,
+  part 3 follow-up).** `hash-code`, hash-table keys and the JIT's `BoxedHash`
+  intrinsic hash records (`defrecord`/`defvariant` values), error payloads and
+  wrapped operatives by walking their fields; that walk recursed once per
+  nesting level on the native stack with no stack check, so hashing a deeply
+  nested value — a chain of 300,000 `(some ...)` records, say — overflowed the
+  stack and aborted the process instead of answering (the
+  `test_stack_exhaustion` deep-data shapes caught it on Linux).
+  The walk now runs on an explicit worklist that emits exactly the byte stream
+  the recursion emitted, in the same order, so **hash values are unchanged at
+  every depth** — only the crash is gone.
 - **One recursion limit of 50,000 pending calls, shared by every tier (#820,
   part 3).** **Breaking:** on native targets the interpreted and compiled
   tiers now share ONE counter and ONE limit. The default is 50,000 pending

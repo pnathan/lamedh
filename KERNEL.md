@@ -1634,7 +1634,10 @@ set (Part XII says which forms have that latitude):
   underlying `Shared`/`Rc` allocation's pointer for every identity-compared
   type, including closures/macros/fexprs/`vau` (hashed via their captured
   environment's pointer, consistent with those types' `PartialEq`, which
-  requires the same captured environment).
+  requires the same captured environment). Records, error payloads and
+  wrapped operatives hash structurally over their fields; that walk runs on
+  an explicit worklist, so hashing a value of any nesting depth costs no
+  native stack and can never overflow it (#820).
 - **Capability-gated I/O**: Part IX.
 - **Step-budget fencing (fuel)**: Part X — a native step counter charged
   on every evaluation step, the `WITH-FUEL` fence with attenuation-only

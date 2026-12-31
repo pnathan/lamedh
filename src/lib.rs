@@ -3998,89 +3998,116 @@ pub fn lisp_eq(a: &LispVal, b: &LispVal) -> bool {
 
 impl Hash for LispVal {
     fn hash<H: Hasher>(&self, state: &mut H) {
-        match self {
-            LispVal::Symbol(s) => Shared::as_ptr(s).hash(state),
-            LispVal::Number(n) => n.hash(state),
-            LispVal::Char(b) => b.hash(state),
-            LispVal::Float(f) => lisp_float_hash_bits(*f).hash(state),
-            // Exact widening keeps the canonicalization (NaN, ±0.0) of the
-            // float64 arm; the tag keeps `1.5f0` and `1.5` (unequal) apart.
-            LispVal::Float32(f) => (0xF32u32, lisp_float_hash_bits(f64::from(*f))).hash(state),
-            // The tag keeps a sized integer apart from the plain `Number`
-            // with the same value (`1u8` and `1` are unequal, so their
-            // hashes must differ); the type keeps the widths apart.
-            LispVal::Sized(v) => (0x512Eu32, v).hash(state),
-            LispVal::U64(v) => (0x64u32, v).hash(state),
-            LispVal::String(s) => s.hash(state),
-            LispVal::Cons(cell) => state.write_u64(cell.structural_hash()),
-            LispVal::Nil => 0.hash(state),
-            LispVal::HashTable(h) => {
-                Shared::as_ptr(h).hash(state);
+        // The arms that walk into user data — Struct fields, Error data,
+        // Wrapped/Unwrapped inner — run on an explicit worklist instead of
+        // recursing on the native stack (#820). They used to recurse once
+        // per nesting level with no stack check, so hashing a deeply nested
+        // value (a record chain built by a `defvariant` constructor such as
+        // `some`, say) overflowed the native stack and aborted the process
+        // instead of answering; `hash-code`, hash-table keys and the JIT's
+        // `BoxedHash` intrinsic all inherit the fix through this impl. The
+        // worklist emits exactly the byte stream the recursion emitted, in
+        // the same depth-first order, so hash values are unchanged at every
+        // depth.
+        let mut pending: Vec<&LispVal> = Vec::new();
+        let mut cur = self;
+        loop {
+            match cur {
+                LispVal::Symbol(s) => Shared::as_ptr(s).hash(state),
+                LispVal::Number(n) => n.hash(state),
+                LispVal::Char(b) => b.hash(state),
+                LispVal::Float(f) => lisp_float_hash_bits(*f).hash(state),
+                // Exact widening keeps the canonicalization (NaN, ±0.0) of the
+                // float64 arm; the tag keeps `1.5f0` and `1.5` (unequal) apart.
+                LispVal::Float32(f) => (0xF32u32, lisp_float_hash_bits(f64::from(*f))).hash(state),
+                // The tag keeps a sized integer apart from the plain `Number`
+                // with the same value (`1u8` and `1` are unequal, so their
+                // hashes must differ); the type keeps the widths apart.
+                LispVal::Sized(v) => (0x512Eu32, v).hash(state),
+                LispVal::U64(v) => (0x64u32, v).hash(state),
+                LispVal::String(s) => s.hash(state),
+                LispVal::Cons(cell) => state.write_u64(cell.structural_hash()),
+                LispVal::Nil => 0.hash(state),
+                LispVal::HashTable(h) => {
+                    Shared::as_ptr(h).hash(state);
+                }
+                LispVal::Native(f) => {
+                    Shared::as_ptr(f).hash(state);
+                }
+                LispVal::Environment(e) => {
+                    Shared::as_ptr(e).hash(state);
+                }
+                LispVal::Array(a) => {
+                    Shared::as_ptr(a).hash(state);
+                }
+                LispVal::TypedArray(a) => {
+                    Shared::as_ptr(a).hash(state);
+                }
+                LispVal::Struct(s) => {
+                    s.type_name.hash(state);
+                    // `StructFields` hashes as a slice — length prefix (the
+                    // slice impl's `write_length_prefix`, whose default is
+                    // `write_usize`), then each field's stream in declaration
+                    // order — so the prefix is emitted here and the fields go
+                    // on the worklist.
+                    state.write_usize(s.fields.len());
+                    for f in s.fields.iter().rev() {
+                        pending.push(f);
+                    }
+                }
+                LispVal::Extension(e) => {
+                    e.hash_ext(state);
+                }
+                LispVal::Error(e) => {
+                    e.message.hash(state);
+                    pending.push(&e.data);
+                }
+                LispVal::Port(p) => {
+                    Shared::as_ptr(p).hash(state);
+                }
+                LispVal::NetHandle(h) => {
+                    Shared::as_ptr(h).hash(state);
+                }
+                LispVal::OsChild(c) => {
+                    Shared::as_ptr(c).hash(state);
+                }
+                LispVal::Builtin(b) => {
+                    // `PartialEq for BuiltinFunc` is derived (variant equality),
+                    // so the discriminant alone is a sound, EQUAL-consistent
+                    // hash: two `Builtin`s compare equal iff they are the same
+                    // variant.
+                    std::mem::discriminant(b).hash(state);
+                }
+                LispVal::Lambda(l) => {
+                    // `PartialEq for Lambda` requires `Shared::ptr_eq(&self.env,
+                    // &other.env)` alongside structural params/body equality, so
+                    // hashing only the captured environment's pointer is
+                    // EQUAL-consistent (equal closures share an env, hence a
+                    // hash) without walking the body on every lookup (issue
+                    // #474: closures were previously unhashable-by-value,
+                    // degenerately colliding every lambda into one bucket).
+                    Shared::as_ptr(&l.env).hash(state);
+                }
+                LispVal::Fexpr(f) => {
+                    Shared::as_ptr(&f.env).hash(state);
+                }
+                LispVal::Macro(m) => {
+                    Shared::as_ptr(&m.env).hash(state);
+                }
+                LispVal::Vau(v) => {
+                    Shared::as_ptr(&v.env).hash(state);
+                }
+                LispVal::Wrapped(inner) | LispVal::Unwrapped(inner) => {
+                    pending.push(inner);
+                }
+                LispVal::Code(c) => Shared::as_ptr(c).hash(state),
+                #[cfg(feature = "concurrency")]
+                LispVal::Channel(c) => std::sync::Arc::as_ptr(c).hash(state),
             }
-            LispVal::Native(f) => {
-                Shared::as_ptr(f).hash(state);
+            match pending.pop() {
+                Some(next) => cur = next,
+                None => break,
             }
-            LispVal::Environment(e) => {
-                Shared::as_ptr(e).hash(state);
-            }
-            LispVal::Array(a) => {
-                Shared::as_ptr(a).hash(state);
-            }
-            LispVal::TypedArray(a) => {
-                Shared::as_ptr(a).hash(state);
-            }
-            LispVal::Struct(s) => {
-                s.type_name.hash(state);
-                s.fields.hash(state);
-            }
-            LispVal::Extension(e) => {
-                e.hash_ext(state);
-            }
-            LispVal::Error(e) => {
-                e.message.hash(state);
-                e.data.hash(state);
-            }
-            LispVal::Port(p) => {
-                Shared::as_ptr(p).hash(state);
-            }
-            LispVal::NetHandle(h) => {
-                Shared::as_ptr(h).hash(state);
-            }
-            LispVal::OsChild(c) => {
-                Shared::as_ptr(c).hash(state);
-            }
-            LispVal::Builtin(b) => {
-                // `PartialEq for BuiltinFunc` is derived (variant equality),
-                // so the discriminant alone is a sound, EQUAL-consistent
-                // hash: two `Builtin`s compare equal iff they are the same
-                // variant.
-                std::mem::discriminant(b).hash(state);
-            }
-            LispVal::Lambda(l) => {
-                // `PartialEq for Lambda` requires `Shared::ptr_eq(&self.env,
-                // &other.env)` alongside structural params/body equality, so
-                // hashing only the captured environment's pointer is
-                // EQUAL-consistent (equal closures share an env, hence a
-                // hash) without walking the body on every lookup (issue
-                // #474: closures were previously unhashable-by-value,
-                // degenerately colliding every lambda into one bucket).
-                Shared::as_ptr(&l.env).hash(state);
-            }
-            LispVal::Fexpr(f) => {
-                Shared::as_ptr(&f.env).hash(state);
-            }
-            LispVal::Macro(m) => {
-                Shared::as_ptr(&m.env).hash(state);
-            }
-            LispVal::Vau(v) => {
-                Shared::as_ptr(&v.env).hash(state);
-            }
-            LispVal::Wrapped(inner) | LispVal::Unwrapped(inner) => {
-                inner.hash(state);
-            }
-            LispVal::Code(c) => Shared::as_ptr(c).hash(state),
-            #[cfg(feature = "concurrency")]
-            LispVal::Channel(c) => std::sync::Arc::as_ptr(c).hash(state),
         }
     }
 }
@@ -5362,5 +5389,193 @@ mod tcp_port_tests {
         let stream = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
         let port = PortObj::tcp_stream("test", stream);
         assert!(port.with_tcp_stream("nodelay", |s| s.nodelay()).unwrap());
+    }
+}
+
+#[cfg(test)]
+mod hash_worklist_tests {
+    //! #820: `Hash for LispVal` walks Struct fields, Error data and
+    //! Wrapped/Unwrapped inner on an explicit worklist. These tests pin the
+    //! two things the rewrite must preserve: the exact byte stream the old
+    //! recursion emitted (so hash values are unchanged at every depth), and
+    //! stack safety at depths that used to overflow the native stack.
+    use super::*;
+    use std::collections::hash_map::DefaultHasher;
+    use std::hash::{Hash, Hasher};
+
+    /// The pre-#820 recursive impl, transcribed for comparison. Flat arms
+    /// delegate to the new impl (their code is unchanged); the three arms
+    /// the worklist replaced recurse here exactly as they used to.
+    fn old_hash<H: Hasher>(v: &LispVal, state: &mut H) {
+        match v {
+            LispVal::Struct(s) => {
+                s.type_name.hash(state);
+                s.fields.hash(state);
+            }
+            LispVal::Error(e) => {
+                e.message.hash(state);
+                old_hash(&e.data, state);
+            }
+            LispVal::Wrapped(inner) | LispVal::Unwrapped(inner) => old_hash(inner, state),
+            flat => flat.hash(state),
+        }
+    }
+
+    /// Captures the exact byte stream a hash emits: every provided `Hasher`
+    /// method defaults through `write`.
+    #[derive(Default)]
+    struct Recording {
+        log: Vec<u8>,
+    }
+
+    impl Hasher for Recording {
+        fn finish(&self) -> u64 {
+            0
+        }
+        fn write(&mut self, bytes: &[u8]) {
+            self.log.extend_from_slice(bytes);
+        }
+    }
+
+    fn stream_of(f: impl FnOnce(&mut Recording)) -> Vec<u8> {
+        let mut rec = Recording::default();
+        f(&mut rec);
+        rec.log
+    }
+
+    fn struct_val(name: &str, fields: Vec<LispVal>) -> LispVal {
+        LispVal::Struct(Shared::new(StructObj::new(name, fields)))
+    }
+
+    fn nested_struct(depth: usize) -> LispVal {
+        let mut v = LispVal::Nil;
+        for _ in 0..depth {
+            v = struct_val("SOME", vec![v]);
+        }
+        v
+    }
+
+    fn error_val(data: LispVal) -> LispVal {
+        LispVal::Error(Shared::new(ErrorObj {
+            message: "boom".to_string(),
+            data,
+            class: None,
+        }))
+    }
+
+    /// A chain alternating the three recursive arms, `depth` levels deep.
+    fn nested_mixed(depth: usize) -> LispVal {
+        let mut v = LispVal::Nil;
+        for i in 0..depth {
+            v = match i % 3 {
+                0 => struct_val("SOME", vec![v]),
+                1 => error_val(v),
+                _ => LispVal::Wrapped(Shared::new(v)),
+            };
+        }
+        v
+    }
+
+    fn battery() -> Vec<LispVal> {
+        let list = |depth: usize| {
+            let mut v = LispVal::Nil;
+            for _ in 0..depth {
+                v = LispVal::cons(v, LispVal::Nil);
+            }
+            v
+        };
+        vec![
+            LispVal::Nil,
+            LispVal::Number(42),
+            LispVal::Float(1.5),
+            list(1),
+            list(5),
+            struct_val("POINT", vec![LispVal::Number(1), LispVal::Number(2)]),
+            nested_struct(1),
+            nested_struct(2),
+            nested_struct(5),
+            nested_struct(50),
+            // A struct whose field is a list whose element is a struct.
+            struct_val("WRAP", vec![LispVal::cons(nested_struct(3), LispVal::Nil)]),
+            error_val(LispVal::Nil),
+            error_val(nested_struct(3)),
+            error_val(error_val(nested_struct(2))),
+            LispVal::Wrapped(Shared::new(nested_struct(2))),
+            LispVal::Unwrapped(Shared::new(list(3))),
+            nested_mixed(30),
+            struct_val(
+                "MIX",
+                vec![
+                    error_val(nested_struct(2)),
+                    LispVal::Wrapped(Shared::new(list(2))),
+                    nested_struct(4),
+                    LispVal::Number(7),
+                ],
+            ),
+        ]
+    }
+
+    #[test]
+    fn worklist_emits_the_same_stream_as_the_old_recursion() {
+        for v in battery() {
+            let old = stream_of(|rec| old_hash(&v, rec));
+            let new = stream_of(|rec| v.hash(rec));
+            assert_eq!(old, new, "stream differs for {v:?}");
+            let mut old_h = DefaultHasher::new();
+            old_hash(&v, &mut old_h);
+            assert_eq!(
+                hash_code(&v),
+                old_h.finish() as i64,
+                "hash_code differs for {v:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn deep_records_hash_on_a_small_stack() {
+        // 300,000 nested records: the old recursion needed ~100 MiB of
+        // native stack and aborted; the worklist needs a few frames.
+        let small = std::thread::Builder::new()
+            .stack_size(1024 * 1024)
+            .spawn(|| {
+                let deep = nested_struct(300_000);
+                let h = hash_code(&deep);
+                // Dropping a deep record chain still recurses (a separate,
+                // pre-existing gap); keep this test about hashing.
+                std::mem::forget(deep);
+                h
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+        let expected = with_large_stack(|| {
+            let deep = nested_struct(300_000);
+            let mut h = DefaultHasher::new();
+            old_hash(&deep, &mut h);
+            h.finish() as i64
+        });
+        assert_eq!(small, expected);
+    }
+
+    #[test]
+    fn deep_mixed_chains_hash_on_a_small_stack() {
+        let small = std::thread::Builder::new()
+            .stack_size(1024 * 1024)
+            .spawn(|| {
+                let deep = nested_mixed(100_000);
+                let h = hash_code(&deep);
+                std::mem::forget(deep);
+                h
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+        let expected = with_large_stack(|| {
+            let deep = nested_mixed(100_000);
+            let mut h = DefaultHasher::new();
+            old_hash(&deep, &mut h);
+            h.finish() as i64
+        });
+        assert_eq!(small, expected);
     }
 }

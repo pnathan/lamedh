@@ -35,13 +35,21 @@ const DEPTH: &str = "5000000";
 /// and the world still works in between.
 const EXPECTED: &str = "(EXHAUSTED 3 EXHAUSTED-AGAIN)";
 
+/// Run a whole program on a fresh interpreter thread with the limit raised
+/// (the common case: the program text also lifts it from Lisp).
+fn run(program: String) -> String {
+    run_with(program, true)
+}
+
 /// Run a whole program on a fresh interpreter thread (large stack — 2 GiB
 /// release / 1 GiB debug since #820 part 3 — its bounds recorded via
-/// `note_stack`) with the eval depth limit raised, and return the printed
-/// value of the last form.
-fn run(program: String) -> String {
+/// `note_stack`), raising the eval depth limit first when `raise` is set, and
+/// return the printed value of the last form.
+fn run_with(program: String, raise: bool) -> String {
     lamedh::with_large_stack(move || {
-        set_eval_depth_limit(LIMIT);
+        if raise {
+            set_eval_depth_limit(LIMIT);
+        }
         let env = env_with_stdlib();
         match eval_all(&program, &env) {
             Ok(vals) => printer::print(vals.last().expect("program has forms")),
@@ -52,11 +60,16 @@ fn run(program: String) -> String {
 
 /// Wrap a call so the program reports the three things this issue demands:
 /// the recursion returned the stack error, `(+ 1 2)` still works in the same
-/// world, and the same recursion fails the same way again.
-fn check(call: &str) -> String {
+/// world, and the same recursion fails the same way again. With `raise`, the
+/// program also lifts the limit from Lisp (to the ceiling `run` set).
+fn check(call: &str, raise: bool) -> String {
+    let set = if raise {
+        format!("(set-eval-depth-limit! {LIMIT})\n")
+    } else {
+        String::new()
+    };
     format!(
-        "(set-eval-depth-limit! {LIMIT})
-(list
+        "{set}(list
   (handler-case {call} (resource-exhausted (e) 'exhausted))
   (+ 1 2)
   (handler-case {call} (resource-exhausted (e) 'exhausted-again)))"
@@ -172,9 +185,25 @@ fn shapes() -> Vec<(String, String, String)> {
 #[test]
 fn all_shapes_return_a_catchable_error_and_the_world_survives() {
     lamedh::with_large_stack(|| {
-        set_eval_depth_limit(LIMIT);
         for (name, defs, call) in shapes() {
-            let program = format!("{defs}\n{}", check(&call));
+            // "/interpreted" shapes run with the limit raised, so the stack
+            // guard firing is what errors — the point of this file.
+            // "/default" shapes auto-compile: with ONE shared limit (#820
+            // part 3) a raised limit lets compiled code recurse as deep as
+            // the stack holds (native frames are tiny — 5,000,000 calls fit
+            // in 2 GiB), so they run at the DEFAULT limit instead, where the
+            // one limit itself refuses the recursion catchably. That is the
+            // same observable behavior the old separate typed cap gave them.
+            let raise = !name.ends_with("/default");
+            // One thread for all shapes, so set the limit explicitly per
+            // shape: raised for the interpreted ones, the default for the
+            // auto-compiled ones (a previous shape must not leak its limit).
+            set_eval_depth_limit(if raise {
+                LIMIT
+            } else {
+                lamedh::DEFAULT_EVAL_DEPTH_LIMIT
+            });
+            let program = format!("{defs}\n{}", check(&call, raise));
             let env = env_with_stdlib();
             let out = match eval_all(&program, &env) {
                 Ok(vals) => printer::print(vals.last().expect("program has forms")),
