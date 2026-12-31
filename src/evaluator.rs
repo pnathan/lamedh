@@ -6,7 +6,7 @@
 //!
 //! 1. **[`eval`]** / **`exec_entry`** — public entry points for the
 //!    tree-walker and the compiled `Code` executor respectively.  Each
-//!    acquires a recursion-depth guard and delegates to the shared
+//!    checks the native stack and delegates to the shared
 //!    `run_trampoline`.
 //! 2. **`run_trampoline`** — a single loop that steps either `eval_step` (raw
 //!    AST) or `exec_step` (compiled `Code`), decided by a `Current` enum. When
@@ -22,12 +22,12 @@
 //!    node or `Code` node.  Each returns either a finished value or a
 //!    tail-call request.
 //!
-//! ## Recursion depth guard
+//! ## Recursion limit
 //!
-//! A thread-local counter tracks the nesting level of `eval` calls.  Once the
-//! counter reaches [`DEFAULT_EVAL_DEPTH_LIMIT`] a [`LispError::Generic`] is
-//! returned instead of overflowing the native stack.  The limit is adjustable
-//! via [`set_eval_depth_limit`].
+//! A thread-local counter holds the number of pending non-tail calls of
+//! Lisp-written functions (#820).  A call past [`DEFAULT_EVAL_DEPTH_LIMIT`]
+//! fails with a `resource-exhausted` error.  The limit is adjustable via
+//! [`set_eval_depth_limit`].
 //!
 //! ## Special forms
 //!

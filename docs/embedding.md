@@ -36,7 +36,8 @@ main thread or a thread with a small stack you will hit a stack overflow before
 the recursion-depth guard fires. Two options:
 
 - **Recommended**: wrap your entire embedding entry point in
-  `lamedh::with_large_stack(|| { ... })`.  This spawns a single 512 MiB thread.
+  `lamedh::with_large_stack(|| { ... })`.  This spawns a single large thread
+  (2 GiB in release builds, 1 GiB in debug builds).
 - **Alternative**: lower the recursion limit with
   `lamedh::set_eval_depth_limit(n)` so the guard fires earlier.
 
@@ -47,14 +48,20 @@ never raise it past what the host set.
 `LispVal` and `Environment` are `!Send`, so you must create the environment
 *inside* the closure passed to `with_large_stack`.
 
-### Typed code has its own depth limit
+### One depth limit, shared with typed code
 
-`set_eval_depth_limit` bounds the tree-walker and does not see calls made
-inside typed (compiled) code, such as a `defun*` that compiled. Those have a
-separate non-tail call cap, set per thread with
-`lamedh::set_typed_call_depth_limit(n)` (read it with `typed_call_depth_limit()`).
-The default is `DEFAULT_TYPED_CALL_DEPTH_LIMIT`, 50,000, which is sized for the
-512 MiB `with_large_stack` thread. If your stack is smaller, lower both limits.
+Since #820 part 3 there is one counter and one limit for pending non-tail
+Lisp calls, shared by the tree-walker and typed (compiled) code on native
+targets: `set_eval_depth_limit` bounds both, a compiled call entered from
+the interpreter continues the caller's count against the same limit, and
+`lamedh::set_typed_call_depth_limit(n)` is an **alias** of
+`set_eval_depth_limit` (read either with `eval_depth_limit()` or
+`typed_call_depth_limit()` — they return the same value). The default is
+`DEFAULT_EVAL_DEPTH_LIMIT`: 50,000 pending calls in release builds, 4,000
+in debug builds (debug frames cost ~10x more), sized for the
+`with_large_stack` thread (2 GiB release / 1 GiB debug). If your stack is
+smaller, lower the limit. On `wasm32` the tiers keep separate limits (see
+below) and the typed setter moves only the typed one.
 
 ### WebAssembly (`wasm32`)
 
@@ -62,8 +69,10 @@ A `wasm32` host runs on stacks it does not own, so there is no
 `with_large_stack` thread, and a recursion that overflows them traps and leaves
 the instance unusable. Call `eval_all`/`eval_str` directly, and build with
 `--no-default-features` (the Cranelift JIT cannot target WASM). On `wasm32` the
-defaults are lower: 500 eval frames, 200 typed calls and a reader nesting limit
-of 512, sized for a Chromium Worker's stack, the smallest measured. A
+defaults are lower: 500 pending non-tail calls interpreted, a budget of 200
+typed calls beyond the entry depth, and a reader nesting limit of 512, sized
+for a Chromium Worker's stack, the smallest
+measured. A
 shadow-stack guard turns the remaining overflows into errors. See
 [WebAssembly](wasm.md) for the supported configuration, the measured depths
 per host, and the rules for raising the limits.

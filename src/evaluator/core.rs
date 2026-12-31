@@ -2,13 +2,17 @@ use super::*;
 use smallvec::SmallVec;
 use std::cell::RefCell;
 use std::rc::Rc;
-/// Default maximum recursion depth (number of nested `eval` frames) before a
-/// recoverable error is returned instead of overflowing the native stack.
+/// Default maximum recursion depth (number of pending non-tail Lisp calls)
+/// before a recoverable error is returned instead of overflowing the native
+/// stack.
 ///
-/// The tree-walking interpreter uses large stack frames, so this is calibrated
-/// to fit comfortably within the large stack provided by [`crate::with_large_stack`]
-/// (~512 MiB). Hosts that run the interpreter on a smaller stack should lower it
-/// via [`set_eval_depth_limit`]. See issues #61 (this guard) and #62 (TCO).
+/// The unit is one pending non-tail call of a function written in Lisp
+/// (issue #820): builtins, special forms and argument evaluation cost
+/// nothing. The tree-walking interpreter uses large stack frames, so the
+/// default is calibrated to fit comfortably within the large stack provided
+/// by [`crate::with_large_stack`] ([`crate::INTERPRETER_STACK_SIZE`]). Hosts
+/// that run the interpreter on a smaller stack should lower it via
+/// [`set_eval_depth_limit`]. See issues #61 (this guard) and #62 (TCO).
 ///
 /// On `wasm32` the host owns the stack and a `with_large_stack` thread cannot
 /// exist, so the default there is 500. Two stacks are in play (#619): the
@@ -17,16 +21,42 @@ use std::rc::Rc;
 /// read from inside the module. The second is the tighter one in a Chromium
 /// Worker, where an `eval` recursion trapped at about 1,170 frames; 500 leaves
 /// more than 2x headroom there. Measurements: `docs/wasm.md`. Raise it with
-/// [`set_eval_depth_limit`] only on a host you have measured. Typed code has
-/// its own cap, [`crate::set_typed_call_depth_limit`].
-#[cfg(not(target_arch = "wasm32"))]
-pub const DEFAULT_EVAL_DEPTH_LIMIT: usize = 10_000;
+/// [`set_eval_depth_limit`] only on a host you have measured. On native
+/// targets compiled (typed) code shares this one limit — see
+/// [`crate::set_typed_call_depth_limit`], which is an alias of this setter
+/// there; on `wasm32` typed code keeps its own smaller cap.
+///
+/// The default is profile-dependent on native targets (#820 part 3): a debug
+/// frame costs roughly ten times a release frame (measured: the most
+/// expensive recursion shape, through `mapcar`, exhausts a 512 MiB stack at
+/// ~36,500 pending calls in release but at ~4,100 in debug), so reaching
+/// 50,000 in a debug build would mean touching ~6.5 GiB of real memory. The
+/// release default is 50,000 on a 2 GiB interpreter stack (~2.9x headroom
+/// over the worst measured shape); the debug default is 4,000 on a 1 GiB
+/// stack (~2x headroom). The exact number is a host detail, not part of the
+/// language; boundary tests read it at runtime.
+#[cfg(all(not(target_arch = "wasm32"), not(debug_assertions)))]
+pub const DEFAULT_EVAL_DEPTH_LIMIT: usize = 50_000;
+/// See the release constant of the same name: debug frames are ~10x larger,
+/// so the debug default is smaller and its stack smaller with it.
+#[cfg(all(not(target_arch = "wasm32"), debug_assertions))]
+pub const DEFAULT_EVAL_DEPTH_LIMIT: usize = 4_000;
 /// See the non-wasm32 constant of the same name.
 #[cfg(target_arch = "wasm32")]
 pub const DEFAULT_EVAL_DEPTH_LIMIT: usize = 500;
 
 thread_local! {
+    /// Pending non-tail Lisp calls (#820): one per lambda/fexpr/vau/macro
+    /// expander/compiled function call that has not returned and was not
+    /// replaced by a tail call. This is the one counter the eval-depth limit
+    /// is compared against, shared by the tree-walker and compiled code.
     static EVAL_DEPTH: Cell<usize> = const { Cell::new(0) };
+    /// Whether the current trampoline run already holds its one unit
+    /// (`EVAL_DEPTH` incremented for a body it entered). A run holds at most
+    /// one: later tail calls in the same run take nothing. This is the
+    /// run's field, not a plain thread-local, because `apply` hands a body
+    /// step to a new run whose caller already took the unit.
+    static RUN_HOLDS_UNIT: Cell<bool> = const { Cell::new(false) };
     static EVAL_DEPTH_LIMIT: Cell<usize> = const { Cell::new(DEFAULT_EVAL_DEPTH_LIMIT) };
     /// The most Lisp code may raise the limit to with `SET-EVAL-DEPTH-LIMIT!`
     /// (issue #520): whatever the host last set via [`set_eval_depth_limit`].
@@ -310,9 +340,11 @@ pub(crate) fn cap_mask_get() -> Option<Vec<String>> {
 pub(crate) fn with_limits_suspended<T>(f: impl FnOnce() -> T) -> T {
     let fuel = KERNEL_FUEL.with(|c| c.replace(-1));
     let depth = EVAL_DEPTH.with(|c| c.replace(0));
+    let holds = RUN_HOLDS_UNIT.with(|c| c.replace(false));
     let limit = EVAL_DEPTH_LIMIT.with(|c| c.replace(DEFAULT_EVAL_DEPTH_LIMIT));
     let out = f();
     EVAL_DEPTH_LIMIT.with(|c| c.set(limit));
+    RUN_HOLDS_UNIT.with(|c| c.set(holds));
     EVAL_DEPTH.with(|c| c.set(depth));
     KERNEL_FUEL.with(|c| c.set(fuel));
     out
@@ -682,9 +714,16 @@ pub(crate) fn bt_last() -> Vec<String> {
     BT_LAST.with(|l| l.borrow().clone())
 }
 
-/// Set the maximum `eval` recursion depth for the current thread. This is
-/// also the ceiling Lisp code may raise the limit back up to with
-/// `(set-eval-depth-limit! n)`.
+/// Set the maximum recursion depth — pending non-tail Lisp calls — for the
+/// current thread. This is also the ceiling Lisp code may raise the limit
+/// back up to with `(set-eval-depth-limit! n)`.
+///
+/// On native targets this one limit bounds the tree-walker and compiled
+/// (typed) code alike (#820 part 3): a compiled call entered from the
+/// interpreter continues the caller's count against the same limit.
+/// `set_typed_call_depth_limit` is an alias of this setter there. On `wasm32`
+/// the two tiers keep separate limits (500 interpreted / 200 compiled by
+/// default) and this setter moves only the interpreted one.
 pub fn set_eval_depth_limit(limit: usize) {
     EVAL_DEPTH_LIMIT.with(|l| l.set(limit));
     EVAL_DEPTH_CEILING.with(|c| c.set(limit));
@@ -707,7 +746,9 @@ pub(crate) fn set_eval_depth_limit_from_lisp(limit: i64) -> Result<usize, LispEr
     Ok(EVAL_DEPTH_LIMIT.with(|l| l.replace(limit)))
 }
 
-/// Get the current thread's maximum `eval` recursion depth.
+/// Get the current thread's maximum recursion depth, in pending non-tail
+/// Lisp calls. On native targets this is the one limit compiled code shares;
+/// on `wasm32` it is the interpreted tier's own limit.
 pub fn eval_depth_limit() -> usize {
     EVAL_DEPTH_LIMIT.with(|l| l.get())
 }
@@ -730,13 +771,76 @@ pub(super) fn stack_error() -> LispError {
     )
 }
 
-/// RAII guard that bumps the recursion depth on entry to `eval` and restores it
-/// on every exit path (including `?` early returns and caught errors).
-pub(super) struct DepthGuard;
+/// The current number of pending non-tail Lisp calls — the one counter the
+/// eval-depth limit and the compiled code's `Ctx::depth` share (#820).
+pub(crate) fn pending_calls() -> usize {
+    EVAL_DEPTH.with(|d| d.get())
+}
 
-impl DepthGuard {
-    pub(super) fn enter() -> Result<DepthGuard, LispError> {
-        check_stack()?;
+/// Take the unit of the current trampoline run: the first function body the run
+/// enters. Later tail calls in the same run find the flag set and take
+/// nothing; a run that evaluates only arguments or forms never calls this.
+#[inline]
+pub(super) fn enter_body() -> Result<(), LispError> {
+    if RUN_HOLDS_UNIT.with(|c| c.get()) {
+        return Ok(());
+    }
+    EVAL_DEPTH.with(|depth| {
+        let next = depth.get() + 1;
+        let limit = EVAL_DEPTH_LIMIT.with(|l| l.get());
+        if next > limit {
+            Err(depth_limit_error(limit))
+        } else {
+            depth.set(next);
+            Ok(())
+        }
+    })?;
+    RUN_HOLDS_UNIT.with(|c| c.set(true));
+    Ok(())
+}
+
+/// A scope of one trampoline run. `caller_holds` says whether the unit a body
+/// of this run enters was already taken by the caller (e.g. `apply` of a
+/// lambda takes one for the body it runs and starts the run with
+/// `caller_holds = true`). On exit, a run that took its own unit gives it
+/// back; a run whose caller held it does not.
+struct RunScope {
+    prev: bool,
+    caller_holds: bool,
+}
+
+impl RunScope {
+    fn new(caller_holds: bool) -> RunScope {
+        let prev = RUN_HOLDS_UNIT.with(|c| c.replace(caller_holds));
+        RunScope { prev, caller_holds }
+    }
+}
+
+impl Drop for RunScope {
+    fn drop(&mut self) {
+        let held = RUN_HOLDS_UNIT.with(|c| c.replace(self.prev));
+        if held && !self.caller_holds {
+            EVAL_DEPTH.with(|d| d.set(d.get().saturating_sub(1)));
+        }
+    }
+}
+
+/// Run `f` as one trampoline run holding at most one depth unit.
+pub(super) fn run_scope<T>(caller_holds: bool, f: impl FnOnce() -> T) -> T {
+    let scope = RunScope::new(caller_holds);
+    let out = f();
+    drop(scope);
+    out
+}
+
+/// RAII guard that takes one depth unit for a call whose body runs in a new
+/// trampoline while its caller waits (e.g. `apply` of a lambda, a macro
+/// expander invoked by the evaluator): the unit is a pending non-tail call
+/// until the guard drops.
+pub(super) struct CallUnit;
+
+impl CallUnit {
+    pub(super) fn take() -> Result<CallUnit, LispError> {
         EVAL_DEPTH.with(|depth| {
             let next = depth.get() + 1;
             let limit = EVAL_DEPTH_LIMIT.with(|l| l.get());
@@ -744,26 +848,25 @@ impl DepthGuard {
                 Err(depth_limit_error(limit))
             } else {
                 depth.set(next);
-                Ok(DepthGuard)
+                Ok(CallUnit)
             }
         })
     }
 }
 
-impl DepthGuard {
-    /// The check [`DepthGuard::enter`] makes, without taking a frame: for an
-    /// evaluation that runs no Lisp code (a leaf read), entering and
-    /// immediately leaving the guard is exactly this check. It needs no stack
-    /// beyond the reserve, so the stack is not checked.
-    #[inline]
-    pub(super) fn check() -> Result<(), LispError> {
-        let next = EVAL_DEPTH.with(|depth| depth.get()) + 1;
-        let limit = EVAL_DEPTH_LIMIT.with(|l| l.get());
-        if next > limit {
-            return Err(depth_limit_error(limit));
-        }
-        Ok(())
+impl Drop for CallUnit {
+    fn drop(&mut self) {
+        EVAL_DEPTH.with(|d| d.set(d.get().saturating_sub(1)));
     }
+}
+
+/// The recursion-limit error message, shared by the tree-walker and the
+/// compiled tiers (#820 part 3: one counter, one limit, one message).
+pub(crate) fn depth_limit_message(limit: usize) -> String {
+    format!(
+        "recursion limit exceeded ({limit} pending calls); \
+         rewrite iteratively or raise it with `lamedh --max-depth N`"
+    )
 }
 
 #[cold]
@@ -771,17 +874,8 @@ impl DepthGuard {
 fn depth_limit_error(limit: usize) -> LispError {
     LispError::native(
         crate::ConditionClass::ResourceExhausted,
-        format!(
-            "recursion limit exceeded ({limit} eval frames); \
-             rewrite iteratively or raise it with `lamedh --max-depth N`"
-        ),
+        depth_limit_message(limit),
     )
-}
-
-impl Drop for DepthGuard {
-    fn drop(&mut self) {
-        EVAL_DEPTH.with(|depth| depth.set(depth.get().saturating_sub(1)));
-    }
 }
 
 // Helper function to convert a Lisp list (Cons chain) to a Rust Vec.

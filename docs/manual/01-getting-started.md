@@ -279,24 +279,26 @@ narrow-only `WITH-FUEL` fence and the MCP server (below) for the
 hardened, per-tool-call variant.
 
 Deep *non-tail* recursion is bounded separately, by a depth limit:
-10,000 nested `eval` frames by default, after which the call fails with
-a catchable error whose backtrace collapses the repeated frames:
+50,000 pending non-tail calls by default in release builds (4,000 in
+debug builds, whose frames cost ~10x more), after which the call fails
+with a catchable error whose backtrace collapses the repeated frames:
 
 ```bash
-$ lamedh -s "(defun deep (n) (declare (no-compile)) (if (= n 0) 0 (+ 1 (deep (- n 1)))))" -s "(deep 20000)"
+$ lamedh -s "(defun deep (n) (declare (no-compile)) (if (= n 0) 0 (+ 1 (deep (- n 1)))))" -s "(deep 60000)"
 DEEP
-Error: recursion limit exceeded (10000 eval frames); rewrite iteratively or raise it with `lamedh --max-depth N`
-  in: DEEP (×9998)
+Error: recursion limit exceeded (50000 pending calls); rewrite iteratively or raise it with `lamedh --max-depth N`
+  in: DEEP (×50001)
 ```
 
 `(declare (no-compile))` keeps `deep` on the tree-walking interpreter for
-the demonstration. Without it, `deep` type-checks as `(-> (INT64) INT64)`,
-compiles to native code, and `(deep 20000)` returns `20000`: the native tier
-runs under its own, higher limit.
+the demonstration. Without it, `deep` type-checks as `(-> (INT64) INT64)`
+and compiles to native code — but the limit is the same one: the
+interpreter and compiled code share a single counter and a single limit
+(#820), so `(deep 60000)` fails identically in either tier.
 
-`--max-depth N` raises (or lowers) that limit for the whole process.
-Compiled code has its own, higher limit; section 9.5 covers both and the
-Lisp-level `set-eval-depth-limit!`.
+`--max-depth N` raises (or lowers) that one limit for the whole process,
+for both tiers; section 9.5 covers it and the Lisp-level
+`set-eval-depth-limit!`.
 
 The Model Context Protocol server, [`lamedh --mcp`](../mcp.md), builds on
 both `--fuel` and the capability model: it starts fully sandboxed and

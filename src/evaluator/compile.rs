@@ -996,40 +996,45 @@ fn compile_call(head: &LispVal, rest: &LispVal, form: &LispVal) -> crate::Code {
 /// regression: each crossing was a plain (non-tail) Rust call, so both the
 /// native stack and the eval-depth counter grew per iteration.
 ///
-/// Each call to `exec` counts as one depth frame (via [`DepthGuard`]) so that
-/// non-tail-recursive compiled lambdas are subject to the same recursion-depth
-/// limit as the tree-walker. Tail calls — whether they stay in `Code` or hand
-/// off to a raw AST form — do *not* add additional depth because they stay on
-/// the same trampoline instance.
+/// A run that enters a function body holds one unit of the recursion limit
+/// ([`super::core::enter_body`]), as in the tree-walker. Tail calls, whether
+/// they stay in `Code` or hand off to a raw AST form, stay in the same run
+/// and take no more.
 pub(super) fn exec(
     code: &Shared<crate::Code>,
     env: &Shared<Environment>,
+) -> Result<LispVal, LispError> {
+    exec_held(code, env, false)
+}
+
+/// [`exec`] for a run whose caller already took the depth unit for the body it
+/// enters (`apply` of a lambda with a compiled body, a macro expander run;
+/// #820).
+pub(super) fn exec_held(
+    code: &Shared<crate::Code>,
+    env: &Shared<Environment>,
+    caller_holds: bool,
 ) -> Result<LispVal, LispError> {
     use crate::Code;
     // Leaf fast path: a constant or variable read finishes in one step and
     // never tail-calls or pushes a backtrace frame, so the trampoline (code
     // and env refcount bumps, backtrace slot bookkeeping, the loop) is pure
-    // overhead. The depth-limit check and the one fuel step are kept, in
-    // `exec_entry`'s order, so recursion-limit and fuel behaviour are
-    // unchanged. A leaf runs no Lisp code, so entering and leaving the depth
-    // guard is exactly its limit check (issue #703).
+    // overhead. The one fuel step is kept. A leaf runs no Lisp code, so it
+    // makes no pending call and needs no stack check (issue #703, #820).
     match &**code {
         Code::Const(v) => {
-            super::core::DepthGuard::check()?;
             super::core::charge_kernel_fuel()?;
             Ok(v.clone())
         }
         Code::LocalGet { depth, slot, sym } => {
-            super::core::DepthGuard::check()?;
             super::core::charge_kernel_fuel()?;
             local_get_value(*depth, *slot, sym, env)
         }
         Code::Var(sym) => {
-            super::core::DepthGuard::check()?;
             super::core::charge_kernel_fuel()?;
             var_value(sym, env)
         }
-        // A non-tail call through a named callee: the same depth guard,
+        // A non-tail call through a named callee: the same stack check,
         // backtrace slot and fuel step `exec_entry` takes, but a builtin
         // callee returns its value directly instead of round-tripping a
         // `TcoStep` through the trampoline. Any other callee continues
@@ -1039,18 +1044,18 @@ pub(super) fn exec(
             args,
             original,
         } if matches!(**callee, Code::Var(_) | Code::LocalGet { .. }) => {
-            let _depth_guard = super::core::DepthGuard::enter()?;
+            super::core::check_stack()?;
             let bt_prev = super::core::bt_enter();
-            let r = exec_call(callee, args, original, env);
+            let r = exec_call(callee, args, original, env, caller_holds);
             super::core::bt_exit(bt_prev, r.is_ok());
             r
         }
-        _ => exec_entry(code, env),
+        _ => exec_entry_held(code, env, caller_holds),
     }
 }
 
-/// Body of the named-callee fast path in [`exec`], run inside its depth
-/// guard and backtrace slot: the trampoline's fuel step, then the callee.
+/// Body of the named-callee fast path in [`exec`], run after its stack
+/// check, in its backtrace slot: the trampoline's fuel step, then the callee.
 /// A builtin is applied here; anything else takes the `Code::Call` step
 /// and, if that tail-calls, the trampoline loop, as `exec_entry` would.
 #[inline]
@@ -1059,6 +1064,7 @@ fn exec_call(
     args: &[Shared<crate::Code>],
     original: &LispVal,
     env: &Shared<Environment>,
+    caller_holds: bool,
 ) -> Result<LispVal, LispError> {
     super::core::charge_kernel_fuel()?;
     let func = exec(callee, env)?;
@@ -1071,7 +1077,7 @@ fn exec_call(
     }
     match call_step(func, args, original, env)? {
         TcoStep::Done(r) => r,
-        step => super::functions::trampoline_loop(step),
+        step => super::functions::trampoline_loop_held(step, caller_holds),
     }
 }
 
@@ -1186,7 +1192,7 @@ pub(super) fn exec_step(
                     made
                 }
             };
-            Ok(TcoStep::ExecTail(made, env.clone()))
+            Ok(TcoStep::ExecTail(made, env.clone(), false))
         }
 
         // Fallback: hand the original AST form to the tree-walker side of the
@@ -1210,13 +1216,13 @@ pub(super) fn exec_step(
                     for f in init {
                         exec(f, env)?;
                     }
-                    return Ok(TcoStep::ExecTail(last.clone(), env.clone()));
+                    return Ok(TcoStep::ExecTail(last.clone(), env.clone(), false));
                 }
             }
             match &**otherwise {
                 Code::Const(v) => Ok(TcoStep::Done(Ok(v.clone()))),
                 Code::Interp(form) => super::special_forms::eval_step(form, env),
-                _ => Ok(TcoStep::ExecTail(otherwise.clone(), env.clone())),
+                _ => Ok(TcoStep::ExecTail(otherwise.clone(), env.clone(), false)),
             }
         }
 
@@ -1230,7 +1236,7 @@ pub(super) fn exec_step(
                 els.clone()
             };
             // Then/else branch is tail — loop.
-            Ok(TcoStep::ExecTail(branch, env.clone()))
+            Ok(TcoStep::ExecTail(branch, env.clone(), false))
         }
 
         Code::Seq(forms) => {
@@ -1238,7 +1244,7 @@ pub(super) fn exec_step(
                 0 => Ok(TcoStep::Done(Ok(LispVal::Nil))),
                 1 => {
                     // Single form — it is the tail.
-                    Ok(TcoStep::ExecTail(forms[0].clone(), env.clone()))
+                    Ok(TcoStep::ExecTail(forms[0].clone(), env.clone(), false))
                 }
                 n => {
                     // Evaluate all but the last (non-tail).
@@ -1246,7 +1252,7 @@ pub(super) fn exec_step(
                         exec(f, env)?;
                     }
                     // Last form is the tail.
-                    Ok(TcoStep::ExecTail(forms[n - 1].clone(), env.clone()))
+                    Ok(TcoStep::ExecTail(forms[n - 1].clone(), env.clone(), false))
                 }
             }
         }
@@ -1277,7 +1283,7 @@ pub(super) fn exec_step(
                 }
             };
             // Body is in tail position — loop with the child env.
-            Ok(TcoStep::ExecTail(body.clone(), let_env))
+            Ok(TcoStep::ExecTail(body.clone(), let_env, false))
         }
 
         Code::LetStar {
@@ -1304,7 +1310,7 @@ pub(super) fn exec_step(
                     let_env
                 }
             };
-            Ok(TcoStep::ExecTail(body.clone(), let_env))
+            Ok(TcoStep::ExecTail(body.clone(), let_env, false))
         }
 
         // AND / OR: every operand is a non-tail `exec`, matching the
@@ -1589,6 +1595,7 @@ fn call_step(
                     lambda.param_routing.clone(),
                     eval_args,
                     lambda.elaborated_at,
+                    true,
                 ));
             }
             Some(rest_param_id) if eval_args.len() >= lambda.params.len() => {
@@ -1604,7 +1611,7 @@ fn call_step(
                 );
                 new_env.set_id(rest_param_id, rest_list(rest)?);
                 new_env.set_horizon(lambda.elaborated_at);
-                return Ok(TcoStep::ExecTail(compiled_body.clone(), new_env));
+                return Ok(TcoStep::ExecTail(compiled_body.clone(), new_env, true));
             }
             // Arity mismatch — fall through to `apply` for the error.
             _ => {}

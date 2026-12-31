@@ -712,7 +712,7 @@ fn apply_unpriced(
                 Ok(LispVal::Number(epoch.elapsed().as_micros() as i64))
             }
             // (eval-depth-limit) — the current thread's recursion limit, in
-            // interpreted eval frames (issue #520).
+            // pending non-tail calls (issue #520, #820).
             BuiltinFunc::EvalDepthLimit => {
                 if !args.is_empty() {
                     return Err(crate::argument_count_error(
@@ -2323,7 +2323,10 @@ fn apply_unpriced(
                     crate::environment::slot_vec_from(args),
                 );
                 new_env.set_horizon(lambda.elaborated_at);
-                return exec(compiled, &new_env);
+                // The body runs in a new run while this caller waits: one
+                // pending-call unit, taken here and known to that run (#820).
+                let _unit = super::core::CallUnit::take()?;
+                return super::compile::exec_held(compiled, &new_env, true);
             }
             // Create new environment with:
             // - Lexical parent: lambda.env (captured closure environment)
@@ -2373,11 +2376,14 @@ fn apply_unpriced(
             }
 
             // Use the compiled body when available; fall back to tree-walker.
+            // The body runs in a new run while this caller waits: one
+            // pending-call unit, taken here and known to that run (#820).
             // Restore dynamic bindings in reverse (LIFO) order so duplicate
             // dynamic parameter names end up back at the original global.
+            let _unit = super::core::CallUnit::take()?;
             let result = match &lambda.compiled {
-                Some(compiled) => exec(compiled, &new_env),
-                None => interp(&lambda.body, &new_env),
+                Some(compiled) => super::compile::exec_held(compiled, &new_env, true),
+                None => super::functions::interp_held(&lambda.body, &new_env, true),
             };
             while let Some(g) = guards.pop() {
                 drop(g);
@@ -2387,7 +2393,8 @@ fn apply_unpriced(
         LispVal::Native(f) if super::core::kernel_fuel_armed() => {
             match super::metered::call(f, crate::environment::slot_vec_from(args), env)? {
                 Ok(step) => {
-                    let _depth_guard = super::core::DepthGuard::enter()?;
+                    // The run takes the unit itself if the step enters a body.
+                    super::core::check_stack()?;
                     super::functions::trampoline_loop(step)
                 }
                 Err(args) => f(&args, env),
@@ -2398,7 +2405,7 @@ fn apply_unpriced(
         // An operative applied to values receives them as its operands, and
         // the environment of the caller (#776).
         LispVal::Vau(_) | LispVal::Fexpr(_) | LispVal::Wrapped(_) => {
-            let _depth_guard = super::core::DepthGuard::enter()?;
+            super::core::check_stack()?;
             let args = crate::environment::slot_vec_from(args);
             super::functions::trampoline_loop(apply_values_step(func, args, env)?)
         }
@@ -2476,7 +2483,10 @@ pub(super) fn apply_owned(
                     args,
                 );
                 new_env.set_horizon(lambda.elaborated_at);
-                return exec(compiled, &new_env);
+                // The body runs in a new run while this caller waits: one
+                // pending-call unit, taken here and known to that run (#820).
+                let _unit = super::core::CallUnit::take()?;
+                return super::compile::exec_held(compiled, &new_env, true);
             }
             // Create new environment with:
             // - Lexical parent: lambda.env (captured closure environment)
@@ -2529,11 +2539,14 @@ pub(super) fn apply_owned(
                 }
             }
             // Use the compiled body when available; fall back to tree-walker.
+            // The body runs in a new run while this caller waits: one
+            // pending-call unit, taken here and known to that run (#820).
             // Restore dynamic bindings in reverse (LIFO) order so duplicate
             // dynamic parameter names end up back at the original global.
+            let _unit = super::core::CallUnit::take()?;
             let result = match &lambda.compiled {
-                Some(compiled) => exec(compiled, &new_env),
-                None => interp(&lambda.body, &new_env),
+                Some(compiled) => super::compile::exec_held(compiled, &new_env, true),
+                None => super::functions::interp_held(&lambda.body, &new_env, true),
             };
             while let Some(g) = guards.pop() {
                 drop(g);

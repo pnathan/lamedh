@@ -453,9 +453,12 @@ Deeply recursive programs should use tail-recursive style or iterative loops.
 
 ### Recursion depth limit
 
-The default limit is 10,000 eval frames (not tail calls). Exceeded → recoverable
-`LispError::Generic`. Adjust with `lamedh::set_eval_depth_limit(n)` in Rust or
-run on a reduced-depth workload.
+The default limit is 50,000 pending non-tail calls in release builds (4,000
+in debug builds — debug frames cost ~10x more; tail calls are free), one
+limit shared by interpreted and compiled code. Exceeded → recoverable
+`resource-exhausted` error. Adjust with `lamedh::set_eval_depth_limit(n)`
+in Rust, `lamedh --max-depth N` in the CLI, or `(set-eval-depth-limit! n)`
+in Lisp (never past the host's ceiling).
 
 ---
 
@@ -2125,7 +2128,7 @@ fn main() {
 ### Stack size
 
 The tree-walking evaluator uses large stack frames. Run inside
-`lamedh::with_large_stack` (spawns a 512 MiB thread) to avoid stack overflow
+`lamedh::with_large_stack` (spawns a large thread: 2 GiB release / 1 GiB debug) to avoid stack overflow
 before the recursion-depth guard fires.
 
 Alternatives:
@@ -2431,7 +2434,7 @@ clone — creating a child frame is one refcount bump, not four.
 | TCO | No | Yes (trampolined) |
 | Garbage collection | Mark-sweep | `Rc` reference counting |
 | Tail calls | Stack overflow | Known positions use a trampoline |
-| Recursion depth | Stack-limited | Guarded (default 10,000) |
+| Recursion depth | Stack-limited | Guarded (default 50,000 release / 4,000 debug) |
 | Array indexing | 1-based | 0-based |
 | Floating point | Separate type | Promotes on mixed arithmetic |
 

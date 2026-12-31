@@ -307,12 +307,15 @@ struct Args {
     #[arg(long, value_name = "N")]
     fuel: Option<u64>,
 
-    /// Maximum interpreted recursion depth, in nested eval frames (default
-    /// 10000). Deep non-tail recursion past it is a recoverable `recursion
-    /// limit exceeded` error. It is also the ceiling for Lisp's
-    /// `(set-eval-depth-limit! n)`. The interpreter runs on a 512 MiB stack;
-    /// a limit far above the default can exhaust it and abort the process.
-    /// Compiled (JIT) code has its own non-tail call limit (see docs).
+    /// Maximum recursion depth, in pending non-tail Lisp calls (default
+    /// 50000 in release builds, 4000 in debug builds). Deep non-tail
+    /// recursion past it is a recoverable `recursion limit exceeded` error.
+    /// It is also the ceiling for Lisp's `(set-eval-depth-limit! n)`, and on
+    /// native targets it bounds compiled (JIT) code on the same counter —
+    /// one limit for both tiers. The interpreter runs on a 2 GiB stack in
+    /// release builds (1 GiB in debug builds); a limit far above the default
+    /// can exhaust it, though running out of stack is itself a recoverable
+    /// error.
     #[arg(long = "max-depth", value_name = "N", value_parser = clap::value_parser!(u64).range(1..))]
     max_depth: Option<u64>,
 

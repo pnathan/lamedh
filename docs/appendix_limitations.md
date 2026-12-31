@@ -83,9 +83,10 @@ spelled that way here — the case-sensitive inequality function is
 
 The evaluator trampolines known tail positions (`IF`, `COND`, `PROGN`, `LET`,
 `LET*`, and function bodies). Non-tail recursion still consumes Rust stack
-frames and is protected by a recursion-depth guard: 10,000 nested `eval`
-frames when interpreted (raise it with `lamedh --max-depth N`; see
-manual section 9.5), 50,000 non-tail calls in compiled code.
+frames and is protected by a recursion limit: 50,000 pending non-tail
+calls in release builds (4,000 in debug builds — debug frames cost ~10x
+more), one limit shared by interpreted and compiled code on native
+targets (raise it with `lamedh --max-depth N`; see manual section 9.5).
 
 ```lisp
 (defun count-down-tail (n)
