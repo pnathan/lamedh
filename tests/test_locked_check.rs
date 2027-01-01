@@ -68,6 +68,8 @@ fn no_form_rebinds_the_check_inside_a_fence() {
                 ("(with-fuel 100000 ", ")"),
             ] {
                 let env = world();
+                // So that only the fence can refuse.
+                run(&env, "(setq *variable-lock* ())").expect("unlock");
                 let src = format!("{open}{form}{close}");
                 let out = run(&env, &src);
                 assert!(out.is_err(), "{src} gave {out:?}");
@@ -91,6 +93,7 @@ fn a_refused_definition_does_not_reach_compiled_callers() {
             "(let ((require-capability (lambda (c) (+ c 1)))) (jit-optimize require-capability))",
         ] {
             let env = world();
+            run(&env, "(setq *variable-lock* ())").expect("unlock");
             let _ = run(&env, &format!("(with-capabilities '() {form})"));
             assert_check_intact(&env, form);
             run(&env, "(defun caller (n) (require-capability n) 1)").expect("caller");

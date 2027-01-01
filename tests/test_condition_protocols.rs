@@ -132,9 +132,16 @@ fn a_program_may_take_the_names_for_itself() {
     );
 
     let env = world();
-    eval_line(
-        "(without-variable-lock (defprotocol condition-message \"again\"))",
-        &env,
+    assert_eq!(
+        eval_line(
+            "(without-variable-lock (defprotocol condition-message \"again\"))",
+            &env
+        ),
+        "CONDITION-MESSAGE"
+    );
+    // The instances went with the old protocol.
+    assert!(
+        !eval_line("(condition-message (make-not-found \"/x\"))", &env).contains("no such file")
     );
     assert_eq!(
         eval_line("(condition-message (make-error \"m\"))", &env),

@@ -62,7 +62,8 @@ fn later_forks_see_a_clean_prototype() {
     lamedh::with_large_stack(|| {
         let a = Environment::with_stdlib();
         eval_line("(def fork-late-var 1)", &a);
-        eval_line("(defun mapcar (f l) 'broken)", &a);
+        eval_line("(without-variable-lock (defun mapcar (f l) 'broken))", &a);
+        assert_eq!(eval_line("(mapcar #'1+ '(1 2))", &a), "BROKEN");
         a.enable_feature("SHELL");
 
         let c = Environment::with_stdlib();

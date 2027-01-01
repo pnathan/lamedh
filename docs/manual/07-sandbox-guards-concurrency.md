@@ -472,7 +472,10 @@ function is an error:
 The Core functions are the builtins, the special forms and the functions that
 the Prelude, `condensation`, `modules`, `variants` and `types` define. Only
 their global definitions are locked. A parameter or a `let` may use any name,
-and `definstance` still adds cases to a protocol such as `filter`:
+and `definstance` still adds cases to a protocol such as `filter`, though it may
+not replace a case that the library defines. `defun*` and the typed definition
+forms are refused inside a `let` too, because they also define the name for
+compiled callers everywhere.
 
 ```lisp
 (let ((filter 3) (count 4)) (+ filter count))   ; => 7

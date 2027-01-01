@@ -199,3 +199,42 @@ fn import_of_a_module_that_exports_a_core_name_needs_the_lock_off() {
         assert_eq!(eval_line("(find \"b+\" \"abbc\")", &env), "(\"bb\" 1 3)");
     });
 }
+
+#[test]
+fn a_special_form_name_cannot_be_assigned() {
+    with_large_stack(|| {
+        let env = env_with_stdlib();
+        // IF has no value, so the first assignment would create one.
+        assert!(locked(&eval_line("(setq if 1)", &env), "IF"));
+        assert_eq!(eval_line("(boundp 'if)", &env), "()");
+        assert_eq!(eval_line("(let ((if 1)) (setq if 2) if)", &env), "2");
+    });
+}
+
+/// `defun*` writes the typed registry, which compiled callers everywhere read,
+/// so it is refused inside a `let` too.
+#[test]
+fn a_local_typed_definition_is_refused() {
+    with_large_stack(|| {
+        let env = env_with_stdlib();
+        for form in [
+            "(let () (defun* second (x) x) (second 7))",
+            "(let () (defun-typed (second int64) ((x int64)) x))",
+        ] {
+            assert!(locked(&eval_line(form, &env), "SECOND"), "{form}");
+        }
+        assert_eq!(eval_line("(second '(1 2))", &env), "2");
+    });
+}
+
+#[test]
+fn an_instance_of_the_library_is_not_replaced() {
+    with_large_stack(|| {
+        let env = env_with_stdlib();
+        let form = "(definstance length ((s string)) int64 42)";
+        assert!(locked(&eval_line(form, &env), "$LENGTH@STRING"));
+        assert_eq!(eval_line("(length \"ab\")", &env), "2");
+        eval_line(&format!("(without-variable-lock {form})"), &env);
+        assert_eq!(eval_line("(length \"ab\")", &env), "42");
+    });
+}

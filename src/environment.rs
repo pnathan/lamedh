@@ -4002,6 +4002,10 @@ impl Environment {
         }
         // Not found — create it in the current environment (SETQ semantics).
         if env.is_root() {
+            // A special form is Core and has no value.
+            if canon.borrow().is_core && env.core_locks(&canon.borrow().name) {
+                return false;
+            }
             warn_if_standard(&canon.borrow(), &val);
             canon.borrow_mut().value = Some(val);
             note_global_write();

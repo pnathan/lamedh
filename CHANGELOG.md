@@ -15,8 +15,11 @@
   refused too: use `regex:find`, or `(without-variable-lock (import regex))`.
   `(without-variable-lock form...)` evaluates forms with the lock off, and
   `(setq *variable-lock* ())` turns it off for the rest of the program.
-  Parameters, `let` and definitions inside them may use any name, and
-  `definstance` still extends the library's protocols. Variables are not
+  Parameters, `let` and a `def` or `defun` inside them may use any name.
+  `defun*` and the typed forms are refused there too, because they also
+  define the name for compiled callers everywhere. `definstance` still
+  extends the library's protocols to new types, but replacing one of the
+  library's own instances is refused. Variables are not
   locked, nor are the functions of other libraries. A world without a Prelude
   (`--naked`, `Environment::naked`) has no lock. The lock guards against
   accidents; it is not a security boundary. Rust embedders:
