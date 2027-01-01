@@ -120,8 +120,8 @@ list is what maps the local spelling onto that."
         (cond
           ((eq (car form) 'defrecord)
            (let* ((specs (mapcar #'record-normalize-field-spec
-                                 (filter (lambda (p) (not (record-section-p p)))
-                                         (cdr (cdr form)))))
+                                 ($hyg-filter (lambda (p) (not (record-section-p p)))
+                                              (cdr (cdr form)))))
                   (fields (condense-field-names specs)))
              (cons (cons name qname)
                    ($module-zip-renames (record-generated name fields)
@@ -149,7 +149,7 @@ list is what maps the local spelling onto that."
 (defun $module-merge-renames (old new)
   "Append NEW rename pairs whose local spelling is not already mapped."
   (append old
-          (filter (lambda (p) (null (assoc (car p) old))) new)))
+          ($hyg-filter (lambda (p) (null (assoc (car p) old))) new)))
 
 (defun $module-renames-table (renames)
   "Hash-table view of a rename alist: local -> stored, first binding wins

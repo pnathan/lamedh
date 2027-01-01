@@ -43,13 +43,18 @@ With INIT supplied: folds starting from INIT (so an empty LST returns INIT)."
   "Return the elements of LST for which PRED is non-NIL."
   ($filter-aux pred lst nil))
 
+;; Library code calls this alias, not FILTER, so a program that defines its
+;; own FILTER does not break the library (#1163). 29-protocols.lisp points it
+;; at the generic FILTER.
+(def $hyg-filter filter)
+
 (defun remove-if-not (pred lst)
   "Alias for FILTER: keep elements satisfying PRED."
-  (filter pred lst))
+  ($hyg-filter pred lst))
 
 (defun remove-if (pred lst)
   "Return the elements of LST for which PRED is NIL."
-  (filter (lambda (x) (not (funcall pred x))) lst))
+  ($hyg-filter (lambda (x) (not (funcall pred x))) lst))
 
 ;;; ---- searching -----------------------------------------------------------
 
@@ -219,7 +224,7 @@ offsets the indices. Same two-element-list shape as ZIP."
 
 (defun partition (pred lst)
   "Return (MATCHES NON-MATCHES) splitting LST by PRED, order preserved."
-  (list (filter pred lst)
+  (list ($hyg-filter pred lst)
         (remove-if pred lst)))
 
 (defun group-by-aux (fn lst acc)
@@ -293,7 +298,7 @@ elements fall back to a scan of the earlier such elements."
 
 (defun remove-all (lst item)
   "Return LST with every element EQUAL to ITEM removed."
-  (filter (lambda (x) (not (equal x item))) lst))
+  ($hyg-filter (lambda (x) (not (equal x item))) lst))
 
 (defun proper-list-p (x)
   "T when X is a proper (nil-terminated) list."

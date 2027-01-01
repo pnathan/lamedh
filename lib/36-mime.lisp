@@ -72,13 +72,13 @@ for multi-value headers like Set-Cookie."
 headers that must be singular (e.g. Content-Type) — calling this on a
 header meant to carry multiple values collapses them, which is the
 opposite of HEADERS-ADD."
-  (append (filter (lambda (h) (not (header-name= (car h) name))) headers)
+  (append ($hyg-filter (lambda (h) (not (header-name= (car h) name))) headers)
           (list (cons name value))))
 
 (defun headers-remove (headers name)
   "Return a fresh headers list with every entry matching NAME (case-
 insensitive) removed."
-  (filter (lambda (h) (not (header-name= (car h) name))) headers))
+  ($hyg-filter (lambda (h) (not (header-name= (car h) name))) headers))
 
 (defun $mime-member-ci (name lst)
   (cond

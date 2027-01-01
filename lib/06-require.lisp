@@ -291,8 +291,8 @@ if NAME is currently mid-load (on *REQUIRE-STACK*)."
 (defun loaded-modules ()
   "All module names currently REQUIRE-loaded in this environment (in no
 particular order)."
-  (filter (lambda (n) (eq (getp n "require.state") 'require-loaded))
-          $require-known-modules))
+  ($hyg-filter (lambda (n) (eq (getp n "require.state") 'require-loaded))
+               $require-known-modules))
 
 (defun module-loaded-p (name)
   "T if NAME is currently REQUIRE-loaded in this environment."

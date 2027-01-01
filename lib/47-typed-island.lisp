@@ -371,12 +371,12 @@ carries an author's annotation (ISLAND-SOURCE-PIN)."
 (defun island-pins-of (verdicts)
   "NAME -> arrow for every COMPILEABLE verdict."
   (mapcar (lambda (v) (cons (car v) (island-verdict-arrow v)))
-          (filter #'island-verdict-ok-p verdicts)))
+          ($hyg-filter #'island-verdict-ok-p verdicts)))
 
 (defun island-reasons-of (verdicts)
   "NAME -> reason for every BLOCKED verdict."
   (mapcar (lambda (v) (cons (car v) (island-verdict-reason v)))
-          (filter (lambda (v) (not (island-verdict-ok-p v))) verdicts)))
+          ($hyg-filter (lambda (v) (not (island-verdict-ok-p v))) verdicts)))
 
 (defun island-discover (members annotations)
   "(PINS . REASONS) after elaborating MEMBERS in one shared codegen state until
@@ -409,7 +409,7 @@ compiled; REASONS the last pass's blocker for each of the rest."
         (island-discover-passes state reg members (length pins) (- fuel 1)))))
 
 (defun island-restrict-pins (pins members)
-  (filter (lambda (p) (assoc (car p) members)) pins))
+  ($hyg-filter (lambda (p) (assoc (car p) members)) pins))
 
 (defun island-settle (members pins)
   "Shrink MEMBERS to a set that compiles as a whole in ONE round from a fresh
@@ -421,7 +421,7 @@ round it fell in."
          (bad (island-reasons-of verdicts)))
     (if (null bad)
         (cons verdicts nil)
-        (let* ((keep (filter (lambda (m) (not (assoc (car m) bad))) members))
+        (let* ((keep ($hyg-filter (lambda (m) (not (assoc (car m) bad))) members))
                (inner (island-settle keep (island-restrict-pins pins keep))))
           (cons (car inner) (append bad (cdr inner)))))))
 
@@ -443,7 +443,7 @@ keep the order of NAMES."
          (annotations (caddr collected))
          (found (island-discover members annotations))
          (pins (car found))
-         (candidates (filter (lambda (m) (assoc (car m) pins)) members))
+         (candidates ($hyg-filter (lambda (m) (assoc (car m) pins)) members))
          (settled (island-settle candidates pins))
          (verdicts (car settled))
          (rejected (append (cdr settled) (cdr found))))
@@ -454,10 +454,10 @@ keep the order of NAMES."
                                   (hm-render-ty arrow nil)
                                   (cons 'lambda (cons (cadr m) (cddr m)))
                                   arrow)))
-                        (filter (lambda (m) (assoc (car m) verdicts)) members)))
+                        ($hyg-filter (lambda (m) (assoc (car m) verdicts)) members)))
           (cons 'rejected
                 (append (mapcar (lambda (m) (assoc (car m) rejected))
-                                (filter (lambda (m) (assoc (car m) rejected)) members))
+                                ($hyg-filter (lambda (m) (assoc (car m) rejected)) members))
                         unsourced)))))
 
 ;;; ---- accessors ------------------------------------------------------------
@@ -710,8 +710,8 @@ answer. Choose it when the members were never meant to be called otherwise."
 (defun island-agreement (report)
   "(AGREED . DISPUTED) from an ISLAND-INSTALL! report: the names the kernel
 agreed on, and every other entry verbatim."
-  (cons (mapcar #'car (filter (lambda (r) (eq (cadr r) 'agree)) report))
-        (filter (lambda (r) (not (eq (cadr r) 'agree))) report)))
+  (cons (mapcar #'car ($hyg-filter (lambda (r) (eq (cadr r) 'agree)) report))
+        ($hyg-filter (lambda (r) (not (eq (cadr r) 'agree))) report)))
 
 ;;; ==========================================================================
 ;;; 6. Reporting.

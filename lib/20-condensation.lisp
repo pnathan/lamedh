@@ -191,9 +191,9 @@ Inverse of CONDENSE-DIFF: (sexpr-patch old (condense-diff old new)) = NEW."
         (if (and (consp arrow) (eq (car arrow) '->))
             (let* ((args (cadr arrow))
                    (ret (caddr arrow))
-                   (ret-vars (filter (lambda (v) (condense-occurs-p v ret)) vars))
-                   (loose (filter (lambda (v) (not (condense-occurs-p v args)))
-                                  ret-vars)))
+                   (ret-vars ($hyg-filter (lambda (v) (condense-occurs-p v ret)) vars))
+                   (loose ($hyg-filter (lambda (v) (not (condense-occurs-p v args)))
+                                       ret-vars)))
               (not (null loose)))
             nil))
       nil))
@@ -266,8 +266,8 @@ Anything not TYPED or informative CHECKED joins the unproven frontier."
                       (condense-generated sym)
                       (list sym)))
          (results (mapcar #'condense-check-type-one targets))
-         (frontier (filter (lambda (r) (not (condense-verified-p (cadr r))))
-                           results)))
+         (frontier ($hyg-filter (lambda (r) (not (condense-verified-p (cadr r))))
+                                results)))
     (condense-put sym "condense.check-status" results)
     (condense-put sym "condense.dynamic-frontier" frontier)
     results))
@@ -291,8 +291,8 @@ Anything not TYPED or informative CHECKED joins the unproven frontier."
   sym)
 
 (defun condense-drifted (sym)
-  (filter (lambda (fp) (not (equal (cdr fp) (condense-definition-of (car fp)))))
-          (condense-get sym "condense.fingerprints")))
+  ($hyg-filter (lambda (fp) (not (equal (cdr fp) (condense-definition-of (car fp)))))
+               (condense-get sym "condense.fingerprints")))
 
 (defun condense-stale (sym)
   "Generated symbols of SYM whose definitions drifted since fingerprinting."
@@ -491,11 +491,11 @@ works and a typo surfaces as a phantom brand at the first unification)."
 (defun record-field-specs (parts)
   "Field specs from DEFRECORD's parts: the non-section elements, normalized.
 A legacy (:fields ((f ty)...)) section is also accepted."
-  (let ((fields-section (assoc ':fields (filter #'consp parts))))
+  (let ((fields-section (assoc ':fields ($hyg-filter #'consp parts))))
     (mapcar #'record-normalize-field-spec
             (if fields-section
                 (cadr fields-section)
-                (filter (lambda (p) (not (record-section-p p))) parts)))))
+                ($hyg-filter (lambda (p) (not (record-section-p p))) parts)))))
 
 (defun record-generated (name fields)
   (append
@@ -709,7 +709,7 @@ updated with RECORD-WITH. Records the condensation trace; :derive targets
          (name (if (consp head) (car head) head))
          (params (if (consp head) (cdr head) ()))
          (parts (cdr x))
-         (sections (filter #'consp parts))
+         (sections ($hyg-filter #'consp parts))
          (invariant-section (assoc ':invariant sections))
          (derive-section (assoc ':derive sections)))
     ;; Register the arity BEFORE normalizing fields, so self-referential
@@ -886,7 +886,7 @@ plist-><c>, and a <c>-lens-roundtrip law)."
     ((eq (condense-kind sym) 'record)
      (let ((results (mapcar (lambda (name) (cons name (funcall name)))
                             (condense-get sym "condense.examples"))))
-       (cons (null (filter (lambda (r) (null (cdr r))) results)) results)))
+       (cons (null ($hyg-filter (lambda (r) (null (cdr r))) results)) results)))
     ((eq (condense-kind sym) 'example)
      (let ((result (funcall sym)))
        (cons result (list (cons sym result)))))
@@ -940,13 +940,13 @@ capability. Diff two reports with CONDENSE-DIFF to see exactly what an edit
 changed."
   (let* ((path (eval (car x) e))
          (forms (read-string (read-file path)))
-         (names (filter (lambda (n) (not (null n)))
-                        (mapcar #'condense-definition-name forms))))
+         (names ($hyg-filter (lambda (n) (not (null n)))
+                             (mapcar #'condense-definition-name forms))))
     (mapc (lambda (form) (eval form e)) forms)
     (let* ((results (mapcar #'condense-check-type-one
                             (condense-check-targets names)))
-           (frontier (filter (lambda (r) (not (condense-verified-p (cadr r))))
-                             results)))
+           (frontier ($hyg-filter (lambda (r) (not (condense-verified-p (cadr r))))
+                                  results)))
       (list (cons 'file path)
             (cons 'definitions results)
             (cons 'frontier frontier)))))
